@@ -12,8 +12,9 @@ keywords:
   - bun test
   - bun build --compile
   - vite build
-  - biome
-  - tsgo
+  - bun lint
+  - bun fmt
+  - bun check
   - GitHub Release
   - update-server
   - 发布
@@ -21,7 +22,7 @@ keywords:
   - 测试
   - 许可
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 工程与发布
 
@@ -31,7 +32,7 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 
 ## 下面有什么
 
-- [开发命令与代码规范](commands-style.md)：bun 命令、Biome、tsgo、禁用 npx、路径别名。
+- [开发命令与代码规范](commands-style.md)：bun 命令、原生 lint、格式化与类型检查、禁用 npx、路径别名。
 - [测试](testing.md)：--isolate、CI 四分片、守卫测试、浏览器测试。
 - [构建与打包](build.md)：前端构建、跨平台可执行文件。
 - [发布与更新](release.md)：release 脚本、changelog、stable 增量包、更新服务器。

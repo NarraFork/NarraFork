@@ -76,9 +76,9 @@ html[data-nf-wco] .nf-nav-brand-row :is(button, a, input, [role="button"], .mant
 	 * row's padding compensates, so nothing inside it moves.
 	 */
 	html[data-nf-wco] .nf-nav-brand-row {
-		/* biome-ignore lint/complexity/noImportantStyles: beats the row's inline px and the navbar's inline padding */
+		/* beats the row's inline px and the navbar's inline padding */
 		margin-inline: calc(var(--mantine-spacing-md) * -1) !important;
-		/* biome-ignore lint/complexity/noImportantStyles: keeps the controls at the same x while the row widens */
+		/* keeps the controls at the same x while the row widens */
 		padding-inline: calc(var(--mantine-spacing-md) + 4px) !important;
 	}
 
@@ -141,7 +141,7 @@ html[data-nf-wco] [data-nf-titlebar-row] {
 	min-height: var(--nf-wco-row-height);
 	height: var(--nf-wco-row-height);
 	flex-shrink: 0;
-	/* biome-ignore lint/complexity/noImportantStyles: chat and panel headers set their vertical padding inline; it must fit INSIDE the WCO height, not enlarge it */
+	/* chat and panel headers set their vertical padding inline; it must fit INSIDE the WCO height, not enlarge it */
 	padding-block: 0 !important;
 }
 
@@ -151,9 +151,9 @@ html[data-nf-wco] [data-nf-titlebar-row] {
  * overlay's height like every other row.
  */
 html[data-nf-wco] .nf-chat-header[data-nf-titlebar-row] {
-	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	/* beats the bar's inline height, only while it is the WCO title bar */
 	min-height: var(--nf-wco-row-height) !important;
-	/* biome-ignore lint/complexity/noImportantStyles: beats the bar's inline height, only while it is the WCO title bar */
+	/* beats the bar's inline height, only while it is the WCO title bar */
 	height: var(--nf-wco-row-height) !important;
 }
 
@@ -193,7 +193,8 @@ html[data-nf-wco] .dv-tabs-and-actions-container[data-nf-titlebar-row] {
  * bare div, so without an entry here the drag region swallows its clicks and
  * pressing it moves the window instead of opening the tab list.
  */
-html[data-nf-wco] [data-nf-titlebar-row]
+html[data-nf-wco]
+	[data-nf-titlebar-row]
 	:is(
 		button,
 		a,
@@ -229,7 +230,7 @@ html[data-nf-wco] [data-nf-titlebar-row] .dv-void-container {
 /* The headers set their padding inline (narrator header, panel headers), hence the
    overrides; only the edge rows under the window buttons are affected. */
 html[data-nf-wco="right"] [data-nf-titlebar-end] {
-	/* biome-ignore lint/complexity/noImportantStyles: beats the headers' inline padding, only under the WCO window buttons */
+	/* beats the headers' inline padding, only under the WCO window buttons */
 	padding-inline-end: calc(var(--nf-wco-inset-right) + 8px) !important;
 }
 
@@ -253,7 +254,7 @@ html[data-nf-wco="right"] .dv-tabs-and-actions-container[data-nf-titlebar-end]::
 
 html[data-nf-wco="left"] [data-nf-titlebar-start] {
 	--nf-titlebar-start-pad: calc(var(--nf-wco-inset-left) - var(--app-shell-navbar-width, 0px));
-	/* biome-ignore lint/complexity/noImportantStyles: beats the headers' inline padding, only under the WCO window buttons */
+	/* beats the headers' inline padding, only under the WCO window buttons */
 	padding-inline-start: max(8px, calc(var(--nf-titlebar-start-pad) + 8px)) !important;
 }
 
@@ -292,7 +293,7 @@ html[data-nf-wco="left"] [data-nf-titlebar-start] {
 		--dv-tabs-and-actions-container-height: var(--nf-panel-header-height);
 		height: var(--nf-panel-header-height);
 		min-height: var(--nf-panel-header-height);
-		/* biome-ignore lint/complexity/noImportantStyles: 覆盖尚未清除的旧标题栏横向避让 */
+		/* 覆盖尚未清除的旧标题栏横向避让 */
 		padding-inline: 0 !important;
 		-webkit-app-region: no-drag;
 	}
@@ -409,9 +410,9 @@ html[data-nf-wco] .nf-drawer-inner {
  * existing flex layouts, header padding and mobile safe-area insets stay intact.
  */
 html[data-nf-wco] .nf-modal-layer[data-full-screen] .nf-modal-content {
-	/* biome-ignore lint/complexity/noImportantStyles: override viewer inline viewport height only in WCO fullscreen mode */
+	/* override viewer inline viewport height only in WCO fullscreen mode */
 	height: 100% !important;
-	/* biome-ignore lint/complexity/noImportantStyles: override viewer inline viewport max-height only in WCO fullscreen mode */
+	/* override viewer inline viewport max-height only in WCO fullscreen mode */
 	max-height: 100% !important;
 }
 
@@ -423,6 +424,6 @@ html[data-nf-wco] [data-panzoom-mode="fullscreen"] {
 }
 
 html[data-nf-wco] [data-panzoom-mode="fullscreen"] > .nf-panzoom-toolbar {
-	/* biome-ignore lint/complexity/noImportantStyles: override the shared stage toolbar's inline top without changing embedded layout */
+	/* override the shared stage toolbar's inline top without changing embedded layout */
 	top: var(--nf-wco-strip-height) !important;
 }

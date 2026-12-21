@@ -18,9 +18,9 @@ import narratorZh from "../../../../locales/zh-CN/narrator.json";
 import { ImageViewerProvider } from "../../../common/ImageViewerProvider";
 import { segmentMessages } from "../../message/message-segments";
 import type { NarratorMsg } from "../../narrator-panel-types";
+import { extractDataRevision } from "../measure-cache";
 import { DELEGATION_ROW_MARGIN_TOP, measureSubagentCard } from "../measure/measure-subagent";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import { extractDataRevision } from "../measure-cache";
 import { typographyMetrics } from "../pretext-fonts";
 import { VLIST_REGISTRY } from "../registry";
 import { renderElement, resolveRenderExtra } from "../render-registry";
@@ -211,7 +211,8 @@ describe("the task row", () => {
 				DELEGATION_ROW_MARGIN_TOP + typographyMetrics().line.xs,
 			);
 			expect(withRow.headerHeight - without.headerHeight).toBe(withRow.delegationRowHeight);
-			expect(withRow.height - without.height).toBe(withRow.delegationRowHeight);
+			expect(withRow.contentHeight - without.contentHeight).toBe(withRow.delegationRowHeight);
+			expect(withRow.height).toBe(without.height);
 			expect(without.delegationRowHeight).toBe(0);
 		}
 		// The late badge rides the badge row: no height of its own.

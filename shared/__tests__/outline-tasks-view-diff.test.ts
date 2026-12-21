@@ -15,8 +15,8 @@ import {
 } from "../outline-task-notice";
 import {
 	diffOutlineTasksViews,
-	type OutlineTasksViewFact,
 	outlineTasksViewDeltasToRead,
+	type OutlineTasksViewFact,
 	settleOutlineTasksViewChanges,
 } from "../outline-tasks-view-diff";
 

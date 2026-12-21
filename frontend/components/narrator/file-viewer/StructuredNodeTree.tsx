@@ -16,8 +16,8 @@ import {
 	ActionIcon,
 	Badge,
 	Box,
-	Group,
 	getTreeExpandedState,
+	Group,
 	Text,
 	Tooltip,
 	Tree,
@@ -106,7 +106,7 @@ export function StructuredNodeTree({ nodes, resetKey }: StructuredNodeTreeProps)
 
 	// A fresh document (or an explicit reload) starts fully expanded, so the whole
 	// shape is visible without clicking through every level.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: resetKey/data are the intentional re-init triggers; `tree` identity changes on every state update and must not re-trigger
+	// resetKey/data are the intentional re-init triggers; `tree` identity changes on every state update and must not re-trigger
 	useEffect(() => {
 		tree.setExpandedState(getTreeExpandedState(data, "*"));
 	}, [resetKey, data]);
@@ -140,7 +140,7 @@ export function StructuredNodeTree({ nodes, resetKey }: StructuredNodeTreeProps)
 			<Box px="xs" pb="xs">
 				<Tree
 					data={data}
-					tree={tree}
+					store={tree}
 					levelOffset={16}
 					withLines
 					renderNode={({ node, expanded, hasChildren, elementProps }) => {

@@ -6,8 +6,8 @@ import type {
 import { narratorProjectIdSql } from "../narrator-project-sql";
 import {
 	MAX_POLICY_SOURCE_DEPTH,
-	RUNTIME_REGISTRATION_MAX_BYTES,
 	readRuntimeRegistrationColumn,
+	RUNTIME_REGISTRATION_MAX_BYTES,
 } from "../validators/runtime-registration";
 
 export const EXECUTION_POLICY_RULE_LIMIT = 2_000;

@@ -8,6 +8,7 @@ anchors:
   - shared/routine-modes.ts
   - server/routes/routines.ts
   - server/lib/builtin-routines.ts
+  - server/services/__tests__/optional-tool-state.test.ts
   - server/services/tool-loading-service.ts
   - frontend/hooks/useRoutines.ts
   - frontend/routes/routines/index.tsx
@@ -27,7 +28,7 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
+verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
 ---
 # 例程与可选工具
 
@@ -37,6 +38,7 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 - 三种模式：`manual`（不进会话工具表，会话内 `/load` 才临时加载）、`auto`（不预加载，可经 ToolSearch 按组发现并按需加载）、`resident`（新会话默认预加载）；只有 `resident` 算预加载（`shared/routine-modes.ts:isPreloadedMode`）。`auto` 已有实现：`tool-loading-service.ts:buildCandidates` 把 `auto` 的内置工具组和 MCP 服务器工具列为可加载候选。
 - 模式解析：先看项目层，项目层未表态才看全局层；全局层未配置时 `defaultEnabled` 为 `resident`，否则 `manual`（`resolveEffectiveToolRoutineMode`，返回 `mode` 与 `source`）。
 - 存储在 `settings.routines`（全局）和项目 `chapterSettings.routines`（项目），字段 `toolModes`；旧的 `enabledRoutines/disabledRoutines` 仍被读取并折算（enabled→`resident`，disabled→`manual`）。
+- 可选工具只从当前注册表加载。旧全局、项目或会话配置里已不存在的工具不会复活，也不影响其余有效工具的装载。
 - 写入同步旧列表：`resident` 进 enabled 列表，`manual` 进 disabled 列表，`auto` 两个都不进（旧读者视为“未启用”）（`applyToolRoutineMode`）。项目层 `global` 表示清除项目意见（`clearToolRoutineMode`）。
 - 对 tool 例程调用 toggle 等价于设为 `resident`/`manual`（`enableRoutineGlobal`）；设置模式时必须是 tool 例程，否则拒绝（`requireToolRoutine`）。
 - 启用 command 例程会写入全局命令，skill 例程写入全局技能目录；禁用时移除（`enableRoutineGlobal/disableRoutineGlobal`）。
@@ -46,6 +48,7 @@ verified_at: bfb98e4e0f19a78da8783b49c444eae13e857448
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <toolName>` 触发。
 - 内置 Recall 缺省为 `manual`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。
+- Recall 的中英发现文案优先介绍最近交流、话题上下文及原始证据；常用调用不要求先选择 action。对话入口和原始动作见[流程与协作工具](../agent/tools/workflow.md)。
 
 - 前端：`frontend/hooks/useRoutines.ts` 以查询键 `routines`、`project-routines` 缓存并乐观更新；页面 `frontend/routes/routines/index.tsx`（同目录另有 `tool-permissions.tsx`）。
 

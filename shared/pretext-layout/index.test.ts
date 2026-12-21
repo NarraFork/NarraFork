@@ -2,10 +2,10 @@ import { describe, expect, it } from "bun:test";
 import {
 	buildPretextLayoutIndex,
 	capturePretextLayoutAnchor,
+	patchPretextLayoutHeights,
 	type PretextLayoutIndex,
 	type PretextLayoutItem,
 	type PretextLayoutManifest,
-	patchPretextLayoutHeights,
 	replacePretextLayout,
 } from "./index";
 

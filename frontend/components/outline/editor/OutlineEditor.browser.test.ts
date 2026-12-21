@@ -693,34 +693,7 @@ test("one marker per row: a task shows arrow + checkbox, a plain row arrow + bul
 	// The handle is the only pointer route to focusing a task: 3:1 or more against the page, in
 	// both schemes (its icon strokes the handle's own colour).
 	const handleContrast = () =>
-		a.call((f, x) => {
-			const el = f.dom(x as never)?.querySelector<HTMLElement>(":scope > .ob-zoom");
-			if (!el) return 0;
-			const parse = (color: string) => {
-				const p = (/rgba?\(([^)]+)\)/.exec(color)?.[1] ?? "")
-					.split(/[\s,/]+/)
-					.filter(Boolean)
-					.map(Number);
-				return [p[0] ?? 0, p[1] ?? 0, p[2] ?? 0, p[3] ?? 1] as const;
-			};
-			const page = parse(getComputedStyle(document.body).backgroundColor);
-			const own = parse(getComputedStyle(el).color);
-			let alpha = own[3];
-			for (let n: HTMLElement | null = el; n; n = n.parentElement)
-				alpha *= Number(getComputedStyle(n).opacity);
-			const lum = (rgb: number[]) => {
-				const [r, g, b] = rgb.map((v) => {
-					const s = v / 255;
-					return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-				}) as [number, number, number];
-				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-			};
-			const over = [0, 1, 2].map(
-				(i) => (own[i] as number) * alpha + (page[i] as number) * (1 - alpha),
-			);
-			const [hi, lo] = [lum(over), lum([page[0], page[1], page[2]])].sort((x, y) => y - x);
-			return ((hi as number) + 0.05) / ((lo as number) + 0.05);
-		}, task);
+		a.call((f, x) => f.contrastOnPage(f.dom(x as never)?.querySelector(":scope > .ob-zoom")), task);
 	for (const scheme of ["dark", "light"] as const) {
 		await a.page.evaluate(
 			(s) => document.documentElement.setAttribute("data-mantine-color-scheme", s),

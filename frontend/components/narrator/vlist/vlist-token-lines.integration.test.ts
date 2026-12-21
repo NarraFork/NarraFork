@@ -106,7 +106,7 @@ const SHELL_SOURCE = [
 	"#!/usr/bin/env bash",
 	"set -euo pipefail",
 	'for f in "$@"; do',
-	// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion in a fixture, not a JS placeholder
+	// shell parameter expansion in a fixture, not a JS placeholder
 	'\techo "processing ${f}" && grep -rn "TODO" "$f" | head -20',
 	"done",
 ].join("\n");

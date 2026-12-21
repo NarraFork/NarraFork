@@ -1,7 +1,7 @@
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import type { MediaRef, NativeMediaInput } from "@shared/media-attachments";
 import { isNugPaymentContext } from "@shared/nug-payment";
-import { type AgentConfig, type AgentLoopHistory, agentLoop } from "../lib/agent";
+import { type AgentConfig, agentLoop, type AgentLoopHistory } from "../lib/agent";
 import type { AgentEvent, ApiRequestDiagnostics } from "../lib/agent/types";
 import { dbBusyErrorFrom } from "../lib/db-busy";
 import { logger } from "../lib/logger";

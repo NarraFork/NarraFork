@@ -29,10 +29,10 @@ import {
 import { useWcoTitlebarRows, WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { NarratorAvatar } from "../narrator/header/NarratorAvatar";
 import { MobileNavButton } from "../nav/MobileNavButton";
-import { BotChatComposer } from "./BotChatComposer";
 import { botActivity } from "./bot-activity";
-import { ChatRoomView } from "./ChatRoomView";
+import { BotChatComposer } from "./BotChatComposer";
 import { CHAT_HEADER_HEIGHT } from "./chat-header";
+import { ChatRoomView } from "./ChatRoomView";
 
 export interface BotChatPageProps {
 	narratorId: string;

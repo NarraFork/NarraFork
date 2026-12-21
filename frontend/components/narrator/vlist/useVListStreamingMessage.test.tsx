@@ -9,8 +9,8 @@ import { act, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useNarratorWS } from "../../../hooks/useNarratorWS";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
-import { installCanvasStub } from "./measure/test-canvas-stub";
 import { measureCache } from "./measure-cache";
+import { installCanvasStub } from "./measure/test-canvas-stub";
 import { PretextLayoutCoordinator } from "./pretext-layout-coordinator";
 import { renderElement, resolveRenderExtra } from "./render-registry";
 import { useVListStreamingMessage } from "./useVListStreamingMessage";
@@ -816,6 +816,33 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			expect(h.live()).toBeNull();
 		});
 	});
+	it("keeps the live tool across a namesake commit and ignores an old completion", async () => {
+		await withStream(async (h) => {
+			await h.frame({
+				type: "tool_started",
+				toolUseId: "reused",
+				toolCallId: "new",
+				toolName: "Bash",
+				input: { command: "new" },
+			});
+			await h.raf();
+			await h.commit([{ ...tool("reused"), tcId: "old", status: "success" }]);
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.id).toBe("new");
+			await h.frame({
+				type: "tool_completed",
+				toolUseId: "reused",
+				toolCallId: "old",
+				output: "wrong",
+				status: "success",
+			});
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.status).toBe("initializing");
+			await h.commit([{ ...tool("reused"), tcId: "new", status: "running" }]);
+			await h.raf();
+			expect(h.live()).toBeNull();
+		});
+	});
 	it("retiring the last tool never retires unrelated reasoning and text", async () => {
 		await withStream(async (h) => {
 			await h.delta(content("reasoning", "r1", REASON));
@@ -1196,6 +1223,73 @@ describe("hidden reasoning waiting shimmer through WS / coordinator / DOM", () =
 	});
 });
 describe("streaming Write source ownership", () => {
+	for (const snapshot of [false, true]) {
+		it(`seals a finished Write from a late ${snapshot ? "snapshot" : "tool_started"} without inline content`, async () => {
+			await withStream(async (h) => {
+				const toolUseId = `late-write-${snapshot}`;
+				const tool = { toolUseId, toolName: "Write", toolCallId: "write-pk", executionAttempt: 2 };
+				const document = {
+					id: toolUseId,
+					epoch: "epoch",
+					revision: 1,
+					length: 4,
+					complete: false,
+					originKnown: true,
+					source: {
+						narratorId: "handoff-n",
+						toolUseId,
+						field: "content",
+						toolCallId: tool.toolCallId,
+						executionAttempt: 2,
+					},
+				};
+				await h.frame({
+					type: "tool_use_chunk",
+					...tool,
+					inputCharsTotal: 4,
+					streamingField: { name: "content", delta: "a\r\nb" },
+					inputDocument: { ref: document, offset: 0 },
+				});
+				await h.frame({ type: "tool_completed", ...tool, status: "success", output: "saved" });
+				await h.frame({
+					type: "tool_completed",
+					...tool,
+					executionAttempt: 1,
+					status: "fail",
+					updatedInput: { content: "old!" },
+				});
+				await h.frame({
+					type: "tool_started",
+					...tool,
+					executionAttempt: 1,
+					input: { content: "old!" },
+				});
+				await h.raf();
+				expect(await textDocumentStore.readAll(document.id)).toBe("a\r\nb");
+				const started = {
+					...tool,
+					input: { file_path: "a.ts" },
+					inputDocument: { ref: { ...document, revision: 2, complete: true }, offset: 4 },
+				};
+				await h.frame(
+					snapshot
+						? {
+								type: "streaming_snapshot",
+								streamingBlocks: [],
+								toolChunks: [{ ...started, started: true, inputCharsTotal: 4 }],
+							}
+						: { type: "tool_started", ...started },
+				);
+				await h.raf();
+				expect(h.live()?.toolCalls[0]).toMatchObject({
+					status: "success",
+					outputJson: "saved",
+					inputJson: { file_path: "a.ts", textDocument: started.inputDocument.ref },
+				});
+				expect(await textDocumentStore.readAll(document.id)).toBe("a\r\nb");
+			});
+		});
+	}
 	it("retires a complete local Write on reset without switching narrators", async () => {
 		await withStream(async (h) => {
 			const body = `FIRST${"source-row\n".repeat(5000)}LAST`;

@@ -28,18 +28,22 @@
  */
 
 import {
-	type MessageBodySource,
-	type MessageWithBody,
 	mapRowElements,
 	messageBody,
+	type MessageBodySource,
+	type MessageWithBody,
 	withoutBody,
 } from "@shared/narrator-blocks/message-blocks";
 import { mergeToolRecordWithSubagentActivity } from "../message/message-tree-utils";
 import { endOfNestedRows, isForeignSubagentRow, isNestedRow } from "../message/nested-rows";
 import { contentBlockIdentity } from "../streaming/streaming-block-supersede";
+import { matchToolSnapshot } from "./vlist-tool-occurrence";
 
 /** The subset of a message this module reads. */
 export interface AppendCandidate extends MessageBodySource {
+	historyFallback?: { reason?: string; bodyRevision?: number; stateRevision?: number };
+	bodyRevision?: number;
+	stateRevision?: number;
 	id?: unknown;
 	seq?: unknown;
 	role?: unknown;
@@ -183,7 +187,34 @@ export function upsertLoadedMessage<T extends AppendCandidate>(
 	if (sameId >= 0) {
 		if (loaded[sameId] === message) return { messages: loaded, changed: false, appended: false };
 		const previous = loaded[sameId];
+		// Display-only rows come from the authorized, bounded reader. A sparse
+		// broadcast cannot make the very same (or an older) revision fit again.
+		// Unknown or newer revisions must be re-read through the canonical window,
+		// not substituted with a potentially unbounded WS payload.
+		if (previous.historyFallback && !message.historyFallback) {
+			const { bodyRevision, stateRevision } = previous.historyFallback;
+			if (bodyRevision !== undefined && stateRevision !== undefined) {
+				const covered =
+					message.bodyRevision != null &&
+					message.stateRevision != null &&
+					message.bodyRevision <= bodyRevision &&
+					message.stateRevision <= stateRevision;
+				return {
+					messages: loaded,
+					changed: false,
+					appended: false,
+					reason: covered ? "duplicate" : "structural",
+				};
+			}
+		}
+		if (message.historyFallback) {
+			// A bodyless replacement must not inherit persisted inputs or old text.
+			const messages = [...loaded];
+			messages[sameId] = message;
+			return { messages, changed: true, appended: false };
+		}
 		const previousBody = messageBody(asRow(previous));
+		const previousTools = matchToolSnapshot(previous, message);
 		let incoming = message;
 		if (previousBody.length > 0) {
 			const revisions = new Map(
@@ -192,49 +223,29 @@ export function upsertLoadedMessage<T extends AppendCandidate>(
 					return identity ? [[identity.id, { block, revision: identity.revision }] as const] : [];
 				}),
 			);
-			const previousTools = new Map(
-				previousBody.flatMap((block) => {
-					const candidate = block as { type?: unknown; id?: unknown } | null;
-					if (candidate?.type !== "tool_use" || typeof candidate.id !== "string") return [];
-					return [[candidate.id, block] as const];
-				}),
-			);
-			incoming = mapRowElements(asRow(message), (block) => {
+			incoming = mapRowElements(asRow(message), (block, index) => {
 				const identity = block && typeof block === "object" ? contentBlockIdentity(block) : null;
 				const existing = identity ? revisions.get(identity.id) : undefined;
 				if (existing && identity && existing.revision > identity.revision) return existing.block;
-				// tool_use blocks have no stream revision identity. An upsert snapshot can
-				// still carry the pre-completion status; merge by toolUseId so a live-patched
-				// `success` is not overwritten by a stale `running`.
-				const candidate = block as { type?: unknown; id?: unknown } | null;
-				if (candidate?.type === "tool_use" && typeof candidate.id === "string") {
-					const prior = previousTools.get(candidate.id);
-					if (prior) {
-						return mergeToolRecordWithSubagentActivity(prior, block);
-					}
-				}
-				return block;
+				// Only the same occurrence can carry forward a live-patched completion.
+				const prior = previousTools.elements.get(index);
+				return prior ? mergeToolRecordWithSubagentActivity(prior, block) : block;
 			}) as unknown as T;
 		}
-		const previousToolCalls = new Map(
-			(Array.isArray(previous.toolCalls) ? previous.toolCalls : []).map((call) => {
-				const id = (call as { toolUseId?: unknown } | null)?.toolUseId;
-				return [typeof id === "string" ? id : "", call] as const;
-			}),
-		);
 		const incomingToolCalls = Array.isArray(message.toolCalls) ? message.toolCalls : [];
 		const toolCalls = incomingToolCalls.length
-			? incomingToolCalls.map((call) => {
-					const id = (call as { toolUseId?: unknown } | null)?.toolUseId;
-					const prior = typeof id === "string" ? previousToolCalls.get(id) : undefined;
-					if (!prior) return call;
-					return mergeToolRecordWithSubagentActivity(prior, call);
+			? incomingToolCalls.map((call, index) => {
+					const prior = previousTools.calls.get(index);
+					return prior ? mergeToolRecordWithSubagentActivity({ ...prior }, call) : call;
 				})
-			: previous.toolCalls;
+			: previous.toolCalls?.filter((_, index) => previousTools.retainedCalls.has(index));
 		const messages = [...loaded];
 		messages[sameId] = {
 			// The body is the incoming one, never the previous row's.
 			...withoutBody(previous),
+			// A fallback describes this snapshot's absent body, never the row's
+			// durable identity. An authoritative replacement must clear the flag.
+			...("historyFallback" in previous ? { historyFallback: undefined } : {}),
 			// Same-block replay cannot roll an acknowledged revision backwards. Missing
 			// blocks still follow the incoming snapshot (explicit rollback/edit semantics).
 			...incoming,
@@ -272,4 +283,65 @@ export function upsertLoadedMessage<T extends AppendCandidate>(
 		appended: appended.appended,
 		reason: appended.reason,
 	};
+}
+
+/** Merge one ordered v2 catch-up packet in O(window + packet) row work. No
+ * side effects: an invalid suffix cannot expose an already-applied prefix.
+ * Structural edits and children that need an insertion into an existing tree
+ * are reconciled by the canonical reader, never by guessing their position. */
+export function mergeCatchUpWindow<T extends AppendCandidate>(loaded: T[], packet: readonly T[]) {
+	const positions = new Map<unknown, number>();
+	let newestLoadedSeq: number | null = null;
+	for (let i = 0; i < loaded.length; i++) {
+		const row = loaded[i];
+		positions.set(row.id, i);
+		const seq = seqOf(row);
+		if (!isNestedRow(row) && seq != null && (newestLoadedSeq == null || seq > newestLoadedSeq))
+			newestLoadedSeq = seq;
+	}
+	const received = new Set<string>();
+	let messages = loaded;
+	let lastTop = -1;
+	let parent: string | undefined;
+	for (const row of packet) {
+		if (typeof row.id !== "string" || !row.id || received.has(row.id) || hasStructuralBlock(row))
+			return null;
+		received.add(row.id);
+		const existing = positions.get(row.id);
+		if (isNestedRow(row)) {
+			if (!parent || row.parentMessageId !== parent) return null;
+		} else {
+			const seq = seqOf(row);
+			if (isForeignSubagentRow(row) || seq == null || !Number.isSafeInteger(seq) || seq <= lastTop)
+				return null;
+			lastTop = seq;
+			parent = row.id;
+		}
+		if (existing != null) {
+			const previous = loaded[existing];
+			if (
+				seqOf(previous) !== seqOf(row) ||
+				(previous.parentMessageId ?? null) !== (row.parentMessageId ?? null)
+			)
+				return null;
+			if (previous === row) continue;
+			const update = upsertLoadedMessage([previous], row);
+			if (!update.changed) {
+				if (update.reason === "duplicate") continue;
+				return null;
+			}
+			if (messages === loaded) messages = loaded.slice();
+			messages[existing] = update.messages[0];
+			continue;
+		}
+		if (isNestedRow(row)) {
+			if (positions.has(parent)) return null;
+		} else {
+			if (newestLoadedSeq != null && lastTop <= newestLoadedSeq) return null;
+			newestLoadedSeq = lastTop;
+		}
+		if (messages === loaded) messages = loaded.slice();
+		messages.push(row);
+	}
+	return { messages, newestLoadedSeq, appended: messages.length > loaded.length };
 }

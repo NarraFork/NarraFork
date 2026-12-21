@@ -25,13 +25,14 @@ import embeddedBashWasm from "tree-sitter-bash/tree-sitter-bash.wasm" with { typ
 import { logger } from "../../logger";
 import { getNarraforkHome } from "../../narrafork-home";
 import {
+	getGrammarEntry,
 	GRAMMAR_MANIFEST,
 	GRAMMAR_PACKAGE_VERSION,
 	type GrammarManifestEntry,
 	type GrammarTier,
-	getGrammarEntry,
 } from "./grammar-manifest";
 import { verifyStructuralGrammar } from "./worker-client";
+import { STRUCTURAL_GRAMMAR_LIMIT } from "./worker-protocol";
 
 /** Cache directory for downloaded grammar wasm files. */
 export const GRAMMAR_DIR = join(getNarraforkHome(), "grammars");
@@ -59,14 +60,11 @@ async function readBuiltinGrammar(languageId: string): Promise<Uint8Array | null
 	}
 }
 
-const DEFAULT_CDN_TEMPLATE =
-	"https://unpkg.com/tree-sitter-wasms@{version}/out/tree-sitter-{name}.wasm";
-const FALLBACK_CDN_TEMPLATE =
-	"https://cdn.jsdelivr.net/npm/tree-sitter-wasms@{version}/out/tree-sitter-{name}.wasm";
+const GRAMMAR_PATH = "tree-sitter-wasm@{version}/out/{name}/tree-sitter-{name}.wasm";
+const DEFAULT_CDN_TEMPLATE = `https://unpkg.com/${GRAMMAR_PATH}`;
+const FALLBACK_CDN_TEMPLATE = `https://cdn.jsdelivr.net/npm/${GRAMMAR_PATH}`;
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
-/** No pinned grammar is anywhere near this; it only bounds a hostile response. */
-const MAX_GRAMMAR_BYTES = 8 * 1024 * 1024;
 const DOWNLOAD_FAILURE_CACHE_MS = 30_000;
 
 const downloadFailureCache = new Map<string, number>();
@@ -141,7 +139,7 @@ export async function listGrammarStatus(): Promise<GrammarStatus[]> {
 			expectedBytes: entry.bytes,
 			version: GRAMMAR_PACKAGE_VERSION,
 			// Size is a cheap proxy here on purpose: hashing every grammar on every
-			// settings page load would read ~7 MB off disk for a status list.
+			// settings page load would read all cached bytes off disk for a status list.
 			// Skipped for builtins: the manifest digest describes the CDN build, so
 			// comparing it against a stray cache file would flag a phantom mismatch.
 			...(!entry.builtin && sizeBytes !== undefined && sizeBytes !== entry.bytes
@@ -360,13 +358,13 @@ async function fetchGrammarBytes(doFetch: typeof fetch, url: string): Promise<Ui
 		if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
 		const declared = Number(resp.headers.get("content-length") ?? 0);
-		if (declared > MAX_GRAMMAR_BYTES) {
-			throw new Error(`declared size ${declared} exceeds ${MAX_GRAMMAR_BYTES} byte cap`);
+		if (declared > STRUCTURAL_GRAMMAR_LIMIT) {
+			throw new Error(`declared size ${declared} exceeds ${STRUCTURAL_GRAMMAR_LIMIT} byte cap`);
 		}
 
 		const bytes = new Uint8Array(await resp.arrayBuffer());
-		if (bytes.byteLength > MAX_GRAMMAR_BYTES) {
-			throw new Error(`size ${bytes.byteLength} exceeds ${MAX_GRAMMAR_BYTES} byte cap`);
+		if (bytes.byteLength > STRUCTURAL_GRAMMAR_LIMIT) {
+			throw new Error(`size ${bytes.byteLength} exceeds ${STRUCTURAL_GRAMMAR_LIMIT} byte cap`);
 		}
 		return bytes;
 	} finally {

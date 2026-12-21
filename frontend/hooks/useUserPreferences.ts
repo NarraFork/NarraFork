@@ -1,7 +1,7 @@
 import {
 	APPEARANCE_KEYS,
-	type AppearancePreferenceKey,
 	appearanceDefinition,
+	type AppearancePreferenceKey,
 } from "@shared/appearance-preferences";
 import {
 	type MutateOptions,
@@ -92,7 +92,7 @@ function observeSession(qc: QueryClient) {
 /** Shared by all lightweight observers, including plugin overlays. */
 export function useUserPreferences(options: { enabled?: boolean } = {}) {
 	const qc = useQueryClient();
-	useCurrentUser();
+	const identity = useCurrentUser();
 	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
 	const { userId, generation } = auth;
 	const queryKey = userPreferencesQueryKey("ui", auth);
@@ -127,7 +127,7 @@ export function useUserPreferences(options: { enabled?: boolean } = {}) {
 			return result;
 		});
 	}, [qc, auth, userId, generation, query.data]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: revision tracks the external appearance values.
+	// revision tracks the external appearance values.
 	const data = useMemo(() => {
 		if (!matchesSession(userId, generation)) return undefined;
 		if (!query.data || appearanceStore.getUserId() !== userId || !appearanceStore.ready)
@@ -141,7 +141,17 @@ export function useUserPreferences(options: { enabled?: boolean } = {}) {
 		}
 		return effective;
 	}, [query.data, userId, generation, revision]);
-	return { ...query, data, queryKey };
+	// A successful GET can render once before hydrate() has overlaid local choices
+	// and pending edits. That raw projection is not a valid layout input.
+	const appearanceReady = !!data && appearanceStore.getUserId() === userId && appearanceStore.ready;
+	return {
+		...query,
+		data,
+		queryKey,
+		appearanceReady,
+		hasToken: auth.hasToken,
+		identityFailed: !userId && identity.isError,
+	};
 }
 
 /** Settings editors must load the complete DTO before saving fields absent from the UI view. */

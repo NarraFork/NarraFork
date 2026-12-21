@@ -187,7 +187,7 @@ async function stringifyLarge(
 	};
 	const quoted = async (text: string) => {
 		await emit('"');
-		for (let start = 0; start < text.length; ) {
+		for (let start = 0; start < text.length;) {
 			let end = Math.min(text.length, start + PACKET_CHARS);
 			// Do not split a surrogate pair: JSON.stringify would escape the detached halves.
 			const last = text.charCodeAt(end - 1);

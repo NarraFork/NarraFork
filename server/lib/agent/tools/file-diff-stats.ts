@@ -30,16 +30,10 @@ import {
 /**
  * Input ceiling (chars, both sides summed) for a WHOLE-FILE statistics diff.
  *
- * Deliberately far below `MAX_DIFF_INPUT_CHARS` (240KB): that bound was sized for
- * the render path, where a diff is computed in a browser tab for content the
- * reader is already looking at. This runs on the server's single JS thread — the
- * one carrying every HTTP request, WebSocket frame and the agent loop itself — and
- * a whole-file rewrite is the worst case for Myers' O(N·D). 64KB keeps ordinary
- * source files (well under 2000 lines) served while refusing the pathological
- * ones, which then simply show no figure.
- *
- * Only the whole-file callers pass it. An Edit's `old_string`/`new_string` pair is
- * bounded by what the model wrote and gets the default budget.
+ * Rewrites are the worst case for Myers' O(N·D). Use a smaller budget than
+ * `MAX_DIFF_INPUT_CHARS` for them, both here in the worker and before queueing
+ * in file-diff-stats-worker.ts. A replacement only compares its matched text
+ * with the replacement, and gets the default budget.
  */
 export const MAX_WHOLE_FILE_STATS_CHARS = 64_000;
 

@@ -10,8 +10,8 @@ import type { SerializedDockview } from "dockview-react";
 import {
 	isSameOutlinePanel,
 	normalizeOutlinePanelState,
-	type OutlinePanelState,
 	outlinePanelIdentity,
+	type OutlinePanelState,
 	outlinePanelStateFor,
 	outlinePanelTarget,
 	outlinePanelTitle,

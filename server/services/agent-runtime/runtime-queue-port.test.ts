@@ -9,10 +9,10 @@ import type { PgMailboxRow, PostgresRuntimeQueue } from "./postgres-runtime-queu
 import {
 	bindRuntimeQueue,
 	getRuntimeQueuePort,
-	type RuntimeMailboxRow,
-	type RuntimeMailboxStagingLookup,
 	requireRuntimeQueuePort,
 	resolveRuntimeQueueBackend,
+	type RuntimeMailboxRow,
+	type RuntimeMailboxStagingLookup,
 } from "./runtime-queue-port";
 
 const previous = { write: process.env.NF_WRITE_BACKEND, read: process.env.NF_READ_BACKEND };

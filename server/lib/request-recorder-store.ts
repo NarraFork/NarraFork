@@ -30,6 +30,7 @@ import {
 import { AppError, NotFoundError, ValidationError } from "./errors";
 import { generateId } from "./id";
 import {
+	type RecorderOperation,
 	RECORDING_ARCHIVE_BYTES,
 	RECORDING_CHUNK_BYTES,
 	RECORDING_DOWNLOAD_LEASE_MS,
@@ -40,10 +41,9 @@ import {
 	RECORDING_METADATA_BYTES,
 	RECORDING_SAVE_LIMIT,
 	RECORDING_SEGMENT_BYTES,
+	type RecordingSide,
 	REQUEST_RECORDING_DIR,
 	REQUEST_RECORDING_SAVED_DIR,
-	type RecorderOperation,
-	type RecordingSide,
 } from "./request-recorder-protocol";
 import {
 	sanitizeRecordingDisplayText,

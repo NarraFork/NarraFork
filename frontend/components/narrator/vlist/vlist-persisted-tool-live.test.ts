@@ -59,6 +59,19 @@ describe("retained live bodies across a window replacement", () => {
 		expect(again.messages).toBe(restored.messages);
 	});
 
+	it("does not confuse an unrelated later message with the retained owner", () => {
+		const other = runningToolDoc()[0];
+		other.id = "other";
+		other.toolCalls[0].id = "other-call";
+		const retained = new Map([["tu-1", { ...live, messageId: "m1" }]]);
+		const docs = [...runningToolDoc(), other];
+		pruneRetainedLive(docs, retained);
+		const result = retainedLivePatch(retained)(docs);
+		expect(result.messages[1]).toBe(other);
+		expect(liveFields(result.messages).block?._streamingOutput).toBe(live.output);
+		expect(retainedLivePatch(retained)(result.messages).changed).toBe(false);
+	});
+
 	it("matches a WS-shaped card to its page-shaped replacement through the block's tcId", () => {
 		// Exact-history pages drop the toolCalls relation; enrichment copied its id onto
 		// the block as tcId.
@@ -199,6 +212,17 @@ describe("PersistedToolLiveCoalescer", () => {
 			output: "a\nb\nc",
 			progress: { completed: 1, total: 2 },
 		});
+	});
+
+	it("a trailing frame stays bound when the wire id is reused during a throttle interval", () => {
+		const { coalescer, applied, advance } = harness();
+		const first = { toolUseId: "same", toolCallId: "old", blockId: "old-block" };
+		coalescer.push({ ...first, output: "start" });
+		coalescer.push({ ...first, output: "trailing" });
+		coalescer.push({ toolUseId: "same", toolCallId: "new", output: "other" });
+		advance(400);
+		expect(applied[1]).toEqual({ toolUseId: "same", toolCallId: "new", output: "other" });
+		expect(applied[2]).toEqual({ ...first, output: "trailing" });
 	});
 
 	it("rate-limits each tool independently", () => {

@@ -373,6 +373,32 @@ describe("applyStreamingToolStarted / Completed — lifecycle", () => {
 		expect(streamingToolChunks(store)[0]?._status).toBe("success");
 	});
 
+	it("does not rewrite settled fields on replay or deliver an old completion to a new attempt", () => {
+		const store = createStreamingToolStore();
+		const first = {
+			toolUseId: "same",
+			toolName: "Bash",
+			blockId: "first",
+			toolCallId: "pk",
+			executionAttempt: 1,
+		};
+		applyStreamingToolStarted(store, { ...first, input: { command: "first" } });
+		applyStreamingToolCompleted(store, {
+			...first,
+			status: "success",
+			output: "done",
+			updatedInput: { command: "final" },
+		});
+		const done = store.get("same");
+		expect(applyStreamingToolStarted(store, { ...first, input: { command: "stale" } })).toBe(false);
+		expect(store.get("same")).toBe(done);
+		const second = { ...first, blockId: "second", toolCallId: "new", executionAttempt: 2 };
+		expect(applyStreamingToolStarted(store, second)).toBe(true);
+		expect(store.get("same")?._output).toBeUndefined();
+		expect(applyStreamingToolCompleted(store, { ...first, status: "fail" })).toBe(false);
+		expect(store.get("same")?._status).toBe("initializing");
+	});
+
 	it("creates the entry when executing arrives for an unknown tool", () => {
 		// Deliberately unlike `applyStreamingToolOutput`, which ignores unknown ids:
 		// out-of-order delivery makes this the FIRST frame for a tool, so discarding it

@@ -6,11 +6,7 @@
  */
 
 export type { DockviewSurfaceProps } from "./DockviewSurface";
-export {
-	DOCKVIEW_THEME_CLASS,
-	DockviewSurface,
-	useDockviewSurfaceId,
-} from "./DockviewSurface";
+export { DOCKVIEW_THEME_CLASS, DockviewSurface, useDockviewSurfaceId } from "./DockviewSurface";
 export {
 	DEFAULT_THRESHOLDS,
 	type DropIndicator,

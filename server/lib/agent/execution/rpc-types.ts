@@ -81,21 +81,10 @@ export type RpcMethod = ExecutorMethod;
 export type RpcRequestFrame = Omit<RequestFrame, "method"> & { method: RpcMethod };
 
 export type ServerToDeviceFrame =
-	| AuthChallengeFrame
-	| HelloAckFrame
-	| RpcRequestFrame
-	| CancelFrame
-	| PingFrame
-	| PongFrame;
+	AuthChallengeFrame | HelloAckFrame | RpcRequestFrame | CancelFrame | PingFrame | PongFrame;
 
 export type DeviceToServerFrame =
-	| AuthInitFrame
-	| AuthProofFrame
-	| HelloFrame
-	| StreamFrame
-	| ResultFrame
-	| PingFrame
-	| PongFrame;
+	AuthInitFrame | AuthProofFrame | HelloFrame | StreamFrame | ResultFrame | PingFrame | PongFrame;
 
 // ── Method param/result payloads ───────────────────────────────────────────
 //

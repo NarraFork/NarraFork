@@ -20,10 +20,10 @@ import {
 } from "../../hooks/useOutline";
 import { formatFullLocaleDateTime, formatSmartTime } from "../../lib/format";
 import type { OutlineBlockSearch } from "../../lib/outline-view";
-import classes from "./Outline.module.css";
+import { outlineBlockTarget, OutlineLink } from "./outline-nav";
 import { OutlineLockSection, OutlinePendingList, pendingFor } from "./OutlinePendingPanel";
 import { commitActorLabel } from "./OutlineTimeline";
-import { OutlineLink, outlineBlockTarget } from "./outline-nav";
+import classes from "./Outline.module.css";
 
 type SideTab = "backlinks" | "history" | "pending";
 

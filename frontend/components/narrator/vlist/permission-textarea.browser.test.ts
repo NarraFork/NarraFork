@@ -26,8 +26,8 @@
  *     round 1 S2: the modal portals out of the transcript, but context followed it);
  *   - the zero-DOM copies' stand-in boxes paint the live textarea's text, letter spacing included.
  *
- * The AskUserQuestion card is checked by its textarea only: the vlist reserves nothing for it
- * (its height stays on the dynamic path), and its header, options and buttons are Mantine's own.
+ * The AskUserQuestion banner also runs in its measured L1 card, to prove that its
+ * controls remain reachable even when the content is taller than the viewport.
  *
  * This suite owns only an ephemeral static server and browser: it never touches NarraFork.
  */
@@ -284,6 +284,19 @@ test("an async question's form follows the transcript; its summary's Details mod
 	expect(modal.textareas[0]?.line).toBeCloseTo(18.6, 5);
 	expect(modal.textareas[0]?.minHeight).toBe(30);
 	expect(modal.textareas[0]?.painted).toBe(30);
+	expect(errors).toEqual([]);
+}, 60_000);
+
+test("L1: a long blocking question scrolls to a working submit without moving the next row", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.submitLongQuestion(),
+	);
+	expect(result.height).toBe(result.predicted);
+	expect(result.scrolled).toBe(true);
+	expect(result.visible).toBe(true);
+	expect(result.submission).toBe("req-ask:SQLite");
+	expect(result.after).toBe(result.before);
 	expect(errors).toEqual([]);
 }, 60_000);
 

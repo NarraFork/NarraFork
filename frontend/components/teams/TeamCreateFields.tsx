@@ -11,8 +11,8 @@ import { Stack, Textarea, TextInput } from "@mantine/core";
 import { TEAM_NAME_MAX_LENGTH } from "@shared/project-teams";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { TeamBaseBranchField } from "./TeamBaseBranchField";
 import { type BaseBranchesState, checkTeamDraft, draftBaseBranch } from "./team-draft";
+import { TeamBaseBranchField } from "./TeamBaseBranchField";
 
 export interface TeamDraft {
 	name: string;

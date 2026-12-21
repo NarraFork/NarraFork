@@ -11,9 +11,9 @@ import {
 import { PathRulesPopover } from "../interaction/PathRulesPopover";
 import { narratorToolbarItem } from "./narrator-toolbar-items";
 import {
+	useHeaderToolbar,
 	type UseHeaderToolbarOptions,
 	type UseHeaderToolbarResult,
-	useHeaderToolbar,
 } from "./use-header-toolbar";
 
 let root: Root;

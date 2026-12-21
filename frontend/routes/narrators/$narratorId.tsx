@@ -49,8 +49,8 @@ const BotChatPage = lazy(() =>
 import { FocusChatHost } from "../../components/narrator/dock/FocusChatHost";
 import { NarratorDock } from "../../components/narrator/dock/NarratorDock";
 import { NarratorDockProvider } from "../../components/narrator/dock/NarratorDockContext";
-import { TeamSessionProvider } from "../../components/teams/TeamSessionProvider";
 import { teamSessionTarget } from "../../components/teams/team-session-context";
+import { TeamSessionProvider } from "../../components/teams/TeamSessionProvider";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import { useMobileTerminalDrawerOpen } from "../../hooks/useMobileTerminalDrawerOpen";
 import { useNarrator } from "../../hooks/useNarrator";
@@ -144,7 +144,7 @@ function NarratorDetailPage() {
 		return () => controller.abort();
 	}, [narratorId]);
 	const router = useRouter();
-	// biome-ignore lint/suspicious/noExplicitAny: loose search params
+	// loose search params
 	const search = useSearch({ strict: false }) as any;
 	const from = search?.from as string | undefined;
 	const workspaceId = search?.workspaceId as string | undefined;
@@ -166,37 +166,37 @@ function NarratorDetailPage() {
 		isLoading: narratorLoading,
 	} = useNarrator(narratorId);
 	const { t: tns } = useTranslation("narrators");
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isSubagent = !!(narrator as any)?.variant?.startsWith("subagent:");
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isScheduled = Array.isArray((narrator as any)?.traits)
-		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		? // dynamic JSON structure
 			((narrator as any).traits as string[]).includes("scheduled")
 		: false;
 	// A bot's page is its conversation. The transcript is the monitor: a view of the same
 	// narrator kept in the URL (linkable, left with Back), never a change to the bot. A
 	// deep link to a transcript message means the monitor too.
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isBot = Array.isArray((narrator as any)?.traits)
-		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		? // dynamic JSON structure
 			((narrator as any).traits as string[]).includes("bot")
 		: false;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isModelTrace = Array.isArray((narrator as any)?.traits)
-		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		? // dynamic JSON structure
 			((narrator as any).traits as string[]).includes("modeltrace")
 		: false;
 	// Still a coordinator: a team visit is the team's only while the session is one. Unknown (false)
 	// until the session is read, when nothing is registered anyway.
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isTeamCoordinator = Array.isArray((narrator as any)?.traits)
-		? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		? // dynamic JSON structure
 			((narrator as any).traits as string[]).includes("team")
 		: false;
 	const monitoring = search?.view === "monitor" || !!highlightMessageId;
 	// A coordinator's own page hosts its team: the dock's team panels, the badge's popover, and
 	// the conversation's team mode (Team calls as chips, team events as dividers).
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const narratorTeamFields = narrator as any;
 	const teamTargetProjectId = teamSessionTarget(narratorTeamFields, narratorId, {
 		remote: REMOTE_BUILD,
@@ -219,7 +219,7 @@ function NarratorDetailPage() {
 	const [teamArrival, setTeamArrival] = useState({ narratorId, team: teamArrivalNow });
 	if (teamArrival.narratorId !== narratorId) setTeamArrival({ narratorId, team: teamArrivalNow });
 	const arrivedAtTeam = teamArrival.narratorId === narratorId ? teamArrival.team : teamArrivalNow;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const legacyParentNarratorId = (narrator as any)?.parentNarratorId as string | null | undefined;
 	// Authorized navigation-only metadata never triggers parent detail/Git discovery.
 	const navigationSummary = narrator?.navigationSummary as
@@ -238,9 +238,9 @@ function NarratorDetailPage() {
 	const narratorStatus = narrator?.status;
 	const narratorSubstatus = useMemo(
 		() =>
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			Array.isArray((narrator as any)?.substatus)
-				? // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				? // dynamic JSON structure
 					((narrator as any).substatus as unknown[]).filter(
 						(tag): tag is string => typeof tag === "string",
 					)
@@ -340,14 +340,17 @@ function NarratorDetailPage() {
 	}, [narratorId]);
 
 	// Badges need only the lightweight ACL/count snapshot, never terminal entities.
-	const { data: uiSummary } = useNarratorUiSummary(narratorId);
+	// The route renders neither badge nor terminal actions until detail resolves.
+	// Avoid opening an HTTP read just to cancel it on the first WS connection.
+	const summaryId = narrator && !narratorError && (!isBot || monitoring) ? narratorId : "";
+	const { data: uiSummary } = useNarratorUiSummary(summaryId);
 	const runningCount = uiSummary?.activeTerminalCount ?? 0;
 	const hasRunningTerminal = runningCount > 0;
 	const { mutate: createTerminal } = useCreateNarratorTerminal(narratorId);
 	const terminalCapability = useTerminalCapability();
 	// Only a viewer known to have write access gets an auto-created terminal: not a read-only
 	// one (the server would refuse it), and not before the answer has arrived.
-	const canOpenTerminals = useCanOpenTerminals(narratorId);
+	const canOpenTerminals = useCanOpenTerminals(summaryId);
 	const terminalSupported = terminalCapability.supported && canOpenTerminals === true;
 
 	// Terminal drawer for mobile
@@ -457,7 +460,7 @@ function NarratorDetailPage() {
 		navigate({
 			to: "/narrators/$narratorId",
 			params: { narratorId },
-			// biome-ignore lint/suspicious/noExplicitAny: loose search params
+			// loose search params
 			search: (previous: any) => {
 				const { team: _team, project: _project, ...rest } = previous ?? {};
 				return rest;
@@ -653,9 +656,9 @@ function NarratorDetailPage() {
 					key={narratorId}
 					narratorId={narratorId}
 					title={narratorTitle}
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					handle={(narrator as any).handle as string | null | undefined}
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					avatarImageId={(narrator as any).avatarImageId as string | null | undefined}
 					status={narratorStatus}
 					substatus={narratorSubstatus}

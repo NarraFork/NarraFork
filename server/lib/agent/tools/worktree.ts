@@ -1,11 +1,22 @@
 import { createHash } from "node:crypto";
-import { type WorktreeCreateResult, worktreeListPreview } from "@shared/narrator-worktrees";
+import {
+	type WorktreeCreateResult,
+	worktreeListPreview,
+	type WorktreeRemovalPlan,
+} from "@shared/narrator-worktrees";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { z } from "zod/v4";
 import type { NarratorPrincipal } from "../../../services/narrator-acl";
 import type { NarratorWorktreeService } from "../../../services/narrator-worktree-service";
+import { agentRemovalRefusal } from "../../../services/worktree-removal-decision";
+import { automaticRemovalEligible } from "../../../services/worktree-removal-plan";
 import { AppError } from "../../errors";
-import { worktreeCreateSchema, worktreeListSchema } from "../../validators/narrator-worktrees";
+import {
+	worktreeCreateSchema,
+	worktreeListSchema,
+	worktreeRemovalPlanSchema,
+} from "../../validators/narrator-worktrees";
+import { targetPathSemantics } from "../execution/path-semantics";
 import { ensureNonEmptySchema, zodToJsonSchema } from "../tool-registry";
 import type { ToolContext, ToolDefinition } from "../types";
 
@@ -192,6 +203,15 @@ export const getWorktreeOperationParameters = z.strictObject({
 			"Copy the operationId returned by CreateWorktree or AttachWorktree. Never invent one.",
 		),
 });
+export const removeWorktreeParameters = z.strictObject({
+	path: worktreeRemovalPlanSchema.shape.path.describe(
+		"Exact absolute worktree path from ListWorktrees, not a branch name.",
+	),
+	preview: z
+		.boolean()
+		.optional()
+		.describe("Set true to inspect blockers and effects without deleting anything."),
+});
 
 /** This error is produced before execution, including by the shared executor. */
 function formatWorktreeValidationError(error: z.ZodError): string {
@@ -208,7 +228,7 @@ function formatWorktreeValidationError(error: z.ZodError): string {
 		},
 		dispatched: false,
 		nextAction:
-			"Correct the arguments and call this tool again. Creation requires branchName and destinationPath; recovery requires the returned operationId.",
+			"Correct the arguments and call this tool again. Creation requires branchName and destinationPath; recovery requires operationId; removal requires path.",
 	});
 }
 
@@ -219,7 +239,7 @@ function agentInputJsonSchema(parameters: z.ZodType, needsCompatibilityParameter
 }
 type AgentWorktreeService<Principal> = Pick<
 	NarratorWorktreeService<Principal>,
-	"list" | "create" | "getOperation"
+	"list" | "create" | "getOperation" | "planRemoval" | "remove"
 >;
 
 /** Intent-only inputs. Concurrency and receipt identities are frozen host data, not model input. */
@@ -252,155 +272,253 @@ export function createAgentWorktreeTools<Principal>(
 			description:
 				"Read and reconcile an existing worktree operation using its returned operationId. Never creates a worktree or dispatches a creation command. Recovery requires the original actor, local device, repository and currently authorized destination scope. A missing receipt or unknown outcome is not permission to recreate or clean up.",
 		},
+		{
+			name: "RemoveWorktree",
+			parameters: removeWorktreeParameters,
+			description:
+				"Inspect (preview:true) or retire one explicitly requested clean, registered local Git worktree. Use the exact absolute path from ListWorktrees. Only eligible clean worktrees may be removed under an explicit full grant or bypass mode. Other allowed removals need approval. Preview is not authorization. Keeps the branch but deletes ignored files and relocates inactive dependents. Switch out of the target first. Never force, batch, or bypass a blocker via shell.",
+		},
 	];
-	return definitions.map(
-		({ name, parameters, description }): ToolDefinition => ({
-			name,
-			description,
-			parameters,
-			rawJsonSchema: agentInputJsonSchema(parameters, name === "ListWorktrees"),
-			formatValidationError: formatWorktreeValidationError,
-			executionRouting: {
-				kind: "single",
-				resolve: (input) => ({
-					key: "worktree",
-					operation: name === "CreateWorktree" || name === "AttachWorktree" ? "write" : "read",
-					...(name === "CreateWorktree" || name === "AttachWorktree"
-						? { path: String(input.destinationPath ?? "") }
-						: {}),
-				}),
-			},
-			async execute(args, ctx) {
-				let operationId: string | undefined;
-				let enteredService = false;
-				try {
-					const input = parameters.safeParse(args);
-					if (!input.success)
-						return { isError: true, output: formatWorktreeValidationError(input.error) };
-					ctx.assertWorkspaceCurrent?.();
-					const workspace = ctx.workspaceContext;
-					if (
-						!workspace ||
-						workspace.deviceId !== "local" ||
-						(ctx.executionTarget && ctx.executionTarget.deviceId !== "local") ||
-						!workspace.git?.workspaceKey ||
-						!workspace.git.repositoryKey ||
-						!Number.isSafeInteger(workspace.revision) ||
-						workspace.revision < 0
-					)
-						throw new AppError(
-							"A frozen local Git workspace context is required; refresh the session before retrying.",
-							409,
-							"WORKTREE_CONTEXT_REQUIRED",
-						);
-					const principal = await principalOf(ctx);
-					if (name === "ListWorktrees") {
-						enteredService = true;
-						const { confirm: _confirm, ...query } = listParameters.parse(input.data);
-						const result = await service.list(
-							principal,
-							ctx.narratorId,
-							{ ...query, workspaceKey: workspace.git.workspaceKey },
-							ctx.signal,
-						);
-						return {
-							output: JSON.stringify(result),
-							metadata: { workspaceWorktrees: worktreeListPreview(result) },
-						};
-					}
-					if (name === "GetWorktreeOperation") {
-						operationId = (input.data as { operationId: string }).operationId;
-						enteredService = true;
-						const result = await service.getOperation(
-							principal,
-							ctx.narratorId,
-							operationId,
-							ctx.signal,
-						);
-						return operationResult(operationId, result);
-					}
-					if (!ctx.userId)
-						throw new AppError(
-							"An authenticated actor is required",
-							403,
-							"WORKTREE_ACTOR_REQUIRED",
-						);
-					const intent = input.data as z.infer<typeof createWorktreeParameters>;
-					// Resolved before Git runs: an impossible switch must not leave a worktree behind.
-					const switchDirectory =
-						intent.switchToWorktree === true ? requireSwitchDirectory(ctx, workspace) : undefined;
-					const request = {
-						workspaceKey: workspace.git.workspaceKey,
-						expectedRevision: workspace.revision,
-						destinationPath: intent.destinationPath,
-						branch: {
-							kind: name === "CreateWorktree" ? ("new" as const) : ("existing" as const),
-							name: intent.branchName,
-						},
-						...(name === "CreateWorktree" ? { baseRef: intent.baseRef ?? "HEAD" } : {}),
+	return definitions.map(({ name, parameters, description }): ToolDefinition => ({
+		name,
+		description,
+		parameters,
+		rawJsonSchema: agentInputJsonSchema(parameters, name === "ListWorktrees"),
+		formatValidationError: formatWorktreeValidationError,
+		executionRouting: {
+			kind: "single",
+			resolve: (input) => {
+				if (name === "RemoveWorktree")
+					return {
+						key: "worktree",
+						operation: input.preview === true ? "read" : "write",
+						path: String(input.path ?? ""),
 					};
-					// Logical operation identity survives new provider tool-call IDs. Never use live context here.
-					operationId = `wt1_${createHash("sha256")
-						.update(
-							JSON.stringify([
-								"worktree-intent-v1",
-								ctx.narratorId,
-								ctx.userId,
-								workspace.deviceId,
-								workspace.git.repositoryKey,
-								request.workspaceKey,
-								request.expectedRevision,
-								request.branch.kind,
-								request.branch.name,
-								request.destinationPath,
-								request.baseRef ?? null,
-							]),
-						)
-						.digest("hex")}`;
+				return name === "CreateWorktree" || name === "AttachWorktree"
+					? { key: "worktree", operation: "write", path: String(input.destinationPath ?? "") }
+					: { key: "worktree", operation: "read" };
+			},
+		},
+		async execute(args, ctx) {
+			let operationId: string | undefined;
+			let enteredService = false;
+			try {
+				const input = parameters.safeParse(args);
+				if (!input.success)
+					return { isError: true, output: formatWorktreeValidationError(input.error) };
+				ctx.assertWorkspaceCurrent?.();
+				const workspace = ctx.workspaceContext;
+				if (
+					!workspace ||
+					workspace.deviceId !== "local" ||
+					(ctx.executionTarget && ctx.executionTarget.deviceId !== "local") ||
+					!workspace.git?.workspaceKey ||
+					!workspace.git.repositoryKey ||
+					!Number.isSafeInteger(workspace.revision) ||
+					workspace.revision < 0
+				)
+					throw new AppError(
+						"A frozen local Git workspace context is required; refresh the session before retrying.",
+						409,
+						"WORKTREE_CONTEXT_REQUIRED",
+					);
+				const principal = await principalOf(ctx);
+				if (name === "ListWorktrees") {
 					enteredService = true;
-					const result = await service.create(
+					const { confirm: _confirm, ...query } = listParameters.parse(input.data);
+					const result = await service.list(
 						principal,
 						ctx.narratorId,
-						{ ...request, requestId: operationId },
+						{ ...query, workspaceKey: workspace.git.workspaceKey },
 						ctx.signal,
 					);
-					return operationResult(
-						operationId,
-						result,
-						switchDirectory
-							? await switchToCreatedWorktree(switchDirectory, workspace, result, operationId)
-							: undefined,
-					);
-				} catch (cause) {
-					const code = cause instanceof AppError ? cause.code : "WORKTREE_REQUEST_FAILED";
 					return {
-						isError: true,
-						output: JSON.stringify({
-							...(operationId ? { operationId } : {}),
-							error: {
-								code,
-								message:
-									cause instanceof AppError
-										? cause.message.slice(0, 1024)
-										: "Worktree request failed; the execution outcome is not established.",
-							},
-							...(!enteredService ? { dispatched: false } : {}),
-							nextAction:
-								code === "WORKTREE_REQUEST_NOT_FOUND"
+						output: JSON.stringify(result),
+						metadata: { workspaceWorktrees: worktreeListPreview(result) },
+					};
+				}
+				if (name === "GetWorktreeOperation") {
+					operationId = (input.data as { operationId: string }).operationId;
+					enteredService = true;
+					const result = await service.getOperation(
+						principal,
+						ctx.narratorId,
+						operationId,
+						ctx.signal,
+					);
+					return operationResult(operationId, result);
+				}
+				if (!ctx.userId)
+					throw new AppError("An authenticated actor is required", 403, "WORKTREE_ACTOR_REQUIRED");
+				if (name === "RemoveWorktree") {
+					const { path, preview } = input.data as z.infer<typeof removeWorktreeParameters>;
+					assertRemovalContext(ctx, workspace, path, preview === true);
+					const request = { workspaceKey: workspace.git.workspaceKey, path };
+					if (preview) {
+						const plan = await service.planRemoval(principal, ctx.narratorId, request, ctx.signal);
+						return { output: removalPreview(plan) };
+					}
+					const assertPermission = ctx.assertFinalExecutionPermission;
+					const authority = ctx.worktreeRemovalAuthorization;
+					if (!assertPermission || !authority || authority.path !== path || !authority.digest)
+						throw new AppError(
+							"Removal requires a current, plan-bound authorization.",
+							403,
+							"WORKTREE_APPROVAL_REQUIRED",
+						);
+					enteredService = true;
+					const result = await service.remove(
+						principal,
+						ctx.narratorId,
+						{ ...request, planDigest: authority.digest, expectedRevision: workspace.revision },
+						ctx.signal,
+						(plan) => {
+							const refusal = agentRemovalRefusal(plan);
+							if (refusal) throw refusal;
+						},
+						{ ...authority, kind: "standalone", assertCurrent: assertPermission },
+					);
+					return { isError: result.outcome === "failed", output: JSON.stringify(result) };
+				}
+				const intent = input.data as z.infer<typeof createWorktreeParameters>;
+				// Resolved before Git runs: an impossible switch must not leave a worktree behind.
+				const switchDirectory =
+					intent.switchToWorktree === true ? requireSwitchDirectory(ctx, workspace) : undefined;
+				const request = {
+					workspaceKey: workspace.git.workspaceKey,
+					expectedRevision: workspace.revision,
+					destinationPath: intent.destinationPath,
+					branch: {
+						kind: name === "CreateWorktree" ? ("new" as const) : ("existing" as const),
+						name: intent.branchName,
+					},
+					...(name === "CreateWorktree" ? { baseRef: intent.baseRef ?? "HEAD" } : {}),
+				};
+				// Logical operation identity survives new provider tool-call IDs. Never use live context here.
+				operationId = `wt1_${createHash("sha256")
+					.update(
+						JSON.stringify([
+							"worktree-intent-v1",
+							ctx.narratorId,
+							ctx.userId,
+							workspace.deviceId,
+							workspace.git.repositoryKey,
+							request.workspaceKey,
+							request.expectedRevision,
+							request.branch.kind,
+							request.branch.name,
+							request.destinationPath,
+							request.baseRef ?? null,
+						]),
+					)
+					.digest("hex")}`;
+				enteredService = true;
+				const result = await service.create(
+					principal,
+					ctx.narratorId,
+					{ ...request, requestId: operationId },
+					ctx.signal,
+				);
+				return operationResult(
+					operationId,
+					result,
+					switchDirectory
+						? await switchToCreatedWorktree(switchDirectory, workspace, result, operationId)
+						: undefined,
+				);
+			} catch (cause) {
+				const code = cause instanceof AppError ? cause.code : "WORKTREE_REQUEST_FAILED";
+				return {
+					isError: true,
+					output: JSON.stringify({
+						...(operationId ? { operationId } : {}),
+						error: {
+							code,
+							message:
+								cause instanceof AppError
+									? cause.message.slice(0, 1024)
+									: "Worktree request failed; the execution outcome is not established.",
+						},
+						...(!enteredService ? { dispatched: false } : {}),
+						nextAction:
+							name === "RemoveWorktree"
+								? "Inspect this path with preview:true. Resolve blockers in the worktree dialog; never force or remove the directory manually."
+								: code === "WORKTREE_REQUEST_NOT_FOUND"
 									? "No receipt was found. Verify the original operationId; do not infer that creation never happened."
 									: code === "WORKTREE_SWITCH_UNSUPPORTED"
 										? "Nothing was created. Retry without switchToWorktree, or call SwitchWorkingDirectory from a switch-capable primary narrator after creation."
 										: operationId
 											? "Do not recreate or clean up. Query GetWorktreeOperation with this operationId; restore the original authorized scope if recovery is denied."
 											: "Check arguments, authorization and the current workspace; refresh the session if its context is stale.",
-						}),
-					};
-				}
-			},
-		}),
-	);
+					}),
+				};
+			}
+		},
+	}));
 }
 
+function assertRemovalContext(
+	ctx: ToolContext,
+	workspace: WorkspaceContext,
+	path: string,
+	preview: boolean,
+) {
+	if (
+		!workspace.capabilities.switchDirectory ||
+		ctx.parentNarratorId ||
+		ctx.bot ||
+		ctx.scheduledTaskId
+	)
+		throw new AppError(
+			"Use an interactive local primary session to retire a worktree.",
+			403,
+			"WORKTREE_REMOVAL_UNSUPPORTED",
+		);
+	const paths = targetPathSemantics(workspace.pathFlavor);
+	const root = workspace.git?.rootPath;
+	if (
+		!root ||
+		!paths.isAbsolute(path) ||
+		paths.normalize(path) !== path ||
+		/\p{Cc}/u.test(path) ||
+		!paths.contains(root, path)
+	)
+		throw new AppError(
+			"Copy the absolute path from ListWorktrees in the main checkout.",
+			400,
+			"INVALID_WORKTREE_PATH",
+		);
+	if (!preview && paths.contains(path, workspace.cwd))
+		throw new AppError(
+			"SwitchWorkingDirectory to the main checkout before removing this worktree.",
+			409,
+			"WORKTREE_REMOVAL_BUSY",
+		);
+}
+
+function removalPreview(plan: WorktreeRemovalPlan): string {
+	const refusal = agentRemovalRefusal(plan);
+	// The model needs counts and kinds, not titles or identities of other people's sessions.
+	const { worktree, inventory, blockers, confirmations, dependents } = plan;
+	return JSON.stringify({
+		preview: true,
+		worktree: { ...worktree, ignoredSamples: undefined },
+		decision: refusal
+			? "blocked"
+			: automaticRemovalEligible(plan, "standalone")
+				? "policy"
+				: "approval",
+		recovery: plan.recovery,
+		inventory,
+		confirmations,
+		dependents: dependents.map(({ kind, status, running }) => ({ kind, status, running })),
+		blockers: blockers.map(({ code, params }) => ({ code, params })),
+		canRemove: !refusal,
+		nextAction:
+			refusal?.message ??
+			"Use this exact path for removal. Permission is checked again at execution. The branch will be kept.",
+	});
+}
 /** Whether the requested switch happened, and why not when it did not. */
 interface WorktreeSwitchOutcome {
 	switched: boolean;
@@ -504,6 +622,14 @@ export const agentWorktreeTools = createAgentWorktreeTools<NarratorPrincipal>(
 			(
 				await import("../../../services/narrator-worktree-runtime")
 			).narratorWorktreeService.getOperation(...args),
+		planRemoval: async (...args) =>
+			(
+				await import("../../../services/narrator-worktree-runtime")
+			).narratorWorktreeService.planRemoval(...args),
+		remove: async (...args) =>
+			(await import("../../../services/narrator-worktree-runtime")).narratorWorktreeService.remove(
+				...args,
+			),
 	},
 	async (ctx) =>
 		(await import("../../../services/narrator-worktree-runtime")).narratorWorktreePrincipalForTool(

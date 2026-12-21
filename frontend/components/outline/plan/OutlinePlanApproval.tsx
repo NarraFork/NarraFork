@@ -48,13 +48,14 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../../hooks/useNarrator";
 import { useOutlinePlanDiff } from "../../../hooks/useOutline";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { outlineTargetHref } from "../../../lib/outline-href";
 import { useOutlineOpener } from "../../../lib/outline-opener";
 import type { PendingPermission } from "../../../types/narrator";
 import { MESSAGE_SELECTION_IGNORE_ATTR } from "../../narrator/message/MessageSelectionCtx";
 import { type PermButton, PermButtonBar } from "../../narrator/permission/PermButtonBar";
 import { usePermissionTextareaStyle } from "../../narrator/permission/permission-textarea-typography";
+import type { AttentionDecisionEvents } from "../../narrator/question/GlobalQuestionInbox";
 import { PermEnterHintCtx } from "../../narrator/tool-call/tool-call-contexts";
 import { OutlinePlanDiffModal } from "./OutlinePlanDiffModal";
 
@@ -93,9 +94,11 @@ function useDelegateOptions(narratorId: string, enabled: boolean) {
 export function OutlinePlanApproval({
 	permission,
 	readOnly,
+	attention,
 }: {
 	permission: PendingPermission;
 	readOnly: boolean;
+	attention?: AttentionDecisionEvents;
 }) {
 	const { t } = useTranslation("narrator");
 	const submission = useMemo(
@@ -113,7 +116,7 @@ export function OutlinePlanApproval({
 	const isActive = permission.id === activePermissionId;
 	// In the transcript the feedback box paints the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
-	const [feedback, setFeedback] = useState("");
+	const [feedback, setFeedback] = useState(() => attention?.readDraft() ?? "");
 	const [diffOpen, setDiffOpen] = useState(false);
 	const [lockOpen, setLockOpen] = useState(false);
 	const [delegate, setDelegate] = useState<string | null>(null);
@@ -177,19 +180,25 @@ export function OutlinePlanApproval({
 	};
 
 	const decide = async (action: "return" | "draft" | "lock", withCompact = false) => {
-		if (busy) return;
+		if (busy || readOnly) return;
 		setBusy(true);
 		setError(null);
+		attention?.onBusyChange(true);
 		try {
-			await api.decideOutlinePlan(permission.id, {
+			const result = await api.decideOutlinePlan(permission.id, {
 				action,
 				...(feedback.trim() ? { feedback: feedback.trim() } : {}),
 				...(action === "lock" ? { delegate } : {}),
 				seenSeq,
 				...(action !== "return" && withCompact ? { compactAfter: true } : {}),
 			});
+			if (!result.ok) {
+				setError(t("outlinePlan.failed"));
+				return;
+			}
 			closeLock();
 			closeDiff();
+			attention?.onDecided(action === "return" ? "deny" : "allow");
 		} catch (err) {
 			if (
 				err instanceof ApiError &&
@@ -207,6 +216,8 @@ export function OutlinePlanApproval({
 			}
 		} finally {
 			setBusy(false);
+			attention?.refresh();
+			attention?.onBusyChange(false);
 		}
 	};
 
@@ -395,12 +406,15 @@ export function OutlinePlanApproval({
 				size="xs"
 				placeholder={t("outlinePlan.feedbackPlaceholder")}
 				value={feedback}
-				onChange={(e) => setFeedback(e.currentTarget.value)}
+				onChange={(e) => {
+					setFeedback(e.currentTarget.value);
+					attention?.writeDraft(e.currentTarget.value);
+				}}
 				autosize
 				minRows={1}
 				maxRows={3}
 				mb="xs"
-				disabled={readOnly}
+				disabled={readOnly || busy}
 				styles={textareaStyle ? { input: textareaStyle } : undefined}
 				data-testid="outline-plan-feedback"
 			/>

@@ -92,9 +92,8 @@ describe("vlist math extraction preserves price tables", () => {
 	});
 
 	it("keeps the table through the incremental streaming path", async () => {
-		const { getStreamingPreparedBlocks, resetStreamingBlockCache } = await import(
-			"./streaming-block-cache"
-		);
+		const { getStreamingPreparedBlocks, resetStreamingBlockCache } =
+			await import("./streaming-block-cache");
 		resetStreamingBlockCache();
 		// Feed the body in small append-only chunks, as a token stream does.
 		for (let end = 5; end < PRICE_TABLE_MD.length; end += 5) {

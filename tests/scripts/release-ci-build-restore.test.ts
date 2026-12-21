@@ -35,7 +35,6 @@ import {
 } from "../../scripts/lib/ci-release-types";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 import { MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
-
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
 

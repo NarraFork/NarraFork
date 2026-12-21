@@ -18,6 +18,8 @@ import type {
 export interface ResolvedExecutionPolicy extends CompiledExecutionPolicy {
 	readonly narratorId: string;
 	readonly ownerNarratorId: string;
+	/** The bounded source chain already read by the policy Worker, including this narrator. */
+	readonly inheritedNarratorIds?: readonly string[];
 	readonly projectId: string | null;
 	readonly projectGitPath: string | null;
 	readonly revision: string;
@@ -162,13 +164,14 @@ function compiledRevision(
 		.digest("hex");
 }
 
-async function compileLoadedPolicy(
+/** Compile exactly the caller's snapshot, without consulting a repository or advisory cache. */
+export async function compileExecutionPolicySnapshot(
 	loaded: LoadedExecutionPolicy,
 	context: ExecutionTargetContext | null,
 	presets: readonly ExecutionPolicyPreset[],
-	revision: string,
-	signal: AbortSignal,
-): Promise<ResolvedExecutionPolicy> {
+	signal = new AbortController().signal,
+): Promise<CompiledExecutionPolicy> {
+	signal.throwIfAborted();
 	const effectiveRules =
 		presets.length === 0
 			? loaded
@@ -178,11 +181,22 @@ async function compileLoadedPolicy(
 				);
 	const selected = compileExecutionPolicy(effectiveRules, context);
 	const canonicalRules = await canonicalizeCompiledRules(selected, context, signal);
-	const compiled = compileExecutionPolicy(canonicalRules, context);
+	return compileExecutionPolicy(canonicalRules, context);
+}
+
+async function compileLoadedPolicy(
+	loaded: LoadedExecutionPolicy,
+	context: ExecutionTargetContext | null,
+	presets: readonly ExecutionPolicyPreset[],
+	revision: string,
+	signal: AbortSignal,
+): Promise<ResolvedExecutionPolicy> {
+	const compiled = await compileExecutionPolicySnapshot(loaded, context, presets, signal);
 	return Object.freeze({
 		...compiled,
 		narratorId: loaded.narratorId,
 		ownerNarratorId: loaded.ownerNarratorId,
+		inheritedNarratorIds: loaded.inheritedNarratorIds,
 		projectId: loaded.projectId,
 		projectGitPath: loaded.projectGitPath,
 		revision,
@@ -314,7 +328,7 @@ export class ExecutionPolicyEngine {
 		return waitForPolicy(entry, signal);
 	}
 
-	/** Final authorization uses a fresh local policy and never reuses advisory cache entries. */
+	/** Uncached read + compile. Callers holding a snapshot use compileExecutionPolicySnapshot directly. */
 	async compileCurrent(
 		narratorId: string,
 		context: ExecutionTargetContext | null,

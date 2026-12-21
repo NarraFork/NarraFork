@@ -26,9 +26,8 @@ afterAll(() => disposeCanvasStub());
 
 const katexModule = await import("katex");
 const { measureRichInlineStats } = await import("@chenglou/pretext/rich-inline");
-const { parseMarkdownToPreparedBlocks, KATEX_PLACEHOLDER_HEIGHT } = await import(
-	"./parse-markdown"
-);
+const { parseMarkdownToPreparedBlocks, KATEX_PLACEHOLDER_HEIGHT } =
+	await import("./parse-markdown");
 const { typographyMetrics } = await import("./pretext-fonts");
 
 type AnyBlock = ReturnType<typeof parseMarkdownToPreparedBlocks>[number];

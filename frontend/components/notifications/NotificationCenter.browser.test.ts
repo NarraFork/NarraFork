@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Browser, launch } from "puppeteer-core";
+import narratorEn from "../../locales/en/narrator.json";
 
 async function chromePath() {
 	const configured = process.env.NF_TEST_CHROMIUM_PATH ?? process.env.PUPPETEER_EXECUTABLE_PATH;
@@ -23,7 +24,7 @@ const chrome = await chromePath();
 if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavailable");
 
 (chrome ? test : test.skip)(
-	"notification radio clicks and custom-answer focus survive background reconciliation",
+	"notification focus, drafts, layered navigation and accidental repeat clicks in Chrome",
 	async () => {
 		const build = await Bun.build({
 			entrypoints: [join(import.meta.dir, "NotificationCenter.browser-fixture.tsx")],
@@ -65,8 +66,24 @@ if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavail
 			const page = await browser.newPage();
 			page.setDefaultTimeout(5_000);
 			await page.goto(`http://127.0.0.1:${server.port}`, { timeout: 15_000 });
-			await page.locator('[data-attention-id] button[aria-expanded="false"]').click();
+			await page.locator('input[type="search"]').fill("Browser owner");
+			await page.locator("[data-attention-start]").click();
 			await page.waitForSelector('input[type="radio"]');
+			const labels = (selector: string) =>
+				page.$$eval(selector, (nodes) => nodes.map((node) => node.textContent?.trim()));
+			expect(await labels("fieldset button")).toEqual([
+				narratorEn.submitAnswer,
+				narratorEn.moreActions,
+			]);
+			await page.locator('fieldset [aria-haspopup="menu"]').click();
+			await page.waitForSelector('[role="menuitem"]');
+			expect(await labels('[role="menuitem"]')).toEqual([
+				narratorEn.asyncQuestionDismiss,
+				narratorEn.asyncQuestionIgnore,
+			]);
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="menuitem"]', { hidden: true });
+			expect(await page.$("[data-attention-round]")).not.toBeNull();
 			await page.evaluate(() => window.__notificationFixture.refresh());
 			await page.waitForFunction(() => window.__notificationFixture.fetching());
 			expect(await page.$eval("fieldset", (node) => node.disabled)).toBe(false);
@@ -94,6 +111,67 @@ if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavail
 				})),
 			).toEqual({ focused: true, value: "Half an answer and the rest" });
 			await page.evaluate(() => window.__notificationFixture.finish());
+			await page.waitForFunction(() => !window.__notificationFixture.fetching());
+			await page.keyboard.press("Escape");
+			await page.waitForSelector("[data-attention-start]");
+			expect(
+				await page.$eval('input[type="search"]', (input) => (input as HTMLInputElement).value),
+			).toBe("Browser owner");
+			expect(
+				await page.$eval("[data-attention-start]", (button) => document.activeElement === button),
+			).toBe(true);
+			expect(await page.evaluate(() => window.__notificationFixture.closed)).toBe(0);
+			await page.setViewport({ width: 390, height: 650 });
+			await page.locator("[data-attention-start]").click();
+			await page.waitForSelector("textarea");
+			expect(await page.$eval("textarea", (input) => input.value)).toBe(
+				"Half an answer and the rest",
+			);
+			expect(
+				await page.$eval('[role="dialog"]', (drawer) => drawer.scrollWidth <= drawer.clientWidth),
+			).toBe(true);
+			await page.evaluate(() => window.__notificationFixture.back());
+			await page.waitForSelector("[data-attention-start]");
+			expect(await page.evaluate(() => window.__notificationFixture.closed)).toBe(0);
+			// Use Chrome: linkedom runs React's delegated bubble listener before capture.
+			await page.locator('input[type="search"]').fill("Approvals");
+			await page.locator('[data-attention-start="approvals"]').click();
+			await page.waitForSelector('[data-testid="permission-feedback"]');
+			const blocked = await page.evaluate(async () => {
+				const allow = (id: string) =>
+					[
+						...document.querySelectorAll<HTMLButtonElement>(
+							`[data-attention-id="permission:${id}"] fieldset button`,
+						),
+					].find((button) => button.textContent?.trim() === "Allow");
+				const first = allow("first");
+				if (!first) throw new Error("Missing approval button");
+				return new Promise<boolean>((resolve, reject) => {
+					const timer = setTimeout(() => {
+						observer.disconnect();
+						reject(new Error("Missing next card"));
+					}, 3000);
+					const observer = new MutationObserver(() => {
+						const next = allow("second");
+						if (!next) return;
+						observer.disconnect();
+						clearTimeout(timer);
+						resolve(
+							!next.dispatchEvent(
+								new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }),
+							),
+						);
+					});
+					observer.observe(document.body, { childList: true, subtree: true });
+					first.click();
+				});
+			});
+			expect(blocked).toBe(true);
+			expect(await page.evaluate(() => window.__notificationFixture.approvals)).toEqual(["first"]);
+			await page.evaluate(() => window.__notificationFixture.back());
+			await page.waitForSelector('[data-attention-start="approvals"]');
+			await page.evaluate(() => window.__notificationFixture.back());
+			await page.waitForFunction(() => window.__notificationFixture.closed === 1);
 		} finally {
 			await browser?.close();
 			await server.stop(true);

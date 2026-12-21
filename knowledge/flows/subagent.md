@@ -4,6 +4,7 @@ title: 一次子代理委派
 summary: 创建独立会话、选模板和模型、绑定团队工作项，以及用消息办结任务。
 anchors:
   - server/lib/agent/tools/task.ts
+  - server/services/agent-capabilities.ts
   - server/services/subagent-runner.ts
   - server/services/narrator-service.ts
   - server/services/agent-runtime/policy.ts
@@ -19,7 +20,7 @@ keywords:
   - subagent_type
   - 委派深度
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 ---
 # 一次子代理委派
 
@@ -31,6 +32,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 3. 有工作项时，工人第一条消息末尾附开工说明（其他未结束工作项、它们改动的顶层路径与独占路径，只读已存的行，`appendix`）。创建钩子把新会话的真实 ID 记入启动回执元数据，并在有工作项时绑定 worker。绑定失败不得继续运行；工作项的失败收尾与会话启动失败分开处理。
 4. 初始输入和显式任务保存在接收会话一侧。运行以自己的身份和时限启动，不绑定创建者的工具调用为结果或取消目标。来自[定时任务](../automation/scheduled.md)的委派保留宿主登记的任务 ID 与执行主体，用于复核跨会话 Recall 权限，不增加模板的工具权限。创建者拿到回执就可继续工作。
 5. 之后在人或代理发送新消息时，接收者在同一会话中处理。普通消息用 `Send` 回复；收到明确派发的任务后，用 `Send({ resolve: 原任务消息ID, message: "结果" })` 发办结回单。无任务则不产生回单。单独停止、超时、出错或一轮正常结束都不等于任务办结。
+6. 默认继承可委派的能力，`template` 是可选预设。直接父级用 `Agent({ update: 别名或ID, capabilities: { write: true } })` 修改已有会话，用户在子会话「更多工具」中修改或锁定。该控制调用不分配新工作项、不发起运行；要继续派活用 `Send`。
 
 ## 相关
 - [子代理的能力上限、嵌套与资源](../agent/subagents.md)

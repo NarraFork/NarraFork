@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { oauthClients, remoteDevices } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import {
 	intersectOAuthClientPolicies,
 	normalizeOAuthClientPolicy,

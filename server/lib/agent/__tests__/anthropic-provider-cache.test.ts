@@ -136,8 +136,15 @@ async function sendAndCapture(
 	history?: unknown[],
 	tools?: unknown[],
 ): Promise<CapturedRequest> {
+	return sendParams(provider, chatParams(provider, content, history, tools));
+}
+
+async function sendParams(
+	provider: AnthropicProvider,
+	params: ChatParams,
+): Promise<CapturedRequest> {
 	const before = capturedRequests.length;
-	for await (const _event of provider.chat(chatParams(provider, content, history, tools))) {
+	for await (const _event of provider.chat(params)) {
 		// Exhaust the response so the provider completes the real request path.
 	}
 	expect(capturedRequests).toHaveLength(before + 1);
@@ -481,6 +488,157 @@ describe("AnthropicProvider final wire-body cache construction", () => {
 		const blocks = last?.content as WireBlock[];
 		expect(blocks.at(-1)?.type).toBe("tool_result");
 		expect(blocks.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
+	});
+
+	test.each([true, false])(
+		"appends ordered text after a signed tool turn (official=%s)",
+		async (official) => {
+			installFetchCapture();
+			const provider = new AnthropicProvider(config(official));
+			const history = [
+				{ role: "user", content: "read" },
+				{
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "plan", signature: "signed" },
+						{ type: "tool_use", id: "call", name: "Read", input: {} },
+					],
+				},
+				{
+					role: "user",
+					content: [{ type: "tool_result", tool_use_id: "call", content: "result" }],
+				},
+			];
+			const params = chatParams(provider, "", history);
+			params.reasoningEffort = "high";
+			const original = await sendParams(provider, { ...params, history: structuredClone(history) });
+			const before = structuredClone(history);
+			const replay = await sendParams(provider, {
+				...params,
+				conversationId: "independent",
+				promptCacheKey: params.conversationId,
+				replay: { validateCredential: () => true },
+				textOnly: true,
+				additionalMessages: [
+					{ role: "user", content: "first" },
+					{ role: "user", content: "second" },
+				],
+			});
+			expect(history).toEqual(before);
+			expect(original.body.tool_choice).toBeUndefined();
+			expect(replay.body.tool_choice).toEqual({ type: "none" });
+			expect(replay.body.tools).toEqual(original.body.tools);
+			expect(replay.body.system).toEqual(original.body.system);
+			const messages = messagesFrom(original.body);
+			expect(messages[1].content).toContainEqual({
+				type: "thinking",
+				thinking: "plan",
+				signature: "signed",
+			});
+			expect(messagesFrom(replay.body)).toEqual([
+				...messages.slice(0, -1),
+				{
+					role: "user",
+					content: [
+						...(messages[2].content as WireBlock[]),
+						{ type: "text", text: "first" },
+						{ type: "text", text: "second" },
+					],
+				},
+			]);
+			expect(collectCacheControlPaths(replay.body)).toEqual(
+				collectCacheControlPaths(original.body),
+			);
+			if (official) {
+				const key = "x-claude-code-session-id";
+				expect(replay.headers.get(key)).not.toBe(original.headers.get(key));
+				const metadata = replay.body.metadata as { user_id: string };
+				expect(JSON.parse(metadata.user_id).session_id).toBe(replay.headers.get(key));
+			}
+		},
+	);
+
+	test("a compact continuation keeps its breakpoint before a fork's suffix", async () => {
+		installFetchCapture();
+		const provider = new AnthropicProvider(config(true));
+		const history: unknown[] = [];
+		provider.injectSystemPrompt(history, SYSTEM_PROMPT, MODEL);
+		const params = chatParams(provider, "", history);
+		const suffix = { role: "user" as const, content: "summarize" };
+		const onlySuffix = await sendParams(provider, { ...params, additionalMessages: [suffix] });
+		expect(messagesFrom(onlySuffix.body)).toEqual([
+			{ role: "user", content: [{ type: "text", text: suffix.content }] },
+		]);
+		const replay = await sendParams(provider, {
+			...params,
+			compactContinuation: "Continue.",
+			additionalMessages: [suffix],
+		});
+		expect(messagesFrom(replay.body)).toEqual([
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "Continue.", cache_control: { type: "ephemeral" } },
+					{ type: "text", text: suffix.content },
+				],
+			},
+		]);
+	});
+
+	test("keeps a terminal system breakpoint in place before additional user input", async () => {
+		installFetchCapture();
+		const provider = new AnthropicProvider(config(true));
+		const params = chatParams(provider, "", [
+			{ role: "user", content: "request" },
+			{ role: "system", content: "system tail" },
+		]);
+		const original = await sendParams(provider, params);
+		const extended = await sendParams(provider, {
+			...params,
+			additionalMessages: [{ role: "user", content: "new request" }],
+		});
+		expect(extended.body).toEqual({
+			...original.body,
+			messages: [
+				...messagesFrom(original.body),
+				{ role: "assistant", content: [{ type: "text", text: "…" }] },
+				{ role: "user", content: [{ type: "text", text: "new request" }] },
+			],
+		});
+	});
+
+	test("text-only requests reject hosted tools, including inline additions, before dispatch", async () => {
+		installFetchCapture();
+		const provider = new AnthropicProvider(config(true));
+		const hosted = { type: "web_search_20250305", name: "web_search" };
+		const params = { ...chatParams(provider, "test"), textOnly: true };
+		await expect(sendParams(provider, { ...params, tools: [hosted] })).rejects.toThrow(
+			"hosted tools",
+		);
+		const inline = {
+			type: "tool_addition",
+			tool: { type: "tool_definition", definition: { ...hosted, input_schema: {} } },
+		};
+		params.history.push({ role: "system", content: [inline] });
+		await expect(sendParams(provider, params)).rejects.toThrow("hosted tools");
+		expect(capturedRequests).toHaveLength(0);
+	});
+
+	test("revalidates replay credentials before dispatch and before the /v1 retry", async () => {
+		const provider = new AnthropicProvider(config(true, { baseUrl: "https://replay.invalid" }));
+		let attempts = 0;
+		globalThis.fetch = (async (_input, _init) => {
+			attempts++;
+			return new Response("not found", { status: 404 });
+		}) as typeof fetch;
+		const params = chatParams(provider, "test");
+		for (const allowed of [0, 1]) {
+			const replay = { validateCredential: () => attempts < allowed };
+			await expect(sendParams(provider, { ...params, replay })).rejects.toThrow(
+				"credential changed",
+			);
+			expect(attempts).toBe(allowed);
+		}
 	});
 
 	test("keeps the billing block byte-identical across turns of one conversation", async () => {

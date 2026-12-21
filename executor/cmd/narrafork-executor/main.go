@@ -217,6 +217,14 @@ func run(ctx context.Context, ready func()) error {
 	// sessions recorded on disk and a platform that can exec with them.
 	var reexec handlers.ReexecFunc
 	noReexec := "shell execution is disabled"
+	// The local NarraFork hands its executor the user's proxy variables after
+	// every connection: an executor started, or replaced in place, by an older
+	// NarraFork may lack them. An executor on another machine keeps its own.
+	if _, local := cfg.ListenUnixPath(); local || cfg.ListenFile != "" {
+		h.EnableProxyEnv()
+		caps.Features = append(caps.Features, handlers.FeatureExecutorProxyEnvV1)
+	}
+
 	// Durable sessions belong to this process, not to a connection: they keep
 	// running across reconnects and end only when killed or when we exit.
 	if caps.PTY {

@@ -62,9 +62,8 @@ import { migrationSql } from "../read/pg-parity-matrix";
 // narrator-service must be imported before narrator-persistence: the two form a
 // module-init cycle and narrator-service binds persistence methods at evaluation.
 await import("../../../../server/services/narrator-service");
-const { createPgPlacedMessageMaterializer } = await import(
-	"../../../../server/services/narrator-persistence"
-);
+const { createPgPlacedMessageMaterializer } =
+	await import("../../../../server/services/narrator-persistence");
 
 const now = "2026-10-01T00:00:00.000Z";
 const OWNER = { token: "tk-placement", epoch: "epoch-placement" };

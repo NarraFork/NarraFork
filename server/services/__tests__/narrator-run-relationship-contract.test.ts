@@ -1,10 +1,12 @@
 /** Ownership, cancellation and mailbox delivery are independent of creation shape. */
+
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
 import {
 	backgroundTasks,
 	fileChangeExecutionSegments,
@@ -113,21 +115,19 @@ function callerCall(narratorId: string, toolUseId: string, toolCallId: string) {
 			seq: seq++,
 		})
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: toolCallId,
-			narratorId,
-			messageId: `${toolCallId}-message`,
-			toolUseId,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "PENDING",
-			status: "running",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			createdAt: NOW,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: toolCallId,
+		narratorId,
+		messageId: `${toolCallId}-message`,
+		toolUseId,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "PENDING",
+		status: "running",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		createdAt: NOW,
+	});
 }
 
 function seed(shape: Shape) {
@@ -209,8 +209,7 @@ function scriptPasses(
 	return { calls, spy };
 }
 
-const toolOutput = (id = ORIGIN_ROW) =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, id)).get()?.legacyOutputJson;
+const toolOutput = (id = ORIGIN_ROW) => storedToolOutput(sqlite, id);
 const publicationRows = (logicalRunId: string | undefined) =>
 	db
 		.select()

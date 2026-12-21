@@ -14,8 +14,7 @@ export interface GitFileTreeDirectoryNode<TFile extends { path: string }> {
 }
 
 export type GitFileTreeNode<TFile extends { path: string }> =
-	| GitFileTreeFileNode<TFile>
-	| GitFileTreeDirectoryNode<TFile>;
+	GitFileTreeFileNode<TFile> | GitFileTreeDirectoryNode<TFile>;
 
 interface MutableDirectory<TFile extends { path: string }> {
 	name: string;

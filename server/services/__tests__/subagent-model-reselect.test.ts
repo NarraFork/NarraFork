@@ -66,9 +66,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	const { settings } = await import("../../lib/settings");
 	const { narratorService } = await import("../narrator-service");
 	const { selectSubagentModel } = await import("../subagent-model");
-	const { activeNarrators, clearNarratorRuntimeModel, recordNarratorRuntimeModel } = await import(
-		"../narrator-session-state"
-	);
+	const { activeNarrators, clearNarratorRuntimeModel, recordNarratorRuntimeModel } =
+		await import("../narrator-session-state");
 	const {
 		isNewSubagentModelSelectionRun,
 		markExplicitSubagentModelPin,

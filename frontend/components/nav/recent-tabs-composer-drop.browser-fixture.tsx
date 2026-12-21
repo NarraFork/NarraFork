@@ -1,7 +1,13 @@
 import { DndContext, useDraggable } from "@dnd-kit/core";
 import { MantineProvider } from "@mantine/core";
 import { notificationsStore } from "@mantine/notifications";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import type { RecentTab } from "../../hooks/recent-tabs-utils";
@@ -11,6 +17,7 @@ import { getPanelDrag, PANEL_DROP_PRIORITY, registerPanelDropTarget } from "../.
 import { getRecentTabsScope } from "../../lib/recent-tabs-owner";
 import * as composer from "../narrator/composer/NarratorComposer.browser-fixture";
 import { RecentTabPinDivider } from "./RecentTabMenu";
+import { RecentTabList } from "./RecentTabs";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 
 const tabs: RecentTab[] = [
@@ -30,14 +37,14 @@ const tabs: RecentTab[] = [
 const query = new QueryClient();
 confirmAuthUser(setToken("fixture-auth:fixture-user"), "fixture-user");
 const fallbacks: string[] = [];
-const moves: string[] = [];
+const moves: Array<{ key: string; target: Parameters<typeof api.moveRecentTab>[1] }> = [];
 export const dividerActions: string[] = [];
 let mounted = false;
 let dragging: { current: boolean } | null = null;
 let nativeDrops = 0;
 document.addEventListener("drop", () => nativeDrops++);
-api.moveRecentTab = async (key) => {
-	moves.push(key);
+api.moveRecentTab = async (key, target) => {
+	moves.push({ key, target });
 	return { changed: false, baseRevision: 0, revision: 0, operations: [] };
 };
 
@@ -115,7 +122,27 @@ function Sidebar() {
 	);
 }
 
-createRoot(document.getElementById("sidebar") as HTMLElement).render(<Sidebar />);
+const root = createRoot(document.getElementById("sidebar") as HTMLElement);
+if (location.hash === "#touch") {
+	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+	api.getRecentTabsPage = async (section) => ({
+		items: section === "work" ? tabs : [],
+		revision: 0,
+		hasMore: false,
+	});
+	root.render(
+		<MantineProvider>
+			<QueryClientProvider client={query}>
+				<RouterContextProvider router={router}>
+					<nav style={{ height: 190, overflow: "auto" }}>
+						<RecentTabList filter="narrator" onNavigate={() => fallbacks.push("navigate")} />
+					</nav>
+				</RouterContextProvider>
+			</QueryClientProvider>
+		</MantineProvider>,
+	);
+	mounted = true;
+} else root.render(<Sidebar />);
 
 export function ready() {
 	return mounted && composer.ready();

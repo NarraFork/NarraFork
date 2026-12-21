@@ -260,6 +260,17 @@ async function until(
 	}
 }
 
+async function openQuestionCard(page: Page, row: string) {
+	const start = `[data-attention-start="${space.projectId}"]`;
+	await until(page, "the asking session’s project", (f, sel) => f.exists(sel as never), start);
+	await call(page, (f, sel) => f.click(sel as never), start);
+	await until(
+		page,
+		"the question card",
+		(f, sel) => f.exists(sel as never),
+		`[data-attention-round] ${row}`,
+	);
+}
 test("a group of questions is one inbox row, answered at once as the person", async () => {
 	const asked = await askTool.execute(
 		{
@@ -281,13 +292,8 @@ test("a group of questions is one inbox row, answered at once as the person", as
 	const row = `[data-attention-id="outline:q:${task.blockId}"]`;
 
 	const { page, errors } = await openInbox();
-	await until(page, "the inbox row", (f, sel) => f.exists(sel as never), row);
+	await openQuestionCard(page, row);
 	expect(await call(page, (f, sel) => f.count(sel as never), "[data-attention-id]")).toBe(1);
-	await call(
-		page,
-		(f, sel) => f.click(sel as never),
-		`${row} [data-testid=outline-attention-review]`,
-	);
 	await until(
 		page,
 		"the three questions",
@@ -326,6 +332,9 @@ test("a group of questions is one inbox row, answered at once as the person", as
 	);
 	await call(page, (f, sel) => f.click(sel as never), "[data-testid=outline-questions-submit]");
 	await until(page, "the row to go", (f, sel) => !f.exists(sel as never), row);
+	await until(page, "successful answer counted in this round", () =>
+		document.body.innerText.includes("Handled: 1"),
+	);
 
 	const rows = await outlineStore.getQuestions([q1, q1a, q2]);
 	expect(rows.map((r) => r.state)).toEqual(["answered", "answered", "answered"]);
@@ -367,12 +376,7 @@ test("custom multiline text overrides a selected recommendation and submits only
 	const group = asked.metadata?.groupBlockId as string;
 	const row = `[data-attention-id="outline:q:${group}"]`;
 	const { page, errors } = await openInbox();
-	await until(page, "the inbox row", (f, sel) => f.exists(sel as never), row);
-	await call(
-		page,
-		(f, sel) => f.click(sel as never),
-		`${row} [data-testid=outline-attention-review]`,
-	);
+	await openQuestionCard(page, row);
 	await until(
 		page,
 		"the answer fields",
@@ -434,12 +438,7 @@ test("a question changed after it was read is refused and read again; its link o
 	const row = `[data-attention-id="outline:q:${group}"]`;
 	const card = `[data-testid=outline-question-${q}]`;
 	const { page, errors } = await openInbox();
-	await until(page, "the inbox row", (f, sel) => f.exists(sel as never), row);
-	await call(
-		page,
-		(f, sel) => f.click(sel as never),
-		`${row} [data-testid=outline-attention-review]`,
-	);
+	await openQuestionCard(page, row);
 	await until(page, "the question", (f, sel) => f.exists(sel as never), card);
 	await call(
 		page,
@@ -506,12 +505,7 @@ test("inbox, outline section and narrator Ask slot share drafts and refresh afte
 			{ id: "narrator", entry: "narrator", spaceId: space.id, blockId: q, questionIds: [q] },
 		],
 	});
-	await until(page, "inbox entry", (f, sel) => f.exists(sel as never), row);
-	await call(
-		page,
-		(f, sel) => f.click(sel as never),
-		`${row} [data-testid=outline-attention-review]`,
-	);
+	await openQuestionCard(page, row);
 	await until(page, "three real entry forms", (f, sel) => f.count(sel as never) === 3, fieldOf(q));
 	const option = `${cardOf(q)} [data-testid=outline-question-option-2]`;
 	await call(page, (f, sel) => f.click(sel as never), `[data-pane=outline] ${option}`);

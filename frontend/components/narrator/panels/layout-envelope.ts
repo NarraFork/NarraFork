@@ -18,6 +18,8 @@
  */
 
 import type { Direction, SerializedDockview } from "dockview-react";
+import { PANEL_DEFAULT_TITLE, uiPreviewPanelId } from "./panel-kind";
+import { normalizeUiPreviewPanelParams } from "./ui-preview";
 
 /**
  * Remove narrator/chapter identity from every panel's serialized params.
@@ -50,12 +52,47 @@ export function stripIdentityFromLayout(layout: SerializedDockview): SerializedD
 	if (panels) {
 		for (const panel of Object.values(panels)) {
 			if (panel?.params) {
-				delete panel.params.narratorId;
+				// A GenUI preview's source narrator is part of its resource identity.
+				if (panel.params.panelType !== "ui-preview") delete panel.params.narratorId;
 				delete panel.params.chapterId;
 			}
 		}
 	}
 	return clone;
+}
+
+/** A shared layout may outlive its viewer. Only persist/revive a validated tool-row identity. */
+export function sanitizeUiPreviewLayout(
+	layout: SerializedDockview,
+	hostNarratorId?: string,
+): SerializedDockview | null {
+	let panels: SerializedDockview["panels"] | undefined;
+	const dropped = new Set<string>();
+	for (const [id, panel] of Object.entries(layout.panels ?? {})) {
+		if (panel?.params?.panelType !== "ui-preview" && panel?.contentComponent !== "ui-preview")
+			continue;
+		const params = normalizeUiPreviewPanelParams(panel.params);
+		if (
+			!params ||
+			(hostNarratorId !== undefined && params.hostNarratorId !== hostNarratorId) ||
+			uiPreviewPanelId(params) !== id
+		) {
+			dropped.add(id);
+			continue;
+		}
+		panels ??= { ...layout.panels };
+		panels[id] = {
+			id,
+			contentComponent: "ui-preview",
+			title: PANEL_DEFAULT_TITLE["ui-preview"],
+			params,
+			...(panel.tabComponent === "workspace-resource" ? { tabComponent: panel.tabComponent } : {}),
+			...(panel.renderer === "always" ? { renderer: panel.renderer } : {}),
+			...(panel.pinned === true ? { pinned: true } : {}),
+		};
+	}
+	const safe = panels ? { ...layout, panels } : layout;
+	return dropped.size ? pruneDockviewLayout(safe, dropped, { allowEmptyGrid: true }) : safe;
 }
 
 /**
@@ -66,7 +103,9 @@ export function stripIdentityFromLayout(layout: SerializedDockview): SerializedD
  * it has read its place.
  */
 export function stripNavigationFromLayout(layout: SerializedDockview): SerializedDockview {
-	const clone = structuredClone(layout);
+	const safe = sanitizeUiPreviewLayout(layout);
+	if (!safe) throw new Error("Cannot remove invalid GenUI panels from the dock layout");
+	const clone = structuredClone(safe);
 	const panels = (
 		clone as { panels?: Record<string, { params?: Record<string, unknown>; title?: string }> }
 	).panels;
@@ -100,27 +139,27 @@ export function isRestorableLayout(layout: SerializedDockview | undefined | null
 	return !!panels && Object.keys(panels).length > 0;
 }
 
-/** Recognize only the retired tool, never unrelated file viewers. */
-export function isRetiredFilemodPanel(value: unknown): boolean {
+/** Older layouts may name the component in only one of these fields. */
+export function isUnknownPanel(value: unknown, components: ReadonlySet<string>): boolean {
 	if (!value || typeof value !== "object") return false;
 	const panel = value as {
 		component?: unknown;
 		contentComponent?: unknown;
 		params?: Record<string, unknown>;
 	};
-	return (
-		panel.component === "filemod" ||
-		panel.contentComponent === "filemod" ||
-		panel.params?.panelType === "filemod" ||
-		(panel.params?.panelType === "narrator-tool" && panel.params.toolType === "filemod")
+	return [panel.component, panel.contentComponent, panel.params?.panelType].some(
+		(name) => typeof name === "string" && !components.has(name),
 	);
 }
 
 /** Upgrade old layouts without resetting the arrangement of surviving panels. */
-export function removeRetiredFilemodPanels(layout: SerializedDockview): SerializedDockview | null {
+export function removeUnknownPanels(
+	layout: SerializedDockview,
+	components: ReadonlySet<string>,
+): SerializedDockview | null {
 	const dropped = new Set(
 		Object.entries(layout.panels ?? {})
-			.filter(([, panel]) => isRetiredFilemodPanel(panel))
+			.filter(([, panel]) => isUnknownPanel(panel, components))
 			.map(([id]) => id),
 	);
 	if (dropped.size === 0) return isRestorableLayout(layout) ? layout : null;

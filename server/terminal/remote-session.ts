@@ -104,7 +104,7 @@ export interface RemoteExecOpen {
 export interface RemoteSessionOutputBlocked {
 	readonly retryAfter: Promise<void>;
 }
-// biome-ignore lint/suspicious/noConfusingVoidType: existing void callbacks remain valid acknowledgements.
+// existing void callbacks remain valid acknowledgements.
 type OutputAcceptance = void | RemoteSessionOutputBlocked;
 
 export interface RemoteSessionOptions {
@@ -368,7 +368,7 @@ export function spawnRemoteSession(
 	}
 
 	function emitData(frame: Uint8Array) {
-		for (let offset = 0; offset < frame.length && !stopped; ) {
+		for (let offset = 0; offset < frame.length && !stopped;) {
 			const chunk = frame.subarray(offset, offset + 32 * 1024 - carry.length);
 			if (opts.onBytes) {
 				opts.onBytes(chunk, consumed + chunk.length);

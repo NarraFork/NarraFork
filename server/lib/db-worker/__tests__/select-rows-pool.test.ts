@@ -221,47 +221,50 @@ describe("real selectRows read-worker pool", () => {
 		expect(getDbWorkerPoolStats().retiring).toBe(0);
 		expect(getDbWorkerPoolStats().queued).toBe(0);
 	}, 30_000);
-	test.each([
-		"native",
-		"query",
-	] as const)("host callsite skips the read bridge after async boundaries (%s)", async (mode) => {
-		process.env.NF_DB_WORKER_SQL_DIAGNOSTICS = "1";
-		const nativeNow = Date.now.bind(Date);
-		diagnosticClockOffset += 20_000;
-		const clock = spyOn(Date, "now").mockImplementation(() => nativeNow() + diagnosticClockOffset);
-		const records: Record<string, unknown>[] = [];
-		const warn = spyOn(logger, "warn").mockImplementation((message, fields) => {
-			if (message === "Database read worker SQL diagnostic") records.push(fields ?? {});
-		});
-		async function businessRead() {
-			await Promise.resolve();
-			await Promise.resolve();
-			if (mode === "native")
-				return readNativeRows(writer, "SELECT 42 AS value", [], {
+	test.each(["native", "query"] as const)(
+		"host callsite skips the read bridge after async boundaries (%s)",
+		async (mode) => {
+			process.env.NF_DB_WORKER_SQL_DIAGNOSTICS = "1";
+			const nativeNow = Date.now.bind(Date);
+			diagnosticClockOffset += 20_000;
+			const clock = spyOn(Date, "now").mockImplementation(
+				() => nativeNow() + diagnosticClockOffset,
+			);
+			const records: Record<string, unknown>[] = [];
+			const warn = spyOn(logger, "warn").mockImplementation((message, fields) => {
+				if (message === "Database read worker SQL diagnostic") records.push(fields ?? {});
+			});
+			async function businessRead() {
+				await Promise.resolve();
+				await Promise.resolve();
+				if (mode === "native")
+					return readNativeRows(writer, "SELECT 42 AS value", [], {
+						executionPolicy: "worker-required",
+					});
+				const messages = sqliteTable("messages", { id: integer("id") });
+				return readQuery(drizzle(writer).select({ value: messages.id }).from(messages), {
 					executionPolicy: "worker-required",
 				});
-			const messages = sqliteTable("messages", { id: integer("id") });
-			return readQuery(drizzle(writer).select({ value: messages.id }).from(messages), {
-				executionPolicy: "worker-required",
-			});
-		}
-		try {
-			expect(await businessRead()).toEqual([{ value: mode === "native" ? 42 : 1 }]);
-			const dispatch = records.find((record) => record.phase === "dispatch");
-			expect(dispatch).toMatchObject({
-				sql: {
-					hostSiteStatus: "available",
-					hostSite: {
-						file: "server/lib/db-worker/__tests__/select-rows-pool.test.ts",
-						fn: "businessRead",
+			}
+			try {
+				expect(await businessRead()).toEqual([{ value: mode === "native" ? 42 : 1 }]);
+				const dispatch = records.find((record) => record.phase === "dispatch");
+				expect(dispatch).toMatchObject({
+					sql: {
+						hostSiteStatus: "available",
+						hostSite: {
+							file: "server/lib/db-worker/__tests__/select-rows-pool.test.ts",
+							fn: "businessRead",
+						},
 					},
-				},
-			});
-		} finally {
-			clock.mockRestore();
-			warn.mockRestore();
-		}
-	}, 10_000);
+				});
+			} finally {
+				clock.mockRestore();
+				warn.mockRestore();
+			}
+		},
+		10_000,
+	);
 
 	test("opt-in SQL start reaches the host while a real worker SELECT is still pending", async () => {
 		const previous = process.env.NF_DB_WORKER_SQL_DIAGNOSTICS;

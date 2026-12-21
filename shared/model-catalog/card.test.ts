@@ -4,8 +4,8 @@ import {
 	modelCardView,
 	multiplyDecimal,
 	patchRawMetadata,
-	type RawMetadata,
 	rawCatalogFromModelFiles,
+	type RawMetadata,
 	timeOfUsePriceGroups,
 	validateRawMetadata,
 } from "./card";

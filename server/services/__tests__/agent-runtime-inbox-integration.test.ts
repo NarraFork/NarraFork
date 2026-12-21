@@ -52,13 +52,11 @@ mock.module("../../lib/agent", () => ({
 const inbox = await import("../agent-runtime/inbox");
 const { activeNarrators } = await import("../narrator-session-state");
 const { tryClaimExecution, getExecutionOwner } = await import("../agent-runtime/ownership");
-const { createAgentMessageDelivery, agentMessageDeliveryBody } = await import(
-	"../agent-message-delivery"
-);
+const { createAgentMessageDelivery, agentMessageDeliveryBody } =
+	await import("../agent-message-delivery");
 const { pushParentInboundMessage } = await import("../parent-inbound-queue");
-const { drainPendingInjections, projectPendingInjection } = await import(
-	"../parent-injection-queue"
-);
+const { drainPendingInjections, projectPendingInjection } =
+	await import("../parent-injection-queue");
 const session = await import("../narrator-session");
 const { closeNarrator, deliverPendingInjection, drainInjectionsIntoHistory } = session;
 const { deliverTeamMessage, drainTeamInbox, clearTeamInbox } = await import("../subagent-team");
@@ -898,12 +896,10 @@ test("after-tools consumer preserves principal barrier and only materializes on 
 test("tool-boundary drain parts are the durable buffered input and replay as such", async () => {
 	// cleanDb clears the installation marker, not the shipped revision triggers. Restore
 	// this private fixture row so replay uses the real loader's trusted source contract.
-	const { MODEL_HISTORY_REVISION_CONTRACT } = await import(
-		"../agent-runtime/model-history-revision-sql"
-	);
-	const { readSqliteModelHistorySignature } = await import(
-		"../agent-runtime/model-history-revision"
-	);
+	const { MODEL_HISTORY_REVISION_CONTRACT } =
+		await import("../agent-runtime/model-history-revision-sql");
+	const { readSqliteModelHistorySignature } =
+		await import("../agent-runtime/model-history-revision");
 	sqlite
 		.query(
 			"INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', ?)",

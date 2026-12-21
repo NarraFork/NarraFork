@@ -31,8 +31,8 @@ import {
 	getNarratorWorkerTestDb,
 } from "../../__tests__/narrator-worker-fixture";
 import {
-	nextSeqSql,
 	messageVersionOf as runtimeMessageVersionOf,
+	nextSeqSql,
 } from "../../narrator-runtime-counters";
 
 const fixture = getNarratorWorkerTestDb();
@@ -45,9 +45,8 @@ mock.module("../../../db", () => ({ db, sqlite }));
 // pre-existing import cycle (see tests/server/services/narrator-message-count.test.ts).
 const { narratorService } = await import("../../narrator-service");
 const { ensureAllRefsMaterialized } = await import("../../narrator-refs-backfill");
-const { appendMessageRef, insertMessageRef, narratorPersistence } = await import(
-	"../../narrator-persistence"
-);
+const { appendMessageRef, insertMessageRef, narratorPersistence } =
+	await import("../../narrator-persistence");
 const {
 	NARRATOR_REF_SEQ_BASE,
 	NARRATOR_REF_SEQ_EMPTY_TOP,

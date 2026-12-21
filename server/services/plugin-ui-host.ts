@@ -9,8 +9,8 @@ import {
 	jsonValueSchema,
 	NARRAFORK_UI_PROTOCOL,
 	type UiRpcRequest,
-	type UiRpcResponse,
 	uiRpcRequestSchema,
+	type UiRpcResponse,
 } from "../lib/plugins/protocol";
 import {
 	type CapabilityBroker,
@@ -21,8 +21,8 @@ import {
 } from "./plugin-capability-broker";
 import {
 	type PluginEventGateway,
-	type PluginPrincipal as PluginEventPrincipal,
 	pluginEventGateway,
+	type PluginPrincipal as PluginEventPrincipal,
 } from "./plugin-event-gateway";
 import {
 	createCommandRequest,
@@ -32,10 +32,10 @@ import {
 } from "./plugin-public-api";
 import {
 	PLUGIN_STORAGE_SCOPE_TYPES,
+	pluginStorageFactory,
 	type PluginStorageFactoryLike,
 	type PluginStorageScope,
 	type PluginStorageScopeType,
-	pluginStorageFactory,
 	resolvePluginStorage,
 } from "./plugin-storage";
 import type { PluginUiSession } from "./plugin-ui-session";

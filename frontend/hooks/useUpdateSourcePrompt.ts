@@ -1,12 +1,12 @@
 import { OFFICIAL_GITHUB_REPOSITORY } from "@shared/github-repository";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ApiError, api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { getToken, onTokenChange } from "../lib/api/client";
 import {
 	DEFAULT_GITHUB_REPOSITORY,
-	type UpdateSourceSettings,
 	updateSettingsKey,
+	type UpdateSourceSettings,
 } from "../lib/update-source";
 import { useCurrentUser } from "./useAuth";
 import { runtimeSettingsQueryOptions } from "./useRuntimeSettings";

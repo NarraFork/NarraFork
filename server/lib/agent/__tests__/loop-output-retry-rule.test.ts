@@ -139,25 +139,25 @@ describe("output retry rules", () => {
 		expect(secondRequest).not.toContain("broken");
 	});
 
-	test.each([
-		false,
-		true,
-	])("never replays an attempt with native search (final=%s)", async (final) => {
-		settings.agent.customRetryRules = [
-			{ id: "out-search", match: "output", keyword: KEYWORD, enabled: true },
-		];
-		nativeSearch = {
-			id: "ws_1",
-			status: final ? "completed" : "in_progress",
-			final,
-			query: "weather",
-		};
-		const events = await runLoop([`answer ${KEYWORD}`]);
-		expect(attempts).toBe(1);
-		expect(events.some((e) => e.type === "attempt_discarded")).toBe(false);
-		expect(events.some((e) => e.type === "web_search")).toBe(true);
-		expect(events.some((e) => e.type === "assistant_message")).toBe(true);
-	});
+	test.each([false, true])(
+		"never replays an attempt with native search (final=%s)",
+		async (final) => {
+			settings.agent.customRetryRules = [
+				{ id: "out-search", match: "output", keyword: KEYWORD, enabled: true },
+			];
+			nativeSearch = {
+				id: "ws_1",
+				status: final ? "completed" : "in_progress",
+				final,
+				query: "weather",
+			};
+			const events = await runLoop([`answer ${KEYWORD}`]);
+			expect(attempts).toBe(1);
+			expect(events.some((e) => e.type === "attempt_discarded")).toBe(false);
+			expect(events.some((e) => e.type === "web_search")).toBe(true);
+			expect(events.some((e) => e.type === "assistant_message")).toBe(true);
+		},
+	);
 
 	test("hidden citation markers do not match output rules", async () => {
 		settings.agent.customRetryRules = [

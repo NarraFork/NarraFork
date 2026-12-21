@@ -15,6 +15,8 @@ export interface AppHistoryState {
 	providerDetailFromOverview?: true;
 	/** A bot's monitor opened from its conversation; closing it steps back. */
 	botMonitorFromChat?: true;
+	/** A room pushed from the unselected /messages list, not a direct link. */
+	chatRoomFromList?: true;
 	/** A team visit: the coordinator's id, on the entry its `?team=open` became (team-session-link). */
 	teamArrival?: string;
 	__NF_history_key?: string;

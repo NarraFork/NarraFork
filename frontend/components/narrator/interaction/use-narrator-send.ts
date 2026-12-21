@@ -6,6 +6,7 @@ import {
 	composerDocumentText,
 	parseComposerDocument,
 } from "@shared/composer-document";
+import { normalizeFastModeOverride } from "@shared/fast-mode";
 import type { FileReference } from "@shared/file-reference";
 import type { SavedRecording } from "@shared/request-recording";
 import type { TFunction } from "i18next";
@@ -23,8 +24,8 @@ import { api, type BufferMessageSummary, isAbortError } from "../../../lib/api";
 import { getToken } from "../../../lib/api/client";
 import {
 	NarratorSubmissionReconciler,
-	SubmissionOutcomeUnknown,
 	submissionFingerprint,
+	SubmissionOutcomeUnknown,
 } from "../../../lib/narrator-submission";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { hasSendableComposerContent } from "../composer/composer-send-gate";
@@ -34,11 +35,11 @@ import {
 	retainInterruptedDraftAttachments,
 } from "../composer/draft-image-attachments";
 import { editFileReferenceInput, trimFileReferenceInput } from "../composer/file-reference-input";
-import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	persistNarratorInputDraft,
 	readNarratorInputDraft,
 } from "../composer/narrator-draft-storage";
+import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import type { QueueMode } from "../composer/SendOptionsSplitButton";
 import { revokeContentBlockPreviewUrls } from "../narrator-message-helpers";
 import type { ContentBlock } from "../narrator-panel-types";
@@ -1012,7 +1013,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 					permissionMode: fetchedNarrator?.permissionMode ?? narrator?.permissionMode ?? undefined,
 					reasoningEffort:
 						fetchedNarrator?.reasoningEffort ?? narrator?.reasoningEffort ?? undefined,
-					fastModeOverride: normalizeBooleanOverride(
+					fastModeOverride: normalizeFastModeOverride(
 						fetchedNarrator?.fastModeOverride ?? narrator?.fastModeOverride,
 					),
 					relaxedPlan: fetchedNarrator?.relaxedPlan ?? narrator?.relaxedPlan ?? undefined,
@@ -1227,7 +1228,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	 * `onForwardToNarrator` prop. An explicit empty attachment snapshot and the
 	 * preserve-draft flag keep both hosts independent of the operator's draft.
 	 */
-	// biome-ignore lint/correctness/useExhaustiveDependencies: stable refs from hook
+	// stable refs from hook
 	const forwardTextToNarrator = useCallback(
 		(text: string) => {
 			if (!isCurrentSendScope() || blockWhileIngesting()) return;

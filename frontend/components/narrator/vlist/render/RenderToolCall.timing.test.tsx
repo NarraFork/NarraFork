@@ -31,11 +31,12 @@ beforeAll(async () => {
 	renderMod = await import("./RenderToolCall");
 });
 
-it("shows a live question slot even when the measured card is folded", () => {
+it("a late live question respects an explicit fold and shares the open detail frame", () => {
 	const unique = "UNIQUE_FOLDED_BODY_SHOULD_STAY_HIDDEN";
 	const measured = {
 		...card({
-			toolName: "Bash",
+			toolName: "AskUserQuestion",
+			category: "ask",
 			status: "success",
 			detail: {
 				kind: "sections",
@@ -64,7 +65,7 @@ it("shows a live question slot even when the measured card is folded", () => {
 			permissionSlot={<form data-question="q1">Answer here</form>}
 		/>,
 	);
-	expect(root.querySelectorAll('form[data-question="q1"]').length).toBe(1);
+	expect(root.querySelectorAll('form[data-question="q1"]').length).toBe(0);
 	expect(root.textContent).not.toContain(unique);
 	const opened = render(
 		<renderMod.RenderToolCall

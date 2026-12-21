@@ -18,7 +18,7 @@ export interface CatchUpBuffer {
 	messages: NarratorServerMessage[];
 	bytes: number;
 	overflowed: boolean;
-	/** Message ids already delivered via a `catch_up` frame during this window. */
+	/** Buffered message ids delivered to ALL listeners via an unscoped catch-up. */
 	sentMessageIds: Set<string>;
 }
 
@@ -35,10 +35,10 @@ export function createCatchUpBuffer(): CatchUpBuffer {
 export function bufferRealtimeMessage(
 	buffer: CatchUpBuffer,
 	message: NarratorServerMessage,
-	payloadLength: number,
+	payloadBytes: number,
 ): void {
 	if (buffer.overflowed) return;
-	const nextBytes = buffer.bytes + payloadLength;
+	const nextBytes = buffer.bytes + payloadBytes;
 	if (
 		buffer.messages.length >= CATCH_UP_BUFFER_MAX_MESSAGES ||
 		nextBytes > CATCH_UP_BUFFER_MAX_BYTES
@@ -73,6 +73,24 @@ export function getBufferedMessageId(message: NarratorServerMessage): string | u
 	if (!payload || typeof payload !== "object") return undefined;
 	const id = (payload as { id?: unknown }).id;
 	return typeof id === "string" ? id : undefined;
+}
+
+/**
+ * Only unscoped history reaches every live listener. A request-scoped response
+ * cannot suppress a sibling's broadcast, even if both carry the same id. Keep
+ * only ids already buffered, not every row of every overlapping query.
+ */
+export function collectBroadcastEchoes(
+	buffer: CatchUpBuffer,
+	rows: unknown,
+	requestId?: string,
+): void {
+	if (requestId || buffer.overflowed || !buffer.messages.length) return;
+	const ids = collectMessageIds(rows);
+	for (const message of buffer.messages) {
+		const id = getBufferedMessageId(message);
+		if (id && ids.has(id)) buffer.sentMessageIds.add(id);
+	}
 }
 
 /**

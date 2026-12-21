@@ -6,12 +6,13 @@ import { createPostgresClient } from "../../db/postgres-client";
 import {
 	backgroundTasks,
 	narratorBufferedMessages as mailbox,
+	narratorMessageRefs as refs,
 	narratorMessages as messages,
 	narrators,
-	runtimePublicationOutbox as outbox,
-	narratorMessageRefs as refs,
 	narratorToolCalls as toolCalls,
+	runtimePublicationOutbox as outbox,
 } from "../../db/postgres-schema";
+import { pgToolOutputJson } from "../tool-call-output";
 import { createPostgresRuntimePublication } from "./postgres-runtime-publication";
 import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 
@@ -189,7 +190,13 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 					},
 				});
 				expect(repeated.status).toBe("duplicate");
-				expect((await db.select().from(toolCalls))[0]).toMatchObject({
+				expect(
+					(
+						await db
+							.select({ status: toolCalls.status, outputJson: pgToolOutputJson })
+							.from(toolCalls)
+					)[0],
+				).toMatchObject({
 					status: "success",
 					outputJson: "RECOVERED PARENT RESULT",
 				});
@@ -209,9 +216,9 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 					summary: "done",
 					toolConclusion: terminalConclusion,
 				});
-				expect((await db.select().from(toolCalls))[0]?.legacyOutputJson).toBe(
-					"RECOVERED PARENT RESULT",
-				);
+				expect(
+					(await db.select({ outputJson: pgToolOutputJson }).from(toolCalls))[0]?.outputJson,
+				).toBe("RECOVERED PARENT RESULT");
 				await db.delete(toolCalls);
 				const missingParent = await engine.commitAgentTerminal({
 					run: first,
@@ -338,8 +345,7 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 						.where(eq(messages.id, `publication-result:${fourth.logicalRunId}`))
 				)[0];
 				const body = stored?.contentJson as
-					| Array<{ publicationResult?: { sourceResultRef?: string } }>
-					| undefined;
+					Array<{ publicationResult?: { sourceResultRef?: string } }> | undefined;
 				expect(body?.[0]?.publicationResult?.sourceResultRef).toBe(
 					"message:foreground-deferred-source",
 				);

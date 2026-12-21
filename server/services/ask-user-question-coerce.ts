@@ -17,9 +17,9 @@
  */
 
 import {
+	coerceAskQuestionShape,
 	type CoercedAskQuestion,
 	type CoercedAskQuestionOption,
-	coerceAskQuestionShape,
 	isKeyLike,
 } from "@shared/ask-user-question-shape";
 

@@ -11,7 +11,7 @@
  *   - tool_loaded         : Paper p=xs + Text xs pre-wrap (usually single line).
  *   - tool_unloaded       : same as tool_loaded.
  *   - bash_command        : Paper p=xs + Text xs MONOSPACE pre-wrap ("$ cmd").
- *   - error               : Paper p=xs + Group(icon16 + text pre-wrap + actions).
+ *   - error               : Paper p=xs + Group(icon16 + text pre-wrap) + toolbar.
  *   - segment_compact_failed : Paper p=xs + Group(icon16 + Stack(title + body
  *                              pre-wrap) + dismiss button).
  *   - spec_goal_added     : Paper p=xs + Stack(badge-row[2 badges + task text
@@ -23,7 +23,7 @@
  * Universal height model (all cards are Paper p="xs", radius=sm):
  *
  *   height = CARD_PADDING(10)×2
- *          + max(sideMin, preBody + bodyHeight + postBody)
+ *          + max(sideMin, preBody + bodyHeight) + postBody
  *
  * where:
  *   - bodyHeight = wrapped line count × XS line box (17px), measured by pretext.
@@ -109,15 +109,7 @@ export interface SystemTextData {
 	title?: string;
 	/** Leading badge labels (spec_goal_added / carryover). Height-neutral. */
 	badges?: string[];
-	/**
-	 * Button labels (spec_goal / carryover / segment dismiss). Height-neutral for
-	 * those kinds, whose chrome ALWAYS reserves a button row.
-	 *
-	 * The `error` card is the exception: its button row is conditional (only the
-	 * optional provider fix / model probe add one), so for that kind a non-empty
-	 * `buttons` array ADDS a row — see `resolveSystemTextChrome`. The error card's
-	 * buttons share ONE row, so the count is height-neutral once the row exists.
-	 */
+	/** Height-neutral labels. Late error actions share the retry/dismiss toolbar. */
 	buttons?: string[];
 	/**
 	 * Stable identifier per entry in `buttons`, positionally aligned.
@@ -201,8 +193,9 @@ export const BADGE_XS = 17;
 
 /** error: icon(16) + gap(6) to the LEFT of the body. */
 export const ERROR_LEFT = ICON_16 + GROUP_GAP; // 22
-/** error: gap + retry(18) + gap + close(18) to the RIGHT of the body. */
-export const ERROR_RIGHT = GROUP_GAP + ACTION_ICON_XS + GROUP_GAP + ACTION_ICON_XS; // 48
+/** Retry and dismiss share a fixed strip with late actions. Leave space below
+ * the full-size labels for a thin horizontal scrollbar on narrow cards. */
+export const ERROR_ACTION_HEIGHT = BUTTON_COMPACT_XS + 10;
 /** segment_compact_failed: icon(16) + gap(6) to the LEFT of the Stack. */
 export const SEGMENT_LEFT = ICON_16 + GROUP_GAP; // 22
 /** segment_compact_failed: gap + dismiss button to the RIGHT of the Stack. */
@@ -287,9 +280,9 @@ export const KIND_CHROME: Record<SystemTextKind, KindChrome> = {
 		font: FONT_XS,
 		whiteSpace: "pre-wrap",
 		leftChrome: ERROR_LEFT,
-		rightChrome: ERROR_RIGHT,
+		rightChrome: 0,
 		preBody: 0,
-		postBody: 0,
+		postBody: STACK_GAP + ERROR_ACTION_HEIGHT,
 		sideMin: ICON_MARGIN_TOP + ICON_16, // 17
 		prefix: "",
 	},
@@ -468,30 +461,10 @@ export function resolveBodyText(kind: SystemTextKind, data: SystemTextData): str
 	return chrome.prefix + (data.text ?? "");
 }
 
-/**
- * The chrome for one card instance.
- *
- * Every kind's geometry is a static property of the kind EXCEPT the error card's
- * button row: the "turn off image generation and retry" fix only applies to one
- * specific failure, so reserving its row unconditionally would add 24px of empty
- * space under every unrelated error. A labelled button is the point (an icon-only
- * control hides its meaning in a hover tooltip that touch users never see), and a
- * labelled button needs a row, so this one kind reads its data.
- *
- * The adapter decides whether the button exists, so the decision is already made
- * before measurement — measure and render both read the same `buttons` array and
- * cannot disagree.
- */
-export function resolveSystemTextChrome(kind: SystemTextKind, data: SystemTextData): KindChrome {
-	const chrome = KIND_CHROME[kind];
-	if (kind !== "error" || !data.buttons?.length) return chrome;
-	// Request shortcuts get their own bounded-width row. Provider fix / model probe
-	// retain their existing row; reserve both when present, including on mobile.
-	const ids = data.buttonIds ?? ["disableImageGen"];
-	const requestIds = new Set(["viewErrorRequest", "downloadErrorDump"]);
-	const rows =
-		Number(ids.some((id) => requestIds.has(id))) + Number(ids.some((id) => !requestIds.has(id)));
-	return { ...chrome, postBody: Math.max(1, rows) * (STACK_GAP + BUTTON_COMPACT_XS) };
+/** The icon and text share one row. The toolbar sits *below* both, including at
+ * small typography where a single text line can be shorter than the icon. */
+function wrappingCardHeight(chrome: KindChrome, bodyHeight: number): number {
+	return CARD_PADDING * 2 + Math.max(chrome.sideMin, chrome.preBody + bodyHeight) + chrome.postBody;
 }
 
 /**
@@ -518,7 +491,7 @@ function measureWrappingCard(
 	data: SystemTextData,
 	contentWidth: number,
 ): MeasuredElement {
-	const chrome = resolveSystemTextChrome(kind, data);
+	const chrome = KIND_CHROME[kind];
 	const bodyText = resolveBodyText(kind, data);
 
 	// True body width = card inner width minus the flanking chrome reserves.
@@ -547,9 +520,7 @@ function measureWrappingCard(
 		codeLangExtraTop: 0,
 	});
 
-	const bodyHeight = frame.contentHeight; // wrapped line count × 17
-	const bodyStack = chrome.preBody + bodyHeight + chrome.postBody;
-	const height = CARD_PADDING * 2 + Math.max(chrome.sideMin, bodyStack);
+	const height = wrappingCardHeight(chrome, frame.contentHeight);
 
 	return {
 		height,
@@ -565,12 +536,7 @@ function measureWrappingCard(
  * wrapped body: card padding + preBody + postBody. Adding the body height on top
  * gives the total (subject to the sideMin floor). Useful for tests + the
  * registry. For horizontal-sibling kinds (error/segment) the sideMin floor may
- * raise the total when the body is tiny — the total is always
- * `CARD_PADDING*2 + max(sideMin, preBody + bodyHeight + postBody)`.
- *
- * Reports the kind's BASELINE chrome. An error card carrying the conditional
- * provider-fix button row is taller by `STACK_GAP + BUTTON_COMPACT_XS`; only
- * `measureSystemTextCard` (which sees the data) accounts for it.
+ * raise the body's row when tiny; subsequent toolbar rows remain separate.
  */
 export function systemTextChromeHeight(kind: SystemTextKind): number {
 	const chrome = KIND_CHROME[kind];
@@ -583,8 +549,7 @@ export function systemTextChromeHeight(kind: SystemTextKind): number {
  */
 export function systemTextSingleLineHeight(kind: SystemTextKind): number {
 	const chrome = KIND_CHROME[kind];
-	const bodyStack = chrome.preBody + typographyMetrics().line.xs + chrome.postBody;
-	return CARD_PADDING * 2 + Math.max(chrome.sideMin, bodyStack);
+	return wrappingCardHeight(chrome, typographyMetrics().line.xs);
 }
 
 export const MEASURE_SYSTEM_TEXT_CONSTANTS = {
@@ -601,7 +566,7 @@ export const MEASURE_SYSTEM_TEXT_CONSTANTS = {
 	ACTION_ICON_XS,
 	BADGE_XS,
 	ERROR_LEFT,
-	ERROR_RIGHT,
+	ERROR_ACTION_HEIGHT,
 	SEGMENT_LEFT,
 	SEGMENT_RIGHT,
 	SPEC_GOAL_BADGE_RESERVE,

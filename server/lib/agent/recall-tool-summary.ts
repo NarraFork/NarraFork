@@ -5,7 +5,7 @@ function basename(p: string): string {
 	return parts[parts.length - 1] || p;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+// dynamic JSON
 function extractStr(obj: any, ...keys: string[]): string {
 	if (!obj || typeof obj !== "object") return "";
 	for (const k of keys) {
@@ -16,7 +16,7 @@ function extractStr(obj: any, ...keys: string[]): string {
 
 const FILE_TOOLS = new Set(["Read", "Write", "Edit", "Glob"]);
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+// dynamic JSON
 export function getToolCallSummary(toolName: string, inputJson: any): string {
 	if (!inputJson || typeof inputJson !== "object") return toolName;
 

@@ -11,6 +11,7 @@ import { useAuthenticatedAppearance } from "../hooks/useAuthenticatedAppearance"
 import { useAuthenticatedSession } from "../hooks/useAuthenticatedSession";
 import { useChatUnreadLive } from "../hooks/useChat";
 import { useFastModeUpdates } from "../hooks/useFastModeUpdates";
+import { HistoryAppearanceContext } from "../hooks/useHistoryAppearance";
 import { useKnowledgeNotifications } from "../hooks/useKnowledge";
 import { useLocalPref } from "../hooks/useLocalPref";
 import { useMobileViewport } from "../hooks/useMobileViewport";
@@ -53,18 +54,18 @@ import { LazyOverlayBoundary } from "./common/LazyOverlayBoundary";
 import { RoutePendingIndicator } from "./common/RouteChunkErrorBoundary";
 import { GitMissingAlert } from "./GitMissingAlert";
 import { MobileNavFallback } from "./nav/MobileNavButton";
+import { MobileNavContext } from "./nav/nav-render-context";
 import { NavBottomBar } from "./nav/NavBottomBar";
 import { NavHoverPanel } from "./nav/NavHoverPanel";
 import { NavTopSection } from "./nav/NavTopSection";
-import { MobileNavContext } from "./nav/nav-render-context";
 import { RecentTabList, RecentTabsWSProvider } from "./nav/RecentTabs";
 import { PluginPermissionRequestHost } from "./plugins-admin/PluginPermissionRequestHost";
-import { StartupRecoveryAlert } from "./StartupRecoveryAlert";
-import { SystemMaintenanceBadge } from "./SystemMaintenanceBadge";
 import { BrokenModelMigrationHost } from "./settings/BrokenModelMigrationHost";
 import { ProviderBaseUrlFixHost } from "./settings/ProviderBaseUrlFixHost";
 import { SummaryModelPickerHost } from "./settings/SummaryModelPickerHost";
 import { TokenDanceRecoveryHost } from "./settings/TokenDanceRecoveryHost";
+import { StartupRecoveryAlert } from "./StartupRecoveryAlert";
+import { SystemMaintenanceBadge } from "./SystemMaintenanceBadge";
 import { UnattendedModeBanner } from "./UnattendedModeBanner";
 import { UpdateBadge } from "./UpdateBadge";
 import { VersionUpdateBanner } from "./VersionUpdateBanner";
@@ -147,9 +148,10 @@ export function AuthenticatedLayout() {
 	useFastModeUpdates(!!user);
 	useRuntimeProjectionSync(!!user);
 	const { logout } = useLogout();
-	const { data: prefs } = useUserPreferences();
+	const preferences = useUserPreferences();
+	const { data: prefs } = preferences;
 	const updatePrefs = useUpdateUserPreferences();
-	useAuthenticatedAppearance(prefs);
+	const historyAppearance = useAuthenticatedAppearance(preferences);
 	const [wakeLockEnabled] = useLocalPref("narrafork_wakelock");
 	useWakeLock(wakeLockEnabled);
 	useRecentTabKeyboardNav();
@@ -472,6 +474,7 @@ export function AuthenticatedLayout() {
 				<AppShell.Main
 					id={APP_SHELL_MAIN_ID}
 					className={APP_SHELL_MAIN_CLASSNAME}
+					data-dashboard={pathname === "/" || undefined}
 					style={{ paddingBottom: APP_SHELL_MAIN_PADDING_BOTTOM }}
 				>
 					{/* Phones: the drawer's menu button for pages whose title row has none. */}
@@ -491,7 +494,9 @@ export function AuthenticatedLayout() {
 					<StartupRecoveryAlert />
 					<Suspense fallback={<RoutePendingIndicator />}>
 						<I18nNamespaceGate namespaces={getNamespacesForPath(pathname)}>
-							<Outlet />
+							<HistoryAppearanceContext.Provider value={historyAppearance}>
+								<Outlet />
+							</HistoryAppearanceContext.Provider>
 						</I18nNamespaceGate>
 					</Suspense>
 				</AppShell.Main>

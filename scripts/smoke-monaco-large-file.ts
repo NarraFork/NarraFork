@@ -7,7 +7,7 @@ import { join } from "node:path";
 import puppeteer, { type Browser, type CDPSession, type Page } from "puppeteer-core";
 import { createServer, type ViteDevServer } from "vite";
 import { buildFixtureBundle, fixtureHtml } from "./smoke-monaco-large-file-bundle";
-import { createFixture, type FixtureSpec, MiB, matrix } from "./smoke-monaco-large-file-data";
+import { createFixture, type FixtureSpec, matrix, MiB } from "./smoke-monaco-large-file-data";
 import type {} from "./smoke-monaco-large-file-fixture";
 import { createFullProtocolFixture } from "./smoke-monaco-large-file-protocol";
 

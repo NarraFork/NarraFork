@@ -88,6 +88,38 @@ function fadedLabels(): number {
 }
 
 describe("live reasoning row label", () => {
+	it("offers a whole-run translation without changing the step title or height", () => {
+		const { root, render } = mount();
+		const row = { title: "Initial", bodyText: "Original", key: "s0" };
+		const source = measureActivityTrace([row], WIDTH);
+		const translated = measureActivityTrace([{ ...row, translatedRunText: "译文" }], WIDTH);
+		render(<RenderToolRun measured={source} />);
+		expect(host.querySelector("[data-vlist-run-translation]")).toBeNull();
+		render(<RenderToolRun measured={translated} labels={{ showTranslated: "显示译文" }} />);
+		expect(rowText()).toBe("Initial");
+		expect(translated.height).toBe(source.height);
+		expect(host.querySelector("[data-vlist-run-translation]")?.getAttribute("aria-label")).toBe(
+			"显示译文",
+		);
+		act(() => root.unmount());
+	});
+
+	it("keeps the plain language switch in the header and the translated body scrollable", () => {
+		const { root, render } = mount();
+		const data = { text: "Short", translatedText: "更长的译文".repeat(90) };
+		const measured = measureReasoning(data, 300, 5, { expanded: true });
+		let toggles = 0;
+		render(<RenderReasoning measured={measured} onToggleTranslation={() => toggles++} />);
+		const toggle = host.querySelector<HTMLButtonElement>("[data-vlist-reasoning-language]");
+		act(() => toggle?.click());
+		expect(toggles).toBe(1);
+		const viewport = host.querySelector<HTMLElement>("[data-vlist-reasoning-viewport]");
+		expect(viewport?.style.height).toBe(`${measured.height - measured.headerHeight}px`);
+		expect(viewport?.style.overflow).toBe("auto");
+		expect(viewport?.contains(toggle)).toBe(false);
+		act(() => root.unmount());
+	});
+
 	it("paints a placeholder while the row has no text", () => {
 		const { root, render } = mount();
 		render(<RenderToolRun measured={reasoningTrace("")} labels={LABELS} />);

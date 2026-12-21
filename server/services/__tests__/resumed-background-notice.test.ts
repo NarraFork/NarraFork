@@ -1,14 +1,15 @@
 /** A user-continued session owns its reply, even when old metadata names a caller's tool. */
+
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
-	narratorToolCalls,
 	runtimePublicationOutbox,
 } from "../../db/schema";
 import { type ProviderAdapter, registerExternalProviderResolver } from "../../lib/agent/provider";
@@ -85,7 +86,7 @@ async function seedDestination(time: string) {
 		messageId: "notice-agent-message",
 		seq: 1,
 	});
-	await db.insert(narratorToolCalls).values({
+	await insertToolCalls(db, {
 		id: "notice-agent-call",
 		narratorId: "notice-parent",
 		messageId: "notice-agent-message",
@@ -94,7 +95,7 @@ async function seedDestination(time: string) {
 		executionAttempt: 1,
 		executionIdentityVersion: 1,
 		status: "success",
-		legacyOutputJson: "START RECEIPT",
+		outputJson: "START RECEIPT",
 		createdAt: time,
 	});
 }
@@ -182,14 +183,7 @@ describe("a user-continued run keeps its result in its own session", () => {
 				expect(
 					await db.select({ id: runtimePublicationOutbox.id }).from(runtimePublicationOutbox),
 				).toEqual([]);
-				expect(
-					(
-						await db
-							.select({ output: narratorToolCalls.legacyOutputJson })
-							.from(narratorToolCalls)
-							.where(eq(narratorToolCalls.id, "notice-agent-call"))
-					)[0]?.output,
-				).toBe("START RECEIPT");
+				expect(storedToolOutput(sqlite, "notice-agent-call")).toBe("START RECEIPT");
 				expect(
 					(
 						await db

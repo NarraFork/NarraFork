@@ -14,8 +14,9 @@ import {
 import { followDefaultLabel } from "../../../lib/follow-model-label";
 import type { ModelMenuItems } from "./ModelMenuItems";
 
-export interface PaginatedModelMenuItemsProps
-	extends Partial<ComponentProps<typeof ModelMenuItems>> {
+export interface PaginatedModelMenuItemsProps extends Partial<
+	ComponentProps<typeof ModelMenuItems>
+> {
 	opened?: boolean;
 	currentModel: string | null | undefined;
 	onSelect: (value: string) => void;

@@ -198,6 +198,31 @@ describe("Remote provider native media contract", () => {
 		expect(calls).toEqual([]);
 	});
 
+	test("appending a turn keeps original tool and user media in history with the same capability gate", async () => {
+		const input = params({
+			media: [audio],
+			toolResults: [{ type: "tool_result", toolUseId: "call", content: [canonical(video)] }],
+			additionalMessages: [{ role: "user", content: "summarize" }],
+		});
+		const { adapter, calls } = harness(supported);
+		await drain(adapter.chat(input));
+		expect(calls[0].request.history).toEqual([
+			{
+				role: "tool",
+				content: [
+					{ type: "tool_result", toolUseId: "call", content: [canonical(video)], isError: false },
+				],
+			},
+			{ role: "user", content: [{ type: "text", text: input.content }, canonical(audio)] },
+		]);
+		expect(calls[0].request.current).toEqual({ text: "summarize", toolResults: [] });
+		const blocked = harness({ model: supported.model });
+		await expect(drain(blocked.adapter.chat(input))).rejects.toThrow(
+			/did not explicitly negotiate/,
+		);
+		expect(blocked.calls).toHaveLength(0);
+	});
+
 	test("current media crosses RPC as native original bytes with no transcript or path", async () => {
 		const { adapter, calls } = harness(supported);
 		await drain(adapter.chat(params({ media: [audio, video] })));

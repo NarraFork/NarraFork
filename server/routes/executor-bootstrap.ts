@@ -22,7 +22,8 @@ import { isExecutorPlatform } from "@shared/executor";
 import { type Context, Hono } from "hono";
 import { getClientIp } from "../lib/client-ip";
 import { RateLimitError, ValidationError } from "../lib/errors";
-import { ExecutorDistributionError, ensureExecutorBinary } from "../lib/executor-binaries";
+import { ensureExecutorBinary, ExecutorDistributionError } from "../lib/executor-binaries";
+import { acceptsGzip, ensureExecutorGzip } from "../lib/executor-binary-gzip";
 import { type ExecutorTicketPurpose, redeemExecutorTicket } from "../lib/executor-bootstrap-ticket";
 import {
 	enrollmentRefusalMessage,
@@ -203,18 +204,26 @@ executorBootstrapRoutes.get("/download/:platform", async (c) => {
 		if (!(await file.exists())) {
 			throw new ExecutorDistributionError("Executor binary disappeared from the local cache");
 		}
+		// A client that accepts gzip (the install script's curl, when built with zlib)
+		// gets the binary compressed; it still checks the digest of what it unpacked.
+		const gzip = acceptsGzip(c.req.header("accept-encoding"))
+			? await ensureExecutorGzip(artifact.path, artifact.sha256)
+			: null;
 		logger.info("Serving executor binary", {
 			platform,
 			version: artifact.version,
 			deviceId: redemption.deviceId ?? undefined,
+			...(gzip ? { encoding: "gzip", bytes: gzip.size } : {}),
 		});
 		// Streamed rather than buffered: an ~8 MB read into the JS heap on the main
 		// thread would compete with every other request.
-		return new Response(file.stream(), {
+		return new Response((gzip ? Bun.file(gzip.path) : file).stream(), {
 			headers: {
 				"Content-Type": "application/octet-stream",
 				"Content-Disposition": `attachment; filename="${artifact.filename}"`,
-				"Content-Length": String(artifact.size),
+				"Content-Length": String(gzip ? gzip.size : artifact.size),
+				...(gzip ? { "Content-Encoding": "gzip" } : {}),
+				Vary: "Accept-Encoding",
 				"X-Executor-Version": artifact.version,
 				"X-Executor-SHA256": artifact.sha256,
 				"Cache-Control": "no-store",

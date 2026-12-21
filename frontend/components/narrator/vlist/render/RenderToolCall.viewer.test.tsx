@@ -19,8 +19,8 @@ import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { measureToolCall } from "../measure/measure-tool-call";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import type { VListViewControls } from "../VListContentViewHost";
 import { resolveToolDetailViewTargets, type VListViewTarget } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { RenderToolCall } from "./RenderToolCall";
 
 const disposeCanvasStub = installCanvasStub();
@@ -183,71 +183,71 @@ describe("wrap is content-only (the vlist's key difference from ContentViewer)",
 });
 
 describe("markdown bodies can show their source", () => {
-	it.each([
-		true,
-		false,
-	])("keeps rendered markdown clipped but lets unwrapped source scroll (wrap=%s)", (wrap) => {
-		const plan = `# Plan\n\n- step one\n- ${"long source line ".repeat(100)}`;
-		const measured = measureToolCall(
-			{
-				toolName: "ExitPlanMode",
-				summary: "plan",
-				category: "plan",
-				status: "success",
-				toolUseId: "tu_2",
-				detail: {
-					kind: "sections",
-					sections: [
-						{
-							key: "input.plan",
-							body: {
-								kind: "capped",
-								id: "tu_2:input.plan",
-								source: "input.plan",
-								live: false,
-								followTarget: { kind: "end" },
-								cap: "plan",
-								contentLines: 4,
-								text: plan,
-								format: "markdown",
+	it.each([true, false])(
+		"keeps rendered markdown clipped but lets unwrapped source scroll (wrap=%s)",
+		(wrap) => {
+			const plan = `# Plan\n\n- step one\n- ${"long source line ".repeat(100)}`;
+			const measured = measureToolCall(
+				{
+					toolName: "ExitPlanMode",
+					summary: "plan",
+					category: "plan",
+					status: "success",
+					toolUseId: "tu_2",
+					detail: {
+						kind: "sections",
+						sections: [
+							{
+								key: "input.plan",
+								body: {
+									kind: "capped",
+									id: "tu_2:input.plan",
+									source: "input.plan",
+									live: false,
+									followTarget: { kind: "end" },
+									cap: "plan",
+									contentLines: 4,
+									text: plan,
+									format: "markdown",
+								},
 							},
-						},
-					],
+						],
+					},
 				},
-			},
-			WIDTH,
-			5,
-			{ opened: true, viewportHeight: 900 },
-		);
-		const targets = resolveToolDetailViewTargets("tool-tu_2", measured);
-		expect(targets[0]?.kind).toBe("markdown");
+				WIDTH,
+				5,
+				{ opened: true, viewportHeight: 900 },
+			);
+			const targets = resolveToolDetailViewTargets("tool-tu_2", measured);
+			expect(targets[0]?.kind).toBe("markdown");
 
-		const rendered = renderCard({
-			measured,
-			targets,
-			controls: makeControls({ isWrapped: () => wrap }),
-		});
-		const source = renderCard({
-			measured,
-			targets,
-			controls: makeControls({ isWrapped: () => wrap, isSourceShown: () => true }),
-		});
-		const renderedViewport = rendered.querySelector("[data-content-scrollport]");
-		const sourceViewport = source.querySelector("[data-content-scrollport]");
-		expect(renderedViewport?.getAttribute("style")).toContain("overflow-x:hidden");
-		expect(sourceViewport?.getAttribute("style")).toContain(
-			`overflow-x:${wrap ? "hidden" : "auto"}`,
-		);
-		expect(sourceViewport?.firstElementChild?.getAttribute("style")).toMatch(
-			new RegExp(`(?:^|;)white-space:${wrap ? "pre-wrap" : "pre"}(?:;|$)`),
-		);
-		expect(rendered.querySelector("[data-tool-markdown]")).not.toBeNull();
-		expect(source.querySelector("[data-tool-markdown]")).toBeNull();
+			const rendered = renderCard({
+				measured,
+				targets,
+				controls: makeControls({ isWrapped: () => wrap }),
+			});
+			const source = renderCard({
+				measured,
+				targets,
+				controls: makeControls({ isWrapped: () => wrap, isSourceShown: () => true }),
+			});
+			const renderedViewport = rendered.querySelector("[data-content-scrollport]");
+			const sourceViewport = source.querySelector("[data-content-scrollport]");
+			expect(renderedViewport?.getAttribute("style")).toContain("overflow-x:hidden");
+			expect(sourceViewport?.getAttribute("style")).toContain(
+				`overflow-x:${wrap ? "hidden" : "auto"}`,
+			);
+			expect(sourceViewport?.firstElementChild?.getAttribute("style")).toMatch(
+				new RegExp(`(?:^|;)white-space:${wrap ? "pre-wrap" : "pre"}(?:;|$)`),
+			);
+			expect(rendered.querySelector("[data-tool-markdown]")).not.toBeNull();
+			expect(source.querySelector("[data-tool-markdown]")).toBeNull();
 
-		// The rendered form shows the heading text without its markdown marker; the
-		// source form shows the raw `#`.
-		expect(source.textContent).toContain("# Plan");
-		expect(rendered.textContent).not.toContain("# Plan");
-		expect(rendered.textContent).toContain("Plan");
-	});
+			// The rendered form shows the heading text without its markdown marker; the
+			// source form shows the raw `#`.
+			expect(source.textContent).toContain("# Plan");
+			expect(rendered.textContent).not.toContain("# Plan");
+			expect(rendered.textContent).toContain("Plan");
+		},
+	);
 });

@@ -80,12 +80,10 @@ const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../../../server/db")) };
 mock.module("../../../../server/db", () => ({ db, sqlite }));
 
-const { SqliteProjectReadAdapter } = await import(
-	"../../../../server/services/read/sqlite-project-read-adapter"
-);
-const { PostgresProjectReadAdapter } = await import(
-	"../../../../server/services/read/postgres-project-read-adapter"
-);
+const { SqliteProjectReadAdapter } =
+	await import("../../../../server/services/read/sqlite-project-read-adapter");
+const { PostgresProjectReadAdapter } =
+	await import("../../../../server/services/read/postgres-project-read-adapter");
 
 const sqliteAdapter = new SqliteProjectReadAdapter() as unknown as ReadAdapterLike;
 
@@ -103,7 +101,7 @@ const PG_TABLES: Record<FixtureTable, unknown> = {
 
 beforeAll(async () => {
 	await seedFixtures(async (table, rows) => {
-		// biome-ignore lint/suspicious/noExplicitAny: fixture rows are backend-agnostic bags
+		// fixture rows are backend-agnostic bags
 		await (db as any).insert(SQLITE_TABLES[table] as any).values(rows as any);
 	});
 });
@@ -176,7 +174,7 @@ describe("PostgreSQL vs SQLite project read parity", () => {
 						const pgDb = chunkedProxyDb(exec, relayStats);
 						try {
 							await seedFixtures(async (table, rows) => {
-								// biome-ignore lint/suspicious/noExplicitAny: fixture rows are backend-agnostic bags
+								// fixture rows are backend-agnostic bags
 								await (pgDb as any).insert(PG_TABLES[table] as any).values(rows as any);
 							});
 						} catch (error) {

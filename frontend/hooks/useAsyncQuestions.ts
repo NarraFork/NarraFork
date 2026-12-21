@@ -59,30 +59,6 @@ export function useOlderAsyncQuestions(
 /** Changes that leave the question OPEN, so the inbox keeps (or refreshes) it. */
 const UPSERT_CHANGES = new Set<AsyncQuestionChange>(["opened", "awaited", "await_ended"]);
 
-/**
- * Fold one pushed change into a list of open questions.
- *
- * Exported and pure so it can be tested directly. The classification is the whole logic
- * and the easy mistake is treating a WAIT transition as a decision, which would drop a
- * question from the inbox at the exact moment an agent started waiting for it.
- *
- * Sort order is part of the contract: awaited questions first (an agent is blocked on
- * those), then newest — matching what the server returns, so a pushed update cannot
- * reorder the list differently from a refetch.
- */
-export function applyAsyncQuestionChangeToList(
-	items: readonly AsyncQuestion[],
-	change: AsyncQuestionChange,
-	question: AsyncQuestion,
-): AsyncQuestion[] {
-	const without = items.filter((item) => item.id !== question.id);
-	if (!UPSERT_CHANGES.has(change)) return without;
-	return [question, ...without].sort((a, b) => {
-		if (!!a.awaited !== !!b.awaited) return a.awaited ? -1 : 1;
-		return b.createdAt.localeCompare(a.createdAt);
-	});
-}
-
 export type AsyncQuestionPush = Pick<AsyncQuestion, "id" | "narratorId"> & Partial<AsyncQuestion>;
 
 export function readAsyncQuestionPush(data: Record<string, unknown>): AsyncQuestionPush | null {
@@ -112,20 +88,7 @@ export type AsyncQuestionChange =
 	| "resolved"
 	| "supplemented";
 
-/**
- * Apply one pushed change to the cached inbox.
- *
- * Upsert for the changes that leave the question open, removal for the ones that decide
- * it. `awaited` / `await_ended` are upserts precisely because they are NOT decisions:
- * the question is still waiting for the user, but its urgency flipped (the agent is now
- * blocked on it, or stopped being), and the record carries the new `awaited` flag.
- *
- * Upsert rather than append: a reconnect can replay an `opened` event for a question the
- * refetched page already holds, and appending would show it twice.
- *
- * `openCount` is recomputed from the resulting array rather than incremented, so a
- * missed event cannot leave the badge permanently off by one.
- */
+/** Update loaded session cards in place. The paginated inbox owns its ordering and counts. */
 export function useApplyAsyncQuestionChange(narratorId?: string) {
 	const queryClient = useQueryClient();
 	return useCallback(
@@ -156,9 +119,7 @@ export function useApplyAsyncQuestionChange(narratorId?: string) {
 			void queryClient.invalidateQueries({
 				queryKey: ["async-question-detail", question.narratorId, question.id],
 			});
-			// The global page contains ACL-filtered session metadata absent from this frame.
-			// Refetch it on EVERY change, even an unawaited open while its button is hidden.
-			// Cache correctness must not depend on whether a notification is urgent.
+			// Global summaries need the server's ACL-filtered metadata, even for a hidden tab.
 			void queryClient.invalidateQueries({ queryKey: globalQuestionsQueryKey, exact: false });
 			void queryClient.invalidateQueries({ queryKey: ["human-attention"] });
 		},

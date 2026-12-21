@@ -15,6 +15,7 @@ export type TraceUnknownBodyHeights = ReadonlyMap<string, TraceUnknownBodyHeight
 export function isExpandedUnknownTraceBody(row: MeasuredTraceRow): boolean {
 	return (
 		row.expanded &&
+		!row.fixedReasoningFrame &&
 		row.body?.textPreview?.expanded === true &&
 		hasUnpredictableBlock(row.body.blocks)
 	);

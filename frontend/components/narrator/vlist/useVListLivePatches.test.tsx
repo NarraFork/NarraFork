@@ -663,6 +663,41 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 		await act(async () => root.render(<Harness />));
 		await raf();
 		expect(activity().latestToolCalls).toEqual([]);
+
+		// A page containing an older namesake is not a hit. Retain both distinct
+		// completions until the corresponding blocks land, even across RAFs.
+		const bound = (id: string) => {
+			const row = agentRow();
+			return { ...row, id, blocks: row.blocks.map((block) => ({ ...block, id, named: true })) };
+		};
+		const original = bound("old");
+		await act(async () => replace([original]));
+		for (const id of ["new-1", "new-2"]) {
+			await frame({
+				type: "tool_completed",
+				toolUseId: "agent",
+				blockId: id,
+				status: "success",
+				output: id,
+			});
+		}
+		expect(current[0]).toBe(original);
+		await act(async () => replace([original, bound("new-1"), bound("new-2")]));
+		await raf();
+		expect(current.map((row) => messageBody(row)[0].outputJson)).toEqual([
+			undefined,
+			"new-1",
+			"new-2",
+		]);
+		await frame({
+			type: "tool_completed",
+			toolUseId: "agent",
+			status: "success",
+			output: "ambiguous",
+		});
+		await act(async () => replace([original]));
+		await raf();
+		expect(current[0]).toBe(original);
 	} finally {
 		await act(async () => root.unmount());
 		container.remove();

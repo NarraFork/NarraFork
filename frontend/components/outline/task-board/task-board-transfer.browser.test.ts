@@ -61,9 +61,8 @@ const { generateId } = await import("../../../../server/lib/id");
 const { settings } = await import("../../../../server/lib/settings");
 const { outlineRoutes } = await import("../../../../server/routes/outline");
 const { closeNarrator } = await import("../../../../server/services/narrator-session");
-const { closePrefixSnapshotStore } = await import(
-	"../../../../server/services/narrator-prefix-snapshots"
-);
+const { closePrefixSnapshotStore } =
+	await import("../../../../server/services/narrator-prefix-snapshots");
 const { ensureProjectSpace } = await import("../../../../server/services/outline/spaces");
 const { outlineStore } = await import("../../../../server/services/outline/store");
 const { OUTLINE_TEAM_SOURCE, settleOutlineTeamEventsForTests, startOutlineTeamEvents } =
@@ -330,19 +329,6 @@ async function teamRows(narratorId: string): Promise<string[]> {
 	);
 }
 
-/** Relative luminance of a CSS colour (`rgb(…)`, `rgba(…)`, `color(srgb …)`). */
-function luminance(color: string): number {
-	const srgb = /color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/.exec(color);
-	const rgb = /rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(color);
-	const [r, g, b] = srgb
-		? [Number(srgb[1]), Number(srgb[2]), Number(srgb[3])]
-		: rgb
-			? [Number(rgb[1]) / 255, Number(rgb[2]) / 255, Number(rgb[3]) / 255]
-			: [Number.NaN, Number.NaN, Number.NaN];
-	const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-	return 0.2126 * lin(r as number) + 0.7152 * lin(g as number) + 0.0722 * lin(b as number);
-}
-
 test("hand a task to a session, and hand over and start: English, light", async () => {
 	const w = await world();
 	const { page, errors } = await openPage(900);
@@ -366,7 +352,7 @@ test("hand a task to a session, and hand over and start: English, light", async 
 			start: "Hand over and start",
 		});
 		expect(picker?.sessions.map((s) => s.id).sort()).toEqual([w.named, w.worker, w.running].sort());
-		expect(luminance(picker?.background ?? "")).toBeGreaterThan(0.8);
+		expect(picker?.backgroundLuminance ?? Number.NaN).toBeGreaterThan(0.8);
 		await shot(page, "transfer-en-light-900");
 
 		// 「转交」 to the named session: written, shown under it, nothing started.
@@ -456,8 +442,8 @@ test("a task in progress handed to a running session: back to to do, said why it
 			expect(button.right).toBeLessThanOrEqual(360);
 			expect(button.scroll).toBeLessThanOrEqual(button.client + 1);
 		}
-		expect(luminance(picker?.background ?? "")).toBeLessThan(0.2);
-		expect(luminance(picker?.color ?? "")).toBeGreaterThan(0.4);
+		expect(picker?.backgroundLuminance ?? Number.NaN).toBeLessThan(0.2);
+		expect(picker?.textLuminance ?? Number.NaN).toBeGreaterThan(0.4);
 		await shot(page, "transfer-zh-dark-360");
 
 		// The running session: handed over, not started, and the board says why.
@@ -547,7 +533,7 @@ test("the picker in Chinese light at 360 px and English dark: the same sessions 
 			expect(picker?.left).toBeGreaterThanOrEqual(0);
 			expect(picker?.right).toBeLessThanOrEqual(width);
 			expect(picker?.pageScrollWidth).toBeLessThanOrEqual(width);
-			const light = luminance(picker?.background ?? "");
+			const light = picker?.backgroundLuminance ?? Number.NaN;
 			if (scheme === "light") expect(light).toBeGreaterThan(0.8);
 			else expect(light).toBeLessThan(0.2);
 			await shot(page, `transfer-${language === "en" ? "en" : "zh"}-${scheme}-${width}`);

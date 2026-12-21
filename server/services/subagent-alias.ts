@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { AsyncMutex, narratorTraitsLock } from "../lib/async-mutex";
 import {
 	ADDRESSABLE_NARRATOR_STATUSES,

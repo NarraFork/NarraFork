@@ -25,14 +25,14 @@ import {
 import { useTranslation } from "react-i18next";
 import { useOutlineSearch } from "../../hooks/useOutline";
 import { type EditSurface, recentFocus } from "./edit-surface";
-import classes from "./Outline.module.css";
 import {
 	type LocalSource,
 	LocalSwitcherIndex,
 	mergeSwitcherHits,
-	type SwitcherHit,
 	serverHit,
+	type SwitcherHit,
 } from "./quick-switcher-index";
+import classes from "./Outline.module.css";
 
 /** Wait this long after the last keystroke before asking the server. */
 const SERVER_DEBOUNCE_MS = 120;
@@ -141,7 +141,7 @@ export function QuickSwitcher({ spaceId, surface, onClose, onPick }: QuickSwitch
 	};
 
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: the backdrop closes on a click outside
+		// the backdrop closes on a click outside
 		<div
 			className={classes.switcher}
 			data-testid="outline-switcher"
@@ -180,7 +180,7 @@ export function QuickSwitcher({ spaceId, surface, onClose, onPick }: QuickSwitch
 						</Text>
 					)}
 					{hits.map((hit, i) => (
-						// biome-ignore lint/a11y/useKeyWithClickEvents: keys are the input's (arrows, Enter)
+						// keys are the input's (arrows, Enter)
 						<div
 							key={`${hit.spaceId}/${hit.blockId}`}
 							role="option"

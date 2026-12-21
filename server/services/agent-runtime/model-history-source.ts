@@ -210,8 +210,7 @@ export function clearModelHistorySourceCacheForTest(): void {
 }
 
 export type ModelHistoryBackend =
-	| { backend: "sqlite"; sqlite: Database }
-	| { backend: "postgres"; sql: SQL; url: string };
+	{ backend: "sqlite"; sqlite: Database } | { backend: "postgres"; sql: SQL; url: string };
 export type LoadModelHistoryOptions = {
 	limit?: number;
 	signal?: AbortSignal;

@@ -247,7 +247,10 @@ describe("Ask", () => {
 			outline: { what: "questions", blockId: w.task.blockId, count: 3 },
 		});
 		const page = await listHumanAttentionForPrincipal({ userId: w.alice, isAdmin: false });
-		expect(page.items.map((i) => i.id)).toContain(`outline:q:${w.task.blockId}`);
+		expect(page.items.find((i) => i.id === row?.id)).toMatchObject({
+			projectId: w.projectId,
+			projectName: "Importer",
+		});
 		expect(await listOutlineAttention({ userId: w.bob, isAdmin: false })).toEqual([]);
 
 		const group = await readQuestionsUnder(w.task.blockId, { userId: w.alice, isAdmin: false });
@@ -813,6 +816,11 @@ describe("the inbox's other outline rows", () => {
 			narratorId: w.a,
 			outline: { what: "pending", pendingId, count: 1 },
 		});
+		const inbox = await listHumanAttentionForPrincipal({ userId: w.alice, isAdmin: false });
+		expect(inbox.items.find((i) => i.id === `outline:p:${pendingId}`)).toMatchObject({
+			projectId: w.projectId,
+			projectName: "Importer",
+		});
 		await confirmOutlinePending({
 			pendingId,
 			by: { kind: "agent", narratorId: lead, responsibleUserId: w.alice },
@@ -826,6 +834,49 @@ describe("the inbox's other outline rows", () => {
 		expect(digest.items[0]?.commitId).not.toBeNull();
 		expect(await markOutlineDigestSeen({ userId: w.alice, isAdmin: false }, [pendingId])).toBe(1);
 		expect(await listOutlineAttention({ userId: w.alice, isAdmin: false })).toEqual([]);
+	});
+
+	test("a readable asker does not expose an unreadable primary project", async () => {
+		const w = await world();
+		await ask(w.ca, { questions: [{ question: "Which format?", recommend: "v2" }] });
+		const privateProject = generateId();
+		await db.insert(projects).values({
+			id: privateProject,
+			name: "Private",
+			ownerUserId: w.bob,
+			visibility: "private",
+			createdAt: NOW,
+			updatedAt: NOW,
+		});
+		await db
+			.update(narrators)
+			.set({ contextProjectId: privateProject })
+			.where(eq(narrators.id, w.a));
+		const page = await listHumanAttentionForPrincipal({ userId: w.alice, isAdmin: false });
+		const item = page.items.find((i) => i.id === `outline:q:${w.task.blockId}`);
+		expect(item).toMatchObject({ narratorId: w.a, canAct: true });
+		expect(item?.projectId ?? null).toBeNull();
+		expect(item?.projectName ?? null).toBeNull();
+	});
+	test("a hidden asker never lends its project or session identity to an outline decision", async () => {
+		const w = await world();
+		await ask(w.ca, { questions: [{ question: "Which format?", recommend: "v2" }] });
+		// Alice can still decide in her space but no longer reads the asking session.
+		await db.update(narrators).set({ ownerUserId: w.bob }).where(eq(narrators.id, w.a));
+		const principal = { userId: w.alice, isAdmin: false };
+		const id = `outline:q:${w.task.blockId}`;
+		const item = (await listHumanAttentionForPrincipal(principal)).items.find((i) => i.id === id);
+		if (!item) throw new Error("Missing outline decision");
+		expect(item).toMatchObject({
+			narratorId: "",
+			narratorTitle: null,
+			canAct: true,
+			outline: { sessionHidden: true },
+		});
+		expect(item.projectId ?? null).toBeNull();
+		expect(item.projectName ?? null).toBeNull();
+		const { getHumanAttentionForPrincipal } = await import("../../human-attention-service");
+		expect(await getHumanAttentionForPrincipal(principal, id)).toEqual({ item });
 	});
 
 	test("outline rows page with the rest of the inbox; the detail of a row is the row", async () => {
@@ -853,6 +904,7 @@ describe("the inbox's other outline rows", () => {
 			first.items[0]?.id as string,
 		);
 		expect(detail.item.id).toBe(first.items[0]?.id);
+		expect(detail.item).toMatchObject({ projectId: w.projectId, projectName: "Importer" });
 		settings.outline.enabled = false;
 		try {
 			expect(

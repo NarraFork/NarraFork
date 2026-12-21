@@ -122,8 +122,18 @@ export interface WorktreeRemovalRequest {
 	confirmedLoss?: WorktreeRemovalConfirmedLoss;
 	/** The worktree has no NarraFork owner record; deleting it is the caller's explicit call. */
 	acknowledgeUnregistered?: boolean;
+	acknowledgeIgnored?: boolean;
+	/** Fingerprint of what was displayed, not a permission token. */
+	planDigest?: string;
+}
+export interface WorktreeRemovalReconcileRequest extends WorktreeRemovalPlanRequest {
+	expectedRevision: number;
+}
+export interface WorktreeRemovalReconcileResult {
+	outcome: "restored" | "finalized" | "unchanged";
 }
 export interface WorktreeRemovalConfirmedLoss {
+	digest?: string;
 	head: string | null;
 	dirtyFileCount: number;
 	unreachableCommits: number;
@@ -134,6 +144,7 @@ export interface WorktreeRemovalPlanRequest {
 }
 /** One session whose effective working directory lives inside the worktree. */
 export interface WorktreeDependent {
+	workspaceRevision?: number;
 	id: string;
 	title: string | null;
 	status: "idle" | "working" | "waiting" | "archived";
@@ -159,8 +170,10 @@ export interface WorktreeRemovalInventory {
 	volumeSnapshots: number;
 	treeSnapshots: number;
 }
-export type WorktreeRemovalConfirmation = "force" | "acknowledgeUnregistered";
+export type WorktreeRemovalConfirmation = "force" | "acknowledgeUnregistered" | "ignored";
 export interface WorktreeRemovalPlan {
+	digest?: string;
+	recovery?: "pending" | "unknown";
 	status: "ready" | "blocked";
 	expectedRevision: number;
 	worktree: {
@@ -189,6 +202,12 @@ export interface WorktreeRemovalPlan {
 		/** A durable `narrator_worktree_resources` owner row exists for this path. */
 		registered: boolean;
 		registrationId: string | null;
+		/** A team can reserve the checkout before any worker session exists. */
+		unfinishedTeamItem?: boolean;
+		ownedByRequester?: boolean;
+		ignoredCount?: number;
+		hiddenCount?: number;
+		ignoredSamples?: string[];
 		state: "preparing" | "ready" | "unknown" | null;
 		dirty: boolean;
 		/**

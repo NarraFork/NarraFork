@@ -119,8 +119,8 @@ import { api } from "../../lib/api";
 import { filterUnsupportedMcpImportTransports } from "../../lib/mcp-import";
 import {
 	MCP_SECRET_KEEP_PLACEHOLDER,
-	type McpJsonParseErrorKey,
 	mcpDraftToJsonText,
+	type McpJsonParseErrorKey,
 	parseMcpDraftJson,
 } from "../../lib/mcp-json-draft";
 import {
@@ -2840,7 +2840,7 @@ function McpToolsTab() {
 											</Button>
 										</Group>
 										{draft.headers.map((h, i) => (
-											// biome-ignore lint/suspicious/noArrayIndexKey: dynamic key-value pairs without stable IDs
+											// dynamic key-value pairs without stable IDs
 											<Group key={i} gap="xs" mb={4}>
 												<TextInput
 													placeholder={t("mcpHeaderKey")}
@@ -2953,7 +2953,7 @@ function McpToolsTab() {
 									</Button>
 								</Group>
 								{draft.env.map((e, i) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: dynamic key-value pairs without stable IDs
+									// dynamic key-value pairs without stable IDs
 									<Group key={i} gap="xs" mb={4}>
 										<TextInput
 											placeholder={t("mcpEnvKey")}

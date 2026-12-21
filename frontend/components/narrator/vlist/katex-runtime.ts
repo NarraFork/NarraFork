@@ -12,9 +12,8 @@
  *      It resolves immediately when the text has no math.
  *   2. Once loaded, `getKatexRuntime()` returns a handle synchronously, so the
  *      pure measure path stays synchronous.
- *   3. `getKatexRevision()` changes when the runtime becomes available, so a
- *      layout built before the load can be invalidated (the measure cache keys
- *      on the layout revision).
+ *   3. Publish one revision, only after stylesheet and font preparation. Already
+ *      committed cold rows receive a paint notification, never a layout rebuild.
  *
  * Glyph measurement uses the same OffscreenCanvas technique pretext uses, for
  * the same reason: KaTeX has no font metrics for CJK and silently substitutes
@@ -44,74 +43,66 @@ let revision = 0;
 function loadKatex(): Promise<KatexRuntime | null> {
 	if (runtime) return Promise.resolve(runtime);
 	if (!loadPromise) {
-		loadPromise = Promise.all([import("katex"), import("katex/dist/katex.min.css")])
-			.then(([katexModule]) => {
+		const pending: Promise<KatexRuntime | null> = Promise.all([
+			import("katex"),
+			import("katex/dist/katex.min.css"),
+		])
+			.then(async ([katexModule]) => {
+				const fontsReady = await prepareKatexFonts();
+				if (pending !== loadPromise) return null;
+				glyphCache.clear();
+				verticalCache.clear();
+				stableFontMetrics = fontsReady;
 				runtime = katexModule.default as unknown as KatexRuntime;
-				// Bump so layouts built before the runtime arrived are invalidated.
 				revision++;
-				// Kick off webfont loading in the background (non-blocking).
-				scheduleWebfontWatch();
+				for (const notify of paintListeners) notify();
 				return runtime;
 			})
 			.catch(() => {
-				loadPromise = null;
+				if (pending === loadPromise) loadPromise = null;
 				return null;
 			});
+		loadPromise = pending;
 	}
 	return loadPromise;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Webfont readiness — invalidate glyph cache once KaTeX fonts finish loading.
-//
-// CJK `\text{...}` formulas are measured via canvas `measureText`, which uses
-// whatever font is available at call time. Before KaTeX webfonts load, the
-// browser substitutes serif/sans-serif fallbacks, producing wrong advances.
-// Once fonts are ready, we clear the glyph cache and bump the revision so the
-// coordinator rebuilds layouts with correct measurements.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Font families that affect CJK text measurement. Others (Size, Script, etc.)
- * only carry symbols KaTeX already has exact em metrics for. */
-const KATEX_FONT_FAMILIES = ["KaTeX_Main", "KaTeX_Math", "KaTeX_AMS"];
-
-/** Maximum time (ms) to wait for webfonts before giving up. Fonts arriving
- * after this still trigger a cache flush via the ongoing `document.fonts.ready`
- * promise, but the timeout prevents stalling on unreachable network fonts. */
-const WEBFONT_TIMEOUT_MS = 8000;
-
-let webfontWatchScheduled = false;
-
-function scheduleWebfontWatch(): void {
-	// Only run in browser environments with the Font Loading API.
-	if (webfontWatchScheduled) return;
-	if (typeof document === "undefined") return;
-	const fonts = (document as { fonts?: FontFaceSet }).fonts;
-	if (!fonts || typeof fonts.load !== "function") return;
-	webfontWatchScheduled = true;
-
-	const loadPromises = KATEX_FONT_FAMILIES.map((family) =>
-		fonts.load(`1em ${family}`).catch(() => undefined),
-	);
-
-	const timeout = new Promise<void>((resolve) => setTimeout(resolve, WEBFONT_TIMEOUT_MS));
-	Promise.race([Promise.all(loadPromises), timeout]).then(() => {
-		onWebfontsReady();
-	});
+// Only mounted, deferred formula atoms subscribe. A projection that the page
+// preflight cannot see (e.g. a tool detail) can start the same shared load here.
+const paintListeners = new Set<() => void>();
+export function subscribeKatexPaint(notify: () => void): () => void {
+	if (!runtime) {
+		paintListeners.add(notify);
+		void loadKatex();
+	}
+	return () => paintListeners.delete(notify);
 }
 
-interface FontFaceSet {
-	load: (font: string, text?: string) => Promise<unknown[]>;
-	ready: Promise<FontFaceSet>;
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// Webfont readiness — wait for the common faces used by the glyph resolvers,
+// not document.fonts.ready (which includes unrelated downloads). A timeout or
+// failed face freezes canvas metrics OUT of this runtime: never combine a cached
+// fallback advance with a later, different face for the very same glyph.
+// ─────────────────────────────────────────────────────────────────────────────
+const KATEX_FONTS = ["1em KaTeX_Main", "italic 1em KaTeX_Math", "1em KaTeX_AMS"];
+const WEBFONT_TIMEOUT_MS = 1200;
+let stableFontMetrics = true;
 
-function onWebfontsReady(): void {
-	// Only act if there are stale entries that were measured with fallback fonts.
-	// Vertical metrics are just as font-dependent as advances, so both caches go.
-	if (glyphCache.size > 0 || verticalCache.size > 0) {
-		glyphCache.clear();
-		verticalCache.clear();
-		revision++;
+async function prepareKatexFonts(): Promise<boolean> {
+	if (typeof document === "undefined" || !document.fonts?.load) return true;
+	const fonts = document.fonts;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			Promise.all(KATEX_FONTS.map((font) => fonts.load(font))).then(() => true),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(() => resolve(false), WEBFONT_TIMEOUT_MS);
+			}),
+		]);
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -132,12 +123,30 @@ export async function ensureKatexLoaded(texts: string | readonly string[]): Prom
 		}
 	}
 	if (!needed) return;
-	await loadKatex();
+	// A stalled chunk must not hold the initial history page indefinitely.
+	// Leave the shared request alive: if it eventually succeeds, mounted slots
+	// will receive the paint notification without another layout pass.
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			loadKatex(),
+			new Promise<void>((resolve) => {
+				timer = setTimeout(resolve, 2500);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** Synchronous handle for the pure measure path; null until loaded. */
 export function getKatexRuntime(): KatexRuntime | null {
 	return runtime;
+}
+
+/** Do not rescan a growing stream for each delta during the shared import. */
+export function isKatexRequested(): boolean {
+	return loadPromise !== null;
 }
 
 /** True when formulas can be measured/rendered synchronously. */
@@ -146,8 +155,8 @@ export function isKatexReady(): boolean {
 }
 
 /**
- * Revision counter that changes when KaTeX becomes available. Folded into the
- * layout revision so cached heights measured without the runtime get rebuilt.
+ * Change once on publication. Fresh rows can use exact geometry; deferred
+ * rows keep their original geometry and hydrate only in the renderer.
  */
 export function getKatexRevision(): number {
 	return revision;
@@ -156,7 +165,7 @@ export function getKatexRevision(): number {
 // ─────────────────────────────────────────────────────────────────────────────
 // DOCUMENT font readiness — the same hazard, one level up from KaTeX.
 //
-// `onWebfontsReady` above covers KaTeX's own faces. But the prepared layer bakes
+// `prepareKatexFonts` above covers KaTeX's own faces. But the prepared layer bakes
 // a pixel width into EVERY fragment of EVERY body (see prepared-markdown-cache's
 // FONT REVISION note), math or not, and those widths come from canvas
 // `measureText` against whatever face was resolvable at that moment. A body
@@ -203,8 +212,16 @@ export function getFontRevision(): number {
 function ensureDocumentFontWatch(): void {
 	if (documentFontWatchScheduled) return;
 	if (typeof document === "undefined") return;
-	const fonts = (document as { fonts?: FontFaceSet }).fonts;
+	const fonts = document.fonts;
 	if (!fonts?.ready || typeof fonts.ready.then !== "function") return;
+	// The browser's ready promise also resolves when *only* a KaTeX face
+	// finishes. That must not trigger a second, document-wide layout pass.
+	if (fonts.status === "loaded") return;
+	if (
+		typeof fonts[Symbol.iterator] === "function" &&
+		![...fonts].some((face) => face.status === "loading" && !face.family.startsWith("KaTeX_"))
+	)
+		return;
 	documentFontWatchScheduled = true;
 	fonts.ready.then(
 		() => {
@@ -236,7 +253,8 @@ export function resetKatexRuntimeForTest(): void {
 	glyphCache.clear();
 	verticalCache.clear();
 	measureCtx = undefined;
-	webfontWatchScheduled = false;
+	stableFontMetrics = true;
+	paintListeners.clear();
 	documentFontWatchScheduled = false;
 	fontRevisionListeners.clear();
 }
@@ -264,9 +282,7 @@ export function getGlyphCacheSize(): number {
 
 /** `undefined` = not yet attempted, `null` = unavailable in this environment. */
 let measureCtx:
-	| { font: string; measureText: (text: string) => { width: number } }
-	| null
-	| undefined;
+	{ font: string; measureText: (text: string) => { width: number } } | null | undefined;
 
 function getMeasureContext() {
 	if (measureCtx !== undefined) return measureCtx;
@@ -301,6 +317,7 @@ function getMeasureContext() {
  * KaTeX's own numbers rather than guessing.
  */
 export const measureGlyphVertical: GlyphVerticalResolver = (glyph, fontCss) => {
+	if (!stableFontMetrics) return null;
 	const key = `${glyph}|${fontCss}`;
 	const cached = verticalCache.get(key);
 	if (cached !== undefined) return cached;
@@ -339,6 +356,7 @@ const verticalCache = new Map<string, { ascent: number; descent: number }>();
  * letting the geometry engine fall back to KaTeX's own (approximate) metric.
  */
 export const measureGlyphWidth: GlyphWidthResolver = (glyph, fontCss) => {
+	if (!stableFontMetrics) return null;
 	const key = `${glyph}|${fontCss}`;
 	const cached = glyphCache.get(key);
 	if (cached !== undefined) return cached;

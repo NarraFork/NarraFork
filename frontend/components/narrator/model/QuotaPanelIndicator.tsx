@@ -11,7 +11,6 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatFullLocaleDateTime } from "../../../lib/format";
-import { QuotaWindowBars } from "./QuotaWindowBars";
 import {
 	formatQuotaBadgeText,
 	formatQuotaCountdown,
@@ -22,6 +21,7 @@ import {
 	type QuotaPanelView,
 	type QuotaWindowView,
 } from "./quota-panel-view";
+import { QuotaWindowBars } from "./QuotaWindowBars";
 
 /** Countdown resolution; minutes are the smallest unit shown. */
 const TICK_MS = 30_000;

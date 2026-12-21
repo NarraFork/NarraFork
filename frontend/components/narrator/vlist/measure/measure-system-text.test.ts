@@ -20,9 +20,8 @@ const liveXsLine = () => 20;
 
 describe("measureSystemTextCard — per-kind single-line height model", () => {
 	it("info = card padding(10)×2 + one xs body line(20) = 40", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, systemTextSingleLineHeight } =
+			await import("./measure-system-text");
 		expect(systemTextSingleLineHeight("info")).toBe(40);
 		const r = measureSystemTextCard("info", { text: "ok" }, 1000);
 		expect(r.height).toBe(40);
@@ -42,19 +41,17 @@ describe("measureSystemTextCard — per-kind single-line height model", () => {
 		expect(r.height).toBe(40);
 	});
 
-	it("error = 40 (the one xs line clears the icon-16 row floor)", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
-		expect(systemTextSingleLineHeight("error")).toBe(40);
-		const r = measureSystemTextCard("error", { text: "boom" }, 1000);
-		expect(r.height).toBe(40);
+	it("error reserves a fixed toolbar before eligibility is known", async () => {
+		const { measureSystemTextCard, systemTextSingleLineHeight, STACK_GAP, ERROR_ACTION_HEIGHT } =
+			await import("./measure-system-text");
+		const expected = 40 + STACK_GAP + ERROR_ACTION_HEIGHT;
+		expect(systemTextSingleLineHeight("error")).toBe(expected);
+		expect(measureSystemTextCard("error", { text: "boom" }, 1000).height).toBe(expected);
 	});
 
 	it("segment_compact_failed = 62 (title row 22 + one body line 20 + padding)", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, systemTextSingleLineHeight } =
+			await import("./measure-system-text");
 		expect(systemTextSingleLineHeight("segment_compact_failed")).toBe(62);
 		const r = measureSystemTextCard(
 			"segment_compact_failed",
@@ -65,9 +62,8 @@ describe("measureSystemTextCard — per-kind single-line height model", () => {
 	});
 
 	it("spec_goal_added = 64 (body line 20 + gap 6 + button 18 + padding)", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, systemTextSingleLineHeight } =
+			await import("./measure-system-text");
 		expect(systemTextSingleLineHeight("spec_goal_added")).toBe(64);
 		const r = measureSystemTextCard(
 			"spec_goal_added",
@@ -78,9 +74,8 @@ describe("measureSystemTextCard — per-kind single-line height model", () => {
 	});
 
 	it("spec_fork_carryover / spec_context_cleared = 64 (badge row + button row)", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, systemTextSingleLineHeight } =
+			await import("./measure-system-text");
 		expect(systemTextSingleLineHeight("spec_fork_carryover")).toBe(64);
 		expect(systemTextSingleLineHeight("spec_context_cleared")).toBe(64);
 		expect(
@@ -119,9 +114,8 @@ describe("measureSystemTextCard — pre-wrap body grows with wrapped line count"
 
 describe("measureSystemTextCard — pre-wrap preserves hard newlines; normal collapses them", () => {
 	it("info (pre-wrap) keeps 3 hard-wrapped lines even at huge width", async () => {
-		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } =
+			await import("./measure-system-text");
 		const r = measureSystemTextCard("info", { text: "line1\nline2\nline3" }, 4000);
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
 		const bodyHeight = r.height - c.CARD_PADDING * 2;
@@ -129,9 +123,8 @@ describe("measureSystemTextCard — pre-wrap preserves hard newlines; normal col
 	});
 
 	it("spec_fork_carryover (normal) collapses newlines into a single line at huge width", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, systemTextSingleLineHeight } =
+			await import("./measure-system-text");
 		// Same hard-newline text as above, but the carryover description uses
 		// whiteSpace:"normal", so \n is collapsed to whitespace → one line.
 		const r = measureSystemTextCard("spec_fork_carryover", { text: "line1\nline2\nline3" }, 4000);
@@ -149,7 +142,7 @@ describe("measureSystemTextCard — pre-wrap preserves hard newlines; normal col
 describe("measureSystemTextCard — flanking chrome narrows the body width", () => {
 	it("error body wraps at least as much as info for the same text/width", async () => {
 		const { measureSystemTextCard } = await import("./measure-system-text");
-		// error reserves icon + action icons L/R, so its body is narrower than
+		// error reserves a leading icon, so its body is narrower than
 		// info's at the same card width → never fewer lines → height >= info.
 		const text = "connection refused ".repeat(12);
 		const info = measureSystemTextCard("info", { text }, 360);
@@ -205,9 +198,8 @@ describe("measureSystemTextCard — block / frame shape", () => {
 	});
 
 	it("frame contentHeight is the body-only height; total adds card chrome", async () => {
-		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } =
+			await import("./measure-system-text");
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
 		const r = measureSystemTextCard("info", { text: "one line" }, 800);
 		// info has no pre/post chrome and sideMin 0, so total = padding×2 + body.
@@ -216,22 +208,20 @@ describe("measureSystemTextCard — block / frame shape", () => {
 	});
 
 	it("usedWidth follows the full card width; contentWidth is the inner body width", async () => {
-		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } = await import(
-			"./measure-system-text"
-		);
+		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } =
+			await import("./measure-system-text");
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
 		const r = measureSystemTextCard("info", { text: "x" }, 640);
 		expect(r.usedWidth).toBe(640);
 		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2); // info has no flanking chrome
 	});
 
-	it("error contentWidth subtracts the left icon + right action reserves", async () => {
-		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } = await import(
-			"./measure-system-text"
-		);
+	it("error contentWidth subtracts only the icon, not the separate toolbar", async () => {
+		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } =
+			await import("./measure-system-text");
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
 		const r = measureSystemTextCard("error", { text: "x" }, 640);
-		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2 - c.ERROR_LEFT - c.ERROR_RIGHT);
+		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2 - c.ERROR_LEFT);
 	});
 
 	it("carries a prepared body measured with the SANS xs font for info", async () => {

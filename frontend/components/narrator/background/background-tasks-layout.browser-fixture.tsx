@@ -315,7 +315,8 @@ export function snapshot() {
 			const identity = header.querySelector<HTMLElement>(`.${classes.identity}`);
 			const actions = header.querySelector<HTMLElement>(`.${classes.actions}`);
 			const summary = header.querySelector<HTMLElement>(selectors.summary);
-			if (!identity || !actions || !summary) throw new Error("Incomplete task header");
+			const row = header.parentElement;
+			if (!row || !identity || !actions || !summary) throw new Error("Incomplete task header");
 			const rect = summary.getBoundingClientRect();
 			return {
 				text: summary.textContent,
@@ -325,9 +326,11 @@ export function snapshot() {
 				clientWidth: summary.clientWidth,
 				scrollWidth: summary.scrollWidth,
 				summaryTop: rect.top,
+				summaryBottom: rect.bottom,
+				summarySize: getComputedStyle(summary).fontSize,
+				separator: getComputedStyle(row).borderTopWidth,
 				identityTop: identity.getBoundingClientRect().top,
-				identityBottom: identity.getBoundingClientRect().bottom,
-				actionsBottom: actions.getBoundingClientRect().bottom,
+				actionsTop: actions.getBoundingClientRect().top,
 				icons: [...identity.querySelectorAll("svg")].map((icon) => ({
 					width: icon.getBoundingClientRect().width,
 					expected: Number(icon.getAttribute("width")),

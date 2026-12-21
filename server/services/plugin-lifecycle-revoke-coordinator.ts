@@ -24,9 +24,7 @@ export const PLUGIN_LIFECYCLE_REVOKE_EVENT_KINDS = [
 
 export type PluginLifecycleRevokeEventKind = (typeof PLUGIN_LIFECYCLE_REVOKE_EVENT_KINDS)[number];
 export type PluginLifecycleRevokeEventKindInput =
-	| PluginLifecycleRevokeEventKind
-	| "runtime-generation"
-	| "grant-revision";
+	PluginLifecycleRevokeEventKind | "runtime-generation" | "grant-revision";
 
 export type PluginLifecycleRevokeAction = "revoke" | "invalidate" | "disable" | "clear";
 
@@ -139,12 +137,7 @@ export class PluginLifecycleRevokeConflictError extends Error {
 }
 
 export type JsonValue =
-	| null
-	| boolean
-	| number
-	| string
-	| JsonValue[]
-	| { [key: string]: JsonValue };
+	null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 const ACTIONS_BY_KIND: Readonly<
 	Record<

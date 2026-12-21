@@ -22,13 +22,13 @@ import { outlineAddressPath } from "../outline-links";
 import { isOutlinePlanInput } from "../outline-plan-submission";
 import {
 	DEFAULT_PLAN_TREE_VIEW,
+	parsePlanTree,
 	type PlanTree,
 	type PlanTreeView,
-	parsePlanTree,
 } from "../outline-plan-tree";
 import { readOutlineAskDisplay, readOutlineEditDisplay } from "../outline-tool-display";
 import { hasUsablePlanBody } from "../plan-reference";
-import { classifySharePreview, type SharePreviewRef, sharePreviewHeight } from "../share-preview";
+import { classifySharePreview, sharePreviewHeight, type SharePreviewRef } from "../share-preview";
 import { readBackgroundTaskId, stripAwaitAgentEnvelope } from "../subagent-result-text";
 import {
 	deriveToolProgress,
@@ -37,6 +37,7 @@ import {
 	hasRenderableProgress,
 	readToolProgressPayload,
 } from "../tool-progress";
+import { resolveToolRowStatusMark } from "../tool-row-status";
 import {
 	communicationSelectors,
 	communicationTargetLabel,
@@ -45,7 +46,6 @@ import {
 	resolveCommunicationTargets,
 } from "./communication-state";
 import {
-	countDiffLineStats,
 	createDiffDocument,
 	type DiffDocument,
 	type DiffLineStats,
@@ -70,7 +70,12 @@ import {
 	type SourceTextRange,
 } from "./source-text";
 import { hasTruncatedLeaf, readLeafText, stringifyForDisplay } from "./tool-io-projection";
-import { workspaceObject, workspaceSummary, workspaceText } from "./workspace-tool-display";
+import {
+	workspaceObject,
+	workspaceSummary,
+	workspaceText,
+	worktreeRemovalLabel,
+} from "./workspace-tool-display";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Canonical tool-detail bodies and ordered sections.
@@ -145,8 +150,7 @@ export interface ToolMediaRef {
 export type ToolBodySource = `input.${string}` | `output.${string}`;
 export type ToolBodyFormat = "text" | "code" | "markdown" | "diff" | "media";
 export type ToolBodyFollowTarget =
-	| { kind: "end" }
-	| { kind: "diff-row"; focus: DiffSourcePoint | null };
+	{ kind: "end" } | { kind: "diff-row"; focus: DiffSourcePoint | null };
 
 /** Runtime boundary for the renderer marker; arbitrary tool-input objects are not references. */
 export function isTextDocumentRef(
@@ -637,8 +641,14 @@ export interface ToolGenUiDetail {
 	 * call instead of sending a chat message.
 	 */
 	formToolUseId?: string;
+	/** Terminal wait:true rows must never be remounted as ordinary chat actions. */
+	formEnded?: boolean;
+	/** Frozen input requests resolve their content on the assignee-only endpoint. */
+	requestId?: string;
 	/** The `render` call's id: every frame drawing it shares what the reader entered. */
 	stateKey?: string;
+	/** Visible row, not the origin PK. File previews already carry it on file. */
+	toolCallId?: string;
 	/**
 	 * When a `show` call put its app in the chat. The card runs the app in place, and only
 	 * the most recent app starts without a click.
@@ -744,7 +754,20 @@ export function resolveDisplayText(val: unknown): string {
  * remaining (scrollable) content has nowhere to go.
  */
 export function resolveDisplayBody(val: unknown): { text: string; truncated: boolean } {
-	return { text: resolveDisplayText(val), truncated: hasTruncatedLeaf(val) };
+	return { text: resolveDisplayText(val), truncated: displayTextTruncated(val) };
+}
+
+/** Match resolveDisplayText: when `_text` is the whole visible body, omitted
+ * opaque metadata is not evidence that the reader is seeing a text prefix. */
+export function displayTextTruncated(value: unknown): boolean {
+	if (
+		value &&
+		typeof value === "object" &&
+		"_text" in value &&
+		readLeafText(value._text) !== undefined
+	)
+		return isTruncated(value._text);
+	return hasTruncatedLeaf(value);
 }
 
 /**
@@ -804,59 +827,15 @@ function asObject(val: unknown): Record<string, unknown> | null {
 const DIFF_STATS_TOOLS = new Set(["Write", "Edit", "StructSed"]);
 
 /**
- * Added / removed line counts for a Write or Edit, or undefined when unknown.
- *
- * Two sources, in this order:
- *
- *  1. `metadata.linesAdded` / `linesRemoved`, written by the TOOL at execution
- *     time. Authoritative: only the server holds both complete sides.
- *  2. A local diff of `old_string` vs `new_string` — **Edit only**, and only when
- *     neither side was truncated.
- *
- * ⚠️ A WRITE WITHOUT METADATA RESOLVES TO UNDEFINED, and must. Its input carries
- * only `content`; the file's previous state is never sent. A local computation
- * could therefore only ever conclude "every line is new", which would render a
- * rewrite that changed 3 lines as `+240 -0`. The client also cannot tell whether
- * that Write created the file or replaced one, so there is no safe reading of the
- * absence either. Every Write persisted before this feature existed falls here, so
- * this is the common path, not an edge case.
- *
- * Truncated Edit payloads resolve to undefined for the same reason: an 8KB prefix
- * of a longer string yields a smaller count with nothing marking it as partial.
- * Showing no figure is recoverable; showing a wrong one is not.
+ * Only the execution result can establish the counts. Even complete Edit inputs
+ * lack the text actually matched and the number of replacements. An old record
+ * or an unavailable worker leaves the header blank; never re-run the diff here.
  */
 export function resolveFileDiffStats(
 	toolName: string,
-	inputJson: unknown,
 	metadata: Record<string, unknown> | null | undefined,
 ): DiffLineStats | undefined {
-	if (!DIFF_STATS_TOOLS.has(toolName)) return undefined;
-	const fromMetadata = readLineStatsMetadata(metadata);
-	// `!== undefined`, not a truthy test. A measured `{added: 0, removed: 0}` is a real
-	// answer — the file was rewritten with identical content — and this whole module
-	// rests on absent meaning "unknown" rather than "no change". The truthy form
-	// happens to work because objects are truthy, which makes it correct by accident
-	// in the one place the distinction matters most.
-	if (fromMetadata !== undefined) return fromMetadata;
-	// Local fallback: Edit only (see the warning above).
-	if (toolName !== "Edit") return undefined;
-	const input = asObject(inputJson);
-	if (!input) return undefined;
-	// The overwrite mode (`old_string: ""`) is a whole-file replacement, so it has
-	// the same missing-baseline problem a Write does.
-	if (!("old_string" in input) || !("new_string" in input)) return undefined;
-	if (hasTruncatedLeaf(input.old_string) || hasTruncatedLeaf(input.new_string)) return undefined;
-	const oldStr = readLeafText(input.old_string);
-	const newStr = readLeafText(input.new_string);
-	if (oldStr === undefined || newStr === undefined || oldStr === "") return undefined;
-	return countDiffLineStats(oldStr, newStr) ?? undefined;
-}
-
-/** Read the tool-written `linesAdded` / `linesRemoved` pair, when both are present. */
-function readLineStatsMetadata(
-	metadata: Record<string, unknown> | null | undefined,
-): DiffLineStats | undefined {
-	if (!metadata) return undefined;
+	if (!DIFF_STATS_TOOLS.has(toolName) || !metadata) return undefined;
 	const added = metadata.linesAdded;
 	const removed = metadata.linesRemoved;
 	// BOTH must be present and finite. A half-written pair would silently read the
@@ -938,6 +917,7 @@ export type ClassifyToolDetailInput = ClassifyToolDetailFields &
 interface ClassifyToolDetailFields {
 	/** Actual visible historical row; COW copies have a new PK but unchanged output metadata. */
 	toolCallId?: string;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** Explicit producer-supplied attempt identity; never inferred from a viewport index. */
 	occurrence?: string | number;
 	toolName: string;
@@ -1065,16 +1045,62 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
 	// A call that failed, was refused or was stopped drew nothing the reader should take
 	// for an answer: its status and error text are the body instead.
-	const uiUnusable = isFailStatus(status) || status === "denied" || status === "cancelled";
+	const uiMark = toolName === "GenUI" ? resolveToolRowStatusMark(status) : null;
+	const uiUnusable = uiMark === "failed" || uiMark === "cancelled" || status === "interrupted";
 	// `render` carries its UI in its own input, so the card exists from the first streamed
 	// chunk.
 	// A render({path}) app draws from the call's own arguments as well: its card has to
 	// exist before the result, because the call is what waits for the reader.
 	const ui = uiInput ?? {};
+	const request = asObject(metadata?.genUiRequest);
+	if (toolName === "GenUI" && (ui.action === "request" || request != null)) {
+		// Streaming arguments, errors and malformed receipts must never mount as chat actions.
+		if (
+			ui.action === "request" &&
+			status === "success" &&
+			request?.version === 1 &&
+			typeof request.requestId === "string" &&
+			/^[a-zA-Z0-9_-]{1,128}$/.test(request.requestId) &&
+			typeof input.toolUseId === "string" &&
+			input.toolUseId &&
+			input.toolCallId
+		) {
+			return single("gen-ui", {
+				kind: "gen-ui",
+				file: null,
+				requestId: request.requestId,
+				toolCallId: input.toolCallId,
+				stateKey: input.toolUseId,
+				revision: `request:${request.requestId}`,
+				// Omit the expanded reserve for a receipt: use the existing compact GenUI height.
+				...(input.closedGenUiRequests?.has(request.requestId)
+					? {}
+					: { contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(ui.size)] }),
+			});
+		}
+		// In-flight rows are force-expanded, so never put a provisional receipt there.
+		if (!uiUnusable && !isTerminalToolStatus(status)) return null;
+		// Keep the exact diagnostic available on demand. Give each occurrence
+		// its own viewer identity (including retries), like other tool outputs.
+		const diagnostic = textSection("output.main", output, "output");
+		if (diagnostic?.body.kind === "capped")
+			diagnostic.body = describeToolBody(diagnostic.body, input);
+		return withErrorSection(sections([diagnostic]), input.errorMessage, input.outputJson);
+	}
 	const renderPath = ui.action === "render" && typeof ui.path === "string" ? ui.path : undefined;
+	const formEnded =
+		toolName === "GenUI" &&
+		(metadata?.genUiForm != null ||
+			// Invalid arguments can include wait:true without ever starting a form.
+			// Its diagnostic must not be replaced by a spurious 'form ended' notice.
+			(ui.wait === true &&
+				(uiUnusable ? output == null && !input.errorMessage : isTerminalToolStatus(status))));
 	const uiInline: ToolDetailData | null =
+		!formEnded &&
+		(ui.wait !== true || (typeof input.toolUseId === "string" && !!input.toolUseId)) &&
 		(typeof ui.source === "string" || renderPath !== undefined) &&
-		(ui.action === undefined || ui.action === "render") &&
+		// Provider fields can arrive out of order: an unfinished request is never a chat card.
+		(ui.action === "render" || (ui.action === undefined && isTerminalToolStatus(status))) &&
 		!uiUnusable
 			? single("gen-ui", {
 					kind: "gen-ui",
@@ -1085,10 +1111,8 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 					...(!isTerminalToolStatus(status) && input.isStreaming === true ? { live: true } : {}),
 					...uiKitFields,
 					...(typeof input.toolUseId === "string" ? { stateKey: input.toolUseId } : {}),
-					...(ui.wait === true &&
-					status != null &&
-					!isTerminalToolStatus(status) &&
-					typeof input.toolUseId === "string"
+					...(input.toolCallId && !renderPath ? { toolCallId: input.toolCallId } : {}),
+					...(ui.wait === true && typeof input.toolUseId === "string"
 						? {
 								formToolUseId: input.toolUseId,
 								revision: `${uiKitFields.revision ?? ""}:form`,
@@ -1096,29 +1120,41 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 						: {}),
 				})
 			: null;
-	const uiDetail: ToolDetailData | null = uiInline
-		? uiInline
-		: uiRef
-			? single("gen-ui", {
-					kind: "gen-ui",
-					// Select the visible copy, not an origin PK retained in immutable tool output.
-					// The server checks both visibility and the copy's trusted provenance column.
-					file: uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile,
-					...(uiShow && uiFile
-						? {
-								appShownAt: uiShow.shownAt,
-								contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)],
-							}
-						: {}),
-					...(metadata?.fileChangeHistoryUnavailable === true ? { historyUnavailable: true } : {}),
-					// 应用自己写的草稿按 tool call 存，展开/切会话回来时靠它恢复；没有 app 就没有草稿。
-					...(uiFile ? { stateKey: uiFile.toolUseId } : {}),
-					...uiKitFields,
-				})
-			: // A kit build the user must confirm is something to act on, not text to read.
-				uiKit?.request && !uiUnusable
-				? single("gen-ui", { kind: "gen-ui", file: null, ...uiKitFields })
-				: null;
+	const uiDetail: ToolDetailData | null = formEnded
+		? single("gen-ui", {
+				kind: "gen-ui",
+				file: null,
+				formEnded: true,
+				revision: "form-ended",
+				...(typeof ui.title === "string" ? { title: ui.title.slice(0, 80) } : {}),
+				...(typeof input.toolUseId === "string" ? { stateKey: input.toolUseId } : {}),
+				...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+			})
+		: uiInline
+			? uiInline
+			: uiRef && !uiUnusable
+				? single("gen-ui", {
+						kind: "gen-ui",
+						// Select the visible copy, not an origin PK retained in immutable tool output.
+						// The server checks both visibility and the copy's trusted provenance column.
+						file: uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile,
+						...(uiShow && uiFile
+							? {
+									appShownAt: uiShow.shownAt,
+									contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)],
+								}
+							: {}),
+						...(metadata?.fileChangeHistoryUnavailable === true
+							? { historyUnavailable: true }
+							: {}),
+						// 应用自己写的草稿按 tool call 存，展开/切会话回来时靠它恢复；没有 app 就没有草稿。
+						...(uiFile ? { stateKey: uiFile.toolUseId } : {}),
+						...uiKitFields,
+					})
+				: // A kit build the user must confirm is something to act on, not text to read.
+					uiKit?.request && !uiUnusable
+					? single("gen-ui", { kind: "gen-ui", file: null, ...uiKitFields })
+					: null;
 	const base = withErrorSection(
 		toolName === "ImageGen"
 			? classifyToolImages(output)
@@ -1500,7 +1536,7 @@ function textSection(
  * reserve the cap for the output box only.
  */
 function truncatedFlag(source: unknown): { textTruncated?: true } {
-	return hasTruncatedLeaf(source) ? { textTruncated: true } : {};
+	return displayTextTruncated(source) ? { textTruncated: true } : {};
 }
 
 /**
@@ -1762,8 +1798,8 @@ function classifyFile(
 				...(textDocument
 					? { textDocument, revision: textDocument.revision, textTruncated: false }
 					: toolName === "Write" &&
-							fields.textDocumentSource &&
-							typeof fields.textDocumentSource === "object"
+						  fields.textDocumentSource &&
+						  typeof fields.textDocumentSource === "object"
 						? {
 								textDocumentSource:
 									fields.textDocumentSource as import("./text-document").TextDocumentSource,
@@ -3281,8 +3317,8 @@ function classifyShare(
 							metadata.previewReason === "tooLarge"
 								? "tooLarge"
 								: metadata.previewReason === "compressed" ||
-										metadata.compressed === true ||
-										metadata.isDirectory === true
+									  metadata.compressed === true ||
+									  metadata.isDirectory === true
 									? "compressed"
 									: capability.kind === "unsupported"
 										? "unsupported"
@@ -4313,6 +4349,11 @@ function classifyWorkspace(
 			}
 			handled = ["created", "failed", "unknown"].includes(outcome ?? "");
 		}
+	} else if (toolName === "RemoveWorktree") {
+		// Approval opens this card before any output exists. Measure the full input path
+		// independently of the single-line header and keep the removal report below it.
+		rows.push({ text: text(worktreeRemovalLabel(args)) });
+		pathRow(args?.path);
 	} else if (toolName === "SwitchWorkingDirectory") {
 		const previous = workspaceObject(result?.previous);
 		const current = workspaceObject(result?.current);

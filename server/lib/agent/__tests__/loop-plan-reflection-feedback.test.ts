@@ -127,9 +127,8 @@ mock.module("../tools/exit-plan-reflection", () => ({
 	},
 }));
 
-const { resolveExitPlanModeReflection, buildExitPlanReflectionDeniedToolResult } = await import(
-	"../loop"
-);
+const { resolveExitPlanModeReflection, buildExitPlanReflectionDeniedToolResult } =
+	await import("../loop");
 
 afterAll(() => {
 	mock.module("../provider", () => realProviderModule);

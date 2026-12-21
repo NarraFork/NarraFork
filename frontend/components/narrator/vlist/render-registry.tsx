@@ -58,8 +58,8 @@ import {
 } from "./render/RenderToolRun";
 import { RenderTurnUsage } from "./render/RenderTurnUsage";
 import { RenderWebSearch } from "./render/RenderWebSearch";
-import type { VListViewControls } from "./VListContentViewHost";
 import type { VListViewOwner } from "./vlist-content-view-target";
+import type { VListViewControls } from "./VListContentViewHost";
 
 /**
  * Per-kind extra props supplied by the integration layer. Kept as an open record
@@ -67,7 +67,7 @@ import type { VListViewOwner } from "./vlist-content-view-target";
  */
 export type RenderExtra = Record<string, unknown>;
 
-// biome-ignore lint/suspicious/noExplicitAny: render dispatch boundary normalizes typed props
+// render dispatch boundary normalizes typed props
 type AnyMeasured = any;
 
 /**
@@ -321,7 +321,6 @@ export function renderElement(
 						extra.onToggleTextExpanded as ((bodyKey?: string) => void) | undefined
 					}
 					measured={m}
-					onUnknownHeight={extra.onUnknownHeight as ((h: number) => void) | undefined}
 					data={extra.data as never}
 					header={extra.header as React.ReactNode}
 					onOpenRecipient={extra.onOpenRecipient as ((id: string) => void) | undefined}
@@ -365,7 +364,6 @@ export function renderElement(
 					sourceText={extra.sourceText as string | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
 					onToggleTranslation={extra.onToggleTranslation as (() => void) | undefined}
-					onUnknownHeight={extra.onUnknownHeight as ((h: number) => void) | undefined}
 					animateStreaming={extra.animateStreaming as boolean | undefined}
 					animKeyBase={extra.animKeyBase as string | undefined}
 					animScope={extra.animScope as string | undefined}
@@ -375,13 +373,20 @@ export function renderElement(
 			return (
 				<RenderMedia
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					resolveImageSrc={extra.resolveImageSrc as never}
 					generating={extra.generating as boolean | undefined}
 					narratorId={extra.narratorId as string | undefined}
 				/>
 			);
 		case "web-search":
-			return <RenderWebSearch measured={m} isSearching={(extra.isSearching as boolean) ?? false} />;
+			return (
+				<RenderWebSearch
+					measured={m}
+					sharedFrame={extra.sharedFrame === true}
+					isSearching={(extra.isSearching as boolean) ?? false}
+				/>
+			);
 		case "system-simple":
 			return (
 				<RenderSystemSimple
@@ -473,6 +478,7 @@ export function renderElement(
 			return (
 				<RenderToolCall
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					labels={extra.labels as never}
 					narratorId={extra.narratorId as string | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
@@ -484,15 +490,13 @@ export function renderElement(
 					onUpdateTimeout={extra.onUpdateTimeout as ((timeoutMs: number) => void) | undefined}
 					permissionSlot={extra.permissionSlot as React.ReactNode}
 					outlineAskSlot={extra.outlineAskSlot as React.ReactNode}
-					onPermissionFormHeight={
-						extra.onPermissionFormHeight as ((height: number) => void) | undefined
-					}
 					onReflectionTakeOver={extra.onReflectionTakeOver as (() => void) | undefined}
 					// Per-body viewer wiring (copy / wrap / source / fullscreen action bar).
 					// The shell derives the targets from the MEASURED card, so without this
 					// forward every body inside a tool card lost its action bar.
 					viewTargets={extra.viewTargets as never}
 					viewControls={extra.viewControls as never}
+					detailDisclosure={extra.detailDisclosure as React.ReactNode}
 					// A `spec://tasks.json` board only animates its in-progress row when it
 					// is the NEWEST board of a running narrator (the shell decides; a task
 					// status is recorded, so animating on it alone spins the whole history).
@@ -569,6 +573,7 @@ export function renderElement(
 			return (
 				<RenderSubagent
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					description={(extra.description as string) ?? ""}
 					agentType={extra.agentType as string | undefined}
 					isBackground={extra.isBackground as boolean | undefined}

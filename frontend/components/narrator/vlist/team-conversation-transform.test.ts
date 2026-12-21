@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import zhNarrator from "../../../locales/zh-CN/narrator.json";
+import { MessageSegmentationCache } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import type { TeamChipLabels, TeamConversationEvent } from "../team-conversation-mode";
 import { getSummary } from "../tool-call/tool-display";
@@ -17,7 +18,9 @@ import {
 	parseServerTime,
 	teamChipActionKey,
 	teamChipKey,
+	teamEventKey,
 } from "./team-conversation-transform";
+import { computeToolRunFrames } from "./vlist-exact-layout";
 import { previewResize } from "./vlist-resize-preview";
 
 beforeAll(() => {
@@ -499,6 +502,78 @@ describe("buildPretextDocumentLayout with and without team mode", () => {
 		// The manifest moves with the events; the rest of the document measures as before.
 		const plain = buildPretextDocumentLayout(messages, base);
 		expect(built.items[0]?.measured).toBe(plain.items[0]?.measured);
+	});
+
+	it("does not turn published calls into chips when team translations arrive late", () => {
+		const options = { ...base, segmentationCache: new MessageSegmentationCache() };
+		const rows = messages.slice(1, 4);
+		const before = buildPretextDocumentLayout(rows, options);
+		const after = buildPretextDocumentLayout([...rows, teamMessage("new", 5, 4, "fresh")], {
+			...options,
+			teamConversation: team,
+		});
+		expect(after.manifest.items.slice(0, 3)).toEqual([...before.manifest.items]);
+		expect(after.items[3]?.spec.key).toBe(teamChipKey("fresh"));
+	});
+
+	it("keeps existing chips separate from an earlier retry and a later settled call", () => {
+		const options = {
+			...base,
+			teamConversation: team,
+			segmentationCache: new MessageSegmentationCache(),
+		};
+		const before = buildPretextDocumentLayout(messages, options);
+		const after = buildPretextDocumentLayout(
+			[
+				teamMessage("retry", 1, 0, "u3"),
+				...messages.slice(1, 4),
+				teamMessage("c4", 5, 4, "u4"),
+				teamMessage("new", 6, 5, "fresh"),
+			],
+			options,
+		);
+		expect(after.items.map(({ spec }) => spec.key)).toEqual([
+			teamChipKey("u3#1"),
+			teamChipKey("u3"),
+			"tool-u4",
+			teamChipKey("fresh"),
+			teamEventKey("e1"),
+		]);
+		expect(after.manifest.items[1]).toEqual(before.manifest.items[1]);
+	});
+
+	it("a late event or a trimmed neighbour cannot resize or unframe an existing action", () => {
+		const options = { ...base, segmentationCache: new MessageSegmentationCache() };
+		const rows = [1, 10].map(
+			(minute, i) =>
+				rowWithElements(textMessage(`search-${i}`, i, minute, ""), [
+					{ type: "web_search", query: "layout", status: "completed" },
+				]) as unknown as NarratorMsg,
+		);
+		const before = buildPretextDocumentLayout(rows, {
+			...options,
+			teamConversation: { ...team, events: [] },
+		});
+		expect(computeToolRunFrames(before.items)).toHaveLength(1);
+		const after = buildPretextDocumentLayout(rows, { ...options, teamConversation: team });
+		expect(after.items[1]?.spec.kind).toBe("team-event");
+		expect(computeToolRunFrames(after.items)).toHaveLength(2);
+		const cards = (built: typeof before) =>
+			built.items
+				.filter(({ spec }) => spec.kind === "web-search")
+				.map(({ spec, measured }) => [
+					spec.key,
+					measured.height,
+					spec.opts?.inRun,
+					spec.opts?.isLast,
+				]);
+		expect(cards(after)).toEqual(cards(before));
+		const trimmed = buildPretextDocumentLayout(rows.slice(1), {
+			...options,
+			teamConversation: team,
+		});
+		expect(cards(trimmed)).toEqual(cards(before).slice(1));
+		expect(computeToolRunFrames(trimmed.items)).toHaveLength(1);
 	});
 
 	it("an expanded chip shows the ordinary cards it folds", () => {

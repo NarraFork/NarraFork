@@ -53,8 +53,8 @@ import {
 import type { TFunction } from "i18next";
 import {
 	type CSSProperties,
-	type MouseEvent,
 	memo,
+	type MouseEvent,
 	useEffect,
 	useMemo,
 	useRef,
@@ -389,7 +389,7 @@ export function NarratorTimelinePanel({
 	}, [selection]);
 
 	// Switching turns resets the zoom (fit) and the selection.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset keyed on the turn id
+	// reset keyed on the turn id
 	useEffect(() => {
 		setPxPerSec(null);
 		setSelection(null);

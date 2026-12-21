@@ -7,9 +7,8 @@ import { mantineTheme } from "./mantine-theme";
 
 /**
  * The theme stamps `nf-overlay-layer` onto Mantine's floating parts so WCO mode
- * can subtract them from the window drag region (styles/wco.css). Mantine v9
- * emits no stable component classes, so this injection is the only hook the CSS
- * has — a silent regression here (renamed class, dropped theme wiring) makes
+ * can subtract them from the window drag region (styles/wco.css). A silent
+ * regression here (renamed class, dropped theme wiring) makes
  * overlays above the header unclickable in the installed PWA with no test
  * noticing otherwise.
  */
@@ -17,10 +16,18 @@ import { mantineTheme } from "./mantine-theme";
 let root: Root | undefined;
 let restoreDom: (() => void) | undefined;
 
-afterEach(() => {
-	restoreDom?.();
-	restoreDom = undefined;
-	root = undefined;
+afterEach(async () => {
+	try {
+		await act(async () => {
+			// Mantine schedules initial focus on a timer that still needs the mounted DOM.
+			await new Promise<void>((resolve) => setTimeout(resolve));
+			root?.unmount();
+		});
+	} finally {
+		restoreDom?.();
+		restoreDom = undefined;
+		root = undefined;
+	}
 });
 
 test("mantineTheme stamps nf-overlay-layer on Modal root and Menu dropdown", async () => {

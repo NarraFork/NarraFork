@@ -58,8 +58,6 @@ export interface ProvidersState {
 	tokenDanceToolResultImages?: ToolResultImagesMode;
 	hiddenModels: Set<string>;
 	customModels: CustomModelEntry[];
-	/** 逐模型协议覆盖（`agent.modelProtocols`），键是带前缀的完整模型 ID。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
 	providerOrder: string[];
 	disabledProviders: Set<string>;
 	/** Prefixes left out of `auto:<model>` routing (`agent.autoExcludedProviders`). */
@@ -77,7 +75,6 @@ export interface SavedSnapshot {
 	tokenDanceDisabled: boolean;
 	hiddenModels: string[];
 	customModels: CustomModelEntry[];
-	modelProtocols: Record<string, CustomApiProtocol>;
 	providerOrder: string[];
 	disabledProviders: string[];
 	autoExcludedProviders: string[];
@@ -107,7 +104,6 @@ export type ProvidersAction =
 	| { type: "TOGGLE_HIDDEN"; modelVal: string }
 	| { type: "BATCH_TOGGLE_HIDDEN"; modelValues: string[]; hidden: boolean }
 	| { type: "SET_CUSTOM_MODELS"; models: CustomModelEntry[] }
-	| { type: "SET_MODEL_PROTOCOL"; modelVal: string; protocol: CustomApiProtocol | null }
 	| { type: "SET_PROVIDER_ORDER"; order: string[] }
 	| { type: "TOGGLE_PROVIDER_DISABLED"; prefix: string }
 	| { type: "SET_AUTO_EXCLUDED"; prefix: string; excluded: boolean }
@@ -316,7 +312,6 @@ export const initialProvidersState: ProvidersState = {
 	tokenDanceDisabled: false,
 	hiddenModels: new Set(),
 	customModels: [],
-	modelProtocols: {},
 	providerOrder: [],
 	disabledProviders: new Set(),
 	autoExcludedProviders: new Set(),
@@ -356,10 +351,10 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 
 		case "INIT_FROM_SETTINGS": {
 			if (state.initialized) return state;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+			// dynamic settings JSON
 			const s: any = action.settings;
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const openai = (s.openaiProviders ?? []).map((p: any) => ({
 				id: p.id ?? "",
 				name: p.name ?? "",
@@ -380,7 +375,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				disabled: p.disabled ?? false,
 			}));
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const anthropic = (s.anthropicProviders ?? []).map((p: any) => ({
 				id: p.id ?? "",
 				name: p.name ?? "",
@@ -399,7 +394,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 			}));
 
 			const gemini = (Array.isArray(s.geminiProviders) ? s.geminiProviders : []).map(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+				// dynamic settings JSON
 				(p: any) => ({
 					...p,
 					protocol: "gemini-compatible" as const,
@@ -419,7 +414,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 					: deriveCustomApiProvidersFromLegacy(openai, anthropic, gemini);
 			const splitCustomApiProviders = deriveSplitProviders(customApiProviders);
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const nug = (s.nugProviders ?? []).map((p: any) => ({
 				toolResultImages:
 					p.toolResultImages === "off" ||
@@ -445,7 +440,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				egressAllowDirectFallback: p.egressAllowDirectFallback,
 			}));
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const agent: any = s.agent ?? {};
 			// Legacy migration: convert old-format hidden model names (without provider prefix)
 			// to new prefixed format. Bare claude names resolve to the Anthropic provider.
@@ -463,14 +458,12 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				return `openai:${v}`;
 			});
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const custom = (agent.customModels ?? []).map((m: any) => ({
 				value: m.value?.includes(":") ? m.value : `${m.provider ?? "openai"}:${m.value}`,
 				label: m.label ?? "",
 				provider: m.provider,
 			}));
-
-			const modelProtocols = (agent.modelProtocols as Record<string, CustomApiProtocol>) ?? {};
 
 			const providerOrder: string[] = (agent.providerOrder as string[]) ?? [];
 			const disabledProviders = new Set<string>((agent.disabledProviders as string[]) ?? []);
@@ -507,7 +500,6 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 						: undefined,
 				hiddenModels: new Set(hidden),
 				customModels: custom,
-				modelProtocols,
 				providerOrder,
 				disabledProviders,
 				autoExcludedProviders: new Set<string>((agent.autoExcludedProviders as string[]) ?? []),
@@ -585,13 +577,6 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 		case "SET_CUSTOM_MODELS":
 			return { ...state, customModels: action.models };
 
-		case "SET_MODEL_PROTOCOL": {
-			const next = { ...state.modelProtocols };
-			if (action.protocol) next[action.modelVal] = action.protocol;
-			else delete next[action.modelVal];
-			return { ...state, modelProtocols: next };
-		}
-
 		case "SET_PROVIDER_ORDER":
 			return { ...state, providerOrder: action.order };
 
@@ -664,7 +649,6 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				tokenDanceToolResultImages: snap.tokenDanceToolResultImages,
 				hiddenModels: new Set(snap.hiddenModels),
 				customModels: snap.customModels.map((m) => ({ ...m })),
-				modelProtocols: { ...snap.modelProtocols },
 				providerOrder: [...snap.providerOrder],
 				disabledProviders: new Set(snap.disabledProviders),
 				autoExcludedProviders: new Set(snap.autoExcludedProviders),
@@ -697,12 +681,6 @@ export function useIsDirty(state: ProvidersState, savedSnapshot: SavedSnapshot):
 			return true;
 		if (state.tokenDanceDisabled !== savedSnapshot.tokenDanceDisabled) return true;
 		if (state.tokenDanceToolResultImages !== savedSnapshot.tokenDanceToolResultImages) return true;
-		// Key order is not meaningful here, so compare sorted entries rather than the raw objects.
-		if (
-			JSON.stringify(Object.entries(state.modelProtocols).sort()) !==
-			JSON.stringify(Object.entries(savedSnapshot.modelProtocols).sort())
-		)
-			return true;
 		// Fast path: array length comparison
 		if (state.customApiProviders.length !== savedSnapshot.customApiProviders.length) return true;
 		if (state.nugProviders.length !== savedSnapshot.nugProviders.length) return true;
@@ -785,7 +763,6 @@ export function createSnapshot(state: ProvidersState): SavedSnapshot {
 		tokenDanceToolResultImages: state.tokenDanceToolResultImages,
 		hiddenModels: [...state.hiddenModels],
 		customModels: state.customModels.map((m) => ({ ...m })),
-		modelProtocols: { ...state.modelProtocols },
 		providerOrder: [...state.providerOrder],
 		disabledProviders: [...state.disabledProviders],
 		autoExcludedProviders: [...state.autoExcludedProviders],
@@ -797,8 +774,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setCustomApiProviders = useCallback(
 		(
 			updater:
-				| CustomApiProviderState[]
-				| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
+				CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
 		) => dispatch({ type: "SET_CUSTOM_API_PROVIDERS", providers: updater }),
 		[dispatch],
 	);
@@ -812,8 +788,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setAnthropicProviders = useCallback(
 		(
 			updater:
-				| AnthropicProviderState[]
-				| ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
+				AnthropicProviderState[] | ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
 		) => dispatch({ type: "SET_ANTHROPIC_PROVIDERS", providers: updater }),
 		[dispatch],
 	);
@@ -852,12 +827,6 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 		[dispatch],
 	);
 
-	const setModelProtocol = useCallback(
-		(modelVal: string, protocol: CustomApiProtocol | null) =>
-			dispatch({ type: "SET_MODEL_PROTOCOL", modelVal, protocol }),
-		[dispatch],
-	);
-
 	const setProviderOrder = useCallback(
 		(order: string[]) => dispatch({ type: "SET_PROVIDER_ORDER", order }),
 		[dispatch],
@@ -885,7 +854,6 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 			toggleHidden,
 			batchToggleHidden,
 			setCustomModels,
-			setModelProtocol,
 			setProviderOrder,
 			toggleProviderDisabled,
 			setAutoExcluded,
@@ -900,7 +868,6 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 			toggleHidden,
 			batchToggleHidden,
 			setCustomModels,
-			setModelProtocol,
 			setProviderOrder,
 			toggleProviderDisabled,
 			setAutoExcluded,

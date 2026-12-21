@@ -11,9 +11,20 @@ export const CONTEXT_CATEGORIES = [
 	"other",
 ] as const;
 export type ContextCategory = (typeof CONTEXT_CATEGORIES)[number];
+export function isToolCategory(
+	category: unknown,
+): category is "toolDefinition" | "toolCall" | "toolResult" {
+	return category === "toolDefinition" || category === "toolCall" || category === "toolResult";
+}
+export interface ContextToolCharacters {
+	name: string;
+	chars: number;
+}
 export interface ContextSegment {
 	category: ContextCategory;
 	chars: number;
+	/** Named contributions within this request segment. Any remainder is unattributed. */
+	tools?: ContextToolCharacters[];
 	/** Write-time marker only; counts remain canonical on the tool row. */
 	toolUseId?: string;
 }

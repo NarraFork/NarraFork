@@ -9,8 +9,8 @@ import {
 import { eventBus } from "../../lib/event-bus";
 import { generateId } from "../../lib/id";
 import {
-	HELD_BY_PREDECESSOR_ERROR,
 	handleDeviceWS,
+	HELD_BY_PREDECESSOR_ERROR,
 	isDeviceOnline,
 	MAX_REMOTE_PREDECESSOR_ROUTES,
 	remotePredecessorConnectionId,

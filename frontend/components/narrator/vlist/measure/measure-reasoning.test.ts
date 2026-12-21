@@ -79,9 +79,8 @@ describe("measureReasoning — non-expanded forms are a single fixed row", () =>
 
 describe("measureReasoning — expanded form = header + markdown body", () => {
 	it("expanded height = header + body padding + markdown height", async () => {
-		const { measureReasoning, reasoningHeaderRowHeight, REASONING_BODY_PADDING_Y } = await import(
-			"./measure-reasoning"
-		);
+		const { measureReasoning, reasoningHeaderRowHeight, REASONING_BODY_PADDING_Y } =
+			await import("./measure-reasoning");
 		const { measureMarkdown } = await import("./measure-markdown");
 		const { reasoningBodyInnerWidth } = await import("./measure-reasoning");
 
@@ -119,10 +118,8 @@ describe("measureReasoning — expanded form = header + markdown body", () => {
 		expect(narrow.height).toBeGreaterThan(wide.height);
 	});
 
-	it("adds a translation-toggle row when both raw + translated text exist", async () => {
-		const { measureReasoning, REASONING_TRANSLATION_TOGGLE_HEIGHT } = await import(
-			"./measure-reasoning"
-		);
+	it("fits a translation toggle in the header without adding a row", async () => {
+		const { measureReasoning } = await import("./measure-reasoning");
 		const withoutToggle = measureReasoning({ text: "Some reasoning." }, 600, 5, {
 			expanded: true,
 		});
@@ -133,7 +130,7 @@ describe("measureReasoning — expanded form = header + markdown body", () => {
 			{ expanded: true },
 		);
 		expect(withToggle.hasTranslationToggle).toBe(true);
-		expect(withToggle.height).toBe(withoutToggle.height + REASONING_TRANSLATION_TOGGLE_HEIGHT);
+		expect(withToggle.height).toBe(withoutToggle.height);
 	});
 });
 
@@ -141,7 +138,7 @@ describe("measureReasoning — expanded form = header + markdown body", () => {
  * The "show original" toggle. Its regression was silent: the button painted, the
  * click did nothing, because the choice never reached the measure layer. Since
  * the two languages wrap differently, the flip MUST be measured — asserted here
- * as a real height + text change rather than a flag round-trip.
+ * as a real inner frame + text change, with a stable outer viewport.
  */
 describe("measureReasoning — the translation toggle flips the measured body", () => {
 	const RAW = "Short original.";
@@ -172,8 +169,9 @@ describe("measureReasoning — the translation toggle flips the measured body", 
 		expect(original.displayText).toBe(RAW);
 		expect(original.showingOriginal).toBe(true);
 		expect(translated.showingOriginal).toBe(false);
-		// The whole point: a flip changes the predicted geometry.
-		expect(original.height).not.toBe(translated.height);
+		// The displayed frame changes, but the row does not move.
+		expect(original.frame.contentHeight).not.toBe(translated.frame.contentHeight);
+		expect(original.height).toBe(translated.height);
 		// The toggle itself stays available on both sides (otherwise the flip is
 		// one-way and the reader is stranded on the original).
 		expect(original.hasTranslationToggle).toBe(true);
@@ -223,9 +221,8 @@ describe("measureReasoning — LOD / expand toggles change the form and height",
 	});
 
 	it("prepareReasoningMeasurer parses once and re-measures across widths/LODs", async () => {
-		const { prepareReasoningMeasurer, reasoningHeaderRowHeight } = await import(
-			"./measure-reasoning"
-		);
+		const { prepareReasoningMeasurer, reasoningHeaderRowHeight } =
+			await import("./measure-reasoning");
 		const measure = prepareReasoningMeasurer({
 			text: "a fairly long recurring reasoning phrase repeated for wrapping purposes here",
 		});

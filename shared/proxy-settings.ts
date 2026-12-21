@@ -5,7 +5,7 @@ const URL_PROTOCOL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 /** HTTP(S) proxy address normalization shared by settings validation and UI. */
 export function normalizeProxyUrl(value: string | null | undefined): string | undefined {
 	const trimmed = value?.trim();
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls that the URL parser silently strips
+	// reject controls that the URL parser silently strips
 	if (!trimmed || /[\u0000-\u0020\u007f]/.test(trimmed)) return undefined;
 	const normalized = URL_PROTOCOL_RE.test(trimmed) ? trimmed : `http://${trimmed}`;
 	try {

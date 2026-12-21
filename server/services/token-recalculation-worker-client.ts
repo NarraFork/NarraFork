@@ -1,3 +1,4 @@
+import { trackDbWriter } from "../db/write-lock-probe";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { getDbWorkerAvailability } from "../lib/db-worker/pool";
 import { hotSafe } from "../lib/hot-safe";
@@ -111,8 +112,7 @@ async function createStore(
 	let initialized = false;
 	let closing: Promise<void> | undefined;
 	let pending:
-		| { id: number; resolve(value: unknown): void; reject(error: unknown): void }
-		| undefined;
+		{ id: number; resolve(value: unknown): void; reject(error: unknown): void } | undefined;
 	worker.on("message", (message: unknown) => {
 		if (!pending) return;
 		if (
@@ -262,7 +262,12 @@ async function createStore(
 	}
 	return {
 		scan: (scope, cursor) => call<TokenRecalculationRow[]>({ action: "scan", scope, cursor }),
-		apply: (updates) => call<TokenRecalculationBatchResult>({ action: "apply", updates }),
+		apply: (updates) => {
+			// The worker's own connection writes this batch: the write-lock probe names it when
+			// the main thread loses the lock meanwhile (db/write-lock-probe.ts).
+			const done = trackDbWriter("token-recalculation");
+			return call<TokenRecalculationBatchResult>({ action: "apply", updates }).finally(done);
+		},
 		close,
 	};
 }

@@ -259,16 +259,16 @@ export async function loadSendTargetDetails(
 
 /** Enrich both finished and running Send/TeamStatus without modifying returned tool output. */
 export async function attachSendTargetDetails(
-	// biome-ignore lint/suspicious/noExplicitAny: message transport
+	// message transport
 	tree: any[],
 	lookup: (
 		targets: readonly SendTargetDetails[],
 	) => Promise<SendTargetDetails[]> = loadSendTargetDetails,
-	// biome-ignore lint/suspicious/noExplicitAny: message transport
+	// message transport
 ): Promise<any[]> {
 	const requests = new Map<string, SendTargetDetails>();
 	const targetsByBlock = new Map<object, SendTargetDetails[]>();
-	// biome-ignore lint/suspicious/noExplicitAny: message transport
+	// message transport
 	function collect(messages: any[]): void {
 		for (const message of messages) {
 			for (const block of Array.isArray(message?.contentJson) ? message.contentJson : []) {
@@ -326,7 +326,7 @@ export async function attachSendTargetDetails(
 		if (resolved?.id === original.id && !original.deliveryId && resolved.deliveryId)
 			details.set(detailKey(original), resolved);
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: message transport
+	// message transport
 	function patch(messages: any[]): any[] {
 		let changed = false;
 		const result = messages.map((message) => {

@@ -97,8 +97,7 @@ export interface IssuedDownloadTicket {
 }
 
 export type DownloadTicketClaim =
-	| { ok: true; path: string }
-	| { ok: false; reason: DownloadTicketRejection };
+	{ ok: true; path: string } | { ok: false; reason: DownloadTicketRejection };
 
 function pruneExpired(now: number): void {
 	for (const [nonce, record] of tickets) {

@@ -13,6 +13,14 @@ anchors:
   - server/lib/agent/tools/switch-device.ts
   - server/lib/agent/tools/recall.ts
   - server/lib/agent/tools/recall-schema.ts
+  - server/lib/agent/tools/recall-dialogue.ts
+  - server/lib/agent/tools/recall-quotes.ts
+  - server/lib/agent/tools/__tests__/recall.test.ts
+  - server/lib/agent/tools/__tests__/recall-quotes.test.ts
+  - server/lib/db-worker/recall-dialogue-query.ts
+  - tests/server/services/recall-dialogue-reader.test.ts
+  - tests/server/services/recall-workflow.test.ts
+  - tests/server/services/recall-tool-page.test.ts
   - server/lib/agent/tools/__tests__/recall-schema.test.ts
   - server/lib/recall-contract.ts
   - server/services/search/recall-store.ts
@@ -46,6 +54,7 @@ keywords:
   - Team
   - CreateWorktree
   - AttachWorktree
+  - RemoveWorktree
   - SwitchDevice
   - SwitchWorkingDirectory
   - Recall
@@ -57,7 +66,7 @@ keywords:
   - expectedRevision
   - missing_working_directory
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: fa964307c4c85cba9dd5462671fe14998de5a0db
 ---
 # 流程与协作工具
 
@@ -65,13 +74,17 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 
 ## 关键规则
 - 计划模式（`plan-mode.ts`）：`EnterPlanMode` 带可选 `plan_name`，计划文件落在工作目录 `.narrafork/plans/`（`lib/plan-file-path.ts:PLAN_DIR_REL`）；outline 会话改在会话空间里建或恢复计划根，不写文件（`services/outline-plan-mode`）。
-- `ExitPlanMode` 必填 `mode`：`inline`、`file`、`outline`。声明 `inline` 却无正文即报错，不会去读计划文件；`inline` 还要 `settings.agent.planModeAllowInlinePlan` 开启，内容像路径引用也不算正文。严格计划模式下已有计划文件时拒绝 inline 提交；只有宽松计划模式才采用 `plan_file_path`。缺 `mode` 的旧调用退回按字段推断（`narrator-permission.ts:resolveExitPlanModeInputWithBackend`）。`allowedPrompts` 已退役，不授予任何权限。`ExitPlanMode` 挂在审批卡上等人时还可按需触发计划反思，由权限层处理（`narrator-permission.ts:reflectPendingExitPlanMode`，见 [反思门](../../security/tool-permissions/reflection.md)）。
+- `ExitPlanMode` 必填 `mode`：`inline`、`file`、`outline`。声明 `inline` 却无正文即报错，不会去读计划文件；`inline` 还要 `settings.agent.planModeAllowInlinePlan` 开启，内容像路径引用也不算正文。严格计划模式下已有计划文件时拒绝 inline 提交；只有宽松计划模式才采用 `plan_file_path`。缺 `mode` 的旧调用退回按字段推断（`narrator-permission.ts:resolveExitPlanModeInputWithBackend`）。`allowedPrompts` 已退役，不授予任何权限。执行前的 `finalPermissionSettings` 针对 `ExitPlanMode` 核对 inline 开关、计划反思自动批准与自动压缩开关。`ExitPlanMode` 挂在审批卡上等人时还可按需触发计划反思，由权限层处理（`narrator-permission.ts:reflectPendingExitPlanMode`，见 [反思门](../../security/tool-permissions/reflection.md)）。
 - `ScheduledTask`：actions 为 list/get/create/update/enable/disable/delete/run_now/runs，`runs` 单页最多 50 条、默认 10；create 必填 name/cronExpr/prompt，校验 cron 与项目上下文，任务以当前用户身份创建。`deviceId` 与 `cwd` 同会话创建：`null` 表示本服务器，远端设备要求该设备上的绝对目录。读动作只有 list/get/runs，其余一律视为写：判定在 `narrator-permission.ts`，位于 bypassPermissions 快捷路径之上，所以绕过模式也要确认，readOnly/dontAsk 直接拒绝。
 - `Skill`：按名字（`skill` 或 `name`）加载技能全文，返回 `<skill_content>`、技能目录与附带文件列表；被 trait 屏蔽（`blockedSkills`）的技能报错。可用技能清单以 `<available_skills>` 注入提示词，不含 disabled 与 `allowImplicitInvocation: false` 的技能；清单缓存按技能上下文键存放，会话创建时预热。
 - 知识包 `PackList`/`PackActivate`/`PackDeactivate`：激活把包解压到隔离目录并作为读写白名单登记，与激活记录在同一次存储操作里完成；`settings.knowledge.packActivateRequiresPermission`（默认 true）为真时激活要用户批准。停用删除目录并撤销白名单，没激活也安全。
-- `Team`：仅团队协调者会话可见（`agent-runtime/orchestrator.ts` 过滤）。actions 为 work.list/create/update/review/ready/merged/cancel、brief、checkin、cleanup、lock.assign/release/status（独占路径写时锁的持有者，`lock.status` 是读动作，见[重叠与独占路径](../../collaboration/teams/overlap.md)；`work.update` 只替换 queued 项的 `dependsOn`；`work.merged` 是记账动作）。P6a 删了 `work.sync` 与 `decision`，传入按未知动作返回 `INVALID_ARGUMENT`；合基线由工人在项的 worktree 里用合并提交做，描述里写 `git merge --no-ff <base>`、从不 rebase。权限逐动作判定，位于绕过与 dontAsk 快捷路径之上：读动作放行；`cleanup` 删除目录，永远要人批准，readOnly、dontAsk、计划模式下直接拒绝；其余写动作在 readOnly 下拒绝，其他模式放行（审查只读会话另有拦截，未逐项核实）。出错时结果是 `{ error: { code, message }, details? }`，`details` 照搬 `AppError.details`（`work.ready` 的知识检查 P2 起不再拒绝，节点与文件改在成功结果的 `warnings.knowledge` 里），见 [工作项](../../collaboration/teams/work-items.md)。
-- worktree：当前面向模型的是 `ListWorktrees`、`CreateWorktree`（新分支）、`AttachWorktree`（已有分支）、`GetWorktreeOperation`；旧的 `Worktree` 工具 `isAvailable` 恒为 false，只保留历史执行与恢复。创建返回 operationId，结果未知时只能用 `GetWorktreeOperation` 对账，不可重建或清理；`switchToWorktree` 可顺带切换工作目录，成功切换会结束当前这一轮。
+- `Team`：仅团队协调者会话可见（`agent-runtime/orchestrator.ts` 过滤）。actions 为 work.list/create/update/review/ready/merged/cancel、brief、checkin、cleanup、lock.assign/release/status（独占路径写时锁的持有者，`lock.status` 是读动作，见[重叠与独占路径](../../collaboration/teams/overlap.md)；`work.update` 只替换 queued 项的 `dependsOn`；`work.merged` 是记账动作）。P6a 删了 `work.sync` 与 `decision`，传入按未知动作返回 `INVALID_ARGUMENT`；合基线由工人在项的 worktree 里用合并提交做，描述里写 `git merge --no-ff <base>`、从不 rebase。权限逐动作判定，位于绕过与 dontAsk 快捷路径之上：读动作放行；`cleanup` 删除目录，与单独工作树删除共用计划授权，仅无损失且符合策略时可自动执行，强制清理必须人审，readOnly、计划模式直接拒绝；其余写动作在 readOnly 下拒绝，其他模式放行（审查只读会话另有拦截，未逐项核实）。出错时结果是 `{ error: { code, message }, details? }`，`details` 照搬 `AppError.details`（`work.ready` 的知识检查 P2 起不再拒绝，节点与文件改在成功结果的 `warnings.knowledge` 里），见 [工作项](../../collaboration/teams/work-items.md)。
+- worktree：当前面向模型的是 `ListWorktrees`、`CreateWorktree`（新分支）、`AttachWorktree`（已有分支）、`GetWorktreeOperation`、`RemoveWorktree`（`preview:true` 只预检，否则由权限策略和本次具体计划决定直接执行、本人审批或拒绝，走[受保护的退役通道](../../git/worktrees.md)）；旧的 `Worktree` 工具 `isAvailable` 恒为 false，只保留历史执行与恢复。创建返回 operationId，结果未知时只能用 `GetWorktreeOperation` 对账，不可重建或清理；`switchToWorktree` 可顺带切换工作目录，成功切换会结束当前这一轮。
 - `SwitchDevice`：改变文件与命令工具的默认执行设备，未知设备或离线设备报错；运行策略禁止本机执行时拒绝切到 `local`；设备还没有工作目录时拒绝，并指向 `SwitchWorkingDirectory`。
+- `Recall` 默认 `dialogue`：`{}` 看最近 10 条发言，`{query:"关键词"}` 默认展开 3 个命中（最多 5 个），`{message_id:"…"}` 看一处上下文。无需先调 overview。对话一次只读一个明确会话；`search` 和 `read_conversation` 仍是查工具输出等原始证据的入口。常用筛选的字段和示例直接出现在 `options` 中。`recallInputSchema` 从 Zod 规则生成模型声明，`action`、`scope`、`sender_kinds`、`sort`、`direction`、`tool_statuses`、`part` 显示完整 enum，数组枚举放 `items.enum`。`options` 在模型侧允许补充低频字段，执行时严格校验字段、类型和动作，不接受嵌套授权字段；旧扁平调用和已存续页提示仍可解析。
+- `{action:"help"}` 按用途给出调用示例，`{action:"help",query:"search"}` 只展开该动作的选项，含 `roles`、`origins`、`group_by` 等低频枚举，不查询会话。`sort` 按动作分别展示搜索排序和会话列表排序，帮助和校验复用 `sortsFor`。`recall.test.ts` 检查模型声明（含常用枚举）不超过 2300 字符、顶层不超过 9 项、示例可解析及枚举值与校验规则一致。
+- 对话按有效发言翻页，混合工具和文字的步骤保留发言，问题、表单与计划可保留工具摘要。搜索筛选命中而非邻近语境，每个命中读取一个有界窗口，重叠消息去重；焦点优先，默认总预算 8000 个 Unicode 码点。可见上下文不证明同意；引用需与同一会话可见原文唯一逐字吻合，不能核对的只标为未核实。运行触发消息、提问和作答按可见关系取证，不通过时序推断。来历不明的输入与问卷回执不作用户手写原话；工具权限来源、问题状态和答者分别展示。
+- 计划审批后的系统文案也可带批准者账号。对话仅在有编辑器文档、用户来源及账号时标注为账号输入，缺少文档的旧消息、网关输入和审批续跑不推断为该账号亲笔。先为焦点证据和各窗口发言分配篇幅，再按剩余总预算与行预算展示非焦点引文。行内与跨行的剩余篇幅按段均分，短引文未用完的份额让给较长引文，保留原段顺序。是否缩短引文取决于引文本身的长度，不用整条消息的预览截断标记判断；只为焦点追溯被引目标。唯一性只在原文中核实一次，前文、选段和后文分开保留，不在加过缩进的展示文本中重查。先为各段的来源和所选原文分配篇幅，余量再用来补选段前后的语境，换行缩进也计入预算。
 - `Recall`：`overview` 给出会话地图（消息数、时间跨度、按真实发送者分组的参与者、工具总数/失败数、压缩/AskUserQuestion/提交锚点、派生的子代理）；`list_conversations` 按标题字面子串、scope 和会话创建时间发现会话；`list_tool_calls` 按工具名、状态、路径、关键词和时间直接列工具调用，带 toolUseId、摘要与 `input_chars`/`output_chars` 计数列（写入时随 JSON 一起记录，读时不量 JSON）；`search` 在消息中定位（`narrator_ids` 指定一组会话、`group_by:"conversation"`；`sort:"newest"|"oldest"` 且单 query、单目标、无 `group_by` 时结果给出 `nextCursor`，回传 `search_cursor` 按 `(createdAt,id)` keyset 续页，relevance 只做 top-K）；`read_conversation` 浏览预览（可按 tool_names/only_with_tools 过滤）；`read_message` 读取消息原文（`message_ids` 最多 5 条共享预算）；`read_tool_call` 查看工具证据（`tool_call_ids` 最多 5 条）。schema 保持 provider 兼容的根 object，同时在执行前检查 action 必填项、不适用字段、整数预算和互斥参数。
 - 发送者：`sender_kinds`（human/agent/system）与 `sender_ids` 在 LIMIT 前过滤，判定集中在 `db-worker/recall-sender.ts`，与 `agent/sender-projection.ts` 对齐：assistant 角色或 origin 为 assistant 是 agent（id 取 `coalesce(author_narrator_id, narrator_id)`）；user 角色且 origin 为 user 或 NULL 是 human（id 取 created_by），所以 human 包含 origin 为 NULL 的旧行，这与 `origins:["user"]` 不含 NULL 不同；分段压缩标记（有 ref 的 `segment_compact_id` 指向它）虽是 origin 为 NULL 的 user 行，仍算 system。SQLite、PG 的会话浏览、单条原文、搜索结果与 overview 参与者都用这套判定。
 - 默认只读当前会话及其 fork 继承历史。读其他会话（派生的子代理也算）仍须 `all_narrators:true`，且遵守原工具准入、审批和审计；ID、游标和 `bypassPermissions` 本身不授予数据权限。唯一不带该标志的是 `list_conversations` 的 `scope:"subagents"`：权限层直接放行，但执行时与其他列表一样走 `recall-authority.ts` 的实时权限、本页复核与 `crossRecallRestricted` 检查，缺执行用户即拒绝。定时任务及其委派必须先查询会话或使用已知的明确 `narrator_id`，不能做无目标的消息搜索或工具 ID 查找；每次查询以调度创建者当下的权限复核，且结果只能写进该用户持有且无其他分享受众的私有会话。非定时任务的旧有广域消息搜索与工具查找不变。

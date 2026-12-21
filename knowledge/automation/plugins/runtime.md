@@ -9,6 +9,8 @@ anchors:
   - server/services/plugin-package-store.ts
   - server/services/plugin-upgrade-coordinator.ts
   - server/plugin-runtime-worker.ts
+  - server/lib/plugins/windows-plugin-launcher.compiled.test.ts
+  - tests/fixtures/plugins/runtime/fixture.ts
   - server/services/plugin-manager.ts
   - server/builtin-plugins/registry.ts
   - server/lib/plugins/manifest.ts
@@ -39,7 +41,7 @@ keywords:
   - plugin-storage
   - Job Object
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 插件运行时
 
@@ -56,7 +58,8 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
   - `IDLE_TIMEOUT` 不属于隔离（quarantine）条件（隔离只看 stdout 阶段错误、`HELLO_*`、`STDOUT_LIMIT`、`INVALID_JSON_RPC`、`PROCESS_EXIT`），所以监督者按退避排定重启。
   - 这次重启计入重启预算（窗口内次数与总次数上限）；预算耗尽才隔离（`restart budget exhausted`）。
 - `local-process` 不提供网络或文件系统隔离；清单里的 `permissions.network/filesystem/process` 在宿主代码里没有任何读取方，只是声明，不是沙箱（`manifest.ts` 注释，全仓搜索确认）。需要隔离用下面的 Podman 运行器。
-- 编译版没有系统 Bun：用自身可执行文件加 `--plugin-runtime-worker <入口>` 启动插件，该模式在加载 main 之前分支，不开数据库、不抢实例锁（`plugin-runtime-worker.ts`）；源码运行直接 `bun <入口>`。
+- 本地 Bun 插件：编译版用自身可执行文件加 `--plugin-runtime-worker <入口>` 启动，无需系统 Bun；在加载 main 之前分流，不开数据库、不抢实例锁。源码版直接运行 `bun <入口>`（`plugin-manager.ts`）。
+- `runPluginRuntimeWorker` 等入口导入完成就返回。插件注册的 stdin 监听负责保活，宿主收到 hello 后仍能发 initialize；无活跃句柄时进程自然退出。不要强退或让顶层 await 一直挂起，后者会让 Bun 1.5 在事件循环排空时以 13 退出。
 - 监督（`RuntimeSupervisor`）：崩溃/失败后指数退避重启（100ms 起，上限 30s，±10% 抖动）；60s 窗口内超过 3 次或 15 分钟内超过 10 次进入 `quarantine`；stdout 协议错误（`INVALID_JSON_RPC`、`STDOUT_LIMIT`、握手类错误、`PROCESS_EXIT`）直接隔离。隔离后的调用见[授权与密钥](permissions-secrets.md)。
 - Podman 运行器只在清单声明 `podman` 时用，且需要环境变量 `NF_PLUGIN_PODMAN_IMAGE` 与 `NF_PLUGIN_PODMAN_IMAGE_DIGEST`，缺失则 503 `PLUGIN_PODMAN_CONFIGURATION_MISSING`。命令带 `--read-only`、`--network none`、`--cap-drop ALL`、`no-new-privileges`，默认 512MiB 内存、1 CPU、pids 128、tmpfs 64MiB，包以只读挂 `/plugin`、数据目录读写挂 `/data`；镜像必须带 `sha256:` 摘要；Podman 不可用就报错，不回退到本地执行（`buildPodmanCommand`、`PodmanRunner.start`）。
 - `PluginUpgradeCoordinator`（暂存新包 → CAS 改指针 → 健康检查 → 起新进程，失败补偿回滚）和 `PluginProcessRunner` 在仓库里只被测试和 `plugin-hardening.ts` 的再导出引用，`PluginManager` 的安装路径并不经过它们。

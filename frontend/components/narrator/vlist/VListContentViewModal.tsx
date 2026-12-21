@@ -100,7 +100,6 @@ export function VListContentViewModal({
 			: target.truncated
 				? tNarrator("contentSourceIncomplete")
 				: t("contentViewerTruncated");
-	const bodyText = incomplete ? `${clamped.text}\n\n${notice}` : clamped.text;
 
 	// Browser-native landscape: fullscreen the modal shell + lock the orientation.
 	const toggleLandscape = useCallback(async () => {
@@ -112,7 +111,7 @@ export function VListContentViewModal({
 				screen.orientation?.unlock?.();
 			} else {
 				await el.requestFullscreen();
-				// biome-ignore lint/suspicious/noExplicitAny: orientation lock is not in lib.dom
+				// orientation lock is not in lib.dom
 				await (screen.orientation as any)?.lock?.("landscape").catch(() => {});
 			}
 		} catch {
@@ -272,11 +271,13 @@ export function VListContentViewModal({
 				) : null}
 			</div>
 
+			{/* A loading/error notice is viewer chrome, never source text or Markdown. */}
+			{incomplete ? <div role="status">{notice}</div> : null}
 			<VListViewBody
 				target={target}
 				wordWrap={wordWrap}
 				showSource={showSource}
-				text={bodyText}
+				text={clamped.text}
 				style={{ fontSize: isMobile ? 11 : 12 }}
 			/>
 		</Modal>

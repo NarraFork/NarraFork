@@ -3,8 +3,8 @@ import type { EventEmitter } from "node:events";
 import { normalizeApiRequestDiagnostics } from "@shared/agent-protocol/error-diagnostics";
 import {
 	encodeToolOutput,
-	type ToolOutputImageRef,
 	toolOutputImagePreview,
+	type ToolOutputImageRef,
 } from "@shared/agent-protocol/tool-output";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
 import { ERROR_CATALOG } from "@shared/error-catalog";
@@ -48,7 +48,7 @@ import {
 import { queueContextCharacterRefresh } from "../lib/context-characters";
 import { boundedContextSnapshot } from "../lib/context-usage-snapshot";
 import { updateCustomApiQuotaByPrefix } from "../lib/custom-api-quota-cache";
-import { dbBusyErrorFrom } from "../lib/db-busy";
+import { dbBusyErrorFrom, isDbBusyError } from "../lib/db-busy";
 import { sqliteErrorCode } from "../lib/db-resilience";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -2293,7 +2293,7 @@ export async function processEvent(
 						: block.error
 							? "failed"
 							: (block.status == null || block.status === "completed") &&
-									(savedPath || block.result?.trim())
+								  (savedPath || block.result?.trim())
 								? "completed"
 								: "incomplete";
 				if (status === "completed") partialSavedPath = undefined;
@@ -2432,7 +2432,7 @@ export async function processEvent(
 				}
 			} else {
 				// No partial message — fallback to full persistence
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				const content: any[] = [];
 				if (event.text) {
 					content.push({
@@ -2736,6 +2736,8 @@ export async function processEvent(
 						toolResultPersisted = true;
 					} catch (error) {
 						commitError = error;
+						// The commit already retried lock contention for its whole budget.
+						if (isDbBusyError(error)) break;
 					}
 				}
 				ctx.preparedPlanModeToolCalls?.delete(event.toolUseId);

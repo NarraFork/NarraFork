@@ -200,17 +200,16 @@ describe("createProviderAndRefresh", () => {
 		expect(Object.keys(f.payloads[0])).toEqual(["customApiProviders"]);
 	});
 
-	test.each([
-		"ftp://example.com",
-		"not a URL",
-		"https://user:pass@example.com",
-	])("invalid HTTP draft %s makes no requests", async (baseUrl) => {
-		const f = fixture();
-		await expect(
-			createProviderAndRefresh("new", { ...draft, baseUrl }, emptyLocal(), f.deps),
-		).rejects.toThrow("Invalid draft");
-		expect(f.events).toEqual([]);
-	});
+	test.each(["ftp://example.com", "not a URL", "https://user:pass@example.com"])(
+		"invalid HTTP draft %s makes no requests",
+		async (baseUrl) => {
+			const f = fixture();
+			await expect(
+				createProviderAndRefresh("new", { ...draft, baseUrl }, emptyLocal(), f.deps),
+			).rejects.toThrow("Invalid draft");
+			expect(f.events).toEqual([]);
+		},
+	);
 
 	test("save failure never calls onSaved or refresh", async () => {
 		const f = fixture();
@@ -253,36 +252,36 @@ describe("createProviderAndRefresh", () => {
 		});
 	}
 
-	test.each([
-		"openai-responses",
-		"nug",
-	] as const)("retry %s upserts same ID and honors changed or explicitly cleared API key", async (protocol) => {
-		const f = fixture();
-		await createProviderAndRefresh(
-			"new",
-			{ ...draft, protocol, prefix: "same" },
-			emptyLocal(),
-			f.deps,
-		);
-		await createProviderAndRefresh(
-			"new",
-			{ ...draft, protocol, prefix: "same", apiKey: " " },
-			emptyLocal(),
-			f.deps,
-		);
-		const field = protocol === "nug" ? "nugProviders" : "customApiProviders";
-		expect(savedRecords(f.payloads[1], field)).toHaveLength(1);
-		expect(savedRecords(f.payloads[1], field)[0].apiKey).toBe("");
-		await createProviderAndRefresh(
-			"new",
-			{ ...draft, protocol, prefix: "same", apiKey: " sk-replaced " },
-			emptyLocal(),
-			f.deps,
-		);
-		expect(savedRecords(f.payloads[2], field)).toHaveLength(1);
-		expect(savedRecords(f.payloads[2], field)[0].apiKey).toBe("sk-replaced");
-		expect(f.refreshes).toHaveLength(3);
-	});
+	test.each(["openai-responses", "nug"] as const)(
+		"retry %s upserts same ID and honors changed or explicitly cleared API key",
+		async (protocol) => {
+			const f = fixture();
+			await createProviderAndRefresh(
+				"new",
+				{ ...draft, protocol, prefix: "same" },
+				emptyLocal(),
+				f.deps,
+			);
+			await createProviderAndRefresh(
+				"new",
+				{ ...draft, protocol, prefix: "same", apiKey: " " },
+				emptyLocal(),
+				f.deps,
+			);
+			const field = protocol === "nug" ? "nugProviders" : "customApiProviders";
+			expect(savedRecords(f.payloads[1], field)).toHaveLength(1);
+			expect(savedRecords(f.payloads[1], field)[0].apiKey).toBe("");
+			await createProviderAndRefresh(
+				"new",
+				{ ...draft, protocol, prefix: "same", apiKey: " sk-replaced " },
+				emptyLocal(),
+				f.deps,
+			);
+			expect(savedRecords(f.payloads[2], field)).toHaveLength(1);
+			expect(savedRecords(f.payloads[2], field)[0].apiKey).toBe("sk-replaced");
+			expect(f.refreshes).toHaveLength(3);
+		},
+	);
 
 	test("lost save response can be retried without duplicate records", async () => {
 		const f = fixture();

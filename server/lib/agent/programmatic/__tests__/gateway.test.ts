@@ -153,17 +153,15 @@ describe("programmatic gateway", () => {
 		}
 	});
 
-	test.each([
-		"actorUserId",
-		"identity",
-		"signal",
-		"deadlineAt",
-	])("rejects extra frame field %s", async (field) => {
-		const { gateway, invoke, authorize } = setup();
-		expectError(await gateway.dispatch({ ...call(), [field]: "forged" }), "PROTOCOL");
-		expect(invoke).not.toHaveBeenCalled();
-		expect(authorize).not.toHaveBeenCalled();
-	});
+	test.each(["actorUserId", "identity", "signal", "deadlineAt"])(
+		"rejects extra frame field %s",
+		async (field) => {
+			const { gateway, invoke, authorize } = setup();
+			expectError(await gateway.dispatch({ ...call(), [field]: "forged" }), "PROTOCOL");
+			expect(invoke).not.toHaveBeenCalled();
+			expect(authorize).not.toHaveBeenCalled();
+		},
+	);
 
 	test("rejects non-read registration", () => {
 		expect(() => setup({}, { effect: "write" as MethodDefinition["effect"] })).toThrow(
@@ -187,15 +185,16 @@ describe("programmatic gateway", () => {
 		expect(replacement).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		1, 3,
-	])("rejects repeated or skipped sequence %i after the first call", async (sequence) => {
-		const { gateway, invoke } = setup();
-		expect((await gateway.dispatch(call())).ok).toBe(true);
-		expectError(await gateway.dispatch(call(sequence)), "PROTOCOL");
-		expectError(await gateway.dispatch(call(2)), "PROTOCOL");
-		expect(invoke).toHaveBeenCalledTimes(1);
-	});
+	test.each([1, 3])(
+		"rejects repeated or skipped sequence %i after the first call",
+		async (sequence) => {
+			const { gateway, invoke } = setup();
+			expect((await gateway.dispatch(call())).ok).toBe(true);
+			expectError(await gateway.dispatch(call(sequence)), "PROTOCOL");
+			expectError(await gateway.dispatch(call(2)), "PROTOCOL");
+			expect(invoke).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	test("concurrent dispatch fails closed and does not invoke a second method", async () => {
 		const entered = deferred<void>();
@@ -250,43 +249,43 @@ describe("programmatic gateway", () => {
 		expect(invoke).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"request",
-		"authorized",
-	] as const)("audit failure at %s prevents invocation", async (phase) => {
-		const { gateway, invoke } = setup({
-			audit: async (event) => {
-				if (event.phase === phase) throw new Error("sink unavailable");
-			},
-		});
-		expectError(await gateway.dispatch(call()), "AUDIT_FAILED");
-		expect(invoke).not.toHaveBeenCalled();
-	});
-
-	test.each([
-		"ordinary",
-		"programmatic",
-	])("nonfatal %s domain errors allow the next request", async (kind) => {
-		let attempts = 0;
-		const { gateway, onFatal } = setup(
-			{},
-			{
-				invoke: async () => {
-					if (attempts++ === 0) {
-						if (kind === "programmatic")
-							throw new ProgrammaticError("NOT_FOUND", "Missing fixture", false);
-						throw new Error("private domain details");
-					}
-					return "42";
+	test.each(["request", "authorized"] as const)(
+		"audit failure at %s prevents invocation",
+		async (phase) => {
+			const { gateway, invoke } = setup({
+				audit: async (event) => {
+					if (event.phase === phase) throw new Error("sink unavailable");
 				},
-			},
-		);
-		const response = await gateway.dispatch(call());
-		expectError(response, kind === "ordinary" ? "DOMAIN" : "NOT_FOUND", false);
-		expect(JSON.stringify(response)).not.toContain("private domain details");
-		expect(await gateway.dispatch(call(2))).toMatchObject({ sequence: 2, ok: true, value: 42 });
-		expect(onFatal).not.toHaveBeenCalled();
-	});
+			});
+			expectError(await gateway.dispatch(call()), "AUDIT_FAILED");
+			expect(invoke).not.toHaveBeenCalled();
+		},
+	);
+
+	test.each(["ordinary", "programmatic"])(
+		"nonfatal %s domain errors allow the next request",
+		async (kind) => {
+			let attempts = 0;
+			const { gateway, onFatal } = setup(
+				{},
+				{
+					invoke: async () => {
+						if (attempts++ === 0) {
+							if (kind === "programmatic")
+								throw new ProgrammaticError("NOT_FOUND", "Missing fixture", false);
+							throw new Error("private domain details");
+						}
+						return "42";
+					},
+				},
+			);
+			const response = await gateway.dispatch(call());
+			expectError(response, kind === "ordinary" ? "DOMAIN" : "NOT_FOUND", false);
+			expect(JSON.stringify(response)).not.toContain("private domain details");
+			expect(await gateway.dispatch(call(2))).toMatchObject({ sequence: 2, ok: true, value: 42 });
+			expect(onFatal).not.toHaveBeenCalled();
+		},
+	);
 
 	test("request budget accepts exactly the UTF-16 slot boundary and rejects one byte less", async () => {
 		const request = call(1, "small");
@@ -384,48 +383,47 @@ describe("programmatic gateway", () => {
 		expect(invoke).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"cancel",
-		"close",
-		"deadline",
-	])("%s settles dispatch promptly but drains only after the actual invocation", async (mode) => {
-		const entered = deferred<void>();
-		const release = deferred<string>();
-		let signal: AbortSignal | undefined;
-		const { gateway, controller, onFatal } = setup(
-			mode === "deadline" ? { deadlineAt: Date.now() + 100 } : {},
-			{
-				invoke: async (_args, context) => {
-					signal = context.signal;
-					entered.resolve();
-					return release.promise; // Deliberately ignores AbortSignal.
+	test.each(["cancel", "close", "deadline"])(
+		"%s settles dispatch promptly but drains only after the actual invocation",
+		async (mode) => {
+			const entered = deferred<void>();
+			const release = deferred<string>();
+			let signal: AbortSignal | undefined;
+			const { gateway, controller, onFatal } = setup(
+				mode === "deadline" ? { deadlineAt: Date.now() + 100 } : {},
+				{
+					invoke: async (_args, context) => {
+						signal = context.signal;
+						entered.resolve();
+						return release.promise; // Deliberately ignores AbortSignal.
+					},
 				},
-			},
-		);
-		const response = gateway.dispatch(call());
-		let drained = false;
-		try {
-			await promptly(entered.promise);
-			expect(gateway.inFlight).toBe(true);
-			if (mode === "cancel") controller.abort();
-			if (mode === "close") gateway.close();
-			expectError(
-				await promptly(response),
-				{ cancel: "CANCELLED", close: "CLOSED", deadline: "EXPIRED" }[mode] ?? "",
 			);
-			void gateway.drained().then(() => {
-				drained = true;
-			});
-			await Promise.resolve();
-			expect(signal?.aborted).toBe(true);
-			expect(gateway.inFlight).toBe(true);
-			expect(drained).toBe(false);
-			expect(onFatal).toHaveBeenCalledTimes(1);
-		} finally {
-			release.resolve("null");
-		}
-		await promptly(gateway.drained());
-		expect(gateway.inFlight).toBe(false);
-		expect(drained).toBe(true);
-	});
+			const response = gateway.dispatch(call());
+			let drained = false;
+			try {
+				await promptly(entered.promise);
+				expect(gateway.inFlight).toBe(true);
+				if (mode === "cancel") controller.abort();
+				if (mode === "close") gateway.close();
+				expectError(
+					await promptly(response),
+					{ cancel: "CANCELLED", close: "CLOSED", deadline: "EXPIRED" }[mode] ?? "",
+				);
+				void gateway.drained().then(() => {
+					drained = true;
+				});
+				await Promise.resolve();
+				expect(signal?.aborted).toBe(true);
+				expect(gateway.inFlight).toBe(true);
+				expect(drained).toBe(false);
+				expect(onFatal).toHaveBeenCalledTimes(1);
+			} finally {
+				release.resolve("null");
+			}
+			await promptly(gateway.drained());
+			expect(gateway.inFlight).toBe(false);
+			expect(drained).toBe(true);
+		},
+	);
 });

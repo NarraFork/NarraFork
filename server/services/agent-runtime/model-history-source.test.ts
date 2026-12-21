@@ -158,7 +158,7 @@ describe("delta metadata and allocation accounting", () => {
 			for (let index = 0; index < 205; index++) message(db, `m${index}`, index);
 			for (let index = 0; index < 205; index++)
 				db.query(
-					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json,output_json) VALUES (?,'owner','m0','{}','null')",
+					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json) VALUES (?,'owner','m0','{}')",
 				).run(`t${String(index).padStart(3, "0")}`);
 		})();
 		const original = await queryModelHistory(sqliteHistoryQuery(db), {
@@ -179,7 +179,9 @@ describe("delta metadata and allocation accounting", () => {
 		).toBe(true);
 
 		db.run(`UPDATE narrator_messages SET content_json='[{"text":"变化"}]' WHERE id='m200'`);
-		db.run(`UPDATE narrator_tool_calls SET output_json='{"changed":true}' WHERE id='t004'`);
+		db.run(
+			`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('t004','{"changed":true}')`,
+		);
 		message(db, "appended", 205);
 		const changedTrace = traceQuery(db);
 		const changed = await readDelta(changedTrace.query, unchanged);
@@ -234,8 +236,13 @@ describe("delta metadata and allocation accounting", () => {
 				`m${index}`,
 			);
 			db.query(
-				"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json,output_json) VALUES (?,'owner',?,?,?)",
-			).run(`t${index}`, `m${index}`, value.input, value.output);
+				"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json) VALUES (?,'owner',?,?)",
+			).run(`t${index}`, `m${index}`, value.input);
+			if (value.output !== null)
+				db.query("INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES (?,?)").run(
+					`t${index}`,
+					value.output,
+				);
 		}
 		const cold = await queryModelHistory(sqliteHistoryQuery(db), {
 			narratorId: "owner",
@@ -303,8 +310,9 @@ describe("delta metadata and allocation accounting", () => {
 		const db = fixture();
 		message(db, "m", 0, "中文".repeat(100));
 		db.run(
-			"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json,output_json) VALUES ('t','owner','m','{}','{}')",
+			"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json) VALUES ('t','owner','m','{}')",
 		);
+		db.run("INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('t','{}')");
 		const cold = await queryModelHistory(sqliteHistoryQuery(db), {
 			narratorId: "owner",
 			versioned: true,
@@ -392,10 +400,15 @@ describe("delta metadata and allocation accounting", () => {
 				id,
 			);
 		}
-		for (let index = 0; index < 3; index++)
+		for (let index = 0; index < 3; index++) {
 			db.query(
-				"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json,output_json) VALUES (?,'owner','a','{}',?)",
-			).run(`t${index}`, JSON.stringify("x".repeat(1_500_000)));
+				"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,input_json) VALUES (?,'owner','a','{}')",
+			).run(`t${index}`);
+			db.query("INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES (?,?)").run(
+				`t${index}`,
+				JSON.stringify("x".repeat(1_500_000)),
+			);
+		}
 		const delta = await readDelta(sqliteHistoryQuery(db), before);
 		const cold = await queryModelHistory(sqliteHistoryQuery(db), {
 			narratorId: "owner",
@@ -456,10 +469,15 @@ describe("complete bounded model source", () => {
 		const db = fixture();
 		db.transaction(() => {
 			for (let index = 0; index < 2105; index++) message(db, `m${index}`, index);
-			for (let index = 0; index < 405; index++)
+			for (let index = 0; index < 405; index++) {
+				const id = `tool:${String(index).padStart(4, "0")}`;
 				db.query(
-					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES (?,'owner','m2000',?,'Read','{}','\"ok\"','success',1,'now')",
-				).run(`tool:${String(index).padStart(4, "0")}`, `use:${index}`);
+					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES (?,'owner','m2000',?,'Read','{}','success',1,'now')",
+				).run(id, `use:${index}`);
+				db.query(
+					"INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES (?,'\"ok\"')",
+				).run(id);
+			}
 		})();
 		const source = await queryModelHistory(sqliteHistoryQuery(db), {
 			narratorId: "owner",
@@ -631,53 +649,53 @@ describe("complete bounded model source", () => {
 			URL.revokeObjectURL(url);
 		}
 	});
-	test.each([
-		"request",
-		"ack",
-	])("synchronous worker %s dispatch failure cleans up and permits a later read", async (phase) => {
-		const db = fixture(true);
-		message(db, "dispatch", 0);
-		const controller = new AbortController();
-		const removeListener = spyOn(controller.signal, "removeEventListener");
-		const RealWorker = globalThis.Worker;
-		let terminations = 0;
-		let failedDispatches = 0;
-		const worker = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
-			const instance = new RealWorker(specifier, options);
-			const send = instance.postMessage.bind(instance);
-			const terminate = instance.terminate.bind(instance);
-			spyOn(instance, "postMessage").mockImplementation((message) => {
-				if ((message.type === "ack") === (phase === "ack")) {
-					failedDispatches++;
-					throw new Error("fixture dispatch failure");
-				}
-				send(message);
+	test.each(["request", "ack"])(
+		"synchronous worker %s dispatch failure cleans up and permits a later read",
+		async (phase) => {
+			const db = fixture(true);
+			message(db, "dispatch", 0);
+			const controller = new AbortController();
+			const removeListener = spyOn(controller.signal, "removeEventListener");
+			const RealWorker = globalThis.Worker;
+			let terminations = 0;
+			let failedDispatches = 0;
+			const worker = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
+				const instance = new RealWorker(specifier, options);
+				const send = instance.postMessage.bind(instance);
+				const terminate = instance.terminate.bind(instance);
+				spyOn(instance, "postMessage").mockImplementation((message) => {
+					if ((message.type === "ack") === (phase === "ack")) {
+						failedDispatches++;
+						throw new Error("fixture dispatch failure");
+					}
+					send(message);
+				});
+				spyOn(instance, "terminate").mockImplementation(() => {
+					terminations++;
+					return terminate();
+				});
+				return instance;
 			});
-			spyOn(instance, "terminate").mockImplementation(() => {
-				terminations++;
-				return terminate();
-			});
-			return instance;
-		});
-		try {
-			await expect(
-				loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
-					signal: controller.signal,
-				}),
-			).rejects.toThrow("worker dispatch failed");
-			expect(failedDispatches).toBe(1);
-			expect(terminations).toBe(1);
-			expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
-			expect(modelHistorySourceStats().workers).toBe(0);
-			expect(modelHistorySourceStats().cacheEntries).toBe(0);
-		} finally {
-			worker.mockRestore();
-			removeListener.mockRestore();
-		}
-		expect(
-			(await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner")).messages,
-		).toHaveLength(1);
-	});
+			try {
+				await expect(
+					loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
+						signal: controller.signal,
+					}),
+				).rejects.toThrow("worker dispatch failed");
+				expect(failedDispatches).toBe(1);
+				expect(terminations).toBe(1);
+				expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+				expect(modelHistorySourceStats().workers).toBe(0);
+				expect(modelHistorySourceStats().cacheEntries).toBe(0);
+			} finally {
+				worker.mockRestore();
+				removeListener.mockRestore();
+			}
+			expect(
+				(await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner")).messages,
+			).toHaveLength(1);
+		},
+	);
 	test("worker message deserialization failure rejects without a timeout", async () => {
 		const db = fixture(true);
 		const RealWorker = globalThis.Worker;
@@ -732,10 +750,15 @@ describe("complete bounded model source", () => {
 		const db = fixture(true);
 		db.transaction(() => {
 			for (let index = 0; index < 250; index++) message(db, `m${index}`, index, "x".repeat(1000));
-			for (let index = 0; index < 10; index++)
+			for (let index = 0; index < 10; index++) {
 				db.query(
-					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES (?,'owner','m200',?,'Read','{}',?,'success',1,'now')",
-				).run(`tool${index}`, `use${index}`, JSON.stringify("output".repeat(7000)));
+					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES (?,'owner','m200',?,'Read','{}','success',1,'now')",
+				).run(`tool${index}`, `use${index}`);
+				db.query("INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES (?,?)").run(
+					`tool${index}`,
+					JSON.stringify("output".repeat(7000)),
+				);
+			}
 		})();
 		const backend = { backend: "sqlite" as const, sqlite: db };
 		const cold = await loadModelHistorySource(backend, "owner");
@@ -745,7 +768,7 @@ describe("complete bounded model source", () => {
 		expect(appended.messages[0].contentJson).toBe(cold.messages[0].contentJson);
 		expect(appended.counters.reusedBodies).toBe(250);
 		expect(appended.counters.sourceBytes).toBeLessThan(cold.counters.sourceBytes / 1000);
-		db.query("UPDATE narrator_tool_calls SET output_json=? WHERE id='tool3'").run(
+		db.query("UPDATE narrator_tool_outputs SET output_json=? WHERE tool_call_id='tool3'").run(
 			JSON.stringify("changed".repeat(6000)),
 		);
 		const toolChanged = await loadModelHistorySource(backend, "owner");
@@ -793,7 +816,7 @@ describe("complete bounded model source", () => {
 		const restore = afterFirstSignature(() => {
 			const writer = new Database(db.filename);
 			try {
-				writer.run("DROP TRIGGER model_history_v8_tool_update");
+				writer.run("DROP TRIGGER model_history_v9_tool_update");
 			} finally {
 				writer.close();
 			}
@@ -811,19 +834,24 @@ describe("complete bounded model source", () => {
 		const db = fixture(true);
 		message(db, "shared", 0);
 		db.run(
-			"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','\"old\"','success','now')",
+			"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','success','now')",
 		);
-		db.run("DROP TRIGGER model_history_v8_tool_update");
+		db.run(
+			"INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','\"old\"')",
+		);
+		db.run("DROP TRIGGER model_history_v9_tool_output_update");
 		// A second connection changes rows while coverage is disabled, then restores catalog
 		// trust without a body/tool bump. The read started untrusted and must stay untrusted.
 		const restore = afterFirstSignature(() => {
 			const writer = new Database(db.filename);
 			try {
-				writer.run(`UPDATE narrator_tool_calls SET output_json='"new"' WHERE id='tool'`);
+				writer.run(
+					`UPDATE narrator_tool_outputs SET output_json='"new"' WHERE tool_call_id='tool'`,
+				);
 				const trigger = renderModelHistoryRevisionSql("sqlite")
 					.split("--> statement-breakpoint")
 					.find((statement) =>
-						statement.trim().startsWith("CREATE TRIGGER model_history_v8_tool_update"),
+						statement.trim().startsWith("CREATE TRIGGER model_history_v9_tool_output_update"),
 					);
 				if (!trigger) throw new Error("missing fixture trigger");
 				writer.run(trigger);
@@ -863,7 +891,7 @@ describe("complete bounded model source", () => {
 		const cancel = setTimeout(() => controller.abort(), 0);
 		await expect(pending).rejects.toThrow("cancelled");
 		clearTimeout(cancel);
-		db.run("DROP TRIGGER model_history_v8_tool_update");
+		db.run("DROP TRIGGER model_history_v9_tool_update");
 		expect(readSqliteModelHistorySignature(db, "owner").trusted).toBe(false);
 		const first = await loadModelHistorySource(backend, "owner");
 		expect(await loadModelHistorySource(backend, "owner")).not.toBe(first);
@@ -877,25 +905,31 @@ describe("hot source signature lifecycle", () => {
 		import(`./model-history-source.ts?reload=${++reload}`);
 	test.each([
 		`UPDATE narrator_messages SET content_json='[{"type":"text","text":"late-body"}]' WHERE id='shared'`,
-		`UPDATE narrator_tool_calls SET output_json='"late-tool"' WHERE id='tool'`,
-	])("a real reevaluation cold-reads once, then uses revisions to validate the new cache: %s", async (mutation) => {
-		const db = fixture(true);
-		message(db, "shared", 0);
-		db.run(
-			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','"old"','success','now')`,
-		);
-		const backend = { backend: "sqlite" as const, sqlite: db };
-		const source = await loadModelHistorySource(backend, "owner");
-		const loadedBefore = modelHistorySourceStats().loads;
-		const reloaded = await reevaluate();
-		const warm = await reloaded.loadModelHistorySource(backend, "owner");
-		expect(warm).not.toBe(source);
-		expect(warm.messages).toEqual(source.messages);
-		expect(reloaded.modelHistorySourceStats().loads).toBe(loadedBefore + 1);
-		expect(await reloaded.loadModelHistorySource(backend, "owner")).toBe(warm);
-		db.run(mutation);
-		expect(await reloaded.loadModelHistorySource(backend, "owner")).not.toBe(warm);
-	});
+		`UPDATE narrator_tool_outputs SET output_json='"late-tool"' WHERE tool_call_id='tool'`,
+	])(
+		"a real reevaluation cold-reads once, then uses revisions to validate the new cache: %s",
+		async (mutation) => {
+			const db = fixture(true);
+			message(db, "shared", 0);
+			db.run(
+				`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','success','now')`,
+			);
+			db.run(
+				`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"old"')`,
+			);
+			const backend = { backend: "sqlite" as const, sqlite: db };
+			const source = await loadModelHistorySource(backend, "owner");
+			const loadedBefore = modelHistorySourceStats().loads;
+			const reloaded = await reevaluate();
+			const warm = await reloaded.loadModelHistorySource(backend, "owner");
+			expect(warm).not.toBe(source);
+			expect(warm.messages).toEqual(source.messages);
+			expect(reloaded.modelHistorySourceStats().loads).toBe(loadedBefore + 1);
+			expect(await reloaded.loadModelHistorySource(backend, "owner")).toBe(warm);
+			db.run(mutation);
+			expect(await reloaded.loadModelHistorySource(backend, "owner")).not.toBe(warm);
+		},
+	);
 	test("legacy cache without metadata cold-reads and never stamps unknown stale source", async () => {
 		const db = fixture(true);
 		message(db, "shared", 0);
@@ -991,27 +1025,27 @@ test("source LRU has only a 64MiB budget, accounts for empty entries and retains
 test.each([
 	{ rawMiB: 2.5, cached: true },
 	{ rawMiB: 9, cached: false },
-])("real source of $rawMiB MiB text completes with cache admission=$cached", async ({
-	rawMiB,
-	cached,
-}) => {
-	const db = fixture(true);
-	message(db, "large", 0, "x".repeat(rawMiB * 1024 * 1024));
-	const backend = { backend: "sqlite" as const, sqlite: db };
-	const first = await loadModelHistorySource(backend, "owner");
-	expect(first.counters.preparedBytes).toBeGreaterThan(16 * 1024 * 1024);
-	if (cached) expect(first.counters.preparedBytes).toBeLessThan(64 * 1024 * 1024);
-	else expect(first.counters.preparedBytes).toBeGreaterThan(64 * 1024 * 1024);
-	const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-	try {
-		const second = await loadModelHistorySource(backend, "owner");
-		expect(second === first).toBe(cached);
-		expect(second.messages[0].contentText).toBe(first.messages[0].contentText);
-		expect(modelHistorySourceStats().cacheEntries).toBe(cached ? 1 : 0);
-	} finally {
-		clock.mockRestore();
-	}
-});
+])(
+	"real source of $rawMiB MiB text completes with cache admission=$cached",
+	async ({ rawMiB, cached }) => {
+		const db = fixture(true);
+		message(db, "large", 0, "x".repeat(rawMiB * 1024 * 1024));
+		const backend = { backend: "sqlite" as const, sqlite: db };
+		const first = await loadModelHistorySource(backend, "owner");
+		expect(first.counters.preparedBytes).toBeGreaterThan(16 * 1024 * 1024);
+		if (cached) expect(first.counters.preparedBytes).toBeLessThan(64 * 1024 * 1024);
+		else expect(first.counters.preparedBytes).toBeGreaterThan(64 * 1024 * 1024);
+		const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+		try {
+			const second = await loadModelHistorySource(backend, "owner");
+			expect(second === first).toBe(cached);
+			expect(second.messages[0].contentText).toBe(first.messages[0].contentText);
+			expect(modelHistorySourceStats().cacheEntries).toBe(cached ? 1 : 0);
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
 
 test("SQLite rechecks trigger/contract qualification only after schema_version changes", () => {
 	const db = fixture(true);
@@ -1020,7 +1054,7 @@ test("SQLite rechecks trigger/contract qualification only after schema_version c
 	connections.push(other);
 	const trigger = db
 		.query<{ sql: string }, []>(
-			"SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='model_history_v8_tool_update'",
+			"SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='model_history_v9_tool_update'",
 		)
 		.get();
 	if (!trigger) throw new Error("Fixture trigger is missing");
@@ -1036,7 +1070,7 @@ test("SQLite rechecks trigger/contract qualification only after schema_version c
 		other.run("UPDATE narrator_messages SET content_text='changed' WHERE id='shared'");
 		expect(readSqliteModelHistorySignature(db, "owner").revision).not.toBe(first.revision);
 		expect(qualifications()).toBe(1);
-		other.run("DROP TRIGGER model_history_v8_tool_update");
+		other.run("DROP TRIGGER model_history_v9_tool_update");
 		const dropped = readSqliteModelHistorySignature(db, "owner");
 		expect(dropped.trusted).toBe(false);
 		expect(dropped.catalogIdentity).not.toBe(first.catalogIdentity);
@@ -1056,13 +1090,14 @@ test("transactional revisions cover shared bodies, final UUID, reorder/compact/s
 		"INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) VALUES ('fork:shared','fork','shared',0)",
 	);
 	db.run(
-		"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','null','pending',1,'now')",
+		"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','pending',1,'now')",
 	);
 	for (const mutation of [
 		'UPDATE narrator_messages SET content_json = \'[{"type":"text","text":"edited"}]\' WHERE id = \'shared\'',
 		"UPDATE narrator_messages SET sdk_message_uuid = 'final' WHERE id = 'shared'",
 		"UPDATE narrator_tool_calls SET input_json = '{\"path\":\"new\"}', status = 'running', execution_attempt = 2 WHERE id = 'tool'",
-		"UPDATE narrator_tool_calls SET output_json = '\"result\"', status = 'success' WHERE id = 'tool'",
+		"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tool', '\"result\"')",
+		"UPDATE narrator_tool_calls SET status = 'success' WHERE id = 'tool'",
 		"UPDATE users SET username = 'Bob' WHERE id = 'human'",
 		"UPDATE narrators SET title = 'New owner' WHERE id = 'owner'",
 	]) {
@@ -1142,65 +1177,65 @@ function observeSlowTimers(advance?: () => void) {
 }
 
 describe("slow history diagnostics and worker admission", () => {
-	test.each([
-		false,
-		true,
-	])("a warning while reading never rejects the request (sink throws: %s)", async (sinkThrows) => {
-		const db = fixture(true);
-		message(db, "only", 0);
-		let now = Date.now();
-		const clock = spyOn(Date, "now").mockImplementation(() => now);
-		const warn = spyOn(logger, "warn").mockImplementation(() => {
-			if (sinkThrows) throw new Error("logging sink failed");
-		});
-		const timers = observeSlowTimers(() => {
-			now += 10_001;
-		});
-		const clear = spyOn(globalThis, "clearTimeout");
-		try {
-			const source = await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
-			expect(source.messages).toHaveLength(1);
-			expect(warn).toHaveBeenCalledTimes(1);
-			expect(warn.mock.calls[0][1]).toMatchObject({ narratorId: "owner", phase: "worker" });
-			expect(timers.timers).toHaveLength(1);
-			expect(clear).toHaveBeenCalledWith(timers.timers[0]);
-		} finally {
-			clear.mockRestore();
-			timers.restore();
-			warn.mockRestore();
-			clock.mockRestore();
-		}
-	});
-	test.each([
-		"success",
-		"cancel",
-		"failure",
-	] as const)("fast %s clears the warning timer without warning", async (mode) => {
-		const db = fixture(true);
-		message(db, "only", 0);
-		if (mode === "failure") db.run("DROP TABLE narrator_message_refs");
-		const warn = spyOn(logger, "warn").mockImplementation(() => {});
-		const timers = observeSlowTimers();
-		const clear = spyOn(globalThis, "clearTimeout");
-		try {
-			const pending = loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
-				signal: mode === "cancel" ? AbortSignal.abort(new Error("cancel before read")) : undefined,
+	test.each([false, true])(
+		"a warning while reading never rejects the request (sink throws: %s)",
+		async (sinkThrows) => {
+			const db = fixture(true);
+			message(db, "only", 0);
+			let now = Date.now();
+			const clock = spyOn(Date, "now").mockImplementation(() => now);
+			const warn = spyOn(logger, "warn").mockImplementation(() => {
+				if (sinkThrows) throw new Error("logging sink failed");
 			});
-			if (mode === "success") expect((await pending).messages).toHaveLength(1);
-			else
-				await expect(pending).rejects.toThrow(
-					mode === "cancel" ? "cancel before read" : "worker failed",
-				);
-			expect(warn).not.toHaveBeenCalled();
-			expect(timers.timers).toHaveLength(1);
-			expect(clear).toHaveBeenCalledWith(timers.timers[0]);
-			expect(modelHistorySourceStats().workers).toBe(0);
-		} finally {
-			clear.mockRestore();
-			timers.restore();
-			warn.mockRestore();
-		}
-	});
+			const timers = observeSlowTimers(() => {
+				now += 10_001;
+			});
+			const clear = spyOn(globalThis, "clearTimeout");
+			try {
+				const source = await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
+				expect(source.messages).toHaveLength(1);
+				expect(warn).toHaveBeenCalledTimes(1);
+				expect(warn.mock.calls[0][1]).toMatchObject({ narratorId: "owner", phase: "worker" });
+				expect(timers.timers).toHaveLength(1);
+				expect(clear).toHaveBeenCalledWith(timers.timers[0]);
+			} finally {
+				clear.mockRestore();
+				timers.restore();
+				warn.mockRestore();
+				clock.mockRestore();
+			}
+		},
+	);
+	test.each(["success", "cancel", "failure"] as const)(
+		"fast %s clears the warning timer without warning",
+		async (mode) => {
+			const db = fixture(true);
+			message(db, "only", 0);
+			if (mode === "failure") db.run("DROP TABLE narrator_message_refs");
+			const warn = spyOn(logger, "warn").mockImplementation(() => {});
+			const timers = observeSlowTimers();
+			const clear = spyOn(globalThis, "clearTimeout");
+			try {
+				const pending = loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
+					signal:
+						mode === "cancel" ? AbortSignal.abort(new Error("cancel before read")) : undefined,
+				});
+				if (mode === "success") expect((await pending).messages).toHaveLength(1);
+				else
+					await expect(pending).rejects.toThrow(
+						mode === "cancel" ? "cancel before read" : "worker failed",
+					);
+				expect(warn).not.toHaveBeenCalled();
+				expect(timers.timers).toHaveLength(1);
+				expect(clear).toHaveBeenCalledWith(timers.timers[0]);
+				expect(modelHistorySourceStats().workers).toBe(0);
+			} finally {
+				clear.mockRestore();
+				timers.restore();
+				warn.mockRestore();
+			}
+		},
+	);
 	test("queued readers are warned, cancelled and awakened without polling or leaking slots", async () => {
 		const db = fixture(true);
 		message(db, "only", 0);

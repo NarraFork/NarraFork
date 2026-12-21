@@ -24,10 +24,10 @@ import { logger } from "../../lib/logger";
 import { parseSubstatus, parseTraits } from "../../lib/narrator-utils";
 import { settings } from "../../lib/settings";
 import {
-	type RunBindingInput,
-	type RuntimeRunBinding,
 	readRuntimeRegistrationColumn,
 	registerRun,
+	type RunBindingInput,
+	type RuntimeRunBinding,
 } from "../../lib/validators/runtime-registration";
 import { backgroundOccupancyStore } from "../background-occupancy-store";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
@@ -123,28 +123,28 @@ import {
 	type LegacyCompletionAdmission,
 	type LegacyPublicationSource,
 	type LegacyRuntimeAdmission,
+	publicationDedupeKey,
 	type PublicationEvent,
+	publicationEventFromDedupeKey,
 	type PublicationIntent,
+	publicationOutboxEventWhere,
 	type PublicationRun,
 	PublicationStateError,
-	publicationDedupeKey,
-	publicationEventFromDedupeKey,
-	publicationOutboxEventWhere,
 	type RunPublicationStatus,
 } from "./publication-outbox";
 import {
+	agentSourceResultRef,
 	type AgentTerminalResult,
 	type AgentTerminalResultReadOptions,
 	type AwaitedTerminalConsumeOptions,
-	agentSourceResultRef,
 	parseRunSourceBoundary,
 } from "./publication-result";
 import { assertRuntimeSourceUnchanged, RuntimeReadConflictError } from "./read-conflict";
 import type { RuntimeReadOptions } from "./read-options";
 import {
-	type RuntimeQueuePort,
 	requireRuntimeQueuePort,
 	resolveRuntimeQueueBackend,
+	type RuntimeQueuePort,
 } from "./runtime-queue-port";
 import { runAtomicWrite } from "./runtime-write";
 
@@ -218,8 +218,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		Record<NoticeKind, (source: LegacyPublicationSource) => LegacyRuntimeAdmission | undefined>
 	> = {};
 	let legacyCompletionReader:
-		| ((source: LegacyPublicationSource) => LegacyCompletionAdmission | undefined)
-		| undefined;
+		((source: LegacyPublicationSource) => LegacyCompletionAdmission | undefined) | undefined;
 	const store = createPublicationOutbox(database, {
 		readLegacyRuntimeAdmission: (source) => legacyReaders[source.producerKind]?.(source),
 		readLegacyCompletionAdmission: (source) => legacyCompletionReader?.(source),
@@ -1611,12 +1610,7 @@ function createSqliteAsyncPublicationService(
 								eq(
 									backgroundTasks.status,
 									input.expectedStatus as
-										| "running"
-										| "completed"
-										| "failed"
-										| "cancelled"
-										| "paused"
-										| "timeout",
+										"running" | "completed" | "failed" | "cancelled" | "paused" | "timeout",
 								),
 							),
 						)

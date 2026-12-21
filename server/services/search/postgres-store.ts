@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
@@ -107,7 +108,8 @@ type Row = Record<string, unknown>;
  * itself (EXISTS / CASE WHEN / IN-lists of literals) is standard and runs unchanged on
  * PostgreSQL.
  */
-const NARRATOR_GATE_SQL = narratorReadableSqlFragment(false, "n")?.sql ?? "1 = 1";
+const NARRATOR_GATE_SQL =
+	narratorReadableSqlFragment(false, "n")?.sql ?? "1 = 1";
 
 /** Splice a `?`-style fragment into the query, binding the user id once per placeholder. */
 function gateClause(fragment: string, userId: string, params: Params): string {
@@ -139,7 +141,8 @@ function queryTerms(text: string): string[] {
 
 /**
  * Contains-pattern with NO wildcard escaping, mirroring `rawContains`: a user-typed `%`
- * or `_` widens the match on the global, timeline and Recall paths, by design.
+ * or `_` widens the match on global, timeline and raw Recall paths. Dialogue's short
+ * terms are literal instead (see `recallSubstringSql`).
  */
 function rawContains(text: string): string {
 	return `%${text}%`;
@@ -163,9 +166,42 @@ function globalTerms(text: string): string[] {
  * Global search's match: every term, anywhere in any of the columns. `ILIKE` checks short
  * terms as well as long ones, so this backend needs no index/filter split.
  */
-function globalClause(columns: readonly string[], text: string, params: Params): string {
+function globalClause(
+	columns: readonly string[],
+	text: string,
+	params: Params,
+): string {
 	const terms = globalTerms(text);
 	return `(${termsClause(columns, terms.length > 0 ? terms : [text], "and", params)})`;
+}
+
+function recallSubstringSql(query: RecallSearchQuery, params: Params) {
+	if (!query.dialogue) {
+		return {
+			snippet: `substr(m.content_text, 1, ${params.add(query.previewChars)})`,
+			contains: globalClause(["m.content_text"], query.text, params),
+		};
+	}
+
+	// All terms are required, so the first one is a reliable anchor. Use the same
+	// literal position for filtering and cutting: % and _ are not wildcards here.
+	const terms = globalTerms(query.text);
+	if (!terms.length) throw new ValidationError("Empty full-text expression");
+	const positions = terms.map(
+		(term) => `strpos(lower(m.content_text), lower(${params.add(term)}))`,
+	);
+	// Use the index excerpt's window. Even all-astral text then fits Recall's
+	// 300 UTF-16 unit output cap without cutting the match or a surrogate pair.
+	const size = Math.min(query.previewChars, RECALL_SNIPPET.tokens + 2);
+	const lead = Math.max(
+		0,
+		Math.floor((size - Array.from(terms[0]).length) / 2),
+	);
+	const start = `GREATEST(1, ${positions[0]} - ${params.add(lead)})`;
+	return {
+		snippet: `substr(m.content_text, ${start}, ${params.add(size)})`,
+		contains: positions.map((position) => `${position} > 0`).join(" AND "),
+	};
 }
 
 /**
@@ -199,7 +235,9 @@ function termsClause(
  * to be finite and monotonic in match strength so the caller's band mapping stays sane.
  */
 function rankSql(columns: readonly string[], textParam: string): string {
-	const sims = columns.map((c) => `similarity(lower(COALESCE(${c}, '')), lower(${textParam}))`);
+	const sims = columns.map(
+		(c) => `similarity(lower(COALESCE(${c}, '')), lower(${textParam}))`,
+	);
 	return `(1 - GREATEST(${sims.join(", ")}))`;
 }
 
@@ -226,9 +264,11 @@ function snippetSql(
 		return `left(COALESCE(${column}, ''), ${win})`;
 	}
 	const positions = needles.map(
-		(n) => `NULLIF(strpos(lower(COALESCE(${column}, '')), lower(${params.add(n)})), 0)`,
+		(n) =>
+			`NULLIF(strpos(lower(COALESCE(${column}, '')), lower(${params.add(n)})), 0)`,
 	);
-	const pos = positions.length === 1 ? positions[0] : `LEAST(${positions.join(", ")})`;
+	const pos =
+		positions.length === 1 ? positions[0] : `LEAST(${positions.join(", ")})`;
 	return `CASE
 		WHEN ${column} IS NULL THEN NULL
 		WHEN ${pos} IS NULL
@@ -270,7 +310,10 @@ function markSnippet(
 			break;
 		}
 		out +=
-			snippet.slice(i, best) + format.open + snippet.slice(best, best + bestLen) + format.close;
+			snippet.slice(i, best) +
+			format.open +
+			snippet.slice(best, best + bestLen) +
+			format.close;
 		i = best + bestLen;
 	}
 	return out;
@@ -373,17 +416,29 @@ function projectClause(projectId: string | undefined, params: Params): string {
 }
 
 /** `AND e.id NOT IN ($…)` with every id bound. */
-function excludeClause(ids: readonly string[] | undefined, params: Params): string {
+function excludeClause(
+	ids: readonly string[] | undefined,
+	params: Params,
+): string {
 	if (!ids || ids.length === 0) return "";
 	return `AND e.id NOT IN (${ids.map((id) => params.add(id)).join(", ")})`;
 }
 
 /** `AND e.collection_id = $x` when a collection restriction is given. */
-function collectionClause(collectionId: string | undefined, params: Params): string {
-	return collectionId ? `AND e.collection_id = ${params.add(collectionId)}` : "";
+function collectionClause(
+	collectionId: string | undefined,
+	params: Params,
+): string {
+	return collectionId
+		? `AND e.collection_id = ${params.add(collectionId)}`
+		: "";
 }
 
-function toKnowledgeRow(row: Row, fromDraft: boolean, snippet: string): KnowledgeSearchRow {
+function toKnowledgeRow(
+	row: Row,
+	fromDraft: boolean,
+	snippet: string,
+): KnowledgeSearchRow {
 	return {
 		id: strOr(row, "id", ""),
 		collectionId: str(row, "collection_id"),
@@ -422,7 +477,11 @@ function toKnowledgeRow(row: Row, fromDraft: boolean, snippet: string): Knowledg
  * relation the SQLite store builds. There is no block index on this backend, so only the
  * message text matches, exactly as in `searchMessages`.
  */
-function sessionHitsCte(query: EntitySearchQuery, params: Params, extra = ""): string {
+function sessionHitsCte(
+	query: EntitySearchQuery,
+	params: Params,
+	extra = "",
+): string {
 	const gate = query.viewer.isAdmin
 		? ""
 		: `AND ${gateClause(NARRATOR_GATE_SQL, query.viewer.userId, params)}`;
@@ -473,7 +532,9 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 	return {
 		backend: "postgres",
 
-		async searchMessages(query: EntitySearchQuery): Promise<MessageSearchRow[]> {
+		async searchMessages(
+			query: EntitySearchQuery,
+		): Promise<MessageSearchRow[]> {
 			const params = new Params();
 			const gate = query.viewer.isAdmin
 				? ""
@@ -526,7 +587,9 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			}));
 		},
 
-		async searchNarrators(query: EntitySearchQuery): Promise<NarratorSearchRow[]> {
+		async searchNarrators(
+			query: EntitySearchQuery,
+		): Promise<NarratorSearchRow[]> {
 			const params = new Params();
 			const gate = query.viewer.isAdmin
 				? ""
@@ -535,7 +598,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			let rows: Row[];
 			if (query.strategy === "index") {
 				const where = globalClause(["f.title"], query.text, params);
-				const snippet = snippetSql("f.title", globalTerms(query.text), GLOBAL_SNIPPET, params);
+				const snippet = snippetSql(
+					"f.title",
+					globalTerms(query.text),
+					GLOBAL_SNIPPET,
+					params,
+				);
 				const rank = rankSql(["f.title"], params.add(query.text));
 				rows = await run(
 					`SELECT ${NARRATOR_COLUMNS}, ${snippet} AS snippet, ${rank} AS rank_score
@@ -576,7 +644,9 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			}));
 		},
 
-		async searchSessionAggregates(query: SessionAggregateQuery): Promise<SessionAggregateRow[]> {
+		async searchSessionAggregates(
+			query: SessionAggregateQuery,
+		): Promise<SessionAggregateRow[]> {
 			const params = new Params();
 			const cte = sessionHitsCte(query, params);
 			const latest = latestHitCount(query);
@@ -624,14 +694,24 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			);
 		},
 
-		async searchSessionHitDetails(query: SessionHitDetailsQuery): Promise<MessageSearchRow[]> {
+		async searchSessionHitDetails(
+			query: SessionHitDetailsQuery,
+		): Promise<MessageSearchRow[]> {
 			const refs = query.refs.slice(0, MAX_HIT_DETAILS);
 			if (refs.length === 0) return [];
 			const params = new Params();
 			const values = refs
-				.map((ref, ord) => `(${params.add(ref.id)}::text, ${params.add(ord)}::int)`)
+				.map(
+					(ref, ord) =>
+						`(${params.add(ref.id)}::text, ${params.add(ord)}::int)`,
+				)
 				.join(", ");
-			const snippet = snippetSql("m.content_text", globalTerms(query.text), GLOBAL_SNIPPET, params);
+			const snippet = snippetSql(
+				"m.content_text",
+				globalTerms(query.text),
+				GLOBAL_SNIPPET,
+				params,
+			);
 			const rows = await run(
 				`WITH refs(id, ord) AS (VALUES ${values})
 				SELECT ${MESSAGE_COLUMNS}, ${snippet} AS snippet
@@ -645,8 +725,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			return rows.map((row) => toHitRow(row, null));
 		},
 
-		async searchSessionHits(query: SessionHitsQuery): Promise<MessageSearchRow[]> {
-			const ids = query.narratorIds.filter((id) => NARRATOR_ID_PATTERN.test(id));
+		async searchSessionHits(
+			query: SessionHitsQuery,
+		): Promise<MessageSearchRow[]> {
+			const ids = query.narratorIds.filter((id) =>
+				NARRATOR_ID_PATTERN.test(id),
+			);
 			if (ids.length === 0) return [];
 			const params = new Params();
 			const cte = sessionHitsCte(
@@ -658,7 +742,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				query.sort === "time"
 					? "created_at DESC, id ASC"
 					: "r IS NULL, r ASC, created_at DESC, id ASC";
-			const snippet = snippetSql("m.content_text", globalTerms(query.text), GLOBAL_SNIPPET, params);
+			const snippet = snippetSql(
+				"m.content_text",
+				globalTerms(query.text),
+				GLOBAL_SNIPPET,
+				params,
+			);
 			const offset = Math.max(0, Math.trunc(query.offset ?? 0));
 			const rows = await run(
 				`${cte}, ranked AS (
@@ -677,7 +766,9 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			return rows.map((row) => toHitRow(row, rankOf(row, query.strategy)));
 		},
 
-		async searchTimeline(query: TimelineSearchQuery): Promise<TimelineSearchRow[]> {
+		async searchTimeline(
+			query: TimelineSearchQuery,
+		): Promise<TimelineSearchRow[]> {
 			// Gate the requested timeline, not the owner of its fork-shared messages.
 			const targetParams = new Params();
 			const target = await run(
@@ -691,7 +782,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			if (query.strategy === "index") {
 				const terms = queryTerms(query.text);
 				const where = termsClause(["f.content_text"], terms, "and", params);
-				const snippet = snippetSql("f.content_text", terms, TIMELINE_SNIPPET, params);
+				const snippet = snippetSql(
+					"f.content_text",
+					terms,
+					TIMELINE_SNIPPET,
+					params,
+				);
 				rows = await run(
 					`SELECT ${TIMELINE_COLUMNS}, ${snippet} AS snippet
 					 FROM search_narrator_messages f
@@ -734,21 +830,37 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			}));
 		},
 
-		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageRow[]> {
+		async searchRecallMessages(
+			query: RecallSearchQuery,
+		): Promise<RecallMessageRow[]> {
+			if (query.dialogue && !query.narratorId?.trim())
+				throw new ValidationError("Dialogue search requires a narratorId");
 			const params = new Params();
 			const global = query.narratorId === null;
 			let refs: RecallEffectiveRefs | null = null;
 			if (query.narratorId !== null) {
 				if (query.signal?.aborted)
-					throw new AppError("Search was cancelled", 499, "SEARCH_QUERY_CANCELLED");
+					throw new AppError(
+						"Search was cancelled",
+						499,
+						"SEARCH_QUERY_CANCELLED",
+					);
 				const plan = recallEffectiveRefsQueries(query.narratorId, true);
 				const first = plan.next();
 				if (first.done) throw new Error("Recall lineage query was not yielded");
-				const lineage = await client.unsafe(first.value.sql, first.value.params);
+				const lineage = await client.unsafe(
+					first.value.sql,
+					first.value.params,
+				);
 				if (query.signal?.aborted)
-					throw new AppError("Search was cancelled", 499, "SEARCH_QUERY_CANCELLED");
+					throw new AppError(
+						"Search was cancelled",
+						499,
+						"SEARCH_QUERY_CANCELLED",
+					);
 				const effective = plan.next(lineage);
-				if (!effective.done) throw new Error("Unexpected additional Recall lineage query");
+				if (!effective.done)
+					throw new Error("Unexpected additional Recall lineage query");
 				let index = 0;
 				refs = {
 					cte: effective.value.cte.replace(/\?/g, () =>
@@ -760,7 +872,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			}
 			const runRecall = async (sql: string, order: string): Promise<Row[]> => {
 				const guarded = refs
-					? guardRecallEffectiveRefsQuery(refs, sql, [], order.replaceAll("m.", ""))
+					? guardRecallEffectiveRefsQuery(
+							refs,
+							sql,
+							[],
+							order.replaceAll("m.", ""),
+						)
 					: { sql };
 				const rows = await run(guarded.sql, params);
 				return refs ? unwrapRecallEffectiveRefsRows(rows) : rows;
@@ -778,10 +895,14 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				: `JOIN effective_recall_refs r ON r.message_id = m.id
 			 JOIN narrators n ON n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0) ${narratorScopeSql()}`;
 			const narratorIdColumn = "n.id AS narrator_id";
-			let filterSuffix = "";
+			// Both pg_trgm and the substring path search only the envelope's flat text.
+			let filterSuffix = query.dialogue
+				? ` AND ${recallDialogueTextSql(true)}`
+				: "";
 			if (query.createdFrom)
 				filterSuffix += ` AND m.created_at >= ${params.add(query.createdFrom)}`;
-			if (query.createdTo) filterSuffix += ` AND m.created_at <= ${params.add(query.createdTo)}`;
+			if (query.createdTo)
+				filterSuffix += ` AND m.created_at <= ${params.add(query.createdTo)}`;
 			if (query.roles) {
 				const roles = [...new Set(query.roles)];
 				filterSuffix += roles.length
@@ -789,13 +910,20 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					: " AND FALSE";
 			}
 			if (query.origins) {
-				const known = [...new Set(query.origins.filter((origin) => origin !== "unknown"))];
+				const known = [
+					...new Set(query.origins.filter((origin) => origin !== "unknown")),
+				];
 				const alternatives: string[] = [];
 				if (known.length) {
-					alternatives.push(`m.origin IN (${known.map((origin) => params.add(origin)).join(",")})`);
+					alternatives.push(
+						`m.origin IN (${known.map((origin) => params.add(origin)).join(",")})`,
+					);
 				}
-				if (query.origins.includes("unknown")) alternatives.push("m.origin IS NULL");
-				filterSuffix += alternatives.length ? ` AND (${alternatives.join(" OR ")})` : " AND FALSE";
+				if (query.origins.includes("unknown"))
+					alternatives.push("m.origin IS NULL");
+				filterSuffix += alternatives.length
+					? ` AND (${alternatives.join(" OR ")})`
+					: " AND FALSE";
 			}
 			if (query.senderKinds) {
 				const kindSql = buildSenderKindsSql(query.senderKinds);
@@ -823,7 +951,10 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			const senderJoins =
 				"LEFT JOIN users su ON su.id = m.created_by LEFT JOIN narrators san ON san.id = COALESCE(m.author_narrator_id, m.narrator_id)";
 			const timeOrder = `m.created_at ${query.sort === "oldest" ? "ASC" : "DESC"}, m.id ASC`;
-			const mapRecallRow = (row: Row, snippetValue: string): RecallMessageRow => ({
+			const mapRecallRow = (
+				row: Row,
+				snippetValue: string,
+			): RecallMessageRow => ({
 				messageId: strOr(row, "id", ""),
 				narratorId: strOr(row, "narrator_id", ""),
 				narratorTitle: str(row, "narrator_title"),
@@ -837,7 +968,8 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					creatorName: str(row, "sender_creator_name"),
 					authorNarratorId: str(row, "sender_author_narrator_id"),
 					ownerNarratorId: str(row, "owner_narrator_id"),
-					authorTitle: str(row, "sender_author_title") ?? str(row, "narrator_title"),
+					authorTitle:
+						str(row, "sender_author_title") ?? str(row, "narrator_title"),
 					isSegmentCompact: Boolean(row.sender_segment_compact),
 				}),
 				...(row.seq != null ? { seq: Number(row.seq) } : {}),
@@ -848,7 +980,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			if (query.strategy === "index") {
 				const terms = queryTerms(query.text);
 				const where = termsClause(["f.content_text"], terms, "and", params);
-				const snippet = snippetSql("f.content_text", terms, RECALL_SNIPPET, params);
+				const snippet = snippetSql(
+					"f.content_text",
+					terms,
+					RECALL_SNIPPET,
+					params,
+				);
 				const rank = rankSql(["f.content_text"], params.add(query.text));
 				const order =
 					!query.sort || query.sort === "relevance"
@@ -868,15 +1005,17 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					order,
 				);
 				return rows.map((row) =>
-					mapRecallRow(row, markSnippet(str(row, "snippet"), terms, RECALL_SNIPPET)),
+					mapRecallRow(
+						row,
+						markSnippet(str(row, "snippet"), terms, RECALL_SNIPPET),
+					),
 				);
 			}
-			const preview = params.add(query.previewChars);
-			const contains = globalClause(["m.content_text"], query.text, params);
+			const { snippet, contains } = recallSubstringSql(query, params);
 			rows = await runRecall(
 				`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, ${seqExpr}, ${senderCols},
 					n.title AS narrator_title,
-					substr(m.content_text, 1, ${preview}) AS snippet
+					${snippet} AS snippet
 				 FROM narrator_messages m
 				 ${source}
 				 ${senderJoins}
@@ -888,9 +1027,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 			return rows.map((row) => mapRecallRow(row, str(row, "snippet") ?? ""));
 		},
 
-		async searchKnowledgeEntries(query: KnowledgeSearchQuery): Promise<KnowledgeSearchRow[]> {
+		async searchKnowledgeEntries(
+			query: KnowledgeSearchQuery,
+		): Promise<KnowledgeSearchRow[]> {
 			const field = knowledgeField(query.field);
-			const order = query.sort === "time" ? "e.updated_at DESC, e.id ASC" : "rank_score";
+			const order =
+				query.sort === "time" ? "e.updated_at DESC, e.id ASC" : "rank_score";
 			const params = new Params();
 			// Clauses are assembled before the match predicate so parameter order in the
 			// final text is irrelevant — every value is bound positionally by construction.
@@ -903,7 +1045,12 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				const terms = queryTerms(query.indexText);
 				const columns = field ? ["f.current_keywords"] : ENTRY_INDEX_COLUMNS;
 				const where = termsClause(columns, terms, query.match, params);
-				const snippet = snippetSql("f.current_content", terms, KNOWLEDGE_SNIPPET, params);
+				const snippet = snippetSql(
+					"f.current_content",
+					terms,
+					KNOWLEDGE_SNIPPET,
+					params,
+				);
 				const rank = rankSql(columns, params.add(query.indexText));
 				const rows = await run(
 					`SELECT ${KNOWLEDGE_ENTRY_COLUMNS}, ${snippet} AS snippet_raw, ${rank} AS rank_score
@@ -937,18 +1084,26 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				 ORDER BY e.updated_at DESC${query.sort === "time" ? ", e.id ASC" : ""} LIMIT ${params.add(query.limit)}`,
 				params,
 			);
-			return rows.map((row) => toKnowledgeRow(row, false, str(row, "snippet_raw") ?? ""));
+			return rows.map((row) =>
+				toKnowledgeRow(row, false, str(row, "snippet_raw") ?? ""),
+			);
 		},
 
-		async searchKnowledgeDrafts(query: KnowledgeDraftSearchQuery): Promise<KnowledgeSearchRow[]> {
+		async searchKnowledgeDrafts(
+			query: KnowledgeDraftSearchQuery,
+		): Promise<KnowledgeSearchRow[]> {
 			const params = new Params();
 			const collection = query.includeStandalone
 				? "COALESCE(e.collection_id, d.target_collection_id)"
 				: "e.collection_id";
-			const title = query.includeStandalone ? "COALESCE(e.title, d.title, '')" : "e.title";
+			const title = query.includeStandalone
+				? "COALESCE(e.title, d.title, '')"
+				: "e.title";
 			const join = query.includeStandalone ? "LEFT JOIN" : "JOIN";
 			const scope =
-				(query.collectionId ? `AND ${collection} = ${params.add(query.collectionId)} ` : "") +
+				(query.collectionId
+					? `AND ${collection} = ${params.add(query.collectionId)} `
+					: "") +
 				(query.projectId
 					? `AND (${query.includeStandalone ? "(d.entry_id IS NULL AND d.target_collection_id IS NULL) OR " : ""}${collection} IN (
 						SELECT id FROM knowledge_collections WHERE project_id = ${params.add(query.projectId)} OR project_id IS NULL
@@ -965,13 +1120,29 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					? KNOWLEDGE_ENTRY_COLUMNS.replace("e.updated_at", "d.updated_at")
 					: KNOWLEDGE_ENTRY_COLUMNS;
 			const idOrder = query.includeStandalone ? "COALESCE(e.id, d.id)" : "e.id";
-			const order = query.sort === "time" ? `d.updated_at DESC, ${idOrder} ASC` : "rank_score";
+			const order =
+				query.sort === "time"
+					? `d.updated_at DESC, ${idOrder} ASC`
+					: "rank_score";
 
 			if (query.strategy === "index") {
 				const terms = queryTerms(query.indexText);
-				const where = termsClause(["f.title", "f.content"], terms, query.match, params);
-				const snippet = snippetSql("f.content", terms, KNOWLEDGE_SNIPPET, params);
-				const rank = rankSql(["f.title", "f.content"], params.add(query.indexText));
+				const where = termsClause(
+					["f.title", "f.content"],
+					terms,
+					query.match,
+					params,
+				);
+				const snippet = snippetSql(
+					"f.content",
+					terms,
+					KNOWLEDGE_SNIPPET,
+					params,
+				);
+				const rank = rankSql(
+					["f.title", "f.content"],
+					params.add(query.indexText),
+				);
 				const rows = await run(
 					`SELECT ${columns}, ${drift},
 						${snippet} AS snippet_raw, ${rank} AS rank_score
@@ -985,7 +1156,11 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					params,
 				);
 				return rows.map((row) =>
-					toKnowledgeRow(row, true, markSnippet(str(row, "snippet_raw"), terms, KNOWLEDGE_SNIPPET)),
+					toKnowledgeRow(
+						row,
+						true,
+						markSnippet(str(row, "snippet_raw"), terms, KNOWLEDGE_SNIPPET),
+					),
 				);
 			}
 
@@ -1002,7 +1177,9 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				 ORDER BY d.updated_at DESC${query.sort === "time" ? `, ${idOrder} ASC` : ""} LIMIT ${params.add(query.limit)}`,
 				params,
 			);
-			return rows.map((row) => toKnowledgeRow(row, true, str(row, "snippet_raw") ?? ""));
+			return rows.map((row) =>
+				toKnowledgeRow(row, true, str(row, "snippet_raw") ?? ""),
+			);
 		},
 
 		async listShadowedEntryIds(query: ShadowedEntryQuery): Promise<string[]> {
@@ -1021,7 +1198,11 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 }
 
 /** Columns the unrestricted knowledge index path matches a term against. */
-const ENTRY_INDEX_COLUMNS = ["f.title", "f.current_content", "f.current_keywords"];
+const ENTRY_INDEX_COLUMNS = [
+	"f.title",
+	"f.current_content",
+	"f.current_keywords",
+];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The registered singleton

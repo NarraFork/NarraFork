@@ -215,9 +215,12 @@ describe("operations by block id", () => {
 		const stepId = await step();
 		sqlite.run(
 			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name,
-				input_json, output_json, status, execution_attempt, created_at)
-			 VALUES ('retry', 'n1', ?, 'c1', 'Bash', '{}', '"again"', 'success', 2, ?)`,
+				input_json, status, execution_attempt, created_at)
+			 VALUES ('retry', 'n1', ?, 'c1', 'Bash', '{}', 'success', 2, ?)`,
 			[stepId, NOW],
+		);
+		sqlite.run(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('retry', '\"again\"')",
 		);
 		expect(ledger(stepId)).toHaveLength(2);
 		const result = await narratorService.deleteBlocks("n1", [blockOf(stepId, "tool")], {

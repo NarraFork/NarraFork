@@ -33,9 +33,8 @@ const { getProviderKeyStore } = await import("../provider-keys");
 const { saveSettings, settings } = await import("../settings");
 const { getKimiCachedUsage, getKimiKeyUsages, refreshAllKimiUsages, purgeKimiUsageCache } =
 	await import("../kimi-usage-cache");
-const { keyCooldown, resetProviderKeyRuntimeForTests, selectProviderKey } = await import(
-	"../agent/pooled-provider"
-);
+const { keyCooldown, resetProviderKeyRuntimeForTests, selectProviderKey } =
+	await import("../agent/pooled-provider");
 
 afterAll(() => {
 	mock.module("../net/outbound-fetch", () => actualOutbound);

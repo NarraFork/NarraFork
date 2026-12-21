@@ -3,16 +3,16 @@ import { IconFlask, IconX } from "@tabler/icons-react";
 import { memo, useMemo } from "react";
 import type { NarratorDockContextValue } from "../dock/NarratorDockContext";
 import { usePanelHeaderControls } from "../panels/panel-header-controls";
-import { NarratorToolbarItem, type NarratorToolbarItemProps } from "./NarratorToolbarItem";
-import {
-	NarratorToolbarOverflowMenu,
-	type NarratorToolbarOverflowMenuProps,
-} from "./NarratorToolbarOverflowMenu";
 import {
 	HEADER_TOOLBAR_FIXED_ATTR,
 	selectHeaderToolbarEntries,
 } from "./narrator-header-toolbar-capacity";
 import type { NarratorToolbarHost } from "./narrator-toolbar-items";
+import { NarratorToolbarItem, type NarratorToolbarItemProps } from "./NarratorToolbarItem";
+import {
+	NarratorToolbarOverflowMenu,
+	type NarratorToolbarOverflowMenuProps,
+} from "./NarratorToolbarOverflowMenu";
 
 export interface HeaderToolbarProps extends Omit<NarratorToolbarItemProps, "def" | "mode"> {
 	headerHostCapabilities: readonly NarratorToolbarHost[];
@@ -23,6 +23,7 @@ export interface HeaderToolbarProps extends Omit<NarratorToolbarItemProps, "def"
 	/** Opens the compatibility modal, which the caller renders outside the menu. */
 	onOpenCompatibility?: () => void;
 	onOpenSavedRecordings?: () => void;
+	onOpenAgentCapabilities?: () => void;
 	/** Opens the session's outline space; absent while the outline is switched off. */
 	onOpenOutline?: () => void;
 	/** Opens the "upgrade to a team" dialog; absent when the session cannot become a team. */
@@ -115,6 +116,7 @@ export const HeaderToolbar = memo(function HeaderToolbar(props: HeaderToolbarPro
 				archiveLoading={archiveMutation.isPending}
 				onOpenCompatibility={props.onOpenCompatibility}
 				onOpenSavedRecordings={props.onOpenSavedRecordings}
+				onOpenAgentCapabilities={props.onOpenAgentCapabilities}
 				onOpenOutline={props.onOpenOutline}
 				onUpgradeToTeam={props.onUpgradeToTeam}
 				team={props.team}

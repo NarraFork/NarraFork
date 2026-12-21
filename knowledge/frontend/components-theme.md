@@ -9,6 +9,7 @@ anchors:
   - frontend/lib/mantine-theme.ts
   - frontend/lib/palette-apply.ts
   - frontend/hooks/useAuthenticatedAppearance.ts
+  - frontend/hooks/useHistoryAppearance.ts
   - scripts/check-style-tokens.ts
   - frontend/components/ThemeSwitcher.tsx
   - frontend/components/settings/AppearanceSection.tsx
@@ -50,16 +51,17 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 9768b0e0a14e90cc812b695787b543c1e7906868
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 通用组件与主题
 
-UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
+UI 基于 Mantine 10，主应用和 GenUI 都使用原生 CSS 变量解析器。自选暗色预设将 `dark-8` 映射为页面、`dark-7` 为面板和输入，浅色用 `surface-*`；壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
 
 ## 关键规则
 - `CoreProviders.tsx` 依次包裹 `MantineProvider`（`defaultColorScheme="auto"`，主题 `lib/mantine-theme.ts:mantineTheme`，主色 indigo，默认圆角 sm，并带自定义 `slate` 色板）、`DatesProvider`（周一为一周起点）、`ConfirmDialogProvider`、`ImageViewerProvider`、`AppNotifications`、`QueryClientProvider`。用户选的强调色经 `usePaletteChoice` 覆盖 indigo 色阶。
 - 令牌方向固定：调色板十六进制 → `--mantine-*` → 语义令牌 `--nf-*` → 组件（`styles/tokens.css` 文件头）。语义令牌读 `--mantine-*` 而不是直指调色板，这样 OLED、调色板预设、插件主题改写 `--mantine-*` 时能传导到所有界面。
 - CSS 导入顺序在 `main.tsx` 里有意义：Mantine 样式 → `tokens.css` → `oled.css` 等；`tokens.css` 必须在 `oled.css` 之前，否则会盖掉它对 `--mantine-color-body` 的覆盖。
+- `useHistoryAppearance` 让主壳和独立窗在账户作用域、本地覆盖、排版与语言生效后才首次测量历史；不拦截数据预载。公共页或无令牌不等待，失败或冷启动等待 1.5 秒后按当前作用域的快照入场，迟到的初值不重排已经打开的列表。主动修改仍生效，退出读者后恢复完整偏好。
 - OLED：`useAuthenticatedAppearance` 经 `useLocalPref("narrafork_oled")` 读取，在 `<html>` 上设 `data-oled="true"`，`styles/oled.css` 仅在暗色且该属性存在时把暗色阶改成纯黑。取值走 `lib/appearance-preference-store.ts:AppearancePreferenceStore`（`appearanceStore`），不是直接读 `localStorage`：
   - 登录后的值保存在带命名空间和用户 ID 的存储键下（`narrafork_appearance_sync_v1:<命名空间>:<userId>`，命名空间来自 `getAppBase`）。
   - 默认只存本机（`shared/appearance-preferences.ts` 里 `local(false, "narrafork_oled")`，`defaultSync: false`）；该项启用同步后，值随账号偏好的 `appearancePreferences` 读写，并能从服务端拉到别的设备。
@@ -80,6 +82,7 @@ UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 
 - `frontend/lib/palette-presets.ts`、`frontend/hooks/usePaletteChoice.ts`。
 
 ## 改它时
+- 首页暗色中间阶仅用于默认中性色，`tokens.css` 通过 `<head>` 中是否存在 `#nf-palette` 辨认用户调色；启用插件主题、OLED 或壁纸时也让出覆盖。`check:tokens` 对首页正文及元信息与卡片的对比度单独设下限，卡片装饰线不用于控件边界。
 - 加一个外观偏好：在 `shared/appearance-preferences.ts:APPEARANCE_PREFERENCES` 登记（选 `local` 或 `account`；`account` 项的 `field` 要与用户偏好字段同名，`splitPatch` 按它把写入分流到账号），再在 `AppearanceSection`/`routes/settings/appearance.tsx` 里用 `AppearancePreferenceRow` 包装；读取走 `useLocalPref`/`appearanceStore`，不要直接读 `localStorage`。`lib/appearance-preference-store.test.ts` 覆盖作用域、同步与多标签竞态。
 - 加颜色：写成 `--nf-*`/`--mantine-*` 令牌，不要在 `frontend/` 里写十六进制字面量，否则 `bun run check:tokens` 失败；确属例外要进 `scripts/check-style-tokens.ts` 的允许清单并写理由。
 - 改 CSS 导入顺序（`main.tsx`）前先确认 `tokens.css` 仍在 `oled.css` 之前。`lib/mantine-theme.test.tsx` 断言 Modal 根与 Menu 下拉带 `nf-overlay-layer`。

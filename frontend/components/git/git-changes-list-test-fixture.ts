@@ -3,12 +3,12 @@ import { QueryClient, type QueryClientConfig } from "@tanstack/react-query";
 import type { GitLineStats } from "../../../shared/git-line-stats";
 import {
 	GIT_STATUS_FILTER_CHARS,
-	type GitStatusPage,
-	type GitStatusPageQuery,
-	type GitStatusPageResult,
 	gitStatusBadgeChar,
 	gitStatusInSection,
 	gitStatusMatchesSection,
+	type GitStatusPage,
+	type GitStatusPageQuery,
+	type GitStatusPageResult,
 } from "../../../shared/git-status-page";
 import type { GitStatusSummary } from "../../hooks/useGit";
 import { api } from "../../lib/api";

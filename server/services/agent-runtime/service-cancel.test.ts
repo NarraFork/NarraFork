@@ -3,9 +3,9 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narrators,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outbox,
 } from "../../db/schema";
 import {

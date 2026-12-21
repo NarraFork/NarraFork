@@ -5,8 +5,10 @@ summary: Service Worker 的缓存与导航策略、per-request 品牌 manifest�
 anchors:
   - frontend/src-sw.ts
   - frontend/lib/pwa.ts
+  - tests/frontend/pwa-cache-reload.test.ts
   - frontend/hooks/useVersionCheck.ts
   - frontend/vite.config.ts
+  - tests/frontend/vite-hmr-config.test.ts
   - frontend/vite.remote.config.ts
   - frontend/build/remote-boundaries.ts
   - frontend/remote/
@@ -37,7 +39,7 @@ keywords:
   - injectSpaBaseHref
   - base href
 status: draft
-verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
+verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
 ---
 # PWA 与远程前端
 
@@ -48,9 +50,11 @@ verified_at: d21eb6def798ac18d13ed49b1559508612a9dced
 - 只缓存静态资源：同源 script/style/worker 用 StaleWhileRevalidate（120 条、7 天），font/image 用 CacheFirst（80 条、30 天）；API 与 WS 路径交还浏览器网络栈（`app-path-classify.ts:isApiOrWsRelativePath`，SW 用自己的 registration scope 当挂载前缀 `SW_BASE`，所以反代子路径下判断仍成立）。
 - 导航：`NavigationRoute` 返回缓存的 `index.html`，但先用 `setBaseHref` 把 `<base href>` 改写成 `SW_BASE`（构建产物不含 base，直接返回会让嵌套路由的相对资源 404）；API/WS 前缀在 denylist 里。带 `_nf_reload` 参数的导航先 `no-store` 取新 HTML（8s 超时），5xx 且不是启动页（`STARTUP_STATUS_HEADER`）或失败时回退缓存外壳。
 - 版本提示：SW 激活时请求 `<SW_BASE>api/health`（2.5s 超时），与内置 `__APP_VERSION__` 用 `appVersionsMatch` 比较，不一致就向所有窗口客户端 `postMessage({type:"VERSION_MISMATCH"})`；`hooks/useVersionCheck.ts` 收到后自行再核对。SW 自身 `skipWaiting` + `clients.claim`。
+- 同一轮挂载时 Git 缺失提示可复用页面第一次进行中的版本核验。`readMountHealth` 只接受成功、未取消、无启动状态头且有 Git、平台和构建字段的健康响应；请求结束即清除共享引用。版本检查仍走实时 `no-store` 请求，SW 的激活探测与后续轮询独立。
 - 页面版本检测只针对静态构建：`hooks/useVersionCheck.ts` 在 Vite 的 serve-only 常量 `__DEV_VITE_PORT__` 已定义时不创建监视器、不监听重连/前台/SW 提示，也不显示更新条。不能用 `import.meta.env.DEV` 或浏览器端口判断：`start:dev` 以 production mode 启动 Vite，且入口可能走自定义端口或反代。静态构建仍核对服务端版本、自动重载并保留手动刷新提示。
-- manifest 默认值（`display: standalone`、`display_override: window-controls-overlay`、相对 `scope/start_url`）在 `vite.config.ts:webManifestAsset`；`frontend/public/` 仅放 favicon、PWA 图标、apple-touch-icon、robots.txt。“安装为应用”的页内提示（`beforeinstallprompt`）在前端代码里没有找到。
+- manifest 默认值（`display: standalone`、`display_override: window-controls-overlay`、相对 `scope/start_url`）在 `vite.config.ts:webManifestAsset`；`frontend/public/` 仅放 favicon、PWA 图标、apple-touch-icon、robots.txt。`publicRootAssets` 只发布该目录的顶层普通文件，构建不复制嵌套目录。开发服务保留 Vite 默认文件拒绝规则，并禁止经 `/public/` 或 `/@fs/` 访问其子目录。“安装为应用”的页内提示（`beforeinstallprompt`）在前端代码里没有找到。
 - 远程构建 `vite.remote.config.ts` 单独打包，入口 `remote/bootstrap.ts`（引导）与 `remote/mount.tsx`（挂载），产物在 `dist/frontend-remote`；刻意不引入原生配置、路由插件、PWA、插件宿主。`build/remote-boundaries.ts` 按解析后的源文件替换模块：传输与 base-path 换成 `remote/` 版本，插件、Monaco、目录选择器、部分叙述者面板换成空实现或 `RemoteUnsupported`。路由是精简的 `remote/route-tree.tsx`（登录、项目、叙述者）。
+- 远程版 `remote/plugin-boundary.tsx` 让 `PreviewHost`、`PreviewDockBridge` 只透传子树，替换 GenUI 卡、Dock 面板及独窗。`ui-preview` 的独窗描述符和布局参数都拒绝恢复，不能从远程入口加载本机预览代码。
 - 引导流程（`remote/bootstrap.ts:bootstrapRemote`）：若页面已被 SW 控制则直接失败（`REMOTE_SERVICE_WORKER_CONTROLLED`）；邀请取自 URL 片段或已存 grant；`RemoteClient.connect` 建 RTC；`selectRemoteBuild` 按后端身份精确选版本：读同源 `/remote/catalog.json`，校验 manifest 的 sha256、身份兼容键与 buildId，选不到就报错，**不回退到最新版**；样式与入口脚本用 SRI（`integrity`）加载，再 `import()` 并调用 `mount`。
 - 传输：`remote/business-transport.ts` 只放行 `resolveRemoteRequestRule` 允许的请求，路径必须是 `/api/` 且拒绝编码绕过，`openSocket` 只支持 `/ws/narrator`（终端 WS 不支持）；`recovering-transport.ts:RecoveringTransport` 在连接关闭时用已存 grant 重连，若后端身份变了就关闭并失败。
 

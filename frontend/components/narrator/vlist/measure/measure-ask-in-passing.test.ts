@@ -168,9 +168,8 @@ describe("measureAskInPassing — chrome constants", () => {
 	});
 
 	it("frame contentHeight + fixed chrome equals the element height", async () => {
-		const { measureAskInPassing, RESOLVED_PADDING_Y, RESOLVED_LABEL_HEIGHT } = await import(
-			"./measure-ask-in-passing"
-		);
+		const { measureAskInPassing, RESOLVED_PADDING_Y, RESOLVED_LABEL_HEIGHT } =
+			await import("./measure-ask-in-passing");
 		const r = measureAskInPassing("resolved", { question: "Hi?" }, 800);
 		expect(r.frame.contentHeight + RESOLVED_PADDING_Y * 2 + RESOLVED_LABEL_HEIGHT).toBe(r.height);
 	});

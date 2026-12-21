@@ -53,8 +53,8 @@ import { normalizeSearchSettings } from "../search/settings";
 import { changeSecretEncryption, setSecretEncryption } from "../secret-store";
 import { withSettingsFileLock } from "../settings-file-lock";
 import {
-	type ManagerOwnedFields,
 	managerFieldsFromSettings,
+	type ManagerOwnedFields,
 	preserveExternalManagerFields,
 	readManagerOwnedFields,
 } from "../settings-manager-fields";
@@ -316,10 +316,10 @@ function normalizeDangerReflectionSettings(
 	return changed;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function deepMerge<T extends Record<string, any>>(
 	defaults: T,
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	overrides: Record<string, any>,
 ): T {
 	const result = { ...defaults };
@@ -327,7 +327,7 @@ export function deepMerge<T extends Record<string, any>>(
 		const val = overrides[key];
 		if (val && typeof val === "object" && !Array.isArray(val) && key in defaults) {
 			result[key as keyof T] = deepMerge(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				defaults[key as keyof T] as Record<string, any>,
 				val,
 			) as T[keyof T];
@@ -389,7 +389,7 @@ export function reloadSettings(): NarraForkSettings {
 		const current = _cache.current as unknown as Record<string, unknown>;
 		const freshKeys = new Set(Object.keys(fresh));
 		for (const key of Object.keys(fresh) as Array<keyof NarraForkSettings>) {
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			(_cache.current as any)[key] = fresh[key];
 		}
 		// Optional groups have no DEFAULTS entry (clientFingerprint among them), so a group
@@ -402,7 +402,7 @@ export function reloadSettings(): NarraForkSettings {
 		_cache.current = fresh;
 	}
 	for (const listener of settingsChangeListeners) listener();
-	// biome-ignore lint/style/noNonNullAssertion: guaranteed non-null after assignment above
+	// guaranteed non-null after assignment above
 	return _cache.current!;
 }
 
@@ -411,7 +411,7 @@ export function reloadSettings(): NarraForkSettings {
  * rewritten as plain JSON on the next save. Anything else unreadable stops startup with a
  * message naming the file.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure, validated by the merge below
+// dynamic JSON structure, validated by the merge below
 export function parseSettingsText(text: string): any {
 	let raw: unknown;
 	try {
@@ -502,7 +502,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	merged.speech = loadSpeechSettings(raw.speech);
 	merged.storageRetention = loadStorageRetentionSettings(raw.storageRetention);
 	merged.tableRetention = loadTableRetentionSettings(raw.tableRetention);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON migration
+	// dynamic JSON migration
 	const mergedAny = merged as any;
 
 	// `chapters.treeSnapshotsEnabled` became `workspace.treeSnapshotsEnabled` when chapters
@@ -699,7 +699,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	}
 
 	// Migrate legacy per-provider codexOAuth to centralized credential pool
-	// biome-ignore lint/suspicious/noExplicitAny: migration needs to read removed fields
+	// migration needs to read removed fields
 	const legacyProviders = merged.openaiProviders?.filter((p: any) => p.codexOAuth) as
 		| Array<{
 				codexOAuth?: {
@@ -714,11 +714,11 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	if (legacyProviders?.length) {
 		migrateLegacyCodexOAuth(legacyProviders);
 		for (const p of merged.openaiProviders ?? []) {
-			// biome-ignore lint/suspicious/noExplicitAny: migration needs to delete removed fields
+			// migration needs to delete removed fields
 			if ((p as any).codexOAuth) {
-				// biome-ignore lint/suspicious/noExplicitAny: migration needs to delete removed fields
+				// migration needs to delete removed fields
 				delete (p as any).codexOAuth;
-				// biome-ignore lint/suspicious/noExplicitAny: migration needs to delete removed fields
+				// migration needs to delete removed fields
 				delete (p as any).codexProxy;
 				needsSave = true;
 			}
@@ -1015,11 +1015,10 @@ export function migrateGlobalProxy(
 	const rawHasProxy =
 		raw.proxy && typeof raw.proxy === "object" && !Array.isArray(raw.proxy) && "mode" in raw.proxy;
 
-	// biome-ignore lint/suspicious/noExplicitAny: reading deprecated fields from raw for migration
+	// reading deprecated fields from raw for migration
 	const r = raw as any;
 	const legacyWebFetch = r.agent?.webFetchPolicy?.proxy as
-		| { mode?: string; url?: string }
-		| undefined;
+		{ mode?: string; url?: string } | undefined;
 	const legacyCodex = r.codex?.proxy as string | undefined;
 	const legacyAnthropic = (Array.isArray(r.anthropicProviders) ? r.anthropicProviders : []).find(
 		(p: { proxy?: string }) => p?.proxy,
@@ -1028,7 +1027,7 @@ export function migrateGlobalProxy(
 		(p: { proxy?: string }) => p?.proxy,
 	)?.proxy as string | undefined;
 
-	// biome-ignore lint/suspicious/noExplicitAny: mutating deprecated fields on merged settings
+	// mutating deprecated fields on merged settings
 	const s = settings as any;
 
 	let changed = false;
@@ -1052,7 +1051,7 @@ export function migrateGlobalProxy(
 
 	// Clear ONLY the legacy string-form per-location proxy fields. The new
 	// per-location ProxyOverride is an object ({ mode, url }); never delete it.
-	// biome-ignore lint/suspicious/noExplicitAny: probing deprecated field shape
+	// probing deprecated field shape
 	const isLegacyStringProxy = (obj: any): boolean => typeof obj?.proxy === "string";
 	if (s.codex && isLegacyStringProxy(s.codex)) {
 		delete s.codex.proxy;
@@ -1064,14 +1063,14 @@ export function migrateGlobalProxy(
 	}
 	for (const provider of settings.anthropicProviders ?? []) {
 		if (isLegacyStringProxy(provider)) {
-			// biome-ignore lint/suspicious/noExplicitAny: deleting deprecated field
+			// deleting deprecated field
 			delete (provider as any).proxy;
 			changed = true;
 		}
 	}
 	for (const provider of settings.customApiProviders ?? []) {
 		if (isLegacyStringProxy(provider)) {
-			// biome-ignore lint/suspicious/noExplicitAny: deleting deprecated field
+			// deleting deprecated field
 			delete (provider as any).proxy;
 			changed = true;
 		}
@@ -1131,12 +1130,12 @@ export function saveSettings(newSettings: NarraForkSettings): void {
 		stripObsoleteSettingsKeys(_cache.current as unknown as Record<string, unknown>);
 		for (const key of Object.keys(_cache.current) as Array<keyof NarraForkSettings>) {
 			if (!Object.hasOwn(newSettings, key)) {
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				delete (_cache.current as any)[key];
 			}
 		}
 		for (const key of Object.keys(newSettings) as Array<keyof NarraForkSettings>) {
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			(_cache.current as any)[key] = newSettings[key];
 		}
 	}

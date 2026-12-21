@@ -102,12 +102,12 @@ import { SPACING, typographyMetrics } from "../pretext-fonts";
 // between the two modules.
 import {
 	badgeRowHeight,
+	CARD_BORDER as SUBAGENT_CARD_BORDER,
+	CARD_PADDING as SUBAGENT_CARD_PADDING,
 	DESC_LEFT,
 	DESC_MARGIN_TOP,
 	type MeasuredSubagent,
 	measureSubagentCard,
-	CARD_BORDER as SUBAGENT_CARD_BORDER,
-	CARD_PADDING as SUBAGENT_CARD_PADDING,
 	type SubagentCardData,
 } from "./measure-subagent";
 import { measureTextPreview } from "./measure-text-preview";
@@ -270,6 +270,9 @@ export interface TraceItemData {
 	toolName?: string;
 	/** Resolved tool category for the glyph (renderer only). */
 	category?: string;
+	/** Translation of this whole reasoning run; viewer only, never used for layout. */
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Markdown body for an expandable row; null/empty → non-expandable dot row. */
 	bodyText?: string | null;
 	sourceRanges?: boolean;
@@ -403,6 +406,8 @@ export interface CollapsibleTraceData {
 
 /** Prop-driven fold / expand state (upstream resolves this from LOD). */
 export interface TraceExpandState {
+	/** The exact list owns the margins around a run, not each recovery fragment. */
+	externalPadding?: boolean;
 	textExpandedKeys?: readonly string[];
 	/** ActivityTrace L1: fold the whole row list behind the clickable header. */
 	collapseItems?: boolean;
@@ -469,6 +474,8 @@ export interface MeasuredTraceToggle {
 }
 
 export interface MeasuredTraceRow {
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Index into the original items[]. */
 	itemIndex: number;
 	/** Stable render key. */
@@ -750,11 +757,12 @@ export function measureCollapsibleTrace(
 	// for every reader of the frame (the toggle/row indices below are derived, so they
 	// follow either way — but `frame.blocks[0]` is read directly).
 	const headerVisible = isTraceHeaderVisible(variant, collapseItems);
+	const outerPadding = expandState.externalPadding ? 0 : TRACE_OUTER_PADDING_Y;
 	blocks.push(
 		fixedBlock(
 			"trace-header",
 			headerVisible ? traceMetrics().headerGroupHeight : 0,
-			TRACE_OUTER_PADDING_Y,
+			outerPadding,
 			0,
 			{
 				variant,
@@ -842,7 +850,7 @@ export function measureCollapsibleTrace(
 	}
 
 	// Trailing outer BOTTOM padding.
-	blocks.push(fixedBlock("trace-pad", TRACE_OUTER_PADDING_Y, 0, 0));
+	blocks.push(fixedBlock("trace-pad", outerPadding, 0, 0));
 
 	// ── Resolve geometry (pure arithmetic; fixed blocks stack by marginTop) ──
 	const frame = accumulateFrame(blocks, contentWidth, NO_TEXT_MEASURE);
@@ -921,6 +929,10 @@ export function measureCollapsibleTrace(
 			itemIndex,
 			key: item.key ?? String(itemIndex),
 			title: item.title,
+			...(item.translatedRunText ? { translatedRunText: item.translatedRunText } : {}),
+			...(variant === "reasoning-steps" || item.fixedReasoningFrame
+				? { fixedReasoningFrame: true }
+				: {}),
 			hasIcon: !!item.hasIcon,
 			iconColor: item.iconColor,
 			toolName: item.toolName,
@@ -1037,6 +1049,8 @@ export interface ActivityTraceItem {
 	 * none and stays non-expandable.
 	 */
 	bodyText?: string | null;
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 }
 
 /**
@@ -1050,7 +1064,7 @@ export interface ActivityTraceItem {
 export function measureActivityTrace(
 	items: ActivityTraceItem[],
 	contentWidth: number,
-	expandState: TraceExpandState & { collapsed?: boolean } = {},
+	expandState: TraceExpandState & { collapsed?: boolean; visibleSuffix?: number } = {},
 	labels: TraceHeaderLabels = {},
 	lod: RenderLod = DEFAULT_RENDER_LOD,
 ): MeasuredCollapsibleTrace {
@@ -1059,7 +1073,7 @@ export function measureActivityTrace(
 	return measureCollapsibleTrace(
 		{
 			items: items.map((it) => ({ ...it, bodyText: it.bodyText ?? null })),
-			maxVisible: ACTIVITY_MAX_VISIBLE,
+			maxVisible: expandState.visibleSuffix ?? ACTIVITY_MAX_VISIBLE,
 			variant: "activity",
 			headerLabel: labels.label,
 			headerCount: labels.count,
@@ -1073,6 +1087,7 @@ export function measureActivityTrace(
 
 /** ReasoningStepsTrace step input — body is the step's markdown. */
 export interface ReasoningStepItem {
+	translatedRunText?: string;
 	sourceRanges?: boolean;
 	title: string;
 	/** Step markdown body; null/empty → a non-expandable title row. */
@@ -1107,6 +1122,7 @@ export function measureReasoningStepsTrace(
 				title: s.title,
 				hasIcon: false,
 				bodyText: s.body ?? null,
+				translatedRunText: s.translatedRunText,
 				sourceRanges: s.sourceRanges,
 				shimmer: s.shimmer,
 				key: s.key,

@@ -12,9 +12,8 @@ interface Client {
 	workerWithSyncedResources(resources: Uri[]): Promise<Proxy>;
 	dispose(): void;
 }
-const { EditorWorkerClient, EditorWorkerService } = await import(
-	"monaco-editor/editor/browser/services/editorWorkerService"
-);
+const { EditorWorkerClient, EditorWorkerService } =
+	await import("monaco-editor/editor/browser/services/editorWorkerService");
 const ClientConstructor = EditorWorkerClient as {
 	new (descriptor: unknown, keepIdleModels: boolean, models: unknown, workers: unknown): Client;
 	prototype: { _createFallbackLocalWorker(): unknown };
@@ -47,9 +46,8 @@ installMonacoWorkerPolicy(EditorWorkerClient, "0.56.0", {
 	requestTimeoutMs: 1_000,
 });
 const api = await loadMonaco();
-const { StandaloneWebWorkerService } = await import(
-	"monaco-editor/editor/standalone/browser/services/standaloneWebWorkerService"
-);
+const { StandaloneWebWorkerService } =
+	await import("monaco-editor/editor/standalone/browser/services/standaloneWebWorkerService");
 type Mode = "healthy" | "construct" | "disabled" | "handshake" | "crash";
 type Path = "service" | "standalone";
 const environment = (globalThis as typeof globalThis & { MonacoEnvironment: Environment })

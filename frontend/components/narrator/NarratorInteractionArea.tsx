@@ -20,15 +20,16 @@ import { PendingAgentMessagesPanel } from "./interaction/PendingAgentMessagesPan
 import { QueuedMessagesPanel } from "./interaction/QueuedMessagesPanel";
 import { UploadProgressBar } from "./interaction/UploadProgressBar";
 import {
-	type UseQueuedMessageActionsOptions,
 	useQueuedMessageActions,
+	type UseQueuedMessageActionsOptions,
 } from "./interaction/use-queued-message-actions";
 import {
-	type UseStatusBarPropsOptions,
 	useStatusBarProps,
+	type UseStatusBarPropsOptions,
 } from "./interaction/use-status-bar-props";
 import { useNarratorPanelCompact } from "./panels/compact-context";
 import { PermissionRulePolicySync } from "./permission/PermissionRuleResultNotice";
+import { SessionQuestionInbox } from "./question/SessionQuestionInbox";
 
 /**
  * Context shared by several of the interaction area's sub-regions (status bar,
@@ -50,6 +51,8 @@ export interface NarratorInteractionAreaProps {
 	// ── Shared context, passed once (see NarratorInteractionCommon). ──
 	common: NarratorInteractionCommon;
 	pendingPermissions?: readonly PendingPermission[];
+	/** Hidden dock panels do not subscribe to a separate actionable-question page. */
+	showSessionQuestions: boolean;
 	/** Model traces expose read-only sampling/retry controls, never the composer. */
 	onModelTraceReturn?: () => void;
 	/**
@@ -392,6 +395,12 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 				borderTop={props.onOpenGitPanel ? undefined : statusBar.borderTop}
 			/>
 
+			{props.showSessionQuestions && !props.common.isWorkspacePreview && !props.readOnly && (
+				<SessionQuestionInbox
+					narratorId={props.common.narratorId}
+					mobile={props.common.isMobileViewport}
+				/>
+			)}
 			{/* Upload / send progress while attachments upload. */}
 			<UploadProgressBar sendingState={props.sendingState} cancelSending={props.cancelSending} />
 			{/* Input */}

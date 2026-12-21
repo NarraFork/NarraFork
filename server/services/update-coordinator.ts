@@ -1671,9 +1671,7 @@ export function consumePlannedUpdateRecoverySnapshot(): PlannedUpdateRecoverySna
 }
 
 export type RecoveryManifestRejection =
-	| "not_a_replacement_process"
-	| "handoff_nonce_mismatch"
-	| "evidence_only";
+	"not_a_replacement_process" | "handoff_nonce_mismatch" | "evidence_only";
 
 /**
  * Decide whether the manifest found on disk authorizes THIS process to resume its narrators.

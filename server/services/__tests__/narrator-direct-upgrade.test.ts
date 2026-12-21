@@ -142,12 +142,10 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 await import("../narrator-service");
 const blockSync = await import("../narrator-block-sync");
 const backfill = await import("../narrator-block-backfill");
-const { runBlockBackfillSlice, runBlockVerifySlice, runBlockReindexSlice } = await import(
-	"../../lib/db-worker/block-backfill-query"
-);
-const { queryModelHistory, sqliteHistoryQuery } = await import(
-	"../agent-runtime/model-history-query"
-);
+const { runBlockBackfillSlice, runBlockVerifySlice, runBlockReindexSlice } =
+	await import("../../lib/db-worker/block-backfill-query");
+const { queryModelHistory, sqliteHistoryQuery } =
+	await import("../agent-runtime/model-history-query");
 const { runDisplayPageQuery } = await import("../../lib/db-worker/display-page-query");
 const { toEnvelopes } = await import("../narrator-block-page");
 const { createSqliteSearchStore } = await import("../search/sqlite-store");

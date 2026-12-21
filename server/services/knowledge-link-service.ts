@@ -1,8 +1,5 @@
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
-import type { KnowledgeCollectionAclRow, KnowledgeEntryGraphRow } from "./knowledge/read-store";
-import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
-import { WriteConflictError } from "./knowledge/write-store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -12,15 +9,12 @@ import {
 	type PrincipalCaps,
 	resolvePrincipalCaps,
 } from "./knowledge-acl";
+import type { KnowledgeCollectionAclRow, KnowledgeEntryGraphRow } from "./knowledge/read-store";
+import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
+import { WriteConflictError } from "./knowledge/write-store";
 
 export type LinkType =
-	| "related"
-	| "expands"
-	| "supersedes"
-	| "depends_on"
-	| "parent"
-	| "mention"
-	| "custom";
+	"related" | "expands" | "supersedes" | "depends_on" | "parent" | "mention" | "custom";
 
 export type LinkDirection = "out" | "in" | "both";
 

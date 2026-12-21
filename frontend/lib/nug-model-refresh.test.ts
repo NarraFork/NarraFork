@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { ApiError, api } from "./api";
+import { api, ApiError } from "./api";
 import {
 	requestNugModelRefreshOnPickerOpen,
 	resetNugModelRefreshGuardForTests,

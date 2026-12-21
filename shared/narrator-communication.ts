@@ -17,8 +17,7 @@ export const COMMUNICATION_LIMITS = {
 } as const;
 
 export type CommunicationScope =
-	| { kind: "narrator"; narratorId: string }
-	| { kind: "team"; projectId: string; teamId: string };
+	{ kind: "narrator"; narratorId: string } | { kind: "team"; projectId: string; teamId: string };
 
 export interface CommunicationCandidate {
 	id: string;

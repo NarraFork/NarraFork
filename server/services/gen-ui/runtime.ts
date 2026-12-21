@@ -14,10 +14,16 @@ import {
 } from "@server/services/file-change-runtime";
 import { withFileWrite } from "@server/services/file-write-queue";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
+import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
-import { executeKitAction, type KitToolEnvironment, kitNoticeFor } from "./kit-runtime";
+import {
+	executeKitAction,
+	FILE_APP_GUIDANCE,
+	kitNoticeFor,
+	type KitToolEnvironment,
+} from "./kit-runtime";
 
 const TEMPLATE = `import { useState } from "react";
 import { Button, Stack, Text, Title } from "@mantine/core";
@@ -35,6 +41,10 @@ export default function App() {
 `;
 
 export interface UiToolDependencies {
+	openRequest?(
+		ctx: ToolContext,
+		definition: GenUiRequestDefinition,
+	): Promise<{ requestId: string; status: string }>;
 	nextId(): string;
 	authorizeWrite(ctx: ToolContext, backend: ExecutionBackend, path: string): Promise<void>;
 	authorizeRead(ctx: ToolContext, backend: ExecutionBackend, path: string): Promise<void>;
@@ -145,6 +155,40 @@ export async function executeGenUiTool(
 		ctx.signal.throwIfAborted();
 		ctx.assertFinalExecutionPermission?.();
 	};
+	if (input.action === "request") {
+		if (
+			("path" in input && input.path !== undefined) ||
+			("wait" in input && input.wait !== undefined)
+		)
+			throw uiError("A request takes only frozen markup and never waits", 400);
+		assertRuntimeCanAskQuestion(runtimePolicyForContext(ctx));
+		if (ctx.bot) throw uiError("Bots cannot open UI questions", 403);
+		if (
+			!ctx.narratorId?.trim() ||
+			!ctx.userId?.trim() ||
+			!toolUseId.trim() ||
+			!binding.toolCallId?.trim() ||
+			!Number.isSafeInteger(binding.attempt) ||
+			binding.attempt < 1
+		)
+			throw uiError("A request needs a persistent narrator and tool identity", 409);
+		// No project kit lookup, build suggestion, file reference or in-memory wait.
+		const { title, context, source, size } = input;
+		const definition: GenUiRequestDefinition = Object.freeze({
+			version: 1,
+			title,
+			context,
+			source,
+			...(size === undefined ? {} : { size }),
+		});
+		const open = deps.openRequest ?? (await import("./input-request")).openGenUiRequest;
+		await check();
+		const { requestId, status } = await open(ctx, definition);
+		return {
+			output: `Request receipt (not an answer): ${JSON.stringify({ requestId, status })}. Continue independent work. Do not repeat or poll. Use Question({action:"get",id:requestId}) to review it and Question({action:"resolve",id:requestId,answerMessageId,note}) after handling the user's reply.`,
+			metadata: { genUiRequest: { version: 1, requestId } },
+		};
+	}
 	await check();
 	const kitEnvironment: KitToolEnvironment = {
 		ctx,
@@ -312,15 +356,20 @@ export async function executeGenUiTool(
 		assertRuntimeCanAskQuestion(runtimePolicyForContext(ctx));
 	}
 	const outcome = waits
-		? await waitForGenUiForm({ narratorId: ctx.narratorId, toolUseId, signal: ctx.signal })
+		? await waitForGenUiForm({
+				narratorId: ctx.narratorId,
+				toolUseId,
+				toolCallId: binding.toolCallId,
+				signal: ctx.signal,
+			})
 		: undefined;
 	const answer = outcome ? describeGenUiFormOutcome(outcome) : undefined;
 	return withFileHistoryNotice(
 		{
 			output:
 				input.action === "create"
-					? `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it.`
-					: `${answer ? answer.output : `Shown: ${directory}/App.tsx. The user's browser builds the app from the files on disk when the card displays it, and runs it in the chat: build errors appear in the card and are not reported to you, and later edits change what a reopened card shows. Only the latest app starts by itself; an older one waits for the user to click Run. Calls to genUI.sendPrompt / submit / openLink reach you only after the user confirms them.`}\nInspect: ${JSON.stringify({ action: "inspect", toolUseId, toolCallId: binding.toolCallId })}`,
+					? `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it. ${FILE_APP_GUIDANCE}`
+					: `${answer ? answer.output : `Shown: ${directory}/App.tsx. The user's browser builds the app from the files on disk when the card displays it, and runs it in the chat: build errors appear in the card and are not reported to you, and later edits change what a reopened card shows. Shown apps load automatically when visible, including on reopening the conversation. ${FILE_APP_GUIDANCE} Calls to genUI.sendPrompt / submit / openLink reach you only after the user confirms them.`}\nInspect: ${JSON.stringify({ action: "inspect", toolUseId, toolCallId: binding.toolCallId })}`,
 			...(answer?.isError ? { isError: true } : {}),
 			title: reference.title,
 			metadata: {

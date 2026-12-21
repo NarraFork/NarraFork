@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { ApiError, api } from "./index";
+import { api, ApiError } from "./index";
 import { normalizePluginList, type PluginSummary } from "./plugins";
 
 describe("plugins API", () => {

@@ -102,10 +102,10 @@ import {
 	listSpecLossToAttach,
 	markSpecLossSessionCap,
 	noteSpecLossAttachFailure,
-	type SpecLossCursor,
-	type SpecLossFindingRow,
 	setSpecLossAttachNote,
 	setSpecLossFindingStatus,
+	type SpecLossCursor,
+	type SpecLossFindingRow,
 	specLossListedNote,
 } from "./loss-store";
 import { OUTLINE_SPEC_LOSS_ACTOR, SPEC_IMPORT_TEXT, specFileTag } from "./plan";

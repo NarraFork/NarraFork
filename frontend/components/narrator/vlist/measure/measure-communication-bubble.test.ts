@@ -3,6 +3,7 @@ import {
 	COMMUNICATION_PREVIEW_MAX_LINES,
 	limitCommunicationPreview,
 } from "@shared/communication-tool";
+import { typographyMetrics } from "../pretext-fonts";
 import { installCanvasStub } from "./test-canvas-stub";
 
 beforeAll(() => {
@@ -14,9 +15,8 @@ const {
 	COMMUNICATION_BODY_MAX_HEIGHT,
 	COMMUNICATION_ERROR_MAX_CHARS,
 } = await import("./measure-communication-bubble");
-const { measureInjectionBubble, INJECTION_BUBBLE_PADDING } = await import(
-	"./measure-injection-bubble"
-);
+const { measureInjectionBubble, INJECTION_BUBBLE_PADDING, INJECTION_NOTE_GAP } =
+	await import("./measure-injection-bubble");
 
 describe("shared communication preview budget", () => {
 	test("leaves exactly-budget input intact and clips larger single-line input", () => {
@@ -54,7 +54,9 @@ describe("communication bubble geometry", () => {
 		for (const lod of [1, 2, 3, 4, 5] as const) {
 			const measured = measureCommunicationBubble({ message }, 800, lod);
 			expect(measured.form).toBe("communication");
-			expect(measured.height).toBe(injection.height);
+			expect(measured.height).toBe(
+				injection.height + INJECTION_NOTE_GAP + typographyMetrics().line.xs,
+			);
 			expect(measured.contentWidth).toBe(injection.contentWidth);
 			expect(measured.usedWidth).toBe(injection.usedWidth);
 			expect(measured.bodyHeight).toBe(injection.frame.contentHeight);
@@ -114,7 +116,7 @@ describe("communication bubble geometry", () => {
 			);
 			expect(failed.errorTop).toBeGreaterThan(0);
 			expect(failed.warningTop).toBe(-1);
-			expect(failed.height).toBeGreaterThan(success.height);
+			expect(failed.height).toBe(success.height);
 			expect(failed.errorText).toBe("");
 			expect(failed.measuredMarkdown).toBe("sent text");
 		}

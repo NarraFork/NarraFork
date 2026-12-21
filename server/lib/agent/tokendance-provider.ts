@@ -20,6 +20,7 @@ import {
 	type TokenDanceRuntimeConfig,
 } from "../tokendance-runtime";
 import { AnthropicProvider } from "./anthropic-provider";
+import { credentialRequestStart } from "./credential-report";
 import { GeminiProvider } from "./gemini-provider";
 import { OpenAIProvider } from "./openai-provider";
 import type { ChatParams, GenerateMetaResult, GenerateOptions, ProviderAdapter } from "./provider";
@@ -233,18 +234,19 @@ export class TokenDanceProvider implements ProviderAdapter {
 			.digest("hex");
 	}
 
-	prepareForModel(model: string): void {
-		// Only the presentation preference is live; secret/network/generation remain captured.
-		const current = getTokenDanceRuntimeConfig() ?? this.config;
+	private resolveRoute(model: string, replay: boolean) {
 		if (!this.config || this.config.disabled)
 			throw new Error("TokenDance connection is not configured or is disabled.");
 		assertTokenDanceConnection(this.config.generation, this.config.apiKey);
 		const parsed = parseModelId(model);
 		if (parsed.provider && parsed.provider !== "tokendance")
 			throw new Error("Invalid TokenDance model namespace.");
-		const catalog = (this.config.models ?? getTokenDanceCatalogModels()).find(
-			(entry) => entry.id === parsed.model,
-		);
+		// Ordinary requests can carry an explicit catalog (e.g. after a credential import).
+		// Only replay must revalidate the captured route against the current runtime catalog.
+		const models = replay
+			? getTokenDanceCatalogModels(this.config.models)
+			: (this.config.models ?? getTokenDanceCatalogModels());
+		const catalog = models.find((entry) => entry.id === parsed.model);
 		// 设置页为这个模型显式选的协议优先于目录推荐。模型仍必须在目录里，否则没有上下文长度。
 		const override = resolveModelProtocol("tokendance", model);
 		const recommended = catalog && selectTokenDanceProtocol(catalog.supported_protocols);
@@ -253,49 +255,62 @@ export class TokenDanceProvider implements ProviderAdapter {
 			throw new Error(
 				"TokenDance model is missing or has no supported protocol. Refresh the model catalog.",
 			);
-		if (this.delegate && this.model === parsed.model) {
+		return { parsed, catalog, protocol, connection: this.config };
+	}
+
+	prepareForModel(model: string): void {
+		this.delegateForModel(model, false);
+	}
+
+	private delegateForModel(
+		model: string,
+		isolated: boolean,
+	): { delegate: ProviderAdapter; protocol: string } {
+		const { parsed, catalog, protocol, connection } = this.resolveRoute(model, isolated);
+		// Only the presentation preference is live; secret/network/generation remain captured.
+		const { toolResultImages } = getTokenDanceRuntimeConfig() ?? connection;
+		if (!isolated && this.delegate && this.model === parsed.model) {
 			if (this.protocol !== protocol)
 				throw new Error(
 					"TokenDance model protocol changed. Rebuild the conversation before retrying.",
 				);
-			if (current?.toolResultImages === this.config.toolResultImages) return;
+			if (toolResultImages === connection.toolResultImages)
+				return { delegate: this.delegate, protocol };
 		}
-		this.config.toolResultImages = current?.toolResultImages;
 		const config = {
-			...this.config,
-			toolResultImages: this.config.toolResultImages,
+			...connection,
+			toolResultImages,
 			id: "tokendance",
 			name: "TokenDance",
 			prefix: "tokendance",
-			apiKey: this.config.apiKey,
 			defaultModel: parsed.model,
 			defaultContextWindow: catalog.context_length,
 			baseUrl: `${TOKENDANCE_ORIGIN}/gateway/v1`,
 		};
-		const transport = tokenDanceTransport(this.config.apiKey, this.config.generation);
-		const source = `tokendance:${protocol}`;
+		const transport = tokenDanceTransport(connection.apiKey, connection.generation);
+		let delegate: AnthropicProvider | GeminiProvider | OpenAIProvider;
 		if (protocol === "anthropic-messages") {
-			const delegate = new AnthropicProvider({ ...config, officialApi: false }, transport);
-			delegate.setReasoningSourceOverride(source);
-			this.delegate = delegate;
+			delegate = new AnthropicProvider({ ...config, officialApi: false }, transport);
 		} else if (protocol === "gemini-compatible") {
-			const delegate = new GeminiProvider(
+			delegate = new GeminiProvider(
 				{ ...config, baseUrl: `${TOKENDANCE_ORIGIN}/gateway/v1beta` },
 				transport,
 			);
-			delegate.setReasoningSourceOverride(source);
-			this.delegate = delegate;
 		} else {
-			const delegate = new OpenAIProvider(
+			delegate = new OpenAIProvider(
 				{ ...config, apiMode: protocol === "openai-responses" ? "responses" : "completions" },
 				undefined,
 				transport,
 			);
-			delegate.setReasoningSourceOverride(source);
-			this.delegate = delegate;
 		}
-		this.model = parsed.model;
-		this.protocol = protocol;
+		delegate.setReasoningSourceOverride(`tokendance:${protocol}`);
+		if (!isolated) {
+			connection.toolResultImages = toolResultImages;
+			this.delegate = delegate;
+			this.model = parsed.model;
+			this.protocol = protocol;
+		}
+		return { delegate, protocol };
 	}
 	private active(model?: string): ProviderAdapter {
 		if (model) this.prepareForModel(model);
@@ -322,10 +337,16 @@ export class TokenDanceProvider implements ProviderAdapter {
 		// Upstream prompt/session caches must not join two users of the same conversation.
 		const scope = (value: string | undefined) =>
 			value ? `${value}:tokendance:${this.sessionScope}` : value;
-		const delegate = this.active(params.model);
-		delegate.prepareForModel?.(params.model);
+		const { model, replay } = params;
+		if (replay?.validateCredential?.() === false) throw new Error("The parent route changed");
+		const { delegate, protocol } = this.delegateForModel(model, !!replay);
+		delegate.prepareForModel?.(model);
 		yield* delegate.chat({
 			...params,
+			onRequestStart: credentialRequestStart(
+				params.onRequestStart,
+				() => this.resolveRoute(model, true).protocol === protocol,
+			),
 			conversationId: `${params.conversationId}:tokendance:${this.sessionScope}`,
 			transportSessionKey: scope(params.transportSessionKey),
 			stickySessionKey: scope(params.stickySessionKey),

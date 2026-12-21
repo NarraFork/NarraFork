@@ -242,7 +242,7 @@ export function OtherMessageTasksSection({
 			>
 				<Group gap={6} wrap="nowrap">
 					{collapsed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
-					<Text size="xs" c="dimmed" fw={600}>
+					<Text size="sm" fw="var(--mantine-font-weight-medium)">
 						{t("messageTasks.otherSection", { count: tasks.length })}
 					</Text>
 					{open > 0 && (

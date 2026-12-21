@@ -68,7 +68,4 @@ export interface PretextContentRequest {
 
 export type PretextLayoutClientMessage = PretextLayoutRequest | PretextContentRequest;
 export type PretextLayoutServerMessage =
-	| PretextLayoutBegin
-	| PretextLayoutChunk
-	| PretextLayoutEnd
-	| PretextLayoutInvalidation;
+	PretextLayoutBegin | PretextLayoutChunk | PretextLayoutEnd | PretextLayoutInvalidation;

@@ -3,14 +3,14 @@ import type { Locale } from "@shared/i18n-locales";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { writeCurrentUserCache } from "../current-user-cache";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	confirmAuthUser,
 	getAuthSnapshot,
-	type RequestOptions,
 	readFetchError,
 	request,
+	type RequestOptions,
 } from "./client";
 import type { ApiEntity } from "./types";
 
@@ -37,6 +37,11 @@ export type StepUpPurpose = "credentials.export" | "storage.export.providers";
 
 export function isMfaChallenge(r: LoginResult): r is MfaChallenge {
 	return "mfaRequired" in r && r.mfaRequired === true;
+}
+
+/** PinInput preserves an empty middle cell as a space, even in numeric mode. */
+export function isCompleteTotp(code: string): boolean {
+	return /^\d{6}$/.test(code);
 }
 
 /** Current MFA status for the security settings page. */

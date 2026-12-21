@@ -26,8 +26,8 @@ import { isDanglingReasoningOnlyAssistantMessage } from "@shared/reasoning-conte
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
 import {
 	isPreloadedMode,
-	type RoutineModeConfig,
 	resolveEffectiveToolRoutineMode,
+	type RoutineModeConfig,
 	type ToolRoutineMode,
 } from "@shared/routine-modes";
 import {
@@ -158,17 +158,17 @@ import {
 } from "./agent-message-delivery";
 import { trackCommunicationWork } from "./agent-runtime/async-work";
 import { isCheckpointStop } from "./agent-runtime/checkpoint-stop";
-import { buildRuntimeHistory } from "./agent-runtime/history";
+import { buildRuntimeHistory, questionModelReceipts } from "./agent-runtime/history";
 import {
 	cancelDeferredSendWake,
 	claimInboxHead,
 	deliverInboxInjection,
 	flushInboxPublicationBarrier,
 	hasWakeEligibleInboxWork,
-	type InboxWakeOptions,
 	inboxClaim,
 	inboxConsumption,
 	inboxMetadata,
+	type InboxWakeOptions,
 	materializeClaimedInboxUserMessage,
 	peekInbox,
 	persistClaimedUserInput,
@@ -195,8 +195,8 @@ import {
 } from "./agent-runtime/prepare-prefix-request";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import {
-	type RuntimeMailboxRow,
 	resolveRuntimeQueueBackend,
+	type RuntimeMailboxRow,
 } from "./agent-runtime/runtime-queue-port";
 import { lastServedProvider } from "./auto-sticky-source";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
@@ -229,42 +229,6 @@ import {
 } from "./narrator-reply-context";
 import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import { enrichToolUseBlocks, narratorService, truncateToolIO } from "./narrator-service";
-import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
-import { resolveContinueTurnTiming } from "./narrator-turn-timing";
-import {
-	assertOAuthNarratorRuntimeActive,
-	type OAuthNarratorRuntimePolicy,
-} from "./oauth-narrator-runtime-policy";
-import { formatParentInboundMessages } from "./parent-inbound-queue";
-import {
-	migrateLegacyParentInjections,
-	type PendingInjection,
-	projectPendingInjection,
-} from "./parent-injection-queue";
-import { syncNarratorProjectLinksSafely } from "./project-index";
-import { broadcastSpecChanged } from "./spec-broadcast";
-import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
-import { specVfsService } from "./spec-vfs-service";
-import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
-import {
-	type ContinuationTarget,
-	type InterruptGuardNote,
-	type NarratorTaskSource,
-	resolveTaskBackend,
-	taskSourceForNarrator,
-} from "./task-source";
-import { buildFinalToolStartAuthorization } from "./tool-final-start-authorization";
-import { mcpToolMarker, parseMcpServerMarker } from "./tool-load-markers";
-import { resolveEffectiveTraits, resolveNarratorRuntimePolicy } from "./trait-layer-service";
-import {
-	createSpecContinuationState,
-	planSpecContinuation,
-	type SpecContinuationCause,
-	type SpecContinuationState,
-} from "./turn-continuation-decisions";
-
-// === In-memory state (imported from narrator-session-state) ===
-
 import type {
 	ActiveNarrator,
 	BufferedExecutionIntent,
@@ -298,6 +262,40 @@ import {
 	withNarratorStartAdmission,
 	withNarratorWorkAdmission,
 } from "./narrator-session-state";
+import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
+import { resolveContinueTurnTiming } from "./narrator-turn-timing";
+import {
+	assertOAuthNarratorRuntimeActive,
+	type OAuthNarratorRuntimePolicy,
+} from "./oauth-narrator-runtime-policy";
+import { formatParentInboundMessages } from "./parent-inbound-queue";
+import {
+	migrateLegacyParentInjections,
+	type PendingInjection,
+	projectPendingInjection,
+} from "./parent-injection-queue";
+import { syncNarratorProjectLinksSafely } from "./project-index";
+import { broadcastSpecChanged } from "./spec-broadcast";
+import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
+import { specVfsService } from "./spec-vfs-service";
+import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
+import {
+	type ContinuationTarget,
+	type InterruptGuardNote,
+	type NarratorTaskSource,
+	resolveTaskBackend,
+	taskSourceForNarrator,
+} from "./task-source";
+import { buildFinalToolStartAuthorization } from "./tool-final-start-authorization";
+import { mcpToolMarker, parseMcpServerMarker } from "./tool-load-markers";
+// === In-memory state (imported from narrator-session-state) ===
+import { resolveEffectiveTraits, resolveNarratorRuntimePolicy } from "./trait-layer-service";
+import {
+	createSpecContinuationState,
+	planSpecContinuation,
+	type SpecContinuationCause,
+	type SpecContinuationState,
+} from "./turn-continuation-decisions";
 
 export type { PersistedUserImageBlock };
 // Re-exported so existing imports (tests, other services) keep working; the
@@ -382,9 +380,9 @@ function interruptPlannedUpdateRecovery(narratorId: string): boolean {
 // === Imported from extracted modules ===
 
 import {
-	type FileReferenceSnapshot,
 	fileReferenceContentForDisplay,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 } from "@shared/file-reference";
 import {
 	freezeFileReferenceSnapshots,
@@ -467,8 +465,8 @@ import {
 // Defined next to the snapshot hooks so both loops agree on the set.
 import { buildTreeSnapshotExecutionHooks } from "./tree-snapshot-loop-hooks";
 import {
-	type ContinuationStallState,
 	computeContinuationStallState,
+	type ContinuationStallState,
 } from "./turn-continuation-decisions";
 
 /**
@@ -754,10 +752,10 @@ export function shouldSendQueuedNewInitialMessage(
 ): boolean {
 	return Boolean(
 		initialMessage ||
-			buffered.fileReferences?.length ||
-			buffered.media?.length ||
-			buffered.images?.length ||
-			buffered.textFiles?.length,
+		buffered.fileReferences?.length ||
+		buffered.media?.length ||
+		buffered.images?.length ||
+		buffered.textFiles?.length,
 	);
 }
 
@@ -798,7 +796,7 @@ export async function executeQueuedNewCommand(
 					systemPrompt: sourceNarrator.systemPrompt ?? undefined,
 					permissionMode: sourceNarrator.permissionMode ?? undefined,
 					reasoningEffort: sourceNarrator.reasoningEffort ?? undefined,
-					fastModeOverride: normalizeBooleanOverride(sourceNarrator.fastModeOverride),
+					fastModeOverride: sourceNarrator.fastModeOverride,
 					relaxedPlan: sourceNarrator.relaxedPlan ?? undefined,
 					planReflectionAutoApproveOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.planReflectionAutoApproveOverride,
@@ -3369,6 +3367,7 @@ export function hasUnansweredTurnInput(messages: readonly ContinuableTopLevelMes
 export interface ContextManagementOptions {
 	narratorId: string;
 	locale: Locale;
+	questionReceipts?: ActiveNarrator["_questionAnswerModelReceipts"];
 	getReplyContext?: () => ReplyContext;
 	ensureRequestIdentity?: () => Promise<void>;
 	/** Adopt the durable identity after a lost claim so preparation can start over. */
@@ -3520,6 +3519,12 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 				systemPrompt = (await rebuildSystemPrompt?.(preparation)) ?? undefined;
 			}
 			signal?.throwIfAborted();
+			// Replayed answers replace their bounded inbox notices. Refresh candidates only;
+			// the loop still checks the actual provider input before acknowledging any ID.
+			if (opts.questionReceipts) {
+				for (const receipt of questionModelReceipts(result.modelMessages))
+					opts.questionReceipts.set(receipt.id, receipt);
+			}
 			return {
 				history: result.history,
 				rows: result.modelMessages,
@@ -4034,8 +4039,8 @@ async function feedMessageUnlocked(
 			mailboxStartsHumanTurn(claimedInput) &&
 			Boolean(
 				internalOptions?.bufferedId ||
-					internalOptions?.bufferedRow ||
-					internalOptions?.humanReplyContext,
+				internalOptions?.bufferedRow ||
+				internalOptions?.humanReplyContext,
 			);
 		// A scheduled mailbox null is anonymous, even when the prior run had a user.
 		userId = scheduledTaskId ? (accepted.createdBy ?? null) : (accepted.createdBy ?? userId);
@@ -4688,12 +4693,7 @@ export async function createNarratorForPlugin(
 			model: input.model,
 			cwd: input.cwd ?? parent.cwd ?? ".",
 			permissionMode: input.permissionMode as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk"
-				| undefined,
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk" | undefined,
 			planReflectionAutoApproveOverride: input.planReflectionAutoApproveOverride,
 		});
 		return {
@@ -4746,9 +4746,8 @@ async function pluginSpecRoute(
 	narratorId: string,
 	command: "tasks" | "fence",
 ): Promise<"spec" | "outline"> {
-	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } = await import(
-		"./task-source/backend"
-	);
+	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } =
+		await import("./task-source/backend");
 	// An import under way decides where the session's tasks are: the command waits for it (a
 	// moment), then goes there (outline P2 PR 12b).
 	await waitForSpecImport(narratorId);
@@ -4879,9 +4878,8 @@ export async function setSpecBehaviorFenceForPlugin(
 	} catch {
 		// Fence may not exist yet; treat as empty.
 	}
-	const { TEAM_SOP_CLOSE, TEAM_SOP_OPEN, fenceWithoutFirstPluginSop } = await import(
-		"./behavior-fence-sop"
-	);
+	const { TEAM_SOP_CLOSE, TEAM_SOP_OPEN, fenceWithoutFirstPluginSop } =
+		await import("./behavior-fence-sop");
 	const withoutSop = fenceWithoutFirstPluginSop(current);
 	const body = text.trim();
 	let next: string;
@@ -5109,12 +5107,7 @@ export async function addOutlineTaskForPlugin(
  * R1); or the continuation declined all the same (`not_started`).
  */
 export type PluginTaskNotStarted =
-	| "finished"
-	| "busy"
-	| "plan_mode"
-	| "continuation_off"
-	| "continuation_mode"
-	| "not_started";
+	"finished" | "busy" | "plan_mode" | "continuation_off" | "continuation_mode" | "not_started";
 
 async function pluginStartBlocker(
 	narratorId: string,
@@ -5407,9 +5400,8 @@ export async function recoverPendingQuestionAnswerDeliveries(
 	options: { signal?: AbortSignal } = {},
 ): Promise<number> {
 	if (getNarratorMessageRefsPort()) return 0;
-	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } = await import(
-		"./narrator-question-service"
-	);
+	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } =
+		await import("./narrator-question-service");
 	const narratorRowid = sql<number>`${narrators}.rowid`;
 	const questionRowid = sql<number>`${narratorQuestions}.rowid`;
 	// Startup recovery: every page is a Worker read under the caller's signal. Scheduling is
@@ -5461,9 +5453,9 @@ export async function recoverPendingQuestionAnswerDeliveries(
 			let answerCursor = 0;
 			while (answerCursor < questionEnd) {
 				options.signal?.throwIfAborted();
-				// idx_narrator_questions_narrator_status also carries SQLite rowid,
-				// so equality on its two columns supports ordered cursor pagination.
-				const pending = await readQuery(
+				// Merge two ordered index ranges. A single status IN (...) would need
+				// to re-sort the remaining rows by rowid on every recovery page.
+				const pendingFor = (status: "answered" | "dismissed") =>
 					db
 						.select({
 							cursor: questionRowid,
@@ -5474,13 +5466,16 @@ export async function recoverPendingQuestionAnswerDeliveries(
 						.where(
 							and(
 								eq(narratorQuestions.narratorId, recipient.id),
-								eq(narratorQuestions.status, "answered"),
+								eq(narratorQuestions.status, status),
 								// 已结案不再唤醒，即使旧记录缺少模型消费回执。
 								isNull(narratorQuestions.resolutionJson),
 								gt(questionRowid, answerCursor),
 								sql`${questionRowid} <= ${questionEnd}`,
 							),
-						)
+						);
+				const pending = await readQuery(
+					pendingFor("answered")
+						.unionAll(pendingFor("dismissed"))
 						.orderBy(asc(questionRowid))
 						.limit(32),
 					pageRead(32),
@@ -5495,7 +5490,12 @@ export async function recoverPendingQuestionAnswerDeliveries(
 							question.messageId,
 							pageRead(),
 						);
-						if (questionReceiptAdopted(receiptState)) continue;
+						if (
+							receiptState?.questionId !== question.id ||
+							receiptState.questionResolved ||
+							questionReceiptAdopted(receiptState)
+						)
+							continue;
 						const principal = await getAsyncQuestionExecutionPrincipal(question.id, recipient.id);
 						if (!principal) continue;
 						const receipt = await getBoundedQuestionReceipt(question.messageId, recipient.id);
@@ -5613,9 +5613,7 @@ function readQuestionReceiptState(
 type QuestionReceiptState = Awaited<ReturnType<typeof readQuestionReceiptState>>;
 function questionReceiptAdopted(
 	row:
-		| Pick<NonNullable<QuestionReceiptState>, "refAdoptedAt" | "mailboxAdoptedAt">
-		| null
-		| undefined,
+		Pick<NonNullable<QuestionReceiptState>, "refAdoptedAt" | "mailboxAdoptedAt"> | null | undefined,
 ): boolean {
 	return row?.refAdoptedAt != null || row?.mailboxAdoptedAt != null;
 }
@@ -5690,9 +5688,8 @@ export async function retryDeferredQuestionAnswerDeliveries(
 	locale: Locale = "en",
 ): Promise<number> {
 	if (getNarratorMessageRefsPort()) return 0;
-	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } = await import(
-		"./narrator-question-service"
-	);
+	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } =
+		await import("./narrator-question-service");
 	const pending = await readQuery(
 		db
 			.select({ id: narratorQuestions.id, messageId: narratorQuestions.answerMessageId })
@@ -5700,7 +5697,7 @@ export async function retryDeferredQuestionAnswerDeliveries(
 			.where(
 				and(
 					eq(narratorQuestions.narratorId, narratorId),
-					eq(narratorQuestions.status, "answered"),
+					inArray(narratorQuestions.status, ["answered", "dismissed"]),
 					isNull(narratorQuestions.resolutionJson),
 					isNotNull(narratorQuestions.answerMessageId),
 					sql`NOT EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${narratorBufferedMessages.narratorId} = ${narratorQuestions.narratorId} AND ${narratorBufferedMessages.recipientMessageId} = ${narratorQuestions.answerMessageId})`,
@@ -6442,7 +6439,18 @@ async function readQuestionAnswerScope(
 				and(
 					eq(narratorQuestions.toolCallId, narratorToolCalls.id),
 					eq(narratorToolCalls.narratorId, narratorId),
-					eq(narratorToolCalls.toolName, "AskUserQuestion"),
+					eq(narratorToolCalls.toolUseId, narratorQuestions.toolUseId),
+					isNull(narratorToolCalls.executionOriginToolCallId),
+					or(
+						and(
+							eq(narratorQuestions.origin, "input_request"),
+							eq(narratorToolCalls.toolName, "GenUI"),
+						),
+						and(
+							inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
+							eq(narratorToolCalls.toolName, "AskUserQuestion"),
+						),
+					),
 				),
 			)
 			.where(
@@ -6455,20 +6463,24 @@ async function readQuestionAnswerScope(
 		sessionReadOptions(),
 	);
 	if (!question && !wakePrincipal) return;
+	// A failed LEFT JOIN is a broken receipt, not an ordinary unscheduled user message.
+	if (!question?.messageId)
+		throw new ValidationError(
+			"Cannot continue the question answer: its original tool call could not be verified.",
+		);
 	const { parseQuestionExecutionPrincipal } = await import("./narrator-question-service");
-	const principal = parseQuestionExecutionPrincipal(question?.principal);
-	const originalTurn = question?.messageId
-		? await readRecallTurnScope(narratorId, question.messageId)
-		: undefined;
-	const origin = originalTurn?.scheduled;
+	const principal = parseQuestionExecutionPrincipal(question.principal);
+	const originalTurn = await readRecallTurnScope(narratorId, question.messageId);
+	const origin = originalTurn.scheduled;
 	if (
 		(wakePrincipal &&
 			(!principal ||
 				principal.userId !== wakePrincipal.userId ||
 				principal.scheduledTaskId !== wakePrincipal.scheduledTaskId ||
 				principal.crossRecallRestricted !== wakePrincipal.crossRecallRestricted)) ||
-		(principal?.scheduledTaskId && origin?.taskId !== principal.scheduledTaskId) ||
-		(origin && (!principal || origin.taskId !== principal.scheduledTaskId))
+		// A co-writer can take over mid-turn. The tool's captured user, not the
+		// turn's initial user, is authoritative; the scheduled task must still match.
+		origin?.taskId !== principal?.scheduledTaskId
 	)
 		throw new ValidationError(
 			"Cannot continue the question answer: its scheduled tool origin could not be verified.",
@@ -6476,7 +6488,7 @@ async function readQuestionAnswerScope(
 	return {
 		principal,
 		origin,
-		restricted: originalTurn?.restricted === true || principal?.crossRecallRestricted === true,
+		restricted: originalTurn.restricted || principal?.crossRecallRestricted === true,
 	};
 }
 
@@ -6851,11 +6863,7 @@ const NON_RERUNNABLE_TOOL_NAMES = new Set([
 const RERUNNABLE_DECIDED_BY = new Set(["user", "aborted"]);
 
 export type ReExecuteDeniedReason =
-	| "not_found"
-	| "not_denied"
-	| "not_latest_turn"
-	| "not_rerunnable_tool"
-	| "narrator_busy";
+	"not_found" | "not_denied" | "not_latest_turn" | "not_rerunnable_tool" | "narrator_busy";
 
 export type ReExecuteDeniedResult =
 	| { ok: true; shouldContinue?: boolean; errorMessage?: string }
@@ -7165,9 +7173,8 @@ async function reExecuteDeniedToolCallUnlocked(
 					input: toolInput,
 				});
 
-				const { createDurableMediaReferences, executePersistedToolAfterReflections } = await import(
-					"../lib/agent/loop"
-				);
+				const { createDurableMediaReferences, executePersistedToolAfterReflections } =
+					await import("../lib/agent/loop");
 				const toolName = toolCall.toolName;
 				const reflectionHistory = await buildRuntimeHistory({
 					narratorId,
@@ -7212,9 +7219,8 @@ async function reExecuteDeniedToolCallUnlocked(
 					rootTurnId: codexLineage?.rootTurnId,
 					stickySessionSeed: narratorStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
-						const { ensureConversationIdentityPersisted } = await import(
-							"./narrator-conversation-identity"
-						);
+						const { ensureConversationIdentityPersisted } =
+							await import("./narrator-conversation-identity");
 						await ensureConversationIdentityPersisted(narratorId, active);
 					},
 					model: active.model,
@@ -9286,7 +9292,6 @@ async function markInterruptedToolCallsForMessageUnlocked(
 			.set({
 				status: "fail",
 				errorMessage: "Narrator interrupted by user",
-				legacyOutputJson: null,
 				outputCleared: false,
 				outputChars: measureSerializedCharacters(output),
 				completedAt: new Date().toISOString(),
@@ -9325,7 +9330,6 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 			.set({
 				status: "fail",
 				errorMessage: "Narrator interrupted by user",
-				legacyOutputJson: null,
 				outputCleared: false,
 				outputChars: measureSerializedCharacters(output),
 				completedAt: new Date().toISOString(),
@@ -10457,12 +10461,12 @@ export async function recoverStaleToolCallsOnStartup(
 export async function recoverOnStartup(
 	protection: NarratorStartupProtectionSets = {},
 ): Promise<void> {
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	if ((globalThis as any)[HOT_RELOAD_GUARD]) {
 		logger.info("Skipping narrator recovery (hot reload detected)");
 		return;
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	(globalThis as any)[HOT_RELOAD_GUARD] = true;
 
 	// A restart invalidates attempt-bound approval authority, including approved
@@ -10743,9 +10747,8 @@ export async function resolveOptionalToolState(
 
 	// Layered, so the UI reports a project/user-level deny as disabled_by_trait
 	// instead of claiming the tool is merely not loaded.
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"./trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("./trait-layer-service");
 	const narratorProjectId = await resolveNarratorProjectId(narrator);
 
 	// Same project layer the session build uses, so this never reports a state the

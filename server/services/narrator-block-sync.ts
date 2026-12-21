@@ -34,11 +34,11 @@ import type { DecodableMessage } from "@shared/narrator-blocks/decode";
 import {
 	adoptedLedger,
 	blockAssets,
-	type PlanLedgerRow,
-	type PlannedBlock,
 	parseStored as parse,
 	planBlock,
 	planEnvelopeBlocks,
+	type PlanLedgerRow,
+	type PlannedBlock,
 	splitPlannedEnvelope,
 } from "@shared/narrator-blocks/plan";
 import {
@@ -60,6 +60,7 @@ import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
 import { removeBlockIndexText } from "../db/fts";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
+import { runAtDbSite } from "../lib/db-busy";
 import { projectionVerdict } from "../lib/db-worker/block-backfill-query";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -526,6 +527,8 @@ const SWEEP_BACKLOG_DELAY_MS = 100;
 /** After a sweep of T ms with a backlog left, the next waits at least this many times T. */
 const SWEEP_PACE_FACTOR = 3;
 const SWEEP_BATCH = 20;
+/** The sweep's name in lock diagnostics (`lib/db-busy.ts:runAtDbSite`). */
+const SWEEP_SITE = "narrator-block-sync:sweep";
 /** Main-thread time one sweep may spend; each batch is its own short transaction. */
 const SWEEP_BUDGET_MS = 25;
 /** A single envelope's sync past this is logged (at most once a minute). */
@@ -578,7 +581,8 @@ function runSweep(): void {
 	let next = SWEEP_INTERVAL_MS;
 	try {
 		const started = performance.now();
-		const { synced, more } = drainQueue(SWEEP_BUDGET_MS);
+		// Named for lock diagnostics: release builds cannot name this call site from the stack.
+		const { synced, more } = runAtDbSite(SWEEP_SITE, () => drainQueue(SWEEP_BUDGET_MS));
 		if (synced) logger.debug("Synced queued block rows", { synced, more });
 		settleIdleStepText();
 		if (more)
@@ -788,17 +792,21 @@ const LEDGER_COLUMNS = `id, tool_use_id AS toolUseId, tool_name AS toolName,
 export function isEnvelopeHistoryProtected(messageId: string): boolean {
 	if (database.activeDatabaseBackend !== "sqlite") return false;
 	return !!database.sqlite
-		.prepare(`SELECT 1 FROM narrator_messages WHERE id = ? AND (
+		.prepare(
+			`SELECT 1 FROM narrator_messages WHERE id = ? AND (
 		instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0 OR
-		instr(substr(content_json, 1, 256), '"historyToolsSuppressed":true') > 0)`)
+		instr(substr(content_json, 1, 256), '"historyToolsSuppressed":true') > 0)`,
+		)
 		.get(messageId);
 }
 
 export function isEnvelopeHistoryCleared(messageId: string): boolean {
 	if (database.activeDatabaseBackend !== "sqlite") return false;
 	return !!database.sqlite
-		.prepare(`SELECT 1 FROM narrator_messages WHERE id = ?
-		AND instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0`)
+		.prepare(
+			`SELECT 1 FROM narrator_messages WHERE id = ?
+		AND instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0`,
+		)
 		.get(messageId);
 }
 
@@ -1308,8 +1316,7 @@ function syncQueuedEnvelope(messageId: string): void {
 			 FROM narrator_messages WHERE id = ?`,
 		)
 		.get(messageId) as
-		| (EnvelopeRow & { syncedHash: string | null; contentJson: string | null })
-		| null;
+		(EnvelopeRow & { syncedHash: string | null; contentJson: string | null }) | null;
 	if (!row || row.bodyFormat !== 2) {
 		syncEnvelope(messageId);
 		return;
@@ -1676,9 +1683,11 @@ export function patchEnvelopeState(
 					cleared: number;
 				},
 				[string]
-			>(`SELECT tool_use_id AS toolUseId, (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
+			>(
+				`SELECT tool_use_id AS toolUseId, (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
 			FROM narrator_tool_calls WHERE message_id = ? AND is_internal = 0
-			ORDER BY tool_use_id, execution_attempt, created_at, id LIMIT 1025`)
+			ORDER BY tool_use_id, execution_attempt, created_at, id LIMIT 1025`,
+			)
 			.all(messageId);
 		if (calls.length > 1024) return false;
 		const cleared = new Set(

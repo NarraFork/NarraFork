@@ -3,8 +3,8 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import {
-	type UseComposerAttachmentsResult,
 	useComposerAttachments,
+	type UseComposerAttachmentsResult,
 } from "../interaction/use-composer-attachments";
 import {
 	clearDraftImageAttachments,

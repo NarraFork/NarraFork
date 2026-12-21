@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import outlineEn from "../../../locales/en/outline.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
+import { colorLuminance } from "../outline-color.browser-fixture";
 import { ProjectTaskBoard } from "./TaskBoardViews";
 
 const instance = i18next.createInstance();
@@ -120,10 +121,12 @@ export function picker() {
 		left: Math.min(rect.left, dropRect?.left ?? rect.left),
 		right: Math.max(rect.right, dropRect?.right ?? rect.right),
 		buttons,
-		background: dropdown ? getComputedStyle(dropdown).backgroundColor : "",
+		backgroundLuminance: dropdown
+			? colorLuminance(getComputedStyle(dropdown).backgroundColor)
+			: null,
 		/** 1 once the popover's opening transition is over. */
 		opacity: dropdown ? Number(getComputedStyle(dropdown).opacity) : 0,
-		color: getComputedStyle(box).color,
+		textLuminance: colorLuminance(getComputedStyle(box).color),
 		viewport: window.innerWidth,
 		pageScrollWidth: document.documentElement.scrollWidth,
 	};

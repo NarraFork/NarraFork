@@ -30,8 +30,9 @@ import {
 	useSsoExchange,
 	useSsoProviders,
 } from "../hooks/useAuth";
-import { type ApiError, api, getToken } from "../lib/api";
+import { api, type ApiError, getToken } from "../lib/api";
 import {
+	isCompleteTotp,
 	isMfaChallenge,
 	isPasskeySupported,
 	isUserCancelledWebAuthn,
@@ -181,7 +182,7 @@ function LoginPage() {
 
 	// Handle the SSO callback redirect: ?sso_code=… (exchange for a session) or
 	// ?sso_error=… (show a message). Runs once on mount.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: mount-only handler
+	// mount-only handler
 	useEffect(() => {
 		// Already authenticated (e.g. opened /login with a stale ?sso_code in a
 		// tab that's still logged in): skip exchange. The <Navigate> below handles
@@ -319,7 +320,7 @@ function LoginPage() {
 		setError("");
 		if (!mfaToken) return;
 		const code = (codeOverride ?? mfaCode).trim();
-		if (!code) return;
+		if (!code || (mfaMode === "totp" && !isCompleteTotp(code))) return;
 		try {
 			await mfaVerify.mutateAsync({
 				mfaToken,
@@ -459,7 +460,10 @@ function LoginPage() {
 										<Button
 											onClick={() => handleMfaVerify()}
 											loading={mfaVerify.isPending}
-											disabled={!mfaCode.trim() || mfaRetrySeconds > 0}
+											disabled={
+												mfaRetrySeconds > 0 ||
+												(mfaMode === "backup" ? !mfaCode.trim() : !isCompleteTotp(mfaCode))
+											}
 										>
 											{mfaRetrySeconds > 0
 												? t("retryInSeconds", { seconds: mfaRetrySeconds })

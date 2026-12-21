@@ -27,6 +27,7 @@ import {
 	poolFailureState,
 	selectPoolEntry,
 } from "./credential-pool";
+import { credentialRequestStart } from "./credential-report";
 import { SessionAffinity } from "./session-affinity";
 
 export { withProviderKey } from "../provider-keys";
@@ -121,8 +122,7 @@ function retryAfterMs(err: ApiError): number | undefined {
 }
 
 export type KeyFault =
-	| { kind: "invalid" }
-	| { kind: "cooldown"; ms: number; reason: KeyCooldownReason };
+	{ kind: "invalid" } | { kind: "cooldown"; ms: number; reason: KeyCooldownReason };
 
 /** Whether an error was this key's fault, and what that means for it. */
 export function classifyKeyFault(err: unknown): KeyFault | null {
@@ -182,7 +182,7 @@ function keyFingerprint(key: ProviderKey): string {
 /** Snapshot mutable key identity; concurrent disabling changes write eligibility, not identity. */
 function captureKeyAttempt(
 	key: ProviderKey,
-	connection: Pick<ProviderAdapter, "isDiagnosticConnectionCurrent">,
+	connection: Pick<ProviderAdapter, "isConnectionCurrent">,
 ): () => boolean {
 	const { id, providerId } = key;
 	const version = keyFingerprint(key);
@@ -192,7 +192,7 @@ function captureKeyAttempt(
 			!!live &&
 			live.providerId === providerId &&
 			keyFingerprint(live) === version &&
-			connection.isDiagnosticConnectionCurrent?.() !== false
+			connection.isConnectionCurrent?.() !== false
 		);
 	};
 }
@@ -208,7 +208,7 @@ export class PooledProvider implements ProviderAdapter {
 		{ signature: string; adapter: ProviderAdapter; preparedModel?: string }
 	>();
 	private preparedModel?: string;
-	isDiagnosticConnectionCurrent?: ProviderAdapter["isDiagnosticConnectionCurrent"];
+	isConnectionCurrent?: ProviderAdapter["isConnectionCurrent"];
 	readonly mayLeakXmlToolCalls?: boolean;
 	supportsNativeMediaInput?: ProviderAdapter["supportsNativeMediaInput"];
 	toolLoadingTarget?: ProviderAdapter["toolLoadingTarget"];
@@ -347,31 +347,28 @@ export class PooledProvider implements ProviderAdapter {
 		this.current().injectSystemPrompt(history, systemPrompt, model, locale);
 	}
 
-	supportsDiagnosticFork(model: string, credentialId?: string): boolean {
-		const key = usableProviderKeys(this.providerId).find((key) => key.id === credentialId);
-		return (
-			!!key &&
-			this.isEligible?.(key, model) !== false &&
-			this.adapterFor(key, model).supportsDiagnosticFork?.(model, credentialId) === true
-		);
+	private keyIsUsable(key: ProviderKey, model: string, isAttemptCurrent: () => boolean) {
+		return () =>
+			isAttemptCurrent() &&
+			!getProviderKeyStore().get(key.id)?.disabled &&
+			this.isEligible?.(key, model) !== false;
 	}
 
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
-		if (params.diagnosticFork) {
-			params.diagnosticFork.validateCredential?.();
-			const key = usableProviderKeys(this.providerId).find(
-				(key) => key.id === params.diagnosticFork?.credentialId,
-			);
-			if (!key || this.isEligible?.(key, params.model) === false)
-				throw new Error("The parent diagnostic credential is unavailable");
-			const adapter = this.adapterFor(key, params.model);
-			if (!adapter.supportsDiagnosticFork?.(params.model, key.id)) {
-				throw new Error("The parent diagnostic credential cannot safely fork this request");
-			}
-			// Never bind/rebind the parent's affinity, fail over, or report key faults.
+		const { replay, model } = params;
+		if (replay) {
+			const key = replay.credentialId && getProviderKeyStore().get(replay.credentialId);
+			if (!key || key.providerId !== this.providerId)
+				throw new Error("The parent credential is unavailable");
+			const isUsable = this.keyIsUsable(key, model, captureKeyAttempt(key, this));
+			if (!isUsable() || replay.validateCredential?.() === false)
+				throw new Error("The parent credential is unavailable");
+			// Never reprepare the parent's adapter, bind affinity, fail over or report faults.
+			const adapter = this.build(key);
+			adapter.prepareForModel?.(model);
 			for await (const event of adapter.chat({
 				...params,
-				onRequestStart: () => params.onRequestStart?.({ credentialId: key.id }),
+				onRequestStart: credentialRequestStart(params.onRequestStart, isUsable, key.id),
 			})) {
 				yield { ...event, credentialId: key.id };
 			}
@@ -389,14 +386,11 @@ export class PooledProvider implements ProviderAdapter {
 				const adapter = this.adapterFor(key, params.model);
 				for await (const event of adapter.chat({
 					...params,
-					onRequestStart: (info) =>
-						params.onRequestStart?.({
-							credentialId: key.id,
-							validateDiagnosticCredential: () =>
-								isAttemptCurrent() &&
-								!getProviderKeyStore().get(key.id)?.disabled &&
-								info?.validateDiagnosticCredential?.() !== false,
-						}),
+					onRequestStart: credentialRequestStart(
+						params.onRequestStart,
+						this.keyIsUsable(key, model, isAttemptCurrent),
+						key.id,
+					),
 				})) {
 					streamed ||= shouldTreatCodexStreamEventAsYielded(event);
 					yield { ...event, credentialId: key.id };

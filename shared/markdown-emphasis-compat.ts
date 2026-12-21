@@ -109,8 +109,7 @@ function rangeEndAt(ranges: readonly Range[], index: number): number {
 function findCodeRanges(source: string): Range[] {
 	const blocks: Range[] = [];
 	let fence:
-		| { start: number; marker: string; length: number; quotes: number; indent: number }
-		| undefined;
+		{ start: number; marker: string; length: number; quotes: number; indent: number } | undefined;
 	const lines = /[^\n]*(?:\n|$)/g;
 	for (const match of source.matchAll(lines)) {
 		if (!match[0]) continue;

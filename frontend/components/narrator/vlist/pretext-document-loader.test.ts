@@ -8,6 +8,7 @@ import {
 	loadPretextDocumentNewer,
 	loadPretextDocumentOlder,
 	loadPretextDocumentTail,
+	type PretextDocumentFetchPage,
 	type PretextDocumentInput,
 	refreshPretextDocumentWindow,
 } from "./pretext-document-loader";
@@ -61,6 +62,17 @@ describe("loadPretextDocumentTail", () => {
 		expect(result.messages.map((item) => item.seq)).toEqual([8, 9]);
 		expect(result.oldestLoadedSeq).toBe(8);
 		expect(result.hasPrev).toBe(true);
+	});
+
+	it("does not present a detached or cursorless page as the tail", async () => {
+		for (const invalid of [
+			page(1, 2, { hasNext: true }),
+			{ ...page(1, 1, { hasPrev: true }), messages: [], minSeq: null, maxSeq: null },
+		]) {
+			await expect(
+				loadPretextDocumentTail("n1", { fetchPage: async () => invalid }),
+			).rejects.toThrow("sequence bounds");
+		}
 	});
 
 	it("rejects an invalid message version", async () => {
@@ -123,6 +135,95 @@ describe("refreshPretextDocumentWindow", () => {
 		});
 		expect(result).toBeUndefined();
 		expect(pinned).toEqual([undefined, 7]);
+	});
+
+	it("counts only real top-level rows as transport cursors and preserves nested rows", async () => {
+		const child = { ...message(900), parentMessageId: "m-1" };
+		const last = page(3, 3, {}, { messageVersion: 0 });
+		const result = await refreshPretextDocumentWindow("n1", previous, {
+			locateMessage,
+			fetchPage: async (_id, opts) => {
+				if (opts.afterSeq === 0) {
+					return {
+						...page(1, 1, { hasNext: true }, { messageVersion: 0 }),
+						messages: [message(1), child],
+					};
+				}
+				expect(opts.afterSeq).toBe(1);
+				expect(opts.messageVersion).toBe(0);
+				return last;
+			},
+		});
+		expect(result?.messages.map((row) => row.seq)).toEqual([1, 900, 3]);
+		expect(result?.newestLoadedSeq).toBe(3);
+		expect(result?.messageVersion).toBe(0);
+	});
+
+	it("rejects a missing, repeated or invented continuation cursor without committing a prefix", async () => {
+		for (const invalid of [
+			{ ...page(2, 2), messages: [] },
+			{ ...page(2, 2), messages: [], minSeq: null, maxSeq: null },
+			{ ...page(2, 2), messages: [{ ...message(2), parentMessageId: "m-1" }] },
+			{ ...page(2, 2), maxSeq: 40 },
+			{ ...page(2, 2), minSeq: Number.NaN },
+			{ ...page(2, 4), messages: [message(2), { ...message(2), id: "copy" }, message(4)] },
+			{ ...page(2, 4), messages: [message(2), message(1), message(4)] },
+		]) {
+			let reads = 0;
+			const result = await refreshPretextDocumentWindow("n1", previous, {
+				locateMessage,
+				fetchPage: async () => (++reads === 1 ? page(1, 1, { hasNext: true }) : invalid),
+			});
+			expect(result).toBeUndefined();
+			expect(reads).toBe(2);
+		}
+	});
+
+	it("refreshes through the same detached end ID even if mutations move its seq", async () => {
+		const window = {
+			...previous,
+			messages: [message(1), message(2)],
+			newestLoadedSeq: 2,
+			hasNext: true,
+		};
+		const refreshed = await refreshPretextDocumentWindow("n1", window, {
+			locateMessage,
+			fetchPage: async (_id, { afterSeq }) => {
+				if (afterSeq === 0)
+					return {
+						...page(1, 2, { hasNext: true }),
+						messages: [message(1), { ...message(2), id: "inserted" }],
+					};
+				expect(afterSeq).toBe(2);
+				return {
+					...page(3, 4),
+					messages: [
+						{ ...message(2), seq: 3 },
+						{ ...message(5), parentMessageId: "m-2" },
+						message(4),
+					],
+				};
+			},
+		});
+		expect(refreshed?.messages.map((row) => row.id)).toEqual(["m-1", "inserted", "m-2", "m-5"]);
+		expect(refreshed?.hasNext).toBe(true);
+		expect(refreshed?.newestLoadedSeq).toBe(3);
+	});
+
+	it("charges unreported UTF-8 bytes exactly and accepts a complete window on the boundary", async () => {
+		const first = page(1, 2, { hasNext: true });
+		first.messages[0].contentText = "首行\n第二行";
+		const remaining = 32 * 1024 * 1024 - new TextEncoder().encode(JSON.stringify(first)).byteLength;
+		const result = await refreshPretextDocumentWindow("n1", previous, {
+			locateMessage,
+			fetchPage: async (_id, opts) => {
+				if (opts.afterSeq === 0) return first;
+				expect(opts.maxResponseBytes).toBe(remaining);
+				opts.onResponseBytes?.(remaining);
+				return page(3, 3);
+			},
+		});
+		expect(result?.messages.map((row) => row.seq)).toEqual([1, 2, 3]);
 	});
 
 	it("still surfaces unrelated page failures", async () => {
@@ -276,6 +377,63 @@ describe("loadPretextDocumentAround & loadPretextDocumentNewer", () => {
 		expect(result.hasNext).toBe(true);
 		expect(result.messageVersion).toBe(9);
 	});
+
+	it("follows both cursors from a target-only page until the flags, not row counts, stop it", async () => {
+		const requests: number[] = [];
+		const fetchPage: PretextDocumentFetchPage = async (_id, opts) => {
+			expect(opts.maxResponseBytes).toBe(8 * 1024 * 1024);
+			const seq =
+				opts.aroundSeq ?? (opts.beforeSeq != null ? opts.beforeSeq - 2 : Number(opts.afterSeq) + 2);
+			requests.push(seq);
+			return page(seq, seq, { hasPrev: seq > 0, hasNext: seq < 8 }, { messageVersion: 12 });
+		};
+		let window = await loadPretextDocumentAround("n1", 4, { fetchPage });
+		for (let i = 0; i < 3; i++) {
+			window = await loadPretextDocumentOlder("n1", window, { fetchPage });
+			window = await loadPretextDocumentNewer("n1", window, { fetchPage });
+		}
+		expect(requests).toEqual([4, 2, 6, 0, 8]);
+		expect(window.messages.map((row) => row.seq)).toEqual([0, 2, 4, 6, 8]);
+		expect(window).toMatchObject({
+			hasPrev: false,
+			hasNext: false,
+			oldestLoadedSeq: 0,
+			newestLoadedSeq: 8,
+		});
+	});
+
+	it("never accepts a range merely bracketing an absent jump target", async () => {
+		await expect(
+			loadPretextDocumentAround("n1", 20, {
+				fetchPage: async () => ({
+					...page(19, 21, { hasNext: true }),
+					messages: [message(19), { ...message(20), parentMessageId: "m-19" }, message(21)],
+				}),
+			}),
+		).rejects.toThrow("target");
+	});
+
+	for (const direction of ["older", "newer"] as const) {
+		it(`does not latch ${direction} paging off or advance using metadata alone`, async () => {
+			const load = direction === "older" ? loadPretextDocumentOlder : loadPretextDocumentNewer;
+			const base = await loadPretextDocumentAround("n1", 4, {
+				fetchPage: async () => page(4, 4, { hasNext: true, hasPrev: true }),
+			});
+			const seq = direction === "older" ? 2 : 6;
+			const edge = page(seq, seq, { hasNext: true, hasPrev: true });
+			for (const invalid of [
+				{ ...edge, messages: [], minSeq: null, maxSeq: null },
+				{ ...edge, messages: [message(4)] },
+				{ ...edge, messages: [{ ...message(seq), id: "m-4" }] },
+				{ ...edge, messages: [{ ...message(seq), parentMessageId: "m-4" }] },
+				{ ...edge, messageVersion: -1 },
+			]) {
+				await expect(load("n1", base, { fetchPage: async () => invalid })).rejects.toThrow();
+			}
+			expect(base.messages.map((row) => row.seq)).toEqual([4]);
+			expect(base).toMatchObject({ hasNext: true, hasPrev: true });
+		});
+	}
 
 	it("appends a strictly newer page and keeps messageVersion fixed", async () => {
 		const detached: PretextDocumentInput = {

@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type { AsyncQuestion } from "@frontend/types/narrator";
 import { MantineProvider } from "@mantine/core";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { adaptSegment } from "@shared/pretext-layout/segment-adapter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
@@ -15,6 +22,10 @@ import {
 	useDismissAsyncQuestion,
 } from "../../../hooks/useAsyncQuestions";
 import { humanAttentionListKey } from "../../../hooks/useHumanAttention";
+import {
+	REVIEW_INBOX_COUNT_KEY,
+	SUBMISSION_OUTCOMES_UNREAD_KEY,
+} from "../../../hooks/useKnowledge";
 import { api } from "../../../lib/api";
 import { ApiError } from "../../../lib/api/client";
 import {
@@ -23,21 +34,16 @@ import {
 	resetSessionStoreForTest,
 	writeSession,
 } from "../../../lib/session-store";
+import { NotificationCenterDrawer } from "../../notifications/NotificationCenterDrawer";
 import { installCanvasStub } from "../vlist/measure/test-canvas-stub";
 import { QuestionEventAction } from "../vlist/QuestionEventAction";
 import { VLIST_REGISTRY } from "../vlist/registry";
 import { renderElement, resolveRenderExtra } from "../vlist/render-registry";
 import { AskUserQuestionBanner } from "./AskUserQuestionBanner";
 import { type AsyncQuestionAnswerSnapshot, AsyncQuestionDetail } from "./AsyncQuestionDetail";
-import {
-	AsyncQuestionInboxButton,
-	AsyncQuestionInboxDrawer,
-	type GlobalQuestion,
-} from "./GlobalQuestionInbox";
 
-const { buildAsyncQuestionNode, usePermissionSlots } = await import(
-	"../vlist/vlist-permission-bridge"
-);
+const { buildAsyncQuestionNode, usePermissionSlots } =
+	await import("../vlist/vlist-permission-bridge");
 const { buildToolMetaIndex } = await import("../vlist/vlist-tool-meta");
 
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
@@ -45,10 +51,9 @@ import type { AsyncQuestionSlot, NarratorMsg } from "../narrator-panel-types";
 import type { VListItem } from "../vlist/vlist-pipeline";
 
 const questions = [{ id: "notes", header: "Notes?", options: [] }];
-const deferredQuestion: GlobalQuestion = {
+const deferredQuestion: AsyncQuestion = {
 	id: "async-record-id",
 	narratorId: "n1",
-	narratorTitle: "Session",
 	toolCallId: "original-permission-id",
 	toolUseId: "tool-use-id",
 	questions,
@@ -60,7 +65,7 @@ const deferredQuestion: GlobalQuestion = {
 	decidedAt: null,
 	createdAt: "2026-01-01T00:00:00.000Z",
 };
-function attentionItem(question: GlobalQuestion): HumanAttentionItem {
+function attentionItem(question: AsyncQuestion): HumanAttentionItem {
 	return {
 		id: `question:${question.id}`,
 		kind: "async_question",
@@ -69,7 +74,7 @@ function attentionItem(question: GlobalQuestion): HumanAttentionItem {
 		toolCallId: question.toolCallId,
 		toolName: "AskUserQuestion",
 		narratorId: question.narratorId,
-		narratorTitle: question.narratorTitle,
+		narratorTitle: "Session",
 		parentNarratorId: null,
 		rootNarratorId: null,
 		createdAt: question.createdAt,
@@ -204,21 +209,17 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		question: { ...deferredQuestion, status: "answered" },
 	});
 	writeSession("ask-draft", deferredQuestion.toolCallId, draft);
+	const wait = {
+		id: "wait-call",
+		toolUseId: "wait",
+		toolName: "Await",
+		status: "running",
+		inputJson: { type: "question", id: deferredQuestion.id },
+	};
 	const tools = buildToolMetaIndex([
-		rowWithElements(
-			{
-				seq: 9,
-				toolCalls: [
-					{
-						toolUseId: "wait",
-						toolName: "Await",
-						status: "running",
-						inputJson: { type: "question", id: deferredQuestion.id },
-					},
-				],
-			},
-			[{ type: "tool_use", id: "wait", name: "Await", input: {} }],
-		) as unknown as NarratorMsg,
+		rowWithElements({ id: "wait-message", seq: 9, toolCalls: [wait] }, [
+			{ type: "tool_use", id: "wait", name: "Await", input: {} },
+		]) as unknown as NarratorMsg,
 	]);
 	const asyncQuestions = new Map([
 		[
@@ -232,10 +233,26 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			} satisfies AsyncQuestionSlot,
 		],
 	]);
-	const renderItems = [deferredQuestion.toolUseId, "wait"].map((id) => ({
-		spec: { kind: "tool-call", key: `tool-${id}` },
-	})) as VListItem[];
-	function Harness() {
+	const ask = {
+		id: deferredQuestion.toolCallId,
+		toolUseId: deferredQuestion.toolUseId,
+		toolName: "AskUserQuestion",
+		status: "success",
+		inputJson: { questions },
+	};
+	function card(tc: typeof wait | typeof ask): VListItem {
+		const [spec] = adaptSegment(
+			{ kind: "tool-run", sourceMessages: [], items: [{ blockIndex: 0, isSubagent: false, tc }] },
+			{ lod: 5, resolveToolCategory: (name) => (name === "Await" ? "await" : "ask") },
+		);
+		const measured = VLIST_REGISTRY[spec.kind].measure(spec.data, 600, 5, spec.opts);
+		expect(measured).toMatchObject({
+			effectiveOpened: true,
+			questionFrameHeight: expect.any(Number),
+		});
+		return { spec, measured };
+	}
+	function Harness({ renderItems }: { renderItems: VListItem[] }) {
 		const slots = usePermissionSlots({ renderItems, tools, asyncQuestions });
 		return (
 			<>
@@ -244,12 +261,22 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			</>
 		);
 	}
+	const restoreCanvas = installCanvasStub();
 	try {
-		await render(<Harness />);
-		for (let n = 0; n < 3; n++)
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 0));
-			});
+		const original = card(ask);
+		const active = card(wait);
+		const present = async (candidate: VListItem) => {
+			await render(<Harness renderItems={[original, candidate]} />);
+			for (let n = 0; n < 3; n++)
+				await act(async () => {
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				});
+		};
+		// A historical namesake must neither receive the form nor steal it from Ask.
+		await present(card({ ...wait, id: "old-wait-call" }));
+		expect(container.querySelector("[data-ask] textarea")).not.toBeNull();
+		expect(container.querySelector("[data-await] textarea")).toBeNull();
+		await present(active);
 		expect(container.querySelector("[data-ask] textarea")).toBeNull();
 		expect(container.querySelector("[data-await] textarea")).not.toBeNull();
 		expect(container.querySelectorAll("textarea")).toHaveLength(1);
@@ -258,6 +285,7 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			answers: { notes: "Keep this unfinished answer" },
 		});
 	} finally {
+		restoreCanvas();
 		detail.mockRestore();
 		answer.mockRestore();
 	}
@@ -629,8 +657,31 @@ test("an own event whose live detail is deleted falls back to its read-only rece
 	}
 });
 
-test("the real inbox updates live urgency and returns to a neutral archive entry after inline decisions", async () => {
-	let items: GlobalQuestion[] = [];
+async function renderPending(probe?: ReactNode) {
+	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+	qc.setQueryData(REVIEW_INBOX_COUNT_KEY, { count: 0, capped: false, limit: 100 });
+	qc.setQueryData(SUBMISSION_OUTCOMES_UNREAD_KEY, { count: 0, capped: false });
+	await render(
+		<RouterContextProvider router={router}>
+			{probe}
+			<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
+		</RouterContextProvider>,
+	);
+}
+
+// The pending tab is lazy, and the decision card fetches its own detail after opening.
+async function waitForDom(predicate: () => boolean, description: string) {
+	const deadline = performance.now() + 2000;
+	while (!predicate()) {
+		if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+	}
+}
+
+test("pending projects reflect live question urgency and clear after inline decisions", async () => {
+	let items: AsyncQuestion[] = [];
 	const globalList = spyOn(api, "getHumanAttention").mockImplementation(async () => ({
 		items: items.map(attentionItem),
 		nextCursor: null,
@@ -656,31 +707,25 @@ test("the real inbox updates live urgency and returns to a neutral archive entry
 		answerMutation = useAnswerAsyncQuestion("n1");
 		dismissMutation = useDismissAsyncQuestion("n1");
 		useAsyncQuestions("n1");
-		return <AsyncQuestionInboxButton currentNarratorId="n1" />;
+		return null;
 	}
-	const settle = async () => {
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 0));
-		});
-	};
-	const entry = () => document.querySelector('button[aria-label="humanAttentionOpen"]');
+	const project = () => document.querySelector("[data-attention-project]");
+	const empty = () => !!document.body.textContent?.includes("humanAttentionEmpty");
 	try {
-		await render(<Harness />);
-		await settle();
-		expect(entry()).toBeNull();
-		expect(document.querySelector('button[aria-label="humanAttentionTitle"]')).not.toBeNull();
+		await renderPending(<Harness />);
+		await waitForDom(empty, "initial empty inbox");
 		for (const decision of ["answered", "dismissed", "withdrawn"] as const) {
 			items = [deferredQuestion];
 			await act(async () => apply("opened", deferredQuestion));
-			await settle();
-			expect(entry()).not.toBeNull();
-			expect(entry()?.textContent).not.toContain("inboxBadgeAwaitedSuffix");
+			await waitForDom(() => !!project(), "pending project");
+			expect(project()?.textContent).toContain("Notes?");
+			expect(project()?.textContent).not.toContain("attention.waiting");
 			for (const change of ["awaited", "await_ended"] as const) {
 				items = [{ ...deferredQuestion, awaited: change === "awaited" }];
 				await act(async () => apply(change, items[0]));
-				await settle();
-				expect(entry()?.textContent?.includes("inboxBadgeAwaitedSuffix")).toBe(
-					change === "awaited",
+				await waitForDom(
+					() => project()?.textContent?.includes("attention.waiting") === (change === "awaited"),
+					change,
 				);
 			}
 			await act(async () => {
@@ -696,9 +741,8 @@ test("the real inbox updates live urgency and returns to a neutral archive entry
 					apply("withdrawn", { ...deferredQuestion, status: "withdrawn" });
 				}
 			});
-			await settle();
-			expect(entry()).toBeNull();
-			expect(document.querySelector('button[aria-label="humanAttentionTitle"]')).not.toBeNull();
+			await waitForDom(empty, `empty inbox after ${decision}`);
+			expect(project()).toBeNull();
 			expect(qc.getQueryData(["async-questions", "n1"])).toMatchObject({ items: [], openCount: 0 });
 			expect(qc.getQueryData(humanAttentionListKey)).toMatchObject({ pages: [{ items: [] }] });
 		}
@@ -744,22 +788,18 @@ describe("AskUserQuestion draft identity", () => {
 			question: { ...deferredQuestion, status: "answered" },
 		});
 		try {
-			await render(<AsyncQuestionInboxDrawer opened onClose={() => {}} currentNarratorId="n1" />);
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 0));
-			});
-			await act(async () => button("humanAttentionReview").click());
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 0));
-			});
-			expect(document.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+			await renderPending();
+			await waitForDom(() => !!document.querySelector("[data-attention-start]"), "pending project");
+			await act(async () => button("Notes?").click());
+			const input = () =>
+				document.querySelector<HTMLTextAreaElement>(
+					'[data-attention-kind="async_question"] textarea',
+				);
+			await waitForDom(() => !!input(), "question card");
+			expect(input()?.value).toBe("Keep this unfinished answer");
 			list.mockResolvedValue({ items: [], nextCursor: null });
 			await act(async () => button("submitAnswer").click());
-			for (let n = 0; n < 3; n++) {
-				await act(async () => {
-					await new Promise((resolve) => setTimeout(resolve, 0));
-				});
-			}
+			await waitForDom(() => !!document.body.textContent?.includes("attention.end"), "round end");
 			expect(answer).toHaveBeenCalledWith("n1", deferredQuestion.id, {
 				// Async answers use frozen question IDs, independent of display headers.
 				answers: { notes: "Keep this unfinished answer" },

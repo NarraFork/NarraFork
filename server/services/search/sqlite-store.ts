@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
@@ -62,8 +63,16 @@ import {
 	narratorScopeSql,
 	scopeKey,
 } from "./scope";
-import { escapedContains, prefixExpr, rawContains, snippetCall } from "./sqlite-expressions";
-import { executeSqliteSearchQuery, type SearchQueryExecutor } from "./sqlite-worker-runner";
+import {
+	escapedContains,
+	prefixExpr,
+	rawContains,
+	snippetCall,
+} from "./sqlite-expressions";
+import {
+	executeSqliteSearchQuery,
+	type SearchQueryExecutor,
+} from "./sqlite-worker-runner";
 import {
 	type EntitySearchQuery,
 	GLOBAL_SNIPPET,
@@ -108,7 +117,8 @@ import {
  * number silently shifts every later parameter when a fragment changes, and a shifted LIMIT
  * reads as a ranking quirk rather than as a bug.
  */
-const NARRATOR_GATE_SQL = narratorReadableSqlFragment(false, "n")?.sql ?? "1 = 1";
+const NARRATOR_GATE_SQL =
+	narratorReadableSqlFragment(false, "n")?.sql ?? "1 = 1";
 const NARRATOR_GATE_PARAMS = (NARRATOR_GATE_SQL.match(/\?/g) ?? []).length;
 
 /** The user id repeated once per placeholder in a gate clause. */
@@ -120,11 +130,14 @@ function gateParams(userId: string, count: number): string[] {
 // Cached SQL templates
 // ─────────────────────────────────────────────────────────────────────────────
 
-// biome-ignore lint/suspicious/noExplicitAny: raw driver rows have no static shape
+// raw driver rows have no static shape
 type RawRow = any;
 type QueryOptions = NonNullable<Parameters<SearchQueryExecutor>[2]>;
 type QueryTemplate = {
-	all(options: QueryOptions, ...params: Array<string | number | null>): Promise<RawRow[]>;
+	all(
+		options: QueryOptions,
+		...params: Array<string | number | null>
+	): Promise<RawRow[]>;
 };
 
 /**
@@ -146,7 +159,8 @@ function mergeBlockHits<T extends { blockId?: string }>(
 	for (const hit of blockHits) {
 		const existing = merged.get(key(hit));
 		if (!existing) merged.set(key(hit), hit);
-		else if (!existing.blockId) merged.set(key(hit), { ...existing, blockId: hit.blockId });
+		else if (!existing.blockId)
+			merged.set(key(hit), { ...existing, blockId: hit.blockId });
 	}
 	return [...merged.values()].sort(order).slice(0, limit);
 }
@@ -193,18 +207,28 @@ export function createSqliteSearchStore(
 	mode: {
 		blockOnly: () => boolean;
 		/** Tests shrink scoped Recall's bounds to reach them with small fixtures. */
-		scopedRecallLimits?: Partial<Record<"candidates" | "substringScan" | "rankDocs", number>>;
+		scopedRecallLimits?: Partial<
+			Record<"candidates" | "substringScan" | "rankDocs", number>
+		>;
 	} = { blockOnly: isEnvelopeIndexRetired },
 ): SearchStore {
 	const templates = new Map<string, string>();
 	const bound = (value: number | undefined, fallback: number) =>
-		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback;
-	const SCOPED_CANDIDATES = bound(mode.scopedRecallLimits?.candidates, SCOPED_RECALL_CANDIDATES);
+		Number.isSafeInteger(value) && (value as number) > 0
+			? (value as number)
+			: fallback;
+	const SCOPED_CANDIDATES = bound(
+		mode.scopedRecallLimits?.candidates,
+		SCOPED_RECALL_CANDIDATES,
+	);
 	const SCOPED_SUBSTRING_SCAN = bound(
 		mode.scopedRecallLimits?.substringScan,
 		SCOPED_RECALL_SUBSTRING_SCAN,
 	);
-	const SCOPED_RANK_DOCS = bound(mode.scopedRecallLimits?.rankDocs, SCOPED_RECALL_RANK_DOCS);
+	const SCOPED_RANK_DOCS = bound(
+		mode.scopedRecallLimits?.rankDocs,
+		SCOPED_RECALL_RANK_DOCS,
+	);
 
 	function cached(key: string, build: () => string): QueryTemplate {
 		let sql = templates.get(key);
@@ -213,7 +237,9 @@ export function createSqliteSearchStore(
 			templates.set(key, sql);
 		}
 		const templateSql = sql;
-		return { all: (options, ...params) => execute(templateSql, params, options) };
+		return {
+			all: (options, ...params) => execute(templateSql, params, options),
+		};
 	}
 
 	/**
@@ -246,14 +272,19 @@ export function createSqliteSearchStore(
 	} {
 		const { indexed, short } = globalQueryTerms(query.text);
 		if (query.strategy === "index" && indexed.length > 0) {
-			return { match: prefixExpr(indexed.join(" ")), likes: short.map(rawContains) };
+			return {
+				match: prefixExpr(indexed.join(" ")),
+				likes: short.map(rawContains),
+			};
 		}
 		return { match: null, likes: [...indexed, ...short].map(rawContains) };
 	}
 
 	/** `AND col LIKE ?` once per pattern; the count is bounded by `MAX_GLOBAL_QUERY_TERMS`. */
 	function likeSql(column: string, count: number): string {
-		return Array.from({ length: count }, () => `AND ${column} LIKE ?`).join(" ");
+		return Array.from({ length: count }, () => `AND ${column} LIKE ?`).join(
+			" ",
+		);
 	}
 
 	function messageStmt(
@@ -461,15 +492,23 @@ export function createSqliteSearchStore(
 		}
 		if (query.roles) {
 			const roles = [...new Set(query.roles)];
-			sql += roles.length ? ` AND m.role IN (${roles.map(() => "?").join(",")})` : " AND 0";
+			sql += roles.length
+				? ` AND m.role IN (${roles.map(() => "?").join(",")})`
+				: " AND 0";
 			values.push(...roles);
 		}
 		if (query.origins) {
-			const known = [...new Set(query.origins.filter((origin) => origin !== "unknown"))];
+			const known = [
+				...new Set(query.origins.filter((origin) => origin !== "unknown")),
+			];
 			const alternatives: string[] = [];
-			if (known.length) alternatives.push(`m.origin IN (${known.map(() => "?").join(",")})`);
-			if (query.origins.includes("unknown")) alternatives.push("m.origin IS NULL");
-			sql += alternatives.length ? ` AND (${alternatives.join(" OR ")})` : " AND 0";
+			if (known.length)
+				alternatives.push(`m.origin IN (${known.map(() => "?").join(",")})`);
+			if (query.origins.includes("unknown"))
+				alternatives.push("m.origin IS NULL");
+			sql += alternatives.length
+				? ` AND (${alternatives.join(" OR ")})`
+				: " AND 0";
 			values.push(...known);
 		}
 		if (query.senderKinds) {
@@ -488,7 +527,11 @@ export function createSqliteSearchStore(
 			sql += ascending
 				? " AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
 				: " AND (m.created_at < ? OR (m.created_at = ? AND m.id > ?))";
-			values.push(query.cursor.createdAt, query.cursor.createdAt, query.cursor.id);
+			values.push(
+				query.cursor.createdAt,
+				query.cursor.createdAt,
+				query.cursor.id,
+			);
 		}
 		return { sql, values };
 	}
@@ -578,13 +621,19 @@ export function createSqliteSearchStore(
 			isSegmentCompact: Boolean(row.sender_segment_compact),
 		});
 		const hitKind =
-			typeof row.block_kind === "string" && row.block_kind ? row.block_kind : undefined;
+			typeof row.block_kind === "string" && row.block_kind
+				? row.block_kind
+				: undefined;
 		const toolUseId =
-			hitKind === "tool" && typeof row.block_wire_id === "string" && row.block_wire_id
+			hitKind === "tool" &&
+			typeof row.block_wire_id === "string" &&
+			row.block_wire_id
 				? row.block_wire_id
 				: undefined;
 		const toolName =
-			hitKind === "tool" && typeof row.block_subtype === "string" && row.block_subtype
+			hitKind === "tool" &&
+			typeof row.block_subtype === "string" &&
+			row.block_subtype
 				? row.block_subtype
 				: undefined;
 		return {
@@ -602,7 +651,9 @@ export function createSqliteSearchStore(
 			createdAt: row.created_at,
 			snippet:
 				row.snippet ||
-				(row.block_snippet ? jsonExcerptText(row.block_snippet) : (row.fallback_snippet ?? "")),
+				(row.block_snippet
+					? jsonExcerptText(row.block_snippet)
+					: (row.fallback_snippet ?? "")),
 		};
 	}
 
@@ -675,16 +726,22 @@ export function createSqliteSearchStore(
 		options: { signal?: AbortSignal; operation: string },
 	): Promise<RecallMessageResult> {
 		const { indexed, short } = globalQueryTerms(query.text);
-		const terms = indexed.length + short.length ? [...indexed, ...short] : [query.text];
+		const terms =
+			indexed.length + short.length ? [...indexed, ...short] : [query.text];
 		const useIndex = query.strategy === "index" && indexed.length > 0;
 		const blockOnly = useIndex && mode.blockOnly();
+		const dialogue = query.dialogue ? ` AND ${recallDialogueTextSql()}` : "";
 		const direction = query.sort === "oldest" ? "ASC" : "DESC";
 		const timeSorted = query.sort === "newest" || query.sort === "oldest";
 		const paged = query.cursorPaging === true && timeSorted;
 		const edgeOrder =
-			query.sort === "oldest" ? "m2.created_at DESC, m2.id DESC" : "m2.created_at ASC, m2.id DESC";
+			query.sort === "oldest"
+				? "m2.created_at DESC, m2.id DESC"
+				: "m2.created_at ASC, m2.id DESC";
 		const edgeOutputOrder =
-			query.sort === "oldest" ? "created_at ASC, id ASC" : "created_at DESC, id ASC";
+			query.sort === "oldest"
+				? "created_at ASC, id ASC"
+				: "created_at DESC, id ASC";
 		const narratorGate = `JOIN narrators n ON n.id = ? ${narratorScopeSql()}`;
 		// A ref of one of the lineage's sources (`recall_ref_sources`, the target at depth 0)
 		// that the source's fork cursor still covers. A message is in scope when it has one;
@@ -693,10 +750,14 @@ export function createSqliteSearchStore(
 		// `idx_narrator_refs_unique` instead of materializing the whole scope.
 		const sourceRef = `(SELECT valid FROM recall_lineage_guard)
 			AND (rs.depth = 0 OR (rr.seq < rs.upper_bound AND rr.segment_compact_id IS NULL))`;
-		const inScope = (messageId: string) => `EXISTS (SELECT 1 FROM recall_ref_sources rs
+		const inScope = (
+			messageId: string,
+		) => `EXISTS (SELECT 1 FROM recall_ref_sources rs
 			JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id AND rr.message_id = ${messageId}
 			WHERE ${sourceRef})`;
-		const seqOf = (messageId: string) => `(SELECT rr.seq FROM recall_ref_sources rs
+		const seqOf = (
+			messageId: string,
+		) => `(SELECT rr.seq FROM recall_ref_sources rs
 			JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id AND rr.message_id = ${messageId}
 			WHERE ${sourceRef} ORDER BY rs.depth LIMIT 1)`;
 		// Every source ref, for the scope's rowid span (duplicates do not move a min or max).
@@ -730,12 +791,18 @@ export function createSqliteSearchStore(
 				: `SELECT m.id, NULL AS block_id, ${rank} AS r
 					 FROM narrator_messages_fts f
 					 CROSS JOIN narrator_messages m ON m.rowid = f.rowid`;
+			// Restrict the matching block itself before ranking or deduplicating: an output
+			// elsewhere in this message must not let a tool/reasoning match through.
+			const candidateFilter =
+				query.dialogue && blockOnly
+					? ` AND ${recallDialogueTextSql(false, true)}`
+					: dialogue;
 			const legacyPred = foldedContainsAll("m.content_text", terms);
 			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds.
 			const legacyCte = blockOnly
 				? `legacyCand AS (SELECT m.id, NULL AS block_id, NULL AS r
 					 FROM narrator_messages m
-					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${paged ? ` ORDER BY ${recallOrder(query)}` : ""}
+					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${dialogue}${paged ? ` ORDER BY ${recallOrder(query)}` : ""}
 					 LIMIT ${SCOPED_CANDIDATES}),`
 				: "";
 			const edgeCte = !paged
@@ -769,7 +836,7 @@ export function createSqliteSearchStore(
 				 WHERE ${fts} MATCH ?
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
-				   AND ${inScope("m.id")} AND ${shortPred.sql}${filters.sql}
+				   AND ${inScope("m.id")}${candidateFilter} AND ${shortPred.sql}${filters.sql}
 				 ORDER BY ${paged ? recallOrder(query) : `f.rowid ${direction}`} LIMIT ${SCOPED_CANDIDATES}),
 				${legacyCte}
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
@@ -786,36 +853,50 @@ export function createSqliteSearchStore(
 			];
 		} else {
 			const pred = foldedContainsAll("m.content_text", terms);
-			// Own refs are read newest first through `idx_narrator_refs_seq`; an inherited
-			// lineage is ordered from its effective refs. Filters and any cursor run before
-			// the scan bound so time windows and continuation reach the rest of the scope.
-			// A time sort scans in the exact output order, so a page boundary never splits ties.
-			const window = refs.ownOnly
-				? `SELECT rr.message_id AS id FROM recall_ref_sources rs CROSS JOIN narrator_message_refs rr
-					ON rr.narrator_id = rs.narrator_id
-					JOIN narrator_messages m ON m.id = rr.message_id
-					WHERE ${sourceRef}${filters.sql}
-					ORDER BY ${paged ? recallOrder(query) : `rr.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`
-				: `SELECT wm.message_id AS id FROM effective_recall_refs wm
-					JOIN narrator_messages m ON m.id = wm.message_id
-					WHERE 1 = 1${filters.sql}
-					ORDER BY ${paged ? recallOrder(query) : `wm.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
-			const edgeCte = !paged
-				? ""
-				: `,
+			if (paged) {
+				// Paged time searches push filters and the cursor before the bound so
+				// continuation can reach the rest of the scope in output order.
+				const window = refs.ownOnly
+					? `SELECT rr.message_id AS id FROM ${sourceRefs}
+						JOIN narrator_messages m ON m.id = rr.message_id
+						WHERE ${sourceRef}${filters.sql}
+						ORDER BY ${recallOrder(query)} LIMIT ${SCOPED_SUBSTRING_SCAN}`
+					: `SELECT wm.message_id AS id FROM effective_recall_refs wm
+						JOIN narrator_messages m ON m.id = wm.message_id
+						WHERE 1 = 1${filters.sql}
+						ORDER BY ${recallOrder(query)} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+				const edgeCte = `,
 				winEdge AS MATERIALIZED (SELECT m2.created_at AS created_at, m2.id AS id
 					FROM win w JOIN narrator_messages m2 ON m2.id = w.id ${narratorGate}
 					ORDER BY ${edgeOrder} LIMIT 1),
 				cutoff AS MATERIALIZED (SELECT created_at, id FROM winEdge
 					WHERE (SELECT n FROM scanned) >= ${SCOPED_SUBSTRING_SCAN})`;
-			ctes = `win AS MATERIALIZED (${window}),
-				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked,
-				 0 AS legacy_n
-				 FROM win),
-				hits AS (SELECT m.id, NULL AS r, NULL AS block_id
-				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.id
-				 WHERE ${pred.sql})${edgeCte}`;
-			values = [...filters.values, ...pred.values];
+				ctes = `win AS MATERIALIZED (${window}),
+					scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked,
+					 0 AS legacy_n
+					 FROM win),
+					hits AS (SELECT m.id, NULL AS r, NULL AS block_id
+					 FROM win w CROSS JOIN narrator_messages m ON m.id = w.id
+					 WHERE ${pred.sql}${dialogue})${edgeCte}`;
+				values = [...filters.values, ...pred.values];
+			} else {
+				// Limit raw refs *before* any per-message check. Tool-only histories must
+				// not turn a two-character query into an unbounded scan.
+				// Own refs use `idx_narrator_refs_seq`; a lineage uses its effective refs.
+				const window = refs.ownOnly
+					? `SELECT rr.message_id FROM ${sourceRefs} WHERE ${sourceRef}
+						ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`
+					: `SELECT rr.message_id FROM effective_recall_refs rr
+						ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+				ctes = `win AS MATERIALIZED (${window}),
+					scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked,
+					 0 AS legacy_n
+					 FROM win),
+					hits AS (SELECT m.id, NULL AS r, NULL AS block_id
+					 FROM win w CROSS JOIN narrator_messages m ON m.id = w.message_id
+					 WHERE ${pred.sql}${filters.sql}${dialogue})`;
+				values = [...pred.values, ...filters.values];
+			}
 		}
 		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 		const excerpt = blockExcerptSql(query);
@@ -826,7 +907,9 @@ export function createSqliteSearchStore(
 			 WHERE c.created_at IS NULL OR m.created_at ${cutoffDir} c.created_at
 			   OR (m.created_at = c.created_at AND m.id <= c.id)`
 			: "";
-		const edgeSql = paged ? `, cutoff.created_at AS edge_created_at, cutoff.id AS edge_id` : "";
+		const edgeSql = paged
+			? `, cutoff.created_at AS edge_created_at, cutoff.id AS edge_id`
+			: "";
 		const edgeJoin = paged ? " LEFT JOIN cutoff ON 1 = 1" : "";
 		const sql = `WITH ${ctes},
 			top AS (
@@ -863,8 +946,15 @@ export function createSqliteSearchStore(
 			narratorId,
 		];
 		const outerOrder = recallOrder(query, "recall_rank").replaceAll("m.", "");
-		const guarded = guardRecallEffectiveRefsQuery(refs, sql, params, outerOrder);
-		const rows = unwrapRecallEffectiveRefsRows(await execute(guarded.sql, guarded.params, options));
+		const guarded = guardRecallEffectiveRefsQuery(
+			refs,
+			sql,
+			params,
+			outerOrder,
+		);
+		const rows = unwrapRecallEffectiveRefsRows(
+			await execute(guarded.sql, guarded.params, options),
+		);
 		const found = rows.filter((row) => row.id != null);
 		const result: RecallMessageResult = found.map(toRecallRow);
 		const stats = rows[0];
@@ -934,9 +1024,15 @@ export function createSqliteSearchStore(
 	}
 
 	/** `AND e.id NOT IN (?,?,…)` plus its bound params. Ids are bound, never interpolated. */
-	function excludeClause(ids: readonly string[] | undefined): { clause: string; params: string[] } {
+	function excludeClause(ids: readonly string[] | undefined): {
+		clause: string;
+		params: string[];
+	} {
 		if (!ids || ids.length === 0) return { clause: "", params: [] };
-		return { clause: `AND e.id NOT IN (${ids.map(() => "?").join(",")})`, params: [...ids] };
+		return {
+			clause: `AND e.id NOT IN (${ids.map(() => "?").join(",")})`,
+			params: [...ids],
+		};
 	}
 
 	interface KnowledgeRawRow {
@@ -953,11 +1049,16 @@ export function createSqliteSearchStore(
 		drifted?: number | null;
 	}
 
-	function toKnowledgeRow(row: KnowledgeRawRow, fromDraft: boolean): KnowledgeSearchRow {
+	function toKnowledgeRow(
+		row: KnowledgeRawRow,
+		fromDraft: boolean,
+	): KnowledgeSearchRow {
 		return {
 			id: row.id,
 			collectionId: row.collection_id,
-			...(row.personal_entry_id ? { personalEntryId: row.personal_entry_id } : {}),
+			...(row.personal_entry_id
+				? { personalEntryId: row.personal_entry_id }
+				: {}),
 			title: row.title,
 			slug: row.slug,
 			tagsJson: row.tags_json,
@@ -989,7 +1090,9 @@ export function createSqliteSearchStore(
 	): { sql: string; values: Array<string | number> } {
 		const gated = !query.viewer.isAdmin;
 		const gate = gated ? `AND ${NARRATOR_GATE_SQL}` : "";
-		const gateValues = gated ? gateParams(query.viewer.userId, NARRATOR_GATE_PARAMS) : [];
+		const gateValues = gated
+			? gateParams(query.viewer.userId, NARRATOR_GATE_PARAMS)
+			: [];
 		const filter = filterSql(query.filters, "message");
 		const tail = [...gateValues, ...filter.values, ...extra.values];
 		const { match, likes } = globalNeedles(query);
@@ -1065,7 +1168,8 @@ export function createSqliteSearchStore(
 	} {
 		const { indexed, short } = globalQueryTerms(query.text);
 		const term = [...indexed, ...short][0] ?? query.text;
-		const cut = (expr: string) => `substr(${expr}, 1, ${BLOCK_EXCERPT_SOURCE_CHARS})`;
+		const cut = (expr: string) =>
+			`substr(${expr}, 1, ${BLOCK_EXCERPT_SOURCE_CHARS})`;
 		return {
 			sql: `(SELECT CASE WHEN pos > ${SUBSTRING_LEAD}
 					 THEN '...' || substr(src, pos - ${SUBSTRING_LEAD}, ${PREVIEW_CHARS})
@@ -1165,7 +1269,10 @@ export function createSqliteSearchStore(
 		};
 	}
 
-	function toSessionAggregate(row: RawRow, strategy: "index" | "substring"): SessionAggregateRow {
+	function toSessionAggregate(
+		row: RawRow,
+		strategy: "index" | "substring",
+	): SessionAggregateRow {
 		return {
 			narratorId: row.narrator_id,
 			bestRank: rankOf({ rank_score: row.best_rank }, strategy),
@@ -1195,12 +1302,17 @@ export function createSqliteSearchStore(
 			model: row.model ?? null,
 			messageRole: row.message_role ?? null,
 			createdAt: row.created_at ?? null,
-			snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
+			snippet:
+				row.snippet ||
+				(row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
 			preview: row.content_preview ?? "",
 			rank,
 			...(row.block_id ? { blockId: row.block_id } : {}),
 			...(row.block_kind === "tool" && row.tool_use_id
-				? { toolUseId: row.tool_use_id, toolName: row.block_subtype ?? undefined }
+				? {
+						toolUseId: row.tool_use_id,
+						toolName: row.block_subtype ?? undefined,
+					}
 				: {}),
 		};
 	}
@@ -1211,19 +1323,31 @@ export function createSqliteSearchStore(
 
 	function rankOf(row: RawRow, strategy: "index" | "substring"): number | null {
 		if (strategy !== "index") return null;
-		const numeric = typeof row.rank_score === "number" ? row.rank_score : Number(row.rank_score);
+		const numeric =
+			typeof row.rank_score === "number"
+				? row.rank_score
+				: Number(row.rank_score);
 		return Number.isFinite(numeric) ? numeric : null;
 	}
 
 	return {
 		backend: "sqlite",
 
-		async searchMessages(query: EntitySearchQuery): Promise<MessageSearchRow[]> {
+		async searchMessages(
+			query: EntitySearchQuery,
+		): Promise<MessageSearchRow[]> {
 			const gated = !query.viewer.isAdmin;
 			const filter = filterSql(query.filters, "message");
 			const { match, likes } = globalNeedles(query);
 			const strategy = match === null ? "substring" : "index";
-			const stmt = messageStmt(strategy, gated, query.sort, query.scope, filter, likes.length);
+			const stmt = messageStmt(
+				strategy,
+				gated,
+				query.sort,
+				query.scope,
+				filter,
+				likes.length,
+			);
 			const options = { signal: query.signal, operation: "searchMessages" };
 			const gate = [
 				...(gated ? gateParams(query.viewer.userId, NARRATOR_GATE_PARAMS) : []),
@@ -1237,7 +1361,9 @@ export function createSqliteSearchStore(
 				model: row.model ?? null,
 				messageRole: row.message_role ?? null,
 				createdAt: row.created_at ?? null,
-				snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
+				snippet:
+					row.snippet ||
+					(row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
 				preview: row.content_preview ?? "",
 				rank: rankOf(row, query.strategy),
 				...(row.block_id ? { blockId: row.block_id } : {}),
@@ -1274,7 +1400,12 @@ export function createSqliteSearchStore(
 				return rows.map(toRow);
 			}
 			const needles = match === null ? likes : [match, ...likes];
-			const rows: RawRow[] = await stmt.all(options, ...needles, ...gate, query.limit);
+			const rows: RawRow[] = await stmt.all(
+				options,
+				...needles,
+				...gate,
+				query.limit,
+			);
 			// Blocks cannot be checked for terms the index cannot tokenize; see messageBlockStmt.
 			if (match === null || likes.length > 0) return rows.map(toRow);
 			const blockRows: RawRow[] = await messageBlockStmt(
@@ -1288,25 +1419,41 @@ export function createSqliteSearchStore(
 				blockRows.map(toRow),
 				(row) => row.id,
 				query.sort === "time"
-					? (a, b) => compareText(b.createdAt ?? "", a.createdAt ?? "") || compareText(a.id, b.id)
+					? (a, b) =>
+							compareText(b.createdAt ?? "", a.createdAt ?? "") ||
+							compareText(a.id, b.id)
 					: (a, b) => (a.rank ?? 0) - (b.rank ?? 0),
 				query.limit,
 			);
 		},
 
-		async searchNarrators(query: EntitySearchQuery): Promise<NarratorSearchRow[]> {
+		async searchNarrators(
+			query: EntitySearchQuery,
+		): Promise<NarratorSearchRow[]> {
 			const gated = !query.viewer.isAdmin;
 			const filter = filterSql(query.filters, "narrator");
 			const { match, likes } = globalNeedles(query);
 			const strategy = match === null ? "substring" : "index";
-			const stmt = narratorStmt(strategy, gated, query.sort, query.scope, filter, likes.length);
+			const stmt = narratorStmt(
+				strategy,
+				gated,
+				query.sort,
+				query.scope,
+				filter,
+				likes.length,
+			);
 			const options = { signal: query.signal, operation: "searchNarrators" };
 			const gate = [
 				...(gated ? gateParams(query.viewer.userId, NARRATOR_GATE_PARAMS) : []),
 				...filter.values,
 			];
 			const needles = match === null ? likes : [match, ...likes];
-			const rows: RawRow[] = await stmt.all(options, ...needles, ...gate, query.limit);
+			const rows: RawRow[] = await stmt.all(
+				options,
+				...needles,
+				...gate,
+				query.limit,
+			);
 			return rows.map((row) => ({
 				id: row.id,
 				title: row.title ?? null,
@@ -1324,7 +1471,9 @@ export function createSqliteSearchStore(
 			}));
 		},
 
-		async searchSessionAggregates(query: SessionAggregateQuery): Promise<SessionAggregateRow[]> {
+		async searchSessionAggregates(
+			query: SessionAggregateQuery,
+		): Promise<SessionAggregateRow[]> {
 			const blockOnly = globalNeedles(query).match !== null && mode.blockOnly();
 			const cte = sessionHitsCte(query, blockOnly);
 			const latest = latestHitCount(query);
@@ -1356,13 +1505,17 @@ export function createSqliteSearchStore(
 				{ signal: query.signal, operation: "searchSessionAggregates" },
 			);
 			return orderSessionAggregates(
-				groupSessionAggregates(rows, latest, (row) => toSessionAggregate(row, query.strategy)),
+				groupSessionAggregates(rows, latest, (row) =>
+					toSessionAggregate(row, query.strategy),
+				),
 				query.sort,
 				query.limit,
 			);
 		},
 
-		async searchSessionHitDetails(query: SessionHitDetailsQuery): Promise<MessageSearchRow[]> {
+		async searchSessionHitDetails(
+			query: SessionHitDetailsQuery,
+		): Promise<MessageSearchRow[]> {
 			const refs = query.refs.slice(0, MAX_HIT_DETAILS);
 			if (refs.length === 0) return [];
 			// Reads by primary key only; the ids come from a gated search the caller already ran.
@@ -1390,8 +1543,12 @@ export function createSqliteSearchStore(
 			return rows.map((row) => toHitRow(row, null));
 		},
 
-		async searchSessionHits(query: SessionHitsQuery): Promise<MessageSearchRow[]> {
-			const ids = query.narratorIds.filter((id) => NARRATOR_ID_PATTERN.test(id));
+		async searchSessionHits(
+			query: SessionHitsQuery,
+		): Promise<MessageSearchRow[]> {
+			const ids = query.narratorIds.filter((id) =>
+				NARRATOR_ID_PATTERN.test(id),
+			);
 			if (ids.length === 0) return [];
 			// The id list varies per page, so this statement is not cached; ids are bound.
 			const blockOnly = globalNeedles(query).match !== null && mode.blockOnly();
@@ -1434,7 +1591,9 @@ export function createSqliteSearchStore(
 			return rows.map((row) => toHitRow(row, rankOf(row, query.strategy)));
 		},
 
-		async searchTimeline(query: TimelineSearchQuery): Promise<TimelineSearchRow[]> {
+		async searchTimeline(
+			query: TimelineSearchQuery,
+		): Promise<TimelineSearchRow[]> {
 			const options = { signal: query.signal, operation: "searchTimeline" };
 			// Gate the requested timeline, not the owner of its fork-shared messages.
 			const target = await execute(
@@ -1447,9 +1606,15 @@ export function createSqliteSearchStore(
 			// would silently match nothing in MATCH, so it filters the indexed rows instead.
 			const { match, likes } = globalNeedles(query);
 			const mainStrategy = match === null ? "substring" : "index";
-			const run = (strategy: "index" | "substring" | "blocks"): Promise<RawRow[]> => {
+			const run = (
+				strategy: "index" | "substring" | "blocks",
+			): Promise<RawRow[]> => {
 				const needles =
-					strategy === "blocks" ? [match] : match === null ? likes : [match, ...likes];
+					strategy === "blocks"
+						? [match]
+						: match === null
+							? likes
+							: [match, ...likes];
 				const likeCount = strategy === "blocks" ? 0 : likes.length;
 				if (query.inheritedScopes.length === 0)
 					return timelineOwnStmt(strategy, likeCount).all(
@@ -1459,7 +1624,10 @@ export function createSqliteSearchStore(
 						query.limit,
 					);
 				// Ancestry shape varies per narrator, so this statement cannot be cached.
-				const scopeSql = timelineScopeSql(query.narratorId, query.inheritedScopes);
+				const scopeSql = timelineScopeSql(
+					query.narratorId,
+					query.inheritedScopes,
+				);
 				const sql =
 					strategy === "index"
 						? timelineIndexSql(scopeSql, likeCount)
@@ -1472,7 +1640,9 @@ export function createSqliteSearchStore(
 				messageId: row.id,
 				seq: typeof row.seq === "number" ? row.seq : Number(row.seq) || 0,
 				role: row.message_role ?? "",
-				snippet: row.snippet || (row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
+				snippet:
+					row.snippet ||
+					(row.block_snippet ? jsonExcerptText(row.block_snippet) : ""),
 				preview: row.content_preview ?? "",
 				createdAt: row.created_at,
 				...(row.block_id ? { blockId: row.block_id } : {}),
@@ -1481,13 +1651,20 @@ export function createSqliteSearchStore(
 				const scope: Bound =
 					query.inheritedScopes.length === 0
 						? { sql: "r.narrator_id = ?", values: [query.narratorId] }
-						: { sql: timelineScopeSql(query.narratorId, query.inheritedScopes), values: [] };
+						: {
+								sql: timelineScopeSql(query.narratorId, query.inheritedScopes),
+								values: [],
+							};
 				const refs: Bound = {
 					sql: `JOIN narrator_message_refs r
 					   ON r.message_id = m.id AND ${scope.sql} AND r.segment_compact_id IS NULL`,
 					values: scope.values,
 				};
-				const hits = blockOnlyHits(query, { join: refs, blockWhere: NONE, legacyWhere: NONE });
+				const hits = blockOnlyHits(query, {
+					join: refs,
+					blockWhere: NONE,
+					legacyWhere: NONE,
+				});
 				const window = textWindowSql(query, PREVIEW_CHARS);
 				const excerpt = blockExcerptSql(query);
 				const rows: RawRow[] = await execute(
@@ -1499,7 +1676,13 @@ export function createSqliteSearchStore(
 					 ${refs.sql}
 					 LEFT JOIN narrator_blocks bb ON bb.id = hits.block_id
 					 ORDER BY r.seq DESC LIMIT ?`,
-					[...hits.values, ...window.values, ...excerpt.values, ...refs.values, query.limit],
+					[
+						...hits.values,
+						...window.values,
+						...excerpt.values,
+						...refs.values,
+						query.limit,
+					],
 					options,
 				);
 				return rows.map(toRow);
@@ -1516,18 +1699,36 @@ export function createSqliteSearchStore(
 			);
 		},
 
-		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageResult> {
-			const options = { signal: query.signal, operation: "searchRecallMessages" };
+		async searchRecallMessages(
+			query: RecallSearchQuery,
+		): Promise<RecallMessageResult> {
+			if (query.dialogue && !query.narratorId?.trim())
+				throw new ValidationError("Dialogue search requires a narratorId");
+			const options = {
+				signal: query.signal,
+				operation: "searchRecallMessages",
+			};
 			const { match, likes } = globalNeedles(query);
 			const filters = recallFilters(query);
 			if (query.narratorId !== null) {
 				const plan = recallEffectiveRefsQueries(query.narratorId);
 				const first = plan.next();
 				if (first.done) throw new Error("Recall lineage query was not yielded");
-				const lineage = await execute(first.value.sql, first.value.params, options);
+				const lineage = await execute(
+					first.value.sql,
+					first.value.params,
+					options,
+				);
 				const effective = plan.next(lineage);
-				if (!effective.done) throw new Error("Unexpected additional Recall lineage query");
-				return scopedRecall(query, query.narratorId, effective.value, filters, options);
+				if (!effective.done)
+					throw new Error("Unexpected additional Recall lineage query");
+				return scopedRecall(
+					query,
+					query.narratorId,
+					effective.value,
+					filters,
+					options,
+				);
 			}
 			if (match !== null && mode.blockOnly()) {
 				const { source, narratorIdColumn } = recallSource();
@@ -1582,17 +1783,35 @@ export function createSqliteSearchStore(
 			);
 			const rows: RawRow[] =
 				match === null
-					? await stmt.all(options, query.previewChars, ...likes, ...filters.values, query.limit)
-					: await stmt.all(options, match, ...likes, ...filters.values, query.limit);
+					? await stmt.all(
+							options,
+							query.previewChars,
+							...likes,
+							...filters.values,
+							query.limit,
+						)
+					: await stmt.all(
+							options,
+							match,
+							...likes,
+							...filters.values,
+							query.limit,
+						);
 			return rows.map(toRecallRow);
 		},
 
-		async searchKnowledgeEntries(query: KnowledgeSearchQuery): Promise<KnowledgeSearchRow[]> {
-			const options = { signal: query.signal, operation: "searchKnowledgeEntries" };
+		async searchKnowledgeEntries(
+			query: KnowledgeSearchQuery,
+		): Promise<KnowledgeSearchRow[]> {
+			const options = {
+				signal: query.signal,
+				operation: "searchKnowledgeEntries",
+			};
 			const project = projectClause(query.projectId);
 			const exclude = excludeClause(query.excludeEntryIds);
 			const field = knowledgeField(query.field);
-			const order = query.sort === "time" ? "e.updated_at DESC, e.id ASC" : "rank";
+			const order =
+				query.sort === "time" ? "e.updated_at DESC, e.id ASC" : "rank";
 
 			if (query.strategy === "index") {
 				const params: (string | number | null)[] = [
@@ -1646,12 +1865,19 @@ export function createSqliteSearchStore(
 			return rows.map((row) => toKnowledgeRow(row, false));
 		},
 
-		async searchKnowledgeDrafts(query: KnowledgeDraftSearchQuery): Promise<KnowledgeSearchRow[]> {
-			const options = { signal: query.signal, operation: "searchKnowledgeDrafts" };
+		async searchKnowledgeDrafts(
+			query: KnowledgeDraftSearchQuery,
+		): Promise<KnowledgeSearchRow[]> {
+			const options = {
+				signal: query.signal,
+				operation: "searchKnowledgeDrafts",
+			};
 			const collection = query.includeStandalone
 				? "COALESCE(e.collection_id, d.target_collection_id)"
 				: "e.collection_id";
-			const title = query.includeStandalone ? "COALESCE(e.title, d.title, '')" : "e.title";
+			const title = query.includeStandalone
+				? "COALESCE(e.title, d.title, '')"
+				: "e.title";
 			const join = query.includeStandalone ? "LEFT JOIN" : "JOIN";
 			const project = query.projectId
 				? `AND (${query.includeStandalone ? "(d.entry_id IS NULL AND d.target_collection_id IS NULL) OR " : ""}${collection} IN (
@@ -1671,7 +1897,8 @@ export function createSqliteSearchStore(
 					? KNOWLEDGE_ENTRY_COLUMNS.replace("e.updated_at", "d.updated_at")
 					: KNOWLEDGE_ENTRY_COLUMNS;
 			const idOrder = query.includeStandalone ? "COALESCE(e.id, d.id)" : "e.id";
-			const order = query.sort === "time" ? `d.updated_at DESC, ${idOrder} ASC` : "rank";
+			const order =
+				query.sort === "time" ? `d.updated_at DESC, ${idOrder} ASC` : "rank";
 
 			if (query.strategy === "index") {
 				const params: (string | number | null)[] = [
@@ -1748,4 +1975,6 @@ export function createSqliteSearchStore(
 	};
 }
 
-export const sqliteSearchStore = createSqliteSearchStore(executeSqliteSearchQuery);
+export const sqliteSearchStore = createSqliteSearchStore(
+	executeSqliteSearchQuery,
+);

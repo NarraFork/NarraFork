@@ -4,9 +4,9 @@ import {
 	createSourceText,
 	nextSourceEpoch,
 	reconcileSourceText,
+	safeSourceSliceStart,
 	type SourceTextRange,
 	type SourceTextSnapshot,
-	safeSourceSliceStart,
 } from "@shared/pretext-layout/source-text";
 import { copyStreamingEditInput } from "@shared/streaming-edit-origin";
 import type { ToolProgressPayload } from "@shared/tool-progress";
@@ -89,6 +89,8 @@ export function getToolOutputPreview(output: string): string {
  * a real tool-call card with the resolved input/status/output.
  */
 export interface TopLevelStreamingChunk {
+	/** Named server block, not the synthetic row's locally derived id. */
+	blockId?: string;
 	/** Full Write content lives in the document store, never this hot model. */
 	textDocument?: import("@shared/pretext-layout/text-document").TextDocumentRef;
 	toolUseId: string;
@@ -405,6 +407,10 @@ export function buildTopLevelStreamingChunksMsg(
 					_metadata: chunk.metadata,
 				} as (typeof toolCalls)[number];
 			}
+		}
+		if (chunk.blockId) {
+			const block = blocks.find((item) => item.type === "tool_use" && item.id === chunk.toolUseId);
+			if (block) block._liveToolBlockId = chunk.blockId;
 		}
 		if (chunk.toolCallId) {
 			const index = toolCalls.findIndex((tc) => tc.toolUseId === chunk.toolUseId);

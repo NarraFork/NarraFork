@@ -1,11 +1,7 @@
 import type { PreparedUpdateIdentity } from "@shared/update-identity";
 
 export type UpdateCoordinationPhase =
-	| "idle"
-	| "draining"
-	| "draining_background_bash"
-	| "quiescing_tools"
-	| "restarting";
+	"idle" | "draining" | "draining_background_bash" | "quiescing_tools" | "restarting";
 
 /** One reason the scheduled update cannot restart yet, as reported by the coordinator. */
 export interface UpdateWaitBlocker {

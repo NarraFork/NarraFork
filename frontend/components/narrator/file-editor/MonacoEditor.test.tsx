@@ -5,6 +5,9 @@ import type { editor, IPosition, IRange } from "monaco-editor/editor/editor.api"
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EDITOR_HIDE_DELAY_MS } from "../narrator-panel-visibility";
+import * as languages from "./monaco-languages";
+import * as loader from "./monaco-loader";
+import * as scroll from "./monaco-scroll";
 import {
 	type MonacoDocumentStatus,
 	MonacoEditor,
@@ -12,9 +15,6 @@ import {
 	type MonacoEditorProps,
 } from "./MonacoEditor";
 import * as searchPanel from "./MonacoSearchPanel";
-import * as languages from "./monaco-languages";
-import * as loader from "./monaco-loader";
-import * as scroll from "./monaco-scroll";
 
 class Signal<T> {
 	listeners = new Set<(event: T) => void>();
@@ -467,39 +467,44 @@ test.each([
 		expected: ["#123456", "#abcdef", "#12345678"],
 	},
 	{
+		name: "Mantine 10 OKLCH",
+		scheme: "dark" as const,
+		values: ["oklch(0.2 0 0)", "oklch(0.83 0 0)", "oklch(0.65 0 0)"],
+		expected: ["#161616", "#c7c7c7", "#8f8f8f"],
+	},
+	{
 		name: "invalid CSS fallback",
 		scheme: "dark" as const,
 		values: ["invalid", "var(--missing)", ""],
 		expected: ["#242424", "#c9c9c9", "#828282"],
 	},
-])("normalizes $name theme colours before creating the editor", async ({
-	scheme,
-	values,
-	expected,
-}) => {
-	const names = ["--mantine-color-body", "--mantine-color-text", "--mantine-color-dimmed"];
-	themeColors = Object.fromEntries(names.map((name, index) => [name, values[index]]));
-	const theme = spyOn(api.editor, "defineTheme");
-	const onError = mock((_error: Error) => {});
-	try {
-		await render({ onError }, scheme);
-		expect(handle?.getModel()).toBeTruthy();
-		expect(onError).not.toHaveBeenCalled();
-		expect(theme.mock.calls.at(-1)?.[1].colors).toMatchObject({
-			"editor.background": expected[0],
-			"editor.foreground": expected[1],
-			"editorLineNumber.foreground": expected[2],
-			"editorGutter.background": expected[0],
-			"editorCursor.foreground": expected[1],
-		});
-		const model = handle?.getModel();
-		await render({ onError }, scheme === "light" ? "dark" : "light");
-		expect(handle?.getModel()).toBe(model);
-		expect(onError).not.toHaveBeenCalled();
-	} finally {
-		theme.mockRestore();
-	}
-});
+])(
+	"normalizes $name theme colours before creating the editor",
+	async ({ scheme, values, expected }) => {
+		const names = ["--mantine-color-body", "--mantine-color-text", "--mantine-color-dimmed"];
+		themeColors = Object.fromEntries(names.map((name, index) => [name, values[index]]));
+		const theme = spyOn(api.editor, "defineTheme");
+		const onError = mock((_error: Error) => {});
+		try {
+			await render({ onError }, scheme);
+			expect(handle?.getModel()).toBeTruthy();
+			expect(onError).not.toHaveBeenCalled();
+			expect(theme.mock.calls.at(-1)?.[1].colors).toMatchObject({
+				"editor.background": expected[0],
+				"editor.foreground": expected[1],
+				"editorLineNumber.foreground": expected[2],
+				"editorGutter.background": expected[0],
+				"editorCursor.foreground": expected[1],
+			});
+			const model = handle?.getModel();
+			await render({ onError }, scheme === "light" ? "dark" : "light");
+			expect(handle?.getModel()).toBe(model);
+			expect(onError).not.toHaveBeenCalled();
+		} finally {
+			theme.mockRestore();
+		}
+	},
+);
 
 test("long-line display protection toggles without replacing text, cursor or history", async () => {
 	const text = `${"x".repeat(20_000)}😀END`;
@@ -534,31 +539,31 @@ test("long-line display protection toggles without replacing text, cursor or his
 	expect(toggle()).toBeNull();
 });
 
-test.each([
-	false,
-	true,
-])("native long-line expansion synchronizes protection (readOnly=%s)", async (readOnly) => {
-	const text = "x".repeat(20_000);
-	await render({ initialValue: text, readOnly });
-	const view = views[0];
-	const toggle = () => host.querySelector<HTMLButtonElement>("[data-monaco-long-line-toggle]");
-	// The native longLinesHelper changes editor options, not React state.
-	await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
-	await render({ initialValue: text, readOnly, lineWrapping: true });
-	expect(view.stopRenderingLineAfter).toBe(-1);
-	await act(async () => toggle()?.click());
-	expect(view.stopRenderingLineAfter).toBe(10_000);
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
-	await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
-	expect(models[0].text).toBe(text);
-	expect(models[0].setValue).not.toHaveBeenCalled();
-	await render({ documentKey: "another-file", initialValue: text, readOnly });
-	expect(view.configuration.listeners.size).toBe(0);
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
-	expect(views[1].stopRenderingLineAfter).toBe(10_000);
-});
+test.each([false, true])(
+	"native long-line expansion synchronizes protection (readOnly=%s)",
+	async (readOnly) => {
+		const text = "x".repeat(20_000);
+		await render({ initialValue: text, readOnly });
+		const view = views[0];
+		const toggle = () => host.querySelector<HTMLButtonElement>("[data-monaco-long-line-toggle]");
+		// The native longLinesHelper changes editor options, not React state.
+		await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+		await render({ initialValue: text, readOnly, lineWrapping: true });
+		expect(view.stopRenderingLineAfter).toBe(-1);
+		await act(async () => toggle()?.click());
+		expect(view.stopRenderingLineAfter).toBe(10_000);
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
+		await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+		expect(models[0].text).toBe(text);
+		expect(models[0].setValue).not.toHaveBeenCalled();
+		await render({ documentKey: "another-file", initialValue: text, readOnly });
+		expect(view.configuration.listeners.size).toBe(0);
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
+		expect(views[1].stopRenderingLineAfter).toBe(10_000);
+	},
+);
 
 for (const [label, cryptoValue] of [
 	["randomUUID unavailable", {}],

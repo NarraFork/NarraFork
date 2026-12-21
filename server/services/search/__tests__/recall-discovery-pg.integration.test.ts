@@ -267,9 +267,8 @@ import {
 				expect(await turns.readScheduledTurnOrigin("scheduled", "human-input")).toBeUndefined();
 				expect(await turns.readScheduledTurnOrigin("scheduled", "scheduled-input")).toEqual(origin);
 
-				const { createPostgresRuntimeQueue } = await import(
-					"../../agent-runtime/postgres-runtime-queue"
-				);
+				const { createPostgresRuntimeQueue } =
+					await import("../../agent-runtime/postgres-runtime-queue");
 				const { readScheduledInputReceipt } = await import("../../narrator-buffer");
 				const queue = createPostgresRuntimeQueue(client.db);
 				const queued = await queue.mailbox.admitUserBuffered(

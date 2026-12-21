@@ -188,7 +188,7 @@ export function AskInPassingPendingCard({
 export function AskInPassingResolvedCard({
 	block,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	block: any;
 }) {
 	const { t } = useTranslation("narrator");

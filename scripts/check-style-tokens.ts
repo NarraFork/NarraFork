@@ -7,7 +7,7 @@
  * a reason). Without the check, a token layer decays one inline `style={{ color: "#..." }}`
  * at a time, and the decay is invisible in review because each individual change looks fine.
  *
- * Run with `bun scripts/check-style-tokens.ts`. Wired into CI next to `biome check`.
+ * Run with `bun scripts/check-style-tokens.ts`. Wired into CI next to `bun run check`.
  *
  * Two deliberate escapes:
  * - `var(--x, #fallback)` is allowed. Those fallbacks only apply when the variable is
@@ -60,15 +60,9 @@ const ALLOWED: ReadonlyArray<{ path: string; reason: string }> = [
 		path: "components/narrator/message/MediaAttachment.tsx",
 		reason: "media letterbox is a fixed viewing surface in both schemes",
 	},
-	{
-		path: "components/narrator/drawio/drawio-session-sync.ts",
-		reason: "canvas page background handed to the embedded editor and its PNG export",
-	},
 ];
 
-// `public` holds static assets rather than frontend source, and `frontend/public/drawio`
-// is the third-party draw.io editor extracted there at build time — its stylesheets are
-// vendored as-is and cannot adopt our tokens.
+// `public` holds static assets rather than frontend source.
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", ".git", "public"]);
 const SOURCE_EXTENSIONS = [".css", ".ts", ".tsx"];
 
@@ -194,6 +188,8 @@ const CONTRAST_PAIRS: ReadonlyArray<{
 	bg: string;
 	min: number;
 }> = [
+	{ label: "dashboard text", fg: "--nf-dashboard-text", bg: "--nf-dashboard-panel", min: 4.5 },
+	{ label: "dashboard metadata", fg: "--nf-dashboard-meta", bg: "--nf-dashboard-panel", min: 4.5 },
 	{ label: "dark body text", fg: "--nf-ink-100", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark muted text", fg: "--nf-ink-300", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark control border", fg: "--nf-ink-600", bg: "--nf-ink-900", min: 3 },

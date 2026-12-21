@@ -58,9 +58,8 @@ mock.module("../../../hooks/useModels", () => ({
 	}),
 }));
 
-const { CompactSummaryModal, compactSummaryQueryKey } = await import(
-	"../compact/compact-summary-modal"
-);
+const { CompactSummaryModal, compactSummaryQueryKey } =
+	await import("../compact/compact-summary-modal");
 
 class TestResizeObserver {
 	observe() {}

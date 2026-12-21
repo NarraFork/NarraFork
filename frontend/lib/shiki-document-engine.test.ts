@@ -75,7 +75,7 @@ describe("equivalent Oniguruma current-position fast path", () => {
 			`const x = /\\w+/g; // c\r\n/*中😀*/\nconst t = \`a\${x}b\`;`,
 			"function f<T extends string>(a:T):T {return a;}\r\ninterface I { x?: 'a' | \"b\"; }",
 			"const x = '\ud800😀\udfff';\nconst a = {nested: {x: 1}};\n",
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: Verbatim source-code fixture.
+			// Verbatim source-code fixture.
 			'const text = `中\r\n😀 ${"x\\""}`;',
 		];
 		for (const lang of ["javascript", "typescript"])

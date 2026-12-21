@@ -20,9 +20,8 @@ const { SNAPSHOT_TABLES } = await import("../../db/snapshot-protocol");
 const { saveSettings, settings } = await import("../../lib/settings");
 const { getProviderKeyStore } = await import("../../lib/provider-keys");
 const { resolveNarratorFastMode } = await import("../narrator-fast-mode");
-const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } = await import(
-	"../../lib/model-catalog"
-);
+const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } =
+	await import("../../lib/model-catalog");
 const {
 	applyImport,
 	clearData,
@@ -145,6 +144,28 @@ describe("data portability · 全链路", () => {
 		await applyImport(preview.token, { conflictDefault: "overwrite" });
 		expect((await resolveNarratorFastMode("sess-1")).effectiveFastMode).toBe(false);
 		expect((await resolveNarratorFastMode("fast-child")).effectiveFastMode).toBe(false);
+	});
+	test("本机未决工作树退役记录不随会话导出、导入或清空", async () => {
+		const table = "narrator_worktree_retirements";
+		expect(Object.values(SNAPSHOT_TABLES).flat() as readonly string[]).not.toContain(table);
+		sqlite.run(
+			`INSERT INTO narrator_worktree_retirements
+			 (operation_id, device_id, worktree_path, repository_key, phase, evidence, recovery_json, created_at)
+			 VALUES ('local-only','local','/repo/checkout','repo','prepared','{}','{}','now')`,
+		);
+		try {
+			const zip = await readFile((await exportData()).zipPath);
+			await clearData("sessions");
+			expect(count(table)).toBe(1);
+			sqlite.run("UPDATE narrator_worktree_retirements SET phase = 'dispatching'");
+			const preview = await previewImport(toArrayBuffer(zip), "local-retirement.zip");
+			await applyImport(preview.token, { conflictDefault: "overwrite" });
+			expect(sqlite.query("SELECT phase FROM narrator_worktree_retirements").all()).toEqual([
+				{ phase: "dispatching" },
+			]);
+		} finally {
+			sqlite.run("DELETE FROM narrator_worktree_retirements WHERE operation_id = 'local-only'");
+		}
 	});
 	test("会话导入覆盖与清空只使本地 workspace 候选失效，不改已有名字", async () => {
 		sqlite.run(

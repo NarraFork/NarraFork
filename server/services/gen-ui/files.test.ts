@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
 import { LocalBackend } from "@server/lib/agent/execution/local-backend";
-import { genUiParameters } from "@server/lib/agent/tools/gen-ui";
+import { genUiParameters, genUiTool } from "@server/lib/agent/tools/gen-ui";
 import type { ToolContext } from "@server/lib/agent/types";
+import { BOT_RUNTIME_CEILING, resolveRuntimePolicy } from "@server/services/agent-runtime/policy";
 import { readGenUiFileReference } from "@shared/gen-ui-files";
 import {
 	assertReferenceWorkspace,
@@ -13,6 +14,7 @@ import {
 	collectSources,
 	validateDirectory,
 } from "./files";
+import { isGenUiFormWaiting } from "./form-wait";
 import { executeGenUiTool, type UiToolDependencies } from "./runtime";
 
 const roots: string[] = [];
@@ -84,6 +86,127 @@ async function fixture() {
 	return { root, base, ctx, backend, deps, events };
 }
 
+describe("persistent GenUI requests", () => {
+	const form = {
+		title: "Preferences",
+		context: "private context",
+		source:
+			'<Stack><TextInput bind="note" defaultValue="private default"/><Button onClick={submit()}>OK</Button></Stack>',
+		size: "sm",
+	} as const;
+	const input = { action: "request", ...form } as const;
+
+	test("persists a frozen built-in definition after preflight without a kit, wait or answer", async () => {
+		const { ctx, deps, events, base } = await fixture();
+		await mkdir(join(base, "kit"), { recursive: true });
+		await writeFile(join(base, "kit/kit.json"), "not a valid kit");
+		ctx.recheckAuthorization = async () => {
+			events.push("recheck");
+		};
+		ctx.assertFinalExecutionPermission = () => {
+			events.push("admit");
+		};
+		const result = await executeGenUiTool(input, ctx, {
+			...deps,
+			async openRequest(actor, definition) {
+				events.push("open");
+				expect(actor.toolCallBinding).toEqual(ctx.toolCallBinding);
+				expect(Object.isFrozen(actor.toolCallBinding)).toBe(true);
+				expect(Object.isFrozen(definition)).toBe(true);
+				expect(definition).toEqual({ version: 1, ...form });
+				return { requestId: "request-1", status: "open", answer: "private answer" };
+			},
+		});
+		expect(events).toEqual(["recheck", "admit", "open"]);
+		expect(isGenUiFormWaiting("n", "use", "call")).toBe(false);
+		expect(result.metadata).toEqual({ genUiRequest: { version: 1, requestId: "request-1" } });
+		expect(result.output).toContain('"requestId":"request-1","status":"open"');
+		expect(result.output).toContain("not an answer");
+		expect(result.output).toContain("Question");
+		expect(JSON.stringify(result)).not.toContain("private");
+	});
+
+	test("omits unset legacy fields and rejects file or wait mode even on direct execution", async () => {
+		const { ctx } = await fixture();
+		const { title, context, source } = input;
+		const openRequest: NonNullable<UiToolDependencies["openRequest"]> = async (_, definition) => {
+			expect(Object.keys(definition).sort()).toEqual(["context", "source", "title", "version"]);
+			expect(definition).toEqual({ version: 1, title, context, source });
+			return { requestId: "request-1", status: "open" };
+		};
+		const raw = { ...input, size: undefined, wait: undefined, path: undefined };
+		await executeGenUiTool(raw, ctx, { openRequest });
+		for (const bad of [
+			{ ...input, path: "App.tsx" },
+			{ ...input, wait: false },
+		])
+			await expect(executeGenUiTool(bad, ctx, { openRequest })).rejects.toThrow("never waits");
+	});
+
+	test("a denied capability, missing identity, or preflight failure never opens a request", async () => {
+		const { ctx } = await fixture();
+		let opened = 0;
+		const openRequest = async () => {
+			opened++;
+			return { requestId: "unexpected", status: "open" };
+		};
+		for (const change of [
+			{ bot: true },
+			{ runtimePolicy: resolveRuntimePolicy([BOT_RUNTIME_CEILING]) },
+			{ narratorId: "" },
+			{ userId: "" },
+			{ currentToolUseId: "" },
+			{ toolCallBinding: undefined },
+			{ toolCallBinding: { toolCallId: "", attempt: 1 } },
+			{ toolCallBinding: { toolCallId: "row", attempt: 0 } },
+			{ signal: AbortSignal.abort() },
+			{
+				assertFinalExecutionPermission() {
+					throw new Error("denied");
+				},
+			},
+			{
+				assertWorkspaceCurrent() {
+					throw new Error("stale");
+				},
+			},
+		]) {
+			await expect(
+				executeGenUiTool(input, { ...ctx, ...change }, { openRequest }),
+			).rejects.toThrow();
+		}
+		expect(opened).toBe(0);
+	});
+
+	test("direct execution checks shape, then reports the persistence boundary's markup error", async () => {
+		const { ctx, events } = await fixture();
+		ctx.recheckAuthorization = async () => {
+			events.push("recheck");
+		};
+		const invalid = { ...input, source: "<Stack/>" };
+		const preflight = genUiParameters.safeParse(invalid);
+		if (preflight.success) throw new Error("Invalid markup passed tool preflight");
+		const wrongShape = await genUiTool.execute({ ...input, wait: false }, ctx);
+		expect(wrongShape.isError).toBe(true);
+		expect(events).toEqual([]);
+		const result = await genUiTool.execute(invalid, ctx);
+		expect(events).toEqual(["recheck"]);
+		expect(result).toEqual({ output: preflight.error.issues[0]?.message, isError: true });
+	});
+
+	test("execution and validation errors never echo the request", async () => {
+		const { ctx } = await fixture();
+		ctx.recheckAuthorization = async () => {
+			throw new Error(form.source);
+		};
+		for (const args of [input, { ...input, path: "private" }, { ...input, source: "<private>" }]) {
+			const result = await genUiTool.execute(args, ctx);
+			expect(result.isError).toBe(true);
+			expect(result.output).not.toContain("private");
+		}
+	});
+});
+
 describe("ordinary GenUI workspace files", () => {
 	test("requires only create prefix or show path with object-root schema", () => {
 		expect(genUiParameters.safeParse({ action: "create", prefix: "订单-form" }).success).toBe(true);
@@ -101,6 +224,7 @@ describe("ordinary GenUI workspace files", () => {
 	test("creates one ordinary App.tsx, no config/package, through file journal and attribution", async () => {
 		const { root, ctx, deps, events } = await fixture();
 		const result = await executeGenUiTool({ action: "create", prefix: "订单" }, ctx, deps);
+		expect(result.output).toContain("File apps run offline");
 		const ref = readGenUiFileReference(result.metadata?.genUi);
 		expect(ref?.directory).toBe(join(root, ".narrafork/gen_ui/订单-unique"));
 		expect(ref?.toolUseId).toBe("use");
@@ -202,7 +326,8 @@ describe("ordinary GenUI workspace files", () => {
 			deps,
 		);
 		expect(result.output).toStartWith("Shown:");
-		expect(result.output).toContain("Only the latest app starts by itself");
+		expect(result.output).toContain("Shown apps load automatically when visible");
+		expect(result.output).toContain("File apps run offline");
 		expect(result.metadata?.genUiShow).toMatchObject({ version: 1, size: "lg" });
 		expect(
 			Date.now() - Date.parse((result.metadata?.genUiShow as { shownAt: string }).shownAt),

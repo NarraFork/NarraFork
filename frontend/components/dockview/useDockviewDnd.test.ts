@@ -25,8 +25,8 @@ import {
 	isLocalPanelDrag,
 	isTopmostSurface,
 	NATIVE_DROP_PREVIEW_CLASS,
-	type UseDockviewDndOptions,
 	useDockviewDnd,
+	type UseDockviewDndOptions,
 } from "./useDockviewDnd";
 
 /**

@@ -135,35 +135,32 @@ describe("table primary key parity", () => {
 		expect(validateCoverage(source, structuredClone(source))).toEqual([]);
 	});
 
-	test.each([
-		"name",
-		"order",
-		"wrong column",
-		"missing key",
-		"extra key",
-	])("detects %s drift", (change) => {
-		const source = compositeFixture();
-		const target = structuredClone(source);
-		const table = target.tables[1];
-		switch (change) {
-			case "name":
-				table.primaryKeys[0].name = "renamed_pk";
-				break;
-			case "order":
-				table.primaryKeys[0].columns.reverse();
-				break;
-			case "wrong column":
-				table.primaryKeys[0].columns = ["id"];
-				break;
-			case "missing key":
-				table.primaryKeys = [];
-				break;
-			case "extra key":
-				table.primaryKeys.push({ name: "extra_pk", columns: ["id"] });
-				break;
-		}
-		expect(validateCoverage(source, target).join("\n")).toContain("primary key");
-	});
+	test.each(["name", "order", "wrong column", "missing key", "extra key"])(
+		"detects %s drift",
+		(change) => {
+			const source = compositeFixture();
+			const target = structuredClone(source);
+			const table = target.tables[1];
+			switch (change) {
+				case "name":
+					table.primaryKeys[0].name = "renamed_pk";
+					break;
+				case "order":
+					table.primaryKeys[0].columns.reverse();
+					break;
+				case "wrong column":
+					table.primaryKeys[0].columns = ["id"];
+					break;
+				case "missing key":
+					table.primaryKeys = [];
+					break;
+				case "extra key":
+					table.primaryKeys.push({ name: "extra_pk", columns: ["id"] });
+					break;
+			}
+			expect(validateCoverage(source, target).join("\n")).toContain("primary key");
+		},
+	);
 
 	test("retains inline column primary flag comparison", () => {
 		const source = compositeFixture();
@@ -193,20 +190,16 @@ describe("constant expression index parity", () => {
 				?.indexes[0].expression,
 		).toBe("1");
 	});
-	test.each([
-		"2",
-		"1+0",
-		"(1)",
-		"lower(id)",
-		"",
-		"true",
-	])("rejects unknown expression %s even on both sides", (expression) => {
-		const source = expressionFixture();
-		source.tables[1].indexes[0].expression = expression;
-		expect(validateCoverage(source, structuredClone(source)).join(" ")).toContain(
-			"unsupported index expression",
-		);
-	});
+	test.each(["2", "1+0", "(1)", "lower(id)", "", "true"])(
+		"rejects unknown expression %s even on both sides",
+		(expression) => {
+			const source = expressionFixture();
+			source.tables[1].indexes[0].expression = expression;
+			expect(validateCoverage(source, structuredClone(source)).join(" ")).toContain(
+				"unsupported index expression",
+			);
+		},
+	);
 	test("removal or replacement with a column is a mismatch", () => {
 		const source = expressionFixture();
 		for (const columns of [[], ["id"]]) {
@@ -523,8 +516,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 157 tables and 2014 columns", () => {
-		expect(target.tables.length).toBe(157);
+	test("covers 158 tables and 2025 columns", () => {
+		expect(target.tables.length).toBe(158);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -596,9 +589,13 @@ describe("real schema parity", () => {
 		// The counters move adds narrator_runtime next_seq, message_version and message_count (3),
 		// and retiring them drops the same three columns from narrators.
 		// Contract v7 drops narrators.model_history_revision (1): the runtime row carries it alone.
-		// The tool results split adds narrator_tool_outputs (2); narrator_tool_calls.output_json stays
-		// (legacyOutputJson in TypeScript) until results have moved.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2014);
+		// Moving results adds narrator_tool_outputs (2) and drops narrator_tool_calls.output_json (1).
+		// GenUI adds assignee, assignment version and submission ID to narrator_questions (3).
+		// The local worktree retirement journal adds nine columns; no export/import projection.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2025);
+		expect(
+			target.tables.find((table) => table.name === "narrator_worktree_retirements")?.checks,
+		).toContain("ck_worktree_retirement_bytes");
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
@@ -760,7 +757,15 @@ describe("real schema parity", () => {
 				.find((table) => table.name === "narrator_questions")
 				?.columns.map((column) => column.property),
 		).toEqual(
-			expect.arrayContaining(["context", "resolutionJson", "withdrawReason", "summaryJson"]),
+			expect.arrayContaining([
+				"context",
+				"resolutionJson",
+				"withdrawReason",
+				"summaryJson",
+				"assignedUserId",
+				"assignmentVersion",
+				"submissionId",
+			]),
 		);
 		expect(
 			target.tables
@@ -885,13 +890,14 @@ describe("real schema parity", () => {
 		});
 	});
 
-	test.each(
-		PARITY_MUTATIONS.map((mutation) => [mutation.name, mutation] as const),
-	)("negative mutation is detected: %s", (_name, mutation) => {
-		const mutated = structuredClone(target);
-		mutation.apply(mutated);
-		expect(validateCoverage(source, mutated).length).toBeGreaterThan(0);
-	});
+	test.each(PARITY_MUTATIONS.map((mutation) => [mutation.name, mutation] as const))(
+		"negative mutation is detected: %s",
+		(_name, mutation) => {
+			const mutated = structuredClone(target);
+			mutation.apply(mutated);
+			expect(validateCoverage(source, mutated).length).toBeGreaterThan(0);
+		},
+	);
 
 	test("checkParity reports no differences and no undetected mutation", () => {
 		expect(checkParity(source, target)).toEqual([]);

@@ -20,9 +20,7 @@ export interface SnapshotConnection {
 	session: {
 		send(
 			method:
-				| "HeapProfiler.enable"
-				| "HeapProfiler.collectGarbage"
-				| "HeapProfiler.takeHeapSnapshot",
+				"HeapProfiler.enable" | "HeapProfiler.collectGarbage" | "HeapProfiler.takeHeapSnapshot",
 		): Promise<unknown>;
 		on(
 			event: "HeapProfiler.addHeapSnapshotChunk",

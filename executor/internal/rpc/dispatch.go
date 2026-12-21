@@ -166,6 +166,8 @@ func (d *Dispatcher) Dispatch(
 		return d.h.ExecutorReexec(params)
 	case protocol.MethodExecutorDrain:
 		return d.h.ExecutorDrain(params)
+	case protocol.MethodExecutorProxyEnv:
+		return d.h.ExecutorProxyEnv(params)
 	case protocol.MethodTransferStat:
 		return d.h.TransferStat(params)
 	case protocol.MethodTransferBegin:

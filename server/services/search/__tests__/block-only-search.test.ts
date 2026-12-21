@@ -30,10 +30,13 @@ await import("../../narrator-service");
 const { narratorStore } = await import("../../narrator-store");
 const blockSync = await import("../../narrator-block-sync");
 const blockIndex = await import("../../narrator-block-index");
-const { runBlockIndexQueueSlice } = await import("../../../lib/db-worker/block-backfill-query");
+const { runBlockIndexQueueSlice } = await import(
+	"../../../lib/db-worker/block-backfill-query"
+);
 const { createSqliteSearchStore } = await import("../sqlite-store");
 const store = createSqliteSearchStore(
-	async (sql, params) => sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+	async (sql, params) =>
+		sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
 	{ blockOnly: () => true },
 );
 
@@ -50,8 +53,13 @@ beforeAll(async () => {
 		"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('n2', 'Other', ?, ?)",
 		[NOW, NOW],
 	);
-	ids.input = (await narratorStore.appendInput("n1", "how do tomatoes ripen indoors")).id;
-	const step = await narratorStore.openStep("n1", { uuid: "u", session_id: "s" });
+	ids.input = (
+		await narratorStore.appendInput("n1", "how do tomatoes ripen indoors")
+	).id;
+	const step = await narratorStore.openStep("n1", {
+		uuid: "u",
+		session_id: "s",
+	});
 	ids.step = step.id;
 	await narratorStore.writeStepItem(step.id, "n1", {
 		type: "text",
@@ -84,7 +92,9 @@ beforeAll(async () => {
 	await narratorStore.sealStepMeta(step.id, {});
 	blockSync.flushChangedEnvelopes();
 	// The store queues the blocks' search text; the index job writes it.
-	await blockIndex.drainBlockIndexQueue(async (params) => runBlockIndexQueueSlice(sqlite, params));
+	await blockIndex.drainBlockIndexQueue(async (params) =>
+		runBlockIndexQueueSlice(sqlite, params),
+	);
 	// A legacy envelope: no blocks, only its text (an import the backfill has not converted).
 	sqlite.run(
 		`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at)
@@ -106,7 +116,10 @@ afterAll(async () => {
 	await fixture.close();
 });
 
-function query(text: string, extra: Partial<EntitySearchQuery> = {}): EntitySearchQuery {
+function query(
+	text: string,
+	extra: Partial<EntitySearchQuery> = {},
+): EntitySearchQuery {
 	return { text, strategy: "index", limit: 20, viewer: ADMIN, ...extra };
 }
 
@@ -152,25 +165,33 @@ describe("global message search", () => {
 	test("every indexed term must be in one block; short terms filter the message text", async () => {
 		// "bananas" and "windowsill" are in two text blocks of the same step.
 		expect(await store.searchMessages(query("bananas windowsill"))).toEqual([]);
-		expect((await store.searchMessages(query("bananas near"))).map((row) => row.id)).toEqual([
-			ids.step,
-		]);
+		expect(
+			(await store.searchMessages(query("bananas near"))).map((row) => row.id),
+		).toEqual([ids.step]);
 		const short = await store.searchMessages(query("ripen ho"));
 		expect(short.map((row) => row.id).sort()).toEqual([ids.input].sort());
 	});
 
 	test("the time sort and the substring path still work", async () => {
-		const byTime = await store.searchMessages(query("tomatoes", { sort: "time" }));
+		const byTime = await store.searchMessages(
+			query("tomatoes", { sort: "time" }),
+		);
 		expect(byTime).toHaveLength(3);
-		const substring = await store.searchMessages(query("ripen", { strategy: "substring" }));
-		expect(substring.map((row) => row.id).sort()).toEqual([ids.input, ids.step].sort());
+		const substring = await store.searchMessages(
+			query("ripen", { strategy: "substring" }),
+		);
+		expect(substring.map((row) => row.id).sort()).toEqual(
+			[ids.input, ids.step].sort(),
+		);
 	});
 });
 
 describe("session search", () => {
 	test("aggregates count each message once and hits carry their block", async () => {
 		const aggregates = await store.searchSessionAggregates(query("tomatoes"));
-		expect(aggregates.map((row) => [row.narratorId, row.hitCount]).sort()).toEqual([
+		expect(
+			aggregates.map((row) => [row.narratorId, row.hitCount]).sort(),
+		).toEqual([
 			["n1", 2],
 			["n2", 1],
 		]);
@@ -221,7 +242,9 @@ describe("timeline and Recall", () => {
 			narratorId: "n2",
 			previewChars: 200,
 		});
-		expect(scoped.map((row) => [row.messageId, row.narratorId])).toEqual([["legacy", "n2"]]);
+		expect(scoped.map((row) => [row.messageId, row.narratorId])).toEqual([
+			["legacy", "n2"],
+		]);
 		expect(scoped[0].snippet).toBe(">>>tomatoes<<< from the old archive");
 	});
 });
@@ -242,10 +265,21 @@ describe("scoped Recall over the block index", () => {
 		});
 
 	beforeAll(async () => {
-		ids.greek = (await narratorStore.appendInput("n1", "Σίσυφος met Saint-Étienne at foo_bar")).id;
-		ids.near = (await narratorStore.appendInput("n1", "fooXbar is not the literal term")).id;
-		ids.strong = (await narratorStore.appendInput("n1", "quota quota quota exceeded")).id;
-		ids.weak = (await narratorStore.appendInput("n1", "quota once, then the rest")).id;
+		ids.greek = (
+			await narratorStore.appendInput(
+				"n1",
+				"Σίσυφος met Saint-Étienne at foo_bar",
+			)
+		).id;
+		ids.near = (
+			await narratorStore.appendInput("n1", "fooXbar is not the literal term")
+		).id;
+		ids.strong = (
+			await narratorStore.appendInput("n1", "quota quota quota exceeded")
+		).id;
+		ids.weak = (
+			await narratorStore.appendInput("n1", "quota once, then the rest")
+		).id;
 		blockSync.flushChangedEnvelopes();
 		await blockIndex.drainBlockIndexQueue(async (params) =>
 			runBlockIndexQueueSlice(sqlite, params),
@@ -255,29 +289,53 @@ describe("scoped Recall over the block index", () => {
 	test("tool input values and output are found through the tool block", async () => {
 		const rows = await recall("aubergine");
 		expect(rows.map((row) => row.messageId)).toEqual([ids.step]);
-		expect(rows[0]).toMatchObject({ hitKind: "tool", toolUseId: "c1", toolName: "Grep" });
+		expect(rows[0]).toMatchObject({
+			hitKind: "tool",
+			toolUseId: "c1",
+			toolName: "Grep",
+		});
 		expect(rows[0].snippet).toContain("aubergine");
 		expect(rows.scanTruncated).toBeUndefined();
+		// Same persisted step, but the dialogue search only matches its spoken output.
+		expect(await recall("aubergine", { dialogue: true })).toEqual([]);
+		expect((await recall("windowsill", { dialogue: true }))[0]).toMatchObject({
+			messageId: ids.step,
+			hitKind: "output",
+		});
 	});
 
 	test("matching folds Unicode case (final sigma too) and treats _ literally", async () => {
-		for (const text of ["ΣΊΣΥΦΟΣ", "σίσυφοσ", "SAINT-ÉTIENNE", "saint-étienne", "foo_bar"])
-			expect((await recall(text)).map((row) => row.messageId)).toEqual([ids.greek]);
-		expect((await recall("fooxbar")).map((row) => row.messageId)).toEqual([ids.near]);
+		for (const text of [
+			"ΣΊΣΥΦΟΣ",
+			"σίσυφοσ",
+			"SAINT-ÉTIENNE",
+			"saint-étienne",
+			"foo_bar",
+		])
+			expect((await recall(text)).map((row) => row.messageId)).toEqual([
+				ids.greek,
+			]);
+		expect((await recall("fooxbar")).map((row) => row.messageId)).toEqual([
+			ids.near,
+		]);
 	});
 
 	test("relevance ranks by the index's bm25, newest first otherwise", async () => {
-		expect((await recall("quota")).map((row) => row.messageId)).toEqual([ids.strong, ids.weak]);
-		expect((await recall("quota", { sort: "newest" })).map((row) => row.messageId)).toEqual([
-			ids.weak,
+		expect((await recall("quota")).map((row) => row.messageId)).toEqual([
 			ids.strong,
+			ids.weak,
 		]);
+		expect(
+			(await recall("quota", { sort: "newest" })).map((row) => row.messageId),
+		).toEqual([ids.weak, ids.strong]);
 	});
 
 	test("bounds are reported: candidates, the substring window and skipped ranking", async () => {
 		const bounded = createSqliteSearchStore(
 			async (sql, params) =>
-				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
 			{
 				blockOnly: () => true,
 				scopedRecallLimits: { candidates: 1, substringScan: 1, rankDocs: 1 },
@@ -301,28 +359,45 @@ describe("scoped Recall over the block index", () => {
 			[zB, "2026-10-02T00:00:02.000Z"],
 			[zC, "2026-10-02T00:00:03.000Z"],
 		] as const)
-			sqlite.run("UPDATE narrator_messages SET created_at = ? WHERE id = ?", [at, id]);
+			sqlite.run("UPDATE narrator_messages SET created_at = ? WHERE id = ?", [
+				at,
+				id,
+			]);
 		blockSync.flushChangedEnvelopes();
 		await blockIndex.drainBlockIndexQueue(async (params) =>
 			runBlockIndexQueueSlice(sqlite, params),
 		);
 		const bounded = createSqliteSearchStore(
 			async (sql, params) =>
-				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
 			{
 				blockOnly: () => true,
 				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
 			},
 		);
-		const newest = (extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {}) =>
-			recall("zebra", { sort: "newest", cursorPaging: true, limit: 10, ...extra }, bounded);
+		const newest = (
+			extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {},
+		) =>
+			recall(
+				"zebra",
+				{ sort: "newest", cursorPaging: true, limit: 10, ...extra },
+				bounded,
+			);
 		const p1 = await newest();
 		expect(p1.map((row) => row.messageId)).toEqual([zC]);
 		expect(p1.scanTruncated).toBe(true);
-		expect(p1.nextCursor).toEqual({ createdAt: "2026-10-02T00:00:03.000Z", id: zC });
+		expect(p1.nextCursor).toEqual({
+			createdAt: "2026-10-02T00:00:03.000Z",
+			id: zC,
+		});
 		const p2 = await newest({ cursor: p1.nextCursor });
 		expect(p2.map((row) => row.messageId)).toEqual([zB]);
-		expect(p2.nextCursor).toEqual({ createdAt: "2026-10-02T00:00:02.000Z", id: zB });
+		expect(p2.nextCursor).toEqual({
+			createdAt: "2026-10-02T00:00:02.000Z",
+			id: zB,
+		});
 		const p3 = await newest({ cursor: p2.nextCursor });
 		expect(p3.map((row) => row.messageId)).toEqual([zA]);
 		const done = await newest({ cursor: p3.nextCursor });
@@ -338,7 +413,12 @@ describe("scoped Recall over the block index", () => {
 		expect(oldest.map((row) => row.messageId)).toEqual([zA]);
 		const oldestNext = await recall(
 			"zebra",
-			{ sort: "oldest", cursorPaging: true, limit: 10, cursor: oldest.nextCursor },
+			{
+				sort: "oldest",
+				cursorPaging: true,
+				limit: 10,
+				cursor: oldest.nextCursor,
+			},
 			bounded,
 		);
 		expect(oldestNext.map((row) => row.messageId)).toEqual([zB]);
@@ -381,7 +461,9 @@ describe("scoped Recall over the block index", () => {
 		);
 		const bounded = createSqliteSearchStore(
 			async (sql, params) =>
-				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
 			{
 				blockOnly: () => true,
 				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
@@ -392,7 +474,12 @@ describe("scoped Recall over the block index", () => {
 		for (let page = 0; page < 10; page++) {
 			const rows = await recall(
 				"yak",
-				{ sort: "newest", cursorPaging: true, limit: 1, ...(cursor ? { cursor } : {}) },
+				{
+					sort: "newest",
+					cursorPaging: true,
+					limit: 1,
+					...(cursor ? { cursor } : {}),
+				},
 				bounded,
 			);
 			seen.push(...rows.map((row) => row.messageId));
@@ -426,14 +513,22 @@ describe("scoped Recall over the block index", () => {
 				sqlite.run(
 					`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, payload, created_at)
 					 VALUES (?, ?, ?, 'output', ?, ?)`,
-					[blockId, id, ordinal, JSON.stringify({ text: "mixedneedle block" }), at],
+					[
+						blockId,
+						id,
+						ordinal,
+						JSON.stringify({ text: "mixedneedle block" }),
+						at,
+					],
 				);
 				replaceBlockIndexText(sqlite, blockId, "mixedneedle block");
 			}
 		}
 		const bounded = createSqliteSearchStore(
 			async (sql, params) =>
-				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
 			{
 				blockOnly: () => true,
 				scopedRecallLimits: { candidates: 2, substringScan: 2, rankDocs: 1 },
@@ -454,7 +549,8 @@ describe("scoped Recall over the block index", () => {
 			});
 			seen.push(...rows.map((row) => row.messageId));
 			const last = rows.at(-1);
-			if (rows.length === 3 && last) cursor = { createdAt: last.createdAt, id: last.messageId };
+			if (rows.length === 3 && last)
+				cursor = { createdAt: last.createdAt, id: last.messageId };
 			else if (rows.scanTruncated && rows.nextCursor) cursor = rows.nextCursor;
 			else break;
 		}
@@ -467,7 +563,11 @@ describe("scoped Recall over the block index", () => {
 			narratorId: "n4",
 			previewChars: 200,
 		});
-		expect(merged.map((row) => row.messageId)).toEqual(["mx1", "mx2", "mxlegacy"]);
+		expect(merged.map((row) => row.messageId)).toEqual([
+			"mx1",
+			"mx2",
+			"mxlegacy",
+		]);
 		expect(merged.scanTruncated).toBe(true);
 		expect(merged.nextCursor).toBeUndefined();
 	});
@@ -494,13 +594,17 @@ describe("scoped Recall over the block index", () => {
 		}
 		const bounded = createSqliteSearchStore(
 			async (sql, params) =>
-				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
 			{
 				blockOnly: () => true,
 				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
 			},
 		);
-		const scan = (extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {}) =>
+		const scan = (
+			extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {},
+		) =>
 			bounded.searchRecallMessages({
 				text: "qq",
 				strategy: "substring",
@@ -514,7 +618,10 @@ describe("scoped Recall over the block index", () => {
 		const first = await scan();
 		expect(first.map((row) => row.messageId)).toEqual(["s3", "s2"]);
 		expect(first.scanTruncated).toBe(true);
-		expect(first.nextCursor).toEqual({ createdAt: "2026-10-03T00:00:02.000Z", id: "s2" });
+		expect(first.nextCursor).toEqual({
+			createdAt: "2026-10-03T00:00:02.000Z",
+			id: "s2",
+		});
 		const second = await scan({ cursor: first.nextCursor });
 		expect(second.map((row) => row.messageId)).toEqual(["s1"]);
 		expect(second.scanTruncated).toBeUndefined();

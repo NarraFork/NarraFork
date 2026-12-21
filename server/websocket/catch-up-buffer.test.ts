@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	bufferRealtimeMessage,
 	CATCH_UP_BUFFER_MAX_MESSAGES,
+	collectBroadcastEchoes,
 	collectMessageIds,
 	createCatchUpBuffer,
 	drainCatchUpBuffer,
@@ -59,11 +60,13 @@ describe("catch-up buffer accumulation + drain", () => {
 
 	test("skips buffered messages already delivered via catch_up", () => {
 		const buffer = createCatchUpBuffer();
-		// m1 was included in the catch_up frame; the realtime echo must be dropped.
-		buffer.sentMessageIds.add("m1");
 		bufferRealtimeMessage(buffer, messageFrame("m1"), 20);
 		bufferRealtimeMessage(buffer, messageFrame("m2"), 20);
 		bufferRealtimeMessage(buffer, statusFrame("idle"), 20);
+		collectBroadcastEchoes(buffer, [{ id: "m1" }, { id: "never-buffered" }]);
+		// The observer saw m2 in its scoped catch-up; the document still needs it live.
+		collectBroadcastEchoes(buffer, [{ id: "m2" }], "observer");
+		expect([...buffer.sentMessageIds]).toEqual(["m1"]);
 		const result = drainCatchUpBuffer(buffer);
 		expect(result.overflow).toBe(false);
 		if (!result.overflow) {

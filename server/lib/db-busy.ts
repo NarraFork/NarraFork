@@ -19,6 +19,8 @@
  *   - {@link recordDbLockError}: a counter and a rate-limited structured log of lock errors
  *     OUTSIDE any retry scope, with the code, the wait and the call site, so the owner can see
  *     which writes still hit the lock. Retried attempts are logged by `withDbRetry` itself.
+ *   - {@link noticeDbLockContention}: tells the write-lock probe (`db/write-lock-probe.ts`) that a
+ *     write lost the lock, so it can report how long the lock stayed held and by whom.
  *
  * Nothing here retries, waits or touches a connection; the time budget is the retry loop's.
  */
@@ -105,6 +107,67 @@ export function currentDbRetryScope(): DbRetryScope | undefined {
 	return retryScope.getStore();
 }
 
+// ─── Named call sites ─────────────────────────────────────────────────────────
+
+const siteScope = new AsyncLocalStorage<string>();
+
+/**
+ * Run `fn` under a stable name for lock diagnostics. Release builds are minified without source
+ * maps, so the stack cannot name the call site there; a lock error raised inside `fn` outside any
+ * retry loop is recorded under this name instead. Names follow the operation-label rule.
+ */
+export function runAtDbSite<T>(site: string, fn: () => T): T {
+	return siteScope.run(safeDbOperationLabel(site), fn);
+}
+
+// ─── Contention listener ──────────────────────────────────────────────────────
+
+/** Operation tags and repository call sites, never free-form text. */
+const SAFE_SITE = /^[a-zA-Z0-9_.:/-]{1,160}$/;
+
+let contentionListener: ((operation: string) => void) | undefined;
+
+/** Install (or with undefined, remove) the one listener told about every lock error. */
+export function setDbLockContentionListener(
+	listener: ((operation: string) => void) | undefined,
+): void {
+	contentionListener = listener;
+}
+
+let holderSnapshot: (() => Record<string, unknown> | undefined) | undefined;
+
+/**
+ * Install (or with undefined, remove) what {@link dbLockHolderSnapshot} reads: the write-lock
+ * probe's current or latest verdict (`db/write-lock-probe-runtime.ts`).
+ */
+export function setDbLockHolderSnapshotProvider(
+	provider: (() => Record<string, unknown> | undefined) | undefined,
+): void {
+	holderSnapshot = provider;
+}
+
+/** Who held the write lock, as far as the probe knows now; undefined when it knows nothing. */
+export function dbLockHolderSnapshot(): Record<string, unknown> | undefined {
+	try {
+		return holderSnapshot?.();
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * A write lost the lock: `withDbRetry` calls this for each failed attempt, and
+ * {@link recordDbLockError} for each lock error outside a retry loop. Never throws.
+ */
+export function noticeDbLockContention(operation: string): void {
+	try {
+		// A repository call site (`server/x.ts:12`) is an internal identifier too.
+		contentionListener?.(SAFE_SITE.test(operation) ? operation : "db_operation");
+	} catch {
+		// Diagnostics never throw.
+	}
+}
+
 // ─── Lock errors outside a retry loop ─────────────────────────────────────────
 
 /** Where a lock error outside a retry loop was observed. */
@@ -161,6 +224,26 @@ export function dbCallSiteFromStack(stack: string | undefined): string {
 	return "unknown";
 }
 
+/** Where a compiled binary keeps its bundled modules in stack frames. */
+const BUNDLE_FRAME = /(?:\$bunfs|~BUN)[\\/]root[\\/]([\w.-]{1,64}):(\d{1,9}):(\d{1,9})/;
+
+/**
+ * Up to six frames of a compiled binary's stack as `file:line:column` in its bundle, for a call
+ * site {@link dbCallSiteFromStack} cannot name. Only the bundle's own file name survives, never a
+ * path on the machine. Mapping them back needs a build of the same commit with a source map.
+ */
+export function dbBundleFramesFromStack(stack: string | undefined): string[] {
+	if (!stack) return [];
+	const frames: string[] = [];
+	for (const line of stack.split("\n").slice(0, 40)) {
+		const match = BUNDLE_FRAME.exec(line);
+		if (!match) continue;
+		frames.push(`${match[1]}:${match[2]}:${match[3]}`);
+		if (frames.length >= 6) break;
+	}
+	return frames;
+}
+
 function markRecorded(error: unknown): void {
 	let current: unknown = error;
 	for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
@@ -176,6 +259,21 @@ function wasRecorded(error: unknown): boolean {
 		current = (current as { cause?: unknown }).cause;
 	}
 	return false;
+}
+
+/** The first stack on the error's `cause` chain, whatever its frames. */
+function fullStackOf(error: unknown): string | undefined {
+	try {
+		let current: unknown = error;
+		for (let depth = 0; depth < 4 && current; depth++) {
+			const stack = (current as { stack?: unknown }).stack;
+			if (typeof stack === "string") return stack;
+			current = (current as { cause?: unknown }).cause;
+		}
+	} catch {
+		// Diagnostics never throw.
+	}
+	return undefined;
 }
 
 function stackOf(error: unknown): string | undefined {
@@ -210,7 +308,11 @@ export function recordDbLockError(
 		const code = sqliteLockCode(error, { legacyMessages: true });
 		if (!code) return;
 		markRecorded(error);
-		const site = dbCallSiteFromStack(stackOf(error) ?? new Error().stack);
+		const callerStack = new Error().stack;
+		const errorStack = stackOf(error);
+		const label = siteScope.getStore();
+		const site = label ?? dbCallSiteFromStack(errorStack ?? callerStack);
+		noticeDbLockContention(site === "unknown" ? context.source : site);
 		const now = context.now ?? Date.now();
 		const waitMs =
 			context.waitMs !== undefined && Number.isFinite(context.waitMs)
@@ -244,6 +346,12 @@ export function recordDbLockError(
 		const suppressedSinceLastLog = entry.suppressed;
 		entry.lastLoggedAt = now;
 		entry.suppressed = 0;
+		// A compiled binary's stacks name no source file: keep where in the bundle it happened.
+		let frames: string[] = [];
+		if (!label && (site === "unknown" || !errorStack)) {
+			frames = dbBundleFramesFromStack(fullStackOf(error));
+			if (frames.length === 0 && site === "unknown") frames = dbBundleFramesFromStack(callerStack);
+		}
 		logger.warn("Database lock error outside retry", {
 			source: entry.source,
 			site: entry.site,
@@ -252,6 +360,7 @@ export function recordDbLockError(
 			waitMs,
 			count: entry.count,
 			suppressedSinceLastLog,
+			...(frames.length > 0 ? { frames } : {}),
 		});
 	} catch {
 		// A diagnostic failure must not replace the original error.

@@ -13,21 +13,17 @@ const previousHome = process.env.NARRAFORK_HOME;
 const home = mkdtempSync(join(tmpdir(), "narrafork-recording-routes-"));
 process.env.NARRAFORK_HOME = home;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
-const { createRequestRecordingRoutes, lookupApiRequestMetadata } = await import(
-	"../../../server/routes/request-recordings"
-);
-const { narratorPrincipalOf, requireNarratorAccess, requireNarratorGateAccess } = await import(
-	"../../../server/lib/narrator-access"
-);
-const { canDriveTeamCoordinator, isOwnQueuedInput } = await import(
-	"../../../server/services/teams/coordinator-drive-access"
-);
+const { createRequestRecordingRoutes, lookupApiRequestMetadata } =
+	await import("../../../server/routes/request-recordings");
+const { narratorPrincipalOf, requireNarratorAccess, requireNarratorGateAccess } =
+	await import("../../../server/lib/narrator-access");
+const { canDriveTeamCoordinator, isOwnQueuedInput } =
+	await import("../../../server/services/teams/coordinator-drive-access");
 const { db } = await import("../../../server/db");
 const { aclGrants, apiRequests, narrators, users } = await import("../../../server/db/schema");
 const { generateId } = await import("../../../server/lib/id");
-const { sqliteAuthSessionStore } = await import(
-	"../../../server/services/auth/sqlite-session-store"
-);
+const { sqliteAuthSessionStore } =
+	await import("../../../server/services/auth/sqlite-session-store");
 
 const OWNER = "recording-owner";
 const VIEWER = "recording-viewer";
@@ -465,17 +461,16 @@ describe("request recording HTTP contracts and ACL", () => {
 		expect(await response.json()).toEqual({ ok: true });
 		expect(f.remove).toHaveBeenCalledWith(ID, SAVE_ID);
 	});
-	test.each([
-		"bad!id",
-		"a".repeat(22),
-		"%2e%2e%2fprivate",
-	])("malformed saveId %s is 404 before storage access", async (saveId) => {
-		const f = fixture();
-		expect((await f.request("GET", `/${saveId}/download`)).status).toBe(404);
-		expect((await f.request("DELETE", `/${saveId}`)).status).toBe(404);
-		expect(f.download).not.toHaveBeenCalled();
-		expect(f.remove).not.toHaveBeenCalled();
-	});
+	test.each(["bad!id", "a".repeat(22), "%2e%2e%2fprivate"])(
+		"malformed saveId %s is 404 before storage access",
+		async (saveId) => {
+			const f = fixture();
+			expect((await f.request("GET", `/${saveId}/download`)).status).toBe(404);
+			expect((await f.request("DELETE", `/${saveId}`)).status).toBe(404);
+			expect(f.download).not.toHaveBeenCalled();
+			expect(f.remove).not.toHaveBeenCalled();
+		},
+	);
 	test("missing bundle and a bundle owned by another narrator are both 404", async () => {
 		const f = fixture();
 		for (const method of ["GET", "DELETE"]) {
@@ -484,19 +479,14 @@ describe("request recording HTTP contracts and ACL", () => {
 			expect((await f.request(method, `/${SAVE_ID}${ending}`, OTHER_ID)).status).toBe(404);
 		}
 	});
-	test.each([
-		"0",
-		"101",
-		"-1",
-		"1.5",
-		"NaN",
-		"",
-		"Infinity",
-	])("rejects unbounded or malformed limit %s", async (limit) => {
-		const f = fixture();
-		expect((await f.request("GET", `?limit=${limit}`)).status).toBe(400);
-		expect(f.list).not.toHaveBeenCalled();
-	});
+	test.each(["0", "101", "-1", "1.5", "NaN", "", "Infinity"])(
+		"rejects unbounded or malformed limit %s",
+		async (limit) => {
+			const f = fixture();
+			expect((await f.request("GET", `?limit=${limit}`)).status).toBe(400);
+			expect(f.list).not.toHaveBeenCalled();
+		},
+	);
 	test("default pagination is bounded and malformed cursors are rejected", async () => {
 		const f = fixture();
 		expect((await f.request()).status).toBe(200);

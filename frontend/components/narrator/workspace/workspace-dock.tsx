@@ -61,7 +61,11 @@ import {
 	type FilePanelParams,
 	type KnowledgeEntryScope,
 	nextHighlightRequestId,
+	PANEL_DEFAULT_TITLE,
+	uiPreviewPanelId,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
+import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
 import type { ToolEditReference } from "../tool-call/tool-edit-reference";
 import { PANEL_COMPONENT, type WorkspacePanelParams } from "./panel-types";
 import {
@@ -69,6 +73,8 @@ import {
 	resourceDrawerBounds,
 	resourceSplitDirection,
 } from "./resource-placement";
+
+type UiPreviewIdentity = Omit<UiPreviewPanelParams, "panelType" | "hostNarratorId">;
 
 /** The published + bridged state we shard per narrator. */
 interface NarratorDockShard {
@@ -1020,6 +1026,32 @@ export class WorkspaceDockStore {
 		);
 	}
 
+	/** The host owns the tab even when the preview belongs to a child transcript. */
+	openUiPreviewPanel(
+		hostNarratorId: string,
+		identity: UiPreviewIdentity,
+		sourcePanelId?: string,
+	): boolean {
+		if (!this.narratorPanel(hostNarratorId)) return false;
+		const params = normalizeUiPreviewPanelParams({
+			...identity,
+			panelType: "ui-preview",
+			hostNarratorId,
+		});
+		if (!params) return false;
+		this.openResource(
+			hostNarratorId,
+			{
+				id: uiPreviewPanelId(params),
+				component: PANEL_COMPONENT.uiPreview,
+				title: PANEL_DEFAULT_TITLE[params.panelType],
+				params,
+			},
+			sourcePanelId,
+		);
+		return true;
+	}
+
 	/**
 	 * Open an outline place for one narrator's cluster: the panel that already shows its page
 	 * (a member or another cluster's resource alike: one per space and page on the surface) is
@@ -1087,7 +1119,8 @@ export function workspaceResourceOwner(params: WorkspacePanelParams | undefined)
 	if (
 		params.panelType === "subagent" ||
 		params.panelType === "file" ||
-		params.panelType === "knowledge"
+		params.panelType === "knowledge" ||
+		params.panelType === "ui-preview"
 	)
 		return params.hostNarratorId;
 	// An outline page is a resource when a session opened it, a member when added on its own.
@@ -1245,6 +1278,8 @@ export function useWorkspaceNarratorDockValue(
 				}),
 			openKnowledgePanel: (entryId: string, scope?: KnowledgeEntryScope) =>
 				store.openKnowledgePanel(narratorId, entryId, scope, sourcePanelId),
+			openUiPreviewPanel: (identity: UiPreviewIdentity) =>
+				store.openUiPreviewPanel(narratorId, identity, sourcePanelId),
 			closeToolPanel: (type: NarratorToolPanelType) => store.closeToolPanel(narratorId, type),
 			toggleToolPanel: (type: NarratorToolPanelType) =>
 				store.toggleToolPanel(narratorId, type, sourcePanelId),

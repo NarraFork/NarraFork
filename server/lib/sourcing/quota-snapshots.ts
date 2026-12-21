@@ -427,15 +427,13 @@ export function refreshCommandCodeCliQuota(
 			).then((usage) => commandCodeUsageSnapshot(usage)),
 			cancelled,
 		])
-			.catch(
-				(): QuotaSnapshot => ({
-					fetchedAt: Date.now(),
-					scope: "subscription",
-					windows: [],
-					balances: [],
-					error: "quota_unavailable",
-				}),
-			)
+			.catch((): QuotaSnapshot => ({
+				fetchedAt: Date.now(),
+				scope: "subscription",
+				windows: [],
+				balances: [],
+				error: "quota_unavailable",
+			}))
 			.finally(() => {
 				clearTimeout(timer);
 				if (cliRefresh?.task === task) cliRefresh = undefined;

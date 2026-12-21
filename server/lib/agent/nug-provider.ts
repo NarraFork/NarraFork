@@ -17,16 +17,14 @@ import {
 import { shouldUseNativeSearch } from "../search/native";
 import type { NUGProviderConfig } from "../settings";
 import { AnthropicProvider } from "./anthropic-provider";
+import { credentialRequestStart } from "./credential-report";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
-
 import { buildNugDelegateBaseConfig } from "./nug-delegate-config";
 import {
 	BoundedConfirmedRefSet,
 	type ConfirmedRefSet,
-	type DedupResult,
 	dedupAnthropicHistoryImages,
 	dedupOpenAIHistoryImages,
-	type ImagePayloadMap,
 	isImageCacheMissError,
 	restoreAnthropicHistoryImages,
 	restoreOpenAIHistoryImages,
@@ -46,6 +44,31 @@ import type {
 import { parseJsonResponseWithBody } from "./response-body";
 import type { ToolLoadingTarget } from "./tool-loading";
 import { ApiError, type ApiRequestDiagnostics, type ResolvedToolDefinition } from "./types";
+
+/**
+ * Dedup mutates image parts, including nested URLs/sources. A replay can overlap its
+ * source request, so neither may strip shared bytes, even temporarily. Copy only
+ * the paths the dedup walkers write, never the image strings or other payloads.
+ */
+function ownHistoryImages(history: unknown[]): unknown[] {
+	return history.map((message) => {
+		if (!message || typeof message !== "object" || !("content" in message)) return message;
+		const { content } = message;
+		if (!Array.isArray(content)) return message;
+		let copy: unknown[] | undefined;
+		for (const [index, part] of content.entries()) {
+			if (part?.type !== "image" && part?.type !== "image_url" && part?.type !== "input_image")
+				continue;
+			const image = { ...part };
+			if (part.source) image.source = { ...part.source };
+			if (part.image_url && typeof part.image_url === "object")
+				image.image_url = { ...part.image_url };
+			copy ??= content.slice();
+			copy[index] = image;
+		}
+		return copy ? { ...message, content: copy } : message;
+	});
+}
 
 /** Create an API error with bounded diagnostics for retry detection and persistence. */
 function httpError(message: string, status: number, diagnostics?: ApiRequestDiagnostics): Error {
@@ -474,54 +497,49 @@ export class NugProvider implements ProviderAdapter {
 	}
 
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
-		const meta = this.resolveMeta(params.model);
+		const { model, replay } = params;
+		if (replay?.validateCredential?.() === false) throw new Error("The parent route changed");
+		const meta = this.resolveMeta(model);
+		const onRequestStart = credentialRequestStart(params.onRequestStart, () => {
+			// Compare the catalog to the route used for this attempt, not the last active delegate.
+			const live = this.resolveMeta(model);
+			return (
+				live.routedModel === meta.routedModel &&
+				live.channel === meta.channel &&
+				live.channelType === meta.channelType
+			);
+		});
 		// Client-egress relay: with local egress selected, sending a codex
 		// request while the relay channel is down would silently switch the
 		// egress IP back to NUG-direct. Fail loudly instead unless the user
 		// explicitly opted into the fallback.
 		if (usesLocalEgress(this.config) && meta.channelType === "codex") this.relayHeaders();
 		const delegate = this.createDelegate(meta);
-		this.activeMeta = meta;
-		this.activeDelegate = delegate;
+		if (!replay) {
+			this.activeMeta = meta;
+			this.activeDelegate = delegate;
+		}
 
 		// Image dedup: every history image is tagged with a content-hash `imageRef`.
 		// Only images whose ref the gateway has already acknowledged as cached are
 		// sent ref-only (payload stripped); all others keep their inline payload so
 		// the gateway can cache them and emit an `imageCacheAckEvent` we record.
 		//
-		// The agent loop reuses this same history array across turns and retries,
-		// so any stripped payload is restored once this attempt finishes (success,
-		// failure, or early close) to avoid leaving the persistent history empty.
-		//
-		// The history shape depends on the delegate: anthropic uses Messages-API
-		// image parts, codex/openai use OpenAI image parts. Dispatching on the
-		// delegate type ensures the dedup walker matches the actual shape.
-		const history = Array.isArray(params.history) ? params.history : undefined;
+		// Dispatch by delegate type, not channel name, to match the history shape.
+		const history = ownHistoryImages(params.history);
 		const confirmed = this.confirmedImageRefs;
 		const usesAnthropicHistory = delegate instanceof AnthropicProvider;
-		const dedupHistory = (h: unknown[]): DedupResult => {
-			if (usesAnthropicHistory) return dedupAnthropicHistoryImages(h, confirmed);
-			return dedupOpenAIHistoryImages(h, confirmed);
-		};
-		const restoreHistory = (h: unknown[], p: ImagePayloadMap): void => {
-			if (usesAnthropicHistory) restoreAnthropicHistoryImages(h, p);
-			else restoreOpenAIHistoryImages(h, p);
-		};
-		const dedup: DedupResult | undefined = history ? dedupHistory(history) : undefined;
-		let restored = false;
-		const restore = (): void => {
-			if (restored || !history || !dedup || dedup.stripped.size === 0) return;
-			restored = true;
-			restoreHistory(history, dedup.stripped);
-		};
-
+		const dedup = usesAnthropicHistory ? dedupAnthropicHistoryImages : dedupOpenAIHistoryImages;
+		const restore = usesAnthropicHistory
+			? restoreAnthropicHistoryImages
+			: restoreOpenAIHistoryImages;
+		const { stripped } = dedup(history, confirmed);
 		const runOnce = (): AsyncGenerator<ParsedStreamEvent> =>
 			this.filterModelCatalogEvents(
-				delegate.chat({ ...params, model: this.modelForDelegate(meta) }),
+				delegate.chat({ ...params, history, onRequestStart, model: this.modelForDelegate(meta) }),
 			);
 
 		let yielded = false;
-		let cacheMiss = false;
 		try {
 			for await (const event of runOnce()) {
 				yielded = true;
@@ -532,19 +550,11 @@ export class NugProvider implements ProviderAdapter {
 			// A cache miss can only occur before any stream event (the gateway
 			// rejects during body resolution). If we already streamed events, or
 			// nothing was stripped, propagate the error.
-			if (yielded || !dedup || dedup.stripped.size === 0 || !isImageCacheMissError(err)) {
-				throw err;
-			}
-			// The gateway no longer has these payloads: forget the confirmation so
-			// future turns resend them inline, restore the originals, and retry once.
-			for (const ref of dedup.stripped.keys()) confirmed.delete(ref);
-			cacheMiss = true;
+			if (yielded || !stripped.size || !isImageCacheMissError(err)) throw err;
+			for (const ref of stripped.keys()) confirmed.delete(ref);
 		} finally {
-			// Always restore stripped payloads so the reused history keeps full bytes.
-			restore();
+			if (stripped.size) restore(history, stripped);
 		}
-
-		if (!cacheMiss) return;
 
 		// Retry once with full inline payloads restored.
 		yield* runOnce();

@@ -22,7 +22,6 @@
  */
 
 import type { SubagentToolCallHeader } from "@frontend/lib/api";
-import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import {
 	handoffStreamingEditOrigin,
 	type StreamingEditOrigin,
@@ -38,13 +37,11 @@ import {
 	patchToolCallFields,
 	type SubagentActivityUpdate,
 } from "./vlist-live-patch";
+import { matchingToolOccurrences, type ToolBinding } from "./vlist-tool-occurrence";
 
 /** The four reflection families, each with its own suggestion `type` tag. */
 export type ReflectionKind =
-	| "danger_reflection"
-	| "plan_reflection"
-	| "task_reflection"
-	| "question_reflection";
+	"danger_reflection" | "plan_reflection" | "task_reflection" | "question_reflection";
 
 /** A reflection decision as delivered by `*_reflection_resolved`. */
 export type ReflectionDecision = "allow" | "deny" | "aborted" | "failed" | (string & {});
@@ -68,8 +65,10 @@ export type ReflectionDecision = "allow" | "deny" | "aborted" | "failed" | (stri
 export function toolStartedPatch(opts: {
 	streamingEditOrigin?: StreamingEditOrigin;
 	toolUseId: string;
-	/** The tool block the frame names (block-keyed protocol): only that block is patched. */
 	blockId?: string | null;
+	toolCallId?: string | null;
+	executionAttempt?: number;
+	messageId?: string;
 	streamStartedAt?: number;
 	streamCompletedAt?: number;
 	input?: Record<string, unknown>;
@@ -91,7 +90,7 @@ export function toolStartedPatch(opts: {
 	};
 	// Await-style tools carry their own timeout on the input; the header shows it.
 	if (typeof opts.input?.timeout === "number") fields._timeoutMs = opts.input.timeout;
-	return (messages) => patchToolCallFields(messages, opts.toolUseId, fields, opts.blockId);
+	return (messages) => patchToolCallFields(messages, opts.toolUseId, fields, opts);
 }
 
 /**
@@ -104,8 +103,10 @@ export function toolStartedPatch(opts: {
  */
 export function toolCompletedPatch(opts: {
 	toolUseId: string;
-	/** The tool block the frame names (block-keyed protocol): only that block is patched. */
 	blockId?: string | null;
+	toolCallId?: string | null;
+	executionAttempt?: number;
+	messageId?: string;
 	status: string;
 	output?: unknown;
 	durationMs?: number;
@@ -123,7 +124,7 @@ export function toolCompletedPatch(opts: {
 		_streamingOutput: undefined,
 		_structuredProgress: undefined,
 	};
-	return (messages) => patchToolCallFields(messages, opts.toolUseId, fields, opts.blockId);
+	return (messages) => patchToolCallFields(messages, opts.toolUseId, fields, opts);
 }
 
 /**
@@ -191,8 +192,9 @@ export function awaitAgentResolvedPatch(opts: {
  * `permission_request` → the card is waiting on the user.
  * Mirrors useNarratorChunksWS.ts:1608-1616.
  */
-export function permissionRequestedPatch(toolUseId: string): LivePatch {
-	return (messages) => patchToolCallFields(messages, toolUseId, { status: "pending" });
+export function permissionRequestedPatch(toolUseId: string, requestId?: string): LivePatch {
+	return (messages) =>
+		patchToolCallFields(messages, toolUseId, { status: "pending" }, { toolCallId: requestId });
 }
 
 /**
@@ -208,8 +210,8 @@ export function permissionRequestedPatch(toolUseId: string): LivePatch {
  * began arriving), and overwriting it here would restart the elapsed counter partway
  * through a call.
  */
-export function toolExecutingPatch(toolUseId: string): LivePatch {
-	return (messages) => patchToolCallFields(messages, toolUseId, { status: "running" });
+export function toolExecutingPatch(toolUseId: string, binding?: ToolBinding): LivePatch {
+	return (messages) => patchToolCallFields(messages, toolUseId, { status: "running" }, binding);
 }
 
 /**
@@ -219,24 +221,25 @@ export function toolExecutingPatch(toolUseId: string): LivePatch {
  */
 export function permissionResolvedPatch(opts: {
 	toolUseId: string;
+	requestId?: string;
 	decision?: "allow" | "deny";
 	updatedInput?: Record<string, unknown>;
 	feedbackText?: string;
 }): LivePatch | null {
-	if (opts.decision === "deny") {
-		return (messages) =>
-			patchToolCallFields(messages, opts.toolUseId, {
-				status: "fail",
-				permissionDenyMessage: opts.feedbackText?.trim() || null,
-			});
-	}
-	if (opts.decision !== "allow") return null;
+	if (opts.decision !== "allow" && opts.decision !== "deny") return null;
+	const fields =
+		opts.decision === "deny"
+			? {
+					status: "fail",
+					permissionDenyMessage: opts.feedbackText?.trim() || null,
+				}
+			: {
+					status: "running",
+					startedAt: Date.now(),
+					...(opts.updatedInput ? { inputJson: opts.updatedInput } : {}),
+				};
 	return (messages) =>
-		patchToolCallFields(messages, opts.toolUseId, {
-			status: "running",
-			startedAt: Date.now(),
-			...(opts.updatedInput ? { inputJson: opts.updatedInput } : {}),
-		});
+		patchToolCallFields(messages, opts.toolUseId, fields, { toolCallId: opts.requestId });
 }
 
 /**
@@ -251,23 +254,15 @@ export function backgroundTaskPatch(opts: {
 	return (messages) => {
 		// Legacy background-agent notifications can still be replayed. They are
 		// not the result of the launch tool and must not overwrite its receipt.
-		let updated: (typeof messages)[number][] | undefined;
-		for (const [index, row] of messages.entries()) {
-			const block = messageBody(row).find((b) => b.type === "tool_use" && b.id === opts.toolUseId);
-			const name =
-				block?.name ?? row.toolCalls?.find((c) => c.toolUseId === opts.toolUseId)?.toolName;
-			if (!name || name === "Agent" || name === "Task") continue;
-			const result = patchToolCallFields([row], opts.toolUseId, {
-				status: opts.status,
-				outputJson: [{ type: "text", text: opts.text }],
-				...(opts.status === "fail" ? { errorMessage: opts.text } : {}),
-			});
-			if (result.changed && result.messages[0]) {
-				updated ??= [...messages];
-				updated[index] = result.messages[0];
-			}
-		}
-		return { messages: updated ?? messages, changed: !!updated };
+		const targets = matchingToolOccurrences(messages, opts.toolUseId);
+		const name = targets[0]?.element?.name ?? targets[0]?.call?.toolName;
+		if (targets.length !== 1 || !name || name === "Agent" || name === "Task")
+			return { messages, changed: false };
+		return patchToolCallFields(messages, opts.toolUseId, {
+			status: opts.status,
+			outputJson: [{ type: "text", text: opts.text }],
+			...(opts.status === "fail" ? { errorMessage: opts.text } : {}),
+		});
 	};
 }
 

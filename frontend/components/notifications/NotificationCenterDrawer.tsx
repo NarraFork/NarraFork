@@ -2,11 +2,11 @@ import { Alert, Button, Drawer, Group, Loader, Stack, Tabs, Text } from "@mantin
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { NotificationListItem as NotificationListItemData } from "@shared/notification-center";
-import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { lazy, type RefObject, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHasKnowledgeReviewNotices } from "../../hooks/useKnowledge";
-import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
+import { navigateToChatRoom } from "../chat/chat-room-navigation";
 import { KnowledgeReviewNotices } from "./KnowledgeReviewNotices";
 import { NotificationListItem } from "./NotificationListItem";
 import {
@@ -16,12 +16,9 @@ import {
 	notificationNavigateTarget,
 } from "./types";
 import { useMarkNotificationsRead, useNotificationList } from "./useNotificationCenter";
+import { useNotificationDrawerNavigation } from "./useNotificationDrawerNavigation";
 
-const HumanAttentionInboxContent = lazy(() =>
-	import("../narrator/question/GlobalQuestionInbox").then((module) => ({
-		default: module.HumanAttentionInboxContent,
-	})),
-);
+const AttentionInbox = lazy(() => import("./AttentionInbox"));
 
 export interface NotificationCenterDrawerProps {
 	opened: boolean;
@@ -37,9 +34,10 @@ export function NotificationCenterDrawerBody({
 	initialTab = "activity",
 	summaryError,
 	onRetrySummary,
-}: NotificationCenterDrawerProps) {
+	backRef,
+}: NotificationCenterDrawerProps & { backRef: RefObject<(() => void) | null> }) {
 	const { t } = useTranslation("nav");
-	const navigate = useNavigate();
+	const router = useRouter();
 	const [tab, setTab] = useState<NotificationCenterTab>(initialTab);
 	// Mount on first visit, then retain form-local state and in-flight draft recovery until close.
 	const [visitedAttention, setVisitedAttention] = useState(initialTab === "attention");
@@ -54,7 +52,6 @@ export function NotificationCenterDrawerBody({
 	const markRead = useMarkNotificationsRead();
 	const showKnowledge = opened && tab === "activity" && filter === "all";
 	const hasKnowledgeNotices = useHasKnowledgeReviewNotices();
-	useMobileDrawerHistory(opened, onClose);
 	const activate = (item: NotificationListItemData) => {
 		if (item.readAt === null)
 			// A per-mutate observer callback is dropped on unmount. This promise outlives navigation.
@@ -63,9 +60,12 @@ export function NotificationCenterDrawerBody({
 			});
 		const target = notificationNavigateTarget(item);
 		if (!target) return;
-		if (target.type === "chat_room")
-			void navigate({ to: "/messages", search: { room: target.roomId } });
-		else void navigate({ to: "/narrators/$narratorId", params: { narratorId: target.narratorId } });
+		if (target.type === "chat_room") navigateToChatRoom(router, target.roomId);
+		else
+			void router.navigate({
+				to: "/narrators/$narratorId",
+				params: { narratorId: target.narratorId },
+			});
 		onClose();
 	};
 	// First page defines the displayed feed's boundary, never the browser clock or a later page.
@@ -94,7 +94,9 @@ export function NotificationCenterDrawerBody({
 				</Tabs.List>
 				<Tabs.Panel value="attention" pt="md" keepMounted>
 					<Suspense fallback={<Loader size="sm" />}>
-						{opened && visitedAttention && <HumanAttentionInboxContent onClose={onClose} />}
+						{opened && visitedAttention && (
+							<AttentionInbox onClose={onClose} active={tab === "attention"} backRef={backRef} />
+						)}
 					</Suspense>
 				</Tabs.Panel>
 				<Tabs.Panel value="activity" pt="md">
@@ -205,6 +207,7 @@ export function NotificationCenterDrawerBody({
 export function NotificationCenterDrawer(props: NotificationCenterDrawerProps) {
 	const { t } = useTranslation("nav");
 	const mobile = useMediaQuery("(max-width: 48em)");
+	const { backRef, onKeyDown } = useNotificationDrawerNavigation(props.opened, props.onClose);
 	return (
 		<Drawer
 			opened={props.opened}
@@ -212,11 +215,10 @@ export function NotificationCenterDrawer(props: NotificationCenterDrawerProps) {
 			position="right"
 			size={mobile ? "100%" : 600}
 			title={t("notificationCenter")}
-			onKeyDown={(event) => {
-				if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
-			}}
+			closeOnEscape={false}
+			onKeyDown={onKeyDown}
 		>
-			<NotificationCenterDrawerBody {...props} />
+			<NotificationCenterDrawerBody {...props} backRef={backRef} />
 		</Drawer>
 	);
 }

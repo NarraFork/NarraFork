@@ -11,16 +11,16 @@ import {
 	executorPublishedFilename,
 } from "../shared/executor";
 import {
-	type MirrorSnapshot,
 	mirrorAssetsForTarget,
+	type MirrorSnapshot,
 	parseMirrorSnapshot,
 } from "../shared/independent-update-mirror";
 import {
 	createRelayReady,
 	RELAY_TTL_MS,
-	type RelayReadyManifest,
 	relayObjectPath,
 	relayReadyDirectory,
+	type RelayReadyManifest,
 	relayReadyPath,
 } from "../shared/mirror-relay";
 import { UPDATE_INDEX_PLATFORMS } from "../shared/update-index-types";
@@ -421,28 +421,31 @@ test("signed v2 relay streams full binaries, retains v1 availability and restart
 	}
 });
 
-test.each([
-	4, 5,
-])("signed v2 relay rejects %i × 4GiB plus metadata over 16GiB before fetching any asset or publishing", async (count) => {
-	const ctx = await setup();
-	try {
-		const staged = await stage(ctx, { overBudget: count });
-		expect(parseMirrorSnapshot(staged.snapshot, repository).assets).toEqual(staged.snapshot.assets);
-		expect(
-			staged.snapshot.assets.reduce((sum, a) => sum + a.size, staged.manifest.payload.size),
-		).toBeGreaterThan(16 * 1024 ** 3);
-		const start = ctx.dav.requests.length;
-		expect(await pollUntilSeen(ctx)).toEqual({ committed: 0, failed: 1 });
-		const objectGets = ctx.dav.requests
-			.slice(start)
-			.filter((r) => r.method === "GET" && r.path.includes("/objects/"));
-		expect(objectGets.map((r) => r.path)).toEqual([staged.payloadPath]);
-		expect((await ctx.app.request(`${root}/index`)).status).toBe(404);
-		expect(await ctx.storage.listFiles("mirror-objects")).toEqual([]);
-	} finally {
-		await ctx.close();
-	}
-});
+test.each([4, 5])(
+	"signed v2 relay rejects %i × 4GiB plus metadata over 16GiB before fetching any asset or publishing",
+	async (count) => {
+		const ctx = await setup();
+		try {
+			const staged = await stage(ctx, { overBudget: count });
+			expect(parseMirrorSnapshot(staged.snapshot, repository).assets).toEqual(
+				staged.snapshot.assets,
+			);
+			expect(
+				staged.snapshot.assets.reduce((sum, a) => sum + a.size, staged.manifest.payload.size),
+			).toBeGreaterThan(16 * 1024 ** 3);
+			const start = ctx.dav.requests.length;
+			expect(await pollUntilSeen(ctx)).toEqual({ committed: 0, failed: 1 });
+			const objectGets = ctx.dav.requests
+				.slice(start)
+				.filter((r) => r.method === "GET" && r.path.includes("/objects/"));
+			expect(objectGets.map((r) => r.path)).toEqual([staged.payloadPath]);
+			expect((await ctx.app.request(`${root}/index`)).status).toBe(404);
+			expect(await ctx.storage.listFiles("mirror-objects")).toEqual([]);
+		} finally {
+			await ctx.close();
+		}
+	},
+);
 
 test("signed relay admits one 4GiB binary plus metadata but never commits a truncated stream", async () => {
 	let binaryPath = "";

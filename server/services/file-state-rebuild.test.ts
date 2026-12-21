@@ -33,6 +33,7 @@ import {
 import type { AgentConfig, AgentToolUse } from "../lib/agent/types";
 import { generateId } from "../lib/id";
 import { settings } from "../lib/settings";
+import { ROW_TARGET } from "../lib/tool-execution-plan-storage";
 import {
 	allowRetainedFileHistoryForTests,
 	retainFileHistoryForTests,
@@ -51,11 +52,14 @@ import {
 	normalizeDeviceFileIdentity,
 	type OrderedToolCall,
 	queryOrderedToolCalls,
-	ReplayDivergedError,
 	rebuildDeviceFileStatesExcluding,
 	rebuildDeviceFileStatesUpToSeq,
+	ReplayDivergedError,
 } from "./file-state-rebuild";
-import { reconstructToolExecutionTarget } from "./narrator-persistence";
+import {
+	reconstructToolExecutionTarget,
+	reconstructToolExecutionTargets,
+} from "./narrator-persistence";
 import { narratorService } from "./narrator-service";
 import { TOOL_CALL_RERUN_RESET_FIELDS } from "./narrator-session";
 import { readSpecFile, writeSpecFile } from "./spec-vfs-service";
@@ -548,17 +552,19 @@ describe("tool execution target persistence", () => {
 			},
 		});
 		if (!stored) throw new Error("Persisted execution target was not found");
-		expect(stored).toEqual({
+		expect(stored as Record<string, unknown>).toEqual({
 			executionDeviceId: "remote-a",
 			executionCwd: "/remote/work",
 			executionPathFlavor: "posix",
 			resolvedFilePath: "/remote/work/.narrafork/plan.md",
 			canonicalFilePath: "/remote/work/.narrafork/plan.md",
 			runtimeGeneration: 7,
+			// The secondary target is not one the flat columns describe, so the value stays whole.
 			executionTargetsJson: [redirectedTarget, secondaryTarget],
 			deviceSelectionSource: "session_default",
 		});
 		expect(reconstructToolExecutionTarget(stored)).toEqual(redirectedTarget);
+		expect(reconstructToolExecutionTargets(stored)).toEqual([redirectedTarget, secondaryTarget]);
 		const detail = await narratorService.getToolCallDetail(narratorId, toolUseId);
 		expect(detail.executionTarget).toEqual(redirectedTarget);
 		expect(detail.executionTargets).toEqual([redirectedTarget, secondaryTarget]);
@@ -742,6 +748,98 @@ describe("tool execution target persistence", () => {
 				(endpoint) => endpoint.operation,
 			),
 		).toEqual(["read"]);
+	});
+
+	test("a plan freeze stores the primary target as a marker the flat columns expand", async () => {
+		// The flat columns already describe the primary target, so the JSON column keeps only
+		// the plan's shape and the targets they do not describe (tool-execution-plan-storage.ts).
+		const cwd = mkdtempSync(join(tmpdir(), "nf-plan-compact-"));
+		tempDirs.push(cwd);
+		const narratorId = await createNarrator(cwd);
+		const toolUseId = await addInitializingToolCall(narratorId);
+		const primary = {
+			deviceId: "local",
+			backendKind: "local" as const,
+			cwd,
+			resolvedFilePath: join(cwd, "note.md"),
+			selectionSource: "explicit" as const,
+		};
+		const secondary = {
+			deviceId: "dev_other",
+			backendKind: "remote" as const,
+			cwd: "/srv",
+			selectionSource: "explicit" as const,
+		};
+		// A multi-endpoint plan with another target is stored whole (an older build would
+		// otherwise read only the target that survived)…
+		const multiToolUseId = await addInitializingToolCall(narratorId);
+		const multi = {
+			kind: "multi" as const,
+			primaryKey: "primary",
+			endpoints: [
+				{ key: "secondary", operation: "read" as const, target: secondary },
+				{ key: "primary", operation: "write" as const, target: primary },
+			],
+		};
+		await narratorService.updateToolCallExecutionPlan(narratorId, multiToolUseId, multi);
+		const multiRow = await db.query.narratorToolCalls.findFirst({
+			where: and(
+				eq(narratorToolCalls.narratorId, narratorId),
+				eq(narratorToolCalls.toolUseId, multiToolUseId),
+			),
+			columns: { executionTargetsJson: true },
+		});
+		expect(JSON.stringify(multiRow?.executionTargetsJson)).not.toContain(`"${ROW_TARGET}"`);
+
+		// …while a single-endpoint plan keeps only its shape.
+		await narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
+			kind: "single",
+			primaryKey: "primary",
+			endpoints: [{ key: "primary", operation: "write", target: primary }],
+		});
+
+		const row = await db.query.narratorToolCalls.findFirst({
+			where: and(
+				eq(narratorToolCalls.narratorId, narratorId),
+				eq(narratorToolCalls.toolUseId, toolUseId),
+			),
+		});
+		if (!row) throw new Error("tool call row missing");
+		const stored = row.executionTargetsJson as unknown as {
+			endpoints: Array<{ key: string; operation: string; target: unknown }>;
+		};
+		expect(stored.endpoints).toEqual([{ key: "primary", operation: "write", target: ROW_TARGET }]);
+
+		const lexicalPath = join(cwd, "note.md");
+		expect(reconstructToolExecutionTargets(row)).toEqual([
+			{
+				deviceId: "local",
+				backendKind: "local",
+				cwd,
+				lexicalPath,
+				resolvedFilePath: lexicalPath,
+				selectionSource: "explicit",
+			},
+		]);
+
+		// Re-writing the same plan after approval compares the expanded routing: no change.
+		await db
+			.update(narratorToolCalls)
+			.set({ status: "pending" })
+			.where(eq(narratorToolCalls.id, row.id));
+		await narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
+			kind: "single",
+			primaryKey: "primary",
+			endpoints: [{ key: "primary", operation: "write", target: primary }],
+		});
+		// …while escalating its operation is still a routing change.
+		await expect(
+			narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
+				kind: "single",
+				primaryKey: "primary",
+				endpoints: [{ key: "primary", operation: "execute", target: primary }],
+			}),
+		).rejects.toThrow("cannot change after permission handling has begun");
 	});
 
 	test("a spec Edit survives the real freeze → taskReflection → execute PLAN sequence", async () => {
@@ -931,7 +1029,7 @@ describe("tool execution target persistence", () => {
 					kind: "single",
 					primaryKey: "primary",
 					endpoints: [null, { key: "primary", operation: "write", target }],
-					// biome-ignore lint/suspicious/noExplicitAny: deliberately malformed stored JSON
+					// deliberately malformed stored JSON
 				} as any,
 			})
 			.where(

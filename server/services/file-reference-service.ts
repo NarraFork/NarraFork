@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type ReadQueryOptions, readQueryFirst } from "@server/db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "@server/db/worker-read";
 import {
 	FILE_PANEL_PAGE_BYTES,
 	FILE_REFERENCE_READ_CONCURRENCY,
@@ -1042,9 +1042,8 @@ const productionDependencies: FileReferenceDependencies = {
 		const runtime = scope.runtimePolicy;
 		if (runtime) {
 			if (!runtime.allowedTools.has("Read")) return "deny";
-			const { integrationResourceBindingService } = await import(
-				"./integration-resource-binding-service"
-			);
+			const { integrationResourceBindingService } =
+				await import("./integration-resource-binding-service");
 			const binding =
 				context.target.deviceId === "local"
 					? null
@@ -1053,9 +1052,9 @@ const productionDependencies: FileReferenceDependencies = {
 				context.target.deviceId === "local"
 					? "host"
 					: binding?.sourceType === "oauth_client" &&
-							binding.sourceId === runtime.clientId &&
-							binding.authorityType === "oauth_grant" &&
-							binding.authorityId === runtime.grantId
+						  binding.sourceId === runtime.clientId &&
+						  binding.authorityType === "oauth_grant" &&
+						  binding.authorityId === runtime.grantId
 						? "selfRegistered"
 						: "global";
 			if (runtime.policy.deviceAccess[deviceClass] === "denied") return "deny";
@@ -1075,9 +1074,8 @@ const productionDependencies: FileReferenceDependencies = {
 			context.paths.flavor === "windows" ? path.replaceAll("\\", "/").toLowerCase() : path
 		).split("/");
 		if (segments.some((part) => [".ssh", ".aws", ".gnupg", ".kube"].includes(part))) return true;
-		const { isSecretHomeRelativePath, isSecretPlatformPath, isSecretUserPath } = await import(
-			"../lib/fs-secret-paths"
-		);
+		const { isSecretHomeRelativePath, isSecretPlatformPath, isSecretUserPath } =
+			await import("../lib/fs-secret-paths");
 		const nf = segments.indexOf(".narrafork");
 		if (nf >= 0 && isSecretHomeRelativePath(segments.slice(nf + 1))) return true;
 		if (context.backend.kind === "remote") return false;
@@ -1097,9 +1095,8 @@ const productionDependencies: FileReferenceDependencies = {
 		);
 	},
 	async decode(bytes) {
-		const { looksBinary, detectFileEncoding, decodeFileBytesAs } = await import(
-			"../lib/agent/tools/encoding"
-		);
+		const { looksBinary, detectFileEncoding, decodeFileBytesAs } =
+			await import("../lib/agent/tools/encoding");
 		if (looksBinary(bytes)) throw failure("BINARY", "Only text files can be referenced", 415);
 		// The source is already capped at 1 MiB. Use the same complete bounded input as
 		// /fs/edit-source: prefix-only detection can choose UTF-8 for an ASCII prefix of
@@ -1183,9 +1180,8 @@ export async function authorizeEditorReferenceContext(
 			throw failure("FORBIDDEN", "Narrator is read-only", 403);
 		const runtime = scope.runtimePolicy;
 		if (runtime) {
-			const { integrationResourceBindingService } = await import(
-				"./integration-resource-binding-service"
-			);
+			const { integrationResourceBindingService } =
+				await import("./integration-resource-binding-service");
 			const binding =
 				deviceId === "local"
 					? null
@@ -1194,9 +1190,9 @@ export async function authorizeEditorReferenceContext(
 				deviceId === "local"
 					? "host"
 					: binding?.sourceType === "oauth_client" &&
-							binding.sourceId === runtime.clientId &&
-							binding.authorityType === "oauth_grant" &&
-							binding.authorityId === runtime.grantId
+						  binding.sourceId === runtime.clientId &&
+						  binding.authorityType === "oauth_grant" &&
+						  binding.authorityId === runtime.grantId
 						? "selfRegistered"
 						: "global";
 			if (

@@ -31,8 +31,8 @@ import {
 import {
 	type PluginLifecycleRevokeCoordinatorLike,
 	PluginManager,
-	type PluginRuntimeSupervisorLike,
 	pluginManager,
+	type PluginRuntimeSupervisorLike,
 } from "@server/services/plugin-manager";
 import { PluginPermissionStore } from "@server/services/plugin-permission-store";
 import {
@@ -507,115 +507,115 @@ describe("PluginManager", () => {
 			await manager.shutdown();
 		}
 	});
-	test.each([
-		"uninitialized",
-		"metadata-read-failure",
-	] as const)("shutdown still exits real processes and drains actual StateStore callbacks (%s)", async (mode) => {
-		const root = await makeTempRoot();
-		const writing = deferred();
-		const release = deferred();
-		let delayWrites = false;
-		const stateStore = new PluginStateStore({
-			root,
-			renameFile: async (from, to) => {
-				if (delayWrites) {
-					writing.resolve();
-					await release.promise;
+	test.each(["uninitialized", "metadata-read-failure"] as const)(
+		"shutdown still exits real processes and drains actual StateStore callbacks (%s)",
+		async (mode) => {
+			const root = await makeTempRoot();
+			const writing = deferred();
+			const release = deferred();
+			let delayWrites = false;
+			const stateStore = new PluginStateStore({
+				root,
+				renameFile: async (from, to) => {
+					if (delayWrites) {
+						writing.resolve();
+						await release.promise;
+					}
+					await rename(from, to);
+				},
+			});
+			const supervisor = new RuntimeSupervisor();
+			const manager = new PluginManager({ root, stateStore, runtimeSupervisor: supervisor });
+			let closing: Promise<void> | undefined;
+			drainBeforeCleanup.push(async () => {
+				release.resolve();
+				await supervisor.shutdown().catch(() => {});
+				await closing?.catch(() => {});
+			});
+			if (mode === "metadata-read-failure") await manager.initialize();
+			const pluginId = "com.example.runtime";
+			await stateStore.upsert(createPluginStateRecord(pluginId));
+			const internal = manager as unknown as {
+				handleRuntimeStateChange(
+					id: string,
+					event: {
+						runtime: ReturnType<RuntimeSupervisor["register"]>;
+						diagnostics: RuntimeDiagnostics;
+						state: string;
+					},
+				): Promise<void>;
+			};
+			let observe = false;
+			const cwd = fileURLToPath(new URL("../../fixtures/plugins/runtime", import.meta.url));
+			const runtime = supervisor.register({
+				pluginId,
+				version: "1.0.0",
+				cwd,
+				command: [process.execPath, join(cwd, "fixture.ts"), "normal"],
+				runnerOptions: { allowUnboundedResourceUsage: true },
+				onStateChange(state) {
+					if (!observe) return;
+					void internal
+						.handleRuntimeStateChange(pluginId, {
+							runtime,
+							diagnostics: runtime.getDiagnostics(),
+							state,
+						})
+						.catch(() => {});
+				},
+			});
+			await supervisor.start(pluginId);
+			const pid = runtime.pid;
+			const exited = Promise.withResolvers<void>();
+			const shutdown = supervisor.shutdown.bind(supervisor);
+			const shutdownSpy = spyOn(supervisor, "shutdown").mockImplementation(() => {
+				const pending = shutdown();
+				void pending.then(exited.resolve, exited.reject);
+				return pending;
+			});
+			let restoreRead = () => {};
+			const metadataError = new Error("state metadata read failed");
+			try {
+				observe = true;
+				delayWrites = true;
+				await runtime.drain();
+				await writing.promise; // An actual atomic StateStore rename is now held by the callback.
+				if (mode === "metadata-read-failure") {
+					const read = spyOn(stateStore, "listStates").mockRejectedValueOnce(metadataError);
+					restoreRead = () => read.mockRestore();
 				}
-				await rename(from, to);
-			},
-		});
-		const supervisor = new RuntimeSupervisor();
-		const manager = new PluginManager({ root, stateStore, runtimeSupervisor: supervisor });
-		let closing: Promise<void> | undefined;
-		drainBeforeCleanup.push(async () => {
-			release.resolve();
-			await supervisor.shutdown().catch(() => {});
-			await closing?.catch(() => {});
-		});
-		if (mode === "metadata-read-failure") await manager.initialize();
-		const pluginId = "com.example.runtime";
-		await stateStore.upsert(createPluginStateRecord(pluginId));
-		const internal = manager as unknown as {
-			handleRuntimeStateChange(
-				id: string,
-				event: {
-					runtime: ReturnType<RuntimeSupervisor["register"]>;
-					diagnostics: RuntimeDiagnostics;
-					state: string;
-				},
-			): Promise<void>;
-		};
-		let observe = false;
-		const cwd = fileURLToPath(new URL("../../fixtures/plugins/runtime", import.meta.url));
-		const runtime = supervisor.register({
-			pluginId,
-			version: "1.0.0",
-			cwd,
-			command: [process.execPath, join(cwd, "fixture.ts"), "normal"],
-			runnerOptions: { allowUnboundedResourceUsage: true },
-			onStateChange(state) {
-				if (!observe) return;
-				void internal
-					.handleRuntimeStateChange(pluginId, {
-						runtime,
-						diagnostics: runtime.getDiagnostics(),
-						state,
-					})
-					.catch(() => {});
-			},
-		});
-		await supervisor.start(pluginId);
-		const pid = runtime.pid;
-		const exited = Promise.withResolvers<void>();
-		const shutdown = supervisor.shutdown.bind(supervisor);
-		const shutdownSpy = spyOn(supervisor, "shutdown").mockImplementation(() => {
-			const pending = shutdown();
-			void pending.then(exited.resolve, exited.reject);
-			return pending;
-		});
-		let restoreRead = () => {};
-		const metadataError = new Error("state metadata read failed");
-		try {
-			observe = true;
-			delayWrites = true;
-			await runtime.drain();
-			await writing.promise; // An actual atomic StateStore rename is now held by the callback.
-			if (mode === "metadata-read-failure") {
-				const read = spyOn(stateStore, "listStates").mockRejectedValueOnce(metadataError);
-				restoreRead = () => read.mockRestore();
+				let settled = false;
+				closing = manager.shutdown();
+				void closing.then(
+					() => {
+						settled = true;
+					},
+					() => {
+						settled = true;
+					},
+				);
+				await exited.promise;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				expect(shutdownSpy).toHaveBeenCalledTimes(1);
+				expect(() => process.kill(pid as number, 0)).toThrow();
+				expect(settled).toBe(false);
+				release.resolve();
+				if (mode === "metadata-read-failure") await expect(closing).rejects.toBe(metadataError);
+				else await expect(closing).resolves.toBeUndefined();
+				expect(settled).toBe(true);
+				const persisted = JSON.parse(await readFile(stateStore.statePath, "utf8"));
+				// Persistence deliberately maps a stopped runtime to the existing inactive business state.
+				expect(persisted.plugins[pluginId].runtimeState).toBe("inactive");
+				expect(persisted.plugins[pluginId].runtimeGeneration).toBe(runtime.generation);
+			} finally {
+				release.resolve();
+				restoreRead();
+				await closing?.catch(() => {});
+				await supervisor.shutdown().catch(() => {});
+				shutdownSpy.mockRestore();
 			}
-			let settled = false;
-			closing = manager.shutdown();
-			void closing.then(
-				() => {
-					settled = true;
-				},
-				() => {
-					settled = true;
-				},
-			);
-			await exited.promise;
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(shutdownSpy).toHaveBeenCalledTimes(1);
-			expect(() => process.kill(pid as number, 0)).toThrow();
-			expect(settled).toBe(false);
-			release.resolve();
-			if (mode === "metadata-read-failure") await expect(closing).rejects.toBe(metadataError);
-			else await expect(closing).resolves.toBeUndefined();
-			expect(settled).toBe(true);
-			const persisted = JSON.parse(await readFile(stateStore.statePath, "utf8"));
-			// Persistence deliberately maps a stopped runtime to the existing inactive business state.
-			expect(persisted.plugins[pluginId].runtimeState).toBe("inactive");
-			expect(persisted.plugins[pluginId].runtimeGeneration).toBe(runtime.generation);
-		} finally {
-			release.resolve();
-			restoreRead();
-			await closing?.catch(() => {});
-			await supervisor.shutdown().catch(() => {});
-			shutdownSpy.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("propagates unconfirmed supervisor cleanup instead of reporting clean shutdown", async () => {
 		const root = await makeTempRoot();
@@ -627,48 +627,48 @@ describe("PluginManager", () => {
 		};
 		await expect(manager.shutdown()).rejects.toThrow("resource exit unconfirmed");
 	});
-	test.each([
-		false,
-		true,
-	])("production frame options preserve ordinary and mixed plugins (%s)", async (mixed) => {
-		const root = await makeTempRoot();
-		const supervisor = new FakeSupervisor();
-		const manager = new PluginManager({
-			root: join(root, "plugins"),
-			disabled: false,
-			runtimeSupervisor: supervisor,
-		});
-		const settle = trackRuntimeLifecycle(manager);
-		try {
-			const source = await makePackage(root, `com.example.frames-${mixed}`, (manifest) => {
-				if (!mixed) return;
-				const contributes = manifest.contributes as Record<string, unknown>;
-				contributes.tools = [
-					{
-						id: "echo",
-						title: "Echo",
-						execution: "server",
-						inputSchema: { type: "object", properties: { text: { type: "string" } } },
-					},
-				];
-				contributes.providers = [{ id: "model", title: "Model" }];
-				(manifest.permissions as Record<string, unknown>).host = [
-					"provider.register",
-					"provider.use",
-				];
+	test.each([false, true])(
+		"production frame options preserve ordinary and mixed plugins (%s)",
+		async (mixed) => {
+			const root = await makeTempRoot();
+			const supervisor = new FakeSupervisor();
+			const manager = new PluginManager({
+				root: join(root, "plugins"),
+				disabled: false,
+				runtimeSupervisor: supervisor,
 			});
-			const installed = await manager.install(source);
-			await manager.enable(installed.pluginId);
-			await manager.activate(installed.pluginId);
-			const options = supervisor.get(installed.pluginId)?.options;
-			expect(options).toBeDefined();
-			expect(options?.maxFrameBytes).toBe(mixed ? PLUGIN_TOOL_OUTPUT_FRAME_MAX_BYTES : undefined);
-			expect(options?.maxOutboundFrameBytes).toBe(mixed ? PROVIDER_REQUEST_MAX_BYTES : undefined);
-		} finally {
-			await manager.shutdown();
-			await settle();
-		}
-	});
+			const settle = trackRuntimeLifecycle(manager);
+			try {
+				const source = await makePackage(root, `com.example.frames-${mixed}`, (manifest) => {
+					if (!mixed) return;
+					const contributes = manifest.contributes as Record<string, unknown>;
+					contributes.tools = [
+						{
+							id: "echo",
+							title: "Echo",
+							execution: "server",
+							inputSchema: { type: "object", properties: { text: { type: "string" } } },
+						},
+					];
+					contributes.providers = [{ id: "model", title: "Model" }];
+					(manifest.permissions as Record<string, unknown>).host = [
+						"provider.register",
+						"provider.use",
+					];
+				});
+				const installed = await manager.install(source);
+				await manager.enable(installed.pluginId);
+				await manager.activate(installed.pluginId);
+				const options = supervisor.get(installed.pluginId)?.options;
+				expect(options).toBeDefined();
+				expect(options?.maxFrameBytes).toBe(mixed ? PLUGIN_TOOL_OUTPUT_FRAME_MAX_BYTES : undefined);
+				expect(options?.maxOutboundFrameBytes).toBe(mixed ? PROVIDER_REQUEST_MAX_BYTES : undefined);
+			} finally {
+				await manager.shutdown();
+				await settle();
+			}
+		},
+	);
 
 	test("canonicalizes an aliased temporary parent before scanning fixture packages", async () => {
 		const parent = await makeTempRoot();
@@ -694,50 +694,49 @@ describe("PluginManager", () => {
 
 	// This exercises production catalog compatibility decisions for every host OS,
 	// not native filesystem/runner behavior (the hosted matrix covers those).
-	test.each([
-		"linux",
-		"darwin",
-		"win32",
-	] as const)("fixture manifests support the %s host and still reject a different OS", async (hostOS) => {
-		const root = await makeTempRoot();
-		const original = Object.getOwnPropertyDescriptor(process, "platform");
-		if (!original) throw new Error("Missing process.platform descriptor");
-		try {
-			Object.defineProperty(process, "platform", { ...original, value: hostOS });
-			const supervisor = new FakeSupervisor();
-			const manager = new PluginManager({
-				root: join(root, "plugins"),
-				disabled: false,
-				runtimeSupervisor: supervisor,
-			});
-			const matching = await makePackage(root, `com.example.matching-${hostOS}`);
-			const manifest = JSON.parse(await readFile(join(matching, "manifest.json"), "utf8"));
-			expect(manifest.engine.os).toEqual([hostOS]);
-			expect(manifest.engine.arch).toEqual([process.arch]);
-			const installed = await manager.install(matching);
-			expect(installed.compatibility).toBe("compatible");
-			await manager.enable(installed.pluginId);
-			expect((await manager.getStatus(installed.pluginId))?.desiredState).toBe("enabled");
-			const mismatching = await makePackage(
-				root,
-				`com.example.mismatching-${hostOS}`,
-				(manifest) => {
-					(manifest.engine as Record<string, unknown>).os = [
-						hostOS === "linux" ? "darwin" : "linux",
-					];
-				},
-			);
-			const incompatible = await manager.install(mismatching);
-			expect(incompatible.compatibility).toBe("incompatible");
-			await expect(manager.enable(incompatible.pluginId)).rejects.toMatchObject({
-				code: "PLUGIN_INCOMPATIBLE",
-			});
-			expect((await manager.getStatus(incompatible.pluginId))?.desiredState).toBe("disabled");
-			expect(supervisor.startCount.size).toBe(0);
-		} finally {
-			Object.defineProperty(process, "platform", original);
-		}
-	});
+	test.each(["linux", "darwin", "win32"] as const)(
+		"fixture manifests support the %s host and still reject a different OS",
+		async (hostOS) => {
+			const root = await makeTempRoot();
+			const original = Object.getOwnPropertyDescriptor(process, "platform");
+			if (!original) throw new Error("Missing process.platform descriptor");
+			try {
+				Object.defineProperty(process, "platform", { ...original, value: hostOS });
+				const supervisor = new FakeSupervisor();
+				const manager = new PluginManager({
+					root: join(root, "plugins"),
+					disabled: false,
+					runtimeSupervisor: supervisor,
+				});
+				const matching = await makePackage(root, `com.example.matching-${hostOS}`);
+				const manifest = JSON.parse(await readFile(join(matching, "manifest.json"), "utf8"));
+				expect(manifest.engine.os).toEqual([hostOS]);
+				expect(manifest.engine.arch).toEqual([process.arch]);
+				const installed = await manager.install(matching);
+				expect(installed.compatibility).toBe("compatible");
+				await manager.enable(installed.pluginId);
+				expect((await manager.getStatus(installed.pluginId))?.desiredState).toBe("enabled");
+				const mismatching = await makePackage(
+					root,
+					`com.example.mismatching-${hostOS}`,
+					(manifest) => {
+						(manifest.engine as Record<string, unknown>).os = [
+							hostOS === "linux" ? "darwin" : "linux",
+						];
+					},
+				);
+				const incompatible = await manager.install(mismatching);
+				expect(incompatible.compatibility).toBe("incompatible");
+				await expect(manager.enable(incompatible.pluginId)).rejects.toMatchObject({
+					code: "PLUGIN_INCOMPATIBLE",
+				});
+				expect((await manager.getStatus(incompatible.pluginId))?.desiredState).toBe("disabled");
+				expect(supervisor.startCount.size).toBe(0);
+			} finally {
+				Object.defineProperty(process, "platform", original);
+			}
+		},
+	);
 
 	test("the production singleton wires the shared provider catalog refresher", () => {
 		// Injection-based lifecycle tests explicitly supply this dependency. The exported

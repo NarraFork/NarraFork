@@ -133,78 +133,71 @@ describe("main shutdown wiring without booting the server", () => {
 		["postgres", true],
 		["sqlite", false],
 		["postgres", false],
-	] as const)("%s startup with reader admission=%s schedules maintenance only once on SQLite", async (backend, admitted) => {
-		const maintenanceStart = main.lastIndexOf(
-			'if (activeDatabaseBackend === "sqlite") {',
-			main.indexOf('startTeamDatabaseMaintenance("status"'),
-		);
-		const maintenanceEnd = main.indexOf("\n}\n\nconst databaseStartup =", maintenanceStart);
-		expect(maintenanceStart).toBeGreaterThanOrEqual(0);
-		expect(maintenanceEnd).toBeGreaterThan(maintenanceStart);
-		const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-			`async function start() { ${main.slice(maintenanceStart, maintenanceEnd)} }`,
-		);
-		const cleanup = mock(async () => {});
-		const rebuild = mock(async () => {});
-		const migrate = mock(async () => {});
-		const retention = mock(() => {});
-		const clearedBackfill = mock(() => {});
-		const blobsBackfill = mock(() => {});
-		const toolOutputsBackfill = mock(() => {});
-		const initialize = new Function(
-			"activeDatabaseBackend",
-			"startTeamDatabaseMaintenance",
-			"retireLegacyChapterResources",
-			"scheduleProjectIndexRebuild",
-			"migrateAggregationsOnStartup",
-			"logger",
-			"narratorRecovery",
-			"httpLifecycle",
-			"startTableRetentionMaintenance",
-			"startToolOutputClearedBackfill",
-			"startNarratorContextBlobsBackfill",
-			"startToolOutputsBackfill",
-			`${code}\nreturn start;`,
-		)(
-			backend,
-			() => {},
-			cleanup,
-			rebuild,
-			migrate,
-			{ warn() {} },
-			Promise.resolve(),
-			{ accepting: true },
-			retention,
-			clearedBackfill,
-			blobsBackfill,
-			toolOutputsBackfill,
-		) as () => Promise<void>;
-		const startup = createDatabaseReaderStartup({
-			readiness: {
-				state: admitted
-					? { status: "ready" }
-					: { status: "failed", code: "DB_READERS_UNAVAILABLE" },
-				wait: async () => (admitted ? { ok: true } : { ok: false, code: "DB_READERS_UNAVAILABLE" }),
-			},
-			initialize,
-			onUnavailable: () => {},
-			onError: (error) => {
-				throw error;
-			},
-		});
-		await startup.start();
-		startup.stop();
-		for (const operation of [
-			cleanup,
-			rebuild,
-			migrate,
-			retention,
-			clearedBackfill,
-			blobsBackfill,
-			toolOutputsBackfill,
-		])
-			expect(operation).toHaveBeenCalledTimes(backend === "sqlite" && admitted ? 1 : 0);
-	});
+	] as const)(
+		"%s startup with reader admission=%s schedules maintenance only once on SQLite",
+		async (backend, admitted) => {
+			const maintenanceStart = main.lastIndexOf(
+				'if (activeDatabaseBackend === "sqlite") {',
+				main.indexOf('startTeamDatabaseMaintenance("status"'),
+			);
+			const maintenanceEnd = main.indexOf("\n}\n\nconst databaseStartup =", maintenanceStart);
+			expect(maintenanceStart).toBeGreaterThanOrEqual(0);
+			expect(maintenanceEnd).toBeGreaterThan(maintenanceStart);
+			const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+				`async function start() { ${main.slice(maintenanceStart, maintenanceEnd)} }`,
+			);
+			const cleanup = mock(async () => {});
+			const rebuild = mock(async () => {});
+			const migrate = mock(async () => {});
+			const retention = mock(() => {});
+			const blobsBackfill = mock(() => {});
+			const planCompaction = mock(() => {});
+			const initialize = new Function(
+				"activeDatabaseBackend",
+				"startTeamDatabaseMaintenance",
+				"retireLegacyChapterResources",
+				"scheduleProjectIndexRebuild",
+				"migrateAggregationsOnStartup",
+				"logger",
+				"narratorRecovery",
+				"httpLifecycle",
+				"startTableRetentionMaintenance",
+				"startNarratorContextBlobsBackfill",
+				"startExecutionPlanCompaction",
+				`${code}\nreturn start;`,
+			)(
+				backend,
+				() => {},
+				cleanup,
+				rebuild,
+				migrate,
+				{ warn() {} },
+				Promise.resolve(),
+				{ accepting: true },
+				retention,
+				blobsBackfill,
+				planCompaction,
+			) as () => Promise<void>;
+			const startup = createDatabaseReaderStartup({
+				readiness: {
+					state: admitted
+						? { status: "ready" }
+						: { status: "failed", code: "DB_READERS_UNAVAILABLE" },
+					wait: async () =>
+						admitted ? { ok: true } : { ok: false, code: "DB_READERS_UNAVAILABLE" },
+				},
+				initialize,
+				onUnavailable: () => {},
+				onError: (error) => {
+					throw error;
+				},
+			});
+			await startup.start();
+			startup.stop();
+			for (const operation of [cleanup, rebuild, migrate, retention, blobsBackfill, planCompaction])
+				expect(operation).toHaveBeenCalledTimes(backend === "sqlite" && admitted ? 1 : 0);
+		},
+	);
 	test("shutdown cancels reader startup before stopping its producers", () => {
 		const stop = main.indexOf(
 			"databaseStartup.stop();",
@@ -226,68 +219,69 @@ describe("main shutdown wiring without booting the server", () => {
 		for (const producerOutcome of ["ok", "failed"] as const) {
 			const outcomes =
 				reason === "signal" ? (["ok", "failed", "timeout"] as const) : (["ok"] as const);
-			test.each(
-				outcomes,
-			)(`${reason} cleanup with producer outcome ${producerOutcome} handles recovery preparation %s`, async (outcome) => {
-				const prepareStart = shutdown.indexOf("httpLifecycle.abortAll();");
-				const prepareEnd = shutdown.indexOf("const shutdownRequestId", prepareStart);
-				const cleanupStart = shutdown.indexOf("if (!options.skipBashProcessKill)");
-				const cleanupEnd = shutdown.indexOf('await step("integrityProbe.cancel"', cleanupStart);
-				expect(prepareStart).toBeGreaterThanOrEqual(0);
-				expect(prepareEnd).toBeGreaterThan(prepareStart);
-				expect(cleanupStart).toBeGreaterThan(prepareEnd);
-				expect(cleanupEnd).toBeGreaterThan(cleanupStart);
-				const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-					`async function close() { ${shutdown.slice(prepareStart, prepareEnd)}\n${shutdown.slice(cleanupStart, cleanupEnd)} }`,
-				);
-				const calls: unknown[] = [];
-				let phase = reason === "signal" ? "quiescing_tools" : "restarting";
-				const close = new Function(
-					"options",
-					"tracker",
-					"step",
-					"prepareSignalRestartRecovery",
-					"markUpdateRestarting",
-					"killAllBashProcesses",
-					"httpLifecycle",
-					"producerOutcome",
-					"stopCheckpointedNarratorRuns",
-					`${code}\nreturn close();`,
-				);
-				await close(
-					{ reason },
-					new ShutdownActivityTracker(),
-					async (label: string, action: () => unknown) => {
-						await action();
-						return label === "restartRecovery.prepare" ? outcome : "ok";
-					},
-					async () => {
-						calls.push("prepare");
-					},
-					() => {
-						phase = "restarting";
-						calls.push("restarting");
-					},
-					async (options: unknown) => {
-						calls.push(options);
-					},
-					{ abortAll: () => calls.push("abort") },
-					producerOutcome,
-					() => {
-						calls.push(`pause:${phase}`);
-						return phase === "restarting" ? 1 : 0;
-					},
-				);
-				const prepared = reason === "signal" && outcome === "ok";
-				expect(calls).toEqual([
-					"abort",
-					...(reason === "signal" ? ["prepare", ...(prepared ? ["restarting"] : [])] : []),
-					...(producerOutcome === "ok"
-						? [`pause:${reason !== "signal" || prepared ? "restarting" : "quiescing_tools"}`]
-						: []),
-					{ preserveAgents: prepared },
-				]);
-			});
+			test.each(outcomes)(
+				`${reason} cleanup with producer outcome ${producerOutcome} handles recovery preparation %s`,
+				async (outcome) => {
+					const prepareStart = shutdown.indexOf("httpLifecycle.abortAll();");
+					const prepareEnd = shutdown.indexOf("const shutdownRequestId", prepareStart);
+					const cleanupStart = shutdown.indexOf("if (!options.skipBashProcessKill)");
+					const cleanupEnd = shutdown.indexOf('await step("integrityProbe.cancel"', cleanupStart);
+					expect(prepareStart).toBeGreaterThanOrEqual(0);
+					expect(prepareEnd).toBeGreaterThan(prepareStart);
+					expect(cleanupStart).toBeGreaterThan(prepareEnd);
+					expect(cleanupEnd).toBeGreaterThan(cleanupStart);
+					const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+						`async function close() { ${shutdown.slice(prepareStart, prepareEnd)}\n${shutdown.slice(cleanupStart, cleanupEnd)} }`,
+					);
+					const calls: unknown[] = [];
+					let phase = reason === "signal" ? "quiescing_tools" : "restarting";
+					const close = new Function(
+						"options",
+						"tracker",
+						"step",
+						"prepareSignalRestartRecovery",
+						"markUpdateRestarting",
+						"killAllBashProcesses",
+						"httpLifecycle",
+						"producerOutcome",
+						"stopCheckpointedNarratorRuns",
+						`${code}\nreturn close();`,
+					);
+					await close(
+						{ reason },
+						new ShutdownActivityTracker(),
+						async (label: string, action: () => unknown) => {
+							await action();
+							return label === "restartRecovery.prepare" ? outcome : "ok";
+						},
+						async () => {
+							calls.push("prepare");
+						},
+						() => {
+							phase = "restarting";
+							calls.push("restarting");
+						},
+						async (options: unknown) => {
+							calls.push(options);
+						},
+						{ abortAll: () => calls.push("abort") },
+						producerOutcome,
+						() => {
+							calls.push(`pause:${phase}`);
+							return phase === "restarting" ? 1 : 0;
+						},
+					);
+					const prepared = reason === "signal" && outcome === "ok";
+					expect(calls).toEqual([
+						"abort",
+						...(reason === "signal" ? ["prepare", ...(prepared ? ["restarting"] : [])] : []),
+						...(producerOutcome === "ok"
+							? [`pause:${reason !== "signal" || prepared ? "restarting" : "quiescing_tools"}`]
+							: []),
+						{ preserveAgents: prepared },
+					]);
+				},
+			);
 		}
 	}
 	test("owners and compute threads drain before database closure and the clean marker", () => {
@@ -354,6 +348,10 @@ describe("main shutdown wiring without booting the server", () => {
 		const gitStep = shutdown.slice(git, recorder);
 		expect(gitStep).toContain("owner.closeGitCurrentBaselineWorkers()");
 		expect(gitStep).toContain("owner.closeGitLineStatsWorkers()");
+		expect(gitStep).toContain("owner.closeGitStagingWorkers()");
+		expect(shutdown.slice(position("computeWorkers.close"), git)).toContain(
+			"owner.closeDiffWorkers()",
+		);
 		expect(gitStep).toContain("35_000");
 		const historical = position("toolInputHistoryWorkers.close");
 		expect(position("modelHistoryWorkers.close")).toBeLessThan(historical);
@@ -411,183 +409,183 @@ describe("main shutdown wiring without booting the server", () => {
 		expect(shutdown).toContain("summary.clean ? markDatabaseCleanShutdown() : false");
 	});
 
-	test.each([
-		"failed",
-		"timeout",
-	] as const)("%s is recorded with scalar diagnostics even if its sink throws", async (outcome) => {
-		// Execute only this dependency-free helper, never import or boot main.
-		const stepStart = main.indexOf("async function shutdownStep(");
-		expect(stepStart).toBeGreaterThanOrEqual(0);
-		const source = main.slice(stepStart, start);
-		const code = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
-		for (const throws of [false, true]) {
-			const calls: unknown[][] = [];
-			const runStep = new Function("logger", `${code}\nreturn shutdownStep;`)({
-				warn(...args: unknown[]) {
-					calls.push(args);
-					if (throws) throw new Error("PRIVATE_LOG_FAILURE");
-				},
-			}) as (
-				tracker: ShutdownActivityTracker,
-				step: string,
-				work: () => unknown,
-				timeoutMs: number,
-			) => Promise<string>;
-			const tracker = new ShutdownActivityTracker();
-			tracker.markDrainComplete();
-			const work = () =>
-				outcome === "failed"
-					? Promise.reject(new Error("PRIVATE_CLOSE_BODY /private/worker-entry.ts"))
-					: new Promise(() => {});
-			expect(await runStep(tracker, "modelHistoryWorkers.close", work, 5)).toBe(outcome);
-			expect(tracker.summary().degradedSteps).toEqual([
-				{ label: "modelHistoryWorkers.close", outcome },
-			]);
-			expect(tracker.isCleanShutdown()).toBe(false);
-			expect(calls).toEqual([
-				[
-					outcome === "failed" ? "Shutdown step failed" : "Shutdown step timed out",
-					{
-						step: "modelHistoryWorkers.close",
-						outcome,
-						...(outcome === "timeout" ? { timeoutMs: 5 } : {}),
+	test.each(["failed", "timeout"] as const)(
+		"%s is recorded with scalar diagnostics even if its sink throws",
+		async (outcome) => {
+			// Execute only this dependency-free helper, never import or boot main.
+			const stepStart = main.indexOf("async function shutdownStep(");
+			expect(stepStart).toBeGreaterThanOrEqual(0);
+			const source = main.slice(stepStart, start);
+			const code = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
+			for (const throws of [false, true]) {
+				const calls: unknown[][] = [];
+				const runStep = new Function("logger", `${code}\nreturn shutdownStep;`)({
+					warn(...args: unknown[]) {
+						calls.push(args);
+						if (throws) throw new Error("PRIVATE_LOG_FAILURE");
 					},
-				],
+				}) as (
+					tracker: ShutdownActivityTracker,
+					step: string,
+					work: () => unknown,
+					timeoutMs: number,
+				) => Promise<string>;
+				const tracker = new ShutdownActivityTracker();
+				tracker.markDrainComplete();
+				const work = () =>
+					outcome === "failed"
+						? Promise.reject(new Error("PRIVATE_CLOSE_BODY /private/worker-entry.ts"))
+						: new Promise(() => {});
+				expect(await runStep(tracker, "modelHistoryWorkers.close", work, 5)).toBe(outcome);
+				expect(tracker.summary().degradedSteps).toEqual([
+					{ label: "modelHistoryWorkers.close", outcome },
+				]);
+				expect(tracker.isCleanShutdown()).toBe(false);
+				expect(calls).toEqual([
+					[
+						outcome === "failed" ? "Shutdown step failed" : "Shutdown step timed out",
+						{
+							step: "modelHistoryWorkers.close",
+							outcome,
+							...(outcome === "timeout" ? { timeoutMs: 5 } : {}),
+						},
+					],
+				]);
+				const logged = JSON.stringify(calls);
+				for (const secret of [
+					"PRIVATE_CLOSE_BODY",
+					"PRIVATE_LOG_FAILURE",
+					"/private/",
+					"worker-entry.ts",
+				])
+					expect(logged).not.toContain(secret);
+			}
+		},
+	);
+	test.each([false, true])(
+		"handoff and operator hooks reach shutdown even when the sink throws: %s",
+		async (throws) => {
+			// Evaluate only the registrations with stubbed shutdown/timer/process; never boot main.
+			const hooksStart = main.indexOf("registerGracefulShutdownHandler(");
+			const hooksEnd = main.indexOf("const safeShutdown =", hooksStart);
+			expect(hooksStart).toBeGreaterThanOrEqual(0);
+			expect(hooksEnd).toBeGreaterThan(hooksStart);
+			const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+				main.slice(hooksStart, hooksEnd),
+			);
+			type Handler = (request: {
+				pid?: number;
+				version?: string;
+				reason?: string;
+			}) => Promise<unknown>;
+			const handlers: Handler[] = [];
+			const diagnostics: unknown[] = [];
+			const options: unknown[] = [];
+			const delays: number[] = [];
+			const hookReasons: string[] = [];
+			const result = { success: true, reason: "", clean: true };
+			const shutdownReason = "unattended_idle";
+			let idle = false;
+			let deferred = 0;
+			new Function(
+				"registerGracefulShutdownHandler",
+				"registerOperatorShutdownHandler",
+				"logger",
+				"performGracefulShutdown",
+				"preservesRecoveryOnShutdown",
+				"setTimeout",
+				"process",
+				"runPostShutdownHooks",
+				"UNATTENDED_SHUTDOWN_REASON",
+				"canRunCleanShutdownHooks",
+				"fenceUnattendedShutdown",
+				"unattendedMode",
+				"shutdownState",
+				"httpLifecycle",
+				"hasActiveWebSocketHandlers",
+				"isScheduledTaskTickActive",
+				code,
+			)(
+				(handler: Handler) => handlers.push(handler),
+				(handler: Handler) => handlers.push(handler),
+				{
+					info(...args: unknown[]) {
+						diagnostics.push(args);
+						if (throws) throw new Error("PRIVATE_SINK_FAILURE");
+					},
+				},
+				async (requested: { reason: string }) => {
+					options.push(requested);
+					result.reason = requested.reason;
+					return result;
+				},
+				preservesRecoveryOnShutdown,
+				(_callback: unknown, delay: number) => {
+					delays.push(delay);
+					return 0;
+				},
+				{
+					exit() {
+						throw new Error("must not exit a real process");
+					},
+				},
+				// Post-shutdown hooks are the seam unattended mode's power-off uses; the operator
+				// path must reach them for clean shutdowns.
+				async (reason: string) => {
+					hookReasons.push(reason);
+				},
+				shutdownReason,
+				canRunCleanShutdownHooks,
+				(...args: Parameters<typeof fenceUnattendedShutdown>) =>
+					idle ? Promise.resolve(true) : fenceUnattendedShutdown(...args),
+				{
+					revalidateIdle: async () => idle,
+					deferShutdown: () => deferred++,
+				},
+				{ promise: null },
+				{ activeCount: 1 },
+				() => false,
+				() => false,
+			);
+			expect(handlers).toHaveLength(2);
+			expect(await handlers[0]({ pid: 12345, version: "/private/HANDOFF_VERSION_CANARY" })).toBe(
+				result,
+			);
+			for (const reason of ["operator_shutdown", "system_prepared_shutdown"]) {
+				expect(await handlers[1]({ reason })).toBe(result);
+			}
+			expect(await handlers[1]({ reason: shutdownReason })).toBeNull();
+			expect(deferred).toBe(1);
+			expect(options).toEqual([
+				{
+					reason: "replacement_started",
+					skipWindowsProcessTreeKill: true,
+					skipBashProcessKill: true,
+				},
+				{
+					reason: "operator_shutdown",
+					skipWindowsProcessTreeKill: false,
+					skipBashProcessKill: false,
+				},
+				{
+					reason: "system_prepared_shutdown",
+					skipWindowsProcessTreeKill: true,
+					skipBashProcessKill: true,
+				},
 			]);
-			const logged = JSON.stringify(calls);
-			for (const secret of [
-				"PRIVATE_CLOSE_BODY",
-				"PRIVATE_LOG_FAILURE",
-				"/private/",
-				"worker-entry.ts",
-			])
-				expect(logged).not.toContain(secret);
-		}
-	});
-	test.each([
-		false,
-		true,
-	])("handoff and operator hooks reach shutdown even when the sink throws: %s", async (throws) => {
-		// Evaluate only the registrations with stubbed shutdown/timer/process; never boot main.
-		const hooksStart = main.indexOf("registerGracefulShutdownHandler(");
-		const hooksEnd = main.indexOf("const safeShutdown =", hooksStart);
-		expect(hooksStart).toBeGreaterThanOrEqual(0);
-		expect(hooksEnd).toBeGreaterThan(hooksStart);
-		const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-			main.slice(hooksStart, hooksEnd),
-		);
-		type Handler = (request: {
-			pid?: number;
-			version?: string;
-			reason?: string;
-		}) => Promise<unknown>;
-		const handlers: Handler[] = [];
-		const diagnostics: unknown[] = [];
-		const options: unknown[] = [];
-		const delays: number[] = [];
-		const hookReasons: string[] = [];
-		const result = { success: true, reason: "", clean: true };
-		const shutdownReason = "unattended_idle";
-		let idle = false;
-		let deferred = 0;
-		new Function(
-			"registerGracefulShutdownHandler",
-			"registerOperatorShutdownHandler",
-			"logger",
-			"performGracefulShutdown",
-			"preservesRecoveryOnShutdown",
-			"setTimeout",
-			"process",
-			"runPostShutdownHooks",
-			"UNATTENDED_SHUTDOWN_REASON",
-			"canRunCleanShutdownHooks",
-			"fenceUnattendedShutdown",
-			"unattendedMode",
-			"shutdownState",
-			"httpLifecycle",
-			"hasActiveWebSocketHandlers",
-			"isScheduledTaskTickActive",
-			code,
-		)(
-			(handler: Handler) => handlers.push(handler),
-			(handler: Handler) => handlers.push(handler),
-			{
-				info(...args: unknown[]) {
-					diagnostics.push(args);
-					if (throws) throw new Error("PRIVATE_SINK_FAILURE");
-				},
-			},
-			async (requested: { reason: string }) => {
-				options.push(requested);
-				result.reason = requested.reason;
-				return result;
-			},
-			preservesRecoveryOnShutdown,
-			(_callback: unknown, delay: number) => {
-				delays.push(delay);
-				return 0;
-			},
-			{
-				exit() {
-					throw new Error("must not exit a real process");
-				},
-			},
-			// Post-shutdown hooks are the seam unattended mode's power-off uses; the operator
-			// path must reach them for clean shutdowns.
-			async (reason: string) => {
-				hookReasons.push(reason);
-			},
-			shutdownReason,
-			canRunCleanShutdownHooks,
-			(...args: Parameters<typeof fenceUnattendedShutdown>) =>
-				idle ? Promise.resolve(true) : fenceUnattendedShutdown(...args),
-			{
-				revalidateIdle: async () => idle,
-				deferShutdown: () => deferred++,
-			},
-			{ promise: null },
-			{ activeCount: 1 },
-			() => false,
-			() => false,
-		);
-		expect(handlers).toHaveLength(2);
-		expect(await handlers[0]({ pid: 12345, version: "/private/HANDOFF_VERSION_CANARY" })).toBe(
-			result,
-		);
-		for (const reason of ["operator_shutdown", "system_prepared_shutdown"]) {
-			expect(await handlers[1]({ reason })).toBe(result);
-		}
-		expect(await handlers[1]({ reason: shutdownReason })).toBeNull();
-		expect(deferred).toBe(1);
-		expect(options).toEqual([
-			{
-				reason: "replacement_started",
-				skipWindowsProcessTreeKill: true,
-				skipBashProcessKill: true,
-			},
-			{
-				reason: "operator_shutdown",
-				skipWindowsProcessTreeKill: false,
-				skipBashProcessKill: false,
-			},
-			{
-				reason: "system_prepared_shutdown",
-				skipWindowsProcessTreeKill: true,
-				skipBashProcessKill: true,
-			},
-		]);
-		expect(delays).toEqual([250, 250, 250]);
-		expect(hookReasons).toEqual(["operator_shutdown", "system_prepared_shutdown"]);
-		expect(diagnostics).toHaveLength(3);
-		for (const canary of ["/private/", "HANDOFF_VERSION_CANARY", "PRIVATE_SINK_FAILURE", "12345"])
-			expect(JSON.stringify(diagnostics)).not.toContain(canary);
+			expect(delays).toEqual([250, 250, 250]);
+			expect(hookReasons).toEqual(["operator_shutdown", "system_prepared_shutdown"]);
+			expect(diagnostics).toHaveLength(3);
+			for (const canary of ["/private/", "HANDOFF_VERSION_CANARY", "PRIVATE_SINK_FAILURE", "12345"])
+				expect(JSON.stringify(diagnostics)).not.toContain(canary);
 
-		idle = true;
-		result.clean = false;
-		expect(await handlers[1]({ reason: shutdownReason })).toBe(result);
-		expect(hookReasons).not.toContain(shutdownReason);
-		expect(delays).toEqual([250, 250, 250, 250]);
-	});
+			idle = true;
+			result.clean = false;
+			expect(await handlers[1]({ reason: shutdownReason })).toBe(result);
+			expect(hookReasons).not.toContain(shutdownReason);
+			expect(delays).toEqual([250, 250, 250, 250]);
+		},
+	);
 	test("HMR pins shutdown ownership and registers delegating process hooks only once", () => {
 		expect(main).toContain('"narrafork.mainShutdown"');
 		expect(main).not.toContain("let shutdownPromise");

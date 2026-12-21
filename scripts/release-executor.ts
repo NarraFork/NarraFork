@@ -23,9 +23,8 @@ if (target !== "server" && target !== "github") throw new Error("Expected --targ
 if (target === "github") {
 	// Restored GitHub bundles retain their own repository, version and component
 	// evidence; today's component pin must never rewrite their immutable plan.
-	const { parseHelperReleaseArguments, runHelperReleaseController } = await import(
-		"./release-helpers"
-	);
+	const { parseHelperReleaseArguments, runHelperReleaseController } =
+		await import("./release-helpers");
 	const githubArgs = args.filter((arg) => arg.startsWith("--") && !arg.startsWith("--target="));
 	const optionNames = githubArgs.map((arg) => arg.split("=")[0]);
 	if (new Set(optionNames).size !== optionNames.length)

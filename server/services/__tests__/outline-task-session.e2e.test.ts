@@ -96,9 +96,8 @@ const {
 } = await import("../narrator-session");
 const { narratorService } = await import("../narrator-service");
 const { outlineStore } = await import("../outline/store");
-const { ensurePersonalSpace, ensureProjectSpace, ensureSessionSpace } = await import(
-	"../outline/spaces"
-);
+const { ensurePersonalSpace, ensureProjectSpace, ensureSessionSpace } =
+	await import("../outline/spaces");
 const { writeOutline } = await import("../outline/write");
 const {
 	OUTLINE_TASK_BRIEF_LIMITS,
@@ -109,12 +108,10 @@ const {
 	setOutlineTaskSessionRuntime,
 } = await import("../outline/task-session");
 const { readProjectTaskBoard } = await import("../outline/task-board");
-const { outlineRunEndsSettled, resetOutlinePersonRunEndsForTests } = await import(
-	"../outline/lease-keeper"
-);
-const { resetOutlineGraceLeasesForTests, settleOutlineTaskClaimsAtRunEnd } = await import(
-	"../outline/release"
-);
+const { outlineRunEndsSettled, resetOutlinePersonRunEndsForTests } =
+	await import("../outline/lease-keeper");
+const { resetOutlineGraceLeasesForTests, settleOutlineTaskClaimsAtRunEnd } =
+	await import("../outline/release");
 // The run's end asks whether anything still works for the session in the background.
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 await backgroundOccupancyStore.start();
@@ -1478,7 +1475,7 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 		const before = Date.now();
 		// The previous run's finalizer may still hold the session for a moment after it is idle.
 		let retried = false;
-		for (const deadline = Date.now() + 5_000; !retried && Date.now() < deadline; ) {
+		for (const deadline = Date.now() + 5_000; !retried && Date.now() < deadline;) {
 			retried = (await retryLastMessage(id, "en", false, alice)).ok;
 			if (!retried) await Bun.sleep(5);
 		}
@@ -1515,7 +1512,7 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 			});
 			let started = false;
 			// The previous run's finalizer may still hold the session for a moment after it is idle.
-			for (const deadline = Date.now() + 5_000; !started && Date.now() < deadline; ) {
+			for (const deadline = Date.now() + 5_000; !started && Date.now() < deadline;) {
 				started = (await startInjectionContinuationIfPossible(id, "en", false, principal)).started;
 				if (!started) await Bun.sleep(5);
 			}
@@ -1552,7 +1549,7 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 			]);
 		};
 		let resumed = false;
-		for (const deadline = Date.now() + 5_000; !resumed && Date.now() < deadline; ) {
+		for (const deadline = Date.now() + 5_000; !resumed && Date.now() < deadline;) {
 			resumed = (await continueNarrator(id, "en", false, undefined, { recovered: true })).ok;
 			if (!resumed) await Bun.sleep(5);
 		}

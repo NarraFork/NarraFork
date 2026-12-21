@@ -4,8 +4,8 @@ import enSettings from "@frontend/locales/en/settings.json";
 import zh from "@frontend/locales/zh-CN/narrator.json";
 import zhSettings from "@frontend/locales/zh-CN/settings.json";
 import type { PendingPermission } from "@frontend/types/narrator";
-import { readPermissionRuleReceipt } from "./PermissionRuleResultNotice";
 import { permissionRuleRequestView } from "./permission-rule-request-view";
+import { readPermissionRuleReceipt } from "./PermissionRuleResultNotice";
 
 const request = (input: Record<string, unknown>): PendingPermission => ({
 	id: "request",
@@ -50,16 +50,17 @@ describe("permission rule request display", () => {
 		expect(view?.deviceId).toBe("frozen-device");
 		expect(view?.reason?.length).toBe(2000);
 	});
-	test.each([
-		"readOnly",
-		"readWrite",
-		"full",
-		"denyWrite",
-		"denyAll",
-	])("directory level %s has wording in both languages", (access) => {
-		expect(en.permissionRuleRequest[access as keyof typeof en.permissionRuleRequest]).toBeTruthy();
-		expect(zh.permissionRuleRequest[access as keyof typeof zh.permissionRuleRequest]).toBeTruthy();
-	});
+	test.each(["readOnly", "readWrite", "full", "denyWrite", "denyAll"])(
+		"directory level %s has wording in both languages",
+		(access) => {
+			expect(
+				en.permissionRuleRequest[access as keyof typeof en.permissionRuleRequest],
+			).toBeTruthy();
+			expect(
+				zh.permissionRuleRequest[access as keyof typeof zh.permissionRuleRequest],
+			).toBeTruthy();
+		},
+	);
 	test("request wording never claims activation", () => {
 		expect(en.permissionRuleRequest.title).toContain("not active yet");
 		expect(zh.permissionRuleRequest.title).toContain("尚未生效");
@@ -83,23 +84,21 @@ describe("rule activation receipts", () => {
 		approvalUserId: "approver",
 		rule: { ruleType: "commandWhitelist", pattern: "bun test *" },
 	};
-	test.each([
-		"applied",
-		"alreadyExists",
-	])("%s shows exact rule and approval provenance", (status) => {
-		expect(readPermissionRuleReceipt(JSON.stringify({ ...base, status }))).toMatchObject({
-			...base,
-			status,
-		});
-	});
-	test.each([
-		"pending",
-		"approved",
-		"denied",
-		"failed",
-	])("%s is never represented as active", (status) => {
-		expect(readPermissionRuleReceipt({ ...base, status })).toBeNull();
-	});
+	test.each(["applied", "alreadyExists"])(
+		"%s shows exact rule and approval provenance",
+		(status) => {
+			expect(readPermissionRuleReceipt(JSON.stringify({ ...base, status }))).toMatchObject({
+				...base,
+				status,
+			});
+		},
+	);
+	test.each(["pending", "approved", "denied", "failed"])(
+		"%s is never represented as active",
+		(status) => {
+			expect(readPermissionRuleReceipt({ ...base, status })).toBeNull();
+		},
+	);
 	test("malformed, large, missing-scope and missing-device output is not promoted", () => {
 		expect(readPermissionRuleReceipt("{")).toBeNull();
 		expect(readPermissionRuleReceipt("x".repeat(32_001))).toBeNull();

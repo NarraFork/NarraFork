@@ -686,7 +686,7 @@ export async function readTaskBrief(args: {
 	const shown = (content: string | null | undefined) => linksAsText(content ?? "", titles).trim();
 
 	const inTask = new Set<string>([block.id]);
-	for (const stack = [...subtree.root.children]; stack.length > 0; ) {
+	for (const stack = [...subtree.root.children]; stack.length > 0;) {
 		const node = stack.pop() as OutlineNode;
 		inTask.add(node.id);
 		stack.push(...node.children);
@@ -798,7 +798,7 @@ async function readHandoffs(
 	const shown = (node: OutlineNode) => linksAsText(node.content ?? "", new Map()).trim();
 	// The notes it links to: blocks under this task, by their address in this space.
 	const bySid = new Map<string, OutlineNode>();
-	for (const stack = [...subtree.root.children]; stack.length > 0; ) {
+	for (const stack = [...subtree.root.children]; stack.length > 0;) {
 		const node = stack.pop() as OutlineNode;
 		bySid.set(node.sid, node);
 		stack.push(...node.children);
@@ -831,8 +831,7 @@ async function readHandoffs(
 
 /** Who asks for the session: a person now; the project's automatic switch later (§B.8). */
 export type OutlineTaskSessionOpener =
-	| { kind: "human"; userId: string; isAdmin: boolean }
-	| { kind: "auto"; projectId: string };
+	{ kind: "human"; userId: string; isAdmin: boolean } | { kind: "auto"; projectId: string };
 
 export interface OutlineTaskSessionOpened {
 	narratorId: string;

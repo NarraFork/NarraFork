@@ -267,24 +267,27 @@ describe("independent Git line statistics", () => {
 		expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(1024 * 1024);
 	});
 
-	test.each([
-		201, 254, 513,
-	])("measures all %i untracked files in bounded batches", async (count) => {
-		const cwd = await repo();
-		for (let i = 0; i < count; i++) writeFileSync(join(cwd, `${i}.txt`), "one\ntwo");
-		const post = spyOn(Worker.prototype, "postMessage");
-		spies.push(post);
-		const result = await getGitLineStats(cwd);
-		expect(result).toMatchObject({ linesAdded: count * 2, linesRemoved: 0, complete: true });
-		expect(result.files).toHaveLength(count);
-		expect(result.files.every((file) => file.complete && file.unstagedLinesAdded === 2)).toBe(true);
-		const batches = post.mock.calls
-			.map(([message]) => message as { action: string; paths: string[]; deadlineAt: number })
-			.filter((message) => message.action === "read");
-		expect(batches).toHaveLength(Math.ceil(count / 200));
-		expect(batches.every((message) => message.paths.length <= 200)).toBe(true);
-		expect(new Set(batches.map((message) => message.deadlineAt)).size).toBe(1);
-	});
+	test.each([201, 254, 513])(
+		"measures all %i untracked files in bounded batches",
+		async (count) => {
+			const cwd = await repo();
+			for (let i = 0; i < count; i++) writeFileSync(join(cwd, `${i}.txt`), "one\ntwo");
+			const post = spyOn(Worker.prototype, "postMessage");
+			spies.push(post);
+			const result = await getGitLineStats(cwd);
+			expect(result).toMatchObject({ linesAdded: count * 2, linesRemoved: 0, complete: true });
+			expect(result.files).toHaveLength(count);
+			expect(result.files.every((file) => file.complete && file.unstagedLinesAdded === 2)).toBe(
+				true,
+			);
+			const batches = post.mock.calls
+				.map(([message]) => message as { action: string; paths: string[]; deadlineAt: number })
+				.filter((message) => message.action === "read");
+			expect(batches).toHaveLength(Math.ceil(count / 200));
+			expect(batches.every((message) => message.paths.length <= 200)).toBe(true);
+			expect(new Set(batches.map((message) => message.deadlineAt)).size).toBe(1);
+		},
+	);
 
 	test("all batches share the 20 MB content budget while retaining unknown rows", async () => {
 		const cwd = await repo();

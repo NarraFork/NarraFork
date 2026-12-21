@@ -27,6 +27,8 @@ const SUMMARY_KEYS = [
 	"contextAskQuestions",
 	"contextAskStatusSummary",
 	"workspaceCreate",
+	"workspaceRemovePreview",
+	"workspaceRemove",
 	"workspaceList",
 	"workspaceSwitch",
 	"workspaceDevice",

@@ -4,9 +4,9 @@ import { formatKnowledgeInjections as formatInjectionsBare } from "@shared/sidec
 export { formatInjectionsBare };
 
 import { settings } from "../lib/settings";
-import { knowledgeReadStore } from "./knowledge/store";
 import { knowledgeAcl } from "./knowledge-acl";
 import { knowledgeInjectionReads, knowledgeService } from "./knowledge-service";
+import { knowledgeReadStore } from "./knowledge/store";
 
 export function injectionKey(hit: { scope?: "personal" | "global"; entryId: string }): string {
 	return `${hit.scope ?? "global"}:${hit.entryId}`;

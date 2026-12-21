@@ -39,7 +39,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMobileViewport } from "../../../hooks/useMobileViewport";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import {
 	type ArchiveEntryRead,
 	type ArchiveListing,
@@ -98,7 +98,7 @@ export function ArchiveViewerContent({
 	const [downloading, setDownloading] = useState(false);
 	const tree = useTree({ multiple: false });
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the intentional re-fetch trigger
+	// reloadToken is the intentional re-fetch trigger
 	useEffect(() => {
 		const controller = new AbortController();
 		setListing(null);
@@ -174,7 +174,7 @@ export function ArchiveViewerContent({
 	}, [filePath]);
 
 	const renderNode = useCallback(
-		({ node, expanded, elementProps, tree: payloadTree }: RenderTreeNodePayload) => {
+		({ node, expanded, elementProps, store: payloadTree }: RenderTreeNodePayload) => {
 			const props = node.nodeProps as ArchiveNodeProps | undefined;
 			if (props?.truncatedCount != null)
 				return (
@@ -391,7 +391,7 @@ export function ArchiveViewerContent({
 				) : (
 					<Tree
 						data={data}
-						tree={tree}
+						store={tree}
 						levelOffset="md"
 						expandOnClick={false}
 						selectOnClick={false}

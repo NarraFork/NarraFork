@@ -4,8 +4,8 @@ import iconv from "iconv-lite";
 import { EDITOR_FILE_MAX_BYTES, type EditorRawEncoding } from "./editor-document";
 import {
 	assertEditorRawMetadata,
-	EditorStreamCodec,
 	editorRawEncoding,
+	EditorStreamCodec,
 } from "./editor-stream-codec";
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");

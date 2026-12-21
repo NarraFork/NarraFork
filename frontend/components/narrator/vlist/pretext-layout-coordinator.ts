@@ -9,14 +9,18 @@ import {
 import { resetPreparedMarkdownCache } from "@shared/pretext-layout/prepared-markdown-cache";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { MessageSegmentationCache } from "../message/message-segments";
+import { isNestedRow } from "../message/nested-rows";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { withCommittedToolFrames } from "./committed-tool-frame";
 import {
 	ensureKatexLoaded,
 	getFontRevision,
 	getKatexRevision,
 	isKatexReady,
+	isKatexRequested,
 } from "./katex-runtime";
 import { measureCache } from "./measure-cache";
+import { withStableKatexLayout } from "./measure/math-support";
 import {
 	collectMathCandidateTexts,
 	collectNewMathCandidateTexts,
@@ -30,8 +34,8 @@ import {
 	writeCachedPretextDocument,
 } from "./pretext-document-cache";
 import {
-	type BuildPretextDocumentLayoutOptions,
 	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
 } from "./pretext-document-layout";
 import {
 	firstScreenPageSizeForLod,
@@ -45,12 +49,18 @@ import {
 	refreshPretextDocumentWindow,
 } from "./pretext-document-loader";
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
+import { resetWindowChoices } from "./pretext-window-choices";
+import { HistoryRecovery, mergeRecoveryPatches } from "./pretext-window-recovery";
 import { createScopedMeasureElement } from "./registry";
 import { StreamingBlockCache } from "./streaming-block-cache";
 import { projectPendingReasoning, projectStreamingDocument } from "./streaming-handoff";
 import { askInPassingBlock, syncAskInPassingMessage } from "./vlist-ask-in-passing-sync";
 import { trimClockNow, trimLoadedHead } from "./vlist-head-trim";
-import { appendLoadedMessage, upsertLoadedMessage } from "./vlist-message-append";
+import {
+	appendLoadedMessage,
+	mergeCatchUpWindow,
+	upsertLoadedMessage,
+} from "./vlist-message-append";
 import { insertLoadedMessage } from "./vlist-message-insert";
 import { removeLoadedMessages } from "./vlist-message-remove";
 import { type ReplaceAliases, replaceLoadedMessage } from "./vlist-message-replace";
@@ -122,10 +132,13 @@ export interface PretextLayoutCoordinatorSnapshot {
 	 */
 	lastBuildMs?: number;
 	error?: Error;
+	historyRetrying?: boolean;
 }
 
-export interface PretextLayoutBuildOptions
-	extends Omit<BuildPretextDocumentLayoutOptions, "layoutRevision" | "documentRevision" | "lod"> {
+export interface PretextLayoutBuildOptions extends Omit<
+	BuildPretextDocumentLayoutOptions,
+	"layoutRevision" | "documentRevision" | "lod"
+> {
 	lod: RenderLod;
 	/** Active session: the latest empty reasoning may still hide ongoing thought. */
 	keepEmptyReasoningLive?: boolean;
@@ -170,16 +183,46 @@ export function captureCoordinatorAnchor(
 	);
 }
 
+// Limit extra location reads per recovery. Each verified interval also
+// includes intervening inserts, irrespective of HTTP/WS delivery order.
+const MAX_ENDPOINT_ASKS = 8;
 export class PretextLayoutCoordinator {
 	private readonly streamingBlockCache = new StreamingBlockCache();
 	private readonly segmentationCache = new MessageSegmentationCache();
-	private readonly measure = createScopedMeasureElement(this.streamingBlockCache);
+	private committedTypography = -1;
+	private committedNarrator: string | undefined;
+	private readonly measure = withCommittedToolFrames(
+		withStableKatexLayout(createScopedMeasureElement(this.streamingBlockCache), (key) => {
+			if (this.committedNarrator !== this.narratorId) return undefined;
+			const row = this.current.index?.itemByKey(key);
+			return row && this.current.items?.[row.index]?.measured;
+		}),
+		(key, lod) => {
+			if (
+				this.committedNarrator !== this.narratorId ||
+				this.current.manifest?.lod !== lod ||
+				this.committedTypography !== getTypographyRevision()
+			)
+				return undefined;
+			const row = this.current.index?.itemByKey(key);
+			return row && this.current.items?.[row.index];
+		},
+	);
 	private generation = 0;
 	private readonly sessionEpoch = pretextSessionEpoch();
 	private input: PretextDocumentInput | undefined;
 	private deletedMessageIds = new Set<string>();
+	/** Only ids, not card bodies. Several inserts at one source arrive out of order. */
+	private readonly detachedAsks = new Set<string>();
 	/** Seq projection version, separate from the layout cache's messageVersion. */
 	private structureVersion: number | undefined;
+	private recovery?: HistoryRecovery;
+	private historyRetrying = false;
+	private pendingBarrierCheck?: ReturnType<typeof setTimeout>;
+	private recoveryView?: () => PrependView;
+	private awaitingHistoryBarrier = false;
+	private recoveryNeedsRounds = false;
+	private narrowRecovery = false;
 	private pendingWindowRefresh:
 		| {
 				promise: Promise<boolean>;
@@ -197,6 +240,8 @@ export class PretextLayoutCoordinator {
 	private narratorId: string | undefined;
 	private loadOptions: PretextDocumentLoadOptions = {};
 	private loadingOlder = false;
+	// A short first screen must not hammer a failing cursor on every ready→idle cycle.
+	private failedFillCursor: number | null = null;
 	private loadingNewer = false;
 	private suspended = false;
 	private olderController: AbortController | undefined;
@@ -296,7 +341,10 @@ export class PretextLayoutCoordinator {
 			return pending.promise;
 		}
 
+		this.stopRecovery();
+		this.detachedAsks.clear();
 		pending?.controller.abort();
+		this.failedFillCursor = null;
 		this.olderController?.abort();
 		this.newerController?.abort();
 		this.aroundController?.abort();
@@ -362,12 +410,9 @@ export class PretextLayoutCoordinator {
 					entry.restoreOverrides,
 				);
 			} catch (error) {
+				if (this.pendingLoad === entry && !controller.signal.aborted)
+					this.checkAccessFailure(narratorId, error);
 				if (generation !== this.generation) return this.current;
-				const status = (error as { status?: number })?.status;
-				if (status === 401 || status === 403) {
-					this.denyCachedWindow(narratorId, error);
-					throw error;
-				}
 				this.current = {
 					...this.current,
 					status: "error",
@@ -384,30 +429,41 @@ export class PretextLayoutCoordinator {
 		return entry.promise;
 	}
 
-	/**
-	 * Extend the loaded window upward by one older page, then rebuild the exact
-	 * layout from the full loaded set.
-	 *
-	 * Scroll preservation is pure arithmetic: prepending older messages only adds
-	 * height ABOVE everything already on screen, so the content the reader is on
-	 * shifts down by exactly `newTotalHeight - oldTotalHeight`. Correcting
-	 * `scrollTop` by that delta keeps the visible content perfectly fixed. This is
-	 * deterministic (heights come from pretext, never DOM measurement) and — unlike
-	 * an item-key anchor — immune to key changes when a tool-run regroups across
-	 * the new page boundary. When the caller is pinned to the bottom (first-screen
-	 * fill), the newest content stays pinned instead and the shell re-snaps.
-	 * Returns the number of messages prepended.
-	 */
+	/** Keep automatic fill subordinate to canonical revalidation. An explicit
+	 * navigation may supersede pending work, but never silently abandon a warm
+	 * window check because a budget-limited page happened to be short. */
 	async loadOlder(
 		buildOptions: PretextLayoutBuildOptions,
 		getView: () => PrependView = () => ({ scrollTop: 0, pinnedToBottom: false, viewportHeight: 0 }),
 		getHeightOverrides?: () => ReadonlyMap<string, number> | undefined,
+		automatic = false,
 	): Promise<number> {
+		if (automatic && this.pendingWindowRefresh) {
+			const refresh = this.pendingWindowRefresh;
+			try {
+				if (!(await refresh.promise)) return 0;
+			} catch {
+				return 0; // Revalidation owns failure reporting and authorization.
+			}
+			if (
+				this.generation !== refresh.generation ||
+				this.pendingWindowRefresh ||
+				!getView().pinnedToBottom
+			)
+				return 0;
+			buildOptions = this.lastBuildOptions ?? buildOptions;
+		}
 		const previous = this.input;
 		if (this.suspended || !previous?.hasPrev || this.narratorId == null) return 0;
 		// Join the in-flight page rather than reporting "nothing prepended": the
 		// awaitable jump path uses the resolved count to decide whether to page
 		// again, and a premature 0 would end the jump one page short of its target.
+		if (
+			automatic &&
+			this.failedFillCursor !== null &&
+			previous.oldestLoadedSeq === this.failedFillCursor
+		)
+			return 0;
 		if (this.loadingOlder) return this.pendingOlder ?? 0;
 		// Paging changes the canonical window, unlike a geometry rebuild.
 		this.pendingWindowRefresh?.controller.abort();
@@ -445,6 +501,7 @@ export class PretextLayoutCoordinator {
 			// the prepend commits so the newly prepended rows are never re-measured.
 			await this.prepareKatex(next);
 			if (generation !== this.generation) return 0;
+			this.failedFillCursor = null;
 			const added = next.messages.length - previous.messages.length;
 			this.input = next;
 			this.structureVersion = undefined;
@@ -454,23 +511,29 @@ export class PretextLayoutCoordinator {
 				this.emit();
 				return 0;
 			}
-			// Read the view LIVE (after the fetch) so momentum scrolling during a slow
-			// request cannot desync the base scrollTop from the applied correction.
+			// Anchor a scrollable document by the row actually on screen, not the
+			// total delta (a group can straddle the boundary). A short, unpinned
+			// canvas has no scroll range and retains the prepend arithmetic.
 			const view = getView();
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
 			const targetBuild = resized ? (this.lastBuildOptions ?? buildOptions) : buildOptions;
-			// Read painted heights after ALL awaits, just like the live scroll view.
-			const heightOverrides = resized ? getHeightOverrides?.() : undefined;
-			const anchor =
-				resized && this.current.index
-					? captureCoordinatorAnchor(
-							indexWithHeightOverrides(this.current.index, heightOverrides),
-							view,
-						)
-					: undefined;
+			const heightOverrides = getHeightOverrides?.();
+			let anchor: PretextLayoutAnchor | undefined;
+			const index = this.current.index;
+			if (index && (resized || index.totalHeight > view.viewportHeight)) {
+				const visible = indexWithHeightOverrides(index, heightOverrides);
+				// A normal rebuild keeps leading padding at zero. On prepend, the
+				// previous first row moves: keep its screen offset instead. The shell
+				// separately honors an explicit jump to the new loaded top.
+				const first = visible.itemStarts[0];
+				anchor = captureCoordinatorAnchor(
+					visible,
+					first != null && view.scrollTop < first ? { ...view, focusOffset: first } : view,
+				);
+			}
 			const restoreOverrides = resized
 				? this.heightOverridesAtWidth(targetBuild.contentWidth, heightOverrides)
-				: undefined;
+				: heightOverrides;
 			this.commitPrependLayout(
 				next,
 				targetBuild,
@@ -482,7 +545,10 @@ export class PretextLayoutCoordinator {
 			);
 			return added;
 		} catch (error) {
+			if (this.olderController === controller && !controller.signal.aborted)
+				this.checkAccessFailure(this.narratorId, error);
 			if (generation !== this.generation) return 0;
+			this.failedFillCursor = previous.oldestLoadedSeq;
 			// A FAILED UPWARD PAGE MUST NOT DISABLE THE LIST.
 			//
 			// This used to set `status: "error"`, which was self-defeating: `loadOlder`
@@ -529,6 +595,10 @@ export class PretextLayoutCoordinator {
 		if (!narratorId) return this.current;
 		// Preserve the tail snapshot in cache before detaching to a historical slice.
 		if (this.input && !this.input.hasNext) this.publishDocumentSnapshot();
+		// Abort the old *read*, not the document's obligation to reconcile.
+		// A failed jump keeps the previous document and still needs its missed events.
+		this.pendingWindowRefresh?.controller.abort();
+		this.pendingWindowRefresh = undefined;
 		this.pendingLoad?.controller.abort();
 		this.pendingLoad = null;
 		this.olderController?.abort();
@@ -561,6 +631,7 @@ export class PretextLayoutCoordinator {
 			if (!isAroundCurrent()) return this.current;
 			const commitGeneration = this.advanceGeneration();
 			this.input = input;
+			this.detachedAsks.clear();
 			this.structureVersion = input.messageVersion;
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
 			const targetBuild = resized ? (this.lastBuildOptions ?? buildOptions) : buildOptions;
@@ -575,6 +646,7 @@ export class PretextLayoutCoordinator {
 			);
 		} catch (error) {
 			if (!isAroundCurrent()) return this.current;
+			this.checkAccessFailure(narratorId, error);
 			this.current = {
 				...this.current,
 				error: error instanceof Error ? error : new Error(String(error)),
@@ -584,6 +656,8 @@ export class PretextLayoutCoordinator {
 		} finally {
 			if (this.aroundController === controller) {
 				this.aroundController = undefined;
+				if (this.recoveryView && !this.awaitingHistoryBarrier && !this.suspended)
+					void this.historyRecovery("ready", this.recoveryView);
 			}
 		}
 	}
@@ -610,6 +684,8 @@ export class PretextLayoutCoordinator {
 		) {
 			return 0;
 		}
+		this.pendingWindowRefresh?.controller.abort();
+		this.pendingWindowRefresh = undefined;
 		const run = this.runLoadNewer(narratorId, previous, buildOptions, getView, getHeightOverrides);
 		this.pendingNewer = run;
 		return run;
@@ -672,6 +748,8 @@ export class PretextLayoutCoordinator {
 			);
 			return added;
 		} catch (error) {
+			if (this.newerController === controller && !controller.signal.aborted)
+				this.checkAccessFailure(narratorId, error);
 			if (generation !== this.generation) return 0;
 			this.current = {
 				...this.current,
@@ -884,7 +962,8 @@ export class PretextLayoutCoordinator {
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
-		const generation = this.advanceGeneration();
+		// Keep the latest live tool evidence and rebase it before publishing REST.
+		const generation = this.advanceGeneration(!!this.loadOptions.fetchManifest);
 		// A live patch resizes a card at the tail (a tool completes and grows its
 		// output body): tail growth, so a pinned reader may glide to the new bottom.
 		this.commitLayout(
@@ -919,6 +998,7 @@ export class PretextLayoutCoordinator {
 	 */
 	appendMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		if (this.deferDuringRecovery()) return true;
 		// Detached historical slice: newly arriving tail messages live beyond
 		// `hasNext`, so ignore them without appending a gap or forcing a reload.
 		if (this.input.hasNext) return true;
@@ -936,7 +1016,7 @@ export class PretextLayoutCoordinator {
 		};
 		// The persisted form of a streamed answer arrives here, so it is the second
 		// place a document's first formula can appear with no fetch to await.
-		this.scheduleKatexForSyncPath([message], getView);
+		this.scheduleKatexForSyncPath([message]);
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
@@ -961,9 +1041,19 @@ export class PretextLayoutCoordinator {
 	 */
 	upsertMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		const ask = askInPassingBlock(message);
-		if (ask) this.askMutationEpoch++;
 		if (!this.input || !this.lastBuildOptions) return false;
 		if (ask && this.deletedMessageIds.has(message.id)) return true;
+		// HTTP and WS both enter here, even if an earlier recovery still owns
+		// the window. The follow-up must not stop one row before the new card.
+		const endpointAsk =
+			ask &&
+			this.loadOptions.fetchManifest &&
+			this.input.hasNext &&
+			this.input.messages.findLast((row) => !isNestedRow(row))?.id === ask.sourceMessageId;
+		if (endpointAsk && this.detachedAsks.size < MAX_ENDPOINT_ASKS)
+			this.detachedAsks.add(message.id);
+		if (this.deferDuringRecovery()) return true;
+		if (ask) this.askMutationEpoch++;
 		const existed = this.input.messages.some((row) => row.id === message.id);
 		const askAnchoredInWindow =
 			!!ask && this.input.messages.some((row) => row.id === ask.sourceMessageId);
@@ -988,13 +1078,18 @@ export class PretextLayoutCoordinator {
 		// A declined ask is structurally ambiguous: never fall through to a generic
 		// append just because its stale seq happens to exceed our tail.
 		if (ask && !askResult) return false;
+		if (askResult) this.detachedAsks.delete(message.id);
 		const result = askResult ?? upsertLoadedMessage(this.input.messages, message);
 		if (askResult && !existed) this.structureVersion = message.askInsertVersion;
 		else if (result.changed && !ask) this.structureVersion = undefined;
-		if (!result.changed) return !!askResult;
+		if (!result.changed)
+			return !!askResult || (existed && "reason" in result && result.reason === "duplicate");
 		let nextNewestLoadedSeq = this.input.newestLoadedSeq ?? null;
-		for (const row of result.messages) {
-			if (typeof row.seq === "number" && Number.isFinite(row.seq)) {
+		// Only an insertion that resequences existing rows needs to re-scan the
+		// window. A nested row's seq is never the document cursor.
+		const candidates = askResult || nextNewestLoadedSeq == null ? result.messages : [message];
+		for (const row of candidates) {
+			if (!row.parentMessageId && typeof row.seq === "number" && Number.isFinite(row.seq)) {
 				if (nextNewestLoadedSeq == null || row.seq > nextNewestLoadedSeq) {
 					nextNewestLoadedSeq = row.seq;
 				}
@@ -1005,7 +1100,7 @@ export class PretextLayoutCoordinator {
 			messages: result.messages as TreeMessage[],
 			newestLoadedSeq: nextNewestLoadedSeq,
 		};
-		this.scheduleKatexForSyncPath([message], getView);
+		this.scheduleKatexForSyncPath([message]);
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
@@ -1017,6 +1112,37 @@ export class PretextLayoutCoordinator {
 			view?.viewportHeight ?? this.lastViewportHeight,
 			generation,
 			result.appended,
+		);
+		return true;
+	}
+
+	/** A catch-up frame is one transaction, not N append/rebuilds. Only the
+	 * validated contiguous tail or exact replays may enter this fast path. */
+	applyCatchUp(messages: readonly TreeMessage[], getView: () => PrependView): boolean {
+		if (!this.input || !this.lastBuildOptions || this.suspended || this.input.hasNext) return false;
+		if (!messages.length) return true;
+		if (this.deferDuringRecovery()) return true;
+		const batch = mergeCatchUpWindow(this.input.messages, messages);
+		if (!batch) return false;
+		if (batch.messages === this.input.messages) return true;
+		const view = getView();
+		const anchor = this.current.index
+			? captureCoordinatorAnchor(this.current.index, view)
+			: undefined;
+		this.input = {
+			...this.input,
+			messages: batch.messages,
+			newestLoadedSeq: batch.newestLoadedSeq,
+		};
+		this.structureVersion = undefined;
+		this.scheduleKatexForSyncPath(messages);
+		this.commitLayout(
+			this.input,
+			this.lastBuildOptions,
+			anchor,
+			view.viewportHeight,
+			this.advanceGeneration(),
+			batch.appended,
 		);
 		return true;
 	}
@@ -1039,6 +1165,17 @@ export class PretextLayoutCoordinator {
 		return generation;
 	}
 
+	private checkAccessFailure(narratorId: string, error: unknown) {
+		const status = (error as { status?: number })?.status;
+		if (
+			this.sessionEpoch === pretextSessionEpoch() &&
+			this.narratorId === narratorId &&
+			(status === 401 || status === 403 || (status === 404 && !!this.loadOptions.fetchManifest))
+		) {
+			this.denyCachedWindow(narratorId, error);
+			throw error;
+		}
+	}
 	private denyCachedWindow(narratorId: string, error: unknown): void {
 		// Never leave unauthorized cached text visible, nor reuse its tail handoff.
 		invalidateCachedPretextDocument(narratorId);
@@ -1056,7 +1193,128 @@ export class PretextLayoutCoordinator {
 		this.emit();
 	}
 
+	private stopRecovery() {
+		clearTimeout(this.pendingBarrierCheck);
+		this.recovery?.stop();
+		this.recovery = undefined;
+		this.historyRetrying = false;
+		this.recoveryView = undefined;
+		this.recoveryNeedsRounds = false;
+		this.awaitingHistoryBarrier = false;
+		this.narrowRecovery = false;
+	}
+
+	/** While membership is uncertain keep the streamed tail separate. Do not
+	 * admit an unverified C into A's permanent layout batch or the warm cache. */
+	private deferDuringRecovery() {
+		if (!this.recovery) return false;
+		this.recovery.invalidate();
+		return true;
+	}
+
+	historyRecovery(
+		phase: "begin" | "ready" | "denied" | "check",
+		getView: () => PrependView,
+	): Promise<boolean> {
+		const id = this.narratorId;
+		if (
+			!id ||
+			!this.loadOptions.fetchManifest ||
+			this.sessionEpoch !== pretextSessionEpoch() ||
+			this.suspended
+		)
+			return Promise.resolve(false);
+		if (phase === "denied") {
+			this.denyCachedWindow(
+				id,
+				Object.assign(new Error("Narrator access denied"), { status: 403 }),
+			);
+			return Promise.resolve(false);
+		}
+		if (!this.input || !this.lastBuildOptions) return Promise.resolve(false);
+		if (phase === "begin") {
+			this.stopRecovery();
+			this.awaitingHistoryBarrier = true;
+			// REST can still validate a warm cache when an intermediary blocks
+			// WebSocket entirely. This is NOT a subscription acknowledgment.
+			const verifyWhileWaiting = () => {
+				if (
+					!this.awaitingHistoryBarrier ||
+					this.sessionEpoch !== pretextSessionEpoch() ||
+					this.suspended ||
+					this.narratorId !== id
+				)
+					return;
+				const owner = this.recovery;
+				void this.refreshCurrentWindow(getView)
+					.catch(() => false)
+					.then(() => {
+						if (owner !== this.recovery || !this.awaitingHistoryBarrier) return;
+						this.historyRetrying = true;
+						this.current = { ...this.current, historyRetrying: true };
+						this.emit();
+						if (owner === this.recovery)
+							this.pendingBarrierCheck = setTimeout(verifyWhileWaiting, 15_000);
+					});
+			};
+			this.pendingBarrierCheck = setTimeout(verifyWhileWaiting, 1_000);
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
+		if (phase === "ready" && this.awaitingHistoryBarrier) {
+			clearTimeout(this.pendingBarrierCheck);
+			this.awaitingHistoryBarrier = false;
+			// Never join a read that may have started before subscription.
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
+		if (phase === "ready") this.recoveryNeedsRounds = true;
+		this.recoveryView = getView;
+		if (phase === "check" && this.awaitingHistoryBarrier) {
+			// Manual retry may refresh the visible rows while the socket is down.
+			// It must not release the subscription barrier or cancel its timer.
+			return this.historyRetrying
+				? this.refreshCurrentWindow(getView).catch(() => false)
+				: Promise.resolve(false);
+		}
+		if (!this.recovery) {
+			const owner = new HistoryRecovery(
+				() => {
+					if (
+						this.sessionEpoch !== pretextSessionEpoch() ||
+						this.suspended ||
+						this.narratorId !== id ||
+						this.loadOptions.signal?.aborted
+					) {
+						this.stopRecovery();
+						return Promise.resolve(false);
+					}
+					if (this.loadingOlder || this.loadingNewer || this.aroundController)
+						return Promise.resolve(false);
+					return this.refreshCurrentWindow(this.recoveryView ?? getView);
+				},
+				(complete) => {
+					if (this.recovery !== owner) return;
+					if (complete) {
+						this.recovery = undefined;
+						if (this.recoveryNeedsRounds) {
+							this.recoveryNeedsRounds = false;
+							this.loadOptions.onRecoveredRounds?.(id, this.input?.rounds);
+						}
+					}
+					this.historyRetrying = !complete;
+					if (this.current.historyRetrying !== this.historyRetrying) {
+						this.current = { ...this.current, historyRetrying: this.historyRetrying };
+						this.emit();
+					}
+				},
+			);
+			this.recovery = owner;
+		}
+		return this.awaitingHistoryBarrier ? Promise.resolve(false) : this.recovery.ready();
+	}
 	refreshAskInPassing(getView: () => PrependView): Promise<boolean> {
+		if (this.loadOptions.fetchManifest) return this.historyRecovery("check", getView);
 		return this.refreshCurrentWindow(getView);
 	}
 
@@ -1071,6 +1329,7 @@ export class PretextLayoutCoordinator {
 		const generation = this.generation;
 		const sessionEpoch = pretextSessionEpoch();
 		const askMutationEpoch = this.askMutationEpoch;
+		const recoveryAskIds = [...this.detachedAsks];
 		if (!input || !narratorId || !this.lastBuildOptions) return Promise.resolve(false);
 		const previous = this.pendingWindowRefresh;
 		if (
@@ -1118,9 +1377,20 @@ export class PretextLayoutCoordinator {
 							...loadOptions,
 							signal: controller.signal,
 							windowTimeoutMs,
+							recoveryAskIds,
+							recoveryPinned: () => getView().pinnedToBottom,
+							recoverSlice: this.narrowRecovery,
+							recoveryAnchor: () => {
+								const index = this.current.index;
+								if (!index) return;
+								const anchor = captureCoordinatorAnchor(index, getView());
+								return anchor.kind === "item" ? anchor.sourceMessageIds?.[0] : undefined;
+							},
+							onRecoveryDrift: () => this.recovery?.invalidate(),
 						});
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
+				if (!next && loadOptions.fetchManifest) this.narrowRecovery = true;
 				if (!next && loadOptions.refreshFailurePolicy === "retain")
 					throw new Error("Canonical window could not be recovered");
 				if (!next || !this.current.index || !this.lastBuildOptions) return false;
@@ -1130,6 +1400,8 @@ export class PretextLayoutCoordinator {
 				// A delete may arrive while preparation is awaiting. Overlay the host's
 				// latest barriers synchronously, leaving no await between projection and commit.
 				next = loadOptions.finalizeRefreshWindow?.(next) ?? next;
+				if (loadOptions.fetchManifest && this.input)
+					next = mergeRecoveryPatches(input, this.input, next);
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
 				const view = getView();
@@ -1137,7 +1409,8 @@ export class PretextLayoutCoordinator {
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
 				const anchor = captureCoordinatorAnchor(this.current.index, view);
 				this.input = next;
-				this.structureVersion = next.messageVersion;
+				// A multi-page range is not a narrator-wide revision certificate.
+				this.structureVersion = loadOptions.fetchManifest ? undefined : next.messageVersion;
 				committing = true;
 				const commitGeneration = this.advanceGeneration(true);
 				this.commitLayout(
@@ -1148,17 +1421,25 @@ export class PretextLayoutCoordinator {
 					commitGeneration,
 				);
 				if (!current() || this.askMutationEpoch !== askMutationEpoch) throw superseded();
+				for (const id of recoveryAskIds) this.detachedAsks.delete(id);
+				this.narrowRecovery = false;
 				return true;
 			} catch (error) {
 				if (committing) throw error;
 				if (!current()) throw superseded();
 				const status = (error as { status?: number })?.status;
-				if (status === 401 || status === 403) {
-					this.denyCachedWindow(narratorId, error);
-					throw error;
-				}
+				if (
+					loadOptions.fetchManifest &&
+					(status === 413 || (error as { name?: string }).name === "TimeoutError")
+				)
+					this.narrowRecovery = true;
+				this.checkAccessFailure(narratorId, error);
 				if ((error as { name?: string })?.name === "AbortError") throw error;
-				if (loadOptions.refreshFailurePolicy === "retain" || loadOptions.refreshWindow) {
+				if (
+					loadOptions.refreshFailurePolicy === "retain" ||
+					loadOptions.refreshWindow ||
+					loadOptions.fetchManifest
+				) {
 					this.current = {
 						...this.current,
 						status: "ready",
@@ -1222,7 +1503,7 @@ export class PretextLayoutCoordinator {
 		this.structureVersion = undefined;
 		this.input = { ...this.input, messages: result.messages as TreeMessage[] };
 		// A mid-window marker (a compact summary) can carry math of its own.
-		this.scheduleKatexForSyncPath([message], getView);
+		this.scheduleKatexForSyncPath([message]);
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
@@ -1258,9 +1539,18 @@ export class PretextLayoutCoordinator {
 	 * Returns false when nothing was removed, so the caller can decide to reload.
 	 */
 	removeMessages(deletedIds: readonly string[], getView?: () => PrependView): boolean {
+		// A deletion for an as-yet unloaded B must fence a stale page too.
+		if (this.recovery && deletedIds.length) {
+			this.recovery.invalidate();
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
 		const alreadyDeleted =
 			deletedIds.length > 0 && deletedIds.every((id) => this.deletedMessageIds.has(id));
-		for (const id of deletedIds) this.deletedMessageIds.add(id);
+		for (const id of deletedIds) {
+			this.deletedMessageIds.add(id);
+			this.detachedAsks.delete(id);
+		}
 		// Bound replay protection to this document's recent mutations.
 		while (this.deletedMessageIds.size > 2048) {
 			const oldest = this.deletedMessageIds.values().next().value;
@@ -1273,11 +1563,12 @@ export class PretextLayoutCoordinator {
 		// an all-ask window may empty the document in this narrow live channel.
 		if (
 			result.removed &&
+			!this.recovery &&
 			result.messages.length === 0 &&
 			this.input.messages.some((row) => !askInPassingBlock(row))
 		)
 			return false;
-		if (!result.removed) return alreadyDeleted;
+		if (!result.removed) return alreadyDeleted || !!this.recovery;
 		this.structureVersion = undefined;
 		// `oldestLoadedSeq` and `hasPrev` are deliberately NOT recomputed. They
 		// describe the upper bound of what has been FETCHED ("I hold seq >= this"),
@@ -1398,6 +1689,12 @@ export class PretextLayoutCoordinator {
 		maybeView?: () => PrependView,
 	): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		if (this.recovery) {
+			this.recovery.invalidate();
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+			return true;
+		}
 		const aliases = typeof aliasesOrView === "function" ? undefined : aliasesOrView;
 		const getView = typeof aliasesOrView === "function" ? aliasesOrView : maybeView;
 		const result = replaceLoadedMessage(this.input.messages, message, aliases);
@@ -1406,7 +1703,7 @@ export class PretextLayoutCoordinator {
 		// Replacement is prefix-truncation only (see above), so the math was usually
 		// already seen — but a manual edit can introduce a formula, and the scan is
 		// free once the runtime is loaded.
-		this.scheduleKatexForSyncPath([message], getView);
+		this.scheduleKatexForSyncPath([message]);
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
@@ -1431,9 +1728,8 @@ export class PretextLayoutCoordinator {
 	 *
 	 * Contract, mirroring applyLivePatch (see CONTRACT.md §4.5):
 	 * - `messageVersion` and the PERSISTED message set are untouched, so every
-	 *   committed row is served from the measure cache and only the streaming row
-	 *   (plus, at a run boundary, the one card whose trailing divider flips) is
-	 *   re-measured.
+	 *   unchanged committed row remains eligible for a cache hit. The window's
+	 *   published card borders do not change at a new run boundary.
 	 * - The rebuild MUST anchor: a streaming row grows continuously, and a reader who
 	 *   has scrolled up may not be pushed around by it.
 	 *
@@ -1449,7 +1745,7 @@ export class PretextLayoutCoordinator {
 		// an async boundary — so this is where the runtime gets requested for a
 		// streaming formula. Started before the early return below so a row published
 		// while the initial load is still in flight also triggers it.
-		if (next) this.scheduleKatexForSyncPath([next], getView);
+		if (next) this.scheduleKatexForSyncPath([next]);
 		// Nothing to lay out yet (initial load in flight), or viewing a detached
 		// historical slice where live tail output does not belong at the bottom.
 		if (!this.input || !this.lastBuildOptions || this.input.hasNext) {
@@ -1460,7 +1756,9 @@ export class PretextLayoutCoordinator {
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
-		const generation = this.advanceGeneration();
+		// This overlay is not part of the persistent input. Revalidation can
+		// commit against the latest live tail, even if it changes on every frame.
+		const generation = this.advanceGeneration(true);
 		// The streaming row IS the tail growing: a pinned reader glides to the new
 		// bottom rather than watching every committed row jump up per delta.
 		this.commitLayout(
@@ -1502,6 +1800,8 @@ export class PretextLayoutCoordinator {
 	}
 
 	cancel(): void {
+		this.stopRecovery();
+		this.detachedAsks.clear();
 		this.advanceGeneration();
 		this.pendingLoad?.controller.abort();
 		this.olderController?.abort();
@@ -1537,10 +1837,12 @@ export class PretextLayoutCoordinator {
 	 * than wrong.
 	 */
 	reset(): void {
+		resetWindowChoices(this.segmentationCache);
 		this.publishDocumentSnapshot();
 		this.releaseTransientCaches();
 		this.cancel();
 		this.input = undefined;
+		this.failedFillCursor = null;
 		this.narratorId = undefined;
 		this.loadingOlder = false;
 		this.loadingNewer = false;
@@ -1566,6 +1868,7 @@ export class PretextLayoutCoordinator {
 	 */
 	publishDocumentSnapshot(): void {
 		if (!this.narratorId || !this.input || this.sessionEpoch !== pretextSessionEpoch()) return;
+		if (this.recovery) return;
 		writeCachedPretextDocument({ narratorId: this.narratorId, input: this.input });
 	}
 
@@ -1605,6 +1908,7 @@ export class PretextLayoutCoordinator {
 		this.loadingOlder = false;
 		this.streamingMessage = null;
 		this.input = cached;
+		this.detachedAsks.clear();
 		// Cached input can contain version-neutral live mutations: its measure-cache
 		// version is not proof of the current seq projection version.
 		this.structureVersion = undefined;
@@ -1612,7 +1916,15 @@ export class PretextLayoutCoordinator {
 			// No anchor: a restore establishes the document rather than perturbing an
 			// existing one, and the shell opens pinned to the bottom (see
 			// PretextExactMessageList's `pinnedToBottom` initial state).
-			this.commitLayout(cached, buildOptions, undefined, viewportHeight, generation);
+			this.scheduleKatexForSyncPath(cached.messages);
+			this.commitLayout(
+				cached,
+				{ ...buildOptions, isolateRestoredRows: !!loadOptions.fetchManifest },
+				undefined,
+				viewportHeight,
+				generation,
+			);
+			this.lastBuildOptions = buildOptions;
 			return true;
 		} catch {
 			// A restore must never be able to wedge the list: drop the suspect entry
@@ -1702,6 +2014,8 @@ export class PretextLayoutCoordinator {
 		this.streamingBlockCache.beginBuild();
 		try {
 			const built = this.buildLayoutInner(input, buildOptions);
+			this.committedTypography = getTypographyRevision();
+			this.committedNarrator = this.narratorId;
 			this.lastBuildMs = now() - startedAt;
 			return built;
 		} finally {
@@ -1721,17 +2035,14 @@ export class PretextLayoutCoordinator {
 				? { teamConversation: { ...buildOptions.teamConversation, hasPrev: input.hasPrev } }
 				: {}),
 			segmentationCache: this.segmentationCache,
+			layoutNarratorId: this.narratorId,
 			measure: this.measure,
 			// The loaded-message count keeps the revision distinct as the window
 			// grows upward within one document version (prepended older pages).
 			layoutRevision: `${input.messageVersion}:${input.messages.length}:${buildOptions.widthBucket}:${buildOptions.lod}:k${getKatexRevision()}:f${getFontRevision()}:t${getTypographyRevision()}`,
-			// The KaTeX revision belongs on the DOCUMENT revision, not just the layout
-			// revision: `layoutRevision` only reaches the manifest identity, while the
-			// measure cache keys on `documentRevision` + the data revision. Without it
-			// here, heights (and prepared blocks) computed before the runtime arrived
-			// are served from cache afterwards — a display formula measured as literal
-			// text stays an `inline` block, so the row keeps the wrong height AND never
-			// paints the formula at all.
+			// Keep the runtime revision on the measure cache's document key: a new
+			// window can use exact geometry once ready. withStableKatexLayout separately
+			// preserves slots already committed on synchronous paths.
 			//
 			// The FONT generation rides along for the same reason, one level broader:
 			// every prepared fragment carries a baked pixel width measured against the
@@ -1755,6 +2066,7 @@ export class PretextLayoutCoordinator {
 	 * source text rather than blocking the whole document.
 	 */
 	private async prepareKatex(input: PretextDocumentInput): Promise<void> {
+		if (isKatexReady()) return;
 		// Reads the CONTENT BLOCKS, not just `contentText`: see message-math-text.
 		const texts = collectMathCandidateTexts(input.messages);
 		if (texts.length === 0) return;
@@ -1766,78 +2078,14 @@ export class PretextLayoutCoordinator {
 	}
 
 	/**
-	 * Load KaTeX for math that arrived on a SYNCHRONOUS path, then rebuild.
-	 *
-	 * `prepareKatex` covers the two async entries (`load`, `loadOlder`) by awaiting
-	 * before the first commit, so their formulas are measured correctly the first
-	 * time. Every other way math reaches the document is synchronous and cannot
-	 * await anything:
-	 *
-	 *   - `setStreamingMessage` — the live row, i.e. all streaming output
-	 *   - `appendMessage` / `insertMessage` / `replaceMessage` — a broadcast message
-	 *     adopted in place, which is how a streamed answer's PERSISTED form arrives
-	 *
-	 * Without this the first formula of a session prepares as literal text and stays
-	 * that way: the prepared/measure caches key on `getKatexRevision()`, which never
-	 * moves because nothing ever loads the runtime. Only a page reload (which goes
-	 * through `load`) recovered — the reported symptom.
-	 *
-	 * Shape of the fix: fire-and-forget. The caller has already committed a layout
-	 * with the formula as text, and when the runtime lands the revision bumps, so a
-	 * rebuild re-measures it as math. That second pass is why this may not await —
-	 * the synchronous commit must not be delayed by a 584KB import.
-	 *
-	 * The rebuild ANCHORS (like every other out-of-band mutation): a formula measured
-	 * as math is a different height than the same source as text, and a committed row
-	 * may not visually jump without a user action.
-	 *
-	 * Cost discipline: `setStreamingMessage` runs on every render version, so this
-	 * must not be O(body) per call. `collectNewMathCandidateTexts` keeps a per-string
-	 * cursor and only forwards a body whose NEW text could have closed a formula, so
-	 * a math-free turn costs a substring scan per frame instead of four regexes over
-	 * an ever-growing body (which made the whole turn O(n²)).
+	 * WS, live streams and cached restores commit immediately. Prewarm only:
+	 * mounted formula slots subscribe to paint, never to a second layout commit.
+	 * The cursor keeps the common math-free append path proportional to the delta.
 	 */
-	private scheduleKatexForSyncPath(
-		messages: readonly (TreeMessage | null | undefined)[],
-		getView?: () => PrependView,
-	): void {
-		// Already loaded: the synchronous commit that just ran had full math support,
-		// so there is nothing to correct and no import to pay for.
-		if (isKatexReady()) return;
+	private scheduleKatexForSyncPath(messages: readonly (TreeMessage | null | undefined)[]): void {
+		if (isKatexRequested()) return;
 		const texts = collectNewMathCandidateTexts(messages, this.mathScanCursor);
-		if (texts.length === 0) return;
-		// Identity guard: a narrator switch during the import must not resurrect a
-		// layout for a document that is no longer loaded.
-		//
-		// Deliberately NOT the generation counter. The caller commits its own layout
-		// immediately after calling this (that is the whole point — the row appears at
-		// once, as text), which bumps the generation before the import resolves, so a
-		// generation guard would reject EVERY correction and silently restore the bug.
-		const narratorId = this.narratorId;
-		void ensureKatexLoaded(texts)
-			.then(() => {
-				if (narratorId !== this.narratorId) return;
-				// Nothing loaded (the text had no math after all, or the chunk failed):
-				// the revision did not move, so a rebuild would be pure cost.
-				if (!isKatexReady()) return;
-				if (!this.input || !this.lastBuildOptions) return;
-				const view = getView?.();
-				const anchor =
-					view && this.current.index
-						? captureCoordinatorAnchor(this.current.index, view)
-						: undefined;
-				const nextGeneration = this.advanceGeneration(true);
-				this.commitLayout(
-					this.input,
-					this.lastBuildOptions,
-					anchor,
-					view?.viewportHeight ?? this.lastViewportHeight,
-					nextGeneration,
-				);
-			})
-			.catch(() => {
-				// Formulas stay as source text; never wedge the list over a failed chunk.
-			});
+		if (texts.length > 0) void ensureKatexLoaded(texts);
 	}
 
 	private commitLayout(
@@ -1868,6 +2116,7 @@ export class PretextLayoutCoordinator {
 			}
 			this.current = {
 				status,
+				historyRetrying: this.historyRetrying,
 				input,
 				streamingMessage: this.streamingMessage,
 				manifest: built.manifest,
@@ -1910,11 +2159,9 @@ export class PretextLayoutCoordinator {
 	}
 
 	/**
-	 * Commit a layout after prepending older messages, preserving the visible
-	 * content by height arithmetic rather than an item-key anchor. The prepended
-	 * page only adds height above the previous first item, so shifting scrollTop by
-	 * the exact totalHeight delta keeps every on-screen row in place. Emits a
-	 * "bottom" correction when the caller was pinned so first-screen fill re-snaps.
+	 * On prepend, restore the visible item or bottom anchor when available.
+	 * Short canvases without an anchor use the exact height delta or re-pin
+	 * the newest content during first-screen fill.
 	 */
 	private commitPrependLayout(
 		input: PretextDocumentInput,

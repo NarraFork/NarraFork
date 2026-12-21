@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { useAuthenticatedAppearance } from "../hooks/useAuthenticatedAppearance";
 import { useAuthenticatedSession } from "../hooks/useAuthenticatedSession";
 import { useFastModeUpdates } from "../hooks/useFastModeUpdates";
+import { HistoryAppearanceContext } from "../hooks/useHistoryAppearance";
 import { useRuntimeProjectionSync } from "../hooks/useRuntimeProjectionSync";
 import { useUserPreferences } from "../hooks/useUserPreferences";
 import { clearToken } from "../lib/api";
@@ -25,8 +26,8 @@ import { isStandaloneWindowPath } from "../lib/standalone-window";
 import { installThemeColorSync } from "../lib/theme-color-sync";
 import { installWcoTracking } from "../lib/wco";
 import { I18nNamespaceGate } from "./common/I18nNamespaceGate";
-import classes from "./StandaloneWindowLayout.module.css";
 import { UnattendedModeBanner } from "./UnattendedModeBanner";
+import classes from "./StandaloneWindowLayout.module.css";
 
 /**
  * Window-title channel between a /windows/* page and the layout's drag strip.
@@ -93,7 +94,7 @@ export function StandaloneWindowLayout() {
 function StandaloneWindowContent() {
 	useFastModeUpdates();
 	useRuntimeProjectionSync();
-	const { data: prefs } = useUserPreferences();
+	const preferences = useUserPreferences();
 	const pathname = useRouterState({ select: (state) => state.location.pathname });
 	// Read the branded name from the module store instead of useBranding(): the
 	// standalone layout is mounted without the main app's QueryClient, and the boot
@@ -104,7 +105,7 @@ function StandaloneWindowContent() {
 		() => resolveBranding(undefined).name,
 	);
 	const [windowTitle, setWindowTitle] = useState<string | null>(null);
-	useAuthenticatedAppearance(prefs);
+	const historyAppearance = useAuthenticatedAppearance(preferences);
 	useBrowserLayoutEffect(() => {
 		const unlock = installAuthenticatedAppShellRootLock();
 		const stopViewportTracking = installAppViewportTracking();
@@ -150,7 +151,9 @@ function StandaloneWindowContent() {
 					}
 				>
 					<I18nNamespaceGate namespaces={getNamespacesForPath(pathname)}>
-						<Outlet />
+						<HistoryAppearanceContext.Provider value={historyAppearance}>
+							<Outlet />
+						</HistoryAppearanceContext.Provider>
 					</I18nNamespaceGate>
 				</Suspense>
 			</main>

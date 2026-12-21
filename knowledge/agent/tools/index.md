@@ -31,7 +31,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 工具体系
 
@@ -52,6 +52,7 @@ verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
 - `server/lib/agent/tools/index.ts`：全部内置工具的清单。
 - `server/services/tool-loading-service.ts:changeLoadedToolGroup`：加载/卸载一个工具组的服务端实现。
 - `tool-loading-service.ts:requestToolDeclarationRebaseline`：一个 core 工具会话中途才可用（会话升级为团队协调者后的 `Team`）而当前 epoch 是 `replace_tools` 时，写一条与显式加载相同的 `tool_loaded{rebaseline: true}` 通知，下一次请求开新 epoch 声明它；能追加的 epoch、已声明或已有待办时什么都不写（`tool-declaration-rebaseline.test.ts`）。
+- 委派会话修改能力后没有 `/load` 通知。`undeclaredExplicitLoads` 还会看 `grantedBuiltins`：上游协议不能追加且确实有新可声明工具时才切换基线；撤回工具不重写已有历史。
 - `server/lib/agent/__tests__/loop-tool-loading.test.ts`、`server/lib/agent/tool-routing.test.ts`
 - `tools/learning-guide.ts`：core 工具，按语言检索与读取内置学习文档（`@shared/learning-content`）；`tools/number-param.ts`：`looseNumber` 宽松接受字符串数字与浮点，`normalizeNumber` 在执行时按范围取整截断，避免模型的小偏差白白浪费一轮（browser、grep、knowledge 等工具使用）。
 
@@ -60,7 +61,6 @@ verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
 - [文件工具](file-tools.md)：Read / Write / Edit / Glob / Grep / 结构化编辑。
 - [命令与终端工具](shell.md)：Bash、后台任务、Watch、Stop、Terminal 工具（Await 已退役）。
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
-- [draw.io 画布工具](drawio.md)：Drawio、共享画布、版本恢复、离线编辑器资源与无头截图。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、GenUI。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、插件安装、引导设置。

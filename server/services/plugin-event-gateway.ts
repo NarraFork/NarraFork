@@ -14,9 +14,9 @@ import {
 	jsonValueSchema,
 	type PublicEvent,
 	type PublicEventFilter,
-	type PublicEventTopic,
 	publicEventFilterSchema,
 	publicEventSchema,
+	type PublicEventTopic,
 	publicEventTopicSchema,
 } from "../lib/plugins/protocol";
 import { integrationAuthorityService } from "./integration-authority-service";

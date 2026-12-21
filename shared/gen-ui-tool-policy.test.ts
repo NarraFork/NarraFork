@@ -7,16 +7,17 @@ import {
 } from "./gen-ui-tool-policy";
 
 describe("GenUI file tool permission classification", () => {
-	test("show, render and kit_status are read-only; everything else is mutating", () => {
+	test("show, render, request and kit_status write nothing to the workspace", () => {
 		expect(GEN_UI_ACTIONS).toEqual([
 			"create",
 			"show",
 			"render",
+			"request",
 			"inspect",
 			"kit_status",
 			"kit_build",
 		]);
-		for (const action of ["show", "render", "kit_status"])
+		for (const action of ["show", "render", "request", "kit_status"])
 			expect(isGenUiReadAction(action)).toBe(true);
 		for (const action of [
 			"create",

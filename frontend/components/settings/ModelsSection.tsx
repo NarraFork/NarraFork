@@ -1,17 +1,41 @@
-import type { ComboboxData, ComboboxItemGroup, OptionsFilter } from "@mantine/core";
-import { Alert, Button, MultiSelect, NumberInput, Select, Stack, Text } from "@mantine/core";
+import {
+	Accordion,
+	ActionIcon,
+	Alert,
+	Button,
+	type ComboboxItem,
+	Divider,
+	Group,
+	Modal,
+	MultiSelect,
+	NumberInput,
+	Select,
+	SimpleGrid,
+	Stack,
+	Text,
+} from "@mantine/core";
+import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import {
 	isSubagentReasoningEffort,
 	SUBAGENT_POOL_TYPES,
-	type SubagentAllowedModels,
-	type SubagentModelReasoningEfforts,
 	type SubagentPoolType,
 } from "@shared/subagent-model-policy";
-import type { NavigateOptions, ToOptions } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { IconCheck, IconChevronRight, IconRoute } from "@tabler/icons-react";
+import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FOLLOW_SUMMARY_MODEL } from "../../lib/constants";
-import { defaultModelOptionsFilter } from "../../lib/model-search";
+import type { UseInstanceSettingsReturn } from "../../hooks/useInstanceSettings";
+import {
+	AGG_MODEL_PREFIX,
+	FOLLOW_DEFAULT_MODEL,
+	FOLLOW_SUMMARY_MODEL,
+	type ModelOption,
+} from "../../lib/constants";
+import { groupSelectableModels, modelSources } from "../../lib/model-groups";
+import {
+	createModelOptionsFilter,
+	modelProviderPrefix,
+	modelSearchText,
+} from "../../lib/model-search";
 import { CmdListEditor } from "../common/CmdListEditor";
 import {
 	SubagentReasoningEffortSection,
@@ -22,482 +46,489 @@ import {
 	setPoolReasoningEffort,
 } from "../narrator/model/subagent-model-pool-state";
 
-// Only loaded when the user opens the migration dialog from this section.
 const BrokenModelMigrationModal = lazy(() =>
-	import("./BrokenModelMigrationModal").then((m) => ({
-		default: m.BrokenModelMigrationModal,
-	})),
+	import("./BrokenModelMigrationModal").then((m) => ({ default: m.BrokenModelMigrationModal })),
 );
 
 const MODEL_SELECT_OPTION_LIMIT = 100;
-
-type ModelComboboxItem = string | { value: string; label: string };
-type ModelComboboxItemGroup = ComboboxItemGroup<ModelComboboxItem, string>;
-
-/** Prepend "group:" prefix to each item label so the selected value shows the provider. */
-function prefixLabels(data: ComboboxData): ComboboxData {
-	return (data as ModelComboboxItemGroup[]).map((g) => ({
-		group: g.group,
-		items: g.items.map((item) => {
-			const it = typeof item === "string" ? { value: item, label: item } : item;
-			return { ...it, label: `${g.group}:${it.label}` };
-		}),
-	}));
-}
-
-/**
- * Filter out option groups that contain any of the given sentinel values.
- * Each sentinel ("__default__", "__summary__") lives in its own group.
- */
-function filterSentinelGroups(data: ComboboxData, sentinels: string[]): ComboboxData {
-	return (data as ModelComboboxItemGroup[]).filter(
-		(g) => !g.items?.some?.((i) => sentinels.includes(typeof i === "string" ? i : i.value)),
-	);
-}
+const POOL_LABELS = {
+	explore: "subagentAllowedModelsExplore",
+	plan: "subagentAllowedModelsPlan",
+	search: "subagentAllowedModelsSearch",
+	review: "subagentAllowedModelsReview",
+	general: "subagentAllowedModelsGeneral",
+} as const;
 
 export type { SubagentAllowedModels } from "@shared/subagent-model-policy";
 
 export interface ModelsSectionProps {
-	defaultModel: string;
-	setDefaultModel: (v: string) => void;
-	summaryModel: string;
-	setSummaryModel: (v: string) => void;
-	translationModel: string;
-	setTranslationModel: (v: string) => void;
-	promptOptimizeModel: string;
-	setPromptOptimizeModel: (v: string) => void;
-	promptOptimizeContextMaxMessages: number;
-	setPromptOptimizeContextMaxMessages: (v: number) => void;
-	subagentExploreModel: string;
-	setSubagentExploreModel: (v: string) => void;
-	subagentPlanModel: string;
-	setSubagentPlanModel: (v: string) => void;
-	subagentSearchModel: string;
-	setSubagentSearchModel: (v: string) => void;
-	subagentReviewModel: string;
-	setSubagentReviewModel: (v: string) => void;
-	agentDefaultReasoningEffort: string;
-	setAgentDefaultReasoningEffort: (v: string) => void;
-	reasoningEffortBlocklist: Array<{ pattern: string; enabled?: boolean }>;
-	setReasoningEffortBlocklist: (v: Array<{ pattern: string; enabled?: boolean }>) => void;
-	subagentAllowedModels: SubagentAllowedModels;
-	setSubagentAllowedModels: (v: SubagentAllowedModels) => void;
-	subagentModelReasoningEfforts: SubagentModelReasoningEfforts;
-	setSubagentModelReasoningEfforts: (v: SubagentModelReasoningEfforts) => void;
-	groupedModels: ComboboxData;
-	/**
-	 * From `useAllModels()`. Without it the pickers still match the group header,
-	 * value and prefix, but not the targets behind the Default/Summary rows.
-	 */
-	modelOptionsFilter?: OptionsFilter<string>;
-	/**
-	 * Models kept only because default/summary still point at a delisted id.
-	 * Used to warn under those Selects so the user reassigns the role instead
-	 * of wondering why a dead model is stuck in the list.
-	 */
-	catalogMissingModels?: Array<{
-		value: string;
-		label: string;
-		pinnedAs?: Array<"default" | "summary">;
-	}>;
-	navigate: (opts: ToOptions & NavigateOptions) => void;
+	settings: UseInstanceSettingsReturn;
+	models: readonly ModelOption[];
+	providerLabels: Record<string, string>;
+	catalogMissingModels?: readonly ModelOption[];
+	children: ReactNode;
+	catalogStatus: ReactNode;
+	legacyAggregations?: ReactNode;
 }
 
-export function ModelsSection({
-	defaultModel,
-	setDefaultModel,
-	summaryModel,
-	setSummaryModel,
-	translationModel,
-	setTranslationModel,
-	promptOptimizeModel,
-	setPromptOptimizeModel,
-	promptOptimizeContextMaxMessages,
-	setPromptOptimizeContextMaxMessages,
-	subagentExploreModel,
-	setSubagentExploreModel,
-	subagentPlanModel,
-	setSubagentPlanModel,
-	subagentSearchModel,
-	setSubagentSearchModel,
-	subagentReviewModel,
-	setSubagentReviewModel,
-	agentDefaultReasoningEffort,
-	setAgentDefaultReasoningEffort,
-	reasoningEffortBlocklist,
-	setReasoningEffortBlocklist,
-	subagentAllowedModels,
-	setSubagentAllowedModels,
-	subagentModelReasoningEfforts,
-	setSubagentModelReasoningEfforts,
-	groupedModels,
-	modelOptionsFilter = defaultModelOptionsFilter,
-	catalogMissingModels = [],
-	navigate,
-}: ModelsSectionProps) {
+function isFollow(value: string) {
+	return value === FOLLOW_DEFAULT_MODEL || value === FOLLOW_SUMMARY_MODEL;
+}
+
+/** The picker has one row per logical model. Pools can still restrict a type to a specific pin. */
+function useModelChoices({ models, settings, providerLabels }: ModelsSectionProps) {
 	const { t } = useTranslation("settings");
 	const { t: tn } = useTranslation("narrator");
-	const catalogMissingByValue = useMemo(() => {
-		const map = new Map<string, (typeof catalogMissingModels)[number]>();
-		for (const model of catalogMissingModels) map.set(model.value, model);
-		return map;
-	}, [catalogMissingModels]);
-	/** Warn under a role Select when its current value is a delisted pinned model. */
-	const missingPinAlert = (value: string, role: "default" | "summary") => {
-		const entry = catalogMissingByValue.get(value);
-		if (!entry) return null;
-		if (entry.pinnedAs?.length && !entry.pinnedAs.includes(role)) return null;
-		return (
-			<Alert color="orange" variant="light" mt={4} p="xs">
-				{tn("modelCatalogMissingHint", {
-					roles: role === "default" ? t("defaultModel") : t("summaryModel"),
-				})}
-			</Alert>
+	const { hiddenModels, defaultModel, summaryModel } = settings;
+	const catalog = useMemo(() => {
+		const grouped = groupSelectableModels(models, new Set(hiddenModels));
+		const concrete = new Map(
+			models
+				.filter((model) => !model.autoSources && !isFollow(model.value))
+				.map((model) => [model.value, model]),
 		);
+		const byValue = new Map<string, ModelOption>();
+		const labels = new Map<string, string>();
+		const rows: ComboboxItem[] = [];
+		const unavailable = new Set<string>();
+		const sourceText = new Map<string, string>();
+		const auto = tn("autoSourceAuto");
+		const fixedLabel = (model: Pick<ModelOption, "value">) => {
+			const prefix = modelProviderPrefix(model.value);
+			if (model.value.startsWith(AGG_MODEL_PREFIX)) return tn("modelGroupAggregations");
+			return t("modelSettingsFixedSource", {
+				provider:
+					prefix && Object.hasOwn(providerLabels, prefix)
+						? providerLabels[prefix]
+						: (prefix ?? model.value),
+			});
+		};
+		for (const model of grouped) {
+			if (isFollow(model.value)) continue;
+			const suffix = model.autoSources ? auto : fixedLabel(model);
+			const label = `${model.label} · ${suffix}`;
+			byValue.set(model.value, model);
+			labels.set(model.value, label);
+			const sources = modelSources(model, concrete);
+			for (const source of sources) {
+				if (source.catalogMissing || source.available === false) unavailable.add(source.value);
+				if (!model.autoSources) continue;
+				byValue.set(source.value, model);
+				labels.set(source.value, `${model.label} · ${fixedLabel(source)}`);
+			}
+			if (model.autoSources) {
+				// A provider alias or bare upstream id still finds the merged logical row.
+				sourceText.set(model.value, sources.map((source) => modelSearchText(source)).join(" "));
+			}
+			const disabled = sources.every((source) => unavailable.has(source.value));
+			if (disabled) unavailable.add(model.value);
+			rows.push({ value: model.value, label, disabled });
+		}
+		return { grouped, concrete, byValue, labels, rows, unavailable, fixedLabel, sourceText };
+	}, [models, hiddenModels, providerLabels, t, tn]);
+
+	return useMemo(() => {
+		// Follow labels and search use the current draft, not a stale saved role or a sentinel.
+		const main = isFollow(defaultModel) ? "" : defaultModel;
+		const summary = !summaryModel || isFollow(summaryModel) ? main : summaryModel;
+		const follow = (value: string, label: string, target: string) => ({
+			value,
+			label: target ? `${label} · ${catalog.labels.get(target) ?? target}` : label,
+		});
+		const followDefault = follow(FOLLOW_DEFAULT_MODEL, t("modelSettingsFollowDefault"), main);
+		const followSummary = follow(FOLLOW_SUMMARY_MODEL, t("modelSettingsFollowSummary"), summary);
+		const poolRows = [followDefault, followSummary];
+		for (const [value, label] of catalog.labels) poolRows.push({ value, label });
+		const filter = createModelOptionsFilter(
+			{
+				providerLabels,
+				defaultModelValue: main,
+				summaryModelValue: summary,
+				extraText: (value) => catalog.sourceText.get(value),
+			},
+			[...catalog.grouped.filter((model) => model.autoSources), ...catalog.concrete.values()],
+		);
+		return { ...catalog, followDefault, followSummary, poolRows, filter };
+	}, [catalog, defaultModel, summaryModel, providerLabels, t]);
+}
+
+type ModelChoices = ReturnType<typeof useModelChoices>;
+
+function RoleModelSelect({
+	choices,
+	label,
+	description,
+	value,
+	onChange,
+	modelRole: role,
+	inheritParent,
+}: {
+	choices: ModelChoices;
+	label: string;
+	description?: string;
+	value: string;
+	onChange: (value: string) => void;
+	modelRole?: "default" | "summary";
+	inheritParent?: boolean;
+}) {
+	const { t } = useTranslation("settings");
+	const { t: tn } = useTranslation("narrator");
+	const [sourceFor, setSourceFor] = useState<string>();
+	const inspecting = sourceFor ? choices.byValue.get(sourceFor) : undefined;
+	const selected = choices.byValue.get(value);
+	const options = useMemo(() => {
+		const rows = [...choices.rows];
+		if (role !== "default") rows.unshift(choices.followDefault);
+		if (!role) rows.unshift(choices.followSummary);
+		if (selected && selected.value !== value) {
+			// A fixed source is still the same logical row. Show the actual pin, not “auto”.
+			const index = rows.findIndex((row) => row.value === selected.value);
+			rows[index] = { ...rows[index], label: choices.labels.get(value) ?? value };
+		} else if (value && !selected && !isFollow(value)) {
+			// The catalog can be partial during refresh. Keep the stored value visible only in
+			// its own field, without clearing the draft or making it a new choice elsewhere.
+			rows.unshift({ value, label: value, disabled: true });
+		}
+		return rows;
+	}, [choices, role, selected, value]);
+	const selectSource = (next: string) => {
+		setSourceFor(undefined);
+		onChange(next);
 	};
+	return (
+		<>
+			<Group align="flex-end" wrap="nowrap" gap={4}>
+				<Select
+					flex={1}
+					miw={0}
+					label={label}
+					description={description}
+					data={options}
+					value={(selected?.value ?? value) || null}
+					placeholder={
+						inheritParent
+							? t("subagentModelInherit")
+							: role === "default"
+								? tn("followDefaultUnset")
+								: undefined
+					}
+					allowDeselect={false}
+					clearable={inheritParent}
+					searchable
+					filter={choices.filter}
+					limit={MODEL_SELECT_OPTION_LIMIT}
+					nothingFoundMessage={tn("noModelMatches")}
+					onChange={(next) => {
+						if (next) onChange(next);
+						else if (inheritParent) onChange("");
+					}}
+					renderOption={({ option, checked }) => {
+						const model = choices.byValue.get(option.value);
+						return (
+							<Group gap={4} wrap="nowrap" w="100%">
+								{checked && <IconCheck size={14} style={{ flexShrink: 0 }} />}
+								<Text size="sm" flex={1} style={{ overflowWrap: "anywhere" }}>
+									{option.label}
+								</Text>
+								{model?.autoSources && (
+									<Button
+										variant="subtle"
+										size="compact-xs"
+										rightSection={<IconChevronRight size={12} />}
+										aria-label={t("modelSettingsSources", { model: model.label })}
+										onClick={(event) => {
+											event.stopPropagation();
+											setSourceFor(model.value);
+										}}
+									>
+										{t("modelSettingsSourceCount", { count: model.autoSources.length })}
+									</Button>
+								)}
+							</Group>
+						);
+					}}
+				/>
+				{selected?.autoSources && (
+					<ActionIcon
+						variant="subtle"
+						size="lg"
+						title={t("modelSettingsSources", { model: selected.label })}
+						aria-label={t("modelSettingsSources", { model: selected.label })}
+						onClick={() => setSourceFor(selected.value)}
+					>
+						<IconRoute size={16} />
+					</ActionIcon>
+				)}
+			</Group>
+			{inspecting && (
+				<Modal
+					opened
+					onClose={() => setSourceFor(undefined)}
+					centered
+					size="sm"
+					title={t("modelSettingsSources", { model: inspecting.label })}
+				>
+					<Stack gap={4}>
+						{[inspecting, ...modelSources(inspecting, choices.concrete)].map((source) => (
+							<Button
+								key={source.value}
+								justify="space-between"
+								variant={source.value === value ? "light" : "subtle"}
+								rightSection={source.value === value ? <IconCheck size={14} /> : undefined}
+								disabled={choices.unavailable.has(source.value)}
+								onClick={() => selectSource(source.value)}
+								title={source.value}
+							>
+								{source === inspecting ? t("modelFlow.auto") : choices.fixedLabel(source)}
+								{choices.unavailable.has(source.value) && ` · ${t("modelFlow.unavailable")}`}
+							</Button>
+						))}
+					</Stack>
+				</Modal>
+			)}
+		</>
+	);
+}
+
+export function ModelsSection(props: ModelsSectionProps) {
+	const { settings: is, children, legacyAggregations, catalogStatus, catalogMissingModels } = props;
+	const { t } = useTranslation("settings");
+	const { t: tn } = useTranslation("narrator");
 	const [migrationOpened, setMigrationOpened] = useState(false);
-	const prefixedModels = useMemo(() => prefixLabels(groupedModels), [groupedModels]);
-	// Stored references remain editable when providers are hidden or the catalog is unavailable.
-	const poolModels = useMemo(() => {
-		const known = new Set(
-			(prefixedModels as ModelComboboxItemGroup[]).flatMap((group) =>
-				group.items.map((item) => (typeof item === "string" ? item : item.value)),
-			),
-		);
-		const missing = [...new Set(Object.values(subagentAllowedModels).flat())].filter(
-			(model) => !known.has(model),
-		);
-		return [...prefixedModels, ...missing];
-	}, [prefixedModels, subagentAllowedModels]);
+	const choices = useModelChoices(props);
+	const { subagentAllowedModels: pools, subagentModelReasoningEfforts: efforts } = is;
 	const fixedCount = SUBAGENT_POOL_TYPES.reduce(
 		(count, type) =>
 			count +
-			(subagentAllowedModels[type] ?? []).filter((model) =>
-				isSubagentReasoningEffort(subagentModelReasoningEfforts[type]?.[model]),
-			).length,
+			(pools[type] ?? []).filter((model) => isSubagentReasoningEffort(efforts[type]?.[model]))
+				.length,
 		0,
 	);
 	const changePoolModels = (type: SubagentPoolType, selected: string[]) => {
-		setSubagentAllowedModels({ ...subagentAllowedModels, [type]: selected });
-		const next = removeDeselectedPoolEfforts(
-			subagentModelReasoningEfforts,
-			type,
-			subagentAllowedModels[type] ?? [],
-			selected,
-		);
-		if (next !== subagentModelReasoningEfforts) setSubagentModelReasoningEfforts(next);
+		is.setSubagentAllowedModels({ ...pools, [type]: selected });
+		const next = removeDeselectedPoolEfforts(efforts, type, pools[type] ?? [], selected);
+		if (next !== efforts) is.setSubagentModelReasoningEfforts(next);
 	};
-
-	// Default model selector: exclude "follow default" (self-reference) and
-	// "follow summary" (would be circular, since summary follows default).
-	const prefixedModelsNoDefault = useMemo(
-		() => filterSentinelGroups(prefixedModels, ["__default__", "__summary__"]),
-		[prefixedModels],
-	);
-
-	// Summary model selector: exclude "follow summary" (self-reference). Keeping
-	// "follow default" is fine — summary following default resolves correctly.
-	const prefixedModelsNoSummary = useMemo(
-		() => filterSentinelGroups(prefixedModels, ["__summary__"]),
-		[prefixedModels],
-	);
-
-	// Collect all valid model values from the grouped data.
-	const validValues = useMemo(() => {
-		const set = new Set<string>();
-		for (const g of groupedModels as ModelComboboxItemGroup[]) {
-			for (const item of g.items) {
-				const v = typeof item === "string" ? item : item.value;
-				set.add(v);
-			}
-		}
-		return set;
-	}, [groupedModels]);
-
-	// When a selected model no longer exists in the available list (e.g. its
-	// provider was deleted), Mantine Select shows the placeholder but never
-	// fires onChange — so the stale value silently persists.  Reset it here.
-	useEffect(() => {
-		if (validValues.size === 0) return; // models not loaded yet
-		if (subagentExploreModel && !validValues.has(subagentExploreModel)) {
-			setSubagentExploreModel("");
-		}
-		if (subagentPlanModel && !validValues.has(subagentPlanModel)) {
-			setSubagentPlanModel("");
-		}
-		if (subagentSearchModel && !validValues.has(subagentSearchModel)) {
-			setSubagentSearchModel("");
-		}
-		if (subagentReviewModel && !validValues.has(subagentReviewModel)) {
-			setSubagentReviewModel("");
-		}
-		// Don't clear summaryModel when it's not in the available list —
-		// the provider may not be loaded yet, or the user hasn't configured credentials.
-		// Clearing it causes a validation error on save (empty string).
-	}, [
-		validValues,
-		subagentExploreModel,
-		setSubagentExploreModel,
-		subagentPlanModel,
-		setSubagentPlanModel,
-		subagentSearchModel,
-		setSubagentSearchModel,
-		subagentReviewModel,
-		setSubagentReviewModel,
-	]);
-
+	const missingPinAlert = (value: string, role: "default" | "summary") => {
+		const entry = catalogMissingModels?.find((model) => model.value === value);
+		const missing = entry && (!entry.pinnedAs?.length || entry.pinnedAs.includes(role));
+		if (!missing && !choices.unavailable.has(value)) return null;
+		return (
+			<Alert color="orange" variant="light" mt={4} p="xs">
+				{missing
+					? tn("modelCatalogMissingHint", {
+							roles: role === "default" ? t("defaultModel") : t("summaryModel"),
+						})
+					: t("modelFlow.noSource")}
+			</Alert>
+		);
+	};
 	return (
 		<Stack>
-			<Select
-				label={t("defaultModel")}
-				data={prefixedModelsNoDefault}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
-				value={defaultModel}
-				onChange={(v) => {
-					// Guard against a null change (controlled-value mismatch): never
-					// write a fabricated fallback model into the dirty state.
-					if (v) setDefaultModel(v);
+			<SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
+				<div>
+					<RoleModelSelect
+						choices={choices}
+						modelRole="default"
+						label={t("defaultModel")}
+						value={isFollow(is.defaultModel) ? "" : is.defaultModel}
+						onChange={is.setDefaultModel}
+					/>
+					{missingPinAlert(is.defaultModel, "default")}
+				</div>
+				<div>
+					<RoleModelSelect
+						choices={choices}
+						modelRole="summary"
+						label={t("summaryModel")}
+						value={
+							!is.summaryModel || is.summaryModel === FOLLOW_SUMMARY_MODEL
+								? FOLLOW_DEFAULT_MODEL
+								: is.summaryModel
+						}
+						onChange={is.setSummaryModel}
+					/>
+					{missingPinAlert(is.summaryModel, "summary")}
+				</div>
+			</SimpleGrid>
+			<Divider />
+			{children}
+			<Accordion
+				keepMounted={false}
+				chevronSize={15}
+				styles={{
+					label: { fontSize: "var(--mantine-font-size-sm)" },
+					control: { paddingInline: 6 },
 				}}
-			/>
-			{missingPinAlert(defaultModel, "default")}
-			<Select
-				label={t("summaryModel")}
-				data={prefixedModelsNoSummary}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
-				value={summaryModel}
-				onChange={(v) => {
-					// Guard against a null change: persisting a hardcoded fallback
-					// here is how a phantom builtin model used to get saved.
-					if (v) setSummaryModel(v);
-				}}
-			/>
-			{missingPinAlert(summaryModel, "summary")}
-			<Select
-				label={t("translationModel")}
-				description={t("translationModelDesc")}
-				data={prefixedModels}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
-				value={translationModel}
-				onChange={(v) => setTranslationModel(v ?? FOLLOW_SUMMARY_MODEL)}
-			/>
-			<Select
-				label={t("promptOptimizeModel")}
-				description={t("promptOptimizeModelDesc")}
-				data={prefixedModels}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
-				value={promptOptimizeModel}
-				onChange={(v) => setPromptOptimizeModel(v ?? FOLLOW_SUMMARY_MODEL)}
-			/>
-			<NumberInput
-				label={t("promptOptimizeContextMaxMessages")}
-				description={t("promptOptimizeContextMaxMessagesDesc")}
-				value={promptOptimizeContextMaxMessages}
-				onChange={(v) => setPromptOptimizeContextMaxMessages(typeof v === "number" ? v : 10)}
-				min={1}
-				max={50}
-				step={1}
-				clampBehavior="strict"
-				allowDecimal={false}
-			/>
-			<Stack gap="xs">
-				<Text size="sm" fw={500}>
-					{t("subagentModels")}
-				</Text>
-				<Text size="xs" c="dimmed">
-					{t("subagentModelsDesc")}
-				</Text>
-				<Select
-					label={t("subagentExploreModel")}
-					data={prefixedModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentModelInherit")}
-					value={subagentExploreModel || null}
-					onChange={(v) => setSubagentExploreModel(v ?? "")}
-				/>
-				<Select
-					label={t("subagentPlanModel")}
-					data={prefixedModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentModelInherit")}
-					value={subagentPlanModel || null}
-					onChange={(v) => setSubagentPlanModel(v ?? "")}
-				/>
-				<Select
-					label={t("subagentSearchModel")}
-					data={prefixedModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentModelInherit")}
-					value={subagentSearchModel || null}
-					onChange={(v) => setSubagentSearchModel(v ?? "")}
-				/>
-				<Select
-					label={t("subagentReviewModel")}
-					data={prefixedModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentModelInherit")}
-					value={subagentReviewModel || null}
-					onChange={(v) => setSubagentReviewModel(v ?? "")}
-				/>
-			</Stack>
-			<Stack gap="xs">
-				<Text size="sm" fw={500}>
-					{t("subagentAllowedModels")}
-				</Text>
-				<Text size="xs" c="dimmed">
-					{t("subagentAllowedModelsDesc")}
-				</Text>
-				<MultiSelect
-					label={t("subagentAllowedModelsExplore")}
-					data={poolModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentAllowedModelsPlaceholder")}
-					value={subagentAllowedModels.explore}
-					onChange={(v) => changePoolModels("explore", v)}
-				/>
-				<MultiSelect
-					label={t("subagentAllowedModelsPlan")}
-					data={poolModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentAllowedModelsPlaceholder")}
-					value={subagentAllowedModels.plan}
-					onChange={(v) => changePoolModels("plan", v)}
-				/>
-				<MultiSelect
-					label={t("subagentAllowedModelsGeneral")}
-					data={poolModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentAllowedModelsPlaceholder")}
-					value={subagentAllowedModels.general}
-					onChange={(v) => changePoolModels("general", v)}
-				/>
-				<MultiSelect
-					label={t("subagentAllowedModelsSearch")}
-					data={poolModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentAllowedModelsPlaceholder")}
-					value={subagentAllowedModels.search ?? []}
-					onChange={(v) => changePoolModels("search", v)}
-				/>
-				<MultiSelect
-					label={t("subagentAllowedModelsReview")}
-					data={poolModels}
-					searchable
-					filter={modelOptionsFilter}
-					limit={MODEL_SELECT_OPTION_LIMIT}
-					clearable
-					placeholder={t("subagentAllowedModelsPlaceholder")}
-					value={subagentAllowedModels.review ?? []}
-					onChange={(v) => changePoolModels("review", v)}
-				/>
-				<SubagentReasoningEffortSection
-					count={fixedCount}
-					help={t("subagentPoolReasoningEffortHelp")}
-				>
-					{SUBAGENT_POOL_TYPES.map(
-						(type) =>
-							(subagentAllowedModels[type] ?? []).length > 0 && (
-								<Stack key={type} gap={6}>
-									<Text size="xs" fw={600}>
-										{tn(`details.subagentType_${type}`)}
-									</Text>
-									{(subagentAllowedModels[type] ?? []).map((model) => (
-										<SubagentReasoningEffortSelect
-											key={model}
-											model={model}
-											value={subagentModelReasoningEfforts[type]?.[model]}
-											onChange={(effort) =>
-												setSubagentModelReasoningEfforts(
-													setPoolReasoningEffort(
-														subagentModelReasoningEfforts,
-														type,
-														model,
-														effort,
-													),
-												)
-											}
-										/>
-									))}
-								</Stack>
-							),
-					)}
-				</SubagentReasoningEffortSection>
-			</Stack>
-			<Select
-				label={t("agentDefaultReasoningEffort")}
-				description={t("agentDefaultReasoningEffortDesc")}
-				data={[
-					{ value: "auto", label: tn("reasoning_auto") },
-					{ value: "none", label: tn("reasoning_none") },
-					{ value: "low", label: tn("reasoning_low") },
-					{ value: "medium", label: tn("reasoning_medium") },
-					{ value: "high", label: tn("reasoning_high") },
-					{ value: "xhigh", label: tn("reasoning_xhigh") },
-					{ value: "max", label: tn("reasoning_max") },
-				]}
-				value={agentDefaultReasoningEffort || "auto"}
-				onChange={(v) => setAgentDefaultReasoningEffort(v === "auto" ? "" : (v ?? ""))}
-			/>
-			<Stack gap={4}>
-				<Text size="sm" fw={500}>
-					{t("reasoningEffortBlocklist")}
-				</Text>
-				<Text size="xs" c="dimmed">
-					{t("reasoningEffortBlocklistDesc")}
-				</Text>
-				<CmdListEditor
-					commands={reasoningEffortBlocklist}
-					onChange={setReasoningEffortBlocklist}
-					mode="whitelist"
-					labels={{
-						empty: t("reasoningEffortBlocklistEmpty"),
-						add: t("reasoningEffortBlocklistAdd"),
-						placeholder: t("reasoningEffortBlocklistPlaceholder"),
-					}}
-				/>
-			</Stack>
-			<Button variant="light" onClick={() => navigate({ to: "/settings/providers" })}>
-				{t("customModels")} →
-			</Button>
-			<Stack gap={4}>
-				<Text size="xs" c="dimmed">
-					{t("brokenModelMigrationEntryDesc")}
-				</Text>
-				<Button variant="light" onClick={() => setMigrationOpened(true)}>
-					{t("brokenModelMigrationEntry")}
-				</Button>
-			</Stack>
+			>
+				<Accordion.Item value="roles">
+					<Accordion.Control>{t("modelSettingsOtherRoles")}</Accordion.Control>
+					<Accordion.Panel>
+						<Stack gap="sm">
+							<Select
+								label={t("agentDefaultReasoningEffort")}
+								description={t("modelSettingsEffortHint")}
+								data={["auto", ...REASONING_EFFORT_VALUES].map((value) => ({
+									value,
+									label: tn(`reasoning_${value}`),
+								}))}
+								value={is.agentDefaultReasoningEffort || "auto"}
+								allowDeselect={false}
+								onChange={(v) => is.setAgentDefaultReasoningEffort(v === "auto" ? "" : (v ?? ""))}
+							/>
+							<RoleModelSelect
+								choices={choices}
+								label={t("translationModel")}
+								description={t("translationModelDesc")}
+								value={is.translationModel}
+								onChange={is.setTranslationModel}
+							/>
+							<RoleModelSelect
+								choices={choices}
+								label={t("promptOptimizeModel")}
+								description={t("promptOptimizeModelDesc")}
+								value={is.promptOptimizeModel}
+								onChange={is.setPromptOptimizeModel}
+							/>
+							<NumberInput
+								label={t("promptOptimizeContextMaxMessages")}
+								description={t("promptOptimizeContextMaxMessagesDesc")}
+								value={is.promptOptimizeContextMaxMessages}
+								onChange={(v) =>
+									is.setPromptOptimizeContextMaxMessages(typeof v === "number" ? v : 10)
+								}
+								min={1}
+								max={50}
+								step={1}
+								clampBehavior="strict"
+								allowDecimal={false}
+							/>
+							<Stack gap={4}>
+								<Text size="sm" fw={500}>
+									{t("reasoningEffortBlocklist")}
+								</Text>
+								<Text size="xs" c="dimmed">
+									{t("modelSettingsBlocklistHint")}
+								</Text>
+								<CmdListEditor
+									commands={is.reasoningEffortBlocklist}
+									onChange={is.setReasoningEffortBlocklist}
+									mode="whitelist"
+									labels={{
+										empty: t("modelSettingsBlocklistEmpty"),
+										add: t("reasoningEffortBlocklistAdd"),
+										placeholder: t("reasoningEffortBlocklistPlaceholder"),
+									}}
+								/>
+							</Stack>
+						</Stack>
+					</Accordion.Panel>
+				</Accordion.Item>
+				<Accordion.Item value="subagents">
+					<Accordion.Control>{t("subagentModels")}</Accordion.Control>
+					<Accordion.Panel>
+						<Stack gap="xs">
+							<Text size="xs" c="dimmed">
+								{t("subagentModelsDesc")}
+							</Text>
+							{(
+								[
+									["subagentExploreModel", is.subagentExploreModel, is.setSubagentExploreModel],
+									["subagentPlanModel", is.subagentPlanModel, is.setSubagentPlanModel],
+									["subagentSearchModel", is.subagentSearchModel, is.setSubagentSearchModel],
+									["subagentReviewModel", is.subagentReviewModel, is.setSubagentReviewModel],
+								] as const
+							).map(([key, value, setValue]) => (
+								<RoleModelSelect
+									key={key}
+									choices={choices}
+									label={t(key)}
+									inheritParent
+									value={value}
+									onChange={setValue}
+								/>
+							))}
+						</Stack>
+					</Accordion.Panel>
+				</Accordion.Item>
+				<Accordion.Item value="pools">
+					<Accordion.Control>{t("subagentAllowedModels")}</Accordion.Control>
+					<Accordion.Panel>
+						<Stack gap="xs">
+							<Text size="xs" c="dimmed">
+								{t("subagentAllowedModelsDesc")}
+							</Text>
+							{SUBAGENT_POOL_TYPES.map((type) => {
+								const selected = pools[type] ?? [];
+								const missing = selected.filter(
+									(value) => !isFollow(value) && !choices.byValue.has(value),
+								);
+								return (
+									<MultiSelect
+										key={type}
+										label={t(POOL_LABELS[type])}
+										data={
+											missing.length ? [...choices.poolRows, ...new Set(missing)] : choices.poolRows
+										}
+										searchable
+										filter={choices.filter}
+										limit={MODEL_SELECT_OPTION_LIMIT}
+										clearable
+										placeholder={t("subagentAllowedModelsPlaceholder")}
+										value={selected}
+										onChange={(v) => changePoolModels(type, v)}
+									/>
+								);
+							})}
+							<SubagentReasoningEffortSection
+								count={fixedCount}
+								help={t("subagentPoolReasoningEffortHelp")}
+							>
+								{SUBAGENT_POOL_TYPES.map(
+									(type) =>
+										(pools[type] ?? []).length > 0 && (
+											<Stack key={type} gap={6}>
+												<Text size="xs" fw={600}>
+													{tn(`details.subagentType_${type}`)}
+												</Text>
+												{(pools[type] ?? []).map((model) => (
+													<SubagentReasoningEffortSelect
+														key={model}
+														model={model}
+														value={efforts[type]?.[model]}
+														onChange={(effort) =>
+															is.setSubagentModelReasoningEfforts(
+																setPoolReasoningEffort(efforts, type, model, effort),
+															)
+														}
+													/>
+												))}
+											</Stack>
+										),
+								)}
+							</SubagentReasoningEffortSection>
+						</Stack>
+					</Accordion.Panel>
+				</Accordion.Item>
+				<Accordion.Item value="migration">
+					<Accordion.Control>{t("modelSettingsMigration")}</Accordion.Control>
+					<Accordion.Panel>
+						<Stack gap="sm">
+							<Text size="xs" c="dimmed">
+								{t("brokenModelMigrationEntryDesc")}
+							</Text>
+							<Button variant="light" onClick={() => setMigrationOpened(true)}>
+								{t("brokenModelMigrationEntry")}
+							</Button>
+							{legacyAggregations}
+						</Stack>
+					</Accordion.Panel>
+				</Accordion.Item>
+				<Accordion.Item value="catalog">
+					<Accordion.Control>{t("modelSettingsMaintenance")}</Accordion.Control>
+					<Accordion.Panel>{catalogStatus}</Accordion.Panel>
+				</Accordion.Item>
+			</Accordion>
 			{migrationOpened && (
 				<Suspense fallback={null}>
 					<BrokenModelMigrationModal

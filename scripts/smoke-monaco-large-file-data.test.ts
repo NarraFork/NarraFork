@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createFixture, MiB, matrix } from "./smoke-monaco-large-file-data";
+import { createFixture, matrix, MiB } from "./smoke-monaco-large-file-data";
 
 describe("Monaco benchmark source fixtures", () => {
 	for (const spec of matrix) {

@@ -490,85 +490,90 @@ for (const provider of ["anthropic", "responses", "gemini"] as const) {
 			"sdk-input-only",
 			"row-only",
 			"legacy-string-row",
-		] as const)(`${provider} ${profile} keeps %s question arguments authored and receipts human`, async (layout) => {
-			const tool = message(
-				"question-message",
-				"assistant",
-				"",
-				profile === "subagent" ? "origin" : null,
-			);
-			const audit = { ...questionInput, async: true, ...questionReply };
-			tool.contentJson =
-				layout === "row-only" || layout === "legacy-string-row"
-					? []
-					: [
-							{
-								type: "tool_use",
-								id: "question-use",
-								name: "AskUserQuestion",
-								input:
-									layout === "legacy-sdk" ? { ...questionInput, ...questionReply } : questionInput,
-							},
-						];
-			tool.toolCalls = [
-				{
-					toolUseId: "question-use",
-					toolName: "AskUserQuestion",
-					inputJson:
-						layout === "sdk-input-only"
-							? null
-							: layout === "legacy-string-row"
-								? JSON.stringify(audit)
-								: audit,
-					outputJson: `The user answered: ${HUMAN_QUESTION_CANARY}`,
-					status: "success",
-				},
-			];
-			const expected =
-				layout === "row-only" || layout === "legacy-string-row"
-					? { ...questionInput, async: true }
-					: questionInput;
-			for (const placement of ["trailing", "history", "user-event"] as const) {
-				const source = [tool];
-				if (placement === "user-event")
-					source.push(
-						message(
-							"question-answer-event",
-							"user",
-							`Human answer event: ${HUMAN_QUESTION_CANARY}`,
-						),
-					);
-				if (placement !== "trailing")
-					source.push(message("after-question", "assistant", "Acknowledged"));
-				await freezeModelHistorySource(source);
-				const before = structuredClone(source);
-				const prepared = await buildRuntimeHistory({
-					...options(profile),
-					...questionProviderOptions(provider),
-					sourceMessages: source,
-				});
-				const arguments_ = nativeToolArguments(prepared.history);
-				expect(arguments_).toEqual([expected]);
-				expect(JSON.stringify(arguments_)).not.toContain(HUMAN_QUESTION_CANARY);
-				expect(JSON.stringify(arguments_)).not.toContain(
-					questionReply.annotations["Which rollout should we use?"],
+		] as const)(
+			`${provider} ${profile} keeps %s question arguments authored and receipts human`,
+			async (layout) => {
+				const tool = message(
+					"question-message",
+					"assistant",
+					"",
+					profile === "subagent" ? "origin" : null,
 				);
-				// Results ride in the history, trailing ones included.
-				const results = nativeQuestionResults(prepared.history);
-				expect(results).toHaveLength(1);
-				expect(JSON.stringify(results)).toContain(HUMAN_QUESTION_CANARY);
-				if (placement === "user-event") {
-					const humanTurn = prepared.history.find((item) => {
-						const row = item as { role?: string };
-						return row.role === "user" && JSON.stringify(row).includes("Human answer event:");
+				const audit = { ...questionInput, async: true, ...questionReply };
+				tool.contentJson =
+					layout === "row-only" || layout === "legacy-string-row"
+						? []
+						: [
+								{
+									type: "tool_use",
+									id: "question-use",
+									name: "AskUserQuestion",
+									input:
+										layout === "legacy-sdk"
+											? { ...questionInput, ...questionReply }
+											: questionInput,
+								},
+							];
+				tool.toolCalls = [
+					{
+						toolUseId: "question-use",
+						toolName: "AskUserQuestion",
+						inputJson:
+							layout === "sdk-input-only"
+								? null
+								: layout === "legacy-string-row"
+									? JSON.stringify(audit)
+									: audit,
+						outputJson: `The user answered: ${HUMAN_QUESTION_CANARY}`,
+						status: "success",
+					},
+				];
+				const expected =
+					layout === "row-only" || layout === "legacy-string-row"
+						? { ...questionInput, async: true }
+						: questionInput;
+				for (const placement of ["trailing", "history", "user-event"] as const) {
+					const source = [tool];
+					if (placement === "user-event")
+						source.push(
+							message(
+								"question-answer-event",
+								"user",
+								`Human answer event: ${HUMAN_QUESTION_CANARY}`,
+							),
+						);
+					if (placement !== "trailing")
+						source.push(message("after-question", "assistant", "Acknowledged"));
+					await freezeModelHistorySource(source);
+					const before = structuredClone(source);
+					const prepared = await buildRuntimeHistory({
+						...options(profile),
+						...questionProviderOptions(provider),
+						sourceMessages: source,
 					});
-					expect(JSON.stringify(humanTurn)).toContain(HUMAN_QUESTION_CANARY);
+					const arguments_ = nativeToolArguments(prepared.history);
+					expect(arguments_).toEqual([expected]);
+					expect(JSON.stringify(arguments_)).not.toContain(HUMAN_QUESTION_CANARY);
+					expect(JSON.stringify(arguments_)).not.toContain(
+						questionReply.annotations["Which rollout should we use?"],
+					);
+					// Results ride in the history, trailing ones included.
+					const results = nativeQuestionResults(prepared.history);
+					expect(results).toHaveLength(1);
+					expect(JSON.stringify(results)).toContain(HUMAN_QUESTION_CANARY);
+					if (placement === "user-event") {
+						const humanTurn = prepared.history.find((item) => {
+							const row = item as { role?: string };
+							return row.role === "user" && JSON.stringify(row).includes("Human answer event:");
+						});
+						expect(JSON.stringify(humanTurn)).toContain(HUMAN_QUESTION_CANARY);
+					}
+					expect(prepared.sourceMessages).toBe(source);
+					expect(source).toEqual(before);
+					expect(tool.toolCalls[0].inputJson).toEqual(before[0].toolCalls?.[0].inputJson);
 				}
-				expect(prepared.sourceMessages).toBe(source);
-				expect(source).toEqual(before);
-				expect(tool.toolCalls[0].inputJson).toEqual(before[0].toolCalls?.[0].inputJson);
-			}
-		});
+			},
+		);
 	}
 
 	test(`${provider} matches each original question by tool use ID and preserves other tool fields`, async () => {
@@ -814,63 +819,65 @@ for (const entry of [
 // Numeric composition/cache tests now live in narrator-context-composition.test.ts.
 // Runtime history semantics remain independently covered below.
 
-test.each([
-	false,
-	true,
-])("real Anthropic builder retains official/nonofficial sys semantics (official=%s)", async (official) => {
-	const prepared = await buildRuntimeHistory({
-		...options("primary", official),
-		sourceMessages: [
-			message("u", "user", "earlier"),
-			message("a", "assistant", "answer"),
-			message("s", "sys", "fresh injection"),
-		],
-	});
-	expect(prepared.currentText).toBe("");
-	const last = prepared.history.at(-1) as { role: string; content: unknown };
-	// Official endpoints take runtime context as a system message; compatible ones as user input.
-	expect(last.role).toBe(official ? "system" : "user");
-	expect(JSON.stringify(last.content)).toContain('<sender kind=\\"system\\" />\\nfresh injection');
-});
+test.each([false, true])(
+	"real Anthropic builder retains official/nonofficial sys semantics (official=%s)",
+	async (official) => {
+		const prepared = await buildRuntimeHistory({
+			...options("primary", official),
+			sourceMessages: [
+				message("u", "user", "earlier"),
+				message("a", "assistant", "answer"),
+				message("s", "sys", "fresh injection"),
+			],
+		});
+		expect(prepared.currentText).toBe("");
+		const last = prepared.history.at(-1) as { role: string; content: unknown };
+		// Official endpoints take runtime context as a system message; compatible ones as user input.
+		expect(last.role).toBe(official ? "system" : "user");
+		expect(JSON.stringify(last.content)).toContain(
+			'<sender kind=\\"system\\" />\\nfresh injection',
+		);
+	},
+);
 
-test.each([
-	"primary",
-	"subagent",
-] as const)("%s excludes publication receipts before provider projection", async (profile) => {
-	const receipt = message("publication-result:run", "disp", "private snapshot preview");
-	receipt.contentJson = [
-		{
-			type: "text",
-			text: receipt.contentText,
-			publicationResult: {
-				logicalRunId: "run",
-				truncated: true,
-				originalBytes: 100000,
-				sourceResultRef: "message:answer",
+test.each(["primary", "subagent"] as const)(
+	"%s excludes publication receipts before provider projection",
+	async (profile) => {
+		const receipt = message("publication-result:run", "disp", "private snapshot preview");
+		receipt.contentJson = [
+			{
+				type: "text",
+				text: receipt.contentText,
+				publicationResult: {
+					logicalRunId: "run",
+					truncated: true,
+					originalBytes: 100000,
+					sourceResultRef: "message:answer",
+				},
 			},
-		},
-	];
-	const tool = message("parent-tool", "assistant", "");
-	tool.contentJson = [{ type: "tool_use", id: "agent", name: "Agent", input: {} }];
-	tool.toolCalls = [
-		{
-			toolUseId: "agent",
-			toolName: "Agent",
-			inputJson: {},
-			outputJson: "parent result survives",
-			status: "success",
-		},
-	];
-	const prepared = await buildRuntimeHistory({
-		...options(profile),
-		sourceMessages: [tool, receipt],
-	});
-	expect(prepared.sourceMessages).toContain(receipt);
-	expect(prepared.modelMessages.map((row) => row.id)).toEqual(["parent-tool"]);
-	expect(JSON.stringify(prepared.history)).not.toContain("private snapshot preview");
-	expect(JSON.stringify(prepared.history)).toContain("parent result survives");
-	expect(prepared.endsWithToolResults).toBe(true);
-});
+		];
+		const tool = message("parent-tool", "assistant", "");
+		tool.contentJson = [{ type: "tool_use", id: "agent", name: "Agent", input: {} }];
+		tool.toolCalls = [
+			{
+				toolUseId: "agent",
+				toolName: "Agent",
+				inputJson: {},
+				outputJson: "parent result survives",
+				status: "success",
+			},
+		];
+		const prepared = await buildRuntimeHistory({
+			...options(profile),
+			sourceMessages: [tool, receipt],
+		});
+		expect(prepared.sourceMessages).toContain(receipt);
+		expect(prepared.modelMessages.map((row) => row.id)).toEqual(["parent-tool"]);
+		expect(JSON.stringify(prepared.history)).not.toContain("private snapshot preview");
+		expect(JSON.stringify(prepared.history)).toContain("parent result survives");
+		expect(prepared.endsWithToolResults).toBe(true);
+	},
+);
 
 test("child placement is projected while complete tools and reasoning metadata are retained", async () => {
 	const source = [message("old", "assistant", "reasoned", "origin")];
@@ -995,9 +1002,14 @@ for (const width of [3, 17_001])
 			);
 			connection
 				.query(
-					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, input_json, output_json, status, created_at) VALUES ('tool-row', 'primary', 'shared-assistant', 'shared-call', 'Read', ?, ?, 'success', ?)",
+					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, input_json, status, created_at) VALUES ('tool-row', 'primary', 'shared-assistant', 'shared-call', 'Read', ?, 'success', ?)",
 				)
-				.run(JSON.stringify(input), JSON.stringify(output), time);
+				.run(JSON.stringify(input), time);
+			connection
+				.query(
+					"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tool-row', ?)",
+				)
+				.run(JSON.stringify(output));
 			const backend = { backend: "sqlite" as const, sqlite: connection };
 			const source = await loadModelHistorySource(backend, "primary");
 			await freezeModelHistorySource(source);
@@ -1372,92 +1384,92 @@ test("an already prepared initial packet is not attributed or extracted twice", 
 });
 
 // Exercise the real provider adapters, not just the attachment formatter.
-test.each([
-	"relay",
-	"official",
-	"responses",
-	"chat",
-] as const)("%s prepares image/file locators for current input and historical replay", async (mode) => {
-	const root = mkdtempSync(join(tmpdir(), "nf-runtime-attachments-"));
-	const cwd = join(root, "worktree");
-	const oldOpenAI = settings.openaiProviders;
-	try {
-		mkdirSync(cwd);
-		mkdirSync(join(root, "uploads", "primary"), { recursive: true });
-		writeFileSync(
-			join(root, "uploads", "primary", "logo.png"),
-			Buffer.from(
-				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1cAAAAASUVORK5CYII=",
-				"base64",
-			),
-		);
-		setUploadsDirForTests(join(root, "uploads"));
-		settings.openaiProviders = [
-			{
-				id: "history-openai",
-				name: "History OpenAI",
-				prefix: "history-openai",
-				apiKey: "isolated-test-no-network",
-				baseUrl: "https://example.invalid/v1",
-				defaultModel: "gpt-5",
-				apiMode: mode === "chat" ? "completions" : "responses",
-			},
-		];
-		const file = { filename: "notes.txt", filePath: join(cwd, "notes.txt"), size: 12 };
-		const user = message("image-user", "user", "use logo");
-		user.createdBy = "alice";
-		user.creator = { username: "Alice" };
-		user.contentJson = [
-			{ type: "image", imageId: "logo", filename: "logo.png", uploadNarratorId: "primary" },
-			{ type: "text_file", ...file },
-			{ type: "text", text: "use logo" },
-		];
-		user.contentText = `use logo${buildLegacyAttachedFilesHint([file])}`;
-		const original = JSON.stringify(user);
-		const runtimeOptions = {
-			...options("primary", mode === "official"),
-			...(mode === "chat" || mode === "responses"
-				? { provider: "history-openai", model: "gpt-5" }
-				: {}),
-			attachmentCwd: cwd,
-		};
-		const current = await buildRuntimeHistory({
-			...runtimeOptions,
-			sourceMessages: [user],
-			currentInput: user.contentText,
-		});
-		expect(current.currentInputText).toContain('<sender kind="human" id="alice" name="Alice" />');
-		expect(current.currentInputText).toContain('image: "logo.png"');
-		expect(current.currentInputText).toContain('file: "notes.txt"');
-		expect(current.currentInputText.match(/<attached_files>/g)).toHaveLength(1);
-		expect(current.currentInputText).not.toContain(join(root, "uploads"));
-		expect(JSON.stringify(user)).toBe(original);
-		const historical = await buildRuntimeHistory({
-			...runtimeOptions,
-			sourceMessages: [user, message("reply", "assistant", "done")],
-		});
-		const history = JSON.stringify(historical.history);
-		expect(history).toContain("logo.png");
-		expect(history).toContain("device: local");
-		expect(historyStrings(historical.history)).toContain(
-			JSON.stringify(join(cwd, ".narrafork", "attached")).slice(1, -1),
-		);
-		expect(history).toContain(mode === "relay" || mode === "official" ? '"type":"image"' : "image");
-		expect(readdirSync(join(cwd, ".narrafork", "attached"))).toHaveLength(1);
-		const recovered = await buildRuntimeHistory({ ...runtimeOptions, sourceMessages: [user] });
-		// Recovered with no prompt, the accepted row keeps its locators in history.
-		expect(recovered.currentInputText).toContain('image: "logo.png"');
-		expect(historyStrings(recovered.history)).toContain('image: "logo.png"');
-		const child = await buildRuntimeHistory({
-			...runtimeOptions,
-			ownTurnPlacement: "origin",
-			sourceMessages: [{ ...user, parentToolUseId: "origin" }],
-			currentInput: user.contentText,
-		});
-		expect(child.currentInputText).toContain('image: "logo.png"');
-	} finally {
-		settings.openaiProviders = oldOpenAI;
-		setUploadsDirForTests(null);
-		rmSync(root, { recursive: true, force: true });
-	}
-});
+test.each(["relay", "official", "responses", "chat"] as const)(
+	"%s prepares image/file locators for current input and historical replay",
+	async (mode) => {
+		const root = mkdtempSync(join(tmpdir(), "nf-runtime-attachments-"));
+		const cwd = join(root, "worktree");
+		const oldOpenAI = settings.openaiProviders;
+		try {
+			mkdirSync(cwd);
+			mkdirSync(join(root, "uploads", "primary"), { recursive: true });
+			writeFileSync(
+				join(root, "uploads", "primary", "logo.png"),
+				Buffer.from(
+					"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1cAAAAASUVORK5CYII=",
+					"base64",
+				),
+			);
+			setUploadsDirForTests(join(root, "uploads"));
+			settings.openaiProviders = [
+				{
+					id: "history-openai",
+					name: "History OpenAI",
+					prefix: "history-openai",
+					apiKey: "isolated-test-no-network",
+					baseUrl: "https://example.invalid/v1",
+					defaultModel: "gpt-5",
+					apiMode: mode === "chat" ? "completions" : "responses",
+				},
+			];
+			const file = { filename: "notes.txt", filePath: join(cwd, "notes.txt"), size: 12 };
+			const user = message("image-user", "user", "use logo");
+			user.createdBy = "alice";
+			user.creator = { username: "Alice" };
+			user.contentJson = [
+				{ type: "image", imageId: "logo", filename: "logo.png", uploadNarratorId: "primary" },
+				{ type: "text_file", ...file },
+				{ type: "text", text: "use logo" },
+			];
+			user.contentText = `use logo${buildLegacyAttachedFilesHint([file])}`;
+			const original = JSON.stringify(user);
+			const runtimeOptions = {
+				...options("primary", mode === "official"),
+				...(mode === "chat" || mode === "responses"
+					? { provider: "history-openai", model: "gpt-5" }
+					: {}),
+				attachmentCwd: cwd,
+			};
+			const current = await buildRuntimeHistory({
+				...runtimeOptions,
+				sourceMessages: [user],
+				currentInput: user.contentText,
+			});
+			expect(current.currentInputText).toContain('<sender kind="human" id="alice" name="Alice" />');
+			expect(current.currentInputText).toContain('image: "logo.png"');
+			expect(current.currentInputText).toContain('file: "notes.txt"');
+			expect(current.currentInputText.match(/<attached_files>/g)).toHaveLength(1);
+			expect(current.currentInputText).not.toContain(join(root, "uploads"));
+			expect(JSON.stringify(user)).toBe(original);
+			const historical = await buildRuntimeHistory({
+				...runtimeOptions,
+				sourceMessages: [user, message("reply", "assistant", "done")],
+			});
+			const history = JSON.stringify(historical.history);
+			expect(history).toContain("logo.png");
+			expect(history).toContain("device: local");
+			expect(historyStrings(historical.history)).toContain(
+				JSON.stringify(join(cwd, ".narrafork", "attached")).slice(1, -1),
+			);
+			expect(history).toContain(
+				mode === "relay" || mode === "official" ? '"type":"image"' : "image",
+			);
+			expect(readdirSync(join(cwd, ".narrafork", "attached"))).toHaveLength(1);
+			const recovered = await buildRuntimeHistory({ ...runtimeOptions, sourceMessages: [user] });
+			// Recovered with no prompt, the accepted row keeps its locators in history.
+			expect(recovered.currentInputText).toContain('image: "logo.png"');
+			expect(historyStrings(recovered.history)).toContain('image: "logo.png"');
+			const child = await buildRuntimeHistory({
+				...runtimeOptions,
+				ownTurnPlacement: "origin",
+				sourceMessages: [{ ...user, parentToolUseId: "origin" }],
+				currentInput: user.contentText,
+			});
+			expect(child.currentInputText).toContain('image: "logo.png"');
+		} finally {
+			settings.openaiProviders = oldOpenAI;
+			setUploadsDirForTests(null);
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);

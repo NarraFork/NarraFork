@@ -4,7 +4,7 @@ import { providerWaitKind, quotaExhaustedCode } from "@shared/agent-protocol/quo
 import { isAutoModelValue } from "@shared/auto-model";
 import { bufferedRowMode, resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
-import { type FileReferenceSnapshot, fileReferenceMessageForDisplay } from "@shared/file-reference";
+import { fileReferenceMessageForDisplay, type FileReferenceSnapshot } from "@shared/file-reference";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import {
 	type MediaContentBlock,
@@ -20,7 +20,7 @@ import { db } from "../../db";
 import { narrators } from "../../db/schema";
 import { resolveProviderAndModel } from "../../lib/agent";
 import { analyzeShellCommand } from "../../lib/agent/bash-analyze";
-import { LOCAL_DEVICE_ID } from "../../lib/agent/execution/backend";
+import { type DeviceSummary, LOCAL_DEVICE_ID } from "../../lib/agent/execution/backend";
 import { projectFileReferenceText } from "../../lib/agent/file-reference-projection";
 import {
 	acknowledgePipelineExitConfirmation,
@@ -44,11 +44,12 @@ import { buildAttachedFilesHint } from "../../lib/attached-files";
 import { normalizeBooleanOverride, resolveBooleanOverride } from "../../lib/boolean-override";
 import { queueContextCharacterRefresh } from "../../lib/context-characters";
 import { dbBusyErrorFrom } from "../../lib/db-busy";
-import { withDbRetry } from "../../lib/db-resilience";
+import { withDbRetry, withRunDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
 import { isMcpToolReconnecting } from "../../lib/mcp/tool-bridge";
+import { fastModeTierForRequest } from "../../lib/model-fast-mode";
 import {
 	historyPreparationFailure,
 	ModelHistoryPreparation,
@@ -101,10 +102,10 @@ import {
 	resolveProvider,
 	settings,
 	subscribeSettingsChanges,
-	usesCodexModel,
 	usesStatefulModel,
 } from "../../lib/settings";
 import { sideCarBodyWithText } from "../../lib/sidecar-templates";
+import type { ResolvedTraitsResult } from "../../lib/trait-resolution";
 import type { ImageRef, PersistedUserImageBlock, TextFileRef } from "../../lib/uploads";
 import {
 	getImagePath,
@@ -151,14 +152,14 @@ import {
 } from "../narrator-conversation-identity";
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
-	CriticalEventPersistenceError,
 	clearStreamingSnapshot,
+	CriticalEventPersistenceError,
 	type EventHandlerContext,
 	type EventHooks,
 	persistDetachedToolResult,
 	processEvent,
 } from "../narrator-event-handler";
-import { type ExecuteLoopResult, executeAgentLoop } from "../narrator-executor";
+import { executeAgentLoop, type ExecuteLoopResult } from "../narrator-executor";
 import { resolveNarratorFastMode } from "../narrator-fast-mode";
 import { deliverInjection } from "../narrator-injection";
 import { isFirstUserTurn } from "../narrator-message-count";
@@ -289,8 +290,8 @@ import {
 } from "./plan-approval-restart";
 import {
 	isRuntimeToolAllowed,
-	type RuntimePolicy,
 	runtimeInteractionHint,
+	type RuntimePolicy,
 	runtimeWatchTargets,
 } from "./policy";
 import { preparePrefixRequest, type RequestModelIdentity } from "./prepare-prefix-request";
@@ -559,8 +560,7 @@ export async function runAgentLoopUnlocked(
 	const knowledgeInjectedIds = knowledgeCycleState.ids;
 
 	let pendingWorkingDirectoryRecovery:
-		| { output: string; missingCwd: string; suggestedCwd: string }
-		| undefined;
+		{ output: string; missingCwd: string; suggestedCwd: string } | undefined;
 	/** Wall-clock start of this response turn, for the Stop hook `duration_ms` field. */
 	const loopStartedAt = Date.now();
 	/**
@@ -616,10 +616,15 @@ export async function runAgentLoopUnlocked(
 		if (run) delete run.releasePreparingTarget;
 		// A legitimately admitted run is an explicit recovery from a previous stop.
 		if (!active.abortController.signal.aborted)
-			db.update(narrators)
-				.set({ lastStopReason: "normal" })
-				.where(eq(narrators.id, narratorId))
-				.run();
+			await withRunDbRetry("runAgentLoop.lastStopReason", () => {
+				// A Stop that landed while a retry waited has recorded its own reason, which a
+				// later agent message reads to decide whether to wake the session: keep it.
+				if (active.abortController.signal.aborted) return;
+				db.update(narrators)
+					.set({ lastStopReason: "normal" })
+					.where(eq(narrators.id, narratorId))
+					.run();
+			});
 		// Envelopes link to their exact host-recorded turn, including scheduler scope on replay.
 		const scheduledTaskId = run?.binding?.scheduledTaskId;
 		if (scheduledTaskId && !run?.logicalRunId) throw new Error("Scheduled turn has no logical run");
@@ -1063,15 +1068,6 @@ export async function runAgentLoopUnlocked(
 					runStart: teamRunStart,
 				});
 			teamRunStart = false;
-			// Effective traits and the capability ceiling, resolved strictly once per pass
-			// so a layer or source change applies from the next pass. A layer that cannot
-			// be read fails the pass; it never runs without its restrictions.
-			const passCapabilities = await resolveNarratorCapabilities(
-				narratorId,
-				active._currentUserId ?? null,
-			);
-			const runtimePolicy = passCapabilities.policy;
-			const profileToolFilter = runtimeToolFilter(runtimePolicy);
 			// Where the session's tasks live, once per pass (one indexed read). An outline root
 			// session has OutlineEdit as a core tool (plan §5): never managed by loading, so it
 			// cannot be unloaded and needs no routine. Subagents get no outline tools by default
@@ -1111,26 +1107,25 @@ export async function runAgentLoopUnlocked(
 			// The run entry froze execution authority. Neither a later parent-user change
 			// nor the author of an async answer may replace it; null stays anonymous.
 			const actingUserId = active._currentUserId ?? null;
-			const resolvedTurnSessionDevices =
-				(await resolveSessionDevices(active._projectId ?? null, actingUserId)) ?? [];
-			const turnTraits = passCapabilities.traits;
-			active._disabledTools = getDisabledToolSet(turnTraits.traits);
-			const turnBlocked = getBlockedSkills(turnTraits.traits);
-			active._blockedSkills = { all: turnBlocked.all, names: turnBlocked.names };
-			let turnAuthorizedDevices = oauthRuntime
-				? filterOAuthSessionDevices(resolvedTurnSessionDevices, oauthRuntime)
-				: resolvedTurnSessionDevices;
-			let turnSessionDevices = resolveInjectedDevices(
-				turnAuthorizedDevices,
-				turnTraits.deviceInjection,
-			);
-
-			// Every refresh derives the complete request view from one registry array. An
-			// explicit ceiling has no managed loading and needs no MCP grant DB read.
+			// preparePrefixRequest resolves the ceiling under the tool-change queue, before
+			// building the prompt and publishing candidates, including on retries and rebuilds.
+			let runtimePolicy!: RuntimePolicy;
+			let turnTraits: ResolvedTraitsResult;
+			let profileToolFilter: ReturnType<typeof runtimeToolFilter>;
+			let turnAuthorizedDevices: DeviceSummary[] = [];
+			let turnSessionDevices: DeviceSummary[] = [];
 			const managedOptionalTools = new Set<string>();
 			let toolCandidates: readonly ToolDefinition[] = [];
 			let toolRegistryRevision = toolRegistry.revision;
-			const refreshMcpToolLoading = async () => {
+			const refreshToolLoading = async () => {
+				const current = await resolveNarratorCapabilities(narratorId, actingUserId);
+				runtimePolicy = current.policy;
+				turnTraits = current.traits;
+				profileToolFilter = runtimeToolFilter(runtimePolicy);
+				active._disabledTools = getDisabledToolSet(turnTraits.traits);
+				const blocked = getBlockedSkills(turnTraits.traits);
+				active._blockedSkills = { all: blocked.all, names: blocked.names };
+				// Explicit ceilings do not use managed loading or need an MCP grant DB read.
 				const candidates = toolRegistry.all();
 				toolRegistryRevision = toolRegistry.revision;
 				toolCandidates = candidates;
@@ -1242,6 +1237,10 @@ export async function runAgentLoopUnlocked(
 				// Freeze one request's derivation; live active membership is only for execution.
 				managed: new Set(managedOptionalTools),
 				current: new Set(active._enabledOptionalTools),
+				grantedBuiltins:
+					runtimePolicy?.delegationDepth > 0 && runtimePolicy.tools.builtin !== "all"
+						? runtimePolicy.tools.builtin
+						: undefined,
 				candidates: toolCandidates.filter((tool) => requestToolAllowed(tool, identity)),
 				registryRevision: toolRegistryRevision,
 				// A restart drops MCP servers and devices for a moment. Their tools are not reported
@@ -1431,7 +1430,9 @@ export async function runAgentLoopUnlocked(
 					!active._disabledTools.has("ToolSearch") &&
 					(!currentOAuth || currentOAuth.allowedTools.has("ToolSearch"));
 				const toolCatalogHint = toolSearchAvailable
-					? await (await import("../tool-loading-service"))
+					? await (
+							await import("../tool-loading-service")
+						)
 							.buildToolCatalogHint({
 								narratorId,
 								userId: actingUserId,
@@ -1551,7 +1552,7 @@ export async function runAgentLoopUnlocked(
 				getProvider: () => resolved.provider,
 				signal: active.abortController.signal,
 				getToolLoading: toolLoadingInput,
-				refreshToolLoading: refreshMcpToolLoading,
+				refreshToolLoading,
 				buildPrefixPrompt,
 			});
 			const { prompt: prefixPrompt, reconciled, sourceMessages: rawMessages } = preparedPrefix;
@@ -1738,6 +1739,7 @@ export async function runAgentLoopUnlocked(
 			const ctxMgmt = buildContextManagementHooks({
 				narratorId,
 				locale,
+				questionReceipts: active._questionAnswerModelReceipts,
 				getReplyContext,
 				ensureRequestIdentity: async () => {
 					await ensureConversationIdentityPersisted(narratorId, active);
@@ -1749,7 +1751,7 @@ export async function runAgentLoopUnlocked(
 				getProvider: () => config.provider ?? resolved.provider,
 				getAttachmentCwd: () => active.cwd,
 				getToolLoading: toolLoadingInput,
-				refreshToolLoading: refreshMcpToolLoading,
+				refreshToolLoading,
 				attachmentSignal: active.abortController.signal,
 				onCompactDone: () => {
 					compactDoneFlag = true;
@@ -1766,8 +1768,7 @@ export async function runAgentLoopUnlocked(
 			});
 
 			let missingWorkingDirectoryRecovery:
-				| { output: string; missingCwd: string; suggestedCwd: string }
-				| undefined;
+				{ output: string; missingCwd: string; suggestedCwd: string } | undefined;
 
 			const hooks: EventHooks = {
 				onTitleCheck: async (_savedId) => {
@@ -1935,13 +1936,15 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					db.transaction((tx) => {
-						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
-						tx.update(narrators)
-							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
-							.where(eq(narrators.id, narratorId))
-							.run();
-					});
+					await withRunDbRetry("clearCompactSummary", () =>
+						db.transaction((tx) => {
+							writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+							tx.update(narrators)
+								.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+								.where(eq(narrators.id, narratorId))
+								.run();
+						}),
+					);
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},
@@ -2064,7 +2067,9 @@ export async function runAgentLoopUnlocked(
 				},
 				// Freeze this logical run's segment across every retry/compact pass.
 				executionSegmentId: run?.executionSegmentId,
-				runtimePolicy,
+				get runtimePolicy() {
+					return runtimePolicy;
+				},
 				taskBackend,
 				specImported,
 				bot: isBotNarrator(freshNarrator.traits),
@@ -2117,7 +2122,9 @@ export async function runAgentLoopUnlocked(
 				signal: active.abortController.signal,
 				guidanceSignal: active._guidanceAbortController.signal,
 				urgentGuidanceSignal: active._urgentGuidanceAbortController.signal,
-				reviewReadOnlyBash: runtimePolicy.readOnlyGitShell,
+				get reviewReadOnlyBash() {
+					return runtimePolicy.readOnlyGitShell;
+				},
 				// Plan mode can be toggled MANUALLY while this pass is running, so both flags
 				// are read live rather than frozen here. `_planModeLive`/`_relaxedPlanLive` are
 				// undefined until a toggle happens, in which case the pass-start DB snapshot
@@ -2200,8 +2207,8 @@ export async function runAgentLoopUnlocked(
 				knowledgeInjectionCompactSeq: cycleSeq,
 				reasoningEffort: resolvedReasoningEffort,
 				resolveServiceTier: async ({ provider, model, signal }) => {
-					const { effectiveFastMode } = await resolveNarratorFastMode(narratorId, { signal });
-					return effectiveFastMode && usesCodexModel(provider, model) ? "priority" : undefined;
+					const { effectiveFastModeTier } = await resolveNarratorFastMode(narratorId, { signal });
+					return fastModeTierForRequest(provider, model, effectiveFastModeTier);
 				},
 				maxTransientRetries: getMaxTransientRetries(),
 				silentToolCallThreshold: getSilentToolCallThreshold(),
@@ -2217,7 +2224,9 @@ export async function runAgentLoopUnlocked(
 					? { user_id: `user_${narratorId}_account__session_${active.conversationId}` }
 					: undefined,
 				resetUpstreamSessionOnFirstRequest: resetUpstreamSessionForThisLoop,
-				disabledTools: active._disabledTools,
+				get disabledTools() {
+					return active._disabledTools;
+				},
 				allowedTools: oauthRuntime ? new Set(oauthRuntime.allowedTools) : undefined,
 				allowLocalExecution: oauthRuntime?.allowLocalExecution ?? true,
 				onToolExecutionFinalAuthorization: buildFinalToolStartAuthorization({
@@ -2231,9 +2240,8 @@ export async function runAgentLoopUnlocked(
 							await assertOAuthNarratorRuntimeActive(narratorId, active._currentUserId);
 						}
 					: undefined,
-				blockedSkills: {
-					all: active._blockedSkills.all,
-					names: [...active._blockedSkills.names],
+				get blockedSkills() {
+					return { all: active._blockedSkills.all, names: [...active._blockedSkills.names] };
 				},
 				subagentModelRestrictionDescription: formatSubagentModelRestrictionDescription(
 					freshNarrator.traits,
@@ -3338,7 +3346,9 @@ export async function runAgentLoopUnlocked(
 				const outlinePlan = active._outlinePlanApproved;
 				active._outlinePlanApproved = undefined;
 				const continuePrompt = outlinePlan
-					? await (await import("../outline-plan-mode")).startApprovedOutlinePlan({
+					? await (
+							await import("../outline-plan-mode")
+						).startApprovedOutlinePlan({
 							narratorId,
 							approved: outlinePlan,
 							locale,
@@ -3988,7 +3998,13 @@ export async function runAgentLoopUnlocked(
 	if (runState.lastPass?.paymentRequired)
 		finalText = `Payment required: ${runState.lastPass.paymentRequired.message}`;
 	if (runState.hadError && !aborted)
-		db.update(narrators).set({ lastStopReason: "error" }).where(eq(narrators.id, narratorId)).run();
+		await withRunDbRetry("runAgentLoop.lastStopReason", () =>
+			db
+				.update(narrators)
+				.set({ lastStopReason: "error" })
+				.where(eq(narrators.id, narratorId))
+				.run(),
+		);
 	return {
 		started: true,
 		allowInboxWake: !runState.hadError && !aborted,

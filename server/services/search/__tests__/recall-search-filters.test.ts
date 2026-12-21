@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, spyOn, test } from "bun:test";
 import type { PgExecutor } from "../../../db/pg-fts";
 import { getNarratorWorkerTestDb } from "../../__tests__/narrator-worker-fixture";
 import type { RecallSearchQuery } from "../types";
@@ -7,7 +7,11 @@ import type { RecallSearchQuery } from "../types";
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
 await fixture.ready;
-mock.module("../../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
+mock.module("../../../db", () => ({
+	db,
+	sqlite,
+	activeDatabaseBackend: "sqlite",
+}));
 const { ensureFts, replaceBlockIndexText } = await import("../../../db/fts");
 ensureFts(sqlite, { skipUncleanShutdownRebuild: true });
 const { createSqliteSearchStore } = await import("../sqlite-store");
@@ -36,7 +40,10 @@ const messages: [string, string, string | null, string, string, boolean][] = [
 	["other-user", "user", "user", NOW, "other", true],
 	["hidden-user", "user", "user", NOW, "hidden", true],
 ];
-for (const [seq, [id, role, origin, date, owner, hasBlock]] of messages.entries()) {
+for (const [
+	seq,
+	[id, role, origin, date, owner, hasBlock],
+] of messages.entries()) {
 	sqlite.run(
 		`INSERT INTO narrator_messages (id, narrator_id, role, origin, content_json, content_text, created_at, body_format)
 		 VALUES (?, ?, ?, ?, '[]', ?, ?, ?)`,
@@ -160,7 +167,9 @@ sqlite.run(
 );
 afterAll(() => fixture.close());
 
-const query = (options: Partial<RecallSearchQuery> = {}): RecallSearchQuery => ({
+const query = (
+	options: Partial<RecallSearchQuery> = {},
+): RecallSearchQuery => ({
 	text: "needle",
 	strategy: "index",
 	limit: 20,
@@ -227,13 +236,19 @@ function lineageRaceFixture(prefix: string, hasBlock: boolean) {
 for (const blockOnly of [false, true]) {
 	const store = createSqliteSearchStore(
 		async (sql, params) =>
-			sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			sqlite
+				.prepare<Record<string, unknown>, typeof params>(sql)
+				.all(...params),
 		{ blockOnly: () => blockOnly },
 	);
 	for (const strategy of ["index", "substring"] as const) {
 		describe(`Recall ${blockOnly ? "block-only + legacy" : "envelope"} ${strategy}`, () => {
 			const q = (options: Partial<RecallSearchQuery> = {}) =>
-				query({ strategy, text: strategy === "substring" ? "充电" : "needle", ...options });
+				query({
+					strategy,
+					text: strategy === "substring" ? "充电" : "needle",
+					...options,
+				});
 
 			test("role and confirmed user origin filter before LIMIT 1", async () => {
 				const rows = await store.searchRecallMessages(
@@ -242,10 +257,16 @@ for (const blockOnly of [false, true]) {
 				expect(ids(rows)).toEqual(["a-user"]);
 				expect(rows[0].origin).toBe("user");
 				expect(
-					await store.searchRecallMessages(q({ roles: ["user"], origins: ["assistant"] })),
+					await store.searchRecallMessages(
+						q({ roles: ["user"], origins: ["assistant"] }),
+					),
 				).toEqual([]);
 				expect(
-					ids(await store.searchRecallMessages(q({ roles: ["assistant"], limit: 1 }))),
+					ids(
+						await store.searchRecallMessages(
+							q({ roles: ["assistant"], limit: 1 }),
+						),
+					),
 				).toEqual(["x-assistant"]);
 			});
 
@@ -258,20 +279,31 @@ for (const blockOnly of [false, true]) {
 						createdFrom: NOW,
 						limit: 1,
 					});
-					expect(ids(await store.searchRecallMessages(filtered))).toEqual(["a-user"]);
-					expect(ids(await store.searchRecallMessages({ ...filtered, sort: "relevance" }))).toEqual(
-						["a-user"],
-					);
+					expect(ids(await store.searchRecallMessages(filtered))).toEqual([
+						"a-user",
+					]);
+					expect(
+						ids(
+							await store.searchRecallMessages({
+								...filtered,
+								sort: "relevance",
+							}),
+						),
+					).toEqual(["a-user"]);
 				}
 			});
 
 			test("unknown is NULL, never user; mixed origin arrays OR both cases", async () => {
-				const unknown = await store.searchRecallMessages(q({ origins: ["unknown"], limit: 1 }));
+				const unknown = await store.searchRecallMessages(
+					q({ origins: ["unknown"], limit: 1 }),
+				);
 				expect(ids(unknown)).toEqual([
 					blockOnly && strategy === "index" ? "y-unknown" : "legacy-unknown",
 				]);
 				expect(unknown[0].origin).toBeNull();
-				const mixed = ids(await store.searchRecallMessages(q({ origins: ["unknown", "user"] })));
+				const mixed = ids(
+					await store.searchRecallMessages(q({ origins: ["unknown", "user"] })),
+				);
 				expect(mixed.sort()).toEqual([
 					"a-user",
 					"b-user",
@@ -281,18 +313,26 @@ for (const blockOnly of [false, true]) {
 					"y-unknown",
 				]);
 				expect(await store.searchRecallMessages(q({ roles: [] }))).toEqual([]);
-				expect(await store.searchRecallMessages(q({ origins: [] }))).toEqual([]);
+				expect(await store.searchRecallMessages(q({ origins: [] }))).toEqual(
+					[],
+				);
 			});
 
 			test("time bounds apply to both indexed blocks and legacy branches", async () => {
-				const filtered = q({ origins: ["user"], createdFrom: OLD, createdTo: OLD, limit: 1 });
+				const filtered = q({
+					origins: ["user"],
+					createdFrom: OLD,
+					createdTo: OLD,
+					limit: 1,
+				});
 				expect(ids(await store.searchRecallMessages(filtered))).toEqual([
 					blockOnly && strategy === "index" ? "old-user" : "legacy-user",
 				]);
-				expect(ids(await store.searchRecallMessages({ ...filtered, limit: 20 })).sort()).toEqual([
-					"legacy-user",
-					"old-user",
-				]);
+				expect(
+					ids(
+						await store.searchRecallMessages({ ...filtered, limit: 20 }),
+					).sort(),
+				).toEqual(["legacy-user", "old-user"]);
 				const legacy = await store.searchRecallMessages(
 					q({ origins: ["unknown"], sort: "oldest" }),
 				);
@@ -305,9 +345,13 @@ for (const blockOnly of [false, true]) {
 				);
 				expect(ids(inherited)).toEqual(["a-user"]);
 				expect(inherited[0].narratorId).toBe("fork");
-				const global = await store.searchRecallMessages(q({ narratorId: null, origins: ["user"] }));
+				const global = await store.searchRecallMessages(
+					q({ narratorId: null, origins: ["user"] }),
+				);
 				expect(ids(global).filter((id) => id === "a-user")).toHaveLength(1);
-				expect(global.find((row) => row.messageId === "a-user")?.narratorId).toBe("owner");
+				expect(
+					global.find((row) => row.messageId === "a-user")?.narratorId,
+				).toBe("owner");
 				expect(ids(global)).toContain("other-user");
 				expect(ids(global)).not.toContain("hidden-user");
 			});
@@ -336,17 +380,28 @@ for (const blockOnly of [false, true]) {
 					).toBeTruthy();
 					const prefersOwner = row.messageId === "history-prefers-owner";
 					expect(row.narratorId).toBe(prefersOwner ? "owner" : "history-b");
-					expect(row.narratorTitle).toBe(prefersOwner ? "owner" : "title-history-b");
+					expect(row.narratorTitle).toBe(
+						prefersOwner ? "owner" : "title-history-b",
+					);
 				}
-				expect(ids(await store.searchRecallMessages({ ...historyQuery, limit: 1 }))).toEqual([
-					"history-block",
-				]);
-				const scoped = await store.searchRecallMessages({ ...historyQuery, narratorId: "owner" });
+				expect(
+					ids(await store.searchRecallMessages({ ...historyQuery, limit: 1 })),
+				).toEqual(["history-block"]);
+				const scoped = await store.searchRecallMessages({
+					...historyQuery,
+					narratorId: "owner",
+				});
 				expect(ids(scoped)).toEqual(["history-prefers-owner"]);
-				const fork = await store.searchRecallMessages({ ...historyQuery, narratorId: "history-c" });
+				const fork = await store.searchRecallMessages({
+					...historyQuery,
+					narratorId: "history-c",
+				});
 				expect(ids(fork)).toEqual(["history-block", "history-legacy"]);
 				expect(
-					fork.every((row) => row.narratorId === "history-c" && row.ownerNarratorId === "owner"),
+					fork.every(
+						(row) =>
+							row.narratorId === "history-c" && row.ownerNarratorId === "owner",
+					),
 				).toBe(true);
 			});
 
@@ -378,16 +433,20 @@ for (const blockOnly of [false, true]) {
 				]);
 				expect(
 					child.every(
-						(row) => row.narratorId === "lazy-child" && row.narratorTitle === "title-lazy-child",
+						(row) =>
+							row.narratorId === "lazy-child" &&
+							row.narratorTitle === "title-lazy-child",
 					),
 				).toBe(true);
-				expect(child.find((row) => row.messageId === "lazy-before")?.ownerNarratorId).toBe(
-					"lazy-root",
-				);
-				expect(ids(await store.searchRecallMessages({ ...childQuery, limit: 1 }))).toEqual([
-					"lazy-before",
-				]);
-				expect(await store.searchRecallMessages({ ...childQuery, createdFrom: NEW })).toEqual([]);
+				expect(
+					child.find((row) => row.messageId === "lazy-before")?.ownerNarratorId,
+				).toBe("lazy-root");
+				expect(
+					ids(await store.searchRecallMessages({ ...childQuery, limit: 1 })),
+				).toEqual(["lazy-before"]);
+				expect(
+					await store.searchRecallMessages({ ...childQuery, createdFrom: NEW }),
+				).toEqual([]);
 				expect(
 					sqlite
 						.prepare(
@@ -399,27 +458,51 @@ for (const blockOnly of [false, true]) {
 
 			test("newest/oldest order before LIMIT, breaking equal timestamps by id", async () => {
 				const newest = q({ origins: ["user"], sort: "newest", limit: 2 });
-				expect(ids(await store.searchRecallMessages(newest))).toEqual(["a-user", "b-user"]);
+				expect(ids(await store.searchRecallMessages(newest))).toEqual([
+					"a-user",
+					"b-user",
+				]);
 				const oldest = q({ origins: ["user"], sort: "oldest", limit: 2 });
-				expect(ids(await store.searchRecallMessages(oldest))).toEqual(["legacy-user", "old-user"]);
+				expect(ids(await store.searchRecallMessages(oldest))).toEqual([
+					"legacy-user",
+					"old-user",
+				]);
 				// Same-shaped filters with new values must not reuse stale cache values/SQL.
 				expect(
-					ids(await store.searchRecallMessages(q({ origins: ["assistant"], limit: 1 }))),
+					ids(
+						await store.searchRecallMessages(
+							q({ origins: ["assistant"], limit: 1 }),
+						),
+					),
 				).toEqual(["x-assistant"]);
-				expect(ids(await store.searchRecallMessages(newest))).toEqual(["a-user", "b-user"]);
+				expect(ids(await store.searchRecallMessages(newest))).toEqual([
+					"a-user",
+					"b-user",
+				]);
 			});
 
 			test("a hidden narrator never exposes a window cursor", async () => {
 				const bounded = createSqliteSearchStore(
 					async (sql, params) =>
-						sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+						sqlite
+							.prepare<Record<string, unknown>, typeof params>(sql)
+							.all(...params),
 					{
 						blockOnly: () => blockOnly,
-						scopedRecallLimits: { candidates: 1, substringScan: 1, rankDocs: 1 },
+						scopedRecallLimits: {
+							candidates: 1,
+							substringScan: 1,
+							rankDocs: 1,
+						},
 					},
 				);
 				const rows = await bounded.searchRecallMessages(
-					q({ narratorId: "hidden", sort: "newest", cursorPaging: true, limit: 1 }),
+					q({
+						narratorId: "hidden",
+						sort: "newest",
+						cursorPaging: true,
+						limit: 1,
+					}),
 				);
 				expect(rows).toHaveLength(0);
 				expect(rows.scanTruncated).toBe(true);
@@ -429,10 +512,16 @@ for (const blockOnly of [false, true]) {
 			test("time-sorted cursor pages equal-timestamp rows across window boundaries", async () => {
 				const bounded = createSqliteSearchStore(
 					async (sql, params) =>
-						sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+						sqlite
+							.prepare<Record<string, unknown>, typeof params>(sql)
+							.all(...params),
 					{
 						blockOnly: () => blockOnly,
-						scopedRecallLimits: { candidates: 2, substringScan: 2, rankDocs: 1 },
+						scopedRecallLimits: {
+							candidates: 2,
+							substringScan: 2,
+							rankDocs: 1,
+						},
 					},
 				);
 				const expected: Record<"newest" | "oldest", string[]> = {
@@ -456,7 +545,8 @@ for (const blockOnly of [false, true]) {
 						const last = rows.at(-1);
 						if (rows.length === 3 && last)
 							cursor = { createdAt: last.createdAt, id: last.messageId };
-						else if (rows.scanTruncated && rows.nextCursor) cursor = rows.nextCursor;
+						else if (rows.scanTruncated && rows.nextCursor)
+							cursor = rows.nextCursor;
 						else break;
 					}
 					expect(seen).toEqual(expected[sort]);
@@ -471,7 +561,10 @@ describe("scoped lineage changes fail closed in the final SQLite SQL snapshot", 
 		for (const strategy of ["index", "substring"] as const) {
 			for (const hasBlock of [false, true]) {
 				test(`materialize then ancestor COW: blockOnly=${blockOnly}, ${strategy}, block=${hasBlock}`, async () => {
-					const race = lineageRaceFixture(`race-${blockOnly}-${strategy}-${hasBlock}`, hasBlock);
+					const race = lineageRaceFixture(
+						`race-${blockOnly}-${strategy}-${hasBlock}`,
+						hasBlock,
+					);
 					const controller = new AbortController();
 					let mutateAfterLineage = false;
 					let mutations = 0;
@@ -481,7 +574,10 @@ describe("scoped lineage changes fail closed in the final SQLite SQL snapshot", 
 							const rows = sqlite
 								.prepare<Record<string, unknown>, typeof params>(sql)
 								.all(...params);
-							if (mutateAfterLineage && sql.startsWith("WITH RECURSIVE lineage")) {
+							if (
+								mutateAfterLineage &&
+								sql.startsWith("WITH RECURSIVE lineage")
+							) {
 								mutateAfterLineage = false;
 								race.materializeThenCow();
 								mutations++;
@@ -503,7 +599,9 @@ describe("scoped lineage changes fail closed in the final SQLite SQL snapshot", 
 					});
 					expect(mutations).toBe(1);
 					expect(ids(await store.searchRecallMessages(q))).toEqual([race.m1]);
-					expect(await store.searchRecallMessages({ ...q, text: "新原文" })).toEqual([]);
+					expect(
+						await store.searchRecallMessages({ ...q, text: "新原文" }),
+					).toEqual([]);
 				});
 			}
 		}
@@ -511,7 +609,9 @@ describe("scoped lineage changes fail closed in the final SQLite SQL snapshot", 
 });
 
 test("scoped lineage and effective-refs CTE both execute in the SQLite Worker with cancellation", async () => {
-	const { createSqliteSearchQueryExecutor } = await import("../sqlite-worker-runner");
+	const { createSqliteSearchQueryExecutor } = await import(
+		"../sqlite-worker-runner"
+	);
 	const controller = new AbortController();
 	const statements: string[] = [];
 	const worker = createSqliteSearchQueryExecutor(sqlite.filename);
@@ -531,11 +631,18 @@ test("scoped lineage and effective-refs CTE both execute in the SQLite Worker wi
 			signal: controller.signal,
 		}),
 	);
-	expect(ids(rows)).toEqual(["lazy-before", "lazy-child-own", "lazy-duplicate", "lazy-middle-own"]);
+	expect(ids(rows)).toEqual([
+		"lazy-before",
+		"lazy-child-own",
+		"lazy-duplicate",
+		"lazy-middle-own",
+	]);
 	expect(statements).toHaveLength(2);
 	expect(statements[0]).toContain("WITH RECURSIVE lineage");
 	expect(statements[1]).toContain("effective_recall_refs AS");
-	expect(statements[1]).toContain("recall_query_result AS (WITH probe AS MATERIALIZED");
+	expect(statements[1]).toContain(
+		"recall_query_result AS (WITH probe AS MATERIALIZED",
+	);
 	// Candidates come from the block index (inside the scope's rowid span when the query is
 	// common), each checked against the lineage's refs; nothing walks
 	// block payloads or tool outputs to select rows.
@@ -545,13 +652,19 @@ test("scoped lineage and effective-refs CTE both execute in the SQLite Worker wi
 	);
 	expect(candidates).toContain("narrator_blocks_fts MATCH ?");
 	expect(candidates).toContain("ELSE (SELECT lo FROM span) END");
-	expect(candidates).toContain("JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id");
+	expect(candidates).toContain(
+		"JOIN narrator_message_refs rr ON rr.narrator_id = rs.narrator_id",
+	);
 	expect(statements[1]).not.toContain("json_tree");
 	expect(candidates).not.toContain("output_json");
-	expect(statements[1]).toContain("recall_lineage_guard.valid AS recall_lineage_valid");
+	expect(statements[1]).toContain(
+		"recall_lineage_guard.valid AS recall_lineage_valid",
+	);
 	controller.abort();
 	await expect(
-		store.searchRecallMessages(query({ narratorId: "lazy-child", signal: controller.signal })),
+		store.searchRecallMessages(
+			query({ narratorId: "lazy-child", signal: controller.signal }),
+		),
 	).rejects.toMatchObject({ code: "SEARCH_QUERY_CANCELLED" });
 });
 
@@ -567,7 +680,12 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 				.replace(/::(?:text|bigint)/g, "")
 				.replace(/\$(\d+)/g, "?$1")
 				.replace(/\bILIKE\b/g, "LIKE")
-				.replace(/\(1 - GREATEST\([\s\S]*?\)\) AS rank_score/, "0 AS rank_score")
+				.replace(
+					/\(1 - GREATEST\([\s\S]*?\)\) AS rank_score/,
+					"0 AS rank_score",
+				)
+				.replace(/\bstrpos\(/g, "instr(")
+				.replace(/\bGREATEST\(/g, "max(")
 				.replace(
 					/CASE\s+WHEN f\.content_text IS NULL THEN NULL[\s\S]*?END AS snippet/,
 					"substr(f.content_text, 1, 66) AS snippet",
@@ -575,10 +693,200 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 		)
 		.all(...(params as Array<string | number | null>));
 
+describe("dialogue-only Recall", () => {
+	const text = "briefing 对话";
+	const reply = `${text.padEnd(700, "前")}${"𠮷".repeat(199)}通知已发${"𠮷".repeat(300)}`;
+	sqlite.run(
+		"INSERT INTO narrators (id, created_at, updated_at) VALUES ('dialogue', ?, ?)",
+		[NOW, NOW],
+	);
+	// Newer notices and tool blocks would occupy both candidate and result limits.
+	const rows = [
+		["human", "user", "user", ["input"]],
+		["unknown", "user", null, []],
+		["reply", "assistant", null, ["output", "tool", "reasoning"]],
+		["incoming", "user", "assistant", ["input"]],
+		["auto", "user", "system", ["input"]],
+		["notice", "user", null, ["context"]],
+		["legacy-load", "user", null, [], [{ type: "tool_loaded" }]],
+		[
+			"legacy-notice",
+			"user",
+			null,
+			[],
+			[{ type: "text", text }, { type: "system_injection" }],
+		],
+		["marker", "user", null, []],
+		["system", "sys", "user", []],
+		["display", "disp", null, []],
+		["tool", "assistant", "assistant", ["tool"]],
+		["thinking", "assistant", null, ["reasoning"]],
+		["old-tool", "assistant", null, [], [{ type: "tool_use" }]],
+		["old-thought", "assistant", null, [], [{ type: "thinking" }]],
+		["unsealed", "assistant", null, ["output"]],
+		["blank", "assistant", null, ["output"]],
+	] as const;
+	for (const [seq, [id, role, origin, kinds, body]] of rows.entries()) {
+		const created = id === "reply" ? NOW : seq < 2 ? OLD : NEW;
+		const content = id === "reply" ? reply : text;
+		sqlite.run(
+			`INSERT INTO narrator_messages (id, narrator_id, role, origin, content_json, content_text, created_at, body_format)
+			 VALUES (?, 'dialogue', ?, ?, ?, ?, ?, ?)`,
+			[
+				id,
+				role,
+				origin,
+				JSON.stringify(body ?? []),
+				id === "unsealed" ? null : id === "blank" ? "\n\t\r " : content,
+				created,
+				kinds.length ? 2 : 1,
+			],
+		);
+		sqlite.run(
+			`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, segment_compact_id)
+			 VALUES (?, 'dialogue', ?, ?, ?)`,
+			[`ref-${id}`, id, seq, id === "human" ? "marker" : null],
+		);
+		for (const [ordinal, kind] of kinds.entries()) {
+			const block = `dialogue-${id}-${ordinal}`;
+			const subtype =
+				kind === "tool" ? "Read" : kind === "context" ? "tool_loaded" : null;
+			sqlite.run(
+				`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, subtype, wire_id, payload, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, '{}', ?)`,
+				[
+					block,
+					id,
+					ordinal,
+					kind,
+					subtype,
+					kind === "tool" ? block : null,
+					created,
+				],
+			);
+			replaceBlockIndexText(
+				sqlite,
+				block,
+				`${kind === "output" ? content : text} ${kind}only`,
+			);
+		}
+	}
+	const sqliteStore = (blockOnly: boolean, cap?: number) =>
+		createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite
+					.prepare<Record<string, unknown>, typeof params>(sql)
+					.all(...params),
+			{
+				blockOnly: () => blockOnly,
+				scopedRecallLimits: { candidates: cap, substringScan: cap },
+			},
+		);
+	const pg = createPostgresSearchStore({
+		unsafe: async (sql, params = []) => pgFixtureRows(sql, params),
+	});
+	const q = (options: Partial<RecallSearchQuery> = {}) =>
+		query({
+			narratorId: "dialogue",
+			dialogue: true,
+			text: "briefing",
+			sort: "newest",
+			...options,
+		});
+	for (const [name, store] of [
+		["SQLite envelope", sqliteStore(false)],
+		["SQLite blocks", sqliteStore(true)],
+		["PostgreSQL", pg],
+	] as const) {
+		test(`${name} rejects unscoped dialogue before searching`, async () => {
+			await expect(
+				store.searchRecallMessages(q({ narratorId: null })),
+			).rejects.toThrow("narratorId");
+		});
+		for (const strategy of ["index", "substring"] as const) {
+			test(`${name} ${strategy} restricts conversation sources before LIMIT`, async () => {
+				const request = q({
+					text: strategy === "index" ? "briefing 对话" : "对话",
+					strategy,
+				});
+				const matches = await store.searchRecallMessages(request);
+				expect(ids(matches)).toEqual(["reply", "human", "unknown"]);
+				expect(matches[0].snippet).toContain("briefing");
+				expect(
+					ids(await store.searchRecallMessages({ ...request, limit: 1 })),
+				).toEqual(["reply"]);
+				expect(
+					ids(
+						await store.searchRecallMessages({ ...request, origins: ["user"] }),
+					),
+				).toEqual(["human"]);
+				expect(
+					ids(
+						await store.searchRecallMessages({ ...request, dialogue: false }),
+					),
+				).toContain("notice");
+			});
+		}
+	}
+	test("default Recall shows a late PostgreSQL short match; raw search keeps the prefix", async () => {
+		const { searchStore } = await import("../backend");
+		const { recallTool } = await import("../../../lib/agent/tools/recall");
+		const search = spyOn(
+			searchStore,
+			"searchRecallMessages",
+		).mockImplementation(pg.searchRecallMessages);
+		try {
+			const ctx = {
+				narratorId: "dialogue",
+				signal: new AbortController().signal,
+			} as never;
+			const dialogue = await recallTool.execute({ query: "通知" }, ctx);
+			expect(dialogue.metadata?.action).toBe("dialogue");
+			expect(dialogue.output).toMatch(/Match excerpt: .*通知已发/);
+			const raw = await recallTool.execute(
+				{ action: "search", query: "通知" },
+				ctx,
+			);
+			expect(raw.metadata?.results).toMatchObject([
+				{ id: "reply", snippet: reply.slice(0, 300) },
+			]);
+		} finally {
+			search.mockRestore();
+		}
+	});
+	test("matching tool or reasoning in a mixed reply cannot qualify or win the block hit", async () => {
+		const store = sqliteStore(true);
+		for (const term of ["toolonly", "reasoningonly"]) {
+			expect(
+				ids(
+					await store.searchRecallMessages(q({ text: term, dialogue: false })),
+				),
+			).toContain("reply");
+			expect(await store.searchRecallMessages(q({ text: term }))).toEqual([]);
+		}
+		const hit = await sqliteStore(true, 1).searchRecallMessages(
+			q({ limit: 1 }),
+		);
+		expect(hit[0]).toMatchObject({ messageId: "reply", hitKind: "output" });
+		expect(hit[0]).not.toHaveProperty("toolUseId");
+		expect(hit.scanTruncated).toBe(true);
+		const short = await sqliteStore(true, 1).searchRecallMessages(
+			q({ strategy: "substring", text: "对话" }),
+		);
+		// A one-ref safety window sees only a blank row. Report incomplete, never scan
+		// the entire history for an eligible speaker just to fill the window.
+		expect(ids(short)).toEqual([]);
+		expect(short.scanTruncated).toBe(true);
+	});
+});
+
 describe("PostgreSQL Recall bound SQL contract (no database connection)", () => {
 	for (const strategy of ["index", "substring"] as const) {
 		test(`${strategy} final guard rejects materialization + ancestor COW between executor calls`, async () => {
-			const race = lineageRaceFixture(`pg-race-${strategy}`, strategy === "index");
+			const race = lineageRaceFixture(
+				`pg-race-${strategy}`,
+				strategy === "index",
+			);
 			let mutateAfterLineage = false;
 			let mutations = 0;
 			const store = createPostgresSearchStore({
@@ -600,7 +908,9 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			});
 			expect(mutations).toBe(1);
 			expect(ids(await store.searchRecallMessages(q))).toEqual([race.m1]);
-			expect(await store.searchRecallMessages({ ...q, text: "新原文" })).toEqual([]);
+			expect(
+				await store.searchRecallMessages({ ...q, text: "新原文" }),
+			).toEqual([]);
 		});
 
 		test(`${strategy} scoped lazy CTE binds lineage first and preserves target history identity`, async () => {
@@ -610,9 +920,21 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 					calls.push({ sql, params });
 					if (sql.startsWith("WITH RECURSIVE lineage"))
 						return [
-							{ id: "lazy-child", refs_inherited_from: "lazy-middle", refs_backfill_cursor: 4 },
-							{ id: "lazy-middle", refs_inherited_from: "lazy-root", refs_backfill_cursor: 5 },
-							{ id: "lazy-root", refs_inherited_from: null, refs_backfill_cursor: null },
+							{
+								id: "lazy-child",
+								refs_inherited_from: "lazy-middle",
+								refs_backfill_cursor: 4,
+							},
+							{
+								id: "lazy-middle",
+								refs_inherited_from: "lazy-root",
+								refs_backfill_cursor: 5,
+							},
+							{
+								id: "lazy-root",
+								refs_inherited_from: null,
+								refs_backfill_cursor: null,
+							},
 						];
 					return [
 						{
@@ -668,17 +990,27 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				"observed.refs_backfill_cursor IS DISTINCT FROM captured.expected_cursor",
 			);
 			expect(sql).toContain("WHERE (SELECT valid FROM recall_lineage_guard)");
-			expect(sql).toContain("recall_lineage_guard.valid AS recall_lineage_valid");
-			expect(sql).toContain("JOIN effective_recall_refs r ON r.message_id = m.id");
-			expect(sql).toContain("n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0)");
-			expect(sql).toContain("r.seq < s.upper_bound AND r.segment_compact_id IS NULL");
+			expect(sql).toContain(
+				"recall_lineage_guard.valid AS recall_lineage_valid",
+			);
+			expect(sql).toContain(
+				"JOIN effective_recall_refs r ON r.message_id = m.id",
+			);
+			expect(sql).toContain(
+				"n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0)",
+			);
+			expect(sql).toContain(
+				"r.seq < s.upper_bound AND r.segment_compact_id IS NULL",
+			);
 			expect(sql).toContain("closer.depth < s.depth");
-			expect(sql).toContain("n.hidden_from_lists = 0");
+			expect(sql).toContain("NOT n.hidden_from_lists");
 			expect(sql).not.toContain("?");
 			expect(params.at(-1)).toBe(1);
-			expect(Math.max(...Array.from(sql.matchAll(/\$(\d+)/g), (match) => Number(match[1])))).toBe(
-				params.length,
-			);
+			expect(
+				Math.max(
+					...Array.from(sql.matchAll(/\$(\d+)/g), (match) => Number(match[1])),
+				),
+			).toBe(params.length);
 			expect(rows[0]).toMatchObject({
 				narratorId: "lazy-child",
 				narratorTitle: "title-lazy-child",
@@ -715,12 +1047,14 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			expect(beforeLimit).toContain(
 				"WHERE hr.message_id = m.id AND hr.narrator_id = m.narrator_id",
 			);
-			expect(beforeLimit).toContain("SELECT MIN(n.id) FROM narrator_message_refs hr");
+			expect(beforeLimit).toContain(
+				"SELECT MIN(n.id) FROM narrator_message_refs hr",
+			);
 			expect(beforeLimit).toContain("m.narrator_id AS owner_narrator_id");
 			expect(beforeLimit).toContain("n.title AS narrator_title");
 			expect(beforeLimit).toContain("AND EXISTS (SELECT 1 FROM narrators n");
 			// The owner gate, selected history, and fallback selection all retain the shared scope.
-			expect(beforeLimit.match(/n\.hidden_from_lists = 0/g)).toHaveLength(3);
+			expect(beforeLimit.match(/NOT n\.hidden_from_lists/g)).toHaveLength(3);
 			expect(beforeLimit.match(/modeltrace/g)).toHaveLength(3);
 		});
 
@@ -730,7 +1064,13 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				unsafe: async (sql: string, params: unknown[]) => {
 					calls.push({ sql, params });
 					if (sql.startsWith("WITH RECURSIVE lineage"))
-						return [{ id: "fork", refs_inherited_from: null, refs_backfill_cursor: null }];
+						return [
+							{
+								id: "fork",
+								refs_inherited_from: null,
+								refs_backfill_cursor: null,
+							},
+						];
 					return [
 						{
 							recall_lineage_valid: true,
@@ -763,9 +1103,11 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				const { sql, params } = call;
 				const beforeLimit = sql.slice(0, sql.lastIndexOf("LIMIT"));
 				expect(beforeLimit).toMatch(/m\.role IN \(\$\d+,\$\d+\)/);
-				expect(beforeLimit).toMatch(/\(m\.origin IN \(\$\d+\) OR m\.origin IS NULL\)/);
+				expect(beforeLimit).toMatch(
+					/\(m\.origin IN \(\$\d+\) OR m\.origin IS NULL\)/,
+				);
 				expect(beforeLimit).toContain("JOIN narrator_message_refs r");
-				expect(beforeLimit).toContain("n.hidden_from_lists = 0");
+				expect(beforeLimit).toContain("NOT n.hidden_from_lists");
 				expect(beforeLimit).toMatch(/m\.created_at >= \$\d+/);
 				expect(beforeLimit).toMatch(/m\.created_at <= \$\d+/);
 				expect(params).toContain("fork");
@@ -782,7 +1124,9 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			}
 			await store.searchRecallMessages(query({ strategy, origins: ["user"] }));
 			expect(calls.at(-1)?.sql).not.toContain("m.origin IS NULL");
-			await store.searchRecallMessages(query({ strategy, roles: [], origins: [] }));
+			await store.searchRecallMessages(
+				query({ strategy, roles: [], origins: [] }),
+			);
 			expect(calls.at(-1)?.sql).toContain("AND FALSE");
 
 			for (const sort of ["newest", "oldest"] as const) {
@@ -798,7 +1142,10 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				);
 				const cursorCall = calls.at(-1);
 				if (!cursorCall) throw new Error("Recall must execute its SQL query");
-				const cursorBeforeLimit = cursorCall.sql.slice(0, cursorCall.sql.lastIndexOf("LIMIT"));
+				const cursorBeforeLimit = cursorCall.sql.slice(
+					0,
+					cursorCall.sql.lastIndexOf("LIMIT"),
+				);
 				const pattern =
 					sort === "oldest"
 						? /m\.created_at > \$(\d+) OR \(m\.created_at = \$(\d+) AND m\.id > \$(\d+)\)/

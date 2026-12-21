@@ -9,8 +9,8 @@ import {
 	type RemotePeerManifest,
 	type RemotePeerPlatform,
 	type RemotePeerPlatformArtifact,
-	type RemotePeerReleaseManifest,
 	remotePeerPublishedFilename,
+	type RemotePeerReleaseManifest,
 } from "./remote-peer";
 
 export const REMOTE_PEER_VERSION_RE = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;

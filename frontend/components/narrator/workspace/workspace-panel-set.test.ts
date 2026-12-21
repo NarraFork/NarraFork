@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import type { WorkspacePanel } from "@shared/workspace-panels";
 import type { SerializedDockview } from "dockview-react";
+import { uiPreviewPanelId } from "../panels/panel-kind";
 import type { PanelSpec } from "./dockview-layout";
 import {
 	decideSurfaceRefresh,
@@ -69,14 +70,15 @@ function layoutWith(
 	} as unknown as SerializedDockview;
 }
 
-test("retired filemod is dropped even when its host remains a member", () => {
+test("unknown tools are dropped even when their host remains a member", () => {
 	const layout = layoutWith([
 		narratorEntry("a"),
 		{ id: "old", params: { panelType: "narrator-tool", toolType: "filemod", narratorId: "a" } },
+		{ id: "gone", params: { panelType: "narrator-tool", toolType: "retired", narratorId: "a" } },
 		{ id: "tree", params: { panelType: "narrator-tool", toolType: "filetree", narratorId: "a" } },
 	]);
 	const plan = reconcileLayoutWithPanels({ panels: [narratorMember("a", 0)], layout });
-	expect(plan.droppedPanelIds).toEqual(["old"]);
+	expect(plan.droppedPanelIds).toEqual(["old", "gone"]);
 	expect(plan.appended).toEqual([]);
 	expect(gridViews(plan.layout)).toEqual(["a", "tree"]);
 	expect(layout.panels.old).toBeDefined();
@@ -325,6 +327,40 @@ describe("pruning covers every serialized group location", () => {
 });
 
 describe("dependent panels follow their host", () => {
+	test("GenUI previews restore only valid identities owned by a member, never their contents", () => {
+		const preview = (hostNarratorId: string, narratorId: string) => {
+			const params = {
+				panelType: "ui-preview" as const,
+				hostNarratorId,
+				narratorId,
+				toolUseId: "use",
+				toolCallId: "call",
+			};
+			return { id: uiPreviewPanelId(params), params };
+		};
+		const kept = preview("n1", "child");
+		const orphan = preview("gone", "n1");
+		const invalid = preview("n1", "invalid");
+		const layout = layoutWith([narratorEntry("n1"), kept, orphan, invalid]);
+		for (const entry of [kept, orphan, invalid])
+			layout.panels[entry.id].contentComponent = "ui-preview";
+		layout.panels[invalid.id].params = { ...invalid.params, toolCallId: "" };
+		layout.panels[kept.id].title = "private title";
+		layout.panels[kept.id].params = {
+			...kept.params,
+			draft: "private draft",
+			source: "private source",
+		};
+		const plan = reconcileLayoutWithPanels({ panels: [narratorMember("n1", 0)], layout });
+		expect(plan.droppedPanelIds).toEqual([orphan.id, invalid.id]);
+		expect(plan.appended).toEqual([]);
+		expect(gridViews(plan.layout)).toEqual(["n1", kept.id]);
+		expect(plan.layout?.panels[kept.id].params).toEqual(kept.params);
+		expect(plan.layout?.panels[kept.id].title).toBe("GenUI");
+		expect(layout.panels[kept.id].title).toBe("private title");
+		expect(livePanelIdentity(kept.params, kept.id)).toBeNull();
+	});
+
 	test("kept while the host narrator is a member", () => {
 		const plan = reconcileLayoutWithPanels({
 			panels: [narratorMember("n1", 1000)],

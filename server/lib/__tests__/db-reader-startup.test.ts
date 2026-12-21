@@ -231,38 +231,39 @@ describe("database reader startup recovery", () => {
 		}
 	});
 
-	test.each([
-		"ready",
-		"not-required",
-	] as const)("initial %s admission and concurrent starts share one initialization", async (status) => {
-		const work = Promise.withResolvers<void>();
-		const initialize = mock(async () => work.promise);
-		const wait = mock(async () => ({ ok: true }) as const);
-		const startup = createDatabaseReaderStartup({
-			readiness: { state: { status }, wait },
-			initialize,
-			onUnavailable: () => {},
-			onError: () => {},
-		});
-		try {
-			const first = startup.start();
-			expect(startup.start()).toBe(first);
-			await until(() => initialize.mock.calls.length === 1);
-			expect(startup.start()).toBe(first);
-			work.resolve();
-			await first;
-			await startup.start();
-			expect(initialize).toHaveBeenCalledTimes(1);
-			expect(wait).toHaveBeenCalledTimes(1);
-		} finally {
-			startup.stop();
-		}
-	});
+	test.each(["ready", "not-required"] as const)(
+		"initial %s admission and concurrent starts share one initialization",
+		async (status) => {
+			const work = Promise.withResolvers<void>();
+			const initialize = mock(async () => work.promise);
+			const wait = mock(async () => ({ ok: true }) as const);
+			const startup = createDatabaseReaderStartup({
+				readiness: { state: { status }, wait },
+				initialize,
+				onUnavailable: () => {},
+				onError: () => {},
+			});
+			try {
+				const first = startup.start();
+				expect(startup.start()).toBe(first);
+				await until(() => initialize.mock.calls.length === 1);
+				expect(startup.start()).toBe(first);
+				work.resolve();
+				await first;
+				await startup.start();
+				expect(initialize).toHaveBeenCalledTimes(1);
+				expect(wait).toHaveBeenCalledTimes(1);
+			} finally {
+				startup.stop();
+			}
+		},
+	);
 
 	test("shutdown cancels a queued retry before it can probe or initialize", async () => {
-		const wait = mock(
-			async (): Promise<DatabaseReaderResult> => ({ ok: false, code: "DB_READERS_UNAVAILABLE" }),
-		);
+		const wait = mock(async (): Promise<DatabaseReaderResult> => ({
+			ok: false,
+			code: "DB_READERS_UNAVAILABLE",
+		}));
 		const initialize = mock(async () => {});
 		const startup = createDatabaseReaderStartup({
 			readiness: { state: { status: "waiting" }, wait },
@@ -404,9 +405,7 @@ test("main runs every gated startup service through the recovery initializer", (
 		"initNotificationFanout()",
 		"startNotificationCenterMaintenance()",
 		"startTableRetentionMaintenance()",
-		"startToolOutputClearedBackfill()",
 		"startNarratorContextBlobsBackfill()",
-		"startToolOutputsBackfill()",
 		'startTeamDatabaseMaintenance("status"',
 	])
 		expect(initializer).toContain(call);

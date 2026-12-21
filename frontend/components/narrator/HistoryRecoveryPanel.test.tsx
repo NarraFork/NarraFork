@@ -5,14 +5,12 @@ beforeAll(() => {
 });
 
 import { MantineProvider } from "@mantine/core";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import i18next from "i18next";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { api } from "../../lib/api";
-import type { HistoryRecoveryResult } from "../../lib/api/types";
 import { HistoryRecoveryPanel } from "./HistoryRecoveryPanel";
 
 const i18n = i18next.createInstance();
@@ -21,16 +19,8 @@ await i18n.init({
 	resources: {
 		en: {
 			narrator: {
-				"historyRecovery.title": "History too large to display",
-				"historyRecovery.description": "Delete oversized message",
-				"historyRecovery.candidateTitle":
-					"seq {{seq}} · {{role}} · {{toolCount}} tool calls · {{size}}",
-				"historyRecovery.latest": "latest",
-				"historyRecovery.historyOnly": "Only removes the message history",
-				"historyRecovery.delete": "Delete selected message and after",
-				"historyRecovery.deleteFailed": "Delete failed",
-				"historyRecovery.scanFailed": "Could not list",
-				"historyRecovery.noCandidates": "No oversized messages",
+				"historyRecovery.title": "History unavailable",
+				"historyRecovery.description": "Reload to read the current history.",
 				"historyRecovery.retryLoad": "Retry loading history",
 			},
 			common: {},
@@ -72,65 +62,35 @@ afterEach(async () => {
 	container.remove();
 });
 
-function renderPanel(
-	loadError: unknown,
-	onRecovered: () => void = () => {},
-	seed?: HistoryRecoveryResult,
-) {
-	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	if (seed) qc.setQueryData(["narrators", "n", "history-recovery"], seed);
+function renderPanel(loadError: unknown, onRecovered: () => void = () => {}) {
 	return act(async () => {
 		root.render(
 			<I18nextProvider i18n={i18n}>
-				<QueryClientProvider client={qc}>
-					<MantineProvider>
-						<HistoryRecoveryPanel narratorId="n" loadError={loadError} onRecovered={onRecovered} />
-					</MantineProvider>
-				</QueryClientProvider>
+				<MantineProvider>
+					<HistoryRecoveryPanel loadError={loadError} onRecovered={onRecovered} />
+				</MantineProvider>
 			</I18nextProvider>,
 		);
 	});
 }
 
 describe("HistoryRecoveryPanel", () => {
-	test("is hidden when the load error is not the aggregate budget", async () => {
-		getHistoryRecovery.mockResolvedValue({
-			candidates: [],
-			thresholds: { toolCount: 32, byteSize: 1024 * 1024 },
-		});
+	test("stays hidden for unrelated errors", async () => {
 		await renderPanel(new Error("boom"));
-		// Mantine injects style tags into the container; assert on visible copy only.
-		expect(container.textContent ?? "").not.toContain("History too large");
+		expect(container.textContent).not.toContain("History unavailable");
 		expect(getHistoryRecovery).not.toHaveBeenCalled();
 	});
 
-	test("lists oversized candidates and offers delete", async () => {
-		getHistoryRecovery.mockResolvedValue({
-			candidates: [],
-			thresholds: { toolCount: 32, byteSize: 1024 * 1024 },
-		});
-		deleteMessage.mockResolvedValue({ ok: true, deletedCount: 1 });
-		const loadError = Object.assign(new Error("History aggregation exceeds"), {
-			data: { code: "HISTORY_AGGREGATE_UNAVAILABLE" },
-		});
-		await renderPanel(loadError, () => {}, {
-			candidates: [
-				{
-					messageId: "m1",
-					seq: 33,
-					role: "assistant",
-					createdAt: "2026-09-22T02:25:50.756Z",
-					toolCount: 711,
-					byteSize: 263_784,
-					preview: "long message",
-					latest: true,
-				},
-			],
-			thresholds: { toolCount: 32, byteSize: 1024 * 1024 },
-		});
-		// Seeded cache paints immediately; a background refetch is fine.
-		expect(container.textContent).toContain("711");
-		expect(container.textContent).toContain("latest");
-		expect(container.textContent).toContain("Delete selected message and after");
+	test("offers only retry, never scans or deletes history on an aggregate failure", async () => {
+		let retries = 0;
+		await renderPanel({ data: { code: "HISTORY_AGGREGATE_UNAVAILABLE" } }, () => retries++);
+		expect(container.textContent).toContain("History unavailable");
+		const buttons = container.querySelectorAll("button");
+		expect(buttons).toHaveLength(1);
+		expect(buttons[0]?.textContent).toContain("Retry loading history");
+		await act(async () => buttons[0]?.click());
+		expect(retries).toBe(1);
+		expect(getHistoryRecovery).not.toHaveBeenCalled();
+		expect(deleteMessage).not.toHaveBeenCalled();
 	});
 });

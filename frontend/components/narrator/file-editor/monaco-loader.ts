@@ -21,9 +21,8 @@ export function loadMonaco(): Promise<MonacoAPI> {
 		};
 		// getWorker throwing is insufficient: Monaco catches it and otherwise runs synchronously.
 		// Patch the shared failure boundary before editor.api can expose ANY service/createWebWorker.
-		const { EditorWorkerClient } = await import(
-			"monaco-editor/editor/browser/services/editorWorkerService"
-		);
+		const { EditorWorkerClient } =
+			await import("monaco-editor/editor/browser/services/editorWorkerService");
 		installMonacoWorkerPolicy(EditorWorkerClient);
 		const api = await import("monaco-editor/editor/editor.api");
 		observeMonacoStandaloneWorkers(api.editor);

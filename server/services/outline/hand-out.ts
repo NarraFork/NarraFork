@@ -82,7 +82,7 @@ import {
 	OutlineWriteError,
 } from "./errors";
 import { OUTLINE_HAND_OUT_ACTOR, OUTLINE_TASKS_PAGE_ALIAS, type OutlineTaskJson } from "./model";
-import { assigneeLabel, OUTLINE_TASKS_PAGE_TITLE, oneAtATime } from "./person-tasks";
+import { assigneeLabel, oneAtATime, OUTLINE_TASKS_PAGE_TITLE } from "./person-tasks";
 import { loadBodiesWithin, readSubtree } from "./read";
 import { canSessionReadSpace } from "./session-scope";
 import { outlineStore } from "./store";

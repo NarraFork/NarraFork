@@ -4,16 +4,6 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	NarratorListCard,
-	type NarratorListItem,
-} from "../../components/narrator/list/NarratorListCard";
-import {
-	NarratorListControls,
-	NarratorListExtraFiltersButton,
-	NarratorListLoadMoreButton,
-	NarratorListLocalSearchSummary,
-} from "../../components/narrator/list/NarratorListControls";
-import {
 	buildNarratorListQueryOptions,
 	filterNarratorsByLocalQuery,
 	getNarratorListState,
@@ -25,6 +15,16 @@ import {
 	useNarratorInfiniteScroll,
 	validateNarratorListSearch,
 } from "../../components/narrator/list/narrator-list-utils";
+import {
+	NarratorListCard,
+	type NarratorListItem,
+} from "../../components/narrator/list/NarratorListCard";
+import {
+	NarratorListControls,
+	NarratorListExtraFiltersButton,
+	NarratorListLoadMoreButton,
+	NarratorListLocalSearchSummary,
+} from "../../components/narrator/list/NarratorListControls";
 import { useModelRuntimeSettings } from "../../hooks/useModels";
 import {
 	useDeleteNarrator,

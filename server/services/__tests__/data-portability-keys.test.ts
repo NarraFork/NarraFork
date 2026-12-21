@@ -13,12 +13,10 @@ process.env.NARRAFORK_HOME = testHome;
 const { sqlite } = await import("../../db");
 const { reloadSettings, saveSettings, settings } = await import("../../lib/settings");
 const { getProviderKeyStore } = await import("../../lib/provider-keys");
-const { applyImport, clearData, exportData, getPreview, previewImport } = await import(
-	"../data-portability"
-);
-const { nugKeyOwner, nugOAuthKeyOwner, quotaKeyOwner } = await import(
-	"../../lib/settings/provider-keys-projection"
-);
+const { applyImport, clearData, exportData, getPreview, previewImport } =
+	await import("../data-portability");
+const { nugKeyOwner, nugOAuthKeyOwner, quotaKeyOwner } =
+	await import("../../lib/settings/provider-keys-projection");
 const { sealProviderKeys, SEALED_KEYS_ENTRY } = await import("../data-portability-keys");
 const archiver = (await import("archiver")).default;
 

@@ -13,7 +13,6 @@
  * the peer consumes.
  */
 import type { Socket } from "bun";
-
 import { logger } from "../logger";
 import {
 	DEFAULT_ALLOWED_RELAY_HOSTS,

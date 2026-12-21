@@ -232,6 +232,43 @@ test("bound remote batch persists all resolved operations and required device sn
 	}
 });
 
+test("unavailable diff never invalidates a successful remote write or invents statistics", async () => {
+	const { ctx, backend, path } = context();
+	const fixture = bind(ctx, backend, path);
+	const disabled = process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+	let writes = 0;
+	backend.conditionalWriteFileBytes = async () => {
+		writes++;
+	};
+	const localDiff = spyOn(Bun.diff, "hunks");
+	try {
+		process.env.NARRAFORK_DISABLE_DIFF_WORKER = "1";
+		const input = {
+			file_path: path,
+			command: "replace",
+			address: "2",
+			content: "BRAVO",
+			dry_run: false,
+		};
+		const preview = await previewStructSedChange(input, ctx);
+		expect("error" in preview && preview.error).toContain("Diff worker is disabled");
+		expect(writes).toBe(0);
+		const result = await structSedTool.execute(input, ctx);
+		expect(result.isError).not.toBe(true);
+		expect(result.metadata?.diskOutcome).toBe("applied");
+		expect(result.metadata?.diffHunks).toBeUndefined();
+		expect(result.metadata?.linesAdded).toBeUndefined();
+		expect(result.metadata?.linesRemoved).toBeUndefined();
+		expect(writes).toBe(1);
+		expect(localDiff).not.toHaveBeenCalled();
+	} finally {
+		if (disabled === undefined) delete process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+		else process.env.NARRAFORK_DISABLE_DIFF_WORKER = disabled;
+		localDiff.mockRestore();
+		fixture.cleanup();
+	}
+});
+
 test("bound conditional-write failure retains stash without pretending success", async () => {
 	const { ctx, backend, path } = context();
 	const fixture = bind(ctx, backend, path);

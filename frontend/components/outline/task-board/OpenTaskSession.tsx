@@ -52,8 +52,7 @@ const REFUSALS: ReadonlySet<string> = new Set<OutlineBoardOpenSessionRefusal>([
 export function openSessionErrorText(t: Translate, error: unknown): string {
 	if (error instanceof ApiError) {
 		const details = error.data?.details as
-			| { reason?: string; holder?: { name?: string | null } }
-			| undefined;
+			{ reason?: string; holder?: { name?: string | null } } | undefined;
 		const reason = details?.reason;
 		if (reason === "claimed" && details?.holder?.name)
 			return t("board.openSession.error.claimedBy", { name: details.holder.name });

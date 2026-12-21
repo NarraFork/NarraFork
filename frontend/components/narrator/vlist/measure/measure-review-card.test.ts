@@ -179,9 +179,8 @@ describe("measureReviewCard — the render contract", () => {
 	});
 
 	it("reports the body's own offset and the width it was wrapped at", async () => {
-		const { measureReviewCard, reviewCardChrome, REVIEW_HEADER_GAP } = await import(
-			"./measure-review-card"
-		);
+		const { measureReviewCard, reviewCardChrome, REVIEW_HEADER_GAP } =
+			await import("./measure-review-card");
 		const r = measureReviewCard({ text: findings(2), verdictLabel: "x" }, 640);
 		// The box starts below the header, and the chrome above it accounts for exactly the
 		// difference (the rest of the chrome is the card's bottom padding + border).

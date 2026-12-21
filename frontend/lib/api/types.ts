@@ -455,10 +455,7 @@ export interface BlockJobState {
 
 /** What a projection job needs that is missing. */
 export type BlockProjectionBlock =
-	| "unavailable"
-	| "compact_json_off"
-	| "compact_json_on"
-	| "backfill_incomplete";
+	"unavailable" | "compact_json_off" | "compact_json_on" | "backfill_incomplete";
 
 export interface BlockBackfillStatus {
 	available: boolean;
@@ -864,7 +861,7 @@ export interface CommandBlacklistRuleInput {
 	selector: RuleTargetSelector;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: API entity with dynamic fields
+// API entity with dynamic fields
 export type ApiEntity = any;
 
 export interface HookApiRecord {
@@ -986,6 +983,10 @@ export interface BufferMessageSummary {
 export type MessageRowBlock = RowBlock<ContentBlock>;
 
 export interface TreeMessage {
+	/** Display-only envelope. Its empty blocks are not the stored message body. */
+	historyFallback?: import("@shared/history-display").HistoryFallback;
+	/** Canonical envelope revision, independent of the presentation transport. */
+	bodyRevision?: number;
 	/** Actual model/provider for this message, not the narrator's current selection. */
 	model?: string | null;
 	provider?: string | null;

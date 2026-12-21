@@ -29,16 +29,17 @@
  */
 
 import { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { access, type FileHandle, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isDeepStrictEqual } from "node:util";
 import { createInflateRaw, inflateRawSync } from "node:zlib";
 import { getCredentialStore } from "@server/lib/credential-store";
-import { BundleError, bundleCatalogError } from "@server/lib/credential-transfer/bundle";
+import { bundleCatalogError, BundleError } from "@server/lib/credential-transfer/bundle";
 import type { CredentialTransferData } from "@server/lib/credential-transfer/kinds";
 import { AppError, catalogError } from "@server/lib/errors";
 import { invalidateGitIdentityCache } from "@server/lib/git-identity";
@@ -50,20 +51,30 @@ import { saveSettings, settings } from "@server/lib/settings";
 import type { NarraForkSettings } from "@server/lib/settings/types";
 import { createGroupAllocator } from "@server/lib/sourcing/allocate-group";
 import type { ServiceTemplateId } from "@server/lib/sourcing/templates";
+import { createExportZip } from "@server/services/data-export-zip";
+import { MAX_SMALL_ENTRY_BYTES } from "@server/services/data-export-zip-protocol";
 import {
 	openProviderTransferItems,
 	SEALED_KEYS_ENTRY,
 	sealProviderTransferItems,
 	withoutKeys,
 } from "@server/services/data-portability-keys";
+import { resetExecutionPlanCompaction } from "@server/services/execution-plan-compaction";
+import {
+	GenUiRequestValidationError,
+	validateGenUiRequestDefinition,
+} from "@server/services/gen-ui/request-definition";
+import { notifyHumanAttentionChanged } from "@server/services/human-attention-events";
 import type { NarratorPrincipal } from "@server/services/narrator-acl";
 import {
+	communicationAuthorityText,
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
 import { resetNarratorContextBlobsBackfill } from "@server/services/narrator-context-blobs-backfill";
 import { scheduleNarratorPurge } from "@server/services/narrator-purge";
 import { clearNarratorSeqFloorHealed } from "@server/services/narrator-refs/seq-store";
+import { getNarratorMessageRefsPort } from "@server/services/narrator-refs/store";
 import {
 	messageCountSql,
 	messageVersionSql,
@@ -73,11 +84,13 @@ import {
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
-import { resetToolOutputsBackfill } from "@server/services/tool-outputs-backfill";
+import { resolveNarratorRuntimePolicyNow } from "@server/services/trait-layer-service";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
+import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { COMMUNICATION_LIMITS } from "@shared/narrator-communication";
+import { QUESTION_SNAPSHOT_MAX_BYTES } from "@shared/question-protocol";
 import { identifyService } from "@shared/sourcing/identify";
 import {
 	MAX_IMPORT_BYTES,
@@ -85,15 +98,15 @@ import {
 	MAX_SNAPSHOT_LABEL,
 	MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
 } from "@shared/storage-transfer";
-import archiver from "archiver";
-import { db, sqlite } from "../db";
+import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
 	backfillNarratorAliasSelectors,
 	recomputeNarratorAliasSelectors,
 } from "../db/alias-selector-backfill";
 import { getDbPath } from "../db/connection";
+import { narratorQuestions } from "../db/schema";
 import { buildSnapshotInSubprocess } from "../db/snapshot-build";
-import { SNAPSHOT_TABLES } from "../db/snapshot-protocol";
+import { PORTABLE_OPEN_FORM_SQL, SNAPSHOT_TABLES } from "../db/snapshot-protocol";
 import { eventBus } from "../lib/event-bus";
 
 /** Archives without sealed provider keys; every version of this importer reads them. */
@@ -185,8 +198,6 @@ const EOCD_SIGNATURE = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
 const CENTRAL_HEADER_SIGNATURE = 0x02014b50;
 /** 中央目录本身的上限：条目再多也不该到这个量级，超过即视为构造异常。 */
 const MAX_ZIP_DIRECTORY_BYTES = 16 * 1024 * 1024;
-/** manifest / providers 这类小条目允许整份读的上限。 */
-const MAX_SMALL_ENTRY_BYTES = 16 * 1024 * 1024;
 
 /** 读满缓冲区：`FileHandle.read` 与 write 一样可能只返回一部分字节。 */
 async function readFully(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
@@ -422,100 +433,73 @@ export function redeemExportTicket(
  */
 export async function exportData(
 	selection: TransferSelection = ALL_DATA_KINDS,
-	options: { passphrase?: string } = {},
-): Promise<{ zipPath: string; counts: ExportCounts }> {
-	const dir = await mkdtemp(join(tmpdir(), "narrafork-export-"));
-	const snapshotPath = join(dir, "snapshot.db");
-	const zipPath = join(dir, "narrafork-export.zip");
-	const output = createWriteStream(zipPath);
-	const archive = archiver("zip", { zlib: { level: 1 } });
-	// 只导出供应商时不建快照：供应商配置在 settings.json 里。快照会把
-	// 与选择无关的会话和请求历史一起带走。
-	const needsSnapshot = selection.requests || selection.sessions;
-	try {
-		if (needsSnapshot) {
-			// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
-			// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
-			// Sessions read the main database first and the prefix snapshot store after it;
-			// no collection may reclaim content between the two reads.
-			const releaseCollection = selection.sessions
-				? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
-				: undefined;
-			try {
-				await buildSnapshotInSubprocess({
-					sourcePath: getDbPath(),
-					outputPath: snapshotPath,
-					requests: selection.requests,
-					sessions: selection.sessions,
-				});
-			} finally {
-				releaseCollection?.();
+	options: { passphrase?: string; signal?: AbortSignal } = {},
+) {
+	return createExportZip(
+		async (snapshotPath, signal) => {
+			// 只导出供应商时不建快照，以免带走与选择无关的会话和请求历史。
+			const needsSnapshot = selection.requests || selection.sessions;
+			if (needsSnapshot) {
+				// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
+				// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
+				// Sessions read the main database first and the prefix snapshot store after it;
+				// no collection may reclaim content between the two reads.
+				const releaseCollection = selection.sessions
+					? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
+					: undefined;
+				try {
+					await buildSnapshotInSubprocess({
+						sourcePath: getDbPath(),
+						outputPath: snapshotPath,
+						requests: selection.requests,
+						sessions: selection.sessions,
+						signal,
+					});
+				} finally {
+					releaseCollection?.();
+				}
 			}
-		}
 
-		const collected = selection.providers
-			? collectProviders(settings)
-			: ({} as Partial<Record<ProviderKey, unknown>>);
-		// Keys leave providers.json and travel sealed. Sealing (async scrypt) is done before
-		// archiving starts, so a failure leaves no half-written ZIP.
-		const sealedKeys =
-			selection.providers && options.passphrase
-				? await sealProviderTransferItems(
-						(await import("@server/lib/credential-transfer/kinds")).collectProviderTransferItems(
-							collected,
-						),
-						options.passphrase,
-					)
-				: null;
-		const providers = selection.providers ? withoutKeys(collected) : collected;
-		// 计数从快照读，与实际导出的内容一致；没有快照时这两类必然是 0。
-		const counts: ExportCounts = {
-			requests: needsSnapshot ? countRowsIn(snapshotPath, "api_requests") : 0,
-			sessions: needsSnapshot ? countRowsIn(snapshotPath, "narrators") : 0,
-			providers: countProviders(providers),
-		};
+			const collected = selection.providers
+				? collectProviders(settings)
+				: ({} as Partial<Record<ProviderKey, unknown>>);
+			// Keys leave providers.json and travel sealed. Sealing (async scrypt) is done before
+			// archiving starts, so a failure leaves no half-written ZIP.
+			const sealedKeys =
+				selection.providers && options.passphrase
+					? await sealProviderTransferItems(
+							(await import("@server/lib/credential-transfer/kinds")).collectProviderTransferItems(
+								collected,
+							),
+							options.passphrase,
+						)
+					: null;
+			const providers = selection.providers ? withoutKeys(collected) : collected;
+			// 计数从快照读，与实际导出的内容一致；没有快照时这两类必然是 0。
+			const counts: ExportCounts = {
+				requests: needsSnapshot ? countRowsIn(snapshotPath, "api_requests") : 0,
+				sessions: needsSnapshot ? countRowsIn(snapshotPath, "narrators") : 0,
+				providers: countProviders(providers),
+			};
 
-		const done = new Promise<void>((resolve, reject) => {
-			output.on("close", () => resolve());
-			output.on("error", reject);
-			archive.on("error", reject);
-		});
-		archive.pipe(output);
-		if (needsSnapshot) archive.file(snapshotPath, { name: "snapshot.db" });
-		archive.append(JSON.stringify(providers, null, 2), {
-			name: "providers.json",
-		});
-		if (sealedKeys) archive.append(sealedKeys, { name: SEALED_KEYS_ENTRY });
-		// Only an archive with sealed keys is version 2: an older instance cannot read them and
-		// must refuse it, while archives without providers stay importable there.
-		archive.append(
-			JSON.stringify(
-				{
-					version: sealedKeys ? SEALED_KEYS_EXPORT_VERSION : PLAIN_EXPORT_VERSION,
-					exportedAt: new Date().toISOString(),
-					counts,
-				},
-				null,
-				2,
-			),
-			{ name: "manifest.json" },
-		);
-		await archive.finalize();
-		await done;
-		// 快照本体已进 ZIP，无需保留
-		void rm(snapshotPath, { force: true }).catch(() => {});
-		return { zipPath, counts };
-	} catch (error) {
-		// 失败不留半成品：先断开输出流（Windows 上文件否则仍被占用），再整份清掉临时目录。
-		try {
-			archive.abort();
-		} catch {
-			// 已结束的归档 abort 会抛错
-		}
-		output.destroy();
-		await rm(dir, { recursive: true, force: true }).catch(() => {});
-		throw error;
-	}
+			return {
+				snapshot: needsSnapshot,
+				providers: JSON.stringify(providers, null, 2),
+				sealedKeys,
+				counts,
+				manifest: JSON.stringify(
+					{
+						version: sealedKeys ? SEALED_KEYS_EXPORT_VERSION : PLAIN_EXPORT_VERSION,
+						exportedAt: new Date().toISOString(),
+						counts,
+					},
+					null,
+					2,
+				),
+			};
+		},
+		{ signal: options.signal },
+	);
 }
 
 function collectProviders(source: NarraForkSettings): Partial<Record<ProviderKey, unknown>> {
@@ -834,7 +818,7 @@ function tableColumns(schema: string, table: string): string[] {
 	).map((row) => row.name);
 }
 
-/** 导出包携带的表；其余表（projects/users/…）在目标库的存在性无法由导入保证。 */
+/** 批量合并并修复外键的表；待答表单在修复后按当前权限单独重建。 */
 const IMPORTED_TABLES = [
 	"narrators",
 	"narrator_context_blobs",
@@ -892,6 +876,174 @@ const DERIVED_IMPORT_COLUMNS: Record<string, Record<string, { sql: string; requi
 		output_cleared: { sql: legacyClearedToolOutputSql('"output_json"'), requires: "output_json" },
 	},
 };
+
+/**
+ * Archives carry each call's result on its call row (`narrator_tool_calls.output_json`, which
+ * the snapshot builder fills from narrator_tool_outputs so older versions can import them).
+ * The ledger has no such column, so `copyTable` leaves it behind: the result of each call this
+ * import added (rowid above `baseline`) goes to its side row here. A call that was already
+ * local keeps its own result.
+ *
+ * Readers trust `output_cleared` alone (they no longer probe the result), so every added call
+ * whose result is a cleared-output marker gets the flag here, whatever the archive said: an
+ * archive written while an older version was still flagging its cleared rows, or edited by hand,
+ * can carry the marker with a false flag, and the tool detail would then show the input that
+ * cleanup kept back.
+ */
+function copyImportedToolOutputs(attachName: string, baseline: number): void {
+	if (!tableColumns(attachName, "narrator_tool_calls").includes("output_json")) return;
+	sqlite.run(
+		`INSERT INTO main.narrator_tool_outputs (tool_call_id, output_json)
+		 SELECT s.id, s.output_json FROM ${attachName}.narrator_tool_calls s
+		 JOIN main.narrator_tool_calls m ON m.id = s.id
+		 WHERE m.rowid > ? AND s.output_json IS NOT NULL
+		 ON CONFLICT (tool_call_id) DO NOTHING`,
+		[baseline],
+	);
+	sqlite.run(
+		`UPDATE main.narrator_tool_calls SET output_cleared = TRUE
+		 WHERE rowid > ? AND output_cleared = FALSE AND EXISTS (
+			SELECT 1 FROM main.narrator_tool_outputs o
+			WHERE o.tool_call_id = narrator_tool_calls.id AND ${legacyClearedToolOutputSql("o.output_json")})`,
+		[baseline],
+	);
+}
+
+const MAX_IMPORT_FORMS = 256;
+interface ArchivedForm {
+	id: string;
+	narratorId: string;
+	toolCallId: string;
+	toolUseId: string;
+	version: number;
+	createdAt: string;
+	definition: string;
+	input: string;
+	output: string;
+}
+/** A ZIP is history, not proof of authority to run as somebody else. Only the signed-in
+ * owner can recover their own open forms, never on top of a local conversation. */
+function restoreOpenForms(
+	archive: string,
+	principal: NarratorPrincipal | null,
+	baselines: Map<string, number>,
+) {
+	if (
+		!principal?.isAdmin ||
+		activeDatabaseBackend !== "sqlite" ||
+		getNarratorMessageRefsPort() ||
+		!tableColumns(archive, "narrator_questions").includes("assigned_user_id")
+	)
+		return false;
+	// Inspect at most one extra row before validating any executable markup. Large
+	// archives still import as history, never as an arbitrary subset of live forms.
+	const overBudget = sqlite.prepare(`
+		SELECT count(*) FROM (
+			SELECT octet_length(questions_json) AS bytes FROM ${archive}.narrator_questions
+			LIMIT ${MAX_IMPORT_FORMS + 1}
+		) HAVING count(*) > ${MAX_IMPORT_FORMS} OR sum(bytes) > ${1024 * 1024}`);
+	if (overBudget.get()) {
+		logger.warn(
+			`Import kept GenUI forms as history: more than ${MAX_IMPORT_FORMS} forms or 1 MiB of definitions`,
+		);
+		return false;
+	}
+	const userId = principal.userId;
+	// Turns are not in the archive. Rebind only to the authenticated caller, never
+	// granting cross-session recall based on a missing source turn.
+	const executionPrincipalJson = {
+		version: 1,
+		userId,
+		crossRecallRestricted: true,
+		restoredFromArchive: true,
+	} as const;
+	// The same backup can be restored repeatedly after clearing local sessions. A
+	// deterministic +1 would accept stale submissions from a previous installation.
+	const versionStep = randomInt(1, 2 ** 40);
+	// Drive indexed lookups from the bounded archive table, not the local transcript.
+	const candidates = sqlite.prepare<ArchivedForm, [number, number, number, number, string]>(`
+		SELECT q.id, n.id AS narratorId, c.id AS toolCallId, c.tool_use_id AS toolUseId,
+		       q.assignment_version AS version, q.created_at AS createdAt,
+		       q.questions_json AS definition, c.input_json AS input, o.output_json AS output
+		FROM ${archive}.narrator_questions q
+		CROSS JOIN main.narrators n ON n.id = q.narrator_id AND n.rowid > ?
+		CROSS JOIN main.narrator_tool_calls c ON c.id = q.tool_call_id AND c.narrator_id = n.id AND c.rowid > ?
+		CROSS JOIN main.narrator_tool_outputs o ON o.tool_call_id = c.id
+		CROSS JOIN main.narrator_messages m ON m.id = c.message_id AND m.narrator_id = n.id AND m.rowid > ?
+		CROSS JOIN main.narrator_message_refs r ON r.narrator_id = n.id AND r.message_id = m.id AND r.rowid > ?
+		WHERE n.owner_user_id = ? AND ${communicationAuthorityText("n")} AND ${PORTABLE_OPEN_FORM_SQL}
+		  AND q.execution_principal_json IS NULL AND octet_length(q.id) BETWEEN 1 AND 128
+		  AND octet_length(c.id) BETWEEN 1 AND 128 AND octet_length(n.id) BETWEEN 1 AND 128
+		  AND typeof(q.assignment_version) = 'integer'
+		  AND octet_length(q.questions_json) <= ${QUESTION_SNAPSHOT_MAX_BYTES}
+		  AND octet_length(c.input_json) <= octet_length(q.questions_json) + 8192
+		  AND octet_length(o.output_json) <= 8192 AND octet_length(q.created_at) <= 64
+		  AND octet_length(c.tool_use_id) BETWEEN 1 AND 256
+		`);
+	let restored = false;
+	const canAsk = new Map<string, boolean>();
+	for (const row of candidates.iterate(
+		baselines.get("narrators") ?? 0,
+		baselines.get("narrator_tool_calls") ?? 0,
+		baselines.get("narrator_messages") ?? 0,
+		baselines.get("narrator_message_refs") ?? 0,
+		userId,
+	)) {
+		if (
+			!Number.isSafeInteger(row.version) ||
+			row.version < 1 ||
+			row.version >= Number.MAX_SAFE_INTEGER - versionStep ||
+			!/^[A-Za-z0-9_-]+$/.test(row.id)
+		)
+			continue;
+		let definition: GenUiRequestDefinition;
+		try {
+			const receipt = JSON.parse(row.output)?._metadata?.genUiRequest;
+			if (receipt?.version !== 1 || receipt.requestId !== row.id) continue;
+			definition = JSON.parse(row.definition);
+			validateGenUiRequestDefinition(definition);
+			const { version: _, ...fields } = definition;
+			// These two fields belong to the ledger, not the arguments seen by GenUI.
+			const stored = JSON.parse(row.input);
+			if (!stored || typeof stored !== "object" || Array.isArray(stored)) continue;
+			delete stored.__geminiThoughtSignature;
+			delete stored.__geminiThoughtSignatureSource;
+			if (!isDeepStrictEqual(stored, { action: "request", ...fields })) continue;
+		} catch (error) {
+			if (error instanceof SyntaxError || error instanceof GenUiRequestValidationError) continue;
+			throw error;
+		}
+		let allowed = canAsk.get(row.narratorId);
+		if (allowed === undefined) {
+			allowed =
+				resolveNarratorRuntimePolicyNow(row.narratorId, userId, db).capabilities.askUserQuestion !==
+				"disabled";
+			canAsk.set(row.narratorId, allowed);
+		}
+		if (!allowed) continue;
+		const result = db
+			.insert(narratorQuestions)
+			.values({
+				id: row.id,
+				narratorId: row.narratorId,
+				toolCallId: row.toolCallId,
+				toolUseId: row.toolUseId,
+				origin: "input_request",
+				assignedUserId: userId,
+				assignmentVersion: row.version + versionStep,
+				questionsJson: definition,
+				context: definition.context,
+				summaryJson: [{ id: "form", header: definition.title }],
+				createdAt: row.createdAt,
+				executionPrincipalJson,
+			})
+			.onConflictDoNothing()
+			.returning({ id: narratorQuestions.id })
+			.get();
+		if (result) restored = true;
+	}
+	return restored;
+}
 
 /** 列值表达式：被引用行存在则保留原值，否则置 NULL（NULL 本身也走 ELSE）。 */
 function columnValue(name: string, absentFks?: Record<string, string>): string {
@@ -1244,13 +1396,15 @@ function restoreImportedCommunication(
 		if (
 			hasNodes &&
 			sqlite
-				.prepare(`SELECT 1 FROM ${attachName}.narrator_communication_nodes i
+				.prepare(
+					`SELECT 1 FROM ${attachName}.narrator_communication_nodes i
 				 JOIN temp.${mapping} m ON m.narrator_id = i.narrator_id AND m.new_node = 1
 				 GROUP BY i.narrator_id HAVING COUNT(*) > 1 OR
 				 MAX(typeof(${version}) <> 'integer' OR ${version} < 1 OR
 				 (i.parent_narrator_id IS NOT NULL AND typeof(i.parent_narrator_id) <> 'text') OR
 				 (${original} IS NOT NULL AND typeof(${original}) <> 'text') OR
-				 i.parent_narrator_id = i.narrator_id OR ${original} = i.narrator_id) = 1 LIMIT 1`)
+				 i.parent_narrator_id = i.narrator_id OR ${original} = i.narrator_id) = 1 LIMIT 1`,
+				)
 				.get()
 		) {
 			invalidCommunicationImport();
@@ -1286,7 +1440,8 @@ function restoreImportedCommunication(
 		// ancestor chains and a seventeenth node all fail the whole session transaction.
 		if (
 			sqlite
-				.prepare(`WITH RECURSIVE paths(id, parent, depth) AS (
+				.prepare(
+					`WITH RECURSIVE paths(id, parent, depth) AS (
 				 SELECT n.narrator_id, n.parent_narrator_id, 1
 				 FROM main.narrator_communication_nodes n JOIN temp.${mapping} m
 				 ON m.narrator_id = n.narrator_id WHERE m.new_node = 1
@@ -1295,7 +1450,8 @@ function restoreImportedCommunication(
 				 WHERE p.depth < ${COMMUNICATION_LIMITS.maxDepth}
 			 ) SELECT 1 FROM paths p WHERE p.parent IS NOT NULL AND (
 				 p.depth >= ${COMMUNICATION_LIMITS.maxDepth} OR NOT EXISTS (
-				 SELECT 1 FROM main.narrator_communication_nodes n WHERE n.narrator_id = p.parent)) LIMIT 1`)
+				 SELECT 1 FROM main.narrator_communication_nodes n WHERE n.narrator_id = p.parent)) LIMIT 1`,
+				)
 				.get()
 		) {
 			invalidCommunicationImport();
@@ -1370,8 +1526,10 @@ function planIncomingSessions(
 		? new Set(
 				(
 					sqlite
-						.prepare(`SELECT n.id FROM main.narrators n
-						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
+						.prepare(
+							`SELECT n.id FROM main.narrators n
+						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`,
+						)
 						.all(...writable.params) as Array<{ id: string }>
 				).map(({ id }) => id),
 			)
@@ -1567,6 +1725,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			.join(", ");
 
 		let overwrittenIds: string[] = [];
+		let restoredForms = false;
 		const transaction = sqlite.transaction(() => {
 			const counts: ImportResult = {
 				requestsInserted: 0,
@@ -1656,8 +1815,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					// 也会丢掉导出之后本地新增的历史。合并语义不删除本地数据。
 					const backendBefore = (
 						sqlite.prepare(`SELECT task_backend FROM main.narrators WHERE id = ?`).get(id) as
-							| { task_backend: string | null }
-							| undefined
+							{ task_backend: string | null } | undefined
 					)?.task_backend;
 					// The counters a reader sees now, before the archive's values are merged in.
 					localCounters.set(
@@ -1743,9 +1901,9 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,
 				});
-				// Archives carry each result on its call row: readers fall back to that legacy
-				// column, and the background move (`tool-outputs-backfill.ts`) walks again for it.
-				resetToolOutputsBackfill(sqlite);
+				copyImportedToolOutputs(attachName, baselines.get("narrator_tool_calls") ?? 0);
+				// An archive from before the compact form brings full execution targets; walk again.
+				resetExecutionPlanCompaction(sqlite);
 				copyTable(attachName, "narrator_blocks", { excludeNarrators: excludedNarrators });
 				copyTable(attachName, "recent_tab_archive_marks", {
 					excludeNarrators: excludedNarrators,
@@ -1779,6 +1937,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludedNarrators,
 					principal,
 				);
+				restoredForms = restoreOpenForms(attachName, principal, baselines);
 			}
 			// 本次新增的请求计入用量日账本（按 rowid 基线，重复导入被主键跳过的行不会重复计数）
 			if (include.requests)
@@ -1834,6 +1993,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				if (overwrittenIds.length > 0) clearNarratorSeqFloorHealed(overwrittenIds);
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
+					if (restoredForms) notifyHumanAttentionChanged();
 					// An archive keeps a deleted session that a kept one still reads; purge it here.
 					scheduleNarratorPurge();
 				}

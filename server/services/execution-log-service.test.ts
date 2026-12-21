@@ -20,6 +20,7 @@ import {
 import { decodeExecutionLogCursor } from "@server/lib/execution-log-cursor";
 import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
 import { cleanDb, getTestDb } from "../../tests/setup";
+import { insertToolCalls } from "../../tests/tool-output";
 import { ExecutionLogService } from "./execution-log-service";
 
 const { db, sqlite } = getTestDb();
@@ -82,29 +83,28 @@ function seedToolCalls(seeds: ToolCallSeed[]) {
 			createdAt: seed.createdAt,
 		})),
 	);
-	db.insert(narratorToolCalls)
-		.values(
-			seeds.map((seed) => ({
-				id: seed.id,
-				narratorId: seed.narratorId ?? "narrator-1",
-				messageId: `message-${seed.id}`,
-				toolUseId: `use-${seed.id}`,
-				toolName: seed.toolName ?? "Bash",
-				status: seed.status ?? ("success" as const),
-				createdAt: seed.createdAt,
-				streamStartedAt: seed.streamStartedAt ?? null,
-				permissionStartedAt: seed.permissionStartedAt ?? null,
-				executionStartedAt: seed.executionStartedAt ?? null,
-				inputJson: seed.inputJson ?? null,
-				legacyOutputJson: seed.outputJson ?? null,
-				outputCleared: isClearedToolOutput(seed.outputJson),
-				errorMessage: seed.errorMessage ?? null,
-				executionDeviceId: seed.executionDeviceId ?? null,
-				isFileHistoryCheckpoint: seed.isFileHistoryCheckpoint ?? false,
-				isBackground: seed.isBackground ?? false,
-			})),
-		)
-		.run();
+	insertToolCalls(
+		db,
+		seeds.map((seed) => ({
+			id: seed.id,
+			narratorId: seed.narratorId ?? "narrator-1",
+			messageId: `message-${seed.id}`,
+			toolUseId: `use-${seed.id}`,
+			toolName: seed.toolName ?? "Bash",
+			status: seed.status ?? ("success" as const),
+			createdAt: seed.createdAt,
+			streamStartedAt: seed.streamStartedAt ?? null,
+			permissionStartedAt: seed.permissionStartedAt ?? null,
+			executionStartedAt: seed.executionStartedAt ?? null,
+			inputJson: seed.inputJson ?? null,
+			outputJson: seed.outputJson ?? null,
+			outputCleared: isClearedToolOutput(seed.outputJson),
+			errorMessage: seed.errorMessage ?? null,
+			executionDeviceId: seed.executionDeviceId ?? null,
+			isFileHistoryCheckpoint: seed.isFileHistoryCheckpoint ?? false,
+			isBackground: seed.isBackground ?? false,
+		})),
+	);
 }
 
 describe("ExecutionLogService ordering", () => {

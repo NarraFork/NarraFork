@@ -10,8 +10,8 @@ import {
 	getDeviceConnectionGeneration,
 	handleDeviceWS,
 	isDeviceOnline,
-	type SendRpcOptions,
 	sendRpc,
+	type SendRpcOptions,
 } from "../device-connection-service";
 import { hashDeviceToken } from "../device-service";
 import { createExecutorBackend } from "../executor-backend";

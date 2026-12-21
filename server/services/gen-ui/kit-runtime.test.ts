@@ -201,18 +201,30 @@ describe("render", () => {
 
 	test("wait holds the call until the user answers the form", async () => {
 		const { env } = await fixture();
-		env.ctx = { ...env.ctx, currentToolUseId: "form-1" } as ToolContext;
+		const toolCallId = "form-row";
+		env.ctx = {
+			...env.ctx,
+			currentToolUseId: "form-1",
+			toolCallBinding: { toolCallId, attempt: 1 },
+		} as ToolContext;
 		const source =
 			'<Stack><TextInput bind="name" defaultValue="Ada" /><Button onClick={submit("Done")}>Send</Button></Stack>';
 		const pending = executeKitAction({ action: "render", source, wait: true }, env);
 		// The wait registers once the markup has been checked.
-		for (let i = 0; i < 50 && !isGenUiFormWaiting("n", "form-1"); i++) await Bun.sleep(10);
+		for (let i = 0; i < 50 && !isGenUiFormWaiting("n", "form-1", toolCallId); i++)
+			await Bun.sleep(10);
+		expect(answerGenUiForm("n", "form-1", { status: "closed" }, "")).toBe(false);
 		expect(
-			answerGenUiForm("n", "form-1", {
-				status: "submitted",
-				message: "Done",
-				fields: { name: "Ada L" },
-			}),
+			answerGenUiForm(
+				"n",
+				"form-1",
+				{
+					status: "submitted",
+					message: "Done",
+					fields: { name: "Ada L" },
+				},
+				toolCallId,
+			),
 		).toBe(true);
 		const result = await pending;
 		expect(result.isError).toBeFalsy();
@@ -231,19 +243,24 @@ describe("render", () => {
 		);
 		expect(noSubmit.isError).toBe(true);
 		expect(noSubmit.output).toContain("wait: true needs a submit() control");
-		expect(isGenUiFormWaiting("n", "form-2")).toBe(false);
+		const form = {
+			action: "render",
+			source: "<Button onClick={submit()}>Go</Button>",
+			wait: true,
+		} as const;
+		const unbound = await executeKitAction(form, env);
+		expect(unbound.isError).toBe(true);
+		expect(unbound.output).toContain("cannot wait for a form");
 		// A delegated session's policy ceiling disables questions; that is what forbids waiting.
 		env.ctx = {
 			...env.ctx,
+			toolCallBinding: { toolCallId: "form-row", attempt: 1 },
 			runtimePolicy: {
 				...UNRESTRICTED_RUNTIME_POLICY,
 				capabilities: { ...UNRESTRICTED_RUNTIME_POLICY.capabilities, askUserQuestion: "disabled" },
 			},
 		} as ToolContext;
-		const subagent = await executeKitAction(
-			{ action: "render", source: "<Button onClick={submit()}>Go</Button>", wait: true },
-			env,
-		);
+		const subagent = await executeKitAction(form, env);
 		expect(subagent.isError).toBe(true);
 		expect(subagent.output).toContain("wait: true is unavailable");
 	});
@@ -394,6 +411,7 @@ describe("kit_status", () => {
 		await executeKitAction({ action: "kit_build" }, env);
 		const result = await executeKitAction({ action: "kit_status" }, env);
 		expect(result.output).toContain("Project component kit: unbuilt");
+		expect(result.output).toContain("File apps run offline, including with a project kit");
 		expect(result.output).toContain("<Pill> — Rounded label");
 		expect(result.output).toContain("Do not build until they confirm");
 		expect(notice(result)?.request?.state).toBe("pending");

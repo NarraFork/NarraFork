@@ -60,9 +60,7 @@ const DERIVATION_MAX_ATTEMPTS = 8;
  * `repository` (a git repository no project covers yet) only comes back without `create`.
  */
 export type DirectoryProject =
-	| { kind: "project"; projectId: string }
-	| { kind: "repository"; root: string }
-	| { kind: "none" };
+	{ kind: "project"; projectId: string } | { kind: "repository"; root: string } | { kind: "none" };
 
 /** Facts needed to validate only the relevant project topology after asynchronous IO. */
 interface DirectoryResolution {
@@ -262,7 +260,7 @@ function cachedRepositoryRoot(dir: string, key: string): Promise<string | null> 
 }
 
 /** A branch name as `symbolic-ref --short` prints it: one line, no whitespace or control bytes. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are the point.
+// control characters are the point.
 const PROBED_BRANCH = /^[^\s\u0000-\u001f\u007f]{1,200}$/;
 
 /**

@@ -238,7 +238,7 @@ export async function loadBodiesWithin(
 	options: { store?: OutlineStore } = {},
 ): Promise<void> {
 	let bytes = 0;
-	for (let i = 0; i < order.length && bytes <= maxBytes; ) {
+	for (let i = 0; i < order.length && bytes <= maxBytes;) {
 		const chunk = order.slice(i, i + OUTLINE_READ_PAGE_LIMITS.bodyChunk);
 		await loadBodies(state, chunk, options);
 		for (const node of chunk) {

@@ -42,6 +42,7 @@ import { captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonTextWithBody } from "./response-body";
 import { geminiResponseSchema, structuredResult } from "./response-format";
+import { requireTextCompletion } from "./stream-completion";
 import type { ToolLoadingTarget } from "./tool-loading";
 import { resolveToolJsonSchema } from "./tool-registry";
 import { type AgentToolUse, ApiError, type ResolvedToolDefinition } from "./types";
@@ -351,6 +352,10 @@ export class GeminiProvider implements ProviderAdapter {
 			contents.push({ role: "user", parts: [{ text: params.content || "." }] });
 		}
 
+		for (const { content } of params.additionalMessages ?? []) {
+			contents.push({ role: "user", parts: [{ text: content }] });
+		}
+
 		const tools = params.tools as Array<{ functionDeclarations: GeminiFunctionDeclaration[] }>;
 
 		const generationConfig: Record<string, unknown> = {};
@@ -369,12 +374,16 @@ export class GeminiProvider implements ProviderAdapter {
 		}
 		if (tools.length > 0 && tools[0].functionDeclarations.length > 0) {
 			body.tools = tools;
+			if (params.textOnly) body.toolConfig = { functionCallingConfig: { mode: "NONE" } };
 		}
 		if (Object.keys(generationConfig).length > 0) {
 			body.generationConfig = generationConfig;
 		}
 
 		assertModelInputModalities(params.model, body, metadata);
+		// Files preparation can itself initiate an upload. Check again after async encoding.
+		if (params.replay?.validateCredential?.() === false)
+			throw new Error("Replay credential changed");
 		body = await this.mediaFiles.prepare(body, "generate", params.signal);
 		const url = `${baseUrl}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
 		const headers = this.headers(apiKey, params.conversationId);
@@ -397,6 +406,8 @@ export class GeminiProvider implements ProviderAdapter {
 			headers: sanitizeHeaders(headers),
 			bodyText: await createNativeMediaDumpEncoder()(body, bodyText, params.signal),
 		});
+		if (params.replay?.validateCredential?.() === false)
+			throw new Error("Replay credential changed");
 		params.onRequestStart?.();
 		params.streamProgress?.beginAttempt();
 		const response = await this.pfetch(url, {
@@ -425,7 +436,8 @@ export class GeminiProvider implements ProviderAdapter {
 				).catch(() => "");
 				throw createGeminiHttpError(response, errText);
 			}
-			yield* this.parseSSEStream(tap.stream);
+			const events = this.parseSSEStream(tap.stream);
+			yield* params.textOnly ? requireTextCompletion(events, "Gemini") : events;
 		} catch (error) {
 			params.requestDump?.setResponseError(error);
 			throw error;
@@ -622,17 +634,15 @@ export class GeminiProvider implements ProviderAdapter {
 				history.push({
 					role: "user",
 					parts: [
-						...turn.results.map(
-							(result): GeminiPart => ({
-								functionResponse: {
-									name: result.name,
-									response: {
-										...(result.isError ? { error: result.text } : { output: result.text }),
-										...(result.media?.length ? { toolCallId: result.wireId } : {}),
-									},
+						...turn.results.map((result): GeminiPart => ({
+							functionResponse: {
+								name: result.name,
+								response: {
+									...(result.isError ? { error: result.text } : { output: result.text }),
+									...(result.media?.length ? { toolCallId: result.wireId } : {}),
 								},
-							}),
-						),
+							},
+						})),
 						...turn.results.flatMap((result) =>
 							(result.media ?? []).flatMap((media) => [
 								{

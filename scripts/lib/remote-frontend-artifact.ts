@@ -5,8 +5,8 @@ import type { RemoteFrontendCapability } from "../../shared/remote-access/applic
 import {
 	parseRemoteFrontendManifest,
 	REMOTE_FRONTEND_MANIFEST_MAX_BYTES,
-	type RemoteFrontendManifest,
 	remoteFrontendArtifactNames,
+	type RemoteFrontendManifest,
 } from "../../shared/remote-access/frontend-manifest";
 import { runRemoteFrontendArchiveOperation } from "./remote-frontend-archive-worker";
 

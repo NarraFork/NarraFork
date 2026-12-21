@@ -260,12 +260,7 @@ const containerStatusMap: StatusMap<ContainerStatus> = {
 // ---------------------------------------------------------------------------
 
 export type ToolCallStatus =
-	| "initializing"
-	| "pending"
-	| "running"
-	| "success"
-	| "fail"
-	| "cancelled";
+	"initializing" | "pending" | "running" | "success" | "fail" | "cancelled";
 
 const toolCallStatusMap: StatusMap<ToolCallStatus> = {
 	initializing: { color: "gray", icon: "○", i18nKey: "status.toolInitializing" },
@@ -292,17 +287,7 @@ const projectStatusMap: StatusMap<ProjectStatus> = {
 // ---------------------------------------------------------------------------
 
 export type GitFileStatus =
-	| "M"
-	| "A"
-	| "D"
-	| "R"
-	| "C"
-	| "U"
-	| "??"
-	| "added"
-	| "deleted"
-	| "modified"
-	| "renamed";
+	"M" | "A" | "D" | "R" | "C" | "U" | "??" | "added" | "deleted" | "modified" | "renamed";
 
 const gitFileStatusMap: StatusMap<GitFileStatus> = {
 	M: { color: "yellow", icon: "~", i18nKey: "status.gitModified" },

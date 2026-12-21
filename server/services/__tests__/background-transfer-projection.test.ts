@@ -34,13 +34,11 @@ mock.module("../../db", () => ({ db, sqlite }));
 const broadcasts: Array<{ narratorId: string; message: Record<string, unknown> }> = [];
 
 const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } = await import("../background-task-service");
-const { runtimePublication, getRuntimePublicationService } = await import(
-	"../agent-runtime/publication"
-);
+const { runtimePublication, getRuntimePublicationService } =
+	await import("../agent-runtime/publication");
 const { teamStatusTool } = await import("../../lib/agent/tools/team-status");
-const { WATCH_COMMAND_PREFIX, TERMINAL_WATCH_COMMAND_PREFIX } = await import(
-	"../terminal-watch-constants"
-);
+const { WATCH_COMMAND_PREFIX, TERMINAL_WATCH_COMMAND_PREFIX } =
+	await import("../terminal-watch-constants");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 // Injected rather than `mock.module`d: the service caches its lazily-imported
 // broadcast fn, so whichever test file resolves it first wins for the whole
@@ -51,9 +49,8 @@ backgroundTaskService.setBroadcastFnForTests((narratorId, message) => {
 	broadcasts.push({ narratorId, message: message as unknown as Record<string, unknown> });
 });
 const { isBackgroundTaskActiveStatus } = await import("@shared/background-task-list");
-const { TRANSFER_RESTART_PAUSE_NOTICE, DeviceTransferTaskStore } = await import(
-	"../device-transfer-task-store"
-);
+const { TRANSFER_RESTART_PAUSE_NOTICE, DeviceTransferTaskStore } =
+	await import("../device-transfer-task-store");
 const transferStore = new DeviceTransferTaskStore(db);
 const { eq } = await import("drizzle-orm");
 
@@ -516,31 +513,31 @@ async function queryTask(target: string, narratorId = PARENT) {
 }
 
 describe("durable non-blocking task detail", () => {
-	test.each([
-		"queued",
-		"paused",
-	] as const)("cold %s transfer resolves its persisted alias without a projection or live device", async (status) => {
-		await seedParent();
-		const transferId = await seedTransfer(`tx-cold-${status}`, {
-			status,
-			alias: "cold-upload",
-			bytesTransferred: 7,
-			totalBytes: 12,
-		});
-		expect(await projectionOf(transferId)).toBeNull();
-		for (const selector of [transferId, "cold-upload"]) {
-			const result = await queryTask(selector);
-			expect(result.isError).not.toBe(true);
-			expect(JSON.parse(result.output)).toMatchObject({
-				type: "transfer",
-				transferTaskId: transferId,
+	test.each(["queued", "paused"] as const)(
+		"cold %s transfer resolves its persisted alias without a projection or live device",
+		async (status) => {
+			await seedParent();
+			const transferId = await seedTransfer(`tx-cold-${status}`, {
 				status,
-				progress: { bytesTransferred: 7, totalBytes: 12 },
+				alias: "cold-upload",
+				bytesTransferred: 7,
+				totalBytes: 12,
 			});
-		}
-		expect((await queryTask("cold-upload", "other-parent")).isError).toBe(true);
-		expect((await queryTask(transferId, "other-parent")).isError).toBe(true);
-	});
+			expect(await projectionOf(transferId)).toBeNull();
+			for (const selector of [transferId, "cold-upload"]) {
+				const result = await queryTask(selector);
+				expect(result.isError).not.toBe(true);
+				expect(JSON.parse(result.output)).toMatchObject({
+					type: "transfer",
+					transferTaskId: transferId,
+					status,
+					progress: { bytesTransferred: 7, totalBytes: 12 },
+				});
+			}
+			expect((await queryTask("cold-upload", "other-parent")).isError).toBe(true);
+			expect((await queryTask(transferId, "other-parent")).isError).toBe(true);
+		},
+	);
 
 	test("projection IDs and aliases are owned, bounded, and reads do not consume mailbox notices", async () => {
 		await seedParent();
@@ -599,83 +596,83 @@ describe("durable non-blocking task detail", () => {
 });
 
 describe("transfer generation publication on resume", () => {
-	test.each([
-		"completed",
-		"failed",
-	] as const)("failed → resume → %s publishes once per actual generation", async (status) => {
-		await seedParent();
-		const transferId = await seedTransfer(`tx-retry-${status}`);
-		const input = {
-			parentNarratorId: PARENT,
-			transferTaskId: transferId,
-			title: "retry upload",
-			runGeneration: 0,
-		};
-		const first = await backgroundTaskService.createTransferTask(input);
-		await transferStore.finishStoppedOrFailed({
-			taskId: transferId,
-			generation: 0,
-			error: "first failure",
-		});
-		await backgroundTaskService.finishTransferTask(
-			transferId,
-			{ status: "failed", error: "first failure" },
-			0,
-		);
-		await runtimePublication.flushRecipient(PARENT);
-		expect(await db.select().from(narratorBufferedMessages)).toHaveLength(1);
-
-		const resumed = await transferStore.resume(DEVICE, transferId);
-		expect(resumed?.runGeneration).toBe(1);
-		expect(await transferStore.claim(transferId, 1, new Date().toISOString())).not.toBeNull();
-		const second = await backgroundTaskService.createTransferTask({ ...input, runGeneration: 1 });
-		expect(second.id).toBe(first.id);
-		expect(second.logicalRunId).not.toBe(first.logicalRunId);
-		expect(second.logicalRunId).toBe(`transfer:${transferId}:1`);
-		expect((await db.select().from(runtimePublicationOutbox)).map((row) => row.state)).toEqual([
-			"reserved",
-		]);
-		// Duplicate/stale claim, pause and terminal callbacks cannot overwrite the new run.
-		await backgroundTaskService.createTransferTask(input);
-		await backgroundTaskService.markTransferPaused(transferId, "late pause", 0);
-		await backgroundTaskService.finishTransferTask(
-			transferId,
-			{ status: "failed", error: "late failure" },
-			0,
-		);
-		expect(await projectionOf(transferId)).toMatchObject({
-			status: "running",
-			logicalRunId: second.logicalRunId,
-			output: null,
-		});
-
-		if (status === "completed")
-			await transferStore.complete(transferId, 1, { filesTransferred: 1, bytesTransferred: 12 });
-		else
+	test.each(["completed", "failed"] as const)(
+		"failed → resume → %s publishes once per actual generation",
+		async (status) => {
+			await seedParent();
+			const transferId = await seedTransfer(`tx-retry-${status}`);
+			const input = {
+				parentNarratorId: PARENT,
+				transferTaskId: transferId,
+				title: "retry upload",
+				runGeneration: 0,
+			};
+			const first = await backgroundTaskService.createTransferTask(input);
 			await transferStore.finishStoppedOrFailed({
 				taskId: transferId,
-				generation: 1,
-				error: "second failure",
+				generation: 0,
+				error: "first failure",
 			});
-		const outcome =
-			status === "completed"
-				? { status, summary: "Uploaded retry" }
-				: { status, error: "second failure" };
-		await Promise.all([
-			backgroundTaskService.finishTransferTask(transferId, outcome, 1),
-			backgroundTaskService.finishTransferTask(transferId, outcome, 1),
-		]);
-		await backgroundTaskService.createTransferTask({ ...input, runGeneration: 1 });
-		await runtimePublication.flushRecipient(PARENT);
-		await runtimePublication.flushRecipient(PARENT);
-		const messages = await db.select().from(narratorBufferedMessages);
-		expect(messages).toHaveLength(2);
-		expect(new Set(messages.map((row) => row.dedupeKey)).size).toBe(2);
-		expect(messages.filter((row) => row.text.includes(` ${status}.`))).toHaveLength(
-			status === "failed" ? 2 : 1,
-		);
-		expect((await projectionOf(transferId))?.status).toBe(status);
-	});
+			await backgroundTaskService.finishTransferTask(
+				transferId,
+				{ status: "failed", error: "first failure" },
+				0,
+			);
+			await runtimePublication.flushRecipient(PARENT);
+			expect(await db.select().from(narratorBufferedMessages)).toHaveLength(1);
+
+			const resumed = await transferStore.resume(DEVICE, transferId);
+			expect(resumed?.runGeneration).toBe(1);
+			expect(await transferStore.claim(transferId, 1, new Date().toISOString())).not.toBeNull();
+			const second = await backgroundTaskService.createTransferTask({ ...input, runGeneration: 1 });
+			expect(second.id).toBe(first.id);
+			expect(second.logicalRunId).not.toBe(first.logicalRunId);
+			expect(second.logicalRunId).toBe(`transfer:${transferId}:1`);
+			expect((await db.select().from(runtimePublicationOutbox)).map((row) => row.state)).toEqual([
+				"reserved",
+			]);
+			// Duplicate/stale claim, pause and terminal callbacks cannot overwrite the new run.
+			await backgroundTaskService.createTransferTask(input);
+			await backgroundTaskService.markTransferPaused(transferId, "late pause", 0);
+			await backgroundTaskService.finishTransferTask(
+				transferId,
+				{ status: "failed", error: "late failure" },
+				0,
+			);
+			expect(await projectionOf(transferId)).toMatchObject({
+				status: "running",
+				logicalRunId: second.logicalRunId,
+				output: null,
+			});
+
+			if (status === "completed")
+				await transferStore.complete(transferId, 1, { filesTransferred: 1, bytesTransferred: 12 });
+			else
+				await transferStore.finishStoppedOrFailed({
+					taskId: transferId,
+					generation: 1,
+					error: "second failure",
+				});
+			const outcome =
+				status === "completed"
+					? { status, summary: "Uploaded retry" }
+					: { status, error: "second failure" };
+			await Promise.all([
+				backgroundTaskService.finishTransferTask(transferId, outcome, 1),
+				backgroundTaskService.finishTransferTask(transferId, outcome, 1),
+			]);
+			await backgroundTaskService.createTransferTask({ ...input, runGeneration: 1 });
+			await runtimePublication.flushRecipient(PARENT);
+			await runtimePublication.flushRecipient(PARENT);
+			const messages = await db.select().from(narratorBufferedMessages);
+			expect(messages).toHaveLength(2);
+			expect(new Set(messages.map((row) => row.dedupeKey)).size).toBe(2);
+			expect(messages.filter((row) => row.text.includes(` ${status}.`))).toHaveLength(
+				status === "failed" ? 2 : 1,
+			);
+			expect((await projectionOf(transferId))?.status).toBe(status);
+		},
+	);
 
 	test("paused → resume retains the unspent reservation and sends no intermediate terminal", async () => {
 		await seedParent();
@@ -753,52 +750,55 @@ describe("transfer generation publication on resume", () => {
 });
 
 describe("transfer terminal mailbox publication", () => {
-	test.each([
-		"completed",
-		"failed",
-		"cancelled",
-	] as const)("%s is published exactly once after pause/resume", async (status) => {
-		await seedParent();
-		const transferId = await seedTransfer(`tx-mailbox-${status}`);
-		const projection = await backgroundTaskService.createTransferTask({
-			parentNarratorId: PARENT,
-			transferTaskId: transferId,
-			title: "upload",
-			alias: "upload-terminal",
-		});
-		await backgroundTaskService.markTransferPaused(transferId, "offline");
-		await runtimePublication.flushRecipient(PARENT);
-		expect(await db.select().from(narratorBufferedMessages)).toHaveLength(0);
-		expect((await db.select().from(runtimePublicationOutbox)).map((row) => row.state)).toEqual([
-			"reserved",
-		]);
-		expect((await projectionOf(transferId))?.completedAt).toBeNull();
-		await backgroundTaskService.createTransferTask({
-			parentNarratorId: PARENT,
-			transferTaskId: transferId,
-			title: "upload",
-		});
-		const outcome =
-			status === "completed"
-				? { status, summary: "Uploaded 12 bytes" }
-				: status === "failed"
-					? { status, error: "Device failed" }
-					: { status };
-		await Promise.all([
-			backgroundTaskService.finishTransferTask(transferId, outcome),
-			backgroundTaskService.finishTransferTask(transferId, outcome),
-		]);
-		await runtimePublication.flushRecipient(PARENT);
-		await runtimePublication.flushRecipient(PARENT);
-		await backgroundTaskService.finishTransferTask(transferId, outcome);
-		const messages = await db.select().from(narratorBufferedMessages);
-		expect(messages).toHaveLength(1);
-		expect(messages[0]).toMatchObject({ kind: "task_notice", noticeKind: "bash", state: "queued" });
-		expect(messages[0]?.text).toContain(`Background transfer`);
-		expect(messages[0]?.text).toContain("get_task");
-		expect(messages[0]?.text).not.toContain("Await");
-		expect((await backgroundTaskService.getById(projection.id))?.status).toBe(status);
-	});
+	test.each(["completed", "failed", "cancelled"] as const)(
+		"%s is published exactly once after pause/resume",
+		async (status) => {
+			await seedParent();
+			const transferId = await seedTransfer(`tx-mailbox-${status}`);
+			const projection = await backgroundTaskService.createTransferTask({
+				parentNarratorId: PARENT,
+				transferTaskId: transferId,
+				title: "upload",
+				alias: "upload-terminal",
+			});
+			await backgroundTaskService.markTransferPaused(transferId, "offline");
+			await runtimePublication.flushRecipient(PARENT);
+			expect(await db.select().from(narratorBufferedMessages)).toHaveLength(0);
+			expect((await db.select().from(runtimePublicationOutbox)).map((row) => row.state)).toEqual([
+				"reserved",
+			]);
+			expect((await projectionOf(transferId))?.completedAt).toBeNull();
+			await backgroundTaskService.createTransferTask({
+				parentNarratorId: PARENT,
+				transferTaskId: transferId,
+				title: "upload",
+			});
+			const outcome =
+				status === "completed"
+					? { status, summary: "Uploaded 12 bytes" }
+					: status === "failed"
+						? { status, error: "Device failed" }
+						: { status };
+			await Promise.all([
+				backgroundTaskService.finishTransferTask(transferId, outcome),
+				backgroundTaskService.finishTransferTask(transferId, outcome),
+			]);
+			await runtimePublication.flushRecipient(PARENT);
+			await runtimePublication.flushRecipient(PARENT);
+			await backgroundTaskService.finishTransferTask(transferId, outcome);
+			const messages = await db.select().from(narratorBufferedMessages);
+			expect(messages).toHaveLength(1);
+			expect(messages[0]).toMatchObject({
+				kind: "task_notice",
+				noticeKind: "bash",
+				state: "queued",
+			});
+			expect(messages[0]?.text).toContain(`Background transfer`);
+			expect(messages[0]?.text).toContain("get_task");
+			expect(messages[0]?.text).not.toContain("Await");
+			expect((await backgroundTaskService.getById(projection.id))?.status).toBe(status);
+		},
+	);
 
 	test("pending transfer publication protects its stored result from age cleanup", async () => {
 		await seedParent();
@@ -847,88 +847,96 @@ describe("transfer terminal mailbox publication", () => {
 });
 
 describe("silent observation completion", () => {
-	test.each([
-		WATCH_COMMAND_PREFIX,
-		TERMINAL_WATCH_COMMAND_PREFIX,
-	])("%s clears only its own reservation, without a completion event or source consumption", async (prefix) => {
-		await seedParent();
-		await backgroundTaskService.createBashTask({
-			id: "source-task",
-			parentNarratorId: PARENT,
-			command: "build",
-		});
-		await backgroundTaskService.createBashTask({
-			id: "observe-source",
-			parentNarratorId: PARENT,
-			command: `${prefix} source-task`,
-		});
-		const completions: string[] = [];
-		const listener = (event: { taskId: string }) => completions.push(event.taskId);
-		eventBus.on("background_task:completed", listener);
-		try {
-			await backgroundTaskService.markCompleted("source-task", "actual result");
+	test.each([WATCH_COMMAND_PREFIX, TERMINAL_WATCH_COMMAND_PREFIX])(
+		"%s clears only its own reservation, without a completion event or source consumption",
+		async (prefix) => {
+			await seedParent();
+			await backgroundTaskService.createBashTask({
+				id: "source-task",
+				parentNarratorId: PARENT,
+				command: "build",
+			});
+			await backgroundTaskService.createBashTask({
+				id: "observe-source",
+				parentNarratorId: PARENT,
+				command: `${prefix} source-task`,
+			});
+			const completions: string[] = [];
+			const listener = (event: { taskId: string }) => completions.push(event.taskId);
+			eventBus.on("background_task:completed", listener);
+			try {
+				await backgroundTaskService.markCompleted("source-task", "actual result");
+				expect(
+					await backgroundTaskService.finishObservationSilently(
+						"observe-source",
+						"source completed",
+					),
+				).toBe(true);
+				expect(
+					await backgroundTaskService.finishObservationSilently("observe-source", "duplicate"),
+				).toBe(false);
+				expect(completions).toEqual(["source-task"]);
+			} finally {
+				eventBus.off("background_task:completed", listener);
+			}
+			expect(await backgroundTaskService.getById("observe-source")).toMatchObject({
+				status: "completed",
+				notified: true,
+				output: "source completed",
+			});
 			expect(
-				await backgroundTaskService.finishObservationSilently("observe-source", "source completed"),
-			).toBe(true);
-			expect(
-				await backgroundTaskService.finishObservationSilently("observe-source", "duplicate"),
+				(await db.select().from(runtimePublicationOutbox)).some(
+					(row) => row.taskId === "observe-source",
+				),
 			).toBe(false);
-			expect(completions).toEqual(["source-task"]);
-		} finally {
-			eventBus.off("background_task:completed", listener);
-		}
-		expect(await backgroundTaskService.getById("observe-source")).toMatchObject({
-			status: "completed",
-			notified: true,
-			output: "source completed",
-		});
-		expect(
-			(await db.select().from(runtimePublicationOutbox)).some(
-				(row) => row.taskId === "observe-source",
-			),
-		).toBe(false);
-		expect(await db.select().from(runtimeAwaitedTerminalConsumptions)).toHaveLength(0);
-		await runtimePublication.flushRecipient(PARENT);
-		const messages = await db.select().from(narratorBufferedMessages);
-		expect(messages).toHaveLength(1);
-		expect(messages[0]?.text).toContain("source-task");
-		expect(
-			(await backgroundTaskService.drainCompletedNotifications(PARENT)).map((row) => row.id),
-		).toEqual(["source-task"]);
-	});
+			expect(await db.select().from(runtimeAwaitedTerminalConsumptions)).toHaveLength(0);
+			await runtimePublication.flushRecipient(PARENT);
+			const messages = await db.select().from(narratorBufferedMessages);
+			expect(messages).toHaveLength(1);
+			expect(messages[0]?.text).toContain("source-task");
+			expect(
+				(await backgroundTaskService.drainCompletedNotifications(PARENT)).map((row) => row.id),
+			).toEqual(["source-task"]);
+		},
+	);
 
-	test.each([
-		WATCH_COMMAND_PREFIX,
-		TERMINAL_WATCH_COMMAND_PREFIX,
-	])("%s shutdown preserves the row and legacy recovery reports observation interruption", async (prefix) => {
-		await seedParent();
-		const id = "restart-observation";
-		await backgroundTaskService.createBashTask({
-			id,
-			parentNarratorId: PARENT,
-			command: `${prefix} source-task`,
-		});
-		// Emulate an old row lacking a publication run without leaving a modern slot.
-		await db.delete(runtimePublicationOutbox).where(eq(runtimePublicationOutbox.taskId, id));
-		await db.update(backgroundTasks).set({ logicalRunId: null }).where(eq(backgroundTasks.id, id));
-		let targetStopped = false;
-		backgroundTaskService.registerKillHandler(id, () => {
-			targetStopped = true;
-		});
-		await backgroundTaskService.killAll();
-		expect(targetStopped).toBe(false);
-		expect((await backgroundTaskService.getById(id))?.status).toBe("running");
-		await backgroundTaskService.recoverStaleTasksAfterRestart();
-		expect((await backgroundTaskService.getById(id))?.output).toContain("Observation interrupted");
-		expect((await backgroundTaskService.getById(id))?.output).toContain(
-			"The watch did not stop the target, but the restart may have",
-		);
-		await runtimePublication.flushRecipient(PARENT);
-		const messages = await db.select().from(narratorBufferedMessages);
-		expect(messages).toHaveLength(1);
-		expect(messages[0]?.text).toContain("Observation interrupted");
-		expect(messages[0]?.text).not.toContain("Execution outcome unknown");
-	});
+	test.each([WATCH_COMMAND_PREFIX, TERMINAL_WATCH_COMMAND_PREFIX])(
+		"%s shutdown preserves the row and legacy recovery reports observation interruption",
+		async (prefix) => {
+			await seedParent();
+			const id = "restart-observation";
+			await backgroundTaskService.createBashTask({
+				id,
+				parentNarratorId: PARENT,
+				command: `${prefix} source-task`,
+			});
+			// Emulate an old row lacking a publication run without leaving a modern slot.
+			await db.delete(runtimePublicationOutbox).where(eq(runtimePublicationOutbox.taskId, id));
+			await db
+				.update(backgroundTasks)
+				.set({ logicalRunId: null })
+				.where(eq(backgroundTasks.id, id));
+			let targetStopped = false;
+			backgroundTaskService.registerKillHandler(id, () => {
+				targetStopped = true;
+			});
+			await backgroundTaskService.killAll();
+			expect(targetStopped).toBe(false);
+			expect((await backgroundTaskService.getById(id))?.status).toBe("running");
+			await backgroundTaskService.recoverStaleTasksAfterRestart();
+			expect((await backgroundTaskService.getById(id))?.output).toContain(
+				"Observation interrupted",
+			);
+			expect((await backgroundTaskService.getById(id))?.output).toContain(
+				"The watch did not stop the target, but the restart may have",
+			);
+			await runtimePublication.flushRecipient(PARENT);
+			const messages = await db.select().from(narratorBufferedMessages);
+			expect(messages).toHaveLength(1);
+			expect(messages[0]?.text).toContain("Observation interrupted");
+			expect(messages[0]?.text).not.toContain("Execution outcome unknown");
+		},
+	);
 
 	test("failed reservation cleanup rolls back the silent terminal CAS", async () => {
 		await seedParent();

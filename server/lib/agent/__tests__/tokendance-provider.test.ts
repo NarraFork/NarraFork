@@ -263,6 +263,100 @@ describe("credential-isolated TokenDance providers", () => {
 		});
 	}
 
+	test("stored credentials validate the live catalog, including an empty refresh", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider(apiKey, {
+			apiKey,
+			generation: 1,
+			disabled: false,
+			models,
+		});
+		let calls = 0;
+		setFetch(async () => {
+			calls++;
+			return new Response("data: [DONE]\n\n");
+		});
+		let validateCredential: (() => boolean) | undefined;
+		for await (const _ of provider.chat({
+			...params(),
+			onRequestStart: (info) => {
+				validateCredential = info?.validateCredential;
+			},
+		})) {
+		}
+		expect(validateCredential?.()).toBe(true);
+		const replay = { ...params(), textOnly: true, replay: { validateCredential } };
+		catalog("openai:responses");
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		models = [];
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		expect(calls).toBe(1);
+	});
+
+	test("Chat Completions replay distinguishes a truncated stream from a real finish", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider();
+		const text = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+		const chat = async (end: string) => {
+			setFetch(
+				async () => new Response(text + end, { headers: { "content-type": "text/event-stream" } }),
+			);
+			return Array.fromAsync(provider.chat({ ...params(), textOnly: true, replay: {} }));
+		};
+		expect(
+			(await chat('data: {"choices":[],"usage":{"prompt_tokens":8}}\n\n')).at(-1)?.silentDisconnect,
+		).toBe(true);
+		expect(
+			(await chat('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}')).at(-1)?.stopReason,
+		).toBe("stop");
+		expect((await chat("data: [DONE]\n\n")).at(-1)?.stopReason).toBe("stop");
+	});
+	test("a replay keeps the original scoped cache and rechecks the captured protocol and generation", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider();
+		const bodies: string[] = [];
+		setFetch(async (_input, init) => {
+			bodies.push(String(init?.body));
+			return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+		});
+		let validateCredential: (() => boolean) | undefined;
+		for await (const _ of provider.chat({
+			...params(),
+			onRequestStart: (info) => {
+				validateCredential = info?.validateCredential;
+			},
+		})) {
+		}
+		const replay: ChatParams = {
+			...params(),
+			conversationId: "independent",
+			transportSessionKey: "independent",
+			promptCacheKey: params().conversationId,
+			additionalMessages: [{ role: "user", content: "replay question" }],
+			textOnly: true,
+			replay: { validateCredential },
+		};
+		models.push({ ...models[0], id: "other", supported_protocols: ["anthropic:messages"] });
+		provider.prepareForModel("tokendance:other");
+		expect(validateCredential?.()).toBe(true);
+		for await (const _ of provider.chat(replay)) {
+		}
+		expect(provider.getActiveReasoningSource()).toBe("tokendance:anthropic-messages");
+		expect(JSON.parse(bodies[1]).prompt_cache_key).toBe(JSON.parse(bodies[0]).prompt_cache_key);
+		expect(JSON.parse(bodies[1]).messages.at(-1)).toEqual(replay.additionalMessages?.[0]);
+		catalog("openai:responses");
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		catalog("openai:chat-completions");
+		expect(validateCredential?.()).toBe(true);
+		config = { apiKey, generation: 2, disabled: false };
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		expect(bodies).toHaveLength(2);
+	});
+
 	test("explicit credential keeps its identity while image preferences update live", async () => {
 		catalog("openai:chat-completions");
 		const selected = "fixed-nonfirst-credential";

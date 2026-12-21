@@ -235,8 +235,11 @@ describe("a ledger change re-derives only the tool blocks whose attempt moved", 
 	test("a ledger write outside the store is re-derived by its queued sync, content unread", async () => {
 		const { stepId, calls } = await parallelTools(2);
 		await blockIndex.drainBlockIndexQueue(readIndex);
-		sqlite.run("UPDATE narrator_tool_calls SET status = 'success', output_json = ? WHERE id = ?", [
-			JSON.stringify("quince jelly"),
+		sqlite.run(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+			[calls[1].toolCallId ?? "", JSON.stringify("quince jelly")],
+		);
+		sqlite.run("UPDATE narrator_tool_calls SET status = 'success' WHERE id = ?", [
 			calls[1].toolCallId ?? "",
 		]);
 		expect(queued()).toEqual([stepId]);
@@ -360,26 +363,25 @@ describe("index transaction timing", () => {
 		expect(indexed("damson")).toHaveLength(1);
 	});
 
-	test.each([
-		"beginOrAcquireMs",
-		"callbackMs",
-		"finishMs",
-	] as const)("slow %s is separated from the other phases", async (phase) => {
-		timing[phase] += 200;
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn).toHaveBeenCalledWith("Slow block index write", {
-			elapsedMs: 210,
-			...timing,
-			chars: 6,
-			written: 1,
-			nextChars: 16 * 1024,
-			suppressed: 0,
-		});
-		expect(timing.beginOrAcquireMs + timing.callbackMs + timing.finishMs).toBe(210);
-		expect(owed()).toEqual([]);
-		expect(indexed("damson")).toHaveLength(1);
-	});
+	test.each(["beginOrAcquireMs", "callbackMs", "finishMs"] as const)(
+		"slow %s is separated from the other phases",
+		async (phase) => {
+			timing[phase] += 200;
+			await blockIndex.runBlockIndex(readIndex);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn).toHaveBeenCalledWith("Slow block index write", {
+				elapsedMs: 210,
+				...timing,
+				chars: 6,
+				written: 1,
+				nextChars: 16 * 1024,
+				suppressed: 0,
+			});
+			expect(timing.beginOrAcquireMs + timing.callbackMs + timing.finishMs).toBe(210);
+			expect(owed()).toEqual([]);
+			expect(indexed("damson")).toHaveLength(1);
+		},
+	);
 
 	test("slow logs retain the one-minute limit and suppressed count", async () => {
 		timing.finishMs += 200;

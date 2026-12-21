@@ -28,7 +28,7 @@ export function WorkspaceTerminalPanel({
 
 	const narratorId = config.narratorId ?? "";
 	const { data: narrator } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const narratorTitle = (narrator as any)?.title as string | undefined;
 
 	const headerLabel = narratorTitle

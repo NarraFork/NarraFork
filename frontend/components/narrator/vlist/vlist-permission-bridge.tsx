@@ -6,9 +6,8 @@
  * and dynamically sized (feedback textarea, ExitPlanMode plan edit, custom
  * answers, reflection countdown, keyboard nav, sessionStorage drafts). Rather
  * than reimplement all of that as a zero-DOM copy, a pending-permission tool /
- * subagent card mounts the REAL component from the chunked path, and the shell
- * corrects its row height after paint (see PretextExactMessageList's
- * onUnknownHeight / heightOverrides).
+ * subagent card mounts the REAL component from the chunked path in a measured
+ * scroll frame. Neither the form's local state nor a late query resizes the row.
  *
  * The same slot also hosts the REFLECTION notice: when a danger / plan / task /
  * question reflection gate is running or has resolved, the chunked card renders
@@ -38,6 +37,8 @@ import {
 	decidePermissionSlot,
 	findPendingForKey,
 	isPermissionHostRow,
+	ownsQuestionSlot,
+	permissionHostData,
 	resolveAsyncQuestionHosts,
 	toolUseIdFromSpecKey,
 } from "./vlist-permission-match";
@@ -118,9 +119,15 @@ export function useTracePermissionSlots({
 			const rows = (item.measured as { rows?: readonly { key: string; pinnedOpen?: boolean }[] })
 				.rows;
 			if (!rows) continue;
+			const source = item.spec.data as {
+				items?: readonly { key: string; card?: unknown; identity?: unknown }[];
+			};
+			const byKey = new Map(
+				source?.items?.map((row) => [row.key, permissionHostData(row.card ?? row.identity)]),
+			);
 			for (const row of rows) {
 				if (row.pinnedOpen !== true) continue;
-				const pending = findPendingForKey(row.key, pendingPermissions);
+				const pending = findPendingForKey(row.key, pendingPermissions, byKey.get(row.key));
 				if (!pending) continue;
 				let slots = byTrace.get(item.spec.key);
 				if (!slots) {
@@ -153,6 +160,10 @@ export function useTracePermissionSlots({
 	]);
 }
 
+function questionHostOpen(item: VListItem): boolean {
+	return (item.measured as { effectiveOpened?: boolean })?.effectiveOpened === true;
+}
+
 export function usePermissionSlots({
 	renderItems,
 	permCb,
@@ -179,14 +190,20 @@ export function usePermissionSlots({
 		const hostToolIds = new Set<string>();
 		for (const item of renderItems) {
 			if (!item || !isPermissionHostRow(item.spec.kind)) continue;
-			const id = toolUseIdFromSpecKey(item.spec.key);
+			const host = permissionHostData(item.spec.data);
+			const id = host.toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
+			const meta = id ? tools?.get(id) : undefined;
+			// Do not take the form away from Ask unless this exact Await can display it.
+			if (!id || !meta?.awaitQuestionId || !ownsQuestionSlot(host, meta) || !questionHostOpen(item))
+				continue;
 			const decision = decidePermissionSlot(
 				item.spec.kind,
 				item.spec.key,
 				pendingPermissions,
 				reflections,
+				host,
 			);
-			if (id && decision.kind === "none") hostToolIds.add(id);
+			if (decision.kind === "none") hostToolIds.add(id);
 		}
 		const questionHosts = resolveAsyncQuestionHosts(asyncQuestions, tools, hostToolIds);
 		for (const item of renderItems) {
@@ -196,6 +213,7 @@ export function usePermissionSlots({
 				item.spec.key,
 				pendingPermissions,
 				reflections,
+				permissionHostData(item.spec.data),
 			);
 			// A "reflection" decision means the measured notice owns this row's
 			// permission area; mounting a form would double it up.
@@ -218,9 +236,16 @@ export function usePermissionSlots({
 			// check is re-applied because `decidePermissionSlot` returns a bare "none" for
 			// a non-hosting row, without the toolUseId that would gate it here.
 			if (!isPermissionHostRow(item.spec.kind)) continue;
-			const toolUseId = decision.toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
-			const asyncSlot = toolUseId ? questionHosts?.get(toolUseId) : undefined;
-			if (asyncSlot) {
+			const toolUseId =
+				permissionHostData(item.spec.data).toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
+			if (!toolUseId) continue;
+			const asyncSlot = questionHosts?.get(toolUseId);
+			const expectedPk =
+				asyncSlot?.question?.toolUseId === toolUseId ? asyncSlot.question.toolCallId : undefined;
+			if (!ownsQuestionSlot(item.spec.data, tools?.get(toolUseId), expectedPk)) continue;
+			// A late inbox page must respect an explicit fold, not mount an invisible
+			// form (with its own requests and keyboard handlers) under a header-only row.
+			if (asyncSlot && questionHostOpen(item)) {
 				map.set(item.spec.key, buildAsyncQuestionNode(asyncSlot));
 			}
 		}
@@ -271,6 +296,7 @@ function asyncQuestionForm(slot: AsyncQuestionSlot): ReactNode {
 			requestId={slot.id}
 			draftId={slot.draftId}
 			questions={slot.questions}
+			readOnly={slot.readOnly || slot.summaryOnly}
 			busy={slot.busy}
 			denyLabel={slot.denyLabel}
 			onSubmit={(id, answers) => slot.onSubmit(id, answers)}
@@ -280,8 +306,7 @@ function asyncQuestionForm(slot: AsyncQuestionSlot): ReactNode {
 	);
 	if (!slot.awaited || !slot.awaitedLabel) return banner;
 	// An awaited question has stopped the session, so the card says so above the form.
-	// Both nodes are mounted in the SAME slot, whose height the shell measures after
-	// paint, so adding a line here needs no measure-path change.
+	// The notice and form scroll together inside the same measured viewport.
 	return (
 		<div>
 			<div

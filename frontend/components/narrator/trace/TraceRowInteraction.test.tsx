@@ -240,40 +240,40 @@ afterAll(() => {
 	mock.restore();
 });
 
-test.each([
-	"Edit",
-	"StructSed",
-])("folded local %s opens its current file using the tool authority", async (toolName) => {
-	const target = { deviceId: "local", path: "/original/a.ts" };
-	const resolve = spyOn(fileReferenceApi, "resolve").mockResolvedValue({ targets: [target] });
-	try {
-		const openFilePanel = mock((..._args: unknown[]) => {});
-		await renderRow({
-			narratorId: "row-reader",
-			tool: {
-				toolName,
-				toolUseId: "tool-1",
-				filePath: target.path,
-				isFileTool: true,
-				fileTarget: target,
+test.each(["Edit", "StructSed"])(
+	"folded local %s opens its current file using the tool authority",
+	async (toolName) => {
+		const target = { deviceId: "local", path: "/original/a.ts" };
+		const resolve = spyOn(fileReferenceApi, "resolve").mockResolvedValue({ targets: [target] });
+		try {
+			const openFilePanel = mock((..._args: unknown[]) => {});
+			await renderRow({
+				narratorId: "row-reader",
+				tool: {
+					toolName,
+					toolUseId: "tool-1",
+					filePath: target.path,
+					isFileTool: true,
+					fileTarget: target,
+					fileNarratorId: "actual-child",
+				},
+				dock: { narratorId: "remote-host", openFilePanel } as unknown as NarratorDockContextValue,
+			});
+			expect(menuLabels()).not.toContain("editPreview.open");
+			await act(async () => clickMenuItem("contextMenu_openFilePanel"));
+			expect(resolve).toHaveBeenCalledWith("actual-child", [target], expect.any(AbortSignal));
+			expect(openFilePanel).toHaveBeenCalledTimes(1);
+			expect(openFilePanel).toHaveBeenCalledWith(target.path, undefined, {
+				deviceId: "local",
 				fileNarratorId: "actual-child",
-			},
-			dock: { narratorId: "remote-host", openFilePanel } as unknown as NarratorDockContextValue,
-		});
-		expect(menuLabels()).not.toContain("editPreview.open");
-		await act(async () => clickMenuItem("contextMenu_openFilePanel"));
-		expect(resolve).toHaveBeenCalledWith("actual-child", [target], expect.any(AbortSignal));
-		expect(openFilePanel).toHaveBeenCalledTimes(1);
-		expect(openFilePanel).toHaveBeenCalledWith(target.path, undefined, {
-			deviceId: "local",
-			fileNarratorId: "actual-child",
-			referenceOrigin: true,
-			selection: undefined,
-		});
-	} finally {
-		resolve.mockRestore();
-	}
-});
+				referenceOrigin: true,
+				selection: undefined,
+			});
+		} finally {
+			resolve.mockRestore();
+		}
+	},
+);
 
 test("a folded Edit with unknown execution target offers no historical or host-path navigation", async () => {
 	const openFilePanel = mock((..._args: unknown[]) => {});

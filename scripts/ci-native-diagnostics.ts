@@ -20,12 +20,7 @@ export type NativeDiagnosticsOptions = {
 };
 
 export type NativeDiagnosticFailure =
-	| "timeout"
-	| "abort"
-	| "output-limit"
-	| "error"
-	| "signal"
-	| "nonzero-exit";
+	"timeout" | "abort" | "output-limit" | "error" | "signal" | "nonzero-exit";
 type Event =
 	| "start"
 	| "spawn"

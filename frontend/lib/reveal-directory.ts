@@ -14,7 +14,7 @@ export function fileRevealDirectory(
 	// (spec://) are not on-disk files either.
 	if (typeof path !== "string" || !(/^[a-z]:[\\/]/i.test(path) || path.startsWith("/")))
 		return null;
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject unsafe filesystem path characters
+	// reject unsafe filesystem path characters
 	if (/[\u0000-\u001f\u007f]/.test(path)) return null;
 	// Paths are literal filesystem paths, not Markdown hrefs: `#` and line-looking
 	// suffixes must remain part of the directory/file name.

@@ -132,8 +132,7 @@ export const TEAM_LEVEL_EVENT_KINDS = [
 	"team.unarchived",
 ] as const;
 export type TeamEventKind =
-	| (typeof TEAM_LEVEL_EVENT_KINDS)[number]
-	| typeof TEAM_DECISION_EVENT_KIND;
+	(typeof TEAM_LEVEL_EVENT_KINDS)[number] | typeof TEAM_DECISION_EVENT_KIND;
 
 // ── P2: team status ─────────────────────────────────────────────────────────
 
@@ -393,8 +392,7 @@ export const TEAM_SESSION_DECIDED_TOOLS = {
 	RequestPermissionRule: "rule",
 } as const;
 export type TeamApprovalKind =
-	| "tool"
-	| (typeof TEAM_SESSION_DECIDED_TOOLS)[keyof typeof TEAM_SESSION_DECIDED_TOOLS];
+	"tool" | (typeof TEAM_SESSION_DECIDED_TOOLS)[keyof typeof TEAM_SESSION_DECIDED_TOOLS];
 
 /** The kind of a pending call: approve / deny ("tool"), or answered in its session. */
 export function teamApprovalKind(toolName: string): TeamApprovalKind {

@@ -19,13 +19,17 @@ import {
 	installImmediateTransactionDefault,
 	withImmediateDrizzleTransactions,
 } from "../../db/immediate-transactions";
-import { currentDbRetryScope, DbBusyError } from "../db-busy";
+import { currentDbRetryScope, DbBusyError, setDbLockHolderSnapshotProvider } from "../db-busy";
 import {
 	type DbRetryClock,
 	type DbRetryPolicy,
 	DEFAULT_DB_RETRY_POLICY,
 	nextDbRetryDelay,
+	RUN_DB_RETRY_POLICY,
+	runDbRetryPolicy,
+	setDbRetryDefaultsForTests,
 	withDbRetry,
+	withRunDbRetry,
 } from "../db-resilience";
 import { logger } from "../logger";
 
@@ -220,50 +224,48 @@ describe("withDbRetry lock budget", () => {
 		}
 	});
 
-	test.each([
-		"SQLITE_BUSY",
-		"SQLITE_BUSY_SNAPSHOT",
-		"SQLITE_BUSY_TIMEOUT",
-		"SQLITE_LOCKED",
-	])("retries a Drizzle-wrapped %s by its cause's code", async (code) => {
-		const logs = quietLogs();
-		const { clock } = fakeClock();
-		let attempts = 0;
-		try {
-			const result = await withDbRetry(
-				async () => {
-					if (++attempts === 1) throw drizzleWrapped(busy(code));
-					return attempts;
-				},
-				{ clock, retryLegacyMessages: false },
-			);
-			expect(result).toBe(2);
-			expect(logs.warn.mock.calls[0][1]).toMatchObject({ code });
-		} finally {
-			logs.restore();
-		}
-	});
+	test.each(["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT", "SQLITE_LOCKED"])(
+		"retries a Drizzle-wrapped %s by its cause's code",
+		async (code) => {
+			const logs = quietLogs();
+			const { clock } = fakeClock();
+			let attempts = 0;
+			try {
+				const result = await withDbRetry(
+					async () => {
+						if (++attempts === 1) throw drizzleWrapped(busy(code));
+						return attempts;
+					},
+					{ clock, retryLegacyMessages: false },
+				);
+				expect(result).toBe(2);
+				expect(logs.warn.mock.calls[0][1]).toMatchObject({ code });
+			} finally {
+				logs.restore();
+			}
+		},
+	);
 
-	test.each([
-		"SQLITE_CORRUPT",
-		"SQLITE_NOTADB",
-	])("%s alerts without retrying or exposing the query", async (code) => {
-		const logs = quietLogs();
-		const failure = drizzleWrapped(Object.assign(new Error("sensitive"), { code }));
-		try {
-			await expect(
-				withDbRetry(async () => {
-					throw failure;
-				}),
-			).rejects.toBe(failure);
-			expect(logs.error).toHaveBeenCalledTimes(1);
-			expect(logs.error.mock.calls[0][0]).toContain("manual integrity check");
-			expect(logs.error.mock.calls[0][1]).toMatchObject({ code });
-			expect(JSON.stringify(logs.error.mock.calls)).not.toContain("sensitive");
-		} finally {
-			logs.restore();
-		}
-	});
+	test.each(["SQLITE_CORRUPT", "SQLITE_NOTADB"])(
+		"%s alerts without retrying or exposing the query",
+		async (code) => {
+			const logs = quietLogs();
+			const failure = drizzleWrapped(Object.assign(new Error("sensitive"), { code }));
+			try {
+				await expect(
+					withDbRetry(async () => {
+						throw failure;
+					}),
+				).rejects.toBe(failure);
+				expect(logs.error).toHaveBeenCalledTimes(1);
+				expect(logs.error.mock.calls[0][0]).toContain("manual integrity check");
+				expect(logs.error.mock.calls[0][1]).toMatchObject({ code });
+				expect(JSON.stringify(logs.error.mock.calls)).not.toContain("sensitive");
+			} finally {
+				logs.restore();
+			}
+		},
+	);
 	test("a wrapped non-lock failure is thrown at once, unchanged", async () => {
 		const logs = quietLogs();
 		const { clock, state } = fakeClock();
@@ -425,6 +427,108 @@ describe("withDbRetry against real contention", () => {
 			logs.restore();
 			main.close();
 			other.close();
+		}
+	});
+});
+
+describe("writes an agent run waits on", () => {
+	afterEach(() => {
+		setDbRetryDefaultsForTests(null);
+		setDbLockHolderSnapshotProvider(undefined);
+	});
+
+	test("withRunDbRetry keeps trying for the run budget, past the 8 s of an ordinary write", async () => {
+		expect(RUN_DB_RETRY_POLICY.budgetMs).toBeGreaterThan(DEFAULT_DB_RETRY_POLICY.budgetMs);
+		expect(runDbRetryPolicy()).toBe(RUN_DB_RETRY_POLICY);
+		const { clock, state } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		const logs = quietLogs();
+		try {
+			let attempts = 0;
+			const result = await withRunDbRetry("bumpNarratorMessageVersions", () => {
+				// Locked until 20 s in: an ordinary write would have given up at 8 s.
+				attempts++;
+				if (state.now < 20_000) throw busy();
+				return "stored";
+			});
+			expect(result).toBe("stored");
+			expect(state.now).toBeGreaterThanOrEqual(20_000);
+			expect(attempts).toBeGreaterThan(10);
+		} finally {
+			logs.restore();
+		}
+	});
+
+	test("the give-up log carries the write-lock probe's verdict", async () => {
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		setDbLockHolderSnapshotProvider(() => ({
+			state: "reported",
+			holder: "outside_this_process",
+			heldMs: 30_000,
+		}));
+		const logs = quietLogs();
+		try {
+			const error = await withRunDbRetry("updateMessageUsage", () => {
+				throw busy();
+			}).catch((caught: unknown) => caught);
+			expect(error).toBeInstanceOf(DbBusyError);
+			const gaveUp = logs.error.mock.calls.find(
+				([message]) => message === "Database operation gave up on lock contention",
+			);
+			expect(gaveUp?.[1]).toMatchObject({
+				operation: "updateMessageUsage",
+				budgetMs: RUN_DB_RETRY_POLICY.budgetMs,
+				lockHolder: { holder: "outside_this_process", heldMs: 30_000 },
+			});
+		} finally {
+			logs.restore();
+		}
+	});
+
+	test("a policy set for tests also shortens the run budget", async () => {
+		const policy: DbRetryPolicy = { budgetMs: 100, baseDelayMs: 10, maxDelayMs: 50 };
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock, policy });
+		expect(runDbRetryPolicy()).toBe(policy);
+		const logs = quietLogs();
+		try {
+			await expect(
+				withRunDbRetry("x", () => {
+					throw busy();
+				}),
+			).rejects.toBeInstanceOf(DbBusyError);
+		} finally {
+			logs.restore();
+		}
+	});
+});
+
+describe("withRunDbRetry against real contention", () => {
+	test("a lock held well past busy_timeout is waited out", async () => {
+		const root = mkdtempSync(join(tmpdir(), "db-run-retry-"));
+		const path = join(root, "test.db");
+		const main = installImmediateTransactionDefault(new Database(path));
+		const other = new Database(path);
+		const logs = quietLogs();
+		try {
+			main.run("PRAGMA journal_mode = WAL");
+			main.run("PRAGMA busy_timeout = 50");
+			main.run("CREATE TABLE versions (id TEXT PRIMARY KEY, v INTEGER NOT NULL)");
+			main.run("INSERT INTO versions VALUES ('n', 0)");
+			other.run("BEGIN IMMEDIATE");
+			setTimeout(() => other.run("COMMIT"), 400);
+			await withRunDbRetry("bumpNarratorMessageVersions", () =>
+				main.transaction(() => main.run("UPDATE versions SET v = v + 1 WHERE id = 'n'"))(),
+			);
+			// One unit, retried until it committed once.
+			expect((main.query("SELECT v FROM versions").get() as { v: number }).v).toBe(1);
+		} finally {
+			logs.restore();
+			if (other.inTransaction) other.run("COMMIT");
+			other.close();
+			main.close();
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

@@ -14,7 +14,7 @@ import {
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessages, narrators, narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { getSubagentType, parseSubstatus } from "../lib/narrator-utils";
 
 /** Locate the parent card for a nested summary. A missing id can be matched by narrator id. */

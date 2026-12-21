@@ -6,9 +6,9 @@
 
 import type { VListLayoutResult } from "@shared/pretext-layout/layout-pipeline";
 import {
+	type ComputeLayoutOptions as SharedComputeLayoutOptions,
 	computePretextVListLayout,
 	type MeasureElement,
-	type ComputeLayoutOptions as SharedComputeLayoutOptions,
 } from "@shared/pretext-layout/layout-pipeline";
 import type { AdapterRenderUnit, AdapterSegment } from "@shared/pretext-layout/segment-adapter";
 import { measureElementCached } from "./registry";

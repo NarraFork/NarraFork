@@ -19,19 +19,31 @@
  * PURITY: no DOM, no React — safe for the shared core and unit-testable.
  */
 
-const DISPLAY_MATH_PATTERN = /(^|\n)\s*\$\$[\s\S]*?\$\$/;
-const INLINE_MATH_PATTERN = /(^|[^\\$])\$[^\s$](?:[^\n$]*[^\s$])?\$/;
-const PAREN_MATH_PATTERN = /\\\([\s\S]*?\\\)/;
-const BRACKET_MATH_PATTERN = /\\\[[\s\S]*?\\\]/;
+// Match the WHOLE info string, as the block parser does. A quote/list prefix is
+// consumed by marked before token.lang reaches us. An unfinished streaming fence
+// is already a code token, so do not wait for its closing line to start loading.
+const MATH_FENCE =
+	/(?:^|\n)[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(?:`{3,}|~{3,})[ \t]*(?:math|katex|latex)[ \t]*(?=\r?\n|$)/i;
 
-/** True when the text contains any recognized math delimiter pair. */
+export function isMathFenceLanguage(lang: string): boolean {
+	return lang === "math" || lang === "katex" || lang === "latex";
+}
+
+/** Cheap, conservative preflight. Display math can also sit inside a paragraph. */
 export function hasMarkdownMath(text: string): boolean {
-	return (
-		DISPLAY_MATH_PATTERN.test(text) ||
-		INLINE_MATH_PATTERN.test(text) ||
-		PAREN_MATH_PATTERN.test(text) ||
-		BRACKET_MATH_PATTERN.test(text)
-	);
+	if ((text.includes("```") || text.includes("~~~")) && MATH_FENCE.test(text)) return true;
+	const paren = text.indexOf("\\(");
+	if (paren >= 0 && text.includes("\\)", paren + 2)) return true;
+	const bracket = text.indexOf("\\[");
+	if (bracket >= 0 && text.includes("\\]", bracket + 2)) return true;
+	for (let i = text.indexOf("$"); i >= 0; i = text.indexOf("$", i + 1)) {
+		if (text[i - 1] === "\\") continue;
+		const display = text[i + 1] === "$";
+		const from = i + (display ? 2 : 1);
+		const close = findClosingDollar(text, from, display);
+		if (close > from && text.slice(from, close).trim().length) return true;
+	}
+	return false;
 }
 
 /**

@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { drizzle as drizzlePg } from "drizzle-orm/pg-proxy";
 import { Hono } from "hono";
 import { cleanDb, getTestDb } from "../../tests/setup";
+import { insertToolCalls } from "../../tests/tool-output";
 import type { db as appDb } from "../db";
 import * as relations from "../db/relations";
 import * as schema from "../db/schema";
@@ -87,25 +88,22 @@ function seed(database: typeof db) {
 		})
 		.run();
 	for (let i = 0; i < 6; i++) {
-		database
-			.insert(schema.narratorToolCalls)
-			.values({
-				id: `call-${i}`,
-				narratorId: "n",
-				messageId: "m",
-				toolUseId: `use-${i}`,
-				toolName: i % 2 ? "Bash" : "RetiredTool",
-				provider: i === 5 ? "  " : i % 2 ? "codex" : null,
-				status: i % 2 ? "fail" : "success",
-				errorMessage: i % 2 ? "failure" : null,
-				isBackground: i % 2 === 0,
-				inputJson: { description: "test command", command: "echo hello" },
-				legacyOutputJson: { text: i % 2 ? "needle" : "other" },
-				model: "test-model",
-				createdAt: time,
-				executionStartedAt: new Date(Date.parse(time) + Math.floor(i / 2) * 1000).toISOString(),
-			})
-			.run();
+		insertToolCalls(database, {
+			id: `call-${i}`,
+			narratorId: "n",
+			messageId: "m",
+			toolUseId: `use-${i}`,
+			toolName: i % 2 ? "Bash" : "RetiredTool",
+			provider: i === 5 ? "  " : i % 2 ? "codex" : null,
+			status: i % 2 ? "fail" : "success",
+			errorMessage: i % 2 ? "failure" : null,
+			isBackground: i % 2 === 0,
+			inputJson: { description: "test command", command: "echo hello" },
+			outputJson: { text: i % 2 ? "needle" : "other" },
+			model: "test-model",
+			createdAt: time,
+			executionStartedAt: new Date(Date.parse(time) + Math.floor(i / 2) * 1000).toISOString(),
+		});
 	}
 }
 function seedBoth() {
@@ -121,31 +119,31 @@ function expectOffThread(observed: ReturnType<typeof observeMainConnection>) {
 	expect(observed.query).not.toHaveBeenCalled();
 }
 
-test.each([
-	false,
-	true,
-])("facets match inline results with seeded=%s and dispatch the SQL subquery", async (seeded) => {
-	if (seeded) seedBoth();
-	const expected = await inline.listFacets();
-	const dispatch = spyOn(pool, "runReadTask");
-	const observed = observeMainConnection();
-	const response = await app.request("/execution-log/facets");
-	expect(response.status).toBe(200);
-	expect(await response.text()).toBe(JSON.stringify(expected));
-	expect(dispatch).toHaveBeenCalledTimes(1);
-	const [, task, options] = dispatch.mock.calls[0];
-	expect(task.kind).toBe("selectRows");
-	if (task.kind === "selectRows") {
-		expect(task.sql).toContain("AS recent");
-		expect(task.sql).toContain("group by");
-		expect(task.params).toContain(20_000);
-		expect(task.maxRows).toBe(SELECT_ROWS_MAX_ROWS);
-	}
-	expect(options?.diagnosticSource).toBe("execution-log.facets");
-	expect(options?.signal).toBeInstanceOf(AbortSignal);
-	expect(pool.getDbWorkerPoolStats().workers).toBeGreaterThan(0);
-	expectOffThread(observed);
-});
+test.each([false, true])(
+	"facets match inline results with seeded=%s and dispatch the SQL subquery",
+	async (seeded) => {
+		if (seeded) seedBoth();
+		const expected = await inline.listFacets();
+		const dispatch = spyOn(pool, "runReadTask");
+		const observed = observeMainConnection();
+		const response = await app.request("/execution-log/facets");
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe(JSON.stringify(expected));
+		expect(dispatch).toHaveBeenCalledTimes(1);
+		const [, task, options] = dispatch.mock.calls[0];
+		expect(task.kind).toBe("selectRows");
+		if (task.kind === "selectRows") {
+			expect(task.sql).toContain("AS recent");
+			expect(task.sql).toContain("group by");
+			expect(task.params).toContain(20_000);
+			expect(task.maxRows).toBe(SELECT_ROWS_MAX_ROWS);
+		}
+		expect(options?.diagnosticSource).toBe("execution-log.facets");
+		expect(options?.signal).toBeInstanceOf(AbortSignal);
+		expect(pool.getDbWorkerPoolStats().workers).toBeGreaterThan(0);
+		expectOffThread(observed);
+	},
+);
 
 test.each([
 	{},
@@ -153,35 +151,38 @@ test.each([
 	{ toolName: "Bash" },
 	{ model: "test" },
 	{ q: "needle", searchPayload: true },
-] satisfies ExecutionLogFilters[])("list pagination and optional payload window match inline results for %j", async (filters) => {
-	seedBoth();
-	let cursor: NonNullable<ReturnType<typeof decodeExecutionLogCursor>> | undefined;
-	for (let i = 0; i < 4; i++) {
-		const expected = await inline.listCursor(filters, 2, cursor);
-		const dispatch = spyOn(pool, "runReadTask");
-		const observed = observeMainConnection();
-		const controller = new AbortController();
-		try {
-			expect(await service.listCursor(filters, 2, cursor, { signal: controller.signal })).toEqual(
-				expected,
-			);
-			expect(dispatch).toHaveBeenCalledTimes("q" in filters ? 2 : 1);
-			for (const [, task, options] of dispatch.mock.calls) {
-				expect(options?.signal).toBe(controller.signal);
-				expect(task.kind).toBe("selectRows");
-				if (task.kind === "selectRows")
-					expect(task.maxRows).toBe(options?.diagnosticSource === "execution-log.list" ? 3 : 1);
+] satisfies ExecutionLogFilters[])(
+	"list pagination and optional payload window match inline results for %j",
+	async (filters) => {
+		seedBoth();
+		let cursor: NonNullable<ReturnType<typeof decodeExecutionLogCursor>> | undefined;
+		for (let i = 0; i < 4; i++) {
+			const expected = await inline.listCursor(filters, 2, cursor);
+			const dispatch = spyOn(pool, "runReadTask");
+			const observed = observeMainConnection();
+			const controller = new AbortController();
+			try {
+				expect(await service.listCursor(filters, 2, cursor, { signal: controller.signal })).toEqual(
+					expected,
+				);
+				expect(dispatch).toHaveBeenCalledTimes("q" in filters ? 2 : 1);
+				for (const [, task, options] of dispatch.mock.calls) {
+					expect(options?.signal).toBe(controller.signal);
+					expect(task.kind).toBe("selectRows");
+					if (task.kind === "selectRows")
+						expect(task.maxRows).toBe(options?.diagnosticSource === "execution-log.list" ? 3 : 1);
+				}
+				expectOffThread(observed);
+			} finally {
+				dispatch.mockRestore();
+				observed.prepare.mockRestore();
+				observed.query.mockRestore();
 			}
-			expectOffThread(observed);
-		} finally {
-			dispatch.mockRestore();
-			observed.prepare.mockRestore();
-			observed.query.mockRestore();
+			if (!expected.nextCursor) break;
+			cursor = decodeExecutionLogCursor(expected.nextCursor) ?? undefined;
 		}
-		if (!expected.nextCursor) break;
-		cursor = decodeExecutionLogCursor(expected.nextCursor) ?? undefined;
-	}
-});
+	},
+);
 
 test("list route forwards the request signal and empty-page defaults", async () => {
 	const expected = await inline.listCursor({}, 2);
@@ -234,20 +235,23 @@ test.each([
 	["queue full", new pool.DbReadTaskOverloadedError(), 503],
 	["timeout", new pool.DbReadTaskTimeoutError("timeout"), 503],
 	["crash", new pool.DbReadTaskExecutionError("exited"), 500],
-] as const)("%s propagates for both facet and list routes without inline execution", async (_name, error, status) => {
-	spyOn(pool, "runReadTask").mockRejectedValue(error);
-	const observed = observeMainConnection();
-	for (const path of [
-		"/execution-log/facets",
-		"/execution-log",
-		"/execution-log?q=needle&searchPayload=true",
-	]) {
-		const response = await app.request(path);
-		expect(response.status).toBe(status);
-		expect(await response.json()).toHaveProperty("error");
-	}
-	expectOffThread(observed);
-});
+] as const)(
+	"%s propagates for both facet and list routes without inline execution",
+	async (_name, error, status) => {
+		spyOn(pool, "runReadTask").mockRejectedValue(error);
+		const observed = observeMainConnection();
+		for (const path of [
+			"/execution-log/facets",
+			"/execution-log",
+			"/execution-log?q=needle&searchPayload=true",
+		]) {
+			const response = await app.request(path);
+			expect(response.status).toBe(status);
+			expect(await response.json()).toHaveProperty("error");
+		}
+		expectOffThread(observed);
+	},
+);
 
 test("real disabled workers and pre-aborted requests fail without executing inline", async () => {
 	const observed = observeMainConnection();

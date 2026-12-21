@@ -30,11 +30,11 @@ import {
 	isEnvelopeHistoryProtected,
 	keepsBlockPlan,
 	owesStepText,
-	type SyncMode,
 	sealEnvelopeNow,
 	storedProjection,
 	syncCopiedEnvelope,
 	syncEnvelopeNow,
+	type SyncMode,
 } from "./narrator-block-sync";
 import { bodyColumns, contentJsonSql, fillBody } from "./narrator-body-reads";
 
@@ -185,14 +185,13 @@ export function writeEnvelopeBody(
 	);
 	if (activeDatabaseBackend === "sqlite" && hasToolCopies) {
 		const calls = sqlite
-			.query<
-				{ toolUseId: string },
-				[string]
-			>(`SELECT tool_use_id AS toolUseId FROM narrator_tool_calls t
+			.query<{ toolUseId: string }, [string]>(
+				`SELECT tool_use_id AS toolUseId FROM narrator_tool_calls t
 			WHERE message_id = ? AND ${CLEARED_TOOL_OUTPUT_SQL} AND NOT EXISTS (
 			SELECT 1 FROM narrator_tool_calls newer WHERE newer.message_id = t.message_id
 			AND newer.tool_use_id = t.tool_use_id AND (newer.execution_attempt, newer.created_at, newer.id)
-			> (t.execution_attempt, t.created_at, t.id)) LIMIT 1025`)
+			> (t.execution_attempt, t.created_at, t.id)) LIMIT 1025`,
+			)
 			.all(messageId);
 		if (calls.length > 1024) return false;
 		if (calls.length) {

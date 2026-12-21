@@ -5,6 +5,11 @@ summary: 工具写文件、写队列与变更证据、在界面里看到改动�
 anchors:
   - server/lib/agent/tools/write.ts
   - server/lib/agent/tools/edit.ts
+  - server/lib/agent/tools/file-diff-stats-worker.ts
+  - shared/pretext-layout/tool-detail.ts
+  - shared/pretext-layout/segment-adapter.ts
+  - frontend/components/narrator/vlist/render/RenderToolCall.tsx
+  - frontend/components/narrator/vlist/render/RenderToolRun.tsx
   - server/lib/agent/tools/track-file-change.ts
   - server/services/file-change-runtime.ts
   - server/services/file-write-queue.ts
@@ -24,7 +29,7 @@ keywords:
   - 撤销修改
   - modifications
 status: draft
-verified_at: b32b605a7abe50dae70b50a19ac80a2e426214b3
+verified_at: 3feac67db2e9eb254e3692b3b62f407bcfde732d
 ---
 # 一次文件修改与回退
 
@@ -38,8 +43,8 @@ Write / Edit 等工具改文件，写入被记录为"实际发生了什么"，�
 5. 队列内：`assertBinding`（重新校验授权与最终执行权限）→ 采集写入足迹 → 读写前状态 → 工具给的 `construct(before)` 算出新字节与行统计 → `applyLocalFileChange` 落盘，写后再读状态；落盘结果为 `applied | not_applied | conflict | unknown`。
 6. 队列释放后记证据（只有本机后端走到这里）：`FileChangeEvidenceService` 的 `beginOperation` → `recordEffect` → `finishOperation`，写的是 scope / operation / effect 元数据行，前后内容记为 `unknown/history_unavailable`，**不发布内容 blob**（`historyEnabled=false`；`file-change-runtime.test.ts` 有对应测试）。历史状态为 `disabled`，历史准备超过 1500ms 只会让历史变 `unavailable`，不影响写入结果。内容 blob 只在远程设备的编辑器保存（`executeEditorFileChange` 且 `request.remote`）时发布。见 [文件变更证据](../files/change-evidence.md)。
 7. 归因：工具调用 `track-file-change.ts:trackFileChange`，子代理记团队改动、查询与其他会话任务的重叠并把提示附在结果后；证据已记录则不重复记归因，否则 `recordAttribution` 写 `file_attributions`。该步失败不让写入失败。
-8. 结果：工具把 `linesAdded / linesRemoved` 放进结果 metadata，随 `tool_result` 落库并广播（[一次工具调用](tool-call.md) 步骤 12）。
-9. 界面里看到：工具卡片按 metadata 显示差异；Git 面板经 `routes/git.ts` 的 `/modifications` 读归属视图 `getWorkspaceModificationView`（历史观测，不是净差异）。见 [工具卡片](../frontend/narrator-ui/tool-cards.md)。
+8. 结果：Write/Edit 经 `requestFileLineStats` 向共享差异 Worker 请求行统计。测得才把 `linesAdded / linesRemoved` 成对放进结果 metadata，随 `tool_result` 落库并广播（[一次工具调用](tool-call.md) 步骤 12）。统计缺失不改变实际写入结果。
+9. 界面里看到：`segment-adapter.ts:toolDiffStatsFields` 通过 `resolveFileDiffStats` 读已结束调用的统计，供 `RenderToolCall` 和 `RenderToolRun` 展示。缺值时不从 Edit 入参重算，因为输入不包含实际匹配文本和替换次数。Git 面板经 `routes/git.ts` 的 `/modifications` 读归属视图 `getWorkspaceModificationView`（历史观测，不是净差异）。见 [工具卡片](../frontend/narrator-ui/tool-cards.md)。
 10. 回退预览：前端调 `POST /api/narrators/:id/revert-action-preview` 或 `/revert-plans`，`revert-planner-local-access.ts` 生成并持久化计划，返回受影响文件；计划 10 分钟过期。见 [回退与文件历史](../files/revert.md)。
 11. 回退确认：`POST /:id/revert-plans/:planId/apply` → `applyLocalRevertPlan`：校验计划与动作一致，`acquireNarratorRevertAdmission`（有运行中的工具调用等会阻塞），再交 `RevertTransactionService.execute`。
 12. 逐文件恢复：事务逐文件在 `withFileWrite` 里恢复，结果 `applied | unchanged | conflict | failed | unknown | not_attempted`，部分成功保留，不整体回滚。
@@ -56,4 +61,4 @@ Write / Edit 等工具改文件，写入被记录为"实际发生了什么"，�
 ## 相关
 - [文件与编辑](../files/index.md)
 - [一次工具调用](tool-call.md)
-- 「未核实」：步骤 9 中前端工具卡片读取行统计 metadata 的具体组件没有逐个追到；Git 面板读取 `/modifications` 的前端组件也未追到。
+- [前端排版引擎](../frontend/layout-engine.md)：独立卡片和折叠行共用统计来源，头部计数与详情预览相互独立。

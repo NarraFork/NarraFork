@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { type SummaryRetryInfo, summaryGenerate } from "../lib/agent";
+import { summaryGenerate, type SummaryRetryInfo } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
+	type CachedPrefixForkResult,
 	runCachedPrefixFork,
 	selectMessagesAfterCachedPrefix,
 } from "../lib/agent/cached-prefix-fork";
@@ -264,8 +265,11 @@ function splitTextEntryForContextOverflow(entry: CompactEntry): CompactEntry[][]
 
 /** Total requests the primary-model path may send before falling back (never shared). */
 export const PRIMARY_COMPACT_MAX_ATTEMPTS = 2;
-/** Output room kept free when checking that a primary-model fork fits the window. */
-const PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS = 16_384;
+// At the default 95% trigger a 200k window has only 10k left. Size the fork to
+// the remaining room, allowing for suffix estimation error and message framing.
+const PRIMARY_COMPACT_INPUT_MARGIN = 512;
+const PRIMARY_COMPACT_MIN_OUTPUT_TOKENS = 2_048;
+const PRIMARY_COMPACT_MAX_OUTPUT_TOKENS = 16_384;
 
 export interface PrimaryCompactSummaryOptions {
 	/** The usable anchor to fork; the caller checks model, credential and summary freshness. */
@@ -300,7 +304,12 @@ function compactBoundaryInstruction(locale: Locale): string {
 function primaryCompactFit(
 	anchor: CachedPrefixForkAnchor,
 	suffix: string,
-): { fits: boolean; estimatedTokens: number; contextWindow: number } | null {
+): {
+	fits: boolean;
+	estimatedTokens: number;
+	contextWindow: number;
+	maxOutputTokens: number;
+} | null {
 	if (!anchor.promptTokens) return null;
 	let contextWindow = anchor.contextWindow;
 	if (!contextWindow) {
@@ -310,9 +319,47 @@ function primaryCompactFit(
 			return null;
 		}
 	}
-	const reserve = Math.min(PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS, Math.floor(contextWindow / 4));
-	const estimatedTokens = anchor.promptTokens + estimateTokens(suffix) + reserve;
-	return { fits: estimatedTokens <= contextWindow, estimatedTokens, contextWindow };
+	const estimatedTokens =
+		anchor.promptTokens + estimateTokens(suffix) + PRIMARY_COMPACT_INPUT_MARGIN;
+	const available = Math.max(0, Math.floor(contextWindow - estimatedTokens));
+	const maxOutputTokens = Math.min(
+		available,
+		PRIMARY_COMPACT_MAX_OUTPUT_TOKENS,
+		anchor.params.maxOutputTokens ?? Infinity,
+	);
+	return {
+		fits: available >= PRIMARY_COMPACT_MIN_OUTPUT_TOKENS,
+		estimatedTokens,
+		contextWindow,
+		maxOutputTokens,
+	};
+}
+
+/** A text-only fork's output may include hidden reasoning. Never charge it to the
+ * next prompt or use the fork's own input occupancy as the size of its summary. */
+function primarySummaryTokens(anchor: CachedPrefixForkAnchor, result: CachedPrefixForkResult) {
+	const completion = result.usage?.completionTokens;
+	const reasoning = result.usage?.reasoningTokens;
+	if (completion == null || !Number.isSafeInteger(completion) || completion <= 0) return;
+	if (!result.reasoning && (reasoning == null || reasoning === 0)) return completion;
+	// Only the adapter knows the wire protocol behind a routed model. Missing or
+	// ambiguous counters leave the summary on the same character ratio as the tail.
+	try {
+		const protocol = anchor.adapter.toolLoadingTarget?.(anchor.params.model)?.protocol;
+		if (protocol === "gemini-compatible") return completion; // candidates exclude thoughts
+		if (protocol !== "openai-responses" && protocol !== "completions-compatible") return;
+		if (
+			reasoning == null ||
+			!Number.isSafeInteger(reasoning) ||
+			reasoning <= 0 ||
+			reasoning >= completion
+		)
+			return;
+		return completion - reasoning;
+	} catch {
+		// Optional protocol metadata must not turn a completed summary into a retry.
+		return undefined;
+	}
 }
 
 // ── Compact summary generation ────────────────────────────────────────────────
@@ -407,6 +454,7 @@ export const narratorContext = {
 	): Promise<{
 		summary: string;
 		model: string;
+		summaryTokens?: number;
 		contextPercent?: number;
 	} | null> {
 		const { anchor, signal } = options;
@@ -485,7 +533,7 @@ export const narratorContext = {
 		// this suffix would overflow again. Skip straight to the summary model then.
 		const fit = primaryCompactFit(anchor, forkPrompt);
 		if (fit && !fit.fits) {
-			logger.info("Primary-model cached compact skipped: fork would exceed the context window", {
+			logger.info("Primary-model cached compact skipped: insufficient room for summary output", {
 				narratorId,
 				model,
 				...fit,
@@ -511,6 +559,7 @@ export const narratorContext = {
 					anchor,
 					kind: "compact",
 					prompt: forkPrompt,
+					maxOutputTokens: fit?.maxOutputTokens,
 					signal: requestSignal,
 					userId: options.userId,
 					onTextDelta:
@@ -530,7 +579,12 @@ export const narratorContext = {
 					throw new Error("Compact primary model returned empty output");
 				}
 				hooks?.onRequestSuccess?.();
-				return { summary: result.text, model: result.model, contextPercent: result.contextPercent };
+				return {
+					summary: result.text,
+					model: result.model,
+					contextPercent: result.contextPercent,
+					summaryTokens: primarySummaryTokens(anchor, result),
+				};
 			} catch (failure) {
 				const err = requestSignal?.aborted && !signal?.aborted ? requestSignal.reason : failure;
 				if ((err instanceof Error && err.name === "AbortError") || signal?.aborted) throw err;

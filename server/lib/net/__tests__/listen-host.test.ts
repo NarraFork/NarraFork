@@ -34,20 +34,16 @@ describe("automatic LAN host resolution", () => {
 		).toBe("localhost");
 	});
 
-	test.each([
-		"localhost",
-		"127.0.0.1",
-		"::1",
-		"0.0.0.0",
-		"192.168.1.10",
-		"nas.local",
-	])("leaves explicit host %s unchanged without enumerating interfaces", (host) => {
-		expect(
-			resolveListenHost(host, () => {
-				throw new Error("Must not enumerate interfaces");
-			}),
-		).toBe(host);
-	});
+	test.each(["localhost", "127.0.0.1", "::1", "0.0.0.0", "192.168.1.10", "nas.local"])(
+		"leaves explicit host %s unchanged without enumerating interfaces",
+		(host) => {
+			expect(
+				resolveListenHost(host, () => {
+					throw new Error("Must not enumerate interfaces");
+				}),
+			).toBe(host);
+		},
+	);
 });
 
 describe("automatic LAN listener fallback", () => {

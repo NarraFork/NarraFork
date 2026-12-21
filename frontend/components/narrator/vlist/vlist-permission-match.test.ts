@@ -94,8 +94,47 @@ describe("findPendingForKey", () => {
 		expect(findPendingForKey("tool-tu-2", pendings)?.id).toBe("r2");
 	});
 
-	it("matches through a dedup suffix", () => {
-		expect(findPendingForKey("tool-tu-1#dup2", pendings)?.id).toBe("r1");
+	it("requires ledger identity for duplicate keys; historical/child cards cannot host the form", () => {
+		const key = "tool-tu-1#dup2";
+		expect(findPendingForKey(key, pendings)).toBeNull();
+		const host = { toolDetailRef: { toolCallId: "r1" } };
+		expect(findPendingForKey(key, pendings, host)?.id).toBe("r1");
+		expect(
+			findPendingForKey("tool-tu-1", pendings, { toolDetailRef: { toolCallId: "old" } }),
+		).toBeNull();
+		expect(findPendingForKey(key, pendings, { ...host, status: "success" })).toBeNull();
+		expect(
+			findPendingForKey("tool-tu-1", [{ ...pendings[0], parentToolUseId: "parent" }]),
+		).toBeNull();
+		const concurrent = [...pendings, perm({ id: "r3", toolUseId: "tu-1" })];
+		expect(findPendingForKey("tool-tu-1", concurrent)).toBeNull();
+		expect(decidePermissionSlot("tool-call", key, concurrent, undefined, host).pending?.id).toBe(
+			"r1",
+		);
+	});
+
+	it("routes child permissions by durable ledger id, never a shared provider id", () => {
+		const child = perm({
+			id: "child-call",
+			toolUseId: "tu-1",
+			parentToolUseId: "agent",
+			subagentNarratorId: "child",
+			ownerNarratorId: "child",
+		});
+		const sibling = {
+			...child,
+			id: "sibling-call",
+			subagentNarratorId: "other",
+			ownerNarratorId: "other",
+		};
+		const concurrent = [...pendings, child, sibling];
+		const host = { toolDetailRef: { toolCallId: child.id } };
+		expect(findPendingForKey("tool-tu-1", concurrent)).toBe(pendings[0]);
+		expect(findPendingForKey("tool-tu-1", [child, sibling])).toBeNull();
+		expect(findPendingForKey("tool-tu-1#dup1", concurrent, host)).toBe(child);
+		expect(findPendingForKey("tool-tu-2", concurrent, host)).toBeNull();
+		expect(findPendingForKey("tool-tu-1", [child, { ...sibling, id: child.id }], host)).toBeNull();
+		expect(findPendingForKey("tool-tu-1", concurrent, { ...host, status: "success" })).toBeNull();
 	});
 
 	it("returns null when no permission matches", () => {

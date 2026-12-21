@@ -8,7 +8,7 @@
 
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { MAX_IMPORT_BYTES, MAX_IMPORT_LABEL } from "@shared/storage-transfer";
-import { ApiError, apiBase, getAuthSnapshot, getToken, readFetchError } from "./client";
+import { apiBase, ApiError, getAuthSnapshot, getToken, readFetchError } from "./client";
 
 /** 鉴权头（与其他 API 模块一致：Bearer + localStorage 令牌）。 */
 function authHeaders(): Record<string, string> {

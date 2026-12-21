@@ -18,12 +18,8 @@
  * are stored in `settings.agent.hiddenModels` and the model catalog and exercised through
  * `/api/settings` and `/api/model-catalog`, none of which a sandboxed iframe can reach
  * (`connect-src 'none'`). A plugin panel therefore *cannot* implement them, and until this
- * existed a plugin provider simply had no model controls — unlike the built-in providers,
- * whose sections all render `ModelList` + `InlineCustomModels`.
- *
- * This component is ordinary host React outside the iframe, so it reuses those same two
- * components against the same host state. The result is that a plugin provider's model area
- * is not merely similar to a built-in one, it is the identical component tree.
+ * existed a plugin provider simply had no model controls. Render the same host `ModelList`
+ * as built-in providers outside the iframe.
  */
 
 import { Alert, Button, Divider, Group, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
@@ -39,23 +35,19 @@ import {
 } from "../../hooks/usePlugins";
 import { ApiError } from "../../lib/api";
 import { type PluginProviderConfigView, pluginsApi } from "../../lib/api/plugins";
-import type { ModelOption } from "../../lib/constants";
 import type { ProxyOverride } from "../../lib/proxy";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import {
 	buildPluginDockPanelParams,
+	pluginContributionStore,
 	type PluginDockPanelHostApi,
 	PluginDockPanelView,
 	PluginUiSurfaceProvider,
-	pluginContributionStore,
 	syncPluginUiContributions,
 } from "../plugins";
 import { PluginConfigForm, type SchemaNode } from "../plugins-admin";
 import { localizePluginError } from "../plugins-admin/errors";
-import type { CustomModelEntry } from "./InlineCustomModels";
-import { InlineCustomModels } from "./InlineCustomModels";
-import { ModelList } from "./ModelList";
-import type { CustomApiProtocol } from "./types";
+import { ModelList, type ModelListProps } from "./ModelList";
 
 /** Initial height of an embedded plugin view, before the plugin reports its content size. */
 const SURFACE_HEIGHT = 560;
@@ -75,20 +67,8 @@ export interface PluginProviderSectionProps {
 	models?: PluginProviderModelControls;
 }
 
-export interface PluginProviderModelControls {
-	/** The provider's prefix, which is how models are namespaced (`<prefix>:<model>`). */
+export interface PluginProviderModelControls extends ModelListProps {
 	prefix: string;
-	/** Models the host discovered for this provider, already prefixed. */
-	models: ModelOption[];
-	hiddenModels: Set<string>;
-	onToggleHidden: (modelValue: string) => void;
-	onBatchToggleHidden?: (modelValues: string[], hidden: boolean) => void;
-	/** 逐模型协议覆盖的草稿（由设置页统一提交）。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelValue: string, protocol: CustomApiProtocol | null) => void;
-	customModels: CustomModelEntry[];
-	onCustomModelsChange: (models: CustomModelEntry[]) => void;
-	onTestModel?: (model: string) => void;
 }
 
 /** Result of a catalog refresh, reduced to what the section needs to report. */
@@ -428,25 +408,7 @@ function PluginProviderModels({
 					{outcome.message}
 				</Text>
 			) : null}
-			{controls.models.length > 0 ? (
-				<ModelList
-					models={controls.models}
-					hiddenModels={controls.hiddenModels}
-					onToggleHidden={controls.onToggleHidden}
-					onBatchToggleHidden={controls.onBatchToggleHidden}
-					modelProtocols={controls.modelProtocols}
-					onModelProtocolChange={controls.onModelProtocolChange}
-					onTestModel={controls.onTestModel}
-				/>
-			) : null}
-			<InlineCustomModels
-				prefix={controls.prefix}
-				customModels={controls.customModels}
-				onCustomModelsChange={controls.onCustomModelsChange}
-				hiddenModels={controls.hiddenModels}
-				onToggleHidden={controls.onToggleHidden}
-				onTestModel={controls.onTestModel}
-			/>
+			<ModelList key={controls.prefix} {...controls} />
 		</Stack>
 	);
 }

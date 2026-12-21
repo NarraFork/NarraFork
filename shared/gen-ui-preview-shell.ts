@@ -27,6 +27,8 @@ export interface PreviewShellOptions {
 	mode?: "app" | "markup";
 	/** `runtimeJs` is a project component kit (`globalThis.__nfKit`), not the built-in runtime. */
 	kit?: boolean;
+	/** Frozen input request: only a trusted click on a built-in submit control can answer. */
+	request?: boolean;
 	/** Offline inspection, including project kits; host actions are disabled. */
 	inspection?: boolean;
 	/**
@@ -59,6 +61,52 @@ const BUILTIN_CSP =
 const KIT_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: http:; connect-src *; img-src * data: blob:; font-src * data:; media-src * data: blob:; frame-src 'none'; child-src 'none'; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
+/** The app can navigate its own document even with connect-src 'none'. Put the
+ * navigation policy in a separate opaque parent, before installing any app code.
+ * Only this fixed bridge, never a workspace file, executes in the outer frame.
+ * Both frames occupy the same viewport. The child inherits the offline policy
+ * even when using a project kit. This is not a replacement for host confirmation. */
+export function createIsolatedAppShell(
+	source: PreviewShellSource,
+	theme: PreviewTheme,
+	failureMessage: string,
+	options: Pick<PreviewShellOptions, "kit" | "restored">,
+): string {
+	const app = createPreviewShell(source, theme, failureMessage, { ...options, mode: "app" });
+	return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${BUILTIN_CSP}">
+<meta name="referrer" content="no-referrer">
+<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0;overflow:hidden}</style>
+</head><body><script>
+(() => {
+  const app = document.createElement("iframe");
+  app.sandbox = "allow-scripts";
+  app.referrerPolicy = "no-referrer";
+  app.title = "Canvas";
+  let loaded = false;
+  const stop = () => {
+    app.remove();
+    parent.postMessage({type:"narrafork:preview-left"}, "*");
+  };
+  addEventListener("securitypolicyviolation", event => {
+    if (event.effectiveDirective === "frame-src") stop();
+  });
+  app.onload = () => { if (loaded) stop(); loaded = true; };
+  addEventListener("message", event => {
+    const type = event.data?.type;
+    if (!app.contentWindow) return;
+    if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme")) {
+      app.contentWindow.postMessage(event.data, "*");
+    } else if (event.source === app.contentWindow && ["narrafork:ui-action", "narrafork:ui-persist", "narrafork:preview-limited", "narrafork:preview-present", "narrafork:preview-left"].includes(type)) {
+      parent.postMessage(event.data, "*");
+    }
+  });
+  app.srcdoc = ${scriptJson(app)};
+  document.body.append(app);
+  document.currentScript.remove();
+})();
+</script></body></html>`;
+}
 /**
  * The host fetches the runtime without credentials. The opaque frame has no host DOM
  * access or token; its only channel to the host is `postMessage`, carrying theme updates
@@ -73,7 +121,10 @@ export function createPreviewShell(
 ): string {
 	const kit = options.kit === true;
 	const mode = options.mode ?? "app";
+	if (options.request && (kit || mode !== "markup"))
+		throw new Error("Input requests require built-in markup");
 	const config = scriptJson({
+		request: options.request === true,
 		runtimeJs: source.runtimeJs,
 		runtimeCss: source.runtimeCss,
 		js: source.js ?? "",
@@ -95,7 +146,7 @@ export function createPreviewShell(
 	return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${kit && !options.inspection ? KIT_CSP : BUILTIN_CSP}">
 <meta name="referrer" content="no-referrer">
-<style>html,body,#root{min-height:100%;margin:0}${base}#root{padding:${mode === "markup" ? 12 : 16}px;box-sizing:border-box}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
+<style>html,body,#root{min-height:100%;margin:0}${base}#root{${mode === "markup" ? "padding:12px" : "height:100dvh"};box-sizing:border-box}#root:empty{min-height:0;height:auto}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
 </head><body><div id="root"></div><pre id="failure" role="alert" hidden></pre><script>
 (() => {
   const config = ${config};
@@ -146,7 +197,12 @@ export function createPreviewShell(
     failure.hidden = false;
     failure.textContent = config.failureMessage + (error && error.message ? "\\n" + String(error.message).slice(0, 2000) : "");
   };
+  let limited = false;
   window.addEventListener("securitypolicyviolation", event => {
+    if (!limited && config.mode === "app" && !config.inspection && /^https?:/.test(event.blockedURI)) {
+      limited = true;
+      parent.postMessage({type: "narrafork:preview-limited"}, "*");
+    }
     diagnose("csp", "Blocked " + event.effectiveDirective + ": " + String(event.blockedURI).slice(0, 1000), "warning");
   });
   // A React commit plus two animation frames, not root.render() returning. The host
@@ -222,7 +278,6 @@ export function createPreviewShell(
       updateTheme = setScheme;
       return h(builtin.MantineCore.MantineProvider, {
         theme: builtin.theme,
-        cssVariablesResolver: builtin.MantineCore.v8CssVariablesResolver,
         forceColorScheme: scheme,
         colorSchemeManager: { get: () => scheme, set: () => {}, subscribe: () => {}, unsubscribe: () => {}, clear: () => {} }
       }, props.children);
@@ -234,9 +289,14 @@ export function createPreviewShell(
     let lastGesture = -Infinity;
     for (const type of ["pointerdown", "keydown", "click"])
       document.addEventListener(type, event => { if (event.isTrusted) lastGesture = performance.now(); }, true);
+    // One extra character/item makes an overlong request detectable by the host instead
+    // of turning an answer the reader never submitted into a valid, truncated one.
+    const fieldLimit = config.request ? 2001 : 2000;
+    const listLimit = config.request ? 201 : 200;
     const act = (action, value, form) => {
       if (config.inspection || performance.now() - lastGesture > 1000) return;
-      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, 2000)} : {})}, "*");
+      if (config.request && action !== "submit") return;
+      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, fieldLimit)} : {})}, "*");
     };
     // Named state: what a bind="x" control holds, read by $x and by the actions. It lives
     // for the frame, so a newer tree posted while the UI streams keeps what was typed.
@@ -248,8 +308,8 @@ export function createPreviewShell(
       : typeof value === "object" ? JSON.stringify(value) : String(value);
     // Only plain data leaves the frame: what controls hold is strings, numbers, booleans,
     // arrays of those, or null.
-    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, 200).map((item) => Array.isArray(item) ? shown(item).slice(0, 2000) : plain(item))
-      : typeof value === "string" ? value.slice(0, 2000) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, 2000);
+    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, listLimit).map((item) => Array.isArray(item) ? shown(item).slice(0, fieldLimit) : plain(item))
+      : typeof value === "string" ? value.slice(0, fieldLimit) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, fieldLimit);
     const fill = (text) => text.replace(/\\{([A-Za-z_][A-Za-z0-9_]{0,63})\\}/g, (match, name) => state.has(name) ? shown(state.get(name)) : match);
     const perform = (action, value) => {
       if (action === "sendPrompt") return act(action, fill(value));
@@ -397,6 +457,12 @@ export function createPreviewShell(
         if ("$ref" in value) return typeof value.$ref === "string" && state.has(value.$ref) && !actionProps.has(name) ? state.get(value.$ref) : undefined;
         if ("$action" in value) {
           if (!actionProps.has(name) || !["sendPrompt", "openLink", "submit"].includes(value.$action) || typeof value.value !== "string") return undefined;
+          if (config.request) {
+            if (name !== "onClick" || value.$action !== "submit") return undefined;
+            return event => {
+              if (event?.isTrusted && event.type === "click") perform("submit", value.value);
+            };
+          }
           return () => perform(value.$action, value.value);
         }
         const out = {};

@@ -206,13 +206,13 @@ describe("plugin acceptance workflow inputs", () => {
 		).toContain("--strict");
 	});
 
-	test("every referenced script exists, including Biome inputs, and missing paths really fail", () => {
+	test("every referenced script exists, including lint and format inputs, and missing paths really fail", () => {
 		const referenced = [...new Set(steps.flatMap((step) => scriptInputs(step.run ?? "")))];
 		expect(referenced.length).toBeGreaterThanOrEqual(4);
 		for (const script of referenced) expect(existingInput(script), script).toBe(true);
-		const biome = steps.find((step) => step.run?.includes("@biomejs/biome check"));
-		expect(biome).toBeDefined();
-		for (const script of scripts) expect(scriptInputs(biome?.run ?? "")).toContain(script);
+		const check = steps.find((step) => step.run?.includes('bun lint --quiet "${files[@]}"'));
+		expect(check?.run).toContain('bun fmt --check "${files[@]}"');
+		for (const script of scripts) expect(scriptInputs(check?.run ?? "")).toContain(script);
 		expect(existingInput("scripts/definitely-missing-plugin-input.ts")).toBe(false);
 	});
 

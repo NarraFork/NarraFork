@@ -13,11 +13,11 @@ import { type OutlineItem, serializeMarkdownOutline } from "@shared/outline";
 import {
 	applyPlanTreeAction,
 	DEFAULT_PLAN_TREE_VIEW,
+	parsePlanTree,
 	PLAN_TREE_CLAMP_LINES,
 	type PlanTree,
 	type PlanTreeAction,
 	type PlanTreeView,
-	parsePlanTree,
 	resetPlanTreeCacheForTest,
 } from "@shared/outline-plan-tree";
 import {
@@ -38,6 +38,7 @@ import {
 import {
 	layoutPlanTree,
 	PLAN_TREE_BACKGROUND_GAP,
+	PLAN_TREE_BOX_CAP,
 	PLAN_TREE_INDENT,
 	PLAN_TREE_MAX_INDENT_DEPTH,
 	PLAN_TREE_PAD_Y,
@@ -51,7 +52,7 @@ import {
 	planTreeMarkerSlot,
 	planTreeToolbarHeight,
 } from "./measure-plan-tree";
-import { measureToolBody, resolveDetailCap } from "./measure-tool-call";
+import { measureToolBody } from "./measure-tool-call";
 import { installCanvasStub } from "./test-canvas-stub";
 
 beforeAll(() => {
@@ -362,11 +363,13 @@ describe("in the card", () => {
 		expect(measured.height).toBe(
 			planTreeToolbarHeight() + PLAN_TREE_TOOLBAR_GAP + layout.contentHeight + PLAN_TREE_PAD_Y * 2,
 		);
-		// 「全部展开」 of a long plan in a short viewport: the box stops at 0.85 × the viewport.
-		const all = measureToolBody(body(view({ kind: "all" })), 612, 200);
-		expect(all.height).toBe(
-			planTreeToolbarHeight() + PLAN_TREE_TOOLBAR_GAP + resolveDetailCap("plan", 200),
-		);
+		// On a narrow card the opened root alone is long enough to exceed the
+		// outline cap. The viewport bucket never changes the box or its gutter.
+		const expanded = body(view({ kind: "all" }));
+		const all = measureToolBody(expanded, 212, 700);
+		expect(all.appliedCap).toBe(PLAN_TREE_BOX_CAP);
+		expect(all.height).toBe(planTreeToolbarHeight() + PLAN_TREE_TOOLBAR_GAP + PLAN_TREE_BOX_CAP);
+		expect(measureToolBody(expanded, 212, 800).height).toBe(all.height);
 	});
 
 	test("a box that scrolls lays its rows out clear of the overlay scrollbar's strip", () => {
@@ -376,8 +379,10 @@ describe("in the card", () => {
 					data: { layout: ReturnType<typeof layoutPlanTree> };
 				}
 			).data.layout;
-		const fits = treeOf(measureToolBody(body(), 612, 900));
-		const scrolls = treeOf(measureToolBody(body(view({ kind: "all" })), 612, 200));
+		const fits = treeOf(measureToolBody(body(), 212, 900));
+		const scrolls = treeOf(measureToolBody(body(view({ kind: "all" })), 212, 200));
+		expect(fits.contentHeight + PLAN_TREE_PAD_Y * 2).toBeLessThanOrEqual(PLAN_TREE_BOX_CAP);
+		expect(scrolls.contentHeight + PLAN_TREE_PAD_Y * 2).toBeGreaterThan(PLAN_TREE_BOX_CAP);
 		expect(scrolls.innerWidth).toBe(fits.innerWidth - PLAN_TREE_SCROLL_GUTTER);
 		expect(PLAN_TREE_SCROLL_GUTTER).toBe(8);
 	});

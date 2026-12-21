@@ -16,12 +16,12 @@ import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { saveBlobAsFile } from "../../../lib/file-download";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { filePanelBaseName } from "../panels/panel-kind";
-import { EditorDraftRecovery } from "./EditorDraftRecovery";
 import { useEditorAuthority } from "./editor-authority";
 import { editorDocumentRegistry } from "./editor-document-registry";
 import type { EditorSessionState } from "./editor-session-state";
 import { captureEditorSnapshot, encodeEditorSnapshot } from "./editor-worker-client";
 import type { EditorWorkingCopy, WorkingCopyOptions } from "./editor-working-copy";
+import { EditorDraftRecovery } from "./EditorDraftRecovery";
 
 export interface EditorRecoveryScopeProps {
 	filePath: string;
@@ -179,7 +179,7 @@ function RecoveryBoundaryIdentity({
 	const [publishedFor, setPublishedFor] = useState<typeof request | null>(null);
 	const visible = useEditorPanelVisible();
 	// Coalesce only this visible discovery generation, not a cross-request ACL cache.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new visible request must obtain fresh ACL proof
+	// a new visible request must obtain fresh ACL proof
 	const authorizeScope = useMemo(() => {
 		let pending: Promise<EditorRecoveryScope> | undefined;
 		let ownerSignal: AbortSignal | undefined;

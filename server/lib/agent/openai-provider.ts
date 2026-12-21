@@ -19,7 +19,11 @@ import { applyProxyExemptions, resolveProxyForUrl } from "../net/proxy";
 import { getPrompt, getToolMessage, type Locale } from "../prompt-i18n";
 import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import type { OpenAIProviderConfig } from "../settings";
-import { getReasoningEffortBlocklist, parseModelId, settings } from "../settings";
+import {
+	getReasoningEffortBlocklist,
+	parseModelId,
+	resolveDefaultReasoningEffort,
+} from "../settings";
 import { readWithTimeout } from "../stream-timeout";
 import { extractOpenAIUsage } from "../usage-tracking";
 import {
@@ -30,6 +34,7 @@ import {
 } from "../user-agent";
 import {
 	applyCodexIdentityHeaders,
+	applyCodexRoutingHint,
 	applyCodexStableRequestFields,
 	type CodexRequestIdentity,
 	createCodexRequestIdentity,
@@ -102,6 +107,7 @@ import {
 	openAIResponsesTextFormat,
 	structuredResult,
 } from "./response-format";
+import { requireTextCompletion } from "./stream-completion";
 import {
 	isStructuredOutputRejection,
 	modelLacksNativeStructuredOutput,
@@ -133,7 +139,7 @@ export type OpenAIApiMode = "responses" | "completions" | "codex";
 // Neither the token nor raw authorization belongs in serializable chat parameters.
 const httpTurnStates = new WeakMap<object, { key: string; value: string | null }>();
 function httpTurnState(owner: object, params: ChatParams, scope: unknown[]) {
-	if (!params.turnId || params.diagnostic || params.diagnosticFork) return { value: null };
+	if (!params.turnId || params.textOnly || params.replay) return { value: null };
 	const key = createHash("sha256")
 		.update(JSON.stringify([params.turnId, params.transportSessionKey, ...scope]))
 		.digest("hex");
@@ -362,6 +368,20 @@ export function withCodexNativeTools(
 	return tools;
 }
 
+/** Replays keep the wire declarations, not the current search scope or provider defaults. */
+export function codexChatTools(
+	params: ChatParams,
+	prefix: string,
+	webSearch: boolean,
+	imageGeneration: boolean,
+): unknown[] {
+	if (params.replay) return params.tools;
+	if (params.textOnly) return [];
+	return withCodexNativeTools(params.tools, params.model, {
+		webSearch: webSearch && isNativeSearchChannelFirstEnabled(undefined, prefix, params.model),
+		imageGeneration,
+	});
+}
 /** Declared catalog tiers constrain requests; unknown models keep the selected effort. */
 export function normalizeCodexReasoningEffort(
 	model: string,
@@ -386,10 +406,7 @@ export function resolveCodexRequestReasoningEffort(
 	const profile = getEffectiveModelProfile(model, { codex: true });
 	const effort = resolveMetadataReasoning(
 		profile,
-		reasoningEffort ??
-			profile.reasoning.defaultLevel ??
-			settings.agent.defaultReasoningEffort ??
-			"max",
+		reasoningEffort ?? resolveDefaultReasoningEffort(undefined, model),
 		model,
 	);
 	// Fixed intensity intentionally resolves an enabled request to no effort.
@@ -659,65 +676,53 @@ interface OAIStreamChunk {
 		arguments?: string;
 		status?: string;
 		type?: string;
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic gateway response
+		// dynamic gateway response
 		[key: string]: any;
 	};
 	/** Responses API: response metadata (instructions, status, etc.) */
 	response?: {
 		status?: string;
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic gateway response
+		// dynamic gateway response
 		[key: string]: any;
 	};
 }
 
 /**
- * OpenAI-compatible API provider.
- *
- * Supports three API modes:
- *   - "responses"   — Native OpenAI Responses API (/responses endpoint)
- *   - "completions"  — Standard Chat Completions API (/chat/completions)
- *   - "codex"        — Codex gateway over the /responses endpoint, with
- *                       Codex-specific instructions, headers, reasoning config,
- *                       and response stream handling.
- */
-export function diagnosticTransportIdentity(params: ChatParams): string {
-	return params.diagnosticFork
-		? (params.transportSessionKey ?? params.conversationId)
-		: params.conversationId;
-}
-
-/**
  * The prompt cache key a request sends. It follows the conversation except where the
  * caller replays another conversation's prefix (an ask-in-passing aside, or a
- * diagnostic fork of it): the wire session stays the caller's own, the cache key is the
+ * replay of it): the wire session stays the caller's own, the cache key is the
  * one that prefix was cached under.
  */
 export function requestPromptCacheKey(params: ChatParams, codex = false): string {
 	return (
-		(codex ? params.diagnosticFork?.codexPromptCacheKey : undefined) ??
+		(codex ? params.replay?.codexPromptCacheKey : undefined) ??
 		params.promptCacheKey ??
 		params.conversationId
 	);
 }
 
-export function appendDiagnosticOpenAIInput(
+export function applyOpenAIChatOptions(
 	body: Record<string, unknown>,
 	params: ChatParams,
 	responses: boolean,
 ): void {
-	const fork = params.diagnosticFork;
-	if (!fork) return;
-	if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type !== "function")) {
-		throw new Error("A diagnostic fork cannot replay upstream-hosted tools");
+	// Control execution separately from the declarations that form the cached prefix.
+	if (params.textOnly && Array.isArray(body.tools) && body.tools.length) body.tool_choice = "none";
+	if (!params.additionalMessages?.length) return;
+	const input = body[responses ? "input" : "messages"];
+	if (!Array.isArray(input)) throw new Error("Missing projected chat input");
+	for (const { role, content } of params.additionalMessages) {
+		input.push({ role, content: responses ? [{ type: "input_text", text: content }] : content });
 	}
-	const history = body[responses ? "input" : "messages"];
-	if (!Array.isArray(history)) throw new Error("No projected diagnostic request prefix");
-	history.push({
-		role: "user",
-		content: responses ? [{ type: "input_text", text: fork.suffix }] : fork.suffix,
-	});
 }
 
+function assertReplayCredential(params: ChatParams): void {
+	if (params.replay?.validateCredential?.() === false) {
+		throw new Error("Replay credential changed before dispatch");
+	}
+}
+
+/** OpenAI-compatible chat completions, Responses and Codex transports. */
 export class OpenAIProvider implements ProviderAdapter {
 	/**
 	 * Which API variant to use. Resolved from config on construction.
@@ -1022,10 +1027,6 @@ export class OpenAIProvider implements ProviderAdapter {
 		});
 	}
 
-	supportsDiagnosticFork(): boolean {
-		return true;
-	}
-
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 		this.assertMediaInput(params.model, [params.media, params.history, params.toolResults]);
 		// Use WebSocket mode for codex if enabled
@@ -1113,15 +1114,12 @@ export class OpenAIProvider implements ProviderAdapter {
 
 			// Codex: inject native server-side tools only when the selected model supports them.
 			if (this.apiMode === "codex") {
-				body.tools =
-					params.diagnostic && !params.diagnosticFork
-						? []
-						: withCodexNativeTools(tools, params.model, {
-								webSearch:
-									this.codexWebSearchEnabled &&
-									isNativeSearchChannelFirstEnabled(undefined, this.config.prefix, params.model),
-								imageGeneration: this.codexImageGenerationEnabled,
-							});
+				body.tools = codexChatTools(
+					params,
+					this.config.prefix,
+					this.codexWebSearchEnabled,
+					this.codexImageGenerationEnabled,
+				);
 			}
 
 			const normalizedCodexReasoningEffort =
@@ -1140,7 +1138,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				applyGenericReasoningEffort(body, this.apiMode, params.model, params.reasoningEffort);
 			}
 
-			// Add service_tier for Codex fast mode (priority processing).
+			// Codex service tier is independent of reasoning effort.
 			if (params.serviceTier && this.apiMode === "codex") {
 				body.service_tier = params.serviceTier;
 			}
@@ -1177,17 +1175,13 @@ export class OpenAIProvider implements ProviderAdapter {
 			applyGenericReasoningEffort(body, this.apiMode, params.model, params.reasoningEffort);
 		}
 
-		appendDiagnosticOpenAIInput(body, params, usesResponsesEndpoint(this.apiMode));
-		if ((params.diagnosticFork || this.apiMode !== "codex") && params.conversationId) {
+		if ((params.replay || this.apiMode !== "codex") && params.conversationId) {
 			// OpenAI's prompt cache is per-machine; load-balanced relays need a stable routing key (codex sets its own).
 			body.prompt_cache_key = requestPromptCacheKey(params, this.apiMode === "codex");
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
-		const requestHeaders = this.buildHeaders(
-			apiKey,
-			diagnosticTransportIdentity(params),
-			codexIdentity,
-		);
+		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
+		const requestHeaders = this.buildHeaders(apiKey, params.conversationId, codexIdentity);
 
 		// Both tool continuations and strip-and-retry attempts use the first token.
 		const turnState = codexIdentity
@@ -1220,6 +1214,9 @@ export class OpenAIProvider implements ProviderAdapter {
 		const encodeBody = createRequestBodyEncoder();
 		const encodeDump = createNativeMediaDumpEncoder();
 		for (let attempt = 0; ; attempt++) {
+			// A retry may have stripped service_tier from the body.
+			if (codexIdentity && this.isOfficialChatGPTDomain())
+				applyCodexRoutingHint(requestHeaders, body);
 			if (turnState?.value) {
 				requestHeaders["x-codex-turn-state"] = turnState.value;
 			}
@@ -1233,8 +1230,12 @@ export class OpenAIProvider implements ProviderAdapter {
 				bodyText: await encodeDump(body, bodyText, params.signal),
 			});
 
-			params.diagnosticFork?.validateCredential?.();
-			params.onRequestStart?.();
+			assertReplayCredential(params);
+			params.onRequestStart?.(
+				this.apiMode === "codex"
+					? { projectedTools: Array.isArray(body.tools) ? body.tools : [] }
+					: undefined,
+			);
 			params.streamProgress?.beginAttempt();
 			const response = await this.pfetch(endpoint, {
 				method: "POST",
@@ -1314,7 +1315,10 @@ export class OpenAIProvider implements ProviderAdapter {
 						yield stampReasoningSource(evt, this.getActiveReasoningSource());
 					}
 				} else {
-					for await (const evt of this.parseSSEStreamWithDetection(capture.stream)) {
+					const events = parseSSEStream(capture.stream, params.textOnly);
+					for await (const evt of params.textOnly
+						? requireTextCompletion(events, "Chat Completions")
+						: events) {
 						yieldedEvent = true;
 						yield evt;
 					}
@@ -1333,21 +1337,6 @@ export class OpenAIProvider implements ProviderAdapter {
 			} finally {
 				capture.finish();
 			}
-		}
-	}
-
-	/**
-	 * Wrap parseSSEStream to detect Responses API format from Codex gateways.
-	 * Only relevant for "codex" mode — completions mode ignores the marker.
-	 */
-	private async *parseSSEStreamWithDetection(
-		body: ReadableStream<Uint8Array>,
-	): AsyncGenerator<ParsedStreamEvent> {
-		for await (const evt of parseSSEStream(body)) {
-			if (evt._responsesApi && this.apiMode === "codex") {
-				logger.debug("Codex gateway confirmed Responses API format");
-			}
-			yield evt;
 		}
 	}
 
@@ -1842,7 +1831,7 @@ export class OpenAIProvider implements ProviderAdapter {
 	 * userAgentMode/extraHeaders, which still override everything here.
 	 */
 	private codexRequestIdentity(params: ChatParams): CodexRequestIdentity {
-		const conversationId = diagnosticTransportIdentity(params);
+		const conversationId = params.conversationId;
 		return createCodexRequestIdentity(conversationId, this.codexInstallationId(), {
 			turnId: params.turnId,
 			rootTurnId: params.rootTurnId,
@@ -1944,14 +1933,17 @@ export class OpenAIProvider implements ProviderAdapter {
 		const request = this.buildCodexWebSocketRequest(params);
 		const sessionKey =
 			params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId;
-		const conversationId = diagnosticTransportIdentity(params);
+		const conversationId = params.conversationId;
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const codexIdentity = this.codexRequestIdentity(params);
 		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 		try {
 			await reportInputCharacters(params, request);
-			params.onRequestStart?.({ credentialId: this.config.id });
+			params.onRequestStart?.({
+				credentialId: this.config.id,
+				projectedTools: Array.isArray(request.tools) ? request.tools : [],
+			});
 			for await (const event of streamCodexResponsesWebSocket({
 				baseUrl,
 				apiKey,
@@ -1960,14 +1952,14 @@ export class OpenAIProvider implements ProviderAdapter {
 				proxy: this.proxy,
 				sessionKey,
 				conversationId,
-				narratorId: params.diagnosticFork ? sessionKey : params.stickySessionKey,
+				narratorId: params.replay ? sessionKey : params.stickySessionKey,
 				credentialId: this.config.id,
 				model: params.model,
 				request,
 				signal: params.signal,
 				resetSessionBeforeRequest: params.resetUpstreamSession,
-				ephemeralSession: params.diagnostic,
-				validateBeforeDispatch: params.diagnosticFork?.validateCredential,
+				ephemeralSession: params.textOnly,
+				validateBeforeDispatch: params.replay ? () => assertReplayCredential(params) : undefined,
 				userAgent: fingerprint.userAgent,
 				extraHeaders: fingerprint.headers,
 				turnMetadata: codexIdentity.turnMetadata,
@@ -1983,8 +1975,8 @@ export class OpenAIProvider implements ProviderAdapter {
 					status: err.status,
 					error: err.message,
 				});
-				// Diagnostics must not change transport selection for the parent.
-				if (params.diagnostic) throw err;
+				// One-shot calls must not change transport selection for the parent.
+				if (params.textOnly) throw err;
 				this.useWebSocket = false;
 				yield* this.chat(params);
 				return;
@@ -2026,16 +2018,12 @@ export class OpenAIProvider implements ProviderAdapter {
 			stream: true,
 			store: false,
 		};
-		const tools =
-			params.diagnostic && !params.diagnosticFork
-				? []
-				: withCodexNativeTools(params.tools, params.model, {
-						webSearch:
-							this.codexWebSearchEnabled &&
-							isNativeSearchChannelFirstEnabled(undefined, this.config.prefix, params.model),
-						imageGeneration: this.codexImageGenerationEnabled,
-					});
-		request.tools = tools;
+		request.tools = codexChatTools(
+			params,
+			this.config.prefix,
+			this.codexWebSearchEnabled,
+			this.codexImageGenerationEnabled,
+		);
 
 		applyCodexStableRequestFields(request, {
 			identity: this.codexRequestIdentity(params),
@@ -2046,8 +2034,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		}
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
-		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
+		applyOpenAIChatOptions(request, params, true);
+		if (params.replay) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 
@@ -2203,12 +2191,10 @@ function toolMessageContent(
 	if (!images.length) return text;
 	return [
 		...(text ? [{ type: "text" as const, text }] : []),
-		...images.map(
-			(image): OAIContentPart => ({
-				type: "image_url",
-				image_url: { url: toolImageDataUrl(image) },
-			}),
-		),
+		...images.map((image): OAIContentPart => ({
+			type: "image_url",
+			image_url: { url: toolImageDataUrl(image) },
+		})),
 	];
 }
 
@@ -2441,9 +2427,9 @@ async function* _parseResponsesAPIStream(
 export interface ResponsesAPIChunk {
 	type?: string;
 	usage?: Parameters<typeof extractOpenAIUsage>[0];
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	item?: any;
-	// biome-ignore lint/suspicious/noExplicitAny: provider-native content part
+	// provider-native content part
 	part?: any;
 	/** Present on delta/done events to identify the item */
 	item_id?: string;
@@ -2462,11 +2448,11 @@ export interface ResponsesAPIChunk {
 	partial_image_index?: number;
 	partial_image_b64?: string;
 	/** Present on response.output_text.annotation.added events. */
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	annotation?: any;
 	annotation_index?: number;
 	sequence_number?: number;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	response?: any;
 }
 
@@ -2478,7 +2464,7 @@ export interface ResponsesAPIChunk {
  * reference number still renders without exposing the raw id.
  */
 function parseResponsesAnnotation(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	annotation: any,
 	outputIndex?: number,
 ): ProviderTextCitation | null {
@@ -2507,7 +2493,7 @@ function parseResponsesAnnotation(
 
 /** Collect annotations from a finalized assistant message output item. */
 function collectAssistantItemCitations(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	item: any,
 	outputIndex?: number,
 ): ProviderTextCitation[] {
@@ -3513,6 +3499,7 @@ interface ToolAccumEntry {
 
 async function* parseSSEStream(
 	body: ReadableStream<Uint8Array>,
+	emitStopReason = false,
 ): AsyncGenerator<ParsedStreamEvent> {
 	const decoder = new TextDecoder();
 	let buffer = "";
@@ -3546,7 +3533,7 @@ async function* parseSSEStream(
 					});
 				}
 				lineCount++;
-				const events = parseSSELine(line, toolAccum, currentEventType);
+				const events = parseSSELine(line, toolAccum, currentEventType, emitStopReason);
 				currentEventType = "";
 				for (const evt of events) {
 					yield evt;
@@ -3555,7 +3542,7 @@ async function* parseSSEStream(
 		}
 		// Process any remaining data in the buffer after stream ends
 		if (buffer.trim()) {
-			const events = parseSSELine(buffer, toolAccum, "");
+			const events = parseSSELine(buffer, toolAccum, currentEventType, emitStopReason);
 			for (const evt of events) {
 				yield evt;
 			}
@@ -3602,14 +3589,16 @@ function parseSSELine(
 	line: string,
 	toolAccum: Map<number, ToolAccumEntry>,
 	eventType?: string,
+	emitStopReason = false,
 ): ParsedStreamEvent[] {
 	const trimmed = line.trim();
-	if (!trimmed || trimmed === "data: [DONE]") return [];
-	if (!trimmed.startsWith("data: ")) return [];
+	if (!trimmed.startsWith("data:")) return [];
+	const payload = trimmed.slice(5).trimStart();
+	if (payload === "[DONE]") return emitStopReason ? [{ stopReason: "stop" }] : [];
 
 	let data: Record<string, unknown>;
 	try {
-		data = JSON.parse(trimmed.slice(6));
+		data = JSON.parse(payload);
 	} catch {
 		return [];
 	}
@@ -3770,6 +3759,7 @@ function parseSSELine(
 				acc.emitted = true;
 			}
 		}
+		if (emitStopReason) results.push({ stopReason: "completed" });
 		return results;
 	}
 
@@ -3794,9 +3784,9 @@ function parseSSELine(
 	// Some relays put the full thinking text on the final `message` instead of
 	// streaming it through `delta`. Prefer a non-empty delta, then that snapshot,
 	// so the next request can pass the original reasoning_content back.
-	// biome-ignore lint/suspicious/noExplicitAny: gateway-specific fields
+	// gateway-specific fields
 	const deltaAny = delta as any;
-	// biome-ignore lint/suspicious/noExplicitAny: gateway-specific fields
+	// gateway-specific fields
 	const messageAny = (choice as { message?: any }).message;
 	const reasoning: unknown =
 		deltaAny?.reasoning_content ||
@@ -3864,6 +3854,7 @@ function parseSSELine(
 
 	// On any finish_reason, finalize
 	if (choice.finish_reason) {
+		if (emitStopReason) result.stopReason = choice.finish_reason;
 		logger.debug("OpenAI stream finish", {
 			finishReason: choice.finish_reason,
 			accumulatedToolCalls: toolAccum.size,
@@ -3941,7 +3932,13 @@ function parseSSELine(
 		}
 	}
 
-	if (result.text || result.toolUses || result.invalidState || result.reasoning) {
+	if (
+		result.stopReason ||
+		result.text ||
+		result.toolUses ||
+		result.invalidState ||
+		result.reasoning
+	) {
 		results.push(result);
 	}
 	return results;
@@ -4118,14 +4115,13 @@ function buildOAIUserMessage(
 			hasText ? content : hasImages ? "[user sent image(s)]" : "",
 			images ?? [],
 			"after",
-		).map(
-			(part): OAIContentPart =>
-				part.type === "text"
-					? { type: "text", text: part.text }
-					: {
-							type: "image_url",
-							image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
-						},
+		).map((part): OAIContentPart =>
+			part.type === "text"
+				? { type: "text", text: part.text }
+				: {
+						type: "image_url",
+						image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
+					},
 		);
 		parts.push(...(media ?? []).flatMap((item) => nativeMediaParts(item)));
 		return { role: "user", content: parts };
@@ -4213,8 +4209,8 @@ function serializeResponsesReasoning(
 					? [{ type: "reasoning_text", text: block.text }]
 					: undefined
 				: Array.isArray(native) &&
-						native.length > 0 &&
-						native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
+					  native.length > 0 &&
+					  native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
 					? native
 					: undefined;
 		if (content) {
@@ -4231,9 +4227,9 @@ function serializeResponsesReasoning(
 					? [{ type: "summary_text", text: block.text.trim() }]
 					: []
 				: Array.isArray(savedSummary) &&
-						savedSummary.every(
+					  savedSummary.every(
 							(part) => part?.type === "summary_text" && typeof part.text === "string",
-						)
+					  )
 					? savedSummary
 					: [];
 		return {
@@ -4658,7 +4654,7 @@ export function convertHistoryToResponsesApi(
 
 	const result: OAIMessage[] = [];
 	for (const msg of messages) {
-		// biome-ignore lint/suspicious/noExplicitAny: Responses API uses different message shapes
+		// Responses API uses different message shapes
 		const m = msg as any;
 
 		if (m.role === "system") {

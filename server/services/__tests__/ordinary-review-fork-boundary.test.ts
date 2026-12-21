@@ -24,9 +24,8 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const { narratorService } = await import("../narrator-service");
 const { executionPolicyEngine } = await import("../execution-policy/engine");
-const { resolvePermissionDecision, recheckFinalToolExecutionPermission } = await import(
-	"../narrator-permission"
-);
+const { resolvePermissionDecision, recheckFinalToolExecutionPermission } =
+	await import("../narrator-permission");
 const { permissionRuleService } = await import("../permission-rule-service");
 const { appendMessageRef } = await import("../narrator-persistence");
 const {
@@ -268,51 +267,52 @@ describe("ordinary fork preserves effective review workspace hard boundary", () 
 		["Read", { file_path: "/fixture-review" }],
 		["Bash", { command: "ls /fixture-review" }],
 		["Bash", { command: "stat /fixture-review" }],
-	] as const)("unrelated sibling and ancestor reads retain authority: %s %j", async (tool, input) => {
-		const child = await narratorService.forkStandaloneFromTool((await source()).id, "fresh");
-		expect(await decision(child.id, tool, input)).toBe("allow");
-		const fence = await recheckFinalToolExecutionPermission(
-			await approvedAttempt(child.id, tool, input),
-		);
-		expect(() => fence.assertStillCurrent()).not.toThrow();
-	});
-	test.each([
-		"",
-		"-P",
-		"-f",
-		"-t",
-	])("directory-derived copy targets follow protected file symlinks in both guards: %s", async (flags) => {
-		const fixture = mkdtempSync(join(tmpdir(), "nf-review-copy-symlink-"));
-		try {
-			const destination = join(fixture, "fixture-review");
-			const protectedRoot = join(destination, "worktree");
-			const sourceDir = join(fixture, "fixture-free");
-			const sourceFile = join(sourceDir, "source.ts");
-			const protectedFile = join(protectedRoot, "source.ts");
-			mkdirSync(protectedRoot, { recursive: true });
-			mkdirSync(sourceDir);
-			writeFileSync(sourceFile, "replacement");
-			writeFileSync(protectedFile, "protected original");
-			// GNU cp follows an existing destination-file symlink even with -P: -P
-			// describes SOURCE dereferencing, not the write target derived from the directory.
-			symlinkSync(join("worktree", "source.ts"), join(destination, "source.ts"));
-			const parent = await source(protectedRoot);
-			const child = await narratorService.forkStandaloneFromTool(parent.id, "fresh");
-			const command =
-				flags === "-t"
-					? `cp -t '${destination}' '${sourceFile}'`
-					: `cp ${flags} '${sourceFile}' '${destination}'`;
-			for (const id of [parent.id, child.id]) {
-				expect(await decision(id, "Bash", { command })).toBe("deny");
-				await expect(
-					recheckFinalToolExecutionPermission(await approvedAttempt(id, "Bash", { command })),
-				).rejects.toThrow("review");
+	] as const)(
+		"unrelated sibling and ancestor reads retain authority: %s %j",
+		async (tool, input) => {
+			const child = await narratorService.forkStandaloneFromTool((await source()).id, "fresh");
+			expect(await decision(child.id, tool, input)).toBe("allow");
+			const fence = await recheckFinalToolExecutionPermission(
+				await approvedAttempt(child.id, tool, input),
+			);
+			expect(() => fence.assertStillCurrent()).not.toThrow();
+		},
+	);
+	test.each(["", "-P", "-f", "-t"])(
+		"directory-derived copy targets follow protected file symlinks in both guards: %s",
+		async (flags) => {
+			const fixture = mkdtempSync(join(tmpdir(), "nf-review-copy-symlink-"));
+			try {
+				const destination = join(fixture, "fixture-review");
+				const protectedRoot = join(destination, "worktree");
+				const sourceDir = join(fixture, "fixture-free");
+				const sourceFile = join(sourceDir, "source.ts");
+				const protectedFile = join(protectedRoot, "source.ts");
+				mkdirSync(protectedRoot, { recursive: true });
+				mkdirSync(sourceDir);
+				writeFileSync(sourceFile, "replacement");
+				writeFileSync(protectedFile, "protected original");
+				// GNU cp follows an existing destination-file symlink even with -P: -P
+				// describes SOURCE dereferencing, not the write target derived from the directory.
+				symlinkSync(join("worktree", "source.ts"), join(destination, "source.ts"));
+				const parent = await source(protectedRoot);
+				const child = await narratorService.forkStandaloneFromTool(parent.id, "fresh");
+				const command =
+					flags === "-t"
+						? `cp -t '${destination}' '${sourceFile}'`
+						: `cp ${flags} '${sourceFile}' '${destination}'`;
+				for (const id of [parent.id, child.id]) {
+					expect(await decision(id, "Bash", { command })).toBe("deny");
+					await expect(
+						recheckFinalToolExecutionPermission(await approvedAttempt(id, "Bash", { command })),
+					).rejects.toThrow("review");
+				}
+				expect(readFileSync(protectedFile, "utf8")).toBe("protected original");
+			} finally {
+				rmSync(fixture, { recursive: true, force: true });
 			}
-			expect(readFileSync(protectedFile, "utf8")).toBe("protected original");
-		} finally {
-			rmSync(fixture, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 	test("directory-derived copy targets and symlinks outside the protected tree remain allowed", async () => {
 		const fixture = mkdtempSync(join(tmpdir(), "nf-review-copy-positive-"));
 		try {
@@ -430,58 +430,57 @@ describe("ordinary fork preserves effective review workspace hard boundary", () 
 		);
 		expect(() => fence.assertStillCurrent()).not.toThrow();
 	});
-	test.each([
-		"project",
-		"global",
-		"narrator",
-	] as const)("untrusted %s review prefix cannot weaken denyAll or confer hard authority", async (scope) => {
-		const parent = await plain();
-		const row = {
-			id: "review-boundary:fake",
-			path: root,
-			denyLevel: "denyAll" as const,
-			targetKind: "host" as const,
-			deviceScope: "local",
-			enabled: true,
-		};
-		if (scope === "project")
-			await db
-				.update(projects)
-				.set({ chapterSettings: { blacklistDirs: [row] } })
-				.where(eq(projects.id, "project"));
-		if (scope === "global") settings.agent.blacklistDirs = [row];
-		if (scope === "narrator")
-			await db
-				.insert(narratorBlacklistDirs)
-				.values({ ...row, narratorId: parent.id, createdAt: now });
-		expect(await decision(parent.id, "Read", { file_path: `${root}/source.ts` })).toBe("deny");
-		await expect(
-			recheckFinalToolExecutionPermission(
-				await approvedAttempt(parent.id, "Read", { file_path: `${root}/source.ts` }),
-			),
-		).rejects.toThrow();
-		const policy = await executionPolicyEngine.compile(parent.id, target(root));
-		expect(policy.directoryBlacklist.some(isTrustedReviewBoundary)).toBe(false);
-		const sanitized = sanitizeUntrustedReviewBoundaryIds({ blacklistDirs: [row] }) as {
-			blacklistDirs: (typeof row)[];
-		};
-		expect(sanitized.blacklistDirs[0].id).toBeUndefined();
-		expect(sanitized.blacklistDirs[0].denyLevel).toBe("denyAll");
-		if (scope === "narrator") {
-			await permissionRuleService.updateNarratorRule(parent.id, {
-				ruleType: "directoryBlacklist",
-				value: { ...row, denyLevel: "denyWrite" },
-			});
-			expect(await decision(parent.id, "Read", { file_path: `${root}/source.ts` })).toBe("allow");
-			expect(
-				await decision(parent.id, "Write", { file_path: `${root}/source.ts`, content: "mutate" }),
-			).toBe("deny");
-			const child = await narratorService.forkStandaloneFromTool(parent.id, "fresh");
-			const childPolicy = await executionPolicyEngine.compile(child.id, target(root));
-			expect(childPolicy.directoryBlacklist.some(isTrustedReviewBoundary)).toBe(false);
-			await permissionRuleService.deleteNarratorRule(parent.id, "directoryBlacklist", row.id);
-		}
-	});
+	test.each(["project", "global", "narrator"] as const)(
+		"untrusted %s review prefix cannot weaken denyAll or confer hard authority",
+		async (scope) => {
+			const parent = await plain();
+			const row = {
+				id: "review-boundary:fake",
+				path: root,
+				denyLevel: "denyAll" as const,
+				targetKind: "host" as const,
+				deviceScope: "local",
+				enabled: true,
+			};
+			if (scope === "project")
+				await db
+					.update(projects)
+					.set({ chapterSettings: { blacklistDirs: [row] } })
+					.where(eq(projects.id, "project"));
+			if (scope === "global") settings.agent.blacklistDirs = [row];
+			if (scope === "narrator")
+				await db
+					.insert(narratorBlacklistDirs)
+					.values({ ...row, narratorId: parent.id, createdAt: now });
+			expect(await decision(parent.id, "Read", { file_path: `${root}/source.ts` })).toBe("deny");
+			await expect(
+				recheckFinalToolExecutionPermission(
+					await approvedAttempt(parent.id, "Read", { file_path: `${root}/source.ts` }),
+				),
+			).rejects.toThrow();
+			const policy = await executionPolicyEngine.compile(parent.id, target(root));
+			expect(policy.directoryBlacklist.some(isTrustedReviewBoundary)).toBe(false);
+			const sanitized = sanitizeUntrustedReviewBoundaryIds({ blacklistDirs: [row] }) as {
+				blacklistDirs: (typeof row)[];
+			};
+			expect(sanitized.blacklistDirs[0].id).toBeUndefined();
+			expect(sanitized.blacklistDirs[0].denyLevel).toBe("denyAll");
+			if (scope === "narrator") {
+				await permissionRuleService.updateNarratorRule(parent.id, {
+					ruleType: "directoryBlacklist",
+					value: { ...row, denyLevel: "denyWrite" },
+				});
+				expect(await decision(parent.id, "Read", { file_path: `${root}/source.ts` })).toBe("allow");
+				expect(
+					await decision(parent.id, "Write", { file_path: `${root}/source.ts`, content: "mutate" }),
+				).toBe("deny");
+				const child = await narratorService.forkStandaloneFromTool(parent.id, "fresh");
+				const childPolicy = await executionPolicyEngine.compile(child.id, target(root));
+				expect(childPolicy.directoryBlacklist.some(isTrustedReviewBoundary)).toBe(false);
+				await permissionRuleService.deleteNarratorRule(parent.id, "directoryBlacklist", row.id);
+			}
+		},
+	);
 	test("signed row is verified after a fresh process startup, but owner/path replay and unsigned legacy fail", async () => {
 		const child = await narratorService.forkStandaloneFromTool((await source()).id, "fresh");
 		const row = db

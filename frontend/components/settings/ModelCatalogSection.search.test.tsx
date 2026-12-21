@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider, Select } from "@mantine/core";
 import type { AutoModelInfo } from "@shared/auto-model";
-import { timeOfUsePriceGroups } from "@shared/model-catalog/card";
 import type { ModelDescription } from "@shared/model-catalog/schema/api";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import i18next, { type i18n } from "i18next";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode, useState } from "react";
@@ -15,6 +20,7 @@ import { modelCatalogApi } from "../../lib/api/model-catalog";
 import commonEn from "../../locales/en/common.json";
 import narratorEn from "../../locales/en/narrator.json";
 import settingsEn from "../../locales/en/settings.json";
+import { ModelPriceModal } from "../narrator/model/ModelPriceModal";
 import OpenSessionModelSelect from "../outline/task-board/OpenSessionModelSelect";
 import { ModelCatalogSection } from "./ModelCatalogSection";
 
@@ -254,9 +260,13 @@ async function render(node: ReactNode) {
 
 async function type(input: HTMLInputElement | null, value: string) {
 	if (!input) throw new Error("missing input");
+	// linkedom dispatches focus events without updating activeElement. Mantine
+	// treats changes on an unfocused Select as autofill, not search input.
+	Object.defineProperty(document, "activeElement", { configurable: true, value: input });
 	await act(async () => input.dispatchEvent(makeEvent("focusin")));
 	await act(async () => {
 		setNativeValue(input, value);
+		Object.assign(input, { selectionStart: value.length, selectionEnd: value.length });
 		input.dispatchEvent(makeEvent("input"));
 		input.dispatchEvent(makeEvent("keyup"));
 	});
@@ -267,9 +277,7 @@ function catalogInput() {
 	);
 }
 function rows() {
-	return [...container.querySelectorAll("tbody tr")].map(
-		(row) => row.querySelector("td")?.textContent ?? "",
-	);
+	return [...container.querySelectorAll("tbody tr")].map((row) => row.getAttribute("data-model"));
 }
 function pickerInput() {
 	return container.querySelector<HTMLInputElement>('input[aria-label="model-picker"]');
@@ -301,32 +309,102 @@ function SelectorHarness() {
 describe("catalog search with real model hooks", () => {
 	test("shows time-of-use tariffs as labelled references, not standard prices", async () => {
 		const value = "edge:gpt-6-astra";
-		queryClient.setQueryData(modelCatalogKeys.model(value), {
-			...description(value, "Astral ultra"),
-			timeOfUsePrices: timeOfUsePriceGroups({
-				input_cost_per_token_peak: 2e-6,
-				input_cost_per_token_off_peak: 1e-6,
-				cache_read_input_token_cost_off_peak: 0,
-				cache_creation_input_token_cost_off_peak: null,
-			}),
-		} satisfies ModelDescription);
-		await render(<ModelCatalogSection />);
-		expect(container.querySelector("thead th:nth-child(5)")?.textContent).toBe("Reference prices");
-		const cell = container.querySelector("tbody tr td:nth-child(5)")?.textContent;
+		const metadata = {
+			input_cost_per_token_peak: 2e-6,
+			input_cost_per_token_off_peak: 1e-6,
+			cache_read_input_token_cost_off_peak: 0,
+			cache_creation_input_token_cost_off_peak: null,
+		};
+		queryClient.setQueryData(modelCatalogKeys.card(value), { metadata, provenance: {} });
+		queryClient.setQueryData(["modeltrace-narrator", value], { narratorId: null });
+		const router = createRouter({
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			routeTree: createRootRoute(),
+		});
+		await render(
+			<RouterContextProvider router={router}>
+				<ModelPriceModal
+					opened
+					model={{ value, label: "Astral ultra", provider: "edge" }}
+					onUseModel={(v) => selections.push(v)}
+					onClose={() => {}}
+				/>
+			</RouterContextProvider>,
+		);
+		const dialog = document.querySelector("[role=dialog]");
+		expect(dialog?.textContent).not.toContain("Peak reference prices");
+		const billing = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(
+			(b) => b.textContent === settingsEn.modelFlow.billing,
+		);
+		if (!billing) throw new Error("missing billing control");
+		await act(async () => billing.dispatchEvent(makeEvent("click")));
+		expect(billing.getAttribute("aria-expanded")).toBe("true");
+		// Collapse sets up the animation, then mounts its content on the second frame.
+		await act(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				),
+		);
+		const cell = document.querySelector("[role=dialog]")?.textContent;
+		expect(cell).not.toContain(settingsEn.catalog.actualPricing);
+		expect(selections).toEqual([]);
 		expect(cell).toContain("Peak reference pricesInput: 2 USD / 1M tokens");
 		expect(cell).toContain("Off-peak reference prices");
 		expect(cell).toContain("Input: 1 USD / 1M tokens");
 		expect(cell).toContain("Cache read: 0 USD / 1M tokens");
 		expect(cell).toContain("Cache write: Unknown");
 		expect(cell).toContain("The applicable hours and actual charges depend on the provider.");
-		expect(cell).not.toContain("—");
+		expect(cell).not.toContain(settingsEn.catalog.reference);
+		const use = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(
+			(button) => button.textContent === settingsEn.modelFlow.use,
+		);
+		if (!use) throw new Error("missing explicit selection");
+		await act(async () => use.dispatchEvent(makeEvent("click")));
+		expect(selections).toEqual([value]);
+	});
+
+	test("effort shortcut edits the concrete source without changing the auto selection", async () => {
+		const value = "edge:gpt-6-astra";
+		queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+		queryClient.setQueryData([...modelCatalogKeys.model(value), "editor"], {
+			...description(value, "Astral ultra"),
+			protocols: ["openai-responses"],
+			automatic: { reasoningLevels: ["low", "medium"], canDisableReasoning: false },
+		} satisfies ModelDescription);
+		const router = createRouter({
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			routeTree: createRootRoute(),
+		});
+		await render(
+			<RouterContextProvider router={router}>
+				<ModelPriceModal
+					opened
+					model={{ value: "auto:gpt-6-astra", label: "GPT 6 Astra" }}
+					initialEditModel={value}
+					onUseModel={(v) => selections.push(v)}
+					onClose={() => {}}
+				/>
+			</RouterContextProvider>,
+		);
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.textContent).toContain(settingsEn.catalog.editor.available);
+		expect(dialog?.textContent).toContain("Example Cloud");
+		const options = dialog?.querySelectorAll('[data-model-field="defaultReasoningLevel"] option');
+		expect(Array.from(options ?? [], (el) => el.getAttribute("value"))).toEqual([
+			"",
+			"low",
+			"medium",
+		]);
+		expect(selections).toEqual([]);
 	});
 
 	test("matches provider display names and combines them with catalog aliases", async () => {
 		await render(<ModelCatalogSection />);
 		await type(catalogInput(), "Example Cloud ULTRA");
 		expect(rows()).toHaveLength(1);
-		expect(rows()[0]).toContain("edge:gpt-6-astra");
+		expect(rows()).toEqual(["auto:gpt-6-astra"]);
+		expect(container.querySelector("tbody tr td")?.textContent).toContain("GPT 6 Astra");
 		await type(catalogInput(), "ultra");
 		expect(rows()).toHaveLength(1);
 	});
@@ -335,7 +413,7 @@ describe("catalog search with real model hooks", () => {
 		await render(<ModelCatalogSection />);
 		await type(catalogInput(), "MOONSHOT kimi-k3");
 		expect(rows()).toHaveLength(1);
-		expect(rows()[0]).toContain("nug:opaque-id");
+		expect(rows()).toEqual(["nug:opaque-id"]);
 		await type(catalogInput(), "Example Cloud kimi-k3");
 		expect(rows()).toEqual([]);
 	});
@@ -350,6 +428,27 @@ describe("catalog search with real model hooks", () => {
 		expect(rows().join(" ")).not.toContain("disabled:retired");
 	});
 
+	test("summarizes real sources without duplicating pins, and exposes hidden entries on demand", async () => {
+		queryClient.setQueryData(
+			modelCatalogKeys.model("edge:hidden-entry"),
+			description("edge:hidden-entry", "Hidden model"),
+		);
+		await render(<ModelCatalogSection />);
+		expect(rows()).toEqual(["auto:gpt-6-astra", "nug:opaque-id"]);
+		expect(container.querySelector("thead")?.textContent).not.toContain("Reference prices");
+		const checkbox = Array.from(container.querySelectorAll("label")).find(
+			(label) => label.textContent === settingsEn.modelFlow.includeHidden,
+		);
+		const input = container.querySelector<HTMLInputElement>(
+			`[id="${checkbox?.htmlFor ?? checkbox?.getAttribute("for")}"]`,
+		);
+		if (!input) throw new Error("Missing hidden filter");
+		await act(async () => {
+			input.checked = true;
+			input.dispatchEvent(makeEvent("click"));
+		});
+		expect(rows()).toContain("edge:hidden-entry");
+	});
 	test("provider renaming refreshes the index without clearing the query", async () => {
 		await render(<ModelCatalogSection />);
 		await type(catalogInput(), "Example Cloud ultra");

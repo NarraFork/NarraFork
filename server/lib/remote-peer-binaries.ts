@@ -4,9 +4,9 @@ import {
 	REMOTE_PEER_BINARY_MAX_BYTES,
 	REMOTE_PEER_MANIFEST_FILENAME,
 	REMOTE_PEER_PROTOCOL_VERSION,
+	remotePeerCachedFilename,
 	type RemotePeerManifest,
 	type RemotePeerPlatform,
-	remotePeerCachedFilename,
 	resolveRemotePeerPlatform,
 } from "../../shared/remote-peer";
 import {
@@ -18,9 +18,9 @@ import {
 	abortable,
 	captureHelperSource,
 	createDistributionContext,
+	distributionCancellationKey,
 	type DistributionContext,
 	type DistributionFetch,
-	distributionCancellationKey,
 	distributionPath,
 	fetchDistributionAsset,
 	readDistributionJson,

@@ -17,6 +17,10 @@ anchors:
   - frontend/lib/api/context-composition.ts
   - frontend/lib/compact-live-stream.ts
   - server/lib/agent/input-characters.ts
+  - server/lib/agent/__tests__/input-characters.test.ts
+  - server/lib/agent/__tests__/provider-input-characters.test.ts
+  - server/lib/__tests__/context-usage-snapshot.test.ts
+  - server/services/__tests__/narrator-context-composition.test.ts
   - server/lib/agent/tools/context-ask.ts
   - server/services/context-brief-constants.ts
   - server/lib/context-characters.ts
@@ -31,6 +35,7 @@ anchors:
   - shared/context-usage.ts
   - server/services/narrator-conversation-identity.ts
   - server/services/narrator-history-token-estimate.ts
+  - server/lib/agent/__tests__/loop-context-configured-window.test.ts
 keywords:
   - 压缩
   - compact
@@ -52,10 +57,11 @@ keywords:
   - settings.agent.compactMaxRetries
   - 摘要模型
   - 上下文占用
+  - 工具占比
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
+verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
 ---
 # 上下文与压缩
 
@@ -72,7 +78,7 @@ verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。
 - 摘要生成：`narrator-context.ts:narratorContext.generateContextSummary` 取“上次压缩以来”的模型历史，已有 `contextSummary` 时一并带入，避免更早的内容丢失；compressed 分叉用同一个摘要（见 [分叉](fork.md)）。
 - 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数（pins 立即发布）。用量快照（`context_usage_snapshot_json`）在请求期间只留在内存：冻结和流中的 `context_usage` 事件经 `noteNarratorContextUsage` 更新内存里的那份，`getNarratorContextComposition` 优先读它；请求结束（`api_request_end`，`storeNarratorContextUsage` 写最终快照，没有快照时 `flushNarratorContextUsage`）或一次运行结束（orchestrator 的 `finally`）才写库一次，写进侧表 `narrator_context_blobs`（经 `narrator-context-blobs.ts:writeNarratorContextBlobsQuery`，SQLite 与 PG 同一套语句），不写宽表 `narrators`（见[表结构](../data/schema.md)）。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
-- 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估超窗口或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
+- 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估剩余输出空间不足 2048 token 或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
 - ContextBrief（旧名 ContextAsk）的执行在 `context-ask-service.ts:contextAskService.ask`，`mode` 默认 `auto`：先试 primary_cached，再回退摘要模型。
   - primary_cached 复用目标的[缓存前缀分叉](../agent/cached-prefix-fork.md)：锚点要对得上目标当前模型、提供商（活跃会话取内存值，否则解析持久化模型）与 `contextSummary`（`isCachedPrefixAnchorUsable`）；用 `selectMessagesAfterCachedPrefix` 在有界快照里只取锚点 `lastMessageId` 之后的消息拼进只读、禁止调工具的后缀，返回 null（那条消息已被压缩、回退或超出快照）就不用前缀。
   - primary_cached 还要求调用方的执行主体和计费用户都对目标有写和读权限，与 ModelTrace 重放同一锚点的规则相同（`modeltrace-service.ts:requireReadWriteAccess`）；只有读权限时只读持久化消息，走摘要模型。没有单独的凭证归属检查，ModelTrace 也没有。
@@ -83,13 +89,21 @@ verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
   - 摘要模型：对历史做分块 map/reduce，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条，`api_requests` 的 `kind` 也是 `context_brief`。
 
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
+- 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
 - 占用快照有硬上限：序列化超过 16 KiB（`CONTEXT_USAGE_SNAPSHOT_MAX_BYTES`）或输入构成与总量对不上就整体丢弃，读时同样校验（`context-usage-snapshot.ts:boundedContextSnapshot`）；构成分段最多 2048 段，各段字符数之和必须恰好等于总量，否则整组作废（`shared/context-usage.ts:readInputCompositionSegments`）；字符数一律是 UTF-16 `length`，不是 token 或字节（`lib/context-characters.ts`）。类别固定为 system / summary / toolDefinition / user / assistant / reasoning / toolCall / toolResult / attachment / other（`shared/context-composition.ts`）。`context-numeric-cache.ts` 只缓存数值（最多 32 个 actor、8 MiB），从不保留正文。
+- 工具明细：`input-characters.ts` 在计数最终请求时，按连续片段累计同名工具的字符数。定义包括中途加载的工具和 Gemini 分组声明；调用结果按协议工具名或请求内的调用 ID 配对，不按返回顺序猜测。共享包装字符、无法关联的结果仍计入所属类别。
+- 只有请求 pin 的 `segments_json` 携带可选 `tools: [{ name, chars }]`，不含参数、结果正文或调用 ID，不进用量快照与类别总计。`shared/context-usage.ts:readSegmentTools` 限制名称为最多 64 个标识符字符，明细合计不超过所属片段，整份明细预算 112 KiB；缺失或非法明细不影响原有分类。旧 pin 和没有明细的历史统计不补读正文。
 - 上下文变化摘要：`context_update` 行写入时可注册 refiner，用上一行与当前值生成“变了什么”的读者摘要（`context-display-refiners.ts:registerContextDisplayRefiner`）。
 - 压缩状态消息：`status` 为 compacting / compacted / failed；最多保留 10 条历史尝试记录、每条错误文本最多 2000 字符。该历史长度不是重试次数上限。复用旧标记重试时，详情从当前尝试开始计时。
 - 普通、分段标记从等待首段起即可打开详情。`GET /api/narrators/:id/compact/:messageId/live` 用 `streamVersion`、`outputOffset` 和 `thinkingOffset` 续接 SSE。失败请求的草稿会回退，手动换模重跑时清空旧草稿；分段摘要被编辑时只改摘要，保留生成模型。
 - 对话身份：`narrators.api_conversation_id` 由 `claimConversationIdentity` 以 `model_history_revision` 做乐观比对后写入，比对失败报 409 `CONVERSATION_IDENTITY_CHANGED`；须在叙述者变更准入内、任何 provider 请求之前完成，不轮换前缀纪元（`narrator-conversation-identity.ts`）。
   - 比对失败的含义是「这份请求是在一次历史/身份写入之前准备的」，处理是重新准备而不是让这一轮报错：`preparePrefixRequest` 捕获后调用 `adoptRequestIdentity`（`adoptPersistedConversationIdentity`：把库里当前的身份采纳为本会话的写回基线并置 `_resetUpstreamSessionOnNextRequest`，等同协作写入方调用的 `resetActiveUpstreamSession`），再重读历史并重新认领，最多 `CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS`（3）次。叙述者上的重置标记只在 loop 启动时读取，所以轮内重建（`narrator-session.ts:rebuildHistoryForCurrentContext`）发生过采纳时，在返回的 replacement 上带 `resetUpstreamSession: true`，由 `applyHistoryReplacement` 让下一次请求开新的上游会话；每次请求前的 `beforeProviderRequest` 失败时返回 `{ reprepare }`，`loop.ts` 用 `rebuildRequestHistory` 在新的上游会话上重建请求再准入，最多 3 次，没有重建钩子（反思等）或仍失败才抛出。认领本身照旧拒绝发送写入前准备的请求；被替换掉的会话对象（`activeNarrators` 已非本对象）采纳也会拒绝。
-- 压缩后的占用估计：`estimateNarratorBuildHistoryTokens` 用与主循环相同的构建历史与系统提示路径估算下一次请求的 prompt 规模，仅作显示用的临时值，超时 10 秒（`narrator-history-token-estimate.ts`）。
+- 压缩后的占用估计：普通和区段压缩在请求摘要前用 `captureCompactBasis` 保存会话的数字基准。`compactBasis` 优先用运行中、其次用已落库的 `source: "usage"` 快照，以同一次请求的 `occupiedTokens / inputCharacters.totalChars` 得到系数；没有实测配对时每字符按 0.3 token 估算。
+- 最终请求有原生媒体时，`countInputCharacters` 标出 `hasMedia`；输入 token 包含媒体开销，字符数却不含媒体字节，不能把该请求当作文本换算基准。快照不带此标志时沿用原有文本口径。
+- 压缩标记的 `turnUsageJson.compact_basis` 保存换算系数及常驻字符数，符合重测条件的摘要编辑复用它，不复用旧正文的精确 token。窗口按当前会话模型重查；设置版本变化后不用旧运行模型，查询不推进均衡轮询。
+- 历史导入可能没有字符统计。只对保留历史中分段为空的可见 user / assistant 消息，每批按主键在读 Worker 核对原计数列是否为 NULL；缺失就不发布残缺估计。已记录的空分段仍是有效零值。
+- `estimateNarratorBuildHistoryTokens` 用 `liveCharacters` 读取最新压缩点之后的字符统计，而非上次请求冻结的分段。系统提示（不含旧摘要）、工具定义、当前摘要和保留历史各算一次；不重建模型请求，不读图片字节。扫描截断不发布部分估计。估算只用于展示，预算 10 秒（编辑摘要后 5 秒）。
+- 主模型压缩只用能分离出的正文输出 token 替换新摘要本身的换算值，追加的紧急提示仍按字符计。`primarySummaryTokens` 对 OpenAI 协议扣除已知推理数，Gemini 的候选正文数不再扣；推理消耗无法分离时按字符估算。摘要请求的输入占用不作压缩后百分比。
 - 摘要模型不可用：轻量 runtime 设置接口的 `summaryModelAvailable === false` 且已配置摘要模型时，管理员会看到摘要模型选择弹窗；非管理员或向导未完成时不弹（`frontend/components/settings/SummaryModelPickerHost.tsx`、`SummaryModelPickerModal.tsx`）。
 - `ContextBrief` 工具（`lib/agent/tools/context-ask.ts`；旧名 `ContextAsk` 的历史卡片和策略名单照常识别）：异步、只读，不给目标发消息、不唤醒、不中断、不改它的上下文。最多 8 个问题、每个 ≤ 2000 字符、合计 ≤ 8000 字符，不传问题则给状态简报。
   - `contextAskService.startAsync` 建一条命令前缀为 `[context-brief]` 的后台 Bash 任务（`context-brief-constants.ts`），立刻返回任务别名；结果作为任务通知进调用方收件箱，Stop 可取消。

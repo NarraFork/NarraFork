@@ -17,6 +17,7 @@ import {
 	NarratorDockProvider,
 	useNarratorDockContext,
 } from "../dock/NarratorDockContext";
+import { uiPreviewPanelId } from "../panels/panel-kind";
 import { DEFAULT_DIRECTOR_STATE, serializeWorkspaceLayout } from "./dockview-layout";
 import { PANEL_COMPONENT, type WorkspacePanelParams } from "./panel-types";
 import {
@@ -365,229 +366,240 @@ function serializedLayout(): SerializedDockview {
 describe("real workspace Dockview resource lifecycle", () => {
 	const firstCollisionPath = "/repo/collide-1f7f9218.txt";
 	const secondCollisionPath = "/repo/collide-08c374cf.txt";
-	test.each([
-		2, 3,
-	])("first open with %s narrator groups floats without resizing the grid or premature native-event pin", async (count) => {
-		await mountWorkspace(count);
-		const before = gridSizes();
-		const grid = structuredClone(api.toJSON().grid);
-		const events = layoutEvents;
-		const opens = [
-			() => store.openToolPanel("n0", "terminal"),
-			() => store.openFilePanel("n0", "/repo/a.ts"),
-			() => store.openSubagentPanel("n0", "child"),
-			() => store.openKnowledgePanel("n0", "entry"),
-			() => openPlugin("n0"),
-		];
-		for (const open of opens) {
-			await change(open);
-			expect(gridSizes()).toEqual(before);
-			expect(api.toJSON().grid).toEqual(grid);
-			expect(api.activePanel?.api.location.type).toBe("floating");
-			expect(store.isTemporary(api.activePanel?.id ?? "")).toBe(true);
-		}
-		expect(layoutEvents).toBeGreaterThan(events);
-		expect(store.getTemporaryPanelIds().size).toBe(5);
-		expect(api.toJSON().floatingGroups).toHaveLength(5);
-		expect(
-			new Set(
-				api.panels.filter((panel) => store.isTemporary(panel.id)).map((panel) => panel.group.id),
-			).size,
-		).toBe(5);
-		for (const panel of api.panels.filter((panel) => store.isTemporary(panel.id))) {
-			expect(panel.group.panels).toEqual([panel]);
-			expect(panel.group.header.hidden).toBe(true);
-			// Each native group still owns its renderer; only the current managed
-			// preview is exposed above the workspace, without unmounting siblings.
-			expect(panel.api.isVisible).toBe(true);
-			expect(store.isActivePreview(panel.id)).toBe(panel === api.activePanel);
+	const preview = { narratorId: "child", toolUseId: "use/one", toolCallId: "call-1" };
+	const previewId = (hostNarratorId: string) =>
+		uiPreviewPanelId({ panelType: "ui-preview", hostNarratorId, ...preview });
+	test.each([2, 3])(
+		"first open with %s narrator groups floats without resizing the grid or premature native-event pin",
+		async (count) => {
+			await mountWorkspace(count);
+			const before = gridSizes();
+			const grid = structuredClone(api.toJSON().grid);
+			const events = layoutEvents;
+			const opens = [
+				() => store.openToolPanel("n0", "terminal"),
+				() => store.openFilePanel("n0", "/repo/a.ts"),
+				() => store.openSubagentPanel("n0", "child"),
+				() => store.openKnowledgePanel("n0", "entry"),
+				() => openPlugin("n0"),
+			];
+			for (const open of opens) {
+				await change(open);
+				expect(gridSizes()).toEqual(before);
+				expect(api.toJSON().grid).toEqual(grid);
+				expect(api.activePanel?.api.location.type).toBe("floating");
+				expect(store.isTemporary(api.activePanel?.id ?? "")).toBe(true);
+			}
+			expect(layoutEvents).toBeGreaterThan(events);
+			expect(store.getTemporaryPanelIds().size).toBe(5);
+			expect(api.toJSON().floatingGroups).toHaveLength(5);
 			expect(
-				panel.group.element
-					.closest(".dv-resize-container")
-					?.classList.contains("workspace-resource-inactive-preview"),
-			).toBe(panel !== api.activePanel);
-		}
-		expect(reveals).toBe(0);
-		for (let index = 0; index < count; index++)
-			expect(api.getPanel(`n${index}`)?.api.isVisible).toBe(true);
-	});
+				new Set(
+					api.panels.filter((panel) => store.isTemporary(panel.id)).map((panel) => panel.group.id),
+				).size,
+			).toBe(5);
+			for (const panel of api.panels.filter((panel) => store.isTemporary(panel.id))) {
+				expect(panel.group.panels).toEqual([panel]);
+				expect(panel.group.header.hidden).toBe(true);
+				// Each native group still owns its renderer; only the current managed
+				// preview is exposed above the workspace, without unmounting siblings.
+				expect(panel.api.isVisible).toBe(true);
+				expect(store.isActivePreview(panel.id)).toBe(panel === api.activePanel);
+				expect(
+					panel.group.element
+						.closest(".dv-resize-container")
+						?.classList.contains("workspace-resource-inactive-preview"),
+				).toBe(panel !== api.activePanel);
+			}
+			expect(reveals).toBe(0);
+			for (let index = 0; index < count; index++)
+				expect(api.getPanel(`n${index}`)?.api.isVisible).toBe(true);
+		},
+	);
 
 	test.each([
 		["non-colliding", "/repo/a.ts", "/repo/b.ts"],
 		// These distinct, equal-length paths collide in the legacy panel-id hash.
 		["hash-colliding", "/repo/collide-1f7f9218.txt", "/repo/collide-08c374cf.txt"],
-	])("opening %s files preserves both resources and the first instance", async (_kind, firstPath, secondPath) => {
-		await mountWorkspace();
-		await change(() => store.openFilePanel("n0", firstPath));
-		const first = requiredPanel(workspaceFilePanelId("n0", firstPath));
-		const firstParams = first.params;
-		const firstNode = content(first.id);
-		const firstInstance = firstNode.getAttribute("data-instance");
+	])(
+		"opening %s files preserves both resources and the first instance",
+		async (_kind, firstPath, secondPath) => {
+			await mountWorkspace();
+			await change(() => store.openFilePanel("n0", firstPath));
+			const first = requiredPanel(workspaceFilePanelId("n0", firstPath));
+			const firstParams = first.params;
+			const firstNode = content(first.id);
+			const firstInstance = firstNode.getAttribute("data-instance");
 
-		await change(() => store.openFilePanel("n0", secondPath));
-		const files = api.panels.filter((panel) => panel.params?.panelType === "file");
-		const second = files.find((panel) => panel.params?.filePath === secondPath);
-		expect({
-			filePanelCount: files.length,
-			firstFilePath: first.params?.filePath,
-			firstParamsUnchanged: first.params === firstParams,
-			activeFilePath: api.activePanel?.params?.filePath,
-		}).toEqual({
-			filePanelCount: 2,
-			firstFilePath: firstPath,
-			firstParamsUnchanged: true,
-			activeFilePath: secondPath,
-		});
-		expect(api.getPanel(first.id)).toBe(first);
-		expect(content(first.id)).toBe(firstNode);
-		expect(content(first.id).getAttribute("data-instance")).toBe(firstInstance);
-		expect(mounts.get(first.id)).toBe(1);
-		expect(cleanups.get(first.id) ?? 0).toBe(0);
-		expect(second).toBeDefined();
-		expect(api.activePanel).toBe(second);
-	});
+			await change(() => store.openFilePanel("n0", secondPath));
+			const files = api.panels.filter((panel) => panel.params?.panelType === "file");
+			const second = files.find((panel) => panel.params?.filePath === secondPath);
+			expect({
+				filePanelCount: files.length,
+				firstFilePath: first.params?.filePath,
+				firstParamsUnchanged: first.params === firstParams,
+				activeFilePath: api.activePanel?.params?.filePath,
+			}).toEqual({
+				filePanelCount: 2,
+				firstFilePath: firstPath,
+				firstParamsUnchanged: true,
+				activeFilePath: secondPath,
+			});
+			expect(api.getPanel(first.id)).toBe(first);
+			expect(content(first.id)).toBe(firstNode);
+			expect(content(first.id).getAttribute("data-instance")).toBe(firstInstance);
+			expect(mounts.get(first.id)).toBe(1);
+			expect(cleanups.get(first.id) ?? 0).toBe(0);
+			expect(second).toBeDefined();
+			expect(api.activePanel).toBe(second);
+		},
+	);
 
-	test.each([
-		"workspace",
-		"focus",
-	] as const)("%s file opener retains colliding panels and reuses each on repeated navigation", async (surface) => {
-		const focus = surface === "focus" ? await mountFocus() : null;
-		if (!focus) await mountWorkspace();
-		const open = (path: string) =>
-			focus ? focus.openFilePanel?.(path) : store.openFilePanel("n0", path);
-		await change(() => open(firstCollisionPath));
-		const first = api.activePanel;
-		if (!first) throw new Error("missing first file");
-		const firstParams = first.params;
-		const firstNode = content(first.id);
-		await change(() => open(secondCollisionPath));
-		const second = api.activePanel;
-		expect(second === first).toBe(false);
-		expect(first.params).toBe(firstParams);
-		expect(content(first.id)).toBe(firstNode);
-		for (const [path, panel] of [
-			[firstCollisionPath, first],
-			[secondCollisionPath, second],
-		] as const) {
-			await change(() => open(path));
-			expect(api.activePanel).toBe(panel);
-			expect(api.panels.filter((item) => item.params?.panelType === "file")).toHaveLength(2);
-		}
-		expect(content(first.id)).toBe(firstNode);
-		expect(mounts.get(first.id)).toBe(1);
-	});
+	test.each(["workspace", "focus"] as const)(
+		"%s file opener retains colliding panels and reuses each on repeated navigation",
+		async (surface) => {
+			const focus = surface === "focus" ? await mountFocus() : null;
+			if (!focus) await mountWorkspace();
+			const open = (path: string) =>
+				focus ? focus.openFilePanel?.(path) : store.openFilePanel("n0", path);
+			await change(() => open(firstCollisionPath));
+			const first = api.activePanel;
+			if (!first) throw new Error("missing first file");
+			const firstParams = first.params;
+			const firstNode = content(first.id);
+			await change(() => open(secondCollisionPath));
+			const second = api.activePanel;
+			expect(second === first).toBe(false);
+			expect(first.params).toBe(firstParams);
+			expect(content(first.id)).toBe(firstNode);
+			for (const [path, panel] of [
+				[firstCollisionPath, first],
+				[secondCollisionPath, second],
+			] as const) {
+				await change(() => open(path));
+				expect(api.activePanel).toBe(panel);
+				expect(api.panels.filter((item) => item.params?.panelType === "file")).toHaveLength(2);
+			}
+			expect(content(first.id)).toBe(firstNode);
+			expect(mounts.get(first.id)).toBe(1);
+		},
+	);
 
-	test.each([
-		"legacy",
-		"suffix",
-		"arbitrary",
-	] as const)("workspace file opener reuses a matching %s panel before allocating an id", async (kind) => {
-		await mountWorkspace();
-		const canonical = workspaceFilePanelId("n0", firstCollisionPath);
-		const id = kind === "legacy" ? canonical : kind === "suffix" ? `${canonical}-7` : "saved-file";
-		await change(() =>
-			api.addPanel({
-				id,
-				component: PANEL_COMPONENT.file,
-				params: {
-					panelType: "file",
-					filePath: firstCollisionPath,
-					...(kind === "legacy" ? {} : { hostNarratorId: "n0", fileNarratorId: "n0" }),
-				},
-			}),
-		);
-		const existing = requiredPanel(id);
-		const node = content(id);
-		await change(() => store.openFilePanel("n0", firstCollisionPath));
-		expect(api.activePanel === existing).toBe(true);
-		expect(api.panels.filter((item) => item.params?.panelType === "file")).toHaveLength(1);
-		expect(existing.params?.hostNarratorId).toBe("n0");
-		expect(existing.params?.deviceId).toBe("local");
-		expect(content(id)).toBe(node);
-	});
+	test.each(["legacy", "suffix", "arbitrary"] as const)(
+		"workspace file opener reuses a matching %s panel before allocating an id",
+		async (kind) => {
+			await mountWorkspace();
+			const canonical = workspaceFilePanelId("n0", firstCollisionPath);
+			const id =
+				kind === "legacy" ? canonical : kind === "suffix" ? `${canonical}-7` : "saved-file";
+			await change(() =>
+				api.addPanel({
+					id,
+					component: PANEL_COMPONENT.file,
+					params: {
+						panelType: "file",
+						filePath: firstCollisionPath,
+						...(kind === "legacy" ? {} : { hostNarratorId: "n0", fileNarratorId: "n0" }),
+					},
+				}),
+			);
+			const existing = requiredPanel(id);
+			const node = content(id);
+			await change(() => store.openFilePanel("n0", firstCollisionPath));
+			expect(api.activePanel === existing).toBe(true);
+			expect(api.panels.filter((item) => item.params?.panelType === "file")).toHaveLength(1);
+			expect(existing.params?.hostNarratorId).toBe("n0");
+			expect(existing.params?.deviceId).toBe("local");
+			expect(content(id)).toBe(node);
+		},
+	);
 
-	test.each([
-		"foreign-hostless",
-		"colliding-hostless",
-		"non-file",
-	] as const)("workspace file opener preserves an occupied %s legacy id", async (kind) => {
-		await mountWorkspace();
-		const id = workspaceFilePanelId(kind === "foreign-hostless" ? "n1" : "n0", firstCollisionPath);
-		const original =
-			kind === "non-file"
-				? { panelType: "knowledge", hostNarratorId: "n0", entryId: "entry", scope: "global" }
-				: { panelType: "file", filePath: firstCollisionPath };
-		await change(() =>
-			api.addPanel({
-				id,
-				component: kind === "non-file" ? PANEL_COMPONENT.knowledge : PANEL_COMPONENT.file,
-				params: original,
-			}),
-		);
+	test.each(["foreign-hostless", "colliding-hostless", "non-file"] as const)(
+		"workspace file opener preserves an occupied %s legacy id",
+		async (kind) => {
+			await mountWorkspace();
+			const id = workspaceFilePanelId(
+				kind === "foreign-hostless" ? "n1" : "n0",
+				firstCollisionPath,
+			);
+			const original =
+				kind === "non-file"
+					? { panelType: "knowledge", hostNarratorId: "n0", entryId: "entry", scope: "global" }
+					: { panelType: "file", filePath: firstCollisionPath };
+			await change(() =>
+				api.addPanel({
+					id,
+					component: kind === "non-file" ? PANEL_COMPONENT.knowledge : PANEL_COMPONENT.file,
+					params: original,
+				}),
+			);
 
-		const occupied = requiredPanel(id);
-		const params = occupied.params;
-		const path = kind === "foreign-hostless" ? firstCollisionPath : secondCollisionPath;
-		await change(() => store.openFilePanel("n0", path));
-		expect(occupied.params === params).toBe(true);
-		expect(api.activePanel).not.toBe(occupied);
-		expect(api.activePanel?.params).toMatchObject({
-			panelType: "file",
-			hostNarratorId: "n0",
-			filePath: path,
-		});
-	});
+			const occupied = requiredPanel(id);
+			const params = occupied.params;
+			const path = kind === "foreign-hostless" ? firstCollisionPath : secondCollisionPath;
+			await change(() => store.openFilePanel("n0", path));
+			expect(occupied.params === params).toBe(true);
+			expect(api.activePanel).not.toBe(occupied);
+			expect(api.activePanel?.params).toMatchObject({
+				panelType: "file",
+				hostNarratorId: "n0",
+				filePath: path,
+			});
+		},
+	);
 
-	test.each([
-		"legacy",
-		"stale-host",
-		"arbitrary",
-	] as const)("focus file opener reuses a restored %s panel in the current context", async (kind) => {
-		const focus = await mountFocus();
-		const id = kind === "arbitrary" ? "saved-focus-file" : fileDockPanelId(firstCollisionPath);
-		await change(() =>
-			api.addPanel({
-				id,
-				component: "file",
-				params: {
-					panelType: "file",
-					filePath: firstCollisionPath,
-					...(kind === "stale-host" ? { hostNarratorId: "previous-owner" } : {}),
-				},
-			}),
-		);
-		const existing = requiredPanel(id);
-		await change(() => focus.openFilePanel?.(firstCollisionPath));
-		expect(api.activePanel === existing).toBe(true);
-		expect(existing.params?.hostNarratorId).toBe("n0");
-		expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(1);
-	});
+	test.each(["legacy", "stale-host", "arbitrary"] as const)(
+		"focus file opener reuses a restored %s panel in the current context",
+		async (kind) => {
+			const focus = await mountFocus();
+			const id = kind === "arbitrary" ? "saved-focus-file" : fileDockPanelId(firstCollisionPath);
+			await change(() =>
+				api.addPanel({
+					id,
+					component: "file",
+					params: {
+						panelType: "file",
+						filePath: firstCollisionPath,
+						...(kind === "stale-host" ? { hostNarratorId: "previous-owner" } : {}),
+					},
+				}),
+			);
+			const existing = requiredPanel(id);
+			await change(() => focus.openFilePanel?.(firstCollisionPath));
+			expect(api.activePanel === existing).toBe(true);
+			expect(existing.params?.hostNarratorId).toBe("n0");
+			expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(1);
+		},
+	);
 
 	test.each([
 		["device", { deviceId: "" }],
 		["authority", { fileNarratorId: "" }],
-	] as const)("workspace file opener keeps empty %s distinct from defaults", async (_name, identity) => {
-		await mountWorkspace();
-		const id = workspaceFilePanelId("n0", firstCollisionPath);
-		await change(() =>
-			api.addPanel({
-				id,
-				component: PANEL_COMPONENT.file,
-				params: {
-					panelType: "file",
-					hostNarratorId: "n0",
-					filePath: firstCollisionPath,
-					...identity,
-				},
-			}),
-		);
-		const existing = requiredPanel(id);
-		const params = existing.params;
-		await change(() => store.openFilePanel("n0", firstCollisionPath));
-		expect(existing.params === params).toBe(true);
-		expect(api.activePanel === existing).toBe(false);
-		expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(2);
-	});
+	] as const)(
+		"workspace file opener keeps empty %s distinct from defaults",
+		async (_name, identity) => {
+			await mountWorkspace();
+			const id = workspaceFilePanelId("n0", firstCollisionPath);
+			await change(() =>
+				api.addPanel({
+					id,
+					component: PANEL_COMPONENT.file,
+					params: {
+						panelType: "file",
+						hostNarratorId: "n0",
+						filePath: firstCollisionPath,
+						...identity,
+					},
+				}),
+			);
+			const existing = requiredPanel(id);
+			const params = existing.params;
+			await change(() => store.openFilePanel("n0", firstCollisionPath));
+			expect(existing.params === params).toBe(true);
+			expect(api.activePanel === existing).toBe(false);
+			expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(2);
+		},
+	);
 
 	test("restoring a colliding temporary file preserves durable params and the actual active preview id", async () => {
 		await mountWorkspace();
@@ -624,69 +636,71 @@ describe("real workspace Dockview resource lifecycle", () => {
 		{ capturedReference: false, capturedConfirmation: false },
 		{ capturedReference: true, capturedConfirmation: false },
 		{ capturedReference: false, capturedConfirmation: true },
-	])("layout rebuild merges sticky file flags into a reused durable panel: %j", async ({
-		capturedReference,
-		capturedConfirmation,
-	}) => {
-		await mountWorkspace();
-		const filePath = "/repo/shared.ts";
-		await change(() =>
-			store.openFilePanel("n0", filePath, "Captured", {
-				deviceId: "remote",
-				fileNarratorId: "reader",
-				selection: selection(3),
-				referenceOrigin: capturedReference,
-			}),
-		);
-		const preview = api.activePanel;
-		if (!preview) throw new Error("missing temporary file");
-		await change(() => preview.api.updateParameters({ largeFileConfirmed: capturedConfirmation }));
-		const captured = store.captureTemporaryResources();
-		const durableId = "saved-file-with-another-id";
-		await change(() =>
-			api.addPanel({
-				id: durableId,
-				component: PANEL_COMPONENT.file,
-				title: "Durable title",
-				params: {
-					panelType: "file",
-					hostNarratorId: "n0",
-					filePath,
+	])(
+		"layout rebuild merges sticky file flags into a reused durable panel: %j",
+		async ({ capturedReference, capturedConfirmation }) => {
+			await mountWorkspace();
+			const filePath = "/repo/shared.ts";
+			await change(() =>
+				store.openFilePanel("n0", filePath, "Captured", {
 					deviceId: "remote",
 					fileNarratorId: "reader",
-					fileName: "Durable",
-					selection: selection(8),
-					highlightRequestId: "durable-highlight",
-					referenceOrigin: !capturedReference,
-					largeFileConfirmed: !capturedConfirmation,
-				},
-			}),
-		);
-		const saved = serializedLayout();
-		await change(() => api.fromJSON(saved));
-		expect(api.getPanel(preview.id)).toBeUndefined();
-		expect(store.getTemporaryPanelIds().size).toBe(0);
-		const durable = requiredPanel(durableId);
-		const params = { ...durable.params };
-		const node = content(durableId);
-		await change(() => requiredPanel("n1").api.setActive());
-		for (let attempt = 0; attempt < 2; attempt++) {
-			await change(() => store.restoreTemporaryResources(captured));
-			expect(requiredPanel(durableId)).toBe(durable);
-			expect(content(durableId)).toBe(node);
-			expect(durable.params).toEqual({
-				...params,
-				referenceOrigin: true,
-				largeFileConfirmed: true,
-			});
-			expect(durable.api.title).toBe("Durable title");
+					selection: selection(3),
+					referenceOrigin: capturedReference,
+				}),
+			);
+			const preview = api.activePanel;
+			if (!preview) throw new Error("missing temporary file");
+			await change(() =>
+				preview.api.updateParameters({ largeFileConfirmed: capturedConfirmation }),
+			);
+			const captured = store.captureTemporaryResources();
+			const durableId = "saved-file-with-another-id";
+			await change(() =>
+				api.addPanel({
+					id: durableId,
+					component: PANEL_COMPONENT.file,
+					title: "Durable title",
+					params: {
+						panelType: "file",
+						hostNarratorId: "n0",
+						filePath,
+						deviceId: "remote",
+						fileNarratorId: "reader",
+						fileName: "Durable",
+						selection: selection(8),
+						highlightRequestId: "durable-highlight",
+						referenceOrigin: !capturedReference,
+						largeFileConfirmed: !capturedConfirmation,
+					},
+				}),
+			);
+			const saved = serializedLayout();
+			await change(() => api.fromJSON(saved));
 			expect(api.getPanel(preview.id)).toBeUndefined();
-			expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(1);
-			expect(store.isTemporary(durableId)).toBe(false);
-			expect(store.isActivePreview(durableId)).toBe(false);
-			expect(api.activePanel).toBe(requiredPanel("n1"));
-		}
-	});
+			expect(store.getTemporaryPanelIds().size).toBe(0);
+			const durable = requiredPanel(durableId);
+			const params = { ...durable.params };
+			const node = content(durableId);
+			await change(() => requiredPanel("n1").api.setActive());
+			for (let attempt = 0; attempt < 2; attempt++) {
+				await change(() => store.restoreTemporaryResources(captured));
+				expect(requiredPanel(durableId)).toBe(durable);
+				expect(content(durableId)).toBe(node);
+				expect(durable.params).toEqual({
+					...params,
+					referenceOrigin: true,
+					largeFileConfirmed: true,
+				});
+				expect(durable.api.title).toBe("Durable title");
+				expect(api.getPanel(preview.id)).toBeUndefined();
+				expect(api.panels.filter((panel) => panel.params?.panelType === "file")).toHaveLength(1);
+				expect(store.isTemporary(durableId)).toBe(false);
+				expect(store.isActivePreview(durableId)).toBe(false);
+				expect(api.activePanel).toBe(requiredPanel("n1"));
+			}
+		},
+	);
 
 	test("restoring a temporary file retains its free captured suffix", async () => {
 		await mountWorkspace();
@@ -765,87 +779,86 @@ describe("real workspace Dockview resource lifecycle", () => {
 		expect(reveals).toBe(1);
 	});
 
-	test.each([
-		"durable",
-		"temporary",
-	] as const)("mixed floating group with %s restores native tabs instead of hiding other members", async (kind) => {
-		await mountWorkspace();
-		await change(() => store.openToolPanel("n0", "terminal"));
-		const id = workspaceToolPanelId("n0", "terminal");
-		const resource = requiredPanel(id);
-		const group = resource.group;
-		expect(group.header.hidden).toBe(true);
-		if (kind === "temporary") await change(() => store.openFilePanel("n0", "/repo/mixed.ts"));
-		const companion =
-			kind === "durable"
-				? requiredPanel("n0")
-				: requiredPanel(workspaceFilePanelId("n0", "/repo/mixed.ts"));
-		await change(() => companion.api.moveTo({ group, position: "center" }));
-		expect(group.panels).toContain(resource);
-		expect(group.panels).toContain(companion);
-		expect(group.header.hidden).toBe(false);
-		expect(store.isManagedPreview(id)).toBe(false);
-		expect(group.element.classList.contains("workspace-resource-floating-group")).toBe(false);
-		expect(
-			api.toJSON().floatingGroups?.find((entry) => entry.data?.id === group.id)?.data?.hideHeader ??
-				false,
-		).toBe(false);
-		if (kind === "durable") {
-			const saved = serializedLayout();
-			const savedGroup = saved.floatingGroups?.find((entry) => entry.data?.views.includes("n0"));
-			expect(savedGroup?.data?.views).toEqual(["n0"]);
-			expect(savedGroup?.data?.hideHeader ?? false).toBe(false);
-			await change(() => api.fromJSON(saved));
-			expect(requiredPanel("n0").group.header.hidden).toBe(false);
-			expect(requiredPanel("n0").api.isVisible).toBe(true);
-		}
-	});
+	test.each(["durable", "temporary"] as const)(
+		"mixed floating group with %s restores native tabs instead of hiding other members",
+		async (kind) => {
+			await mountWorkspace();
+			await change(() => store.openToolPanel("n0", "terminal"));
+			const id = workspaceToolPanelId("n0", "terminal");
+			const resource = requiredPanel(id);
+			const group = resource.group;
+			expect(group.header.hidden).toBe(true);
+			if (kind === "temporary") await change(() => store.openFilePanel("n0", "/repo/mixed.ts"));
+			const companion =
+				kind === "durable"
+					? requiredPanel("n0")
+					: requiredPanel(workspaceFilePanelId("n0", "/repo/mixed.ts"));
+			await change(() => companion.api.moveTo({ group, position: "center" }));
+			expect(group.panels).toContain(resource);
+			expect(group.panels).toContain(companion);
+			expect(group.header.hidden).toBe(false);
+			expect(store.isManagedPreview(id)).toBe(false);
+			expect(group.element.classList.contains("workspace-resource-floating-group")).toBe(false);
+			expect(
+				api.toJSON().floatingGroups?.find((entry) => entry.data?.id === group.id)?.data
+					?.hideHeader ?? false,
+			).toBe(false);
+			if (kind === "durable") {
+				const saved = serializedLayout();
+				const savedGroup = saved.floatingGroups?.find((entry) => entry.data?.views.includes("n0"));
+				expect(savedGroup?.data?.views).toEqual(["n0"]);
+				expect(savedGroup?.data?.hideHeader ?? false).toBe(false);
+				await change(() => api.fromJSON(saved));
+				expect(requiredPanel("n0").group.header.hidden).toBe(false);
+				expect(requiredPanel("n0").api.isVisible).toBe(true);
+			}
+		},
+	);
 
-	test.each([
-		"active",
-		"pin",
-		"close",
-	] as const)("temporary capture/restore retains %s preview state without resurrecting hidden resources", async (action) => {
-		await mountWorkspace();
-		await change(() => {
-			store.openToolPanel("n0", "terminal");
-			store.openToolPanel("n0", "browser");
-		});
-		const a = workspaceToolPanelId("n0", "terminal");
-		const b = workspaceToolPanelId("n0", "browser");
-		expect(store.isActivePreview(a)).toBe(false);
-		expect(store.isActivePreview(b)).toBe(true);
-		if (action === "pin") await change(() => store.pinResource(b));
-		else if (action === "close") await change(() => requiredPanel(b).api.close());
-		const captured = store.captureTemporaryResources();
-		expect(captured.filter((entry) => entry.wasActive).map((entry) => entry.id)).toEqual(
-			action === "active" ? [b] : [],
-		);
-		const saved = serializedLayout();
-		await change(() => api.fromJSON(saved));
-		await change(() => store.restoreTemporaryResources(captured));
-		expect(store.isActivePreview(a)).toBe(false);
-		expect(store.isActivePreview(b)).toBe(action === "active");
-		expect(
-			requiredPanel(a)
-				.group.element.closest(".dv-resize-container")
-				?.classList.contains("workspace-resource-inactive-preview"),
-		).toBe(true);
-		const restored = requiredPanel(a);
-		const restoredNode = content(a);
-		await change(() => {
-			if (action === "close") store.toggleToolPanel("n0", "terminal");
-			else store.openToolPanel("n0", "terminal");
-		});
-		expect(requiredPanel(a)).toBe(restored);
-		expect(content(a)).toBe(restoredNode);
-		expect(store.isActivePreview(a)).toBe(true);
-		expect(
-			requiredPanel(a)
-				.group.element.closest(".dv-resize-container")
-				?.classList.contains("workspace-resource-inactive-preview"),
-		).toBe(false);
-	});
+	test.each(["active", "pin", "close"] as const)(
+		"temporary capture/restore retains %s preview state without resurrecting hidden resources",
+		async (action) => {
+			await mountWorkspace();
+			await change(() => {
+				store.openToolPanel("n0", "terminal");
+				store.openToolPanel("n0", "browser");
+			});
+			const a = workspaceToolPanelId("n0", "terminal");
+			const b = workspaceToolPanelId("n0", "browser");
+			expect(store.isActivePreview(a)).toBe(false);
+			expect(store.isActivePreview(b)).toBe(true);
+			if (action === "pin") await change(() => store.pinResource(b));
+			else if (action === "close") await change(() => requiredPanel(b).api.close());
+			const captured = store.captureTemporaryResources();
+			expect(captured.filter((entry) => entry.wasActive).map((entry) => entry.id)).toEqual(
+				action === "active" ? [b] : [],
+			);
+			const saved = serializedLayout();
+			await change(() => api.fromJSON(saved));
+			await change(() => store.restoreTemporaryResources(captured));
+			expect(store.isActivePreview(a)).toBe(false);
+			expect(store.isActivePreview(b)).toBe(action === "active");
+			expect(
+				requiredPanel(a)
+					.group.element.closest(".dv-resize-container")
+					?.classList.contains("workspace-resource-inactive-preview"),
+			).toBe(true);
+			const restored = requiredPanel(a);
+			const restoredNode = content(a);
+			await change(() => {
+				if (action === "close") store.toggleToolPanel("n0", "terminal");
+				else store.openToolPanel("n0", "terminal");
+			});
+			expect(requiredPanel(a)).toBe(restored);
+			expect(content(a)).toBe(restoredNode);
+			expect(store.isActivePreview(a)).toBe(true);
+			expect(
+				requiredPanel(a)
+					.group.element.closest(".dv-resize-container")
+					?.classList.contains("workspace-resource-inactive-preview"),
+			).toBe(false);
+		},
+	);
 
 	test("native drag into a grid reconciles as pin without replacing the renderer", async () => {
 		await mountWorkspace();
@@ -920,6 +933,63 @@ describe("real workspace Dockview resource lifecycle", () => {
 			);
 			expect(store.getSnapshot(owner).openToolTypes.has("terminal")).toBe(true);
 		}
+	});
+
+	test("GenUI resource identity follows its host, not its source or the active grid cell", async () => {
+		expect(store.openUiPreviewPanel("n0", preview)).toBe(false);
+		await mountWorkspace();
+		expect(store.openUiPreviewPanel("missing", preview)).toBe(false);
+		expect(store.openUiPreviewPanel("n0", { ...preview, toolCallId: "" })).toBe(false);
+		const target = {
+			...preview,
+			hostNarratorId: "n1",
+			title: "private title",
+			source: "private source",
+			draft: "private draft",
+		};
+		await change(() => {
+			expect(store.openUiPreviewPanel("n0", target)).toBe(true);
+			store.openUiPreviewPanel("n0", { ...preview, toolCallId: "call-2" });
+			store.openUiPreviewPanel("n1", preview);
+		});
+		const id = previewId("n0");
+		const panel = requiredPanel(id);
+		const params = { panelType: "ui-preview", hostNarratorId: "n0", ...preview };
+		expect(panel.params).toEqual(params);
+		expect(panel.api.title).toBe("GenUI");
+		expect(store.getTemporaryPanelIds().size).toBe(3);
+		expect(Object.keys(serializedLayout().panels).sort()).toEqual(["n0", "n1"]);
+		await change(() => store.openUiPreviewPanel("n0", preview));
+		expect(api.activePanel).toBe(panel);
+		expect(store.isActivePreview(id)).toBe(true);
+		expect(store.getSnapshot("n0").openToolTypes.size).toBe(0);
+
+		// A native drop pins the existing instance. Only identifiers survive persistence.
+		await change(() => panel.api.moveTo({ group: requiredPanel("n1").group, position: "center" }));
+		expect(store.isTemporary(id)).toBe(false);
+		expect(requiredPanel(id)).toBe(panel);
+		await change(() => {
+			panel.api.setTitle(target.title);
+			panel.api.updateParameters({ ...target, ...params });
+		});
+		const saved = serializedLayout();
+		expect(saved.panels[id].params).toEqual(params);
+		expect(saved.panels[id].title).toBe("GenUI");
+		expect(saved.panels[id].tabComponent).toBe("workspace-resource");
+		expect(saved.panels[id].renderer).toBe("always");
+		expect(JSON.stringify(saved)).not.toContain("private");
+		const temporary = store.captureTemporaryResources();
+		await change(() => api.fromJSON(saved));
+		await change(() => store.restoreTemporaryResources(temporary));
+		await change(() => store.openUiPreviewPanel("n0", preview));
+		expect(api.activePanel?.id).toBe(id);
+		expect(api.panels).toHaveLength(5);
+		expect(store.isTemporary(id)).toBe(false);
+		await change(() => requiredPanel("n0").api.close());
+		await change();
+		expect(api.getPanel(id)).toBeUndefined();
+		expect(store.getTemporaryPanelIds()).toEqual(new Set([previewId("n1")]));
+		expect(api.panels).toHaveLength(2);
 	});
 
 	test("file identity distinguishes device, child narrator and tool execution without duplicating a repeat", async () => {
@@ -1121,43 +1191,43 @@ describe("real workspace Dockview resource lifecycle", () => {
 		expect(gridSizes()).toHaveLength(1);
 	});
 
-	test.each([
-		"browser",
-		"subagent",
-	] as const)("Director %s opener uses its host, not the hidden grid's last pinned resource", async (kind) => {
-		await mountWorkspace(3);
-		await change(() => store.openFilePanel("n0", "/repo/pinned.ts"));
-		const pinnedId = workspaceFilePanelId("n0", "/repo/pinned.ts");
-		await change(() =>
-			expect(store.pinResource(pinnedId, requiredPanel("n1").group.id)).toBe(true),
-		);
-		const pinned = requiredPanel(pinnedId);
-		expect(api.activePanel).toBe(pinned);
-		expect(pinned.group).toBe(requiredPanel("n1").group);
-		await change(() => store.setDirectorActive(true));
-		expect(api.activePanel).toBe(pinned);
-		const before = gridSizes();
-		await change(() => {
-			if (kind === "browser") store.openToolPanel("n0", "browser");
-			else store.openSubagentPanel("n0", "child");
-		});
-		const id =
-			kind === "browser"
-				? workspaceToolPanelId("n0", "browser")
-				: workspaceSubagentPanelId("n0", "child");
-		const targets = store.getPinTargets(id);
-		expect(targets[0].group).toBe(requiredPanel("n1").group);
-		expect(targets.some((target) => target.group === requiredPanel("n0").group)).toBe(false);
-		expect(
-			store.captureTemporaryResources().find((resource) => resource.id === id)?.origin
-				.sourcePanelId,
-		).toBe("n0");
-		expect(requiredPanel(id).api.location.type).toBe("floating");
-		expect(store.getDirectorActive()).toBe(true);
-		expect(gridSizes()).toEqual(before);
-	});
+	test.each(["browser", "subagent"] as const)(
+		"Director %s opener uses its host, not the hidden grid's last pinned resource",
+		async (kind) => {
+			await mountWorkspace(3);
+			await change(() => store.openFilePanel("n0", "/repo/pinned.ts"));
+			const pinnedId = workspaceFilePanelId("n0", "/repo/pinned.ts");
+			await change(() =>
+				expect(store.pinResource(pinnedId, requiredPanel("n1").group.id)).toBe(true),
+			);
+			const pinned = requiredPanel(pinnedId);
+			expect(api.activePanel).toBe(pinned);
+			expect(pinned.group).toBe(requiredPanel("n1").group);
+			await change(() => store.setDirectorActive(true));
+			expect(api.activePanel).toBe(pinned);
+			const before = gridSizes();
+			await change(() => {
+				if (kind === "browser") store.openToolPanel("n0", "browser");
+				else store.openSubagentPanel("n0", "child");
+			});
+			const id =
+				kind === "browser"
+					? workspaceToolPanelId("n0", "browser")
+					: workspaceSubagentPanelId("n0", "child");
+			const targets = store.getPinTargets(id);
+			expect(targets[0].group).toBe(requiredPanel("n1").group);
+			expect(targets.some((target) => target.group === requiredPanel("n0").group)).toBe(false);
+			expect(
+				store.captureTemporaryResources().find((resource) => resource.id === id)?.origin
+					.sourcePanelId,
+			).toBe("n0");
+			expect(requiredPanel(id).api.location.type).toBe("floating");
+			expect(store.getDirectorActive()).toBe(true);
+			expect(gridSizes()).toEqual(before);
+		},
+	);
 
-	test("explicit child source controls tool, nested session and knowledge pin targets", async () => {
+	test("explicit child source controls tool, nested session, knowledge and GenUI pin targets", async () => {
 		await mountWorkspace(3);
 		await change(() => store.openSubagentPanel("n0", "child"));
 		const childId = workspaceSubagentPanelId("n0", "child");
@@ -1167,11 +1237,13 @@ describe("real workspace Dockview resource lifecycle", () => {
 			store.openToolPanel("n0", "browser", childId);
 			store.openSubagentPanel("n0", "grandchild", "message", childId);
 			store.openKnowledgePanel("n0", "child-entry", "personal", childId);
+			store.openUiPreviewPanel("n0", preview, childId);
 		});
 		const ids = [
 			workspaceToolPanelId("n0", "browser"),
 			workspaceSubagentPanelId("n0", "grandchild"),
 			workspaceKnowledgePanelId("n0", "child-entry"),
+			previewId("n0"),
 		];
 		for (const id of ids) {
 			const targets = store.getPinTargets(id);
@@ -1185,47 +1257,45 @@ describe("real workspace Dockview resource lifecycle", () => {
 		}
 	});
 
-	test.each([
-		"default",
-		"preferred-grid",
-		"preferred-floating",
-		"missing",
-	] as const)("membership addition with %s position stays in the grid despite floating focus", async (preference) => {
-		await mountWorkspace();
-		await change(() => store.openToolPanel("n0", "browser"));
-		const temporaryId = workspaceToolPanelId("n0", "browser");
-		const floating = requiredPanel(temporaryId);
-		expect(api.activePanel).toBe(floating);
-		const preferredGroupId =
-			preference === "preferred-grid"
-				? requiredPanel("n1").group.id
-				: preference === "preferred-floating"
-					? floating.group.id
-					: preference === "missing"
-						? "missing-group"
-						: undefined;
-		const before = gridSizes();
-		await change(() =>
-			api.addPanel({
-				id: "n2",
-				component: PANEL_COMPONENT.narrator,
-				params: { panelType: "narrator", narratorId: "n2" },
-				position: store.getMemberPosition(preferredGroupId),
-			}),
-		);
-		const member = requiredPanel("n2");
-		expect(member.api.location.type).toBe("grid");
-		expect(member.group).toBe(requiredPanel(preference === "preferred-grid" ? "n1" : "n0").group);
-		expect(gridSizes()).toEqual(before);
-		expect(floating.group.panels).not.toContain(member);
-		expect(store.isTemporary(temporaryId)).toBe(true);
-		const saved = serializedLayout();
-		expect(saved.panels.n2.params?.narratorId).toBe("n2");
-		expect(saved.panels[temporaryId]).toBeUndefined();
-		await change(() => api.fromJSON(saved));
-		expect(requiredPanel("n2").api.location.type).toBe("grid");
-		expect(api.panels).toHaveLength(3);
-	});
+	test.each(["default", "preferred-grid", "preferred-floating", "missing"] as const)(
+		"membership addition with %s position stays in the grid despite floating focus",
+		async (preference) => {
+			await mountWorkspace();
+			await change(() => store.openToolPanel("n0", "browser"));
+			const temporaryId = workspaceToolPanelId("n0", "browser");
+			const floating = requiredPanel(temporaryId);
+			expect(api.activePanel).toBe(floating);
+			const preferredGroupId =
+				preference === "preferred-grid"
+					? requiredPanel("n1").group.id
+					: preference === "preferred-floating"
+						? floating.group.id
+						: preference === "missing"
+							? "missing-group"
+							: undefined;
+			const before = gridSizes();
+			await change(() =>
+				api.addPanel({
+					id: "n2",
+					component: PANEL_COMPONENT.narrator,
+					params: { panelType: "narrator", narratorId: "n2" },
+					position: store.getMemberPosition(preferredGroupId),
+				}),
+			);
+			const member = requiredPanel("n2");
+			expect(member.api.location.type).toBe("grid");
+			expect(member.group).toBe(requiredPanel(preference === "preferred-grid" ? "n1" : "n0").group);
+			expect(gridSizes()).toEqual(before);
+			expect(floating.group.panels).not.toContain(member);
+			expect(store.isTemporary(temporaryId)).toBe(true);
+			const saved = serializedLayout();
+			expect(saved.panels.n2.params?.narratorId).toBe("n2");
+			expect(saved.panels[temporaryId]).toBeUndefined();
+			await change(() => api.fromJSON(saved));
+			expect(requiredPanel("n2").api.location.type).toBe("grid");
+			expect(api.panels).toHaveLength(3);
+		},
+	);
 
 	test("membership creates a durable grid when only floating groups remain", async () => {
 		await mountWorkspace(1);
@@ -1306,6 +1376,7 @@ describe("real workspace Dockview resource lifecycle", () => {
 		mock.module("../NarratorPanel", () => ({ NarratorPanel: () => null }));
 		mock.module("../browser/WebviewPanel", () => ({ WebviewPanel: () => null }));
 		mock.module("../../plugins/PluginDockPanel", () => ({ PluginDockPanel: ResourceWrapper }));
+		const childHost: { current: NarratorDockContextValue | null } = { current: null };
 		mock.module("../dock/panels", () => ({
 			// This unit test only measures adapter/leaf lifetime. The browser suite
 			// separately mounts the real ToolPanelShell/header/drag implementation.
@@ -1313,7 +1384,6 @@ describe("real workspace Dockview resource lifecycle", () => {
 			BrowserDockPanel: ResourceWrapper,
 			CommunicationDockPanel: ResourceWrapper,
 			DetailsDockPanel: ResourceWrapper,
-			DrawioDockPanel: ResourceWrapper,
 			FileTreeDockPanel: ResourceWrapper,
 			FileDockPanel: ResourceWrapper,
 			GitDockPanel: ResourceWrapper,
@@ -1324,7 +1394,9 @@ describe("real workspace Dockview resource lifecycle", () => {
 			TerminalDockPanel: ResourceWrapper,
 			UserChatDockPanel: ResourceWrapper,
 			TimelineDockPanel: ResourceWrapper,
+			UiPreviewDockPanel: ResourceWrapper,
 			SubagentSessionPanelContent: ({ subagentNarratorId }: { subagentNarratorId: string }) => {
+				childHost.current = useNarratorDockContext();
 				const panel = requiredPanel(workspaceSubagentPanelId("n0", subagentNarratorId));
 				return <ResourceWrapper api={panel.api} containerApi={api} params={panel.params ?? {}} />;
 			},
@@ -1339,8 +1411,11 @@ describe("real workspace Dockview resource lifecycle", () => {
 			store.openKnowledgePanel("n0", "entry");
 			openPlugin("n0");
 		});
+		expect(childHost.current?.narratorId).toBe("n0");
+		await change(() => expect(childHost.current?.openUiPreviewPanel?.(preview)).toBe(true));
+		expect(requiredPanel(previewId("n0")).params?.narratorId).toBe("child");
 		const resources = api.panels.filter((panel) => store.isTemporary(panel.id));
-		expect(resources).toHaveLength(6);
+		expect(resources).toHaveLength(7);
 		const nodes = new Map(resources.map((panel) => [panel.id, content(panel.id)]));
 		await change(() => store.setDirectorActive(true));
 		for (const panel of resources) {

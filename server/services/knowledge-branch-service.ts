@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { applyPatch, createPatch, structuredPatch } from "diff";
 import { eq } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../db";
 import {
@@ -9,18 +8,11 @@ import {
 	knowledgeSubmissions,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import { runDiffTask } from "../lib/diff-worker/client";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { slugify } from "../lib/slug";
-import type { KnowledgeReadOptions } from "./knowledge/read-store";
-import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
-import {
-	CLAIMABLE_SUBMISSION_STATUSES,
-	CLOSED_ON_ENTRY_DELETE_STATUSES,
-	OPEN_SUBMISSION_SCAN_LIMIT,
-	WITHDRAWABLE_SUBMISSION_STATUSES,
-} from "./knowledge/write-store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -33,6 +25,14 @@ import {
 	resolvePrincipalCaps,
 } from "./knowledge-acl";
 import { emitEntryDrifted } from "./knowledge-notify";
+import type { KnowledgeReadOptions } from "./knowledge/read-store";
+import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
+import {
+	CLAIMABLE_SUBMISSION_STATUSES,
+	CLOSED_ON_ENTRY_DELETE_STATUSES,
+	OPEN_SUBMISSION_SCAN_LIMIT,
+	WITHDRAWABLE_SUBMISSION_STATUSES,
+} from "./knowledge/write-store";
 
 function nowIso(): string {
 	return new Date().toISOString();
@@ -688,6 +688,33 @@ async function updateDraft(
 	return knowledgeReadStore.getPersonalEntryById(draftId, readOptions);
 }
 
+/** Only an optional display patch may be unavailable. Explicit diffs and merges stay strict. */
+export async function knowledgeDiffPreview(
+	patch: Promise<string | { unified: string }>,
+	signal?: AbortSignal,
+) {
+	let result: Awaited<typeof patch>;
+	try {
+		result = await patch;
+	} catch (error) {
+		// Abort reasons are caller-controlled and may themselves look like worker errors.
+		signal?.throwIfAborted();
+		if (error instanceof AppError) {
+			switch (error.code) {
+				case "KNOWLEDGE_DIFF_LIMIT":
+				case "DIFF_WORKER_UNAVAILABLE":
+				case "DIFF_WORKER_BUSY":
+				case "DIFF_WORKER_TIMEOUT":
+				case "DIFF_COMPUTATION_FAILED":
+					return { diff: null, diffUnavailable: error.code } as const;
+			}
+		}
+		throw error;
+	}
+	signal?.throwIfAborted();
+	return { diff: typeof result === "string" ? result : result.unified };
+}
+
 /**
  * Unified diff for a draft.
  *
@@ -709,22 +736,24 @@ async function getDraftDiff(
 ) {
 	const draft = await loadOwnDraft(principal, draftId, readOptions);
 	const against = opts.against ?? "current";
-	let oldContent: string;
-	let oldLabel: string;
-	if (against === "current") {
-		oldContent = await currentMainContentOf(draft.entryId, readOptions);
-		oldLabel = "current";
-	} else {
-		oldContent = await baseContentOf(draft.baseRevisionId, readOptions);
-		oldLabel = "base";
-	}
-	const patch = structuredPatch("entry", "entry", oldContent, draft.content, oldLabel, "draft");
+	const oldContent =
+		against === "current"
+			? await currentMainContentOf(draft.entryId, readOptions)
+			: await baseContentOf(draft.baseRevisionId, readOptions);
 	return {
 		draftId,
 		against,
 		baseRevisionId: draft.baseRevisionId,
-		hunks: patch.hunks,
-		unified: createPatch("entry", oldContent, draft.content, oldLabel, "draft"),
+		...(await runDiffTask(
+			{
+				kind: "knowledge-diff",
+				base: oldContent,
+				proposed: draft.content,
+				oldLabel: against,
+				newLabel: "draft",
+			},
+			readOptions,
+		)),
 	};
 }
 
@@ -902,18 +931,13 @@ async function rebaseDraft(
 	const currentMain = entry.currentContent ?? "";
 	const proposed = draft.content;
 
-	let merged: string | false;
-	if (strategy === "theirs") {
-		// Take main verbatim: the author's delta is intentionally dropped, so there is
-		// nothing to merge and no conflict is possible.
-		merged = currentMain;
-	} else if (baseContent === currentMain) {
-		merged = proposed;
-	} else {
-		// Three-way merge: re-apply the author's delta (base→proposed) onto current main.
-		const patch = createPatch("entry", baseContent, proposed, "base", "proposed");
-		merged = applyPatch(currentMain, patch);
-	}
+	const merged =
+		strategy === "theirs"
+			? currentMain
+			: await runDiffTask(
+					{ kind: "knowledge-merge", base: baseContent, proposed, currentMain },
+					readOptions,
+				);
 
 	if (merged === false) {
 		// Conflict: do not touch the draft; surface three-way content for manual redo.
@@ -959,10 +983,7 @@ async function rebaseDraft(
  *    claimable (pending / conflict); see `createSubmissionGuarded`.
  */
 export type PersonalEntrySubmitBlocker =
-	| "archived"
-	| "missing_target"
-	| "missing_title"
-	| "open_request";
+	"archived" | "missing_target" | "missing_title" | "open_request";
 
 const SUBMIT_BLOCKER_MESSAGES: Record<
 	Exclude<PersonalEntrySubmitBlocker, "open_request">,
@@ -1388,14 +1409,10 @@ async function approveAndMerge(
 	const currentMain = entry.currentContent ?? "";
 	const proposed = sub.proposedContent;
 
-	// Fast path: main hasn't moved since the draft's base → proposed becomes new main directly.
-	let merged: string | false;
-	if (baseContent === currentMain) {
-		merged = proposed;
-	} else {
-		const patch = createPatch("entry", baseContent, proposed, "base", "proposed");
-		merged = applyPatch(currentMain, patch);
-	}
+	const merged = await runDiffTask(
+		{ kind: "knowledge-merge", base: baseContent, proposed, currentMain },
+		readOptions,
+	);
 
 	if (merged === false) {
 		// Conflict: cannot auto-merge. Mark and surface three-way content for manual resolve.
@@ -1872,7 +1889,15 @@ async function loadViewableSubmission(
 	if (sub.submitterUserId !== principal.userId && !authority.ok) {
 		throw new NotFoundError("Knowledge submission", submissionId);
 	}
-	return { sub, caps, authority };
+	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
+	const preview = await knowledgeDiffPreview(
+		runDiffTask(
+			{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
+			readOptions,
+		),
+		readOptions.signal,
+	);
+	return { sub, caps, authority, baseContent, preview };
 }
 
 async function getSubmission(
@@ -1880,10 +1905,8 @@ async function getSubmission(
 	submissionId: string,
 	readOptions: KnowledgeReadOptions = {},
 ) {
-	const { sub } = await loadViewableSubmission(principal, submissionId, readOptions);
-	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const unified = createPatch("entry", baseContent, sub.proposedContent, "base", "proposed");
-	return { ...sub, diff: unified };
+	const { sub, preview } = await loadViewableSubmission(principal, submissionId, readOptions);
+	return { ...sub, ...preview };
 }
 
 /** Bounded per-draft request history shown on the request page (rounds of one proposal). */
@@ -1914,21 +1937,19 @@ async function usernamesById(
  *  - `entryTitle` / `currentMainContent` / drift need `canRead` on the target entry (a reviewer
  *    by review tag, or a submitter who lost access, does not automatically read main);
  *  - `collectionName` needs `canReadCollection`;
- *  - `baseContent` is the fork point the proposal was diffed against — already derivable from
- *    `proposedContent` + `diff`, so it reveals nothing new.
+ *  - `baseContent` is the proposal's fork point, available to the same viewers as its patch
+ *    even when the optional preview could not be computed.
  */
 async function getSubmissionForViewer(
 	principal: Principal,
 	submissionId: string,
 	readOptions: KnowledgeReadOptions = {},
 ) {
-	const { sub, caps, authority } = await loadViewableSubmission(
+	const { sub, caps, authority, baseContent, preview } = await loadViewableSubmission(
 		principal,
 		submissionId,
 		readOptions,
 	);
-	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const diff = createPatch("entry", baseContent, sub.proposedContent, "base", "proposed");
 
 	// Target rows: reuse what the authority check loaded; a submitter without authority still
 	// needs them for the (separately gated) display fields.
@@ -2006,7 +2027,7 @@ async function getSubmissionForViewer(
 
 	return {
 		...sub,
-		diff,
+		...preview,
 		baseContent,
 		currentMainContent: entry && entryReadable ? (entry.currentContent ?? "") : null,
 		entryTitle: entry && entryReadable ? entry.title : null,

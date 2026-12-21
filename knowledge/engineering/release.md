@@ -5,6 +5,7 @@ summary: scripts/release.ts 的两种目标、changelog 文件、GitHub Release 
 anchors:
   - shared/github-repository.ts
   - scripts/release.ts
+  - scripts/lib/ci-release-types.ts
   - scripts/lib/ci-release-plan.ts
   - scripts/lib/stable-baseline-patch.ts
   - scripts/mirror-update-server.ts
@@ -105,7 +106,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: 897f240453f706ce8ecce344d64c8f605d111221
+verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
 ---
 # 发布与更新
 
@@ -126,6 +127,7 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 - 客户端 API `/api/update/*`（`server/routes/update.ts`）：`check`、`download`、`apply` 需管理员或本机 manager 令牌（`localPeerUpdateRoutes`）；`notes`、`version`、`cleanup`、`directory`、`status`、`cancel`、`shutdown` 需登录并管理员（`version` 仅需登录）。`apply` 会先排空运行中的 Bash/子代理再重启；`shutdown` 是不等排空的对应入口。
 - GitHub 源的数据面：客户端读仓库 `narrafork-updates` 分支上的 `update-index-v1.json`（上限 256KB、最多 32 个 Release，`shared/update-index-types.ts`），`github-release-patch-planner.ts` 规划补丁链（最多 16 步，`MAX_RELEASE_PATCH_STEPS`），`github-release-patch-apply.ts` 应用（总时限 15 分钟）；镜像源走 `update-mirror-client.ts`、`shared/independent-update-mirror.ts`、`mirror-relay.ts`、`webdav-transport.ts`。
 - 前端：`UpdateBadge` / `UpdateModal` / `VersionUpdateBanner` 展示更新；`useUpdateSchedule` 轮询已准备更新的状态；`lib/version-match.ts` 比较前后端构建版本（前端用短哈希、发布服务端二进制用完整 40 位提交，所以基础版本相同且提交哈希互为前缀就算匹配，一方缺提交哈希时只与同样缺的匹配）；`lib/version-refresh.ts` 对同一对版本每个标签页只自动刷新一次，避免陈旧代理造成刷新循环；设置页 `routes/settings/about.tsx` 与 `useUpdateSourcePrompt` 处理更新源。
+- `createVersionRefreshMonitor` 只将首次进行中的健康探测共享给同次挂载的应用外壳，取消和超时仍由版本检查控制；不使用外壳缓存来判断是否应刷新。
 - 更新检查/下载与更新源弹窗读取小型 runtime settings 的管理员更新源投影，保留 `updateSettingsKey` 的前后比较和 `expectedUpdateSettingsKey` 写前置条件；强制重读再换源，瘦响应不填充完整 `[settings]` 缓存（`useUpdateCheck.ts`、`useUpdateSourcePrompt.ts`）。
 - 更新服务器（`update-server/index.ts`，Hono + Bun.serve，默认端口参数 `--port=7780`）：公开路由 `GET /api/v2/products/:product/releases/latest?channel=&platform=&version=`（`routes/check.ts`）、下载与补丁下载、`/api/v3/products` 镜像写入（`routes/mirror.ts`，需 `requireAuth` 令牌）、`/api/v2/tokens`、`/health`；存储是本地文件系统（`storage/local.ts`）。契约测试在 `tests/update-server-*.test.ts`。
 

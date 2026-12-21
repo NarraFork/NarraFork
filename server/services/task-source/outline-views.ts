@@ -64,14 +64,14 @@ import {
 } from "@shared/outline-task-notice";
 import {
 	diffOutlineTasksViews,
-	type OutlineTasksViewFact,
 	outlineTasksViewDeltasToRead,
+	type OutlineTasksViewFact,
 	settleOutlineTasksViewChanges,
 } from "@shared/outline-tasks-view-diff";
 import {
 	CONTEXT_UPDATE_DISPLAY_MAX_BYTES,
-	type ContextPart,
 	contextDisplayBytes,
+	type ContextPart,
 } from "@shared/prefix-context";
 import { registerContextDisplayRefiner } from "../context-display-refiners";
 import { readDisplayNames, readNarrator } from "../outline/access-reads";
@@ -877,7 +877,7 @@ async function loadBehaviorBodies(
 	minBytes: number,
 ): Promise<void> {
 	let counted = 0;
-	for (let i = 0; i < order.length && counted <= maxBytes; ) {
+	for (let i = 0; i < order.length && counted <= maxBytes;) {
 		const chunk = order.slice(i, i + OUTLINE_BEHAVIOR_BODY_CHUNK);
 		await loadBodies(state, chunk);
 		for (const node of chunk) {

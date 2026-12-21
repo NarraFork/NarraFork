@@ -46,6 +46,17 @@ export function createNarratorWorktreeRoutes<Principal>(
 			),
 		),
 	);
+	// Reconcile one operation's durable state; never dispatch a Git write.
+	routes.post(`${path}/removal/reconcile`, async (c) =>
+		c.json(
+			await service.reconcileRemoval(
+				principalOf(c),
+				c.req.param("id"),
+				await c.req.json(),
+				c.req.raw.signal,
+			),
+		),
+	);
 	// Explicit destructive command. POST keeps the structured request body (revision, force,
 	// acknowledgement) in one place; a retry is idempotent, never a second deletion.
 	routes.post(`${path}/removal`, async (c) =>

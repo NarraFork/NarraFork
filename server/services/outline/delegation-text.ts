@@ -29,12 +29,7 @@ const quoted = (text: string) => JSON.stringify(text);
 
 /** Why a delegated result is late (`classifyDelegatedResult`). */
 export type DelegationLateReason =
-	| "taken_over"
-	| "redelegated"
-	| "reclaimed"
-	| "ended"
-	| "reopened"
-	| "gone";
+	"taken_over" | "redelegated" | "reclaimed" | "ended" | "reopened" | "gone";
 
 /** How a run ended, as a report says when it did not finish. */
 export type DelegationRunEnding = "completed" | "failed" | "timed_out" | "cancelled";

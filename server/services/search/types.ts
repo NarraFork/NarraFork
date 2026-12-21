@@ -284,6 +284,9 @@ export interface RecallSearchCursor {
  */
 export interface RecallSearchQuery {
 	signal?: AbortSignal;
+	/** Scoped dialogue only: search human/unknown user input and assistant replies, not
+	 * tool or reasoning blocks. Older messages can only be classified by their envelope. */
+	dialogue?: boolean;
 	roles?: readonly RecallRole[];
 	origins?: readonly RecallOrigin[];
 	senderKinds?: readonly RecallSenderKind[];
@@ -445,7 +448,8 @@ export function orderSessionAggregates(
 		a.narratorId < b.narratorId ? -1 : a.narratorId > b.narratorId ? 1 : 0;
 	const compare =
 		sort === "time"
-			? (a: SessionAggregateRow, b: SessionAggregateRow) => byTime(a, b) || byId(a, b)
+			? (a: SessionAggregateRow, b: SessionAggregateRow) =>
+					byTime(a, b) || byId(a, b)
 			: (a: SessionAggregateRow, b: SessionAggregateRow) =>
 					(a.bestRank === null ? 1 : 0) - (b.bestRank === null ? 1 : 0) ||
 					(a.bestRank ?? 0) - (b.bestRank ?? 0) ||
@@ -526,7 +530,10 @@ export interface KnowledgeSearchRow {
 
 /** The newest-hit count a query asked for, within bounds. */
 export function latestHitCount(query: SessionAggregateQuery): number {
-	return Math.max(0, Math.min(Math.trunc(query.latestHits ?? 0), MAX_LATEST_SESSION_HITS));
+	return Math.max(
+		0,
+		Math.min(Math.trunc(query.latestHits ?? 0), MAX_LATEST_SESSION_HITS),
+	);
 }
 
 /**
@@ -539,7 +546,8 @@ export function groupSessionAggregates(
 	latest: number,
 	toAggregate: (row: Record<string, unknown>) => SessionAggregateRow,
 ): SessionAggregateRow[] {
-	const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
+	const text = (value: unknown) =>
+		value === null || value === undefined ? null : String(value);
 	const byNarrator = new Map<string, SessionAggregateRow>();
 	for (const row of rows) {
 		const narratorId = String(row.narrator_id ?? "");

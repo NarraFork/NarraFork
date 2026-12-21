@@ -3,8 +3,8 @@ import { shellModule } from "./guard-source";
 import { sliceBracketedRegion } from "./source-slice";
 import {
 	buildDrillSnapshots,
-	type DrillTraceSource,
 	diffDrillSnapshots,
+	type DrillTraceSource,
 } from "./vlist-drill-morph";
 import { buildLodSnapshots, diffLodSnapshots } from "./vlist-lod-morph";
 import {
@@ -257,7 +257,7 @@ describe("production animation-origin wiring", () => {
 		before(
 			readiness,
 			"Number.isFinite(node.clientWidth)",
-			"node.clientWidth > horizontalGutterPx() * 2",
+			"node.clientWidth > horizontalGutterPx * 2",
 		);
 		const footerMeasure = sliceBracketedRegion(footer, "const measure = () => {");
 		if (!footerMeasure) throw new Error("Missing footer observer callback");

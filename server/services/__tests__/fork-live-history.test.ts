@@ -786,9 +786,11 @@ test("fresh and connected full forks never scan 12000 stable old ref owners", as
 		.set({ parentNarratorId: "source", inheritMode: "full" })
 		.where(eq(narrators.id, "connected"));
 	sqlite
-		.prepare(`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
+		.prepare(
+			`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
 		SELECT lower(hex(randomblob(16))), 'connected', message_id, seq, is_compact, segment_compact_id
-		FROM narrator_message_refs WHERE narrator_id = 'source'`)
+		FROM narrator_message_refs WHERE narrator_id = 'source'`,
+		)
 		.run();
 	const dialect = new SQLiteSyncDialect();
 	for (const holder of ["source", "connected"]) {
@@ -1179,8 +1181,10 @@ describe("fork snapshot copy budgets", () => {
 		});
 		if (!callId) throw new Error("Expected a persisted tool call");
 		sqlite
-			.prepare("UPDATE narrator_tool_calls SET output_json = ? WHERE id = ?")
-			.run(JSON.stringify("x".repeat(4 * 1024 * 1024)), callId as string);
+			.prepare(
+				"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+			)
+			.run(callId as string, JSON.stringify("x".repeat(4 * 1024 * 1024)));
 		expectBudgetRejectionBeforeBodies();
 		await expect(await captureWorkerRejectionThrower(fork("selected", [partial.id]))).toThrow(
 			"safe copy budget",

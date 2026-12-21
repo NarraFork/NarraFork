@@ -12,8 +12,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import {
-	type MessageBodySource,
 	messageBody,
+	type MessageBodySource,
 	rowWithElements,
 } from "@shared/narrator-blocks/message-blocks";
 import {
@@ -25,8 +25,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { measureMessageBubble } from "./measure/measure-message-bubble";
 import {
-	MEASURE_SYSTEM_TEXT_CONSTANTS as baseline,
 	KIND_CHROME,
+	MEASURE_SYSTEM_TEXT_CONSTANTS as baseline,
 	measureSystemTextCard,
 	systemTextChromeHeight,
 } from "./measure/measure-system-text";

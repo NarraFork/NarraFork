@@ -81,9 +81,9 @@ export function streamQuotaIdentityForPrefix(
 /** Reject a prepared transport that outlived an edit before capturing its attempt. */
 export function streamQuotaIdentityForRequest(
 	prefix: string,
-	info?: { credentialId?: string; validateDiagnosticCredential?: () => boolean },
+	info?: { credentialId?: string; validateCredential?: () => boolean },
 ): string | undefined {
-	return info?.validateDiagnosticCredential?.() === false
+	return info?.validateCredential?.() === false
 		? undefined
 		: streamQuotaIdentityForPrefix(prefix, info?.credentialId);
 }

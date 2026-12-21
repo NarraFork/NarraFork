@@ -402,29 +402,28 @@ describe("optional fixed subagent reasoning effort", () => {
 		expect(description).not.toContain("trait-description:b [fixed");
 	});
 
-	test.each([
-		"unlisted",
-		"hidden",
-		"disabled",
-	] as const)("descriptions exclude %s models without leaking fixed effort or purpose", (state) => {
-		useDescriptionModelFixture();
-		const model = state === "unlisted" ? "trait-description:missing" : "trait-description:a";
-		if (state === "hidden") settings.agent.hiddenModels = [model];
-		if (state === "disabled") {
-			const provider = settings.openaiProviders?.[0];
-			if (!provider) throw new Error("Missing description provider fixture");
-			provider.disabled = true;
-		}
-		expect(getSubagentVisibleModels()).not.toContain(model);
-		const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
-			version: 1,
-			pools: { review: [{ model, reasoningEffort: "high", purpose: "audit" }] },
-		});
-		const description = formatSubagentModelRestrictionDescription(traits);
-		expect(description).toContain("review: (no models allowed)");
-		expect(description).not.toContain("fixed reasoning_effort");
-		expect(description).not.toContain("audit");
-	});
+	test.each(["unlisted", "hidden", "disabled"] as const)(
+		"descriptions exclude %s models without leaking fixed effort or purpose",
+		(state) => {
+			useDescriptionModelFixture();
+			const model = state === "unlisted" ? "trait-description:missing" : "trait-description:a";
+			if (state === "hidden") settings.agent.hiddenModels = [model];
+			if (state === "disabled") {
+				const provider = settings.openaiProviders?.[0];
+				if (!provider) throw new Error("Missing description provider fixture");
+				provider.disabled = true;
+			}
+			expect(getSubagentVisibleModels()).not.toContain(model);
+			const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
+				version: 1,
+				pools: { review: [{ model, reasoningEffort: "high", purpose: "audit" }] },
+			});
+			const description = formatSubagentModelRestrictionDescription(traits);
+			expect(description).toContain("review: (no models allowed)");
+			expect(description).not.toContain("fixed reasoning_effort");
+			expect(description).not.toContain("audit");
+		},
+	);
 });
 
 describe("narrator blocked-skills trait", () => {

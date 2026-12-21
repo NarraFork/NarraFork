@@ -12,6 +12,7 @@ import type {
 	WorktreeRemovalEffects,
 	WorktreeRemovalInventory,
 	WorktreeRemovalPlan,
+	WorktreeRemovalReconcileResult,
 	WorktreeRemovalRequest,
 	WorktreeRemovalResult,
 } from "@shared/narrator-worktrees";
@@ -24,30 +25,26 @@ import {
 	ensureConfigOverridesHonored,
 	ensureNoUnguardedLazyFetch,
 	GIT_NO_EXEC_CONFIG,
-	type GitConfiguredPrograms,
 	gitConfigEnv,
+	type GitConfiguredPrograms,
 	noTransportEnv,
-	PROGRAM_CONFIG_QUERY,
 	parseProgramConfig,
+	PROGRAM_CONFIG_QUERY,
 	TRUE_HISTORY_ENV,
 	untrustedProgramOverrides,
 } from "../lib/git-exec-hardening";
 import { logger } from "../lib/logger";
-import { type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { safeSpawn, type SafeSpawnOptions, type SafeSpawnResult } from "../lib/spawn";
 import {
 	type WorktreeCreateRequest,
 	worktreeCreateSchema,
 	worktreeListSchema,
 	worktreePrepareSchema,
 	worktreeRemovalPlanSchema,
+	worktreeRemovalReconcileSchema,
 	worktreeRemovalRequestSchema,
 } from "../lib/validators/narrator-worktrees";
-import {
-	countCommitsOnlyReachableFrom,
-	GIT_UNCOMMITTED_LISTING_MAX_BYTES,
-	type GitQueryRunner,
-	uncommittedChanges,
-} from "./git-ref-queries";
+import { countCommitsOnlyReachableFrom, type GitQueryRunner } from "./git-ref-queries";
 import {
 	type WorktreeCreateResult,
 	type WorktreeEntry,
@@ -60,7 +57,22 @@ import type {
 	WorktreeResourceRegistration,
 	WorktreeResourceRegistry,
 } from "./narrator-worktree-resources";
-import { confirmLifecyclePathRemoved, withProtectionReservation } from "./worktree-lifecycle-guard";
+import {
+	confirmLifecyclePathRemoved,
+	inspect as inspectProtection,
+	ResourceProtectionError,
+	withProtectionReservation,
+} from "./worktree-lifecycle-guard";
+import { auditWorktreeRemovalLoss } from "./worktree-removal-loss";
+import {
+	automaticRemovalEligible,
+	removalChanged,
+	removalDirectory,
+	removalEvidence,
+	removalFingerprint,
+	removalIdentity,
+	removalTargetClaims,
+} from "./worktree-removal-plan";
 
 export type { WorktreeCreateResult, WorktreeEntry } from "./narrator-worktree-journal";
 
@@ -154,6 +166,10 @@ export function boundWorktreeGitResult(
 }
 
 export interface WorktreeTarget {
+	/** A narrow full grant usable only for this registered linked checkout. */
+	removalOnlyPath?: string;
+	/** Resolved at the removal boundary, never read from a client proposal. */
+	removalActor?: string;
 	workspace: GitWorkspace;
 	backend?: ExecutionBackend;
 	repositoryPath?: string;
@@ -171,10 +187,16 @@ export interface WorktreeTarget {
  * one specific checkout (dirty-state inspection of a worktree the caller is not in).
  */
 export type WorktreeGitScope =
-	| { kind: "workspace" }
-	| { kind: "repository" }
-	| { kind: "directory"; path: string };
+	{ kind: "workspace" } | { kind: "repository" } | { kind: "directory"; path: string };
 export interface WorktreeServicePorts<Principal> {
+	authorizeRemoval?(
+		principal: Principal,
+		narratorId: string,
+		path: string,
+		signal: AbortSignal,
+	): Promise<WorktreeTarget>;
+	/** Exact disposable file paths from trusted server settings, scoped to a single repository. */
+	trustedArtifacts?(repositoryKey: string): ReadonlySet<string> | undefined;
 	/** Must be the existing Git ACL/policy authorization, not a client-path resolver. */
 	authorize(
 		principal: Principal,
@@ -223,6 +245,7 @@ export interface WorktreeServicePorts<Principal> {
 		writing: boolean,
 		scope?: WorktreeGitScope,
 		env?: Readonly<Record<string, string | undefined>>,
+		stdoutStream?: SafeSpawnOptions["stdoutStream"],
 	) => Promise<SafeSpawnResult>;
 	/**
 	 * Removal side effects: the sessions, runtime objects and durable rows a worktree
@@ -249,11 +272,40 @@ export interface WorktreeRegistrationSnapshot {
 	createdAt: string;
 }
 
+export interface WorktreeRemovalAuthority {
+	kind: "team" | "settle" | "standalone";
+	mode: "auto" | "user";
+	path: string;
+	digest: string;
+	itemId?: string;
+	assertCurrent(retired?: boolean): void;
+}
+
+export interface PendingRetirement {
+	operationId: string;
+	repositoryKey: string;
+	phase: "prepared" | "dispatching" | "git_removed";
+	evidence: string;
+	registration: WorktreeRegistrationSnapshot | null;
+}
+
+export interface WorktreeRetirementKey {
+	worktreePath: string;
+	repositoryKey: string;
+	operationId: string;
+	evidence: string;
+}
 export interface WorktreeRetirementInspection {
-	registration: {
-		id: string;
-		state: "preparing" | "ready" | "unknown";
-	} | null;
+	pending?: boolean;
+	dependentPaths?: Map<string, string[]>;
+	registration:
+		| (Partial<WorktreeRegistrationSnapshot> & {
+				id: string;
+				recoveryDigest?: string;
+				state: "preparing" | "ready" | "unknown";
+				unfinishedTeamItem?: boolean;
+		  })
+		| null;
 	dependents: WorktreeDependent[];
 	inventory: WorktreeRemovalInventory;
 	/** The dependent scan hit its row budget; the caller refuses rather than under-reports. */
@@ -271,10 +323,17 @@ export interface WorktreeRetirementInspection {
  * because terminals reference the owner row with `onDelete: restrict`.
  */
 export interface WorktreeRetirementPorts {
+	assertRetirementReady(input: {
+		worktreePath: string;
+		registrationId: string | null;
+		recoveryDigest?: string;
+		settlingItemId?: string;
+	}): void;
 	inspect(input: {
 		target: WorktreeTarget;
 		worktreePath: string;
 		requestorId: string;
+		settlingItemId?: string;
 		signal: AbortSignal;
 	}): Promise<WorktreeRetirementInspection>;
 	/**
@@ -305,15 +364,24 @@ export interface WorktreeRetirementPorts {
 	archiveSubagent(dependent: WorktreeDependent): Promise<void>;
 	/** Stop and delete terminals bound to the resource row or living inside the path. */
 	releaseAttachments(input: {
+		expectedTerminals?: number;
 		registrationId: string | null;
 		worktreePath: string;
 	}): Promise<{ closedTerminals: number }>;
-	releaseRegistration(input: {
-		registrationId: string;
-		worktreePath: string;
-	}): Promise<WorktreeRegistrationSnapshot | null>;
-	/** Restore the row as `unknown`: the checkout's real state is no longer known. */
-	restoreRegistration(snapshot: WorktreeRegistrationSnapshot): Promise<void>;
+	releaseRegistration(
+		input: WorktreeRetirementKey & {
+			registrationId: string;
+			recoveryDigest?: string;
+			settlingItemId?: string;
+		},
+	): Promise<WorktreeRegistrationSnapshot | null>;
+	prepareUnregistered(input: WorktreeRetirementKey): Promise<void>;
+	markDispatching(operationId: string): Promise<void>;
+	markGitRemoved(operationId: string): Promise<void>;
+	finishRetirement(operationId: string): Promise<void>;
+	restoreRetirement(operationId: string): Promise<void>;
+	pendingRetirement(worktreePath: string): Promise<PendingRetirement | null>;
+	markVerifiedReady(snapshot: WorktreeRegistrationSnapshot): Promise<void>;
 	/** Drop rows keyed by the path itself (tree snapshots); never scans the database. */
 	releasePathRows(worktreePath: string): Promise<number>;
 }
@@ -616,6 +684,8 @@ function assertRemovalReady(target: WorktreeTarget, workspaceKey: string) {
 			"Worktree removal needs a healthy working directory; start it from another session of this repository",
 			409,
 		);
+	if (!workspace.capabilities.write)
+		error("GIT_WORKSPACE_UNAVAILABLE", "Worktree retirement requires write access", 403);
 }
 function removalBlocker(
 	code: string,
@@ -707,6 +777,14 @@ const receiptResultSchema = z
 			.optional(),
 	})
 	.strict();
+const removalEvidenceSchema = z.strictObject({
+	mode: z.enum(["rows", "prune", "remove"]),
+	identity: z.string().regex(/^[0-9a-f]{64}$/),
+	lossDigest: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
+});
 const receiptSchema = z
 	.object({
 		proposalHash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -847,6 +925,8 @@ export class NarratorWorktreeService<Principal> {
 		scope: WorktreeGitScope = { kind: "workspace" },
 		/** Extra environment (`measureLoss` reads history without replacements or grafts). */
 		env?: Readonly<Record<string, string | undefined>>,
+		stdoutStream?: SafeSpawnOptions["stdoutStream"],
+		beforeSpawn?: () => void,
 	) {
 		if (!target.backend || target.backend.kind !== "local")
 			error(
@@ -855,11 +935,13 @@ export class NarratorWorktreeService<Principal> {
 				409,
 			);
 		signal.throwIfAborted();
+		if (this.ports.runGit) beforeSpawn?.();
 		const operation = this.ports.runGit
-			? this.ports.runGit(target, args, signal, writing, scope, env)
+			? this.ports.runGit(target, args, signal, writing, scope, env, stdoutStream)
 			: this.hardenedConfig(target, args, scope, writing, signal, markFailedBeforeSpawn).then(
-					(config) =>
-						safeSpawn({
+					(config) => {
+						beforeSpawn?.();
+						return safeSpawn({
 							cmd: [
 								"git",
 								"--no-optional-locks",
@@ -868,6 +950,7 @@ export class NarratorWorktreeService<Principal> {
 							],
 							timeout: writing ? WORKTREE_CREATE_TIMEOUT_MS : WORKTREE_READ_TIMEOUT_MS,
 							maxOutputBytes: maxBytes,
+							stdoutStream,
 							killProcessTree: true,
 							env: {
 								...cleanGitEnv(),
@@ -881,7 +964,8 @@ export class NarratorWorktreeService<Principal> {
 								...env,
 							},
 							signal,
-						}),
+						});
+					},
 				);
 		const result = writing ? await operation : await abortableRead(operation, signal);
 		signal.throwIfAborted();
@@ -932,6 +1016,9 @@ export class NarratorWorktreeService<Principal> {
 			}
 			// Refuses a partial clone itself where lazy fetching is not prevented.
 			const programs = await this.configuredPrograms(target, scope, writing, config, signal);
+			// Git can otherwise omit an untracked case-only sibling on a case-sensitive volume.
+			if (args[0] === "status" && process.platform === "linux")
+				config.push(["core.ignoreCase", "false"]);
 			return [...config, ...untrustedProgramOverrides(programs)];
 		} catch (cause) {
 			return refuse(cause);
@@ -1056,7 +1143,11 @@ export class NarratorWorktreeService<Principal> {
 				logger.warn("Slow legacy Git registration verification", { elapsedMs });
 		}
 	}
-	private async entries(target: WorktreeTarget, signal: AbortSignal) {
+	private async entries(
+		target: WorktreeTarget,
+		signal: AbortSignal,
+		scope: WorktreeGitScope = { kind: "workspace" },
+	) {
 		const maxBytes = WORKTREE_LIST_MAX_OUTPUT_BYTES;
 		let result = await this.run(
 			target,
@@ -1064,6 +1155,7 @@ export class NarratorWorktreeService<Principal> {
 			signal,
 			false,
 			maxBytes,
+			scope,
 		);
 		let legacy = false;
 		// Retry only an explicit unsupported -z diagnostic, never an ordinary Git failure.
@@ -1074,7 +1166,14 @@ export class NarratorWorktreeService<Principal> {
 			/^error: unknown (?:switch|option) [`'"]z['"`]\r?$/m.test(result.stderr)
 		) {
 			legacy = true;
-			result = await this.run(target, ["worktree", "list", "--porcelain"], signal, false, maxBytes);
+			result = await this.run(
+				target,
+				["worktree", "list", "--porcelain"],
+				signal,
+				false,
+				maxBytes,
+				scope,
+			);
 		}
 		if (result.exitCode !== 0) worktreeListError(result);
 		if (legacy)
@@ -1380,12 +1479,22 @@ export class NarratorWorktreeService<Principal> {
 		narratorId: string,
 		input: unknown,
 		signal: AbortSignal,
+		settlingItemId?: string,
 	): Promise<WorktreeRemovalPlan> {
 		const { workspaceKey, path } = worktreeRemovalPlanSchema.parse(input);
 		signal.throwIfAborted();
-		const target = await this.removalTarget(principal, narratorId, signal);
+		const target = await this.removalTarget(principal, narratorId, path, signal);
 		assertRemovalReady(target, workspaceKey);
-		return this.buildRemovalPlan(target, narratorId, path, this.requireRetirement(), signal);
+		return (
+			await this.buildRemovalPlan(
+				target,
+				narratorId,
+				path,
+				this.requireRetirement(),
+				signal,
+				settlingItemId,
+			)
+		).plan;
 	}
 
 	/**
@@ -1399,10 +1508,13 @@ export class NarratorWorktreeService<Principal> {
 		narratorId: string,
 		input: unknown,
 		signal: AbortSignal,
+		/** Host-only restrictions on the locked plan, before any retirement side effect. */
+		assertAgentRemovalPlan?: (plan: WorktreeRemovalPlan) => void,
+		authority?: WorktreeRemovalAuthority,
 	): Promise<WorktreeRemovalResult> {
 		const request = worktreeRemovalRequestSchema.parse(input);
 		signal.throwIfAborted();
-		const target = await this.removalTarget(principal, narratorId, signal);
+		const target = await this.removalTarget(principal, narratorId, request.path, signal);
 		assertRemovalReady(target, request.workspaceKey);
 		const retirement = this.requireRetirement();
 		const effects: WorktreeRemovalEffects = {
@@ -1417,12 +1529,21 @@ export class NarratorWorktreeService<Principal> {
 		// The same lock every Git write in this repository takes, held for the whole
 		// retirement: a creation must not register this path while it is being removed.
 		return this.ports.withRepositoryLock(target.workspace.repositoryKey ?? "", () =>
-			this.removeLocked(target, narratorId, request, retirement, effects, signal),
+			this.removeLocked(
+				target,
+				narratorId,
+				request,
+				retirement,
+				effects,
+				signal,
+				assertAgentRemovalPlan,
+				authority,
+			),
 		);
 	}
 
 	/**
-	 * Removal authorization is the ordinary write grant.
+	 * Use a write grant scoped to the retirement, never a metadata-only recovery grant.
 	 *
 	 * It deliberately does not reuse `authorizeList`'s recovery: that path exists to keep a
 	 * deleted checkout *visible*, reports no capabilities, and takes the repository identity
@@ -1432,9 +1553,18 @@ export class NarratorWorktreeService<Principal> {
 	private async removalTarget(
 		principal: Principal,
 		narratorId: string,
+		path: string,
 		signal: AbortSignal,
 	): Promise<WorktreeTarget> {
-		return this.ports.authorize(principal, narratorId, "write", signal);
+		const target = this.ports.authorizeRemoval
+			? await this.ports.authorizeRemoval(principal, narratorId, path, signal)
+			: await this.ports.authorize(principal, narratorId, "write", signal);
+		return {
+			...target,
+			removalActor:
+				this.ports.principalKey?.(principal) ??
+				(typeof principal === "string" ? principal : undefined),
+		};
 	}
 
 	private requireRetirement(): WorktreeRetirementPorts {
@@ -1444,26 +1574,123 @@ export class NarratorWorktreeService<Principal> {
 		return retirement;
 	}
 
+	private async removalEntry(target: WorktreeTarget, requestedPath: string, signal: AbortSignal) {
+		if (!isAbsolute(requestedPath) || hasControlCharacters(requestedPath))
+			error("INVALID_WORKTREE_PATH", "Expected an absolute worktree path", 400);
+		// The requester's checkout may have just been relocated and removed.
+		const listing = await this.entries(target, signal, { kind: "repository" });
+		if (listing.truncated || !listing.entries.length)
+			error(
+				"WORKTREE_LIST_TRUNCATED",
+				"Cannot prove worktree identity from an incomplete listing",
+				409,
+			);
+		const entry = listing.entries.find((item) => samePath(item.path, requestedPath)) ?? null;
+		return { listing, entry, worktreePath: entry?.path ?? normalize(requestedPath) };
+	}
+
+	private async verifyRemovalRoot(target: WorktreeTarget, path: string, signal: AbortSignal) {
+		const result = await this.run(
+			target,
+			["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+			signal,
+			false,
+			8192,
+			{ kind: "directory", path },
+		);
+		const [root, common, ...rest] = result.stdout.trimEnd().split(/\r?\n/);
+		if (
+			result.exitCode !== 0 ||
+			result.stdoutTruncated ||
+			result.stderrTruncated ||
+			!root ||
+			!common ||
+			rest.length ||
+			!samePath(root, path) ||
+			!samePath(common, target.repositoryPath ?? "")
+		)
+			removalChanged();
+	}
+	/** A registration belongs to a path. The creation receipt also binds it to a branch and actor. */
+	private async originalRemovalHead(
+		target: WorktreeTarget,
+		registration: NonNullable<WorktreeRetirementInspection["registration"]>,
+		entry: WorktreeEntry,
+	): Promise<string | null> {
+		if (
+			!registration.ownerNarratorId ||
+			!registration.createRequestId ||
+			!target.removalActor ||
+			!entry.branch ||
+			entry.detached
+		)
+			return null;
+		const receipt = await this.ports.journal.read(
+			registration.ownerNarratorId,
+			registration.createRequestId,
+		);
+		if (!receipt) return null;
+		const record = validateReceipt(receipt, registration.createRequestId);
+		if (
+			record.repositoryKey !== target.workspace.repositoryKey ||
+			record.deviceId !== "local" ||
+			record.actorKey !== target.removalActor ||
+			!samePath(record.destination, entry.path) ||
+			record.result?.outcome !== "created" ||
+			record.result.worktree?.branch !== entry.branch ||
+			!samePath(record.result.worktree.path, entry.path)
+		)
+			return null;
+		return record.result.worktree.head;
+	}
 	private async buildRemovalPlan(
 		target: WorktreeTarget,
 		narratorId: string,
 		requestedPath: string,
 		retirement: WorktreeRetirementPorts,
 		signal: AbortSignal,
-	): Promise<WorktreeRemovalPlan> {
+		settlingItemId?: string,
+	) {
 		const repositoryPath = target.repositoryPath ?? "";
-		const listing = await this.entries(target, signal);
-		const entry = listing.entries.find((item) => samePath(item.path, requestedPath)) ?? null;
-		// Everything below works on Git's own spelling of the checkout, so a request that
-		// differs only in trailing separators cannot miss the owner row it must retire.
-		const worktreePath = entry?.path ?? requestedPath;
-		const present = await this.directoryPresent(worktreePath);
+		const { listing, entry, worktreePath } = await this.removalEntry(target, requestedPath, signal);
+		const present = !!(await removalDirectory(worktreePath));
+		if (
+			target.removalOnlyPath &&
+			(!samePath(target.removalOnlyPath, worktreePath) || !entry || entry === listing.entries[0])
+		)
+			error(
+				"WORKTREE_REMOVAL_UNKNOWN_PATH",
+				"Access is limited to the authorized linked checkout",
+				403,
+			);
 		const inspection = await retirement.inspect({
 			target,
 			worktreePath,
 			requestorId: narratorId,
+			settlingItemId,
 			signal,
 		});
+		if (
+			target.removalOnlyPath &&
+			(!inspection.registration ||
+				inspection.registration.state !== "ready" ||
+				inspection.registration.repositoryKey !== target.workspace.repositoryKey)
+		)
+			error(
+				"WORKTREE_REMOVAL_UNKNOWN_PATH",
+				"Narrow deletion access requires a verified ready registration",
+				403,
+			);
+		const { registration } = inspection;
+		if (
+			registration?.repositoryKey &&
+			registration.repositoryKey !== target.workspace.repositoryKey
+		)
+			error(
+				"WORKTREE_REMOVAL_UNKNOWN_PATH",
+				"Worktree registration belongs to another repository",
+				409,
+			);
 		// Remove and prune read objects (`status`, `rev-list`, `worktree remove`, which runs a
 		// status): a partial clone this git cannot keep from fetching lazily is a blocker, found
 		// here before any runtime is torn down — even when no measurement below reads an object.
@@ -1482,6 +1709,14 @@ export class NarratorWorktreeService<Principal> {
 		const mainWorktree = listing.entries[0];
 		const blockers: WorktreeRemovalBlocker[] = [];
 		const confirmations: WorktreeRemovalConfirmation[] = [];
+		if (
+			inspection.pending ||
+			registration?.state === "unknown" ||
+			registration?.state === "preparing"
+		)
+			blockers.push(removalBlocker("WORKTREE_REMOVAL_RECOVERY_REQUIRED"));
+		if (registration?.unfinishedTeamItem)
+			blockers.push(removalBlocker("TEAM_WORK_ITEM_NOT_FINISHED"));
 		if (
 			samePath(worktreePath, repositoryPath) ||
 			(mainWorktree && samePath(worktreePath, mainWorktree.path))
@@ -1539,10 +1774,17 @@ export class NarratorWorktreeService<Principal> {
 		// An unanswered loss question is a refusal, never "nothing to lose".
 		if (gate === "partialClone") blockers.push(removalBlocker("GIT_TOO_OLD_FOR_PARTIAL_CLONE"));
 		else if (!loss) blockers.push(removalBlocker("WORKTREE_REMOVAL_STATUS_UNAVAILABLE"));
+		else if (loss.submodules) blockers.push(removalBlocker("WORKTREE_REMOVAL_SUBMODULES"));
 		if (loss && (loss.dirtyFileCount > 0 || !loss.dirtyExact || loss.unreachableCommits > 0))
 			confirmations.push("force");
 		if (entry && !inspection.registration) confirmations.push("acknowledgeUnregistered");
-		return {
+		if (loss?.ignoredFileCount || loss?.hiddenFileCount) confirmations.push("ignored");
+		const plan: WorktreeRemovalPlan = {
+			...(inspection.pending
+				? { recovery: "pending" as const }
+				: registration?.state === "unknown"
+					? { recovery: "unknown" as const }
+					: {}),
 			status: blockers.length ? "blocked" : "ready",
 			expectedRevision: inspection.revision,
 			worktree: {
@@ -1559,6 +1801,11 @@ export class NarratorWorktreeService<Principal> {
 				registered: !!inspection.registration,
 				registrationId: inspection.registration?.id ?? null,
 				state: inspection.registration?.state ?? null,
+				...(inspection.registration?.unfinishedTeamItem ? { unfinishedTeamItem: true } : {}),
+				ownedByRequester: false,
+				ignoredCount: loss?.ignoredFileCount,
+				hiddenCount: loss?.hiddenFileCount,
+				ignoredSamples: loss?.ignoredSamples,
 				dirty: dirtyFileCount > 0 || loss?.dirtyExact === false,
 				dirtyFileCount,
 				dirtyExact: loss?.dirtyExact ?? false,
@@ -1570,6 +1817,72 @@ export class NarratorWorktreeService<Principal> {
 			confirmations,
 			relocateTo,
 		};
+		const protection = removalTargetClaims(plan, inspection);
+		let evidence = "";
+		if (!blockers.length && entry) {
+			try {
+				evidence = await removalEvidence(worktreePath, entry, removalFingerprint(loss));
+				if (present !== (JSON.parse(evidence).mode === "remove")) removalChanged();
+				if (
+					registration?.ownerNarratorId === narratorId &&
+					registration.scopeKind &&
+					registration.scopeKind !== "unknown" &&
+					registration.repositoryKey &&
+					(!registration.scopeOwnerUserId || registration.scopeOwnerUserId === target.removalActor)
+				) {
+					// Missing legacy evidence removes only the shortcut, not the human removal path.
+					plan.worktree.ownedByRequester = !!(await this.originalRemovalHead(
+						target,
+						registration,
+						entry,
+					).catch(() => null));
+				}
+			} catch (cause) {
+				signal.throwIfAborted();
+				logger.warn("Cannot confirm worktree checkout identity", {
+					worktreePath,
+					reason: String(cause).slice(0, 256),
+				});
+				blockers.push(removalBlocker("WORKTREE_REMOVAL_STATUS_UNAVAILABLE"));
+			}
+		}
+		if (!blockers.length && !entry) evidence = await removalEvidence(worktreePath, null);
+		if (!blockers.length && (entry || registration || inspection.dependents.length)) {
+			const checked = await inspectProtection([protection], "worktree removal preflight", signal);
+			signal.throwIfAborted();
+			if (checked.status !== "clear")
+				blockers.push(
+					removalBlocker(
+						checked.status === "protected"
+							? "WORKTREE_REMOVAL_PROTECTED"
+							: "WORKTREE_REMOVAL_PROTECTION_UNAVAILABLE",
+						{ kind: checked.claims[0]?.kind ?? "resource" },
+					),
+				);
+		}
+		plan.status = blockers.length ? "blocked" : "ready";
+		plan.digest = removalFingerprint([
+			target.workspace.repositoryKey,
+			target.workspace.workspaceKey,
+			narratorId,
+			inspection.revision,
+			registration?.createRequestId,
+			registration?.ownershipRevision,
+			registration?.recoveryDigest,
+			plan.worktree,
+			plan.confirmations,
+			plan.inventory,
+			plan.dependents.map(({ id, kind, running, status, workspaceRevision }) => [
+				id,
+				kind,
+				running,
+				status,
+				workspaceRevision,
+			]),
+			relocateTo,
+			evidence,
+		]);
+		return { plan, protection, evidence, registration };
 	}
 
 	/**
@@ -1608,9 +1921,18 @@ export class NarratorWorktreeService<Principal> {
 		retirement: WorktreeRetirementPorts,
 		effects: WorktreeRemovalEffects,
 		signal: AbortSignal,
+		assertAgentRemovalPlan?: (plan: WorktreeRemovalPlan) => void,
+		authority?: WorktreeRemovalAuthority,
 	): Promise<WorktreeRemovalResult> {
 		// Reality is re-read under the lock: the plan the client saw was taken outside it.
-		const plan = await this.buildRemovalPlan(target, narratorId, request.path, retirement, signal);
+		const { plan, protection, evidence, registration } = await this.buildRemovalPlan(
+			target,
+			narratorId,
+			request.path,
+			retirement,
+			signal,
+			authority?.kind === "settle" ? authority.itemId : undefined,
+		);
 		if (plan.expectedRevision !== request.expectedRevision)
 			error("WORKTREE_REMOVAL_STALE", "Workspace identity changed; reload the removal plan", 409);
 		const blocker = plan.blockers[0];
@@ -1629,22 +1951,21 @@ export class NarratorWorktreeService<Principal> {
 				"Uncommitted changes or unreachable commits require explicit confirmation",
 				409,
 			);
-		// The confirmation covers exactly the loss the person saw: same HEAD, same counts.
-		// Anything that changed since (more files, a new commit, even fewer) is a new question.
 		const confirmed = request.confirmedLoss;
 		if (
 			force &&
 			(!confirmed ||
 				confirmed.head !== plan.worktree.head ||
 				confirmed.dirtyFileCount !== plan.worktree.dirtyFileCount ||
-				confirmed.unreachableCommits !== plan.worktree.unreachableCommits)
+				confirmed.unreachableCommits !== plan.worktree.unreachableCommits ||
+				confirmed.digest !== plan.digest)
 		)
-			throw new AppError(
-				"The worktree changed after the confirmation; review the new plan",
+			removalChanged(plan);
+		if (plan.confirmations.includes("ignored") && !request.acknowledgeIgnored)
+			error(
+				"WORKTREE_REMOVAL_IGNORED_CONFIRMATION_REQUIRED",
+				"Ignored or hidden files require explicit confirmation",
 				409,
-				"WORKTREE_REMOVAL_CHANGED",
-				undefined,
-				{ plan },
 			);
 		if (plan.confirmations.includes("acknowledgeUnregistered") && !request.acknowledgeUnregistered)
 			error(
@@ -1675,84 +1996,317 @@ export class NarratorWorktreeService<Principal> {
 				"No other worktree of this repository can host the dependent sessions",
 				409,
 			);
-		// 1. Runtime and sessions. Terminals must go before the owner row: their foreign
-		//    key is `onDelete: restrict`, and a background task would keep writing into a
-		//    directory that is about to disappear.
-		for (const dependent of plan.dependents) {
-			const stopped = await retirement.stopRuntime({ dependent, worktreePath, signal });
-			effects.cancelledTasks += stopped.cancelledTasks;
-			effects.closedBrowsers += stopped.closedBrowsers;
-			if (dependent.kind === "subagent") {
-				await retirement.archiveSubagent(dependent);
-				effects.archivedSubagents += 1;
-			}
-			const moved = await retirement.relocate({
-				dependent,
-				mode: dependent.kind === "self" ? "switch" : "repair",
-				rootPath: relocateTo ?? "",
-				worktreePath,
-				signal,
-			});
-			if (moved.relocated) effects.relocated += 1;
-		}
-		const attachments = await retirement.releaseAttachments({
-			registrationId: plan.worktree.registrationId,
+		if (
+			authority &&
+			(authority.path !== worktreePath ||
+				authority.digest !== plan.digest ||
+				(authority.mode === "auto" && !automaticRemovalEligible(plan, authority.kind)))
+		)
+			removalChanged(plan);
+		if ((request.planDigest ?? authority?.digest) !== plan.digest) removalChanged(plan);
+		const operationId = randomUUID();
+		const key = {
+			operationId,
 			worktreePath,
-		});
-		effects.closedTerminals += attachments.closedTerminals;
-		// 2. The owner row is itself a protection claim, so it has to go before the guard
-		//    can admit the deletion. Keep it to restore as evidence if Git then fails.
-		const snapshot = plan.worktree.registrationId
-			? await retirement.releaseRegistration({
-					registrationId: plan.worktree.registrationId,
-					worktreePath,
-				})
-			: null;
-		try {
-			if (plan.worktree.mode !== "rows")
-				await this.applyGuardedRemoval(target, plan, force, snapshot, signal);
-		} catch (failure) {
-			if (snapshot) {
-				await retirement.restoreRegistration(snapshot).catch((restoreError) => {
-					logger.error("Failed to restore a worktree owner row after a failed removal", {
-						worktreePath,
-						error: String(restoreError),
-					});
-				});
-			}
-			throw failure;
-		}
-		// 3. Rows keyed by the path itself can never be used again; the blobs behind them
-		//    stay in the content-addressed shadow repositories either way.
-		effects.removedTreeSnapshots += await retirement
-			.releasePathRows(worktreePath)
-			.catch((cleanupError) => {
-				logger.warn("Failed to release worktree path rows", {
-					worktreePath,
-					error: String(cleanupError),
-				});
-				return 0;
-			});
-		// Only the deleted checkout's own Git entry was removed.
-		if (plan.worktree.mode === "prune") effects.prunedRegistrations += 1;
-		return {
-			outcome: "removed",
-			worktree:
-				plan.worktree.mode === "rows"
-					? null
-					: {
-							path: plan.worktree.path,
-							head: plan.worktree.head,
-							branch: plan.worktree.branch,
-							detached: plan.worktree.detached,
-							locked: plan.worktree.locked,
-							prunable: plan.worktree.prunable,
-						},
-			effects,
-			relocatedTo: plan.dependents.length > 0 ? relocateTo : null,
+			repositoryKey: target.workspace.repositoryKey ?? "",
+			evidence,
 		};
+		try {
+			return await withProtectionReservation<WorktreeRemovalResult>(
+				[protection],
+				"worktree removal",
+				async () => {
+					retirement.assertRetirementReady({
+						worktreePath,
+						registrationId: plan.worktree.registrationId,
+						recoveryDigest: registration?.recoveryDigest,
+						settlingItemId: authority?.kind === "settle" ? authority.itemId : undefined,
+					});
+					assertAgentRemovalPlan?.(plan);
+					authority?.assertCurrent(false);
+					signal.throwIfAborted();
+					// 1. Runtime and sessions. Terminals must go before the owner row: their foreign
+					//    key is `onDelete: restrict`, and a background task would keep writing into a
+					//    directory that is about to disappear.
+					for (const dependent of plan.dependents) {
+						const stopped = await retirement.stopRuntime({ dependent, worktreePath, signal });
+						effects.cancelledTasks += stopped.cancelledTasks;
+						effects.closedBrowsers += stopped.closedBrowsers;
+						if (dependent.kind === "subagent") {
+							await retirement.archiveSubagent(dependent);
+							effects.archivedSubagents += 1;
+						}
+						const moved = await retirement.relocate({
+							dependent,
+							mode: dependent.kind === "self" ? "switch" : "repair",
+							rootPath: relocateTo ?? "",
+							worktreePath,
+							signal,
+						});
+						if (moved.relocated) effects.relocated += 1;
+					}
+					const attachments = await retirement.releaseAttachments({
+						expectedTerminals: plan.inventory.terminals,
+						registrationId: plan.worktree.registrationId,
+						worktreePath,
+					});
+					effects.closedTerminals += attachments.closedTerminals;
+					authority?.assertCurrent(false);
+					signal.throwIfAborted();
+					const snapshot = plan.worktree.registrationId
+						? await retirement.releaseRegistration({
+								...key,
+								registrationId: plan.worktree.registrationId,
+								recoveryDigest: registration?.recoveryDigest,
+								settlingItemId: authority?.kind === "settle" ? authority.itemId : undefined,
+							})
+						: null;
+					if (plan.worktree.registrationId && !snapshot) removalChanged();
+					if (!snapshot) await retirement.prepareUnregistered(key);
+					let dispatched = false;
+					try {
+						if (plan.worktree.mode !== "rows") {
+							await this.applyGuardedRemoval(
+								target,
+								plan,
+								force,
+								snapshot,
+								signal,
+								key,
+								retirement,
+								() => {
+									signal.throwIfAborted();
+									authority?.assertCurrent(true);
+									dispatched = true;
+								},
+							);
+						} else {
+							// No disk mutation, but a path that Git now lists must not lose its registration.
+							await this.verifyRemovalEvidence(target, key, signal);
+							dispatched = true;
+						}
+						await retirement.markGitRemoved(operationId);
+						effects.removedTreeSnapshots += await retirement.releasePathRows(worktreePath);
+						await retirement.finishRetirement(operationId);
+					} catch (failure) {
+						let restored = false;
+						try {
+							// A refused guard and a pre-spawn error are not unknown Git outcomes.
+							if (!dispatched || (await this.sameRetirementEvidence(target, key))) {
+								await retirement.restoreRetirement(operationId);
+								restored = true;
+							}
+						} catch (restoreError) {
+							logger.error("Failed to reconcile a worktree retirement", {
+								operationId,
+								worktreePath,
+								error: String(restoreError),
+							});
+						}
+						if (!restored) {
+							logger.error("Worktree retirement needs reconciliation", {
+								operationId,
+								worktreePath,
+								dispatched,
+								error: String(failure),
+							});
+							throw new AppError(
+								"Worktree retirement is incomplete; reconcile the registration before retrying",
+								409,
+								"WORKTREE_REMOVAL_RECOVERY_REQUIRED",
+								undefined,
+								{ effects },
+							);
+						}
+						throw failure;
+					}
+					// Only the deleted checkout's own Git entry was removed.
+					if (plan.worktree.mode === "prune") effects.prunedRegistrations += 1;
+					return {
+						outcome: "removed",
+						worktree:
+							plan.worktree.mode === "rows"
+								? null
+								: {
+										path: plan.worktree.path,
+										head: plan.worktree.head,
+										branch: plan.worktree.branch,
+										detached: plan.worktree.detached,
+										locked: plan.worktree.locked,
+										prunable: plan.worktree.prunable,
+									},
+						effects,
+						relocatedTo: plan.dependents.length > 0 ? relocateTo : null,
+					};
+				},
+				signal,
+			);
+		} catch (cause) {
+			if (cause instanceof ResourceProtectionError)
+				throw new AppError(cause.message, 409, cause.code, undefined, {
+					effects,
+					kind: cause.inspection.claims[0]?.kind ?? "resource",
+				});
+			if (cause instanceof AppError && Object.values(effects).some(Boolean))
+				throw new AppError(cause.message, cause.statusCode, cause.code, cause, {
+					...(cause.details as object),
+					effects,
+				});
+			throw cause;
+		}
 	}
 
+	private async verifyRemovalEvidence(
+		target: WorktreeTarget,
+		key: WorktreeRetirementKey,
+		signal: AbortSignal,
+	) {
+		const { entry, worktreePath } = await this.removalEntry(target, key.worktreePath, signal);
+		const present = !!(await removalDirectory(worktreePath));
+		const loss = await this.measureLoss(target, entry, worktreePath, present, signal);
+		if (
+			!loss ||
+			key.evidence !==
+				(await removalEvidence(worktreePath, entry, entry ? removalFingerprint(loss) : undefined))
+		)
+			removalChanged();
+	}
+
+	private async sameRetirementEvidence(target: WorktreeTarget, key: WorktreeRetirementKey) {
+		try {
+			await this.verifyRemovalEvidence(target, key, AbortSignal.timeout(WORKTREE_READ_TIMEOUT_MS));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** Explicit, single-target reconciliation. Never dispatch a destructive Git command. */
+	async reconcileRemoval(
+		principal: Principal,
+		narratorId: string,
+		input: unknown,
+		signal: AbortSignal,
+	): Promise<WorktreeRemovalReconcileResult> {
+		const { workspaceKey, path, expectedRevision } = worktreeRemovalReconcileSchema.parse(input);
+		const target = await this.removalTarget(principal, narratorId, path, signal);
+		assertRemovalReady(target, workspaceKey);
+		const ports = this.requireRetirement();
+		const repositoryKey = target.workspace.repositoryKey ?? "";
+		const conflict = (): never =>
+			error(
+				"WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+				"Cannot prove that the registration and checkout still match; inspect the worktree",
+				409,
+			);
+		return this.ports.withRepositoryLock(
+			repositoryKey,
+			async (): Promise<WorktreeRemovalReconcileResult> => {
+				const { listing, entry, worktreePath } = await this.removalEntry(target, path, signal);
+				if (entry === listing.entries[0] || samePath(worktreePath, target.repositoryPath ?? ""))
+					return conflict();
+				if (target.removalOnlyPath && !samePath(target.removalOnlyPath, worktreePath))
+					return conflict();
+				const pending = await ports.pendingRetirement(worktreePath);
+				const inspection = await ports.inspect({
+					target,
+					worktreePath,
+					requestorId: narratorId,
+					signal,
+				});
+				if (inspection.revision !== expectedRevision)
+					error("WORKTREE_REMOVAL_STALE", "Workspace changed; reload before reconciling", 409);
+				const registration = inspection.registration;
+				// A narrow path grant must still refer to the same registered checkout. During
+				// retirement the durable snapshot replaces the detached owner, even after Git
+				// has dropped the entry. This exception never authorizes a fresh removal.
+				if (target.removalOnlyPath) {
+					const owner = pending ? pending.registration : registration;
+					if (
+						(!pending && !entry) ||
+						!owner ||
+						owner.state !== "ready" ||
+						owner.deviceId !== "local" ||
+						owner.repositoryKey !== repositoryKey ||
+						owner.worktreePath !== worktreePath ||
+						!owner.createRequestId
+					)
+						return conflict();
+				}
+				const present = !!(await removalDirectory(worktreePath));
+				if (pending) {
+					if (pending.repositoryKey !== repositoryKey || registration) return conflict();
+					const operationId = pending.operationId;
+					let evidence: z.infer<typeof removalEvidenceSchema>;
+					try {
+						evidence = removalEvidenceSchema.parse(JSON.parse(pending.evidence));
+					} catch {
+						return conflict();
+					}
+					const rows = evidence.mode === "rows";
+					if ((rows && target.removalOnlyPath) || (!rows && !evidence.lossDigest))
+						return conflict();
+					if (pending.phase === "prepared") {
+						// No Git write was dispatched. Restore the original links without making
+						// the user undo edits made since the interruption. No consent is reused.
+						if (entry && present) await this.verifyRemovalRoot(target, worktreePath, signal);
+						const current = await removalIdentity(worktreePath, entry);
+						if (current.mode !== evidence.mode || current.identity !== evidence.identity)
+							return conflict();
+						signal.throwIfAborted();
+						await ports.restoreRetirement(operationId);
+						return { outcome: "restored" };
+					}
+					if (!entry && (!present || rows)) {
+						if (rows && !(await this.sameRetirementEvidence(target, { ...pending, worktreePath })))
+							return conflict();
+						await ports.markGitRemoved(operationId);
+						await ports.releasePathRows(worktreePath);
+						await ports.finishRetirement(operationId);
+						return { outcome: "finalized" };
+					}
+					if (
+						pending.phase === "git_removed" ||
+						!(await this.sameRetirementEvidence(target, { ...pending, worktreePath }))
+					)
+						return conflict();
+					await ports.restoreRetirement(operationId);
+					return { outcome: "restored" };
+				}
+				if (!registration || registration.repositoryKey !== repositoryKey || inspection.pending)
+					return conflict();
+				if (registration.state === "ready") return { outcome: "unchanged" };
+				if (
+					registration.state !== "unknown" ||
+					!entry ||
+					!present ||
+					!registration.ownerNarratorId ||
+					!registration.createRequestId
+				)
+					return conflict();
+				await this.verifyRemovalRoot(target, worktreePath, signal);
+				// Normal commits can advance HEAD. Require the original tip in the current history.
+				const original = await this.originalRemovalHead(target, registration, entry);
+				if (!original || !entry.head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.head))
+					return conflict();
+				if (original !== entry.head) {
+					const relation = await this.run(
+						target,
+						["merge-base", "--is-ancestor", original, entry.head],
+						signal,
+						false,
+						2048,
+						{ kind: "repository" },
+						TRUE_HISTORY_ENV,
+					);
+					if (relation.exitCode !== 0 || relation.stdoutTruncated || relation.stderrTruncated)
+						return conflict();
+				}
+				await ports.markVerifiedReady(registration as WorktreeRegistrationSnapshot);
+				return { outcome: "restored" };
+			},
+		);
+	}
 	/**
 	 * The destructive step, inside the protected retirement channel.
 	 *
@@ -1766,6 +2320,9 @@ export class NarratorWorktreeService<Principal> {
 		force: boolean,
 		snapshot: WorktreeRegistrationSnapshot | null,
 		signal: AbortSignal,
+		key: WorktreeRetirementKey,
+		retirement: WorktreeRetirementPorts,
+		beforeSpawn: () => void,
 	): Promise<void> {
 		const worktreePath = plan.worktree.path;
 		const prune = plan.worktree.mode === "prune";
@@ -1773,17 +2330,19 @@ export class NarratorWorktreeService<Principal> {
 			[
 				{
 					// Path only: a repository key would make every session of this repository
-					// (the relocated requester included) a claim on the checkout. Claims inside
-					// the path, and ancestors Git cannot tell apart from it, still protect it.
+					// the path remain protected; the early owner and mover exceptions are gone.
 					deviceId: "local",
 					path: worktreePath,
 					// Its own legacy creation receipt is inventory of this checkout, not a user.
+					retirement: { linkedCheckout: true, operationId: key.operationId },
 					...(snapshot ? { retiringCreateRequestId: snapshot.createRequestId } : {}),
 				},
 			],
 			"worktree removal",
 			async () => {
 				signal.throwIfAborted();
+				await this.verifyRemovalEvidence(target, key, signal);
+				await retirement.markDispatching(key.operationId);
 				// From here the removal is dispatched: a client disconnect must neither kill Git
 				// half way through the directory nor restore a row for a checkout that is gone.
 				// The write keeps its own bound instead of the request's cancellation.
@@ -1797,6 +2356,9 @@ export class NarratorWorktreeService<Principal> {
 					true,
 					WORKTREE_MAX_OUTPUT_BYTES,
 					{ kind: "repository" },
+					undefined,
+					undefined,
+					beforeSpawn,
 				);
 				if (result.exitCode !== 0)
 					error(
@@ -1804,7 +2366,10 @@ export class NarratorWorktreeService<Principal> {
 						`Git rejected the removal: ${gitFailureDetail(result)}`,
 						409,
 					);
-				if (!prune && (await this.directoryPresent(worktreePath)))
+				if (
+					(await removalDirectory(worktreePath)) ||
+					(await this.removalEntry(target, worktreePath, settle)).entry
+				)
 					error(
 						"WORKTREE_REMOVAL_INCOMPLETE",
 						"Git reported success but the checkout is still present",
@@ -1851,8 +2416,7 @@ export class NarratorWorktreeService<Principal> {
 	/**
 	 * What deleting this checkout would lose, or null when Git could not answer.
 	 *
-	 * Uncommitted paths are counted with untracked files listed one by one (ignored files
-	 * are not counted, and skip-worktree/assume-unchanged edits are invisible to Git).
+	 * The bounded audit separates ignored work and hidden-index edits from ordinary changes.
 	 * Commits are lost only when nothing else reaches them: a branch keeps its own, so only
 	 * a detached HEAD can hold commits no branch, remote-tracking ref or tag contains.
 	 * A failed, killed or timed-out probe is null, never zero.
@@ -1867,7 +2431,16 @@ export class NarratorWorktreeService<Principal> {
 		worktreePath: string,
 		present: boolean,
 		signal: AbortSignal,
-	): Promise<{ dirtyFileCount: number; dirtyExact: boolean; unreachableCommits: number } | null> {
+	): Promise<{
+		dirtyFileCount: number;
+		dirtyExact: boolean;
+		unreachableCommits: number;
+		submodules?: boolean;
+		ignoredFileCount?: number;
+		hiddenFileCount?: number;
+		ignoredSamples?: string[];
+		lossDigest?: string;
+	} | null> {
 		const runner =
 			(
 				scope: WorktreeGitScope,
@@ -1892,16 +2465,29 @@ export class NarratorWorktreeService<Principal> {
 			};
 		if (!entry) return { dirtyFileCount: 0, dirtyExact: true, unreachableCommits: 0 };
 		try {
+			// Never enumerate loss in a checkout whose local .git file was replaced.
+			if (present) await this.verifyRemovalRoot(target, worktreePath, signal);
+			if (entry.detached && (!entry.head || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.head)))
+				throw new Error("Cannot verify the detached worktree HEAD");
 			const changes = present
-				? await uncommittedChanges(
-						runner({ kind: "directory", path: worktreePath }),
-						GIT_UNCOMMITTED_LISTING_MAX_BYTES,
+				? await auditWorktreeRemovalLoss(
+						worktreePath,
+						signal,
+						(args, probeSignal, stdoutStream) =>
+							this.run(
+								target,
+								args,
+								probeSignal,
+								false,
+								WORKTREE_MAX_OUTPUT_BYTES,
+								{ kind: "directory", path: worktreePath },
+								undefined,
+								stdoutStream,
+							),
+						this.ports.trustedArtifacts?.(target.workspace.repositoryKey ?? ""),
 					)
-				: { count: 0, exact: true };
-			const head =
-				entry?.detached && entry.head && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.head)
-					? entry.head
-					: null;
+				: { dirtyFileCount: 0, dirtyExact: true, submodules: false };
+			const head = entry.detached ? entry.head : null;
 			// What would really be lost: a replacement ref or graft (repository content) claiming a
 			// branch reaches the detached commit must not skip the confirmation.
 			const unreachableCommits = head
@@ -1910,7 +2496,11 @@ export class NarratorWorktreeService<Principal> {
 						head,
 					)
 				: 0;
-			return { dirtyFileCount: changes.count, dirtyExact: changes.exact, unreachableCommits };
+			return {
+				...changes,
+				unreachableCommits,
+				submodules: !changes.dirtyFileCount && !unreachableCommits && changes.submodules,
+			};
 		} catch (cause) {
 			signal.throwIfAborted();
 			logger.warn("Worktree removal could not measure what would be lost", {

@@ -12,6 +12,7 @@ import { readQuery } from "../db/worker-read";
 import { reportSummaryModelFailure } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
+	getCachedPrefixAnchor,
 	getUsableCachedPrefixAnchor,
 } from "../lib/agent/cached-prefix-fork";
 import { AppError } from "../lib/errors";
@@ -37,15 +38,20 @@ import {
 	appendLiveCompactDelta,
 	EMPTY_LIVE_COMPACT_POSITION,
 	finishLiveCompactProgress,
-	type LiveCompactStreamPosition,
 	liveCompactProgress,
+	type LiveCompactStreamPosition,
 	resetLiveCompactProgress,
 	startLiveCompactProgress,
 } from "./compact-live-state";
 import { drainQueuedMessagesAfterCompact } from "./compact-queue-drain";
 import { type CompactSummaryRetryPolicy, narratorContext } from "./narrator-context";
+import { captureCompactBasis } from "./narrator-context-composition";
 import { compactEpochRecord } from "./narrator-epochs";
-import { estimateNarratorBuildHistoryTokens } from "./narrator-history-token-estimate";
+import {
+	type CompactEstimateOptions,
+	estimateNarratorBuildHistoryTokens,
+	readCompactBasis,
+} from "./narrator-history-token-estimate";
 import { narratorService } from "./narrator-service";
 import type { CompactLock, CompactLockResult, CompactMode } from "./narrator-session-state";
 import {
@@ -532,7 +538,7 @@ async function generateLiveCompactSummary(options: {
 	onProgress?: () => void;
 	userId?: string | null;
 	onModelChange: (model: string, contextWindowSource?: ModelContextWindowSource) => void;
-}) {
+}): Promise<{ summary: string; summaryTokens?: number }> {
 	const { progress, signal } = options;
 	const retryPolicy: CompactSummaryRetryPolicy = {
 		limit: getCompactMaxRetries(),
@@ -681,17 +687,21 @@ async function currentPrimaryCompactAnchor(
 	if (active?.alive && active.model) {
 		identity = { model: active.model, provider: active.provider };
 	} else {
+		// Checking an idle session must not pick the next balanced member instead
+		// of the provider that actually owns its cached prefix.
+		const anchor = getCachedPrefixAnchor(narratorId);
+		if (!anchor) return null;
 		try {
 			let effectiveModel: string;
 			if (narrator.model === FOLLOW_PARENT_MODEL) {
 				const { resolveSubagentModelForRun } = await import("./subagent-model");
 				effectiveModel = (
-					await resolveSubagentModelForRun(narrator, narrator.ownerUserId, undefined, {
+					await resolveSubagentModelForRun(narrator, narrator.ownerUserId, anchor.provider, {
 						signal,
 					})
 				).model;
 			} else {
-				effectiveModel = resolveEffectiveModel(narrator.model ?? undefined);
+				effectiveModel = resolveEffectiveModel(narrator.model, anchor.provider);
 			}
 			identity = { model: effectiveModel };
 		} catch {
@@ -977,10 +987,10 @@ async function attachBuildHistoryTokenEstimate<T extends MessageWithSeq>(
 	narratorId: string,
 	locale: Locale,
 	message: T,
-	options: { recordCompactAfter?: boolean } = {},
+	options: CompactEstimateOptions & { recordCompactAfter?: boolean },
 ): Promise<{ message: T; contextPercent?: number }> {
 	try {
-		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale);
+		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale, options);
 		if (!estimate) return { message };
 		const updated = await narratorService.updateMessageHistoryTokenEstimate(
 			message.id,
@@ -1029,10 +1039,10 @@ async function attachBuildHistoryTokenEstimate<T extends MessageWithSeq>(
 async function estimateContextOccupancyPercent(
 	narratorId: string,
 	locale: Locale,
-	signal?: AbortSignal,
+	options: CompactEstimateOptions,
 ): Promise<number | undefined> {
 	try {
-		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale, { signal });
+		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale, options);
 		return estimate?.contextPercent;
 	} catch (err) {
 		logger.warn("Failed to estimate context occupancy for compact", {
@@ -1065,8 +1075,18 @@ export async function refreshCompactContextPercentAfter(
 		}
 		// The editor waits on this response, so keep the re-measure short: past a few seconds
 		// the stale-looking percentage is worth less than the save returning promptly.
+		const deadline = Date.now() + 5_000;
+		const [marker] = await readQuery(
+			db.query.narratorMessages.findMany({
+				columns: { turnUsageJson: true },
+				where: and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)),
+				limit: 1,
+			}),
+			{ executionPolicy: "worker-required", deadlineAt: deadline, maxRows: 1 },
+		);
 		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale, {
-			deadline: Date.now() + 5_000,
+			deadline,
+			basis: readCompactBasis(marker?.turnUsageJson),
 		});
 		if (estimate?.contextPercent == null) {
 			logger.warn("Compact context occupancy unavailable after summary edit", {
@@ -1530,6 +1550,9 @@ async function doRunCustomCompact({
 		await setCompactingSubstatus(narratorId, mode, true);
 		broadcastToNarrator(narratorId, { type: "compacting", narratorId, mode });
 
+		// The next request may start while the summary is generated. Capture the
+		// triggering request's calibration now, but measure the retained tail at finalize.
+		const basis = await captureCompactBasis(narratorId);
 		// Record what this compact is about to change. The marker is already live, so the
 		// estimate never delays the "compacting" UI, but it lands before the summary request
 		// so a finalize can never race it. Callers that already know the occupancy (an
@@ -1539,7 +1562,10 @@ async function doRunCustomCompact({
 			options?.contextPercentBefore == null &&
 			recordedCompactContextBefore(compactingMsg) == null
 		) {
-			const beforePercent = await estimateContextOccupancyPercent(narratorId, locale, signal);
+			const beforePercent = await estimateContextOccupancyPercent(narratorId, locale, {
+				signal,
+				basis,
+			});
 			if (beforePercent != null) {
 				await narratorService
 					.setCompactContextPercent(narratorId, compactingMsg.id, { before: beforePercent })
@@ -1555,7 +1581,7 @@ async function doRunCustomCompact({
 		}
 
 		// Validate model metadata in the same failure cleanup as the request.
-		const { summary, contextPercent } = await generateLiveCompactSummary({
+		const { summary, summaryTokens } = await generateLiveCompactSummary({
 			narratorId,
 			locale,
 			messages,
@@ -1590,7 +1616,7 @@ async function doRunCustomCompact({
 				compactingMsg.id,
 				narratorId,
 				finalSummary,
-				contextPercent,
+				undefined,
 				{
 					mode: finalizeMode,
 					model: selectedModel,
@@ -1624,6 +1650,9 @@ async function doRunCustomCompact({
 		let contextPercentAfter: number | undefined;
 		if (compactedMsg) {
 			const estimated = await attachBuildHistoryTokenEstimate(narratorId, locale, compactedMsg, {
+				basis,
+				primarySummary:
+					summaryTokens == null ? undefined : { chars: summary.length, tokens: summaryTokens },
 				recordCompactAfter: true,
 			});
 			contextPercentAfter = estimated.contextPercent;
@@ -1985,7 +2014,8 @@ async function doRunSegmentCompact({
 			return false;
 		}
 
-		const { summary, contextPercent } = await generateLiveCompactSummary({
+		const basis = await captureCompactBasis(narratorId);
+		const { summary } = await generateLiveCompactSummary({
 			narratorId,
 			locale,
 			messages,
@@ -2008,14 +2038,16 @@ async function doRunSegmentCompact({
 			markerMsg.id,
 			narratorId,
 			summary,
-			contextPercent,
+			undefined,
 			{ model: selectedModel },
 		);
 
-		let contextPercentAfter = contextPercent;
+		let contextPercentAfter: number | undefined;
 		if (finalizedMsg) {
-			const estimated = await attachBuildHistoryTokenEstimate(narratorId, locale, finalizedMsg);
-			contextPercentAfter = estimated.contextPercent ?? contextPercentAfter;
+			const estimated = await attachBuildHistoryTokenEstimate(narratorId, locale, finalizedMsg, {
+				basis,
+			});
+			contextPercentAfter = estimated.contextPercent;
 			broadcastToNarrator(narratorId, {
 				type: "message_updated",
 				narratorId,

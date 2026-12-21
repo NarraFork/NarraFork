@@ -223,6 +223,43 @@ CASES.push(
 	},
 );
 
+test("hydrating Markdown keeps the mounted viewport and the next card stationary", async () => {
+	const read = (hydratedPlan?: string) =>
+		page.evaluate(async (plan) => {
+			await (window as unknown as FixtureWindow).fixture.render({
+				scene: "projected-plan",
+				width: 600,
+				scheme: "dark",
+				expanded: true,
+				hydratedPlan: plan ?? undefined,
+			});
+			const [card, next] = document.querySelectorAll<HTMLElement>("[data-card]");
+			const port = card.querySelector<HTMLElement>("[data-content-scrollport]");
+			if (!port || !next) throw new Error("plan viewport or following row missing");
+			return {
+				height: port.clientHeight,
+				scrollHeight: port.scrollHeight,
+				text: port.textContent,
+				next: next.getBoundingClientRect().top,
+				measured: card.dataset.measured,
+			};
+		}, hydratedPlan ?? null);
+	const before = await read();
+	expect(before.text).not.toContain("ready");
+	const after = await read("# Plan\n\n**ready**");
+	expect(after.text).toContain("ready");
+	expect(after.height).toBeGreaterThan(200);
+	expect(after.scrollHeight).toBe(after.height);
+	const long = await read(`# Plan\n\n${"paragraph\n\n".repeat(100)}last detail`);
+	expect(long.text).toContain("last detail");
+	expect(long.scrollHeight).toBeGreaterThan(long.height);
+	for (const state of [after, long]) {
+		expect(state.height).toBe(before.height);
+		expect(state.measured).toBe(before.measured);
+		expect(state.next).toBe(before.next);
+	}
+});
+
 for (const { name, options } of CASES) {
 	test(`outline tool cards: painted as measured, nothing spills (${name})`, async () => {
 		await page.evaluate(

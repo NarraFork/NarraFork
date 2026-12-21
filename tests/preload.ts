@@ -109,18 +109,21 @@ export function repairMissingSettingsBranches(): void {
 	for (const key of defaultKeys) {
 		if (settings[key] === undefined || settings[key] === null) {
 			// Use snapshot value (preserves runtime-generated secrets like jwtSecret)
-			// biome-ignore lint/suspicious/noExplicitAny: restoring dynamic settings keys
+			// restoring dynamic settings keys
 			(settings as any)[key] = structuredClone((snapshot as any)[key]);
 		}
 	}
 }
+
+// Keep browser shims out of the server tests (and their startup path).
+if (Bun.main.endsWith(".test.tsx")) await import("./linkedom-mantine");
 
 beforeEach(repairMissingSettingsBranches);
 
 afterEach(() => {
 	// Full restore from the original snapshot taken at module load time.
 	for (const key of Object.keys(snapshot) as Array<keyof typeof snapshot>) {
-		// biome-ignore lint/suspicious/noExplicitAny: restoring dynamic settings keys
+		// restoring dynamic settings keys
 		(settings as any)[key] = structuredClone((snapshot as any)[key]);
 	}
 });

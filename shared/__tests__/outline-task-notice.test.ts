@@ -200,7 +200,7 @@ describe("the plain projection (rows without the structured body)", () => {
 		"Approved. Run:",
 		"```ts",
 		// A template literal inside the fence: its backticks are code, not inline-code markers.
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: the string is the code under test
+		// the string is the code under test
 		"const s = `a${b}`;",
 		"  indented();",
 		"```",

@@ -12,7 +12,7 @@
  *                 + a truncated 80-char preview.
  *   - expanded  : header row + a left-bordered body that renders the markdown
  *                 via RenderMarkdown (measured at sm — see measure note), plus
- *                 an optional translation-toggle row.
+ *                 an optional translation switch inside the header.
  *
  * Rebuilt to match measure-reasoning form geometry. Body markdown uses
  * RenderMarkdown with the same fonts the measure layer used.
@@ -32,9 +32,7 @@ import {
 	REASONING_CHEVRON_SIZE,
 	REASONING_ICON_SIZE,
 	REASONING_ROW_PADDING_Y,
-	REASONING_TRANSLATION_TOGGLE_MARGIN_TOP,
 	reasoningHeaderRowHeight,
-	reasoningTranslationToggleHeight,
 } from "../measure/measure-reasoning";
 import type { MeasuredElement } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
@@ -42,7 +40,6 @@ import {
 	ReasoningTranslationIndicator,
 	useVisibleReasoningSource,
 } from "../reasoning-translation-visibility";
-import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import { swallowSelectionClick } from "./key-activate";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
@@ -83,8 +80,6 @@ interface RenderReasoningProps {
 	sourceText?: string;
 	onToggle?: () => void;
 	onToggleTranslation?: () => void;
-	/** Forwarded for mermaid/katex local-measure refinement in the body. */
-	onUnknownHeight?: (height: number) => void;
 	/** Streaming per-grapheme fade-in for the expanded body (streaming tail only). */
 	animateStreaming?: boolean;
 	/** Stable per-element key base (the vlist item's spec.key) for anim memory. */
@@ -112,7 +107,6 @@ export function RenderReasoning({
 	sourceText,
 	onToggle,
 	onToggleTranslation,
-	onUnknownHeight,
 	animateStreaming,
 	animKeyBase,
 	animScope,
@@ -137,7 +131,6 @@ export function RenderReasoning({
 					sourceText={sourceText}
 					onToggle={onToggle}
 					onToggleTranslation={onToggleTranslation}
-					onUnknownHeight={onUnknownHeight}
 					animateStreaming={animateStreaming}
 					animKeyBase={animKeyBase}
 					animScope={animScope}
@@ -297,7 +290,6 @@ function ExpandedView({
 	sourceText,
 	onToggle,
 	onToggleTranslation,
-	onUnknownHeight,
 	animateStreaming,
 	animKeyBase,
 	animScope,
@@ -314,7 +306,6 @@ function ExpandedView({
 	sourceText?: string;
 	onToggle?: () => void;
 	onToggleTranslation?: () => void;
-	onUnknownHeight?: (height: number) => void;
 	animateStreaming?: boolean;
 	animKeyBase?: string;
 	/** The anim store's scope (narratorId); see RenderMarkdown.animScope. */
@@ -340,18 +331,55 @@ function ExpandedView({
 		? (labels.originalLabel ?? "Show translated")
 		: (labels.translationLabel ?? "Show original");
 	return (
-		<div style={{ position: "relative", minHeight: measured.height }}>
-			<ReasoningHeaderRow
-				expanded
-				labels={labels}
-				measured={measured}
-				onToggle={showToggle ? onToggle : undefined}
-			/>
+		<div style={{ position: "relative", height: measured.height }}>
+			<Group gap={6} wrap="nowrap" style={{ height: measured.headerHeight }}>
+				<div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
+					<ReasoningHeaderRow
+						expanded
+						labels={labels}
+						measured={measured}
+						onToggle={showToggle ? onToggle : undefined}
+					/>
+				</div>
+				{measured.hasTranslationToggle ? (
+					<button
+						type="button"
+						data-vlist-reasoning-language
+						title={translationLabel}
+						disabled={!onToggleTranslation}
+						style={{
+							display: "flex",
+							alignItems: "center",
+							gap: 4,
+							whiteSpace: "nowrap",
+							maxWidth: "50%",
+							border: 0,
+							background: "none",
+							padding: 0,
+							color: "var(--mantine-color-dimmed)",
+							cursor: "pointer",
+							font: typographyMetrics().font.xs,
+						}}
+						onClick={(event) => {
+							event.stopPropagation();
+							onToggleTranslation?.();
+						}}
+					>
+						<IconLanguage size={12} style={{ flexShrink: 0 }} />
+						<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{translationLabel}</span>
+					</button>
+				) : null}
+			</Group>
 			<Box
+				data-vlist-reasoning-viewport
 				ref={visibleRef}
 				py={REASONING_BODY_PADDING_Y}
 				style={{
 					position: "relative",
+					height: measured.height - measured.headerHeight,
+					boxSizing: "border-box",
+					overflow: "auto",
+					scrollbarWidth: "thin",
 					// Match the measured body geometry (pl="md" = 16px + 2px rail).
 					paddingLeft: REASONING_BODY_PADDING_LEFT,
 					borderLeft: `${REASONING_BODY_BORDER_LEFT}px solid var(--mantine-color-grape-9)`,
@@ -374,45 +402,11 @@ function ExpandedView({
 					showSource={showSource}
 					sourceText={sourceText}
 					observeSourceRanges={!!translationEvidence && sourceText === measured.displayText}
-					onUnknownHeight={
-						measured.textPreview?.expanded && hasUnpredictableBlock(measured.blocks)
-							? undefined
-							: onUnknownHeight
-					}
 					animateStreaming={animateStreaming}
 					sealOnMount
 					animKeyBase={animKeyBase != null ? `${animKeyBase}:reasoning` : undefined}
 					animScope={animScope}
 				/>
-				{measured.hasTranslationToggle ? (
-					<Group
-						gap={4}
-						mt={REASONING_TRANSLATION_TOGGLE_MARGIN_TOP}
-						style={{
-							height: reasoningTranslationToggleHeight() - REASONING_TRANSLATION_TOGGLE_MARGIN_TOP,
-							cursor: onToggleTranslation ? "pointer" : undefined,
-							// Inline-flex keeps the hit area on the words themselves (parity with
-							// the chunked ReasoningBlock), so a click beside the label does not
-							// silently flip the language.
-							display: "inline-flex",
-						}}
-						onClick={
-							onToggleTranslation
-								? (event) => {
-										// The row's ancestors carry selection / fold handlers; a
-										// language flip must not also toggle the card.
-										event.stopPropagation();
-										onToggleTranslation();
-									}
-								: undefined
-						}
-					>
-						<IconLanguage size={12} />
-						<Text size="xs" c="dimmed">
-							{translationLabel}
-						</Text>
-					</Group>
-				) : null}
 			</Box>
 		</div>
 	);

@@ -1,10 +1,10 @@
 import {
 	type QueryClient,
 	skipToken,
-	type UseQueryOptions,
 	useMutation,
 	useQuery,
 	useQueryClient,
+	type UseQueryOptions,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { CurrentDiffView } from "../../server/services/git-current-diff-view";
@@ -22,18 +22,18 @@ import type { GitLineStats } from "../../shared/git-line-stats";
 import type { GitStatusPageScopeProof } from "../../shared/git-status-page";
 import type { GitWorkspaceSummary } from "../../shared/git-workspace";
 import type { GitWorkspaceSnapshot, GitWorkspaceView } from "../../shared/git-workspace-events";
-import { type ApiError, api } from "../lib/api";
+import { api, type ApiError } from "../lib/api";
 import {
+	gitBasePath,
 	type GitLogEntry,
 	type GitTarget,
-	type GitWorkspace,
-	gitBasePath,
 	gitTargetKey,
+	type GitWorkspace,
 } from "../lib/api/git";
 import {
-	GitWorkspaceSubscriptions,
 	gitFactKey,
 	gitSnapshotKey,
+	GitWorkspaceSubscriptions,
 } from "../lib/git-workspace-subscription";
 import { type ListenerHandle, narratorWSManager } from "../lib/narrator-ws-manager";
 import { observePageLifecycle } from "../lib/page-lifecycle";

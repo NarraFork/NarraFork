@@ -8,7 +8,10 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,11 +101,31 @@ func (g *workspaceGit) runNUL(args ...string) (string, int, error) {
 	return out, code, err
 }
 
+// gitInheritedEnv names the GIT_* variables an executor passes on from its own
+// environment (the operator's, never a caller's): how Git reaches and
+// authenticates to remotes, and which transports it may use. Every other GIT_*
+// variable is dropped, so the environment cannot redirect Git to another
+// repository, index, work tree or configuration.
+var gitInheritedEnv = map[string]bool{
+	"GIT_SSH":                true,
+	"GIT_SSH_COMMAND":        true,
+	"GIT_SSH_VARIANT":        true,
+	"GIT_ASKPASS":            true,
+	"GIT_ALLOW_PROTOCOL":     true,
+	"GIT_PROTOCOL_FROM_USER": true,
+	"GIT_PROXY_COMMAND":      true,
+	"GIT_SSL_CAINFO":         true,
+	"GIT_SSL_CAPATH":         true,
+	"GIT_SSL_NO_VERIFY":      true,
+	"GIT_SSL_CERT":           true,
+	"GIT_SSL_KEY":            true,
+}
+
 func gitWorkspaceEnv(identity map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+6)
 	for _, item := range os.Environ() {
 		key := strings.ToUpper(strings.SplitN(item, "=", 2)[0])
-		if !strings.HasPrefix(key, "GIT_") {
+		if !strings.HasPrefix(key, "GIT_") || gitInheritedEnv[key] {
 			env = append(env, item)
 		}
 	}
@@ -205,7 +228,11 @@ func (h *Handlers) checkGitEntryPath(root, path string) (string, error) {
 }
 
 func validateGitFilePath(path string) error {
-	if path == "" || len(path) > 4096 || strings.ContainsAny(path, "\x00\\:") || strings.HasPrefix(path, "/") {
+	// A colon or backslash is an ordinary filename character on Linux and macOS
+	// (paths reach Git as literal pathspecs); on Windows they name a drive, an
+	// alternate data stream or a separator.
+	if path == "" || len(path) > 4096 || strings.ContainsRune(path, 0) || strings.HasPrefix(path, "/") ||
+		(runtime.GOOS == "windows" && strings.ContainsAny(path, "\\:")) {
 		return fmt.Errorf("invalid relative Git file path")
 	}
 	for _, part := range strings.Split(path, "/") {
@@ -235,6 +262,12 @@ func (h *Handlers) gitFilePaths(g *workspaceGit, root, op string, params map[str
 		}
 		if err := validateGitFilePath(path); err != nil {
 			return nil, err
+		}
+		// One spelling per file ("./a.txt" is "a.txt"), the one Git lists: discard
+		// compares requested paths with ls-files output.
+		path = slashpath.Clean(path)
+		if path == "." {
+			return nil, fmt.Errorf("invalid relative Git file path")
 		}
 		if op == "stage" && stagingInternalPath(path) {
 			return nil, fmt.Errorf("staging internal project files cannot be staged")
@@ -383,28 +416,43 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		defer release()
 	}
 	g := &workspaceGit{ctx: runCtx, root: cwd, remaining: 16384, env: gitWorkspaceEnv(nil)}
-	bare, _, bareErr := g.run("rev-parse", "--is-bare-repository")
+	// One process answers both discovery questions for an ordinary worktree (each
+	// Git process is a noticeable cost, above all on Windows). Anything else, a
+	// bare repository, an error or a truncated answer, takes the two separate calls
+	// below, so their states and messages stay exactly as they were.
+	var root string
+	pair, _, pairErr := g.run("rev-parse", "--is-bare-repository", "--show-toplevel")
 	if runCtx.Err() != nil {
-		return nil, bareErr
+		return nil, pairErr
 	}
-	if bareErr == nil {
-		if g.lastTruncated {
-			return probeFailure("unsupported", fmt.Errorf("Git workspace probe exceeded its output budget"))
-		}
-		if strings.TrimSpace(bare) == "true" {
-			return probeFailure("unsupported", fmt.Errorf("Bare repositories have no working tree"))
-		}
-	}
-	root, _, err := g.run("rev-parse", "--show-toplevel")
-	if err != nil {
-		state := "not_git"
-		if strings.Contains(err.Error(), "dubious ownership") || strings.Contains(err.Error(), "Permission denied") {
-			state = "access_denied"
-		}
+	if pairLines := strings.Split(strings.TrimRight(pair, "\r\n"), "\n"); pairErr == nil && !g.lastTruncated &&
+		len(pairLines) == 2 && strings.TrimSpace(pairLines[0]) == "false" && strings.TrimSpace(pairLines[1]) != "" {
+		root = pairLines[1]
+	} else {
+		g.remaining, g.truncated = 16384, false
+		bare, _, bareErr := g.run("rev-parse", "--is-bare-repository")
 		if runCtx.Err() != nil {
-			return nil, err
+			return nil, bareErr
 		}
-		return probeFailure(state, err)
+		if bareErr == nil {
+			if g.lastTruncated {
+				return probeFailure("unsupported", fmt.Errorf("Git workspace probe exceeded its output budget"))
+			}
+			if strings.TrimSpace(bare) == "true" {
+				return probeFailure("unsupported", fmt.Errorf("Bare repositories have no working tree"))
+			}
+		}
+		root, _, err = g.run("rev-parse", "--show-toplevel")
+		if err != nil {
+			state := "not_git"
+			if strings.Contains(err.Error(), "dubious ownership") || strings.Contains(err.Error(), "Permission denied") {
+				state = "access_denied"
+			}
+			if runCtx.Err() != nil {
+				return nil, err
+			}
+			return probeFailure(state, err)
+		}
 	}
 	root = strings.TrimRight(root, "\r\n")
 	root, err = h.guard.CheckExisting(root)
@@ -415,9 +463,21 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		return probeFailure("access_denied", err)
 	}
 	g.root = root
-	common, _, err := g.run("rev-parse", "--git-common-dir")
+	// Both directories in one process; two lines, or the two calls as before.
+	var common, gitDir string
+	dirs, _, err := g.run("rev-parse", "--git-common-dir", "--git-dir")
 	if err != nil {
 		return nil, err
+	}
+	if dirLines := strings.Split(strings.TrimRight(dirs, "\r\n"), "\n"); !g.lastTruncated && len(dirLines) == 2 {
+		common, gitDir = dirLines[0], dirLines[1]
+	} else {
+		if common, _, err = g.run("rev-parse", "--git-common-dir"); err != nil {
+			return nil, err
+		}
+		if gitDir, _, err = g.run("rev-parse", "--git-dir"); err != nil {
+			return nil, err
+		}
 	}
 	common = strings.TrimRight(common, "\r\n")
 	if !filepath.IsAbs(common) {
@@ -431,10 +491,6 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		return probeFailure("access_denied", err)
 	}
 	// A linked worktree has a private git-dir in addition to its shared common-dir.
-	gitDir, _, err := g.run("rev-parse", "--git-dir")
-	if err != nil {
-		return nil, err
-	}
 	gitDir = strings.TrimRight(gitDir, "\r\n")
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(root, gitDir)
@@ -533,6 +589,15 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 	}
 	result := map[string]any{}
 	run := func(args ...string) (string, error) { out, _, err := g.run(args...); return out, err }
+	// A status read needs HEAD, the branch and the status itself, which are
+	// independent reads: run the branch and status beside HEAD instead of after
+	// it. Each has its own workspaceGit (budgets are per process), and every exit
+	// waits for both, so no Git process outlives this request's admission.
+	var status *gitStatusParts
+	if op == "status" {
+		status = startGitStatusParts(runCtx, g.root, g.env, maxBytes)
+		defer status.stop()
+	}
 	g.remaining, g.truncated = 256, false
 	head, headCode, headErr := g.run("rev-parse", "--verify", "--quiet", "HEAD")
 	if headErr != nil && headCode != 1 {
@@ -550,11 +615,11 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 	case "watch":
 		return h.gitWorkspaceWatch(g, head)
 	case "status":
+		status.wait()
 		outputs := map[string]string{"head": strings.TrimSpace(head)}
-		g.remaining = 4096
 		var branchCode int
-		outputs["branch"], branchCode, err = g.run("symbolic-ref", "--quiet", "--short", "HEAD")
-		branchTruncated := g.lastTruncated
+		outputs["branch"], branchCode, err = status.branch, status.branchCode, status.branchErr
+		branchTruncated := status.branchTruncated
 		g.remaining, g.truncated = maxBytes, false
 		if g.ctx.Err() != nil {
 			return nil, g.ctx.Err()
@@ -569,10 +634,11 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			return nil, fmt.Errorf("Git branch identity exceeds metadata budget")
 		}
 		// Status never computes line counts or enumerates untracked files twice.
-		outputs["status"], err = g.runStatus()
-		if err != nil {
-			return nil, err
+		if status.statusErr != nil {
+			return nil, status.statusErr
 		}
+		outputs["status"] = status.status
+		g.truncated = status.statusTruncated
 		result["outputs"] = outputs
 		result["totalFilesExact"] = !g.truncated
 	case "diff":
@@ -1040,6 +1106,23 @@ func (h *Handlers) workspaceDiscard(g *workspaceGit, files []string, all, hasHea
 		return "", nil
 	}
 	// Classify against HEAD, not the index: staged additions are still new files.
+	if all && hasHead {
+		// The whole tree as one pathspec, never a list of every tracked path: that
+		// list can exceed the command-line limit (Windows first) and the output
+		// budget of a large repository. --overlay never removes a path, so a staged
+		// new file stays staged and on disk, as with the in-process
+		// `checkout HEAD -- .`; deleting it could not be undone.
+		if _, _, err := g.run("restore", "--source=HEAD", "--staged", "--worktree", "--overlay", "--", "."); err != nil {
+			// An empty HEAD tree (a project's empty first commit) matches no path, so
+			// restore fails with nothing to restore; only the clean below is left.
+			size, _, sizeErr := g.run("cat-file", "-s", "HEAD^{tree}")
+			if sizeErr != nil || strings.TrimSpace(size) != "0" {
+				return "", err
+			}
+		}
+		out, _, err := g.run("clean", "-fd", "--", ".")
+		return out, err
+	}
 	if !hasHead {
 		// In an unborn repository every indexed path is an addition. Remove
 		// only the selected index entries, then clean those now-untracked paths.
@@ -1053,15 +1136,60 @@ func (h *Handlers) workspaceDiscard(g *workspaceGit, files []string, all, hasHea
 	if err != nil || g.truncated {
 		return "", fmt.Errorf("cannot enumerate discard safely: %v", err)
 	}
-	trackedFiles := strings.Split(strings.TrimSuffix(tracked, "\x00"), "\x00")
-	if tracked != "" {
+	indexed, _, err := g.run(append([]string{"ls-files", "--cached", "-z", "--"}, files...)...)
+	if err != nil || g.truncated {
+		return "", fmt.Errorf("cannot enumerate discard safely: %v", err)
+	}
+	trackedFiles := nulList(tracked)
+	inHead := make(map[string]bool, len(trackedFiles))
+	for _, path := range trackedFiles {
+		inHead[path] = true
+	}
+	// A staged addition (in the index, not in HEAD) only loses its unstaged
+	// edits: the worktree goes back to the staged version and the index entry
+	// stays, as with the in-process discard. Deleting it could not be undone.
+	added := make(map[string]bool)
+	for _, path := range nulList(indexed) {
+		if !inHead[path] {
+			added[path] = true
+		}
+	}
+	if len(added) > 0 {
+		addedFiles := make([]string, 0, len(added))
+		for path := range added {
+			addedFiles = append(addedFiles, path)
+		}
+		sort.Strings(addedFiles)
+		if _, _, err := g.run(append([]string{"restore", "--worktree", "--"}, addedFiles...)...); err != nil {
+			return "", err
+		}
+	}
+	rest := make([]string, 0, len(files))
+	for _, path := range files {
+		if !added[path] {
+			rest = append(rest, path)
+		}
+	}
+	if len(rest) == 0 {
+		return "", nil
+	}
+	if len(trackedFiles) > 0 {
 		if _, _, err := g.run(append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, trackedFiles...)...); err != nil {
 			return "", err
 		}
 	}
-	if _, _, err := g.run(append([]string{"reset", "HEAD", "--"}, files...)...); err != nil {
+	if _, _, err := g.run(append([]string{"reset", "HEAD", "--"}, rest...)...); err != nil {
 		return "", err
 	}
-	out, _, err := g.run(append([]string{"clean", "-fd", "--"}, files...)...)
+	out, _, err := g.run(append([]string{"clean", "-fd", "--"}, rest...)...)
 	return out, err
+}
+
+// nulList splits a -z listing; an empty listing has no entries.
+func nulList(out string) []string {
+	out = strings.TrimSuffix(out, "\x00")
+	if out == "" {
+		return nil
+	}
+	return strings.Split(out, "\x00")
 }

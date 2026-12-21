@@ -181,25 +181,25 @@ test("unknown wake-up queries once before disk reads and never creates another a
 	expect(value.session.state.phase).toBe("unknown");
 });
 
-test.each([
-	"saving",
-	"hidden",
-] as const)("late identity failure after %s cannot freeze the current working copy", async (mutation) => {
-	let reject!: (error: unknown) => void;
-	const pending = new Promise<EditorDiskState>((_resolve, no) => {
-		reject = no;
-	});
-	const probe = mock(() => pending),
-		registry = new EditorDiskStateRegistry();
-	spyOn(editorDocumentApi, "diskState").mockImplementation(probe);
-	const { copy, session } = await copyWith(probe);
-	const view = track(registry.attach(copy, true));
-	if (mutation === "hidden") view.setVisible(false);
-	else session.state = { ...session.state, phase: "committing" };
-	reject(new ApiError("old runtime", 403, { code: "EDITOR_IDENTITY_CHANGED" }));
-	await flush();
-	expect(session.state.invalidated).not.toBe(true);
-});
+test.each(["saving", "hidden"] as const)(
+	"late identity failure after %s cannot freeze the current working copy",
+	async (mutation) => {
+		let reject!: (error: unknown) => void;
+		const pending = new Promise<EditorDiskState>((_resolve, no) => {
+			reject = no;
+		});
+		const probe = mock(() => pending),
+			registry = new EditorDiskStateRegistry();
+		spyOn(editorDocumentApi, "diskState").mockImplementation(probe);
+		const { copy, session } = await copyWith(probe);
+		const view = track(registry.attach(copy, true));
+		if (mutation === "hidden") view.setVisible(false);
+		else session.state = { ...session.state, phase: "committing" };
+		reject(new ApiError("old runtime", 403, { code: "EDITOR_IDENTITY_CHANGED" }));
+		await flush();
+		expect(session.state.invalidated).not.toBe(true);
+	},
+);
 
 test("revocation clears queued probes and the shared timer while preserving the visible draft", async () => {
 	const pending = deferred<EditorDiskState>(),

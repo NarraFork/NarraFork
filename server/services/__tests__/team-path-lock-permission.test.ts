@@ -45,6 +45,13 @@ mock.module("../narrator-communication/access", () => ({
 	},
 }));
 const { localBackend } = await import("../../lib/agent/execution/local-backend");
+mock.module("../worktree-removal-decision", () => ({
+	prepareWorktreeRemovalDecision: async () => ({
+		path: outside,
+		digest: "a".repeat(64),
+		autoEligible: true,
+	}),
+}));
 const { analyzeShellCommand } = await import("../../lib/agent/bash-analyze");
 const {
 	handlePermission,
@@ -52,9 +59,8 @@ const {
 	recheckFinalToolExecutionPermission,
 	resolvePermissionDecision,
 } = await import("../narrator-permission");
-const { appendMessageRef, narratorPersistence: persistence } = await import(
-	"../narrator-persistence"
-);
+const { appendMessageRef, narratorPersistence: persistence } =
+	await import("../narrator-persistence");
 const guard = await import("../teams/team-path-lock-guard");
 const locks = await import("../teams/team-path-locks");
 
@@ -124,6 +130,14 @@ function seed() {
 		`INSERT INTO narrators (id, type, title, cwd, permission_mode, created_at, updated_at)
 		VALUES ('solo', 'primary', 'solo', ?, 'bypassPermissions', ?, ?)`,
 		[repo, NOW, NOW],
+	);
+}
+
+function registerWorktree(worktree: string) {
+	sqlite.run(
+		`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
+		VALUES ('wt-root', 'local', 'repo', ?, 'ready', 'wt-root', 'project', 'p')`,
+		[worktree],
 	);
 }
 
@@ -336,11 +350,11 @@ describe("file tools", () => {
 	test("a whole-directory write that holds a worktree or the repository holds its locks", async () => {
 		const worktree = join(outside, "wt");
 		await mkdir(join(worktree, "drizzle"), { recursive: true });
-		sqlite.run(
-			`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
-			VALUES ('wt-root', 'local', 'repo', ?, 'ready', 'wt-root', 'project', 'p')`,
-			[worktree],
+		registerWorktree(worktree);
+		expect(await refusal("w1", "RemoveWorktree", { path: worktree })).toContain(
+			"nobody holds its lock",
 		);
+		expect(await refusal("w1", "RemoveWorktree", { path: worktree, preview: true })).toBeNull();
 		const download = {
 			direction: "download",
 			device: "dev",
@@ -762,10 +776,23 @@ describe("through the permission pipeline", () => {
 		expect(JSON.stringify(result)).toContain("is an exclusive path of this project");
 	});
 
-	test("the pre-execution recheck refuses a write approved before the lock moved", async () => {
-		await assign("lead", "drizzle/**", "w2");
-		const file = join(repo, "drizzle/1.sql");
-		const input = { file_path: file, content: "--" };
+	test.each(["Write", "RemoveWorktree"])("rechecks %s after approval", async (toolName) => {
+		const removing = toolName === "RemoveWorktree";
+		const writer = removing ? "lead" : "w2";
+		if (removing) {
+			sqlite.run(
+				"INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u','u','fixture','admin',?)",
+				[NOW],
+			);
+			registerWorktree(outside);
+			// The deletion touches all exclusive paths, so keep just the lock we move.
+			sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p'", [
+				JSON.stringify({ teams: { exclusivePaths: ["drizzle/**"] } }),
+			]);
+		}
+		await assign("lead", "drizzle/**", writer);
+		const file = removing ? outside : join(repo, "drizzle/1.sql");
+		const input = removing ? { path: file } : { file_path: file, content: "--" };
 		const messageId = generateId();
 		const callId = generateId();
 		const toolUseId = generateId();
@@ -782,18 +809,18 @@ describe("through the permission pipeline", () => {
 		};
 		await db.insert(narratorMessages).values({
 			id: messageId,
-			narratorId: "w2",
+			narratorId: writer,
 			role: "assistant",
-			contentJson: [{ type: "tool_use", id: toolUseId, name: "Write", input }],
+			contentJson: [{ type: "tool_use", id: toolUseId, name: toolName, input }],
 			createdAt: NOW,
 		});
-		await appendMessageRef("w2", messageId);
+		await appendMessageRef(writer, messageId);
 		await db.insert(narratorToolCalls).values({
 			id: callId,
-			narratorId: "w2",
+			narratorId: writer,
 			messageId,
 			toolUseId,
-			toolName: "Write",
+			toolName,
 			inputJson: input,
 			status: "running",
 			executionIdentityVersion: 1,
@@ -810,30 +837,53 @@ describe("through the permission pipeline", () => {
 			deviceSelectionSource: "session_default",
 			createdAt: NOW,
 		});
-		const check = () =>
-			recheckFinalToolExecutionPermission({
-				narratorId: "w2",
-				toolName: "Write",
+		const binding = { toolCallId: callId, attempt: 1 };
+		const approval = async () => {
+			if (!removing) return;
+			const result = await handlePermission(
+				writer,
+				new AbortController().signal,
+				toolName,
 				input,
 				toolUseId,
-				binding: { toolCallId: callId, attempt: 1 },
+				repo,
+				"en",
+				undefined,
+				{
+					toolCallBinding: binding,
+					worktreeActorId: "u",
+					executionBackend: localBackend,
+					executionTarget,
+				},
+			);
+			if (result.behavior !== "allow") throw new Error(JSON.stringify(result));
+			return result;
+		};
+		const check = (approvedPermission: Awaited<ReturnType<typeof approval>>) =>
+			recheckFinalToolExecutionPermission({
+				narratorId: writer,
+				actingUserId: removing ? "u" : undefined,
+				approvedPermission,
+				toolName,
+				input,
+				toolUseId,
+				binding,
 				executionBackend: localBackend,
 				executionTarget,
 				cwd: repo,
 			});
-		// Still the holder: the body may run.
-		expect(await check()).toBeDefined();
-		// The coordinator moved the lock meanwhile.
+		// The coordinator moved the lock between approval and final admission.
+		const approved = await approval();
 		await assign("lead", "drizzle/**", "w1");
-		const refused = await check().then(
+		const refused = await check(approved).then(
 			() => "",
 			(error: unknown) => String(error),
 		);
 		expect(refused).toContain("Final tool permission denied");
 		expect(refused).toContain('Send({ id: "w1"');
 		// Allowed at the recheck, then moved before the body starts: the fence stops it.
-		await assign("lead", "drizzle/**", "w2");
-		const fence = await check();
+		await assign("lead", "drizzle/**", writer);
+		const fence = await check(await approval());
 		fence.assertStillCurrent();
 		await assign("lead", "drizzle/**", "w1");
 		expect(() => fence.assertStillCurrent()).toThrow("exclusive path lock changed");

@@ -284,15 +284,12 @@ beforeAll(async () => {
 			content: `Finished task ${n}`,
 			task: { status: "done" },
 		},
-		...Array.from(
-			{ length: notes },
-			(_, i): OutlineOp => ({
-				op: "insert",
-				tempId: `d${n}n${i}`,
-				parent: { tempId: `d${n}` },
-				content: i === 0 ? `Result of task ${n}` : `Step ${i} of task ${n}`,
-			}),
-		),
+		...Array.from({ length: notes }, (_, i): OutlineOp => ({
+			op: "insert",
+			tempId: `d${n}n${i}`,
+			parent: { tempId: `d${n}` },
+			content: i === 0 ? `Result of task ${n}` : `Step ${i} of task ${n}`,
+		})),
 		...(deepAt >= 0
 			? [
 					{
@@ -331,14 +328,11 @@ beforeAll(async () => {
 				content: `Finished task ${n}`,
 				task: { status: "done" },
 			},
-			...Array.from(
-				{ length: 30 },
-				(_, i): OutlineOp => ({
-					op: "insert",
-					parent: { tempId: `e${n}` },
-					content: `Step ${i} of task ${n}`,
-				}),
-			),
+			...Array.from({ length: 30 }, (_, i): OutlineOp => ({
+				op: "insert",
+				parent: { tempId: `e${n}` },
+				content: `Step ${i} of task ${n}`,
+			})),
 		);
 	}
 	second.push(
@@ -349,14 +343,11 @@ beforeAll(async () => {
 			content: "Ship the fix behind a flag",
 			task: { status: "doing" },
 		},
-		...Array.from(
-			{ length: 5 },
-			(_, i): OutlineOp => ({
-				op: "insert",
-				parent: { tempId: "open" },
-				content: `Open note ${i + 1}`,
-			}),
-		),
+		...Array.from({ length: 5 }, (_, i): OutlineOp => ({
+			op: "insert",
+			parent: { tempId: "open" },
+			content: `Open note ${i + 1}`,
+		})),
 	);
 	const secondIds = await write(raceSpace, alice, second);
 	big.open = secondIds[5 * 31] as string;

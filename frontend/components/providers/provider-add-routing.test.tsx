@@ -157,9 +157,8 @@ let useRealProviderDetails = false;
 const { api, ApiError } = await import("../../lib/api");
 const { Route: parentFileRoute } = await import("../../routes/settings/providers");
 const { Route: addFileRoute } = await import("../../routes/settings/providers.add");
-const { Route: callbackFileRoute } = await import(
-	"../../routes/settings/providers.tokendance.callback"
-);
+const { Route: callbackFileRoute } =
+	await import("../../routes/settings/providers.tokendance.callback");
 const tokenDanceFlow = await import("./tokendance-flow");
 restoreDom();
 
@@ -253,8 +252,15 @@ function makeRouter(href: string) {
 		path: "tokendance/callback",
 		component: callbackFileRoute.options.component,
 	});
+	const modelSettings = createRoute({
+		getParentRoute: () => settings,
+		path: "models",
+		component: () => <div>Model settings</div>,
+	});
 	return createRouter({
-		routeTree: app.addChildren([settings.addChildren([providers.addChildren([add, callback])])]),
+		routeTree: app.addChildren([
+			settings.addChildren([providers.addChildren([add, callback]), modelSettings]),
+		]),
 		history: createMemoryHistory({ initialEntries: [href] }),
 		defaultPendingMinMs: 0,
 	});
@@ -337,6 +343,10 @@ beforeEach(() => {
 			serverSettings[field] = (serverSettings[field] as Array<Record<string, unknown>>).map(
 				(provider) => (provider.id === id ? { ...provider, groupModels: freshModels } : provider),
 			);
+			if (method === "openaiRefreshProviderModels") {
+				serverSettings.openaiProviders = serverSettings[field];
+				serverSettings.openaiModelsGrouped = [{ providerId: id, models: freshModels }];
+			}
 			return { models: freshModels, fromCache: false };
 		});
 		restorers.push(() => refreshSpy.mockRestore());
@@ -459,7 +469,9 @@ async function type(key: string, value: string, last = false) {
 		node.textContent?.startsWith(text(key)),
 	);
 	const label = last ? labels.at(-1) : labels[0];
-	const input = document.getElementById(label?.getAttribute("for") ?? "");
+	const input = label
+		? document.getElementById(label.getAttribute("for") ?? "")
+		: container.querySelector(`input[aria-label="${text(key)}"]`);
 	if (!(input instanceof HTMLInputElement)) throw new Error(`Missing input: ${key}`);
 	if (!input.getAttribute("type")) input.setAttribute("type", "text");
 	const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -470,7 +482,10 @@ async function type(key: string, value: string, last = false) {
 	});
 }
 async function dispatchSubmit(times = 1) {
-	const form = container.querySelector("form");
+	const form =
+		container
+			.querySelector(`input[aria-label="${text("providerFlowUpstreamId")}"]`)
+			?.closest("form") ?? container.querySelector("form");
 	if (!form) throw new Error("Missing add form");
 	await act(async () => {
 		for (let index = 0; index < times; index++)
@@ -478,9 +493,10 @@ async function dispatchSubmit(times = 1) {
 	});
 }
 async function submit() {
-	expect(button("addProviderContinue").disabled).toBe(false);
+	expect(button("providerFlowSaveAndView").disabled).toBe(false);
 	await dispatchSubmit();
 	expect(router.state.location.pathname).toBe("/settings/providers");
+	expect(router.state.location.search).toMatchObject({ section: "models" });
 }
 async function fillDraft(key = "addProviderCompletions") {
 	await click(button(key));
@@ -975,6 +991,162 @@ describe("immediate key pool changes keep the real settings draft safe", () => {
 				(payload) => (payload.customApiProviders as Array<{ apiKey: string }>)[0]?.apiKey,
 			),
 		).toEqual(["********bbbb", "********aaaa", ""]);
+	});
+});
+
+describe("provider model management", () => {
+	test("opens model settings from the overview without dropping provider edits", async () => {
+		await mount();
+		await dirtyOriginal();
+		await click(button("providerFlowSettings"));
+		expect(router.state.location.pathname).toBe("/settings/providers");
+		expectOriginalDisabled();
+		expect(warnings.at(-1)).toMatchObject({ message: text("providerFlowSaveFirst") });
+		await click(button("unsavedDiscard"));
+		await click(button("providerFlowSettings"));
+		expect(router.state.location.pathname).toBe("/settings/models");
+	});
+
+	test("the save-and-view action opens refreshed results at the new provider's model section", async () => {
+		useRealProviderDetails = true;
+		let scrollTarget: Element | undefined;
+		const scroll = spyOn(window.HTMLElement.prototype, "scrollIntoView").mockImplementation(
+			function (this: Element) {
+				scrollTarget = this;
+			},
+		);
+		restorers.push(() => scroll.mockRestore());
+		await mount("/settings/providers/add");
+		await fillDraft();
+		await submit();
+		expect(scrollTarget?.hasAttribute("data-provider-models")).toBe(true);
+		const row = container.querySelector('[data-model-value="draft:fresh-model"]');
+		expect(row?.textContent).toContain(text("providerFlowDetails"));
+		expect(row?.querySelector("input")).toBeNull();
+		await type("modelListSearchPlaceholder", "Fresh");
+		expect(container.querySelectorAll("[data-model-value]")).toHaveLength(1);
+	});
+
+	test("a failed refresh still lands on manual entry; ID alone is enough and unsaved models cannot be tested or edited", async () => {
+		useRealProviderDetails = true;
+		refreshError = new Error("No catalog");
+		await mount();
+		await openAdd();
+		await fillDraft();
+		await submit();
+		expect(container.textContent).toContain(text("providerFlowNoModels"));
+		expect(container.querySelector("[data-provider-models]")).not.toBeNull();
+		await type("providerFlowUpstreamId", "not valid");
+		expect(button("providerFlowAddModel").disabled).toBe(true);
+		await type("providerFlowUpstreamId", "  channel:manual-id  ");
+		expect(button("providerFlowAddModel").disabled).toBe(false);
+		await dispatchSubmit();
+		const model = {
+			value: "draft:channel:manual-id",
+			label: "channel:manual-id",
+			provider: "draft",
+		};
+		expect(currentCustomDetail()?.customModels).toEqual([model]);
+		await type("providerFlowUpstreamId", "channel:manual-id");
+		expect(button("providerFlowAddModel").disabled).toBe(true);
+		expect(container.textContent).toContain(text("providerFlowDuplicate"));
+		await click(button("providerFlowDetails"));
+		const testButton = container.querySelector(`button[aria-label="${text("modelTestBtn")}"]`);
+		if (!testButton) throw new Error("Missing model test button");
+		await click(testButton);
+		expect(warnings.slice(-2)).toEqual(
+			[0, 1].map(() => expect.objectContaining({ message: text("providerFlowSaveFirst") })),
+		);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(saveCalls).toBe(1);
+		await click(button("unsavedSave"));
+		expect(savedPayloads.at(-1)?.agent).toMatchObject({ customModels: [model] });
+		expect(savedPayloads.at(-1)?.agent).not.toHaveProperty("modelProtocols");
+	});
+
+	test("small catalogs and custom models share search, duplicate checks, and scoped bulk actions", async () => {
+		useRealProviderDetails = true;
+		const upstream = initialSettings.customApiProviders[0];
+		serverSettings = {
+			...serverSettings,
+			openaiProviders: [upstream],
+			openaiModelsGrouped: [{ providerId: upstream.id, models: freshModels }],
+			agent: {
+				hiddenModels: ["existing:fresh-model"],
+				modelProtocols: { "existing:fresh-model": "openai-responses" },
+				customModels: [{ value: "other:mine", provider: "other", label: "Other" }],
+			},
+		};
+		queryClient.setQueryData(["admin", "settings"], serverSettings);
+		await mount("/settings/providers?provider=existing");
+		await type("modelListSearchPlaceholder", "missing");
+		expect(container.textContent).toContain(text("providerFlowNoMatches"));
+		await type("providerFlowUpstreamId", "fresh-model");
+		expect(container.textContent).toContain(text("providerFlowDuplicate"));
+		await type("providerFlowUpstreamId", "mine");
+		await type("providerFlowOptionalName", "Manual model");
+		await dispatchSubmit();
+		expect(container.querySelectorAll("[data-model-value]")).toHaveLength(2);
+		await type("modelListSearchPlaceholder", " MANUAL ");
+		expect(container.querySelectorAll("[data-model-value]")).toHaveLength(1);
+		const hideMatches = container.querySelector(
+			`button[aria-label="${text("providerFlowHideMatches")}"]`,
+		);
+		if (!hideMatches) throw new Error("Missing filtered visibility action");
+		await click(hideMatches);
+		expect(currentCustomDetail()?.hiddenModels).toEqual(
+			new Set(["existing:fresh-model", "existing:mine"]),
+		);
+		await type("modelListSearchPlaceholder", "existing:fresh");
+		expect(container.querySelector("[data-model-value]")?.textContent).toContain("fresh-model");
+		await click(button("unsavedSave"));
+		expect(savedPayloads.at(-1)?.agent).not.toHaveProperty("modelProtocols");
+	});
+
+	test("NUG passes the chosen source with its metadata into unified details", async () => {
+		useRealProviderDetails = true;
+		const model = {
+			value: "gateway:channel:alpha",
+			label: "Channel · Alpha",
+			provider: "gateway",
+			channel: "channel",
+			effortLevels: [],
+			available: false,
+		};
+		const modal = spyOn(
+			await import("../narrator/model/ModelPriceModal"),
+			"ModelPriceModal",
+		).mockImplementation(({ model }) => <output>{model?.value}</output>);
+		restorers.push(() => modal.mockRestore());
+		spyOn(models, "useAllModels").mockReturnValue({
+			...models.useAllModels(),
+			nugByProvider: [
+				{
+					prefix: "gateway",
+					name: "Gateway",
+					models: [model],
+					nugProviderId: "id-gateway",
+					agentProviderType: "nug",
+				},
+			],
+		});
+		queryClient.setQueryData(["admin", "settings"], {
+			...serverSettings,
+			nugProviders: [
+				{
+					id: "id-gateway",
+					name: "Gateway",
+					prefix: "gateway",
+					baseUrl: "https://example.com",
+					apiKey: "",
+					defaultModel: "",
+				},
+			],
+		});
+		await mount("/settings/providers?provider=id-gateway&section=models");
+		expect(container.textContent).toContain(text("providerFlowUnavailable"));
+		await click(button("providerFlowDetails"));
+		expect(modal.mock.calls.at(-1)?.[0]).toMatchObject({ opened: true, model });
 	});
 });
 
@@ -1557,14 +1729,13 @@ describe("provider add nested route", () => {
 		expect(container.textContent).toContain("tokendance:raw:model");
 		expect(container.textContent).toContain("Platform model");
 		const modelRow = () =>
-			[...container.querySelectorAll("p")].find(
-				(node) => node.textContent === "tokendance:raw:model",
-			)?.parentElement;
-		// The window column shows the value requests use and where it comes from.
+			container.querySelector<HTMLElement>('[data-model-value="tokendance:raw:model"]');
 		expect(modelRow()?.textContent).toContain("64k");
-		// The unified row contains NumberInput controls and model testing; its last button toggles visibility.
-		const rowButtons = modelRow()?.querySelectorAll<HTMLButtonElement>("button");
-		const visibility = rowButtons?.item(rowButtons.length - 1);
+		expect(modelRow()?.textContent).toContain(text("providerFlowDetails"));
+		expect(modelRow()?.querySelector("input")).toBeNull();
+		const visibility = modelRow()?.querySelector(
+			`button[aria-label="${text("providerFlowHideModel")}"]`,
+		);
 		if (!visibility) throw new Error("Missing unified visibility control");
 		await click(visibility);
 		expect(modelRow()?.style.opacity).toBe("0.5");
@@ -1572,8 +1743,7 @@ describe("provider add nested route", () => {
 		expect((savedPayloads.at(-1)?.agent as { hiddenModels: string[] }).hiddenModels).toEqual(
 			expect.arrayContaining(["existing:keep", "tokendance:raw:model"]),
 		);
-		const list = modelRow()?.parentElement;
-		const batch = list?.querySelector<HTMLButtonElement>("button");
+		const batch = container.querySelector(`button[aria-label="${text("hideAllModels")}"]`);
 		if (!batch) throw new Error("Missing unified batch visibility control");
 		await click(batch);
 		await click(button("unsavedSave"));
@@ -1780,7 +1950,7 @@ describe("provider add nested route", () => {
 		expect(container.querySelector('[data-testid="providers-settings-skeleton"]')).not.toBeNull();
 		expect(container.textContent).toContain(text("addProvider"));
 		expect(button("addProviderBack")).toBeDefined();
-		expect(container.textContent).not.toContain(text("addProviderContinue"));
+		expect(container.textContent).not.toContain(text("providerFlowSaveAndView"));
 
 		await act(async () => {
 			release();

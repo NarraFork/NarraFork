@@ -25,8 +25,10 @@
  *   │  [resultText]      ContentViewer maxHeight:300 🟡 (markdown)                 │
  *   └────────────────────────────────────────────────────────────────────────────┘
  *
- * OUTER frame: inRun=false → wrapped in Paper withBorder (1px × 2). inRun=true →
- * no border + an optional 1px Divider when it is not the last card in the run.
+ * These are INNER coordinates. The outer frame depends on the original description,
+ * the reader's fold/prompt state and the presence of a live permission slot only.
+ * Activity, delegation and results scroll inside it, including on a folded card.
+ * inRun=false → Paper withBorder (1px × 2); inRun=true → optional 1px divider.
  *
  * effectiveExpanded (mirrors SubagentCard.tsx:289-317):
  *   lodExempt (active | selfPermission | pendingPermissions) → always expanded
@@ -78,9 +80,9 @@ import {
 	lineBoxHeight,
 	MONO_FAMILY,
 	SANS_FAMILY,
-	SPACING,
 	scaledFont,
 	scaledLineBoxHeight,
+	SPACING,
 	typographyMetrics,
 } from "../pretext-fonts";
 import {
@@ -354,6 +356,9 @@ export interface SubagentCardData {
 	prompt?: string;
 	promptBody?: ToolCappedDetail;
 	resultBody?: ToolCappedDetail;
+	/** Geometry follows the page projection, not the fetched body's completeness. */
+	reservePromptCap?: boolean;
+	reserveResultCap?: boolean;
 	/**
 	 * `prompt` is only a PREFIX of the real body (the input was truncated
 	 * server-side and the full one has not been fetched yet).
@@ -372,10 +377,9 @@ export interface SubagentCardData {
 	/**
 	 * Files this subagent changed on disk (`+N -N` per path).
 	 *
-	 * HEIGHT-AFFECTING, unlike the tool card's `diffStats`: this is a LIST of rows, so
-	 * every visible entry makes the card taller. That is why the visible count is
-	 * capped ({@link FILE_CHANGE_MAX_ROWS}) and the remainder hides behind an expand
-	 * row — one parent in real data aggregated 220 changed files.
+	 * Each visible entry makes the inner content taller, not the viewport.
+	 * The default cap ({@link FILE_CHANGE_MAX_ROWS}) keeps large aggregates
+	 * behind a disclosure until the reader explicitly expands them.
 	 */
 	fileChanges?: SubagentFileChangesData;
 	/** The reader expanded the file list (shows all rows instead of the capped head). */
@@ -438,6 +442,8 @@ export interface SubagentCardData {
 }
 
 export interface SubagentMeasureOpts {
+	/** The shell will mount its interactive permission form in a separate viewport. */
+	hasPendingPermission?: boolean;
 	compactAuxiliaryContent?: boolean;
 	/** Whether this is a recent card (L5 layering). Default true. */
 	isRecent?: boolean;
@@ -463,6 +469,10 @@ export interface SubagentMeasureOpts {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface MeasuredSubagent extends MeasuredElement {
+	/** Inner activity content may grow or shrink; only the viewport enters list layout. */
+	contentHeight: number;
+	viewportHeight: number;
+	permissionFormHeight: number;
 	launchStatus?: SubagentCardData["launchStatus"];
 	/** Resolved expand decision (LOD + opts). */
 	effectiveExpanded: boolean;
@@ -653,7 +663,7 @@ export function measureSubagentCard(
 	const effectiveExpanded = resolveSubagentExpanded(lod, {
 		compactAuxiliaryContent: opts.compactAuxiliaryContent,
 		isActive,
-		hasSelfPermission,
+		hasSelfPermission: hasSelfPermission || opts.hasPendingPermission === true,
 		pendingPermissionCount: pendingCount,
 		isRecent,
 		opened,
@@ -770,6 +780,8 @@ export function measureSubagentCard(
 				promptMeasured = measureToolBody(
 					data.promptBody,
 					Math.max(1, contentWidth - BLOCK_PADDING_X * 2),
+					undefined,
+					data.reservePromptCap,
 				);
 				body = PROMPT_BODY_MARGIN_TOP + promptMeasured.height;
 			}
@@ -816,6 +828,8 @@ export function measureSubagentCard(
 			resultMeasured = measureToolBody(
 				data.resultBody,
 				Math.max(1, contentWidth - BLOCK_PADDING_X * 2),
+				undefined,
+				data.reserveResultCap,
 			);
 			resultBlockHeight = resultMeasured.height + BLOCK_PADDING_BOTTOM;
 			expandedHeight += resultBlockHeight;
@@ -826,16 +840,33 @@ export function measureSubagentCard(
 	const borderHeight = inRun ? 0 : CARD_BORDER * 2;
 	const dividerHeight = inRun && opts.isLast !== true ? DIVIDER_HEIGHT : 0;
 
-	const height =
-		borderHeight +
-		headerHeight +
-		recentCallsHeight +
-		nestedHeight +
-		(effectiveExpanded ? expandedHeight : 0) +
-		dividerHeight;
+	const contentHeight = headerHeight + recentCallsHeight + nestedHeight + expandedHeight;
+	// Keep one activity viewport even before the first child snapshot arrives.
+	// Its normal budget fits the navigation line and three recent rows. A folded
+	// card still has room for navigation plus an activity row. The prompt is a
+	// separate reader action; its projected cap must survive a full-input fetch.
+	const activityRows = effectiveExpanded ? RECENT_MAX_ROWS : 1;
+	const viewportHeight =
+		CARD_PADDING * 2 +
+		badgeRowHeight() +
+		DESC_MARGIN_TOP +
+		descriptionHeight +
+		Math.max(typographyMetrics().line.xs, BUTTON_COMPACT_XS) +
+		RECENT_TITLE_MARGIN_BOTTOM +
+		activityRows * bareRowMetrics().height +
+		BLOCK_PADDING_BOTTOM +
+		(effectiveExpanded && data.promptOpen ? PROMPT_BODY_MARGIN_TOP + PROMPT_MAX_HEIGHT : 0) +
+		(effectiveExpanded && data.fileChangesExpanded
+			? FILE_CHANGE_MAX_ROWS * fileChangeRowHeight
+			: 0);
+	const permissionFormHeight = opts.hasPendingPermission ? 240 : 0;
+	const height = borderHeight + viewportHeight + permissionFormHeight + dividerHeight;
 
 	return {
 		height,
+		contentHeight,
+		viewportHeight,
+		permissionFormHeight,
 		blocks: [],
 		frame: { ...EMPTY_FRAME, blocks: [] },
 		contentWidth,

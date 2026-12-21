@@ -36,6 +36,7 @@ import {
 	FS_STAT_RESOLVED_PATH_FEATURE,
 	FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE,
 } from "../lib/agent/execution/rpc-types";
+import { markRpcNotSent } from "../lib/device-rpc-not-sent";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
 import {
@@ -555,10 +556,10 @@ function sendRpcOn(
 	opts: SendRpcOptions,
 ): Promise<unknown> {
 	const conn = connections.get(deviceId);
-	if (!conn) return Promise.reject(new DeviceOfflineError(deviceId));
+	if (!conn) return Promise.reject(markRpcNotSent(new DeviceOfflineError(deviceId)));
 	if (conn.transport.isOpen?.() === false) {
 		teardownConnection(deviceId, conn.transport);
-		return Promise.reject(new DeviceOfflineError(deviceId));
+		return Promise.reject(markRpcNotSent(new DeviceOfflineError(deviceId)));
 	}
 	const connectionGeneration = ensureConnectionGeneration(conn);
 	if (
@@ -566,16 +567,18 @@ function sendRpcOn(
 		opts.expectedConnectionGeneration !== connectionGeneration
 	) {
 		return Promise.reject(
-			new DeviceConnectionChangedError(
-				deviceId,
-				opts.expectedConnectionGeneration,
-				connectionGeneration,
+			markRpcNotSent(
+				new DeviceConnectionChangedError(
+					deviceId,
+					opts.expectedConnectionGeneration,
+					connectionGeneration,
+				),
 			),
 		);
 	}
 	for (const feature of opts.requiredFeatures ?? []) {
 		if (!deviceHasFeature(conn.hello?.capabilities, feature)) {
-			return Promise.reject(new DeviceCapabilityError(deviceId, feature));
+			return Promise.reject(markRpcNotSent(new DeviceCapabilityError(deviceId, feature)));
 		}
 	}
 
@@ -619,8 +622,10 @@ function sendRpcOn(
 				)
 				.join(", ");
 			return Promise.reject(
-				new Error(
-					`Device ${deviceId} RPC concurrency limit reached (${maxConcurrent}); pending=${rpc.shortLived}; oldest: ${summary}`,
+				markRpcNotSent(
+					new Error(
+						`Device ${deviceId} RPC concurrency limit reached (${maxConcurrent}); pending=${rpc.shortLived}; oldest: ${summary}`,
+					),
 				),
 			);
 		}
@@ -697,7 +702,7 @@ function sendRpcOn(
 			conn.transport.send(JSON.stringify({ type: "rpc", id, method, params }));
 		} catch (err) {
 			cleanupPending(conn, id);
-			reject(err instanceof Error ? err : new Error(String(err)));
+			reject(markRpcNotSent(err instanceof Error ? err : new Error(String(err))));
 		}
 	});
 }

@@ -49,27 +49,33 @@ keywords:
   - 工具栏溢出
   - worktree
   - 模型选择
+  - 模型详情
+  - ModelPriceModal
+  - ModelSourceBrowser
   - 额度指示
   - 子代理模型池
   - 后台任务
   - background_task_list_delta
   - 顺便提问
   - 上下文构成
+  - 上下文窗口查看器
   - 压缩摘要
   - Spec 面板
   - 时间线
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 会话外框
 
 围绕聊天区的一切：头部/工具栏、状态与模型控件、侧面板（文件、详情、Spec、终端、Git、浏览器、时间线、任务、搜索、外观…）如何在 dock 或工作区里摆放，以及压缩、上下文占用、会话导入导出等对话框。聊天区本身见[消息列表](message-list.md)，输入区见[输入框与交互](composer.md)。
 
 ## 关键规则
+- [子代理](../../agent/subagents.md)会话的「更多工具」打开 `AgentCapabilitiesModal`：按需读取写入、终端、浏览器和委派能力。每项分开显示有效状态、继承/允许/禁止和用户锁；只读用户只能查看。保存只发变化项，`custom_traits_changed` 失效刷新不覆盖正在编辑的字段。
 - 面板种类统一在 `panels/panel-kind.ts:PanelKind`：chat、terminal、details、spec、git、browser、tasks、communication、search、userchat、appearance、timeline、filetree、subagent、file、knowledge、outline、webview、plugin、mock。`ResourcePanelKind` 是工具栏控制的单例资源面板，排除 chat/subagent/file/knowledge/outline/webview/plugin（file、subagent 多实例，每路径/每子会话一个）。
 - 单叙述者 dock 布局存 localStorage（`dock/narrator-dock-layout.ts`），key 为 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与手机各一份；启动时清理 30 天未打开或格式损坏的布局（`narrator-dock-storage-cleanup.ts`，时间未知的保留）。恢复时分支：
+  - 先用当前组件注册表裁掉失效面板，保留其他面板和分组；工作区的 `narrator-tool` 面板还要校验 `toolType`。
   - 没有 chat 面板，或 chat 面板的 narratorId 与当前不符：丢弃并重建默认布局（只含不可关闭的 chat）。
   - `fromJSON` 抛错：同样回落默认布局。
 - 工作区布局存服务端 `workspaces.tree`（dockview 序列化加版本信封），只记录位置；面板成员由服务端 `workspace_panels` 权威决定，布局里不是成员的条目被丢弃（`workspace/workspace-panel-set.ts`），布局丢失只损失排布不损失面板。
@@ -83,6 +89,9 @@ verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
 - 头部工具栏容量（`header/narrator-header-toolbar-capacity.ts`）：预算来自头部整行宽度而非工具栏自身宽度（避免级联收缩）；条目宽度是常量 22px、间距 10px；标题至少保留 140px；折叠的条目要多出 12px 才恢复（迟滞）；溢出的进入 `NarratorToolbarOverflowMenu`。该菜单在可拖动列表下面还有固定项（兼容性、大纲、保存的录制、「升级为团队」，最后是归档）；「升级为团队」只在 `onUpgradeToTeam` 传入时出现，对话框由 `NarratorPanel` 在菜单外渲染（见[团队面板与审批](../../collaboration/teams/page.md)）。条目注册表 `narrator-toolbar-items.tsx` 用 `hosts` 声明哪些宿主能呈现，手机走抽屉。
 - 创建 worktree 是步骤机（`header/worktree-flow.ts`：idle→prepare→create→reconcile→switch→done），失败结果未知时保留冻结的原请求供对账，不改写 requestId；失败带服务端错误码时记在 `errorCode`（`error` 换成不带码的值时自动清掉），`NarratorWorktreeControls` 优先显示 `errors:<code>` 的译文（如 `GIT_TOO_OLD_FOR_PARTIAL_CLONE`），没有译文才显示服务端原句；删除对话框的 `translated` 先查 `worktree.removeBlocker_<code>`，再回落到 `errors` 命名空间；移除流程 `worktree-removal-flow.ts` 的确认项必须是用户真正勾选的，不从计划推断。
 - 工作树列表只在面板真实可见、菜单打开、权限允许且搜索防抖完成时读；稳定 key 包含 principal、opaque credential identity、narrator/device/repository/workspace 与搜索排序，不用随机 generation。30 秒 stale/60 秒 GC；关闭、换条件或卸载先取消再只保留首页，保留原 `dataUpdatedAt/isInvalidated`，新鲜重开不读、过期只读首页，不复活旧 cursor 链；另一个可见 observer 仍拥有列表时不裁它。关闭不恢复过期游标；创建未知结果/成功对账只标 stale，删除后先裁页再失效。创建能力来自 GitBar 已有权威 workspace probe，不能为未打开列表预读（`header/worktree-query-cache.ts`、`NarratorWorktreeControls.tsx`）。
+- `WorktreeRemovalDialog` 每次打开按会话、工作区和目标路径隔离状态；只有 `ready` 且带 `digest`、无需恢复并勾完确认的计划能提交。普通刷新仅在摘要及修订都相同时保留勾选；提交绑定 `planDigest`，强删附相同的 `confirmedLoss.digest`，忽略文件或隐藏索引单独勾选 `ignored` 后才传 `acknowledgeIgnored`。只撤记录（`rows`）不询问文件损失。
+- 删除失败后清空勾选和旧计划；无副作用且 409 附同目标的新计划时直接采用，否则保持忙碌并重取计划。失败原因和已执行的迁移、关闭等影响与预期影响分开；重取失败仍可单独重试检查，不能重放删除。
+- `recovery` 为 `pending` 或 `unknown` 时，弹窗提供核验而非删除。已恢复或无变更时再读计划；已完成退役时结束，不再请求删除。Git 清单已无该路径时，本机有删除能力的会话可在列表里按原路径单独核验。核验与创建回执对账走不同端点。
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
@@ -90,12 +99,14 @@ verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
 - 顺便提问子会话（`background/useAskInPassingSessions.ts`、`AskInPassingSessionRow.tsx`，服务端 `GET /api/narrators/:id/ask-in-passing`）：会话页此前只能靠聊天记录里的卡片回到一条顺便提问，面板补上入口。数据是「组」的：主会话以自身为 host，子会话以 `askInPassingGroupId ?? parentNarratorId` 为 host 并排除自身；host 不可读时返回空列表而不是子行（子行标题会复述无权限会话的提问）。活跃/已归档各 20 条上限（与主列表同一预算）并用 `*Truncated` 报溢出，超出只提示不丢数据、不分页。查询 `["ask-in-passing-sessions", narratorId]`，30 秒 stale/60 秒 GC，不轮询：父与所有已加载子会话的 `status`/`title` 事件 + `ask-in-passing-events` 的 `resolved` 各自触发失效，因此别处归档也会让行在分区之间移动。活跃行单独一个「顺便提问」分区（在「运行中」之后、已结束分隔线之前，空则不渲染），已归档行按**最后活动时间**（`askInPassingSessionSortTime` = `updatedAt || createdAt`）与已结束任务混排进「已结束」（`background-task-finish-order.ts`；同一时刻按类型排、类型内保持服务端顺序）。排序刻意是「最近动过」而不是重建的归档时刻：`narrators` 没有归档时间列，归档写 `updatedAt`，重命名也会写，所以改名会让已归档行回到最前——这是「按最近活动排序」的定义，不是把它当成完成事件。kind 图标过滤只作用于任务，搜索框两类共用；归档/恢复走现有 `PATCH /:id/archive|unarchive`，行内一键完成（可逆，不弹确认），归档会中断正在运行的子会话。每行带服务端算好的 `canWrite`（与归档端点同一条写规则），只读协作者能列出、能打开，但看不到归档/恢复按钮；归档复用 `useArchiveNarrator` 而不是裸调 api，否则已归档会话的侧栏最近标签会残留（侧栏只校验可读性）。
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
 - 上下文构成菜单把占用分为 10 类：system、summary、toolDefinition、user、assistant、reasoning、toolCall、toolResult、attachment、other（`ContextCompositionMenu.tsx:CONTEXT_COLORS`）；阈值设置弹窗先夹取/取整再保存。
+- 点击工具定义、调用、结果的图例或分类色块，`ContextCompositionMenu.tsx:ToolBreakdown` 按工具名汇总，按字符数降序展示；顺序色块只看所选片段。顺序模式另有原生选择框，按原始分段下标选取工具片段，不足一个像素的色块也能选中。表内占比分母分别是当前类别（或片段）和全部已用上下文，token 按后者的占比分摊。部分缺失列为未归属，完全缺失时提示未记录。数据来自[请求冻结的上下文分段](../../narrator/context.md)，展开不发新请求。
 - 压缩摘要弹窗的目标状态被提升到虚拟行之上（`compact/use-compact-summary-modal.ts`），消息追加或流式更新不会卸载行而关掉弹窗；切换叙述者时重置。
 - 时间线（`timeline/useNarratorTimeline.ts`）：回合分页 50；实时回合最快 2500ms 轮询、最慢 15000ms；跟随兜底轮询 30000ms，主要靠 WS 的状态变更。
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
 - 会话导入（`session-interchange/ImportSessionModal.tsx`）三种来源：浏览器上传（任何人）、服务器 `~/.claude`/`~/.codex` 扫描（仅管理员，否则隐藏）、在线设备扫描；UI 只隐藏服务端会拒绝的选项，服务端会重复校验。
-- 普通会话的模型状态栏/测试/思考强度只用 runtime 设置与当前 `modelSummary`，不为一个模型主动读取完整目录/card。`useModelMenuCatalog` 只在模型菜单打开时启用 `useAllModels` 和供应商余额读取，提供来源浏览器、auto 来源子菜单和分组搜索；关闭后可复用目录缓存，触发器无需额外读取目录来显示当前选中模型。NUG 额度只请求实际显示的 provider；未观察 auto 不虚构 provider 额度，选项协议见[来源组与模型列表](../../agent/model-catalog/sourcing.md)。
-- 模型菜单的搜索框与模型/供应商视图切换位于 `data-model-menu-header` 顶栏，sticky top 为 0 且有不透明背景，随外层列表滚动保持可见。`centerModelMenuSelection` 只滚动下拉容器，扣除顶栏高度，把选中项置于顶栏下方的可视区域中央；搜索与目录刷新不重新居中。
+- 状态栏和思考强度用 runtime 设置与当前 `modelSummary`；`useModelMenuCatalog` 只在打开菜单时启用 `useAllModels` 和供应商余额读取，关闭后触发器可复用缓存。NUG 只查实际显示的 provider；未观察的 auto 不虚构额度或「上次使用」。
+- `ModelMenuItems` 用一个[分组列表](../../agent/model-catalog/sourcing.md)，不切换模型/供应商视图。点击可用的 auto 主行选自动路由；行尾来源按钮只进入 `ModelSourceBrowser`，选具体一行才固定来源。不可用项仍可查看详情。`data-model-menu-header` 固定搜索框或返回按钮，返回恢复搜索词与滚动位置；`centerModelMenuSelection` 扣除顶栏高度，只在打开时居中，不因搜索或目录刷新重置。
+- 详情按钮关闭下拉菜单，由外层挂载 `ModelPriceModal`，比较来源、查看参数与[计费详情](../../agent/model-catalog/catalog.md)。切换详情中的来源只改临时选择；确认使用才调用宿主的 `onUseModel`。
 - `ModelPickerMenu` 与状态栏桌面触发器通过 `modelMenuTriggerLabel` 统一保留提供商前缀、聚合标识与 auto 名称，避免重复前缀和暴露 `auto:` 内部前缀。聚合成员选择显示为聚合根；默认/摘要/父会话跟随值仍使用翻译标签。手机状态栏不从带提供商前缀的桌面标签取首字母。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
@@ -103,15 +114,18 @@ verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
 
 ## 从哪读起
 - `dock/NarratorDockContext.tsx`：聊天面板与工具面板之间的发布/订阅与跨面板命令（页面级，无 Provider 时发布 hook 为空操作）。
+- `openUiPreviewPanel` 与文件、知识条目一样打开多实例资源面板，子会话仅继承预览需要的能力；具体见[面板与布局](../panels.md)。
 - `dock/FocusChatHost.tsx`：聊天面板在 dock 中的承载；`panels/panel-kind.ts`、`panels/tool-placement.ts`。
 - `workspace/WorkspacePage.tsx`、`dockview-layout.ts`、`DirectorLayout.tsx`（导演模式：一个主面板 + 缩略预览栏）。工作区页与它的加载态都是 WCO 标题栏页（加载态没有标题栏行，只占住加载完页面的位置）；会话路由的加载态与 bot 页的加载态也一样。
 - `header/use-header-toolbar.tsx`、`narrator-toolbar-items.tsx`；`details/details-panel-sections.ts`（详情面板的折叠与过滤规则）。
 
 ## 改它时
+- 后台任务的运行中、顺便提问、已结束分区各用一个带边框的 `Paper`，`BackgroundTasksDrawer.module.css` 给相邻任务画分隔线。普通任务、Watch 与顺便提问共用紧凑行样式，活动状态以圆点和文字同时标识；改布局跑 `background-tasks-layout.browser.test.ts`（含窄 dock、中英文长命令及按钮交互）。
+- `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。
-- 改 `worktree-flow` 的步骤或失败语义要同步 `WorktreeRemovalDialog` 与服务端错误码翻译。
+- 改工作树删除时，`worktree-removal-flow.test.ts` 检查提交摘要、忙碌态、失败后重读和清空勾选；`WorktreeRemovalDialog.test.tsx` 检查旧响应隔离、风险提示、核验入口与重试；`NarratorWorktreeControls.test.tsx` 覆盖 Git 不再列出路径时的独立核验。错误码同步两种语言的 `narrator:worktree`。
 
 ## 相关
 - [会话界面总览](index.md)

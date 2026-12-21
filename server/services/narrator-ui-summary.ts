@@ -1,7 +1,7 @@
 import { and, count, eq, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { chatRooms, narrators, terminals } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { AppError, NotFoundError } from "../lib/errors";
 import { probeRoomUnreadForUser } from "./chat-service";
 import {

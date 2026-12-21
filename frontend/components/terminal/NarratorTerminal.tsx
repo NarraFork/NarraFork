@@ -85,7 +85,7 @@ function NarratorTerminalContent({ narratorId, onSendToChat, onExit }: NarratorT
 	const terminalSupported = terminalCapability.supported;
 	const terminalUnsupportedReason = terminalCapability.reason ?? t("terminalUnsupported");
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const runningTerminals = (terminals ?? []).filter((t: any) => t.status === "running");
 	const layout = (viewState.data?.layout ?? "single") as TerminalLayout;
 	const [activeId, setActiveId] = useState<string | null>(viewState.data?.activeTabId ?? null);
@@ -105,7 +105,7 @@ function NarratorTerminalContent({ narratorId, onSendToChat, onExit }: NarratorT
 	);
 
 	// Sync active tab from view state on load
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only sync once when view state loads
+	// only sync once when view state loads
 	useEffect(() => {
 		if (viewState.data?.activeTabId && !activeId) {
 			setActiveId(viewState.data.activeTabId);
@@ -113,7 +113,7 @@ function NarratorTerminalContent({ narratorId, onSendToChat, onExit }: NarratorT
 	}, [viewState.data?.activeTabId]);
 
 	// Auto-select first tab if current is gone or none selected
-	// biome-ignore lint/correctness/useExhaustiveDependencies: viewState.update is stable
+	// viewState.update is stable
 	useEffect(() => {
 		if (tabs.length === 0) {
 			if (activeId) {
@@ -137,7 +137,7 @@ function NarratorTerminalContent({ narratorId, onSendToChat, onExit }: NarratorT
 		createTerminal.mutate(
 			{ name },
 			{
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				onSuccess: (newTerm: any) => {
 					setActiveId(newTerm.id);
 					viewState.update({ activeTabId: newTerm.id });
@@ -158,7 +158,7 @@ function NarratorTerminalContent({ narratorId, onSendToChat, onExit }: NarratorT
 			// Only dissolve the whole terminal dock panel when the LAST running
 			// terminal exits. Closing one tab among several (X button → delete →
 			// process exit) must not tear down the panel while others remain.
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const remaining = runningTerminals.filter((t: any) => t.id !== terminalId);
 			if (remaining.length === 0) onExit?.(code);
 		},

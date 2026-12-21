@@ -13,9 +13,8 @@ import type { ActiveNarrator } from "../narrator-session-state";
 const { db, sqlite } = await import("../../db");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const executor = await import("../narrator-executor");
-const { PASS_NARRATOR_COLUMNS, runAgentLoopUnlocked } = await import(
-	"../agent-runtime/orchestrator"
-);
+const { PASS_NARRATOR_COLUMNS, runAgentLoopUnlocked } =
+	await import("../agent-runtime/orchestrator");
 const { narratorService } = await import("../narrator-service");
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");

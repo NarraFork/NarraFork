@@ -51,8 +51,8 @@ import {
 	pruneRecentTabsRuntimeVersions,
 	type RecentTab,
 	type RecentTabRuntimeVersions,
-	type RecentTabsInfiniteData,
 	recentTabsFlatQueryKey,
+	type RecentTabsInfiniteData,
 	recentTabsSectionQueryKey,
 	reconcileRecentTabsRuntimePatches,
 	refreshRecentTabsAfterReconnect,
@@ -80,22 +80,6 @@ import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { PANEL_WINDOW_FEATURES, recentTabWindowHref } from "../window/panel-window";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
 import {
-	type RecentTabCardActions,
-	RecentTabDetailCard,
-	useRecentTabHoverEnabled,
-} from "./RecentTabDetailCard";
-import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
-import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
-import {
-	RecentTabFolderHeader,
-	type RecentTabFolderHeaderProps,
-	RecentTabFolderPinDivider,
-	recentTabFolderCardStyle,
-} from "./RecentTabFolderRows";
-import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
-import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
-import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
-import {
 	createRecentTabDragModel,
 	type FolderViewOptions,
 	planRecentTabDrop,
@@ -119,6 +103,22 @@ import {
 	tabSessionDirectory,
 } from "./recent-tab-new-session";
 import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
+import {
+	type RecentTabCardActions,
+	RecentTabDetailCard,
+	useRecentTabHoverEnabled,
+} from "./RecentTabDetailCard";
+import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
+import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
+import {
+	recentTabFolderCardStyle,
+	RecentTabFolderHeader,
+	type RecentTabFolderHeaderProps,
+	RecentTabFolderPinDivider,
+} from "./RecentTabFolderRows";
+import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
+import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
+import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";
@@ -1056,7 +1056,7 @@ function ScopedRecentTabList({
 			const narratorId = tab.type === "subagent" ? null : getRecentTabNarratorId(tab);
 			if (narratorId) {
 				const narrator = await api.getNarrator(narratorId);
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				const cwd = (narrator as any)?.cwd;
 				if (cwd) await api.fsReveal(cwd);
 			}
@@ -1417,6 +1417,10 @@ function ScopedRecentTabList({
 							// `clip`, not `hidden`: `hidden` would make this box a scroll container.
 							overflow: "clip",
 							position: "relative",
+							// Reserve long press for sorting, not native selection or the iOS callout.
+							WebkitTouchCallout: "none",
+							WebkitUserSelect: "none",
+							userSelect: "none",
 							...(topLevelCount === 0 && filter === "narrator" ? { minHeight: 44 } : {}),
 						}}
 					>
@@ -1652,6 +1656,8 @@ function DragOverlayTabItem({ tab, active }: { tab: RecentTab; active: boolean }
 	return (
 		<div style={{ overflow: "hidden" }}>
 			<NavLink
+				className="nf-nav-recent"
+				py={6}
 				active={active}
 				label={<RecentTabTitle tab={tab} />}
 				leftSection={
@@ -1710,7 +1716,7 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 	if (tab.type === "team" && waiting > 0)
 		return (
 			<Group gap={6} wrap="nowrap" justify="space-between" style={{ minWidth: 0 }}>
-				<Text size="sm" truncate style={{ minWidth: 0 }}>
+				<Text className="nf-nav-title" size="sm" truncate style={{ minWidth: 0 }}>
 					{tab.title}
 				</Text>
 				<TeamWaitingBadge tab={tab} />
@@ -1720,12 +1726,11 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 		<Stack gap={0} style={{ minWidth: 0 }}>
 			{coordinator ? (
 				<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-					<Text size="sm" truncate style={{ minWidth: 0 }}>
+					<Text className="nf-nav-title" size="sm" truncate style={{ minWidth: 0 }}>
 						{tab.title}
 					</Text>
 					<Text
 						size="xs"
-						c="dimmed"
 						style={{ flexShrink: 0, whiteSpace: "nowrap" }}
 						data-testid="recent-tab-coordinator-label"
 					>
@@ -1733,12 +1738,12 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 					</Text>
 				</Group>
 			) : (
-				<Text size="sm" truncate>
+				<Text className="nf-nav-title" size="sm" truncate>
 					{tab.title}
 				</Text>
 			)}
 			{showDirectory && hasDirectorySubtitle(tab) && tab.subtitle && (
-				<LeftTruncatedPathText path={tab.subtitle} size="xs" c="dimmed" />
+				<LeftTruncatedPathText path={tab.subtitle} size="xs" />
 			)}
 		</Stack>
 	);
@@ -1771,7 +1776,7 @@ interface TabItemBodyProps {
 	outerRef?: (node: HTMLElement | null) => void;
 	outerStyle?: React.CSSProperties;
 	/** dnd-kit attributes + listeners, spread onto the outer wrapper. */
-	// biome-ignore lint/suspicious/noExplicitAny: dnd-kit attribute/listener bags are untyped maps
+	// dnd-kit attribute/listener bags are untyped maps
 	dragProps?: Record<string, any>;
 }
 
@@ -1897,6 +1902,8 @@ function TabItemBody({
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />
 			<div style={swipe.style}>
 				<NavLink
+					className="nf-nav-recent"
+					py={6}
 					active={active}
 					onClick={handleClick}
 					onPointerEnter={handlePointerEnter}

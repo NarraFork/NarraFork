@@ -1,3 +1,4 @@
+import { parseAutoModelValue } from "@shared/auto-model";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
@@ -9,18 +10,21 @@ import {
 import { ValidationError } from "./errors";
 import { isKimiCustomApiProvider } from "./kimi-usage-cache";
 import {
+	canonicalCatalogModelId,
 	catalogModelName,
 	getEffectiveModelProfile,
 	getModelOptionsCatalogSource,
 	getModelOverridesRevision,
 	withModelMetadataSnapshot,
 } from "./model-catalog";
+import { codexFastModeTiers } from "./model-fast-mode";
 import { resolveNugModelMeta } from "./nug-model-cache";
 import { isOpencodeCustomApiProvider, peekOpencodeUsageGeneration } from "./opencode-usage-cache";
 import { providerBalanceCache } from "./provider-balance-cache";
 import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
+	getBuiltinCodexModels,
 	getSettingsRevision,
 	parseAggModelValue,
 	resolveModelProtocol,
@@ -38,19 +42,22 @@ export interface RuntimeObservation {
 }
 
 /** Unwrap configuration references only. Never invoke the execution routing resolver. */
-export function configuredConcreteModel(value: string, seen = new Set<string>()): string | null {
+function configuredSelection(value: string, seen = new Set<string>()): string | null {
 	if (!value || seen.has(value) || seen.size >= 8) return null;
 	seen.add(value);
-	if (value === FOLLOW_DEFAULT_MODEL)
-		return configuredConcreteModel(settings.agent.defaultModel, seen);
-	if (value === FOLLOW_SUMMARY_MODEL)
-		return configuredConcreteModel(settings.agent.summaryModel, seen);
-	if (value === FOLLOW_PARENT_MODEL || value.startsWith("auto:")) return null;
+	if (value === FOLLOW_DEFAULT_MODEL) return configuredSelection(settings.agent.defaultModel, seen);
+	if (value === FOLLOW_SUMMARY_MODEL) return configuredSelection(settings.agent.summaryModel, seen);
+	if (value === FOLLOW_PARENT_MODEL) return null;
 	const aggregation = parseAggModelValue(value);
 	if (aggregation)
-		return aggregation.pinnedModel ? configuredConcreteModel(aggregation.pinnedModel, seen) : null;
+		return aggregation.pinnedModel ? configuredSelection(aggregation.pinnedModel, seen) : null;
 	const colon = value.indexOf(":");
 	return colon > 0 && colon < value.length - 1 ? value : null;
+}
+
+export function configuredConcreteModel(value: string): string | null {
+	const configured = configuredSelection(value);
+	return parseAutoModelValue(configured) ? null : configured;
 }
 
 export function runtimeProvider(prefix: string): RuntimeModelSummary["provider"] {
@@ -132,12 +139,16 @@ export function buildRuntimeModelSummary(input: {
 		// about future routing. Unrelated settings revisions must not erase that observation.
 		const observation = input.observation?.requestedModel === selection ? input.observation : null;
 		const observedValue = observation?.concreteValue;
+		const configured = configuredSelection(
+			selection === FOLLOW_PARENT_MODEL ? (inheritance?.model ?? selection) : selection,
+		);
+		const autoModelId = parseAutoModelValue(configured);
 		const concreteValue =
 			observedValue && configuredConcreteModel(observedValue) === observedValue
 				? observedValue
-				: configuredConcreteModel(
-						selection === FOLLOW_PARENT_MODEL ? (inheritance?.model ?? selection) : selection,
-					);
+				: autoModelId
+					? null
+					: configured;
 		const colon = concreteValue?.indexOf(":") ?? -1;
 		const provider = concreteValue && colon > 0 ? concreteValue.slice(0, colon) : null;
 		const bareModel = concreteValue && colon > 0 ? concreteValue.slice(colon + 1) : null;
@@ -197,6 +208,7 @@ export function buildRuntimeModelSummary(input: {
 								? "gemini"
 								: gateway?.channelType;
 			const profile = getEffectiveModelProfile(concreteValue, { codex });
+			if (codex) summary.fastModeTiers = codexFastModeTiers(profile.card.metadata);
 			if (selection === concreteValue)
 				summary.selection.label =
 					catalogModelName(profile.card.modelId ?? bareModel ?? "") ?? bareModel ?? selection;
@@ -213,8 +225,18 @@ export function buildRuntimeModelSummary(input: {
 			};
 			summary.provenance = {
 				reasoning: profile.card.provenance.reasoning_effort_levels?.layer,
+				reasoningDefault: profile.card.provenance.default_reasoning_effort?.layer,
 				contextWindow: profile.contextWindowSource?.layer,
 			};
+		}
+		// Auto's logical model determines the menu even if the last gateway supports
+		// only a subset. The actual adapter filters the selection on each request.
+		if (autoModelId) {
+			const id = canonicalCatalogModelId(autoModelId) ?? autoModelId;
+			if (getBuiltinCodexModels().includes(id)) {
+				const { card } = getEffectiveModelProfile(`codex:${id}`, { own: false });
+				summary.fastModeTiers = codexFastModeTiers(card.metadata);
+			}
 		}
 		let scalarBudget = MODEL_RUNTIME_MAX_BYTES;
 		const serialized = JSON.stringify(summary, (key, value) => {

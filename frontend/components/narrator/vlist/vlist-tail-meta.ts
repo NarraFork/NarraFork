@@ -1,5 +1,5 @@
 import { isNonTurnHostRow } from "@shared/continue-tail";
-import { type MessageWithBody, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageWithBody } from "@shared/narrator-blocks/message-blocks";
 import { isNestedRow } from "../message/nested-rows";
 /**
  * vlist-tail-meta.ts — Pure replication of ChunkedMessageList's buildChunkTailMeta,

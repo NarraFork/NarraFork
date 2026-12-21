@@ -19,6 +19,7 @@ import { CodexProvider } from "../codex-provider";
 import type { CodexRequestLineage } from "../codex-request";
 import { OpenAIProvider } from "../openai-provider";
 import type { ChatParams } from "../provider";
+import { resetUnsupportedParameterMemory } from "../unsupported-parameter-fallback";
 
 type Captured = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
 
@@ -31,10 +32,9 @@ async function captureChat(
 		turnId?: string;
 		rootTurnId?: string;
 		promptCacheKey?: string;
-		diagnosticFork?: boolean;
-		transportSessionKey?: string;
 		codexLineage?: CodexRequestLineage;
 		params?: ChatParams;
+		rejectServiceTier?: boolean;
 	} = {},
 ): Promise<Captured> {
 	const provider = new OpenAIProvider({
@@ -48,9 +48,7 @@ async function captureChat(
 		// Match codexFingerprintConfig() used by the built-in CodexProvider.
 		userAgentMode: overrides.userAgentMode ?? "codex",
 		extraHeaders: overrides.extraHeaders,
-		codexWebSearch: !overrides.diagnosticFork,
-		codexImageGeneration: !overrides.diagnosticFork,
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 	let captured: Captured | undefined;
@@ -74,9 +72,12 @@ async function captureChat(
 			headers,
 			body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
 		};
+		if (overrides.rejectServiceTier && captured.body.service_tier) {
+			return new Response('{"detail":"Unsupported parameter: service_tier"}', { status: 400 });
+		}
 		const sse = 'data: {"type":"response.completed","response":{"output":[]}}\n\n';
 		return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 
 	try {
@@ -93,15 +94,6 @@ async function captureChat(
 			turnId: overrides.turnId,
 			rootTurnId: overrides.rootTurnId,
 			promptCacheKey: overrides.promptCacheKey,
-			transportSessionKey: overrides.transportSessionKey,
-			codexSessionId: overrides.diagnosticFork ? overrides.transportSessionKey : undefined,
-			diagnosticFork: overrides.diagnosticFork
-				? {
-						suffix: "diagnostic suffix",
-						credentialId: "diagnostic-credential",
-						validateCredential: () => true,
-					}
-				: undefined,
 			codexLineage: overrides.codexLineage,
 			...overrides.params,
 		})) {
@@ -116,6 +108,59 @@ async function captureChat(
 }
 
 describe("codex HTTP chat request parity", () => {
+	test("HTTP and WebSocket send the same speed tier without changing reasoning effort", async () => {
+		const provider = new CodexProvider({ useWebSocket: true });
+		for (const serviceTier of [undefined, "priority", "ultrafast"]) {
+			const params: ChatParams = {
+				model: "codex:gpt-6.2-astra",
+				conversationId: "speed-test",
+				content: "hello",
+				cwd: process.cwd(),
+				history: [],
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+				reasoningEffort: "high",
+				serviceTier,
+			};
+			const http = await captureChat({ params });
+			expect(http.headers["x-codex-routing-hint"]).toBe(
+				serviceTier ? `model=gpt-6.2-astra;tier=${serviceTier}` : "model=gpt-6.2-astra",
+			);
+			const ws = (
+				provider as unknown as {
+					buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
+				}
+			).buildResponsesWebSocketRequest(params);
+			for (const body of [http.body, ws]) {
+				expect(body.service_tier).toBe(serviceTier);
+				expect(body.reasoning).toMatchObject({ effort: "high" });
+			}
+		}
+	});
+	test("a rejected tier is stripped from both the body and routing hint on retry", async () => {
+		try {
+			const { headers, body } = await captureChat({
+				rejectServiceTier: true,
+				params: {
+					model: "codex:gpt-6.2-sol",
+					conversationId: "tier-retry",
+					content: "hello",
+					cwd: ".",
+					history: [],
+					tools: [],
+					toolResults: [],
+					signal: new AbortController().signal,
+					serviceTier: "ultrafast",
+				},
+			});
+			expect(body).not.toHaveProperty("service_tier");
+			expect(headers["x-codex-routing-hint"]).toBe("model=gpt-6.2-sol");
+		} finally {
+			resetUnsupportedParameterMemory();
+		}
+	});
+
 	test("sends the stable managed Codex client headers", async () => {
 		const req = await captureChat();
 
@@ -264,27 +309,46 @@ describe("codex HTTP chat request parity", () => {
 		expect(req.body.client_metadata).toMatchObject({ originator: "operator-mixed-case" });
 	});
 
-	test("keeps a diagnostic fork's own session while borrowing only the parent cache", async () => {
-		const req = await captureChat({
-			diagnosticFork: true,
-			transportSessionKey: "diagnostic-session",
-			turnId: "diagnostic-turn",
+	test("keeps a replay's own session while borrowing only the parent cache", async () => {
+		const provider = new CodexProvider();
+		const id = "compact-parent-test";
+		const anchor = rememberCachedPrefixAnchor(
+			id,
+			provider,
+			{
+				conversationId: "conv-http-1",
+				content: "hello",
+				model: "codex:gpt-5.3-codex",
+				cwd: process.cwd(),
+				history: [],
+				tools: [],
+				toolResults: [],
+			},
+			"codex",
+			"cred-test",
+		);
+		forgetCachedPrefixAnchor(id);
+		const params = buildCachedPrefixForkParams(anchor, {
+			prompt: "Summarize",
+			transportSessionKey: "replay-session",
+			signal: new AbortController().signal,
 		});
+		const req = await captureChat({ params });
 		const metadata = req.body.client_metadata as Record<string, string>;
 
-		expect(req.headers["session-id"]).toBe("diagnostic-session");
-		expect(req.headers["thread-id"]).toBe("diagnostic-session");
+		expect(req.headers["session-id"]).toBe("replay-session");
+		expect(req.headers["thread-id"]).toBe("replay-session");
 		expect(req.body.prompt_cache_key).toBe("conv-http-1");
 		expect(metadata).toMatchObject({
-			session_id: "diagnostic-session",
-			thread_id: "diagnostic-session",
-			turn_id: "diagnostic-turn",
-			root_turn_id: "diagnostic-turn",
+			session_id: "replay-session",
+			thread_id: "replay-session",
+			turn_id: "replay-session",
+			root_turn_id: "replay-session",
 		});
 	});
 
 	test("compaction reuses the subagent's Codex cache without inheriting its session", async () => {
-		const provider = new CodexProvider({ useWebSearch: false, useImageGeneration: false });
+		const provider = new CodexProvider({ useWebSearch: true, useImageGeneration: true });
 		const source: ChatParams = {
 			model: "codex:gpt-5.3-codex",
 			conversationId: "worker-thread",
@@ -299,14 +363,20 @@ describe("codex HTTP chat request parity", () => {
 		const live = await captureChat({ params: source });
 		expect(live.body.prompt_cache_key).toBe("root-session");
 		const id = "compact-worker-test";
-		const anchor = rememberCachedPrefixAnchor(id, provider, source, "codex", "cred-test");
+		const anchor = rememberCachedPrefixAnchor(
+			id,
+			provider,
+			{ ...source, tools: live.body.tools as unknown[] },
+			"codex",
+			"cred-test",
+		);
 		forgetCachedPrefixAnchor(id);
 		const params = buildCachedPrefixForkParams(anchor, {
 			prompt: "Summarize",
 			transportSessionKey: "compact-session",
 			signal: source.signal,
 		});
-		const http = await captureChat({ params, diagnosticFork: true });
+		const http = await captureChat({ params });
 		const ws = (
 			provider as unknown as {
 				buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
@@ -314,13 +384,19 @@ describe("codex HTTP chat request parity", () => {
 		).buildResponsesWebSocketRequest(params);
 		for (const body of [http.body, ws]) {
 			expect(body.prompt_cache_key).toBe(live.body.prompt_cache_key);
+			expect(body.tools).toEqual(live.body.tools);
+			expect(body.tool_choice).toBe("none");
+			expect(body.input).toEqual([
+				...(live.body.input as unknown[]),
+				{ role: "user", content: [{ type: "input_text", text: "Summarize" }] },
+			]);
 			expect(body.client_metadata).toMatchObject({
 				session_id: "compact-session",
 				thread_id: "compact-session",
 			});
 			expect(body.client_metadata).not.toHaveProperty("x-openai-subagent");
 		}
-		const generic = await captureChat({ params, diagnosticFork: true, apiMode: "responses" });
+		const generic = await captureChat({ params, apiMode: "responses" });
 		expect(generic.body.prompt_cache_key).toBe("worker-thread");
 	});
 

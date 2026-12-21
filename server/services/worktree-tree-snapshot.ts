@@ -74,9 +74,9 @@ import { snapshotCaptureReceipts } from "./snapshot-capture-receipts";
 import {
 	legacyTreeSnapshotKey,
 	legacyTreeSnapshotPhysicalDir,
-	treeSnapshotPhysicalDir as shadowDir,
 	snapshotPathIdentity,
 	treeSnapshotKey,
+	treeSnapshotPhysicalDir as shadowDir,
 } from "./tree-snapshot-paths";
 
 export { treeSnapshotKey } from "./tree-snapshot-paths";
@@ -1315,7 +1315,7 @@ async function captureUnlocked(
 							? "cancelled"
 							: /timed?\s*out|timeout|deadline exceeded|output.*(?:limit|exceed|truncat)/i.test(
 										String(failed),
-									)
+								  )
 								? "budget_exceeded"
 								: "capture_failed",
 					},

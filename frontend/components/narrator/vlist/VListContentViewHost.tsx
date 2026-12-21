@@ -51,14 +51,14 @@ import {
 import { useRenderInteractive } from "../lod/RenderLodCtx";
 import { useNarratorPanelVisible } from "../narrator-panel-visibility";
 import type { ContentViewportSnapshot } from "../scroll/AutoFollowScroll";
-import { VListContentViewActions } from "./VListContentViewActions";
-import { VListTouchScrollTopButton } from "./VListTouchScrollTopButton";
 import {
 	type FloatState,
 	resolveFloatState,
 	resolveScrollToBodyTop,
 } from "./vlist-content-view-float";
-import type { VListViewTarget } from "./vlist-content-view-target";
+import type { VListViewOwner, VListViewTarget } from "./vlist-content-view-target";
+import { VListContentViewActions } from "./VListContentViewActions";
+import { VListTouchScrollTopButton } from "./VListTouchScrollTopButton";
 
 /** Per-body view state + the callbacks that change it, owned by the shell. */
 export interface VListViewControls {
@@ -70,6 +70,8 @@ export interface VListViewControls {
 	toggleSource: (target: VListViewTarget) => void;
 	/** Open the shell's single fullscreen modal on this target. */
 	openFullscreen: (target: VListViewTarget) => void;
+	/** Return true if the list owns this scroller and handled the jump. */
+	readFromStart?: (scroller: HTMLElement, top: number) => boolean;
 	/**
 	 * Fetch this body's un-truncated payload.
 	 *
@@ -78,6 +80,8 @@ export interface VListViewControls {
 	 * far enough into it (see AUTO_LOAD_SCROLL_RATIO).
 	 */
 	requestFullPayload?: (target: VListViewTarget) => void;
+	/** Specialized cards with an omitted body have an owner, but no viewer target yet. */
+	requestDeferredDetail?: (owner: VListViewOwner) => void;
 }
 
 /** Double-tap window (ms) — same threshold ContentViewer uses on mobile. */
@@ -152,6 +156,7 @@ function resolveScroller(node: HTMLElement | null): HTMLElement | null {
 function useFloatState(
 	hostRef: React.RefObject<HTMLDivElement | null>,
 	enabled: boolean,
+	readFromStart: VListViewControls["readFromStart"],
 ): { state: FloatState; scrollToBodyTop: () => void } {
 	const [state, setState] = useState<FloatState>(PARKED);
 
@@ -220,11 +225,11 @@ function useFloatState(
 	const scrollToBodyTop = useCallback(() => {
 		const geometry = readGeometry();
 		if (!geometry) return;
-		geometry.scroller.scrollTo({
-			top: resolveScrollToBodyTop(geometry, geometry.scroller.scrollTop),
-			behavior: "smooth",
-		});
-	}, [readGeometry]);
+		const { scroller } = geometry;
+		const top = resolveScrollToBodyTop(geometry, scroller.scrollTop);
+		if (readFromStart?.(scroller, top)) return;
+		scroller.scrollTo({ top, behavior: "smooth" });
+	}, [readFromStart, readGeometry]);
 
 	return { state, scrollToBodyTop };
 }
@@ -303,6 +308,7 @@ export function VListContentViewHost({
 	const { state: float, scrollToBodyTop } = useFloatState(
 		hostRef,
 		enabled && ((hovered && !isMobile) || touchPointer),
+		controls?.readFromStart,
 	);
 	const onReaderProgress = useReaderProgress(target, controls, interactive);
 

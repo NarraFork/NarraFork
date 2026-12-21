@@ -11,8 +11,8 @@ import {
 	type AttachmentInsertionOrigin,
 	COMPOSER_DRAG_IDLE_MS,
 	COMPOSER_FILE_INGEST_TIMEOUT_MS,
-	type UseComposerFileIngestOptions,
 	useComposerFileIngest,
+	type UseComposerFileIngestOptions,
 } from "./use-composer-file-ingest";
 
 let root: Root;

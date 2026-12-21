@@ -24,7 +24,7 @@
 		tab-size: 4;
 		/* Shiki emits an inline background-color on <pre>; overriding it requires
 		   !important so the block's own .root background shows through. */
-		/* biome-ignore lint/complexity/noImportantStyles: shiki emits inline styles */
+		/* shiki emits inline styles */
 		background: transparent !important;
 
 		code {

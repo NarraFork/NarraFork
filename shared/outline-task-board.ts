@@ -163,8 +163,7 @@ export interface OutlineBoardSection {
 }
 
 export type OutlineBoardScope =
-	| { kind: "session"; narratorId: string }
-	| { kind: "project"; projectId: string };
+	{ kind: "session"; narratorId: string } | { kind: "project"; projectId: string };
 
 export interface OutlineTaskBoardResponse {
 	scope: OutlineBoardScope;
@@ -241,12 +240,7 @@ export interface OutlineBoardTransferSessionsResponse {
  * start declined all the same.
  */
 export type OutlineBoardNotStarted =
-	| "finished"
-	| "busy"
-	| "plan_mode"
-	| "continuation_off"
-	| "continuation_mode"
-	| "not_started";
+	"finished" | "busy" | "plan_mode" | "continuation_off" | "continuation_mode" | "not_started";
 
 /** A person's change to one task on the board. */
 export interface OutlineBoardTaskUpdateRequest {

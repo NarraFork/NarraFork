@@ -20,9 +20,8 @@ const realDb = { ...(await import("../../db")) };
 // harness database exists.
 const runtime: { client: { db: unknown } } = { client: { db: undefined } };
 mock.module("../../db", () => ({ ...realDb, postgresRuntime: runtime }));
-const { narratorReferencesImage, narratorReferencesMedia } = await import(
-	"../narrator-media-access"
-);
+const { narratorReferencesImage, narratorReferencesMedia } =
+	await import("../narrator-media-access");
 const { createPostgresClient } = await import("../../db/postgres-client");
 afterAll(() => {
 	mock.module("../../db", () => realDb);
@@ -89,8 +88,8 @@ test.skipIf(process.env.PG_INTEGRATION !== "1")(
 						.values({ id: `${id}-ref`, narratorId, messageId: id, seq });
 					return id;
 				};
-				const tool = async (narratorId: string, messageId: string, outputJson: unknown) =>
-					db.insert(pg.narratorToolCalls).values({
+				const tool = async (narratorId: string, messageId: string, outputJson: unknown) => {
+					await db.insert(pg.narratorToolCalls).values({
 						id: `${messageId}-tool`,
 						narratorId,
 						messageId,
@@ -98,8 +97,11 @@ test.skipIf(process.env.PG_INTEGRATION !== "1")(
 						toolName: "Read",
 						status: "success",
 						createdAt: NOW,
-						legacyOutputJson: outputJson,
 					});
+					await db
+						.insert(pg.narratorToolOutputs)
+						.values({ toolCallId: `${messageId}-tool`, outputJson });
+				};
 				// Filler before the reference, so the key read and window cut run over real rows.
 				for (const ctx of ["content-ctx", "tool-ctx", "text-ctx", "media-ctx"])
 					await message(ctx, 0, [{ type: "text", text: "x".repeat(4096) }]);

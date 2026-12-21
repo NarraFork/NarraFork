@@ -23,7 +23,7 @@ async function capture(run: (p: OpenAIProvider) => Promise<unknown>): Promise<Ca
 		apiMode: "codex",
 		// Match codexFingerprintConfig() used by the built-in CodexProvider.
 		userAgentMode: "codex",
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 	let captured: Captured | undefined;
@@ -52,7 +52,7 @@ async function capture(run: (p: OpenAIProvider) => Promise<unknown>): Promise<Ca
 			status: 200,
 			headers: { "content-type": "text/event-stream" },
 		});
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 
 	try {

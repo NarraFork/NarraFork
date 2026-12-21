@@ -8,8 +8,8 @@
  * agent. Merging is the agents' own git / gh work (P1a); `work.merged` only records it after the
  * server checked the commit is in the base. Permission is per action in `narrator-permission.ts`:
  * bookkeeping (`work.merged` included) and the team's own worktree creation are allowed outside
- * read-only, plan and review modes; `cleanup` deletes a directory and always
- * waits for a person's approval.
+ * read-only, plan and review modes; `cleanup` uses the dedicated worktree deletion policy.
+ * Its target and authority come from the server, never from the tool arguments.
  */
 import {
 	TEAM_BRANCH_MAX_LENGTH,
@@ -40,13 +40,14 @@ export function isTeamReadAction(input: Record<string, unknown>): boolean {
 	);
 }
 
-/** The one action that deletes a directory: a person approves every call. */
+/** Never treat deletion as an ordinary Team bookkeeping action. */
 export function isTeamCleanupCall(toolName: string, input: Record<string, unknown>): boolean {
 	return toolName === TEAM_TOOL_NAME && input.action === "cleanup";
 }
 
 const confirmedLossSchema = z
 	.object({
+		digest: z.string().regex(/^[0-9a-f]{64}$/),
 		head: z.string().max(128).nullable(),
 		dirtyFileCount: z.number().int().nonnegative(),
 		unreachableCommits: z.number().int().nonnegative(),
@@ -228,9 +229,8 @@ function requireField<K extends keyof TeamInput>(
 }
 
 async function principalOf(ctx: ToolContext) {
-	const { narratorWorktreePrincipalForTool } = await import(
-		"../../../services/narrator-worktree-runtime"
-	);
+	const { narratorWorktreePrincipalForTool } =
+		await import("../../../services/narrator-worktree-runtime");
 	return narratorWorktreePrincipalForTool(ctx);
 }
 
@@ -279,15 +279,22 @@ async function lockStatusOf(coordinatorId: string) {
 function cleanupNextAction(code: string): string {
 	switch (code) {
 		case "WORKTREE_REMOVAL_FORCE_REQUIRED":
+			return "Report the exact loss. Only with a person's approval may you request force: true, copying all of details.loss, including its digest, into confirmedLoss.";
 		case "WORKTREE_REMOVAL_CHANGED":
-			return "Nothing was removed. Tell the members exactly what details.loss says would be lost. Only if a person explicitly agrees, call cleanup again with force: true and confirmedLoss copied from details.loss.";
+		case "TEAM_WORK_ITEM_CHANGED":
+			return "The work item or deletion plan changed. Check work.list and start over without force. Never reuse a previous confirmation.";
+		case "WORKTREE_REMOVAL_IGNORED_CONFIRMATION_REQUIRED":
+			return "Ignored files or hidden changes need review. Ask a person to inspect the worktree removal dialog. Do not retry with force.";
+		case "WORKTREE_REMOVAL_RECOVERY_REQUIRED":
+		case "WORKTREE_REMOVAL_RECOVERY_CONFLICT":
+			return "Ask a person to reconcile the worktree in the removal dialog before trying again.";
 		case "WORKTREE_REMOVAL_DEPENDENT_RUNNING":
 		case "WORKTREE_REMOVAL_BUSY":
-			return "Nothing was removed. A session is still running in this worktree; stop or wait for it, then try again.";
+			return "Switch sessions out of the worktree and wait for active tasks to finish. Check for open terminals and browsers before trying again.";
 		case "WORKTREE_REMOVAL_DEPENDENT_NOT_ARCHIVED":
 			return "Nothing was removed. A conversation that is not a subagent still works in this worktree; a person archives it first.";
 		default:
-			return "Nothing was removed. Report the code to the members; do not work around it.";
+			return "Report the failure code and any recorded effects. Check the worktree's current state before retrying; do not bypass the checks.";
 	}
 }
 
@@ -348,8 +355,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
 						: "") +
 					(view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier.'
-						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.'),
+						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, task }), the task starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier."
+						: "Delegate it with Agent({ workdir: item.worktree, task }); no approval is needed for this directory."),
 			});
 		}
 		case "work.update": {
@@ -460,7 +467,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				commit: merged.commit,
 				base: merged.baseRef,
 				nextAction:
-					"Recorded as merged. Tell the members; its worktree can be removed with cleanup (a person approves it), and the branch is kept.",
+					"Recorded as merged. Tell the members; if asked, use cleanup for its worktree. The branch is kept.",
 			});
 		}
 		case "work.cancel": {
@@ -470,9 +477,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				reason: input.reason,
 				actor,
 			});
-			const { unfinishedDependentsOf } = await import(
-				"../../../services/teams/work-item-dependencies"
-			);
+			const { unfinishedDependentsOf } =
+				await import("../../../services/teams/work-item-dependencies");
 			const { queued, waitingForNothing } = unfinishedDependentsOf(item.teamId, item.id);
 			const named = (refs: readonly { id: string; title: string }[]) =>
 				refs.map((ref) => `"${ref.title}" (${ref.id})`).join(", ");
@@ -482,7 +488,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				...(waitingForNothing.length > 0
 					? { waitingForNothing: waitingForNothing.map((entry) => entry.id) }
 					: {}),
-				nextAction: `Stop its subagent if it still runs. Its worktree stays until cleanup, which a person approves; the branch is never deleted.${
+				nextAction: `Stop its subagent if it still runs. Its worktree stays until cleanup; the branch is never deleted.${
 					queued.length > 0
 						? ` The queued items in dependents listed it in their dependsOn: they no longer wait for it, so check whether they still need its change, and update their dependsOn with work.update if another item should carry it.`
 						: ""
@@ -560,9 +566,19 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 			});
 		}
 		case "cleanup": {
+			const itemId = requireField(input, "item", action);
+			const { worktreeRemovalAuthorization: authorization, assertFinalExecutionPermission } = ctx;
+			if (!authorization || !assertFinalExecutionPermission)
+				throw new AppError(
+					"This cleanup has no current deletion authorization. Request a new cleanup.",
+					403,
+					"WORKTREE_REMOVAL_PERMISSION_REQUIRED",
+				);
 			const outcome = await items.cleanupWorkItem({
 				coordinatorId,
-				itemId: requireField(input, "item", action),
+				itemId,
+				authorization,
+				assertFinalExecutionPermission,
 				principal: await principalOf(ctx),
 				force: input.force,
 				confirmedLoss: input.confirmedLoss,
@@ -593,7 +609,7 @@ export const teamTool: ToolDefinition = {
 		"work.ready marks an item done, no review required (refused while its worktree has uncommitted changes; in a repository with knowledge/index.md, a branch that changed code a knowledge node anchors without updating that node, or added a source file no node anchors, is still marked, with warnings.knowledge listing them for the worker to fix); " +
 		"work.merged records that you or a worker merged the item into its base with git or gh (item; commit, by default the item's branch tip, for a squash merge the squash commit; pr, a number or URL): the commit must be in the local base branch or origin/<base> of the project repository, else it is refused with TEAM_WORK_ITEM_NOT_IN_BASE (git fetch first), as is a commit the branch already had when the item was created; " +
 		"to bring the base into an item's branch, have its worker merge it with a merge commit in the item's worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase; " +
-		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch) and always asks a person; " +
+		"work.cancel stops tracking an item; cleanup removes a cancelled or merged item's worktree (never its branch). Authorized, idle worktrees with no losses may be removed directly. Forced cleanup always requires human approval of the exact loss; never bypass a refusal; " +
 		"brief reads or replaces the team brief every subagent follows; " +
 		"checkin schedules one wake-up of this session after N minutes; " +
 		"lock.status lists the project's exclusive paths (a person sets them in the project settings; agents never add one) with each one's holder; lock.assign gives one exclusive path (path) to a running member of your team (holder: a subagent's id or alias, or \"self\"), or moves it to another member, and is refused (TEAM_PATH_LOCK_HELD) while another team holds it; lock.release frees one your team holds. Only the file writes of the holder and of the helper subagents it starts (not a work item's worker: a lock you hold does not let your workers write) may change paths under an exclusive path; with no holder every agent write there is refused.",
@@ -614,7 +630,9 @@ export const teamTool: ToolDefinition = {
 					},
 					// What a refusal lists for the coordinator to act on (e.g. the stale knowledge
 					// nodes of work.ready), bounded by the service.
-					...(cause instanceof AppError && cause.details !== undefined
+					...(parsed.data.action !== "cleanup" &&
+					cause instanceof AppError &&
+					cause.details !== undefined
 						? { details: cause.details }
 						: {}),
 				},

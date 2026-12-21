@@ -8,6 +8,9 @@ anchors:
   - drizzle-postgres/0082_communication_topology.sql
   - drizzle/0267_colossal_reptil.sql
   - drizzle-postgres/0084_team_work_item_dependencies.sql
+  - drizzle/0287_worktree_retirements.sql
+  - drizzle/meta/0287_snapshot.json
+  - drizzle-postgres/0104_worktree_retirements.sql
   - scripts/generate-sqlite-migrations.ts
   - scripts/postgres-migrations.ts
   - drizzle-postgres/meta/
@@ -47,7 +50,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -58,6 +61,8 @@ verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
 - PG：`bun run db:generate:pg --name <name>`、`db:check:pg`、`db:baseline:pg`、`db:resume:pg` 都走 `scripts/postgres-migrations.ts`，在隔离的 stage 目录里生成，再按 receipt → sql → snapshot → history → journal → legacy-cleanup 阶段发布（`postgres-migration-transaction.ts`，`Phase`）。中断后用 `resume` 按摘要校验续发。
 - PG 全量快照只有 `drizzle-postgres/meta/current_snapshot.json`；`_snapshot_history.json` 存小型谱系记录（idx、tag、id、prevId、snapshotDigest）。`baseline` 是结构快照收敛，不改写 SQL 和 journal。
 - PG schema 不要直接对正式目录跑裸 drizzle-kit；`drizzle.pg.config.ts` 指向隔离副本（`resolvePgSchemaPath` / `resolvePgStageOut`）。
+- SQLite `0287_worktree_retirements`、PG `0104_worktree_retirements` 仅新增工作树退役表和路径、项目、仓库索引，不回填旧的 `unknown` 状态，也不从历史创建回执推导已丢失的关联。退役记录跨进程重启保留，不随 ZIP 导入导出。
+- GenUI 异步表单随 SQLite `0286_gen_ui_input_requests` 和 PG `0103_gen_ui_input_requests` 给 `narrator_questions` 追加三列。旧行不改 origin，无需回填。生成 PG 增量前先运行 `bun scripts/generate-postgres-schema.ts`，否则可能得到无变更。双库结构同步不等于 PG 已支持该业务。
 - 运行时：`server/db/migrate.ts` 按后端选择——PG 走 `runPostgresMigrationsOnce`，SQLite 走 `run-migrations.ts:runMigrations`。SQLite 分支经 `openOfflineDatabase` 打开主库：运行中的服务持有实例锁时以退出码 1 拒绝迁移，迁移期间自己持锁（`db/offline-connection.ts`）。源码运行且 `./drizzle` 存在时读文件系统；编译后的二进制只用随构建内嵌的迁移数据（`server/generated/embedded-migrations-data`），没有有效内嵌数据则拒绝启动（`resolveMigrationsFolder`）。
 - `run-migrations.ts` 还含大量针对历史库的修复和按 hash 补迁移逻辑（`applyPendingMigrationsByHash` 等），测试在 `run-migrations.test.ts`。
 - `scripts/check-sqlite-migration-assets.ts` 校验 SQLite 迁移资产（文件数、体积、journal 结构）。
@@ -85,6 +90,7 @@ verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
 - `narrator_runtime.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
 - 删 `narrators` 的 `next_seq`、`message_version`、`message_count` 的迁移（SQLite 0281、PG 0098）开头是生成器加的回填语句（`scripts/lib/narrator-counter-retirement.ts`：窄行已有值的保留，NULL 或缺行的取旧列），SQLite 收尾脚本只接受逐字节一致的这一条，缺了就拒绝生成；三列必须一起删。
 - 删 `narrators.model_history_revision` 的迁移（SQLite 0282、PG 0099，同时把模型历史合同升到 v7）开头同样由生成器加：先把非 0 旧值补进缺的窄行（`ON CONFLICT DO NOTHING`，已有窄行是 v6 触发器写的当前值），SQLite 再删全部 v6 触发器（SQLite 拒绝删除被触发器点名的列），然后才是 Drizzle 的 `DROP COLUMN`，末尾的 v7 安装把触发器装回。收尾脚本同样只接受逐字节一致的前缀；计数列和修订号不能在同一迁移里删。
+- 删 `narrator_tool_calls.output_json` 的迁移（SQLite 0285、PG 0102，合同升到 v9）开头也由生成器加（`narrator-counter-retirement.ts:toolOutputRetirementStatements`）：先删触发器（PG 删 v8 的；SQLite 删 v1–v8 全部旧合同的，因为哈希空洞可能在同一批里先重放 0279/0282，装回同样引用这一列的 v6/v7 触发器），再把旧列里非 NULL 的结果拷进旁表 `narrator_tool_outputs`（`ON CONFLICT DO NOTHING`，已有旁表行为准），再按旧列的清理标记补 `output_cleared`，然后才是 `DROP COLUMN`，末尾装 v9。这一列不能和 `narrators` 的列在同一迁移里删。迁移器遇到已经删掉的列会跳过拷贝和补标（哈希空洞重放），并在批次后恢复 v9 合同（`run-migrations.ts:isSettledToolOutputRetirement`）。SQLite 上这次迁移待执行、库里还有旧列时，迁移器先把它之前的迁移单独提交，再把旧列里剩下的结果分批搬进旁表（`run-migrations.ts:drainLegacyToolOutputs`：每批最多 512 行、8 MB，各自提交，旁表行优先，清理标记同时补 `output_cleared`；搬前若哈希空洞重放留下旧触发器，先装回 v8），最后才执行这次迁移，它的拷贝就是空操作。这样升级时额外占用的磁盘约一批，而不是全部结果；中途失败时已提交的批次保留，下次启动接着搬。启动的一次性数据补齐（按迁移前缺列判断的 `backfillMfaEnabled` 等）在前面的迁移提交、v8 触发器装回之后，搬运之前就执行（`runMigrations` 把它们作为 `applyPendingMigrationsByHash` 的 `beforeLongMove` 传入；`repairMissingSpecTables` 仍在最后一批之后，因为它重建表时的改名会被哈希空洞留下的旧触发器拦住），否则搬运失败后下次启动看到列已存在，会永远跳过它们（例如已绑定双重验证的旧用户登录不再要求第二步）。PG 仍在迁移里一次拷完。
 
 ## 相关
 - [表结构与 Drizzle](schema.md)

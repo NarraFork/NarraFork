@@ -11,11 +11,11 @@ import type {
 } from "@shared/outline-digest";
 import {
 	commitPath,
-	DIGEST_COMPACT_ITEMS,
-	DIGEST_TODAY,
 	dayEntries,
 	dayIn,
 	dayNeighbors,
+	DIGEST_COMPACT_ITEMS,
+	DIGEST_TODAY,
 	digestModel,
 	isTodayIn,
 	itemLinks,

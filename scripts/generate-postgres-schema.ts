@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -888,27 +889,25 @@ if (import.meta.main) {
 	const marker = "export const POSTGRES_SCHEMA_COVERAGE = ";
 	const split = result.source.indexOf(marker);
 	const executable = result.source.slice(0, split);
-	const manifest = `// biome-ignore format: coverage is parsed as strict JSON by parity tooling.\n${marker}${JSON.stringify(result.coverage, null, 2)} as const;\n`;
-	const child = Bun.spawn(
-		[
-			"bunx",
-			"@biomejs/biome",
-			"check",
-			"--write",
-			"--vcs-enabled=false",
-			"--stdin-file-path=server/db/postgres-schema.ts",
-		],
-		{ stdin: new Blob([executable]), stdout: "pipe", stderr: "pipe" },
+	const manifest = `// prettier-ignore\n${marker}${JSON.stringify(result.coverage, null, 2)} as const;\n`;
+	const formatted = spawnSync(
+		process.execPath,
+		["fmt", "--no-script", "--stdin-filepath=server/db/postgres-schema.ts"],
+		{
+			cwd: root,
+			input: executable,
+			encoding: "utf8",
+			timeout: 30_000,
+			maxBuffer: 8 * 1024 * 1024,
+		},
 	);
-	const timer = setTimeout(() => child.kill(), 30_000);
-	const [formatted, error, code] = await Promise.all([
-		new Response(child.stdout).text(),
-		new Response(child.stderr).text(),
-		child.exited,
-	]);
-	clearTimeout(timer);
-	if (code !== 0) throw new Error(`PG schema formatting failed: ${error.slice(0, 4000)}`);
-	writeFileSync(resolve(root, "server/db/postgres-schema.ts"), formatted + manifest);
+	if (formatted.error) throw formatted.error;
+	if (formatted.status !== 0 || !formatted.stdout.trim()) {
+		throw new Error(
+			`PG schema formatting failed (${formatted.status ?? formatted.signal}): ${formatted.stderr.slice(0, 4000)}`,
+		);
+	}
+	writeFileSync(resolve(root, "server/db/postgres-schema.ts"), formatted.stdout + manifest);
 	const { tables } = result.coverage;
 	console.log(
 		JSON.stringify({

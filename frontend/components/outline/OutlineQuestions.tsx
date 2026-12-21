@@ -13,14 +13,15 @@ import {
 	useOutlineQuestionsLive,
 } from "../../hooks/useOutline";
 import { ApiError } from "../../lib/api";
+import type { AttentionDecisionEvents } from "../narrator/question/GlobalQuestionInbox";
 import { OpenInOutline } from "./OpenInOutline";
-import { OutlineDigestRow } from "./OutlineDigestRow";
-import { PendingDetail } from "./OutlinePendingPanel";
 import {
 	type OutlineAnswerDraft,
 	outlineAnswerInput,
 	useOutlineAnswerDrafts,
 } from "./outline-answer-draft";
+import { OutlineDigestRow } from "./OutlineDigestRow";
+import { PendingDetail } from "./OutlinePendingPanel";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -104,7 +105,7 @@ function QuestionCard({
 							<Stack gap="xs">
 								{q.options.map((option, i) => (
 									<Radio
-										// biome-ignore lint/suspicious/noArrayIndexKey: options are positional
+										// options are positional
 										key={i}
 										size="sm"
 										value={String(i + 1)}
@@ -157,6 +158,7 @@ export function OutlineQuestionsForm({
 	questionIds,
 	readOnly = false,
 	onOpen,
+	attention,
 	showOpenLink = true,
 	hideQuestionTitle = false,
 	live = true,
@@ -165,6 +167,7 @@ export function OutlineQuestionsForm({
 	questionRootIds?: readonly string[];
 	questionIds?: readonly string[];
 	readOnly?: boolean;
+	attention?: AttentionDecisionEvents;
 	onOpen?: () => void;
 	showOpenLink?: boolean;
 	hideQuestionTitle?: boolean;
@@ -189,7 +192,7 @@ export function OutlineQuestionsForm({
 	const loading = queries.some((q) => q.isLoading);
 	const loadError = queries.find((q) => q.isError)?.error;
 	if (loading) return <Loader size="xs" />;
-	if (!group || (loadError && groups.length !== queries.length))
+	if (!group || (loadError && (attention || groups.length !== queries.length)))
 		return (
 			<Alert color="red" variant="light">
 				{loadError ? errorText(loadError) : t("questions.loadFailed")}
@@ -197,22 +200,23 @@ export function OutlineQuestionsForm({
 		);
 	if (questions.length === 0) return null;
 
-	const send = () => {
+	const send = async () => {
 		if (!canSubmit || busy) return;
 		const answers = inputs.filter((a) => a !== null);
 		setSubmitError(null);
-		answer.mutate(answers, {
-			onSuccess: (done) => {
-				drafts.clear(done.answered);
-			},
-			onError: (error) => {
-				const changed =
-					error instanceof ApiError && error.data?.code === "OUTLINE_QUESTION_CHANGED";
-				// A changed option order must not silently change the meaning; keep all authored text.
-				if (changed) drafts.resetChoices(answerable.map((q) => q.blockId));
-				setSubmitError(changed ? t("questions.changedTitle") : errorText(error));
-			},
-		});
+		attention?.onBusyChange(true);
+		try {
+			const done = await answer.mutateAsync(answers);
+			drafts.clear(done.answered);
+			if (answers.every((a) => done.answered.includes(a.blockId))) attention?.onDecided("answer");
+		} catch (error) {
+			const changed = error instanceof ApiError && error.data?.code === "OUTLINE_QUESTION_CHANGED";
+			// A changed option order must not silently change the meaning; keep all authored text.
+			if (changed) drafts.resetChoices(answerable.map((q) => q.blockId));
+			setSubmitError(changed ? t("questions.changedTitle") : errorText(error));
+		} finally {
+			attention?.onBusyChange(false);
+		}
 	};
 	const ids = new Set(questions.map((q) => q.blockId));
 	return (
@@ -291,19 +295,29 @@ function OutlinePendingAttention({
 	pendingId,
 	blockId,
 	onOpen,
+	readOnly,
+	attention,
 }: {
 	spaceId: string;
 	pendingId: string;
 	blockId: string | null;
 	onOpen?: () => void;
+	readOnly: boolean;
+	attention?: AttentionDecisionEvents;
 }) {
 	const detail = useOutlinePendingDetail(pendingId);
 	if (detail.isLoading) return <Loader size="xs" />;
+	if (detail.isError) return <Alert color="red">{errorText(detail.error)}</Alert>;
 	if (!detail.data) return null;
 	return (
 		<Stack gap={4}>
 			{blockId && <OpenInOutline spaceId={spaceId} blockId={blockId} onOpen={onOpen} />}
-			<PendingDetail spaceId={spaceId} summary={detail.data.pending} />
+			<PendingDetail
+				spaceId={spaceId}
+				summary={detail.data.pending}
+				readOnly={readOnly}
+				attention={attention}
+			/>
 		</Stack>
 	);
 }
@@ -312,24 +326,26 @@ function OutlinePendingAttention({
 export function OutlineAttentionDetail({
 	item,
 	onOpen,
+	attention,
 }: {
 	item: HumanAttentionItem;
 	onOpen?: () => void;
+	attention?: AttentionDecisionEvents;
 }) {
 	const ref = item.outline;
 	if (!ref) return null;
+	const props = { onOpen, attention, readOnly: !item.canAct };
 	if (ref.what === "questions" && ref.blockId)
-		return <OutlineQuestionsForm blockId={ref.blockId} onOpen={onOpen} />;
+		return <OutlineQuestionsForm blockId={ref.blockId} {...props} />;
 	if (ref.what === "pending" && ref.pendingId && ref.spaceId)
 		return (
 			<OutlinePendingAttention
 				spaceId={ref.spaceId}
 				pendingId={ref.pendingId}
 				blockId={ref.blockId}
-				onOpen={onOpen}
+				{...props}
 			/>
 		);
-	if (ref.what === "digest")
-		return <OutlineDigestRow reportIds={ref.reportIds ?? []} onOpen={onOpen} />;
+	if (ref.what === "digest") return <OutlineDigestRow reportIds={ref.reportIds ?? []} {...props} />;
 	return null;
 }

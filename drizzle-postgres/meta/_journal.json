@@ -715,6 +715,27 @@
 			"when": 1797510727930,
 			"tag": "0101_tool-outputs-v8",
 			"breakpoints": true
+		},
+		{
+			"idx": 102,
+			"version": "7",
+			"when": 1797522518718,
+			"tag": "0102_drop-legacy-tool-output",
+			"breakpoints": true
+		},
+		{
+			"idx": 103,
+			"version": "7",
+			"when": 1797700457560,
+			"tag": "0103_gen_ui_input_requests",
+			"breakpoints": true
+		},
+		{
+			"idx": 104,
+			"version": "7",
+			"when": 1797771752993,
+			"tag": "0104_worktree_retirements",
+			"breakpoints": true
 		}
   ]
 }

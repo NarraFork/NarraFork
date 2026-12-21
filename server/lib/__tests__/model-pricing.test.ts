@@ -29,25 +29,24 @@ afterEach(() => {
 });
 
 describe("normalized usage snapshot conversion", () => {
-	test.each([
-		undefined,
-		0,
-		17,
-	])("input=%s preserves net counters or derives them from full prompt", (inputTokens) => {
-		expect(
-			buildUsageDataFromSnapshot({
-				promptTokens: 100,
-				inputTokens,
+	test.each([undefined, 0, 17])(
+		"input=%s preserves net counters or derives them from full prompt",
+		(inputTokens) => {
+			expect(
+				buildUsageDataFromSnapshot({
+					promptTokens: 100,
+					inputTokens,
+					cachedInputTokens: 40,
+					cacheCreation5mTokens: 15,
+					cacheCreation1hTokens: 5,
+				}),
+			).toMatchObject({
+				inputTokens: inputTokens ?? 40,
 				cachedInputTokens: 40,
-				cacheCreation5mTokens: 15,
-				cacheCreation1hTokens: 5,
-			}),
-		).toMatchObject({
-			inputTokens: inputTokens ?? 40,
-			cachedInputTokens: 40,
-			cacheCreationInputTokens: 20,
-		});
-	});
+				cacheCreationInputTokens: 20,
+			});
+		},
+	);
 	test("cache-only usage does not turn cache into ordinary input", () => {
 		expect(
 			buildUsageDataFromSnapshot({
@@ -309,28 +308,25 @@ describe("reference costs use effective catalog metadata", () => {
 			id: value,
 		});
 	});
-	test.each([
-		"openai",
-		"codex",
-		"gemini",
-		"nug",
-		"anthropic",
-	])("%s prices normalized disjoint input and cache components without another subtraction", (provider) => {
-		install(allPrices);
-		const data = usage({
-			inputTokens: 1_000_000,
-			outputTokens: 0,
-			cachedInputTokens: 500_000,
-			cacheCreationInputTokens: 100_000,
-		});
-		expect(estimate(data, provider).knownCost).toBe(2.5);
-		const fullyCached = estimate(
-			usage({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 1_000_000 }),
-			provider,
-		);
-		expect(fullyCached.inputCost).toBe(0);
-		expect(fullyCached.cacheReadCost).toBe(0.5);
-	});
+	test.each(["openai", "codex", "gemini", "nug", "anthropic"])(
+		"%s prices normalized disjoint input and cache components without another subtraction",
+		(provider) => {
+			install(allPrices);
+			const data = usage({
+				inputTokens: 1_000_000,
+				outputTokens: 0,
+				cachedInputTokens: 500_000,
+				cacheCreationInputTokens: 100_000,
+			});
+			expect(estimate(data, provider).knownCost).toBe(2.5);
+			const fullyCached = estimate(
+				usage({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 1_000_000 }),
+				provider,
+			);
+			expect(fullyCached.inputCost).toBe(0);
+			expect(fullyCached.cacheReadCost).toBe(0.5);
+		},
+	);
 	test("unknown models and empty usage do not look free", () => {
 		install();
 		expect(estimate().status).toBe("unknown");
@@ -371,31 +367,28 @@ describe("reference costs use effective catalog metadata", () => {
 		expect(estimateRaw(raw).status).toBe("unknown");
 		expect(estimateRaw(raw).missingFields).toContain("longContext.thresholdTokens");
 	});
-	test.each([
-		"anthropic",
-		"openai",
-		"codex",
-		"gemini",
-		"nug",
-	])("%s threshold includes disjoint cache read and write tokens", (provider) => {
-		const raw: RawMetadata = {
-			...perToken(allPrices),
-			long_context_input_token_threshold: 100,
-			...perToken({ input: "4" }, "_above_100_tokens"),
-		};
-		const result = estimateRaw(
-			raw,
-			usage({
-				inputTokens: 50,
-				cachedInputTokens: 30,
-				cacheCreationInputTokens: 30,
-				outputTokens: 0,
-			}),
-			provider,
-		);
-		expect(result.inputCost).toBeCloseTo(0.0002);
-		expect(result.cacheReadCost).toBeCloseTo(0.000015);
-	});
+	test.each(["anthropic", "openai", "codex", "gemini", "nug"])(
+		"%s threshold includes disjoint cache read and write tokens",
+		(provider) => {
+			const raw: RawMetadata = {
+				...perToken(allPrices),
+				long_context_input_token_threshold: 100,
+				...perToken({ input: "4" }, "_above_100_tokens"),
+			};
+			const result = estimateRaw(
+				raw,
+				usage({
+					inputTokens: 50,
+					cachedInputTokens: 30,
+					cacheCreationInputTokens: 30,
+					outputTokens: 0,
+				}),
+				provider,
+			);
+			expect(result.inputCost).toBeCloseTo(0.0002);
+			expect(result.cacheReadCost).toBeCloseTo(0.000015);
+		},
+	);
 	test("marginal rules without verified reference allocation stay unknown", () => {
 		const raw: RawMetadata = {
 			...perToken(allPrices),

@@ -1,12 +1,14 @@
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type React from "react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { fastModePresentation } from "./fast-mode-state";
 import { FastModeControl } from "./FastModeControl";
-import { type FastModeOverride, fastModePresentation } from "./fast-mode-state";
 import type { Mutate } from "./mutate";
 
 export interface UseFastModeControlOptions {
-	narratorId: string;
+	fastModeTiers: readonly FastModeTier[];
+	effectiveFastModeTier?: FastModeTier | null;
 	/** Session choice: inherit follows the primary for children, execution user's default otherwise. */
 	narratorFastModeOverride: FastModeOverride | null | undefined;
 	effectiveFastMode: boolean | undefined;
@@ -16,7 +18,7 @@ export interface UseFastModeControlOptions {
 	fastModeDefault: boolean;
 	/** Coarse-pointer / mobile viewports open settings by long-press, not hover. */
 	fastModeUsesTapSettings: boolean;
-	fastModeMutation: Mutate<{ id: string; fastModeOverride: "inherit" | "on" | "off" }>;
+	onOverrideChange: (override: FastModeOverride) => void;
 	updateUserPrefs: Mutate<{ fastModeDefault: boolean }>;
 	/** narrator translation fn (namespace "narrator"). */
 	t: (key: string, opts?: Record<string, unknown>) => string;
@@ -40,25 +42,27 @@ export interface UseFastModeControlResult {
  */
 export function useFastModeControl(options: UseFastModeControlOptions): UseFastModeControlResult {
 	const {
-		narratorId,
+		fastModeTiers,
+		effectiveFastModeTier,
 		narratorFastModeOverride,
 		effectiveFastMode,
 		fastModeSource,
 		isSubagent,
 		fastModeDefault,
 		fastModeUsesTapSettings,
-		fastModeMutation,
+		onOverrideChange,
 		updateUserPrefs,
 		t,
 	} = options;
 
 	const {
 		override: fastModeOverride,
-		enabled: fastModeEnabled,
+		tier,
 		sourceUnavailable,
 	} = fastModePresentation({
 		fastModeOverride: narratorFastModeOverride,
 		effectiveFastMode,
+		effectiveFastModeTier,
 		fastModeSource,
 	});
 
@@ -103,7 +107,7 @@ export function useFastModeControl(options: UseFastModeControlOptions): UseFastM
 	const startFastModeLongPress = useCallback(
 		(event: React.PointerEvent) => {
 			fastModeLongPressFiredRef.current = false;
-			if (!fastModeUsesTapSettings || event.pointerType === "mouse") return;
+			if (!fastModeUsesTapSettings || event.button !== 0) return;
 			clearFastModeLongPressTimer();
 			fastModeLongPressTimerRef.current = window.setTimeout(() => {
 				fastModeLongPressFiredRef.current = true;
@@ -127,7 +131,8 @@ export function useFastModeControl(options: UseFastModeControlOptions): UseFastM
 				position={position}
 				fastModeOverride={fastModeOverride}
 				fastModeDefault={fastModeDefault}
-				fastModeEnabled={fastModeEnabled}
+				tier={tier}
+				fastModeTiers={fastModeTiers}
 				sourceUnavailable={sourceUnavailable}
 				isSubagent={isSubagent}
 				fastModeUsesTapSettings={fastModeUsesTapSettings}
@@ -139,8 +144,7 @@ export function useFastModeControl(options: UseFastModeControlOptions): UseFastM
 				startLongPress={startFastModeLongPress}
 				clearLongPressTimer={clearFastModeLongPressTimer}
 				longPressFiredRef={fastModeLongPressFiredRef}
-				narratorId={narratorId}
-				fastModeMutation={fastModeMutation}
+				onOverrideChange={onOverrideChange}
 				updateUserPrefs={updateUserPrefs}
 				t={t}
 			/>
@@ -148,7 +152,8 @@ export function useFastModeControl(options: UseFastModeControlOptions): UseFastM
 		[
 			fastModeOverride,
 			fastModeDefault,
-			fastModeEnabled,
+			tier,
+			fastModeTiers,
 			sourceUnavailable,
 			isSubagent,
 			fastModeUsesTapSettings,
@@ -158,8 +163,7 @@ export function useFastModeControl(options: UseFastModeControlOptions): UseFastM
 			scheduleFastModeSettingsClose,
 			startFastModeLongPress,
 			clearFastModeLongPressTimer,
-			narratorId,
-			fastModeMutation,
+			onOverrideChange,
 			updateUserPrefs,
 			t,
 		],

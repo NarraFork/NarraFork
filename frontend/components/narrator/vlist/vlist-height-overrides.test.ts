@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
-	type HeightOverrideInput,
 	hasEffectiveHeightOverride,
+	type HeightOverrideInput,
 	layoutItemsWithOverrides,
 	pruneHeightOverrides,
 } from "./vlist-height-overrides";

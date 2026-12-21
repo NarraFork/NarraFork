@@ -82,9 +82,8 @@ mock.module("./modeltrace-store", () => ({
 	createDiagnosticNarrator: async () => id,
 	clearTraceHistory: async () => {},
 }));
-const { startModelTrace, retryModelTrace, calibrateModelTrace, cancelModelTrace } = await import(
-	"./modeltrace-service"
-);
+const { startModelTrace, retryModelTrace, calibrateModelTrace, cancelModelTrace } =
+	await import("./modeltrace-service");
 const { tryClaimExecution } = await import("./agent-runtime/ownership");
 const parentId = "modeltrace-stream-parent";
 const userId = "modeltrace-stream-user";
@@ -124,7 +123,7 @@ beforeEach(async () => {
 	});
 	rememberModelTraceRequest(
 		parentId,
-		{ chat, supportsDiagnosticFork: () => true } as unknown as ProviderAdapter,
+		{ chat } as unknown as ProviderAdapter,
 		source,
 		"test-provider",
 	);
@@ -241,50 +240,51 @@ test("native prefix and reconnect snapshot are visible before completion; final 
 	assertReleased();
 });
 
-test.each([
-	"write revoked",
-	"read revoked",
-	"source deleted",
-])("fork retry and calibration do not call the provider after %s", async (scenario) => {
-	const now = new Date().toISOString();
-	await db.insert(narrators).values({
-		id: parentId,
-		ownerUserId: userId,
-		visibility: "public",
-		writeAudience: "public",
-		createdAt: now,
-		updatedAt: now,
-	});
-	try {
-		await launch({ fork: true });
-		await finished.promise;
-		expect(chat).toHaveBeenCalledTimes(1);
-		const token = frames
-			.map(({ message }) => message.message?.contentJson?.[0]?.calibrationId)
-			.find(Boolean);
-		if (!token) throw new Error("Expected a valid calibration token in the result frame");
-		if (scenario === "source deleted") {
+test.each(["write revoked", "read revoked", "source deleted"])(
+	"fork retry and calibration do not call the provider after %s",
+	async (scenario) => {
+		const now = new Date().toISOString();
+		await db.insert(narrators).values({
+			id: parentId,
+			ownerUserId: userId,
+			visibility: "public",
+			writeAudience: "public",
+			createdAt: now,
+			updatedAt: now,
+		});
+		try {
+			await launch({ fork: true });
+			await finished.promise;
+			expect(chat).toHaveBeenCalledTimes(1);
+			const token = frames
+				.map(({ message }) => message.message?.contentJson?.[0]?.calibrationId)
+				.find(Boolean);
+			if (!token) throw new Error("Expected a valid calibration token in the result frame");
+			if (scenario === "source deleted") {
+				await db.delete(narrators).where(eq(narrators.id, parentId));
+			} else {
+				await db
+					.update(narrators)
+					.set({
+						ownerUserId: null,
+						visibility: scenario === "read revoked" ? "private" : "public",
+						writeAudience: scenario === "write revoked" ? "owner" : "public",
+					})
+					.where(eq(narrators.id, parentId));
+			}
+			expect(await captureWorkerRejection(retryModelTrace(id, userId))).toBeInstanceOf(
+				NotFoundError,
+			);
+			expect(
+				await captureWorkerRejection(calibrateModelTrace(id, token, { userId, isAdmin: false })),
+			).toBeInstanceOf(NotFoundError);
+			expect(chat).toHaveBeenCalledTimes(1);
+			assertReleased();
+		} finally {
 			await db.delete(narrators).where(eq(narrators.id, parentId));
-		} else {
-			await db
-				.update(narrators)
-				.set({
-					ownerUserId: null,
-					visibility: scenario === "read revoked" ? "private" : "public",
-					writeAudience: scenario === "write revoked" ? "owner" : "public",
-				})
-				.where(eq(narrators.id, parentId));
 		}
-		expect(await captureWorkerRejection(retryModelTrace(id, userId))).toBeInstanceOf(NotFoundError);
-		expect(
-			await captureWorkerRejection(calibrateModelTrace(id, token, { userId, isAdmin: false })),
-		).toBeInstanceOf(NotFoundError);
-		expect(chat).toHaveBeenCalledTimes(1);
-		assertReleased();
-	} finally {
-		await db.delete(narrators).where(eq(narrators.id, parentId));
-	}
-});
+	},
+);
 
 test("parallel calibration updates one bounded card without ordinary chat streams or duplicate answers", async () => {
 	const resume = Promise.withResolvers<void>();
@@ -517,36 +517,40 @@ test("local report failure cannot strand a sealed answer or execution owner", as
 	}
 });
 
-test.each([
-	false,
-	true,
-])("seal failure resets the stream, preserves billing identity, and releases ownership (usageOnly=%s)", async (usageOnly) => {
-	if (usageOnly)
-		chat.mockImplementation(async function* () {
-			yield { usage: { inputTokens: 9, completionTokens: 2 } };
-		});
-	const original = narratorPersistence.patchStepMeta.bind(narratorPersistence);
-	let failed = false;
-	const patch = spyOn(narratorPersistence, "patchStepMeta").mockImplementation(async (...args) => {
-		if (!failed) {
-			failed = true;
-			throw new Error("seal failed");
+test.each([false, true])(
+	"seal failure resets the stream, preserves billing identity, and releases ownership (usageOnly=%s)",
+	async (usageOnly) => {
+		if (usageOnly)
+			chat.mockImplementation(async function* () {
+				yield { usage: { inputTokens: 9, completionTokens: 2 } };
+			});
+		const original = narratorPersistence.patchStepMeta.bind(narratorPersistence);
+		let failed = false;
+		const patch = spyOn(narratorPersistence, "patchStepMeta").mockImplementation(
+			async (...args) => {
+				if (!failed) {
+					failed = true;
+					throw new Error("seal failed");
+				}
+				return original(...args);
+			},
+		);
+		try {
+			await launch();
+			await finished.promise;
+			expect(frames.some(({ message }) => message.type === "streaming_reset")).toBe(true);
+			expect(getStreamingSnapshot(id)).toBeUndefined();
+			const rows = await replies();
+			expect(rows).toHaveLength(1);
+			const requests = await db.query.apiRequests.findMany({
+				where: eq(apiRequests.narratorId, id),
+			});
+			expect(requests).toHaveLength(1);
+			expect(requests[0]?.messageId).toBe(rows[0]?.id);
+			expect(patch).toHaveBeenCalledTimes(2);
+			assertReleased();
+		} finally {
+			patch.mockRestore();
 		}
-		return original(...args);
-	});
-	try {
-		await launch();
-		await finished.promise;
-		expect(frames.some(({ message }) => message.type === "streaming_reset")).toBe(true);
-		expect(getStreamingSnapshot(id)).toBeUndefined();
-		const rows = await replies();
-		expect(rows).toHaveLength(1);
-		const requests = await db.query.apiRequests.findMany({ where: eq(apiRequests.narratorId, id) });
-		expect(requests).toHaveLength(1);
-		expect(requests[0]?.messageId).toBe(rows[0]?.id);
-		expect(patch).toHaveBeenCalledTimes(2);
-		assertReleased();
-	} finally {
-		patch.mockRestore();
-	}
-});
+	},
+);

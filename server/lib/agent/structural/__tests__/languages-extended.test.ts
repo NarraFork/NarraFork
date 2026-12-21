@@ -195,6 +195,7 @@ describeLanguage("c_sharp", () => {
 			`namespace App {
 	public class Widget {
 		public int Run(int a) { return a; }
+		public string Name { get; set; }
 		private int field = 1;
 	}
 }
@@ -203,7 +204,8 @@ describeLanguage("c_sharp", () => {
 		const names = nodes.map((n) => n.name);
 		expect(names).toContain("App");
 		expect(names).toContain("Widget");
-		expect(names).toContain("Run");
+		expect(nodes.find((node) => node.name === "Run")?.signature).toBe("(int a) int");
+		expect(nodes.find((node) => node.name === "Name")?.signature).toBe("string");
 	});
 });
 
@@ -240,16 +242,30 @@ describeLanguage("scala", () => {
 	});
 });
 
+describeLanguage("solidity", () => {
+	test("contracts contain their function declarations", async () => {
+		const nodes = await outlineOf("solidity", "contract Probe { function run() external {} }");
+		expect(nodes.find((node) => node.name === "Probe")?.children).toContainEqual(
+			expect.objectContaining({ name: "run", kind: "function" }),
+		);
+	});
+});
+
 describeLanguage("lua", () => {
-	test("a language the generic rules cannot read is empty, and says so", async () => {
-		const nodes = await outlineOf("lua", "local function helper() end\n");
-		// Honest emptiness: this grammar's node names do not follow the conventions the
-		// generic rules rely on. The manifest note is what keeps that from looking broken.
-		expect(nodes.length).toBe(0);
+	test("generic rules recognize both local and global functions", async () => {
+		const nodes = await outlineOf("lua", "local function helper() end\nfunction top() end\n");
+		expect(nodes.map((node) => node.name)).toEqual(["helper", "top"]);
+	});
+});
+
+describeLanguage("elixir", () => {
+	test("warns when generic rules cannot read declarations expressed as calls", async () => {
+		const text = "defmodule Probe do\n  def run, do: 1\nend\n";
+		expect(await outlineOf("elixir", text)).toHaveLength(0);
 		const note = await treeSitterProvider.explainLimitation?.({
-			filePath: "/tmp/a.lua",
-			languageId: "lua",
-			text: "local function helper() end\n",
+			filePath: "/tmp/a.ex",
+			languageId: "elixir",
+			text,
 		});
 		expect(String(note)).toContain("near-empty");
 	});

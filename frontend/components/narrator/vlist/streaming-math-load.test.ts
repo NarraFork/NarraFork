@@ -8,10 +8,8 @@
  *   - `appendMessage`       — a broadcast message adopted in place (the streamed
  *                            answer's persisted form, so the settled result too)
  *
- * On those paths `markdownMathSupport()` returns undefined, `splitMathOutsideCode`
- * never runs, and the formula is prepared as literal text — which is exactly the
- * reported symptom: formulas render as raw `$...$` source while streaming AND after
- * it settles, and only a page reload (which goes through `load`) fixes them.
+ * Those paths reserve formula slots on first commit; the view fills them later,
+ * without a second layout or a height change on the next unrelated mutation.
  *
  * These tests assert the OBSERVABLE outcome — a `katex` unknown block exists for
  * display math, and an inline block carries `mathHtmls` for inline math — rather
@@ -108,7 +106,7 @@ async function mathFreeCoordinator(mod: Loaded) {
 	return coordinator;
 }
 
-/** Wait for the coordinator's async KaTeX load + rebuild to settle. */
+/** Wait for the coordinator's async KaTeX load to settle. */
 async function settle(): Promise<void> {
 	for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -128,8 +126,7 @@ function lastRowBlocks(coordinator: {
 	const out: { kind: string; tag?: string; mathHtmls?: unknown }[] = [];
 	for (const item of items) {
 		const measured = item.measured as
-			| { blocks?: readonly { kind: string; tag?: string; mathHtmls?: unknown }[] }
-			| undefined;
+			{ blocks?: readonly { kind: string; tag?: string; mathHtmls?: unknown }[] } | undefined;
 		for (const block of measured?.blocks ?? []) out.push(block);
 	}
 	return out;
@@ -141,6 +138,73 @@ describe("KaTeX loads for math that arrives on a synchronous path", () => {
 		mod.resetKatexRuntimeForTest();
 		mod.resetPreparedMarkdownCache();
 	});
+
+	it("prepares a static page containing only fenced math before its first ready commit", async () => {
+		const mod = await load();
+		const coordinator = new mod.PretextLayoutCoordinator();
+		const ready: boolean[] = [];
+		coordinator.subscribe(() => {
+			if (coordinator.getSnapshot().status === "ready") ready.push(mod.isKatexReady());
+		});
+		const text = "~~~LaTeX\n\\frac{1}{2}\n~~~";
+		await coordinator.load("n1", BUILD, {
+			fetchPage: async () => page([mathMessage("fence", 0, text)]) as never,
+		});
+		expect(ready).toEqual([true]);
+		const blocks = coordinator.getSnapshot().items?.flatMap((row) => row.measured.blocks) ?? [];
+		const display = blocks.find((block) => block.kind === "unknown");
+		expect(display?.tag).toBe("katex");
+		expect(display?.data?.html).toContain("katex");
+	});
+
+	for (const kind of ["stream", "append", "restore"] as const) {
+		it(`preserves the first ${kind} geometry through warmup and later measurements`, async () => {
+			const mod = await load();
+			const coordinator = await mathFreeCoordinator(mod);
+			const row = mathMessage(`sync-${kind}`, 2, `${INLINE_MD}\n\n\`\`\`math\nx^2\n\`\`\``);
+			if (kind === "stream") coordinator.setStreamingMessage({ ...row, id: "__streaming__" });
+			else if (kind === "append") coordinator.appendMessage(row);
+			else {
+				const { writeCachedPretextDocument } = await import("./pretext-document-cache");
+				writeCachedPretextDocument({
+					narratorId: "n1",
+					input: { ...page([prose(0), prose(1), row]), oldestLoadedSeq: 0 },
+				});
+				expect(coordinator.restore("n1", BUILD)).toBe(true);
+			}
+			const first = coordinator.getSnapshot();
+			const heights = first.items?.map((item) => item.measured.height);
+			expect(lastRowBlocks(coordinator).some((block) => block.tag === "katex")).toBe(true);
+			expect(lastRowBlocks(coordinator).some((block) => block.mathHtmls != null)).toBe(true);
+			await settle();
+			expect(mod.isKatexReady()).toBe(true);
+			expect(coordinator.getSnapshot()).toBe(first);
+			mod.resetPreparedMarkdownCache();
+			const { measureCache } = await import("./measure-cache");
+			measureCache.clear();
+			const rebuilt = coordinator.rebuild(BUILD);
+			expect(rebuilt.items?.map((item) => item.measured.height)).toEqual(heights);
+			const slot = rebuilt.items
+				?.flatMap((item) => item.measured.blocks)
+				.find((block) => block.kind === "unknown");
+			expect(slot?.data?.deferred).toBe(true);
+			if (kind === "append") {
+				// A second window can now use the real geometry of this very same
+				// key, without its cache entry moving the already committed window.
+				const fresh = new mod.PretextLayoutCoordinator();
+				const exact = await fresh.load("n1", BUILD, {
+					fetchPage: async () => page([prose(0), prose(1), row]) as never,
+				});
+				const display = exact.items
+					?.flatMap((item) => item.measured.blocks)
+					.find((block) => block.kind === "unknown");
+				expect(display?.data?.html).toContain("katex");
+				expect(coordinator.rebuild(BUILD).items?.map((item) => item.measured.height)).toEqual(
+					heights,
+				);
+			}
+		});
+	}
 
 	it("loads for a STREAMING row whose display math is the document's first formula", async () => {
 		const mod = await load();

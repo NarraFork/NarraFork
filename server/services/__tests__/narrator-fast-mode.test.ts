@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { BooleanOverride } from "../../lib/boolean-override";
+import { FAST_MODE_OVERRIDE_VALUES, type FastModeOverride } from "@shared/fast-mode";
 import type { NarraForkEvent, NarraForkEventType } from "../../lib/event-bus";
 import { executionPrincipalOf } from "../../lib/runtime-source";
 import {
@@ -111,25 +111,32 @@ function harness(overrides: Partial<NarratorFastModeDependencies> = {}) {
 
 const enabled: ResolvedNarratorFastMode = {
 	effectiveFastMode: true,
+	effectiveFastModeTier: "priority",
 	fastModeSource: "primary",
 	fastModeSourceNarratorId: "root",
 };
-const disabled: ResolvedNarratorFastMode = { ...enabled, effectiveFastMode: false };
+const disabled: ResolvedNarratorFastMode = {
+	...enabled,
+	effectiveFastMode: false,
+	effectiveFastModeTier: null,
+};
 
 function deferred<T>() {
 	return Promise.withResolvers<T>();
 }
 
 describe("narrator fast mode inheritance", () => {
-	for (const root of ["inherit", "on", "off"] as const) {
-		for (const own of ["inherit", "on", "off"] as const) {
+	const tiers = { inherit: "priority", on: "priority", off: null, ultrafast: "ultrafast" } as const;
+	for (const root of FAST_MODE_OVERRIDE_VALUES) {
+		for (const own of FAST_MODE_OVERRIDE_VALUES) {
 			test(`root ${root}, child ${own}: each explicit override wins`, async () => {
 				const h = harness();
 				h.rows.set("root", primary(root));
 				h.rows.set("child", child(own));
-				const effective = own === "inherit" ? root !== "off" : own === "on";
+				const effective = own === "inherit" ? root : own;
 				expect(await h.resolveNarratorFastMode("child")).toEqual({
-					effectiveFastMode: effective,
+					effectiveFastMode: effective !== "off",
+					effectiveFastModeTier: tiers[effective],
 					fastModeSource: own === "inherit" ? "primary" : "override",
 					fastModeSourceNarratorId: own === "inherit" ? "root" : null,
 				});
@@ -155,6 +162,7 @@ describe("narrator fast mode inheritance", () => {
 		expect(await h.resolveNarratorFastMode("child")).toEqual(disabled);
 		expect(await h.resolveNarratorFastMode("root")).toEqual({
 			effectiveFastMode: false,
+			effectiveFastModeTier: null,
 			fastModeSource: "user-default",
 			fastModeSourceNarratorId: null,
 		});
@@ -221,6 +229,7 @@ describe("fast mode identity and lifecycle", () => {
 			else h.rows.delete("root");
 			expect(await h.resolveNarratorFastMode("child")).toEqual({
 				effectiveFastMode: false,
+				effectiveFastModeTier: null,
 				fastModeSource: "unavailable",
 				fastModeSourceNarratorId: null,
 			});
@@ -409,10 +418,10 @@ describe("fast mode invalidation races", () => {
 		expect(readCount).toBe(2);
 	});
 
-	test("a child switched to independent on does not wait for its old root read", async () => {
+	test("switching a child to Ultra Fast does not wait for its old root read", async () => {
 		const started = deferred<void>();
 		const releaseRoot = deferred<void>();
-		let own: BooleanOverride = "inherit";
+		let own: FastModeOverride = "inherit";
 		const h = harness({
 			loadNarrator: async (id) => {
 				if (id === "child") return child(own);
@@ -423,10 +432,11 @@ describe("fast mode invalidation races", () => {
 		});
 		const resolving = h.resolveNarratorFastMode("child");
 		await started.promise;
-		own = "on";
+		own = "ultrafast";
 		h.events.emit({ type: "narrator:fast_mode_changed", narratorId: "child" });
 		expect(await resolving).toEqual({
 			effectiveFastMode: true,
+			effectiveFastModeTier: "ultrafast",
 			fastModeSource: "override",
 			fastModeSourceNarratorId: null,
 		});

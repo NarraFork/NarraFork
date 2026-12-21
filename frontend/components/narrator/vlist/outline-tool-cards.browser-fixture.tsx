@@ -416,6 +416,10 @@ const LONG_TEXT_ANSWER_BODY = {
 };
 
 export const SCENES: Record<string, () => NarratorMsg[]> = {
+	"projected-plan": () => [
+		tool("ExitPlanMode", { plan: { _truncated: true, preview: "# Plan", fullLength: 80 } }, "", {}),
+		tool("OutlineEdit", EDIT_INPUT, EDIT_TEXT, EDIT_META),
+	],
 	edit: () => [
 		tool("OutlineEdit", EDIT_INPUT, EDIT_TEXT, EDIT_META),
 		tool("OutlineEdit", MIXED_INPUT, MIXED_TEXT, MIXED_META),
@@ -484,6 +488,7 @@ export const SCENES: Record<string, () => NarratorMsg[]> = {
 
 export interface FixtureOptions {
 	scene: string;
+	hydratedPlan?: string;
 	/** The reader's language (default zh-CN). */
 	lang?: "zh-CN" | "en";
 	width: number;
@@ -527,6 +532,8 @@ function Scene({ options }: { options: FixtureOptions }) {
 		},
 		isExpanded: () => options.expanded,
 		isPromptOpen: () => options.rawOpen === true,
+		resolveFullToolInput: () =>
+			options.hydratedPlan === undefined ? undefined : { plan: options.hydratedPlan },
 	};
 	seq = 0;
 	const messages = (SCENES[options.scene] ?? (() => []))();
@@ -577,8 +584,11 @@ export async function render(options: FixtureOptions): Promise<void> {
 		lineHeightScalePercent: options.lineHeightScalePercent ?? 100,
 	});
 	const host = document.getElementById("root") as HTMLElement;
-	root?.unmount();
-	root = createRoot(host);
+	// Keep the actual DOM mounted for the asynchronous detail replacement.
+	if (!root || options.hydratedPlan === undefined) {
+		root?.unmount();
+		root = createRoot(host);
+	}
 	root.render(
 		<I18nextProvider i18n={i18n}>
 			<QueryClientProvider client={queryClient}>

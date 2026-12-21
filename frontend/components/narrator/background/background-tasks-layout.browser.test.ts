@@ -173,7 +173,8 @@ async function clickWhenHittable(page: Page, selector: string) {
 		{},
 		selector,
 	);
-	await page.click(selector);
+	// A preceding Collapse can still move a hittable button. Wait for stable geometry too.
+	await page.locator(selector).setTimeout(5_000).click();
 }
 async function settle(page: Page) {
 	await page.evaluate(
@@ -206,7 +207,20 @@ for (const language of ["en", "zh-CN"]) {
 			const baseline = await page.evaluate(() =>
 				(window as unknown as FixtureWindow).fixture.snapshot(),
 			);
-			expect(baseline.rows).toHaveLength(5);
+			expect(baseline.rows.map((row) => row.summarySize)).toEqual([
+				"13px",
+				"13px",
+				"14px",
+				"14px",
+				"13px",
+			]);
+			expect(baseline.rows.map((row) => row.separator)).toEqual([
+				"0px",
+				"1px",
+				"1px",
+				"1px",
+				"1px",
+			]);
 			expect(baseline.rows[0].icons.map((icon) => icon.width)).toEqual([12, 14]);
 			for (const row of baseline.rows) {
 				expect(row.summaryTop).toBe(row.identityTop);
@@ -228,8 +242,9 @@ for (const language of ["en", "zh-CN"]) {
 				for (const [index, row] of narrow.rows.entries()) {
 					expect(row.text).toBe(baseline.rows[index].text);
 					expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.identityBottom);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.actionsBottom);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.identityTop);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.actionsTop);
+					expect(row.separator).toBe(baseline.rows[index].separator);
 					expect(row.buttons).toEqual(baseline.rows[index].buttons);
 					for (const icon of row.icons) expect(icon.width).toBe(icon.expected);
 					if (index < 4) expect(row.height).toBeGreaterThan(row.lineHeight * 2);
@@ -378,7 +393,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 
 		// The caption unfolds the assignments without opening the subagent session.
 		await page.click(`${agentRow} [data-message-task-caption]`);
-		await settle(page);
+		await page.waitForSelector(`${agentRow} [data-message-task-details]`);
 		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual([]);
 		const details = await page.$eval(
 			`${agentRow} [data-message-task-details]`,
@@ -409,9 +424,10 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 			expanded: "false",
 		});
 		expect(await page.$("[data-other-message-task]")).toBeNull();
-		await page.click("[data-message-tasks-toggle]");
-		await settle(page);
+		await clickWhenHittable(page, "[data-message-tasks-toggle]");
+		await page.waitForSelector('[data-message-tasks-toggle][aria-expanded="true"]');
 		const otherRow = '[data-other-message-task="from-parent"]';
+		await page.waitForSelector(otherRow);
 		const rowText = await page.$eval(otherRow, (n) => n.textContent);
 		expect(rowText).toContain("From sender-123");
 		expect(rowText).toContain("Check the fixtures");
@@ -439,7 +455,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 		expect((await header()).text).toBe("Other message tasks · 1");
 
 		// Older pages come in through the section's own button.
-		await page.click("[data-message-tasks-older]");
+		await clickWhenHittable(page, "[data-message-tasks-older]");
 		await page.waitForSelector('[data-other-message-task="to-sibling"]');
 		expect((await header()).text).toBe("Other message tasks · 2");
 

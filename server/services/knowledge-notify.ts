@@ -26,7 +26,6 @@
 import { eventBus } from "../lib/event-bus";
 import { logger } from "../lib/logger";
 import type { NarratorServerMessage } from "../websocket/narrator-ws-types";
-import { knowledgeReadStore } from "./knowledge/store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -35,6 +34,7 @@ import {
 	canWriteCollection,
 	resolveCapsForAllUsers,
 } from "./knowledge-acl";
+import { knowledgeReadStore } from "./knowledge/store";
 
 /** Injectable so tests can assert the pushes without a live WebSocket server. */
 type PushFn = (userId: string, message: NarratorServerMessage) => void;

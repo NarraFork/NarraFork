@@ -34,7 +34,13 @@ export const ProviderOverviewView = React.memo(function ProviderOverviewView({
 		const enabled = groups.filter((g) => !g.disabled).length;
 		const totalModels = groups.reduce((sum, g) => sum + g.models.length, 0);
 		const visibleModels = groups.reduce(
-			(sum, g) => sum + g.models.filter((m) => !hiddenModels.has(m.value)).length,
+			(sum, group) =>
+				group.disabled
+					? sum
+					: sum +
+						group.models.filter(
+							(model) => !hiddenModels.has(model.value) && model.available !== false,
+						).length,
 			0,
 		);
 		return { total, enabled, totalModels, visibleModels };

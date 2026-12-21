@@ -194,14 +194,11 @@ function sandbox(options: {
 		stopTableRetentionMaintenance: async () => {
 			trace.push("tableRetention.stop");
 		},
-		stopToolOutputClearedBackfill: async () => {
-			trace.push("toolOutputCleared.stop");
-		},
 		stopNarratorContextBlobsBackfill: async () => {
 			trace.push("narratorContextBlobs.stop");
 		},
-		stopToolOutputsBackfill: async () => {
-			trace.push("toolOutputs.stop");
+		stopExecutionPlanCompaction: async () => {
+			trace.push("executionPlanCompaction.stop");
 		},
 		stopNotificationBackgroundWork: (input: { deadlineAt: number }) => {
 			trace.push("notificationBackground.stop");
@@ -272,6 +269,8 @@ function sandbox(options: {
 			closeGenUiCompilerWorkers: settled,
 			closeGitCurrentBaselineWorkers: settled,
 			closeGitLineStatsWorkers: settled,
+			closeGitStagingWorkers: settled,
+			closeDiffWorkers: settled,
 			closeImageGenerationResponseWorkers: settled,
 			closeLocalGlobWorkers: settled,
 			closeMemoryDiagnosticWorkers: settled,

@@ -8,9 +8,8 @@ const home = mkdtempSync(resolve(tmpdir(), "narrafork-recording-storage-"));
 process.env.NARRAFORK_HOME = home;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 const { scanRequestRecordings } = await import("../../../server/services/storage-service");
-const { REQUEST_RECORDING_DIR, REQUEST_RECORDING_SAVED_DIR } = await import(
-	"../../../server/lib/request-recorder"
-);
+const { REQUEST_RECORDING_DIR, REQUEST_RECORDING_SAVED_DIR } =
+	await import("../../../server/lib/request-recorder");
 
 afterAll(() => {
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;

@@ -353,7 +353,7 @@ function ResolvedCard({
 					>
 						{questionLines.map((frags, lineIndex) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: question lines are a stable ordered list
+								// question lines are a stable ordered list
 								key={lineIndex}
 								style={{
 									position: "absolute",
@@ -368,7 +368,7 @@ function ResolvedCard({
 								<LineFragments>
 									{frags.map((frag, fi) => (
 										<Fragment
-											// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+											// fragments are a stable ordered list
 											key={fi}
 										>
 											<FragmentGap gapBefore={frag.gapBefore} />

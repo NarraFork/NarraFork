@@ -1,9 +1,10 @@
+import type { FastModeTier } from "@shared/fast-mode";
 import type { ModelCard } from "@shared/model-catalog/card";
-import { type ModelReasoning, modelProfile } from "@shared/model-catalog/profile";
+import { modelProfile, type ModelReasoning } from "@shared/model-catalog/profile";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import {
-	clampReasoningEffort,
-	migrateLegacyReasoningEffort,
+	displayReasoningEffort,
+	localReasoningEffort,
 	normalizeLegacyUltra,
 	REASONING_EFFORT_VALUES,
 	type ReasoningEffort,
@@ -20,6 +21,7 @@ import {
 } from "@shared/reasoning-effort-support";
 import { useCallback, useMemo } from "react";
 import type { ModelOption } from "../../../lib/constants";
+import { runtimeFastModeTiers } from "./fast-mode-state";
 
 /**
  * Reasoning tiers a resolved catalog card declares, ascending, never `none`. A card that
@@ -214,15 +216,31 @@ function reasoningMenu(declared: ModelReasoning, hasConcreteModel = true): Reaso
 	return { supportsReasoningEffort: reasoningEffortOptions.length > 0, reasoningEffortOptions };
 }
 
-/** Display-only enabled state: never send it as a reasoning-effort override. */
-export function displayReasoningEffort(
-	desired: string,
-	options: readonly ReasoningEffort[],
-): string {
-	if (options.length === 1 && options[0] === "none") {
-		return desired === "none" ? "none" : "enabled";
-	}
-	return clampReasoningEffort(desired as ReasoningEffort, options);
+export { displayReasoningEffort };
+
+/** Both the session and its unsent draft use the actual source, never a catalog default. */
+export function modelReasoningDefaults(
+	globalDefault: string | undefined,
+	summary?: RuntimeModelSummary,
+	card?: ModelCard | null,
+	option?: ModelOption,
+) {
+	const local = summary
+		? localReasoningEffort(summary.reasoning.defaultLevel, summary.provenance?.reasoningDefault)
+		: localReasoningEffort(
+				card && modelProfile(card).reasoning.defaultLevel,
+				card?.provenance.default_reasoning_effort?.layer,
+			);
+	const source = summary
+		? summary.provenance?.reasoning
+		: Array.isArray(option?.effortLevels)
+			? "discovered"
+			: card?.provenance.reasoning_effort_levels?.layer;
+	const legacyModel =
+		source === "preset-model" || source === "preset-variant"
+			? (summary?.resolvedBareModel ?? card?.modelId)
+			: undefined;
+	return { desired: local ?? (globalDefault || "max"), legacyModel };
 }
 
 function selectionUsesCodex(
@@ -281,6 +299,7 @@ export function resolveReasoningEffortSupport(args: {
 		Array.isArray(routeLevels) ||
 		(codex && isGpt62CodexModel(bareModel)) ||
 		levelsLayer?.startsWith("local-") ||
+		modelCard?.provenance.can_disable_reasoning?.layer.startsWith("local-") ||
 		levelsLayer === "discovered" ||
 		levelsLayer === "preset-variant" ||
 		(modelCard != null && modelProfile(modelCard).reasoning.mode === "fixed")
@@ -400,11 +419,12 @@ export interface UseModelSelectionOptions {
 export interface UseModelSelectionResult {
 	codexCapableProviders: Set<string>;
 	isCodexChannelModel: boolean;
-	supportsCodexControls: boolean;
+	fastModeTiers: readonly FastModeTier[];
 	isBuiltInCodexModel: boolean;
 	supportsReasoningEffort: boolean;
 	reasoningEffortOptions: readonly ReasoningEffortValue[];
 	globalDefaultReasoningEffort: ReasoningEffort;
+	defaultReasoningEffort: string;
 	reasoningFollowsDefault: boolean;
 	displayedReasoningEffort: string;
 	handleFollowDefaultReasoning: () => void;
@@ -440,7 +460,7 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 		() => resolveCodexCapableProviders(settingsData),
 		[settingsData],
 	);
-	const supportsCodexControls = modelSummary
+	const isCodexChannelModel = modelSummary
 		? modelSummary.capabilities?.channelType === "codex"
 		: selectionUsesCodex(
 				resolvedModel,
@@ -449,7 +469,11 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 				settingsData,
 				codexCapableProviders,
 			);
-	const isCodexChannelModel = supportsCodexControls;
+	const fastModeTiers = modelSummary
+		? runtimeFastModeTiers(modelSummary)
+		: isCodexChannelModel
+			? (["priority"] as const)
+			: [];
 	const isBuiltInCodexModel = resolvedModel?.split(":")[0] === "codex";
 
 	const { supportsReasoningEffort, reasoningEffortOptions } = useMemo(
@@ -474,54 +498,28 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 		],
 	);
 
-	// The global default reasoning effort (single source of truth). Applied to
-	// every model when the narrator has no explicit override.
-	const globalDefaultReasoningEffort = useMemo<ReasoningEffort>(() => {
-		const raw = settingsData?.agent?.defaultReasoningEffort;
-		return normalizeLegacyUltra(raw as ReasoningEffort | undefined) || "max";
-	}, [settingsData?.agent?.defaultReasoningEffort]);
-
-	// Whether the narrator is following the global default (no explicit override).
-	const reasoningFollowsDefault = narratorReasoningEffort == null;
-
-	// The effective reasoning effort to highlight in the menu. Always shows the
-	// tier that will actually be used: the narrator's own override (clamped to
-	// the model), or — when following default — the clamped global default.
-	// Mirrors the permission/reflection menus, which show the effective value and
-	// express the follow/override state only via the inline links below.
-	const displayedReasoningEffort = useMemo(() => {
-		const opts = reasoningEffortOptions as readonly ReasoningEffort[];
-		const desired = reasoningFollowsDefault
-			? ((inheritedReasoningEffort as ReasoningEffort | null | undefined) ??
-				globalDefaultReasoningEffort)
-			: (narratorReasoningEffort as ReasoningEffort);
-		if (!desired) return "";
-		const source =
-			modelSummary?.provenance?.reasoning ?? modelCard?.provenance.reasoning_effort_levels?.layer;
-		const legacyModel =
-			!Array.isArray(resolvedModelOption?.effortLevels) &&
-			(source === "preset-model" || source === "preset-variant")
-				? (modelSummary?.resolvedBareModel ?? modelCard?.modelId)
-				: undefined;
-		return displayReasoningEffort(
-			opts.length === 1 && opts[0] === "none"
-				? desired
-				: migrateLegacyReasoningEffort(legacyModel, normalizeLegacyUltra(desired), opts),
-			opts,
-		);
-	}, [
-		resolvedModelOption,
-		modelCard,
-		modelSummary,
-		narratorReasoningEffort,
-		reasoningEffortOptions,
-		reasoningFollowsDefault,
-		inheritedReasoningEffort,
+	const globalDefaultReasoningEffort =
+		normalizeLegacyUltra(
+			settingsData?.agent?.defaultReasoningEffort as ReasoningEffort | undefined,
+		) || "max";
+	const { desired, legacyModel } = modelReasoningDefaults(
 		globalDefaultReasoningEffort,
-	]);
+		modelSummary,
+		modelCard,
+		resolvedModelOption,
+	);
+	const reasoningFollowsDefault = narratorReasoningEffort == null;
+	const defaultReasoningEffort = displayReasoningEffort(
+		inheritedReasoningEffort ?? desired,
+		reasoningEffortOptions,
+		legacyModel,
+	);
+	const displayedReasoningEffort =
+		narratorReasoningEffort == null
+			? defaultReasoningEffort
+			: displayReasoningEffort(narratorReasoningEffort, reasoningEffortOptions, legacyModel);
 
-	// "Follow default": clear the narrator's override so it tracks the global
-	// default again.
+	// Clear the session override, not the default of the current source.
 	const handleFollowDefaultReasoning = useCallback(() => {
 		reasoningEffortMutation.mutate({ id: narratorId, reasoningEffort: null });
 	}, [narratorId, reasoningEffortMutation]);
@@ -546,11 +544,12 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 	return {
 		codexCapableProviders,
 		isCodexChannelModel,
-		supportsCodexControls,
+		fastModeTiers,
 		isBuiltInCodexModel,
 		supportsReasoningEffort,
 		reasoningEffortOptions,
 		globalDefaultReasoningEffort,
+		defaultReasoningEffort,
 		reasoningFollowsDefault,
 		displayedReasoningEffort,
 		handleFollowDefaultReasoning,

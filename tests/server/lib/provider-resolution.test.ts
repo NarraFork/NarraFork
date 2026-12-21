@@ -42,7 +42,7 @@ function cloneSettingsSnapshot() {
 
 function restoreFromSnapshot(snapshot: ReturnType<typeof cloneSettingsSnapshot>): void {
 	for (const key of settingsKeys) {
-		// biome-ignore lint/suspicious/noExplicitAny: generic key/value restoration in test helper
+		// generic key/value restoration in test helper
 		(settings as any)[key] = snapshot[key];
 	}
 	restoreOverrides?.();

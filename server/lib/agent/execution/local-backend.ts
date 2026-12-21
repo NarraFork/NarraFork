@@ -8,7 +8,7 @@
  * local target.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, constants as fsConstants, mkdirSync, type Stats } from "node:fs";
+import { constants as fsConstants, existsSync, mkdirSync, type Stats } from "node:fs";
 import { type FileHandle, lstat, open, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join as joinPath, resolve } from "node:path";
 import { guardDiskWrite } from "../../disk-safety";
@@ -378,9 +378,8 @@ async function startLocalBackgroundSession(
 	env: Record<string, string | undefined>,
 	argv: string[],
 ): Promise<ExecHandle | null> {
-	const { executorRouteChoice, localExecutorEndpointFor, recordExecutorFallback } = await import(
-		"../../local-executor/routes"
-	);
+	const { executorRouteChoice, localExecutorEndpointFor, recordExecutorFallback } =
+		await import("../../local-executor/routes");
 	const endpoint = await localExecutorEndpointFor("exec.background");
 	if (!endpoint) return null;
 	const [{ startBackgroundExecSession }, { isDefiniteRefusal }] = await Promise.all([

@@ -18,8 +18,8 @@ import {
 import {
 	BlockAnchorReplacer,
 	ContextAwareReplacer,
-	EscapeNormalizedReplacer,
 	editTool,
+	EscapeNormalizedReplacer,
 	IndentationFlexibleReplacer,
 	LineTrimmedReplacer,
 	MultiOccurrenceReplacer,

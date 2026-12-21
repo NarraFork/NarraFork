@@ -79,7 +79,7 @@ export function useRecentTabKeyboardNav() {
 	// Any page change ends the switch: the keys' own, or a click elsewhere while the
 	// highlight rested on a folder row (it opens nothing, so it would otherwise stay, and
 	// every row's active state would keep following it instead of the open page).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run on page change only
+	// re-run on page change only
 	useEffect(() => {
 		cancelDebounce();
 		setPendingKey(null);

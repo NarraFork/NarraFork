@@ -1,6 +1,6 @@
 /** Per-block ownership evidence: a text/reasoning element by its global id and monotonic
  * revision, a provider tool block by its id. */
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 import type { StreamingBlock } from "../message/message-segments";
 
 export interface SupersedeCandidateMessage extends MessageBodySource {

@@ -69,13 +69,14 @@ describe("app shell i18n namespaces", () => {
 		const loaded = getNamespacesForPath(`/git/narrators/abc/commits/${"a".repeat(40)}`);
 		expect(loaded).toContain("git");
 	});
-	test.each(
-		AUTHENTICATED_PATHS,
-	)("%s preloads every namespace the app shell renders with", (path) => {
-		const loaded = getNamespacesForPath(path);
-		const missing = APP_SHELL_NAMESPACES.filter((ns) => !loaded.includes(ns));
-		expect(missing).toEqual([]);
-	});
+	test.each(AUTHENTICATED_PATHS)(
+		"%s preloads every namespace the app shell renders with",
+		(path) => {
+			const loaded = getNamespacesForPath(path);
+			const missing = APP_SHELL_NAMESPACES.filter((ns) => !loaded.includes(ns));
+			expect(missing).toEqual([]);
+		},
+	);
 });
 
 describe("authenticated route namespace gate", () => {

@@ -101,9 +101,14 @@ describe("resolveRetryTarget", () => {
 			);
 			sqlite
 				.prepare(
-					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, output_json, created_at) VALUES ('audit', 'n1', 'a1', 'audit-use', 'Read', 'success', ?, ?)",
+					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, created_at) VALUES ('audit', 'n1', 'a1', 'audit-use', 'Read', 'success', ?)",
 				)
-				.run(JSON.stringify({ output: "must preserve completed tool output" }), now);
+				.run(now);
+			sqlite
+				.prepare(
+					"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('audit', ?)",
+				)
+				.run(JSON.stringify({ output: "must preserve completed tool output" }));
 			const snapshot = () => ({
 				messages: sqlite
 					.query("SELECT id, content_json, content_text FROM narrator_messages ORDER BY id")
@@ -115,7 +120,9 @@ describe("resolveRetryTarget", () => {
 					.query("SELECT message_version FROM narrator_runtime WHERE narrator_id = 'n1'")
 					.get(),
 				tools: sqlite
-					.query("SELECT id, status, output_json FROM narrator_tool_calls ORDER BY id")
+					.query(
+						"SELECT t.id, t.status, o.output_json FROM narrator_tool_calls t LEFT JOIN narrator_tool_outputs o ON o.tool_call_id = t.id ORDER BY t.id",
+					)
 					.all(),
 			});
 			const before = snapshot();

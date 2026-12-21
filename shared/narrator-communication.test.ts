@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
 	applyCommunicationTopologyDelta,
-	type CommunicationNode,
-	type CommunicationTopology,
 	canonicalCommunicationPair,
+	type CommunicationNode,
 	communicationScopeKey,
+	type CommunicationTopology,
 	diffCommunicationTopology,
 } from "./narrator-communication";
 

@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import { readTestMessageContent } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
 import { OutputContentAccumulator } from "../../lib/agent/output-content";
@@ -333,9 +334,8 @@ describe("cold recovery output boundary", () => {
 	});
 
 	test("a checkpointed owner preserves its restart approval and historical Agent origin during shared cleanup", async () => {
-		const { prepareOrdinaryRestartRecovery, resetRestartRecoveryForTests } = await import(
-			"../restart-recovery-service"
-		);
+		const { prepareOrdinaryRestartRecovery, resetRestartRecoveryForTests } =
+			await import("../restart-recovery-service");
 		const { executePersistedToolCall } = await import("../narrator-session");
 		const { pendingPermissions } = await import("../narrator-session-state");
 		const { resolvePermission } = await import("../narrator-permission");
@@ -400,8 +400,9 @@ describe("cold recovery output boundary", () => {
 			// Agent already acknowledged the independent child; only the owner's approval is pending.
 			await db
 				.update(schema.narratorToolCalls)
-				.set({ status: "success", legacyOutputJson: "Independent child started" })
+				.set({ status: "success" })
 				.where(eq(schema.narratorToolCalls.id, origin.id));
+			setStoredToolOutput(sqlite, origin.id, JSON.stringify("Independent child started"));
 			await db.insert(schema.narrators).values({
 				id: "running-child",
 				type: "subagent",

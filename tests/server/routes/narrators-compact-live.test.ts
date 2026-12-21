@@ -90,69 +90,69 @@ function delta(
 	return { kind: "delta", channel, delta: text, outputChars, thinkingChars };
 }
 
-test.each([
-	"ordinary",
-	"segment",
-] as const)("%s compact gives each viewer its own coalesced deltas", async (kind) => {
-	const { progress, openViewer } = start(kind === "segment");
-	progress.onTextDelta("old/");
-	progress.onReasoningDelta("why/");
-	progress.beginRequest();
+test.each(["ordinary", "segment"] as const)(
+	"%s compact gives each viewer its own coalesced deltas",
+	async (kind) => {
+		const { progress, openViewer } = start(kind === "segment");
+		progress.onTextDelta("old/");
+		progress.onReasoningDelta("why/");
+		progress.beginRequest();
 
-	// Leave the slow body unread: the two replay frames and heartbeat backpressure its writer.
-	const slow = await openViewer("?outputOffset=2&thinkingOffset=3");
-	const fast = await openViewer("?outputOffset=4&thinkingOffset=4");
-	const firstFastDelta = Promise.withResolvers<void>();
-	const fastDone = readViewer(fast, (event) => {
-		if (event.kind === "delta") firstFastDelta.resolve();
-	});
-	// No await between chunks: both connections queue the same two broadcast objects.
-	progress.onTextDelta("Hello");
-	progress.onTextDelta(" world");
-	await Promise.race([firstFastDelta.promise, fastDone]);
-	progress.onTextDelta("!");
-	progress.onReasoningDelta("bad");
-	progress.onReasoningDelta("?");
-	progress.resetDraft();
-	progress.onReasoningDelta("ok");
-	progress.onTextDelta("new");
-	progress.close("compacted");
+		// Leave the slow body unread: the two replay frames and heartbeat backpressure its writer.
+		const slow = await openViewer("?outputOffset=2&thinkingOffset=3");
+		const fast = await openViewer("?outputOffset=4&thinkingOffset=4");
+		const firstFastDelta = Promise.withResolvers<void>();
+		const fastDone = readViewer(fast, (event) => {
+			if (event.kind === "delta") firstFastDelta.resolve();
+		});
+		// No await between chunks: both connections queue the same two broadcast objects.
+		progress.onTextDelta("Hello");
+		progress.onTextDelta(" world");
+		await Promise.race([firstFastDelta.promise, fastDone]);
+		progress.onTextDelta("!");
+		progress.onReasoningDelta("bad");
+		progress.onReasoningDelta("?");
+		progress.resetDraft();
+		progress.onReasoningDelta("ok");
+		progress.onTextDelta("new");
+		progress.close("compacted");
 
-	const fastEvents = await fastDone;
-	const slowEvents = await readViewer(slow);
-	const heartbeat: Extract<CompactLiveStreamEvent, { kind: "heartbeat" }> = {
-		kind: "heartbeat",
-		outputChars: 4,
-		thinkingChars: 4,
-	};
-	const rest: CompactLiveStreamEvent[] = [
-		delta("thinking", "bad?", 16, 8),
-		{
-			kind: "reset",
-			streamVersion: expect.any(Number),
-			outputLength: 4,
-			thinkingLength: 4,
+		const fastEvents = await fastDone;
+		const slowEvents = await readViewer(slow);
+		const heartbeat: Extract<CompactLiveStreamEvent, { kind: "heartbeat" }> = {
+			kind: "heartbeat",
 			outputChars: 4,
 			thinkingChars: 4,
-		},
-		delta("thinking", "ok", 4, 6),
-		delta("output", "new", 7, 6),
-		{ kind: "finished", status: "compacted" },
-	];
-	expect(fastEvents).toEqual([
-		heartbeat,
-		delta("output", "Hello world", 15, 4),
-		delta("output", "!", 16, 4),
-		...rest,
-	]);
-	expect(slowEvents).toEqual([
-		delta("output", "d/", 4, 4),
-		delta("thinking", "/", 4, 4),
-		heartbeat,
-		delta("output", "Hello world!", 16, 4),
-		...rest,
-	]);
-});
+		};
+		const rest: CompactLiveStreamEvent[] = [
+			delta("thinking", "bad?", 16, 8),
+			{
+				kind: "reset",
+				streamVersion: expect.any(Number),
+				outputLength: 4,
+				thinkingLength: 4,
+				outputChars: 4,
+				thinkingChars: 4,
+			},
+			delta("thinking", "ok", 4, 6),
+			delta("output", "new", 7, 6),
+			{ kind: "finished", status: "compacted" },
+		];
+		expect(fastEvents).toEqual([
+			heartbeat,
+			delta("output", "Hello world", 15, 4),
+			delta("output", "!", 16, 4),
+			...rest,
+		]);
+		expect(slowEvents).toEqual([
+			delta("output", "d/", 4, 4),
+			delta("thinking", "/", 4, 4),
+			heartbeat,
+			delta("output", "Hello world!", 16, 4),
+			...rest,
+		]);
+	},
+);
 
 test("a cancelled viewer does not interrupt bounded frames or terminal status for the other viewer", async () => {
 	const { progress, openViewer, path } = start();

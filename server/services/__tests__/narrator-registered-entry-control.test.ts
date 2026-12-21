@@ -1,14 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
-import {
-	narratorMessageRefs,
-	narratorMessages,
-	narrators,
-	narratorToolCalls,
-	users,
-} from "../../db/schema";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
+import { narratorMessageRefs, narratorMessages, narrators, users } from "../../db/schema";
 import type { ToolContext } from "../../lib/agent/types";
 import { AppError } from "../../lib/errors";
 import { withRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
@@ -20,17 +14,15 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 const { agentTool } = await import("../../lib/agent/tools/task");
 const { narratorRoutes } = await import("../../routes/narrators");
 const { narratorService } = await import("../narrator-service");
-const { setRunControl, getExecutionOwner, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { setRunControl, getExecutionOwner, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 const { runtimePublication } = await import("../agent-runtime/publication");
 const { startNarratorRun } = await import("../agent-runtime/run");
 const executor = await import("../narrator-executor");
 const { settings } = await import("../../lib/settings");
 const { compileDelegationPolicy } = await import("../agent-runtime/policy");
-const { resetTraitLayerCaches, resolveNarratorRuntimePolicy } = await import(
-	"../trait-layer-service"
-);
+const { resetTraitLayerCaches, resolveNarratorRuntimePolicy } =
+	await import("../trait-layer-service");
 const { clearAliasRegistry } = await import("../subagent-alias");
 const NOW = new Date().toISOString();
 const ids = new Set<string>();
@@ -104,7 +96,7 @@ async function toolRow(id: string, seq: number) {
 	await db
 		.insert(narratorMessageRefs)
 		.values({ id: `${id}-ref`, narratorId: "controller", messageId, seq });
-	await db.insert(narratorToolCalls).values({
+	await insertToolCalls(db, {
 		id,
 		narratorId: "controller",
 		messageId,
@@ -113,7 +105,7 @@ async function toolRow(id: string, seq: number) {
 		executionIdentityVersion: 1,
 		executionAttempt: 1,
 		status: "success",
-		legacyOutputJson: `unchanged ${id}`,
+		outputJson: `unchanged ${id}`,
 		createdAt: NOW,
 	});
 }
@@ -254,14 +246,8 @@ test("retired conclusion endpoint cannot rewrite any original or registered call
 	});
 	const response = await app().request("/narrators/ordinary/update-conclusion", { method: "POST" });
 	expect(response.status).toBe(404);
-	expect(
-		(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "old-origin") }))
-			?.legacyOutputJson,
-	).toBe("unchanged old-origin");
-	const stored = await db.query.narratorToolCalls.findFirst({
-		where: eq(narratorToolCalls.id, "registered-target"),
-	});
-	expect(stored?.legacyOutputJson).toBe("unchanged registered-target");
+	expect(storedToolOutput(sqlite, "old-origin")).toBe("unchanged old-origin");
+	expect(storedToolOutput(sqlite, "registered-target")).toBe("unchanged registered-target");
 });
 
 test("spawn admission follows capability traits rather than ordinary/delegated identity", async () => {

@@ -231,7 +231,8 @@ test("PostgreSQL generated schema preserves pair priority and transaction rollba
 				);
 				return { messageId: id, refId: "reply-ref" };
 			};
-			await client.sql.unsafe(`CREATE FUNCTION fail_reply_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state = 'materialized' THEN RAISE EXCEPTION 'forced claim failure'; END IF; RETURN NEW; END $$;
+			await client.sql
+				.unsafe(`CREATE FUNCTION fail_reply_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state = 'materialized' THEN RAISE EXCEPTION 'forced claim failure'; END IF; RETURN NEW; END $$;
 CREATE TRIGGER fail_reply_flip BEFORE UPDATE OF state ON narrator_buffered_messages FOR EACH ROW EXECUTE FUNCTION fail_reply_flip()`);
 			const failure = await queue.mailbox.materialize(claim, persist).then(
 				() => null,

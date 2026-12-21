@@ -32,8 +32,8 @@ import {
 	OUTLINE_TASK_FINISHED_LIMITS,
 	OUTLINE_TASK_FINISHED_SOURCE,
 	type OutlineCommitEvent,
-	type OutlineTaskFinishedMessage,
 	outlineTaskFinishedInjection,
+	type OutlineTaskFinishedMessage,
 	outlineTaskFinishedMessageId,
 	readOutlineTaskFinishedMessages,
 	setOutlineTaskFinishedDelivery,
@@ -166,15 +166,13 @@ async function tasks(
 ) {
 	const written = await write(spaceId, who, [
 		{ op: "insert", tempId: "page", parent: null, content: "Work" },
-		...titles.map(
-			(title, index): OutlineOp => ({
-				op: "insert",
-				tempId: `t${index}`,
-				parent: { tempId: "page" },
-				content: title,
-				task: { status },
-			}),
-		),
+		...titles.map((title, index): OutlineOp => ({
+			op: "insert",
+			tempId: `t${index}`,
+			parent: { tempId: "page" },
+			content: title,
+			task: { status },
+		})),
 	]);
 	return written.results.slice(1).map((r) => {
 		if (!r) throw new Error("seed failed");

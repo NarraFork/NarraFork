@@ -8,8 +8,8 @@ import {
 import {
 	type CatalogQuery,
 	modelProfile,
-	type RawMetadata,
 	rawCatalogFromModelFiles,
+	type RawMetadata,
 	resolveModelCard,
 } from "../../../shared/model-catalog";
 

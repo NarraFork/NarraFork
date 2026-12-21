@@ -1,12 +1,13 @@
-import { ActionIcon, Box, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Box, Button, Group, ScrollArea, Stack, Title } from "@mantine/core";
 import { IconArrowLeft } from "@tabler/icons-react";
-import React from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 export interface ProviderConfigViewProps {
 	providerLabel: string;
 	onClose: () => void;
-	/** Settings every provider shares, shown above its own sections (e.g. "join auto"). */
+	/** API and NUG connections have a separate model section after their credentials. */
+	initialSection?: "connection" | "models";
 	header?: React.ReactNode;
 	children: React.ReactNode;
 }
@@ -14,14 +15,22 @@ export interface ProviderConfigViewProps {
 export const ProviderConfigView = React.memo(function ProviderConfigView({
 	providerLabel,
 	onClose,
+	initialSection,
 	header,
 	children,
 }: ProviderConfigViewProps) {
 	const { t } = useTranslation("settings");
+	const content = useRef<HTMLDivElement>(null);
+	const showModels = useCallback(() => {
+		content.current?.querySelector("[data-provider-models]")?.scrollIntoView({ block: "start" });
+	}, []);
+	useEffect(() => {
+		if (initialSection === "models") showModels();
+	}, [initialSection, showModels]);
 
 	return (
 		<Stack gap="md" style={{ height: "100%" }}>
-			<Group gap="xs" wrap="nowrap" align="flex-start">
+			<Group gap="xs" wrap="nowrap">
 				<ActionIcon
 					variant="subtle"
 					aria-label={t("addProviderBack")}
@@ -34,14 +43,14 @@ export const ProviderConfigView = React.memo(function ProviderConfigView({
 				<Title order={3} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
 					{providerLabel}
 				</Title>
+				{initialSection && (
+					<Button size="xs" variant="light" ml="auto" onClick={showModels}>
+						{t("providerFlowManage")}
+					</Button>
+				)}
 			</Group>
-
-			<Text size="sm" c="dimmed">
-				{t("providerConfigDesc")}
-			</Text>
-
 			<ScrollArea style={{ flex: 1 }} offsetScrollbars scrollbarSize={10}>
-				<Box pb="xl" pr="sm">
+				<Box ref={content} pb="5rem" pr="sm">
 					{header && <Box mb="md">{header}</Box>}
 					{children}
 				</Box>

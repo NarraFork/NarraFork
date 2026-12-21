@@ -213,9 +213,8 @@ describe("ask-in-passing canonical document mutations", () => {
 		expect(coordinator.getSnapshot().input?.messages).toEqual([]);
 	});
 	it("refreshes ambiguous ordering without jumping after the reader scrolls", async () => {
-		const { PretextLayoutCoordinator, captureCoordinatorAnchor } = await import(
-			"./pretext-layout-coordinator"
-		);
+		const { PretextLayoutCoordinator, captureCoordinatorAnchor } =
+			await import("./pretext-layout-coordinator");
 		const { restorePretextLayoutAnchor } = await import("@shared/pretext-layout");
 		const coordinator = new PretextLayoutCoordinator();
 		const base = Array.from({ length: 30 }, (_, i) => message(i));

@@ -2,9 +2,9 @@ import { describe, expect, mock, test } from "bun:test";
 import { rowWithElements } from "../narrator-blocks/message-blocks";
 import { clearedToolOutput } from "../storage-retention";
 import {
+	adaptActivityUnit,
 	type AdapterContext,
 	type AdapterToolItem,
-	adaptActivityUnit,
 	adaptSegment,
 } from "./segment-adapter";
 

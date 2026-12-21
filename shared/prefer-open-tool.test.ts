@@ -36,7 +36,7 @@ describe("prefer-open-tool", () => {
 		expect(isPreferOpenTool({ toolName: "ExitPlanMode", status: "success" })).toBe(true);
 	});
 
-	test("only authoritative question terminal states retire async answer surfaces", () => {
+	test("inbox status never changes the persisted question's preferred fold", () => {
 		const tool = { toolName: "AskUserQuestion", status: "success", inputJson: { async: true } };
 		for (const questionStatus of [
 			"open",
@@ -47,9 +47,13 @@ describe("prefer-open-tool", () => {
 			"unknown",
 			undefined,
 		]) {
-			expect(isPreferOpenTool(tool, { compactAuxiliaryContent: true, questionStatus })).toBe(
-				questionStatus === "open" || questionStatus === "unknown" || questionStatus === undefined,
-			);
+			expect(isPreferOpenTool(tool, { compactAuxiliaryContent: true, questionStatus })).toBe(true);
+			expect(
+				isPreferOpenTool(
+					{ ...tool, inputJson: { async: true, answers: { choice: "A" } } },
+					{ compactAuxiliaryContent: true, questionStatus },
+				),
+			).toBe(false);
 			expect(isPreferOpenTool(tool, { compactAuxiliaryContent: false, questionStatus })).toBe(true);
 		}
 	});
@@ -78,6 +82,18 @@ describe("prefer-open-tool", () => {
 				{ compactAuxiliaryContent: true },
 			),
 		).toBe(true);
+	});
+
+	test("GenUI requests survive both grouping modes; failed calls are not operational cards", () => {
+		for (const compactAuxiliaryContent of [true, false]) {
+			const policy = { compactAuxiliaryContent };
+			const request = { toolName: "GenUI", inputJson: { action: "request" } };
+			expect(isPreferOpenTool({ ...request, status: "success" }, policy)).toBe(true);
+			for (const status of ["fail", "error", "failed", "denied", "cancelled", "timeout"]) {
+				expect(isPreferOpenTool({ ...request, status }, policy)).toBe(false);
+				expect(isPreferOpenTool({ toolName: "GenUI", status }, policy)).toBe(false);
+			}
+		}
 	});
 
 	test("completed GenUI calls still expose pending kit confirmation in persisted result metadata", () => {

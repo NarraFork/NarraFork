@@ -3,6 +3,7 @@ import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retentio
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { testEnvironment } from "../../../tests/preload";
+import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorMessageRefs,
@@ -72,21 +73,19 @@ function tool(
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId, messageId, seq: createdNarrators.length })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id,
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName: opts?.toolName ?? "Write",
-			inputJson: opts?.inputJson ?? { content: "allowed input" },
-			legacyOutputJson: opts?.outputJson ?? { content: "allowed output" },
-			outputCleared: isClearedToolOutput(opts?.outputJson),
-			executionIdentityVersion: 1,
-			status: "success",
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName: opts?.toolName ?? "Write",
+		inputJson: opts?.inputJson ?? { content: "allowed input" },
+		outputJson: opts?.outputJson ?? { content: "allowed output" },
+		outputCleared: isClearedToolOutput(opts?.outputJson),
+		executionIdentityVersion: 1,
+		status: "success",
+		createdAt: now,
+	});
 	return { id, messageId, toolUseId, narratorId };
 }
 
@@ -471,9 +470,15 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 						...(source !== "parent" ? { parentToolUseId: parent.toolUseId } : {}),
 					});
 			});
-			await expect(
-				narratorService.getPretextDocumentPage(own.id, { limit: 1 }),
-			).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+			const page = await narratorService.getPretextDocumentPage(own.id, { limit: 1 });
+			expect(page.messages).toHaveLength(1);
+			expect(page.messages[0]).toMatchObject({
+				historyFallback: { reason: "budget" },
+				contentJson: [],
+				toolCalls: [],
+				children: [],
+			});
+			expect(JSON.stringify(page)).not.toContain("allowed output");
 			await expect(
 				narratorService.getMessagesAfter(own.id, { parentLastMessageId: parent.messageId }),
 			).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
@@ -557,9 +562,16 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 				tool(owner.id, `owner-budget-${index}`, { parentToolUseId: parent.toolUseId });
 			}
 		});
-		await expect(
-			narratorService.getPretextDocumentPage(own.id, { limit: 1 }),
-		).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+		const page = await narratorService.getPretextDocumentPage(own.id, { limit: 1 });
+		expect(page.messages).toHaveLength(1);
+		expect(page.messages[0]).toMatchObject({
+			id: parent.messageId,
+			historyFallback: { reason: "budget" },
+			contentJson: [],
+			toolCalls: [],
+			children: [],
+		});
+		expect(JSON.stringify(page)).not.toContain("subagentNarratorId");
 		await expect(
 			narratorService.getMessagesAfter(own.id, {
 				parentLastMessageId: parent.messageId,
@@ -595,9 +607,10 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 			"UPDATE narrator_tool_calls SET input_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE id = ?",
 			[4 * 1024 * 1024 + 1, inline.id],
 		);
-		await expect(
-			narratorService.getPretextDocumentPage(own.id, { limit: 20 }),
-		).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+		const page = await narratorService.getPretextDocumentPage(own.id, { limit: 20 });
+		expect(page.messages[0].children[0]).toMatchObject({ id: inline.messageId });
+		expect(JSON.stringify(page)).toContain('"_truncated":true');
+		expect(JSON.stringify(page).length).toBeLessThan(50_000);
 	});
 });
 
@@ -873,7 +886,7 @@ describe("tool detail unique selection and bounded payload reads", () => {
 		const own = narrator();
 		const allowed = tool(own.id, "oversized-detail");
 		sqlite.run(
-			"UPDATE narrator_tool_calls SET output_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE id = ?",
+			"UPDATE narrator_tool_outputs SET output_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE tool_call_id = ?",
 			[32 * 1024 * 1024 + 1, allowed.id],
 		);
 		const trace = traceToolReads();
@@ -944,9 +957,10 @@ describe("committed tool detail reads", () => {
 				new AbortController().signal,
 				async () => {
 					db.update(narratorToolCalls)
-						.set({ inputJson: null, legacyOutputJson: clearedToolOutput(now), outputCleared: true })
+						.set({ inputJson: null, outputCleared: true })
 						.where(eq(narratorToolCalls.id, stored.id))
 						.run();
+					setStoredToolOutput(sqlite, stored.id, JSON.stringify(clearedToolOutput(now)));
 				},
 			),
 		).rejects.toBeInstanceOf(NotFoundError);

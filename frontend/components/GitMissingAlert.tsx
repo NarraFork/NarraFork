@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSetupAssistant } from "../hooks/useSetupAssistant";
 import { api, getToken } from "../lib/api";
+import { readMountHealth } from "../lib/pwa";
 import { SetupAssistantAuthorizationModal } from "./settings/SetupAssistantAuthorizationModal";
 
 /**
@@ -28,7 +29,10 @@ export function GitMissingAlert() {
 		isRefetching,
 	} = useQuery({
 		queryKey: ["health"],
-		queryFn: () => api.health(),
+		queryFn: async ({ client, queryKey }) => {
+			if (client.getQueryData(queryKey) !== undefined) return api.health();
+			return (await readMountHealth()) ?? api.health();
+		},
 		staleTime: Number.POSITIVE_INFINITY,
 		enabled: hasToken,
 	});

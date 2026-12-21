@@ -4,11 +4,13 @@ import type {
 	PendingPermission,
 } from "@frontend/types/narrator";
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
+import type { AgentCapabilityPatch, AgentCapabilityView } from "@shared/agent-capabilities";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type {
 	FileChangeEvidenceUncertaintyWarning,
 	FileChangeRevertAction,
@@ -16,10 +18,16 @@ import type {
 } from "@shared/file-change-protocol";
 import type { FileReference } from "@shared/file-reference";
 import type { GitWorkspaceSummary } from "@shared/git-workspace";
-import type { HumanAttentionPage } from "@shared/human-attention";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	type HistoryDetailPage,
+	type HistoryFallback,
+} from "@shared/history-display";
+import { type HumanAttentionPage, sessionQuestionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
+import type { NarratorWindowManifest } from "@shared/narrator-window";
 import type { ContextUpdateDetail } from "@shared/prefix-context";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
@@ -37,8 +45,8 @@ import { narratorLoadingMetrics } from "../narrator-loading-metrics";
 import { createSharedInflight, type SharedReadOptions } from "../shared-inflight";
 import type { GitIdentity } from "./auth";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	getAuthSnapshot,
 	getToken,
@@ -147,6 +155,7 @@ export type FastModeSource = "user-default" | "override" | "primary" | "unavaila
 
 export interface FastModeResolution {
 	effectiveFastMode: boolean;
+	effectiveFastModeTier: FastModeTier | null;
 	fastModeSource: FastModeSource;
 	fastModeSourceNarratorId: string | null;
 }
@@ -1110,7 +1119,7 @@ export const narratorsApi = {
 		permissionMode?: string;
 		startInPlanMode?: boolean;
 		reasoningEffort?: string | null;
-		fastModeOverride?: "inherit" | "on" | "off";
+		fastModeOverride?: FastModeOverride;
 		relaxedPlan?: boolean;
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
@@ -1247,12 +1256,65 @@ export const narratorsApi = {
 			onResponseBytes: opts?.onResponseBytes,
 		}).then(decodeBlockPage);
 	},
+	// The same private surface and ACL as the document. An old server ignores
+	// manifest=1 and returns a v2 page; never mistake that response for an empty list.
+	getPretextWindowManifest: async (
+		id: string,
+		opts: {
+			afterSeq: number;
+			throughSeq?: number;
+			limit: number;
+			signal: AbortSignal;
+			maxResponseBytes: number;
+			onResponseBytes: (bytes: number) => void;
+		},
+	): Promise<NarratorWindowManifest | null> => {
+		const params = new URLSearchParams({
+			manifest: "1",
+			afterSeq: String(opts.afterSeq),
+			limit: String(opts.limit),
+		});
+		if (opts.throughSeq != null) params.set("throughSeq", String(opts.throughSeq));
+		const result = await request<NarratorWindowManifest | { protocol: 2 }>(
+			`/narrators/${id}/pretext-document?${params}`,
+			{
+				signal: opts.signal,
+				maxResponseBytes: opts.maxResponseBytes,
+				onResponseBytes: opts.onResponseBytes,
+			},
+		);
+		if ("protocol" in result) {
+			if (result.protocol === 2) return null;
+			throw new Error("Unrecognized narrator history protocol");
+		}
+		return result;
+	},
 	// Resolve a message id to its top-level seq coordinate (jump-to-message).
 	getMessageLocation: (id: string, messageId: string, signal?: AbortSignal) =>
 		request<MessageLocationResult>(
 			`/narrators/${id}/message-location/${encodeURIComponent(messageId)}`,
 			{ signal },
 		),
+	getHistoryDetail: (
+		narratorId: string,
+		messageId: string,
+		opts: Pick<HistoryFallback, "bodyRevision" | "stateRevision"> & {
+			offset?: number;
+			afterToolId?: string;
+			signal?: AbortSignal;
+		},
+	) => {
+		const params = new URLSearchParams({
+			bodyRevision: String(opts.bodyRevision),
+			stateRevision: String(opts.stateRevision),
+		});
+		if (opts.offset != null) params.set("offset", String(opts.offset));
+		if (opts.afterToolId != null) params.set("afterToolId", opts.afterToolId);
+		return request<HistoryDetailPage>(
+			`/narrators/${encodeURIComponent(narratorId)}/history-detail/${encodeURIComponent(messageId)}?${params}`,
+			{ signal: opts.signal, maxResponseBytes: HISTORY_DETAIL_MAX_BYTES },
+		);
+	},
 	// Bounded oversized-message scan used when the timeline cannot paginate.
 	getHistoryRecovery: (id: string, signal?: AbortSignal) =>
 		request<HistoryRecoveryResult>(`/narrators/${id}/history-recovery`, { signal }),
@@ -1597,9 +1659,16 @@ export const narratorsApi = {
 			method: "PUT",
 			body: JSON.stringify({ orderedIds }),
 		}),
-	getHumanAttention: (params?: { cursor?: string; limit?: number }, signal?: AbortSignal) => {
+	getHumanAttention: async (
+		params?: { narratorId?: string; cursor?: string; limit?: number },
+		signal?: AbortSignal,
+	) => {
 		const query = new URLSearchParams();
-		if (params?.cursor) query.set("cursor", params.cursor);
+		const cursor =
+			params?.narratorId === undefined
+				? params?.cursor
+				: sessionQuestionCursor(params.narratorId, params.cursor);
+		if (cursor) query.set("cursor", cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
 		return request<HumanAttentionPage>(`/narrators/human-attention${suffix}`, { signal });
@@ -1610,17 +1679,7 @@ export const narratorsApi = {
 		}),
 	getPendingPermissions: (id: string, signal?: AbortSignal) =>
 		request<PendingPermission[]>(`/narrators/${id}/permissions`, { signal }),
-	// Async AskUserQuestion inbox — separate from permissions because nothing is
-	// suspended waiting for these (see the AsyncQuestion type).
-	//
-	// The GLOBAL variant answers "is anything waiting on me anywhere", which the
-	// per-narrator one structurally cannot.
-	getAllAsyncQuestions: () =>
-		request<{
-			items: (AsyncQuestion & { narratorTitle: string | null })[];
-			openCount: number;
-			awaitedCount: number;
-		}>("/narrators/questions/all"),
+	// Session question summaries. The notification center uses the paginated attention list.
 	getAsyncQuestions: (
 		id: string,
 		params?: {
@@ -1805,6 +1864,15 @@ export const narratorsApi = {
 	undoBrokenModelMigration: () =>
 		request<{ restored: number; skipped: number }>("/narrators/broken-models/undo", {
 			method: "POST",
+		}),
+	getAgentCapabilities: (id: string, signal?: AbortSignal) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			signal,
+		}),
+	updateAgentCapabilities: (id: string, patch: AgentCapabilityPatch) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			method: "PATCH",
+			body: JSON.stringify(patch),
 		}),
 	getCustomTraits: (id: string) => request<NarratorCustomTraits>(`/narrators/${id}/custom-traits`),
 	updateSubagentModelRestriction: (id: string, pools: SubagentModelPools) =>
@@ -1994,11 +2062,11 @@ export const narratorsApi = {
 			method: "PATCH",
 			body: JSON.stringify({ reasoningEffort }),
 		}),
-	updateNarratorFastMode: (id: string, fastModeOverride: "inherit" | "on" | "off") =>
+	updateNarratorFastMode: (id: string, fastModeOverride: FastModeOverride) =>
 		request<
 			FastModeResolution & {
 				ok: boolean;
-				fastModeOverride: "inherit" | "on" | "off";
+				fastModeOverride: FastModeOverride;
 				/** Compatibility response: the effective value, unlike the detail mirror. */
 				fastMode: boolean;
 			}

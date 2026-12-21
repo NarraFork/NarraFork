@@ -1,6 +1,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorBufferedMessages,
@@ -18,6 +19,7 @@ import { getRuntimePublicationService, runtimePublication } from "../agent-runti
 import { startNarratorRun } from "../agent-runtime/run";
 import { closePrefixSnapshotStore } from "../narrator-prefix-snapshots";
 import { activeNarrators } from "../narrator-session-state";
+import { toolOutputJson } from "../tool-call-output";
 
 const provider: ProviderAdapter = {
 	formatTools: () => [],
@@ -89,22 +91,20 @@ async function fixture() {
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId: parent, messageId, seq: 1 })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: toolCallId,
-			narratorId: parent,
-			messageId,
-			toolUseId,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "OLD RESULT",
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			executionStartedAt: now,
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: toolCallId,
+		narratorId: parent,
+		messageId,
+		toolUseId,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "OLD RESULT",
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		executionStartedAt: now,
+		createdAt: now,
+	});
 	const childMessageId = generateId();
 	db.insert(narratorMessages)
 		.values({
@@ -134,8 +134,11 @@ const parentRows = (parent: string) =>
 		.where(eq(narratorBufferedMessages.narratorId, parent))
 		.all();
 const toolOutput = (toolCallId: string) =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, toolCallId)).get()
-		?.legacyOutputJson;
+	db
+		.select({ outputJson: toolOutputJson })
+		.from(narratorToolCalls)
+		.where(eq(narratorToolCalls.id, toolCallId))
+		.get()?.outputJson;
 
 for (const fail of [false, true]) {
 	test(`a legacy registration cannot publish a new answer even after pass failure=${fail}`, async () => {

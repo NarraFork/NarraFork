@@ -192,7 +192,7 @@ describe("document raw-offset interaction", () => {
 				},
 			},
 		});
-		expect(copyDocument(ref)).rejects.toThrow("denied");
+		await expect(copyDocument(ref)).rejects.toThrow("denied");
 	});
 	test("full source next/previous search reaches unmounted first/middle/tail and wraps", async () => {
 		const source = `FIND${"x".repeat(20000)}FIND${"y".repeat(20000)}FIND`;
@@ -236,7 +236,7 @@ describe("document raw-offset interaction", () => {
 		const ref = textDocumentStore.importText("abort-find", "needle");
 		const controller = new AbortController();
 		controller.abort(new Error("cancelled"));
-		expect(findDocumentMatch(ref.id, "needle", null, 1, controller.signal)).rejects.toThrow(
+		await expect(findDocumentMatch(ref.id, "needle", null, 1, controller.signal)).rejects.toThrow(
 			"cancelled",
 		);
 	});

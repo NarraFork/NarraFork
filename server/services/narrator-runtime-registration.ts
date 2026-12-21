@@ -16,6 +16,7 @@ import { activeDatabaseBackend, db, postgresRuntime } from "../db";
 import { narrators as pgNarrators } from "../db/postgres-schema";
 import { narrators } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import {
@@ -26,10 +27,10 @@ import {
 } from "../lib/runtime-source";
 import {
 	parseRuntimeRegistration,
-	RUNTIME_REGISTRATION_MAX_BYTES,
-	type RuntimeRegistration,
 	readRuntimeRegistrationColumn,
 	registerRun,
+	RUNTIME_REGISTRATION_MAX_BYTES,
+	type RuntimeRegistration,
 } from "../lib/validators/runtime-registration";
 
 // === Registration ===
@@ -91,8 +92,7 @@ async function updateRuntimeRegistrationCas(
 	update: (
 		source: RegistrationObservation,
 	) =>
-		| { runtimeRegistrationJson: RuntimeRegistration | SQL | null; updatedAt?: string }
-		| undefined,
+		{ runtimeRegistrationJson: RuntimeRegistration | SQL | null; updatedAt?: string } | undefined,
 ): Promise<void> {
 	let updated: { id: string }[];
 	if (activeDatabaseBackend === "postgres") {
@@ -133,20 +133,23 @@ async function updateRuntimeRegistrationCas(
 		if (!source) throw new NotFoundError("Narrator", narratorId);
 		const next = update(source);
 		if (!next) return;
-		updated = db
-			.update(narrators)
-			.set(next)
-			.where(
-				and(
-					eq(narrators.id, narratorId),
-					source.logicalRunId === null
-						? isNull(narrators.logicalRunId)
-						: eq(narrators.logicalRunId, source.logicalRunId),
-					source.raw === null ? isNull(raw) : eq(raw, source.raw),
-				),
-			)
-			.returning({ id: narrators.id })
-			.all();
+		// One autocommit compare-and-set: an attempt that lost the lock changed nothing.
+		updated = await withRunDbRetry("updateRuntimeRegistrationCas", () =>
+			db
+				.update(narrators)
+				.set(next)
+				.where(
+					and(
+						eq(narrators.id, narratorId),
+						source.logicalRunId === null
+							? isNull(narrators.logicalRunId)
+							: eq(narrators.logicalRunId, source.logicalRunId),
+						source.raw === null ? isNull(raw) : eq(raw, source.raw),
+					),
+				)
+				.returning({ id: narrators.id })
+				.all(),
+		);
 	}
 	if (updated.length !== 1) throw new ValidationError("Runtime registration lost its CAS");
 }
@@ -213,32 +216,34 @@ export async function registerRunPrincipal(
 	if (source.runtimeRegistrationJson === null || registration?.run?.logicalRunId !== logicalRunId)
 		return;
 	if (activeDatabaseBackend === "sqlite") {
-		const changed = db.transaction((tx) => {
-			const current = tx.query.narrators
-				.findFirst({
-					where: eq(narrators.id, narratorId),
-					columns: { runtimeRegistrationJson: true },
-				})
-				.sync();
-			if (!current) throw new NotFoundError("Narrator", narratorId);
-			const latest = readRuntimeRegistrationColumn(current.runtimeRegistrationJson);
-			if (latest?.run?.logicalRunId !== logicalRunId) return false;
-			if (latest.run.principal?.userId === userId) return false;
-			// Keep relationships changed during the Worker pre-read and update only
-			// the still-current run's principal under the same small write lock.
-			tx.update(narrators)
-				.set({
-					runtimeRegistrationJson: registerRun(
-						latest,
-						logicalRunId,
-						{ principal: { userId } },
-						undefined,
-					),
-				})
-				.where(eq(narrators.id, narratorId))
-				.run();
-			return true;
-		});
+		const changed = await withRunDbRetry("registerRunPrincipal", () =>
+			db.transaction((tx) => {
+				const current = tx.query.narrators
+					.findFirst({
+						where: eq(narrators.id, narratorId),
+						columns: { runtimeRegistrationJson: true },
+					})
+					.sync();
+				if (!current) throw new NotFoundError("Narrator", narratorId);
+				const latest = readRuntimeRegistrationColumn(current.runtimeRegistrationJson);
+				if (latest?.run?.logicalRunId !== logicalRunId) return false;
+				if (latest.run.principal?.userId === userId) return false;
+				// Keep relationships changed during the Worker pre-read and update only
+				// the still-current run's principal under the same small write lock.
+				tx.update(narrators)
+					.set({
+						runtimeRegistrationJson: registerRun(
+							latest,
+							logicalRunId,
+							{ principal: { userId } },
+							undefined,
+						),
+					})
+					.where(eq(narrators.id, narratorId))
+					.run();
+				return true;
+			}),
+		);
 		if (changed) eventBus.emit({ type: "narrator:execution_principal_changed", narratorId });
 		return;
 	}
