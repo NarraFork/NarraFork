@@ -51,16 +51,15 @@ function useSearchTarget() {
 }
 
 /**
- * The label of the two action rows at the top: the same text as a session row's title,
- * so "Search" and "New session" have the session rows' height and read as the first rows
- * of the same list rather than as a separate block of bigger buttons. The shortcut sits
+ * The top actions share the session title's text size, with a little more vertical
+ * room than the compact recent rows. The shortcut sits
  * right after the word and shows on hover only (nav-collapsed.css); touch gets none, a
  * keyboard hint means nothing without a keyboard.
  */
 function NavRowLabelWithHint({ hint, children }: { hint?: string; children: ReactNode }) {
 	return (
 		<Group gap={8} wrap="nowrap">
-			<Text size="sm" truncate>
+			<Text className="nf-nav-title" size="sm" truncate>
 				{children}
 			</Text>
 			{hint && (
@@ -89,13 +88,14 @@ export function NavSearchLink({ onNavigate }: { onNavigate?: () => void }) {
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	return (
 		<NavLink
+			className="nf-nav-page"
 			label={
 				<NavRowLabelWithHint hint={isTouch ? undefined : SEARCH_SHORTCUT_LABEL}>
 					{t("search")}
 				</NavRowLabelWithHint>
 			}
 			active={pathname === "/search"}
-			leftSection={<IconSearch size={16} />}
+			leftSection={<IconSearch size={18} />}
 			onClick={() => {
 				requestSearchPageFocus();
 				navigate({ to: "/search", search });
@@ -146,13 +146,14 @@ export function NewSessionLink({ onNavigate }: { onNavigate?: () => void }) {
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	return (
 		<NavLink
+			className="nf-nav-page"
 			label={
 				<NavRowLabelWithHint hint={isTouch ? undefined : NEW_SESSION_SHORTCUT_LABEL}>
 					{t("newSession")}
 				</NavRowLabelWithHint>
 			}
 			active={pathname === "/"}
-			leftSection={<IconEdit size={16} />}
+			leftSection={<IconEdit size={18} />}
 			onClick={() => {
 				requestDashboardComposerFocus();
 				navigate({ to: "/" });
@@ -175,13 +176,14 @@ export function NavProjectsLink({ onNavigate }: { onNavigate?: () => void }) {
 	const pathname = useRouterState({ select: (state) => state.location.pathname });
 	return (
 		<NavLink
+			className="nf-nav-page"
 			label={
-				<Text size="sm" truncate>
+				<Text className="nf-nav-title" size="sm" truncate>
 					{t("projects")}
 				</Text>
 			}
 			active={pathname === "/projects" || pathname === "/projects/"}
-			leftSection={<IconFolders size={16} />}
+			leftSection={<IconFolders size={18} />}
 			onClick={() => {
 				navigate({ to: "/projects" });
 				onNavigate?.();

@@ -207,7 +207,20 @@ for (const language of ["en", "zh-CN"]) {
 			const baseline = await page.evaluate(() =>
 				(window as unknown as FixtureWindow).fixture.snapshot(),
 			);
-			expect(baseline.rows).toHaveLength(5);
+			expect(baseline.rows.map((row) => row.summarySize)).toEqual([
+				"13px",
+				"13px",
+				"14px",
+				"14px",
+				"13px",
+			]);
+			expect(baseline.rows.map((row) => row.separator)).toEqual([
+				"0px",
+				"1px",
+				"1px",
+				"1px",
+				"1px",
+			]);
 			expect(baseline.rows[0].icons.map((icon) => icon.width)).toEqual([12, 14]);
 			for (const row of baseline.rows) {
 				expect(row.summaryTop).toBe(row.identityTop);
@@ -229,8 +242,9 @@ for (const language of ["en", "zh-CN"]) {
 				for (const [index, row] of narrow.rows.entries()) {
 					expect(row.text).toBe(baseline.rows[index].text);
 					expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.identityBottom);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.actionsBottom);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.identityTop);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.actionsTop);
+					expect(row.separator).toBe(baseline.rows[index].separator);
 					expect(row.buttons).toEqual(baseline.rows[index].buttons);
 					for (const icon of row.icons) expect(icon.width).toBe(icon.expected);
 					if (index < 4) expect(row.height).toBeGreaterThan(row.lineHeight * 2);

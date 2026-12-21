@@ -279,6 +279,7 @@ export function SessionCard({
 
 	return (
 		<Card
+			className="nf-session-card"
 			withBorder
 			shadow="sm"
 			padding="sm"

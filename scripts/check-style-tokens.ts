@@ -188,6 +188,8 @@ const CONTRAST_PAIRS: ReadonlyArray<{
 	bg: string;
 	min: number;
 }> = [
+	{ label: "dashboard text", fg: "--nf-dashboard-text", bg: "--nf-dashboard-panel", min: 4.5 },
+	{ label: "dashboard metadata", fg: "--nf-dashboard-meta", bg: "--nf-dashboard-panel", min: 4.5 },
 	{ label: "dark body text", fg: "--nf-ink-100", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark muted text", fg: "--nf-ink-300", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark control border", fg: "--nf-ink-600", bg: "--nf-ink-900", min: 3 },
