@@ -51,6 +51,11 @@ export interface BlockReindexSliceParams extends BlockSliceLimits {
 	kind: "blockReindexSlice";
 	/** Index text a slice computes before it stops: what the main thread then writes. */
 	maxIndexChars: number;
+	/**
+	 * Every block's text, not only the entries the index lacks: the rewrite job
+	 * (`BLOCK_INDEX_TEXT_VERSION`) replaces entries an older rule wrote.
+	 */
+	rewrite?: boolean;
 }
 
 /** One envelope's blocks with the search text a sync gives them, as read. */
@@ -555,13 +560,13 @@ function plannedTexts(
 function reindexPlan(
 	db: Database,
 	rowid: number,
-	indexed: (blockRowid: number) => boolean,
+	wanted: (row: { rowid: number; phase: string }) => boolean,
 ): ReindexEnvelope {
 	const { id } = db.query("SELECT id FROM narrator_messages WHERE rowid = ?").get(rowid) as {
 		id: string;
 	};
 	const envelope = { id, rowid, blocks: [] as ReindexEnvelope["blocks"], resync: true };
-	const planned = plannedTexts(db, id, (row) => indexed(row.rowid) === (row.phase === "open"));
+	const planned = plannedTexts(db, id, wanted);
 	if (!planned) return envelope;
 	return {
 		...envelope,
@@ -643,7 +648,10 @@ export function runBlockReindexSlice(
 		.get()
 		? db.query("SELECT 1 FROM narrator_blocks_fts WHERE rowid = ?")
 		: null;
-	const indexed = (blockRowid: number) => !!index?.get(blockRowid);
+	// Missing entries (or, still streaming, ones that should not be there); a rewrite takes all.
+	const wanted = params.rewrite
+		? () => true
+		: (row: { rowid: number; phase: string }) => !!index?.get(row.rowid) === (row.phase === "open");
 	const started = performance.now();
 	const envelopes: ReindexEnvelope[] = [];
 	let lastRowid = params.afterRowid;
@@ -657,7 +665,7 @@ export function runBlockReindexSlice(
 				performance.now() - started > params.budgetMs)
 		)
 			return { envelopes, lastRowid, done: false };
-		const envelope = reindexPlan(db, row.rowid, indexed);
+		const envelope = reindexPlan(db, row.rowid, wanted);
 		envelopes.push(envelope);
 		if (envelope.blocks.some((block) => block.text !== null)) bytes += row.bytes;
 		for (const block of envelope.blocks) chars += block.text?.length ?? 0;

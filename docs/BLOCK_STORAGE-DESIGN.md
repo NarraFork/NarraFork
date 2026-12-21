@@ -696,11 +696,12 @@ narrator_block_assets
 - 新建 `narrator_blocks_fts`：FTS5、trigram 分词（与现有三个索引一致，支持 CJK），contentless（`content=''`），rowid 取块行的 rowid。正文不再存一份。
 - 写入时机与 `deriveEnvelope` 相同（D28）：一步封口、工具进入终态、编辑或删除时，变化过的块需要新的索引文本。流式中途不写。
 - P3e 起，同步不在写入者的事务里分词：它把块记进 `narrator_block_index_queue`，后台任务在 db-worker 里算出文本，主线程按预算分批写入（见 P3e）。搜索因此比写入晚几百毫秒。
-- 每块的索引文本：
+- 每块的索引文本（`blockIndexText`，规则版本 `BLOCK_INDEX_TEXT_VERSION` = 2）：
   - `input`、`output`：`model_text`；
-  - `reasoning`：推理分段原文；
-  - `tool`：工具名 + 输入的紧凑 JSON + 被采用结果的文本（取自账本，截断到 64 KiB）；
+  - `reasoning`：不进索引（v2 起；v1 收推理分段原文）；
+  - `tool`：工具名 + 输入的紧凑 JSON 前 2 KiB + 被采用结果的文本（取自账本，截断到 64 KiB）；Read、Grep、Glob、StructView 的结果是磁盘上的文件内容，不进索引（v2 起）；
   - `context`：有 `model_text` 时取它，UI 卡片取 `body` 里的标题与正文。
+- 规则变了，已有条目由重写任务跟上（`server/services/block-index-rewrite.ts`）：reindex 完成后，块任务把每个信封的每个块再写一遍（db-worker 算文本，主线程按 reindex 的预算与节奏写）。开始时把索引的 `deletemerge` 设为 0，删条目只留墓碑；全部写完后每步 `merge -16` 页（约 10 ms）合并到无事可做，旧文本随之落掉，再把 `deletemerge` 恢复为 10。进度记在 `maintenance_jobs`（`block_index_rewrite_vN`、`block_index_merge_vN`）；索引新建或被清空时直接记为已完成。重写期间搜索照常，没走到的块仍按旧文本命中。v2 在一台 1.2M 工具调用的库上估计让 9.9 GB 的索引小约一半，空间要跑一次 VACUUM 才还给系统。
 - 搜索结果返回 `blockId`，前端直接定位到块并高亮；列表仍按信封聚合显示。
 - 迁移期两套索引并存：没有块的旧信封仍由信封级索引命中；回填（§10.3）为旧信封补写块级索引；回填完成后搜索只查块级索引，信封级 FTS 在 P3 退役（`content_text` 仍保留，供列表摘要）。退役的条件与做法见 P3c 实现说明。
 
