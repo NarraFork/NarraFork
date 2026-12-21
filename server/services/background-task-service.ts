@@ -3995,10 +3995,9 @@ class BackgroundTaskService {
 						this.outputBroadcastTimers.delete(taskId);
 						if (this.bashLifecycle.isStopped || !this.bashLifecycle.canStartTerminal(taskId))
 							return;
-						const totalBytes = (this.outputChunks.get(taskId) ?? []).reduce(
-							(sum, c) => sum + Buffer.byteLength(c, "utf-8"),
-							0,
-						);
+						// Kept by appendOutput; summing every chunk again cost milliseconds per
+						// broadcast once a task had produced megabytes.
+						const totalBytes = this.outputByteCounts.get(taskId) ?? 0;
 						this.getBroadcastFn().then((fn) => {
 							if (
 								fn &&
@@ -4202,6 +4201,11 @@ class BackgroundTaskService {
 			return { status: "found", output: buf };
 		}
 
+		// Only the end of what was already searched can start a match that a new chunk
+		// completes, so each chunk is searched with that overlap instead of joining and
+		// rescanning the whole buffer (megabytes) on every chunk.
+		const overlap = Math.max(0, text.length - 1);
+		let searchedTail = overlap > 0 ? (buf ?? "").slice(-overlap) : "";
 		return new Promise<WaitResult>((resolve) => {
 			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4217,13 +4221,15 @@ class BackgroundTaskService {
 				signal?.removeEventListener("abort", onAbort);
 			};
 
-			const onOutput = (event: { taskId: string }) => {
+			const onOutput = (event: { taskId: string; chunk: string }) => {
 				if (settled || event.taskId !== taskId) return;
-				const currentBuf = this.getOutputBuffer(taskId) ?? "";
-				if (currentBuf.includes(text)) {
+				const window = searchedTail + event.chunk;
+				if (window.includes(text)) {
 					cleanup();
-					resolve({ status: "found", output: currentBuf });
+					resolve({ status: "found", output: this.getOutputBuffer(taskId) ?? window });
+					return;
 				}
+				searchedTail = overlap > 0 ? window.slice(-overlap) : "";
 			};
 
 			const onCompleted = (event: {
