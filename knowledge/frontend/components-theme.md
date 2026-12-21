@@ -51,11 +51,11 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 通用组件与主题
 
-UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
+UI 基于 Mantine 10，主应用和 GenUI 都使用原生 CSS 变量解析器。自选暗色预设将 `dark-8` 映射为页面、`dark-7` 为面板和输入，浅色用 `surface-*`；壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
 
 ## 关键规则
 - `CoreProviders.tsx` 依次包裹 `MantineProvider`（`defaultColorScheme="auto"`，主题 `lib/mantine-theme.ts:mantineTheme`，主色 indigo，默认圆角 sm，并带自定义 `slate` 色板）、`DatesProvider`（周一为一周起点）、`ConfirmDialogProvider`、`ImageViewerProvider`、`AppNotifications`、`QueryClientProvider`。用户选的强调色经 `usePaletteChoice` 覆盖 indigo 色阶。

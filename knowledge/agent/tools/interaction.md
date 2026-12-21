@@ -43,7 +43,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 06bd556050021ecf157f3b0d4bcb51510638b57e
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 与人交互的工具
 
@@ -76,6 +76,7 @@ verified_at: 06bd556050021ecf157f3b0d4bcb51510638b57e
 - GenUI 共享约定（`shared/gen-ui-*.ts`）：UI 源文件是普通工作区文件，目录 `.narrafork/gen_ui`，入口 `App.tsx`（`gen-ui-files.ts`）；组件库 kit 在 `.narrafork/gen_ui/kit`，由 `kit.json` 声明、宿主生成入口与 Vite 配置并构建，浏览器只看到宿主签收过的 `dist/`（`gen-ui-kit.ts`，清单 ≤256KiB、组件 ≤200）；`render` 的标记是数据而非代码（`gen-ui-markup.ts`）；预览壳（`gen-ui-preview-shell.ts`）；公开转录与可移植导出里 GenUI 卡片是静态的，预览引用不授予对活资源的访问（`gen-ui-public.ts`）；权限闸用无依赖的动作表（`gen-ui-tool-policy.ts`）。
 
 ## 改它时
+- GenUI 内置预览复用宿主的 Mantine 10 主题与原生颜色变量，项目组件包的 `Setup` 独立；不要在预览里加旧版颜色解析器。动态深浅色、内嵌和独立窗口由 `components/gen-ui/` 下的浏览器测试覆盖。
 - 给 Send 加目标选择方式：改 `send.ts` 的参数与 `agent-communication.ts:resolveSubagentTargets`；`user` 模式只给 Bot 叙述者，不能与代理目标、`resume`、`model` 同用，要保持。新增通信类工具/动作要加进 `isCommunicationTool`，否则送达回执与交接去重会漏。
 - 改 Notification：渠道发送失败不得改投其他渠道，错误统一返回通用文案；校验在工具层与 `notification-service.ts`，见 `tests/server/services/notification-tool-registration.test.ts`。
 - 改 ShareFile：归档子进程保持 5 分钟硬超时与 stderr 上限，分享前的隐私扫描不能去掉；测试 `share-file-archiver.test.ts`。

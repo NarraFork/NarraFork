@@ -54,7 +54,7 @@ export const TOKEN_SOURCES: Readonly<Record<string, string>> = {
 	"color-text": "--mantine-color-text",
 	"color-dimmed": "--mantine-color-dimmed",
 	"color-surface": "--mantine-color-default",
-	"color-border": "--mantine-color-default-border",
+	"color-border": "--mantine-color-border",
 	// Primary action.
 	"color-primary": "--mantine-primary-color-filled",
 	"color-primary-hover": "--mantine-primary-color-filled-hover",

@@ -16,11 +16,11 @@ const HEX = /^#[0-9a-f]{6}$/;
 describe("palette presets", () => {
 	test("default is the stock Mantine ramp, not slate", () => {
 		const { ink, paper, accent } = resolvePalette(DEFAULT_PALETTE);
-		expect(ink["ink-950"]).toBe("#242424");
-		expect(ink["ink-900"]).toBe("#2e2e2e");
+		expect(ink["ink-950"]).toBe("#161616");
+		expect(ink["ink-900"]).toBe("#1f1f1f");
 		expect(paper["paper-0"]).toBe("#ffffff");
-		expect(paper["paper-600"]).toBe("#868e96");
-		expect(accent[6]).toBe("#4c6ef5");
+		expect(paper["paper-600"]).toBe("#808388");
+		expect(accent[6]).toBe("#4a64ff");
 		expect(ink["ink-950"]).not.toBe("#111113");
 	});
 
@@ -44,8 +44,8 @@ describe("palette presets", () => {
 			if (preset.id === "default") {
 				// Stock gray-6 on white is the current light dimmed colour and is below AA.
 				// Default must keep that ramp rather than quietly lifting it.
-				expect(ink["ink-950"]).toBe("#242424");
-				expect(paper["paper-600"]).toBe("#868e96");
+				expect(ink["ink-950"]).toBe("#161616");
+				expect(paper["paper-600"]).toBe("#808388");
 				continue;
 			}
 			// Dark: darker step first; the ladder must stay ordered.
@@ -146,12 +146,14 @@ describe("palette presets", () => {
 		expect(delta).toBeLessThan(0.01);
 	});
 
-	test("accent ramp always carries a white label on the dark filled shade", () => {
+	test("accent ramps carry white labels on both filled shades and hover", () => {
 		for (const preset of ACCENT_PRESETS) {
 			const { accent } = resolvePalette({ ...DEFAULT_PALETTE, accent: preset.id });
 			expect(accent).toHaveLength(10);
 			for (const value of accent) expect(value).toMatch(HEX);
-			expect(contrastRatio("#ffffff", accent[8])).toBeGreaterThanOrEqual(4.5);
+			for (const step of [6, 7, 8]) {
+				expect(contrastRatio("#ffffff", accent[step])).toBeGreaterThanOrEqual(4.5);
+			}
 		}
 		for (let hue = 0; hue < 360; hue += 45) {
 			const hex = oklchToHex(0.7, 0.18, hue);
@@ -160,7 +162,9 @@ describe("palette presets", () => {
 				accent: "custom",
 				accentCustom: hex,
 			});
-			expect(contrastRatio("#ffffff", accent[8])).toBeGreaterThanOrEqual(4.5);
+			for (const step of [6, 7, 8]) {
+				expect(contrastRatio("#ffffff", accent[step])).toBeGreaterThanOrEqual(4.5);
+			}
 		}
 	});
 

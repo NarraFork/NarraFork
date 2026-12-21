@@ -3,7 +3,7 @@ import { RenderLodCtx } from "@frontend/components/narrator/lod/RenderLodCtx";
 import { notifyPluginThemeChanged } from "@frontend/components/plugins/host-presentation";
 import { clearToken, setToken } from "@frontend/lib/api/client";
 import { mantineTheme } from "@frontend/lib/mantine-theme";
-import { MantineProvider, v8CssVariablesResolver } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import {
 	createMemoryHistory,
 	createRootRoute,
@@ -90,11 +90,7 @@ function Fixture() {
 	});
 	return (
 		<I18nextProvider i18n={i18n}>
-			<MantineProvider
-				theme={mantineTheme}
-				cssVariablesResolver={v8CssVariablesResolver}
-				forceColorScheme={scheme}
-			>
+			<MantineProvider theme={mantineTheme} forceColorScheme={scheme}>
 				<RouterContextProvider router={router}>
 					<RenderLodCtx.Provider value={{ lod: 5, interactive: !shared }}>
 						<div style={{ height: "100dvh" }}>

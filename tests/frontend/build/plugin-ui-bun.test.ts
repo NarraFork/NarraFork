@@ -63,7 +63,7 @@ describe("Bun shared UI adapter", () => {
 			expect(code).not.toContain("react-stack-bottom-frame");
 			expect(code).not.toContain("node_modules");
 			expect(code).not.toMatch(/^\s*(?:export|import)\s/m);
-			for (const runtime of [undefined, {}, { version: 999 }]) {
+			for (const runtime of [undefined, {}, { version: 1 }, { version: 999 }]) {
 				expect(() => runInNewContext(code, { __nfPluginRuntime: runtime })).toThrow(
 					"Plugin UI runtime unavailable or incompatible",
 				);
