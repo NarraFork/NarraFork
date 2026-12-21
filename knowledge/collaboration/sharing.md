@@ -5,6 +5,7 @@ summary: 公开会话与访客讨论、临时文件链接、持久产物的站�
 anchors:
   - server/routes/artifacts.ts
   - server/routes/artifacts.test.ts
+  - server/services/__tests__/canvas-publication.test.ts
   - server/services/gen-ui/canvas-identity.ts
   - server/services/artifacts.ts
   - server/services/artifacts-handoff.ts
@@ -23,6 +24,22 @@ anchors:
   - server/services/data-portability.ts
   - server/services/narrator-purge.ts#detachArtifactRoots
   - shared/artifacts.ts
+  - frontend/components/artifacts/ArtifactForms.tsx
+  - frontend/components/artifacts/ArtifactSelectors.tsx
+  - frontend/components/artifacts/ArtifactPreview.tsx
+  - frontend/components/artifacts/ArtifactPreview.module.css
+  - frontend/components/artifacts/ArtifactsPage.tsx
+  - frontend/components/artifacts/ArtifactsPage.module.css
+  - frontend/components/artifacts/PublicArtifactPage.tsx
+  - frontend/components/artifacts/ShareForm.tsx
+  - frontend/components/artifacts/ShareForm.module.css
+  - frontend/components/artifacts/artifacts.browser.test.ts
+  - frontend/components/artifacts/artifacts.browser.fixture.tsx
+  - frontend/hooks/useArtifacts.ts
+  - frontend/lib/api/artifacts.ts
+  - frontend/lib/public-artifact-api.ts
+  - frontend/routes/artifacts.tsx
+  - frontend/routes/shared.artifacts.$shareId.tsx
   - server/services/public-narrator-share-service.ts
   - server/services/public-narrator-share-limits.ts
   - server/services/public-narrator-share-connections.ts

@@ -8,7 +8,7 @@
  */
 
 import { Group, Kbd, NavLink, Stack, Text, Tooltip } from "@mantine/core";
-import { IconChecklist, IconEdit, IconFolders, IconSearch } from "@tabler/icons-react";
+import { IconChecklist, IconEdit, IconFolders, IconPackage, IconSearch } from "@tabler/icons-react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
 	type ReactNode,
@@ -20,6 +20,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useMobileViewport } from "../../hooks/useMobileViewport";
+import { REMOTE_BUILD } from "../../lib/build-target";
 import { requestDashboardComposerFocus } from "../../lib/dashboard-composer-focus";
 import { requestSearchPageFocus } from "../../lib/search-page-focus";
 import { TOUCH_POINTER_MEDIA_QUERY, useMatchMedia } from "../../lib/use-match-media";
@@ -251,6 +252,9 @@ export function NavTopSection({
 	const { t } = useTranslation("nav");
 	const { storedCollapsed } = useNavRender();
 	const openTasks = useRef<() => void>(null);
+	const artifactsActive = useRouterState({
+		select: (state) => state.location.pathname === "/artifacts",
+	});
 	useNavShortcuts();
 	const brandRowRef = useRef<HTMLDivElement>(null);
 	const brandRef = useRef<HTMLDivElement>(null);
@@ -348,6 +352,20 @@ export function NavTopSection({
 					aria-haspopup="dialog"
 					data-testid="nav-tasks"
 				/>
+				{!REMOTE_BUILD && (
+					<NavLink
+						component={Link}
+						to="/artifacts"
+						variant="filled"
+						className="nf-nav-page"
+						label={<NavRowLabelWithHint>{t("artifacts")}</NavRowLabelWithHint>}
+						active={artifactsActive}
+						leftSection={<IconPackage size={18} />}
+						onClick={onNavigate}
+						aria-label={t("artifacts")}
+						data-testid="nav-artifacts"
+					/>
+				)}
 			</Stack>
 		</Stack>
 	);
