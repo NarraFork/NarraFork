@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import {
 	installImmediateTransactionDefault,
 	withImmediateDrizzleTransactions,
@@ -548,6 +549,22 @@ describe("writes an agent run waits on", () => {
 			logs.restore();
 			setDbLockVerdictProvider(undefined);
 			resetDbBusyGiveUpsForTests();
+		}
+	});
+
+	test("a query builder is refused: it would run after the attempt's short lock wait", async () => {
+		const client = new Database(":memory:");
+		const db = drizzle({ client });
+		const t = sqliteTable("t", { v: integer("v") });
+		try {
+			db.run(sql`CREATE TABLE t (v INTEGER)`);
+			await expect(withRunDbRetry("lazyWrite", () => db.update(t).set({ v: 2 }))).rejects.toThrow(
+				TypeError,
+			);
+			await withRunDbRetry("write", () => db.insert(t).values({ v: 1 }).run());
+			expect(db.select().from(t).all()).toEqual([{ v: 1 }]);
+		} finally {
+			client.close();
 		}
 	});
 

@@ -23,10 +23,10 @@ export function databaseLockDiagnostics(
 		arch: process.arch,
 		pid: process.pid,
 		backend,
-		busyTimeoutMs: {
-			firstAttempt: MAIN_BUSY_TIMEOUT_MS,
-			retryAttempt: RETRY_ATTEMPT_BUSY_TIMEOUT_MS,
-		},
+		busyTimeoutMs:
+			backend === "sqlite"
+				? { firstAttempt: MAIN_BUSY_TIMEOUT_MS, retryAttempt: RETRY_ATTEMPT_BUSY_TIMEOUT_MS }
+				: null,
 		probe: dbLockHolderSnapshot() ?? null,
 		recentGiveUps: getRecentDbBusyGiveUps(),
 		lockErrorsOutsideRetry: getDbLockErrorStats(),

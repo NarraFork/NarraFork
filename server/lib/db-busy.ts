@@ -199,25 +199,33 @@ export function dbLockHolderSnapshot(): Record<string, unknown> | undefined {
 	}
 }
 
-let verdictProvider: (() => Promise<DbLockVerdict | undefined>) | undefined;
+/** The retry loop asking: how long ago its first attempt failed, to match the probe's episode. */
+export interface DbLockVerdictRequest {
+	readonly startedAgoMs: number;
+}
+
+let verdictProvider:
+	((request: DbLockVerdictRequest) => Promise<DbLockVerdict | undefined>) | undefined;
 
 /**
  * Install (or with undefined, remove) what {@link describeDbLockHolder} reads: the write-lock
  * probe's verdict, with the other processes listed when another program held the lock.
  */
 export function setDbLockVerdictProvider(
-	provider: (() => Promise<DbLockVerdict | undefined>) | undefined,
+	provider: ((request: DbLockVerdictRequest) => Promise<DbLockVerdict | undefined>) | undefined,
 ): void {
 	verdictProvider = provider;
 }
 
 /**
  * Who held the lock, for a retry loop that is giving up. Undefined when no probe runs here (a
- * worker thread), it never saw the lock held, or it failed. Never throws.
+ * worker thread), it did not sample this loop's contention, or it failed. Never throws.
  */
-export async function describeDbLockHolder(): Promise<DbLockVerdict | undefined> {
+export async function describeDbLockHolder(
+	request: DbLockVerdictRequest,
+): Promise<DbLockVerdict | undefined> {
 	try {
-		return await verdictProvider?.();
+		return await verdictProvider?.(request);
 	} catch {
 		return undefined;
 	}

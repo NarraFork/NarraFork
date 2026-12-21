@@ -45,25 +45,29 @@ export type HolderLookup =
 	| { readonly status: "found"; readonly processes: readonly DatabaseFileHolder[] }
 	| { readonly status: "not_supported" | "unavailable" };
 
-/** A report older than this is about an earlier episode, not the one a retry is giving up on. */
-const VERDICT_MAX_AGE_MS = 120_000;
-
 /**
- * Who held the lock for a retry loop that is giving up (`lib/db-resilience.ts`): the running
- * probe's view so far, or its report if it ended recently. When another program held it, the
- * other processes are listed, running `lsof` now if the probe has not yet. Undefined when the
- * probe never saw the lock held.
+ * Who held the lock for a retry loop that is giving up (`lib/db-resilience.ts`), as long as the
+ * probe sampled that loop's contention: the running probe's view so far, or a report that ended
+ * while the loop ran with the lock still held (`still_held`). A report whose lock came free is
+ * about an earlier lock: the loop kept failing on one the probe, cooling down, never sampled, so
+ * that gives no verdict. When another program held it, the other processes are listed, running
+ * `lsof` now if the probe has not yet. Undefined when there is no matching verdict.
  */
 export async function lockVerdict(
 	snapshot: WriteLockProbeSnapshot | undefined,
 	holders: HolderLookup | undefined,
 	lookUp: () => Promise<HolderLookup>,
+	request: { readonly startedAgoMs: number },
 ): Promise<DbLockVerdict | undefined> {
 	if (!snapshot || !snapshot.observedHeld) return undefined;
 	let holder: DbLockVerdict["holder"];
 	let heldMs: number;
 	if (snapshot.state === "reported") {
-		if (snapshot.endedAgoMs > VERDICT_MAX_AGE_MS || snapshot.holder === "not_observed")
+		if (
+			snapshot.outcome !== "still_held" ||
+			snapshot.endedAgoMs > request.startedAgoMs ||
+			snapshot.holder === "not_observed"
+		)
 			return undefined;
 		holder = snapshot.holder;
 		heldMs = snapshot.heldMs;
@@ -141,8 +145,13 @@ export function startWriteLockProbe(connection: () => Database | undefined, dbPa
 		if (!snapshot) return undefined;
 		return { ...snapshot, ...(state.holders ? { otherProcesses: state.holders } : {}) };
 	});
-	setDbLockVerdictProvider(() =>
-		lockVerdict(state.probe.snapshot(), state.holders, () => findDatabaseFileHolders(dbPath)),
+	setDbLockVerdictProvider((request) =>
+		lockVerdict(
+			state.probe.snapshot(),
+			state.holders,
+			() => findDatabaseFileHolders(dbPath),
+			request,
+		),
 	);
 }
 

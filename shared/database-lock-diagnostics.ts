@@ -43,8 +43,9 @@ export interface DatabaseLockDiagnostics {
 	readonly arch: string;
 	readonly pid: number;
 	readonly backend: "sqlite" | "postgres";
-	/** The main connection's lock waits: the first attempt, and every retry after it. */
-	readonly busyTimeoutMs: { readonly firstAttempt: number; readonly retryAttempt: number };
+	/** The main SQLite connection's lock waits: the first attempt, and every retry after it. Null
+	 *  on PostgreSQL, which has no such connection. */
+	readonly busyTimeoutMs: { readonly firstAttempt: number; readonly retryAttempt: number } | null;
 	/** The write-lock probe's running or latest verdict, null when it never ran. */
 	readonly probe: Record<string, unknown> | null;
 	/** Retry loops that ran out of time since the server started, newest first (at most 20). */

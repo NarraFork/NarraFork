@@ -40,6 +40,8 @@ test("collects the probe's view and the give-ups, newest first", () => {
 	);
 });
 
-test("with no probe the view is null, not missing", () => {
-	expect(databaseLockDiagnostics("postgres").probe).toBeNull();
+test("with no probe the view is null, not missing; PostgreSQL has no SQLite waits", () => {
+	const diagnostics = databaseLockDiagnostics("postgres");
+	expect(diagnostics.probe).toBeNull();
+	expect(diagnostics.busyTimeoutMs).toBeNull();
 });

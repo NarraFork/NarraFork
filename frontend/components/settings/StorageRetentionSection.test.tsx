@@ -888,7 +888,7 @@ describe("database lock diagnostics", () => {
 		else Reflect.deleteProperty(globalThis.navigator, "clipboard");
 	});
 
-	test("names who held the lock last and copies what the server knows now", async () => {
+	test("names who held the lock last and copies what the card shows, with no request first", async () => {
 		await render(<DatabaseLockDiagnosticsCard />);
 		expect(document.body.textContent).toContain(en.storageLockTitle);
 		expect(document.body.textContent).toContain("rsync (pid 77)");
@@ -898,8 +898,8 @@ describe("database lock diagnostics", () => {
 		if (!button) throw new Error("Missing copy button");
 		await click(button);
 		await flush();
-		// Opening the card read it once; copying read it again.
-		expect(load).toHaveBeenCalledTimes(2);
+		// A request before the write would lose the click Safari requires for the clipboard.
+		expect(load).toHaveBeenCalledTimes(1);
 		expect(JSON.parse(writeText.mock.calls[0]?.[0] ?? "null")).toEqual(diagnostics);
 		expect(document.body.textContent).toContain(en.storageLockCopied);
 	});

@@ -51,14 +51,13 @@ export function DatabaseLockDiagnosticsCard() {
 	const latest = data?.recentGiveUps[0];
 	const latestHolder = holderText(latest?.lockHolder);
 
-	const copy = async () => {
+	// Copies what the card shows, with no request first: a clipboard write after a network
+	// round trip has lost the click that allows it (Safari). Refresh reads the server again.
+	const copy = async (report: DatabaseLockDiagnostics) => {
 		setCopied(false);
 		setCopyError(null);
 		try {
-			// Copy what the server knows now, not what the card loaded earlier.
-			const fresh = (await query.refetch()).data;
-			if (!fresh) throw new Error(t("storageLockLoadFailed"));
-			await copyTextToClipboard(JSON.stringify(fresh, null, 2));
+			await copyTextToClipboard(JSON.stringify(report, null, 2));
 			setCopied(true);
 		} catch (error) {
 			setCopyError(error instanceof Error ? error.message : String(error));
@@ -98,8 +97,23 @@ export function DatabaseLockDiagnosticsCard() {
 					</Text>
 				)}
 				<Group gap="xs">
-					<Button size="xs" loading={query.isFetching} onClick={() => void copy()}>
+					<Button
+						size="xs"
+						disabled={!data || query.isFetching}
+						onClick={() => data && void copy(data)}
+					>
 						{t("storageLockCopy")}
+					</Button>
+					<Button
+						size="xs"
+						variant="subtle"
+						loading={query.isFetching}
+						onClick={() => {
+							setCopied(false);
+							void query.refetch();
+						}}
+					>
+						{t("storageLockRefresh")}
 					</Button>
 					{copied && (
 						<Text size="xs" c="green">

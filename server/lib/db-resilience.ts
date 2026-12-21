@@ -218,7 +218,7 @@ export async function withDbRetry<T>(
 			}
 			// The probe's verdict picks the message the user sees and goes to the lock diagnostics.
 			const busy = async (spentMs: number) => {
-				const lockHolder = await describeDbLockHolder();
+				const lockHolder = await describeDbLockHolder({ startedAgoMs: spentMs });
 				recordDbBusyGiveUp({
 					at: Date.now(),
 					operation,
@@ -288,9 +288,37 @@ export function runDbRetryPolicy(): DbRetryPolicy {
  * `write` must be one whole unit: a single transaction, or a single autocommit statement. A
  * failed attempt then wrote nothing, so running it again cannot repeat a committed write. Two
  * statements that must both happen belong in one transaction before they are wrapped here.
+ *
+ * `write` must also run the statement itself (`.run()`, `.all()`, `.get()`, `db.transaction`),
+ * not return a Drizzle query builder: a builder only executes when awaited, after the attempt's
+ * synchronous part, so it would miss the short lock wait of a retry (`db/retry-attempt-wait.ts`)
+ * and block the server for the full `busy_timeout` on every attempt.
  */
 export function withRunDbRetry<T>(label: string, write: () => T | Promise<T>): Promise<T> {
-	return withDbRetry(async () => write(), { label, policy: runPolicy });
+	return withDbRetry(
+		async () => {
+			const result = write();
+			if (isUnexecutedQuery(result)) unexecutedQuery(label);
+			return result;
+		},
+		{ label, policy: runPolicy },
+	);
+}
+
+/** A Drizzle query builder (`QueryPromise`): it runs only once something awaits it. */
+function isUnexecutedQuery(value: unknown): boolean {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		(value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag] === "QueryPromise"
+	);
+}
+
+/** Tests fail on a builder; production still runs it (correct, only without the short wait). */
+function unexecutedQuery(label: string): void {
+	const message = `withRunDbRetry("${label}") was given a query builder; run it with .run(), .all() or .get()`;
+	if (process.env.NODE_ENV === "test") throw new TypeError(message);
+	logger.warn("Run-path write passed as a query builder", { operation: label });
 }
 
 /** The write-lock probe's verdict for a give-up log, when one is known. Never throws. */
