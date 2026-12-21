@@ -59,8 +59,33 @@ export function splitRecallQuotes(text: string): { text: string; quotes: RecallQ
 	};
 }
 
+export interface QuoteExcerpt {
+	before: string;
+	selected: string;
+	after: string;
+}
+
+/** Refit the known spans without matching against display text, which can introduce duplicates. */
+export function fitQuote(
+	{ before, selected, after }: QuoteExcerpt,
+	maxChars: number,
+): QuoteExcerpt {
+	const chars = [...selected];
+	if (chars.length >= maxChars)
+		return { before: "", selected: chars.slice(0, maxChars).join(""), after: "" };
+	// Two UTF-16 units per code point suffice on either side, even for astral characters.
+	const spare = maxChars - chars.length;
+	const left = [...before.slice(-2 * spare)];
+	const right = [...after.slice(0, 2 * spare)];
+	const takeLeft = Math.min(left.length, Math.max(Math.floor(spare / 2), spare - right.length));
+	return {
+		before: left.slice(left.length - takeLeft).join(""),
+		selected,
+		after: right.slice(0, spare - takeLeft).join(""),
+	};
+}
 /** Only a unique literal match can locate nearby evidence; include overlapping matches. */
-export function quoteExcerpt(source: string, quote: string, maxChars: number): string | null {
+export function quoteExcerpt(source: string, quote: string, maxChars: number): QuoteExcerpt | null {
 	if (
 		source.length > MAX_COMPOSER_DOCUMENT_TEXT ||
 		quote.length > MAX_COMPOSER_QUOTE_CHARS ||
@@ -72,17 +97,12 @@ export function quoteExcerpt(source: string, quote: string, maxChars: number): s
 		return null;
 	const start = source.indexOf(quote);
 	if (start < 0 || source.indexOf(quote, start + 1) !== -1) return null;
-	if (source.length <= maxChars) return source;
-
-	// Two UTF-16 units per code point suffice on either side, even for astral characters.
-	const selected = [...quote];
-	if (selected.length >= maxChars) return selected.slice(0, maxChars).join("");
-	const spare = maxChars - selected.length;
-	const end = start + quote.length;
-	const left = [...source.slice(Math.max(0, start - 2 * spare), start)];
-	const right = [...source.slice(end, end + 2 * spare)];
-	const takeLeft = Math.min(left.length, Math.max(Math.floor(spare / 2), spare - right.length));
-	return (
-		left.slice(left.length - takeLeft).join("") + quote + right.slice(0, spare - takeLeft).join("")
+	return fitQuote(
+		{
+			before: source.slice(0, start),
+			selected: quote,
+			after: source.slice(start + quote.length),
+		},
+		maxChars,
 	);
 }

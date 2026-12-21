@@ -76,12 +76,32 @@ test("bounds extracted evidence and never verifies uniqueness from a truncated s
 
 test("excerpt preserves adjacent source text, borrowing spare room at either edge", () => {
 	const source = "123\u{20000}中\u{20001}456";
-	expect(quoteExcerpt(source, "中", 3)).toBe("\u{20000}中\u{20001}");
-	expect(quoteExcerpt(source, "12", 5)).toBe("123\u{20000}中");
-	expect(quoteExcerpt(source, "56", 5)).toBe("中\u{20001}456");
-	expect(quoteExcerpt(source, "\u{20000}中", 1)).toBe("\u{20000}");
+	expect(quoteExcerpt(source, "中", 3)).toEqual({
+		before: "\u{20000}",
+		selected: "中",
+		after: "\u{20001}",
+	});
+	expect(quoteExcerpt(source, "12", 5)).toEqual({
+		before: "",
+		selected: "12",
+		after: "3\u{20000}中",
+	});
+	expect(quoteExcerpt(source, "56", 5)).toEqual({
+		before: "中\u{20001}4",
+		selected: "56",
+		after: "",
+	});
+	expect(quoteExcerpt(source, "\u{20000}中", 1)).toEqual({
+		before: "",
+		selected: "\u{20000}",
+		after: "",
+	});
 	expect(quoteExcerpt(source, "\u{20000}".slice(0, 1), 1)).toBeNull();
-	expect(quoteExcerpt(source, "中", 9)).toBe(source);
+	expect(quoteExcerpt(source, "中", 9)).toEqual({
+		before: "123\u{20000}",
+		selected: "中",
+		after: "\u{20001}456",
+	});
 });
 
 test("no excerpt for missing, altered, blank, repeated or overlapping matches", () => {

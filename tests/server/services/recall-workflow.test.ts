@@ -388,6 +388,22 @@ test("a focused reply keeps each verified selection before spending space on nea
 	expect([...tight.output].length).toBeLessThanOrEqual(1310);
 	for (const text of selections) expect(tight.output).toContain([...text].slice(0, 5).join(""));
 	expect(tight.output).not.toContain("before:");
+
+	// The display's two-space indent makes the first call look like a second
+	// match for the selected line. Only the literal source decides uniqueness.
+	add("code-source", 6, "assistant", "setup();\nrun();\nif (ready) {\n  run();\n}\nfinish();");
+	const conditional = composerQuoteBlock({
+		label: "Code",
+		anchor: "m:code-source",
+		text: "  run();",
+	});
+	add("code-reply", 7, "user", conditional + "Keep this call.");
+	const code = await recallTool.execute({ message_id: "code-reply", limit: 1 }, {
+		narratorId,
+		signal: new AbortController().signal,
+	} as never);
+	expect(code.output).toContain("Quotes code-source");
+	expect(code.output).toContain("setup();\n  run();\n  if (ready) {\n    run();\n  }\n  finish();");
 });
 
 test("approval account attribution is not proof of text authorship", async () => {

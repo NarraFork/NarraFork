@@ -1,7 +1,7 @@
 import type { RecallConversationSnapshot } from "../../db-worker/recall-reader";
 import { RECALL_LIMITS } from "../../recall-contract";
 import type { ToolResult } from "../types";
-import { quoteExcerpt, splitRecallQuotes } from "./recall-quotes";
+import { fitQuote, type QuoteExcerpt, quoteExcerpt, splitRecallQuotes } from "./recall-quotes";
 import { type RecallArguments, recallCall } from "./recall-schema";
 
 type Row = RecallConversationSnapshot["rows"][number];
@@ -12,7 +12,7 @@ interface Matches {
 	scanTruncated: boolean;
 	unranked: boolean;
 }
-type Link = string | { label: string; selected: string; excerpt: string };
+type Link = string | (QuoteExcerpt & { label: string });
 interface Entry {
 	row: Row;
 	tools: Interaction[];
@@ -84,16 +84,14 @@ function fitLinks(links: Link[], budget: number): string[] {
 	if (spare < 0) return fitExcerpts(main, budget);
 	if (!spare || links.every((link) => typeof link === "string")) return main;
 	const extra = allocate(
-		links.map((link) =>
-			typeof link === "string" ? 0 : length(link.excerpt) - length(link.selected),
-		),
+		links.map((link) => (typeof link === "string" ? 0 : length(link.before) + length(link.after))),
 		spare,
 		0,
 	);
 	return links.map((link, i) => {
 		if (typeof link === "string" || !extra[i]) return main[i];
-		const excerpt = quoteExcerpt(link.excerpt, link.selected, length(link.selected) + extra[i]);
-		return `\n  ${link.label}${excerpt ?? link.selected}`;
+		const { before, selected, after } = fitQuote(link, length(link.selected) + extra[i]);
+		return `\n  ${link.label}${before}${selected}${after}`;
 	});
 }
 
@@ -294,11 +292,11 @@ export async function readDialogue(
 						? quoteExcerpt(source.text, quote.text, 300)
 						: null;
 				if (source && excerpt) {
-					// A selection longer than the excerpt already occupies its entire 300-code-point cap.
 					links.push({
 						label: `${i + 1}. Quotes ${source.messageId} (${source.role === "assistant" ? "AI" : "input"}), excerpt: `,
-						selected: indent(quote.text.length > excerpt.length ? excerpt : quote.text),
-						excerpt: indent(excerpt),
+						before: indent(excerpt.before),
+						selected: indent(excerpt.selected),
+						after: indent(excerpt.after),
 					});
 				} else {
 					links.push(`${i + 1}. Unverified ${quote.kind} quote: ${clip(quote.text, 100)}`);
