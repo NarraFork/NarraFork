@@ -3181,3 +3181,25 @@ describe("output-rule retry step retirement", () => {
 		}
 	});
 });
+
+describe("a persistence failure on a held lock", () => {
+	test("keeps the wording that names who held the lock, with its params", async () => {
+		const { DbBusyError } = await import("../../lib/db-busy");
+		const { serializeCatalogErrorMessage } = await import("@shared/error-catalog");
+		const busy = new DbBusyError({
+			operation: "appendPersistedMessage",
+			lockHolder: { holder: "outside_this_process", heldMs: 30_000, inProcessWriters: [] },
+		});
+		const error = new CriticalEventPersistenceError("Persisting assistant_message failed", {
+			cause: busy,
+		});
+		expect(error.messageCode).toBe("DB_BUSY_HELD_OUTSIDE");
+		expect(error.messageParams).toEqual({ seconds: 30 });
+		expect(error.message).toBe(`Persisting assistant_message failed: ${busy.message}`);
+		expect(JSON.parse(serializeCatalogErrorMessage(error))).toMatchObject({
+			type: "catalog_error",
+			messageCode: "DB_BUSY_HELD_OUTSIDE",
+			messageParams: { seconds: 30 },
+		});
+	});
+});

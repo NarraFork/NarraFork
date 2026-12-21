@@ -9,6 +9,7 @@ import {
 } from "@frontend/lib/api";
 import { MantineProvider } from "@mantine/core";
 import type { DatabaseIntegrityState } from "@shared/database-integrity";
+import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type i18n as I18nInstance } from "i18next";
 import { parseHTML } from "linkedom";
@@ -19,6 +20,7 @@ import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
 import { BlockBackfillCard } from "./BlockBackfillCard";
 import { DatabaseIntegrityCard } from "./DatabaseIntegrityCard";
+import { DatabaseLockDiagnosticsCard } from "./DatabaseLockDiagnosticsCard";
 import {
 	STORAGE_HISTORY_QUERY_KEY,
 	storageHistoryCutoff,
@@ -836,4 +838,75 @@ test("validates calendar dates and preserves local midnight", () => {
 	expect(storageHistoryCutoff("2026-02-30")).toBeNull();
 	expect(storageHistoryCutoff("not-a-date")).toBeNull();
 	expect(storageHistoryCutoff("2026-02-15")).toBe(new Date(2026, 1, 15).toISOString());
+});
+
+describe("database lock diagnostics", () => {
+	const diagnostics: DatabaseLockDiagnostics = {
+		generatedAt: 2_000,
+		appVersion: "0.9.21",
+		platform: "linux",
+		arch: "x64",
+		pid: 10,
+		backend: "sqlite",
+		busyTimeoutMs: { firstAttempt: 250, retryAttempt: 20 },
+		probe: { state: "reported", holder: "outside_this_process" },
+		recentGiveUps: [
+			{
+				at: 1_000,
+				operation: "updateMessageUsage",
+				attempts: 33,
+				elapsedMs: 30_000,
+				budgetMs: 30_000,
+				code: "SQLITE_BUSY",
+				lockHolder: {
+					holder: "outside_this_process",
+					heldMs: 30_000,
+					inProcessWriters: [],
+					processes: [{ pid: 77, command: "rsync" }],
+				},
+			},
+		],
+		lockErrorsOutsideRetry: [],
+	};
+	let load: ReturnType<typeof spyOn<typeof api, "getDatabaseLockDiagnostics">>;
+	const writeText = mock(async (_text: string) => {});
+	let clipboard: PropertyDescriptor | undefined;
+
+	beforeEach(() => {
+		load = spyOn(api, "getDatabaseLockDiagnostics").mockImplementation(async () => diagnostics);
+		writeText.mockClear();
+		clipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+		Object.defineProperty(globalThis.navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+	});
+
+	afterEach(() => {
+		load.mockRestore();
+		if (clipboard) Object.defineProperty(globalThis.navigator, "clipboard", clipboard);
+		else Reflect.deleteProperty(globalThis.navigator, "clipboard");
+	});
+
+	test("names who held the lock last and copies what the card shows, with no request first", async () => {
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).toContain(en.storageLockTitle);
+		expect(document.body.textContent).toContain("rsync (pid 77)");
+		const button = [...document.querySelectorAll("button")].find(
+			(e) => e.textContent === en.storageLockCopy,
+		);
+		if (!button) throw new Error("Missing copy button");
+		await click(button);
+		await flush();
+		// A request before the write would lose the click Safari requires for the clipboard.
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(writeText.mock.calls[0]?.[0] ?? "null")).toEqual(diagnostics);
+		expect(document.body.textContent).toContain(en.storageLockCopied);
+	});
+
+	test("says so when nothing gave up", async () => {
+		load.mockImplementation(async () => ({ ...diagnostics, recentGiveUps: [] }));
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).toContain(en.storageLockNoGiveUps);
+	});
 });

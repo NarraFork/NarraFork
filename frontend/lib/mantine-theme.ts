@@ -31,16 +31,8 @@ export const mantineTheme = createTheme({
 		 * reserved for states that genuinely need the user's attention, so those
 		 * two must never share a hue.
 		 *
-		 * The palette is deliberately tuned between two neighbours it must not be
-		 * confused with, at the `-5` step used for status accents:
-		 *   idle    gray-6  #868e96 — 11% saturation (flat neutral)
-		 *   this    slate-5 #7d95b8 — 32% saturation (clearly blue-leaning)
-		 *   working blue-6  #228be6 — 85% saturation (unmistakably "active")
-		 * An earlier attempt used Tailwind slate, whose light steps sit at ~20%
-		 * saturation and read as plain gray next to idle. Keep enough blue here to
-		 * separate from idle without impersonating an actively working narrator.
-		 *
-		 * Note on shades: Mantine's dark `primaryShade` is 8, so
+		 * Keep the slate-5 accent visibly bluer than idle gray, but less saturated
+		 * than the blue used for active narrators. Mantine's dark `primaryShade` is 7, so
 		 * `--mantine-color-slate-filled` resolves to the darkest steps, too dark to
 		 * read as a dot or badge on a dark surface. Consumers pick an explicit
 		 * light step via the registry's `accentShade`.
@@ -59,23 +51,13 @@ export const mantineTheme = createTheme({
 		],
 	},
 	components: {
-		NavLink: {
-			styles: {
-				root: {
-					borderTopLeftRadius: "var(--mantine-radius-sm)",
-					borderTopRightRadius: "var(--mantine-radius-sm)",
-					borderBottomLeftRadius: "var(--mantine-radius-sm)",
-					borderBottomRightRadius: "var(--mantine-radius-sm)",
-				},
-			},
-		},
 		/*
 		 * `nf-overlay-layer` marks every floating layer that can paint over the WCO
 		 * drag surface (the header row, or the standalone window strip). app-region
 		 * hit-testing is purely geometric: an overlay painted above a drag rect still
 		 * has its clicks consumed as a window drag unless its own rect is subtracted
-		 * with `no-drag`. Mantine v9 emits no stable component classes, so the hook
-		 * is injected from here; the matching rule lives in styles/wco.css.
+		 * with `no-drag`. Use our own hook instead of Mantine's internal selectors;
+		 * the matching rule lives in styles/wco.css.
 		 *
 		 * Modal/Drawer mark the root (its overlay covers the whole viewport, so while
 		 * one is open nothing can drag anyway — clicking the dimmed strip must reach

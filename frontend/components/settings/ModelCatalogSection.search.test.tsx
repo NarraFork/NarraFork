@@ -260,9 +260,13 @@ async function render(node: ReactNode) {
 
 async function type(input: HTMLInputElement | null, value: string) {
 	if (!input) throw new Error("missing input");
+	// linkedom dispatches focus events without updating activeElement. Mantine
+	// treats changes on an unfocused Select as autofill, not search input.
+	Object.defineProperty(document, "activeElement", { configurable: true, value: input });
 	await act(async () => input.dispatchEvent(makeEvent("focusin")));
 	await act(async () => {
 		setNativeValue(input, value);
+		Object.assign(input, { selectionStart: value.length, selectionEnd: value.length });
 		input.dispatchEvent(makeEvent("input"));
 		input.dispatchEvent(makeEvent("keyup"));
 	});
@@ -335,8 +339,13 @@ describe("catalog search with real model hooks", () => {
 		if (!billing) throw new Error("missing billing control");
 		await act(async () => billing.dispatchEvent(makeEvent("click")));
 		expect(billing.getAttribute("aria-expanded")).toBe("true");
-		// The unmounted panel is inserted on the next animation frame.
-		await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+		// Collapse sets up the animation, then mounts its content on the second frame.
+		await act(
+			() =>
+				new Promise<void>((resolve) =>
+					requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+				),
+		);
 		const cell = document.querySelector("[role=dialog]")?.textContent;
 		expect(cell).not.toContain(settingsEn.catalog.actualPricing);
 		expect(selections).toEqual([]);

@@ -193,7 +193,8 @@ export async function updateMessageUsage(
 				costStatus: cost.status,
 				costMissingFields: cost.missingFields,
 			})
-			.where(eq(narratorMessages.id, messageId)),
+			.where(eq(narratorMessages.id, messageId))
+			.run(),
 	);
 }
 

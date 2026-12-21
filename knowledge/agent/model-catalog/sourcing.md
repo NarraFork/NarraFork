@@ -87,7 +87,7 @@ keywords:
   - /api/model-catalog/options
   - ModelSettingsLeaveGuard
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 来源组与模型列表
 
@@ -117,6 +117,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 「跟随默认 / 跟随摘要」选项（`hooks/useModels.ts:useAllModels` 的 `buildFollowOption`）的标签是目标模型的标签，再退到目标值；目标为空（还没配置默认或摘要模型）时显示 `followDefaultUnset` / `followSummaryUnset`（「默认模型（未配置）」），从不显示 `__default__` 这类哨兵值（`lib/follow-model-label.ts`）。Default / Summary / Aggregations 分组标题走 `narrator` 命名空间翻译。状态栏、模型菜单触发器与列表卡片的「默认（模型）」都经 `followDefaultLabel`，未配置时同样显示未配置文案。
 
 ## 从哪读起
+- `frontend/lib/model-search.ts` 为模型选择器补全按来源、别名与实际模型检索。与 Mantine 10 一样，`limit` 跨分组累计匹配的选项数，分组标题不占名额，不显示空分组。
 - `server/lib/sourcing/source-groups.ts`、`model-list-readers.ts`、`templates.ts`。
 - `/settings/models`：`ModelsSection` 顶部选默认与摘要，`RoleModelSelect` 可在逻辑模型下固定具体 `provider:model`；列表暂缺的已选值只在原字段回显，不清空。翻译与提示词优化、强度、子代理偏好与池、迁移和资料更新收在折叠区。旧聚合可删除，单独串行保存。
 - 用途与显隐走实例草稿。`ModelSettingsLeaveGuard` 在有改动时拦截离开设置或转到独立的供应商页，允许保存、放弃整份草稿或取消；保存未成功不跳转。模型表、详情与覆盖见[模型目录](catalog.md)。

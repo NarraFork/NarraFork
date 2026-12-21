@@ -847,6 +847,7 @@ describe("ModelTrace independent single-request probe", () => {
 			chat.mockImplementation(async function* (params) {
 				if (params.content === challenges[1]?.prompt && !failed) {
 					failed = true;
+					yield { text: "[123, 456" };
 					yield {
 						invalidState: {
 							reason: "overloaded",
@@ -864,6 +865,7 @@ describe("ModelTrace independent single-request probe", () => {
 				required(challenges[1]).prompt,
 			]);
 			expect(reportedResult().sampleProgress?.map(({ attempt }) => attempt)).toEqual([1, 2, 1]);
+			expect(reportedResult().sampleProgress?.[1]).toMatchObject({ numberCount: 1, text: "[1]" });
 			expect(finishRequest).toHaveBeenCalledTimes(4);
 		} finally {
 			timer.mockRestore();

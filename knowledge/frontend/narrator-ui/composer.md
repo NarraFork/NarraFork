@@ -56,7 +56,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
+verified_at: 242fff71d55c2ec891938d13069a694de7a16872
 ---
 # 输入框与交互
 
@@ -84,6 +84,7 @@ verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
   - 忙碌且 `tool`：优先队列，当前工具调用结束后插入。
   - 忙碌且 `interrupt`：优先队列并立即打断。
   - `QueueMode` 三值定义在 `composer/SendOptionsSplitButton.tsx`；Enter 键绑定的队列行为由 `enterQueueMode` 决定。
+- `/modeltrace` 直接启动[模型鉴别](../../agent/modeltrace.md)，不向来源会话发消息。默认三次，`-s` / `--single` 只采样一次，`-f` 可与两种模式组合。
 - 斜杠控制命令只在文档仅含文本/换行时识别：
   - `/fork`、`/compact`：不进模型输入、不排队，只清文本、保留附件并触发 fork/compact 动作；带文件引用则抛错。
   - `/new [首条消息]`：忙碌时走 `turn` 队列（不打断）；空闲时用当前叙述者的 model/systemPrompt/permissionMode/reasoningEffort/cwd 等创建新叙述者，带文件引用则抛错。

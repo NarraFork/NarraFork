@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { DEFAULT_THEME } from "@mantine/core";
+import { DEFAULT_THEME, toRgba } from "@mantine/core";
 import { OUTLINE_STATUS_KEYS, OUTLINE_STATUS_TONE } from "@shared/outline-status";
 
 const css = readFileSync(new URL("./outline-icons.css", import.meta.url), "utf8");
@@ -45,16 +45,16 @@ function tintOf(scheme: Scheme): number {
 
 type Rgb = [number, number, number];
 
-function rgb(hex: string): Rgb {
-	const n = Number.parseInt(hex.slice(1), 16);
-	return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+function rgb(color: string): Rgb {
+	const { r, g, b } = toRgba(color);
+	return [r, g, b];
 }
 
 function palette(name: string): Rgb {
 	const [colour, shade] = name.split("-") as [string, string];
-	const hex = DEFAULT_THEME.colors[colour]?.[Number(shade)];
-	if (!hex) throw new Error(`unknown colour ${name}`);
-	return rgb(hex);
+	const value = DEFAULT_THEME.colors[colour]?.[Number(shade)];
+	if (!value) throw new Error(`unknown colour ${name}`);
+	return rgb(value);
 }
 
 function luminance([r, g, b]: Rgb): number {
@@ -76,7 +76,7 @@ const mix = (over: Rgb, under: Rgb, alpha: number): Rgb =>
 /** What the badge sits on: the page, and a card or hovered row a little off it. */
 const SURFACES: Record<Scheme, Rgb[]> = {
 	light: [rgb("#ffffff"), rgb(DEFAULT_THEME.colors.gray[1] as string)],
-	dark: [rgb(DEFAULT_THEME.colors.dark[7] as string), rgb(DEFAULT_THEME.colors.dark[6] as string)],
+	dark: [rgb(DEFAULT_THEME.colors.dark[8]), rgb(DEFAULT_THEME.colors.dark[7])],
 };
 
 describe("task state badges: colours", () => {

@@ -16,7 +16,7 @@ import { clearToken, confirmAuthUser, setToken } from "@frontend/lib/api/client"
 import { mantineTheme } from "@frontend/lib/mantine-theme";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { useWcoTitlebarRows } from "@frontend/lib/wco-titlebar";
-import { MantineProvider, v8CssVariablesResolver } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -197,11 +197,7 @@ function Fixture() {
 	);
 	return (
 		<I18nextProvider i18n={i18n}>
-			<MantineProvider
-				theme={mantineTheme}
-				cssVariablesResolver={v8CssVariablesResolver}
-				forceColorScheme={scheme}
-			>
+			<MantineProvider theme={mantineTheme} forceColorScheme={scheme}>
 				<RouterContextProvider router={router}>
 					<QueryClientProvider client={client}>
 						<RenderLodCtx.Provider value={{ lod: 5, interactive: !shared }}>

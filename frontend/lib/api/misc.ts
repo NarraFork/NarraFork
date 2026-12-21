@@ -4,6 +4,7 @@ import type {
 } from "@frontend/types/usage-history";
 import type { ResolvedBranding } from "@shared/branding";
 import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
+import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
 import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment";
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
@@ -1675,6 +1676,8 @@ export const miscApi = {
 			method: "POST",
 			body: JSON.stringify({ id }),
 		}),
+	getDatabaseLockDiagnostics: (signal?: AbortSignal) =>
+		request<DatabaseLockDiagnostics>("/storage/database/lock-diagnostics", { signal }),
 	getStorageHistoryJobs: (signal?: AbortSignal) =>
 		request<{ jobs: StorageHistoryJobs }>("/storage/database/history/jobs", { signal }),
 	previewStorageHistory: (

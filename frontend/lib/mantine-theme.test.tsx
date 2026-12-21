@@ -7,9 +7,8 @@ import { mantineTheme } from "./mantine-theme";
 
 /**
  * The theme stamps `nf-overlay-layer` onto Mantine's floating parts so WCO mode
- * can subtract them from the window drag region (styles/wco.css). Mantine v9
- * emits no stable component classes, so this injection is the only hook the CSS
- * has — a silent regression here (renamed class, dropped theme wiring) makes
+ * can subtract them from the window drag region (styles/wco.css). A silent
+ * regression here (renamed class, dropped theme wiring) makes
  * overlays above the header unclickable in the installed PWA with no test
  * noticing otherwise.
  */

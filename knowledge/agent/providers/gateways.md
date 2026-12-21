@@ -18,6 +18,7 @@ anchors:
   - frontend/lib/tokendance-recovery.ts
   - frontend/components/providers/tokendance-flow.ts
   - frontend/components/settings/TokenDanceRechargeDialog.tsx
+  - frontend/components/settings/TokenDanceRechargeDialog.test.tsx
   - frontend/components/settings/TokenDanceRecoveryHost.tsx
   - frontend/routes/settings/providers.tokendance.callback.tsx
   - frontend/lib/qr.ts
@@ -51,7 +52,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: 21105d8d91f2085382acab40a9575d298409d453
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 网关类提供商
 

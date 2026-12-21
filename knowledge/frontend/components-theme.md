@@ -51,11 +51,11 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: eca958515e1767170ccadfa9dcd037e11b5d9f17
+verified_at: c24faa51cf8707677a888f844d18c6b68d2dd7f0
 ---
 # 通用组件与主题
 
-UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
+UI 基于 Mantine 10，主应用和 GenUI 都使用原生 CSS 变量解析器。自选暗色预设将 `dark-8` 映射为页面、`dark-7` 为面板和输入，浅色用 `surface-*`；壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
 
 ## 关键规则
 - `MarkdownContentListItem` 在普通列表和任务列表两条路径都保留可选的 `data-line`、`data-line-end` 源码锚点，供文件预览按块定位。

@@ -309,6 +309,8 @@ export async function idle(timeoutMs = 5000): Promise<boolean> {
 	return false;
 }
 
+export { contrastOnPage } from "../outline-color.browser-fixture";
+
 export function dom(blockId: string): HTMLElement | null {
 	return view().blockEls.get(blockId) ?? null;
 }

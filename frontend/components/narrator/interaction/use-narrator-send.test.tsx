@@ -840,7 +840,7 @@ describe("modeltrace immediate control", () => {
 					attachedTextFiles: [new File(["notes"], "notes.txt")],
 				});
 				await act(async () => actions.handleSendWithModeRef.current(mode));
-				expect(start.mock.calls).toEqual([["n"]]);
+				expect(start.mock.calls).toEqual([["n", { fork: false, calibrate: true }]]);
 				expect(onStarted).toHaveBeenCalledWith("trace-child");
 				expect(options.navigateToNarrator).not.toHaveBeenCalled();
 				expect(send).not.toHaveBeenCalled();
@@ -924,11 +924,15 @@ describe("modeltrace immediate control", () => {
 	});
 
 	test.each([
-		["--fork", true, false],
+		["--fork", true, true],
+		["-s", false, false],
+		["--single", false, false],
+		["--single -f", true, false],
+		["--fork -s", true, false],
 		["--calibrate", false, true],
 		["--calibrate --fork", true, true],
 		["--fork --calibrate", true, true],
-		["-f", true, false],
+		["-f", true, true],
 		["-c", false, true],
 		["-f -c", true, true],
 		["-c --fork", true, true],
@@ -940,18 +944,24 @@ describe("modeltrace immediate control", () => {
 		expect(send).not.toHaveBeenCalled();
 	});
 
-	test.each(["extra", "--fork --fork", "-f --fork", "--calibrate -c", "--calibrate=3"])(
-		"rejects %s without any parent send or trace request",
-		async (args) => {
-			await render();
-			(options.composerRef.current as NarratorComposerHandle).getText = () => `/modeltrace ${args}`;
-			await act(async () => actions.handleSend());
-			expect(start).not.toHaveBeenCalled();
-			expect(send).not.toHaveBeenCalled();
-			expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "modelTraceUsage" }));
-			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		},
-	);
+	test.each([
+		"extra",
+		"--fork --fork",
+		"-f --fork",
+		"--calibrate -c",
+		"--calibrate=3",
+		"-s --single",
+		"-c -s",
+		"--single --calibrate",
+	])("rejects %s without any parent send or trace request", async (args) => {
+		await render();
+		(options.composerRef.current as NarratorComposerHandle).getText = () => `/modeltrace ${args}`;
+		await act(async () => actions.handleSend());
+		expect(start).not.toHaveBeenCalled();
+		expect(send).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "modelTraceUsage" }));
+		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+	});
 
 	test("file references are rejected and preserved", async () => {
 		(options.composerRef.current as NarratorComposerHandle).getFileReferences = () => [reference];
@@ -1056,8 +1066,8 @@ describe("save_dump command discovery", () => {
 				});
 				expect(traces[0].description).toBe(
 					language === "en"
-						? "Sample the model fingerprint. --fork reuses the conversation prefix; --calibrate takes three samples."
-						: "采样模型指纹。--fork 复用当前会话前缀；--calibrate 采样三次。",
+						? "Sample the model fingerprint three times by default. -s/--single takes one sample; -f/--fork reuses the conversation prefix."
+						: "默认采样三次模型指纹。-s/--single 只采样一次；-f/--fork 复用当前会话前缀。",
 				);
 				const saves = commands.filter((command) => command.name === "save_dump");
 				expect(saves).toHaveLength(1);

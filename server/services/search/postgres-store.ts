@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
@@ -139,7 +140,8 @@ function queryTerms(text: string): string[] {
 
 /**
  * Contains-pattern with NO wildcard escaping, mirroring `rawContains`: a user-typed `%`
- * or `_` widens the match on the global, timeline and Recall paths, by design.
+ * or `_` widens the match on global, timeline and raw Recall paths. Dialogue's short
+ * terms are literal instead (see `recallSubstringSql`).
  */
 function rawContains(text: string): string {
 	return `%${text}%`;
@@ -166,6 +168,32 @@ function globalTerms(text: string): string[] {
 function globalClause(columns: readonly string[], text: string, params: Params): string {
 	const terms = globalTerms(text);
 	return `(${termsClause(columns, terms.length > 0 ? terms : [text], "and", params)})`;
+}
+
+function recallSubstringSql(query: RecallSearchQuery, params: Params) {
+	if (!query.dialogue) {
+		return {
+			snippet: `substr(m.content_text, 1, ${params.add(query.previewChars)})`,
+			contains: globalClause(["m.content_text"], query.text, params),
+		};
+	}
+
+	// All terms are required, so the first one is a reliable anchor. Use the same
+	// literal position for filtering and cutting: % and _ are not wildcards here.
+	const terms = globalTerms(query.text);
+	if (!terms.length) throw new ValidationError("Empty full-text expression");
+	const positions = terms.map(
+		(term) => `strpos(lower(m.content_text), lower(${params.add(term)}))`,
+	);
+	// Use the index excerpt's window. Even all-astral text then fits Recall's
+	// 300 UTF-16 unit output cap without cutting the match or a surrogate pair.
+	const size = Math.min(query.previewChars, RECALL_SNIPPET.tokens + 2);
+	const lead = Math.max(0, Math.floor((size - Array.from(terms[0]).length) / 2));
+	const start = `GREATEST(1, ${positions[0]} - ${params.add(lead)})`;
+	return {
+		snippet: `substr(m.content_text, ${start}, ${params.add(size)})`,
+		contains: positions.map((position) => `${position} > 0`).join(" AND "),
+	};
 }
 
 /**
@@ -735,6 +763,8 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 		},
 
 		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageRow[]> {
+			if (query.dialogue && !query.narratorId?.trim())
+				throw new ValidationError("Dialogue search requires a narratorId");
 			const params = new Params();
 			const global = query.narratorId === null;
 			let refs: RecallEffectiveRefs | null = null;
@@ -778,7 +808,8 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				: `JOIN effective_recall_refs r ON r.message_id = m.id
 			 JOIN narrators n ON n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0) ${narratorScopeSql()}`;
 			const narratorIdColumn = "n.id AS narrator_id";
-			let filterSuffix = "";
+			// Both pg_trgm and the substring path search only the envelope's flat text.
+			let filterSuffix = query.dialogue ? ` AND ${recallDialogueTextSql(true)}` : "";
 			if (query.createdFrom)
 				filterSuffix += ` AND m.created_at >= ${params.add(query.createdFrom)}`;
 			if (query.createdTo) filterSuffix += ` AND m.created_at <= ${params.add(query.createdTo)}`;
@@ -863,12 +894,11 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					mapRecallRow(row, markSnippet(str(row, "snippet"), terms, RECALL_SNIPPET)),
 				);
 			}
-			const preview = params.add(query.previewChars);
-			const contains = globalClause(["m.content_text"], query.text, params);
+			const { snippet, contains } = recallSubstringSql(query, params);
 			rows = await runRecall(
 				`SELECT m.id, ${narratorIdColumn}, m.narrator_id AS owner_narrator_id, m.role, m.origin, m.created_at, ${seqExpr}, ${senderCols},
 					n.title AS narrator_title,
-					substr(m.content_text, 1, ${preview}) AS snippet
+					${snippet} AS snippet
 				 FROM narrator_messages m
 				 ${source}
 				 ${senderJoins}

@@ -193,17 +193,17 @@ let submissionPayload: KnowledgeSubmissionListItem[] = [];
 
 type TestRouter = ReturnType<typeof testRouter>;
 
-function testRouter() {
+function testRouter(path: string) {
 	const rootRoute = createRootRoute({ component: () => null as never });
 	return createRouter({
 		routeTree: rootRoute,
-		history: createMemoryHistory({ initialEntries: ["/"] }),
+		history: createMemoryHistory({ initialEntries: [path] }),
 	});
 }
 
-async function renderWithProviders(ui: ReactNode) {
+async function renderWithProviders(ui: ReactNode, path = "/") {
 	if (!root || !queryClient) throw new Error("harness missing");
-	const router: TestRouter = testRouter();
+	const router: TestRouter = testRouter(path);
 	const originalNavigate = router.navigate.bind(router);
 	router.navigate = (async (opts: never) => {
 		navigations.push(opts);
@@ -782,6 +782,32 @@ describe("NotificationCenterDrawer", () => {
 		expect(container?.querySelector('[data-testid="notification-filter-control"]')).not.toBeNull();
 		expect(textOf('[data-testid="notification-mark-all-read"]')).toContain("Mark activity as read");
 		expect(container?.innerHTML ?? "").not.toMatch(/Approve|Deny/i);
+	});
+
+	test("a notification for the open room marks it read and closes without navigating", async () => {
+		const marked: string[] = [];
+		api.markNotificationsRead = async (body) => {
+			if (body.scope === "items") marked.push(...body.ids);
+			return { updated: marked.length };
+		};
+		listPayload = { items: [sampleItem()], nextCursor: null, asOf: 1234 };
+		let closed = false;
+		await renderWithProviders(
+			<NotificationCenterDrawer
+				opened
+				onClose={() => {
+					closed = true;
+				}}
+			/>,
+			"/messages?room=room-42",
+		);
+		await act(async () =>
+			container?.querySelector<HTMLElement>('[data-testid="notification-list-item"]')?.click(),
+		);
+		await settle();
+		expect(marked).toEqual(["n-chat"]);
+		expect(closed).toBe(true);
+		expect(navigations).toEqual([]);
 	});
 
 	test("gone rows gray and not navigable; chat rows navigate to /messages?room=", async () => {
