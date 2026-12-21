@@ -332,6 +332,64 @@ test("recent and neighbouring replies preserve short quotes and excerpt long one
 	}
 });
 
+test("a focused reply keeps each verified selection before spending space on nearby source text", async () => {
+	const narratorId = "focused-quotations";
+	fixture.db
+		.insert(narrators)
+		.values({ id: narratorId, title: "Comparison", createdAt, updatedAt: createdAt })
+		.run();
+	function add(id: string, seq: number, role: "assistant" | "user", text: string) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id,
+				narratorId,
+				role,
+				origin: role,
+				contentText: text,
+				contentJson: [{ type: "text", text }],
+				createdAt,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({ id: `ref-${id}`, narratorId, messageId: id, seq })
+			.run();
+	}
+	const selections = [
+		"Keep offline access.",
+		"Group by workspace.",
+		"保留原文\u{20000}及其来源。",
+		"Prefer a compact tab.",
+	];
+	const blocks = selections.map((text, i) => {
+		const id = `source-${i}`.padEnd(21, "x");
+		const before = i === 2 ? "前文\n".repeat(120) : "a".repeat(200);
+		add(id, i + 1, "assistant", `${before}before: ${text} after${"z".repeat(200)}`);
+		return composerQuoteBlock({ label: "Draft", anchor: `m:${id}`, text });
+	});
+	add("compare-four", 5, "user", blocks.join("") + "r".repeat(825) + " Use all four.");
+	const focus = (max_chars: number) =>
+		recallTool.execute({ message_id: "compare-four", limit: 1, options: { max_chars } }, {
+			narratorId,
+			signal: new AbortController().signal,
+		} as never);
+	const { output } = await focus(8000);
+	expect(output).toContain("Use all four.");
+	expect(output.match(/Quotes source-/g)).toHaveLength(4);
+	for (const text of selections) expect(output).toContain(`before: ${text} after`);
+	expect(output).not.toContain("[1 AI source-");
+	const row = output.split("compare-four] ")[1].split("\nolder:")[0];
+	expect([...row].length).toBeLessThanOrEqual(1500);
+
+	// Even when the selections themselves have to be abbreviated, don't spend
+	// their space on preceding source paragraphs.
+	const tight = await focus(1310);
+	expect([...tight.output].length).toBeLessThanOrEqual(1310);
+	for (const text of selections) expect(tight.output).toContain([...text].slice(0, 5).join(""));
+	expect(tight.output).not.toContain("before:");
+});
+
 test("approval account attribution is not proof of text authorship", async () => {
 	const id = "approvals";
 	const { users } = await import("../../../server/db/schema");

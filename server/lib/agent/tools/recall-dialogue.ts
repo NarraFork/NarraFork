@@ -12,13 +12,14 @@ interface Matches {
 	scanTruncated: boolean;
 	unranked: boolean;
 }
+type Link = string | { label: string; selected: string; excerpt: string };
 interface Entry {
 	row: Row;
 	tools: Interaction[];
 	text: string;
 	distance: number;
 	breakBefore?: boolean;
-	links: string[];
+	links: Link[];
 }
 
 const length = (text: string) => Array.from(text).length;
@@ -54,18 +55,48 @@ const CONTEXT_ROW_CHARS = 500;
 
 /** Split space evenly, satisfying shorter requests first and returning unused
  * space to longer ones. Only the allocation is sorted, never the excerpts. */
-function fitExcerpts(parts: string[], budget: number): string[] {
-	const grants = parts.map(length);
-	const order = parts.map((_, i) => i).sort((a, b) => grants[a] - grants[b]);
+function allocate(sizes: number[], budget: number, minimum: number): number[] {
+	const grants = [...sizes];
+	const order = sizes.map((_, i) => i).sort((a, b) => sizes[a] - sizes[b]);
 	for (const [rank, i] of order.entries()) {
-		const share = Math.floor(budget / (parts.length - rank));
-		// Don't spend the last few characters on a bare quote number.
-		const amount = Math.min(grants[i], budget, Math.max(20, share));
-		grants[i] = amount < 20 && amount < grants[i] ? 0 : amount;
+		const share = Math.floor(budget / (sizes.length - rank));
+		const amount = Math.min(sizes[i], budget, Math.max(minimum, share));
+		grants[i] = amount < minimum && amount < sizes[i] ? 0 : amount;
 		budget -= grants[i];
 	}
+	return grants;
+}
+
+function fitExcerpts(parts: string[], budget: number): string[] {
+	// Don't spend the last few characters on a bare quote number.
+	const grants = allocate(parts.map(length), budget, 20);
 	return parts.map((part, i) => (grants[i] ? clip(part, grants[i]) : ""));
 }
+
+const indent = (text: string) => text.replace(/\n/g, "\n  ");
+
+function fitLinks(links: Link[], budget: number): string[] {
+	// Charge all source labels and selected passages before adding surrounding text.
+	const main = links.map(
+		(link) => `\n  ${typeof link === "string" ? indent(link) : link.label + link.selected}`,
+	);
+	const spare = budget - main.reduce((sum, line) => sum + length(line), 0);
+	if (spare < 0) return fitExcerpts(main, budget);
+	if (!spare || links.every((link) => typeof link === "string")) return main;
+	const extra = allocate(
+		links.map((link) =>
+			typeof link === "string" ? 0 : length(link.excerpt) - length(link.selected),
+		),
+		spare,
+		0,
+	);
+	return links.map((link, i) => {
+		if (typeof link === "string" || !extra[i]) return main[i];
+		const excerpt = quoteExcerpt(link.excerpt, link.selected, length(link.selected) + extra[i]);
+		return `\n  ${link.label}${excerpt ?? link.selected}`;
+	});
+}
+
 /** Focus and links get space before adjacent context. Do not infer decisions from order. */
 function formatEntries(entries: Entry[], budget: number) {
 	const chosen = new Map<Entry, string>();
@@ -86,16 +117,12 @@ function formatEntries(entries: Entry[], budget: number) {
 		// Focused links are evidence. Neighbouring quotes are optional and must
 		// never take the budget still needed by another row's reply.
 		const focus = item.distance === 0;
-		const content = [item.text, ...item.tools.map(interaction)]
-			.filter(Boolean)
-			.join("\n")
-			.replace(/\n/g, "\n  ");
+		const content = indent([item.text, ...item.tools.map(interaction)].filter(Boolean).join("\n"));
 		const cap = focus ? Math.min(1500, left + 32) : CONTEXT_ROW_CHARS;
 		let text = clip(content, Math.min(cap, left + 32));
 		if (item.links.length) {
-			const links = item.links.map((link) => `\n  ${link.replace(/\n/g, "\n  ")}`);
 			// Apply the row cap now. Later rows can still free space for adjacent quotes.
-			const parts = fitExcerpts(links, cap - length(text));
+			const parts = fitLinks(item.links, cap - length(text));
 			if (focus) {
 				text += parts.join("");
 			} else {
@@ -266,12 +293,16 @@ export async function readDialogue(
 					)
 						? quoteExcerpt(source.text, quote.text, 300)
 						: null;
-				links.push(
-					`${i + 1}. ` +
-						(excerpt && source
-							? `Quotes ${source.messageId} (${source.role === "assistant" ? "AI" : "input"}), excerpt: ${excerpt}`
-							: `Unverified ${quote.kind} quote: ${clip(quote.text, 100)}`),
-				);
+				if (source && excerpt) {
+					// A selection longer than the excerpt already occupies its entire 300-code-point cap.
+					links.push({
+						label: `${i + 1}. Quotes ${source.messageId} (${source.role === "assistant" ? "AI" : "input"}), excerpt: `,
+						selected: indent(quote.text.length > excerpt.length ? excerpt : quote.text),
+						excerpt: indent(excerpt),
+					});
+				} else {
+					links.push(`${i + 1}. Unverified ${quote.kind} quote: ${clip(quote.text, 100)}`);
+				}
 			}
 		}
 		if (!focused) continue;
