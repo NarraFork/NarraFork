@@ -28,7 +28,7 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
 ---
 # 例程与可选工具
 
@@ -48,6 +48,7 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <toolName>` 触发。
 - 内置 Recall 缺省为 `manual`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。
+- Recall 的中英发现文案优先介绍最近交流、话题上下文及原始证据；常用调用不要求先选择 action。对话入口和原始动作见[流程与协作工具](../agent/tools/workflow.md)。
 
 - 前端：`frontend/hooks/useRoutines.ts` 以查询键 `routines`、`project-routines` 缓存并乐观更新；页面 `frontend/routes/routines/index.tsx`（同目录另有 `tool-permissions.tsx`）。
 

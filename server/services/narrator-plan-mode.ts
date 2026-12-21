@@ -8,6 +8,7 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { generateId } from "../lib/id";
 import { addTrait, parseTraits, removeTrait } from "../lib/narrator-utils";
 import { forcesRelaxedPlan, resolveEffectiveRelaxedPlan } from "../lib/permission-modes";
@@ -263,127 +264,140 @@ export async function commitPreparedEnterPlanModeResult(
 	result: EnterPlanModeToolResultCommit,
 ): Promise<PlanModeStateResult> {
 	return narratorTraitsLock.acquire(narratorId, async () => {
-		const state = db.transaction((tx) => {
-			const current = tx.query.narrators
-				.findFirst({
-					where: eq(narrators.id, narratorId),
-					columns: {
-						permissionMode: true,
-						previousPermissionMode: true,
-						planFileId: true,
+		// One transaction, retried as a unit: the run waits on this commit, and a lock error
+		// here used to fail the call after two back-to-back tries.
+		const state = await withRunDbRetry("commitPreparedEnterPlanModeResult", () =>
+			db.transaction((tx) => {
+				const current = tx.query.narrators
+					.findFirst({
+						where: eq(narrators.id, narratorId),
+						columns: {
+							permissionMode: true,
+							previousPermissionMode: true,
+							planFileId: true,
+							planMode: true,
+							relaxedPlan: true,
+							traits: true,
+						},
+					})
+					.sync();
+				if (!current) throw new Error(`Narrator not found: ${narratorId}`);
+				const currentIsPlanMode =
+					current.planMode === true || parseTraits(current.traits).includes("plan");
+				const currentPlanFileId =
+					currentIsPlanMode && isSafePlanFileId(current.planFileId)
+						? current.planFileId
+						: undefined;
+				if (
+					currentPlanFileId !== prepared.planFileId &&
+					!pendingPlanFileIds.has(prepared.planFileId)
+				) {
+					throw new Error(`Stale EnterPlanMode identity: ${prepared.planFileId}`);
+				}
+
+				const toolCall = tx.query.narratorToolCalls
+					.findFirst({
+						where: and(
+							eq(narratorToolCalls.id, prepared.toolCallId),
+							eq(narratorToolCalls.narratorId, narratorId),
+							eq(narratorToolCalls.toolUseId, prepared.toolUseId),
+							eq(narratorToolCalls.toolName, "EnterPlanMode"),
+						),
+						columns: { id: true, messageId: true, status: true, inputJson: true },
+					})
+					.sync();
+				if (!toolCall || !["initializing", "pending", "running"].includes(toolCall.status)) {
+					throw new Error(`Stale EnterPlanMode tool call: ${prepared.toolCallId}`);
+				}
+
+				const currentTraits = parseTraits(current.traits);
+				const wasPlanMode = current.planMode === true || currentTraits.includes("plan");
+				const nextTraits = currentTraits.includes("plan")
+					? currentTraits
+					: addTrait(currentTraits, "plan");
+				const previousPermissionMode =
+					current.previousPermissionMode ??
+					current.permissionMode ??
+					prepared.previousPermissionMode;
+				// A valid durable identity always wins. This makes concurrent prepared calls
+				// converge on the first committed plan file without persisting a path-bearing ID.
+				const planFileId = currentPlanFileId ?? prepared.planFileId;
+				const relaxedPlan = resolveEffectiveRelaxedPlan(
+					current.permissionMode,
+					current.relaxedPlan,
+				);
+				const relaxedPlanChanged = relaxedPlan !== current.relaxedPlan;
+				const changed =
+					!wasPlanMode ||
+					current.planMode !== true ||
+					current.planFileId !== planFileId ||
+					relaxedPlanChanged;
+				const now = new Date().toISOString();
+				const completedAt =
+					typeof result.completedAt === "number" ? new Date(result.completedAt).toISOString() : now;
+				const inputOverride = result.brokenInputOverride ?? result.updatedInput;
+				// Read the exact call's effective input, not the shared prepared plan identity.
+				// Commit the override atomically: failed/denied calls must not alter reflection.
+				const effectiveInput = inputOverride ?? toolCall.inputJson;
+				const planReflectionDisabled =
+					typeof effectiveInput === "object" &&
+					effectiveInput !== null &&
+					"disableReflectionReview" in effectiveInput &&
+					shouldDisablePlanReflectionReview(effectiveInput.disableReflectionReview);
+
+				tx.update(narratorToolCalls)
+					.set({
+						...(inputOverride
+							? { inputJson: inputOverride, inputChars: measureSerializedCharacters(inputOverride) }
+							: {}),
+						outputCleared: false,
+						outputChars: measureSerializedCharacters(result.output ?? null),
+						status: "success",
+						durationMs: result.durationMs ?? null,
+						permissionStartedAt:
+							typeof result.permissionStartedAt === "number"
+								? new Date(result.permissionStartedAt).toISOString()
+								: undefined,
+						executionStartedAt:
+							typeof result.executionStartedAt === "number"
+								? new Date(result.executionStartedAt).toISOString()
+								: undefined,
+						completedAt,
+						errorMessage: null,
+					})
+					.where(eq(narratorToolCalls.id, toolCall.id))
+					.run();
+				writeToolOutputSync(tx, toolCall.id, result.output ?? null);
+				bumpMessageVersionSync(tx, narratorId);
+				tx.update(narrators)
+					.set({
+						traits: nextTraits,
 						planMode: true,
-						relaxedPlan: true,
-						traits: true,
-					},
-				})
-				.sync();
-			if (!current) throw new Error(`Narrator not found: ${narratorId}`);
-			const currentIsPlanMode =
-				current.planMode === true || parseTraits(current.traits).includes("plan");
-			const currentPlanFileId =
-				currentIsPlanMode && isSafePlanFileId(current.planFileId) ? current.planFileId : undefined;
-			if (
-				currentPlanFileId !== prepared.planFileId &&
-				!pendingPlanFileIds.has(prepared.planFileId)
-			) {
-				throw new Error(`Stale EnterPlanMode identity: ${prepared.planFileId}`);
-			}
+						previousPermissionMode,
+						planFileId,
+						relaxedPlan,
+						...(planReflectionDisabled
+							? { planReflectionAutoApproveOverride: "off" as const }
+							: {}),
+						updatedAt: now,
+					})
+					.where(eq(narrators.id, narratorId))
+					.run();
 
-			const toolCall = tx.query.narratorToolCalls
-				.findFirst({
-					where: and(
-						eq(narratorToolCalls.id, prepared.toolCallId),
-						eq(narratorToolCalls.narratorId, narratorId),
-						eq(narratorToolCalls.toolUseId, prepared.toolUseId),
-						eq(narratorToolCalls.toolName, "EnterPlanMode"),
-					),
-					columns: { id: true, messageId: true, status: true, inputJson: true },
-				})
-				.sync();
-			if (!toolCall || !["initializing", "pending", "running"].includes(toolCall.status)) {
-				throw new Error(`Stale EnterPlanMode tool call: ${prepared.toolCallId}`);
-			}
-
-			const currentTraits = parseTraits(current.traits);
-			const wasPlanMode = current.planMode === true || currentTraits.includes("plan");
-			const nextTraits = currentTraits.includes("plan")
-				? currentTraits
-				: addTrait(currentTraits, "plan");
-			const previousPermissionMode =
-				current.previousPermissionMode ?? current.permissionMode ?? prepared.previousPermissionMode;
-			// A valid durable identity always wins. This makes concurrent prepared calls
-			// converge on the first committed plan file without persisting a path-bearing ID.
-			const planFileId = currentPlanFileId ?? prepared.planFileId;
-			const relaxedPlan = resolveEffectiveRelaxedPlan(current.permissionMode, current.relaxedPlan);
-			const relaxedPlanChanged = relaxedPlan !== current.relaxedPlan;
-			const changed =
-				!wasPlanMode ||
-				current.planMode !== true ||
-				current.planFileId !== planFileId ||
-				relaxedPlanChanged;
-			const now = new Date().toISOString();
-			const completedAt =
-				typeof result.completedAt === "number" ? new Date(result.completedAt).toISOString() : now;
-			const inputOverride = result.brokenInputOverride ?? result.updatedInput;
-			// Read the exact call's effective input, not the shared prepared plan identity.
-			// Commit the override atomically: failed/denied calls must not alter reflection.
-			const effectiveInput = inputOverride ?? toolCall.inputJson;
-			const planReflectionDisabled =
-				typeof effectiveInput === "object" &&
-				effectiveInput !== null &&
-				"disableReflectionReview" in effectiveInput &&
-				shouldDisablePlanReflectionReview(effectiveInput.disableReflectionReview);
-
-			tx.update(narratorToolCalls)
-				.set({
-					...(inputOverride
-						? { inputJson: inputOverride, inputChars: measureSerializedCharacters(inputOverride) }
-						: {}),
-					outputCleared: false,
-					outputChars: measureSerializedCharacters(result.output ?? null),
-					status: "success",
-					durationMs: result.durationMs ?? null,
-					permissionStartedAt:
-						typeof result.permissionStartedAt === "number"
-							? new Date(result.permissionStartedAt).toISOString()
-							: undefined,
-					executionStartedAt:
-						typeof result.executionStartedAt === "number"
-							? new Date(result.executionStartedAt).toISOString()
-							: undefined,
-					completedAt,
-					errorMessage: null,
-				})
-				.where(eq(narratorToolCalls.id, toolCall.id))
-				.run();
-			writeToolOutputSync(tx, toolCall.id, result.output ?? null);
-			bumpMessageVersionSync(tx, narratorId);
-			tx.update(narrators)
-				.set({
+				return {
+					contextMessageId: toolCall.messageId,
 					traits: nextTraits,
-					planMode: true,
-					previousPermissionMode,
 					planFileId,
+					planFilePath: buildPlanFileRelPath(planFileId),
+					previousPermissionMode,
+					wasPlanMode,
+					changed,
 					relaxedPlan,
-					...(planReflectionDisabled ? { planReflectionAutoApproveOverride: "off" as const } : {}),
-					updatedAt: now,
-				})
-				.where(eq(narrators.id, narratorId))
-				.run();
-
-			return {
-				contextMessageId: toolCall.messageId,
-				traits: nextTraits,
-				planFileId,
-				planFilePath: buildPlanFileRelPath(planFileId),
-				previousPermissionMode,
-				wasPlanMode,
-				changed,
-				relaxedPlan,
-				relaxedPlanChanged,
-				planReflectionDisabled,
-			};
-		});
+					relaxedPlanChanged,
+					planReflectionDisabled,
+				};
+			}),
+		);
 		// The in-memory identity is consumed only after SQLite commits. A transaction
 		// failure leaves it pending so the same successful tool result can be retried.
 		const { contextMessageId, ...resultState } = state;

@@ -258,6 +258,12 @@ describe("scoped Recall over the block index", () => {
 		expect(rows[0]).toMatchObject({ hitKind: "tool", toolUseId: "c1", toolName: "Grep" });
 		expect(rows[0].snippet).toContain("aubergine");
 		expect(rows.scanTruncated).toBeUndefined();
+		// Same persisted step, but the dialogue search only matches its spoken output.
+		expect(await recall("aubergine", { dialogue: true })).toEqual([]);
+		expect((await recall("windowsill", { dialogue: true }))[0]).toMatchObject({
+			messageId: ids.step,
+			hitKind: "output",
+		});
 	});
 
 	test("matching folds Unicode case (final sigma too) and treats _ literally", async () => {

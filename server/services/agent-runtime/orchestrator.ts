@@ -44,7 +44,7 @@ import { buildAttachedFilesHint } from "../../lib/attached-files";
 import { normalizeBooleanOverride, resolveBooleanOverride } from "../../lib/boolean-override";
 import { queueContextCharacterRefresh } from "../../lib/context-characters";
 import { dbBusyErrorFrom } from "../../lib/db-busy";
-import { withDbRetry } from "../../lib/db-resilience";
+import { withDbRetry, withRunDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
@@ -616,10 +616,15 @@ export async function runAgentLoopUnlocked(
 		if (run) delete run.releasePreparingTarget;
 		// A legitimately admitted run is an explicit recovery from a previous stop.
 		if (!active.abortController.signal.aborted)
-			db.update(narrators)
-				.set({ lastStopReason: "normal" })
-				.where(eq(narrators.id, narratorId))
-				.run();
+			await withRunDbRetry("runAgentLoop.lastStopReason", () => {
+				// A Stop that landed while a retry waited has recorded its own reason, which a
+				// later agent message reads to decide whether to wake the session: keep it.
+				if (active.abortController.signal.aborted) return;
+				db.update(narrators)
+					.set({ lastStopReason: "normal" })
+					.where(eq(narrators.id, narratorId))
+					.run();
+			});
 		// Envelopes link to their exact host-recorded turn, including scheduler scope on replay.
 		const scheduledTaskId = run?.binding?.scheduledTaskId;
 		if (scheduledTaskId && !run?.logicalRunId) throw new Error("Scheduled turn has no logical run");
@@ -1931,13 +1936,15 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					db.transaction((tx) => {
-						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
-						tx.update(narrators)
-							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
-							.where(eq(narrators.id, narratorId))
-							.run();
-					});
+					await withRunDbRetry("clearCompactSummary", () =>
+						db.transaction((tx) => {
+							writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+							tx.update(narrators)
+								.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+								.where(eq(narrators.id, narratorId))
+								.run();
+						}),
+					);
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},
@@ -3991,7 +3998,13 @@ export async function runAgentLoopUnlocked(
 	if (runState.lastPass?.paymentRequired)
 		finalText = `Payment required: ${runState.lastPass.paymentRequired.message}`;
 	if (runState.hadError && !aborted)
-		db.update(narrators).set({ lastStopReason: "error" }).where(eq(narrators.id, narratorId)).run();
+		await withRunDbRetry("runAgentLoop.lastStopReason", () =>
+			db
+				.update(narrators)
+				.set({ lastStopReason: "error" })
+				.where(eq(narrators.id, narratorId))
+				.run(),
+		);
 	return {
 		started: true,
 		allowInboxWake: !runState.hadError && !aborted,

@@ -167,7 +167,7 @@ function format(row: Row, pages: Pages, input: RecallToolCallPageInput): ToolRes
 		);
 		if (question.id)
 			lines.push(
-				`Question: ${question.id}; answer_message_id: ${question.answerMessageId ?? "none"}`,
+				`Question: ${question.id}; status: ${question.status ?? "unknown"}; origin: ${question.origin ?? "unknown"}; answer_message_id: ${question.answerMessageId ?? "none"}`,
 			);
 		addPage("Original questions (JSON)", pages.questions);
 		addPage("Saved answers (JSON; not resolve.note)", pages.answers);
