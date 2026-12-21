@@ -26,9 +26,9 @@ import {
 	principalFor,
 	projectArtifact,
 	type Publication,
-	publishSnapshot,
 	releaseSnapshot,
 	sourceFor,
+	stageSnapshot,
 	type StoredArtifact,
 	unavailable,
 } from "./artifacts-store";
@@ -253,10 +253,16 @@ async function deliver({
 	const snapshot = same ? undefined : await body();
 	try {
 		const result = await withDbRetry(
-			async () =>
-				snapshot
-					? publishSnapshot(id, snapshot, signal, commit)
-					: db.transaction(() => commit(previous!.revision)),
+			async () => {
+				const revision = snapshot ? await stageSnapshot(id, snapshot, signal) : previous!.revision;
+				try {
+					return db.transaction(() => commit(revision));
+				} catch (error) {
+					// A failed pointer swap owns only this attempt's newly staged chunks.
+					if (snapshot) releaseSnapshot({ artifactId: id, revision });
+					throw error;
+				}
+			},
 			{ label: "artifact.publish", signal, maxAttempts: 3 },
 		);
 		if (previous && snapshot) releaseSnapshot({ artifactId: id, revision: previous.revision });
