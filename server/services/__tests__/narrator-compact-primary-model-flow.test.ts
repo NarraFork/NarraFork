@@ -323,10 +323,10 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 			expect(fork.body.model).toBe(parent.body.model);
 			expect(parent.body.prompt_cache_key).toBe(params.conversationId);
 			expect(fork.body.prompt_cache_key).toBe(parent.body.prompt_cache_key);
-			const forkSession = fork.headers.get("session-id");
+			expect(fork.headers.get("session-id")).toBe(parent.body.prompt_cache_key);
+			const forkSession = fork.headers.get("thread-id");
 			expect(forkSession).toStartWith("cached-fork:compact:");
-			expect(forkSession).not.toBe(parent.headers.get("session-id"));
-			expect(fork.headers.get("thread-id")).toBe(forkSession);
+			expect(forkSession).not.toBe(parent.headers.get("thread-id"));
 			expect(fork.body.client_metadata).toMatchObject({
 				session_id: forkSession,
 				thread_id: forkSession,

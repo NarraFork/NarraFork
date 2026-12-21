@@ -348,7 +348,6 @@ export function buildCachedPrefixForkParams(
 		conversationId: transportSessionKey,
 		promptCacheKey: source.promptCacheKey ?? source.conversationId,
 		replay: {
-			codexPromptCacheKey: anchor.codexPromptCacheKey,
 			credentialId: anchor.credentialId,
 			validateCredential: () => {
 				assertCachedPrefixCredential(anchor);
@@ -356,11 +355,15 @@ export function buildCachedPrefixForkParams(
 			},
 		},
 		transportSessionKey,
-		// Borrow only the cache and credential. Never inherit a parent's session, turn or lineage.
-		codexSessionId: transportSessionKey,
+		// Codex routes the cache by both session-id and prompt_cache_key. A fresh side
+		// thread shares that route, not the source's body session, turn or subagent lineage.
+		codexLineage: {
+			kind: "side",
+			sessionId: anchor.codexPromptCacheKey,
+			forkedFromThreadId: source.conversationId,
+		},
 		turnId: transportSessionKey,
 		rootTurnId: transportSessionKey,
-		codexLineage: undefined,
 		resetUpstreamSession: true,
 		signal,
 		...(onRequestStart ? { onRequestStart } : {}),
