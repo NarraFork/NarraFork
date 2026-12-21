@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
@@ -671,6 +672,7 @@ export function createSqliteSearchStore(
 		const terms = indexed.length + short.length ? [...indexed, ...short] : [query.text];
 		const useIndex = query.strategy === "index" && indexed.length > 0;
 		const blockOnly = useIndex && mode.blockOnly();
+		const dialogue = query.dialogue ? ` AND ${recallDialogueTextSql()}` : "";
 		const direction = query.sort === "oldest" ? "ASC" : "DESC";
 		// A ref of one of the lineage's sources (`recall_ref_sources`, the target at depth 0)
 		// that the source's fork cursor still covers. A message is in scope when it has one;
@@ -716,12 +718,16 @@ export function createSqliteSearchStore(
 				: `SELECT m.id, NULL AS block_id, ${rank} AS r
 					 FROM narrator_messages_fts f
 					 CROSS JOIN narrator_messages m ON m.rowid = f.rowid`;
+			// Restrict the matching block itself before ranking or deduplicating: an output
+			// elsewhere in this message must not let a tool/reasoning match through.
+			const candidateFilter =
+				query.dialogue && blockOnly ? ` AND ${recallDialogueTextSql(false, true)}` : dialogue;
 			const legacyPred = foldedContainsAll("m.content_text", terms);
 			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds.
 			const legacy = blockOnly
 				? `UNION ALL SELECT * FROM (SELECT m.id, NULL AS block_id, NULL AS r
 					 FROM narrator_messages m
-					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}
+					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${dialogue}
 					 LIMIT ${SCOPED_CANDIDATES})`
 				: "";
 			ctes = `probe AS MATERIALIZED (SELECT
@@ -733,7 +739,7 @@ export function createSqliteSearchStore(
 				 WHERE ${fts} MATCH ?
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
-				   AND ${inScope("m.id")} AND ${shortPred.sql}${filters.sql}
+				   AND ${inScope("m.id")}${candidateFilter} AND ${shortPred.sql}${filters.sql}
 				 ORDER BY f.rowid ${direction} LIMIT ${SCOPED_CANDIDATES}),
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
 				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked FROM cand),
@@ -748,20 +754,20 @@ export function createSqliteSearchStore(
 			];
 		} else {
 			const pred = foldedContainsAll("m.content_text", terms);
-			// Own refs are read newest first through `idx_narrator_refs_seq`; an inherited
-			// lineage is ordered from its effective refs.
+			// Limit raw refs *before* any per-message check. Tool-only histories must
+			// not turn a two-character query into an unbounded scan.
+			// Own refs use `idx_narrator_refs_seq`; a lineage uses its effective refs.
 			const window = refs.ownOnly
-				? `SELECT rr.message_id FROM recall_ref_sources rs CROSS JOIN narrator_message_refs rr
-					ON rr.narrator_id = rs.narrator_id WHERE ${sourceRef}
+				? `SELECT rr.message_id FROM ${sourceRefs} WHERE ${sourceRef}
 					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`
-				: `SELECT message_id FROM effective_recall_refs ORDER BY seq ${direction}
-					LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+				: `SELECT rr.message_id FROM effective_recall_refs rr
+					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
 			ctes = `win AS MATERIALIZED (${window}),
 				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked
 				 FROM win),
 				hits AS (SELECT m.id, NULL AS r, NULL AS block_id
 				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.message_id
-				 WHERE ${pred.sql}${filters.sql})`;
+				 WHERE ${pred.sql}${filters.sql}${dialogue})`;
 			values = [...pred.values, ...filters.values];
 		}
 		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
@@ -1437,6 +1443,8 @@ export function createSqliteSearchStore(
 		},
 
 		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageResult> {
+			if (query.dialogue && !query.narratorId?.trim())
+				throw new ValidationError("Dialogue search requires a narratorId");
 			const options = { signal: query.signal, operation: "searchRecallMessages" };
 			const { match, likes } = globalNeedles(query);
 			const filters = recallFilters(query);

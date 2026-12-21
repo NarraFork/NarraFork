@@ -325,7 +325,7 @@ export function FileTreeContent({
 			) : (
 				<Tree
 					data={data}
-					tree={tree}
+					store={tree}
 					levelOffset="md"
 					expandOnClick={false}
 					selectOnClick={false}
@@ -382,7 +382,7 @@ function FileTreeRow({
 	onOpenMenu,
 }: FileTreeRowProps) {
 	const { t } = useTranslation("narrator");
-	const { node, expanded, elementProps, tree } = payload;
+	const { node, expanded, elementProps, store: tree } = payload;
 	const props = node.nodeProps as { entry?: TreeEntry; truncatedCount?: number } | undefined;
 
 	// The "N more entries" row: informational, not selectable.

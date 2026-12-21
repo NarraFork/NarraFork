@@ -11,6 +11,7 @@ import {
 import { isIntegrityCorruption } from "../db/integrity-protocol";
 import {
 	DbBusyError,
+	dbLockHolderSnapshot,
 	noticeDbLockContention,
 	runInDbRetryScope,
 	safeDbOperationLabel,
@@ -67,18 +68,33 @@ const realClock: DbRetryClock = {
 	random: () => Math.random(),
 };
 
+/**
+ * The policy for writes an agent run waits on ({@link withRunDbRetry}). The run is paused on the
+ * write either way, and giving up ends the user's session with `DB_BUSY`, so these keep trying
+ * longer than an HTTP write would. A lock held for this long is no blip: by then the write-lock
+ * probe (`db/write-lock-probe.ts`) has sampled it, and the give-up log carries its verdict.
+ */
+export const RUN_DB_RETRY_POLICY: DbRetryPolicy = {
+	budgetMs: 30_000,
+	baseDelayMs: 25,
+	maxDelayMs: 1_000,
+};
+
 let defaultClock: DbRetryClock = realClock;
 let defaultPolicy: DbRetryPolicy = DEFAULT_DB_RETRY_POLICY;
+let runPolicy: DbRetryPolicy = RUN_DB_RETRY_POLICY;
 
 /**
  * Replace the clock and policy that `withDbRetry` uses when a call passes none, for tests that
- * drive a write path to exhaustion without waiting out the real budget. `null` restores both.
+ * drive a write path to exhaustion without waiting out the real budget. A policy given here also
+ * replaces {@link RUN_DB_RETRY_POLICY}. `null` restores all three.
  */
 export function setDbRetryDefaultsForTests(
 	overrides: { clock?: DbRetryClock; policy?: DbRetryPolicy } | null,
 ): void {
 	defaultClock = overrides?.clock ?? realClock;
 	defaultPolicy = overrides?.policy ?? DEFAULT_DB_RETRY_POLICY;
+	runPolicy = overrides?.policy ?? RUN_DB_RETRY_POLICY;
 }
 
 /**
@@ -185,7 +201,11 @@ export async function withDbRetry<T>(
 					budgetMs: policy.budgetMs,
 					...(exhausted ? {} : { delayMs }),
 				};
-				if (exhausted) logger.error("Database operation gave up on lock contention", details);
+				if (exhausted)
+					logger.error("Database operation gave up on lock contention", {
+						...details,
+						...lockHolderDetails(),
+					});
 				else logger.warn("Database operation retrying", details);
 			} catch {
 				// Diagnostic failure must not replace the original error or suppress a retry.
@@ -212,6 +232,7 @@ export async function withDbRetry<T>(
 						elapsedMs: wokeAtMs,
 						budgetMs: policy.budgetMs,
 						lateWakeMs: Math.round((wokeAtMs - elapsedMs - delayMs) * 100) / 100,
+						...lockHolderDetails(),
 					});
 				} catch {
 					// Diagnostic failure must not replace the DB_BUSY error.
@@ -219,6 +240,32 @@ export async function withDbRetry<T>(
 				throw busy(wokeAtMs);
 			}
 		}
+	}
+}
+
+/** The policy {@link withRunDbRetry} uses now, for a run-path `withDbRetry` with other options. */
+export function runDbRetryPolicy(): DbRetryPolicy {
+	return runPolicy;
+}
+
+/**
+ * {@link withDbRetry} for a write an agent run waits on, under {@link RUN_DB_RETRY_POLICY}.
+ *
+ * `write` must be one whole unit: a single transaction, or a single autocommit statement. A
+ * failed attempt then wrote nothing, so running it again cannot repeat a committed write. Two
+ * statements that must both happen belong in one transaction before they are wrapped here.
+ */
+export function withRunDbRetry<T>(label: string, write: () => T | Promise<T>): Promise<T> {
+	return withDbRetry(async () => write(), { label, policy: runPolicy });
+}
+
+/** The write-lock probe's verdict for a give-up log, when one is known. Never throws. */
+function lockHolderDetails(): { lockHolder?: Record<string, unknown> } {
+	try {
+		const lockHolder = dbLockHolderSnapshot();
+		return lockHolder ? { lockHolder } : {};
+	} catch {
+		return {};
 	}
 }
 

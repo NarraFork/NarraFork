@@ -46,8 +46,12 @@ code.summary {
 	overflow-wrap: anywhere;
 }
 
+.rows {
+	background-color: var(--mantine-color-surface-panel);
+}
+
 .rows > * + * {
-	border-block-start: 1px solid var(--paper-border-color);
+	border-block-start: 1px solid var(--mantine-color-divider);
 }
 
 /* In a narrow dock, lead with the title and give long commands the full row. */

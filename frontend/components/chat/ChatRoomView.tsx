@@ -91,6 +91,8 @@ export interface ChatRoomViewProps {
 	narratorId?: string;
 	/** Room title shown above the history (peer name, or the narrator's title). */
 	title?: string;
+	/** Navigation before the title when this room occupies the whole page. */
+	leading?: React.ReactNode;
 	/** Optional extra controls in the header (e.g. the dock's close button). */
 	headerActions?: React.ReactNode;
 	/**
@@ -117,6 +119,7 @@ export function ChatRoomView({
 	onForwardToNarrator,
 	narratorId,
 	title,
+	leading,
 	headerActions,
 	readOnlyReason: providedReadOnlyReason,
 	renderComposer,
@@ -570,7 +573,7 @@ export function ChatRoomView({
 
 	return (
 		<Box style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
-			{title || headerActions ? (
+			{leading || title || headerActions ? (
 				<Group
 					gap="xs"
 					px="md"
@@ -585,6 +588,7 @@ export function ChatRoomView({
 						borderBottom: "1px solid var(--mantine-color-default-border)",
 					}}
 				>
+					{leading}
 					{/* The title gives way first beside the WCO window buttons (lib/wco-titlebar.ts). */}
 					<Text
 						size="sm"

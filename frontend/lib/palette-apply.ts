@@ -141,13 +141,13 @@ export function buildPaletteCss(choice: PaletteChoice): string {
 		"0": ink["ink-100"],
 		"1": ink["ink-200"],
 		"2": ink["ink-300"],
-		"3": ink["ink-300"],
-		"4": ink["ink-600"],
-		"5": ink["ink-800"],
-		"6": ink["ink-900"],
-		"7": ink["ink-950"],
-		"8": ink["ink-980"],
-		"9": ink["ink-990"],
+		"3": ink["ink-600"],
+		"4": ink["ink-600"], // input border
+		"5": ink["ink-700"], // decorative border
+		"6": ink["ink-800"], // selection
+		"7": ink["ink-900"], // panel and input
+		"8": ink["ink-950"], // page
+		"9": ink["ink-990"], // sunken surface
 	};
 	const css = [
 		rule(":root", [
@@ -158,8 +158,12 @@ export function buildPaletteCss(choice: PaletteChoice): string {
 			...Object.entries(slots).map(([slot, value]) => decl(`--mantine-color-dark-${slot}`, value)),
 		]),
 		rule(':root[data-mantine-color-scheme="light"]:not([data-oled="true"])', [
-			decl("--mantine-color-body", paper["paper-50"]),
-			decl("--mantine-color-default", paper["paper-0"]),
+			decl("--mantine-color-surface-page", paper["paper-50"]),
+			decl("--mantine-color-surface-panel", paper["paper-0"]),
+			decl("--mantine-color-surface-panel-2", paper["paper-0"]),
+			decl("--mantine-color-surface-input", paper["paper-0"]),
+			decl("--mantine-color-surface-sunken", paper["paper-100"]),
+			decl("--mantine-color-surface-muted", paper["paper-100"]),
 			decl("--mantine-color-default-hover", paper["paper-100"]),
 			decl("--mantine-color-dimmed", paper["paper-600"]),
 			decl("--mantine-color-placeholder", paper["paper-600"]),

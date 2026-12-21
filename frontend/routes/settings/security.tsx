@@ -55,6 +55,7 @@ import {
 } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import {
+	isCompleteTotp,
 	isPasskeySupported,
 	isUserCancelledWebAuthn,
 	type MfaStatus,
@@ -247,8 +248,8 @@ function EnrollModal({ status, onClose }: { status?: MfaStatus; onClose: () => v
 
 	const handleActivate = async (codeOverride?: string) => {
 		setError("");
-		const value = (codeOverride ?? code).trim();
-		if (!value) return;
+		const value = codeOverride ?? code;
+		if (!isCompleteTotp(value)) return;
 		try {
 			const res = await activate.mutateAsync(value);
 			setBackupCodes(res.backupCodes);
@@ -354,7 +355,7 @@ function EnrollModal({ status, onClose }: { status?: MfaStatus; onClose: () => v
 						<Button
 							onClick={() => handleActivate()}
 							loading={activate.isPending}
-							disabled={code.trim().length !== 6}
+							disabled={!isCompleteTotp(code)}
 						>
 							{t("totpActivate")}
 						</Button>

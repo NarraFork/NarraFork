@@ -140,7 +140,7 @@ export function StructuredNodeTree({ nodes, resetKey }: StructuredNodeTreeProps)
 			<Box px="xs" pb="xs">
 				<Tree
 					data={data}
-					tree={tree}
+					store={tree}
 					levelOffset={16}
 					withLines
 					renderNode={({ node, expanded, hasChildren, elementProps }) => {

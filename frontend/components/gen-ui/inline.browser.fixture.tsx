@@ -3,7 +3,7 @@ import { RenderLodCtx } from "@frontend/components/narrator/lod/RenderLodCtx";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
 import { mantineTheme } from "@frontend/lib/mantine-theme";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
-import { MantineProvider, v8CssVariablesResolver } from "@mantine/core";
+import { MantineProvider } from "@mantine/core";
 import type { GenUiKitNotice } from "@shared/gen-ui-kit";
 import { createInstance } from "i18next";
 import { useState } from "react";
@@ -94,11 +94,7 @@ function Fixture() {
 	});
 	return (
 		<I18nextProvider i18n={i18n}>
-			<MantineProvider
-				theme={mantineTheme}
-				cssVariablesResolver={v8CssVariablesResolver}
-				forceColorScheme="light"
-			>
+			<MantineProvider theme={mantineTheme} forceColorScheme="light">
 				{descriptor?.panelType === "ui-preview" ? (
 					<div style={{ height: "100dvh" }}>
 						<PreviewWindow descriptor={descriptor} />

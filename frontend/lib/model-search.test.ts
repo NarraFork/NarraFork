@@ -129,12 +129,13 @@ describe("model options filter", () => {
 				items: ["a", "b", "c"].map((id) => ({ value: `gemini:${id}`, label: `gem ${id}` })),
 			},
 		];
-		// A group header takes one top-level slot, exactly as in Mantine.
+		// Mantine 10 counts matching options, not group headers, towards the limit.
 		expect(search("", 2, filter, options)).toEqual(mantine("", 2, options));
 		expect(search("", 2, filter, options)).toEqual(["other:x", "gemini:a"]);
-		// Mantine keeps the empty "Other" group and spends a slot on it.
-		expect(mantine("gem", 3, options)).toEqual(["gemini:a", "gemini:b"]);
+		expect(search("gem", 3, filter, options)).toEqual(mantine("gem", 3, options));
 		expect(search("gem", 3, filter, options)).toEqual(["gemini:a", "gemini:b", "gemini:c"]);
+		const reversed = [...options].reverse();
+		expect(search("", 2, filter, reversed)).toEqual(["gemini:a", "gemini:b"]);
 	});
 
 	test("unbounded filtering preserves every Mantine label-only match", () => {

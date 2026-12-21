@@ -72,8 +72,9 @@ export function WorkspaceResourceFrame({
 				: undefined;
 		setHighlighted(directorHost ?? target?.group.element ?? null);
 	};
+	// Escape belongs to the temporary panel; closing it also removes its tooltip.
 	const pinAction = temporary ? (
-		<Tooltip label={label} withinPortal>
+		<Tooltip label={label} withinPortal closeOnEscape={false}>
 			<span className="nodrag" style={{ display: "flex", flexShrink: 0 }}>
 				<ActionIcon
 					className="nodrag"

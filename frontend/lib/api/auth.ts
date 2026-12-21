@@ -39,6 +39,11 @@ export function isMfaChallenge(r: LoginResult): r is MfaChallenge {
 	return "mfaRequired" in r && r.mfaRequired === true;
 }
 
+/** PinInput preserves an empty middle cell as a space, even in numeric mode. */
+export function isCompleteTotp(code: string): boolean {
+	return /^\d{6}$/.test(code);
+}
+
 /** Current MFA status for the security settings page. */
 export interface MfaStatus {
 	/** Whether a second factor is REQUIRED at login (the explicit opt-in switch). */

@@ -53,7 +53,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 359af055ea7256b95b5e775239c6818724ce7d9e
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 面板与布局
 
@@ -92,6 +92,7 @@ verified_at: 359af055ea7256b95b5e775239c6818724ce7d9e
 - `frontend/components/terminal/TerminalPanel.tsx`。
 
 ## 改它时
+- 工作区临时浮窗固定按钮的 Tooltip 保留键盘焦点提示，但不消费 Escape；由浮窗统一处理关闭。`workspace-resource.browser.test.ts` 在网格和导演布局下验证焦点与 Escape。
 - 加一种 dock 面板：在 `narrator/dock/dock-panel-types.ts` 登记类型，`dock/panels.tsx`（单会话）与 `workspace/panels.tsx`（工作区）各补组件表；要能弹出独立窗口还要让 `window/panel-window.ts` 的描述符与 `StandalonePanelWindow` 认得它。工作区里新增、关闭、拖入面板必须写成员行，`workspace/workspace-membership-wiring.guard.test.ts` 扫源码，漏写会失败。
 - 改 dock 的 WCO 让位：`dockview/dock-wco.test.ts`（linkedom，不用浏览器）、`dock-wco.browser.test.ts`（真实 dockview）与 `lib/wco-pages.browser.test.ts`（真实大纲页路由），后两个跑在真实 Chromium 里（`NF_TEST_CHROMIUM_PATH`）；`wco.css` 里 `.dv-groupview[data-nf-wco-below-controls]` 的规则被 `dock-wco.test.ts` 读源码断言。
 - 改拖放分区或关闭规则：`dockview/drop-intent.test.ts`、`panel-swap.test.ts`、`tab-close.test.ts`、`useDockviewDnd.test.ts`；改布局信封：`narrator-dock-layout.test.ts`、`workspace/dockview-layout.test.ts`，并先读服务端的版本与 409 规则（[工作区布局](../narrator/workspaces.md)），`WORKSPACE_LAYOUT_VERSION` 变了要处理旧信封。

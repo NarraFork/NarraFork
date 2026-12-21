@@ -22,13 +22,10 @@
  */
 
 :root {
-	/*
-	 * Follow the live Mantine surfaces. Pointing these at the slate `--nf-ink-*` /
-	 * `--nf-paper-*` literals would recolor the shell even when the user has not picked
-	 * a palette. A chosen preset rewrites the Mantine variables, so the shell follows.
-	 */
-	--nf-canvas-base: var(--mantine-color-body);
-	--nf-pane-base: var(--mantine-color-default);
+	/* Use the opaque originals, not body/default which are derived from these
+	 * bases below. Referencing the latter here creates a CSS variable cycle. */
+	--nf-canvas-base: var(--mantine-color-surface-page);
+	--nf-pane-base: var(--mantine-color-surface-panel);
 }
 
 :root[data-mantine-color-scheme][data-nf-bg="on"] {

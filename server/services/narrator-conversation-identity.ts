@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { AppError, NotFoundError } from "../lib/errors";
 import {
 	type ContextQuery,
@@ -74,7 +75,13 @@ export function createConversationIdentityStore(
 				expected.revision,
 				...(expected.conversationId === null ? [] : [expected.conversationId]),
 			];
-			if (!postgresClaim) return (await query.get<{ id: string }>(statement, bindings)) !== null;
+			// One autocommit compare-and-set: an attempt that lost the lock changed nothing.
+			if (!postgresClaim)
+				return (
+					(await withRunDbRetry("conversationIdentity.claim", () =>
+						query.get<{ id: string }>(statement, bindings),
+					)) !== null
+				);
 			return postgresClaim(async (tx) => {
 				await tx.get("SELECT id FROM narrators WHERE id = ? FOR NO KEY UPDATE", [narratorId]);
 				return (await tx.get<{ id: string }>(statement, bindings)) !== null;

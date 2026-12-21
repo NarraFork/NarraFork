@@ -208,18 +208,24 @@ export function createModelOptionsFilter(
 		const hasQuery = search.trim().length > 0;
 		const matchesQuery = createModelQueryMatcher(search);
 		const result: ComboboxParsedItem<string>[] = [];
+		let remaining = limit;
 		for (const item of options) {
-			if (result.length >= limit) break;
+			if (remaining <= 0) break;
 			if (!isGroup(item)) {
-				if (!hasQuery || matches(item, undefined, matchesQuery)) result.push(item);
+				if (!hasQuery || matches(item, undefined, matchesQuery)) {
+					result.push(item);
+					remaining--;
+				}
 				continue;
 			}
-			const room = limit - result.length;
 			const group = groupText(item.group);
 			const items: ComboboxItem<string>[] = [];
 			for (const child of item.items) {
-				if (items.length >= room) break;
-				if (!hasQuery || matches(child, group, matchesQuery)) items.push(child);
+				if (remaining <= 0) break;
+				if (!hasQuery || matches(child, group, matchesQuery)) {
+					items.push(child);
+					remaining--;
+				}
 			}
 			if (items.length > 0) result.push({ group: item.group, items });
 		}

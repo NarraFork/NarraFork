@@ -137,8 +137,10 @@ export function SearchFilterBar({
 						leftSection={<IconSearch size={12} />}
 						value={projectFilter}
 						onChange={(e) => setProjectFilter(e.currentTarget.value)}
-						// Menu's own keyboard navigation would swallow typing otherwise.
-						onKeyDown={(e) => e.stopPropagation()}
+						// Keep typing local but let Mantine receive Escape to dismiss the menu.
+						onKeyDown={(event) => {
+							if (event.key !== "Escape") event.stopPropagation();
+						}}
 						aria-label={t("filterProjectSearch")}
 					/>
 				)}

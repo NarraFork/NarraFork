@@ -136,9 +136,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		tool: {
 			toolName: "Recall",
 			descriptionEn:
-				"Find and page saved conversations by title and creation time. Recall saved messages with role/origin filters, paged context and original/tool evidence (current conversation by default).",
-			descriptionZh:
-				"按标题和创建时间分页查找历史会话；按角色/来源检索消息，分页浏览并读取原文或工具证据（默认当前会话）",
+				"Recall recent dialogue or search by topic with context. Find sessions and check original messages or tool calls.",
+			descriptionZh: "回顾最近交流，按关键词找讨论和上下文，也可查找历史会话、核对原话和工具记录。",
 		},
 	},
 	{

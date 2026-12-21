@@ -22,6 +22,7 @@ import {
 } from "../db/postgres-schema";
 import { narratorMessages, narratorTurns } from "../db/schema";
 import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
+import { withRunDbRetry } from "../lib/db-resilience";
 import { DbReadError } from "../lib/db-worker/errors";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -261,18 +262,23 @@ export async function restrictCrossRecallForTurn(
 						)
 						.returning({ id: pgTurns.id })
 				).length
-			: database.db
-					.update(narratorTurns)
-					.set({ usageJson: usage })
-					.where(
-						and(
-							eq(narratorTurns.id, turn.id),
-							eq(narratorTurns.narratorId, narratorId),
-							eq(narratorTurns.status, "running"),
-						),
+			: // One autocommit compare-and-set: an attempt that lost the lock changed nothing.
+				(
+					await withRunDbRetry("restrictCrossRecallForTurn", () =>
+						database.db
+							.update(narratorTurns)
+							.set({ usageJson: usage })
+							.where(
+								and(
+									eq(narratorTurns.id, turn.id),
+									eq(narratorTurns.narratorId, narratorId),
+									eq(narratorTurns.status, "running"),
+								),
+							)
+							.returning({ id: narratorTurns.id })
+							.all(),
 					)
-					.returning({ id: narratorTurns.id })
-					.all().length;
+				).length;
 	if (changed !== 1) throw new Error("Recall scope lost its persisted current turn");
 	turn.crossRecallRestricted = true;
 }

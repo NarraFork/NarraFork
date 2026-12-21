@@ -35,6 +35,7 @@ anchors:
   - frontend/components/outline/fold-controls.ts
   - frontend/components/outline/mindmap/
   - frontend/components/outline/outline-answer-draft.ts
+  - frontend/components/outline/outline-color.browser-fixture.ts
   - frontend/components/outline/outline-dock.browser-fixture.tsx
   - frontend/components/outline/outline-host.tsx
   - frontend/components/outline/outline-icons.ts
@@ -197,7 +198,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 大纲
 

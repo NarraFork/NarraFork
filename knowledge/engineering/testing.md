@@ -6,6 +6,7 @@ anchors:
   - package.json
   - bunfig.toml
   - tests/preload.ts
+  - tests/linkedom-mantine.ts
   - scripts/run-ci-tests.ts
   - scripts/test-database-regression.ts
   - tests/scripts/test-database-regression.test.ts
@@ -49,7 +50,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 测试
 
@@ -86,6 +87,7 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 - `docs/TESTING.md`：补充背景（仅线索，以代码为准）。
 
 ## 改它时
+- `tests/linkedom-mantine.ts` 仅在 `.test.tsx` 补齐 Mantine 10 和 Floating UI 所需的 `:modal`、`HTMLAnchorElement` 与 `navigator.platform`，测试文件结束后还原。模拟 DOM 不能替代真实浏览器的浮层焦点、Escape 和布局检查。
 - 移动或改名被守卫测试用 `readFileSync` / 目录枚举引用的源文件后，必须全仓搜索旧路径字符串：类型检查和构建都不会报错，只有对应 `*.guard.test.ts` 失败。
 - 改 CI 工作流（作业、权限、动作 pin、分片、Chrome 版本、步骤顺序）要同步 `tests/scripts/ci-workflow.test.ts`，它按字符串/结构断言这些；CI 的测试命令参数只允许 `run-ci-tests.ts:buildNativeTestCommand` 认的那一组，加 `--timeout`、重试或改 reporter 路径会被 `ci-workflow.test.ts` / `run-ci-tests` 相关测试拒绝。
 - 改测试环境隔离（HOME、`NARRAFORK_HOME`、settings 快照恢复）动 `tests/preload.ts`，由 `tests/preload-isolation.test.ts` 校验；改库结构时测试库模板会按 `tests/sqlite-template.ts:sqliteTemplateKey` 自动失效重建。

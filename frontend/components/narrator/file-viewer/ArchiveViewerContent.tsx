@@ -174,7 +174,7 @@ export function ArchiveViewerContent({
 	}, [filePath]);
 
 	const renderNode = useCallback(
-		({ node, expanded, elementProps, tree: payloadTree }: RenderTreeNodePayload) => {
+		({ node, expanded, elementProps, store: payloadTree }: RenderTreeNodePayload) => {
 			const props = node.nodeProps as ArchiveNodeProps | undefined;
 			if (props?.truncatedCount != null)
 				return (
@@ -391,7 +391,7 @@ export function ArchiveViewerContent({
 				) : (
 					<Tree
 						data={data}
-						tree={tree}
+						store={tree}
 						levelOffset="md"
 						expandOnClick={false}
 						selectOnClick={false}

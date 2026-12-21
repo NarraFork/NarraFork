@@ -48,7 +48,7 @@ import {
 import { queueContextCharacterRefresh } from "../lib/context-characters";
 import { boundedContextSnapshot } from "../lib/context-usage-snapshot";
 import { updateCustomApiQuotaByPrefix } from "../lib/custom-api-quota-cache";
-import { dbBusyErrorFrom } from "../lib/db-busy";
+import { dbBusyErrorFrom, isDbBusyError } from "../lib/db-busy";
 import { sqliteErrorCode } from "../lib/db-resilience";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -2736,6 +2736,8 @@ export async function processEvent(
 						toolResultPersisted = true;
 					} catch (error) {
 						commitError = error;
+						// The commit already retried lock contention for its whole budget.
+						if (isDbBusyError(error)) break;
 					}
 				}
 				ctx.preparedPlanModeToolCalls?.delete(event.toolUseId);

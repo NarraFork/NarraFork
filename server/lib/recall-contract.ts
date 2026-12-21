@@ -19,8 +19,11 @@ export const RECALL_CONVERSATION_SORTS = ["recent_activity", "created"] as const
 export type RecallConversationSort = (typeof RECALL_CONVERSATION_SORTS)[number];
 export const RECALL_SEARCH_GROUP_BY = ["none", "conversation"] as const;
 export type RecallSearchGroupBy = (typeof RECALL_SEARCH_GROUP_BY)[number];
-export type RecallSort = "relevance" | "newest" | "oldest";
-export type RecallDirection = "older" | "newer" | "around";
+export const RECALL_SEARCH_SORTS = ["relevance", "newest", "oldest"] as const;
+export type RecallSort = (typeof RECALL_SEARCH_SORTS)[number];
+export const RECALL_DIRECTIONS = ["older", "newer", "around"] as const;
+export type RecallDirection = (typeof RECALL_DIRECTIONS)[number];
+export const RECALL_TOOL_PARTS = ["both", "input", "output"] as const;
 
 export const RECALL_LIMITS = {
 	queries: 10,
@@ -116,7 +119,7 @@ export interface RecallToolCallPageInput {
 	toolCallId: string;
 	/** null means a global lookup, after the existing cross-narrator permission check. */
 	narratorId: string | null;
-	part: "both" | "input" | "output";
+	part: (typeof RECALL_TOOL_PARTS)[number];
 	offset: number;
 	maxChars: number;
 }

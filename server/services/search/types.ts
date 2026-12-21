@@ -276,6 +276,9 @@ export interface TimelineSearchQuery {
  */
 export interface RecallSearchQuery {
 	signal?: AbortSignal;
+	/** Scoped dialogue only: search human/unknown user input and assistant replies, not
+	 * tool or reasoning blocks. Older messages can only be classified by their envelope. */
+	dialogue?: boolean;
 	roles?: readonly RecallRole[];
 	origins?: readonly RecallOrigin[];
 	senderKinds?: readonly RecallSenderKind[];

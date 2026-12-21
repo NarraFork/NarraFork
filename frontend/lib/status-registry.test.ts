@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_THEME, getCSSColorVariables } from "@mantine/core";
+import { DEFAULT_THEME, getCSSColorVariables, toRgba } from "@mantine/core";
 import {
 	getEffectiveNarratorDisplay,
 	type NarratorStatus,
@@ -228,11 +228,9 @@ describe("slate is a usable custom theme color", () => {
 	}
 
 	test("the default filled step is a dark shade the accentShade pin avoids", () => {
-		// Mantine's dark primaryShade is 8, so `-filled` lands on slate-8 —
-		// indistinguishable from a dark card. This is why the entry pins a shade.
 		const vars = getCSSColorVariables({ theme, color: "slate", colorScheme: "dark" });
-		expect(vars["--mantine-color-slate-filled"]).toBe("var(--mantine-color-slate-8)");
-		expect(vars["--mantine-color-slate-8"]).toBe("#425572");
+		expect(vars["--mantine-color-slate-filled"]).toBe("var(--mantine-color-slate-7)");
+		expect(vars["--mantine-color-slate-7"]).toBe("#556c8e");
 	});
 });
 
@@ -278,10 +276,11 @@ describe("a reflecting narrator reads as occupied, and not as reasoning", () => 
 		// variable, so the two can silently drift — a stale dot is exactly the kind of
 		// mismatch nothing else would catch. Shade 6 is the step the other alert dots use.
 		const entry = getEffectiveNarratorDisplay("waiting", ["reflecting"]);
-		const expected = DEFAULT_THEME.colors[entry.color as "orange"][6];
+		const expected = DEFAULT_THEME.colors[entry.color][6];
 		const source = await Bun.file(new URL("./favicon.ts", import.meta.url)).text();
 		const dot = /reflecting:\s*"(#[0-9a-fA-F]{6})"/.exec(source)?.[1];
-		expect(dot?.toLowerCase()).toBe(String(expected).toLowerCase());
+		expect(dot).toBeDefined();
+		expect(toRgba(dot as string)).toEqual(toRgba(expected));
 	});
 });
 
