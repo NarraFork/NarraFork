@@ -57,6 +57,7 @@ const {
 	isSameReasoningBlock,
 	processEvent,
 } = await import("../narrator-event-handler");
+const { DbBusyError } = await import("../../lib/db-busy");
 
 type EventHandlerContext = import("../narrator-event-handler").EventHandlerContext;
 
@@ -2543,6 +2544,38 @@ describe("narrator event handler persistence", () => {
 		expect(attempts).toBe(2);
 		expect(discards).toEqual(["tool-row-atomic-failure"]);
 		expect(ctx.preparedPlanModeToolCalls.size).toBe(0);
+	});
+
+	test("EnterPlanMode 提交已用完锁重试预算时不再整体重来", async () => {
+		const ctx = makeSubagentContext();
+		ctx.preparedPlanModeToolCalls = new Map([["atomic-busy", "tool-row-atomic-busy"]]);
+		let attempts = 0;
+		const discards: string[] = [];
+
+		const error = await processEvent(
+			{
+				type: "tool_result",
+				toolUseId: "atomic-busy",
+				toolName: "EnterPlanMode",
+				output: "entered",
+				isError: false,
+			},
+			ctx,
+			{
+				onEnterPlanMode: async () => {
+					attempts += 1;
+					throw new DbBusyError({ operation: "commitPreparedEnterPlanModeResult" });
+				},
+				onEnterPlanModeFailed: async (toolCallId) => {
+					discards.push(toolCallId);
+				},
+			},
+		).catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(CriticalEventPersistenceError);
+		expect((error as CriticalEventPersistenceError).messageCode).toBe("DB_BUSY");
+		expect(attempts).toBe(1);
+		expect(discards).toEqual(["tool-row-atomic-busy"]);
 	});
 });
 

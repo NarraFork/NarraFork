@@ -616,13 +616,15 @@ export async function runAgentLoopUnlocked(
 		if (run) delete run.releasePreparingTarget;
 		// A legitimately admitted run is an explicit recovery from a previous stop.
 		if (!active.abortController.signal.aborted)
-			await withRunDbRetry("runAgentLoop.lastStopReason", () =>
-				db
-					.update(narrators)
+			await withRunDbRetry("runAgentLoop.lastStopReason", () => {
+				// A Stop that landed while a retry waited has recorded its own reason, which a
+				// later agent message reads to decide whether to wake the session: keep it.
+				if (active.abortController.signal.aborted) return;
+				db.update(narrators)
 					.set({ lastStopReason: "normal" })
 					.where(eq(narrators.id, narratorId))
-					.run(),
-			);
+					.run();
+			});
 		// Envelopes link to their exact host-recorded turn, including scheduler scope on replay.
 		const scheduledTaskId = run?.binding?.scheduledTaskId;
 		if (scheduledTaskId && !run?.logicalRunId) throw new Error("Scheduled turn has no logical run");
