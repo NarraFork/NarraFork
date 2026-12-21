@@ -134,7 +134,7 @@ describe("model options filter", () => {
 		expect(search("", 2, filter, options)).toEqual(["other:x", "gemini:a"]);
 		expect(search("gem", 3, filter, options)).toEqual(mantine("gem", 3, options));
 		expect(search("gem", 3, filter, options)).toEqual(["gemini:a", "gemini:b", "gemini:c"]);
-		const reversed = options.toReversed();
+		const reversed = [...options].reverse();
 		expect(search("", 2, filter, reversed)).toEqual(["gemini:a", "gemini:b"]);
 	});
 
