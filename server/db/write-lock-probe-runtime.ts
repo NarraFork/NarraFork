@@ -12,7 +12,12 @@
  * report says so instead.
  */
 import type { Database } from "bun:sqlite";
-import { setDbLockContentionListener, setDbLockHolderSnapshotProvider } from "../lib/db-busy";
+import {
+	type DbLockVerdict,
+	setDbLockContentionListener,
+	setDbLockHolderSnapshotProvider,
+	setDbLockVerdictProvider,
+} from "../lib/db-busy";
 import { logger } from "../lib/logger";
 import { safeSpawn } from "../lib/spawn";
 import {
@@ -21,6 +26,7 @@ import {
 	parseLsofHolders,
 	type WriteLockProbe,
 	type WriteLockProbeReport,
+	type WriteLockProbeSnapshot,
 } from "./write-lock-probe";
 
 /** Kept across `--hot` re-evaluations, so a reload stops the probe it replaces. */
@@ -38,6 +44,44 @@ const LSOF_MAX_OUTPUT_BYTES = 64 * 1024;
 export type HolderLookup =
 	| { readonly status: "found"; readonly processes: readonly DatabaseFileHolder[] }
 	| { readonly status: "not_supported" | "unavailable" };
+
+/** A report older than this is about an earlier episode, not the one a retry is giving up on. */
+const VERDICT_MAX_AGE_MS = 120_000;
+
+/**
+ * Who held the lock for a retry loop that is giving up (`lib/db-resilience.ts`): the running
+ * probe's view so far, or its report if it ended recently. When another program held it, the
+ * other processes are listed, running `lsof` now if the probe has not yet. Undefined when the
+ * probe never saw the lock held.
+ */
+export async function lockVerdict(
+	snapshot: WriteLockProbeSnapshot | undefined,
+	holders: HolderLookup | undefined,
+	lookUp: () => Promise<HolderLookup>,
+): Promise<DbLockVerdict | undefined> {
+	if (!snapshot || !snapshot.observedHeld) return undefined;
+	let holder: DbLockVerdict["holder"];
+	let heldMs: number;
+	if (snapshot.state === "reported") {
+		if (snapshot.endedAgoMs > VERDICT_MAX_AGE_MS || snapshot.holder === "not_observed")
+			return undefined;
+		holder = snapshot.holder;
+		heldMs = snapshot.heldMs;
+	} else {
+		holder = snapshot.inProcessWriters.length > 0 ? "in_process_writer" : "outside_this_process";
+		heldMs = snapshot.sampledMs;
+	}
+	const verdict = { holder, heldMs, inProcessWriters: [...snapshot.inProcessWriters] };
+	if (holder !== "outside_this_process") return verdict;
+	// Cached holders belong to the last report; a running probe's episode needs its own lookup.
+	const lookup = (snapshot.state === "reported" ? holders : undefined) ?? (await lookUp());
+	return lookup.status === "found"
+		? {
+				...verdict,
+				processes: lookup.processes.map(({ pid, command }) => ({ pid, command })),
+			}
+		: verdict;
+}
 
 /** Processes other than this one with the database or its WAL files open. Never throws. */
 export async function findDatabaseFileHolders(dbPath: string): Promise<HolderLookup> {
@@ -97,11 +141,15 @@ export function startWriteLockProbe(connection: () => Database | undefined, dbPa
 		if (!snapshot) return undefined;
 		return { ...snapshot, ...(state.holders ? { otherProcesses: state.holders } : {}) };
 	});
+	setDbLockVerdictProvider(() =>
+		lockVerdict(state.probe.snapshot(), state.holders, () => findDatabaseFileHolders(dbPath)),
+	);
 }
 
 export function stopWriteLockProbe(): void {
 	setDbLockContentionListener(undefined);
 	setDbLockHolderSnapshotProvider(undefined);
+	setDbLockVerdictProvider(undefined);
 	holder[HOT_KEY]?.probe.stop();
 	holder[HOT_KEY] = undefined;
 }

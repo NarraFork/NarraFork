@@ -71,6 +71,7 @@ import {
 	recordAutomaticRepairAttempt,
 	shouldAttemptAutomaticRepair,
 } from "../integrity-state";
+import { installRetryAttemptWait, uninstallRetryAttemptWait } from "../retry-attempt-wait";
 import { runMigrations } from "../run-migrations";
 import { startWalCheckpointer, stopWalCheckpointerNow } from "../wal-checkpointer";
 import { startWriteLockProbe, stopWriteLockProbe } from "../write-lock-probe-runtime";
@@ -354,6 +355,7 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		// its autocheckpoint back, so it is never left with no checkpointer at all.
 		if (options.backgroundCheckpoints) {
 			stopWriteLockProbe();
+			uninstallRetryAttemptWait();
 			stopWalCheckpointerNow();
 		}
 	}
@@ -415,6 +417,9 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 			// After a lock error, log how long the lock stayed held and whether a writer in this
 			// process was busy meanwhile (db/write-lock-probe.ts). Server only, like the checkpointer.
 			startWriteLockProbe(() => state.sqlite, getDbPath());
+			// Retries after the first wait for the lock asynchronously, not on a frozen thread
+			// (db/retry-attempt-wait.ts).
+			installRetryAttemptWait(() => state.sqlite);
 		}
 		return plan;
 	}

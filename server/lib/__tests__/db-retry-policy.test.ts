@@ -19,7 +19,15 @@ import {
 	installImmediateTransactionDefault,
 	withImmediateDrizzleTransactions,
 } from "../../db/immediate-transactions";
-import { currentDbRetryScope, DbBusyError, setDbLockHolderSnapshotProvider } from "../db-busy";
+import { installRetryAttemptWait, uninstallRetryAttemptWait } from "../../db/retry-attempt-wait";
+import {
+	currentDbRetryScope,
+	DbBusyError,
+	getRecentDbBusyGiveUps,
+	resetDbBusyGiveUpsForTests,
+	setDbLockHolderSnapshotProvider,
+	setDbLockVerdictProvider,
+} from "../db-busy";
 import {
 	type DbRetryClock,
 	type DbRetryPolicy,
@@ -486,6 +494,63 @@ describe("writes an agent run waits on", () => {
 		}
 	});
 
+	test("a give-up names who held the lock in the error and keeps it for the diagnostics", async () => {
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		resetDbBusyGiveUpsForTests();
+		setDbLockVerdictProvider(async () => ({
+			holder: "outside_this_process",
+			heldMs: 30_000,
+			inProcessWriters: [],
+			processes: [{ pid: 4242, command: "rsync" }],
+		}));
+		const logs = quietLogs();
+		try {
+			const error = await withRunDbRetry("updateMessageUsage", () => {
+				throw busy();
+			}).catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(DbBusyError);
+			expect(error).toMatchObject({
+				code: "DB_BUSY",
+				statusCode: 503,
+				messageCode: "DB_BUSY_HELD_BY_PROGRAMS",
+				messageParams: { seconds: 30, programs: "rsync (pid 4242)" },
+			});
+			expect((error as Error).message).toContain("rsync (pid 4242)");
+			expect(getRecentDbBusyGiveUps()).toMatchObject([
+				{
+					operation: "updateMessageUsage",
+					budgetMs: RUN_DB_RETRY_POLICY.budgetMs,
+					code: "SQLITE_BUSY",
+					lockHolder: { holder: "outside_this_process", heldMs: 30_000 },
+				},
+			]);
+		} finally {
+			logs.restore();
+			setDbLockVerdictProvider(undefined);
+			resetDbBusyGiveUpsForTests();
+		}
+	});
+
+	test("with no verdict the error stays the plain DB_BUSY sentence", async () => {
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		setDbLockVerdictProvider(async () => {
+			throw new Error("probe failed");
+		});
+		const logs = quietLogs();
+		try {
+			const error = await withRunDbRetry("x", () => {
+				throw busy();
+			}).catch((e: unknown) => e);
+			expect(error).toMatchObject({ messageCode: "DB_BUSY" });
+		} finally {
+			logs.restore();
+			setDbLockVerdictProvider(undefined);
+			resetDbBusyGiveUpsForTests();
+		}
+	});
+
 	test("a policy set for tests also shortens the run budget", async () => {
 		const policy: DbRetryPolicy = { budgetMs: 100, baseDelayMs: 10, maxDelayMs: 50 };
 		const { clock } = fakeClock();
@@ -529,6 +594,59 @@ describe("withRunDbRetry against real contention", () => {
 			other.close();
 			main.close();
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("lock waits of retry attempts", () => {
+	afterEach(() => {
+		uninstallRetryAttemptWait();
+		setDbRetryDefaultsForTests(null);
+	});
+
+	test("attempts after the first run with the short busy_timeout, restored after each", async () => {
+		const db = new Database(":memory:");
+		db.run("PRAGMA busy_timeout = 250");
+		const timeout = () => (db.query("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+		installRetryAttemptWait(() => db);
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		const seen: number[] = [];
+		const logs = quietLogs();
+		try {
+			await withRunDbRetry("x", () => {
+				seen.push(timeout());
+				if (seen.length < 3) throw busy();
+			});
+			expect(seen).toEqual([250, 20, 20]);
+			expect(timeout()).toBe(250);
+		} finally {
+			logs.restore();
+			db.close();
+		}
+	});
+
+	test("after an attempt awaits, other code sees the connection's own wait again", async () => {
+		const db = new Database(":memory:");
+		db.run("PRAGMA busy_timeout = 250");
+		const timeout = () => (db.query("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+		installRetryAttemptWait(() => db);
+		const { clock } = fakeClock();
+		setDbRetryDefaultsForTests({ clock });
+		let attempts = 0;
+		let afterAwait = -1;
+		const logs = quietLogs();
+		try {
+			await withDbRetry(async () => {
+				attempts++;
+				if (attempts === 1) throw busy();
+				await Promise.resolve();
+				afterAwait = timeout();
+			});
+			expect(afterAwait).toBe(250);
+		} finally {
+			logs.restore();
+			db.close();
 		}
 	});
 });

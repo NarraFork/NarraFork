@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 ---
 # 运行与停止
 
@@ -61,7 +61,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - 运行失败兜底：仍处 working/waiting 的叙述者被置回 `idle` 并带 `substatus: ["error"]`（`reportUnsettledRunLoopError`）。
 - 中断收尾：`narrator-session.ts:finalizeInterruptedRun` 调 `updateStatus(..., "idle", { substatus: ["interrupted"], unlessArchived: true, keepIdleError: true })`；已是 `idle` 且带 `error` 的会话保持原样，不改成 interrupted。跳过与写入都以 `updateStatus` 自己在读 Worker 上的观测为准，再在事务里 `assertNarratorRead` 复核，期间被并发改动则抛 `RuntimeReadConflictError` 而不覆盖（`narrator-persistence.ts`；`finalizeInterruptedRun` 只记 warn）。
 - 文本/推理块的落库点是 `block_complete`，不是流式增量：`processEvent` 的 `stream_text` 分支只更新内存快照并广播 `stream_event`；`block_complete` 分支先 `openStep` 保证存在部分消息，再经 `persistContentCheckpoint`（调用 `narratorStore.writeStepItem`）写入 text / reasoning 块。`executeAgentLoop` 里“文本块不在流式期间增量落库、只在内存里等到回合末”的注释已过时，以此为准。
-- 中断后的排空：`config.signal` 已 abort 时，executor 仍继续处理 `tool_result`、`block_complete`、`error` 三类事件，其余事件丢弃（`executeAgentLoop`）；`block_complete` / `assistant_message` 处理抛错则升级为 `CriticalEventPersistenceError` 中止循环，其他事件只记日志（`tool_result` 失败另向前端发 `warning`）。原因是锁冲突（`DbBusyError` 或原始锁错误）时，这个错误带 `messageCode: "DB_BUSY"`、文字是目录句子，`warning` 也改发 `DB_BUSY` 的 catalog_error 串（`narrator-event-handler.ts`、`narrator-executor.ts`，`narrator-executor.test.ts` 的 database lock contention 用例）。
+- 中断后的排空：`config.signal` 已 abort 时，executor 仍继续处理 `tool_result`、`block_complete`、`error` 三类事件，其余事件丢弃（`executeAgentLoop`）；`block_complete` / `assistant_message` 处理抛错则升级为 `CriticalEventPersistenceError` 中止循环，其他事件只记日志（`tool_result` 失败另向前端发 `warning`）。原因是锁冲突（`DbBusyError` 或原始锁错误）时，这个错误照搬 `DbBusyError` 的 `messageCode`（`DB_BUSY` 或写明占锁者的 `DB_BUSY_HELD_*`）和参数、文字是目录句子，`warning` 也改发 `DB_BUSY` 的 catalog_error 串（`narrator-event-handler.ts`、`narrator-executor.ts`，`narrator-executor.test.ts` 的 database lock contention 用例）。
 - 删除（`narrator-service.ts:remove`）是墓碑：一个短事务停掉为它运行的东西（终端行、后台任务、缓冲输入、网关映射、团队、通讯关系、工作区面板），把主会话分叉脱钩、子代理先一并删除，清掉唯一键（handle、modeltrace_key、oauth_provision_key），写 `narrators.deleted_at` 后返回；随后发 `narrator:deleted`。跑在执行器会话里的终端，停止记录在同一事务里写入、提交后送达，shell 不会在行删掉后无人管理（见[终端运行时](../../platform/terminal.md)）。
 - 墓碑之后对所有读者都不存在：ACL（`canReadNarrator`/`canWriteNarrator`/`judgeNarratorAccessBatch`，管理员也拒绝）、列表谓词 `narratorReadableWhere`（管理员只剩墓碑过滤）、原始 SQL 可读片段、搜索范围、`getById`/`getColumns`/`getByHandle`/`listNamed`。所以不能再打开、分叉、订阅或收消息。
 - 历史由 `narrator-purge.ts` 在后台删：每个事务最多 250 行且超过 50ms 即停（至少推进一步），之后暂停 3 倍耗时；顺序为：继承其 ref 的活会话先物化（`materializeChildrenOf`）→ 自己的 ref → 自己的 `api_requests` → 自己拥有的消息（还有别人读的移交给读者，优先活会话，工具行一起移、不带执行权；没人读的连工具行、块一起删）→ 其余子表 → 最后一个小事务删行。子会话先清；每步都只处理剩下的行，所以重启后从启动扫描（`recoverNarratorPurge`）和每 10 分钟的重扫接着做。测试里不自动跑，用 `drainNarratorPurge`。

@@ -1,0 +1,54 @@
+/**
+ * What Settings > Storage shows and copies about SQLite write-lock contention
+ * (`GET /api/storage/database/lock-diagnostics`, `server/services/database-lock-diagnostics.ts`).
+ *
+ * It is meant to be pasted into a bug report, so it holds internal operation names, timings,
+ * SQLite codes and, for other processes that had the database open, their pids and command names.
+ * Never paths, statements, parameters or driver text.
+ */
+
+/** Who held the write lock when a retry loop gave up, as the write-lock probe saw it. */
+export interface DatabaseLockVerdict {
+	readonly holder: "outside_this_process" | "in_process_writer";
+	readonly heldMs: number;
+	readonly inProcessWriters: readonly string[];
+	readonly processes?: readonly { readonly pid: number; readonly command: string }[];
+}
+
+export interface DatabaseLockGiveUp {
+	/** Epoch ms. */
+	readonly at: number;
+	readonly operation: string;
+	readonly attempts: number;
+	readonly elapsedMs: number;
+	readonly budgetMs: number;
+	readonly code: string;
+	readonly lockHolder?: DatabaseLockVerdict;
+}
+
+export interface DatabaseLockErrorStat {
+	readonly source: string;
+	readonly site: string;
+	readonly code: string;
+	readonly count: number;
+	readonly lastAt: number;
+	readonly maxWaitMs: number | null;
+}
+
+export interface DatabaseLockDiagnostics {
+	/** Epoch ms. */
+	readonly generatedAt: number;
+	readonly appVersion: string;
+	readonly platform: string;
+	readonly arch: string;
+	readonly pid: number;
+	readonly backend: "sqlite" | "postgres";
+	/** The main connection's lock waits: the first attempt, and every retry after it. */
+	readonly busyTimeoutMs: { readonly firstAttempt: number; readonly retryAttempt: number };
+	/** The write-lock probe's running or latest verdict, null when it never ran. */
+	readonly probe: Record<string, unknown> | null;
+	/** Retry loops that ran out of time since the server started, newest first (at most 20). */
+	readonly recentGiveUps: readonly DatabaseLockGiveUp[];
+	/** Lock errors no retry handled since the server started, most frequent first. */
+	readonly lockErrorsOutsideRetry: readonly DatabaseLockErrorStat[];
+}
