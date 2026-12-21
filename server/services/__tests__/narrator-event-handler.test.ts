@@ -2573,7 +2573,7 @@ describe("narrator event handler persistence", () => {
 		).catch((caught: unknown) => caught);
 
 		expect(error).toBeInstanceOf(CriticalEventPersistenceError);
-		expect((error as CriticalEventPersistenceError).messageCode).toBe("DB_BUSY");
+		expect((error as { messageCode?: string }).messageCode).toBe("DB_BUSY");
 		expect(attempts).toBe(1);
 		expect(discards).toEqual(["tool-row-atomic-busy"]);
 	});
