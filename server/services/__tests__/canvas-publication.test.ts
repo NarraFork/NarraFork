@@ -222,7 +222,7 @@ test("a conditional private preview publishes before 304, reports a failed write
 			},
 		}),
 	});
-	const write = spyOn(store, "publishSnapshot").mockRejectedValueOnce(
+	const write = spyOn(store, "stageSnapshot").mockRejectedValueOnce(
 		new Error("failed publication"),
 	);
 	try {

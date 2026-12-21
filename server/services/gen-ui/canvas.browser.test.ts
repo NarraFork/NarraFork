@@ -88,6 +88,12 @@ browserTests("isolated Canvas actions", () => {
 		browser = await puppeteer.launch({
 			executablePath,
 			headless: true,
+			// Match the CI Chrome probe only for this in-memory fixture on hosted Linux.
+			// The production capture service never runs user content with these flags.
+			args:
+				process.env.GITHUB_ACTIONS === "true" && process.platform === "linux"
+					? ["--no-sandbox", "--disable-setuid-sandbox"]
+					: [],
 			env: browserLaunchEnvironment(),
 		});
 		page = await browser.newPage();
