@@ -109,6 +109,46 @@ describe("DbBusyError", () => {
 		expect(Object.keys(error)).not.toContain("cause");
 	});
 
+	test("the probe's verdict picks the wording; the behaviour code stays DB_BUSY", () => {
+		const held = (lockHolder: ConstructorParameters<typeof DbBusyError>[0]) =>
+			new DbBusyError(lockHolder);
+		const programs = held({
+			lockHolder: {
+				holder: "outside_this_process",
+				heldMs: 31_400,
+				inProcessWriters: [],
+				processes: [
+					{ pid: 11, command: "rsync" },
+					{ pid: 12, command: "narrafork" },
+				],
+			},
+		});
+		expect(programs).toMatchObject({
+			code: "DB_BUSY",
+			statusCode: 503,
+			messageCode: "DB_BUSY_HELD_BY_PROGRAMS",
+			messageParams: { seconds: 31, programs: "rsync (pid 11), narrafork (pid 12)" },
+		});
+		expect(programs.message).toContain("about 31 s");
+		expect(
+			held({
+				lockHolder: { holder: "outside_this_process", heldMs: 1_240, inProcessWriters: [] },
+			}),
+		).toMatchObject({ messageCode: "DB_BUSY_HELD_OUTSIDE", messageParams: { seconds: 1.2 } });
+		expect(
+			held({
+				lockHolder: {
+					holder: "in_process_writer",
+					heldMs: 9_000,
+					inProcessWriters: ["token-recalculation"],
+				},
+			}),
+		).toMatchObject({
+			messageCode: "DB_BUSY_HELD_IN_PROCESS",
+			messageParams: { seconds: 9, writers: "token-recalculation" },
+		});
+	});
+
 	test("dbBusyErrorFrom passes a DbBusyError through and wraps only lock errors", () => {
 		const typed = new DbBusyError();
 		expect(dbBusyErrorFrom(typed, "http")).toBe(typed);

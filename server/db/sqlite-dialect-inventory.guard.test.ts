@@ -434,6 +434,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"wires the SQLite write-lock probe to the main connection and the lock-error notices",
 	],
 	[
+		"server/db/retry-attempt-wait.ts",
+		"shortens the main SQLite connection's `busy_timeout` for lock-retry attempts after the first; a server-managed engine has no synchronous lock wait on the JS thread",
+	],
+	[
 		"server/db/wal-checkpoint-loop.ts",
 		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
 	],
@@ -515,6 +519,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
 	"server/db/write-lock-probe.ts": ["driver", "pragma"],
 	"server/db/write-lock-probe-runtime.ts": ["driver"],
+	"server/db/retry-attempt-wait.ts": ["pragma"],
 	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/offline-connection.ts": ["connectionModule"],

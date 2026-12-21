@@ -3737,7 +3737,8 @@ const sqliteNarratorPersistence = {
 					lastMessageAt: now,
 					updatedAt: now,
 				})
-				.where(eq(narrators.id, narratorId)),
+				.where(eq(narrators.id, narratorId))
+				.run(),
 		);
 	},
 
@@ -4640,7 +4641,8 @@ const sqliteNarratorPersistence = {
 						inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
 					),
 				)
-				.returning({ id: narratorToolCalls.id }),
+				.returning({ id: narratorToolCalls.id })
+				.all(),
 		);
 		if (claimed.length !== 1)
 			throw new ValidationError("Tool attempt has already started or is no longer executable");
