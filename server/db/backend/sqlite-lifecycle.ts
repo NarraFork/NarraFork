@@ -414,7 +414,7 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 			startWalCheckpointer({ dbPath: getDbPath(), connection: () => state.sqlite });
 			// After a lock error, log how long the lock stayed held and whether a writer in this
 			// process was busy meanwhile (db/write-lock-probe.ts). Server only, like the checkpointer.
-			startWriteLockProbe(() => state.sqlite);
+			startWriteLockProbe(() => state.sqlite, getDbPath());
 		}
 		return plan;
 	}

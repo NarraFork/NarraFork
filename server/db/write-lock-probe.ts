@@ -148,9 +148,23 @@ export interface WriteLockProbeOptions {
 	readonly clearTimer?: (timer: unknown) => void;
 }
 
+/** What the probe knows now: the probe in progress, or the last report and how long ago. */
+export type WriteLockProbeSnapshot =
+	| {
+			readonly state: "sampling";
+			readonly sampledMs: number;
+			readonly samples: number;
+			readonly observedHeld: boolean;
+			readonly triggers: readonly string[];
+			readonly inProcessWriters: readonly string[];
+	  }
+	| (WriteLockProbeReport & { readonly state: "reported"; readonly endedAgoMs: number });
+
 export interface WriteLockProbe {
 	/** A write failed on the lock: start a probe unless one runs or the cooldown holds. */
 	notice(operation: string): void;
+	/** Undefined until the first probe starts. */
+	snapshot(): WriteLockProbeSnapshot | undefined;
 	/** Drop a running probe without reporting it (shutdown). */
 	stop(): void;
 	readonly running: boolean;
@@ -192,6 +206,7 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 
 	let running: ProbeRun | undefined;
 	let lastEndedAt = Number.NEGATIVE_INFINITY;
+	let lastReport: WriteLockProbeReport | undefined;
 
 	function finish(outcome: WriteLockProbeReport["outcome"], error?: unknown): void {
 		const state = running;
@@ -215,6 +230,7 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 					: "not_observed",
 			...(error === undefined ? {} : { error: errorLabel(error) }),
 		};
+		lastReport = report;
 		try {
 			options.report(report);
 		} catch {
@@ -284,6 +300,22 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 				// Diagnostics never throw.
 			}
 		},
+		snapshot() {
+			const state = running;
+			if (state) {
+				const writers = new Set([...state.writers, ...activeDbWriters()]);
+				return {
+					state: "sampling",
+					sampledMs: Math.round(now() - state.startedAt),
+					samples: state.samples,
+					observedHeld: state.observedHeld,
+					triggers: [...state.triggers],
+					inProcessWriters: [...writers].sort(),
+				};
+			}
+			if (!lastReport) return undefined;
+			return { ...lastReport, state: "reported", endedAgoMs: Math.round(now() - lastEndedAt) };
+		},
 		stop() {
 			if (running?.timer !== undefined) clearTimer(running.timer);
 			running = undefined;
@@ -292,4 +324,36 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 			return running !== undefined;
 		},
 	};
+}
+
+// ─── Other processes with the database open ──────────────────────────────────
+
+/** A process that has the database file open, from `lsof`. */
+export interface DatabaseFileHolder {
+	readonly pid: number;
+	/** The process's command name (at most 64 characters), never its arguments. */
+	readonly command: string;
+}
+
+/** Most processes one report names. */
+const MAX_HOLDERS = 16;
+
+/**
+ * Parse `lsof -F pc` output: a `p<pid>` line opens each process, a `c<command>` line names it.
+ * This process is left out, and so is anything that is not a well-formed pid.
+ */
+export function parseLsofHolders(output: string, ownPid: number): DatabaseFileHolder[] {
+	const holders = new Map<number, string>();
+	let pid: number | undefined;
+	for (const line of output.split("\n")) {
+		if (line.startsWith("p")) {
+			const value = Number(line.slice(1));
+			pid = Number.isSafeInteger(value) && value > 0 && value !== ownPid ? value : undefined;
+			if (pid !== undefined && !holders.has(pid) && holders.size < MAX_HOLDERS)
+				holders.set(pid, "");
+		} else if (line.startsWith("c") && pid !== undefined && holders.has(pid)) {
+			holders.set(pid, line.slice(1).slice(0, 64));
+		}
+	}
+	return [...holders].map(([holderPid, command]) => ({ pid: holderPid, command }));
 }

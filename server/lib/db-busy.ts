@@ -134,6 +134,27 @@ export function setDbLockContentionListener(
 	contentionListener = listener;
 }
 
+let holderSnapshot: (() => Record<string, unknown> | undefined) | undefined;
+
+/**
+ * Install (or with undefined, remove) what {@link dbLockHolderSnapshot} reads: the write-lock
+ * probe's current or latest verdict (`db/write-lock-probe-runtime.ts`).
+ */
+export function setDbLockHolderSnapshotProvider(
+	provider: (() => Record<string, unknown> | undefined) | undefined,
+): void {
+	holderSnapshot = provider;
+}
+
+/** Who held the write lock, as far as the probe knows now; undefined when it knows nothing. */
+export function dbLockHolderSnapshot(): Record<string, unknown> | undefined {
+	try {
+		return holderSnapshot?.();
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * A write lost the lock: `withDbRetry` calls this for each failed attempt, and
  * {@link recordDbLockError} for each lock error outside a retry loop. Never throws.

@@ -17,6 +17,7 @@ import {
 } from "../../lib/agent/sender-projection";
 import type { ToolCallBinding } from "../../lib/agent/types";
 import { validatePersistedComposerDocument } from "../../lib/composer-document";
+import { withRunDbRetry } from "../../lib/db-resilience";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
@@ -787,8 +788,13 @@ export async function claimInboxHead(
 		const eligible = (row: InboxEligibleHead) =>
 			!(row.kind === "user_input" && isBufferConsumptionHeld(narratorId)) && accepts(row);
 		const port = getRuntimeQueuePort();
-		if (port) return port.mailbox.claimEligibleHead(narratorId, claimOwner, eligible);
-		return runtimeInbox.claimEligibleHead(narratorId, claimOwner, eligible);
+		// One atomic claim section, retried as a unit: an attempt that lost the lock claimed
+		// nothing, and the run waits on this claim for its next input.
+		return withRunDbRetry("claimInboxHead", () =>
+			port
+				? port.mailbox.claimEligibleHead(narratorId, claimOwner, eligible)
+				: runtimeInbox.claimEligibleHead(narratorId, claimOwner, eligible),
+		);
 	});
 }
 /**

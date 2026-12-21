@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
 	activeDbWriters,
 	createWriteLockProbe,
+	parseLsofHolders,
 	resetDbWritersForTests,
 	sampleWriteLock,
 	trackDbWriter,
@@ -238,5 +239,63 @@ describe("trackDbWriter", () => {
 		b();
 		c();
 		expect(activeDbWriters()).toEqual([]);
+	});
+});
+
+describe("snapshot", () => {
+	test("nothing before the first probe; the running probe; then the last report", async () => {
+		other.run("BEGIN IMMEDIATE");
+		const reports: WriteLockProbeReport[] = [];
+		const probe = createWriteLockProbe({
+			connection: () => main,
+			report: (report) => reports.push(report),
+			intervalMs: 5,
+			maxMs: 2_000,
+		});
+		expect(probe.snapshot()).toBeUndefined();
+		probe.notice("updateToolCallResult");
+		await Bun.sleep(30);
+		expect(probe.snapshot()).toMatchObject({
+			state: "sampling",
+			observedHeld: true,
+			triggers: ["updateToolCallResult"],
+			inProcessWriters: [],
+		});
+		other.run("ROLLBACK");
+		await Bun.sleep(30);
+		expect(reports).toHaveLength(1);
+		const after = probe.snapshot();
+		expect(after).toMatchObject({
+			state: "reported",
+			outcome: "released",
+			holder: "outside_this_process",
+		});
+		expect(after?.state === "reported" && after.endedAgoMs).toBeGreaterThanOrEqual(0);
+	});
+});
+
+describe("parseLsofHolders", () => {
+	test("pids and command names, without this process, duplicates or malformed pids", () => {
+		const output = [
+			"p100",
+			"csqlite3",
+			"p200",
+			"cnarrafork",
+			"p100",
+			"csqlite3",
+			"p42",
+			"cthis-process",
+			"pabc",
+			"cbroken",
+			"p300",
+			`c${"x".repeat(100)}`,
+			"",
+		].join("\n");
+		expect(parseLsofHolders(output, 42)).toEqual([
+			{ pid: 100, command: "sqlite3" },
+			{ pid: 200, command: "narrafork" },
+			{ pid: 300, command: "x".repeat(64) },
+		]);
+		expect(parseLsofHolders("", 1)).toEqual([]);
 	});
 });
