@@ -26,6 +26,8 @@ import i18next from "i18next";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import { asyncQuestionDetailKey } from "../../../hooks/useAsyncQuestions";
+import { confirmAuthUser, setToken } from "../../../lib/api/client";
 import { mantineTheme } from "../../../lib/mantine-theme";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
 import commonEn from "../../../locales/en/common.json";
@@ -367,10 +369,16 @@ export async function asyncQuestion(
 		defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
 	});
 	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
-	queryClient.setQueryData(["async-question-detail", question.narratorId, question.id], {
-		pages: [{ question, canAct: true, supplements: [] }],
-		pageParams: [undefined],
-	});
+	const userId = "question-reader";
+	const generation = setToken("permission-textarea-fixture");
+	confirmAuthUser(generation, userId);
+	queryClient.setQueryData(
+		asyncQuestionDetailKey(question.narratorId, question.id, userId, generation),
+		{
+			pages: [{ question, canAct: true, supplements: [] }],
+			pageParams: [undefined],
+		},
+	);
 	flushSync(() =>
 		mounted.render(
 			<I18nextProvider i18n={instance}>
