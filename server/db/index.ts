@@ -44,6 +44,7 @@ import { acquireInstanceLock, releaseInstanceLock } from "../lib/instance-lock";
 import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { settings } from "../lib/settings";
+import { instrumentConnectionsForObserver } from "../lib/sql-trace";
 import type { DatabaseMaintenancePort } from "./backend/maintenance-port";
 import { createSqliteLifecycle, type SqliteLifecycle } from "./backend/sqlite-lifecycle";
 import { createSqliteMaintenance } from "./backend/sqlite-maintenance";
@@ -137,6 +138,9 @@ if (databaseConfig.backend === "postgres") {
 				`is SQLite; the URL is ignored. Set NF_DATABASE_BACKEND=postgres to opt in.`,
 		);
 	}
+	// The main-thread profiler charges statements to the request or run that issued them; its
+	// timing wrapper can only be installed as a connection opens.
+	if (settings.diagnostics?.mainThreadProfiler?.enabled) instrumentConnectionsForObserver();
 	const lifecycle = createSqliteLifecycle({
 		applyDataBackfills: applySqliteDataBackfills,
 		// WAL checkpoints run on a background thread instead of inside ordinary commits
