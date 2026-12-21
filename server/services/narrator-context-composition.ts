@@ -78,19 +78,19 @@ function compositionOf(
 
 /** Dependency injection keeps tests on disposable SQLite schemas. */
 export function createContextCharacterService(database: Database) {
-	return createContextCharacterServiceFromQuery(
-		sqliteContextQuery(database),
-		workerReadContextQuery(database),
+	return createContextCharacterServiceFromQuery(sqliteContextQuery(database), (signal) =>
+		workerReadContextQuery(database, signal),
 	);
 }
 
 /**
- * `viewerQuery` serves the viewer's reads ({@link get}, {@link liveCharacters}); the run
- * path keeps `query`, since it pins what the provider request was built from.
+ * `viewerQueryFor` serves the viewer's reads ({@link get}, {@link liveCharacters}), with
+ * the caller's cancellation; the run path keeps `query`, since it pins what the provider
+ * request was built from.
  */
 export function createContextCharacterServiceFromQuery(
 	query: ContextQuery,
-	viewerQuery: ContextQuery = query,
+	viewerQueryFor: (signal?: AbortSignal) => ContextQuery = () => query,
 ) {
 	const usageBlob = narratorContextBlobSelectSql(["contextUsageSnapshotJson"]);
 	const metadata = async (id: string, source: ContextQuery = query) => {
@@ -376,6 +376,7 @@ export function createContextCharacterServiceFromQuery(
 			checkEmptyStats?: (messageIds: string[]) => Promise<void>,
 		) {
 			signal?.throwIfAborted();
+			const viewerQuery = viewerQueryFor(signal);
 			const meta = await metadata(id, viewerQuery);
 			if (!meta) throw new NotFoundError("Narrator", id);
 			const history = await historySegments(
@@ -396,6 +397,7 @@ export function createContextCharacterServiceFromQuery(
 		},
 		async get(id: string, signal?: AbortSignal): Promise<ContextComposition> {
 			signal?.throwIfAborted();
+			const viewerQuery = viewerQueryFor(signal);
 			const meta = await metadata(id, viewerQuery);
 			if (!meta) throw new NotFoundError("Narrator", id);
 			// A held snapshot is newer than the column; read it as the column would hold it.
@@ -421,13 +423,7 @@ export function createContextCharacterServiceFromQuery(
 					};
 				}
 			}
-			const history = await historySegments(
-				id,
-				placementOf(meta),
-				signal,
-				undefined,
-				viewerQuery,
-			);
+			const history = await historySegments(id, placementOf(meta), signal, undefined, viewerQuery);
 			const segments = liveSegments(meta, history.segments);
 			const totals = groupContextSegments(segments);
 			return {

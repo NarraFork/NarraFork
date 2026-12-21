@@ -48,33 +48,23 @@ export function sqliteContextQuery(database: Database): ContextQuery {
 /**
  * Reads in a database worker, writes on the main connection. For viewer reads such as
  * the context composition endpoint, whose history walk ran its SQL on the server's
- * main thread while the page polled it. A full worker queue falls back to the main
- * connection, as before, so the page keeps answering.
+ * main thread while the page polled it. A worker that cannot take the read fails it:
+ * it never runs on the main connection instead. `signal` cancels a queued or running read.
  */
-export function workerReadContextQuery(database: Database): ContextQuery {
+export function workerReadContextQuery(database: Database, signal?: AbortSignal): ContextQuery {
 	const main = sqliteContextQuery(database);
-	const rows = async <T>(sql: string, bindings: readonly SQLQueryBindings[], maxRows?: number) => {
-		try {
-			return await readNativeRows<T>(database, sql, bindings as readonly ReadBind[], {
-				timeoutMs: 30_000,
-				...(maxRows ? { maxRows } : {}),
-			});
-		} catch (error) {
-			const code = (error as { code?: unknown } | null)?.code;
-			if (code === "DB_READ_OVERLOADED" || code === "DB_READ_TASK_OVERLOADED")
-				return main.all<T>(sql, bindings);
-			throw error;
-		}
-	};
+	const rows = <T>(sql: string, bindings: readonly SQLQueryBindings[]) =>
+		readNativeRows<T>(database, sql, bindings as readonly ReadBind[], {
+			timeoutMs: 30_000,
+			...(signal ? { signal } : {}),
+		});
 	return {
 		...main,
 		async get<T>(sql: string, bindings: readonly SQLQueryBindings[]) {
 			const [row] = await rows<T>(sql, bindings);
 			return row ?? null;
 		},
-		async all<T>(sql: string, bindings: readonly SQLQueryBindings[]) {
-			return rows<T>(sql, bindings);
-		},
+		all: rows,
 	};
 }
 
