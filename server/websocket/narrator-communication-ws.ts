@@ -1,10 +1,10 @@
 import {
+	COMMUNICATION_LIMITS as limits,
 	type CommunicationClientMessage,
 	type CommunicationScope,
 	type CommunicationServerMessage,
 	type CommunicationTopology,
 	diffCommunicationTopology,
-	COMMUNICATION_LIMITS as limits,
 } from "@shared/narrator-communication";
 import { eventBus, type NarraForkEvent } from "../lib/event-bus";
 import { hotOnce, hotSafe } from "../lib/hot-safe";

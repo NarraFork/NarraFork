@@ -5,7 +5,7 @@
 import { Box, Text } from "@mantine/core";
 import type { TeamWorkDiffStat } from "@shared/project-teams";
 import type { CSSProperties } from "react";
-import { type RowTone, type StatusTone, showsStat } from "./team-page-model";
+import { type RowTone, showsStat, type StatusTone } from "./team-page-model";
 import { TEAM_ATTENTION_COLOR, TEAM_ATTENTION_TEXT } from "./team-session-context";
 
 /** 「等你处理」's amber: the page's only saturated colour. */

@@ -32,12 +32,10 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { settings } = await import("../../lib/settings");
 const executor = await import("../narrator-executor");
-const { controlRun, startNarratorRun, stopNarratorRunAdmission } = await import(
-	"../agent-runtime/run"
-);
-const { getExecutionOwner, getRunControl, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { controlRun, startNarratorRun, stopNarratorRunAdmission } =
+	await import("../agent-runtime/run");
+const { getExecutionOwner, getRunControl, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
 const session = await import("../narrator-session");
 const { backgroundTaskService } = await import("../background-task-service");

@@ -90,6 +90,8 @@ function bodyIsEmpty(body: string): boolean {
 export function parseReasoningSegments(
 	text: string,
 	onBodyParagraph?: (step: number, bodyStart: number, runStart: number, length: number) => void,
+	/** Source offset of each step, including title-only steps without a body. */
+	onStepStart?: (runStart: number) => void,
 ): ReasoningSegment[] {
 	if (!text) return [];
 	// Split on blank lines (two-or-more consecutive newlines, tolerating CRLF
@@ -116,7 +118,8 @@ export function parseReasoningSegments(
 		segments.push({ title: currentTitle, body, isEmpty: bodyIsEmpty(body) });
 	};
 
-	const openStep = (title: string | null) => {
+	const openStep = (title: string | null, runStart: number) => {
+		onStepStart?.(runStart);
 		currentTitle = title;
 		currentBody = [];
 		currentBodyLength = 0;
@@ -132,13 +135,13 @@ export function parseReasoningSegments(
 	};
 
 	for (const paragraph of paragraphs) {
-		const runStart = onBodyParagraph ? text.indexOf(paragraph, runCursor) : 0;
+		const runStart = onBodyParagraph || onStepStart ? text.indexOf(paragraph, runCursor) : 0;
 		runCursor = runStart + paragraph.length;
 		const titleSplit = splitBoldTitle(paragraph);
 		if (titleSplit) {
 			flush();
 			const rest = titleSplit.rest.trim();
-			openStep(titleSplit.title);
+			openStep(titleSplit.title, runStart);
 			if (rest.length) appendBody(rest, runStart + paragraph.length - rest.length);
 			continue;
 		}
@@ -149,12 +152,12 @@ export function parseReasoningSegments(
 		}
 		// Real content paragraph.
 		if (!started) {
-			openStep(null);
+			openStep(null, runStart);
 		} else if (sealed) {
 			// The previous step was sealed by a placeholder — begin a new
 			// untitled step rather than appending to a title-only header.
 			flush();
-			openStep(null);
+			openStep(null, runStart);
 		}
 		appendBody(paragraph, runStart);
 	}

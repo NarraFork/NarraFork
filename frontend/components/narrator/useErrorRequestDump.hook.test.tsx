@@ -8,7 +8,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import * as downloads from "../../lib/file-download";
 import en from "../../locales/en/narrator.json";
 import { useErrorRequestDump } from "./useErrorRequestDump";
@@ -219,87 +219,91 @@ describe("useErrorRequestDump mounted lifecycle", () => {
 		expect(notify).not.toHaveBeenCalled();
 	});
 
-	test.each(
-		stages,
-	)("cancel aborts immediately while %s is pending and ignores a late resolution", async (stage) => {
-		const settle = deferStage(stage);
-		await render();
-		await start();
-		const signal = get.mock.calls[0]?.[2];
-		expect(signal).toBeInstanceOf(AbortSignal);
-		expect(busy()).toBe("request-one");
-		await act(async () => {
-			hook.cancel();
-			expect(signal?.aborted).toBe(true);
-		});
-		await flush();
-		expect(busy()).toBe("idle");
-		const saves = save.mock.calls.length;
-		const downloads = download.mock.calls.length;
-		await act(async () => settle("resolve"));
-		await flush();
-		expect(save).toHaveBeenCalledTimes(saves);
-		expect(download).toHaveBeenCalledTimes(downloads);
-		expect(browserDownload).not.toHaveBeenCalled();
-		expect(notify).not.toHaveBeenCalled();
-		expect(invalidate).not.toHaveBeenCalled();
-	});
+	test.each(stages)(
+		"cancel aborts immediately while %s is pending and ignores a late resolution",
+		async (stage) => {
+			const settle = deferStage(stage);
+			await render();
+			await start();
+			const signal = get.mock.calls[0]?.[2];
+			expect(signal).toBeInstanceOf(AbortSignal);
+			expect(busy()).toBe("request-one");
+			await act(async () => {
+				hook.cancel();
+				expect(signal?.aborted).toBe(true);
+			});
+			await flush();
+			expect(busy()).toBe("idle");
+			const saves = save.mock.calls.length;
+			const downloads = download.mock.calls.length;
+			await act(async () => settle("resolve"));
+			await flush();
+			expect(save).toHaveBeenCalledTimes(saves);
+			expect(download).toHaveBeenCalledTimes(downloads);
+			expect(browserDownload).not.toHaveBeenCalled();
+			expect(notify).not.toHaveBeenCalled();
+			expect(invalidate).not.toHaveBeenCalled();
+		},
+	);
 
 	for (const transition of ["switch", "unmount"] as const) {
 		for (const settlement of ["resolve", "reject"] as const) {
-			test.each(
-				stages,
-			)(`${transition} during %s prevents stale ${settlement} effects and preserves a new download`, async (stage) => {
-				const settleOld = deferStage(stage);
-				await render();
-				await start();
-				const oldSignal = get.mock.calls[0]?.[2];
-				if (transition === "unmount") await render("narrator-one", false);
-				await render("narrator-two");
-				expect(oldSignal?.aborted).toBe(true);
-				expect(busy()).toBe("idle");
-				const latest = Promise.withResolvers<{ blob: Blob; fileName: string }>();
-				download.mockReturnValueOnce(latest.promise);
-				await start("request-two");
-				expect(get).toHaveBeenLastCalledWith(
-					"narrator-two",
-					"request-two",
-					expect.any(AbortSignal),
-				);
-				expect(save).toHaveBeenLastCalledWith(
-					"narrator-two",
-					"request-two",
-					expect.any(AbortSignal),
-				);
-				expect(download).toHaveBeenLastCalledWith(
-					"narrator-two",
-					"save-narrator-two-request-two",
-					expect.any(AbortSignal),
-				);
-				const latestSignal = get.mock.calls[1]?.[2];
-				expect(busy()).toBe("request-two");
-				const saves = save.mock.calls.length;
-				const downloads = download.mock.calls.length;
-				await act(async () => settleOld(settlement));
-				await flush();
-				expect(browserDownload).not.toHaveBeenCalled();
-				expect(notify).not.toHaveBeenCalled();
-				expect(invalidate).not.toHaveBeenCalled();
-				expect(save).toHaveBeenCalledTimes(saves);
-				expect(download).toHaveBeenCalledTimes(downloads);
-				expect(latestSignal?.aborted).toBe(false);
-				expect(busy()).toBe("request-two");
-				await act(async () => latest.resolve({ blob: new Blob(["NEW ZIP"]), fileName: "new.zip" }));
-				await flush();
-				expect(browserDownload).toHaveBeenCalledTimes(1);
-				expect(browserDownload).toHaveBeenCalledWith(expect.any(Blob), "new.zip");
-				expect(invalidate).toHaveBeenCalledTimes(1);
-				expect(invalidate).toHaveBeenCalledWith({
-					queryKey: ["request-recordings", "narrator-two"],
-				});
-				expect(busy()).toBe("idle");
-				expect(notify).not.toHaveBeenCalled();
-			});
+			test.each(stages)(
+				`${transition} during %s prevents stale ${settlement} effects and preserves a new download`,
+				async (stage) => {
+					const settleOld = deferStage(stage);
+					await render();
+					await start();
+					const oldSignal = get.mock.calls[0]?.[2];
+					if (transition === "unmount") await render("narrator-one", false);
+					await render("narrator-two");
+					expect(oldSignal?.aborted).toBe(true);
+					expect(busy()).toBe("idle");
+					const latest = Promise.withResolvers<{ blob: Blob; fileName: string }>();
+					download.mockReturnValueOnce(latest.promise);
+					await start("request-two");
+					expect(get).toHaveBeenLastCalledWith(
+						"narrator-two",
+						"request-two",
+						expect.any(AbortSignal),
+					);
+					expect(save).toHaveBeenLastCalledWith(
+						"narrator-two",
+						"request-two",
+						expect.any(AbortSignal),
+					);
+					expect(download).toHaveBeenLastCalledWith(
+						"narrator-two",
+						"save-narrator-two-request-two",
+						expect.any(AbortSignal),
+					);
+					const latestSignal = get.mock.calls[1]?.[2];
+					expect(busy()).toBe("request-two");
+					const saves = save.mock.calls.length;
+					const downloads = download.mock.calls.length;
+					await act(async () => settleOld(settlement));
+					await flush();
+					expect(browserDownload).not.toHaveBeenCalled();
+					expect(notify).not.toHaveBeenCalled();
+					expect(invalidate).not.toHaveBeenCalled();
+					expect(save).toHaveBeenCalledTimes(saves);
+					expect(download).toHaveBeenCalledTimes(downloads);
+					expect(latestSignal?.aborted).toBe(false);
+					expect(busy()).toBe("request-two");
+					await act(async () =>
+						latest.resolve({ blob: new Blob(["NEW ZIP"]), fileName: "new.zip" }),
+					);
+					await flush();
+					expect(browserDownload).toHaveBeenCalledTimes(1);
+					expect(browserDownload).toHaveBeenCalledWith(expect.any(Blob), "new.zip");
+					expect(invalidate).toHaveBeenCalledTimes(1);
+					expect(invalidate).toHaveBeenCalledWith({
+						queryKey: ["request-recordings", "narrator-two"],
+					});
+					expect(busy()).toBe("idle");
+					expect(notify).not.toHaveBeenCalled();
+				},
+			);
 		}
 	}
 
@@ -343,23 +347,24 @@ describe("useErrorRequestDump mounted lifecycle", () => {
 		expect(browserDownload).toHaveBeenCalledTimes(1);
 	});
 
-	test.each([
-		404, 503,
-	])("an active %s failure notifies once and clears busy so a retry can run", async (status) => {
-		get.mockRejectedValueOnce(new ApiError("Active request failed", status));
-		await render();
-		await start();
-		expect(notify).toHaveBeenCalledTimes(1);
-		expect(notify).toHaveBeenCalledWith({
-			title: en.errorRequest.failed,
-			message: status === 404 ? en.errorRequest.unavailable : "Active request failed",
-			color: "red",
-		});
-		expect(browserDownload).not.toHaveBeenCalled();
-		expect(busy()).toBe("idle");
-		await start();
-		expect(browserDownload).toHaveBeenCalledTimes(1);
-		expect(notify).toHaveBeenCalledTimes(1);
-		expect(busy()).toBe("idle");
-	});
+	test.each([404, 503])(
+		"an active %s failure notifies once and clears busy so a retry can run",
+		async (status) => {
+			get.mockRejectedValueOnce(new ApiError("Active request failed", status));
+			await render();
+			await start();
+			expect(notify).toHaveBeenCalledTimes(1);
+			expect(notify).toHaveBeenCalledWith({
+				title: en.errorRequest.failed,
+				message: status === 404 ? en.errorRequest.unavailable : "Active request failed",
+				color: "red",
+			});
+			expect(browserDownload).not.toHaveBeenCalled();
+			expect(busy()).toBe("idle");
+			await start();
+			expect(browserDownload).toHaveBeenCalledTimes(1);
+			expect(notify).toHaveBeenCalledTimes(1);
+			expect(busy()).toBe("idle");
+		},
+	);
 });

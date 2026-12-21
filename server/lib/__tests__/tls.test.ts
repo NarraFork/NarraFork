@@ -316,22 +316,22 @@ describe("reissueBuiltinTlsOnStartup", () => {
 		expect(snapshotFiles()).toEqual(before);
 	});
 
-	test.each([
-		"caCertPath",
-		"caKeyPath",
-	] as const)("does not create a missing %s or change the remaining files", async (missing) => {
-		await issueServerCert([]);
-		const paths = getTlsPaths();
-		rmSync(paths[missing]);
-		const remaining = [paths.certPath, paths.keyPath, paths.caCertPath, paths.caKeyPath].filter(
-			(path) => path !== paths[missing],
-		);
-		const before = remaining.map((path) => readFileSync(path, "utf8"));
-		lanSpy.mockReturnValue(["192.168.1.20"]);
-		expect(await reissueBuiltinTlsOnStartup(builtinConfig())).toBe(false);
-		expect(existsSync(paths[missing])).toBe(false);
-		expect(remaining.map((path) => readFileSync(path, "utf8"))).toEqual(before);
-	});
+	test.each(["caCertPath", "caKeyPath"] as const)(
+		"does not create a missing %s or change the remaining files",
+		async (missing) => {
+			await issueServerCert([]);
+			const paths = getTlsPaths();
+			rmSync(paths[missing]);
+			const remaining = [paths.certPath, paths.keyPath, paths.caCertPath, paths.caKeyPath].filter(
+				(path) => path !== paths[missing],
+			);
+			const before = remaining.map((path) => readFileSync(path, "utf8"));
+			lanSpy.mockReturnValue(["192.168.1.20"]);
+			expect(await reissueBuiltinTlsOnStartup(builtinConfig())).toBe(false);
+			expect(existsSync(paths[missing])).toBe(false);
+			expect(remaining.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+		},
+	);
 
 	test("backdates new CA, leaf and legacy certificates by five minutes", async () => {
 		const skew = 5 * 60 * 1000;

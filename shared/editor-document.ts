@@ -59,7 +59,8 @@ export interface EditorRecoveryScope {
 
 export type EditorDocumentDescriptor = EditorV1DocumentDescriptor | EditorRawDocumentDescriptor;
 export interface EditorRawDocumentDescriptor
-	extends Omit<EditorV1DocumentDescriptor, "protocol" | "hashKind" | "encoding">,
+	extends
+		Omit<EditorV1DocumentDescriptor, "protocol" | "hashKind" | "encoding">,
 		EditorRawMetadata {}
 export interface EditorV1DocumentDescriptor {
 	protocol?: "text-v1";
@@ -114,12 +115,7 @@ export interface EditorUploadChunkInput {
 export const EDITOR_UPLOAD_CHUNK_BYTES = 256 * 1024;
 
 export type EditorUploadPhase =
-	| "uploading"
-	| "sealed"
-	| "committing"
-	| "settled"
-	| "cancelled"
-	| "expired";
+	"uploading" | "sealed" | "committing" | "settled" | "cancelled" | "expired";
 export interface EditorUploadDescriptor {
 	uploadId: string;
 	state: EditorUploadPhase;

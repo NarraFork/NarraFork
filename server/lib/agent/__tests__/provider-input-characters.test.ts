@@ -200,6 +200,7 @@ describe("providers report their final logical inputs", () => {
 					params({
 						history: item.history,
 						model: item.model,
+						images: [{ format: "png", base64: "AQID" }],
 						tools: item.tools,
 						onInputCharacters: async (counts) => {
 							await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -211,6 +212,7 @@ describe("providers report their final logical inputs", () => {
 				/* Mocked upstream failure. */
 			}
 			expect(sent).toBeDefined();
+			expect(snapshots[0]?.hasMedia).toBe(true);
 			if (item.responses) {
 				const body = sent as { input: object[] };
 				const runtime = (item.history[0] as { content: string }).content;
@@ -223,8 +225,10 @@ describe("providers report their final logical inputs", () => {
 				);
 				markRuntimeSystemMessage(body.input[0]);
 				expect(snapshots[0]?.systemChars).toBe(runtime.length);
+			}
+			if (item.responses || item.completions) {
 				expect(snapshots[0]?.totalChars).toBe(
-					runtime.length +
+					(snapshots[0]?.systemChars ?? 0) +
 						"historical-systemhistorical-developerhistorycurrent😀".length +
 						(snapshots[0]?.toolsChars ?? 0),
 				);
@@ -236,11 +240,9 @@ describe("providers report their final logical inputs", () => {
 				}),
 			]);
 			if (item.completions) {
-				const body = sent as { messages: Array<{ role: string; content: string }> };
+				const body = sent as { messages: Array<{ role: string; content: string | unknown[] }> };
 				expect(body.messages[0].role).toBe("system");
 				expect(snapshots[0]?.systemChars).toBe(body.messages[0].content.length);
-				const allText = body.messages.reduce((sum, message) => sum + message.content.length, 0);
-				expect(snapshots[0]?.totalChars).toBe(allText + (snapshots[0]?.toolsChars ?? 0));
 				expect(body.messages.some((message) => message.content === "historical-system")).toBe(true);
 				expect(body.messages.some((message) => message.content === "historical-developer")).toBe(
 					true,
@@ -249,6 +251,10 @@ describe("providers report their final logical inputs", () => {
 			expect(snapshots[0]?.totalChars).toBeGreaterThan("historycurrent😀system".length);
 			expect(snapshots[0]?.systemChars).toBeGreaterThanOrEqual(6);
 			expect(snapshots[0]?.toolsChars).toBeGreaterThan(0);
+			const definitions = snapshots[0]?.compositionSegments?.find(
+				(s) => s.category === "toolDefinition",
+			);
+			expect(definitions?.tools?.map((row) => row.name)).toContain("Read");
 		}
 	});
 
@@ -347,6 +353,7 @@ describe("providers report their final logical inputs", () => {
 			} finally {
 				restoreOpenAIHistoryImages(currentHistory, dedup.stripped);
 			}
+			expect(snapshots[0]?.hasMedia).toBe(true);
 			expect(snapshots[0]?.systemChars).toBe(message === original ? original.content.length : 0);
 			expect(snapshots[0]?.totalChars).toBe(original.content.length + "current😀".length);
 		}
@@ -433,20 +440,16 @@ describe("providers report their final logical inputs", () => {
 			{ role: "user", parts: [{ functionResponse: native }] },
 			{ role: "user", parts: [{ text: "current😀" }] },
 		]);
+		const chars =
+			JSON.stringify({ name: "Read", id: "call-1", response }).length + "attached text".length;
 		expect(snapshots).toEqual([
 			{
-				totalChars:
-					JSON.stringify({ name: "Read", id: "call-1", response }).length +
-					"attached textcurrent😀".length,
+				hasMedia: true,
+				totalChars: chars + "current😀".length,
 				systemChars: 0,
 				toolsChars: 0,
 				compositionSegments: [
-					{
-						category: "toolResult",
-						chars:
-							JSON.stringify({ name: "Read", id: "call-1", response }).length +
-							"attached text".length,
-					},
+					{ category: "toolResult", chars, tools: [{ name: "Read", chars }] },
 					{ category: "user", chars: "current😀".length },
 				],
 			},
@@ -513,26 +516,33 @@ describe("providers report their final logical inputs", () => {
 		}
 		const systemChars = String(sent.system_instruction).length;
 		const toolsChars = JSON.stringify(tools[0]).length;
+		const callChars = JSON.stringify({ name: "Read", arguments: args }).length;
 		expect(sent.previous_interaction_id).toBeUndefined();
 		expect(sent.store).toBe(false);
 		expect(snapshots[0]).toEqual({
+			hasMedia: true,
 			compositionSegments: [
 				{ category: "system", chars: systemChars },
 				{ category: "user", chars: "history".length },
 				{ category: "reasoning", chars: "thought".length },
-				{ category: "toolCall", chars: JSON.stringify({ name: "Read", arguments: args }).length },
+				{ category: "toolCall", chars: callChars, tools: [{ name: "Read", chars: callChars }] },
 				{ category: "assistant", chars: "reply".length },
-				{ category: "toolResult", chars: "result".length },
+				{
+					category: "toolResult",
+					chars: "result".length,
+					tools: [{ name: "Read", chars: "result".length }],
+				},
 				{ category: "user", chars: "current😀".length },
-				{ category: "toolDefinition", chars: toolsChars },
+				{
+					category: "toolDefinition",
+					chars: toolsChars,
+					tools: [{ name: "Read", chars: toolsChars }],
+				},
 			],
 			systemChars,
 			toolsChars,
 			totalChars:
-				systemChars +
-				toolsChars +
-				"historythoughtreplyresultcurrent😀".length +
-				JSON.stringify({ name: "Read", arguments: args }).length,
+				systemChars + toolsChars + "historythoughtreplyresultcurrent😀".length + callChars,
 		});
 		// Simulate a future chained transport path: the upstream-only prefix is not reconstructible.
 		const builder = provider as unknown as {

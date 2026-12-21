@@ -81,8 +81,7 @@ const ERROR_TEXT = "connect ECONNRESET 10.0.0.1:443";
  * and return the rendered controls.
  *
  * `ctx` extras (notably `canOfferProviderFix` / `labels`) go into the REAL adapter
- * call, so the provider-fix button is decided the same way the shell decides it —
- * during adaptation, which is what lets its row be measured.
+ * call so its labels can be tested independently from live authorization.
  */
 function renderErrorCard(
 	actions?: ErrorNoticeActions,
@@ -196,8 +195,7 @@ describe("error notice card — controls invoke the injected actions", () => {
 	});
 
 	it("keeps the card height identical with and without wired actions", () => {
-		// The controls occupy the width the measure layer already reserves
-		// (ERROR_RIGHT), so wiring them must not move a single row.
+		// The controls share the reserved toolbar, so wiring them must not move a single row.
 		//
 		// Asserted against the RENDERED card, not by measuring the same data twice:
 		// `measureSystemTextCard` never sees `actions`, so comparing two identical
@@ -213,7 +211,7 @@ describe("error notice card — controls invoke the injected actions", () => {
 		expect(wired.measured.height).toBe(bare.measured.height);
 		expect(wired.measured.contentWidth).toBe(bare.measured.contentWidth);
 		// The card's own box is pinned to the measured height, and the controls live
-		// inside the body's first row — so the painted Paper must still claim exactly
+		// inside its fixed toolbar — so the painted Paper must still claim exactly
 		// the height that was reserved.
 		const paperStyle = (root: HTMLElement) =>
 			// Whitespace-normalized: linkedom serializes inline styles without the space
@@ -234,8 +232,7 @@ describe("error notice card — controls invoke the injected actions", () => {
  * The regression these lock down: the fix shipped as a third icon in the card's
  * action strip, with its meaning only in a hover tooltip. Touch users never open a
  * tooltip, so the one action that actually resolves the failure was unlabelled and
- * undiscoverable — which is why it now gets a labelled button on its own row, and
- * why that row has to be MEASURED (a taller card, not overlaid chrome).
+ * undiscoverable — which is why it remains labelled in the fixed toolbar.
  */
 describe("error notice card — the provider fix is a labelled, measured button", () => {
 	const FIX_LABEL = "关闭图像生成并重试";
@@ -296,10 +293,7 @@ describe("error notice card — the provider fix is a labelled, measured button"
 		unmount();
 	});
 
-	it("reserves the button's row in the MEASURED height", () => {
-		// The button sits below the message, so it makes the card taller. If measure
-		// ignored it the button would be painted outside the row's reserved box and
-		// overlap whatever follows.
+	it("uses the pre-reserved toolbar when the provider fix becomes eligible", () => {
 		const eligible = renderErrorCard(
 			{ onDisableImageGen: () => {}, onMarkRetryable: () => {}, onDismiss: () => {} },
 			undefined,
@@ -307,8 +301,9 @@ describe("error notice card — the provider fix is a labelled, measured button"
 		);
 		const plain = renderErrorCard({ onMarkRetryable: () => {}, onDismiss: () => {} });
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
-		expect(eligible.measured.height - plain.measured.height).toBe(
-			c.STACK_GAP + c.BUTTON_COMPACT_XS,
+		expect(eligible.measured.height).toBe(plain.measured.height);
+		expect(eligible.measured.height - eligible.measured.frame.contentHeight).toBe(
+			2 * c.CARD_PADDING + c.STACK_GAP + c.ERROR_ACTION_HEIGHT,
 		);
 		eligible.unmount();
 		plain.unmount();
@@ -324,8 +319,7 @@ describe("error notice card — the provider fix is a labelled, measured button"
 		expect(eligible.measured.contentWidth).toBe(
 			CONTENT_WIDTH -
 				MEASURE_SYSTEM_TEXT_CONSTANTS.CARD_PADDING * 2 -
-				MEASURE_SYSTEM_TEXT_CONSTANTS.ERROR_LEFT -
-				MEASURE_SYSTEM_TEXT_CONSTANTS.ERROR_RIGHT,
+				MEASURE_SYSTEM_TEXT_CONSTANTS.ERROR_LEFT,
 		);
 		eligible.unmount();
 		plain.unmount();
@@ -364,7 +358,7 @@ describe("error notice card — the provider fix is a labelled, measured button"
 /**
  * The model probe, restored after the chunked error card was deleted.
  *
- * It shares the card's ONE optional button row with the provider fix, and each is
+ * It shares the card's fixed action strip with the provider fix, and each is
  * independently eligible — which is exactly why the render layer binds handlers by
  * `buttonIds` rather than by position. With index-based binding, a card that
  * qualifies for only the probe would attach the FIX handler to it: a correct label
@@ -410,14 +404,11 @@ describe("error notice card — the model probe shares the fix's button row", ()
 		unmount();
 	});
 
-	it("adds ONE row for two buttons — they share it", () => {
-		// Both labels sit in a single Group, so the second must cost width, not height.
-		// A per-button row would put the lower one outside the measured box.
-		const both = renderErrorCard(undefined, undefined, bothCtx);
-		const one = renderErrorCard(undefined, undefined, testOnlyCtx);
+	it("uses the same row with two, one or zero eligible buttons", () => {
+		const both = renderErrorCard(allHandlers([]), undefined, bothCtx);
+		const one = renderErrorCard(allHandlers([]), undefined, testOnlyCtx);
 		const plain = renderErrorCard();
-		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
-		expect(one.measured.height - plain.measured.height).toBe(c.STACK_GAP + c.BUTTON_COMPACT_XS);
+		expect(one.measured.height).toBe(plain.measured.height);
 		expect(both.measured.height).toBe(one.measured.height);
 		both.unmount();
 		one.unmount();
@@ -440,16 +431,29 @@ describe("error notice card — the model probe shares the fix's button row", ()
 		unmount();
 	});
 
-	it("renders the probe DISABLED when the handler is missing", () => {
-		// Same honesty rule as the other controls: the adapter decided the button
-		// exists, so an unwired one must look unavailable rather than inert.
-		const { buttons, unmount } = renderErrorCard(
+	it("does not show stale privileged labels after the live resolver revokes access", () => {
+		const { buttons, container, unmount } = renderErrorCard(
 			{ onMarkRetryable: () => {}, onDismiss: () => {} },
 			undefined,
-			testOnlyCtx,
+			bothCtx,
 		);
-		const probe = buttons.find((b) => b.textContent?.includes(TEST_LABEL));
-		expect(probe?.hasAttribute("disabled")).toBe(true);
+		expect(buttons).toHaveLength(2);
+		expect(container.textContent).not.toContain(TEST_LABEL);
+		expect(container.textContent).not.toContain(FIX_LABEL);
+		unmount();
+	});
+
+	it("can paint newly authorized actions before the adapted document catches up", () => {
+		const calls: string[] = [];
+		const { buttons, measured, unmount } = renderErrorCard({
+			...allHandlers(calls),
+			testModelLabel: TEST_LABEL,
+			disableImageGenLabel: FIX_LABEL,
+		});
+		expect(measured.height).toBe(measureSystemTextCard("error", { text: ERROR_TEXT }, 800).height);
+		act(() => buttons.find((b) => b.textContent === FIX_LABEL)?.click());
+		act(() => buttons.find((b) => b.textContent === TEST_LABEL)?.click());
+		expect(calls).toEqual(["fix", "test"]);
 		unmount();
 	});
 });
@@ -483,9 +487,7 @@ describe("error notice card — exact request shortcuts", () => {
 		});
 		expect(calls).toEqual(["view", "download"]);
 		const baseline = measureSystemTextCard("error", { text: ERROR_TEXT }, CONTENT_WIDTH);
-		expect(measured.height - baseline.height).toBe(
-			MEASURE_SYSTEM_TEXT_CONSTANTS.STACK_GAP + MEASURE_SYSTEM_TEXT_CONSTANTS.BUTTON_COMPACT_XS,
-		);
+		expect(measured.height).toBe(baseline.height);
 		unmount();
 	});
 	it("disables this card's download while another request transfers without disabling details", () => {
@@ -527,31 +529,53 @@ describe("error notice card — exact request shortcuts", () => {
 			unmount();
 		}
 	});
-	it("reserves a separate row when request shortcuts and provider actions coexist", () => {
-		const { measured, unmount } = renderErrorCard(undefined, block, {
-			labels: { ...labels, testCurrentModel: "Test" },
-			canOfferModelTest: () => true,
-		});
-		const baseline = measureSystemTextCard("error", { text: ERROR_TEXT }, CONTENT_WIDTH);
-		expect(measured.height - baseline.height).toBe(
-			2 *
-				(MEASURE_SYSTEM_TEXT_CONSTANTS.STACK_GAP + MEASURE_SYSTEM_TEXT_CONSTANTS.BUTTON_COMPACT_XS),
+	it("keeps all four labelled actions in a scrollable strip without shrinking them", () => {
+		const { container, measured, unmount } = renderErrorCard(
+			{ onTestModel: () => {}, onDisableImageGen: () => {} },
+			block,
+			{
+				labels: { ...labels, testCurrentModel: "Test" },
+				canOfferModelTest: () => true,
+				canOfferProviderFix: () => true,
+			},
+		);
+		const strip = container.querySelector<HTMLElement>("[data-vlist-error-actions]");
+		expect(strip?.style.overflowX).toBe("auto");
+		expect(strip?.style.height).toBe(`${MEASURE_SYSTEM_TEXT_CONSTANTS.ERROR_ACTION_HEIGHT}px`);
+		const buttons = strip?.querySelectorAll("button") ?? [];
+		expect(buttons).toHaveLength(4);
+		for (const button of buttons) {
+			expect(button.style.flexShrink).toBe("0");
+			expect(button.style.minWidth).toBe("max-content");
+		}
+		expect(measured.height).toBe(
+			measureSystemTextCard("error", { text: ERROR_TEXT }, CONTENT_WIDTH).height,
 		);
 		unmount();
 	});
-	it("keeps the same explicit two-row model at narrow widths", () => {
-		const data = {
-			text: ERROR_TEXT,
-			buttons: ["查看请求详情", "下载 Dump", "Test"],
-			buttonIds: ["viewErrorRequest", "downloadErrorDump", "testCurrentModel"],
-		};
+	it("matches warm and cold heights across late eligibility changes and request metadata", async () => {
+		const { measureElementCached } = await import("../registry");
 		for (const width of [180, 280, 800]) {
 			const baseline = measureSystemTextCard("error", { text: ERROR_TEXT }, width);
-			expect(measureSystemTextCard("error", data, width).height - baseline.height).toBe(
-				2 *
-					(MEASURE_SYSTEM_TEXT_CONSTANTS.STACK_GAP +
-						MEASURE_SYSTEM_TEXT_CONSTANTS.BUTTON_COMPACT_XS),
-			);
+			for (const eligible of [false, true, false]) {
+				const spec = adaptSegment(
+					{
+						kind: "message",
+						msg: rowWithElements({ id: "err-warm", role: "system" }, [block as never]),
+					},
+					{
+						lod: 5,
+						canOfferModelTest: () => eligible,
+						canOfferProviderFix: () => eligible,
+					},
+				)[0];
+				if (!spec) throw new Error("no error card");
+				const cached = measureElementCached(spec.kind, spec.data, width, 5, spec.opts, spec.key, 1);
+				const fresh = VLIST_REGISTRY[spec.kind].measure(spec.data, width, 5, spec.opts);
+				expect(cached).toEqual(fresh);
+				expect(fresh.height).toBe(baseline.height);
+				expect(fresh.contentWidth).toBe(baseline.contentWidth);
+			}
 		}
 	});
 });

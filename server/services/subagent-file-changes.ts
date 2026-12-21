@@ -22,7 +22,7 @@ import {
 	narratorToolCalls,
 	projects,
 } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { logger } from "../lib/logger";
 import { normalizeWorkspacePath } from "./git-workspace";
 

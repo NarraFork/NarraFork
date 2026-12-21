@@ -88,27 +88,23 @@ describe("decideProviderProxy", () => {
 		});
 	});
 
-	it.each([
-		"not-a-url",
-		"http://",
-		"ftp://127.0.0.1:21",
-		"file:///etc/passwd",
-	])("rejects malformed or unsupported global proxy %s", (url) => {
-		expect(() => decideProviderProxy({ resolveOverride, globalProxyUrl: url })).toThrow(
-			ProxyTargetValidationError,
-		);
-	});
+	it.each(["not-a-url", "http://", "ftp://127.0.0.1:21", "file:///etc/passwd"])(
+		"rejects malformed or unsupported global proxy %s",
+		(url) => {
+			expect(() => decideProviderProxy({ resolveOverride, globalProxyUrl: url })).toThrow(
+				ProxyTargetValidationError,
+			);
+		},
+	);
 
-	it.each([
-		"not-a-url",
-		"http://",
-		"ftp://127.0.0.1:21",
-		"file:///etc/passwd",
-	])("rejects malformed or unsupported provider proxy %s", (url) => {
-		expect(() =>
-			decideProviderProxy({ override: { mode: "custom", url }, resolveOverride }),
-		).toThrow(ProxyTargetValidationError);
-	});
+	it.each(["not-a-url", "http://", "ftp://127.0.0.1:21", "file:///etc/passwd"])(
+		"rejects malformed or unsupported provider proxy %s",
+		(url) => {
+			expect(() =>
+				decideProviderProxy({ override: { mode: "custom", url }, resolveOverride }),
+			).toThrow(ProxyTargetValidationError);
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------
@@ -204,12 +200,12 @@ describe("applyPrivateProxyGate", () => {
 		expect(applyPrivateProxyGate({ proxyUrl: url, grantedCapabilities: ungranteed })).toBe("allow");
 	});
 
-	it.each([
-		"http://proxy.example.com:3128",
-		"http://8.8.8.8:3128",
-	])("allows public proxy %s even with capability granted", (url) => {
-		expect(applyPrivateProxyGate({ proxyUrl: url, grantedCapabilities: granted })).toBe("allow");
-	});
+	it.each(["http://proxy.example.com:3128", "http://8.8.8.8:3128"])(
+		"allows public proxy %s even with capability granted",
+		(url) => {
+			expect(applyPrivateProxyGate({ proxyUrl: url, grantedCapabilities: granted })).toBe("allow");
+		},
+	);
 
 	// Private targets: suppressed without the capability.
 	it.each([

@@ -9,16 +9,14 @@ import {
 	isNarratorToolbarItemAvailable,
 	NARRATOR_TOOLBAR_ITEMS,
 	type NarratorToolbarHost,
-	type NarratorToolbarItemDef,
 	narratorToolbarItem,
+	type NarratorToolbarItemDef,
 } from "../components/narrator/header/narrator-toolbar-items";
 
 export { NARRATOR_TOOLBAR_BOTTOM_DIVIDER_ID, NARRATOR_TOOLBAR_DIVIDER_ID };
 
 export type NarratorToolbarEntry =
-	| { kind: "item"; id: NarratorToolbarId }
-	| { kind: "divider" }
-	| { kind: "bottom-divider" };
+	{ kind: "item"; id: NarratorToolbarId } | { kind: "divider" } | { kind: "bottom-divider" };
 
 const defaultBottom = (id: NarratorToolbarId) => id === "path-rules" || id === "terminal";
 const itemEntry = (id: NarratorToolbarId): NarratorToolbarEntry => ({ kind: "item", id });

@@ -39,9 +39,8 @@ const searchStore = createSqliteSearchStore(async (sql, params) =>
 );
 mock.module("../../../server/services/search/backend", () => ({ searchStore }));
 const { knowledgeService } = await import("../../../server/services/knowledge-service");
-const { clearSessionSearchCache, searchService, sortSearchResults } = await import(
-	"../../../server/services/search-service"
-);
+const { clearSessionSearchCache, searchService, sortSearchResults } =
+	await import("../../../server/services/search-service");
 const { searchRoutes } = await import("../../../server/routes/search");
 
 const searchApp = new Hono();

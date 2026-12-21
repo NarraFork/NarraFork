@@ -5,11 +5,20 @@ summary: SNAPSHOT_TABLES、导入合并的表、schema 变更时的兼容要求�
 anchors:
   - server/services/data-portability.ts
   - server/services/data-portability-keys.ts
+  - server/services/data-export-zip.ts
+  - server/services/data-export-zip-worker.ts
+  - server/services/data-export-zip-protocol.ts
+  - server/services/__tests__/data-portability-zip.test.ts
+  - server/routes/__tests__/storage-transfer.test.ts
   - server/db/alias-selector-backfill.ts
   - server/db/snapshot-protocol.ts
   - server/db/snapshot-build.ts
   - server/routes/storage-transfer.ts
+  - server/http-dispatcher.ts#beginStorageExport
   - server/services/__tests__/data-portability.test.ts
+  - server/services/__tests__/data-portability-staging.test.ts
+  - server/services/__tests__/data-portability-tool-outputs.test.ts
+  - server/db/snapshot-build.test.ts
   - frontend/components/settings/DataPortabilityCard.tsx
   - frontend/lib/api/storage-transfer.ts
   - server/db/snapshot-builder-worker.ts
@@ -34,7 +43,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: e0946a3fb08fe2ff4ae4cf117f842bf7f22d55ac
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 数据导入导出
 
@@ -42,8 +51,16 @@ verified_at: e0946a3fb08fe2ff4ae4cf117f842bf7f22d55ac
 
 ## 关键规则
 - 选择粒度是 `requests / sessions / providers` 三类（`TransferSelection`，`data-portability.ts:ALL_DATA_KINDS`）。ZIP 含 `snapshot.db`、`providers.json`、`manifest.json`；只选 providers 时不建快照。
-- 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
+- `narrator_worktree_retirements` 与 `narrator_worktree_resources` 只保护本机检出，不在 `SNAPSHOT_TABLES`、`applyImport` 的合并列表或 `clearData` 的清空列表里。清会话会删除工作项，但不能因此释放未决退役对路径的保护；旧关联已经丢失时，恢复必须报告冲突，不能凭原 ID 认领新资源。
+- 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_questions`（仅下述待答投影）、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
+- `copyOpenForms` 在快照读事务中仅带走本人普通主会话未决定的 GenUI 定义、关联 ID、责任版本和创建时间；不带执行主体、提交标识或问卷事件。核实真实调用、执行人和回合，排除定时运行；已在本机受限恢复的表单可再次备份。管理员 ZIP 仍包含原始聊天历史（包括已写入会话的答复），不是脱敏导出。
+- `restoreOpenForms` 仅在 SQLite 本地引用后端，且当前管理员、原受派人、会话所有者 ID 相同时恢复。会话、调用、消息、引用均须本次新增，成功回执、工具参数和内置定义须一致。重新校验提问权限，分配新责任版本并禁止跨会话 Recall；不投递或唤醒。旧包、覆盖、错账号只导入历史。待答投影超过 256 行或定义共超过 1 MiB 时整包仅保留历史并记录警告。
+- `createExportZip` 在建快照前取得导出名额：每个服务进程同时 1 份，至多 2 份排队，等候上限 1 分钟，全程预算 11 分钟（不含下载）。请求取消会传给排队、快照和封包。
 - 快照在子进程里构建（`snapshot-build.ts`，默认超时 5 分钟），不占主线程；子进程只读源库、只写目标库。
+- 快照完成后，`data-export-zip.ts` 仅向私有临时目录写入脱敏配置、清单和可选的密文。`server/index.ts` 在加载主服务前分派 `--data-export-zip-worker`，仅子进程设 `GOMAXPROCS=4`。它用 `Bun.Archive.write`（ZIP，level 1）打包固定文件名，拒绝链接和非普通输入；ZIP 文件和条目权限为 0600。元数据单项不超过 16 MiB，密文不超过 `MAX_BUNDLE_BYTES`（8 MiB），快照和成品按导入大小上限检查。
+- `Archive.write` 写私有目录里的全新路径，不预建空文件，以免 Bun 在完成后再复制整份。成品通过校验后用同目录硬链接排他发布并移除暂存名；目标已存在（包括悬空链接）、发布前被占用或临时文件系统不支持硬链接时不覆盖、不交付。
+- 封包超时（默认 5 分钟）或取消时终止专属进程，确认退出后才回收目录和名额；缺回执、异常退出或输出校验失败不交付，也不回退主线程。成功时先移除原始输入，只保留 ZIP。
+- 导出可能在发出首字节前就超过 Bun 的 255 秒空闲上限。`http-dispatcher.ts` 把原始请求绑定到 `beginStorageExport`，只有 `sendExport` 在管理员鉴权、POST 正文与必要的二次核验通过，或成功兑票后才对该请求关闭监听器空闲超时；签票和校验失败不关闭。下载流结束、出错或取消会清理整个目录，连续 10 分钟没有读取进展会销毁流。
 - 已删除的会话（墓碑）不导出：子进程拷完后在快照里删掉它们及其消息、ref、工具行、块、请求与通讯/任务记录，并清空保留行里指向它们的引用（`snapshot-builder-worker.ts:dropDeletedSessions`）。仍被保留会话读的墓碑（拥有被引用的消息、被继承 ref、或是保留会话的父）以墓碑原样保留，导入端照常后台清理并把消息移交给读者。导入覆盖已有会话时从不写 `deleted_at`；导入后调度清理（`scheduleNarratorPurge`）。
 - 前缀快照不在主库：SQLite 下存在主库旁的 `narrafork-prefix-snapshots.db`（`db/prefix-snapshot-store.ts`）。导出子进程把它的行并进归档的 `narrator_text_snapshots`（与主库里尚未迁走的旧行按主键去重），归档格式不变。子进程先读主库、后读独立文件，所以含会话的导出全程持有 `holdPrefixSnapshotCollection()`：其间 GC 不跑任何一步，免得中途清空的会话的快照被回收、归档里的消息缺内容。导入在会话事务之前，由快照 worker 把归档里的快照并进独立文件，并全部刷新发布宽限期；会话事务里不再写这张表。会话的处理（新增、覆盖、跳过，含导入者无写权限时的跳过）由只读的 `planIncomingSessions` 判定：导入先跑一遍，只有至少一个会话会被写入时才并入快照；全被跳过就不碰独立文件。事务里用同一函数重新判定，若快照没并入却有会话变成可写，就把它当跳过，保证已提交的引用不会指向缺失内容。部分跳过时仍并入归档里的全部快照，没被引用的行过宽限期后由 GC 清掉。
 - 导入只合并 `applyImport` 显式处理的表；普通表由 `copyTable` 用「两库列交集」做 `INSERT OR IGNORE ... SELECT`。因此只在快照有的列不会导入，目标库新增的 NOT NULL 无默认值列会让旧快照导入失败。例外是 `DERIVED_IMPORT_COLUMNS` 登记的列：旧快照缺它、但有它依赖的源列时，用推导表达式代替默认值，例如 `narrator_tool_calls.output_cleared` 由 `legacyClearedToolOutputSql("output_json")` 从清理标记推出（大于 512 字节的输出不判为已清理）。通讯节点与 peer 由 `restoreImportedCommunication` 单独校验并恢复。
@@ -73,7 +90,7 @@ verified_at: e0946a3fb08fe2ff4ae4cf117f842bf7f22d55ac
 - 新增需要迁移的表：加进 `snapshot-protocol.ts:SNAPSHOT_TABLES`，并在 `applyImport` 补 `copyTable`；要清空的在 `clearData` 处理；子进程 `snapshot-builder-worker.ts` 按 `SNAPSHOT_TABLES` 复制，但带 `narrator_id` 的表还要加进 `dropDeletedSessions` 的删除列表，否则墓碑会话的子行会留在归档里。
 - 新增 NOT NULL 且无默认值的列：旧快照缺列，导入会失败；给默认值或拒绝旧版本（`copyTable` 只拷两库列交集）。
 - 新列的值能由同一行其它列推出、默认值会让旧数据语义出错时：在 `DERIVED_IMPORT_COLUMNS` 登记推导表达式和它依赖的源列。
-- 会拦你的测试：`server/services/__tests__/data-portability*.test.ts`（含 teams / spec-import / staging / keys / prefix 等分支）、`server/db/snapshot-build.test.ts`（断言子进程把 `SNAPSHOT_TABLES` 里每张表的行都拷进快照；`data-portability.test.ts` 还断言 `workspaces` 不在 sessions 里、`folder_git_identity_bindings` 在）。
+- 会拦你的测试：`server/services/__tests__/data-portability*.test.ts`（含 teams / spec-import / staging / keys / prefix 等分支）、`server/db/snapshot-build.test.ts`（检查固定清单和旧问题行不激活；真实待答回迁见 `data-portability-tool-outputs.test.ts`；`data-portability.test.ts` 还断言 `workspaces` 不在 sessions 里、`folder_git_identity_bindings` 在）。
 - 改导入体积上限只改 `shared/storage-transfer.ts`：前端预检、`data-portability.ts` 流式累计、`server/main.ts` 的 `maxRequestBodySize` 读同一个常量；其它请求仍按 `MAX_ORDINARY_BODY_BYTES`（128MB）在 `http-dispatcher.ts` 被拒。
 - 不能破：快照构建留在子进程（只读源库）；不为导出/导入加主线程回退。
 

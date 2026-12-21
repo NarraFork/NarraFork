@@ -20,7 +20,7 @@ import {
 	narratorToolCalls,
 	narratorToolContinuations,
 } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { getInstanceMaintenanceAuthority } from "../lib/instance-lock";
@@ -216,9 +216,7 @@ export type ToolContinuationRecord = typeof narratorToolContinuations.$inferSele
 export type ToolContinuationKind = ToolContinuationRecord["kind"];
 export type ToolContinuationState = ToolContinuationRecord["state"];
 export type ToolContinuationRecoveryPhase =
-	| "result_written"
-	| "owner_continuation_pending"
-	| "owner_continuation_started";
+	"result_written" | "owner_continuation_pending" | "owner_continuation_started";
 
 export interface PutToolContinuationInput {
 	recoveryObservation?: RestartRecoveryObservation;

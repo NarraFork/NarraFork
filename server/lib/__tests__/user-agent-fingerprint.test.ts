@@ -13,8 +13,8 @@ import {
 	mergeExtraHeaders,
 	ORIGINATOR,
 	ORIGINATOR_CODEX,
-	RESPONSES_LITE_HEADER,
 	resolveClientFingerprint,
+	RESPONSES_LITE_HEADER,
 } from "../user-agent";
 
 const INSTALLATION_ID = "11111111-1111-4111-8111-111111111111";
@@ -62,18 +62,16 @@ describe("buildCodexEmulationHeaders", () => {
 		expect(headers.originator).toBe(ORIGINATOR);
 	});
 
-	test.each([
-		["codex"],
-		["claude-code"],
-		["custom"],
-		[undefined],
-	] as const)("originator stays codex-tui for mode=%s", (mode) => {
-		const headers = buildCodexEmulationHeaders({
-			installationId: INSTALLATION_ID,
-			userAgentMode: mode,
-		});
-		expect(headers.originator).toBe(ORIGINATOR_CODEX);
-	});
+	test.each([["codex"], ["claude-code"], ["custom"], [undefined]] as const)(
+		"originator stays codex-tui for mode=%s",
+		(mode) => {
+			const headers = buildCodexEmulationHeaders({
+				installationId: INSTALLATION_ID,
+				userAgentMode: mode,
+			});
+			expect(headers.originator).toBe(ORIGINATOR_CODEX);
+		},
+	);
 
 	/**
 	 * The lite opt-in is a body contract, not an identity header: upstream pairs it

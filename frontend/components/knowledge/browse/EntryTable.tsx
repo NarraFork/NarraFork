@@ -8,8 +8,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { KnowledgeCollectionListItem, KnowledgeEntryListItem } from "../../../lib/api";
 import { formatLocaleDateTime } from "../../../lib/intl-format";
-import cardClasses from "../KnowledgeCards.module.css";
 import { AnchorLink } from "../router-links";
+import cardClasses from "../KnowledgeCards.module.css";
 
 export interface BrowseRow {
 	id: string;

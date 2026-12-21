@@ -1,9 +1,9 @@
 import {
 	APPEARANCE_KEYS,
+	appearanceDefinition,
 	type AppearancePreferenceKey,
 	type AppearanceValue,
 	type AppearanceValues,
-	appearanceDefinition,
 	isAppearanceValue,
 } from "@shared/appearance-preferences";
 import { getAppBase } from "./base-path";

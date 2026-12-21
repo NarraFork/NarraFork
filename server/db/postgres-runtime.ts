@@ -546,7 +546,7 @@ function samePostgresConnectionConfig(a: PostgresConfig, b: PostgresConfig): boo
 }
 
 function pinnedRuntime(): PinnedRuntime | undefined {
-	// biome-ignore lint/suspicious/noExplicitAny: global symbol storage survives hot reload
+	// global symbol storage survives hot reload
 	return (globalThis as any)[HOT_RUNTIME_KEY];
 }
 
@@ -576,7 +576,7 @@ export async function getOrStartPostgresRuntime(
 	// the already-created client. The same snapshot supplies both the client and read workers.
 	const pinnedConfig = Object.freeze({ ...config, pool: Object.freeze({ ...config.pool }) });
 	const runtime = await startPostgresRuntime(pinnedConfig, deps);
-	// biome-ignore lint/suspicious/noExplicitAny: global symbol storage survives hot reload
+	// global symbol storage survives hot reload
 	(globalThis as any)[HOT_RUNTIME_KEY] = { runtime, config: pinnedConfig } satisfies PinnedRuntime;
 	return { runtime, isHotReload: false, readUrl: pinnedConfig.url };
 }
@@ -589,7 +589,7 @@ export async function getOrStartPostgresRuntime(
 export async function closePostgresRuntime(): Promise<void> {
 	const existing = pinnedRuntime();
 	if (!existing) return;
-	// biome-ignore lint/suspicious/noExplicitAny: global symbol storage survives hot reload
+	// global symbol storage survives hot reload
 	(globalThis as any)[HOT_RUNTIME_KEY] = undefined;
 	await existing.runtime.close();
 }

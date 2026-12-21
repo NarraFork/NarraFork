@@ -1,4 +1,4 @@
-/* biome-ignore-all lint/style/noNonNullAssertion: beforeEach establishes these fixed settings and template fixtures. */
+/* beforeEach establishes these fixed settings and template fixtures. */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import type { QuotaSnapshot } from "@shared/quota-snapshot";

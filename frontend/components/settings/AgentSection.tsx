@@ -56,9 +56,9 @@ import type {
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
 import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
+// dynamic prefs type
 type AnyPrefs = any;
-// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+// mutation hook type
 type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface AgentSectionProps {

@@ -64,6 +64,7 @@ import { type MouseEvent, type ReactNode, useMemo } from "react";
 import {
 	BUTTON_COMPACT_XS,
 	CARD_PADDING,
+	ERROR_ACTION_HEIGHT,
 	GROUP_GAP,
 	ICON_16,
 	ICON_MARGIN_TOP,
@@ -114,9 +115,8 @@ export interface SpecCarryoverActions {
  * vlist/, so the shell injects them; an absent handler renders the control
  * disabled instead of silently inert — the regression this slot closes.
  *
- * The controls occupy the width the measure layer reserves for the strip
- * (ERROR_RIGHT = 3 × (gap + xs control)), so wiring them — including showing or
- * hiding the conditional fix — changes no height and no wrap point.
+ * These controls share the fixed strip below the message. The live resolver can
+ * revoke a conditional control before the document's adapter labels catch up.
  */
 export interface ErrorNoticeActions {
 	/** Open the "mark as retryable" rule dialog prefilled with this error. */
@@ -127,26 +127,13 @@ export interface ErrorNoticeActions {
 	dismissing?: boolean;
 	/** Localized tooltip / aria-label for the retry-rule control. */
 	markRetryableLabel?: string;
-	/**
-	 * Turn off the provider's native image_generation tool and retry.
-	 *
-	 * Whether the button EXISTS is decided by the adapter (it occupies a measured
-	 * row, so `data.buttons` carries its label); this handler only makes the
-	 * painted button live. An absent handler therefore renders it disabled, like
-	 * the other controls.
-	 */
+	/** Privileged actions: show only with the current resolver's authorization.
+	 * The live label lets a newly eligible action paint before re-adaptation. */
 	onDisableImageGen?: () => void;
-	/** The disable+retry round trip is in flight. */
+	disableImageGenLabel?: string;
 	disablingImageGen?: boolean;
-	/**
-	 * Open the model-test dialog for this narrator's resolved model.
-	 *
-	 * Same contract as `onDisableImageGen`: whether the button EXISTS is decided by
-	 * the adapter (it shares the card's measured button row), and this only makes it
-	 * live. Admin-only, network-errors-only — the eligibility rules live in the
-	 * shell, which is also what hosts the dialog.
-	 */
 	onTestModel?: () => void;
+	testModelLabel?: string;
 	/** Open details for the exact failed request, never the latest narrator request. */
 	onViewRequest?: () => void;
 	onDownloadDump?: () => void;
@@ -340,7 +327,7 @@ function SystemTextBody({
 		<div style={{ position: "relative", width, height: bodyHeight }}>
 			{lines.map((line, i) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: body lines are a stable ordered list
+					// body lines are a stable ordered list
 					key={i}
 					style={{
 						position: "absolute",
@@ -382,19 +369,10 @@ function PlainNoticeCard({
 	);
 }
 
-// ── error: Stack(icon + body + retry/close actions, [optional button row]) ───
-// The right-side icons are REAL controls (parity with the chunked ErrorNotice):
-// "mark as retryable" opens the rule dialog, the close button deletes the notice.
-// Handlers are injected; without them the controls render disabled rather than
-// looking clickable while doing nothing.
-//
-// The conditional actions (provider fix, model probe) are LABELLED buttons on a
-// shared row instead of extra icons: an icon-only control explains itself only
-// through a hover tooltip, which touch users never see, so the actions that
-// actually resolve the failure would be undiscoverable. Their labels come from
-// `data.buttons` — the adapter put them there, which is also how the measure layer
-// knew to reserve this row — and `data.buttonIds` says which is which, since each
-// is independently eligible.
+// One toolbar regardless of permissions, model resolution or request metadata.
+// Retry and dismiss remain pinned; the labelled actions scroll horizontally at
+// their natural widths instead of wrapping or truncating on narrow screens.
+const errorButtonStyle = { flexShrink: 0, minWidth: "max-content", maxWidth: "none" };
 function ErrorCard({
 	body,
 	width,
@@ -421,8 +399,14 @@ function ErrorCard({
 		const index = buttonIds.indexOf(id);
 		return index < 0 ? undefined : buttonLabels[index];
 	};
-	const fixLabel = labelFor("disableImageGen");
-	const modelTestLabel = labelFor("testCurrentModel");
+	// Adapter data may predate the latest permissions. A stale label is never
+	// authorization; conversely the resolver can supply a newly allowed label.
+	const fixLabel = actions?.onDisableImageGen
+		? (actions.disableImageGenLabel ?? labelFor("disableImageGen"))
+		: undefined;
+	const modelTestLabel = actions?.onTestModel
+		? (actions.testModelLabel ?? labelFor("testCurrentModel"))
+		: undefined;
 	const viewRequestLabel = labelFor("viewErrorRequest");
 	const downloadDumpLabel = labelFor("downloadErrorDump");
 	return (
@@ -438,101 +422,111 @@ function ErrorCard({
 						style={{ flexShrink: 0, marginTop: ICON_MARGIN_TOP, color: cssColor("red", 7) }}
 					/>
 					<SystemTextBody body={body} width={width} font={font} color={cssColor("red", 9)} />
-					{showActions ? (
-						<>
-							<Tooltip label={markLabel} withArrow>
-								<ActionIcon
-									size="xs"
-									variant="subtle"
-									color="red.7"
-									style={{ flexShrink: 0 }}
-									aria-label={markLabel}
-									disabled={!actions?.onMarkRetryable}
-									onClick={actions?.onMarkRetryable}
-								>
-									<IconRepeat size={14} />
-								</ActionIcon>
-							</Tooltip>
-							<CloseButton
+				</Group>
+				{showActions ? (
+					<Group
+						gap={GROUP_GAP}
+						wrap="nowrap"
+						align="flex-start"
+						style={{ height: ERROR_ACTION_HEIGHT, flexShrink: 0 }}
+					>
+						<Tooltip label={markLabel} withArrow>
+							<ActionIcon
 								size="xs"
 								variant="subtle"
-								c="red.7"
+								color="red.7"
 								style={{ flexShrink: 0 }}
-								disabled={!actions?.onDismiss || actions.dismissing === true}
-								onClick={actions?.onDismiss}
-							/>
-						</>
-					) : null}
-				</Group>
-				{showActions && (viewRequestLabel || downloadDumpLabel) ? (
-					<Group gap={GROUP_GAP} wrap="nowrap">
-						{viewRequestLabel ? (
-							<Tooltip label={viewRequestLabel}>
+								aria-label={markLabel}
+								disabled={!actions?.onMarkRetryable}
+								onClick={actions?.onMarkRetryable}
+							>
+								<IconRepeat size={14} />
+							</ActionIcon>
+						</Tooltip>
+						<CloseButton
+							size="xs"
+							variant="subtle"
+							c="red.7"
+							style={{ flexShrink: 0 }}
+							disabled={!actions?.onDismiss || actions.dismissing === true}
+							onClick={actions?.onDismiss}
+						/>
+						<div
+							data-vlist-error-actions
+							style={{
+								display: "flex",
+								gap: GROUP_GAP,
+								flex: 1,
+								minWidth: 0,
+								height: ERROR_ACTION_HEIGHT,
+								overflowX: "auto",
+								overflowY: "hidden",
+								scrollbarWidth: "thin",
+							}}
+						>
+							{viewRequestLabel ? (
+								<Tooltip label={viewRequestLabel}>
+									<Button
+										size="compact-xs"
+										h={BUTTON_COMPACT_XS}
+										variant="light"
+										color="blue"
+										style={errorButtonStyle}
+										leftSection={<IconFileSearch size={12} />}
+										disabled={!actions?.onViewRequest}
+										onClick={actions?.onViewRequest}
+									>
+										{viewRequestLabel}
+									</Button>
+								</Tooltip>
+							) : null}
+							{downloadDumpLabel ? (
+								<Tooltip label={downloadDumpLabel}>
+									<Button
+										size="compact-xs"
+										h={BUTTON_COMPACT_XS}
+										variant="light"
+										color="blue"
+										style={errorButtonStyle}
+										leftSection={<IconDownload size={12} />}
+										loading={actions?.downloadingDump === true}
+										disabled={!actions?.onDownloadDump || actions.downloadDumpDisabled === true}
+										onClick={actions?.onDownloadDump}
+									>
+										{downloadDumpLabel}
+									</Button>
+								</Tooltip>
+							) : null}
+							{fixLabel ? (
+								<Button
+									size="compact-xs"
+									h={BUTTON_COMPACT_XS}
+									variant="light"
+									color="red"
+									style={errorButtonStyle}
+									leftSection={<IconPhotoOff size={12} />}
+									loading={actions?.disablingImageGen === true}
+									disabled={!actions?.onDisableImageGen}
+									onClick={actions?.onDisableImageGen}
+								>
+									{fixLabel}
+								</Button>
+							) : null}
+							{modelTestLabel ? (
 								<Button
 									size="compact-xs"
 									h={BUTTON_COMPACT_XS}
 									variant="light"
 									color="blue"
-									style={{ flex: 1, minWidth: 0 }}
-									leftSection={<IconFileSearch size={12} />}
-									disabled={!actions?.onViewRequest}
-									onClick={actions?.onViewRequest}
+									style={errorButtonStyle}
+									leftSection={<IconNetwork size={12} />}
+									disabled={!actions?.onTestModel}
+									onClick={actions?.onTestModel}
 								>
-									{viewRequestLabel}
+									{modelTestLabel}
 								</Button>
-							</Tooltip>
-						) : null}
-						{downloadDumpLabel ? (
-							<Tooltip label={downloadDumpLabel}>
-								<Button
-									size="compact-xs"
-									h={BUTTON_COMPACT_XS}
-									variant="light"
-									color="blue"
-									style={{ flex: 1, minWidth: 0 }}
-									leftSection={<IconDownload size={12} />}
-									loading={actions?.downloadingDump === true}
-									disabled={!actions?.onDownloadDump || actions.downloadDumpDisabled === true}
-									onClick={actions?.onDownloadDump}
-								>
-									{downloadDumpLabel}
-								</Button>
-							</Tooltip>
-						) : null}
-					</Group>
-				) : null}
-				{showActions && (fixLabel || modelTestLabel) ? (
-					// One row for both: the measure layer reserves a single
-					// BUTTON_COMPACT_XS row whenever any button qualifies, so a second
-					// button must cost width rather than height.
-					<Group gap={GROUP_GAP} wrap="nowrap">
-						{fixLabel ? (
-							<Button
-								size="compact-xs"
-								h={BUTTON_COMPACT_XS}
-								variant="light"
-								color="red"
-								leftSection={<IconPhotoOff size={12} />}
-								loading={actions?.disablingImageGen === true}
-								disabled={!actions?.onDisableImageGen}
-								onClick={actions?.onDisableImageGen}
-							>
-								{fixLabel}
-							</Button>
-						) : null}
-						{modelTestLabel ? (
-							<Button
-								size="compact-xs"
-								h={BUTTON_COMPACT_XS}
-								variant="light"
-								color="blue"
-								leftSection={<IconNetwork size={12} />}
-								disabled={!actions?.onTestModel}
-								onClick={actions?.onTestModel}
-							>
-								{modelTestLabel}
-							</Button>
-						) : null}
+							) : null}
+						</div>
 					</Group>
 				) : null}
 			</Stack>
@@ -796,7 +790,7 @@ function SpecCarryoverCard({
 						if (hint)
 							return (
 								<Tooltip
-									// biome-ignore lint/suspicious/noArrayIndexKey: buttons are a stable ordered list
+									// buttons are a stable ordered list
 									key={i}
 									label={hint}
 									events={{ hover: true, focus: true, touch: true }}
@@ -819,7 +813,7 @@ function SpecCarryoverCard({
 							);
 						return (
 							<Button
-								// biome-ignore lint/suspicious/noArrayIndexKey: buttons are a stable ordered list
+								// buttons are a stable ordered list
 								key={i}
 								size="compact-xs"
 								variant={i === 0 ? "subtle" : "light"}
@@ -963,8 +957,8 @@ function TaskNoticeCard({
 		>
 			{/* The whole heading is a pointer shortcut for the chevron button at its end, which is
 			    the keyboard / assistive-technology control (it carries aria-expanded). */}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: the chevron button is the accessible control */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
 			<div
 				data-task-notice-head=""
 				onClick={
@@ -1087,7 +1081,7 @@ function TaskNoticeCard({
 					}}
 				>
 					{rows.map((row, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+						// rows are a stable ordered list
 						<TaskNoticeRowView key={index} row={row} line={line} marked={marked} />
 					))}
 				</div>
@@ -1136,8 +1130,8 @@ function TeamStatusCard({
 			}}
 		>
 			{/* The heading is a pointer shortcut for the chevron button (the accessible control). */}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: the chevron button is the accessible control */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
 			<div
 				data-team-status-head=""
 				onClick={
@@ -1184,7 +1178,7 @@ function TeamStatusCard({
 					}}
 				>
 					{summary.map((item, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: the counts are a stable ordered list
+						// the counts are a stable ordered list
 						<span key={index}>
 							{index > 0 ? " · " : ""}
 							<span
@@ -1316,11 +1310,9 @@ function TaskNoticeSummaryLine({
 						tailFirst
 							? {
 									...dim,
-									// All of it, up to the whole summary but a question's chip and a few
-									// characters of it (then truncated, in full on hover): the question
-									// gives way instead.
-									flex: "0 0 auto",
-									maxWidth: `calc(100% - ${row?.status ? 5 : 2.5}em)`,
+									// The fixed chip and actual gaps take their intrinsic width. Give the
+									// answer its natural width before the question grows into the rest.
+									flex: "0 1 auto",
 									color: "var(--mantine-color-text)",
 								}
 							: { ...dim, minWidth: "3em" }
@@ -1511,8 +1503,10 @@ function TaskNoticeTitle({ row, yieldTo = false }: { row: TaskNoticeRow; yieldTo
 	const style = {
 		...noticeText(),
 		...NOWRAP_ELLIPSIS,
-		// Beside a tail that matters more (an answer), the title gives way first.
-		flex: yieldTo ? "0 8 auto" : "0 1 auto",
+		// A folded outline question starts at its minimum and takes only spare
+		// room after its answer, capped at its own text to avoid a phantom gap.
+		flex: yieldTo ? "1 0 0" : "0 1 auto",
+		maxWidth: yieldTo ? "max-content" : undefined,
 		minWidth: yieldTo ? "min(1.5em, 10%)" : taskTitleMinWidth(row.title),
 	} as const;
 	if (link) {

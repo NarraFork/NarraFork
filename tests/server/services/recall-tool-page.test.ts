@@ -55,8 +55,10 @@ function question() {
 }
 function setAsk(decidedBy: string) {
 	database
-		.query(`UPDATE narrator_tool_calls SET tool_name='AskUserQuestion',
-	input_json=?, permission_decided_by=?, permission_decided_at='2026-07-02'`)
+		.query(
+			`UPDATE narrator_tool_calls SET tool_name='AskUserQuestion',
+	input_json=?, permission_decided_by=?, permission_decided_at='2026-07-02'`,
+		)
 		.run(
 			JSON.stringify({
 				questions: [{ question: "原问题🌿？", options: [] }],
@@ -181,8 +183,10 @@ test("synchronous Ask preserves original questions, answers and exact user/auto 
 test("async question joins ledger id, returns saved answers and never mistakes resolve.note for an answer", () => {
 	setAsk("auto");
 	database
-		.query(`INSERT INTO narrator_questions VALUES('question','owner','ledger','use',?,?,
-	'answer-message','user','2026-07-03','answered','agent_async',?)`)
+		.query(
+			`INSERT INTO narrator_questions VALUES('question','owner','ledger','use',?,?,
+	'answer-message','user','2026-07-03','answered','agent_async',?)`,
+		)
 		.run(
 			JSON.stringify([{ question: "异步原问题" }]),
 			JSON.stringify({ 异步原问题: "用户真实答案" }),
@@ -242,8 +246,10 @@ test("long asynchronous saved answers resume via part input even after short inp
 test("question evidence pages are bounded and a foreign narrator question is not joined", () => {
 	setAsk("auto");
 	database
-		.query(`INSERT INTO narrator_questions VALUES('foreign','other','ledger','use',?,NULL,
-	NULL,NULL,NULL,'open','agent_async',NULL)`)
+		.query(
+			`INSERT INTO narrator_questions VALUES('foreign','other','ledger','use',?,NULL,
+	NULL,NULL,NULL,'open','agent_async',NULL)`,
+		)
 		.run(JSON.stringify([{ question: "foreign" }]));
 	const evidence = read({ maxChars: 3 })?.metadata?.question as Record<string, unknown>;
 	expect(evidence.id).toBeNull();

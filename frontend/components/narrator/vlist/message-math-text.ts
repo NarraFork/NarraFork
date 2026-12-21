@@ -24,6 +24,7 @@
 
 import type { TreeMessage } from "@frontend/lib/api/types";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
+import { readLeafText, TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 
 /**
  * Text fields on a content block that reach a markdown measure.
@@ -32,7 +33,7 @@ import { messageBody } from "@shared/narrator-blocks/message-blocks";
  * it instead of `text`, and the reader can flip that toggle without any fetch — the
  * exact situation this module exists to cover.
  */
-const TEXT_KEYS = ["text", "thinking", "translatedText"] as const;
+const TEXT_KEYS = ["text", "thinking", "translatedText", "modelText", "summary"] as const;
 
 /** One markdown-bearing string of a message, with a key stable across frames. */
 interface CandidateText {
@@ -59,6 +60,24 @@ function collectFromMessage(message: TreeMessage, out: CandidateText[]): void {
 			if (typeof value === "string" && value.length > 0) push(value);
 		}
 	}
+	// Some projected fields are Markdown, not code. Read only those leaves,
+	// never stringify or walk an entire tool payload to look for delimiters.
+	for (const call of message.toolCalls ?? []) {
+		const field =
+			call.toolName === "Send"
+				? "message"
+				: call.toolName === "ExitPlanMode"
+					? "plan"
+					: call.toolName === "Agent" || call.toolName === "Task"
+						? "prompt"
+						: undefined;
+		if (!field || call.payloadCleared) continue;
+		const input = call.inputJson as Record<string, unknown> | null;
+		const text = readLeafText(input?.[field]);
+		if (text) push(text.slice(0, TOOL_IO_BUDGETS.markdownLeaf));
+		const output = readLeafText(call.outputJson);
+		if (output && field !== "plan") push(output.slice(0, TOOL_IO_BUDGETS.markdownLeaf));
+	}
 }
 
 function collectCandidates(messages: readonly (TreeMessage | null | undefined)[]): CandidateText[] {
@@ -73,9 +92,8 @@ function collectCandidates(messages: readonly (TreeMessage | null | undefined)[]
 /**
  * Every markdown string of `messages` that a formula could live in.
  *
- * Tool inputs/outputs are deliberately NOT scanned: they render as code or
- * structured detail, never as markdown math, and a shell command full of `$VAR`
- * would load a 584KB bundle for nothing.
+ * Skip arbitrary tool inputs and shell output: `$VAR` in a command is not math.
+ * Only explicitly Markdown-bearing projections are considered.
  */
 export function collectMathCandidateTexts(
 	messages: readonly (TreeMessage | null | undefined)[],
@@ -104,11 +122,11 @@ const CLOSING_DELIMITERS = ["$", "\\)", "\\]"] as const;
 /**
  * Characters of overlap re-examined at the boundary.
  *
- * A two-character closer can be split across frames (`\` lands in one delta, `)` in
- * the next). Re-reading one character before the previous end makes the gate immune
- * to where the chunk boundary happens to fall.
+ * Re-read the longest partial fence language (`late` + `x`) as well as
+ * two-character closers (`\\` + `)`). A fence can be indented or have a long
+ * run of spaces after the backticks; the full preflight checks its prefix.
  */
-const BOUNDARY_OVERLAP = 2;
+const BOUNDARY_OVERLAP = 4;
 
 /**
  * Length of the head fingerprint used to notice a REWRITTEN body.
@@ -160,7 +178,7 @@ function containsClosingDelimiter(segment: string): boolean {
 	for (const delimiter of CLOSING_DELIMITERS) {
 		if (segment.includes(delimiter)) return true;
 	}
-	return false;
+	return /(?:math|[kl]atex)(?=[ \t]*(?:\r?\n|$))/i.test(segment);
 }
 
 /**

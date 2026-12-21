@@ -32,6 +32,17 @@ import { listHumanAttentionForPrincipal } from "../human-attention-service";
 import { resolvePermission } from "../narrator-permission";
 import { narratorService } from "../narrator-service";
 import { pendingPermissions } from "../narrator-session-state";
+import {
+	decideOutlinePlanRequest,
+	enterOutlinePlanMode,
+	forgetHandedCall,
+	handOnSubmission,
+	planReviewBlockId,
+	resolveOutlineExitPlanInput,
+	reviewOutlinePlan,
+	settleApprovedOutlinePlan,
+	startApprovedOutlinePlan,
+} from "../outline-plan-mode";
 import { addPersonTask } from "../outline/person-tasks";
 import { readPlanDiff } from "../outline/plan-diff";
 import {
@@ -44,17 +55,6 @@ import {
 import { ensureSessionSpace } from "../outline/spaces";
 import { outlineStore } from "../outline/store";
 import { type OutlineOp, writeOutline } from "../outline/write";
-import {
-	decideOutlinePlanRequest,
-	enterOutlinePlanMode,
-	forgetHandedCall,
-	handOnSubmission,
-	planReviewBlockId,
-	resolveOutlineExitPlanInput,
-	reviewOutlinePlan,
-	settleApprovedOutlinePlan,
-	startApprovedOutlinePlan,
-} from "../outline-plan-mode";
 import { taskSourceForNarrator } from "../task-source";
 
 const NOW = "2026-11-06T00:00:00.000Z";
@@ -120,9 +120,8 @@ mock.module("../../lib/agent/provider", () => ({
 		model: "test:model",
 	}),
 }));
-const { buildExitPlanReflectionDeniedToolResult, getExitPlanReflectionAllowedTools } = await import(
-	"../../lib/agent/loop"
-);
+const { buildExitPlanReflectionDeniedToolResult, getExitPlanReflectionAllowedTools } =
+	await import("../../lib/agent/loop");
 const { resolveExitPlanModeReflection } = await import("../../lib/agent/loop");
 const { takeOverExitPlanReflection } = await import("../../lib/agent/tools/exit-plan-reflection");
 

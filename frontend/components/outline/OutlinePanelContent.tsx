@@ -41,9 +41,9 @@ import {
 	sameOutlinePanelState,
 } from "../../lib/outline-panel";
 import { reportLineDisplay } from "../../lib/outline-report-line";
+import type { OutlineLinkProps, OutlineTarget } from "./outline-nav";
 import type { OutlineSurfaceHistory, OutlineSurfaceLoaded } from "./OutlineSurface";
 import { OutlineView } from "./OutlineView";
-import type { OutlineLinkProps, OutlineTarget } from "./outline-nav";
 
 export interface OutlinePanelContentProps {
 	state: OutlinePanelState;

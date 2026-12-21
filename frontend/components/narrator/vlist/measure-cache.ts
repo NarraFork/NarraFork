@@ -71,8 +71,7 @@ export function retainedBodySourceChars(value: unknown): number {
 	if (model?.kind === "capped") {
 		chars += typeof model.text === "string" ? model.text.length : 0;
 		const doc = model.diffDocument as
-			| { oldSource?: { text?: string }; newSource?: { text?: string } }
-			| undefined;
+			{ oldSource?: { text?: string }; newSource?: { text?: string } } | undefined;
 		chars += doc?.oldSource?.text?.length ?? 0;
 		chars += doc?.newSource?.text?.length ?? 0;
 	}
@@ -82,6 +81,8 @@ export function retainedBodySourceChars(value: unknown): number {
 		for (const section of item.sections) chars += retainedBodySourceChars(section?.measuredBody);
 	if (Array.isArray(item.rows))
 		for (const row of item.rows) {
+			// The final reasoning step owns the translated run even when folded.
+			if (typeof row?.translatedRunText === "string") chars += row.translatedRunText.length;
 			chars += retainedBodySourceChars(row?.cardMeasured);
 			chars += retainedBodySourceChars(row?.body);
 		}
@@ -90,8 +91,24 @@ export function retainedBodySourceChars(value: unknown): number {
 	return chars;
 }
 
+interface MeasureCacheEntry {
+	value: MeasuredElement;
+	chars: number;
+	family?: string;
+	texts?: readonly string[];
+}
+
+/** Only compare immutable strings after a candidate hit. Growth changes the key
+ * by length first, so live tools do not rescan their accumulated body per delta. */
+function sameTexts(a?: readonly string[], b?: readonly string[]): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
 export class MeasureCache {
-	private map = new Map<string, { value: MeasuredElement; chars: number; family?: string }>();
+	private map = new Map<string, MeasureCacheEntry>();
 	private families = new Map<string, string>();
 	private sourceChars = 0;
 	private _hits = 0;
@@ -104,9 +121,9 @@ export class MeasureCache {
 		private sourceBudget = MEASURE_BODY_SOURCE_CHAR_BUDGET,
 	) {}
 
-	get(key: string): MeasuredElement | undefined {
+	get(key: string, texts?: readonly string[]): MeasuredElement | undefined {
 		const entry = this.map.get(key);
-		if (entry === undefined) {
+		if (entry === undefined || !sameTexts(entry.texts, texts)) {
 			this._misses++;
 			return undefined;
 		}
@@ -153,17 +170,20 @@ export class MeasureCache {
 	}
 
 	/** One current source revision per geometry family; old streamed documents are released. */
-	set(key: string, value: MeasuredElement, family?: string): void {
+	set(key: string, value: MeasuredElement, family?: string, texts?: readonly string[]): void {
 		const previous = family ? this.families.get(family) : undefined;
 		if (previous && previous !== key) this.remove(previous);
 		this.remove(key);
-		const chars = retainedBodySourceChars(value);
+		let chars = retainedBodySourceChars(value);
+		// Exact guards retain references too, even for collapsed or preview-only
+		// cards. Charge at least one reference per field, including empty strings.
+		if (texts) for (const text of texts) chars += Math.max(4, text.length);
 		if (chars > this.sourceBudget) return;
 		if (this.map.size >= this.ceiling) this.clearStorage();
 		// Admission, not LRU: keep the retained cohort hot on sequential full-window
 		// scans rather than evicting exactly what the NEXT scan is about to visit.
 		if (this.sourceChars + chars > this.sourceBudget) return;
-		this.map.set(key, { value, chars, family });
+		this.map.set(key, { value, chars, family, texts });
 		this.sourceChars += chars;
 		if (family) this.families.set(family, key);
 	}
@@ -248,7 +268,8 @@ export function buildCacheKey(
 	const w = Math.round(contentWidth);
 	let key = `${specKey}|${kind}|${w}|${lod}`;
 	if (dataRevision) key += `|r:${dataRevision}`;
-	if (opts && !optsIsEmpty(opts)) key += `|${digestOpts(opts)}`;
+	const digest = opts && digestOpts(opts);
+	if (digest) key += `|${digest}`;
 	return key;
 }
 
@@ -257,12 +278,34 @@ export function buildCacheKey(
  * height-affecting mutations (status transitions, streaming flags) for items
  * whose spec.key stays stable across state changes.
  *
- * This is intentionally cheap: only pulls primitive fields known to affect
- * measure outcomes. Unknown/complex data gets no revision (safe — only means
- * no invalidation on status transition, but those items typically also change
- * opts which triggers a miss anyway).
+ * This sampled diagnostic fingerprint is not proof of equality. The actual
+ * measurement cache uses captureMeasureRevision to validate every text value.
  */
 export function extractDataRevision(data: unknown): string | undefined {
+	return dataRevision(data, (text) => measureCache.signatureForText(text));
+}
+
+type TextSignature = (text: string) => string;
+
+/**
+ * The digest only selects a candidate. Retain the original immutable strings in
+ * field order, never their mutable parent object. Large text needs only its length
+ * in this key: get() checks exact equality on a hit, and a growing source need not
+ * even be indexed (which could flatten a rope). One bounded walk, no deep clone.
+ */
+export function captureMeasureRevision(data: unknown) {
+	const texts: string[] = [];
+	const revision = dataRevision(data, (text) => {
+		texts.push(text);
+		return text.length > TEXT_SIGNATURE_MAX_TEXT_CHARS
+			? String(text.length)
+			: measureCache.signatureForText(text);
+	});
+	return { revision, texts };
+}
+
+function dataRevision(data: unknown, textSignature: TextSignature): string | undefined {
+	if (typeof data === "string") return `md:${textSignature(data)}`;
 	if (data == null || typeof data !== "object") return undefined;
 	const d = data as Record<string, unknown>;
 	if (d.type === "modeltrace_result") {
@@ -333,29 +376,24 @@ export function extractDataRevision(data: unknown): string | undefined {
 	if (typeof d.timeoutMs === "number") rev += `|to:${d.timeoutMs}`;
 	// Timing corrections can land on terminal records without changing their body/status.
 	rev += toolTimingRevision(d);
-	// Truncated-payload state. Height-AFFECTING (a non-zero count reserves the
-	// truncation notice row) and, more importantly, the ONLY key component that
-	// moves when a fetched payload lands: `status` is already terminal, and the
-	// detail body's own signature can legitimately stay put because a capped box
-	// only ever measures a bounded PREFIX — an 8KB preview and the 40KB full text
-	// slice to the same measured prefix. Without this the rebuild after the fetch
-	// hit the pre-fetch entry, so the card kept `truncatedLeafCount > 0`, the row
-	// stayed in the shell's in-flight set, and the notice read "loading full
-	// data…" forever. The nested (drilled-in trace row) path already keys it via
-	// `|tdn:` — this is the same contract for a standalone card.
+	// Completeness changes the request gate even when the measured prefix and
+	// viewport are identical. The nested trace path keys it via `|tdn:`.
 	if (typeof d.truncatedLeafCount === "number") rev += `|tp:${d.truncatedLeafCount}`;
 	// The live permission form's reserve on a STANDALONE card (the drilled-in card's
 	// copy is keyed by `traceRevision`). Height-affecting, and it is the only component
 	// that moves when the form's painted height is reported.
 	rev += permissionFormRevision(d.permissionForm);
-	// Grouped cards keep their children in a structural toolCalls array. A local
-	// same-width form report must invalidate that group's frame just like a trace's.
+	// Grouped cards measure their children as standalone tools. Include the
+	// wrapping sources, not just the presence of a permission form.
 	if (Array.isArray(d.toolCalls)) {
-		rev += `|gpf:${d.toolCalls
-			.map((child) =>
-				permissionFormRevision((child as Record<string, unknown> | null)?.permissionForm),
-			)
-			.join(";")}`;
+		rev += `|group:${d.toolCalls.length}`;
+		for (const child of d.toolCalls) {
+			if (!child || typeof child !== "object") continue;
+			rev += `|child:${child.status ?? ""}`;
+			rev += permissionFormRevision(child.permissionForm);
+			rev += detailTextRevision(child.detail, textSignature);
+			rev += reflectionRevision(child.reflection, textSignature);
+		}
 	}
 	// Queued-behind-upstream shimmer. Height-neutral (a class name / aria label),
 	// keyed because an earlier sibling finishing is the ONLY event that clears it
@@ -381,8 +419,15 @@ export function extractDataRevision(data: unknown): string | undefined {
 	// and different prose — a `compacted` marker whose summary was rewritten, or two
 	// `failed` markers with different error text — would otherwise hit the previous
 	// entry and paint the new text inside the old box (CONTRACT.md §4.5 约束 3).
-	// O(1) via the sampled signature, same as every other text field here.
 	if (typeof d.text === "string") rev += `|sx:${textSignature(d.text)}`;
+	if (d.kind === "bash_command" && typeof d.command === "string") {
+		rev += `|cmd:${textSignature(d.command)}`;
+	}
+	if (d.kind === "error") {
+		// ExactRow memoizes measured identity. The toolbar has a fixed height, but
+		// changed labels or request controls must still repaint at the same version.
+		rev += `|error:${JSON.stringify([d.actions !== false, d.buttonIds, d.buttons])}`;
+	}
 	if (typeof d.translatedText === "string") rev += `|rt:${textSignature(d.translatedText)}`;
 	// Chat regrouping can add/remove the fixed header without editing the message.
 	// Body format also changes geometry while text/id/document version stay equal.
@@ -416,6 +461,7 @@ export function extractDataRevision(data: unknown): string | undefined {
 		const source = d.messageBody as { text?: unknown; textTruncated?: unknown } | undefined;
 		if (typeof source?.text === "string") rev += `|cms:${textSignature(source.text)}`;
 		if (source?.textTruncated === true) rev += "|cmcut:1";
+		if (d.fixedMessageFrame === true) rev += "|cmfixed:1";
 		if (typeof d.error === "string") rev += `|ce:${textSignature(d.error)}`;
 		if (typeof d.warning === "string") rev += `|cw:${textSignature(d.warning)}`;
 		// ExactRow memoizes by the measured object: navigation-only changes must
@@ -455,10 +501,10 @@ export function extractDataRevision(data: unknown): string | undefined {
 			}),
 		)}`;
 	}
-	rev += detailTextRevision(d.detail);
-	rev += reflectionRevision(d.reflection);
-	rev += subagentRevision(d);
-	rev += traceRevision(d);
+	rev += detailTextRevision(d.detail, textSignature);
+	rev += reflectionRevision(d.reflection, textSignature);
+	rev += subagentRevision(d, textSignature);
+	rev += traceRevision(d, textSignature);
 	return rev || undefined;
 }
 
@@ -549,7 +595,7 @@ const PERMISSION_PREDICTION_KEYS = [
  * expandable bodies contribute a bounded `textSignature`. Gated on `items`/`steps`
  * being an array so no other kind pays for the walk.
  */
-function traceRevision(d: Record<string, unknown>): string {
+function traceRevision(d: Record<string, unknown>, textSignature: TextSignature): string {
 	const rows = Array.isArray(d.items) ? d.items : Array.isArray(d.steps) ? d.steps : null;
 	// `tool-run-count` has no row array at all — only the count and header text.
 	if (!rows) return typeof d.count === "number" ? `|tn:${d.count}` : "";
@@ -619,6 +665,10 @@ function traceRevision(d: Record<string, unknown>): string {
 		// An expandable body is measured as markdown when its row is expanded.
 		const body = typeof r.bodyText === "string" ? r.bodyText : r.body;
 		if (typeof body === "string") rev += `|tb:${textSignature(body)}`;
+		// A run translation updates the viewer on its final row, never the steps themselves.
+		if (typeof r.translatedRunText === "string")
+			rev += `|trt:${textSignature(r.translatedRunText)}`;
+		if (r.fixedReasoningFrame === true) rev += "|trf:1";
 		if (r.sourceRanges === true) rev += "|tsr:1";
 		// A folded text row's scopes are height-neutral but PAINTED from the cached
 		// payload (the body's file links resolve against the captured context).
@@ -655,15 +705,15 @@ function traceRevision(d: Record<string, unknown>): string {
 			// though the nested card's height is unchanged.
 			if (typeof card.timeoutMs === "number") rev += `|tdto:${card.timeoutMs}`;
 			if (typeof card.truncatedLeafCount === "number") rev += `|tdn:${card.truncatedLeafCount}`;
-			rev += detailTextRevision(card.detail);
-			rev += reflectionRevision(card.reflection);
+			rev += detailTextRevision(card.detail, textSignature);
+			rev += reflectionRevision(card.reflection, textSignature);
 			// A drilled-in SUBAGENT card is measured with `measureSubagentCard`, so it
 			// has the SAME live-patch exposure the standalone card has: the activity /
 			// conclusion patches grow it while spec.key, messageVersion and opts all
 			// stay put (see `subagentRevision`), and the prompt fold is per-card state
 			// the trace's own `opts` never carries. Gated on `agentType` inside, so an
 			// ordinary tool card's payload contributes nothing.
-			rev += subagentRevision(card);
+			rev += subagentRevision(card, textSignature);
 		}
 	}
 	return rev;
@@ -672,8 +722,8 @@ function traceRevision(d: Record<string, unknown>): string {
 /**
  * Revision of a SubagentCard payload.
  *
- * A subagent card is the one element the LIVE PATCH channel can grow without any
- * of the other key components moving: `spec.key` stays `tool-<toolUseId>`,
+ * A subagent card's inner content can grow on the LIVE PATCH channel without
+ * its outer frame moving: `spec.key` stays `tool-<toolUseId>`,
  * `applyLivePatch` deliberately keeps `messageVersion` fixed, and the activity /
  * conclusion patches never touch `opts`. Two concrete regressions this closes:
  *
@@ -690,11 +740,10 @@ function traceRevision(d: Record<string, unknown>): string {
  * Gated on `agentType` — required on SubagentCardData and absent from every other
  * element's data — so no other kind pays for the walk.
  *
- * Cost is O(1): primitives plus bounded `textSignature`s (length + 512 sampled
- * chars regardless of body size, see below), and the adapter caps the recent-call
- * names at three short strings. No stringification of the payload.
+ * Keep the inner painting inputs in the key as well as the outer ones; the
+ * adapter caps the recent-call names at three short strings.
  */
-function subagentRevision(d: Record<string, unknown>): string {
+function subagentRevision(d: Record<string, unknown>, textSignature: TextSignature): string {
 	if (typeof d.agentType !== "string") return "";
 	let rev = `|ga:${d.agentType}`;
 	if (d.launchStatus) rev += `|launch:${d.launchStatus}`;
@@ -744,8 +793,7 @@ function subagentRevision(d: Record<string, unknown>): string {
 	// presence, and its title, link and the late badge are painted from the cached payload. The
 	// conclusion patch can bring all three alone (the note arrives with the result).
 	const delegation = d.delegation as
-		| { title?: unknown; address?: unknown; late?: unknown }
-		| undefined;
+		{ title?: unknown; address?: unknown; late?: unknown } | undefined;
 	if (delegation && typeof delegation === "object") {
 		rev += `|gtk:${typeof delegation.title === "string" ? textSignature(delegation.title) : ""}`;
 		rev += `|gta:${typeof delegation.address === "string" ? delegation.address : ""}`;
@@ -755,14 +803,14 @@ function subagentRevision(d: Record<string, unknown>): string {
 	// are measured up to their caps.
 	if (typeof d.description === "string") rev += `|gd:${textSignature(d.description)}`;
 	if (d.promptBody && typeof d.promptBody === "object")
-		rev += leafTextRevision(d.promptBody as Record<string, unknown>);
+		rev += leafTextRevision(d.promptBody as Record<string, unknown>, textSignature);
 	if (d.promptOpen === true) rev += "|gq:1";
-	// A truncated prompt reserves the full cap, so its height differs from an
-	// identical-length complete one; and the flag flips to false when the fetched
-	// body lands, which must re-measure the (now exact) block.
+	// The availability bit flips on hydration; the cap reservations do not.
 	if (d.promptTruncated === true) rev += "|gt:1";
+	if (d.reservePromptCap === true) rev += "|gpfix:1";
+	if (d.reserveResultCap === true) rev += "|grfix:1";
 	if (d.resultBody && typeof d.resultBody === "object")
-		rev += leafTextRevision(d.resultBody as Record<string, unknown>);
+		rev += leafTextRevision(d.resultBody as Record<string, unknown>, textSignature);
 	if (typeof d.resultPreview === "string") rev += `|gv:${textSignature(d.resultPreview)}`;
 	// File changes. HEIGHT-AFFECTING (unlike the tool card's `diffStats`): this is a
 	// row list, so the count decides the block's height, and the expand flag changes
@@ -867,7 +915,7 @@ function subagentFileChangesRevision(value: unknown): string {
  * lockstep with it today, but keying the flag directly keeps the cache correct if
  * that ever stops being true.
  */
-function reflectionRevision(reflection: unknown): string {
+function reflectionRevision(reflection: unknown, textSignature: TextSignature): string {
 	if (reflection == null || typeof reflection !== "object") return "";
 	const r = reflection as Record<string, unknown>;
 	let rev = "|rf:1";
@@ -894,11 +942,15 @@ function reflectionRevision(reflection: unknown): string {
  * stringification — each text contributes a bounded `textSignature` rather than
  * being hashed in full.
  */
-function detailTextRevision(detail: unknown): string {
+function detailTextRevision(detail: unknown, textSignature: TextSignature): string {
 	if (detail == null || typeof detail !== "object") return "";
 	const d = detail as Record<string, unknown>;
 	let rev = "";
-	// One production shape; no bare-body or generic detail path.
+	// A hydrated body and an originally complete one can have identical text but
+	// different viewport heights. This path also keys cards nested in traces.
+	if (d.projection) rev += `|projection:${detailTextRevision(d.projection, textSignature)}`;
+	if (d.deferred === true) rev += "|deferred:1";
+	if (typeof d.committedHeight === "number") rev += `|committed:${d.committedHeight}`;
 	if (Array.isArray(d.sections)) {
 		rev += `|sc:${d.sections.length}`;
 		for (const part of d.sections as unknown[]) {
@@ -907,39 +959,16 @@ function detailTextRevision(detail: unknown): string {
 			if (typeof p.key === "string") rev += `|sk:${textSignature(p.key)}`;
 			if (typeof p.label === "string") rev += `|sl:${p.label}`;
 			if (p.body != null && typeof p.body === "object") {
-				rev += leafTextRevision(p.body as Record<string, unknown>);
+				rev += leafTextRevision(p.body as Record<string, unknown>, textSignature);
 			}
 		}
 	}
 	return rev;
 }
 
-/**
- * Content signature of a measured string: exact length plus a sampled hash.
- *
- * Length alone is NOT enough for bodies whose height comes from how the text
- * wraps. `documentRevision` (the message version) covers most in-place content
- * swaps, but not the pending-permission plan injection: that path rebuilds the
- * layout from the SAME loaded input, so the version never moves. Two same-length
- * bodies with different line structure then share a cache key — measured at
- * 104px vs 164px at one width, so one of them is simply wrong.
- *
- * Sampling is STRIDED over the whole string rather than a contiguous prefix. The
- * measure layer parses up to `DETAIL_MARKDOWN_PREFIX_MAX_CHARS` (32KB), so a
- * prefix window smaller than that would leave a blind band where an edit changes
- * the measured height without changing the key. A fixed sample count keeps the
- * cost O(1) even for megabyte bodies (~0.1ms for 2MB) while covering every
- * region the measure layer can read.
- *
- * A miss therefore requires the same length AND the same character at all
- * sampled positions — a collision this cache treats as acceptable, matching how
- * `digestOpts` trades exactness for speed on the scroll path.
- */
+/** Candidate fingerprint only. An edit between samples (or any hash collision)
+ * cannot hit an entry without also passing the exact guard in MeasureCache.get. */
 const REVISION_HASH_SAMPLES = 512;
-
-function textSignature(text: string): string {
-	return measureCache.signatureForText(text);
-}
 
 /** Original signature algorithm; cache misses and oversized text take this path. */
 function computeTextSignature(text: string): string {
@@ -964,7 +993,7 @@ function computeTextSignature(text: string): string {
 }
 
 /** Source coordinates only; viewport projections, scrollTop and reader anchors never enter keys. */
-function sourceRangeRevision(value: unknown): string {
+function sourceRangeRevision(value: unknown, textSignature: TextSignature): string {
 	if (!value || typeof value !== "object") return "";
 	const range = value as Record<string, unknown>;
 	const fields = [
@@ -998,7 +1027,7 @@ function sourceRangeRevision(value: unknown): string {
 	return rev;
 }
 
-function sourcePointRevision(value: unknown): string {
+function sourcePointRevision(value: unknown, textSignature: TextSignature): string {
 	if (!value || typeof value !== "object") return "";
 	const point = value as Record<string, unknown>;
 	return (
@@ -1010,7 +1039,7 @@ function sourcePointRevision(value: unknown): string {
 }
 
 /** Content-signature revision of one NON-composite detail body. */
-function leafTextRevision(d: Record<string, unknown>): string {
+function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignature): string {
 	let rev = "";
 	if (d.textDocument && typeof d.textDocument === "object") {
 		const doc = d.textDocument as Record<string, unknown>;
@@ -1032,9 +1061,7 @@ function leafTextRevision(d: Record<string, unknown>): string {
 				// A live bar row is height-fixed but PAINTED from the cached payload: a
 				// progress patch on a committed card moves only these figures.
 				const progress = row.progress as
-					| { ratio?: unknown; percent?: unknown; figures?: unknown }
-					| null
-					| undefined;
+					{ ratio?: unknown; percent?: unknown; figures?: unknown } | null | undefined;
 				const bar = progress
 					? `:p${String(progress.ratio)}/${String(progress.percent)}/${
 							Array.isArray(progress.figures)
@@ -1093,19 +1120,20 @@ function leafTextRevision(d: Record<string, unknown>): string {
 	if (d.textTruncated === true) rev += "|cut:1";
 	if (typeof d.contentLines === "number") rev += `|cl:${d.contentLines}`;
 	if (typeof d.contentPx === "number") rev += `|cp:${d.contentPx}`;
-	rev += sourceRangeRevision(d.range);
+	rev += sourceRangeRevision(d.range, textSignature);
 	if (d.diffDocument && typeof d.diffDocument === "object") {
 		const doc = d.diffDocument as Record<string, unknown>;
 		rev += `|dr:${textSignature(String(doc.revision))}`;
-		rev += sourcePointRevision(doc.focus);
+		rev += sourcePointRevision(doc.focus, textSignature);
 		for (const key of ["oldSource", "newSource"] as const) {
 			const source = doc[key] as Record<string, unknown> | undefined;
-			rev += sourceRangeRevision(source?.range);
+			rev += sourceRangeRevision(source?.range, textSignature);
+			if (typeof source?.text === "string") rev += `|${key}:${textSignature(source.text)}`;
 		}
 	}
 	if (d.followTarget && typeof d.followTarget === "object") {
 		const target = d.followTarget as Record<string, unknown>;
-		rev += `|ft:${target.kind}${sourcePointRevision(target.focus)}`;
+		rev += `|ft:${target.kind}${sourcePointRevision(target.focus, textSignature)}`;
 	}
 	if (d.media && typeof d.media === "object") {
 		const media = d.media as Record<string, unknown>;
@@ -1127,6 +1155,8 @@ function leafTextRevision(d: Record<string, unknown>): string {
 			if (entry == null || typeof entry !== "object") continue;
 			const e = entry as Record<string, unknown>;
 			if (typeof e.title === "string") rev += `|et:${textSignature(e.title)}`;
+			if (typeof e.meta === "string") rev += `|em:${textSignature(e.meta)}`;
+			if (Array.isArray(e.badges) && e.badges.length) rev += "|eb:1";
 			if (typeof e.snippet === "string") rev += `|es:${textSignature(e.snippet)}`;
 			if (e.target) rev += `|etarget:${JSON.stringify(e.target)}`;
 		}
@@ -1167,14 +1197,20 @@ function leafTextRevision(d: Record<string, unknown>): string {
 			if (typeof r.text === "string") rev += `|mt:${textSignature(r.text)}`;
 		}
 	}
-	// Body lines: count only (each line is short and the count drives the height).
-	if (Array.isArray(d.bodyLines)) rev += `|bl:${d.bodyLines.length}`;
+	// Both structured lines and spec tasks wrap; count alone is not geometry.
+	if (Array.isArray(d.bodyLines)) {
+		rev += `|bl:${d.bodyLines.length}:${d.mono === true}:${d.badgeRows ?? 0}`;
+		for (const line of d.bodyLines)
+			if (typeof line === "string") rev += `|line:${textSignature(line)}`;
+	}
+	if (d.kind === "spec-tasks" && Array.isArray(d.tasks)) {
+		rev += `|tasks:${d.tasks.length}`;
+		for (const task of d.tasks) {
+			if (typeof task?.text !== "string") continue;
+			rev += `|task:${textSignature(task.text)}:${task.protected === true}:${task.status ?? "todo"}`;
+		}
+	}
 	return rev;
-}
-
-function optsIsEmpty(opts: Record<string, unknown>): boolean {
-	for (const _k in opts) return false;
-	return true;
 }
 
 /**
@@ -1187,7 +1223,9 @@ function digestOpts(opts: Record<string, unknown>): string {
 	let result = "";
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
-		if (!k) continue;
+		// Plans, including drilled-in ones, now use the same fixed cap as other
+		// scroll boxes. Viewport-only changes must not churn the geometry family.
+		if (!k || k === "viewportHeight") continue;
 		const v = opts[k];
 		if (v === undefined) continue;
 		if (result.length > 0) result += ";";

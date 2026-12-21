@@ -591,9 +591,8 @@ async function handleLaunch(
 
 	// Subagent, team and process caps (`agent-resource-caps.ts`); over a cap the launch is
 	// refused before any tab opens.
-	const { reserveBrowserLaunch, isRetiredSubagent } = await import(
-		"../../../services/agent-resource-caps"
-	);
+	const { reserveBrowserLaunch, isRetiredSubagent } =
+		await import("../../../services/agent-resource-caps");
 	const slot = await reserveBrowserLaunch(narratorId, browserSessionCounts, { headless });
 	let session: Awaited<ReturnType<typeof createSession>>;
 	try {

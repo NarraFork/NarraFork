@@ -146,9 +146,10 @@ describe("stable-height invariant: reflection notices", () => {
 			src.indexOf("const effectiveHeightOverrides"),
 		);
 		expect(block.length).toBeGreaterThan(0);
-		// Only a live permission FORM and the inline editor may be dynamic. A
-		// reflection row reaching this set would restore the post-paint correction.
-		expect(block).toContain("permissionSlotByKey.has(item.spec.key)");
+		// Even the real forms are in measured scroll frames. An inbox page or
+		// Outline query must not opt its whole row into post-paint correction.
+		expect(block).not.toContain("permissionSlotByKey");
+		expect(block).not.toContain("outlineAskSlotByKey");
 		expect(block).toContain("editingRow");
 		expect(block).not.toContain("reflection");
 	});

@@ -16,6 +16,7 @@ anchors:
   - shared/agent-protocol/
   - shared/tool-result-images.ts
   - server/lib/agent/protocol-override.ts
+  - server/lib/settings/provider.ts#resolveModelProtocol
   - server/lib/agent/switchable-protocols.ts
   - server/lib/agent/provider-transport.ts
   - server/lib/agent/reasoning-mandatory-fallback.ts
@@ -31,6 +32,8 @@ anchors:
   - shared/reasoning-effort-support.ts
   - shared/reasoning-effort.ts
   - server/lib/fast-mode.ts
+  - shared/fast-mode.ts
+  - server/lib/model-fast-mode.ts
   - server/lib/provider-availability-error.ts
   - server/lib/fingerprint.ts
   - server/lib/user-agent.ts
@@ -52,6 +55,8 @@ keywords:
   - NonJsonResponseError
   - switchableModelProtocols
   - fastModeOverride
+  - ultrafast
+  - service_tier
   - reasoning is mandatory
   - 协议覆盖
   - 结构化输出降级
@@ -59,7 +64,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 6eb4c4e3fcc5a7d86889cec65f9cd04fae636940
+verified_at: 77e2e5f99f9ad8f62b79342dfa3f82aaafc34f87
 ---
 # 适配器与历史构造
 
@@ -68,8 +73,12 @@ verified_at: 6eb4c4e3fcc5a7d86889cec65f9cd04fae636940
 ## 关键规则
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
 - `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
+- Anthropic 从历史提取顶层 `system` 并清理空消息后，若对话为空且有压缩摘要对应的 `compactContinuation`，在计费和缓存断点前补一条 user 续接。追加分叉后缀后 `messages` 仍为空则在本地报 `invalid_request_body`，不序列化也不发请求。HTTP 400 不探测 `/v1` 备用路径；SSE 的通用 `error.type: "error"` 不能覆盖网关给出的具体原因。共享错误诊断单独保留 `category`，使 [Agent Loop](../loop.md) 能区分明确的 `bad_request` 与只报 400 的不透明错误。
+- `parseErrorDiagnostics` 读取 `retryable`、`resumable` 时依次检查 `diagnostics`、响应顶层、`error`、`diagnostics.error`；显式 `false` 不会被后面的字段覆盖。
 - Gemini、Anthropic 和 Chat Completions 纯文本辅助请求必须收到正常结束帧（如 `finish_reason: stop`、`[DONE]` 或 `message_stop`），只有部分文本就到 EOF 时报告 `silentDisconnect`，不接受半截摘要。`isToolCallStopReason` 统一识别 `tool_use`、`tool_calls`、`function_call` 和 `requires_action`。
-- 逐模型协议覆盖：`resolveModelProtocol` 与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
+- 未固定成员的聚合模型：`settings/provider.ts:eligibleAggregationModels` 按原顺序排除已禁用来源，优先保留未被标为不可用的 NUG 模型及其他来源。路由和元数据查询共用这份候选列表，只有实际路由会推进均衡轮询。
+- `resolveModelProtocol` 按完整 `provider:model` 查协议，兼容旧的 `agent.modelProtocolOverrides` 优先于 `agent.modelProtocols`。界面只编辑一个值；[单条保存](../../platform/settings.md)会移除该键的旧覆盖。与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
+- Codex 的聊天及辅助请求经 `resolveCodexRequestReasoningEffort`：未指定时取[实际来源的默认强度](../model-catalog/catalog.md)，再按 Codex 渠道能力约束。固定强度或已声明档位表时，省略强度不等于请求关闭；仅未声明档位且非固定时保留旧的 `none` 兜底。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
 - Responses 工具结果统一经 `expandResponsesToolResults` 展开：先连续输出本批全部 `function_call_output`，再追加图片和原生媒体 user 项；并行图片附带来源 `call_id`，避免兼容上游把被 user 图片消息打断的调用判为缺失输出（`openai-provider.ts`）。
@@ -91,7 +100,8 @@ verified_at: 6eb4c4e3fcc5a7d86889cec65f9cd04fae636940
 - Anthropic 请求的 3 字符归因指纹在 `server/lib/fingerprint.ts`，UA 与 originator 在 `user-agent.ts`。
 - Codex 出站 UA 的前后两处版本由 `CODEX_CLI_VERSION` 统一生成；该值只用于请求标识，不会安装或更新本机 CLI。
 - `ChatParams.turnId` / `rootTurnId` / `codexLineage` / `codexSessionId` 由 Codex 模式读取（含 NUG 的 Codex 委托）：`OpenAIProvider` 与 `CodexProvider` 用 `CodexRequestIdentity` 统一构造身份，HTTP 投影到 body 与 headers；生产 WS 的逐轮 turn metadata 只放在 `response.create.client_metadata`，连接级 headers 另用于复用判断。非 Codex Responses、Anthropic 与 Gemini 不投影 Codex lineage/session override；普通 Responses 的通用 `promptCacheKey` 与 Codex identity.sessionId 分开，二级 aside 因而可以分别使用子线程键和 Codex 根键。
-- 快速模式（priority service tier）：`narrators.fastModeOverride` 为准，`inherit` 时请求时刻再取用户默认（`getUserFastModeDefault` 在读 Worker 上读 `user_preferences`，`worker-required`），`on`/`off` 钉死；旧布尔列只是镜像（`server/lib/fast-mode.ts`）。
+- 速度偏好由 `narrators.fastModeOverride` 决定（见[会话外观与状态](../../narrator/lifecycle/session-surface.md)）。每次请求按实际渠道检查 `fastModeTierForRequest`，包括 Auto 换源与重试。非 Codex、协议已切离 Codex、关闭或所选档位不支持时省略 `service_tier`，不擅自改成另一加速档位。
+- `codexFastModeTiers`：`supports_service_tier: false` 禁用；显式 `service_tiers` 按 ID 识别 `priority`（也接受 `fast`）与 `ultrafast`，空数组表示都不支持。未声明时保持原有 priority，只有模型卡列出 `input_cost_per_token_ultrafast` 或 `output_cost_per_token_ultrafast` 数值时才推定支持极速。这不是账号可用性保证。
 - 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。
 
 ## 从哪读起

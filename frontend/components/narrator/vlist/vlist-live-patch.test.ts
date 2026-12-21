@@ -497,11 +497,18 @@ describe("terminal-status guard", () => {
 		expect(block?.permissionSuggestions).toEqual(reflectionSuggestion("confirmed", "req-1"));
 	});
 
-	it("judges regression against the NEWEST occurrence of a reused toolUseId", () => {
-		// An older finished card must not veto a legitimate start on the newest one.
+	it("evaluates regression on the bound occurrence and never guesses by status alone", () => {
 		const older = assistantWithTools("m1", [{ toolUseId: "tu-dup", status: "success" }]);
 		const newer = assistantWithTools("m2", [{ toolUseId: "tu-dup", status: "pending" }]);
-		const result = patchToolCallFields([older, newer], "tu-dup", { status: "running" });
+		expect(patchToolCallFields([older, newer], "tu-dup", { status: "running" }).changed).toBe(
+			false,
+		);
+		const result = patchToolCallFields(
+			[older, newer],
+			"tu-dup",
+			{ status: "running" },
+			{ messageId: "m2" },
+		);
 		expect(result.changed).toBe(true);
 		expect(
 			(messageBody(result.messages[1])[0] as unknown as { status?: string } | undefined)?.status,
@@ -523,6 +530,7 @@ describe("terminal-status guard", () => {
 describe("patchReflection", () => {
 	it("accepts a `started` gate when the card carries no request id yet", () => {
 		const messages = [assistantWithTools("m1", [{ toolUseId: "tu-1" }])];
+		messages[0].toolCalls[0].id = "req-1";
 		const result = patchReflection(messages, "tu-1", "req-1", "danger_reflection", "started", {
 			status: "pending",
 			permissionSuggestions: reflectionSuggestion("running", "req-1"),
@@ -600,10 +608,10 @@ describe("patchReflection", () => {
 		expect(result.messages).toBe(messages);
 	});
 
-	it("targets only the NEWEST occurrence of a reused toolUseId", () => {
-		// Reflection identity is per-occurrence: the older card must stay untouched.
+	it("targets only the ledger owning the reflection, regardless of document order", () => {
 		const older = assistantWithTools("m1", [{ toolUseId: "tu-dup", status: "success" }]);
 		const newer = assistantWithTools("m2", [{ toolUseId: "tu-dup", status: "running" }]);
+		newer.toolCalls[0].id = "req-1";
 		const result = patchReflection(
 			[older, newer],
 			"tu-dup",

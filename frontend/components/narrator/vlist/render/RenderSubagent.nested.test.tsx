@@ -21,9 +21,9 @@ import {
 } from "@shared/subagent-nested";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
+import { extractDataRevision } from "../measure-cache";
 import { measureSubagentCard, type SubagentCardData } from "../measure/measure-subagent";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import { extractDataRevision } from "../measure-cache";
 import { adaptSegment } from "../segment-adapter";
 import { patchSubagentNested } from "../vlist-live-patch";
 import { RenderSubagent } from "./RenderSubagent";
@@ -124,7 +124,9 @@ describe("subagent card — nested helpers", () => {
 		);
 		expect(without.nestedHeight).toBe(0);
 		expect(one.nestedHeight).toBeGreaterThan(0);
-		expect(one.height - without.height).toBe(one.nestedHeight);
+		expect(one.contentHeight - without.contentHeight).toBe(one.nestedHeight);
+		expect(one.height).toBe(without.height);
+		expect(overflow.height).toBe(without.height);
 		const row = two.nestedHeight - one.nestedHeight;
 		expect(row).toBeGreaterThan(0);
 		expect(overflow.nestedHeight - two.nestedHeight).toBeCloseTo(row, 6);

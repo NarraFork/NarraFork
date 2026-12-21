@@ -15,6 +15,7 @@ describe("resolveFastMode", () => {
 
 	test("an explicit choice wins over the default in both directions", () => {
 		expect(resolveFastMode("on", false)).toBe(true);
+		expect(resolveFastMode("ultrafast", false)).toBe(true);
 		expect(resolveFastMode("off", true)).toBe(false);
 	});
 
@@ -28,6 +29,7 @@ describe("resolveFastMode", () => {
 describe("legacyFastModeMirror", () => {
 	test("mirrors only an explicit opt-in, so inherit never looks pinned to old readers", () => {
 		expect(legacyFastModeMirror("on")).toBe(true);
+		expect(legacyFastModeMirror("ultrafast")).toBe(true);
 		expect(legacyFastModeMirror("off")).toBe(false);
 		expect(legacyFastModeMirror("inherit")).toBe(false);
 	});
@@ -46,6 +48,7 @@ describe("fastModeOverrideFromLegacyInput", () => {
 	test("an explicit override takes precedence over the legacy boolean", () => {
 		expect(fastModeOverrideFromLegacyInput("inherit", true)).toBe("inherit");
 		expect(fastModeOverrideFromLegacyInput("off", true)).toBe("off");
+		expect(fastModeOverrideFromLegacyInput("ultrafast", false)).toBe("ultrafast");
 	});
 });
 
@@ -71,6 +74,7 @@ describe("resolveFastModeForUser", () => {
 	// A pinned override must not need a user at all — the gateway paths pass null.
 	test("resolves a pinned override without consulting any user preference", async () => {
 		expect(await resolveFastModeForUser("on", null)).toBe(true);
+		expect(await resolveFastModeForUser("ultrafast", null)).toBe(true);
 		expect(await resolveFastModeForUser("off", null)).toBe(false);
 	});
 

@@ -4,8 +4,8 @@
  *
  * Creation is a fixture of the creation path (`git worktree add` + the resource row the worktree
  * registry writes); removal goes through the real PR #493 sequence (`NarratorWorktreeService`
- * `planRemoval` / `remove`, its loss measurement and confirmed-loss check) with fixture
- * retirement ports that drop the resource row like production.
+ * `planRemoval` / `remove`, its loss measurement and confirmed-loss check), the production
+ * protection index and retirement store. Only the live runtime dependencies are simulated.
  */
 import {
 	afterAll,
@@ -18,15 +18,16 @@ import {
 	test,
 } from "bun:test";
 import { existsSync } from "node:fs";
-import { appendFile, chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorktreeDependent } from "@shared/narrator-worktrees";
 import { TEAM_ISOLATED_WORK_KIND } from "@shared/project-teams";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db, sqlite } from "../../../db";
 import { narratorWorktreeResources, teamWorkEvents, teamWorkItems } from "../../../db/schema";
 import { LocalBackend } from "../../../lib/agent/execution/local-backend";
+import { AppError } from "../../../lib/errors";
 import { eventBus } from "../../../lib/event-bus";
 import {
 	setGitHardeningProbeForTests,
@@ -34,14 +35,15 @@ import {
 } from "../../../lib/git-exec-hardening";
 import { generateId } from "../../../lib/id";
 import { safeSpawn } from "../../../lib/spawn";
+import { createWorktreeRetirementPorts } from "../../narrator-worktree-retirement";
 import {
 	NarratorWorktreeService,
 	WORKTREE_MAX_OUTPUT_BYTES,
 	type WorktreeTarget,
 } from "../../narrator-worktree-service";
-import { type LifecycleGuardPorts, withLifecycleGuardPorts } from "../../worktree-lifecycle-guard";
 import { teamWorktreePathsForNarrator } from "../team-membership";
 import {
+	assertTeamCleanupTarget,
 	attachWorker,
 	cancelWorkItem,
 	cleanupWorkItem,
@@ -50,13 +52,14 @@ import {
 	markReady,
 	recordReview,
 	reportMerged,
+	resolveTeamCleanupTarget,
 	settleIsolatedWorkItem,
 	setWorkItemPortsForTests,
 	startTeamWorkLifecycle,
 	updateBrief,
 	type WorkActor,
-	type WorkItemWorktreePorts,
 	workItemBranchName,
+	type WorkItemWorktreePorts,
 	worktreePathOf,
 } from "../work-items";
 
@@ -89,14 +92,30 @@ async function commitFile(cwd: string, file: string, text: string, message: stri
 	await commitAll(cwd, message);
 }
 
-const guardPorts: LifecycleGuardPorts = {
-	readClaims: async () => ({ complete: true, claims: [] }),
-	canonicalPath: async (path) => path,
-	pathIdentity: async (path) => {
-		const node = await lstat(path).catch(() => null);
-		return node ? `${node.dev}:${node.ino}` : null;
-	},
-};
+type CleanupInput = Parameters<typeof cleanupWorkItem>[0];
+
+async function authorize(path: string, mode: "user" | "auto" = "user") {
+	const plan = await fixturePorts().planRemoval({
+		coordinatorId: LEAD,
+		principal,
+		path,
+		signal: signal(),
+	});
+	if (!plan.digest) throw new Error("The plan has no digest");
+	return { mode, path, digest: plan.digest };
+}
+
+async function cleanupAsCoordinator(
+	input: Omit<CleanupInput, "authorization" | "assertFinalExecutionPermission"> &
+		Partial<Pick<CleanupInput, "authorization" | "assertFinalExecutionPermission">>,
+) {
+	const { path } = resolveTeamCleanupTarget(input.coordinatorId, input.itemId);
+	return cleanupWorkItem({
+		...input,
+		authorization: input.authorization ?? (await authorize(path)),
+		assertFinalExecutionPermission: input.assertFinalExecutionPermission ?? (() => {}),
+	});
+}
 
 function removalService(): NarratorWorktreeService<string> {
 	const target: WorktreeTarget = {
@@ -112,17 +131,7 @@ function removalService(): NarratorWorktreeService<string> {
 		backend: new LocalBackend(),
 		repositoryPath: join(source, ".git"),
 	};
-	const registrationAt = (path: string) =>
-		db
-			.select()
-			.from(narratorWorktreeResources)
-			.where(
-				and(
-					eq(narratorWorktreeResources.deviceId, "local"),
-					eq(narratorWorktreeResources.worktreePath, path),
-				),
-			)
-			.get();
+	const retirement = createWorktreeRetirementPorts();
 	return new NarratorWorktreeService<string>({
 		authorize: async () => target,
 		withRevision: async (_id, _expected, action) => action(),
@@ -136,57 +145,22 @@ function removalService(): NarratorWorktreeService<string> {
 		},
 		// No runGit seam: removal runs git exactly as production does (hardened spawn).
 		retirement: {
-			inspect: async ({ worktreePath }) => {
-				const row = registrationAt(worktreePath);
+			...retirement,
+			async inspect(input) {
+				const inspection = await retirement.inspect(input);
+				if (!dependents.length) return inspection;
 				return {
-					registration: row ? { id: row.id, state: row.state } : null,
-					dependents,
-					inventory: {
-						backgroundTasks: 0,
-						browserSessions: 0,
-						terminals: 0,
-						containers: 0,
-						volumeSnapshots: 0,
-						treeSnapshots: 0,
-					},
-					truncated: false,
-					revision: 3,
+					...inspection,
+					dependents: dependents.map((entry) => ({ ...entry, workspaceRevision: 0 })),
+					dependentPaths: new Map(dependents.map(({ id }) => [id, [input.worktreePath]])),
 				};
 			},
-			relocate: async () => ({ relocated: true }),
+			async relocate() {
+				dependents = [];
+				return { relocated: true };
+			},
 			stopRuntime: async () => ({ cancelledTasks: 0, closedBrowsers: 0 }),
 			archiveSubagent: async () => {},
-			releaseAttachments: async () => ({ closedTerminals: 0 }),
-			releaseRegistration: async ({ registrationId }) => {
-				const row = db
-					.select()
-					.from(narratorWorktreeResources)
-					.where(eq(narratorWorktreeResources.id, registrationId))
-					.get();
-				if (!row) return null;
-				db.delete(narratorWorktreeResources)
-					.where(eq(narratorWorktreeResources.id, registrationId))
-					.run();
-				return {
-					id: row.id,
-					ownerNarratorId: row.ownerNarratorId,
-					deviceId: row.deviceId,
-					repositoryKey: row.repositoryKey,
-					worktreePath: row.worktreePath,
-					createRequestId: row.createRequestId,
-					scopeKind: row.scopeKind,
-					scopeProjectId: row.scopeProjectId,
-					scopeOwnerUserId: row.scopeOwnerUserId,
-					ownershipRevision: row.ownershipRevision,
-					state: row.state,
-					containerConfig: row.containerConfig ?? null,
-					createdAt: row.createdAt,
-				};
-			},
-			restoreRegistration: async (snapshot) => {
-				db.insert(narratorWorktreeResources).values(snapshot).onConflictDoNothing().run();
-			},
-			releasePathRows: async () => 0,
 		},
 	});
 }
@@ -201,6 +175,8 @@ function fixturePorts(): WorkItemWorktreePorts {
 				.values({
 					id: generateId(),
 					ownerNarratorId: LEAD,
+					scopeKind: "project",
+					scopeProjectId: PROJECT,
 					deviceId: "local",
 					repositoryKey: "repository",
 					worktreePath: path,
@@ -210,23 +186,28 @@ function fixturePorts(): WorkItemWorktreePorts {
 				.run();
 			return { path };
 		},
-		planRemoval: ({ path, signal }) =>
-			withLifecycleGuardPorts(guardPorts, () =>
-				service.planRemoval("actor", LEAD, { workspaceKey: "workspace", path }, signal),
+		planRemoval: ({ path, signal, settlingItemId }) =>
+			service.planRemoval(
+				"actor",
+				LEAD,
+				{ workspaceKey: "workspace", path },
+				signal,
+				settlingItemId,
 			),
-		removeWorktree: ({ path, expectedRevision, force, confirmedLoss, signal }) =>
-			withLifecycleGuardPorts(guardPorts, () =>
-				service.remove(
-					"actor",
-					LEAD,
-					{
-						workspaceKey: "workspace",
-						path,
-						expectedRevision,
-						...(force ? { force, confirmedLoss } : {}),
-					},
-					signal,
-				),
+		removeWorktree: ({ path, expectedRevision, force, confirmedLoss, authority, signal }) =>
+			service.remove(
+				"actor",
+				LEAD,
+				{
+					workspaceKey: "workspace",
+					path,
+					expectedRevision,
+					planDigest: authority.digest,
+					...(force ? { force, confirmedLoss } : {}),
+				},
+				signal,
+				undefined,
+				authority,
 			),
 		principalOf: async (userId) => ({ userId, isAdmin: false }),
 	};
@@ -309,6 +290,7 @@ afterEach(async () => {
 		"team_work_events",
 		"team_work_items",
 		"project_teams",
+		"narrator_worktree_retirements",
 		"narrator_worktree_resources",
 	])
 		sqlite.run(`DELETE FROM ${table}`);
@@ -319,6 +301,44 @@ afterEach(async () => {
 });
 
 describe("work item lifecycle", () => {
+	test("standalone retirement cannot drop a live team's registration even after a clean preflight", async () => {
+		const retirement = createWorktreeRetirementPorts();
+		const item = await create("Reserved before worker assignment");
+		const path = worktreePathOf(item);
+		if (!path || !item.worktreeResourceId) throw new Error("Expected a reserved worktree");
+		const inspect = () =>
+			retirement.inspect({
+				worktreePath: path,
+				requestorId: LEAD,
+				signal: signal(),
+				target: {
+					workspace: {
+						deviceId: "local",
+						cwd: source,
+						rootPath: source,
+						workspaceKey: "workspace",
+						repositoryKey: "repository",
+						state: "ready",
+						capabilities: { read: true, write: true },
+					},
+				},
+			});
+		const { registration } = await inspect();
+		expect(registration?.unfinishedTeamItem).toBe(true);
+		await expect(
+			retirement.releaseRegistration({
+				operationId: generateId(),
+				repositoryKey: "repository",
+				evidence: "test-preflight",
+				recoveryDigest: registration?.recoveryDigest,
+				registrationId: item.worktreeResourceId,
+				worktreePath: path,
+			}),
+		).rejects.toThrow("ownership changed");
+		expect(worktreePathOf(item)).toBe(path);
+		await cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect((await inspect()).registration?.unfinishedTeamItem).toBe(false);
+	});
 	test("communication dirty observes committed worker/role state and never a rolled-back binding", async () => {
 		const item = await create("Communication projection binding");
 		seedWorker("p3-projection-worker");
@@ -543,9 +563,20 @@ describe("work item lifecycle", () => {
 		});
 		try {
 			await entered.promise;
+			// The outer settleItem call is still suspended. A crash now must not leave the
+			// item live or require a second write when the outer promise resolves.
+			const committed = events(item.id);
+			expect(committed.slice(-2).map(({ kind }) => kind)).toEqual([
+				"work.cleanup",
+				"work.cancelled",
+			]);
+			expect(
+				db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get()?.state,
+			).toBe("cancelled");
 			controller.abort();
 			release.resolve();
 			expect(await settling).toBe("cleaned");
+			expect(events(item.id)).toEqual(committed);
 			const after = db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get();
 			expect(after?.state).toBe("cancelled");
 			expect(after?.worktreeResourceId).toBeNull();
@@ -587,6 +618,152 @@ describe("work item lifecycle", () => {
 		expect(log.find((event) => event.kind === "work.cleanup")?.detail).toMatchObject({
 			outcome: "removed",
 			branchKept: true,
+		});
+	});
+
+	test("a failed settlement event leaves git_removed; recovery cancels exactly once and releases locks atomically", async () => {
+		const item = await create("Resume settlement", TEAM_ISOLATED_WORK_KIND);
+		const path = worktreePathOf(item) ?? "";
+		const workerId = "p3-interrupted";
+		seedWorker(workerId);
+		attachWorker(LEAD, item.id, workerId, agent);
+		sqlite.run(
+			"INSERT INTO team_path_locks(project_id,pattern,holder_narrator_id,team_id,assigned_at) VALUES (?, 'resume/**', ?, ?, ?)",
+			[PROJECT, workerId, LEAD, NOW],
+		);
+		const read = () => db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get();
+		const lock = () =>
+			sqlite.query("SELECT pattern FROM team_path_locks WHERE holder_narrator_id=?").get(workerId);
+		const before = read();
+		if (!before?.headSha) throw new Error("Missing isolated item HEAD");
+		const savedEvents = events(item.id);
+		// Crash after state, lock release and the first event have all been written. The
+		// transaction must roll them back together without losing the pending journal.
+		sqlite.run(
+			"CREATE TEMP TRIGGER fail_last_settle_event BEFORE INSERT ON team_work_events WHEN NEW.kind='work.cancelled' BEGIN SELECT RAISE(ABORT, 'interrupted team settlement'); END",
+		);
+		try {
+			expect(await settleIsolatedWorkItem(workerId, { retry: false })).toBe("pending");
+		} finally {
+			sqlite.run("DROP TRIGGER fail_last_settle_event");
+		}
+		expect(existsSync(path)).toBe(false);
+		expect(read()).toEqual({ ...before, worktreeResourceId: null });
+		expect(events(item.id)).toEqual(savedEvents);
+		expect(lock()).not.toBeNull();
+		const retirement = createWorktreeRetirementPorts();
+		const pending = await retirement.pendingRetirement(path);
+		expect(pending?.phase).toBe("git_removed");
+		const reconcile = () =>
+			removalService().reconcileRemoval(
+				"actor",
+				LEAD,
+				{ workspaceKey: "workspace", expectedRevision: 0, path },
+				signal(),
+			);
+		// Same timestamp and state but different version evidence: never cancel this new work.
+		sqlite.run("UPDATE team_work_items SET base_ref = 'other' WHERE id = ?", [item.id]);
+		const conflict = await reconcile().catch((error: unknown) => error);
+		expect(conflict).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT" });
+		expect(await retirement.pendingRetirement(path)).toEqual(pending);
+		expect(read()?.state).toBe("in_progress");
+		expect(lock()).not.toBeNull();
+		expect(events(item.id)).toEqual(savedEvents);
+		sqlite.run("UPDATE team_work_items SET base_ref = ? WHERE id = ?", [before.baseRef, item.id]);
+		const notifications: Array<{ inTransaction: boolean; state?: string }> = [];
+		const onChange = ({ teamId }: { teamId: string }) => {
+			if (teamId === LEAD)
+				notifications.push({ inTransaction: sqlite.inTransaction, state: read()?.state });
+		};
+		eventBus.on("team:communication_changed", onChange);
+		try {
+			expect(await reconcile()).toEqual({ outcome: "finalized" });
+		} finally {
+			eventBus.off("team:communication_changed", onChange);
+		}
+		expect(notifications).toEqual([{ inTransaction: false, state: "cancelled" }]);
+		expect(await retirement.pendingRetirement(path)).toBeNull();
+		expect(read()).toMatchObject({ state: "cancelled", worktreeResourceId: null });
+		expect(lock()).toBeNull();
+		expect(
+			events(item.id)
+				.slice(savedEvents.length)
+				.map((event) => event.kind),
+		).toEqual(["work.cleanup", "work.cancelled"]);
+		expect(await settleIsolatedWorkItem(workerId, { retry: false })).toBe("none");
+		expect(events(item.id)).toHaveLength(savedEvents.length + 2);
+		expect(await git(["rev-parse", `refs/heads/${item.branchName}`])).toBe(before.headSha);
+	});
+
+	test("settle never treats a missing base or a landed change as an untouched branch", async () => {
+		const item = await create("Changed and merged", TEAM_ISOLATED_WORK_KIND);
+		seedWorker("p3-landed");
+		attachWorker(LEAD, item.id, "p3-landed", agent);
+		const path = worktreePathOf(item) ?? "";
+		await commitFile(path, "landed.txt", "not empty\n", "landed");
+		await git(["merge", "--ff-only", item.branchName ?? ""]);
+		expect(await settleIsolatedWorkItem("p3-landed", { retry: false })).toBe("kept");
+		const orphan = await create("Missing base", TEAM_ISOLATED_WORK_KIND);
+		seedWorker("p3-no-base");
+		attachWorker(LEAD, orphan.id, "p3-no-base", agent);
+		sqlite.run("UPDATE team_work_items SET base_ref = NULL WHERE id = ?", [orphan.id]);
+		expect(await settleIsolatedWorkItem("p3-no-base", { retry: false })).toBe("kept");
+		expect(existsSync(path)).toBe(true);
+		expect(existsSync(worktreePathOf(orphan) ?? "")).toBe(true);
+	});
+
+	test("settle keeps ignored files and refuses to interrupt another worker or exempt a second item", async () => {
+		const item = await create("Not alone", TEAM_ISOLATED_WORK_KIND);
+		seedWorker("p3-one");
+		attachWorker(LEAD, item.id, "p3-one", agent);
+		const path = worktreePathOf(item) ?? "";
+		const settle = () => settleIsolatedWorkItem("p3-one", { retry: false });
+		dependents = [
+			{ id: "p3-other", title: "Private", kind: "subagent", status: "idle", running: false },
+		];
+		expect(await settle()).toBe("skipped");
+		dependents = [];
+		await mkdir(join(path, ".worktrees"));
+		const ignored = join(path, ".worktrees", "local.env");
+		await writeFile(ignored, "keep\n");
+		expect(await settle()).toBe("skipped");
+		expect(await Bun.file(ignored).text()).toBe("keep\n");
+		await rm(ignored);
+		const sibling = await create("Another owner");
+		sqlite.run("UPDATE team_work_items SET worktree_resource_id = ? WHERE id = ?", [
+			item.worktreeResourceId,
+			sibling.id,
+		]);
+		expect(await settle()).toBe("skipped");
+		expect(events(item.id).at(-1)?.detail).toMatchObject({ code: "TEAM_WORK_ITEM_NOT_FINISHED" });
+		expect(existsSync(path)).toBe(true);
+	});
+
+	test("settle keeps the checkout when the item is reassigned after planning", async () => {
+		const item = await create("Concurrent worker", TEAM_ISOLATED_WORK_KIND);
+		seedWorker("p3-first");
+		seedWorker("p3-next");
+		attachWorker(LEAD, item.id, "p3-first", agent);
+		const ports = fixturePorts();
+		setWorkItemPortsForTests({
+			...ports,
+			async planRemoval(input) {
+				const plan = await ports.planRemoval(input);
+				sqlite.run("UPDATE team_work_items SET worker_narrator_id = ? WHERE id = ?", [
+					"p3-next",
+					item.id,
+				]);
+				return plan;
+			},
+		});
+		expect(await settleIsolatedWorkItem("p3-first", { retry: false })).toBe("kept");
+		expect(existsSync(worktreePathOf(item) ?? "")).toBe(true);
+		expect(
+			db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get(),
+		).toMatchObject({
+			state: "in_progress",
+			workerNarratorId: "p3-next",
+			worktreeResourceId: item.worktreeResourceId,
 		});
 	});
 
@@ -753,6 +930,20 @@ describe("work.merged: the agent merged it, the server checks and records", () =
 		await expect(
 			reportMerged({ coordinatorId: LEAD, itemId: item.id, actor: agent }),
 		).rejects.toMatchObject({ statusCode: 409 });
+		const path = worktreePathOf(item) ?? "";
+		expect(existsSync(path)).toBe(true); // A merge alone is not a cleanup request.
+		const removed = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+			authorization: await authorize(path, "auto"),
+		});
+		expect(removed).toMatchObject({ outcome: "removed", authorization: "auto", path });
+		expect(stateOf(item.id)).toMatchObject({ state: "merged", worktreeResourceId: null });
+		expect(existsSync(path)).toBe(false);
+		expect(await git(["rev-parse", `refs/heads/${item.branchName}`])).toBe(tip);
 	});
 
 	test("not in the base (nor origin/base): 409 that says to fetch; nothing recorded", async () => {
@@ -912,12 +1103,190 @@ describe("bringing the base in (the worker's git)", () => {
 });
 
 describe("cleanup", () => {
+	test("the frozen item rejects transfer, a new resource generation or a different team", async () => {
+		const item = await create("One item only");
+		const sibling = await create("Do not detach");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const target = resolveTeamCleanupTarget(LEAD, item.id);
+		expect(Object.isFrozen(target)).toBe(true);
+		expect(target).toMatchObject({
+			resourceId: item.worktreeResourceId,
+			path: worktreePathOf(item),
+			createRequestId: `team-${item.id}`,
+			coordinatorId: LEAD,
+		});
+		expect(() => resolveTeamCleanupTarget("p3-other", item.id)).toThrow("team coordinator");
+		expect(() => resolveTeamCleanupTarget(LEAD, sibling.id)).toThrow("only a merged");
+		sqlite.run(
+			"UPDATE narrator_worktree_resources SET ownership_revision = ownership_revision + 1 WHERE id = ?",
+			[target.resourceId],
+		);
+		expect(() => assertTeamCleanupTarget(target)).toThrow("changed");
+		sqlite.run("UPDATE team_work_items SET worktree_resource_id = ? WHERE id = ?", [
+			sibling.worktreeResourceId,
+			item.id,
+		]);
+		expect(() => resolveTeamCleanupTarget(LEAD, item.id)).toThrow("no longer proves");
+		expect(() => assertTeamCleanupTarget(target, true)).toThrow("changed");
+		expect(existsSync(target.path)).toBe(true);
+		expect(existsSync(worktreePathOf(sibling) ?? "")).toBe(true);
+	});
+
+	test("cleanup refuses a different branch, detached HEAD or a missing recorded branch even at the same commit", async () => {
+		const item = await create("Pinned branch");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const path = worktreePathOf(item) ?? "";
+		const ports = fixturePorts();
+		const remove = spyOn(ports, "removeWorktree");
+		setWorkItemPortsForTests(ports);
+		const check = async () => {
+			const result = await cleanupAsCoordinator({
+				coordinatorId: LEAD,
+				itemId: item.id,
+				principal,
+				actor: agent,
+				signal: signal(),
+			});
+			expect(result).toMatchObject({ outcome: "refused", code: "TEAM_WORKTREE_NOT_RECORDED" });
+			expect(remove).not.toHaveBeenCalled();
+			expect(worktreePathOf(item)).toBe(path);
+			expect(existsSync(path)).toBe(true);
+		};
+		await git(["switch", "-q", "-c", "same-tip"], path);
+		await check();
+		await git(["switch", "-q", "--detach"], path);
+		await check();
+		await git(["switch", "-q", item.branchName ?? ""], path);
+		sqlite.run("UPDATE team_work_items SET branch_name = NULL WHERE id = ?", [item.id]);
+		await check();
+	});
+
+	test("the execution ticket catches a version change before a fresh plan can replace it", async () => {
+		const item = await create("Change during principal lookup");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const before = resolveTeamCleanupTarget(LEAD, item.id);
+		const authorization = await authorize(before.path, "auto");
+		sqlite.run("UPDATE team_work_items SET updated_at = ? WHERE id = ?", [NOW, item.id]);
+		const ports = fixturePorts();
+		const plans = spyOn(ports, "planRemoval");
+		setWorkItemPortsForTests(ports);
+		const failure = await cleanupWorkItem({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			actor: agent,
+			principal,
+			signal: signal(),
+			authorization: { ...authorization, assertTeamTarget: () => assertTeamCleanupTarget(before) },
+			assertFinalExecutionPermission() {},
+		}).catch((error: unknown) => error);
+		expect(failure).toMatchObject({ code: "TEAM_WORK_ITEM_CHANGED" });
+		expect(plans).not.toHaveBeenCalled();
+		expect(existsSync(before.path)).toBe(true);
+	});
+
+	test("a version change during planning refuses the same path before retirement", async () => {
+		const item = await create("Change during planning");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const { path, resourceId } = resolveTeamCleanupTarget(LEAD, item.id);
+		const ports = fixturePorts();
+		let removals = 0;
+		setWorkItemPortsForTests({
+			...ports,
+			async planRemoval(input) {
+				const plan = await ports.planRemoval(input);
+				sqlite.run("UPDATE team_work_items SET updated_at = ? WHERE id = ?", [NOW, item.id]);
+				return plan;
+			},
+			async removeWorktree(input) {
+				removals++;
+				return ports.removeWorktree(input);
+			},
+		});
+		const result = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+		});
+		expect(result).toMatchObject({ outcome: "refused", code: "TEAM_WORK_ITEM_CHANGED" });
+		expect(removals).toBe(0);
+		expect(resolveTeamCleanupTarget(LEAD, item.id).resourceId).toBe(resourceId);
+		expect(existsSync(path)).toBe(true);
+	});
+
+	test("permission revoked after FK detachment restores the original ready registration and item", async () => {
+		const item = await create("Recheck in reservation");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const before = resolveTeamCleanupTarget(LEAD, item.id);
+		let revoked = false;
+		const result = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+			authorization: await authorize(before.path, "auto"),
+			assertFinalExecutionPermission() {
+				const current = db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get();
+				if (current?.worktreeResourceId === null) {
+					revoked = true;
+					throw new AppError("Revoked in the reservation", 403, "PERMISSION_REVOKED");
+				}
+			},
+		});
+		expect(revoked).toBe(true);
+		expect(result).toMatchObject({ outcome: "refused", code: "PERMISSION_REVOKED" });
+		expect(resolveTeamCleanupTarget(LEAD, item.id)).toEqual(before);
+		expect(existsSync(before.path)).toBe(true);
+		expect(await git(["worktree", "list", "--porcelain"])).toContain(before.path);
+		const retry = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+			authorization: await authorize(before.path, "auto"),
+		});
+		expect(retry).toMatchObject({ outcome: "removed", authorization: "auto" });
+		expect(existsSync(before.path)).toBe(false);
+	});
+
+	test("a delayed completion does not clear an association created after retirement", async () => {
+		const item = await create("Late association");
+		const other = await create("Replacement");
+		cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		const ports = fixturePorts();
+		setWorkItemPortsForTests({
+			...ports,
+			async removeWorktree(input) {
+				const result = await ports.removeWorktree(input);
+				sqlite.run("UPDATE team_work_items SET worktree_resource_id = ? WHERE id = ?", [
+					other.worktreeResourceId,
+					item.id,
+				]);
+				return result;
+			},
+		});
+		const result = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+		});
+		expect(result.outcome).toBe("removed");
+		const current = db.select().from(teamWorkItems).where(eq(teamWorkItems.id, item.id)).get();
+		expect(current?.worktreeResourceId).toBe(other.worktreeResourceId);
+		expect(existsSync(worktreePathOf(other) ?? "")).toBe(true);
+	});
+
 	test("only finished items; a loss needs force with the exact confirmed loss; branch kept", async () => {
 		const item = await create("Abandoned");
 		const path = worktreePathOf(item) ?? "";
 		await writeFile(join(path, "tracked.txt"), "uncommitted\n");
 		const cleanup = (extra: Partial<Parameters<typeof cleanupWorkItem>[0]> = {}) =>
-			cleanupWorkItem({
+			cleanupAsCoordinator({
 				coordinatorId: LEAD,
 				itemId: item.id,
 				principal,
@@ -934,12 +1303,21 @@ describe("cleanup", () => {
 		expect(refused.loss.dirtyFileCount).toBe(1);
 		expect(existsSync(path)).toBe(true);
 
-		await expect(cleanup({ force: true })).rejects.toThrow("confirmed loss");
+		expect(refused.loss.digest).toMatch(/^[a-f0-9]{64}$/);
+		// A nested rejects() loop cannot drive the production retirement reader worker.
+		const missing = await cleanup({ force: true }).catch((error: unknown) => error);
+		expect(missing).toMatchObject({ message: expect.stringContaining("confirmed loss") });
 		const wrong = await cleanup({
 			force: true,
 			confirmedLoss: { ...refused.loss, dirtyFileCount: 0 },
 		});
 		expect(wrong).toMatchObject({ outcome: "refused", code: "WORKTREE_REMOVAL_CHANGED" });
+		expect(existsSync(path)).toBe(true);
+		const stale = await cleanup({
+			force: true,
+			confirmedLoss: { ...refused.loss, digest: "0".repeat(64) },
+		});
+		expect(stale).toMatchObject({ outcome: "refused", code: "WORKTREE_REMOVAL_CHANGED" });
 		expect(existsSync(path)).toBe(true);
 
 		const removed = await cleanup({ force: true, confirmedLoss: refused.loss });
@@ -950,8 +1328,12 @@ describe("cleanup", () => {
 		const log = events(item.id);
 		expect(
 			log.filter((event) => event.kind === "work.cleanup").map((e) => e.detail?.outcome),
-		).toEqual(["refused", "refused", "removed"]);
-		expect(log.at(-1)?.detail).toMatchObject({ forced: true, branchKept: true });
+		).toEqual(["refused", "refused", "refused", "removed"]);
+		expect(log.at(-1)?.detail).toMatchObject({
+			forced: true,
+			branchKept: true,
+			authorization: "user",
+		});
 		expect(log.find((event) => event.kind === "work.cancelled")).toMatchObject({
 			actorKind: "agent",
 			detail: { reason: "superseded", from: "queued" },
@@ -968,7 +1350,7 @@ describe("cleanup on a partial clone", () => {
 		await git(["config", "remote.evil.promisor", "true"]);
 		setNoLazyFetchSupportForTests(false);
 		try {
-			const refused = await cleanupWorkItem({
+			const refused = await cleanupAsCoordinator({
 				coordinatorId: LEAD,
 				itemId: item.id,
 				principal,
@@ -1003,7 +1385,7 @@ describe("cleanup when the partial-clone check cannot read the configuration", (
 		await appendFile(join(source, ".git", "config"), filters);
 		setNoLazyFetchSupportForTests(false);
 		try {
-			const refused = await cleanupWorkItem({
+			const refused = await cleanupAsCoordinator({
 				coordinatorId: LEAD,
 				itemId: item.id,
 				principal,
@@ -1115,14 +1497,30 @@ describe("no repository code runs on the server", () => {
 		dependents = [
 			{ id: "p3-hooked", title: "w", status: "idle", kind: "subagent", running: false },
 		];
-		const cleaned = await cleanupWorkItem({
+		const cleaned = await cleanupAsCoordinator({
 			coordinatorId: LEAD,
 			itemId: item.id,
 			principal,
 			actor: agent,
 			signal: signal(),
 		});
-		expect(cleaned.outcome).toBe("removed");
+		// The ignored hook scripts are not disposable merely because they ignore themselves.
+		expect(cleaned).toMatchObject({
+			outcome: "refused",
+			code: "WORKTREE_REMOVAL_IGNORED_CONFIRMATION_REQUIRED",
+		});
+		expect(JSON.stringify(cleaned)).not.toContain(".husky");
+		expect(existsSync(join(path, ".husky", "_", "post-checkout"))).toBe(true);
+		// Once those files are saved outside the checkout, exercise actual Git dispatch too.
+		await rename(join(path, ".husky"), join(temporary, "saved-hooks"));
+		const retried = await cleanupAsCoordinator({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			principal,
+			actor: agent,
+			signal: signal(),
+		});
+		expect(retried.outcome).toBe("removed");
 		expect(existsSync(marker) ? await Bun.file(marker).text() : "").toBe("");
 	});
 
@@ -1156,7 +1554,7 @@ describe("no repository code runs on the server", () => {
 				markReady({ coordinatorId: LEAD, itemId: live.id, actor: agent }),
 			).rejects.toThrow(refusal);
 			await expect(
-				cleanupWorkItem({
+				cleanupAsCoordinator({
 					coordinatorId: LEAD,
 					itemId: done.id,
 					principal,

@@ -161,6 +161,125 @@ describe("createPretextDocumentCache", () => {
 		expect(restored?.oldestLoadedSeq).toBe(3);
 	});
 
+	it("fits an exact byte boundary and drops just the oldest complete tree beyond it", () => {
+		const child = { ...message(7), parentMessageId: "m-1" };
+		const lastChild = { ...message(8), parentMessageId: "m-2" };
+		const document = input([1, 2], {
+			messages: [message(1), child, message(2), lastChild],
+			newestLoadedSeq: 2,
+		});
+		const snapshot = { narratorId: "n1", input: document };
+		const probe = createPretextDocumentCache();
+		probe.write(snapshot);
+		const size = probe.stats().bytes;
+		const exact = createPretextDocumentCache({ maxEntryBytes: size });
+		exact.write(snapshot);
+		expect(exact.peek("n1")).toBe(document);
+		const tight = createPretextDocumentCache({ maxEntryBytes: size - 1 });
+		tight.write(snapshot);
+		const kept = tight.peek("n1");
+		expect(kept?.messages).toEqual([document.messages[2], lastChild]);
+		expect(kept?.messages.at(-1)).toBe(lastChild);
+		expect(kept).toMatchObject({ oldestLoadedSeq: 2, newestLoadedSeq: 2, hasPrev: true });
+		if (!kept) throw new Error("missing retained tail");
+		probe.write({ narratorId: "n2", input: kept });
+		expect(probe.stats().bytes - size).toBe(tight.stats().bytes);
+		expect(document.messages).toHaveLength(4);
+	});
+
+	it("never caches a detached child or skips the newest tree to fit an older one", () => {
+		const messages = [message(1), message(2), { ...message(3), parentMessageId: "m-2" }];
+		const childOnly = createPretextDocumentCache({ maxMessages: 1 });
+		childOnly.write({ narratorId: "n1", input: input([1, 2], { messages }) });
+		expect(childOnly.peek("n1")).toBeNull();
+		const cache = createPretextDocumentCache({ maxEntryBytes: 8_192 });
+		cache.write({ narratorId: "n1", input: input([1]) });
+		cache.write({ narratorId: "n2", input: input([1]) });
+		const child = rowWithElements(messages[2], [
+			{ type: "tool_use", name: "Write", input: { content: "文".repeat(5_000) } },
+		]) as TreeMessage;
+		cache.write({
+			narratorId: "n1",
+			input: input([1, 2], { messageVersion: 8, messages: [messages[0], messages[1], child] }),
+		});
+		expect(cache.peek("n1")).toBeNull();
+		expect(cache.peek("n2")).not.toBeNull();
+		expect(cache.stats().entries).toBe(1);
+	});
+
+	it("charges the round index and avoids serializing or walking the discarded prefix", () => {
+		const cache = createPretextDocumentCache({ maxMessages: 1, maxEntryBytes: 4_096 });
+		const document = input([1, 2]);
+		Object.defineProperty(document.messages[0], "contentText", {
+			get() {
+				throw new Error("a discarded message was inspected");
+			},
+		});
+		Object.defineProperty(document.messages[1], "toJSON", {
+			value: () => {
+				throw new Error("a message was serialized");
+			},
+		});
+		cache.write({ narratorId: "n1", input: document });
+		expect(cache.peek("n1")?.messages[0]).toBe(document.messages[1]);
+		const rounds = {
+			hasMore: true,
+			rounds: [
+				{ seq: 1, messageId: "m-1", userText: "x".repeat(4_096), startedAt: null, repliedAt: null },
+			],
+		};
+		cache.write({ narratorId: "n1", input: { ...document, rounds, messageVersion: 8 } });
+		expect(cache.stats()).toEqual({ entries: 0, messages: 0, bytes: 0 });
+	});
+
+	it("evicts by aggregate bytes in LRU order and releases the charge on every removal", () => {
+		const document = input([1]);
+		const probe = createPretextDocumentCache();
+		probe.write({ narratorId: "n1", input: document });
+		const size = probe.stats().bytes;
+		let clock = 1_000;
+		const cache = createPretextDocumentCache({ maxBytes: 2 * size, ttlMs: 50 }, () => clock);
+		const put = (narratorId: string) => cache.write({ narratorId, input: document });
+		put("n1");
+		put("n2");
+		expect(cache.stats().bytes).toBe(2 * size);
+		cache.peek("n1");
+		put("n3");
+		expect(cache.peek("n2")).toBeNull();
+		expect(cache.peek("n1")).toBe(document);
+		put("n3");
+		expect(cache.stats()).toEqual({ entries: 2, messages: 2, bytes: 2 * size });
+		cache.invalidate("n1");
+		expect(cache.stats().bytes).toBe(size);
+		clock += 51;
+		expect(cache.peek("n3")).toBeNull();
+		expect(cache.stats().bytes).toBe(0);
+		put("n1");
+		cache.clear();
+		expect(cache.stats().bytes).toBe(0);
+	});
+
+	it("retains the default count caps independently of byte pressure", () => {
+		const cache = createPretextDocumentCache();
+		const document = input(Array.from({ length: 401 }, (_row, seq) => seq));
+		for (const narratorId of ["n1", "n2", "n3", "n4", "n5"]) {
+			cache.write({ narratorId, input: document });
+		}
+		expect(cache.stats()).toMatchObject({ entries: 4, messages: 1_600 });
+		expect(cache.peek("n1")).toBeNull();
+		expect(cache.peek("n5")?.oldestLoadedSeq).toBe(1);
+	});
+
+	it("does not downgrade a wider same-version snapshot after byte truncation", () => {
+		const cache = createPretextDocumentCache({ maxEntryBytes: 8_192 });
+		const wide = input([1, 2]);
+		cache.write({ narratorId: "n1", input: wide });
+		const candidate = input([0, 1, 2]);
+		candidate.messages[1].contentText = "x".repeat(8_192);
+		cache.write({ narratorId: "n1", input: candidate });
+		expect(cache.peek("n1")).toBe(wide);
+	});
+
 	it("leaves a within-budget document untouched by reference", () => {
 		const cache = createPretextDocumentCache({ maxMessages: 10 });
 		const document = input([1, 2], { hasPrev: false });
@@ -183,7 +302,8 @@ describe("createPretextDocumentCache", () => {
 		const cache = createPretextDocumentCache();
 		cache.write({ narratorId: "n1", input: input([1, 2]) });
 		cache.write({ narratorId: "n2", input: input([3]) });
-		expect(cache.stats()).toEqual({ entries: 2, messages: 3 });
+		expect(cache.stats()).toMatchObject({ entries: 2, messages: 3 });
+		expect(cache.stats().bytes).toBeGreaterThan(0);
 	});
 
 	it("refuses to cache a detached historical slice (hasNext: true) or clobber a cached tail", () => {

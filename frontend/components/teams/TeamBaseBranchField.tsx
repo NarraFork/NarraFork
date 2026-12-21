@@ -12,7 +12,7 @@ import { Autocomplete, Badge, Group, Text } from "@mantine/core";
 import { TEAM_BRANCH_MAX_LENGTH } from "@shared/project-teams";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { type BaseBranchesState, baseBranchChoices, filterBaseOptions } from "./team-draft";
+import { baseBranchChoices, type BaseBranchesState, filterBaseOptions } from "./team-draft";
 
 /** Most options the picker shows at once (the listing has up to 300 of each kind). */
 const PICKER_LIMIT = 200;

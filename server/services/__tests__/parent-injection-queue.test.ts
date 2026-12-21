@@ -47,12 +47,10 @@ import type { PendingInjection } from "../parent-injection-queue";
 
 const { createAgentMessageDelivery } = await import("../agent-message-delivery");
 const { createMailboxStore } = await import("../agent-runtime/mailbox");
-const { formatParentInboundMessages, pushParentInboundMessage } = await import(
-	"../parent-inbound-queue"
-);
-const { drainPendingInjections, hasPendingInjections, pushPendingInjection } = await import(
-	"../parent-injection-queue"
-);
+const { formatParentInboundMessages, pushParentInboundMessage } =
+	await import("../parent-inbound-queue");
+const { drainPendingInjections, hasPendingInjections, pushPendingInjection } =
+	await import("../parent-injection-queue");
 
 const P = "parent-1";
 const SEND_OWNER = "parent-injection-owner";

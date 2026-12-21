@@ -15,6 +15,7 @@ import {
 } from "../markdown/mermaid-view-state";
 import { measureMarkdown } from "./measure/measure-markdown";
 import type { MermaidStubControl } from "./mermaid-height.browser-mermaid-stub";
+import { parseMarkdownToPreparedBlocks } from "./parse-markdown";
 import type { MeasuredElement } from "./prepared-block";
 import { RenderMarkdown } from "./render/RenderMarkdown";
 import { createMermaidViewRowScope } from "./vlist-row-mermaid-view";
@@ -43,6 +44,7 @@ const stub: MermaidStubControl = { gate: Promise.resolve(), svg: "", renders: 0 
 export interface FixtureOptions {
 	width: number;
 	source: string;
+	coldMath?: boolean;
 	/** Intrinsic size of the SVG the stubbed mermaid returns. */
 	diagram: { width: number; height: number };
 }
@@ -61,8 +63,11 @@ export function render(options: FixtureOptions) {
 	// finished renders by source, and each test must watch its own render happen.
 	mounts++;
 	const source = `${options.source}\n  %% mount ${mounts}`;
-	const text = `Before the diagram.\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\nAfter the diagram.`;
-	mountText(text, options.width);
+	const before = options.coldMath
+		? `Inline $${"x+".repeat(45)}y$\n\n~~~math\n\\begin{matrix}${"x\\\\".repeat(12)}y\\end{matrix}\n~~~`
+		: "Before the diagram.";
+	const text = `${before}\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\nAfter the diagram.`;
+	mountText(text, options.width, false, options.coldMath);
 	// Read synchronously: the lazy diagram chunk cannot have resolved yet.
 	return snapshot();
 }
@@ -260,8 +265,16 @@ function rowTree(element: MeasuredElement, width: number) {
 	);
 }
 
-function mountText(text: string, width: number, update = false) {
-	measured = measureMarkdown(text, width);
+function mountText(text: string, width: number, update = false, coldMath = false) {
+	measured = measureMarkdown(
+		text,
+		width,
+		coldMath
+			? {
+					preparedBlocks: parseMarkdownToPreparedBlocks(text, { katex: null }),
+				}
+			: undefined,
+	);
 	const element = measured;
 	if (!update) {
 		states = [];

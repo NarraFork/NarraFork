@@ -56,8 +56,8 @@ import {
 } from "@tabler/icons-react";
 import type { CSSProperties, ReactNode } from "react";
 import {
-	BLOCK_PADDING_X,
 	badgeRowHeight,
+	BLOCK_PADDING_X,
 	CARD_PADDING,
 	CHEVRON_SIZE,
 	DELEGATION_ROW_MARGIN_TOP,
@@ -73,9 +73,9 @@ import {
 	RECENT_TITLE_MARGIN_BOTTOM,
 	SELF_PERMISSION_MARGIN_X,
 	STATUS_ICON_SIZE,
-	type SubagentFileChangesData,
 	subagentFileChangeIdentityKey,
 	subagentFileChangeScopeKey,
+	type SubagentFileChangesData,
 	THEME_ICON_SIZE,
 } from "../measure/measure-subagent";
 import { HEADER_CELL_GAP, type ToolCategory } from "../measure/measure-tool-call";
@@ -83,8 +83,8 @@ import { HEADER_CELL_GAP, type ToolCategory } from "../measure/measure-tool-call
 // height model rather than a second set of numbers.
 import { TRACE_CHEVRON, TRACE_ROW_GAP, TRACE_ROW_ICON } from "../measure/measure-tool-run";
 import { typographyMetrics } from "../pretext-fonts";
-import type { VListViewControls } from "../VListContentViewHost";
 import { findViewTarget, type VListViewTarget } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
 import { DiffStatsText } from "./diff-stats-text";
@@ -296,6 +296,7 @@ type ResolvedSubagentLabels = Required<Omit<SubagentLabels, "timing" | "statusMa
 
 interface RenderSubagentProps {
 	measured: MeasuredSubagent;
+	sharedFrame?: boolean;
 	/** Description line text (collapsed truncate / expanded wrap). */
 	description: string;
 	/** Agent-type badge label. */
@@ -624,53 +625,63 @@ function SubagentModelBadge({
 export function RenderSubagent(props: RenderSubagentProps) {
 	const { measured, permissionSlot } = props;
 	const labels = { ...DEFAULT_LABELS, ...props.labels };
-	const inner = <SubagentInner {...props} labels={labels} />;
-	const hasPermission = permissionSlot !== undefined;
-
-	// A live permission form is a relative-flow block appended below the absolutely
-	// positioned card content, pushed down by the card's arithmetic height. It
-	// grows the card naturally; the shell measures the resulting row height and
-	// corrects geometry (onUnknownHeight), so the fixed-height/clip model is
-	// dropped only while a permission is pending.
-	const permissionRegion = hasPermission ? (
-		<div style={{ position: "relative", padding: "0 var(--mantine-spacing-xs)" }}>
-			{permissionSlot}
-		</div>
-	) : null;
-
-	// inRun (borderHeight 0) → no frame; else wrap in a bordered Paper.
-	if (measured.borderHeight === 0) {
-		return (
+	const hasPermission = measured.permissionFormHeight > 0;
+	// Keep the entire activity surface reachable, even if the button, session,
+	// nested agents or a result arrive after this row was first committed.
+	const inner = (
+		<>
 			<div
-				style={
-					hasPermission
-						? { position: "relative" }
-						: { position: "relative", height: measured.height }
-				}
+				data-vlist-subagent-viewport
+				style={{ height: measured.viewportHeight, overflow: "auto", scrollbarWidth: "thin" }}
 			>
-				<div style={{ position: "relative", height: measured.height }}>{inner}</div>
-				{permissionRegion}
+				<div style={{ position: "relative", height: measured.contentHeight }}>
+					<SubagentInner {...props} labels={labels} />
+				</div>
 			</div>
-		);
+			{hasPermission ? (
+				<div
+					data-vlist-subagent-permission
+					style={{
+						height: measured.permissionFormHeight,
+						overflow: "auto",
+						paddingInline: "var(--mantine-spacing-xs)",
+					}}
+				>
+					{permissionSlot}
+				</div>
+			) : null}
+			{measured.dividerHeight > 0 ? (
+				<div
+					style={{
+						height: measured.dividerHeight,
+						background: props.sharedFrame ? "transparent" : "var(--mantine-color-default-border)",
+					}}
+				/>
+			) : null}
+		</>
+	);
+
+	if (measured.borderHeight === 0) {
+		return <div style={{ height: measured.height }}>{inner}</div>;
 	}
 	return (
 		<Paper
 			withBorder
 			radius="sm"
 			style={{
-				overflow: hasPermission ? "visible" : "hidden",
-				...(hasPermission ? { minHeight: measured.height } : { height: measured.height }),
+				overflow: "hidden",
+				height: measured.height,
 				boxSizing: "border-box",
 				borderColor:
 					hasPermission || measured.selfPermissionBlockHeight > 0 || measured.pendingBlockHeight > 0
 						? cssColor("yellow", 6)
 						: undefined,
+				...(props.sharedFrame
+					? { background: "transparent", borderColor: "transparent", borderRadius: 0 }
+					: {}),
 			}}
 		>
-			<div style={{ position: "relative", height: measured.height - measured.borderHeight }}>
-				{inner}
-			</div>
-			{permissionRegion}
+			{inner}
 		</Paper>
 	);
 }
@@ -953,7 +964,7 @@ function SubagentInner({
 						// child is known, so the affordance never no-ops. Fixed height either
 						// way, so the measured geometry is unaffected.
 						<button
-							// biome-ignore lint/suspicious/noArrayIndexKey: recent rows are a stable ordered slice
+							// recent rows are a stable ordered slice
 							key={i}
 							type="button"
 							className={ROW_BUTTON_CLASS}
@@ -1131,24 +1142,7 @@ function SubagentInner({
 				/>
 			</div>
 		);
-		top += measured.expandedHeight;
 	}
-
-	// ── Divider (inRun && !isLast) ───────────────────────────────────────────────
-	const divider =
-		measured.dividerHeight > 0 ? (
-			<div
-				key="divider"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.dividerHeight,
-					background: "var(--mantine-color-default-border)",
-				}}
-			/>
-		) : null;
 
 	return (
 		<>
@@ -1156,7 +1150,6 @@ function SubagentInner({
 			{recentCalls}
 			{nested}
 			{body}
-			{divider}
 		</>
 	);
 }
@@ -1285,7 +1278,7 @@ function SubagentBody({
 				<div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
 					{Array.from({ length: measured.pendingCardCount }).map((_, i) => (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: pending cards are a stable ordered list
+							// pending cards are a stable ordered list
 							key={i}
 							style={{
 								border: `${PENDING_CARD_BORDER}px solid ${cssColor("yellow", 6)}`,

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { SerializedDockview } from "dockview-react";
-import { isRetiredFilemodPanel, removeRetiredFilemodPanels } from "./layout-envelope";
+import { isUnknownPanel, removeUnknownPanels } from "./layout-envelope";
+
+const components = new Set(["chat", "file"]);
 
 function group(id: string, views: string[], activeView = views[0]) {
 	return { id, views, activeView, tabGroups: [{ id: "tabs", panelIds: views }] };
@@ -43,20 +45,19 @@ function layout(): SerializedDockview {
 	} as unknown as SerializedDockview;
 }
 
-describe("retired filemod layout compatibility", () => {
-	it("recognizes both legacy params forms, but never file viewers", () => {
-		expect(isRetiredFilemodPanel({ params: { panelType: "filemod" } })).toBe(true);
-		expect(
-			isRetiredFilemodPanel({ params: { panelType: "narrator-tool", toolType: "filemod" } }),
-		).toBe(true);
-		expect(isRetiredFilemodPanel({ params: { panelType: "file", filePath: "filemod" } })).toBe(
+describe("unknown panel layout compatibility", () => {
+	it("checks legacy and current component names but never file paths", () => {
+		expect(isUnknownPanel({ component: "retired" }, components)).toBe(true);
+		expect(isUnknownPanel({ contentComponent: "retired" }, components)).toBe(true);
+		expect(isUnknownPanel({ params: { panelType: "retired" } }, components)).toBe(true);
+		expect(isUnknownPanel({ params: { panelType: "file", filePath: "retired" } }, components)).toBe(
 			false,
 		);
 	});
 
 	it("prunes grid, floating, popout and edge references without mutating input", () => {
 		const original = layout();
-		const pruned = removeRetiredFilemodPanels(original);
+		const pruned = removeUnknownPanels(original, components);
 		if (!pruned) throw new Error("Expected surviving layout");
 		expect(Object.keys(pruned.panels)).toEqual(["chat", "file"]);
 		expect(pruned.grid.root.data as unknown).toEqual([leaf("main", ["chat"])]);
@@ -74,11 +75,11 @@ describe("retired filemod layout compatibility", () => {
 		const original = layout();
 		original.grid.root.data = [leaf("old-grid", ["old"])] as never;
 		delete original.panels.chat;
-		const pruned = removeRetiredFilemodPanels(original);
+		const pruned = removeUnknownPanels(original, components);
 		if (!pruned) throw new Error("Expected surviving layout");
 		expect(pruned.grid.root.data as unknown).toEqual([]);
 		expect(pruned.activeGroup).toBe("float");
 		delete original.panels.file;
-		expect(removeRetiredFilemodPanels(original)).toBeNull();
+		expect(removeUnknownPanels(original, components)).toBeNull();
 	});
 });

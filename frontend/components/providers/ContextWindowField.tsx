@@ -1,9 +1,7 @@
-import { Badge, Loader, Tooltip, UnstyledButton } from "@mantine/core";
-import { useState } from "react";
+import { Badge, Loader, Tooltip } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { useModelDescription } from "../../hooks/useModelCatalog";
 import { formatLocaleNumber } from "../../lib/intl-format";
-import { ModelOverrideEditor } from "../settings/ModelOverrideEditor";
 
 export function formatWindow(value: number): string {
 	if (value >= 1_000_000 && value % 1_000 === 0)
@@ -21,47 +19,23 @@ const ORIGIN_COLOR: Record<string, string> = {
 	default: "yellow",
 };
 
-export interface ContextWindowFieldProps {
-	/** The full model value as this provider list shows it (`provider:model`). */
-	modelValue: string;
-}
-
-/**
- * A provider entry's context window as requests use it, colored by where it comes from.
- * Clicking it opens the model parameter editor for this entry.
- */
-export function ContextWindowField({ modelValue }: ContextWindowFieldProps) {
+/** Read-only: edits, including window overrides, live in model details. */
+export function ContextWindowField({ modelValue }: { modelValue: string }) {
 	const { t } = useTranslation("settings");
-	const [opened, setOpened] = useState(false);
 	const { data, isLoading } = useModelDescription(modelValue);
 	const window = data?.effective.contextWindow;
+	if (isLoading) return <Loader size={12} />;
 	return (
-		<>
-			{isLoading ? (
-				<Loader size={12} />
-			) : (
-				<Tooltip
-					label={
-						window
-							? `${t("catalog.field.contextWindow")}: ${formatLocaleNumber(window.value)} · ${t(`catalog.origin.${window.origin}`)}`
-							: t("catalog.field.contextWindow")
-					}
-				>
-					<UnstyledButton onClick={() => setOpened(true)} aria-label={t("catalog.edit")}>
-						<Badge
-							size="sm"
-							variant="light"
-							color={window ? ORIGIN_COLOR[window.origin] : "gray"}
-							style={{ cursor: "pointer" }}
-						>
-							{window ? formatWindow(window.value) : "—"}
-						</Badge>
-					</UnstyledButton>
-				</Tooltip>
-			)}
-			{opened && (
-				<ModelOverrideEditor model={modelValue} opened={opened} onClose={() => setOpened(false)} />
-			)}
-		</>
+		<Tooltip
+			label={
+				window
+					? `${t("catalog.field.contextWindow")}: ${formatLocaleNumber(window.value)} · ${t(`catalog.origin.${window.origin}`)}`
+					: t("catalog.field.contextWindow")
+			}
+		>
+			<Badge size="sm" variant="light" color={window ? ORIGIN_COLOR[window.origin] : "gray"}>
+				{window ? formatWindow(window.value) : "—"}
+			</Badge>
+		</Tooltip>
 	);
 }

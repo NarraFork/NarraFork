@@ -15,8 +15,8 @@ import {
 	requestRecordingSettings,
 } from "../../request-recorder";
 import {
-	REQUEST_RECORDING_SAVED_DIR,
 	type RecorderOperation,
+	REQUEST_RECORDING_SAVED_DIR,
 } from "../../request-recorder-protocol";
 import { RequestRecorderStore } from "../../request-recorder-store";
 import { settings } from "../../settings";

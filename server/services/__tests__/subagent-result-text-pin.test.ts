@@ -198,34 +198,34 @@ const receipt = (id: string, alias = "pin-run") =>
 	`<subagent_id>${alias}</subagent_id>\n\n[Pin run](nf-agent://open?id=${id})`;
 
 describe("Agent receipt text", () => {
-	test.each([
-		false,
-		true,
-	])("a local terminal (hasError=%s) leaves the saved launch receipt unchanged", async (hasError) => {
-		const gate = Promise.withResolvers<void>();
-		replies = [{ text: "private terminal body", hasError, gate: gate.promise }];
-		const { output, childId, call } = await launch();
-		try {
-			expect(output).toBe(receipt(childId));
-			// Model the tool executor persisting the receipt it got from Agent.
-			await db
-				.update(narratorToolCalls)
-				.set({ status: "success" })
-				.where(eq(narratorToolCalls.id, call.binding.toolCallId));
-			setStoredToolOutput(sqlite, call.binding.toolCallId, JSON.stringify(output));
-		} finally {
-			gate.resolve();
-		}
-		await until(() => runEnded(childId));
-		expect(await toolOutput(call.binding.toolCallId)).toBe(output);
-		expect(
-			await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }),
-		).toBeUndefined();
-		replies = ["later private answer"];
-		const handle = await startNarratorRun({ narratorId: childId, locale: "en", text: "again" });
-		expect((await handle.completion).finalText).toBe("later private answer");
-		expect(await toolOutput(call.binding.toolCallId)).toBe(output);
-	});
+	test.each([false, true])(
+		"a local terminal (hasError=%s) leaves the saved launch receipt unchanged",
+		async (hasError) => {
+			const gate = Promise.withResolvers<void>();
+			replies = [{ text: "private terminal body", hasError, gate: gate.promise }];
+			const { output, childId, call } = await launch();
+			try {
+				expect(output).toBe(receipt(childId));
+				// Model the tool executor persisting the receipt it got from Agent.
+				await db
+					.update(narratorToolCalls)
+					.set({ status: "success" })
+					.where(eq(narratorToolCalls.id, call.binding.toolCallId));
+				setStoredToolOutput(sqlite, call.binding.toolCallId, JSON.stringify(output));
+			} finally {
+				gate.resolve();
+			}
+			await until(() => runEnded(childId));
+			expect(await toolOutput(call.binding.toolCallId)).toBe(output);
+			expect(
+				await db.query.backgroundTasks.findFirst({ where: eq(backgroundTasks.id, childId) }),
+			).toBeUndefined();
+			replies = ["later private answer"];
+			const handle = await startNarratorRun({ narratorId: childId, locale: "en", text: "again" });
+			expect((await handle.completion).finalText).toBe("later private answer");
+			expect(await toolOutput(call.binding.toolCallId)).toBe(output);
+		},
+	);
 	test("aliases can collide but the link opens the new real session", async () => {
 		const first = await launch();
 		const second = await launch();

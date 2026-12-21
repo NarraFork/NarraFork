@@ -206,98 +206,98 @@ test("an unknown relay probe retains its deadline without reviving a positive st
 	}
 });
 
-test.each([
-	false,
-	true,
-])("NUG wallet observations choose stream 9 after probe 10, then paid probe 11 (reversed=%s)", (reversed) => {
-	const probe = nugWallet(10, 100, "probe", {
-		balances: [{ unit: "", remaining: 10, total: 20 }],
-		windows: [{ kind: "weekly", label: "probe window", usedRatio: null, resetsAt: 2_000 }],
-		plan: "Pro",
-		expiresAt: 3_000,
-	});
-	const stream = nugWallet(9, 200, "quota_balance", {
-		windows: [{ kind: "other", label: "different stream window", usedRatio: 0, resetsAt: null }],
-		plan: "not authoritative",
-		expiresAt: 9_000,
-	});
-	const values = reversed ? [stream, probe] : [probe, stream];
-	const original = structuredClone(values);
-	const selected = selectQuotaEntries(values)[0];
-	expect(selected).toMatchObject({
-		primary: true,
-		supported: true,
-		source: "quota_balance",
-		snapshot: {
-			...probe.snapshot,
-			fetchedAt: 200,
-			balances: [{ unit: "", remaining: 9, total: 20 }],
-		},
-	});
-	expect(selected?.snapshot?.windows).toBe(probe.snapshot.windows);
-	expect(quotaSnapshotText(selected?.snapshot, (key) => key, 2_999).balance).toBe("9");
-	expect(quotaSnapshotText(selected?.snapshot, (key) => key, 3_000).balance).toBe(
-		"quotaSnapshot.expired",
-	);
-	const paidProbe = {
-		...probe,
-		snapshot: {
-			...probe.snapshot,
-			fetchedAt: 300,
-			balances: [{ unit: "", remaining: 11, total: 21 }],
-		},
-	};
-	const paid = selectQuotaEntries(reversed ? [stream, paidProbe] : [paidProbe, stream])[0];
-	expect(paid).toBe(paidProbe);
-	expect(quotaSnapshotText(paid?.snapshot, (key) => key, 2_999).balance).toBe("11");
-	expect(values).toEqual(original);
-});
+test.each([false, true])(
+	"NUG wallet observations choose stream 9 after probe 10, then paid probe 11 (reversed=%s)",
+	(reversed) => {
+		const probe = nugWallet(10, 100, "probe", {
+			balances: [{ unit: "", remaining: 10, total: 20 }],
+			windows: [{ kind: "weekly", label: "probe window", usedRatio: null, resetsAt: 2_000 }],
+			plan: "Pro",
+			expiresAt: 3_000,
+		});
+		const stream = nugWallet(9, 200, "quota_balance", {
+			windows: [{ kind: "other", label: "different stream window", usedRatio: 0, resetsAt: null }],
+			plan: "not authoritative",
+			expiresAt: 9_000,
+		});
+		const values = reversed ? [stream, probe] : [probe, stream];
+		const original = structuredClone(values);
+		const selected = selectQuotaEntries(values)[0];
+		expect(selected).toMatchObject({
+			primary: true,
+			supported: true,
+			source: "quota_balance",
+			snapshot: {
+				...probe.snapshot,
+				fetchedAt: 200,
+				balances: [{ unit: "", remaining: 9, total: 20 }],
+			},
+		});
+		expect(selected?.snapshot?.windows).toBe(probe.snapshot.windows);
+		expect(quotaSnapshotText(selected?.snapshot, (key) => key, 2_999).balance).toBe("9");
+		expect(quotaSnapshotText(selected?.snapshot, (key) => key, 3_000).balance).toBe(
+			"quotaSnapshot.expired",
+		);
+		const paidProbe = {
+			...probe,
+			snapshot: {
+				...probe.snapshot,
+				fetchedAt: 300,
+				balances: [{ unit: "", remaining: 11, total: 21 }],
+			},
+		};
+		const paid = selectQuotaEntries(reversed ? [stream, paidProbe] : [paidProbe, stream])[0];
+		expect(paid).toBe(paidProbe);
+		expect(quotaSnapshotText(paid?.snapshot, (key) => key, 2_999).balance).toBe("11");
+		expect(values).toEqual(original);
+	},
+);
 
-test.each([
-	false,
-	true,
-])("NUG partial total updates retain real per-field observations (reversed=%s)", (reversed) => {
-	const probe = nugWallet(11, 100, "probe", {
-		balances: [
-			{ unit: "", remaining: 11, total: 100, remainingObservedAt: 100, totalObservedAt: 100 },
-		],
-	});
-	const stream = nugWallet(0, 200, "quota_balance", {
-		balances: [
-			{ unit: "", remaining: 0, total: 100, remainingObservedAt: 200, totalObservedAt: 100 },
-		],
-	});
-	const partial = nugWallet(11, 300, "probe", {
-		balances: [
-			{ unit: "", remaining: 11, total: 111, remainingObservedAt: 100, totalObservedAt: 300 },
-		],
-	});
-	const pair = (value: typeof partial) => (reversed ? [stream, value] : [value, stream]);
-	expect(selectQuotaEntries(pair(probe))[0]?.snapshot?.balances[0]?.remaining).toBe(0);
-	const values = pair(partial);
-	const original = structuredClone(values);
-	expect(selectQuotaEntries(values)[0]?.snapshot?.balances[0]).toEqual({
-		unit: "",
-		remaining: 0,
-		total: 111,
-		remainingObservedAt: 200,
-		totalObservedAt: 300,
-	});
-	// A real later probe of remaining, unlike a carried value, supersedes the old stream.
-	const observedProbe = nugWallet(11, 250, "probe", {
-		balances: [
-			{ unit: "", remaining: 11, total: 100, remainingObservedAt: 250, totalObservedAt: 100 },
-		],
-	});
-	expect(selectQuotaEntries(pair(observedProbe))[0]).toBe(observedProbe);
-	const laterPartial = nugWallet(11, 300, "probe", {
-		balances: [
-			{ unit: "", remaining: 11, total: 111, remainingObservedAt: 250, totalObservedAt: 300 },
-		],
-	});
-	expect(selectQuotaEntries(pair(laterPartial))[0]).toBe(laterPartial);
-	expect(values).toEqual(original);
-});
+test.each([false, true])(
+	"NUG partial total updates retain real per-field observations (reversed=%s)",
+	(reversed) => {
+		const probe = nugWallet(11, 100, "probe", {
+			balances: [
+				{ unit: "", remaining: 11, total: 100, remainingObservedAt: 100, totalObservedAt: 100 },
+			],
+		});
+		const stream = nugWallet(0, 200, "quota_balance", {
+			balances: [
+				{ unit: "", remaining: 0, total: 100, remainingObservedAt: 200, totalObservedAt: 100 },
+			],
+		});
+		const partial = nugWallet(11, 300, "probe", {
+			balances: [
+				{ unit: "", remaining: 11, total: 111, remainingObservedAt: 100, totalObservedAt: 300 },
+			],
+		});
+		const pair = (value: typeof partial) => (reversed ? [stream, value] : [value, stream]);
+		expect(selectQuotaEntries(pair(probe))[0]?.snapshot?.balances[0]?.remaining).toBe(0);
+		const values = pair(partial);
+		const original = structuredClone(values);
+		expect(selectQuotaEntries(values)[0]?.snapshot?.balances[0]).toEqual({
+			unit: "",
+			remaining: 0,
+			total: 111,
+			remainingObservedAt: 200,
+			totalObservedAt: 300,
+		});
+		// A real later probe of remaining, unlike a carried value, supersedes the old stream.
+		const observedProbe = nugWallet(11, 250, "probe", {
+			balances: [
+				{ unit: "", remaining: 11, total: 100, remainingObservedAt: 250, totalObservedAt: 100 },
+			],
+		});
+		expect(selectQuotaEntries(pair(observedProbe))[0]).toBe(observedProbe);
+		const laterPartial = nugWallet(11, 300, "probe", {
+			balances: [
+				{ unit: "", remaining: 11, total: 111, remainingObservedAt: 250, totalObservedAt: 300 },
+			],
+		});
+		expect(selectQuotaEntries(pair(laterPartial))[0]).toBe(laterPartial);
+		expect(values).toEqual(original);
+	},
+);
 
 test("NUG remaining and total compare independently, with probe winning per-field timestamp ties", () => {
 	const probe = nugWallet(11, 500, "probe", {
@@ -325,38 +325,41 @@ test("NUG remaining and total compare independently, with probe winning per-fiel
 	expect(selectQuotaEntries([probe, tied])[0]).toBe(probe);
 });
 
-test.each([
-	0, 9,
-])("a metadata-only probe may display the real stream remaining %i without changing its unknown store slot", (remaining) => {
-	const partial = nugWallet(null, 300, "probe", {
-		balances: [
-			{ unit: "", remaining: null, total: 111, remainingObservedAt: null, totalObservedAt: 300 },
-		],
-	});
-	const stream = nugWallet(remaining, 200, "quota_balance", {
-		balances: [{ unit: "", remaining, total: 100, remainingObservedAt: 200, totalObservedAt: 100 }],
-	});
-	const projected = selectQuotaEntries([partial, stream])[0];
-	expect(projected?.snapshot?.balances[0]).toEqual({
-		unit: "",
-		remaining,
-		total: 111,
-		remainingObservedAt: 200,
-		totalObservedAt: 300,
-	});
-	expect(partial.snapshot.balances[0]?.remaining).toBeNull();
-	expect(partial.snapshot.balances[0]?.remainingObservedAt).toBeNull();
-	const failed = {
-		...partial,
-		snapshot: { ...partial.snapshot, error: "quota_unavailable", hasError: true },
-	};
-	expect(selectQuotaEntries([failed, stream])[0]).toBe(failed);
-	const expired = { ...partial, snapshot: { ...partial.snapshot, expiresAt: 400 } };
-	expect(
-		quotaSnapshotText(selectQuotaEntries([expired, stream])[0]?.snapshot, (key) => key, 400)
-			.balance,
-	).toBe("quotaSnapshot.expired");
-});
+test.each([0, 9])(
+	"a metadata-only probe may display the real stream remaining %i without changing its unknown store slot",
+	(remaining) => {
+		const partial = nugWallet(null, 300, "probe", {
+			balances: [
+				{ unit: "", remaining: null, total: 111, remainingObservedAt: null, totalObservedAt: 300 },
+			],
+		});
+		const stream = nugWallet(remaining, 200, "quota_balance", {
+			balances: [
+				{ unit: "", remaining, total: 100, remainingObservedAt: 200, totalObservedAt: 100 },
+			],
+		});
+		const projected = selectQuotaEntries([partial, stream])[0];
+		expect(projected?.snapshot?.balances[0]).toEqual({
+			unit: "",
+			remaining,
+			total: 111,
+			remainingObservedAt: 200,
+			totalObservedAt: 300,
+		});
+		expect(partial.snapshot.balances[0]?.remaining).toBeNull();
+		expect(partial.snapshot.balances[0]?.remainingObservedAt).toBeNull();
+		const failed = {
+			...partial,
+			snapshot: { ...partial.snapshot, error: "quota_unavailable", hasError: true },
+		};
+		expect(selectQuotaEntries([failed, stream])[0]).toBe(failed);
+		const expired = { ...partial, snapshot: { ...partial.snapshot, expiresAt: 400 } };
+		expect(
+			quotaSnapshotText(selectQuotaEntries([expired, stream])[0]?.snapshot, (key) => key, 400)
+				.balance,
+		).toBe("quotaSnapshot.expired");
+	},
+);
 
 test("explicit unknown probe observations never become metadata-only through timestamps", () => {
 	const stream = nugWallet(9, 400, "quota_balance", {

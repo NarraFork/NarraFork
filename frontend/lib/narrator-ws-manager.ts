@@ -11,7 +11,7 @@
  */
 
 import { businessTransport } from "@frontend/lib/business-transport";
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 import type { CatchUpChildAnchor, CatchUpCursor } from "@shared/narrator-catch-up";
 import { MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
 import {
@@ -77,13 +77,29 @@ export interface ListenerOptions {
 	subscriptionId?: number;
 }
 
+export type HistoryRecoveryCallback = (phase: "begin" | "ready") => void;
+
 interface SubscriptionRecord {
 	id: number;
 	narratorIds: string[];
 	kind: NarratorSubscriptionKind;
 	activeRequestIds: Set<string>;
+	/** Unset for manual manager subscriptions; hooks may acquire a snapshot after mount. */
+	ownsMessageSnapshot?: () => boolean;
 	/** Consumed only after the first messages subscribe frame is actually sent. */
 	initialMessageSnapshot?: NarratorMessageSnapshot;
+	onHistoryRecovery?: HistoryRecoveryCallback;
+	/** Per document, never per narrator. Undefined until the first subscribe is sent. */
+	historyReady?: boolean;
+	historyTimer?: ReturnType<typeof setTimeout>;
+}
+
+function usesCatchUp(record: SubscriptionRecord): boolean {
+	return (
+		record.kind === "messages" &&
+		!record.onHistoryRecovery &&
+		record.ownsMessageSnapshot?.() !== false
+	);
 }
 
 interface RequestMessageVersionSnapshot {
@@ -318,7 +334,7 @@ const REALTIME_HISTORY_EVENT_TYPES = new Set([
 	"full_reload",
 ]);
 
-/** Frames whose matching server write advances narrator.messageVersion exactly once. */
+/** Legacy hints only. A checkpoint + final frame need not represent two writes. */
 const MESSAGE_VERSION_EVENT_TYPES = new Set([
 	"message",
 	"user_message",
@@ -589,6 +605,10 @@ export class NarratorWSManager {
 			catchUpCursor?: CatchUpCursor;
 			kind?: NarratorSubscriptionKind;
 			initialMessageSnapshot?: NarratorMessageSnapshot;
+			/** A hook without a document snapshot observes live frames only. */
+			ownsMessageSnapshot?: () => boolean;
+			/** Window documents verify via REST after a scoped streaming snapshot. */
+			onHistoryRecovery?: HistoryRecoveryCallback;
 		},
 	): SubscriptionHandle {
 		const id = this.nextId++;
@@ -603,15 +623,20 @@ export class NarratorWSManager {
 			);
 		}
 		const handle: SubscriptionHandle = { _id: id, _narratorIds: accepted, _kind: kind };
-		this.subscriptions.set(id, {
+		const singleDocument = kind === "messages" && accepted.length === 1;
+		const onHistoryRecovery = singleDocument ? opts?.onHistoryRecovery : undefined;
+		const snapshot =
+			singleDocument && !onHistoryRecovery ? opts?.initialMessageSnapshot : undefined;
+		const record: SubscriptionRecord = {
 			id,
 			narratorIds: accepted,
 			kind,
 			activeRequestIds: new Set(),
-			...(kind === "messages" && accepted.length === 1 && opts?.initialMessageSnapshot
-				? { initialMessageSnapshot: { ...opts.initialMessageSnapshot } }
-				: {}),
-		});
+			ownsMessageSnapshot: snapshot ? () => true : opts?.ownsMessageSnapshot,
+			initialMessageSnapshot: snapshot && { ...snapshot },
+			onHistoryRecovery,
+		};
+		this.subscriptions.set(id, record);
 
 		for (const nId of accepted) {
 			let refs = this.narratorRefCounts.get(nId);
@@ -622,7 +647,14 @@ export class NarratorWSManager {
 			refs.add(id);
 		}
 
-		if (kind === "messages" && opts?.catchUpCursor && accepted.length === 1) {
+		if (kind === "messages" && dropped.length && !accepted.length) {
+			// A locally refused subscription still needs the REST-only retry path.
+			opts?.onHistoryRecovery?.("begin");
+		}
+		if (onHistoryRecovery) {
+			// Arm the document in the mounting effect, even when there is no socket yet.
+			this._notifyHistoryRecovery(record, "begin");
+		} else if (singleDocument && opts?.catchUpCursor && usesCatchUp(record)) {
 			this.seedCatchUpCursor(accepted[0], opts.catchUpCursor);
 		}
 
@@ -1176,6 +1208,7 @@ export class NarratorWSManager {
 			this.requestMessageVersionSnapshots.delete(requestId);
 		}
 		record?.activeRequestIds.clear();
+		clearTimeout(record?.historyTimer);
 	}
 
 	private _registerRequest(handle: SubscriptionHandle): string | undefined {
@@ -1186,6 +1219,22 @@ export class NarratorWSManager {
 		const requestId = `${handle._kind}-${handle._id}-${Date.now()}-${this.nextId++}`;
 		record.activeRequestIds.add(requestId);
 		this.requestToSubscription.set(requestId, handle._id);
+		if (record.onHistoryRecovery) {
+			const socket = this.ws;
+			// A healthy sibling can keep delivering heartbeats while this document
+			// never received a subscription barrier. Retire the exact stuck request.
+			record.historyTimer = setTimeout(() => {
+				if (
+					this.cancelled ||
+					this.ws !== socket ||
+					!record.activeRequestIds.has(requestId) ||
+					record.historyReady !== false
+				)
+					return;
+				this.reconnect();
+			}, 15_000);
+		}
+		if (!usesCatchUp(record)) return requestId;
 		this.requestMessageVersionSnapshots.set(requestId, {
 			messageVersionEpochs: new Map(
 				record.narratorIds.map((narratorId) => [
@@ -1373,20 +1422,46 @@ export class NarratorWSManager {
 		this.messageVersionEpochs.set(narratorId, (this.messageVersionEpochs.get(narratorId) ?? 0) + 1);
 	}
 
+	private _notifyHistoryRecovery(record: SubscriptionRecord, phase: "begin" | "ready"): void {
+		try {
+			record.onHistoryRecovery?.(phase);
+		} catch (error) {
+			// A single failing panel must not interrupt restoration of the shared socket.
+			console.error(
+				`[NarratorWS] History recovery ${phase} failed for ${record.narratorIds[0]}`,
+				error,
+			);
+		}
+	}
+
+	private _recheckWindow(record: SubscriptionRecord): void {
+		// Until the subscribe barrier arrives its upcoming verification covers this check.
+		if (!record.historyReady || this.ws?.readyState !== 1) return;
+		// Do not restart the subscription generation for coalescible REST retries.
+		this._notifyHistoryRecovery(record, "ready");
+	}
+
 	/**
-	 * Send a lightweight sync_check for a single narrator.
-	 * The server compares the version and replies with sync_ok (in sync),
-	 * catch_up (incremental), or full_reload (too far behind / deleted).
-	 *
+	 * Recheck every ready window locally. Only a legacy history owner needs a
+	 * sync_check frame; a local REST check must not arm the WS liveness timeout.
 	 * Returns whether a frame was actually written to the socket.
 	 */
 	checkSync(narratorId: string): boolean {
-		if (this.pendingMessageReconciles.has(narratorId)) return false;
 		if (this.ws?.readyState !== 1) return false;
-		const handle = [...this.subscriptions.values()].find(
-			(record) => record.kind === "messages" && record.narratorIds.includes(narratorId),
-		);
-		if (!handle) return false;
+		let handle: SubscriptionRecord | undefined;
+		let hasWindow = false;
+		for (const id of this.narratorRefCounts.get(narratorId) ?? []) {
+			const record = this.subscriptions.get(id);
+			if (!record) continue;
+			if (record.onHistoryRecovery) {
+				hasWindow = true;
+				this._recheckWindow(record);
+			} else if (usesCatchUp(record) && !handle?.ownsMessageSnapshot) {
+				// Prefer a snapshot owner over the first manual handle.
+				if (!handle || record.ownsMessageSnapshot) handle = record;
+			}
+		}
+		if (!handle || hasWindow || this.pendingMessageReconciles.has(narratorId)) return false;
 		const version = this.messageVersions.get(narratorId) ?? 0;
 		const cursor = this.catchUpCursors.get(narratorId);
 		const requestId = this._registerRequest({
@@ -1839,6 +1914,15 @@ export class NarratorWSManager {
 		disconnected = connected ? false : this._disconnected,
 	): void {
 		const changed = this._connected !== connected || this._disconnected !== disconnected;
+		if (this._connected && !connected) {
+			// Some transports deliver an error without closing the socket. Invalidate
+			// the barrier before disconnect callbacks can kick off another check.
+			for (const record of this.subscriptions.values()) {
+				if (record.historyReady === undefined) continue;
+				record.historyReady = false;
+				this._clearRequestsForHandle(record.id);
+			}
+		}
 		this._connected = connected;
 		this._disconnected = disconnected;
 		this._syncGlobalStatus();
@@ -2135,8 +2219,12 @@ export class NarratorWSManager {
 		if (narratorIds.length === 0) return;
 		// When the socket isn't OPEN there's nothing to send now; reconnect replays
 		// every active handle via `_restoreSubscriptions`, so we simply drop this.
-		if (this.ws?.readyState !== 1) return;
-		queueMicrotask(() => this._sendSubscribe(handle, narratorIds, opts));
+		const ws = this.ws;
+		if (ws?.readyState !== 1) return;
+		queueMicrotask(() => {
+			// A replacement socket has its own synchronous restore; never supersede it.
+			if (this.ws === ws) this._sendSubscribe(handle, narratorIds, opts);
+		});
 	}
 
 	/**
@@ -2159,9 +2247,17 @@ export class NarratorWSManager {
 		});
 		if (activeNarratorIds.length === 0) return;
 		const kind = record.kind;
+		if (record.onHistoryRecovery) {
+			// Mount already emitted begin, including mounts while offline. Every
+			// subsequent request needs a new barrier before any live frames arrive.
+			const restoring = record.historyReady !== undefined;
+			record.historyReady = false;
+			if (restoring) this._notifyHistoryRecovery(record, "begin");
+			if (this.ws !== ws || !this.subscriptions.has(record.id)) return;
+		}
 		const requestId = this._registerRequest(handle);
 
-		if (kind === "messages" && activeNarratorIds.length === 1) {
+		if (usesCatchUp(record) && activeNarratorIds.length === 1) {
 			const narratorId = activeNarratorIds[0];
 			const initialSnapshot = record.initialMessageSnapshot;
 			// The first subscribe frame must report one REST snapshot coordinate. Never
@@ -2208,6 +2304,11 @@ export class NarratorWSManager {
 	// Message types that are latency-sensitive and must be dispatched immediately
 	// (they already have their own RAF-based batching in consumers).
 	private static IMMEDIATE_TYPES = new Set([
+		// Preserve the subscription barrier and revocation order even if a transport
+		// delivers several frames, including immediate live messages, in one task.
+		"streaming_snapshot",
+		"subscribe_denied",
+		"full_reload",
 		"stream_event",
 		"tool_use_chunk",
 		"message",
@@ -2225,13 +2326,8 @@ export class NarratorWSManager {
 
 		// Latency-sensitive messages (streaming) are dispatched immediately —
 		// their consumers already have RAF-based batching.
-		const hasInputDocument =
-			!!data.inputDocument ||
-			(msgType === "streaming_snapshot" &&
-				Array.isArray(data.toolChunks) &&
-				data.toolChunks.some((chunk) => chunk?.inputDocument));
 		// Source snapshot/seal watermarks must not be overtaken by immediate live deltas.
-		if (hasInputDocument || (msgType && NarratorWSManager.IMMEDIATE_TYPES.has(msgType))) {
+		if (data.inputDocument || (msgType && NarratorWSManager.IMMEDIATE_TYPES.has(msgType))) {
 			this._dispatchImmediate(data);
 			return;
 		}
@@ -2256,11 +2352,45 @@ export class NarratorWSManager {
 	private _dispatchImmediate(data: Record<string, unknown>): void {
 		const msgType = typeof data.type === "string" ? data.type : undefined;
 		const narratorId = typeof data.narratorId === "string" ? data.narratorId : undefined;
+		// A denial may carry requestId rather than subscriptionRequestId. Ignore
+		// a retired request; a current refusal is also observed by unscoped
+		// metadata listeners. An unsolicited revocation still reaches all panels.
+		const denialId =
+			msgType === "subscribe_denied" && typeof data.requestId === "string"
+				? data.requestId
+				: undefined;
+		if (denialId && !this.requestToSubscription.has(denialId)) return;
 		const subscriptionRequestId =
 			typeof data.subscriptionRequestId === "string" ? data.subscriptionRequestId : undefined;
 		const targetSubscriptionId = subscriptionRequestId
 			? this.requestToSubscription.get(subscriptionRequestId)
 			: undefined;
+		if (narratorId && msgType === "streaming_snapshot" && targetSubscriptionId !== undefined) {
+			const record = this.subscriptions.get(targetSubscriptionId);
+			if (
+				record?.historyReady === false &&
+				record.narratorIds.includes(narratorId) &&
+				this.ws?.readyState === 1
+			) {
+				clearTimeout(record.historyTimer);
+				record.historyReady = true;
+				this._notifyHistoryRecovery(record, "ready");
+			}
+		}
+		if (narratorId && (msgType === "full_reload" || msgType === "subscribe_denied")) {
+			// Buffer overflow and access revocation can affect every panel on the
+			// socket. A request-scoped failure belongs only to its own subscription.
+			for (const id of this.narratorRefCounts.get(narratorId) ?? []) {
+				if (subscriptionRequestId && id !== targetSubscriptionId) continue;
+				const record = this.subscriptions.get(id);
+				if (!record?.onHistoryRecovery) continue;
+				if (msgType === "full_reload") this._recheckWindow(record);
+				else {
+					record.historyReady = false;
+					this._clearRequestsForHandle(id);
+				}
+			}
+		}
 		const statusVersion =
 			(msgType === "status_change" || msgType === "substatus_change") &&
 			typeof data.status === "string"

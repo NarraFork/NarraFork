@@ -4,11 +4,11 @@ import {
 	type CallFrame,
 	type ChildFrame,
 	errorShape,
+	parseChildFrame,
+	parseJson,
 	PROGRAMMATIC_LIMITS as LIMITS,
 	PROGRAMMATIC_PROTOCOL_VERSION,
 	ProgrammaticError,
-	parseChildFrame,
-	parseJson,
 	type ReadyFrame,
 	type SandboxResult,
 } from "../protocol";
@@ -70,11 +70,12 @@ describe("parseChildFrame strict protocol envelope", () => {
 		rejects(() => parse({ ...call, type }), "PROTOCOL");
 	});
 
-	test.each(
-		[null, [], true, 42, "call"].map((value) => [value]),
-	)("rejects non-frame %j", (frame) => {
-		rejects(() => parse(frame), "PROTOCOL");
-	});
+	test.each([null, [], true, 42, "call"].map((value) => [value]))(
+		"rejects non-frame %j",
+		(frame) => {
+			rejects(() => parse(frame), "PROTOCOL");
+		},
+	);
 
 	test("requires envelope fields and disallows unknown top-level keys", () => {
 		for (const frame of [call, success, ready]) {
@@ -97,17 +98,12 @@ describe("parseChildFrame strict protocol envelope", () => {
 		rejects(() => parse({ ...call, [key]: "forged" }), "PROTOCOL");
 	});
 
-	test.each([
-		0,
-		-1,
-		1.5,
-		LIMITS.maxCalls + 1,
-		"1",
-		null,
-		Number.MAX_SAFE_INTEGER + 1,
-	])("rejects invalid sequence %j", (sequence) => {
-		rejects(() => parse({ ...call, sequence }), "PROTOCOL");
-	});
+	test.each([0, -1, 1.5, LIMITS.maxCalls + 1, "1", null, Number.MAX_SAFE_INTEGER + 1])(
+		"rejects invalid sequence %j",
+		(sequence) => {
+			rejects(() => parse({ ...call, sequence }), "PROTOCOL");
+		},
+	);
 
 	test("accepts both sequence endpoints", () => {
 		for (const sequence of [1, LIMITS.maxCalls]) {
@@ -152,23 +148,20 @@ describe("parseChildFrame strict protocol envelope", () => {
 });
 
 describe("ready probe numeric bounds", () => {
-	test.each([
-		"uid",
-		"memoryBytes",
-		"pids",
-		"cpuQuota",
-		"cpuPeriod",
-	] as const)("validates %s integer range, presence and type", (key) => {
-		const min = key === "uid" ? 0 : 1;
-		for (const value of [min, Number.MAX_SAFE_INTEGER]) {
-			const frame = { ...ready, probe: { ...probe, [key]: value } };
-			expect(parse(frame)).toEqual(frame);
-		}
-		for (const value of [min - 1, 0.5, "1", null, Number.MAX_SAFE_INTEGER + 1]) {
-			rejects(() => parse({ ...ready, probe: { ...probe, [key]: value } }), "PROTOCOL");
-		}
-		rejects(() => parse({ ...ready, probe: without(probe, key) }), "PROTOCOL");
-	});
+	test.each(["uid", "memoryBytes", "pids", "cpuQuota", "cpuPeriod"] as const)(
+		"validates %s integer range, presence and type",
+		(key) => {
+			const min = key === "uid" ? 0 : 1;
+			for (const value of [min, Number.MAX_SAFE_INTEGER]) {
+				const frame = { ...ready, probe: { ...probe, [key]: value } };
+				expect(parse(frame)).toEqual(frame);
+			}
+			for (const value of [min - 1, 0.5, "1", null, Number.MAX_SAFE_INTEGER + 1]) {
+				rejects(() => parse({ ...ready, probe: { ...probe, [key]: value } }), "PROTOCOL");
+			}
+			rejects(() => parse({ ...ready, probe: without(probe, key) }), "PROTOCOL");
+		},
+	);
 
 	test("rejects missing or non-object probes and unknown probe keys", () => {
 		for (const value of [null, [], { ...probe, extra: 1 }]) {
@@ -184,11 +177,12 @@ describe("ready probe numeric bounds", () => {
 });
 
 describe("result contracts and budgets", () => {
-	test.each(
-		[null, false, 0, "", [], {}].map((value) => [value]),
-	)("accepts explicit successful JSON value %j", (value) => {
-		expect(parse({ ...success, value })).toEqual({ ...success, value });
-	});
+	test.each([null, false, 0, "", [], {}].map((value) => [value]))(
+		"accepts explicit successful JSON value %j",
+		(value) => {
+			expect(parse({ ...success, value })).toEqual({ ...success, value });
+		},
+	);
 
 	test("success requires a value and forbids an error", () => {
 		rejects(() => parse(without(success, "value")), "PROTOCOL");
@@ -413,19 +407,17 @@ describe("parseJson and error projection", () => {
 		expect(parseJson("0", 1)).toBe(0);
 	});
 
-	test.each([
-		"",
-		"undefined",
-		"NaN",
-		"Infinity",
-		"{",
-		'{"a":}',
-		"[1,]",
-		"null trailing",
-	])("rejects invalid JSON %j with a fixed protocol error", (text) => {
-		const caught = rejects(() => parseJson(text, 100), "PROTOCOL");
-		expect(errorShape(caught)).toEqual({ code: "PROTOCOL", message: "Invalid JSON", fatal: true });
-	});
+	test.each(["", "undefined", "NaN", "Infinity", "{", '{"a":}', "[1,]", "null trailing"])(
+		"rejects invalid JSON %j with a fixed protocol error",
+		(text) => {
+			const caught = rejects(() => parseJson(text, 100), "PROTOCOL");
+			expect(errorShape(caught)).toEqual({
+				code: "PROTOCOL",
+				message: "Invalid JSON",
+				fatal: true,
+			});
+		},
+	);
 
 	test("rejects finite-looking overflow and structural excess after parsing", () => {
 		rejects(() => parseJson("1e400", 5), "JSON_TYPE");

@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -54,6 +54,7 @@ keywords:
   - 权限与提问：内联在消息列表里的 `permission/`、`question/`（见[工具卡片](tool-cards.md)）。
   - 侧面板：详情、Spec、文件面板等同样 `lazy()` 加载；`REMOTE_BUILD` 下被替换为 `RemoteUnsupported`（`remote-ui-panels.tsx`、`remote-ui-contexts.tsx` 提供构建别名），不加载这些模块（见[文件面板](file-panels.md)、[会话外框](session-chrome.md)）。
 - 同一个叙述者可以出现在 dock（桌面）、工作区预览、抽屉（手机/分离窗口）等不同宿主，面板通过 `NarratorDockContext` 等上下文与兄弟面板协作，无 Provider 时回退为旧的 prop 回调。
+- `NarratorPanel` 外围的 `gen-ui/PreviewHost` 在每个会话面板内只展开一个原型。宽面板左右并排，拖动或方向键调整比例，双击回到对半；按容器宽度而非整页宽度决定是否覆盖会话。窄面板和铺满模式下会话保留挂载但不接收操作，手机返回先收起预览。切会话、切账号、进入工作区预览会清掉原选择。
 - 头部标题后：团队协调者会话显示「团队」标记（`header/NarratorTeamBadge.tsx`，见[会话外框](session-chrome.md)）。是否显示由 `NarratorPanel` 用 `useNarratorTeamBadge` 决定（远程访问构建与工作区预览里不显示），宽度经 `titleBadgeWidth` 计入头部布局，窄到放不下时由 `headerLayout.showTitleBadge` 隐藏；底部输入区按叙述者写权限变成只读提示（见[输入框与交互](composer.md)）。头部总是由面板自己画，没有让宿主藏掉它的开关。列表卡片 `list/NarratorListCard.tsx` 的「跟随默认（模型）」经 `followDefaultLabel`。
 
 ## 本节点直接覆盖的部分
@@ -62,6 +63,7 @@ keywords:
 - `useNarratorPanelWS.ts:handlePlanReflect`：「计划反思」按钮的回调（`PermissionCallbacks.onPlanReflect`，类型在 `narrator-panel-types.ts`）。调 `api.reflectPlan`，先隐藏按钮、不乐观移除权限；409 时触发面板对账，其他错误恢复按钮并提示 `planReflectFailed`。
 - `useNarratorPanelWS.ts`：在线 `waiting` 不建 panel-state timer；仅页面可见、WS 离线、状态仍为 `waiting` 且没有待处理权限时，每 5 秒安全对账，不额外立即读一次。初始/连接边界和 `onControlPlaneRecovery` 各有对账入口，恢复时提升权限与缓冲代际；状态完整小补丁直接更新详情缓存，旧稀疏帧与子代理状态只在生命周期边界补读（见[数据获取与实时同步](../data-flow.md)）。
 - 面板快照共享以挂载级 `readScope` 隔离：PanelWS 按 token/userId/narratorId 创建并显式交给 Composer；API 用 WeakMap 存仅在途池，键包含 token、叙述者、权限与 buffer 双游标，不复用别的面板订阅前的读、不缓存已完成权限。已在线挂载算 `initial`，真实连接边缘/前台恢复才 `fresh` 并提升权限/buffer 代际；监听原始连接回调，不靠 React 合并后的 boolean 判断重连。身份未就绪不匿名预读，token 变化中止并丢弃旧结果（`lib/api/narrators.ts`、`lib/narrator-panel-state.ts`）。
+- `NarratorPanelBody` 在详情或历史排版尚未就绪时并行预载有界尾页；列表等首次布局输入就绪再接管，不因已有详情缓存提前用默认字号绘制。
 - 首屏 `GET /:id/ui-summary` 在 Worker 读取 ACL 小列并逐请求校验，响应 ≤2 KiB，仅 `narratorId/canWrite/teamProjectReadOnly/activeTerminalCount/discussion(roomId|null,unread,unreadCapped)`（`teamProjectReadOnly`：能写但对团队项目只读、驱动不了这个协调者，只在 `canWrite` 时多一次 `project_teams` 主键探测；旧服务端不带时按 false）；只查已有讨论室，不创建房间/成员、不读终端实体/所有房间未读。面板徽标、路由与终端权限门共用身份隔离查询（30 秒 stale、60 秒 GC）；未知或失败的写权限不允许打开终端。事件更新先取消旧 HTTP，计数帧不续期 ACL 新鲜度，access 变化先置不可写再重查。
 - `panel-source.ts`：给面板源码守卫测试读取源文件的辅助（面板本身无法单元挂载，若干不变量靠读源码断言）；移动 `NarratorPanel.tsx` 前要全仓搜旧路径。
 - `list/`：叙述者列表页的卡片与筛选（`NarratorListCard`、`narrator-list-utils`），被 `routes/narrators/index.tsx`、`archived.tsx` 使用。

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
 import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
@@ -82,6 +83,7 @@ import {
 	getPaymentRequiredErrorInfo,
 	isContextWindowExceededError,
 	isModelUnavailableError,
+	isPermanentBadRequest,
 	isResumableError,
 	isRetryableError,
 	matchOutputRetryRule,
@@ -149,7 +151,7 @@ import {
 import { canonicalizeToolName, isBashToolName, isValidToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
 import { DANGER_REFLECTION_TOOLS } from "./tools/danger-reflection";
-import { replace as applyEditReplacement, findReplaceMatch } from "./tools/edit";
+import { findReplaceMatch, replace as applyEditReplacement } from "./tools/edit";
 import { readFileText } from "./tools/encoding";
 import {
 	broadcastPlanReflectionProgress,
@@ -231,8 +233,16 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	Glob: { short: ["pattern", "path"], large: [] },
 	Read: { short: ["file_path", "offset", "limit"], large: [] },
 	Agent: {
-		short: ["description", "subagent_type", "model", "reasoning_effort"],
-		large: ["prompt"],
+		short: [
+			"description",
+			"template",
+			"subagent_type",
+			"update",
+			"readOnly",
+			"model",
+			"reasoning_effort",
+		],
+		large: ["prompt", "task"],
 	},
 	Task: { short: ["description", "subagent_type", "model", "reasoning_effort"], large: ["prompt"] },
 	Watch: { short: ["type", "id", "pattern", "timeout", "start_at"], large: [] },
@@ -641,8 +651,6 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExitPlanMode",
 ]);
 
-const RELAXED_PLAN_READ_ONLY_SUBAGENTS = new Set(["explore", "plan"]);
-
 /**
  * Is this tool use the model WRITING ITS PLAN, rather than starting implementation?
  *
@@ -706,11 +714,7 @@ export async function shouldInjectRelaxedPlanToolReminder(
 	if (isTaskStateMaintenanceToolUse(tu)) return false;
 	if (isPlanAuthoringToolUse(tu, config)) return false;
 
-	if (tu.name === "Agent" || tu.name === "Task") {
-		const subagentType =
-			typeof tu.input.subagent_type === "string" ? tu.input.subagent_type : undefined;
-		return !subagentType || !RELAXED_PLAN_READ_ONLY_SUBAGENTS.has(subagentType);
-	}
+	if (tu.name === "Agent" || tu.name === "Task") return !isReadOnlyAgentLaunch(tu.input);
 
 	if (isBashToolName(tu.name)) {
 		const command = typeof tu.input.command === "string" ? tu.input.command : "";
@@ -1725,9 +1729,8 @@ async function runDangerReflectionLoop(
 	isCurrentDangerPause: () => boolean,
 ): Promise<ReflectionLoopObservation> {
 	const locale = (parentConfig.locale as Locale) ?? "en";
-	const { broadcastDangerReflectionProgress } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { broadcastDangerReflectionProgress } =
+		await import("@server/services/narrator-permission");
 	return runReflectionLoop({
 		parentConfig,
 		rows,
@@ -1978,9 +1981,8 @@ export async function resolveExitPlanModeReflection(
 	recoveryGate?: PersistedRecoveryGate,
 ): Promise<ExitPlanReflectionGateResult> {
 	const locale = (config.locale as Locale) ?? "en";
-	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } =
+		await import("@server/services/narrator-permission");
 	const planReadPolicy = await loadPlanFileReadPolicy(config.narratorId);
 	// The ExitPlanMode call: an outline plan's review is written for it and handed on by it.
 	const toolCallId =
@@ -3542,9 +3544,9 @@ async function* agentLoopInMetadataSnapshot(
 			// its own wording (review round 1 N4). A plan-file cycle keeps the file's (S7).
 			const outlineView =
 				config.taskBackend === "outline"
-					? await (await import("@server/services/outline-plan-mode")).outlinePlanPromptRoot(
-							config.narratorId,
-						)
+					? await (
+							await import("@server/services/outline-plan-mode")
+						).outlinePlanPromptRoot(config.narratorId)
 					: null;
 			queueLoopInjection({
 				source: "relaxed_plan",
@@ -4365,15 +4367,18 @@ async function* agentLoopInMetadataSnapshot(
 			const orderedAssistantContent = (historyTools: readonly AgentToolUse[]): ContentBlock[] =>
 				outputContent.orderedContent([
 					...historyTools.map((tool): ContentBlock => ({ type: "tool_use", ...tool })),
-					...(collectCompletedWebSearches(webSearchAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "web_search", ...block }),
-					),
-					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "image_generation", ...block }),
-					),
-					...redactedThinkingBlocks.map(
-						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
-					),
+					...(collectCompletedWebSearches(webSearchAccum) ?? []).map((block): ContentBlock => ({
+						type: "web_search",
+						...block,
+					})),
+					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map((block): ContentBlock => ({
+						type: "image_generation",
+						...block,
+					})),
+					...redactedThinkingBlocks.map((block): ContentBlock => ({
+						type: "redacted_thinking",
+						...block,
+					})),
 				]);
 			// Gates on this step's calls read the step as it stands when they start.
 			openStep = {
@@ -5060,7 +5065,11 @@ async function* agentLoopInMetadataSnapshot(
 			 * but they must be checked rather than assumed, because when they do bite the cost
 			 * is duplicated work the user can see.
 			 */
-			const canReplayMalformedRequest = (): boolean =>
+			const canReplayMalformedRequest = (error: unknown): boolean =>
+				// This special replay precedes ordinary classification. It is only
+				// for opaque rejections, never a known bad input or a partial stream.
+				!isPermanentBadRequest(error, "malformedReplay") &&
+				!isResumableError(error) &&
 				malformedRetryCount < MAX_MALFORMED_REPLAYS &&
 				!config.signal.aborted &&
 				// Same rule the ordinary retry budget applies (see `getMaxChatRetries`): a
@@ -5667,6 +5676,14 @@ async function* agentLoopInMetadataSnapshot(
 						rootTurnId,
 						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,
+						...(requestContextSummary &&
+							!requestContent && {
+								compactContinuation: sideCarBodyWithText(
+									"continue_prompt",
+									{ kind: "notice" },
+									locale,
+								).content,
+							}),
 						model: effectiveModel,
 						cwd: config.cwd,
 						history: questionInput.history,
@@ -6430,7 +6447,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!webSearchAccum.has(ws.id)) {
 								webSearchAccum.set(ws.id, { emitted: false, outputIndex: ws.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = webSearchAccum.get(ws.id)!;
 							// Update query info when available (from output_item.done)
 							if (ws.query) acc.query = ws.query;
@@ -6467,7 +6484,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!imageGenAccum.has(ig.id)) {
 								imageGenAccum.set(ig.id, { emitted: false, outputIndex: ig.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = imageGenAccum.get(ig.id)!;
 							// A late lifecycle/duplicate snapshot must not reopen a settled call.
 							if (!acc.emitted) {
@@ -6562,13 +6579,12 @@ async function* agentLoopInMetadataSnapshot(
 							// Opaque upstream "malformed request body" rejection delivered as a stream
 							// error event (NUG relays the upstream ValidationException this way). Capture
 							// the exact request before any classification path consumes the error.
-							if (
-								isMalformedRequestBodyError({ reason, message, diagnostics: requestDiagnostics })
-							) {
+							const malformed = isMalformedRequestBodyError(parsed.invalidState);
+							if (malformed) {
 								captureMalformedRequest();
 								// Almost always an upstream hiccup that clears on its own, so replay the
 								// identical request a couple of times before surfacing a hard failure.
-								if (canReplayMalformedRequest()) {
+								if (canReplayMalformedRequest(parsed.invalidState)) {
 									if ((yield* runMalformedReplay(message)) === "aborted") return;
 									continue chatRetryLoop;
 								}
@@ -6724,7 +6740,9 @@ async function* agentLoopInMetadataSnapshot(
 								yield { type: "resumable_error", message, diagnostics: requestDiagnostics };
 								return;
 							}
-							if (classification.retryable) {
+							// A veto or exhausted malformed replay must not fall through to
+							// the independent (possibly unlimited) custom retry budget.
+							if (!malformed && classification.retryable) {
 								// A completed tool call must never be replayed away: the replay resets
 								// `toolUses`/`settledResults`, so the model would ask for the same tool
 								// again while the result it already produced is lost.
@@ -7073,13 +7091,14 @@ async function* agentLoopInMetadataSnapshot(
 					}
 					// Opaque upstream "malformed request body" rejection: capture the exact
 					// request before any retry/classification path can discard it.
-					if (isMalformedRequestBodyError(err)) {
+					const malformed = isMalformedRequestBodyError(err);
+					if (malformed) {
 						captureMalformedRequest();
 						// Same reasoning as the stream-event path: replay a bounded number of times,
 						// since this rejection is overwhelmingly an upstream hiccup. Placed before the
 						// payment/availability checks because those cannot apply to this error, and
 						// before the generic retry classification, which marks it non-retryable.
-						if (canReplayMalformedRequest()) {
+						if (canReplayMalformedRequest(err)) {
 							if ((yield* runMalformedReplay(msg)) === "aborted") return;
 							continue;
 						}
@@ -7224,7 +7243,7 @@ async function* agentLoopInMetadataSnapshot(
 					}
 					// Detect transient/retryable API errors (e.g. MODEL_TEMPORARILY_UNAVAILABLE,
 					// throttling, 429/529 overloaded)
-					if (isRetryableError(err)) {
+					if (!malformed && isRetryableError(err)) {
 						// A transient fault can land AFTER the model already produced complete
 						// tool calls (a 429/529 on the tail of the stream, a mid-turn socket
 						// reset). Replaying then destroys those calls and their results while

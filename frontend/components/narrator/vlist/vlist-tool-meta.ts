@@ -34,6 +34,7 @@ import { isRunningForegroundBash } from "../tool-call/tool-display";
 import { toolExecutionFallback, toolFileTarget } from "../tool-call/tool-file-target";
 import { firstPopulatedInput } from "../tool-call/tool-input";
 import { runningSendTargetNarratorId } from "../trace/trace-row-identity";
+import { toolOccurrences } from "./vlist-tool-occurrence";
 
 /** Tools whose input carries a file path worth offering in the menu. */
 const FILE_TOOLS = new Set(["Read", "Write", "Edit"]);
@@ -56,6 +57,10 @@ export interface OutlineAskSource {
 
 /** Per-row tool facts consumed by VListRowInteraction's menu gating. */
 export interface VListToolMeta {
+	/** Occurrence owner of question and outline slots. */
+	toolCallId?: string;
+	messageId?: string;
+	ambiguous?: boolean;
 	/** Exact owning tool use id, needed for live Bash detachment. */
 	toolUseId?: string;
 	/** Only executing/running foreground Bash commands, excluding stop calls. */
@@ -354,12 +359,18 @@ export function buildToolMetaIndex(messages: readonly NarratorMsg[]): Map<string
 	for (const msg of messages) {
 		const body = messageBody(msg);
 		if (!body.length) continue;
-		const calls = new Map(msg.toolCalls?.map((call) => [call.toolUseId, call]));
-		for (const raw of body) {
+		const calls = new Map<number, NonNullable<NarratorMsg["toolCalls"]>[number]>();
+		if (msg.toolCalls?.length) {
+			for (const entries of toolOccurrences(msg).values()) {
+				for (const entry of entries)
+					if (entry.call && entry.elementIndex != null) calls.set(entry.elementIndex, entry.call);
+			}
+		}
+		for (const [indexInMessage, raw] of body.entries()) {
 			if (!raw || typeof raw !== "object" || raw.type !== "tool_use") continue;
 			const toolUseId = typeof raw.id === "string" ? raw.id : undefined;
 			if (!toolUseId) continue;
-			const call = calls.get(toolUseId);
+			const call = calls.get(indexInMessage);
 			const execution = toolExecutionFallback(raw, call);
 			// Non-file live lifecycle projections do not grant file identity. Keep
 			// their existing input/status updates when streaming blocks lack row refs.
@@ -395,6 +406,9 @@ export function buildToolMetaIndex(messages: readonly NarratorMsg[]): Map<string
 				seq: typeof raw.seq === "number" ? raw.seq : msg.seq,
 			} as ContentBlock);
 			if (meta) {
+				meta.messageId = msg.id;
+				meta.toolCallId = raw.tcId ?? call?.id;
+				if (index.has(toolUseId)) meta.ambiguous = true;
 				if (meta.fileTarget) meta.fileNarratorId = msg.narratorId;
 				index.set(toolUseId, meta);
 			}

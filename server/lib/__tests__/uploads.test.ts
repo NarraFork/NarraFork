@@ -533,7 +533,7 @@ describe("uploads helpers", () => {
 			const body = new FormData();
 			body.append(
 				"images",
-				new File([fileBytes(pngHeader(16, 16))], "image.jpg", { type: "image/png" }),
+				new File([fileBytes(pngHeader(16, 16))], "image.jpg", { type: "image/jpeg" }),
 			);
 			const parsed = await new Request("http://localhost", { method: "POST", body }).formData();
 			const file = parsed.get("images") as File;
@@ -781,14 +781,14 @@ describe("uploads helpers", () => {
 
 		const realFrom = Buffer.from;
 		const copiedLengths: number[] = [];
-		// biome-ignore lint/suspicious/noExplicitAny: test spy over an overloaded builtin
+		// test spy over an overloaded builtin
 		(Buffer as any).from = (...args: unknown[]) => {
 			// A view is `Buffer.from(arrayBuffer, byteOffset, length)`; a copy is the
 			// single-argument form over a typed array.
 			if (args.length === 1 && args[0] instanceof Uint8Array) {
 				copiedLengths.push((args[0] as Uint8Array).byteLength);
 			}
-			// biome-ignore lint/suspicious/noExplicitAny: forwarding to the real overloads
+			// forwarding to the real overloads
 			return (realFrom as any)(...args);
 		};
 		try {

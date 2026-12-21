@@ -178,32 +178,32 @@ test("unmount and page-cache reset restore the session document using a dedicate
 	expect(storage.get("narrafork_git_expanded_folders")).toBe("ordinary-git-preferences");
 });
 
-test.each([
-	"blocked",
-	"quota",
-])("%s storage retains interactive memory across remounts", async (mode) => {
-	storage.set(
-		GIT_STAGING_FOLDER_PREFS_KEY,
-		JSON.stringify({ [scopeA]: { groups: ["old"], folders: {} } }),
-	);
-	readBlocked = mode === "blocked";
-	writeBlocked = true;
-	await render();
-	await update(() => {
-		if (latest[0].groups.includes("old")) latest[0].toggleGroup("old");
-		latest[0].toggleGroup("A");
-		latest[0].toggleFolder("A", "src/lib");
-	});
-	expect(latest[0].groups).toEqual(["A"]);
-	await render([]);
-	await render();
-	expect(latest[0].groups).toEqual(["A"]);
-	expect(latest[0].folders.A).toEqual(["src/lib", "src"]);
-	await update(() => latest[0].toggleFolder("A", "src"));
-	expect(latest[0].folders.A).toEqual([]);
-	await update(() => latest[0].toggleGroup("A"));
-	expect(latest[0].groups).toEqual([]);
-});
+test.each(["blocked", "quota"])(
+	"%s storage retains interactive memory across remounts",
+	async (mode) => {
+		storage.set(
+			GIT_STAGING_FOLDER_PREFS_KEY,
+			JSON.stringify({ [scopeA]: { groups: ["old"], folders: {} } }),
+		);
+		readBlocked = mode === "blocked";
+		writeBlocked = true;
+		await render();
+		await update(() => {
+			if (latest[0].groups.includes("old")) latest[0].toggleGroup("old");
+			latest[0].toggleGroup("A");
+			latest[0].toggleFolder("A", "src/lib");
+		});
+		expect(latest[0].groups).toEqual(["A"]);
+		await render([]);
+		await render();
+		expect(latest[0].groups).toEqual(["A"]);
+		expect(latest[0].folders.A).toEqual(["src/lib", "src"]);
+		await update(() => latest[0].toggleFolder("A", "src"));
+		expect(latest[0].folders.A).toEqual([]);
+		await update(() => latest[0].toggleGroup("A"));
+		expect(latest[0].groups).toEqual([]);
+	},
+);
 
 test.each([
 	"{",
@@ -311,45 +311,45 @@ test("full storage documents retain new-scope toggles and shared memory across r
 	expect(latest[1].folders.B).toEqual([]);
 });
 
-test.each([
-	"groups",
-	"folders",
-])("the 2049th expanded %s remains shared and interactive in memory", async (kind) => {
-	const entries = Array.from({ length: 2048 }, (_, index) => `dir-${index}`);
-	const original = {
-		[scopeA]: {
-			groups: kind === "groups" ? entries : ["A"],
-			folders: kind === "folders" ? { A: entries } : {},
-		},
-	};
-	const raw = JSON.stringify(original);
-	storage.set(GIT_STAGING_FOLDER_PREFS_KEY, raw);
-	await render([scopeA, scopeA]);
-	const toggle = (index: number) =>
-		kind === "groups"
-			? latest[0].toggleGroup(`dir-${index}`)
-			: latest[0].toggleFolder("A", `dir-${index}`);
-	const expanded = (reader = "0") =>
-		kind === "groups" ? latest[reader].groups : latest[reader].folders.A;
-	await update(() => toggle(2048));
-	expect(expanded()).toHaveLength(2049);
-	expect(expanded()).toContain("dir-2048");
-	expect(expanded("1")).toBe(expanded());
-	expect(storage.get(GIT_STAGING_FOLDER_PREFS_KEY)).toBe(raw);
-	await render([]);
-	await render([scopeA, scopeA]);
-	expect(expanded()).toHaveLength(2049);
-	await update(() => toggle(0));
-	expect(expanded()).toHaveLength(2048);
-	expect(expanded()).not.toContain("dir-0");
-	expect(expanded("1")).toBe(expanded());
-	await render([]);
-	__resetGitStagingFolderPrefsCache();
-	await render();
-	expect(expanded()).toHaveLength(2048);
-	expect(expanded()).toContain("dir-2048");
-	expect(expanded()).not.toContain("dir-0");
-});
+test.each(["groups", "folders"])(
+	"the 2049th expanded %s remains shared and interactive in memory",
+	async (kind) => {
+		const entries = Array.from({ length: 2048 }, (_, index) => `dir-${index}`);
+		const original = {
+			[scopeA]: {
+				groups: kind === "groups" ? entries : ["A"],
+				folders: kind === "folders" ? { A: entries } : {},
+			},
+		};
+		const raw = JSON.stringify(original);
+		storage.set(GIT_STAGING_FOLDER_PREFS_KEY, raw);
+		await render([scopeA, scopeA]);
+		const toggle = (index: number) =>
+			kind === "groups"
+				? latest[0].toggleGroup(`dir-${index}`)
+				: latest[0].toggleFolder("A", `dir-${index}`);
+		const expanded = (reader = "0") =>
+			kind === "groups" ? latest[reader].groups : latest[reader].folders.A;
+		await update(() => toggle(2048));
+		expect(expanded()).toHaveLength(2049);
+		expect(expanded()).toContain("dir-2048");
+		expect(expanded("1")).toBe(expanded());
+		expect(storage.get(GIT_STAGING_FOLDER_PREFS_KEY)).toBe(raw);
+		await render([]);
+		await render([scopeA, scopeA]);
+		expect(expanded()).toHaveLength(2049);
+		await update(() => toggle(0));
+		expect(expanded()).toHaveLength(2048);
+		expect(expanded()).not.toContain("dir-0");
+		expect(expanded("1")).toBe(expanded());
+		await render([]);
+		__resetGitStagingFolderPrefsCache();
+		await render();
+		expect(expanded()).toHaveLength(2048);
+		expect(expanded()).toContain("dir-2048");
+		expect(expanded()).not.toContain("dir-0");
+	},
+);
 
 test("oversized external arrays are rejected while fresh choices remain usable", async () => {
 	const entries = Array.from({ length: 2049 }, (_, index) => `dir-${index}`);

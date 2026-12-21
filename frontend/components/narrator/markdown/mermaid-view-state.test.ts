@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MermaidViewMemory, mermaidBodyScope, mermaidViewId } from "./mermaid-view-state";
+import { mermaidBodyScope, mermaidViewId, MermaidViewMemory } from "./mermaid-view-state";
 
 describe("MermaidViewMemory", () => {
 	test("keeps a record per diagram and merges later facts into it", () => {

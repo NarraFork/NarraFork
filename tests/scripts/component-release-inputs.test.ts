@@ -378,132 +378,130 @@ describe("read-only executor build input reuse", () => {
 		);
 		expect(f.calls.some((args) => (args[1] as string).includes("/releases"))).toBe(false);
 	});
-	test.each([
-		"valid",
-		"moved-tag",
-		"changed-manifest",
-		"cancel-during-upload",
-	])("APP 0.9.2 publisher freezes evidence, avoids auxiliary writes, and rechecks before promotion: %s", async (mode) => {
-		const f = fixture();
-		const controller = new AbortController();
-		const root = mkdtempSync(join(tmpdir(), "component-publisher-test-"));
-		const name = "narrafork-0.9.2-linux-x64";
-		const bytes = Buffer.from("application executable");
-		const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
-			version: "0.9.2",
-			platformId: "linux-x64",
-			target: "bun-linux-x64",
-			commit: targetCommit.slice(0, 12),
-			buildDate: "2026-10-09T00:00:00Z",
-			helperDistribution: dependencies,
-		});
-		const calls: string[][] = [];
-		let release:
-			| {
-					id: number;
-					tag_name: string;
-					body: string;
-					draft: boolean;
-					prerelease: boolean;
-					assets: { name: string; size: number; state: string; digest: string }[];
-			  }
-			| undefined;
-		const run: GhRunner = (args) => {
-			calls.push(args);
-			if (args[0] === "api" && args[1]?.endsWith("/git/ref/tags/v0.9.2"))
-				return JSON.stringify({ object: { type: "commit", sha: targetCommit } });
-			if (args[0] === "api" && args.includes("--method")) {
-				const request = JSON.parse(
-					readFileSync(args[args.indexOf("--input") + 1] as string, "utf8"),
-				);
-				expect(request.tag_name).toBe("v0.9.2");
-				release = { id: 12345, ...request, assets: [] };
-				return JSON.stringify(release);
-			}
-			if (args[0] === "release" && args[1] === "upload") {
-				if (!release) throw new Error("Missing application draft");
-				const asset = readFileSync(args[3] as string);
-				release.assets.push({
-					name: basename(args[3] as string),
-					size: asset.length,
-					state: "uploaded",
-					digest: `sha256:${createHash("sha256").update(asset).digest("hex")}`,
-				});
-				if (mode === "moved-tag") f.moveTag();
-				if (mode === "changed-manifest") {
-					const manifest = f.executorRelease.assets[0];
-					if (manifest) {
-						const value = JSON.parse(f.manifests.get(manifest.id) as string);
-						value.manifest.releasedAt = "2026-10-10T00:00:00Z";
-						const raw = JSON.stringify(value);
-						f.manifests.set(manifest.id, raw);
-						manifest.digest = `sha256:${digest(raw)}`;
-						manifest.size = Buffer.byteLength(raw);
-					}
-				}
-				if (mode === "cancel-during-upload") controller.abort(new Error("cancelled upload"));
-				return "";
-			}
-			if (args[0] === "release" && args[1] === "edit") {
-				if (release) release.draft = false;
-				return "";
-			}
-			if (args[1]?.endsWith("/releases/tags/v0.9.2")) {
-				if (!release) throw new Error("gh failed: HTTP 404");
-				return JSON.stringify(release);
-			}
-			if (args[1]?.includes("/releases?")) return "[]";
-			if (args[1]?.endsWith("/releases/12345")) return JSON.stringify(release);
-			return f.options.run(args);
-		};
-		try {
-			writeFileSync(join(root, name), bytes);
-			writeFileSync(join(root, `${name}.metadata.json`), formatMetadataJson(metadata));
-			writeFileSync(join(root, "narrafork-0.9.2-SHA256SUMS"), formatSha256Sums([metadata]));
-			writeFileSync(
-				join(root, "narrafork-0.9.2-checksums.txt"),
-				formatChecksumsReport("0.9.2", [metadata]),
-			);
-			const options = {
-				distDir: root,
+	test.each(["valid", "moved-tag", "changed-manifest", "cancel-during-upload"])(
+		"APP 0.9.2 publisher freezes evidence, avoids auxiliary writes, and rechecks before promotion: %s",
+		async (mode) => {
+			const f = fixture();
+			const controller = new AbortController();
+			const root = mkdtempSync(join(tmpdir(), "component-publisher-test-"));
+			const name = "narrafork-0.9.2-linux-x64";
+			const bytes = Buffer.from("application executable");
+			const metadata = computeBinaryMetadataFromBuffer(name, bytes, {
 				version: "0.9.2",
-				repository,
-				commit: targetCommit,
-				platformSuffixes: new Map([["linux-x64", "linux-x64"]]),
-				signal: controller.signal,
-				run,
-			};
-			await expect(publishGitHubRelease({ ...options, dryRun: true })).resolves.toMatchObject({
-				dryRun: true,
+				platformId: "linux-x64",
+				target: "bun-linux-x64",
+				commit: targetCommit.slice(0, 12),
+				buildDate: "2026-10-09T00:00:00Z",
+				helperDistribution: dependencies,
 			});
-			expect(calls).toHaveLength(0);
-			if (mode === "valid")
-				await expect(publishGitHubRelease(options)).resolves.toMatchObject({
-					dryRun: false,
-					alreadyPublished: false,
+			const calls: string[][] = [];
+			let release:
+				| {
+						id: number;
+						tag_name: string;
+						body: string;
+						draft: boolean;
+						prerelease: boolean;
+						assets: { name: string; size: number; state: string; digest: string }[];
+				  }
+				| undefined;
+			const run: GhRunner = (args) => {
+				calls.push(args);
+				if (args[0] === "api" && args[1]?.endsWith("/git/ref/tags/v0.9.2"))
+					return JSON.stringify({ object: { type: "commit", sha: targetCommit } });
+				if (args[0] === "api" && args.includes("--method")) {
+					const request = JSON.parse(
+						readFileSync(args[args.indexOf("--input") + 1] as string, "utf8"),
+					);
+					expect(request.tag_name).toBe("v0.9.2");
+					release = { id: 12345, ...request, assets: [] };
+					return JSON.stringify(release);
+				}
+				if (args[0] === "release" && args[1] === "upload") {
+					if (!release) throw new Error("Missing application draft");
+					const asset = readFileSync(args[3] as string);
+					release.assets.push({
+						name: basename(args[3] as string),
+						size: asset.length,
+						state: "uploaded",
+						digest: `sha256:${createHash("sha256").update(asset).digest("hex")}`,
+					});
+					if (mode === "moved-tag") f.moveTag();
+					if (mode === "changed-manifest") {
+						const manifest = f.executorRelease.assets[0];
+						if (manifest) {
+							const value = JSON.parse(f.manifests.get(manifest.id) as string);
+							value.manifest.releasedAt = "2026-10-10T00:00:00Z";
+							const raw = JSON.stringify(value);
+							f.manifests.set(manifest.id, raw);
+							manifest.digest = `sha256:${digest(raw)}`;
+							manifest.size = Buffer.byteLength(raw);
+						}
+					}
+					if (mode === "cancel-during-upload") controller.abort(new Error("cancelled upload"));
+					return "";
+				}
+				if (args[0] === "release" && args[1] === "edit") {
+					if (release) release.draft = false;
+					return "";
+				}
+				if (args[1]?.endsWith("/releases/tags/v0.9.2")) {
+					if (!release) throw new Error("gh failed: HTTP 404");
+					return JSON.stringify(release);
+				}
+				if (args[1]?.includes("/releases?")) return "[]";
+				if (args[1]?.endsWith("/releases/12345")) return JSON.stringify(release);
+				return f.options.run(args);
+			};
+			try {
+				writeFileSync(join(root, name), bytes);
+				writeFileSync(join(root, `${name}.metadata.json`), formatMetadataJson(metadata));
+				writeFileSync(join(root, "narrafork-0.9.2-SHA256SUMS"), formatSha256Sums([metadata]));
+				writeFileSync(
+					join(root, "narrafork-0.9.2-checksums.txt"),
+					formatChecksumsReport("0.9.2", [metadata]),
+				);
+				const options = {
+					distDir: root,
+					version: "0.9.2",
+					repository,
+					commit: targetCommit,
+					platformSuffixes: new Map([["linux-x64", "linux-x64"]]),
+					signal: controller.signal,
+					run,
+				};
+				await expect(publishGitHubRelease({ ...options, dryRun: true })).resolves.toMatchObject({
+					dryRun: true,
 				});
-			else {
-				await expect(publishGitHubRelease(options)).rejects.toThrow();
-				expect(release?.draft).toBe(true);
-				expect(calls.some((args) => args[0] === "release" && args[1] === "edit")).toBe(false);
+				expect(calls).toHaveLength(0);
+				if (mode === "valid")
+					await expect(publishGitHubRelease(options)).resolves.toMatchObject({
+						dryRun: false,
+						alreadyPublished: false,
+					});
+				else {
+					await expect(publishGitHubRelease(options)).rejects.toThrow();
+					expect(release?.draft).toBe(true);
+					expect(calls.some((args) => args[0] === "release" && args[1] === "edit")).toBe(false);
+				}
+				const firstWrite = calls.findIndex(
+					(args) => args.includes("--method") || args[0] === "release",
+				);
+				expect(firstWrite).toBeGreaterThan(0);
+				expect(
+					calls
+						.slice(0, firstWrite)
+						.filter((args) => args[1]?.endsWith(`/git/ref/tags/${dependencies.executor.tag}`)),
+				).toHaveLength(2);
+				expect(calls.filter((args) => args.includes("--method"))).toHaveLength(1);
+				expect(
+					calls.filter((args) => args[0] === "release").every((args) => args[2] === "v0.9.2"),
+				).toBe(true);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
 			}
-			const firstWrite = calls.findIndex(
-				(args) => args.includes("--method") || args[0] === "release",
-			);
-			expect(firstWrite).toBeGreaterThan(0);
-			expect(
-				calls
-					.slice(0, firstWrite)
-					.filter((args) => args[1]?.endsWith(`/git/ref/tags/${dependencies.executor.tag}`)),
-			).toHaveLength(2);
-			expect(calls.filter((args) => args.includes("--method"))).toHaveLength(1);
-			expect(
-				calls.filter((args) => args[0] === "release").every((args) => args[2] === "v0.9.2"),
-			).toBe(true);
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 	test("APP 0.9.2 reuses published 0.9.1 with no envelope fingerprint and reads manifest once", async () => {
 		const f = fixture();
 		const evidence = await collectComponentReleaseEvidence(f.options);

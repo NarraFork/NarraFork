@@ -55,8 +55,8 @@ import { narratorProjectIdText } from "../read/acl-sql";
 import type { SearchStore } from "./port";
 import { globalQueryTerms } from "./query";
 import {
-	type BoundSql,
 	blockScopeSql,
+	type BoundSql,
 	filterSql,
 	messageScopeSql,
 	narratorScopeSql,
@@ -120,7 +120,7 @@ function gateParams(userId: string, count: number): string[] {
 // Cached SQL templates
 // ─────────────────────────────────────────────────────────────────────────────
 
-// biome-ignore lint/suspicious/noExplicitAny: raw driver rows have no static shape
+// raw driver rows have no static shape
 type RawRow = any;
 type QueryOptions = NonNullable<Parameters<SearchQueryExecutor>[2]>;
 type QueryTemplate = {

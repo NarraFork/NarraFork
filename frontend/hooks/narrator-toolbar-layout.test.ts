@@ -120,11 +120,17 @@ describe("mergeToolbarLayout", () => {
 		);
 	});
 
-	it("drops unknown ids rather than resurrecting a removed feature", () => {
-		const merged = mergeToolbarLayout({
-			items: [{ id: "git" }, { id: "mock-stream-debug" }, { id: NARRATOR_TOOLBAR_DIVIDER_ID }],
-		});
-		expect(ids(merged)).not.toContain("mock-stream-debug");
+	it("ignores unknown ids across all zones without changing the saved order", () => {
+		const items = [
+			{ id: "git" },
+			{ id: NARRATOR_TOOLBAR_DIVIDER_ID },
+			{ id: "browser" },
+			{ id: "search" },
+			{ id: NARRATOR_TOOLBAR_BOTTOM_DIVIDER_ID },
+			{ id: "terminal" },
+		];
+		const legacy = items.flatMap((item, i) => [item, { id: `retired-${i}` }]);
+		expect(ids(mergeToolbarLayout({ items: legacy }))).toEqual(ids(mergeToolbarLayout({ items })));
 	});
 
 	it("keeps only the first occurrence of a duplicated id", () => {

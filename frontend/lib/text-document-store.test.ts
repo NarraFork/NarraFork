@@ -70,14 +70,14 @@ describe("complete sparse text document store", () => {
 		expect(await store.readAll("doc")).toBe("012345678901234567890123456789");
 		const empty = ref(1, 0, "empty");
 		store.register(empty, async (snapshot, offset) => ({ ref: snapshot, offset, text: "" }));
-		expect(store.readAll("empty")).rejects.toThrow("no progress");
+		await expect(store.readAll("empty")).rejects.toThrow("no progress");
 		const changed = ref(1, 0, "changed");
 		store.register(changed, async (snapshot, offset) => ({
 			ref: { ...snapshot, epoch: "new" },
 			offset,
 			text: "x",
 		}));
-		expect(store.readAll("changed")).rejects.toThrow("changed while reading");
+		await expect(store.readAll("changed")).rejects.toThrow("changed while reading");
 	});
 	test("search matches query across page/CRLF/surrogate boundaries without joining the document", async () => {
 		const store = new TextDocumentStore();
@@ -168,7 +168,7 @@ describe("complete sparse text document store", () => {
 		const controller = new AbortController();
 		const request = store.readAll("doc", controller.signal);
 		controller.abort();
-		expect(request).rejects.toThrow();
+		await expect(request).rejects.toThrow();
 		expect(await store.readAll("doc")).toBe("x");
 	});
 });

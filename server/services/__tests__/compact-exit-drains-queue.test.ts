@@ -50,13 +50,11 @@ mock.module("../compact-queue-drain", () => ({
 
 const { narratorContext } = await import("../narrator-context");
 const { cancelCompact, compactLocks, runCustomCompact } = await import("../narrator-compact");
-const { claimConversationIdentity, createConversationIdentityStore } = await import(
-	"../narrator-conversation-identity"
-);
+const { claimConversationIdentity, createConversationIdentityStore } =
+	await import("../narrator-conversation-identity");
 const { sqliteContextQuery } = await import("../context-composition-history");
-const { activeNarrators, withNarratorMutationAdmission } = await import(
-	"../narrator-session-state"
-);
+const { activeNarrators, withNarratorMutationAdmission } =
+	await import("../narrator-session-state");
 
 const realGenerateCompactSummary = narratorContext.generateCompactSummary.bind(narratorContext);
 const NARRATOR_ID = "n-compact-exit";

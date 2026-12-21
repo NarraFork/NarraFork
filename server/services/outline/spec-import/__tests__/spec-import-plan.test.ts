@@ -8,9 +8,9 @@ import {
 	isImportSid,
 	planSpecFile,
 	planSpecTasks,
-	type SpecImportBlock,
 	specFileCodeLang,
 	specFileTag,
+	type SpecImportBlock,
 } from "../plan";
 
 const base = {

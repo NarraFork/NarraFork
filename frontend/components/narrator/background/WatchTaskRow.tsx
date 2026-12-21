@@ -4,8 +4,8 @@ import { formatProgressDuration } from "@shared/tool-progress";
 import {
 	isWatchDeadlineOutput,
 	parseWatchCommand,
-	type WatchTarget,
 	watchResultTargetStatus,
+	type WatchTarget,
 } from "@shared/watch-command";
 import {
 	IconChevronDown,
@@ -58,14 +58,7 @@ export function watchTargetName(title: string | null, pattern: string | undefine
 }
 
 type WatchOutcome =
-	| "watching"
-	| "deadline"
-	| "matched"
-	| "ended"
-	| "replaced"
-	| "stopped"
-	| "cancelled"
-	| "failed";
+	"watching" | "deadline" | "matched" | "ended" | "replaced" | "stopped" | "cancelled" | "failed";
 
 export function watchOutcome(
 	task: Pick<WatchTaskRowTask, "status" | "output">,

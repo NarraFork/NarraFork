@@ -4,11 +4,11 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	narratorBufferedMessages as mailbox,
+	narratorCommunicationNodes as nodes,
+	narratorCommunicationPeers as peers,
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
-	narratorCommunicationNodes as nodes,
-	narratorCommunicationPeers as peers,
 	users,
 } from "../../db/schema";
 import { createAgentMessageDelivery } from "../agent-message-delivery";
@@ -226,30 +226,37 @@ describe("user submission acceptance", () => {
 		["same", target],
 		["different", source],
 		["different", target],
-	] as const)("typed references to %s-group endpoints fail atomically after archiving %s", async (group, endpoint) => {
-		if (group === "same")
-			db.update(nodes).set({ parentNarratorId: source }).where(eq(nodes.narratorId, target)).run();
-		const { prepareUserCommunicationAdmission } = await import("../narrator-communication/service");
-		await expect(
-			prepareUserCommunicationAdmission({
-				sourceNarratorId: source,
-				userId: owner,
-				targetNarratorIds: [target],
-			}),
-		).resolves.toMatchObject({ targetNarratorIds: [target] });
-		db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, endpoint)).run();
-		await expect(enqueue(document())).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-		expect(db.select().from(peers).all()).toEqual([]);
-		expect(await readUserSubmission(source, owner, "submission-one")).toBeUndefined();
-		expect(db.select().from(mailbox).all()).toEqual([]);
-		expect(
-			db
-				.select({ sequence: narrators.inboxSequence })
-				.from(narrators)
-				.where(eq(narrators.id, source))
-				.get()?.sequence,
-		).toBe(0);
-	});
+	] as const)(
+		"typed references to %s-group endpoints fail atomically after archiving %s",
+		async (group, endpoint) => {
+			if (group === "same")
+				db.update(nodes)
+					.set({ parentNarratorId: source })
+					.where(eq(nodes.narratorId, target))
+					.run();
+			const { prepareUserCommunicationAdmission } =
+				await import("../narrator-communication/service");
+			await expect(
+				prepareUserCommunicationAdmission({
+					sourceNarratorId: source,
+					userId: owner,
+					targetNarratorIds: [target],
+				}),
+			).resolves.toMatchObject({ targetNarratorIds: [target] });
+			db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, endpoint)).run();
+			await expect(enqueue(document())).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+			expect(db.select().from(peers).all()).toEqual([]);
+			expect(await readUserSubmission(source, owner, "submission-one")).toBeUndefined();
+			expect(db.select().from(mailbox).all()).toEqual([]);
+			expect(
+				db
+					.select({ sequence: narrators.inboxSequence })
+					.from(narrators)
+					.where(eq(narrators.id, source))
+					.get()?.sequence,
+			).toBe(0);
+		},
+	);
 	test("cancelled receipt retains fingerprint; old submission cannot resurrect it or peer", async () => {
 		const first = await enqueue(document());
 		const row = db.select().from(mailbox).where(eq(mailbox.id, first.id)).get();
@@ -361,27 +368,30 @@ describe("final ordinary-message admission", () => {
 			code: "COMMUNICATION_DENIED",
 		});
 	});
-	test.each([
-		"anonymous",
-		"unknown",
-	] as const)("a source with %s principal cannot acquire ordinary Send authority from a peer", async (kind) => {
-		await enqueue(document());
-		db.update(narrators)
-			.set({
-				ownerUserId: null,
-				runtimeRegistrationJson:
-					kind === "anonymous"
-						? { version: 1, run: { logicalRunId: "anonymous-source", principal: { userId: null } } }
-						: null,
-			})
-			.where(eq(narrators.id, source))
-			.run();
-		const message = toolDelivery();
-		expect(await rejected(enqueueInboxAgent(message, message.text))).toMatchObject({
-			code: "COMMUNICATION_DENIED",
-		});
-		expect(db.select().from(mailbox).all()).toHaveLength(1);
-	});
+	test.each(["anonymous", "unknown"] as const)(
+		"a source with %s principal cannot acquire ordinary Send authority from a peer",
+		async (kind) => {
+			await enqueue(document());
+			db.update(narrators)
+				.set({
+					ownerUserId: null,
+					runtimeRegistrationJson:
+						kind === "anonymous"
+							? {
+									version: 1,
+									run: { logicalRunId: "anonymous-source", principal: { userId: null } },
+								}
+							: null,
+				})
+				.where(eq(narrators.id, source))
+				.run();
+			const message = toolDelivery();
+			expect(await rejected(enqueueInboxAgent(message, message.text))).toMatchObject({
+				code: "COMMUNICATION_DENIED",
+			});
+			expect(db.select().from(mailbox).all()).toHaveLength(1);
+		},
+	);
 	test("task notices remain allowed across disconnected roots and do not create peers", () => {
 		const result = createMailboxStore(db).enqueue({
 			kind: "task_notice",

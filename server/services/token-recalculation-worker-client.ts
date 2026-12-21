@@ -112,8 +112,7 @@ async function createStore(
 	let initialized = false;
 	let closing: Promise<void> | undefined;
 	let pending:
-		| { id: number; resolve(value: unknown): void; reject(error: unknown): void }
-		| undefined;
+		{ id: number; resolve(value: unknown): void; reject(error: unknown): void } | undefined;
 	worker.on("message", (message: unknown) => {
 		if (!pending) return;
 		if (

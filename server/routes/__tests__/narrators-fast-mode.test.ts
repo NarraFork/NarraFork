@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { FAST_MODE_OVERRIDE_VALUES, type FastModeOverride } from "@shared/fast-mode";
 import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../../db";
 import { narrators, userPreferences, users } from "../../db/schema";
 import { buildAppErrorResponse } from "../../lib/app-error-response";
-import type { BooleanOverride } from "../../lib/boolean-override";
 import { legacyFastModeMirror } from "../../lib/fast-mode";
 import { generateId } from "../../lib/id";
 import { narratorService } from "../../services/narrator-service";
@@ -60,7 +60,7 @@ async function user(defaultFastMode: boolean) {
 }
 async function narrator(
 	ownerUserId: string,
-	override: BooleanOverride = "inherit",
+	override: FastModeOverride = "inherit",
 	rootId?: string,
 ) {
 	const id = generateId();
@@ -120,8 +120,9 @@ describe("narrator fast-mode HTTP resolution", () => {
 		});
 	});
 
-	for (const rootOverride of ["inherit", "on", "off"] as const) {
-		for (const childOverride of ["inherit", "on", "off"] as const) {
+	const tiers = { inherit: "priority", on: "priority", off: null, ultrafast: "ultrafast" } as const;
+	for (const rootOverride of FAST_MODE_OVERRIDE_VALUES) {
+		for (const childOverride of FAST_MODE_OVERRIDE_VALUES) {
 			test(`PATCH resolves primary=${rootOverride}, subagent=${childOverride} independently`, async () => {
 				const owner = await user(true);
 				const root = await narrator(owner);
@@ -134,24 +135,27 @@ describe("narrator fast-mode HTTP resolution", () => {
 				expect(await rootResponse.json()).toMatchObject({
 					fastMode: rootEnabled,
 					effectiveFastMode: rootEnabled,
+					effectiveFastModeTier: tiers[rootOverride],
 					fastModeOverride: rootOverride,
 					fastModeSource: rootOverride === "inherit" ? "user-default" : "override",
 					fastModeSourceNarratorId: null,
 				});
 				const response = await patch(app, child, { fastModeOverride: childOverride });
 				expect(response.status).toBe(200);
-				const effective = childOverride === "inherit" ? rootEnabled : childOverride === "on";
+				const tier = tiers[childOverride === "inherit" ? rootOverride : childOverride];
 				expect(await response.json()).toMatchObject({
 					ok: true,
 					fastModeOverride: childOverride,
-					fastMode: effective,
-					effectiveFastMode: effective,
+					fastMode: tier !== null,
+					effectiveFastMode: tier !== null,
+					effectiveFastModeTier: tier,
 					fastModeSource: childOverride === "inherit" ? "primary" : "override",
 					fastModeSourceNarratorId: childOverride === "inherit" ? root : null,
 				});
 				expect(await detail(app, child)).toMatchObject({
 					fastMode: legacyFastModeMirror(childOverride),
-					effectiveFastMode: effective,
+					effectiveFastMode: tier !== null,
+					effectiveFastModeTier: tier,
 				});
 				expect((await narratorService.getById(root)).fastModeOverride).toBe(rootOverride);
 				expect((await narratorService.getById(sibling)).fastModeOverride).toBe("off");
@@ -159,7 +163,31 @@ describe("narrator fast-mode HTTP resolution", () => {
 		}
 	}
 
-	test("legacy booleans pin both narrator types; explicit tri-state input takes precedence", async () => {
+	test("creation stores Ultra Fast even with a disabled legacy flag and user default", async () => {
+		const app = appAs(await user(false));
+		const response = await app.request("/narrators", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				cwd: process.env.HOME,
+				fastModeOverride: "ultrafast",
+				fastMode: false,
+			}),
+		});
+		expect(response.status).toBe(201);
+		const created = await response.json();
+		narratorIds.push(created.id);
+		expect(created).toMatchObject({ fastModeOverride: "ultrafast", fastMode: true });
+		expect(await detail(app, created.id)).toMatchObject({
+			fastModeOverride: "ultrafast",
+			fastMode: true,
+			effectiveFastMode: true,
+			effectiveFastModeTier: "ultrafast",
+			fastModeSource: "override",
+		});
+	});
+
+	test("legacy booleans pin both narrator types; explicit overrides take precedence", async () => {
 		const owner = await user(false);
 		const root = await narrator(owner, "on");
 		const child = await narrator(owner, "inherit", root);
@@ -171,6 +199,7 @@ describe("narrator fast-mode HTTP resolution", () => {
 				expect(await response.json()).toMatchObject({
 					fastMode,
 					effectiveFastMode: fastMode,
+					effectiveFastModeTier: fastMode ? "priority" : null,
 					fastModeOverride: fastMode ? "on" : "off",
 					fastModeSource: "override",
 				});
@@ -205,7 +234,14 @@ describe("narrator fast-mode HTTP resolution", () => {
 	test("invalid values leave stored choices unchanged", async () => {
 		const owner = await user(true);
 		const root = await narrator(owner, "on");
-		for (const body of [null, [], {}, { fastMode: "true" }, { fastModeOverride: "invalid" }]) {
+		for (const body of [
+			null,
+			[],
+			{},
+			{ fastMode: "true" },
+			{ fastModeOverride: "invalid" },
+			{ fastModeOverride: "priority", fastMode: true },
+		]) {
 			expect((await patch(appAs(owner), root, body)).status).toBe(400);
 			expect((await narratorService.getById(root)).fastModeOverride).toBe("on");
 		}

@@ -260,75 +260,76 @@ test("renewed authorization publishes status pages after its replayed snapshot",
 });
 
 describe("Git authorization continuity", () => {
-	test.each([
-		true,
-		false,
-	])("a paused subscription retains its id and only a newer ack resumes it (retrying=%s)", (retrying) => {
-		const s = setup();
-		const off = s.subscriptions.subscribe(s.target);
-		expect(s.subscriptions.canRead(s.target)).toBe(false);
-		s.emit("git_workspace_subscribed", { version: 0 });
-		s.seed();
-		const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
-		const oldPublish = s.subscriptions.statusPageReadPublisher(s.target);
-		const id = s.sent[0]?.subscriptionId;
-		s.emit("git_workspace_error", {
-			kind: "retryable",
-			code: "DB_READ_WORKER_UNAVAILABLE",
-			version: 3,
-			retrying,
-		});
-		expect(s.subscriptions.isDenied(s.target)).toBe(false);
-		expect(s.subscriptions.isPush(s.target)).toBe(true);
-		expect(s.subscriptions.canRead(s.target)).toBe(false);
-		expect(s.subscriptions.getState(s.target)).toBe(retrying ? "paused" : "refresh_required");
-		expect(s.qc.getQueryData(["gitStatus", "w"])).toEqual({ value: 1 });
-		s.emit("git_workspace_staging_observation", { version: 4, observation: observationState() });
-		s.emit("git_workspace_snapshot", { version: 5, view: "details", snapshot: snapshot(99) });
-		s.emit("git_workspace_subscribed", { version: 2 });
-		expect(s.subscriptions.canRead(s.target)).toBe(false);
-		s.subscriptions.refresh(s.target);
-		expect(s.sent.at(-1)).toEqual({ type: "git_workspace_refresh", subscriptionId: id });
-		s.emit("git_workspace_subscribed", { version: 6 });
-		expect(s.subscriptions.canRead(s.target)).toBe(true);
-		expect(oldGuard()).toBe(false);
-		expect(
-			oldPublish({
-				status: "ready",
-				workerEpoch: "late",
-				memberVersion: 9,
-				statsVersion: 9,
-				updating: false,
-			}),
-		).toBe(false);
-		s.emit("git_workspace_error", {
-			kind: "denied",
-			code: "GIT_WORKSPACE_ACCESS_DENIED",
-			version: 3,
-		});
-		expect(s.subscriptions.isDenied(s.target)).toBe(false);
-		s.emit("git_workspace_staging_observation", { version: 5, observation: observationState() });
-		expect(s.subscriptions.isStagingWritable(s.target, stagingSummary())).toBe(false);
-		s.emit("git_workspace_staging_observation", { version: 7, observation: observationState() });
-		expect(s.subscriptions.isStagingWritable(s.target, stagingSummary())).toBe(true);
-		expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
-		off();
-		s.qc.clear();
-	});
-	test.each([
-		"GIT_WORKSPACE_UNAVAILABLE",
-		"DB_READ_WORKER_UNAVAILABLE",
-		"UNKNOWN",
-	])("legacy %s safely pauses without reporting denial", (code) => {
-		const s = setup();
-		const off = s.subscriptions.subscribe(s.target);
-		s.emit("git_workspace_subscribed", { version: 0 });
-		s.emit("git_workspace_error", { code, version: undefined });
-		expect(s.subscriptions.isDenied(s.target)).toBe(false);
-		expect(s.subscriptions.canRead(s.target)).toBe(false);
-		off();
-		s.qc.clear();
-	});
+	test.each([true, false])(
+		"a paused subscription retains its id and only a newer ack resumes it (retrying=%s)",
+		(retrying) => {
+			const s = setup();
+			const off = s.subscriptions.subscribe(s.target);
+			expect(s.subscriptions.canRead(s.target)).toBe(false);
+			s.emit("git_workspace_subscribed", { version: 0 });
+			s.seed();
+			const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
+			const oldPublish = s.subscriptions.statusPageReadPublisher(s.target);
+			const id = s.sent[0]?.subscriptionId;
+			s.emit("git_workspace_error", {
+				kind: "retryable",
+				code: "DB_READ_WORKER_UNAVAILABLE",
+				version: 3,
+				retrying,
+			});
+			expect(s.subscriptions.isDenied(s.target)).toBe(false);
+			expect(s.subscriptions.isPush(s.target)).toBe(true);
+			expect(s.subscriptions.canRead(s.target)).toBe(false);
+			expect(s.subscriptions.getState(s.target)).toBe(retrying ? "paused" : "refresh_required");
+			expect(s.qc.getQueryData(["gitStatus", "w"])).toEqual({ value: 1 });
+			s.emit("git_workspace_staging_observation", { version: 4, observation: observationState() });
+			s.emit("git_workspace_snapshot", { version: 5, view: "details", snapshot: snapshot(99) });
+			s.emit("git_workspace_subscribed", { version: 2 });
+			expect(s.subscriptions.canRead(s.target)).toBe(false);
+			s.subscriptions.refresh(s.target);
+			expect(s.sent.at(-1)).toEqual({ type: "git_workspace_refresh", subscriptionId: id });
+			s.emit("git_workspace_subscribed", { version: 6 });
+			expect(s.subscriptions.canRead(s.target)).toBe(true);
+			expect(oldGuard()).toBe(false);
+			expect(
+				oldPublish({
+					status: "ready",
+					workerEpoch: "late",
+					memberVersion: 9,
+					statsVersion: 9,
+					updating: false,
+				}),
+			).toBe(false);
+			s.emit("git_workspace_error", {
+				kind: "denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				version: 3,
+			});
+			expect(s.subscriptions.isDenied(s.target)).toBe(false);
+			s.emit("git_workspace_staging_observation", { version: 5, observation: observationState() });
+			expect(s.subscriptions.isStagingWritable(s.target, stagingSummary())).toBe(false);
+			s.emit("git_workspace_staging_observation", { version: 7, observation: observationState() });
+			expect(s.subscriptions.isStagingWritable(s.target, stagingSummary())).toBe(true);
+			expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(
+				1,
+			);
+			off();
+			s.qc.clear();
+		},
+	);
+	test.each(["GIT_WORKSPACE_UNAVAILABLE", "DB_READ_WORKER_UNAVAILABLE", "UNKNOWN"])(
+		"legacy %s safely pauses without reporting denial",
+		(code) => {
+			const s = setup();
+			const off = s.subscriptions.subscribe(s.target);
+			s.emit("git_workspace_subscribed", { version: 0 });
+			s.emit("git_workspace_error", { code, version: undefined });
+			expect(s.subscriptions.isDenied(s.target)).toBe(false);
+			expect(s.subscriptions.canRead(s.target)).toBe(false);
+			off();
+			s.qc.clear();
+		},
+	);
 	test("capacity retry registers a new id after space is available", () => {
 		const s = setup();
 		const off = s.subscriptions.subscribe(s.target);
@@ -393,105 +394,111 @@ describe("Git authorization continuity", () => {
 	});
 });
 
-test.each([
-	false,
-	true,
-])("HTTP revocation retires the old server id and rejects late acknowledgements (denied=%s)", (denied) => {
-	const s = setup();
-	const off = s.subscriptions.subscribe(s.target);
-	s.emit("git_workspace_subscribed", { version: 0 });
-	s.seed();
-	const oldId = s.sent[0]?.subscriptionId;
-	const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
-	if (denied) s.subscriptions.reject(s.target);
-	else s.subscriptions.unavailable(s.target, true);
-	expect(s.sent.at(-1)).toEqual({ type: "git_workspace_unsubscribe", subscriptionId: oldId });
-	s.emit("git_workspace_subscribed", { subscriptionId: oldId, version: 100 });
-	expect(s.subscriptions.canRead(s.target)).toBe(false);
-	expect(s.subscriptions.isDenied(s.target)).toBe(denied);
-	expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
-	s.subscriptions.refresh(s.target);
-	expect(s.sent.at(-1)?.subscriptionId).not.toBe(oldId);
-	s.emit("git_workspace_subscribed", { version: 0 });
-	expect(s.subscriptions.canRead(s.target)).toBe(true);
-	expect(oldGuard()).toBe(false);
-	off();
-	s.qc.clear();
-});
-
-test.each([
-	"ack",
-	"http",
-])("successful %s authorization clears a retained read refusal", (grant) => {
-	const s = setup();
-	if (grant === "http") s.connect(false);
-	const off = s.subscriptions.subscribe(s.target);
-	if (grant === "ack") s.emit("git_workspace_subscribed", { version: 0 });
-	else s.subscriptions.confirmWorkspace(s.target);
-	const refusal = new Error("Git read refused");
-	s.subscriptions.unavailable(s.target, false, refusal);
-	expect(s.subscriptions.getReadError(s.target)).toBe(refusal);
-	if (grant === "ack") {
+test.each([false, true])(
+	"HTTP revocation retires the old server id and rejects late acknowledgements (denied=%s)",
+	(denied) => {
+		const s = setup();
+		const off = s.subscriptions.subscribe(s.target);
 		s.emit("git_workspace_subscribed", { version: 0 });
-		expect(s.subscriptions.getReadError(s.target)).toBe(refusal);
-		s.emit("git_workspace_subscribed", { version: 1 });
-	} else s.subscriptions.confirmWorkspace(s.target);
-	expect(s.subscriptions.canRead(s.target)).toBe(true);
-	expect(s.subscriptions.getReadError(s.target)).toBeUndefined();
-	off();
-	s.qc.clear();
-});
+		s.seed();
+		const oldId = s.sent[0]?.subscriptionId;
+		const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
+		if (denied) s.subscriptions.reject(s.target);
+		else s.subscriptions.unavailable(s.target, true);
+		expect(s.sent.at(-1)).toEqual({ type: "git_workspace_unsubscribe", subscriptionId: oldId });
+		s.emit("git_workspace_subscribed", { subscriptionId: oldId, version: 100 });
+		expect(s.subscriptions.canRead(s.target)).toBe(false);
+		expect(s.subscriptions.isDenied(s.target)).toBe(denied);
+		expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
+		s.subscriptions.refresh(s.target);
+		expect(s.sent.at(-1)?.subscriptionId).not.toBe(oldId);
+		s.emit("git_workspace_subscribed", { version: 0 });
+		expect(s.subscriptions.canRead(s.target)).toBe(true);
+		expect(oldGuard()).toBe(false);
+		off();
+		s.qc.clear();
+	},
+);
 
-test.each([
-	"probe-first",
-	"connection-first",
-])("principal replacement requires both a matching credential connection and a fresh workspace probe (%s)", (order) => {
-	const s = setup();
-	s.qc.setQueryData(["auth", "me"], { id: "A" });
-	const off = s.subscriptions.subscribe(s.target);
-	s.emit("git_workspace_subscribed", { version: 0 });
-	const oldId = s.sent[0]?.subscriptionId;
-	const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
-	s.seed();
-	s.qc.setQueryData(["gitWorkspace", "n"], { state: "ready", branch: "private-A" });
-	s.setCredential(2);
-	s.qc.setQueryData(["auth", "me"], { id: "B" });
-	expect(s.subscriptions.canRead(s.target)).toBe(false);
-	expect(s.qc.getQueryData(["gitWorkspace", "n"])).toBeUndefined();
-	expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
-	s.emit("git_workspace_subscribed", { subscriptionId: oldId, version: 100 });
-	s.subscriptions.refresh(s.target);
-	expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
-	const target = { ...s.target, repositoryKey: "repository-B" };
-	if (order === "probe-first") {
-		s.subscriptions.confirmWorkspace(target);
+test.each(["ack", "http"])(
+	"successful %s authorization clears a retained read refusal",
+	(grant) => {
+		const s = setup();
+		if (grant === "http") s.connect(false);
+		const off = s.subscriptions.subscribe(s.target);
+		if (grant === "ack") s.emit("git_workspace_subscribed", { version: 0 });
+		else s.subscriptions.confirmWorkspace(s.target);
+		const refusal = new Error("Git read refused");
+		s.subscriptions.unavailable(s.target, false, refusal);
+		expect(s.subscriptions.getReadError(s.target)).toBe(refusal);
+		if (grant === "ack") {
+			s.emit("git_workspace_subscribed", { version: 0 });
+			expect(s.subscriptions.getReadError(s.target)).toBe(refusal);
+			s.emit("git_workspace_subscribed", { version: 1 });
+		} else s.subscriptions.confirmWorkspace(s.target);
+		expect(s.subscriptions.canRead(s.target)).toBe(true);
+		expect(s.subscriptions.getReadError(s.target)).toBeUndefined();
+		off();
+		s.qc.clear();
+	},
+);
+
+test.each(["probe-first", "connection-first"])(
+	"principal replacement requires both a matching credential connection and a fresh workspace probe (%s)",
+	(order) => {
+		const s = setup();
+		s.qc.setQueryData(["auth", "me"], { id: "A" });
+		const off = s.subscriptions.subscribe(s.target);
+		s.emit("git_workspace_subscribed", { version: 0 });
+		const oldId = s.sent[0]?.subscriptionId;
+		const oldGuard = s.subscriptions.getWriteResultGuard(s.target);
+		s.seed();
+		s.qc.setQueryData(["gitWorkspace", "n"], { state: "ready", branch: "private-A" });
+		s.setCredential(2);
+		s.qc.setQueryData(["auth", "me"], { id: "B" });
+		expect(s.subscriptions.canRead(s.target)).toBe(false);
+		expect(s.qc.getQueryData(["gitWorkspace", "n"])).toBeUndefined();
+		expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
+		s.emit("git_workspace_subscribed", { subscriptionId: oldId, version: 100 });
+		s.subscriptions.refresh(s.target);
 		expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
-		s.connect(false);
-		s.connect(true, 1);
-		expect(s.subscriptions.canRead(target)).toBe(false);
-		expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
-		s.connect(false);
-		s.connect(true, 2);
-	} else {
-		s.connect(false);
-		s.connect(true, 2);
-		expect(s.subscriptions.canRead(target)).toBe(false);
-		expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
-		s.subscriptions.confirmWorkspace(target);
-	}
-	s.emit("git_workspace_subscribed", { repositoryKey: target.repositoryKey, version: 0 });
-	expect(s.subscriptions.canRead(target)).toBe(true);
-	expect(oldGuard()).toBe(false);
-	s.emit("git_workspace_snapshot", {
-		subscriptionId: oldId,
-		version: 101,
-		view: "details",
-		snapshot: snapshot(),
-	});
-	expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
-	off();
-	s.qc.clear();
-});
+		const target = { ...s.target, repositoryKey: "repository-B" };
+		if (order === "probe-first") {
+			s.subscriptions.confirmWorkspace(target);
+			expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(
+				1,
+			);
+			s.connect(false);
+			s.connect(true, 1);
+			expect(s.subscriptions.canRead(target)).toBe(false);
+			expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(
+				1,
+			);
+			s.connect(false);
+			s.connect(true, 2);
+		} else {
+			s.connect(false);
+			s.connect(true, 2);
+			expect(s.subscriptions.canRead(target)).toBe(false);
+			expect(s.sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(
+				1,
+			);
+			s.subscriptions.confirmWorkspace(target);
+		}
+		s.emit("git_workspace_subscribed", { repositoryKey: target.repositoryKey, version: 0 });
+		expect(s.subscriptions.canRead(target)).toBe(true);
+		expect(oldGuard()).toBe(false);
+		s.emit("git_workspace_snapshot", {
+			subscriptionId: oldId,
+			version: 101,
+			view: "details",
+			snapshot: snapshot(),
+		});
+		expect(s.qc.getQueryData(["gitStatus", "w"])).toBeUndefined();
+		off();
+		s.qc.clear();
+	},
+);
 
 test("an undefined principal gap cannot bless the preceding account's unchanged credential", () => {
 	const s = setup();
@@ -781,54 +788,54 @@ describe("Git shared staging observation", () => {
 		off();
 		s.qc.clear();
 	});
-	test.each([
-		false,
-		true,
-	])("a delayed summary response gets one bounded follow-up only when covered=%s is false", async (covered) => {
-		const s = setup();
-		const old = stagingSummary();
-		const next = { ...old, generation: 2, observationId: "o2" };
-		const key = ["gitStagingLists", "w", "n", undefined];
-		s.qc.setQueryData(key, old);
-		let reads = 0;
-		let release!: () => void;
-		const gate = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const observer = new QueryObserver(s.qc, {
-			queryKey: key,
-			staleTime: Infinity,
-			queryFn: async () => {
-				reads++;
-				if (reads === 1) {
-					await gate;
-					return covered ? next : old;
-				}
-				return next;
-			},
-		});
-		const stop = observer.subscribe(() => {});
-		const off = s.subscriptions.subscribe(s.target);
-		s.emit("git_workspace_subscribed", { version: 0 });
-		s.emit("git_workspace_staging_lists_changed", {
-			version: 1,
-			generation: 2,
-			observationId: "o2",
-			affectedListIds: ["A"],
-		});
-		const pending = s.subscriptions.invalidateStagingObservation(s.target, 2, ["A"]);
-		s.emit("git_workspace_staging_observation", {
-			observation: observationState({ generation: 2, observationId: "o2" }),
-		});
-		expect(s.subscriptions.isStagingWritable(s.target, old)).toBe(false);
-		release();
-		await pending;
-		expect(reads).toBe(covered ? 1 : 2);
-		expect(s.subscriptions.isStagingWritable(s.target, s.qc.getQueryData(key))).toBe(true);
-		stop();
-		off();
-		s.qc.clear();
-	});
+	test.each([false, true])(
+		"a delayed summary response gets one bounded follow-up only when covered=%s is false",
+		async (covered) => {
+			const s = setup();
+			const old = stagingSummary();
+			const next = { ...old, generation: 2, observationId: "o2" };
+			const key = ["gitStagingLists", "w", "n", undefined];
+			s.qc.setQueryData(key, old);
+			let reads = 0;
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const observer = new QueryObserver(s.qc, {
+				queryKey: key,
+				staleTime: Infinity,
+				queryFn: async () => {
+					reads++;
+					if (reads === 1) {
+						await gate;
+						return covered ? next : old;
+					}
+					return next;
+				},
+			});
+			const stop = observer.subscribe(() => {});
+			const off = s.subscriptions.subscribe(s.target);
+			s.emit("git_workspace_subscribed", { version: 0 });
+			s.emit("git_workspace_staging_lists_changed", {
+				version: 1,
+				generation: 2,
+				observationId: "o2",
+				affectedListIds: ["A"],
+			});
+			const pending = s.subscriptions.invalidateStagingObservation(s.target, 2, ["A"]);
+			s.emit("git_workspace_staging_observation", {
+				observation: observationState({ generation: 2, observationId: "o2" }),
+			});
+			expect(s.subscriptions.isStagingWritable(s.target, old)).toBe(false);
+			release();
+			await pending;
+			expect(reads).toBe(covered ? 1 : 2);
+			expect(s.subscriptions.isStagingWritable(s.target, s.qc.getQueryData(key))).toBe(true);
+			stop();
+			off();
+			s.qc.clear();
+		},
+	);
 	test("an unavailable target summary is never polled beyond one verification follow-up", async () => {
 		const s = setup();
 		const summary = stagingSummary();

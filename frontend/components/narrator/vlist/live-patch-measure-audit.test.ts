@@ -556,13 +556,21 @@ describe("live-patch audit: EXHAUSTIVE — a height change always changes the ke
 		timing: null,
 	});
 
+	// Child activity changes the contents of a scrolling viewport, not the
+	// committed card height. Assert both properties at the real cache boundary.
+	async function auditActivity(before: readonly Msg[], patch: LivePatch) {
+		const result = patch(before);
+		expect(result.changed).toBe(true);
+		const prior = (await probe(before)).get("tool-tu-agent");
+		const next = (await probe(result.messages)).get("tool-tu-agent");
+		if (!prior || !next) throw new Error("missing subagent card");
+		expect(next.height).toBe(prior.height);
+		expect(next.cacheKey).not.toBe(prior.cacheKey);
+	}
+
 	it("subagent activity: recent-call rows appearing must re-key the card", async () => {
-		// THE blocker. The patch writes only `_subagentActivity`; the adapter turns it
-		// into `recentCallCount`, and the recent-calls block height is pure arithmetic
-		// on that count. Before the fix the card kept the 0-row height and the rows
-		// were clipped to nothing.
 		const { patchSubagentActivity } = await import("./vlist-live-patch");
-		await auditPatch(subagentDoc(), (messages) =>
+		await auditActivity(subagentDoc(), (messages) =>
 			patchSubagentActivity(messages, "tu-agent", childHeader("tu-c1", "Read"), {
 				subagentNarratorId: "sub-1",
 				model: "sonnet",
@@ -579,14 +587,14 @@ describe("live-patch audit: EXHAUSTIVE — a height change always changes the ke
 			"tu-agent",
 			childHeader("tu-c1", "Read"),
 		).messages;
-		await auditPatch(seeded, (messages) =>
+		await auditActivity(seeded, (messages) =>
 			patchSubagentActivity(messages, "tu-agent", childHeader("tu-c2", "Grep")),
 		);
 	});
 
 	it("subagent activity snapshots (reconnect catch-up) must re-key the card", async () => {
 		const { patchSubagentActivitySnapshots } = await import("./vlist-live-patch");
-		await auditPatch(subagentDoc(), (messages) =>
+		await auditActivity(subagentDoc(), (messages) =>
 			patchSubagentActivitySnapshots(messages, [
 				{
 					parentToolUseId: "tu-agent",

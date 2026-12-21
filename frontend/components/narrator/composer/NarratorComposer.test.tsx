@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { ImageViewerContext } from "@frontend/components/common/image-viewer-context";
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import { clearToken, confirmAuthUser, setToken } from "@frontend/lib/api/client";
 import type {
 	NarratorPanelReadScope,
@@ -31,22 +31,22 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import narratorEn from "../../../locales/en/narrator.json";
 import { PermissionRulePolicySync } from "../permission/PermissionRuleResultNotice";
-import { type UseNarratorPanelWSReturn, useNarratorPanelWS } from "../useNarratorPanelWS";
+import { useNarratorPanelWS, type UseNarratorPanelWSReturn } from "../useNarratorPanelWS";
 import { joinQuotedComposerInput } from "./composer-quotes";
-import { FileReferenceScopeProvider } from "./FileReferenceScope";
 import { insertFileReference } from "./file-reference-input";
+import { FileReferenceScopeProvider } from "./FileReferenceScope";
 import { InlineComposerEditor, type InlineComposerEditorHandle } from "./InlineComposerEditor";
-import {
-	NarratorComposer,
-	type NarratorComposerHandle,
-	type NarratorRemoteDraft,
-} from "./NarratorComposer";
 import {
 	createNarratorDraftSourceId,
 	getNarratorDraftStorageId,
 	persistNarratorInputDraft,
 	readNarratorInputDraft,
 } from "./narrator-draft-storage";
+import {
+	NarratorComposer,
+	type NarratorComposerHandle,
+	type NarratorRemoteDraft,
+} from "./NarratorComposer";
 
 const reference: FileReference = {
 	id: "occurrence",
@@ -388,8 +388,7 @@ async function render() {
 
 function getEditor(): Editor {
 	const element = host.querySelector<HTMLDivElement>(".ProseMirror") as
-		| (HTMLDivElement & { editor?: Editor })
-		| null;
+		(HTMLDivElement & { editor?: Editor }) | null;
 	if (!element?.editor) throw new Error("Missing real composer editor");
 	return element.editor;
 }
@@ -1046,35 +1045,37 @@ describe("composer local text attachment previews", () => {
 		expect(handle.current?.hasMissingAssets()).toBe(false);
 	});
 
-	test.each([
-		"narrator",
-		"user",
-	] as const)("switching %s closes the preview and cannot revive a late read", async (owner) => {
-		await render();
-		const pending = deferred<ArrayBuffer>();
-		const file = new File(["placeholder"], "private.txt");
-		spyOn(file, "slice").mockReturnValue({ arrayBuffer: () => pending.promise } as Blob);
-		await act(async () =>
-			expect(
-				handle.current?.insertAcceptedFiles(
-					[file],
-					handle.current.captureAttachmentInsertion("direct"),
-				),
-			).toBe(true),
-		);
-		await activateAttachment(file.name);
-		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-		if (owner === "narrator") testNarratorId = "n2";
-		else qc.setQueryData(["auth", "me"], { id: "u2" });
-		await render();
-		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		await act(async () => pending.resolve(new TextEncoder().encode("private late content").buffer));
-		expect(document.body.textContent).not.toContain("private late content");
-		if (owner === "narrator") testNarratorId = "n1";
-		else qc.setQueryData(["auth", "me"], { id: "u1" });
-		await render();
-		expect(document.querySelector('[role="dialog"]')).toBeNull();
-	});
+	test.each(["narrator", "user"] as const)(
+		"switching %s closes the preview and cannot revive a late read",
+		async (owner) => {
+			await render();
+			const pending = deferred<ArrayBuffer>();
+			const file = new File(["placeholder"], "private.txt");
+			spyOn(file, "slice").mockReturnValue({ arrayBuffer: () => pending.promise } as Blob);
+			await act(async () =>
+				expect(
+					handle.current?.insertAcceptedFiles(
+						[file],
+						handle.current.captureAttachmentInsertion("direct"),
+					),
+				).toBe(true),
+			);
+			await activateAttachment(file.name);
+			expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+			if (owner === "narrator") testNarratorId = "n2";
+			else qc.setQueryData(["auth", "me"], { id: "u2" });
+			await render();
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+			await act(async () =>
+				pending.resolve(new TextEncoder().encode("private late content").buffer),
+			);
+			expect(document.body.textContent).not.toContain("private late content");
+			if (owner === "narrator") testNarratorId = "n1";
+			else qc.setQueryData(["auth", "me"], { id: "u1" });
+			await render();
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		},
+	);
 });
 
 describe("composer revision-only initial reconciliation", () => {
@@ -1553,35 +1554,35 @@ describe("composer rich document contract", () => {
 			],
 		});
 	}
-	test.each([
-		"local hydration",
-		"metadata fast path",
-	] as const)("%s declares rich draft asset ownership before Files finish restoring", async (path) => {
-		attachmentsHydrating = true;
-		const doc = richDocument();
-		const input = { ...composerDocumentText(doc), composerDocument: doc };
-		persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", input.fileReferences, input, doc);
-		if (path === "local hydration") {
-			panelSpy.mockReturnValue(
-				deferred<Awaited<ReturnType<typeof api.getNarratorPanelState>>>().promise,
+	test.each(["local hydration", "metadata fast path"] as const)(
+		"%s declares rich draft asset ownership before Files finish restoring",
+		async (path) => {
+			attachmentsHydrating = true;
+			const doc = richDocument();
+			const input = { ...composerDocumentText(doc), composerDocument: doc };
+			persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", input.fileReferences, input, doc);
+			if (path === "local hydration") {
+				panelSpy.mockReturnValue(
+					deferred<Awaited<ReturnType<typeof api.getNarratorPanelState>>>().promise,
+				);
+			} else {
+				panelSpy.mockResolvedValue({
+					permissions: [],
+					buffer: [],
+					draft: { hasDraft: true, revision: 7, updatedAt: "t7" },
+					hasMore: { permissions: false, buffer: false },
+				});
+			}
+			await render();
+			expect(handle.current?.getDocument()).toEqual(doc);
+			expect(documentAssetsChange).toHaveBeenCalledWith(["missing-image"]);
+			expect(documentAssetsChange.mock.calls.every(([ids]) => ids.includes("missing-image"))).toBe(
+				true,
 			);
-		} else {
-			panelSpy.mockResolvedValue({
-				permissions: [],
-				buffer: [],
-				draft: { hasDraft: true, revision: 7, updatedAt: "t7" },
-				hasMore: { permissions: false, buffer: false },
-			});
-		}
-		await render();
-		expect(handle.current?.getDocument()).toEqual(doc);
-		expect(documentAssetsChange).toHaveBeenCalledWith(["missing-image"]);
-		expect(documentAssetsChange.mock.calls.every(([ids]) => ids.includes("missing-image"))).toBe(
-			true,
-		);
-		expect(getSpy).not.toHaveBeenCalled();
-		expect(updateSpy).not.toHaveBeenCalled();
-	});
+			expect(getSpy).not.toHaveBeenCalled();
+			expect(updateSpy).not.toHaveBeenCalled();
+		},
+	);
 	test("deleting a pending image declares empty membership without waiting for its File", async () => {
 		attachmentsHydrating = true;
 		await render();
@@ -1653,86 +1654,84 @@ describe("composer rich document contract", () => {
 		expect(documentAssetsChange).toHaveBeenLastCalledWith([]);
 		expect(handle.current?.getText()).toBe("");
 	});
-	test.each([
-		"hydrating",
-		"failed",
-		"fails after editing",
-	] as const)("legacy %s edits preserve unknown membership in local mirrors and autosaves", async (state) => {
-		attachmentsHydrating = state !== "failed";
-		attachmentsRestoreFailed = state === "failed";
-		const input = insertFileReference({ text: "legacy input", fileReferences: [] }, reference);
-		const edited = insertFileReference(
-			{ text: "typed legacy input", fileReferences: [] },
-			reference,
-		);
-		persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", input.fileReferences, input);
-		panelSpy.mockResolvedValue({
-			permissions: [],
-			buffer: [],
-			draft: { hasDraft: true, revision: 7, updatedAt: "t7" },
-			hasMore: { permissions: false, buffer: false },
-		});
-		await render();
-		expect(documentAssetsChange).not.toHaveBeenCalled();
-		const editor = getEditor();
-		await act(async () => editor.view.dispatch(editor.state.tr.insertText("typed ", 1)));
-		if (state === "fails after editing") {
-			attachmentsHydrating = false;
-			attachmentsRestoreFailed = true;
-			await render();
-		}
-		expect(handle.current?.getText()).toBe(edited.text);
-		expect(handle.current?.getFileReferences()).toEqual(edited.fileReferences);
-		expect(documentAssetsChange).not.toHaveBeenCalled();
-		expect(readNarratorInputDraft("u1", "n1")).toMatchObject({
-			text: edited.text,
-			fileReferences: edited.fileReferences,
-		});
-		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
-		await elapseDraftDebounce();
-		expect(updateSpy).toHaveBeenCalledTimes(1);
-		expect(updateSpy.mock.calls[0]?.[1]).toBe(edited.text);
-		expect(updateSpy.mock.calls[0]?.[3]).toEqual(edited.fileReferences);
-		expect(updateSpy.mock.calls[0]?.[4]).toBeUndefined();
-		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
-		expect(documentAssetsChange).not.toHaveBeenCalled();
-	});
-	test.each([
-		"explicit clear",
-		"rich restore",
-		"successful retry",
-	] as const)("a failed legacy restore accepts authoritative membership after %s", async (action) => {
-		attachmentsRestoreFailed = true;
-		const input = { text: "legacy input", fileReferences: [] };
-		persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", [], input);
-		panelSpy.mockReturnValue(
-			deferred<Awaited<ReturnType<typeof api.getNarratorPanelState>>>().promise,
-		);
-		await render();
-		if (action === "successful retry") {
-			attachmentsRestoreFailed = false;
-			await render();
-		} else if (action === "explicit clear") {
-			await act(async () => handle.current?.clearTextAndDraft());
-		} else {
-			const doc = richDocument();
-			const restored = composerDocumentText(doc);
-			await act(async () =>
-				handle.current?.restoreInput(restored.text, restored.fileReferences, doc),
+	test.each(["hydrating", "failed", "fails after editing"] as const)(
+		"legacy %s edits preserve unknown membership in local mirrors and autosaves",
+		async (state) => {
+			attachmentsHydrating = state !== "failed";
+			attachmentsRestoreFailed = state === "failed";
+			const input = insertFileReference({ text: "legacy input", fileReferences: [] }, reference);
+			const edited = insertFileReference(
+				{ text: "typed legacy input", fileReferences: [] },
+				reference,
 			);
-		}
-		const expectedIds = action === "rich restore" ? ["missing-image"] : [];
-		if (action !== "successful retry")
+			persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", input.fileReferences, input);
+			panelSpy.mockResolvedValue({
+				permissions: [],
+				buffer: [],
+				draft: { hasDraft: true, revision: 7, updatedAt: "t7" },
+				hasMore: { permissions: false, buffer: false },
+			});
+			await render();
+			expect(documentAssetsChange).not.toHaveBeenCalled();
+			const editor = getEditor();
+			await act(async () => editor.view.dispatch(editor.state.tr.insertText("typed ", 1)));
+			if (state === "fails after editing") {
+				attachmentsHydrating = false;
+				attachmentsRestoreFailed = true;
+				await render();
+			}
+			expect(handle.current?.getText()).toBe(edited.text);
+			expect(handle.current?.getFileReferences()).toEqual(edited.fileReferences);
+			expect(documentAssetsChange).not.toHaveBeenCalled();
+			expect(readNarratorInputDraft("u1", "n1")).toMatchObject({
+				text: edited.text,
+				fileReferences: edited.fileReferences,
+			});
+			expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
+			await elapseDraftDebounce();
+			expect(updateSpy).toHaveBeenCalledTimes(1);
+			expect(updateSpy.mock.calls[0]?.[1]).toBe(edited.text);
+			expect(updateSpy.mock.calls[0]?.[3]).toEqual(edited.fileReferences);
+			expect(updateSpy.mock.calls[0]?.[4]).toBeUndefined();
+			expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
+			expect(documentAssetsChange).not.toHaveBeenCalled();
+		},
+	);
+	test.each(["explicit clear", "rich restore", "successful retry"] as const)(
+		"a failed legacy restore accepts authoritative membership after %s",
+		async (action) => {
+			attachmentsRestoreFailed = true;
+			const input = { text: "legacy input", fileReferences: [] };
+			persistNarratorInputDraft("u1", "n1", input.text, 7, "t7", [], input);
+			panelSpy.mockReturnValue(
+				deferred<Awaited<ReturnType<typeof api.getNarratorPanelState>>>().promise,
+			);
+			await render();
+			if (action === "successful retry") {
+				attachmentsRestoreFailed = false;
+				await render();
+			} else if (action === "explicit clear") {
+				await act(async () => handle.current?.clearTextAndDraft());
+			} else {
+				const doc = richDocument();
+				const restored = composerDocumentText(doc);
+				await act(async () =>
+					handle.current?.restoreInput(restored.text, restored.fileReferences, doc),
+				);
+			}
+			const expectedIds = action === "rich restore" ? ["missing-image"] : [];
+			if (action !== "successful retry")
+				expect(documentAssetsChange).toHaveBeenLastCalledWith(expectedIds);
+			const editor = getEditor();
+			await act(async () => editor.view.dispatch(editor.state.tr.insertText("new ", 1)));
+			expect(handle.current?.getText()).toContain("new ");
+			expect(readNarratorInputDraft("u1", "n1").composerDocument).toEqual(
+				handle.current?.getDocument(),
+			);
+			expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeDefined();
 			expect(documentAssetsChange).toHaveBeenLastCalledWith(expectedIds);
-		const editor = getEditor();
-		await act(async () => editor.view.dispatch(editor.state.tr.insertText("new ", 1)));
-		expect(handle.current?.getText()).toContain("new ");
-		expect(readNarratorInputDraft("u1", "n1").composerDocument).toEqual(
-			handle.current?.getDocument(),
-		);
-		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeDefined();
-		expect(documentAssetsChange).toHaveBeenLastCalledWith(expectedIds);
-	});
+		},
+	);
 	test("attachment restoration failure offers a retry without clearing editable legacy input", async () => {
 		attachmentsRestoreFailed = true;
 		const input = { text: "legacy input", fileReferences: [] };
@@ -1823,87 +1822,87 @@ describe("composer rich document contract", () => {
 		await clickButton("use stale local");
 		expect(handle.current?.getDocument()).toEqual(doc);
 	});
-	test.each([
-		"local edit",
-		"newer remote clear",
-	] as const)("late WS document reads preserve a %s", async (change) => {
-		await render();
-		const doc = richDocument();
-		const input = composerDocumentText(doc);
-		const pending = deferred<Awaited<ReturnType<typeof api.getNarratorDraft>>>();
-		getSpy.mockReturnValueOnce(pending.promise);
-		const summary = {
-			...initial,
-			...input,
-			hasDraft: true,
-			hasComposerDocument: true,
-			revision: 2,
-			sourceId: "other",
-		};
-		await act(async () => handle.current?.handleDraftChanged(summary));
-		if (change === "local edit")
-			await act(async () => handle.current?.restoreInput("new input", []));
-		else
-			await act(async () =>
-				handle.current?.handleDraftChanged({ ...initial, revision: 3, sourceId: "other" }),
-			);
-		await act(async () => pending.resolve({ ...summary, composerDocument: doc }));
-		expect(handle.current?.getText()).toBe(change === "local edit" ? "new input" : "");
-		expect(handle.current?.getDocument()).toBeUndefined();
-	});
-	test.each([
-		"clear",
-		"legacy text",
-	] as const)("a layout summary accepts a newer GET %s before its WS event arrives", async (change) => {
-		await render();
-		const doc = richDocument();
-		const input = composerDocumentText(doc);
-		await act(async () =>
-			handle.current?.handleDraftChanged({
-				...initial,
-				...input,
-				hasDraft: true,
-				composerDocument: doc,
-				revision: 2,
-				sourceId: "other",
-			}),
-		);
-		const pending = deferred<NarratorRemoteDraft>();
-		getSpy.mockClear();
-		getSpy.mockReturnValueOnce(pending.promise);
-		await act(async () =>
-			handle.current?.handleDraftChanged({
+	test.each(["local edit", "newer remote clear"] as const)(
+		"late WS document reads preserve a %s",
+		async (change) => {
+			await render();
+			const doc = richDocument();
+			const input = composerDocumentText(doc);
+			const pending = deferred<Awaited<ReturnType<typeof api.getNarratorDraft>>>();
+			getSpy.mockReturnValueOnce(pending.promise);
+			const summary = {
 				...initial,
 				...input,
 				hasDraft: true,
 				hasComposerDocument: true,
-				revision: 3,
+				revision: 2,
 				sourceId: "other",
-			}),
-		);
-		expect(getSpy).toHaveBeenCalledTimes(1);
-		expect(handle.current?.getDocument()).toEqual(doc);
-		const text = change === "clear" ? "" : "newer legacy text";
-		await act(async () =>
-			pending.resolve({
-				...initial,
-				hasDraft: change !== "clear",
-				text,
-				revision: 4,
-				sourceId: "other",
-			}),
-		);
-		expect(handle.current?.getText()).toBe(text);
-		expect(handle.current?.getFileReferences()).toEqual([]);
-		expect(handle.current?.getDocument()).toBeUndefined();
-		expect(handle.current?.hasMissingAssets()).toBe(false);
-		expect(host.textContent).not.toContain("draftLoadFailed");
-		// Replacing real content, by a clear or by other text, earns the restore offer.
-		expect(host.textContent).toContain("replaced by remote");
-		expect(readNarratorInputDraft("u1", "n1")).toMatchObject({ text, syncedRevision: 4 });
-		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
-		expect(readNarratorInputDraft("u1", "n1").unsynced).toBeUndefined();
-	});
+			};
+			await act(async () => handle.current?.handleDraftChanged(summary));
+			if (change === "local edit")
+				await act(async () => handle.current?.restoreInput("new input", []));
+			else
+				await act(async () =>
+					handle.current?.handleDraftChanged({ ...initial, revision: 3, sourceId: "other" }),
+				);
+			await act(async () => pending.resolve({ ...summary, composerDocument: doc }));
+			expect(handle.current?.getText()).toBe(change === "local edit" ? "new input" : "");
+			expect(handle.current?.getDocument()).toBeUndefined();
+		},
+	);
+	test.each(["clear", "legacy text"] as const)(
+		"a layout summary accepts a newer GET %s before its WS event arrives",
+		async (change) => {
+			await render();
+			const doc = richDocument();
+			const input = composerDocumentText(doc);
+			await act(async () =>
+				handle.current?.handleDraftChanged({
+					...initial,
+					...input,
+					hasDraft: true,
+					composerDocument: doc,
+					revision: 2,
+					sourceId: "other",
+				}),
+			);
+			const pending = deferred<NarratorRemoteDraft>();
+			getSpy.mockClear();
+			getSpy.mockReturnValueOnce(pending.promise);
+			await act(async () =>
+				handle.current?.handleDraftChanged({
+					...initial,
+					...input,
+					hasDraft: true,
+					hasComposerDocument: true,
+					revision: 3,
+					sourceId: "other",
+				}),
+			);
+			expect(getSpy).toHaveBeenCalledTimes(1);
+			expect(handle.current?.getDocument()).toEqual(doc);
+			const text = change === "clear" ? "" : "newer legacy text";
+			await act(async () =>
+				pending.resolve({
+					...initial,
+					hasDraft: change !== "clear",
+					text,
+					revision: 4,
+					sourceId: "other",
+				}),
+			);
+			expect(handle.current?.getText()).toBe(text);
+			expect(handle.current?.getFileReferences()).toEqual([]);
+			expect(handle.current?.getDocument()).toBeUndefined();
+			expect(handle.current?.hasMissingAssets()).toBe(false);
+			expect(host.textContent).not.toContain("draftLoadFailed");
+			// Replacing real content, by a clear or by other text, earns the restore offer.
+			expect(host.textContent).toContain("replaced by remote");
+			expect(readNarratorInputDraft("u1", "n1")).toMatchObject({ text, syncedRevision: 4 });
+			expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
+			expect(readNarratorInputDraft("u1", "n1").unsynced).toBeUndefined();
+		},
+	);
 
 	test("a same-revision nonempty GET without its announced layout errors without changing local input", async () => {
 		await render();
@@ -1934,113 +1933,112 @@ describe("composer rich document contract", () => {
 		expect(readNarratorInputDraft("u1", "n1")).toEqual(local);
 	});
 
-	test.each([
-		"newer remote clear",
-		"account switch",
-		"narrator switch",
-	] as const)("a late layout GET rejection does not error after a %s", async (change) => {
-		await render();
-		const pending = deferred<void>();
-		getSpy.mockReturnValueOnce(
-			pending.promise.then(() => {
-				throw new Error("stale layout request failed");
-			}),
-		);
-		await act(async () =>
-			handle.current?.handleDraftChanged({
-				...initial,
-				hasDraft: true,
-				text: "old rich summary",
-				hasComposerDocument: true,
-				revision: 2,
-				sourceId: "other",
-			}),
-		);
-		if (change === "newer remote clear") {
+	test.each(["newer remote clear", "account switch", "narrator switch"] as const)(
+		"a late layout GET rejection does not error after a %s",
+		async (change) => {
+			await render();
+			const pending = deferred<void>();
+			getSpy.mockReturnValueOnce(
+				pending.promise.then(() => {
+					throw new Error("stale layout request failed");
+				}),
+			);
 			await act(async () =>
 				handle.current?.handleDraftChanged({
 					...initial,
-					revision: 3,
+					hasDraft: true,
+					text: "old rich summary",
+					hasComposerDocument: true,
+					revision: 2,
 					sourceId: "other",
 				}),
 			);
-		} else if (change === "account switch") {
-			await act(async () => qc.setQueryData(["auth", "me"], { id: "u2" }));
-		} else {
-			testNarratorId = "n2";
-			await render();
-		}
-		const userId = change === "account switch" ? "u2" : "u1";
-		const local = readNarratorInputDraft(userId, testNarratorId);
-		await act(async () => pending.resolve());
-		expect(host.textContent).not.toContain("draftLoadFailed");
-		expect(host.textContent).not.toContain("replaced by remote");
-		expect(handle.current?.getText()).toBe("");
-		expect(handle.current?.getFileReferences()).toEqual([]);
-		expect(handle.current?.getDocument()).toBeUndefined();
-		expect(readNarratorInputDraft(userId, testNarratorId)).toEqual(local);
-	});
+			if (change === "newer remote clear") {
+				await act(async () =>
+					handle.current?.handleDraftChanged({
+						...initial,
+						revision: 3,
+						sourceId: "other",
+					}),
+				);
+			} else if (change === "account switch") {
+				await act(async () => qc.setQueryData(["auth", "me"], { id: "u2" }));
+			} else {
+				testNarratorId = "n2";
+				await render();
+			}
+			const userId = change === "account switch" ? "u2" : "u1";
+			const local = readNarratorInputDraft(userId, testNarratorId);
+			await act(async () => pending.resolve());
+			expect(host.textContent).not.toContain("draftLoadFailed");
+			expect(host.textContent).not.toContain("replaced by remote");
+			expect(handle.current?.getText()).toBe("");
+			expect(handle.current?.getFileReferences()).toEqual([]);
+			expect(handle.current?.getDocument()).toBeUndefined();
+			expect(readNarratorInputDraft(userId, testNarratorId)).toEqual(local);
+		},
+	);
 
-	test.each([
-		"same-revision save",
-		"newer local clear",
-	] as const)("the echo of an own layout save neither fetches nor undoes an acknowledged %s", async (acknowledgement) => {
-		await render();
-		const doc = richDocument();
-		const input = composerDocumentText(doc);
-		const save = deferred<Awaited<ReturnType<typeof api.updateNarratorDraft>>>();
-		updateSpy.mockReturnValueOnce(save.promise);
-		await act(async () => handle.current?.restoreInput(input.text, input.fileReferences, doc));
-		await elapseDraftDebounce();
-		expect(updateSpy).toHaveBeenCalledTimes(1);
-		const sourceId = updateSpy.mock.calls[0][2] ?? null;
-		getSpy.mockClear();
-		await act(async () =>
-			handle.current?.handleDraftChanged({
-				...initial,
-				...input,
-				hasDraft: true,
-				hasComposerDocument: true,
-				revision: 2,
-				sourceId,
-			}),
-		);
-		// The save's own response carries the body: a second read could only fail or lag.
-		expect(getSpy).not.toHaveBeenCalled();
-		await act(async () =>
-			save.resolve({
-				...initial,
-				...input,
-				composerDocument: doc,
-				hasDraft: true,
-				revision: 2,
-				sourceId,
-				ok: true,
-				traits: [],
-			}),
-		);
-		// The manually resolved save bypassed the mock's revision counter; keep it in step.
-		mockServerRevision = 2;
-		expect(readNarratorInputDraft("u1", "n1").syncedRevision).toBe(2);
-		expect(handle.current?.getDocument()).toEqual(doc);
-		if (acknowledgement === "newer local clear") {
-			await act(async () => handle.current?.clearTextAndDraft());
-			expect(updateSpy).toHaveBeenCalledTimes(2);
-		}
-		const text = acknowledgement === "same-revision save" ? input.text : "";
-		const revision = acknowledgement === "same-revision save" ? 2 : 3;
-		const local = readNarratorInputDraft("u1", "n1");
-		expect(local.syncedRevision).toBe(revision);
-		expect(getSpy).not.toHaveBeenCalled();
-		expect(host.textContent).not.toContain("draftLoadFailed");
-		expect(host.textContent).not.toContain("replaced by remote");
-		expect(handle.current?.getText()).toBe(text);
-		expect(handle.current?.getDocument()).toEqual(
-			acknowledgement === "same-revision save" ? doc : undefined,
-		);
-		expect(readNarratorInputDraft("u1", "n1")).toEqual(local);
-		expect(local.unsynced).toBeUndefined();
-	});
+	test.each(["same-revision save", "newer local clear"] as const)(
+		"the echo of an own layout save neither fetches nor undoes an acknowledged %s",
+		async (acknowledgement) => {
+			await render();
+			const doc = richDocument();
+			const input = composerDocumentText(doc);
+			const save = deferred<Awaited<ReturnType<typeof api.updateNarratorDraft>>>();
+			updateSpy.mockReturnValueOnce(save.promise);
+			await act(async () => handle.current?.restoreInput(input.text, input.fileReferences, doc));
+			await elapseDraftDebounce();
+			expect(updateSpy).toHaveBeenCalledTimes(1);
+			const sourceId = updateSpy.mock.calls[0][2] ?? null;
+			getSpy.mockClear();
+			await act(async () =>
+				handle.current?.handleDraftChanged({
+					...initial,
+					...input,
+					hasDraft: true,
+					hasComposerDocument: true,
+					revision: 2,
+					sourceId,
+				}),
+			);
+			// The save's own response carries the body: a second read could only fail or lag.
+			expect(getSpy).not.toHaveBeenCalled();
+			await act(async () =>
+				save.resolve({
+					...initial,
+					...input,
+					composerDocument: doc,
+					hasDraft: true,
+					revision: 2,
+					sourceId,
+					ok: true,
+					traits: [],
+				}),
+			);
+			// The manually resolved save bypassed the mock's revision counter; keep it in step.
+			mockServerRevision = 2;
+			expect(readNarratorInputDraft("u1", "n1").syncedRevision).toBe(2);
+			expect(handle.current?.getDocument()).toEqual(doc);
+			if (acknowledgement === "newer local clear") {
+				await act(async () => handle.current?.clearTextAndDraft());
+				expect(updateSpy).toHaveBeenCalledTimes(2);
+			}
+			const text = acknowledgement === "same-revision save" ? input.text : "";
+			const revision = acknowledgement === "same-revision save" ? 2 : 3;
+			const local = readNarratorInputDraft("u1", "n1");
+			expect(local.syncedRevision).toBe(revision);
+			expect(getSpy).not.toHaveBeenCalled();
+			expect(host.textContent).not.toContain("draftLoadFailed");
+			expect(host.textContent).not.toContain("replaced by remote");
+			expect(handle.current?.getText()).toBe(text);
+			expect(handle.current?.getDocument()).toEqual(
+				acknowledgement === "same-revision save" ? doc : undefined,
+			);
+			expect(readNarratorInputDraft("u1", "n1")).toEqual(local);
+			expect(local.unsynced).toBeUndefined();
+		},
+	);
 
 	test("local edits kept over an unseen remote write do not claim to continue it", async () => {
 		await render();
@@ -2112,55 +2110,51 @@ describe("composer rich document contract", () => {
 		expect(readNarratorInputDraft("u1", "n1").composerDocument).toBeUndefined();
 	});
 
-	test.each([
-		"overlong text",
-		"editor rejection",
-	] as const)("failed restore from %s preserves local text, document and persistent draft atomically", async (failure) => {
-		await render();
-		const doc = richDocument();
-		const input = composerDocumentText(doc);
-		await act(async () => handle.current?.restoreInput(input.text, input.fileReferences, doc));
-		const local = readNarratorInputDraft("u1", "n1");
-		const editor = getEditor();
-		const editorDocument = editor.getJSON();
-		const rejection =
-			failure === "editor rejection"
-				? spyOn(editor.view, "updateState").mockImplementationOnce(() => {
-						throw new Error("editor rejected replacement");
-					})
-				: undefined;
-		try {
-			await act(async () => {
-				expect(() =>
-					handle.current?.restoreInput(
-						failure === "overlong text"
-							? "x".repeat(MAX_COMPOSER_DOCUMENT_TEXT + 1)
-							: "replacement",
-						[],
-					),
-				).toThrow();
-			});
-			if (rejection) expect(rejection).toHaveBeenCalledTimes(1);
-			expect(handle.current?.getText()).toBe(input.text);
-			expect(handle.current?.getFileReferences()).toEqual(input.fileReferences);
-			expect(handle.current?.getDocument()).toEqual(doc);
-			expect(handle.current?.hasMissingAssets()).toBe(true);
-			expect(editor.getJSON()).toEqual(editorDocument);
-			expect(readNarratorInputDraft("u1", "n1")).toEqual(local);
-		} finally {
-			rejection?.mockRestore();
-		}
-		await act(async () => editor.view.dispatch(editor.state.tr.insertText("safe ", 1)));
-		expect(handle.current?.getDocument()?.assets).toEqual(doc.assets);
-		expect(handle.current?.getText()).toContain("safe before ");
-		expect(handle.current?.getDocument()?.paragraphs[0].children.map((node) => node.type)).toEqual([
-			"text",
-			"quote",
-			"attachment",
-			"fileReference",
-			"text",
-		]);
-	});
+	test.each(["overlong text", "editor rejection"] as const)(
+		"failed restore from %s preserves local text, document and persistent draft atomically",
+		async (failure) => {
+			await render();
+			const doc = richDocument();
+			const input = composerDocumentText(doc);
+			await act(async () => handle.current?.restoreInput(input.text, input.fileReferences, doc));
+			const local = readNarratorInputDraft("u1", "n1");
+			const editor = getEditor();
+			const editorDocument = editor.getJSON();
+			const rejection =
+				failure === "editor rejection"
+					? spyOn(editor.view, "updateState").mockImplementationOnce(() => {
+							throw new Error("editor rejected replacement");
+						})
+					: undefined;
+			try {
+				await act(async () => {
+					expect(() =>
+						handle.current?.restoreInput(
+							failure === "overlong text"
+								? "x".repeat(MAX_COMPOSER_DOCUMENT_TEXT + 1)
+								: "replacement",
+							[],
+						),
+					).toThrow();
+				});
+				if (rejection) expect(rejection).toHaveBeenCalledTimes(1);
+				expect(handle.current?.getText()).toBe(input.text);
+				expect(handle.current?.getFileReferences()).toEqual(input.fileReferences);
+				expect(handle.current?.getDocument()).toEqual(doc);
+				expect(handle.current?.hasMissingAssets()).toBe(true);
+				expect(editor.getJSON()).toEqual(editorDocument);
+				expect(readNarratorInputDraft("u1", "n1")).toEqual(local);
+			} finally {
+				rejection?.mockRestore();
+			}
+			await act(async () => editor.view.dispatch(editor.state.tr.insertText("safe ", 1)));
+			expect(handle.current?.getDocument()?.assets).toEqual(doc.assets);
+			expect(handle.current?.getText()).toContain("safe before ");
+			expect(
+				handle.current?.getDocument()?.paragraphs[0].children.map((node) => node.type),
+			).toEqual(["text", "quote", "attachment", "fileReference", "text"]);
+		},
+	);
 
 	test("WS layout summaries load their document lazily instead of clearing inline nodes", async () => {
 		await render();
@@ -2217,59 +2211,59 @@ describe("on-demand narrator mentions", () => {
 		}
 	});
 
-	test.each([
-		"hidden",
-		"blur",
-	] as const)("only an active focused mention searches; %s aborts its in-flight page", async (stop) => {
-		seedComposerUser("mention-session", "u1");
-		const pending = deferred<Awaited<ReturnType<typeof api.searchCommunicationCandidates>>>();
-		const communication = spyOn(api, "searchCommunicationCandidates").mockReturnValue(
-			pending.promise,
-		);
-		const named = spyOn(api, "listNamedNarratorSuggestions").mockResolvedValue({
-			items: [],
-			nextCursor: null,
-		});
-		try {
-			await render();
-			const input = host.querySelector<HTMLElement>('[role="textbox"]');
-			if (!input) throw new Error("Missing composer textbox");
-			let active: HTMLElement = input;
-			Object.defineProperty(document, "activeElement", {
-				configurable: true,
-				get: () => active,
+	test.each(["hidden", "blur"] as const)(
+		"only an active focused mention searches; %s aborts its in-flight page",
+		async (stop) => {
+			seedComposerUser("mention-session", "u1");
+			const pending = deferred<Awaited<ReturnType<typeof api.searchCommunicationCandidates>>>();
+			const communication = spyOn(api, "searchCommunicationCandidates").mockReturnValue(
+				pending.promise,
+			);
+			const named = spyOn(api, "listNamedNarratorSuggestions").mockResolvedValue({
+				items: [],
+				nextCursor: null,
 			});
-			await act(async () => handle.current?.setText("@Alpha"));
-			expect(communication).not.toHaveBeenCalled();
-			await act(async () => {
-				getEditor().commands.setTextSelection(7);
-				input.dispatchEvent(new Event("focus"));
-			});
-			expect(communication).toHaveBeenCalledTimes(1);
-			expect(named).not.toHaveBeenCalled();
-			const [narratorId, query, options] = communication.mock.calls[0];
-			expect([narratorId, query]).toEqual([testNarratorId, "alpha"]);
-			expect(options?.signal?.aborted).toBe(false);
-			await act(async () => {
-				if (stop === "hidden") {
-					Object.defineProperty(document, "visibilityState", {
-						configurable: true,
-						value: "hidden",
-					});
-					document.dispatchEvent(new Event("visibilitychange"));
-				} else {
-					active = document.body;
-					input.dispatchEvent(new Event("blur"));
-				}
-			});
-			expect(options?.signal?.aborted).toBe(true);
-			expect(host.querySelector('[role="listbox"]')).toBeNull();
-		} finally {
-			pending.resolve({ items: [], hasMore: false });
-			communication.mockRestore();
-			named.mockRestore();
-		}
-	});
+			try {
+				await render();
+				const input = host.querySelector<HTMLElement>('[role="textbox"]');
+				if (!input) throw new Error("Missing composer textbox");
+				let active: HTMLElement = input;
+				Object.defineProperty(document, "activeElement", {
+					configurable: true,
+					get: () => active,
+				});
+				await act(async () => handle.current?.setText("@Alpha"));
+				expect(communication).not.toHaveBeenCalled();
+				await act(async () => {
+					getEditor().commands.setTextSelection(7);
+					input.dispatchEvent(new Event("focus"));
+				});
+				expect(communication).toHaveBeenCalledTimes(1);
+				expect(named).not.toHaveBeenCalled();
+				const [narratorId, query, options] = communication.mock.calls[0];
+				expect([narratorId, query]).toEqual([testNarratorId, "alpha"]);
+				expect(options?.signal?.aborted).toBe(false);
+				await act(async () => {
+					if (stop === "hidden") {
+						Object.defineProperty(document, "visibilityState", {
+							configurable: true,
+							value: "hidden",
+						});
+						document.dispatchEvent(new Event("visibilitychange"));
+					} else {
+						active = document.body;
+						input.dispatchEvent(new Event("blur"));
+					}
+				});
+				expect(options?.signal?.aborted).toBe(true);
+				expect(host.querySelector('[role="listbox"]')).toBeNull();
+			} finally {
+				pending.resolve({ items: [], hasMore: false });
+				communication.mockRestore();
+				named.mockRestore();
+			}
+		},
+	);
 });
 
 describe("composer Enter focus", () => {
@@ -2400,31 +2394,34 @@ describe("composer atomic reference contract", () => {
 		["empty quote body", "> [quote] source\n>\n\nbody"],
 		["noncanonical quote header", "> [quote]  source  \n> quote\n\nbody"],
 		["noncanonical quote separator", "> [quote] source\n> quote"],
-	])("appendText preserves a legacy %s as plain text and appends at the actual end", async (_kind, text) => {
-		await render();
-		await act(async () => handle.current?.restoreInput(text, []));
-		expect(handle.current?.getText()).toBe(text);
-		expect(
-			getEditor()
-				.getJSON()
-				.content?.some((paragraph) => paragraph.content?.some((node) => node.type === "quote")),
-		).toBe(false);
-		await act(async () => handle.current?.appendText("new"));
-		const expected = `${text}\nnew`;
-		expect(handle.current?.getText()).toBe(expected);
-		expect(handle.current?.getFileReferences()).toEqual([]);
-		expect(readNarratorInputDraft("u1", "n1").text).toBe(expected);
-		const document = handle.current?.getDocument();
-		expect(document).toBeDefined();
-		if (!document) throw new Error("Missing restored composer document");
-		expect(parseComposerDocument(document)).toEqual(document);
-		expect(composerDocumentText(document)).toEqual({ text: expected, fileReferences: [] });
-		expect(
-			document.paragraphs.every((paragraph) =>
-				paragraph.children.every((node) => node.type === "text" || node.type === "break"),
-			),
-		).toBe(true);
-	});
+	])(
+		"appendText preserves a legacy %s as plain text and appends at the actual end",
+		async (_kind, text) => {
+			await render();
+			await act(async () => handle.current?.restoreInput(text, []));
+			expect(handle.current?.getText()).toBe(text);
+			expect(
+				getEditor()
+					.getJSON()
+					.content?.some((paragraph) => paragraph.content?.some((node) => node.type === "quote")),
+			).toBe(false);
+			await act(async () => handle.current?.appendText("new"));
+			const expected = `${text}\nnew`;
+			expect(handle.current?.getText()).toBe(expected);
+			expect(handle.current?.getFileReferences()).toEqual([]);
+			expect(readNarratorInputDraft("u1", "n1").text).toBe(expected);
+			const document = handle.current?.getDocument();
+			expect(document).toBeDefined();
+			if (!document) throw new Error("Missing restored composer document");
+			expect(parseComposerDocument(document)).toEqual(document);
+			expect(composerDocumentText(document)).toEqual({ text: expected, fileReferences: [] });
+			expect(
+				document.paragraphs.every((paragraph) =>
+					paragraph.children.every((node) => node.type === "text" || node.type === "break"),
+				),
+			).toBe(true);
+		},
+	);
 
 	test("appendText only excludes real quote atoms, not literal quote-looking text after them", async () => {
 		await render();

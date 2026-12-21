@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import en from "@frontend/locales/en/narrator.json";
+import zh from "@frontend/locales/zh-CN/narrator.json";
 import type { WorktreeRemovalPlan, WorktreeRemovalResult } from "@shared/narrator-worktrees";
+import { createInstance, type TFunction } from "i18next";
 import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import type { Root } from "react-dom/client";
@@ -18,6 +21,7 @@ Object.assign(globalThis, {
 
 const blockedPlan = (): WorktreeRemovalPlan => ({
 	status: "blocked",
+	digest: "a".repeat(64),
 	expectedRevision: 3,
 	worktree: {
 		path: "/repo/.worktrees/feature",
@@ -85,13 +89,14 @@ const removed = (): WorktreeRemovalResult => ({
 	relocatedTo: "/repo",
 });
 
-const plans = mock(
-	async (_id: string, _input: unknown): Promise<WorktreeRemovalPlan> => blockedPlan(),
+const plans = mock(async (_id: string, _input: unknown): Promise<WorktreeRemovalPlan> =>
+	blockedPlan(),
 );
-const remove = mock(
-	async (_id: string, _input: unknown): Promise<WorktreeRemovalResult> => removed(),
+const remove = mock(async (_id: string, _input: unknown): Promise<WorktreeRemovalResult> =>
+	removed(),
 );
 const archive = mock(async (_id: string) => ({}));
+const reconcile = mock(async (_id: string, _input: unknown) => ({ outcome: "restored" }));
 class FakeApiError extends Error {
 	constructor(
 		message: string,
@@ -105,11 +110,15 @@ mock.module("@frontend/lib/api", () => ({
 	api: {
 		planNarratorWorktreeRemoval: plans,
 		removeNarratorWorktree: remove,
+		reconcileNarratorWorktreeRemoval: reconcile,
 		archiveNarrator: archive,
 	},
 	ApiError: FakeApiError,
 }));
-mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+let localize: TFunction | undefined;
+mock.module("react-i18next", () => ({
+	useTranslation: () => ({ t: localize ?? ((key: string) => key) }),
+}));
 mock.module("@tabler/icons-react", () => ({
 	IconTrash: () => null,
 	IconAlertTriangle: () => null,
@@ -119,6 +128,7 @@ const Wrapper = ({ children }: Children) => <div>{children}</div>;
 mock.module("@mantine/core", () => ({
 	Group: Wrapper,
 	Stack: Wrapper,
+	TextInput: Wrapper,
 	Text: ({ children }: Children) => <span>{children}</span>,
 	Alert: Wrapper,
 	Badge: ({ children }: Children) => <span>{children}</span>,
@@ -178,13 +188,13 @@ async function click(text: string) {
 		await flush();
 	});
 }
-async function render(opened = true) {
+async function render(opened = true, path = "/repo/.worktrees/feature") {
 	await act(async () => {
 		root.render(
 			<WorktreeRemovalDialog
 				opened={opened}
 				narratorId="narrator"
-				worktreePath="/repo/.worktrees/feature"
+				worktreePath={path}
 				workspaceKey="workspace"
 				onClose={() => {}}
 				onRemoved={(result) => removedResults.push(result)}
@@ -194,9 +204,11 @@ async function render(opened = true) {
 	});
 }
 beforeEach(async () => {
+	localize = undefined;
 	plans.mockClear();
 	remove.mockClear();
 	archive.mockClear();
+	reconcile.mockClear();
 	plans.mockImplementation(async () => blockedPlan());
 	remove.mockImplementation(async () => removed());
 	removedResults = [];
@@ -260,6 +272,145 @@ test("archiving the blocker re-reads the plan, then a confirmation unlocks the r
 	});
 	expect(removedResults).toHaveLength(1);
 	expect(removedResults[0]?.outcome).toBe("removed");
+});
+
+test("retry after a failed preflight cannot reuse the prior ready plan", async () => {
+	plans.mockImplementationOnce(async () => {
+		throw new Error("offline");
+	});
+	await render();
+	expect(container.textContent).toContain("offline");
+	expect(buttons().some((node) => node.textContent === "worktree.removeConfirm")).toBe(false);
+	await click("worktree.removeReload");
+	expect(plans).toHaveBeenCalledTimes(2);
+	expect(container.textContent).toContain("worktree.removePruneOnly");
+});
+
+test("shows the original error, actual effects and refresh failure instead of a success or spinner", async () => {
+	plans.mockImplementationOnce(async () => ({ ...readyPlan(), confirmations: [] }));
+	plans.mockImplementationOnce(async () => {
+		throw new Error("lost connection");
+	});
+	remove.mockImplementationOnce(async () => {
+		throw new FakeApiError("Git refused removal", 409, { details: { effects: removed().effects } });
+	});
+	await render();
+	await click("worktree.removeConfirm");
+	expect(removedResults).toHaveLength(0);
+	expect(container.textContent).toContain("Git refused removal");
+	expect(container.textContent).toContain("worktree.removeActualEffects");
+	expect(container.textContent).toContain("worktree.removeRefreshFailed");
+	expect(container.textContent).not.toContain("loader");
+	expect(buttons().some((node) => node.textContent === "worktree.removeConfirm")).toBe(false);
+	await click("worktree.removeReload");
+	expect(remove).toHaveBeenCalledTimes(1);
+	expect(plans).toHaveBeenCalledTimes(3);
+});
+
+for (const [language, translation] of Object.entries({ en, "zh-CN": zh })) {
+	test(`${language}: blocker counts and completed actions are localized without zero actions`, async () => {
+		const i18n = createInstance();
+		await i18n.init({ lng: language, resources: { [language]: { translation } } });
+		localize = i18n.t.bind(i18n);
+		const effects = { ...removed().effects, closedTerminals: 2 };
+		plans.mockImplementationOnce(async () => ({ ...readyPlan(), confirmations: [] }));
+		remove.mockImplementationOnce(async () => {
+			throw new FakeApiError("Git refused removal", 409, { details: { effects } });
+		});
+		await render();
+		await click(translation.worktree.removeConfirm);
+		const text = container.textContent ?? "";
+		expect(text).toContain(
+			translation.worktree.removeBlocker_WORKTREE_REMOVAL_DEPENDENT_NOT_ARCHIVED.replace(
+				"{{count}}",
+				"1",
+			),
+		);
+		expect(text).toContain(
+			translation.worktree.removeApplied_closedTerminals.replace("{{count}}", "2"),
+		);
+		expect(text).not.toContain(
+			translation.worktree.removeApplied_cancelledTasks.replace("{{count}}", "0"),
+		);
+		expect(text).not.toContain("{{");
+		expect(text).not.toContain("worktree.remove");
+	});
+}
+
+test("pending registration verification is explicit and does not replay removal", async () => {
+	plans.mockImplementationOnce(async () => ({
+		...blockedPlan(),
+		recovery: "unknown",
+		blockers: [{ code: "WORKTREE_REMOVAL_RECOVERY_REQUIRED" }],
+	}));
+	plans.mockImplementationOnce(async () => readyPlan());
+	await render();
+	expect(reconcile).not.toHaveBeenCalled();
+	expect(buttons().some((node) => node.textContent === "worktree.removeConfirm")).toBe(false);
+	await click("worktree.removeReconcile");
+	expect(reconcile).toHaveBeenCalledWith("narrator", {
+		path: "/repo/.worktrees/feature",
+		workspaceKey: "workspace",
+		expectedRevision: 3,
+	});
+	expect(container.textContent).toContain("worktree.removeRestored");
+	expect(plans).toHaveBeenCalledTimes(2);
+	expect(remove).not.toHaveBeenCalled();
+	expect(removedResults).toHaveLength(0);
+});
+
+test("ignored samples and hidden index warnings require explicit confirmation of the plan digest", async () => {
+	const plan = readyPlan();
+	plan.worktree = {
+		...plan.worktree,
+		mode: "remove",
+		present: true,
+		ignoredCount: 2,
+		hiddenCount: 1,
+		ignoredSamples: [".env", "data/local.sqlite"],
+	};
+	plan.confirmations = ["ignored"];
+	plans.mockImplementationOnce(async () => plan);
+	await render();
+	const text = container.textContent ?? "";
+	for (const key of [
+		"worktree.removeIgnored",
+		"worktree.removeHidden",
+		"worktree.removeIgnoredConfirm",
+		".env",
+		"data/local.sqlite",
+	])
+		expect(text).toContain(key);
+	const confirm = buttons().find((node) => node.textContent === "worktree.removeConfirm");
+	expect(confirm?.disabled).toBe(true);
+	const checkbox = container.querySelector("input[type=checkbox]") as HTMLInputElement;
+	await act(async () => {
+		checkbox.checked = true;
+		checkbox.dispatchEvent(new window.Event("click", { bubbles: true }));
+	});
+	await click("worktree.removeConfirm");
+	expect(remove.mock.calls[0]?.[1]).toMatchObject({
+		acknowledgeIgnored: true,
+		planDigest: plan.digest,
+	});
+	expect(remove.mock.calls[0]?.[1]).not.toHaveProperty("force");
+});
+
+test("a late plan from the last target cannot overwrite the current dialog", async () => {
+	const stale = Promise.withResolvers<WorktreeRemovalPlan>();
+	plans.mockImplementationOnce(async () => stale.promise);
+	const next = readyPlan();
+	next.worktree.path = "/repo/.worktrees/other";
+	plans.mockImplementationOnce(async () => next);
+	await render();
+	await render(true, next.worktree.path);
+	await act(async () => {
+		stale.resolve(blockedPlan());
+		await flush();
+	});
+	expect(container.textContent).toContain(next.worktree.path);
+	expect(container.textContent).not.toContain("worktree.removeDependentSubagent");
+	expect(container.textContent).toContain("worktree.removeForce");
 });
 
 test("a closed dialog loads nothing", async () => {

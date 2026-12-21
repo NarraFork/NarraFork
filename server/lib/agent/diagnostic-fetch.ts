@@ -4,7 +4,7 @@ import {
 	redactDiagnosticUrl,
 	selectSafeDiagnosticHeaders,
 } from "../net/diagnostic-redaction";
-import { type OutboundFetchRetryPolicy, outboundFetch } from "../net/outbound-fetch";
+import { outboundFetch, type OutboundFetchRetryPolicy } from "../net/outbound-fetch";
 import {
 	type CapturedErrorDetails,
 	isVerboseRequestCaptureEnabled,

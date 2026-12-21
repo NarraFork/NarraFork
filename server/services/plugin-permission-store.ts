@@ -10,8 +10,8 @@ import {
 	capabilitySchema,
 	isRetiredPermission,
 	type PermissionGrant,
-	type PermissionScope,
 	permissionGrantSchema,
+	type PermissionScope,
 	permissionScopeSchema,
 } from "@server/lib/plugins/permissions";
 import { z } from "zod";

@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-change-protocol";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
+import { openSchemaCopyAt, openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
 import { insertToolCalls, setStoredToolOutput } from "../../tests/tool-output";
 import { sqlite as isolatedTemplate } from "../db";
 import * as schema from "../db/schema";
@@ -21,14 +21,14 @@ import { messageVersionSql, plus, runtimeCounterUpsertText } from "./narrator-ru
 import {
 	closeRevertRewriteWorkers,
 	type PreparedRevertHistory,
-	REWRITE_WORKER,
-	RevertHistoryCommitService,
 	resetRevertRewriteWorkersForTests,
+	RevertHistoryCommitService,
+	REWRITE_WORKER,
 } from "./revert-history-commit";
 import {
 	closeRevertBodyWorkers,
-	RevertSelectionService,
 	resetRevertBodyWorkersForTests,
+	RevertSelectionService,
 } from "./revert-selection-service";
 import { loadSendTargetDetails } from "./send-delivery-resolution";
 
@@ -55,17 +55,8 @@ function query<T>(text: string, ...params: SQLQueryBindings[]) {
 function scalar(text: string, ...params: SQLQueryBindings[]) {
 	return query<{ n: number }>(text, ...params)[0].n;
 }
-function seedSchema(client: Database, options: { schemaAlreadyCopied?: boolean } = {}) {
+function configureSchemaCopy(client: Database) {
 	client.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0;");
-	if (!options.schemaAlreadyCopied) {
-		const definitions = isolatedTemplate
-			.query<{ sql: string }, []>(
-				"SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT GLOB '*_fts*' ORDER BY type DESC LIMIT 2048",
-			)
-			.all();
-		expect(definitions.length).toBeLessThan(2048);
-		for (const row of definitions) client.exec(row.sql);
-	}
 	// Pending schema changes are exercised without generating/running a migration.
 	const columns = new Set(
 		client
@@ -95,11 +86,9 @@ beforeEach(async () => {
 	await resetRevertRewriteWorkersForTests();
 	expect(process.env.NARRAFORK_TEST).toBe("1");
 	expect(process.env.HOME).not.toBe(process.env.NARRAFORK_ORIGINAL_HOME);
-	// Byte copy of the same schema, built once per process (see tests/sqlite-schema-image.ts);
-	// replaying ~550 DDL statements per case dominated this file's runtime.
 	sqlite = openSchemaCopyInMemory(isolatedTemplate);
 	connections = [sqlite];
-	seedSchema(sqlite, { schemaAlreadyCopied: true });
+	configureSchemaCopy(sqlite);
 	db = database(sqlite);
 	serial = 0;
 	authorized = [];
@@ -617,71 +606,74 @@ describe("pooled rewrite worker lifecycle", () => {
 		"error",
 		"messageerror",
 		"close",
-	] as const)("%s awaits actual rewrite exit without fallback, replay or COW mutation", async (mode) => {
-		const target = withTools();
-		ref(target.messageId, "fork", 1);
-		const originalBody = body(target.messageId);
-		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
-		const controller = new AbortController();
-		const threads = new Set<Worker>();
-		const exited = new Set<Worker>();
-		let business = 0;
-		const original = Worker.prototype.postMessage;
-		const post = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-			this: Worker,
-			...args: Parameters<Worker["postMessage"]>
-		) {
-			const request = args[0];
-			// The body pool is already warm. Only rewrite startup/business is intercepted.
-			if (request?.action === "ping" || request?.message?.id) {
-				if (!threads.has(this)) {
-					threads.add(this);
-					this.once("exit", () => exited.add(this));
+	] as const)(
+		"%s awaits actual rewrite exit without fallback, replay or COW mutation",
+		async (mode) => {
+			const target = withTools();
+			ref(target.messageId, "fork", 1);
+			const originalBody = body(target.messageId);
+			const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
+			const controller = new AbortController();
+			const threads = new Set<Worker>();
+			const exited = new Set<Worker>();
+			let business = 0;
+			const original = Worker.prototype.postMessage;
+			const post = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+				this: Worker,
+				...args: Parameters<Worker["postMessage"]>
+			) {
+				const request = args[0];
+				// The body pool is already warm. Only rewrite startup/business is intercepted.
+				if (request?.action === "ping" || request?.message?.id) {
+					if (!threads.has(this)) {
+						threads.add(this);
+						this.once("exit", () => exited.add(this));
+					}
+					if (request.action === "ping") {
+						if (mode === "startup-error") throw Error("injected startup failure");
+						if (mode === "startup-timeout") return;
+						return Reflect.apply(original, this, args);
+					}
+					business++;
+					if (mode === "cancel") controller.abort(Error("injected cancellation"));
+					if (mode === "error" || mode === "messageerror")
+						this.emit(mode, Error("injected runtime failure"));
+					if (mode === "close") void closeRevertRewriteWorkers();
+					return;
 				}
-				if (request.action === "ping") {
-					if (mode === "startup-error") throw Error("injected startup failure");
-					if (mode === "startup-timeout") return;
-					return Reflect.apply(original, this, args);
+				return Reflect.apply(original, this, args);
+			});
+			try {
+				const history = new RevertHistoryCommitService(db, { authorize, timeoutMs: 220 });
+				const error = await history
+					.prepare({ principal, fixedSelection, signal: controller.signal })
+					.then(
+						() => undefined,
+						(error: unknown) => error,
+					);
+				expect(error).toBeDefined();
+				expect(threads.size).toBe(1);
+				expect(exited.size).toBe(1);
+				expect(business).toBe(mode.startsWith("startup") ? 0 : 1);
+				expect(body(target.messageId)).toBe(originalBody);
+				expect(count("narrator_messages")).toBe(1);
+				expect(version()).toBe(7);
+				if (mode === "close") {
+					await closeRevertRewriteWorkers();
+					const closedError = await service.prepare({ principal, fixedSelection }).then(
+						() => undefined,
+						(error: unknown) => error,
+					);
+					expect(closedError).toMatchObject({ code: "REVERT_HISTORY_BODY_INVALID" });
+					expect(business).toBe(1);
 				}
-				business++;
-				if (mode === "cancel") controller.abort(Error("injected cancellation"));
-				if (mode === "error" || mode === "messageerror")
-					this.emit(mode, Error("injected runtime failure"));
-				if (mode === "close") void closeRevertRewriteWorkers();
-				return;
+			} finally {
+				post.mockRestore();
 			}
-			return Reflect.apply(original, this, args);
-		});
-		try {
-			const history = new RevertHistoryCommitService(db, { authorize, timeoutMs: 220 });
-			const error = await history
-				.prepare({ principal, fixedSelection, signal: controller.signal })
-				.then(
-					() => undefined,
-					(error: unknown) => error,
-				);
-			expect(error).toBeDefined();
-			expect(threads.size).toBe(1);
-			expect(exited.size).toBe(1);
-			expect(business).toBe(mode.startsWith("startup") ? 0 : 1);
-			expect(body(target.messageId)).toBe(originalBody);
-			expect(count("narrator_messages")).toBe(1);
-			expect(version()).toBe(7);
-			if (mode === "close") {
-				await closeRevertRewriteWorkers();
-				const closedError = await service.prepare({ principal, fixedSelection }).then(
-					() => undefined,
-					(error: unknown) => error,
-				);
-				expect(closedError).toMatchObject({ code: "REVERT_HISTORY_BODY_INVALID" });
-				expect(business).toBe(1);
-			}
-		} finally {
-			post.mockRestore();
-		}
-		if (mode !== "close")
-			expect(await service.prepare({ principal, fixedSelection })).toBeDefined();
-	});
+			if (mode !== "close")
+				expect(await service.prepare({ principal, fixedSelection })).toBeDefined();
+		},
+	);
 	test("healthy rewrite commitment rejection does not retire its thread", async () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
@@ -1569,34 +1561,34 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		expect(count("narrator_tool_calls")).toBe(2);
 		expect(version()).toBe(8);
 	});
-	test.each([
-		"plan-to-prepare",
-		"prepare-to-apply",
-	])("%s rejects a new rollback suffix member even without a version bump", async (phase) => {
-		const boundary = message(1, [
-			{ type: "text", text: "keep" },
-			{ type: "text", text: "remove" },
-		]);
-		message(2);
-		const fixedSelection = await select({
-			kind: "after_block",
-			messageId: boundary,
-			keepThroughBlockIndex: 0,
-		});
-		const token =
-			phase === "prepare-to-apply"
-				? await service.prepare({ principal, fixedSelection })
-				: undefined;
-		const later = message(3);
-		if (token) expect(() => apply(token)).toThrow("Selected history changed");
-		else {
-			const error = await service.prepare({ principal, fixedSelection }).catch((error) => error);
-			expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
-		}
-		expect(body(boundary)).toBeDefined();
-		expect(body(later)).toBeDefined();
-		expect(version()).toBe(7);
-	});
+	test.each(["plan-to-prepare", "prepare-to-apply"])(
+		"%s rejects a new rollback suffix member even without a version bump",
+		async (phase) => {
+			const boundary = message(1, [
+				{ type: "text", text: "keep" },
+				{ type: "text", text: "remove" },
+			]);
+			message(2);
+			const fixedSelection = await select({
+				kind: "after_block",
+				messageId: boundary,
+				keepThroughBlockIndex: 0,
+			});
+			const token =
+				phase === "prepare-to-apply"
+					? await service.prepare({ principal, fixedSelection })
+					: undefined;
+			const later = message(3);
+			if (token) expect(() => apply(token)).toThrow("Selected history changed");
+			else {
+				const error = await service.prepare({ principal, fixedSelection }).catch((error) => error);
+				expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
+			}
+			expect(body(boundary)).toBeDefined();
+			expect(body(later)).toBeDefined();
+			expect(version()).toBe(7);
+		},
+	);
 	test("ACL changes after preparation reject before any history mutation", async () => {
 		withTools();
 		const token = await prepare();
@@ -1653,9 +1645,10 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 	});
 	test("external metadata-only writes preserve selected message versions", async () => {
 		const filename = join(process.env.HOME as string, `history-${Date.now()}.sqlite`);
-		const fileDb = new Database(filename);
+		// Use the same schema image as the in-memory fixture, not a disk commit per DDL.
+		const fileDb = openSchemaCopyAt(isolatedTemplate, filename);
 		connections.push(fileDb);
-		seedSchema(fileDb);
+		configureSchemaCopy(fileDb);
 		fileDb.exec("PRAGMA journal_mode=WAL");
 		fileDb
 			.query(

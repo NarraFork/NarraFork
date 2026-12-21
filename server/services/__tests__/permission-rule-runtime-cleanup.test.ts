@@ -14,9 +14,8 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 const { executeTool } = await import("../../lib/agent/tool-executor");
 const { requestPermissionRuleTool } = await import("../../lib/agent/tools/request-permission-rule");
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
-const { recoverOnStartup, recoverPermissionRuleRequestAuditsOnStartup } = await import(
-	"../narrator-session"
-);
+const { recoverOnStartup, recoverPermissionRuleRequestAuditsOnStartup } =
+	await import("../narrator-session");
 const previousTool = toolRegistry.get("RequestPermissionRule");
 toolRegistry.register(requestPermissionRuleTool);
 let sequence = 0;

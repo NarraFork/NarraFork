@@ -54,6 +54,9 @@ export interface TruncatedLeaf {
  * so a projected body always contains everything a capped box can reveal.
  */
 export const TOOL_IO_BUDGETS = {
+	/** Smallest ordinary transport leaf. A complete text beyond this length
+	 * can arrive as a prefix on another channel. Not a request for detail. */
+	broadcastLeaf: 2000,
 	/**
 	 * Default per-leaf budget for the exact-layout path (chars).
 	 *

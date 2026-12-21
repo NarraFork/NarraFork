@@ -48,7 +48,8 @@ describe("pure Spec URI boundary", () => {
 		"specification:/notes",
 		"C:\\work\\notes.txt",
 	])("does not reserve ordinary filesystem spelling %j", (path) =>
-		expect(() => assertSpecPath(path)).not.toThrow());
+		expect(() => assertSpecPath(path)).not.toThrow(),
+	);
 
 	test("keeps valid URI and namespace-relative normalization", () => {
 		for (const path of ["tasks.json", "behavior_fence", "notes/draft.md", "notes_v2/a-1.json"]) {

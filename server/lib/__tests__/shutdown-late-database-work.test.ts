@@ -269,6 +269,8 @@ function sandbox(options: {
 			closeGenUiCompilerWorkers: settled,
 			closeGitCurrentBaselineWorkers: settled,
 			closeGitLineStatsWorkers: settled,
+			closeGitStagingWorkers: settled,
+			closeDiffWorkers: settled,
 			closeImageGenerationResponseWorkers: settled,
 			closeLocalGlobWorkers: settled,
 			closeMemoryDiagnosticWorkers: settled,

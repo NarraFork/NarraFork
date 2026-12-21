@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
 	canonicalKitBody,
-	type KitSignedFields,
 	kitFileSha256,
+	type KitSignedFields,
 	resetKitSigningKeyForTest,
 	signKitFields,
 	verifyKitFields,

@@ -22,9 +22,8 @@ mock.module("../lib/narrator-ws-manager", () => ({
 const { QueryClient, QueryClientProvider, focusManager } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { api } = await import("../lib/api");
-const { PROJECT_BOARD_REFRESH_MS, invalidateTaskBoards, useProjectTaskBoard } = await import(
-	"./useTaskBoard"
-);
+const { PROJECT_BOARD_REFRESH_MS, invalidateTaskBoards, useProjectTaskBoard } =
+	await import("./useTaskBoard");
 
 let root: Root;
 let client: InstanceType<typeof QueryClient>;

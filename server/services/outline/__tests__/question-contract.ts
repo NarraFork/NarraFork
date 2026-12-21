@@ -18,7 +18,7 @@ import { revertCommit } from "../revert";
 import type { OutlineSpaceRow } from "../store/port";
 import { deriveOutlineTaskWaits } from "../tasks";
 import { type OutlineOp, type OutlineWriteResult, writeOutline } from "../write";
-import { type ContractCase, checkSpaceInvariants, type OutlineContractContext } from "./contract";
+import { checkSpaceInvariants, type ContractCase, type OutlineContractContext } from "./contract";
 
 const NOW = "2026-11-03T00:00:00.000Z";
 

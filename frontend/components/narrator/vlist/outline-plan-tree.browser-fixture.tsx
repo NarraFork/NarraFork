@@ -7,7 +7,7 @@
  * interaction state (`applyVListPlanTreeAction`), so a click re-adapts and re-measures the card
  * exactly as the session list does. With `approval`, the plan waits for a decision: the card
  * hosts the real approval form (`OutlinePlanApproval`, mounted by the vlist's permission bridge),
- * its height first predicted and then reported by the form.
+ * in the fixed scroll viewport predicted from the pending request.
  *
  * `scene: "inbox"` draws the same plan with the inbox's DOM tree (`OutlinePlanTree`), and
  * `scene: "before"` the old card (a plan-file style markdown body, everything expanded): only
@@ -263,7 +263,6 @@ function InboxScene({ options }: { options: FixtureOptions }) {
 function Scene({ options }: { options: FixtureOptions }) {
 	const { adapterLabels, renderLabels } = useVListLabels();
 	const [interaction, setInteraction] = useState(() => createVListInteractionState(5));
-	const [formHeight, setFormHeight] = useState<number | undefined>(undefined);
 	const permission = options.approval ? permissionOf(options) : null;
 	const prediction = useMemo(() => {
 		if (!permission) return undefined;
@@ -296,7 +295,6 @@ function Scene({ options }: { options: FixtureOptions }) {
 					resolveHasPendingPermission: (id?: string) => id === TOOL_USE,
 					resolvePermissionFormPrediction: (id?: string) =>
 						id === TOOL_USE ? prediction : undefined,
-					resolvePermissionFormHeight: (id?: string) => (id === TOOL_USE ? formHeight : undefined),
 				}
 			: {}),
 	};
@@ -331,7 +329,6 @@ function Scene({ options }: { options: FixtureOptions }) {
 					extra.labels = renderLabels.toolCall;
 					if (permission) {
 						extra.permissionSlot = buildPermissionNode(permission, {});
-						extra.onPermissionFormHeight = (height: number) => setFormHeight(height);
 					}
 				}
 				return (

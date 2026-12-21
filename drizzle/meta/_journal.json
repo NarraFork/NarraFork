@@ -2003,6 +2003,20 @@
       "when": 1797555747288,
       "tag": "0285_drop-legacy-tool-output",
       "breakpoints": true
+    },
+    {
+      "idx": 286,
+      "version": "6",
+      "when": 1797700449371,
+      "tag": "0286_gen_ui_input_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 287,
+      "version": "6",
+      "when": 1797771743035,
+      "tag": "0287_worktree_retirements",
+      "breakpoints": true
     }
   ]
 }

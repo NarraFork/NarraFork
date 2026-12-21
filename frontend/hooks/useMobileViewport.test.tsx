@@ -201,33 +201,33 @@ describe("shared mobile viewport", () => {
 		expect(media.counts).toEqual({ queries: 1, adds: 1, removes: 0 });
 	});
 
-	test.each([
-		false,
-		true,
-	])("last unsubscribe cleans up; remount reads live matches (legacy=%s)", async (legacy) => {
-		if (legacy) media = installWindow(false, true);
-		const first: boolean[] = [];
-		const second: boolean[] = [];
-		await act(async () =>
-			root.render(
-				<>
-					<Consumer key="first" values={first} />
-					<Consumer key="second" values={second} />
-				</>,
-			),
-		);
-		await act(async () => root.render(<Consumer key="second" values={second} />));
-		expect(media.listeners.size).toBe(1);
-		expect(media.counts.removes).toBe(0);
-		await act(async () => root.render(null));
-		expect(media.listeners.size).toBe(0);
-		expect(media.counts.removes).toBe(1);
-		media.setMatches(true);
-		const remounted: boolean[] = [];
-		await act(async () => root.render(<Consumer values={remounted} />));
-		expect(remounted).toEqual([true]);
-		expect(media.counts).toEqual({ queries: 1, adds: 2, removes: 1 });
-	});
+	test.each([false, true])(
+		"last unsubscribe cleans up; remount reads live matches (legacy=%s)",
+		async (legacy) => {
+			if (legacy) media = installWindow(false, true);
+			const first: boolean[] = [];
+			const second: boolean[] = [];
+			await act(async () =>
+				root.render(
+					<>
+						<Consumer key="first" values={first} />
+						<Consumer key="second" values={second} />
+					</>,
+				),
+			);
+			await act(async () => root.render(<Consumer key="second" values={second} />));
+			expect(media.listeners.size).toBe(1);
+			expect(media.counts.removes).toBe(0);
+			await act(async () => root.render(null));
+			expect(media.listeners.size).toBe(0);
+			expect(media.counts.removes).toBe(1);
+			media.setMatches(true);
+			const remounted: boolean[] = [];
+			await act(async () => root.render(<Consumer values={remounted} />));
+			expect(remounted).toEqual([true]);
+			expect(media.counts).toEqual({ queries: 1, adds: 2, removes: 1 });
+		},
+	);
 
 	test("replacing window changes stores and removes the old window listener", async () => {
 		const values: boolean[] = [];

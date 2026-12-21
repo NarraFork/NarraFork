@@ -319,53 +319,53 @@ describe("CI release plan trust boundary", () => {
 		await expect(createCiReleasePlan(opts)).rejects.toThrow("required reviewers");
 		expect(componentCalls).toBe(1);
 	});
-	test.each([
-		false,
-		true,
-	])("published recovery preserves sealed evidence=%s without remote readiness, but rejects identity changes", async (withEvidence) => {
-		const state = fixture();
-		state.componentVersions = { executor: { version: "0.9.1", protocolVersion: 1 } };
-		const original = await createCiReleasePlan(options(state));
-		const plan = withEvidence ? { ...original, componentEvidence } : original;
-		const raw = JSON.stringify(plan);
-		const dependencies = createHelperDistributionDependencies("0.9.1");
-		let verified = 0;
-		const opts = {
-			...options(state),
-			publish: true,
-			requireAlreadyPublished: true,
-			helperDistribution: dependencies,
-			componentChecks: {
-				verifyEvidence: async () => {
-					verified++;
-					throw new Error("helpers/executor unavailable");
+	test.each([false, true])(
+		"published recovery preserves sealed evidence=%s without remote readiness, but rejects identity changes",
+		async (withEvidence) => {
+			const state = fixture();
+			state.componentVersions = { executor: { version: "0.9.1", protocolVersion: 1 } };
+			const original = await createCiReleasePlan(options(state));
+			const plan = withEvidence ? { ...original, componentEvidence } : original;
+			const raw = JSON.stringify(plan);
+			const dependencies = createHelperDistributionDependencies("0.9.1");
+			let verified = 0;
+			const opts = {
+				...options(state),
+				publish: true,
+				requireAlreadyPublished: true,
+				helperDistribution: dependencies,
+				componentChecks: {
+					verifyEvidence: async () => {
+						verified++;
+						throw new Error("helpers/executor unavailable");
+					},
 				},
-			},
-		};
-		expect(await revalidateCiReleasePlan(plan, opts)).toEqual(plan);
-		expect(JSON.stringify(plan)).toBe(raw);
-		expect(verified).toBe(0);
-		for (const helperDistribution of [undefined, createHelperDistributionDependencies("0.9.2")]) {
-			await expect(revalidateCiReleasePlan(plan, { ...opts, helperDistribution })).rejects.toThrow(
-				"target component configuration",
-			);
-		}
-		await expect(
-			revalidateCiReleasePlan(plan, {
-				...opts,
-				requireAlreadyPublished: false,
-			}),
-		).rejects.toThrow("helpers/executor unavailable");
-		expect(verified).toBe(1);
-		state.environment.protection_rules = [];
-		await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("required reviewers");
-		state.tag = "d".repeat(40);
-		await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("tag moved");
-		state.tag = commit;
-		state.changelog.en = "changed";
-		await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("changelog changed");
-		expect(verified).toBe(1);
-	});
+			};
+			expect(await revalidateCiReleasePlan(plan, opts)).toEqual(plan);
+			expect(JSON.stringify(plan)).toBe(raw);
+			expect(verified).toBe(0);
+			for (const helperDistribution of [undefined, createHelperDistributionDependencies("0.9.2")]) {
+				await expect(
+					revalidateCiReleasePlan(plan, { ...opts, helperDistribution }),
+				).rejects.toThrow("target component configuration");
+			}
+			await expect(
+				revalidateCiReleasePlan(plan, {
+					...opts,
+					requireAlreadyPublished: false,
+				}),
+			).rejects.toThrow("helpers/executor unavailable");
+			expect(verified).toBe(1);
+			state.environment.protection_rules = [];
+			await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("required reviewers");
+			state.tag = "d".repeat(40);
+			await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("tag moved");
+			state.tag = commit;
+			state.changelog.en = "changed";
+			await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("changelog changed");
+			expect(verified).toBe(1);
+		},
+	);
 	test("online preflight derives independent pins from exact target tree; malformed JSON fails closed", async () => {
 		const state = fixture("Example/Fork");
 		state.componentVersions = { executor: { version: "0.9.1", protocolVersion: 1 } };

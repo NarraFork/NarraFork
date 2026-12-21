@@ -156,9 +156,8 @@ describe("persisted execution segment identities", () => {
 			binding,
 		});
 		await persist("child", chosen.toolUseId);
-		const { createFileChangeExecutionSegmentsService } = await import(
-			"../file-change-execution-segments"
-		);
+		const { createFileChangeExecutionSegmentsService } =
+			await import("../file-change-execution-segments");
 		const segments = createFileChangeExecutionSegmentsService(db);
 		const [child] = await db
 			.select()

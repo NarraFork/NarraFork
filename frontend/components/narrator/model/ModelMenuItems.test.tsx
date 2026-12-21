@@ -99,9 +99,8 @@ beforeEach(async () => {
 			frames.delete(id);
 		},
 		IS_REACT_ACT_ENVIRONMENT: true,
-		// Old-list tests render in provider mode; browser tests opt into model mode per render.
 		localStorage: {
-			getItem: (key: string) => (key === "narrafork_model_menu_mode" ? menuMode : null),
+			getItem: () => null,
 			setItem() {},
 			removeItem() {},
 		},
@@ -139,8 +138,6 @@ afterEach(async () => {
 	previousGlobals.clear();
 });
 
-let menuMode: "model" | "provider" = "provider";
-
 async function render(
 	currentModel: string | null,
 	allModels = models,
@@ -154,11 +151,9 @@ async function render(
 		summaryModelValue?: string | null;
 		canFollowParent?: boolean;
 		inheritance?: SubagentModelInheritance | null;
-		mode?: "model" | "provider";
 		extraProps?: Partial<Parameters<typeof ModelMenuItems>[0]>;
 	},
 ) {
-	menuMode = options?.mode ?? "provider";
 	const withGlobalRoleActions = options?.withGlobalRoleActions ?? false;
 	const withRoleEditors = options?.withRoleEditors ?? false;
 	await act(async () => {
@@ -214,6 +209,12 @@ function button(text: string) {
 	const found = buttons().find((item) => item.textContent === text);
 	if (!found) throw new Error(`Missing menu item: ${text}`);
 	return found;
+}
+
+async function clickControl(selector: string) {
+	const target = host.querySelector<HTMLButtonElement>(selector);
+	if (!target) throw new Error(`Missing control: ${selector}`);
+	await act(async () => target.click());
 }
 
 function prepareGeometry() {
@@ -565,25 +566,28 @@ describe("follow parent selection", () => {
 	test.each([
 		["en", narratorLocale.followParent],
 		["zh-CN", narratorZhLocale.followParent],
-	])("shows an honest follow label in %s and keeps concrete selection working", async (language, label) => {
-		await instance.changeLanguage(language);
-		await render(FOLLOW_PARENT_MODEL, models, true, true, {
-			withGlobalRoleActions: true,
-			onShowPrice: () => {
-				throw new Error("Parent has no resolved price metadata");
-			},
-		});
-		const follow = button(label);
-		// Current state renders as a selected row (checkmark + bold), not a disabled one.
-		expect(follow.disabled).toBe(false);
-		expect(follow.querySelector('[role="button"]')).toBeNull();
-		expect(host.textContent).not.toContain(FOLLOW_PARENT_MODEL);
-		// Clicking the already-current follow row is a no-op; concrete selection still works.
-		await act(async () => follow.click());
-		expect(selected).toEqual([]);
-		await act(async () => button("One").click());
-		expect(selected).toEqual(["a:one"]);
-	});
+	])(
+		"shows an honest follow label in %s and keeps concrete selection working",
+		async (language, label) => {
+			await instance.changeLanguage(language);
+			await render(FOLLOW_PARENT_MODEL, models, true, true, {
+				withGlobalRoleActions: true,
+				onShowPrice: () => {
+					throw new Error("Parent has no resolved price metadata");
+				},
+			});
+			const follow = button(label);
+			// Current state renders as a selected row (checkmark + bold), not a disabled one.
+			expect(follow.disabled).toBe(false);
+			expect(follow.querySelector('[role="button"]')).toBeNull();
+			expect(host.textContent).not.toContain(FOLLOW_PARENT_MODEL);
+			// Clicking the already-current follow row is a no-op; concrete selection still works.
+			await act(async () => follow.click());
+			expect(selected).toEqual([]);
+			await act(async () => button("One").click());
+			expect(selected).toEqual(["a:one"]);
+		},
+	);
 
 	test("does not invent a concrete model from the global default", () => {
 		expect(
@@ -635,7 +639,30 @@ describe("follow parent selection", () => {
 });
 
 describe("catalog details access", () => {
-	test("details live in the three-dot menu and resolve follow-default to the actual model", async () => {
+	test("follow rows resolve auto details, including an unset summary that follows the default", async () => {
+		const auto = {
+			value: "auto:one",
+			label: "One",
+			provider: "__auto__",
+			autoSources: [{ value: "a:one", provider: "a", available: true, subscription: false }],
+		};
+		const catalog = [
+			...models,
+			{ value: "__summary__", label: "Follow summary", provider: "__summary__" },
+			auto,
+		];
+		const details: ModelOption[] = [];
+		await render(null, catalog, true, true, {
+			defaultModelValue: auto.value,
+			onShowPrice: (m) => details.push(m),
+		});
+		await clickControl('[data-model-option="__default__"] ~ [data-model-details]');
+		await clickControl('[data-model-option="__summary__"] ~ [data-model-details]');
+		expect(details).toEqual([auto, auto]);
+		expect(selected).toEqual([]);
+	});
+
+	test("independent details buttons resolve follow-default and do not change selection", async () => {
 		const details: ModelOption[] = [];
 		await render("a:one", models, true, true, {
 			defaultModelValue: "a:two:opaque",
@@ -643,17 +670,9 @@ describe("catalog details access", () => {
 		});
 		expect(host.querySelector('[aria-label="Model metadata and prices"]')).toBeNull();
 		// Follow-default and the two concrete models; aggregations have no details.
-		const toggleCount = host.querySelectorAll("[aria-label='Model actions']").length;
-		expect(toggleCount).toBe(3);
-		for (let index = 0; index < toggleCount; index++) {
-			const toggle = host.querySelectorAll("[aria-label='Model actions']")[index];
-			await act(async () => {
-				toggle?.dispatchEvent(new window.Event("click", { bubbles: true }));
-			});
-			const item = buttons().find((entry) => entry.textContent === settingsLocale.catalog.details);
-			if (!item) throw new Error("Missing details action");
-			await act(async () => item.dispatchEvent(new window.Event("click", { bubbles: true })));
-		}
+		const items = host.querySelectorAll<HTMLButtonElement>("[data-model-details]");
+		expect(items).toHaveLength(3);
+		for (const item of items) await act(async () => item.click());
 		expect(details.map((model) => model.value)).toEqual(["a:two:opaque", "a:one", "a:two"]);
 		expect(selected).toEqual([]);
 	});
@@ -677,15 +696,13 @@ describe("provider group header", () => {
 			},
 		});
 		expect(host.querySelector("[data-provider-balance='a']")?.textContent).toBe("$12.50");
-		const refresh = host.querySelectorAll(`[aria-label='${narratorLocale.refreshProviderModels}']`);
-		const settings = host.querySelectorAll(`[aria-label='${narratorLocale.openProviderSettings}']`);
-		// Default and aggregation groups are not providers.
-		expect(refresh).toHaveLength(1);
-		expect(settings).toHaveLength(1);
-		await act(async () => {
-			refresh[0]?.dispatchEvent(new window.Event("click", { bubbles: true }));
-			settings[0]?.dispatchEvent(new window.Event("click", { bubbles: true }));
-		});
+		// Default and aggregation groups are not providers. Only the two concrete rows have actions.
+		const toggles = host.querySelectorAll<HTMLButtonElement>("[aria-label='Model actions']");
+		expect(toggles).toHaveLength(2);
+		expect(host.textContent).not.toContain(narratorLocale.refreshProviderModels);
+		await act(async () => toggles[0].click());
+		await act(async () => button(narratorLocale.refreshProviderModels).click());
+		await act(async () => button(narratorLocale.openProviderSettings).click());
 		expect(refreshes).toBe(1);
 		expect(opened).toEqual(["a"]);
 		expect(selected).toEqual([]);
@@ -866,53 +883,120 @@ describe("auto:<model> rows", () => {
 		},
 	];
 
-	test("the source auto would use is marked on its own row, not in a sentence", async () => {
-		await render("auto:gpt-5.5", autoModels, true, true, { mode: "model" });
+	const browse = () => clickControl('[data-model-sources="auto:gpt-5.5"]');
+	test("estimates do not mark a source as used; only the observed value can do that", async () => {
+		await render("auto:gpt-5.5", autoModels);
 		expect(host.textContent).toContain(narratorLocale.modelGroupFamilyOther);
-		const inUse = (value: string) =>
-			host
-				.querySelector(`[data-model-source="${value}"]`)
-				?.querySelector('[role="img"][aria-label="In use"]');
-		// Provider A can serve; codex cannot, so only Provider A carries the in-use marker.
-		expect(inUse("a:gpt-5.5")).toBeTruthy();
-		expect(inUse("codex:gpt-5.5")).toBeFalsy();
+		await browse();
+		expect(host.textContent).toContain(
+			narratorLocale.autoReasonFirst.replace("{{provider}}", "Provider A"),
+		);
+		expect(host.textContent).not.toContain(narratorLocale.autoSourceLastUsed);
+		await render("auto:gpt-5.5", autoModels, true, true, {
+			extraProps: { observedModel: "codex:gpt-5.5" },
+		});
+		expect(host.querySelector('[data-model-source="codex:gpt-5.5"]')?.textContent).toContain(
+			narratorLocale.autoSourceLastUsed,
+		);
+		expect(host.querySelector('[data-model-source="a:gpt-5.5"]')?.textContent).not.toContain(
+			narratorLocale.autoSourceLastUsed,
+		);
+		expect(host.textContent).toContain(
+			narratorLocale.autoReasonFirst.replace("{{provider}}", "Provider A"),
+		);
+		expect(selected).toEqual([]);
 	});
 
-	test("the focused model lists automatic and every source, and picks keep their values", async () => {
-		await render("auto:gpt-5.5", autoModels, true, true, { mode: "model" });
-		expect(host.querySelector('[data-model-source="codex:gpt-5.5"]')).toBeTruthy();
-		expect(host.querySelector('[data-model-source="a:gpt-5.5"]')).toBeTruthy();
+	test("the source page preserves values and distinguishes unavailable from automatic", async () => {
+		await render("auto:gpt-5.5", autoModels);
+		await browse();
+		expect(
+			host.querySelector<HTMLButtonElement>('[data-model-source="codex:gpt-5.5"]')?.disabled,
+		).toBe(true);
+		expect(host.textContent).toContain(narratorLocale.modelTemporarilyUnavailable);
 		expect(host.textContent).toContain(narratorLocale.autoSourceSubscription);
-		await act(async () =>
-			host.querySelector<HTMLButtonElement>('[data-model-source="codex:gpt-5.5"]')?.click(),
-		);
-		await act(async () =>
-			host.querySelector<HTMLButtonElement>('[data-model-auto="auto:gpt-5.5"]')?.click(),
-		);
-		expect(selected).toEqual(["codex:gpt-5.5", "auto:gpt-5.5"]);
+		await clickControl('[data-model-source="a:gpt-5.5"]');
+		await clickControl('[data-model-auto="auto:gpt-5.5"]');
+		expect(selected).toEqual(["a:gpt-5.5", "auto:gpt-5.5"]);
 	});
 
-	test("the provider view still lists a model its auto row also offers", async () => {
-		// The provider view renders no auto groups, so hiding covered models there would make
-		// them (and a service whose every model is covered) disappear from the picker.
-		const withDuplicate: ModelOption[] = [
-			...autoModels,
-			{ value: "a:gpt-5.5", label: "GPT-5.5 on A", provider: "a" },
-		];
-		await render("a:one", withDuplicate);
-		expect(host.textContent).toContain("GPT-5.5 on A");
+	test("an entirely unavailable model can be inspected but is not predicted or selected", async () => {
+		const offline = autoModels.map((m) => ({
+			...m,
+			autoSources: m.autoSources?.map((s) => ({ ...s, available: false })),
+		}));
+		await render("a:one", offline);
+		expect(
+			host.querySelector<HTMLButtonElement>('[data-model-option="auto:gpt-5.5"]')?.disabled,
+		).toBe(true);
+		await browse();
+		expect(host.querySelector<HTMLButtonElement>("[data-model-auto]")?.disabled).toBe(true);
+		expect(host.textContent).toContain(narratorLocale.autoReasonNoneAvailable);
+		expect(host.textContent).not.toContain(narratorLocale.autoSourceLastUsed);
+		expect(host.textContent).not.toContain("Expected:");
+		expect(selected).toEqual([]);
+	});
+
+	test("an offline concrete binding overrides stale auto availability on both pages", async () => {
+		const binding = { value: "a:gpt-5.5", label: "On A", provider: "a", available: false };
+		await render("a:one", [...autoModels, binding]);
+		expect(
+			host.querySelector<HTMLButtonElement>('[data-model-option="auto:gpt-5.5"]')?.disabled,
+		).toBe(true);
+		await browse();
+		expect(host.querySelector<HTMLButtonElement>("[data-model-auto]")?.disabled).toBe(true);
+		expect(host.textContent).toContain(narratorLocale.autoReasonNoneAvailable);
+		expect(host.textContent).not.toContain("Expected:");
+	});
+
+	test("covered aliases match their auto entry and details open for auto or the exact source", async () => {
+		const alias = { value: "a:gpt-5.5", label: "Alias on A", provider: "a", channel: "nug-hub" };
+		const details: ModelOption[] = [];
+		await render("a:one", [...autoModels, alias], true, true, {
+			onShowPrice: (m) => details.push(m),
+		});
 		expect(host.textContent).toContain("One");
+		expect(host.textContent).not.toContain(alias.label);
+		await typeFilter("alias nug-hub");
+		expect(buttons().map((b) => b.textContent)).toEqual(["GPT-5.5"]);
+		await clickControl('[data-model-details="auto:gpt-5.5"]');
+		await browse();
+		await clickControl('[data-model-details="a:gpt-5.5"]');
+		expect(details.map((m) => m.value)).toEqual(["auto:gpt-5.5", alias.value]);
+		expect(details[1].channel).toBe(alias.channel);
+		expect(selected).toEqual([]);
 	});
 
-	test("a pinned source focuses its auto model and is the checked source", async () => {
-		await render("a:gpt-5.5", autoModels, true, true, { mode: "model" });
-		const hasVisibleCheck = (element: Element | null) =>
-			!!element &&
-			Array.from(element.querySelectorAll("svg")).some(
-				(icon) => (icon as SVGElement).style.visibility === "visible",
-			);
-		expect(hasVisibleCheck(host.querySelector('[data-model-source="a:gpt-5.5"]'))).toBe(true);
-		expect(hasVisibleCheck(host.querySelector('[data-model-auto="auto:gpt-5.5"]'))).toBe(false);
+	test("covered providers retain their balance, refresh and role actions on the source page", async () => {
+		let reloads = 0;
+		await render("auto:gpt-5.5", autoModels, true, true, {
+			withGlobalRoleActions: true,
+			extraProps: {
+				providerBalances: { a: { text: "$12.50" } },
+				providerActions: { a: { onRefresh: () => reloads++ } },
+			},
+		});
+		await browse();
+		expect(host.querySelector('[data-provider-balance="a"]')?.textContent).toBe("$12.50");
+		await clickControl('[data-model-source="a:gpt-5.5"] ~ [aria-label="Model actions"]');
+		await act(async () => button(narratorLocale.refreshProviderModels).click());
+		expect(reloads).toBe(1);
+		await act(async () => button(narratorLocale.setAsSummaryModel).click());
+		expect(setAsSummary).toEqual(["a:gpt-5.5"]);
+		await clickControl('[data-model-auto] ~ [aria-label="Model actions"]');
+		await act(async () => button(narratorLocale.setAsDefaultModel).click());
+		expect(setAsDefault).toEqual(["auto:gpt-5.5"]);
+		expect(selected).toEqual([]);
+	});
+
+	test("a pinned source checks the pin without making it an observation or changing the auto value", async () => {
+		await render("a:gpt-5.5", autoModels);
+		expect(host.querySelector("[data-model-sources]")?.textContent).toContain("Provider A");
+		await browse();
+		expect(host.querySelector('[data-model-source="a:gpt-5.5"] svg')).toBeTruthy();
+		expect(host.querySelector('[data-model-auto="auto:gpt-5.5"] svg')).toBeNull();
+		expect(host.textContent).not.toContain(narratorLocale.autoSourceLastUsed);
+		expect(selected).toEqual([]);
 	});
 });
 
@@ -1010,18 +1094,15 @@ describe("opening selection positioning", () => {
 });
 
 describe("model filter input", () => {
-	test.each([
-		"model",
-		"provider",
-	] as const)("keeps the search and view controls in a sticky header in %s mode", async (mode) => {
-		await render("a:one", models, true, true, { mode });
+	test("keeps the search field in a sticky header without a mode switch", async () => {
+		await render("a:one");
 		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
 		if (!header) throw new Error("Missing search header");
 		expect(header.style.position).toBe("sticky");
 		expect(["0", "0px"]).toContain(header.style.top);
 		expect(header.style.backgroundColor).toBe("var(--mantine-color-body)");
 		expect(header.querySelector("input")).not.toBeNull();
-		expect(header.querySelectorAll("[data-model-menu-mode]")).toHaveLength(2);
+		expect(header.querySelectorAll("[data-model-menu-mode]")).toHaveLength(0);
 	});
 
 	// Rendered with providerLabels { a: "Provider A", xiaomi: "Xiaomi" }.
@@ -1073,7 +1154,7 @@ describe("model filter input", () => {
 	});
 });
 
-describe("shared search across model and provider views", () => {
+describe("shared search across models and sources", () => {
 	const catalog: ModelOption[] = [
 		{ value: "__default__", label: "Follow default", provider: "__default__" },
 		{ value: "__summary__", label: "Follow summary", provider: "__summary__" },
@@ -1101,38 +1182,34 @@ describe("shared search across model and provider views", () => {
 		extraProps: { providerLabels: { edge: "Example Cloud", nug: "Gateway Hub" } },
 	};
 	const rows = () => buttons().map((item) => item.textContent);
-	async function switchMode(mode: "model" | "provider") {
-		const target = host.querySelector<HTMLElement>(`[data-model-menu-mode="${mode}"]`);
-		if (!target) throw new Error(`Missing mode control: ${mode}`);
-		await act(async () => target.click());
-	}
-
-	test("preserves a multi-term query across view switches and keeps auto selection values", async () => {
+	test("browsing sources preserves a multi-term query, scroll position and the pinned selection", async () => {
 		await render("edge:gpt-6-astra", catalog, true, true, options);
 		await typeFilter("Example Cloud GPT");
 		expect(rows()).toEqual(["Follow default", "Follow summary", "GPT 6 Astra"]);
-		await switchMode("model");
-		expect(host.querySelectorAll("[data-model-left]").length).toBe(1);
-		const auto = host.querySelector<HTMLElement>('[data-model-left="auto:gpt-6-astra"]');
-		expect(auto).not.toBeNull();
+		const dropdown = prepareGeometry();
+		dropdown.scrollTop = 51;
+		await clickControl('[data-model-sources="auto:gpt-6-astra"]');
+		expect(host.querySelectorAll("[data-model-source]")).toHaveLength(1);
+		expect(dropdown.scrollTop).toBe(0);
+		await clickControl(`[aria-label="${narratorLocale.modelMenuBack}"]`);
+		expect(dropdown.scrollTop).toBe(51);
 		expect(host.querySelector("input")?.value).toBe("Example Cloud GPT");
-		expect(selected).toEqual([]);
-		await act(async () => auto?.click());
-		expect(selected).toEqual(["auto:gpt-6-astra"]);
-		await switchMode("provider");
 		expect(rows()).toEqual(["Follow default", "Follow summary", "GPT 6 Astra"]);
+		expect(selected).toEqual([]);
+		await act(async () => button("GPT 6 Astra").click());
+		expect(selected).toEqual(["auto:gpt-6-astra"]);
+		expect(refreshed).toBe(1);
 	});
 
-	test("requires every term in both views", async () => {
+	test("requires every term and never mixes different models", async () => {
 		await render("edge:gpt-6-astra", catalog, true, true, options);
 		await typeFilter("Example Cloud kimi");
 		expect(rows()).toEqual([]);
-		await switchMode("model");
-		expect(host.querySelectorAll("[data-model-left]").length).toBe(0);
+		expect(host.querySelectorAll("[data-model-sources]")).toHaveLength(0);
 		expect(host.textContent).toContain(narratorLocale.noModelMatches);
 	});
 
-	test("provider view keeps matching bare ids and channels", async () => {
+	test("standalone models match bare ids and channels", async () => {
 		await render("edge:gpt-6-astra", catalog, true, true, options);
 		await typeFilter("MOONSHOT kimi-k3");
 		expect(rows()).toEqual(["Friendly display name"]);

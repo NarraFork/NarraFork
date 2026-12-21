@@ -10,8 +10,8 @@ import type {
 } from "@shared/editor-document";
 import {
 	EDITOR_BOUNDED_READ_CAPABILITIES,
-	type EditorProviderCapabilities,
 	editorProviderCanRawSave,
+	type EditorProviderCapabilities,
 } from "@shared/editor-provider-contracts";
 import type { FileWriteOutcome } from "@shared/file-change-protocol";
 import { ApiError } from "../../../lib/api/client";
@@ -33,8 +33,7 @@ export interface DocumentVersion {
 	length: number;
 }
 export type EditorRetiredReceipt =
-	| EditorOperationResult
-	| { status: "not-applied"; operationId?: string };
+	EditorOperationResult | { status: "not-applied"; operationId?: string };
 export interface EditorSessionState {
 	protocol?: "text-v1" | "raw-v2";
 	hashKind?: "decoded-sha256" | "raw-sha256";
@@ -876,8 +875,7 @@ export class EditorDocumentSession {
 			const data =
 				error instanceof ApiError
 					? (error.data as
-							| { code?: string; operationId?: string; diskOutcome?: FileWriteOutcome }
-							| undefined)
+							{ code?: string; operationId?: string; diskOutcome?: FileWriteOutcome } | undefined)
 					: undefined;
 			if (data?.operationId) attempt.operationId = data.operationId;
 			if (
@@ -1090,8 +1088,7 @@ export class EditorDocumentSession {
 					const cancelled =
 						upload.state === "sealed" || upload.state === "uploading"
 							? ((await this.api.cancelUpload(this.options.narratorId, attempt.docId, uploadId)) as
-									| { state?: string }
-									| undefined)
+									{ state?: string } | undefined)
 							: upload;
 					if (!current()) return;
 					if (cancelled?.state === "cancelled" || cancelled?.state === "expired")

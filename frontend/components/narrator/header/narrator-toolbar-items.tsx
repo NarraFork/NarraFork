@@ -22,7 +22,6 @@ import {
 } from "@shared/narrator-toolbar";
 import {
 	IconBaselineDensityMedium,
-	IconChartDots,
 	IconDeviceDesktop,
 	IconFolder,
 	IconFolderPlus,
@@ -71,7 +70,7 @@ export interface NarratorToolbarItemDef {
 	 * resolved centrally by `useNarratorToolbarBadges`, so adding a badge means
 	 * touching one file rather than every surface that paints the toolbar.
 	 */
-	badge?: "backgroundTasks" | "browserSessions" | "drawioSessions" | "userChatUnread" | "terminals";
+	badge?: "backgroundTasks" | "browserSessions" | "userChatUnread" | "terminals";
 	/**
 	 * The entry is a self-contained control (its own Menu / picker) rather than a
 	 * panel toggle: the header renders its component directly, and it cannot be
@@ -147,12 +146,6 @@ const TOOLBAR_ITEM_DETAILS: Record<NarratorToolbarId, Omit<NarratorToolbarItemDe
 		icon: IconWorldWww,
 		hosts: ["dock", "drawer"],
 		badge: "browserSessions",
-	},
-	drawio: {
-		labelKey: "drawio.title",
-		icon: IconChartDots,
-		hosts: ["dock", "drawer"],
-		badge: "drawioSessions",
 	},
 	userchat: {
 		labelKey: "panelTitle",

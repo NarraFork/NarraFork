@@ -17,10 +17,10 @@ import {
 	TextInput,
 } from "@mantine/core";
 import {
+	compileCustomDangerPattern,
 	CUSTOM_DANGER_RULE_SEVERITIES,
 	type CustomDangerRule,
 	type CustomDangerRuleSeverity,
-	compileCustomDangerPattern,
 	MAX_CUSTOM_DANGER_NAME_CHARS,
 	MAX_CUSTOM_DANGER_PATTERN_CHARS,
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,

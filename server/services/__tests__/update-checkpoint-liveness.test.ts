@@ -27,9 +27,8 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
 const updateCoordinator = await import("../update-coordinator");
-const { checkpointPlannedUpdateContinuations, isLiveNarratorForCheckpoint } = await import(
-	"../update-recovery-service"
-);
+const { checkpointPlannedUpdateContinuations, isLiveNarratorForCheckpoint } =
+	await import("../update-recovery-service");
 const { toolContinuationService } = await import("../tool-continuation-service");
 
 afterAll(async () => {

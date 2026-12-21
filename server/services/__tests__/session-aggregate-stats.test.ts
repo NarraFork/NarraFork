@@ -298,16 +298,16 @@ describe("collectSessionAggregateStats", () => {
 	test("issues no unbounded row-materialising query", () => {
 		const statements: string[] = [];
 		const originalPrepare = db.prepare.bind(db);
-		// biome-ignore lint/suspicious/noExplicitAny: test spy over a bun:sqlite method
+		// test spy over a bun:sqlite method
 		(db as any).prepare = (sql: string, ...rest: unknown[]) => {
 			statements.push(sql);
-			// biome-ignore lint/suspicious/noExplicitAny: forwarding spy arguments
+			// forwarding spy arguments
 			return (originalPrepare as any)(sql, ...rest);
 		};
 		try {
 			collectSessionAggregateStats(db, ["n0", "n1", "n2"], RELATIONS);
 		} finally {
-			// biome-ignore lint/suspicious/noExplicitAny: restoring the spied method
+			// restoring the spied method
 			(db as any).prepare = originalPrepare;
 		}
 

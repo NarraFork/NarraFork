@@ -2967,7 +2967,7 @@
 		"tests/remote-access/production-host.integration.test.ts": 5993,
 		"tests/remote-access/protocol.test.ts": 420,
 		"tests/remote-access/supervisor.test.ts": 1423,
-		"tests/scripts/biome-frozen-artifacts.test.ts": 7827,
+		"tests/scripts/bun-format.test.ts": 7827,
 		"tests/scripts/build-alpha.test.ts": 797,
 		"tests/scripts/build-materials-executor.test.ts": 194,
 		"tests/scripts/build-materials-remote-peer.test.ts": 697,

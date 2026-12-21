@@ -61,9 +61,8 @@ const realDbModule = { ...(await import("../../../../server/db")) };
 mock.module("../../../../server/db", () => ({ db: sqliteDb, sqlite }));
 
 const { toKnowledgeGrantRow } = await import("../../../../server/services/knowledge-acl");
-const { sqliteKnowledgeWriteStore } = await import(
-	"../../../../server/services/knowledge/sqlite-write-store"
-);
+const { sqliteKnowledgeWriteStore } =
+	await import("../../../../server/services/knowledge/sqlite-write-store");
 
 afterAll(() => {
 	mock.module("../../../../server/db", () => realDbModule);

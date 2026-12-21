@@ -20,6 +20,7 @@
  */
 
 import { narratorsApi } from "@frontend/lib/api/narrators";
+import { Button } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { coerceInjectionTarget } from "@shared/pretext-layout/injection-target";
 import { memo, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
@@ -34,6 +35,7 @@ import { openCommunicationRecipient } from "./communication-navigation";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { isRunningStatus, type MeasuredToolCall } from "./measure/measure-tool-call";
 import type { MeasuredTraceRow } from "./measure/measure-tool-run";
+import { renderElement, resolveRenderExtra } from "./render-registry";
 import { CaretFiller } from "./render/caret-filler";
 import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import type {
@@ -43,30 +45,28 @@ import type {
 } from "./render/RenderSystemText";
 import type { ContentTargetResolver } from "./render/RenderToolCall";
 import type { TraceRowInteractionSlot } from "./render/RenderToolRun";
-import { renderElement, resolveRenderExtra } from "./render-registry";
 import { renderLabelsForKind, type VListRenderLabels } from "./useVListLabels";
 import type { UseVListToolDetailsResult } from "./useVListToolDetails";
-import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
-import { VListRowInteraction } from "./VListRowInteraction";
 import type { VListCompactRowActions } from "./vlist-compact-bridge";
 import {
 	resolvePrimaryViewTarget,
 	resolveSubagentViewTargets,
 	resolveToolDetailViewTargets,
 } from "./vlist-content-view-target";
+import type { VListToolDetailRef } from "./vlist-data-source";
 import { resolveVListEditorWidth } from "./vlist-edit-target";
 import {
 	ownerRequestKey,
-	type RowInteraction,
-	type RowToggles,
 	resolveItemViewTargets,
 	resolveTraceRowCardData,
+	type RowInteraction,
+	type RowToggles,
 	TOGGLEABLE_CARD_KINDS,
 	TRACE_KINDS,
 } from "./vlist-exact-row-state";
 import {
-	type InjectionNavigation,
 	injectInjectionBubbleChrome,
+	type InjectionNavigation,
 	resolveInjectionOpener,
 } from "./vlist-injection-header";
 import { VListInteractionRowBoundsContext } from "./vlist-interaction-admission-context";
@@ -80,6 +80,8 @@ import {
 	injectUserBubbleHeader,
 	injectUserBubbleIsSelf,
 } from "./vlist-user-bubble-header";
+import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
+import { VListRowInteraction } from "./VListRowInteraction";
 
 /**
  * Shell-runnable tools whose execution can be interrupted mid-flight.
@@ -209,9 +211,7 @@ export interface ExactRowProps {
 	 */
 	currentUserId?: string | null;
 	/**
-	 * Live permission form node for a pending-permission tool/subagent card. When
-	 * present, the row hosts a real interactive component whose height is measured
-	 * after paint (see `onUnknownHeight`) instead of predicted arithmetically.
+	 * A real interactive form in the card's measured, internally scrolling box.
 	 */
 	permissionSlot?: ReactNode;
 	/** Collapsible Outline Ask detail, replacing the static question snapshot. */
@@ -224,20 +224,15 @@ export interface ExactRowProps {
 	 */
 	traceRowPermissionSlots?: ReadonlyMap<string, ReactNode>;
 	/**
-	 * Report a live form's painted height by its tool-use id (the card reserved it
-	 * arithmetically; see `RenderToolCall.onPermissionFormHeight`). Stable.
-	 */
-	onPermissionFormHeight?: (toolUseId: string, height: number) => void;
-	/**
 	 * Inline message editor for THIS row. When present it REPLACES the row body
 	 * entirely (no zero-DOM copy, no interaction wrapper — editing has no context
 	 * menu, matching the chunked path) and the row switches to the post-paint
-	 * measured height like a permission form.
+	 * measured height for this explicit edit.
 	 */
 	editorSlot?: ReactNode;
 	/**
 	 * Report this row's settled real-pixel height. Provided only for rows whose
-	 * height cannot be predicted (permission form / inline editor / unknown
+	 * height cannot be predicted (inline editor / unknown
 	 * blocks); recorded as a per-key override that re-derives the canvas geometry.
 	 */
 	onUnknownHeight?: (height: number) => void;
@@ -388,7 +383,6 @@ export const ExactRow = memo(
 		permissionSlot,
 		outlineAskSlot,
 		traceRowPermissionSlots,
-		onPermissionFormHeight,
 		editorSlot,
 		onUnknownHeight,
 		onTerminate,
@@ -427,6 +421,9 @@ export const ExactRow = memo(
 			[mermaidViewMemory],
 		);
 		const extra = resolveRenderExtra(item.spec);
+		// Only the top-level card belongs to the list's decorative frame.
+		// Nested drill-down cards keep their own border and divider.
+		if (item.spec.cardRun) extra.sharedFrame = true;
 		const translationSource = item.spec.reasoningTranslationSources?.[0];
 		if (translationSource) extra.reasoningTranslationSource = translationSource;
 		if (item.spec.reasoningTranslationEvidence)
@@ -438,10 +435,39 @@ export const ExactRow = memo(
 		// Read-only shares retain this reader-owned fold without enabling mutation/menu actions.
 		extra.textPreviewLabels = renderLabels.textPreview;
 		extra.onToggleTextExpanded = toggles.onToggleTextExpanded;
+		// A tool-specific renderer may have no text viewer until its omitted input
+		// arrives. Bind this button to the same explicit per-owner request channel.
+		const detailDisclosure = (data: unknown, traceItemIndex?: number) => {
+			const source = data as { toolUseId?: string; toolDetailRef?: VListToolDetailRef };
+			if (!source?.toolUseId || !viewControls?.requestDeferredDetail) return null;
+			const status = resolveToolDetailStatus?.(source.toolUseId, source.toolDetailRef);
+			const labels = renderLabels.textPreview;
+			return (
+				<Button
+					type="button"
+					size="compact-xs"
+					variant="light"
+					data-vlist-load-detail
+					disabled={status?.loading || !!status?.error}
+					onClick={(event) => {
+						event.stopPropagation();
+						viewControls.requestDeferredDetail?.({ specKey: item.spec.key, traceItemIndex });
+					}}
+				>
+					{status?.error ? labels?.loadFailed : status?.loading ? labels?.loading : labels?.expand}
+				</Button>
+			);
+		};
+		if (
+			kind === "tool-call" &&
+			(item.measured as MeasuredToolCall).detail?.disclosureTop !== undefined
+		) {
+			extra.detailDisclosure = detailDisclosure(item.spec.data);
+		}
 		if (kind === "communication-bubble" && resolveToolDetailStatus) {
 			const source = item.spec.data as {
 				toolUseId?: string;
-				toolDetailRef?: Parameters<typeof resolveToolDetailStatus>[1];
+				toolDetailRef?: VListToolDetailRef;
 			};
 			if (source.toolUseId) {
 				const status = resolveToolDetailStatus(source.toolUseId, source.toolDetailRef);
@@ -632,17 +658,9 @@ export const ExactRow = memo(
 							}
 						: {}),
 				};
-				// The live approve/deny form for this call. The card reserved its box, so the
-				// form's growth is reported by tool-use id rather than by observing the row.
+				// Drilled cards own the same scrollable form reserve as standalone ones.
 				const liveForm = traceRowPermissionSlots?.get(row.key);
-				if (liveForm !== undefined) {
-					cardExtra.permissionSlot = liveForm;
-					if (onPermissionFormHeight && card.toolUseId) {
-						const toolUseId = card.toolUseId;
-						cardExtra.onPermissionFormHeight = (height: number) =>
-							onPermissionFormHeight(toolUseId, height);
-					}
-				}
+				if (liveForm !== undefined) cardExtra.permissionSlot = liveForm;
 				// ⚠️ A drilled-in card is a REAL tool card and must carry the same live
 				// controls the standalone L3+ card gets. Running and streaming tools DO
 				// fold into a trace (see render-units' isKeptToolItem — only a
@@ -686,6 +704,12 @@ export const ExactRow = memo(
 						rowKey,
 						card.reflection.kind,
 						card.reflection.requestId,
+					);
+				}
+				if (card.detail?.disclosureTop !== undefined) {
+					cardExtra.detailDisclosure = detailDisclosure(
+						resolveTraceRowCardData(item, row.itemIndex),
+						row.itemIndex,
 					);
 				}
 				if (viewControls) {
@@ -848,19 +872,7 @@ export const ExactRow = memo(
 		if (outlineAskSlot !== undefined) extra.outlineAskSlot = outlineAskSlot;
 		// A live permission form (pending-permission tool/subagent card) is injected
 		// as a slot; the pure renderer draws it in place of the zero-DOM copy.
-		if (permissionSlot !== undefined) {
-			extra.permissionSlot = permissionSlot;
-			// A card that RESERVED the form reports the form's own height; one that did not
-			// (AskUserQuestion's banner, a subagent card) stays on the dynamic-row path.
-			if (kind === "tool-call" && onPermissionFormHeight) {
-				const measured = item.measured as MeasuredToolCall;
-				if (measured.permissionFormHeight > 0 && measured.toolUseId) {
-					const toolUseId = measured.toolUseId;
-					extra.onPermissionFormHeight = (height: number) =>
-						onPermissionFormHeight(toolUseId, height);
-				}
-			}
-		}
+		if (permissionSlot !== undefined) extra.permissionSlot = permissionSlot;
 		// Manual takeover of a RUNNING reflection gate. The notice itself is measured
 		// + rendered on the pure path; only this action needs the app layer.
 		if (kind === "tool-call" && onReflectionTakeOver) {
@@ -1048,9 +1060,11 @@ export const ExactRow = memo(
 					// uncovers content that should still be hidden. Height-neutral (a data
 					// attribute), and never threaded through spec.opts.
 					data-nf-row-body={item.spec.key}
+					data-nf-card-run={item.spec.cardRun}
 					style={{
 						width: contentWidth,
 						margin: "0 auto",
+						...(item.spec.cardRun ? { position: "relative" } : {}),
 						...(isDynamic ? { minHeight: height } : { height, overflow: "hidden" }),
 					}}
 				>
@@ -1074,6 +1088,23 @@ export const ExactRow = memo(
 							)}
 						</MermaidViewRowScopeContext.Provider>
 					</VListInteractionRowBoundsContext.Provider>
+					{/* A published tail has no divider slot. Paint over its last
+					    pixel instead of growing the row when a neighbour arrives. */}
+					{item.spec.cardRun === "joined" ? (
+						<div
+							aria-hidden
+							data-nf-run-divider
+							style={{
+								position: "absolute",
+								bottom: 0,
+								left: 0,
+								right: 0,
+								height: 1,
+								background: "var(--mantine-color-default-border)",
+								pointerEvents: "none",
+							}}
+						/>
+					) : null}
 				</div>
 				{/* The extended part of the hit box (the gap below this row) carries no
 				    text of its own, so a drag-selection crossing it would still fail to
@@ -1103,6 +1134,7 @@ export const ExactRow = memo(
 		prev.item.measured === next.item.measured &&
 		prev.item.spec.key === next.item.spec.key &&
 		prev.item.spec.kind === next.item.spec.kind &&
+		prev.item.spec.cardRun === next.item.spec.cardRun &&
 		prev.item.spec.opts === next.item.spec.opts &&
 		prev.item.spec.reasoningTranslationSources === next.item.spec.reasoningTranslationSources &&
 		prev.item.spec.reasoningTranslationEvidence === next.item.spec.reasoningTranslationEvidence &&
@@ -1134,7 +1166,6 @@ export const ExactRow = memo(
 		prev.permissionSlot === next.permissionSlot &&
 		prev.outlineAskSlot === next.outlineAskSlot &&
 		prev.traceRowPermissionSlots === next.traceRowPermissionSlots &&
-		prev.onPermissionFormHeight === next.onPermissionFormHeight &&
 		prev.editorSlot === next.editorSlot &&
 		prev.onUnknownHeight === next.onUnknownHeight &&
 		prev.onTerminate === next.onTerminate &&
@@ -1172,7 +1203,7 @@ export const ExactRow = memo(
 /**
  * Wrap a dynamic-height row body in a ResizeObserver that reports the subtree's
  * real pixel height. This is the CONTRACT's controlled DOM-measurement exception
- * (permission forms / unknown blocks) — it lives in the shell/render layer, never
+ * (inline editors / unknown blocks) — it lives in the shell/render layer, never
  * in the pure measure path scanned by the zero-DOM guard.
  */
 function DynamicHeightReporter({

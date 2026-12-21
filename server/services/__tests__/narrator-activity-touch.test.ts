@@ -12,9 +12,8 @@ import { messageVersionOf } from "../narrator-runtime-counters";
 const { db, sqlite } = getTestDb();
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { NARRATOR_ACTIVITY_TOUCH_WINDOW_MS, touchNarratorActivitySync } = await import(
-	"../narrator-activity-touch"
-);
+const { NARRATOR_ACTIVITY_TOUCH_WINDOW_MS, touchNarratorActivitySync } =
+	await import("../narrator-activity-touch");
 await import("../narrator-service");
 const { narratorPersistence } = await import("../narrator-persistence");
 

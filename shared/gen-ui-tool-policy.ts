@@ -4,6 +4,7 @@ export const GEN_UI_ACTIONS = [
 	"create",
 	"show",
 	"render",
+	"request",
 	"inspect",
 	"kit_status",
 	"kit_build",
@@ -11,11 +12,13 @@ export const GEN_UI_ACTIONS = [
 export type GenUiToolAction = (typeof GEN_UI_ACTIONS)[number];
 
 /**
- * Actions that write nothing to the workspace. `render` only displays markup carried in
- * its own input. Unknown/future actions remain mutating until explicitly classified.
+ * Actions that write nothing to the workspace. `request` only persists a question on
+ * the server, subject to the separate question capability check. Unknown actions fail closed.
  */
 export function isGenUiReadAction(action: unknown): boolean {
-	return action === "show" || action === "render" || action === "kit_status";
+	return (
+		action === "show" || action === "render" || action === "request" || action === "kit_status"
+	);
 }
 
 /** Inline card heights. Fixed per size so the chat can lay rows out without measuring. */

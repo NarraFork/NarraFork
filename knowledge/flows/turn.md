@@ -25,7 +25,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 一轮对话
 
@@ -50,9 +50,12 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 10. 消费事件：`executeAgentLoop` 对每个事件调 `narrator-event-handler.ts:processEvent`：`stream_text` 等只广播；`block_complete`、`assistant_message`、`tool_result` 落库后再广播。落库失败：`block_complete` / `assistant_message` 抛 `CriticalEventPersistenceError` 中止，`tool_result` 则广播 `warning` 继续。`executeAgentLoop` 等 `processEvent` 返回才取下一个事件，所以落库在 `withDbRetry` 里重试锁冲突的整个预算期间，循环停在这里等；预算用尽或遇到未重试的原始锁错误时，`CriticalEventPersistenceError` 的文字以 `DB_BUSY` 目录句子结尾并带 `messageCode: "DB_BUSY"`，`warning` 的文字是 `DB_BUSY` 的 catalog_error 串，编排器收尾时把原始锁错误也换成 `DbBusyError`，所以界面显示本地化文案而不是 "database is locked"。运行照旧停止，不重放这一轮。
 11. 广播：`dualBroadcast` → `narrator-ws.ts:broadcastToNarrator` 发给订阅了该叙述者的 WebSocket 连接，同时向事件总线发 `narrator:message_broadcast`。见 [HTTP 与 WebSocket](../platform/http-ws.md)、[事件总线](../platform/event-bus.md)。
 12. 前端接收：`narratorWSManager` 单连接分发 → `useNarratorWS` 按 `type`（`message`、`user_message`、`stream_event`、`permission_request` 等）调回调更新面板。见 [数据获取与实时同步](../frontend/data-flow.md)。
+   - 原生[消息列表](../frontend/narrator-ui/message-list.md)初订和重连都等本订阅的 `streaming_snapshot`，再经 REST 核对窗口，补回断线期间的缺口。流式快照本身不证明历史完整。
+   - 旧式 WS 补拉仍由持有消息快照的订阅整批应用后一起确认游标和版本。
 13. 分支，模型本轮带 tool_use：转 [一次工具调用](tool-call.md)，工具结果回到步骤 9 的下一轮；无 tool_use 则 `done`。
 14. 分支，上下文占用超阈值：转 [一次上下文压缩](compaction.md)。
 15. 分支，请求出错：`executeAgentLoop` 把结果归类（上下文超长、可重试错误、余额不足、模型不可用、中断、最大轮数），orchestrator 据此调 `handleContextOverflow` / `handleTransientError` 或收尾。见 [中断与恢复](../narrator/recovery.md)。
+   - 永久性请求体拒绝在 [Agent Loop](../agent/loop.md) 即终止：SSE `invalid_state` 和 HTTP `error` 均携带原始错误说明及诊断，`executeAgentLoop` 置 `hasError`，不交给外层重试。
    - 已被既有规则准入的新 pass（例如工作区重放、held 运行接收明确输入）才会在模型调用前清旧 `hadError`、`terminalStatus` 与 `finalText`；须仍存活、持有当前 owner、未取消，并成功写回 `working`（`unlessArchived`）。后续成功不继承旧错误；后续再失败则保留这一次的错误。
    - 轮后 `injection-drain` 仅在 `hadError` 为 false 时消费注入并续跑；失败前排队的 Watch/agent 通知不是恢复授权。没有获准的新 pass 时保留失败终态；取消与 held 的停止规则不因错误清理而改变。
 16. 收尾：`run.ts:finishRun` 汇总终态、（子代理）提交交付结果、`settleStatus` 把叙述者置回 `idle`（`substatus` 为 `unread` / `error` / `interrupted` / `timeout`），释放所有权后 `afterRunRelease` 仅在允许时检查排队输入并唤醒下一轮；真实失败不自动唤醒。

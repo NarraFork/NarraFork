@@ -1177,36 +1177,42 @@ describe("message history truncation timing", () => {
 });
 
 describe("message-only checkpoint device boundaries", () => {
-	test.each([
-		"deleteMessage",
-		"deleteMessageBlocks",
-	] as const)("%s does not turn legacy local calls into remote checkpoints after a device switch", async (method) => {
-		const { narratorId, cwd } = fixture();
-		db.update(narrators).set({ defaultDeviceId: null }).where(eq(narrators.id, narratorId)).run();
-		const toolUseId = generateId();
-		const messageId = addMessage(narratorId, [{ type: "tool_use", id: toolUseId, name: "Write" }]);
-		const path = join(cwd, "legacy-local.txt");
-		writeFileSync(path, "keep local bytes\n");
-		const call = addTool(narratorId, messageId, toolUseId, path);
-		db.update(narratorToolCalls)
-			.set({ executionDeviceId: null, executionTargetsJson: null })
-			.where(eq(narratorToolCalls.id, call))
-			.run();
-		db.update(narrators)
-			.set({ defaultDeviceId: "remote-test" })
-			.where(eq(narrators.id, narratorId))
-			.run();
-		if (method === "deleteMessage")
-			await narratorService.deleteMessage(narratorId, messageId, { skipRevert: true });
-		else
-			await narratorService.deleteMessageBlocks(narratorId, [{ messageId, blockIndex: 0 }], {
-				skipRevert: true,
-			});
-		expect(
-			db.select().from(narratorToolCalls).where(eq(narratorToolCalls.narratorId, narratorId)).all(),
-		).toHaveLength(0);
-		expect(readFileSync(path, "utf8")).toBe("keep local bytes\n");
-	});
+	test.each(["deleteMessage", "deleteMessageBlocks"] as const)(
+		"%s does not turn legacy local calls into remote checkpoints after a device switch",
+		async (method) => {
+			const { narratorId, cwd } = fixture();
+			db.update(narrators).set({ defaultDeviceId: null }).where(eq(narrators.id, narratorId)).run();
+			const toolUseId = generateId();
+			const messageId = addMessage(narratorId, [
+				{ type: "tool_use", id: toolUseId, name: "Write" },
+			]);
+			const path = join(cwd, "legacy-local.txt");
+			writeFileSync(path, "keep local bytes\n");
+			const call = addTool(narratorId, messageId, toolUseId, path);
+			db.update(narratorToolCalls)
+				.set({ executionDeviceId: null, executionTargetsJson: null })
+				.where(eq(narratorToolCalls.id, call))
+				.run();
+			db.update(narrators)
+				.set({ defaultDeviceId: "remote-test" })
+				.where(eq(narrators.id, narratorId))
+				.run();
+			if (method === "deleteMessage")
+				await narratorService.deleteMessage(narratorId, messageId, { skipRevert: true });
+			else
+				await narratorService.deleteMessageBlocks(narratorId, [{ messageId, blockIndex: 0 }], {
+					skipRevert: true,
+				});
+			expect(
+				db
+					.select()
+					.from(narratorToolCalls)
+					.where(eq(narratorToolCalls.narratorId, narratorId))
+					.all(),
+			).toHaveLength(0);
+			expect(readFileSync(path, "utf8")).toBe("keep local bytes\n");
+		},
+	);
 
 	test("mixed parent and child history retains only a child's explicitly frozen remote target", async () => {
 		const { narratorId, cwd } = fixture();

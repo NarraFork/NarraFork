@@ -7,8 +7,8 @@ import {
 import {
 	MAX_REASONING_TRANSLATION_VISIBLE_TARGETS,
 	type ReasoningTranslationStatusFrame,
-	type ReasoningTranslationVisibilityTarget,
 	reasoningTranslationTargetKey,
+	type ReasoningTranslationVisibilityTarget,
 } from "@shared/reasoning-translation";
 import { nanoid } from "nanoid";
 import {

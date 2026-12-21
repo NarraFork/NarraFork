@@ -66,7 +66,7 @@ import { DELEGATION_BLOCK_TEXT } from "./outline/delegation-text";
 import { OUTLINE_EDIT_TEXT_LIMITS, processEditText } from "./outline/edit-text-runner";
 import { OUTLINE_TEXT } from "./outline/messages";
 import { OUTLINE_LIMITS, OUTLINE_TASKS_PAGE_ALIAS, type OutlineTaskJson } from "./outline/model";
-import { OUTLINE_TASKS_PAGE_TITLE, oneAtATime } from "./outline/person-tasks";
+import { oneAtATime, OUTLINE_TASKS_PAGE_TITLE } from "./outline/person-tasks";
 import {
 	addPluginTask,
 	isPersonLock,
@@ -75,9 +75,9 @@ import {
 	outlineRevisionId,
 	PLUGIN_TASK_TEXT,
 	type PluginBlockedNote,
+	pluginBlockedNoteSid,
 	PluginTaskError,
 	type PluginTaskSession,
-	pluginBlockedNoteSid,
 	readPluginBlockedNotes,
 	readTaskTexts,
 	readWaitingTasks,
@@ -99,11 +99,11 @@ import {
 	type CompiledSpecTasks,
 	compileSpecTasks,
 	parseSpecTasksDocument,
+	serializeSpecTasksDocument,
 	SpecProtectedTaskError,
 	type SpecTaskItem,
-	type SpecTaskStatus,
 	type SpecTasksDocument,
-	serializeSpecTasksDocument,
+	type SpecTaskStatus,
 } from "./spec-task-service";
 import { MAX_SPEC_FILE_CHARS } from "./spec-vfs-service";
 import { setOutlinePluginRules } from "./task-source/outline-plugin-rules";
@@ -224,13 +224,11 @@ export async function readSpecCompatList(
 
 function documentOf(entries: readonly SpecCompatEntry[]): SpecTasksDocument {
 	return {
-		tasks: entries.map(
-			(entry): SpecTaskItem => ({
-				text: entry.text,
-				status: entry.status,
-				...(entry.protected ? { protected: true as const } : {}),
-			}),
-		),
+		tasks: entries.map((entry): SpecTaskItem => ({
+			text: entry.text,
+			status: entry.status,
+			...(entry.protected ? { protected: true as const } : {}),
+		})),
 	};
 }
 
@@ -320,7 +318,7 @@ function matchItems(
  */
 async function normalizedTexts(texts: readonly string[]): Promise<string[]> {
 	const out: string[] = [];
-	for (let i = 0; i < texts.length; ) {
+	for (let i = 0; i < texts.length;) {
 		const job: string[] = [];
 		let bytes = 0;
 		for (; i < texts.length; i++) {

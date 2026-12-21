@@ -35,12 +35,7 @@ export interface RecordingFrame {
 
 /** Why a recording left the ring window and became a pinned save. */
 export type RecordingPinReason =
-	| "manual"
-	| "request"
-	| "continuous"
-	| "error"
-	| "malformed"
-	| "leak";
+	"manual" | "request" | "continuous" | "error" | "malformed" | "leak";
 
 export interface RequestRecording {
 	readonly requestId: string;

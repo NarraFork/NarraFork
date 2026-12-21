@@ -117,14 +117,12 @@ async function seed(root: string, titles: readonly string[]): Promise<Seeded> {
 		spaceId: space.id,
 		ops: [
 			{ op: "insert", tempId: "page", parent: null, content: "Work" },
-			...titles.map(
-				(title): OutlineOp => ({
-					op: "insert",
-					parent: { tempId: "page" },
-					content: title,
-					task: { status: "todo" },
-				}),
-			),
+			...titles.map((title): OutlineOp => ({
+				op: "insert",
+				parent: { tempId: "page" },
+				content: title,
+				task: { status: "todo" },
+			})),
 		],
 		...as(root),
 	});

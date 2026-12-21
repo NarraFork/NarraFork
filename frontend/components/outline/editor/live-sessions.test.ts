@@ -11,8 +11,8 @@ import {
 	liveSessionsOn,
 	releaseLiveSession,
 	retainLiveSession,
-	type SharedLiveSession,
 	setLiveSessionGraceForTests,
+	type SharedLiveSession,
 } from "./live-sessions";
 
 const LIMIT = OUTLINE_LIVE_LIMITS.sessionsPerSocket;

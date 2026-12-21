@@ -61,6 +61,7 @@ export interface InstanceSettingsState {
 	brandIconColor: string;
 	// Agent / Models
 	defaultModel: string;
+	hiddenModels: string[];
 	permissionMode: string;
 	summaryModel: string;
 	translationModel: string;
@@ -145,6 +146,7 @@ export interface UseInstanceSettingsReturn extends InstanceSettingsState, Setter
 	initialized: boolean;
 	settings: ReturnType<typeof api.getSettings> extends Promise<infer T> ? T : unknown;
 	save: () => void;
+	discard: () => void;
 	highlight: boolean;
 }
 
@@ -292,6 +294,7 @@ function makeDefaults(): InstanceSettingsState {
 		// fallback, so an unconfigured instance never displays a model the user
 		// never selected as if it were active.
 		defaultModel: "",
+		hiddenModels: [],
 		permissionMode: "bypassPermissions",
 		summaryModel: "",
 		translationModel: "__summary__",
@@ -361,6 +364,8 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 			// Use setQueryData to synchronously update the cache instead of
 			// invalidateQueries which triggers cascading refetches.
 			qc.setQueryData(["settings"], data);
+			void qc.invalidateQueries({ queryKey: ["admin", "settings"] });
+			void qc.invalidateQueries({ queryKey: ["settings-runtime"] });
 			void qc.invalidateQueries({ queryKey: PROJECT_DIR_STATUS_QUERY_KEY });
 			// Drop stale recommendations and cancel in-flight checks, not prepared binaries/status.
 			void qc.resetQueries({ queryKey: ["update-check"] });
@@ -396,6 +401,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				brandName: settings.branding?.name ?? "",
 				brandIconColor: settings.branding?.iconColor ?? DEFAULT_BRAND_ICON_COLOR,
 				...readInstanceModelRefs(settings.agent),
+				hiddenModels: settings.agent?.hiddenModels ?? [],
 				permissionMode: settings.agent?.defaultPermissionMode ?? "default",
 				defaultNarratorVisibility: settings.agent?.defaultNarratorVisibility ?? "auto",
 				defaultNarratorWriteAudience: settings.agent?.defaultNarratorWriteAudience ?? "auto",
@@ -468,6 +474,30 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 			setInitialized(true);
 		}
 	}, [settings, initialized]);
+
+	// The provider page shares this layout, but has its own save operation. Refresh model
+	// references it may have migrated and visibility it may have edited, never a pending draft.
+	useEffect(() => {
+		if (!initialized || !settings?.agent) return;
+		const fromServer = {
+			...readInstanceModelRefs(settings.agent),
+			hiddenModels: settings.agent.hiddenModels ?? [],
+		};
+		const base = serverSnapshot.current;
+		const changed = (Object.keys(fromServer) as Array<keyof typeof fromServer>).filter(
+			(key) => JSON.stringify(fromServer[key]) !== JSON.stringify(base[key]),
+		);
+		if (!changed.length) return;
+		serverSnapshot.current = { ...base, ...fromServer };
+		setState((previous) => {
+			const next = { ...previous };
+			for (const key of changed) {
+				if (JSON.stringify(previous[key]) === JSON.stringify(base[key]))
+					Object.assign(next, { [key]: fromServer[key] });
+			}
+			return next;
+		});
+	}, [initialized, settings]);
 
 	const isDirty = useMemo(() => {
 		if (!initialized) return false;
@@ -544,6 +574,10 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				},
 				agent: {
 					defaultModel: state.defaultModel,
+					...(JSON.stringify(state.hiddenModels) !==
+					JSON.stringify(serverSnapshot.current.hiddenModels)
+						? { hiddenModels: state.hiddenModels }
+						: {}),
 					defaultPermissionMode: state.permissionMode,
 					summaryModel: state.summaryModel,
 					translationModel: state.translationModel,
@@ -586,13 +620,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					// Sending undefined instead would be omitted by JSON.stringify and
 					// the previous value would survive the patch merge.
 					defaultReasoningEffort: state.agentDefaultReasoningEffort as
-						| "none"
-						| "low"
-						| "medium"
-						| "high"
-						| "xhigh"
-						| "max"
-						| "",
+						"none" | "low" | "medium" | "high" | "xhigh" | "max" | "",
 					// Blank patterns are dropped so an empty row left in the editor
 					// cannot become a rule that matches every model.
 					reasoningEffortBlocklist: state.reasoningEffortBlocklist.filter((r) => r.pattern.trim()),
@@ -686,6 +714,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 		initialized,
 		settings,
 		save,
+		discard: () => setState(serverSnapshot.current),
 		highlight,
 	} as unknown as UseInstanceSettingsReturn;
 }
@@ -695,6 +724,11 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 const InstanceSettingsContext = createContext<UseInstanceSettingsReturn | null>(null);
 
 export const InstanceSettingsProvider = InstanceSettingsContext.Provider;
+
+/** The standalone provider manager may not be inside the settings layout. */
+export function useOptionalInstanceSettings() {
+	return useContext(InstanceSettingsContext);
+}
 
 /**
  * Consume the shared instance settings from the nearest Provider.

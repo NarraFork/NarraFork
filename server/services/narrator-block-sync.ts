@@ -34,11 +34,11 @@ import type { DecodableMessage } from "@shared/narrator-blocks/decode";
 import {
 	adoptedLedger,
 	blockAssets,
-	type PlanLedgerRow,
-	type PlannedBlock,
 	parseStored as parse,
 	planBlock,
 	planEnvelopeBlocks,
+	type PlanLedgerRow,
+	type PlannedBlock,
 	splitPlannedEnvelope,
 } from "@shared/narrator-blocks/plan";
 import {
@@ -792,17 +792,21 @@ const LEDGER_COLUMNS = `id, tool_use_id AS toolUseId, tool_name AS toolName,
 export function isEnvelopeHistoryProtected(messageId: string): boolean {
 	if (database.activeDatabaseBackend !== "sqlite") return false;
 	return !!database.sqlite
-		.prepare(`SELECT 1 FROM narrator_messages WHERE id = ? AND (
+		.prepare(
+			`SELECT 1 FROM narrator_messages WHERE id = ? AND (
 		instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0 OR
-		instr(substr(content_json, 1, 256), '"historyToolsSuppressed":true') > 0)`)
+		instr(substr(content_json, 1, 256), '"historyToolsSuppressed":true') > 0)`,
+		)
 		.get(messageId);
 }
 
 export function isEnvelopeHistoryCleared(messageId: string): boolean {
 	if (database.activeDatabaseBackend !== "sqlite") return false;
 	return !!database.sqlite
-		.prepare(`SELECT 1 FROM narrator_messages WHERE id = ?
-		AND instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0`)
+		.prepare(
+			`SELECT 1 FROM narrator_messages WHERE id = ?
+		AND instr(substr(content_json, 1, 256), '"historyClearVersion":1') > 0`,
+		)
 		.get(messageId);
 }
 
@@ -1312,8 +1316,7 @@ function syncQueuedEnvelope(messageId: string): void {
 			 FROM narrator_messages WHERE id = ?`,
 		)
 		.get(messageId) as
-		| (EnvelopeRow & { syncedHash: string | null; contentJson: string | null })
-		| null;
+		(EnvelopeRow & { syncedHash: string | null; contentJson: string | null }) | null;
 	if (!row || row.bodyFormat !== 2) {
 		syncEnvelope(messageId);
 		return;
@@ -1680,9 +1683,11 @@ export function patchEnvelopeState(
 					cleared: number;
 				},
 				[string]
-			>(`SELECT tool_use_id AS toolUseId, (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
+			>(
+				`SELECT tool_use_id AS toolUseId, (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
 			FROM narrator_tool_calls WHERE message_id = ? AND is_internal = 0
-			ORDER BY tool_use_id, execution_attempt, created_at, id LIMIT 1025`)
+			ORDER BY tool_use_id, execution_attempt, created_at, id LIMIT 1025`,
+			)
 			.all(messageId);
 		if (calls.length > 1024) return false;
 		const cleared = new Set(

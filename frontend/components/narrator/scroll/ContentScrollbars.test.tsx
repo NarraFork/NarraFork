@@ -6,8 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ContentViewportSnapshot } from "./AutoFollowScroll";
 import {
 	type ContentScrollbarAxis,
-	ContentScrollbars,
 	contentScrollbarGeometry,
+	ContentScrollbars,
 } from "./ContentScrollbars";
 
 const initial: ContentViewportSnapshot = {
@@ -142,7 +142,7 @@ function mount(snapshot = initial) {
 		parentRenders++;
 		// This container only observes propagation; it is not a scrolling/geometry stub.
 		return (
-			// biome-ignore lint/a11y/noStaticElementInteractions: the fixture observes bubbling, not a user-facing control
+			// the fixture observes bubbling, not a user-facing control
 			<div
 				onPointerDown={() => {
 					parentPointers++;

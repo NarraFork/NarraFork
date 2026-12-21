@@ -25,8 +25,7 @@ export function BrokenModelMigrationHost() {
 		const handle = (event: Event) => {
 			if (!isAdmin || dismissedRef.current) return;
 			const detail = (event as CustomEvent).detail as
-				| { totalBroken?: number; totalSuspect?: number }
-				| undefined;
+				{ totalBroken?: number; totalSuspect?: number } | undefined;
 			// Only interrupt for definite breakage. A merely-uncatalogued model may still
 			// work, so it must not raise a modal on its own.
 			if (!detail?.totalBroken) return;

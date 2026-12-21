@@ -54,6 +54,25 @@ describe("block identity/revision handoff projection", () => {
 			messageBody(projectStreamingMessage(afterFirst, [message([tool("t1"), tool("t2")])])),
 		).toEqual([text("r1", 1)]);
 	});
+	it("a namesake across turns/child pages or on another ledger does not retire a live tool", () => {
+		const streaming = live([tool("same")]);
+		const old = message([{ ...tool("same"), tcId: "old" }], "a");
+		const interjection = message([], "u", { role: "user" });
+		expect(projectStreamingMessage(streaming, [old, interjection])).toBe(streaming);
+		expect(projectStreamingMessage(streaming, [{ ...old, parentToolUseId: "agent" }])).toBe(
+			streaming,
+		);
+		streaming.toolCalls = [{ toolUseId: "same", toolName: "Read", id: "new", executionAttempt: 2 }];
+		const recent = message([{ ...tool("same"), tcId: "new", executionAttempt: 2 }], "b");
+		expect(projectStreamingMessage(streaming, [old])).toBe(streaming);
+		expect(
+			projectStreamingMessage(streaming, [
+				message([{ ...tool("same"), tcId: "new", executionAttempt: 1 }]),
+			]),
+		).toBe(streaming);
+		expect(projectStreamingMessage(streaming, [old, recent, interjection])).toBeNull();
+	});
+
 	it("committed revision wins even when citation cleaning changed its text", () => {
 		expect(
 			projectStreamingMessage(live([text("b", 3, "RAW marker")], 0), [

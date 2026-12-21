@@ -41,9 +41,8 @@ integration(
 						appendToolChange: async () => {},
 					},
 				}));
-				const { toolLoadingEpochOf, reconcileEpoch } = await import(
-					"../../../server/services/narrator-epochs"
-				);
+				const { toolLoadingEpochOf, reconcileEpoch } =
+					await import("../../../server/services/narrator-epochs");
 				await client.db.insert(narrators).values({
 					id: "epoch-pg",
 					createdAt: "2024-01-01T00:00:00.000Z",

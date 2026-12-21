@@ -1,12 +1,10 @@
-import { readQuery } from "../db/worker-read";
+import { db } from "@server/db";
 /**
  * Source events → bounded activity projections. This consumer is independent of
  * WebSocket delivery: a missing socket must not prevent durable history.
  * Failures are logged without rolling back the source write. Human Attention
  * remains authoritative for decisions even if an activity projection is lost.
  */
-
-import { db } from "@server/db";
 import {
 	chatMessages,
 	chatRoomMembers,
@@ -26,6 +24,7 @@ import {
 	type NotificationLink,
 } from "@shared/notification-center";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { readQuery } from "../db/worker-read";
 import { botDisplayName, CHAT_MEMBER_FANOUT_LIMIT } from "./chat-service";
 import {
 	canReadNarrator,

@@ -8,8 +8,8 @@ import { Hono } from "hono";
 import { buildAppErrorResponse } from "../../lib/app-error-response";
 import { freezeExecutorArtifact, resetExecutorManifestCache } from "../../lib/executor-binaries";
 import {
-	type IssueExecutorTicketOptions,
 	issueExecutorTicket as issueRawTicket,
+	type IssueExecutorTicketOptions,
 	resetExecutorTickets,
 } from "../../lib/executor-bootstrap-ticket";
 import { settings } from "../../lib/settings";

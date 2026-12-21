@@ -2,7 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useQueryClient } from "@tanstack/react-query";
 import type { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { copyTextToClipboard } from "../../../lib/clipboard";
 import {
 	formatRevertFailure,
@@ -12,6 +12,7 @@ import {
 } from "../../../lib/revert-result";
 import { handleRegistry } from "../content/ContentViewer";
 import { blockTargetOf } from "../message/block-target";
+import type { MessageListHandle } from "../message/message-list-handle";
 import {
 	BLOCK_ID_ATTR,
 	collectSelectedText,
@@ -21,7 +22,6 @@ import {
 	resolveSelectedBlockMeta,
 	resolveSelectedMessageIds,
 } from "../message/MessageSelectionCtx";
-import type { MessageListHandle } from "../message/message-list-handle";
 import {
 	getGlobalCloseSwipe,
 	setGlobalOnSelectionRange,
@@ -245,7 +245,7 @@ export function useMessageSelection(options: UseMessageSelectionOptions) {
 	}, [selectionMode, toggleBlock]);
 
 	// Clear selection when narrator changes
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is intentionally a dependency to reset selection on narrator switch
+	// narratorId is intentionally a dependency to reset selection on narrator switch
 	useEffect(() => {
 		exitSelection();
 	}, [narratorId, exitSelection]);

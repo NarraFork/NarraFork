@@ -20,9 +20,7 @@
 export type StartupRecoveryStatus = "recovering" | "ready" | "failed";
 
 export type StartupRecoveryState =
-	| { status: "recovering" }
-	| { status: "ready" }
-	| { status: "failed"; error: string };
+	{ status: "recovering" } | { status: "ready" } | { status: "failed"; error: string };
 
 export type StartupRecoveryResult = { ok: true } | { ok: false; error: string };
 

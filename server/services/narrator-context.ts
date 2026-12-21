@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { type SummaryRetryInfo, summaryGenerate } from "../lib/agent";
+import { summaryGenerate, type SummaryRetryInfo } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
+	type CachedPrefixForkResult,
 	runCachedPrefixFork,
 	selectMessagesAfterCachedPrefix,
 } from "../lib/agent/cached-prefix-fork";
@@ -334,6 +335,33 @@ function primaryCompactFit(
 	};
 }
 
+/** A text-only fork's output may include hidden reasoning. Never charge it to the
+ * next prompt or use the fork's own input occupancy as the size of its summary. */
+function primarySummaryTokens(anchor: CachedPrefixForkAnchor, result: CachedPrefixForkResult) {
+	const completion = result.usage?.completionTokens;
+	const reasoning = result.usage?.reasoningTokens;
+	if (completion == null || !Number.isSafeInteger(completion) || completion <= 0) return;
+	if (!result.reasoning && (reasoning == null || reasoning === 0)) return completion;
+	// Only the adapter knows the wire protocol behind a routed model. Missing or
+	// ambiguous counters leave the summary on the same character ratio as the tail.
+	try {
+		const protocol = anchor.adapter.toolLoadingTarget?.(anchor.params.model)?.protocol;
+		if (protocol === "gemini-compatible") return completion; // candidates exclude thoughts
+		if (protocol !== "openai-responses" && protocol !== "completions-compatible") return;
+		if (
+			reasoning == null ||
+			!Number.isSafeInteger(reasoning) ||
+			reasoning <= 0 ||
+			reasoning >= completion
+		)
+			return;
+		return completion - reasoning;
+	} catch {
+		// Optional protocol metadata must not turn a completed summary into a retry.
+		return undefined;
+	}
+}
+
 // ── Compact summary generation ────────────────────────────────────────────────
 
 export const narratorContext = {
@@ -426,6 +454,7 @@ export const narratorContext = {
 	): Promise<{
 		summary: string;
 		model: string;
+		summaryTokens?: number;
 		contextPercent?: number;
 	} | null> {
 		const { anchor, signal } = options;
@@ -550,7 +579,12 @@ export const narratorContext = {
 					throw new Error("Compact primary model returned empty output");
 				}
 				hooks?.onRequestSuccess?.();
-				return { summary: result.text, model: result.model, contextPercent: result.contextPercent };
+				return {
+					summary: result.text,
+					model: result.model,
+					contextPercent: result.contextPercent,
+					summaryTokens: primarySummaryTokens(anchor, result),
+				};
 			} catch (failure) {
 				const err = requestSignal?.aborted && !signal?.aborted ? requestSignal.reason : failure;
 				if ((err instanceof Error && err.name === "AbortError") || signal?.aborted) throw err;

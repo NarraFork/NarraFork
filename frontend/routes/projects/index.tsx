@@ -1,6 +1,6 @@
 import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
-import { ProjectListCard } from "@frontend/components/project/ProjectListCard";
 import { sortProjects } from "@frontend/components/project/project-page-model";
+import { ProjectListCard } from "@frontend/components/project/ProjectListCard";
 import {
 	Alert,
 	Button,
@@ -153,7 +153,7 @@ function ProjectListPage() {
 		}
 		if (hasError) return;
 
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const data: Record<string, any> = {
 			name: name.trim(),
 			repoMode,
@@ -199,7 +199,7 @@ function ProjectListPage() {
 	const sortedProjects = useMemo(
 		() =>
 			sortProjects(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				filteredProjects.map((project: any) => ({ ...project, id: String(project.id) })),
 				summaryMap,
 			),

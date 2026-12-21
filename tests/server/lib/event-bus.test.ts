@@ -12,9 +12,9 @@ describe("eventBus", () => {
 	it("delivers typed events to subscribers", () => {
 		const received: NarraForkEvent[] = [];
 		const handler = (e: NarraForkEvent) => received.push(e);
-		// biome-ignore lint/suspicious/noExplicitAny: test utility cast
+		// test utility cast
 		eventBus.on("terminal:created", handler as any);
-		// biome-ignore lint/suspicious/noExplicitAny: test utility cast
+		// test utility cast
 		handlers.push(() => eventBus.off("terminal:created", handler as any));
 
 		eventBus.emit({ type: "terminal:created", terminalId: "t1", narratorId: "n1" });
@@ -25,9 +25,9 @@ describe("eventBus", () => {
 	it("does not deliver events of other types", () => {
 		const received: NarraForkEvent[] = [];
 		const handler = (e: NarraForkEvent) => received.push(e);
-		// biome-ignore lint/suspicious/noExplicitAny: test utility cast
+		// test utility cast
 		eventBus.on("terminal:exited", handler as any);
-		// biome-ignore lint/suspicious/noExplicitAny: test utility cast
+		// test utility cast
 		handlers.push(() => eventBus.off("terminal:exited", handler as any));
 
 		eventBus.emit({ type: "terminal:created", terminalId: "t1", narratorId: "n1" });

@@ -183,7 +183,7 @@ function runScript(script: DragScript, rebuildBlocksMs = REBUILD_BLOCKS_MS): Run
 			continue;
 		}
 		clock = Math.max(clock, nextChangeAt);
-		for (let pending = script.changes[index]; pending && pending.at <= clock; ) {
+		for (let pending = script.changes[index]; pending && pending.at <= clock;) {
 			nodeWidth = pending.width;
 			index++;
 			pending = script.changes[index];

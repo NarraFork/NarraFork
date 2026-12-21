@@ -21,7 +21,12 @@ import { ProviderRpcError } from "@server/services/plugin-provider-rpc";
 import type { NativeMediaInput } from "@shared/media-attachments";
 import { parseModelId } from "@shared/model-id";
 import { hasCredentialBoundReasoning } from "@shared/reasoning-credentials";
-import { normalizeLegacyUltra } from "@shared/reasoning-effort";
+import {
+	localReasoningEffort,
+	normalizeLegacyUltra,
+	REASONING_EFFORT_VALUES,
+} from "@shared/reasoning-effort";
+import { getEffectiveModelProfile } from "../model-catalog";
 import { redactNativeMediaForDump, visitNativeMedia } from "./native-media";
 import { type NeutralTurn, projectHistory, type ResolvedImage } from "./projection";
 import type {
@@ -33,6 +38,7 @@ import type {
 	ParsedStreamEvent,
 	ProviderAdapter,
 } from "./provider";
+import { resolveMetadataReasoning } from "./provider-model-metadata";
 import {
 	BoundedUtf8Capture,
 	collectSecretConfigValues,
@@ -49,6 +55,26 @@ import type {
 	ResolvedToolDefinition,
 } from "./types";
 import { orderUserContent } from "./user-content-order";
+
+/** Keep the existing RPC ladder; only a local correction overrides the plugin's own policy. */
+function pluginReasoningEffort(model: string, requested: ChatParams["reasoningEffort"]) {
+	const profile = getEffectiveModelProfile(model);
+	const { provenance } = profile.card;
+	const local = localReasoningEffort(
+		profile.reasoning.defaultLevel,
+		provenance.default_reasoning_effort?.layer,
+	);
+	if (
+		!local &&
+		!provenance.reasoning_effort_levels?.layer.startsWith("local-") &&
+		!provenance.can_disable_reasoning?.layer.startsWith("local-")
+	)
+		return normalizeLegacyUltra(requested);
+	const desired = requested ?? local;
+	if (!desired) return undefined;
+	const effort = resolveMetadataReasoning(profile, desired, model);
+	return REASONING_EFFORT_VALUES.find((level) => level === effort);
+}
 
 type ProviderUsage = NonNullable<Extract<ProviderStreamEvent, { type: "usage" }>["usage"]>;
 
@@ -141,13 +167,11 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 	}
 
 	formatTools(tools: ResolvedToolDefinition[]): unknown[] {
-		return tools.map(
-			(tool): ProviderToolDefinition => ({
-				name: tool.name,
-				description: tool.description,
-				inputSchema: cloneJson(resolveToolJsonSchema(tool) as JsonObject),
-			}),
-		);
+		return tools.map((tool): ProviderToolDefinition => ({
+			name: tool.name,
+			description: tool.description,
+			inputSchema: cloneJson(resolveToolJsonSchema(tool) as JsonObject),
+		}));
 	}
 
 	async buildHistory(
@@ -185,9 +209,8 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 						item.text,
 						item.images.flatMap((resolved) => (resolved ? [resolved] : [])),
 						"after",
-					).map(
-						(part): ProviderContentBlock =>
-							part.type === "text" ? { type: "text", text: part.text } : image(part.image),
+					).map((part): ProviderContentBlock =>
+						part.type === "text" ? { type: "text", text: part.text } : image(part.image),
 					);
 					content.push(...(item.media ?? []).map(canonicalNativeMedia));
 					if (content.length) history.push({ role: "user", content });
@@ -770,6 +793,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 		for (const media of currentMedia) this.assertNativeMedia(media.type, params.model);
 		for (const message of history) this.assertMediaBlocks(message.content, params.model);
 		this.assertMediaBlocks(toolResults, params.model);
+		const reasoningEffort = pluginReasoningEffort(params.model, params.reasoningEffort);
 		return {
 			...(await this.baseParams(params.model)),
 			conversation: {
@@ -803,12 +827,10 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 					toolResults,
 				},
 				tools: canonicalTools(params.tools),
-				...(params.reasoningEffort || params.serviceTier || params.metadata
+				...(reasoningEffort || params.serviceTier || params.metadata
 					? {
 							options: {
-								...(params.reasoningEffort
-									? { reasoningEffort: normalizeLegacyUltra(params.reasoningEffort) }
-									: {}),
+								...(reasoningEffort ? { reasoningEffort } : {}),
 								...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
 								...(params.metadata ? { metadata: safeJsonObject(params.metadata) } : {}),
 							},
@@ -850,13 +872,12 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 		options?: GenerateOptions;
 	}): Promise<GenerateMetaResult> {
 		if (input.options?.signal?.aborted) throw createAbortError(input.options.signal.reason);
+		const reasoningEffort = pluginReasoningEffort(input.model, input.options?.reasoningEffort);
 		const operation = await this.rpc.generate(
 			{
 				...(await this.baseParams(input.model)),
 				request: cloneJson(input.request),
-				...(input.options?.reasoningEffort
-					? { options: { reasoningEffort: normalizeLegacyUltra(input.options.reasoningEffort) } }
-					: {}),
+				...(reasoningEffort ? { options: { reasoningEffort } } : {}),
 			},
 			{ signal: input.options?.signal },
 		);

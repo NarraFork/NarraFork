@@ -8,8 +8,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { getFilePreviewType } from "../file-panel/FilePreviewModal";
-import { fileViewerUsesText } from "./FileViewerContent";
 import { availableModes, isDocumentPath, isLegacyDocumentPath } from "./file-viewer-modes";
+import { fileViewerUsesText } from "./FileViewerContent";
 
 describe("document classification", () => {
 	test("routes Word files away from the text preview", () => {

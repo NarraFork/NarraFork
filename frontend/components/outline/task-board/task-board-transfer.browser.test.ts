@@ -61,9 +61,8 @@ const { generateId } = await import("../../../../server/lib/id");
 const { settings } = await import("../../../../server/lib/settings");
 const { outlineRoutes } = await import("../../../../server/routes/outline");
 const { closeNarrator } = await import("../../../../server/services/narrator-session");
-const { closePrefixSnapshotStore } = await import(
-	"../../../../server/services/narrator-prefix-snapshots"
-);
+const { closePrefixSnapshotStore } =
+	await import("../../../../server/services/narrator-prefix-snapshots");
 const { ensureProjectSpace } = await import("../../../../server/services/outline/spaces");
 const { outlineStore } = await import("../../../../server/services/outline/store");
 const { OUTLINE_TEAM_SOURCE, settleOutlineTeamEventsForTests, startOutlineTeamEvents } =

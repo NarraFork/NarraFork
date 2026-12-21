@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createTwoFilesPatch } from "diff";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	GIT_STAGING_UNASSIGNED_LIST_ID,
 	type GitStagingAction,
 	type GitStagingActionResult,
@@ -11,7 +11,6 @@ import {
 	type GitStagingFilesPage,
 	type GitStagingStatsBuckets,
 	type GitStagingSummary,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import type { GitStatusFilterChar } from "../../shared/git-status-page";
 import { commitChangelist, recoverChangelistCommit } from "./git-changelist-commit";
@@ -33,6 +32,7 @@ import {
 	ChangelistStore,
 	type StoredFile,
 } from "./git-changelist-store";
+import { GitStagingDiffProcess } from "./git-staging-diff-process";
 import { GitStagingKernelError } from "./git-staging-process";
 import { projectGitStagingPage } from "./git-staging-stats";
 import { projectGitStagingUnitDiff } from "./git-staging-unit-diff";
@@ -452,18 +452,19 @@ export class IndependentGitStagingKernel {
 			let selected: string | undefined;
 			if (file.ownership) {
 				selected = materializeTextOwnership(file.ownership, { groupIds: [listId] });
-				const rendered = createTwoFilesPatch(
-					file.basePath,
-					file.path,
-					file.ownership.baseText,
-					selected,
-					"HEAD",
-					listId,
-					{ context: 3, timeout: 500, maxEditLength: 20_000 },
-				);
-				if (rendered === undefined)
-					throw fail("GIT_STAGING_LIMIT", "The display diff exceeded its computation budget");
-				diff = rendered;
+				const worker = new GitStagingDiffProcess(this.signal);
+				try {
+					diff = await worker.run(
+						"preview",
+						file.ownership.baseText,
+						selected,
+						file.basePath,
+						file.path,
+						listId,
+					);
+				} finally {
+					await worker.close();
+				}
 			} else
 				diff = `${units[0].kind} change: ${file.basePath === file.path ? file.path : `${file.basePath} → ${file.path}`}\n`;
 			const response: GitStagingDiff = {

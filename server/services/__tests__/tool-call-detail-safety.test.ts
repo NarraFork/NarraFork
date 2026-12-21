@@ -470,9 +470,15 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 						...(source !== "parent" ? { parentToolUseId: parent.toolUseId } : {}),
 					});
 			});
-			await expect(
-				narratorService.getPretextDocumentPage(own.id, { limit: 1 }),
-			).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+			const page = await narratorService.getPretextDocumentPage(own.id, { limit: 1 });
+			expect(page.messages).toHaveLength(1);
+			expect(page.messages[0]).toMatchObject({
+				historyFallback: { reason: "budget" },
+				contentJson: [],
+				toolCalls: [],
+				children: [],
+			});
+			expect(JSON.stringify(page)).not.toContain("allowed output");
 			await expect(
 				narratorService.getMessagesAfter(own.id, { parentLastMessageId: parent.messageId }),
 			).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
@@ -556,9 +562,16 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 				tool(owner.id, `owner-budget-${index}`, { parentToolUseId: parent.toolUseId });
 			}
 		});
-		await expect(
-			narratorService.getPretextDocumentPage(own.id, { limit: 1 }),
-		).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+		const page = await narratorService.getPretextDocumentPage(own.id, { limit: 1 });
+		expect(page.messages).toHaveLength(1);
+		expect(page.messages[0]).toMatchObject({
+			id: parent.messageId,
+			historyFallback: { reason: "budget" },
+			contentJson: [],
+			toolCalls: [],
+			children: [],
+		});
+		expect(JSON.stringify(page)).not.toContain("subagentNarratorId");
 		await expect(
 			narratorService.getMessagesAfter(own.id, {
 				parentLastMessageId: parent.messageId,
@@ -594,9 +607,10 @@ describe("outbound aggregation positive scope and metadata budgets", () => {
 			"UPDATE narrator_tool_calls SET input_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE id = ?",
 			[4 * 1024 * 1024 + 1, inline.id],
 		);
-		await expect(
-			narratorService.getPretextDocumentPage(own.id, { limit: 20 }),
-		).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+		const page = await narratorService.getPretextDocumentPage(own.id, { limit: 20 });
+		expect(page.messages[0].children[0]).toMatchObject({ id: inline.messageId });
+		expect(JSON.stringify(page)).toContain('"_truncated":true');
+		expect(JSON.stringify(page).length).toBeLessThan(50_000);
 	});
 });
 

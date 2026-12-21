@@ -32,12 +32,7 @@ export interface GitStagingCapability {
 }
 
 export type GitStagingState =
-	| "uninitialized"
-	| "ready"
-	| "stale"
-	| "incomplete"
-	| "conflict"
-	| "recovering";
+	"uninitialized" | "ready" | "stale" | "incomplete" | "conflict" | "recovering";
 
 export interface GitStagingVersion {
 	generation: number;
@@ -72,9 +67,7 @@ export interface GitStagingSummary extends GitStagingVersion {
 
 /** Binary and gitlink changes have no source-code line count. */
 export type GitStagingFileStats =
-	| { kind: "text"; added: number; removed: number }
-	| { kind: "binary" }
-	| { kind: "gitlink" };
+	{ kind: "text"; added: number; removed: number } | { kind: "binary" } | { kind: "gitlink" };
 
 export type GitStagingStatsStatus = "A" | "M" | "D" | "R" | "C" | "T" | "U" | "X" | "B";
 
@@ -118,14 +111,7 @@ export interface GitStagingFilesPage extends GitStagingVersion {
 }
 
 export type GitStagingUnitKind =
-	| "text"
-	| "binary"
-	| "symlink"
-	| "gitlink"
-	| "mode"
-	| "create"
-	| "delete"
-	| "rename";
+	"text" | "binary" | "symlink" | "gitlink" | "mode" | "create" | "delete" | "rename";
 
 /** Backend identities and half-open line ranges; display hunks are never write requests. */
 export interface GitStagingUnit {

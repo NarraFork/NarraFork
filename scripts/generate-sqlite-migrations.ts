@@ -255,21 +255,22 @@ async function generateLocked(
 	};
 	let current = journalOf(readBounded(journalPath, 1024 * 1024));
 	if (pending.phase === "started" && JSON.stringify(current) === JSON.stringify(pending.baseline)) {
-		const result = await (options.runGenerate
-			? options.runGenerate(root, kitArgs(args))
-			: safeSpawn({
-					cmd: [
-						"bunx",
-						"drizzle-kit",
-						"generate",
-						"--config",
-						resolve(root, "drizzle.config.ts"),
-						...kitArgs(args),
-					],
-					cwd: root,
-					timeout: 60_000,
-					maxOutputBytes: 256 * 1024,
-				})
+		const result = await (
+			options.runGenerate
+				? options.runGenerate(root, kitArgs(args))
+				: safeSpawn({
+						cmd: [
+							"bunx",
+							"drizzle-kit",
+							"generate",
+							"--config",
+							resolve(root, "drizzle.config.ts"),
+							...kitArgs(args),
+						],
+						cwd: root,
+						timeout: 60_000,
+						maxOutputBytes: 256 * 1024,
+					})
 		).catch((cause) => {
 			captureChildArtifacts();
 			throw cause;

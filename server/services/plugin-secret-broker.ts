@@ -33,8 +33,7 @@ export interface PluginSecretScope {
 }
 
 export type PluginSecretScopeInput =
-	| PluginSecretScope
-	| { scopeType: PluginSecretScopeType; scopeId?: string };
+	PluginSecretScope | { scopeType: PluginSecretScopeType; scopeId?: string };
 
 export type SecretProviderValue = string | Uint8Array;
 

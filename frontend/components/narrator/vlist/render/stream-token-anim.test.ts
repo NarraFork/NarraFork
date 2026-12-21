@@ -7,16 +7,16 @@ import {
 	DEFAULT_STREAM_ANIM_DURATION_MS,
 	graphemeAnimAge,
 	MAX_STREAM_ANIM_DURATION_MS,
+	segmentGraphemes,
+	setStreamAnimDurationMs,
+	splitFragmentForAnim,
 	STREAM_ANIM_DELAY_QUANTUM_MS,
 	STREAM_ANIM_MAX_APPEND,
 	STREAM_ANIM_MAX_KEYS,
 	STREAM_ANIM_MAX_LIVE_SPANS,
-	StreamAnimStore,
-	segmentGraphemes,
-	setStreamAnimDurationMs,
-	splitFragmentForAnim,
 	streamAnimDelayQuantumMs,
 	streamAnimDurationMs,
+	StreamAnimStore,
 } from "./stream-token-anim";
 
 // The duration is module state now, so any test that changes it must put it back

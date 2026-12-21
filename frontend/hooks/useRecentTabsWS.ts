@@ -333,7 +333,7 @@ export function useRecentTabsWS(
 		};
 	}, [applyQuestionChange, scope]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: idsKey is the stable serialization
+	// idsKey is the stable serialization
 	useEffect(() => {
 		const desired = new Set(narratorIds);
 		narratorIdSetRef.current = desired;

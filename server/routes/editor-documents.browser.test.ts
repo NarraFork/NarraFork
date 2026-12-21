@@ -510,9 +510,8 @@ browserTest.each([false, true, "cache", "draft", "remote"] as const)(
 						return;
 					}
 					if (hostGate === "draft") {
-						const { editorDraftBrowserAcceptance } = await import(
-							"./editor-draft-browser-acceptance"
-						);
+						const { editorDraftBrowserAcceptance } =
+							await import("./editor-draft-browser-acceptance");
 						await bounded(
 							editorDraftBrowserAcceptance(page, {
 								path,
@@ -550,9 +549,8 @@ browserTest.each([false, true, "cache", "draft", "remote"] as const)(
 						return;
 					}
 					if (hostGate === "cache") {
-						const { editorCacheBrowserAcceptance } = await import(
-							"./editor-cache-browser-acceptance"
-						);
+						const { editorCacheBrowserAcceptance } =
+							await import("./editor-cache-browser-acceptance");
 						await bounded(
 							editorCacheBrowserAcceptance(
 								page,

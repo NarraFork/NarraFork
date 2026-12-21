@@ -352,12 +352,9 @@ describe("new center integration", () => {
 		).toContain("pending items");
 		await clickElement('[data-testid="notification-bell"]');
 		// The Drawer can render before its nested lazy inbox has committed.
-		await waitForDom(
-			() =>
-				!!document.querySelector('[data-attention-id="permission"]') &&
-				!!document.querySelector('[data-attention-id="question"]'),
-			"the permission and question attention rows",
-		);
+		await waitForDom(() => !!document.querySelector("[data-attention-project]"), "pending project");
+		expect(document.querySelectorAll("[data-attention-project]")).toHaveLength(1);
+		await clickText(navEn.attention.details);
 		expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 		expect(
 			[...document.querySelectorAll("[data-attention-id]")].map((row) =>
@@ -375,6 +372,47 @@ describe("new center integration", () => {
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 	});
 
+	test("groups deduplicated project items across empty ACL pages and requires another batch after four", async () => {
+		const project = { projectId: "project", projectName: "Atlas" };
+		const first = { ...pendingItem("one"), ...project };
+		const second = { ...pendingItem("two", true), ...project };
+		const seen: (string | undefined)[] = [];
+		api.getHumanAttention = async ({ cursor } = {}) => {
+			seen.push(cursor);
+			if (!cursor) return { items: [], nextCursor: "p2" };
+			if (cursor === "p2") return { items: [first], nextCursor: "p3" };
+			if (cursor === "p3") return { items: [], nextCursor: "p4" };
+			if (cursor === "p4") return { items: [first, second], nextCursor: "p5" };
+			return {
+				items: [{ ...first, id: "new", projectId: "new", projectName: "Cloud" }],
+				nextCursor: null,
+			};
+		};
+		await renderWithProviders(
+			<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />,
+		);
+		await waitForDom(
+			() =>
+				document.querySelector('[data-attention-project="project"]')?.textContent?.includes("2+") ??
+				false,
+			"project lower bound",
+		);
+		expect(seen).not.toContain("p5");
+		await clickText(navEn.attention.questions);
+		expect(document.querySelector('[data-attention-project="project"]')?.textContent).toContain(
+			second.summary,
+		);
+		await clickText(navEn.attention.waiting);
+		expect(document.body.textContent).not.toContain(navEn.attention.noResults);
+		await clickText(narratorEn.humanAttentionLoadMore);
+		await waitForDom(
+			() => !!document.body.textContent?.includes(navEn.attention.noResults),
+			"final filtered empty state",
+		);
+		await clickText(navEn.attention.all);
+		expect(document.querySelectorAll("[data-attention-project]")).toHaveLength(2);
+		expect(document.body.textContent).not.toContain(navEn.attention.partial);
+	});
 	test("0+ pending lower bound opens loadable empty candidate page", async () => {
 		attentionPayload = { items: [], nextCursor: "candidate-next" };
 		await renderWithProviders(<NotificationBell />);
@@ -433,7 +471,7 @@ describe("new center integration", () => {
 			navEn.notificationMarkReadFailed,
 		);
 		await clickText(navEn.notificationTabAttention);
-		expect(document.querySelector('[data-attention-id="still-pending"]')).not.toBeNull();
+		expect(textOf("[data-attention-start]")).toContain("Review still-pending");
 		expect(document.querySelector('[data-testid="notification-mark-all-read"]')).toBeNull();
 	});
 
@@ -549,11 +587,15 @@ describe("new center integration", () => {
 	});
 
 	test("English and Chinese notification keys stay symmetric", () => {
-		const keys = (object: Record<string, string>) =>
+		const keys = (object: Record<string, unknown>) =>
 			Object.keys(object)
 				.filter((key) => key.startsWith("notification"))
 				.sort();
 		expect(keys(navEn)).toEqual(keys(navZh));
+		expect(Object.keys(navEn.attention).sort()).toEqual(Object.keys(navZh.attention).sort());
+		expect(Object.keys(navEn.attention.decision).sort()).toEqual(
+			Object.keys(navZh.attention.decision).sort(),
+		);
 	});
 });
 

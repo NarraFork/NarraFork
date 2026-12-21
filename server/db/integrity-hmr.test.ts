@@ -14,9 +14,8 @@ test("legacy HMR kill-only probe is retained and cannot claim a confirmed clean 
 		configurable: true,
 		writable: true,
 	});
-	const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } = await import(
-		"./integrity-check"
-	);
+	const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } =
+		await import("./integrity-check");
 	await expect(cancelBackgroundIntegrityCheck({ permanent: true })).rejects.toThrow(
 		"cold restart required",
 	);
@@ -25,13 +24,12 @@ test("legacy HMR kill-only probe is retained and cannot claim a confirmed clean 
 	expect(startDatabaseIntegrityCheck("quick").status).toBe("unavailable");
 });
 
-test.each([
-	false,
-	true,
-])("empty legacy owner still requires restart, even with a backfilled queue (%s)", async (backfilled) => {
-	// Bun aliases query-string imports to the cached module. A fresh real process guarantees
-	// evaluation against this legacy global rather than the preceding test's captured owner.
-	const script = `
+test.each([false, true])(
+	"empty legacy owner still requires restart, even with a backfilled queue (%s)",
+	async (backfilled) => {
+		// Bun aliases query-string imports to the cached module. A fresh real process guarantees
+		// evaluation against this legacy global rather than the preceding test's captured owner.
+		const script = `
 import assert from "node:assert/strict";
 const { TaskQueue } = await import(${JSON.stringify(new URL("../lib/worker-runtime/queue.ts", import.meta.url).href)});
 const state = { scheduled: false, timer: undefined, running: new Set(), cancelled: true,
@@ -56,11 +54,12 @@ try {
  process.stdout.write("legacy-owner-refused");
 } finally { Bun.spawn = spawn; }
 `;
-	const result = await safeSpawn({
-		cmd: [process.execPath, "-e", script],
-		timeout: 10_000,
-		maxOutputBytes: 8 * 1024,
-	});
-	expect(result.exitCode, result.stderr).toBe(0);
-	expect(result.stdout).toBe("legacy-owner-refused");
-});
+		const result = await safeSpawn({
+			cmd: [process.execPath, "-e", script],
+			timeout: 10_000,
+			maxOutputBytes: 8 * 1024,
+		});
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toBe("legacy-owner-refused");
+	},
+);

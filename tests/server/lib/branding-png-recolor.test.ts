@@ -279,9 +279,9 @@ describe("encodeRgbaPng round trip", () => {
 		const width = 3;
 		const height = 2;
 		const pixels = Buffer.from([
-			// biome-ignore format: one row per line reads as an image
+			// one row per line reads as an image
 			10, 20, 30, 255, 40, 50, 60, 128, 70, 80, 90, 0,
-			// biome-ignore format: one row per line reads as an image
+			// one row per line reads as an image
 			100, 110, 120, 255, 130, 140, 150, 64, 160, 170, 180, 255,
 		]);
 		const decoded = decodeRgbaPng(encodeRgbaPng(width, height, pixels));

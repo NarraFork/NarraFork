@@ -5,8 +5,8 @@ import {
 	type EditorDraftOperation,
 	type EditorDraftScope,
 	type EditorDraftStore,
-	EditorDraftWriteFailure,
 	editorDraftStore,
+	EditorDraftWriteFailure,
 	editorDraftWriterId,
 } from "./editor-draft-store";
 import { serializeEditorFormat } from "./editor-format";

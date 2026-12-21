@@ -11,8 +11,8 @@
  */
 import {
 	getEffectiveNarratorDisplay,
-	type StatusShape,
 	statusRegistry,
+	type StatusShape,
 } from "@frontend/lib/status-registry";
 
 /**

@@ -45,7 +45,6 @@ export const NARRATOR_TOOLBAR_IDS = [
 	"git",
 	"search",
 	"browser",
-	"drawio",
 	"userchat",
 	"appearance",
 	"timeline",

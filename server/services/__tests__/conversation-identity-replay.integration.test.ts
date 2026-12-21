@@ -18,9 +18,8 @@ const { settings } = await import("../../lib/settings");
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
-const { reExecuteDeniedToolCall, executePersistedToolCall, closeNarrator } = await import(
-	"../narrator-session"
-);
+const { reExecuteDeniedToolCall, executePersistedToolCall, closeNarrator } =
+	await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const identity = await import("../narrator-conversation-identity");

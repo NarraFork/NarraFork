@@ -8,8 +8,8 @@
 import fs, { type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import {
-	type CommandCodeCredential,
 	commandCodeAuthPath,
+	type CommandCodeCredential,
 	resolveCommandCodeToken,
 } from "./commandcode-manager";
 import {

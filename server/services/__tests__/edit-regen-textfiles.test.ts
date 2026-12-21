@@ -43,9 +43,8 @@ const {
 	resolveRequestedAttachmentKeys,
 	interruptAndWaitForIdle,
 } = await import("../narrator-session");
-const { getImagePath, saveUploadedImage, setUploadsDirForTests } = await import(
-	"../../lib/uploads"
-);
+const { getImagePath, saveUploadedImage, setUploadsDirForTests } =
+	await import("../../lib/uploads");
 const { narratorMessages, narratorMessageRefs, narrators } = schema;
 beforeAll(async () => {
 	await assertDbReadersReady(sqlite.filename);
@@ -276,43 +275,46 @@ describe("editAndRegenerate native media history", () => {
 			"video",
 			() => new File([new Uint8Array(webmBytes([1]))], "clip.webm", { type: "video/webm" }),
 		],
-	] as const)("retained %s bytes count toward the final limit and removed media frees the budget", async (_, file) => {
-		const original = await saveUploadedMedia("n1", file());
-		const originalPath = getMediaPath("n1", original.mediaId);
-		if (!originalPath) throw new Error("Missing original media");
-		// Sparse retained bytes deliberately disagree with the persisted size.
-		truncateSync(originalPath, 100 * 1024 * 1024);
-		seed(cwd, [{ ...mediaRefToContentBlock(original) }, { type: "text", text: "before" }]);
-		const before = await blocks();
-		const mediaDir = join(cwd, "uploads", "n1", "media");
-		const saved = readdirSync(mediaDir);
-		const bytes = Buffer.alloc(29 * 1024 * 1024);
-		wavBytes().copy(bytes);
-		bytes.writeUInt32LE(bytes.length - 8, 4);
-		bytes.writeUInt32LE(bytes.length - 44, 40);
-		const added = new File([bytes], "added.wav", { type: "audio/wav" });
-		await expect(
-			await captureWorkerRejectionThrower(
-				editAndRegenerate("n1", "m1", "after", "en", false, {
+	] as const)(
+		"retained %s bytes count toward the final limit and removed media frees the budget",
+		async (_, file) => {
+			const original = await saveUploadedMedia("n1", file());
+			const originalPath = getMediaPath("n1", original.mediaId);
+			if (!originalPath) throw new Error("Missing original media");
+			// Sparse retained bytes deliberately disagree with the persisted size.
+			truncateSync(originalPath, 100 * 1024 * 1024);
+			seed(cwd, [{ ...mediaRefToContentBlock(original) }, { type: "text", text: "before" }]);
+			const before = await blocks();
+			const mediaDir = join(cwd, "uploads", "n1", "media");
+			const saved = readdirSync(mediaDir);
+			const bytes = Buffer.alloc(29 * 1024 * 1024);
+			wavBytes().copy(bytes);
+			bytes.writeUInt32LE(bytes.length - 8, 4);
+			bytes.writeUInt32LE(bytes.length - 44, 40);
+			const added = new File([bytes], "added.wav", { type: "audio/wav" });
+			await expect(
+				await captureWorkerRejectionThrower(
+					editAndRegenerate("n1", "m1", "after", "en", false, {
+						...editOptions,
+						newMedia: [added],
+					}),
+				),
+			).toThrow("Combined attachments exceed the 128 MiB limit");
+			expect(await blocks()).toEqual(before);
+			expect(readdirSync(mediaDir)).toEqual(saved);
+			expect(
+				await editAndRegenerate("n1", "m1", "after", "en", false, {
 					...editOptions,
+					keepMediaIds: [],
 					newMedia: [added],
 				}),
-			),
-		).toThrow("Combined attachments exceed the 128 MiB limit");
-		expect(await blocks()).toEqual(before);
-		expect(readdirSync(mediaDir)).toEqual(saved);
-		expect(
-			await editAndRegenerate("n1", "m1", "after", "en", false, {
-				...editOptions,
-				keepMediaIds: [],
-				newMedia: [added],
-			}),
-		).toMatchObject({ ok: true });
-		expect((await blocks()).filter(isMediaContentBlock)).toMatchObject([
-			{ filename: "added.wav", size: added.size, uploadNarratorId: "n1" },
-		]);
-		expect(Bun.file(originalPath).size).toBe(100 * 1024 * 1024);
-	});
+			).toMatchObject({ ok: true });
+			expect((await blocks()).filter(isMediaContentBlock)).toMatchObject([
+				{ filename: "added.wav", size: added.size, uploadNarratorId: "n1" },
+			]);
+			expect(Bun.file(originalPath).size).toBe(100 * 1024 * 1024);
+		},
+	);
 	test("shared history counts each source owner and media ID once, not once per reference", async () => {
 		const original = await saveUploadedMedia("n1", wavFile());
 		const originalPath = getMediaPath("n1", original.mediaId);

@@ -151,58 +151,58 @@ async function click(label: string) {
 	await act(async () => button?.click());
 }
 
-test.each([
-	false,
-	true,
-])("confirmed raw editor reaches a complete 20 MiB load without enabling an unconfirmed large file (%s)", async (confirmed) => {
-	info.mockImplementation(async (_narrator, target) => ({
-		target,
-		fileName: "large.txt",
-		size: 20 * 1024 ** 2,
-	}));
-	await act(async () =>
-		root.render(
-			<QueryClientProvider client={client}>
-				<MantineProvider>
-					<I18nextProvider i18n={i18n}>
-						<EditorRecoveryBoundary narratorId="n" filePath="/large.txt" rawProtocol>
-							<LargeFileGate narratorId="n" filePath="/large.txt" confirmed={confirmed}>
-								<div data-raw-editor />
-							</LargeFileGate>
-						</EditorRecoveryBoundary>
-					</I18nextProvider>
-				</MantineProvider>
-			</QueryClientProvider>,
-		),
-	);
-	expect(!!host.querySelector("[data-raw-editor]")).toBe(confirmed);
-	expect(page).not.toHaveBeenCalled();
-});
+test.each([false, true])(
+	"confirmed raw editor reaches a complete 20 MiB load without enabling an unconfirmed large file (%s)",
+	async (confirmed) => {
+		info.mockImplementation(async (_narrator, target) => ({
+			target,
+			fileName: "large.txt",
+			size: 20 * 1024 ** 2,
+		}));
+		await act(async () =>
+			root.render(
+				<QueryClientProvider client={client}>
+					<MantineProvider>
+						<I18nextProvider i18n={i18n}>
+							<EditorRecoveryBoundary narratorId="n" filePath="/large.txt" rawProtocol>
+								<LargeFileGate narratorId="n" filePath="/large.txt" confirmed={confirmed}>
+									<div data-raw-editor />
+								</LargeFileGate>
+							</EditorRecoveryBoundary>
+						</I18nextProvider>
+					</MantineProvider>
+				</QueryClientProvider>,
+			),
+		);
+		expect(!!host.querySelector("[data-raw-editor]")).toBe(confirmed);
+		expect(page).not.toHaveBeenCalled();
+	},
+);
 
-test.each([
-	"text-v1",
-	"bounded-preview",
-] as const)("raw preference does not admit a large complete editor for actual %s capability", async (mode) => {
-	readMode.mockResolvedValue(mode);
-	await act(async () =>
-		root.render(
-			<QueryClientProvider client={client}>
-				<MantineProvider>
-					<I18nextProvider i18n={i18n}>
-						<EditorRecoveryBoundary narratorId="n" filePath="/large.txt">
-							<LargeFileGate narratorId="n" filePath="/large.txt" confirmed>
-								<div data-complete-editor />
-							</LargeFileGate>
-						</EditorRecoveryBoundary>
-					</I18nextProvider>
-				</MantineProvider>
-			</QueryClientProvider>,
-		),
-	);
-	expect(host.querySelector("[data-complete-editor]")).toBeNull();
-	expect(host.querySelector("pre")?.textContent).toBe("page at 0");
-	expect(page).toHaveBeenCalledTimes(1);
-});
+test.each(["text-v1", "bounded-preview"] as const)(
+	"raw preference does not admit a large complete editor for actual %s capability",
+	async (mode) => {
+		readMode.mockResolvedValue(mode);
+		await act(async () =>
+			root.render(
+				<QueryClientProvider client={client}>
+					<MantineProvider>
+						<I18nextProvider i18n={i18n}>
+							<EditorRecoveryBoundary narratorId="n" filePath="/large.txt">
+								<LargeFileGate narratorId="n" filePath="/large.txt" confirmed>
+									<div data-complete-editor />
+								</LargeFileGate>
+							</EditorRecoveryBoundary>
+						</I18nextProvider>
+					</MantineProvider>
+				</QueryClientProvider>,
+			),
+		);
+		expect(host.querySelector("[data-complete-editor]")).toBeNull();
+		expect(host.querySelector("pre")?.textContent).toBe("page at 0");
+		expect(page).toHaveBeenCalledTimes(1);
+	},
+);
 
 test("local legacy and scoped origins keep different metadata and page authorizers", async () => {
 	await render({ confirmed: true });

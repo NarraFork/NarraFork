@@ -125,10 +125,7 @@ export {
 	listKnowledgePacksQuerySchema,
 	updateKnowledgePackSchema,
 } from "./knowledge-packs";
-export {
-	narratorTimelineQuerySchema,
-	narratorTimelineTurnsQuerySchema,
-} from "./narrator-timeline";
+export { narratorTimelineQuerySchema, narratorTimelineTurnsQuerySchema } from "./narrator-timeline";
 export {
 	askInPassingSchema,
 	askInPassingStartSchema,
@@ -185,6 +182,7 @@ export {
 	updateBufferedMessageSchema,
 	updateNarratorCwdSchema,
 	updateNarratorDraftSchema,
+	updateNarratorFastModeSchema,
 	updateNarratorHandleSchema,
 	updateNarratorModelSchema,
 	updateNarratorTitleSchema,
@@ -259,11 +257,7 @@ export {
 	updateUserPreferencesSchema,
 	upsertRecentTabSchema,
 } from "./settings";
-export {
-	createProjectSkillSchema,
-	importSkillSchema,
-	updateProjectSkillSchema,
-} from "./skills";
+export { createProjectSkillSchema, importSkillSchema, updateProjectSkillSchema } from "./skills";
 export { specFileQuerySchema, updateSpecFileSchema } from "./spec";
 export { createTerminalSchema, updateTerminalViewStateSchema } from "./terminals";
 export { unattendedOptionsSchema } from "./unattended";

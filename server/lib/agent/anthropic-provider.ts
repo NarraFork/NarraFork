@@ -761,11 +761,7 @@ export function mapEffortParam(
 				? ANTHROPIC_EFFORT_TIERS_WITH_XHIGH
 				: ANTHROPIC_EFFORT_TIERS;
 	return clampReasoningEffort(reasoningEffort as ReasoningEffort, supported) as
-		| "low"
-		| "medium"
-		| "high"
-		| "xhigh"
-		| "max";
+		"low" | "medium" | "high" | "xhigh" | "max";
 }
 
 // === SSE event types ===
@@ -1570,7 +1566,9 @@ export class AnthropicProvider implements ProviderAdapter {
 
 		const response = await doFetch(url, init);
 
-		if (response.ok || !canFallback) {
+		// A 400 rejects the request, not the route. In particular the gateway's
+		// /v1/anthropic base must not resend that body to /v1/anthropic/v1/messages.
+		if (response.ok || !canFallback || response.status === 400) {
 			return response;
 		}
 
@@ -1873,6 +1871,14 @@ export class AnthropicProvider implements ProviderAdapter {
 		// Normalize alternation and place mid-conversation system turns legally, now
 		// that the final set of messages is known.
 		const messages = ensureAlternating(draft);
+		// A compact can leave only the summary in `system`. Seed that turn before
+		// cache placement; do not duplicate the summary or change real follow-ups.
+		if (!messages.length && systemPrompt && params.compactContinuation) {
+			messages.push({
+				role: "user",
+				content: anthropicUserParts(params.compactContinuation, params.images),
+			});
+		}
 
 		// Build system blocks — official API uses the stable Claude Code 3-block
 		// prefix, while proxy mode uses only the NarraFork system prompt.
@@ -1924,6 +1930,16 @@ export class AnthropicProvider implements ProviderAdapter {
 				}
 				messages.push({ role: "user", content: parts });
 			}
+		}
+
+		// Check the final wire projection, including any cached-prefix suffix, before
+		// serialization or onRequestStart. A system prompt alone is not a conversation.
+		if (messages.length === 0) {
+			throw new ProviderInvalidStateError(
+				"invalid_request_body",
+				"Cannot send Anthropic request: the messages array is empty. Send a message to continue.",
+				{ providerRetryable: false },
+			);
 		}
 
 		const body: Record<string, unknown> = {
@@ -2669,8 +2685,17 @@ export function extractAnthropicStreamError(
 
 	const nestedType = nested && nested.type != null ? nested.type : undefined;
 	const nestedCode = nested && nested.code != null ? nested.code : undefined;
+	// A gateway's generic error.type must not erase the actual decode failure
+	// when the loop copies this reason into the request diagnostics.
+	const supplied = raw.diagnostics as Record<string, unknown> | undefined;
+	const gatewayReason = supplied?.reason ?? raw.reason ?? supplied?.category ?? raw.category;
 	const reasonCandidate =
-		nestedType ?? nestedCode ?? raw.code ?? (raw.type !== "error" ? raw.type : undefined);
+		(nestedType !== "error" ? nestedType : undefined) ??
+		(typeof gatewayReason === "string" && gatewayReason.trim() ? gatewayReason : undefined) ??
+		nestedType ??
+		nestedCode ??
+		raw.code ??
+		(raw.type !== "error" ? raw.type : undefined);
 	const reason = reasonCandidate != null ? String(reasonCandidate) : "api_error";
 
 	const nestedMessage =

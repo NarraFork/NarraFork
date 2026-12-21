@@ -29,9 +29,8 @@ const poison = new Proxy(
 	},
 );
 mock.module("../../../../server/db", () => ({ ...originalDb, db: poison, sqlite: poison }));
-const { setKnowledgeReadStore, setKnowledgeWriteStore } = await import(
-	"../../../../server/services/knowledge/store"
-);
+const { setKnowledgeReadStore, setKnowledgeWriteStore } =
+	await import("../../../../server/services/knowledge/store");
 // Inject the actual registered PG search implementation, not a result double.
 // Restore the module afterwards so running this test with SQLite suites cannot
 // leave their service callers bound to the closed PG client.
@@ -42,20 +41,17 @@ mock.module("../../../../server/services/search/backend", () => ({
 }));
 const { knowledgeService: service } = await import("../../../../server/services/knowledge-service");
 const { knowledgeAcl: acl } = await import("../../../../server/services/knowledge-acl");
-const { knowledgeReadTool, knowledgeLibraryTool } = await import(
-	"../../../../server/lib/agent/tools/knowledge"
-);
-const { knowledgeCreateTool, knowledgeEditTool } = await import(
-	"../../../../server/lib/agent/tools/knowledge-edit"
-);
+const { knowledgeReadTool, knowledgeLibraryTool } =
+	await import("../../../../server/lib/agent/tools/knowledge");
+const { knowledgeCreateTool, knowledgeEditTool } =
+	await import("../../../../server/lib/agent/tools/knowledge-edit");
 
 import type { ToolContext } from "../../../../server/lib/agent/types";
 
 const { resolveInjections } = await import("../../../../server/services/knowledge-injection");
 const { knowledgeInjectionReads } = await import("../../../../server/services/knowledge-service");
-const { knowledgeLinkService: links } = await import(
-	"../../../../server/services/knowledge-link-service"
-);
+const { knowledgeLinkService: links } =
+	await import("../../../../server/services/knowledge-link-service");
 const { listKnowledgeAclEvents } = await import("../../../../server/services/knowledge-audit");
 const { resolveReviewerUserIds } = await import("../../../../server/services/knowledge-notify");
 afterAll(() => {

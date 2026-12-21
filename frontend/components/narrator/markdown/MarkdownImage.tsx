@@ -158,7 +158,7 @@ export function MarkdownImage({
 	const blob = image?.key === key ? image.blob : undefined;
 	const filename = path?.split(/[\\/]/).pop() || alt || null;
 	return (
-		// biome-ignore lint/a11y/useKeyWithClickEvents: opens the shared fullscreen viewer; its own dialog handles keys
+		// opens the shared fullscreen viewer; its own dialog handles keys
 		<img
 			src={url}
 			alt={alt ?? ""}

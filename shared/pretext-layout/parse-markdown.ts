@@ -40,7 +40,11 @@ import { agentReferenceMetrics, type PreparedAgentReferences } from "./agent-ref
 import type { GlyphVerticalResolver, GlyphWidthResolver, KatexRuntime } from "./katex-geometry";
 import { measureKatex } from "./katex-geometry";
 import { inlineTokensToPlainText, slugifyHeading } from "./markdown-anchor";
-import { normalizeMathDelimiters, splitMathOutsideCode } from "./math-delimiters";
+import {
+	isMathFenceLanguage,
+	normalizeMathDelimiters,
+	splitMathOutsideCode,
+} from "./math-delimiters";
 import { MERMAID_COLLAPSED_HEIGHT } from "./mermaid-geometry";
 import type {
 	InlineMathFragment,
@@ -162,7 +166,8 @@ const EMPTY_MARKS: MarkState = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface MathSupport {
-	katex: KatexRuntime;
+	/** null: reserve formula slots now; the view will fill them without reflow. */
+	katex: KatexRuntime | null;
 	/** Real-font measurement for glyphs KaTeX lacks metrics for (CJK). */
 	glyphWidth?: GlyphWidthResolver;
 	/** Real-font VERTICAL metrics for the same glyphs (KaTeX reports no descender). */
@@ -247,15 +252,21 @@ function placeholderAdvance(font: string): number {
 
 /** Build an inline piece that occupies exactly the formula's measured width. */
 function mathPiece(latex: string, font: string, math: MathSupport): InlinePiece | null {
-	const geometry = measureKatex(math.katex, latex, {
-		displayMode: false,
-		// MUST stay in lockstep with the font size the render layer pins on the math
-		// host — KaTeX's root is `1.21em`, so any mismatch rescales the formula away
-		// from this measurement (see MATH_BASE_FONT_SIZE).
-		basePx: typographyMetrics().mathSize,
-		glyphWidth: math.glyphWidth,
-		glyphVertical: math.glyphVertical,
-	});
+	const basePx = typographyMetrics().mathSize;
+	// A cold atom is an explicit viewport, not an attempted KaTeX measurement.
+	// Bound its width even for a huge source; the view scrolls in both axes.
+	const geometry = math.katex
+		? measureKatex(math.katex, latex, {
+				displayMode: false,
+				basePx,
+				glyphWidth: math.glyphWidth,
+				glyphVertical: math.glyphVertical,
+			})
+		: {
+				width: Math.ceil(Math.min(14, Math.max(2, latex.length * 0.65)) * basePx),
+				height: Math.ceil(basePx * 2),
+				html: "",
+			};
 	if (geometry.width <= 0) return null;
 	return {
 		text: MATH_ATOM_PLACEHOLDER,
@@ -266,6 +277,7 @@ function mathPiece(latex: string, font: string, math: MathSupport): InlinePiece 
 		// pretext lays out `placeholderAdvance + extraWidth`; solve for the target.
 		extraWidth: geometry.width - placeholderAdvance(font),
 		math: {
+			...(!math.katex ? { deferred: true as const } : {}),
 			html: geometry.html,
 			width: geometry.width,
 			height: geometry.height,
@@ -486,8 +498,13 @@ export function parseMarkdownUnits(
 	// Lexer offsets belong to transformed text, but the streaming cache slices the
 	// ORIGINAL input. Carry boundaries through math lifting, inserted emphasis
 	// sentinels and marked's CRLF normalization. No second Markdown parse is needed.
-	const sourceOffsets = math ? Array.from({ length: markdown.length + 1 }, (_, i) => i) : undefined;
-	const source = math
+	// Do not allocate an offset per character on every prose-only stream update.
+	// Fences go through marked as-is, so they need no delimiter rewriting either.
+	const hasDelimiters = math && /\$|\\[([]/.test(markdown);
+	const sourceOffsets = hasDelimiters
+		? Array.from({ length: markdown.length + 1 }, (_, i) => i)
+		: undefined;
+	const source = hasDelimiters
 		? extractInlineMath(normalizeMathDelimiters(markdown, sourceOffsets), sourceOffsets)
 		: undefined;
 	const insertions: number[] = [];
@@ -642,7 +659,7 @@ function parseBlockTokens(tokens: readonly Token[], ctx: ParseContext): Prepared
 					continue;
 				}
 				// Display-math code fences (if any lexer surfaces them as code).
-				if (lang === "math" || lang === "katex" || lang === "latex") {
+				if (isMathFenceLanguage(lang)) {
 					appendGroup(
 						blocks,
 						[buildDisplayMathBlock(token.text, ctx, lang)],
@@ -736,8 +753,15 @@ function buildDisplayMathBlock(
 	lang = "math",
 ): PreparedUnknownBlock {
 	const source = latex.trim();
-	if (!ctx.math) {
-		return buildUnknownBlock("katex", KATEX_PLACEHOLDER_HEIGHT, ctx, { source, lang });
+	if (!ctx.math?.katex) {
+		const slot = buildUnknownBlock("katex", KATEX_PLACEHOLDER_HEIGHT, ctx, {
+			source,
+			lang,
+			deferred: Boolean(ctx.math),
+		});
+		// A deferred display formula owns a fixed scrollport even beside a
+		// user-resizable diagram. Reserve width for shrink-wrapped bubbles too.
+		return ctx.math ? { ...slot, intrinsicWidth: 20 * typographyMetrics().mathSize } : slot;
 	}
 	const geometry = measureKatex(ctx.math.katex, source, {
 		displayMode: true,

@@ -39,29 +39,29 @@ function makeWorkspace(workspaceKey: string) {
 }
 
 describe("ordinary Git refresh preserves ownership snapshots", () => {
-	test.each([
-		true,
-		false,
-	])("manual=%s refresh never broadly invalidates ChangeLists facts", (manual) => {
-		client.setQueryData(["gitWorkspace", "n1", 0], makeWorkspace("wk-1"));
-		client.setQueryData(["gitDiff", "wk-1"], { diff: "native" });
-		const keys = [
-			["gitStagingLists", "wk-1", "n1", "alice"],
-			["gitStagingFiles", "wk-1", "A", "n1", "alice", "v1"],
-			["gitStagingDiff", "wk-1", "A", "n1", "alice", "v1"],
-		];
-		for (const key of keys) client.setQueryData(key, { snapshot: "retained" });
-		invalidateWorkspaceQueries(
-			client,
-			{ narratorId: "n1", workspaceKey: "wk-1", repositoryKey: "repo-1", canWrite: true },
-			manual,
-		);
-		for (const key of keys) {
-			expect(client.getQueryState(key)?.isInvalidated).toBe(false);
-			expect(client.getQueryData(key)).toEqual({ snapshot: "retained" });
-		}
-		expect(client.getQueryState(["gitDiff", "wk-1"])?.isInvalidated).toBe(true);
-	});
+	test.each([true, false])(
+		"manual=%s refresh never broadly invalidates ChangeLists facts",
+		(manual) => {
+			client.setQueryData(["gitWorkspace", "n1", 0], makeWorkspace("wk-1"));
+			client.setQueryData(["gitDiff", "wk-1"], { diff: "native" });
+			const keys = [
+				["gitStagingLists", "wk-1", "n1", "alice"],
+				["gitStagingFiles", "wk-1", "A", "n1", "alice", "v1"],
+				["gitStagingDiff", "wk-1", "A", "n1", "alice", "v1"],
+			];
+			for (const key of keys) client.setQueryData(key, { snapshot: "retained" });
+			invalidateWorkspaceQueries(
+				client,
+				{ narratorId: "n1", workspaceKey: "wk-1", repositoryKey: "repo-1", canWrite: true },
+				manual,
+			);
+			for (const key of keys) {
+				expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+				expect(client.getQueryData(key)).toEqual({ snapshot: "retained" });
+			}
+			expect(client.getQueryState(["gitDiff", "wk-1"])?.isInvalidated).toBe(true);
+		},
+	);
 	test("legacy generic live facts do not take ownership invalidation away from its observation stream", () => {
 		expect(GIT_LIVE_FACT_QUERIES.some((prefix) => prefix.startsWith("gitStaging"))).toBe(false);
 	});

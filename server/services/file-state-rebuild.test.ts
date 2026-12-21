@@ -52,9 +52,9 @@ import {
 	normalizeDeviceFileIdentity,
 	type OrderedToolCall,
 	queryOrderedToolCalls,
-	ReplayDivergedError,
 	rebuildDeviceFileStatesExcluding,
 	rebuildDeviceFileStatesUpToSeq,
+	ReplayDivergedError,
 } from "./file-state-rebuild";
 import {
 	reconstructToolExecutionTarget,
@@ -1029,7 +1029,7 @@ describe("tool execution target persistence", () => {
 					kind: "single",
 					primaryKey: "primary",
 					endpoints: [null, { key: "primary", operation: "write", target }],
-					// biome-ignore lint/suspicious/noExplicitAny: deliberately malformed stored JSON
+					// deliberately malformed stored JSON
 				} as any,
 			})
 			.where(

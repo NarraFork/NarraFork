@@ -403,6 +403,45 @@ function inferInvalidStateStatus(
 	return undefined;
 }
 
+/**
+ * An unchanged request cannot repair a rejected input. Only inspect error-envelope
+ * fields: "400" or "bad_request" in arbitrary response text is not enough. A
+ * gateway can also use 400 for a recoverable stream failure after partial output.
+ */
+export function isPermanentBadRequest(
+	error: unknown,
+	mode: "ordinary" | "malformedReplay" = "ordinary",
+): boolean {
+	if (!error || typeof error !== "object") return false;
+	const obj = error as Record<string, unknown>;
+	const fields = [obj, obj.diagnostics, obj.error, obj.cause, obj.response].filter(
+		(value): value is Record<string, unknown> => !!value && typeof value === "object",
+	);
+	// The relay's opaque REQUEST_BODY_INVALID can itself be a 400. Only the
+	// dedicated replay may ignore the number, never an explicit rejection.
+	if (mode === "malformedReplay") {
+		if (fields.some((field) => field.retryable === false)) return true;
+	} else if (fields.some((field) => field.retryable === true || field.resumable === true)) {
+		return false;
+	}
+	return fields.some((field) =>
+		[
+			field.status,
+			field.statusCode,
+			field.reason,
+			field.code,
+			field.category,
+			field.errorType,
+			field.type,
+		].some((value) => {
+			if (mode === "ordinary" && numericStatus(value) === 400) return true;
+			if (typeof value !== "string") return false;
+			const reason = value.trim().toLowerCase();
+			return reason === "invalid_request_body" || reason === "bad_request";
+		}),
+	);
+}
+
 function isRefusalReason(reason: string): boolean {
 	const normalized = reason.toLowerCase().replace(/[-\s]/g, "_");
 	return REFUSAL_REASONS.has(normalized) || normalized.endsWith("_refusal");
@@ -502,6 +541,7 @@ export function classifyInvalidState(
 		| "provider"
 		| "tokendanceRecoveryAction"
 		| "reason"
+		| "category"
 		| "code"
 		| "errorType"
 		| "message"
@@ -538,6 +578,9 @@ export function classifyInvalidState(
 	);
 	if (limitCategory) {
 		return { category: limitCategory, retryable: false, resumable: false, statusCode };
+	}
+	if (isPermanentBadRequest({ reason, diagnostics, retryable: providerRetryable })) {
+		return { category: "non_retryable", retryable: false, resumable: false, statusCode };
 	}
 
 	// An executable-plugin provider may explicitly classify its own error. A hard
@@ -959,6 +1002,9 @@ export function isRetryableError(
 	// Stream stale timeout is always retryable
 	if (err instanceof StreamStaleError) return true;
 	if (err instanceof ProviderInvalidStateError) return err.retryable;
+	// A non_retryable stream classification alone would still fall through to
+	// the independent custom-rule and transport heuristics for thrown errors.
+	if (isPermanentBadRequest(err)) return false;
 	if (!err || typeof err !== "object") {
 		const message = extractErrorMessage(err).toLowerCase();
 		if (!message) return false;

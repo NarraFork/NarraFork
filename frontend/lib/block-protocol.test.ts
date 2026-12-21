@@ -93,6 +93,18 @@ describe("block protocol decoding", () => {
 		expect((frame.orphanChildren as TreeMessage[]).map((row) => row.id)).toEqual(["o1"]);
 	});
 
+	test("a REST page never confirms a missing block or borrows a sibling's provider id", () => {
+		const page = {
+			protocol: 2,
+			messages: [envelope("A", ["x"]), envelope("B", ["x"])],
+			blocks: [block("x", "A", [{ text: "a" }]), block("x", "B", [{ text: "b" }])],
+		};
+		const result = decodeBlockPage(page) as unknown as { messages: TreeMessage[] };
+		expect(result.messages.map((m) => messageBody(m)[0].text)).toEqual(["a", "b"]);
+		expect(() => decodeBlockPage({ ...page, blocks: [page.blocks[1]] })).toThrow("Incomplete");
+		expect(() => decodeBlockPage({ ...page, messages: [page.messages[0]] })).toThrow("Unexpected");
+	});
+
 	test("a block opening reaches no listener", () => {
 		expect(
 			decodeBlockFrame({

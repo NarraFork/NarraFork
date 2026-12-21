@@ -41,11 +41,7 @@ export interface CreatedPluginUiSession {
 }
 
 export type PluginUiSessionRemovalReason =
-	| "revoked"
-	| "expired"
-	| "plugin-cleared"
-	| "service-closed"
-	| (string & {});
+	"revoked" | "expired" | "plugin-cleared" | "service-closed" | (string & {});
 
 export type PluginUiSessionRemovalListener = (
 	session: PluginUiSession,

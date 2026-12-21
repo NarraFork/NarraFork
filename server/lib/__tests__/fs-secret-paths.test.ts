@@ -26,6 +26,7 @@ import {
 	isSecretHomeRelativePath,
 	isSecretPlatformPath,
 	isSecretUserPath,
+	overlapsProtectedSecretTree,
 } from "../fs-secret-paths";
 
 const HOME = "/home/tester/.narrafork";
@@ -94,22 +95,21 @@ describe("home-relative segment check", () => {
 });
 
 describe("private request recording directories", () => {
-	test.each([
-		"request-recordings",
-		"saved-request-recordings",
-		"token-repair-jobs",
-	])("refuses %s root and every descendant", (name) => {
-		for (const suffix of [
-			"",
-			"request/record.json",
-			"narrator/save/chunks/stream.jsonl",
-			".exports/capture.zip",
-		]) {
-			expect(isSecretPlatformPath(join(HOME, name, suffix), HOME)).toBe(true);
-		}
-		expect(isSecretPlatformPath(join(HOME, `${name}-other`, "notes.json"), HOME)).toBe(false);
-		expect(isSecretPlatformPath(join("/tmp/project", name, "notes.json"), HOME)).toBe(false);
-	});
+	test.each(["request-recordings", "saved-request-recordings", "token-repair-jobs"])(
+		"refuses %s root and every descendant",
+		(name) => {
+			for (const suffix of [
+				"",
+				"request/record.json",
+				"narrator/save/chunks/stream.jsonl",
+				".exports/capture.zip",
+			]) {
+				expect(isSecretPlatformPath(join(HOME, name, suffix), HOME)).toBe(true);
+			}
+			expect(isSecretPlatformPath(join(HOME, `${name}-other`, "notes.json"), HOME)).toBe(false);
+			expect(isSecretPlatformPath(join("/tmp/project", name, "notes.json"), HOME)).toBe(false);
+		},
+	);
 	test("sharing ancestor directories is refused without blocking ordinary sibling files", () => {
 		expect(isPrivateRequestRecordingPath(HOME, HOME, true)).toBe(true);
 		expect(isPrivateRequestRecordingPath(USER_HOME, HOME, true)).toBe(true);
@@ -117,70 +117,69 @@ describe("private request recording directories", () => {
 			isPrivateRequestRecordingPath(join(HOME, "malformed-request-dumps", "dump.json"), HOME, true),
 		).toBe(false);
 	});
-	test.each([
-		"saved-request-recordings",
-		"token-repair-jobs",
-	])("symlinks cannot reveal private %s", (name) => {
-		const temporary = mkdtempSync(join(tmpdir(), "nf-private-recording-path-"));
-		const home = join(temporary, "platform");
-		const root = join(home, name);
-		mkdirSync(root, { recursive: true });
-		const file = join(root, "manifest.json");
-		writeFileSync(file, "private recording");
-		const fileLink = join(temporary, "ordinary.json");
-		const directoryLink = join(temporary, "ordinary-dir");
-		const homeLink = join(temporary, "home-alias");
-		try {
-			symlinkSync(file, fileLink, "file");
-			symlinkSync(root, directoryLink, "dir");
-			symlinkSync(home, homeLink, "dir");
-			expect(isSecretPlatformPath(fileLink, home)).toBe(true);
-			expect(isSecretPlatformPath(join(directoryLink, "manifest.json"), home)).toBe(true);
-			expect(isSecretPlatformPath(file, homeLink)).toBe(true);
-			expect(isPrivateRequestRecordingPath(homeLink, home, true)).toBe(true);
-		} finally {
-			rmSync(temporary, { recursive: true, force: true });
-		}
-	});
+	test.each(["saved-request-recordings", "token-repair-jobs"])(
+		"symlinks cannot reveal private %s",
+		(name) => {
+			const temporary = mkdtempSync(join(tmpdir(), "nf-private-recording-path-"));
+			const home = join(temporary, "platform");
+			const root = join(home, name);
+			mkdirSync(root, { recursive: true });
+			const file = join(root, "manifest.json");
+			writeFileSync(file, "private recording");
+			const fileLink = join(temporary, "ordinary.json");
+			const directoryLink = join(temporary, "ordinary-dir");
+			const homeLink = join(temporary, "home-alias");
+			try {
+				symlinkSync(file, fileLink, "file");
+				symlinkSync(root, directoryLink, "dir");
+				symlinkSync(home, homeLink, "dir");
+				expect(isSecretPlatformPath(fileLink, home)).toBe(true);
+				expect(isSecretPlatformPath(join(directoryLink, "manifest.json"), home)).toBe(true);
+				expect(isSecretPlatformPath(file, homeLink)).toBe(true);
+				expect(isPrivateRequestRecordingPath(homeLink, home, true)).toBe(true);
+			} finally {
+				rmSync(temporary, { recursive: true, force: true });
+			}
+		},
+	);
 });
 
 describe("private editor protocol state", () => {
-	test.each([
-		"editor-transfers",
-		"editor-native",
-		"editor-native-operations",
-	])("protects %s contents, roots, ancestors and physical aliases", (name) => {
-		const temporary = mkdtempSync(join(tmpdir(), "nf-private-editor-path-"));
-		const home = join(temporary, "platform"),
-			root = join(home, name);
-		mkdirSync(root, { recursive: true });
-		const file = join(root, "operation.json");
-		writeFileSync(file, "private");
-		const fileLink = join(temporary, "file-alias"),
-			dirLink = join(temporary, "dir-alias"),
-			homeLink = join(temporary, "home-alias");
-		try {
-			symlinkSync(file, fileLink, "file");
-			symlinkSync(root, dirLink, "dir");
-			symlinkSync(home, homeLink, "dir");
-			for (const path of [
-				root,
-				file,
-				fileLink,
-				dirLink,
-				join(dirLink, "operation.json"),
-				join(homeLink, name, "missing.json"),
-			])
-				expect(isSecretPlatformPath(path, home)).toBe(true);
-			expect(isSecretPlatformPath(file, homeLink)).toBe(true);
-			expect(isPrivateRequestRecordingPath(root, home, true)).toBe(true);
-			expect(isPrivateRequestRecordingPath(homeLink, home, true)).toBe(true);
-			expect(isSecretPlatformPath(join(temporary, name, "ordinary.json"), home)).toBe(false);
-			expect(isSecretPlatformPath(join(home, `${name}-ordinary`, "file.json"), home)).toBe(false);
-		} finally {
-			rmSync(temporary, { recursive: true, force: true });
-		}
-	});
+	test.each(["editor-transfers", "editor-native", "editor-native-operations"])(
+		"protects %s contents, roots, ancestors and physical aliases",
+		(name) => {
+			const temporary = mkdtempSync(join(tmpdir(), "nf-private-editor-path-"));
+			const home = join(temporary, "platform"),
+				root = join(home, name);
+			mkdirSync(root, { recursive: true });
+			const file = join(root, "operation.json");
+			writeFileSync(file, "private");
+			const fileLink = join(temporary, "file-alias"),
+				dirLink = join(temporary, "dir-alias"),
+				homeLink = join(temporary, "home-alias");
+			try {
+				symlinkSync(file, fileLink, "file");
+				symlinkSync(root, dirLink, "dir");
+				symlinkSync(home, homeLink, "dir");
+				for (const path of [
+					root,
+					file,
+					fileLink,
+					dirLink,
+					join(dirLink, "operation.json"),
+					join(homeLink, name, "missing.json"),
+				])
+					expect(isSecretPlatformPath(path, home)).toBe(true);
+				expect(isSecretPlatformPath(file, homeLink)).toBe(true);
+				expect(isPrivateRequestRecordingPath(root, home, true)).toBe(true);
+				expect(isPrivateRequestRecordingPath(homeLink, home, true)).toBe(true);
+				expect(isSecretPlatformPath(join(temporary, name, "ordinary.json"), home)).toBe(false);
+				expect(isSecretPlatformPath(join(home, `${name}-ordinary`, "file.json"), home)).toBe(false);
+			} finally {
+				rmSync(temporary, { recursive: true, force: true });
+			}
+		},
+	);
 });
 
 describe("platform files the viewer must keep opening", () => {
@@ -270,14 +269,28 @@ describe("symlinks whose real target is a credential file", () => {
 });
 
 describe("third-party credential stores in the user's home", () => {
-	test.each([
-		".ssh/id_rsa",
-		".aws/credentials",
-		".gnupg/secring.gpg",
-		".kube/config",
-	])("refuses %s", (rel) => {
-		expect(isSecretUserPath(join(USER_HOME, rel), USER_HOME)).toBe(true);
+	test("recursive removal guards stores themselves, their ancestors and symlinked locations", () => {
+		const root = mkdtempSync(join(tmpdir(), "nf-removal-secrets-"));
+		try {
+			const home = join(root, "home");
+			const tree = join(root, "worktree");
+			const nested = join(tree, "private");
+			mkdirSync(home);
+			mkdirSync(nested, { recursive: true });
+			symlinkSync(nested, join(home, ".ssh"), "dir");
+			for (const path of [home, join(home, ".ssh"), tree, nested, join(nested, "keys")])
+				expect(overlapsProtectedSecretTree(path, home)).toBe(true);
+			expect(overlapsProtectedSecretTree(join(root, "worktree-other"), home)).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
+	test.each([".ssh/id_rsa", ".aws/credentials", ".gnupg/secring.gpg", ".kube/config"])(
+		"refuses %s",
+		(rel) => {
+			expect(isSecretUserPath(join(USER_HOME, rel), USER_HOME)).toBe(true);
+		},
+	);
 
 	test("allows ordinary files in the home", () => {
 		expect(isSecretUserPath(join(USER_HOME, "notes.txt"), USER_HOME)).toBe(false);

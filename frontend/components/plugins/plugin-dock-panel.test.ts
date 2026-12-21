@@ -34,13 +34,7 @@ const params: PluginDockPanelParams = {
  * | present | true   | incompatible| incompatible        |
  */
 type PanelRenderState =
-	| "runtimeUnavailable"
-	| "loading"
-	| "missing"
-	| "session"
-	| "disabled"
-	| "denied"
-	| "incompatible";
+	"runtimeUnavailable" | "loading" | "missing" | "session" | "disabled" | "denied" | "incompatible";
 
 function decidePanelState(options: {
 	hasRuntime: boolean;

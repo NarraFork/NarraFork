@@ -22,7 +22,7 @@ import { generateId } from "../../../lib/id";
 import { getOutlineTaskSystemReminder } from "../../../lib/prompts/outline-tasks";
 import { settings } from "../../../lib/settings";
 import "../../../lib/agent/tools";
-import { type OutlineEditRequest, outlineEdit } from "../agent-edit";
+import { outlineEdit, type OutlineEditRequest } from "../agent-edit";
 import type { OutlineToolOutput } from "../agent-read";
 import { OutlineAgentScope } from "../agent-scope";
 import { reportBlockId } from "../delegation";

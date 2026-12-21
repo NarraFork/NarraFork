@@ -19,6 +19,7 @@ import { CodexProvider } from "../codex-provider";
 import type { CodexRequestLineage } from "../codex-request";
 import { OpenAIProvider } from "../openai-provider";
 import type { ChatParams } from "../provider";
+import { resetUnsupportedParameterMemory } from "../unsupported-parameter-fallback";
 
 type Captured = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
 
@@ -33,6 +34,7 @@ async function captureChat(
 		promptCacheKey?: string;
 		codexLineage?: CodexRequestLineage;
 		params?: ChatParams;
+		rejectServiceTier?: boolean;
 	} = {},
 ): Promise<Captured> {
 	const provider = new OpenAIProvider({
@@ -46,7 +48,7 @@ async function captureChat(
 		// Match codexFingerprintConfig() used by the built-in CodexProvider.
 		userAgentMode: overrides.userAgentMode ?? "codex",
 		extraHeaders: overrides.extraHeaders,
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 	let captured: Captured | undefined;
@@ -70,9 +72,12 @@ async function captureChat(
 			headers,
 			body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
 		};
+		if (overrides.rejectServiceTier && captured.body.service_tier) {
+			return new Response('{"detail":"Unsupported parameter: service_tier"}', { status: 400 });
+		}
 		const sse = 'data: {"type":"response.completed","response":{"output":[]}}\n\n';
 		return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 
 	try {
@@ -103,6 +108,59 @@ async function captureChat(
 }
 
 describe("codex HTTP chat request parity", () => {
+	test("HTTP and WebSocket send the same speed tier without changing reasoning effort", async () => {
+		const provider = new CodexProvider({ useWebSocket: true });
+		for (const serviceTier of [undefined, "priority", "ultrafast"]) {
+			const params: ChatParams = {
+				model: "codex:gpt-6.2-astra",
+				conversationId: "speed-test",
+				content: "hello",
+				cwd: process.cwd(),
+				history: [],
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+				reasoningEffort: "high",
+				serviceTier,
+			};
+			const http = await captureChat({ params });
+			expect(http.headers["x-codex-routing-hint"]).toBe(
+				serviceTier ? `model=gpt-6.2-astra;tier=${serviceTier}` : "model=gpt-6.2-astra",
+			);
+			const ws = (
+				provider as unknown as {
+					buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
+				}
+			).buildResponsesWebSocketRequest(params);
+			for (const body of [http.body, ws]) {
+				expect(body.service_tier).toBe(serviceTier);
+				expect(body.reasoning).toMatchObject({ effort: "high" });
+			}
+		}
+	});
+	test("a rejected tier is stripped from both the body and routing hint on retry", async () => {
+		try {
+			const { headers, body } = await captureChat({
+				rejectServiceTier: true,
+				params: {
+					model: "codex:gpt-6.2-sol",
+					conversationId: "tier-retry",
+					content: "hello",
+					cwd: ".",
+					history: [],
+					tools: [],
+					toolResults: [],
+					signal: new AbortController().signal,
+					serviceTier: "ultrafast",
+				},
+			});
+			expect(body).not.toHaveProperty("service_tier");
+			expect(headers["x-codex-routing-hint"]).toBe("model=gpt-6.2-sol");
+		} finally {
+			resetUnsupportedParameterMemory();
+		}
+	});
+
 	test("sends the stable managed Codex client headers", async () => {
 		const req = await captureChat();
 

@@ -2,12 +2,12 @@ import { Menu } from "@mantine/core";
 import { IconNotebook } from "@tabler/icons-react";
 import { DangerReflectionMenuControl } from "./DangerReflectionMenuControl";
 import { PermModeMenuItems } from "./PermModeMenuItems";
-import { ReflectionSwitchMenuControl } from "./ReflectionSwitchMenuControl";
 import type {
 	BooleanOverride,
 	DangerReflectionLevel,
 	DangerReflectionOverride,
 } from "./reflection-types";
+import { ReflectionSwitchMenuControl } from "./ReflectionSwitchMenuControl";
 
 export function PermissionMenuContent({
 	currentMode,

@@ -106,7 +106,7 @@ class Selection implements PromiseLike<Row[]> {
 		this.model.locks++;
 		return this;
 	}
-	// biome-ignore lint/suspicious/noThenProperty: Drizzle SELECT builders are intentionally awaitable.
+	// Drizzle SELECT builders are intentionally awaitable.
 	then<TResult1 = Row[], TResult2 = never>(
 		onfulfilled?: ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
 		onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
@@ -181,7 +181,7 @@ class TransactionModel {
 			return {
 				returning: async (projection?: Projection) =>
 					run().map((row) => this.project(table, row, projection)),
-				// biome-ignore lint/suspicious/noThenProperty: Model the awaitable Drizzle mutation builder.
+				// Model the awaitable Drizzle mutation builder.
 				then: <T = Row[], U = never>(
 					yes?: ((rows: Row[]) => T | PromiseLike<T>) | null,
 					no?: ((error: unknown) => U | PromiseLike<U>) | null,
@@ -425,49 +425,49 @@ describe("PostgreSQL no_dispatch adapter contract (transaction model, no live Po
 		expect(model.locks).toBe(3);
 	});
 
-	test.each([
-		"running",
-		"fail",
-	] as const)("permission-terminal %s beforeInvocation closes an unstarted allocated attempt", async (status) => {
-		const { model, store } = setup();
-		Object.assign(model.tool, { status, executionStartedAt: null });
-		const proof: FileChangeNoDispatchProof = {
-			targetDispatched: false,
-			reason: "invocation_rejected",
-			frozenTarget: target,
-			beforeInvocation: { status, observedStatus: "running", executionStartedAt: null },
-		};
-		const operation = await store.beginNoDispatchOperation(input(), proof);
-		expect(operation).toMatchObject({
-			executionOutcome: "failed",
-			reason: "no_dispatch:invocation_rejected",
-			expectedEffectCount: 0,
-		});
-		expect(model.tool).toMatchObject({
-			status: "fail",
-			executionStartedAt: null,
-			executionAttempt: 1,
-			fileChangeOperationId: operation.id,
-		});
-		const cas = model.cas[0];
-		expect(cas.params).toEqual(["tool-pk", 1, status, "local", 7]);
-		for (const name of [
-			"id",
-			"execution_attempt",
-			"status",
-			"execution_device_id",
-			"runtime_generation",
-		])
-			expect(cas.sql).toMatch(new RegExp(`"${name}" = \\$\\d+`));
-		for (const name of ["execution_started_at", "file_change_operation_id"])
-			expect(cas.sql).toContain(`"${name}" is null`);
-		expect(
-			await store.beginNoDispatchOperation(input(), {
-				...proof,
-				beforeInvocation: { status: "fail", observedStatus: "running", executionStartedAt: null },
-			}),
-		).toEqual(operation);
-	});
+	test.each(["running", "fail"] as const)(
+		"permission-terminal %s beforeInvocation closes an unstarted allocated attempt",
+		async (status) => {
+			const { model, store } = setup();
+			Object.assign(model.tool, { status, executionStartedAt: null });
+			const proof: FileChangeNoDispatchProof = {
+				targetDispatched: false,
+				reason: "invocation_rejected",
+				frozenTarget: target,
+				beforeInvocation: { status, observedStatus: "running", executionStartedAt: null },
+			};
+			const operation = await store.beginNoDispatchOperation(input(), proof);
+			expect(operation).toMatchObject({
+				executionOutcome: "failed",
+				reason: "no_dispatch:invocation_rejected",
+				expectedEffectCount: 0,
+			});
+			expect(model.tool).toMatchObject({
+				status: "fail",
+				executionStartedAt: null,
+				executionAttempt: 1,
+				fileChangeOperationId: operation.id,
+			});
+			const cas = model.cas[0];
+			expect(cas.params).toEqual(["tool-pk", 1, status, "local", 7]);
+			for (const name of [
+				"id",
+				"execution_attempt",
+				"status",
+				"execution_device_id",
+				"runtime_generation",
+			])
+				expect(cas.sql).toMatch(new RegExp(`"${name}" = \\$\\d+`));
+			for (const name of ["execution_started_at", "file_change_operation_id"])
+				expect(cas.sql).toContain(`"${name}" is null`);
+			expect(
+				await store.beginNoDispatchOperation(input(), {
+					...proof,
+					beforeInvocation: { status: "fail", observedStatus: "running", executionStartedAt: null },
+				}),
+			).toEqual(operation);
+		},
+	);
 
 	test.each([
 		["wrong attempt", { executionAttempt: 2 }],
@@ -518,13 +518,33 @@ describe("PostgreSQL no_dispatch adapter contract (transaction model, no live Po
 		["device", { executionDeviceId: "remote" }],
 		["generation", { runtimeGeneration: 8 }],
 		["existing link", { fileChangeOperationId: "other-operation" }],
-	] as const)("CAS races on %s roll back the preceding operation insert", async (_label, change) => {
-		const { model, store } = setup();
-		Object.assign(model.tool, { status: "running", executionStartedAt: null });
-		const before = structuredClone(model.tool);
-		model.beforeCas = (row) => Object.assign(row, change);
-		await refusal(
-			store.beginNoDispatchOperation(input(), {
+	] as const)(
+		"CAS races on %s roll back the preceding operation insert",
+		async (_label, change) => {
+			const { model, store } = setup();
+			Object.assign(model.tool, { status: "running", executionStartedAt: null });
+			const before = structuredClone(model.tool);
+			model.beforeCas = (row) => Object.assign(row, change);
+			await refusal(
+				store.beginNoDispatchOperation(input(), {
+					targetDispatched: false,
+					reason: "invocation_rejected",
+					frozenTarget: target,
+					beforeInvocation: {
+						status: "running",
+						observedStatus: "running",
+						executionStartedAt: null,
+					},
+				}),
+				"REQUEST_CONFLICT",
+			);
+			expect(model.cas).toHaveLength(1);
+			expect(model.operations).toEqual([]);
+			expect(model.tool).toEqual(before);
+			expect(model.rollbacks).toBe(1);
+			expect(model.commits).toBe(0);
+			model.beforeCas = undefined;
+			const retry = await store.beginNoDispatchOperation(input(), {
 				targetDispatched: false,
 				reason: "invocation_rejected",
 				frozenTarget: target,
@@ -533,22 +553,9 @@ describe("PostgreSQL no_dispatch adapter contract (transaction model, no live Po
 					observedStatus: "running",
 					executionStartedAt: null,
 				},
-			}),
-			"REQUEST_CONFLICT",
-		);
-		expect(model.cas).toHaveLength(1);
-		expect(model.operations).toEqual([]);
-		expect(model.tool).toEqual(before);
-		expect(model.rollbacks).toBe(1);
-		expect(model.commits).toBe(0);
-		model.beforeCas = undefined;
-		const retry = await store.beginNoDispatchOperation(input(), {
-			targetDispatched: false,
-			reason: "invocation_rejected",
-			frozenTarget: target,
-			beforeInvocation: { status: "running", observedStatus: "running", executionStartedAt: null },
-		});
-		expect(model.operations).toHaveLength(1);
-		expect(model.tool.fileChangeOperationId).toBe(retry.id);
-	});
+			});
+			expect(model.operations).toHaveLength(1);
+			expect(model.tool.fileChangeOperationId).toBe(retry.id);
+		},
+	);
 });

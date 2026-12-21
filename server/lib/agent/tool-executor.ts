@@ -57,6 +57,7 @@ import {
 } from "./pipeline-state";
 import { isBashToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
+import { questionHookInput, questionHookOutput } from "./tools/question";
 import { isPlanReviewLoop } from "./tools/reflection-description";
 import { truncateOutput } from "./truncate";
 import type {
@@ -675,9 +676,8 @@ async function acquireFinalToolExecution(
 		if (state.deferred) {
 			resumed = true;
 			const deferred = state.deferred;
-			const { toolContinuationService } = await import(
-				"@server/services/tool-continuation-service"
-			);
+			const { toolContinuationService } =
+				await import("@server/services/tool-continuation-service");
 			if (!deferred.carryover)
 				await toolContinuationService.checkpoint({
 					toolCallId: deferred.toolCallId,
@@ -851,8 +851,7 @@ async function executeToolUntraced(
 		? (tu.name as "Write" | "Edit" | "StructSed")
 		: undefined;
 	let preparedNoDispatch:
-		| Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>>
-		| undefined;
+		Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>> | undefined;
 	const proofContext = (): ToolContext => ({
 		narratorId: config.narratorId,
 		cwd: config.cwd,
@@ -880,13 +879,11 @@ async function executeToolUntraced(
 		if (config.prepareToolNoDispatch) {
 			preparedNoDispatch = await config.prepareToolNoDispatch(proofContext(), fileToolName);
 		} else if (!config.recordToolNoDispatch) {
-			const { getDefaultLocalFileChangeRuntime } = await import(
-				"@server/services/file-change-runtime"
-			);
-			preparedNoDispatch = await (await getDefaultLocalFileChangeRuntime()).prepareHostNoDispatch(
-				proofContext(),
-				fileToolName,
-			);
+			const { getDefaultLocalFileChangeRuntime } =
+				await import("@server/services/file-change-runtime");
+			preparedNoDispatch = await (
+				await getDefaultLocalFileChangeRuntime()
+			).prepareHostNoDispatch(proofContext(), fileToolName);
 		}
 	};
 	const persistNoDispatch = async (
@@ -911,15 +908,11 @@ async function executeToolUntraced(
 				} else if (config.recordToolNoDispatch) {
 					await config.recordToolNoDispatch(proofContext(), fileToolName, reason, claimed);
 				} else {
-					const { getDefaultLocalFileChangeRuntime } = await import(
-						"@server/services/file-change-runtime"
-					);
-					await (await getDefaultLocalFileChangeRuntime()).recordHostNoDispatch(
-						proofContext(),
-						fileToolName,
-						reason,
-						claimed,
-					);
+					const { getDefaultLocalFileChangeRuntime } =
+						await import("@server/services/file-change-runtime");
+					await (
+						await getDefaultLocalFileChangeRuntime()
+					).recordHostNoDispatch(proofContext(), fileToolName, reason, claimed);
 				}
 			});
 		} catch (error) {
@@ -1168,6 +1161,18 @@ async function executeToolUntraced(
 				options.preGrantedPermission ??
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
+					// Only the runtime, never a model argument, identifies an interactive host run.
+					worktreeActorId:
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop &&
+						config.allowLocalExecution !== false &&
+						(tu.name === "Team" ||
+							(tu.name === "RemoveWorktree" &&
+								config.workspaceContext?.capabilities.switchDirectory))
+							? (config.userId ?? undefined)
+							: undefined,
 					suppressAttention: options.suppressAttention,
 					executionBackend: frozenExecution?.backend,
 					executionTarget: frozenExecution?.target,
@@ -1179,9 +1184,8 @@ async function executeToolUntraced(
 					onInputResolved: frozenExecution
 						? async (resolvedInput) => {
 								if (config.requireToolCallBinding && toolCallBinding) {
-									const { persistPermissionResolvedInput } = await import(
-										"@server/services/tool-final-start-authorization"
-									);
+									const { persistPermissionResolvedInput } =
+										await import("@server/services/tool-final-start-authorization");
 									await persistPermissionResolvedInput(
 										config.narratorId,
 										tu.toolUseId,
@@ -1254,6 +1258,16 @@ async function executeToolUntraced(
 			};
 		}
 
+		// Keep the policy event (including the ability to block it) without sending
+		// request definitions, receipts or answers to existing command / HTTP hooks.
+		const privateRequest =
+			tu.name === "GenUI" &&
+			(tu.input.action === "request" || permission.updatedInput?.action === "request");
+		const hookInput = () => {
+			if (privateRequest) return { action: "request" };
+			if (tu.name === "GenUI" && "_raw" in tu.input) return {};
+			return truncateToolInput(tu.name === "Question" ? questionHookInput(tu.input) : tu.input);
+		};
 		// PreToolUse hook check — fail-open: if the hook itself errors (timeout,
 		// crash, network failure), we log a warning and let the tool execute.
 		// Only an explicit "blocked" outcome prevents execution.
@@ -1261,7 +1275,7 @@ async function executeToolUntraced(
 			try {
 				const hookResult = await config.hookHandler("PreToolUse", {
 					tool_name: tu.name,
-					tool_input: truncateToolInput(tu.input),
+					tool_input: hookInput(),
 					tool_use_id: tu.toolUseId,
 				});
 				if (hookResult.outcome === "blocked") {
@@ -1709,9 +1723,8 @@ async function executeToolUntraced(
 				let authorizeFinalStart = config.onToolExecutionFinalAuthorization;
 				if (!authorizeFinalStart && config.requireToolCallBinding && !config.reflectionLoop) {
 					// Durable recovery/direct runners must not silently omit the production gate.
-					const { buildFinalToolStartAuthorization } = await import(
-						"@server/services/tool-final-start-authorization"
-					);
+					const { buildFinalToolStartAuthorization } =
+						await import("@server/services/tool-final-start-authorization");
 					authorizeFinalStart = buildFinalToolStartAuthorization(config);
 				}
 				const finalTicket = authorizeFinalStart
@@ -1724,6 +1737,11 @@ async function executeToolUntraced(
 					: undefined;
 				if (authorizeFinalStart && typeof finalTicket?.assertStillCurrent !== "function")
 					throw new Error("Final authorization did not return a synchronous policy fence");
+				if (finalTicket?.worktreeRemovalAuthorization) {
+					ctx.worktreeRemovalAuthorization = finalTicket.worktreeRemovalAuthorization;
+				}
+				// Keep this invocation's authority local: parallel calls can start under different ceilings.
+				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
@@ -1773,12 +1791,13 @@ async function executeToolUntraced(
 
 			// PostToolUse hook (fire-and-forget, non-blocking)
 			if (config.hookHandler) {
+				const output = tu.name === "Question" ? questionHookOutput(result) : result.output;
 				config
 					.hookHandler("PostToolUse", {
 						tool_name: tu.name,
-						tool_input: truncateToolInput(tu.input),
+						tool_input: hookInput(),
 						tool_use_id: tu.toolUseId,
-						tool_output: result.output.slice(0, 2000),
+						tool_output: privateRequest ? "" : output.slice(0, 2000),
 						tool_is_error: result.isError ?? false,
 					})
 					.catch((err) => {
@@ -1932,9 +1951,8 @@ async function executeToolUntraced(
 		if (tu.name === "RequestPermissionRule" && toolCallBinding && !permissionRuleCheckpointPaused) {
 			// Final deny, abort, routing failures and every early return must close an
 			// unconsumed approval. The service CAS protects applied/existing/denied receipts.
-			const { terminatePermissionRuleRequest } = await import(
-				"@server/services/permission-rule-request-service"
-			);
+			const { terminatePermissionRuleRequest } =
+				await import("@server/services/permission-rule-request-service");
 			terminatePermissionRuleRequest({
 				narratorId: config.narratorId,
 				toolCallId: toolCallBinding.toolCallId,

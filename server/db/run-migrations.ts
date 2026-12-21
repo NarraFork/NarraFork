@@ -96,8 +96,7 @@ export async function resolveMigrationsFolder(): Promise<ResolvedMigrationsFolde
 	// Mandatory for compiled builds; source mode also supports embedded-only installs.
 	try {
 		const generatedModule = (await import("@server/generated/embedded-migrations-data")) as
-			| EmbeddedMigrationDataModule
-			| undefined;
+			EmbeddedMigrationDataModule | undefined;
 		if (
 			typeof generatedModule?.embeddedMigrationJournalJson === "string" &&
 			Array.isArray(generatedModule.embeddedMigrationSqlFiles) &&
@@ -226,9 +225,7 @@ export async function resolveMigrationsForDriver(
 	try {
 		const data = postgres.loadEmbedded
 			? await postgres.loadEmbedded()
-			: ((await import(
-					"@server/generated/embedded-postgres-migrations-data"
-				)) as PostgresMigrationData);
+			: ((await import("@server/generated/embedded-postgres-migrations-data")) as PostgresMigrationData);
 		return materializePostgresMigrations(data);
 	} catch (cause) {
 		throw new Error("PostgreSQL migrations blocked: no valid PostgreSQL migration data", { cause });
@@ -1488,8 +1485,7 @@ function applyMigrationBatch(
 	let stampedWithoutRun = 0;
 	let ranModelHistoryInstall = false;
 	let activeMigration:
-		| { migrationIndex: number; folderMillis: number; executionStatementIndex?: number }
-		| undefined;
+		{ migrationIndex: number; folderMillis: number; executionStatementIndex?: number } | undefined;
 	logger.info("Applying pending SQLite migrations", { pending: pending.length });
 	try {
 		const apply = sqlite.transaction(() => {

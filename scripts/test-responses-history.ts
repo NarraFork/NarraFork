@@ -66,7 +66,12 @@ print("Turn 0: messages sent to API", await request(transcript.withInput("读取
 transcript.appendInput("读取 package.json");
 transcript.appendStep([
 	{ type: "text", text: "读取 package.json 文件。" },
-	{ type: "tool_use", toolUseId: "call_abc123", name: "Read", input: { file_path: "package.json" } },
+	{
+		type: "tool_use",
+		toolUseId: "call_abc123",
+		name: "Read",
+		input: { file_path: "package.json" },
+	},
 ]);
 transcript.settleTool("call_abc123", { output: "file content here..." });
 print("Turn 1: messages sent to API", await request(transcript.rows));

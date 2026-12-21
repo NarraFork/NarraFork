@@ -18,7 +18,7 @@ import {
 
 const CITATION_MARKER = `${CHATGPT_CITATION_OPEN}turn204588view0${CHATGPT_CITATION_CLOSE}`;
 
-// biome-ignore lint/suspicious/noExplicitAny: test fixtures are structural
+// test fixtures are structural
 function msg(partial: Record<string, any>): NarratorMsg {
 	return {
 		contentText: null,

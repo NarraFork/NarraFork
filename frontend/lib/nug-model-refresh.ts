@@ -1,4 +1,4 @@
-import { ApiError, api } from "./api";
+import { api, ApiError } from "./api";
 
 /**
  * Tab-local guard in front of the server's opportunistic NUG model refresh.

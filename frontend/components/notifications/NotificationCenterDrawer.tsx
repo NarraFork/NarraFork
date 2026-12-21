@@ -3,10 +3,9 @@ import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { NotificationListItem as NotificationListItemData } from "@shared/notification-center";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, type RefObject, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHasKnowledgeReviewNotices } from "../../hooks/useKnowledge";
-import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import { KnowledgeReviewNotices } from "./KnowledgeReviewNotices";
 import { NotificationListItem } from "./NotificationListItem";
 import {
@@ -16,12 +15,9 @@ import {
 	notificationNavigateTarget,
 } from "./types";
 import { useMarkNotificationsRead, useNotificationList } from "./useNotificationCenter";
+import { useNotificationDrawerNavigation } from "./useNotificationDrawerNavigation";
 
-const HumanAttentionInboxContent = lazy(() =>
-	import("../narrator/question/GlobalQuestionInbox").then((module) => ({
-		default: module.HumanAttentionInboxContent,
-	})),
-);
+const AttentionInbox = lazy(() => import("./AttentionInbox"));
 
 export interface NotificationCenterDrawerProps {
 	opened: boolean;
@@ -37,7 +33,8 @@ export function NotificationCenterDrawerBody({
 	initialTab = "activity",
 	summaryError,
 	onRetrySummary,
-}: NotificationCenterDrawerProps) {
+	backRef,
+}: NotificationCenterDrawerProps & { backRef: RefObject<(() => void) | null> }) {
 	const { t } = useTranslation("nav");
 	const navigate = useNavigate();
 	const [tab, setTab] = useState<NotificationCenterTab>(initialTab);
@@ -54,7 +51,6 @@ export function NotificationCenterDrawerBody({
 	const markRead = useMarkNotificationsRead();
 	const showKnowledge = opened && tab === "activity" && filter === "all";
 	const hasKnowledgeNotices = useHasKnowledgeReviewNotices();
-	useMobileDrawerHistory(opened, onClose);
 	const activate = (item: NotificationListItemData) => {
 		if (item.readAt === null)
 			// A per-mutate observer callback is dropped on unmount. This promise outlives navigation.
@@ -94,7 +90,9 @@ export function NotificationCenterDrawerBody({
 				</Tabs.List>
 				<Tabs.Panel value="attention" pt="md" keepMounted>
 					<Suspense fallback={<Loader size="sm" />}>
-						{opened && visitedAttention && <HumanAttentionInboxContent onClose={onClose} />}
+						{opened && visitedAttention && (
+							<AttentionInbox onClose={onClose} active={tab === "attention"} backRef={backRef} />
+						)}
 					</Suspense>
 				</Tabs.Panel>
 				<Tabs.Panel value="activity" pt="md">
@@ -205,6 +203,7 @@ export function NotificationCenterDrawerBody({
 export function NotificationCenterDrawer(props: NotificationCenterDrawerProps) {
 	const { t } = useTranslation("nav");
 	const mobile = useMediaQuery("(max-width: 48em)");
+	const { backRef, onKeyDown } = useNotificationDrawerNavigation(props.opened, props.onClose);
 	return (
 		<Drawer
 			opened={props.opened}
@@ -212,11 +211,10 @@ export function NotificationCenterDrawer(props: NotificationCenterDrawerProps) {
 			position="right"
 			size={mobile ? "100%" : 600}
 			title={t("notificationCenter")}
-			onKeyDown={(event) => {
-				if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
-			}}
+			closeOnEscape={false}
+			onKeyDown={onKeyDown}
 		>
-			<NotificationCenterDrawerBody {...props} />
+			<NotificationCenterDrawerBody {...props} backRef={backRef} />
 		</Drawer>
 	);
 }

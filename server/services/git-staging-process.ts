@@ -17,6 +17,11 @@ export function observeStagingChildren(observer: (pid: number, running: boolean)
 	childObserver = observer;
 }
 
+/** The task owner also reaps active children if the staging thread itself fails. */
+export function reportStagingChild(pid: number, running: boolean) {
+	childObserver?.(pid, running);
+}
+
 export interface GitOptions {
 	env?: Record<string, string | undefined>;
 	input?: string | Uint8Array;
@@ -72,7 +77,7 @@ export async function stagingGit(cwd: string, args: string[], options: GitOption
 			windowsHide: true,
 		},
 	);
-	if (child.pid) childObserver?.(child.pid, true);
+	if (child.pid) reportStagingChild(child.pid, true);
 	const budget = options.maxBytes ?? GIT_STAGING_LIMITS.maxPageBytes;
 	const stdout: Buffer[] = [];
 	const stderr: Buffer[] = [];
@@ -154,7 +159,7 @@ export async function stagingGit(cwd: string, args: string[], options: GitOption
 			);
 		return result;
 	} finally {
-		if (child.pid) childObserver?.(child.pid, false);
+		if (child.pid) reportStagingChild(child.pid, false);
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", abort);
 	}

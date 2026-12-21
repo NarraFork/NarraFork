@@ -96,7 +96,7 @@ function Panel({ api: panelApi }: IDockviewPanelProps) {
 function TabWithMenu(props: IDockviewPanelHeaderProps) {
 	const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: supplemental tab context menu
+		// supplemental tab context menu
 		<div
 			style={{ height: "100%" }}
 			onContextMenu={(event) => {

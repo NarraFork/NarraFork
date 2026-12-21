@@ -350,7 +350,7 @@ function SpecLossRow({
 					) : (
 						<Stack gap={6}>
 							{(detail.data?.parts ?? []).map((part, n) => (
-								// biome-ignore lint/suspicious/noArrayIndexKey: the parts of one finding never reorder.
+								// the parts of one finding never reorder.
 								<Box key={n}>
 									<Text size="xs" c="dimmed">
 										{t(`spec.loss.kind.${part.kind}`, { count: 1 })}

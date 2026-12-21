@@ -76,14 +76,14 @@ function Probe({ options }: { options: UseFastModeControlOptions }) {
 }
 async function render(overrides: Partial<UseFastModeControlOptions> = {}) {
 	const options: UseFastModeControlOptions = {
-		narratorId: "session",
+		fastModeTiers: ["priority", "ultrafast"],
 		narratorFastModeOverride: "inherit",
 		effectiveFastMode: false,
 		fastModeSource: "user-default",
 		isSubagent: false,
 		fastModeDefault: true,
 		fastModeUsesTapSettings: false,
-		fastModeMutation: { mutate },
+		onOverrideChange: (fastModeOverride) => mutate({ id: "session", fastModeOverride }),
 		updateUserPrefs: { mutate: mock(() => {}) },
 		t: translate,
 		...overrides,
@@ -126,7 +126,7 @@ afterAll(() => mock.restore());
 describe("fast-mode session controls", () => {
 	for (const isSubagent of [false, true]) {
 		for (const mobile of [false, true]) {
-			test(`${isSubagent ? "child" : "primary"} ${mobile ? "mobile" : "desktop"} keeps all three choices independent`, async () => {
+			test(`${isSubagent ? "child" : "primary"} ${mobile ? "mobile" : "desktop"} keeps all four choices independent`, async () => {
 				await render({
 					isSubagent,
 					fastModeUsesTapSettings: mobile,
@@ -134,7 +134,7 @@ describe("fast-mode session controls", () => {
 				});
 				expect(container.textContent).toContain(isSubagent ? "跟随主代理" : "跟随用户默认");
 				expect(container.querySelector("input") !== null).toBe(!isSubagent);
-				for (const value of ["on", "off", "inherit"]) {
+				for (const value of ["on", "ultrafast", "off", "inherit"]) {
 					await click(`[data-value="${value}"]`);
 					expect(mutate).toHaveBeenLastCalledWith({ id: "session", fastModeOverride: value });
 				}
@@ -166,6 +166,33 @@ describe("fast-mode session controls", () => {
 			}
 		}
 	}
+	test("Ultra Fast inherited from a primary is visible and clicking turns it off", async () => {
+		const snapshot = {
+			effectiveFastMode: true,
+			effectiveFastModeTier: "ultrafast",
+			fastModeSource: "primary",
+		} as const;
+		await render({ ...snapshot, isSubagent: true });
+		expect(container.querySelector("[aria-label]")?.getAttribute("data-color")).toBe("orange");
+		expect(container.querySelector("[data-tooltip]")?.getAttribute("data-tooltip")).toContain(
+			"极速",
+		);
+		expect(fastModeDetailLabel(snapshot, true, translate)).toBe("跟随主代理 · 极速");
+		await click("[aria-label]");
+		expect(mutate).toHaveBeenLastCalledWith({ id: "session", fastModeOverride: "off" });
+	});
+	test("a priority-only model does not offer or activate Ultra Fast", async () => {
+		await render({ fastModeTiers: ["priority"] });
+		expect(container.querySelector('[data-value="ultrafast"]')).toBeNull();
+		await render({
+			fastModeTiers: ["priority"],
+			effectiveFastMode: true,
+			effectiveFastModeTier: "ultrafast",
+			narratorFastModeOverride: "ultrafast",
+		});
+		expect(container.querySelector("[aria-label]")?.getAttribute("aria-pressed")).toBe("false");
+		expect(container.textContent).toContain(zh.fast_mode_unsupported);
+	});
 	test("an unavailable source remains editable and explicit choices take display priority", async () => {
 		await render({ isSubagent: true, fastModeSource: "unavailable", effectiveFastMode: false });
 		expect(container.textContent).toContain("继承来源不可用");
@@ -185,17 +212,17 @@ describe("fast-mode session controls", () => {
 		const legacy = { fastMode: true, fastModeOverride: "inherit" };
 		expect(fastModePresentation(legacy)).toEqual({
 			override: "inherit",
-			enabled: false,
+			tier: null,
 			sourceUnavailable: true,
 		});
 		expect(fastModePresentation({ fastModeOverride: "on" })).toEqual({
 			override: "on",
-			enabled: true,
+			tier: "priority",
 			sourceUnavailable: false,
 		});
 		expect(
 			fastModePresentation({ fastModeOverride: "off", fastModeSource: "unavailable" }),
-		).toEqual({ override: "off", enabled: false, sourceUnavailable: false });
+		).toEqual({ override: "off", tier: null, sourceUnavailable: false });
 	});
 	test("detail labels distinguish inheritance from independent choices and preserve explicit priority", () => {
 		expect(

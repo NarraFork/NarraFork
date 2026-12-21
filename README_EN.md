@@ -110,6 +110,8 @@ bun run start
 
 Startup runs database migrations before starting the service. The default address is `http://localhost:7778`; if you change the port, use the address shown in the startup logs.
 
+The server prefers HTTP/2 for eligible direct HTTPS GET and HEAD requests without a body. When following redirects automatically, it only prefers HTTP/2 if native negotiation is enabled or the request allows retries. Proxied requests, model POSTs and uploads stay on HTTP/1.1. For compatibility, set `NARRAFORK_OUTBOUND_HTTP2=0` before startup to disable this preference without changing the server listener.
+
 ### Complete Your First Task
 
 1. Open the page and register an account. The first registered user becomes the administrator.
@@ -141,11 +143,11 @@ This command runs migrations and starts both the backend and frontend developmen
 Common checks:
 
 ```sh
-# Code style and static checks
-bunx @biomejs/biome check .
+# Lint and check formatting across the repo; use bun run format for all files or bun fmt <file> for one
+bun run check
 
-# TypeScript type checking
-bunx tsgo --noEmit
+# Type checking (native command: bun check --no-script)
+bun run typecheck
 
 # Run tests in isolation
 bun run test

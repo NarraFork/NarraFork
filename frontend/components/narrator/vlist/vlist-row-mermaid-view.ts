@@ -9,9 +9,9 @@
  */
 
 import {
+	mermaidBodyScope,
 	type MermaidViewMemory,
 	type MermaidViewRowScope,
-	mermaidBodyScope,
 } from "../markdown/mermaid-view-state";
 import { type ElementSpec, resolveTextExpansionPreference } from "./segment-adapter";
 

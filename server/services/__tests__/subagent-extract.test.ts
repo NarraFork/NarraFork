@@ -70,8 +70,7 @@ function seedSubagent(
 	const parent = opts?.parentNarratorId === undefined ? "parent" : opts.parentNarratorId;
 	if (parent) {
 		const exists = sqlite.prepare("SELECT id FROM narrators WHERE id = ?").get(parent) as
-			| { id: string }
-			| undefined;
+			{ id: string } | undefined;
 		if (!exists) seedPrimary(parent);
 	}
 	sqlite
@@ -156,34 +155,32 @@ describe("extract metadata Worker isolation and observation guards", () => {
 		});
 		expect(await db.select({ id: narrators.id }).from(narrators)).toHaveLength(2);
 	}
-	test.each([
-		"status",
-		"model",
-		"owner",
-		"workspace",
-	])("source %s changes conflict without creating a primary", async (field) => {
-		seedPrimary();
-		seedSubagent();
-		const checked = interleave(
-			(sql) => sql.includes("narrator_message_refs"),
-			() => {
-				db.update(narrators)
-					.set(
-						field === "status"
-							? { status: "archived" }
-							: field === "model"
-								? { model: "changed" }
-								: field === "owner"
-									? { ownerUserId: null }
-									: { cwd: "/changed" },
-					)
-					.where(eq(narrators.id, "sub"))
-					.run();
-			},
-		);
-		await conflict();
-		checked();
-	});
+	test.each(["status", "model", "owner", "workspace"])(
+		"source %s changes conflict without creating a primary",
+		async (field) => {
+			seedPrimary();
+			seedSubagent();
+			const checked = interleave(
+				(sql) => sql.includes("narrator_message_refs"),
+				() => {
+					db.update(narrators)
+						.set(
+							field === "status"
+								? { status: "archived" }
+								: field === "model"
+									? { model: "changed" }
+									: field === "owner"
+										? { ownerUserId: null }
+										: { cwd: "/changed" },
+						)
+						.where(eq(narrators.id, "sub"))
+						.run();
+				},
+			);
+			await conflict();
+			checked();
+		},
+	);
 	test("parent audience changes conflict", async () => {
 		seedPrimary();
 		seedSubagent();
@@ -267,21 +264,19 @@ describe("extract metadata Worker isolation and observation guards", () => {
 			message: "Subagent not found",
 		});
 	});
-	test.each([
-		"unavailable",
-		"crashed",
-		"timed out",
-		"disabled",
-	])("Worker %s fails without a primary or local fallback", async (failure) => {
-		seedPrimary();
-		seedSubagent();
-		spyOn(pool, "runReadTask").mockRejectedValue(new Error(failure));
-		const local = spyOn(sqlite, "prepare");
-		expect(await captureWorkerRejection(extractSubagentToPrimary("sub"))).toMatchObject({
-			message: failure,
-		});
-		expect(local).not.toHaveBeenCalled();
-	});
+	test.each(["unavailable", "crashed", "timed out", "disabled"])(
+		"Worker %s fails without a primary or local fallback",
+		async (failure) => {
+			seedPrimary();
+			seedSubagent();
+			spyOn(pool, "runReadTask").mockRejectedValue(new Error(failure));
+			const local = spyOn(sqlite, "prepare");
+			expect(await captureWorkerRejection(extractSubagentToPrimary("sub"))).toMatchObject({
+				message: failure,
+			});
+			expect(local).not.toHaveBeenCalled();
+		},
+	);
 	test("cancellation and deadline failures remain failures", async () => {
 		seedPrimary();
 		seedSubagent();
@@ -297,6 +292,13 @@ describe("extract metadata Worker isolation and observation guards", () => {
 });
 
 describe("extractSubagentToPrimary", () => {
+	test("keeps an explicit Ultra Fast selection and its legacy mirror", async () => {
+		seedSubagent("sub");
+		await narratorService.updateFastModeOverride("sub", "ultrafast");
+		const extracted = await extractSubagentToPrimary("sub");
+		expect(extracted).toMatchObject({ fastModeOverride: "ultrafast", fastMode: true });
+	});
+
 	test("materializes a following child's current model before dropping the parent", async () => {
 		seedSubagent("following-sub");
 		await db

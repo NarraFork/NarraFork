@@ -61,9 +61,9 @@ import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import { api } from "../../lib/api";
 import { FOLLOW_DEFAULT_MODEL } from "../../lib/constants";
+import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../common/DirectoryPicker";
-import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { resolveCwdPrefill } from "./composer/create-narrator-cwd-prefill";
 import {
 	resolveStartInPlanModePrefill,
@@ -100,6 +100,8 @@ export interface CreateNarratorModalProps {
 	opened: boolean;
 	onClose: () => void;
 	onCreated?: (narrator: CreateNarratorResult) => void;
+	/** Preselect a model when opening from model details, without changing the global default. */
+	initialModel?: string;
 	/** Pre-fill the working directory (e.g. "new narrator in this directory" entry points). */
 	initialCwd?: string;
 	/**
@@ -137,7 +139,7 @@ function FavoriteItemContent({
 	fav,
 	isActive,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 }) {
@@ -169,7 +171,7 @@ function SortableFavoriteItem({
 	onSelect,
 	onRemove,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 	onSelect: () => void;
@@ -216,6 +218,7 @@ export function CreateNarratorModalBody({
 	opened,
 	onClose,
 	onCreated,
+	initialModel,
 	initialCwd,
 	initialDeviceId,
 	contextProjectId,
@@ -291,7 +294,10 @@ export function CreateNarratorModalBody({
 		}
 	}
 	const executionDeviceError = deviceError();
-	const [selectedModel, setSelectedModel] = useState("");
+	const [selectedModel, setSelectedModel] = useState(initialModel ?? "");
+	useEffect(() => {
+		if (opened) setSelectedModel(initialModel ?? "");
+	}, [opened, initialModel]);
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
 	// settings default cannot rewrite it; `planModePrefilledForOpenRef` stops the
@@ -463,9 +469,9 @@ export function CreateNarratorModalBody({
 
 	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const activeFav = activeId ? favorites?.find((f: any) => f.id === activeId) : null;
 	const favoriteToggle = cwd ? (
 		isFavorited ? (
@@ -488,15 +494,15 @@ export function CreateNarratorModalBody({
 			setActiveId(null);
 			const { active, over } = event;
 			if (!over || active.id === over.id || !favorites) return;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const oldIndex = favorites.findIndex((f: any) => f.id === active.id);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const newIndex = favorites.findIndex((f: any) => f.id === over.id);
 			if (oldIndex === -1 || newIndex === -1) return;
 			const newOrder = [...favorites];
 			const [moved] = newOrder.splice(oldIndex, 1);
 			newOrder.splice(newIndex, 0, moved);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			reorderFavorites.mutate(newOrder.map((f: any) => f.id));
 		},
 		[favorites, reorderFavorites],
@@ -570,7 +576,7 @@ export function CreateNarratorModalBody({
 						: {}),
 			},
 			{
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				onSuccess: (data: any) => {
 					// 身份绑定是第二个请求：创建本身已经成功，写失败只提示、不回滚也不阻塞进入会话。
 					// 开关关掉后不再提交隐藏的选择；成功后作废详情面板的查询，避免 30 秒内显示旧值。
@@ -648,11 +654,11 @@ export function CreateNarratorModalBody({
 			onDragCancel={handleDragCancel}
 		>
 			<SortableContext
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+				// dynamic favorite directory shape
 				items={favorites.map((f: any) => f.id)}
 				strategy={verticalListSortingStrategy}
 			>
-				{/* biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure */}
+				{/* dynamic JSON structure */}
 				{favorites.map((fav: any) => (
 					<SortableFavoriteItem
 						key={fav.id}

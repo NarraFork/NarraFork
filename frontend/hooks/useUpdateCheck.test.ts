@@ -5,7 +5,7 @@ import i18n from "i18next";
 import { parseHTML } from "linkedom";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ApiError, api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { sameUpdateSource, updateCheckErrorKey, updateSettingsKey } from "../lib/update-source";
 import commonEn from "../locales/en/common.json";
 import commonZh from "../locales/zh-CN/common.json";
@@ -425,30 +425,33 @@ describe("update source behavior", () => {
 			channel: "stable",
 			platform: "linux-x64",
 		},
-	] satisfies UpdateSourceIdentity[])("full source identity prevents cross-configuration retry: %j", async (next) => {
-		const initial: UpdateSourceIdentity =
-			next.source === "github"
-				? { ...next, channel: "stable", platform: "linux-x64" }
-				: { ...next, product: "narrafork" };
-		const original = { ...releaseInfo, source: initial.source, sourceIdentity: initial };
-		expect(sameUpdateSource(original, { ...original, sourceIdentity: next })).toBe(false);
-		expect(sameUpdateSource(original, releaseInfo)).toBe(false);
-		let calls = 0;
-		globalThis.fetch = (async () => {
-			calls++;
-			return Response.json({ code: "VERSION_CHANGED", error: "stale" }, { status: 409 });
-		}) as unknown as typeof fetch;
-		api.checkUpdate = async () => ({
-			updateAvailable: true,
-			currentVersion: "1.0.0",
-			releaseInfo: { ...original, version: "1.2.0", sourceIdentity: next },
-		});
-		await mountHarness(DownloadHarness);
-		await downloadState?.download(original);
-		await settle();
-		expect(calls).toBe(1);
-		expect(downloadState?.result?.success).toBe(false);
-	});
+	] satisfies UpdateSourceIdentity[])(
+		"full source identity prevents cross-configuration retry: %j",
+		async (next) => {
+			const initial: UpdateSourceIdentity =
+				next.source === "github"
+					? { ...next, channel: "stable", platform: "linux-x64" }
+					: { ...next, product: "narrafork" };
+			const original = { ...releaseInfo, source: initial.source, sourceIdentity: initial };
+			expect(sameUpdateSource(original, { ...original, sourceIdentity: next })).toBe(false);
+			expect(sameUpdateSource(original, releaseInfo)).toBe(false);
+			let calls = 0;
+			globalThis.fetch = (async () => {
+				calls++;
+				return Response.json({ code: "VERSION_CHANGED", error: "stale" }, { status: 409 });
+			}) as unknown as typeof fetch;
+			api.checkUpdate = async () => ({
+				updateAvailable: true,
+				currentVersion: "1.0.0",
+				releaseInfo: { ...original, version: "1.2.0", sourceIdentity: next },
+			});
+			await mountHarness(DownloadHarness);
+			await downloadState?.download(original);
+			await settle();
+			expect(calls).toBe(1);
+			expect(downloadState?.result?.success).toBe(false);
+		},
+	);
 
 	test("legacy retry is also blocked when saved configuration changes during the request", async () => {
 		let calls = 0;

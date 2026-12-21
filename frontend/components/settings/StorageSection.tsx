@@ -342,7 +342,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		void tick();
 	};
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: unmount-only cleanup; stopPolling is stable
+	// unmount-only cleanup; stopPolling is stable
 	useEffect(() => {
 		// StrictMode replays this effect: cleanup sets the flag false, and the replay
 		// must set it true again. Otherwise the flag stays false for the life of the
@@ -355,7 +355,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 	}, []);
 
 	// Resume an in-flight background scan after remounting (navigating away and back).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: mount-only resume; handlers are stable
+	// mount-only resume; handlers are stable
 	useEffect(() => {
 		let active = true;
 		api
@@ -525,7 +525,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 
 	// A retention job can finish while this page is open or away. Refresh only the
 	// database category; cleanup itself never depends on having scanned it first.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: handleScan is the current render's handler; the token is the trigger
+	// handleScan is the current render's handler; the token is the trigger
 	useEffect(() => {
 		if (!refreshToken || refreshedToken.current === refreshToken) return;
 		if (!storageHealthReady || !scanSupported || categoryRunning("database")) return;

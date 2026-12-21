@@ -25,20 +25,17 @@ test("a rebuilt unified pool selects the persisted key and network identity", as
 		expect.objectContaining({ id: second.id, network: second.network }),
 		expect.objectContaining({ id: first.id, disabled: true }),
 	]);
-	const pool = new PooledProvider(
-		owner,
-		(key): ProviderAdapter => ({
-			formatTools: () => [],
-			buildHistory: async () => ({ history: [] }) as never,
-			injectSystemPrompt: () => {},
-			async *chat() {},
-			generate: async () => key.apiKey,
-			generateWithHistory: async () => key.apiKey,
-			generateWithMeta: async () => ({
-				text: key.network?.extraHeaders?.["X-Key"] ?? "wrong key",
-			}),
+	const pool = new PooledProvider(owner, (key): ProviderAdapter => ({
+		formatTools: () => [],
+		buildHistory: async () => ({ history: [] }) as never,
+		injectSystemPrompt: () => {},
+		async *chat() {},
+		generate: async () => key.apiKey,
+		generateWithHistory: async () => key.apiKey,
+		generateWithMeta: async () => ({
+			text: key.network?.extraHeaders?.["X-Key"] ?? "wrong key",
 		}),
-	);
+	}));
 	expect(await pool.generateWithMeta("hello", "model")).toEqual({
 		text: "second",
 		credentialId: second.id,

@@ -33,7 +33,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { chatKeys } from "../../hooks/useChat";
 import type { NarratorWSCallbacks } from "../../hooks/useNarratorWS";
-import { type ChatMessage, type ChatMessagePage, chatApi } from "../../lib/api/chat";
+import { chatApi, type ChatMessage, type ChatMessagePage } from "../../lib/api/chat";
 import { ApiError, getToken, onTokenChange } from "../../lib/api/client";
 import type { PretextDocumentPageResult } from "../../lib/api/types";
 import type { CustomMessageMenuItem } from "../narrator/message/MessageContextMenuCtx";
@@ -41,8 +41,8 @@ import { useEditorPanelVisible } from "../narrator/narrator-panel-visibility";
 import { downloadChatAttachment } from "./chat-attachment-download";
 import { type ChatRoomLease, ChatRoomSession } from "./chat-room-session";
 import {
-	type ChatTreeProjectionLabels,
 	chatMessageTombstone,
+	type ChatTreeProjectionLabels,
 	projectChatDeletion,
 	projectChatLiveMessage,
 	projectChatMessagesToTree,

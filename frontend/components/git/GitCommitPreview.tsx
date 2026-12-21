@@ -33,7 +33,7 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useGitCommitDetail, useGitCommitDiff } from "../../hooks/useGit";
 import type { ApiError } from "../../lib/api";
-import { type GitTarget, gitBasePath, gitTargetKey } from "../../lib/api/git";
+import { gitBasePath, type GitTarget, gitTargetKey } from "../../lib/api/git";
 import { formatRelativeTime } from "../../lib/format";
 import { CopyButton } from "../common/CopyButton";
 import {
@@ -42,8 +42,8 @@ import {
 	commitFileLabel,
 	GitCommitFileTree,
 } from "./GitCommitFileTree";
-import classes from "./GitCommitPreview.module.css";
 import { GitPatchView } from "./GitPatchView";
+import classes from "./GitCommitPreview.module.css";
 
 const BODY_PREVIEW_LINES = 4;
 const COMMIT_DIFF_LAYOUT_KEY = "narrafork.git.commitDiffLayout";

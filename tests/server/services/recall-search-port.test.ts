@@ -35,9 +35,8 @@ mock.module("../../../server/db", () => ({
 }));
 
 const { createSqliteSearchStore } = await import("../../../server/services/search/sqlite-store");
-const { createSqliteSearchQueryExecutor } = await import(
-	"../../../server/services/search/sqlite-worker-runner"
-);
+const { createSqliteSearchQueryExecutor } =
+	await import("../../../server/services/search/sqlite-worker-runner");
 const searchStore = createSqliteSearchStore(async (sql, params) =>
 	sqlite.prepare<Record<string, unknown>, Array<string | number | null>>(sql).all(...params),
 );

@@ -29,9 +29,9 @@ import {
 	copyReleaseFile,
 	downloadReleaseAsset,
 	hashReleaseFile,
+	readReleaseText,
 	type ReleaseAssetDownloader,
 	type ReleasePhaseDetails,
-	readReleaseText,
 	timeReleasePhase,
 } from "./ci-release-io";
 import { validateCiComponentDependencies, validateCiReleasePlan } from "./ci-release-plan";

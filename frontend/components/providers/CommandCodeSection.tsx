@@ -41,15 +41,14 @@ import {
 	useRefreshQuotaSnapshots,
 } from "../../hooks/useQuotaSnapshots";
 import { api } from "../../lib/api";
+import type { ModelOption } from "../../lib/constants";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
 import { ClientFingerprintFields } from "./ClientFingerprintFields";
-import { type CustomModelEntry, InlineCustomModels } from "./InlineCustomModels";
-import { ModelList, type ModelListItem } from "./ModelList";
-import { COMMAND_CODE_PROTOCOL_OPTIONS } from "./ModelProtocolSelect";
+import { ModelList } from "./ModelList";
+import type { ModelAction } from "./ModelRow";
 import { ProviderKeysPanel } from "./ProviderKeysPanel";
-import type { CommandCodeState } from "./providers-reducer";
-import type { CustomApiProtocol } from "./types";
+import type { CommandCodeState, CustomModelEntry } from "./providers-reducer";
 
 const STUDIO_API_KEYS_URL = "https://commandcode.ai/studio/";
 
@@ -77,17 +76,14 @@ export interface CommandCodeSectionProps {
 	onPersistedKeyChanged?: (apiKey: string) => void;
 	/** 启用开关：平台 provider 的开关统一走草稿入口（见 PLATFORM_PROVIDER_PREFIXES）。 */
 	onToggleDisabled: () => void;
-	/** 已带 `commandcode:` 前缀的模型选项。 */
-	models?: ModelListItem[];
+	/** 已带 `CommandCode:` 前缀的模型选项。 */
+	models?: ModelOption[];
 	hiddenModels?: Set<string>;
 	onToggleHidden?: (modelVal: string) => void;
 	onBatchToggleHidden?: (modelValues: string[], hidden: boolean) => void;
 	customModels?: CustomModelEntry[];
 	onCustomModelsChange?: (models: CustomModelEntry[]) => void;
-	/** 逐模型协议覆盖的草稿（由设置页统一提交）。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelVal: string, protocol: CustomApiProtocol | null) => void;
-	onTestModel?: (model: string) => void;
+	onModelAction?: ModelAction;
 	/** 丢弃服务端模型缓存并重拉；由页面负责在草稿未保存时先落盘。 */
 	onRefreshModels?: () => Promise<void>;
 }
@@ -103,9 +99,7 @@ export function CommandCodeSection({
 	onBatchToggleHidden,
 	customModels,
 	onCustomModelsChange,
-	modelProtocols,
-	onModelProtocolChange,
-	onTestModel,
+	onModelAction,
 	onRefreshModels,
 }: CommandCodeSectionProps) {
 	const { t } = useTranslation("settings");
@@ -304,28 +298,16 @@ export function CommandCodeSection({
 							{refreshing ? t("customApiRefreshModelsLoading") : t("customApiRefreshModels")}
 						</Button>
 					</Group>
-					{models.length > 0 && (
-						<ModelList
-							models={models}
-							hiddenModels={hiddenModels ?? new Set()}
-							onToggleHidden={onToggleHidden ?? (() => {})}
-							onBatchToggleHidden={onBatchToggleHidden}
-							modelProtocols={modelProtocols}
-							onModelProtocolChange={onModelProtocolChange}
-							protocols={COMMAND_CODE_PROTOCOL_OPTIONS}
-							onTestModel={onTestModel}
-						/>
-					)}
-					{customModels && onCustomModelsChange && (
-						<InlineCustomModels
-							prefix="CommandCode"
-							customModels={customModels}
-							onCustomModelsChange={onCustomModelsChange}
-							hiddenModels={hiddenModels ?? new Set()}
-							onToggleHidden={onToggleHidden ?? (() => {})}
-							onTestModel={onTestModel}
-						/>
-					)}
+					<ModelList
+						prefix="CommandCode"
+						models={models}
+						customModels={customModels}
+						onCustomModelsChange={onCustomModelsChange}
+						hiddenModels={hiddenModels ?? new Set()}
+						onToggleHidden={onToggleHidden ?? (() => {})}
+						onBatchToggleHidden={onBatchToggleHidden}
+						onModelAction={onModelAction}
+					/>
 				</Stack>
 			</Stack>
 		</Stack>

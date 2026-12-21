@@ -26,12 +26,14 @@ import {
 import {
 	CARD_PADDING,
 	CENTER_ROW_PADDING_Y,
+	type HistoryFallbackData,
 	type SystemSimpleData,
 } from "../measure/measure-system-simple";
 import type { MeasuredElement, PreparedFixedBlock } from "../prepared-block";
-import type { VListViewControls } from "../VListContentViewHost";
 import type { VListViewOwner } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { activateOnKey, swallowSelectionClick } from "./key-activate";
+import { RenderHistoryFallback } from "./RenderHistoryFallback";
 
 /** The single-line kinds this renderer knows how to draw. */
 export type SystemSimpleKind = PreparedFixedBlock["tag"];
@@ -95,6 +97,13 @@ export function RenderSystemSimple({
 	const height = measured.height;
 
 	switch (kind) {
+		case "history_fallback":
+			return (
+				<RenderHistoryFallback
+					data={block.data as unknown as HistoryFallbackData}
+					height={height}
+				/>
+			);
 		case "publication_result":
 			return (
 				<PublicationResultRow

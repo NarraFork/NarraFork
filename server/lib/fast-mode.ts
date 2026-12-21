@@ -1,35 +1,26 @@
+import {
+	type FastModeOverride,
+	normalizeFastModeOverride,
+	resolveFastModeTier,
+} from "@shared/fast-mode";
 import { readQuery } from "../db/worker-read";
-import { type BooleanOverride, normalizeBooleanOverride } from "./boolean-override";
 
-/**
- * Fast mode (priority service tier) resolution.
- *
- * `narrators.fastModeOverride` is the source of truth: "inherit" follows the
- * per-user `fastModeDefault` preference at request time, so changing that
- * preference immediately affects every narrator that never opted in or out
- * explicitly. "on"/"off" pin the session regardless of the default.
- *
- * The legacy `narrators.fastMode` boolean is only kept as a mirror of the
- * explicit override (see `legacyFastModeMirror`) for older readers of the same
- * database and for project-DB exports.
- */
+/** Boolean compatibility view; the override, not the legacy mirror, selects the tier. */
 export function resolveFastMode(override: unknown, userDefault: boolean): boolean {
-	const normalized = normalizeBooleanOverride(override);
-	if (normalized === "inherit") return userDefault;
-	return normalized === "on";
+	return resolveFastModeTier(normalizeFastModeOverride(override), userDefault) !== null;
 }
 
-/** Deprecated-column mirror: only an explicit "on" is recorded as enabled. */
+/** Only explicit opt-ins are mirrored; inherit stays false even with an enabled default. */
 export function legacyFastModeMirror(override: unknown): boolean {
-	return normalizeBooleanOverride(override) === "on";
+	return resolveFastMode(override, false);
 }
 
-/** Coerce a legacy boolean `fastMode` input into the tri-state override. */
+/** A legacy boolean can select ordinary fast mode, never Ultra Fast. */
 export function fastModeOverrideFromLegacyInput(
-	override: BooleanOverride | undefined,
+	override: FastModeOverride | undefined,
 	legacy: boolean | undefined,
-): BooleanOverride {
-	if (override) return override;
+): FastModeOverride {
+	if (override !== undefined) return normalizeFastModeOverride(override);
 	if (legacy === undefined) return "inherit";
 	return legacy ? "on" : "off";
 }
@@ -49,8 +40,7 @@ async function createUserPreferenceQueryDependencies() {
 }
 
 let userPreferenceQueryDependencies:
-	| ReturnType<typeof createUserPreferenceQueryDependencies>
-	| undefined;
+	ReturnType<typeof createUserPreferenceQueryDependencies> | undefined;
 
 function loadUserPreferenceQueryDependencies() {
 	userPreferenceQueryDependencies ??= createUserPreferenceQueryDependencies();
@@ -95,8 +85,8 @@ export async function resolveFastModeForUser(
 	override: unknown,
 	userId: string | null | undefined,
 ): Promise<boolean> {
-	const normalized = normalizeBooleanOverride(override);
+	const normalized = normalizeFastModeOverride(override);
 	// Skip the preference lookup entirely when the session is pinned.
-	if (normalized !== "inherit") return normalized === "on";
+	if (normalized !== "inherit") return resolveFastModeTier(normalized, false) !== null;
 	return getUserFastModeDefault(userId);
 }

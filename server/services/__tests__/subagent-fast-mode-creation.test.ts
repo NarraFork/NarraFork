@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { FAST_MODE_OVERRIDE_VALUES, type FastModeOverride } from "@shared/fast-mode";
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
 import { narratorCommunicationNodes, narrators } from "../../db/schema";
-import type { BooleanOverride } from "../../lib/boolean-override";
 import { legacyFastModeMirror } from "../../lib/fast-mode";
 import { generateId } from "../../lib/id";
 import { ensureCommunicationNodeTx } from "../narrator-communication/store";
@@ -15,7 +15,7 @@ afterEach(async () => {
 	for (const id of ids.splice(0).reverse()) await db.delete(narrators).where(eq(narrators.id, id));
 });
 
-async function primary(fastModeOverride: BooleanOverride) {
+async function primary(fastModeOverride: FastModeOverride) {
 	const id = generateId();
 	ids.push(id);
 	const now = new Date().toISOString();
@@ -53,7 +53,8 @@ async function child(parentNarratorId: string) {
 }
 
 describe("subagent creation fast-mode inheritance", () => {
-	for (const override of ["inherit", "on", "off"] as const) {
+	const tiers = { inherit: null, off: null, on: "priority", ultrafast: "ultrafast" } as const;
+	for (const override of FAST_MODE_OVERRIDE_VALUES) {
 		test(`new children store inherit when their primary stores ${override}`, async () => {
 			const root = await primary(override);
 			const created = await child(root);
@@ -61,7 +62,8 @@ describe("subagent creation fast-mode inheritance", () => {
 			expect(created.fastMode).toBe(legacyFastModeMirror("inherit"));
 			expect(created.aclRootNarratorId).toBe(root);
 			expect(await resolveNarratorFastMode(created.id)).toEqual({
-				effectiveFastMode: override === "on",
+				effectiveFastMode: tiers[override] !== null,
+				effectiveFastModeTier: tiers[override],
 				fastModeSource: "primary",
 				fastModeSourceNarratorId: root,
 			});
@@ -79,14 +81,16 @@ describe("subagent creation fast-mode inheritance", () => {
 		expect(nested.aclRootNarratorId).toBe(root);
 		expect((await resolveNarratorFastMode(nested.id)).effectiveFastMode).toBe(false);
 		await narratorService.updateFastModeOverride(root, "on");
-		expect((await resolveNarratorFastMode(nested.id)).effectiveFastMode).toBe(true);
+		expect((await resolveNarratorFastMode(nested.id)).effectiveFastModeTier).toBe("priority");
+		await narratorService.updateFastModeOverride(root, "ultrafast");
+		expect((await resolveNarratorFastMode(nested.id)).effectiveFastModeTier).toBe("ultrafast");
 		expect((await narratorService.getById(nested.id)).fastModeOverride).toBe("inherit");
 	});
 
 	test("existing child selections remain stored as-is when the primary changes", async () => {
 		const root = await primary("on");
 		const existing = [];
-		for (const override of ["inherit", "on", "off"] as const) {
+		for (const override of FAST_MODE_OVERRIDE_VALUES) {
 			const created = await child(root);
 			await narratorService.updateFastModeOverride(created.id, override);
 			existing.push({ id: created.id, override });
@@ -97,11 +101,11 @@ describe("subagent creation fast-mode inheritance", () => {
 			const stored = await narratorService.getById(id);
 			expect(stored.fastModeOverride).toBe(override);
 			expect(stored.fastMode).toBe(legacyFastModeMirror(override));
-			expect((await resolveNarratorFastMode(id)).effectiveFastMode).toBe(override === "on");
+			expect((await resolveNarratorFastMode(id)).effectiveFastModeTier).toBe(tiers[override]);
 		}
 	});
 
-	for (const override of ["inherit", "on", "off"] as const) {
+	for (const override of FAST_MODE_OVERRIDE_VALUES) {
 		test(`fork primary preserves its copied ${override} selection independently`, async () => {
 			const root = await primary(override);
 			const fork = await narratorService.forkNarrator(root, null, { inheritMode: "fresh" });

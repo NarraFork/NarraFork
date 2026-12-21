@@ -5,7 +5,6 @@ import { readQuery, readQueryFirst } from "../db/worker-read";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { deletePackArchive, type PackArchiveFormat, savePackArchive } from "../lib/pack-archives";
-import type { KnowledgeReadOptions } from "./knowledge/read-store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -13,6 +12,7 @@ import {
 	type Principal,
 	resolvePrincipalCaps,
 } from "./knowledge-acl";
+import type { KnowledgeReadOptions } from "./knowledge/read-store";
 
 type Pack = typeof knowledgePacks.$inferSelect;
 

@@ -10,9 +10,9 @@
 import { t } from "./manager-i18n";
 import { mixColor } from "./theme";
 import {
+	brushFor,
 	BS_AUTOCHECKBOX,
 	BS_OWNERDRAW,
-	brushFor,
 	controlIdAtCursor,
 	createControl,
 	createFont,

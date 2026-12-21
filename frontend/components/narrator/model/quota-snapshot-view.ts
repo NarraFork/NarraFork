@@ -5,10 +5,10 @@ import {
 	formatQuotaBadgeText,
 	formatQuotaWindowAmount,
 	pickLimitingWindow,
+	quotaLevelForRemaining,
 	type QuotaPanelT,
 	type QuotaPanelView,
 	type QuotaWindowView,
-	quotaLevelForRemaining,
 	worstQuotaLevel,
 } from "./quota-panel-view";
 

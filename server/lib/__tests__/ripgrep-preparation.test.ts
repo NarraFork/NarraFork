@@ -237,50 +237,53 @@ describe("ripgrep preparation operation boundaries", () => {
 		["mirror delivery", undefined, "update-server"],
 		["mirror repository namespace", "other/repo", "update-server"],
 		["GitHub repository namespace", "other/repo", "github"],
-	] as const)("an awaited GitHub manifest respects a %s change", async (_change, repository, source) => {
-		const response = deferred<Response>();
-		const started = deferred<void>();
-		installRoutes(async (url) => {
-			if (!url.endsWith(".json")) return new Response(nativeBinary);
-			started.resolve();
-			return response.promise;
-		});
-		subprocess.mockImplementation((() => ({
-			exited: Promise.resolve(0),
-		})) as unknown as typeof Bun.spawn);
-		const result = resolver();
-		await started.promise;
-		switchSource(repository, source);
-		response.resolve(Response.json(catalog()));
-		const path = await result;
-		// Delivery and repository namespace are frozen together, including in mirror-only mode.
-		expect(path).toBeNull();
-		expect(calls).toHaveLength(1);
-		expect(subprocess).not.toHaveBeenCalled();
-		expect(
-			calls.every((url) =>
-				url.startsWith(`https://github.com/fork/repo/releases/download/${HELPER_RELEASE_TAG}/`),
-			),
-		).toBe(true);
-		expect(calls.some((url) => url.includes("personal.example"))).toBe(false);
-		// A new preparation may capture the selected source; the stale operation must not recapture it.
-		const nextRepository = repository ?? "fork/repo";
-		if (source === "update-server") installSelectedMirrorRoutes(nextRepository);
-		else installSelectedGitHubRoutes(nextRepository);
-		const freshPath = await resolver();
-		expect(freshPath).not.toBeNull();
-		if (!freshPath) throw new Error("New-source preparation must be retryable");
-		expect(fs.readFileSync(freshPath)).toEqual(nativeBinary);
-		expect(calls.slice(1)).toEqual(
-			source === "update-server"
-				? [mirrorManifestUrl, mirrorAssetUrl]
-				: [
-						githubAssetUrl(nextRepository, HELPER_MANIFEST_FILENAME),
-						githubAssetUrl(nextRepository, nativeAssetName),
-					],
-		);
-		expect(subprocess).toHaveBeenCalledTimes(1);
-	});
+	] as const)(
+		"an awaited GitHub manifest respects a %s change",
+		async (_change, repository, source) => {
+			const response = deferred<Response>();
+			const started = deferred<void>();
+			installRoutes(async (url) => {
+				if (!url.endsWith(".json")) return new Response(nativeBinary);
+				started.resolve();
+				return response.promise;
+			});
+			subprocess.mockImplementation((() => ({
+				exited: Promise.resolve(0),
+			})) as unknown as typeof Bun.spawn);
+			const result = resolver();
+			await started.promise;
+			switchSource(repository, source);
+			response.resolve(Response.json(catalog()));
+			const path = await result;
+			// Delivery and repository namespace are frozen together, including in mirror-only mode.
+			expect(path).toBeNull();
+			expect(calls).toHaveLength(1);
+			expect(subprocess).not.toHaveBeenCalled();
+			expect(
+				calls.every((url) =>
+					url.startsWith(`https://github.com/fork/repo/releases/download/${HELPER_RELEASE_TAG}/`),
+				),
+			).toBe(true);
+			expect(calls.some((url) => url.includes("personal.example"))).toBe(false);
+			// A new preparation may capture the selected source; the stale operation must not recapture it.
+			const nextRepository = repository ?? "fork/repo";
+			if (source === "update-server") installSelectedMirrorRoutes(nextRepository);
+			else installSelectedGitHubRoutes(nextRepository);
+			const freshPath = await resolver();
+			expect(freshPath).not.toBeNull();
+			if (!freshPath) throw new Error("New-source preparation must be retryable");
+			expect(fs.readFileSync(freshPath)).toEqual(nativeBinary);
+			expect(calls.slice(1)).toEqual(
+				source === "update-server"
+					? [mirrorManifestUrl, mirrorAssetUrl]
+					: [
+							githubAssetUrl(nextRepository, HELPER_MANIFEST_FILENAME),
+							githubAssetUrl(nextRepository, nativeAssetName),
+						],
+			);
+			expect(subprocess).toHaveBeenCalledTimes(1);
+		},
+	);
 	test("an already canceled Grep starts no helper fetch or fallback process", async () => {
 		const controller = new AbortController();
 		controller.abort(new Error("already canceled Grep"));
@@ -348,49 +351,52 @@ describe("ripgrep preparation operation boundaries", () => {
 			["mirror delivery", undefined, "update-server"],
 			["mirror repository namespace", "other/repo", "update-server"],
 			["GitHub repository namespace", "other/repo", "github"],
-		] as const)(`${cached ? "cached" : "downloaded"} version probe respects a %s change`, async (_change, repository, source) => {
-			const cachedPath = cached ? await downloadHelperBinary(spec) : null;
-			if (cached) expect(cachedPath).not.toBeNull();
-			const probe = pendingProbe();
-			const result = resolver();
-			await probe.started;
-			switchSource(repository, source);
-			probe.complete(0);
-			const path = await result;
-			// A successful version probe cannot make its old delivery context current again.
-			expect(path).toBeNull();
-			expect(calls).toHaveLength(2);
-			expect(
-				calls.every((url) =>
-					url.startsWith(`https://github.com/fork/repo/releases/download/${HELPER_RELEASE_TAG}/`),
-				),
-			).toBe(true);
-			expect(calls.some((url) => url.includes("personal.example"))).toBe(false);
-			expect(subprocess).toHaveBeenCalledTimes(1);
-			const nextRepository = repository ?? "fork/repo";
-			if (source === "update-server") installSelectedMirrorRoutes(nextRepository);
-			else installSelectedGitHubRoutes(nextRepository);
-			subprocess.mockImplementation((() => ({
-				exited: Promise.resolve(0),
-			})) as unknown as typeof Bun.spawn);
-			const freshPath = await resolver();
-			expect(freshPath).not.toBeNull();
-			if (!freshPath)
-				throw new Error("New-source preparation must be retryable after the stale probe");
-			expect(fs.readFileSync(freshPath)).toEqual(nativeBinary);
-			expect(probe.path()).toBeDefined();
-			expect(freshPath).not.toBe(probe.path());
-			if (cached) expect(freshPath).not.toBe(cachedPath);
-			expect(calls.slice(2)).toEqual(
-				source === "update-server"
-					? [mirrorManifestUrl, mirrorAssetUrl]
-					: [
-							githubAssetUrl(nextRepository, HELPER_MANIFEST_FILENAME),
-							githubAssetUrl(nextRepository, nativeAssetName),
-						],
-			);
-			expect(subprocess).toHaveBeenCalledTimes(2);
-		});
+		] as const)(
+			`${cached ? "cached" : "downloaded"} version probe respects a %s change`,
+			async (_change, repository, source) => {
+				const cachedPath = cached ? await downloadHelperBinary(spec) : null;
+				if (cached) expect(cachedPath).not.toBeNull();
+				const probe = pendingProbe();
+				const result = resolver();
+				await probe.started;
+				switchSource(repository, source);
+				probe.complete(0);
+				const path = await result;
+				// A successful version probe cannot make its old delivery context current again.
+				expect(path).toBeNull();
+				expect(calls).toHaveLength(2);
+				expect(
+					calls.every((url) =>
+						url.startsWith(`https://github.com/fork/repo/releases/download/${HELPER_RELEASE_TAG}/`),
+					),
+				).toBe(true);
+				expect(calls.some((url) => url.includes("personal.example"))).toBe(false);
+				expect(subprocess).toHaveBeenCalledTimes(1);
+				const nextRepository = repository ?? "fork/repo";
+				if (source === "update-server") installSelectedMirrorRoutes(nextRepository);
+				else installSelectedGitHubRoutes(nextRepository);
+				subprocess.mockImplementation((() => ({
+					exited: Promise.resolve(0),
+				})) as unknown as typeof Bun.spawn);
+				const freshPath = await resolver();
+				expect(freshPath).not.toBeNull();
+				if (!freshPath)
+					throw new Error("New-source preparation must be retryable after the stale probe");
+				expect(fs.readFileSync(freshPath)).toEqual(nativeBinary);
+				expect(probe.path()).toBeDefined();
+				expect(freshPath).not.toBe(probe.path());
+				if (cached) expect(freshPath).not.toBe(cachedPath);
+				expect(calls.slice(2)).toEqual(
+					source === "update-server"
+						? [mirrorManifestUrl, mirrorAssetUrl]
+						: [
+								githubAssetUrl(nextRepository, HELPER_MANIFEST_FILENAME),
+								githubAssetUrl(nextRepository, nativeAssetName),
+							],
+				);
+				expect(subprocess).toHaveBeenCalledTimes(2);
+			},
+		);
 	}
 	test("the original 60s preparation deadline survives cache lookup, download and version probe", async () => {
 		const originalTimeout = globalThis.setTimeout;

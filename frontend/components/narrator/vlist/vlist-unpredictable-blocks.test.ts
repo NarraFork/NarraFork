@@ -83,7 +83,7 @@ describe("hostsUnpredictableBlock", () => {
 	});
 
 	it("marks the other kinds that forward onUnknownHeight", () => {
-		for (const kind of ["message-bubble", "reasoning", "plan-card"]) {
+		for (const kind of ["message-bubble", "plan-card"]) {
 			expect(hostsUnpredictableBlock(kind, measured([unknown("mermaid")]))).toBe(true);
 		}
 	});
@@ -100,10 +100,9 @@ describe("hostsUnpredictableBlock", () => {
 		expect(hostsUnpredictableBlock("markdown", measured([rule()]))).toBe(false);
 	});
 
-	it("does not mark a collapsed reasoning row (no body blocks measured)", () => {
-		// Non-expanded reasoning measures to an empty block list, so a folded trace
-		// stays on the pure path even though its expanded form could hold a diagram.
+	it("keeps plain reasoning in its source viewport even when a translation adds a diagram", () => {
 		expect(hostsUnpredictableBlock("reasoning", measured([]))).toBe(false);
+		expect(hostsUnpredictableBlock("reasoning", measured([unknown("mermaid")]))).toBe(false);
 	});
 
 	it("a preview's fixed body viewport cannot acquire a full-content override", () => {
@@ -120,15 +119,11 @@ describe("hostsUnpredictableBlock", () => {
 			buttonHeight: 25,
 			sourceStart: 0,
 		};
-		for (const kind of ["reasoning", "injection-bubble", "communication-bubble"]) {
-			expect(hostsUnpredictableBlock(kind, element)).toBe(false);
-			expect(
-				hostsUnpredictableBlock(kind, {
-					...element,
-					textPreview: { ...element.textPreview, expanded: true },
-				}),
-			).toBe(true);
-		}
+		const expanded = { ...element, textPreview: { ...element.textPreview, expanded: true } };
+		expect(hostsUnpredictableBlock("injection-bubble", element)).toBe(false);
+		expect(hostsUnpredictableBlock("injection-bubble", expanded)).toBe(true);
+		expect(hostsUnpredictableBlock("communication-bubble", element)).toBe(false);
+		expect(hostsUnpredictableBlock("communication-bubble", expanded)).toBe(false);
 		for (const kind of ["activity-trace", "reasoning-steps"]) {
 			const trace = { ...measured([]), rows: [{ expanded: true, body: element }] };
 			expect(hostsUnpredictableBlock(kind, trace)).toBe(false);
@@ -143,6 +138,12 @@ describe("hostsUnpredictableBlock", () => {
 					],
 				} as MeasuredElement),
 			).toBe(true);
+			expect(
+				hostsUnpredictableBlock(kind, {
+					...trace,
+					rows: [{ expanded: true, fixedReasoningFrame: true, body: expanded }],
+				} as MeasuredElement),
+			).toBe(false);
 			// An embedded tool card's own fixed viewport is not a reasoning body.
 			expect(
 				hostsUnpredictableBlock(kind, {
@@ -156,12 +157,10 @@ describe("hostsUnpredictableBlock", () => {
 	it("keeps the forwarding-kind set minimal and explicit", () => {
 		expect([...UNKNOWN_HEIGHT_FORWARDING_KINDS].sort()).toEqual([
 			"activity-trace",
-			"communication-bubble",
 			"injection-bubble",
 			"markdown",
 			"message-bubble",
 			"plan-card",
-			"reasoning",
 			"reasoning-steps",
 		]);
 	});

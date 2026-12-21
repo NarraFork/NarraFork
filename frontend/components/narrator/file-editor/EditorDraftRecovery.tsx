@@ -8,8 +8,8 @@ import { editorDocumentRegistry } from "./editor-document-registry";
 import { queryDraftOperation } from "./editor-draft-checkpoint";
 import {
 	claimDraftForRecovery,
-	type RecoverableEditorDraft,
 	recoverableDraftFormat,
+	type RecoverableEditorDraft,
 	verifyDraftProvenance,
 } from "./editor-draft-provenance";
 import { editorDraftStore, editorDraftWriterId } from "./editor-draft-store";
@@ -42,7 +42,7 @@ export function EditorDraftRecovery({
 	]);
 	const latest = useRef(options);
 	latest.current = options;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: identity fences late discovery without depending on unstable option closures
+	// identity fences late discovery without depending on unstable option closures
 	useEffect(() => {
 		if (!visible || !latest.current.narratorId) {
 			setRows([]);

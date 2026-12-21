@@ -8,7 +8,7 @@ import type {
 	ModelOverrideRequest,
 } from "@shared/model-catalog/schema/api";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
-import { type RequestOptions, request } from "./client";
+import { request, type RequestOptions } from "./client";
 
 export interface ModelCatalogOption {
 	value: string;
@@ -78,10 +78,10 @@ export const modelCatalogApi = {
 		request<ModelCard & { resolvedQuery: CatalogQuery }>(
 			`${root}/card?model=${encodeURIComponent(model)}`,
 		),
-	describe: (models: string[]) =>
+	describe: (models: string[], editor = false) =>
 		request<ModelDescriptionsResponse>(`${root}/models`, {
 			method: "POST",
-			body: JSON.stringify({ models }),
+			body: JSON.stringify({ models, ...(editor && { editor }) }),
 		}),
 	/** Save (or clear with `fields: null`) one override; returns `model` re-described. */
 	setOverride: (input: ModelOverrideRequest & { model: string }) =>

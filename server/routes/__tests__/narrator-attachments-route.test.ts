@@ -25,9 +25,8 @@ const access = mock(async (_c: unknown, id: string, need: string) => {
 });
 mock.module("../../lib/narrator-access", () => ({ ...realAccess, requireNarratorAccess: access }));
 
-const { decodeAttachmentFilenameHeader, narratorAttachmentRoutes } = await import(
-	"../narrator-attachments"
-);
+const { decodeAttachmentFilenameHeader, narratorAttachmentRoutes } =
+	await import("../narrator-attachments");
 
 afterAll(() => {
 	mock.module("../../lib/narrator-access", () => realAccess);

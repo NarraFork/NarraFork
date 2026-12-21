@@ -1,8 +1,8 @@
 import {
 	type ComposerAsset,
 	type ComposerDocument,
-	type ComposerInlineNode,
 	composerDocumentText,
+	type ComposerInlineNode,
 	readComposerDocument,
 } from "@shared/composer-document";
 import { mediaModality } from "@shared/media-attachments";

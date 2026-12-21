@@ -132,40 +132,39 @@ afterEach(async () => {
 });
 
 // Native Bun promise matchers can starve same-thread worker events: settle first, then assert.
-test.each([
-	"abort",
-	"deadline",
-	"shutdown",
-])("cold startup %s cleans real owners without dispatch or poisoning", async (mode) => {
-	fixture(hanging, false);
-	const controller = new AbortController();
-	const pending = failureOf(
-		runReadTask(unusedDb, task, {
-			timeoutMs: mode === "deadline" ? 40 : 2000,
-			signal: controller.signal,
-		}),
-	);
-	await nextSpawn.promise;
-	if (mode === "abort") controller.abort();
-	if (mode === "shutdown") await shutdownDbWorkerPool();
-	const error = await pending;
-	expect(error).toBeInstanceOf(Error);
-	expect((error as Error).message).toContain(
-		mode === "abort" ? "aborted" : mode === "deadline" ? "timed out" : "pool_shutdown",
-	);
-	expect(posted.filter((message) => message.type === "task")).toHaveLength(0);
-	expect(typeof (await handles[0]?.exited)).toBe("number");
-	expect(getDbWorkerPoolStats()).toMatchObject({
-		workers: 0,
-		starting: 0,
-		claimed: 0,
-		queued: 0,
-		spawnFailures: 0,
-	});
-	fixture(success);
-	const result = await runReadTask(unusedDb, task);
-	expect(result).toBe(42);
-});
+test.each(["abort", "deadline", "shutdown"])(
+	"cold startup %s cleans real owners without dispatch or poisoning",
+	async (mode) => {
+		fixture(hanging, false);
+		const controller = new AbortController();
+		const pending = failureOf(
+			runReadTask(unusedDb, task, {
+				timeoutMs: mode === "deadline" ? 40 : 2000,
+				signal: controller.signal,
+			}),
+		);
+		await nextSpawn.promise;
+		if (mode === "abort") controller.abort();
+		if (mode === "shutdown") await shutdownDbWorkerPool();
+		const error = await pending;
+		expect(error).toBeInstanceOf(Error);
+		expect((error as Error).message).toContain(
+			mode === "abort" ? "aborted" : mode === "deadline" ? "timed out" : "pool_shutdown",
+		);
+		expect(posted.filter((message) => message.type === "task")).toHaveLength(0);
+		expect(typeof (await handles[0]?.exited)).toBe("number");
+		expect(getDbWorkerPoolStats()).toMatchObject({
+			workers: 0,
+			starting: 0,
+			claimed: 0,
+			queued: 0,
+			spawnFailures: 0,
+		});
+		fixture(success);
+		const result = await runReadTask(unusedDb, task);
+		expect(result).toBe(42);
+	},
+);
 
 test("no-ready startup uses the bounded startup budget and a failed owner exits", async () => {
 	fixture(hanging, false);
@@ -694,37 +693,43 @@ test("maintenance pause blocks both profiles until explicit resume", async () =>
 	expect(await runReadTask(unusedDb, task)).toBe(42);
 });
 
-test.each([
-	"dispatch",
-	"messageerror",
-	"error",
-])("native %s retires the owner without replay", async (mode) => {
-	const accepted = deferred();
-	fixture(`parentPort.on("message", data => {
+test.each(["dispatch", "messageerror", "error"])(
+	"native %s retires the owner without replay",
+	async (mode) => {
+		const accepted = deferred();
+		fixture(`parentPort.on("message", data => {
 		if(data.type === "task") parentPort.postMessage({type:"progress",requestId:data.requestId,tableName:"accepted",done:0,total:1});
 	});`);
-	const pending = failureOf(runReadTask(unusedDb, task, { onProgress: () => accepted.resolve() }));
-	await nextSpawn.promise;
-	const worker = handles[0]?.resource;
-	if (!worker) throw new Error("Expected an owned worker");
-	if (mode === "dispatch") {
-		const send = worker.postMessage.bind(worker);
-		spyOn(worker, "postMessage").mockImplementation((message) => {
-			if (message.type === "task") throw new Error("dispatch failed");
-			send(message);
+		const pending = failureOf(
+			runReadTask(unusedDb, task, { onProgress: () => accepted.resolve() }),
+		);
+		await nextSpawn.promise;
+		const worker = handles[0]?.resource;
+		if (!worker) throw new Error("Expected an owned worker");
+		if (mode === "dispatch") {
+			const send = worker.postMessage.bind(worker);
+			spyOn(worker, "postMessage").mockImplementation((message) => {
+				if (message.type === "task") throw new Error("dispatch failed");
+				send(message);
+			});
+		} else {
+			await accepted.promise;
+			worker.emit(mode, new Error("private native text"));
+		}
+		const error = await pending;
+		expect(error).toBeInstanceOf(Error);
+		expect(typeof (await handles[0]?.exited)).toBe("number");
+		expect(getDbWorkerPoolStats()).toMatchObject({
+			workers: 0,
+			starting: 0,
+			claimed: 0,
+			queued: 0,
 		});
-	} else {
-		await accepted.promise;
-		worker.emit(mode, new Error("private native text"));
-	}
-	const error = await pending;
-	expect(error).toBeInstanceOf(Error);
-	expect(typeof (await handles[0]?.exited)).toBe("number");
-	expect(getDbWorkerPoolStats()).toMatchObject({ workers: 0, starting: 0, claimed: 0, queued: 0 });
-	expect(handles).toHaveLength(1);
-	fixture(success);
-	expect(await runReadTask(unusedDb, task)).toBe(42);
-});
+		expect(handles).toHaveLength(1);
+		fixture(success);
+		expect(await runReadTask(unusedDb, task)).toBe(42);
+	},
+);
 
 test("frozen readiness identity is validated before dispatch", async () => {
 	const build = await Bun.build({
@@ -886,28 +891,28 @@ test.each([false, true])("diagnostics omit driver text and every path (startup=%
 	expect(Object.keys(details).sort()).toEqual(["code", "errorType"]);
 });
 
-test.each([
-	false,
-	true,
-])("diagnostic categories reject arbitrary names and codes (startup=%s)", (startup) => {
-	const secret = "PRIVATE_PROMPT_BODY";
-	for (const error of [
-		{ name: secret, code: `SQLITE_${secret}` },
-		{ errorType: secret, code: `SQLITE_${secret}`, extra: { message: secret } },
-		{ error: Object.assign(new Error(secret), { name: secret, code: `SQLITE_${secret}` }) },
-		new Error(secret, {
-			cause: Object.assign(new Error(secret), { name: secret, code: `SQLITE_${secret}` }),
-		}),
-		secret,
-		null,
-	]) {
-		const details = failures.workerFailureDetails(error, startup);
-		expect(details).toEqual({ errorType: "WorkerError", code: undefined });
-		expect(JSON.stringify(details)).not.toContain(secret);
-	}
-	// Business error-code compatibility is separate from the narrower diagnostic allowlist.
-	expect(failures.safeSqliteCode({ code: `SQLITE_${secret}` })).toBe(`SQLITE_${secret}`);
-});
+test.each([false, true])(
+	"diagnostic categories reject arbitrary names and codes (startup=%s)",
+	(startup) => {
+		const secret = "PRIVATE_PROMPT_BODY";
+		for (const error of [
+			{ name: secret, code: `SQLITE_${secret}` },
+			{ errorType: secret, code: `SQLITE_${secret}`, extra: { message: secret } },
+			{ error: Object.assign(new Error(secret), { name: secret, code: `SQLITE_${secret}` }) },
+			new Error(secret, {
+				cause: Object.assign(new Error(secret), { name: secret, code: `SQLITE_${secret}` }),
+			}),
+			secret,
+			null,
+		]) {
+			const details = failures.workerFailureDetails(error, startup);
+			expect(details).toEqual({ errorType: "WorkerError", code: undefined });
+			expect(JSON.stringify(details)).not.toContain(secret);
+		}
+		// Business error-code compatibility is separate from the narrower diagnostic allowlist.
+		expect(failures.safeSqliteCode({ code: `SQLITE_${secret}` })).toBe(`SQLITE_${secret}`);
+	},
+);
 
 test.each([
 	"SQLITE_BUSY",
@@ -1000,49 +1005,52 @@ test("synchronous creation failure is diagnosed without leaking credentials or p
 test.each([
 	{ errorType: "TypeError", code: "SQLITE_BUSY" },
 	{ errorType: "PRIVATE_PROMPT_BODY", code: "SQLITE_PRIVATE_PROMPT_BODY" },
-])("query failure logs re-project received diagnostics without changing business errors: %j", async (category) => {
-	const message = "SELECT PRIVATE_PROMPT_BODY postgres://alice:secret@host/private";
-	const code = "PRIVATE_BUSINESS_CODE";
-	const diagnostic = {
-		...category,
-		message,
-		stack: `Error: ${message}\n    at read (${dir}/entry.ts:12:4)`,
-		filename: `${dir}/entry.ts`,
-		file: `${dir}/private.sqlite`,
-		entry: dir,
-		phase: message,
-		buildId: message,
-		error: { message, path: dir },
-	};
-	fixture(`parentPort.on("message", data => {
+])(
+	"query failure logs re-project received diagnostics without changing business errors: %j",
+	async (category) => {
+		const message = "SELECT PRIVATE_PROMPT_BODY postgres://alice:secret@host/private";
+		const code = "PRIVATE_BUSINESS_CODE";
+		const diagnostic = {
+			...category,
+			message,
+			stack: `Error: ${message}\n    at read (${dir}/entry.ts:12:4)`,
+			filename: `${dir}/entry.ts`,
+			file: `${dir}/private.sqlite`,
+			entry: dir,
+			phase: message,
+			buildId: message,
+			error: { message, path: dir },
+		};
+		fixture(`parentPort.on("message", data => {
 		if (data.type === "task") parentPort.postMessage({
 			type:"error", requestId:data.requestId,
 			message:${JSON.stringify(message)}, code:${JSON.stringify(code)},
 			diagnostic:${JSON.stringify(diagnostic)}
 		});
 	});`);
-	const error = await failureOf(runReadTask(unusedDb, task));
-	expect(error).toMatchObject({ name: "DbReadTaskExecutionError", message, code });
-	const calls = (logger.warn as ReturnType<typeof spyOn>).mock.calls;
-	expect(calls).toEqual([
-		[
-			"Database read worker query failed",
-			{
-				entry: "db-read-worker",
-				phase: "read",
-				buildId: RUNTIME_BUILD_ID,
-				errorType: category.errorType === "TypeError" ? "TypeError" : "WorkerError",
-				code: category.code === "SQLITE_BUSY" ? "SQLITE_BUSY" : undefined,
-			},
-		],
-	]);
-	const logs = JSON.stringify(calls);
-	expect(logs).not.toContain("PRIVATE_PROMPT_BODY");
-	expect(logs).not.toContain("alice:secret");
-	expect(logs).not.toContain(code);
-	expect(logs).not.toContain(dir);
-	expect(logs).not.toContain(unusedDb);
-});
+		const error = await failureOf(runReadTask(unusedDb, task));
+		expect(error).toMatchObject({ name: "DbReadTaskExecutionError", message, code });
+		const calls = (logger.warn as ReturnType<typeof spyOn>).mock.calls;
+		expect(calls).toEqual([
+			[
+				"Database read worker query failed",
+				{
+					entry: "db-read-worker",
+					phase: "read",
+					buildId: RUNTIME_BUILD_ID,
+					errorType: category.errorType === "TypeError" ? "TypeError" : "WorkerError",
+					code: category.code === "SQLITE_BUSY" ? "SQLITE_BUSY" : undefined,
+				},
+			],
+		]);
+		const logs = JSON.stringify(calls);
+		expect(logs).not.toContain("PRIVATE_PROMPT_BODY");
+		expect(logs).not.toContain("alice:secret");
+		expect(logs).not.toContain(code);
+		expect(logs).not.toContain(dir);
+		expect(logs).not.toContain(unusedDb);
+	},
+);
 
 test("real SQLite diagnostics omit query bodies and database paths while retaining task errors", async () => {
 	const dbPath = join(dir, "PRIVATE_DB_BODY.sqlite");

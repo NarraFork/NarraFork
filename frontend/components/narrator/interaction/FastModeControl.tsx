@@ -8,9 +8,9 @@ import {
 	Text,
 	Tooltip,
 } from "@mantine/core";
-import { IconBolt } from "@tabler/icons-react";
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
+import { IconBolt, IconBoltFilled } from "@tabler/icons-react";
 import type React from "react";
-import type { FastModeOverride } from "./fast-mode-state";
 import type { Mutate } from "./mutate";
 
 export interface FastModeControlProps {
@@ -21,7 +21,8 @@ export interface FastModeControlProps {
 	/** The viewing user's editable default, only displayed for primary sessions. */
 	fastModeDefault: boolean;
 	/** Server-resolved state — drives the icon colour and shortcut. */
-	fastModeEnabled: boolean;
+	tier: FastModeTier | null;
+	fastModeTiers: readonly FastModeTier[];
 	sourceUnavailable: boolean;
 	isSubagent: boolean;
 	/**
@@ -38,8 +39,7 @@ export interface FastModeControlProps {
 	clearLongPressTimer: () => void;
 	/** True immediately after a long-press fired, so the ensuing click is ignored. */
 	longPressFiredRef: React.MutableRefObject<boolean>;
-	narratorId: string;
-	fastModeMutation: Mutate<{ id: string; fastModeOverride: FastModeOverride }>;
+	onOverrideChange: (override: FastModeOverride) => void;
 	updateUserPrefs: Mutate<{ fastModeDefault: boolean }>;
 	/** narrator translation fn (namespace "narrator"). */
 	t: (key: string, opts?: Record<string, unknown>) => string;
@@ -56,7 +56,8 @@ export function FastModeControl(props: FastModeControlProps) {
 		position,
 		fastModeOverride,
 		fastModeDefault,
-		fastModeEnabled,
+		tier,
+		fastModeTiers,
 		sourceUnavailable,
 		isSubagent,
 		fastModeUsesTapSettings,
@@ -68,19 +69,24 @@ export function FastModeControl(props: FastModeControlProps) {
 		startLongPress,
 		clearLongPressTimer,
 		longPressFiredRef,
-		narratorId,
-		fastModeMutation,
+		onOverrideChange,
 		updateUserPrefs,
 		t,
 	} = props;
 
+	const unsupported = tier != null && !fastModeTiers.includes(tier);
+	const enabled = tier != null && !unsupported;
+	const ultra = tier === "ultrafast";
+	const state = t(ultra ? "fast_mode_ultrafast" : enabled ? "fast_mode_on" : "fast_mode_off");
+	const supportsPriority = fastModeTiers.includes("priority");
+	const supportsUltra = fastModeTiers.includes("ultrafast");
 	return (
 		<Popover
 			opened={settingsOpened}
 			onChange={setSettingsOpened}
 			onClose={closeSettings}
 			position={position}
-			width={fastModeUsesTapSettings ? 280 : 320}
+			width={fastModeUsesTapSettings ? 298 : 340}
 			shadow="md"
 			withinPortal
 		>
@@ -94,22 +100,31 @@ export function FastModeControl(props: FastModeControlProps) {
 				>
 					<Tooltip
 						label={
-							fastModeOverride === "inherit"
-								? sourceUnavailable
-									? t("fast_mode_source_unavailable")
-									: t(isSubagent ? "fast_mode_primary_tooltip" : "fast_mode_inherit_tooltip", {
-											state: fastModeEnabled ? t("fast_mode_on") : t("fast_mode_off"),
-										})
-								: t("fast_mode_tooltip")
+							unsupported
+								? t("fast_mode_unsupported")
+								: fastModeOverride === "inherit"
+									? sourceUnavailable
+										? t("fast_mode_source_unavailable")
+										: t(isSubagent ? "fast_mode_primary_tooltip" : "fast_mode_inherit_tooltip", {
+												state,
+											})
+									: t(ultra ? "fast_mode_ultrafast_desc" : "fast_mode_tooltip")
 						}
 						position={position.startsWith("top") ? "top" : "bottom"}
 						disabled={settingsOpened}
 					>
 						<ActionIcon
 							variant="subtle"
-							color={fastModeEnabled ? "yellow" : "gray"}
+							color={!enabled ? "gray" : ultra ? "orange" : "yellow"}
 							size="sm"
-							aria-label={t("fast_mode")}
+							aria-label={t(ultra && enabled ? "fast_mode_ultrafast" : "fast_mode")}
+							aria-pressed={enabled}
+							onKeyDown={(event) => {
+								if (event.key === "ArrowDown") {
+									event.preventDefault();
+									openSettings();
+								}
+							}}
 							onPointerDown={startLongPress}
 							onPointerUp={clearLongPressTimer}
 							onPointerCancel={clearLongPressTimer}
@@ -123,13 +138,11 @@ export function FastModeControl(props: FastModeControlProps) {
 									return;
 								}
 								// Clicking pins only this session; the popover restores inheritance.
-								fastModeMutation.mutate({
-									id: narratorId,
-									fastModeOverride: fastModeEnabled ? "off" : "on",
-								});
+								if (!enabled && !supportsPriority) openSettings();
+								else onOverrideChange(enabled ? "off" : "on");
 							}}
 						>
-							<IconBolt size={16} />
+							{ultra && enabled ? <IconBoltFilled size={16} /> : <IconBolt size={16} />}
 						</ActionIcon>
 					</Tooltip>
 				</Group>
@@ -146,18 +159,25 @@ export function FastModeControl(props: FastModeControlProps) {
 						size="xs"
 						fullWidth
 						value={fastModeOverride}
-						onChange={(value) =>
-							fastModeMutation.mutate({
-								id: narratorId,
-								fastModeOverride: value as FastModeOverride,
-							})
-						}
+						styles={{ control: { flex: "auto" } }}
+						onChange={(value) => onOverrideChange(value as FastModeOverride)}
 						data={[
 							{
 								value: "inherit",
 								label: t(isSubagent ? "fast_mode_session_primary" : "fast_mode_session_inherit"),
 							},
-							{ value: "on", label: t("fast_mode_on") },
+							...(supportsPriority || fastModeOverride === "on"
+								? [{ value: "on", label: t("fast_mode_fast"), disabled: !supportsPriority }]
+								: []),
+							...(supportsUltra || fastModeOverride === "ultrafast"
+								? [
+										{
+											value: "ultrafast",
+											label: t("fast_mode_ultrafast"),
+											disabled: !supportsUltra,
+										},
+									]
+								: []),
 							{ value: "off", label: t("fast_mode_off") },
 						]}
 					/>
@@ -166,6 +186,11 @@ export function FastModeControl(props: FastModeControlProps) {
 							? t("fast_mode_source_unavailable")
 							: t(isSubagent ? "fast_mode_primary_desc" : "fast_mode_session_desc")}
 					</Text>
+					{(supportsUltra || unsupported) && (
+						<Text size="xs" c={unsupported ? "orange" : "dimmed"}>
+							{t(unsupported ? "fast_mode_unsupported" : "fast_mode_ultrafast_desc")}
+						</Text>
+					)}
 					{!isSubagent && (
 						<>
 							<Switch

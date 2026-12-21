@@ -81,21 +81,17 @@ const {
 	verifyToken,
 } = await import("../../../../server/lib/auth");
 const { composePostgresStores } = await import("../../../../server/services/postgres-composition");
-const { setRegistrationAccountStore } = await import(
-	"../../../../server/services/registration/store"
-);
+const { setRegistrationAccountStore } =
+	await import("../../../../server/services/registration/store");
 const authStores = await import("../../../../server/services/auth/store");
 const { setAuthStores } = authStores;
-const { setKnowledgeReadStore, setKnowledgeWriteStore } = await import(
-	"../../../../server/services/knowledge/store"
-);
+const { setKnowledgeReadStore, setKnowledgeWriteStore } =
+	await import("../../../../server/services/knowledge/store");
 const { setProjectReadAdapter } = await import("../../../../server/services/read");
-const { setPostgresRuntimeQueue } = await import(
-	"../../../../server/services/agent-runtime/postgres-runtime-queue"
-);
-const { unbindPostgresSearchClientForTests } = await import(
-	"../../../../server/services/search/postgres-store"
-);
+const { setPostgresRuntimeQueue } =
+	await import("../../../../server/services/agent-runtime/postgres-runtime-queue");
+const { unbindPostgresSearchClientForTests } =
+	await import("../../../../server/services/search/postgres-store");
 const { mfaService } = await import("../../../../server/services/mfa-service");
 const { requireSessionAuth } = await import("../../../../server/middleware/auth");
 const { consumeMfaToken, verifyMfaToken } = await import("../../../../server/lib/mfa");
@@ -148,8 +144,7 @@ function expectAppError(error: unknown, statusCode: number, code: string): void 
 }
 
 type LoopResult =
-	| { problems: string[]; landmarks: Record<string, unknown> }
-	| { migrationError: string };
+	{ problems: string[]; landmarks: Record<string, unknown> } | { migrationError: string };
 
 /**
  * The whole loop, run inside the harness callback against the throwaway database.

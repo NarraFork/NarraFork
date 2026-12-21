@@ -488,9 +488,9 @@ export function createOutlineTaskSource(narratorId: string): NarratorTaskSource 
 		const since =
 			given !== undefined
 				? given
-				: await (await import("../narrator-service")).narratorService.getLatestCompactCreatedAt(
-						current.sessionNarratorId,
-					);
+				: await (
+						await import("../narrator-service")
+					).narratorService.getLatestCompactCreatedAt(current.sessionNarratorId);
 		const read = await readOpen(current);
 		const listed = read.entries.slice(0, OUTLINE_TASK_SOURCE_LIMITS.compact);
 		const noteLines = await recordedNotes(current.sessionNarratorId, since);

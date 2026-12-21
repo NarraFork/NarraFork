@@ -14,7 +14,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../db";
 import { narratorProjectLinks, narrators } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 
 /** The narrator columns this resolution needs — nothing else is read. */
 export interface NarratorProjectRef {

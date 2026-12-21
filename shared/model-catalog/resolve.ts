@@ -10,7 +10,12 @@
  * (by the full `provider:model` value). Resolution never throws on a request path:
  * conflicting values are reconciled and reported, not rejected.
  */
-import { isRawPriceField, type ModelCard, modelCardView } from "./card";
+import {
+	clampReasoningEffort,
+	localReasoningEffort,
+	REASONING_EFFORT_VALUES,
+} from "../reasoning-effort";
+import { allowsReasoningDefault, isRawPriceField, type ModelCard, modelCardView } from "./card";
 import { type ModelOverride, overrideToRaw } from "./override";
 import type {
 	FieldSource,
@@ -291,14 +296,24 @@ export function resolveModelCard(input: ResolveInput): ModelCard {
 		});
 	// The user's output cap above a declared total is clamped to it rather than rejected.
 	if (outputExceedsTotal(metadata)) metadata.max_output_tokens = metadata.context_window as number;
-	// A default level the effective level list no longer offers cannot be sent; drop it.
-	if (
-		typeof metadata.default_reasoning_effort === "string" &&
-		Array.isArray(metadata.reasoning_effort_levels) &&
-		!metadata.reasoning_effort_levels.includes(metadata.default_reasoning_effort)
-	) {
-		delete metadata.default_reasoning_effort;
-		delete provenance.default_reasoning_effort;
+	// A narrower source may exclude a model-wide preference. Clamp that local intent
+	// on this card only; don't turn off reasoning or fall through to the global tier.
+	if (!allowsReasoningDefault(metadata)) {
+		const level = metadata.default_reasoning_effort;
+		const desired = localReasoningEffort(
+			typeof level === "string" ? level : undefined,
+			provenance.default_reasoning_effort?.layer,
+		);
+		const levels = metadata.reasoning_effort_levels;
+		const allowed = Array.isArray(levels)
+			? REASONING_EFFORT_VALUES.filter((tier) => tier !== "none" && levels.includes(tier))
+			: [];
+		if (desired && allowed.length)
+			metadata.default_reasoning_effort = clampReasoningEffort(desired, allowed);
+		else {
+			delete metadata.default_reasoning_effort;
+			delete provenance.default_reasoning_effort;
+		}
 	}
 	const card = {
 		schemaVersion: 2,

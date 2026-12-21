@@ -24,9 +24,8 @@ import {
 	BrowserDockPanel as BrowserToolAdapter,
 	CommunicationDockPanel as CommunicationToolAdapter,
 	DetailsDockPanel as DetailsToolAdapter,
-	DrawioDockPanel as DrawioToolAdapter,
-	FileTreeDockPanel as FileTreeToolAdapter,
 	FileDockPanel as FileViewerAdapter,
+	FileTreeDockPanel as FileTreeToolAdapter,
 	GitDockPanel as GitToolAdapter,
 	KnowledgeDockPanel as KnowledgePanelAdapter,
 	SearchDockPanel as SearchToolAdapter,
@@ -39,8 +38,8 @@ import {
 	UserChatDockPanel as UserChatToolAdapter,
 } from "../dock/panels";
 import { useFilePanelSourceOpener } from "../file-panel/file-panel-navigation";
-import { NarratorPanel } from "../NarratorPanel";
 import { DockviewNarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
+import { NarratorPanel } from "../NarratorPanel";
 import type {
 	FilePanelParams,
 	KnowledgePanelParams,
@@ -63,7 +62,6 @@ import {
 	type WorkspaceOutlinePanelParams,
 	type WorkspacePanelParams,
 } from "./panel-types";
-import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 import {
 	useWorkspaceDirectorActive,
 	useWorkspaceId,
@@ -72,6 +70,7 @@ import {
 	workspaceResourceOwner,
 } from "./workspace-dock";
 import { useOutlineMemberActions, usePersistOutlineMember } from "./workspace-outline";
+import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 
 export type {
 	NarratorPanelParams,
@@ -103,7 +102,7 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 		narratorId,
 	);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 	const dockValue = useWorkspaceNarratorDockValue(narratorId, props.api.id);
 	const outlineOpener = useWorkspaceOutlineOpener(narratorId, props.api.id);
@@ -228,9 +227,6 @@ function NarratorToolDockPanel(props: IDockviewPanelProps<NarratorToolPanelParam
 			break;
 		case "browser":
 			inner = <BrowserToolAdapter {...toolProps} />;
-			break;
-		case "drawio":
-			inner = <DrawioToolAdapter {...toolProps} />;
 			break;
 		case "tasks":
 			inner = <TasksToolAdapter {...toolProps} />;
@@ -486,5 +482,5 @@ export const workspacePanelComponents = {
 	[PANEL_COMPONENT.knowledge]: withResourceFrame(WorkspaceKnowledgeDockPanel),
 	[PANEL_COMPONENT.outline]: withResourceFrame(WorkspaceOutlineDockPanel),
 	[PANEL_COMPONENT.plugin]: withResourceFrame(WorkspacePluginDockPanel),
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 } satisfies Record<string, React.FunctionComponent<IDockviewPanelProps<any>>>;

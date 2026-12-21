@@ -11,8 +11,8 @@ import * as streamTimeout from "../../stream-timeout";
 import { getImagePath } from "../../uploads";
 import {
 	generateAndStoreImages,
-	ImageGenerationResponseError,
 	imageGenerationResponseDirectory,
+	ImageGenerationResponseError,
 	recoverStoredImages,
 } from "../image-generation-response";
 

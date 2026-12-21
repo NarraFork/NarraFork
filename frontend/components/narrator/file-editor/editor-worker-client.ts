@@ -183,7 +183,7 @@ class EditorWorkerPool {
 		for (const slot of this.slots) if (!slot.busy && slot.docId === docId) resetSlot(slot);
 	}
 	private drain(): void {
-		for (let index = 0; index < this.queue.length; ) {
+		for (let index = 0; index < this.queue.length;) {
 			const task = this.queue[index];
 			const slot =
 				this.slots.find((entry) => !entry.busy && entry.docId === task.key) ??

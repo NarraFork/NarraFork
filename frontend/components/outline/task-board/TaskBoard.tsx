@@ -59,8 +59,8 @@ import {
 	IconLock,
 	IconPlayerPlay,
 	IconUser,
-	IconUserShare,
 	IconUsersGroup,
+	IconUserShare,
 } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -72,7 +72,7 @@ import {
 	useAddBoardTask,
 	useUpdateBoardTask,
 } from "../../../hooks/useTaskBoard";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { observePageLifecycle } from "../../../lib/page-lifecycle";
 import { ensureTypographyCssVars, TYPE_ROLE_STYLE } from "../../../lib/typography-css-vars";
 import { useEditorPanelVisible } from "../../narrator/narrator-panel-visibility";
@@ -402,7 +402,7 @@ export function TaskBoard({
 	>({});
 	const sectionKey = sections.map((s) => `${s.space.id}:${s.finishedCursor ?? ""}`).join("|");
 	// The board was read again: what was loaded past it starts over.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset when the first pages change
+	// reset when the first pages change
 	useEffect(() => setExtra({}), [sectionKey]);
 	const sectionOf = useMemo(() => {
 		const map = new Map<string, OutlineBoardSection>();

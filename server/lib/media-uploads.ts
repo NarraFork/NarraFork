@@ -3,8 +3,8 @@ import { extname, resolve } from "node:path";
 import {
 	MAX_MEDIA_FILE_SIZE,
 	MEDIA_MIME_TO_EXT,
-	type MediaRef,
 	mediaModality,
+	type MediaRef,
 	type NativeMediaInput,
 } from "@shared/media-attachments";
 import { ValidationError } from "./errors";
@@ -33,7 +33,7 @@ function mp4Tracks(b: Buffer): { audio: boolean; video: boolean } {
 	let scans = 0;
 	function walk(start: number, end: number, depth: number) {
 		if (depth > 8) throw new ValidationError("Media container nesting exceeds limit");
-		for (let offset = start; offset + 8 <= end; ) {
+		for (let offset = start; offset + 8 <= end;) {
 			if (++scans > MAX_MP4_ITEMS)
 				throw new ValidationError("Media container complexity exceeds limit");
 			let size = b.readUInt32BE(offset);
@@ -85,7 +85,7 @@ function webmTracks(b: Buffer): { audio: boolean; video: boolean; webm: boolean 
 	}
 	function walk(start: number, end: number, depth: number) {
 		if (depth > 6) throw new ValidationError("EBML nesting exceeds limit");
-		for (let offset = start; offset < end; ) {
+		for (let offset = start; offset < end;) {
 			if (++scans > 4096) throw new ValidationError("EBML complexity exceeds limit");
 			const id = vint(offset, true),
 				size = vint(id.end, false);
@@ -130,14 +130,12 @@ function isAudioOgg(bytes: Buffer): boolean {
 		if (!streams.has(serial)) {
 			if (!(bytes[offset + 5] & 2) || !segments) return false;
 			const packet = bytes.subarray(body, body + bytes[offset + 27]);
-			if (
-				!(
-					packet.subarray(0, 8).equals(Buffer.from("OpusHead")) ||
-					packet.subarray(0, 7).equals(Buffer.from("\u0001vorbis")) ||
-					packet.subarray(0, 8).equals(Buffer.from("Speex   ")) ||
-					packet.subarray(0, 5).equals(Buffer.from([0x7f, 0x46, 0x4c, 0x41, 0x43]))
-				)
-			)
+			if (!(
+				packet.subarray(0, 8).equals(Buffer.from("OpusHead")) ||
+				packet.subarray(0, 7).equals(Buffer.from("\u0001vorbis")) ||
+				packet.subarray(0, 8).equals(Buffer.from("Speex   ")) ||
+				packet.subarray(0, 5).equals(Buffer.from([0x7f, 0x46, 0x4c, 0x41, 0x43]))
+			))
 				return false;
 			streams.add(serial);
 		}

@@ -75,9 +75,8 @@ async function indicesFor(
 	kind: (typeof TRACE_KINDS)[number],
 	channel: "key" | "index",
 ): Promise<number[]> {
-	const { adaptSegment, adaptActivityUnit } = await import(
-		"@shared/pretext-layout/segment-adapter"
-	);
+	const { adaptSegment, adaptActivityUnit } =
+		await import("@shared/pretext-layout/segment-adapter");
 	// Open EVERY row on the channel under test, so a non-empty result means the
 	// adapter consulted it and an empty one means it did not.
 	const ctx = {

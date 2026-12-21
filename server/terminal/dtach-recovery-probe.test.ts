@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type SafeSpawnOptions, type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { safeSpawn, type SafeSpawnOptions, type SafeSpawnResult } from "../lib/spawn";
 import {
 	createDtachRecoveryProbe,
 	DTACH_SNAPSHOT_MAX_BYTES,

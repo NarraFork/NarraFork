@@ -1,9 +1,9 @@
 import type { editor } from "monaco-editor/editor/editor.api";
 import {
 	type EditorEolTag,
-	type EolRoot,
 	eolBlocks,
 	eolBytes,
+	type EolRoot,
 	joinEols,
 	spliceEols,
 	tagBlock,

@@ -31,8 +31,8 @@ import {
 	type OutlineLiveWS,
 	releaseOutlineLive,
 } from "../../../server/websocket/outline-live-ws";
-import type * as EditorFixture from "./editor/OutlineEditor.browser-fixture";
 import type { Editor, Harness } from "./editor/outline-live-harness.browser-fixture";
+import type * as EditorFixture from "./editor/OutlineEditor.browser-fixture";
 import type * as Fixture from "./outline-mindmap.browser-fixture";
 
 export type MapFixture = typeof Fixture;

@@ -58,13 +58,14 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: a8239cd2be8863f99ac4a33ef3460233be89c27f
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # Agent Loop
 
 叙述者的一次响应由 `agentLoop`（异步生成器，产出 `AgentEvent`）驱动：按轮（turn）向模型发请求、流式解析、执行工具，直到模型不再调用工具或达到上限。它不负责持久化，持久化由宿主根据产出的事件完成。
 
 ## 关键规则
+- `tool-executor.ts` 构造通用工具钩子参数时在截断之前保护 GenUI 的 `request`：前后钩子收到动作名而不见表单，后钩子不传该动作的创建回执。`Question` 的前后钩子入参只给路由字段，后钩子收到的结果先按结构移除表单记录、答案与备注，再截取前 2000 个字符。既有审批、前钩子的阻断权和模型实际收到的工具结果不变。
 - 轮数上限取 `min(config.maxTurns ?? settings.agent.maxTurns, 搜索执行域剩余轮数)`，默认设置为 1000（`loop.ts:agentLoopInMetadataSnapshot`、`settings/defaults.ts`）。外层 `turnLoop` 每轮先检查 abort 和 guidance 信号。
 - 上下文占用：实测 promptTokens（除以本地生效窗口）优先于网关的 `contextUsagePercentage`；网关百分比只在没有实测时于 `finishRequest` 发出一次（细节见[上下文与压缩](../narrator/context.md)）。
 - 每个请求的历史都由 `history-build.ts:buildAdapterHistory` 构造：先对行做仅供模型的投影（AskUserQuestion、计划正文替换为路径引用、剥离引用标记、文件引用展开、原生媒体投影、发送者标注、tool_use id 去重、工具加载投影），都在内存副本上，数据库行不变；再交给适配器的 `buildHistory`。投影之间会按约 8ms 让出事件循环。
@@ -74,14 +75,15 @@ verified_at: a8239cd2be8863f99ac4a33ef3460233be89c27f
 - Turn 身份：每次 `agentLoop` 入口生成一个 `turnId`（或沿用 `config.turnId`），`rootTurnId` 缺省等于它，并写回 config；同一调用的重试、工具后续请求与 `runReflectionLoop` 的嵌套循环复用这两个值。每个 `ChatParams` 还透传 `config.codexLineage`。
 - 恢复工具调用不经过 `agentLoop` 入口：`executePersistedToolAfterReflections` 在 reflection 或 Agent 委派之前，先为 recovered config 确定 `turnId`（沿用或新生成）与 `rootTurnId`（config → `codexLineage.rootTurnId` → 本次 turnId），因此恢复 reflection 复用恢复 turn，嵌套委派仍保留原根 turn。
 - 工具执行器把宿主配置中的 `scheduledTaskId`、`turnId` / `rootTurnId` 传给 `ToolContext`；这些值不来自模型参数，也不替代权限判断（`tool-executor.ts:executeToolUntraced`）。
-- 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。
+- 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。其余结果原样传递，不要复制或重新构造：工作树删除的授权凭证绑定在原始 `allow` 对象上。
 - `runReflectionLoop` 以嵌套 `agentLoop` 跑危险操作、计划和任务反思，`maxTurns` 被钳在 1–2，复用父请求历史、系统提示和完整工具声明以保持缓存前缀。反思工具的执行白名单独立于声明。`dangerReflectionGate` 仅在危险反思带请求号及确切的两个决策工具时生成宿主标记，供 [Responses 适配器](providers/adapters.md) 在请求末尾声明门状态；该标记不写回父会话。门的提问只能作为最后一条 `role: "user"` 输入追加（换个位置就破坏前缀），所以提示词必须自己声明“这条输入由运行时注入、不是用户消息”，否则对齐较强的模型会把门当成普通聊天内容而拒绝决策。反思里调用其他工具一律被 `tool-executor.ts` 拒绝，拒绝文案要求它停止核实、直接用决策工具做本轮决定。
 - 反思读到的行：父请求的行（`requestRows`），后接发起被审调用的那一步助手回复（`gateRows` → `loop-transcript.ts:withGatedStep`）。循环要等一步的工具都跑完才把这一步写进 transcript，所以没有这一步时审查者看不到它被要求审的调用，会以“会话里没有发起记录”为由拒绝。这一步里已出结果的调用带真实结果，被审的调用与尚未结束的调用带占位结果（`gatedCallPlaceholder`），每个 tool_use 都有回应，反思提示词才能作为下一条输入。重启恢复路径（`executePersistedToolAfterReflections`）用宿主从数据库重建的历史：那一步在其中，但被审的调用仍是未结束状态，未结束的调用不会投影给模型，所以先在副本上用同一个占位结果把它结掉（`loop-transcript.ts:withOpenCallSettled`），已结束的调用不动。
 - 普通危险反思最多两轮，第二轮统一附带同一请求号的纠错提醒；权限规则申请限一轮。`parseDangerReflectionTextFallback` 仅在无工具的完整答复结束时解析，随内部 `done` 传给观察者，不从诊断文本或中间轮次取授权。无有效决策时 `resolveDangerReflectionDecision` 按检查失败拒绝执行，用户接管除外。
 - 危险决策不在流中提前执行。`hasDangerDecisionConflict` 在通用工具去重前核对调用编号、名称、参数和停止原因，整包与分片重复上报同一决定只执行一次。收齐单轮响应后再排除未完成分片和冲突决策；其他反思的提前执行行为不变。原生调用、文本兜底与清理都绑定到同一挂起对象，旧检查不得影响同号的下一次请求。
 - 重试（`loop.ts` 的 `chatRetryCount` 循环）：仅无状态提供商在循环内重试同一次 `provider.chat()`；有状态模型（`usesStatefulModel`）或本轮已有图片生成时 `getMaxChatRetries()` 为 0，由外层运行时重放。重试次数来自 `config.maxTransientRetries`（-1 表示无限），退避上限默认 20s。是否可重试由 `error-handling.ts:isRetryableError` 判定：策略违规（policy violation）与 TokenDance 恢复动作一律不重试，排在自定义重试规则之前。
 - 自定义输出重试规则（`match: "output"`）：`error-handling.ts:matchOutputRetryRule` 用 `keyword` 对 `outputContent.finalizeText().text` 去除内部引用后的可见文本做大小写不敏感子串匹配，已有原生搜索事件时不重放；`matchesCustomRetryRules` 跳过 output 规则，避免它把 API 错误判成可重试。命中仅在非反思循环、无错误事件、`completionLimitMessage == null`、无半截工具输入且 `canReplayInPlace()`（无工具调用/已执行副作用/生图）时生效：发 `retrying`，`abandonAttemptForReplay(message, { retireEmptyStep: true })` 发出带 `retireEmptyStep` 的 `attempt_discarded` 丢弃这次回复，再 `queueLoopNotice("output_rule_retry", { keyword })` + `flushLoopInjections()` 写入侧车提示行，并把交付的 part 移入当前轮 `currentInputParts`；宿主提供 `rebuildRequestHistory` 时同时 `applyHistoryReplacement` 让新注入行进入请求历史，然后退避重试。`retireEmptyStep` 让宿主在写提示前经 `narratorStore.retireDiscardedStep` 删除已空的 partial assistant 行并清空 `partialMessageId`（保留仍有内容/已执行工具的步骤走普通截断），使持久化顺序保持用户输入 → 侧车提示 → 重新生成的回复。上限 `MAX_OUTPUT_RULE_RETRIES`（3），`outputRuleRetryCount` 仅在成功 turn 后复位，切换模型共享本步预算；用尽后再命中会丢弃回复并发出 `invalid_state`（reason `output_rule_exhausted`，前端 `error-localization.ts` 映射 `outputRuleExhausted`）。侧车文案键为 `noticeOutputRuleRetry`（`shared/sidecar-body.ts`、`lib/sidecar-templates.ts`、`lib/i18n.ts`、`useVListLabels.ts`）。
-- 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。畸形请求重放上限 2 次（`MAX_MALFORMED_REPLAYS`）。
+- 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。
+- HTTP 400 默认不进入普通重试。无状态请求收到不透明的 `REQUEST_BODY_INVALID` 或 `Improperly formed request.` 时，即使 HTTP 或 SSE 诊断状态为 400，也可在没有可见输出和已启动工具时专门重放最多 2 次（`MAX_MALFORMED_REPLAYS`）。`isPermanentBadRequest` 在此路径只按明确拒绝（`bad_request`、`invalid_request_body` 或 `retryable: false`）否决重放；可续传故障也不原地重放。重放被拒或额度用尽均不再进入普通重试，即使命中自定义规则且上限为 -1。上下文溢出和输出上限仍走各自的处理路径。回归见 `loop-provider-invalid-state.test.ts`。
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
 - 请求准入（`config.beforeProviderRequest`）：每次实际 provider 请求（含重试）前调用，抛错即不发送；返回 `{ reprepare }` 表示这份请求准备于一次并发历史写入之前，循环以 `rebuildRequestHistory` 重建并强制新上游会话后再问，最多 `MAX_ADMISSION_REPREPARES`（3）次，无重建钩子或用尽则抛出 `reprepare`（编排器放的是原始身份冲突错误）。任何重建的 replacement 带 `resetUpstreamSession` 时，`applyHistoryReplacement` 同样强制新上游会话（来源见[上下文与压缩](../narrator/context.md)的对话身份）。

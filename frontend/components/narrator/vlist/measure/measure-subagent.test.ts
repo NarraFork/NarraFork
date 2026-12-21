@@ -81,32 +81,33 @@ describe("resolveSubagentExpanded — LOD / exemption main switch", () => {
 		).toBe(true);
 	});
 
-	it.each([
-		2, 3, 4, 5,
-	] as const)("L%i expands untouched cards regardless of recency and honours explicit folding", async (lod) => {
-		const { measureSubagentCard, resolveSubagentExpanded } = await import("./measure-subagent");
-		for (const isRecent of [false, true]) {
-			const input = {
-				isActive: false,
-				hasSelfPermission: false,
-				pendingPermissionCount: 0,
-				isRecent,
-				opened: false,
-			};
-			expect(resolveSubagentExpanded(lod, input)).toBe(true);
-			expect(resolveSubagentExpanded(lod, { ...input, userCollapsed: true })).toBe(false);
-			expect(
-				resolveSubagentExpanded(lod, { ...input, userCollapsed: true, lodUserOverride: true }),
-			).toBe(true);
-			expect(measureSubagentCard(BASE, WIDTH, lod, { isRecent }).effectiveExpanded).toBe(true);
-			expect(
-				measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: false }).effectiveExpanded,
-			).toBe(false);
-			expect(
-				measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: true }).effectiveExpanded,
-			).toBe(true);
-		}
-	});
+	it.each([2, 3, 4, 5] as const)(
+		"L%i expands untouched cards regardless of recency and honours explicit folding",
+		async (lod) => {
+			const { measureSubagentCard, resolveSubagentExpanded } = await import("./measure-subagent");
+			for (const isRecent of [false, true]) {
+				const input = {
+					isActive: false,
+					hasSelfPermission: false,
+					pendingPermissionCount: 0,
+					isRecent,
+					opened: false,
+				};
+				expect(resolveSubagentExpanded(lod, input)).toBe(true);
+				expect(resolveSubagentExpanded(lod, { ...input, userCollapsed: true })).toBe(false);
+				expect(
+					resolveSubagentExpanded(lod, { ...input, userCollapsed: true, lodUserOverride: true }),
+				).toBe(true);
+				expect(measureSubagentCard(BASE, WIDTH, lod, { isRecent }).effectiveExpanded).toBe(true);
+				expect(
+					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: false }).effectiveExpanded,
+				).toBe(false);
+				expect(
+					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: true }).effectiveExpanded,
+				).toBe(true);
+			}
+		},
+	);
 
 	it("L1 folds even a sole/default-open card, but keeps manual overrides and live controls", async () => {
 		const { measureSubagentCard } = await import("./measure-subagent");
@@ -191,9 +192,9 @@ describe("measureSubagentCard — collapsed header (62-86px)", () => {
 		// 56 at the bare Mantine lines; the default line is 120% of them (LINE_HEIGHT_BASELINE_PERCENT).
 		expect(r.headerHeight).toBe(62);
 		expect(r.hasResultPreview).toBe(false);
-		expect(r.height).toBe(expectedHeader + c.CARD_BORDER * 2);
-		expect(r.height).toBeGreaterThanOrEqual(62);
-		expect(r.height).toBeLessThanOrEqual(84);
+		expect(r.contentHeight).toBe(expectedHeader);
+		expect(r.height).toBe(r.viewportHeight + c.CARD_BORDER * 2);
+		expect(r.viewportHeight).toBeGreaterThan(r.contentHeight);
 	});
 
 	it("collapsed WITH terminal result preview adds one line (84px)", async () => {
@@ -215,7 +216,7 @@ describe("measureSubagentCard — collapsed header (62-86px)", () => {
 			(c.RESULT_PREVIEW_MARGIN_TOP + c.XS_LINE_HEIGHT);
 		expect(r.headerHeight).toBe(expectedHeader);
 		expect(r.headerHeight).toBe(84);
-		expect(r.height).toBeLessThanOrEqual(84 + c.CARD_BORDER * 2);
+		expect(r.height).toBe(measureSubagentCard(BASE, WIDTH, 3, { opened: false }).height);
 	});
 
 	it("collapsed description is a single fixed line regardless of length", async () => {
@@ -351,10 +352,11 @@ describe("measureSubagentCard — expanded body", () => {
 			5,
 			{},
 		);
-		expect(withPrompt.height).toBeGreaterThan(bare.height);
-		expect(withResult.height).toBeGreaterThan(bare.height);
-		expect(withBoth.height).toBeGreaterThan(withPrompt.height);
-		expect(withBoth.height).toBeGreaterThan(withResult.height);
+		expect(withPrompt.contentHeight).toBeGreaterThan(bare.contentHeight);
+		expect(withResult.contentHeight).toBeGreaterThan(bare.contentHeight);
+		expect(withBoth.contentHeight).toBeGreaterThan(withPrompt.contentHeight);
+		expect(withBoth.contentHeight).toBeGreaterThan(withResult.contentHeight);
+		for (const card of [withPrompt, withResult, withBoth]) expect(card.height).toBe(bare.height);
 	});
 });
 
@@ -586,13 +588,8 @@ describe("measureSubagentCard — width sensitivity + reusable measurer", () => 
 	});
 });
 
-/**
- * File changes are the one subagent-card field that is HEIGHT-AFFECTING rather than a
- * height-neutral passthrough: it is a row LIST, so each visible entry makes the card
- * taller. That is why the visible count is capped — one parent in real data
- * aggregated 220 changed files, which uncapped would let a single card fill the
- * viewport.
- */
+/** File rows grow the inner content only. Even an expanded 220-file aggregate
+ * must not change the card's outer viewport or the position of the next row. */
 describe("measureSubagent — file changes", () => {
 	/** Minimal terminal card; the file block only exists in the expanded region. */
 	const baseCard = () => ({
@@ -628,7 +625,8 @@ describe("measureSubagent — file changes", () => {
 		const { measureSubagentCard } = await import("./measure-subagent");
 		const one = measureSubagentCard({ ...baseCard(), fileChanges: changes(1) }, 600, 5);
 		const three = measureSubagentCard({ ...baseCard(), fileChanges: changes(3) }, 600, 5);
-		expect(three.height).toBeGreaterThan(one.height);
+		expect(three.contentHeight).toBeGreaterThan(one.contentHeight);
+		expect(three.height).toBe(one.height);
 		expect(three.fileChangeRowCount).toBe(3);
 	});
 
@@ -646,7 +644,8 @@ describe("measureSubagent — file changes", () => {
 			5,
 		);
 		expect(atCap.hasFileChangeOverflowRow).toBe(false);
-		expect(capped.height - atCap.height).toBeCloseTo(FILE_CHANGE_ROW_HEIGHT, 5);
+		expect(capped.contentHeight - atCap.contentHeight).toBeCloseTo(FILE_CHANGE_ROW_HEIGHT, 5);
+		expect(capped.height).toBe(atCap.height);
 		// The real invariant: 220 files cost the same as 20 do.
 		const many = measureSubagentCard({ ...baseCard(), fileChanges: changes(20) }, 600, 5);
 		expect(capped.height).toBe(many.height);
@@ -662,7 +661,14 @@ describe("measureSubagent — file changes", () => {
 		);
 		expect(collapsed.fileChangeRowCount).toBe(FILE_CHANGE_MAX_ROWS);
 		expect(expanded.fileChangeRowCount).toBe(12);
+		expect(expanded.contentHeight).toBeGreaterThan(collapsed.contentHeight);
 		expect(expanded.height).toBeGreaterThan(collapsed.height);
+		const later = measureSubagentCard(
+			{ ...baseCard(), fileChanges: changes(15), fileChangesExpanded: true },
+			600,
+			5,
+		);
+		expect(later.height).toBe(expanded.height);
 	});
 
 	it("reserves the overflow row whenever anything is hidden or unmeasured", async () => {
@@ -759,9 +765,8 @@ describe("measureSubagent — file changes", () => {
 	});
 
 	it("keeps device/workspace/child identity and unknown location distinct", async () => {
-		const { subagentFileChangeIdentityKey, measureSubagentCard } = await import(
-			"./measure-subagent"
-		);
+		const { subagentFileChangeIdentityKey, measureSubagentCard } =
+			await import("./measure-subagent");
 		const rows = [
 			{ ...file("same.ts"), deviceId: "remote-a", workspacePath: "/repo" },
 			{ ...file("same.ts"), deviceId: "remote-b", workspacePath: "/repo" },

@@ -1,14 +1,14 @@
-import { authorizedFetch } from "@frontend/lib/api/client";
+import { authorizedFetch, getAuthSnapshot, onTokenChange } from "@frontend/lib/api/client";
 import { assetUrl } from "@frontend/lib/base-path";
 import {
 	PLUGIN_UI_RUNTIME_CSS_URL,
 	PLUGIN_UI_RUNTIME_JS_URL,
 } from "@frontend/plugin-runtime/paths";
 import {
+	GEN_UI_KIT_LIMITS as LIMITS,
 	type GenUiKitBundle,
 	type GenUiKitRequest,
 	type GenUiKitStatus,
-	GEN_UI_KIT_LIMITS as LIMITS,
 } from "@shared/gen-ui-kit";
 
 export interface KitOverview {
@@ -84,14 +84,12 @@ export function loadBuiltinRuntime(signal: AbortSignal): Promise<UiRuntime> {
 		const pending = Promise.all([
 			runtimeAsset(PLUGIN_UI_RUNTIME_JS_URL),
 			runtimeAsset(PLUGIN_UI_RUNTIME_CSS_URL),
-		]).then(
-			([runtimeJs, runtimeCss]): UiRuntime => ({
-				runtimeJs,
-				runtimeCss,
-				kit: false,
-				id: "builtin",
-			}),
-		);
+		]).then(([runtimeJs, runtimeCss]): UiRuntime => ({
+			runtimeJs,
+			runtimeCss,
+			kit: false,
+			id: "builtin",
+		}));
 		builtin = pending;
 		pending.catch(() => {
 			if (builtin === pending) builtin = undefined;
@@ -122,29 +120,38 @@ async function json<T>(response: Response, maxBytes: number): Promise<T> {
 // on the scale of builds, not frames.
 const OVERVIEW_TTL_MS = 3000;
 const overviews = new Map<string, { at: number; value: Promise<KitOverview> }>();
+const overviewKey = (generation: number, narratorId: string) =>
+	JSON.stringify([generation, narratorId]);
+
+function checkSession(generation: number): void {
+	if (generation !== getAuthSnapshot().generation) throw new Error("Session changed");
+}
 
 /** The workspace's kit state and any build awaiting the user's confirmation. */
 export function loadKitOverview(narratorId: string, signal: AbortSignal): Promise<KitOverview> {
-	const cached = overviews.get(narratorId);
-	if (cached && Date.now() - cached.at < OVERVIEW_TTL_MS)
-		return unlessAborted(cached.value, signal);
-	const value = authorizedFetch(base(narratorId), {
-		signal: AbortSignal.timeout(20_000),
-		cache: "no-store",
-		redirect: "error",
-	}).then((response) => json<KitOverview>(response, 256 * 1024));
-	overviews.delete(narratorId);
-	overviews.set(narratorId, { at: Date.now(), value });
-	if (overviews.size > 8) overviews.delete(overviews.keys().next().value as string);
-	value.catch(() => {
-		if (overviews.get(narratorId)?.value === value) overviews.delete(narratorId);
-	});
-	return unlessAborted(value, signal);
+	const { generation } = getAuthSnapshot();
+	const key = overviewKey(generation, narratorId);
+	let entry = overviews.get(key);
+	if (!entry || Date.now() - entry.at >= OVERVIEW_TTL_MS) {
+		const value = authorizedFetch(base(narratorId), {
+			signal: AbortSignal.timeout(20_000),
+			cache: "no-store",
+			redirect: "error",
+		}).then((response) => json<KitOverview>(response, 256 * 1024));
+		entry = { at: Date.now(), value };
+		overviews.delete(key);
+		overviews.set(key, entry);
+		if (overviews.size > 8) overviews.delete(overviews.keys().next().value as string);
+		value.catch(() => {
+			if (overviews.get(key)?.value === value) overviews.delete(key);
+		});
+	}
+	return unlessAborted(entry.value, signal).finally(() => checkSession(generation));
 }
 
 /** Call after anything that changes kit or request state, so the next read is fresh. */
 export function forgetKitOverview(narratorId: string): void {
-	overviews.delete(narratorId);
+	overviews.delete(overviewKey(getAuthSnapshot().generation, narratorId));
 }
 
 // A kit is megabytes and every inline card needs it. Kept only for the kits on screen:
@@ -189,17 +196,23 @@ export async function loadUiRuntime(
 	signal: AbortSignal,
 	prefer?: "builtin" | "project",
 ): Promise<UiRuntime> {
-	if (prefer === "builtin") return loadBuiltinRuntime(signal);
-	let overview: KitOverview;
-	try {
-		overview = await loadKitOverview(narratorId, signal);
-	} catch (error) {
-		if (signal.aborted) throw error;
-		return loadBuiltinRuntime(signal);
+	signal.throwIfAborted();
+	const { generation } = getAuthSnapshot();
+	let overview: KitOverview | undefined;
+	if (prefer !== "builtin") {
+		try {
+			overview = await loadKitOverview(narratorId, signal);
+		} catch (error) {
+			if (signal.aborted) throw error;
+		}
+		// An old lookup must neither request the bundle with a new credential nor
+		// silently replace the old user's UI with a built-in fallback.
+		signal.throwIfAborted();
+		checkSession(generation);
 	}
-	const hash = overview.status.hash;
-	if (!hash) return loadBuiltinRuntime(signal);
-	const key = `${narratorId}:${hash}`;
+	const hash = overview?.status.hash;
+	if (!hash) return loadBuiltinRuntime(signal).finally(() => checkSession(generation));
+	const key = JSON.stringify([generation, narratorId, hash]);
 	let pending = kits.get(key);
 	if (!pending) {
 		pending = loadKitBundle(narratorId, hash);
@@ -210,7 +223,7 @@ export async function loadUiRuntime(
 		});
 		if (kits.size > 2) kits.delete(kits.keys().next().value as string);
 	}
-	return unlessAborted(pending, signal);
+	return unlessAborted(pending, signal).finally(() => checkSession(generation));
 }
 
 async function post(narratorId: string, action: "approve" | "dismiss", requestId: string) {
@@ -237,32 +250,86 @@ export async function dismissKitRequest(narratorId: string, requestId: string): 
 }
 
 export type GenUiFormAnswer =
-	| { status: "submitted"; message: string; fields: Record<string, unknown> }
-	| { status: "closed" };
+	{ status: "submitted"; message: string; fields: Record<string, unknown> } | { status: "closed" };
 
-/**
- * Answer the form a `wait: true` render is holding its call open for. "not-waiting" means
- * the call already ended (answered, timed out or stopped): the caller decides what the
- * click becomes instead.
- */
+/** Model-generated tool use IDs can repeat, even in one conversation. */
+export function genUiFormKey(
+	generation: number,
+	narratorId: string,
+	toolUseId: string,
+	toolCallId: string,
+) {
+	return JSON.stringify([generation, narratorId, toolUseId, toolCallId]);
+}
+
+// Inline, expanded and explicit close share one lock and the same positive receipt.
+const answering = new Set<string>();
+const answered = new Set<string>();
+const formListeners = new Set<() => void>();
+
+export function subscribeFormAnswers(listener: () => void) {
+	formListeners.add(listener);
+	return () => formListeners.delete(listener);
+}
+
+export function formAnswerState(key?: string) {
+	if (key && answering.has(key)) return "pending";
+	if (key && answered.has(key)) return "answered";
+}
+
+/** One attempt only. A conflict is not permission to send the answer to chat. */
 export async function answerGenUiForm(
 	narratorId: string,
 	toolUseId: string,
 	answer: GenUiFormAnswer,
-): Promise<"answered" | "not-waiting"> {
-	const response = await authorizedFetch(
-		`/api/narrators/${encodeURIComponent(narratorId)}/gen-ui/form/${encodeURIComponent(toolUseId)}`,
-		{
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(answer),
-			redirect: "error",
-			signal: AbortSignal.timeout(20_000),
-		},
-	);
-	if (response.status === 409) return "not-waiting";
-	await json<unknown>(response, 16 * 1024);
-	return "answered";
+	signal: AbortSignal | undefined,
+	toolCallId: string,
+): Promise<"answered" | "not-waiting" | "duplicate"> {
+	signal?.throwIfAborted();
+	if (!toolCallId?.trim()) throw new Error("Missing form row identity");
+	const { generation } = getAuthSnapshot();
+	const key = genUiFormKey(generation, narratorId, toolUseId, toolCallId);
+	if (formAnswerState(key)) return "duplicate";
+	const query = `?toolCallId=${encodeURIComponent(toolCallId)}`;
+	const account = new AbortController();
+	const signals = [account.signal, AbortSignal.timeout(20_000)];
+	if (signal) signals.push(signal);
+	const combined = AbortSignal.any(signals);
+	const unsubscribe = onTokenChange(() => account.abort());
+	answering.add(key);
+	try {
+		for (const notify of formListeners) notify();
+		const request = authorizedFetch(
+			`/api/narrators/${encodeURIComponent(narratorId)}/gen-ui/form/${encodeURIComponent(toolUseId)}${query}`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(answer),
+				redirect: "error",
+				signal: combined,
+			},
+		).then(async (response) => {
+			if (response.status === 409) {
+				await response.body?.cancel();
+				return "not-waiting" as const;
+			}
+			const receipt = await json<{ ok?: unknown } | null>(response, 16 * 1024);
+			if (receipt?.ok !== true) throw new Error("Invalid form acknowledgement");
+			return "answered" as const;
+		});
+		const result = await unlessAborted(request, combined);
+		combined.throwIfAborted();
+		checkSession(generation);
+		if (result === "answered") {
+			answered.add(key);
+			if (answered.size > 100) answered.delete(answered.values().next().value as string);
+		}
+		return result;
+	} finally {
+		unsubscribe();
+		answering.delete(key);
+		for (const notify of formListeners) notify();
+	}
 }
 
 /** Test seam: module caches must not leak between cases. */
@@ -270,4 +337,6 @@ export function resetUiRuntimeCachesForTest(): void {
 	builtin = undefined;
 	overviews.clear();
 	kits.clear();
+	answering.clear();
+	answered.clear();
 }

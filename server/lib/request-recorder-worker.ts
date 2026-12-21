@@ -4,9 +4,9 @@ import type { DiskSafetySettings } from "./disk-safety-config";
 import { AppError } from "./errors";
 import { logger } from "./logger";
 import {
-	RECORDING_QUEUE_BYTES,
 	type RecorderMessage,
 	type RecorderReply,
+	RECORDING_QUEUE_BYTES,
 } from "./request-recorder-protocol";
 import { RequestRecorderStore } from "./request-recorder-store";
 import { TaskQueue } from "./worker-runtime/queue";

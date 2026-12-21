@@ -14,14 +14,14 @@ import { type MessageCallback, narratorWSManager } from "../../lib/narrator-ws-m
 import commonEnglish from "../../locales/en/common.json";
 import gitEnglish from "../../locales/en/git.json";
 import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
-import { GitChangesTab } from "./GitChangesTab";
-import { GitPatchView } from "./GitPatchView";
+import { GIT_CHANGES_OVERSCAN, GIT_CHANGES_ROW_HEIGHT } from "./git-changes-list-model";
 import {
 	createGitBrowserNetwork,
 	type GitBrowserBlockScenario,
 } from "./git-changes.browser-network";
-import { GIT_CHANGES_OVERSCAN, GIT_CHANGES_ROW_HEIGHT } from "./git-changes-list-model";
 import { GIT_VIEW_PREFS_KEY } from "./git-view-prefs";
+import { GitChangesTab } from "./GitChangesTab";
+import { GitPatchView } from "./GitPatchView";
 
 const params = new URLSearchParams(location.search);
 const total = Number(params.get("total") ?? 10_000);

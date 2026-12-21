@@ -90,7 +90,7 @@ export function normalizeUpdateSourceSettings(
 		rawUpdate.source === "github" || rawUpdate.source === "update-server"
 			? rawUpdate.source
 			: isLegacyUpdateServer(rawUpdate.serverUrl) &&
-					(rawUpdate.product ?? "narrafork") === "narrafork"
+				  (rawUpdate.product ?? "narrafork") === "narrafork"
 				? "github"
 				: "update-server";
 	const githubRepository = isValidGitHubRepository(merged.update?.githubRepository)

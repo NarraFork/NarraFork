@@ -413,30 +413,30 @@ describe("native media survives the public main transcript loop", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	test.each([
-		false,
-		true,
-	])("bytes-only input is persisted as a real fallback file (hostBuilt=%s)", async (hostBuilt) => {
-		useTool = false;
-		supportsAudio = false;
-		await run([audio], { hostBuilt });
-		expect(native(calls[0])).toEqual([]);
-		const filePath = mediaPath(firstWarning());
-		expect(text(calls[0])).toContain(JSON.stringify(filePath));
-		expect(text(calls[0])).not.toContain(audio.base64);
-		expect(new Uint8Array(readFileSync(filePath))).toEqual(wav());
-	});
+	test.each([false, true])(
+		"bytes-only input is persisted as a real fallback file (hostBuilt=%s)",
+		async (hostBuilt) => {
+			useTool = false;
+			supportsAudio = false;
+			await run([audio], { hostBuilt });
+			expect(native(calls[0])).toEqual([]);
+			const filePath = mediaPath(firstWarning());
+			expect(text(calls[0])).toContain(JSON.stringify(filePath));
+			expect(text(calls[0])).not.toContain(audio.base64);
+			expect(new Uint8Array(readFileSync(filePath))).toEqual(wav());
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("mixed input only downgrades unsupported modalities (hostBuilt=%s)", async (hostBuilt) => {
-		useTool = false;
-		supportsAudio = false;
-		await run([audio, video], { hostBuilt });
-		expect(native(calls[0])).toEqual([video]);
-		expect(text(calls[0])).toContain(JSON.stringify(mediaPath(firstWarning())));
-	});
+	test.each([false, true])(
+		"mixed input only downgrades unsupported modalities (hostBuilt=%s)",
+		async (hostBuilt) => {
+			useTool = false;
+			supportsAudio = false;
+			await run([audio, video], { hostBuilt });
+			expect(native(calls[0])).toEqual([video]);
+			expect(text(calls[0])).toContain(JSON.stringify(mediaPath(firstWarning())));
+		},
+	);
 
 	for (const [label, input, pattern] of [
 		["invalid base64", { ...audio, base64: "invalid" }, /valid base64/],
@@ -460,25 +460,28 @@ describe("native media survives the public main transcript loop", () => {
 		["test:unsupported", "test:native-media", false],
 		["test:native-media", "test:unsupported", true],
 		["test:unsupported", "test:native-media", true],
-	] as const)("retry rebuilds original current media on %s → %s (hostBuilt=%s)", async (from, to, hostBuilt) => {
-		useTool = false;
-		initialModel = from;
-		switchTarget = to;
-		const events = await run([audio], { hostBuilt });
-		expect(calls).toHaveLength(2);
-		expect(calls[0]?.model).toBe(from);
-		expect(calls[1]?.model).toBe(to);
-		const supportedCall = to.endsWith("unsupported") ? calls[0] : calls[1];
-		const unsupportedCall = to.endsWith("unsupported") ? calls[1] : calls[0];
-		expect(native(supportedCall)).toEqual([audio]);
-		expect(text(supportedCall)).toBe("");
-		expect(native(unsupportedCall)).toEqual([]);
-		expect(text(unsupportedCall)).toContain(JSON.stringify(mediaPath(firstWarning())));
-		expect(text(unsupportedCall).split("当前模型不支持读取该模态数据")).toHaveLength(2);
-		expect(events).toContainEqual(
-			expect.objectContaining({ type: "model_switched", model: to, cause: "retry" }),
-		);
-	});
+	] as const)(
+		"retry rebuilds original current media on %s → %s (hostBuilt=%s)",
+		async (from, to, hostBuilt) => {
+			useTool = false;
+			initialModel = from;
+			switchTarget = to;
+			const events = await run([audio], { hostBuilt });
+			expect(calls).toHaveLength(2);
+			expect(calls[0]?.model).toBe(from);
+			expect(calls[1]?.model).toBe(to);
+			const supportedCall = to.endsWith("unsupported") ? calls[0] : calls[1];
+			const unsupportedCall = to.endsWith("unsupported") ? calls[1] : calls[0];
+			expect(native(supportedCall)).toEqual([audio]);
+			expect(text(supportedCall)).toBe("");
+			expect(native(unsupportedCall)).toEqual([]);
+			expect(text(unsupportedCall)).toContain(JSON.stringify(mediaPath(firstWarning())));
+			expect(text(unsupportedCall).split("当前模型不支持读取该模态数据")).toHaveLength(2);
+			expect(events).toContainEqual(
+				expect.objectContaining({ type: "model_switched", model: to, cause: "retry" }),
+			);
+		},
+	);
 
 	test("history replacement forwards its media warnings while preserving host history ownership", async () => {
 		useTool = false;
@@ -514,25 +517,28 @@ describe("runtime model-switch request preparation", () => {
 	test.each([
 		new AppError("Conversation identity changed", 409),
 		new Error("Identity storage unavailable"),
-	])("propagates preflight failure without dispatching the prepared first attempt: %s", async (failure) => {
-		useTool = false;
-		let preparations = 0;
-		await expect(
-			run([], {
-				hostBuilt: true,
-				config: {
-					getRuntimeSettingsOverride: async () => ({ model: "test:changed" }),
-					onBeforeTurn: async (_turn, options) => {
-						expect(options).toEqual({ force: true, cause: "model_switch" });
-						preparations++;
-						throw failure;
+	])(
+		"propagates preflight failure without dispatching the prepared first attempt: %s",
+		async (failure) => {
+			useTool = false;
+			let preparations = 0;
+			await expect(
+				run([], {
+					hostBuilt: true,
+					config: {
+						getRuntimeSettingsOverride: async () => ({ model: "test:changed" }),
+						onBeforeTurn: async (_turn, options) => {
+							expect(options).toEqual({ force: true, cause: "model_switch" });
+							preparations++;
+							throw failure;
+						},
 					},
-				},
-			}),
-		).rejects.toBe(failure);
-		expect(preparations).toBe(1);
-		expect(calls).toHaveLength(0);
-	});
+				}),
+			).rejects.toBe(failure);
+			expect(preparations).toBe(1);
+			expect(calls).toHaveLength(0);
+		},
+	);
 });
 
 describe("provider request admission without prefix hooks", () => {

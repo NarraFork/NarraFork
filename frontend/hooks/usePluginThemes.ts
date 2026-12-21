@@ -3,8 +3,8 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { getToken } from "../lib/api/client";
 import {
 	type PluginAvailableThemeItem,
-	type PluginThemeItem,
 	pluginsApi,
+	type PluginThemeItem,
 } from "../lib/api/plugins";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 import {

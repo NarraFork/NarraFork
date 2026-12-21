@@ -2,6 +2,8 @@ import {
 	CONTEXT_CATEGORIES,
 	type ContextCharCache,
 	type ContextSegment,
+	type ContextToolCharacters,
+	isToolCategory,
 } from "./context-composition";
 
 /** Complete logical model input, excluding binary/opaque and transport-only fields. */
@@ -9,19 +11,64 @@ export interface ContextInputCharacters {
 	totalChars: number;
 	systemChars: number;
 	toolsChars: number;
+	/** Native media may contribute prompt tokens but never contributes to totalChars. */
+	hasMedia?: boolean;
 	/** Transient final-request classification; snapshots retain only its paginated pin. */
 	compositionSegments?: ContextSegment[] | null;
 }
 
 export const MAX_INPUT_COMPOSITION_SEGMENTS = 2048;
 
-/** Allowlist bounded numeric metadata and require exact denominator conservation. */
+/** Only wire identifiers are displayable. No free-form labels, arguments, or call IDs. */
+export function isContextToolName(value: unknown): value is string {
+	return typeof value === "string" && value.length <= 64 && /^[\w.:-]+$/.test(value);
+}
+
+/** One budget across all segments. Leave room for 2048 segments and a 16 KiB snapshot
+ * in the viewer's 256 KiB response. 48 covers JSON overhead including a safe integer. */
+export function createContextToolBudget() {
+	let remaining = 112 * 1024;
+	return (name: string) => {
+		remaining -= 48 + name.length;
+		return remaining >= 0;
+	};
+}
+
+/** Invalid or missing detail must not invalidate an otherwise useful category total. */
+export function readSegmentTools(
+	segment: Record<string, unknown>,
+	reserve: ReturnType<typeof createContextToolBudget>,
+): ContextToolCharacters[] | undefined {
+	const { category, tools, chars } = segment;
+	if (!isToolCategory(category) || !Array.isArray(tools) || !tools.length || !characterCount(chars))
+		return;
+	const rows: ContextToolCharacters[] = [];
+	let remaining = chars;
+	for (const item of tools) {
+		const row = record(item);
+		if (
+			!row ||
+			!isContextToolName(row.name) ||
+			!characterCount(row.chars) ||
+			row.chars === 0 ||
+			row.chars > remaining ||
+			!reserve(row.name)
+		)
+			return;
+		remaining -= row.chars;
+		rows.push({ name: row.name, chars: row.chars });
+	}
+	return rows;
+}
+
+/** Allowlist bounded metadata and require exact denominator conservation. */
 export function readInputCompositionSegments(
 	value: unknown,
 	totalChars: number,
 ): ContextSegment[] | null {
 	if (!Array.isArray(value) || value.length > MAX_INPUT_COMPOSITION_SEGMENTS) return null;
 	const segments: ContextSegment[] = [];
+	const reserve = createContextToolBudget();
 	let sum = 0;
 	for (const item of value) {
 		const segment = record(item);
@@ -34,11 +81,14 @@ export function readInputCompositionSegments(
 			return null;
 		sum += segment.chars;
 		if (!Number.isSafeInteger(sum) || sum > totalChars) return null;
-		if (segment.chars > 0)
+		if (segment.chars > 0) {
+			const tools = readSegmentTools(segment, reserve);
 			segments.push({
 				category: segment.category as ContextSegment["category"],
 				chars: segment.chars,
+				...(tools && { tools }),
 			});
+		}
 	}
 	return sum === totalChars ? segments : null;
 }
@@ -81,7 +131,8 @@ function characterCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function readInputCharacters(value: unknown): ContextInputCharacters | null {
+/** Allowlist only the fields retained in a snapshot, never transient segments or bodies. */
+export function readInputCharacters(value: unknown): ContextInputCharacters | null {
 	const input = record(value);
 	if (
 		!input ||
@@ -91,10 +142,12 @@ function readInputCharacters(value: unknown): ContextInputCharacters | null {
 	)
 		return null;
 	if (input.systemChars + input.toolsChars > input.totalChars) return null;
+	const hasMedia = input.hasMedia;
 	return {
 		totalChars: input.totalChars,
 		systemChars: input.systemChars,
 		toolsChars: input.toolsChars,
+		...(typeof hasMedia === "boolean" && { hasMedia }),
 	};
 }
 
@@ -172,7 +225,7 @@ function readComposition(value: unknown): ContextCharCache | null {
 	};
 }
 
-/** Bounded, allowlisted numeric metadata only; unknown body fields are never propagated. */
+/** Bounded, allowlisted metadata only; unknown body fields are never propagated. */
 export function parseContextUsageSnapshot(value: unknown): ContextUsageSnapshot | null {
 	if (typeof value === "string") {
 		if (

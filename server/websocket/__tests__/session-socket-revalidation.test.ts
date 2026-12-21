@@ -24,9 +24,8 @@ await fixture.ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
-const { createToken, revokeSessionToken, revokeUserSessions, verifyToken } = await import(
-	"../../lib/auth"
-);
+const { createToken, revokeSessionToken, revokeUserSessions, verifyToken } =
+	await import("../../lib/auth");
 const { authSessionStore } = await import("../../services/auth/store");
 const { revalidateSessionSockets, startHeartbeat, stopHeartbeat } = await import("../ws-handler");
 

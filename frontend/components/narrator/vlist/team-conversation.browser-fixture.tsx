@@ -29,8 +29,8 @@ import { chipLabels, conversationEvents } from "../../teams/team-conversation";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { getCategory, getCategoryColor, getSummary } from "../tool-call/tool-display";
 import {
-	type BuiltPretextDocumentLayout,
 	buildPretextDocumentLayout,
+	type BuiltPretextDocumentLayout,
 } from "./pretext-document-layout";
 import { measureElement } from "./registry";
 import { renderElement, resolveRenderExtra } from "./render-registry";

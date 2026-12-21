@@ -14,7 +14,6 @@ import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
-
 import {
 	DIR_SCAN_MAX_DEPTH,
 	DIR_SCAN_MAX_ENTRIES,

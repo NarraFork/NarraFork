@@ -82,7 +82,7 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 		const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
 		return (
 			// The wrapper leaves ordinary click, middle-click and drag handling to the tab.
-			// biome-ignore lint/a11y/noStaticElementInteractions: context menu supplements native tab interactions
+			// context menu supplements native tab interactions
 			<div
 				style={{ height: "100%" }}
 				onContextMenu={(event) => {

@@ -16,6 +16,7 @@ import {
 	formatReferencePrice,
 	groupModelOptions,
 	MODEL_MENU_POSITIONING,
+	modelMenuRuntime,
 	modelMenuSelection,
 	modelMenuTriggerLabel,
 	modelProviderPrefix,
@@ -29,14 +30,12 @@ const aggregations: ModelAggregation[] = [
 ];
 
 describe("model menu selection", () => {
-	test.each([
-		null,
-		undefined,
-		"",
-		FOLLOW_DEFAULT_MODEL,
-	])("normalizes default selection %s", (value) => {
-		expect(modelMenuSelection(value, aggregations).targetValue).toBe(FOLLOW_DEFAULT_MODEL);
-	});
+	test.each([null, undefined, "", FOLLOW_DEFAULT_MODEL])(
+		"normalizes default selection %s",
+		(value) => {
+			expect(modelMenuSelection(value, aggregations).targetValue).toBe(FOLLOW_DEFAULT_MODEL);
+		},
+	);
 	test("keeps ordinary and summary model values", () => {
 		for (const value of ["a:model", "__summary__", FOLLOW_PARENT_MODEL, "removed:model"]) {
 			expect(modelMenuSelection(value, aggregations).targetValue).toBe(value);
@@ -56,6 +55,34 @@ describe("model menu selection", () => {
 			"__agg__:group",
 		);
 		expect(modelMenuSelection("__agg__:group:a:model", []).targetValue).toBe("__agg__:group");
+	});
+});
+
+describe("model menu runtime source", () => {
+	const selection = { value: "auto:one", label: "One" };
+	const concrete = "p:one";
+	test("only observations of this selection represent actual usage", () => {
+		const runtime = { selection, state: "observed" as const, concreteValue: concrete };
+		expect(modelMenuRuntime(selection.value, runtime)).toEqual({
+			concrete,
+			observedModel: concrete,
+		});
+		expect(modelMenuRuntime("auto:two", runtime)).toEqual({});
+		expect(modelMenuRuntime(selection.value, { ...runtime, state: "not-observed" })).toEqual({});
+		expect(modelMenuRuntime(selection.value, { ...runtime, concreteValue: null })).toEqual({});
+		expect(
+			modelMenuRuntime(selection.value, { ...runtime, concreteValue: selection.value }),
+		).toEqual({});
+	});
+	test("a configured pin can be edited without claiming a previous request", () => {
+		expect(
+			modelMenuRuntime(null, {
+				selection: { value: FOLLOW_DEFAULT_MODEL, label: "Default" },
+				state: "configured",
+				concreteValue: concrete,
+			}),
+		).toEqual({ concrete });
+		expect(modelMenuRuntime(concrete)).toEqual({});
 	});
 });
 
@@ -249,6 +276,13 @@ test("both statusbar variants wire aggregation controls inside the model dropdow
 		new URL("../interaction/NarratorInteractionStatusBar.tsx", import.meta.url),
 	).text();
 	expect(statusBar).not.toContain("AggProviderSwitcher");
+	expect(statusBar.match(/\{editEfforts\}/g)).toHaveLength(2);
+	expect(statusBar.match(/observedModel=\{observedModel\}/g)).toHaveLength(3);
+	expect(statusBar).toContain("modelMenuRuntime(narrator.model, model.summary)");
+	expect(statusBar).toContain('currentUser?.role === "admin" && concrete');
+	expect(statusBar).toContain("initialEditModel: concrete");
+	expect(statusBar).toContain("initialEditModel={modelDialog.initialEditModel}");
+	expect(statusBar).toContain("onUseModel={selectModel}");
 	expect(statusBar.match(/data-model-menu-scroll/g)).toHaveLength(2);
 	expect(
 		statusBar.match(
@@ -323,25 +357,19 @@ describe("grouping by vendor and by service", () => {
 		{ value: "relay:private-x", label: "Private", provider: "relay" },
 	];
 
-	test("auto rows group by vendor; every service keeps all of its models", () => {
+	test("auto rows group by vendor; only uncovered models have standalone rows", () => {
 		const groups = groupModelOptions(options);
-		expect([...groups.keys()]).toEqual([
-			"__default__",
-			"__auto__:gpt",
-			"__auto__:",
-			"codex",
-			"relay",
-		]);
-		expect(groups.get("relay")?.map((m) => m.value)).toEqual([
-			"relay:gpt-5.5",
-			"relay:new-model",
-			"relay:private-x",
-		]);
+		expect([...groups.keys()]).toEqual(["__default__", "__auto__:gpt", "__auto__:", "relay"]);
+		expect(groups.get("relay")?.map((m) => m.value)).toEqual(["relay:private-x"]);
 	});
 
-	test("a service whose every model is listed by auto still has its group", () => {
+	test("a service fully covered by auto stays reachable without a duplicate header", () => {
 		const groups = groupModelOptions(options);
-		expect(groups.get("codex")?.map((m) => m.value)).toEqual(["codex:gpt-5.5"]);
+		expect(groups.has("codex")).toBe(false);
+		expect(groups.get("__auto__:gpt")?.[0].autoSources?.map((s) => s.value)).toEqual([
+			"codex:gpt-5.5",
+			"relay:gpt-5.5",
+		]);
 	});
 
 	test("vendor groups take the auto slot, by label, with other models last", () => {
@@ -385,7 +413,7 @@ describe("auto source rows", () => {
 			subscription: boolean,
 			referencePrice?: number,
 		) => ({ provider, available, subscription, referencePrice });
-		expect(autoChoiceReason([], labels, t)).toBeNull();
+		expect(autoChoiceReason([], labels, t)).toBe("autoReasonNoneAvailable:undefined");
 		expect(
 			autoChoiceReason([source("codex", true, true), source("relay", true, false, 3)], labels, t),
 		).toBe("autoReasonSubscription:Codex");
@@ -408,7 +436,19 @@ describe("auto source rows", () => {
 			autoChoiceReason([source("codex", false, true), source("relay", true, false)], labels, t),
 		).toBe("autoReasonFirst:relay");
 		expect(autoChoiceReason([source("codex", false, true)], labels, t)).toBe(
-			"autoReasonNoneAvailable:Codex",
+			"autoReasonNoneAvailable:undefined",
 		);
+		const previous = { ...source("relay", true, false), value: "relay:model" };
+		expect(
+			autoChoiceReason([source("codex", true, true), previous], labels, t, previous.value),
+		).toBe("autoReasonPrevious:relay");
+		expect(
+			autoChoiceReason(
+				[source("codex", true, true), { ...previous, available: false }],
+				labels,
+				t,
+				previous.value,
+			),
+		).toBe("autoReasonSubscription:Codex");
 	});
 });

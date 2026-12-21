@@ -52,8 +52,8 @@ import {
 	shouldAssumeLocalSchedule,
 	shouldShowUpdateScheduleButton,
 } from "../lib/update-state";
-import { CopyButton } from "./common/CopyButton";
 import { useConfirmDialog } from "./common/confirm-dialog-context";
+import { CopyButton } from "./common/CopyButton";
 import { MarkdownContent } from "./narrator/markdown/MarkdownContent";
 
 function formatBytes(bytes: number): string {

@@ -11,9 +11,10 @@ import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-docu
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
 	type FileReference,
-	type FileReferenceSnapshot,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 } from "@shared/file-reference";
+import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
@@ -44,8 +45,8 @@ import {
 	notInArray,
 	or,
 	type SQL,
-	type SQLWrapper,
 	sql,
+	type SQLWrapper,
 } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -128,6 +129,7 @@ import {
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
+import { fastModeOverrideFromLegacyInput } from "../lib/fast-mode";
 import {
 	parseFileReferenceInput,
 	replaceFileReferenceSnapshots,
@@ -261,6 +263,7 @@ import {
 	updateBufferedMessageModeSchema,
 	updateBufferedMessageSchema,
 	updateNarratorDraftSchema,
+	updateNarratorFastModeSchema,
 	updateNarratorHandleSchema,
 	updateNarratorModelSchema,
 	updateNarratorTitleSchema,
@@ -268,6 +271,7 @@ import {
 	updateWhitelistCmdSchema,
 	updateWhitelistDirSchema,
 } from "../lib/validators";
+import { agentCapabilityPatchSchema } from "../lib/validators/agent-capabilities";
 import {
 	applyRevertPlanSchema,
 	blockIdsSchema,
@@ -324,8 +328,8 @@ import {
 	resolveCommand,
 } from "../services/command-service";
 import {
-	type LiveCompactStreamEvent,
 	liveCompactProgress,
+	type LiveCompactStreamEvent,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
 import { readContextUpdateDetail } from "../services/context-update-detail";
@@ -402,9 +406,9 @@ import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
 import {
 	type LegacyNarratorBlobKey,
+	narratorContextBlobExtras,
 	type NarratorContextBlobs,
 	type NarratorRecord,
-	narratorContextBlobExtras,
 } from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
@@ -422,6 +426,7 @@ import {
 } from "../services/narrator-export";
 import { resolveNarratorFastMode } from "../services/narrator-fast-mode";
 import { getNarratorGitSummary } from "../services/narrator-git-summary";
+import { readHistoryDetail } from "../services/narrator-history-detail";
 import {
 	countNarratorMessageRefs,
 	countNarratorMessageRefsBatch,
@@ -433,6 +438,7 @@ import {
 	disarmQuestionReflection,
 	getQuestionReflectionDeadline,
 	isPendingPlanReflectionAvailable,
+	recheckPendingRuleRequests,
 	reflectPendingAskUserQuestion,
 	reflectPendingExitPlanMode,
 	resolveDecisionNarratorId,
@@ -453,12 +459,12 @@ import {
 	listQuestionSummaries,
 	supplementAsyncQuestion,
 } from "../services/narrator-question-service";
-import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
-import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import {
 	requireSqliteLazyRefsBackfill,
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
+import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
+import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import { listNarratorRounds } from "../services/narrator-rounds";
 import { bumpMessageVersionSync, messageCountOf } from "../services/narrator-runtime-counters";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
@@ -563,9 +569,9 @@ import { buildSessionDownload, writeSessionExport } from "../services/session-in
 import { skillService } from "../services/skill-service";
 import {
 	DEFAULT_REVERT_SCOPE,
+	resolveNarratorCwd,
 	type RevertResult,
 	type RevertScope,
-	resolveNarratorCwd,
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "../services/snapshot-revert";
@@ -599,7 +605,6 @@ import {
 	getNarratorPresenceBatch,
 } from "../websocket/narrator-ws";
 import { registerNarratorCommunicationRoutes } from "./narrator-communication";
-import { narratorDrawioRoutes } from "./narrator-drawio";
 import { fileReferenceRoutes } from "./narrator-file-references";
 import { narratorManualResourceRoutes } from "./narrator-manual-resources";
 import { narratorWorkspaceContextRoutes } from "./narrator-workspace-context";
@@ -1940,8 +1945,7 @@ narratorRoutes.get("/", async (c) => {
 	// Batch fetch active background task counts (subagents + bash + transfers).
 	// Lazy import matches the other background-task routes in this file.
 	let backgroundTaskCounts:
-		| Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts>
-		| undefined;
+		Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts> | undefined;
 	try {
 		const { backgroundTaskService } = await import("../services/background-task-service");
 		backgroundTaskCounts = await backgroundTaskService.countActiveKindsByParentBatch(narratorIds);
@@ -2117,7 +2121,7 @@ narratorRoutes.post("/", async (c) => {
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
 	// fastMode is intentionally NOT resolved here: the narrator stores the
-	// tri-state override and "inherit" is resolved against the user's
+	// session override and "inherit" is resolved against the user's
 	// fastModeDefault on every turn, so changing that default also affects
 	// narrators created before the change.
 	const { deviceProjectId: requestedDeviceProjectId, ...parsedInput } = parsed.data;
@@ -2754,9 +2758,8 @@ narratorRoutes.post("/:id/optimize-prompt", async (c) => {
 	// Load context if requested
 	let contextText = "";
 	if (withContext) {
-		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } = await import(
-			"../lib/prompts/prompt-optimize-context"
-		);
+		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } =
+			await import("../lib/prompts/prompt-optimize-context");
 		const maxMessages = getMaxContextMessages();
 		const contextMessages = await loadRecentMessages(narratorId, messageId, maxMessages);
 		contextText = formatMessagesAsContext(contextMessages);
@@ -2836,9 +2839,8 @@ async function updateNarratorTraits(
 	// edit here would appear to relax a restriction that the project/user layer
 	// enforces. The narrator's own row keeps only what was written above.
 	const narratorRow = await narratorService.getById(id, undefined, { signal });
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"../services/trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("../services/trait-layer-service");
 	const effective = await resolveEffectiveTraits({
 		narratorTraits: traits,
 		projectId: await resolveNarratorProjectId(narratorRow),
@@ -2856,6 +2858,19 @@ async function updateNarratorTraits(
 	});
 	return traits;
 }
+
+narratorRoutes.get("/:id/agent-capabilities", async (c) => {
+	const { getAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await getAgentCapabilities(c.req.param("id"), c.get("user").sub));
+});
+
+narratorRoutes.patch("/:id/agent-capabilities", bodyLimit({ maxSize: 4096 }), async (c) => {
+	const parsed = agentCapabilityPatchSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
+	const patch = parsed.data;
+	const { updateAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await updateAgentCapabilities(c.req.param("id"), c.get("user").sub, patch));
+});
 
 narratorRoutes.get("/:id/custom-traits", async (c) => {
 	const id = c.req.param("id");
@@ -3201,13 +3216,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					projectMailboxUserMessage,
 					readBufferedMessageDeliveryReceipt,
 				} = await import("../services/narrator-buffer");
-				const { isNarratorRuntimeBusy, withNarratorStartAdmission } = await import(
-					"../services/narrator-session-state"
-				);
+				const { isNarratorRuntimeBusy, withNarratorStartAdmission } =
+					await import("../services/narrator-session-state");
 				const { getExecutionOwner } = await import("../services/agent-runtime/ownership");
-				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } = await import(
-					"../services/agent-runtime/inbox"
-				);
+				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } =
+					await import("../services/agent-runtime/inbox");
 				const result = await withNarratorStartAdmission(id, async () => {
 					// Recheck under admission: an idle HTTP snapshot does not own execution.
 					if (getExecutionOwner(id) || isNarratorRuntimeBusy(id) || isCompactInProgress(id))
@@ -3422,7 +3435,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 				systemPrompt: narrator.systemPrompt ?? undefined,
 				permissionMode: narrator.permissionMode ?? undefined,
 				reasoningEffort: narrator.reasoningEffort ?? undefined,
-				fastModeOverride: normalizeBooleanOverride(narrator.fastModeOverride),
+				fastModeOverride: narrator.fastModeOverride,
 				relaxedPlan: narrator.relaxedPlan ?? undefined,
 				planReflectionAutoApproveOverride: normalizeBooleanOverride(
 					narrator.planReflectionAutoApproveOverride,
@@ -3749,8 +3762,7 @@ async function editAndRegenerateResponse(c: Context, id: string, messageId: stri
 	let skipRevert: boolean | undefined;
 	let legacyRollback: boolean | undefined;
 	let revertPlan:
-		| import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan
-		| undefined;
+		import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan | undefined;
 	let scope: RevertScope | undefined;
 	// undefined => keep all existing images (legacy); array => keep only these ids.
 	let keepImageIds: string[] | undefined;
@@ -4389,9 +4401,8 @@ async function applyPendingBufferModeControl(
 	mid: string,
 	mode: import("@shared/buffer-queue-mode").BufferQueueMode,
 ): Promise<boolean> {
-	const { applyBufferedQueueModeControl: applyControl } = await import(
-		"../services/narrator-session"
-	);
+	const { applyBufferedQueueModeControl: applyControl } =
+		await import("../services/narrator-session");
 	// Always consult async authority: PostgreSQL must not fall into SQLite probes.
 	// Resolve imports first so there is no async gap between authority and signaling.
 	const remaining = await getBufferedMessagesAsync(id);
@@ -4564,9 +4575,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 	if (narrator.status === "archived") throw new ValidationError("Narrator is archived");
-	const { wakeInboxIfEligible, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { wakeInboxIfEligible, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	const locale = await getUserLanguage(c.get("user").sub);
 	const resumed = await wakeInboxIfEligible(id, locale, {
 		resumeStopped: ["error", "user_interrupt"],
@@ -4578,9 +4588,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 narratorRoutes.delete("/:id/inbox/agent-messages/:mid", async (c) => {
 	const id = c.req.param("id");
 	const mid = c.req.param("mid");
-	const { discardPendingAgentMessage, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { discardPendingAgentMessage, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	if (!(await discardPendingAgentMessage(id, mid, "Discarded by user")))
 		throw new NotFoundError("Queued agent message", mid);
 	notifyAgentInboxChanged(id);
@@ -4622,6 +4631,32 @@ narratorRoutes.delete("/:id/buffer", async (c) => {
 // batches only; they are never scrollbar units and carry no height estimates.
 narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
+	if (c.req.query("manifest") !== undefined) {
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const query = c.req.query();
+		if (
+			query.manifest !== "1" ||
+			Object.keys(query).some(
+				(key) => !["manifest", "afterSeq", "throughSeq", "limit"].includes(key),
+			)
+		)
+			throw new ValidationError("Invalid history window parameters");
+		const integer = (value: string) => {
+			if (!/^(?:-1|0|[1-9]\d{0,15})$/.test(value) || !Number.isSafeInteger(Number(value)))
+				throw new ValidationError("Invalid history window cursor or limit");
+			return Number(value);
+		};
+		const manifest = await narratorService.getPretextWindowManifest(id, {
+			afterSeq: integer(query.afterSeq ?? "-1"),
+			throughSeq: query.throughSeq == null ? undefined : integer(query.throughSeq),
+			limit: query.limit == null ? undefined : integer(query.limit),
+			signal: c.req.raw.signal,
+		});
+		await requireNarratorGateAccess(c, id, "read");
+		c.req.raw.signal.throwIfAborted();
+		c.header("Cache-Control", "no-store");
+		return c.json(manifest);
+	}
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
 	const aroundSeqRaw = c.req.query("aroundSeq");
@@ -4702,6 +4737,24 @@ narratorRoutes.get("/:id/history-recovery", async (c) => {
 	const id = c.req.param("id");
 	const recovery = await narratorService.getHistoryRecovery(id);
 	return c.json(recovery);
+});
+
+// Private display fallback only. The holder's read gate and visible ref must
+// still match after the asynchronous read, including when it shares a fork row.
+narratorRoutes.get("/:id/history-detail/:messageId", async (c) => {
+	const id = c.req.param("id");
+	getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+	const page = await readHistoryDetail(
+		id,
+		c.req.param("messageId"),
+		c.req.query(),
+		c.req.raw.signal,
+		() => requireNarratorGateAccess(c, id, "read"),
+	);
+	const body = JSON.stringify(page);
+	if (Buffer.byteLength(body) > HISTORY_DETAIL_MAX_BYTES)
+		throw new AppError("History detail exceeds its byte budget", 413, "HISTORY_DETAIL_TOO_LARGE");
+	return c.body(body, 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
 });
 
 // Full-text search within this narrator's own conversation history.
@@ -5936,6 +5989,8 @@ narratorRoutes.patch("/:id/permission-mode", async (c) => {
 			});
 		}
 		reprocessAllPendingPermissions(id);
+	} else {
+		recheckPendingRuleRequests(id);
 	}
 
 	return c.json({ ok: true });
@@ -6165,22 +6220,15 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	return c.json({ ok: true });
 });
 
-// Update fast mode (tri-state override; a legacy boolean is still accepted)
+// Update fast mode (a legacy boolean is still accepted)
 narratorRoutes.patch("/:id/fast-mode", async (c) => {
 	const id = c.req.param("id");
-	const body = (await c.req.json()) as unknown;
-	if (!body || typeof body !== "object" || Array.isArray(body)) {
-		throw new ValidationError("Request body must be an object");
-	}
-	const input = body as { fastModeOverride?: unknown; fastMode?: unknown };
-	let override: BooleanOverride;
-	if (Object.hasOwn(input, "fastModeOverride")) {
-		override = parseBooleanOverride(input.fastModeOverride, "fastModeOverride");
-	} else if (typeof input.fastMode === "boolean") {
-		override = input.fastMode ? "on" : "off";
-	} else {
-		throw new ValidationError("fastModeOverride must be one of: inherit, on, off");
-	}
+	const parsed = updateNarratorFastModeSchema.safeParse(await c.req.json());
+	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	const override = fastModeOverrideFromLegacyInput(
+		parsed.data.fastModeOverride,
+		parsed.data.fastMode,
+	);
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
 	await narratorService.updateFastModeOverride(id, override);
 	const fastMode = await resolveNarratorFastMode(id, { signal: c.req.raw.signal });
@@ -6373,11 +6421,9 @@ narratorRoutes.patch("/:id/handle", async (c) => {
 
 narratorRoutes.route("/", narratorWorkspaceContextRoutes);
 narratorRoutes.route("/", narratorManualResourceRoutes);
-narratorRoutes.route("/", narratorDrawioRoutes);
 narratorRoutes.get("/:id/permission-rule-requests", async (c) => {
-	const { listPermissionRuleRequests } = await import(
-		"../services/permission-rule-request-service"
-	);
+	const { listPermissionRuleRequests } =
+		await import("../services/permission-rule-request-service");
 	return c.json(await listPermissionRuleRequests(c.req.param("id"), c.req.query()));
 });
 
@@ -7173,6 +7219,7 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		return c.json(
 			await listQuestionSummaries({
 				signal: c.req.raw.signal,
+				questionnaireOnly: true,
 				narratorId: id,
 				filter: parsed.data.filter ?? "all",
 				cursor: parsed.data.cursor,
@@ -7187,7 +7234,10 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		cursor: parsed.data.cursor,
 		limit: parsed.data.limit,
 	});
-	const openCount = await countOpenAsyncQuestions(id, { signal: c.req.raw.signal });
+	const openCount = await countOpenAsyncQuestions(id, {
+		signal: c.req.raw.signal,
+		questionnaireOnly: true,
+	});
 	return c.json({ items, nextCursor, openCount });
 });
 
@@ -7205,7 +7255,8 @@ narratorRoutes.get("/:id/questions/:questionId", async (c) => {
 	if (detail.tooLarge) {
 		return c.json({ error: "Question detail exceeds the byte limit", tooLarge: true }, 413);
 	}
-	if (!detail.record) return c.json({ error: "Question not found" }, 404);
+	if (!detail.record || detail.record.origin === "input_request")
+		return c.json({ error: "Question not found" }, 404);
 	const narrator = await readQueryFirst(
 		db.query.narrators.findMany({
 			limit: 1,
@@ -8373,9 +8424,8 @@ narratorRoutes.get("/:id/background-tasks/:taskId/output/tail", async (c) => {
 	const narratorId = c.req.param("id");
 	const taskId = c.req.param("taskId");
 	const requestedChars = Number.parseInt(c.req.query("chars") ?? "", 10);
-	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } = await import(
-		"../services/background-task-service"
-	);
+	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } =
+		await import("../services/background-task-service");
 	const task = await backgroundTaskService.getById(taskId);
 	if (!task) {
 		return c.json({ error: "Task not found" }, 404);

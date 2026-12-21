@@ -42,7 +42,7 @@ keywords:
   - scanPendingCalls
   - TeamCard
 status: draft
-verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 项目页、项目列表与项目设置页
 

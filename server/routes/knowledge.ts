@@ -408,7 +408,12 @@ knowledgeRoutes.get("/drafts/:id/diff", async (c) => {
 	// `against=current` (default) diffs vs current main; `against=base` vs the fork point.
 	const against = c.req.query("against") === "base" ? "base" : "current";
 	return c.json(
-		await knowledgeBranchService.getDraftDiff(principalOf(c), c.req.param("id"), { against }),
+		await knowledgeBranchService.getDraftDiff(
+			principalOf(c),
+			c.req.param("id"),
+			{ against },
+			{ signal: c.req.raw.signal },
+		),
 	);
 });
 
@@ -419,9 +424,14 @@ knowledgeRoutes.post("/drafts/:id/rebase", async (c) => {
 	const parsed = rebaseKnowledgeDraftQuerySchema.safeParse({ strategy: c.req.query("strategy") });
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	return c.json(
-		await knowledgeBranchService.rebaseDraft(principalOf(c), c.req.param("id"), {
-			strategy: parsed.data.strategy,
-		}),
+		await knowledgeBranchService.rebaseDraft(
+			principalOf(c),
+			c.req.param("id"),
+			{
+				strategy: parsed.data.strategy,
+			},
+			{ signal: c.req.raw.signal },
+		),
 	);
 });
 
@@ -450,7 +460,9 @@ knowledgeRoutes.get("/submissions", async (c) => {
 // caller may do with it, computed by the same functions the action endpoints use).
 knowledgeRoutes.get("/submissions/:id", async (c) => {
 	return c.json(
-		await knowledgeBranchService.getSubmissionForViewer(principalOf(c), c.req.param("id")),
+		await knowledgeBranchService.getSubmissionForViewer(principalOf(c), c.req.param("id"), {
+			signal: c.req.raw.signal,
+		}),
 	);
 });
 
@@ -458,7 +470,9 @@ knowledgeRoutes.post("/submissions/:id/review", async (c) => {
 	const parsed = reviewKnowledgeSubmissionSchema.safeParse(await c.req.json());
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	return c.json(
-		await knowledgeBranchService.review(principalOf(c), c.req.param("id"), parsed.data),
+		await knowledgeBranchService.review(principalOf(c), c.req.param("id"), parsed.data, {
+			signal: c.req.raw.signal,
+		}),
 	);
 });
 

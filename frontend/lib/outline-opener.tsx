@@ -11,7 +11,7 @@
 import { notifications } from "@mantine/notifications";
 import i18n from "i18next";
 import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
-import { ApiError, api } from "./api";
+import { api, ApiError } from "./api";
 import { type OutlineHrefTarget, outlineTargetHref, parseOutlineHref } from "./outline-href";
 import type { OutlinePanelState } from "./outline-panel";
 
@@ -118,8 +118,7 @@ export async function outlineStateForHref(
  * the link ordinary). A link that names nothing readable says so instead of opening.
  */
 export function useOpenOutlineHref():
-	| ((target: OutlineHrefTarget, options?: OutlineOpenOptions) => void)
-	| null {
+	((target: OutlineHrefTarget, options?: OutlineOpenOptions) => void) | null {
 	const opener = useOutlineOpener();
 	const open = useCallback(
 		(target: OutlineHrefTarget, options?: OutlineOpenOptions) => {

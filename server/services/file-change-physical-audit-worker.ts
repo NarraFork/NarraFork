@@ -8,12 +8,12 @@ import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
 import { FILE_CHANGE_BLOB_BUDGET_ID } from "./file-change-blob-catalog";
 import {
 	emptyPhysicalAuditSummary,
+	FILE_CHANGE_PHYSICAL_AUDIT_LIMITS as LIMITS,
 	type FileChangeAuditIdentity,
 	type FileChangePhysicalAuditProgress,
 	type FileChangePhysicalAuditRequest,
 	type FileChangePhysicalAuditSnapshot,
 	finishPhysicalAuditSummary,
-	FILE_CHANGE_PHYSICAL_AUDIT_LIMITS as LIMITS,
 } from "./file-change-physical-audit";
 
 const DIGEST = /^[a-f0-9]{64}$/;

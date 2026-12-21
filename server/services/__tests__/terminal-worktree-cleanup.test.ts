@@ -47,6 +47,51 @@ describe("cleanupForWorktree", () => {
 		expect(sqlite.query("SELECT count(*) AS n FROM terminals").get()).toEqual({ n: 600 });
 	});
 
+	test("the retirement reservation rejects terminal creation before a PTY or row is allocated", async () => {
+		const { withLifecycleGuardPorts, withProtectionReservation } =
+			await import("../worktree-lifecycle-guard");
+		sqlite.run("INSERT INTO narrators (id,cwd,created_at,updated_at) VALUES ('owner',?,?,?)", [
+			`${CHECKOUT}/nested`,
+			NOW,
+			NOW,
+		]);
+		const error = await withLifecycleGuardPorts(
+			{
+				canonicalPath: async (path) => path,
+				pathIdentity: async (path) => path,
+				readClaims: async () => ({ complete: true, claims: [] }),
+			},
+			() =>
+				withProtectionReservation([{ path: CHECKOUT }], "worktree removal", async () =>
+					terminalService.create({ narratorId: "owner" }).catch((error) => error),
+				),
+		);
+		expect(error).toMatchObject({ code: "RESOURCE_PROTECTED", operation: "workspace admission" });
+		expect(sqlite.query("SELECT id FROM terminals").all()).toEqual([]);
+	});
+
+	test("a remote terminal at the same path is neither counted nor closed", async () => {
+		seedTerminals(2, () => CHECKOUT);
+		sqlite.run("UPDATE terminals SET device_id='remote' WHERE id='t-000000'");
+		const result = await terminalService.cleanupForWorktree({
+			worktreePath: CHECKOUT,
+			expectedTerminals: 1,
+		});
+		expect(result.closedTerminals).toBe(1);
+		expect(remaining(["t-000000", "t-000001"])).toEqual(["t-000000"]);
+	});
+
+	test("a terminal opened after an empty preview is left intact", async () => {
+		const preview = await terminalService.terminalsForWorktree({ worktreePath: CHECKOUT });
+		expect(preview).toEqual([]);
+		seedTerminals(1, () => `${CHECKOUT}/late`);
+		const error = await terminalService
+			.cleanupForWorktree({ worktreePath: CHECKOUT, expectedTerminals: preview.length })
+			.catch((error) => error);
+		expect(error).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+		expect(remaining(["t-000000"])).toEqual(["t-000000"]);
+	});
+
 	test("refuses the removal when the scan cannot finish", async () => {
 		seedTerminals(500 * 40 + 1, () => "/elsewhere", "a");
 		seedTerminals(1, () => CHECKOUT, "b");

@@ -19,6 +19,7 @@
 import { splitEnvelope } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
+import type { DisplayBlockLayout as RowLayout } from "../lib/narrator-bodies";
 import { syncQueuedEnvelopeNow } from "./narrator-block-sync";
 
 /** One block as protocol v2 sends it. */
@@ -45,19 +46,6 @@ export type EnvelopeDTO = Record<string, unknown> & {
 	/** The row it was nested under in v1 (`children`); null for a row at the top. */
 	parentMessageId: string | null;
 };
-
-interface RowLayout {
-	id: string;
-	ordinal: number;
-	kind: string;
-	subtype: string | null;
-	phase: string;
-	revision: number;
-	wireId: string | null;
-	attemptId: string | null;
-	length: number;
-	hasOriginal: number;
-}
 
 const ID_BATCH = 500;
 
@@ -135,7 +123,7 @@ export function ledgerBlockId(
 	return row?.blockId;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: message rows are dynamic JSON on both protocols
+// message rows are dynamic JSON on both protocols
 type MessageRow = Record<string, any> & { id: string };
 
 /** The blocks of one row: its block rows when they hold its elements, else decoded. */
@@ -217,12 +205,18 @@ export function toEnvelopes(messages: readonly MessageRow[]): {
 	blocks: BlockDTO[];
 } {
 	const rows = flatten(messages);
-	const layouts = blockLayouts(rows.map(({ row }) => row.id));
+	// A fallback is deliberately bodyless. Looking up (or syncing) a giant message's
+	// blocks here would undo the worker's admission decision on the HTTP thread.
+	const layouts = blockLayouts(
+		rows.flatMap(({ row }) =>
+			row.historyFallback || row.displayLayout || row.bodyFormat === 1 ? [] : [row.id],
+		),
+	);
 	const envelopes: EnvelopeDTO[] = [];
 	const blocks: BlockDTO[] = [];
 	for (const { row, parentMessageId } of rows) {
-		const { contentJson: _body, children: _children, ...envelope } = row;
-		const own = blocksOf(row, layouts.get(row.id));
+		const { contentJson: _body, children: _children, displayLayout, ...envelope } = row;
+		const own = blocksOf(row, displayLayout ?? layouts.get(row.id));
 		envelopes.push({
 			...envelope,
 			id: row.id,

@@ -194,8 +194,7 @@ async function refusal(run: () => unknown): Promise<AppError> {
 
 const row = (id: string) =>
 	db.select().from(teamWorkItems).where(eq(teamWorkItems.id, id)).get() as
-		| typeof teamWorkItems.$inferSelect
-		| undefined;
+		typeof teamWorkItems.$inferSelect | undefined;
 
 const kinds = (itemId: string) =>
 	db

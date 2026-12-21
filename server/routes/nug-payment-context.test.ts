@@ -263,27 +263,27 @@ test("请求边界证明不会在402签发时采纳已旋转的新钱包，也�
 	expect(billingCalls()).toEqual([]);
 });
 
-test.each([
-	"",
-	"   \t",
-])("签名secret为空或空白时不可签发且拒绝旧context，不回退首钱包 (%j)", async (blank) => {
-	const privateIdentity = streamQuotaIdentityForRequest(PREFIX, { credentialId: second.id });
-	const issue = captureNugPaymentRequest(NARRATOR, PREFIX, privateIdentity);
-	const valid = captureContext();
-	if (!issue) throw new Error("缺少签发闭包");
-	const originalSecret = settings.auth.jwtSecret;
-	try {
-		settings.auth.jwtSecret = blank;
-		expect(captureNugPaymentRequest(NARRATOR, PREFIX, privateIdentity)).toBeUndefined();
-		expect(issue()).toBeUndefined();
-		expect(() => resolveNugPaymentContext(SOURCE, NARRATOR, valid)).toThrow();
-		expect((await config(requestIntent(valid))).status).toBe(409);
-		expect((await create(requestIntent(valid))).status).toBe(409);
-		expect(billingCalls()).toEqual([]);
-	} finally {
-		settings.auth.jwtSecret = originalSecret;
-	}
-});
+test.each(["", "   \t"])(
+	"签名secret为空或空白时不可签发且拒绝旧context，不回退首钱包 (%j)",
+	async (blank) => {
+		const privateIdentity = streamQuotaIdentityForRequest(PREFIX, { credentialId: second.id });
+		const issue = captureNugPaymentRequest(NARRATOR, PREFIX, privateIdentity);
+		const valid = captureContext();
+		if (!issue) throw new Error("缺少签发闭包");
+		const originalSecret = settings.auth.jwtSecret;
+		try {
+			settings.auth.jwtSecret = blank;
+			expect(captureNugPaymentRequest(NARRATOR, PREFIX, privateIdentity)).toBeUndefined();
+			expect(issue()).toBeUndefined();
+			expect(() => resolveNugPaymentContext(SOURCE, NARRATOR, valid)).toThrow();
+			expect((await config(requestIntent(valid))).status).toBe(409);
+			expect((await create(requestIntent(valid))).status).toBe(409);
+			expect(billingCalls()).toEqual([]);
+		} finally {
+			settings.auth.jwtSecret = originalSecret;
+		}
+	},
+);
 
 test("只有明确 standalone 才选择当前首个启用钱包，缺少失败context绝不回退", async () => {
 	expect((await config({ mode: "standalone" })).status).toBe(200);

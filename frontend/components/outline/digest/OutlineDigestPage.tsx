@@ -26,7 +26,7 @@ import {
 	useOutlineReportList,
 	useRequestOutlineReportNow,
 } from "../../../hooks/useOutlineReports";
-import { DIGEST_TODAY, dayEntries, dayNeighbors, pickDay } from "./digest-model";
+import { dayEntries, dayNeighbors, DIGEST_TODAY, pickDay } from "./digest-model";
 import { OutlineDigestView, useDigestSpaceLabel } from "./OutlineDigestView";
 import { useDigestEntryLabel, useDigestPeriod } from "./report-format";
 

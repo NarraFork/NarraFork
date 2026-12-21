@@ -56,13 +56,14 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 输入框与交互
 
 面板底部的输入区：`NarratorInteractionArea` 把排队消息面板、他人 Agent 待处理消息面板、上传进度、状态栏（权限模式/模型/快速模式/反思开关等）和 `NarratorComposerRow` 拼在一起。输入框编辑器内核是基于 ProseMirror（`@tiptap/pm`）的 `InlineComposerEditor`，内容模型是 `@shared/composer-document` 的 `ComposerDocument`。
 
 ## 关键规则
+- 快速模式：状态栏和[首页](../dashboard.md)按 `runtimeFastModeTiers` 判断是否提供闪电按钮，不能用上次渠道代替 Auto 的可选档位。单击固定快速/关闭，悬停或长按可恢复跟随、选择极速（Ultra Fast）。已有会话显示服务端解析出的 `effectiveFastModeTier`，子代理可跟随主代理，不读取查看者的默认值来猜状态。
 - 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；若富文档与当前文本、引用范围匹配，但占位符使投影超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`），草稿用 `legacyComposerDocumentText` 的文本和对应引用范围同步，保留完整富文档，发送时再按实际位置投影。仍超限则拒绝同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。
 - 本地镜像（`narrator-draft-storage.ts`）：key 为 `narrafork_draft_<len>:<userId>:<narratorId>`（用户 id 带长度前缀防碰撞），经 session-store 写入；只镜像不超过 `MAX_LOCAL_DRAFT_MIRROR_CHARS`=16000 的草稿，更长的仍同步到服务端但不落本地。本机未同步草稿若落后于服务端，会作为 `staleLocal` 提供给用户选择，不会自动覆盖。
 - 远端草稿与冲突提示（`NarratorComposer.tsx:handleDraftChanged`）：`sourceId` 每次挂载新建，但都登记在本标签页的 `narrator-draft-storage.ts:createNarratorDraftSourceId` 注册表里（`isThisTabNarratorDraftSource`）；面板按 narratorId 重新挂载，所以切换叙述者后旧挂载晚到的保存仍算本标签页，有本地未同步输入时保留本地、不显示 `stale`，hydration 也用 `serverWrittenHere` 保留本地。自动保存把已知修订号作为 `baseRevision` 发给服务端（本地输入盖过了从未显示的他处正文时不带，含 hydration 期间键入；离开会话后才被接受的发送，清空只在服务端草稿是纯文本时才带），`draft_changed` 回带 `continues`；干净的输入框跟随「从本处所显示修订号起连续接续」的写入（`continuedThroughRef`）或本标签页的写入时不弹「其他标签页或设备更新了此草稿」，只有写入方没见过被替换版本（基线过旧、漏收中间修订、旧服务端无 `continues`）才提供恢复。自己保存的摘要回声（只带 `hasComposerDocument`）直接忽略，不再补读正文，避免读失败/重连补读预算把同步错误地暂停。发送后的清空保存失败只回到 `ready` 由自动保存重试，不再显示「无法读取服务端草稿」（`draftLoadFailed` 只表示读取失败）。
@@ -101,6 +102,8 @@ verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
 - `PendingAgentMessagesPanel`：显示其他 Agent 发给本会话、尚未被任何一轮读取的消息，用户选择恢复或丢弃（失败/被停止的会话不会被 Agent 消息自动重启）。`interaction/use-pending-agent-messages.ts` 保留服务端的 `running/blockedReason` 为权威；收 `agent_inbox_changed`、连接建立与控制面恢复时读快照，`status_change` 仅在运行/非运行边界、不同非运行终态或缺少基线时读，`working ↔ waiting` 不反复拉取。刷新先取消旧快照，合并同批通知并为读中发生的新变化补尾读；没有周期性收件箱 timer。
 - 没有会话写权限的查看者（`NarratorPanel` 从 ui-summary 得到 `canWrite: false`）看不到可编辑的输入框：`NarratorInteractionArea` 的 `readOnly` 把输入行换成一条只读提示（`composerReadOnly`）。服务端 `POST /narrators/:id/messages` 本来就要求写权限；团队的只读成员在协调者会话页上看到的也是这一句。能写协调者会话、但对项目只读的人，ui-summary 给 `teamProjectReadOnly: true`，`NarratorPanel` 同样传 `readOnly`，并带 `readOnlyReason="teamProject"`，提示换成 `composerReadOnlyTeamProject`（服务端对这类人发消息回 403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）。这类人仍可中断协调者：协调者运行中（`composerRowProps.isActive` 且运行时允许中断）时，提示旁放输入框同一个停止按钮（`NarratorComposerRow.tsx:ComposerInterruptButton`，长按经 `useInterruptLongPress`），没有会话写权限的普通只读者不显示；队列面板只读时照常显示，撤回自己排队的那条可用，其余队列操作由服务端拒绝；摘要失败时与 `canWrite` 一样视为未知，不置只读。状态栏模型选择器的「默认（模型）」经 `lib/follow-model-label.ts:followDefaultLabel`，没配置默认模型时显示未配置文案。
 - 状态栏模型选择器的桌面触发器经 `modelMenuTriggerLabel` 保留提供商前缀与聚合标识，`modelMenuSelection` 把聚合成员映射到根值；模型名优先取已缓存目录，未命中则用 runtime 摘要。手机端首字母仍取未加前缀的 `summaryDisplayLabel`，不从桌面格式截取。
+- `NarratorInteractionStatusBar` 只把选择值匹配且 `state === "observed"` 的 `concreteValue` 标作「上次使用」。本地构建的管理员在已知具体来源时可从强度菜单直达该来源的参数；未观察的自动路由不猜一个来源。
+- `use-model-selection.ts` 与新会话草稿共用 `modelReasoningDefaults` 和 `displayReasoningEffort`，按[实际来源的默认值](../../agent/model-catalog/catalog.md)和可用档位显示；会话显式值优先，跟随时先看继承值。恢复跟随只把会话 `reasoningEffort` 置空，不修改来源设置。固定强度但允许关闭时，`enabled` 只是显示状态，不是要提交的档位。
 
 ## 从哪读起
 - `composer/NarratorComposer.tsx`（约 2000 行）：草稿同步、附件、发送入口；`composer/InlineComposerEditor.tsx`：编辑器。
@@ -108,13 +111,14 @@ verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
 - `interaction/use-status-bar-props.tsx`、`use-permission-mode-control.ts`、`use-fast-mode-control.tsx`、`use-model-selection.ts`：状态栏各控件。
 - `NarratorInteractionArea.tsx`：区域装配；`CreateNarratorModal.tsx`：新建叙述者表单（预加载见 `CreateNarratorLazyModal.tsx`），顶部「会话 / 以团队开始」切换，团队一侧见[团队与成员](../../collaboration/teams/records.md)。
 
-- 新建表单在一次打开期间按设备记住目录（含主动清空），远程设备可以用收藏目录，但不显示本机项目提示词编辑器。设备列表未返回、加载失败、设备缺失或离线时禁止远程创建。侧栏来源项目只读时不能使用项目设备；可写时选中项目设备才传 `deviceProjectId`，全局设备不传。见 `CreateNarratorModal.execution-device.test.tsx`。
+- 从模型详情新建会话时，`CreateNarratorModal` 每次打开按 `initialModel` 预选模型，不更改实例默认值。新建表单在一次打开期间按设备记住目录（含主动清空），远程设备可以用收藏目录，但不显示本机项目提示词编辑器。设备列表未返回、加载失败、设备缺失或离线时禁止远程创建。侧栏来源项目只读时不能使用项目设备；可写时选中项目设备才传 `deviceProjectId`，全局设备不传。见 `CreateNarratorModal.execution-device.test.tsx`。
 
 ## 改它时
 - 改草稿格式要同步 `INPUT_DRAFT_STORAGE_VERSION` 与旧 key 清理（`cleanupLegacyNarratorInputStorage`）。
 - 新增队列模式：`QueueMode`、`queuedMessageMode`、`use-narrator-send.ts` 的分支和服务端接口一起改。
 - 改 IndexedDB 附件结构要升 `DB_VERSION`；v1→v2 曾因跨账号读取而丢弃旧库，v3 保留旧库按默认值读取。
 - 升级 `prosemirror-view`（`package.json` 的 `overrides` 固定版本）时，`patches/prosemirror-view@<版本>.patch` 要按新版本重做或确认上游已修，并跑 `InlineComposerEditor.browser.test.ts` 的「IME composition after a trailing image or line break」。
+- `NarratorComposer.browser-fixture.tsx` 用 `latestMentionSeed` 保留当前页最近一次 `mentionCandidates` 返回的 Promise，避免 CDP 等待结果时被回收。每页串行设置候选；入口不能改成 `async`，否则返回的是另一层 Promise。
 - 相关测试：`interaction/use-narrator-send*.test.tsx`、`use-queued-message-actions.test.tsx`、`enter-ownership.test.ts`、`CreateNarratorModal.*.test.tsx`、`draft-attachments-lru.test.ts`。
 
 ## 相关

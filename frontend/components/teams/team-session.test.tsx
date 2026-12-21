@@ -66,9 +66,8 @@ const { MantineProvider } = await import("@mantine/core");
 const recentTabsOwner = await import("../../lib/recent-tabs-owner");
 const { api } = await import("../../lib/api");
 const { TeamConversationModeContext } = await import("../narrator/team-conversation-mode");
-const { NarratorTeamBadge, useNarratorTeamBadge } = await import(
-	"../narrator/header/NarratorTeamBadge"
-);
+const { NarratorTeamBadge, useNarratorTeamBadge } =
+	await import("../narrator/header/NarratorTeamBadge");
 const { TeamSessionProvider } = await import("./TeamSessionProvider");
 const { attentionCardLayout, TEAM_ATTENTION_ROW_MIN_WIDTH } = await import("./TeamAttention");
 const { withReadyItems } = await import("./team-page-model");

@@ -36,15 +36,13 @@ const STREAM_TIMEOUT_MS = 15 * 60_000;
 const DOWNLOAD_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 function publicDownloadHostname(host: string): boolean {
 	const labels = host.split(".");
-	if (
-		!(
-			host.length <= 253 &&
-			labels.length >= 2 &&
-			labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
-			/^[a-z]{2,63}$/.test(labels.at(-1) ?? "") &&
-			!isIP(host)
-		)
-	)
+	if (!(
+		host.length <= 253 &&
+		labels.length >= 2 &&
+		labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+		/^[a-z]{2,63}$/.test(labels.at(-1) ?? "") &&
+		!isIP(host)
+	))
 		return false;
 	const parsed = parseDomain(host, { allowPrivateDomains: true });
 	return !!parsed.domain && (parsed.isIcann === true || parsed.isPrivate === true);

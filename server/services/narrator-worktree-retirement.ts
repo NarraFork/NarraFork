@@ -18,19 +18,16 @@
  */
 import type { WorktreeDependent, WorktreeRemovalInventory } from "@shared/narrator-worktrees";
 import { withDeviceDirectory } from "@shared/workspace-directories";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
 	containerInstances,
 	narrators,
-	narratorWorktreeResources,
-	portAllocations,
-	terminals,
-	terminalViewState,
 	volumeSnapshotApplications,
 	volumeSnapshots,
 	worktreeTreeSnapshots,
 } from "../db/schema";
+import { readQuery } from "../db/worker-read";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
 import { AppError, NotFoundError } from "../lib/errors";
 import { generateId } from "../lib/id";
@@ -38,8 +35,8 @@ import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { backgroundTaskService } from "./background-task-service";
 import { isNarratorRuntimeBusy } from "./narrator-session-state";
+import { durableRetirement, inspectRetirement } from "./narrator-worktree-retirement-store";
 import type {
-	WorktreeRegistrationSnapshot,
 	WorktreeRetirementInspection,
 	WorktreeRetirementPorts,
 } from "./narrator-worktree-service";
@@ -53,7 +50,6 @@ import { withWorkspaceAdmission } from "./worktree-lifecycle-guard";
 /** Bound on the dependent scan; exceeding it is a refusal, never a truncated answer. */
 const MAX_DEPENDENTS = 200;
 const MAX_INVENTORY_ROWS = 501;
-const MAX_OWNED_TERMINALS = 500;
 /** How long a cancelled background task may take to actually stop before we give up. */
 const TASK_STOP_TIMEOUT_MS = 2000;
 const TASK_STOP_POLL_MS = 50;
@@ -66,35 +62,43 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** The device a recorded path belongs to; only `local` paths are claims on this host. */
-function pathDevice(
-	row: { defaultDeviceId: string | null; contextDevice: string | null },
-	viaContext: boolean,
-): string {
-	return viaContext
-		? (row.contextDevice ?? row.defaultDeviceId ?? "local")
-		: (row.defaultDeviceId ?? "local");
+const directoryClaims = {
+	cwd: narrators.cwd,
+	defaultDeviceId: narrators.defaultDeviceId,
+	contextCwd,
+	contextDevice,
+	workspaceRevision: narrators.workspaceRevision,
+	status: narrators.status,
+};
+
+/** Only local directory claims can be moved out of a local checkout. Check both sources:
+ * legacy rows may have a different cwd in the committed workspace context. */
+function matchingDirectories(
+	worktreePath: string,
+	row: {
+		cwd: string | null;
+		defaultDeviceId: string | null;
+		contextCwd: string | null;
+		contextDevice: string | null;
+	},
+) {
+	const paths: string[] = [];
+	const device = row.defaultDeviceId ?? "local";
+	if (device === "local" && row.cwd && localPathSemantics.contains(worktreePath, row.cwd))
+		paths.push(row.cwd);
+	if (
+		(row.contextDevice ?? device) === "local" &&
+		row.contextCwd &&
+		row.contextCwd !== paths[0] &&
+		localPathSemantics.contains(worktreePath, row.contextCwd)
+	)
+		paths.push(row.contextCwd);
+	return paths;
 }
 
 async function countBrowserSessions(narratorId: string): Promise<number> {
-	try {
-		const { listSessions } = await import("../lib/browser/session");
-		return listSessions(narratorId).length;
-	} catch {
-		return 0;
-	}
-}
-
-/** Narrator-owned shells whose directory is inside the checkout. Bounded, never aggregated. */
-async function ownedTerminalsInPath(worktreePath: string) {
-	const owned = await db
-		.select({ id: terminals.id, cwd: terminals.cwd })
-		.from(terminals)
-		.where(isNull(terminals.worktreeResourceId))
-		.limit(MAX_OWNED_TERMINALS);
-	return owned.filter(
-		(terminal) => terminal.cwd && localPathSemantics.contains(worktreePath, terminal.cwd),
-	);
+	const { listSessions } = await import("../lib/browser/session");
+	return listSessions(narratorId).length;
 }
 
 /**
@@ -115,49 +119,40 @@ export function escapeLikePrefix(value: string): string {
  * JS — because a missed dependency means deleting a directory out from under a live
  * session, while a false positive only costs one extra row in a confirmation list.
  */
-async function findDependents(
-	worktreePath: string,
-	requestorId: string,
-): Promise<{ dependents: WorktreeDependent[]; truncated: boolean }> {
+async function findDependents(worktreePath: string, requestorId: string, signal: AbortSignal) {
 	const separator = directorySeparator();
 	const prefix = worktreePath.endsWith(separator) ? worktreePath : `${worktreePath}${separator}`;
 	const pattern = `${escapeLikePrefix(prefix)}%`;
 	const cwdPrefix = sql`${narrators.cwd} like ${pattern} escape '\\'`;
 	const contextPrefix = sql`${contextCwd} like ${pattern} escape '\\'`;
-	const rows = await db
-		.select({
-			id: narrators.id,
-			title: narrators.title,
-			status: narrators.status,
-			type: narrators.type,
-			cwd: narrators.cwd,
-			defaultDeviceId: narrators.defaultDeviceId,
-			contextCwd,
-			contextDevice,
-		})
-		.from(narrators)
-		.where(
-			or(eq(narrators.cwd, worktreePath), cwdPrefix, eq(contextCwd, worktreePath), contextPrefix),
-		)
-		.orderBy(narrators.id)
-		.limit(MAX_DEPENDENTS + 1);
+	const rows = await readQuery(
+		db
+			.select({
+				id: narrators.id,
+				...directoryClaims,
+				title: narrators.title,
+				type: narrators.type,
+			})
+			.from(narrators)
+			.where(
+				or(eq(narrators.cwd, worktreePath), cwdPrefix, eq(contextCwd, worktreePath), contextPrefix),
+			)
+			.orderBy(narrators.id)
+			.limit(MAX_DEPENDENTS + 1),
+		{ executionPolicy: "worker-required", maxRows: MAX_DEPENDENTS + 1, timeoutMs: 5000, signal },
+	);
 	const truncated = rows.length > MAX_DEPENDENTS;
+	const dependentPaths = new Map<string, string[]>();
 	const dependents: WorktreeDependent[] = [];
 	for (const row of rows.slice(0, MAX_DEPENDENTS)) {
 		// Re-decide in the engine's own path semantics: LIKE is case-insensitive for ASCII
 		// and knows nothing about separators or drive letters.
-		const devices = { defaultDeviceId: row.defaultDeviceId, contextDevice: row.contextDevice };
-		const byCwd =
-			row.cwd !== null &&
-			pathDevice(devices, false) === "local" &&
-			localPathSemantics.contains(worktreePath, row.cwd);
-		const byContext =
-			row.contextCwd !== null &&
-			pathDevice(devices, true) === "local" &&
-			localPathSemantics.contains(worktreePath, row.contextCwd);
-		if (!byCwd && !byContext) continue;
+		const paths = matchingDirectories(worktreePath, row);
+		if (!paths.length) continue;
+		dependentPaths.set(row.id, paths);
 		dependents.push({
 			id: row.id,
+			workspaceRevision: row.workspaceRevision,
 			title: row.title ?? null,
 			status: row.status,
 			kind: row.id === requestorId ? "self" : row.type === "subagent" ? "subagent" : "primary",
@@ -165,28 +160,16 @@ async function findDependents(
 				row.status === "working" || row.status === "waiting" || isNarratorRuntimeBusy(row.id),
 		});
 	}
-	return { dependents, truncated };
+	return { dependents, dependentPaths, truncated };
 }
 
 export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 	return {
+		...durableRetirement,
 		async inspect(input): Promise<WorktreeRetirementInspection> {
 			const { worktreePath, requestorId, signal } = input;
 			signal.throwIfAborted();
-			const registration = await db
-				.select({
-					id: narratorWorktreeResources.id,
-					state: narratorWorktreeResources.state,
-				})
-				.from(narratorWorktreeResources)
-				.where(
-					and(
-						eq(narratorWorktreeResources.deviceId, "local"),
-						eq(narratorWorktreeResources.worktreePath, worktreePath),
-					),
-				)
-				.limit(1)
-				.get();
+			const { registration, pending } = inspectRetirement(worktreePath, input.settlingItemId);
 			const requestor = await db
 				.select({ revision: narrators.workspaceRevision })
 				.from(narrators)
@@ -195,7 +178,11 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				.get();
 			if (!requestor) throw new NotFoundError("Narrator", requestorId);
 			signal.throwIfAborted();
-			const { dependents, truncated } = await findDependents(worktreePath, requestorId);
+			const { dependents, dependentPaths, truncated } = await findDependents(
+				worktreePath,
+				requestorId,
+				signal,
+			);
 			signal.throwIfAborted();
 			let backgroundTasks = 0;
 			let browserSessions = 0;
@@ -204,14 +191,11 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				browserSessions += await countBrowserSessions(dependent.id);
 			}
 			const resourceId = registration?.id ?? null;
-			const resourceTerminals = resourceId
-				? await db
-						.select({ id: terminals.id })
-						.from(terminals)
-						.where(eq(terminals.worktreeResourceId, resourceId))
-						.limit(MAX_INVENTORY_ROWS)
-				: [];
-			const ownedTerminals = await ownedTerminalsInPath(worktreePath);
+			const matchedTerminals = await terminalService.terminalsForWorktree({
+				worktreeResourceId: resourceId,
+				worktreePath,
+				signal,
+			});
 			const containers = resourceId
 				? await db
 						.select({ id: containerInstances.id })
@@ -247,13 +231,28 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 			const inventory: WorktreeRemovalInventory = {
 				backgroundTasks,
 				browserSessions,
-				terminals: resourceTerminals.length + ownedTerminals.length,
+				terminals: matchedTerminals.length,
 				containers: containers.length,
 				volumeSnapshots: snapshots.length + applications.length,
 				treeSnapshots: trees.length,
 			};
+			if (
+				[
+					inventory.terminals,
+					inventory.containers,
+					inventory.volumeSnapshots,
+					inventory.treeSnapshots,
+				].some((count) => count >= MAX_INVENTORY_ROWS)
+			)
+				throw new AppError(
+					"Too many worktree resources to safely retire in one operation.",
+					409,
+					"WORKTREE_REMOVAL_INVENTORY_LIMIT",
+				);
 			return {
-				registration: registration ?? null,
+				registration,
+				pending,
+				dependentPaths,
 				dependents,
 				inventory,
 				truncated,
@@ -266,9 +265,7 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 			signal.throwIfAborted();
 			const row = await db
 				.select({
-					cwd: narrators.cwd,
-					status: narrators.status,
-					workspaceRevision: narrators.workspaceRevision,
+					...directoryClaims,
 					contextProjectId: narrators.contextProjectId,
 					workspaceDirectories: narrators.workspaceDirectories,
 				})
@@ -278,8 +275,9 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				.get();
 			if (!row) throw new NotFoundError("Narrator", dependent.id);
 			// Still inside the doomed directory? A previous attempt may have moved it already.
-			if (row.cwd && !localPathSemantics.contains(worktreePath, row.cwd))
-				return { relocated: false };
+			if (!matchingDirectories(worktreePath, row).length) return { relocated: false };
+			if (row.workspaceRevision !== dependent.workspaceRevision)
+				throw workspaceConflict("Workspace identity changed", "WORKSPACE_CONTEXT_STALE");
 			if (
 				row.status === "working" ||
 				row.status === "waiting" ||
@@ -354,6 +352,22 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 		async stopRuntime(input) {
 			const { dependent, worktreePath, signal } = input;
 			signal.throwIfAborted();
+			// The claim was checked during reservation. Do not cancel a session which moved,
+			// resumed or was unarchived while an earlier dependent was being relocated.
+			const current = db
+				.select(directoryClaims)
+				.from(narrators)
+				.where(eq(narrators.id, dependent.id))
+				.limit(1)
+				.get();
+			if (
+				!current ||
+				current.workspaceRevision !== dependent.workspaceRevision ||
+				current.status !== dependent.status ||
+				!matchingDirectories(worktreePath, current).length ||
+				isNarratorRuntimeBusy(dependent.id)
+			)
+				throw workspaceConflict("Workspace identity changed", "WORKSPACE_CONTEXT_STALE");
 			const cancelledTasks = await backgroundTaskService.cancelRunningByParent(dependent.id);
 			const deadline = Date.now() + TASK_STOP_TIMEOUT_MS;
 			while (await backgroundTaskService.countActiveByParent(dependent.id)) {
@@ -403,91 +417,13 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 
 		async releaseAttachments(input) {
 			const { registrationId, worktreePath } = input;
-			const result = await terminalService.cleanupForWorktree({
+			// Only live terminal state is irreversible. Ports/layouts belong to the same
+			// short transaction as the owner and its recovery evidence.
+			return terminalService.cleanupForWorktree({
+				expectedTerminals: input.expectedTerminals,
 				worktreeResourceId: registrationId,
 				worktreePath,
 			});
-			if (registrationId) {
-				await db
-					.delete(terminalViewState)
-					.where(eq(terminalViewState.worktreeResourceId, registrationId));
-				await db
-					.delete(portAllocations)
-					.where(eq(portAllocations.worktreeResourceId, registrationId));
-			}
-			return result;
-		},
-
-		async releaseRegistration(input): Promise<WorktreeRegistrationSnapshot | null> {
-			const { registrationId, worktreePath } = input;
-			const row = await db
-				.select({
-					id: narratorWorktreeResources.id,
-					ownerNarratorId: narratorWorktreeResources.ownerNarratorId,
-					deviceId: narratorWorktreeResources.deviceId,
-					repositoryKey: narratorWorktreeResources.repositoryKey,
-					worktreePath: narratorWorktreeResources.worktreePath,
-					createRequestId: narratorWorktreeResources.createRequestId,
-					scopeKind: narratorWorktreeResources.scopeKind,
-					scopeProjectId: narratorWorktreeResources.scopeProjectId,
-					scopeOwnerUserId: narratorWorktreeResources.scopeOwnerUserId,
-					ownershipRevision: narratorWorktreeResources.ownershipRevision,
-					state: narratorWorktreeResources.state,
-					containerConfig: narratorWorktreeResources.containerConfig,
-					createdAt: narratorWorktreeResources.createdAt,
-				})
-				.from(narratorWorktreeResources)
-				.where(
-					and(
-						eq(narratorWorktreeResources.id, registrationId),
-						eq(narratorWorktreeResources.worktreePath, worktreePath),
-					),
-				)
-				.limit(1)
-				.get();
-			if (!row) return null;
-			await withWorkspaceAdmission(
-				{
-					deviceId: row.deviceId,
-					path: row.worktreePath,
-					repositoryKey: row.repositoryKey,
-					scopeProjectId: row.scopeProjectId ?? undefined,
-				},
-				async () => {
-					await db
-						.delete(narratorWorktreeResources)
-						.where(
-							and(
-								eq(narratorWorktreeResources.id, registrationId),
-								eq(narratorWorktreeResources.worktreePath, worktreePath),
-							),
-						);
-				},
-			);
-			return { ...row };
-		},
-
-		async restoreRegistration(snapshot) {
-			await withWorkspaceAdmission(
-				{
-					deviceId: snapshot.deviceId,
-					path: snapshot.worktreePath,
-					repositoryKey: snapshot.repositoryKey,
-					scopeProjectId: snapshot.scopeProjectId ?? undefined,
-				},
-				async () => {
-					await db
-						.insert(narratorWorktreeResources)
-						.values({
-							...snapshot,
-							// The checkout's real state is unknown after a failed removal; that is
-							// exactly what this state means on the creation path too.
-							state: "unknown",
-							updatedAt: new Date().toISOString(),
-						})
-						.onConflictDoNothing();
-				},
-			);
 		},
 
 		async releasePathRows(worktreePath) {

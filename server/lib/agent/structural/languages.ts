@@ -312,7 +312,7 @@ export const LANGUAGE_SPECS: Record<string, LanguageSpec> = {
 			delegate_declaration: { kind: "type", signatureFields: ["parameters"] },
 			method_declaration: {
 				kind: "method",
-				signatureFields: ["type_parameters", "parameters", "type"],
+				signatureFields: ["type_parameters", "parameters", "returns"],
 			},
 			constructor_declaration: { kind: "constructor", signatureFields: ["parameters"] },
 			property_declaration: { kind: "property", signatureFields: ["type"] },

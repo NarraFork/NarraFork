@@ -202,18 +202,16 @@ describe("the effort beta tracks the user's blocklist", () => {
 });
 
 describe("mid-conversation system messages track their beta", () => {
-	test.each([
-		"claude-opus-4-8",
-		"claude-opus-5",
-		"claude-sonnet-5",
-		"claude-mythos-5",
-	])("%s keeps the system role and declares the beta", async (model) => {
-		const { betas, body } = await send(model, "high", { midConversationSystem: true });
-		expect(betas).toContain("mid-conversation-system-2026-04-07");
-		const messages = body.messages as WireMessage[];
-		expect(messages.some((message) => message.role === "system")).toBe(true);
-		expect(JSON.stringify(body)).toContain(MID_CONVERSATION_SYSTEM);
-	});
+	test.each(["claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-mythos-5"])(
+		"%s keeps the system role and declares the beta",
+		async (model) => {
+			const { betas, body } = await send(model, "high", { midConversationSystem: true });
+			expect(betas).toContain("mid-conversation-system-2026-04-07");
+			const messages = body.messages as WireMessage[];
+			expect(messages.some((message) => message.role === "system")).toBe(true);
+			expect(JSON.stringify(body)).toContain(MID_CONVERSATION_SYSTEM);
+		},
+	);
 
 	test("Opus 4.7 downgrades the turn instead of sending an illegal role", async () => {
 		// The one in-scope model upstream excludes from `qHS`.
