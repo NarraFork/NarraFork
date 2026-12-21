@@ -533,9 +533,7 @@ function FileEditorDocument({
 	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
 	// A resumed panel keeps its mode without changing the user's default for new files.
 	const [resume] = useState(() => (selection ? undefined : reading.current));
-	const [lineWrapping, setLineWrapping] = useState(
-		() => (reading.current?.wrap ?? reading.current?.source?.wrap) === true,
-	);
+	const [lineWrapping, setLineWrapping] = useState(() => reading.wrap);
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
 	const [mode, setMode] = useState<EditorMode>(() =>
 		resolveInitialMode(resume?.mode ?? savedModePref, modes),
@@ -890,7 +888,7 @@ function FileEditorDocument({
 			layout?.dispose();
 			subscription?.dispose();
 		};
-	}, [visible, mode, state.loaded, editor, reading, lineWrapping]);
+	}, [visible, mode, state.loaded, editor, reading]);
 	useEffect(() => {
 		if (mode === "raw") {
 			previewController.current?.abort();
@@ -1480,7 +1478,7 @@ function FileEditorDocument({
 								disabled={!editorActive || history?.longLine}
 								onClick={() => {
 									const next = !lineWrapping;
-									reading.rememberWrap(mode, next, editor?.getScrollTop?.() ?? 0);
+									reading.rememberWrap(next);
 									setLineWrapping(next);
 								}}
 							>

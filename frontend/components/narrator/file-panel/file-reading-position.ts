@@ -7,13 +7,8 @@ const MAX_POSITIONS = 100;
 
 // Rendered previews reflow by fraction. For source, retain the pixel fallback for older records.
 type SourceAnchor = { line: number; column: number; inset: number; wrap?: boolean };
-type Position = {
-	key: string;
-	mode: EditorMode;
-	offset: number;
-	source?: SourceAnchor;
-	wrap?: boolean;
-};
+type Position = { mode: EditorMode; offset: number; source?: SourceAnchor };
+type SavedFile = { key: string; wrap?: boolean } & (Position | { mode?: undefined });
 
 function validSource(source: SourceAnchor) {
 	return (
@@ -26,21 +21,18 @@ function validSource(source: SourceAnchor) {
 	);
 }
 
-function readPositions(): Position[] {
+function readPositions(): SavedFile[] {
 	try {
 		const entries = JSON.parse(globalThis.sessionStorage.getItem(STORAGE_KEY) ?? "[]");
 		if (!Array.isArray(entries)) return [];
-		return entries
-			.slice(-MAX_POSITIONS)
-			.filter(
-				(entry) =>
-					typeof entry?.key === "string" &&
-					Number.isFinite(entry.offset) &&
-					entry.offset >= 0 &&
-					(entry.mode === "raw"
-						? entry.source === undefined || (entry.source && validSource(entry.source))
-						: ["preview", "node", "split"].includes(entry.mode) && entry.offset <= 1),
-			);
+		return entries.slice(-MAX_POSITIONS).filter((entry) => {
+			if (typeof entry?.key !== "string") return false;
+			if (entry.mode === undefined) return typeof entry.wrap === "boolean";
+			if (!Number.isFinite(entry.offset) || entry.offset < 0) return false;
+			if (entry.mode === "raw")
+				return entry.source === undefined || (entry.source && validSource(entry.source));
+			return ["preview", "node", "split"].includes(entry.mode) && entry.offset <= 1;
+		});
 	} catch {
 		return [];
 	}
@@ -58,15 +50,16 @@ export function useFileReadingPosition(
 		let changed = false;
 		return {
 			get current() {
-				return current;
+				return current?.mode === undefined ? undefined : current;
 			},
-			// Wrapping is a per-file preference, independent of scrolling and preview mode.
-			rememberWrap(mode: EditorMode, wrap: boolean, top: number) {
+			get wrap() {
+				return (current?.wrap ?? (current?.mode === "raw" && current.source?.wrap)) === true;
+			},
+			// A line link may temporarily show source over a saved preview. A preference
+			// change is not a navigation and must not create or replace a reading position.
+			rememberWrap(wrap: boolean) {
 				if (!narratorId) return;
-				current =
-					current?.mode === mode
-						? { ...current, wrap }
-						: { key, mode, wrap, offset: mode === "raw" ? top : 0 };
+				current = { ...current, key, wrap };
 				changed = true;
 			},
 			remember(mode: EditorMode, offset: number, source?: SourceAnchor) {
@@ -75,7 +68,7 @@ export function useFileReadingPosition(
 					key,
 					mode,
 					source,
-					wrap: current?.wrap ?? current?.source?.wrap,
+					wrap: current?.wrap ?? (current?.mode === "raw" ? current.source?.wrap : undefined),
 					offset: Math.max(0, mode === "raw" ? offset : Math.min(1, offset)),
 				};
 				changed = true;

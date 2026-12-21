@@ -1789,8 +1789,28 @@ test("returning to a narrator restores its own preview after lazy layout, includ
 	expect(top.scrollTop ?? 0).toBe(0);
 });
 
-test("word wrap persists on a new file without scrolling or overriding explicit navigation", async () => {
+test("wrap from an explicit source link preserves the preceding preview mode and fraction", async () => {
 	installReadingStorage();
+	const props = { filePath: "/work/link.md", selection: undefined };
+	await mount(props);
+	await switchFileMode("preview");
+	const preview = previewViewport(1200);
+	preview.scrollTop = 375;
+	preview.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	const linked = await mount({ ...props, selection, navigationRequestId: "line-link" });
+	expect(linked.navigation).toEqual(selection);
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	const reopened = await mount(props);
+	expect(reopened.props.lineWrapping).toBe(true);
+	const restored = previewViewport(2200);
+	restored.dispatchEvent(new Event("load"));
+	expect(restored.scrollTop).toBe(750);
+});
+test("word wrap persists on a new file without scrolling or overriding explicit navigation", async () => {
+	const store = installReadingStorage();
 	const setScrollTop = mock((_top: number) => {});
 	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
 		async (filePath, documentKey) => {
@@ -1804,6 +1824,10 @@ test("word wrap persists on a new file without scrolling or overriding explicit 
 	expect(model.props.lineWrapping).toBe(false);
 	await click(iconButton("text-wrap"));
 	await act(async () => root?.render(null));
+	const [saved] = JSON.parse([...store.values()][0]);
+	expect(saved.wrap).toBe(true);
+	expect(saved.mode).toBeUndefined();
+	expect(saved.offset).toBeUndefined();
 	const reopened = await mount({ selection: undefined });
 	expect(reopened.props.lineWrapping).toBe(true);
 	await act(async () => root?.render(null));
