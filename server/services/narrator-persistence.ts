@@ -67,7 +67,7 @@ import {
 	measureSummaryCharacters,
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
-import { withDbRetry } from "../lib/db-resilience";
+import { runDbRetryPolicy, withDbRetry, withRunDbRetry } from "../lib/db-resilience";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { legacyFastModeMirror } from "../lib/fast-mode";
@@ -1180,8 +1180,15 @@ async function bumpNarratorMessageVersions(
 ): Promise<void> {
 	const ids = [...new Set([...narratorIds].filter((id): id is string => !!id))];
 	if (ids.length === 0) return;
-	bumpMessageVersionsSync(db, ids);
-	touchNarratorActivitySync(db, ids);
+	// One transaction, retried as a unit: it runs after every committed content block, and a
+	// lock error here used to end the run although the block itself was already stored. A
+	// second bump after a retry is harmless (the version only has to change).
+	await withRunDbRetry("bumpNarratorMessageVersions", () =>
+		db.transaction((tx) => {
+			bumpMessageVersionsSync(tx, ids);
+			touchNarratorActivitySync(tx, ids);
+		}),
+	);
 }
 
 export async function bumpParentNarratorMessageVersion(
@@ -1197,21 +1204,26 @@ export async function bumpParentNarratorMessageVersion(
 		persistenceReadOptions(),
 	);
 	if (!parentToolCall) return;
-	db.transaction((tx) => {
-		const current = tx
-			.select({ narratorId: narratorToolCalls.narratorId, toolUseId: narratorToolCalls.toolUseId })
-			.from(narratorToolCalls)
-			.where(eq(narratorToolCalls.id, parentToolCall.id))
-			.get();
-		if (
-			!current ||
-			current.narratorId !== parentToolCall.narratorId ||
-			current.toolUseId !== parentToolUseId
-		)
-			throw new RuntimeReadConflictError();
-		bumpMessageVersionSync(tx, parentToolCall.narratorId);
-		touchNarratorActivitySync(tx, [parentToolCall.narratorId]);
-	});
+	await withRunDbRetry("bumpParentNarratorMessageVersion", () =>
+		db.transaction((tx) => {
+			const current = tx
+				.select({
+					narratorId: narratorToolCalls.narratorId,
+					toolUseId: narratorToolCalls.toolUseId,
+				})
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.id, parentToolCall.id))
+				.get();
+			if (
+				!current ||
+				current.narratorId !== parentToolCall.narratorId ||
+				current.toolUseId !== parentToolUseId
+			)
+				throw new RuntimeReadConflictError();
+			bumpMessageVersionSync(tx, parentToolCall.narratorId);
+			touchNarratorActivitySync(tx, [parentToolCall.narratorId]);
+		}),
+	);
 }
 
 /**
@@ -1987,7 +1999,7 @@ async function appendPersistedMessage(
 				},
 				{ behavior: "immediate" },
 			),
-		{ label: "appendPersistedMessage" },
+		{ label: "appendPersistedMessage", policy: runDbRetryPolicy() },
 	);
 	if (message.role !== "disp") queueContextCharacterRefresh(message.narratorId, message.id);
 	return created;
@@ -3521,7 +3533,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "appendBlockToMessage" },
+			{ label: "appendBlockToMessage", policy: runDbRetryPolicy() },
 		);
 		// A rolled-back or retried attempt never announces; the committed one does once.
 		if (contentChanged)
@@ -3713,17 +3725,20 @@ const sqliteNarratorPersistence = {
 
 	async updateStats(narratorId: string, costUsd: number) {
 		const now = new Date().toISOString();
-		await db
-			.update(narrators)
-			.set({
-				// messageCount is deliberately not touched here. It used to be `+1` per
-				// finished loop, which is what made it a turn counter; it is now maintained
-				// per message ref in appendMessageRefSync.
-				totalCostUsd: sql`COALESCE(${narrators.totalCostUsd}, 0) + ${costUsd}`,
-				lastMessageAt: now,
-				updatedAt: now,
-			})
-			.where(eq(narrators.id, narratorId));
+		// One autocommit UPDATE: a failed attempt added nothing, so a retry cannot add twice.
+		await withRunDbRetry("updateStats", () =>
+			db
+				.update(narrators)
+				.set({
+					// messageCount is deliberately not touched here. It used to be `+1` per
+					// finished loop, which is what made it a turn counter; it is now maintained
+					// per message ref in appendMessageRefSync.
+					totalCostUsd: sql`COALESCE(${narrators.totalCostUsd}, 0) + ${costUsd}`,
+					lastMessageAt: now,
+					updatedAt: now,
+				})
+				.where(eq(narrators.id, narratorId)),
+		);
 	},
 
 	async updateMessageHistoryTokenEstimate(
@@ -4605,25 +4620,28 @@ const sqliteNarratorPersistence = {
 	) {
 		await this.validateToolCallBinding(narratorId, toolUseId, binding);
 		const attempt = binding.attempt;
-		const claimed = await db
-			.update(narratorToolCalls)
-			.set({
-				status: "running",
-				executionAttempt: attempt,
-				executionStartedAt: new Date(startedAt).toISOString(),
-			})
-			.where(
-				and(
-					eq(narratorToolCalls.id, binding.toolCallId),
-					eq(narratorToolCalls.executionAttempt, binding.attempt),
-					isNull(narratorToolCalls.executionStartedAt),
-					// A sealed no-dispatch attempt is never executable, even if a legacy
-					// caller resets its visible status without allocating a fresh attempt.
-					isNull(narratorToolCalls.fileChangeOperationId),
-					inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
-				),
-			)
-			.returning({ id: narratorToolCalls.id });
+		// One autocommit compare-and-set: an attempt that lost the lock claimed nothing.
+		const claimed = await withRunDbRetry("claimToolCallExecution", () =>
+			db
+				.update(narratorToolCalls)
+				.set({
+					status: "running",
+					executionAttempt: attempt,
+					executionStartedAt: new Date(startedAt).toISOString(),
+				})
+				.where(
+					and(
+						eq(narratorToolCalls.id, binding.toolCallId),
+						eq(narratorToolCalls.executionAttempt, binding.attempt),
+						isNull(narratorToolCalls.executionStartedAt),
+						// A sealed no-dispatch attempt is never executable, even if a legacy
+						// caller resets its visible status without allocating a fresh attempt.
+						isNull(narratorToolCalls.fileChangeOperationId),
+						inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
+					),
+				)
+				.returning({ id: narratorToolCalls.id }),
+		);
 		if (claimed.length !== 1)
 			throw new ValidationError("Tool attempt has already started or is no longer executable");
 		return Object.freeze({ toolCallId: binding.toolCallId, attempt });
@@ -5170,7 +5188,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "updateToolCallResult" },
+			{ label: "updateToolCallResult", policy: runDbRetryPolicy() },
 		);
 
 		// Announce the terminal state with bounded metadata only. External clients need to see
@@ -5329,16 +5347,22 @@ const sqliteNarratorPersistence = {
 		}
 		const now = new Date().toISOString();
 		const refreshedRecipients: string[] = [];
-		const result = db.transaction(
-			(tx) => {
-				const queueMark = syncQueueMark();
-				const id = rewrite(tx);
-				flushQueuedSince(queueMark);
-				options.afterWrite?.(tx, id);
-				return id;
-			},
-			{ behavior: "immediate" },
-		);
+		// One transaction, retried as a unit (a failed attempt rolled back everything, the
+		// caller's beforeWrite/afterWrite writes included). The run waits on it when it seals
+		// an assistant message, so a lock error here would end the session.
+		const result = await withRunDbRetry("copyOnWriteMessage", () => {
+			refreshedRecipients.length = 0;
+			return db.transaction(
+				(tx) => {
+					const queueMark = syncQueueMark();
+					const id = rewrite(tx);
+					flushQueuedSince(queueMark);
+					options.afterWrite?.(tx, id);
+					return id;
+				},
+				{ behavior: "immediate" },
+			);
+		});
 		function rewrite(tx: DbTx): string {
 			const original = readEnvelope(tx, messageId);
 			if (!original) throw new NotFoundError("Message", messageId);
@@ -5458,10 +5482,12 @@ const sqliteNarratorPersistence = {
 		const blocks = Array.isArray(body) ? (body as Array<Record<string, unknown>>) : [];
 		// What the rows say must be what the envelope stores now: converge, then read.
 		const attemptRows = attemptId
-			? db.transaction(() => {
-					syncEnvelopeNow(messageId);
-					return contentByAttempt(messageId, attemptId);
-				})
+			? await withRunDbRetry("discardAttemptBlocks.converge", () =>
+					db.transaction(() => {
+						syncEnvelopeNow(messageId);
+						return contentByAttempt(messageId, attemptId);
+					}),
+				)
 			: null;
 		if (attemptRows ? !attemptRows.some((row) => row.fromAttempt) : blocks.length <= baseline)
 			return null;
@@ -5559,44 +5585,46 @@ const sqliteNarratorPersistence = {
 	 */
 	async retireDiscardedStep(narratorId: string, messageId: string): Promise<boolean> {
 		const now = new Date().toISOString();
-		return db.transaction((tx) => {
-			const envelope = readEnvelope(tx, messageId);
-			if (!envelope) return false;
-			const blocks = Array.isArray(envelope.contentJson) ? envelope.contentJson : [];
-			if (blocks.length > 0 || envelope.contentText?.trim()) return false;
-			const refs = tx
-				.select({ id: narratorMessageRefs.id, narratorId: narratorMessageRefs.narratorId })
-				.from(narratorMessageRefs)
-				.where(eq(narratorMessageRefs.messageId, messageId))
-				.limit(2)
-				.all();
-			if (refs.length !== 1 || refs[0].narratorId !== narratorId) return false;
-			const executed = tx
-				.select({ id: narratorToolCalls.id })
-				.from(narratorToolCalls)
-				.where(
-					and(
-						eq(narratorToolCalls.messageId, messageId),
-						ne(narratorToolCalls.status, "initializing"),
-						ne(narratorToolCalls.status, "pending"),
-					),
-				)
-				.limit(1)
-				.get();
-			if (executed) return false;
-			tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, messageId)).run();
-			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.id, refs[0].id)).run();
-			tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
-			bumpMessageVersionSync(tx, narratorId);
-			tx.update(narrators)
-				.set({
-					messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
-					updatedAt: now,
-				})
-				.where(eq(narrators.id, narratorId))
-				.run();
-			return true;
-		});
+		return withRunDbRetry("retireDiscardedStep", () =>
+			db.transaction((tx) => {
+				const envelope = readEnvelope(tx, messageId);
+				if (!envelope) return false;
+				const blocks = Array.isArray(envelope.contentJson) ? envelope.contentJson : [];
+				if (blocks.length > 0 || envelope.contentText?.trim()) return false;
+				const refs = tx
+					.select({ id: narratorMessageRefs.id, narratorId: narratorMessageRefs.narratorId })
+					.from(narratorMessageRefs)
+					.where(eq(narratorMessageRefs.messageId, messageId))
+					.limit(2)
+					.all();
+				if (refs.length !== 1 || refs[0].narratorId !== narratorId) return false;
+				const executed = tx
+					.select({ id: narratorToolCalls.id })
+					.from(narratorToolCalls)
+					.where(
+						and(
+							eq(narratorToolCalls.messageId, messageId),
+							ne(narratorToolCalls.status, "initializing"),
+							ne(narratorToolCalls.status, "pending"),
+						),
+					)
+					.limit(1)
+					.get();
+				if (executed) return false;
+				tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, messageId)).run();
+				tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.id, refs[0].id)).run();
+				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
+				bumpMessageVersionSync(tx, narratorId);
+				tx.update(narrators)
+					.set({
+						messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
+						updatedAt: now,
+					})
+					.where(eq(narrators.id, narratorId))
+					.run();
+				return true;
+			}),
+		);
 	},
 
 	/** Final metadata of a sealed step (upstream id, credential, turn usage). */
@@ -5620,18 +5648,16 @@ const sqliteNarratorPersistence = {
 		// 这一步是 assistant_message 的封口写：一次 BUSY 会把整个 loop 判死，
 		// 与其它写路径一样交给带退避的 withDbRetry。
 		// The seal also writes the flat text and segments the step's checkpoints left to it.
-		const settled = await withDbRetry(
-			async () =>
-				db.transaction(
-					(tx) => {
-						const queueMark = syncQueueMark();
-						const narratorId = updateEnvelope(tx, messageId, updates, { mode: "sealed" });
-						flushQueuedSince(queueMark);
-						return narratorId;
-					},
-					{ behavior: "immediate" },
-				),
-			{ label: "patchStepMeta" },
+		const settled = await withRunDbRetry("patchStepMeta", () =>
+			db.transaction(
+				(tx) => {
+					const queueMark = syncQueueMark();
+					const narratorId = updateEnvelope(tx, messageId, updates, { mode: "sealed" });
+					flushQueuedSince(queueMark);
+					return narratorId;
+				},
+				{ behavior: "immediate" },
+			),
 		);
 		if (settled) queueContextCharacterRefresh(settled, messageId);
 	},
@@ -5657,16 +5683,17 @@ const sqliteNarratorPersistence = {
 		content: unknown[],
 		contentText: string | null,
 	): Promise<void> {
-		db.transaction(
-			(tx) => {
-				const queueMark = syncQueueMark();
-				writeEnvelopeBody(tx, messageId, content, {
-					set: { contextCharsJson: measureMessageCharacters("assistant", content, contentText) },
-					mode: "sealed",
-				});
-				flushQueuedSince(queueMark);
-			},
-			{ behavior: "immediate" },
+		const contextCharsJson = measureMessageCharacters("assistant", content, contentText);
+		// One idempotent transaction; the run waits on it when it seals a step.
+		await withRunDbRetry("reorderStepToolBlocks", () =>
+			db.transaction(
+				(tx) => {
+					const queueMark = syncQueueMark();
+					writeEnvelopeBody(tx, messageId, content, { set: { contextCharsJson }, mode: "sealed" });
+					flushQueuedSince(queueMark);
+				},
+				{ behavior: "immediate" },
+			),
 		);
 		queueContextCharacterRefresh(narratorId, messageId);
 	},
