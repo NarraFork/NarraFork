@@ -1,6 +1,7 @@
 {
 	"panelTitle": "讨论",
 	"conversations": "会话",
+	"backToConversations": "返回会话列表",
 	"newConversation": "发起会话",
 	"noConversations": "还没有会话",
 	"noMessagesYet": "还没有消息",

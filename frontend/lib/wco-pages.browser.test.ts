@@ -352,6 +352,35 @@ test("wide enough beside the buttons, the same pages stay the title bar (WCO)", 
 	}
 }, 60_000);
 
+test("phone messages: the list and room each get the full width, including direct links", async () => {
+	const viewport = { width: 390, height: 844 };
+	const { page, errors } = await openAt("/messages?room=room-1", false, viewport);
+	const back = 'button[aria-label="Back to conversations"]';
+	const row = 'main [role="button"][tabindex="0"]';
+	try {
+		await page.waitForSelector(back, { visible: true });
+		const visibleHeaderWidths = () =>
+			page.$$eval("main .nf-chat-header", (headers) =>
+				headers.map((h) => h.getBoundingClientRect().width).filter(Boolean),
+			);
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		await page.click(back);
+		await page.waitForSelector(row, { visible: true });
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		expect(await page.$(back)).toBeNull();
+		await page.click(row);
+		await page.waitForSelector(back, { visible: true });
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		await page.setViewport(VIEWPORT);
+		await page.waitForSelector(row, { visible: true });
+		expect(await visibleHeaderWidths()).toHaveLength(2);
+		expect(await page.$(back)).toBeNull();
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
+
 test("a narrow window: the menu button is in the leading title-bar row and opens the drawer (WCO)", async () => {
 	// Below Mantine's `sm` breakpoint the sidebar is a drawer, opened by the phone's menu button.
 	const viewport = { width: 700, height: 640 };

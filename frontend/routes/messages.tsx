@@ -12,8 +12,8 @@
  * bot room already reaches its bot, and a DM has no narrator to send to.
  */
 
-import { Box, Button, Text } from "@mantine/core";
-import { IconRobot } from "@tabler/icons-react";
+import { ActionIcon, Box, Button, Text } from "@mantine/core";
+import { IconArrowLeft, IconRobot } from "@tabler/icons-react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,7 @@ import { ChatRoomView } from "../components/chat/ChatRoomView";
 import { NewDmModal } from "../components/chat/NewDmModal";
 import { MobileNavButton } from "../components/nav/MobileNavButton";
 import { useBotChatRoom, useChatRooms, useOpenChatDm } from "../hooks/useChat";
+import { useMobileViewport } from "../hooks/useMobileViewport";
 import { APP_SHELL_FULL_BLEED_HEIGHT } from "../lib/safe-area";
 import { useWcoTitlebarRows } from "../lib/wco-titlebar";
 
@@ -40,6 +41,8 @@ export const Route = createFileRoute("/messages")({
 function MessagesPage() {
 	const { t } = useTranslation("chat");
 	const { room: activeRoomId } = Route.useSearch();
+	const mobile = useMobileViewport();
+	const roomOnly = mobile && !!activeRoomId;
 	const navigate = useNavigate();
 	const { data: rooms, isLoading } = useChatRooms();
 	const openDm = useOpenChatDm();
@@ -80,13 +83,15 @@ function MessagesPage() {
 			style={{ minHeight: 0, overflow: "hidden" }}
 		>
 			<Box style={{ height: "100%", minHeight: 0, display: "flex" }}>
+				{/* Keep the list mounted so returning from a room preserves its scroll position. */}
 				<Box
+					hidden={roomOnly}
 					style={{
-						width: 300,
+						width: mobile ? "100%" : 300,
 						flexShrink: 0,
 						height: "100%",
 						minHeight: 0,
-						borderRight: "1px solid var(--mantine-color-default-border)",
+						borderInlineEnd: mobile ? undefined : "1px solid var(--mantine-color-border)",
 					}}
 				>
 					{/* The header shows while the list loads: it carries the phone's menu button and is
@@ -99,10 +104,13 @@ function MessagesPage() {
 						onNewConversation={() => setPickerOpen(true)}
 						isLoading={isLoading}
 						titlebarCandidate
-						leading={<MobileNavButton />}
+						leading={roomOnly ? undefined : <MobileNavButton />}
 					/>
 				</Box>
-				<Box style={{ flex: 1, minWidth: 0, height: "100%", minHeight: 0 }}>
+				<Box
+					hidden={mobile && !activeRoomId}
+					style={{ flex: 1, minWidth: 0, height: "100%", minHeight: 0 }}
+				>
 					{activeRoomId ? (
 						// Keyed by room so switching conversations REMOUNTS the view instead of
 						// reusing it. Its subtree keeps per-room refs (the read watermark's
@@ -116,6 +124,20 @@ function MessagesPage() {
 							title={activeRoom?.peer?.username ?? t("conversations")}
 							readOnlyReason={botReadOnly ? t("botReadOnly") : undefined}
 							titlebarCandidate
+							leading={
+								roomOnly ? (
+									<>
+										<MobileNavButton />
+										<ActionIcon
+											variant="default"
+											aria-label={t("backToConversations")}
+											onClick={() => navigate({ to: "/messages", search: {}, replace: true })}
+										>
+											<IconArrowLeft size={16} />
+										</ActionIcon>
+									</>
+								) : undefined
+							}
 							headerActions={
 								activeBotId && botRoom ? (
 									// The bot's own page adds its live status and the monitor.
