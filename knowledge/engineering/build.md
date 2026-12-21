@@ -52,7 +52,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # 构建与打包
 
@@ -66,7 +66,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - `scripts/build-cross-platform.ts`：先构建前端（`--skip-frontend` 跳过）、下载 `@parcel/watcher` 各平台原生件、生成上述模块，再对每个目标**串行**执行 `bun build ./server/index.ts --target <bun-target> --outfile dist/narrafork-<版本>-<平台>`（因为共享的 `build-info.ts` 要逐平台写入 `platform`）；编译后每个平台在独立 worker 线程里做后处理（`post-process-worker.ts`：签名、SHA-512、zstd 补丁、`latest.yml` 元数据）。worker 入口随 `compiledWorkerBuildEntrypoints()` 一起传给编译器。
 - 目标平台表（`PLATFORMS`）：darwin-arm64、darwin-x64、linux-x64、linux-x64-baseline、linux-arm64、win-x64、win-x64-baseline、win-arm64；`--platform=` 可选其一。`platformId` 须与 `update-service.ts:getPlatform()` 的返回值一致。macOS 目标在 `--release-ci` 下要求原生 macOS 运行器；Windows 目标加 `--windows-hide-console`。
 - `scripts/lib/compiled-build.ts` 是两条编译路径的共用配置：本机 `Bun.build` 用 `splitting: true` 和 `compile.trim: true`，通过 `executablePath: process.execPath` 固定宿主 Bun；跨平台 `compiledBuildArguments` 生成 `--compile --splitting --trim` 并合入档位参数，外层另传 `--target`。两者均不启用 AOT。代码块内嵌，不额外分发 JS；编译失败不会移除选项重试。
-- 构建档位（`scripts/lib/build-profile.ts:resolveBuildProfile`）：默认 `release`（`--minify`）；只有版本号是 `x.y.z-alpha…` 预发布版本，且 `CI`、`GITHUB_ACTIONS`、`NF_BUILD_RELEASE_CONTEXT` 都未启用时才用 `diagnostic`（`--keep-names --sourcemap --minify-syntax --minify-whitespace`）。
+- 构建档位（`scripts/lib/build-profile.ts:resolveBuildProfile`）：默认 `release`（`--minify --keep-names`：保留函数名，CPU profile 与[主线程阻塞分析](../platform/main-thread-profiler.md)的采样栈才是源码函数名）；只有版本号是 `x.y.z-alpha…` 预发布版本，且 `CI`、`GITHUB_ACTIONS`、`NF_BUILD_RELEASE_CONTEXT` 都未启用时才用 `diagnostic`（`--keep-names --sourcemap --minify-syntax --minify-whitespace`）。
 - `shared/build-repository.ts:BUILD_GITHUB_REPOSITORY` 是编译期注入的仓库标识（`--define=__NARRAFORK_BUILD_REPOSITORY__`），更新源默认值和 helper 分发都读它；来源优先级由 `scripts/lib/build-repository.ts` 决定（测试称：显式 > 受信 CI > 源码 origin > 官方归档兼容）。
 - `bun run build:runtime`（`scripts/build-runtime.ts`）只构建本地冻结运行时给 `bun run start` 用，不启动应用、不迁移数据库、不复用旧产物；`--frontend` 要求 `dist/frontend/index.html` 已存在。
 - 远程访问前端是另一套构建：`frontend/vite.remote.config.ts`（输出 `dist/frontend-remote`，不含原生配置、路由插件、PWA 和插件宿主），`bun run build:remote` 用 `scripts/build-remote-frontend.ts` 产出带清单的 artifact；`frontend/build/remote-boundaries.ts` 规定哪些模块在远程构建中被替换。

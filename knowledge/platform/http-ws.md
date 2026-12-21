@@ -52,7 +52,7 @@ keywords:
   - /api/health
   - 503 Retry-After
 status: draft
-verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # HTTP 路由与 WebSocket
 
@@ -72,6 +72,7 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 - WebSocket：通道由路径决定 `/ws/narrator`、`/ws/terminal`、`/ws/vnet`、`/ws/device`（`ws-handler.ts:resolveWSData`），另有外部 OAuth 叙述者通道。会话令牌经 `?token=` 在升级时校验，用户角色实时读库；公开分享用 `Share <token>` 单独校验并有连接预算（429）。
 - 分发入口还有三道门：关闭中返回 503（`Retry-After: 1`）；需要数据库读池的路径（`requiresDatabaseReaders`）在读池不可用时 503，详见 [Worker 隔离](workers.md)；同一批路径在读池就绪后还要等 `startupReadiness.barrier`（叙述者续接恢复到达终态，失败也放行，让修复路由可达）。`/api/health` 例外：永远直接答，并把恢复状态和读池状态并入负载（`http-dispatcher.ts`）。
 - 其他 WebSocket 能力复用叙述者通道：`narrator-ws.ts` 里分派 `editor-file-ws`、`git-workspace-ws`、`outline-page-ws`、`outline-live-ws` 的消息和订阅释放，不是各自独立的路径；外部 OAuth 叙述者通道 `/ws/external/v1/narrators` 用一次性 ticket 升级，并复核令牌的 `narrator.read`、`event.subscribe` 范围与来源 Origin（`http-dispatcher.ts`）。
+- 主线程阻塞分析开启时，每个请求（`http-dispatcher.ts`）和每次 WebSocket open/message/drain/close（`wsHandlers` 包在 `runMainThreadEntry` 里）都是计时入口；`app.ts` 的 `/api/*` 中间件在路由后把标签改成路由模板，消息解析后标签改成 `ws <channel> <type>`，见[主线程阻塞分析](main-thread-profiler.md)。关闭时只多一次布尔判断。
 - 升级后 `wsHandlers` 按 `channel` 分派到 `narrator-ws.ts`、`terminal-ws.ts` 等；叙述者通道是订阅模型（`subscribe`/`unsubscribe`，拒绝时回 `subscribe_denied`）。
 - `messages` 订阅先鉴权、登记，再发 `streaming_snapshot`（没有流式内容也发；有 `requestId` 时以 `subscriptionRequestId` 回传）。原生[消息列表](../frontend/narrator-ui/message-list.md)不带 `version` 或 `catchUpCursor`，服务端不为它补发历史；由该窗口在收到自己的快照后经 REST 对账。单帧快照本身过大时发送保留请求标识的 `incomplete` 回执，仅作订阅屏障，不能清掉已有流式数据；超大持久消息广播要求窗口重验。
 - 旧式单会话订阅或 `sync_check`：版本相同回 `sync_ok`；版本不符且无锚点则 `full_reload`。带锚点补拉走 `sendCatchUpForAnchorUntracked`，没有增量回 `sync_ok`；锚点失效、离线时在锚点之前插入行（如压缩标记）、无可提交游标或读失败则 `full_reload`。

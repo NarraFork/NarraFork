@@ -73,7 +73,7 @@ keywords:
   - MODEL_PROTOCOL_CHANGED
   - modelProtocolOverrides
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # 设置与数据目录
 
@@ -111,6 +111,7 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 - 会话级三态覆盖（inherit/on/off）存在 `narrators` 行上，由 `provider.ts` 的 `resolve*` 合并实例默认值；例如 `compactUsePrimaryModelOverride` 经 `resolveCompactUsePrimaryModel` 覆盖 `agent.compactUsePrimaryModel`（也在 runtime 白名单里），经 `PATCH /api/narrators/:id/reflection-overrides` 修改，从父会话派生（分叉、子代理提取为主会话）时沿用来源会话的值。
 - 热重载：`reloadSettings` 全有或全无——文件无效时保留运行中配置并记错误；`reloadSettingsIfChanged` 用上次读写的文本比较，跳过自己刚写的内容。
 - 只有服务主线程写 settings.json：Worker 线程里文件缺失不创建、加载迁移不回写，`saveSettings` 直接抛错；每小时的模型目录检查 `startModelCatalogDailyCheck` 也只在主线程启动（`node:worker_threads` 的 `isMainThread`，测试 `__tests__/worker-thread.test.ts`）。Worker 入口本就不该加载设置模块（见 [Worker 隔离](workers.md)），这是兜底。
+- `diagnostics.mainThreadProfiler`（`enabled`、`stallThresholdMs`）缺省即关闭：`main.ts` 启动时和每次设置变更时把它交给 `mainThreadProfiler.configure`；设置 > 服务器的 `MainThreadProfilerCard` 直接 PATCH 这两个键，不经 `useInstanceSettings` 草稿（[主线程阻塞分析](main-thread-profiler.md)）。
 - 设置模块加载时把实时的 `settings.diskSafety` 绑给 `disk-safety.ts:bindDiskSafetySettings`；`disk-safety.ts` 自己不 import 设置，Worker 绑定父线程传来的副本。
 - 密钥文件是否加密跟随 `secrets.encrypt`，变更时重写（`settings/index.ts` 监听器）。
 
