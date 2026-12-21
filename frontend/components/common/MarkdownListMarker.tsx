@@ -127,15 +127,17 @@ function isNativeTaskCheckbox(
 /** Replace GFM's native checkbox while keeping the item text. */
 export function MarkdownContentListItem({
 	className,
-	dataLine,
+	"data-line": dataLine,
+	"data-line-end": dataLineEnd,
 	children,
 }: {
 	className?: string;
 	/** 0-based source line, present only when the body opted into scroll-sync anchors. */
-	dataLine?: string;
+	"data-line"?: string;
+	"data-line-end"?: string;
 	children: ReactNode;
 }) {
-	const lineAttr = dataLine ? { "data-line": dataLine } : {};
+	const lineAttr = dataLine ? { "data-line": dataLine, "data-line-end": dataLineEnd } : {};
 	const nodes = Children.toArray(children);
 	const native = nodes.find(isNativeTaskCheckbox);
 	if (!native)

@@ -51,13 +51,14 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
+verified_at: eca958515e1767170ccadfa9dcd037e11b5d9f17
 ---
 # 通用组件与主题
 
 UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
 
 ## 关键规则
+- `MarkdownContentListItem` 在普通列表和任务列表两条路径都保留可选的 `data-line`、`data-line-end` 源码锚点，供文件预览按块定位。
 - `CoreProviders.tsx` 依次包裹 `MantineProvider`（`defaultColorScheme="auto"`，主题 `lib/mantine-theme.ts:mantineTheme`，主色 indigo，默认圆角 sm，并带自定义 `slate` 色板）、`DatesProvider`（周一为一周起点）、`ConfirmDialogProvider`、`ImageViewerProvider`、`AppNotifications`、`QueryClientProvider`。用户选的强调色经 `usePaletteChoice` 覆盖 indigo 色阶。
 - 令牌方向固定：调色板十六进制 → `--mantine-*` → 语义令牌 `--nf-*` → 组件（`styles/tokens.css` 文件头）。语义令牌读 `--mantine-*` 而不是直指调色板，这样 OLED、调色板预设、插件主题改写 `--mantine-*` 时能传导到所有界面。
 - CSS 导入顺序在 `main.tsx` 里有意义：Mantine 样式 → `tokens.css` → `oled.css` 等；`tokens.css` 必须在 `oled.css` 之前，否则会盖掉它对 `--mantine-color-body` 的覆盖。

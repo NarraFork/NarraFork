@@ -182,9 +182,15 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	 * Off for chat bodies — they mount hundreds of trees with no use for it.
 	 */
 	// react-markdown hast node shape
-	const sourceLineAttr = (node: any): { "data-line"?: string } => {
-		const line = sourceLines ? node?.position?.start?.line : undefined;
-		return typeof line === "number" ? { "data-line": String(line - 1) } : {};
+	const sourceLineAttr = (node: any) => {
+		const position = sourceLines ? node?.position : undefined;
+		const start = position?.start?.line;
+		return typeof start === "number"
+			? {
+					"data-line": String(start - 1),
+					"data-line-end": String((position.end?.line ?? start) - 1),
+				}
+			: {};
 	};
 
 	// react-markdown node structure
@@ -240,7 +246,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 		li({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
-				<MarkdownContentListItem className={className} dataLine={sourceLine["data-line"]}>
+				<MarkdownContentListItem className={className} {...sourceLine}>
 					{at(children)}
 				</MarkdownContentListItem>
 			);
@@ -280,7 +286,13 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				// Mermaid fenced blocks render as diagrams (checked before the ASCII
 				// diagram heuristic, since mermaid sources can contain arrow glyphs).
 				if (lang === "mermaid") {
-					return <MermaidOrCode code={text} />;
+					return sourceLines ? (
+						<div {...sourceLine}>
+							<MermaidOrCode code={text} />
+						</div>
+					) : (
+						<MermaidOrCode code={text} />
+					);
 				}
 				const isDiagram = DIAGRAM_PATTERN.test(text);
 				if (isDiagram) {
@@ -301,7 +313,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 					);
 				}
 				return (
-					<MarkdownCodeBlock language={lang ?? "text"} dataLine={sourceLine["data-line"]}>
+					<MarkdownCodeBlock language={lang ?? "text"} {...sourceLine}>
 						{children}
 					</MarkdownCodeBlock>
 				);
@@ -356,7 +368,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				return <>{children}</>;
 			}
 			return (
-				<MarkdownCodeBlock language="text" dataLine={sourceLine["data-line"]}>
+				<MarkdownCodeBlock language="text" {...sourceLine}>
 					{text}
 				</MarkdownCodeBlock>
 			);
@@ -768,7 +780,8 @@ export const MarkdownContent = memo(function MarkdownContent({
 	streaming,
 	sourceLines,
 }: MarkdownContentProps) {
-	const trimmed = text.trim();
+	// File anchors refer to the original buffer: trimming drops leading blank lines and indentation.
+	const trimmed = sourceLines ? text : text.trim();
 
 	const canAnimateStreaming = !!streaming && trimmed.length <= STREAMING_ANIM_MAX_CHARS;
 	const advancedAnim =

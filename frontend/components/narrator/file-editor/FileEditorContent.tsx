@@ -11,9 +11,11 @@ import {
 	Loader,
 	SegmentedControl,
 	Stack,
+	Switch,
 	Text,
 	Tooltip,
 } from "@mantine/core";
+import { useLocalStorage } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { EditorRawEncoding } from "@shared/editor-document";
 import { editorProviderCanRawSave } from "@shared/editor-provider-contracts";
@@ -488,6 +490,14 @@ function FileEditorDocument({
 	// cursor moves never re-render this panel (or the dock context built from it).
 	const editorSelectionRef = useRef<FileSelection | null>(null);
 	const [lineWrapping, setLineWrapping] = useState(false);
+	const [markdownLines, setMarkdownLines] = useLocalStorage<{
+		desktop?: boolean;
+		mobile?: boolean;
+	}>({
+		key: "narrafork_markdown_source_lines",
+	});
+	const viewportKind = isMobileViewport ? "mobile" : "desktop";
+	const showMarkdownLines = markdownLines?.[viewportKind] === true;
 	const [searchOpen, setSearchOpen] = useState(false);
 	// Server-declared capabilities of the current authorization decide editability.
 	// Only an older server that declares none keeps the original device heuristic.
@@ -798,7 +808,7 @@ function FileEditorDocument({
 		[],
 	);
 	// Reading position the source editor resumes from after a mode switch (0-based line).
-	const pendingEditorLineRef = useRef<number | null>(null);
+	const pendingEditorLineRef = useRef<{ line: number; focus: boolean } | null>(null);
 	const navigationKey = JSON.stringify([deviceId, filePath, navigationRequestId, selection]);
 	const pendingSourceTop = useRef(resume?.mode === "raw" ? resume.offset : null);
 	// Explicit host navigation wins before the child's passive Monaco reveal; ordinary
@@ -1129,10 +1139,19 @@ function FileEditorDocument({
 	// Resume the source at the line the previous mode was showing. Applied once now
 	// and again after Monaco's own deferred layout of the newly revealed view.
 	useLayoutEffect(() => {
-		const line = pendingEditorLineRef.current;
-		if (line == null || !editor || !visible || (mode !== "raw" && mode !== "split")) return;
+		const target = pendingEditorLineRef.current;
+		if (!target || !editor || !visible || (mode !== "raw" && mode !== "split")) return;
 		pendingEditorLineRef.current = null;
+		const { line, focus } = target;
+		if (focus) {
+			editor.setPosition({ lineNumber: line + 1, column: 1 }, "markdown-gutter");
+			editor.focus();
+		}
 		const apply = () => {
+			if (focus) {
+				editor.revealLineInCenter(line + 1);
+				return;
+			}
 			const top = editorScrollTopForLine(editor, line);
 			if (top != null) editor.setScrollTop(top);
 		};
@@ -1160,9 +1179,9 @@ function FileEditorDocument({
 				: null)
 		);
 	};
-	const switchMode = (next: EditorMode) => {
+	const switchMode = (next: EditorMode, sourceLine?: number) => {
 		if (next === mode) return;
-		const line = visible ? readingLine() : null;
+		const line = sourceLine !== undefined ? sourceLine - 1 : visible ? readingLine() : null;
 		previewController.current?.abort();
 		setMode(next);
 		pendingSourceTop.current = null;
@@ -1181,7 +1200,7 @@ function FileEditorDocument({
 				// What the preview showed (including a jump to a line reference) is the
 				// position now; a reveal still queued in the hidden source must not win.
 				editorRef.current?.cancelReveal?.();
-				pendingEditorLineRef.current = line;
+				pendingEditorLineRef.current = { line, focus: sourceLine !== undefined };
 			}
 		}
 		if (next === "raw") return;
@@ -1491,6 +1510,18 @@ function FileEditorDocument({
 										: t(value === "preview" ? "fileViewer.mode_preview" : "fileViewer.mode_node"),
 						}))}
 					/>
+					{(mode === "preview" || (split && modes.includes("preview"))) && (
+						<Switch
+							size="xs"
+							label={t("fileEditor.markdownLines")}
+							checked={showMarkdownLines}
+							style={{ flexShrink: 0 }}
+							onChange={(event) => {
+								const enabled = event.currentTarget.checked;
+								setMarkdownLines({ ...markdownLines, [viewportKind]: enabled });
+							}}
+						/>
+					)}
 					{mode !== savedModePref && (
 						<Anchor
 							component="button"
@@ -1772,6 +1803,9 @@ function FileEditorDocument({
 										deviceId={deviceId}
 										narratorId={narratorId}
 										withSourceLines
+										onSourceLineClick={
+											showMarkdownLines ? (line) => switchMode("raw", line) : undefined
+										}
 									/>
 								)}
 							</Suspense>

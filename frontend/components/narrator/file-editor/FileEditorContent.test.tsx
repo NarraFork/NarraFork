@@ -132,6 +132,7 @@ beforeEach(async () => {
 			disconnect() {}
 		},
 		Event: window.Event,
+		CustomEvent: window.CustomEvent,
 		getSelection: () => null,
 		requestAnimationFrame: () => 1,
 		cancelAnimationFrame: () => {},
@@ -1880,6 +1881,68 @@ test("preview resume does not override another file or a new line reference", as
 	expect(model.navigation).toEqual(selection);
 });
 
+test("Markdown gutter preserves leading blanks, reports block ranges and jumps to the source", async () => {
+	const store = new Map<string, string>();
+	originalGlobals.set("localStorage", Object.getOwnPropertyDescriptor(globalThis, "localStorage"));
+	Object.defineProperty(globalThis, "localStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		},
+	});
+	// Linkedom has no scroll geometry. The anchor collector reads the preview body's offset.
+	const prototype = window.HTMLElement.prototype;
+	const scrollTop = Object.getOwnPropertyDescriptor(prototype, "scrollTop");
+	Object.defineProperty(prototype, "scrollTop", { value: 0, configurable: true, writable: true });
+	restores.push(() => {
+		if (scrollTop) Object.defineProperty(prototype, "scrollTop", scrollTop);
+		else Reflect.deleteProperty(prototype, "scrollTop");
+	});
+	const props = { filePath: "/work/lines.md", selection: undefined };
+	read.mockResolvedValue(
+		"\n\n# Heading\n\nfirst\nsecond\n\n| A |\n|---|\n| B |\n\n> quote\n\n- list\n\n```js\nlet n = 0;\n```\n",
+	);
+	const model = await mount(props);
+	const setPosition = mock(() => {});
+	const reveal = mock(() => {});
+	Object.assign(model, { setPosition, revealLineInCenter: reveal });
+	await switchFileMode("preview");
+	const lines = () => [...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")];
+	expect(lines()).toHaveLength(0);
+	const toggle = host.querySelector<HTMLInputElement>('input[role="switch"]');
+	if (!toggle) throw new Error("Missing source-line switch");
+	await act(async () => {
+		toggle.checked = true;
+		toggle.dispatchEvent(new Event("click", { bubbles: true }));
+	});
+	expect(lines().map((button) => button.dataset.sourceLine)).toEqual([
+		"3",
+		"5",
+		"8",
+		"12",
+		"14",
+		"16",
+	]);
+	expect(lines()[1].dataset.range).toBe("Lines 5–6");
+	expect(lines()[2].dataset.range).toBe("Lines 8–10");
+	expect(lines()[5].dataset.range).toBe("Lines 16–18");
+	expect(lines().every((button) => !button.textContent)).toBe(true);
+	await click(lines()[2]);
+	expect(setPosition).toHaveBeenCalledWith({ lineNumber: 8, column: 1 }, "markdown-gutter");
+	expect(reveal).toHaveBeenCalledWith(8);
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await act(async () => root?.render(null));
+	await mount(props);
+	await switchFileMode("preview");
+	expect(lines()).toHaveLength(6);
+	await act(async () => root?.render(null));
+	const mobile = spyOn(viewport, "useMobileViewport").mockReturnValue(true);
+	restores.push(() => mobile.mockRestore());
+	await mount(props);
+	await switchFileMode("preview");
+	expect(lines()).toHaveLength(0);
+});
 test("reload from disk keeps markdown preview mode and re-renders the new content", async () => {
 	const model = await mount({ filePath: "/work/a.md", selection: undefined });
 	await switchFileMode("preview");

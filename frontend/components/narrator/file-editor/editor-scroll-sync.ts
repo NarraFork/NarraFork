@@ -27,6 +27,8 @@
 export interface LineAnchor {
 	/** 0-based source line the block starts on. */
 	readonly line: number;
+	/** Inclusive, zero-based end when the Markdown renderer supplies a source range. */
+	readonly endLine?: number;
 	/** Document-space pixel offset of the block's top edge inside the scroller. */
 	readonly top: number;
 	/** Pixel height reserved for this anchor: up to the next anchor, never overlapping. */
@@ -35,6 +37,7 @@ export interface LineAnchor {
 
 export interface AnchorEntry {
 	readonly line: number;
+	readonly endLine?: number;
 	readonly top: number;
 	/** Raw element height; truncated to the next anchor when one follows. */
 	readonly height: number;
@@ -74,7 +77,7 @@ export function buildAnchors(entries: readonly AnchorEntry[]): LineAnchor[] {
 		const height = next
 			? Math.min(Math.max(1, entry.height), Math.max(1, next.top - entry.top))
 			: Math.max(1, entry.height);
-		return { line: entry.line, top: entry.top, height };
+		return { ...entry, height };
 	});
 }
 
@@ -153,9 +156,11 @@ export function collectPreviewAnchors(scroller: HTMLElement, lineCount?: number)
 		if (!(element instanceof HTMLElement)) continue;
 		const line = Number(element.getAttribute("data-line"));
 		if (Number.isNaN(line)) continue;
+		const endLine = element.getAttribute("data-line-end");
 		const rect = element.getBoundingClientRect();
 		entries.push({
 			line,
+			...(endLine !== null ? { endLine: Number(endLine) } : {}),
 			top: rect.top - scrollerRect.top + scroller.scrollTop,
 			height: rect.height,
 		});
@@ -185,7 +190,7 @@ export function observePreviewAnchorChanges(scroller: HTMLElement, refresh: () =
 		characterData: true,
 		subtree: true,
 		attributes: true,
-		attributeFilter: ["data-line"],
+		attributeFilter: ["data-line", "data-line-end"],
 	});
 	const resizeObserver =
 		typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
