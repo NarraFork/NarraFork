@@ -14,7 +14,7 @@
 
 import { ActionIcon, Box, Button, Text } from "@mantine/core";
 import { IconArrowLeft, IconRobot } from "@tabler/icons-react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CHAT_HEADER_HEIGHT } from "../components/chat/chat-header";
@@ -44,16 +44,30 @@ function MessagesPage() {
 	const mobile = useMobileViewport();
 	const roomOnly = mobile && !!activeRoomId;
 	const navigate = useNavigate();
+	const router = useRouter();
 	const { data: rooms, isLoading } = useChatRooms();
 	const openDm = useOpenChatDm();
 	const [pickerOpen, setPickerOpen] = useState(false);
 
 	const selectRoom = useCallback(
 		(roomId: string) => {
-			navigate({ to: "/messages", search: { room: roomId } });
+			navigate({
+				to: "/messages",
+				search: { room: roomId },
+				state: activeRoomId ? undefined : { chatRoomFromList: true },
+			});
 		},
-		[navigate],
+		[activeRoomId, navigate],
 	);
+
+	function backToConversations() {
+		if (router.state.location.state.chatRoomFromList && router.history.canGoBack()) {
+			router.history.back();
+		} else {
+			// A notification or pasted URL may have no list entry behind it.
+			void navigate({ to: "/messages", search: {}, replace: true });
+		}
+	}
 
 	const activeRoom = rooms?.find((room) => room.id === activeRoomId);
 	// Whether you may still drive a bot is not in the list (its owner can narrow access
@@ -131,7 +145,7 @@ function MessagesPage() {
 										<ActionIcon
 											variant="default"
 											aria-label={t("backToConversations")}
-											onClick={() => navigate({ to: "/messages", search: {}, replace: true })}
+											onClick={backToConversations}
 										>
 											<IconArrowLeft size={16} />
 										</ActionIcon>

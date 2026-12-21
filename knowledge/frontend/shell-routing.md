@@ -75,7 +75,7 @@ keywords:
   - 设置导航
   - settings-nav
 status: draft
-verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
+verified_at: c4cf8f7aa1b242da12493009aa22d0f0bd4a9983
 ---
 # 应用框架与路由
 
