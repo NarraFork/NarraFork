@@ -441,12 +441,12 @@ function scheduleSweep() {
 		});
 }
 let publishing = 0;
-export async function publishSnapshot<T>(
+/** Stage chunks asynchronously; the caller owns the synchronous pointer transaction. */
+export async function stageSnapshot(
 	artifactId: string,
 	body: Publication,
 	signal: AbortSignal,
-	commit: (revision: string) => T,
-): Promise<T> {
+): Promise<string> {
 	if (publishing >= 4) throw busy();
 	const revision = generateId();
 	const createdAt = new Date().toISOString();
@@ -471,7 +471,7 @@ export async function publishSnapshot<T>(
 			}
 		}
 		signal.throwIfAborted();
-		return db.transaction(() => commit(revision));
+		return revision;
 	} catch (error) {
 		releaseSnapshot({ artifactId, revision });
 		throw error;
