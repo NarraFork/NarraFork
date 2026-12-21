@@ -56,7 +56,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
 ---
 # 输入框与交互
 
@@ -70,6 +70,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 初始草稿 hydration 与 PanelWS 显式共用挂载级 `readScope`，首次 panel meta 只由 Composer 消费，不再由 initial reconciliation 重复转发成第二次正文读取；本地已确认草稿与 meta 同版直接复用，`hasDraft=false` tombstone 不读正文，否则最多一次。hydration/正文读取期间只保留最高 revision 的后续 meta，结束后最多 3 次补读、每轮 15 秒预算，超时/预算不足显示可重试错误，不无限追远端编辑；身份改变取消旧读，仍保留本地未同步输入/引用/富文本文档冲突语义。
 - `InlineComposerEditor` 初始化不能只相信逻辑签名：imperative `setDocument/restore` 可能在 `useEditor` 尚返回 null 时已更新 latestRef/signature，但之后创建的真实 doc 仍是初始值。每个新 Editor 实例在接收输入前用一次 `useLayoutEffect` 对比真实 doc 与逻辑签名，必要时将 latestRef 补回真实 view；不重放可能滞后的 controlled prop、不等 onCreate，以免 legacy 恢复后的首次键入丢掉原文本。
 - 输入法组字与段尾占位节点：段落以图片等 atom 或换行（`hardBreak`）结尾时，ProseMirror 在段尾放 `img.ProseMirror-separator` / `br.ProseMirror-trailingBreak`。组字的第一个字母让文本成为段尾，原版 prosemirror-view 会在这次重绘里删掉这两个节点，Windows 输入法（微软拼音等）随即把已输入的字母直接上屏（粘贴图片后打 `zhe` 变成 `z` + `he`）。`patches/prosemirror-view@1.42.3.patch` 改 `ViewTreeUpdater.addTextblockHacks`：本段有正在组字的文本时保留仍在 DOM 里的占位节点，组字结束后的重绘再移除；浏览器自己删掉的（换行后的 `<br>` 占位）不再放回。它也作用于大纲编辑器。
+- 图片 atom 里必须有文字：粘贴的图片名为 `image.png` 等通用名时 `imageCaption` 不显示说明，atom 里若一个字都没有，Chrome 按纯文本偏移定位组字光标时分不清图片前后（两处偏移都是 0），组字的第一个字母就把光标算到组字范围外，Chrome 取消这次组字并重置输入法，Linux 的 Rime 等会把已出的候选直接上屏（打 `ce` 先上屏「采」再重新开始组字）。`ComposerAtomView` 因此在不显示说明时仍放一个视觉隐藏的 `.hiddenLabel` 文件名。新增其它没有文字的 atom 时同样要带上一段隐藏文字。
 - `@` 建议只在编辑器真实可见且聚焦、mentionQuery 非 null、非命令/历史模式时启用远端候选查询；关闭、隐藏或换搜索立即脱离旧查询、取消旧读且不显示旧结果，不预读完整 named 列表。会话候选的远端读取走下述精确引用候选路径，不并行启动旧 named 建议查询；服务端轻量建议投影的独立契约见[会话外观与状态](../../narrator/lifecycle/session-surface.md)。
 - 未发送附件：图片/文本文件/媒体以 Blob 存 IndexedDB `narrafork-draft-image-attachments`（v3，`draft-image-attachments.ts`）：单文件 ≤20MB，保留 3 天，总量 ≤100MB，记录数 ≤20（中断发送保留的记录 ≤8）；写入同时触发淘汰，读取不续期。
 - 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。`handleSendWithMode` 在创建发送快照前检查 `hasPendingAttachmentLayout`：归属未确认且仍有文件未进入文档时，提示正在恢复并阻止发送，包括服务端读取结束到旧附件收编完成之间的间隙。
@@ -117,7 +118,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 改草稿格式要同步 `INPUT_DRAFT_STORAGE_VERSION` 与旧 key 清理（`cleanupLegacyNarratorInputStorage`）。
 - 新增队列模式：`QueueMode`、`queuedMessageMode`、`use-narrator-send.ts` 的分支和服务端接口一起改。
 - 改 IndexedDB 附件结构要升 `DB_VERSION`；v1→v2 曾因跨账号读取而丢弃旧库，v3 保留旧库按默认值读取。
-- 升级 `prosemirror-view`（`package.json` 的 `overrides` 固定版本）时，`patches/prosemirror-view@<版本>.patch` 要按新版本重做或确认上游已修，并跑 `InlineComposerEditor.browser.test.ts` 的「IME composition after a trailing image or line break」。
+- 升级 `prosemirror-view`（`package.json` 的 `overrides` 固定版本）时，`patches/prosemirror-view@<版本>.patch` 要按新版本重做或确认上游已修，并跑 `InlineComposerEditor.browser.test.ts` 的「IME composition after a trailing image or line break」。改图片 atom 的内容或说明规则时跑同文件的「IME composition right after an uncaptioned pasted image」。
 - `NarratorComposer.browser-fixture.tsx` 用 `latestMentionSeed` 保留当前页最近一次 `mentionCandidates` 返回的 Promise，避免 CDP 等待结果时被回收。每页串行设置候选；入口不能改成 `async`，否则返回的是另一层 Promise。
 - 相关测试：`interaction/use-narrator-send*.test.tsx`、`use-queued-message-actions.test.tsx`、`enter-ownership.test.ts`、`CreateNarratorModal.*.test.tsx`、`draft-attachments-lru.test.ts`。
 
