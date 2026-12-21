@@ -455,7 +455,7 @@ describe("authorized real-schema topology projection", () => {
 					plans.push(row.detail);
 			return sqlite.query(text).all(...bound) as Record<string, unknown>[];
 		});
-		const targets = await read("grand", { selector: { name: "sibling" } });
+		const targets = await read("grand", { selector: { name: "sibling", activeAliasIds: [] } });
 		expect(targets.map((target) => target.id)).toEqual(["sibling"]);
 		expect(plans.length).toBeGreaterThan(0);
 		// A join against the targets CTE made SQLite scan every narrator and build an
