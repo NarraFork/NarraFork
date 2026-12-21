@@ -602,6 +602,15 @@ function checkedDiscovery(query: CatalogQuery, discovered?: RawMetadata): RawMet
 }
 
 /**
+ * Resolved cards by catalog and overrides object. Both are replaced, never edited in
+ * place, when they change, so a new catalog or override set starts empty. Every narrator
+ * detail read and every model summary resolves its card again, and resolution merges
+ * every metadata layer: without this the same card was rebuilt on each request.
+ */
+const resolvedCards = new WeakMap<object, WeakMap<object, Map<string, ModelCard>>>();
+const RESOLVED_CARD_LIMIT = 2048;
+
+/**
  * Resolve a card for a catalog query. `model` is the full model value the query came
  * from: that provider entry's own override applies by that name. `own: false` leaves
  * it out, which is what clearing it would leave.
@@ -614,18 +623,28 @@ export function resolveEffectiveModelCard(
 ): ModelCard {
 	const snapshot = requestSnapshots.getStore() ?? current();
 	const connection = model?.trim();
-	return resolveModelCard({
+	const own = options.own !== false;
+	const checked = checkedDiscovery(query, discovered);
+	let byOverrides = resolvedCards.get(snapshot.catalog);
+	if (!byOverrides) resolvedCards.set(snapshot.catalog, (byOverrides = new WeakMap()));
+	let cards = byOverrides.get(snapshot.overrides);
+	if (!cards) byOverrides.set(snapshot.overrides, (cards = new Map()));
+	const key = JSON.stringify([own, connection ?? null, query, checked ?? null]);
+	const cached = cards.get(key);
+	if (cached) return cached;
+	const card = resolveModelCard({
 		catalog: snapshot.catalog,
 		query,
-		discovered: checkedDiscovery(query, discovered),
+		discovered: checked,
 		modelOverrides: snapshot.overrides.models,
 		connectionOverride:
-			connection && options.own !== false
-				? snapshot.overrides.connections.get(connection)
-				: undefined,
+			connection && own ? snapshot.overrides.connections.get(connection) : undefined,
 		connection,
 		overridesRevision: snapshot.overrides.revision,
 	});
+	if (cards.size >= RESOLVED_CARD_LIMIT) cards.clear();
+	cards.set(key, card);
+	return card;
 }
 
 /** One resolution per model and request snapshot. Callers must not mutate the result. */
