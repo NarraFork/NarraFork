@@ -8,7 +8,7 @@
  */
 
 import { Group, Kbd, NavLink, Stack, Text, Tooltip } from "@mantine/core";
-import { IconEdit, IconFolders, IconSearch } from "@tabler/icons-react";
+import { IconChecklist, IconEdit, IconFolders, IconSearch } from "@tabler/icons-react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
 	type ReactNode,
@@ -250,6 +250,7 @@ export function NavTopSection({
 }) {
 	const { t } = useTranslation("nav");
 	const { storedCollapsed } = useNavRender();
+	const openTasks = useRef<() => void>(null);
 	useNavShortcuts();
 	const brandRowRef = useRef<HTMLDivElement>(null);
 	const brandRef = useRef<HTMLDivElement>(null);
@@ -324,7 +325,7 @@ export function NavTopSection({
 					className="nf-nav-expanded-only"
 					style={{ display: "flex", flexShrink: 0, marginInlineStart: -2 }}
 				>
-					<NotificationBell />
+					<NotificationBell openTasks={openTasks} onOpen={onNavigate} />
 				</div>
 			</Group>
 			{/* Collapses to nothing when every badge renders null (see nav-collapsed.css). */}
@@ -336,6 +337,17 @@ export function NavTopSection({
 				<NavSearchLink onNavigate={onNavigate} />
 				<NewSessionLink onNavigate={onNavigate} />
 				<NavProjectsLink onNavigate={onNavigate} />
+				<NavLink
+					component="button"
+					variant="filled"
+					className="nf-nav-page"
+					label={<NavRowLabelWithHint>{t("notificationTabAttention")}</NavRowLabelWithHint>}
+					leftSection={<IconChecklist size={18} />}
+					onClick={() => openTasks.current?.()}
+					aria-label={t("notificationTabAttention")}
+					aria-haspopup="dialog"
+					data-testid="nav-tasks"
+				/>
 			</Stack>
 		</Stack>
 	);

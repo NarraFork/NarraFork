@@ -7,7 +7,17 @@ import {
 	localizeDangerTexts,
 } from "@frontend/lib/localize-danger-copy";
 import type { PendingPermission } from "@frontend/types/narrator";
-import { Alert, Badge, Box, Button, Group, Paper, Stack, Text } from "@mantine/core";
+import {
+	Alert,
+	Badge,
+	Box,
+	Button,
+	Group,
+	Paper,
+	Stack,
+	Text,
+	UnstyledButton,
+} from "@mantine/core";
 import type { GenUiRequestReceipt } from "@shared/gen-ui-request";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { isOutlinePlanInput, outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
@@ -20,6 +30,7 @@ import {
 	reflectionTitleKeySuffix,
 } from "@shared/pretext-layout/reflection";
 import { worktreeRemovalLabel } from "@shared/pretext-layout/workspace-tool-display";
+import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -39,6 +50,7 @@ import { globalQuestionsQueryKey } from "../../../hooks/useAsyncQuestions";
 import {
 	invalidateHumanAttentionDecision,
 	isAttentionGone,
+	useAttentionAuth,
 	useHumanAttentionDetail,
 } from "../../../hooks/useHumanAttention";
 import { api, ApiError } from "../../../lib/api";
@@ -52,11 +64,13 @@ import { OutlineNavProvider } from "../../outline/outline-nav";
 import { OutlineAttentionDetail } from "../../outline/OutlineQuestions";
 import { OutlinePlanTree } from "../../outline/plan/OutlinePlanTree";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
+import { nextHighlightRequestId } from "../panels/panel-kind";
 import { InlinePermission } from "../permission/InlinePermission";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { askDraftKey, AskUserQuestionBanner, coerceQuestions } from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
 import { AsyncQuestionSummary } from "./AsyncQuestionDetail";
+import { CanvasRequestButton } from "./CanvasRequestButton";
 
 /** Keep Markdown and its plugins out of the bundle until a decision needs them. */
 const ReviewMarkdownBody = lazy(() =>
@@ -90,25 +104,24 @@ const isolatedPermissionKeys = {
 export function QuestionLifecycleGroup({ filter }: { filter: "pending" | "history" }) {
 	const { t } = useTranslation("narrator");
 	const [expanded, setExpanded] = useState(false);
+	const auth = useAttentionAuth();
 	const query = useInfiniteQuery({
-		queryKey: [...globalQuestionsQueryKey, filter],
+		queryKey: [...globalQuestionsQueryKey, filter, auth.userId, auth.generation],
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam }) => api.getGlobalQuestionPage(filter, pageParam),
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled: expanded,
+		enabled: expanded && !!auth.userId,
 	});
 	return (
-		<Stack gap="sm" data-question-group={filter}>
-			<Button
-				variant="subtle"
-				color="gray"
-				size="xs"
-				justify="start"
-				aria-expanded={expanded}
-				onClick={() => setExpanded((value) => !value)}
-			>
-				{t(filter === "pending" ? "asyncQuestionPendingGroup" : "asyncQuestionHistoryGroup")}
-			</Button>
+		<Stack gap="xs" data-question-group={filter}>
+			<UnstyledButton aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+				<Group gap="xs" py="xs" wrap="nowrap">
+					{expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+					<Text size="sm">
+						{t(filter === "pending" ? "asyncQuestionPendingGroup" : "asyncQuestionHistoryGroup")}
+					</Text>
+				</Group>
+			</UnstyledButton>
 			{expanded && (
 				<>
 					{query.isLoading && <Text size="xs">{t("humanAttentionLoading")}</Text>}
@@ -122,14 +135,16 @@ export function QuestionLifecycleGroup({ filter }: { filter: "pending" | "histor
 						.flatMap((page) => page.items ?? [])
 						.map((question) => (
 							<Paper key={question.id} withBorder p="sm">
-								<Text size="xs" c="dimmed">
-									{question.narratorTitle || question.narratorId}
-								</Text>
+								<Text size="xs">{question.narratorTitle || question.narratorId}</Text>
 								<AsyncQuestionSummary question={question} readOnly={question.canAct === false} />
 							</Paper>
 						))}
 					{query.hasNextPage && (
-						<Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+						<Button
+							variant="default"
+							loading={query.isFetchingNextPage}
+							onClick={() => void query.fetchNextPage()}
+						>
 							{t("humanAttentionLoadMore")}
 						</Button>
 					)}
@@ -152,27 +167,36 @@ function RetryNotice({
 	return (
 		<Alert color="red">
 			<Text size="sm">{message}</Text>
-			<Button mt="xs" size="xs" variant="light" onClick={retry} loading={busy}>
+			<Button mt="xs" size="xs" variant="default" onClick={retry} loading={busy}>
 				{t("humanAttentionRetry")}
 			</Button>
 		</Alert>
 	);
 }
 
-export function OwnerLink({ item }: { item: HumanAttentionItem }) {
-	const { t } = useTranslation("narrator");
+export function useOpenTaskSession() {
 	const navigate = useNavigate();
 	const onClose = useContext(CloseAttentionContext);
+	return (item: HumanAttentionItem) => {
+		if (!item.narratorId || item.outline?.sessionHidden) return;
+		void navigate({
+			to: "/narrators/$narratorId",
+			params: { narratorId: item.narratorId },
+			...(item.messageId && {
+				hash: `msg-${item.messageId}`,
+				state: { taskJumpId: nextHighlightRequestId() },
+			}),
+		});
+		onClose();
+	};
+}
+
+export function OwnerLink({ item }: { item: HumanAttentionItem }) {
+	const { t } = useTranslation("narrator");
+	const openSession = useOpenTaskSession();
 	if (!item.narratorId || item.outline?.sessionHidden) return null;
 	return (
-		<Button
-			onClick={() => {
-				void navigate({ to: "/narrators/$narratorId", params: { narratorId: item.narratorId } });
-				onClose();
-			}}
-			size="compact-xs"
-			variant="subtle"
-		>
+		<Button onClick={() => openSession(item)} size="compact-xs" variant="default">
 			{t("humanAttentionOpenSession")}
 		</Button>
 	);
@@ -277,7 +301,10 @@ function HumanAttentionReview({
 	const questionCard = item.source === "question" || item.kind === "blocking_question";
 	const pendingOnly = attention.awaitingFormReceipt && !item.canAct;
 	const source = !outline
-		? t("humanAttentionSource", { tool: item.toolName, narrator })
+		? t("humanAttentionSource", {
+				tool: item.toolName === "GenUI" ? t("genUi.title") : item.toolName,
+				narrator,
+			})
 		: item.outline?.sessionHidden
 			? t("outlineAttention.fromHidden")
 			: item.narratorId && t("outlineAttention.from", { narrator });
@@ -291,7 +318,7 @@ function HumanAttentionReview({
 		>
 			<Group gap="xs" wrap="wrap">
 				{!questionCard && (
-					<Badge size="xs" variant="light" color={outline ? "teal" : undefined}>
+					<Badge size="xs" variant="default" color={outline ? "teal" : undefined}>
 						{t(`humanAttentionKind.${item.kind}`)}
 					</Badge>
 				)}
@@ -301,7 +328,7 @@ function HumanAttentionReview({
 					</Badge>
 				)}
 				{!pendingOnly && !item.canAct && (
-					<Badge size="xs" color="gray" variant="outline">
+					<Badge size="xs" color="gray" variant="default">
 						{t("humanAttentionReadOnly")}
 					</Badge>
 				)}
@@ -319,14 +346,25 @@ function HumanAttentionReview({
 							? outlineRowText(t, item)
 							: item.summary || t(`humanAttentionKind.${item.kind}`)}
 					</Text>
-					{source && (
-						<Text size="xs" c="dimmed">
-							{source}
-						</Text>
-					)}
+					{source && <Text size="xs">{source}</Text>}
 				</>
 			)}
-			{outline ? (
+			{item.source === "question" && item.canvas ? (
+				<Stack gap="xs" align="flex-start">
+					<Text size="sm">{item.summary}</Text>
+					{item.canAct && item.narratorId && !item.outline?.sessionHidden && (
+						<CanvasRequestButton
+							canvas={item.canvas}
+							conversationId={item.narratorId}
+							requestId={item.requestId}
+							assignmentVersion={item.assignmentVersion}
+							label={item.summary || narrator}
+							onOpen={onClose}
+							primary
+						/>
+					)}
+				</Stack>
+			) : outline ? (
 				<OutlineNavProvider
 					onNavigate={navigateOutline}
 					renderLink={outlineRouterLink}
@@ -540,7 +578,7 @@ function ReflectionReviewCard({
 						{title}
 					</Text>
 					{reflection.severity && (
-						<Badge size="xs" variant="light" color="orange">
+						<Badge size="xs" variant="default" color="orange">
 							{t(`humanAttentionSeverity_${reflection.severity}`, {
 								defaultValue: reflection.severity,
 							})}
@@ -585,12 +623,12 @@ function TaskMutationRow({ mutation }: { mutation: ReviewTaskMutation }) {
 		<Box>
 			<Group gap={6} wrap="wrap">
 				{kind && (
-					<Badge size="xs" variant="light">
+					<Badge size="xs" variant="default">
 						{t(`humanAttentionTaskMutation_${kind}`, { defaultValue: kind })}
 					</Badge>
 				)}
 				{from && to && (
-					<Text size="xs" c="dimmed">
+					<Text size="xs">
 						{t("humanAttentionTaskStatusChange", {
 							from: statusLabel(from),
 							to: statusLabel(to),
@@ -598,7 +636,7 @@ function TaskMutationRow({ mutation }: { mutation: ReviewTaskMutation }) {
 					</Text>
 				)}
 				{mutation.createdBy && (
-					<Text size="xs" c="dimmed">
+					<Text size="xs">
 						{t("humanAttentionTaskCreatedBy", {
 							by: t(`humanAttentionCreatedBy_${mutation.createdBy}`, {
 								defaultValue: mutation.createdBy,
@@ -644,21 +682,21 @@ function ExecutionTargetCard({ target }: { target: ExecutionTargetIdentity }) {
 				<Text size="xs" fw={600}>
 					{t("executionTarget")}
 				</Text>
-				<Badge size="xs" variant="light" color={target.deviceId === "local" ? "gray" : "indigo"}>
+				<Badge size="xs" variant="default" color={target.deviceId === "local" ? "gray" : "indigo"}>
 					{target.deviceId === "local" ? t("executionTargetLocal") : target.deviceId}
 				</Badge>
 				{target.selectionSource && (
-					<Badge size="xs" variant="outline" color="gray">
+					<Badge size="xs" variant="default" color="gray">
 						{t(`toolCallInspector.executionTarget.${target.selectionSource}`)}
 					</Badge>
 				)}
 				{target.pathFlavor && (
-					<Badge size="xs" variant="outline" color="blue">
+					<Badge size="xs" variant="default" color="blue">
 						{t("executionTargetPathFlavor", { flavor: target.pathFlavor })}
 					</Badge>
 				)}
 				{target.runtimeGeneration != null && (
-					<Badge size="xs" variant="outline" color="grape">
+					<Badge size="xs" variant="default" color="grape">
 						{t("executionTargetRuntimeGeneration", { generation: target.runtimeGeneration })}
 					</Badge>
 				)}
@@ -676,7 +714,7 @@ function ExecutionTargetCard({ target }: { target: ExecutionTargetIdentity }) {
 
 function ReviewLine({ value }: { value: string }) {
 	return (
-		<Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+		<Text size="xs" style={{ overflowWrap: "anywhere" }}>
 			{value}
 		</Text>
 	);
@@ -904,7 +942,7 @@ function HumanAttentionForm({
 	return (
 		<Stack gap="sm">
 			{permission && permission.toolName !== "AskUserQuestion" && (
-				<Text size="xs" c="dimmed">
+				<Text size="xs">
 					{t("humanAttentionOwner", { narrator: item.narratorId, request: item.requestId })}
 				</Text>
 			)}
@@ -915,7 +953,7 @@ function HumanAttentionForm({
 				</Text>
 			)}
 			{permission?.subagentNarratorId && permission.toolName !== "AskUserQuestion" && (
-				<Text size="xs" c="dimmed">
+				<Text size="xs">
 					{t("humanAttentionChild", { narrator: permission.subagentNarratorId })}
 				</Text>
 			)}
@@ -926,11 +964,7 @@ function HumanAttentionForm({
 					showExecutionTarget={showExecutionTarget}
 				/>
 			)}
-			{readOnly && (
-				<Text size="sm" c="dimmed">
-					{t("humanAttentionReadOnlyNotice")}
-				</Text>
-			)}
+			{readOnly && <Text size="sm">{t("humanAttentionReadOnlyNotice")}</Text>}
 			{mutation.isError && !query.isError && !readOnly && (
 				<Text role="alert" c="red" size="sm">
 					{t(

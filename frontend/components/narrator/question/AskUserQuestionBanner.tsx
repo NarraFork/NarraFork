@@ -384,7 +384,7 @@ function QuestionEditor({
 	};
 
 	const form = (
-		<Stack gap="md">
+		<Stack>
 			{submitError && <Alert color="red">{submitError}</Alert>}
 			{questions.map((q, questionIndex) => {
 				const hasCustom = readOnly ? false : !!customInputs[q.id]?.trim();
@@ -401,7 +401,7 @@ function QuestionEditor({
 							{q.header}
 						</Text>
 						{q.description ? (
-							<Text size="sm" c="dimmed" style={{ whiteSpace: "pre-wrap" }}>
+							<Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
 								{q.description}
 							</Text>
 						) : null}
@@ -471,7 +471,7 @@ function QuestionEditor({
 							/>
 						)}
 						{readOnly && savedAnswer && (
-							<Badge size="xs" color="teal" variant="light">
+							<Badge size="xs" color="teal">
 								{t("answered")}
 							</Badge>
 						)}
@@ -485,7 +485,7 @@ function QuestionEditor({
 						color="var(--mantine-color-yellow-6)"
 						style={{ flexShrink: 0 }}
 					/>
-					<Text size="xs" c="dimmed">
+					<Text size="xs">
 						{t("questionReflectionCountdown", { time: formatHMS(countdownMs) })}
 					</Text>
 				</Group>
@@ -503,7 +503,7 @@ function QuestionEditor({
 					{inbox ? (
 						<Menu position="bottom-end" shadow="md">
 							<Menu.Target>
-								<Button size="xs" variant="subtle" color="gray" disabled={busy}>
+								<Button size="xs" variant="default" disabled={busy}>
 									{t("moreActions")}
 								</Button>
 							</Menu.Target>
@@ -528,7 +528,7 @@ function QuestionEditor({
 						<>
 							{onReflect && (
 								<Group gap={4} wrap="nowrap">
-									<Button size="xs" variant="light" loading={reflecting} onClick={handleReflect}>
+									<Button size="xs" variant="default" loading={reflecting} onClick={handleReflect}>
 										{reflecting ? t("questionReflecting") : t("questionReflectionAnswer")}
 									</Button>
 									<ReflectionSettings />
@@ -537,7 +537,7 @@ function QuestionEditor({
 							{onDefer && (
 								<Button
 									size="xs"
-									variant="subtle"
+									variant="default"
 									loading={deferring}
 									disabled={busy}
 									onClick={handleDefer}
@@ -547,8 +547,8 @@ function QuestionEditor({
 							)}
 							<Button
 								size="xs"
-								color="red"
-								variant="light"
+								variant="default"
+								c="red"
 								disabled={busy}
 								onClick={() => dismiss(onDeny)}
 							>
@@ -557,8 +557,7 @@ function QuestionEditor({
 							{onIgnore && (
 								<Button
 									size="xs"
-									variant="subtle"
-									color="gray"
+									variant="default"
 									disabled={busy}
 									onClick={() => dismiss(onIgnore)}
 								>
@@ -573,7 +572,7 @@ function QuestionEditor({
 	);
 	if (inbox) return form;
 	return (
-		<Alert color={alertColor} radius="md" role="alert">
+		<Alert color={alertColor} radius="md">
 			{form}
 		</Alert>
 	);
@@ -602,7 +601,7 @@ function ReflectionSettings() {
 			<Tooltip label={t("questionReflectionSettings")}>
 				<ActionIcon
 					size="sm"
-					variant="subtle"
+					variant="default"
 					aria-label={t("questionReflectionSettings")}
 					onClick={() => setSettingsOpen(true)}
 				>
@@ -614,12 +613,9 @@ function ReflectionSettings() {
 				onClose={() => setSettingsOpen(false)}
 				title={t("questionReflectionSettings")}
 				centered
-				size="md"
 			>
-				<Stack gap="md">
-					<Text size="sm" c="dimmed">
-						{t("questionReflectionSettingsDesc")}
-					</Text>
+				<Stack>
+					<Text size="sm">{t("questionReflectionSettingsDesc")}</Text>
 					<Switch
 						label={ts("questionReflectionEnabled")}
 						description={ts("questionReflectionEnabledDesc")}

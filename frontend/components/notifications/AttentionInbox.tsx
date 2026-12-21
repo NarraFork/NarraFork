@@ -58,14 +58,16 @@ interface Props {
 	onClose: () => void;
 	active: boolean;
 	backRef: RefObject<(() => void) | null>;
+	tools: HTMLDivElement | null;
 }
 
-export default function AttentionInbox({ onClose, active, backRef }: Props) {
+export default function AttentionInbox({ onClose, active, backRef, tools }: Props) {
 	const { t, i18n } = useTranslation("nav");
 	const { t: n } = useTranslation("narrator");
 	const [filter, setFilter] = useState<AttentionFilter>("all");
 	const [search, setSearch] = useState("");
-	const [expanded, setExpanded] = useState<Set<string>>(new Set());
+	const [projectFilter, setProjectFilter] = useState<string | null>(null);
+	const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 	const [round, setRound] = useState<AttentionRound | null>(null);
 	const [sending, setSending] = useState<{ id: string; form?: HumanAttentionItem } | null>(null);
 	const [paused, setPaused] = useState(new Map<string, AttentionRound>());
@@ -78,9 +80,18 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 	}, [live]);
 	const lastDecision = useRef<number>(-Infinity);
 	const other = t("attention.other");
+	const projectNames = useMemo(() => {
+		const names = new Map<string, string>();
+		for (const item of items) {
+			const key = projectKey(item);
+			names.set(key, (key && item.projectName) || other);
+		}
+		return names;
+	}, [items, other]);
+	const scope = projectFilter !== null && projectNames.has(projectFilter) ? projectFilter : null;
 	const projects = useMemo(
-		() => attentionProjects(items, filter, search, other),
-		[items, filter, search, other],
+		() => attentionProjects(items, filter, search, other, scope),
+		[items, filter, search, other, scope],
 	);
 	const root = useRef<HTMLDivElement>(null);
 	const header = useRef<HTMLHeadingElement>(null);
@@ -163,10 +174,13 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 						(button) => button.dataset.attentionJump === saved.first,
 					)
 				: null;
+		// The last remaining task may only have a Canvas action; an empty list has no row at all.
 		const target =
 			jump ??
-			row?.querySelector<HTMLElement>("[data-attention-start]") ??
-			root.current.querySelector("input");
+			row?.querySelector<HTMLElement>("[data-attention-start], [data-handle-canvas]:enabled") ??
+			row?.querySelector<HTMLElement>("[data-task-session]") ??
+			root.current.querySelector("input") ??
+			drawer?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
 		target?.focus({ preventScroll: true });
 		if (drawer) {
 			drawer.scrollTop = saved.scroll;
@@ -185,7 +199,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 		<Alert color="red" role="alert">
 			<Text size="sm">{n("humanAttentionLoadError")}</Text>
 			<Button
-				variant="light"
+				variant="default"
 				size="xs"
 				mt="xs"
 				loading={query.isFetching}
@@ -219,20 +233,25 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 		<CloseAttentionContext.Provider value={onClose}>
 			<div ref={root} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
 				{!round ? (
-					<Stack gap="xs">
+					<Stack gap={0}>
 						<AttentionFilters
+							tools={active ? tools : null}
 							filter={filter}
 							search={search}
-							onChange={(next, value) => {
+							scope={scope}
+							projectNames={projectNames}
+							onChange={(next, value, nextScope) => {
 								setFilter(next);
 								setSearch(value);
+								setProjectFilter(nextScope);
+								setCollapsed(new Set());
 								setPaused(new Map());
 							}}
 						/>
 						{retry}
 						{query.isLoading && <Text size="sm">{n("humanAttentionLoading")}</Text>}
 						{!partial && query.isSuccess && !projects.length && (
-							<Text c="dimmed" size="sm" py="md">
+							<Text size="sm" py="md">
 								{items.length ? t("attention.noResults") : n("humanAttentionEmpty")}
 							</Text>
 						)}
@@ -245,32 +264,32 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 									project={project}
 									partial={partial}
 									resumeId={project.items.some((row) => row.id === resumeId) ? resumeId : undefined}
-									expanded={expanded.has(project.key)}
+									expanded={!collapsed.has(project.key)}
 									toggle={() => {
-										const next = new Set(expanded);
+										const next = new Set(collapsed);
 										if (!next.delete(project.key)) next.add(project.key);
-										setExpanded(next);
+										setCollapsed(next);
 									}}
 									open={(first) => open(project, index, first)}
 								/>
 							);
 						})}
 						{query.hasNextPage && (
-							<>
-								<Text c="dimmed" size="xs">
-									{t("attention.partial")}
-								</Text>
-								<Button variant="light" onClick={loadMore} loading={query.isFetching}>
-									{n("humanAttentionLoadMore")}
-								</Button>
-							</>
+							<Button
+								variant="default"
+								onClick={loadMore}
+								loading={query.isFetching}
+								title={t("attention.partial")}
+							>
+								{n("humanAttentionLoadMore")}
+							</Button>
 						)}
 					</Stack>
 				) : (
 					<Stack gap="sm" data-attention-round="">
 						<Group gap="xs" wrap="nowrap">
 							<Button
-								variant="subtle"
+								variant="default"
 								px={4}
 								size="xs"
 								leftSection={<IconArrowLeft size={16} />}
@@ -292,7 +311,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 								{selected?.name || t("notificationTabAttention")}
 							</Text>
 							{id && (
-								<Text size="xs" c="dimmed" aria-live="polite">
+								<Text size="xs" aria-live="polite">
 									{round.cursor + 1} / {round.ids.length}
 									{partial && "+"}
 								</Text>
@@ -320,11 +339,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 											later: skipped.length,
 										})}
 									</Text>
-									{partial && (
-										<Text size="xs" c="dimmed">
-											{t("attention.partial")}
-										</Text>
-									)}
+									{partial && <Text size="xs">{t("attention.partial")}</Text>}
 									{skipped.length > 0 && (
 										<Button onClick={() => setRound(startRound(round.project, skipped))}>
 											{t("attention.revisit")}
@@ -337,7 +352,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 								<Text size="sm" fw={600}>
 									{n(`humanAttentionKind.${receipt.kind}`)}
 								</Text>
-								<Text size="sm" c="dimmed">
+								<Text size="sm">
 									{receipt.decision === "answered" || receipt.decision === "dismissed"
 										? n(`genUi.request.${receipt.decision}`)
 										: receipt.decision
@@ -351,9 +366,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 							</Alert>
 						) : (
 							<Paper
-								withBorder
-								radius="md"
-								p="sm"
+								p={0}
 								key={id}
 								data-attention-id={id}
 								data-attention-kind={card.kind}
@@ -371,7 +384,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 								}}
 							>
 								{created && (
-									<Text size="xs" c="dimmed" mb="xs">
+									<Text size="xs" mb="xs">
 										{created}
 									</Text>
 								)}
@@ -394,15 +407,11 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 								/>
 							</Paper>
 						)}
-						{more && (
-							<Text c="dimmed" size="xs">
-								{t("attention.newItems")}
-							</Text>
-						)}
+						{more && <Text size="xs">{t("attention.newItems")}</Text>}
 						<Group justify={round.cursor ? "space-between" : "flex-end"}>
 							{round.cursor > 0 && (
 								<Button
-									variant="subtle"
+									variant="default"
 									size="xs"
 									color="gray"
 									disabled={busy}
@@ -413,8 +422,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 							)}
 							{id && (
 								<Button
-									variant={canPostpone ? "subtle" : "light"}
-									color={canPostpone ? "gray" : undefined}
+									variant={canPostpone ? "default" : undefined}
 									size="xs"
 									disabled={busy}
 									leftSection={canPostpone && <IconClockPause size={15} />}
@@ -433,7 +441,7 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 					</Stack>
 				)}
 				<div hidden={!!round}>
-					<Stack gap={4} mt="md">
+					<Stack gap={0} mt="xs">
 						<Divider />
 						<QuestionLifecycleGroup filter="pending" />
 						<QuestionLifecycleGroup filter="history" />

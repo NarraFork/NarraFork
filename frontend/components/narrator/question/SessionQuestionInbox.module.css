@@ -1,0 +1,23 @@
+.summary {
+	flex: 1;
+	min-width: 0;
+}
+
+.toggle {
+	flex: 1;
+	min-width: 0;
+	color: var(--mantine-color-bright);
+	font-weight: var(--mantine-font-weight-medium);
+}
+
+.toggle svg,
+.count {
+	flex-shrink: 0;
+}
+
+.more {
+	/* Keep unbroken titles from widening ScrollArea's intrinsic table past the action. */
+	contain: inline-size;
+	/* Start subsequent questions at the first title, past its disclosure icon. */
+	padding-inline-start: calc(1rem + var(--mantine-spacing-xs));
+}

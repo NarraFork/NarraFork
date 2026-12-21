@@ -1,0 +1,17 @@
+/* The drawer title is portalled outside the Tabs root. Keep the active marker on one edge. */
+.title [role="tab"] {
+	border: 0;
+	border-radius: 0;
+	font-size: var(--mantine-font-size-md);
+}
+
+.title [role="tab"][aria-selected="true"] {
+	box-shadow: inset 0 -2px var(--mantine-primary-color-filled);
+	color: var(--mantine-color-bright);
+}
+
+.title {
+	flex: 1;
+	min-width: 0;
+	margin-inline-end: var(--mantine-spacing-xs);
+}

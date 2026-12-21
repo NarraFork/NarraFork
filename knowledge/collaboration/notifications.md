@@ -1,7 +1,7 @@
 ---
 id: collaboration.notifications
 title: 通知与注意力
-summary: 通知中心、注意力列表、外部 IM 提醒、扇出。
+summary: 任务中心、会话待答与画布跳转、通知动态、外部 IM 提醒、扇出。
 anchors:
   - server/services/notification-center-service.ts
   - server/services/notification-fanout.ts
@@ -12,6 +12,15 @@ anchors:
   - shared/notification-center.ts
   - frontend/components/AppNotifications.tsx
   - frontend/components/notifications/
+  - frontend/components/nav/NavTopSection.tsx
+  - frontend/components/narrator/question/GlobalQuestionInbox.tsx
+  - frontend/components/narrator/question/SessionQuestionInbox.tsx
+  - frontend/components/narrator/question/SessionQuestionInbox.module.css
+  - frontend/components/narrator/question/CanvasRequestButton.tsx
+  - frontend/components/gen-ui/GenUiRequestCard.tsx
+  - frontend/components/gen-ui/canvas-navigation.ts
+  - frontend/locales/en/nav.json
+  - frontend/locales/zh-CN/nav.json
   - frontend/components/settings/NotificationSection.tsx
   - frontend/hooks/useHumanAttention.ts
   - frontend/components/narrator/HumanAttentionInbox.test.tsx
@@ -38,12 +47,15 @@ keywords:
   - 钉钉
   - 飞书
   - 通知中心
+  - 任务中心
+  - 在画布中处理
+  - 会话待答
   - 收件箱
   - 提示音
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 通知与注意力
 
@@ -58,9 +70,11 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - 人类注意力（`human-attention-service.ts`）：把待处理的决策投影成一个收件箱，来源分别是：进行中的工具审批闸门（按工具名分 `permission` / `blocking_question`（`AskUserQuestion`）/ `plan_approval`（`ExitPlanMode`））、等待用户的危险操作反思与任务反思（`reflection`）、被等待与未被等待的异步问题（`async_question`）、大纲里要你决定的问题和待确认变更（`outline_decision`）与大纲汇报（`outline_digest`，来自 `outline/inbox.ts`）；`plan_approval` 的权限详情带 `planReflectionAvailable`（`isPendingPlanReflectionAvailable`，收件箱里才有「计划反思」按钮）；按调用者的叙述者 ACL 过滤；单次最多检查 400 个候选、2 秒协作式时间预算，因此一页可能很短或为空却仍带 `nextCursor`；游标不是快照。它只是投影，决策仍走各自原有的受保护端点；暴露在 `GET /api/narrators/human-attention[/:id]`。变更通过 `human_attention:changed` 事件（不带数据，观察者按自己的 ACL 重取）通知。
 - 工作树和团队清理的审批从项目分组进入，显示服务端核实的目录与影响；团队的 `item` 只是工作项标识，不能当作文件路径。
 - 指派给当前账号的 GenUI 表单也是 `question:<id>`，归入提问。`input_request` 先在分页 SQL 过滤 `assigned_user_id`，再检查当前驱动会话的权限（含协调者项目写权限）；只有匹配者看到摘要，详情仅给引用。`GenUiRequestCard` 与会话、独窗复用受保护接口。待处理列表可能早于 POST 回执移除该项，此时隐藏内容，仅保留回执监听；只有确认自己的提交已保存才计入处理数。如果确认另一窗口先答，当前轮只保留“本次提交未生效”的静态提示，等用户点下一项。没有新的站外通知或审批语义。
-- 全局待办只有通知中心一个入口，仪表盘和铃铛共用 `useHumanAttention` 的摘要缓存与监听。单卡处理之后按查询键前缀刷新待处理、问题历史和相关会话的分页摘要，不依赖 WS 回声。
-- 会话输入区另有当前会话的待答入口。`getHumanAttention({narratorId})` 用 `session_questions` 游标在同一路由单独分页，先确认可操作，再按会话、open 状态、指派和可见性限定 SQL，含已被等待的异步问题，不通过遍历全局收件箱寻找。`SessionQuestionInbox` 只展示摘要，打开后复用单卡决策与回执；同一 QueryClient 共用失效监听，缓存按会话、账号和登录代次区分。
-- 通知中心的「待处理」用 `AttentionInbox.tsx` 读取同一个分页投影，访问列表时自动续至 4 页，之后按批续取（空页仍可能有游标）；未读完标 `+`，搜索与类型筛选只覆盖已加载摘要。主项目按 `narratorProjectIdColumn` 和 `projectReadableWhere` 解析，大纲提问、变更评审按可见来源会话批量补同样的主项目，不改变大纲操作权限。无项目、无项目读权、来源会话隐藏或汇总多会话的汇报归入「其他会话」。团队协调者还要通过团队项目写门禁才可操作。问题摘要只取首个短标题，不读完整表单。
+- 侧栏 `NavTopSection` 的「任务中心」直达 `NotificationBell` 同一抽屉的任务页；铃铛有待办或待办查询失败时也打开任务页，否则打开「动态」。仪表盘与铃铛共用 `useHumanAttention` 摘要缓存和监听，按来源 ID 去重；读动态、打开画布和收起入口都不是决定。单卡处理后按查询键前缀刷新待处理、问题历史和相关会话的分页摘要，不依赖 WS 回声。
+- 输入框上方 `SessionQuestionInbox` 默认展开当前会话可操作的待答，可收起，新问题到达再次展开。`getHumanAttention({narratorId})` 用 `session_questions` 游标在同一路由单独分页，先确认可操作，再按会话、open 状态、指派和可见性限定 SQL，含已被等待的异步问题，不通过遍历全局收件箱寻找。普通问题手动打开单卡回答，不抢输入焦点；缓存按会话、账号和登录代次区分。
+- `AttentionInbox.tsx` 自动续至 4 页，之后按批续取（空页仍可能有游标）；未读完标 `+`。`AttentionProjectList` 优先展示可操作、阻塞的任务；单项直接显示任务与操作，多项才显示可折叠的项目头和逐项处理入口。顶栏按需展开搜索与筛选，只覆盖已加载的摘要。「待 Agent 回应」与问题历史另行按需分页。主项目按 `narratorProjectIdColumn` 和 `projectReadableWhere` 解析，大纲提问、变更评审按可见来源会话批量补同样的主项目，不改变大纲操作权限。无项目、无项目读权、来源会话隐藏或汇总多会话的汇报归入「其他会话」。团队协调者还要通过团队项目写门禁才可操作。问题摘要只取首个短标题，不读完整表单。
+- 全局任务、问题历史与详情与会话待答一样按账号和登录代次分键，切号卸载旧轮次；补充草稿按账号隔离。滚动后展开搜索或筛选会回到列表顶部并聚焦，Esc 退出并归还焦点。
+- 任务标题打开 `item.narratorId` 对应会话，有 `messageId` 时跳到 `#msg-…`；`state.taskJumpId` 让重复点击同一消息也能重新定位。隐藏来源不提供跳转。画布待答仍是同一个 `question:<id>`，投影带 `canvas` 引用而不是另一张表单；服务端核对指派、来源可操作、未归档未删除和同一会话树。列表、单卡、输入区和受保护请求卡共用 `CanvasRequestButton`，以 **提问会话** 为 `conversationId`，成对传递 `requestId` 和 `assignmentVersion`，创建者可以是子代理。远程版只给提示。打开或关闭画布不算提交。
 - `attention-round.ts` 固定本轮项目与事项 ID 顺序，实际卡片只用仍可见的最新投影，按需读取受保护的详情。点明细跳选后向后再绕回；前一条已提交的只看回执。「稍后处理」只改变本轮位置，不调用延后提问、拒绝或标记已读接口。逐张处理时，普通问答的委托、忽略与「让助手先继续」收进更多操作；表单「不回答并结束」是正式决定，回看与已答分开。提交失败保留草稿并只显示一条提示，刷新只用于重读。只有原决策端点成功才自动前进；其他人处理、失权不算本人完成。通知抽屉 Esc 和手机返回先回项目列表。会话自身的入口仍按当前会话分组。
 - 外部提醒（`notification-service.ts:handleAttention`）：叙述者 `done` 或 `waiting_permission` 时触发（`error` 不发）。收件人按会话类型分两支，之后按用户偏好（`notifyOnDone/Waiting`、钉钉/飞书开关与 webhook）分别投递：
   - 非团队会话：[最近标签页](recent-tabs.md)里有该叙述者的用户（`getRecentTabUserIdsForNarrator`），再去掉已无读权限的人（撤权后不得继续送达）。
