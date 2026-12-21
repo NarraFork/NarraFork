@@ -1,7 +1,7 @@
 /**
- * 导出快照构建子进程。
+ * 导出快照构建和导入产物校验子进程。
  *
- * 只做一件事：从主库**只读**打开，把导入需要的表复制到一个新库里。
+ * 只读打开源库：导出复制到新库；导入仅用临时索引逐块检查产物，不写源库。
  * 放在独立进程是因为 `INSERT … SELECT` 与 `VACUUM` 是 O(数据量) 的同步操作，
  * 在主线程跑会卡住 HTTP/WS/Agent（bun:sqlite 是同步 API）。
  *
@@ -11,14 +11,23 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import {
+	ARTIFACT_CHUNK_BYTES,
+	ARTIFACT_FORMATS,
+	ARTIFACT_MAX_BYTES,
+	ARTIFACT_MAX_PARTS,
+} from "@shared/artifacts";
+import { manifest, payload } from "../services/artifacts-payload";
 import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
 import {
 	DB_SNAPSHOT_KINDS_ENV,
 	DB_SNAPSHOT_OUTPUT_ENV,
 	DB_SNAPSHOT_SOURCE_ENV,
+	InvalidArtifactArchiveError,
 	PORTABLE_OPEN_FORM_SQL,
 	SNAPSHOT_TABLES,
 	type SnapshotBuildResult,
+	VALIDATE_ARTIFACTS,
 } from "./snapshot-protocol";
 
 function selectedTables(): { all: string[]; copied: string[] } {
@@ -45,10 +54,16 @@ function selectedTables(): { all: string[]; copied: string[] } {
  * after the copy stays in the archive, as it was copied.
  */
 function captureTombstones(out: Database): void {
-	out.run("CREATE TEMP TABLE dropped (id TEXT PRIMARY KEY)");
+	out.run("CREATE TEMP TABLE dropped (id TEXT PRIMARY KEY, owner_user_id TEXT)");
 	const columns = out.query("PRAGMA src.table_info(narrators)").all() as { name: string }[];
 	if (!columns.some((column) => column.name === "deleted_at")) return;
-	out.run("INSERT INTO temp.dropped SELECT id FROM src.narrators WHERE deleted_at IS NOT NULL");
+	// Keep the authoritative owner in the same indexed snapshot as the tombstone, including NULL.
+	const owner = columns.some((column) => column.name === "owner_user_id")
+		? "owner_user_id"
+		: "NULL";
+	out.run(
+		`INSERT INTO temp.dropped SELECT id, ${owner} FROM src.narrators WHERE deleted_at IS NOT NULL`,
+	);
 }
 
 /** `IN` a set of ids kept in a temp table. */
@@ -95,6 +110,10 @@ function dropDeletedSessions(out: Database): void {
 		`DELETE FROM main.narrator_blocks WHERE message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrator_tool_calls WHERE narrator_id ${inDropped} OR message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrator_questions WHERE narrator_id ${inDropped}`,
+		`UPDATE main.artifacts SET narrator_id = NULL WHERE narrator_id ${inDropped}`,
+		`UPDATE main.artifacts SET root_id = NULL,
+			owner_user_id = (SELECT owner_user_id FROM temp.dropped WHERE id = artifacts.root_id)
+			WHERE root_id ${inDropped}`,
 		`DELETE FROM main.narrator_messages WHERE id ${inDroppedMessages}`,
 		`DELETE FROM main.agent_message_tasks WHERE sender_id ${inDropped} OR recipient_id ${inDropped}`,
 		`DELETE FROM main.narrator_communication_nodes WHERE narrator_id ${inDropped}`,
@@ -273,6 +292,7 @@ function copyOpenForms(out: Database): void {
 		JOIN src.narrator_messages m ON m.id = c.message_id AND m.narrator_id = n.id
 		LEFT JOIN src.narrator_turns t ON t.id = m.turn_id AND t.narrator_id = n.id
 		WHERE ${PORTABLE_OPEN_FORM_SQL}
+		  ${columns.some(({ name }) => name === "canvas_tool_call_id") ? "AND q.canvas_tool_call_id IS NULL" : ""}
 		  AND n.oauth_policy_snapshot_json IS NULL AND NOT EXISTS (
 		    SELECT 1 FROM src.integration_resource_bindings b WHERE b.resource_type = 'narrator'
 		      AND b.resource_id = n.id AND b.source_type <> 'first_party')
@@ -288,8 +308,140 @@ function copyOpenForms(out: Database): void {
 		    json_type(t.usage_json, '$.$scheduledRun') IS NULL END)`);
 }
 
+type ArtifactPart = { kind: keyof typeof ARTIFACT_MAX_BYTES; part: number; data: string };
+
+function invalidArtifact(reason: string): never {
+	throw new InvalidArtifactArchiveError(`invalid artifact: ${reason}`);
+}
+
+function parseArtifactJson(parts: Buffer[], kind: string): unknown {
+	try {
+		return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts)));
+	} catch {
+		return invalidArtifact(`incomplete or invalid ${kind} JSON`);
+	}
+}
+
+/** Validate one published revision. Never retain the binary download or more than one delivery. */
+function validateDelivery(format: string, rows: Iterable<ArtifactPart>): void {
+	const content: Buffer[] = [];
+	const sources: Buffer[] = [];
+	const lengths = { content: 0, download: 0, sources: 0 };
+	let hasDownload = false;
+	for (const { kind, part, data } of rows) {
+		if (kind !== "content" && kind !== "download" && kind !== "sources")
+			invalidArtifact("unknown chunk kind");
+		// Each prior part must be full-sized. Only a zero-byte file may have an empty first part.
+		if (
+			!Number.isSafeInteger(part) ||
+			part < 0 ||
+			part >= ARTIFACT_MAX_PARTS ||
+			lengths[kind] !== part * ARTIFACT_CHUNK_BYTES ||
+			(kind === "download" && hasDownload && part === 0)
+		)
+			invalidArtifact(`missing or duplicate ${kind} chunk`);
+		if (typeof data !== "string" || (!data && (kind !== "download" || part !== 0)))
+			invalidArtifact(`empty or oversized ${kind} chunk`);
+		const bytes = Buffer.from(data, "base64");
+		if (bytes.toString("base64") !== data) invalidArtifact(`invalid ${kind} encoding`);
+		lengths[kind] += bytes.length;
+		if (lengths[kind] > ARTIFACT_MAX_BYTES[kind]) invalidArtifact(`${kind} exceeds size limit`);
+		if (kind === "download") hasDownload = true;
+		else (kind === "content" ? content : sources).push(bytes);
+	}
+	const parsed = payload.safeParse(parseArtifactJson(content, "content"));
+	if (!parsed.success) invalidArtifact("invalid content");
+	if (parsed.data.kind === "file") {
+		if (
+			format === "canvas" ||
+			!hasDownload ||
+			sources.length ||
+			parsed.data.bytes !== lengths.download
+		)
+			invalidArtifact("file metadata and download do not match");
+		return;
+	}
+	if (format !== "canvas" || hasDownload) invalidArtifact("inconsistent delivery format");
+	if (parsed.data.kind === "app") {
+		if (!manifest.safeParse(parseArtifactJson(sources, "sources")).success)
+			invalidArtifact("invalid source manifest");
+	} else if (sources.length) invalidArtifact("unexpected sources for markup");
+}
+
+/** Exported tables have no indexes. Order only keys in TEMP and seek the bounded data by rowid. */
+function validateArtifactArchive(src: Database): void {
+	const required = {
+		artifacts: ["id", "revision", "format", "root_id", "narrator_id"],
+		artifact_chunks: ["artifact_id", "revision", "kind", "part", "data", "created_at"],
+	};
+	for (const [table, names] of Object.entries(required)) {
+		if (!src.query("SELECT 1 FROM sqlite_master WHERE name = ? AND type = 'table'").get(table))
+			invalidArtifact(`missing ${table} table`);
+		const columns = src
+			.query<{ name: string; hidden: number }, []>(`PRAGMA main.table_xinfo(${table})`)
+			.all();
+		if (
+			columns.some(({ name, hidden }) => hidden || name.toLowerCase() === "rowid") ||
+			names.some((name) => !columns.some((column) => column.name === name))
+		)
+			invalidArtifact(`invalid ${table} columns`);
+	}
+	// The importer may rename colliding session handles in this private archive. A
+	// trigger must not be able to rewrite a revision after the verifier has left.
+	if (src.query("SELECT 1 FROM sqlite_master WHERE type = 'trigger' LIMIT 1").get())
+		invalidArtifact("unexpected archive trigger");
+	src.run("PRAGMA temp_store = FILE");
+	if (
+		src
+			.query(
+				`SELECT 1 FROM main.artifacts WHERE typeof(id) <> 'text' OR octet_length(id) NOT BETWEEN 1 AND 128
+				 OR typeof(revision) <> 'text' OR octet_length(revision) NOT BETWEEN 1 AND 128
+				 OR typeof(format) <> 'text' OR octet_length(format) > 32 LIMIT 1`,
+			)
+			.get()
+	)
+		invalidArtifact("invalid delivery metadata");
+	if (
+		src
+			.query(
+				`SELECT 1 FROM main.artifact_chunks WHERE typeof(kind) <> 'text' OR octet_length(kind) > 16
+				 OR typeof(part) <> 'integer' OR typeof(created_at) <> 'text'
+				 OR typeof(artifact_id) <> 'text' OR octet_length(artifact_id) NOT BETWEEN 1 AND 128
+				 OR typeof(revision) <> 'text' OR octet_length(revision) NOT BETWEEN 1 AND 128 LIMIT 1`,
+			)
+			.get()
+	)
+		invalidArtifact("invalid chunk metadata");
+	src.run(`CREATE TEMP TABLE chunk_order AS SELECT artifact_id, revision, kind, part, rowid AS locator
+		FROM main.artifact_chunks`);
+	src.run("CREATE INDEX temp.chunk_order_key ON chunk_order(artifact_id, revision, kind, part)");
+	const parts = src.query<ArtifactPart, [string, string]>(`SELECT o.kind, o.part,
+		CASE WHEN typeof(c.data) = 'text' AND octet_length(c.data) <= ${(ARTIFACT_CHUNK_BYTES * 4) / 3}
+			THEN c.data END AS data
+		FROM temp.chunk_order o JOIN main.artifact_chunks c ON c.rowid = o.locator
+		WHERE o.artifact_id = ? AND o.revision = ? ORDER BY o.kind, o.part`);
+	const deliveries = src.query<{ id: string; revision: string; format: string }, []>(
+		"SELECT id, revision, format FROM main.artifacts",
+	);
+	for (const { id, revision, format } of deliveries.iterate()) {
+		if (!ARTIFACT_FORMATS.some((value) => value === format)) invalidArtifact("unknown format");
+		validateDelivery(format, parts.iterate(id, revision));
+	}
+}
+
 function build(): SnapshotBuildResult {
 	const source = process.env[DB_SNAPSHOT_SOURCE_ENV]?.trim();
+	if (source && process.env[DB_SNAPSHOT_KINDS_ENV] === VALIDATE_ARTIFACTS) {
+		try {
+			using archive = new Database(source, { readonly: true });
+			validateArtifactArchive(archive);
+			return { ok: true, artifactsValid: true };
+		} catch (error) {
+			if (error instanceof InvalidArtifactArchiveError)
+				return { ok: false, artifactsValid: false, error: error.message };
+			return { ok: false, error: String(error).slice(0, 500) };
+		}
+	}
 	const output = process.env[DB_SNAPSHOT_OUTPUT_ENV]?.trim();
 	if (!source || !output) return { ok: false, error: "missing snapshot paths" };
 
@@ -317,6 +469,18 @@ function build(): SnapshotBuildResult {
 				for (const table of copied) {
 					if (table === "narrator_questions") {
 						copyOpenForms(out as Database);
+						continue;
+					}
+					if (
+						table === "artifact_chunks" &&
+						out &&
+						(out.query("PRAGMA src.table_info(artifact_chunks)").all() as { name: string }[]).some(
+							(column) => column.name === "revision",
+						)
+					) {
+						// Incomplete publications and older revisions pinned by local shares stay local.
+						out.run(`INSERT INTO main.artifact_chunks SELECT c.* FROM src.artifact_chunks c
+							JOIN src.artifacts a ON a.id = c.artifact_id AND a.revision = c.revision`);
 						continue;
 					}
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);

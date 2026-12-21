@@ -106,7 +106,12 @@ import {
 import { getDbPath } from "../db/connection";
 import { narratorQuestions } from "../db/schema";
 import { buildSnapshotInSubprocess } from "../db/snapshot-build";
-import { PORTABLE_OPEN_FORM_SQL, SNAPSHOT_TABLES } from "../db/snapshot-protocol";
+import {
+	InvalidArtifactArchiveError,
+	PORTABLE_OPEN_FORM_SQL,
+	SNAPSHOT_TABLES,
+	VALIDATE_ARTIFACTS,
+} from "../db/snapshot-protocol";
 import { eventBus } from "../lib/event-bus";
 
 /** Archives without sealed provider keys; every version of this importer reads them. */
@@ -825,6 +830,8 @@ const IMPORTED_TABLES = [
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
 	"agent_message_tasks",
+	"artifacts",
+	"artifact_chunks",
 	"narrator_messages",
 	"narrator_message_refs",
 	"narrator_tool_calls",
@@ -1244,7 +1251,15 @@ function copyTable(
 	const absentFks = options?.nullAbsentFks ? absentForeignKeyColumns(table) : undefined;
 	const forcedNull = new Set(options?.forceNull ?? []);
 	const select = [
-		...shared.map((name) => (forcedNull.has(name) ? "NULL" : columnValue(name, absentFks))),
+		...shared.map((name) => {
+			if (table === "artifacts" && name === "owner_user_id") {
+				// Never resurrect an old owner if FK repair must detach a missing root.
+				return `CASE WHEN root_id IS NOT NULL THEN
+					(SELECT n.owner_user_id FROM main.narrators n WHERE n.id = root_id)
+					ELSE ${columnValue(name, { owner_user_id: "users" })} END`;
+			}
+			return forcedNull.has(name) ? "NULL" : columnValue(name, absentFks);
+		}),
 		...derived.map(([, rule]) => rule.sql),
 	].join(", ");
 	const where = options?.where;
@@ -1257,9 +1272,14 @@ function copyTable(
 	}
 	if (excluded.length > 0 && shared.includes("narrator_id")) {
 		const { groups, params: chunkParams } = chunkedInLists(excluded);
-		const absent = groups.map((group) => `narrator_id NOT IN ${group}`).join(" AND ");
-		filters.push(`(narrator_id IS NULL OR (${absent}))`);
-		params.push(...chunkParams);
+		// A detached child can still be governed by the root. Neither reference may
+		// bind an incoming delivery to a local session the operator chose to skip.
+		const columns = table === "artifacts" ? ["narrator_id", "root_id"] : ["narrator_id"];
+		for (const column of columns) {
+			const absent = groups.map((group) => `${column} NOT IN ${group}`).join(" AND ");
+			filters.push(`(${column} IS NULL OR (${absent}))`);
+			params.push(...chunkParams);
+		}
 	} else if (
 		excluded.length > 0 &&
 		table === "narrator_blocks" &&
@@ -1534,19 +1554,25 @@ function planIncomingSessions(
 				).map(({ id }) => id),
 			)
 		: null;
-	const existing = new Set(
+	const existing = new Map(
 		(
 			sqlite
 				.prepare(
-					`SELECT id FROM main.narrators WHERE id IN (SELECT id FROM ${attachName}.narrators)`,
+					`SELECT id, deleted_at FROM main.narrators WHERE id IN (SELECT id FROM ${attachName}.narrators)`,
 				)
-				.all() as Array<{ id: string }>
-		).map((row) => row.id),
+				.all() as Array<{ id: string; deleted_at: string | null }>
+		).map((row) => [row.id, row.deleted_at] as const),
 	);
 	const plan = new Map<string, IncomingSessionStep>();
 	for (const id of incomingIds) {
 		if (!existing.has(id)) {
 			plan.set(id, "insert");
+			continue;
+		}
+		// Purge can already have detached one shard. Never change its root owner
+		// or introduce more dependents between purge transactions.
+		if (existing.get(id) !== null) {
+			plan.set(id, "skip");
 			continue;
 		}
 		const decision = options.conflictById?.[id] ?? options.conflictDefault ?? "skip";
@@ -1682,6 +1708,27 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 	const attachName = `imp_${randomBytes(4).toString("hex")}`;
 	sqlite.run(`ATTACH DATABASE ? AS ${attachName}`, [preview.snapshotPath]);
 	try {
+		// Legacy archives contain no deliveries. Validate the private, extracted snapshot
+		// before publishing any data, including the separately stored prefix snapshots.
+		const importArtifacts =
+			(options.include?.sessions ?? true) &&
+			tableColumns(attachName, "artifacts").length > 0 &&
+			!!sqlite.prepare(`SELECT 1 FROM ${attachName}.artifacts LIMIT 1`).get();
+		if (importArtifacts) {
+			try {
+				await buildSnapshotInSubprocess({
+					mode: VALIDATE_ARTIFACTS,
+					sourcePath: preview.snapshotPath,
+				});
+			} catch (error) {
+				if (!(error instanceof InvalidArtifactArchiveError)) throw error;
+				throw new AppError(
+					`Import failed: ${error.message}. Export the sessions again and retry.`,
+					400,
+					"IMPORT_ARTIFACT_INVALID",
+				);
+			}
+		}
 		const archiveHasPrefixSnapshots =
 			{ ...ALL_DATA_KINDS, ...options.include }.sessions &&
 			tableColumns(attachName, "narrator_text_snapshots").includes("sha256");
@@ -1914,6 +1961,37 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				// those rows alone. The null-only backfill still fills every other row.
 				recomputeNarratorAliasSelectors(sqlite, touchedNarratorIds);
 				backfillNarratorAliasSelectors(sqlite, { ownTransaction: false });
+				// Import only published content, never a local share or a partial revision. Existing
+				// artifacts and all of their pinned revisions win every conflict, even for an overwrite.
+				if (importArtifacts) {
+					copyTable(attachName, "artifacts", { excludeNarrators: excludedNarrators });
+					const baseline = baselines.get("artifacts") ?? 0;
+					// Do not mix in orphaned local parts, even when they use different part numbers.
+					if (
+						sqlite
+							.prepare(
+								`SELECT 1 FROM main.artifacts a WHERE a.rowid > ? AND EXISTS (
+						SELECT 1 FROM main.artifact_chunks c WHERE c.artifact_id = a.id AND c.revision = a.revision
+					) LIMIT 1`,
+							)
+							.get(baseline)
+					) {
+						throw new AppError(
+							"Import failed: artifact revision conflicts with local staged data. Retry after cleanup.",
+							409,
+							"IMPORT_ARTIFACT_CONFLICT",
+						);
+					}
+					// The worker checked the complete revision. Never silently drop a single part.
+					sqlite.run(
+						`INSERT INTO main.artifact_chunks (artifact_id, revision, kind, part, data, created_at)
+						SELECT c.artifact_id, c.revision, c.kind, c.part, c.data, c.created_at
+						FROM ${attachName}.artifact_chunks c JOIN main.artifacts a
+						ON a.id = c.artifact_id AND a.revision = c.revision
+						WHERE a.rowid > ?`,
+						[baseline],
+					);
+				}
 				copyTable(attachName, "folder_git_identity_bindings");
 				removeInvalidFolderIdentityBindings(baselines.get("folder_git_identity_bindings") ?? 0);
 				// Prefix snapshot rows were merged into their own store before this transaction.
@@ -2450,6 +2528,18 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				sqlite.run(
 					`UPDATE benchmark_task_results SET narrator_id = NULL WHERE narrator_id IS NOT NULL`,
 				);
+				if (target === "all") {
+					sqlite.run(`DELETE FROM artifact_shares`);
+					sqlite.run(`DELETE FROM artifact_chunks`);
+					sqlite.run(`DELETE FROM artifacts`);
+				} else {
+					// Clearing sessions must not revoke deliveries. As in narrator-purge, freeze
+					// the last root owner (even NULL), leaving already detached artifacts alone.
+					sqlite.run(`UPDATE artifacts SET narrator_id = NULL, root_id = NULL,
+						owner_user_id = CASE WHEN root_id IS NULL THEN owner_user_id ELSE
+							(SELECT owner_user_id FROM narrators WHERE id = artifacts.root_id) END
+						WHERE root_id IS NOT NULL OR narrator_id IS NOT NULL`);
+				}
 				sqlite.run(`DELETE FROM agent_message_tasks`);
 				sqlite.run(`DELETE FROM narrator_message_refs`);
 				// Moved tool results; the ledger delete would cascade to them row by row.

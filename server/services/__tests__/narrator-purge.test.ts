@@ -207,6 +207,55 @@ test("subagents are deleted with their parent and purged before it; a fork survi
 	expect(db.select({ id: narrators.id }).from(narrators).all()).toEqual([{ id: fork }]);
 });
 
+test("purge detaches deliveries in resumable shards with their last root owner", async () => {
+	const next = "purge-new-owner";
+	db.insert(users).values({ id: next, username: next, passwordHash: "x", createdAt: now }).run();
+	const root = addNarrator();
+	const child = addNarrator({ type: "subagent", parentNarratorId: root, aclRootNarratorId: root });
+	sqlite.run(
+		`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 501)
+		INSERT INTO artifacts (id, resource_key, narrator_id, root_id, owner_user_id, creator_id,
+			title, description, usage, format, revision, created_at, updated_at)
+		SELECT 'purge-'||i, 'key-'||i, ?, ?, ?, ?, 'Report', '', 'long_term', 'document', 'live', 'now', 'now' FROM ids`,
+		[child, root, owner, owner],
+	);
+	const { transferNarratorOwner } = await import("../narrator-sharing");
+	await transferNarratorOwner(root, next, { userId: owner, isAdmin: false });
+	await narratorService.remove(root);
+	// Fail in the second transaction. A single unbounded FK cascade would roll back all 501.
+	sqlite.run(`CREATE TEMP TRIGGER interrupt_detach BEFORE UPDATE OF root_id ON artifacts
+		WHEN OLD.root_id IS NOT NULL AND (SELECT count(*) FROM artifacts WHERE root_id IS NULL) = 250
+		BEGIN SELECT RAISE(ABORT, 'pause purge'); END`);
+	try {
+		await expect(drainNarratorPurge()).rejects.toThrow("pause purge");
+		expect(rowCount("artifacts", "owner_user_id", next)).toBe(250);
+		expect(rowCount("artifacts", "root_id", root)).toBe(251);
+		expect(rowCount("artifacts", "narrator_id", child)).toBe(0);
+	} finally {
+		sqlite.run("DROP TRIGGER interrupt_detach");
+	}
+	expect(await drainNarratorPurge()).toEqual([root]);
+	expect(rowCount("artifacts", "owner_user_id", next)).toBe(501);
+	expect(rowCount("artifacts", "creator_id", owner)).toBe(501);
+});
+
+test("an ownerless root cannot restore its former owner's artifacts on purge", async () => {
+	const root = addNarrator({ ownerUserId: null });
+	sqlite.run(
+		`INSERT INTO artifacts (id, resource_key, narrator_id, root_id, owner_user_id, creator_id,
+		title, description, usage, format, revision, created_at, updated_at)
+		VALUES ('unowned', 'key', ?, ?, ?, ?, 'Report', '', 'long_term', 'document', 'live', 'now', 'now')`,
+		[root, root, owner, owner],
+	);
+	await narratorService.remove(root);
+	expect(await drainNarratorPurge()).toEqual([root]);
+	expect(
+		sqlite
+			.query("SELECT owner_user_id, root_id, narrator_id FROM artifacts WHERE id='unowned'")
+			.get(),
+	).toEqual({ owner_user_id: null, root_id: null, narrator_id: null });
+});
+
 test("a purge cut off half-way resumes on what is left", async () => {
 	const id = addNarrator();
 	addHistory(id, 300);

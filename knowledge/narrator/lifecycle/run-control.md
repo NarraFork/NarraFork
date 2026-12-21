@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
+verified_at: 3ddc5b98f783e0e85925226bc3a081d86806dfdc
 ---
 # 运行与停止
 
@@ -80,6 +80,8 @@ verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 - 前端：`hooks/useNarrator.ts`（列表/分页/详情及文件树状态、回退预览等 hooks）、`lib/api/narrators.ts`（API 客户端）、`routes/narrators/`（`$narratorId`、`archived`、`index`、`workspace`）、`types/narrator.ts`（待决权限与异步提问类型）、`lib/agent-reference-store.ts`（按 WS 订阅的 agent 引用状态 unknown/unavailable/ready）、`hooks/useNarratorReadable.ts`（能否打开某会话，沿用 `useNarrator` 的请求与缓存）。
 - 会话路由可按 ID 并行预加载历史尾页；详情可用并确定进入会话界面（而非 Bot 聊天页）后，才启用徽标和终端权限共用的 `ui-summary`，避免首连取消尚无消费者的读取。权限未知仍不开放终端。
 - 测试：`server/services/__tests__/narrator-session-loop.test.ts`、`narrator-executor.test.ts`。
+
+- 删除会话不删除产物。`narrator-purge.ts` 在终删前按来源和根索引分批断开产物，断根时固化最后的所有者（允许无主）。当前展示永久消失时撤回依赖它的未答画布问题；有同一资源的新展示或已经作答时不撤回。转让所有权不能更新墓碑。
 
 ## 改它时
 - 新增 `narrators.status` 取值：`server/db/schema.ts` 枚举、`frontend/types/narrator.ts`、状态广播与前端筛选都要同步；改 schema 另须按 CLAUDE.md 生成迁移并核对 `data-portability` 导入导出。

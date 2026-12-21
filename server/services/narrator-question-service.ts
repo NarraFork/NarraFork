@@ -345,7 +345,12 @@ function coerceAnnotations(value: unknown): Record<string, AsyncQuestionAnnotati
 function toRecord(
 	row: Omit<
 		QuestionRow,
-		"executionPrincipalJson" | "assignedUserId" | "assignmentVersion" | "submissionId"
+		| "executionPrincipalJson"
+		| "assignedUserId"
+		| "assignmentVersion"
+		| "submissionId"
+		| "canvasId"
+		| "canvasToolCallId"
 	>,
 ): AsyncQuestionRecord {
 	const request = row.origin === "input_request";
@@ -356,7 +361,7 @@ function toRecord(
 		toolCallId: row.toolCallId,
 		toolUseId: row.toolUseId,
 		questions: request
-			? [{ id: "form", header: typeof title === "string" ? title : "GenUI" }]
+			? [{ id: "form", header: typeof title === "string" ? title : "Form" }]
 			: coerceDefinitions(row.questionsJson, true),
 		context: row.context ?? null,
 		resolution: row.resolutionJson ?? null,
@@ -1793,6 +1798,8 @@ async function decideAsyncQuestion(
 }
 
 interface InputClaim {
+	canvasId: string | null;
+	canvasToolCallId: string | null;
 	assignmentVersion: number;
 	submissionId: string;
 	answer: { message: string; fields: Record<string, unknown> } | null;
@@ -1803,7 +1810,7 @@ interface InputClaim {
 export function commitInputRequest(
 	row: QuestionRow,
 	args: { userId: string; locale?: Locale; signal?: AbortSignal },
-	claim: InputClaim,
+	claim: Omit<InputClaim, "canvasId" | "canvasToolCallId">,
 ) {
 	if (row.origin !== "input_request" || row.status !== "open") throw new RuntimeReadConflictError();
 	return commitQuestionDecision(
@@ -1813,7 +1820,7 @@ export function commitInputRequest(
 		null,
 		args,
 		narratorSurfaceReadOptions(args),
-		claim,
+		{ ...claim, canvasId: row.canvasId, canvasToolCallId: row.canvasToolCallId },
 	);
 }
 
@@ -1870,6 +1877,9 @@ async function commitQuestionDecision(
 										eq(narratorQuestions.assignedUserId, args.userId ?? ""),
 										eq(narratorQuestions.assignmentVersion, claim.assignmentVersion),
 										eq(narratorQuestions.toolCallId, existing.toolCallId),
+										eq(narratorQuestions.toolUseId, existing.toolUseId),
+										sql`${narratorQuestions.canvasId} is ${claim.canvasId}`,
+										sql`${narratorQuestions.canvasToolCallId} is ${claim.canvasToolCallId}`,
 									)
 								: undefined,
 						),

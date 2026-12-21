@@ -2017,6 +2017,20 @@
       "when": 1797771743035,
       "tag": "0287_worktree_retirements",
       "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "6",
+      "when": 1797832743886,
+      "tag": "0288_canvas_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 289,
+      "version": "6",
+      "when": 1797849111554,
+      "tag": "0289_canvas_resource_identity",
+      "breakpoints": true
     }
   ]
 }

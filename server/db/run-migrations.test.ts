@@ -908,6 +908,51 @@ describe("destructive migration statement-level error tolerance", () => {
 		return rowCount(database, "__drizzle_migrations");
 	}
 
+	test("canvas identity migration preserves published versions, fixed shares and legacy questions", () => {
+		sqlite = new Database(":memory:");
+		sqlite.exec(`PRAGMA foreign_keys=ON;
+			CREATE TABLE narrators (id text primary key);
+			CREATE TABLE users (id text primary key);
+			CREATE TABLE narrator_questions (id text primary key, status text);`);
+		const migrate = (tag: string) =>
+			applyPendingMigrationsByHash(
+				sqlite as Database,
+				migrationsFolderWith(
+					tag,
+					readFileSync(join(import.meta.dir, "../../drizzle", `${tag}.sql`), "utf8"),
+				),
+			);
+		migrate("0288_canvas_artifacts");
+		sqlite.exec(`INSERT INTO artifacts (id,resource_key,owner_user_id,creator_id,title,description,usage,format,revision,source_hash,created_at,updated_at) VALUES ('resource','key','owner','creator','title','','long_term','canvas','latest','hash','t','t');
+			INSERT INTO artifact_shares (id,artifact_id,token_hash,created_by,revision,created_at) VALUES ('fixed','resource','token','owner','pinned','t');
+			INSERT INTO artifact_chunks VALUES ('resource','pinned','content',0,'bytes','t');
+			INSERT INTO narrator_questions VALUES ('q0','open','old-display');`);
+		migrate("0289_canvas_resource_identity");
+		expect(sqlite.query("pragma foreign_keys").get()).toEqual({ foreign_keys: 1 });
+		expect(sqlite.query("pragma foreign_key_check").all()).toEqual([]);
+		expect(
+			sqlite
+				.query(
+					`select a.id, a.revision, a.owner_user_id, c.data from artifacts a join artifact_shares s on s.artifact_id=a.id join artifact_chunks c on c.artifact_id=s.artifact_id and c.revision=s.revision where s.id='fixed'`,
+				)
+				.get(),
+		).toEqual({ id: "resource", revision: "latest", owner_user_id: "owner", data: "bytes" });
+		expect(
+			sqlite
+				.query("select canvas_id, canvas_tool_call_id from narrator_questions where id='q0'")
+				.get(),
+		).toEqual({ canvas_id: null, canvas_tool_call_id: "old-display" });
+		sqlite.run("update artifacts set owner_user_id=null");
+		sqlite.run("update narrator_questions set canvas_id='resource' where id='q0'");
+		const add = sqlite.prepare(
+			"insert into narrator_questions values ('q1', 'open', 'new-display', 'resource')",
+		);
+		expect(() => add.run()).toThrow("UNIQUE constraint failed");
+		sqlite.run("update narrator_questions set status='answered' where id='q0'");
+		add.run();
+		expect(rowCount(sqlite, "narrator_questions")).toBe(2);
+	});
+
 	test("aborts a table rebuild when a non-DROP statement hits a missing table", () => {
 		sqlite = new Database(":memory:");
 		sqlite.run("CREATE TABLE x (id text PRIMARY KEY NOT NULL, payload text)");

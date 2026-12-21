@@ -11,6 +11,12 @@ anchors:
   - drizzle/0287_worktree_retirements.sql
   - drizzle/meta/0287_snapshot.json
   - drizzle-postgres/0104_worktree_retirements.sql
+  - drizzle/0288_canvas_artifacts.sql
+  - drizzle/meta/0288_snapshot.json
+  - drizzle/0289_canvas_resource_identity.sql
+  - drizzle/meta/0289_snapshot.json
+  - drizzle-postgres/0105_canvas_artifacts.sql
+  - drizzle-postgres/0106_canvas_resource_identity.sql
   - scripts/generate-sqlite-migrations.ts
   - scripts/postgres-migrations.ts
   - drizzle-postgres/meta/
@@ -50,7 +56,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -63,6 +69,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - PG schema 不要直接对正式目录跑裸 drizzle-kit；`drizzle.pg.config.ts` 指向隔离副本（`resolvePgSchemaPath` / `resolvePgStageOut`）。
 - SQLite `0287_worktree_retirements`、PG `0104_worktree_retirements` 仅新增工作树退役表和路径、项目、仓库索引，不回填旧的 `unknown` 状态，也不从历史创建回执推导已丢失的关联。退役记录跨进程重启保留，不随 ZIP 导入导出。
 - GenUI 异步表单随 SQLite `0286_gen_ui_input_requests` 和 PG `0103_gen_ui_input_requests` 给 `narrator_questions` 追加三列。旧行不改 origin，无需回填。生成 PG 增量前先运行 `bun scripts/generate-postgres-schema.ts`，否则可能得到无变更。双库结构同步不等于 PG 已支持该业务。
+- SQLite `0288` / PG `0105` 建立产物、版本块和分享表，SQLite `0289` / PG `0106` 新增可空 `canvas_id` 及 open 唯一索引，保留旧展示绑定。SQLite 重建 `artifacts` 使无主可表示为 NULL；`run-migrations.test.ts` 用真实两份增量验证保留旧待答、固定分享和快照块。
 - 运行时：`server/db/migrate.ts` 按后端选择——PG 走 `runPostgresMigrationsOnce`，SQLite 走 `run-migrations.ts:runMigrations`。SQLite 分支经 `openOfflineDatabase` 打开主库：运行中的服务持有实例锁时以退出码 1 拒绝迁移，迁移期间自己持锁（`db/offline-connection.ts`）。源码运行且 `./drizzle` 存在时读文件系统；编译后的二进制只用随构建内嵌的迁移数据（`server/generated/embedded-migrations-data`），没有有效内嵌数据则拒绝启动（`resolveMigrationsFolder`）。
 - `run-migrations.ts` 还含大量针对历史库的修复和按 hash 补迁移逻辑（`applyPendingMigrationsByHash` 等），测试在 `run-migrations.test.ts`。
 - `scripts/check-sqlite-migration-assets.ts` 校验 SQLite 迁移资产（文件数、体积、journal 结构）。

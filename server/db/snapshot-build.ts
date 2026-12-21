@@ -8,7 +8,9 @@ import {
 	DB_SNAPSHOT_OUTPUT_ENV,
 	DB_SNAPSHOT_SOURCE_ENV,
 	DB_SNAPSHOT_WORKER_FLAG,
+	InvalidArtifactArchiveError,
 	type SnapshotBuildResult,
+	VALIDATE_ARTIFACTS,
 } from "./snapshot-protocol";
 
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
@@ -64,20 +66,26 @@ export function closeSnapshotBuilds(): Promise<void> {
 	return owner.closing;
 }
 
-/** Never copies/compacts on the HTTP thread, including when creation or shutdown fails. */
-export async function buildSnapshotInSubprocess(input: {
+type SnapshotJob = {
 	sourcePath: string;
-	outputPath: string;
-	requests: boolean;
-	sessions: boolean;
 	timeoutMs?: number;
 	signal?: AbortSignal;
-}): Promise<void> {
-	const kinds = [input.requests ? "requests" : "", input.sessions ? "sessions" : ""]
-		.filter(Boolean)
-		.join(",");
+} & (
+	| { mode?: "build"; outputPath: string; requests: boolean; sessions: boolean }
+	| { mode: typeof VALIDATE_ARTIFACTS }
+);
+
+/** No export or import validation on the HTTP thread, even on creation or shutdown failures. */
+export async function buildSnapshotInSubprocess(input: SnapshotJob): Promise<void> {
+	const validating = input.mode === VALIDATE_ARTIFACTS;
+	const kinds = validating
+		? VALIDATE_ARTIFACTS
+		: [input.requests ? "requests" : "", input.sessions ? "sessions" : ""]
+				.filter(Boolean)
+				.join(",");
 	if (!kinds) throw new Error("snapshot requested with nothing selected");
-	const bytes = Buffer.byteLength(input.sourcePath) + Buffer.byteLength(input.outputPath);
+	const outputPath = validating ? "" : input.outputPath;
+	const bytes = Buffer.byteLength(input.sourcePath) + Buffer.byteLength(outputPath);
 	if (bytes > MAX_INPUT_BYTES) throw new Error("snapshot input limit exceeded");
 	// No prior total deadline: execution still receives its original complete phase budget.
 	const permit = await owner.queue.acquire({ deadlineAt: Infinity, bytes, signal: input.signal });
@@ -95,7 +103,7 @@ export async function buildSnapshotInSubprocess(input: {
 			env: {
 				...process.env,
 				[DB_SNAPSHOT_SOURCE_ENV]: input.sourcePath,
-				[DB_SNAPSHOT_OUTPUT_ENV]: input.outputPath,
+				[DB_SNAPSHOT_OUTPUT_ENV]: outputPath,
 				[DB_SNAPSHOT_KINDS_ENV]: kinds,
 			},
 			stdin: "ignore",
@@ -117,9 +125,11 @@ export async function buildSnapshotInSubprocess(input: {
 		} catch {
 			// Missing/truncated reports are not a successful empty snapshot.
 		}
-		if (exitCode !== 0 || report?.ok !== true)
+		if (validating && report?.artifactsValid === false)
+			throw new InvalidArtifactArchiveError(report.error);
+		if (exitCode !== 0 || report?.ok !== true || (validating && report.artifactsValid !== true))
 			throw new Error(
-				`snapshot builder failed (exit ${exitCode}): ${report?.error ?? "no report"}`,
+				`snapshot ${validating ? "validation" : "builder"} failed (exit ${exitCode}): ${report?.error ?? "no report"}`,
 			);
 	} finally {
 		clearTimeout(timer);

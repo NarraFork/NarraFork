@@ -34,6 +34,7 @@ import {
 	type LocalFileChangeRuntime,
 } from "./file-change-runtime";
 import { assertFileHistoryEnabledForDevice } from "./file-history-policy";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { assertNarratorAccess, type NarratorAclRow, type NarratorPrincipal } from "./narrator-acl";
 import { boundedStoredBody } from "./narrator-body-reads";
 import { resolveNarratorProjectId } from "./narrator-project";
@@ -825,6 +826,7 @@ export async function applyLocalRevertPlan(
 				!outcome.files.some((file) => file.status === "applied" || file.status === "unknown")
 			)
 				return;
+			if (outcome.historyResult?.canvasRequestsChanged) refresh(notifyHumanAttentionChanged);
 			if (outcome.historyResult?.affectedQuestionIds?.length) {
 				try {
 					const { notifyQuestionHistoryChanged } = await import("./narrator-question-service");

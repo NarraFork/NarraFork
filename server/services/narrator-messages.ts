@@ -114,6 +114,7 @@ import {
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { blockReadsEnabled } from "./narrator-block-scans";
 import {
 	assistantFlatText,
@@ -150,7 +151,10 @@ import {
 	updateRecipientMessageRef,
 } from "./narrator-persistence";
 import { attachPrefixHistorySource } from "./narrator-prefix-state";
-import { reconcileQuestionHistoryInTransaction } from "./narrator-question-history";
+import {
+	type QuestionHistoryResult,
+	reconcileQuestionHistoryInTransaction,
+} from "./narrator-question-history";
 import {
 	assertNoLazyChildrenForHistoryRewriteTx,
 	ensureRefsCoverMessage,
@@ -211,9 +215,11 @@ import { toolEditPreviewColumns } from "./tool-edit-preview";
 
 async function notifyQuestionHistoryAfterCommit(
 	narratorId: string,
-	questionIds: string[],
+	history?: QuestionHistoryResult,
 ): Promise<void> {
-	if (!questionIds.length) return;
+	if (history?.canvasRequestsChanged) notifyHumanAttentionChanged();
+	const questionIds = history?.affectedQuestionIds;
+	if (!questionIds?.length) return;
 	try {
 		const { notifyQuestionHistoryChanged } = await import("./narrator-question-service");
 		await notifyQuestionHistoryChanged(narratorId, questionIds);
@@ -1165,7 +1171,7 @@ async function deleteBlockSelection(
 	let removedRefMessageIds = planned.plans
 		.filter((plan) => plan.remaining.length === 0)
 		.map((plan) => plan.message.id);
-	let affectedQuestionIds: string[] = [];
+	let questionHistory: QuestionHistoryResult | undefined;
 	const mutate = (tx: MessageTx) => {
 		// Recheck refs, content, tool evidence and narrator version after async rollback.
 		// A drift rejects the whole transaction rather than following a moved index.
@@ -1176,13 +1182,16 @@ async function deleteBlockSelection(
 				"HISTORY_DELETE_STALE",
 			);
 		}
-		affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+		questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
 			deletedMessageIds: [...removedRefMessageIds, ...planned.derived.messageIds],
+			detachedDisplayMessages: planned.plans
+				.filter((plan) => plan.isShared && plan.remaining.length > 0)
+				.map((plan) => plan.message.id),
 			deletedToolBlocks: toolUses.filter(
 				(block): block is { messageId: string; toolUseId: string } =>
 					typeof block.toolUseId === "string",
 			),
-		}).affectedQuestionIds;
+		});
 		insertFileHistoryCheckpoints(tx, narratorId, planned.derived.checkpoints);
 		deleteOrphanedMessages(tx, planned.derived.messageIds);
 		for (const plan of planned.plans) {
@@ -1240,7 +1249,7 @@ async function deleteBlockSelection(
 		throw error;
 	}
 	if (snapshotRevert) snapshotRevert = { ...snapshotRevert, historyCommitted: true };
-	await notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds);
+	await notifyQuestionHistoryAfterCommit(narratorId, questionHistory);
 
 	// Persisted block edits must reach already-open narrators. Broadcast the exact
 	// post-COW message row; a refresh remains the source of truth, while this keeps
@@ -1746,13 +1755,16 @@ async function deleteMessageRange(
 		}
 	};
 	try {
-		let affectedQuestionIds: string[] = [];
+		let questionHistory: QuestionHistoryResult | undefined;
 		const apply = (tx: MessageTx, planned: ReturnType<typeof planMessageRangeDeletion>) => {
 			if (planned.refs.length === 0) return;
 			measureSync("questions", () => {
-				affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
-					deletedMessageIds: planned.refs.map((ref) => ref.messageId),
-				}).affectedQuestionIds;
+				questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+					deletedMessageIds: [
+						...planned.refs.map((ref) => ref.messageId),
+						...planned.derived.messageIds,
+					],
+				});
 			});
 			measureSync("checkpoints", () =>
 				insertFileHistoryCheckpoints(tx, narratorId, planned.checkpoints),
@@ -1855,7 +1867,7 @@ async function deleteMessageRange(
 			revertWarnings = result.warnings ?? [];
 		}
 		await measureAsync("questionNotifications", () =>
-			notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds),
+			notifyQuestionHistoryAfterCommit(narratorId, questionHistory),
 		);
 		// A removed Agent/Task card archives its subagent after the transaction commits.
 		if (planned.derived.subagentNarratorIds.length > 0) {

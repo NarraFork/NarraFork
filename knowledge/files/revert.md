@@ -23,6 +23,8 @@ anchors:
   - server/services/revert-plan-service.ts
   - server/services/revert-selection-service.ts
   - server/services/revert-history-commit.ts
+  - server/services/narrator-question-history.ts
+  - server/services/__tests__/canvas-question-history.test.ts
   - server/services/revert-mutation-journal.ts
   - server/services/revert-blockers.ts
   - server/services/narrator-scoped-revert.ts
@@ -42,7 +44,7 @@ anchors:
   - server/services/revert-transaction-worker-protocol.ts
   - server/services/revert-transaction-worker.ts
 status: draft
-verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
+verified_at: be342a3f801702afb1b6aba8d8192b3f450d027d
 ---
 # 回退与文件历史
 
@@ -69,6 +71,8 @@ verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
 - `revert-planner-local-access.ts`、`revert-plan-service.ts`：预览与计划持久化。
 - `revert-transaction-service.ts`：事务执行；`revert-transaction-worker.ts` 在 Worker 里校验清单。
 - `revert-history-commit.ts`：历史提交；`file-change-local-restore.ts`：单文件恢复。
+- GenUI 有持久提问记录且没有文件操作日志时是只读调用。普通消息截断和固定回退都先释放本批删掉的提问，再按提问写入顺序从新到旧尝试重开失去末条答复的幸存提问。已有 open 的画布不会被挤占；原展示已不可访问的判定只用已删除的来源、丢失的工具／输出／原始引用，不把归档或临时权限变化当删除。
+- 删除展示块、失去原执行会话的消息引用（含 COW）或清理来源会话时，只撤回依赖当前展示的 open 待答，保留已答记录。固定回退准备时冻结依赖集合，提交时复核成员数与请求／展示配对；跨会话变更在提交后只发送无数据的 `human_attention:changed`。
 
 ## 改它时
 - 加或改回退动作：`shared/file-change-protocol.ts` 的动作/选择器类型、`narrator-scoped-revert.ts`（选择）、`revert-plan-service.ts`（计划）、`revert-transaction-service.ts:verifyEntrypoint`（动作与落库 operation 必须一致，否则 `ACTION_MISMATCH`）、`revert-history-commit.ts` 与前端 `revert-result.ts` 一起改。

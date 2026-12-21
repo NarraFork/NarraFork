@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSnapshotInSubprocess, closeSnapshotBuilds } from "./snapshot-build";
-import { SNAPSHOT_TABLES } from "./snapshot-protocol";
+import { SNAPSHOT_TABLES, VALIDATE_ARTIFACTS } from "./snapshot-protocol";
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 const paths: string[] = [];
@@ -12,6 +12,7 @@ afterEach(async () => {
 	for (const path of paths.splice(0)) await rm(path, { recursive: true, force: true });
 });
 
+const checkArtifacts = { mode: VALIDATE_ARTIFACTS, sourcePath: "/archive.sqlite" } as const;
 const input = {
 	sourcePath: "/source.sqlite",
 	outputPath: "/snapshot.sqlite",
@@ -56,6 +57,7 @@ describe("dedicated snapshot process", () => {
 		});
 		try {
 			await expect(buildSnapshotInSubprocess(input)).rejects.toThrow("spawn denied");
+			await expect(buildSnapshotInSubprocess(checkArtifacts)).rejects.toThrow("spawn denied");
 		} finally {
 			spawn.mockRestore();
 		}
@@ -68,6 +70,7 @@ describe("dedicated snapshot process", () => {
 		);
 		try {
 			await expect(buildSnapshotInSubprocess(input)).rejects.toThrow("no report");
+			await expect(buildSnapshotInSubprocess(checkArtifacts)).rejects.toThrow("no report");
 		} finally {
 			noReport.mockRestore();
 		}
@@ -92,9 +95,12 @@ describe("dedicated snapshot process", () => {
 			await expect(buildSnapshotInSubprocess({ ...input, timeoutMs: 100 })).rejects.toThrow(
 				"stopped",
 			);
+			await expect(
+				buildSnapshotInSubprocess({ ...checkArtifacts, timeoutMs: 100 }),
+			).rejects.toThrow("stopped");
 			mode = "overflow";
 			await expect(buildSnapshotInSubprocess(input)).rejects.toThrow("stopped");
-			expect(procs).toHaveLength(2);
+			expect(procs).toHaveLength(3);
 			for (const proc of procs) expect(await proc.exited).not.toBe(0);
 		} finally {
 			spawn.mockRestore();
@@ -144,9 +150,11 @@ describe("dedicated snapshot process", () => {
 			await closing;
 			expect(closed).toBe(true);
 			expect((await Promise.allSettled(jobs)).every((job) => job.status === "rejected")).toBe(true);
-			await expect(buildSnapshotInSubprocess(input)).rejects.toMatchObject({
-				code: "TASK_QUEUE_CLOSED",
-			});
+			for (const job of [input, checkArtifacts]) {
+				await expect(buildSnapshotInSubprocess(job)).rejects.toMatchObject({
+					code: "TASK_QUEUE_CLOSED",
+				});
+			}
 		} finally {
 			spawn.mockRestore();
 		}

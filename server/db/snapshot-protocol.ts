@@ -1,13 +1,15 @@
-// 导出快照构建子进程的协议：flag、环境变量、表清单。
+// 快照构建与导入校验子进程的协议：flag、环境变量、表清单。
 //
 // 与 integrity-protocol 同构：父进程按 flag 自 spawn，本进程只读源库、只写目标库，
-// 不导入任何应用模块，因此不会打开主库的写连接、也不会拿实例锁。
+// 仅依赖纯校验逻辑，不加载业务运行时，不打开主库写连接，也不拿实例锁。
 
 export const DB_SNAPSHOT_WORKER_FLAG = "--narrafork-db-snapshot";
 export const DB_SNAPSHOT_SOURCE_ENV = "NARRAFORK_SNAPSHOT_SOURCE";
 export const DB_SNAPSHOT_OUTPUT_ENV = "NARRAFORK_SNAPSHOT_OUTPUT";
-/** `requests,sessions` 的子集；缺省表示两类都要。 */
+/** `requests,sessions` 的子集，或导入时的只读产物检查。 */
 export const DB_SNAPSHOT_KINDS_ENV = "NARRAFORK_SNAPSHOT_KINDS";
+export const VALIDATE_ARTIFACTS = "validate-artifacts";
+export class InvalidArtifactArchiveError extends Error {}
 
 /**
  * 导入会读的表（外加 settings 里的 providers）。快照只带它们。
@@ -27,6 +29,9 @@ export const SNAPSHOT_TABLES = {
 		"narrator_communication_peers",
 		// Durable task/receipt history travels with both endpoints, not with the live inbox.
 		"agent_message_tasks",
+		// Only the current delivery is portable; recipients, link grants and pinned copies stay local.
+		"artifacts",
+		"artifact_chunks",
 		"narrator_messages",
 		"narrator_message_refs",
 		"narrator_tool_calls",
@@ -69,4 +74,6 @@ export const PORTABLE_OPEN_FORM_SQL = `
 export interface SnapshotBuildResult {
 	ok: boolean;
 	error?: string;
+	/** Only a completed read-only check may report valid or invalid artifact data. */
+	artifactsValid?: boolean;
 }

@@ -39,7 +39,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 表结构与 Drizzle
 
@@ -78,6 +78,8 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - `server/db/relations.ts`：Drizzle relations（只覆盖部分表）。
 - `server/db/index.ts`：启动序列与后端选择（SQLite 或 PG）。
 - `server/db/connection.ts`、`ensure-columns.ts`：连接参数与补列。
+
+- `artifacts.id` 是交付文件和画布的永久 ID，`resource_key` 是发布位置的唯一查找键，`revision` 定位快照，`source_hash` 标识实际内容。脱离来源后 `owner_user_id` 允许为 NULL，不能用创建者补齐。`narrator_questions.canvas_id` 的部分唯一索引限制每个画布只有一条 open；旧 `canvas_tool_call_id` 仍作历史来源证据，不能将它或提问调用的 `tool_call_id` 当作永久画布 ID。
 
 ## 改它时
 - 加表或加列：只改 `schema.ts`，其余按上面「加一个字段的步骤」；迁移文件、`postgres-schema.ts` 都是生成物，不手改。
