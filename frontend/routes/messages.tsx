@@ -15,9 +15,10 @@
 import { ActionIcon, Box, Button, Text } from "@mantine/core";
 import { IconArrowLeft, IconRobot } from "@tabler/icons-react";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CHAT_HEADER_HEIGHT } from "../components/chat/chat-header";
+import { navigateToChatRoom } from "../components/chat/chat-room-navigation";
 import { ChatRoomList } from "../components/chat/ChatRoomList";
 import { ChatRoomView } from "../components/chat/ChatRoomView";
 import { NewDmModal } from "../components/chat/NewDmModal";
@@ -48,17 +49,6 @@ function MessagesPage() {
 	const { data: rooms, isLoading } = useChatRooms();
 	const openDm = useOpenChatDm();
 	const [pickerOpen, setPickerOpen] = useState(false);
-
-	const selectRoom = useCallback(
-		(roomId: string) => {
-			navigate({
-				to: "/messages",
-				search: { room: roomId },
-				state: activeRoomId ? undefined : { chatRoomFromList: true },
-			});
-		},
-		[activeRoomId, navigate],
-	);
 
 	function backToConversations() {
 		if (router.state.location.state.chatRoomFromList && router.history.canGoBack()) {
@@ -114,7 +104,7 @@ function MessagesPage() {
 					<ChatRoomList
 						rooms={rooms ?? []}
 						activeRoomId={activeRoomId ?? null}
-						onSelect={(room) => selectRoom(room.id)}
+						onSelect={(room) => navigateToChatRoom(router, room.id)}
 						onNewConversation={() => setPickerOpen(true)}
 						isLoading={isLoading}
 						titlebarCandidate
@@ -203,7 +193,7 @@ function MessagesPage() {
 					openDm.mutate(user.id, {
 						onSuccess: (room) => {
 							setPickerOpen(false);
-							selectRoom(room.id);
+							navigateToChatRoom(router, room.id);
 						},
 					});
 				}}

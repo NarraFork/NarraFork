@@ -388,6 +388,23 @@ test("phone messages: the list and room each get the full width, including direc
 	}
 }, 30_000);
 
+test("desktop messages: selecting the open room again preserves one Back to the list", async () => {
+	const { page, errors } = await openAt("/messages", false);
+	const empty = '[data-testid="messages-empty-header"]';
+	const row = 'main [role="button"][tabindex="0"]';
+	try {
+		await page.waitForSelector(row, { visible: true });
+		await page.click(row);
+		await page.waitForSelector(empty, { hidden: true });
+		await page.click(row);
+		await call(page, (f) => f.back());
+		await page.waitForSelector(empty, { visible: true, timeout: 5000 });
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
+
 test("phone messages: room round trips do not add duplicate list entries", async () => {
 	const { page, errors } = await openAt(
 		"/messages?room=room-1",
