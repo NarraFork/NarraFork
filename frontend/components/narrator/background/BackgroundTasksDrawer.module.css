@@ -8,11 +8,12 @@
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	grid-template-areas: "identity summary actions";
 	align-items: start;
-	gap: var(--mantine-spacing-xs);
+	gap: var(--nf-space-2, 4px) var(--nf-space-3, 8px);
 }
 
 .identity {
 	grid-area: identity;
+	min-height: 1.25rem;
 }
 
 /* SVGs and controls must keep their intrinsic size, even in a narrow dock. */
@@ -28,22 +29,33 @@
 
 .summary {
 	grid-area: summary;
+	color: var(--mantine-color-bright);
 	min-width: 0;
 	max-width: 100%;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 
+code.summary {
+	font-family: var(--mantine-font-family-monospace);
+	font-size: 0.8125rem;
+	line-height: var(--mantine-line-height-sm);
+}
+
 .preview {
 	overflow-wrap: anywhere;
 }
 
-/* Use the panel width, not the viewport: desktop dock columns can be narrow too. */
+.rows > * + * {
+	border-block-start: 1px solid var(--paper-border-color);
+}
+
+/* In a narrow dock, lead with the title and give long commands the full row. */
 @container (max-width: 30rem) {
 	.header {
 		grid-template-columns: auto minmax(0, 1fr);
 		grid-template-areas:
-			"identity actions"
-			"summary summary";
+			"summary summary"
+			"identity actions";
 	}
 }

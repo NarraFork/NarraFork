@@ -59,6 +59,7 @@ import {
 	sealProviderTransferItems,
 	withoutKeys,
 } from "@server/services/data-portability-keys";
+import { resetExecutionPlanCompaction } from "@server/services/execution-plan-compaction";
 import {
 	GenUiRequestValidationError,
 	validateGenUiRequestDefinition,
@@ -1901,6 +1902,8 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludeNarrators: excludedNarrators,
 				});
 				copyImportedToolOutputs(attachName, baselines.get("narrator_tool_calls") ?? 0);
+				// An archive from before the compact form brings full execution targets; walk again.
+				resetExecutionPlanCompaction(sqlite);
 				copyTable(attachName, "narrator_blocks", { excludeNarrators: excludedNarrators });
 				copyTable(attachName, "recent_tab_archive_marks", {
 					excludeNarrators: excludedNarrators,

@@ -474,6 +474,7 @@ export function AuthenticatedLayout() {
 				<AppShell.Main
 					id={APP_SHELL_MAIN_ID}
 					className={APP_SHELL_MAIN_CLASSNAME}
+					data-dashboard={pathname === "/" || undefined}
 					style={{ paddingBottom: APP_SHELL_MAIN_PADDING_BOTTOM }}
 				>
 					{/* Phones: the drawer's menu button for pages whose title row has none. */}

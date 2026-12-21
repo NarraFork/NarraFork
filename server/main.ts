@@ -189,6 +189,10 @@ import { migrateAggregationsOnStartup } from "./services/aggregation-migration-s
 import { initChatNotify } from "./services/chat-notify";
 import { initDeviceConnectionService } from "./services/device-connection-service";
 import { initDeviceTransferService } from "./services/device-transfer-service";
+import {
+	startExecutionPlanCompaction,
+	stopExecutionPlanCompaction,
+} from "./services/execution-plan-compaction";
 import { backfillIntegrationResourceBindingsOnStartup } from "./services/integration-resource-binding-service";
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
@@ -1636,6 +1640,10 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// One-time background walk that moves narrator prompts/context snapshots from the legacy
 		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
 		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
+		// One-time background walk that stores old tool calls' execution targets in the compact
+		// form (the primary target as a marker the flat columns expand); sharded, resumable,
+		// SQLite only.
+		if (httpLifecycle.accepting) startExecutionPlanCompaction();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2080,6 +2088,7 @@ async function performGracefulShutdown(
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
 		const tableRetentionStop = stopTableRetentionMaintenance();
 		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
+		const executionPlanCompactionStop = stopExecutionPlanCompaction();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2099,6 +2108,7 @@ async function performGracefulShutdown(
 			notificationMaintenanceStop,
 			tableRetentionStop,
 			narratorContextBlobsStop,
+			executionPlanCompactionStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});
