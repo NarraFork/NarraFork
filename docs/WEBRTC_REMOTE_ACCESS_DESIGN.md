@@ -273,7 +273,7 @@ M2 已有接点：
 | 性能 | 慢消费者、丢包、大流与聊天并发、辅助进程故障，不阻塞业务主线程；记录内存/队列/事件循环延迟 |
 | 回归 | 本地 HTTP/WS、权限、续期、SSE、上传、分享等既有测试继续通过 |
 
-Bun 子集测试使用 `bun test --isolate`；静态检查 `bunx tsgo --noEmit`、对修改文件执行 Biome 并确认实际检查文件数；Go 使用 go test 和 race 检查，浏览器需真实启动。真实 NAT 结果不由本机 loopback 或 fixture 替代。所有测试使用隔离数据目录，不重启承载当前会话的 NarraFork。
+Bun 子集测试使用 `bun test --isolate`；静态检查 `bun run typecheck`、`bun run check` 并确认实际检查文件数；Go 使用 go test 和 race 检查，浏览器需真实启动。真实 NAT 结果不由本机 loopback 或 fixture 替代。所有测试使用隔离数据目录，不重启承载当前会话的 NarraFork。
 
 ## 15. 规范与代码依据
 

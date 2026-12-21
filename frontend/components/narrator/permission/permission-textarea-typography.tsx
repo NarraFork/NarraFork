@@ -18,8 +18,8 @@
  */
 import { getTypographyRevision, onTypographyChange } from "@shared/pretext-layout/typography";
 import {
-	type CSSProperties,
 	createContext,
+	type CSSProperties,
 	type ReactNode,
 	useContext,
 	useSyncExternalStore,

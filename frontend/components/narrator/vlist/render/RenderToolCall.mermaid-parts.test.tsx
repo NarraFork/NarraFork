@@ -19,10 +19,10 @@ import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-	MermaidViewMemory,
-	MermaidViewRowScopeContext,
 	mermaidBodyScope,
 	mermaidViewId,
+	MermaidViewMemory,
+	MermaidViewRowScopeContext,
 } from "../../markdown/mermaid-view-state";
 import { installCanvasStub } from "../measure/test-canvas-stub";
 

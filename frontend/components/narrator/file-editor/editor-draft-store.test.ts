@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { IDBObjectStore as FakeObjectStore, IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange, IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
 import {
 	draftEditable,
 	EDITOR_DRAFT_LIMITS,
@@ -315,24 +315,24 @@ test("a failed publish transaction leaves the old checkpoint fully readable", as
 	await expect(store.write(input("realm-a", 2), body)).rejects.toThrow("quota");
 	expect(await (await store.read(old, scope.recoveryKey)).text()).toBe("hello");
 });
-test.each([
-	"missing",
-	"corrupt",
-] as const)("%s chunks are rejected, not installed", async (mode) => {
-	const row = await write();
-	await mutate("test-drafts", (db) => {
-		const tx = db.transaction("chunks", "readwrite");
-		if (mode === "missing") tx.objectStore("chunks").delete([row.generation, 0]);
-		else
-			tx.objectStore("chunks").put({
-				generation: row.generation,
-				seq: 0,
-				bytes: new TextEncoder().encode("wrong"),
-			});
-		return tx;
-	});
-	await expect(store.read(row, scope.recoveryKey)).rejects.toThrow("EDITOR_DRAFT_CORRUPT");
-});
+test.each(["missing", "corrupt"] as const)(
+	"%s chunks are rejected, not installed",
+	async (mode) => {
+		const row = await write();
+		await mutate("test-drafts", (db) => {
+			const tx = db.transaction("chunks", "readwrite");
+			if (mode === "missing") tx.objectStore("chunks").delete([row.generation, 0]);
+			else
+				tx.objectStore("chunks").put({
+					generation: row.generation,
+					seq: 0,
+					bytes: new TextEncoder().encode("wrong"),
+				});
+			return tx;
+		});
+		await expect(store.read(row, scope.recoveryKey)).rejects.toThrow("EDITOR_DRAFT_CORRUPT");
+	},
+);
 test("unavailable IndexedDB reports failure without synchronous constructor failure", async () => {
 	const unavailable = new EditorDraftStore(() => {
 		throw new Error("disabled");

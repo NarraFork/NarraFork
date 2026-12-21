@@ -6,12 +6,7 @@
  * `../profile`, which derives values and is never stored or converted back.
  */
 export type JSONValue =
-	| null
-	| boolean
-	| number
-	| string
-	| JSONValue[]
-	| { [key: string]: JSONValue };
+	null | boolean | number | string | JSONValue[] | { [key: string]: JSONValue };
 export type RawMetadata = { [key: string]: JSONValue };
 
 export interface MetadataSource {

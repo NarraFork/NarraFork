@@ -36,8 +36,6 @@ for (const { value: protocol } of CUSTOM_API_PROTOCOL_OPTIONS) {
 								hiddenModels={new Set()}
 								onToggleHidden={() => {}}
 								onBatchToggleHidden={() => {}}
-								modelProtocols={{ "test:model": "completions-compatible" }}
-								onModelProtocolChange={() => {}}
 								customModels={[]}
 								onCustomModelsChange={() => {}}
 							/>

@@ -54,7 +54,7 @@ export function TokenDanceRecoveryHost() {
 		}
 		previousConnection.current = fingerprint;
 	}, [fingerprint]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Actor changes invalidate all recovery state.
+	// Actor changes invalidate all recovery state.
 	useEffect(() => {
 		setDetail(null);
 		setGeneration(undefined);

@@ -13,8 +13,8 @@ import {
 	OUTLINE_LIMITS,
 	OUTLINE_PENDING_LIMITS,
 	type OutlinePendingDeciderJson,
-	type OutlineTaskLockJson,
 	outlinePendingLabel,
+	type OutlineTaskLockJson,
 } from "./model";
 import type { OutlinePendingRow, OutlineSpaceRow, OutlineStore } from "./store/port";
 import type { OutlineOp, OutlineOpResult, OutlinePendingOutcome, OutlineWriteInput } from "./write";

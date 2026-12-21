@@ -21,11 +21,11 @@ import * as pool from "../../lib/db-worker/pool";
 import { AppError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
 import { knowledgeRoutes } from "../../routes/knowledge";
-import { sqliteKnowledgeReadStore } from "../knowledge/sqlite-read-store";
 import { knowledgeAcl, type Principal } from "../knowledge-acl";
 import { knowledgeBranchService } from "../knowledge-branch-service";
 import { knowledgeLinkService } from "../knowledge-link-service";
 import { knowledgeService } from "../knowledge-service";
+import { sqliteKnowledgeReadStore } from "../knowledge/sqlite-read-store";
 import { captureWorkerRejection, captureWorkerRejectionThrower } from "./narrator-worker-fixture";
 
 const TAG = `vc-${Date.now()}`;

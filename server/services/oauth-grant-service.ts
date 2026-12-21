@@ -27,9 +27,9 @@ import { OAUTH_SUPPORTED_SCOPES, type OAuthScope } from "../lib/oauth-provider";
 import { integrationAuditService } from "./integration-audit-service";
 import { emitIntegrationAuthorityInvalidation } from "./integration-authority-invalidation";
 import {
+	integrationAuthorityService,
 	type IntegrationAuthoritySnapshot,
 	type IntegrationCapabilityGrantInput,
-	integrationAuthorityService,
 } from "./integration-authority-service";
 import { integrationResourceBindingService } from "./integration-resource-binding-service";
 import {

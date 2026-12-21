@@ -56,6 +56,14 @@ describe("GenUI file execution routing", () => {
 		});
 	});
 
+	test("a request has render's workspace read routing, not file creation or execution", () => {
+		const input = { action: "request", title: "Ask", context: "Why", source: "<Stack/>" };
+		expect(resolveTarget(input)).toEqual(resolveTarget({ action: "render", source: input.source }));
+		for (const permMode of ["readOnly", "default", "acceptEdits"]) {
+			expect(resolvePermissionDecision({ toolName: "GenUI", input, cwd, permMode })).toBe("allow");
+		}
+	});
+
 	test("inspection is an execution/write operation, not an exempt UI read", () => {
 		const input = { action: "inspect", toolUseId: "use", toolCallId: "call" };
 		expect(resolveTarget(input)).toMatchObject({ operation: "write", deviceId: "local" });

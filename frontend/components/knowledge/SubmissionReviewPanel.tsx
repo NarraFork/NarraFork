@@ -70,7 +70,7 @@ function ConflictResolver({ submission }: { submission: KnowledgeSubmissionDetai
 				value={resolved}
 				onChange={setResolved}
 				savedValue={submission.proposedContent}
-				baseline={submission.currentMainContent}
+				baseline={submission.diff === null ? null : submission.currentMainContent}
 				baselineLabel={t("resolvedVsMain")}
 				onSave={resolved.trim() ? submitResolve : undefined}
 				saving={resolveMut.isPending}

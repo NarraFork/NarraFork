@@ -8,6 +8,7 @@ anchors:
   - server/services/device-connection-service.ts
   - server/lib/tool-execution-target-projection.ts
   - server/lib/tool-execution-plan-storage.ts
+  - server/services/execution-plan-compaction.ts
 keywords:
   - ExecutionBackend
   - executionBackend
@@ -28,7 +29,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 执行后端
 
@@ -41,6 +42,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
 - 执行器还从宿主 `AgentConfig` 把 `turnId` / `rootTurnId` 复制到 `ToolContext`，不读取模型工具入参；`Agent` 将它们作为 `parentTurnId` / `rootTurnId` 交给 `runSubagent`，用于持久化委派血缘，见[子代理](subagents.md)。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
+- `Team cleanup` 不通过设备参数路由。权限服务用工作项的实际登记路径构建本机 `ExecutionTargetContext`，与 `RemoveWorktree` 一样按本机作用域的规则校验；两者只从最终票据获得 `worktreeRemovalAuthorization`，见[审批流程](../security/tool-permissions/flow.md)。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
 - 路径语义：`TargetPathSemantics` 按目标的路径风格（`posix` / `windows` / `spec`）做纯词法操作（resolve、dirname、relative、contains、identityKey 等），与 NarraFork 宿主 OS 无关；Windows 风格比较不区分大小写。规范文件系统身份另由后端的 `resolvePathIdentity` 解析；本机实现（含 Bun 在 POSIX 上处理反斜杠文件名的逐段解析）在 `local-path-identity.ts`，不依赖后端与设置模块，git 当前基线 Worker 直接用它。工具应用 `backend.paths` 或 `path-resolve.ts` 的包装，不自行写宿主路径逻辑。
 - 远程后端的默认工作目录：`toolBaseCwd` 取设备默认目录；`bindSessionWorkspaceCwd` 只在上下文属于同一设备且路径对该设备是绝对路径时，才把会话自己的目录绑到后端上，避免 Windows 上下文的路径变成 POSIX 设备的基准目录。
@@ -59,7 +61,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 - 测试：`execution/__tests__/registry.test.ts`、`path-semantics.test.ts`、`device-auth.test.ts`、`durable-service.test.ts`、`subagent-directory.test.ts`
 - 一致性用例（设计 §7.1）：`execution/__tests__/backend-consistency.cases.ts` 里的 fs、搜索、命令用例不认实现，`backend-consistency.local.test.ts` 在主 CI 里对 `LocalBackend` 跑，`backend-consistency.executor.integration.ts` 在 executor 工作流里对源码构建的本机执行器（经 `executorBackendFor(LOCAL_EXECUTOR_ENDPOINT_ID)` 拿到的 `ExecutorBackend`）跑。已知差异写在用例里：杀掉命令后 `ExecutorBackend` 的 `exited` 以 RPC aborted 拒绝、`LocalBackend` 正常返回；`conditionalWriteFileBytes` 只有 `ExecutorBackend` 有，暂无用例。Windows 上执行器的前台命令一律用 PowerShell，`LocalBackend` 会自己挑 shell（找得到 Git Bash 就用它），所以用例按 `shell` 选 POSIX 或 PowerShell 写法。新增能力或改动后端行为时，先往这里加用例。
 - `server/lib/tool-execution-target-projection.ts`：工具调用记录的执行目标有两份（结构化的 `executionTargetsJson` 计划，和更早的平铺列 `executionDeviceId`/`executionCwd`…），`toolCallWithExecutionTargets` 是把它们还原成 API 形状（`ApiExecutionTarget`）的唯一入口，按叙述者的消息视图与全局执行日志都走它，`selectionSource` 取 `explicit` / `session_default` / `local_default`。
-- `server/lib/tool-execution-plan-storage.ts`：`execution_targets_json` 里平铺列能原样描述的目标（主目标）存成标记字符串 `"row"`，计划的 kind、primaryKey、各端点的 key 和 operation 照存，写入方（`updateToolCallExecutionTarget` / `updateToolCallExecutionPlan`）用 `compactStoredExecutionTargets` 与同一次写入的平铺列比较，只有值里每个目标都和平铺列完全相同时才整体换成标记，只要还有一个别的目标（多端点计划的副目标）就整值原样存；读取方先用同一行的平铺列 `expandStoredExecutionTargets` 还原再解析（`toolCallWithExecutionTargets`、`reconstructToolExecutionTargets`、冻结比较都已这样做）。所以读这一列时必须同时读平铺列。没有这个模块的旧版本把标记当成“没有目标”，而且只在一个目标对象都不剩时才回落到平铺列，所以必须整值压缩：压缩后的值里没有目标对象，旧版本（降级或导入归档）读到的就是平铺列描述的同一个主目标。
+- `server/lib/tool-execution-plan-storage.ts`：`execution_targets_json` 里平铺列能原样描述的目标（主目标）存成标记字符串 `"row"`，计划的 kind、primaryKey、各端点的 key 和 operation 照存，写入方（`updateToolCallExecutionTarget` / `updateToolCallExecutionPlan`）用 `compactStoredExecutionTargets` 与同一次写入的平铺列比较，只有值里每个目标都和平铺列完全相同时才整体换成标记，只要还有一个别的目标（多端点计划的副目标）就整值原样存；读取方先用同一行的平铺列 `expandStoredExecutionTargets` 还原再解析（`toolCallWithExecutionTargets`、`reconstructToolExecutionTargets`、冻结比较都已这样做）。所以读这一列时必须同时读平铺列。没有这个模块的旧版本把标记当成“没有目标”，而且只在一个目标对象都不剩时才回落到平铺列，所以必须整值压缩：压缩后的值里没有目标对象，旧版本（降级或导入归档）读到的就是平铺列描述的同一个主目标。早于这一格式的行由 `server/services/execution-plan-compaction.ts` 在后台按 rowid 分片改写成精简格式（仅 SQLite，进度存在 `maintenance_jobs`，每行只在存的文本没被并发改过时才写；导入旧归档后从头再走一遍）。这一列不在任何触发器的监视列里，改写不会推进模型历史 revision，也不会排块同步。
 - 设备侧：`server/services/device-connection-service.ts` 把远程设备注册成后端并注入解析器；设备令牌互证见 `device-auth.ts`。
 
 ## 改它时

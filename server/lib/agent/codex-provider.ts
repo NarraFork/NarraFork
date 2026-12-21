@@ -1,19 +1,14 @@
 import { createHash } from "node:crypto";
-import type { NativeMediaInput } from "@shared/media-attachments";
-import { reportInputCharacters } from "./input-characters";
-import { rejectNativeMedia, storedMessageMedia } from "./native-media";
-import type { ToolLoadingTarget } from "./tool-loading";
-
-// Codex Provider — uses the centralized CodexManager for multi-account OAuth
-// Wraps OpenAIProvider with dynamic credential selection
-// Supports both HTTP (default) and Responses WebSocket modes
-
 import {
 	extractPolicyViolationCode,
 	isPolicyViolationCode,
 } from "@shared/agent-protocol/policy-violation";
+import type { NativeMediaInput } from "@shared/media-attachments";
 import { hasCredentialBoundReasoning } from "@shared/reasoning-credentials";
 import { isAgentTaskInvalidMessage } from "../codex-agent-identity";
+// Codex Provider — uses the centralized CodexManager for multi-account OAuth
+// Wraps OpenAIProvider with dynamic credential selection
+// Supports both HTTP (default) and Responses WebSocket modes
 import { type CallContext, type CodexCredential, getCodexManager } from "../codex-manager";
 import { codexFingerprintConfig, codexInstallationId, codexProxy } from "../codex-network";
 import { isUnauthorizedCodexUsageError } from "../codex-usage";
@@ -39,6 +34,8 @@ import {
 	shouldTreatCodexStreamEventAsYielded,
 	streamCodexResponsesWebSocket,
 } from "./codex-websocket";
+import { reportInputCharacters } from "./input-characters";
+import { rejectNativeMedia, storedMessageMedia } from "./native-media";
 import {
 	applyOpenAIChatOptions,
 	applyOpenAIModelMetadata,
@@ -48,9 +45,9 @@ import {
 	type OAIContentPart,
 	type OAIMessage,
 	OpenAIProvider,
-	type ResponsesFunctionCallOutputMessage,
 	requestPromptCacheKey,
 	resolveCodexRequestReasoningEffort,
+	type ResponsesFunctionCallOutputMessage,
 	stampReasoningSource,
 } from "./openai-provider";
 import type {
@@ -64,6 +61,7 @@ import type {
 	ParsedStreamEvent,
 	ProviderAdapter,
 } from "./provider";
+import type { ToolLoadingTarget } from "./tool-loading";
 import type { ResolvedToolDefinition } from "./types";
 import { orderUserContent } from "./user-content-order";
 
@@ -910,14 +908,13 @@ export class CodexProvider implements ProviderAdapter {
 		if ((params.content && params.content !== ".") || params.images?.length) {
 			if (params.images?.length) {
 				const text = params.content && params.content !== "." ? params.content : "";
-				const parts = orderUserContent(text, params.images, "after").map(
-					(part): OAIContentPart =>
-						part.type === "text"
-							? { type: "text", text: part.text }
-							: {
-									type: "image_url",
-									image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
-								},
+				const parts = orderUserContent(text, params.images, "after").map((part): OAIContentPart =>
+					part.type === "text"
+						? { type: "text", text: part.text }
+						: {
+								type: "image_url",
+								image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
+							},
 				);
 				messages.push({ role: "user", content: parts });
 			} else {

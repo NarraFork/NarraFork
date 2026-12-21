@@ -12,6 +12,7 @@ import {
 	checkModelCatalogUpdate,
 	getEffectiveModelCard,
 	getModelCatalogStatus,
+	getModelOverridesRevision,
 	restoreBuiltinModelCatalog,
 	setModelCatalogAutoUpdate,
 	setModelOverride,
@@ -121,13 +122,19 @@ modelCatalogRoutes.get("/card", (c) => {
 
 /** Effective fields, their origins and overrides for provider entries. */
 modelCatalogRoutes.post("/models", smallBody, async (c) => {
-	const body = await c.req.json<{ models?: unknown }>();
+	const body = await c.req.json<{ models?: unknown; editor?: boolean }>();
 	if (
 		!Array.isArray(body.models) ||
 		body.models.length > MAX_DESCRIBED_MODELS ||
 		body.models.some((model) => typeof model !== "string")
 	)
 		throw new Error(`models must be an array of at most ${MAX_DESCRIBED_MODELS} model values`);
+	if (body.editor === true) {
+		const [model] = body.models;
+		if (body.models.length !== 1 || !model?.trim() || model.length > 1024)
+			throw new Error("Expected one model value for editing");
+		return c.json({ revision: getModelOverridesRevision(), models: [describeModel(model, true)] });
+	}
 	return c.json(await describeModels(body.models as string[]));
 });
 

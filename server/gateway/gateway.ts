@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import { DbReadError } from "@server/lib/db-worker/errors";
 import {
@@ -5,7 +6,6 @@ import {
 	DbReadTaskTimeoutError,
 	WorkersUnavailableError,
 } from "@server/lib/db-worker/pool";
-import { DrizzleQueryError } from "drizzle-orm/errors";
 /**
  * IM Gateway core.
  *
@@ -13,10 +13,9 @@ import { DrizzleQueryError } from "drizzle-orm/errors";
  *   - Inbound:  IM message → find/create narrator → sendMessage()
  *   - Outbound: eventBus narrator events → stream / send back to IM platform
  */
-
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { formatOriginLabel } from "@shared/message-origin";
 import { and, desc, eq, inArray, like, ne } from "drizzle-orm";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { db } from "../db";
 import {
 	gatewaySessionMappings,

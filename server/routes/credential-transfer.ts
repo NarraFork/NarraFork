@@ -7,8 +7,8 @@ import {
 	previewCredentialImport,
 } from "../lib/credential-transfer";
 import {
-	BundleError,
 	bundleCatalogError,
+	BundleError,
 	MAX_BUNDLE_BYTES,
 	MIN_PASSPHRASE_LENGTH,
 } from "../lib/credential-transfer/bundle";

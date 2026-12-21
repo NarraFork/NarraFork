@@ -49,6 +49,53 @@ describe("safeSpawn opt-in streaming", () => {
 		expect(result.stderrTruncated).toBe(true);
 	});
 
+	test("async stdout consumers apply backpressure and can stop the producer", async () => {
+		let callbacks = 0;
+		const result = await safeSpawn({
+			cmd: child('setInterval(() => process.stdout.write("chunk"), 1)'),
+			timeout: 5000,
+			stdoutStream: {
+				maxBytes: 65536,
+				async onChunk() {
+					callbacks++;
+					await new Promise((resolve) => setTimeout(resolve, 20));
+					return false;
+				},
+			},
+		});
+		expect(callbacks).toBe(1);
+		expect(result.terminationReason).toBe("consumer");
+	});
+
+	test("abort releases a stuck async consumer without relabeling it as a consumer stop", async () => {
+		const controller = new AbortController();
+		const result = await safeSpawn({
+			cmd: child('setInterval(() => process.stdout.write("chunk"), 1)'),
+			timeout: 5000,
+			signal: controller.signal,
+			stdoutStream: {
+				maxBytes: 65536,
+				onChunk() {
+					queueMicrotask(() => controller.abort());
+					return new Promise<boolean>(() => {});
+				},
+			},
+		});
+		expect(result.terminationReason).toBe("abort");
+		expect(result.stdoutTruncated).toBe(true);
+	});
+
+	test("errors from asynchronous consumers stop and join the child", async () => {
+		const failure = await safeSpawn({
+			cmd: child('setInterval(() => process.stdout.write("chunk"), 1)'),
+			timeout: 5000,
+			stdoutStream: {
+				maxBytes: 65536,
+				onChunk: () => Promise.reject(new Error("async read failed")),
+			},
+		}).catch((error: unknown) => error);
+		expect(failure).toMatchObject({ message: "async read failed" });
+	});
 	test("hard timeout is distinguishable from an intentional stop", async () => {
 		const result = await safeSpawn({
 			cmd: child("setInterval(() => {}, 1000)"),

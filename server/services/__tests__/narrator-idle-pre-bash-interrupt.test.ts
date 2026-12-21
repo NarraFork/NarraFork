@@ -57,57 +57,55 @@ test.each([
 	{ name: "explicit null", userId: null, current: "session-human", expected: null },
 	{ name: "unknown", userId: undefined, current: "session-human", expected: "session-human" },
 	{ name: "queued unknown", userId: undefined, current: undefined, expected: "registered-human" },
-])("human entry principal preserves $name without widening the session identity", async ({
-	name,
-	userId,
-	current,
-	expected,
-}) => {
-	await closePrefixSnapshotStore();
-	cleanDb(sqlite);
-	settings.agent.autoContinuationMode = "off";
-	const id = `principal-${name.replaceAll(" ", "-")}`;
-	const now = new Date().toISOString();
-	for (const user of ["input-human", "session-human", "registered-human"]) {
-		await db
-			.insert(users)
-			.values({ id: user, username: user, passwordHash: "fixture", createdAt: now });
-	}
-	await db.insert(narrators).values({
-		id,
-		model: "test:model",
-		title: id,
-		cwd: process.cwd(),
-		permissionMode: "bypassPermissions",
-		autoContinuationOverride: "off",
-		runtimeRegistrationJson: {
-			version: 1,
-			run: { logicalRunId: `fixture-${id}`, principal: { userId: "registered-human" } },
-		},
-		createdAt: now,
-		updatedAt: now,
-	});
-	const active = await session.ensureNarrator(id, "en");
-	active._currentUserId = current;
-	observedNarratorId = id;
-	observedPrincipals.length = 0;
-	try {
-		if (name === "queued unknown") {
-			await enqueueBufferedMessage(id, "queued anonymous-looking metadata");
-			await session.resumeNextBufferedMessage(active, "en");
-		} else {
-			await session.acceptUserMessage(id, "identity check", { userId });
+])(
+	"human entry principal preserves $name without widening the session identity",
+	async ({ name, userId, current, expected }) => {
+		await closePrefixSnapshotStore();
+		cleanDb(sqlite);
+		settings.agent.autoContinuationMode = "off";
+		const id = `principal-${name.replaceAll(" ", "-")}`;
+		const now = new Date().toISOString();
+		for (const user of ["input-human", "session-human", "registered-human"]) {
+			await db
+				.insert(users)
+				.values({ id: user, username: user, passwordHash: "fixture", createdAt: now });
 		}
-		const deadline = Date.now() + 3000;
-		while ((!observedPrincipals.length || getExecutionOwner(id)) && Date.now() < deadline)
-			await Bun.sleep(10);
-		expect(observedPrincipals).toEqual([expected]);
-	} finally {
-		observedNarratorId = undefined;
-		session.closeNarrator(id);
-		getExecutionOwner(id)?.release();
-	}
-});
+		await db.insert(narrators).values({
+			id,
+			model: "test:model",
+			title: id,
+			cwd: process.cwd(),
+			permissionMode: "bypassPermissions",
+			autoContinuationOverride: "off",
+			runtimeRegistrationJson: {
+				version: 1,
+				run: { logicalRunId: `fixture-${id}`, principal: { userId: "registered-human" } },
+			},
+			createdAt: now,
+			updatedAt: now,
+		});
+		const active = await session.ensureNarrator(id, "en");
+		active._currentUserId = current;
+		observedNarratorId = id;
+		observedPrincipals.length = 0;
+		try {
+			if (name === "queued unknown") {
+				await enqueueBufferedMessage(id, "queued anonymous-looking metadata");
+				await session.resumeNextBufferedMessage(active, "en");
+			} else {
+				await session.acceptUserMessage(id, "identity check", { userId });
+			}
+			const deadline = Date.now() + 3000;
+			while ((!observedPrincipals.length || getExecutionOwner(id)) && Date.now() < deadline)
+				await Bun.sleep(10);
+			expect(observedPrincipals).toEqual([expected]);
+		} finally {
+			observedNarratorId = undefined;
+			session.closeNarrator(id);
+			getExecutionOwner(id)?.release();
+		}
+	},
+);
 
 afterAll(async () => {
 	unregisterProvider();

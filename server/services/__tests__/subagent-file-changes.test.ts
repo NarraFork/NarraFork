@@ -1730,9 +1730,8 @@ describe("in-memory TeamStatus source and the DB aggregate agree", () => {
 	});
 
 	test("a file recorded for a subagent appears in both sources", async () => {
-		const { recordTeamFileChange, getTeamFileChanges, clearTeamFileChanges } = await import(
-			"../subagent-team"
-		);
+		const { recordTeamFileChange, getTeamFileChanges, clearTeamFileChanges } =
+			await import("../subagent-team");
 		clearTeamFileChanges(PARENT);
 
 		// One change, recorded the way `trackFileChange` records it: the in-memory team
@@ -1768,9 +1767,8 @@ describe("in-memory TeamStatus source and the DB aggregate agree", () => {
 	});
 
 	test("the in-memory source is scoped per parent, like the aggregate", async () => {
-		const { recordTeamFileChange, getTeamFileChanges, clearTeamFileChanges } = await import(
-			"../subagent-team"
-		);
+		const { recordTeamFileChange, getTeamFileChanges, clearTeamFileChanges } =
+			await import("../subagent-team");
 		clearTeamFileChanges(PARENT);
 		clearTeamFileChanges("other-parent");
 

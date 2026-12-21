@@ -115,7 +115,7 @@ describe("CodexProvider policy-violation capture", () => {
 			new Response(CYBER_FAILED_SSE, {
 				status: 200,
 				headers: { "content-type": "text/event-stream" },
-				// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+				// fetch stub
 			})) as any;
 
 		try {
@@ -143,7 +143,7 @@ describe("CodexProvider policy-violation capture", () => {
 			new Response(CYBER_400_BODY, {
 				status: 400,
 				headers: { "content-type": "application/json" },
-				// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+				// fetch stub
 			})) as any;
 
 		try {
@@ -175,7 +175,7 @@ describe("CodexProvider policy-violation capture", () => {
 			new Response(JSON.stringify({ error: { code: "server_error", message: "boom" } }), {
 				status: 500,
 				headers: { "content-type": "application/json" },
-				// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+				// fetch stub
 			})) as any;
 
 		try {

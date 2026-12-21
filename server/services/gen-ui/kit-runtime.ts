@@ -285,28 +285,30 @@ async function waitForForm(
 	metadata: ToolResult["metadata"],
 ): Promise<ToolResult> {
 	const toolUseId = env.ctx.currentToolUseId;
-	const refusal = !actions.includes("submit")
-		? "Nothing was shown: wait: true needs a submit() control and this UI has none. Add a button with onClick={submit()} and render again."
-		: !toolUseId
-			? "This call cannot wait for a form; render it without wait."
-			: (() => {
-					try {
-						assertRuntimeCanAskQuestion(runtimePolicyForContext(env.ctx));
-						return null;
-					} catch {
-						return "Nothing was shown: nobody can answer a form in this session, so wait: true is unavailable. Render without wait, or carry on with sensible defaults.";
-					}
-				})();
-	if (refusal || !toolUseId)
-		return {
-			output: [refusal ?? "", ...notes].filter(Boolean).join("\n"),
-			isError: true,
-			title: input.title,
-			metadata,
-		};
+	const toolCallId = env.ctx.toolCallBinding?.toolCallId;
+	const refuse = (reason: string): ToolResult => ({
+		output: [reason, ...notes].filter(Boolean).join("\n"),
+		isError: true,
+		title: input.title,
+		metadata,
+	});
+	if (!actions.includes("submit"))
+		return refuse(
+			"Nothing was shown: wait: true needs a submit() control and this UI has none. Add a button with onClick={submit()} and render again.",
+		);
+	if (!toolUseId || !toolCallId?.trim())
+		return refuse("This call cannot wait for a form; render it without wait.");
+	try {
+		assertRuntimeCanAskQuestion(runtimePolicyForContext(env.ctx));
+	} catch {
+		return refuse(
+			"Nothing was shown: nobody can answer a form in this session, so wait: true is unavailable. Render without wait, or carry on with sensible defaults.",
+		);
+	}
 	const outcome = await waitForGenUiForm({
 		narratorId: env.ctx.narratorId,
 		toolUseId,
+		toolCallId,
 		signal: env.ctx.signal,
 	});
 	const answer = describeGenUiFormOutcome(outcome);

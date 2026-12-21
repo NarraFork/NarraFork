@@ -25,8 +25,8 @@ import { useCurrentUser } from "../../hooks/useAuth";
 import { useRemoteAccess } from "../../hooks/useRemoteAccess";
 import { remoteAccessApi } from "../../lib/api/remote-access";
 import { formatLocaleDateTime } from "../../lib/intl-format";
-import { CopyButton } from "../common/CopyButton";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
+import { CopyButton } from "../common/CopyButton";
 
 export function RemoteAccessSettingsPanel() {
 	const { t } = useTranslation("settings");

@@ -350,78 +350,78 @@ describe("real mirror routes and ingest", () => {
 			]),
 		};
 	}
-	test.each([
-		"count",
-		"bytes",
-	])("bounded discovery enforces version/concurrency/metadata %s budgets", async (budgetMode) => {
-		const fixtures = Array.from({ length: 32 }, (_, index) =>
-			releaseFixture(`1.0.${index + 1}`, currentVersion, baseBinary, binary),
-		);
-		const assets = new Map<string, Buffer>();
-		for (const fixture of fixtures) {
-			const file = fixture.release.files[0];
-			const patch = file.patches[0];
-			const alternativeName = `${file.name}.zstd-patch`;
-			file.patches.push({
-				...patch,
-				name: alternativeName,
-				metadata: { ...patch.metadata, name: `${alternativeName}.meta.json` },
-			});
-			for (const bytes of fixture.bytes.values()) assets.set(hash(bytes), bytes);
-		}
-		const catalog: UpdateIndexV1 = {
-			...index(),
-			channels: { stable: "1.0.32", beta: "1.0.32" },
-			releases: fixtures.map((fixture) => fixture.release),
-		};
-		let active = 0;
-		let maximum = 0;
-		let metadataRequests = 0;
-		let availabilityRequests = 0;
-		const limited: UpdateFetchContext = {
-			key: "bounded",
-			isCurrent: () => true,
-			fetch: async (url) => {
-				calls.push(url);
-				expect(new URL(url).origin).toBe(identity.serverUrl);
-				if (url.endsWith("/index")) return Response.json(catalog);
-				if (url.includes("/availability/")) {
-					availabilityRequests++;
-					active++;
-					maximum = Math.max(maximum, active);
-					await new Promise<void>((resolve) => setTimeout(resolve, 1));
-					active--;
-					const version = url.split("/").at(-2);
-					const fixture = fixtures.find((fixture) => fixture.release.version === version);
-					if (!fixture) throw new Error("Unexpected candidate version");
-					const file = fixture.release.files[0];
-					const value = JSON.stringify({
-						schemaVersion: 1,
-						repository: identity.repository,
-						version,
-						platform,
-						assets: file.patches
-							.flatMap((patch) => [patch, patch.metadata])
-							.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
-					});
-					return new Response(budgetMode === "bytes" ? value.padEnd(250 * 1024, " ") : value);
-				}
-				const digest = url.split("/").at(-1) ?? "";
-				const bytes = assets.get(digest);
-				if (!bytes) throw new Error("Unexpected metadata identity");
-				if (!bytes.toString().includes("recoveryManifestVersions")) metadataRequests++;
-				return streamed(bytes);
-			},
-		};
-		const checked = await checkMirrorUpdate(identity, currentVersion, limited);
-		expect(checked.updateAvailable).toBe(true);
-		expect(checked.releaseInfo?._mirror?.full.version).toBe("1.0.32");
-		expect(maximum).toBeLessThanOrEqual(4);
-		expect(availabilityRequests).toBeLessThanOrEqual(32);
-		expect(metadataRequests).toBeLessThanOrEqual(32);
-		if (budgetMode === "count") expect(metadataRequests).toBe(32);
-		else expect(availabilityRequests).toBeLessThan(32);
-	});
+	test.each(["count", "bytes"])(
+		"bounded discovery enforces version/concurrency/metadata %s budgets",
+		async (budgetMode) => {
+			const fixtures = Array.from({ length: 32 }, (_, index) =>
+				releaseFixture(`1.0.${index + 1}`, currentVersion, baseBinary, binary),
+			);
+			const assets = new Map<string, Buffer>();
+			for (const fixture of fixtures) {
+				const file = fixture.release.files[0];
+				const patch = file.patches[0];
+				const alternativeName = `${file.name}.zstd-patch`;
+				file.patches.push({
+					...patch,
+					name: alternativeName,
+					metadata: { ...patch.metadata, name: `${alternativeName}.meta.json` },
+				});
+				for (const bytes of fixture.bytes.values()) assets.set(hash(bytes), bytes);
+			}
+			const catalog: UpdateIndexV1 = {
+				...index(),
+				channels: { stable: "1.0.32", beta: "1.0.32" },
+				releases: fixtures.map((fixture) => fixture.release),
+			};
+			let active = 0;
+			let maximum = 0;
+			let metadataRequests = 0;
+			let availabilityRequests = 0;
+			const limited: UpdateFetchContext = {
+				key: "bounded",
+				isCurrent: () => true,
+				fetch: async (url) => {
+					calls.push(url);
+					expect(new URL(url).origin).toBe(identity.serverUrl);
+					if (url.endsWith("/index")) return Response.json(catalog);
+					if (url.includes("/availability/")) {
+						availabilityRequests++;
+						active++;
+						maximum = Math.max(maximum, active);
+						await new Promise<void>((resolve) => setTimeout(resolve, 1));
+						active--;
+						const version = url.split("/").at(-2);
+						const fixture = fixtures.find((fixture) => fixture.release.version === version);
+						if (!fixture) throw new Error("Unexpected candidate version");
+						const file = fixture.release.files[0];
+						const value = JSON.stringify({
+							schemaVersion: 1,
+							repository: identity.repository,
+							version,
+							platform,
+							assets: file.patches
+								.flatMap((patch) => [patch, patch.metadata])
+								.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+						});
+						return new Response(budgetMode === "bytes" ? value.padEnd(250 * 1024, " ") : value);
+					}
+					const digest = url.split("/").at(-1) ?? "";
+					const bytes = assets.get(digest);
+					if (!bytes) throw new Error("Unexpected metadata identity");
+					if (!bytes.toString().includes("recoveryManifestVersions")) metadataRequests++;
+					return streamed(bytes);
+				},
+			};
+			const checked = await checkMirrorUpdate(identity, currentVersion, limited);
+			expect(checked.updateAvailable).toBe(true);
+			expect(checked.releaseInfo?._mirror?.full.version).toBe("1.0.32");
+			expect(maximum).toBeLessThanOrEqual(4);
+			expect(availabilityRequests).toBeLessThanOrEqual(32);
+			expect(metadataRequests).toBeLessThanOrEqual(32);
+			if (budgetMode === "count") expect(metadataRequests).toBe(32);
+			else expect(availabilityRequests).toBeLessThan(32);
+		},
+	);
 	async function realMirror() {
 		const config = join(directory, "config.json");
 		const initialized = await initConfig(config);
@@ -659,39 +659,39 @@ describe("canonical mirror recovery capabilities", () => {
 });
 
 describe("canonical mirror actual file pipeline", () => {
-	test.each([
-		1024 ** 3 + 1,
-		MAX_RELEASE_BINARY_BYTES,
-	])("verified full descriptors up to 4 GiB reach only the selected mirror: %s", async (size) => {
-		binaryMetadataChanges = { size };
-		const catalog = index();
-		catalog.releases[0].files[0].size = size;
-		catalog.releases[0].files[0].patches = [];
-		const fetcher: UpdateFetchContext = {
-			...transport,
-			fetch: async (url) => {
-				calls.push(url);
-				expect(new URL(url).origin).toBe(identity.serverUrl);
-				if (url === `${baseUrl}/index`) return Response.json(catalog);
-				if (url === sidecarUrl()) return streamed(binarySidecar());
-				return new Response(null, { status: 404 });
-			},
-		};
-		const checked = await checkMirrorUpdate(identity, currentVersion, fetcher);
-		expect(checked.strategy).toBe("full");
-		expect(checked.downloadSize).toBe(size);
-		if (!checked.releaseInfo) throw new Error("Missing mirror release");
-		await expect(
-			downloadMirrorBinary(
-				checked.releaseInfo,
-				outputPath,
-				{ signal: AbortSignal.timeout(1000) },
-				fetcher,
-			),
-		).rejects.toThrow("404");
-		expect(calls.filter((url) => url === fullUrl)).toHaveLength(1);
-		await clean(false);
-	});
+	test.each([1024 ** 3 + 1, MAX_RELEASE_BINARY_BYTES])(
+		"verified full descriptors up to 4 GiB reach only the selected mirror: %s",
+		async (size) => {
+			binaryMetadataChanges = { size };
+			const catalog = index();
+			catalog.releases[0].files[0].size = size;
+			catalog.releases[0].files[0].patches = [];
+			const fetcher: UpdateFetchContext = {
+				...transport,
+				fetch: async (url) => {
+					calls.push(url);
+					expect(new URL(url).origin).toBe(identity.serverUrl);
+					if (url === `${baseUrl}/index`) return Response.json(catalog);
+					if (url === sidecarUrl()) return streamed(binarySidecar());
+					return new Response(null, { status: 404 });
+				},
+			};
+			const checked = await checkMirrorUpdate(identity, currentVersion, fetcher);
+			expect(checked.strategy).toBe("full");
+			expect(checked.downloadSize).toBe(size);
+			if (!checked.releaseInfo) throw new Error("Missing mirror release");
+			await expect(
+				downloadMirrorBinary(
+					checked.releaseInfo,
+					outputPath,
+					{ signal: AbortSignal.timeout(1000) },
+					fetcher,
+				),
+			).rejects.toThrow("404");
+			expect(calls.filter((url) => url === fullUrl)).toHaveLength(1);
+			await clean(false);
+		},
+	);
 	test("over-4 GiB full descriptors are refused before sidecar or payload requests", async () => {
 		const catalog = index();
 		catalog.releases[0].files[0].size = MAX_RELEASE_BINARY_BYTES + 1;
@@ -750,72 +750,68 @@ describe("canonical mirror actual file pipeline", () => {
 		expect(cancelled).toBe(true);
 		await clean(false);
 	});
-	test.each([
-		"404",
-		"corrupt",
-		"redirect",
-		"infinite",
-		"sha512",
-	])("full %s fails without leaving output or accessing GitHub", async (failure) => {
-		mode = "absent";
-		const release = await checked();
-		const original = transport.fetch;
-		transport.fetch = async (url, init) => {
-			if (url !== fullUrl) return original(url, init);
-			calls.push(url);
-			if (failure === "404") return new Response(null, { status: 404 });
-			if (failure === "redirect")
-				return new Response(null, {
-					status: 302,
-					headers: { location: "https://github.com/forbidden/full" },
-				});
-			if (failure === "infinite")
-				return new Response(
-					new ReadableStream({
-						pull(controller) {
-							controller.enqueue(Buffer.alloc(binary.length));
-						},
-					}),
-				);
-			return streamed(failure === "corrupt" ? Buffer.alloc(binary.length) : binary);
-		};
-		if (failure === "sha512") {
-			release.sha512 = hash("different", "sha512");
-			release.files[0].sha512 = release.sha512;
-			if (release._mirror) release._mirror.full.sha512 = release.sha512;
-		}
-		await expect(run(release)).rejects.toThrow();
-		expect(calls.every((url) => new URL(url).origin === identity.serverUrl)).toBe(true);
-		await clean(false);
-	});
-	test.each([
-		"index",
-		"availability",
-		"notes",
-	])("%s rejects cross-origin redirects without following them", async (stage) => {
-		const original = transport.fetch;
-		transport.fetch = async (url, init) => {
-			if (
-				(stage === "index" && url.endsWith("/index")) ||
-				(stage === "availability" && url.includes("/availability/")) ||
-				(stage === "notes" && url.endsWith(hash(notesBytes)))
-			) {
+	test.each(["404", "corrupt", "redirect", "infinite", "sha512"])(
+		"full %s fails without leaving output or accessing GitHub",
+		async (failure) => {
+			mode = "absent";
+			const release = await checked();
+			const original = transport.fetch;
+			transport.fetch = async (url, init) => {
+				if (url !== fullUrl) return original(url, init);
 				calls.push(url);
-				return new Response(null, {
-					status: 302,
-					headers: { location: "https://github.com/forbidden/metadata" },
-				});
+				if (failure === "404") return new Response(null, { status: 404 });
+				if (failure === "redirect")
+					return new Response(null, {
+						status: 302,
+						headers: { location: "https://github.com/forbidden/full" },
+					});
+				if (failure === "infinite")
+					return new Response(
+						new ReadableStream({
+							pull(controller) {
+								controller.enqueue(Buffer.alloc(binary.length));
+							},
+						}),
+					);
+				return streamed(failure === "corrupt" ? Buffer.alloc(binary.length) : binary);
+			};
+			if (failure === "sha512") {
+				release.sha512 = hash("different", "sha512");
+				release.files[0].sha512 = release.sha512;
+				if (release._mirror) release._mirror.full.sha512 = release.sha512;
 			}
-			return original(url, init);
-		};
-		if (stage === "index") await expect(checked()).rejects.toThrow("redirect");
-		else if (stage === "notes")
-			await expect(
-				getMirrorNotes(identity, version, hash(binary, "sha512"), transport),
-			).rejects.toThrow("redirect");
-		else expect((await checked())._mirror?.patchChain).toBeUndefined();
-		expect(calls.every((url) => new URL(url).origin === identity.serverUrl)).toBe(true);
-	});
+			await expect(run(release)).rejects.toThrow();
+			expect(calls.every((url) => new URL(url).origin === identity.serverUrl)).toBe(true);
+			await clean(false);
+		},
+	);
+	test.each(["index", "availability", "notes"])(
+		"%s rejects cross-origin redirects without following them",
+		async (stage) => {
+			const original = transport.fetch;
+			transport.fetch = async (url, init) => {
+				if (
+					(stage === "index" && url.endsWith("/index")) ||
+					(stage === "availability" && url.includes("/availability/")) ||
+					(stage === "notes" && url.endsWith(hash(notesBytes)))
+				) {
+					calls.push(url);
+					return new Response(null, {
+						status: 302,
+						headers: { location: "https://github.com/forbidden/metadata" },
+					});
+				}
+				return original(url, init);
+			};
+			if (stage === "index") await expect(checked()).rejects.toThrow("redirect");
+			else if (stage === "notes")
+				await expect(
+					getMirrorNotes(identity, version, hash(binary, "sha512"), transport),
+				).rejects.toThrow("redirect");
+			else expect((await checked())._mirror?.patchChain).toBeUndefined();
+			expect(calls.every((url) => new URL(url).origin === identity.serverUrl)).toBe(true);
+		},
+	);
 	test("stable channel without a published release reports NO_RELEASE rather than up-to-date", async () => {
 		const betaOnly = index();
 		betaOnly.releases[0].prerelease = true;
@@ -985,34 +981,32 @@ describe("canonical mirror actual file pipeline", () => {
 		).rejects.toThrow("repository mismatch");
 		expect(calls).toEqual([`${baseUrl}/index`]);
 	});
-	test.each([
-		"repository",
-		"serverUrl",
-		"product",
-		"channel",
-	])("saved %s edit invalidates checked download before any new request", async (field) => {
-		settings.update = {
-			...settings.update,
-			source: "update-server",
-			githubRepository: identity.repository,
-			serverUrl: identity.serverUrl,
-			product: identity.product,
-			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
-		};
-		mode = "absent";
-		const result = await checkForUpdate({ force: true, transport });
-		if (!result.releaseInfo) throw new Error("Missing actual checked descriptor");
-		const frozen = getCurrentUpdateSourceIdentity();
-		if (field === "repository") settings.update.githubRepository = "other/repo";
-		else if (field === "serverUrl") settings.update.serverUrl = "https://other.example";
-		else if (field === "product") settings.update.product = "other";
-		else settings.update.channel = "beta";
-		expect(result.sourceIdentity).toEqual(frozen ?? undefined);
-		expect(isUpdateSourceCurrent(result.releaseInfo)).toBe(false);
-		const before = calls.length;
-		expect((await downloadUpdate(result.releaseInfo)).success).toBe(false);
-		expect(calls.length).toBe(before);
-	});
+	test.each(["repository", "serverUrl", "product", "channel"])(
+		"saved %s edit invalidates checked download before any new request",
+		async (field) => {
+			settings.update = {
+				...settings.update,
+				source: "update-server",
+				githubRepository: identity.repository,
+				serverUrl: identity.serverUrl,
+				product: identity.product,
+				channel: "stable",
+				checkIntervalMinutes: 60,
+				autoDownload: false,
+			};
+			mode = "absent";
+			const result = await checkForUpdate({ force: true, transport });
+			if (!result.releaseInfo) throw new Error("Missing actual checked descriptor");
+			const frozen = getCurrentUpdateSourceIdentity();
+			if (field === "repository") settings.update.githubRepository = "other/repo";
+			else if (field === "serverUrl") settings.update.serverUrl = "https://other.example";
+			else if (field === "product") settings.update.product = "other";
+			else settings.update.channel = "beta";
+			expect(result.sourceIdentity).toEqual(frozen ?? undefined);
+			expect(isUpdateSourceCurrent(result.releaseInfo)).toBe(false);
+			const before = calls.length;
+			expect((await downloadUpdate(result.releaseInfo)).success).toBe(false);
+			expect(calls.length).toBe(before);
+		},
+	);
 });

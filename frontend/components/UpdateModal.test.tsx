@@ -11,7 +11,7 @@ import { runtimeSettingsQueryOptions } from "../hooks/useRuntimeSettings";
 import { api } from "../lib/api";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "../lib/api/client";
 import * as pwa from "../lib/pwa";
-import { type UpdateSourceSettings, updateSettingsKey } from "../lib/update-source";
+import { updateSettingsKey, type UpdateSourceSettings } from "../lib/update-source";
 import type { PreparedUpdateStatus } from "../lib/update-state";
 import common from "../locales/en/common.json";
 import commonZh from "../locales/zh-CN/common.json";
@@ -197,32 +197,32 @@ function clearDOMTimers() {
 	pendingTimers.clear();
 }
 
-test.each([
-	"nested RAF",
-	"transition timeout",
-])("DOM teardown cancels a pending %s before restoring window", async (stage) => {
-	let called = false;
-	await new Promise<void>((resolve) => {
-		requestAnimationFrame(() => {
+test.each(["nested RAF", "transition timeout"])(
+	"DOM teardown cancels a pending %s before restoring window",
+	async (stage) => {
+		let called = false;
+		await new Promise<void>((resolve) => {
 			requestAnimationFrame(() => {
-				if (stage === "nested RAF") called = true;
-				else {
-					window.setTimeout(() => {
-						called = true;
-					}, 10);
-					resolve();
-				}
+				requestAnimationFrame(() => {
+					if (stage === "nested RAF") called = true;
+					else {
+						window.setTimeout(() => {
+							called = true;
+						}, 10);
+						resolve();
+					}
+				});
+				if (stage === "nested RAF") resolve();
 			});
-			if (stage === "nested RAF") resolve();
 		});
-	});
-	expect(pendingTimers.size).toBe(1);
-	clearDOMTimers();
-	expect(pendingTimers.size).toBe(0);
-	// Use the native clock so cleanup cannot cancel the verification itself.
-	await new Promise((resolve) => nativeSetTimeout(resolve, 20));
-	expect(called).toBe(false);
-});
+		expect(pendingTimers.size).toBe(1);
+		clearDOMTimers();
+		expect(pendingTimers.size).toBe(0);
+		// Use the native clock so cleanup cannot cancel the verification itself.
+		await new Promise((resolve) => nativeSetTimeout(resolve, 20));
+		expect(called).toBe(false);
+	},
+);
 
 async function settle() {
 	await act(async () => {
@@ -387,27 +387,27 @@ describe("UpdateModal failed recovery cleanup", () => {
 		};
 	}
 
-	test.each([
-		true,
-		false,
-	])("cleanup failure with scheduled=%s exposes retry, never a new apply or readiness wait", async (scheduled) => {
-		api.getUpdateStatus = async () => failedCleanup({ scheduled });
-		const wait = spyOn(pwa, "waitForUpdatedServerAndReload").mockResolvedValue();
-		try {
-			await render();
-			expect(document.body.textContent).toContain(
-				"Recovery rollback failed: retained source evidence",
-			);
-			expect(document.body.textContent).not.toContain(common.updateRestartingDescription);
-			expect(findButton(common.updateRetryCancellation)?.disabled).toBe(false);
-			expect(findButton(common.updateSchedule)).toBeUndefined();
-			expect(findButton(common.updateForceShutdown)).toBeUndefined();
-			expect(wait).not.toHaveBeenCalled();
-			expect(appliedVersion).toBeUndefined();
-		} finally {
-			wait.mockRestore();
-		}
-	});
+	test.each([true, false])(
+		"cleanup failure with scheduled=%s exposes retry, never a new apply or readiness wait",
+		async (scheduled) => {
+			api.getUpdateStatus = async () => failedCleanup({ scheduled });
+			const wait = spyOn(pwa, "waitForUpdatedServerAndReload").mockResolvedValue();
+			try {
+				await render();
+				expect(document.body.textContent).toContain(
+					"Recovery rollback failed: retained source evidence",
+				);
+				expect(document.body.textContent).not.toContain(common.updateRestartingDescription);
+				expect(findButton(common.updateRetryCancellation)?.disabled).toBe(false);
+				expect(findButton(common.updateSchedule)).toBeUndefined();
+				expect(findButton(common.updateForceShutdown)).toBeUndefined();
+				expect(wait).not.toHaveBeenCalled();
+				expect(appliedVersion).toBeUndefined();
+			} finally {
+				wait.mockRestore();
+			}
+		},
+	);
 
 	test("cleanup retry remains reachable when prepared binary metadata is no longer ready", async () => {
 		api.getUpdateStatus = async () => failedCleanup({ ready: false, preparedIdentity: undefined });
@@ -452,47 +452,47 @@ describe("UpdateModal failed recovery cleanup", () => {
 		}
 	});
 
-	test.each([
-		"response",
-		"throw",
-	])("failed cancellation %s preserves retry; success restores the same prepared selector", async (failure) => {
-		let status = failedCleanup();
-		api.getUpdateStatus = async () => status;
-		let cancellations = 0;
-		api.cancelUpdate = async () => {
-			if (++cancellations === 1) {
-				if (failure === "throw") throw new Error("Retry rollback still failed");
-				return { success: false, cancelled: false, error: "Retry rollback still failed" };
-			}
-			status = {
-				...status,
-				cleanupRetryPending: false,
-				cancelRequested: false,
-				scheduled: false,
-				phase: "idle",
-				errorKind: "cancelled",
-				error: "cancelled",
+	test.each(["response", "throw"])(
+		"failed cancellation %s preserves retry; success restores the same prepared selector",
+		async (failure) => {
+			let status = failedCleanup();
+			api.getUpdateStatus = async () => status;
+			let cancellations = 0;
+			api.cancelUpdate = async () => {
+				if (++cancellations === 1) {
+					if (failure === "throw") throw new Error("Retry rollback still failed");
+					return { success: false, cancelled: false, error: "Retry rollback still failed" };
+				}
+				status = {
+					...status,
+					cleanupRetryPending: false,
+					cancelRequested: false,
+					scheduled: false,
+					phase: "idle",
+					errorKind: "cancelled",
+					error: "cancelled",
+				};
+				return { success: true, cancelled: true, scheduled: false, phase: "idle" };
 			};
-			return { success: true, cancelled: true, scheduled: false, phase: "idle" };
-		};
-		await render();
-		await act(async () => findButton(common.updateRetryCancellation)?.click());
-		await settle();
-		expect(cancellations).toBe(1);
-		expect(document.body.textContent).toContain("Retry rollback still failed");
-		expect(findButton(common.updateRetryCancellation)?.disabled).toBe(false);
-		expect(findButton(common.updateSchedule)).toBeUndefined();
-		expect(appliedVersion).toBeUndefined();
-		await act(async () => findButton(common.updateRetryCancellation)?.click());
-		await settle();
-		expect(cancellations).toBe(2);
-		expect(findButton(common.updateRetryCancellation)).toBeUndefined();
-		expect(document.body.textContent).toContain(common.updateScheduleCancelled);
-		expect(findButton(common.updateSchedule)).toBeDefined();
-		expect(appliedVersion).toBeUndefined();
-		await act(async () => findButton(common.updateSchedule)?.click());
-		expect(appliedPreparedId).toBe(originalIdentity.id);
-	});
+			await render();
+			await act(async () => findButton(common.updateRetryCancellation)?.click());
+			await settle();
+			expect(cancellations).toBe(1);
+			expect(document.body.textContent).toContain("Retry rollback still failed");
+			expect(findButton(common.updateRetryCancellation)?.disabled).toBe(false);
+			expect(findButton(common.updateSchedule)).toBeUndefined();
+			expect(appliedVersion).toBeUndefined();
+			await act(async () => findButton(common.updateRetryCancellation)?.click());
+			await settle();
+			expect(cancellations).toBe(2);
+			expect(findButton(common.updateRetryCancellation)).toBeUndefined();
+			expect(document.body.textContent).toContain(common.updateScheduleCancelled);
+			expect(findButton(common.updateSchedule)).toBeDefined();
+			expect(appliedVersion).toBeUndefined();
+			await act(async () => findButton(common.updateSchedule)?.click());
+			expect(appliedPreparedId).toBe(originalIdentity.id);
+		},
+	);
 });
 
 describe("UpdateModal deferred release notes", () => {
@@ -560,78 +560,77 @@ describe("UpdateModal deferred release notes", () => {
 		expect(findButton(common.download)).toBeDefined();
 		expect(findButton(common.download)?.disabled).toBe(false);
 	});
-	test.each([
-		"source",
-		"preparedId",
-	])("a %s change cancels old notes and discards a late success", async (change) => {
-		setup();
-		ready = change === "preparedId";
-		let resolve: ((value: { notes: string }) => void) | undefined;
-		let signal: AbortSignal | undefined;
-		api.getUpdateNotes = (_identity, cancellation) => {
-			signal = cancellation;
-			return new Promise((done) => {
-				resolve = done;
-			});
-		};
-		await renderBadge();
-		await openBadge();
-		expect(signal).toBeDefined();
-		if (change === "source") await changeSavedSource();
-		else {
-			await act(async () =>
-				client.setQueryData(["update-status", "1.1.0"], {
-					ready: true,
-					version: "1.1.0",
-					canAutoRestart: true,
-					preparedIdentity: { ...originalIdentity, id: "replacement" },
-					instructions: { manual: false, message: "ready" },
-				}),
-			);
+	test.each(["source", "preparedId"])(
+		"a %s change cancels old notes and discards a late success",
+		async (change) => {
+			setup();
+			ready = change === "preparedId";
+			let resolve: ((value: { notes: string }) => void) | undefined;
+			let signal: AbortSignal | undefined;
+			api.getUpdateNotes = (_identity, cancellation) => {
+				signal = cancellation;
+				return new Promise((done) => {
+					resolve = done;
+				});
+			};
+			await renderBadge();
+			await openBadge();
+			expect(signal).toBeDefined();
+			if (change === "source") await changeSavedSource();
+			else {
+				await act(async () =>
+					client.setQueryData(["update-status", "1.1.0"], {
+						ready: true,
+						version: "1.1.0",
+						canAutoRestart: true,
+						preparedIdentity: { ...originalIdentity, id: "replacement" },
+						instructions: { manual: false, message: "ready" },
+					}),
+				);
+				await settle();
+			}
+			expect(signal?.aborted).toBe(true);
+			await act(async () => resolve?.({ notes: "Stale late notes" }));
 			await settle();
-		}
-		expect(signal?.aborted).toBe(true);
-		await act(async () => resolve?.({ notes: "Stale late notes" }));
-		await settle();
-		expect(document.body.textContent).not.toContain("Stale late notes");
-	});
+			expect(document.body.textContent).not.toContain("Stale late notes");
+		},
+	);
 });
 
 describe("UpdateModal saved source changes", () => {
-	test.each([
-		"repository",
-		"hash",
-		"size",
-	])("same-version prepared artifact never adopts new %s notes", async (changed) => {
-		ready = true;
-		seedAdmin();
-		const recommendation = successfulCheck();
-		const repository = changed === "repository" ? "other/project" : "fork/project";
-		const sourceIdentity = { ...originalIdentity.sourceIdentity, repository };
-		client.setQueryData(runtimeSettingsQueryOptions().queryKey, {
-			update: { source: "github", githubRepository: repository },
-		});
-		api.checkUpdate = async () => ({
-			...recommendation,
-			repository,
-			releaseInfo: {
-				...recommendation.releaseInfo,
+	test.each(["repository", "hash", "size"])(
+		"same-version prepared artifact never adopts new %s notes",
+		async (changed) => {
+			ready = true;
+			seedAdmin();
+			const recommendation = successfulCheck();
+			const repository = changed === "repository" ? "other/project" : "fork/project";
+			const sourceIdentity = { ...originalIdentity.sourceIdentity, repository };
+			client.setQueryData(runtimeSettingsQueryOptions().queryKey, {
+				update: { source: "github", githubRepository: repository },
+			});
+			api.checkUpdate = async () => ({
+				...recommendation,
 				repository,
-				sourceIdentity,
-				sha512: changed === "hash" ? "hash-b" : "hash-a",
-				files: [{ url: "unused", size: changed === "size" ? 2048 : 1024, sha512: "unused" }],
-				releaseNotes: "Wrong artifact B notes",
-			},
-		});
-		await renderBadge();
-		await openBadge();
-		expect(document.body.textContent).not.toContain("Wrong artifact B notes");
-		expect(document.body.textContent).toContain("GitHub: fork/project");
-		expect(document.body.textContent).toContain("hash-a");
-		expect(findButton(common.updateSchedule)).toBeDefined();
-		await act(async () => findButton(common.updateSchedule)?.click());
-		expect(appliedPreparedId).toBe("artifact-a");
-	});
+				releaseInfo: {
+					...recommendation.releaseInfo,
+					repository,
+					sourceIdentity,
+					sha512: changed === "hash" ? "hash-b" : "hash-a",
+					files: [{ url: "unused", size: changed === "size" ? 2048 : 1024, sha512: "unused" }],
+					releaseNotes: "Wrong artifact B notes",
+				},
+			});
+			await renderBadge();
+			await openBadge();
+			expect(document.body.textContent).not.toContain("Wrong artifact B notes");
+			expect(document.body.textContent).toContain("GitHub: fork/project");
+			expect(document.body.textContent).toContain("hash-a");
+			expect(findButton(common.updateSchedule)).toBeDefined();
+			await act(async () => findButton(common.updateSchedule)?.click());
+			expect(appliedPreparedId).toBe("artifact-a");
+		},
+	);
 
 	test("an existing schedule retains its artifact after a new recommendation and a failed check", async () => {
 		const status = {
@@ -773,95 +772,95 @@ describe("UpdateModal saved source changes", () => {
 		expect(appliedPreparedId).toBe("artifact-b");
 	});
 
-	test.each([
-		"version",
-		"repository",
-	])("a completed download cannot block a fresh %s selection", async (change) => {
-		const first = {
-			latestVersion: "1.1.0",
-			settingsKey: updateSettingsKey(githubSettings),
-			releaseInfo: {
-				...successfulCheck().releaseInfo,
-				sourceIdentity: originalIdentity.sourceIdentity,
-				sha512: originalIdentity.sha512,
-				files: [{ url: "unused", sha512: originalIdentity.sha512, size: 1024 }],
-			},
-		};
-		const version = change === "version" ? "1.2.0" : "1.1.0";
-		const repository = change === "repository" ? "other/project" : "fork/project";
-		const nextSettings = { ...githubSettings, githubRepository: repository };
-		const second = {
-			latestVersion: version,
-			settingsKey: updateSettingsKey(nextSettings),
-			releaseInfo: {
-				...first.releaseInfo,
-				version,
-				repository,
-				sha512: "hash-b",
-				sourceIdentity: { ...originalIdentity.sourceIdentity, repository },
-				files: [{ url: "unused", sha512: "hash-b", size: 1024 }],
-			},
-		};
-		let downloads = 0;
-		const previousFetch = globalThis.fetch;
-		install(
-			"fetch",
-			Object.assign(
-				async () => {
-					downloads++;
-					return new Response(
-						`data: ${JSON.stringify({
-							success: true,
-							version: downloads === 1 ? "1.1.0" : version,
-							preparedIdentity:
-								downloads === 1
-									? originalIdentity
-									: {
-											...originalIdentity,
-											id: "artifact-b",
-											version,
-											sha512: "hash-b",
-											sourceIdentity: second.releaseInfo.sourceIdentity,
-										},
-							instructions: { manual: false, message: "ready" },
-						})}\n\n`,
-					);
+	test.each(["version", "repository"])(
+		"a completed download cannot block a fresh %s selection",
+		async (change) => {
+			const first = {
+				latestVersion: "1.1.0",
+				settingsKey: updateSettingsKey(githubSettings),
+				releaseInfo: {
+					...successfulCheck().releaseInfo,
+					sourceIdentity: originalIdentity.sourceIdentity,
+					sha512: originalIdentity.sha512,
+					files: [{ url: "unused", sha512: originalIdentity.sha512, size: 1024 }],
 				},
-				{ preconnect: previousFetch.preconnect },
-			),
-		);
-		root = createRoot(container);
-		const show = async (data: typeof first, opened: boolean) => {
-			await act(async () =>
-				root?.render(
-					<MantineProvider env="test">
-						<I18nextProvider i18n={translation}>
-							<QueryClientProvider client={client}>
-								<UpdateModal opened={opened} onClose={() => {}} data={data} />
-							</QueryClientProvider>
-						</I18nextProvider>
-					</MantineProvider>,
+			};
+			const version = change === "version" ? "1.2.0" : "1.1.0";
+			const repository = change === "repository" ? "other/project" : "fork/project";
+			const nextSettings = { ...githubSettings, githubRepository: repository };
+			const second = {
+				latestVersion: version,
+				settingsKey: updateSettingsKey(nextSettings),
+				releaseInfo: {
+					...first.releaseInfo,
+					version,
+					repository,
+					sha512: "hash-b",
+					sourceIdentity: { ...originalIdentity.sourceIdentity, repository },
+					files: [{ url: "unused", sha512: "hash-b", size: 1024 }],
+				},
+			};
+			let downloads = 0;
+			const previousFetch = globalThis.fetch;
+			install(
+				"fetch",
+				Object.assign(
+					async () => {
+						downloads++;
+						return new Response(
+							`data: ${JSON.stringify({
+								success: true,
+								version: downloads === 1 ? "1.1.0" : version,
+								preparedIdentity:
+									downloads === 1
+										? originalIdentity
+										: {
+												...originalIdentity,
+												id: "artifact-b",
+												version,
+												sha512: "hash-b",
+												sourceIdentity: second.releaseInfo.sourceIdentity,
+											},
+								instructions: { manual: false, message: "ready" },
+							})}\n\n`,
+						);
+					},
+					{ preconnect: previousFetch.preconnect },
 				),
 			);
+			root = createRoot(container);
+			const show = async (data: typeof first, opened: boolean) => {
+				await act(async () =>
+					root?.render(
+						<MantineProvider env="test">
+							<I18nextProvider i18n={translation}>
+								<QueryClientProvider client={client}>
+									<UpdateModal opened={opened} onClose={() => {}} data={data} />
+								</QueryClientProvider>
+							</I18nextProvider>
+						</MantineProvider>,
+					),
+				);
+				await settle();
+			};
+			await show(first, true);
+			await act(async () => findButton("Download")?.click());
 			await settle();
-		};
-		await show(first, true);
-		await act(async () => findButton("Download")?.click());
-		await settle();
-		expect(downloads).toBe(1);
-		expect(document.body.textContent).toContain("hash-a");
-		await show(first, false);
-		await act(async () => {
-			client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: nextSettings });
-		});
-		await show(second, true);
-		expect(findButton("Download")).toBeDefined();
-		expect(document.body.textContent).not.toContain(common.updatePhaseComplete);
-		await act(async () => findButton("Download")?.click());
-		await settle();
-		expect(downloads).toBe(2);
-		expect(document.body.textContent).toContain("hash-b");
-	});
+			expect(downloads).toBe(1);
+			expect(document.body.textContent).toContain("hash-a");
+			await show(first, false);
+			await act(async () => {
+				client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: nextSettings });
+			});
+			await show(second, true);
+			expect(findButton("Download")).toBeDefined();
+			expect(document.body.textContent).not.toContain(common.updatePhaseComplete);
+			await act(async () => findButton("Download")?.click());
+			await settle();
+			expect(downloads).toBe(2);
+			expect(document.body.textContent).toContain("hash-b");
+		},
+	);
 
 	test("the badge waits for saved settings, then opens a downloadable recommendation", async () => {
 		client.removeQueries({ queryKey: runtimeSettingsQueryOptions().queryKey });
@@ -986,61 +985,61 @@ describe("UpdateModal saved source changes", () => {
 		expect(findButton("Download")).toBeUndefined();
 	});
 
-	test.each([
-		"reset",
-		"unmount",
-	])("badge download aborts on %s and can retry after remount", async (action) => {
-		seedAdmin();
-		api.checkUpdate = async () => successfulCheck();
-		const { signals, bodies } = installPersistentDownload();
-		await renderBadge();
-		await openBadge();
-		await act(async () => findButton("Download")?.click());
-		await settle();
-		expect(signals).toHaveLength(1);
-		expect(signals[0].aborted).toBe(false);
-		// Closing only hides the dialog; it keeps the hook and cancellation handle alive.
-		const close = document.querySelector<HTMLButtonElement>(".mantine-Modal-close");
-		expect(close).not.toBeNull();
-		await act(async () => close?.click());
-		await settle();
-		expect(signals[0].aborted).toBe(false);
-		await openBadge();
-		expect(findButton("Cancel")).toBeDefined();
-		if (action === "reset") {
-			api.checkUpdate = async () => ({ updateAvailable: false, currentVersion: "1.0.0" });
+	test.each(["reset", "unmount"])(
+		"badge download aborts on %s and can retry after remount",
+		async (action) => {
+			seedAdmin();
+			api.checkUpdate = async () => successfulCheck();
+			const { signals, bodies } = installPersistentDownload();
+			await renderBadge();
+			await openBadge();
+			await act(async () => findButton("Download")?.click());
+			await settle();
+			expect(signals).toHaveLength(1);
+			expect(signals[0].aborted).toBe(false);
+			// Closing only hides the dialog; it keeps the hook and cancellation handle alive.
+			const close = document.querySelector<HTMLButtonElement>(".mantine-Modal-close");
+			expect(close).not.toBeNull();
+			await act(async () => close?.click());
+			await settle();
+			expect(signals[0].aborted).toBe(false);
+			await openBadge();
+			expect(findButton("Cancel")).toBeDefined();
+			if (action === "reset") {
+				api.checkUpdate = async () => ({ updateAvailable: false, currentVersion: "1.0.0" });
+				await act(async () => {
+					client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: serverSettings });
+					await client.resetQueries({ queryKey: ["update-check"] });
+				});
+			} else await act(async () => root?.render(null));
+			await settle();
+			expect(signals[0].aborted).toBe(true);
+			expect(signals).toHaveLength(1);
+			// Re-mount with a fresh recommendation, then cancel and retry a new request.
 			await act(async () => {
-				client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: serverSettings });
-				await client.resetQueries({ queryKey: ["update-check"] });
+				client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: githubSettings });
+				client.setQueryData(["update-check"], {
+					...successfulCheck(),
+					settingsKey: updateSettingsKey(githubSettings),
+				});
 			});
-		} else await act(async () => root?.render(null));
-		await settle();
-		expect(signals[0].aborted).toBe(true);
-		expect(signals).toHaveLength(1);
-		// Re-mount with a fresh recommendation, then cancel and retry a new request.
-		await act(async () => {
-			client.setQueryData(runtimeSettingsQueryOptions().queryKey, { update: githubSettings });
-			client.setQueryData(["update-check"], {
-				...successfulCheck(),
-				settingsKey: updateSettingsKey(githubSettings),
-			});
-		});
-		await renderBadge();
-		await openBadge();
-		await act(async () => findButton("Download")?.click());
-		await settle();
-		expect(signals).toHaveLength(2);
-		expect(signals[1].aborted).toBe(false);
-		await act(async () => findButton("Cancel")?.click());
-		await settle();
-		expect(signals[1].aborted).toBe(true);
-		expect(findButton("Download")).toBeDefined();
-		await act(async () => findButton("Download")?.click());
-		await settle();
-		expect(signals).toHaveLength(3);
-		expect(signals[2].aborted).toBe(false);
-		expect(bodies[2].retry).toBe(false);
-	});
+			await renderBadge();
+			await openBadge();
+			await act(async () => findButton("Download")?.click());
+			await settle();
+			expect(signals).toHaveLength(2);
+			expect(signals[1].aborted).toBe(false);
+			await act(async () => findButton("Cancel")?.click());
+			await settle();
+			expect(signals[1].aborted).toBe(true);
+			expect(findButton("Download")).toBeDefined();
+			await act(async () => findButton("Download")?.click());
+			await settle();
+			expect(signals).toHaveLength(3);
+			expect(signals[2].aborted).toBe(false);
+			expect(bodies[2].retry).toBe(false);
+		},
+	);
 
 	test("GitHub incremental recommendations show patch size and update to full on fallback", async () => {
 		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -1093,61 +1092,61 @@ describe("UpdateModal saved source changes", () => {
 			}
 		}
 	});
-	test.each([
-		"sse-error",
-		"stream-error",
-	])("failed full fallback keeps its actual strategy and warning: %s", async (failure) => {
-		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-		const stream = new ReadableStream<Uint8Array>({
-			start(value) {
-				controller = value;
-			},
-		});
-		const previousFetch = globalThis.fetch;
-		install(
-			"fetch",
-			Object.assign(
-				async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
-				{ preconnect: previousFetch.preconnect },
-			),
-		);
-		const encoder = new TextEncoder();
-		try {
-			await render("zstd");
-			await act(async () => findButton("Download")?.click());
-			await settle();
-			await act(async () =>
-				controller?.enqueue(
-					encoder.encode(
-						'event: progress\ndata: {"phase":"downloading","strategy":"full","fallback":true,"bytesDownloaded":1,"totalBytes":1024,"percent":0}\n\n',
-					),
+	test.each(["sse-error", "stream-error"])(
+		"failed full fallback keeps its actual strategy and warning: %s",
+		async (failure) => {
+			let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+			const stream = new ReadableStream<Uint8Array>({
+				start(value) {
+					controller = value;
+				},
+			});
+			const previousFetch = globalThis.fetch;
+			install(
+				"fetch",
+				Object.assign(
+					async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+					{ preconnect: previousFetch.preconnect },
 				),
 			);
-			await settle();
-			await act(async () => {
-				if (failure === "sse-error") {
+			const encoder = new TextEncoder();
+			try {
+				await render("zstd");
+				await act(async () => findButton("Download")?.click());
+				await settle();
+				await act(async () =>
 					controller?.enqueue(
 						encoder.encode(
-							'event: error\ndata: {"phase":"error","error":"Full download failed"}\n\n',
+							'event: progress\ndata: {"phase":"downloading","strategy":"full","fallback":true,"bytesDownloaded":1,"totalBytes":1024,"percent":0}\n\n',
 						),
-					);
+					),
+				);
+				await settle();
+				await act(async () => {
+					if (failure === "sse-error") {
+						controller?.enqueue(
+							encoder.encode(
+								'event: error\ndata: {"phase":"error","error":"Full download failed"}\n\n',
+							),
+						);
+						controller?.close();
+					} else controller?.error(new Error("Full download failed"));
+					controller = undefined;
+				});
+				await settle();
+				expect(document.body.textContent).toContain("Full download failed");
+				expect(document.body.textContent).toContain(common.updateDeltaFallback);
+				expect(document.body.textContent).toContain(common.updateStrategyFull);
+				expect(document.body.textContent).not.toContain(common.updateStrategyZstd);
+			} finally {
+				try {
 					controller?.close();
-				} else controller?.error(new Error("Full download failed"));
-				controller = undefined;
-			});
-			await settle();
-			expect(document.body.textContent).toContain("Full download failed");
-			expect(document.body.textContent).toContain(common.updateDeltaFallback);
-			expect(document.body.textContent).toContain(common.updateStrategyFull);
-			expect(document.body.textContent).not.toContain(common.updateStrategyZstd);
-		} finally {
-			try {
-				controller?.close();
-			} catch {
-				/* Already closed or cancelled. */
+				} catch {
+					/* Already closed or cancelled. */
+				}
 			}
-		}
-	});
+		},
+	);
 	test("the header keeps the prepared target when a new source recommends a different version", async () => {
 		ready = true;
 		seedAdmin();

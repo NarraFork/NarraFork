@@ -21,9 +21,8 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 const { narratorRoutes } = await import("../narrators");
 const { db } = await import("../../db");
 const { narratorBufferedMessages, narrators, users } = await import("../../db/schema");
-const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
-	"../../services/narrator-buffer"
-);
+const { enqueueBufferedMessage, getBufferedMessagesAsync } =
+	await import("../../services/narrator-buffer");
 
 const OWNER = "buffer-parity-owner";
 const CALLER = "buffer-parity-caller";

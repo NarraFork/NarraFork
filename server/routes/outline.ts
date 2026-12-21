@@ -113,6 +113,7 @@ import {
 	outlineTreeQuerySchema,
 	outlineViewStatePutSchema,
 } from "../lib/validators/outline";
+import { flushOutlineTaskEdits } from "../services/outline-task-edits";
 import {
 	canManageSpace,
 	canReadSpace,
@@ -196,7 +197,6 @@ import {
 	readBlockView,
 	readTimelineView,
 } from "../services/outline/views";
-import { flushOutlineTaskEdits } from "../services/outline-task-edits";
 import { resolveTaskBackend } from "../services/task-source";
 import { outlineDigestRoutes } from "./outline-digest";
 

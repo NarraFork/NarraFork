@@ -198,33 +198,37 @@ describe("DeepSeek card reasoning reaches all Anthropic-compatible request paths
 		});
 	}
 
-	test.each(
-		REQUEST_PATHS,
-	)("%s honors local tiers without preset historical migration", async (path) => {
-		installClaudeReasoningMetadata("deepseek-v4-pro", { reasoningLevels: ["low", "high", "max"] });
-		const body = await capturePath(
-			new AnthropicProvider(config()),
-			path,
-			"relay:anthropic:deepseek-v4-pro",
-			"xhigh",
-		);
-		expect(body.output_config).toEqual({ effort: "max" });
-	});
+	test.each(REQUEST_PATHS)(
+		"%s honors local tiers without preset historical migration",
+		async (path) => {
+			installClaudeReasoningMetadata("deepseek-v4-pro", {
+				reasoningLevels: ["low", "high", "max"],
+			});
+			const body = await capturePath(
+				new AnthropicProvider(config()),
+				path,
+				"relay:anthropic:deepseek-v4-pro",
+				"xhigh",
+			);
+			expect(body.output_config).toEqual({ effort: "max" });
+		},
+	);
 
-	test.each(
-		REQUEST_PATHS,
-	)("%s honors local tiers instead of the old vendor mapper", async (path) => {
-		installClaudeReasoningMetadata("deepseek-v4-pro", {
-			reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
-		});
-		const body = await capturePath(
-			new AnthropicProvider(config()),
-			path,
-			"relay:anthropic:deepseek-v4-pro",
-			"xhigh",
-		);
-		expect(body.output_config).toEqual({ effort: "xhigh" });
-	});
+	test.each(REQUEST_PATHS)(
+		"%s honors local tiers instead of the old vendor mapper",
+		async (path) => {
+			installClaudeReasoningMetadata("deepseek-v4-pro", {
+				reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+			});
+			const body = await capturePath(
+				new AnthropicProvider(config()),
+				path,
+				"relay:anthropic:deepseek-v4-pro",
+				"xhigh",
+			);
+			expect(body.output_config).toEqual({ effort: "xhigh" });
+		},
+	);
 });
 
 // Legacy Opus uses catalog-declared budget thinking, not a guessed adaptive mode.
@@ -235,32 +239,34 @@ describe("AnthropicProvider Opus 4.5 budget-mode effort", () => {
 		[true, "medium"],
 		[false, "low"],
 		[false, "medium"],
-	] as const)("sends requested effort on official=%s tier=%s across all request paths", async (officialApi, tier) => {
-		installGatewayBudgetCard("claude-opus-4-5");
-		const provider = new AnthropicProvider(config({ officialApi }));
-		const model = "relay:anthropic:claude-opus-4-5";
-		for (const path of REQUEST_PATHS) {
-			const body = await capturePath(provider, path, model, tier);
-			expect(body.thinking).toEqual({
-				type: "enabled",
-				budget_tokens: path === "chat" ? 10_000 : 4_095,
-			});
-			expect(body.output_config).toEqual({ effort: tier });
-		}
-		expect(mapEffortParam(model, tier)).toBe(tier);
-	});
+	] as const)(
+		"sends requested effort on official=%s tier=%s across all request paths",
+		async (officialApi, tier) => {
+			installGatewayBudgetCard("claude-opus-4-5");
+			const provider = new AnthropicProvider(config({ officialApi }));
+			const model = "relay:anthropic:claude-opus-4-5";
+			for (const path of REQUEST_PATHS) {
+				const body = await capturePath(provider, path, model, tier);
+				expect(body.thinking).toEqual({
+					type: "enabled",
+					budget_tokens: path === "chat" ? 10_000 : 4_095,
+				});
+				expect(body.output_config).toEqual({ effort: tier });
+			}
+			expect(mapEffortParam(model, tier)).toBe(tier);
+		},
+	);
 
-	test.each([
-		"high",
-		"xhigh",
-		"max",
-	] as const)("clamps %s to the Opus 4.5 three-tier fallback", async (tier) => {
-		installGatewayBudgetCard("claude-opus-4-5");
-		const model = "relay:anthropic:claude-opus-4-5";
-		expect(mapEffortParam(model, tier)).toBe("high");
-		const body = await capturePath(new AnthropicProvider(config()), "chat", model, tier);
-		expect(body.output_config).toEqual({ effort: "high" });
-	});
+	test.each(["high", "xhigh", "max"] as const)(
+		"clamps %s to the Opus 4.5 three-tier fallback",
+		async (tier) => {
+			installGatewayBudgetCard("claude-opus-4-5");
+			const model = "relay:anthropic:claude-opus-4-5";
+			expect(mapEffortParam(model, tier)).toBe("high");
+			const body = await capturePath(new AnthropicProvider(config()), "chat", model, tier);
+			expect(body.output_config).toEqual({ effort: "high" });
+		},
+	);
 
 	test("explicit metadata levels retain ownership of tier mapping", async () => {
 		installGatewayBudgetCard("claude-opus-4-5", { reasoningLevels: ["low", "max"] });
@@ -270,33 +276,32 @@ describe("AnthropicProvider Opus 4.5 budget-mode effort", () => {
 		expect(body.output_config).toEqual({ effort: "max" });
 	});
 
-	test.each([
-		undefined,
-		"none",
-	] as const)("does not invent effort for preference=%s", async (tier) => {
-		installGatewayBudgetCard("claude-opus-4-5");
-		const provider = new AnthropicProvider(config());
-		for (const path of REQUEST_PATHS) {
-			const body = await capturePath(provider, path, "relay:anthropic:claude-opus-4-5", tier);
-			expect(body.output_config).toBeUndefined();
-			if (tier === "none") expect(body.thinking).toEqual({ type: "disabled" });
-		}
-	});
+	test.each([undefined, "none"] as const)(
+		"does not invent effort for preference=%s",
+		async (tier) => {
+			installGatewayBudgetCard("claude-opus-4-5");
+			const provider = new AnthropicProvider(config());
+			for (const path of REQUEST_PATHS) {
+				const body = await capturePath(provider, path, "relay:anthropic:claude-opus-4-5", tier);
+				expect(body.output_config).toBeUndefined();
+				if (tier === "none") expect(body.thinking).toEqual({ type: "disabled" });
+			}
+		},
+	);
 
-	test.each([
-		"claude-sonnet-4-5",
-		"claude-opus-4-0",
-		"claude-3-opus-20240229",
-	])("catalog capability does not bypass the built-in rejection of %s", async (modelId) => {
-		installGatewayBudgetCard(modelId);
-		const model = `relay:anthropic:${modelId}`;
-		expect(mapEffortParam(model, "low")).toBeUndefined();
-		const provider = new AnthropicProvider(config());
-		for (const path of REQUEST_PATHS) {
-			const body = await capturePath(provider, path, model, "low");
-			expect(body.output_config).toBeUndefined();
-		}
-	});
+	test.each(["claude-sonnet-4-5", "claude-opus-4-0", "claude-3-opus-20240229"])(
+		"catalog capability does not bypass the built-in rejection of %s",
+		async (modelId) => {
+			installGatewayBudgetCard(modelId);
+			const model = `relay:anthropic:${modelId}`;
+			expect(mapEffortParam(model, "low")).toBeUndefined();
+			const provider = new AnthropicProvider(config());
+			for (const path of REQUEST_PATHS) {
+				const body = await capturePath(provider, path, model, "low");
+				expect(body.output_config).toBeUndefined();
+			}
+		},
+	);
 
 	test("retains the xhigh tier on Opus 4.7", async () => {
 		const body = await capturePath(
@@ -418,56 +423,56 @@ describe("AnthropicProvider effort blocklist through a routing channel", () => {
 		if (settings.agent) settings.agent.reasoningEffortBlocklist = originalBlocklist;
 	});
 
-	test.each([
-		true,
-		false,
-	])("catalog capabilities cannot bypass deny on official=%s chat/generate/history", async (officialApi) => {
-		installClaudeReasoningMetadata();
-		if (settings.agent)
-			settings.agent.reasoningEffortBlocklist = [{ pattern: "/^claude-opus-5$/" }];
-		const provider = new AnthropicProvider(
-			config({ officialApi, baseUrl: "https://example.invalid/v1" }),
-		);
-		const model = "relay:anthropic:claude-opus-5";
-		for (const path of ["chat", "generate", "history"] as const) {
-			mockFetchCapturingRequest();
-			if (path === "chat") {
-				await sendAndCapture(provider, chatParams({ model, reasoningEffort: "high" }));
-			} else {
-				const request =
-					path === "generate"
-						? provider.generateWithMeta("hi", model, undefined, { reasoningEffort: "high" })
-						: provider.generateWithHistoryWithMeta("sys", "hi", model, undefined, {
-								reasoningEffort: "high",
-							});
-				await expect(request).rejects.toThrow();
+	test.each([true, false])(
+		"catalog capabilities cannot bypass deny on official=%s chat/generate/history",
+		async (officialApi) => {
+			installClaudeReasoningMetadata();
+			if (settings.agent)
+				settings.agent.reasoningEffortBlocklist = [{ pattern: "/^claude-opus-5$/" }];
+			const provider = new AnthropicProvider(
+				config({ officialApi, baseUrl: "https://example.invalid/v1" }),
+			);
+			const model = "relay:anthropic:claude-opus-5";
+			for (const path of ["chat", "generate", "history"] as const) {
+				mockFetchCapturingRequest();
+				if (path === "chat") {
+					await sendAndCapture(provider, chatParams({ model, reasoningEffort: "high" }));
+				} else {
+					const request =
+						path === "generate"
+							? provider.generateWithMeta("hi", model, undefined, { reasoningEffort: "high" })
+							: provider.generateWithHistoryWithMeta("sys", "hi", model, undefined, {
+									reasoningEffort: "high",
+								});
+					await expect(request).rejects.toThrow();
+				}
+				expect(capturedBody).not.toBeNull();
+				expect(capturedBody?.output_config).toBeUndefined();
+				expect(capturedBody?.thinking).toEqual({ type: "adaptive" });
+				expect(capturedHeaders?.get("anthropic-beta") ?? "").not.toContain("effort-2025-11-24");
 			}
-			expect(capturedBody).not.toBeNull();
-			expect(capturedBody?.output_config).toBeUndefined();
-			expect(capturedBody?.thinking).toEqual({ type: "adaptive" });
-			expect(capturedHeaders?.get("anthropic-beta") ?? "").not.toContain("effort-2025-11-24");
-		}
-	});
+		},
+	);
 
-	test.each([
-		true,
-		false,
-	])("Opus 4.5 catalog support cannot bypass explicit deny on official=%s", async (officialApi) => {
-		installGatewayBudgetCard("claude-opus-4-5");
-		if (settings.agent)
-			settings.agent.reasoningEffortBlocklist = [{ pattern: "/^claude-opus-4-5$/" }];
-		const model = "relay:anthropic:claude-opus-4-5";
-		const provider = new AnthropicProvider(config({ officialApi }));
-		for (const path of REQUEST_PATHS) {
-			const body = await capturePath(provider, path, model, "low");
-			expect(body.output_config).toBeUndefined();
-			expect(body.thinking).toEqual({
-				type: "enabled",
-				budget_tokens: path === "chat" ? 10_000 : 4_095,
-			});
-		}
-		expect(mapEffortParam(model, "low")).toBeUndefined();
-	});
+	test.each([true, false])(
+		"Opus 4.5 catalog support cannot bypass explicit deny on official=%s",
+		async (officialApi) => {
+			installGatewayBudgetCard("claude-opus-4-5");
+			if (settings.agent)
+				settings.agent.reasoningEffortBlocklist = [{ pattern: "/^claude-opus-4-5$/" }];
+			const model = "relay:anthropic:claude-opus-4-5";
+			const provider = new AnthropicProvider(config({ officialApi }));
+			for (const path of REQUEST_PATHS) {
+				const body = await capturePath(provider, path, model, "low");
+				expect(body.output_config).toBeUndefined();
+				expect(body.thinking).toEqual({
+					type: "enabled",
+					budget_tokens: path === "chat" ? 10_000 : 4_095,
+				});
+			}
+			expect(mapEffortParam(model, "low")).toBeUndefined();
+		},
+	);
 
 	test("DeepSeek-specific mapping cannot bypass deny", async () => {
 		if (settings.agent) settings.agent.reasoningEffortBlocklist = [{ pattern: "/^deepseek/" }];
@@ -483,24 +488,26 @@ describe("AnthropicProvider effort blocklist through a routing channel", () => {
 		expect(body.thinking).toEqual({ type: "enabled", budget_tokens: 10_000 });
 	});
 
-	test.each([
-		true,
-		false,
-	])("disabled deny entry retains catalog effort on official=%s", async (officialApi) => {
-		installClaudeReasoningMetadata();
-		if (settings.agent)
-			settings.agent.reasoningEffortBlocklist = [{ pattern: "/^claude-opus-5$/", enabled: false }];
-		mockFetchCapturingRequest();
-		const body = await sendAndCapture(
-			new AnthropicProvider(config({ officialApi })),
-			chatParams({
-				model: "relay:anthropic:claude-opus-5",
-				reasoningEffort: "high",
-			}),
-		);
-		expect(body.output_config).toEqual({ effort: "high" });
-		expect(capturedHeaders?.get("anthropic-beta")).toContain("effort-2025-11-24");
-	});
+	test.each([true, false])(
+		"disabled deny entry retains catalog effort on official=%s",
+		async (officialApi) => {
+			installClaudeReasoningMetadata();
+			if (settings.agent)
+				settings.agent.reasoningEffortBlocklist = [
+					{ pattern: "/^claude-opus-5$/", enabled: false },
+				];
+			mockFetchCapturingRequest();
+			const body = await sendAndCapture(
+				new AnthropicProvider(config({ officialApi })),
+				chatParams({
+					model: "relay:anthropic:claude-opus-5",
+					reasoningEffort: "high",
+				}),
+			);
+			expect(body.output_config).toEqual({ effort: "high" });
+			expect(capturedHeaders?.get("anthropic-beta")).toContain("effort-2025-11-24");
+		},
+	);
 
 	test("an anchored pattern excludes a channel-prefixed model", async () => {
 		if (settings.agent) settings.agent.reasoningEffortBlocklist = [{ pattern: "/^glm/" }];

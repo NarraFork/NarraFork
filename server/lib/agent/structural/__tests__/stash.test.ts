@@ -17,9 +17,9 @@ import {
 	peekStash,
 	putStash,
 	resetStash,
+	setStashClock,
 	STASH_TTL_MS,
 	StashTooLargeError,
-	setStashClock,
 	takeStash,
 } from "../stash";
 

@@ -222,31 +222,31 @@ describe("reserved local metadata protection", () => {
 		expect(calls.some((call) => call.resource.startsWith("blobs/"))).toBe(false);
 	});
 
-	test.each([
-		".narrafork-source.json",
-		"SKILL.md.disabled",
-	])("does not confuse reserved name %s in unrelated ancestors or a nested directory", async (name) => {
-		const nested = `assets/${name}`;
-		fixture(
-			[
-				{ path: "SKILL.md", bytes: content },
-				{ path: nested, bytes: new TextEncoder().encode("{}") },
-			],
-			(resource) =>
-				resource === "trees/main"
-					? Response.json(
-							tree(
-								[blob(name, 9), blob(name.toUpperCase(), 10), directory("my-skill", targetSha)],
-								rootSha,
-							),
-						)
-					: undefined,
-		);
-		expect((await downloadGitHubSkill(source, noSignal())).map((file) => file.path)).toEqual([
-			"SKILL.md",
-			nested,
-		]);
-	});
+	test.each([".narrafork-source.json", "SKILL.md.disabled"])(
+		"does not confuse reserved name %s in unrelated ancestors or a nested directory",
+		async (name) => {
+			const nested = `assets/${name}`;
+			fixture(
+				[
+					{ path: "SKILL.md", bytes: content },
+					{ path: nested, bytes: new TextEncoder().encode("{}") },
+				],
+				(resource) =>
+					resource === "trees/main"
+						? Response.json(
+								tree(
+									[blob(name, 9), blob(name.toUpperCase(), 10), directory("my-skill", targetSha)],
+									rootSha,
+								),
+							)
+						: undefined,
+			);
+			expect((await downloadGitHubSkill(source, noSignal())).map((file) => file.path)).toEqual([
+				"SKILL.md",
+				nested,
+			]);
+		},
+	);
 });
 
 describe("GitHub tree discovery and binary downloads", () => {
@@ -380,28 +380,29 @@ describe("GitHub tree discovery and binary downloads", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	test.each([
-		300, 301, 302, 303, 304, 307, 308, 399,
-	])("rejects every redirect status including %s", async (status) => {
-		let cancelled = false;
-		const { calls } = fixture(
-			undefined,
-			() =>
-				new Response(
-					status === 304
-						? null
-						: new ReadableStream({
-								cancel() {
-									cancelled = true;
-								},
-							}),
-					{ status, headers: { location: "http://127.0.0.1/secret" } },
-				),
-		);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_REDIRECT", 400);
-		expect(calls).toHaveLength(1);
-		if (status !== 304) expect(cancelled).toBe(true);
-	});
+	test.each([300, 301, 302, 303, 304, 307, 308, 399])(
+		"rejects every redirect status including %s",
+		async (status) => {
+			let cancelled = false;
+			const { calls } = fixture(
+				undefined,
+				() =>
+					new Response(
+						status === 304
+							? null
+							: new ReadableStream({
+									cancel() {
+										cancelled = true;
+									},
+								}),
+						{ status, headers: { location: "http://127.0.0.1/secret" } },
+					),
+			);
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_REDIRECT", 400);
+			expect(calls).toHaveLength(1);
+			if (status !== 304) expect(cancelled).toBe(true);
+		},
+	);
 
 	test("rejects responses which already followed a redirect", async () => {
 		const { calls } = fixture(undefined, () => {
@@ -413,23 +414,22 @@ describe("GitHub tree discovery and binary downloads", () => {
 		expect(calls).toHaveLength(1);
 	});
 
-	test.each([
-		"directory",
-		"tree",
-		"blob",
-	])("reports missing %s without a fallback ref", async (missing) => {
-		const { calls } = fixture(undefined, (resource) => {
-			if (missing === "directory" && resource === "trees/main")
-				return Response.json(tree([], rootSha));
-			if (
-				(missing === "tree" && resource.includes("recursive=")) ||
-				(missing === "blob" && resource.startsWith("blobs/"))
-			)
-				return new Response("Private upstream details", { status: 404 });
-		});
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_NOT_FOUND", 404);
-		expect(calls.filter((call) => call.resource === "trees/main")).toHaveLength(1);
-	});
+	test.each(["directory", "tree", "blob"])(
+		"reports missing %s without a fallback ref",
+		async (missing) => {
+			const { calls } = fixture(undefined, (resource) => {
+				if (missing === "directory" && resource === "trees/main")
+					return Response.json(tree([], rootSha));
+				if (
+					(missing === "tree" && resource.includes("recursive=")) ||
+					(missing === "blob" && resource.startsWith("blobs/"))
+				)
+					return new Response("Private upstream details", { status: 404 });
+			});
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_NOT_FOUND", 404);
+			expect(calls.filter((call) => call.resource === "trees/main")).toHaveLength(1);
+		},
+	);
 
 	test("stops at a successful ref response whose metadata is invalid", async () => {
 		const { calls } = fixture(undefined, () =>
@@ -460,14 +460,14 @@ describe("GitHub tree discovery and binary downloads", () => {
 		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_URL");
 	});
 
-	test.each([
-		"skill.md",
-		"nested/SKILL.md",
-	])("requires exact root SKILL.md rather than %s", async (path) => {
-		const { calls } = fixture([{ path, bytes: content }]);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_SKILL_MISSING");
-		expect(calls.some((call) => call.resource.startsWith("blobs/"))).toBe(false);
-	});
+	test.each(["skill.md", "nested/SKILL.md"])(
+		"requires exact root SKILL.md rather than %s",
+		async (path) => {
+			const { calls } = fixture([{ path, bytes: content }]);
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_SKILL_MISSING");
+			expect(calls.some((call) => call.resource.startsWith("blobs/"))).toBe(false);
+		},
+	);
 });
 
 describe("ancestor metadata versus imported target policy", () => {
@@ -501,22 +501,17 @@ describe("ancestor metadata versus imported target policy", () => {
 		).toEqual([`blobs/${blobSha(0)}`]);
 	});
 
-	test.each([
-		"",
-		".",
-		"..",
-		"../outside",
-		"/absolute",
-		"a/b",
-		"null\0byte",
-	])("rejects invalid ancestor single-segment path %s", async (path) => {
-		fixture(undefined, (resource) =>
-			resource === "trees/main"
-				? Response.json(tree([directory("my-skill", targetSha), blob(path, 1)], rootSha))
-				: undefined,
-		);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_METADATA");
-	});
+	test.each(["", ".", "..", "../outside", "/absolute", "a/b", "null\0byte"])(
+		"rejects invalid ancestor single-segment path %s",
+		async (path) => {
+			fixture(undefined, (resource) =>
+				resource === "trees/main"
+					? Response.json(tree([directory("my-skill", targetSha), blob(path, 1)], rootSha))
+					: undefined,
+			);
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_METADATA");
+		},
+	);
 
 	test.each([
 		{ ...blob("unrelated", 1), sha: "invalid" },
@@ -561,73 +556,68 @@ describe("ancestor metadata versus imported target policy", () => {
 		).toBe(false);
 	});
 
-	test.each([
-		"CON",
-		"name.",
-		"name ",
-		"file:ads",
-	])("still rejects selected nonportable source directory %s", async (path) => {
-		fixture(undefined, (resource) =>
-			resource === "trees/main"
-				? Response.json(tree([directory(path, targetSha)], rootSha))
-				: undefined,
-		);
-		await expectCode(
-			downloadGitHubSkill(
-				`https://github.com/owner/repo/tree/main/${encodeURIComponent(path)}`,
-				noSignal(),
-			),
-			"SKILL_GITHUB_PATH",
-		);
-	});
-
-	test.each([
-		"entries",
-		"metadata bytes",
-		"truncation",
-	])("retains ancestor %s budget enforcement", async (budget) => {
-		fixture(undefined, (resource) => {
-			if (resource !== "trees/main") return;
-			if (budget === "metadata bytes") return new Response(" ".repeat(limits.metadataBytes + 1));
-			return Response.json(
-				tree(
-					budget === "entries"
-						? Array.from({ length: limits.entries + 1 }, (_, i) => directory(`dir${i}`))
-						: [directory("my-skill", targetSha)],
-					rootSha,
-					{ truncated: budget === "truncation" },
-				),
+	test.each(["CON", "name.", "name ", "file:ads"])(
+		"still rejects selected nonportable source directory %s",
+		async (path) => {
+			fixture(undefined, (resource) =>
+				resource === "trees/main"
+					? Response.json(tree([directory(path, targetSha)], rootSha))
+					: undefined,
 			);
-		});
-		await expectCode(
-			downloadGitHubSkill(source, noSignal()),
-			budget === "truncation" ? "SKILL_GITHUB_METADATA" : "SKILL_GITHUB_LIMIT",
-		);
-	});
+			await expectCode(
+				downloadGitHubSkill(
+					`https://github.com/owner/repo/tree/main/${encodeURIComponent(path)}`,
+					noSignal(),
+				),
+				"SKILL_GITHUB_PATH",
+			);
+		},
+	);
 
-	test.each([
-		"symlink",
-		"submodule",
-		"nonportable path",
-		"case collision",
-	])("still rejects %s when importing the repository root", async (kind) => {
-		const entries: unknown[] = [blob()];
-		if (kind === "symlink") entries.push({ ...blob("link", 1), mode: "120000" });
-		if (kind === "submodule")
-			entries.push({ path: "vendor", sha: middleSha, type: "commit", mode: "160000" });
-		if (kind === "nonportable path") entries.push(blob("CON", 1));
-		if (kind === "case collision") entries.push(blob("skill.MD", 1));
-		const { calls } = fixture(undefined, (resource) =>
-			resource === "trees/main" || resource === `trees/${rootSha}?recursive=1`
-				? Response.json(tree(entries, rootSha))
-				: undefined,
-		);
-		await expectCode(
-			downloadGitHubSkill("https://github.com/owner/repo/tree/main", noSignal()),
-			kind === "symlink" || kind === "submodule" ? "SKILL_GITHUB_METADATA" : "SKILL_GITHUB_PATH",
-		);
-		expect(calls.some((call) => call.resource === `trees/${rootSha}?recursive=1`)).toBe(true);
-	});
+	test.each(["entries", "metadata bytes", "truncation"])(
+		"retains ancestor %s budget enforcement",
+		async (budget) => {
+			fixture(undefined, (resource) => {
+				if (resource !== "trees/main") return;
+				if (budget === "metadata bytes") return new Response(" ".repeat(limits.metadataBytes + 1));
+				return Response.json(
+					tree(
+						budget === "entries"
+							? Array.from({ length: limits.entries + 1 }, (_, i) => directory(`dir${i}`))
+							: [directory("my-skill", targetSha)],
+						rootSha,
+						{ truncated: budget === "truncation" },
+					),
+				);
+			});
+			await expectCode(
+				downloadGitHubSkill(source, noSignal()),
+				budget === "truncation" ? "SKILL_GITHUB_METADATA" : "SKILL_GITHUB_LIMIT",
+			);
+		},
+	);
+
+	test.each(["symlink", "submodule", "nonportable path", "case collision"])(
+		"still rejects %s when importing the repository root",
+		async (kind) => {
+			const entries: unknown[] = [blob()];
+			if (kind === "symlink") entries.push({ ...blob("link", 1), mode: "120000" });
+			if (kind === "submodule")
+				entries.push({ path: "vendor", sha: middleSha, type: "commit", mode: "160000" });
+			if (kind === "nonportable path") entries.push(blob("CON", 1));
+			if (kind === "case collision") entries.push(blob("skill.MD", 1));
+			const { calls } = fixture(undefined, (resource) =>
+				resource === "trees/main" || resource === `trees/${rootSha}?recursive=1`
+					? Response.json(tree(entries, rootSha))
+					: undefined,
+			);
+			await expectCode(
+				downloadGitHubSkill("https://github.com/owner/repo/tree/main", noSignal()),
+				kind === "symlink" || kind === "submodule" ? "SKILL_GITHUB_METADATA" : "SKILL_GITHUB_PATH",
+			);
+			expect(calls.some((call) => call.resource === `trees/${rootSha}?recursive=1`)).toBe(true);
+		},
+	);
 });
 
 describe("untrusted tree metadata and resource budgets", () => {
@@ -702,34 +692,30 @@ describe("untrusted tree metadata and resource budgets", () => {
 		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_METADATA");
 	});
 
-	test.each([
-		"files",
-		"entries",
-		"depth",
-		"skill bytes",
-		"file bytes",
-		"total bytes",
-	])("rejects the %s budget before any blob fetch", async (budget) => {
-		let entries: unknown[] = [blob()];
-		if (budget === "files")
-			entries = Array.from({ length: limits.files + 1 }, (_, i) =>
-				blob(i === 0 ? "SKILL.md" : `file${i}`, i),
+	test.each(["files", "entries", "depth", "skill bytes", "file bytes", "total bytes"])(
+		"rejects the %s budget before any blob fetch",
+		async (budget) => {
+			let entries: unknown[] = [blob()];
+			if (budget === "files")
+				entries = Array.from({ length: limits.files + 1 }, (_, i) =>
+					blob(i === 0 ? "SKILL.md" : `file${i}`, i),
+				);
+			if (budget === "entries")
+				entries.push(...Array.from({ length: limits.entries }, (_, i) => directory(`dir${i}`)));
+			if (budget === "depth") entries.push(blob(`${Array(8).fill("a").join("/")}/file`, 1));
+			if (budget === "skill bytes") entries = [blob("SKILL.md", 0, limits.skillBytes + 1)];
+			if (budget === "file bytes") entries.push(blob("large.bin", 1, limits.fileBytes + 1));
+			if (budget === "total bytes")
+				entries.push(
+					...Array.from({ length: 10 }, (_, i) => blob(`file${i}`, i + 1, limits.fileBytes)),
+				);
+			const { calls } = fixture(undefined, (resource) =>
+				resource.includes("recursive=") ? Response.json(tree(entries)) : undefined,
 			);
-		if (budget === "entries")
-			entries.push(...Array.from({ length: limits.entries }, (_, i) => directory(`dir${i}`)));
-		if (budget === "depth") entries.push(blob(`${Array(8).fill("a").join("/")}/file`, 1));
-		if (budget === "skill bytes") entries = [blob("SKILL.md", 0, limits.skillBytes + 1)];
-		if (budget === "file bytes") entries.push(blob("large.bin", 1, limits.fileBytes + 1));
-		if (budget === "total bytes")
-			entries.push(
-				...Array.from({ length: 10 }, (_, i) => blob(`file${i}`, i + 1, limits.fileBytes)),
-			);
-		const { calls } = fixture(undefined, (resource) =>
-			resource.includes("recursive=") ? Response.json(tree(entries)) : undefined,
-		);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_LIMIT");
-		expect(calls.some((call) => call.resource.startsWith("blobs/"))).toBe(false);
-	});
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_LIMIT");
+			expect(calls.some((call) => call.resource.startsWith("blobs/"))).toBe(false);
+		},
+	);
 
 	test("accepts exact SKILL.md, file and aggregate size boundaries", async () => {
 		const files: FixtureFile[] = [{ path: "SKILL.md", bytes: new Uint8Array(limits.skillBytes) }];
@@ -783,68 +769,65 @@ describe("untrusted tree metadata and resource budgets", () => {
 		expect(await downloadGitHubSkill(source, noSignal())).toHaveLength(limits.files);
 	});
 
-	test.each([
-		"header",
-		"stream",
-	])("enforces the metadata byte limit via %s without truncating", async (kind) => {
-		let cancelled = false;
-		fixture(undefined, () =>
-			kind === "header"
-				? new Response(
-						new ReadableStream({
-							cancel() {
+	test.each(["header", "stream"])(
+		"enforces the metadata byte limit via %s without truncating",
+		async (kind) => {
+			let cancelled = false;
+			fixture(undefined, () =>
+				kind === "header"
+					? new Response(
+							new ReadableStream({
+								cancel() {
+									cancelled = true;
+								},
+							}),
+							{ headers: { "content-length": String(limits.metadataBytes + 1) } },
+						)
+					: streamed(
+							[new Uint8Array(limits.metadataBytes), new Uint8Array(1), new Uint8Array(1)],
+							() => {
 								cancelled = true;
 							},
-						}),
-						{ headers: { "content-length": String(limits.metadataBytes + 1) } },
-					)
-				: streamed(
-						[new Uint8Array(limits.metadataBytes), new Uint8Array(1), new Uint8Array(1)],
-						() => {
-							cancelled = true;
-						},
-					),
-		);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_LIMIT");
-		expect(cancelled).toBe(true);
-	});
+						),
+			);
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_LIMIT");
+			expect(cancelled).toBe(true);
+		},
+	);
 
-	test.each([
-		"malformed JSON",
-		"invalid UTF-8",
-		"invalid content length",
-	])("rejects %s metadata", async (kind) => {
-		fixture(undefined, () =>
-			kind === "invalid UTF-8"
-				? new Response(Uint8Array.from([255, 254]))
-				: new Response(
-						"{",
-						kind === "invalid content length"
-							? { headers: { "content-length": "invalid" } }
-							: undefined,
-					),
-		);
-		await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_METADATA");
-	});
+	test.each(["malformed JSON", "invalid UTF-8", "invalid content length"])(
+		"rejects %s metadata",
+		async (kind) => {
+			fixture(undefined, () =>
+				kind === "invalid UTF-8"
+					? new Response(Uint8Array.from([255, 254]))
+					: new Response(
+							"{",
+							kind === "invalid content length"
+								? { headers: { "content-length": "invalid" } }
+								: undefined,
+						),
+			);
+			await expectCode(downloadGitHubSkill(source, noSignal()), "SKILL_GITHUB_METADATA");
+		},
+	);
 
-	test.each([
-		"truncated",
-		"extra bytes",
-		"file limit",
-		"header limit",
-	])("rejects %s blob data instead of trusting the advertised tree size", async (kind) => {
-		fixture(undefined, (resource) => {
-			if (!resource.startsWith("blobs/")) return;
-			if (kind === "truncated") return new Response(content.slice(1));
-			if (kind === "extra bytes") return streamed([content, new Uint8Array(1)]);
-			if (kind === "file limit") return streamed([new Uint8Array(limits.skillBytes + 1)]);
-			return new Response(null, { headers: { "content-length": String(limits.skillBytes + 1) } });
-		});
-		await expectCode(
-			downloadGitHubSkill(source, noSignal()),
-			kind.includes("limit") ? "SKILL_GITHUB_LIMIT" : "SKILL_GITHUB_METADATA",
-		);
-	});
+	test.each(["truncated", "extra bytes", "file limit", "header limit"])(
+		"rejects %s blob data instead of trusting the advertised tree size",
+		async (kind) => {
+			fixture(undefined, (resource) => {
+				if (!resource.startsWith("blobs/")) return;
+				if (kind === "truncated") return new Response(content.slice(1));
+				if (kind === "extra bytes") return streamed([content, new Uint8Array(1)]);
+				if (kind === "file limit") return streamed([new Uint8Array(limits.skillBytes + 1)]);
+				return new Response(null, { headers: { "content-length": String(limits.skillBytes + 1) } });
+			});
+			await expectCode(
+				downloadGitHubSkill(source, noSignal()),
+				kind.includes("limit") ? "SKILL_GITHUB_LIMIT" : "SKILL_GITHUB_METADATA",
+			);
+		},
+	);
 
 	test("sanitizes transport and stream errors instead of leaking upstream messages", async () => {
 		for (const body of [false, true]) {
@@ -900,39 +883,39 @@ describe("bounded concurrency and reliable cancellation", () => {
 		await disposed.promise;
 	});
 
-	test.each([
-		"metadata",
-		"blob",
-	])("cancels stalled %s reads even when the transport ignores signal", async (part) => {
-		const reading = Promise.withResolvers<void>();
-		const cancelled = Promise.withResolvers<void>();
-		const controller = new AbortController();
-		const { calls } = fixture(undefined, (resource) => {
-			if (part === "blob" && !resource.startsWith("blobs/")) return;
-			return new Response(
-				new ReadableStream<Uint8Array>({
-					pull() {
-						reading.resolve();
-						return new Promise(() => {});
-					},
-					cancel() {
-						cancelled.resolve();
-						return new Promise(() => {});
-					},
-				}),
+	test.each(["metadata", "blob"])(
+		"cancels stalled %s reads even when the transport ignores signal",
+		async (part) => {
+			const reading = Promise.withResolvers<void>();
+			const cancelled = Promise.withResolvers<void>();
+			const controller = new AbortController();
+			const { calls } = fixture(undefined, (resource) => {
+				if (part === "blob" && !resource.startsWith("blobs/")) return;
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						pull() {
+							reading.resolve();
+							return new Promise(() => {});
+						},
+						cancel() {
+							cancelled.resolve();
+							return new Promise(() => {});
+						},
+					}),
+				);
+			});
+			const result = expectCode(
+				downloadGitHubSkill(source, controller.signal),
+				"SKILL_GITHUB_ABORTED",
+				408,
 			);
-		});
-		const result = expectCode(
-			downloadGitHubSkill(source, controller.signal),
-			"SKILL_GITHUB_ABORTED",
-			408,
-		);
-		await reading.promise;
-		controller.abort();
-		await result;
-		await cancelled.promise;
-		expect(calls.at(-1)?.init?.signal?.aborted).toBe(true);
-	});
+			await reading.promise;
+			controller.abort();
+			await result;
+			await cancelled.promise;
+			expect(calls.at(-1)?.init?.signal?.aborted).toBe(true);
+		},
+	);
 
 	test("does not mistake the expected byte count for EOF on a stalled blob", async () => {
 		const reading = Promise.withResolvers<void>();

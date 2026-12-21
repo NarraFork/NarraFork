@@ -98,6 +98,14 @@ test("receipt reconciliation uses the original proposal at a distinct read-only 
 	expect(JSON.parse(String(requests[0]?.input?.body))).toEqual(original);
 	expect(requests).toHaveLength(1);
 });
+test("worktree registration recovery never dispatches a removal or replays creation", async () => {
+	const input = { expectedRevision: 7, workspaceKey: "current", path: "/repo/.worktrees/original" };
+	await api.reconcileNarratorWorktreeRemoval("n /id", input);
+	expect(requests).toHaveLength(1);
+	expect(requests[0]?.url).toBe("/api/narrators/n%20%2Fid/git/worktrees/removal/reconcile");
+	expect(requests[0]?.input?.method).toBe("POST");
+	expect(JSON.parse(String(requests[0]?.input?.body))).toEqual(input);
+});
 test("busy 409 remains a failure, without automatic replay or success", async () => {
 	globalThis.fetch = (async (url, input) => {
 		requests.push({ url: String(url), input });

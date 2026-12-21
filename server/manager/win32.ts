@@ -16,9 +16,9 @@ import {
 	FFIType,
 	JSCallback,
 	type Pointer,
+	ptr as toPtr,
 	read,
 	toArrayBuffer,
-	ptr as toPtr,
 } from "bun:ffi";
 import { existsSync } from "node:fs";
 import { CHROMIUM_PATHS } from "@shared/browser-paths";

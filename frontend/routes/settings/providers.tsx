@@ -23,7 +23,16 @@ import {
 	useSearch,
 } from "@tanstack/react-router";
 import { nanoid } from "nanoid";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useEffect,
+	useMemo,
+	useReducer,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { AutoParticipationSwitch } from "../../components/providers/AutoParticipationSwitch";
@@ -36,11 +45,10 @@ import {
 	isAnthropicProtocol,
 	isGeminiProtocol,
 } from "../../components/providers/CustomApiProviderSection";
+import type { ModelAction } from "../../components/providers/ModelRow";
 import { ModelTestDialog } from "../../components/providers/ModelTestDialog";
 import { NUGProvidersSection } from "../../components/providers/NUGProvidersSection";
 import { PluginProviderSection } from "../../components/providers/PluginProviderSection";
-import { ProviderConfigView } from "../../components/providers/ProviderConfigView";
-import { ProviderOverviewView } from "../../components/providers/ProviderOverviewView";
 import {
 	ProviderAddContext,
 	ProviderImportContext,
@@ -50,19 +58,20 @@ import type { AddProviderDraft } from "../../components/providers/provider-add-d
 import { createProviderAndRefresh } from "../../components/providers/provider-create-flow";
 import { rebaseProviderState } from "../../components/providers/provider-settings-rebase";
 import { saveProviderSettings } from "../../components/providers/provider-settings-save";
+import { ProviderConfigView } from "../../components/providers/ProviderConfigView";
+import { ProviderOverviewView } from "../../components/providers/ProviderOverviewView";
 import {
 	createSnapshot,
 	initialProvidersState,
 	isPlatformProviderPrefix,
 	type ProviderKeyTarget,
-	type ProvidersState,
 	providersReducer,
+	type ProvidersState,
 	providersStateFromSettings,
 	rebasePersistedProviderKeySnapshot,
 	useIsDirty,
 	useProvidersDispatch,
 } from "../../components/providers/providers-reducer";
-import { TokenDanceSection } from "../../components/providers/TokenDanceSection";
 import {
 	claimTokenDanceDraft,
 	clearTokenDanceFlow,
@@ -70,10 +79,12 @@ import {
 	setTokenDanceDraftOwner,
 	startTokenDanceLogin,
 	TOKENDANCE_FLOW_MARKER,
-	TokenDanceFreshSettingsError,
 	tokenDanceDraftSnapshot,
+	TokenDanceFreshSettingsError,
 } from "../../components/providers/tokendance-flow";
+import { TokenDanceSection } from "../../components/providers/TokenDanceSection";
 import { useCurrentUser } from "../../hooks/useAuth";
+import { useOptionalInstanceSettings } from "../../hooks/useInstanceSettings";
 import { modelCatalogKeys } from "../../hooks/useModelCatalog";
 import { useAllModels } from "../../hooks/useModels";
 import {
@@ -90,6 +101,10 @@ import { normalizeUrlProtocol } from "../../lib/url";
 export const Route = createFileRoute("/settings/providers")({
 	component: SettingsProvidersPage,
 });
+
+const ModelPriceModal = lazy(async () => ({
+	default: (await import("../../components/narrator/model/ModelPriceModal")).ModelPriceModal,
+}));
 
 const PROVIDER_SETTINGS_QUERY_GC_TIME_MS = 60_000;
 const PROVIDER_SETTINGS_QUERY_STALE_TIME_MS = 30_000;
@@ -137,7 +152,6 @@ function prepareProviderSettingsSave(state: ProvidersState) {
 			agent: {
 				hiddenModels: [...state.hiddenModels],
 				customModels: state.customModels,
-				modelProtocols: state.modelProtocols,
 				providerOrder: state.providerOrder,
 				disabledProviders: [...state.disabledProviders],
 				autoExcludedProviders: [...state.autoExcludedProviders],
@@ -162,6 +176,7 @@ function SettingsProvidersPage() {
 		oauth_success?: string;
 		oauth_error?: string;
 		provider?: string;
+		section?: string;
 	};
 
 	const { data: settings, isLoading } = useQuery({
@@ -218,6 +233,7 @@ function SettingsProvidersPage() {
 	}, [state.initialized, state]);
 
 	const navigate = useNavigate();
+	const instance = useOptionalInstanceSettings();
 	const isTokenDanceCallback = useRouterState({
 		select: (router) =>
 			router.matches.some((match) => match.routeId === "/settings/providers/tokendance/callback"),
@@ -504,6 +520,21 @@ function SettingsProvidersPage() {
 	// ── UI state ──
 	const [highlight, setHighlight] = useState(false);
 	const [testingModel, setTestingModel] = useState<string | null>(null);
+	const [detailModel, setDetailModel] = useState<ModelOption | null>(null);
+	// Details and tests use persisted credentials and IDs, never the provider draft.
+	const canManageModels = useCallback(() => {
+		if (!providerSettingsDirty && !updateMutation.isPending) return true;
+		notifications.show({ color: "yellow", message: t("providerFlowSaveFirst") });
+		return false;
+	}, [providerSettingsDirty, updateMutation.isPending, t]);
+	const handleModelAction = useCallback<ModelAction>(
+		(model, action) => {
+			if (!canManageModels()) return;
+			if (action === "test") setTestingModel(model.value);
+			else setDetailModel(model);
+		},
+		[canManageModels],
+	);
 	// The open provider lives in the URL (`?provider=`), not in component state, so deep
 	// links (model picker, Codex quota, TokenDance recovery), reloads and back/forward all
 	// land on the same page. Opening from the overview pushes an entry and closing steps
@@ -721,8 +752,11 @@ function SettingsProvidersPage() {
 			dispatch({ type: "RESET_FOR_REINIT" });
 			// Login succeeded and the key is persisted — auto-refresh models once.
 			void refreshNugModelsAfterLogin(providerId);
-			// Clean URL
-			replaceCurrentHistoryState({}, window.location.pathname);
+			void navigate({
+				to: "/settings/providers",
+				search: { provider: providerId, section: "models" },
+				replace: true,
+			});
 		} else if (search.oauth_error) {
 			oauthHandledRef.current = true;
 			const errorCode = decodeURIComponent(search.oauth_error);
@@ -736,7 +770,7 @@ function SettingsProvidersPage() {
 			});
 			replaceCurrentHistoryState({}, window.location.pathname);
 		}
-	}, [search.oauth_success, search.oauth_error, qc, t, refreshNugModelsAfterLogin]);
+	}, [search.oauth_success, search.oauth_error, qc, t, refreshNugModelsAfterLogin, navigate]);
 
 	const saveNugLoginResult = useCallback(
 		async (providerId: string, apiKey: string, username: string) => {
@@ -819,48 +853,14 @@ function SettingsProvidersPage() {
 		return map;
 	}, [settings?.anthropicProviders, settings?.anthropicModelsGrouped]);
 
+	// Reuse the picker projection, including channel pricing, availability and effort levels.
 	const nugModelsMap = useMemo(() => {
 		const map: Record<string, ModelOption[]> = {};
-		const prefixMap: Record<string, string> = {};
-		const groups = (settings?.nugModelsGrouped ?? []) as Array<{
-			providerId: string;
-			models: Array<Record<string, unknown>>;
-		}>;
-		for (const p of (settings?.nugProviders ?? []) as Array<{
-			id: string;
-			prefix?: string;
-		}>) {
-			prefixMap[p.id] = p.prefix ?? "nug";
-		}
-		for (const group of groups) {
-			const prefix = prefixMap[group.providerId] ?? "nug";
-			const models: ModelOption[] = [];
-			for (const m of group.models) {
-				const id = String(m.model_id ?? m.modelId ?? m.id ?? "");
-				if (!id) continue;
-				const channel = String(m.channel ?? id.split(":")[0] ?? "");
-				const channelType = String(m.channelType ?? channel);
-				const rawBareModel = m.model ?? id.split(":").slice(1).join(":");
-				const bareModel = String(rawBareModel || id);
-				models.push({
-					value: `${prefix}:${id}`,
-					label: `${channel} · ${String(
-						m.model_short_name ??
-							m.modelShortName ??
-							m.model_name ??
-							m.modelName ??
-							m.name ??
-							bareModel,
-					)}`,
-					provider: prefix,
-					channel,
-					channelType,
-				});
-			}
-			map[group.providerId] = models;
+		for (const group of nugByProvider) {
+			if (group.nugProviderId) map[group.nugProviderId] = group.models;
 		}
 		return map;
-	}, [settings?.nugProviders, settings?.nugModelsGrouped]);
+	}, [nugByProvider]);
 
 	const geminiModelsMap = useMemo(() => {
 		const map: Record<string, ModelOption[]> = {};
@@ -920,7 +920,11 @@ function SettingsProvidersPage() {
 			return t("providerTypeCustom");
 		};
 
+		// Discovery may start returning a previously manual ID. Count and preview it once.
+		const seen = new Set<string>();
 		const addModel = (prefix: string, m: ModelOption) => {
+			if (seen.has(m.value)) return;
+			seen.add(m.value);
 			let arr = byPrefix.get(prefix);
 			if (!arr) {
 				arr = [];
@@ -946,14 +950,12 @@ function SettingsProvidersPage() {
 		for (const g of geminiByProvider) for (const m of g.models) addModel(g.prefix, m);
 		for (const g of nugByProvider) for (const m of g.models) addModel(g.prefix, m);
 
-		// Add custom models to their respective prefixes
+		for (const group of pluginProviderGroups ?? []) {
+			for (const m of group.models) addModel(group.prefix, m);
+		}
 		for (const m of state.customModels) {
 			const prefix = m.value.split(":")[0];
 			if (prefix) addModel(prefix, m);
-		}
-
-		for (const group of pluginProviderGroups ?? []) {
-			for (const m of group.models) addModel(group.prefix, m);
 		}
 
 		// Ensure platform providers always present
@@ -1241,6 +1243,13 @@ function SettingsProvidersPage() {
 			return (
 				<ProviderConfigView
 					providerLabel={selectedProviderLabel}
+					initialSection={
+						providerGroups.some((group) => group.providerId === selectedProvider)
+							? search.section === "models"
+								? "models"
+								: "connection"
+							: undefined
+					}
 					onClose={() => setSelectedProvider(null)}
 					header={
 						selectedProviderPrefix ? (
@@ -1271,9 +1280,7 @@ function SettingsProvidersPage() {
 							hiddenModels={state.hiddenModels}
 							onToggleHidden={dispatchers.toggleHidden}
 							onBatchToggleHidden={dispatchers.batchToggleHidden}
-							modelProtocols={state.modelProtocols}
-							onModelProtocolChange={dispatchers.setModelProtocol}
-							onTestModel={setTestingModel}
+							onModelAction={handleModelAction}
 							onLogin={(choice) => tokenDanceLogin(undefined, choice)}
 							onChanged={refreshTokenDanceSettings}
 							onDeleted={() => setSelectedProvider(null)}
@@ -1295,7 +1302,7 @@ function SettingsProvidersPage() {
 							isNugProviderDirty={isNugProviderDirty}
 							getPrefixError={getPrefixError}
 							getUniquePrefix={getUniquePrefix}
-							onTestModel={setTestingModel}
+							onModelAction={handleModelAction}
 							onSaveBeforeRefresh={confirmSaveBeforeRefresh}
 							onSaveBeforeNugAction={saveBeforeNugAction}
 							onNugLoginSuccess={saveNugLoginResult}
@@ -1323,10 +1330,10 @@ function SettingsProvidersPage() {
 				}}
 				onOpenProviderConfig={setSelectedProvider}
 				claudeCliVersion={
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					(settings as any)?.clientFingerprint?.claudeCliVersion
 				}
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				defaultClaudeCliVersion={(settings as any)?.defaultClaudeCliVersion}
 			/>
 		);
@@ -1364,8 +1371,17 @@ function SettingsProvidersPage() {
 						overflow: "hidden",
 					}}
 				>
-					<Group gap="xs">
+					<Group gap="xs" justify="space-between">
 						<Title order={2}>{t("providersTitle")}</Title>
+						<Button
+							size="xs"
+							variant="subtle"
+							onClick={() => {
+								if (canManageModels()) void navigate({ to: "/settings/models" });
+							}}
+						>
+							{t("providerFlowSettings")}
+						</Button>
 					</Group>
 					<CredentialMigrationAlert settings={settings} />
 					{!settingsFeatureCapability.patchSupported && (
@@ -1422,6 +1438,34 @@ function SettingsProvidersPage() {
 					100% { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
 				}
 			`}</style>
+			{detailModel && (
+				<Suspense fallback={<Skeleton height={36} />}>
+					<ModelPriceModal
+						model={detailModel}
+						opened
+						onClose={() => setDetailModel(null)}
+						defaultModel={instance?.defaultModel}
+						summaryModel={instance?.summaryModel}
+						hasUnsavedChanges={instance?.isDirty}
+						onSetAsDefaultModel={
+							instance?.initialized
+								? (value) => {
+										instance.setDefaultModel(value);
+										void navigate({ to: "/settings/models" });
+									}
+								: undefined
+						}
+						onSetAsSummaryModel={
+							instance?.initialized
+								? (value) => {
+										instance.setSummaryModel(value);
+										void navigate({ to: "/settings/models" });
+									}
+								: undefined
+						}
+					/>
+				</Suspense>
+			)}
 			<ModelTestDialog
 				opened={testingModel !== null}
 				onClose={() => setTestingModel(null)}
@@ -1457,7 +1501,7 @@ interface ProviderSectionContentProps {
 	isNugProviderDirty: (id: string) => boolean;
 	getPrefixError: (prefix: string, id: string) => string | undefined;
 	getUniquePrefix: (base: string, id: string) => string;
-	onTestModel: (model: string) => void;
+	onModelAction: ModelAction;
 	onSaveBeforeRefresh: () => Promise<boolean>;
 	onSaveBeforeNugAction: () => Promise<boolean>;
 	onNugLoginSuccess: (providerId: string, apiKey: string, username: string) => Promise<boolean>;
@@ -1481,7 +1525,7 @@ function ProviderSectionContent({
 	isNugProviderDirty,
 	getPrefixError,
 	getUniquePrefix,
-	onTestModel,
+	onModelAction,
 	onSaveBeforeRefresh,
 	onSaveBeforeNugAction,
 	onNugLoginSuccess,
@@ -1503,9 +1547,7 @@ function ProviderSectionContent({
 				onBatchToggleHidden={dispatchers.batchToggleHidden}
 				customModels={state.customModels}
 				onCustomModelsChange={dispatchers.setCustomModels}
-				modelProtocols={state.modelProtocols}
-				onModelProtocolChange={dispatchers.setModelProtocol}
-				onTestModel={onTestModel}
+				onModelAction={onModelAction}
 				onRefreshModels={onRefreshCommandCodeModels}
 			/>
 		);
@@ -1518,9 +1560,7 @@ function ProviderSectionContent({
 				onToggleHidden={dispatchers.toggleHidden}
 				customModels={state.customModels}
 				onCustomModelsChange={dispatchers.setCustomModels}
-				modelProtocols={state.modelProtocols}
-				onModelProtocolChange={dispatchers.setModelProtocol}
-				onTestModel={onTestModel}
+				onModelAction={onModelAction}
 			/>
 		);
 	}
@@ -1547,9 +1587,7 @@ function ProviderSectionContent({
 					onBatchToggleHidden: dispatchers.batchToggleHidden,
 					customModels: state.customModels,
 					onCustomModelsChange: dispatchers.setCustomModels,
-					modelProtocols: state.modelProtocols,
-					onModelProtocolChange: dispatchers.setModelProtocol,
-					onTestModel,
+					onModelAction,
 				}}
 			/>
 		);
@@ -1574,11 +1612,9 @@ function ProviderSectionContent({
 				isProviderDirty={isCustomApiProviderDirty}
 				customModels={state.customModels}
 				onCustomModelsChange={dispatchers.setCustomModels}
-				modelProtocols={state.modelProtocols}
-				onModelProtocolChange={dispatchers.setModelProtocol}
 				getPrefixError={getPrefixError}
 				getUniquePrefix={getUniquePrefix}
-				onTestModel={onTestModel}
+				onModelAction={onModelAction}
 				onSaveBeforeRefresh={onSaveBeforeRefresh}
 				onToggleProviderDisabled={dispatchers.toggleProviderDisabled}
 			/>
@@ -1599,7 +1635,7 @@ function ProviderSectionContent({
 				onCustomModelsChange={dispatchers.setCustomModels}
 				getPrefixError={getPrefixError}
 				getUniquePrefix={getUniquePrefix}
-				onTestModel={onTestModel}
+				onModelAction={onModelAction}
 				onSaveBeforeRefresh={onSaveBeforeRefresh}
 				onSaveBeforeNugAction={onSaveBeforeNugAction}
 				onLoginSuccess={onNugLoginSuccess}

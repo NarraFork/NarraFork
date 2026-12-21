@@ -2,8 +2,8 @@ import { z } from "zod";
 import { type PrincipalRef, principalRefSchema } from "./principals";
 import {
 	type ResourceRef,
-	type ResourceScope,
 	resourceRefSchema,
+	type ResourceScope,
 	resourceScopeSchema,
 } from "./resources";
 

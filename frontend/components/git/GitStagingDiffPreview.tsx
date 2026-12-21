@@ -33,9 +33,9 @@ import {
 } from "../../hooks/useGitStagingLists";
 import { ApiError } from "../../lib/api/client";
 import type { GitTarget } from "../../lib/api/git";
+import { gitStagingListDisplayName } from "./git-staging-list-display";
 import { type GitPatchUnitActions, GitPatchView } from "./GitPatchView";
 import classes from "./GitPatchView.module.css";
-import { gitStagingListDisplayName } from "./git-staging-list-display";
 
 type Selection = { owner: string; ids: string[] };
 type Carry = {

@@ -71,8 +71,7 @@ function stubAdapter(options: { projects?: Array<Record<string, unknown>>; pageS
 		let start = 0;
 		if (requested?.cursor) {
 			const decoded = JSON.parse(Buffer.from(requested.cursor, "base64url").toString("utf8")) as
-				| Record<string, string>
-				| undefined;
+				Record<string, string> | undefined;
 			const afterId = decoded?.id;
 			// Field name is part of the cursor, so a cursor minted for a differently ordered list
 			// does not silently resume in the wrong place.

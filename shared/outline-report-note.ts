@@ -18,12 +18,7 @@ import { parseAddress } from "./outline/address";
 
 /** Why a delegated result is late (the writer's `DelegationLateReason`). */
 export type OutlineReportLateReason =
-	| "taken_over"
-	| "redelegated"
-	| "reclaimed"
-	| "ended"
-	| "reopened"
-	| "gone";
+	"taken_over" | "redelegated" | "reclaimed" | "ended" | "reopened" | "gone";
 
 export const OUTLINE_REPORT_LATE_REASONS: readonly OutlineReportLateReason[] = [
 	"taken_over",

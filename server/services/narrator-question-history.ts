@@ -62,7 +62,7 @@ export function buildQuestionHistoryProgram(
 	if (questionDeleted) return { statements, withdrawn: true };
 	if (requestRemoved) {
 		statements.push({
-			text: "UPDATE narrator_questions SET status='withdrawn',answer_message_id=NULL,resolution_json=NULL,answers_json=NULL,annotations_json=NULL,decided_by=NULL,decided_at=NULL,withdraw_reason=? WHERE id=? AND narrator_id=?",
+			text: "UPDATE narrator_questions SET status='withdrawn',answer_message_id=NULL,resolution_json=NULL,answers_json=NULL,annotations_json=NULL,decided_by=NULL,decided_at=NULL,submission_id=NULL,withdraw_reason=? WHERE id=? AND narrator_id=?",
 			values: [QUESTION_HISTORY_WITHDRAW_REASON, question.id, question.narrator_id],
 		});
 		return { statements, withdrawn: true };
@@ -89,7 +89,9 @@ export function buildQuestionHistoryProgram(
 						],
 					}
 				: {
-						text: "UPDATE narrator_questions SET status='open',answer_message_id=NULL,resolution_json=NULL,answers_json=NULL,annotations_json=NULL,decided_by=NULL,decided_at=NULL,withdraw_reason=NULL WHERE id=? AND narrator_id=?",
+						// Keep the frozen definition and assignee, but invalidate every client
+						// still holding the previous form (including the winning submission).
+						text: "UPDATE narrator_questions SET status='open',answer_message_id=NULL,resolution_json=NULL,answers_json=NULL,annotations_json=NULL,decided_by=NULL,decided_at=NULL,withdraw_reason=NULL,submission_id=NULL,assignment_version=CASE WHEN origin='input_request' THEN assignment_version+1 ELSE assignment_version END WHERE id=? AND narrator_id=?",
 						values: [question.id, question.narrator_id],
 					},
 		);

@@ -2,8 +2,8 @@ import { notifications } from "@mantine/notifications";
 import { isSessionInvalidResponse } from "@shared/session-auth";
 import { QueryClient } from "@tanstack/react-query";
 import type { ApiError } from "./api";
-import { isAbortError } from "./api/client";
 import { describeApiError } from "./api-error";
+import { isAbortError } from "./api/client";
 import i18n from "./i18n";
 
 /**

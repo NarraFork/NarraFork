@@ -20,8 +20,7 @@ import { isPrefixToolsManifest, PREFIX_TOOLS_FORMAT } from "./narrator-prefix-sn
  * db/prefix-snapshot-store.ts); without it they live in the main database's table.
  */
 export type PrefixSnapshotBackend =
-	| { backend: "sqlite"; path: string; storePath?: string }
-	| { backend: "postgres"; url: string };
+	{ backend: "sqlite"; path: string; storePath?: string } | { backend: "postgres"; url: string };
 export type PrefixSnapshotOperation =
 	| "putText"
 	| "getText"

@@ -72,8 +72,7 @@ export type GesturePhase = "idle" | "pulling" | "armed" | "reloading";
 
 /** What one touchmove means for the gesture. */
 export type PullStep =
-	| { kind: "abort" }
-	| { kind: "track"; phase: "pulling" | "armed"; offsetPx: number };
+	{ kind: "abort" } | { kind: "track"; phase: "pulling" | "armed"; offsetPx: number };
 
 /**
  * Classify a finger movement relative to where the touch started.

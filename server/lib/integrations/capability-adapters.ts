@@ -223,7 +223,6 @@ export function adaptOAuthScope(scope: string): AdaptedCapabilityDescriptor | un
 
 export function adaptPluginCapability(capability: string): AdaptedCapabilityDescriptor | undefined {
 	const entry = PLUGIN_CAPABILITY_ADAPTER[capability as keyof typeof PLUGIN_CAPABILITY_ADAPTER] as
-		| CapabilityAdapterEntry
-		| undefined;
+		CapabilityAdapterEntry | undefined;
 	return entry ? adapt("plugin", capability, entry) : undefined;
 }

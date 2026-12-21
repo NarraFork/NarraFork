@@ -30,7 +30,8 @@ import {
 	looksBinary,
 	normalizeLineEndings,
 } from "./encoding";
-import { lineStatsMetadata, wholeFileLineStats } from "./file-diff-stats";
+import { lineStatsMetadata } from "./file-diff-stats";
+import { requestFileLineStats } from "./file-diff-stats-worker";
 import { consumeTaskReflectionGrant } from "./task-reflection";
 import { trackFileChange, withOverlapHint } from "./track-file-change";
 
@@ -127,7 +128,7 @@ export const writeTool: ToolDefinition = {
 					allowFenceMutation,
 				});
 				broadcastSpecChanged(ctx.narratorId, file, "tool");
-				const diffStats = wholeFileLineStats(previousContent, content);
+				const diffStats = await requestFileLineStats(previousContent, content, ctx.signal);
 				let tasks: unknown;
 				if (file_path === "spec://tasks.json") {
 					try {
@@ -172,7 +173,7 @@ export const writeTool: ToolDefinition = {
 				toolName: "Write",
 				filePath: file_path,
 				input: { content },
-				construct(before) {
+				async construct(before) {
 					const decoded =
 						before.bytes === null ? { text: "", encoding: "utf-8" } : decodeFileBytes(before.bytes);
 					const normalized = normalizeLineEndings(content);
@@ -180,9 +181,10 @@ export const writeTool: ToolDefinition = {
 					const diffStats =
 						before.bytes !== null && looksBinary(before.bytes)
 							? null
-							: wholeFileLineStats(
-									before.bytes === null ? null : normalizeLineEndings(decoded.text),
+							: await requestFileLineStats(
+									before.bytes === null ? null : decoded.text,
 									normalized,
+									ctx.signal,
 								);
 					return {
 						nextBytes: encodeFileBytes(applyLineEnding(normalized, ending), decoded.encoding),
@@ -278,14 +280,10 @@ export const writeTool: ToolDefinition = {
 					// metadata (the card header) and the persisted attribution row (the
 					// parent-facing aggregate). Two separate computations could disagree, and a
 					// header contradicting the summary is unresolvable for the reader.
-					// Both sides normalized, or a CRLF baseline against LF input reported every
-					// line as replaced — a one-line rewrite would have claimed the whole file.
+					// The worker normalizes both sides, so CRLF → LF isn't a rewrite.
 					const diffStats = existingIsBinary
 						? null
-						: wholeFileLineStats(
-								existingContent === null ? null : normalizeLineEndings(existingContent),
-								normalizedContent,
-							);
+						: await requestFileLineStats(existingContent, normalizedContent, ctx.signal);
 					return {
 						output: `Wrote ${content.length} bytes to ${file_path}`,
 						title: file_path,

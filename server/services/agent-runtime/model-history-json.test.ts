@@ -5,9 +5,9 @@ import { DISPLAY_PAGE_LIMITS } from "../../lib/db-worker/display-page-protocol";
 import { modelHistoryManifest, queryModelHistoryDelta } from "./model-history-delta";
 import { modelHistoryFixtureSql } from "./model-history-fixture";
 import {
+	measureModelJsonShape,
 	ModelHistoryBudget,
 	ModelJsonBudgetError,
-	measureModelJsonShape,
 } from "./model-history-json";
 import { assembleBlockBodies, queryModelHistory, sqliteHistoryQuery } from "./model-history-query";
 import { freezeModelHistorySource } from "./model-history-source";
@@ -161,34 +161,34 @@ describe("model queries remain bounded and cancellable without a time cutoff", (
 			db.close();
 		}
 	});
-	test.each([
-		"cold",
-		"delta",
-	] as const)("%s read stops when cancelled during a query", async (mode) => {
-		const db = queryFixture();
-		try {
-			const base = sqliteHistoryQuery(db);
-			const source = await queryModelHistory(base, { narratorId: "owner" });
-			const controller = new AbortController();
-			const cancelled = new Error("cancel during model query");
-			let queries = 0;
-			const query = async <T>(statement: string, parameters?: unknown[]): Promise<T[]> => {
-				queries++;
-				const rows = await base<T>(statement, parameters);
-				controller.abort(cancelled);
-				return rows;
-			};
-			const options = { narratorId: "owner", signal: controller.signal };
-			const pending =
-				mode === "cold"
-					? queryModelHistory(query, options)
-					: queryModelHistoryDelta(query, options, modelHistoryManifest(source), async () => {});
-			await expect(pending).rejects.toBe(cancelled);
-			expect(queries).toBe(1);
-		} finally {
-			db.close();
-		}
-	});
+	test.each(["cold", "delta"] as const)(
+		"%s read stops when cancelled during a query",
+		async (mode) => {
+			const db = queryFixture();
+			try {
+				const base = sqliteHistoryQuery(db);
+				const source = await queryModelHistory(base, { narratorId: "owner" });
+				const controller = new AbortController();
+				const cancelled = new Error("cancel during model query");
+				let queries = 0;
+				const query = async <T>(statement: string, parameters?: unknown[]): Promise<T[]> => {
+					queries++;
+					const rows = await base<T>(statement, parameters);
+					controller.abort(cancelled);
+					return rows;
+				};
+				const options = { narratorId: "owner", signal: controller.signal };
+				const pending =
+					mode === "cold"
+						? queryModelHistory(query, options)
+						: queryModelHistoryDelta(query, options, modelHistoryManifest(source), async () => {});
+				await expect(pending).rejects.toBe(cancelled);
+				expect(queries).toBe(1);
+			} finally {
+				db.close();
+			}
+		},
+	);
 });
 
 describe("display pages retain their own deadline and error classification", () => {

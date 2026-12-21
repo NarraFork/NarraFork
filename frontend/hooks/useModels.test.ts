@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type ModelOption, mergeModels } from "../lib/constants";
+import { mergeModels, type ModelOption } from "../lib/constants";
 import {
 	classifyFallbackModelPresence,
 	getConfiguredFallbackModels,

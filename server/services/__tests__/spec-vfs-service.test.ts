@@ -71,9 +71,9 @@ describe("spec VFS built-ins", () => {
 
 	test("rejects agent writes to behavior_fence without a mutation grant", async () => {
 		// Default actor is "agent"; behavior_fence is agent-readonly unless allowFenceMutation is set.
-		expect(writeSpecFile(parentNarratorId, "spec://behavior_fence", "overwrite")).rejects.toThrow(
-			/first tool call of the current user turn/,
-		);
+		await expect(
+			writeSpecFile(parentNarratorId, "spec://behavior_fence", "overwrite"),
+		).rejects.toThrow(/first tool call of the current user turn/);
 	});
 
 	test("allows agent writes to behavior_fence when allowFenceMutation is granted", async () => {
@@ -116,7 +116,7 @@ describe("spec VFS built-ins", () => {
 	});
 
 	test("rejects deleting built-in behavior_fence", async () => {
-		expect(deleteSpecFile(parentNarratorId, "spec://behavior_fence")).rejects.toThrow(
+		await expect(deleteSpecFile(parentNarratorId, "spec://behavior_fence")).rejects.toThrow(
 			/built-in file and cannot be deleted/,
 		);
 	});
@@ -157,7 +157,7 @@ describe("spec VFS tasks.json writes", () => {
 		expect(analysis.protectedMutations.map((mutation) => mutation.kind)).toEqual(["complete"]);
 		expect(analysis.protectedMutations[0]?.createdBy).toBe("assistant");
 
-		expect(
+		await expect(
 			writeSpecFile(
 				parentNarratorId,
 				"spec://tasks.json",
@@ -259,7 +259,7 @@ describe("appendProtectedSpecTask (/goal command)", () => {
 	test("rejects an empty objective", async () => {
 		const narratorId = `spec-goal-empty-${TAG}`;
 		await createNarrator(narratorId);
-		expect(appendProtectedSpecTask(narratorId, "   ")).rejects.toThrow(/must not be empty/);
+		await expect(appendProtectedSpecTask(narratorId, "   ")).rejects.toThrow(/must not be empty/);
 	});
 });
 

@@ -352,7 +352,7 @@ async function openSession(
 	if (state.sessions.size >= OUTLINE_LIVE_LIMITS.livePages) return { refused: "unavailable" };
 	const adopted: Array<{ epoch: number; changes: RecoveredChange[] }> = [];
 	let after = { pageBlockId: pageId, epoch: 0 };
-	for (let replayed = 0; replayed < OUTLINE_LIVE_SOCKET_BOUNDS.replayPerOpen; ) {
+	for (let replayed = 0; replayed < OUTLINE_LIVE_SOCKET_BOUNDS.replayPerOpen;) {
 		const epochs = await outlineStore.listLiveEpochs({ after, limit: 8 });
 		const mine = epochs.filter((e) => e.pageBlockId === pageId);
 		for (const e of mine) {

@@ -38,10 +38,10 @@ import {
 	OUTLINE_HANDOFF_LIMITS,
 } from "../handoff";
 import {
+	keepOutlineTaskLeases as startLeaseKeeper,
 	outlineLeaseKeepersOf,
 	outlineRunEndsSettled,
 	resetOutlinePersonRunEndsForTests,
-	keepOutlineTaskLeases as startLeaseKeeper,
 } from "../lease-keeper";
 import {
 	OUTLINE_TASK_GRACE_LEASE_MS,
@@ -207,23 +207,19 @@ async function agent(spaceId: string, narratorId: string, ops: OutlineOp[], when
 async function tasks(spaceId: string, userId: string, titles: string[], steps: string[] = []) {
 	const written = await human(spaceId, userId, [
 		{ op: "insert", tempId: "p", parent: null, content: "Tasks" },
-		...titles.map(
-			(content, index): OutlineOp => ({
-				op: "insert",
-				tempId: `t${index}`,
-				parent: { tempId: "p" },
-				content,
-				task: { status: "todo" },
-			}),
-		),
-		...steps.map(
-			(content): OutlineOp => ({
-				op: "insert",
-				parent: { tempId: "t0" },
-				content,
-				task: { status: "todo" },
-			}),
-		),
+		...titles.map((content, index): OutlineOp => ({
+			op: "insert",
+			tempId: `t${index}`,
+			parent: { tempId: "p" },
+			content,
+			task: { status: "todo" },
+		})),
+		...steps.map((content): OutlineOp => ({
+			op: "insert",
+			parent: { tempId: "t0" },
+			content,
+			task: { status: "todo" },
+		})),
 	]);
 	const ids = written.results.slice(1).map((r) => (r as { blockId: string }).blockId);
 	return { tasks: ids.slice(0, titles.length), steps: ids.slice(titles.length) };

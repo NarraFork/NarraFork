@@ -1,5 +1,5 @@
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
-import { type ResolvedBranding, resolveBranding } from "@shared/branding";
+import { resolveBranding, type ResolvedBranding } from "@shared/branding";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../lib/api";

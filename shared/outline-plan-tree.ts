@@ -1,3 +1,11 @@
+import {
+	isNotablePointsHeading,
+	isPlanNoteContent,
+	OUTLINE_PLAN_STRUCTURE,
+	planBackgroundProblem,
+	planBlockText,
+	planTextChars,
+} from "./outline-plan-structure";
 /**
  * An outline plan as a person reads it (plan readability, after outline P2 PR 8): the tree its
  * markdown rendering is (ExitPlanMode's `input.plan`, the plan's `OutlineRead` snapshot), in the
@@ -32,14 +40,6 @@
 import { parseBlock } from "./outline/dialect";
 import type { Inline, Mark, TaskStatus } from "./outline/dialect/types";
 import { type OutlineItem, parseMarkdownOutline } from "./outline/md-outline";
-import {
-	isNotablePointsHeading,
-	isPlanNoteContent,
-	OUTLINE_PLAN_STRUCTURE,
-	planBackgroundProblem,
-	planBlockText,
-	planTextChars,
-} from "./outline-plan-structure";
 
 /** Nodes shallower than this are open by default: the root and the big points. */
 export const PLAN_TREE_OPEN_DEPTH = 2;

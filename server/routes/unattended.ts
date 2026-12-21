@@ -15,7 +15,7 @@ import { type Context, Hono } from "hono";
 import { ValidationError } from "../lib/errors";
 import { unattendedOptionsSchema } from "../lib/validators";
 import { getAuthPrincipal, requireAdmin, requireAuth } from "../middleware/auth";
-import { type UnattendedStatus, unattendedMode } from "../services/unattended-mode";
+import { unattendedMode, type UnattendedStatus } from "../services/unattended-mode";
 
 export const unattendedRoutes = new Hono();
 unattendedRoutes.use("*", requireAuth);

@@ -9,10 +9,10 @@ import { isNugPaymentContext } from "@shared/nug-payment";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
 import { coerceProgressSnapshot, type ProgressSnapshot } from "@shared/progress-phase";
 import {
-	type ReasoningTranslationPatch,
-	type ReasoningTranslationStatusFrame,
 	readReasoningTranslationPatch,
 	readReasoningTranslationStatus,
+	type ReasoningTranslationPatch,
+	type ReasoningTranslationStatusFrame,
 } from "@shared/reasoning-translation";
 import { readStreamingEditOrigin, type StreamingEditOrigin } from "@shared/streaming-edit-origin";
 import {
@@ -35,6 +35,7 @@ import type {
 } from "../lib/api";
 import type { SubagentFileChanges } from "../lib/api/types";
 import {
+	type HistoryRecoveryCallback,
 	type ListenerHandle,
 	type NarratorMessageSnapshot,
 	type NarratorSubscriptionKind,
@@ -902,6 +903,8 @@ export interface NarratorWSCallbacks {
 		topLevel: TreeMessage[],
 		subagentActivities: SubagentActivityCatchUp[],
 	) => boolean | "reload" | undefined;
+	/** Opt into window recovery: begin buffering, then verify via REST once subscribed. */
+	onHistoryRecovery?: HistoryRecoveryCallback;
 	onFullReload?: () => void;
 	onSyncOk?: () => void;
 	/**
@@ -1056,8 +1059,6 @@ export interface NarratorWSCallbacks {
 		}>;
 	}) => void;
 	onBrowserSessionCount?: (count: number) => void;
-	/** Open draw.io canvases for this narrator (toolbar badge). */
-	onDrawioSessionCount?: (count: number) => void;
 	onBrowserSessionVisualChange?: (sessionId: string) => void;
 	/** A reasoning-only dead turn was discarded — drop any live streaming blocks. */
 	onStreamingReset?: (parentToolUseId?: string) => void;
@@ -1085,71 +1086,64 @@ export function useNarratorWS(
 	},
 ) {
 	const callbackScope = options?.callbackScope;
+	const subscriptionKind = options?.kind ?? "messages";
+	const windowHistory = subscriptionKind === "messages" && !!callbacks.onHistoryRecovery;
+	const snapshot =
+		subscriptionKind === "messages" && !windowHistory ? initialMessageSnapshot : undefined;
 	const callbacksOwnerRef = useRef({
 		narratorId,
 		callbackScope,
-		generation: 0,
+		subscriptionKind,
+		windowHistory,
 		callbacks,
+		snapshot,
 		awaitingReload: false,
 	});
 	if (
 		callbacksOwnerRef.current.narratorId !== narratorId ||
-		callbacksOwnerRef.current.callbackScope !== callbackScope
+		callbacksOwnerRef.current.callbackScope !== callbackScope ||
+		callbacksOwnerRef.current.subscriptionKind !== subscriptionKind ||
+		callbacksOwnerRef.current.windowHistory !== windowHistory
 	) {
+		// Retire both callbacks and the snapshot together, before passive effect cleanup.
 		callbacksOwnerRef.current = {
 			narratorId,
 			callbackScope,
-			generation: callbacksOwnerRef.current.generation + 1,
+			subscriptionKind,
+			windowHistory,
 			callbacks,
+			snapshot,
 			awaitingReload: false,
 		};
 	} else {
 		callbacksOwnerRef.current.callbacks = callbacks;
+		if (snapshot !== undefined) callbacksOwnerRef.current.snapshot = snapshot;
 	}
-	const subscriptionKind = options?.kind ?? "messages";
-	const initialMessageSnapshotRef = useRef<{
-		narratorId: string | undefined;
-		snapshot: NarratorMessageSnapshot | undefined;
-	}>({ narratorId, snapshot: initialMessageSnapshot });
-	if (initialMessageSnapshotRef.current.narratorId !== narratorId) {
-		// Reset synchronously so the first subscription frame for a new narrator can
-		// never inherit either half of the previous narrator's snapshot coordinate.
-		initialMessageSnapshotRef.current = { narratorId, snapshot: initialMessageSnapshot };
-	} else if (initialMessageSnapshot !== undefined) {
-		initialMessageSnapshotRef.current.snapshot = initialMessageSnapshot;
-	}
+	const callbackOwner = callbacksOwnerRef.current;
 	useEffect(() => {
-		if (
-			narratorId &&
-			!callbacksOwnerRef.current.awaitingReload &&
-			initialMessageSnapshot?.cursor !== undefined
-		) {
+		if (callbacksOwnerRef.current !== callbackOwner || callbackOwner.awaitingReload) return;
+		if (narratorId && snapshot?.cursor !== undefined) {
 			// Tail content commonly arrives after the subscription effect. Seed the
 			// manager for reconnect/sync frames without restarting the subscription.
-			narratorWSManager.seedCatchUpCursor(narratorId, initialMessageSnapshot.cursor);
+			narratorWSManager.seedCatchUpCursor(narratorId, snapshot.cursor);
 		}
-	}, [initialMessageSnapshot, narratorId]);
+	}, [callbackOwner, snapshot, narratorId]);
 
 	const [connected, setConnected] = useState(narratorWSManager.connected);
 	const [disconnected, setDisconnected] = useState(narratorWSManager.disconnected);
 
 	useEffect(() => {
-		if (!narratorId) return;
+		if (!narratorId || callbacksOwnerRef.current !== callbackOwner) return;
 
 		const subscribedId = narratorId;
-		const callbackOwner = callbacksOwnerRef.current;
-
-		const initialSnapshot =
-			initialMessageSnapshotRef.current.narratorId === subscribedId
-				? initialMessageSnapshotRef.current.snapshot
-				: undefined;
-		// A narrator also has streaming, translation and activity-only message handles.
-		// Their replies must not acknowledge rows the document did not receive.
-		const ownsHistory = subscriptionKind === "messages" && initialSnapshot !== undefined;
+		const initialSnapshot = callbackOwner.snapshot;
+		// Streaming, translation and activity-only handles must not acknowledge
+		// rows the document did not receive. A legacy REST snapshot may arrive late.
+		const ownsHistory = () => callbackOwner.snapshot !== undefined;
 		let acceptedVersion = initialSnapshot?.messageVersion ?? 0;
 		const requestFullReload = () => {
 			if (callbackOwner.awaitingReload) return;
-			if (ownsHistory) {
+			if (ownsHistory()) {
 				// The exact document drops this subscription while loading the REST page.
 				// Until then neither the next batch nor a render of a partially applied
 				// prefix may re-seed the rejected coordinate. Do not loop via checkSync.
@@ -1161,6 +1155,13 @@ export function useNarratorWS(
 		const subHandle: SubscriptionHandle = narratorWSManager.subscribe([subscribedId], {
 			catchUpCursor: initialSnapshot?.cursor,
 			initialMessageSnapshot: initialSnapshot,
+			ownsMessageSnapshot: ownsHistory,
+			onHistoryRecovery: windowHistory
+				? (phase) => {
+						if (callbacksOwnerRef.current === callbackOwner)
+							callbackOwner.callbacks.onHistoryRecovery?.(phase);
+					}
+				: undefined,
 			kind: subscriptionKind,
 		});
 
@@ -1177,12 +1178,7 @@ export function useNarratorWS(
 			(data) => {
 				// A narrator/session/provider can change before the previous effect cleanup.
 				// Drop that old listener immediately instead of letting it read the new callbacks.
-				if (
-					callbacksOwnerRef.current.narratorId !== subscribedId ||
-					callbacksOwnerRef.current.callbackScope !== callbackScope ||
-					callbacksOwnerRef.current.generation !== callbackOwner.generation
-				)
-					return;
+				if (callbacksOwnerRef.current !== callbackOwner) return;
 				// Guard: discard messages targeting a different narrator
 				if (data.narratorId && data.narratorId !== subscribedId) return;
 				switch (data.type) {
@@ -1197,21 +1193,15 @@ export function useNarratorWS(
 						break;
 					}
 					case "message":
-						callbackOwner.callbacks.onMessage?.(
-							data as { message?: TreeMessage; [key: string]: unknown },
-						);
-						if ((data.message as TreeMessage | undefined)?.id) {
-							narratorWSManager.noteMessage(subscribedId, data.message as TreeMessage);
+					case "user_message": {
+						const frame = data as { message?: TreeMessage; [key: string]: unknown };
+						if (data.type === "message") callbackOwner.callbacks.onMessage?.(frame);
+						else callbackOwner.callbacks.onUserMessage?.(frame);
+						if (ownsHistory() && !callbackOwner.awaitingReload && frame.message?.id) {
+							narratorWSManager.noteMessage(subscribedId, frame.message);
 						}
 						break;
-					case "user_message":
-						callbackOwner.callbacks.onUserMessage?.(
-							data as { message?: TreeMessage; [key: string]: unknown },
-						);
-						if ((data.message as TreeMessage | undefined)?.id) {
-							narratorWSManager.noteMessage(subscribedId, data.message as TreeMessage);
-						}
-						break;
+					}
 					case "streaming_identity":
 						if (typeof data.model === "string" && typeof data.provider === "string") {
 							callbackOwner.callbacks.onStreamingIdentity?.({
@@ -1567,28 +1557,13 @@ export function useNarratorWS(
 					case "reflection_overrides_changed":
 						callbackOwner.callbacks.onReflectionOverridesChanged?.({
 							planReflectionAutoApproveOverride: data.planReflectionAutoApproveOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 							dangerReflectionOverride: data.dangerReflectionOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| "light"
-								| "standard"
-								| "strict"
-								| undefined,
+								"inherit" | "on" | "off" | "light" | "standard" | "strict" | undefined,
 							questionReflectionOverride: data.questionReflectionOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 							compactUsePrimaryModelOverride: data.compactUsePrimaryModelOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 						});
 						break;
 					case "compacting":
@@ -1706,11 +1681,7 @@ export function useNarratorWS(
 							providerPrefix: data.providerPrefix as string | undefined,
 							nugModelId: data.nugModelId as string | undefined,
 							waitKind: data.waitKind as
-								| "credentials"
-								| "quota"
-								| "capacity"
-								| "rate_limit"
-								| undefined,
+								"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 							quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 							resumeAt: data.resumeAt as number | undefined,
 							quotaBucket: data.quotaBucket as string | undefined,
@@ -1721,11 +1692,7 @@ export function useNarratorWS(
 							model: data.model as string,
 							nugModelId: data.nugModelId as string | undefined,
 							waitKind: data.waitKind as
-								| "credentials"
-								| "quota"
-								| "capacity"
-								| "rate_limit"
-								| undefined,
+								"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 							quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 						});
 						break;
@@ -1819,11 +1786,11 @@ export function useNarratorWS(
 						// narrator.model may intentionally remain __default__ or an aggregation ref.
 						break;
 					case "catch_up": {
-						if (callbackOwner.awaitingReload) break;
+						if (windowHistory || callbackOwner.awaitingReload) break;
 						const topLevel = Array.isArray(data.topLevel) ? data.topLevel : [];
 						const orphanChildren = Array.isArray(data.orphanChildren) ? data.orphanChildren : [];
 						const subagentActivities = normalizeSubagentActivityCatchUp(data.subagentActivities);
-						if (!ownsHistory) {
+						if (!ownsHistory()) {
 							callbackOwner.callbacks.onCatchUp?.(orphanChildren, topLevel, subagentActivities);
 							break;
 						}
@@ -1874,7 +1841,8 @@ export function useNarratorWS(
 						break;
 					}
 					case "full_reload":
-						requestFullReload();
+						// The manager routes window recovery through the current subscription barrier.
+						if (!windowHistory) requestFullReload();
 						break;
 					case "subscribe_denied":
 						// Stop waiting: no snapshot or catch-up is coming for this narrator.
@@ -1887,8 +1855,8 @@ export function useNarratorWS(
 						);
 						break;
 					case "sync_ok":
-						if (callbackOwner.awaitingReload) break;
-						if (ownsHistory) {
+						if (windowHistory || callbackOwner.awaitingReload) break;
+						if (ownsHistory()) {
 							if (!validMessageVersion(data.version)) {
 								requestFullReload();
 								break;
@@ -1971,11 +1939,7 @@ export function useNarratorWS(
 								model: data.model as string,
 								nugModelId: data.nugModelId as string | undefined,
 								waitKind: data.waitKind as
-									| "credentials"
-									| "quota"
-									| "capacity"
-									| "rate_limit"
-									| undefined,
+									"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 								quotaBucket: data.quotaBucket as string | undefined,
 								resumeAt: data.resumeAt as number | undefined,
@@ -1989,11 +1953,7 @@ export function useNarratorWS(
 								model: data.model as string,
 								nugModelId: data.nugModelId as string | undefined,
 								waitKind: data.waitKind as
-									| "credentials"
-									| "quota"
-									| "capacity"
-									| "rate_limit"
-									| undefined,
+									"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 							},
 						);
@@ -2057,6 +2017,9 @@ export function useNarratorWS(
 						);
 						break;
 					case "streaming_snapshot":
+						// An oversized snapshot can acknowledge a subscription but cannot
+						// clear or replace any of the live accumulators.
+						if (data.incomplete === true) break;
 						callbackOwner.callbacks.onStreamingSnapshot?.({
 							model: nonEmptyString(data.model) ?? undefined,
 							provider: nonEmptyString(data.provider) ?? undefined,
@@ -2134,9 +2097,6 @@ export function useNarratorWS(
 							(data.activeBrowserSessions as number) ?? 0,
 						);
 						break;
-					case "drawio_session_count":
-						callbackOwner.callbacks.onDrawioSessionCount?.((data.count as number) ?? 0);
-						break;
 					case "browser_session_visual_change":
 						callbackOwner.callbacks.onBrowserSessionVisualChange?.(data.sessionId as string);
 						break;
@@ -2166,7 +2126,7 @@ export function useNarratorWS(
 			narratorWSManager.leavePresence(subscribedId, subHandle._id);
 			narratorWSManager.unsubscribe(subHandle);
 		};
-	}, [narratorId, options?.excludeTypes, subscriptionKind, callbackScope]);
+	}, [narratorId, options?.excludeTypes, subscriptionKind, callbackOwner, windowHistory]);
 
 	const sendPermissionDecision = useCallback(
 		(
@@ -2304,7 +2264,7 @@ export function useNarratorsListWS(
 	const listenerHandleRef = useRef<ListenerHandle | null>(null);
 	const globalListenerHandleRef = useRef<ListenerHandle | null>(null);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: idsKey is a stable memoized serialization of narratorIds
+	// idsKey is a stable memoized serialization of narratorIds
 	useEffect(() => {
 		if (!narratorIds.length) {
 			// No narrators to watch — release any stale subscription/listener from a previous run.

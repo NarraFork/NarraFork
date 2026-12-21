@@ -31,12 +31,13 @@ import {
 } from "../database-storage-port";
 
 /** Behaviour the stub port should exhibit for the next scan. */
-let scanBehaviour: (options: DatabaseStorageScanOptions) => Promise<DatabaseStorageReport> =
-	async () => ({
-		sizeBytes: 4_096,
-		details: { scanMode: "approximate" },
-		incomplete: false,
-	});
+let scanBehaviour: (
+	options: DatabaseStorageScanOptions,
+) => Promise<DatabaseStorageReport> = async () => ({
+	sizeBytes: 4_096,
+	details: { scanMode: "approximate" },
+	incomplete: false,
+});
 
 let capabilityBreakdown = true;
 
@@ -67,9 +68,8 @@ const realStore = { ...(await import("../store")) };
 // service's `./storage/store` import is the same module and is intercepted too.
 mock.module("../store", () => ({ databaseStoragePort: stubPort }));
 
-const { scanStorage, StorageScanAbortedError, invalidateStorageCache } = await import(
-	"../../storage-service"
-);
+const { scanStorage, StorageScanAbortedError, invalidateStorageCache } =
+	await import("../../storage-service");
 
 afterAll(() => {
 	mock.module("../store", () => realStore);

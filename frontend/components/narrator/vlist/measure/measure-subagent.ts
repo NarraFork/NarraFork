@@ -80,9 +80,9 @@ import {
 	lineBoxHeight,
 	MONO_FAMILY,
 	SANS_FAMILY,
-	SPACING,
 	scaledFont,
 	scaledLineBoxHeight,
+	SPACING,
 	typographyMetrics,
 } from "../pretext-fonts";
 import {

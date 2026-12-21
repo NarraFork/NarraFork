@@ -5,9 +5,9 @@ import { pluginProviderRegistry } from "../services/plugin-provider-registry";
 import { autoSourceFacts } from "./agent/auto-route-signals";
 import { getCodexManager } from "./codex-manager";
 import {
-	type ConnectedWorker,
 	compiledWorkerSpecifiers,
 	connectCompiledWorker,
+	type ConnectedWorker,
 } from "./compiled-worker";
 import {
 	getModelOptionsCatalogSource,
@@ -18,14 +18,14 @@ import {
 	captureModelOptionsArray,
 	captureTemplateModelOptions,
 	type ModelOptionInput,
-	type ModelOptionSourceCandidate,
+	modelOptionPrice,
 	type ModelOptionsCapture,
 	ModelOptionsError,
+	type ModelOptionSourceCandidate,
 	type ModelOptionsPage,
 	type ModelOptionsQuery,
-	modelOptionPrice,
-	OPTIONS_BUDGET,
 	optionInput,
+	OPTIONS_BUDGET,
 } from "./model-options-contract";
 import { getSettingsRevision, settings } from "./settings";
 import { listSourceGroups } from "./sourcing/source-groups";

@@ -160,54 +160,57 @@ describe("ordered multipart attachments", () => {
 		["small then large", 1, "staged larger body", "small", "large.log", "small.log"],
 		["same metadata, different content", 0, "AAAA", "BBBB", "same.log", "same.log"],
 		["same metadata, reversed", 1, "AAAA", "BBBB", "same.log", "same.log"],
-	] as const)("preserves %s with a composer manifest", async (_label, index, stagedBody, inlineBody, stagedName, inlineName) => {
-		const staged = await stage(stagedBody, stagedName);
-		const inline = new File([inlineBody], inlineName);
-		const ordered =
-			index === 0
-				? [{ name: stagedName, size: staged.size }, inline]
-				: [inline, { name: stagedName, size: staged.size }];
-		const document: ComposerDocument = {
-			version: 1,
-			assets: ordered.map((file, i) => ({
-				id: `asset-${i}`,
-				kind: "textFile",
-				name: file.name,
-				size: file.size,
-				mimeType: "application/octet-stream",
-			})),
-			paragraphs: [
+	] as const)(
+		"preserves %s with a composer manifest",
+		async (_label, index, stagedBody, inlineBody, stagedName, inlineName) => {
+			const staged = await stage(stagedBody, stagedName);
+			const inline = new File([inlineBody], inlineName);
+			const ordered =
+				index === 0
+					? [{ name: stagedName, size: staged.size }, inline]
+					: [inline, { name: stagedName, size: staged.size }];
+			const document: ComposerDocument = {
+				version: 1,
+				assets: ordered.map((file, i) => ({
+					id: `asset-${i}`,
+					kind: "textFile",
+					name: file.name,
+					size: file.size,
+					mimeType: "application/octet-stream",
+				})),
+				paragraphs: [
+					{
+						children: ordered.map((_, i) => ({
+							type: "attachment",
+							id: `node-${i}`,
+							assetId: `asset-${i}`,
+						})),
+					},
+				],
+			};
+			const form = new FormData();
+			form.set("message", "");
+			form.append("textFiles", inline);
+			form.set("stagedAttachments", JSON.stringify([{ uploadId: staged.uploadId, index }]));
+			form.set("composerDocument", JSON.stringify(document));
+			const request = await parseMessageRequest(
 				{
-					children: ordered.map((_, i) => ({
-						type: "attachment",
-						id: `node-${i}`,
-						assetId: `asset-${i}`,
-					})),
-				},
-			],
-		};
-		const form = new FormData();
-		form.set("message", "");
-		form.append("textFiles", inline);
-		form.set("stagedAttachments", JSON.stringify([{ uploadId: staged.uploadId, index }]));
-		form.set("composerDocument", JSON.stringify(document));
-		const request = await parseMessageRequest(
-			{
-				req: {
-					header: () => "multipart/form-data",
-					formData: async () => form,
-					json: async () => {
-						throw new Error("Unexpected JSON");
+					req: {
+						header: () => "multipart/form-data",
+						formData: async () => form,
+						json: async () => {
+							throw new Error("Unexpected JSON");
+						},
 					},
 				},
-			},
-			"narr1",
-		);
-		expect(request.composerDocument).toEqual(document);
-		expect(await Promise.all(request.textFiles.map((file) => file.text()))).toEqual(
-			index === 0 ? [stagedBody, inlineBody] : [inlineBody, stagedBody],
-		);
-	});
+				"narr1",
+			);
+			expect(request.composerDocument).toEqual(document);
+			expect(await Promise.all(request.textFiles.map((file) => file.text()))).toEqual(
+				index === 0 ? [stagedBody, inlineBody] : [inlineBody, stagedBody],
+			);
+		},
+	);
 
 	test("staged wire order does not override original indexes", async () => {
 		const first = await stage("first");

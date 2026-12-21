@@ -19,7 +19,7 @@ export function useSpecTabLayout(narratorId: string) {
 		() => ["user-preferences", "spec-tab-layout", generation, narratorId] as const,
 		[generation, narratorId],
 	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: writes are scoped to this exact account/narrator key.
+	// writes are scoped to this exact account/narrator key.
 	const writes = useMemo(() => ({ epoch: 0, pending: 0 }), [queryKey]);
 	const query = useQuery({
 		queryKey,

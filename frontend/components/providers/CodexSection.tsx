@@ -33,7 +33,6 @@ import {
 	TextInput,
 	Tooltip,
 } from "@mantine/core";
-
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { CredentialNetwork } from "@shared/credential-network";
@@ -84,24 +83,20 @@ import { relativeTime } from "../../lib/relative-time";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { ClientFingerprintFields } from "./ClientFingerprintFields";
+import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
 import { CodexQuotaOverview } from "./CodexQuotaOverview";
 import { CodexUsageDisplay } from "./CodexUsageDisplay";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
-import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
-import type { CustomModelEntry } from "./InlineCustomModels";
-import { InlineCustomModels } from "./InlineCustomModels";
 import { ModelList } from "./ModelList";
-import type { CustomApiProtocol } from "./types";
+import type { ModelAction } from "./ModelRow";
+import type { CustomModelEntry } from "./providers-reducer";
 
 interface CodexSectionProps {
 	hiddenModels: Set<string>;
 	onToggleHidden: (modelVal: string) => void;
 	customModels: CustomModelEntry[];
 	onCustomModelsChange: (models: CustomModelEntry[]) => void;
-	/** 逐模型协议覆盖的草稿（由设置页统一提交）。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelVal: string, protocol: CustomApiProtocol | null) => void;
-	onTestModel?: (model: string) => void;
+	onModelAction?: ModelAction;
 }
 
 interface CodexImportCredential {
@@ -405,9 +400,7 @@ export const CodexSection = React.memo(function CodexSection({
 	onToggleHidden,
 	customModels,
 	onCustomModelsChange,
-	modelProtocols,
-	onModelProtocolChange,
-	onTestModel,
+	onModelAction,
 }: CodexSectionProps) {
 	const { t } = useTranslation("settings");
 	const confirm = useConfirmDialog();
@@ -417,7 +410,7 @@ export const CodexSection = React.memo(function CodexSection({
 		queryFn: api.getSettings,
 		gcTime: 60_000,
 	});
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+	// dynamic settings JSON
 	const codexProxy = (codexSettingsData as any)?.codex?.proxy as ProxyOverride | undefined;
 	const codexProxyMut = useMutation({
 		mutationFn: (proxy: ProxyOverride | undefined) =>
@@ -1889,27 +1882,19 @@ export const CodexSection = React.memo(function CodexSection({
 						<Text size="sm" fw={500}>
 							{t("codexModels")}
 						</Text>
-						<Text size="xs" c="dimmed">
-							{t("codexModelsDesc")}
-						</Text>
-						{codexModelIds.length > 0 && (
-							<ModelList
-								models={codexModelIds.map((id) => ({ value: `codex:${id}`, label: id }))}
-								hiddenModels={hiddenModels}
-								onToggleHidden={onToggleHidden}
-								modelProtocols={modelProtocols}
-								onModelProtocolChange={onModelProtocolChange}
-								onTestModel={onTestModel}
-								showContextWindow
-							/>
-						)}
-						<InlineCustomModels
+						<ModelList
 							prefix="codex"
+							models={codexModelIds.map((id) => ({
+								value: `codex:${id}`,
+								label: id,
+								provider: "codex",
+								bareModel: id,
+							}))}
 							customModels={customModels}
 							onCustomModelsChange={onCustomModelsChange}
 							hiddenModels={hiddenModels}
 							onToggleHidden={onToggleHidden}
-							onTestModel={onTestModel}
+							onModelAction={onModelAction}
 						/>
 					</Stack>
 				</Tabs.Panel>
@@ -2064,21 +2049,21 @@ interface CodexCredentialListProps {
 	onCancelEdit: () => void;
 	onEditFormChange: (form: CodexCredentialEditForm) => void;
 
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	usageMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	consumeResetCreditMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	enableMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	disableMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	resetMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	deleteMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	archiveMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	unarchiveMut: any;
 	selectedIds: Set<string>;
 	onToggleSelect: (id: string) => void;
@@ -2529,9 +2514,9 @@ function CodexArchiveActionIcon({
 	t,
 }: {
 	entry: Pick<CodexCredentialListEntry, "id" | "archivedAt">;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	archiveMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	unarchiveMut: any;
 	canArchiveCredential: boolean;
 	credentialRouteUnsupportedReason: string;

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { useGenUI } from "@frontend/hooks/useGenUI";
+import { GEN_UI_KIT_LIMITS } from "@shared/gen-ui-kit";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -97,6 +98,16 @@ test("closing/unmounting aborts a pending build and discards a late successful r
 	expect(document.querySelector("iframe")).toBeNull();
 });
 
+test("switching credentials before the response cannot fetch a kit or install the previous build", async () => {
+	const gate = Promise.withResolvers<Response>();
+	nextResponse = () => gate.promise;
+	const read = loadGenUiPreview("n", fileReference, new AbortController().signal);
+	putGlobal("localStorage", { getItem: () => "second-account" });
+	gate.resolve(Response.json({ ...previewResult("old"), kit: { hash: "private" } }));
+	await expect(read).rejects.toThrow("Session changed");
+	expect(requests).toHaveLength(1);
+});
+
 test("refresh drops the old iframe immediately and aborts any obsolete request", async () => {
 	await act(async () => root.render(<Probe />));
 	let signal: AbortSignal | undefined;
@@ -160,6 +171,59 @@ test("accepts the exact kit used by the compilation", async () => {
 	expect(preview.kitRuntime).toBe(true);
 	expect(preview.runtimeJs).toBe("runtime()");
 });
+
+const originalKit = {
+	hash: "original",
+	js: "original()",
+	css: ".original{}",
+	components: [],
+	hasSetup: false,
+};
+
+function loadHistoricalPreview(bundle: unknown) {
+	nextResponse = async () =>
+		Response.json({ ...previewResult(), kit: { hash: "original", bundle } });
+	return loadGenUiPreview("narrator/id", fileReference, new AbortController().signal);
+}
+
+test("a historical preview uses its embedded kit without querying the current workspace", async () => {
+	const preview = await loadHistoricalPreview(originalKit);
+	expect(preview).toMatchObject({
+		kitRuntime: true,
+		runtimeJs: "original()",
+		runtimeCss: ".original{}",
+	});
+	expect(requests.map(({ url }) => url)).toEqual([
+		"/api/narrators/narrator%2Fid/gen-ui/preview/tool%2F1?toolCallId=call%2F1",
+	]);
+});
+
+test("a mismatched or malformed embedded kit fails without fallback", async () => {
+	await expect(loadHistoricalPreview({ ...originalKit, hash: "other" })).rejects.toThrow(
+		"component kit changed",
+	);
+	for (const bundle of [
+		null,
+		{ ...originalKit, hash: undefined },
+		{ ...originalKit, hash: ["original"] },
+		{ ...originalKit, js: 42 },
+		{ ...originalKit, css: null },
+	]) {
+		await expect(loadHistoricalPreview(bundle)).rejects.toThrow("Invalid component kit bundle");
+	}
+	expect(requests.every(({ url }) => url.includes("/gen-ui/preview/"))).toBe(true);
+});
+
+for (const [field, limit] of [
+	["js", GEN_UI_KIT_LIMITS.bundleJsBytes],
+	["css", GEN_UI_KIT_LIMITS.bundleCssBytes],
+] as const) {
+	test(`embedded kit ${field} has its own UTF-8 byte limit`, async () => {
+		const oversized = { ...originalKit, [field]: "é".repeat(limit / 2 + 1) };
+		await expect(loadHistoricalPreview(oversized)).rejects.toThrow("Invalid component kit bundle");
+		expect(requests).toHaveLength(1);
+	});
+}
 
 test("shell safely embeds JS/CSS with no host credentials and restricted resource connections", () => {
 	const js = 'globalThis.test = "</script><script>parent.stolen=1</script>"';

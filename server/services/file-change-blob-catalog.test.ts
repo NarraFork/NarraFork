@@ -5,9 +5,9 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	fileChangeBlobReservations as reservations,
 	fileChangeBlobs as blobs,
 	fileChangeStorageBudgets as budgets,
-	fileChangeBlobReservations as reservations,
 } from "@server/db/schema";
 import type { FileChangeBlobRef } from "@shared/file-change-protocol";
 import { eq } from "drizzle-orm";
@@ -109,40 +109,39 @@ describe("independent retryable blob history", () => {
 		expect((await catalog.getBudget())?.usedBytes).toBe(3);
 		expect(db.select().from(reservations).all()).toEqual([]);
 	});
-	test.each([
-		"unverified",
-		"reconciling",
-		"ready",
-	] as const)("old %s status and abandoned reservations remain archival", async (status) => {
-		catalog.initializeNamespace({ quotaBytes: 100 });
-		db.update(budgets)
-			.set({ status, reservedBytes: Number.MAX_SAFE_INTEGER, generation: 91 })
-			.where(eq(budgets.id, FILE_CHANGE_BLOB_BUDGET_ID))
-			.run();
-		db.insert(reservations)
-			.values({
-				id: "abandoned",
-				budgetId: FILE_CHANGE_BLOB_BUDGET_ID,
-				ownerEpoch: "dead-owner",
-				generation: 3,
-				expectedSize: 100,
-				status: "reconcile_required",
-				createdAt: "2026-01-01T00:00:00.000Z",
-			})
-			.run();
-		const before = db.select().from(reservations).all();
-		const budget = await catalog.getBudget();
-		if (!budget) throw new Error("Missing budget fixture");
-		expect(catalog.initializeNamespace()).toEqual(budget);
-		(await reserve()).release({ ref: refFor(), published: true });
-		expect(await catalog.getBudget()).toMatchObject({
-			status,
-			generation: 91,
-			reservedBytes: Number.MAX_SAFE_INTEGER,
-			usedBytes: 3,
-		});
-		expect(db.select().from(reservations).all()).toEqual(before);
-	});
+	test.each(["unverified", "reconciling", "ready"] as const)(
+		"old %s status and abandoned reservations remain archival",
+		async (status) => {
+			catalog.initializeNamespace({ quotaBytes: 100 });
+			db.update(budgets)
+				.set({ status, reservedBytes: Number.MAX_SAFE_INTEGER, generation: 91 })
+				.where(eq(budgets.id, FILE_CHANGE_BLOB_BUDGET_ID))
+				.run();
+			db.insert(reservations)
+				.values({
+					id: "abandoned",
+					budgetId: FILE_CHANGE_BLOB_BUDGET_ID,
+					ownerEpoch: "dead-owner",
+					generation: 3,
+					expectedSize: 100,
+					status: "reconcile_required",
+					createdAt: "2026-01-01T00:00:00.000Z",
+				})
+				.run();
+			const before = db.select().from(reservations).all();
+			const budget = await catalog.getBudget();
+			if (!budget) throw new Error("Missing budget fixture");
+			expect(catalog.initializeNamespace()).toEqual(budget);
+			(await reserve()).release({ ref: refFor(), published: true });
+			expect(await catalog.getBudget()).toMatchObject({
+				status,
+				generation: 91,
+				reservedBytes: Number.MAX_SAFE_INTEGER,
+				usedBytes: 3,
+			});
+			expect(db.select().from(reservations).all()).toEqual(before);
+		},
+	);
 	test("live byte quota is shared across handles without serializing file IO", async () => {
 		catalog.initializeNamespace({ quotaBytes: 5 });
 		const other = new FileChangeBlobCatalog({ db, namespaceKey: root });
@@ -359,67 +358,66 @@ describe("independent retryable blob history", () => {
 		}
 	});
 
-	test.each([
-		"cardinality",
-		"budget_id",
-	] as const)("initialization distinguishes %s without disclosing row IDs or changing its guard", async (reason) => {
-		catalog.initializeNamespace();
-		if (reason === "cardinality")
-			db.insert(budgets)
-				.values({
-					id: "private-second-budget",
-					namespaceKey: "a".repeat(64),
-					quotaBytes: 100,
-					updatedAt: "2026-10-31T00:00:00.000Z",
-				})
-				.run();
-		else db.update(budgets).set({ id: "private-invalid-budget" }).run();
-		queries.length = 0;
-		const error = await expectCode(() => catalog.initializeNamespace(), "namespace_mismatch");
-		expect((error as Error).message).toBe(
-			"A database must bind exactly one physical blob namespace",
-		);
-		expect(fileHistoryCatalogDiagnostic(error)).toMatchObject({
-			catalogStage: "initialize",
-			reason,
-			observedRows: reason === "cardinality" ? 2 : 1,
-		});
-		expect(fileHistoryCatalogDiagnostic(error)?.rowIdMatches).toBe(
-			reason === "cardinality" ? undefined : false,
-		);
-		expect(JSON.stringify(fileHistoryCatalogDiagnostic(error))).not.toContain("private-");
-		expect(queries).toHaveLength(1);
-	});
-
-	test.each([
-		"budget",
-		"metadata",
-		"reservations",
-	] as const)("%s mismatch uses only the existing bounded budget read and reports budget_read", async (kind) => {
-		catalog.initializeNamespace();
-		db.update(budgets)
-			.set({ namespaceKey: "a".repeat(64) })
-			.run();
-		{
+	test.each(["cardinality", "budget_id"] as const)(
+		"initialization distinguishes %s without disclosing row IDs or changing its guard",
+		async (reason) => {
+			catalog.initializeNamespace();
+			if (reason === "cardinality")
+				db.insert(budgets)
+					.values({
+						id: "private-second-budget",
+						namespaceKey: "a".repeat(64),
+						quotaBytes: 100,
+						updatedAt: "2026-10-31T00:00:00.000Z",
+					})
+					.run();
+			else db.update(budgets).set({ id: "private-invalid-budget" }).run();
 			queries.length = 0;
-			const error = await expectCode(
-				() =>
-					kind === "budget"
-						? catalog.getBudget()
-						: kind === "metadata"
-							? catalog.getMetadata({ ref: refFor() })
-							: catalog.listReservations({ status: "reserved" }),
-				"namespace_mismatch",
+			const error = await expectCode(() => catalog.initializeNamespace(), "namespace_mismatch");
+			expect((error as Error).message).toBe(
+				"A database must bind exactly one physical blob namespace",
 			);
 			expect(fileHistoryCatalogDiagnostic(error)).toMatchObject({
-				catalogStage: "budget_read",
-				reason: "key_mismatch",
+				catalogStage: "initialize",
+				reason,
+				observedRows: reason === "cardinality" ? 2 : 1,
 			});
+			expect(fileHistoryCatalogDiagnostic(error)?.rowIdMatches).toBe(
+				reason === "cardinality" ? undefined : false,
+			);
+			expect(JSON.stringify(fileHistoryCatalogDiagnostic(error))).not.toContain("private-");
 			expect(queries).toHaveLength(1);
-			expect(queries[0]).toContain('where "file_change_storage_budgets"."id" = ?');
-			expect(queries[0]).toContain("limit ?");
-		}
-	});
+		},
+	);
+
+	test.each(["budget", "metadata", "reservations"] as const)(
+		"%s mismatch uses only the existing bounded budget read and reports budget_read",
+		async (kind) => {
+			catalog.initializeNamespace();
+			db.update(budgets)
+				.set({ namespaceKey: "a".repeat(64) })
+				.run();
+			{
+				queries.length = 0;
+				const error = await expectCode(
+					() =>
+						kind === "budget"
+							? catalog.getBudget()
+							: kind === "metadata"
+								? catalog.getMetadata({ ref: refFor() })
+								: catalog.listReservations({ status: "reserved" }),
+					"namespace_mismatch",
+				);
+				expect(fileHistoryCatalogDiagnostic(error)).toMatchObject({
+					catalogStage: "budget_read",
+					reason: "key_mismatch",
+				});
+				expect(queries).toHaveLength(1);
+				expect(queries[0]).toContain('where "file_change_storage_budgets"."id" = ?');
+				expect(queries[0]).toContain("limit ?");
+			}
+		},
+	);
 
 	test("publication accounting reports its own stage with only the existing budget read", async () => {
 		catalog.initializeNamespace();

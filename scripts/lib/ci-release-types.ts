@@ -5,7 +5,7 @@ import type { RemotePeerReleasePlan } from "./remote-peer-release-prepare";
 /** Compatibility default only; live CI derives identity from validated GITHUB_REPOSITORY. */
 export const CI_RELEASE_REPOSITORY = OFFICIAL_GITHUB_REPOSITORY;
 export const CI_RELEASE_WORKFLOW = ".github/workflows/release.yml";
-export const CI_RELEASE_BUN = "1.4.5";
+export const CI_RELEASE_BUN = "1.5.0";
 export const CI_RELEASE_TARGETS = [
 	{
 		target: "linux-x64",

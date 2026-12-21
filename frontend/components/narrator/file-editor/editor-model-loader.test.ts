@@ -108,7 +108,7 @@ test("bounded public applyEdits batches yield without undo, snapshot or attached
 			yields++;
 		},
 		read: async (consume, credit) => {
-			for (let offset = 0; offset < bytes.length; ) {
+			for (let offset = 0; offset < bytes.length;) {
 				const size = Math.min(credit(), bytes.length - offset);
 				maxWindow = Math.max(maxWindow, size);
 				offset += size;
@@ -151,7 +151,7 @@ for (const failure of [
 				decoder: source,
 				createModel: async () => target.model,
 				read: async (consume, credit) => {
-					for (let offset = 0; offset < bytes.length; ) {
+					for (let offset = 0; offset < bytes.length;) {
 						const size = Math.min(credit(), bytes.length - offset);
 						offset += size;
 						const eof = offset === bytes.length;
@@ -180,7 +180,7 @@ test("20 MiB ASCII credit never degenerates into tiny remote pulls", async () =>
 		createModel: async () => target.model,
 		yield: async () => {},
 		read: async (consume, credit) => {
-			for (let offset = 0; offset < bytes.length; ) {
+			for (let offset = 0; offset < bytes.length;) {
 				const allowance = credit();
 				minCredit = Math.min(minCredit, allowance);
 				requests++;

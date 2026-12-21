@@ -177,14 +177,13 @@ describe("OpenAIProvider offline reflection request shape", () => {
 			undefined,
 			{ requestId: "req-offline", locale: "en" },
 		] as const) {
-			const iterator = provider
-				.chat({
-					...base,
-					content: dangerReflection ? "danger reflection prompt" : "",
-					dangerReflection,
-					requestDump: new ApiRequestDumpCollector(),
-				})
-				[Symbol.asyncIterator]();
+			const messages = provider.chat({
+				...base,
+				content: dangerReflection ? "danger reflection prompt" : "",
+				dangerReflection,
+				requestDump: new ApiRequestDumpCollector(),
+			});
+			const iterator = messages[Symbol.asyncIterator]();
 			await expect(iterator.next()).rejects.toThrow("offline verification");
 		}
 

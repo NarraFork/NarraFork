@@ -4,10 +4,10 @@ import { resetTypographyForTest, setTypography } from "@shared/pretext-layout/ty
 import { headerRowHeight } from "./measure/measure-tool-call";
 import {
 	buildDrillSnapshots,
-	DRILL_ROW_HEIGHT,
-	type DrillTraceSource,
 	diffDrillSnapshots,
+	DRILL_ROW_HEIGHT,
 	drillRowHeight,
+	type DrillTraceSource,
 	HEADER_MORPH_DURATION_MS,
 } from "./vlist-drill-morph";
 

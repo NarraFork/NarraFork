@@ -8,6 +8,7 @@ import { isCompiledRuntime } from "./lib/runtime-target";
 import { WATCHER_WORKER_FLAG } from "./lib/watcher/worker-protocol";
 import { shouldRunManager } from "./manager/launch-mode";
 import { PLUGIN_RUNTIME_WORKER_FLAG } from "./plugin-runtime-worker";
+import { EXPORT_ZIP_FLAG } from "./services/data-export-zip-protocol";
 import { FILE_CHANGE_PHYSICAL_AUDIT_WORKER_FLAG } from "./services/file-change-physical-audit";
 
 // Must run before ANY outbound fetch. Blank ambient HTTP(S)_PROXY so the
@@ -41,6 +42,9 @@ if (process.argv[2] === "changelists") {
 } else if (process.argv.includes(DB_SNAPSHOT_WORKER_FLAG)) {
 	// 导出快照构建子进程：只读源库、只写目标库，同样必须在 ./main 之前分流。
 	await import("./db/snapshot-builder-worker");
+} else if (process.argv.includes(EXPORT_ZIP_FLAG)) {
+	// This child only packages a finished snapshot and sanitized JSON, without opening the DB.
+	await import("./services/data-export-zip-worker");
 } else if (process.argv.includes(FILE_CHANGE_PHYSICAL_AUDIT_WORKER_FLAG)) {
 	// Read-only physical audit stays in its own process, with no application DB,
 	// instance lock or server imports (also when this executable is self-launched).

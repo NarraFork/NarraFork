@@ -13,9 +13,9 @@ import { DockviewSurface, type DropZoneThresholds } from "../../dockview";
 import { bindDockWcoControls } from "../../dockview/dock-wco";
 import { useTeamSessionState } from "../../teams/team-session-context";
 import { dockPanelId } from "./dock-panel-types";
-import { useNarratorDockContext } from "./NarratorDockContext";
 import type { DockDevice } from "./narrator-dock-layout";
 import { applyNarratorDockLayout, saveNarratorDockLayout } from "./narrator-dock-layout";
+import { useNarratorDockContext } from "./NarratorDockContext";
 import { narratorDockComponents, narratorDockTabComponents } from "./panels";
 
 const SAVE_DEBOUNCE_MS = 400;

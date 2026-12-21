@@ -28,8 +28,8 @@ import {
 import {
 	findVisibleRange,
 	type LaidOutItem,
-	type ListLayout,
 	layoutItems,
+	type ListLayout,
 	spacerHeights,
 } from "./vlist-virtualization";
 
@@ -64,6 +64,7 @@ export interface ComputeLayoutOptions {
 	isExpanded?: (key: string) => boolean | undefined;
 	/** Reader opted out of the body preview; distinct from opening the card. */
 	isTextExpanded?: AdapterContext["isTextExpanded"];
+	reasoningStepRange?: AdapterContext["reasoningStepRange"];
 	isLodUserOverride?: (key: string) => boolean;
 	showEarlier?: (key: string) => boolean;
 	expandedRows?: (key: string) => readonly number[];
@@ -115,6 +116,7 @@ export interface ComputeLayoutOptions {
 	 * its card expanded and folds into the measure cache key. */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
 	/** Painted height of that form once mounted (see AdapterContext). */
@@ -181,6 +183,7 @@ export function computePretextVListLayout(
 		lod: opts.lod,
 		isExpanded: opts.isExpanded,
 		isTextExpanded: opts.isTextExpanded,
+		reasoningStepRange: opts.reasoningStepRange,
 		isLodUserOverride: opts.isLodUserOverride,
 		showEarlier: opts.showEarlier,
 		expandedRows: opts.expandedRows,
@@ -201,6 +204,7 @@ export function computePretextVListLayout(
 		canOfferModelTest: opts.canOfferModelTest,
 		resolveHasPendingPermission: opts.resolveHasPendingPermission,
 		resolveQuestionStatus: opts.resolveQuestionStatus,
+		closedGenUiRequests: opts.closedGenUiRequests,
 		resolvePermissionFormPrediction: opts.resolvePermissionFormPrediction,
 		resolvePermissionFormHeight: opts.resolvePermissionFormHeight,
 		resolveLatestSpecTasksToolUseId: opts.resolveLatestSpecTasksToolUseId,

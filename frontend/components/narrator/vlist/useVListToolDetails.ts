@@ -22,8 +22,8 @@
 
 import {
 	narratorsApi,
-	type ToolCallDetailRef,
 	toolCallDetailQueryKey,
+	type ToolCallDetailRef,
 } from "@frontend/lib/api/narrators";
 import type { AdapterContext } from "@shared/pretext-layout/segment-adapter";
 import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";

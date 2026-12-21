@@ -14,18 +14,19 @@
  */
 
 import { beforeEach, describe, expect, it } from "bun:test";
+import { computeLineDiff } from "./bounded-diff";
 import {
 	buildDiffHighlightPlan,
 	buildDiffHighlightSource,
 	countDiffLineStats,
 	countTextLines,
 	createDiffDocument,
-	type DiffLine,
-	type DiffSourcePoint,
 	diffDocumentCacheStats,
 	diffDocumentLineNoWidth,
+	type DiffLine,
 	diffLineMarker,
 	diffLineNoWidth,
+	type DiffSourcePoint,
 	formatDiffGutter,
 	formatDiffLineNumber,
 	getDiffRowAnchor,
@@ -100,6 +101,47 @@ describe("streaming source completeness", () => {
 	});
 });
 
+describe("bounded token alignment", () => {
+	it("keeps the earliest repeated match rather than pinning a common suffix", () => {
+		const common = "same\n".repeat(10_000);
+		const doc = createDiffDocument({ oldText: `old\n${common}`, newText: `${common}same\n` });
+		expect(doc.omission).toBeNull();
+		expect(doc.runs.map(({ type, count }) => [type, count])).toEqual([
+			["removed", 1],
+			["context", 10_000],
+			["added", 1],
+		]);
+	});
+
+	it("checks both budgets and reconstructs paths crossing multiple direction words", () => {
+		const before = `${"old\n".repeat(67)}\nkept\nend`;
+		const after = `${"new\n".repeat(42)}\nkept\nend`;
+		const budget = { timeout: 150, maxEditLength: 109 };
+		const changes = computeLineDiff(before, after, budget);
+		expect(changes?.map((part) => part.count)).toEqual([67, 42, 3]);
+		expect(
+			changes
+				?.filter((part) => !part.added)
+				.map((part) => part.value)
+				.join(""),
+		).toBe(before);
+		expect(
+			changes
+				?.filter((part) => !part.removed)
+				.map((part) => part.value)
+				.join(""),
+		).toBe(after);
+		expect(computeLineDiff(before, after, { ...budget, maxEditLength: 108 })).toBeNull();
+		expect(computeLineDiff(before, after, { ...budget, timeout: 0 })).toBeNull();
+	});
+
+	it("marks a missing result as unavailable, never as unchanged", () => {
+		const input = { oldText: "", newText: "x\n".repeat(20_001) };
+		expect(countDiffLineStats(input.oldText, input.newText)).toBeNull();
+		expect(createDiffDocument(input).omission).toBe("diff-budget");
+	});
+});
+
 describe("document projection — line classification", () => {
 	it("keeps unchanged lines as context instead of removing and re-adding them", () => {
 		// The regression this locks down: a naive implementation emits
@@ -127,12 +169,8 @@ describe("document projection — line classification", () => {
 	});
 
 	it("treats a changed trailing newline as a change on the last line", () => {
-		// UPSTREAM BEHAVIOUR, documented rather than asserted-as-ideal: the `diff`
-		// package compares "a" against "a\n" as different lines, so appending a line
-		// to an unterminated body reports the previously-last line as modified.
-		// Both render paths share this function, so both agree — which is the
-		// property that matters here. Real Edit payloads normally keep their
-		// newlines, in which case the case above applies.
+		// The terminator belongs to its line, so appending to an unterminated body
+		// also modifies the previously last line in both render paths.
 		expect(shape(projectTextRows("a", "a\nb"))).toEqual([
 			["removed", "a"],
 			["added", "a"],

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
+import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
@@ -7,12 +7,17 @@ import { db, sqlite } from "../../db";
 import {
 	narratorMessageRefs,
 	narratorMessages,
+	narratorQuestionEvents,
+	narratorQuestions,
 	narrators,
 	narratorToolCalls,
 	users,
 } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { publicNarratorShareRoutes } from "../../routes/public-narrator-shares";
+import { toBlockFrames } from "../../websocket/narrator-block-protocol";
+import { readEnvelopeBody } from "../narrator-body-writes";
+import { commitInputRequest, setQuestionServiceSeam } from "../narrator-question-service";
 import { narratorService } from "../narrator-service";
 import {
 	isPublicToolSourceAllowed,
@@ -123,6 +128,27 @@ describe("GenUI anonymous read boundary", () => {
 			.get();
 		expect(JSON.stringify(original)).toContain(secret);
 	});
+	test("an async request in shared history never exposes its input, context or receipt", async () => {
+		const f = await fixture();
+		db.update(narratorToolCalls)
+			.set({ inputJson: { action: "request", title: secret, context: secret, source: secret } })
+			.where(eq(narratorToolCalls.id, f.toolCallId))
+			.run();
+		setStoredToolOutput(
+			sqlite,
+			f.toolCallId,
+			JSON.stringify({
+				_text: secret,
+				_metadata: { genUiRequest: { version: 1, requestId: "private-request-key" } },
+			}),
+		);
+		const response = await f.get("/pretext-document");
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		assertStatic(body);
+		expect(JSON.stringify(body)).not.toContain("private-request-key");
+		expect(JSON.stringify(body)).not.toContain("genUiRequest");
+	});
 
 	test("detail and historical source refuse before loading UI bodies", async () => {
 		const f = await fixture();
@@ -207,6 +233,204 @@ describe("GenUI anonymous read boundary", () => {
 		expect(await response.text()).toContain(secret);
 		const page = await f.get("/pretext-document");
 		expect(await page.text()).toContain(secret);
+	});
+});
+
+describe("public GenUI user receipts", () => {
+	const summary = [
+		{ type: "text", text: GEN_UI_PUBLIC_SUMMARY, publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE },
+	];
+
+	for (const outcome of ["answered", "dismissed"] as const) {
+		test(`${outcome}: HTTP and WS keep the user turn, never its receipt`, async () => {
+			const { narratorId, toolCallId, toolUseId, get } = await fixture();
+			const request = db
+				.insert(narratorQuestions)
+				.values({
+					id: generateId(),
+					narratorId,
+					toolCallId,
+					toolUseId,
+					origin: "input_request",
+					assignedUserId: owner,
+					questionsJson: { title: secret },
+					context: secret,
+					createdAt: now,
+				})
+				.returning()
+				.get();
+			if (!request) throw new Error("Missing request");
+			const previous = setQuestionServiceSeam({
+				scheduleQuestionAnswerDelivery: async () => ({ ready: true, started: false }),
+			});
+			const decision = await commitInputRequest(
+				request,
+				{ userId: owner },
+				{
+					assignmentVersion: 1,
+					submissionId: generateId(),
+					assertAuthorized: () => {},
+					answer:
+						outcome === "answered" ? { message: secret, fields: { note: "private-answer" } } : null,
+				},
+			).finally(() => setQuestionServiceSeam(previous));
+			if (!decision.ok || !decision.record.answerMessageId) throw new Error("Missing receipt");
+			const id = decision.record.answerMessageId;
+			const contentJson = readEnvelopeBody(db, id);
+			expect(contentJson).toMatchObject([{ body: { origin: "input_request", outcome } }]);
+			expect(JSON.stringify(contentJson)).toContain('"modelText":');
+			const response = await get("/pretext-document?limit=1");
+			expect(response.status).toBe(200);
+			const page = await response.json();
+			const expected = {
+				messages: [{ id, role: "user", contentText: null }],
+				blocks: [{ messageId: id, elements: summary }],
+			};
+			expect(page).toMatchObject(expected);
+			assertStatic(page);
+			expect(JSON.stringify(page)).not.toContain(request.id);
+			expect(JSON.stringify(page)).not.toContain("private-answer");
+			expect(readEnvelopeBody(db, id)).toEqual(contentJson);
+
+			// A fork/archive can retain only the marker. Exercise projection before WS encoding.
+			db.delete(narratorQuestions).where(eq(narratorQuestions.id, request.id)).run();
+			const event = {
+				type: "message" as const,
+				narratorId,
+				message: { id, narratorId, role: "user", contentJson, contentText: secret },
+			};
+			const original = structuredClone(event);
+			const projected = projectPublicNarratorEvent(narratorId, event);
+			if (!projected) throw new Error("Missing projected message");
+			const [frame] = toBlockFrames(projected);
+			expect(frame).toMatchObject({ type: "message_upserted", ...expected });
+			assertStatic(frame);
+			expect(event).toEqual(original);
+		});
+	}
+
+	test("legacy receipts require exact message provenance and share a batched lookup", async () => {
+		const { narratorId, toolCallId, toolUseId } = await fixture();
+		const questionId = generateId();
+		const injection = {
+			type: "system_injection",
+			source: "async_question",
+			body: { kind: "asyncQuestionAnswers", questionId, items: [{ questionId: "form" }] },
+		};
+		const answer = {
+			id: generateId(),
+			narratorId,
+			role: "user" as const,
+			createdAt: now,
+			contentJson: [{ type: "text", text: secret }, injection],
+			contentText: secret,
+		};
+		const earlier = { ...answer, id: generateId(), contentJson: [] };
+		db.insert(narratorMessages).values([answer, earlier]).run();
+		db.insert(narratorQuestions)
+			.values({
+				id: questionId,
+				narratorId,
+				toolCallId,
+				toolUseId,
+				origin: "input_request",
+				questionsJson: {},
+				answerMessageId: answer.id,
+				createdAt: now,
+			})
+			.run();
+		db.insert(narratorQuestionEvents)
+			.values({
+				questionId,
+				messageId: earlier.id,
+				kind: "dismissal",
+				createdAt: now,
+			})
+			.run();
+		const ordinary = {
+			...answer,
+			id: generateId(),
+			contentJson: [injection],
+			contentText: "ordinary",
+		};
+		const prose = {
+			...ordinary,
+			id: generateId(),
+			contentJson: [{ type: "text", text: JSON.stringify(injection) }],
+		};
+		const event = {
+			type: "catch_up",
+			topLevel: [ordinary, answer, prose],
+			orphanChildren: [earlier],
+		};
+		const select = spyOn(db, "select");
+		try {
+			const projected = projectPublicNarratorEvent(generateId(), event);
+			expect(select.mock.calls).toHaveLength(1);
+			expect(projected?.topLevel[0]).toBe(ordinary);
+			expect(projected?.topLevel[2]).toBe(prose);
+			const hidden = { contentJson: summary, contentText: null };
+			expect<unknown>(projected?.topLevel[1]).toEqual({ ...answer, ...hidden });
+			expect<unknown>(projected?.orphanChildren[0]).toEqual({ ...earlier, ...hidden });
+			assertStatic(projected);
+			// An edit may remove the structured injection without changing the message ID.
+			const edited = { ...answer, contentJson: [{ type: "text", text: secret }] };
+			assertStatic(projectPublicNarratorPayload(narratorId, edited));
+			const retained = {
+				...edited,
+				contentJson: [{ type: "text", text: "new", historyToolsSuppressed: true }],
+				contentText: "new",
+			};
+			expect(projectPublicNarratorPayload(narratorId, retained)).toBe(retained);
+			expect(select.mock.calls).toHaveLength(2);
+		} finally {
+			select.mockRestore();
+		}
+		db.update(narratorQuestions)
+			.set({ origin: "agent_async" })
+			.where(eq(narratorQuestions.id, questionId))
+			.run();
+		expect(projectPublicNarratorPayload(narratorId, event)).toBe(event);
+		// A pre-marker ZIP kept the successful tool output but not the question table.
+		setStoredToolOutput(
+			sqlite,
+			toolCallId,
+			JSON.stringify({
+				_metadata: { genUiRequest: { version: 1, requestId: questionId } },
+			}),
+		);
+		expect(projectPublicNarratorPayload(narratorId, answer)).toBe(answer);
+		db.delete(narratorQuestions).where(eq(narratorQuestions.id, questionId)).run();
+		assertStatic(projectPublicNarratorPayload(narratorId, answer));
+		expect(projectPublicNarratorPayload(narratorId, prose)).toBe(prose);
+	});
+
+	test("no lookups for marked receipts, empty stubs, assistant or nested tool data", () => {
+		const marker = {
+			type: "system_injection",
+			source: "async_question",
+			modelText: secret,
+			body: { kind: "asyncQuestionAnswers", origin: "input_request", items: [] },
+		};
+		const user = { id: generateId(), role: "user", contentJson: [marker], contentText: secret };
+		const stub = { id: generateId(), role: "user", contentJson: [] };
+		const assistant = { ...user, role: "assistant" };
+		const tool = { type: "tool_result", tool_use_id: "bash", content: [user] };
+		rememberPublicToolIdentity("scope", { toolUseId: "bash", toolName: "Bash" });
+		const message = { ...user, parentToolUseId: "parent", children: [stub, assistant, tool] };
+		const select = spyOn(db, "select");
+		try {
+			const projected = projectPublicNarratorEvent("scope", { type: "message_updated", message });
+			expect(select.mock.calls).toHaveLength(0);
+			expect(projected?.message).toMatchObject({
+				...message,
+				contentJson: summary,
+				contentText: null,
+			});
+			expect(projected?.message.children).toBe(message.children);
+		} finally {
+			select.mockRestore();
+		}
 	});
 });
 

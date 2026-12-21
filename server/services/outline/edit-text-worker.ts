@@ -7,8 +7,7 @@ import { parentPort } from "node:worker_threads";
 import { type EditTextJob, runEditTextJob } from "./edit-text";
 
 export type EditTextWorkerRequest =
-	| { action: "ping" }
-	| { action: "run"; id: number; job: EditTextJob };
+	{ action: "ping" } | { action: "run"; id: number; job: EditTextJob };
 
 parentPort?.on("message", (message: EditTextWorkerRequest) => {
 	if (message.action === "ping") {

@@ -30,7 +30,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { FileReference } from "@shared/file-reference";
-import { type MediaRef, mediaModality, mediaRefToContentBlock } from "@shared/media-attachments";
+import { mediaModality, type MediaRef, mediaRefToContentBlock } from "@shared/media-attachments";
 import {
 	IconArrowForwardUp,
 	IconBolt,

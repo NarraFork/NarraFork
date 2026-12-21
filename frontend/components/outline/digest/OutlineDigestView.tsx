@@ -40,14 +40,14 @@ import { useCurrentUser } from "../../../hooks/useAuth";
 import { useUndoOutlineDecision, wasUndoneHere } from "../../../hooks/useOutlineReports";
 import { formatLocaleTime } from "../../../lib/intl-format";
 import { reportLineDisplay } from "../../../lib/outline-report-line";
-import { OutlineStatusChip } from "../OutlineStatusIcon";
 import { OutlineHrefLink, OutlineLink, type OutlineTarget } from "../outline-nav";
+import { OutlineStatusChip } from "../OutlineStatusIcon";
 import {
 	commitPath,
 	type DigestItemLinks,
+	digestModel,
 	type DigestSectionEntry,
 	type DigestUndoRefusal,
-	digestModel,
 	itemLinks,
 	sessionPath,
 	undoRefusalOf,
@@ -263,8 +263,7 @@ function Tag({ color, children }: { color: string; children: ReactNode }) {
 type Announce = "focus" | "live" | "toast";
 
 type UndoOutcome = (
-	| { kind: "undone"; skipped: number }
-	| { kind: "refused"; reason: DigestUndoRefusal }
+	{ kind: "undone"; skipped: number } | { kind: "refused"; reason: DigestUndoRefusal }
 ) & { announce: Announce };
 
 /**

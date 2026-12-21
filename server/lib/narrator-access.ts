@@ -108,8 +108,7 @@ export function getAuthorizedNarratorGate(
 	need: NarratorAccessNeed,
 ): NarratorGateRow | undefined {
 	const cached = c.get("authorizedNarratorGate") as
-		| { row: NarratorGateRow; need: NarratorAccessNeed; principal: NarratorPrincipal }
-		| undefined;
+		{ row: NarratorGateRow; need: NarratorAccessNeed; principal: NarratorPrincipal } | undefined;
 	const principal = narratorPrincipalOf(c);
 	if (
 		!cached ||

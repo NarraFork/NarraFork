@@ -7,8 +7,8 @@ import * as MantineCore from "@mantine/core";
 import * as MantineHooks from "@mantine/hooks";
 import type { BunPlugin } from "bun";
 import * as React from "react";
-import * as JsxRuntime from "react/jsx-runtime";
 import * as ReactDOMClient from "react-dom/client";
+import * as JsxRuntime from "react/jsx-runtime";
 import { PLUGIN_UI_RUNTIME_VERSION, PLUGIN_UI_SHARED_MODULES } from "../plugin-runtime/contract";
 
 const modules = { React, ReactDOMClient, JsxRuntime, MantineCore, MantineHooks };

@@ -3,9 +3,9 @@ import type { FileSelection } from "@shared/file-reference";
 import type { editor, IPosition, IRange } from "monaco-editor/editor/editor.api";
 import { fileEditorReferenceSelection } from "./FileEditorContent";
 import {
-	MonacoNavigationHighlight,
 	monacoFileSelection,
 	monacoFileSelectionRange,
+	MonacoNavigationHighlight,
 	monacoNavigationLines,
 } from "./monaco-navigation";
 import { applyEdit, initialEditorState, saveSucceeded } from "./save-state";

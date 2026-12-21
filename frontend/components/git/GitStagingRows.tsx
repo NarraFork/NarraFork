@@ -13,7 +13,10 @@ import { useTranslation } from "react-i18next";
 import { type GitStagingController, useGitStagingFiles } from "../../hooks/useGitStagingLists";
 import type { GitTarget } from "../../lib/api/git";
 import { LeftTruncatedPathText } from "../common/TruncatedPath";
-import classes from "./GitChangesTab.module.css";
+import { type GitStagingChangesRow, gitStagingPagesComplete } from "./git-changes-list-model";
+import { gitFileBadgeChar } from "./git-file-status";
+import { gitStagingListDisplayName } from "./git-staging-list-display";
+import type { GitStatusFilterChar } from "./git-status-filter";
 import type { GitStagingManagementAction } from "./GitStagingLists";
 import {
 	clampGitFilePath,
@@ -22,11 +25,8 @@ import {
 	STATUS_BADGE_WIDTH,
 	TreeRow,
 } from "./GitTreeRow";
-import { type GitStagingChangesRow, gitStagingPagesComplete } from "./git-changes-list-model";
-import { gitFileBadgeChar } from "./git-file-status";
-import { gitStagingListDisplayName } from "./git-staging-list-display";
-import type { GitStatusFilterChar } from "./git-status-filter";
 import type { GitStagingListPagesInput } from "./useGitChangesList";
+import classes from "./GitChangesTab.module.css";
 
 const EMPTY_PAGES: readonly GitStagingFilesPage[] = [];
 export interface GitStagingPageReport extends GitStagingListPagesInput {

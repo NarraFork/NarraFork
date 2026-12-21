@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, constants, realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
-	type SwitchWorkingDirectoryRequest,
 	serializeWorkspaceContext,
+	type SwitchWorkingDirectoryRequest,
 	type WorkspaceContext,
 } from "@shared/workspace-context";
 import {
@@ -12,10 +12,10 @@ import {
 	parseWorkspaceDirectoryMap,
 	readDeviceDirectory,
 	recordedDeviceDirectory,
+	withDeviceDirectory,
 	type WorkspaceDirectoryEntry,
 	type WorkspaceDirectoryMap,
 	type WorkspacePathFlavor,
-	withDeviceDirectory,
 } from "@shared/workspace-directories";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db";

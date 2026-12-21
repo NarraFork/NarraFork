@@ -7,10 +7,7 @@ export interface IntegrationAttentionItem {
 	severity: IntegrationAttentionSeverity;
 	count: number;
 	target:
-		| "/settings/connected-apps"
-		| "/settings/devices"
-		| "/settings/oauth-apps"
-		| "/settings/plugins";
+		"/settings/connected-apps" | "/settings/devices" | "/settings/oauth-apps" | "/settings/plugins";
 }
 
 export interface IntegrationPluginSummary {

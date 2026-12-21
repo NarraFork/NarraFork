@@ -1314,6 +1314,15 @@ describe("bounded synthesis properties", () => {
 		expect(JSON.stringify(old)).toBe(encoded);
 	});
 
+	test("large repeated-line changes share one exact edit budget across unique anchors", () => {
+		const block = "same\r\n".repeat(10_000);
+		const base = `${block}marker\n${block}`;
+		const limit = create(base, "marker\n");
+		expect(limit.units.map((unit) => unit.deletedLineIds.length)).toEqual([10_000, 10_000]);
+		expectProjections(limit, { A: "marker\n" });
+		expectCode(() => create(base, "marker\nextra"), "diffBudgetExceeded");
+	});
+
 	test("a sparse edit in a 100,000-line file stays exact and bounded", () => {
 		const lines = Array.from({ length: 100_000 }, (_, i) => `${i}\n`);
 		const base = lines.join("");

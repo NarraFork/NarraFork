@@ -1,8 +1,8 @@
 import { normalizeToolName, sanitizeToolNameSegment } from "@server/lib/agent/tool-name";
 import {
-	toolRegistry as defaultAgentToolRegistry,
 	type ToolProvider,
 	type ToolRegistry,
+	toolRegistry as defaultAgentToolRegistry,
 } from "@server/lib/agent/tool-registry";
 import type { ToolContext, ToolDefinition } from "@server/lib/agent/types";
 import { generateShortId } from "@server/lib/id";

@@ -44,9 +44,8 @@ const { narratorPersistence } = await import("../narrator-persistence");
 const { handlePermission, resolvePermission } = await import("../narrator-permission");
 const { pendingPermissions } = await import("../narrator-session-state");
 const { buildFinalToolStartAuthorization } = await import("../tool-final-start-authorization");
-const { resolveNarratorCapabilities, resetTraitLayerCaches } = await import(
-	"../trait-layer-service"
-);
+const { resolveNarratorCapabilities, resetTraitLayerCaches } =
+	await import("../trait-layer-service");
 const { executionPolicyEngine } = await import("../execution-policy/engine");
 const { createExecutionTargetContext } = await import("../execution-policy/target-context");
 const { permissionRuleService } = await import("../permission-rule-service");

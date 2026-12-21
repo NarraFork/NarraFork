@@ -194,8 +194,7 @@ async function declaredPathsFromCanonicalWorkspace(
 }
 
 type WorkspaceAdmission =
-	| { admit: false; reason: string }
-	| { admit: true; declared: string[] | null };
+	{ admit: false; reason: string } | { admit: true; declared: string[] | null };
 
 /**
  * Decide whether this call's bytes land in the session worktree.

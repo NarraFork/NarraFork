@@ -11,8 +11,8 @@ import { startupPageHtml } from "./page";
 import {
 	type FromStatusWorker,
 	isLocalViewer,
-	type StartupSnapshot,
 	snapshotForViewer,
+	type StartupSnapshot,
 	type ToStatusWorker,
 } from "./protocol";
 

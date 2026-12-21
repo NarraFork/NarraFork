@@ -234,90 +234,91 @@ test("pre-baseline load events retain their snapshots after registry replacement
 	expect(rows[0]?.contentJson).toEqual(firstRows[0]?.contentJson);
 });
 
-test.each([
-	"base",
-	"addition",
-] as const)("same-epoch reload keeps the first %s definition in persisted and recovered declarations", async (origin) => {
-	const id = await fixture();
-	const group = (await getToolSearchCandidates(id)).find((candidate) => candidate.id === NAMES[0]);
-	if (!group) throw new Error("Missing candidate");
-	const { snapshotToolDefinitions, toolLoadingEpochOf } = await import("../narrator-epochs");
-	const { deriveToolLoadingState, projectToolLoadingHistory, selectRequestTools } = await import(
-		"../../lib/agent/tool-loading"
-	);
-	const strategy = origin === "base" ? "replace_tools" : "custom_injection";
-	if (origin === "addition") await openPrefixEpoch(id, strategy);
-	expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
-	if (origin === "base") await openPrefixEpoch(id, strategy, [NAMES[0]]);
-	const firstRows = await notices(id);
-	const firstRef = (firstRows[0]?.contentJson as { definitionSnapshotRef?: string }[])[0]
-		?.definitionSnapshotRef;
-	if (!firstRef) throw new Error("Missing first snapshot");
-	const beforeHistory = await narratorService.getModelHistorySinceLastCompact(id);
-	const beforeEpoch = await toolLoadingEpochOf(id, beforeHistory);
-	const beforeState = deriveToolLoadingState(
-		beforeHistory,
-		new Set(NAMES),
-		[NAMES[0]],
-		beforeEpoch,
-		[],
-	);
-	const beforeDeclarations = snapshotToolDefinitions(
-		selectRequestTools([], beforeState, strategy).tools,
-	);
-	const beforeProjection = projectToolLoadingHistory(
-		beforeHistory,
-		beforeState,
-		strategy,
-		() => null,
-	);
-	const tool = toolRegistry.get(NAMES[0]);
-	if (!tool) throw new Error("Missing tool");
-	toolRegistry.register({
-		...tool,
-		description: "Updated incompatible calendar definition",
-		rawJsonSchema: {
-			type: "object",
-			properties: { month: { type: "integer" } },
-			required: ["month"],
-		},
-	});
-	expect(await changeLoadedToolGroup(id, group, false)).toBe("unloaded");
-	expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
-	const loadRows = await notices(id);
-	const reloadedRef = (loadRows[1]?.contentJson as { definitionSnapshotRef?: string }[])[0]
-		?.definitionSnapshotRef;
-	expect(reloadedRef).toBe(firstRef);
+test.each(["base", "addition"] as const)(
+	"same-epoch reload keeps the first %s definition in persisted and recovered declarations",
+	async (origin) => {
+		const id = await fixture();
+		const group = (await getToolSearchCandidates(id)).find(
+			(candidate) => candidate.id === NAMES[0],
+		);
+		if (!group) throw new Error("Missing candidate");
+		const { snapshotToolDefinitions, toolLoadingEpochOf } = await import("../narrator-epochs");
+		const { deriveToolLoadingState, projectToolLoadingHistory, selectRequestTools } =
+			await import("../../lib/agent/tool-loading");
+		const strategy = origin === "base" ? "replace_tools" : "custom_injection";
+		if (origin === "addition") await openPrefixEpoch(id, strategy);
+		expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
+		if (origin === "base") await openPrefixEpoch(id, strategy, [NAMES[0]]);
+		const firstRows = await notices(id);
+		const firstRef = (firstRows[0]?.contentJson as { definitionSnapshotRef?: string }[])[0]
+			?.definitionSnapshotRef;
+		if (!firstRef) throw new Error("Missing first snapshot");
+		const beforeHistory = await narratorService.getModelHistorySinceLastCompact(id);
+		const beforeEpoch = await toolLoadingEpochOf(id, beforeHistory);
+		const beforeState = deriveToolLoadingState(
+			beforeHistory,
+			new Set(NAMES),
+			[NAMES[0]],
+			beforeEpoch,
+			[],
+		);
+		const beforeDeclarations = snapshotToolDefinitions(
+			selectRequestTools([], beforeState, strategy).tools,
+		);
+		const beforeProjection = projectToolLoadingHistory(
+			beforeHistory,
+			beforeState,
+			strategy,
+			() => null,
+		);
+		const tool = toolRegistry.get(NAMES[0]);
+		if (!tool) throw new Error("Missing tool");
+		toolRegistry.register({
+			...tool,
+			description: "Updated incompatible calendar definition",
+			rawJsonSchema: {
+				type: "object",
+				properties: { month: { type: "integer" } },
+				required: ["month"],
+			},
+		});
+		expect(await changeLoadedToolGroup(id, group, false)).toBe("unloaded");
+		expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
+		const loadRows = await notices(id);
+		const reloadedRef = (loadRows[1]?.contentJson as { definitionSnapshotRef?: string }[])[0]
+			?.definitionSnapshotRef;
+		expect(reloadedRef).toBe(firstRef);
 
-	// Recovery has no live definition to fall back to and must still use the original wire declaration.
-	toolRegistry.unregister(NAMES[0]);
-	const recoveredHistory = await narratorService.getModelHistorySinceLastCompact(id);
-	const recoveredEpoch = await toolLoadingEpochOf(id, recoveredHistory);
-	const recoveredState = deriveToolLoadingState(
-		recoveredHistory,
-		new Set(NAMES),
-		[NAMES[0]],
-		recoveredEpoch,
-		[],
-	);
-	expect(snapshotToolDefinitions(selectRequestTools([], recoveredState, strategy).tools)).toEqual(
-		beforeDeclarations,
-	);
-	expect(recoveredEpoch?.definitionSnapshots).toEqual(beforeEpoch?.definitionSnapshots);
-	const recoveredProjection = projectToolLoadingHistory(
-		recoveredHistory,
-		recoveredState,
-		strategy,
-		() => null,
-	);
-	for (const row of beforeProjection) {
-		expect(recoveredProjection.find((candidate) => candidate.id === row.id)).toEqual(row);
-	}
-	expect(JSON.stringify(recoveredProjection)).not.toContain(
-		"Updated incompatible calendar definition",
-	);
-	if (origin === "addition") expect(JSON.stringify(recoveredProjection)).toContain("timezone");
-});
+		// Recovery has no live definition to fall back to and must still use the original wire declaration.
+		toolRegistry.unregister(NAMES[0]);
+		const recoveredHistory = await narratorService.getModelHistorySinceLastCompact(id);
+		const recoveredEpoch = await toolLoadingEpochOf(id, recoveredHistory);
+		const recoveredState = deriveToolLoadingState(
+			recoveredHistory,
+			new Set(NAMES),
+			[NAMES[0]],
+			recoveredEpoch,
+			[],
+		);
+		expect(snapshotToolDefinitions(selectRequestTools([], recoveredState, strategy).tools)).toEqual(
+			beforeDeclarations,
+		);
+		expect(recoveredEpoch?.definitionSnapshots).toEqual(beforeEpoch?.definitionSnapshots);
+		const recoveredProjection = projectToolLoadingHistory(
+			recoveredHistory,
+			recoveredState,
+			strategy,
+			() => null,
+		);
+		for (const row of beforeProjection) {
+			expect(recoveredProjection.find((candidate) => candidate.id === row.id)).toEqual(row);
+		}
+		expect(JSON.stringify(recoveredProjection)).not.toContain(
+			"Updated incompatible calendar definition",
+		);
+		if (origin === "addition") expect(JSON.stringify(recoveredProjection)).toContain("timezone");
+	},
+);
 
 test("snapshot persistence failure cannot publish a load or change enabled tools", async () => {
 	const id = await fixture();

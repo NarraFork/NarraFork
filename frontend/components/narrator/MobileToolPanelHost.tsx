@@ -21,7 +21,7 @@
 
 import { Box, Center, Drawer, Loader, Text } from "@mantine/core";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import {
@@ -44,9 +44,6 @@ const NarratorSearchPanel = lazy(() =>
 );
 const BrowserPanel = lazy(() =>
 	import("./browser/BrowserPanel").then((m) => ({ default: m.BrowserPanel })),
-);
-const DrawioPanel = lazy(() =>
-	import("./drawio/DrawioPanel").then((m) => ({ default: m.DrawioPanel })),
 );
 const NarratorUserChatPanel = lazy(() =>
 	import("../chat/NarratorUserChatPanel").then((m) => ({ default: m.NarratorUserChatPanel })),
@@ -76,7 +73,6 @@ export type MobileToolPanelKind =
 	| "git"
 	| "search"
 	| "browser"
-	| "drawio"
 	| "userchat"
 	| "filetree"
 	| "timeline"
@@ -187,12 +183,6 @@ export function MobileToolPanelHost({
 	const { t: tChat } = useTranslation("chat");
 	useMobileDrawerHistory(kind !== null, onClose);
 	const navigate = useNavigate();
-	const [drawioSelection, setDrawioSelection] = useState<{
-		narratorId: string;
-		sessionId: string | null;
-	}>({ narratorId, sessionId: null });
-	const drawioSessionId =
-		drawioSelection.narratorId === narratorId ? drawioSelection.sessionId : null;
 	const teamSummary = useTeamSessionState()?.summary;
 	const teamWaiting = teamWaitingCount(teamSummary);
 	const teamOpen = teamSummary
@@ -208,27 +198,25 @@ export function MobileToolPanelHost({
 				? t("search.title")
 				: kind === "browser"
 					? t("browser.title")
-					: kind === "drawio"
-						? t("drawio.title")
-						: kind === "userchat"
-							? tChat("panelTitle")
-							: kind === "filetree"
-								? t("fileTree.title")
-								: kind === "timeline"
-									? t("timeline.title")
-									: kind === "communication"
-										? t("communicationTitle")
-										: kind === "team-attention"
-											? teamWaiting > 0
-												? t("teamSession.attentionCount", { count: teamWaiting })
-												: t("teamSession.attention")
-											: kind === "team-work"
-												? teamOpen > 0
-													? t("teamSession.workCount", { count: teamOpen })
-													: t("teamSession.work")
-												: kind === "team-activity"
-													? t("teamSession.activity")
-													: "";
+					: kind === "userchat"
+						? tChat("panelTitle")
+						: kind === "filetree"
+							? t("fileTree.title")
+							: kind === "timeline"
+								? t("timeline.title")
+								: kind === "communication"
+									? t("communicationTitle")
+									: kind === "team-attention"
+										? teamWaiting > 0
+											? t("teamSession.attentionCount", { count: teamWaiting })
+											: t("teamSession.attention")
+										: kind === "team-work"
+											? teamOpen > 0
+												? t("teamSession.workCount", { count: teamOpen })
+												: t("teamSession.work")
+											: kind === "team-activity"
+												? t("teamSession.activity")
+												: "";
 
 	return (
 		<Drawer
@@ -277,23 +265,6 @@ export function MobileToolPanelHost({
 						narratorId={narratorId}
 						sessionCount={browserSessionCount}
 						visualChange={browserVisualChange}
-						chromeless
-					/>
-				</PanelBoundary>
-			) : null}
-			{kind === "drawio" ? (
-				<PanelBoundary>
-					<DrawioPanel
-						narratorId={narratorId}
-						sessionId={drawioSessionId}
-						onSelectSession={(nextId) => setDrawioSelection({ narratorId, sessionId: nextId })}
-						onSessionClosed={(closedId) =>
-							setDrawioSelection((current) =>
-								current.narratorId === narratorId && current.sessionId === closedId
-									? { narratorId, sessionId: null }
-									: current,
-							)
-						}
 						chromeless
 					/>
 				</PanelBoundary>

@@ -19,9 +19,10 @@ import {
 } from "../../../hooks/useOutline";
 import { useOutlineReport, useOutlineReportList } from "../../../hooks/useOutlineReports";
 import { formatSmartTime } from "../../../lib/format";
+import type { AttentionDecisionEvents } from "../../narrator/question/GlobalQuestionInbox";
 import { OpenInOutline } from "../OpenInOutline";
 import { OutlineHrefLink } from "../outline-nav";
-import { type DigestDayEntry, dayEntries, reportPath } from "./digest-model";
+import { dayEntries, type DigestDayEntry, reportPath } from "./digest-model";
 import { DecisionUndo, OutlineDigestView } from "./OutlineDigestView";
 import { useDigestDayLabel } from "./report-format";
 
@@ -83,7 +84,11 @@ function LiveConfirmation({
 export function OutlineDigestInbox({
 	reportIds,
 	onOpen,
+	attention,
+	readOnly = false,
 }: {
+	attention?: AttentionDecisionEvents;
+	readOnly?: boolean;
 	/** The row's unread reports, latest first. */
 	reportIds: readonly string[];
 	/** A link was followed: the drawer closes. */
@@ -121,15 +126,46 @@ export function OutlineDigestInbox({
 	].filter((item) => !item.commitId || !listed.has(item.commitId));
 	const others = reportIds.slice(1).map((id) => ({ id, entry: byId.get(id) ?? null }));
 	const unlisted = others.filter((other) => !other.entry).length;
-	const gotIt = () => {
-		const pendingIds = (confirmations.data?.items ?? []).map((i) => i.pendingId);
-		if (pendingIds.length > 0) seen.mutate(pendingIds);
-		// Every unread report, not only those the row names.
-		if (reportIds.length > 0) reportsSeen.mutate();
+	const [failed, setFailed] = useState(false);
+	const busy = seen.isPending || reportsSeen.isPending;
+	const gotIt = async () => {
+		if (busy || readOnly || confirmations.isError || (!current.length && !reportIds.length)) return;
+		attention?.onBusyChange(true);
+		setFailed(false);
+		try {
+			// One acknowledgement may require two writes. Even a partial failure must wait
+			// for both to settle, and must never advance to the next card.
+			const writes: Promise<boolean>[] = [];
+			if (current.length) {
+				const ids = current.map((item) => item.pendingId);
+				writes.push(seen.mutateAsync(ids).then(({ marked }) => marked === ids.length));
+			}
+			if (reportIds.length) {
+				// Every unread report, not only those the row names.
+				writes.push(reportsSeen.mutateAsync().then(({ marked }) => marked >= reportIds.length));
+			}
+			const results = await Promise.allSettled(writes);
+			if (results.every((result) => result.status === "fulfilled" && result.value))
+				attention?.onDecided();
+			else setFailed(true);
+		} finally {
+			attention?.onBusyChange(false);
+		}
 	};
 	const loading =
 		confirmations.isLoading || (reportIds.length > 0 && (list.isLoading || detail.isLoading));
 	if (loading) return <Loader size="xs" />;
+	if (confirmations.isError)
+		return (
+			<Group gap="xs">
+				<Text size="xs" c="red">
+					{t("report.loadFailed")}
+				</Text>
+				<Button size="compact-xs" onClick={() => void confirmations.refetch()}>
+					{t("report.retry")}
+				</Button>
+			</Group>
+		);
 	if (reportIds.length === 0 && live.length === 0)
 		return (
 			<Text size="xs" c="dimmed">
@@ -223,10 +259,16 @@ export function OutlineDigestInbox({
 						{t("report.openFull")}
 					</Button>
 				)}
+				{failed && (
+					<Text size="xs" c="red" role="alert">
+						{t("narrator:humanAttentionDecisionError")}
+					</Text>
+				)}
 				<Button
 					size="compact-sm"
 					variant="default"
-					loading={seen.isPending || reportsSeen.isPending}
+					loading={busy}
+					disabled={readOnly || (!current.length && !reportIds.length)}
 					onClick={gotIt}
 					data-testid="outline-digest-seen"
 				>

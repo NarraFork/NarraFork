@@ -35,10 +35,9 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../../lib/api";
-import type { SessionExportOptions, SessionFormat } from "../../../lib/api/session-interchange";
 import { describeApiError } from "../../../lib/api-error";
+import type { SessionExportOptions, SessionFormat } from "../../../lib/api/session-interchange";
 import { CopyButton } from "../../common/CopyButton";
-import { SessionWarningsList } from "./SessionWarningsList";
 import {
 	availableExportDestinations,
 	downloadOutcome,
@@ -48,6 +47,7 @@ import {
 	sessionConfigDir,
 	writeOutcome,
 } from "./session-interchange-logic";
+import { SessionWarningsList } from "./SessionWarningsList";
 import { useSessionTargets } from "./useSessionTargets";
 
 const DESTINATION_LABEL_KEYS: Record<ExportDestination, string> = {

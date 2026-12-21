@@ -5,6 +5,7 @@ import {
 	Button,
 	Checkbox,
 	Group,
+	Menu,
 	Modal,
 	NumberInput,
 	Radio,
@@ -121,6 +122,8 @@ interface AskUserQuestionBannerProps {
 	/** Stable local draft identity (the tool-call id survives deferral). Never used for API calls. */
 	draftId?: string;
 	questions: Question[];
+	/** Inside the notification card the parent owns errors and draft cleanup. */
+	inbox?: boolean;
 	/** Pre-filled answers — used for read-only display of completed questions */
 	answers?: Record<string, string>;
 	/** When true, render in read-only mode (no submit/skip, selections locked) */
@@ -168,6 +171,7 @@ export function AskUserQuestionBanner({
 	requestId,
 	draftId = requestId,
 	questions: rawQuestions,
+	inbox,
 	answers: savedAnswers,
 	readOnly,
 	reflectionDeadline,
@@ -182,24 +186,9 @@ export function AskUserQuestionBanner({
 	onDefer,
 }: AskUserQuestionBannerProps) {
 	const { t } = useTranslation("narrator");
-	const { t: ts } = useTranslation("settings");
 	const { t: tc } = useTranslation("common");
 	// In the transcript the answer box paints the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
-	const [settingsOpen, setSettingsOpen] = useState(false);
-	const { data: settingsData, isLoading: settingsLoading } = useRuntimeSettings();
-	const updateSettingsMutation = useUpdateRuntimeSettings();
-	const questionReflectionEnabled = settingsData?.agent?.questionReflectionEnabled ?? false;
-	const questionReflectionTimeoutMs = settingsData?.agent?.questionReflectionTimeoutMs ?? 300000;
-	const settingsDisabled = settingsLoading || updateSettingsMutation.isPending;
-	const updateQuestionReflectionEnabled = (enabled: boolean) => {
-		updateSettingsMutation.mutate({ agent: { questionReflectionEnabled: enabled } });
-	};
-	const updateQuestionReflectionTimeout = (secondsValue: string | number) => {
-		if (typeof secondsValue !== "number" || !Number.isFinite(secondsValue)) return;
-		const timeoutMs = Math.max(10000, Math.min(3600000, Math.round(secondsValue * 1000)));
-		updateSettingsMutation.mutate({ agent: { questionReflectionTimeoutMs: timeoutMs } });
-	};
 	// Defensive: questions may come from untyped JSON or as a stringified array
 	const questions = coerceQuestions(rawQuestions);
 	const draftKey = draftId;
@@ -257,7 +246,7 @@ export function AskUserQuestionBanner({
 	const countdownMs = activeDeadline !== null ? activeDeadline - now : null;
 
 	// Reset local disarm state if a fresh deadline arrives (new request/rearm).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-run when the deadline changes
+	// intentionally re-run when the deadline changes
 	useEffect(() => {
 		setDisarmed(false);
 		disarmSentRef.current = false;
@@ -274,7 +263,7 @@ export function AskUserQuestionBanner({
 	// Disarm the automatic reflection timer the first time the user touches the
 	// form, so the auto-answer cannot fire mid-typing. Best-effort / fire-and-forget.
 	const disarmReflection = () => {
-		if (readOnly || disarmSentRef.current) return;
+		if (activeDeadline === null || disarmSentRef.current) return;
 		disarmSentRef.current = true;
 		setDisarmed(true);
 		if (requestId) {
@@ -330,6 +319,7 @@ export function AskUserQuestionBanner({
 		if (!allAnswered || submitting || busy || !onSubmit) return;
 		const answers: Record<string, string> = {};
 		for (const q of questions) answers[answerKey === "id" ? q.id : q.header] = getAnswer(q.id);
+		if (inbox) return onSubmit(requestId, answers);
 		setSubmitting(true);
 		setSubmitError(null);
 		try {
@@ -348,12 +338,25 @@ export function AskUserQuestionBanner({
 		setReflecting(true);
 		try {
 			await onReflect(requestId);
-			removeSession("ask-draft", draftKey);
+			if (!inbox) removeSession("ask-draft", draftKey);
 		} finally {
 			setReflecting(false);
 		}
 	};
 
+	const handleDefer = async () => {
+		if (!onDefer || deferring) return;
+		setDeferring(true);
+		try {
+			await onDefer(requestId);
+		} finally {
+			setDeferring(false);
+		}
+	};
+	const dismiss = (action?: (id: string) => void) => {
+		if (!inbox) removeSession("ask-draft", draftKey);
+		action?.(requestId);
+	};
 	const alertColor = readOnly ? "gray" : "blue";
 	const savedAnswerOptions = {
 		allowSingleAnswerFallback: questions.length === 1,
@@ -361,172 +364,164 @@ export function AskUserQuestionBanner({
 		canonicalQuestionIds: new Set(questions.map((question) => question.id)),
 	};
 
-	return (
-		<>
-			<Alert color={alertColor} radius="md">
-				<Stack gap="md">
-					{submitError && <Alert color="red">{submitError}</Alert>}
-					{questions.map((q, questionIndex) => {
-						const hasCustom = readOnly ? false : !!customInputs[q.id]?.trim();
-						const savedAnswer = readOnly
-							? resolveSavedAnswer(q, savedAnswers, savedAnswerOptions)
-							: undefined;
-						const customAnswer = readOnly
-							? getCustomSavedAnswer(q, savedAnswers, savedAnswerOptions)
-							: undefined;
-						const questionKey = `${q.id}-${questionIndex}`;
-						return (
-							<Stack key={questionKey} gap="xs">
-								<Text size="sm" fw={500} style={{ whiteSpace: "pre-wrap" }}>
-									{q.header}
-								</Text>
-								{q.description ? (
-									<Text size="sm" c="dimmed" style={{ whiteSpace: "pre-wrap" }}>
-										{q.description}
-									</Text>
-								) : null}
-								{q.options.length > 0 &&
-									(q.multiSelect ? (
-										<Stack gap={4}>
-											{q.options.map((opt) => (
-												<Checkbox
-													key={opt.header}
-													label={opt.header}
-													description={opt.description}
-													disabled={readOnly || hasCustom}
-													checked={
-														readOnly
-															? isSavedOptionSelected(
-																	q,
-																	opt.header,
-																	savedAnswers,
-																	savedAnswerOptions,
-																)
-															: (selections[q.id]?.split(", ").includes(opt.header) ?? false)
-													}
-													onChange={
-														readOnly
-															? undefined
-															: (e) =>
-																	handleCheckboxChange(q.id, opt.header, e.currentTarget.checked)
-													}
-												/>
-											))}
-										</Stack>
-									) : (
-										<Radio.Group
-											name={`${requestId}-question-${questionIndex}`}
-											value={
-												readOnly
-													? getSelectedOptionValue(q, savedAnswers, savedAnswerOptions)
-													: hasCustom
-														? ""
-														: (selections[q.id] ?? "")
-											}
-											onChange={readOnly ? () => {} : (val) => handleRadioChange(q.id, val)}
-										>
-											<Stack gap={4}>
-												{q.options.map((opt) => (
-													<Radio
-														key={opt.header}
-														value={opt.header}
-														label={opt.header}
-														description={opt.description}
-														disabled={readOnly || hasCustom}
-													/>
-												))}
-											</Stack>
-										</Radio.Group>
-									))}
-								{readOnly ? (
-									customAnswer && (
-										<Text size="xs" ff="monospace" c="teal">
-											{customAnswer}
-										</Text>
-									)
-								) : (
-									<Textarea
-										size="xs"
-										placeholder={t("typeCustomAnswer")}
-										value={customInputs[q.id] ?? ""}
-										onChange={(e) => handleCustomInput(q.id, e.currentTarget.value)}
-										autosize
-										minRows={1}
-										maxRows={3}
-										styles={textareaStyle ? { input: textareaStyle } : undefined}
-									/>
-								)}
-								{readOnly && savedAnswer && (
-									<Badge size="xs" color="teal" variant="light">
-										{t("answered")}
-									</Badge>
-								)}
-							</Stack>
-						);
-					})}
-					{countdownMs !== null && (
-						<Group gap={6} wrap="nowrap">
-							<IconClockHour4
-								size={14}
-								color="var(--mantine-color-yellow-6)"
-								style={{ flexShrink: 0 }}
-							/>
-							<Text size="xs" c="dimmed">
-								{t("questionReflectionCountdown", { time: formatHMS(countdownMs) })}
+	const form = (
+		<Stack gap="md">
+			{submitError && <Alert color="red">{submitError}</Alert>}
+			{questions.map((q, questionIndex) => {
+				const hasCustom = readOnly ? false : !!customInputs[q.id]?.trim();
+				const savedAnswer = readOnly
+					? resolveSavedAnswer(q, savedAnswers, savedAnswerOptions)
+					: undefined;
+				const customAnswer = readOnly
+					? getCustomSavedAnswer(q, savedAnswers, savedAnswerOptions)
+					: undefined;
+				const questionKey = `${q.id}-${questionIndex}`;
+				return (
+					<Stack key={questionKey} gap="xs">
+						<Text size="sm" fw={500} style={{ whiteSpace: "pre-wrap" }}>
+							{q.header}
+						</Text>
+						{q.description ? (
+							<Text size="sm" c="dimmed" style={{ whiteSpace: "pre-wrap" }}>
+								{q.description}
 							</Text>
-						</Group>
-					)}
-					{!readOnly && (
-						<Group>
-							<Button
+						) : null}
+						{q.options.length > 0 &&
+							(q.multiSelect ? (
+								<Stack gap={4}>
+									{q.options.map((opt) => (
+										<Checkbox
+											key={opt.header}
+											label={opt.header}
+											description={opt.description}
+											disabled={readOnly || hasCustom}
+											checked={
+												readOnly
+													? isSavedOptionSelected(q, opt.header, savedAnswers, savedAnswerOptions)
+													: (selections[q.id]?.split(", ").includes(opt.header) ?? false)
+											}
+											onChange={
+												readOnly
+													? undefined
+													: (e) => handleCheckboxChange(q.id, opt.header, e.currentTarget.checked)
+											}
+										/>
+									))}
+								</Stack>
+							) : (
+								<Radio.Group
+									name={`${requestId}-question-${questionIndex}`}
+									value={
+										readOnly
+											? getSelectedOptionValue(q, savedAnswers, savedAnswerOptions)
+											: hasCustom
+												? ""
+												: (selections[q.id] ?? "")
+									}
+									onChange={readOnly ? () => {} : (val) => handleRadioChange(q.id, val)}
+								>
+									<Stack gap={4}>
+										{q.options.map((opt) => (
+											<Radio
+												key={opt.header}
+												value={opt.header}
+												label={opt.header}
+												description={opt.description}
+												disabled={readOnly || hasCustom}
+											/>
+										))}
+									</Stack>
+								</Radio.Group>
+							))}
+						{readOnly ? (
+							customAnswer && (
+								<Text size="xs" ff="monospace" c="teal">
+									{customAnswer}
+								</Text>
+							)
+						) : (
+							<Textarea
 								size="xs"
-								onClick={handleSubmit}
-								disabled={!allAnswered || busy || submitting}
-								loading={busy || submitting}
-							>
-								{t("submitAnswer")}
-							</Button>
-							{/*
-							 * Reflection ("let the model answer for me") only exists for a BLOCKING
-							 * question, where it is the escape hatch from a stalled session. An
-							 * asynchronous question already stalls nothing, so a caller that passes
-							 * no `onReflect` gets no button — offering one would advertise a feature
-							 * that has no wiring behind it here.
-							 */}
+								placeholder={t("typeCustomAnswer")}
+								value={customInputs[q.id] ?? ""}
+								onChange={(e) => handleCustomInput(q.id, e.currentTarget.value)}
+								autosize
+								minRows={1}
+								maxRows={3}
+								styles={textareaStyle ? { input: textareaStyle } : undefined}
+							/>
+						)}
+						{readOnly && savedAnswer && (
+							<Badge size="xs" color="teal" variant="light">
+								{t("answered")}
+							</Badge>
+						)}
+					</Stack>
+				);
+			})}
+			{countdownMs !== null && (
+				<Group gap={6} wrap="nowrap">
+					<IconClockHour4
+						size={14}
+						color="var(--mantine-color-yellow-6)"
+						style={{ flexShrink: 0 }}
+					/>
+					<Text size="xs" c="dimmed">
+						{t("questionReflectionCountdown", { time: formatHMS(countdownMs) })}
+					</Text>
+				</Group>
+			)}
+			{!readOnly && (
+				<Group>
+					<Button
+						size="xs"
+						onClick={handleSubmit}
+						disabled={!allAnswered || busy || submitting}
+						loading={busy || submitting}
+					>
+						{t("submitAnswer")}
+					</Button>
+					{inbox ? (
+						<Menu position="bottom-end" shadow="md">
+							<Menu.Target>
+								<Button size="xs" variant="subtle" color="gray" disabled={busy}>
+									{t("moreActions")}
+								</Button>
+							</Menu.Target>
+							<Menu.Dropdown>
+								{onDefer && <Menu.Item onClick={handleDefer}>{t("humanAttentionDefer")}</Menu.Item>}
+								{onReflect && (
+									<Menu.Item onClick={handleReflect}>{t("humanAttentionReflect")}</Menu.Item>
+								)}
+								{onDeny && (
+									<Menu.Item color={denyLabel ? undefined : "red"} onClick={() => dismiss(onDeny)}>
+										{denyLabel ?? tc("deny")}
+									</Menu.Item>
+								)}
+								{onIgnore && (
+									<Menu.Item onClick={() => dismiss(onIgnore)}>
+										{ignoreLabel ?? t("asyncQuestionIgnore")}
+									</Menu.Item>
+								)}
+							</Menu.Dropdown>
+						</Menu>
+					) : (
+						<>
 							{onReflect && (
 								<Group gap={4} wrap="nowrap">
 									<Button size="xs" variant="light" loading={reflecting} onClick={handleReflect}>
 										{reflecting ? t("questionReflecting") : t("questionReflectionAnswer")}
 									</Button>
-									<Tooltip label={t("questionReflectionSettings")}>
-										<ActionIcon
-											size="sm"
-											variant="subtle"
-											aria-label={t("questionReflectionSettings")}
-											onClick={() => setSettingsOpen(true)}
-										>
-											<IconSettings size={14} />
-										</ActionIcon>
-									</Tooltip>
+									<ReflectionSettings />
 								</Group>
 							)}
-							{/* "Answer later" keeps the DRAFT: unlike skip, the user still intends to
-							    answer, so discarding what they had typed would be a data loss. */}
 							{onDefer && (
 								<Button
 									size="xs"
 									variant="subtle"
 									loading={deferring}
 									disabled={busy}
-									onClick={async () => {
-										if (deferring) return;
-										setDeferring(true);
-										try {
-											await onDefer(requestId);
-										} finally {
-											setDeferring(false);
-										}
-									}}
+									onClick={handleDefer}
 								>
 									{t("deferQuestion")}
 								</Button>
@@ -536,34 +531,65 @@ export function AskUserQuestionBanner({
 								color="red"
 								variant="light"
 								disabled={busy}
-								onClick={() => {
-									removeSession("ask-draft", draftKey);
-									onDeny?.(requestId);
-								}}
+								onClick={() => dismiss(onDeny)}
 							>
 								{denyLabel ?? t("skipQuestion")}
 							</Button>
-							{/* Ignore also discards the draft: the user has decided the question
-							    will never be answered, so keeping it would be stale data loss in
-							    reverse. Unlike deny, NOTHING is sent to the narrator. */}
 							{onIgnore && (
 								<Button
 									size="xs"
 									variant="subtle"
 									color="gray"
 									disabled={busy}
-									onClick={() => {
-										removeSession("ask-draft", draftKey);
-										onIgnore(requestId);
-									}}
+									onClick={() => dismiss(onIgnore)}
 								>
 									{ignoreLabel ?? t("asyncQuestionIgnore")}
 								</Button>
 							)}
-						</Group>
+						</>
 					)}
-				</Stack>
-			</Alert>
+				</Group>
+			)}
+		</Stack>
+	);
+	if (inbox) return form;
+	return (
+		<Alert color={alertColor} radius="md" role="alert">
+			{form}
+		</Alert>
+	);
+}
+
+function ReflectionSettings() {
+	const { t } = useTranslation("narrator");
+	const { t: ts } = useTranslation("settings");
+	const { t: tc } = useTranslation("common");
+	const [settingsOpen, setSettingsOpen] = useState(false);
+	const { data: settingsData, isLoading: settingsLoading } = useRuntimeSettings();
+	const updateSettingsMutation = useUpdateRuntimeSettings();
+	const questionReflectionEnabled = settingsData?.agent?.questionReflectionEnabled ?? false;
+	const questionReflectionTimeoutMs = settingsData?.agent?.questionReflectionTimeoutMs ?? 300000;
+	const settingsDisabled = settingsLoading || updateSettingsMutation.isPending;
+	const updateQuestionReflectionEnabled = (enabled: boolean) => {
+		updateSettingsMutation.mutate({ agent: { questionReflectionEnabled: enabled } });
+	};
+	const updateQuestionReflectionTimeout = (secondsValue: string | number) => {
+		if (typeof secondsValue !== "number" || !Number.isFinite(secondsValue)) return;
+		const timeoutMs = Math.max(10000, Math.min(3600000, Math.round(secondsValue * 1000)));
+		updateSettingsMutation.mutate({ agent: { questionReflectionTimeoutMs: timeoutMs } });
+	};
+	return (
+		<>
+			<Tooltip label={t("questionReflectionSettings")}>
+				<ActionIcon
+					size="sm"
+					variant="subtle"
+					aria-label={t("questionReflectionSettings")}
+					onClick={() => setSettingsOpen(true)}
+				>
+					<IconSettings size={14} />
+				</ActionIcon>
+			</Tooltip>
 			<Modal
 				opened={settingsOpen}
 				onClose={() => setSettingsOpen(false)}

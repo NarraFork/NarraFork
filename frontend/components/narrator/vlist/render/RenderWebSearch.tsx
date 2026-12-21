@@ -47,6 +47,7 @@ import { FragmentGap, LineFragments } from "./line-fragments";
 
 interface RenderWebSearchProps {
 	measured: MeasuredElement;
+	sharedFrame?: boolean;
 	/** Whether the block is still searching (shows the loader). */
 	isSearching?: boolean;
 }
@@ -55,7 +56,11 @@ const LABEL_COLOR = "var(--mantine-color-dimmed)";
 /* Scheme-aware `c="teal"` equivalent: teal-4 on dark, teal-filled on light. */
 const QUERY_COLOR = "var(--mantine-color-teal-text)";
 
-export function RenderWebSearch({ measured, isSearching = false }: RenderWebSearchProps) {
+export function RenderWebSearch({
+	measured,
+	isSearching = false,
+	sharedFrame,
+}: RenderWebSearchProps) {
 	const { blocks, contentWidth } = measured;
 	const { inRun, isLast } = measured as Partial<MeasuredWebSearch>;
 	const divider = inRun && !isLast ? 1 : 0;
@@ -106,6 +111,9 @@ export function RenderWebSearch({ measured, isSearching = false }: RenderWebSear
 					width: "100%",
 					height: measured.height - divider,
 					...(inRun ? { border: 0, background: "transparent" } : {}),
+					...(!inRun && sharedFrame
+						? { background: "transparent", borderColor: "transparent", borderRadius: 0 }
+						: {}),
 					boxSizing: "border-box",
 				}}
 			>
@@ -136,7 +144,7 @@ export function RenderWebSearch({ measured, isSearching = false }: RenderWebSear
 					>
 						{lines.map((line, lineIndex) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+								// lines are a stable ordered list
 								key={lineIndex}
 								data-vlist-ws-line=""
 								style={{
@@ -157,7 +165,7 @@ export function RenderWebSearch({ measured, isSearching = false }: RenderWebSear
 								<LineFragments>
 									{line.fragments.map((frag, fi) => (
 										<Fragment
-											// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+											// fragments are a stable ordered list
 											key={fi}
 										>
 											<FragmentGap gapBefore={frag.gapBefore} />
@@ -185,7 +193,12 @@ export function RenderWebSearch({ measured, isSearching = false }: RenderWebSear
 					</div>
 				</div>
 			</Paper>
-			{divider ? <Divider color="var(--mantine-color-default-border)" size={1} /> : null}
+			{divider ? (
+				<Divider
+					color={sharedFrame ? "transparent" : "var(--mantine-color-default-border)"}
+					size={1}
+				/>
+			) : null}
 		</div>
 	);
 }

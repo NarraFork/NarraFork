@@ -22,7 +22,7 @@ import { isExecutorPlatform } from "@shared/executor";
 import { type Context, Hono } from "hono";
 import { getClientIp } from "../lib/client-ip";
 import { RateLimitError, ValidationError } from "../lib/errors";
-import { ExecutorDistributionError, ensureExecutorBinary } from "../lib/executor-binaries";
+import { ensureExecutorBinary, ExecutorDistributionError } from "../lib/executor-binaries";
 import { acceptsGzip, ensureExecutorGzip } from "../lib/executor-binary-gzip";
 import { type ExecutorTicketPurpose, redeemExecutorTicket } from "../lib/executor-bootstrap-ticket";
 import {

@@ -41,10 +41,7 @@ import { matchingToolOccurrences, type ToolBinding } from "./vlist-tool-occurren
 
 /** The four reflection families, each with its own suggestion `type` tag. */
 export type ReflectionKind =
-	| "danger_reflection"
-	| "plan_reflection"
-	| "task_reflection"
-	| "question_reflection";
+	"danger_reflection" | "plan_reflection" | "task_reflection" | "question_reflection";
 
 /** A reflection decision as delivered by `*_reflection_resolved`. */
 export type ReflectionDecision = "allow" | "deny" | "aborted" | "failed" | (string & {});

@@ -5,7 +5,6 @@ import { bashTool } from "./bash";
 import { browserTool } from "./browser";
 import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
-import { drawioTool } from "./drawio";
 import { editTool } from "./edit";
 import { evalTool } from "./eval";
 import {
@@ -73,7 +72,6 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Notification",
 	"Recall",
 	"Browser",
-	"Drawio",
 	"ForkNarrator",
 	"ScheduledTask",
 	"NarraForkAdmin",
@@ -118,7 +116,6 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Notification", notificationTool],
 		["Recall", recallTool],
 		["Browser", browserTool],
-		["Drawio", drawioTool],
 		["ForkNarrator", forkNarratorTool],
 		["ScheduledTask", scheduledTaskTool],
 		["NarraForkAdmin", narraforkAdminTool],

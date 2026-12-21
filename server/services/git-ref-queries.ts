@@ -79,7 +79,7 @@ export function assertQueryRef(ref: string): void {
 		ref.length > 256 ||
 		ref.startsWith("-") ||
 		ref.includes("..") ||
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are the point.
+		// control characters are the point.
 		/[\s\u0000-\u001f\u007f]/.test(ref)
 	)
 		throw new ValidationError("Invalid Git revision");

@@ -144,7 +144,7 @@ function InlineRow({
 		>
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{
 						position: "absolute",
@@ -159,7 +159,7 @@ function InlineRow({
 					<LineFragments>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								<FragmentGap gapBefore={frag.gapBefore} />
@@ -296,7 +296,7 @@ export function RenderReflectionNotice({
 					if (block.kind === "inline") {
 						return (
 							<InlineRow
-								// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+								// blocks are a stable ordered list
 								key={index}
 								block={block}
 								top={blockFrame.top}
@@ -312,7 +312,7 @@ export function RenderReflectionNotice({
 					if (meta?.role === "take-over") {
 						return (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+								// blocks are a stable ordered list
 								key={index}
 								style={{
 									position: "absolute",

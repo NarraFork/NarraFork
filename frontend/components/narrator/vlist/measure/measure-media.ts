@@ -518,9 +518,7 @@ export function measureImageGeneration(
 export type MediaBlockType = "image" | "image_generation" | "text_file" | "audio" | "video";
 
 export interface MediaBlockInput
-	extends MeasureImageInput,
-		MeasureTextFileInput,
-		MeasureImageGenerationInput {
+	extends MeasureImageInput, MeasureTextFileInput, MeasureImageGenerationInput {
 	type: MediaBlockType | string;
 	mediaId?: string | null;
 }

@@ -5,10 +5,11 @@ import { readQuery } from "../db/worker-read";
 import { isAdminUser } from "../lib/agent/tools/admin-common";
 import type { ToolContext } from "../lib/agent/types";
 import { AppError } from "../lib/errors";
-import { narraforkDir } from "../lib/settings";
+import { narraforkDir, settings } from "../lib/settings";
 import {
 	authorizeGitDestinationForPrincipal,
 	authorizeGitTargetForPrincipal,
+	authorizeGitWorktreeRemovalForPrincipal,
 } from "./git-workspace-access";
 import type { NarratorPrincipal } from "./narrator-acl";
 import { loadNarratorForAccess, resolveAclRootId } from "./narrator-acl";
@@ -22,13 +23,13 @@ import { withWorkspaceRepositoryLock, workspaceContextService } from "./workspac
 /**
  * Authorized worktree target for one narrator.
  *
- * This is the ordinary grant: a live checkout, never the read-only recovery that
- * `authorizeList` uses. Removal shares it on purpose — see `assertRemovalReady`.
+ * Always require a live checkout, never `authorizeList`'s metadata-only recovery.
+ * Only the retirement port may request a grant bound to one linked worktree.
  */
 async function resolveWorktreeAuthorization(
 	principal: NarratorPrincipal,
 	narratorId: string,
-	need: "read" | "write",
+	need: "read" | "write" | { removalPath: string },
 	signal: AbortSignal,
 ) {
 	if (activeDatabaseBackend !== "sqlite")
@@ -37,14 +38,15 @@ async function resolveWorktreeAuthorization(
 			503,
 			"WORKTREE_RESOURCE_BACKEND_UNAVAILABLE",
 		);
-	const target = await authorizeGitTargetForPrincipal(
-		principal,
-		{ narratorId },
-		need,
-		signal,
-		false,
-		false,
-	);
+	const target =
+		typeof need === "string"
+			? await authorizeGitTargetForPrincipal(principal, { narratorId }, need, signal)
+			: await authorizeGitWorktreeRemovalForPrincipal(
+					principal,
+					narratorId,
+					need.removalPath,
+					signal,
+				);
 	const source = await loadNarratorForAccess(narratorId, principal, "read");
 	const rootId = await resolveAclRootId(source);
 	if (!rootId) return { ...target, resourceScope: unknownWorktreeScope };
@@ -69,7 +71,21 @@ export const narratorWorktreeService = new NarratorWorktreeService<NarratorPrinc
 		authorizeGitTargetForPrincipal(principal, { narratorId }, "read", signal, false, true),
 	authorize: (principal, narratorId, need, signal) =>
 		resolveWorktreeAuthorization(principal, narratorId, need, signal),
+	authorizeRemoval: (principal, narratorId, removalPath, signal) =>
+		resolveWorktreeAuthorization(principal, narratorId, { removalPath }, signal),
 	retirement: createWorktreeRetirementPorts(),
+	trustedArtifacts(repositoryKey) {
+		const paths = settings.workspace.worktreeDisposableFiles?.[repositoryKey];
+		// Operator config only. A typo never relaxes the removal policy.
+		if (!Array.isArray(paths) || paths.length > 1024) return;
+		let bytes = 0;
+		for (const path of paths) {
+			if (typeof path !== "string" || !path || path.length > 4096) return;
+			bytes += Buffer.byteLength(path);
+			if (bytes > 64 * 1024) return;
+		}
+		return new Set(paths);
+	},
 	authorizeDestination: async (principal, narratorId, source, destination, need, signal) => {
 		const target = await authorizeGitDestinationForPrincipal(
 			principal,

@@ -355,39 +355,39 @@ describe("chat vlist host binding", () => {
 		stop?.();
 	});
 
-	test.each([
-		"page",
-		"recovery",
-	])("room-page privacy 404 is authorization loss, not a retained temporary error (%s)", async (mode) => {
-		chatApi.listChatMessages = async () => ({
-			messages: [message("private", 1)],
-			hasMore: false,
-			nextBeforeSeq: null,
-		});
-		const page = await source?.fetchPage?.("room", { limit: 40 });
-		const window = {
-			messages: page?.messages ?? [],
-			messageVersion: 0,
-			oldestLoadedSeq: 1,
-			hasPrev: false,
-		};
-		source?.onWindowChange?.(window);
-		chatApi.listChatMessages = async () => {
-			throw new ApiError("Chat room not found", 404, { code: "NOT_FOUND" });
-		};
-		const denied =
-			mode === "page"
-				? source?.fetchPage?.("room", { limit: 40 })
-				: source?.refreshWindow?.({
-						narratorId: "room",
-						window,
-						signal: new AbortController().signal,
-					});
-		await expect(denied).rejects.toMatchObject({ status: 403, data: { sourceStatus: 404 } });
-		expect(qc.getQueryData<{ pages: ChatMessagePage[] }>(chatKeys.messages("room"))?.pages).toEqual(
-			[],
-		);
-	});
+	test.each(["page", "recovery"])(
+		"room-page privacy 404 is authorization loss, not a retained temporary error (%s)",
+		async (mode) => {
+			chatApi.listChatMessages = async () => ({
+				messages: [message("private", 1)],
+				hasMore: false,
+				nextBeforeSeq: null,
+			});
+			const page = await source?.fetchPage?.("room", { limit: 40 });
+			const window = {
+				messages: page?.messages ?? [],
+				messageVersion: 0,
+				oldestLoadedSeq: 1,
+				hasPrev: false,
+			};
+			source?.onWindowChange?.(window);
+			chatApi.listChatMessages = async () => {
+				throw new ApiError("Chat room not found", 404, { code: "NOT_FOUND" });
+			};
+			const denied =
+				mode === "page"
+					? source?.fetchPage?.("room", { limit: 40 })
+					: source?.refreshWindow?.({
+							narratorId: "room",
+							window,
+							signal: new AbortController().signal,
+						});
+			await expect(denied).rejects.toMatchObject({ status: 403, data: { sourceStatus: 404 } });
+			expect(
+				qc.getQueryData<{ pages: ChatMessagePage[] }>(chatKeys.messages("room"))?.pages,
+			).toEqual([]);
+		},
+	);
 
 	test("late previous-principal REST cannot write the new room window", async () => {
 		let finish: ((page: ChatMessagePage) => void) | undefined;

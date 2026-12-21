@@ -15,8 +15,8 @@ import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import type { RecordingSettings, SavedRecording } from "../../../shared/request-recording";
 import {
-	RequestRecorderClient,
 	recordingArchiveResponse,
+	RequestRecorderClient,
 	sanitizeRecordingMetadata,
 	sanitizeRecordingUrl,
 } from "../request-recorder";

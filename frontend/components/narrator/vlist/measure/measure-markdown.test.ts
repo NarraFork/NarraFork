@@ -112,9 +112,8 @@ describe("Stage 4 constant corrections (chunk-parity)", () => {
 
 	it("bold+italic runs measure with a distinct bold-italic font (no wrap drift)", async () => {
 		const { parseMarkdownToPreparedBlocks } = await import("../parse-markdown");
-		const { FONT_BODY_BOLD_ITALIC, FONT_BODY_BOLD, FONT_BODY_ITALIC } = await import(
-			"../pretext-fonts"
-		);
+		const { FONT_BODY_BOLD_ITALIC, FONT_BODY_BOLD, FONT_BODY_ITALIC } =
+			await import("../pretext-fonts");
 		// "***x***" → bold+italic; the fragment font must be the combined variant.
 		const blocks = parseMarkdownToPreparedBlocks("***combined***");
 		const inline = blocks.find((b) => b.kind === "inline") as { fonts: string[] } | undefined;

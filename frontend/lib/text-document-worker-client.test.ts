@@ -5,9 +5,9 @@ import { TextDocumentStore } from "./text-document-store";
 import { TextDocumentWorkerClient } from "./text-document-worker-client";
 import { TextDocumentLayoutIndex, TextDocumentWorkerRuntime } from "./text-document-worker-core";
 import {
+	documentPacketBytes,
 	type DocumentWorkerRequest,
 	type DocumentWorkerResponse,
-	documentPacketBytes,
 	type TextDocumentViewOptions,
 } from "./text-document-worker-protocol";
 

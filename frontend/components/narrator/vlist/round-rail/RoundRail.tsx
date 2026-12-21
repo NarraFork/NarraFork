@@ -7,7 +7,7 @@
  *   与前端加载了多少消息无关 —— 这就是它能跳到很早就被窗口裁掉的轮的原因。
  *
  * 形态（按指针类型分流）：
- *   - 鼠标：划进轨道即出摘要卡（不用点），指着第 k 根 → 第 k 轮落在卡片正中；
+ *   - 鼠标：划进轨道即出摘要卡（不用点），用户原话首行对准鼠标，贴边时避让；
  *   - 触屏 / 触控笔：按住轨道上下拖 = 鼠标悬停移动，实时出摘要卡（卡片放在手指
  *     上方，避开拇指）；松手跳到那一轮，往右拖离轨道再松手取消；拖出窗口上下沿
  *     持续翻页。轻点（没动、很快抬起）和鼠标点击同样处理：窄屏弹列表（收藏开关
@@ -253,6 +253,9 @@ export function RoundRail({
 		setHoverSeq(seq);
 	}, []);
 	const hoverCardRef = React.useRef<HTMLDivElement>(null);
+	// 同一刻度内只更新 top，不为每个像素重渲染轨道、重测卡片。
+	const mouseYRef = React.useRef(0);
+	const followMouseRef = React.useRef<(() => void) | null>(null);
 	// 触屏拖动：按下的那根手指。`y` 是最新位置，越界翻页的定时器读它。
 	const scrubRef = React.useRef<{
 		pointerId: number;
@@ -356,7 +359,7 @@ export function RoundRail({
 	};
 	const roundsRef = React.useRef(rounds);
 	roundsRef.current = rounds;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 轨道从「不足两轮」变成可见时容器才挂载，需重挂监听。
+	// 轨道从「不足两轮」变成可见时容器才挂载，需重挂监听。
 	React.useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;
@@ -675,16 +678,26 @@ export function RoundRail({
 			card.style.maxHeight = `${maxHeight}px`;
 			// 只有卡片确实比面板高时才裁切，正常卡片保留阴影。
 			card.style.overflowY = card.scrollHeight > card.clientHeight ? "auto" : "visible";
-			const height = card.getBoundingClientRect().height / zoom || HOVER_CARD_ESTIMATED_HEIGHT_PX;
-			const anchor = tick.getBoundingClientRect();
-			// DOMRect 是视口坐标，绝对定位的 top/left 是容器内未缩放的 CSS 像素。
-			const y = (anchor.top + anchor.height / 2 - origin.top) / zoom;
+			// DOMRect 和 clientY 是视口坐标，绝对定位用容器内未缩放的 CSS 像素。
+			const rect = card.getBoundingClientRect();
+			const height = rect.height / zoom || HOVER_CARD_ESTIMATED_HEIGHT_PX;
 			const min = (bounds.top - origin.top) / zoom + 8;
 			const max = min + maxHeight;
-			const top = scrubbing
-				? scrubCardTop(y, height, SCRUB_CARD_GAP_PX, min, max)
-				: pickerCardTop(y, height, min, max);
-			card.style.top = `${top}px`;
+			if (scrubbing) {
+				const anchor = tick.getBoundingClientRect();
+				const y = (anchor.top + anchor.height / 2 - origin.top) / zoom;
+				card.style.top = `${scrubCardTop(y, height, SCRUB_CARD_GAP_PX, min, max)}px`;
+				return;
+			}
+			// 实测首行旁的横条，偏移自动包含卡片上方可能出现的压缩说明。
+			const mark = card.querySelector("[data-round-preview-anchor]")?.getBoundingClientRect();
+			if (!mark) return;
+			const offset = (mark.top + mark.height / 2 - rect.top) / zoom;
+			followMouseRef.current = () => {
+				const y = (mouseYRef.current - origin.top) / zoom;
+				card.style.top = `${pickerCardTop(y, height, min, max, offset)}px`;
+			};
+			followMouseRef.current();
 		};
 		position();
 		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
@@ -693,6 +706,7 @@ export function RoundRail({
 		if (pane) observer?.observe(pane);
 		window.addEventListener("resize", position);
 		return () => {
+			followMouseRef.current = null;
 			observer?.disconnect();
 			window.removeEventListener("resize", position);
 		};
@@ -742,8 +756,10 @@ export function RoundRail({
 					}
 					if (event.pointerType !== "mouse" || open) return;
 					cancelHoverClose();
+					mouseYRef.current = event.clientY;
 					const tick = nearestTickAt(event.clientY);
 					const round = tick >= 0 ? rounds[tick] : undefined;
+					if (round?.seq === hoverSeq) followMouseRef.current?.();
 					setHoverSeq(round ? round.seq : null);
 				}}
 				onPointerUp={(event) => {
@@ -900,8 +916,7 @@ export function RoundRail({
 				</span>
 			</button>
 
-			{/* 悬停摘要卡：鼠标时中线对准指着的那根横条，触屏拖动时放在手指上方；
-			    到屏幕边缘夹住，点击直接跳转到该轮。 */}
+			{/* 悬停摘要卡：原话首行对准鼠标，触屏拖动时放在手指上方；点击跳转到该轮。 */}
 			{shownHover && !open ? (
 				<div
 					key={shownHover.messageId}
@@ -1049,11 +1064,17 @@ function RoundCardBody({
 		<>
 			<span
 				aria-hidden="true"
+				data-round-preview-anchor={preview ? "" : undefined}
 				style={{
 					height: 2.5,
 					flexShrink: 0,
-					// 多行卡片里横条对齐第一行文字，而不是整张卡的竖直中线。
-					...(preview ? { alignSelf: "flex-start", marginTop: 9 } : {}),
+					// 与原话同字号，横条中心落在首行的半行高处。
+					...(preview && {
+						alignSelf: "flex-start",
+						fontSize: "var(--mantine-font-size-sm)",
+						marginTop: "0.5lh",
+						transform: "translateY(-50%)",
+					}),
 					borderRadius: 999,
 					width: active ? 14 : 10,
 					background: active ? "var(--mantine-color-text)" : "var(--mantine-color-dimmed)",

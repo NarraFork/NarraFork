@@ -111,7 +111,7 @@ export function resetCursorForTerminal(terminalId: string): void {
  * that is easier for the LLM to read.
  */
 function stripAnsi(text: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional ANSI stripping
+	// intentional ANSI stripping
 	return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
 }
 

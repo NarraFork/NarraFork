@@ -22,9 +22,9 @@
  * its result.
  */
 import {
-	type ConnectedWorker,
 	compiledWorkerSpecifiers,
 	connectCompiledWorker,
+	type ConnectedWorker,
 	WorkerStartupError,
 } from "@server/lib/compiled-worker";
 import { AppError } from "@server/lib/errors";
@@ -36,8 +36,8 @@ import { type PoolWorker, WorkerPool, WorkerPoolError } from "@server/lib/worker
 import { TaskQueueError } from "@server/lib/worker-runtime/queue";
 import {
 	type EditTextJob,
-	type EditTextResult,
 	editTextJobBytes,
+	type EditTextResult,
 	runEditTextJob,
 } from "./edit-text";
 import type { EditTextWorkerRequest } from "./edit-text-worker";
@@ -59,10 +59,7 @@ export const OUTLINE_EDIT_TEXT_LIMITS = {
 } as const;
 
 export type OutlineEditTextErrorCode =
-	| "OUTLINE_TEXT_TOO_LARGE"
-	| "OUTLINE_TEXT_BUSY"
-	| "OUTLINE_TEXT_TIMEOUT"
-	| "OUTLINE_TEXT_FAILED";
+	"OUTLINE_TEXT_TOO_LARGE" | "OUTLINE_TEXT_BUSY" | "OUTLINE_TEXT_TIMEOUT" | "OUTLINE_TEXT_FAILED";
 
 /** The text of an OutlineEdit call could not be processed; nothing was written. */
 export class OutlineEditTextError extends AppError {

@@ -8,6 +8,9 @@ anchors:
   - drizzle-postgres/0082_communication_topology.sql
   - drizzle/0267_colossal_reptil.sql
   - drizzle-postgres/0084_team_work_item_dependencies.sql
+  - drizzle/0287_worktree_retirements.sql
+  - drizzle/meta/0287_snapshot.json
+  - drizzle-postgres/0104_worktree_retirements.sql
   - scripts/generate-sqlite-migrations.ts
   - scripts/postgres-migrations.ts
   - drizzle-postgres/meta/
@@ -47,7 +50,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -58,6 +61,8 @@ verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
 - PG：`bun run db:generate:pg --name <name>`、`db:check:pg`、`db:baseline:pg`、`db:resume:pg` 都走 `scripts/postgres-migrations.ts`，在隔离的 stage 目录里生成，再按 receipt → sql → snapshot → history → journal → legacy-cleanup 阶段发布（`postgres-migration-transaction.ts`，`Phase`）。中断后用 `resume` 按摘要校验续发。
 - PG 全量快照只有 `drizzle-postgres/meta/current_snapshot.json`；`_snapshot_history.json` 存小型谱系记录（idx、tag、id、prevId、snapshotDigest）。`baseline` 是结构快照收敛，不改写 SQL 和 journal。
 - PG schema 不要直接对正式目录跑裸 drizzle-kit；`drizzle.pg.config.ts` 指向隔离副本（`resolvePgSchemaPath` / `resolvePgStageOut`）。
+- SQLite `0287_worktree_retirements`、PG `0104_worktree_retirements` 仅新增工作树退役表和路径、项目、仓库索引，不回填旧的 `unknown` 状态，也不从历史创建回执推导已丢失的关联。退役记录跨进程重启保留，不随 ZIP 导入导出。
+- GenUI 异步表单随 SQLite `0286_gen_ui_input_requests` 和 PG `0103_gen_ui_input_requests` 给 `narrator_questions` 追加三列。旧行不改 origin，无需回填。生成 PG 增量前先运行 `bun scripts/generate-postgres-schema.ts`，否则可能得到无变更。双库结构同步不等于 PG 已支持该业务。
 - 运行时：`server/db/migrate.ts` 按后端选择——PG 走 `runPostgresMigrationsOnce`，SQLite 走 `run-migrations.ts:runMigrations`。SQLite 分支经 `openOfflineDatabase` 打开主库：运行中的服务持有实例锁时以退出码 1 拒绝迁移，迁移期间自己持锁（`db/offline-connection.ts`）。源码运行且 `./drizzle` 存在时读文件系统；编译后的二进制只用随构建内嵌的迁移数据（`server/generated/embedded-migrations-data`），没有有效内嵌数据则拒绝启动（`resolveMigrationsFolder`）。
 - `run-migrations.ts` 还含大量针对历史库的修复和按 hash 补迁移逻辑（`applyPendingMigrationsByHash` 等），测试在 `run-migrations.test.ts`。
 - `scripts/check-sqlite-migration-assets.ts` 校验 SQLite 迁移资产（文件数、体积、journal 结构）。

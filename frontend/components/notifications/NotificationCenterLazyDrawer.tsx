@@ -3,6 +3,7 @@ import { lazy } from "react";
 import { useTranslation } from "react-i18next";
 import { LazyOverlayShell } from "../common/LazyOverlayBoundary";
 import type { NotificationCenterDrawerProps } from "./NotificationCenterDrawer";
+import { useNotificationDrawerNavigation } from "./useNotificationDrawerNavigation";
 
 const importNotificationCenterBody = () => import("./NotificationCenterDrawer");
 const NotificationCenterBody = lazy(() =>
@@ -19,6 +20,7 @@ export function preloadNotificationCenterDrawer(): void {
 export function NotificationCenterLazyDrawer(props: NotificationCenterDrawerProps) {
 	const { t } = useTranslation("nav");
 	const mobile = useMediaQuery("(max-width: 48em)");
+	const { backRef, onKeyDown } = useNotificationDrawerNavigation(props.opened, props.onClose);
 	return (
 		<LazyOverlayShell
 			type="drawer"
@@ -28,11 +30,10 @@ export function NotificationCenterLazyDrawer(props: NotificationCenterDrawerProp
 			position="right"
 			size={mobile ? "100%" : 600}
 			title={t("notificationCenter")}
-			onKeyDown={(event) => {
-				if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
-			}}
+			closeOnEscape={false}
+			onKeyDown={onKeyDown}
 		>
-			<NotificationCenterBody {...props} />
+			<NotificationCenterBody {...props} backRef={backRef} />
 		</LazyOverlayShell>
 	);
 }

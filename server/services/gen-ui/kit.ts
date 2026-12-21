@@ -6,15 +6,15 @@ import {
 	GEN_UI_KIT_DIST,
 	GEN_UI_KIT_ENTRY,
 	GEN_UI_KIT_LEGACY_BUNDLE,
+	GEN_UI_KIT_LIMITS as LIMITS,
 	GEN_UI_KIT_MANIFEST,
 	GEN_UI_KIT_META,
 	GEN_UI_KIT_STAGING,
 	GEN_UI_KIT_VITE_CONFIG,
 	type GenUiKitBundle,
+	genUiKitBundleName,
 	type GenUiKitManifest,
 	type GenUiKitStatus,
-	genUiKitBundleName,
-	GEN_UI_KIT_LIMITS as LIMITS,
 	parseGenUiKitManifest,
 	renderGenUiKitEntry,
 	renderGenUiKitViteConfig,
@@ -23,8 +23,8 @@ import type { WorkspaceContext } from "@shared/workspace-context";
 import { type AuthorizeFile, uiError, workspaceKey, workspaceRoot } from "./files";
 import { kitBuildCommand, readKitRunnerSignals } from "./kit-runner";
 import {
-	type KitSignedFields,
 	kitFileSha256,
+	type KitSignedFields,
 	signKitFields,
 	verifyKitFields,
 } from "./kit-signature";
@@ -119,10 +119,15 @@ async function readBounded(
 	if (!stat?.isFile) return null;
 	if (stat.size > maxBytes)
 		throw uiError(`${backend.paths.basename(path)} exceeds its ${maxBytes}-byte limit`, 413);
-	await authorize(path, signal);
+	const expectedResolvedPath = await authorize(path, signal);
 	let read: Awaited<ReturnType<ExecutionBackend["readFileBytes"]>>;
 	try {
-		read = await backend.readFileBytes(path, { maxBytes, signal, timeoutMs: 15_000 });
+		read = await backend.readFileBytes(path, {
+			maxBytes,
+			expectedResolvedPath,
+			signal,
+			timeoutMs: 15_000,
+		});
 	} catch (error) {
 		// Deleted between the stat and the read (a rebuild, a branch switch): absent.
 		if (!(await backend.fileExists(path))) return null;

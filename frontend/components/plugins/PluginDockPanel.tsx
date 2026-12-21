@@ -15,12 +15,12 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../hooks/useNarrator";
-import { pluginContributionStore } from "./PluginContributionStore";
-import { PluginPanelSlot } from "./PluginUiRuntimeProvider";
-import { usePluginUiSurface } from "./PluginUiSurfaceContext";
 // The hook comes from the context module (a non-component export in the provider breaks
 // its Fast Refresh boundary); the slot component from the provider itself.
 import { useOptionalPluginUiRuntime } from "./plugin-ui-runtime-context";
+import { pluginContributionStore } from "./PluginContributionStore";
+import { PluginPanelSlot } from "./PluginUiRuntimeProvider";
+import { usePluginUiSurface } from "./PluginUiSurfaceContext";
 import type { PluginDockPanelParams } from "./protocol";
 import { parsePluginDockPanelParams } from "./protocol";
 import { PluginUiHostError } from "./runtime";

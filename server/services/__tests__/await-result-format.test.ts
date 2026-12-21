@@ -14,18 +14,16 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
 const { awaitAgentResultDetailed, waitForSubagentResult } = await import("../agent-communication");
-const { formatRecentSubagentActivity, summarizeSubagentToolCall } = await import(
-	"../subagent-activity"
-);
+const { formatRecentSubagentActivity, summarizeSubagentToolCall } =
+	await import("../subagent-activity");
 const { formatQuestionResult, formatResult } = await import("../../lib/agent/tools/await");
 const {
 	backgroundTaskService,
 	getBackgroundTaskTerminalVersion,
 	resolveBackgroundTaskEffectiveStatus,
 } = await import("../background-task-service");
-const { getRunControl, setRunControl, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { getRunControl, setRunControl, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 const { registerRun, runDeadlineAt } = await import("../../lib/validators/runtime-registration");
 const { runtimePublication } = await import("../agent-runtime/publication");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
@@ -646,7 +644,9 @@ describe("background agent task lifecycle", () => {
 
 		const waiting = backgroundTaskService.waitForCompletion(taskId, 5_000);
 		await backgroundTaskService.recoverStaleTasksAfterRestart();
-		await expect(waiting).resolves.toMatchObject({
+		// The post-subscription recheck can still be waiting for a DB Worker. Let the
+		// normal event loop deliver it instead of entering Bun's nested `.resolves` loop.
+		expect(await waiting).toMatchObject({
 			status: "failed",
 			terminalResultReceived: true,
 			output: "Execution outcome unknown after restart; the command was not rerun.",

@@ -20,12 +20,12 @@ import {
 	applyStreamingToolStarted,
 	createStreamingToolStore,
 } from "../frontend/components/narrator/vlist/streaming-tool-chunks";
-import type { VListViewControls } from "../frontend/components/narrator/vlist/VListContentViewHost";
 import { VListViewBody } from "../frontend/components/narrator/vlist/vlist-content-view-body";
 import {
 	resolveToolDetailViewTargets,
 	type VListViewTarget,
 } from "../frontend/components/narrator/vlist/vlist-content-view-target";
+import type { VListViewControls } from "../frontend/components/narrator/vlist/VListContentViewHost";
 import { loadShiki } from "../frontend/lib/shiki-loader";
 import common from "../frontend/locales/en/common.json";
 import narrator from "../frontend/locales/en/narrator.json";

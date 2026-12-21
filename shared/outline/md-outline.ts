@@ -170,7 +170,7 @@ function stripColumns(line: string, n: number): string {
 export function codeSpans(line: string): Array<[number, number]> {
 	// Starts of maximal backtick strings, grouped by length (ascending).
 	const byLength = new Map<number, number[]>();
-	for (let i = 0; i < line.length; ) {
+	for (let i = 0; i < line.length;) {
 		if (line[i] !== "`") {
 			i++;
 			continue;
@@ -195,7 +195,7 @@ export function codeSpans(line: string): Array<[number, number]> {
 		return lo < list.length ? (list[lo] as number) : -1;
 	};
 	const out: Array<[number, number]> = [];
-	for (let i = 0; i < line.length; ) {
+	for (let i = 0; i < line.length;) {
 		if (line[i] === "\\") {
 			i += 2;
 			continue;

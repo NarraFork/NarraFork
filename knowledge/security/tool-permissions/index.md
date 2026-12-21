@@ -15,7 +15,7 @@ keywords:
   - bypassPermissions
   - permission_request
 status: draft
-verified_at: 8c1a6538a002f843e880a6474a165572c61e5df4
+verified_at: df6479dfa34fba955a8ffa1695ace7211387db4e
 ---
 # 工具调用审批
 
@@ -30,7 +30,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 1. 工具调用进入 `handlePermission`，`resolvePermissionDecision` 读取【规则与执行策略】编译出的策略，按固定顺序判定（灾难性命令恒 `fatal`，受保护路径与评审边界先于白名单，目录黑名单先于白名单，然后才是各模式）。
 2. 操作达到危险反思阈值、属于受保护的任务改动、或是 `AskUserQuestion` 时，进入对应的【反思门】；用户可随时接管，接管后落回同一个 approve/deny。
 3. 请求挂起，等人经【审批流程】里的入口决定；决定前后都要重校验叙述者 write 权限。
-4. 规则被改（包括 Agent 申请被批准）后，策略缓存失效并重算已挂起的请求，前端收到 `permission:policy_changed`。
+4. 规则被改（包括 Agent 申请被批准）后，策略缓存失效并重算已挂起的请求，前端收到 `permission:policy_changed`。工作树删除的待批计划例外：不重算成自动批准；执行前仍按最新策略复核。
 5. OAuth 外部任务带运行时约束，作为硬上限，不被宽松计划或规则放宽。
 6. 执行前按当前策略复核本次批准，工具启动前再同步检查授权是否变化；无关设置保存不算撤权。
 

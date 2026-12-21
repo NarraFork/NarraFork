@@ -5,14 +5,22 @@ import type {
 	SubagentModelReasoningEfforts,
 } from "@shared/subagent-model-policy";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import i18next, { type i18n } from "i18next";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import {
-	type UseInstanceSettingsReturn,
+	InstanceSettingsProvider,
 	useInstanceSettings,
+	type UseInstanceSettingsReturn,
 } from "../../hooks/useInstanceSettings";
 import {
 	useClearSubagentModelRestriction,
@@ -159,7 +167,7 @@ async function render(node: ReactNode) {
 		root.render(
 			<I18nextProvider i18n={testI18n}>
 				<QueryClientProvider client={queryClient}>
-					<MantineProvider>{node}</MantineProvider>
+					<MantineProvider env="test">{node}</MantineProvider>
 				</QueryClientProvider>
 			</I18nextProvider>,
 		),
@@ -533,13 +541,21 @@ test("session API/hook/editor round trip resynchronizes saved and cleared pools"
 function GlobalEditor({
 	catalog = [],
 }: {
-	catalog?: React.ComponentProps<typeof ModelsSection>["groupedModels"];
+	catalog?: React.ComponentProps<typeof ModelsSection>["models"];
 }) {
 	const settings = useInstanceSettings();
 	latestSettings = settings;
 	return (
 		<>
-			<ModelsSection {...settings} groupedModels={catalog} navigate={() => {}} />
+			<ModelsSection
+				settings={settings}
+				models={catalog}
+				providerLabels={{ p: "Cloud", q: "Gateway" }}
+				catalogStatus={<div>Catalog status</div>}
+				legacyAggregations={<div>Legacy aggregations</div>}
+			>
+				<div>Model list</div>
+			</ModelsSection>
 			<button type="button" onClick={settings.save}>
 				Save settings
 			</button>
@@ -547,12 +563,27 @@ function GlobalEditor({
 	);
 }
 
-function installSettings(efforts?: SubagentModelReasoningEfforts) {
-	const writes: { agent: { subagentModelReasoningEfforts?: SubagentModelReasoningEfforts } }[] = [];
+function installSettings(
+	efforts?: SubagentModelReasoningEfforts,
+	roles: {
+		defaultModel?: string;
+		summaryModel?: string;
+		subagentModels?: Record<string, string>;
+	} = {},
+) {
+	const writes: {
+		agent: {
+			defaultModel: string;
+			summaryModel: string;
+			subagentModels: Record<string, string>;
+			subagentModelReasoningEfforts?: SubagentModelReasoningEfforts;
+		};
+	}[] = [];
 	const server = {
 		agent: {
 			defaultModel: "p:visible",
 			summaryModel: "p:visible",
+			...roles,
 			subagentAllowedModels: {
 				explore: ["p:visible"],
 				general: [],
@@ -574,6 +605,16 @@ function installSettings(efforts?: SubagentModelReasoningEfforts) {
 	return writes;
 }
 
+async function openSettingsPanel(label: string) {
+	await click(button(label));
+	// Mantine Collapse mounts the content and then measures it in the next two frames.
+	await act(async () => {
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+		);
+	});
+}
+
 async function saveGlobal() {
 	await click(button("Save settings"));
 	// React Query mutation success notifications are scheduled, not synchronous.
@@ -582,10 +623,197 @@ async function saveGlobal() {
 	});
 }
 
+test("the models route protects instance drafts when leaving for providers", async () => {
+	const writes = installSettings();
+	const { Route } = await import("../../routes/settings/models");
+	if (!Route.options.component) throw new Error("missing model settings route");
+	const Page = Route.options.component;
+	const app = createRootRoute();
+	const history = createMemoryHistory({ initialEntries: ["/settings/models"] });
+	const router = createRouter({
+		history,
+		routeTree: app.addChildren(
+			["settings/models", "settings/providers", "settings/providers/add"].map((path) =>
+				createRoute({ getParentRoute: () => app, path }),
+			),
+		),
+	});
+	function ModelSettingsRoute() {
+		const settings = useInstanceSettings();
+		latestSettings = settings;
+		return (
+			<InstanceSettingsProvider value={settings}>
+				<RouterContextProvider router={router}>
+					<Page />
+				</RouterContextProvider>
+			</InstanceSettingsProvider>
+		);
+	}
+	await render(<ModelSettingsRoute />);
+	expect(container.querySelector('a[href="/settings/providers"]')?.textContent).toContain(
+		settingsEn.providersSection,
+	);
+	expect(container.querySelector('a[href="/settings/providers/add"]')?.textContent).toContain(
+		settingsEn.addProvider,
+	);
+	await act(async () => latestSettings?.setDefaultModel("p:draft"));
+	await act(async () => history.push("/settings/providers/add"));
+	expect(history.location.pathname).toBe("/settings/models");
+	const dialogButton = (label: string) =>
+		[...document.querySelectorAll('[role="dialog"] button')].find(
+			(element) => element.textContent === label,
+		) ?? null;
+	await click(dialogButton(commonEn.cancel));
+	expect(latestSettings?.defaultModel).toBe("p:draft");
+	expect(history.location.pathname).toBe("/settings/models");
+	await act(async () => history.push("/settings/providers"));
+	await click(dialogButton(settingsEn.unsavedDiscard));
+	expect(latestSettings?.defaultModel).toBe("p:visible");
+	expect(history.location.pathname).toBe("/settings/providers");
+	expect(writes).toHaveLength(0);
+	await act(async () => history.push("/settings/models"));
+	await act(async () => latestSettings?.setSummaryModel("__default__"));
+	await act(async () => history.push("/settings/providers/add"));
+	await click(dialogButton(settingsEn.unsavedSave));
+	await act(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+	expect(writes[0].agent.summaryModel).toBe("__default__");
+	expect(history.location.pathname).toBe("/settings/providers/add");
+});
+
+describe("model settings roles", () => {
+	const catalog = [
+		{ value: "__default__", label: "Previously saved default" },
+		{ value: "__summary__", label: "Previously saved summary" },
+		{
+			value: "auto:example",
+			label: "Example",
+			autoSources: [
+				{ value: "p:visible", provider: "p", available: true, subscription: true },
+				{ value: "q:opaque", provider: "q", available: true, subscription: false },
+			],
+		},
+		{ value: "p:visible", label: "First alias" },
+		{ value: "q:opaque", label: "Second alias" },
+		{ value: "q:manual", label: "Manual only" },
+		{ value: "__agg__:legacy", label: "Legacy" },
+	];
+
+	test("the two roles and model list precede collapsed settings; missing references remain editable", async () => {
+		const subagentModels = {
+			explore: "p:visible",
+			plan: "q:opaque",
+			search: "auto:example",
+			review: "__agg__:legacy:p:visible",
+		};
+		const writes = installSettings(undefined, { subagentModels, summaryModel: "" });
+		await render(<GlobalEditor catalog={catalog} />);
+		expect(fieldByLabel(settingsEn.defaultModel).value).toContain("Fixed: Cloud");
+		expect(fieldByLabel(settingsEn.summaryModel).value).toContain(
+			settingsEn.modelSettingsFollowDefault,
+		);
+		expect(container.textContent).toContain("Model list");
+		expect(container.textContent).not.toContain("Catalog status");
+		for (const key of [
+			settingsEn.modelSettingsOtherRoles,
+			settingsEn.subagentModels,
+			settingsEn.subagentAllowedModels,
+			settingsEn.modelSettingsMigration,
+			settingsEn.modelSettingsMaintenance,
+		]) {
+			expect(button(key)?.getAttribute("aria-expanded")).toBe("false");
+		}
+		await openSettingsPanel(settingsEn.subagentModels);
+		await render(<GlobalEditor catalog={[{ value: "q:other", label: "Other" }]} />);
+		expect(fieldByLabel(settingsEn.defaultModel).value).toBe("p:visible");
+		expect(fieldByLabel(settingsEn.subagentExploreModel).value).toBe(subagentModels.explore);
+		expect(fieldByLabel(settingsEn.subagentPlanModel).value).toBe(subagentModels.plan);
+		expect(fieldByLabel(settingsEn.subagentSearchModel).value).toBe(subagentModels.search);
+		expect(fieldByLabel(settingsEn.subagentReviewModel).value).toBe(subagentModels.review);
+		expect(latestSettings?.isDirty).toBe(false);
+		await openSettingsPanel(settingsEn.modelSettingsMigration);
+		expect(container.textContent).toContain("Legacy aggregations");
+		await openSettingsPanel(settingsEn.modelSettingsMaintenance);
+		expect(container.textContent).toContain("Catalog status");
+		await act(async () => latestSettings?.setMaxTurns(500));
+		await saveGlobal();
+		expect(writes[0].agent.subagentModels).toEqual(subagentModels);
+		expect(writes[0].agent.summaryModel).toBe("");
+	});
+
+	test("search finds sources under one model, preserves standalone choices and updates follow labels from the draft", async () => {
+		const writes = installSettings(undefined, { summaryModel: "__default__" });
+		await render(<GlobalEditor catalog={catalog} />);
+		await click(fieldByLabel(settingsEn.defaultModel));
+		const defaults = poolOptions(settingsEn.defaultModel);
+		expect(defaults).toHaveLength(3);
+		expect(defaults.join(" ")).toContain("Manual only");
+		expect(defaults.join(" ")).toContain("Legacy");
+		expect(defaults.join(" ")).not.toContain("Follow");
+		await searchPool(settingsEn.defaultModel, "gateway opaque");
+		expect(poolOptions(settingsEn.defaultModel)).toHaveLength(1);
+		expect(poolOptions(settingsEn.defaultModel)[0]).toContain("Example");
+		await searchPool(settingsEn.defaultModel, "second alias");
+		expect(poolOptions(settingsEn.defaultModel)[0]).toContain("Example");
+		await searchPool(settingsEn.defaultModel, "manual");
+		const list = document.getElementById(
+			fieldByLabel(settingsEn.defaultModel).getAttribute("aria-controls") ?? "",
+		);
+		await click(list?.querySelector('[role="option"]') ?? null);
+		expect(fieldByLabel(settingsEn.summaryModel).value).toContain("Manual only");
+		await click(fieldByLabel(settingsEn.summaryModel));
+		const summaries = poolOptions(settingsEn.summaryModel);
+		expect(summaries[0]).toContain(settingsEn.modelSettingsFollowDefault);
+		expect(summaries.join(" ")).not.toContain(settingsEn.modelSettingsFollowSummary);
+		expect(writes).toHaveLength(0);
+		await saveGlobal();
+		expect(writes[0].agent.defaultModel).toBe("q:manual");
+		expect(writes[0].agent.summaryModel).toBe("__default__");
+	});
+
+	test("the picker follows hidden drafts without silently changing pinned values", async () => {
+		installSettings(undefined, { summaryModel: "q:manual" });
+		await render(<GlobalEditor catalog={catalog} />);
+		await act(async () => latestSettings?.setHiddenModels(["q:opaque", "p:visible"]));
+		await click(fieldByLabel(settingsEn.summaryModel));
+		expect(poolOptions(settingsEn.summaryModel).join(" ")).not.toContain("Example");
+		expect(latestSettings?.defaultModel).toBe("p:visible");
+		await act(async () => latestSettings?.discard());
+		expect(poolOptions(settingsEn.summaryModel).join(" ")).toContain("Example");
+		expect(latestSettings?.isDirty).toBe(false);
+	});
+
+	test("browsing sources does not select the model; choosing a source saves the exact pin", async () => {
+		const writes = installSettings(undefined, {
+			defaultModel: "q:manual",
+			summaryModel: "auto:example",
+		});
+		await render(<GlobalEditor catalog={catalog} />);
+		expect(fieldByLabel(settingsEn.summaryModel).value).toContain(narratorEn.autoSourceAuto);
+		const field = fieldByLabel(settingsEn.defaultModel);
+		await click(field);
+		const list = document.getElementById(field.getAttribute("aria-controls") ?? "");
+		await click(list?.querySelector('[role="option"] button') ?? null);
+		expect(latestSettings?.defaultModel).toBe("q:manual");
+		expect(latestSettings?.isDirty).toBe(false);
+		const source = [...document.querySelectorAll('[role="dialog"] button')].find((row) =>
+			row.textContent?.includes("Gateway"),
+		);
+		await click(source ?? null);
+		expect(field.value).toContain("Fixed: Gateway");
+		expect(writes).toHaveLength(0);
+		await saveGlobal();
+		expect(writes[0].agent.defaultModel).toBe("q:opaque");
+		expect(writes[0].agent.summaryModel).toBe("auto:example");
+	});
+});
+
 describe("global ModelsSection + real useInstanceSettings + settings request", () => {
 	test("old settings stay clean on expand/collapse and unrelated save omits the new field", async () => {
 		const writes = installSettings();
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		expect(disclosure()?.getAttribute("aria-expanded")).toBe("false");
 		expect(latestSettings?.isDirty).toBe(false);
 		await click(disclosure());
@@ -606,14 +834,11 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 		};
 		const writes = installSettings(efforts);
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		// Orphan metadata is retained, but only selected entries count as fixed policy.
 		expect(disclosure()?.textContent).toContain("2 fixed");
 		expect(latestSettings?.subagentModelReasoningEfforts).toEqual(efforts);
-		await render(
-			<GlobalEditor
-				catalog={[{ group: "Other", items: [{ value: "p:other", label: "Other" }] }]}
-			/>,
-		);
+		await render(<GlobalEditor catalog={[{ value: "p:other", label: "Other" }]} />);
 		expect(latestSettings?.subagentModelReasoningEfforts).toEqual(efforts);
 		expect(container.textContent).toContain("p:visible");
 		await saveGlobal();
@@ -627,6 +852,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 		};
 		const writes = installSettings(original);
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		await click(disclosure());
 		await chooseEffort("p:visible", narratorEn.reasoning_high);
 		await click(disclosure());
@@ -646,6 +872,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 	test("clearing the last configured tier sends an explicit empty map, then later saves omit it", async () => {
 		const writes = installSettings({ explore: { "p:visible": "none" } });
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		await click(disclosure());
 		await chooseEffort("p:visible", narratorEn.poolReasoningEffort.unspecified);
 		await click(disclosure());
@@ -662,6 +889,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 			return Response.json({ error: "unavailable" }, { status: 503 });
 		}) as typeof fetch;
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		await act(async () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 		});
@@ -676,6 +904,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 			review: { "p:visible": "low" },
 		});
 		await render(<GlobalEditor />);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
 		await click(container.querySelector("[data-with-remove] button"));
 		await saveGlobal();
 		expect(writes[0].agent.subagentModelReasoningEfforts).toEqual({

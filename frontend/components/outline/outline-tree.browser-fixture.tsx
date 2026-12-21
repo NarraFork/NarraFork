@@ -13,8 +13,8 @@ import { I18nextProvider } from "react-i18next";
 import { ensureTypographyCssVars } from "../../lib/typography-css-vars";
 import outlineEn from "../../locales/en/outline.json";
 import outlineZh from "../../locales/zh-CN/outline.json";
-import { OutlineView } from "./OutlineView";
 import type { OutlineTarget } from "./outline-nav";
+import { OutlineView } from "./OutlineView";
 import { requestTreeLocate, type TreeLocateTarget } from "./tree/tree-locate";
 
 const i18n = createInstance();

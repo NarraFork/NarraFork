@@ -100,47 +100,48 @@ describe("central optional remote peer build metadata", () => {
 			expect(() => runtimeComponentDistributions(target)).toThrow();
 		}
 	});
-	test.each([
-		true,
-		false,
-	])("local compiled in-memory material retains optional target declaration=%s after source deletion", async (present) => {
-		const target = root(),
-			declarations = present ? foreign : { executor: foreign.executor };
-		put(join(target, "shared/component-versions.json"), JSON.stringify(declarations));
-		const frozen = runtimeComponentDistributions(target),
-			entry = join(target, "server/probe.ts"),
-			binary = join(target, process.platform === "win32" ? "probe.exe" : "probe");
-		put(
-			join(target, "server/generated/build-info.ts"),
-			'throw new Error("generated source must not be loaded");',
-		);
-		put(
-			entry,
-			'import {buildVersion,buildRemotePeerDistribution,buildHelperDistribution} from "./generated/build-info";console.log(JSON.stringify({version:buildVersion,peer:buildRemotePeerDistribution,helpers:buildHelperDistribution}));',
-		);
-		await compileRuntimeBundle({
-			root: target,
-			entrypoints: [entry],
-			outfile: binary,
-			buildId: "target-peer-fixture",
-			repository: "fixture/repository",
-			modules: new Map([
-				[
-					"build-info.ts",
-					renderBuildInfo({
-						...info(frozen.remotePeerDistribution),
-						helperDistribution: frozen.helperDistribution,
-					}),
-				],
-			]),
-		});
-		rmSync(join(target, "server"), { recursive: true, force: true });
-		rmSync(join(target, "shared"), { recursive: true, force: true });
-		const result = JSON.parse(
-			execFileSync(binary, [], { cwd: target, encoding: "utf8", timeout: 5000, maxBuffer: 8192 }),
-		);
-		expect(result.version).toBe("9.9.9");
-		expect(result.peer).toEqual(present ? frozen.remotePeerDistribution : undefined);
-		expect(result.helpers.executor.version).toBe(foreign.executor.version);
-	}, 30000);
+	test.each([true, false])(
+		"local compiled in-memory material retains optional target declaration=%s after source deletion",
+		async (present) => {
+			const target = root(),
+				declarations = present ? foreign : { executor: foreign.executor };
+			put(join(target, "shared/component-versions.json"), JSON.stringify(declarations));
+			const frozen = runtimeComponentDistributions(target),
+				entry = join(target, "server/probe.ts"),
+				binary = join(target, process.platform === "win32" ? "probe.exe" : "probe");
+			put(
+				join(target, "server/generated/build-info.ts"),
+				'throw new Error("generated source must not be loaded");',
+			);
+			put(
+				entry,
+				'import {buildVersion,buildRemotePeerDistribution,buildHelperDistribution} from "./generated/build-info";console.log(JSON.stringify({version:buildVersion,peer:buildRemotePeerDistribution,helpers:buildHelperDistribution}));',
+			);
+			await compileRuntimeBundle({
+				root: target,
+				entrypoints: [entry],
+				outfile: binary,
+				buildId: "target-peer-fixture",
+				repository: "fixture/repository",
+				modules: new Map([
+					[
+						"build-info.ts",
+						renderBuildInfo({
+							...info(frozen.remotePeerDistribution),
+							helperDistribution: frozen.helperDistribution,
+						}),
+					],
+				]),
+			});
+			rmSync(join(target, "server"), { recursive: true, force: true });
+			rmSync(join(target, "shared"), { recursive: true, force: true });
+			const result = JSON.parse(
+				execFileSync(binary, [], { cwd: target, encoding: "utf8", timeout: 5000, maxBuffer: 8192 }),
+			);
+			expect(result.version).toBe("9.9.9");
+			expect(result.peer).toEqual(present ? frozen.remotePeerDistribution : undefined);
+			expect(result.helpers.executor.version).toBe(foreign.executor.version);
+		},
+		30000,
+	);
 });

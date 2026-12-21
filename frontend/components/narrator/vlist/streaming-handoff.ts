@@ -2,9 +2,9 @@ import type { BaseContentBlock, TreeMessage } from "@frontend/lib/api/types";
 import {
 	blockAtIndex,
 	filterRowElements,
-	type MessageBodySource,
 	mapRowElements,
 	messageBody,
+	type MessageBodySource,
 } from "@shared/narrator-blocks/message-blocks";
 import { isReasoningBlock } from "@shared/pretext-layout/reasoning-segments";
 import { resolveLiveBlockIndex } from "@shared/pretext-layout/streaming-live-blocks";

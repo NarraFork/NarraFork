@@ -199,16 +199,16 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 			startedAt,
 			resultMessageId:
 				(block.resultMessageId as string) ?? (tc?.resultMessageId as string) ?? undefined,
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_metadata: block._metadata ?? (tc as any)?._metadata,
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_longRunning: block._longRunning ?? (tc as any)?._longRunning,
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_streamingOutput: block._streamingOutput ?? (tc as any)?._streamingOutput,
 			// Explicit field list, so omitting this silently drops the progress bar.
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_structuredProgress: block._structuredProgress ?? (tc as any)?._structuredProgress,
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_timeoutMs: block._timeoutMs ?? (tc as any)?._timeoutMs,
 			_subagentActivity: block._subagentActivity,
 			// Server-derived child narrator id of a RUNNING Await-agent call. This
@@ -227,11 +227,11 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 				block._sendDeliveryTargetCount,
 			),
 			_awaitAgentNarratorId:
-				// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+				// runtime-only fields
 				block._awaitAgentNarratorId ?? (tc as any)?._awaitAgentNarratorId,
 			// Companion of the id above: the session's display title, so the running
 			// card can headline it before the tool's metadata exists.
-			// biome-ignore lint/suspicious/noExplicitAny: runtime-only fields
+			// runtime-only fields
 			_awaitAgentTitle: block._awaitAgentTitle ?? (tc as any)?._awaitAgentTitle,
 		});
 	}

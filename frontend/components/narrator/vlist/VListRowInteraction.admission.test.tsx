@@ -5,9 +5,9 @@ import { parseHTML } from "linkedom";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { NarratorDockContext, type NarratorDockContextValue } from "../dock/NarratorDockContext";
-import type { VListRowInteractionProps } from "./VListRowInteraction";
 import { createVListInteractionAdmission } from "./vlist-interaction-admission";
 import { VListInteractionAdmissionContext } from "./vlist-interaction-admission-context";
+import type { VListRowInteractionProps } from "./VListRowInteraction";
 
 // Real admission, media-query and swipe hooks exercise the first native gesture.
 const realHooks = { ...(await import("@mantine/hooks")) };

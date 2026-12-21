@@ -18,8 +18,8 @@ import {
 	mailboxDedupeKey,
 	mailboxInputSourceKey,
 	pointer,
-	RETIRED_AGENT_NOTICE_REASON,
 	recipientDeletedReceiptPatch,
+	RETIRED_AGENT_NOTICE_REASON,
 	semanticEditReceiptPatch,
 } from "./mailbox-shared";
 import { RuntimeReadConflictError } from "./read-conflict";

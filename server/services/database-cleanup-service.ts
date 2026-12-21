@@ -52,7 +52,6 @@ import {
 	type NarratorCleanupPlan,
 	type NarratorCleanupRecord,
 } from "./database-cleanup-utils";
-import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "./storage/database-storage-port";
 // Storage-scan query primitives live in a DB-singleton-free module so the read worker can import
 // them without re-bootstrapping the database. See storage-scan-queries.ts for why that matters.
 import {
@@ -66,6 +65,7 @@ import {
 	type SessionOwnedTableRelation,
 	summarizeToolCallPayloads,
 } from "./storage-scan-queries";
+import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "./storage/database-storage-port";
 import { listTeamsWithLiveWork } from "./teams/team-records";
 import {
 	pauseTokenRecalculationWorkers,

@@ -20,7 +20,7 @@ import {
 	parseComposerDocument,
 } from "@shared/composer-document";
 import type { FileReference } from "@shared/file-reference";
-import { MAX_MEDIA_ATTACHMENTS, type MediaRef, mediaModality } from "@shared/media-attachments";
+import { MAX_MEDIA_ATTACHMENTS, mediaModality, type MediaRef } from "@shared/media-attachments";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,

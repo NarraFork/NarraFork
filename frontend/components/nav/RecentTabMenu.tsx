@@ -284,7 +284,7 @@ export function TabContextMenu({
 	const position = useMenuPosition(x, y);
 	return (
 		<>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: backdrop overlay */}
+			{/* backdrop overlay */}
 			<div
 				style={{ position: "fixed", inset: 0, zIndex: Z.contextMenuBackdrop }}
 				// Must take the click even inside the closed sidebar, which passes the pointer

@@ -129,6 +129,7 @@ export interface UsePretextDocumentOptions {
 	 * buildOptions triggers a document rebuild (cards expand / collapse). */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/**
 	 * First-frame layout / painted height of a live InlinePermission form. Both
 	 * change identity when their inputs do (a request arriving, a form reporting a new
@@ -242,6 +243,9 @@ export interface UsePretextDocumentResult {
 
 	error?: Error;
 	reload: () => void;
+	historyRetrying: boolean;
+	historyScope: string;
+	historyRecovery: (phase: "begin" | "ready" | "denied" | "check") => void;
 	/** Bounded canonical refresh of the current window; never jumps to an ask source. */
 	refreshAskInPassing: () => Promise<boolean>;
 	/** Extend the loaded window upward by one older page (reverse infinite scroll). */
@@ -385,7 +389,7 @@ export function usePretextDocument(
 	);
 	// Never repaint or publish a previous principal's loaded window, even if auth
 	// becomes an in-page transition instead of today's full-navigation logout.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a session change retires the coordinator's private input
+	// a session change retires the coordinator's private input
 	const coordinator = useMemo(
 		() => (enabled ? new PretextLayoutCoordinator() : null),
 		[enabled, sessionEpoch],
@@ -457,6 +461,7 @@ export function usePretextDocument(
 			canOfferModelTest: options.canOfferModelTest,
 			resolveHasPendingPermission: options.resolveHasPendingPermission,
 			resolveQuestionStatus: options.resolveQuestionStatus,
+			closedGenUiRequests: options.closedGenUiRequests,
 			resolvePermissionFormPrediction: options.resolvePermissionFormPrediction,
 			resolvePermissionFormHeight: options.resolvePermissionFormHeight,
 			pinLatestSpecTasks: options.pinLatestSpecTasks,
@@ -519,6 +524,7 @@ export function usePretextDocument(
 			// with the set), so cards expand/collapse as permissions come and go.
 			options.resolveHasPendingPermission,
 			options.resolveQuestionStatus,
+			options.closedGenUiRequests,
 			// The live form's reserve: a new request (prediction) and a new painted height
 			// both change a card's height, so each must rebuild the document.
 			options.resolvePermissionFormPrediction,
@@ -572,6 +578,7 @@ export function usePretextDocument(
 		const source = sourceRef.current;
 		const sourceChanged =
 			source?.fetchPage !== options.loadOptions?.fetchPage ||
+			source?.fetchManifest !== options.loadOptions?.fetchManifest ||
 			source?.locateMessage !== options.loadOptions?.locateMessage ||
 			source?.refreshWindow !== options.loadOptions?.refreshWindow;
 		sourceRef.current = options.loadOptions;
@@ -591,6 +598,9 @@ export function usePretextDocument(
 			return;
 		}
 		const revalidate = () => {
+			// A native window is checked once the corresponding WS subscription
+			// is live. An earlier REST read cannot close the gap before subscribe.
+			if (options.loadOptions?.fetchManifest) return;
 			const entry = { coordinator, narratorId, sessionEpoch: pretextSessionEpoch() };
 			restoreRevalidationRef.current = entry;
 			const current = () =>
@@ -790,7 +800,7 @@ export function usePretextDocument(
 	// `reset()` already publishes on the narrator-switch path, but an unmount does
 	// not route through it (the route destroys the whole subtree under
 	// `key={narratorId}`), which is precisely the case this cache exists for.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId drives the cleanup that publishes the outgoing narrator's document
+	// narratorId drives the cleanup that publishes the outgoing narrator's document
 	useEffect(() => {
 		if (!coordinator) return;
 		const sessionEpoch = pretextSessionEpoch();
@@ -1040,6 +1050,14 @@ export function usePretextDocument(
 			}) ?? false,
 		[coordinator, options.getCurrentView],
 	);
+	const historyRecovery = useCallback(
+		(phase: "begin" | "ready" | "denied" | "check") => {
+			void coordinator?.historyRecovery(phase, () =>
+				resolvePretextDocumentView(viewRef.current, latestOptionsRef.current.getCurrentView),
+			);
+		},
+		[coordinator],
+	);
 	const refreshAskInPassing = useCallback(
 		() =>
 			coordinator?.refreshAskInPassing(() => {
@@ -1167,6 +1185,9 @@ export function usePretextDocument(
 
 		error: snapshot.error,
 		reload,
+		historyRetrying: snapshot.historyRetrying === true,
+		historyScope: String(sessionEpoch),
+		historyRecovery,
 		refreshAskInPassing,
 		loadOlder,
 		loadOlderAsync,

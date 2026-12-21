@@ -14,7 +14,7 @@ keywords:
   - narratorStore
   - 消息存储
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 消息存储
 
@@ -31,7 +31,8 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 - 工具调用行通过 `messageId`/`blockId` 与信封、块关联，详情接口另读。
 - 截断：`deleteMessagesAfter` / 范围删除（`narrator-messages.ts:deleteMessageRange`）删某条之后的全部引用；`keepMessageIds` 让范围里指定的行留下（重试用它保留宿主写的非回合行，见[中断与恢复](../recovery.md)），调用方负责给有界的 id 集合。
 - 压缩点：`isCompact=1` 的最大 `seq`，后续上下文只从该点之后加载，见 [上下文与压缩](../context.md)。
-- 重连追赶：`getMessagesAfter` 只补发锚点之后（`seq` 更大）的行。客户端离线期间在锚点之下插入的行（压缩标记按边界经 `claimShiftInsertSlot` 插入并顺延后续 `seq`）无法这样补发，`hasRowInsertedBelowAnchor` 查“锚点之后写入、却排在锚点之下”的可见顶层行，有就返回 `hitLimit`，WS 改发 `full_reload`（测试 `narrator-catch-up-inserted-row.test.ts`）。
+- 原生消息列表恢复：`getPretextWindowManifest` 按当前会话的可见顶层引用列出固定范围的成员和修订；无法确认可复用的行由展示页重读，见[消息与引用](refs-paging.md)。
+- 旧式 WS 重连追赶：`getMessagesAfter` 只补发锚点之后（`seq` 更大）的行。客户端离线期间在锚点之下插入的行（压缩标记按边界经 `claimShiftInsertSlot` 插入并顺延后续 `seq`）无法这样补发，`hasRowInsertedBelowAnchor` 查“锚点之后写入、却排在锚点之下”的可见顶层行，有就返回 `hitLimit`，WS 改发 `full_reload`（测试 `narrator-catch-up-inserted-row.test.ts`）。
 
 ## 读哪个子节点
 - `seq` 怎么分配、游标分页、压缩点、有界展示窗口、超大消息占位与独立详情、消息数、回合行、时间线、导出、消息来源 → [消息与引用](refs-paging.md)。

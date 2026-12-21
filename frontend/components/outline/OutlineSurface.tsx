@@ -97,7 +97,12 @@ import {
 import { TabLimitNotice } from "./editor/TabLimitNotice";
 import { liveTransport } from "./editor/transport";
 import { UnsavedTextsNotice } from "./editor/UnsavedTextsNotice";
-import classes from "./Outline.module.css";
+import {
+	outlineBlockTarget,
+	type OutlineLinkRenderer,
+	OutlineNavProvider,
+	type OutlineTarget,
+} from "./outline-nav";
 import { OutlineBlockBody } from "./OutlineBlockBody";
 import { OutlineBlockTree, OutlineTaskIcon } from "./OutlineBlockTree";
 import { OutlineBreadcrumbs, OutlineLocateLink } from "./OutlineBreadcrumbs";
@@ -105,15 +110,10 @@ import { OutlineGate } from "./OutlineGate";
 import { OutlineQuestionsSection } from "./OutlineQuestions";
 import { OutlineSidePanel } from "./OutlineSidePanel";
 import { OutlineTimeline } from "./OutlineTimeline";
-import {
-	type OutlineLinkRenderer,
-	OutlineNavProvider,
-	type OutlineTarget,
-	outlineBlockTarget,
-} from "./outline-nav";
-import { type QuickSwitcherHandle, QuickSwitcherHost } from "./QuickSwitcher";
 import type { SwitcherHit } from "./quick-switcher-index";
+import { type QuickSwitcherHandle, QuickSwitcherHost } from "./QuickSwitcher";
 import { type OutlineViewKind, type OutlineViewState, OutlineViewStates } from "./view-state";
+import classes from "./Outline.module.css";
 
 export interface OutlineSurfaceProps {
 	spaceId: string;
@@ -301,7 +301,7 @@ function SurfaceBody({
 		[viewState],
 	);
 	// The reader's folding as the read-only tree takes it: a new object when it changed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: foldVersion says the sets changed
+	// foldVersion says the sets changed
 	const fold = useMemo<FoldView>(
 		() => ({
 			expanded: new Set(viewState?.expanded ?? []),
@@ -738,7 +738,7 @@ function SurfaceBody({
 
 	const live = editing && view?.current === true;
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: Mod-K and the panel's history keys
+		// Mod-K and the panel's history keys
 		<div
 			ref={surfaceRef}
 			className={classes.surface}

@@ -3,8 +3,8 @@ import { NARRATOR_WS_MAX_SUBSCRIPTIONS_PER_CONNECTION } from "@shared/recent-tab
 import { coerceMessageReplacementAliases, coerceNarratorStatusPatch } from "../hooks/useNarratorWS";
 import { getAuthSnapshot, setToken } from "./api/client";
 import {
-	CONNECT_TIMEOUT_MS,
 	chunkNarratorIds,
+	CONNECT_TIMEOUT_MS,
 	decideNarratorForegroundRecovery,
 	limitNarratorSubscriptionIds,
 	matchesListenerFilter,
@@ -1304,6 +1304,13 @@ class MockWebSocket {
 	send(payload: string): void {
 		this.sent.push(payload);
 	}
+	open(): void {
+		this.readyState = MockWebSocket.OPEN;
+		this.onopen?.();
+	}
+	deliver(type: string, subscriptionRequestId?: string, narratorId = "n1"): void {
+		this.onmessage?.({ data: JSON.stringify({ type, narratorId, subscriptionRequestId }) });
+	}
 	close(code = 1000): void {
 		if (this.readyState === MockWebSocket.CLOSED) return;
 		this.readyState = MockWebSocket.CLOSED;
@@ -1383,6 +1390,149 @@ function withSilencedWarn(fn: () => void): void {
 		console.warn = original;
 	}
 }
+
+describe("REST window recovery", () => {
+	test("a stuck document barrier times out even with heartbeats and a ready sibling", () => {
+		withMockBrowserGlobals(() =>
+			withSocketTimers((fire) => {
+				const manager = new NarratorWSManager();
+				const recovered: string[] = [];
+				for (const name of ["left", "right"])
+					manager.subscribe(["n1"], {
+						kind: "messages",
+						onHistoryRecovery: (phase) => recovered.push(`${name}:${phase}`),
+					});
+				try {
+					manager.connect();
+					const socket = MockWebSocket.instances[0];
+					socket.open();
+					socket.deliver("streaming_snapshot", JSON.parse(socket.sent[0]).requestId);
+					socket.deliver("ping");
+					fire(15_000);
+					expect(MockWebSocket.instances).toHaveLength(2);
+					const restored = MockWebSocket.instances[1];
+					restored.open();
+					for (const msg of restored.sent)
+						restored.deliver("streaming_snapshot", JSON.parse(msg).requestId);
+					fire(15_000);
+					expect(MockWebSocket.instances).toHaveLength(2);
+					expect(recovered.slice(-2)).toEqual(["left:ready", "right:ready"]);
+				} finally {
+					manager.disconnect();
+				}
+			}),
+		);
+	});
+	test("arms offline mounts and restores before sending; old sockets, requests and denied subscriptions cannot confirm", () => {
+		withMockBrowserGlobals(() =>
+			withSocketTimers((fire) => {
+				const manager = new NarratorWSManager();
+				const events: string[] = [];
+				manager.updateMessageVersion("n1", 999);
+				manager.updateLastMessageId("n1", "optimistic");
+				manager.subscribe(["n1"], {
+					kind: "messages",
+					onHistoryRecovery: (phase) =>
+						events.push(`${phase}:${MockWebSocket.instances.at(-1)?.sent.length ?? 0}`),
+				});
+				try {
+					expect(events).toEqual(["begin:0"]);
+					manager.connect();
+					const first = MockWebSocket.instances[0];
+					first.open();
+					const initial = JSON.parse(first.sent[0]);
+					expect(initial).toEqual({
+						type: "subscribe",
+						kind: "messages",
+						narratorIds: ["n1"],
+						requestId: expect.any(String),
+					});
+					first.deliver("streaming_snapshot", initial.requestId);
+					expect(events).toEqual(["begin:0", "ready:1"]);
+					first.close(1006);
+					expect(manager.checkSync("n1")).toBeFalse();
+					fire(1000);
+					const next = MockWebSocket.instances[1];
+					next.open();
+					const restored = JSON.parse(next.sent[0]);
+					expect(restored).toEqual({ ...initial, requestId: expect.any(String) });
+					expect(restored.requestId).not.toBe(initial.requestId);
+					first.deliver("streaming_snapshot", restored.requestId);
+					next.deliver("streaming_snapshot", initial.requestId);
+					next.deliver("streaming_snapshot", restored.requestId, "n2");
+					next.deliver("streaming_snapshot");
+					next.deliver("full_reload");
+					expect(manager.checkSync("n1")).toBeFalse();
+					expect(manager.checkAllSubscribedSync()).toBe(0);
+					expect(events).toEqual(["begin:0", "ready:1", "begin:0"]);
+					next.deliver("streaming_snapshot", restored.requestId);
+					next.deliver("streaming_snapshot", restored.requestId);
+					expect(events).toEqual(["begin:0", "ready:1", "begin:0", "ready:1"]);
+					next.onmessage?.({
+						data: JSON.stringify({
+							type: "subscribe_denied",
+							narratorId: "n1",
+							requestId: restored.requestId,
+						}),
+					});
+					next.deliver("streaming_snapshot", restored.requestId);
+					next.deliver("full_reload");
+					manager.checkSync("n1");
+					expect(events).toHaveLength(4);
+					expect(next.sent).toHaveLength(1);
+				} finally {
+					manager.disconnect();
+				}
+			}),
+		);
+	});
+
+	test("checks only ready sibling documents; foreground checks do not arm an unanswered socket probe", () => {
+		withMockBrowserGlobals(() =>
+			withSocketTimers((fire) => {
+				const manager = new NarratorWSManager({ syncProbeTimeoutMs: 123 });
+				const events: string[] = [];
+				manager.updateMessageVersion("n1", 9);
+				manager.updateLastMessageId("n1", "shared");
+				manager.subscribe(["n1"], { kind: "messages", ownsMessageSnapshot: () => false });
+				const windows = ["left", "right"].map((name) =>
+					manager.subscribe(["n1"], {
+						kind: "messages",
+						onHistoryRecovery: (phase) => events.push(`${name}:${phase}`),
+					}),
+				);
+				try {
+					manager.connect();
+					const socket = MockWebSocket.instances[0];
+					socket.open();
+					const [helper, left, right] = socket.sent.map((raw) => JSON.parse(raw));
+					expect(helper).not.toHaveProperty("catchUpCursor");
+					expect(helper).not.toHaveProperty("version");
+					socket.deliver("streaming_snapshot", helper.requestId);
+					socket.deliver("streaming_snapshot", left.requestId);
+					manager.checkSync("n1");
+					expect(events).toEqual(["left:begin", "right:begin", "left:ready", "left:ready"]);
+					events.length = 0;
+					socket.deliver("streaming_snapshot", right.requestId);
+					socket.deliver("full_reload", left.requestId);
+					socket.deliver("full_reload");
+					expect(events).toEqual(["right:ready", "left:ready", "left:ready", "right:ready"]);
+					events.length = 0;
+					(manager as unknown as { _recoverForeground(): void })._recoverForeground();
+					fire(123);
+					expect(events).toEqual(["left:ready", "right:ready"]);
+					expect(manager.connected).toBeTrue();
+					expect(MockWebSocket.instances).toHaveLength(1);
+					for (const window of windows) manager.unsubscribe(window);
+					expect(manager.checkSync("n1")).toBeFalse();
+					expect(socket.sent).toHaveLength(3);
+				} finally {
+					manager.disconnect();
+				}
+			}),
+		);
+	});
+});
 
 describe("reconnect resilience", () => {
 	test("A → B → A retires the original socket and its queued frames even when token bytes match again", async () => {

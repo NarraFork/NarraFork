@@ -3,10 +3,10 @@ import { isValidElement } from "react";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import type { MeasuredElement } from "./prepared-block";
 import { VLIST_ELEMENT_KINDS, type VListElementKind } from "./registry";
+import { renderElement, type RenderExtra } from "./render-registry";
 import { RenderMarkdown } from "./render/RenderMarkdown";
 import { RenderMessageBubble } from "./render/RenderMessageBubble";
 import { RenderToolRun, RenderTraceCountLine } from "./render/RenderToolRun";
-import { type RenderExtra, renderElement } from "./render-registry";
 
 // A minimal MeasuredElement stub — renderElement only forwards it as a prop, so
 // element-type routing can be asserted without running the component bodies.
@@ -32,7 +32,7 @@ function elementType(node: React.ReactNode): unknown {
 }
 
 describe("render-registry dispatch", () => {
-	it("keeps read-only ExactRow text disclosure live and rebinds callbacks by spec key", async () => {
+	async function mountExactRows() {
 		const { parseHTML } = await import("linkedom");
 		const { act } = await import("react");
 		const { createRoot } = await import("react-dom/client");
@@ -50,12 +50,77 @@ describe("render-registry dispatch", () => {
 			IS_REACT_ACT_ENVIRONMENT: true,
 		});
 		const { ExactRow } = await import("./ExactRow");
-		const { measureInjectionBubble } = await import("./measure/measure-injection-bubble");
-		const markdown = "line of full content\n\n".repeat(500);
-		const measured = measureInjectionBubble({ markdown }, 400, 5);
 		const host = document.createElement("div");
 		document.body.appendChild(host);
 		const root = createRoot(host);
+		return { win, act, root, host, MantineProvider, ExactRow };
+	}
+
+	it("joins and separates a mounted card without remounting its permission draft", async () => {
+		const { act, root, host, MantineProvider, ExactRow } = await mountExactRows();
+		const { measureToolCall } = await import("./measure/measure-tool-call");
+		const data = {
+			toolName: "AskUserQuestion",
+			summary: "Question",
+			category: "ask",
+			status: "pending",
+			permissionForm: { prediction: {} },
+		} as const;
+		const measured = measureToolCall(data, 400, 3, { hasPendingPermission: true });
+		const common = {
+			top: 0,
+			height: measured.height,
+			hitHeight: measured.height,
+			contentWidth: 400,
+			itemId: undefined,
+			sourceIds: ["a"],
+			interactionSig: "same",
+			toggles: {} as never,
+			renderLabels: {} as never,
+			narratorId: "n",
+			permissionSlot: <textarea aria-label="draft" />,
+		};
+		const paint = async (cardRun?: "joined" | "last") => {
+			await act(async () =>
+				root.render(
+					<MantineProvider>
+						<ExactRow
+							{...common}
+							item={{ spec: { kind: "tool-call", key: "tool-a", data, cardRun }, measured }}
+						/>
+					</MantineProvider>,
+				),
+			);
+		};
+		try {
+			await paint();
+			const draft = host.querySelector("textarea");
+			const surface = host.querySelector<HTMLElement>("[data-nf-card-surface]");
+			if (!draft || !surface) throw new Error("missing standalone permission card");
+			draft.value = "not yet sent";
+			await paint("joined");
+			expect(host.querySelector("textarea")).toBe(draft);
+			expect(surface.style.borderColor).toBe("transparent");
+			expect(surface.hasAttribute("data-nf-card-surface")).toBe(false);
+			expect(host.querySelectorAll("[data-nf-run-divider]")).toHaveLength(1);
+			await paint("last");
+			expect(host.querySelector("[data-nf-run-divider]")).toBeNull();
+			expect(surface.style.borderColor).toBe("transparent");
+			await paint();
+			expect(host.querySelector("[data-nf-card-surface]")).toBe(surface);
+			expect(surface.style.borderColor).not.toBe("transparent");
+			expect(host.querySelector("textarea")?.value).toBe("not yet sent");
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
+	it("keeps read-only ExactRow text disclosure live and rebinds callbacks by spec key", async () => {
+		const { win, act, root, host, MantineProvider, ExactRow } = await mountExactRows();
+		const { measureInjectionBubble } = await import("./measure/measure-injection-bubble");
+		const markdown = "line of full content\n\n".repeat(500);
+		const measured = measureInjectionBubble({ markdown }, 400, 5);
 		const calls: string[] = [];
 		let bubbled = 0;
 

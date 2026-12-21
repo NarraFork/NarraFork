@@ -5,8 +5,8 @@
  * maps a missing row, an ACL denial and a cross-project access to the same `NotFoundError`, so any
  * difference in the tool's answer would leak the existence of entries the caller cannot see.
  *
- * Everything ELSE that can go wrong on this path is a real failure, and must not be dressed up as
- * that answer: the agent would stop looking, and the upstream message can carry SQL, bound
+ * Only explicit comparison failures can omit the optional drift preview. Other failures must
+ * not be dressed up as a missing entry: the agent would stop looking, and errors can carry SQL, bound
  * parameters and entry bodies that the read ACL may be withholding from this very caller. Those
  * failures report the stable `KNOWLEDGE_READ_FAILED` marker, and the detail stays in a bounded,
  * content-free server log line.
@@ -57,7 +57,7 @@ let readableEntryId: string;
 /** Exists, but requires a controlled tag the reader does not hold. */
 let sealedEntryId: string;
 
-// biome-ignore lint/suspicious/noExplicitAny: tests replace real service methods wholesale
+// tests replace real service methods wholesale
 type AnyFn = (...args: any[]) => any;
 
 /** Minimal ToolContext, mirroring the other knowledge-*.test.ts helpers. */
@@ -313,6 +313,75 @@ describe("KnowledgeRead success path", () => {
 	});
 });
 
+describe("KnowledgeRead drift preview", () => {
+	test("100,001 extra lines do not hide main; a smaller edit still gets a capped diff", async () => {
+		const entryId = await makeEntry({ title: `drift-${TAG}`, content: "base\n" });
+		const author = { userId: readerUserId, role: "user" as const };
+		const draft = await knowledgeBranchService.createDraft(author, entryId, {});
+		await knowledgeBranchService.updateDraft(author, draft.id, {
+			content: "mine\n".repeat(100_001),
+		});
+		await knowledgeService.addRevision(entryId, { content: "published revision\n" });
+		const local = spyOn(Bun.diff, "hunks");
+		try {
+			const result = await knowledgeReadTool.execute({ entryId }, ctxFor(readerUserId));
+			expect(result.isError).toBeUndefined();
+			expect(result.metadata).toMatchObject({
+				isDraft: false,
+				drift: { drifted: true, versionsBehind: 1, diffUnavailable: "KNOWLEDGE_DIFF_LIMIT" },
+			});
+			expect(result.output).toContain("published revision");
+			expect(result.output).toContain("1 revision ahead");
+			expect(result.output).toContain("Diff unavailable");
+			expect(result.output).toContain('KnowledgeEdit (action "rebase")');
+			expect(result.output).not.toContain("```diff");
+			expect(result.output).not.toContain("mine\n");
+
+			await knowledgeBranchService.updateDraft(author, draft.id, {
+				content: "mine\n".repeat(6_000),
+			});
+			const small = await knowledgeReadTool.execute({ entryId }, ctxFor(readerUserId));
+			expect(small.output).toContain("```diff");
+			expect(small.output).toContain("+mine");
+			expect(small.output).toContain("[diff truncated]");
+			expect(small.output).not.toContain("Diff unavailable");
+			expect(local).not.toHaveBeenCalled();
+		} finally {
+			local.mockRestore();
+		}
+	});
+
+	const drift = { hasDraft: true, drifted: true, draftId: `draft-${TAG}`, versionsBehind: 2 };
+	const readWithDiffError = (error: unknown, ctx = ctxFor(readerUserId)) =>
+		withStub(knowledgeBranchService, "getDraftDrift", { resolve: drift }, () =>
+			withStub(knowledgeBranchService, "getDraftDiff", { reject: error }, () =>
+				knowledgeReadTool.execute({ entryId: readableEntryId }, ctx),
+			),
+		);
+
+	test.each(["DIFF_WORKER_BUSY", "DIFF_WORKER_TIMEOUT", "DIFF_COMPUTATION_FAILED"])(
+		"%s omits just the comparison, with no raw error text",
+		async (code) => {
+			const result = await readWithDiffError(new AppError(DRIVER_LEAK, 500, code));
+			expect(result.isError).toBeUndefined();
+			expect(result.output).toContain(READABLE_BODY);
+			expect(result.output).toContain("Diff unavailable");
+			expect(result.output).not.toContain(DRIVER_LEAK);
+			expect(result.metadata).toMatchObject({ drift: { diffUnavailable: code } });
+		},
+	);
+
+	test("authorization and caller cancellation are never optional", async () => {
+		const denied = await readWithDiffError(new ForbiddenError(DRIVER_LEAK));
+		expect(denied.isError).toBe(true);
+		expect(denied.output).toContain("not found or not accessible");
+		expect(denied.output).not.toContain(READABLE_BODY);
+		const reason = new AppError("cancelled", 503, "DIFF_WORKER_UNAVAILABLE");
+		const ctx = { ...ctxFor(readerUserId), signal: AbortSignal.abort(reason) };
+		await expect(readWithDiffError(reason, ctx)).rejects.toBe(reason);
+	});
+});
+
 describe("KnowledgeRead not-found / not-accessible", () => {
 	test("same id: ACL denial and a genuinely missing row are byte-identical", async () => {
 		const readerCtx = ctxFor(readerUserId);
@@ -407,34 +476,34 @@ describe("KnowledgeRead unclassified failures", () => {
 		});
 	});
 
-	test.each([
-		`secret-id:${"x".repeat(10_000)}`,
-		"invalid/id",
-	])("bounds diagnostics for invalid IDs and omits arbitrary error identity fields", async (invalidId) => {
-		const error = new AppError(DRIVER_LEAK, 500, `secret-code:${"x".repeat(10_000)}`);
-		error.name = `secret-name:${"x".repeat(10_000)}`;
-		await captureLogs(async (calls) => {
-			const res = await withStub(knowledgeService, "getEntry", { reject: error }, () =>
-				knowledgeReadTool.execute({ entryId: invalidId }, ctxFor(readerUserId, invalidId)),
-			);
-			expect(res.isError).toBe(true);
-			expect(res.output).toContain("KNOWLEDGE_READ_FAILED");
-			expect(res.output.length).toBeLessThan(512);
-			expect(res.output).not.toContain(invalidId);
-			const readLogs = calls.filter(([message]) => message === "KnowledgeRead failed");
-			expect(readLogs).toHaveLength(1);
-			expect(readLogs[0][1]).toEqual({
-				stage: "entry",
-				entryId: "[invalid-id]",
-				narratorId: "[invalid-id]",
-				errorType: "Error",
+	test.each([`secret-id:${"x".repeat(10_000)}`, "invalid/id"])(
+		"bounds diagnostics for invalid IDs and omits arbitrary error identity fields",
+		async (invalidId) => {
+			const error = new AppError(DRIVER_LEAK, 500, `secret-code:${"x".repeat(10_000)}`);
+			error.name = `secret-name:${"x".repeat(10_000)}`;
+			await captureLogs(async (calls) => {
+				const res = await withStub(knowledgeService, "getEntry", { reject: error }, () =>
+					knowledgeReadTool.execute({ entryId: invalidId }, ctxFor(readerUserId, invalidId)),
+				);
+				expect(res.isError).toBe(true);
+				expect(res.output).toContain("KNOWLEDGE_READ_FAILED");
+				expect(res.output.length).toBeLessThan(512);
+				expect(res.output).not.toContain(invalidId);
+				const readLogs = calls.filter(([message]) => message === "KnowledgeRead failed");
+				expect(readLogs).toHaveLength(1);
+				expect(readLogs[0][1]).toEqual({
+					stage: "entry",
+					entryId: "[invalid-id]",
+					narratorId: "[invalid-id]",
+					errorType: "Error",
+				});
+				const logged = JSON.stringify(readLogs);
+				expect(logged.length).toBeLessThan(512);
+				expect(logged).not.toContain("secret-");
+				expect(logged).not.toContain(DRIVER_LEAK);
 			});
-			const logged = JSON.stringify(readLogs);
-			expect(logged.length).toBeLessThan(512);
-			expect(logged).not.toContain("secret-");
-			expect(logged).not.toContain(DRIVER_LEAK);
-		});
-	});
+		},
+	);
 
 	test("a non-Error rejection is classified the same way", async () => {
 		await captureLogs(async () => {

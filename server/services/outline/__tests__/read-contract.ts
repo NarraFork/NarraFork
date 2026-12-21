@@ -26,9 +26,9 @@ import { type OutlineNode, subtreeNodes } from "../tree";
 import type { OutlineOp, OutlineWriteInput, OutlineWriteResult } from "../write";
 import { writeOutline } from "../write";
 import {
-	type ContractCase,
 	checkChangeFlags,
 	checkSpaceInvariants,
+	type ContractCase,
 	linkSet,
 	type OutlineContractContext,
 	randomizedHistory,

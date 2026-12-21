@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
-import { boundedContextSnapshot, validInputCharacters } from "../context-usage-snapshot";
+import {
+	boundedContextSnapshot,
+	parseContextSnapshot,
+	validInputCharacters,
+} from "../context-usage-snapshot";
 
 const snapshot: ContextUsageSnapshot = {
 	requestId: "r1",
@@ -50,6 +54,25 @@ test("snapshot bounds apply after allowlisting, never after copying a giant fore
 			inputCharacters: counts as NonNullable<ContextUsageSnapshot["inputCharacters"]>,
 		}),
 	).toEqual(snapshot);
+});
+
+test("native media survives counter validation and a persisted snapshot without its segments", () => {
+	const counts = { totalChars: 100, systemChars: 0, toolsChars: 0, hasMedia: true };
+	const inputCharacters = validInputCharacters({
+		...counts,
+		compositionSegments: [{ category: "user", chars: 100 }],
+	});
+	expect(inputCharacters?.hasMedia).toBe(true);
+	const bounded = boundedContextSnapshot({ ...snapshot, inputCharacters });
+	expect(parseContextSnapshot(JSON.stringify(bounded))).toEqual({
+		...snapshot,
+		inputCharacters: counts,
+	});
+	expect(
+		parseContextSnapshot(
+			JSON.stringify({ ...snapshot, inputCharacters: { ...counts, hasMedia: "true" } }),
+		)?.inputCharacters,
+	).toEqual({ totalChars: 100, systemChars: 0, toolsChars: 0 });
 });
 
 test("tool detail is bounded, allowlisted, and optional even if invalid", () => {

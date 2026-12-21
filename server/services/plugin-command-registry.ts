@@ -31,8 +31,8 @@
 
 import { type Manifest, safeParseManifest } from "@server/lib/plugins/manifest";
 import {
-	COMMANDS_INVOKE_METHOD,
 	type CommandConfigWrite,
+	COMMANDS_INVOKE_METHOD,
 	type CommandSecretWrite,
 	commandsInvokeResultSchema,
 	type JsonValue,

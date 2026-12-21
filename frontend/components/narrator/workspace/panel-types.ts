@@ -111,8 +111,7 @@ export interface WorkspaceKnowledgePanelParams {
  * `{ spaceId, blockId, view }`). It renders as a top-level cell in both presentation modes.
  */
 export interface WorkspaceOutlineMemberParams
-	extends Omit<OutlinePanelParams, "hostNarratorId">,
-		WorkspaceMemberRowRef {}
+	extends Omit<OutlinePanelParams, "hostNarratorId">, WorkspaceMemberRowRef {}
 
 /**
  * An outline page opened from a session (a tool card, a link, the session menu): that
@@ -123,8 +122,7 @@ export interface WorkspaceOutlineResourceParams extends OutlinePanelParams {
 }
 
 export type WorkspaceOutlinePanelParams =
-	| WorkspaceOutlineMemberParams
-	| WorkspaceOutlineResourceParams;
+	WorkspaceOutlineMemberParams | WorkspaceOutlineResourceParams;
 
 /** Whether outline params name a member (a row) rather than a session's resource. */
 export function isOutlineMemberParams(

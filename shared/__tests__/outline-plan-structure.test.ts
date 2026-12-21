@@ -13,10 +13,10 @@ import {
 	isNotablePointsHeading,
 	NOTABLE_POINTS_TITLE,
 	OUTLINE_PLAN_STRUCTURE,
-	type PlanStructureNode,
 	planBackgroundProblem,
 	planBlockText,
 	planStructureIssues,
+	type PlanStructureNode,
 	planTextChars,
 } from "../outline-plan-structure";
 

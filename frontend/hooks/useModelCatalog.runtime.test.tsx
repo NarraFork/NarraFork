@@ -538,53 +538,54 @@ test("quota invalidation cannot touch another auth or provider generation after 
 	await invalidateQuotaSnapshotRead(qc, nugScope(2), nextAuthGeneration);
 	expect(qc.getQueryState(otherActor)?.isInvalidated).toBe(true);
 });
-test.each([
-	200, 409,
-])("a late scoped quota HTTP %s after A→B→A cannot populate data or invalidate runtime projections", async (status) => {
-	await render();
-	const oldGeneration = getAuthSnapshot().generation;
-	const oldKey = quotaSnapshotsReadKey(nugScope(), oldGeneration);
-	const oldSettings = runtimeSettingsQueryOptions(oldGeneration).queryKey;
-	qc.setQueryData(oldSettings, settingsProjection);
-	let finish!: (response: Response) => void;
-	let sentSignal: AbortSignal | null | undefined;
-	globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-		sentSignal = init?.signal;
-		return new Promise<Response>((resolve) => {
-			finish = resolve;
+test.each([200, 409])(
+	"a late scoped quota HTTP %s after A→B→A cannot populate data or invalidate runtime projections",
+	async (status) => {
+		await render();
+		const oldGeneration = getAuthSnapshot().generation;
+		const oldKey = quotaSnapshotsReadKey(nugScope(), oldGeneration);
+		const oldSettings = runtimeSettingsQueryOptions(oldGeneration).queryKey;
+		qc.setQueryData(oldSettings, settingsProjection);
+		let finish!: (response: Response) => void;
+		let sentSignal: AbortSignal | null | undefined;
+		globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+			sentSignal = init?.signal;
+			return new Promise<Response>((resolve) => {
+				finish = resolve;
+			});
+		}) as unknown as typeof fetch;
+		// No observer cancellation: exercise the generation guard on the real HTTP path.
+		const pending = qc
+			.fetchQuery(quotaSnapshotsOptions(true, qc, nugScope()))
+			.catch((error: unknown) => error);
+		await flush();
+		await act(async () => {
+			setToken("actor-two");
+			setToken("actor-one");
 		});
-	}) as unknown as typeof fetch;
-	// No observer cancellation: exercise the generation guard on the real HTTP path.
-	const pending = qc
-		.fetchQuery(quotaSnapshotsOptions(true, qc, nugScope()))
-		.catch((error: unknown) => error);
-	await flush();
-	await act(async () => {
-		setToken("actor-two");
-		setToken("actor-one");
-	});
-	const currentSettings = runtimeSettingsQueryOptions().queryKey;
-	const currentRuntime = modelCatalogKeys.runtime(getAuthSnapshot().generation, "auto:x");
-	await act(async () => {
-		qc.setQueryData(currentSettings, settingsProjection);
-		qc.setQueryData(currentRuntime, summary);
-	});
-	expect(sentSignal?.aborted).toBe(false);
-	await act(async () => {
-		finish(
-			Response.json(
-				status === 200 ? nugResult(99) : { error: "stale", code: "MODEL_RUNTIME_STALE" },
-				{ status },
-			),
-		);
-		await pending;
-	});
-	await flush();
-	expect(qc.getQueryData(oldKey)).toBeUndefined();
-	expect(currentNugQuota).toBeNull();
-	for (const key of [oldSettings, currentSettings, currentRuntime])
-		expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
-});
+		const currentSettings = runtimeSettingsQueryOptions().queryKey;
+		const currentRuntime = modelCatalogKeys.runtime(getAuthSnapshot().generation, "auto:x");
+		await act(async () => {
+			qc.setQueryData(currentSettings, settingsProjection);
+			qc.setQueryData(currentRuntime, summary);
+		});
+		expect(sentSignal?.aborted).toBe(false);
+		await act(async () => {
+			finish(
+				Response.json(
+					status === 200 ? nugResult(99) : { error: "stale", code: "MODEL_RUNTIME_STALE" },
+					{ status },
+				),
+			);
+			await pending;
+		});
+		await flush();
+		expect(qc.getQueryData(oldKey)).toBeUndefined();
+		expect(currentNugQuota).toBeNull();
+		for (const key of [oldSettings, currentSettings, currentRuntime])
+			expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+	},
+);
 test("an unloaded narrator and closed menu cause no model requests", async () => {
 	await render();
 	expect(calls).toEqual([]);

@@ -7,11 +7,11 @@ import { useOutlineSpaceParent } from "../../hooks/useOutline";
 import { planCrumbs } from "../../lib/outline-crumbs";
 import { reportLineDisplay } from "../../lib/outline-report-line";
 import type { OutlineBlockSearch } from "../../lib/outline-view";
-import classes from "./Outline.module.css";
+import { outlineBlockTarget, OutlineLink } from "./outline-nav";
 import { useOutlineSpaceName } from "./OutlineSpaceName";
-import { OutlineLink, outlineBlockTarget } from "./outline-nav";
 import { requestTreeLocate } from "./tree/tree-locate";
 import type { TreeHost } from "./tree/tree-open-state";
+import classes from "./Outline.module.css";
 
 type Ancestor = OutlineBlockViewResponse["path"][number];
 

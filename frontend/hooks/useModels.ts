@@ -9,9 +9,9 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	groupModelsByProvider,
+	mergeModels,
 	type ModelAggregation,
 	type ModelOption,
-	mergeModels,
 	modelValue,
 } from "../lib/constants";
 import { followOptionLabel } from "../lib/follow-model-label";
@@ -68,7 +68,7 @@ export function getConfiguredFallbackModels(
 	settingsData: Record<string, unknown> | undefined,
 ): ConfiguredFallbackModel[] {
 	if (!settingsData) return [];
-	// biome-ignore lint/suspicious/noExplicitAny: settings response is a dynamic API entity
+	// settings response is a dynamic API entity
 	const settings = settingsData as any;
 	const results: ConfiguredFallbackModel[] = [];
 	const seen = new Set<string>();
@@ -228,7 +228,12 @@ export function useAllModels(enabled = true) {
 	const qc = useQueryClient();
 	// The follow-default/summary rows and their groups are shown to people: never the sentinel.
 	const { t } = useTranslation("narrator");
-	const { data: settingsData, dataUpdatedAt: settingsUpdatedAt } = useQuery({
+	const {
+		data: settingsData,
+		dataUpdatedAt: settingsUpdatedAt,
+		isLoading: modelsLoading,
+		error: modelsError,
+	} = useQuery({
 		queryKey: ["settings"],
 		queryFn: api.getSettings,
 		enabled,
@@ -265,7 +270,11 @@ export function useAllModels(enabled = true) {
 
 	// Legacy management views still need complete rows. A small cache generation replaces
 	// the former configuration-JSON key; session UI uses runtime/options instead.
-	const { data: autoModelsData } = useQuery({
+	const {
+		data: autoModelsData,
+		error: autoModelsError,
+		isLoading: autoModelsLoading,
+	} = useQuery({
 		queryKey: ["settings", "auto-models", settingsUpdatedAt],
 		queryFn: modelCatalogApi.autoModels,
 		enabled: enabled && !!settingsData,
@@ -335,7 +344,7 @@ export function useAllModels(enabled = true) {
 			const name = serverProviders[0]?.name ?? "OpenAI";
 			providerLabels[prefix] = name;
 			const models: ModelOption[] = [];
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			for (const m of settingsData.openaiModels as any[]) {
 				const opt: ModelOption = {
 					value: modelValue(prefix, m.id),
@@ -715,7 +724,12 @@ export function useAllModels(enabled = true) {
 					(!g.agentProviderType || providerAgentModeSupported(g.agentProviderType)),
 			)
 			.map((g) => g.models);
-		const allModels = mergeModels(...enabledModelArrays);
+		const readiness = new Map<string, boolean>();
+		for (const { prefix, ready } of settingsData?.providerReadiness ?? [])
+			readiness.set(prefix, ready);
+		const allModels = mergeModels(...enabledModelArrays).map((option) =>
+			readiness.get(option.provider ?? "") === false ? { ...option, available: false } : option,
+		);
 		const visibleModels = allModels.filter((m) => !hidden.has(m.value));
 
 		// --- Model aggregations ---
@@ -796,9 +810,16 @@ export function useAllModels(enabled = true) {
 		// --- auto:<model> (docs/PROVIDER-SOURCING-DESIGN.md §4.1, §10.2) ---
 		// A source the picker hides (disabled provider) is dropped; a model left with none is too.
 		const autoOptions: ModelOption[] = (autoModelsData?.models ?? []).flatMap((model) => {
-			const sources = model.sources.filter((source) =>
-				isSelectableProviderPrefix(source.provider, disabledProviders),
-			);
+			if (hidden.has(model.value)) return [];
+			const sources = model.sources
+				.filter(
+					(source) =>
+						!hidden.has(source.value) &&
+						isSelectableProviderPrefix(source.provider, disabledProviders),
+				)
+				.map((source) =>
+					readiness.get(source.provider) === false ? { ...source, available: false } : source,
+				);
 			if (sources.length === 0) return [];
 			return [
 				{
@@ -844,6 +865,11 @@ export function useAllModels(enabled = true) {
 		);
 
 		return {
+			modelsLoading,
+			modelsError,
+			autoModelsError,
+			autoModelsLoading,
+			readiness,
 			/** All models (including hidden) — disabled providers filtered out. */
 			allModels,
 			/** Models after hiddenModels filter. */
@@ -909,5 +935,13 @@ export function useAllModels(enabled = true) {
 			/** `auto:<model>` rows, each with its sources in routing order. */
 			autoModels: autoOptions,
 		};
-	}, [settingsData, autoModelsData, t]);
+	}, [
+		settingsData,
+		autoModelsData,
+		t,
+		modelsLoading,
+		modelsError,
+		autoModelsError,
+		autoModelsLoading,
+	]);
 }

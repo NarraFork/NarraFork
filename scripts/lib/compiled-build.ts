@@ -4,6 +4,9 @@ import type { BuildConfig } from "bun";
 export const COMPILED_BUILD_OPTIONS = {
 	target: "bun",
 	minify: true,
+	splitting: true,
+	// Without AOT, trim removes Bun's CLI but keeps runtime code loading for plugins.
+	compile: { trim: true },
 	naming: { asset: "[dir]/[name].[ext]" },
 	external: ["electron"],
 } satisfies Partial<BuildConfig>;
@@ -15,10 +18,12 @@ export function runtimeBuildDefines(buildId: string, local: boolean): Record<str
 	};
 }
 
-export function compiledBuildArguments(): string[] {
+export function compiledBuildArguments(profileArgs: readonly string[] = ["--minify"]): string[] {
 	return [
 		"--compile",
-		"--minify",
+		...profileArgs,
+		...(COMPILED_BUILD_OPTIONS.splitting ? ["--splitting"] : []),
+		...(COMPILED_BUILD_OPTIONS.compile.trim ? ["--trim"] : []),
 		`--asset-naming=${COMPILED_BUILD_OPTIONS.naming.asset}`,
 		...COMPILED_BUILD_OPTIONS.external.map((name) => `--external=${name}`),
 		"--no-compile-autoload-bunfig",

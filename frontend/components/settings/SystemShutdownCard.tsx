@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useSystemLifecycleStatus } from "../../hooks/useSystemLifecycleStatus";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import {
 	systemLifecycleNoticeQueryKey,
 	systemLifecycleStatusQueryKey,

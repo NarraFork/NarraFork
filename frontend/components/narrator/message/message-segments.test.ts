@@ -5,8 +5,8 @@ import {
 	buildStreamingMsg,
 	mergeStreamingSnapshotBlocks,
 	resolveAllToolCallsFromMsg,
-	type StreamingBlock,
 	segmentMessages,
+	type StreamingBlock,
 } from "./message-segments";
 
 describe("buildStreamingMsg request identity", () => {

@@ -1,7 +1,7 @@
 import {
+	fileChangeBlobReservations as reservations,
 	fileChangeBlobs as blobs,
 	fileChangeStorageBudgets as budgets,
-	fileChangeBlobReservations as reservations,
 } from "@server/db/schema";
 import { hotSafe } from "@server/lib/hot-safe";
 import { generateId } from "@server/lib/id";
@@ -55,8 +55,7 @@ export interface FileChangeBlobReservationToken {
 	generation: number;
 }
 export interface FileChangeBlobCatalogLease
-	extends FileChangeBlobLease,
-		Readonly<FileChangeBlobReservationToken> {}
+	extends FileChangeBlobLease, Readonly<FileChangeBlobReservationToken> {}
 export interface FileChangeBlobCatalogOptions {
 	db: FileChangeBlobCatalogDb;
 	namespaceKey: string;

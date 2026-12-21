@@ -18,6 +18,7 @@
  */
 
 import { assetUrl } from "@frontend/lib/base-path";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { normalizeOutlinePanelState, type OutlinePanelState } from "@frontend/lib/outline-panel";
 import { teamSessionHref } from "@frontend/lib/team-session-link";
 import { z } from "zod";
@@ -37,8 +38,8 @@ import {
 import {
 	HOST_SURFACE_VALUES,
 	jsonByteLength,
-	type PluginDockPanelParams,
 	parsePluginDockPanelParams,
+	type PluginDockPanelParams,
 } from "../plugins/protocol";
 
 export type PluginPanelWindowDescriptor = PluginDockPanelParams & {
@@ -52,6 +53,28 @@ const contextIdSchema = z
 	.min(1)
 	.max(128)
 	.regex(/^[A-Za-z0-9._:-]+$/);
+
+// A provider ID can contain '/' (the API encodes it as a single component). Never
+// accept empty, dot, backslash or percent-encoded traversal segments from a link.
+const safeSegment = (part: string) => part !== "" && part !== "." && part !== "..";
+const previewToolId = (limit: number) =>
+	z
+		.string()
+		.refine(
+			(id) =>
+				id.length <= limit &&
+				/^[A-Za-z0-9._:+|=~/-]+$/.test(id) &&
+				id.split("/").every(safeSegment),
+		);
+// Strip everything except identity, even if the opener passes a whole preview target.
+const previewWindowSchema = z.object({
+	panelType: z.literal("ui-preview"),
+	narratorId: contextIdSchema.refine(safeSegment),
+	toolUseId: previewToolId(200),
+	toolCallId: previewToolId(128), // The tool-detail selector has the tighter limit.
+});
+export type PreviewWindowDescriptor = z.infer<typeof previewWindowSchema>;
+
 const pluginWindowHostContextSchema = z
 	.object({
 		// Shared with the panel-binding schema so a surface added there cannot be
@@ -71,6 +94,7 @@ const pluginWindowHostContextSchema = z
  * narrator-bound and the workspace config-bound shapes.
  */
 export type PanelWindowDescriptor =
+	| PreviewWindowDescriptor
 	| { panelType: "chat"; narratorId: string }
 	| { panelType: "terminal"; narratorId: string }
 	| { panelType: "terminal"; terminalConfig: TerminalLeafConfig }
@@ -170,6 +194,11 @@ function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 	}
 
 	switch (panelType) {
+		case "ui-preview": {
+			if (REMOTE_BUILD) return null;
+			const parsed = previewWindowSchema.safeParse(value);
+			return parsed.success ? parsed.data : null;
+		}
 		case "subagent": {
 			const subagentNarratorId = str(value.subagentNarratorId);
 			if (!subagentNarratorId) return null;
@@ -350,13 +379,20 @@ export const PANEL_WINDOW_FEATURES = "popup,width=1280,height=800";
 export function openPanelInWindow(rawParams: unknown): boolean {
 	const descriptor = normalizePanelWindowDescriptor(rawParams);
 	if (!descriptor) return false;
-	window.open(buildPanelWindowBrowserHref(descriptor), "_blank", PANEL_WINDOW_FEATURES);
+	// Do not give a separate preview the opener's sessionStorage (including app drafts).
+	const features =
+		descriptor.panelType === "ui-preview"
+			? `${PANEL_WINDOW_FEATURES},noopener,noreferrer`
+			: PANEL_WINDOW_FEATURES;
+	window.open(buildPanelWindowBrowserHref(descriptor), "_blank", features);
 	return true;
 }
 
 /** Non-i18n fallback title; the window replaces it with the live localized one. */
 export function panelWindowTitle(descriptor: PanelWindowDescriptor): string {
 	switch (descriptor.panelType) {
+		case "ui-preview":
+			return "GenUI";
 		case "narrator-tool":
 			return PANEL_DEFAULT_TITLE[descriptor.toolType] ?? "Panel";
 		case "file":

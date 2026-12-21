@@ -8,8 +8,8 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { initReactI18next } from "react-i18next";
 import narratorEnglish from "../../../locales/en/narrator.json";
-import { MonacoEditor, type MonacoEditorHandle } from "./MonacoEditor";
 import { loadMonaco } from "./monaco-loader";
+import { MonacoEditor, type MonacoEditorHandle } from "./MonacoEditor";
 
 const handles: (MonacoEditorHandle | null)[] = [null, null];
 const quotes: { index: number; selection: FileSelection }[] = [];

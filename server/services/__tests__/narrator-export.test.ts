@@ -21,14 +21,21 @@ import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retentio
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { insertToolCalls } from "../../../tests/tool-output";
-import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../../db/schema";
+import {
+	narratorBlocks,
+	narratorMessageRefs,
+	narratorMessages,
+	narratorQuestionEvents,
+	narratorQuestions,
+	narratorToolCalls,
+} from "../../db/schema";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
 await fixture.ready;
 const realDbModule = { ...(await import("../../db")) };
-mock.module("../../db", () => ({ db, sqlite }));
+mock.module("../../db", () => ({ ...realDbModule, db, sqlite, activeDatabaseBackend: "sqlite" }));
 
 const {
 	assemblePage,
@@ -297,7 +304,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			rows as any,
 			[],
 			true,
@@ -313,7 +320,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0, { outputBytes: EXPORT_TOOL_FIELD_LIMIT + 999 })] as any,
 			[],
 			true,
@@ -329,7 +336,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0, { input: null, output: null, outputBytes: EXPORT_TOOL_FIELD_LIMIT + 1 })] as any,
 			[],
 			false,
@@ -345,7 +352,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0), toolRow(1)] as any,
 			[child],
 			true,
@@ -1258,6 +1265,167 @@ describe("GenUI portable export privacy", () => {
 		});
 		await seedPrivateUi("ui-child", "child-ui-use");
 	}
+
+	const injection = { type: "system_injection", source: "async_question" };
+	const body = { kind: "asyncQuestionAnswers", outcome: "answered", items: [] };
+	const marked = { ...injection, modelText: secret, body: { ...body, origin: "input_request" } };
+
+	test("standalone GenUI receipts stay static in previews and selected turns, not ordinary questionnaires or prose", async () => {
+		seedNarrator();
+		const user = { narratorId: "n1", role: "user" } as const;
+		const ordinary = "ordinary questionnaire";
+		const prose = "ordinary prose: async_question input_request";
+		await seedMessage({ ...user, seq: 1, id: "answer", contentText: secret });
+		await seedMessage({ ...user, seq: 2, id: "event", contentText: secret });
+		await seedMessage({
+			...user,
+			seq: 3,
+			id: "archive",
+			contentText: secret,
+			contentJson: [marked],
+		});
+		await seedMessage({
+			...user,
+			seq: 4,
+			id: "survey",
+			contentText: ordinary,
+			contentJson: [{ ...injection, modelText: ordinary, body }],
+		});
+		await seedMessage({ ...user, seq: 5, id: "text", contentText: prose });
+		await seedMessage({ id: "request", narratorId: "n1", seq: 6 });
+		for (const [id, origin] of [
+			["answer", "input_request"],
+			["survey", "agent_async"],
+		] as const) {
+			await seedToolCall({
+				id,
+				narratorId: "n1",
+				messageId: "request",
+				toolUseId: id,
+				toolName: origin === "input_request" ? "GenUI" : "AskUserQuestion",
+			});
+			await db.insert(narratorQuestions).values({
+				id,
+				narratorId: "n1",
+				toolCallId: id,
+				toolUseId: id,
+				origin,
+				questionsJson: [],
+				answerMessageId: id,
+				createdAt: now,
+			});
+		}
+		await db.insert(narratorQuestionEvents).values({
+			questionId: "answer",
+			messageId: "event",
+			kind: "supplement",
+			createdAt: now,
+		});
+		const { turns } = await listNarratorExportTurns("n1", "visible");
+		expect(turns.map((turn) => turn.userPreview)).toEqual([
+			GEN_UI_PUBLIC_SUMMARY,
+			GEN_UI_PUBLIC_SUMMARY,
+			GEN_UI_PUBLIC_SUMMARY,
+			ordinary,
+			prose,
+		]);
+		for (const format of ["json", "markdown"] as const) {
+			const exported = await collect("n1", { format, range: "1-5", includeToolIO: false });
+			expect(exported).not.toContain(secret);
+			expect(exported).toContain(ordinary);
+			expect(exported).toContain(prose);
+			if (format === "json") {
+				const parsed = JSON.parse(exported);
+				expect(parsed.complete).toBe(true);
+				expect(parsed.messages).toHaveLength(6);
+				for (const receipt of parsed.messages.slice(0, 3))
+					expect(receipt.content).toEqual([
+						{
+							type: "text",
+							text: GEN_UI_PUBLIC_SUMMARY,
+							publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE,
+						},
+					]);
+			}
+		}
+	});
+
+	test("a marker after a clamped modelText protects both column and rows-only receipts", async () => {
+		seedNarrator();
+		await seedMessage({ id: "parent", narratorId: "n1", seq: 1 });
+		await seedToolCall({
+			id: "agent",
+			narratorId: "n1",
+			messageId: "parent",
+			toolUseId: "agent",
+			toolName: "Agent",
+		});
+		const contentText = secret.repeat(150);
+		const raw = [{ ...marked, modelText: contentText }];
+		await seedToolCall({
+			id: "old-form",
+			narratorId: "n1",
+			messageId: "parent",
+			toolUseId: "form",
+			toolName: "GenUI",
+			output: { _metadata: { genUiRequest: { version: 1, requestId: "legacy" } } },
+		});
+		const legacy = [
+			{
+				...injection,
+				modelText: contentText,
+				body: { ...body, questionId: "legacy", createdAt: now },
+			},
+		];
+		for (const id of ["child", "blocks-child", "blocks-top"]) {
+			const inBlocks = id.startsWith("blocks-");
+			await seedMessage({
+				id,
+				narratorId: "n1",
+				seq: 2,
+				role: "user",
+				contentText,
+				contentJson: inBlocks ? [] : raw,
+				parentToolUseId: id.endsWith("child") ? "agent" : undefined,
+			});
+			if (!inBlocks) continue;
+			await db.insert(narratorBlocks).values({
+				id,
+				messageId: id,
+				kind: "context",
+				subtype: "system_injection",
+				ordinal: 0,
+				payload: { raw: legacy },
+				modelText: contentText,
+				createdAt: now,
+			});
+			await db
+				.update(narratorMessages)
+				.set({ bodyFormat: 2, bodyRowsOnly: 1 })
+				.where(eq(narratorMessages.id, id));
+		}
+		expect((await listNarratorExportTurns("n1", "visible")).turns[1]?.userPreview).toBe(
+			GEN_UI_PUBLIC_SUMMARY,
+		);
+		for (const format of ["json", "markdown"] as const) {
+			const exported = await collect("n1", { format });
+			expect(exported).not.toContain(secret);
+			expect(exported).toContain(GEN_UI_PUBLIC_SUMMARY);
+			if (format === "json") {
+				const parsed = JSON.parse(exported);
+				expect(parsed.complete).toBe(true);
+				const children = parsed.messages[0].toolCalls[0].subagentMessages;
+				expect(children).toHaveLength(2);
+				for (const child of children)
+					expect(child).toMatchObject({
+						content: [{ publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE }],
+						contentText: null,
+						contentTruncated: false,
+						contentBytes: 0,
+					});
+			}
+		}
+	});
 
 	test("small nested UI messages redact blocks and denormalized contentText", async () => {
 		await seedUiChild(false);

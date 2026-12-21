@@ -53,6 +53,7 @@ import {
 	IconDotsVertical,
 	IconGripVertical,
 	IconListTree,
+	IconShieldLock,
 	IconUsersGroup,
 } from "@tabler/icons-react";
 import { Fragment, type ReactNode, useCallback, useMemo, useState } from "react";
@@ -72,8 +73,8 @@ import {
 import {
 	isNarratorToolbarItemAvailable,
 	type NarratorToolbarHost,
-	type NarratorToolbarItemDef,
 	narratorToolbarItem,
+	type NarratorToolbarItemDef,
 } from "./narrator-toolbar-items";
 
 function entryId(entry: NarratorToolbarEntry): string {
@@ -293,6 +294,7 @@ export interface NarratorToolbarOverflowMenuProps {
 	 */
 	onOpenCompatibility?: () => void;
 	onOpenSavedRecordings?: () => void;
+	onOpenAgentCapabilities?: () => void;
 	/** Opens the session's outline space; absent while the outline is switched off. */
 	onOpenOutline?: () => void;
 	/**
@@ -320,6 +322,7 @@ export function NarratorToolbarOverflowMenu({
 	archiveLoading,
 	onOpenCompatibility,
 	onOpenSavedRecordings,
+	onOpenAgentCapabilities,
 	onOpenOutline,
 	onUpgradeToTeam,
 	team,
@@ -453,6 +456,20 @@ export function NarratorToolbarOverflowMenu({
 				</Tooltip>
 			</Menu.Target>
 			<Menu.Dropdown>
+				{onOpenAgentCapabilities && (
+					<>
+						<Menu.Item
+							leftSection={<IconShieldLock size={14} />}
+							onClick={() => {
+								closeMenu();
+								onOpenAgentCapabilities();
+							}}
+						>
+							{t("agentCapabilities.title")}
+						</Menu.Item>
+						<Menu.Divider />
+					</>
+				)}
 				<DndContext
 					sensors={sensors}
 					collisionDetection={closestCenter}

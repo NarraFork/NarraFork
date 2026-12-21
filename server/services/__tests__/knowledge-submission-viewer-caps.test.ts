@@ -12,10 +12,11 @@
  * Every mutating probe runs against a FRESH fixture, so one probe cannot change what the next
  * sees. Grants are collection-scoped so nothing leaks into other test files.
  */
-import { beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import { beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { db } from "../../db";
 import { knowledgeTags, users } from "../../db/schema";
+import * as diffClient from "../../lib/diff-worker/client";
 import { AppError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
 import { knowledgeRoutes } from "../../routes/knowledge";
@@ -26,13 +27,7 @@ import { knowledgeService } from "../knowledge-service";
 const TAG = `svc-${Date.now()}`;
 
 type Role =
-	| "admin"
-	| "entryOwner"
-	| "collectionOwner"
-	| "writer"
-	| "reviewer"
-	| "reader"
-	| "submitter";
+	"admin" | "entryOwner" | "collectionOwner" | "writer" | "reviewer" | "reader" | "submitter";
 const ROLES: Role[] = [
 	"admin",
 	"entryOwner",
@@ -253,6 +248,95 @@ describe("submission viewerCaps ⇔ action endpoints", () => {
 	}
 });
 
+describe("submission detail: optional diff preview", () => {
+	test("a saved 100,001-line proposal remains readable, reviewable and withdrawable", async () => {
+		const author = principalFor("submitter");
+		const owner = principalFor("collectionOwner");
+		const col = await knowledgeService.createCollection({
+			name: `${TAG}-large`,
+			ownerUserId: owner.userId,
+		});
+		const content = "x\n".repeat(100_001);
+		const draft = await knowledgeBranchService.createStandalone(author, {
+			title: "large proposal",
+			content,
+			targetCollectionId: col.id,
+		});
+		const { id } = await knowledgeBranchService.submitForReview(author, draft.id, {});
+		const detail = await detailVia("submitter", id);
+		expect(detail.status).toBe(200);
+		expect(detail.body.proposedContent).toBe(content);
+		expect(detail.body).toMatchObject({
+			diff: null,
+			diffUnavailable: "KNOWLEDGE_DIFF_LIMIT",
+			viewerCaps: { canWithdraw: true, canReview: false },
+		});
+		expect((await detailVia("reader", id)).status).toBe(404);
+		expect((await capsVia("collectionOwner", id)).canReview).toBe(true);
+		await knowledgeBranchService.review(owner, id, { verdict: "comment_only" });
+		await knowledgeBranchService.withdrawSubmission(author, id);
+		expect((await knowledgeBranchService.getSubmission(author, id)).status).toBe("withdrawn");
+	});
+
+	test("disabled worker does not block linked reads or turn a failed merge into a conflict", async () => {
+		const { submissionId } = await makeFixture("pending");
+		const reviewer = principalFor("reviewer");
+		const previous = process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+		const local = spyOn(Bun.diff, "hunks");
+		try {
+			process.env.NARRAFORK_DISABLE_DIFF_WORKER = "1";
+			const detail = await detailVia("reviewer", submissionId);
+			expect(detail.status).toBe(200);
+			expect(detail.body).toMatchObject({
+				diff: null,
+				diffUnavailable: "DIFF_WORKER_UNAVAILABLE",
+				baseContent: "line A\n",
+				currentMainContent: "line A\n",
+				proposedContent: "line B\n",
+				viewerCaps: { canReview: true, canWithdraw: false },
+			});
+			await expect(
+				knowledgeBranchService.review(reviewer, submissionId, { verdict: "approve" }),
+			).rejects.toMatchObject({ code: "DIFF_WORKER_UNAVAILABLE" });
+			expect(await knowledgeBranchService.getSubmission(reviewer, submissionId)).toMatchObject({
+				status: "pending",
+				diff: null,
+				diffUnavailable: "DIFF_WORKER_UNAVAILABLE",
+				proposedContent: "line B\n",
+			});
+			expect(local).not.toHaveBeenCalled();
+		} finally {
+			local.mockRestore();
+			if (previous === undefined) delete process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+			else process.env.NARRAFORK_DISABLE_DIFF_WORKER = previous;
+		}
+	});
+
+	test("a non-diff error or caller abort is not a missing preview", async () => {
+		const { submissionId } = await makeFixture("pending");
+		const reviewer = principalFor("reviewer");
+		const failure = new AppError("business failure", 413, "OTHER_LIMIT");
+		const controller = new AbortController();
+		const reason = new AppError("caller cancelled", 504, "DIFF_WORKER_TIMEOUT");
+		const task = spyOn(diffClient, "runDiffTask")
+			.mockRejectedValueOnce(failure)
+			.mockImplementationOnce(async () => {
+				controller.abort(reason);
+				throw reason;
+			});
+		try {
+			await expect(
+				knowledgeBranchService.getSubmissionForViewer(reviewer, submissionId),
+			).rejects.toBe(failure);
+			await expect(
+				knowledgeBranchService.getSubmission(reviewer, submissionId, { signal: controller.signal }),
+			).rejects.toBe(reason);
+		} finally {
+			task.mockRestore();
+		}
+	});
+});
+
 describe("submission detail: visibility and display metadata", () => {
 	test("the matrix discriminates: reviewer acts, submitter withdraws, reader gets 404", async () => {
 		const f = await makeFixture("pending");
@@ -300,6 +384,8 @@ describe("submission detail: visibility and display metadata", () => {
 			proposedContent: "line B\n",
 			drift: { drifted: true, versionsBehind: 1 },
 		});
+		expect(d.body.diff).toContain("--- entry\tbase\n+++ entry\tproposed\n");
+		expect(d.body.diffUnavailable).toBeUndefined();
 		expect(d.body.viewerCaps).toMatchObject({ canResolveConflict: true, canApprove: false });
 		expect(d.body.history.map((h: { id: string }) => h.id)).toContain(f.submissionId);
 	});

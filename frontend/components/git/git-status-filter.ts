@@ -21,7 +21,7 @@
  * PURE: no React, no DOM. The React binding lives in `useGitStatusFilter`.
  */
 
-import { type GitFileSection, gitFileBadgeChar } from "./git-file-status";
+import { gitFileBadgeChar, type GitFileSection } from "./git-file-status";
 
 /**
  * Letters the filter can select.

@@ -71,14 +71,17 @@ test.each([
 	new pool.DbReadTaskExecutionError("activity query failed"),
 	new pool.DbReadTaskTimeoutError("activity query timed out"),
 	new pool.WorkersUnavailableError("disabled"),
-])("Await's recent activity reports Worker error %s without running the query locally", async (error) => {
-	const worker = spyOn(pool, "runReadTask").mockRejectedValue(error);
-	const prepare = spyOn(sqlite, "prepare");
-	try {
-		await expect(getRecentSubagentToolActivity(generateId())).rejects.toBe(error);
-		expect(prepare).not.toHaveBeenCalled();
-	} finally {
-		prepare.mockRestore();
-		worker.mockRestore();
-	}
-});
+])(
+	"Await's recent activity reports Worker error %s without running the query locally",
+	async (error) => {
+		const worker = spyOn(pool, "runReadTask").mockRejectedValue(error);
+		const prepare = spyOn(sqlite, "prepare");
+		try {
+			await expect(getRecentSubagentToolActivity(generateId())).rejects.toBe(error);
+			expect(prepare).not.toHaveBeenCalled();
+		} finally {
+			prepare.mockRestore();
+			worker.mockRestore();
+		}
+	},
+);

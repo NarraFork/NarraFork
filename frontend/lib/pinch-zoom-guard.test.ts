@@ -183,12 +183,12 @@ describe("installPinchZoomGuard registration", () => {
 		const removed: Array<{ type: string; options: unknown }> = [];
 		const originalAdd = target.addEventListener.bind(target);
 		const originalRemove = target.removeEventListener.bind(target);
-		// biome-ignore lint/suspicious/noExplicitAny: test double over the DOM signature
+		// test double over the DOM signature
 		(target as any).addEventListener = (type: string, listener: any, options: any) => {
 			added.push({ type, options });
 			originalAdd(type, listener, options);
 		};
-		// biome-ignore lint/suspicious/noExplicitAny: test double over the DOM signature
+		// test double over the DOM signature
 		(target as any).removeEventListener = (type: string, listener: any, options: any) => {
 			removed.push({ type, options });
 			originalRemove(type, listener, options);

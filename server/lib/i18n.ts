@@ -1,11 +1,3 @@
-import { readQuery } from "../db/worker-read";
-/**
- * Unified backend i18n module.
- *
- * Provides a single source of truth for all server-side localised strings.
- * Messages are organised by namespace (e.g. "tool.*", "gateway.*").
- */
-
 import {
 	DEFAULT_LOCALE,
 	type Locale,
@@ -13,6 +5,13 @@ import {
 	normalizeLocale,
 	pickLocalizedValue,
 } from "@shared/i18n-locales";
+/**
+ * Unified backend i18n module.
+ *
+ * Provides a single source of truth for all server-side localised strings.
+ * Messages are organised by namespace (e.g. "tool.*", "gateway.*").
+ */
+import { readQuery } from "../db/worker-read";
 
 // ---------------------------------------------------------------------------
 // Core types
@@ -786,8 +785,7 @@ async function createUserPreferenceQueryDependencies() {
 }
 
 let userPreferenceQueryDependencies:
-	| ReturnType<typeof createUserPreferenceQueryDependencies>
-	| undefined;
+	ReturnType<typeof createUserPreferenceQueryDependencies> | undefined;
 
 function loadUserPreferenceQueryDependencies() {
 	userPreferenceQueryDependencies ??= createUserPreferenceQueryDependencies();

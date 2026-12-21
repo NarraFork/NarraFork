@@ -28,9 +28,8 @@ const { drainNarratorPurge } = await import("../narrator-purge");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { readEnvelopeBody } = await import("../narrator-body-writes");
 const { claimNarratorRuntime, isNarratorRuntimeBusy } = await import("../narrator-session-state");
-const { applyLocalRevertPlan, prepareLocalRevertAction } = await import(
-	"../revert-planner-local-access"
-);
+const { applyLocalRevertPlan, prepareLocalRevertAction } =
+	await import("../revert-planner-local-access");
 const { closeRevertBodyWorkers } = await import("../revert-selection-service");
 const { closeRevertManifestWorkers } = await import("../revert-transaction-worker");
 const { localBackend } = await import("../../lib/agent/execution/local-backend");

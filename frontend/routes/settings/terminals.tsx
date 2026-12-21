@@ -419,7 +419,7 @@ function TerminalStatusBadges({
 	term,
 	t,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	term: any;
 	t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
@@ -475,7 +475,7 @@ function TerminalRowActions({
 	onKill,
 	killPending,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	term: any;
 	t: (key: string, opts?: Record<string, unknown>) => string;
 	openTerminalId?: string | null;
@@ -537,7 +537,7 @@ function TerminalTable({
 	onKill,
 	killPending,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	terminals: any[];
 	t: (key: string, opts?: Record<string, unknown>) => string;
 	openTerminalId?: string | null;
@@ -566,7 +566,7 @@ function TerminalTable({
 						onChange={onToggleSelectAll}
 					/>
 				)}
-				{/* biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure */}
+				{/* dynamic JSON structure */}
 				{terminals.map((term: any) => (
 					<Card
 						key={term.id}
@@ -665,7 +665,7 @@ function TerminalTable({
 					</Table.Tr>
 				</Table.Thead>
 				<Table.Tbody>
-					{/* biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure */}
+					{/* dynamic JSON structure */}
 					{terminals.map((term: any) => (
 						<Table.Tr
 							key={term.id}
@@ -729,7 +729,7 @@ function TerminalTable({
 function ProcessList({
 	processes,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+	// dynamic JSON
 	processes?: any[];
 }) {
 	if (!processes || processes.length === 0) {

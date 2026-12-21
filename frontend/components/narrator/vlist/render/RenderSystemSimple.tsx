@@ -30,8 +30,8 @@ import {
 	type SystemSimpleData,
 } from "../measure/measure-system-simple";
 import type { MeasuredElement, PreparedFixedBlock } from "../prepared-block";
-import type { VListViewControls } from "../VListContentViewHost";
 import type { VListViewOwner } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { RenderHistoryFallback } from "./RenderHistoryFallback";
 

@@ -30,38 +30,37 @@ const TARGET = {
 };
 
 describe("commit preview navigation", () => {
-	test.each([
-		"/",
-		"/nf/",
-		"/proxy/7778/",
-	])("browser links add mount %s once without changing Router addresses or search", (base) => {
-		Object.defineProperty(globalThis, "document", {
-			configurable: true,
-			value: { baseURI: `https://example.test${base}` },
-		});
-		Object.defineProperty(globalThis, "location", {
-			configurable: true,
-			value: { href: `https://example.test${base}git/narrators/narrator/commits/${SHA}` },
-		});
-		resetAppBaseForTest();
-		for (const target of [TARGET]) {
-			for (const file of [undefined, "目录/new +#?% name.ts", "123", "[ 1, 2 ]"]) {
-				const internal = buildCommitPreviewHref(target, SHA, file);
-				const browser = buildCommitPreviewBrowserHref(target, SHA, file);
-				expect(internal.startsWith("/git/")).toBe(true);
-				expect(browser).toBe(`${base}windows${internal}`);
-				expect(buildCommitPreviewBrowserHref(target, SHA, file, "page")).toBe(
-					`${base}${internal.slice(1)}`,
-				);
-				expect(buildCommitPreviewBrowserHref(target, SHA, file, "window")).toBe(browser);
-				const url = new URL(browser, "https://example.test");
-				expect(validateCommitPreviewSearch(defaultParseSearch(url.search))).toEqual({
-					file,
-					workspaceKey: target.workspaceKey,
-				});
+	test.each(["/", "/nf/", "/proxy/7778/"])(
+		"browser links add mount %s once without changing Router addresses or search",
+		(base) => {
+			Object.defineProperty(globalThis, "document", {
+				configurable: true,
+				value: { baseURI: `https://example.test${base}` },
+			});
+			Object.defineProperty(globalThis, "location", {
+				configurable: true,
+				value: { href: `https://example.test${base}git/narrators/narrator/commits/${SHA}` },
+			});
+			resetAppBaseForTest();
+			for (const target of [TARGET]) {
+				for (const file of [undefined, "目录/new +#?% name.ts", "123", "[ 1, 2 ]"]) {
+					const internal = buildCommitPreviewHref(target, SHA, file);
+					const browser = buildCommitPreviewBrowserHref(target, SHA, file);
+					expect(internal.startsWith("/git/")).toBe(true);
+					expect(browser).toBe(`${base}windows${internal}`);
+					expect(buildCommitPreviewBrowserHref(target, SHA, file, "page")).toBe(
+						`${base}${internal.slice(1)}`,
+					);
+					expect(buildCommitPreviewBrowserHref(target, SHA, file, "window")).toBe(browser);
+					const url = new URL(browser, "https://example.test");
+					expect(validateCommitPreviewSearch(defaultParseSearch(url.search))).toEqual({
+						file,
+						workspaceKey: target.workspaceKey,
+					});
+				}
 			}
-		}
-	});
+		},
+	);
 	test("explicit window URLs retain their owner, exact search and parent workspace pin", () => {
 		for (const target of [TARGET]) {
 			for (const file of [undefined, "123", "目录/new +#?% name.ts"]) {
@@ -102,15 +101,10 @@ describe("commit preview navigation", () => {
 		}
 	});
 
-	test.each([
-		"HEAD",
-		"--help",
-		"a".repeat(39),
-		"a".repeat(41),
-		"g".repeat(40),
-		"a".repeat(65),
-	])("rejects non-full commit names: %s", (sha) =>
-		expect(() => buildCommitPreviewHref(TARGET, sha)).toThrow("full commit SHA"));
+	test.each(["HEAD", "--help", "a".repeat(39), "a".repeat(41), "g".repeat(40), "a".repeat(65)])(
+		"rejects non-full commit names: %s",
+		(sha) => expect(() => buildCommitPreviewHref(TARGET, sha)).toThrow("full commit SHA"),
+	);
 
 	test("search parsing is bounded and never accepts URL-supplied authority", () => {
 		expect(

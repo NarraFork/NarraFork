@@ -45,9 +45,9 @@ import { getRemoteGitStatusQueryKey } from "./remote-git-service";
 import {
 	CHANGE_SOURCE_SAFETY_POLL_MS,
 	hasTrackedFilesUnderWatcherExcludes,
+	workspaceChangeSource,
 	type WorkspaceChangeSourceLike,
 	type WorkspaceChangeSubscription,
-	workspaceChangeSource,
 } from "./workspace-change-source";
 
 export const WATCH_INTERVAL_MS = 3000;

@@ -25,12 +25,12 @@ import { getCategory, getCategoryColor, getSummary } from "../tool-call/tool-dis
 import type { MeasuredCollapsibleTrace, MeasuredTraceRow } from "./measure/measure-tool-run";
 import type { RenderLod } from "./prepared-block";
 import {
-	type BuiltPretextDocumentLayout,
 	buildPretextDocumentLayout,
+	type BuiltPretextDocumentLayout,
 } from "./pretext-document-layout";
 import { measureElement } from "./registry";
-import type { ContentTargetResolver } from "./render/RenderToolCall";
 import { renderElement, resolveRenderExtra } from "./render-registry";
+import type { ContentTargetResolver } from "./render/RenderToolCall";
 import { renderLabelsForKind, useVListLabels } from "./useVListLabels";
 
 const i18n = i18next.createInstance();

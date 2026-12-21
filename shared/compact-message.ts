@@ -7,11 +7,7 @@ export type CompactMessageStatus = "compacting" | "compacted" | "failed";
 export type CompactAttemptStatus = "running" | "completed" | "failed";
 export type CompactMessageMode = "blocking" | "background";
 export type CompactMessageTrigger =
-	| "manual"
-	| "background"
-	| "context_overflow"
-	| "reasoning_only"
-	| "retry";
+	"manual" | "background" | "context_overflow" | "reasoning_only" | "retry";
 
 export interface CompactAttempt {
 	attempt: number;

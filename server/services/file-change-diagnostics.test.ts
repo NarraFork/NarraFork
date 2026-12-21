@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-	FileChangeDiagnostics,
 	fileChangeDiagnosticMetadata,
+	FileChangeDiagnostics,
 	fileChangeDiagnosticSuffix,
 	getFileChangeDiagnostics,
 } from "./file-change-diagnostics";

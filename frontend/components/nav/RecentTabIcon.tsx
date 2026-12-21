@@ -10,8 +10,8 @@ import {
 	IconUsersGroup,
 } from "@tabler/icons-react";
 import type { ReactNode } from "react";
-import { NarratorStatusIcon } from "./NarratorStatusIcon";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
+import { NarratorStatusIcon } from "./NarratorStatusIcon";
 
 type RecentTabIconSource = Pick<
 	RecentTab,

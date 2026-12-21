@@ -31,10 +31,11 @@ import { isOutlinePlanApproval, OutlinePlanApproval } from "../../outline/plan/O
 import { DiffView } from "../diff/DiffView";
 import { MESSAGE_SELECTION_IGNORE_ATTR } from "../message/MessageSelectionCtx";
 import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuestionBanner";
+import type { AttentionDecisionEvents } from "../question/GlobalQuestionInbox";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { type PermButton, PermButtonBar } from "./PermButtonBar";
-import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
 import { usePermissionTextareaStyle } from "./permission-textarea-typography";
+import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
 
 const noop = () => {};
 
@@ -190,9 +191,11 @@ export function InlinePermission({
 	onQuestionDefer,
 	onPlanReflect,
 	onPlanPreviewChange,
+	attention,
 }: {
 	permission: PendingPermission;
 	readOnly?: boolean;
+	attention?: AttentionDecisionEvents;
 	onDecision?: (
 		requestId: string,
 		decision: "allow" | "deny",
@@ -310,7 +313,13 @@ export function InlinePermission({
 	// An outline session's plan (outline P2 PR 8): its own approval, against the diff from the
 	// previous version, with the three choices.
 	if (isOutlinePlanApproval(permission)) {
-		return <OutlinePlanApproval permission={permission} readOnly={effectiveReadOnly} />;
+		return (
+			<OutlinePlanApproval
+				permission={permission}
+				readOnly={effectiveReadOnly}
+				attention={attention}
+			/>
+		);
 	}
 	if (permission.toolName === "AskUserQuestion" && askQuestions.length > 0) {
 		return (
@@ -460,7 +469,8 @@ export function InlinePermission({
 					c="dimmed"
 					mb={4}
 					style={
-						permission.toolName === "RemoveWorktree"
+						permission.toolName === "RemoveWorktree" ||
+						(permission.toolName === "Team" && permission.inputJson?.action === "cleanup")
 							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
 							: undefined
 					}
@@ -475,6 +485,8 @@ export function InlinePermission({
 				value={feedback}
 				onChange={(e) => setFeedback(e.currentTarget.value)}
 				onKeyDown={(e) => {
+					// In a decision round only an explicit action may decide and advance the card.
+					if (attention) return;
 					// Enter in feedback textarea → deny with feedback
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && feedback.trim()) {
 						e.preventDefault();

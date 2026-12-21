@@ -6,8 +6,8 @@ import {
 	diffTokenHunks,
 	type Hunk,
 	hunksToDelta,
-	MAX_EDIT_TOKENS,
 	mapOffset,
+	MAX_EDIT_TOKENS,
 	merge3,
 	simpleDiff,
 } from "../text-merge";
@@ -195,19 +195,7 @@ describe("surrogate pairs", () => {
 	});
 
 	test("random edits of emoji-heavy text: no hunk or patch cuts a character", () => {
-		const alphabet = [
-			"a",
-			" ",
-			"中",
-			"😀",
-			"😃",
-			"🔴",
-			"🟢",
-			"👨‍👩‍👧",
-			"\u{10000}",
-			"\u{10400}",
-			"́",
-		];
+		const alphabet = ["a", " ", "中", "😀", "😃", "🔴", "🟢", "👨‍👩‍👧", "\u{10000}", "\u{10400}", "́"];
 		const r = rng(2026);
 		const gen = (n: number) =>
 			Array.from({ length: n }, () => alphabet[Math.floor(r() * alphabet.length)]).join("");

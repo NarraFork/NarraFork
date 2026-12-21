@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { chatKeys } from "../../hooks/useChat";
 import { api } from "../../lib/api";
-import { type ChatMessage, chatApi } from "../../lib/api/chat";
+import { chatApi, type ChatMessage } from "../../lib/api/chat";
 
 let currentListProps: {
 	suspended?: boolean;

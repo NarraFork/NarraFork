@@ -190,60 +190,61 @@ async function render(withSettings = false) {
 }
 
 describe("global maintenance indication", () => {
-	test.each([
-		"admin",
-		"user",
-	] as const)("%s does not poll in idle or maintenance", async (userRole) => {
-		role = userRole;
-		notice.phase = "idle";
-		await render();
-		expect(calls).toBe(1);
-		await act(async () => {
-			await Bun.sleep(2_100);
-		});
-		expect(calls).toBe(1);
-		notice = { phase: "preparing", shutdownRequested: false };
-		await act(async () => {
-			for (const listener of wsListeners) listener({ type: "system_lifecycle_changed" });
-			await Bun.sleep(150);
-		});
-		await flush();
-		expect(calls).toBe(2);
-		expect(container.textContent).toContain("systemMaintenancePreparing");
-		await act(async () => {
-			await Bun.sleep(2_100);
-		});
-		expect(calls).toBe(2);
-		expect(userRole === "admin" ? noticeCalls : detailCalls).toBe(0);
-	}, 10_000);
+	test.each(["admin", "user"] as const)(
+		"%s does not poll in idle or maintenance",
+		async (userRole) => {
+			role = userRole;
+			notice.phase = "idle";
+			await render();
+			expect(calls).toBe(1);
+			await act(async () => {
+				await Bun.sleep(2_100);
+			});
+			expect(calls).toBe(1);
+			notice = { phase: "preparing", shutdownRequested: false };
+			await act(async () => {
+				for (const listener of wsListeners) listener({ type: "system_lifecycle_changed" });
+				await Bun.sleep(150);
+			});
+			await flush();
+			expect(calls).toBe(2);
+			expect(container.textContent).toContain("systemMaintenancePreparing");
+			await act(async () => {
+				await Bun.sleep(2_100);
+			});
+			expect(calls).toBe(2);
+			expect(userRole === "admin" ? noticeCalls : detailCalls).toBe(0);
+		},
+		10_000,
+	);
 
-	test.each([
-		"admin",
-		"user",
-	] as const)("%s push supersedes a stale initial HTTP response", async (userRole) => {
-		role = userRole;
-		notice.phase = "idle";
-		const stale = detailedStatus();
-		let resolveInitial!: (status: SystemLifecycleStatus) => void;
-		pendingInitialResponse = new Promise((resolve) => {
-			resolveInitial = resolve;
-		});
-		await render();
-		expect(calls).toBe(1);
-		notice.phase = "prepared";
-		await act(async () => {
-			for (const listener of wsListeners) listener({ type: "system_lifecycle_changed" });
-			await Bun.sleep(150);
-		});
-		await flush();
-		expect(calls).toBe(2);
-		expect(container.textContent).toContain("systemMaintenancePaused");
-		await act(async () => {
-			resolveInitial(stale);
-		});
-		await flush();
-		expect(container.textContent).toContain("systemMaintenancePaused");
-	});
+	test.each(["admin", "user"] as const)(
+		"%s push supersedes a stale initial HTTP response",
+		async (userRole) => {
+			role = userRole;
+			notice.phase = "idle";
+			const stale = detailedStatus();
+			let resolveInitial!: (status: SystemLifecycleStatus) => void;
+			pendingInitialResponse = new Promise((resolve) => {
+				resolveInitial = resolve;
+			});
+			await render();
+			expect(calls).toBe(1);
+			notice.phase = "prepared";
+			await act(async () => {
+				for (const listener of wsListeners) listener({ type: "system_lifecycle_changed" });
+				await Bun.sleep(150);
+			});
+			await flush();
+			expect(calls).toBe(2);
+			expect(container.textContent).toContain("systemMaintenancePaused");
+			await act(async () => {
+				resolveInitial(stale);
+			});
+			await flush();
+			expect(container.textContent).toContain("systemMaintenancePaused");
+		},
+	);
 
 	test("badge and settings share one subscription and coalesce push bursts", async () => {
 		notice.phase = "preparing";
@@ -265,21 +266,21 @@ describe("global maintenance indication", () => {
 		expect(container.textContent).toContain("systemMaintenancePaused");
 	});
 
-	test.each([
-		false,
-		true,
-	])("connection reconciles missed transitions (reconnect=%s)", async (reconnect) => {
-		await render();
-		const before = detailCalls;
-		notice.phase = "idle";
-		await act(async () => {
-			for (const callback of connections) callback(true, reconnect);
-			await Bun.sleep(150);
-		});
-		await flush();
-		expect(detailCalls).toBe(before + 1);
-		expect(container.querySelector("button")).toBeNull();
-	});
+	test.each([false, true])(
+		"connection reconciles missed transitions (reconnect=%s)",
+		async (reconnect) => {
+			await render();
+			const before = detailCalls;
+			notice.phase = "idle";
+			await act(async () => {
+				for (const callback of connections) callback(true, reconnect);
+				await Bun.sleep(150);
+			});
+			await flush();
+			expect(detailCalls).toBe(before + 1);
+			expect(container.querySelector("button")).toBeNull();
+		},
+	);
 
 	test("reconnection releases the shutdown fetch guard after server restart", async () => {
 		notice = { phase: "shutting_down", shutdownRequested: true };

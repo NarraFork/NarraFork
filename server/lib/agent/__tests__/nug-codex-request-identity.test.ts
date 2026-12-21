@@ -51,7 +51,7 @@ async function capture(identity: {
 			status: 200,
 			headers: { "content-type": "text/event-stream" },
 		});
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 	const params: ChatParams = {
 		...identity,

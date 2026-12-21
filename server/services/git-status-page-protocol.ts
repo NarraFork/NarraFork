@@ -13,7 +13,6 @@ import type {
 	GitStatusPageStatsResult,
 	GitStatusPageValidation,
 } from "../../shared/git-status-page";
-
 import { normalizePathForOS } from "../lib/platform-path";
 
 export const GIT_STATUS_PAGE_RAW_MAX_CHARS = 1024 * 1024 + 1;
@@ -62,8 +61,7 @@ export interface GitStatusPageRawResult {
 }
 
 export type GitStatusPageSourceDescriptor =
-	| { kind: "local"; cwd: string }
-	| { kind: "remote"; identity: string };
+	{ kind: "local"; cwd: string } | { kind: "remote"; identity: string };
 
 export type GitStatusPageSource =
 	| { kind: "local"; cwd: string }

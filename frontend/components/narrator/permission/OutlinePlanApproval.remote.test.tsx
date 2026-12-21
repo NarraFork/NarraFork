@@ -211,17 +211,17 @@ function expectDecision(action: "draft" | "lock" | "return") {
 	});
 }
 
-test.each([
-	"draft",
-	"return",
-] as const)("remote %s approval retains seenSeq and never reads outline data", async (action) => {
-	await render();
-	expectNoOutlineEntrypoints();
-	expect(requests).toHaveLength(0);
-	await click(en.outlinePlan[action]);
-	expectDecision(action);
-	expectNoOutlineEntrypoints();
-});
+test.each(["draft", "return"] as const)(
+	"remote %s approval retains seenSeq and never reads outline data",
+	async (action) => {
+		await render();
+		expectNoOutlineEntrypoints();
+		expect(requests).toHaveLength(0);
+		await click(en.outlinePlan[action]);
+		expectDecision(action);
+		expectNoOutlineEntrypoints();
+	},
+);
 test("opening and confirming a remote lock preserves approval without delegate discovery", async () => {
 	await render();
 	await click(en.outlinePlan.lock);

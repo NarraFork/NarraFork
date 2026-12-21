@@ -634,17 +634,15 @@ export class GeminiProvider implements ProviderAdapter {
 				history.push({
 					role: "user",
 					parts: [
-						...turn.results.map(
-							(result): GeminiPart => ({
-								functionResponse: {
-									name: result.name,
-									response: {
-										...(result.isError ? { error: result.text } : { output: result.text }),
-										...(result.media?.length ? { toolCallId: result.wireId } : {}),
-									},
+						...turn.results.map((result): GeminiPart => ({
+							functionResponse: {
+								name: result.name,
+								response: {
+									...(result.isError ? { error: result.text } : { output: result.text }),
+									...(result.media?.length ? { toolCallId: result.wireId } : {}),
 								},
-							}),
-						),
+							},
+						})),
 						...turn.results.flatMap((result) =>
 							(result.media ?? []).flatMap((media) => [
 								{

@@ -18,10 +18,7 @@ import { pluginManager } from "./plugin-manager";
 
 export type IntegrationAttentionSeverity = "info" | "warning" | "critical";
 export type IntegrationAttentionTarget =
-	| "/settings/connected-apps"
-	| "/settings/devices"
-	| "/settings/oauth-apps"
-	| "/settings/plugins";
+	"/settings/connected-apps" | "/settings/devices" | "/settings/oauth-apps" | "/settings/plugins";
 
 export interface IntegrationAttentionItem {
 	id: string;

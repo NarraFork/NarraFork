@@ -17,12 +17,7 @@ export const INTEGRATION_AUDIT_METADATA_MAX_BYTES = 4 * 1024;
 export const INTEGRATION_AUDIT_MAX_PAGE_SIZE = 100;
 
 export type IntegrationAuditOutcome =
-	| "allowed"
-	| "denied"
-	| "succeeded"
-	| "failed"
-	| "revoked"
-	| "overflow";
+	"allowed" | "denied" | "succeeded" | "failed" | "revoked" | "overflow";
 
 export interface RecordIntegrationAuditInput {
 	principal: PrincipalRef;

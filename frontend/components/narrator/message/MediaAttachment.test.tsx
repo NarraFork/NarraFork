@@ -112,50 +112,52 @@ const cases = [
 ] as const;
 
 describe("explicit authenticated media preview", () => {
-	test.each(
-		cases,
-	)("mounting and remounting %s stays idle at a stable height", async (type, height) => {
-		const attachment = <MediaAttachment narratorId="panel" block={media(type)} />;
-		await render(attachment);
-		expect(container.querySelector("button")?.textContent).toBe(en.mediaPreviewLoad);
-		expect(container.querySelector("button")?.parentElement?.parentElement?.style.height).toBe(
-			`${height}px`,
-		);
-		expect(container.querySelector("audio, video, [role=status]")).toBeNull();
-		await render(null);
-		await render(attachment);
-		expect(requests).toHaveLength(0);
-		expect(created).not.toHaveBeenCalled();
-	});
+	test.each(cases)(
+		"mounting and remounting %s stays idle at a stable height",
+		async (type, height) => {
+			const attachment = <MediaAttachment narratorId="panel" block={media(type)} />;
+			await render(attachment);
+			expect(container.querySelector("button")?.textContent).toBe(en.mediaPreviewLoad);
+			expect(container.querySelector("button")?.parentElement?.parentElement?.style.height).toBe(
+				`${height}px`,
+			);
+			expect(container.querySelector("audio, video, [role=status]")).toBeNull();
+			await render(null);
+			await render(attachment);
+			expect(requests).toHaveLength(0);
+			expect(created).not.toHaveBeenCalled();
+		},
+	);
 
-	test.each(
-		cases,
-	)("click loads %s once with auth and cross-owner context", async (type, height) => {
-		const pending = Promise.withResolvers<Response>();
-		response = () => pending.promise;
-		await render(<MediaAttachment narratorId="panel/id" block={media(type)} />);
-		await clickPreview();
-		expect(requests).toHaveLength(1);
-		expect(requests[0].url.pathname).toBe(`/api/uploads/original%2Fowner/media/${type}%2Fid`);
-		expect(requests[0].url.searchParams.get("referencingNarratorId")).toBe("panel/id");
-		expect(new Headers(requests[0].options?.headers).get("authorization")).toBe(
-			"Bearer test-token",
-		);
-		expect(container.querySelector("[role=status]")?.textContent).toBe(en.mediaPreviewLoading);
-		expect(container.querySelector("button")).toBeNull();
-		await act(async () => pending.resolve(new Response("media")));
-		const player = container.querySelector(type);
-		expect(player?.getAttribute("src")).toBe("blob:test-1");
-		expect(player?.hasAttribute("controls")).toBe(true);
-		expect(player?.parentElement?.style.height).toBe(`${height}px`);
-		await render(null);
-		expect(requests[0].options?.signal?.aborted).toBe(true);
-		expect(revoked).toHaveBeenCalledTimes(1);
-		expect(revoked).toHaveBeenCalledWith("blob:test-1");
-		await render(<MediaAttachment narratorId="panel/id" block={media(type)} />);
-		expect(requests).toHaveLength(1);
-		expect(container.querySelector("button")?.textContent).toBe(en.mediaPreviewLoad);
-	});
+	test.each(cases)(
+		"click loads %s once with auth and cross-owner context",
+		async (type, height) => {
+			const pending = Promise.withResolvers<Response>();
+			response = () => pending.promise;
+			await render(<MediaAttachment narratorId="panel/id" block={media(type)} />);
+			await clickPreview();
+			expect(requests).toHaveLength(1);
+			expect(requests[0].url.pathname).toBe(`/api/uploads/original%2Fowner/media/${type}%2Fid`);
+			expect(requests[0].url.searchParams.get("referencingNarratorId")).toBe("panel/id");
+			expect(new Headers(requests[0].options?.headers).get("authorization")).toBe(
+				"Bearer test-token",
+			);
+			expect(container.querySelector("[role=status]")?.textContent).toBe(en.mediaPreviewLoading);
+			expect(container.querySelector("button")).toBeNull();
+			await act(async () => pending.resolve(new Response("media")));
+			const player = container.querySelector(type);
+			expect(player?.getAttribute("src")).toBe("blob:test-1");
+			expect(player?.hasAttribute("controls")).toBe(true);
+			expect(player?.parentElement?.style.height).toBe(`${height}px`);
+			await render(null);
+			expect(requests[0].options?.signal?.aborted).toBe(true);
+			expect(revoked).toHaveBeenCalledTimes(1);
+			expect(revoked).toHaveBeenCalledWith("blob:test-1");
+			await render(<MediaAttachment narratorId="panel/id" block={media(type)} />);
+			expect(requests).toHaveLength(1);
+			expect(container.querySelector("button")?.textContent).toBe(en.mediaPreviewLoad);
+		},
+	);
 
 	test("owner-local requests omit referencing context and source replacement stays idle", async () => {
 		await render(

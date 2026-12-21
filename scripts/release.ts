@@ -116,7 +116,9 @@ if (!version) {
 	console.error("  --dry-run             Offline mirror intent; GitHub build/local validation");
 	console.error("  --preview             Online read-only mirror preview; no token needed");
 	console.error("  --upload-only         Mirror compatibility alias (no dist); GitHub uses dist");
-	console.error("  --include-full        Include full binaries in the mirror (default: patches only)");
+	console.error(
+		"  --include-full        Include full binaries in the mirror (default: patches only)",
+	);
 	console.error("  --index-only          GitHub read-only online repair; no dist/build required");
 	console.error("  --publish-index       With --index-only, explicitly write the metadata branch");
 	console.error("  --skip-build          GitHub local preview/legacy only: use existing dist");

@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import { and, asc, eq, gt, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, terminals } from "../db/schema";
 import { readQuery } from "../db/worker-read";
@@ -13,8 +13,8 @@ import { generateId } from "../lib/id";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import {
 	executorRouteChoice,
-	LocalExecutorRouteUnavailableError,
 	localExecutorEndpointFor,
+	LocalExecutorRouteUnavailableError,
 	recordExecutorFallback,
 } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
@@ -45,8 +45,8 @@ import { sendToTerminal } from "../websocket/terminal-ws";
 import { withTerminalSlot } from "./agent-resource-caps";
 import { getConnectedDeviceHello, isDeviceOnline } from "./device-connection-service";
 import {
-	DeviceScopeError,
 	deviceHasFeature,
+	DeviceScopeError,
 	requireAuthorizedDeviceForProject,
 } from "./device-service";
 import { recordExecutorCleanup, stopExecutorSession } from "./executor-session-cleanup";
@@ -60,6 +60,7 @@ import {
 	registerRestoredWatchAnchors,
 	suspendTerminalWatchesForShutdown,
 } from "./terminal-watch-service";
+import { withWorkspaceAdmission } from "./worktree-lifecycle-guard";
 import { assertLegacyRuntimeOwner } from "./worktree-resource-owner";
 
 /** Unowned terminals read per page, and pages walked, before a worktree removal. */
@@ -797,10 +798,8 @@ interface CreateTerminalOptions {
 }
 
 /** Spawn the PTY and record the terminal; the subagent cap is checked by `create`. */
-async function createTerminal(opts: CreateTerminalOptions) {
+async function createTerminal(opts: CreateTerminalOptions): Promise<typeof terminals.$inferSelect> {
 	assertLegacyRuntimeOwner(opts);
-	const cols = opts.cols ?? 80;
-	const rows = opts.rows ?? 24;
 	let cwd: string;
 	const projectId: string | null = null;
 	const narratorId: string | undefined = opts.narratorId;
@@ -865,6 +864,22 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		durableRemote = deviceHasFeature(capabilities, SESSION_DURABLE_FEATURE);
 	}
 
+	// Pin a local cwd from before PTY creation until the terminal row is committed. A
+	// retirement must see the in-flight admission or the row; it cannot miss both.
+	const open = () => spawnAndRecordTerminal(opts, cwd, deviceId, remoteShell, durableRemote);
+	return deviceId ? open() : withWorkspaceAdmission({ deviceId: "local", path: cwd }, open);
+}
+
+async function spawnAndRecordTerminal(
+	opts: CreateTerminalOptions,
+	cwd: string,
+	deviceId: string | undefined,
+	remoteShell: string | null,
+	durableRemote: boolean,
+) {
+	const cols = opts.cols ?? 80;
+	const rows = opts.rows ?? 24;
+	const narratorId = opts.narratorId;
 	// Remote terminals run on a device PTY. Local ones run in a session of the local
 	// executor (they outlive this process); without it, in a direct PTY (they don't).
 	// Routed before any side effect: a terminal set to run only there may be refused.
@@ -1409,26 +1424,44 @@ export const terminalService = {
 	 * is `onDelete: restrict`. Nothing here touches a shell that merely shares a parent
 	 * directory — the path check is containment, and the scan is bounded.
 	 */
-	async cleanupForWorktree(input: {
+	async terminalsForWorktree(input: {
 		worktreeResourceId?: string | null;
 		worktreePath?: string | null;
-	}): Promise<{ closedTerminals: number }> {
-		const matched: (typeof terminals.$inferSelect)[] = [];
+		signal?: AbortSignal;
+	}) {
+		const options = {
+			executionPolicy: "worker-required" as const,
+			signal: input.signal,
+			deadlineAt: Date.now() + 5000,
+			maxRows: WORKTREE_TERMINAL_SCAN_PAGE + 1,
+		};
+		const columns = { id: terminals.id, status: terminals.status };
+		const matched: Pick<typeof terminals.$inferSelect, "id" | "status">[] = [];
 		if (input.worktreeResourceId) {
-			matched.push(
-				...(await readQuery(
-					db.query.terminals.findMany({
-						where: eq(terminals.worktreeResourceId, input.worktreeResourceId),
-					}),
-					{ executionPolicy: "worker-required" },
-				)),
+			const linked = await readQuery(
+				db
+					.select({ ...columns, deviceId: terminals.deviceId })
+					.from(terminals)
+					.where(eq(terminals.worktreeResourceId, input.worktreeResourceId))
+					.limit(WORKTREE_TERMINAL_SCAN_PAGE + 1),
+				options,
 			);
+			// Resource metadata is normally exited; the legacy runtime cannot stop it. Never
+			// discard a live or foreign-device shell to satisfy the owner's RESTRICT FK.
+			if (
+				linked.some((row) => row.status === "running" || (row.deviceId && row.deviceId !== "local"))
+			)
+				throw new AppError(
+					"The worktree still has a terminal that cannot be closed locally.",
+					409,
+					"WORKTREE_REMOVAL_RESOURCE_IN_USE",
+				);
+			matched.push(...linked);
 		}
-		const path = input.worktreePath ?? null;
+		const path = input.worktreePath;
 		if (path) {
-			// Containment is checked in JS (path semantics), so every unowned terminal has to be
-			// seen. Walk them in id order; a scan that cannot finish fails the retirement rather
-			// than leaving a shell running inside a removed checkout.
+			// A terminal on another device does not occupy this checkout even if cwd strings
+			// coincide. Scan all local candidates, not just the first page of unrelated rows.
 			let after: string | null = null;
 			for (let page = 0; ; page++) {
 				if (page >= WORKTREE_TERMINAL_SCAN_MAX_PAGES)
@@ -1437,39 +1470,60 @@ export const terminalService = {
 						409,
 						"WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE",
 					);
-				const owned: (typeof terminals.$inferSelect)[] = await readQuery(
-					db
-						.select()
-						.from(terminals)
-						.where(
-							and(
-								isNull(terminals.worktreeResourceId),
-								after === null ? undefined : gt(terminals.id, after),
-							),
-						)
-						.orderBy(asc(terminals.id))
-						.limit(WORKTREE_TERMINAL_SCAN_PAGE),
-					{ executionPolicy: "worker-required", maxRows: WORKTREE_TERMINAL_SCAN_PAGE },
-				);
+				const owned: Pick<typeof terminals.$inferSelect, "id" | "status" | "cwd">[] =
+					await readQuery(
+						db
+							.select({ ...columns, cwd: terminals.cwd })
+							.from(terminals)
+							.where(
+								and(
+									isNull(terminals.worktreeResourceId),
+									or(isNull(terminals.deviceId), eq(terminals.deviceId, "local")),
+									after === null ? undefined : gt(terminals.id, after),
+								),
+							)
+							.orderBy(asc(terminals.id))
+							.limit(WORKTREE_TERMINAL_SCAN_PAGE),
+						options,
+					);
 				for (const terminal of owned) {
 					if (terminal.cwd && localPathSemantics.contains(path, terminal.cwd))
-						matched.push(terminal);
+						matched.push({ id: terminal.id, status: terminal.status });
 				}
-				if (owned.length < WORKTREE_TERMINAL_SCAN_PAGE) break;
+				if (
+					owned.length < WORKTREE_TERMINAL_SCAN_PAGE ||
+					matched.length > WORKTREE_TERMINAL_SCAN_PAGE
+				)
+					break;
 				after = owned[owned.length - 1].id;
 			}
 		}
-		const ids = [...new Set(matched.map((terminal) => terminal.id))];
+		if (matched.length > WORKTREE_TERMINAL_SCAN_PAGE)
+			throw new AppError(
+				"Too many terminals are linked to this worktree.",
+				409,
+				"WORKTREE_REMOVAL_INVENTORY_LIMIT",
+			);
+		return matched;
+	},
+
+	async cleanupForWorktree(input: {
+		worktreeResourceId?: string | null;
+		worktreePath?: string | null;
+		expectedTerminals?: number;
+	}): Promise<{ closedTerminals: number }> {
+		const matched = await this.terminalsForWorktree(input);
+		if (input.expectedTerminals !== undefined && input.expectedTerminals !== matched.length)
+			throw new AppError(
+				"Worktree terminals changed; preview again.",
+				409,
+				"WORKTREE_REMOVAL_CHANGED",
+			);
 		for (const terminal of matched) {
-			if (terminal.status !== "running") continue;
-			try {
-				await this.kill(terminal.id);
-			} catch {
-				// best effort: a dead runtime must not keep the row alive
-			}
+			if (terminal.status === "running") await this.kill(terminal.id);
 		}
-		for (const id of ids) await db.delete(terminals).where(eq(terminals.id, id));
-		return { closedTerminals: ids.length };
+		for (const { id } of matched) await db.delete(terminals).where(eq(terminals.id, id));
+		return { closedTerminals: matched.length };
 	},
 
 	/**

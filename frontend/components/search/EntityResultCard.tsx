@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import type { EntitySearchResult } from "../../lib/api";
 import { formatSmartTime } from "../../lib/format";
 import { highlightSearchText } from "../../lib/search-utils";
-import classes from "./Search.module.css";
 import { SearchResultFrame } from "./SearchResultFrame";
+import classes from "./Search.module.css";
 
 const linkStyle = { textDecoration: "none", color: "inherit", display: "block" } as const;
 const MAX_SNIPPET_CHARS = 2_000;

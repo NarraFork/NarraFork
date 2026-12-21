@@ -3,8 +3,8 @@ import { AuthorizationEvaluator } from "@server/lib/integrations/kernel/authoriz
 import { CapabilityCatalog } from "@server/lib/integrations/kernel/catalog";
 import {
 	type AuthorizationEvaluationInput,
-	BOUND_SCOPES_MAX_ITEMS,
 	bindExecutionContext,
+	BOUND_SCOPES_MAX_ITEMS,
 	executionContextSchema,
 	wireExecutionContextSchema,
 } from "@server/lib/integrations/kernel/types";

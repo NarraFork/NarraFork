@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { type SafeSpawnOptions, type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { safeSpawn, type SafeSpawnOptions, type SafeSpawnResult } from "../lib/spawn";
 
 export type SocketLiveness = "alive" | "dead" | "unknown";
 export const DTACH_SNAPSHOT_TIMEOUT_MS = 2_000;

@@ -36,9 +36,9 @@ import {
 	WORKTREE_LIST_MAX_ENTRIES,
 	WORKTREE_MAX_ENTRIES,
 	WORKTREE_MAX_OUTPUT_BYTES,
+	worktreeDirectoryName,
 	type WorktreeServicePorts,
 	type WorktreeTarget,
-	worktreeDirectoryName,
 } from "./narrator-worktree-service";
 
 let temporary: string;

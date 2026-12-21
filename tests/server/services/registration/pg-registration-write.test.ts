@@ -55,9 +55,8 @@ const realDbModule = { ...(await import("../../../../server/db")) };
 mock.module("../../../../server/db", () => ({ db: sqliteDb, sqlite }));
 
 const { registerUser } = await import("../../../../server/lib/auth");
-const { setRegistrationAccountStore } = await import(
-	"../../../../server/services/registration/store"
-);
+const { setRegistrationAccountStore } =
+	await import("../../../../server/services/registration/store");
 const { settings } = await import("../../../../server/lib/settings");
 
 afterAll(() => {

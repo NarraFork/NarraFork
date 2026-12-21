@@ -128,12 +128,6 @@ const SCHEDULE_TOOLS = new Set(["ScheduledTask"]);
 const SKILL_TOOLS = new Set(["Skill"]);
 const BROWSER_TOOLS = new Set(["Browser"]);
 /**
- * The draw.io canvas tool shares the browser card's shape (an action verb plus a
- * small subject), so it reuses that category rather than introducing a new one
- * that would need its own colour, icon and layout measurement.
- */
-const DRAWIO_TOOLS = new Set(["Drawio"]);
-/**
  * ContextAsk reads another subagent's persisted context through the summary
  * model. Its input (`id` + `questions[]`) overlaps with neither Send's message
  * nor AskUserQuestion's option cards, so the generic JSON dump made a collapsed
@@ -180,7 +174,6 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (SCHEDULE_TOOLS.has(name)) return "schedule";
 	if (SKILL_TOOLS.has(name)) return "skill";
 	if (BROWSER_TOOLS.has(name)) return "browser";
-	if (DRAWIO_TOOLS.has(name)) return "browser";
 	if (KNOWLEDGE_TOOLS.has(name)) return "knowledge";
 	if (OUTLINE_TOOLS.has(name)) return "outline";
 	if (CONTEXT_ASK_TOOLS.has(name)) return "contextAsk";
@@ -251,12 +244,12 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		// does, and the glyph disambiguates.
 		case "transfer":
 			return "blue";
+		// Same indigo: these fetch information from another session / auxiliary model
+		// rather than mutating files or talking to the user. Send/ask's blue stays
+		// with the communication pair.
 		case "taskOutput":
 		case "await":
 		case "watch":
-		// Same indigo: both fetch information from another session / auxiliary model
-		// rather than mutating files or talking to the user. Send/ask's blue stays
-		// with the communication pair.
 		case "contextAsk":
 			return "indigo";
 		case "agent":
@@ -331,8 +324,8 @@ import {
 import { readLeafText } from "@shared/pretext-layout/tool-io-projection";
 import {
 	hasSubagentToolInputSummary,
-	type SubagentToolInputSummary,
 	subagentSummaryToPartialInput,
+	type SubagentToolInputSummary,
 } from "@shared/subagent-tool-summary";
 import {
 	TEAM_TOOL_ITEM_ACTIONS,
@@ -518,12 +511,12 @@ export function getSummary(
 		(input as Record<string, unknown>)._streamingChars != null
 	) {
 		const fields = (input as Record<string, unknown>)._streamingFields as
-			| Record<string, string>
-			| undefined;
+			Record<string, string> | undefined;
 		const filePath = (input as Record<string, unknown>)._streamingFilePath as string | undefined;
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {
-			const parts = [fields.subagent_type, fields.description].filter(Boolean);
+			if (fields.update) return `update: ${short(fields.update, 80)}`;
+			const parts = [fields.template || fields.subagent_type, fields.description].filter(Boolean);
 			if (parts.length > 0) return parts.join(": ");
 		}
 		if (toolName === "Edit") {
@@ -640,9 +633,11 @@ export function getSummary(
 			return taskId ? `Check ${taskId}` : "Check task output";
 		}
 		case "agent": {
+			const update = extractField(input, "update");
+			if (update) return `update: ${short(update, 80)}`;
 			const parts = [
-				extractField(input, "subagent_type"),
-				extractField(input, "description"),
+				extractField(input, "template") || extractField(input, "subagent_type"),
+				extractField(input, "description") || short(extractField(input, "task") || "", 80),
 			].filter(Boolean);
 			return parts.length > 0 ? parts.join(": ") : toolName;
 		}
@@ -775,14 +770,6 @@ export function getSummary(
 			const selector = extractField(input, "selector");
 			if (url) return `${action || "Browser"}: ${short(url, 45)}`;
 			if (selector) return `${action || "Browser"}: ${short(selector, 40)}`;
-			// Drawio shares this category but names a canvas, not a URL/selector.
-			if (DRAWIO_TOOLS.has(toolName)) {
-				const title = extractField(input, "title");
-				const canvas = extractField(input, "session_id");
-				if (title) return `${action}: ${short(title, 45)}`;
-				if (canvas) return `${action}: ${short(canvas, 20)}`;
-				return action;
-			}
 			return action || "Browser";
 		}
 		case "knowledge":

@@ -463,7 +463,7 @@ function BrowserPreviewSurface({
 				</Group>
 			) : blobUrl ? (
 				<>
-					{/* biome-ignore lint/a11y/useKeyWithClickEvents: interactive remote browser canvas */}
+					{/* interactive remote browser canvas */}
 					<img
 						ref={imgRef}
 						src={blobUrl}
@@ -540,7 +540,7 @@ function BrowserSessionCard({
 
 	// Auto-refresh when visual change event fires for this session.
 	// Keyed on `seq` so consecutive changes to the same session each re-run.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: seq intentionally re-triggers refresh for repeated changes to the same session
+	// seq intentionally re-triggers refresh for repeated changes to the same session
 	useEffect(() => {
 		if (visualChange?.sessionId === session.id && !localInteractionPendingRef.current) {
 			setScreenshotKey((key) => key + 1);

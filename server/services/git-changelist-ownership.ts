@@ -1,5 +1,3 @@
-import { diffArrays } from "diff";
-
 /** Text only. The reader must reject non-reversible decoding and Git clean filters first. */
 export interface TextOwnershipLimits {
 	maxBytes?: number;
@@ -88,7 +86,6 @@ export class TextOwnershipError extends Error {
 }
 
 interface Budget {
-	deadline: number;
 	maxBytes: number;
 	maxLines: number;
 	maxEditLength: number;
@@ -125,7 +122,8 @@ interface Attribution {
 
 const HARD_MAX_BYTES = 2 * 1024 * 1024;
 const HARD_MAX_LINES = 100_000;
-const HARD_TIMEOUT_MS = 500;
+export const TEXT_DIFF_TIMEOUT_MS = 500;
+export const TEXT_DIFF_MAX_EDITS = 20_000;
 
 function boundedLimit(value: number | undefined, hardLimit: number): number {
 	return value !== undefined && Number.isFinite(value)
@@ -134,12 +132,11 @@ function boundedLimit(value: number | undefined, hardLimit: number): number {
 }
 
 function budgetFor(limits: TextOwnershipLimits = {}): Budget {
-	const deadline = performance.now() + boundedLimit(limits.timeoutMs, HARD_TIMEOUT_MS);
+	const deadline = performance.now() + boundedLimit(limits.timeoutMs, TEXT_DIFF_TIMEOUT_MS);
 	return {
-		deadline,
 		maxBytes: boundedLimit(limits.maxBytes, HARD_MAX_BYTES),
 		maxLines: boundedLimit(limits.maxLines, HARD_MAX_LINES),
-		maxEditLength: boundedLimit(limits.maxEditLength, 20_000),
+		maxEditLength: boundedLimit(limits.maxEditLength, TEXT_DIFF_MAX_EDITS),
 		check() {
 			if (performance.now() >= deadline) {
 				throw new TextOwnershipError("diffBudgetExceeded", "Text ownership deadline exceeded");
@@ -395,10 +392,15 @@ function exactEdits(before: string[], after: string[], budget: Budget): Edit[] {
 	for (const [anchorOld, anchorNew] of anchors) {
 		budget.check();
 		if (oldAt < anchorOld || newAt < anchorNew) {
-			const changes = diffArrays(before.slice(oldAt, anchorOld), after.slice(newAt, anchorNew), {
-				maxEditLength: remainingEdits,
-				timeout: Math.max(1, Math.floor(budget.deadline - performance.now())),
-			});
+			// One external process watchdog covers the entire file, not each gap.
+			// Keep cooperative checks so expired work never starts another search.
+			const changes = Bun.diff.arrays(
+				before.slice(oldAt, anchorOld),
+				after.slice(newAt, anchorNew),
+				{
+					maxEditLength: remainingEdits,
+				},
+			);
 			budget.check();
 			if (!changes) {
 				throw new TextOwnershipError(
@@ -411,13 +413,13 @@ function exactEdits(before: string[], after: string[], budget: Budget): Edit[] {
 				if (!change.added && !change.removed) {
 					if (current) edits.push(current);
 					current = undefined;
-					oldAt += change.value.length;
-					newAt += change.value.length;
+					oldAt += change.count;
+					newAt += change.count;
 				} else {
-					remainingEdits -= change.value.length;
+					remainingEdits -= change.count;
 					current ??= { oldStart: oldAt, oldEnd: oldAt, newStart: newAt, newEnd: newAt };
-					if (change.removed) oldAt += change.value.length;
-					else newAt += change.value.length;
+					if (change.removed) oldAt += change.count;
+					else newAt += change.count;
 					current.oldEnd = oldAt;
 					current.newEnd = newAt;
 				}

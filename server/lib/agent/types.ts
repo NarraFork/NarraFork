@@ -1,8 +1,8 @@
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
-	ApiRequestDiagnosticSource,
 	ApiRequestDiagnostics,
+	ApiRequestDiagnosticSource,
 	KnowledgeInjectionRecord,
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
@@ -68,8 +68,7 @@ export interface ReflectionLoopContext {
 }
 
 export type DangerTextDecision =
-	| { action: "confirm"; reflection: string }
-	| { action: "cancel"; reason: string };
+	{ action: "confirm"; reflection: string } | { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -111,9 +110,20 @@ export interface ToolFinalStartAuthorizationContext extends ToolExecutionLifecyc
 	approvedPermission: AllowPermissionResult;
 }
 
+export interface WorktreeRemovalAuthorization {
+	readonly mode: "auto" | "user";
+	readonly digest: string;
+	readonly path: string;
+	/** Verify the original item version before the Team port takes ownership of that fence. */
+	readonly assertTeamTarget?: () => void;
+}
+
 /** Async policy preparation followed by a synchronous fence at the actual call boundary. */
 export interface ToolFinalStartAuthorizationTicket {
+	/** The admitted call's ceiling, which may have changed since the model request. */
+	readonly runtimePolicy?: RuntimePolicy;
 	assertStillCurrent: () => void;
+	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
 
 export interface ToolContext {
@@ -124,6 +134,8 @@ export interface ToolContext {
 	recheckAuthorization?: () => Promise<void>;
 	/** Trusted synchronous policy fence; invoke after awaits, immediately before a deferred side effect. */
 	assertFinalExecutionPermission?: () => void;
+	/** Granted only at the final start gate; not an input or a serialized approval. */
+	worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 	narratorId: string;
 	cwd: string;
 	signal: AbortSignal;
@@ -156,7 +168,7 @@ export interface ToolContext {
 	skillScopeKey?: string;
 	/** Skills blocked by narrator custom traits. `all` blocks every skill. */
 	blockedSkills?: { all: boolean; names: string[] } | null;
-	/** Server-resolved capability ceiling, copied from AgentConfig, never tool input. */
+	/** Server-resolved ceiling from final authorization or AgentConfig, never tool input. */
 	runtimePolicy?: RuntimePolicy;
 	/** Copied from `AgentConfig.bot`: a bot's own loop stays free for the conversation. */
 	bot?: boolean;
@@ -319,6 +331,8 @@ export type ToolExecutionRouting =
 	  };
 
 export interface PermissionHandlerOptions {
+	/** Authenticated interactive principal of a worktree tool, supplied only by the executor. */
+	worktreeActorId?: string;
 	/** Per-call preparation cancellation; prefer this over the whole-run signal. */
 	signal?: AbortSignal;
 	/** Exact execution row; never resolve a different row by provider toolUseId. */
@@ -1341,7 +1355,7 @@ export interface AgentConfig {
 	 * `{ reprepare }` also prevents dispatch of this prepared request: the loop rebuilds
 	 * it from current history (`rebuildRequestHistory`) on a fresh upstream session and
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
-	// biome-ignore lint/suspicious/noConfusingVoidType: Existing admission hooks return Promise<void>, not Promise<undefined>.
+	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
 	/**
 	 * Called before each non-first turn in the agent loop.
@@ -1388,9 +1402,7 @@ export interface AgentConfig {
 	 * Called once per turn, after tool results are settled.
 	 */
 	getAfterToolsInjections?: () =>
-		| Promise<string | AgentAfterToolsInput>
-		| string
-		| AgentAfterToolsInput;
+		Promise<string | AgentAfterToolsInput> | string | AgentAfterToolsInput;
 	/** Exact source history adopted at the provider-input boundary, never during preparation. */
 	onModelInputConsumed?: (
 		sourceHistory: unknown[],
@@ -1452,9 +1464,7 @@ export interface AgentConfig {
 	 * resolution; synchronous callers remain supported. Never aborts in-flight work.
 	 */
 	getRuntimeSettingsOverride?: () =>
-		| RuntimeSettingsOverride
-		| null
-		| Promise<RuntimeSettingsOverride | null>;
+		RuntimeSettingsOverride | null | Promise<RuntimeSettingsOverride | null>;
 	/**
 	 * Legacy model-only override hook. Prefer getRuntimeSettingsOverride for new callers.
 	 * Returns the new model string (e.g. "nug:claude-opus-4.6") or null to keep current.

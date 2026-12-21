@@ -48,8 +48,8 @@ import {
 	PRIVATE_PROXY_CAPABILITY,
 } from "./plugin-provider-proxy-policy";
 import {
-	pluginProviderRegistry as defaultPluginProviderRegistry,
 	type PluginProviderRegistry,
+	pluginProviderRegistry as defaultPluginProviderRegistry,
 } from "./plugin-provider-registry";
 import type { ProviderHostHints } from "./plugin-provider-rpc";
 import {
@@ -66,15 +66,15 @@ import { PluginSecretBroker } from "./plugin-secret-broker";
 import { type PluginSecretVault, pluginSecretVault } from "./plugin-secret-vault";
 import { PluginStateStore } from "./plugin-state-store";
 import {
-	pluginStorageFactory as defaultPluginStorageFactory,
 	PluginStorageFactory,
+	pluginStorageFactory as defaultPluginStorageFactory,
 	type PluginStorageFactoryLike,
 } from "./plugin-storage";
 import { PluginToolRegistry } from "./plugin-tool-registry";
 import { type PluginCommandDispatcher, PluginUiHost } from "./plugin-ui-host";
 import {
-	pluginUiSessionService as defaultPluginUiSessionService,
 	type PluginUiSessionService,
+	pluginUiSessionService as defaultPluginUiSessionService,
 } from "./plugin-ui-session";
 
 export interface PluginPlatformServices {

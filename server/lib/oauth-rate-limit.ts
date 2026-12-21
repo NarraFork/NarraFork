@@ -25,11 +25,7 @@ interface Policy {
 }
 
 export type OAuthRateLimitNamespace =
-	| "authorize"
-	| "token"
-	| "revoke"
-	| "external-read"
-	| "external-write";
+	"authorize" | "token" | "revoke" | "external-read" | "external-write";
 
 const POLICIES: Record<OAuthRateLimitNamespace, Policy> = {
 	authorize: { capacity: 60, refillPerSecond: 1 },

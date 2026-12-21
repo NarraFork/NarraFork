@@ -122,7 +122,7 @@ export function CommandPopover({
 	const hiddenCommandCount = Math.max(0, filtered.length - visibleCommands.length);
 
 	// Reset selection when filter changes
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset on query change
+	// intentional reset on query change
 	useEffect(() => {
 		setSelectedIndex(0);
 	}, [query]);

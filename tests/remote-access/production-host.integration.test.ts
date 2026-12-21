@@ -20,8 +20,8 @@ import {
 	remoteFrontendManifestPath,
 } from "../../shared/remote-access/frontend-catalog";
 import {
-	type RemoteFrontendManifest,
 	remoteFrontendArtifactNames,
+	type RemoteFrontendManifest,
 } from "../../shared/remote-access/frontend-manifest";
 import {
 	productionTestBrowserExecutable,

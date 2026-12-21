@@ -186,9 +186,8 @@ function layoutNode(part: string): HTMLElement {
 }
 describe("nav width store", () => {
 	it("tracks the drag and clamps to the allowed range", async () => {
-		const { startNavResize, NAV_WIDTH_CONSTANTS, resetNavWidthStoreForTest } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, NAV_WIDTH_CONSTANTS, resetNavWidthStoreForTest } =
+			await import("./useResizableNav");
 		resetNavWidthStoreForTest(250);
 		startNavResize({ clientX: 100, preventDefault: () => {} });
 		firePointer("pointermove", 400); // +300 → clamps at MAX
@@ -202,9 +201,8 @@ describe("nav width store", () => {
 	});
 
 	it("collapses when dragged below the expanded minimum", async () => {
-		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } =
+			await import("./useResizableNav");
 		const { renderHookCounts } = await mountHarness(useNavCollapsed);
 		startNavResize({ clientX: 300, preventDefault: () => {} });
 		// Drag far left: below EXPANDED_MIN → snaps to the collapsed rail.
@@ -214,9 +212,8 @@ describe("nav width store", () => {
 	});
 
 	it("expands from the rail when dragged past the threshold", async () => {
-		const { startNavResize, useNavCollapsed, resetNavWidthStoreForTest } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavCollapsed, resetNavWidthStoreForTest } =
+			await import("./useResizableNav");
 		resetNavWidthStoreForTest(60);
 		const { renderHookCounts } = await mountHarness(useNavCollapsed);
 		expect(renderHookCounts.lastValue).toBe(true);
@@ -227,9 +224,8 @@ describe("nav width store", () => {
 	});
 
 	it("previews the rail as soon as the drag goes below the minimum width", async () => {
-		const { startNavResize, useNavWidth, useNavCollapsed, NAV_WIDTH_CONSTANTS } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavWidth, useNavCollapsed, NAV_WIDTH_CONSTANTS } =
+			await import("./useResizableNav");
 		const collapsed = await mountHarness(useNavCollapsed);
 		const width = await mountHarness(useNavWidth);
 		startNavResize({ clientX: 250, preventDefault: () => {} });
@@ -244,9 +240,8 @@ describe("nav width store", () => {
 	});
 
 	it("keeps a width at or above the minimum, without a jump on release", async () => {
-		const { startNavResize, useNavWidth, useNavCollapsed, NAV_WIDTH_CONSTANTS } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavWidth, useNavCollapsed, NAV_WIDTH_CONSTANTS } =
+			await import("./useResizableNav");
 		const collapsed = await mountHarness(useNavCollapsed);
 		const width = await mountHarness(useNavWidth);
 		const target = NAV_WIDTH_CONSTANTS.EXPANDED_MIN;
@@ -339,9 +334,8 @@ describe("local layout-property drag path", () => {
 	// and forces a document-wide style recalculation. The drag must therefore reach
 	// CSS directly and leave React untouched until release.
 	it("paints layout properties without notifying React mid-drag", async () => {
-		const { startNavResize, useNavWidth, readNavWidthOverrideForTest } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavWidth, readNavWidthOverrideForTest } =
+			await import("./useResizableNav");
 		const { renderHookCounts } = await mountHarness(useNavWidth);
 		const baseRenders = renderHookCounts.renders;
 
@@ -389,9 +383,8 @@ describe("local layout-property drag path", () => {
 	});
 
 	it("still notifies React when a drag frame crosses the collapse threshold", async () => {
-		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } =
+			await import("./useResizableNav");
 		const { renderHookCounts } = await mountHarness(useNavCollapsed);
 		expect(renderHookCounts.lastValue).toBe(false);
 		startNavResize({ clientX: 300, preventDefault: () => {} });
@@ -618,9 +611,8 @@ describe("render isolation during a drag", () => {
 	});
 
 	it("re-renders the collapsed consumer exactly once when the rail flips", async () => {
-		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, useNavCollapsed, NAV_WIDTH_CONSTANTS } =
+			await import("./useResizableNav");
 		const { renderHookCounts } = await mountHarness(useNavCollapsed);
 		const base = renderHookCounts.renders;
 
@@ -640,9 +632,8 @@ describe("render isolation during a drag", () => {
 	// Rewritten for the CSS path: React is not notified mid-drag at all, so the thing
 	// worth asserting is that a clamped frame does not even repaint CSS.
 	it("does not repaint when a drag frame produces the same clamped width", async () => {
-		const { startNavResize, NAV_WIDTH_CONSTANTS, readNavWidthOverrideForTest } = await import(
-			"./useResizableNav"
-		);
+		const { startNavResize, NAV_WIDTH_CONSTANTS, readNavWidthOverrideForTest } =
+			await import("./useResizableNav");
 		startNavResize({ clientX: 100, preventDefault: () => {} });
 		// Push far beyond MAX: every further frame clamps to the same pixel.
 		firePointer("pointermove", 100 + NAV_WIDTH_CONSTANTS.MAX_WIDTH + 200);
@@ -800,9 +791,8 @@ describe("storage failures cannot break the drag", () => {
 
 	it("falls back to the default width when reading throws", async () => {
 		await withThrowingStorage(async () => {
-			const { useNavWidth, NAV_WIDTH_CONSTANTS, resetNavWidthStoreForTest } = await import(
-				"./useResizableNav"
-			);
+			const { useNavWidth, NAV_WIDTH_CONSTANTS, resetNavWidthStoreForTest } =
+				await import("./useResizableNav");
 			// Force the lazy read to run again against the throwing storage.
 			resetNavWidthStoreForTest(NAV_WIDTH_CONSTANTS.DEFAULT_WIDTH);
 			const { renderHookCounts } = await mountHarness(useNavWidth);

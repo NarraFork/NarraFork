@@ -27,9 +27,8 @@ mock.module("../../../server/db", () => ({ db, sqlite }));
 // pre-existing import cycle, and pulling in the persistence module first leaves
 // narrator-service evaluating against an uninitialized binding.
 const { narratorService } = await import("../../../server/services/narrator-service");
-const { countNarratorMessageRefs, countNarratorMessageRefsBatch, isFirstUserTurn } = await import(
-	"../../../server/services/narrator-message-count"
-);
+const { countNarratorMessageRefs, countNarratorMessageRefsBatch, isFirstUserTurn } =
+	await import("../../../server/services/narrator-message-count");
 
 const BASE_TIME = new Date("2025-01-01T00:00:00.000Z").getTime();
 let tsOffset = 0;

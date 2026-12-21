@@ -11,9 +11,9 @@ import {
 	RELAY_CLOCK_SKEW_MS,
 	RELAY_TTL_MS,
 	type RelayKind,
-	type RelayReadyManifest,
 	relayObjectPath,
 	relayReadyDirectory,
+	type RelayReadyManifest,
 	relayScanDates,
 	validateMirrorJobTimeoutMs,
 } from "../../shared/mirror-relay";

@@ -227,80 +227,78 @@ describe("Anthropic compact continuation", () => {
 });
 
 describe("agentLoop provider invalidState classification", () => {
-	test.each([
-		"sse",
-		"http",
-		"sse-overlap",
-		"http-overlap",
-	])("%s: invalid_request_body stops even with unlimited retries and a matching rule", async (transport) => {
-		const message = transport.endsWith("overlap")
-			? "Improperly formed request."
-			: "invalid Anthropic Messages request body: the messages array is empty";
-		const failure = {
-			category: "bad_request",
-			code: 400,
-			reason: "invalid_request_body",
-			retryable: false,
-			resumable: false,
-		};
-		const payload = JSON.stringify({
-			...failure,
-			type: "error",
-			message,
-			error: { type: "error", code: 400, message },
-			diagnostics: {
-				source: "channel",
-				phase: "request_decode",
-				boundary: "channel_report",
-				reason: failure.reason,
-				statusCode: 400,
-				channel: "antigravity",
-				model: "gemini-4-neon-high",
-				endpoint: "anthropic/messages",
-				category: failure.category,
+	test.each(["sse", "http", "sse-overlap", "http-overlap"])(
+		"%s: invalid_request_body stops even with unlimited retries and a matching rule",
+		async (transport) => {
+			const message = transport.endsWith("overlap")
+				? "Improperly formed request."
+				: "invalid Anthropic Messages request body: the messages array is empty";
+			const failure = {
+				category: "bad_request",
+				code: 400,
+				reason: "invalid_request_body",
 				retryable: false,
 				resumable: false,
-				forwarded: false,
-				responseSnippet: message,
-			},
-		});
-		const sse = transport.startsWith("sse");
-		const response = sse
-			? new Response(`event: error\ndata: ${payload}\n\n`, {
-					headers: { "content-type": "text/event-stream" },
-				})
-			: new Response(payload, { status: 400 });
-		settings.agent.customRetryRules = [
-			{ id: "bad", statusCode: 400, keyword: "request", enabled: true },
-		];
-		// Bound the test even if the first failure incorrectly triggers an unlimited retry.
-		const calls = installResponses([response, successfulResponse("unexpected retry")]);
-		const events = await runLoop({ maxTransientRetries: -1 });
-		expect(calls()).toBe(1);
-		expect(
-			events.some(
-				(event) =>
-					event.type === "retrying" ||
-					event.type === "retryable_error" ||
-					event.type === "resumable_error",
-			),
-		).toBe(false);
-		const diagnostics = {
-			statusCode: 400,
-			reason: failure.reason,
-			retryable: false,
-			resumable: false,
-		};
-		expect(events.find((event) => event.type === "api_request_end")?.diagnostics).toMatchObject(
-			diagnostics,
-		);
-		expect(events.at(-1)).toMatchObject({
-			type: sse ? "invalid_state" : "error",
-			...(sse ? { reason: failure.reason } : {}),
-			message: expect.stringContaining(message),
-			diagnostics,
-		});
-	});
+			};
+			const payload = JSON.stringify({
+				...failure,
+				type: "error",
+				message,
+				error: { type: "error", code: 400, message },
+				diagnostics: {
+					source: "channel",
+					phase: "request_decode",
+					boundary: "channel_report",
+					reason: failure.reason,
+					statusCode: 400,
+					channel: "antigravity",
+					model: "gemini-4-neon-high",
+					endpoint: "anthropic/messages",
+					category: failure.category,
+					retryable: false,
+					resumable: false,
+					forwarded: false,
+					responseSnippet: message,
+				},
+			});
+			const sse = transport.startsWith("sse");
+			const response = sse
+				? new Response(`event: error\ndata: ${payload}\n\n`, {
+						headers: { "content-type": "text/event-stream" },
+					})
+				: new Response(payload, { status: 400 });
+			settings.agent.customRetryRules = [
+				{ id: "bad", statusCode: 400, keyword: "request", enabled: true },
+			];
+			// Bound the test even if the first failure incorrectly triggers an unlimited retry.
+			const calls = installResponses([response, successfulResponse("unexpected retry")]);
+			const events = await runLoop({ maxTransientRetries: -1 });
+			expect(calls()).toBe(1);
+			expect(
+				events.some(
+					(event) =>
+						event.type === "retrying" ||
+						event.type === "retryable_error" ||
+						event.type === "resumable_error",
+				),
+			).toBe(false);
+			const diagnostics = {
+				statusCode: 400,
+				reason: failure.reason,
+				retryable: false,
+				resumable: false,
+			};
+			expect(events.find((event) => event.type === "api_request_end")?.diagnostics).toMatchObject(
+				diagnostics,
+			);
+			expect(events.at(-1)).toMatchObject({
+				type: sse ? "invalid_state" : "error",
+				...(sse ? { reason: failure.reason } : {}),
+				message: expect.stringContaining(message),
+				diagnostics,
+			});
+		},
+	);
 
 	test("opaque malformed upstream errors still get a bounded replay", async () => {
 		const calls = installResponses([
@@ -555,78 +553,81 @@ describe("agentLoop provider invalidState classification", () => {
 		expect(events.at(-1)).toEqual({ type: "done" });
 	});
 
-	test.each([
-		"http",
-		"sse",
-	])("%s generic reason + diagnostics.code 保留原错且不普通重试", async (transport) => {
-		const message = "Opaque original upstream failure";
-		const diagnostics = { code: "CONTEXT_LENGTH_EXCEEDED", requestId: "upstream-overflow-id" };
-		const response =
-			transport === "http"
-				? new Response(JSON.stringify({ error: { type: "api_error", message }, diagnostics }), {
-						status: 400,
-					})
-				: new Response(
-						`event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "api_error", message }, diagnostics })}\n\n`,
-						{ headers: { "content-type": "text/event-stream" } },
-					);
-		const calls = installResponses([response]);
-		const events = await runLoop();
-		expect(calls()).toBe(1);
-		expect(events.filter((event) => event.type === "context_length_exceeded")).toHaveLength(1);
-		expect(
-			events.some((event) => event.type === "retrying" || event.type === "retryable_error"),
-		).toBe(false);
-		const end = events.find((event) => event.type === "api_request_end");
-		expect(end?.diagnostics).toMatchObject({
-			...diagnostics,
-			message: expect.stringContaining(message),
-		});
-		expect(events.at(-1)).toMatchObject({
-			type: "context_length_exceeded",
-			message: expect.stringContaining(message),
-		});
-	});
-
-	test.each([
-		"http",
-		"sse",
-	])("%s 接受已证实中文提示词溢出，不扩大到模糊内容过长", async (transport) => {
-		for (const [message, overflow] of [
-			["请求提示词超出模型上限", true],
-			["内容过长", false],
-		] as const) {
+	test.each(["http", "sse"])(
+		"%s generic reason + diagnostics.code 保留原错且不普通重试",
+		async (transport) => {
+			const message = "Opaque original upstream failure";
+			const diagnostics = { code: "CONTEXT_LENGTH_EXCEEDED", requestId: "upstream-overflow-id" };
 			const response =
 				transport === "http"
-					? new Response(JSON.stringify({ error: { type: "api_error", message } }), { status: 400 })
-					: responseFailed(message, { code: "api_error", statusCode: 400 });
+					? new Response(JSON.stringify({ error: { type: "api_error", message }, diagnostics }), {
+							status: 400,
+						})
+					: new Response(
+							`event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "api_error", message }, diagnostics })}\n\n`,
+							{ headers: { "content-type": "text/event-stream" } },
+						);
 			const calls = installResponses([response]);
 			const events = await runLoop();
 			expect(calls()).toBe(1);
-			expect(events.some((event) => event.type === "context_length_exceeded")).toBe(overflow);
-		}
-	});
+			expect(events.filter((event) => event.type === "context_length_exceeded")).toHaveLength(1);
+			expect(
+				events.some((event) => event.type === "retrying" || event.type === "retryable_error"),
+			).toBe(false);
+			const end = events.find((event) => event.type === "api_request_end");
+			expect(end?.diagnostics).toMatchObject({
+				...diagnostics,
+				message: expect.stringContaining(message),
+			});
+			expect(events.at(-1)).toMatchObject({
+				type: "context_length_exceeded",
+				message: expect.stringContaining(message),
+			});
+		},
+	);
 
-	test.each([
-		"max_tokens",
-		"max_output_tokens",
-		"length",
-	])("%s 与 context code 冲突时保持输出截断", async (reason) => {
-		const calls = installResponses([
-			structuredInvalidStateResponse({
-				reason,
-				message: "input exceeds the context window",
-				diagnosticsCode: "CONTEXT_LENGTH_EXCEEDED",
-				text: "partial answer",
-			}),
-		]);
-		const events = await runLoop();
-		expect(calls()).toBe(1);
-		expect(events.filter((event) => event.type === "output_truncated")).toHaveLength(1);
-		expect(
-			events.some((event) => event.type === "context_length_exceeded" || event.type === "retrying"),
-		).toBe(false);
-	});
+	test.each(["http", "sse"])(
+		"%s 接受已证实中文提示词溢出，不扩大到模糊内容过长",
+		async (transport) => {
+			for (const [message, overflow] of [
+				["请求提示词超出模型上限", true],
+				["内容过长", false],
+			] as const) {
+				const response =
+					transport === "http"
+						? new Response(JSON.stringify({ error: { type: "api_error", message } }), {
+								status: 400,
+							})
+						: responseFailed(message, { code: "api_error", statusCode: 400 });
+				const calls = installResponses([response]);
+				const events = await runLoop();
+				expect(calls()).toBe(1);
+				expect(events.some((event) => event.type === "context_length_exceeded")).toBe(overflow);
+			}
+		},
+	);
+
+	test.each(["max_tokens", "max_output_tokens", "length"])(
+		"%s 与 context code 冲突时保持输出截断",
+		async (reason) => {
+			const calls = installResponses([
+				structuredInvalidStateResponse({
+					reason,
+					message: "input exceeds the context window",
+					diagnosticsCode: "CONTEXT_LENGTH_EXCEEDED",
+					text: "partial answer",
+				}),
+			]);
+			const events = await runLoop();
+			expect(calls()).toBe(1);
+			expect(events.filter((event) => event.type === "output_truncated")).toHaveLength(1);
+			expect(
+				events.some(
+					(event) => event.type === "context_length_exceeded" || event.type === "retrying",
+				),
+			).toBe(false);
+		},
+	);
 
 	test("SSE context reason 不能覆盖 diagnostics.code 的显式输出限制", async () => {
 		const calls = installResponses([

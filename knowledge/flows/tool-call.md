@@ -10,6 +10,7 @@ anchors:
   - server/lib/agent/execution/registry.ts
   - server/services/narrator-permission.ts
   - server/services/narrator-event-handler.ts
+  - server/services/tool-call-output.ts
   - server/routes/narrators.ts
   - server/websocket/narrator-ws.ts
   - frontend/hooks/useNarratorWS.ts
@@ -28,7 +29,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 一次工具调用
 
@@ -44,12 +45,15 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 7. 分支，allow：直接到步骤 10。
 8. 分支，deny / fatal：执行器返回拒绝文本作为 tool_result（`isError`），跳到步骤 11。
 9. 分支，ask：`handlePermission` 登记到 `pendingPermissions`，广播 `permission_request`，Promise 挂起；前端渲染审批卡片，用户经 `POST /api/narrators/permissions/:requestId/approve|deny`（`routes/narrators.ts`）或 WebSocket 决定入口，两者都调 `resolvePermissionOrDangerReflection` 解除挂起，再广播 `permission_resolved`。挂起期间执行器释放更新准入（`onAwaitingUserDecision`）。若命中危险反思，则先走反思，仅 `DangerConfirm` / `DangerCancel` 可用。
-10. 执行：参数先按 `tool.parameters` 校验，失败直接返回 `tool.formatValidationError(error, input)`（工具自定的有界反馈；`input` 只用来挑固定文字，例如 `Team` 对已删的 `work.sync`/`decision` 给出改用什么，不回显输入）或 `Invalid parameters: …`，不执行；之后 `PreToolUse` 钩子（失败不阻断，`blocked` 才拒绝）→ 最终准入（`acquireFinalToolExecution`，`tool_executing` 事件表示真正开始）→ `tool.execute(input, ctx)`；文件与命令类工具经执行后端在本机或远程设备上做 IO，远程目标不可用时报错而不回退本机。`PostToolUse` 钩子异步触发，不阻塞。执行器从宿主配置把定时来源及 `turnId` / `rootTurnId` 传给 `ctx`，不从 tool_use 输入读取；`Agent` 把后两者作为父/根 turn 交给 `runSubagent`，[Recall](../agent/tools/workflow.md) 用定时来源在既有工具审批外检查实时数据权限。
+10. 执行：先跑 `PreToolUse` 钩子（失败不阻断，`blocked` 才拒绝），再按 `tool.parameters` 校验审批后的 `effectiveInput`。失败直接返回 `tool.formatValidationError(error, input)`（工具自定的有界反馈；`input` 只用来挑固定文字，例如 `Team` 对已删的 `work.sync`/`decision` 给出改用什么，不回显输入）或 `Invalid parameters: …`，不执行；通过后进入最终准入（`acquireFinalToolExecution`，`tool_executing` 事件表示真正开始）→ `tool.execute(effectiveInput, ctx)`；文件与命令类工具经执行后端在本机或远程设备上做 IO，远程目标不可用时报错而不回退本机。`PostToolUse` 钩子异步触发，不阻塞。执行器从宿主配置把定时来源及 `turnId` / `rootTurnId` 传给 `ctx`，不从 tool_use 输入读取；`Agent` 把后两者作为父/根 turn 交给 `runSubagent`，[Recall](../agent/tools/workflow.md) 用定时来源在既有工具审批外检查实时数据权限。
 - 执行前复核：`buildFinalToolStartAuthorization` 重查实际调用人的权限、运行时能力上限和本次审批。`recheckFinalToolExecutionPermission` 用同一份策略快照编译和判定；`tool_executing` 回调后、调用工具主体前，执行器同步调用 `assertStillCurrent()` 再验证，防止等待期间的撤权被旧批准覆盖。
+- `RemoveWorktree`（实际删除）和 `Team cleanup` 在第 6 步先检查硬边界，再对服务端的具体计划判定自动授权或等待本人批准。第 10 步只把通过复核的 `worktreeRemovalAuthorization` 和同步 `assertFinalExecutionPermission` 传给工具，退役服务在仓库锁内对照计划摘要并再次复核；预览、复制的结果和恢复的旧批准都不能授权删除。见[审批流程](../security/tool-permissions/flow.md)。
+- 子会话待批重判也会检查当前能力。最终准入票据携带本次获准的 `runtimePolicy`，执行器仅更新这次调用的 `ctx`；`assertStillCurrent()` 同步核对整条策略来源链，审批或准备期间被撤权的调用不能凭旧上下文启动。
+- 对 `GenUI` 的 `request`，通用 Pre/PostToolUse 只给动作名而不传表单，Pre 仍可拦截；Post 不转发创建回执。`Question` 结果在工具内部按结构去除表单、回答和备注后才交给通用钩子，不影响给模型的正文。请求创建与后续答复是两次动作，工具返回不代表用户已答。
 - [危险反思](../security/tool-permissions/reflection.md) 无有效决策时，`cancelDangerReflection` 同样阻止执行，但以 `failed: true` 区别于明确拒绝；`useNarratorWS` 把该帧还原成 `failed`，而非 `cancelled`。
 11. 结果整理：输出超限由 `truncateOutput` 截断（工具自己已截断的原样放行），对所有会话相同（协调者也一样，P5 删了它的结果加注）；得到 `ToolExecResult`（输出、`isError`、`durationMs`）。
-12. 回写：`loop.ts` 产出 `tool_result`；`processEvent` 先 `validateToolCallBinding` 校验，把输出与状态写进 `narrator_tool_calls` 与 tool_result 消息，再广播。工具长输出期间的 `tool_output` / `tool_progress` 只广播不落库。
-13. 前端：`useNarratorWS` 收到 `permission_request`、`tool_result` 等帧，按消息、块和执行身份更新工具卡片与审批卡片；指定块尚未加载时不把同名的旧调用当作目标。见 [数据获取与实时同步](../frontend/data-flow.md)、[工具卡片](../frontend/narrator-ui/tool-cards.md)。
+12. 回写：`loop.ts` 产出 `tool_result`；`processEvent` 核验执行绑定（`validateToolCallBinding`）后按调用行结算：状态在 `narrator_tool_calls`，输出经 `tool-call-output.ts` 写入以 `tool_call_id` 为键的旁表 `narrator_tool_outputs`，再广播 `tool_completed`。工具长输出期间的 `tool_output` / `tool_progress` 只广播不落库。
+13. 前端：`useNarratorWS` 收到 `permission_request`、`tool_completed` 等帧，按消息、块和执行身份更新工具卡片与审批卡片；指定块尚未加载时不把同名的旧调用当作目标。原生[消息列表](../frontend/narrator-ui/message-list.md)恢复时重读工具行，按账本与执行尝试合并读取期间的实时输出。见 [数据获取与实时同步](../frontend/data-flow.md)、[工具卡片](../frontend/narrator-ui/tool-cards.md)。
 14. 下一轮：本轮所有 tool_result 就绪后，`loop.ts` 带着它们请求模型，回到 [一轮对话](turn.md) 的步骤 9。Anthropic 将工具结果作为 user 内容；投影仍有结果时不另补[压缩续接](compaction.md)文本。
 
 - 历史 Write 参数（落库后的 `input_json`）给前端看时由 `tool-input-stream-source-worker.ts` 在 Worker 里按页读出，一页在途、ACK 后再发；线程复用（空闲 30 秒），只有到 `done` 的流把线程还回池，错误、取消、超时则退役。
@@ -57,7 +61,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 新增一个工具：`tools/index.ts` 注册（core 或 `OPTIONAL_TOOLS`）、`narrator-permission.ts` 里它的权限分类（`ALWAYS_ALLOW_TOOLS` / `READ_ONLY_TOOLS` / `WRITE_TOOLS` / `ALWAYS_ASK_TOOLS` 等集合）、`shared/tool-parallel-groups.ts` 里它能否并行、工具自己的 `execute`、前端的工具卡片（`frontend/components/narrator/tool-call/`）与 i18n；若是路由类（碰设备文件）还要接 `withDeviceParam` 与执行目标冻结。
 - 新增权限模式或判定分支：`resolvePermissionDecision` 的顺序是语义的一部分（受保护路径与黑名单先于模式放行），同时看 `permission-modes.ts`、审批路由与前端审批卡片。
 - 改审批的传输：HTTP 路由与 `narrator-ws.ts` 的决定入口都要通到 `resolvePermissionOrDangerReflection`，决定时都要重新校验写权限（所属会话是团队协调者时还要项目写权限，`canDriveTeamCoordinator`）。
-- 改 tool_result 的形状：`tool-executor.ts` 的返回、`processEvent` 的 `tool_result` 分支、`narrator_tool_calls` 列、`model-history` 对它的读取、前端卡片一起对齐。
+- 改 tool_result 的形状：`tool-executor.ts` 的返回、`processEvent` 的 `tool_result` 分支、`narrator_tool_calls` 与 `narrator_tool_outputs` 的读写、`model-history` 对它的读取、前端卡片一起对齐。
 - 改并行规则：`groupToolExecutions` 同时服务正常路径与计划重启恢复，别只改一边。
 
 ## 相关

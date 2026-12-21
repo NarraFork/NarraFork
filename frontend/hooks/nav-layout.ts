@@ -25,13 +25,15 @@ export type NavLayoutEntry = { kind: "item"; id: CustomizableNavId } | { kind: "
  * instead of from a second list that would drift.
  */
 export const DEFAULT_NAV_ENTRIES: NavLayoutEntry[] = [
-	...CUSTOMIZABLE_NAV_ITEMS.filter((def) => !def.defaultTucked).map(
-		(def): NavLayoutEntry => ({ kind: "item", id: def.id }),
-	),
+	...CUSTOMIZABLE_NAV_ITEMS.filter((def) => !def.defaultTucked).map((def): NavLayoutEntry => ({
+		kind: "item",
+		id: def.id,
+	})),
 	{ kind: "divider" },
-	...CUSTOMIZABLE_NAV_ITEMS.filter((def) => def.defaultTucked).map(
-		(def): NavLayoutEntry => ({ kind: "item", id: def.id }),
-	),
+	...CUSTOMIZABLE_NAV_ITEMS.filter((def) => def.defaultTucked).map((def): NavLayoutEntry => ({
+		kind: "item",
+		id: def.id,
+	})),
 ];
 
 /**

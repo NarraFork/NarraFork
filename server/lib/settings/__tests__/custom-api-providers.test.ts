@@ -446,6 +446,8 @@ describe("custom API provider migration", () => {
 			},
 		];
 		settings.agent.hiddenModels = ["old:hidden"];
+		settings.agent.modelProtocols = { "old:opaque:model": "openai-responses" };
+		settings.agent.modelProtocolOverrides = { "old:opaque:model": "anthropic-messages" };
 		settings.agent.customModels = [{ value: "old:custom", label: "Custom", provider: "old" }];
 		withOwnWindows({ "old:model-a": 1230, "other:model-b": 4560 });
 		settings.agent.providerOrder = ["other", "old"];
@@ -456,6 +458,10 @@ describe("custom API provider migration", () => {
 			[[{ id: "stable", prefix: "new" }]],
 		);
 		expect(migrateProviderPrefixReferences(settings, changes)).toBe(true);
+		expect(settings.agent.modelProtocols).toEqual({ "new:opaque:model": "openai-responses" });
+		expect(settings.agent.modelProtocolOverrides).toEqual({
+			"new:opaque:model": "anthropic-messages",
+		});
 		expect(settings.agent).toMatchObject({
 			defaultModel: "new:model-default",
 			summaryModel: "__agg__:summary:new:model-summary",
@@ -517,6 +523,19 @@ describe("custom API provider migration", () => {
 			explore: { "new:model": "none" },
 			general: { "new:model": "max" },
 		});
+	});
+
+	test("a prefix change cannot shadow a protocol in the legacy layer", () => {
+		const settings = structuredClone(DEFAULTS);
+		settings.agent.modelProtocols = { "old:channel:id": "completions-compatible" };
+		settings.agent.modelProtocolOverrides = { "new:channel:id": "openai-responses" };
+		withOwnWindows({ "old:channel:id": 12000 });
+		const before = structuredClone(settings);
+		expect(() =>
+			migrateProviderPrefixReferences(settings, [{ id: "stable", from: "old", to: "new" }]),
+		).toThrow("would overwrite model protocol");
+		expect(settings).toEqual(before);
+		expect(ownWindow("old:channel:id")).toBe(12000);
 	});
 
 	test("rejects conflicting effort targets before any settings mutation", () => {

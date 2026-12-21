@@ -127,30 +127,33 @@ test("the source row cap retains one overflow row for the service to reject", as
 	expect(error).toMatchObject({ code: "INTEGRATION_GRANT_LIMIT_EXCEEDED" });
 });
 
-test.each([
-	"constraints",
-	"policy",
-	"metadata",
-] as const)("oversized %s fails before parsing or returning truncated JSON", async (field) => {
-	grant("grant");
-	const encoded = JSON.stringify({ text: "界".repeat(field === "constraints" ? 1400 : 2800) });
-	if (field === "constraints")
-		sqlite
-			.query("UPDATE integration_capability_grants SET constraints_json = ? WHERE authority_id = ?")
-			.run(encoded, authorityId);
-	else if (field === "policy")
-		sqlite
-			.query("UPDATE integration_authorities SET policy_json = ? WHERE id = ?")
-			.run(encoded, authorityId);
-	else
-		sqlite
-			.query("UPDATE integration_authorities SET metadata_json = ? WHERE id = ?")
-			.run(encoded, authorityId);
-	expect(snapshot).toThrow();
-	const error = await integrationAuthorityService.getSnapshot(authorityId).catch((error) => error);
-	expect(error).toMatchObject({ code: "DB_READ_BUDGET" });
-	expect(sqlite.inTransaction).toBe(false);
-});
+test.each(["constraints", "policy", "metadata"] as const)(
+	"oversized %s fails before parsing or returning truncated JSON",
+	async (field) => {
+		grant("grant");
+		const encoded = JSON.stringify({ text: "界".repeat(field === "constraints" ? 1400 : 2800) });
+		if (field === "constraints")
+			sqlite
+				.query(
+					"UPDATE integration_capability_grants SET constraints_json = ? WHERE authority_id = ?",
+				)
+				.run(encoded, authorityId);
+		else if (field === "policy")
+			sqlite
+				.query("UPDATE integration_authorities SET policy_json = ? WHERE id = ?")
+				.run(encoded, authorityId);
+		else
+			sqlite
+				.query("UPDATE integration_authorities SET metadata_json = ? WHERE id = ?")
+				.run(encoded, authorityId);
+		expect(snapshot).toThrow();
+		const error = await integrationAuthorityService
+			.getSnapshot(authorityId)
+			.catch((error) => error);
+		expect(error).toMatchObject({ code: "DB_READ_BUDGET" });
+		expect(sqlite.inTransaction).toBe(false);
+	},
+);
 
 test("a Worker snapshot forwards the caller budget and never SELECTs on its owning connection", async () => {
 	grant("grant");
@@ -183,48 +186,50 @@ test("a Worker snapshot forwards the caller budget and never SELECTs on its owni
 	}
 });
 
-test.each([
-	"creation",
-	"disabled",
-	"runtime",
-	"timeout",
-] as const)("%s failure cannot fall back to the owning connection", async (mode) => {
-	await pool.resetDbWorkerPoolForTest();
-	const previous = process.env.NARRAFORK_DB_WORKER;
-	const spawn =
-		mode === "creation"
-			? spyOn(WorkerHandle, "thread").mockImplementation(() => {
-					throw new Error("fixture creation failure");
-				})
-			: undefined;
-	const failure = new pool.DbReadTaskExecutionError("fixture runtime failure");
-	const dispatch =
-		mode === "runtime" ? spyOn(pool, "runReadTask").mockRejectedValue(failure) : undefined;
-	if (mode === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
-	const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {
-		throw new Error("main prepare");
-	});
-	const query = spyOn(sqlite, "query").mockImplementation(() => {
-		throw new Error("main query");
-	});
-	try {
-		const result = await integrationAuthorityService
-			.getSnapshot(authorityId, {}, mode === "timeout" ? { deadlineAt: Date.now() - 1 } : undefined)
-			.catch((error) => error);
-		if (mode === "runtime") expect(result).toBe(failure);
-		else
-			expect(result).toMatchObject({
-				code: mode === "timeout" ? "DB_READ_TASK_TIMEOUT" : "DB_READ_UNAVAILABLE",
-			});
-		expect(prepare).not.toHaveBeenCalled();
-		expect(query).not.toHaveBeenCalled();
-	} finally {
-		prepare.mockRestore();
-		query.mockRestore();
-		spawn?.mockRestore();
-		dispatch?.mockRestore();
-		if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
-		else process.env.NARRAFORK_DB_WORKER = previous;
+test.each(["creation", "disabled", "runtime", "timeout"] as const)(
+	"%s failure cannot fall back to the owning connection",
+	async (mode) => {
 		await pool.resetDbWorkerPoolForTest();
-	}
-});
+		const previous = process.env.NARRAFORK_DB_WORKER;
+		const spawn =
+			mode === "creation"
+				? spyOn(WorkerHandle, "thread").mockImplementation(() => {
+						throw new Error("fixture creation failure");
+					})
+				: undefined;
+		const failure = new pool.DbReadTaskExecutionError("fixture runtime failure");
+		const dispatch =
+			mode === "runtime" ? spyOn(pool, "runReadTask").mockRejectedValue(failure) : undefined;
+		if (mode === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
+		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {
+			throw new Error("main prepare");
+		});
+		const query = spyOn(sqlite, "query").mockImplementation(() => {
+			throw new Error("main query");
+		});
+		try {
+			const result = await integrationAuthorityService
+				.getSnapshot(
+					authorityId,
+					{},
+					mode === "timeout" ? { deadlineAt: Date.now() - 1 } : undefined,
+				)
+				.catch((error) => error);
+			if (mode === "runtime") expect(result).toBe(failure);
+			else
+				expect(result).toMatchObject({
+					code: mode === "timeout" ? "DB_READ_TASK_TIMEOUT" : "DB_READ_UNAVAILABLE",
+				});
+			expect(prepare).not.toHaveBeenCalled();
+			expect(query).not.toHaveBeenCalled();
+		} finally {
+			prepare.mockRestore();
+			query.mockRestore();
+			spawn?.mockRestore();
+			dispatch?.mockRestore();
+			if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
+			else process.env.NARRAFORK_DB_WORKER = previous;
+			await pool.resetDbWorkerPoolForTest();
+		}
+	},
+);

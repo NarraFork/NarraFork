@@ -13,10 +13,7 @@
  * stable import site.
  */
 
-export type {
-	StreamDeltaEvent,
-	StreamDeltaResult,
-} from "../streaming/streaming-delta-fold";
+export type { StreamDeltaEvent, StreamDeltaResult } from "../streaming/streaming-delta-fold";
 
 import type { StreamingBlock } from "../message/message-segments";
 import {

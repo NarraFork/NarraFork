@@ -9,6 +9,7 @@ import {
 import { resetPreparedMarkdownCache } from "@shared/pretext-layout/prepared-markdown-cache";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { MessageSegmentationCache } from "../message/message-segments";
+import { isNestedRow } from "../message/nested-rows";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { withCommittedToolFrames } from "./committed-tool-frame";
 import {
@@ -18,8 +19,8 @@ import {
 	isKatexReady,
 	isKatexRequested,
 } from "./katex-runtime";
-import { withStableKatexLayout } from "./measure/math-support";
 import { measureCache } from "./measure-cache";
+import { withStableKatexLayout } from "./measure/math-support";
 import {
 	collectMathCandidateTexts,
 	collectNewMathCandidateTexts,
@@ -33,8 +34,8 @@ import {
 	writeCachedPretextDocument,
 } from "./pretext-document-cache";
 import {
-	type BuildPretextDocumentLayoutOptions,
 	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
 } from "./pretext-document-layout";
 import {
 	firstScreenPageSizeForLod,
@@ -49,6 +50,7 @@ import {
 } from "./pretext-document-loader";
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
 import { resetWindowChoices } from "./pretext-window-choices";
+import { HistoryRecovery, mergeRecoveryPatches } from "./pretext-window-recovery";
 import { createScopedMeasureElement } from "./registry";
 import { StreamingBlockCache } from "./streaming-block-cache";
 import { projectPendingReasoning, projectStreamingDocument } from "./streaming-handoff";
@@ -130,10 +132,13 @@ export interface PretextLayoutCoordinatorSnapshot {
 	 */
 	lastBuildMs?: number;
 	error?: Error;
+	historyRetrying?: boolean;
 }
 
-export interface PretextLayoutBuildOptions
-	extends Omit<BuildPretextDocumentLayoutOptions, "layoutRevision" | "documentRevision" | "lod"> {
+export interface PretextLayoutBuildOptions extends Omit<
+	BuildPretextDocumentLayoutOptions,
+	"layoutRevision" | "documentRevision" | "lod"
+> {
 	lod: RenderLod;
 	/** Active session: the latest empty reasoning may still hide ongoing thought. */
 	keepEmptyReasoningLive?: boolean;
@@ -178,6 +183,9 @@ export function captureCoordinatorAnchor(
 	);
 }
 
+// Limit extra location reads per recovery. Each verified interval also
+// includes intervening inserts, irrespective of HTTP/WS delivery order.
+const MAX_ENDPOINT_ASKS = 8;
 export class PretextLayoutCoordinator {
 	private readonly streamingBlockCache = new StreamingBlockCache();
 	private readonly segmentationCache = new MessageSegmentationCache();
@@ -204,8 +212,17 @@ export class PretextLayoutCoordinator {
 	private readonly sessionEpoch = pretextSessionEpoch();
 	private input: PretextDocumentInput | undefined;
 	private deletedMessageIds = new Set<string>();
+	/** Only ids, not card bodies. Several inserts at one source arrive out of order. */
+	private readonly detachedAsks = new Set<string>();
 	/** Seq projection version, separate from the layout cache's messageVersion. */
 	private structureVersion: number | undefined;
+	private recovery?: HistoryRecovery;
+	private historyRetrying = false;
+	private pendingBarrierCheck?: ReturnType<typeof setTimeout>;
+	private recoveryView?: () => PrependView;
+	private awaitingHistoryBarrier = false;
+	private recoveryNeedsRounds = false;
+	private narrowRecovery = false;
 	private pendingWindowRefresh:
 		| {
 				promise: Promise<boolean>;
@@ -324,6 +341,8 @@ export class PretextLayoutCoordinator {
 			return pending.promise;
 		}
 
+		this.stopRecovery();
+		this.detachedAsks.clear();
 		pending?.controller.abort();
 		this.failedFillCursor = null;
 		this.olderController?.abort();
@@ -391,12 +410,9 @@ export class PretextLayoutCoordinator {
 					entry.restoreOverrides,
 				);
 			} catch (error) {
+				if (this.pendingLoad === entry && !controller.signal.aborted)
+					this.checkAccessFailure(narratorId, error);
 				if (generation !== this.generation) return this.current;
-				const status = (error as { status?: number })?.status;
-				if (status === 401 || status === 403) {
-					this.denyCachedWindow(narratorId, error);
-					throw error;
-				}
 				this.current = {
 					...this.current,
 					status: "error",
@@ -529,6 +545,8 @@ export class PretextLayoutCoordinator {
 			);
 			return added;
 		} catch (error) {
+			if (this.olderController === controller && !controller.signal.aborted)
+				this.checkAccessFailure(this.narratorId, error);
 			if (generation !== this.generation) return 0;
 			this.failedFillCursor = previous.oldestLoadedSeq;
 			// A FAILED UPWARD PAGE MUST NOT DISABLE THE LIST.
@@ -577,6 +595,10 @@ export class PretextLayoutCoordinator {
 		if (!narratorId) return this.current;
 		// Preserve the tail snapshot in cache before detaching to a historical slice.
 		if (this.input && !this.input.hasNext) this.publishDocumentSnapshot();
+		// Abort the old *read*, not the document's obligation to reconcile.
+		// A failed jump keeps the previous document and still needs its missed events.
+		this.pendingWindowRefresh?.controller.abort();
+		this.pendingWindowRefresh = undefined;
 		this.pendingLoad?.controller.abort();
 		this.pendingLoad = null;
 		this.olderController?.abort();
@@ -609,6 +631,7 @@ export class PretextLayoutCoordinator {
 			if (!isAroundCurrent()) return this.current;
 			const commitGeneration = this.advanceGeneration();
 			this.input = input;
+			this.detachedAsks.clear();
 			this.structureVersion = input.messageVersion;
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
 			const targetBuild = resized ? (this.lastBuildOptions ?? buildOptions) : buildOptions;
@@ -623,6 +646,7 @@ export class PretextLayoutCoordinator {
 			);
 		} catch (error) {
 			if (!isAroundCurrent()) return this.current;
+			this.checkAccessFailure(narratorId, error);
 			this.current = {
 				...this.current,
 				error: error instanceof Error ? error : new Error(String(error)),
@@ -632,6 +656,8 @@ export class PretextLayoutCoordinator {
 		} finally {
 			if (this.aroundController === controller) {
 				this.aroundController = undefined;
+				if (this.recoveryView && !this.awaitingHistoryBarrier && !this.suspended)
+					void this.historyRecovery("ready", this.recoveryView);
 			}
 		}
 	}
@@ -658,6 +684,8 @@ export class PretextLayoutCoordinator {
 		) {
 			return 0;
 		}
+		this.pendingWindowRefresh?.controller.abort();
+		this.pendingWindowRefresh = undefined;
 		const run = this.runLoadNewer(narratorId, previous, buildOptions, getView, getHeightOverrides);
 		this.pendingNewer = run;
 		return run;
@@ -720,6 +748,8 @@ export class PretextLayoutCoordinator {
 			);
 			return added;
 		} catch (error) {
+			if (this.newerController === controller && !controller.signal.aborted)
+				this.checkAccessFailure(narratorId, error);
 			if (generation !== this.generation) return 0;
 			this.current = {
 				...this.current,
@@ -932,7 +962,8 @@ export class PretextLayoutCoordinator {
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
-		const generation = this.advanceGeneration();
+		// Keep the latest live tool evidence and rebase it before publishing REST.
+		const generation = this.advanceGeneration(!!this.loadOptions.fetchManifest);
 		// A live patch resizes a card at the tail (a tool completes and grows its
 		// output body): tail growth, so a pinned reader may glide to the new bottom.
 		this.commitLayout(
@@ -967,6 +998,7 @@ export class PretextLayoutCoordinator {
 	 */
 	appendMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		if (this.deferDuringRecovery()) return true;
 		// Detached historical slice: newly arriving tail messages live beyond
 		// `hasNext`, so ignore them without appending a gap or forcing a reload.
 		if (this.input.hasNext) return true;
@@ -1009,9 +1041,19 @@ export class PretextLayoutCoordinator {
 	 */
 	upsertMessage(message: TreeMessage, getView?: () => PrependView): boolean {
 		const ask = askInPassingBlock(message);
-		if (ask) this.askMutationEpoch++;
 		if (!this.input || !this.lastBuildOptions) return false;
 		if (ask && this.deletedMessageIds.has(message.id)) return true;
+		// HTTP and WS both enter here, even if an earlier recovery still owns
+		// the window. The follow-up must not stop one row before the new card.
+		const endpointAsk =
+			ask &&
+			this.loadOptions.fetchManifest &&
+			this.input.hasNext &&
+			this.input.messages.findLast((row) => !isNestedRow(row))?.id === ask.sourceMessageId;
+		if (endpointAsk && this.detachedAsks.size < MAX_ENDPOINT_ASKS)
+			this.detachedAsks.add(message.id);
+		if (this.deferDuringRecovery()) return true;
+		if (ask) this.askMutationEpoch++;
 		const existed = this.input.messages.some((row) => row.id === message.id);
 		const askAnchoredInWindow =
 			!!ask && this.input.messages.some((row) => row.id === ask.sourceMessageId);
@@ -1036,6 +1078,7 @@ export class PretextLayoutCoordinator {
 		// A declined ask is structurally ambiguous: never fall through to a generic
 		// append just because its stale seq happens to exceed our tail.
 		if (ask && !askResult) return false;
+		if (askResult) this.detachedAsks.delete(message.id);
 		const result = askResult ?? upsertLoadedMessage(this.input.messages, message);
 		if (askResult && !existed) this.structureVersion = message.askInsertVersion;
 		else if (result.changed && !ask) this.structureVersion = undefined;
@@ -1078,6 +1121,7 @@ export class PretextLayoutCoordinator {
 	applyCatchUp(messages: readonly TreeMessage[], getView: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions || this.suspended || this.input.hasNext) return false;
 		if (!messages.length) return true;
+		if (this.deferDuringRecovery()) return true;
 		const batch = mergeCatchUpWindow(this.input.messages, messages);
 		if (!batch) return false;
 		if (batch.messages === this.input.messages) return true;
@@ -1121,6 +1165,17 @@ export class PretextLayoutCoordinator {
 		return generation;
 	}
 
+	private checkAccessFailure(narratorId: string, error: unknown) {
+		const status = (error as { status?: number })?.status;
+		if (
+			this.sessionEpoch === pretextSessionEpoch() &&
+			this.narratorId === narratorId &&
+			(status === 401 || status === 403 || (status === 404 && !!this.loadOptions.fetchManifest))
+		) {
+			this.denyCachedWindow(narratorId, error);
+			throw error;
+		}
+	}
 	private denyCachedWindow(narratorId: string, error: unknown): void {
 		// Never leave unauthorized cached text visible, nor reuse its tail handoff.
 		invalidateCachedPretextDocument(narratorId);
@@ -1138,7 +1193,128 @@ export class PretextLayoutCoordinator {
 		this.emit();
 	}
 
+	private stopRecovery() {
+		clearTimeout(this.pendingBarrierCheck);
+		this.recovery?.stop();
+		this.recovery = undefined;
+		this.historyRetrying = false;
+		this.recoveryView = undefined;
+		this.recoveryNeedsRounds = false;
+		this.awaitingHistoryBarrier = false;
+		this.narrowRecovery = false;
+	}
+
+	/** While membership is uncertain keep the streamed tail separate. Do not
+	 * admit an unverified C into A's permanent layout batch or the warm cache. */
+	private deferDuringRecovery() {
+		if (!this.recovery) return false;
+		this.recovery.invalidate();
+		return true;
+	}
+
+	historyRecovery(
+		phase: "begin" | "ready" | "denied" | "check",
+		getView: () => PrependView,
+	): Promise<boolean> {
+		const id = this.narratorId;
+		if (
+			!id ||
+			!this.loadOptions.fetchManifest ||
+			this.sessionEpoch !== pretextSessionEpoch() ||
+			this.suspended
+		)
+			return Promise.resolve(false);
+		if (phase === "denied") {
+			this.denyCachedWindow(
+				id,
+				Object.assign(new Error("Narrator access denied"), { status: 403 }),
+			);
+			return Promise.resolve(false);
+		}
+		if (!this.input || !this.lastBuildOptions) return Promise.resolve(false);
+		if (phase === "begin") {
+			this.stopRecovery();
+			this.awaitingHistoryBarrier = true;
+			// REST can still validate a warm cache when an intermediary blocks
+			// WebSocket entirely. This is NOT a subscription acknowledgment.
+			const verifyWhileWaiting = () => {
+				if (
+					!this.awaitingHistoryBarrier ||
+					this.sessionEpoch !== pretextSessionEpoch() ||
+					this.suspended ||
+					this.narratorId !== id
+				)
+					return;
+				const owner = this.recovery;
+				void this.refreshCurrentWindow(getView)
+					.catch(() => false)
+					.then(() => {
+						if (owner !== this.recovery || !this.awaitingHistoryBarrier) return;
+						this.historyRetrying = true;
+						this.current = { ...this.current, historyRetrying: true };
+						this.emit();
+						if (owner === this.recovery)
+							this.pendingBarrierCheck = setTimeout(verifyWhileWaiting, 15_000);
+					});
+			};
+			this.pendingBarrierCheck = setTimeout(verifyWhileWaiting, 1_000);
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
+		if (phase === "ready" && this.awaitingHistoryBarrier) {
+			clearTimeout(this.pendingBarrierCheck);
+			this.awaitingHistoryBarrier = false;
+			// Never join a read that may have started before subscription.
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
+		if (phase === "ready") this.recoveryNeedsRounds = true;
+		this.recoveryView = getView;
+		if (phase === "check" && this.awaitingHistoryBarrier) {
+			// Manual retry may refresh the visible rows while the socket is down.
+			// It must not release the subscription barrier or cancel its timer.
+			return this.historyRetrying
+				? this.refreshCurrentWindow(getView).catch(() => false)
+				: Promise.resolve(false);
+		}
+		if (!this.recovery) {
+			const owner = new HistoryRecovery(
+				() => {
+					if (
+						this.sessionEpoch !== pretextSessionEpoch() ||
+						this.suspended ||
+						this.narratorId !== id ||
+						this.loadOptions.signal?.aborted
+					) {
+						this.stopRecovery();
+						return Promise.resolve(false);
+					}
+					if (this.loadingOlder || this.loadingNewer || this.aroundController)
+						return Promise.resolve(false);
+					return this.refreshCurrentWindow(this.recoveryView ?? getView);
+				},
+				(complete) => {
+					if (this.recovery !== owner) return;
+					if (complete) {
+						this.recovery = undefined;
+						if (this.recoveryNeedsRounds) {
+							this.recoveryNeedsRounds = false;
+							this.loadOptions.onRecoveredRounds?.(id, this.input?.rounds);
+						}
+					}
+					this.historyRetrying = !complete;
+					if (this.current.historyRetrying !== this.historyRetrying) {
+						this.current = { ...this.current, historyRetrying: this.historyRetrying };
+						this.emit();
+					}
+				},
+			);
+			this.recovery = owner;
+		}
+		return this.awaitingHistoryBarrier ? Promise.resolve(false) : this.recovery.ready();
+	}
 	refreshAskInPassing(getView: () => PrependView): Promise<boolean> {
+		if (this.loadOptions.fetchManifest) return this.historyRecovery("check", getView);
 		return this.refreshCurrentWindow(getView);
 	}
 
@@ -1153,6 +1329,7 @@ export class PretextLayoutCoordinator {
 		const generation = this.generation;
 		const sessionEpoch = pretextSessionEpoch();
 		const askMutationEpoch = this.askMutationEpoch;
+		const recoveryAskIds = [...this.detachedAsks];
 		if (!input || !narratorId || !this.lastBuildOptions) return Promise.resolve(false);
 		const previous = this.pendingWindowRefresh;
 		if (
@@ -1200,9 +1377,20 @@ export class PretextLayoutCoordinator {
 							...loadOptions,
 							signal: controller.signal,
 							windowTimeoutMs,
+							recoveryAskIds,
+							recoveryPinned: () => getView().pinnedToBottom,
+							recoverSlice: this.narrowRecovery,
+							recoveryAnchor: () => {
+								const index = this.current.index;
+								if (!index) return;
+								const anchor = captureCoordinatorAnchor(index, getView());
+								return anchor.kind === "item" ? anchor.sourceMessageIds?.[0] : undefined;
+							},
+							onRecoveryDrift: () => this.recovery?.invalidate(),
 						});
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
+				if (!next && loadOptions.fetchManifest) this.narrowRecovery = true;
 				if (!next && loadOptions.refreshFailurePolicy === "retain")
 					throw new Error("Canonical window could not be recovered");
 				if (!next || !this.current.index || !this.lastBuildOptions) return false;
@@ -1212,6 +1400,8 @@ export class PretextLayoutCoordinator {
 				// A delete may arrive while preparation is awaiting. Overlay the host's
 				// latest barriers synchronously, leaving no await between projection and commit.
 				next = loadOptions.finalizeRefreshWindow?.(next) ?? next;
+				if (loadOptions.fetchManifest && this.input)
+					next = mergeRecoveryPatches(input, this.input, next);
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
 				const view = getView();
@@ -1219,7 +1409,8 @@ export class PretextLayoutCoordinator {
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
 				const anchor = captureCoordinatorAnchor(this.current.index, view);
 				this.input = next;
-				this.structureVersion = next.messageVersion;
+				// A multi-page range is not a narrator-wide revision certificate.
+				this.structureVersion = loadOptions.fetchManifest ? undefined : next.messageVersion;
 				committing = true;
 				const commitGeneration = this.advanceGeneration(true);
 				this.commitLayout(
@@ -1230,17 +1421,25 @@ export class PretextLayoutCoordinator {
 					commitGeneration,
 				);
 				if (!current() || this.askMutationEpoch !== askMutationEpoch) throw superseded();
+				for (const id of recoveryAskIds) this.detachedAsks.delete(id);
+				this.narrowRecovery = false;
 				return true;
 			} catch (error) {
 				if (committing) throw error;
 				if (!current()) throw superseded();
 				const status = (error as { status?: number })?.status;
-				if (status === 401 || status === 403) {
-					this.denyCachedWindow(narratorId, error);
-					throw error;
-				}
+				if (
+					loadOptions.fetchManifest &&
+					(status === 413 || (error as { name?: string }).name === "TimeoutError")
+				)
+					this.narrowRecovery = true;
+				this.checkAccessFailure(narratorId, error);
 				if ((error as { name?: string })?.name === "AbortError") throw error;
-				if (loadOptions.refreshFailurePolicy === "retain" || loadOptions.refreshWindow) {
+				if (
+					loadOptions.refreshFailurePolicy === "retain" ||
+					loadOptions.refreshWindow ||
+					loadOptions.fetchManifest
+				) {
 					this.current = {
 						...this.current,
 						status: "ready",
@@ -1340,9 +1539,18 @@ export class PretextLayoutCoordinator {
 	 * Returns false when nothing was removed, so the caller can decide to reload.
 	 */
 	removeMessages(deletedIds: readonly string[], getView?: () => PrependView): boolean {
+		// A deletion for an as-yet unloaded B must fence a stale page too.
+		if (this.recovery && deletedIds.length) {
+			this.recovery.invalidate();
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+		}
 		const alreadyDeleted =
 			deletedIds.length > 0 && deletedIds.every((id) => this.deletedMessageIds.has(id));
-		for (const id of deletedIds) this.deletedMessageIds.add(id);
+		for (const id of deletedIds) {
+			this.deletedMessageIds.add(id);
+			this.detachedAsks.delete(id);
+		}
 		// Bound replay protection to this document's recent mutations.
 		while (this.deletedMessageIds.size > 2048) {
 			const oldest = this.deletedMessageIds.values().next().value;
@@ -1355,11 +1563,12 @@ export class PretextLayoutCoordinator {
 		// an all-ask window may empty the document in this narrow live channel.
 		if (
 			result.removed &&
+			!this.recovery &&
 			result.messages.length === 0 &&
 			this.input.messages.some((row) => !askInPassingBlock(row))
 		)
 			return false;
-		if (!result.removed) return alreadyDeleted;
+		if (!result.removed) return alreadyDeleted || !!this.recovery;
 		this.structureVersion = undefined;
 		// `oldestLoadedSeq` and `hasPrev` are deliberately NOT recomputed. They
 		// describe the upper bound of what has been FETCHED ("I hold seq >= this"),
@@ -1480,6 +1689,12 @@ export class PretextLayoutCoordinator {
 		maybeView?: () => PrependView,
 	): boolean {
 		if (!this.input || !this.lastBuildOptions) return false;
+		if (this.recovery) {
+			this.recovery.invalidate();
+			this.pendingWindowRefresh?.controller.abort();
+			this.pendingWindowRefresh = undefined;
+			return true;
+		}
 		const aliases = typeof aliasesOrView === "function" ? undefined : aliasesOrView;
 		const getView = typeof aliasesOrView === "function" ? aliasesOrView : maybeView;
 		const result = replaceLoadedMessage(this.input.messages, message, aliases);
@@ -1585,6 +1800,8 @@ export class PretextLayoutCoordinator {
 	}
 
 	cancel(): void {
+		this.stopRecovery();
+		this.detachedAsks.clear();
 		this.advanceGeneration();
 		this.pendingLoad?.controller.abort();
 		this.olderController?.abort();
@@ -1651,6 +1868,7 @@ export class PretextLayoutCoordinator {
 	 */
 	publishDocumentSnapshot(): void {
 		if (!this.narratorId || !this.input || this.sessionEpoch !== pretextSessionEpoch()) return;
+		if (this.recovery) return;
 		writeCachedPretextDocument({ narratorId: this.narratorId, input: this.input });
 	}
 
@@ -1690,6 +1908,7 @@ export class PretextLayoutCoordinator {
 		this.loadingOlder = false;
 		this.streamingMessage = null;
 		this.input = cached;
+		this.detachedAsks.clear();
 		// Cached input can contain version-neutral live mutations: its measure-cache
 		// version is not proof of the current seq projection version.
 		this.structureVersion = undefined;
@@ -1698,7 +1917,14 @@ export class PretextLayoutCoordinator {
 			// existing one, and the shell opens pinned to the bottom (see
 			// PretextExactMessageList's `pinnedToBottom` initial state).
 			this.scheduleKatexForSyncPath(cached.messages);
-			this.commitLayout(cached, buildOptions, undefined, viewportHeight, generation);
+			this.commitLayout(
+				cached,
+				{ ...buildOptions, isolateRestoredRows: !!loadOptions.fetchManifest },
+				undefined,
+				viewportHeight,
+				generation,
+			);
+			this.lastBuildOptions = buildOptions;
 			return true;
 		} catch {
 			// A restore must never be able to wedge the list: drop the suspect entry
@@ -1890,6 +2116,7 @@ export class PretextLayoutCoordinator {
 			}
 			this.current = {
 				status,
+				historyRetrying: this.historyRetrying,
 				input,
 				streamingMessage: this.streamingMessage,
 				manifest: built.manifest,

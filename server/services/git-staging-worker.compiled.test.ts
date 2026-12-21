@@ -18,6 +18,9 @@ test("compiled staging Worker preserves ownership snapshots and commits without 
 		for (const path of [
 			"shared/git-staging-lists.ts",
 			"server/services/git-staging-kernel.ts",
+			"server/services/git-staging-diff-process.ts",
+			"server/services/git-staging-diff-worker.ts",
+			"server/lib/unified-patch.ts",
 			"server/services/git-changelist-store.ts",
 			"server/services/git-changelist-observer.ts",
 			"server/services/git-changelist-ownership.ts",
@@ -42,6 +45,9 @@ test("compiled staging Worker preserves ownership snapshots and commits without 
 			harness,
 			`import { compiledWorkerSpecifiers, connectCompiledWorker } from "./lib/compiled-worker";
 import { isCompiledRuntime } from "./lib/runtime-target";
+if (Bun.argv[2] === "changelists" && Bun.argv[3] === "--internal-diff-worker") {
+ await import("./services/git-staging-diff-worker");
+} else {
 const cwd = Bun.argv[2];
 async function call(method, request?, listId?) {
  const { worker } = await connectCompiledWorker(compiledWorkerSpecifiers("services/git-staging-worker.ts", "./services/git-staging-worker.ts", import.meta.url));
@@ -52,7 +58,7 @@ async function call(method, request?, listId?) {
     else if (message.action === "error") reject(new Error(message.code + ": " + message.message));
    });
    worker.once("error", reject);
-   worker.postMessage({ action: "execute", method, request, listId, options: {}, cwd, workspaceKey: "compiled", taskId: "compiled-task" });
+   worker.postMessage({ action: "execute", method, request, listId, options: method === "diff" ? { path: "f" } : {}, cwd, workspaceKey: "compiled", taskId: "compiled-task" });
   });
  } finally { await worker.terminate(); }
 }
@@ -66,9 +72,12 @@ const baseline = await call("baseline");
 if (JSON.stringify(baseline) !== JSON.stringify({ initialized: summary.initialized, generation: summary.generation, observationId: summary.observationId, state: summary.state })) throw new Error("Compiled baseline differs from summary");
 const listId = summary.activeListId;
 const page = await call("files", undefined, listId);
+const preview = await call("diff", undefined, listId);
+if (!preview.diff.includes("+1\\n")) throw new Error("Missing compiled change preview");
 const result = await call("action", { action: "commit", listId, expectedGeneration: summary.generation, observationId: summary.observationId, message: "compiled group", identity: { name: "Compiled fixture", email: "compiled@example.test" } });
 const cleared = await call("files", undefined, listId);
 console.log(JSON.stringify({ compiled: isCompiledRuntime(), outcome: result.outcome, count: page.files.length, path: page.files[0].path, cleared: cleared.files.length, commitLength: result.commitOid.length }));
+}
 `,
 		);
 		const binary = join(fixture, process.platform === "win32" ? "probe.exe" : "probe");

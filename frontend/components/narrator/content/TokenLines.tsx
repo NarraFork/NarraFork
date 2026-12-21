@@ -31,7 +31,7 @@ import { Fragment, type ReactNode } from "react";
 function tokenSpans(tokens: readonly ShikiToken[]): ReactNode {
 	return tokens.map((token, index) => (
 		<span
-			// biome-ignore lint/suspicious/noArrayIndexKey: tokens are a stable ordered list
+			// tokens are a stable ordered list
 			key={index}
 			style={token.color ? { color: token.color } : undefined}
 		>
@@ -95,7 +95,7 @@ export function TokenFlowText({
 	return (
 		<>
 			{tokens.map((line, lineIndex) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+				// lines are a stable ordered list
 				<Fragment key={lineIndex}>
 					{lineIndex > 0 ? "\n" : null}
 					{tokenSpans(line)}

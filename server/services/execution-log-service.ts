@@ -21,8 +21,8 @@ import { toolRegistry } from "@server/lib/agent/tool-registry";
 import { DbReadError } from "@server/lib/db-worker/errors";
 import { SELECT_ROWS_MAX_ROWS } from "@server/lib/db-worker/protocol";
 import {
-	type ExecutionLogCursor,
 	encodeExecutionLogCursor,
+	type ExecutionLogCursor,
 } from "@server/lib/execution-log-cursor";
 import {
 	redactExecutionLogPayload,

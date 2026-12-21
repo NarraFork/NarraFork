@@ -64,13 +64,13 @@
  * Anything left unclipped, `nf-nav-expanded-only`, is hidden instead.
  */
 .nf-nav-hover-panel
-:is(
-	.mantine-NavLink-root,
-	[data-folder-unit],
-	[data-recent-tab-pin-divider],
-	.nf-nav-status-row,
-	.nf-nav-bottom-bar
-) {
+	:is(
+		.mantine-NavLink-root,
+		[data-folder-unit],
+		[data-recent-tab-pin-divider],
+		.nf-nav-status-row,
+		.nf-nav-bottom-bar
+	) {
 	clip-path: inset(0 0 0 0 round var(--mantine-radius-sm));
 	transition: clip-path var(--nf-nav-open-duration) var(--nf-nav-open-ease);
 }
@@ -184,7 +184,7 @@
  */
 @media (min-width: 48em) {
 	.nf-mobile-only {
-		/* biome-ignore lint/complexity/noImportantStyles: the elements set an inline display, this must win on desktop */
+		/* the elements set an inline display, this must win on desktop */
 		display: none !important;
 	}
 }

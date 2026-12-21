@@ -35,10 +35,7 @@ export type DangerReflectionLevel = "off" | "light" | "standard" | "strict";
 export type AutoContinuationMode = "always" | "blockStop" | "protectedOnly" | "off";
 
 export type CustomApiProtocol =
-	| "anthropic-messages"
-	| "openai-responses"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"anthropic-messages" | "openai-responses" | "completions-compatible" | "gemini-compatible";
 
 /**
  * Legacy protocol values accepted from persisted settings and older clients.
@@ -47,10 +44,7 @@ export type CustomApiProtocol =
  *   anthropic-official / anthropic-compatible → anthropic-messages
  */
 export type LegacyCustomApiProtocol =
-	| "codex-native"
-	| "responses-compatible"
-	| "anthropic-official"
-	| "anthropic-compatible";
+	"codex-native" | "responses-compatible" | "anthropic-official" | "anthropic-compatible";
 
 export interface CustomApiProviderConfig {
 	/** Unique short ID shared across protocol switches. */
@@ -1065,6 +1059,8 @@ export interface NarraForkSettings {
 		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
 		 */
 		treeSnapshotsEnabled: boolean;
+		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */
+		worktreeDisposableFiles?: Record<string, string[]>;
 		/**
 		 * Local terminals and background commands run in sessions of the local
 		 * executor (they outlive NarraFork restarts and executor upgrades) when it is

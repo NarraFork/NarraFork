@@ -22,6 +22,12 @@
 import type { VListElementKind } from "@shared/pretext-layout/element-kinds";
 import type { MeasureElement } from "@shared/pretext-layout/layout-pipeline";
 import { TEXT_PREVIEW_MAX_CHARS } from "@shared/pretext-layout/text-preview";
+import {
+	buildCacheKey,
+	captureMeasureRevision,
+	isStreamingKey,
+	measureCache,
+} from "./measure-cache";
 import { measureAskInPassing } from "./measure/measure-ask-in-passing";
 import { measureCommunicationBubble } from "./measure/measure-communication-bubble";
 import { measureInjectionBubble } from "./measure/measure-injection-bubble";
@@ -52,12 +58,6 @@ import {
 } from "./measure/measure-tool-run";
 import { measureTurnUsage } from "./measure/measure-turn-usage";
 import { measureWebSearch } from "./measure/measure-web-search";
-import {
-	buildCacheKey,
-	captureMeasureRevision,
-	isStreamingKey,
-	measureCache,
-} from "./measure-cache";
 import type { MeasuredElement, RenderLod } from "./prepared-block";
 import { getStreamingPreparedBlocks, type StreamingBlockCache } from "./streaming-block-cache";
 
@@ -94,7 +94,7 @@ export interface VListMeasureEntry {
 // Thin adapters normalizing each concrete measure fn to MeasureFn. Casting the
 // opaque `data`/`opts` here is the single controlled boundary; concrete measures
 // keep their precise types for their own callers/tests.
-// biome-ignore lint/suspicious/noExplicitAny: registry boundary normalizes typed measures
+// registry boundary normalizes typed measures
 type AnyData = any;
 
 export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {
@@ -233,7 +233,7 @@ export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {
 			measureActivityTrace(
 				(d as AnyData).items,
 				w,
-				o as AnyData,
+				{ ...o, externalPadding: true },
 				{
 					label: (d as AnyData).headerLabel,
 					count: (d as AnyData).headerCount,

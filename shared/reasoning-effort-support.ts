@@ -302,6 +302,11 @@ export function resolveRouteReasoning(
 	) {
 		result.canDisable = result.levels.includes("none");
 	}
+	// A local empty list with no off switch means omit all thinking controls, even
+	// on adapters that otherwise synthesize a thinking budget or adaptive mode.
+	if (levelsRank >= rank("local-model") && !result.levels?.length && result.canDisable !== true) {
+		result.supported = false;
+	}
 	if (isLegacyUltra(result.defaultLevel))
 		result.defaultLevel = normalizeLegacyUltra(result.defaultLevel);
 	return result;

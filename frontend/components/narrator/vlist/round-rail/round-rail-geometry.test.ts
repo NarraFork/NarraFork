@@ -116,8 +116,10 @@ describe("nearestTickIndex", () => {
 describe("pickerCardTop", () => {
 	const H = 60;
 
-	it("中线对准横条", () => {
-		expect(pickerCardTop(300, H, 0, 900)).toBe(270);
+	it("鼠标对准原话首行，卡片变高不挪动，底部空间不足才上移", () => {
+		expect(pickerCardTop(300, H, 0, 900, 18)).toBe(282);
+		expect(pickerCardTop(300, 220, 0, 900, 18)).toBe(282);
+		expect(pickerCardTop(750, 220, 0, 900, 18)).toBe(680);
 	});
 
 	it("到顶部边缘时夹住", () => {
@@ -146,7 +148,7 @@ describe("scrubCardTop（触屏拖动时卡片避开手指）", () => {
 	});
 
 	it("上下都放不下 → 退回居中夹边", () => {
-		expect(scrubCardTop(150, 260, GAP, 8, 300)).toBe(pickerCardTop(150, 260, 8, 300));
+		expect(scrubCardTop(150, 260, GAP, 8, 300)).toBe(20);
 	});
 });
 

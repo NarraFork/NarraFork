@@ -8,7 +8,7 @@ import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { buildPretextDocumentLayout } from "./pretext-document-layout";
 import { measureElementCached } from "./registry";
-import { type AdapterContext, adaptActivityUnit, adaptSegment } from "./segment-adapter";
+import { adaptActivityUnit, type AdapterContext, adaptSegment } from "./segment-adapter";
 import { resolveToolDetailViewTargets } from "./vlist-content-view-target";
 import { hostsUnpredictableBlock } from "./vlist-unpredictable-blocks";
 
@@ -255,40 +255,40 @@ for (const nested of [false, true]) {
 			expect(after.height).toBe(before.height);
 		});
 
-		it.each([
-			"Send",
-			"TeamStatus",
-		])("keeps completed %s stable through warnings and delivery rows", (name) => {
-			const item = call(name, { action: "send", name: "peer", message: "Hello" });
-			const before = measure(item, "send", { compactAuxiliaryContent: nested }, nested);
-			const targets = Array.from({ length: 20 }, (_, i) => ({
-				id: `child-${i}`,
-				status: "success",
-			}));
-			const after = measure(
-				{
-					...item,
-					tc: {
-						...item.tc,
-						outputJson: {
-							_text: "Reply\n\n".repeat(100),
-							_metadata: { targets, warningCodes: ["broadcastWorkingOnly"] },
+		it.each(["Send", "TeamStatus"])(
+			"keeps completed %s stable through warnings and delivery rows",
+			(name) => {
+				const item = call(name, { action: "send", name: "peer", message: "Hello" });
+				const before = measure(item, "send", { compactAuxiliaryContent: nested }, nested);
+				const targets = Array.from({ length: 20 }, (_, i) => ({
+					id: `child-${i}`,
+					status: "success",
+				}));
+				const after = measure(
+					{
+						...item,
+						tc: {
+							...item.tc,
+							outputJson: {
+								_text: "Reply\n\n".repeat(100),
+								_metadata: { targets, warningCodes: ["broadcastWorkingOnly"] },
+							},
 						},
 					},
-				},
-				"send",
-				{ compactAuxiliaryContent: nested },
-				nested,
-			);
-			expect(after.height).toBe(before.height);
-			if (nested) {
-				const detail = (after.card as MeasuredToolCall).detail;
-				expect(detail?.scrollable).toBe(true);
-				expect(detail?.sections.some(({ key }) => key === "output.delivery")).toBe(true);
-			} else {
-				expect((after.card as MeasuredCommunicationBubble).warningTop).toBeGreaterThan(0);
-			}
-		});
+					"send",
+					{ compactAuxiliaryContent: nested },
+					nested,
+				);
+				expect(after.height).toBe(before.height);
+				if (nested) {
+					const detail = (after.card as MeasuredToolCall).detail;
+					expect(detail?.scrollable).toBe(true);
+					expect(detail?.sections.some(({ key }) => key === "output.delivery")).toBe(true);
+				} else {
+					expect((after.card as MeasuredCommunicationBubble).warningTop).toBeGreaterThan(0);
+				}
+			},
+		);
 
 		it("keeps an expanded prompt, result markdown and wrapping header stable", () => {
 			const item = call("Agent", { prompt: cut("open") }, { _text: cut("# A") });

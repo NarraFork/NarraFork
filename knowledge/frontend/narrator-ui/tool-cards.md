@@ -6,6 +6,7 @@ anchors:
   - frontend/components/narrator/tool-call/
   - frontend/components/narrator/diff/
   - frontend/components/narrator/permission/
+  - frontend/components/narrator/HumanAttentionInbox.test.tsx
   - frontend/components/narrator/question/
   - frontend/components/narrator/ErrorRequestModal.tsx
   - frontend/components/narrator/SaveDumpModal.tsx
@@ -40,15 +41,18 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 工具卡片
 
 一次工具调用在界面上的呈现：折叠行/卡片的分类与摘要、详情查看器、编辑差异、权限审批表单、提问表单，以及出错时的请求转储入口。卡片本身在消息列表里由 `vlist/measure/measure-tool-call.ts`（零 DOM 高度）和 `vlist/render/RenderToolCall.tsx`（绘制）实现，见[消息列表](message-list.md)；本节点是它们依赖的展示逻辑与对话框。
 
 ## 关键规则
+- `InlinePermission` 对 `RemoveWorktree` 及 `Team` 的 `cleanup` 原样保留服务端审批说明 `decisionReason` 的换行和空格，长路径可折行。团队清理的真实路径和影响从该说明展示，不能把 `itemId` 拼成删除目标。`HumanAttentionInbox.test.tsx` 验证两种审批。
 - `RemoveWorktree` 的摘要和全局审批收件箱共用 `worktreeRemovalLabel`，仅 `preview:true` 显示预检。卡片详情用独立的等宽行显示目标路径，审批说明允许长路径换行，不用当前会话 cwd 代替删除目标。
+- 消息里的持久 GenUI 表单只在成功的 `request` 返回宿主请求 ID 后挂载 `gen-ui/GenUiRequestCard`。消息、独窗和通知单卡都按账号、会话和工具行校验受保护详情；答案不能回退到普通聊天。内置沙箱只收绑定值和 submit，收起预览不等于跳过。网络结果不明时按原提交 ID 查回执，不自动重发。待办先消失时保留的回执监听器也区分本人成功与其他窗口已答，不把冲突当作完成。
 - 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言；`work.update` 可改依赖或基线（P3a），记两种事件之一，所以表里不对应事件、文案是中性的「更新工作项」），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文、`lock.assign`/`lock.release` 的路径（指定时再加 `→ 持有者`）；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
+- `Agent` 摘要优先读可选的 `template`，兼容历史 `subagent_type`；只给 `task` 也能显示任务摘要，`update` 显示被调整的目标，不作新会话启动回执。
 - 默认展开（`measure-tool-call.ts:computeDefaultOpen`）：
   - 有待决权限、或状态 `pending`：展开。
   - 流式中：只有 `file` 类展开。
@@ -59,7 +63,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。补齐后以原始投影定外框，正文可在内部滚动；Markdown 计划上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
-- 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`diff` 库 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
+- 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`shared/pretext-layout/bounded-diff.ts` 的行差异计算 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
 - 工具文件目标只信持久化的执行事实（`tool-file-target.ts:toolFileTarget`）：无 `deviceId` 返回 null，输入/输出文本不作授权依据；重试/COW 行不得借用别的行的执行身份（`toolExecutionFallback`）。接收文件导航的面板不是文件授权者（`useToolFileNavigation`）。
 - 权限审批（`permission/InlinePermission.tsx`）：
   - 能力不支持（`useNarratorPermissionsCapability` 的 `approveDeny` 为假）或 `readOnly`：只读展示。
@@ -73,7 +77,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 权限规则回执只认输出里 `status` 为 `applied`/`alreadyExists`、`scope` 为 `narrator` 且带 requestId/ruleId/deviceId 的结果，字符串输出超 32000 字符直接忽略（`PermissionRuleResultNotice.tsx:readPermissionRuleReceipt`）；规则请求视图只做展示，权限以服务端冻结的提案为准（`permission-rule-request-view.ts`）。
 - `PermissionRulePolicySync` 直接消费 PanelWS 的 `pendingPermissions`，不为规则回执再调 `usePermissions`；已见 RequestPermissionRule 的 toolUseId 保留到完成回执处理，不能因 `permission_resolved` 先移除待审批行就丢失关联。仍按 receipt/requestId、实际子代理 owner 和策略变更事件失效相关规则列表（`PermissionRuleResultNotice.tsx`、`PermissionRulePolicySync.test.tsx`）。
 - 待决权限集合更新用结构共享的深比较（`pending-permissions-reconcile.ts`），整份 JSON 都参与比较，不用字段白名单。
-- 提问：`AskUserQuestionBanner`（同步提问）、`AsyncQuestionDetail`/`GlobalQuestionInbox`（异步提问与统一人工决策中心；列表只带摘要，展开行才持有表单）、`AskInPassingCard`（顺便提问）；历史回执只读（`AsyncQuestionHistoricalSnapshot`）。
+- 提问：`AskUserQuestionBanner` 复用在会话和通知中心，`AsyncQuestionDetail` 按需读取异步问题，`AskInPassingCard` 展示顺便提问。`GlobalQuestionInbox` 只提供单卡与历史分组，不再挂独立抽屉。单卡由 `HumanAttentionDecisionCard` 隔离会话 Enter 快捷键、处理失败和清理草稿；普通端点确认 `ok` 才推进，开始计划反思不算决定。历史快照 `AsyncQuestionHistoricalSnapshot` 只读。
 - 顺便提问的答案是独立的只读子叙述者：有 dock 时在聊天旁开面板，没有 dock（移动页、工作区预览）才导航（`ask-in-passing-open-target.ts`）。
 - 错误请求转储（`useErrorRequestDump.ts:downloadErrorRequestDump`）：先取详情并校验 narratorId/requestId 一致；已保存的录制只有恰好含这一个请求才复用，否则只为该请求保存一份，不会下载整个窗口或别的请求。`LeakedToolCallModal` 提供流式 XML 工具调用泄漏的证据下载。
 

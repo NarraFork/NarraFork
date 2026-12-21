@@ -272,9 +272,8 @@ describe("managing one's own device", () => {
 		)?.[0];
 		expect(scriptUrl).toBeDefined();
 		if (!scriptUrl) throw new Error("Bootstrap is missing the Linux AMD64 final script URL");
-		const { executorBootstrapRoutes, resetExecutorBootstrapRateLimit } = await import(
-			"../executor-bootstrap"
-		);
+		const { executorBootstrapRoutes, resetExecutorBootstrapRateLimit } =
+			await import("../executor-bootstrap");
 		resetExecutorBootstrapRateLimit();
 		const bootstrap = new Hono();
 		bootstrap.route("/api/executor", executorBootstrapRoutes);

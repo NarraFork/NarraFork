@@ -5,15 +5,14 @@ import {
 	DbReadTaskTimeoutError,
 	WorkersUnavailableError,
 } from "@server/lib/db-worker/pool";
-import { DrizzleQueryError } from "drizzle-orm/errors";
+import { eq } from "drizzle-orm";
 /**
  * Gateway configuration loader.
  *
  * Reads from the database (user_preferences.gateway_config of the admin user)
  * and merges with environment variables. Environment variables take precedence.
  */
-
-import { eq } from "drizzle-orm";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { db } from "../db";
 import { userPreferences, users } from "../db/schema";
 import { logger } from "../lib/logger";

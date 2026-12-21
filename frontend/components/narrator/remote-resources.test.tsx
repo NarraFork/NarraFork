@@ -151,29 +151,26 @@ test("stored unsafe source can recover only through an explicit upload id", asyn
 	expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:remote-1");
 });
 
-test.each([
-	"html",
-	"pdf",
-	"image",
-	"audio",
-	"video",
-] as const)("historical %s shares keep an unsupported record without iframe, download, or fetch", async (kind) => {
-	await render(
-		<ShareFilePreview
-			preview={{
-				kind,
-				filename: "old-file",
-				mime: "text/html",
-				url: "/api/shares/id/preview",
-				downloadUrl: "/api/shares/id",
-			}}
-			height={160}
-		/>,
-	);
-	expect(container.querySelector("[data-remote-unsupported]")?.textContent).toBe("unsupported");
-	expect(container.querySelector("iframe,img,a,audio,video")).toBeNull();
-	expect(requests).toHaveLength(0);
-});
+test.each(["html", "pdf", "image", "audio", "video"] as const)(
+	"historical %s shares keep an unsupported record without iframe, download, or fetch",
+	async (kind) => {
+		await render(
+			<ShareFilePreview
+				preview={{
+					kind,
+					filename: "old-file",
+					mime: "text/html",
+					url: "/api/shares/id/preview",
+					downloadUrl: "/api/shares/id",
+				}}
+				height={160}
+			/>,
+		);
+		expect(container.querySelector("[data-remote-unsupported]")?.textContent).toBe("unsupported");
+		expect(container.querySelector("iframe,img,a,audio,video")).toBeNull();
+		expect(requests).toHaveLength(0);
+	},
+);
 
 test.each([
 	["TOKEN_EXPIRED", JSON.stringify({ code: "TOKEN_EXPIRED" })],

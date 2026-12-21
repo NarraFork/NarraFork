@@ -938,7 +938,9 @@ export function validateTextFile(file: File): void {
 	if (file.size > MAX_BUFFERED_TEXT_FILE_BYTES) {
 		throw new ValidationError(
 			`Text file too large: ${(file.size / 1024 / 1024).toFixed(1)}MB. Max: ${(
-				MAX_BUFFERED_TEXT_FILE_BYTES / 1024 / 1024
+				MAX_BUFFERED_TEXT_FILE_BYTES /
+				1024 /
+				1024
 			).toFixed(0)}MB`,
 		);
 	}

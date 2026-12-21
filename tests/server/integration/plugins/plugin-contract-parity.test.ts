@@ -9,8 +9,8 @@ import {
 	PUBLIC_ERROR_CODES,
 } from "@server/lib/plugins/protocol";
 import {
-	uiRpcErrorSchema as frontendUiRpcErrorSchema,
 	PLUGIN_UI_BACKEND_METHODS,
+	uiRpcErrorSchema as frontendUiRpcErrorSchema,
 } from "../../../../frontend/components/plugins/protocol";
 
 const expectedSharedMethods = [

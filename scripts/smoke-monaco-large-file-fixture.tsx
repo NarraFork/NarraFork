@@ -174,15 +174,12 @@ const bench = {
 		fetchMs = performance.now() - fetchStart;
 		const start = performance.now();
 		if (mode === "kernel") {
-			const { loadMonaco } = await import(
-				"../frontend/components/narrator/file-editor/monaco-loader"
-			);
-			const { loadMonacoLanguage } = await import(
-				"../frontend/components/narrator/file-editor/monaco-languages"
-			);
-			const { monacoEditorOptions } = await import(
-				"../frontend/components/narrator/file-editor/monaco-profile"
-			);
+			const { loadMonaco } =
+				await import("../frontend/components/narrator/file-editor/monaco-loader");
+			const { loadMonacoLanguage } =
+				await import("../frontend/components/narrator/file-editor/monaco-languages");
+			const { monacoEditorOptions } =
+				await import("../frontend/components/narrator/file-editor/monaco-profile");
 			api = await loadMonaco();
 			const languageStart = performance.now();
 			await loadMonacoLanguage(api, filePathFor(spec.language));
@@ -205,17 +202,14 @@ const bench = {
 				focus: () => editor.focus(),
 			};
 		} else if (mode === "component") {
-			const { MonacoEditor } = await import(
-				"../frontend/components/narrator/file-editor/MonacoEditor"
-			);
+			const { MonacoEditor } =
+				await import("../frontend/components/narrator/file-editor/MonacoEditor");
 			const { MantineProvider } = await import("@mantine/core");
 			await import("@mantine/core/styles.css");
-			const { loadMonaco } = await import(
-				"../frontend/components/narrator/file-editor/monaco-loader"
-			);
-			const { loadMonacoLanguage } = await import(
-				"../frontend/components/narrator/file-editor/monaco-languages"
-			);
+			const { loadMonaco } =
+				await import("../frontend/components/narrator/file-editor/monaco-loader");
+			const { loadMonacoLanguage } =
+				await import("../frontend/components/narrator/file-editor/monaco-languages");
 			const filePath = `/bench/中文.${{ javascript: "js", typescript: "ts", json: "json", python: "py", markdown: "md" }[spec.language]}`;
 			api = await loadMonaco();
 			const languageStart = performance.now();
@@ -431,9 +425,8 @@ const bench = {
 					),
 				);
 		} else {
-			const { MonacoEditor } = await import(
-				"../frontend/components/narrator/file-editor/MonacoEditor"
-			);
+			const { MonacoEditor } =
+				await import("../frontend/components/narrator/file-editor/MonacoEditor");
 			const { MantineProvider } = await import("@mantine/core");
 			for (let i = 0; i < 2; i++) {
 				const container = document.createElement("div");

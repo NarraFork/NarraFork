@@ -72,7 +72,7 @@ describe("dedupOpenAIHistoryImages", () => {
 			},
 		];
 		const result = dedupOpenAIHistoryImages(history, confirmed());
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		const part = (history[0] as any).content[1];
 		expect(part.imageRef).toBe(ref);
 		expect(part.image_url).toBe(uri);
@@ -93,7 +93,7 @@ describe("dedupOpenAIHistoryImages", () => {
 			},
 		];
 		const result = dedupOpenAIHistoryImages(history, confirmed(ref));
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		const part = (history[0] as any).content[1];
 		expect(part.imageRef).toBe(ref);
 		expect(part.image_url).toBe("");
@@ -113,7 +113,7 @@ describe("dedupOpenAIHistoryImages", () => {
 			},
 		];
 		const result = dedupOpenAIHistoryImages(history, confirmed(ref));
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		const part = (history[0] as any).content[0];
 		expect(part.imageRef).toBe(ref);
 		expect(part.image_url.url).toBe("");
@@ -132,7 +132,7 @@ describe("dedupOpenAIHistoryImages", () => {
 		const result = dedupOpenAIHistoryImages(history, confirmed());
 		expect(result.stripped.size).toBe(0);
 		expect(result.present).toEqual([]);
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		expect((history[0] as any).content[0].image_url.url).toBe("https://example.com/a.png");
 	});
 });
@@ -150,7 +150,7 @@ describe("dedupAnthropicHistoryImages", () => {
 			},
 		];
 		const result = dedupAnthropicHistoryImages(history, confirmed());
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		const part = (history[0] as any).content[1];
 		expect(part.imageRef).toBe(ref);
 		expect(part.source.data).toBe(PNG_B64);
@@ -169,7 +169,7 @@ describe("dedupAnthropicHistoryImages", () => {
 			},
 		];
 		const result = dedupAnthropicHistoryImages(history, confirmed(ref));
-		// biome-ignore lint/suspicious/noExplicitAny: test introspection
+		// test introspection
 		const part = (history[0] as any).content[1];
 		expect(part.imageRef).toBe(ref);
 		expect(part.source.data).toBe("");

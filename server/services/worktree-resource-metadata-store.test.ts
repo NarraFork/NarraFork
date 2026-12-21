@@ -47,11 +47,13 @@ const request = (actions: ResourceMetadataAction[], requestId = "request") => ({
 });
 function resourceRow(): WorktreeResourceRecord | null {
 	return fixture.sqlite
-		.query<WorktreeResourceRecord, []>(`SELECT id, owner_narrator_id AS ownerNarratorId,
+		.query<WorktreeResourceRecord, []>(
+			`SELECT id, owner_narrator_id AS ownerNarratorId,
 	device_id AS deviceId, repository_key AS repositoryKey, worktree_path AS worktreePath, state,
 	scope_kind AS scopeKind, scope_project_id AS scopeProjectId, scope_owner_user_id AS scopeOwnerUserId,
 	ownership_revision AS ownershipRevision, create_request_id AS createRequestId,
-	created_at AS createdAt FROM narrator_worktree_resources WHERE id='resource'`)
+	created_at AS createdAt FROM narrator_worktree_resources WHERE id='resource'`,
+		)
 		.get();
 }
 beforeEach(() => {

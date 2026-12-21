@@ -6,8 +6,8 @@
  */
 
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	getToken,
 	postFormDataWithProgress,
@@ -19,8 +19,7 @@ import { parseContentDispositionFileName } from "./narrators";
 export type SessionFormat = "claude-code" | "codex";
 
 export type SessionLocation =
-	| { target: "local"; root?: string }
-	| { target: "device"; deviceId: string; root?: string };
+	{ target: "local"; root?: string } | { target: "device"; deviceId: string; root?: string };
 
 export interface SessionWarning {
 	kind: string;

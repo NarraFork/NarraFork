@@ -46,9 +46,8 @@ beforeAll(async () => {
 	const { anthropicRoutes, getAnthropicCachedModelsByProvider } = await import("../anthropic");
 	const { geminiRoutes, getGeminiCachedModelsByProvider } = await import("../gemini");
 	const { nugRoutes } = await import("../nug");
-	const { setNugCachedModels, getNugCachedModelsByProvider } = await import(
-		"../../lib/nug-model-cache"
-	);
+	const { setNugCachedModels, getNugCachedModelsByProvider } =
+		await import("../../lib/nug-model-cache");
 	cachedByFamily = {
 		openai: getOpenaiCachedModelsByProvider,
 		anthropic: getAnthropicCachedModelsByProvider,
@@ -96,9 +95,8 @@ beforeEach(async () => {
 			protocol: "gemini-compatible",
 		},
 	];
-	const { normalizeCustomApiProviderSettings } = await import(
-		"../../lib/settings/custom-api-providers"
-	);
+	const { normalizeCustomApiProviderSettings } =
+		await import("../../lib/settings/custom-api-providers");
 	normalizeCustomApiProviderSettings(settings);
 	expect(settings.geminiProviders).toHaveLength(1);
 	settings.nugProviders = [
@@ -115,33 +113,29 @@ afterAll(() => {
 });
 
 describe("per-connection cached model GETs through templates", () => {
-	test.each([
-		"openai",
-		"anthropic",
-		"gemini",
-		"nug",
-	] as const)("%s keeps full objects and order for a disabled connection without fetching", async (family) => {
-		let calls = 0;
-		globalThis.fetch = (async () => {
-			calls++;
-			throw new Error("cached GET must not fetch");
-		}) as unknown as typeof fetch;
-		const res = await app.request(`/${family}/providers/${family}/models`);
-		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ models: fixtures[family], fromCache: true });
-		expect(calls).toBe(0);
-	});
+	test.each(["openai", "anthropic", "gemini", "nug"] as const)(
+		"%s keeps full objects and order for a disabled connection without fetching",
+		async (family) => {
+			let calls = 0;
+			globalThis.fetch = (async () => {
+				calls++;
+				throw new Error("cached GET must not fetch");
+			}) as unknown as typeof fetch;
+			const res = await app.request(`/${family}/providers/${family}/models`);
+			expect(res.status).toBe(200);
+			expect(await res.json()).toEqual({ models: fixtures[family], fromCache: true });
+			expect(calls).toBe(0);
+		},
+	);
 
-	test.each([
-		"openai",
-		"anthropic",
-		"gemini",
-		"nug",
-	] as const)("%s keeps an unknown connection as an empty cached list", async (family) => {
-		const res = await app.request(`/${family}/providers/unknown/models`);
-		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ models: [], fromCache: true });
-	});
+	test.each(["openai", "anthropic", "gemini", "nug"] as const)(
+		"%s keeps an unknown connection as an empty cached list",
+		async (family) => {
+			const res = await app.request(`/${family}/providers/unknown/models`);
+			expect(res.status).toBe(200);
+			expect(await res.json()).toEqual({ models: [], fromCache: true });
+		},
+	);
 
 	test("changing Gemini transport without a revision cannot expose the old cache", async () => {
 		const config = settings.geminiProviders?.[0];
@@ -171,32 +165,31 @@ test("management GET returns the template's complete catalog without filtering i
 	}
 });
 
-test.each([
-	"openai-responses",
-	"completions-compatible",
-] as const)("canonical OpenAI %s returns the matching catalog after legacy projection", async (protocol) => {
-	const configured = settings.customApiProviders?.find((config) => config.id === "openai");
-	if (!configured) throw new Error("fixture missing");
-	configured.protocol = protocol;
-	const { normalizeCustomApiProviderSettings } = await import(
-		"../../lib/settings/custom-api-providers"
-	);
-	normalizeCustomApiProviderSettings(settings);
-	const { registerModelListReader } = await import("../../lib/sourcing/model-list-readers");
-	const sources = ["openai-responses", "completions-compatible"] as const;
-	const disposers = sources.map((source) =>
-		registerModelListReader(source, () => [{ id: `${source}-model`, owned_by: source }]),
-	);
-	try {
-		const res = await app.request("/openai/providers/openai/models");
-		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({
-			models: [{ id: `${protocol}-model`, owned_by: protocol }],
-			fromCache: true,
-		});
-	} finally {
-		for (const dispose of disposers) dispose();
-		for (const source of sources)
-			registerModelListReader(source, (group) => cachedByFamily.openai(group.id));
-	}
-});
+test.each(["openai-responses", "completions-compatible"] as const)(
+	"canonical OpenAI %s returns the matching catalog after legacy projection",
+	async (protocol) => {
+		const configured = settings.customApiProviders?.find((config) => config.id === "openai");
+		if (!configured) throw new Error("fixture missing");
+		configured.protocol = protocol;
+		const { normalizeCustomApiProviderSettings } =
+			await import("../../lib/settings/custom-api-providers");
+		normalizeCustomApiProviderSettings(settings);
+		const { registerModelListReader } = await import("../../lib/sourcing/model-list-readers");
+		const sources = ["openai-responses", "completions-compatible"] as const;
+		const disposers = sources.map((source) =>
+			registerModelListReader(source, () => [{ id: `${source}-model`, owned_by: source }]),
+		);
+		try {
+			const res = await app.request("/openai/providers/openai/models");
+			expect(res.status).toBe(200);
+			expect(await res.json()).toEqual({
+				models: [{ id: `${protocol}-model`, owned_by: protocol }],
+				fromCache: true,
+			});
+		} finally {
+			for (const dispose of disposers) dispose();
+			for (const source of sources)
+				registerModelListReader(source, (group) => cachedByFamily.openai(group.id));
+		}
+	},
+);

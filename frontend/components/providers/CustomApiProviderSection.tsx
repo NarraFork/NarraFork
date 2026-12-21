@@ -30,17 +30,16 @@ import type { ModelOption } from "../../lib/constants";
 import { extractPrimaryDomainLabel } from "../../lib/url";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { ClientFingerprintFields } from "./ClientFingerprintFields";
-import type { CustomModelEntry } from "./InlineCustomModels";
-import { InlineCustomModels } from "./InlineCustomModels";
 import { ModelList } from "./ModelList";
+import type { ModelAction } from "./ModelRow";
 import { ProviderBalanceStatus } from "./ProviderBalanceStatus";
 import { ProviderKeysPanel } from "./ProviderKeysPanel";
+import type { CustomModelEntry } from "./providers-reducer";
 import type { CustomApiProtocol, CustomApiProviderState, OpenAIProviderState } from "./types";
 import { defaultUserAgentModeForProtocol } from "./types";
 
 type ProvidersUpdater =
-	| CustomApiProviderState[]
-	| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
+	CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
 
 type ProtocolOptionConfig = {
 	value: CustomApiProtocol;
@@ -111,9 +110,6 @@ interface CustomApiProviderSectionProps {
 	hiddenModels: Set<string>;
 	onToggleHidden: (modelVal: string) => void;
 	onBatchToggleHidden: (modelValues: string[], hidden: boolean) => void;
-	/** 逐模型协议覆盖的草稿（由设置页统一提交）。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelVal: string, protocol: CustomApiProtocol | null) => void;
 	isProviderDirty?: (providerId: string) => boolean;
 	onSaveBeforeRefresh?: () => Promise<boolean>;
 	onToggleProviderDisabled?: (prefix: string) => void;
@@ -121,7 +117,7 @@ interface CustomApiProviderSectionProps {
 	onCustomModelsChange: (models: CustomModelEntry[]) => void;
 	getPrefixError?: (prefix: string, providerId: string) => string | undefined;
 	getUniquePrefix?: (base: string, providerId: string) => string;
-	onTestModel?: (model: string) => void;
+	onModelAction?: ModelAction;
 }
 
 /** Sanitize a prefix value: any text except an ASCII colon is allowed. */
@@ -139,8 +135,6 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 	hiddenModels,
 	onToggleHidden,
 	onBatchToggleHidden,
-	modelProtocols,
-	onModelProtocolChange,
 	isProviderDirty,
 	onSaveBeforeRefresh,
 	onToggleProviderDisabled,
@@ -148,7 +142,7 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 	onCustomModelsChange,
 	getPrefixError,
 	getUniquePrefix,
-	onTestModel,
+	onModelAction,
 }: CustomApiProviderSectionProps) {
 	const { t } = useTranslation("settings");
 	const qc = useQueryClient();
@@ -232,7 +226,7 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 	// On open, seed an empty prefix from the current name so users see a prefix
 	// immediately without having to touch the name field. Runs once per mount.
 	const seededOnOpenRef = useRef(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: seed once on mount only
+	// seed once on mount only
 	useEffect(() => {
 		if (seededOnOpenRef.current) return;
 		seededOnOpenRef.current = true;
@@ -365,10 +359,16 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 					});
 				}
 			}
-			qc.invalidateQueries({ queryKey: ["admin", "settings"] });
-			qc.invalidateQueries({ queryKey: ["settings"] });
+			await Promise.all([
+				qc.invalidateQueries(
+					{ queryKey: ["admin", "settings"], exact: true },
+					{ throwOnError: true },
+				),
+				qc.invalidateQueries({ queryKey: ["settings"], exact: true }, { throwOnError: true }),
+			]);
 			// Listings can report windows; provider rows re-read theirs.
-			qc.invalidateQueries({ queryKey: modelCatalogKeys.all });
+			void qc.invalidateQueries({ queryKey: modelCatalogKeys.all });
+			notifications.show({ color: "green", message: t("addProviderModelsRefreshed") });
 		} catch (err) {
 			notifications.show({
 				color: "red",
@@ -668,7 +668,10 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 				/>
 
 				<Divider />
-				<Group gap="xs">
+				<Group gap="xs" data-provider-models>
+					<Text size="sm" fw={500}>
+						{t("modelsSection")}
+					</Text>
 					<Button
 						size="xs"
 						variant="light"
@@ -688,26 +691,18 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 						</Text>
 					)}
 				</Group>
-				{providerModels.length > 0 && (
-					<ModelList
-						models={providerModels}
-						hiddenModels={hiddenModels}
-						onToggleHidden={onToggleHidden}
-						onBatchToggleHidden={onBatchToggleHidden}
-						modelProtocols={modelProtocols}
-						onModelProtocolChange={onModelProtocolChange}
-						onTestModel={onTestModel}
-					/>
-				)}
-				<InlineCustomModels
+				<ModelList
+					key={`models:${provider.id}`}
 					prefix={
 						provider.prefix || (usesGemini ? "gemini" : usesAnthropic ? "anthropic" : "openai")
 					}
+					models={providerModels}
 					customModels={customModels}
 					onCustomModelsChange={onCustomModelsChange}
 					hiddenModels={hiddenModels}
 					onToggleHidden={onToggleHidden}
-					onTestModel={onTestModel}
+					onBatchToggleHidden={onBatchToggleHidden}
+					onModelAction={onModelAction}
 				/>
 			</Stack>
 		</Stack>

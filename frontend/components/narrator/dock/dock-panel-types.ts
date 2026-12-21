@@ -9,6 +9,7 @@
 import type { IDockviewPanel } from "dockview-react";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import {
+	dockPanelId as sharedDockPanelId,
 	type FilePanelParams,
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,
@@ -18,7 +19,6 @@ import {
 	type PanelKind,
 	type ResourcePanelKind,
 	type SubagentPanelParams,
-	dockPanelId as sharedDockPanelId,
 	type TeamItemPanelParams,
 	type TeamPanelParams,
 } from "../panels/panel-kind";
@@ -49,7 +49,6 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	spec: PANEL_COMPONENT.spec,
 	git: PANEL_COMPONENT.git,
 	browser: PANEL_COMPONENT.browser,
-	drawio: PANEL_COMPONENT.drawio,
 	tasks: PANEL_COMPONENT.tasks,
 	search: PANEL_COMPONENT.search,
 	userchat: PANEL_COMPONENT.userchat,
@@ -210,7 +209,6 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	spec: PANEL_DEFAULT_TITLE.spec,
 	git: PANEL_DEFAULT_TITLE.git,
 	browser: PANEL_DEFAULT_TITLE.browser,
-	drawio: PANEL_DEFAULT_TITLE.drawio,
 	tasks: PANEL_DEFAULT_TITLE.tasks,
 	search: PANEL_DEFAULT_TITLE.search,
 	userchat: PANEL_DEFAULT_TITLE.userchat,
@@ -236,7 +234,6 @@ const NARRATOR_TOOL_PANEL_TYPES: ReadonlySet<string> = new Set([
 	"spec",
 	"git",
 	"browser",
-	"drawio",
 	"tasks",
 	"search",
 	"userchat",

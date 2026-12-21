@@ -18,8 +18,8 @@
 import { describe, expect, it } from "bun:test";
 import {
 	resolveStartInPlanModePrefill,
-	type StartInPlanModePrefillState,
 	shouldSendStartInPlanMode,
+	type StartInPlanModePrefillState,
 } from "./create-narrator-plan-mode-prefill";
 
 /**

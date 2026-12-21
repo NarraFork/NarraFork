@@ -6,9 +6,7 @@
 
 /** What startup is doing. The page words it in the browser's language. */
 export type StartupStep =
-	| { key: "starting" }
-	| { key: "database" }
-	| { key: "migrating"; current: number; total: number };
+	{ key: "starting" } | { key: "database" } | { key: "migrating"; current: number; total: number };
 
 /** Something a person must do before NarraFork can start. */
 export interface StartupProblem {
