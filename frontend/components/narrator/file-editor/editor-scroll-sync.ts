@@ -148,8 +148,8 @@ export function lineForScrollTop(
 	return lineCount;
 }
 
-/** Collect anchors from the rendered preview: every element carrying a source line. */
-export function collectPreviewAnchors(scroller: HTMLElement, lineCount?: number): LineAnchor[] {
+/** Shared measurements. Only bidirectional scroll interpolation requires source order. */
+function measurePreviewBlocks(scroller: HTMLElement): AnchorEntry[] {
 	const scrollerRect = scroller.getBoundingClientRect();
 	const entries: AnchorEntry[] = [];
 	for (const element of scroller.querySelectorAll("[data-line]")) {
@@ -165,6 +165,23 @@ export function collectPreviewAnchors(scroller: HTMLElement, lineCount?: number)
 			height: rect.height,
 		});
 	}
+	return entries;
+}
+
+/** Footnotes can appear after later source lines. Their buttons still jump directly. */
+export function collectGutterMarkers(body: HTMLElement): AnchorEntry[] {
+	const seen = new Set<number>();
+	return measurePreviewBlocks(body)
+		.sort((a, b) => a.top - b.top)
+		.filter(({ line }) => {
+			if (seen.has(line)) return false;
+			seen.add(line);
+			return true;
+		});
+}
+
+export function collectPreviewAnchors(scroller: HTMLElement, lineCount?: number): LineAnchor[] {
+	const entries = measurePreviewBlocks(scroller);
 	// A sentinel alone cannot locate any content (parse-error/oversized preview).
 	if (entries.length && lineCount != null && !entries.some((entry) => entry.line === lineCount)) {
 		entries.push({ line: lineCount, top: scroller.scrollHeight, height: 1 });

@@ -1789,6 +1789,70 @@ test("returning to a narrator restores its own preview after lazy layout, includ
 	expect(top.scrollTop ?? 0).toBe(0);
 });
 
+test("wrapped source restores the visible line and column after layout, unless a link takes priority", async () => {
+	installReadingStorage();
+	let top = 3005;
+	let rowTop = 3000;
+	let width = 600;
+	let layout = () => {};
+	let scroll = (_event: { scrollTopChanged: boolean; scrollTop: number }) => {};
+	const setTop = mock((value: number) => {
+		top = value;
+	});
+	const positionTop = mock((_line: number, _column: number) => rowTop);
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, {
+				getLayoutInfo: () => ({ width, height: 500 }),
+				onDidLayoutChange(fn: typeof layout) {
+					layout = fn;
+					return { dispose() {} };
+				},
+				onDidScrollChange(fn: typeof scroll) {
+					scroll = fn;
+					return { dispose() {} };
+				},
+				getVisibleRanges: () => [{ startLineNumber: 100, startColumn: 41 }],
+				validatePosition: (p: { lineNumber: number; column: number }) => p,
+				getTopForPosition: positionTop,
+				getScrollTop: () => top,
+				setScrollTop: setTop,
+			});
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	await mount({ selection: undefined });
+	await click(iconButton("text-wrap"));
+	scroll({ scrollTopChanged: true, scrollTop: top });
+	await act(async () => root?.render(null));
+	width = 0;
+	top = 0;
+	rowTop = 2400;
+	positionTop.mockClear();
+	const restored = await mount({ selection: undefined });
+	expect(restored.props.lineWrapping).toBe(true);
+	expect(setTop).not.toHaveBeenCalled();
+	width = 900;
+	layout();
+	expect(positionTop).toHaveBeenCalledWith(100, 41);
+	expect(setTop).toHaveBeenCalledWith(2405);
+	// A transient stale row must not invalidate the whole saved position.
+	scroll({ scrollTopChanged: true, scrollTop: rowTop + 40 });
+	await act(async () => root?.render(null));
+	setTop.mockClear();
+	await mount({ selection: undefined });
+	expect(setTop).toHaveBeenCalledWith(rowTop);
+	await act(async () => root?.render(null));
+	setTop.mockClear();
+	width = 0;
+	await mount({ selection: undefined });
+	await mount({ selection, navigationRequestId: "link" });
+	width = 900;
+	layout();
+	expect(setTop).not.toHaveBeenCalled();
+});
 test("source position survives view disposal and storage failures don't block opening a file", async () => {
 	const store = installReadingStorage();
 	const setScrollTop = mock((_top: number) => {});
@@ -1881,7 +1945,7 @@ test("preview resume does not override another file or a new line reference", as
 	expect(model.navigation).toEqual(selection);
 });
 
-test("Markdown gutter preserves leading blanks, reports block ranges and jumps to the source", async () => {
+function installMarkdownGutterEnvironment() {
 	const store = new Map<string, string>();
 	originalGlobals.set("localStorage", Object.getOwnPropertyDescriptor(globalThis, "localStorage"));
 	Object.defineProperty(globalThis, "localStorage", {
@@ -1899,6 +1963,52 @@ test("Markdown gutter preserves leading blanks, reports block ranges and jumps t
 		if (scrollTop) Object.defineProperty(prototype, "scrollTop", scrollTop);
 		else Reflect.deleteProperty(prototype, "scrollTop");
 	});
+}
+
+async function enableGutter() {
+	const toggle = host.querySelector<HTMLInputElement>('input[role="switch"]');
+	if (!toggle) throw new Error("Missing source-line switch");
+	await act(async () => {
+		toggle.checked = true;
+		toggle.dispatchEvent(new Event("click", { bubbles: true }));
+	});
+}
+
+test("reordered GFM footnotes keep their own gutter jump and later headings", async () => {
+	installMarkdownGutterEnvironment();
+	read.mockResolvedValue("Reference[^note]\n\n[^note]: Footnote\n\n# After");
+	const model = await mount({ filePath: "/work/notes.md", selection: undefined });
+	const setPosition = mock(() => {});
+	Object.assign(model, { setPosition, revealLineInCenter: mock(() => {}) });
+	await switchFileMode("preview");
+	await enableGutter();
+	const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")];
+	expect(buttons.map((b) => b.dataset.sourceLine)).toEqual(["1", "5", "3"]);
+	await click(buttons[2]);
+	expect(setPosition).toHaveBeenCalledWith({ lineNumber: 3, column: 1 }, "markdown-gutter");
+});
+
+test("KaTeX display and fenced math retain their whole source ranges, inline math shares its paragraph", async () => {
+	installMarkdownGutterEnvironment();
+	read.mockResolvedValue("Inline $z$\n\n$$\nx^2\n$$\n\n```math\ny^2\n```\n");
+	await mount({ filePath: "/work/equations.md", selection: undefined });
+	await switchFileMode("preview");
+	await act(async () => {
+		await Promise.all([
+			import("remark-math"),
+			import("rehype-katex"),
+			import("katex/dist/katex.min.css"),
+		]);
+	});
+	expect(host.querySelectorAll(".katex-display")).toHaveLength(2);
+	await enableGutter();
+	expect(
+		[...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")].map((b) => b.dataset.range),
+	).toEqual(["Line 1", "Lines 3–5", "Lines 7–9"]);
+});
+
+test("Markdown gutter preserves leading blanks, reports block ranges and jumps to the source", async () => {
+	installMarkdownGutterEnvironment();
 	const props = { filePath: "/work/lines.md", selection: undefined };
 	read.mockResolvedValue(
 		"\n\n# Heading\n\nfirst\nsecond\n\n| A |\n|---|\n| B |\n\n> quote\n\n- list\n\n```js\nlet n = 0;\n```\n",
@@ -1910,12 +2020,7 @@ test("Markdown gutter preserves leading blanks, reports block ranges and jumps t
 	await switchFileMode("preview");
 	const lines = () => [...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")];
 	expect(lines()).toHaveLength(0);
-	const toggle = host.querySelector<HTMLInputElement>('input[role="switch"]');
-	if (!toggle) throw new Error("Missing source-line switch");
-	await act(async () => {
-		toggle.checked = true;
-		toggle.dispatchEvent(new Event("click", { bubbles: true }));
-	});
+	await enableGutter();
 	expect(lines().map((button) => button.dataset.sourceLine)).toEqual([
 		"3",
 		"5",
@@ -2471,6 +2576,23 @@ test("line references keep the rendered preview and new navigation reuses the sa
 	expect(create).toHaveBeenCalledTimes(1);
 });
 
+test("Find from preview persists the actual source offset without a scroll, and leaves split alone", async () => {
+	const store = installReadingStorage();
+	const props = { filePath: "/work/find.md", selection: undefined };
+	const model = await mount(props);
+	Object.assign(model, { getScrollTop: () => 84 });
+	await switchFileMode("preview");
+	await click(iconButton("search"));
+	window.dispatchEvent(new Event("pagehide"));
+	expect(JSON.parse([...store.values()][0])[0]).toMatchObject({ mode: "raw", offset: 84 });
+	await switchFileMode("split");
+	await click(iconButton("search"));
+	expect(
+		host.querySelector("[data-file-editor-preview]")?.getAttribute("data-file-editor-preview"),
+	).toBe("split");
+	window.dispatchEvent(new Event("pagehide"));
+	expect(JSON.parse([...store.values()][0])[0].mode).toBe("split");
+});
 test("search from preview returns to source without replacing draft", async () => {
 	const model = await mount({ filePath: "/work/a.md", selection: undefined });
 	await edit(model, "# draft");

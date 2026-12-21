@@ -1,11 +1,26 @@
 import { useLayoutEffect, useMemo } from "react";
 import type { EditorMode } from "../file-editor/editor-mode-prefs";
+import { MONACO_LINE_HEIGHT } from "../file-editor/monaco-profile";
 
 const STORAGE_KEY = "narrafork_file_reading_positions_v1";
 const MAX_POSITIONS = 100;
 
-// Monaco owns its pixel offset. Rendered previews use a fraction so they can reflow.
-type Position = { key: string; mode: EditorMode; offset: number };
+// Rendered previews reflow by fraction. For source, retain the pixel fallback for older records.
+type SourceAnchor = { line: number; column: number; inset: number; wrap: boolean };
+type Position = { key: string; mode: EditorMode; offset: number; source?: SourceAnchor };
+
+function validSource(source: SourceAnchor) {
+	return (
+		Number.isSafeInteger(source.line) &&
+		source.line > 0 &&
+		Number.isSafeInteger(source.column) &&
+		source.column > 0 &&
+		Number.isFinite(source.inset) &&
+		source.inset >= 0 &&
+		source.inset < MONACO_LINE_HEIGHT &&
+		typeof source.wrap === "boolean"
+	);
+}
 
 function readPositions(): Position[] {
 	try {
@@ -18,8 +33,9 @@ function readPositions(): Position[] {
 					typeof entry?.key === "string" &&
 					Number.isFinite(entry.offset) &&
 					entry.offset >= 0 &&
-					(entry.mode === "raw" ||
-						(["preview", "node", "split"].includes(entry.mode) && entry.offset <= 1)),
+					(entry.mode === "raw"
+						? entry.source === undefined || (entry.source && validSource(entry.source))
+						: ["preview", "node", "split"].includes(entry.mode) && entry.offset <= 1),
 			);
 	} catch {
 		return [];
@@ -40,9 +56,14 @@ export function useFileReadingPosition(
 			get current() {
 				return current;
 			},
-			remember(mode: EditorMode, offset: number) {
+			remember(mode: EditorMode, offset: number, source?: SourceAnchor) {
 				if (!narratorId || !Number.isFinite(offset)) return;
-				current = { key, mode, offset: Math.max(0, mode === "raw" ? offset : Math.min(1, offset)) };
+				current = {
+					key,
+					mode,
+					source,
+					offset: Math.max(0, mode === "raw" ? offset : Math.min(1, offset)),
+				};
 				changed = true;
 			},
 			flush() {

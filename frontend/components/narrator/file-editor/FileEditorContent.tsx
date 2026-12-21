@@ -101,6 +101,7 @@ import {
 	readEditorProtocol,
 	useEditorRecoveryHost,
 } from "./EditorRecoveryBoundary";
+import { MONACO_LINE_HEIGHT } from "./monaco-profile";
 import { monacoHostVisible } from "./monaco-scroll";
 import { type MonacoDocumentStatus, MonacoEditor, type MonacoEditorHandle } from "./MonacoEditor";
 import { MonacoSearchPanel } from "./MonacoSearchPanel";
@@ -489,7 +490,6 @@ function FileEditorDocument({
 	// Selection is high-frequency during drag-select. Keep it in a ref so intermediate
 	// cursor moves never re-render this panel (or the dock context built from it).
 	const editorSelectionRef = useRef<FileSelection | null>(null);
-	const [lineWrapping, setLineWrapping] = useState(false);
 	const [markdownLines, setMarkdownLines] = useLocalStorage<{
 		desktop?: boolean;
 		mobile?: boolean;
@@ -533,6 +533,7 @@ function FileEditorDocument({
 	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
 	// A resumed panel keeps its mode without changing the user's default for new files.
 	const [resume] = useState(() => (selection ? undefined : reading.current));
+	const [lineWrapping, setLineWrapping] = useState(resume?.source?.wrap ?? false);
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
 	const [mode, setMode] = useState<EditorMode>(() =>
 		resolveInitialMode(resume?.mode ?? savedModePref, modes),
@@ -541,6 +542,18 @@ function FileEditorDocument({
 	// both the current mode and the preview regenerator reach it through refs.
 	const modeRef = useRef(mode);
 	modeRef.current = mode;
+	// Capture mode changes even for a one-screen file that never emits a scroll event.
+	const changeMode = useCallback(
+		(next: EditorMode) => {
+			if (modeRef.current === next) return;
+			reading.remember(
+				next,
+				next === "raw" ? (editorRef.current?.getEditor()?.getScrollTop?.() ?? 0) : 0,
+			);
+			setMode(next);
+		},
+		[reading],
+	);
 	const [previewText, setPreviewText] = useState<string | null>(null);
 	const [previewError, setPreviewError] = useState<string | null>(null);
 	const previewController = useRef<AbortController | null>(null);
@@ -673,9 +686,9 @@ function FileEditorDocument({
 		if (canWrite) void session.save();
 	}, [session, canWrite]);
 	const openSearch = useCallback(() => {
-		if (modeRef.current !== "split") setMode("raw");
+		if (modeRef.current !== "split") changeMode("raw");
 		setSearchOpen(true);
-	}, []);
+	}, [changeMode]);
 	const handleSelection = useCallback(
 		(next: FileSelection | null, explicit: boolean) => {
 			const previous = editorSelectionRef.current;
@@ -810,7 +823,7 @@ function FileEditorDocument({
 	// Reading position the source editor resumes from after a mode switch (0-based line).
 	const pendingEditorLineRef = useRef<{ line: number; focus: boolean } | null>(null);
 	const navigationKey = JSON.stringify([deviceId, filePath, navigationRequestId, selection]);
-	const pendingSourceTop = useRef(resume?.mode === "raw" ? resume.offset : null);
+	const pendingSource = useRef(resume?.mode === "raw" ? resume : null);
 	// Explicit host navigation wins before the child's passive Monaco reveal; ordinary
 	// reattachment with the same navigation identity is not an intent. Raw and split
 	// show the target through Monaco's own reveal (split's scroll sync follows it);
@@ -821,7 +834,7 @@ function FileEditorDocument({
 		handledNavigation.current = navigationKey;
 		if (initial && !selection) return;
 		endPreviewResume();
-		pendingSourceTop.current = null;
+		pendingSource.current = null;
 		pendingEditorLineRef.current = null;
 		if (!selection) return;
 		if (modeRef.current === "preview" || modeRef.current === "node")
@@ -834,16 +847,51 @@ function FileEditorDocument({
 	}, [navigationKey, selection, endPreviewResume, handledNavigation, requestPreviewJump]);
 	useLayoutEffect(() => {
 		if (!visible || mode !== "raw" || !state.loaded || !editor) return;
-		if (pendingSourceTop.current !== null) {
-			editor.setScrollTop(pendingSourceTop.current);
-			pendingSourceTop.current = null;
-		}
+		const restore = () => {
+			const saved = pendingSource.current;
+			if (!saved) return;
+			const layout = editor.getLayoutInfo?.();
+			if (layout && (!layout.width || !layout.height)) return;
+			pendingSource.current = null;
+			const model = editor.getModel();
+			if (saved.source && model) {
+				const { line, column, inset } = saved.source;
+				const target = model.validatePosition({ lineNumber: line, column });
+				editor.setScrollTop(
+					saved.offset === 0
+						? 0
+						: editor.getTopForPosition(target.lineNumber, target.column) + inset,
+				);
+			} else {
+				editor.setScrollTop(saved.offset);
+			}
+		};
+		const remember = (top: number) => {
+			if (pendingSource.current || !previewVisible.current || modeRef.current !== "raw") return;
+			const first = editor.getVisibleRanges?.()[0];
+			if (!first) {
+				reading.remember("raw", top);
+				return;
+			}
+			const { startLineNumber: line, startColumn: column } = first;
+			// A layout change can briefly report the previous visible range. Never save a
+			// whole row as an inset: it would move the reader to another line on restore.
+			const delta = top - editor.getTopForPosition(line, column);
+			const inset = delta >= 0 && delta < MONACO_LINE_HEIGHT ? delta : 0;
+			reading.remember("raw", top, { line, column, inset, wrap: lineWrapping });
+		};
+		restore();
+		const layout = pendingSource.current ? editor.onDidLayoutChange(restore) : undefined;
+		// Find and mode switches can expose an already scrolled, retained editor.
+		if (editor.getScrollTop && reading.current?.mode === "raw") remember(editor.getScrollTop());
 		const subscription = editor.onDidScrollChange?.((event) => {
-			if (event.scrollTopChanged && previewVisible.current && modeRef.current === "raw")
-				reading.remember("raw", event.scrollTop);
+			if (event.scrollTopChanged) remember(event.scrollTop);
 		});
-		return () => subscription?.dispose();
-	}, [visible, mode, state.loaded, editor, reading]);
+		return () => {
+			layout?.dispose();
+			subscription?.dispose();
+		};
+	}, [visible, mode, state.loaded, editor, reading, lineWrapping]);
 	useEffect(() => {
 		if (mode === "raw") {
 			previewController.current?.abort();
@@ -1074,7 +1122,7 @@ function FileEditorDocument({
 		if (!jump || !visible || (mode !== "preview" && mode !== "node") || !el) return;
 		const fallBackToSource = () => {
 			previewJumpRef.current = null;
-			if (jump.fallback) setMode("raw");
+			if (jump.fallback) changeMode("raw");
 		};
 		if (previewError) {
 			fallBackToSource();
@@ -1135,7 +1183,7 @@ function FileEditorDocument({
 			// the preview must restore that position, never replay the jump over it.
 			if (landed && previewJumpRef.current === jump) previewJumpRef.current = null;
 		};
-	}, [mode, visible, previewText, previewError, previewJumpRequest, workingCopy]);
+	}, [mode, visible, previewText, previewError, previewJumpRequest, workingCopy, changeMode]);
 	// Resume the source at the line the previous mode was showing. Applied once now
 	// and again after Monaco's own deferred layout of the newly revealed view.
 	useLayoutEffect(() => {
@@ -1183,9 +1231,8 @@ function FileEditorDocument({
 		if (next === mode) return;
 		const line = sourceLine !== undefined ? sourceLine - 1 : visible ? readingLine() : null;
 		previewController.current?.abort();
-		setMode(next);
-		pendingSourceTop.current = null;
-		reading.remember(next, 0);
+		changeMode(next);
+		pendingSource.current = null;
 		setPreviewText(null);
 		setPreviewError(null);
 		previewScrollFraction.current = null;

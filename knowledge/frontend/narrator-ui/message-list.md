@@ -92,7 +92,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: c24faa51cf8707677a888f844d18c6b68d2dd7f0
+verified_at: 19367640144ea03707850db1faf4fb9c1f048683
 ---
 # 消息列表
 
@@ -175,7 +175,7 @@ verified_at: c24faa51cf8707677a888f844d18c6b68d2dd7f0
 - 子代理行与事件的归属只看标记（`message/nested-rows.ts:isForeignSubagentRow`）：带 `parentToolUseId` 的行、带 `subagentToolUseId` 的增量、带父指针的工具事件与快照工具块，在**任何**页面上都属于该页叙述者派出的子代理，只更新对应卡片的活动摘要（`useVListLivePatches`），不进本页的消息、流式块（`streaming-delta-fold.ts`、`useVListStreamingMessage.ts`）、交接（`streaming-handoff.ts`）或追加（`vlist-message-append.ts`）。子代理自己的页面也一样：服务端发给子代理本页的副本会剥掉这些标记（`server/websocket/narrator-dual-broadcast.ts`），HTTP 分页把本会话的落点置空（`isTopLevelMessage`），所以子代理页上出现的带标记数据只可能来自它自己派出的嵌套子代理。不要再按 `isSubagent` 豁免——那会把二级子代理的思考和工具调用画进一级子代理的会话。
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
-- `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。普通聊天不生成这些属性。
+- `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。`rehypeMathSourceLines` 在 KaTeX 替换独立公式或 math 围栏前把源码范围保留在外层，行内公式沿用段落锚点。普通聊天不生成这些属性。
 - 文件源码的 `lineNumbers` 是显式开关：`ContentViewer` 的内嵌和全屏视图都传给 `ContentBody`，共享文件的源码视图也启用。普通聊天代码、渲染后的 Markdown 和差异视图不变。`content/NumberedText.tsx` 为纯文本生成行号，Shiki 直接复用 `.line`；两者都用 CSS 生成左栏，不改复制内容。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 

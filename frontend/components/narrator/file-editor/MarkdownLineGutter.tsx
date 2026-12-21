@@ -1,8 +1,8 @@
 import { type RefObject, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	collectPreviewAnchors,
-	type LineAnchor,
+	type AnchorEntry,
+	collectGutterMarkers,
 	observePreviewAnchorChanges,
 } from "./editor-scroll-sync";
 import classes from "./MarkdownLineGutter.module.css";
@@ -17,11 +17,11 @@ export function MarkdownLineGutter({
 	onJump: (line: number) => void;
 }) {
 	const { t } = useTranslation("narrator");
-	const [markers, setMarkers] = useState<LineAnchor[]>([]);
+	const [markers, setMarkers] = useState<AnchorEntry[]>([]);
 	useLayoutEffect(() => {
 		const body = bodyRef.current;
 		if (!body) return;
-		const update = () => setMarkers(collectPreviewAnchors(body));
+		const update = () => setMarkers(collectGutterMarkers(body));
 		update();
 		return observePreviewAnchorChanges(body, update).dispose;
 	}, [bodyRef]);

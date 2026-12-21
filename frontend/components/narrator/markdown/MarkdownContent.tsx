@@ -9,6 +9,7 @@ import {
 	stripEmphasisSentinel,
 } from "@shared/markdown-emphasis-compat";
 import { reactChildrenToHeadingText, slugifyHeading } from "@shared/pretext-layout/markdown-anchor";
+import type { Element as HastElement, Root as HastRoot } from "hast";
 import {
 	Children,
 	Component,
@@ -160,6 +161,39 @@ function useMathPlugins(enabled: boolean): MathPlugins | null {
 	return enabled ? plugins : null;
 }
 
+// KaTeX replaces the whole pre/code pair. Preserve the original block range on
+// a parent only in file previews; inline math belongs to its surrounding paragraph.
+function rehypeMathSourceLines() {
+	function wrap(parent: HastRoot | HastElement) {
+		for (const [index, node] of parent.children.entries()) {
+			if (node.type !== "element") continue;
+			if (node.tagName !== "pre") {
+				wrap(node);
+				continue;
+			}
+			const code = node.children[0];
+			if (code?.type !== "element" || code.tagName !== "code") continue;
+			const classes = code.properties.className;
+			if (!Array.isArray(classes) || !classes.includes("language-math") || !node.position) continue;
+			parent.children[index] = {
+				type: "element",
+				tagName: "div",
+				properties: sourceLineAttributes(node.position),
+				children: [node],
+			};
+		}
+	}
+	return wrap;
+}
+
+function sourceLineAttributes(position?: HastElement["position"]) {
+	return position
+		? {
+				"data-line": String(position.start.line - 1),
+				"data-line-end": String(position.end.line - 1),
+			}
+		: {};
+}
 /** Detect box-drawing / ASCII-art diagram characters that should never be word-wrapped */
 const DIAGRAM_PATTERN =
 	/[─━│┃┄┅┆┇┈┉┊┋┌┍┎┏┐┑┒┓└┘├┤┬┴┼╋╔╗╚╝╠╣╦╩╬║═╒╓╕╖╘╙╛╜╞╟╡╢╤╥╧╨╪╫]|[┌┐└┘├┤┬┴┼│─]|[╭╮╯╰]|[+\-|]{3,}.*[+\-|]{3,}/;
@@ -181,17 +215,8 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	 * can interpolate real line numbers instead of guessing from total heights.
 	 * Off for chat bodies — they mount hundreds of trees with no use for it.
 	 */
-	// react-markdown hast node shape
-	const sourceLineAttr = (node: any) => {
-		const position = sourceLines ? node?.position : undefined;
-		const start = position?.start?.line;
-		return typeof start === "number"
-			? {
-					"data-line": String(start - 1),
-					"data-line-end": String((position.end?.line ?? start) - 1),
-				}
-			: {};
-	};
+	const sourceLineAttr = (node?: HastElement) =>
+		sourceLineAttributes(sourceLines ? node?.position : undefined);
 
 	// react-markdown node structure
 	function headingComponent({ children, node }: any) {
@@ -826,8 +851,11 @@ export const MarkdownContent = memo(function MarkdownContent({
 		return plugins;
 	}, [mathPlugins]);
 	const rehypePlugins = useMemo<PluggableList>(() => {
-		return mathPlugins ? [mathPlugins.rehypeKatex] : [];
-	}, [mathPlugins]);
+		if (!mathPlugins) return [];
+		return sourceLines
+			? [rehypeMathSourceLines, mathPlugins.rehypeKatex]
+			: [mathPlugins.rehypeKatex];
+	}, [mathPlugins, sourceLines]);
 
 	// Rewrite `\(...\)` / `\[...\]` to `$...$` / `$$...$$` so remark-math can
 	// parse formulas emitted by models that use backslash-delimited LaTeX.
