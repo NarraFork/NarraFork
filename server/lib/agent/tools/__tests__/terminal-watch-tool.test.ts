@@ -314,6 +314,20 @@ describe("Terminal tool watches", () => {
 		expect((await waitForWatchStatus())?.status).toBe("completed");
 	});
 
+	test("write settles on the live buffer without serialising it on every poll", async () => {
+		respond = () => "built in 3s\r\nuser@host:~$ ";
+		const { terminalService } = await import("@server/services/terminal-service");
+		const snapshots = spyOn(terminalService, "getScrollback");
+		try {
+			const result = await run({ action: "write", input: "make\n" });
+			expect(result.output).toContain("built in 3s");
+			// One snapshot before the write and one for the reply, none per settle poll.
+			expect(snapshots).toHaveBeenCalledTimes(2);
+		} finally {
+			snapshots.mockRestore();
+		}
+	});
+
 	test("watch catches completion appended after a write response", async () => {
 		respond = () => "working...\r\n";
 		await run({ action: "write", input: "deploy\n" });

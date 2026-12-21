@@ -31,6 +31,7 @@ import type { GitWorkspaceClientMessage } from "@shared/git-workspace-events";
 import { and, count as countFn, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, narratorToolCalls, terminals, users } from "../db/schema";
+import { readQuery } from "../db/worker-read";
 import { updateBashTimeout } from "../lib/agent/tools/bash";
 import { listSessions as listBrowserSessions } from "../lib/browser/session";
 import { AppError, ForbiddenError } from "../lib/errors";
@@ -54,7 +55,12 @@ import type {
 } from "../services/command-service";
 import { resolveCommand } from "../services/command-service";
 import { editorFileSubscriptions } from "../services/editor-file-subscription";
-import { canReadNarrator, canWriteNarrator, NARRATOR_ACL_COLUMNS } from "../services/narrator-acl";
+import {
+	canReadNarrator,
+	canWriteNarrator,
+	NARRATOR_ACL_COLUMNS,
+	narratorReadableWhere,
+} from "../services/narrator-acl";
 import { getStreamingSnapshot } from "../services/narrator-event-handler";
 import {
 	handleBlockAllSkillsCommand,
@@ -1024,6 +1030,9 @@ async function broadcastBufferQueueForNarrator(narratorId: string): Promise<void
 	broadcastToNarrator(narratorId, { type: "buffer_set", narratorId, messages });
 }
 
+/** Ids per readability query; each id is one bind parameter. */
+const SUBSCRIBE_AUTHORIZATION_CHUNK = 400;
+
 /**
  * The subset of `narratorIds` this connection's user may read, telling the client
  * about each rejection.
@@ -1077,23 +1086,34 @@ async function authorizeReadableNarrators(
 		return allowed;
 	}
 	const principal = { userId, isAdmin: ws.data.userRole === "admin" };
-	const allowed: string[] = [];
-	for (const narratorId of new Set(narratorIds)) {
-		let ok = false;
+	const requested = [...new Set(narratorIds)];
+	const readable = new Set<string>();
+	// One readability query per chunk, in a read worker, instead of a row read plus an
+	// access check per narrator on the main thread: a reconnect can subscribe to a whole
+	// RecentTabs page, and checking it id by id held the event loop for seconds.
+	// `narratorReadableWhere` is the list form of `canReadNarrator` (tombstones, subagent
+	// roots, project gate and grants), the same push-down `filterReadableNarrators` uses.
+	for (let offset = 0; offset < requested.length; offset += SUBSCRIBE_AUTHORIZATION_CHUNK) {
+		const chunk = requested.slice(offset, offset + SUBSCRIBE_AUTHORIZATION_CHUNK);
 		try {
-			const row = await db.query.narrators.findFirst({
-				where: eq(narrators.id, narratorId),
-				columns: NARRATOR_ACL_COLUMNS,
-			});
-			ok = row ? await canReadNarrator(row, principal) : false;
+			const rows = await readQuery(
+				db
+					.select({ id: narrators.id })
+					.from(narrators)
+					.where(and(inArray(narrators.id, chunk), narratorReadableWhere(principal))),
+				{ maxRows: chunk.length, timeoutMs: 30_000 },
+			);
+			for (const row of rows) readable.add(row.id);
 		} catch (err) {
 			logger.warn("Narrator subscribe authorization failed", {
-				narratorId,
+				count: chunk.length,
 				error: String(err),
 			});
-			ok = false;
 		}
-		if (ok) {
+	}
+	const allowed: string[] = [];
+	for (const narratorId of requested) {
+		if (readable.has(narratorId)) {
 			allowed.push(narratorId);
 		} else {
 			ws.data.subscribedNarrators.delete(narratorId);

@@ -786,6 +786,18 @@ async function writeInput(
 			};
 		}
 		const processed = processTerminalEscapes(input);
+		// Settling watches the live buffer's output counter. Serialising the whole
+		// scrollback (up to 5000 lines) on every 200 ms poll cost the server's main
+		// thread 50-125 ms per poll; only a detached buffer still needs the snapshot.
+		const liveBuffer = terminalService.getActiveBuffer(terminalId);
+		const receivedBefore = liveBuffer?.outputReceived ?? 0;
+		const progress = async (): Promise<number> => {
+			const active = terminalService.getActiveBuffer(terminalId);
+			if (active && active === liveBuffer)
+				return beforeLen + active.outputReceived - receivedBefore;
+			const snap = await terminalService.getScrollback(terminalId);
+			return snap ? extractPlainText(snap.data).length : 0;
+		};
 		terminalService.write(terminalId, processed);
 		const deadline = Date.now() + WRITE_SETTLE_TIMEOUT_MS;
 		let lastChangeTime = Date.now();
@@ -795,9 +807,8 @@ async function writeInput(
 			if (!(await abortableSleep(writePollIntervalMs, signal))) {
 				return makeAbortedResult(terminal.name ?? terminalId);
 			}
-			const snap = await terminalService.getScrollback(terminalId);
+			const curLen = await progress();
 			if (signal.aborted) return makeAbortedResult(terminal.name ?? terminalId);
-			const curLen = snap ? extractPlainText(snap.data).length : 0;
 			if (curLen !== lastLen) {
 				lastLen = curLen;
 				lastChangeTime = Date.now();
