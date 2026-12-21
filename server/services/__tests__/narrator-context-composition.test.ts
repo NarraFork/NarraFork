@@ -379,3 +379,34 @@ test("a run end writes what a request left held, once", async () => {
 	await service.flushUsage("n");
 	expect(storedUsage()).toBeNull();
 });
+
+test("the viewer's composition reads history in a database worker", async () => {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const dir = mkdtempSync(join(tmpdir(), "context-composition-worker-"));
+	const memory = database;
+	try {
+		database = new Database(join(dir, "db.sqlite"));
+		database.run("PRAGMA journal_mode=WAL");
+		for (const { sql } of memory
+			.query("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+			.all() as { sql: string }[])
+			database.run(sql);
+		database.run("INSERT INTO narrators(id) VALUES ('n')");
+		for (let i = 0; i < 100; i++) message(`m${i}`, i, [{ category: "user", chars: 2 }]);
+		const fileService = createContextCharacterService(database);
+		const query = mock(database.query.bind(database));
+		const prepare = mock(database.prepare.bind(database));
+		database.query = query as typeof database.query;
+		database.prepare = prepare as typeof database.prepare;
+		const result = await fileService.get("n");
+		const mainSql = [...query.mock.calls, ...prepare.mock.calls].map(([sql]) => String(sql));
+		expect(result.totalChars).toBe(200);
+		expect(mainSql.filter((sql) => /narrator_message_refs|FROM narrators/.test(sql))).toEqual([]);
+	} finally {
+		database.close();
+		database = memory;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

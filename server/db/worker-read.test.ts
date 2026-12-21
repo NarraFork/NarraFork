@@ -45,6 +45,7 @@ import {
 	readNativeValues,
 	readQuery,
 	readQueryFirst,
+	readQueryTemplate,
 	readSelectDigestBatch,
 } from "./worker-read";
 import { adaptReadQuery } from "./worker-read-adapter";
@@ -286,6 +287,28 @@ describe("strict and extended read bridge", () => {
 		} finally {
 			prepare.mockRestore();
 		}
+	});
+	test("a query template compiles once and fills its values on each read", async () => {
+		const relational = drizzle(sqlite, { schema: { owners, items } });
+		let builds = 0;
+		const byOwner = readQueryTemplate((value) => {
+			builds++;
+			return relational.query.items.findMany({
+				where: eq(items.ownerId, value<string>("ownerId")),
+				columns: { id: true },
+			});
+		});
+		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {
+			throw new Error("main connection prepared SQL");
+		});
+		try {
+			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
+			expect(await byOwner({ ownerId: "missing" }, strict)).toEqual([]);
+			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
+		} finally {
+			prepare.mockRestore();
+		}
+		expect(builds).toBe(1);
 	});
 	test("raw/native, wrapper and first queries execute off the owning connection", async () => {
 		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {

@@ -26,6 +26,7 @@ import {
 	postgresContextQuery,
 	readContextHistoryEntries,
 	sqliteContextQuery,
+	workerReadContextQuery,
 	yieldContextReader,
 } from "./context-composition-history";
 import { readContextSegments } from "./context-composition-projection";
@@ -77,13 +78,23 @@ function compositionOf(
 
 /** Dependency injection keeps tests on disposable SQLite schemas. */
 export function createContextCharacterService(database: Database) {
-	return createContextCharacterServiceFromQuery(sqliteContextQuery(database));
+	return createContextCharacterServiceFromQuery(
+		sqliteContextQuery(database),
+		workerReadContextQuery(database),
+	);
 }
 
-export function createContextCharacterServiceFromQuery(query: ContextQuery) {
+/**
+ * `viewerQuery` serves the viewer's reads ({@link get}, {@link liveCharacters}); the run
+ * path keeps `query`, since it pins what the provider request was built from.
+ */
+export function createContextCharacterServiceFromQuery(
+	query: ContextQuery,
+	viewerQuery: ContextQuery = query,
+) {
 	const usageBlob = narratorContextBlobSelectSql(["contextUsageSnapshotJson"]);
-	const metadata = async (id: string) => {
-		const row = await query.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
+	const metadata = async (id: string, source: ContextQuery = query) => {
+		const row = await source.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
 			`SELECT n.runtime_registration_json AS "registration", n.context_system_chars AS "systemChars",
 			 n.context_summary_chars AS "summaryChars", n.context_tools_chars AS "toolsChars",
 			 ${usageBlob.columns} FROM narrators n ${usageBlob.join} WHERE n.id = ?`,
@@ -99,9 +110,10 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 		placement: OwnTurnPlacement,
 		signal?: AbortSignal,
 		checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+		source: ContextQuery = query,
 	): Promise<{ segments: ContextSegment[]; truncated: boolean }> {
 		const segments: ContextSegment[] = [];
-		for await (const entry of readContextHistoryEntries(query, id, {
+		for await (const entry of readContextHistoryEntries(source, id, {
 			topLevelToolUseId: placement,
 			checkEmptyStats,
 			check: () => {
@@ -364,9 +376,15 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			checkEmptyStats?: (messageIds: string[]) => Promise<void>,
 		) {
 			signal?.throwIfAborted();
-			const meta = await metadata(id);
+			const meta = await metadata(id, viewerQuery);
 			if (!meta) throw new NotFoundError("Narrator", id);
-			const history = await historySegments(id, placementOf(meta), signal, checkEmptyStats);
+			const history = await historySegments(
+				id,
+				placementOf(meta),
+				signal,
+				checkEmptyStats,
+				viewerQuery,
+			);
 			signal?.throwIfAborted();
 			if (history.truncated) return null;
 			return {
@@ -378,7 +396,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 		},
 		async get(id: string, signal?: AbortSignal): Promise<ContextComposition> {
 			signal?.throwIfAborted();
-			const meta = await metadata(id);
+			const meta = await metadata(id, viewerQuery);
 			if (!meta) throw new NotFoundError("Narrator", id);
 			// A held snapshot is newer than the column; read it as the column would hold it.
 			const held = unwritten.get(id);
@@ -387,7 +405,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			);
 			const pinned = usage?.composition;
 			if (pinned) {
-				const row = await query.get<{ json: string }>(
+				const row = await viewerQuery.get<{ json: string }>(
 					`SELECT segments_json AS "json" FROM narrator_context_pins WHERE generation = ? AND narrator_id = ?`,
 					[pinned.generation, id],
 				);
@@ -403,7 +421,13 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 					};
 				}
 			}
-			const history = await historySegments(id, placementOf(meta), signal);
+			const history = await historySegments(
+				id,
+				placementOf(meta),
+				signal,
+				undefined,
+				viewerQuery,
+			);
 			const segments = liveSegments(meta, history.segments);
 			const totals = groupContextSegments(segments);
 			return {

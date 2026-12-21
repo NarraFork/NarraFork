@@ -1,6 +1,8 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { type ContextSegment, safeCharacters } from "@shared/context-composition";
 import type { SQL } from "bun";
+import { readNativeRows } from "../db/worker-read";
+import type { ReadBind } from "../lib/db-worker/protocol";
 import { isTopLevelMessage, type OwnTurnPlacement } from "../lib/runtime-source";
 import { readContextSegments } from "./context-composition-projection";
 
@@ -41,6 +43,39 @@ export function sqliteContextQuery(database: Database): ContextQuery {
 		},
 	};
 	return query;
+}
+
+/**
+ * Reads in a database worker, writes on the main connection. For viewer reads such as
+ * the context composition endpoint, whose history walk ran its SQL on the server's
+ * main thread while the page polled it. A full worker queue falls back to the main
+ * connection, as before, so the page keeps answering.
+ */
+export function workerReadContextQuery(database: Database): ContextQuery {
+	const main = sqliteContextQuery(database);
+	const rows = async <T>(sql: string, bindings: readonly SQLQueryBindings[], maxRows?: number) => {
+		try {
+			return await readNativeRows<T>(database, sql, bindings as readonly ReadBind[], {
+				timeoutMs: 30_000,
+				...(maxRows ? { maxRows } : {}),
+			});
+		} catch (error) {
+			const code = (error as { code?: unknown } | null)?.code;
+			if (code === "DB_READ_OVERLOADED" || code === "DB_READ_TASK_OVERLOADED")
+				return main.all<T>(sql, bindings);
+			throw error;
+		}
+	};
+	return {
+		...main,
+		async get<T>(sql: string, bindings: readonly SQLQueryBindings[]) {
+			const [row] = await rows<T>(sql, bindings);
+			return row ?? null;
+		},
+		async all<T>(sql: string, bindings: readonly SQLQueryBindings[]) {
+			return rows<T>(sql, bindings);
+		},
+	};
 }
 
 const NUMERIC_FIELDS = new Set([
