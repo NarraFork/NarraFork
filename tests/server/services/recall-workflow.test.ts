@@ -256,7 +256,7 @@ test("a long proposal, a follow-up and a separate request survive the same hit w
 	expect(small.output).toContain("这样很好");
 });
 
-test("a recent or neighbouring reply keeps the words after a long quote, without following the quote", async () => {
+test("recent and neighbouring replies preserve short quotes and excerpt long ones without following their targets", async () => {
 	const id = "quoted-context";
 	fixture.db
 		.insert(narrators)
@@ -267,10 +267,17 @@ test("a recent or neighbouring reply keeps the words after a long quote, without
 		anchor: "m:earlier",
 		text: "Long proposal ".repeat(100),
 	});
+	const shortQuote =
+		"Run the integration suite before shipping. " +
+		"Keep the test database isolated from other users and verify the new migration.";
+	const shortReply =
+		composerQuoteBlock({ label: "Tests", anchor: "m:outside-window", text: shortQuote }) +
+		"Do this first.";
 	for (const [messageId, role, text, seq] of [
 		["earlier", "assistant", "A previous discussion", 1],
 		["quote-reply", "user", quote + "Keep the layout but remove notifications.", 2],
 		["after-quote", "assistant", "I will update the layout.", 3],
+		["short-reply", "user", shortReply, 4],
 	] as const) {
 		fixture.db
 			.insert(narratorMessages)
@@ -295,7 +302,11 @@ test("a recent or neighbouring reply keeps the words after a long quote, without
 			signal: new AbortController().signal,
 		} as never);
 		expect(output).toContain("Keep the layout but remove notifications.");
-		expect(output).not.toContain("Long proposal");
+		expect(output).toContain("Do this first.");
+		expect(output).toContain(shortQuote);
+		expect(output).toContain("Long proposal");
+		expect(output).not.toContain("Long proposal ".repeat(12));
+		expect(output.indexOf("Keep the layout")).toBeLessThan(output.indexOf("Long proposal"));
 		expect(output).not.toContain("Unverified message quote");
 	}
 });

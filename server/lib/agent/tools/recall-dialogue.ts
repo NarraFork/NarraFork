@@ -208,8 +208,13 @@ export async function readDialogue(
 		) {
 			const split = splitRecallQuotes(body?.text ?? row.content_text ?? "");
 			if (split.quotes.length) item.text = clip(split.text, 900);
-			if (!focused) continue;
 			for (const [i, quote] of split.quotes.entries()) {
+				if (!focused) {
+					// Preserve what the reply refers to without resolving another message.
+					// Format the writer's words first, then spend remaining space on the quote.
+					links.push(`${i + 1}. Quoted: ${row.truncated ? clip(quote.text, 100) : quote.text}`);
+					continue;
+				}
 				const source =
 					quote.kind === "message" && quote.id !== row.id ? await original(quote.id) : null;
 				const excerpt =
