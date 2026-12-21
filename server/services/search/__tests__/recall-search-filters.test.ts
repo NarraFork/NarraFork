@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, spyOn, test } from "bun:test";
 import type { PgExecutor } from "../../../db/pg-fts";
 import { getNarratorWorkerTestDb } from "../../__tests__/narrator-worker-fixture";
 import type { RecallSearchQuery } from "../types";
@@ -514,6 +514,8 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 				.replace(/\$(\d+)/g, "?$1")
 				.replace(/\bILIKE\b/g, "LIKE")
 				.replace(/\(1 - GREATEST\([\s\S]*?\)\) AS rank_score/, "0 AS rank_score")
+				.replace(/\bstrpos\(/g, "instr(")
+				.replace(/\bGREATEST\(/g, "max(")
 				.replace(
 					/CASE\s+WHEN f\.content_text IS NULL THEN NULL[\s\S]*?END AS snippet/,
 					"substr(f.content_text, 1, 66) AS snippet",
@@ -523,6 +525,7 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 
 describe("dialogue-only Recall", () => {
 	const text = "briefing 对话";
+	const reply = `${text.padEnd(700, "前")}${"𠮷".repeat(199)}通知已发${"𠮷".repeat(300)}`;
 	sqlite.run("INSERT INTO narrators (id, created_at, updated_at) VALUES ('dialogue', ?, ?)", [
 		NOW,
 		NOW,
@@ -549,6 +552,7 @@ describe("dialogue-only Recall", () => {
 	] as const;
 	for (const [seq, [id, role, origin, kinds, body]] of rows.entries()) {
 		const created = id === "reply" ? NOW : seq < 2 ? OLD : NEW;
+		const content = id === "reply" ? reply : text;
 		sqlite.run(
 			`INSERT INTO narrator_messages (id, narrator_id, role, origin, content_json, content_text, created_at, body_format)
 			 VALUES (?, 'dialogue', ?, ?, ?, ?, ?, ?)`,
@@ -557,7 +561,7 @@ describe("dialogue-only Recall", () => {
 				role,
 				origin,
 				JSON.stringify(body ?? []),
-				id === "unsealed" ? null : id === "blank" ? "\n\t\r " : text,
+				id === "unsealed" ? null : id === "blank" ? "\n\t\r " : content,
 				created,
 				kinds.length ? 2 : 1,
 			],
@@ -575,7 +579,7 @@ describe("dialogue-only Recall", () => {
 				 VALUES (?, ?, ?, ?, ?, ?, '{}', ?)`,
 				[block, id, ordinal, kind, subtype, kind === "tool" ? block : null, created],
 			);
-			replaceBlockIndexText(sqlite, block, `${text} ${kind}only`);
+			replaceBlockIndexText(sqlite, block, `${kind === "output" ? content : text} ${kind}only`);
 		}
 	}
 	const sqliteStore = (blockOnly: boolean, cap?: number) =>
@@ -621,6 +625,23 @@ describe("dialogue-only Recall", () => {
 			});
 		}
 	}
+	test("default Recall shows a late PostgreSQL short match; raw search keeps the prefix", async () => {
+		const { searchStore } = await import("../backend");
+		const { recallTool } = await import("../../../lib/agent/tools/recall");
+		const search = spyOn(searchStore, "searchRecallMessages").mockImplementation(
+			pg.searchRecallMessages,
+		);
+		try {
+			const ctx = { narratorId: "dialogue", signal: new AbortController().signal } as never;
+			const dialogue = await recallTool.execute({ query: "通知" }, ctx);
+			expect(dialogue.metadata?.action).toBe("dialogue");
+			expect(dialogue.output).toMatch(/Match excerpt: .*通知已发/);
+			const raw = await recallTool.execute({ action: "search", query: "通知" }, ctx);
+			expect(raw.metadata?.results).toMatchObject([{ id: "reply", snippet: reply.slice(0, 300) }]);
+		} finally {
+			search.mockRestore();
+		}
+	});
 	test("matching tool or reasoning in a mixed reply cannot qualify or win the block hit", async () => {
 		const store = sqliteStore(true);
 		for (const term of ["toolonly", "reasoningonly"]) {

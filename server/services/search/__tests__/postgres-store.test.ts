@@ -920,6 +920,36 @@ describe("search parity: SQLite FTS5 vs PostgreSQL pg_trgm", () => {
 						}
 					}
 
+					// First match at character 900; astral text on both sides catches a window
+					// that loses the hit when Recall takes its first 300 UTF-16 code units.
+					const lateReply = `${"前".repeat(700)}${"𠮷".repeat(199)}通知已发 Ab %_${"𠮷".repeat(300)}`;
+					await pg.unsafe("UPDATE narrator_messages SET content_text = $1 WHERE id = 'm3'", [
+						lateReply,
+					]);
+					const shortQuery: RecallSearchQuery = {
+						narratorId: "n2",
+						strategy: "substring",
+						text: "通知",
+						previewChars: 300,
+						limit: 1,
+					};
+					const [raw] = await store.searchRecallMessages(shortQuery);
+					expect(raw?.snippet).toBe("前".repeat(300));
+					for (const text of ["通知", "%_ ab 通知"]) {
+						const [hit] = await store.searchRecallMessages({ ...shortQuery, dialogue: true, text });
+						expect(hit?.snippet).toContain("通知已发 Ab %_");
+						expect(hit?.snippet.length).toBeLessThanOrEqual(shortQuery.previewChars);
+					}
+					const [tight] = await store.searchRecallMessages({
+						...shortQuery,
+						dialogue: true,
+						previewChars: 2,
+					});
+					expect(tight?.snippet).toBe("通知");
+					expect(
+						await store.searchRecallMessages({ ...shortQuery, dialogue: true, text: "通知 _%" }),
+					).toEqual([]);
+
 					// ── knowledge entries: recall, field restriction, markers ──────────────
 					const entryCases: [string, KnowledgeSearchQuery, string[]][] = [
 						["index auth", knowledge("auth", "index"), ["ke1"]],

@@ -37,7 +37,8 @@ function speaker(row: Row) {
 	// A user-role envelope may be a generated follow-up. Even an attributed
 	// approval is not evidence that its owner wrote the continuation prompt.
 	if (row.origin !== "user" || !row.sender?.id) return "unverified input";
-	return `input:${clip(row.sender.name || row.sender.id, 32)}`;
+	const account = clip(row.sender.name || row.sender.id, 32);
+	return row.hasComposerDocument ? `input:${account}` : `unverified input; account:${account}`;
 }
 function interaction(tool: Interaction) {
 	const parts = [tool.tool_name, tool.tool_use_id, `call=${tool.status}`];
@@ -182,8 +183,17 @@ export async function readDialogue(
 		}
 		return originals.get(id);
 	}
-	for (const item of ordered.filter((entry) => focuses.has(entry.row.id))) {
+	// Focused rows get first use of the shared read budget. Then recover replies
+	// behind long quotes, newest first, without looking up any of their targets.
+	const priority = [...ordered].reverse().sort((a, b) => a.distance - b.distance);
+	for (const item of priority) {
 		const { row, links, tools } = item;
+		const focused = focuses.has(row.id);
+		if (
+			!focused &&
+			(row.role !== "user" || row.questionMessageId || !row.content_text?.includes("> [quote] "))
+		)
+			continue;
 		const hit = matches?.results.find((hit) => hit.id === row.id);
 		const body =
 			row.truncated && !row.questionMessageId && (row.role === "user" || !hit)
@@ -198,6 +208,7 @@ export async function readDialogue(
 		) {
 			const split = splitRecallQuotes(body?.text ?? row.content_text ?? "");
 			if (split.quotes.length) item.text = clip(split.text, 900);
+			if (!focused) continue;
 			for (const [i, quote] of split.quotes.entries()) {
 				const source =
 					quote.kind === "message" && quote.id !== row.id ? await original(quote.id) : null;
@@ -220,6 +231,7 @@ export async function readDialogue(
 				);
 			}
 		}
+		if (!focused) continue;
 		const related =
 			row.questionMessageId ??
 			tools.find((t) => t.answerMessageId)?.answerMessageId ??

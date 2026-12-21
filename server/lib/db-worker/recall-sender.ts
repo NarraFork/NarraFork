@@ -1,4 +1,5 @@
 import { NATIVE_MODEL_CONTEXT_BLOCK_TYPES } from "../../../shared/native-injection";
+import { bodyBytesSql, bodySql } from "../narrator-bodies";
 import type { RecallSender, RecallSenderKind } from "../recall-contract";
 
 export interface RecallSenderRow {
@@ -59,9 +60,12 @@ export function recallDialogueTextSql(postgres = false, matchedBlock = false): s
 	const preview = `trim(replace(replace(replace(substr(m.content_text, 1, 512), '\n', ''), '\r', ''), '\t', '')) <> ''`;
 	const textBlock = "b.kind IN ('input', 'output')";
 	if (matchedBlock) return `(${speaker} AND m.body_format = 2 AND ${textBlock} AND ${preview})`;
+	// The CASE below uses this prefix only for legacy envelopes. Block-format
+	// messages use their input/output rows, even when the projection is empty.
+	const legacyBody = bodySql("m", false);
 	const prefix = postgres
-		? `substr(m.content_json, 1, ${LEGACY_HEADER_LIMIT})`
-		: `CAST(substr(CAST(m.content_json AS BLOB), 1, ${LEGACY_HEADER_LIMIT}) AS TEXT)`;
+		? `substr(${legacyBody}, 1, ${LEGACY_HEADER_LIMIT})`
+		: `CAST(substr(CAST(${legacyBody} AS BLOB), 1, ${LEGACY_HEADER_LIMIT}) AS TEXT)`;
 	// Only call a legacy step tool/reasoning-only when the whole body fits in the
 	// prefix. A large leading tool call may be followed by an ordinary text reply.
 	return `(${speaker} AND ${preview}
@@ -71,7 +75,7 @@ export function recallDialogueTextSql(postgres = false, matchedBlock = false): s
 			WITH legacy(body) AS MATERIALIZED (SELECT replace(${prefix}, ' ', '')),
 			markers(pattern, internal_only) AS (VALUES ${LEGACY_MARKERS})
 			SELECT NOT EXISTS (SELECT 1 FROM markers WHERE body LIKE pattern ESCAPE '!'
-				AND (NOT internal_only OR (octet_length(m.content_json) <= ${LEGACY_HEADER_LIMIT}
+				AND (NOT internal_only OR (${bodyBytesSql("m", false)} <= ${LEGACY_HEADER_LIMIT}
 					AND body NOT LIKE '%"type":"text"%')))
 			FROM legacy
 		) END)`;

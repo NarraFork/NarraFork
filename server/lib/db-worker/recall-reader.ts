@@ -107,6 +107,7 @@ export interface RecallConversationSnapshot {
 	scanTruncated?: boolean;
 	rows: {
 		inherited?: boolean;
+		hasComposerDocument?: boolean;
 		triggerMessageId?: string;
 		questionMessageId?: string;
 		bodyRevision?: number;
@@ -403,6 +404,7 @@ export function* recallConversationQueries(
 		// visibility of each link in the same statement that returns its target id.
 		rows = yield* effectiveQuery(
 			`SELECT ${columns}, m.body_revision,
+				(m.composer_document IS NOT NULL) AS has_composer_document,
 				(SELECT t.trigger_message_id FROM narrator_turns t
 				WHERE t.id = m.turn_id AND t.narrator_id IN (${lineagePlaceholders})
 				AND EXISTS (SELECT 1 FROM ${dialogueRefScope(ownOnly)} AND r.message_id = t.trigger_message_id)) AS trigger_message_id,
@@ -467,6 +469,7 @@ export function* recallConversationQueries(
 			sender_author_title,
 			sender_segment_compact,
 			body_revision,
+			has_composer_document,
 			trigger_message_id,
 			question_message_id,
 			...row
@@ -496,6 +499,7 @@ export function* recallConversationQueries(
 				...(input.dialogue
 					? {
 							inherited: sender_owner_narrator_id !== input.narratorId,
+							hasComposerDocument: Boolean(has_composer_document),
 							bodyRevision: Number(body_revision),
 							...(trigger_message_id ? { triggerMessageId: String(trigger_message_id) } : {}),
 							...(question_message_id ? { questionMessageId: String(question_message_id) } : {}),

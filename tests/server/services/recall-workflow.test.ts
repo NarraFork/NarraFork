@@ -1,8 +1,10 @@
 /** The agent's actual search -> source -> context -> tool-evidence workflow, on committed fixtures. */
 import { afterAll, expect, mock, test } from "bun:test";
+import { composerQuoteBlock } from "@shared/composer-document";
 import { narratorMessageRefs, narratorMessages, narrators } from "../../../server/db/schema";
 import type { RecallMessagePage } from "../../../server/lib/recall-contract";
 import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import { resolvePlanApprovalAttribution } from "../../../server/services/plan-approval-attribution";
 import { insertToolCalls } from "../../tool-output";
 
 const fixture = getNarratorWorkerTestDb();
@@ -245,11 +247,107 @@ test("a long proposal, a follow-up and a separate request survive the same hit w
 	expect(found.output).not.toContain("echo");
 	const focused = await ask({ message_id: "follow-up" });
 	expect(focused.output).toContain("Quotes proposal");
-	expect(focused.output).toContain("[*108 input:dom");
+	expect(focused.output).toContain("[*108 unverified input; account:dom");
 	const stale = await ask({ message_id: "unavailable" });
 	expect(stale.output).toContain("Unverified message quote");
 	expect(stale.output).not.toContain("原始用户约束");
 	const small = await ask({ message_id: "follow-up", options: { max_chars: 512 } });
 	expect([...small.output].length).toBeLessThanOrEqual(512);
 	expect(small.output).toContain("这样很好");
+});
+
+test("a recent or neighbouring reply keeps the words after a long quote, without following the quote", async () => {
+	const id = "quoted-context";
+	fixture.db
+		.insert(narrators)
+		.values({ id, title: "Quote test", createdAt, updatedAt: createdAt })
+		.run();
+	const quote = composerQuoteBlock({
+		label: "Draft",
+		anchor: "m:earlier",
+		text: "Long proposal ".repeat(100),
+	});
+	for (const [messageId, role, text, seq] of [
+		["earlier", "assistant", "A previous discussion", 1],
+		["quote-reply", "user", quote + "Keep the layout but remove notifications.", 2],
+		["after-quote", "assistant", "I will update the layout.", 3],
+	] as const) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id: messageId,
+				narratorId: id,
+				role,
+				origin: role,
+				contentText: text,
+				contentJson: [{ type: "text", text }],
+				createdAt,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({ id: "ref-" + messageId, narratorId: id, messageId, seq })
+			.run();
+	}
+	for (const input of [{}, { message_id: "after-quote" }, { query: "update" }]) {
+		const { output } = await recallTool.execute(input, {
+			narratorId: id,
+			signal: new AbortController().signal,
+		} as never);
+		expect(output).toContain("Keep the layout but remove notifications.");
+		expect(output).not.toContain("Long proposal");
+		expect(output).not.toContain("Unverified message quote");
+	}
+});
+
+test("approval account attribution is not proof of text authorship", async () => {
+	const id = "approvals";
+	const { users } = await import("../../../server/db/schema");
+	fixture.db
+		.insert(users)
+		.values({ id: "alice", username: "alice", passwordHash: "x", createdAt })
+		.run();
+	fixture.db
+		.insert(narrators)
+		.values({ id, title: "Approvals", createdAt, updatedAt: createdAt })
+		.run();
+	const approval = resolvePlanApprovalAttribution({
+		hasFeedback: false,
+		approverId: "alice",
+		approverSource: "user",
+	});
+	const text = "Start executing the plan now.";
+	for (const [messageId, seq] of [
+		["generated", 1],
+		["authored", 2],
+	] as const) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id: messageId,
+				narratorId: id,
+				role: "user",
+				createdBy: approval.createdBy,
+				origin: approval.originOptions.origin,
+				contentText: text,
+				contentJson: [{ type: "text", text }],
+				createdAt,
+				composerDocument:
+					messageId === "authored"
+						? { version: 1, paragraphs: [{ children: [{ type: "text", text }] }], assets: [] }
+						: null,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({ id: "ref-" + messageId, narratorId: id, messageId, seq })
+			.run();
+	}
+	const { output } = await recallTool.execute({}, {
+		narratorId: id,
+		signal: new AbortController().signal,
+	} as never);
+	expect(output).toContain("[1 unverified input; account:alice generated]");
+	expect(output).not.toContain("input:alice generated");
+	expect(output).toContain("[2 input:alice authored]");
 });
