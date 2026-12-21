@@ -635,3 +635,38 @@ test("dialogue stays within its default Unicode budget across disjoint hits and 
 	expect(search.mock.calls[0]?.[0]).toMatchObject({ dialogue: true, narratorId: "self" });
 	expect(conversation).toHaveBeenCalledTimes(3);
 });
+
+test("three quote-heavy windows spend their shared budget on replies before adjacent quotations", async () => {
+	hits = [hit("x"), hit("y"), hit("z")];
+	const quote = "> [quote] Plan @@m:outside\n> " + "q".repeat(390) + "\n\n";
+	const reply = "Keep the layout but remove notifications before publishing. Instruction ";
+	for (const [window, focus] of hits.entries()) {
+		const base = window * 100;
+		const rows = Array.from({ length: 9 }, (_, i) => ({
+			id: i === 4 ? focus.messageId : `r${base + i}`,
+			seq: base + i,
+			role: "user",
+			origin: "user",
+			truncated: false,
+			content_text: (i > 0 && i < 8 && i !== 4 ? quote : "") + reply + (base + i),
+			created_at: "2026-01-01",
+		}));
+		conversation.mockResolvedValueOnce({
+			narrator: { id: "self", title: "Self", model: "model" },
+			messageMissing: false,
+			rows,
+			tools: [],
+			pagination: {
+				hasOlder: false,
+				hasNewer: false,
+				olderCursor: { seq: base, messageId: rows[0].id },
+				newerCursor: { seq: base + 8, messageId: rows[8].id },
+			},
+		});
+	}
+	const { output } = await run({ query: "Instruction" });
+	expect(output.match(/Instruction \d+/g)).toHaveLength(27);
+	expect(output).toContain("Quoted: qqq");
+	expect([...output].length).toBeLessThanOrEqual(8000);
+	expect(message).not.toHaveBeenCalled();
+});

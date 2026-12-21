@@ -50,9 +50,11 @@ function interaction(tool: Interaction) {
 	return parts.join(" ");
 }
 
+const CONTEXT_ROW_CHARS = 500;
 /** Focus and links get space before adjacent context. Do not infer decisions from order. */
 function formatEntries(entries: Entry[], budget: number) {
 	const chosen = new Map<Entry, string>();
+	const quoteSpace = new Map<Entry, number>();
 	let left = budget;
 	const priority = [...entries].sort((a, b) => a.distance - b.distance);
 	for (const item of priority) {
@@ -66,15 +68,26 @@ function formatEntries(entries: Entry[], budget: number) {
 	for (const item of priority) {
 		const prefix = chosen.get(item);
 		if (!prefix) continue;
-		// Keep the actual words ahead of any linked excerpt or interaction summary.
-		const content = [item.text, ...item.tools.map(interaction), ...item.links]
+		// Focused links are evidence. Neighbouring quotes are optional and must
+		// never take the budget still needed by another row's reply.
+		const focus = item.distance === 0;
+		const content = [item.text, ...item.tools.map(interaction), ...(focus ? item.links : [])]
 			.filter(Boolean)
 			.join("\n")
 			.replace(/\n/g, "\n  ");
-		const cap = item.distance === 0 ? 1500 : 500;
+		const cap = focus ? 1500 : CONTEXT_ROW_CHARS;
 		const text = clip(content, Math.min(cap, left + 32));
-		left += 32 - length(text);
+		const used = length(text);
+		left += 32 - used;
 		chosen.set(item, prefix + text);
+		if (!focus && item.links.length) quoteSpace.set(item, cap - used);
+	}
+	for (const [item, room] of quoteSpace) {
+		const available = Math.min(left, room);
+		if (available < 20) continue;
+		const quotes = clip(`\n${item.links.join("\n")}`.replace(/\n/g, "\n  "), available);
+		left -= length(quotes);
+		chosen.set(item, chosen.get(item) + quotes);
 	}
 	return entries.flatMap((item) => chosen.get(item) ?? []);
 }
@@ -212,7 +225,9 @@ export async function readDialogue(
 				if (!focused) {
 					// Preserve what the reply refers to without resolving another message.
 					// Format the writer's words first, then spend remaining space on the quote.
-					links.push(`${i + 1}. Quoted: ${row.truncated ? clip(quote.text, 100) : quote.text}`);
+					links.push(
+						`${i + 1}. Quoted: ${length(quote.text) > CONTEXT_ROW_CHARS ? clip(quote.text, 100) : quote.text}`,
+					);
 					continue;
 				}
 				const source =

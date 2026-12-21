@@ -273,11 +273,20 @@ test("recent and neighbouring replies preserve short quotes and excerpt long one
 	const shortReply =
 		composerQuoteBlock({ label: "Tests", anchor: "m:outside-window", text: shortQuote }) +
 		"Do this first.";
+	const mediumQuote = "Q".repeat(140) + " END QUOTE";
+	const recoveredReply =
+		composerQuoteBlock({
+			label: "Selected proposal to be implemented first",
+			anchor: "m:outside-window",
+			text: mediumQuote,
+		}) + "R".repeat(320);
+	expect([...recoveredReply].length).toBeGreaterThan(500);
 	for (const [messageId, role, text, seq] of [
 		["earlier", "assistant", "A previous discussion", 1],
 		["quote-reply", "user", quote + "Keep the layout but remove notifications.", 2],
 		["after-quote", "assistant", "I will update the layout.", 3],
 		["short-reply", "user", shortReply, 4],
+		["recovered-reply", "user", recoveredReply, 5],
 	] as const) {
 		fixture.db
 			.insert(narratorMessages)
@@ -304,6 +313,7 @@ test("recent and neighbouring replies preserve short quotes and excerpt long one
 		expect(output).toContain("Keep the layout but remove notifications.");
 		expect(output).toContain("Do this first.");
 		expect(output).toContain(shortQuote);
+		expect(output).toContain(mediumQuote);
 		expect(output).toContain("Long proposal");
 		expect(output).not.toContain("Long proposal ".repeat(12));
 		expect(output.indexOf("Keep the layout")).toBeLessThan(output.indexOf("Long proposal"));
