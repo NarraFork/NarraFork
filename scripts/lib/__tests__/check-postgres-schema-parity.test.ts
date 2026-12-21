@@ -516,8 +516,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 158 tables and 2025 columns", () => {
-		expect(target.tables.length).toBe(158);
+	test("covers 161 tables and 2058 columns", () => {
+		expect(target.tables.length).toBe(161);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -592,7 +592,15 @@ describe("real schema parity", () => {
 		// Moving results adds narrator_tool_outputs (2) and drops narrator_tool_calls.output_json (1).
 		// GenUI adds assignee, assignment version and submission ID to narrator_questions (3).
 		// The local worktree retirement journal adds nine columns; no export/import projection.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2025);
+		// Canvas adds the display and resource IDs on narrator_questions, plus the three tables below.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2058);
+		expect(target.tables.find((table) => table.name === "artifacts")?.columns).toHaveLength(16);
+		expect(target.tables.find((table) => table.name === "artifact_chunks")?.columns).toHaveLength(
+			6,
+		);
+		expect(target.tables.find((table) => table.name === "artifact_shares")?.columns).toHaveLength(
+			9,
+		);
 		expect(
 			target.tables.find((table) => table.name === "narrator_worktree_retirements")?.checks,
 		).toContain("ck_worktree_retirement_bytes");
@@ -765,6 +773,8 @@ describe("real schema parity", () => {
 				"assignedUserId",
 				"assignmentVersion",
 				"submissionId",
+				"canvasToolCallId",
+				"canvasId",
 			]),
 		);
 		expect(

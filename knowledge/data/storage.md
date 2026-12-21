@@ -24,6 +24,7 @@ anchors:
   - server/services/storage-history-runtime.ts
   - server/lib/db-worker/storage-history-query.ts
   - server/lib/canvas-question-sql.ts
+  - server/lib/db-worker/__tests__/module-boundary.test.ts
   - server/lib/db-worker/__tests__/storage-history-query.test.ts
   - server/services/__tests__/database-cleanup-workers.test.ts
   - server/services/storage-scan-queries.ts
@@ -52,7 +53,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: be342a3f801702afb1b6aba8d8192b3f450d027d
+verified_at: 1277f7815766cdab3958acdb912f11584dfbd2c2
 ---
 # 存储管理与清理
 
