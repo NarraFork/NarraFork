@@ -1,3 +1,5 @@
+import { resolveToolRowStatusMark } from "./tool-row-status";
+
 /**
  * Tools whose card detail is OPERATIONAL content the reader must see or act on.
  *
@@ -11,9 +13,7 @@
  * default. Measure's category twin therefore stays `"ask"` only — the adapter
  * stamps `preferOpen` from the tool NAME.
  */
-// GenUI: its body IS the answer (UI drawn in the conversation) or a kit build the
-// reader is asked to confirm; folded to a header it would be neither seen nor confirmed.
-const PREFER_OPEN_TOOL_NAMES = new Set(["AskUserQuestion", "ExitPlanMode", "GenUI"]);
+const PREFER_OPEN_TOOL_NAMES = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
 /** True when a tool call should default-open at every LOD (still collapsible). */
 export function isPreferOpenTool(
@@ -26,9 +26,23 @@ export function isPreferOpenTool(
 	},
 	policy?: { compactAuxiliaryContent?: boolean; questionStatus?: string },
 ): boolean {
+	if (tool.toolName === "GenUI") {
+		const mark = resolveToolRowStatusMark(tool.status);
+		if (mark === "failed" || mark === "cancelled" || tool.status === "interrupted") return false;
+		if (!policy?.compactAuxiliaryContent) return true;
+		// A successful request means the question was created, not answered. Keep its
+		// position even before the inbox loads. Only the detail classifier can mount
+		// the card, and only with a valid host receipt and a visible tool row.
+		const action = objectValue(tool.inputJson).action;
+		if (action === "request" || action === "render" || action === "show" || action === undefined)
+			return true;
+		if (action !== "kit_build") return false;
+		const metadata = objectValue(objectValue(tool.outputJson)._metadata ?? tool._metadata);
+		const kitRequest = objectValue(objectValue(metadata.genUiKit).request);
+		return !isTerminal(tool.status) || kitRequest.state === "pending";
+	}
 	if (policy?.compactAuxiliaryContent) {
 		const input = objectValue(tool.inputJson);
-		const metadata = objectValue(tool._metadata ?? objectValue(tool.outputJson)._metadata);
 		if (tool.toolName === "AskUserQuestion") {
 			// Only the persisted call can determine a historical card's fold and grouping.
 			// The inbox can arrive pages later; its live status changes the slot, not the
@@ -38,13 +52,6 @@ export function isPreferOpenTool(
 			return !isTerminal(tool.status);
 		}
 		if (tool.toolName === "ExitPlanMode") return !isTerminal(tool.status);
-		if (tool.toolName === "GenUI") {
-			const action = input.action;
-			if (action === "inspect" || action === "kit_status" || action === "create") return false;
-			if (action === "render" || action === "show" || action === undefined) return true;
-			const kitRequest = objectValue(objectValue(metadata.genUiKit).request);
-			return action === "kit_build" && (!isTerminal(tool.status) || kitRequest.state === "pending");
-		}
 	}
 	if (PREFER_OPEN_TOOL_NAMES.has(tool.toolName)) return true;
 	// A question wait is an answer surface, not an ordinary task-status card.

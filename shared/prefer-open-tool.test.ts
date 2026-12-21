@@ -84,6 +84,18 @@ describe("prefer-open-tool", () => {
 		).toBe(true);
 	});
 
+	test("GenUI requests survive both grouping modes; failed calls are not operational cards", () => {
+		for (const compactAuxiliaryContent of [true, false]) {
+			const policy = { compactAuxiliaryContent };
+			const request = { toolName: "GenUI", inputJson: { action: "request" } };
+			expect(isPreferOpenTool({ ...request, status: "success" }, policy)).toBe(true);
+			for (const status of ["fail", "error", "failed", "denied", "cancelled", "timeout"]) {
+				expect(isPreferOpenTool({ ...request, status }, policy)).toBe(false);
+				expect(isPreferOpenTool({ toolName: "GenUI", status }, policy)).toBe(false);
+			}
+		}
+	});
+
 	test("completed GenUI calls still expose pending kit confirmation in persisted result metadata", () => {
 		expect(
 			isPreferOpenTool(

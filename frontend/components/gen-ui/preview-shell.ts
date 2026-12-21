@@ -3,6 +3,7 @@ import { readHostTokens, renderTokenCss } from "@frontend/components/plugins/hos
 import type { PreviewTheme } from "@shared/gen-ui-preview-shell";
 
 export {
+	createIsolatedAppShell,
 	createPreviewShell,
 	type PreviewShellOptions,
 	type PreviewShellSource,

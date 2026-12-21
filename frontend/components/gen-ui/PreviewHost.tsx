@@ -1,9 +1,11 @@
+import {
+	type NarratorDockContextValue,
+	useNarratorDockContext,
+} from "@frontend/components/narrator/dock/NarratorDockContext";
+import { uiPreviewPanelId } from "@frontend/components/narrator/panels/panel-kind";
 import { onTokenChange } from "@frontend/lib/api/client";
-import { MANTINE_SM_BREAKPOINT_PX } from "@frontend/lib/responsive";
-import { Center, Loader } from "@mantine/core";
 import {
 	createContext,
-	type Dispatch,
 	lazy,
 	type ReactNode,
 	Suspense,
@@ -11,69 +13,60 @@ import {
 	useContext,
 	useEffect,
 	useLayoutEffect,
-	useReducer,
-	useRef,
+	useMemo,
 	useState,
 } from "react";
-import { useTranslation } from "react-i18next";
-import { previewIdentity, type PreviewTarget } from "./preview-target";
+import { type PreviewIdentity, previewIdentity, type PreviewTarget } from "./preview-target";
 
-const PreviewSurface = lazy(() =>
-	import("./PreviewSurface").then((module) => ({ default: module.PreviewSurface })),
+const PreviewDrawer = lazy(() =>
+	import("./PreviewSurface").then((module) => ({ default: module.PreviewDrawer })),
 );
 
-type Change =
-	| { type: "open" | "update"; target: PreviewTarget }
-	| { type: "dismiss"; identity: string }
-	| { type: "close" };
-const PreviewActions = createContext<Dispatch<Change> | null>(null);
-
-function selectPreview(current: PreviewTarget | null, action: Change): PreviewTarget | null {
-	if (action.type === "close") return null;
-	if (action.type === "dismiss")
-		return current && previewIdentity(current) === action.identity ? null : current;
-	const { target } = action;
-	if (action.type === "open") return target;
-	if (!current || previewIdentity(current) !== previewIdentity(target)) return current;
-	// A waiting form which just ended must not silently turn into a chat action.
-	if (current.formToolUseId && !target.formToolUseId) return null;
-	if (current.kind === "request" || target.kind === "request") {
-		return current.kind === "request" &&
-			target.kind === "request" &&
-			current.requestId === target.requestId
-			? target
-			: null;
-	}
-	return target;
+// A child session deliberately clears the host's general dock context. Only carry
+// the preview opener across that boundary, never the host's chat or editor actions.
+const ParentDock = createContext<Pick<
+	NarratorDockContextValue,
+	"openUiPreviewPanel" | "apiRef" | "narratorId"
+> | null>(null);
+export function PreviewDockBridge({ children }: { children: ReactNode }) {
+	const { narratorId, openUiPreviewPanel, apiRef } = useNarratorDockContext() ?? {};
+	const bridge = useMemo(
+		() =>
+			narratorId && apiRef && openUiPreviewPanel
+				? { narratorId, openUiPreviewPanel, apiRef }
+				: null,
+		[narratorId, openUiPreviewPanel, apiRef],
+	);
+	return <ParentDock.Provider value={bridge}>{children}</ParentDock.Provider>;
 }
 
-/** Rows publish changes, not lifetimes: recycling a row never closes its preview. */
+type PreviewActions = {
+	open: (target: PreviewTarget) => void;
+	dismiss: (identity: PreviewIdentity) => void;
+	update?: (target: PreviewTarget) => void;
+};
+const Actions = createContext<PreviewActions | null>(null);
+
+/** Rows publish changes, not lifetimes. Recycling a message never closes its panel. */
 export function usePreview(target: PreviewTarget) {
-	const dispatch = useContext(PreviewActions);
-	useEffect(() => {
-		dispatch?.({ type: "update", target });
-	}, [dispatch, target]);
+	const actions = useContext(Actions);
+	useEffect(() => actions?.update?.(target), [actions, target]);
 	return {
-		open: dispatch ? () => dispatch({ type: "open", target }) : undefined,
-		submitted: () => dispatch?.({ type: "dismiss", identity: previewIdentity(target) }),
+		open: actions ? () => actions.open(target) : undefined,
+		submitted: () => actions?.dismiss(target),
 	};
 }
 
 export function useDismissEndedForm(narratorId?: string, toolUseId?: string, toolCallId = "") {
-	const dispatch = useContext(PreviewActions);
+	const actions = useContext(Actions);
 	useLayoutEffect(() => {
-		if (narratorId && toolUseId) {
-			dispatch?.({
-				type: "dismiss",
-				identity: previewIdentity({ narratorId, toolUseId, toolCallId }),
-			});
-		}
-	}, [dispatch, narratorId, toolUseId, toolCallId]);
+		if (narratorId && toolUseId && toolCallId)
+			actions?.dismiss({ narratorId, toolUseId, toolCallId });
+	}, [actions, narratorId, toolUseId, toolCallId]);
 }
-const GUTTER = 8;
-const MIN_PANE = 340;
 
-/** One surface per conversation pane, outside the virtual list and its clipping boundaries. */
+/** Desktop layout belongs entirely to the surrounding Dockview. Only a host without
+ * a dock (phone, standalone chat) needs to hold its own drawer selection. */
 export function PreviewHost({
 	narratorId,
 	enabled = true,
@@ -83,113 +76,80 @@ export function PreviewHost({
 	enabled?: boolean;
 	children: ReactNode;
 }) {
-	const [selection, dispatch] = useReducer(selectPreview, null);
-	const target = enabled && selection?.narratorId === narratorId ? selection : null;
-	const active = !!target;
-	const host = useRef<HTMLDivElement>(null);
-	const [width, setWidth] = useState(0);
-	const [ratio, setRatio] = useState(0.5);
-	const [maximize, setMaximize] = useState(false);
-	const { t } = useTranslation("narrator");
-
+	const dock = useNarratorDockContext();
+	const parent = useContext(ParentDock);
+	const { openUiPreviewPanel, apiRef, narratorId: host } = dock ?? parent ?? {};
+	const [drawer, setDrawer] = useState<PreviewTarget | null>(null);
+	const drawerOpen = !!drawer;
+	const closeDrawer = useCallback(() => setDrawer(null), []);
+	const closePanels = useCallback(
+		(identity?: PreviewIdentity) => {
+			const api = apiRef?.current;
+			if (!api || !host) return;
+			if (identity) {
+				const id = uiPreviewPanelId({ ...identity, panelType: "ui-preview", hostNarratorId: host });
+				api.getPanel(id)?.api.close();
+				return;
+			}
+			for (const panel of api.panels) {
+				const p = panel.params;
+				if (
+					p?.panelType === "ui-preview" &&
+					p.hostNarratorId === host &&
+					p.narratorId === narratorId
+				)
+					panel.api.close();
+			}
+		},
+		[apiRef, host, narratorId],
+	);
 	useLayoutEffect(() => {
-		if (selection && !target) dispatch({ type: "close" });
-	}, [selection, target]);
-	useLayoutEffect(() => {
-		const element = host.current;
-		if (!active || !element) {
-			setMaximize(false);
-			return;
-		}
-		const measure = () => setWidth(element.clientWidth);
-		measure();
-		const observer = new ResizeObserver(measure);
-		observer.observe(element);
-		const unsubscribe = onTokenChange(() => dispatch({ type: "close" }));
-		return () => {
-			unsubscribe();
-			observer.disconnect();
-		};
-	}, [active]);
-
-	const dismiss = useCallback(() => {
-		if (target) dispatch({ type: "dismiss", identity: previewIdentity(target) });
-	}, [target]);
-	const narrow = width < MANTINE_SM_BREAKPOINT_PX;
-	const overlay = narrow || maximize;
-	const usable = width - GUTTER;
-	const clamp = (px: number) => Math.min(usable - MIN_PANE, Math.max(MIN_PANE, px));
-	const previewWidth = clamp(Math.round(usable * ratio));
-	const resize = (px: number) => setRatio(clamp(px) / usable);
-	return (
-		<PreviewActions.Provider value={dispatch}>
-			<div
-				ref={host}
-				style={{ display: "flex", height: "100%", minWidth: 0, position: "relative" }}
-			>
-				<div inert={active && overlay} style={{ flex: 1, minWidth: 0, height: "100%" }}>
-					{children}
-				</div>
-				{target && !overlay && (
-					// this is a focusable, movable splitter, not a thematic break
-					<div
-						role="separator"
-						aria-orientation="vertical"
-						aria-label={t("genUi.resize")}
-						aria-valuemin={MIN_PANE}
-						aria-valuemax={usable - MIN_PANE}
-						aria-valuenow={previewWidth}
-						tabIndex={0}
-						style={{
-							width: GUTTER,
-							cursor: "col-resize",
-							touchAction: "none",
-							background: "var(--mantine-color-default-border)",
-						}}
-						onPointerDown={(event) => {
-							if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
-						}}
-						onPointerMove={(event) => {
-							if (!host.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-							resize(host.current.getBoundingClientRect().right - event.clientX - GUTTER / 2);
-						}}
-						onDoubleClick={() => setRatio(0.5)}
-						onKeyDown={(event) => {
-							event.stopPropagation();
-							if (event.key === "ArrowLeft") resize(previewWidth + 24);
-							else if (event.key === "ArrowRight") resize(previewWidth - 24);
-							else if (event.key === "Home") resize(MIN_PANE);
-							else if (event.key === "End") resize(usable);
-							else if (event.key === "Escape") dispatch({ type: "close" });
-							else return;
-							event.preventDefault();
-						}}
-					/>
-				)}
-				{target && (
-					<div
-						key={previewIdentity(target)}
-						style={
-							overlay ? { position: "absolute", inset: 0, zIndex: 10 } : { width: previewWidth }
-						}
-					>
-						<Suspense
-							fallback={
-								<Center h="100%">
-									<Loader size="sm" />
-								</Center>
+		if (!enabled) closePanels();
+		if (drawer && (!enabled || drawer.narratorId !== narratorId)) closeDrawer();
+	}, [enabled, drawer, narratorId, closeDrawer, closePanels]);
+	useEffect(() => (drawerOpen ? onTokenChange(closeDrawer) : undefined), [drawerOpen, closeDrawer]);
+	const actions = useMemo<PreviewActions>(
+		() => ({
+			open(target) {
+				if (target.narratorId !== narratorId) return;
+				const { toolUseId, toolCallId } = target;
+				if (openUiPreviewPanel?.({ narratorId, toolUseId, toolCallId })) return;
+				setDrawer(target);
+			},
+			dismiss(identity) {
+				if (identity.narratorId !== narratorId) return;
+				closePanels(identity);
+				setDrawer((current) =>
+					current && previewIdentity(current) === previewIdentity(identity) ? null : current,
+				);
+			},
+			update: drawerOpen
+				? (target) =>
+						setDrawer((current) => {
+							if (!current || previewIdentity(current) !== previewIdentity(target)) return current;
+							if (current.formToolUseId && !target.formToolUseId) return null;
+							if (current.kind === "request" || target.kind === "request") {
+								if (
+									current.kind !== "request" ||
+									target.kind !== "request" ||
+									current.requestId !== target.requestId
+								)
+									return null;
 							}
-						>
-							<PreviewSurface
-								target={target}
-								overlay={overlay}
-								onClose={dismiss}
-								onToggleSize={narrow ? undefined : () => setMaximize((value) => !value)}
-							/>
-						</Suspense>
-					</div>
-				)}
-			</div>
-		</PreviewActions.Provider>
+							return target;
+						})
+				: undefined,
+		}),
+		[narratorId, closePanels, openUiPreviewPanel, drawerOpen],
+	);
+	return (
+		<Actions.Provider value={enabled ? actions : null}>
+			{children}
+			{enabled && drawer?.narratorId === narratorId && (
+				<Suspense fallback={null}>
+					<PreviewDrawer key={previewIdentity(drawer)} target={drawer} onClose={closeDrawer} />
+				</Suspense>
+			)}
+		</Actions.Provider>
 	);
 }

@@ -16,11 +16,12 @@ import {
 	Tooltip,
 } from "@mantine/core";
 import { IconClockHour4, IconSettings } from "@tabler/icons-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useRuntimeSettings } from "../../../hooks/useRuntimeSettings";
 import { useUpdateRuntimeSettings } from "../../../hooks/useUpdateRuntimeSettings";
 import { api } from "../../../lib/api";
+import { getAuthSnapshot, subscribeAuth } from "../../../lib/api/client";
 import { readSession, removeSession, writeSession } from "../../../lib/session-store";
 import { usePermissionTextareaStyle } from "../permission/permission-textarea-typography";
 import {
@@ -167,9 +168,28 @@ interface AskUserQuestionBannerProps {
 	onDefer?: (requestId: string) => Promise<void> | void;
 }
 
-export function AskUserQuestionBanner({
+/** The inline, notification and composer cards share a draft, but not across sign-ins. */
+export function askDraftKey(id: string, userId = getAuthSnapshot().userId) {
+	return userId ? JSON.stringify([userId, id]) : id;
+}
+
+export function AskUserQuestionBanner(props: AskUserQuestionBannerProps) {
+	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+	const draftKey = askDraftKey(props.draftId ?? props.requestId, auth.userId);
+	return (
+		<QuestionEditor
+			key={draftKey}
+			{...props}
+			draftKey={draftKey}
+			requestDraftKey={askDraftKey(props.requestId, auth.userId)}
+		/>
+	);
+}
+
+function QuestionEditor({
 	requestId,
-	draftId = requestId,
+	draftKey,
+	requestDraftKey,
 	questions: rawQuestions,
 	inbox,
 	answers: savedAnswers,
@@ -184,14 +204,13 @@ export function AskUserQuestionBanner({
 	ignoreLabel,
 	busy,
 	onDefer,
-}: AskUserQuestionBannerProps) {
+}: AskUserQuestionBannerProps & { draftKey: string; requestDraftKey: string }) {
 	const { t } = useTranslation("narrator");
 	const { t: tc } = useTranslation("common");
 	// In the transcript the answer box paints the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
 	// Defensive: questions may come from untyped JSON or as a stringified array
 	const questions = coerceQuestions(rawQuestions);
-	const draftKey = draftId;
 	const storedDraftRef = useRef<AskDraft | null | undefined>(undefined);
 	const getStoredDraft = () => {
 		if (storedDraftRef.current === undefined) {
@@ -199,7 +218,7 @@ export function AskUserQuestionBanner({
 			// no stable tool-call draft exists, without changing the API request identity.
 			storedDraftRef.current = readOnly
 				? null
-				: (readAskDraft(draftKey) ?? readAskDraft(requestId));
+				: (readAskDraft(draftKey) ?? readAskDraft(requestDraftKey));
 		}
 		return storedDraftRef.current;
 	};
@@ -283,8 +302,8 @@ export function AskUserQuestionBanner({
 		} else {
 			removeSession("ask-draft", draftKey);
 		}
-		if (draftKey !== requestId) removeSession("ask-draft", requestId);
-	}, [readOnly, draftKey, requestId, selections, customInputs]);
+		if (draftKey !== requestDraftKey) removeSession("ask-draft", requestDraftKey);
+	}, [readOnly, draftKey, requestDraftKey, selections, customInputs]);
 
 	// Custom input takes priority when non-empty. Drafts are keyed by internal `id`;
 	// model-facing answers are keyed by `header`.

@@ -1074,6 +1074,9 @@ export function DockviewWorkspace({
 			if (!payload) return;
 
 			const params = payload.params;
+			// A preview can only originate in a live host's dock. Its existing-panel
+			// drag is handled by DockviewSurface, never by a sidebar payload.
+			if (params.panelType === "ui-preview") return;
 
 			// If a panel for this narrator already exists, just focus it.
 			if (params.panelType === "narrator") {

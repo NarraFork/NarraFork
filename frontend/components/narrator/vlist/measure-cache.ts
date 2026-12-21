@@ -353,6 +353,8 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 	] as const) {
 		if (typeof d[key] === "string") rev += `|${key}:${textSignature(d[key])}`;
 	}
+	// A GenUI action may arrive after the first argument chunk, before it has a body.
+	if (d.toolName === "GenUI") rev += `|ui:${textSignature(String(d.summary ?? ""))}`;
 	if (d.contentRole === "auxiliary") {
 		rev += `|aux:${String(d.sourceStatus ?? "")}:${textSignature(String(d.toolName ?? ""))}:${textSignature(String(d.summary ?? ""))}:${String(d.category ?? "")}`;
 		rev += `|at:${JSON.stringify(d.target ?? null)}`;
@@ -1116,6 +1118,10 @@ function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignatu
 		const source = d.textDocumentSource as Record<string, unknown>;
 		rev += `|docSource:${source.narratorId}:${source.toolUseId}:${source.toolCallId}:${source.messageId}:${source.executionAttempt}`;
 	}
+	// A page replacement / COW copy may retain the same provider and request ids.
+	// The host must still authorize against the current visible ledger row.
+	if (d.kind === "gen-ui" && typeof d.toolCallId === "string")
+		rev += `|ui-row:${textSignature(d.toolCallId)}`;
 	if (d.live === true) rev += "|live:1";
 	if (d.textTruncated === true) rev += "|cut:1";
 	if (typeof d.contentLines === "number") rev += `|cl:${d.contentLines}`;

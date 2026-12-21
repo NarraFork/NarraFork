@@ -67,7 +67,7 @@ import {
 } from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
 import { formatProgressDuration } from "../tool-progress";
-import { TERMINAL_TOOL_ROW_STATUSES } from "../tool-row-status";
+import { resolveToolRowStatusMark, TERMINAL_TOOL_ROW_STATUSES } from "../tool-row-status";
 
 type ToolTimingRecord = Partial<
 	Record<
@@ -519,9 +519,27 @@ function compactSummaryPrefix(value: unknown, max = 160): string {
 	return (readLeafText(value) ?? "").slice(0, max).replace(/\s+/g, " ").trim();
 }
 
-function toolSummary(tc: AdapterToolItem["tc"], ctx?: AdapterContext): string {
-	if (toolPayloadCleared(tc)) return sysLabel(ctx ?? { lod: 5 }, "toolDetailsCleared");
-	if (ctx?.compactAuxiliaryContent) {
+function toolSummary(tc: AdapterToolItem["tc"], ctx: AdapterContext): string {
+	if (toolPayloadCleared(tc)) return sysLabel(ctx, "toolDetailsCleared");
+	if (tc.toolName === "GenUI") {
+		// Headers and quotes are outside the authorized preview. Never derive them
+		// from the request title, markup, workspace path or model-facing receipt.
+		if (resolveToolRowStatusMark(tc.status) === "failed") return sysLabel(ctx, "genUiFailed");
+		switch (toolInputFieldView(tc.inputJson).action) {
+			case "request":
+				return sysLabel(ctx, "genUiRequest");
+			case "inspect":
+				return sysLabel(ctx, "genUiInspect");
+			case "create":
+				return sysLabel(ctx, "genUiCreate");
+			case "kit_build":
+			case "kit_status":
+				return sysLabel(ctx, "genUiKit");
+			default:
+				return sysLabel(ctx, "genUiPreview");
+		}
+	}
+	if (ctx.compactAuxiliaryContent) {
 		if (isCommunicationTool(tc) && !shouldShowCommunicationBubble(tc, true)) {
 			const metadata = asObject(resolveToolMetadata(tc));
 			const targets = resolveCommunicationTargets(metadata, tc._sendDeliveryTargets);
@@ -577,7 +595,7 @@ function toolSummary(tc: AdapterToolItem["tc"], ctx?: AdapterContext): string {
 			return decision ? `${status} · ${decision}` : status;
 		}
 	}
-	const resolved = ctx?.resolveToolSummary?.(tc);
+	const resolved = ctx.resolveToolSummary?.(tc);
 	if (typeof resolved === "string") return resolved;
 	const input = (tc.inputJson ?? {}) as Record<string, unknown>;
 	for (const key of ["file_path", "path", "command", "pattern", "query", "url", "description"]) {
@@ -2620,6 +2638,12 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	empty: "(empty)",
 	toolDetailsCleared: "Tool-call details cleared",
 	toolSummaryUnavailable: "no call details",
+	genUiRequest: "Interactive form",
+	genUiPreview: "UI preview",
+	genUiFailed: "Failed · expand for details",
+	genUiInspect: "Inspect preview",
+	genUiCreate: "Create preview",
+	genUiKit: "Component kit",
 	specProtectedBadge: "Protected",
 	specGoalAddedBadge: "Goal added",
 	specGoalExistsBadge: "Already tracked",
@@ -4177,6 +4201,10 @@ export function isActiveToolItem(item: AdapterToolItem): boolean {
 
 /** Synthetic tool inputs stream before their persisted status catches up. */
 export function isStreamingToolItem(item: AdapterToolItem): boolean {
+	// A GenUI completion can arrive before the full arguments replace a chunk.
+	// The old marker must not force a receipt or a failed call open indefinitely.
+	if (item.tc.toolName === "GenUI" && TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? ""))
+		return false;
 	const input = item.tc.inputJson;
 	return (
 		typeof input === "object" &&
@@ -4904,6 +4932,10 @@ function displayToolDetail(
 	incomplete: boolean,
 ): DisplayToolDetail | null {
 	const detail = classifyToolDetail(input);
+	// A request reads its protected definition separately. Even a truncated
+	// source / receipt is not a second body (or a full-payload disclosure).
+	const body = detail?.sections[0]?.body;
+	if (body?.kind === "gen-ui" && body.requestId) return detail;
 	// The shell paints only `_text` for command output. Hidden diagnostic
 	// metadata may be shortened on WS but complete in HTTP; it must not mint a
 	// second disclosure viewport. The tool inspector still exposes the metadata.
@@ -5733,9 +5765,10 @@ function toolTraceItem(
 		ctx.compactAuxiliaryContent &&
 		(isCommunicationTool(item.tc) || name === "AskUserQuestion" || name === "ExitPlanMode");
 	const fallbackTitle = titleDetail ? `${name} · ${titleDetail}` : name;
-	const rawTitle = cleared
-		? fallbackTitle
-		: ((!compactTitle ? ctx.resolveToolTitle?.(item.tc) : undefined) ?? fallbackTitle);
+	const rawTitle =
+		cleared || compactTitle || name === "GenUI"
+			? fallbackTitle
+			: (ctx.resolveToolTitle?.(item.tc) ?? fallbackTitle);
 	// Only a real, identifiable tool call can be drilled into: the card's detail
 	// classification and its on-demand payload fetch are both keyed by tool use id.
 	const canDrillDown = !!item.tc.toolUseId;

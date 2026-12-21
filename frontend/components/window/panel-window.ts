@@ -67,7 +67,7 @@ const previewToolId = (limit: number) =>
 				id.split("/").every(safeSegment),
 		);
 // Strip everything except identity, even if the opener passes a whole preview target.
-const previewWindowSchema = z.object({
+export const previewWindowSchema = z.object({
 	panelType: z.literal("ui-preview"),
 	narratorId: contextIdSchema.refine(safeSegment),
 	toolUseId: previewToolId(200),

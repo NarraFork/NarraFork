@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -51,10 +51,10 @@ keywords:
   - 头部与工具栏：`header/HeaderToolbar`、`NarratorHeaderLayout`（见[会话外框](session-chrome.md)）。
   - 消息区：`vlist/PretextExactMessageList`，用 `lazy()` 动态加载，并在文件里预加载（见[消息列表](message-list.md)）。
   - 输入区：`NarratorInteractionArea` → `composer/` + `interaction/`（见[输入框与交互](composer.md)）。
-  - 权限与提问：内联在消息列表里的 `permission/`、`question/`（见[工具卡片](tool-cards.md)）。
+  - 权限与提问：当前会话的异步待答入口在输入框上方，消息列表中也有内联的 `permission/`、`question/`（见[工具卡片](tool-cards.md)）。
   - 侧面板：详情、Spec、文件面板等同样 `lazy()` 加载；`REMOTE_BUILD` 下被替换为 `RemoteUnsupported`（`remote-ui-panels.tsx`、`remote-ui-contexts.tsx` 提供构建别名），不加载这些模块（见[文件面板](file-panels.md)、[会话外框](session-chrome.md)）。
 - 同一个叙述者可以出现在 dock（桌面）、工作区预览、抽屉（手机/分离窗口）等不同宿主，面板通过 `NarratorDockContext` 等上下文与兄弟面板协作，无 Provider 时回退为旧的 prop 回调。
-- `NarratorPanel` 外围的 `gen-ui/PreviewHost` 在每个会话面板内只展开一个原型。宽面板左右并排，拖动或方向键调整比例，双击回到对半；按容器宽度而非整页宽度决定是否覆盖会话。窄面板和铺满模式下会话保留挂载但不接收操作，手机返回先收起预览。切会话、切账号、进入工作区预览会清掉原选择。
+- `gen-ui/PreviewHost` 只负责把卡片的「侧栏打开」交给所在的 `NarratorDockContext`；桌面不另分割会话。预览按实际工具行开成普通 [Dockview 面板](../panels.md)，拖放、标签和尺寸交给同一个表面。无 dock 时才使用抽屉，手机返回先收起预览。
 - 头部标题后：团队协调者会话显示「团队」标记（`header/NarratorTeamBadge.tsx`，见[会话外框](session-chrome.md)）。是否显示由 `NarratorPanel` 用 `useNarratorTeamBadge` 决定（远程访问构建与工作区预览里不显示），宽度经 `titleBadgeWidth` 计入头部布局，窄到放不下时由 `headerLayout.showTitleBadge` 隐藏；底部输入区按叙述者写权限变成只读提示（见[输入框与交互](composer.md)）。头部总是由面板自己画，没有让宿主藏掉它的开关。列表卡片 `list/NarratorListCard.tsx` 的「跟随默认（模型）」经 `followDefaultLabel`。
 
 ## 本节点直接覆盖的部分

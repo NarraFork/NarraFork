@@ -37,6 +37,7 @@ import {
 	hasRenderableProgress,
 	readToolProgressPayload,
 } from "../tool-progress";
+import { resolveToolRowStatusMark } from "../tool-row-status";
 import {
 	communicationSelectors,
 	communicationTargetLabel,
@@ -1044,7 +1045,8 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
 	// A call that failed, was refused or was stopped drew nothing the reader should take
 	// for an answer: its status and error text are the body instead.
-	const uiUnusable = isFailStatus(status) || status === "denied" || status === "cancelled";
+	const uiMark = toolName === "GenUI" ? resolveToolRowStatusMark(status) : null;
+	const uiUnusable = uiMark === "failed" || uiMark === "cancelled" || status === "interrupted";
 	// `render` carries its UI in its own input, so the card exists from the first streamed
 	// chunk.
 	// A render({path}) app draws from the call's own arguments as well: its card has to
@@ -1076,18 +1078,23 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 					: { contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(ui.size)] }),
 			});
 		}
-		return withErrorSection(
-			sections([textSection("output.main", output, "output")]),
-			input.errorMessage,
-			input.outputJson,
-		);
+		// In-flight rows are force-expanded, so never put a provisional receipt there.
+		if (!uiUnusable && !isTerminalToolStatus(status)) return null;
+		// Keep the exact diagnostic available on demand. Give each occurrence
+		// its own viewer identity (including retries), like other tool outputs.
+		const diagnostic = textSection("output.main", output, "output");
+		if (diagnostic?.body.kind === "capped")
+			diagnostic.body = describeToolBody(diagnostic.body, input);
+		return withErrorSection(sections([diagnostic]), input.errorMessage, input.outputJson);
 	}
 	const renderPath = ui.action === "render" && typeof ui.path === "string" ? ui.path : undefined;
 	const formEnded =
 		toolName === "GenUI" &&
 		(metadata?.genUiForm != null ||
+			// Invalid arguments can include wait:true without ever starting a form.
+			// Its diagnostic must not be replaced by a spurious 'form ended' notice.
 			(ui.wait === true &&
-				(isTerminalToolStatus(status) || status === "failed" || status === "denied")));
+				(uiUnusable ? output == null && !input.errorMessage : isTerminalToolStatus(status))));
 	const uiInline: ToolDetailData | null =
 		!formEnded &&
 		(ui.wait !== true || (typeof input.toolUseId === "string" && !!input.toolUseId)) &&
@@ -1125,7 +1132,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 			})
 		: uiInline
 			? uiInline
-			: uiRef
+			: uiRef && !uiUnusable
 				? single("gen-ui", {
 						kind: "gen-ui",
 						// Select the visible copy, not an origin PK retained in immutable tool output.

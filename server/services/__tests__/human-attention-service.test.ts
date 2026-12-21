@@ -1,7 +1,13 @@
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { HUMAN_ATTENTION_DETAIL_MAX_BYTES } from "@shared/human-attention";
+import { narratorsApi } from "@frontend/lib/api/narrators";
+import {
+	HUMAN_ATTENTION_DETAIL_MAX_BYTES,
+	type HumanAttentionPage,
+	sessionQuestionCursor,
+} from "@shared/human-attention";
 import { eq } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
+import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import {
 	aclGrants,
@@ -42,7 +48,8 @@ const { createExitPlanReflectionDecision, cleanupExitPlanReflection, takeOverExi
 	await import("../../lib/agent/tools/exit-plan-reflection");
 const { awaitAsyncQuestion, isAsyncQuestionAwaited, setQuestionServiceSeam } =
 	await import("../narrator-question-service");
-const { NotFoundError } = await import("../../lib/errors");
+const { AppError, NotFoundError } = await import("../../lib/errors");
+const { narratorRoutes } = await import("../../routes/narrators");
 const now = "2026-09-07T00:00:00.000Z";
 const owner = { userId: "owner", isAdmin: false };
 const reader = { userId: "reader", isAdmin: false };
@@ -206,6 +213,149 @@ afterAll(async () => {
 	mock.module("../../db", () => realDb);
 	cleanDb(sqlite);
 	await dbFixture.close();
+});
+
+// Exercise the same route the browser calls against the isolated SQLite Worker database.
+function attentionApp(actor: typeof owner) {
+	const app = new Hono();
+	app.use("*", async (c, next) => {
+		c.set("user", {
+			sub: actor.userId,
+			role: actor.isAdmin ? "admin" : "user",
+			iat: 0,
+			exp: Number.MAX_SAFE_INTEGER,
+		});
+		await next();
+	});
+	app.onError((error) => {
+		if (!(error instanceof AppError)) throw error;
+		return Response.json({ error: error.message }, { status: error.statusCode });
+	});
+	app.route("/api/narrators", narratorRoutes);
+	return app;
+}
+
+describe("session question attention", () => {
+	test("the API pages only this session's actionable open questions and assigned forms", async () => {
+		await narrator("current");
+		await narrator("other");
+		await permission("current");
+		await question("other", "other-question");
+		await inputRequest("other", "other-form", owner.userId);
+		await question("current", "a");
+		await inputRequest("current", "b", reader.userId);
+		await inputRequest("current", "c", null);
+		const form = await inputRequest("current", "d", owner.userId);
+		await question("current", "e");
+		await db
+			.update(narratorQuestions)
+			.set({ status: "withdrawn" })
+			.where(eq(narratorQuestions.id, "e"));
+		const app = attentionApp(owner);
+		const original = globalThis.fetch;
+		globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+			const url = new URL(String(input), "http://localhost");
+			expect([...url.searchParams.keys()].sort()).toEqual(["cursor", "limit"]);
+			const response = await app.request(url, init);
+			expect(response.headers.get("Cache-Control")).toBe("no-store");
+			return response;
+		}) as typeof fetch;
+		try {
+			const params = { narratorId: "current", limit: 1 };
+			const first = await narratorsApi.getHumanAttention(params);
+			expect(first.items.map((item) => item.id)).toEqual(["question:a"]);
+			if (!first.nextCursor) throw new Error("Missing session continuation");
+			const cursor = first.nextCursor;
+			expect(
+				await captureWorkerRejectionThrower(
+					narratorsApi.getHumanAttention({ narratorId: "other", cursor }),
+				),
+			).toThrow("Invalid session question cursor");
+			// The anchor can be answered while the next page is in flight.
+			await db
+				.update(narratorQuestions)
+				.set({ status: "answered" })
+				.where(eq(narratorQuestions.id, "a"));
+			const last = await narratorsApi.getHumanAttention({ ...params, cursor });
+			expect(last.nextCursor).toBeNull();
+			expect(last.items).toHaveLength(1);
+			expect(last.items[0]).toMatchObject({
+				id: "question:d",
+				narratorId: "current",
+				toolName: "GenUI",
+				toolUseId: form.toolUseId,
+				toolCallId: form.id,
+				canAct: true,
+				summary: "Title d",
+			});
+			expect(JSON.stringify(last)).not.toContain("Secret frozen form");
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
+	test("readers get no actionable page; write revocation also applies to continuations", async () => {
+		await narrator("n", { visibility: "public" });
+		await narrator("private");
+		await question("private", "hidden");
+		await question("n", "a");
+		await inputRequest("n", "b", reader.userId);
+		const app = attentionApp(reader);
+		const page = async (cursor: string) => {
+			const response = await app.request(`/api/narrators/human-attention?cursor=${cursor}&limit=1`);
+			expect(response.status).toBe(200);
+			return (await response.json()) as HumanAttentionPage;
+		};
+		const empty = { items: [], nextCursor: null };
+		expect(await page(sessionQuestionCursor("private"))).toEqual(empty);
+		const start = sessionQuestionCursor("n");
+		expect(await page(start)).toEqual(empty);
+		expect((await list(reader)).items[0]).toMatchObject({ id: "question:a", canAct: false });
+		await db.insert(aclGrants).values({
+			id: "drive",
+			scopeType: "narrator",
+			scopeId: "n",
+			principalType: "user",
+			principalId: reader.userId,
+			capability: "write",
+			createdAt: now,
+		});
+		const first = await page(start);
+		if (!first.nextCursor) throw new Error("Missing session continuation");
+		expect((await page(first.nextCursor)).items[0]).toMatchObject({
+			id: "question:b",
+			canAct: true,
+		});
+		await db.delete(aclGrants).where(eq(aclGrants.id, "drive"));
+		expect(await page(first.nextCursor)).toEqual(empty);
+	});
+
+	test("the route rejects malformed, cross-session and unassigned anchors without restarting", async () => {
+		await narrator("n");
+		await narrator("other");
+		await question("n", "a");
+		await question("other", "foreign");
+		await inputRequest("n", "hidden", reader.userId);
+		const app = attentionApp(owner);
+		const start = { v: 1, phase: "session_questions", narratorId: "n", questionId: "" };
+		for (const change of [
+			{ narratorId: "" },
+			{ narratorId: "n/other" },
+			{ questionId: null },
+			{ questionId: "a?" },
+			{ questionId: "missing" },
+			{ questionId: "foreign" },
+			{ questionId: "hidden" },
+		]) {
+			const cursor = Buffer.from(JSON.stringify({ ...start, ...change })).toString("base64url");
+			const response = await app.request(`/api/narrators/human-attention?cursor=${cursor}`);
+			expect(response.status).toBe(400);
+		}
+		expect(() => sessionQuestionCursor("")).toThrow();
+		const global = await list(owner, { limit: 1 });
+		if (!global.nextCursor) throw new Error("Missing global continuation");
+		expect(() => sessionQuestionCursor("n", global.nextCursor ?? undefined)).toThrow();
+	});
 });
 
 describe("human attention discovery", () => {
@@ -429,6 +579,8 @@ describe("human attention discovery", () => {
 		await permission("lead");
 		await question("worker");
 		await inputRequest("lead", "assigned", reader.userId);
+		const session = { cursor: sessionQuestionCursor("lead") };
+		expect((await list(reader, session)).items).toEqual([]);
 		expect(await captureWorkerRejection(detail(reader, "question:assigned"))).toBeInstanceOf(
 			NotFoundError,
 		);
@@ -450,6 +602,7 @@ describe("human attention discovery", () => {
 		});
 		expect((await list(reader)).items.map((item) => item.canAct)).toEqual([true, true, true, true]);
 		expect((await detail(reader, "question:assigned")).item.toolName).toBe("GenUI");
+		expect((await list(reader, session)).items).toHaveLength(2);
 	});
 
 	test("GenUI exposes only a summary to the assignee with current drive rights, never a proxy", async () => {
@@ -726,6 +879,10 @@ describe("bounded paging and detail", () => {
 		});
 		await registered.promise;
 		expect(isAsyncQuestionAwaited(awaitedId)).toBe(true);
+		const session = await list(owner, { cursor: sessionQuestionCursor("b") });
+		expect(session.nextCursor).toBeNull();
+		expect(session.items).toHaveLength(1);
+		expect(session.items[0]).toMatchObject({ id: "question:c", blocking: true, canAct: true });
 		const seen: string[] = [];
 		let cursor: string | undefined;
 		for (let i = 0; i < 8; i++) {
@@ -996,19 +1153,24 @@ describe("bounded paging and detail", () => {
 		}) as typeof workerRead.readDbAll);
 		try {
 			await list(owner);
+			await list(owner, { cursor: sessionQuestionCursor("n") });
 		} finally {
 			capture.mockRestore();
 		}
-		const query = queries.find((q) => q.sql.includes("cross join"));
-		if (!query) throw new Error("Missing cross-join query");
-		expect(query.sql).not.toContain("questions_json");
-		expect(query.sql).not.toContain("input_json");
-		const plan = sqlite
-			.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
-			.all(...(query.params as never[]));
-		const text = JSON.stringify(plan);
-		expect(text).toContain("SEARCH narrators");
-		expect(text).toContain("idx_narrator_questions_narrator_status (narrator_id=? AND status=?)");
-		expect(text).not.toContain("SCAN narrator_questions");
+		const pages = queries.filter((q) => q.sql.includes("cross join"));
+		expect(pages).toHaveLength(2);
+		for (const [index, query] of pages.entries()) {
+			expect(query.sql).not.toContain("questions_json");
+			expect(query.sql).not.toContain("input_json");
+			expect(query.sql).toContain("assigned_user_id");
+			const plan = sqlite
+				.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+				.all(...(query.params as never[]));
+			const text = JSON.stringify(plan);
+			expect(text).toContain("SEARCH narrators");
+			if (index === 1) expect(text).toMatch(/SEARCH narrators [^"]*\(id=\?\)/);
+			expect(text).toContain("idx_narrator_questions_narrator_status (narrator_id=? AND status=?)");
+			expect(text).not.toContain("SCAN narrator_questions");
+		}
 	});
 });

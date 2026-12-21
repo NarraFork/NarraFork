@@ -18,6 +18,12 @@ export type PreviewTarget = PreviewIdentity & {
 		| { kind: "request"; requestId: string }
 	);
 
+/** Hide the create tool's generated ID, without changing the file reference or custom titles. */
+export function previewFileTitle(file: GenUiFileReference): string {
+	if (file.directory.split(/[\\/]/).at(-1) !== file.title) return file.title;
+	return file.title.replace(/^([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})-[\w-]{21}$/u, "$1");
+}
+
 export function previewIdentity({ narratorId, toolUseId, toolCallId }: PreviewIdentity): string {
 	return JSON.stringify([narratorId, toolUseId, toolCallId]);
 }

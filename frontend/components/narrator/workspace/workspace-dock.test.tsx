@@ -17,6 +17,7 @@ import {
 	NarratorDockProvider,
 	useNarratorDockContext,
 } from "../dock/NarratorDockContext";
+import { uiPreviewPanelId } from "../panels/panel-kind";
 import { DEFAULT_DIRECTOR_STATE, serializeWorkspaceLayout } from "./dockview-layout";
 import { PANEL_COMPONENT, type WorkspacePanelParams } from "./panel-types";
 import {
@@ -365,6 +366,9 @@ function serializedLayout(): SerializedDockview {
 describe("real workspace Dockview resource lifecycle", () => {
 	const firstCollisionPath = "/repo/collide-1f7f9218.txt";
 	const secondCollisionPath = "/repo/collide-08c374cf.txt";
+	const preview = { narratorId: "child", toolUseId: "use/one", toolCallId: "call-1" };
+	const previewId = (hostNarratorId: string) =>
+		uiPreviewPanelId({ panelType: "ui-preview", hostNarratorId, ...preview });
 	test.each([2, 3])(
 		"first open with %s narrator groups floats without resizing the grid or premature native-event pin",
 		async (count) => {
@@ -931,6 +935,63 @@ describe("real workspace Dockview resource lifecycle", () => {
 		}
 	});
 
+	test("GenUI resource identity follows its host, not its source or the active grid cell", async () => {
+		expect(store.openUiPreviewPanel("n0", preview)).toBe(false);
+		await mountWorkspace();
+		expect(store.openUiPreviewPanel("missing", preview)).toBe(false);
+		expect(store.openUiPreviewPanel("n0", { ...preview, toolCallId: "" })).toBe(false);
+		const target = {
+			...preview,
+			hostNarratorId: "n1",
+			title: "private title",
+			source: "private source",
+			draft: "private draft",
+		};
+		await change(() => {
+			expect(store.openUiPreviewPanel("n0", target)).toBe(true);
+			store.openUiPreviewPanel("n0", { ...preview, toolCallId: "call-2" });
+			store.openUiPreviewPanel("n1", preview);
+		});
+		const id = previewId("n0");
+		const panel = requiredPanel(id);
+		const params = { panelType: "ui-preview", hostNarratorId: "n0", ...preview };
+		expect(panel.params).toEqual(params);
+		expect(panel.api.title).toBe("GenUI");
+		expect(store.getTemporaryPanelIds().size).toBe(3);
+		expect(Object.keys(serializedLayout().panels).sort()).toEqual(["n0", "n1"]);
+		await change(() => store.openUiPreviewPanel("n0", preview));
+		expect(api.activePanel).toBe(panel);
+		expect(store.isActivePreview(id)).toBe(true);
+		expect(store.getSnapshot("n0").openToolTypes.size).toBe(0);
+
+		// A native drop pins the existing instance. Only identifiers survive persistence.
+		await change(() => panel.api.moveTo({ group: requiredPanel("n1").group, position: "center" }));
+		expect(store.isTemporary(id)).toBe(false);
+		expect(requiredPanel(id)).toBe(panel);
+		await change(() => {
+			panel.api.setTitle(target.title);
+			panel.api.updateParameters({ ...target, ...params });
+		});
+		const saved = serializedLayout();
+		expect(saved.panels[id].params).toEqual(params);
+		expect(saved.panels[id].title).toBe("GenUI");
+		expect(saved.panels[id].tabComponent).toBe("workspace-resource");
+		expect(saved.panels[id].renderer).toBe("always");
+		expect(JSON.stringify(saved)).not.toContain("private");
+		const temporary = store.captureTemporaryResources();
+		await change(() => api.fromJSON(saved));
+		await change(() => store.restoreTemporaryResources(temporary));
+		await change(() => store.openUiPreviewPanel("n0", preview));
+		expect(api.activePanel?.id).toBe(id);
+		expect(api.panels).toHaveLength(5);
+		expect(store.isTemporary(id)).toBe(false);
+		await change(() => requiredPanel("n0").api.close());
+		await change();
+		expect(api.getPanel(id)).toBeUndefined();
+		expect(store.getTemporaryPanelIds()).toEqual(new Set([previewId("n1")]));
+		expect(api.panels).toHaveLength(2);
+	});
+
 	test("file identity distinguishes device, child narrator and tool execution without duplicating a repeat", async () => {
 		await mountWorkspace();
 		const filePath = "/repo/a.ts";
@@ -1166,7 +1227,7 @@ describe("real workspace Dockview resource lifecycle", () => {
 		},
 	);
 
-	test("explicit child source controls tool, nested session and knowledge pin targets", async () => {
+	test("explicit child source controls tool, nested session, knowledge and GenUI pin targets", async () => {
 		await mountWorkspace(3);
 		await change(() => store.openSubagentPanel("n0", "child"));
 		const childId = workspaceSubagentPanelId("n0", "child");
@@ -1176,11 +1237,13 @@ describe("real workspace Dockview resource lifecycle", () => {
 			store.openToolPanel("n0", "browser", childId);
 			store.openSubagentPanel("n0", "grandchild", "message", childId);
 			store.openKnowledgePanel("n0", "child-entry", "personal", childId);
+			store.openUiPreviewPanel("n0", preview, childId);
 		});
 		const ids = [
 			workspaceToolPanelId("n0", "browser"),
 			workspaceSubagentPanelId("n0", "grandchild"),
 			workspaceKnowledgePanelId("n0", "child-entry"),
+			previewId("n0"),
 		];
 		for (const id of ids) {
 			const targets = store.getPinTargets(id);
@@ -1313,6 +1376,7 @@ describe("real workspace Dockview resource lifecycle", () => {
 		mock.module("../NarratorPanel", () => ({ NarratorPanel: () => null }));
 		mock.module("../browser/WebviewPanel", () => ({ WebviewPanel: () => null }));
 		mock.module("../../plugins/PluginDockPanel", () => ({ PluginDockPanel: ResourceWrapper }));
+		const childHost: { current: NarratorDockContextValue | null } = { current: null };
 		mock.module("../dock/panels", () => ({
 			// This unit test only measures adapter/leaf lifetime. The browser suite
 			// separately mounts the real ToolPanelShell/header/drag implementation.
@@ -1330,7 +1394,9 @@ describe("real workspace Dockview resource lifecycle", () => {
 			TerminalDockPanel: ResourceWrapper,
 			UserChatDockPanel: ResourceWrapper,
 			TimelineDockPanel: ResourceWrapper,
+			UiPreviewDockPanel: ResourceWrapper,
 			SubagentSessionPanelContent: ({ subagentNarratorId }: { subagentNarratorId: string }) => {
+				childHost.current = useNarratorDockContext();
 				const panel = requiredPanel(workspaceSubagentPanelId("n0", subagentNarratorId));
 				return <ResourceWrapper api={panel.api} containerApi={api} params={panel.params ?? {}} />;
 			},
@@ -1345,8 +1411,11 @@ describe("real workspace Dockview resource lifecycle", () => {
 			store.openKnowledgePanel("n0", "entry");
 			openPlugin("n0");
 		});
+		expect(childHost.current?.narratorId).toBe("n0");
+		await change(() => expect(childHost.current?.openUiPreviewPanel?.(preview)).toBe(true));
+		expect(requiredPanel(previewId("n0")).params?.narratorId).toBe("child");
 		const resources = api.panels.filter((panel) => store.isTemporary(panel.id));
-		expect(resources).toHaveLength(6);
+		expect(resources).toHaveLength(7);
 		const nodes = new Map(resources.map((panel) => [panel.id, content(panel.id)]));
 		await change(() => store.setDirectorActive(true));
 		for (const panel of resources) {

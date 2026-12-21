@@ -82,7 +82,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 ---
 # 前端排版引擎
 
@@ -97,7 +97,8 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - `segment-adapter.ts:restoredActivityFold` 在 L1/L2 暖恢复时，按推理分步后的真实输出行确定折叠前缀。`visibleSuffix` 表示这个前缀自身仍展示几行（可以是 0），其后的独立行已占用其余可见名额。预选与实际适配共用 `foldsActivityByDefault`。折叠切口落在跨块推理时，`parseReasoningSegments` 提供原文步骤起点，按逻辑分组中起点所在的可见块记录原始步数和可见名额，纯续写块不占名额。切片直接消费已分好的步骤，不能再把后续块当新推理解析；整段译文只交给末步。`layout-pipeline.ts` 将原始步骤范围传入高低档适配器，`reasoningBodyAlias` 将拆分后各步的全文开关指向同一原始偏好，新增的开头续写段独立处理。预选只从末尾数到可见行上限，不生成工具详情；实际适配时待审批行仍强制可见。
 - `segment-adapter.ts:appendCardSpecs` 分开处理卡片测量和绘制。`publishedFrames` 冻结首次测量的 `inRun/isLast`，跨批次也不改旧行几何；`cardRun` 只记录当前视觉关系（`joined` 接下张、`last` 在共享框末尾），不进入测量缓存。被裁成单张的无框卡仍由列表画外框。
 - GenUI 的内联卡片携带 `stateKey`（工具使用 ID）和可见行 `toolCallId`，文件引用则在 `file` 上携带二者。`tool-detail.ts` 把已结束的等待表单投影成 `formEnded` 静态提示，不再携带可执行的源码和文件引用。展开预览是列表外的面板，不引入新条目种类；原行仍按 `contentPx` 或 88px 测量。
-- `request` 与旧等待表单不同，流式输入不可操作，终态只传宿主 `requestId` 及 `stateKey/toolCallId`，不将工具入参中的源码交给普通聊天渲染器；表单按可见行重新鉴权读取。`PretextExactMessageList` 只保留当前会话已结束的请求 ID，`closedGenUiRequests` 走原测量链路：已结束按 88px 紧凑卡，回退重开恢复声明尺寸。状态来自受保护详情，不按 DOM 量高，不缓存填写内容。普通异步问卷仍由 `vlist-permission-bridge.tsx` 渲染，问卷状态不进入布局输入。
+- `request` 与旧等待表单不同，流式输入不可操作，终态只传宿主 `requestId` 及 `stateKey/toolCallId`，不将工具入参中的源码交给普通聊天渲染器；表单按可见行重新鉴权读取。`PretextExactMessageList` 只保留当前会话已结束或暂不可用的请求 ID，`closedGenUiRequests` 走原测量链路：已结束按 88px 紧凑卡，回退重开恢复声明尺寸。状态来自受保护详情，不按 DOM 量高，不缓存填写内容。普通异步问卷仍由 `vlist-permission-bridge.tsx` 渲染，问卷状态不进入布局输入。
+- 压缩和工具分组对待答 `request` 使用 `isPreferOpenTool`，不是从工具的 success 状态推断已经回答。GenUI 的纯技术详情按需展开；合法表单即使输入被截断也不为原始载荷额外预留内容区。
 - 排版是测量输入而不是样式：`typography.ts` 里字号、字距、行高、段距四个旋钮有范围（`TYPOGRAPHY_RANGE`：字号 70–180、字距 -5–25、行高 60–185、段距 50–250，单位百分比），改值会递增 `getTypographyRevision()`，该代际进入准备缓存键、布局版本和文档版本；`pretext-fonts.ts` 的 `export const` 只是 100% 基线，测量代码必须在测量时读 `typographyMetrics()`。该范围同时被服务端校验器 `server/lib/validators/settings.ts` 复用，所以改范围就是改接口契约。字体串必须与实际 CSS 一致（`SANS_FAMILY` 写死了 UI 字体栈，因为 canvas 不解析 CSS 变量）。
 - 缓存：`prepared-markdown-cache.ts` 键含数学运行时修订、字体代际、排版代际和源码范围标志；单条文本超过 256 KiB 不进缓存，总量超过 4 MiB 整体清空；字体代际变化清空全部（宽度已烘焙进去）。`reasoning-segments-cache.ts` 给增长中的推理文本做增量解析。
 - `fragment-style.ts:fragmentTextStyle` 是“测量过的文本片段变成 CSS”的唯一入口，让字距与字体一起被绘制；`typography-css.ts` + `frontend/lib/typography-css-vars.ts` 把同一组数值发布成 `<html>` 上的 `--nf-type-*` 变量，供大纲等由浏览器自己排版的界面共用；`frontend/lib/typography-preferences.ts` 是旋钮与用户偏好字段的双向映射，行高存 `narratorLineHeightV2Percent`（新刻度，100 即旧的 120%），不能读写旧字段 `narratorLineHeightScalePercent`。
