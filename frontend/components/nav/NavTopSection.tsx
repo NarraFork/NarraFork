@@ -88,7 +88,7 @@ export function NavSearchLink({ onNavigate }: { onNavigate?: () => void }) {
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	return (
 		<NavLink
-			className="nf-nav-page"
+			variant="rail"
 			label={
 				<NavRowLabelWithHint hint={isTouch ? undefined : SEARCH_SHORTCUT_LABEL}>
 					{t("search")}
@@ -146,7 +146,7 @@ export function NewSessionLink({ onNavigate }: { onNavigate?: () => void }) {
 	const isTouch = useMatchMedia(TOUCH_POINTER_MEDIA_QUERY);
 	return (
 		<NavLink
-			className="nf-nav-page"
+			variant="rail"
 			label={
 				<NavRowLabelWithHint hint={isTouch ? undefined : NEW_SESSION_SHORTCUT_LABEL}>
 					{t("newSession")}
@@ -176,7 +176,7 @@ export function NavProjectsLink({ onNavigate }: { onNavigate?: () => void }) {
 	const pathname = useRouterState({ select: (state) => state.location.pathname });
 	return (
 		<NavLink
-			className="nf-nav-page"
+			variant="rail"
 			label={
 				<Text className="nf-nav-title" size="sm" truncate>
 					{t("projects")}

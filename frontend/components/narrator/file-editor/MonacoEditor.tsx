@@ -1,3 +1,4 @@
+import { mantineColorToHex } from "@frontend/lib/palette-presets";
 import { Box, Button, Group, Text, useComputedColorScheme } from "@mantine/core";
 import type { FileSelection } from "@shared/file-reference";
 import type { editor } from "monaco-editor/editor/editor.api";
@@ -97,6 +98,7 @@ function updateTheme(api: MonacoAPI, host: HTMLElement, dark: boolean): void {
 		const value = style?.getPropertyValue(variable).trim() || fallback;
 		// Monaco also feeds editor foreground/background into its token colour map,
 		// which accepts six/eight hex digits, but rejects valid CSS shorthand like #000.
+		if (value.startsWith("oklch(")) return mantineColorToHex(value);
 		if (/^#[\da-f]{3,4}$/i.test(value))
 			return `#${[...value.slice(1)].map((digit) => digit + digit).join("")}`;
 		return /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value) ? value : fallback;

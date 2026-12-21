@@ -16,6 +16,7 @@ import { createInstance } from "i18next";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
+import { mantineTheme } from "../../../lib/mantine-theme";
 import { OutlineOpenerProvider } from "../../../lib/outline-opener";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
 import zhChat from "../../../locales/zh-CN/chat.json";
@@ -190,7 +191,7 @@ export function render(
 		root?.render(
 			<I18nextProvider i18n={i18n}>
 				<QueryClientProvider client={queryClient}>
-					<MantineProvider forceColorScheme={scheme}>
+					<MantineProvider theme={mantineTheme} forceColorScheme={scheme}>
 						<ImageViewerProvider>
 							<OutlineOpenerProvider value={{ open: () => true }}>
 								<div

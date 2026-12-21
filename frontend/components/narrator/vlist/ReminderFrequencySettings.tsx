@@ -21,7 +21,14 @@ export function ReminderFrequencySettings({
 	const [opened, setOpened] = useState(false);
 	const label = t("sidecar.frequency.title");
 	return (
-		<Popover opened={opened} onChange={setOpened} position="bottom-end" withinPortal trapFocus>
+		<Popover
+			opened={opened}
+			onChange={setOpened}
+			position="bottom-end"
+			withinPortal
+			trapFocus
+			returnFocus
+		>
 			<Popover.Target>
 				<ActionIcon
 					size={20}
@@ -45,7 +52,14 @@ export function ReminderFrequencySettings({
 				style={{ maxWidth: "calc(100vw - 24px)" }}
 				onClick={(event) => event.stopPropagation()}
 				onPointerDown={(event) => event.stopPropagation()}
-				onKeyDown={(event) => event.stopPropagation()}
+				onKeyDown={(event) => {
+					// The parent card must not see keystrokes, so close here rather than
+					// relying on Mantine's document-level Escape listener.
+					event.stopPropagation();
+					if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+						setOpened(false);
+					}
+				}}
 			>
 				{opened && (
 					<ReminderFrequencyForm

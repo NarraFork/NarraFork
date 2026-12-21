@@ -4,8 +4,10 @@ import {
 	clearPwaCache,
 	clearPwaCacheAndReload,
 	fetchServerHealth,
+	readMountHealth,
 	waitForUpdatedServerAndReload,
 } from "../../frontend/lib/pwa";
+import { createVersionRefreshMonitor } from "../../frontend/lib/version-refresh";
 
 const originals = new Map<string, PropertyDescriptor | undefined>();
 function install(name: string, value: unknown) {
@@ -124,6 +126,79 @@ test("health rejects malformed versions but preserves failed/recovering readines
 		expect(await fetchServerHealth()).toEqual(health);
 	}
 });
+
+const appHealth = {
+	status: "ok",
+	version: "1.2.3",
+	commit: "abcd",
+	platform: "linux",
+	gitAvailable: false,
+} as const;
+
+test("the shell can borrow only the first in-flight live version check", async () => {
+	const fetch = mock(async (_url: string, _options: RequestInit) => Response.json(appHealth));
+	install("fetch", fetch);
+	const onVersion = mock(() => {});
+	const monitor = createVersionRefreshMonitor(appHealth.version, onVersion);
+	const shell = readMountHealth(); // GitMissingAlert runs before VersionUpdateBanner.
+	await monitor.check();
+	expect(await shell).toEqual(appHealth);
+	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(fetch.mock.calls[0][0]).toMatch(/^\/sub\/api\/health\?_=[0-9]+$/);
+	expect(fetch.mock.calls[0][1].cache).toBe("no-store");
+	expect(await readMountHealth()).toBeUndefined();
+	const recheck = monitor.check();
+	expect(await readMountHealth()).toBeUndefined();
+	await recheck;
+	expect(fetch).toHaveBeenCalledTimes(2);
+	expect(onVersion).toHaveBeenCalledTimes(2);
+});
+
+test("an HTTP error or incomplete Git/platform payload is only usable for version checks", async () => {
+	for (const response of [
+		Response.json(appHealth, { status: 503 }),
+		Response.json({ version: appHealth.version, status: "ok" }),
+	]) {
+		install("fetch", async () => response);
+		const onVersion = mock(() => {});
+		const monitor = createVersionRefreshMonitor(appHealth.version, onVersion);
+		const check = monitor.check();
+		expect(await readMountHealth()).toBeUndefined();
+		await check;
+		expect(onVersion).toHaveBeenCalledWith(appHealth.version);
+	}
+});
+
+for (const cancel of ["stop", "timeout"]) {
+	test(`shared mount probe ignores a late response after monitor ${cancel}`, async () => {
+		let signal: AbortSignal | undefined;
+		let expire: (() => void) | undefined;
+		install("window", {
+			...window,
+			clearTimeout: () => {},
+			setTimeout: (callback: () => void, ms: number) => {
+				expect(ms).toBe(3000);
+				expire = callback;
+				return 1;
+			},
+		});
+		install("fetch", async (_url: string, options: RequestInit) => {
+			signal = options.signal ?? undefined;
+			return Response.json(appHealth);
+		});
+		const onVersion = mock(() => {});
+		const monitor = createVersionRefreshMonitor(appHealth.version, onVersion);
+		const shell = readMountHealth();
+		const check = monitor.check();
+		if (cancel === "stop") monitor.stop();
+		else expire?.();
+		expect(signal?.aborted).toBe(true);
+		expect(await shell).toBeUndefined();
+		await check;
+		expect(onVersion).not.toHaveBeenCalled();
+	});
+}
+
 test("concurrent refresh and updated-server polling share one URL-preserving navigation", async () => {
 	const unregister = mock(async () => true);
 	install("navigator", {

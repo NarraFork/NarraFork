@@ -2,10 +2,11 @@ import { Alert, Button, Drawer, Group, Loader, Stack, Tabs, Text } from "@mantin
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { NotificationListItem as NotificationListItemData } from "@shared/notification-center";
-import { useNavigate } from "@tanstack/react-router";
+import { useRouter } from "@tanstack/react-router";
 import { lazy, type RefObject, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useHasKnowledgeReviewNotices } from "../../hooks/useKnowledge";
+import { navigateToChatRoom } from "../chat/chat-room-navigation";
 import { KnowledgeReviewNotices } from "./KnowledgeReviewNotices";
 import { NotificationListItem } from "./NotificationListItem";
 import {
@@ -36,7 +37,7 @@ export function NotificationCenterDrawerBody({
 	backRef,
 }: NotificationCenterDrawerProps & { backRef: RefObject<(() => void) | null> }) {
 	const { t } = useTranslation("nav");
-	const navigate = useNavigate();
+	const router = useRouter();
 	const [tab, setTab] = useState<NotificationCenterTab>(initialTab);
 	// Mount on first visit, then retain form-local state and in-flight draft recovery until close.
 	const [visitedAttention, setVisitedAttention] = useState(initialTab === "attention");
@@ -59,9 +60,12 @@ export function NotificationCenterDrawerBody({
 			});
 		const target = notificationNavigateTarget(item);
 		if (!target) return;
-		if (target.type === "chat_room")
-			void navigate({ to: "/messages", search: { room: target.roomId } });
-		else void navigate({ to: "/narrators/$narratorId", params: { narratorId: target.narratorId } });
+		if (target.type === "chat_room") navigateToChatRoom(router, target.roomId);
+		else
+			void router.navigate({
+				to: "/narrators/$narratorId",
+				params: { narratorId: target.narratorId },
+			});
 		onClose();
 	};
 	// First page defines the displayed feed's boundary, never the browser clock or a later page.

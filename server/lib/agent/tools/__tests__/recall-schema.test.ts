@@ -87,7 +87,7 @@ for (const example of invalid) {
 	});
 }
 
-test("provider schema stays a root object and exposes integer budgets and provenance enums", () => {
+test("the normalized validation schema retains integer budgets and provenance enums", () => {
 	const schema = z.toJSONSchema(recallParameters);
 	expect(schema.type).toBe("object");
 	expect(schema).not.toHaveProperty("anyOf");

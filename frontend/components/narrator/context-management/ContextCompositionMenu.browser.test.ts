@@ -313,7 +313,12 @@ const data: ContextComposition = {
 					expect(await page.$eval(tiny, (node) => node.getBoundingClientRect().width)).toBeLessThan(
 						1,
 					);
+					// select() dispatches events without moving focus or the pointer. Leave the
+					// segment's tooltip before testing Escape on the menu, as a user would.
+					await page.mouse.move(0, 0);
+					await page.focus(picker);
 					await page.select(picker, "4");
+					await page.waitForSelector('[role="tooltip"]', { hidden: true, timeout: 5000 });
 					await page.waitForSelector(`${tiny}[aria-expanded="true"]`, { timeout: 5000 });
 					expect(
 						await page.$eval("tbody tr", (node) =>

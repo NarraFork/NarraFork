@@ -49,7 +49,7 @@ keywords:
   - .narrafork/plans
   - Question 工具
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 242fff71d55c2ec891938d13069a694de7a16872
 ---
 # 提问与计划模式
 

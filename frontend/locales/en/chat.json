@@ -1,6 +1,7 @@
 {
 	"panelTitle": "Discussion",
 	"conversations": "Conversations",
+	"backToConversations": "Back to conversations",
 	"newConversation": "New conversation",
 	"noConversations": "No conversations yet",
 	"noMessagesYet": "No messages yet",

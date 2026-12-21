@@ -28,11 +28,14 @@ export function createVersionRefreshMonitor(
 	const controller = new AbortController();
 	let pending: Promise<void> | undefined;
 	let reloadStarted = false;
+	let firstCheck = true;
 	const check = (): Promise<void> => {
 		if (controller.signal.aborted || reloadStarted) return Promise.resolve();
 		if (pending) return pending;
 		pending = (async () => {
-			const health = await dependencies.fetchHealth(3000, controller.signal);
+			const probe = dependencies.fetchHealth(3000, controller.signal, firstCheck);
+			firstCheck = false;
+			const health = await probe;
 			if (controller.signal.aborted || !health?.version) return;
 			const version = health.version.replace(/^v/, "");
 			onVersion(version);

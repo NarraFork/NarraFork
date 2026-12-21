@@ -32,7 +32,12 @@ export function useFastModeUpdates(enabled = true) {
 				timer = undefined;
 				void invalidateFastModeDetails(client);
 				if (refreshPreferences) {
-					void client.invalidateQueries({ queryKey: ["user-preferences"] });
+					// Only these projections contain fastModeDefault. Recent tabs share
+					// the prefix but have their own deltas and reconnect reconciliation.
+					void client.invalidateQueries({
+						queryKey: ["user-preferences"],
+						predicate: ({ queryKey }) => queryKey[1] === "ui" || queryKey[1] === "detail",
+					});
 				}
 				refreshPreferences = false;
 			}, 100);

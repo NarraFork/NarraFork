@@ -29,7 +29,7 @@ keywords:
   - 插件面板
   - 插件浮层
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 插件界面宿主
 
@@ -41,7 +41,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - 协议 `narrafork.ui/1`（`protocol.ts`）：消息经 zod 严格校验；负载上限（`runtime.ts:assertPayload`）请求 5 MiB、响应 1 MiB，面板参数里的 `viewState` 上限 16 KiB；JSON 值深度 ≤32，禁 `__proto__/prototype/constructor` 键。方法分两类：宿主本地（`context.*`、`panel.*`、`notifications.show`、`ui.navigate`、`overlay.setBounds` 等，宿主直接处理）和后端转发（`queries/commands/events/storage/config/secrets/diagnostics`，经 `session-client.ts` 走 `/plugins/ui/sessions/<id>/request`）。不在两张表里的方法不被接受。
 - 会话与资产：`session-client.ts` 向 `POST /plugins/ui/sessions` 取 `sessionId`、`connectNonce`、`sessionToken`、`assetToken`；资产 URL 形如 `/plugins/ui/<pluginId>/<version>/<hash>/asset/<sessionId>/<assetToken>/<path>`。
 - 贡献快照：`PluginContributionStore.ts:pluginContributionStore` 是宿主自有的外部存储（上限 `PLUGIN_CONTRIBUTION_LIMIT` = 200），`registry.ts:syncPluginUiContributions` 从 `/plugins/ui/contributions` 整体替换；iframe 无法改它。`App.tsx:PluginRuntimeShell` 在收到 WS 事件 `plugin_contributions_changed`、以及 WS 重连时让快照失效重取；找不到贡献按“缺失”状态处理而不是通用错误。
-- 共享运行时：只有声明 `runtime: "host-react"` 的视图才加载 `/plugin-runtime/vendor.js|css`（`runtime.ts` 里 `usesHostRuntime`）；`plugin-runtime/vendor.ts` 把 React、ReactDOM client、JSX runtime、`@mantine/core`、`@mantine/hooks` 挂到 `globalThis.__nfPluginRuntime`（冻结，带 `PLUGIN_UI_RUNTIME_VERSION`）；这两个文件名不带哈希，靠 `no-cache` 重验证（`paths.ts`）。`@mantine/notifications` 不暴露，通知走宿主。
+- 共享运行时：只有声明 `runtime: "host-react"` 的视图才加载 `/plugin-runtime/vendor.js|css`（`runtime.ts` 里 `usesHostRuntime`）；`plugin-runtime/vendor.ts` 把 React、ReactDOM client、JSX runtime、`@mantine/core`、`@mantine/hooks` 挂到 `globalThis.__nfPluginRuntime`（冻结，`PLUGIN_UI_RUNTIME_VERSION` 为 2，Mantine 10；用旧版 host-react 编译器生成的面板需要重新构建）；这两个文件名不带哈希，靠 `no-cache` 重验证（`paths.ts`）。`@mantine/notifications` 不暴露，通知走宿主。
 - 主题与语言：`host-tokens.ts` 从实时 `<html>` 读计算后的颜色令牌（所以 OLED、插件主题自动传导）注入 iframe；`PluginThemeInjector.tsx` 是另一件事——把服务端编译的插件主题 CSS 注入宿主文档，用 `data-plugin-theme` 切换。
 - 面板挂载点：`plugin-dockview-components.ts` 以组件键 `plugin` 注册 `PluginDockPanel`；绑定范围 `host-surface` 的取值是 focus、workspace、director、settings、provider-settings、overlay（`protocol.ts:HOST_SURFACE_VALUES`）。
 - 浮层：`PluginOverlayHost.tsx` 把 `overlay` 视图放在全视口、`pointer-events: none` 的 iframe 里，视图用 `overlay.setBounds` 声明一块可交互矩形，宿主在该处放透明命中区转发指针；宿主始终提供“隐藏”按钮，是否显示是每用户偏好（`usePluginOverlayVisibility`）。

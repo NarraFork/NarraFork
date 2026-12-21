@@ -13,11 +13,11 @@ keywords:
   - 远程访问构建
   - "@frontend/*"
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 前端
 
-`frontend/` 是用 Vite 构建、由后端静态托管的单页应用（React 19、Mantine v9、TanStack Router 与 Query、dockview、xterm.js）。构建产物在 `dist/frontend/`；同一套代码还有一个“远程访问”构建（`frontend/remote/`、`vite.remote.config.ts`），用另一份传输实现替换 `lib/business-transport.ts`。
+`frontend/` 是用 Vite 构建、由后端静态托管的单页应用（React 19、Mantine 10、TanStack Router 与 Query、dockview、xterm.js）。构建产物在 `dist/frontend/`；同一套代码还有一个“远程访问”构建（`frontend/remote/`、`vite.remote.config.ts`），用另一份传输实现替换 `lib/business-transport.ts`。
 
 几部分的配合：`main.tsx` 启动后挂载 `App.tsx` 的路由器；根路由决定走公开页还是登录后 AppShell（[应用框架与路由](shell-routing.md)）；页面里的数据经 `lib/api` + React Query，实时事件经单例 WebSocket 管理器（[数据获取与实时同步](data-flow.md)）；文案按命名空间懒加载（[国际化](i18n.md)）；最重的界面是叙述者面板（[会话界面](narrator-ui/index.md)）；全局 Provider 与令牌化样式见[通用组件与主题](components-theme.md)；面板如何并排、拖放与持久化，以及终端面板见[面板与布局](panels.md)；插件视图在沙箱 iframe 中由[插件界面宿主](plugin-host.md)承载；Service Worker、安装为应用和不含 SW 的远程访问构建见[PWA 与远程前端](pwa-remote.md)。
 

@@ -109,7 +109,7 @@ mock.module("@mantine/core", () => ({
 						node,
 						expanded: false,
 						elementProps: { style: {} },
-						tree: { toggleExpanded: () => {} },
+						store: { toggleExpanded: () => {} },
 					} as unknown as RenderTreeNodePayload)}
 				</div>
 			))}

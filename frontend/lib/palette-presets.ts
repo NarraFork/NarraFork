@@ -18,11 +18,19 @@
  *
  * ## The default preset is the stock Mantine ramp
  *
- * `default` is not injected. With nothing saved, the app keeps Mantine 9's own dark
+ * `default` is not injected. With nothing saved, the app keeps Mantine's own dark
  * scale and light body/dimmed. `slate` is the Radix ladder from `styles/tokens.css`,
  * and it is applied only after the user picks it. Regenerating that ladder through
  * OKLCH would land a shade off the tokens.
  */
+
+import { DEFAULT_THEME, toRgba } from "@mantine/core";
+
+/** The settings previews use hex, but Mantine's own ramps are OKLCH. */
+export function mantineColorToHex(color: string): string {
+	const { r, g, b } = toRgba(color);
+	return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
 
 /** Contrast helpers. `#rrggbb` only; the palette never produces shorthand. */
 function toRgb(hex: string): [number, number, number] {
@@ -181,18 +189,7 @@ const SLATE_PAPER: Record<string, string> = {
 	"paper-900": "#1c2024",
 };
 
-const DEFAULT_ACCENT: readonly string[] = [
-	"#edf2ff",
-	"#dbe4ff",
-	"#bac8ff",
-	"#91a7ff",
-	"#748ffc",
-	"#5c7cfa",
-	"#4c6ef5",
-	"#4263eb",
-	"#3b5bdb",
-	"#364fc7",
-];
+const DEFAULT_ACCENT = DEFAULT_THEME.colors.indigo.map(mantineColorToHex);
 
 // --- contrast guarantees ---------------------------------------------------
 
@@ -267,16 +264,16 @@ function buildLadder(
 	return Object.fromEntries(colors);
 }
 
-/** Accent ramp, corrected so a white label on shade 8 (Mantine's dark filled) passes AA. */
+/** Keep the dark filled primary (shade 7) and hover shade legible with a white label. */
 function buildAccent(hue: number, chromaScale: number): AccentRamp {
 	const worked = ACCENT_STEPS.map((s) => ({ ...s }));
 	const build = () => worked.map((s) => oklchToHex(s.L, s.C * chromaScale, hue)) as AccentRamp;
 	let ramp = build();
 	for (let attempt = 0; attempt < 40; attempt += 1) {
-		// Shade 8 is what a filled button paints in the dark scheme.
-		if (contrastRatio("#ffffff", ramp[8]) >= 4.5) break;
-		worked[8] = { ...worked[8], L: Math.max(0.3, worked[8].L - 0.006) };
-		worked[7] = { ...worked[7], L: Math.max(0.32, worked[7].L - 0.006) };
+		// In Mantine 10 the light and dark filled steps are 6 and 7. Move both
+		// and the darker hover step together to preserve their ordering.
+		if (contrastRatio("#ffffff", ramp[6]) >= 4.5 && contrastRatio("#ffffff", ramp[7]) >= 4.5) break;
+		for (const index of [6, 7, 8, 9]) worked[index].L -= 0.006;
 		ramp = build();
 	}
 	return ramp;
@@ -313,34 +310,31 @@ export interface NeutralPreset {
 	literal?: { ink: Record<string, string>; paper: Record<string, string> };
 }
 
-/**
- * Mantine 9's built-in dark scale and light surfaces. Preview only: `applyPalette`
- * does not write these, so OLED and a fresh install stay on the stylesheet.
- */
+/** Preview only: the default choice never writes overrides to the page. */
+const { dark, gray } = DEFAULT_THEME.colors;
 const STOCK_INK: Record<string, string> = {
-	"ink-990": "#141414",
-	"ink-980": "#1f1f1f",
-	"ink-950": "#242424",
-	"ink-900": "#2e2e2e",
-	"ink-850": "#3b3b3b",
-	"ink-800": "#424242",
-	"ink-700": "#696969",
-	"ink-600": "#828282",
-	"ink-300": "#b8b8b8",
-	"ink-200": "#c9c9c9",
-	"ink-100": "#c9c9c9",
+	"ink-990": mantineColorToHex(dark[9]),
+	"ink-950": mantineColorToHex(dark[8]),
+	"ink-900": mantineColorToHex(dark[7]),
+	"ink-850": mantineColorToHex(dark[6]),
+	"ink-800": mantineColorToHex(dark[6]),
+	"ink-700": mantineColorToHex(dark[5]),
+	"ink-600": mantineColorToHex(dark[4]),
+	"ink-300": mantineColorToHex(dark[2]),
+	"ink-200": mantineColorToHex(dark[1]),
+	"ink-100": mantineColorToHex(dark[0]),
 };
 
 const STOCK_PAPER: Record<string, string> = {
-	"paper-50": "#ffffff",
-	"paper-0": "#ffffff",
-	"paper-100": "#f8f9fa",
-	"paper-200": "#f1f3f5",
-	"paper-300": "#e9ecef",
-	"paper-500": "#adb5bd",
-	"paper-600": "#868e96",
-	"paper-700": "#495057",
-	"paper-900": "#000000",
+	"paper-50": mantineColorToHex(DEFAULT_THEME.white),
+	"paper-0": mantineColorToHex(DEFAULT_THEME.white),
+	"paper-100": mantineColorToHex(gray[0]),
+	"paper-200": mantineColorToHex(gray[1]),
+	"paper-300": mantineColorToHex(gray[3]),
+	"paper-500": mantineColorToHex(gray[4]),
+	"paper-600": mantineColorToHex(gray[6]),
+	"paper-700": mantineColorToHex(gray[7]),
+	"paper-900": mantineColorToHex(DEFAULT_THEME.black),
 };
 
 export const NEUTRAL_PRESETS: ReadonlyArray<NeutralPreset> = [
@@ -348,7 +342,7 @@ export const NEUTRAL_PRESETS: ReadonlyArray<NeutralPreset> = [
 		id: "default",
 		hue: 0,
 		chroma: 0,
-		/** Stock Mantine 9. Not injected; reset means "remove the override". */
+		/** Stock Mantine. Not injected; reset means "remove the override". */
 		literal: { ink: STOCK_INK, paper: STOCK_PAPER },
 	},
 	{
@@ -494,7 +488,7 @@ export const DEFAULT_PALETTE: PaletteChoice = {
 	neutral: "default",
 	neutralCustom: "#16181d",
 	accent: "indigo",
-	accentCustom: "#4c6ef5",
+	accentCustom: DEFAULT_ACCENT[6],
 };
 
 /** Mantine requires exactly ten shades, so the ramp is typed as a tuple. */
@@ -552,9 +546,8 @@ export function resolvePalette(choice: PaletteChoice): ResolvedPalette {
 		}
 	}
 
-	// Two rungs below the canvas, used only by Mantine's filled variants (`dark.8/9`).
-	// Derived from the canvas so a custom hue does not leave those slots on the old blue.
-	// Literals that already name them (stock, slate) are kept verbatim.
+	// Keep the lower palette tokens for custom themes. Mantine 10 only uses
+	// ink-990 directly (dark.9), since dark.8 is now the canvas.
 	if (!ink["ink-980"] || !ink["ink-990"]) {
 		const deepest = hexToOklch(ink["ink-950"]);
 		if (!ink["ink-980"]) ink["ink-980"] = oklchToHex(deepest.L * 0.877, deepest.C, deepest.H);

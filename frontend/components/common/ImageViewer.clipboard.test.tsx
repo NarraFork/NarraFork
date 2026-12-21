@@ -84,7 +84,7 @@ beforeEach(() => {
 	Object.assign(globalThis, {
 		window,
 		document: window.document,
-		navigator: { clipboard: { write } },
+		navigator: { ...window.navigator, clipboard: { write } },
 		Event: window.Event,
 		MouseEvent: window.MouseEvent ?? window.Event,
 		HTMLElement: window.HTMLElement,
@@ -239,7 +239,9 @@ describe("ImageViewer copy with real image helpers", () => {
 		test(`${missing} capability missing downloads with yellow unavailable message`, async () => {
 			if (missing === "http") Object.defineProperty(window, "isSecureContext", { value: false });
 			if (missing === "write")
-				Object.defineProperty(globalThis, "navigator", { value: { clipboard: {} } });
+				Object.defineProperty(globalThis, "navigator", {
+					value: { ...window.navigator, clipboard: {} },
+				});
 			if (missing === "ClipboardItem") Reflect.deleteProperty(globalThis, "ClipboardItem");
 			await copy();
 			expect(write).not.toHaveBeenCalled();
@@ -256,7 +258,9 @@ describe("ImageViewer copy with real image helpers", () => {
 		test(`${missing} with cross-origin CORS denial is red and never navigates`, async () => {
 			if (missing === "http") Object.defineProperty(window, "isSecureContext", { value: false });
 			if (missing === "write")
-				Object.defineProperty(globalThis, "navigator", { value: { clipboard: {} } });
+				Object.defineProperty(globalThis, "navigator", {
+					value: { ...window.navigator, clipboard: {} },
+				});
 			if (missing === "ClipboardItem") Reflect.deleteProperty(globalThis, "ClipboardItem");
 			spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("CORS denied"));
 			await copy("https://images.example/photo.png");
