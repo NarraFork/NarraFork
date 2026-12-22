@@ -4,10 +4,7 @@ title: 桌面控制（ComputerUse）
 summary: ComputerUse 可选工具：经 open-computer-use 操作 NarraFork 宿主机桌面，宿主机限定、每叙述者一个子进程、读/写动作分类。
 anchors:
   - server/lib/agent/tools/computer-use.ts
-  - server/lib/computer-use/binary.ts
-  - server/lib/computer-use/session.ts
-  - server/lib/computer-use/result.ts
-  - server/lib/computer-use/__tests__/fixtures/fake-ocu.ts
+  - server/lib/computer-use/
 keywords:
   - ComputerUse
   - open-computer-use
