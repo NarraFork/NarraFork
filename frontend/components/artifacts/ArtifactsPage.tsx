@@ -1,6 +1,10 @@
 import { useOpenCanvas } from "@frontend/components/gen-ui/canvas-navigation";
 import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
-import { useArtifactMutation, useArtifacts } from "@frontend/hooks/useArtifacts";
+import {
+	useArtifactDialogBusy,
+	useArtifactMutation,
+	useArtifacts,
+} from "@frontend/hooks/useArtifacts";
 import { api } from "@frontend/lib/api";
 import { describeApiError } from "@frontend/lib/api-error";
 import { getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
@@ -22,7 +26,7 @@ import {
 	Title,
 	UnstyledButton,
 } from "@mantine/core";
-import { useDebouncedValue, useDisclosure, useIntersection, useMediaQuery } from "@mantine/hooks";
+import { useDebouncedValue, useIntersection, useMediaQuery } from "@mantine/hooks";
 import type { Artifact } from "@shared/artifacts";
 import {
 	IconArchive,
@@ -45,11 +49,11 @@ import {
 	IconVideo,
 	IconX,
 } from "@tabler/icons-react";
-import { useIsMutating } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { watchArtifactThumbnail } from "./artifact-thumbnails";
 import { AddFileForm, ContinueForm } from "./ArtifactForms";
-import { ArtifactPreview, previewMediaType } from "./ArtifactPreview";
+import { ArtifactPreview } from "./ArtifactPreview";
 import { ArtifactFilters, type Filters } from "./ArtifactSelectors";
 import { ShareForm } from "./ShareForm";
 import classes from "./ArtifactsPage.module.css";
@@ -69,31 +73,25 @@ const tiles = {
 function ImageTile({ artifact }: { artifact: Artifact }) {
 	const { ref, entry } = useIntersection<HTMLDivElement>();
 	const [url, setUrl] = useState<string>();
-	const visible = entry?.isIntersecting;
+	const [failed, setFailed] = useState(false);
+	const visible = entry?.isIntersecting && !failed;
 	useEffect(() => {
 		if (!visible) return;
-		const controller = new AbortController();
-		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
 		let objectUrl: string | undefined;
-		void api
-			.downloadArtifact(artifact.id, signal, 512 * 1024)
-			.then((blob) => {
-				if (signal.aborted || !blob.type.startsWith("image/") || !previewMediaType(blob.type))
-					return;
-				objectUrl = URL.createObjectURL(blob);
-				setUrl(objectUrl);
-			})
-			.catch(() => {});
+		const unsubscribe = watchArtifactThumbnail(artifact.id, artifact.revision, (blob) => {
+			objectUrl = URL.createObjectURL(blob);
+			setUrl(objectUrl);
+		});
 		return () => {
-			controller.abort();
+			unsubscribe?.();
 			if (objectUrl) URL.revokeObjectURL(objectUrl);
 			setUrl(undefined);
 		};
-	}, [artifact.id, artifact.updatedAt, visible]);
+	}, [artifact.id, artifact.revision, visible]);
 	return (
 		<Center ref={ref} className={classes.icon} aria-hidden>
 			{url ? (
-				<img className={classes.thumbnail} alt="" src={url} onError={() => setUrl(undefined)} />
+				<img className={classes.thumbnail} alt="" src={url} onError={() => setFailed(true)} />
 			) : (
 				<IconPhoto size={20} color="var(--mantine-color-grape-text)" />
 			)}
@@ -108,7 +106,7 @@ function ArtifactRow({ item, show }: { item: Artifact; show: (dialog: Dialog) =>
 	const openCanvas = useOpenCanvas();
 	const [Icon, color] = tiles[item.format];
 	const next = item.usage === "temporary" ? "long_term" : "temporary";
-	const update = useArtifactMutation(() => api.updateArtifact(item.id, { usage: next }), false);
+	const update = useArtifactMutation(() => api.updateArtifact(item.id, { usage: next }), "row");
 	const detail = [item.description, item.narratorTitle, item.projectName].find(
 		(value) => value?.trim() && value.trim() !== item.title,
 	);
@@ -125,7 +123,7 @@ function ArtifactRow({ item, show }: { item: Artifact; show: (dialog: Dialog) =>
 			>
 				<Group gap="sm" wrap="nowrap">
 					{item.format === "image" ? (
-						<ImageTile artifact={item} />
+						<ImageTile key={item.revision} artifact={item} />
 					) : (
 						<Center className={classes.icon} aria-hidden title={t(`formats.${item.format}`)}>
 							<Icon size={20} color={`var(--mantine-color-${color}-text)`} />
@@ -197,7 +195,8 @@ function PrivatePreview({ item }: { item: Artifact }) {
 	const reader = useMemo(
 		() => ({
 			content: (signal: AbortSignal) => api.getArtifactContent(item.id, signal),
-			download: (signal: AbortSignal) => api.downloadArtifact(item.id, signal),
+			download: (signal: AbortSignal, budget?: number) =>
+				api.downloadArtifact(item.id, signal, budget),
 		}),
 		[item.id],
 	);
@@ -205,11 +204,15 @@ function PrivatePreview({ item }: { item: Artifact }) {
 }
 
 export function ArtifactsPage() {
-	const { generation } = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
-	return <Library key={generation} generation={generation} />;
+	const { generation, userId } = useSyncExternalStore(
+		subscribeAuth,
+		getAuthSnapshot,
+		getAuthSnapshot,
+	);
+	return <Library key={JSON.stringify([generation, userId])} />;
 }
 
-function Library({ generation }: { generation: number }) {
+function Library() {
 	const { t } = useTranslation("artifacts");
 	const [search, setSearch] = useState("");
 	const [q] = useDebouncedValue(search.trim(), 250);
@@ -230,14 +233,19 @@ function Library({ generation }: { generation: number }) {
 	const [expanded, setExpanded] = useState(false);
 	const results = useArtifacts({ ...more, q: searching ? q : "", updatedAfter });
 	const items = results.data?.pages.flatMap((page) => page.items) ?? [];
-	const [dialog, setDialog] = useState<Dialog | null>(null);
-	const [opened, { open, close }] = useDisclosure();
+	const [selection, select] = useState<{ dialog: Dialog; opened: boolean; key: number } | null>(
+		null,
+	);
+	const dialog = selection?.dialog;
 	const small = useMediaQuery("(max-width: 48em)");
-	const busy = useIsMutating({ mutationKey: ["artifacts", generation] }) > 0;
-	const show = (next: Dialog) => {
-		setDialog(next);
-		open();
-	};
+	const busy = useArtifactDialogBusy();
+	const show = (dialog: Dialog) =>
+		select((current) => ({ dialog, opened: true, key: (current?.key ?? 0) + 1 }));
+	// An old form completion or exit transition must not close a newer selection.
+	const close = () =>
+		select((current) =>
+			current && current.dialog === dialog ? { ...current, opened: false } : current,
+		);
 	const searchLabel = t(searching ? "closeSearch" : "search");
 	const filterLabel = count ? t("filtered", { count }) : t("filters");
 	const dialogTitle = () => {
@@ -348,11 +356,11 @@ function Library({ generation }: { generation: number }) {
 				)}
 			</Stack>
 			<Modal
-				opened={opened}
+				opened={!!selection?.opened}
 				onClose={() => {
 					if (!busy) close();
 				}}
-				onExitTransitionEnd={() => setDialog(null)}
+				onExitTransitionEnd={() => select((current) => (current?.opened ? current : null))}
 				withCloseButton={!busy}
 				closeOnClickOutside={dialog?.kind === "preview"}
 				title={dialogTitle()}
@@ -360,10 +368,12 @@ function Library({ generation }: { generation: number }) {
 				fullScreen={small && dialog?.kind === "preview"}
 				size={dialog?.kind === "preview" ? "90%" : "md"}
 			>
-				{dialog?.kind === "preview" && <PrivatePreview item={dialog.item} />}
-				{dialog?.kind === "add" && <AddFileForm onClose={close} />}
-				{dialog?.kind === "share" && <ShareForm item={dialog.item} onClose={close} />}
-				{dialog?.kind === "continue" && <ContinueForm item={dialog.item} onClose={close} />}
+				<Fragment key={selection?.key}>
+					{dialog?.kind === "preview" && selection?.opened && <PrivatePreview item={dialog.item} />}
+					{dialog?.kind === "add" && <AddFileForm onClose={close} />}
+					{dialog?.kind === "share" && <ShareForm item={dialog.item} onClose={close} />}
+					{dialog?.kind === "continue" && <ContinueForm item={dialog.item} onClose={close} />}
+				</Fragment>
 			</Modal>
 		</Container>
 	);

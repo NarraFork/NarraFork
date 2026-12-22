@@ -32,6 +32,8 @@ anchors:
   - shared/artifacts.ts
   - frontend/components/artifacts/ArtifactForms.tsx
   - frontend/components/artifacts/ArtifactSelectors.tsx
+  - frontend/components/artifacts/artifact-thumbnails.ts
+  - frontend/components/artifacts/artifact-thumbnails.test.ts
   - frontend/components/artifacts/ArtifactPreview.tsx
   - frontend/components/artifacts/ArtifactPreview.module.css
   - frontend/components/artifacts/ArtifactsPage.tsx
@@ -94,7 +96,7 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: ad8478cddeeaf274bfdea708aee2ce82ec64d87a
+verified_at: ff47acdc5b371bfac171f7484fc0e8e9f06034fb
 ---
 # 分享
 
@@ -110,6 +112,7 @@ verified_at: ad8478cddeeaf274bfdea708aee2ce82ec64d87a
 - `stageSnapshot` 异步将 `artifact_chunks` 按 192 KiB 分块暂存；`deliver` 在同步短事务内重新校验权限和版本并切换指针，失败仅释放本次新暂存的块。交付内容、文件字节与私有编辑源码分开保存；[编解码线程](../platform/workers.md)负责 JSON 编解码与交付投影。私有预览可刷新当前版本，公开访问不会触发编译。被替代的非固定快照分批回收；列表与发布按主键游标顺带检查一小页，清理超过五分钟且不再被当前版本或固定授权引用的遗留块，删除时复核引用。
 - `artifact_shares` 固定授权钉住当时的版本、标题和说明；最新授权读取当前已发布快照，列表 `revision` 是对应读者实际看到的版本。仅清空会话时保留断开来源的产物，显式清空全部数据才删除三表。跨机导出只携带当前产物和对应内容，不复制分享权限、令牌摘要或旧版本。导入前在子进程验证分块、内容、下载长度与源码清单。
 - `GET /api/artifacts/:id/thumbnail?revision=…` 只读当前主体已授权的图片版本，先限 4 KiB 元数据、再限 512 KiB 文件内容，返回前复验会话与授权。公开产物与会话分享使用不同的限流表，只有已验证的公开链接消耗链接配额。交接在同一用户、版本和目标下复用且不续时，每人最多 32 项，全站 512 项。
+- 列表只在图片可见时调用受限缩略图接口；`artifact-thumbnails.ts` 按登录代次、账号、产物和版本合并请求，3 路并发，队列及在途共 64 项，最多缓存 32 张 30 秒，切号清除并取消。超限文本与不可预览格式只在手动下载时读取；行内用途变更不锁住当前弹窗。
 - 站内授权按接收者 ID 校验，同一产物同一接收者至多一条。来源可写的协作者不降级为只读分享，撤销写权限后只能看获授权的版本。仅靠授权获得的列表项没有来源会话、画布引用或项目，接收者不能借此继续修改或转授。
 - 公开链接 `/shared/artifacts/$shareId#token=…` 的令牌只在创建时返回，库中仅存 SHA-256。`/api/public/artifacts/:shareId` 只接受 `Authorization: Share …` 读取 `/content` 或 `/download`；返回前复核权限与版本。没有发消息、答题或读取编辑源码的接口。
 - 公开与站内分享在创建时检查所选版本，在每次读取时也检查，旧授权或最新版本不能绕过。若画布快照带项目私有 kit，创建时明确返回 `ARTIFACT_PRIVATE_KIT`，读取时不向分享接收者下发整包。私有会话写权限仍可读取自己的已保存版本。`GET /api/artifacts/:id/canvas` 只向可写的私有来源返回当前可用的 `canvasId`、来源会话和调用标识，不读取工作区。

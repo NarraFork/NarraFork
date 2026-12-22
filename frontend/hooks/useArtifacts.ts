@@ -1,9 +1,20 @@
 import { api } from "@frontend/lib/api";
 import { getAuthSnapshot } from "@frontend/lib/api/client";
 import type { ArtifactQuery } from "@shared/artifacts";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useInfiniteQuery,
+	useIsMutating,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 
-const scope = () => ["artifacts", getAuthSnapshot().generation] as const;
+const scope = ({ generation, userId } = getAuthSnapshot()) =>
+	["artifacts", generation, userId] as const;
+
+export function useArtifactDialogBusy() {
+	return useIsMutating({ mutationKey: [...scope(), "dialog"] }) > 0;
+}
 
 export function useArtifacts(filters: ArtifactQuery) {
 	return useInfiniteQuery({
@@ -27,16 +38,16 @@ export function useArtifactShares(id: string) {
 /** A response from an earlier login must not navigate, populate a composer or expose a share URL. */
 export function useArtifactMutation<T, V = void>(
 	fn: (input: V) => Promise<T>,
-	showErrorInline = true,
+	origin: "dialog" | "row" = "dialog",
 ) {
 	const client = useQueryClient();
-	const key = scope();
+	const session = getAuthSnapshot();
+	const key = scope(session);
 	const checkSession = () => {
-		if (key[1] !== getAuthSnapshot().generation)
-			throw new DOMException("Session changed", "AbortError");
+		if (session !== getAuthSnapshot()) throw new DOMException("Session changed", "AbortError");
 	};
 	return useMutation({
-		mutationKey: key,
+		mutationKey: [...key, origin],
 		mutationFn: async (input: V) => {
 			checkSession();
 			const result = await fn(input);
@@ -44,9 +55,9 @@ export function useArtifactMutation<T, V = void>(
 			return result;
 		},
 		onSuccess: () => {
-			void client.invalidateQueries({ queryKey: key });
+			void client.invalidateQueries({ queryKey: origin === "row" ? [...key, "list"] : key });
 		},
 		gcTime: 0,
-		meta: { suppressErrorToast: showErrorInline },
+		meta: { suppressErrorToast: origin === "dialog" },
 	});
 }

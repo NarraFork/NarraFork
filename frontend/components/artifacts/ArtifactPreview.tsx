@@ -17,23 +17,23 @@ import {
 	Text,
 	Title,
 } from "@mantine/core";
-import type { ArtifactContent } from "@shared/artifacts";
+import { type ArtifactContent, isArtifactThumbnailMime } from "@shared/artifacts";
 import { parseUiMarkup } from "@shared/gen-ui-markup";
+import { SHARE_TEXT_MAX_BYTES } from "@shared/share-preview";
 import { IconDownload } from "@tabler/icons-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import classes from "./ArtifactPreview.module.css";
 
 interface Reader {
 	content(signal: AbortSignal): Promise<ArtifactContent>;
-	download(signal: AbortSignal): Promise<Blob>;
+	download(signal: AbortSignal, budget?: number): Promise<Blob>;
 }
 
 /** Files never become an HTML or SVG document on the app's origin. */
-export function previewMediaType(mime: string) {
-	return /^(?:image\/(?:png|gif|jpeg|webp|avif)|video\/(?:mp4|webm|ogg)|audio\/(?:mpeg|wav|ogg|mp4|webm))$/.test(
-		mime,
-	)
+function previewMediaType(mime: string) {
+	return isArtifactThumbnailMime(mime) ||
+		/^(?:video\/(?:mp4|webm|ogg)|audio\/(?:mpeg|wav|ogg|mp4|webm))$/.test(mime)
 		? mime
 		: null;
 }
@@ -49,13 +49,27 @@ async function loadPreview(
 	const content = await reader.content(signal);
 	signal.throwIfAborted();
 	if (content.kind === "file") {
-		const file = await reader.download(signal);
 		const mime = previewMediaType(content.mime);
-		const text =
-			/^text\/(plain|markdown|csv)$/.test(content.mime) && file.size <= 512 * 1024
-				? await file.text()
+		const smallText =
+			/^text\/(plain|markdown|csv)$/.test(content.mime) &&
+			Number.isSafeInteger(content.bytes) &&
+			content.bytes >= 0 &&
+			content.bytes <= SHARE_TEXT_MAX_BYTES;
+		const file =
+			mime || smallText
+				? await reader.download(signal, smallText ? SHARE_TEXT_MAX_BYTES : undefined)
 				: null;
-		return { kind: "file" as const, title: content.title, name: content.name, file, text, mime };
+		signal.throwIfAborted();
+		const text = smallText && file ? await file.text() : null;
+		return {
+			kind: "file" as const,
+			title: content.title,
+			name: content.name,
+			file,
+			text,
+			mime,
+			reader,
+		};
 	}
 	if (content.kit && !allowProjectKit) throw new PrivateKitError();
 	const runtime = content.kit
@@ -79,8 +93,32 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 	const { t } = useTranslation("artifacts");
 	const { mime, file, text, name } = preview;
 	const [url, setUrl] = useState<string | null>(null);
+	const [download, setDownload] = useState<"idle" | "pending" | "failed" | "unavailable">("idle");
+	const request = useRef<AbortController | null>(null);
+	useEffect(() => () => request.current?.abort(), []);
+	const save = async () => {
+		if (request.current) return;
+		const controller = new AbortController();
+		request.current = controller;
+		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+		setDownload("pending");
+		try {
+			const blob = file ?? (await preview.reader.download(signal));
+			signal.throwIfAborted();
+			saveBlobAsFile(blob.slice(0, blob.size, "application/octet-stream"), name);
+			setDownload("idle");
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				setDownload(
+					error instanceof PublicShareError && error.unavailable ? "unavailable" : "failed",
+				);
+			}
+		} finally {
+			request.current = null;
+		}
+	};
 	useEffect(() => {
-		if (!mime) return;
+		if (!mime || !file) return;
 		const value = URL.createObjectURL(file.slice(0, file.size, mime));
 		setUrl(value);
 		return () => URL.revokeObjectURL(value);
@@ -98,9 +136,16 @@ function FileView({ preview }: { preview: Extract<Preview, { kind: "file" }> }) 
 					<video controls src={url} className={classes.media} />
 				)}
 				{name !== preview.title && <Text size="sm">{name}</Text>}
+				{!file && <Text size="sm">{t("noPreview")}</Text>}
+				{(download === "failed" || download === "unavailable") && (
+					<Text role="alert" c="red" size="sm">
+						{t(download === "failed" ? "downloadFailed" : "unavailable")}
+					</Text>
+				)}
 				<Button
 					leftSection={<IconDownload size={18} />}
-					onClick={() => saveBlobAsFile(file.slice(0, file.size, "application/octet-stream"), name)}
+					loading={download === "pending"}
+					onClick={() => void save()}
 				>
 					{t("download")}
 				</Button>

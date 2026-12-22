@@ -40,8 +40,12 @@ export function publicArtifactReader(id: string, token: string) {
 		async content(signal: AbortSignal): Promise<ArtifactContent> {
 			return JSON.parse(await boundedText(await get("content", signal), ARTIFACT_CONTENT_BYTES));
 		},
-		async download(signal: AbortSignal) {
-			return readBoundedBlob(await get("download", signal), ARTIFACT_FILE_BYTES, signal);
+		async download(signal: AbortSignal, budget = ARTIFACT_FILE_BYTES) {
+			return readBoundedBlob(
+				await get("download", signal),
+				Math.min(budget, ARTIFACT_FILE_BYTES),
+				signal,
+			);
 		},
 	};
 }

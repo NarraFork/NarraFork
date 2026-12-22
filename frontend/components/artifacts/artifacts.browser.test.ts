@@ -135,6 +135,10 @@ browserTest(
 		const shares: ArtifactShare[] = [];
 		let privateKit = false;
 		let handoffError: string | null = null;
+		const holdUsage = Promise.withResolvers<void>();
+		const usageStarted = Promise.withResolvers<void>();
+		const releaseDownload = Promise.withResolvers<void>();
+		const downloadStarted = Promise.withResolvers<void>();
 		const requests: { path: string; auth: string | null; method: string; body: unknown }[] = [];
 		const app = previewResult("Local interactions");
 		const content = {
@@ -187,6 +191,36 @@ browserTest(
 							? { ...content, kit: { js: "throw new Error('private')", css: "" } }
 							: content,
 					);
+				if (path === "/artifacts/photo/thumbnail") {
+					return new Response(
+						Buffer.from(
+							"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZkwAAAABJRU5ErkJggg==",
+							"base64",
+						),
+						{ headers: { "Content-Type": "image/png" } },
+					);
+				}
+				if (path === "/artifacts/photo" && request.method === "PATCH") {
+					usageStarted.resolve();
+					await holdUsage.promise;
+					return Response.json(Object.assign(items[0], body, { revision: "photo-version-2" }));
+				}
+				if (path === "/artifacts/report/content" || path === "/artifacts/item-3/content") {
+					const pdf = path === "/artifacts/report/content";
+					return Response.json({
+						kind: "file",
+						title: pdf ? "Weekly report" : "Release notes",
+						description: "",
+						name: pdf ? "report.pdf" : "notes.txt",
+						mime: pdf ? "application/pdf" : "text/plain",
+						bytes: 800_000,
+					});
+				}
+				if (path === "/artifacts/report/download") {
+					downloadStarted.resolve();
+					await releaseDownload.promise;
+					return new Response("%PDF", { headers: { "Content-Type": "application/pdf" } });
+				}
 				if (path === "/artifacts/login/content") return Response.json(content);
 				if (path === "/artifacts/login/canvas") return Response.json({ canvas: items[0].canvas });
 				if (path === "/artifacts" && request.method === "GET") {
@@ -263,6 +297,87 @@ browserTest(
 				errors.push(String(error));
 				console.error(error);
 			});
+			// A row update must not lock another item's preview or close it on completion.
+			items.unshift({ ...prototype, id: "photo", title: "Photo", format: "image", canvas: null });
+			await page.goto(`${base}/artifacts`);
+			const thumbnail = 'button[aria-label="Open Photo"] img';
+			await page.waitForFunction(
+				(selector) => document.querySelector<HTMLImageElement>(selector)?.naturalWidth === 1,
+				{},
+				thumbnail,
+			);
+			const initialUrl = await page.$eval(thumbnail, (img) => img.getAttribute("src"));
+			expect(requests.at(-1)).toMatchObject({
+				path: "/artifacts/photo/thumbnail?revision=saved-version",
+				auth: "Bearer fixture-private-token",
+			});
+			await page.evaluate(() => {
+				document.addEventListener("click", (event) => {
+					if (!(event.target instanceof HTMLAnchorElement) || !event.target.download) return;
+					event.preventDefault();
+					document.body.dataset.download = event.target.download;
+				});
+				const revoke = URL.revokeObjectURL;
+				URL.revokeObjectURL = (url) => {
+					document.body.dataset.released = url;
+					revoke(url);
+				};
+			});
+			await page.click('button[aria-label="Actions for Photo"]');
+			await click(page, "Keep for long-term use");
+			await usageStarted.promise;
+			await page.click('button[aria-label="Open Weekly report"]');
+			await page.waitForFunction(() => document.body.innerText.includes("No preview available"));
+			expect(requests.some((r) => r.path.endsWith("/download"))).toBe(false);
+			await click(page, "Download");
+			await downloadStarted.promise;
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			await page.click('button[aria-label="Open Release notes"]');
+			await page.waitForFunction(() => document.body.innerText.includes("notes.txt"));
+			releaseDownload.resolve();
+			holdUsage.resolve();
+			await page.waitForFunction(
+				(selector, old) =>
+					document.querySelector<HTMLImageElement>(selector)?.naturalWidth === 1 &&
+					document.body.dataset.released === old,
+				{},
+				thumbnail,
+				initialUrl,
+			);
+			expect(requests.at(-1)?.path).toBe("/artifacts/photo/thumbnail?revision=photo-version-2");
+			expect(await page.$eval('[role="dialog"]', (el) => el.textContent)).toContain("notes.txt");
+			expect(await page.evaluate(() => document.body.dataset.download)).toBeUndefined();
+			expect(requests.filter((r) => r.path.endsWith("/download"))).toHaveLength(1);
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			await page.click('button[aria-label="Open Weekly report"]');
+			await click(page, "Download");
+			await page.waitForFunction(() => document.body.dataset.download === "report.pdf");
+			const secondUrl = await page.$eval(thumbnail, (img) => img.getAttribute("src"));
+			await page.evaluate(() => {
+				const key = "narrafork_token";
+				const oldValue = localStorage.getItem(key);
+				localStorage.setItem(key, "second-account");
+				window.dispatchEvent(
+					new StorageEvent("storage", { key, oldValue, newValue: "second-account" }),
+				);
+			});
+			await page.waitForFunction(
+				(selector, old) =>
+					document.querySelector<HTMLImageElement>(selector)?.naturalWidth === 1 &&
+					document.body.dataset.released === old,
+				{},
+				thumbnail,
+				secondUrl,
+			);
+			expect(requests.at(-1)).toMatchObject({
+				path: "/artifacts/photo/thumbnail?revision=photo-version-2",
+				auth: "Bearer second-account",
+			});
+			expect(await page.$('[role="dialog"]')).toBeNull();
+			items.shift();
+			requests.length = 0;
 			for (const width of [1440, 390]) {
 				await page.setViewport({ width, height: width === 390 ? 844 : 900 });
 				for (const theme of ["light", "dark"]) {

@@ -4,6 +4,7 @@ import {
 	type Artifact,
 	ARTIFACT_CONTENT_BYTES,
 	ARTIFACT_FILE_BYTES,
+	ARTIFACT_THUMBNAIL_BYTES,
 	type ArtifactContent,
 	type ArtifactPage,
 	type ArtifactPatch,
@@ -11,8 +12,15 @@ import {
 	type ArtifactShare,
 	type CreateArtifactShare,
 	type CreatedArtifactShare,
+	isArtifactThumbnailMime,
 } from "@shared/artifacts";
-import { ApiError, authorizedFetch, readFetchError, request } from "./client";
+import {
+	ApiError,
+	authorizedFetch,
+	clearTokenOnSessionFailure,
+	readFetchError,
+	request,
+} from "./client";
 
 const path = (id: string) => `/artifacts/${encodeURIComponent(id)}`;
 const write = (body: unknown, method = "POST") => ({ method, body: JSON.stringify(body) });
@@ -45,6 +53,29 @@ export const artifactsApi = {
 			redirect: "error",
 			maxResponseBytes: ARTIFACT_CONTENT_BYTES,
 		}),
+	getArtifactThumbnail: async (id: string, revision: string, signal: AbortSignal) => {
+		const res = await authorizedFetch(
+			`/api${path(id)}/thumbnail?${new URLSearchParams({ revision })}`,
+			{
+				signal,
+				cache: "no-store",
+				redirect: "error",
+			},
+		);
+		if (res.status !== 200) {
+			if (res.status === 401) await clearTokenOnSessionFailure(res);
+			else void res.body?.cancel().catch(() => {});
+			if (res.status === 404 || res.status === 413) return null;
+			throw new ApiError("Thumbnail unavailable", res.status);
+		}
+		if (!isArtifactThumbnailMime(res.headers.get("content-type") ?? "")) {
+			void res.body?.cancel().catch(() => {});
+			throw new Error("INVALID_THUMBNAIL_TYPE");
+		}
+		const blob = await readBoundedBlob(res, ARTIFACT_THUMBNAIL_BYTES, signal);
+		if (!blob.size) throw new Error("EMPTY_THUMBNAIL");
+		return blob;
+	},
 	downloadArtifact: async (id: string, signal: AbortSignal, budget = ARTIFACT_FILE_BYTES) => {
 		const res = await authorizedFetch(`/api${path(id)}/download`, {
 			signal,

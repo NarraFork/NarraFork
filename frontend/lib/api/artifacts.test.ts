@@ -31,6 +31,42 @@ test("artifact filters and cursor stay together, omitted fields are not serializ
 	}
 });
 
+test("thumbnails use a private, revision-bound, bounded image endpoint", async () => {
+	const bytes = 512 * 1024;
+	const image = { "Content-Type": "image/png" };
+	const read = spyOn(businessTransport, "request")
+		.mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: image }))
+		.mockResolvedValueOnce(new Response(null, { status: 413 }))
+		.mockResolvedValueOnce(new Response(null, { status: 404 }))
+		.mockResolvedValueOnce(new Response("<svg/>", { headers: { "Content-Type": "image/svg+xml" } }))
+		.mockResolvedValueOnce(new Response("<html>"))
+		.mockResolvedValueOnce(new Response(null, { headers: image }))
+		.mockResolvedValueOnce(
+			new Response("1", { headers: { ...image, "Content-Length": String(bytes + 1) } }),
+		)
+		.mockResolvedValueOnce(new Response(new Uint8Array(bytes + 1), { headers: image }));
+	try {
+		const { signal } = new AbortController();
+		const thumbnail = () => artifactsApi.getArtifactThumbnail("a/b", "v1 &?", signal);
+		const blob = await thumbnail();
+		expect(blob?.size).toBe(bytes);
+		expect(blob?.type).toBe("image/png");
+		expect(read.mock.calls[0][1]).toMatchObject({ signal, redirect: "error", cache: "no-store" });
+		expect(await thumbnail()).toBeNull();
+		expect(await thumbnail()).toBeNull();
+		await expect(thumbnail()).rejects.toThrow("INVALID_THUMBNAIL_TYPE");
+		await expect(thumbnail()).rejects.toThrow("INVALID_THUMBNAIL_TYPE");
+		await expect(thumbnail()).rejects.toThrow("EMPTY_THUMBNAIL");
+		await expect(thumbnail()).rejects.toThrow("RESOURCE_TOO_LARGE");
+		await expect(thumbnail()).rejects.toThrow("RESOURCE_TOO_LARGE");
+		expect(new Set(read.mock.calls.map(([path]) => path))).toEqual(
+			new Set(["/api/artifacts/a%2Fb/thumbnail?revision=v1+%26%3F"]),
+		);
+	} finally {
+		read.mockRestore();
+	}
+});
+
 test("a failed or oversized download is never handed to the preview as file bytes", async () => {
 	const read = spyOn(businessTransport, "request")
 		.mockResolvedValueOnce(Response.json({ error: "Revoked" }, { status: 403 }))
