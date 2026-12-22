@@ -1439,7 +1439,13 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 		onTurn = takeUp;
 		forget();
 		const before = Date.now();
-		expect((await continueNarrator(id, "en", false, alice)).ok).toBe(true);
+		// The previous run's finalizer may still hold the session for a moment after it is idle.
+		let continued = false;
+		for (const deadline = Date.now() + 5_000; !continued && Date.now() < deadline;) {
+			continued = (await continueNarrator(id, "en", false, alice)).ok;
+			if (!continued) await Bun.sleep(5);
+		}
+		expect(continued).toBe(true);
 		await idle(id, 2);
 		expect(await stateOf(task.id)).toMatchObject({ status: "doing", holder: id, epoch: 2 });
 		await hourFrom(before);

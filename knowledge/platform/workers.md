@@ -58,7 +58,7 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: ad8478cddeeaf274bfdea708aee2ce82ec64d87a
+verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 ---
 # Worker 隔离
 
@@ -70,6 +70,7 @@ verified_at: ad8478cddeeaf274bfdea708aee2ce82ec64d87a
 - 数据库域流（`composerDocument`、`toolDetailSnapshot`）经 `runTrackedPooledStreamTask` 借用 `pool` 画像的可复用读线程：所有帧 ACK 且快照已释放、终止回复的字节数与块数也和已收到的一致（`onResult` 在读线程结算前校验）才还回池；任何错误回复（含 `SQLITE_BUSY` 这类普通 SQLite 错误）、终止回复不符、取消或超时都退役该线程，`released` 只等待被退役线程的真实退出（`db-worker/pool.ts`、`worker-read.ts:consumeReadDomainTask`）。
 - 主读池准入（`db-worker/scheduling.ts:readSchedulingConfig`）：固定留 1 个读线程给短读（认证读、`readerProbe`），其余都给普通读。排队按截止时间等待：`readQuery` 默认 30 秒、池任务默认 120 秒，到时抛 `DbReadTaskTimeoutError`；个数上限默认 1024（`NARRAFORK_DB_WORKER_MAX_QUEUED` 可设 0–1024，四分之一留给短读），只是内存兜底，真正的约束是 8 MiB/6 MiB 的排队字节预算。上限 64 时，一次同时启动很多子代理的突发会立刻得到 `DB_READ_TASK_OVERLOADED`（"Database read worker queue is full"），而这些读几毫秒就能排完。
 - 主读池公平性：叙述者工作（`withNarratorWorkAdmission`）把读放进 `narrator:<根会话>` 读范围（`db-worker/read-scope.ts`），同一个团队的父子会话共用一个范围；主池按范围轮转，每个范围最多排 256 个（不超过总上限），超出只拒这个团队。页面请求和后台读不带范围。已知的长读（回忆、历史分页、显示分页、块回填切片、分块与领域流读，见 `scheduling.ts:isLongReadTask`）走主池里的 `long` 通道，最多同时占“普通线程数 − 1”个线程（至少 1 个）；它们和其他读在同一个队列里排队，总数、字节和每个范围的上限都照算；存储扫描不算长读，它按普通线程数分片是有意的。
+- 整表统计用独立的 `scans` 画像（`runScanReadTask`，`readQuery` 的 `scan: true`）：自己的 1 个读线程，最多排 64 个，不占主读池的线程和队列；`readQuery` 用语句和参数作 `dedupeKey`，同时到达的相同统计共用一次执行。现在只有用量统计用它（`services/usage-history-service.ts`）。
 - 数据库读：`readQuery`（`server/db/worker-read.ts`）把 Drizzle 查询交给 `lib/db-worker/` 的只读池执行。注释与实现一致：任务派发之后失败就向上抛，不会在主连接上重跑同一查询。
 - 派发前才判断「兼容」：内存库、事务内（需要看到未提交数据）等来源在 `executionPolicy: "compatible"` 下仍用主连接；`"worker-required"` 遇到这些来源直接抛 `DB_READ_UNSUPPORTED`（`worker-read.ts:inlineReason/requireSupported`）。需要隔离的调用点应使用 `worker-required`，如 `http-dispatcher.ts` 的 WS 升级读用户。
 - Worker 池被禁用（`NARRAFORK_DB_WORKER=off`、并发为 0、池正在关闭/升级）时 `workersDisabled` 给出原因，调用方得到 `WorkersUnavailableError`；多个服务用它拒绝而非本地执行（如 `services/narrator-messages.ts`、`tool-edit-preview.ts`）。默认并发为 CPU 数夹在 2–8（`DB_READ_DEFAULT_MAX_CONCURRENCY`），可由 `NARRAFORK_DB_WORKER_CONCURRENCY` 覆盖（`db-worker/pool.ts:getConfiguredConcurrency`）。

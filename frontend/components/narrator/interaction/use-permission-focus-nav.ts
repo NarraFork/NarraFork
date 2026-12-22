@@ -152,6 +152,8 @@ export function usePermissionFocusNav(
 				const action = permActionsRef.current[effectiveFocusIndex];
 				if (!action) return;
 				e.preventDefault();
+				// A held key must not open an approval and then decide it.
+				if (e.repeat) return;
 				action();
 				setPermFocusIndex(null);
 			}

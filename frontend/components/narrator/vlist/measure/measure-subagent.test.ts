@@ -17,391 +17,210 @@ const BASE = {
 	isTerminal: true,
 };
 
-describe("resolveSubagentExpanded — LOD / exemption main switch", () => {
-	it("compact display folds completed cards like ordinary tools but leaves live controls visible", async () => {
-		const { resolveSubagentExpanded, measureSubagentCard } = await import("./measure-subagent");
-		const input = {
-			isActive: false,
-			hasSelfPermission: false,
-			pendingPermissionCount: 0,
-			isRecent: true,
-			opened: true,
-			compactAuxiliaryContent: true,
-		};
-		for (const lod of [1, 2, 3] as const) expect(resolveSubagentExpanded(lod, input)).toBe(false);
-		expect(resolveSubagentExpanded(4, input)).toBe(true);
-		expect(resolveSubagentExpanded(4, { ...input, isRecent: false })).toBe(false);
-		expect(resolveSubagentExpanded(5, { ...input, opened: false })).toBe(true);
-		expect(resolveSubagentExpanded(5, { ...input, userCollapsed: true })).toBe(false);
-		expect(resolveSubagentExpanded(1, { ...input, hasSelfPermission: true })).toBe(true);
-		expect(resolveSubagentExpanded(1, { ...input, isActive: true })).toBe(true);
-		expect(
-			measureSubagentCard(BASE, WIDTH, 3, { compactAuxiliaryContent: true }).effectiveExpanded,
-		).toBe(false);
-		expect(measureSubagentCard(BASE, WIDTH, 3).effectiveExpanded).toBe(true);
-		expect(
-			measureSubagentCard(BASE, WIDTH, 4, { compactAuxiliaryContent: true, isRecent: true })
-				.effectiveExpanded,
-		).toBe(true);
-		expect(
-			measureSubagentCard(BASE, WIDTH, 4, { compactAuxiliaryContent: true, isRecent: false })
-				.effectiveExpanded,
-		).toBe(false);
-	});
-
-	it("lodExempt (active | selfPermission | pending) is always expanded", async () => {
-		const { resolveSubagentExpanded } = await import("./measure-subagent");
-		const base = { isRecent: false, opened: false };
-		// active
-		expect(
-			resolveSubagentExpanded(4, {
-				...base,
-				isActive: true,
-				hasSelfPermission: false,
-				pendingPermissionCount: 0,
-			}),
-		).toBe(true);
-		// self permission
-		expect(
-			resolveSubagentExpanded(4, {
-				...base,
-				isActive: false,
-				hasSelfPermission: true,
-				pendingPermissionCount: 0,
-			}),
-		).toBe(true);
-		// pending permissions
-		expect(
-			resolveSubagentExpanded(4, {
-				...base,
-				isActive: false,
-				hasSelfPermission: false,
-				pendingPermissionCount: 2,
-			}),
-		).toBe(true);
-	});
-
-	it.each([2, 3, 4, 5] as const)(
-		"L%i expands untouched cards regardless of recency and honours explicit folding",
+describe("delegation geometry", () => {
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%i folds by default and follows only explicit preferences",
 		async (lod) => {
-			const { measureSubagentCard, resolveSubagentExpanded } = await import("./measure-subagent");
-			for (const isRecent of [false, true]) {
-				const input = {
-					isActive: false,
-					hasSelfPermission: false,
-					pendingPermissionCount: 0,
-					isRecent,
-					opened: false,
-				};
-				expect(resolveSubagentExpanded(lod, input)).toBe(true);
-				expect(resolveSubagentExpanded(lod, { ...input, userCollapsed: true })).toBe(false);
-				expect(
-					resolveSubagentExpanded(lod, { ...input, userCollapsed: true, lodUserOverride: true }),
-				).toBe(true);
-				expect(measureSubagentCard(BASE, WIDTH, lod, { isRecent }).effectiveExpanded).toBe(true);
-				expect(
-					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: false }).effectiveExpanded,
-				).toBe(false);
-				expect(
-					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: true }).effectiveExpanded,
-				).toBe(true);
-			}
+			const { measureSubagentCard, CARD_PADDING } = await import("./measure-subagent");
+			for (const compactAuxiliaryContent of [true, false])
+				for (const isActive of [true, false])
+					for (const isRecent of [true, false]) {
+						const opts = { compactAuxiliaryContent, isActive, isRecent };
+						const folded = measureSubagentCard(BASE, WIDTH, lod, opts);
+						expect(folded.effectiveExpanded).toBe(false);
+						expect(folded.viewportHeight).toBe(folded.headerHeight);
+						expect(folded.headerHeight).toBeCloseTo(2 * CARD_PADDING + 22.16, 4);
+						expect(measureSubagentCard(BASE, WIDTH, lod, { ...opts, opened: false }).height).toBe(
+							folded.height,
+						);
+						const opened = measureSubagentCard(BASE, WIDTH, lod, { ...opts, opened: true });
+						expect(opened.effectiveExpanded).toBe(true);
+						expect(opened.height).toBeGreaterThan(folded.height);
+						expect(
+							measureSubagentCard(BASE, WIDTH, lod, { ...opts, lodUserOverride: true }).height,
+						).toBe(opened.height);
+					}
 		},
 	);
-
-	it("L1 folds even a sole/default-open card, but keeps manual overrides and live controls", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		for (const opened of [undefined, false, true]) {
-			const opts = { opened, isRecent: true };
-			expect(measureSubagentCard(BASE, WIDTH, 1, opts).effectiveExpanded).toBe(false);
-			expect(
-				measureSubagentCard(BASE, WIDTH, 1, { ...opts, lodUserOverride: true }).effectiveExpanded,
-			).toBe(true);
-			for (const exemption of [
-				{ isActive: true },
-				{ hasSelfPermission: true },
-				{ pendingPermissionCount: 1 },
-			]) {
-				expect(
-					measureSubagentCard(BASE, WIDTH, 1, { ...opts, ...exemption }).effectiveExpanded,
-				).toBe(true);
+	it.each([false, true])(
+		"asynchronous content replaces fixed slots (opened=%s)",
+		async (opened) => {
+			const { measureSubagentCard, BLOCK_PADDING_BOTTOM } = await import("./measure-subagent");
+			const { bareRowMetrics } = await import("@shared/pretext-layout/row-metrics");
+			for (const width of [220, 342, 900])
+				for (const inRun of [false, true]) {
+					const opts = { inRun, opened };
+					const initial = measureSubagentCard({ ...BASE, isTerminal: false }, width, 5, opts);
+					expect(initial.recentCallsHeight).toBe(
+						opened ? 3 * bareRowMetrics().height + BLOCK_PADDING_BOTTOM : 0,
+					);
+					for (const count of [0, 1, 2, 3, 5]) {
+						const m = measureSubagentCard(
+							{
+								...BASE,
+								description: "长任务".repeat(300),
+								launchStatus: "started",
+								recentCallCount: count,
+								hasRecentCallsButton: true,
+								delegation: { title: "title", address: "a/b", late: null },
+								promptBody: bodyFixture("input.prompt", "text"),
+								resultBody: bodyFixture("output.main", "result".repeat(4000)),
+								nestedTotal: 42,
+							},
+							width,
+							5,
+							opts,
+						);
+						expect(m.height).toBe(initial.height);
+						expect(m.headerHeight).toBe(initial.headerHeight);
+						expect(m.contentHeight).toBe(m.viewportHeight);
+						expect(m.viewportHeight).toBe(m.headerHeight + m.metadataHeight + m.recentCallsHeight);
+						expect(m.recentRowCount).toBe(opened ? Math.min(3, count) : 0);
+						expect(m.resultMeasured).toBeNull();
+						expect(m.promptMeasured).toBeNull();
+						// Successful launch text is never treated as a child result.
+						expect(m.hasResult).toBe(false);
+						const historical = measureSubagentCard(
+							{ ...BASE, resultBody: bodyFixture("output.main", "done") },
+							width,
+							5,
+							opts,
+						);
+						expect(historical.hasResult).toBe(true);
+						expect(historical.height).toBe(initial.height);
+						expect(m.hasPrompt).toBe(true);
+					}
+				}
+		},
+	);
+	it("fits settled prompts to their text without changing the independent result budget", async () => {
+		const { measureSubagentCard, BLOCK_PADDING_BOTTOM } = await import("./measure-subagent");
+		const { resolveDetailCap, DETAIL_BOX_CHROME_X, DETAIL_BOX_CHROME_Y } =
+			await import("./measure-tool-call");
+		const { typographyMetrics } = await import("../pretext-fonts");
+		for (const inRun of [false, true]) {
+			const opts = { opened: true, inRun };
+			const original = measureSubagentCard(BASE, WIDTH, 3, opts);
+			const choices = { ...BASE, promptOpen: true, resultOpen: true };
+			const empty = measureSubagentCard(choices, WIDTH, 3, opts);
+			expect(empty.promptBlockHeight).toBe(0);
+			expect(empty.height).toBeCloseTo(
+				original.height -
+					original.recentCallsHeight +
+					resolveDetailCap("agent-result") +
+					BLOCK_PADDING_BOTTOM,
+				5,
+			);
+			for (const text of ["s", "a very long result ".repeat(2000)]) {
+				const data = {
+					...choices,
+					promptBody: bodyFixture("input.prompt", text),
+					resultBody: bodyFixture("output.main", text),
+				};
+				const card = measureSubagentCard(data, WIDTH, 3, opts);
+				const expectedPrompt =
+					text === "s"
+						? typographyMetrics().line.body + DETAIL_BOX_CHROME_Y
+						: resolveDetailCap("code");
+				expect(card.recentCallsHeight).toBe(0);
+				expect(card.promptMeasured?.prose?.font).toBe(typographyMetrics().font.body);
+				expect(card.promptMeasured?.height).toBe(expectedPrompt);
+				expect(card.promptBlockHeight).toBe(expectedPrompt + BLOCK_PADDING_BOTTOM);
+				expect(card.resultMeasured?.height).toBe(resolveDetailCap("agent-result"));
+				expect(card.resultMeasured?.contentWidth).toBe(
+					WIDTH - card.borderHeight - 20 - DETAIL_BOX_CHROME_X,
+				);
+				expect(card.height).toBeCloseTo(empty.height + expectedPrompt + BLOCK_PADDING_BOTTOM, 5);
+				expect(card.height).toBeCloseTo(
+					original.height -
+						original.recentCallsHeight +
+						card.promptBlockHeight +
+						card.resultBlockHeight,
+					5,
+				);
+				const closed = measureSubagentCard(data, WIDTH, 3, { ...opts, opened: false });
+				expect(closed.promptMeasured).toBeNull();
+				expect(closed.resultMeasured).toBeNull();
+				expect(closed.viewportHeight).toBe(closed.headerHeight);
 			}
 		}
 	});
-
-	// L5 used to return a bare `true`, making this card's header chevron dead there
-	// (same defect the tool card had): the shell writes the click into the `expanded`
-	// map, which that branch never read. `userCollapsed` is deliberately separate
-	// from `opened === false` — the latter is also this measure's DEFAULT, so reading
-	// it at L5 would collapse every untouched card.
-	it("L5 honours an explicit fold but ignores a derived `opened: false`", async () => {
-		const { resolveSubagentExpanded } = await import("./measure-subagent");
-		const inert = { isActive: false, hasSelfPermission: false, pendingPermissionCount: 0 };
-		expect(
-			resolveSubagentExpanded(5, {
-				...inert,
-				isRecent: true,
-				opened: false,
-				userCollapsed: true,
-			}),
-		).toBe(false);
-		expect(resolveSubagentExpanded(5, { ...inert, isRecent: true, opened: false })).toBe(true);
-		// An exempt card (active / awaiting permission) cannot be folded away: its
-		// permission form would have nowhere to live.
-		expect(
-			resolveSubagentExpanded(5, {
-				...inert,
-				isActive: true,
-				isRecent: true,
-				opened: false,
-				userCollapsed: true,
-			}),
-		).toBe(true);
+	it("only lays out parsed identity and uncapped literal text during creation in any LOD", async () => {
+		const { measureSubagentCard, CARD_PADDING } = await import("./measure-subagent");
+		const { typographyMetrics } = await import("../pretext-fonts");
+		const text = "first\n\n" + "  line\n".repeat(20) + "last";
+		for (const lod of [1, 2, 3, 4, 5] as const)
+			for (const inRun of [true, false]) {
+				const opts = { inRun, opened: true, lodUserOverride: true };
+				const data = {
+					...BASE,
+					isTerminal: false,
+					streamingPrompt: true,
+					promptOpen: true,
+					resultOpen: true,
+					fileChangesExpanded: true,
+					recentCallCount: 3,
+				};
+				const anonymous = { ...data, agentType: "", description: "" };
+				const empty = measureSubagentCard(anonymous, WIDTH, lod, opts);
+				expect(empty.height).toBe(0);
+				expect(empty.headerHeight).toBe(0);
+				const promptBody = bodyFixture("input.prompt", text);
+				const textOnly = measureSubagentCard({ ...anonymous, promptBody }, WIDTH, lod, opts);
+				expect(textOnly.headerHeight).toBe(0);
+				expect(textOnly.height).toBe(
+					23 * typographyMetrics().line.body +
+						2 * CARD_PADDING +
+						textOnly.borderHeight +
+						textOnly.dividerHeight,
+				);
+				const closed = measureSubagentCard(BASE, WIDTH, lod, { inRun });
+				for (const identity of [{ agentType: "review" }, { description: "Review" }, BASE]) {
+					const header = measureSubagentCard({ ...anonymous, ...identity }, WIDTH, lod, opts);
+					expect(header.height).toBe(closed.height);
+					expect(header.headerHeight).toBe(closed.headerHeight);
+					expect(header.streamingPrompt?.lines).toEqual([]);
+				}
+				const m = measureSubagentCard({ ...data, promptBody }, WIDTH, lod, opts);
+				expect(m.streamingPrompt?.lines.join("")).toBe(text);
+				expect(m.headerHeight).toBe(closed.headerHeight);
+				expect(m.height).toBeCloseTo(
+					closed.height + 23 * typographyMetrics().line.body + CARD_PADDING,
+					5,
+				);
+				expect(
+					m.metadataHeight +
+						m.recentCallsHeight +
+						m.promptBlockHeight +
+						m.fileChangesHeight +
+						m.resultBlockHeight,
+				).toBe(0);
+				expect(m.effectiveExpanded).toBe(false);
+				expect(
+					measureSubagentCard({ ...data, streamingPrompt: false }, WIDTH, lod, { inRun })
+						.streamingPrompt,
+				).toBeNull();
+			}
+	});
+	it("scales the summary's three rows with the reader's typography", async () => {
+		const { getTypography, setTypography } = await import("@shared/pretext-layout/typography");
+		const { measureSubagentCard, BLOCK_PADDING_BOTTOM } = await import("./measure-subagent");
+		const { bareRowMetrics } = await import("@shared/pretext-layout/row-metrics");
+		const original = { ...getTypography() };
+		try {
+			for (const fontScalePercent of [80, 125, 150]) {
+				setTypography({ ...original, fontScalePercent, lineHeightScalePercent: 140 });
+				const m = measureSubagentCard(BASE, 300, 2, { opened: true });
+				expect(m.recentCallsHeight).toBe(3 * bareRowMetrics().height + BLOCK_PADDING_BOTTOM);
+				expect(m.height).toBe(
+					measureSubagentCard({ ...BASE, recentCallCount: 3 }, 300, 2, { opened: true }).height,
+				);
+			}
+		} finally {
+			setTypography(original);
+		}
 	});
 });
-
-/**
- * The module with the line boxes the measure layer reads LIVE bound to their live
- * values. The exported `XS_LINE_HEIGHT` / `RECENT_ROW_HEIGHT` / `FILE_CHANGE_ROW_HEIGHT`
- * are the bare-Mantine baseline; the default setting measures text lines at 120% of it
- * (`LINE_HEIGHT_BASELINE_PERCENT`): xs 20, a bare row 22.16.
- */
-async function liveSubagent() {
-	const m = await import("./measure-subagent");
-	const { typographyMetrics } = await import("../pretext-fonts");
-	const { bareRowMetrics } = await import("@shared/pretext-layout/row-metrics");
-	return {
-		...m,
-		XS_LINE_HEIGHT: typographyMetrics().line.xs,
-		RECENT_ROW_HEIGHT: bareRowMetrics().height,
-		FILE_CHANGE_ROW_HEIGHT: bareRowMetrics().height,
-	};
-}
-
-describe("measureSubagentCard — collapsed header (62-86px)", () => {
-	it("collapsed with no result preview = 62px (padding + badge + desc)", async () => {
-		const c = await liveSubagent();
-		const { measureSubagentCard } = c;
-		// Explicitly folded; not recent, terminal, no result.
-		const r = measureSubagentCard(BASE, WIDTH, 3, { isRecent: false, opened: false });
-		expect(r.effectiveExpanded).toBe(false);
-		// header = pad*2 + badge row + descMt + xs line ; + border*2 (not inRun).
-		const expectedHeader =
-			c.CARD_PADDING * 2 + c.badgeRowHeight() + c.DESC_MARGIN_TOP + c.XS_LINE_HEIGHT;
-		expect(r.headerHeight).toBe(expectedHeader);
-		// 56 at the bare Mantine lines; the default line is 120% of them (LINE_HEIGHT_BASELINE_PERCENT).
-		expect(r.headerHeight).toBe(62);
-		expect(r.hasResultPreview).toBe(false);
-		expect(r.contentHeight).toBe(expectedHeader);
-		expect(r.height).toBe(r.viewportHeight + c.CARD_BORDER * 2);
-		expect(r.viewportHeight).toBeGreaterThan(r.contentHeight);
-	});
-
-	it("collapsed WITH terminal result preview adds one line (84px)", async () => {
-		const c = await liveSubagent();
-		const { measureSubagentCard } = c;
-		const r = measureSubagentCard(
-			{ ...BASE, resultBody: bodyFixture("output.main", "The auth flow uses JWT bearer tokens.") },
-			WIDTH,
-			3,
-			{ isRecent: false, opened: false },
-		);
-		expect(r.effectiveExpanded).toBe(false);
-		expect(r.hasResultPreview).toBe(true);
-		const expectedHeader =
-			c.CARD_PADDING * 2 +
-			c.badgeRowHeight() +
-			c.DESC_MARGIN_TOP +
-			c.XS_LINE_HEIGHT +
-			(c.RESULT_PREVIEW_MARGIN_TOP + c.XS_LINE_HEIGHT);
-		expect(r.headerHeight).toBe(expectedHeader);
-		expect(r.headerHeight).toBe(84);
-		expect(r.height).toBe(measureSubagentCard(BASE, WIDTH, 3, { opened: false }).height);
-	});
-
-	it("collapsed description is a single fixed line regardless of length", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const short = measureSubagentCard(BASE, WIDTH, 3, { opened: false });
-		const long = measureSubagentCard({ ...BASE, description: "x ".repeat(400) }, WIDTH, 3, {
-			opened: false,
-		});
-		expect(short.headerHeight).toBe(long.headerHeight);
-		expect(short.descriptionMeasured).toBeNull();
-	});
-});
-
-describe("measureSubagentCard — expanded body", () => {
-	it("expanded wraps a long description into more lines than the collapsed truncate", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		// A long description: collapsed truncates to 1 line; expanded wraps to many.
-		const longDesc = { ...BASE, description: "word ".repeat(120).trim() };
-		const collapsed = measureSubagentCard(longDesc, WIDTH, 3, { opened: false });
-		const expanded = measureSubagentCard(longDesc, WIDTH, 5, {});
-		expect(collapsed.effectiveExpanded).toBe(false);
-		expect(expanded.effectiveExpanded).toBe(true);
-		// Expanded description wraps → carries a measured markdown/inline body.
-		expect(expanded.descriptionMeasured).not.toBeNull();
-		expect(expanded.descriptionHeight).toBeGreaterThan(collapsed.descriptionHeight);
-		expect(expanded.height).toBeGreaterThan(collapsed.height);
-	});
-
-	it("expanding a card with a body region is taller than collapsed", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const data = { ...BASE, resultBody: bodyFixture("output.main", "one line result") };
-		const collapsed = measureSubagentCard(data, WIDTH, 3, { opened: false });
-		const expanded = measureSubagentCard(data, WIDTH, 5, {});
-		// Collapsed shows only a result-preview line; expanded reveals the full
-		// result ContentViewer block → strictly taller.
-		expect(expanded.height).toBeGreaterThan(collapsed.height);
-		expect(expanded.resultBlockHeight).toBeGreaterThan(0);
-	});
-
-	it("expanded result is capped at maxHeight:300 (min(content, cap))", async () => {
-		const c = await import("./measure-subagent");
-		const { measureSubagentCard } = c;
-		const short = measureSubagentCard(
-			{ ...BASE, resultBody: bodyFixture("output.main", "one line result") },
-			WIDTH,
-			5,
-			{},
-		);
-		const huge = measureSubagentCard(
-			{
-				...BASE,
-				resultBody: bodyFixture(
-					"output.main",
-					Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n\n"),
-				),
-			},
-			WIDTH,
-			5,
-			{},
-		);
-		// Short result block is well under the cap.
-		expect(short.resultBlockHeight).toBeLessThan(c.RESULT_MAX_HEIGHT + c.BLOCK_PADDING_BOTTOM);
-		// Huge result is clamped to the 300px cap (+ bottom padding chrome).
-		expect(huge.resultBlockHeight).toBe(c.RESULT_MAX_HEIGHT + c.BLOCK_PADDING_BOTTOM);
-		expect(huge.resultBlockHeight).toBeGreaterThan(short.resultBlockHeight);
-	});
-
-	it("prompt block: toggle row only when closed, + capped body when open (maxHeight:200)", async () => {
-		const c = await import("./measure-subagent");
-		const { measureSubagentCard } = c;
-		const closed = measureSubagentCard(
-			{ ...BASE, promptBody: bodyFixture("input.prompt", "do the thing"), promptOpen: false },
-			WIDTH,
-			5,
-			{},
-		);
-		// Closed prompt = toggle row + bottom padding.
-		expect(closed.promptBlockHeight).toBe(c.PROMPT_TOGGLE_ROW_HEIGHT + c.BLOCK_PADDING_BOTTOM);
-
-		const openShort = measureSubagentCard(
-			{ ...BASE, promptBody: bodyFixture("input.prompt", "short prompt"), promptOpen: true },
-			WIDTH,
-			5,
-			{},
-		);
-		expect(openShort.promptBlockHeight).toBeGreaterThan(closed.promptBlockHeight);
-		expect(openShort.promptMeasured).not.toBeNull();
-
-		const openHuge = measureSubagentCard(
-			{
-				...BASE,
-				promptBody: bodyFixture(
-					"input.prompt",
-					Array.from({ length: 400 }, (_, i) => `prompt line ${i}`).join("\n"),
-				),
-				promptOpen: true,
-			},
-			WIDTH,
-			5,
-			{},
-		);
-		// Body is capped at 200 → block = toggle + (mt + 200) + bottom padding.
-		expect(openHuge.promptBlockHeight).toBe(
-			c.PROMPT_TOGGLE_ROW_HEIGHT +
-				c.PROMPT_BODY_MARGIN_TOP +
-				c.PROMPT_MAX_HEIGHT +
-				c.BLOCK_PADDING_BOTTOM,
-		);
-	});
-
-	it("expanded body grows monotonically as regions are added", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const bare = measureSubagentCard(BASE, WIDTH, 5, {});
-		const withPrompt = measureSubagentCard(
-			{ ...BASE, promptBody: bodyFixture("input.prompt", "p") },
-			WIDTH,
-			5,
-			{},
-		);
-		const withResult = measureSubagentCard(
-			{ ...BASE, resultBody: bodyFixture("output.main", "r") },
-			WIDTH,
-			5,
-			{},
-		);
-		const withBoth = measureSubagentCard(
-			{
-				...BASE,
-				promptBody: bodyFixture("input.prompt", "p"),
-				resultBody: bodyFixture("output.main", "r"),
-			},
-			WIDTH,
-			5,
-			{},
-		);
-		expect(withPrompt.contentHeight).toBeGreaterThan(bare.contentHeight);
-		expect(withResult.contentHeight).toBeGreaterThan(bare.contentHeight);
-		expect(withBoth.contentHeight).toBeGreaterThan(withPrompt.contentHeight);
-		expect(withBoth.contentHeight).toBeGreaterThan(withResult.contentHeight);
-		for (const card of [withPrompt, withResult, withBoth]) expect(card.height).toBe(bare.height);
-	});
-});
-
-describe("measureSubagentCard — recent calls (independent of expansion)", () => {
-	it("recent calls show even when collapsed; ≤3 rows", async () => {
-		const c = await liveSubagent();
-		const { measureSubagentCard } = c;
-		const none = measureSubagentCard(BASE, WIDTH, 3, { opened: false });
-		expect(none.recentCallsHeight).toBe(0);
-
-		const three = measureSubagentCard({ ...BASE, recentCallCount: 3 }, WIDTH, 3, { opened: false });
-		expect(three.effectiveExpanded).toBe(false);
-		expect(three.recentRowCount).toBe(3);
-		expect(three.recentCallsHeight).toBeGreaterThan(0);
-
-		// >3 is clamped to 3 rows.
-		const five = measureSubagentCard({ ...BASE, recentCallCount: 5 }, WIDTH, 3, { opened: false });
-		expect(five.recentRowCount).toBe(3);
-		expect(five.recentCallsHeight).toBe(three.recentCallsHeight);
-
-		// Row math: title + mb + 3 rows + 2 gaps + bottom padding.
-		const expected =
-			c.XS_LINE_HEIGHT +
-			c.RECENT_TITLE_MARGIN_BOTTOM +
-			(3 * c.RECENT_ROW_HEIGHT + 2 * c.RECENT_STACK_GAP) +
-			c.BLOCK_PADDING_BOTTOM;
-		expect(three.recentCallsHeight).toBe(expected);
-	});
-
-	it("recent-calls title button row uses the taller compact-xs when present", async () => {
-		const c = await liveSubagent();
-		const { measureSubagentCard } = c;
-		const withBtn = measureSubagentCard(
-			{ ...BASE, recentCallCount: 1, hasRecentCallsButton: true },
-			WIDTH,
-			3,
-			{},
-		);
-		const titleRow = Math.max(c.XS_LINE_HEIGHT, c.BUTTON_COMPACT_XS);
-		const expected =
-			titleRow + c.RECENT_TITLE_MARGIN_BOTTOM + c.RECENT_ROW_HEIGHT + c.BLOCK_PADDING_BOTTOM;
-		expect(withBtn.recentCallsHeight).toBe(expected);
-	});
-});
-
 describe("measureSubagentCard — timing passthrough (header + recent rows)", () => {
 	it("carries the card's own stamps, nulling what is absent", async () => {
 		const { measureSubagentCard } = await import("./measure-subagent");
@@ -440,7 +259,7 @@ describe("measureSubagentCard — timing passthrough (header + recent rows)", ()
 			},
 			WIDTH,
 			3,
-			{},
+			{ opened: true },
 		);
 		expect(m.recentRowCount).toBe(3);
 		expect(m.recentCallTimings).toHaveLength(3);
@@ -478,69 +297,35 @@ describe("measureSubagentCard — timing passthrough (header + recent rows)", ()
 	});
 });
 
-describe("measureSubagentCard — permission integration (P11) + P10 dependency", () => {
-	it("selfPermission forces expansion + adds an InlinePermission block (P11)", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const { measureInlinePermission } = await import("./measure-permission");
-		const r = measureSubagentCard(
-			{
-				...BASE,
-				isTerminal: true,
-				selfPermission: { hasExecutionTarget: true, buttonCount: 2 },
-			},
+it("approvals always have an entry without changing either frame", async () => {
+	const { measureSubagentCard } = await import("./measure-subagent");
+	const { measureInlinePermission } = await import("./measure-permission");
+	const permission = { hasExecutionTarget: true, buttonCount: 2 };
+	for (const opened of [false, true]) {
+		const baseline = measureSubagentCard(BASE, WIDTH, 1, { opened });
+		expect(baseline.hasPermission).toBe(false);
+		const form = measureSubagentCard({ ...BASE, selfPermission: permission }, WIDTH, 1, { opened });
+		expect(form.selfPermissionMeasured?.height).toBe(
+			measureInlinePermission(permission, WIDTH - 22, 1).height,
+		);
+		const pending = measureSubagentCard(
+			{ ...BASE, pendingPermissions: [permission, permission] },
 			WIDTH,
-			3, // even at L3, a self-permission is lodExempt → expanded.
-			{},
+			1,
+			{ opened },
 		);
-		expect(r.effectiveExpanded).toBe(true);
-		expect(r.selfPermissionMeasured).not.toBeNull();
-		// The measured perm height matches P11's measureInlinePermission at the
-		// inset width (contentWidth - 2×mx).
-		const permWidth = WIDTH - 10 * 2;
-		const perm = measureInlinePermission(
-			{ hasExecutionTarget: true, buttonCount: 2 },
-			permWidth,
-			4,
-		);
-		expect(r.selfPermissionMeasured?.height).toBe(perm.height);
-		expect(r.selfPermissionBlockHeight).toBe(perm.height + 10);
-	});
-
-	it("pending permissions force expansion; placeholder used without P10 detail", async () => {
-		const c = await import("./measure-subagent");
-		const { measureSubagentCard } = c;
-		const r = measureSubagentCard(BASE, WIDTH, 3, { pendingPermissionCount: 2 });
-		expect(r.effectiveExpanded).toBe(true);
-		expect(r.pendingCardCount).toBe(2);
-		// 2 placeholder cards (200 each + 2px border) + 1 gap + title + mb + bottom pad.
-		const cards =
-			2 * (c.PENDING_PERMISSION_CARD_PLACEHOLDER + c.PENDING_CARD_BORDER * 2) + c.PENDING_STACK_GAP;
-		const expected =
-			c.PENDING_TITLE_ROW_HEIGHT + c.PENDING_TITLE_MARGIN_BOTTOM + cards + c.BLOCK_PADDING_BOTTOM;
-		expect(r.pendingBlockHeight).toBe(expected);
-	});
-
-	it("pending permissions with P11 detail refine the card estimate", async () => {
-		const c = await import("./measure-subagent");
-		const { measureSubagentCard } = c;
-		const { measureInlinePermission } = await import("./measure-permission");
-		const detail = { hasExecutionTarget: true, buttonCount: 2 };
-		const r = measureSubagentCard({ ...BASE, pendingPermissions: [detail] }, WIDTH, 3, {
-			opened: false,
-		});
-		expect(r.pendingCardCount).toBe(1);
-		const cardInner = WIDTH - c.BLOCK_PADDING_X * 2 - c.PENDING_CARD_BORDER * 2;
-		const perm = measureInlinePermission(detail, cardInner, 3);
-		const cardBody = c.TOOLCALL_HEADER_ESTIMATE + perm.height + c.PENDING_CARD_BORDER * 2;
-		const expected =
-			c.PENDING_TITLE_ROW_HEIGHT +
-			c.PENDING_TITLE_MARGIN_BOTTOM +
-			cardBody +
-			c.BLOCK_PADDING_BOTTOM;
-		expect(r.pendingBlockHeight).toBe(expected);
-	});
+		expect(pending.pendingCardCount).toBe(2);
+		for (const card of [
+			form,
+			pending,
+			measureSubagentCard(BASE, WIDTH, 1, { opened, hasPendingPermission: true }),
+		]) {
+			expect(card.hasPermission).toBe(true);
+			expect(card.effectiveExpanded).toBe(opened);
+			expect(card.height).toBe(baseline.height);
+		}
+	}
 });
-
 describe("measureSubagentCard — outer frame (inRun vs Paper)", () => {
 	it("inRun=false adds a Paper border; inRun=true removes it", async () => {
 		const c = await import("./measure-subagent");
@@ -564,32 +349,6 @@ describe("measureSubagentCard — outer frame (inRun vs Paper)", () => {
 	});
 });
 
-describe("measureSubagentCard — width sensitivity + reusable measurer", () => {
-	it("expanded description wraps into more lines as width shrinks", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
-		const wide = measureSubagentCard({ ...BASE, description: text }, 2000, 5, {});
-		const narrow = measureSubagentCard({ ...BASE, description: text }, 160, 5, {});
-		expect(narrow.height).toBeGreaterThan(wide.height);
-	});
-
-	it("re-measures the same subagent data across widths/LODs", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const data = {
-			...BASE,
-			description: "a recurring subagent description phrase for wrapping",
-			resultBody: bodyFixture("output.main", "some result body"),
-		};
-		const collapsed = measureSubagentCard(data, WIDTH, 3, { opened: false });
-		const expanded = measureSubagentCard(data, WIDTH, 5, {});
-		expect(collapsed.effectiveExpanded).toBe(false);
-		expect(expanded.effectiveExpanded).toBe(true);
-		expect(expanded.height).toBeGreaterThan(collapsed.height);
-	});
-});
-
-/** File rows grow the inner content only. Even an expanded 220-file aggregate
- * must not change the card's outer viewport or the position of the next row. */
 describe("measureSubagent — file changes", () => {
 	/** Minimal terminal card; the file block only exists in the expanded region. */
 	const baseCard = () => ({
@@ -621,149 +380,54 @@ describe("measureSubagent — file changes", () => {
 		expect(withEmpty.fileChangesHeight).toBe(0);
 	});
 
-	it("grows with each visible file row", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const one = measureSubagentCard({ ...baseCard(), fileChanges: changes(1) }, 600, 5);
-		const three = measureSubagentCard({ ...baseCard(), fileChanges: changes(3) }, 600, 5);
-		expect(three.contentHeight).toBeGreaterThan(one.contentHeight);
-		expect(three.height).toBe(one.height);
-		expect(three.fileChangeRowCount).toBe(3);
+	it("reserves a bounded file detail only by choice, independent of updates", async () => {
+		const { measureSubagentCard, FILE_CHANGE_MAX_ROWS, BLOCK_PADDING_BOTTOM } =
+			await import("./measure-subagent");
+		const opts = { opened: true };
+		const base = measureSubagentCard(baseCard(), WIDTH, 5, opts);
+		const budget = (1 + FILE_CHANGE_MAX_ROWS + 1) * base.fileChangeRowHeight + BLOCK_PADDING_BOTTOM;
+		for (const count of [0, 1, 3, 5, 20, 220]) {
+			const data = { ...baseCard(), fileChanges: changes(count) };
+			const summary = measureSubagentCard(data, WIDTH, 5, opts);
+			expect(summary.hasFileChanges).toBe(count > 0);
+			expect(summary.fileChangesHeight).toBe(0);
+			expect(summary.height).toBe(base.height);
+			const detail = measureSubagentCard({ ...data, fileChangesExpanded: true }, WIDTH, 5, opts);
+			expect(detail.fileChangesHeight).toBe(budget);
+			expect(detail.fileChangeRowCount).toBe(count);
+			expect(detail.hasFileChangeOverflowRow).toBe(false);
+			expect(detail.recentCallsHeight).toBe(0);
+			expect(detail.height).toBeCloseTo(base.height - base.recentCallsHeight + budget, 5);
+		}
 	});
-
-	it("caps the visible rows so a 220-file aggregate cannot fill the viewport", async () => {
-		const { measureSubagentCard, FILE_CHANGE_MAX_ROWS, FILE_CHANGE_ROW_HEIGHT } =
-			await liveSubagent();
-		const capped = measureSubagentCard({ ...baseCard(), fileChanges: changes(220) }, 600, 5);
-		expect(capped.fileChangeRowCount).toBe(FILE_CHANGE_MAX_ROWS);
-		// It is taller than an exactly-at-cap card by precisely ONE row — the overflow
-		// row, which the at-cap card does not need because it hides nothing. Anything
-		// more would mean the hidden 215 files are still costing height.
-		const atCap = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(FILE_CHANGE_MAX_ROWS) },
-			600,
-			5,
-		);
-		expect(atCap.hasFileChangeOverflowRow).toBe(false);
-		expect(capped.contentHeight - atCap.contentHeight).toBeCloseTo(FILE_CHANGE_ROW_HEIGHT, 5);
-		expect(capped.height).toBe(atCap.height);
-		// The real invariant: 220 files cost the same as 20 do.
-		const many = measureSubagentCard({ ...baseCard(), fileChanges: changes(20) }, 600, 5);
-		expect(capped.height).toBe(many.height);
-	});
-
-	it("draws every row once the reader expands the list", async () => {
-		const { measureSubagentCard, FILE_CHANGE_MAX_ROWS } = await import("./measure-subagent");
-		const collapsed = measureSubagentCard({ ...baseCard(), fileChanges: changes(12) }, 600, 5);
-		const expanded = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(12), fileChangesExpanded: true },
-			600,
-			5,
-		);
-		expect(collapsed.fileChangeRowCount).toBe(FILE_CHANGE_MAX_ROWS);
-		expect(expanded.fileChangeRowCount).toBe(12);
-		expect(expanded.contentHeight).toBeGreaterThan(collapsed.contentHeight);
-		expect(expanded.height).toBeGreaterThan(collapsed.height);
-		const later = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(15), fileChangesExpanded: true },
-			600,
-			5,
-		);
-		expect(later.height).toBe(expanded.height);
-	});
-
-	it("reserves the overflow row whenever anything is hidden or unmeasured", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		// Hidden files.
-		expect(
-			measureSubagentCard({ ...baseCard(), fileChanges: changes(12) }, 600, 5)
-				.hasFileChangeOverflowRow,
-		).toBe(true);
-		// Nothing hidden, but shell-touched files must still be disclosed.
-		expect(
-			measureSubagentCard(
-				{ ...baseCard(), fileChanges: changes(1, { bashTouchedCount: 4 }) },
-				600,
-				5,
-			).hasFileChangeOverflowRow,
-		).toBe(true);
-		// Nothing hidden, but an unmeasured tally must not vanish.
-		expect(
-			measureSubagentCard(
-				{ ...baseCard(), fileChanges: changes(1, { totalUnmeasured: 2 }) },
-				600,
-				5,
-			).hasFileChangeOverflowRow,
-		).toBe(true);
-		// Fully listed, fully measured → no overflow row.
-		expect(
-			measureSubagentCard({ ...baseCard(), fileChanges: changes(2) }, 600, 5)
-				.hasFileChangeOverflowRow,
-		).toBe(false);
-	});
-
 	it.each([
 		{ bashTouchedCount: 3 },
 		{ countsTruncated: true },
 		{ totalUnmeasured: 2 },
 		{ totalFiles: 7 },
-	])("reserves summary-only blocks without negative file gaps: %j", async (summary) => {
-		const { measureSubagentCard, BLOCK_PADDING_BOTTOM } = await import("./measure-subagent");
-		const measured = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(0, summary) },
-			600,
-			5,
-		);
+	])("retains a summary-only disclosure and a fixed window: %j", async (summary) => {
+		const { measureSubagentCard } = await import("./measure-subagent");
+		const data = { ...baseCard(), fileChanges: changes(0, summary), fileChangesExpanded: true };
+		const measured = measureSubagentCard(data, WIDTH, 5, { opened: true });
 		expect(measured.fileChangeRowCount).toBe(0);
 		expect(measured.hasFileChangeOverflowRow).toBe(true);
-		// Title + summary, and NO seam between nonexistent files.
-		expect(measured.fileChangesHeight).toBeCloseTo(
-			2 * measured.fileChangeRowHeight + BLOCK_PADDING_BOTTOM,
-			5,
+		expect(measured.hasFileChanges).toBe(true);
+		expect(measured.fileChangesHeight).toBeGreaterThan(0);
+		expect(measured.height).toBe(
+			measureSubagentCard(
+				{
+					...data,
+					fileChanges: changes(5, {
+						attributionScope: "legacy_unscoped",
+						scope: { sourceToolUseId: "parent-call" },
+					}),
+				},
+				WIDTH,
+				5,
+				{ opened: true },
+			).height,
 		);
 	});
-
-	it("reserves no extra rows for legacy attribution or its window", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const oldPayload = measureSubagentCard({ ...baseCard(), fileChanges: changes(1) }, 600, 5);
-		const scoped = measureSubagentCard(
-			{
-				...baseCard(),
-				fileChanges: changes(1, {
-					attributionScope: "legacy_unscoped",
-					scope: { sourceToolUseId: "parent-call", startedAt: null, completedAt: null },
-				}),
-			},
-			600,
-			5,
-		);
-		const exact = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(1, { attributionScope: "exact_attempt" }) },
-			600,
-			5,
-		);
-		expect(oldPayload.fileChangesHeight).toBeCloseTo(exact.fileChangesHeight, 5);
-		expect(scoped.fileChangesHeight).toBeCloseTo(exact.fileChangesHeight, 5);
-	});
-
-	it("keeps a collapse affordance after expanding every file", async () => {
-		const { measureSubagentCard } = await import("./measure-subagent");
-		const expanded = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(12), fileChangesExpanded: true },
-			600,
-			5,
-		);
-		expect(expanded.fileChangeRowCount).toBe(12);
-		expect(expanded.hasFileChangeOverflowRow).toBe(true);
-		const folded = measureSubagentCard(
-			{ ...baseCard(), fileChanges: changes(0, { bashTouchedCount: 2 }) },
-			600,
-			5,
-			{ opened: false },
-		);
-		expect(folded.effectiveExpanded).toBe(false);
-		expect(folded.fileChangesHeight).toBe(0);
-	});
-
 	it("keeps device/workspace/child identity and unknown location distinct", async () => {
 		const { subagentFileChangeIdentityKey, measureSubagentCard } =
 			await import("./measure-subagent");
@@ -793,7 +457,6 @@ describe("measureSubagent — file changes", () => {
 
 	it("costs nothing while the card is folded", async () => {
 		// The block lives in the EXPANDED region, so a folded card must be unaffected.
-		// Low LOD defaults to expanded too, so folding requires a reader preference.
 		const { measureSubagentCard } = await import("./measure-subagent");
 		const bare = measureSubagentCard(baseCard(), 600, 3, { opened: false });
 		const withFiles = measureSubagentCard({ ...baseCard(), fileChanges: changes(20) }, 600, 3, {
@@ -837,7 +500,7 @@ describe("background launch notice", () => {
 		expect(expanded.resultMeasured).toBeNull();
 		expect(expanded.resultBlockHeight).toBe(0);
 		const collapsed = measureSubagentCard(data, WIDTH, 5, { opened: false });
-		expect(collapsed.hasResultPreview).toBe(false);
+		expect(collapsed.hasResult).toBe(false);
 		expect(collapsed.resultBlockHeight).toBe(0);
 	});
 
@@ -847,6 +510,7 @@ describe("background launch notice", () => {
 			{
 				...BASE,
 				isBackground: true,
+				resultOpen: true,
 				resultBody: bodyFixture("output.main", "Error: child could not start"),
 			},
 			WIDTH,

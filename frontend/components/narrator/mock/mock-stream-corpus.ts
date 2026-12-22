@@ -414,11 +414,11 @@ frontend/components/narrator/vlist/measure-cache.test.ts
 			toolName: "Agent",
 			input: {
 				subagent_type: "explore",
-				description: "Trace measure cache consumers",
+				title: "Trace measure cache consumers",
 				prompt:
 					"Find every consumer of the measure cache in the vlist directory. Report which sites read versus write, which are on the hot path, and whether the cache key is constructed consistently. Return findings, not file contents.",
 			},
-			streamFields: ["subagent_type", "description", "prompt"],
+			streamFields: ["subagent_type", "title", "prompt"],
 			output: AGENT_OUTPUT,
 		},
 		{

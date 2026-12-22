@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { InterchangeSession } from "../model";
+import { codexToolToNarraFork, narraForkToolToCodex } from "../tool-mapping";
 import { isCodexContextualUserText, parseCodexRollout, parseCodexSession } from "./parse";
 import { codexRolloutPath, newUuidV7, parseCodexRolloutFileName } from "./paths";
 import { codexSessionIndexLine, serializeCodexSession } from "./serialize";
@@ -235,6 +236,18 @@ describe("parseCodexRollout", () => {
 		).toEqual(["one", "assistant", "compact", "three"]);
 		expect(parsed.warnings.list()).toContainEqual({ kind: "rolled_back_turns", count: 1 });
 	});
+});
+
+test("a spawned agent's name is `title` here and `task_name` in Codex", () => {
+	const spawn = { message: "look", task_name: "Scout" };
+	const imported = codexToolToNarraFork({ name: "spawn_agent", input: spawn });
+	expect(imported).toMatchObject({ name: "Agent", input: { prompt: "look", title: "Scout" } });
+	// A call stored before `title` was required named the session in `description`.
+	for (const input of [imported.input, { prompt: "look", description: "Scout" }]) {
+		const exported = narraForkToolToCodex({ name: "Agent", input });
+		expect(exported).toMatchObject({ kind: "function", name: "spawn_agent" });
+		expect(exported.kind === "function" && JSON.parse(exported.arguments)).toEqual(spawn);
+	}
 });
 
 describe("parseCodexSession children", () => {

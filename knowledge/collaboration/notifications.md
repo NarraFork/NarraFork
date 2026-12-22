@@ -60,7 +60,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 通知与注意力
 
@@ -73,6 +73,7 @@ verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 - 与角标不同，通知中心不排除正在查看的人，它是事件历史而不是实时角标。
 - 路由 `/api/notifications`：列表（游标分页）、unread-count、read、`:id/delete`，均按当前用户限定；另有 `test-dingtalk`/`test-feishu`。
 - 人类注意力（`human-attention-service.ts`）：把待处理的决策投影成一个收件箱，来源分别是：进行中的工具审批闸门（按工具名分 `permission` / `blocking_question`（`AskUserQuestion`）/ `plan_approval`（`ExitPlanMode`））、等待用户的危险操作反思与任务反思（`reflection`）、被等待与未被等待的异步问题（`async_question`）、大纲里要你决定的问题和待确认变更（`outline_decision`）与大纲汇报（`outline_digest`，来自 `outline/inbox.ts`）；`plan_approval` 的权限详情带 `planReflectionAvailable`（`isPendingPlanReflectionAvailable`，收件箱里才有「计划反思」按钮）；按调用者的叙述者 ACL 过滤；单次最多检查 400 个候选、2 秒协作式时间预算，因此一页可能很短或为空却仍带 `nextCursor`；游标不是快照。它只是投影，决策仍走各自原有的受保护端点；暴露在 `GET /api/narrators/human-attention[/:id]`。变更通过 `human_attention:changed` 事件（不带数据，观察者按自己的 ACL 重取）通知。
+- 会话中的 Agent 委派卡从固定卡头打开审批弹窗，仍用消息列表的权限桥和原请求 ID 提交决定；这不是新增的收件箱或决策通道。`permission-textarea.browser-fixture.tsx` 的 `approveDelegation` 覆盖带反馈的拒绝和相邻行位置。表单打开前，等待中的这条请求把面板的 Enter 快捷键登记为「打开弹窗」，打开后才是「执行高亮的决定」；按住不放只会打开（`KeyboardApprovals` 覆盖）。
 - 工作树和团队清理的审批从项目分组进入，显示服务端核实的目录与影响；团队的 `item` 只是工作项标识，不能当作文件路径。
 - 指派给当前账号的 GenUI 表单也是 `question:<id>`，归入提问。`input_request` 先在分页 SQL 过滤 `assigned_user_id`，再检查当前驱动会话的权限（含协调者项目写权限）；只有匹配者看到摘要，详情仅给引用。`GenUiRequestCard` 与会话、独窗复用受保护接口。待处理列表可能早于 POST 回执移除该项，此时隐藏内容，仅保留回执监听；只有确认自己的提交已保存才计入处理数。如果确认另一窗口先答，当前轮只保留“本次提交未生效”的静态提示，等用户点下一项。没有新的站外通知或审批语义。
 - 侧栏 `NavTopSection` 的「任务中心」直达 `NotificationBell` 同一抽屉的任务页；铃铛有待办或待办查询失败时也打开任务页，否则打开「动态」。仪表盘与铃铛共用 `useHumanAttention` 摘要缓存和监听，按来源 ID 去重；读动态、打开画布和收起入口都不是决定。单卡处理后按查询键前缀刷新待处理、问题历史和相关会话的分页摘要，不依赖 WS 回声。

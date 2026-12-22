@@ -5,8 +5,8 @@
 
 .header {
 	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	grid-template-areas: "identity summary actions";
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	grid-template-areas: "identity summary status actions";
 	align-items: start;
 	gap: var(--nf-space-2, 4px) var(--nf-space-3, 8px);
 }
@@ -18,8 +18,14 @@
 
 /* SVGs and controls must keep their intrinsic size, even in a narrow dock. */
 .identity > *,
+.status > *,
 .actions > * {
 	flex-shrink: 0;
+}
+
+.status {
+	grid-area: status;
+	min-width: 0;
 }
 
 .actions {
@@ -42,6 +48,14 @@ code.summary {
 	line-height: var(--mantine-line-height-sm);
 }
 
+/* One line of a command, wherever it sits; the expanded row has all of it. */
+.commandLine,
+.summary.commandLine {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .preview {
 	overflow-wrap: anywhere;
 }
@@ -54,12 +68,18 @@ code.summary {
 	border-block-start: 1px solid var(--mantine-color-divider);
 }
 
-/* In a narrow dock, lead with the title and give long commands the full row. */
+/* In a narrow dock the title leads and the buttons keep the top right corner; what the
+   row is and how it is doing read as one line below, where a long status cannot squeeze
+   the title. */
 @container (max-width: 30rem) {
 	.header {
-		grid-template-columns: auto minmax(0, 1fr);
+		grid-template-columns: auto minmax(0, 1fr) auto;
 		grid-template-areas:
-			"summary summary"
-			"identity actions";
+			"summary summary actions"
+			"identity status status";
+	}
+
+	.status {
+		align-self: center;
 	}
 }

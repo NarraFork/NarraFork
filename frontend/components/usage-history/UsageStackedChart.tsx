@@ -83,8 +83,15 @@ export function UsageStackedChart({ filters }: UsageStackedChartProps) {
 			granularity,
 			cluster,
 		],
-		queryFn: () =>
-			usageHistoryApi.getTimeSeriesStacked(filters, { dimension, metric, granularity, cluster }),
+		queryFn: ({ signal }) =>
+			usageHistoryApi.getTimeSeriesStacked(filters, {
+				dimension,
+				metric,
+				granularity,
+				cluster,
+				signal,
+			}),
+		refetchOnWindowFocus: false,
 		gcTime: 60_000,
 	});
 

@@ -26,7 +26,7 @@
 
 /**
  * Whitelisted input keys, chosen to cover every tool whose row is worth
- * labelling while keeping the payload small (11 keys × 200 chars worst case).
+ * labelling while keeping the payload small (12 keys × 200 chars worst case).
  *
  * `path` IS included: it is the target directory of a Grep/Glob call, and a row
  * that names only the pattern answers "what did it search for" without answering
@@ -38,6 +38,7 @@
  * unbounded walk over the payload this module exists to avoid touching.
  */
 export const SUBAGENT_SUMMARY_INPUT_KEYS = [
+	"title",
 	"description",
 	"file_path",
 	"command",

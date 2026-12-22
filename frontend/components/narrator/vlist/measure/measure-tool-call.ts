@@ -821,6 +821,8 @@ export interface MeasuredToolBody<T extends ToolSectionBody = ToolSectionBody> {
 	frame: ElementFrame;
 	contentWidth: number;
 	appliedCap: number | null;
+	/** Literal prose (Agent instructions) uses the same typography for wrapping and paint. */
+	prose?: { font: string; lineHeight: number; letterSpacing: number };
 	markdown?: boolean;
 	sourceText?: string;
 	bodyIsPrefix?: boolean;
@@ -1125,8 +1127,8 @@ export function resolveDetailCap(cap: DetailCapKind, _viewportHeight?: number): 
  * Number of body lines a cap can actually reveal, +1 so a measurement can prove
  * "this overflows" without measuring any further.
  */
-export function cappedUsefulLines(cap: number): number {
-	return Math.ceil(cap / detailContentLineHeight()) + 1;
+export function cappedUsefulLines(cap: number, lineHeight = detailContentLineHeight()): number {
+	return Math.ceil(cap / lineHeight) + 1;
 }
 
 /**
@@ -1289,16 +1291,25 @@ function monoAdvance(font: string, count: number): number {
  * vertical padding. Early-returns `cap` as soon as the measured prefix proves
  * the content overflows, so huge bodies never pay for a full measurement.
  */
-export function measureCappedContentHeight(text: string, cap: number, availableWidth: number) {
+export function measureCappedContentHeight(
+	text: string,
+	cap: number,
+	availableWidth: number,
+	prose?: MeasuredToolBody["prose"],
+) {
 	const wrapWidth = Math.max(1, availableWidth - DETAIL_BOX_CHROME_X);
-	const maxUsefulLines = cappedUsefulLines(cap);
+	const lineHeight = prose?.lineHeight ?? detailContentLineHeight();
+	const maxUsefulLines = cappedUsefulLines(cap, lineHeight);
 	const prefix = cappedMeasurePrefix(text, maxUsefulLines, wrapWidth);
-	const prepared = prepareWithSegments(prefix, detailBodyFont(), { whiteSpace: "pre-wrap" });
+	const prepared = prepareWithSegments(prefix, prose?.font ?? detailBodyFont(), {
+		whiteSpace: "pre-wrap",
+		letterSpacing: prose?.letterSpacing ?? 0,
+	});
 	const { lineCount } = measureLineStats(prepared, wrapWidth);
 	const lines = Math.max(1, lineCount);
 	// Overflowing the cap: the exact line count no longer matters.
 	if (lines >= maxUsefulLines) return cap;
-	return Math.min(lines * detailContentLineHeight() + DETAIL_BOX_CHROME_Y, cap);
+	return Math.min(lines * lineHeight + DETAIL_BOX_CHROME_Y, cap);
 }
 
 /**
@@ -1462,12 +1473,12 @@ function cappedBodyHeight(
 	return Math.min(content, cap);
 }
 
-function finishRegion(
-	model: ToolSectionBody,
+function finishRegion<T extends ToolSectionBody>(
+	model: T,
 	blocks: PreparedBlock[],
 	innerWidth: number,
 	appliedCap: number | null,
-): MeasuredToolBody {
+): MeasuredToolBody<T> {
 	const frame = accumulateFrame(blocks, innerWidth, RESOLVER);
 	return {
 		model,
@@ -1480,6 +1491,26 @@ function finishRegion(
 	};
 }
 
+export function promptTypography() {
+	const { font, line, letterSpacing } = typographyMetrics();
+	return { font: font.body, lineHeight: line.body, letterSpacing: letterSpacing.body };
+}
+/** A parsed Agent prompt has stopped growing. Unlike a tool output it needs
+ * no blanket broadcast-size reserve. Only truncated or already-open views
+ * carry a fixed height; keep the actual model and its fetch flag untouched. */
+export function measurePromptBody(
+	model: ToolCappedDetail,
+	width: number,
+	committedHeight?: number,
+): MeasuredToolBody<ToolCappedDetail> {
+	const cap = resolveDetailCap(model.cap);
+	const prose = promptTypography();
+	const height =
+		committedHeight ??
+		(model.textTruncated ? cap : measureCappedContentHeight(model.text ?? "", cap, width, prose));
+	const block = makeFixed(height, "detail-body", 0, { cap, capped: height });
+	return { ...finishRegion(model, [block], width, cap), prose };
+}
 /**
  * Blocks for one meta row: an optional wrapped text line, plus reserved fixed
  * rows for its badges and action buttons. Zero DOM — the badge/button rows are

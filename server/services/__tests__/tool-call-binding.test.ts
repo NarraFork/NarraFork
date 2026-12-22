@@ -951,7 +951,7 @@ describe("真实工具行执行绑定", () => {
 		const input = {
 			prompt: "verify origin",
 			subagent_type: "general",
-			description: "origin child",
+			title: "origin child",
 		};
 		await db.insert(fileChangeExecutionSegments).values({
 			id: "agent-source-segment",
