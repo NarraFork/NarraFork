@@ -284,6 +284,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 	"tokendance.disabled": { desc: "暂停 TokenDance 模型使用但保留连接。", type: "boolean" },
 	"tokendance.generation": { desc: "TokenDance 连接版本，用于取消旧代请求。", type: "number" },
+	"diagnostics.mainThreadProfiler.enabled": {
+		desc: "主线程阻塞分析：持续采样调用栈并给请求、WS 消息、定时器等入口计时，卡顿时记下是谁占住了主线程。默认关闭；数据库语句计时在开启后重启才生效。",
+		type: "boolean",
+	},
+	"diagnostics.mainThreadProfiler.stallThresholdMs": {
+		desc: "主线程卡住多少毫秒才记一条卡顿，默认 200，范围 50–60000。",
+		type: "number",
+	},
 	"diskSafety.mode": {
 		desc: "磁盘安全策略：enforce 拒绝危险写入；warn 仅提示；off 关闭。管理员可临时覆盖，普通工具权限不会绕过。",
 		type: "string",

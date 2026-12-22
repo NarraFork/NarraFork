@@ -133,3 +133,30 @@ test("a real HTTP disconnect releases a running capture and concurrent POSTs get
 		await result;
 	}
 });
+
+test("main-thread diagnostics are admin-only and report the profiler off by default", async () => {
+	const get = (token?: string) =>
+		router.request("/api/diagnostics/main-thread", {
+			headers: token ? { Authorization: `Bearer ${token}` } : {},
+		});
+	expect((await get()).status).toBe(401);
+	expect((await get(userToken)).status).toBe(403);
+	const response = await get(adminToken);
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+	expect(await response.json()).toMatchObject({
+		enabled: false,
+		status: { state: "off" },
+		stalls: [],
+		samplingIntervalMs: 10,
+	});
+	const profile = await router.request("/api/diagnostics/main-thread/stalls/s1/profile", {
+		headers: { Authorization: `Bearer ${adminToken}` },
+	});
+	expect(profile.status).toBe(404);
+	const reset = await router.request("/api/diagnostics/main-thread", {
+		method: "DELETE",
+		headers: { Authorization: `Bearer ${userToken}` },
+	});
+	expect(reset.status).toBe(403);
+});

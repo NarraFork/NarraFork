@@ -8,6 +8,7 @@ import { diagnosticsFromError } from "../../lib/agent/error-diagnostics";
 import { AppError } from "../../lib/errors";
 import { eventBus } from "../../lib/event-bus";
 import { logger } from "../../lib/logger";
+import { runMainThreadEntry } from "../../lib/main-thread/entries";
 import { getSubagentType, parseSubstatus } from "../../lib/narrator-utils";
 import type { Locale } from "../../lib/prompt-i18n";
 import { executionPrincipalOf, RUNTIME_SOURCE_COLUMNS } from "../../lib/runtime-source";
@@ -268,8 +269,14 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 			bindCheckpointGateActor(run.cancel.signal, identity);
 		}
 		setRunControl(owner, run);
-		const completion = withSqlTraceSpan("agent", "agent run", { narratorId: id }, () =>
-			withNarratorWorkAdmission(id, () => executeRun(req, owner, run)),
+		const completion = runMainThreadEntry(
+			"agent",
+			"agent run",
+			() =>
+				withSqlTraceSpan("agent", "agent run", { narratorId: id }, () =>
+					withNarratorWorkAdmission(id, () => executeRun(req, owner, run)),
+				),
+			{ narratorId: id },
 		).then(
 			(result) => {
 				run.releasePreparingTarget?.();
