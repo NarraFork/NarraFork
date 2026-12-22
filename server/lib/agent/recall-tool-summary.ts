@@ -46,7 +46,9 @@ export function getToolCallSummary(toolName: string, inputJson: any): string {
 		return mode ? `${mode}: ${short}` : short;
 	}
 	if (toolName === "Agent" || toolName === "Send") {
-		return extractStr(inputJson, "description", "prompt", "message").slice(0, 60) || toolName;
+		return (
+			extractStr(inputJson, "title", "description", "prompt", "message").slice(0, 60) || toolName
+		);
 	}
 	if (toolName === "Terminal") {
 		const action = extractStr(inputJson, "action");

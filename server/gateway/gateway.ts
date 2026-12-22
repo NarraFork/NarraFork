@@ -800,7 +800,8 @@ class Gateway {
 				summary = typeof inp.query === "string" ? inp.query : "";
 				break;
 			case "Agent":
-				summary = typeof inp.description === "string" ? inp.description : "";
+				// Calls from before `title` was required named the session in `description`.
+				summary = [inp.title, inp.description].find((name) => typeof name === "string") ?? "";
 				break;
 			default:
 				summary = JSON.stringify(inp).slice(0, 120);
