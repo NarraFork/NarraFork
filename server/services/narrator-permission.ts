@@ -135,7 +135,9 @@ import { narraforkDir, settings } from "../lib/settings";
 import { assertToolSpecPaths, toolSpecPathError } from "../lib/spec-uri";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
+	COMPUTER_USE_TOOL,
 	isBrowserReadAction,
+	isComputerUseReadAction,
 	resolveRuntimePolicy,
 	type RuntimePolicy,
 } from "./agent-runtime/policy";
@@ -1665,6 +1667,7 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
+	if (toolName === COMPUTER_USE_TOOL) return isComputerUseReadAction(input);
 	return toolName === "StructSed" && input.dry_run !== false;
 }
 
@@ -6145,7 +6148,8 @@ export async function recheckFinalToolExecutionPermission(
 				check.toolName,
 			) &&
 				!isReadOnlyCall(check.toolName, check.input)) ||
-			(check.toolName === "Browser" && !isBrowserReadAction(check.input)))
+			(check.toolName === "Browser" && !isBrowserReadAction(check.input)) ||
+			(check.toolName === COMPUTER_USE_TOOL && !isComputerUseReadAction(check.input)))
 	)
 		finalPermissionDeny("read-only capability ceiling");
 	const sendInScope =
@@ -9247,6 +9251,7 @@ export function reprocessPendingAgentPermissions(
 			(context.blockedByStrictShell ||
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
+				(toolName === COMPUTER_USE_TOOL && !isComputerUseReadAction(input)) ||
 				(toolName === "GenUI" && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}
