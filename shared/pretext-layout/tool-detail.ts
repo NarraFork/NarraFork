@@ -1410,6 +1410,8 @@ function classifyByCategory(
 			return classifySkill(inputJson, outputJson);
 		case "browser":
 			return classifyBrowser(status, inputJson, outputJson, metadata);
+		case "computerUse":
+			return classifyComputerUse(status, inputJson, outputJson, metadata);
 		case "knowledge":
 			return classifyKnowledge(toolName, inputJson, outputJson, metadata);
 		case "outline":
@@ -3717,6 +3719,50 @@ function classifyBrowser(
 			// markup; other actions return prose/JSON-ish text.
 			...(action === "dom" ? { format: "code" as const, codeLang: "html" } : {}),
 		}),
+	]);
+}
+
+/**
+ * ComputerUse: action/app badges, then the accessibility tree text, then the screenshot.
+ *
+ * Unlike a Browser screenshot, `get_app_state` returns both a tree and an image, and the
+ * tree is what the model acts on (element indexes), so the text keeps its own
+ * `output.main` body and the screenshot gets a separate `output.media` body.
+ */
+function classifyComputerUse(
+	status: string | null | undefined,
+	inputJson: unknown,
+	outputJson: unknown,
+	metadata: Record<string, unknown> | null,
+): ToolDetailData | null {
+	const action = extractField(inputJson, "action");
+	const app = extractField(inputJson, "app") || readLeafText(metadata?.app) || "";
+	const header = metaRows([badgeRow(chips([chip(action, "teal"), chip(app, "gray")]))]);
+	const output = resolveDisplayText(outputJson);
+	if (isFailStatus(status) && !output)
+		return single("meta.error", { kind: "error", text: "ComputerUse action failed" });
+	const previewUrl = readLeafText(metadata?.previewUrl);
+	return sections([
+		section("meta.computerUse", undefined, header),
+		textSection("output.main", outputJson, "output", {
+			contentLines: countLines(output),
+			text: output,
+		}),
+		previewUrl !== undefined
+			? section(
+					"output.media",
+					undefined,
+					capped("output.media", "media", {
+						format: "media",
+						contentPx: MEDIA_IMAGE_CONTENT_PX,
+						media: {
+							previewUrl,
+							...(app ? { filename: app } : {}),
+							...mediaDimensions(metadata),
+						},
+					}),
+				)
+			: null,
 	]);
 }
 

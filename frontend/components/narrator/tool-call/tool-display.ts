@@ -54,6 +54,7 @@ export type ToolCategory =
 	| "recall"
 	| "skill"
 	| "browser"
+	| "computerUse"
 	| "knowledge"
 	| "outline"
 	| "schedule"
@@ -127,6 +128,8 @@ const RECALL_TOOLS = new Set(["Recall"]);
 const SCHEDULE_TOOLS = new Set(["ScheduledTask"]);
 const SKILL_TOOLS = new Set(["Skill"]);
 const BROWSER_TOOLS = new Set(["Browser"]);
+/** Desktop control on the NarraFork host: its input is app/element, not URL/selector. */
+const COMPUTER_USE_TOOLS = new Set(["ComputerUse"]);
 /**
  * ContextAsk reads another subagent's persisted context through the summary
  * model. Its input (`id` + `questions[]`) overlaps with neither Send's message
@@ -174,6 +177,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (SCHEDULE_TOOLS.has(name)) return "schedule";
 	if (SKILL_TOOLS.has(name)) return "skill";
 	if (BROWSER_TOOLS.has(name)) return "browser";
+	if (COMPUTER_USE_TOOLS.has(name)) return "computerUse";
 	if (KNOWLEDGE_TOOLS.has(name)) return "knowledge";
 	if (OUTLINE_TOOLS.has(name)) return "outline";
 	if (CONTEXT_ASK_TOOLS.has(name)) return "contextAsk";
@@ -232,6 +236,7 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		case "webSearch":
 		case "webFetch":
 		case "browser":
+		case "computerUse":
 			return "teal";
 		case "tasks":
 			return "teal";
@@ -773,6 +778,12 @@ export function getSummary(
 			if (url) return `${action || "Browser"}: ${short(url, 45)}`;
 			if (selector) return `${action || "Browser"}: ${short(selector, 40)}`;
 			return action || "Browser";
+		}
+		case "computerUse": {
+			const action = extractField(input, "action");
+			const app = extractField(input, "app");
+			if (app) return short(`${action || "ComputerUse"}: ${app}`, 60);
+			return action || "ComputerUse";
 		}
 		case "knowledge":
 			return knowledgeSummary(toolName, input, metadata);

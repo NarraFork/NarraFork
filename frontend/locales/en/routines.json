@@ -275,6 +275,7 @@
 	"tpToolDescNotification": "List channels (list_channels) or send notifications (send) to an exact user_id or username via enabled DingTalk and Feishu channels, independently of automatic completion and permission notifications. No browser or sound delivery.",
 	"tpToolDescTerminal": "Interactive terminal tool for long-running processes.",
 	"tpToolDescBrowser": "Browser automation tool for browser sessions and page inspection.",
+	"tpToolDescComputerUse": "Controls the NarraFork host's desktop through open-computer-use. Reading app state is allowed; clicking, typing and other actions ask each time. Not available on remote devices.",
 	"tpToolDescRecall": "Search past conversations for relevant context.",
 	"tpToolDescScheduledTask": "Manage cron-driven scheduled tasks. Reads are auto-allowed; creating, editing, deleting or triggering one requires approval.",
 	"tpWfAllowAll": "Allow all URLs",

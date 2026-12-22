@@ -7,6 +7,7 @@ import {
 	IconCode,
 	IconDatabaseEdit,
 	IconDatabaseSearch,
+	IconDeviceDesktop,
 	IconEye,
 	IconFilePencil,
 	IconFilter,
@@ -140,6 +141,8 @@ export function categoryIcon(cat: ToolCategory, toolName?: string): ComponentTyp
 			return IconWand;
 		case "browser":
 			return IconWorldWww;
+		case "computerUse":
+			return IconDeviceDesktop;
 		case "knowledge":
 			return knowledgeIcon(toolName);
 		case "outline":
