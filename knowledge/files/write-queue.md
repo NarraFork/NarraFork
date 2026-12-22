@@ -45,7 +45,7 @@ anchors:
   - server/lib/agent/tools/__tests__/write-serialization.test.ts
   - server/routes/__tests__/fs-write.test.ts
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 文件写入与变更记录
 
@@ -84,6 +84,8 @@ Write/Edit/StructSed/GenUI 等改文件的工具、编辑器保存和回退都�
 - `server/lib/agent/tools/write.ts`：同一个工具里本机（`executeLocalFileChange`）与远程（`withFileWrite` + `ensureFileSnapshot`）两个分支并排。
 - `server/services/file-snapshot-service.ts`：远程历史的来源。
 - `server/lib/agent/tools/track-file-change.ts`：写后记归因；`evidenceRecorded` 为真时不重复记。
+
+- `hintCanvasFileWrite` 向最近登记的 512 条私有预览路由匹配设备和规范目录，将 `canvas_changed` 合并发给来源会话，不携带路径、写入者或文件内容。它只覆盖经过受控写队列的操作，不是系统文件监听器；提示不代替预览重新授权。
 
 ## 改它时
 - 新增一个会写文件的工具：本机分支必须走 `executeLocalFileChange`，远程分支必须自己 `withFileWrite` + `ensureFileSnapshot`，两者都要返回 `diskOutcome`/`historyStatus` metadata；然后接 `trackFileChange`、`FileChangeToolName`、权限分类和前端卡片。不能直接 `fs` 写。

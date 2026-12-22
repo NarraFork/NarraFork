@@ -4,6 +4,20 @@ import { GEN_UI_KIT_LIMITS } from "@shared/gen-ui-kit";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import { z } from "zod";
 
+// Never a valid generated artifact ID. ZIP files store the original self-contained payload.
+export const KIT_STORAGE_ID = ":kit";
+
+/** Worker/subprocess only: an on-disk reference is valid only with the exact private bundle. */
+export function restoreKit(content: unknown, bytes: Uint8Array) {
+	const raw = content as { kind?: unknown; kit?: { digest?: unknown } };
+	if (
+		(raw?.kind !== "app" && raw?.kind !== "markup") ||
+		raw.kit?.digest !== new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+	)
+		throw new Error("Invalid artifact kit reference");
+	return { ...raw, kit: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
+}
+
 // Imported snapshots are untrusted. Rebuild a closed projection on both import and delivery.
 const kit = z
 	.object({

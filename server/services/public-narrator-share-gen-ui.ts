@@ -431,6 +431,7 @@ export function projectPublicNarratorEvent<T extends { type: string }>(
 	event: T,
 ): T | null {
 	try {
+		if (event.type === "canvas_changed") return null;
 		const value = event as Record<string, unknown>;
 		if (
 			event.type === "leaked_tool_call_notice" &&

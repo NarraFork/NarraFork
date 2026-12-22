@@ -629,6 +629,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/agent-runtime/publication-outbox.ts": ["nativeClient", "rowid"],
 	"server/services/agent-runtime/publication.ts": ["json1", "nativeClient"],
 	"server/services/agent-runtime/publication-reader.ts": ["driver"],
+	// A bounded legacy request probe and a write fence around historical canvas lookups.
+	"server/services/artifacts-retention.ts": ["indexHint", "sessionFn"],
 	// The injected occupancy source currently uses the SQLite builder; the maintained
 	// graph is backend-neutral, so this is not a permanently SQLite-only module.
 	"server/services/background-occupancy-store.ts": ["drizzleDialect"],
@@ -738,6 +740,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/lib/narrator-body-length.ts": ["json1"],
 	"server/services/narrator-export.ts": ["handle", "json1"],
 	"server/services/gen-ui/receipt.ts": ["json1"],
+	"server/services/gen-ui/input-request.ts": ["json1"],
 	"server/services/public-narrator-share-gen-ui.ts": ["json1"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],

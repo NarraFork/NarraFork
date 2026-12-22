@@ -902,6 +902,10 @@ export type NarratorServerMessage =
 			changes: readonly { path: string; kind: "added" | "updated" | "deleted" }[];
 			truncated: boolean;
 	  }
+	/** Address of an already authorized preview, never the writer's session or paths. */
+	| ({ type: "canvas_changed"; narratorId: string } & (
+			{ canvasId: string } | { toolCallId: string }
+	  ))
 	| {
 			type: "catch_up";
 			narratorId: string;
