@@ -66,7 +66,7 @@ keywords:
   - 依赖
   - 依赖提醒
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: a33fa11e59bdd538b3807dba63f62b6df42926f7
 ---
 # 工作项
 
@@ -78,7 +78,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - 看板五列：queued、in_progress、review（含 in_review 与 ready）、done（merged）、cancelled。
 - `work.create`：
   - 先经现有 narrator worktree 创建通道建分支 `team/<slug>-<id 哈希 8 位>` 与 worktree，从基线此刻指向的提交开出（`team-work-start.ts:teamBaseStartPoint`，传那个提交；服务端不拉取，`origin/<b>` 就是上次 fetch 到的；见[合并工作项与基线配置](merge.md)），`work.created` 记 `startFrom` 与 `startCommit`，结果回显起点提交与其提交时间（`startedFrom`），起点是落后于 `origin/<b>` 的本地 `<b>` 时另带 `originAhead` 提示（见[合并工作项与基线配置](merge.md)）；行的 `base_ref` 是这一项的基线：默认团队基线，协调者可用 `base` 另指（见下文「自己的基线」）；
-  - slug 只取 ASCII 单词（`workBranchSlug`：NFKD 去重音、全角折半，其余文字不音译，最多 40 字符），先取协调者给的 `branchHint`，再取标题，都没有就是 `work`；全 ASCII 是为了过 `gitBranchName`、worktree 服务的 ref 检查和 `git check-ref-format`，哈希保证唯一。`Agent({ isolation })` 的标题没有 ASCII 单词时用 description 当 hint。已有分支不改名；
+  - slug 只取 ASCII 单词（`workBranchSlug`：NFKD 去重音、全角折半，其余文字不音译，最多 40 字符），先取协调者给的 `branchHint`，再取标题，都没有就是 `work`；全 ASCII 是为了过 `gitBranchName`、worktree 服务的 ref 检查和 `git check-ref-format`，哈希保证唯一。`Agent({ isolation })` 的标题没有 ASCII 单词时用 `alias` 当 hint。已有分支不改名；
   - 再写行与 `work.created` 事件，初始 `queued`。行指向的 worktree 资源按这次创建请求找（属主是团队、设备 `local`、`create_request_id` 为 `team-<项 id>`，`recordedWorktree`），找不到才按端口回报的路径原样比较，所以回报路径与登记路径写法不同（Windows 上 Git 的 `D:/a/b` 与原生 `D:\a\b`、末尾分隔符）也不会报 `TEAM_WORKTREE_UNRECORDED`；`work.created` 的 `worktree` 与之后的 git 读都用登记的写法；
   - 接管没记上的 worktree（`orphanWorktreeFor`）：建之前先看本团队有没有就绪满 1 分钟、由 `team-<id>` 请求建出、却没有任何工作项指向的 worktree 资源（最多看最近 20 个）；若它正是这次新建会得到的样子：检出的就是这个 id 加上这次的标题（与 `branchHint`）算出的分支（`team-git.ts:checkedOutBranch`，别的分支或游离 HEAD 指着同一提交都不算），HEAD 就是这次的起点提交，且没有未提交改动，就不再建，直接用旧 id、旧分支与那个资源写行，`work.created` 带 `adopted: true`；与新建相比只差项 id（保留旧 id，分支名里的哈希才对得上）。用来收回旧版本在 Windows 上报 `TEAM_WORKTREE_UNRECORDED` 后留下的 worktree：同一标题再建一次就接上，不再多留一个；标题算出的分支不同、基线已移动、分支上有了提交或改动，就照常新建。
 - `Agent({ isolation: "worktree" })` 建的是 kind=`isolated` 的项，初始 `in_progress`。子代理结束或启动失败时，`settleItem` 只以创建人身份处理该项：基线必须可解析，HEAD 仍是从 `work.created` 读出的起点，基线外提交为零，没有未提交改动，分支、工作项、登记世代及创建请求均匹配，才可走统一删除通道。仅此项可豁免未结束检查，依赖最多是本项已停下的工人；有额外确认或不满足自动删除条件则保留，不强删。`settlingItemId` 随绑定的版本写进退役记录。正常完成和崩溃对账共用 `finishRetirement`：仅对版本仍精确匹配且原关联已清空的隔离项，由 `finishIsolatedWorkItemRetirement` 在删除退役记录的同一事务里取消工作项、释放独占路径锁并写 `work.cleanup` 与 `work.cancelled`；任何一步失败都保留待收尾记录，不重复删除 Git 工作树。

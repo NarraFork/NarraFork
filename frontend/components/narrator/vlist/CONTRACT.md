@@ -241,7 +241,7 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 - **ReasoningStepsTrace**（L3–L5）：表头 + min(N,5)×18.8 + 展开 step markdown🔴。**不读 LOD**：不存在"标题可见但正文打不开"的档位（旧 `titlesOnly` 已下线），L3/L4/L5 形态一致，只有读者展开了哪些步骤不同。
 
 ### SubagentCard（委派记录）
-- 生成启动参数时，已解析的 `template`（或 `subagent_type`）与 `description` 共享只读单行卡头，哪个先到就先显示哪个。下方仅画当前 `prompt` 或 `task` 的流式纯文本；没有身份字段不留卡头，没有正文不留正文空间，两者都没有时高为 0。`layoutStreamingPrompt` 用同一套字形、字距和宽度折行，按行增长，不设 200px 上限、不画操作栏或摘要。参数封口或提前进入执行即切回委派记录；不能用子代理的活动状态重新开启输入流。
+- 生成启动参数时，已解析的 `template`（或 `subagent_type`）与 `title`（旧调用为 `description`）共享只读单行卡头，哪个先到就先显示哪个。下方仅画当前 `prompt` 或 `task` 的流式纯文本；没有身份字段不留卡头，没有正文不留正文空间，两者都没有时高为 0。`layoutStreamingPrompt` 用同一套字形、字距和宽度折行，按行增长，不设 200px 上限、不画操作栏或摘要。参数封口或提前进入执行即切回委派记录；不能用子代理的活动状态重新开启输入流。
 - L1–L5 都默认单行。`resolveSubagentExpanded` 只认用户选择和显式钻入。关闭时描述、类型、状态、耗时与可用的会话入口共用卡头；执行、启动回执、补载、待批和完成都不能自动展开或改变分组。`sharedFrame` 只改外框绘制。
 - 展开后，模型、推理强度、大纲标题（有权限时链接）、帮手选择与详情开关共用一行。`readSubagentDelegation` 优先使用 `_metadata.outlineDelegation`，历史数据可读结果附注。没有独立的后台徽标。
   - **迟到徽标**：metadata（或退回时的附注）说迟到时，徽标行加一个「迟到」徽标（橙色，tooltip 写原因），徽标行高度不变。新调用只记录启动回执，不因子代理稍后完成而改写。

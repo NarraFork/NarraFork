@@ -4782,10 +4782,12 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		nonEmptyTrimmed(activity?.reasoningEffort) ??
 		readNonEmptyString(input, "reasoning_effort") ??
 		readNonEmptyString(input, "reasoningEffort");
-	// Keep the original projected description independent of prompt hydration.
+	// Keep the original projected title independent of prompt hydration.
 	const updateTarget = readNonEmptyString(projected, "update");
 	const taskPreview = readLeafText(projected.task)?.slice(0, 80);
 	const description =
+		nonEmptyTrimmed(projected.title) ??
+		// Calls from before `title` was required named the session here.
 		nonEmptyTrimmed(projected.description) ??
 		(streamingPrompt
 			? ""

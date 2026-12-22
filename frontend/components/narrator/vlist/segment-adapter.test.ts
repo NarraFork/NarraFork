@@ -596,12 +596,15 @@ describe("subagent canonical body adaptation", () => {
 				agentType: "review",
 				description: "",
 			});
-			expect(partial({ description: "Review the fix" })).toMatchObject({
-				agentType: "",
-				description: "Review the fix",
-			});
+			// `title` names the session; calls from before it was required used `description`.
+			for (const name of [
+				{ title: "Review the fix" },
+				{ description: "Review the fix" },
+				{ title: "Review the fix", description: "old" },
+			])
+				expect(partial(name)).toMatchObject({ agentType: "", description: "Review the fix" });
 			expect(
-				partial({ template: "explore", subagent_type: "old", description: "Inspect" }),
+				partial({ template: "explore", subagent_type: "old", title: "Inspect" }),
 			).toMatchObject({ agentType: "explore", description: "Inspect" });
 			expect(data(toolName, { prompt: "literal text" })).toMatchObject({
 				agentType: toolName,
@@ -1911,6 +1914,12 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		});
 		expect(launch.agentType).toBe("frontend");
 		expect(launch.description).toBe("Investigate the failure");
+		const titled = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { title: "Fix login", template: "frontend", task: "Investigate the failure" },
+		});
+		expect(titled.description).toBe("Fix login");
 		expect(launch.promptBody).toMatchObject({
 			source: "input.task",
 			text: "Investigate the failure",

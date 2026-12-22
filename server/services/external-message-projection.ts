@@ -59,6 +59,7 @@ const TARGET_KEY_PRIORITY: readonly (keyof SubagentToolInputSummary)[] = [
 	"pattern",
 	"url",
 	"query",
+	"title",
 	"description",
 	"subagent_type",
 	"type",
@@ -309,7 +310,7 @@ export function projectExternalSubagents(
 		return {
 			toolUseId: row.toolUseId,
 			type: summary?.subagent_type ?? summary?.type ?? null,
-			title: row.subagentTitle ?? summary?.description ?? null,
+			title: row.subagentTitle ?? summary?.title ?? summary?.description ?? null,
 			status: row.status,
 			recentCallCount: row.subagentRecentCallCount ?? 0,
 		};

@@ -885,7 +885,7 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 					await h.raf();
 				};
 				if (field === "prompt") {
-					await short({ description: "Review auth" }, 10);
+					await short({ title: "Review auth" }, 10);
 					expect(header()?.textContent).toBe("Review auth");
 					expect(body()).toBeNull();
 					await short({ template: "explore" }, 20);
@@ -914,7 +914,7 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 					await short({ template: "explore" }, 40);
 					expect(header()?.textContent).toBe("explore");
 					expect(body()?.textContent).toBe("**literal**\n");
-					await short({ description: "Review auth" }, 60);
+					await short({ title: "Review auth" }, 60);
 				}
 				expect(header()?.textContent).toBe("exploreReview auth");
 				expect(cardText()).toBe("exploreReview auth**literal**\n");
@@ -940,7 +940,7 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 					type: "tool_started",
 					...tool,
 					input: {
-						description: "Review auth",
+						title: "Review auth",
 						template: "explore",
 						[field]: "**literal**\n" + more,
 					},
