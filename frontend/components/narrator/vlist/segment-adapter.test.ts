@@ -601,7 +601,7 @@ describe("subagent canonical body adaptation", () => {
 				{ title: "Review the fix" },
 				{ description: "Review the fix" },
 				{ title: "Review the fix", description: "old" },
-			])
+			] as Record<string, string>[])
 				expect(partial(name)).toMatchObject({ agentType: "", description: "Review the fix" });
 			expect(
 				partial({ template: "explore", subagent_type: "old", title: "Inspect" }),
