@@ -6,6 +6,7 @@ import { createContext } from "react";
 export interface QuestionLines {
 	text: string;
 	lines: string[];
+	visibleLines?: number;
 	font: string;
 	letterSpacing: number;
 	lineHeight: number;

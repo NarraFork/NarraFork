@@ -231,7 +231,8 @@
 			"confirm": "Confirm",
 			"dismiss": "Not now",
 			"approved": "Build approved.",
-			"closed": "This build request is no longer active.",
+			"closed": "This build request was handled or has expired.",
+			"denied": "Only people who can edit this session can decide on builds.",
 			"loadFailed": "Could not load the build request.",
 			"failed": "Could not confirm the result. Reload the request."
 		}

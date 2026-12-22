@@ -635,6 +635,8 @@ export function measureAskUserQuestion(
 	};
 }
 
+/** Only the background scrolls beyond six lines; never cap the whole form. */
+export const QUESTION_CONTEXT_LINES = 6;
 /** A live form needs hard breaks and indentation, not rich-inline whitespace
  * collapsing. Materialize line breaks once for paint at the actual card width.
  * Keep exceptional provider payloads in the bounded, fully accessible viewer. */
@@ -682,7 +684,10 @@ export function layoutTranscriptQuestion(
 	const context = asyncForm?.context
 		? text(asyncForm.context, metrics.font.body, metrics.line.body)
 		: undefined;
-	if (context) height += size(context) + ALERT_STACK_GAP;
+	if (context) {
+		context.visibleLines = Math.min(context.lines.length, QUESTION_CONTEXT_LINES);
+		height += context.visibleLines * context.lineHeight + ALERT_STACK_GAP;
+	}
 	const rows = questions.map((q) => {
 		const header = text(q.header, metrics.font.bodyMedium, metrics.line.body);
 		const description = q.description

@@ -134,6 +134,16 @@ describe("namespace key caps", () => {
 		}
 		expect(readSession("narrator-draft", "keep")).toBe("important");
 	});
+
+	test("visiting sessions does not bring a dismissed notice back", () => {
+		writeSession("ui-flag", "dismissed-notice", "1");
+		flush();
+		for (let i = 0; i < SESSION_STORE_LIMITS.NAMESPACE_KEY_CAPS["workspace-binding"] + 5; i++) {
+			writeSession("workspace-binding", `n${i}`, "initial:local");
+			flush();
+		}
+		expect(readSession("ui-flag", "dismissed-notice")).toBe("1");
+	});
 });
 
 describe("write priority", () => {

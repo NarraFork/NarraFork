@@ -4581,7 +4581,7 @@ function adaptToolItemFull(
 		...(questionStatus === "answered" ||
 		questionStatus === "dismissed" ||
 		questionStatus === "withdrawn"
-			? { questionReceipt: true }
+			? { questionReceipt: questionStatus }
 			: {}),
 		isRecent: isRecentToolItem(item, ctx),
 		...(opened === undefined ? {} : { opened }),

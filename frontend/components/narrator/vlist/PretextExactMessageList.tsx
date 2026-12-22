@@ -1874,8 +1874,12 @@ export const PretextExactMessageList = memo(
 				[questionReceipts, receiptKey],
 			);
 			const resolveQuestionStatus = useCallback(
-				(_toolUseId: string | undefined, toolCallId?: string) =>
-					toolCallId ? confirmedQuestion(toolCallId)?.status : undefined,
+				(toolUseId: string | undefined, toolCallId?: string) => {
+					const receipt = toolCallId ? confirmedQuestion(toolCallId) : undefined;
+					return receipt?.toolUseId && receipt.toolUseId !== toolUseId
+						? undefined
+						: receipt?.status;
+				},
 				[confirmedQuestion],
 			);
 			// ⚠️ The pinned latest-tasks card is NOT resolved here.
@@ -3298,7 +3302,16 @@ export const PretextExactMessageList = memo(
 				if (!narratorId || dataSource || !permCb?.asyncQuestionsEnabled) return;
 				return subscribeQuestionDecisions(queryClient, (target, status) => {
 					if (target.narratorId !== narratorId || !target.toolCallId) return;
-					const key = receiptKey(target.toolCallId);
+					// Edits of a shared message may display a copy. Only a matching server
+					// projection can route a local decision to that visible ledger row.
+					const copy = [...asyncQuestions.values()].find(
+						({ question: q }) =>
+							q.visibleToolCallId &&
+							q.toolCallId === target.toolCallId &&
+							q.id === target.requestId &&
+							q.narratorId === narratorId,
+					)?.question;
+					const key = receiptKey(copy?.visibleToolCallId ?? target.toolCallId);
 					setQuestionReceipts((previous) => {
 						const prior = previous.get(key);
 						if (prior?.status === status && prior.id === target.requestId) return previous;
@@ -3307,11 +3320,20 @@ export const PretextExactMessageList = memo(
 							narratorId,
 							id: target.requestId,
 							toolCallId: target.toolCallId,
+							visibleToolCallId: copy?.visibleToolCallId,
+							toolUseId: copy?.toolUseId,
 							status,
 						});
 					});
 				});
-			}, [narratorId, dataSource, permCb?.asyncQuestionsEnabled, queryClient, receiptKey]);
+			}, [
+				narratorId,
+				dataSource,
+				permCb?.asyncQuestionsEnabled,
+				queryClient,
+				receiptKey,
+				asyncQuestions,
+			]);
 			// Do not traverse every history row when a single mounted batch changes.
 			// Live permission owners remain addressable even outside the window.
 			const slotHosts = useMemo(

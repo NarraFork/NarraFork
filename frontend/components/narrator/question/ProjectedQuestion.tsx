@@ -7,19 +7,34 @@ import {
 	type TranscriptQuestionLayout,
 } from "./transcript-question-layout";
 
+/** A compact first paint cannot fit the whole question while its private lookup runs. */
+export function ProjectedReceipt({ status }: { status: "answered" | "dismissed" | "withdrawn" }) {
+	const { t } = useTranslation("narrator");
+	return (
+		<Group h="100%" role="status">
+			<Text size="xs" truncate style={{ fontSize: 12, lineHeight: "18px" }}>
+				{t(status === "answered" ? "answered" : `asyncQuestionState_${status}`)}
+			</Text>
+		</Group>
+	);
+}
 /** Line breaks are shared with the live controls. A fallback glyph must not widen the row. */
 export function QuestionText({ layout }: { layout: QuestionLines }) {
+	const scrollable = layout.visibleLines !== undefined && layout.visibleLines < layout.lines.length;
 	return (
 		<span
+			data-question-context={layout.visibleLines !== undefined ? "" : undefined}
+			tabIndex={scrollable ? 0 : undefined}
 			style={{
 				display: "block",
 				whiteSpace: "pre",
 				overflowX: "auto",
-				scrollbarWidth: "none",
+				overflowY: scrollable ? "auto" : undefined,
+				scrollbarWidth: scrollable ? "thin" : "none",
 				font: layout.font,
 				letterSpacing: layout.letterSpacing,
 				lineHeight: `${layout.lineHeight}px`,
-				height: layout.lines.length * layout.lineHeight,
+				height: (layout.visibleLines ?? layout.lines.length) * layout.lineHeight,
 			}}
 		>
 			{layout.lines.join("\n")}

@@ -1,4 +1,9 @@
-import { authorizedFetch, getAuthSnapshot, onTokenChange } from "@frontend/lib/api/client";
+import {
+	ApiError,
+	authorizedFetch,
+	getAuthSnapshot,
+	onTokenChange,
+} from "@frontend/lib/api/client";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	GEN_UI_KIT_LIMITS as LIMITS,
@@ -34,7 +39,7 @@ async function json<T>(response: Response, maxBytes: number): Promise<T> {
 		} catch {
 			// Do not display arbitrary HTML returned by an upstream proxy.
 		}
-		throw new Error(message);
+		throw new ApiError(message, response.status);
 	}
 	return JSON.parse(text) as T;
 }
@@ -209,7 +214,8 @@ export async function dismissKitRequest(narratorId: string, requestId: string): 
 }
 
 export interface KitDecisionState {
-	request: GenUiKitRequest | null | "loading" | "loadFailed" | "failed";
+	/** `denied`: this reader may not decide on builds, so there is nothing to retry. */
+	request: GenUiKitRequest | null | "loading" | "denied" | "loadFailed" | "failed";
 	busy: boolean;
 }
 
@@ -241,13 +247,16 @@ function kitDecision(key: string, narratorId: string, requestId: string) {
 			(request) => {
 				if (current() && !controller.signal.aborted) publish({ request, busy: false });
 			},
-			() => {
-				if (current() && !controller.signal.aborted)
-					publish({ request: "loadFailed", busy: false });
+			(error) => {
+				if (!current() || controller.signal.aborted) return;
+				const denied = error instanceof ApiError && error.status === 403;
+				publish({ request: denied ? "denied" : "loadFailed", busy: false });
 			},
 		);
 	};
 	const refreshOpen = (quiet: boolean) => {
+		// Another session's or request's change does not grant access.
+		if (quiet && state.request === "denied") return;
 		if (state.request && (typeof state.request === "string" || state.request.state === "pending"))
 			reload(true, quiet);
 	};

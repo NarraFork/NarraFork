@@ -60,6 +60,11 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
+import {
+	blockIndexRewritePending,
+	runBlockIndexRewriteSlice,
+	stopBlockIndexRewrite,
+} from "./block-index-rewrite";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
 	DROP_PROJECTION_SQL,
@@ -177,6 +182,8 @@ export async function stopBlockBackgroundJobs(options: {
 		...legacyBackgroundJobs.active,
 		...backgroundJobs.active,
 		...(projection.upgrade ? [projection.upgrade] : []),
+		// A rewrite step ends at its next transaction; then its worker exits.
+		stopBlockIndexRewrite(),
 	];
 	options.signal?.throwIfAborted();
 	await new Promise<void>((resolve, reject) => {
@@ -625,7 +632,8 @@ function writeReindexed(
 }
 
 /**
- * Run one slice of whichever job has work: convert first, then verify, then reindex.
+ * Run one slice of whichever job has work: convert first, then verify, then reindex, then the
+ * block index rewrite (`block-index-rewrite.ts`).
  * Returns whether a slice ran (false when all are complete or paused).
  */
 export async function runBlockJobSlice(reader: SliceReader = workerReader): Promise<boolean> {
@@ -644,9 +652,15 @@ export async function runBlockJobSlice(reader: SliceReader = workerReader): Prom
 		return true;
 	}
 	const reindex = jobState("reindex");
-	if (reindex.complete || reindex.paused) return false;
-	await reindexSlice(reader);
-	return true;
+	if (reindex.paused) return false;
+	if (!reindex.complete) {
+		await reindexSlice(reader);
+		return true;
+	}
+	// Then existing entries follow the current index text rules, once per version, on the
+	// rewrite worker's own connection (`block-index-rewrite.ts`): never on this thread.
+	if (blockIndexRewritePending()) return await runBlockIndexRewriteSlice();
+	return false;
 }
 
 /**

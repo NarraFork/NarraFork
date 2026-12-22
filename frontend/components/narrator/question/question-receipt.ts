@@ -1,5 +1,6 @@
 import { api } from "@frontend/lib/api";
 import { ApiError } from "@frontend/lib/api/client";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import type { AsyncQuestion } from "@frontend/types/narrator";
 import type { HumanAttentionItem } from "@shared/human-attention";
 
@@ -127,6 +128,14 @@ export async function checkQuestionResult(
 	userId: string,
 ): Promise<QuestionResult> {
 	try {
+		if (target.source === "permission" && REMOTE_BUILD) {
+			// Remote access does not serve the attention detail. The owner's list of waiting
+			// requests, which it does serve, also tells whether this one is still open.
+			const waiting = await bounded(api.getPendingPermissions(target.narratorId));
+			if (waiting.some((p) => p.id === target.requestId && p.toolName === "AskUserQuestion"))
+				return "failed";
+			return attempt.kind === "reflect" ? "unknown" : "revoked";
+		}
 		if (target.source === "permission") {
 			// A missing gate could be a deny, automatic reflection or ACL loss. It isn't a receipt.
 			const { item, permission, tooLarge } = await bounded(

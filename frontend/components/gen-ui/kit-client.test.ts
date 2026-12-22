@@ -601,6 +601,25 @@ describe("kit confirmation in the session queue", () => {
 		expect(calls.filter((c) => c.body)).toHaveLength(1);
 		expect(changes).toEqual([true, false]);
 	});
+	test("a reader without edit access sees a plain note, no error or retry, until access changes", async () => {
+		let denied = true;
+		await dom.dispose();
+		dom = setupGenUiDom("viewer", (url) => {
+			calls.push({ url });
+			return denied ? Response.json({ error: "Forbidden" }, { status: 403 }) : overview(current);
+		});
+		await show(item);
+		expect(document.body.textContent).toContain("genUi.kit.denied");
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+		expect(buttons()).toHaveLength(0);
+		const frame = (type: string) =>
+			act(async () => narratorWSManager.dispatchLocalFrame({ type, narratorId: "n1" }));
+		await frame("human_attention_changed");
+		expect(calls).toHaveLength(1);
+		denied = false;
+		await frame("narrator_access_changed");
+		expect(buttons()).toHaveLength(2);
+	});
 	test("workspace switches and account changes cannot reuse the pending controls", async () => {
 		await show();
 		current = { ...request, id: "another-workspace" };

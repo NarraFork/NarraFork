@@ -92,6 +92,7 @@ import {
 } from "@shared/pretext-layout/tool-detail";
 import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { sharePreviewHeight } from "@shared/share-preview";
+import { resolveToolRowStatusMark } from "@shared/tool-row-status";
 
 export type {
 	DetailCapKind,
@@ -771,7 +772,7 @@ export function earliestToolStartMs(timing: ToolTimingStamps): number | null {
 
 export interface MeasureToolCallOpts {
 	/** A confirmed asynchronous decision has a compact, read-only receipt. */
-	questionReceipt?: boolean;
+	questionReceipt?: "answered" | "dismissed" | "withdrawn";
 	/** Presentation default, separate from a reader's explicit opened preference. */
 	defaultOpened?: boolean;
 	/** Legacy layout input; viewport height no longer changes the detail cap. */
@@ -902,6 +903,7 @@ export interface MeasuredToolCall extends MeasuredElement {
 	planFeedbackRows?: number;
 	/** Shared by the static replay and its late async/Outline question content. */
 	questionFrameHeight?: number;
+	questionReceipt?: MeasureToolCallOpts["questionReceipt"];
 	/**
 	 * Measured reflection notice (present when a gate is running/resolved), else
 	 * null. Takes the permission area's place, exactly like the chunked card.
@@ -2251,8 +2253,19 @@ export function measureToolCall(
 				(preferOpen && (data.toolName === "Ask" || data.toolName === "Await")))
 		) {
 			const ask = (data.detail?.projection ?? data.detail)?.sections[0]?.body;
+			const mark = resolveToolRowStatusMark(data.status);
+			// Answered, refused or stopped in place: no form will ever mount, so the replay (or
+			// the error) keeps its own height.
+			const settled =
+				data.toolName === "AskUserQuestion" &&
+				(mark === "failed" ||
+					mark === "cancelled" ||
+					(ask?.kind === "ask" &&
+						ask.questions.some((q) => q.answer !== undefined || q.customAnswer !== undefined)));
 			if (opts.questionReceipt) {
 				questionFrameHeight = Math.max(30, typographyMetrics().line.xsBase + 6);
+			} else if (settled) {
+				questionFrameHeight = undefined;
 			} else if (data.toolName === "AskUserQuestion" && ask?.kind === "ask") {
 				// The submitted questions and context are known before the async lookup.
 				// A late authoritative copy must never drive a second measure pass.
@@ -2263,7 +2276,7 @@ export function measureToolCall(
 			} else {
 				questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
 			}
-			if (opts.committedQuestionHeight !== undefined)
+			if (questionFrameHeight && opts.committedQuestionHeight !== undefined)
 				questionFrameHeight = opts.committedQuestionHeight;
 		}
 		if (
@@ -2340,6 +2353,7 @@ export function measureToolCall(
 		questionLayout,
 		planFeedbackRows,
 		questionFrameHeight,
+		questionReceipt: opts.questionReceipt,
 		reflection,
 		reflectionTop,
 		category: data.category,

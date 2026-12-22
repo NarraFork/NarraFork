@@ -42,6 +42,8 @@ import {
 } from "../question/AsyncQuestionDetail";
 import { ProjectedQuestion } from "../question/ProjectedQuestion";
 import { QuestionLayoutContext } from "../question/transcript-question-layout";
+import { questionRowId } from "../useNarratorAsyncQuestionSlots";
+import { QUESTION_CONTEXT_LINES } from "./measure/measure-permission";
 import { QuestionEventAction } from "./QuestionEventAction";
 import {
 	decidePermissionSlot,
@@ -60,6 +62,8 @@ export { findPendingForKey, toolUseIdFromSpecKey } from "./vlist-permission-matc
 
 // Only routing fields and the confirmed outcome. Never cache a prompt, answer or grant here.
 export type ConfirmedQuestion = Pick<AsyncQuestion, "id" | "narratorId" | "toolCallId"> & {
+	visibleToolCallId?: string;
+	toolUseId?: string;
 	status: Exclude<AsyncQuestion["status"], "open">;
 };
 interface UsePermissionSlotsArgs {
@@ -303,19 +307,44 @@ export function usePermissionSlots({
 			if (host.toolName !== "AskUserQuestion") continue;
 			// A just-acknowledged question can be recycled before the inline batch refreshes.
 			// Never paint a stale editor (or the whole replay) inside its compact receipt.
+			const slot = questionHosts?.get(pk);
+			const matched =
+				slot && questionRowId(slot.question) === pk && slot.question.toolUseId === id
+					? slot
+					: undefined;
 			const confirmed = confirmedQuestion?.(pk);
-			if (confirmed && confirmed.toolCallId === pk) {
+			if (
+				confirmed &&
+				(confirmed.visibleToolCallId ?? confirmed.toolCallId) === pk &&
+				(!confirmed.toolUseId || confirmed.toolUseId === id)
+			) {
 				map.set(
 					item.spec.key,
 					<QuestionReceipt key={confirmed.id} question={{ ...confirmed, toolUseId: id }} compact />,
 				);
 				continue;
 			}
-			const slot = questionHosts?.get(pk);
 			const retry = questionFailures?.get(pk);
-			if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} />);
-			else if (slot?.question.toolCallId === pk && slot.question.toolUseId === id)
-				map.set(item.spec.key, questionNode(slot));
+			if (item.spec.opts?.questionReceipt) {
+				// A historical receipt is a single row. Never insert an entire form into
+				// that row while the live summary is being checked or has become stale.
+				if (matched && matched.question.status !== "open")
+					map.set(
+						item.spec.key,
+						<QuestionReceipt key={matched.question.id} question={matched.question} compact />,
+					);
+				else if (matched)
+					map.set(
+						item.spec.key,
+						<AsyncQuestionSummary
+							question={matched.question}
+							readOnly={asyncQuestionsReadOnly || matched.readOnly}
+							compact
+						/>,
+					);
+				else if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} compact />);
+			} else if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} />);
+			else if (matched) map.set(item.spec.key, questionNode(matched));
 		}
 		return map;
 	}, [
@@ -352,16 +381,28 @@ export function buildAsyncQuestionNode({
 				questionId={question.id}
 				toolCallId={question.toolCallId}
 				toolUseId={question.toolUseId}
+				contextLines={QUESTION_CONTEXT_LINES}
 			/>
 		</TranscriptPermissionTypography>
 	);
 }
 
-function QuestionLookupFailure({ retry }: { retry: () => void }) {
+function QuestionLookupFailure({ retry, compact }: { retry: () => void; compact?: boolean }) {
 	const { t } = useTranslation("narrator");
 	const layout = useContext(QuestionLayoutContext);
 	if (layout?.async)
 		return <ProjectedQuestion layout={layout} error={t("humanAttentionLoadError")} retry={retry} />;
+	if (compact)
+		return (
+			<Button
+				size="compact-xs"
+				variant="subtle"
+				title={t("humanAttentionLoadError")}
+				onClick={retry}
+			>
+				{t("humanAttentionRetry")}
+			</Button>
+		);
 	return (
 		<Group gap="xs" role="alert">
 			<Text size="xs">{t("humanAttentionLoadError")}</Text>

@@ -58,6 +58,7 @@ export const COMPILED_WORKER_ENTRIES = [
 	"services/git-staging-worker.ts",
 	"services/agent-runtime/model-history-worker.ts",
 	"services/narrator-prefix-snapshots-worker.ts",
+	"services/block-index-rewrite-worker.ts",
 	"services/revert-transaction-manifest-worker.ts",
 	"services/token-recalculation-worker.ts",
 ] as const;

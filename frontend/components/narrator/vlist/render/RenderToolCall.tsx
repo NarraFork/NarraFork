@@ -112,7 +112,7 @@ import { DocumentSourceStatus } from "../../content/DocumentSourceStatus";
 import { TokenFlowText } from "../../content/TokenLines";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import { TranscriptPermissionTypography } from "../../permission/permission-textarea-typography";
-import { ProjectedQuestion } from "../../question/ProjectedQuestion";
+import { ProjectedQuestion, ProjectedReceipt } from "../../question/ProjectedQuestion";
 import { QuestionLayoutContext } from "../../question/transcript-question-layout";
 import { AutoFollowScroll } from "../../scroll/AutoFollowScroll";
 import { OPTION_CONTROL_SIZE } from "../measure/measure-permission";
@@ -2745,9 +2745,11 @@ export function RenderToolCall({
 				>
 					<QuestionLayoutContext.Provider value={measured.questionLayout}>
 						{liveSlot ??
-							(effectiveOpened &&
-							measured.questionLayout?.async &&
-							detail?.disclosureTop === undefined ? (
+							(measured.questionReceipt ? (
+								<ProjectedReceipt status={measured.questionReceipt} />
+							) : effectiveOpened &&
+							  measured.questionLayout?.async &&
+							  detail?.disclosureTop === undefined ? (
 								<ProjectedQuestion layout={measured.questionLayout} />
 							) : (
 								detailBody

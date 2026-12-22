@@ -489,7 +489,10 @@ export async function projectedQuestion(
 		narratorId: "n1",
 		status: "open",
 		origin: "agent_async",
-		context: "Import the selected projects.",
+		context:
+			count > 1
+				? "Import the selected projects.\n".repeat(12).trim()
+				: "Import the selected projects.",
 		questions,
 		decidedAt: null,
 		decidedBy: null,
@@ -612,9 +615,20 @@ export async function projectedQuestion(
 				),
 			]
 				.filter(
-					(el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+					(el) =>
+						el.scrollWidth > el.clientWidth + 1 ||
+						(!el.hasAttribute("data-question-context") && el.scrollHeight > el.clientHeight + 1),
 				)
 				.map((el) => el.textContent || (el as HTMLTextAreaElement).placeholder);
+		const contextBox = frame.querySelector<HTMLElement>("[data-question-context]");
+		if (
+			count > 1 &&
+			(!contextBox ||
+				contextBox.tabIndex !== 0 ||
+				contextBox.scrollHeight <= contextBox.clientHeight ||
+				contextBox.clientHeight !== 6 * measured.questionLayout!.context!.lineHeight)
+		)
+			throw new Error(`Missing keyboard-scrollable context in ${mode}`);
 		const hasWaiting = !!frame.querySelector("[data-question-waiting]");
 		if (mode === "wrongIdentity" && !frame.querySelector('[role="alert"]'))
 			throw new Error("Missing identity error");
@@ -945,7 +959,7 @@ export async function submitLongQuestion() {
 }
 
 /** Mount the real low-LOD list. Only the API boundary and incoming WS frames are fixtures. */
-export async function exactQuestions(via: "row" | "bar") {
+export async function exactQuestions(via: "row" | "bar" | "copy") {
 	const { narratorWSManager } = await import("../../../lib/narrator-ws-manager");
 	const { ConfirmDialogProvider } = await import("../../common/ConfirmDialogProvider");
 	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
@@ -978,6 +992,7 @@ export async function exactQuestions(via: "row" | "bar") {
 		decidedAt: null,
 		decidedBy: null,
 	};
+	const visibleId = via === "copy" ? "edited-copy" : question.toolCallId;
 	const item: HumanAttentionItem = {
 		id: `question:${question.id}`,
 		kind: "async_question",
@@ -1028,7 +1043,7 @@ export async function exactQuestions(via: "row" | "bar") {
 		) as TreeMessage;
 	}
 	const messages = Array.from({ length: 24 }, (_, i) => message(i));
-	messages.push(message(24, "old-ledger"), message(25, question.toolCallId));
+	messages.push(message(24, "old-ledger"), message(25, visibleId));
 	const original = {
 		page: narratorsApi.getPretextDocumentPage,
 		manifest: narratorsApi.getPretextWindowManifest,
@@ -1088,8 +1103,17 @@ export async function exactQuestions(via: "row" | "bar") {
 				nextCursor: null,
 			};
 		return {
-			items: params.toolCallIds.includes(question.toolCallId)
-				? [{ ...current, canAct: true, questions: [], answers: null, context: null }]
+			items: params.toolCallIds.includes(visibleId)
+				? [
+						{
+							...current,
+							...(via === "copy" && { visibleToolCallId: visibleId }),
+							canAct: true,
+							questions: [],
+							answers: null,
+							context: null,
+						},
+					]
 				: [],
 			openCount: 1,
 			nextCursor: "do-not-follow",
@@ -1201,6 +1225,34 @@ export async function exactQuestions(via: "row" | "bar") {
 		const openHeight = open()!.closest<HTMLElement>("[data-nf-question-frame]")!.clientHeight;
 		if (initialHeight !== openHeight)
 			throw new Error(`late detail resized the row: ${initialHeight} → ${openHeight}`);
+		if (via === "copy") {
+			flushSync(() => choice()!.click());
+			await waitFor(
+				() =>
+					open()?.querySelector<HTMLButtonElement>("[data-question-submit]")?.disabled === false,
+				"submit enabled",
+			);
+			flushSync(() => open()!.querySelector<HTMLButtonElement>("[data-question-submit]")!.click());
+			await waitFor(
+				() => viewport.querySelector("[data-question-receipt=answered]"),
+				"copy receipt",
+			);
+			const frame = viewport
+				.querySelector<HTMLElement>("[data-question-receipt=answered]")!
+				.closest<HTMLElement>("[data-nf-question-frame]")!;
+			if (
+				frame.clientHeight >= openHeight ||
+				frame.scrollHeight > frame.clientHeight ||
+				frame.querySelector("input,textarea")
+			)
+				throw new Error("Wrong copy footprint");
+			flushSync(() => frame.querySelector("button")!.click());
+			await waitFor(
+				() => document.querySelector(".mantine-Modal-content [data-question-detail=active]"),
+				"copy detail",
+			);
+			return { answers: submissions, copy: true, openHeight, closedHeight: frame.clientHeight };
+		}
 		if (via === "bar") {
 			const frame = open()!.closest<HTMLElement>("[data-nf-question-frame]")!;
 			const used = open()!.getBoundingClientRect().height;

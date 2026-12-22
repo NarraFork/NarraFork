@@ -283,7 +283,8 @@ test("an async question's form follows the transcript; its summary's Details mod
 	expect(modal.textareas.length).toBe(1);
 	expect(modal.textareas[0]?.line).toBeCloseTo(18.6, 5);
 	expect(modal.textareas[0]?.minHeight).toBe(30);
-	expect(modal.textareas[0]?.painted).toBe(30);
+	// The background above it ends on a fractional pixel, so the painted box is 30px within rounding.
+	expect(modal.textareas[0]?.painted).toBeCloseTo(30, 3);
 	expect(errors).toEqual([]);
 }, 60_000);
 
@@ -360,6 +361,14 @@ test("L1: a long blocking question uses the transcript scroll and keeps submit r
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("an edited copy answers on the original ledger and compacts only its visible row", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.exactQuestions("copy"),
+	);
+	expect(result).toMatchObject({ copy: true, answers: ["choice"] });
+	expect(errors).toEqual([]);
+}, 25_000);
 for (const via of ["row", "bar"] as const)
 	test(`L1 exact list: late detail, history, ${via} submission and confirmed receipt`, async () => {
 		if (!page) throw new Error("no page");

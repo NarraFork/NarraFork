@@ -96,10 +96,12 @@ export function AsyncQuestionSummary({
 	question,
 	readOnly = false,
 	changed = false,
+	compact = false,
 }: {
 	question: AsyncQuestion;
 	readOnly?: boolean;
 	changed?: boolean;
+	compact?: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	const [opened, setOpened] = useState(false);
@@ -108,11 +110,11 @@ export function AsyncQuestionSummary({
 		<>
 			<Button
 				size={layout?.async ? "xs" : "compact-xs"}
-				variant={layout?.async ? "subtle" : "default"}
-				style={layout?.async ? { fontSize: 12, flexShrink: 0 } : undefined}
+				variant={layout?.async || compact ? "subtle" : "default"}
+				style={layout?.async || compact ? { fontSize: 12, flexShrink: 0 } : undefined}
 				onClick={() => setOpened(true)}
 			>
-				{t(layout?.async ? "inlineQuestion.details" : "asyncQuestionDetails")}
+				{t(layout?.async || compact ? "inlineQuestion.details" : "asyncQuestionDetails")}
 			</Button>
 			<Modal
 				opened={opened}
@@ -135,6 +137,15 @@ export function AsyncQuestionSummary({
 			</Modal>
 		</>
 	);
+	if (compact)
+		return (
+			<Group wrap="nowrap" h="100%">
+				<Text size="xs" truncate style={{ fontSize: 12, lineHeight: "18px" }}>
+					{t(readOnly ? "humanAttentionReadOnly" : inlineQuestionStateKey(question))}
+				</Text>
+				{details}
+			</Group>
+		);
 	if (layout?.async)
 		return (
 			<ProjectedQuestion
@@ -176,6 +187,8 @@ type AsyncQuestionDetailProps = {
 	outcomeOnly?: boolean;
 	assignmentVersion?: number;
 	readOnly?: boolean;
+	/** Scroll a background longer than this inside its own box (the transcript's fixed frame). */
+	contextLines?: number;
 	snapshot?: AsyncQuestionAnswerSnapshot;
 	/** Inherited events are historical even when the original actor's API is authorized. */
 	historicalOnly?: boolean;
@@ -223,6 +236,7 @@ function AsyncQuestionLiveDetail({
 	outcomeOnly,
 	assignmentVersion,
 	readOnly = false,
+	contextLines,
 	snapshot,
 	userId,
 	generation,
@@ -356,7 +370,17 @@ function AsyncQuestionLiveDetail({
 			{transcript?.async
 				? transcript.context && <QuestionText layout={transcript.context} />
 				: question.context && (
-						<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+						<Text
+							size="sm"
+							data-question-context=""
+							// Keyboard readers can only scroll a region they can focus.
+							tabIndex={contextLines ? 0 : undefined}
+							style={{
+								whiteSpace: "pre-wrap",
+								overflowWrap: "anywhere",
+								...(contextLines && { maxHeight: `${contextLines}lh`, overflowY: "auto" }),
+							}}
+						>
 							{question.context}
 						</Text>
 					)}

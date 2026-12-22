@@ -462,7 +462,7 @@ export interface ToolAskQuestion {
 export interface ToolAskDetail {
 	kind: "ask";
 	questions: ToolAskQuestion[];
-	/** Immutable background for the inline async form. */
+	/** An async question's background. Not painted here: the live form shows it above. */
 	context?: string;
 }
 
@@ -3021,12 +3021,9 @@ function classifyAsk(
 				: {}),
 		});
 	}
-	const context = readLeafText(input?.context);
-	return single("output.results", {
-		kind: "ask",
-		questions,
-		...(input?.async === true && context && { context }),
-	});
+	const context =
+		input?.async === true && typeof input.context === "string" ? input.context.trim() : "";
+	return single("output.results", { kind: "ask", questions, ...(context ? { context } : {}) });
 }
 
 /**

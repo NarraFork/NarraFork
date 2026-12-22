@@ -2128,30 +2128,6 @@ export function useNarratorWS(
 		};
 	}, [narratorId, options?.excludeTypes, subscriptionKind, callbackOwner, windowHistory]);
 
-	const sendPermissionDecision = useCallback(
-		(
-			requestId: string,
-			decision: "allow" | "deny",
-			message?: string,
-			answers?: Record<string, string>,
-			feedbackText?: string,
-			compactAfter?: boolean,
-			updatedPlan?: string,
-		): boolean => {
-			return narratorWSManager.send({
-				type: "permission_decision",
-				requestId,
-				decision,
-				message,
-				answers,
-				feedbackText,
-				compactAfter,
-				updatedPlan,
-			});
-		},
-		[],
-	);
-
 	const sendBufferMessage = useCallback((targetNarratorId: string, text: string): boolean => {
 		return narratorWSManager.send({
 			type: "buffer_message",
@@ -2177,12 +2153,11 @@ export function useNarratorWS(
 		() => ({
 			connected,
 			disconnected,
-			sendPermissionDecision,
 			sendBufferMessage,
 			cancelBuffer,
 			reconnect,
 		}),
-		[connected, disconnected, sendPermissionDecision, sendBufferMessage, cancelBuffer, reconnect],
+		[connected, disconnected, sendBufferMessage, cancelBuffer, reconnect],
 	);
 }
 

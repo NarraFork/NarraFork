@@ -219,6 +219,26 @@ browserTest(
 );
 
 browserTest(
+	"05: a pointer resting on the bar holds its question only while it is there",
+	async () => {
+		await open("case=queue");
+		await page.locator(option).wait();
+		await page.hover(`${bar} [data-question-prompt]`);
+		await page.evaluate(() => window.__sessionAttention.publish(true));
+		await page.waitForFunction(
+			(selector) => document.querySelector(selector)?.textContent?.includes("9"),
+			{},
+			items,
+		);
+		await waitForQuestion(1);
+		await page.mouse.move(1, 1);
+		await page.waitForSelector('[data-session-question="permission:gate"]', { visible: true });
+		expect(await answers()).toEqual([]);
+	},
+	10_000,
+);
+
+browserTest(
 	"06/07/12/13: inline, bar and panel share edits and lock; close keeps draft, success leaves empty panel",
 	async () => {
 		await open("case=shared&inline&outcome=hold");
@@ -429,7 +449,38 @@ browserTest(
 	10_000,
 );
 
-for (const change of ["session", "workspace", "account"] as const) {
+browserTest(
+	"11: a workspace switch leaves an answer in progress, its editor and the focus alone",
+	async () => {
+		await open("case=queue");
+		await page.locator(next).click();
+		await waitForQuestion(2);
+		await page.locator(field).fill("half an answer");
+		const editor = await page.$(field);
+		if (!editor) throw new Error("Missing answer editor");
+		await editor.focus();
+		await page.evaluate(() => window.__sessionAttention.loadInitialContext());
+		await page.evaluate(() => window.__sessionAttention.switchScope("workspace"));
+		// The switch also re-reads the list; the row must survive both.
+		await page.evaluate(() => window.__sessionAttention.publish());
+		await page.keyboard.type(", finished");
+		expect(
+			await editor.evaluate((el) => [
+				el.isConnected,
+				el === document.activeElement,
+				(el as HTMLTextAreaElement).value,
+			]),
+		).toEqual([true, true, "half an answer, finished"]);
+		await page.locator(`${bar} [data-question-submit]`).click();
+		await page.waitForFunction(() => window.__sessionAttention.answers.length === 1);
+		expect(await answers()).toEqual([
+			["review-session", "q2", { answers: { "decision-2": "half an answer, finished" } }],
+		]);
+	},
+	10_000,
+);
+
+for (const change of ["session", "account"] as const) {
 	browserTest(
 		`11: ${change} change isolates selection and draft even with repeated question ids`,
 		async () => {
