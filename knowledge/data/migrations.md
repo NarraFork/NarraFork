@@ -20,6 +20,9 @@ anchors:
   - drizzle/0290_artifact_owner_kit.sql
   - drizzle/meta/0290_snapshot.json
   - drizzle-postgres/0107_artifact_owner_kit.sql
+  - drizzle/0291_api_requests_usage_index.sql
+  - drizzle/meta/0291_snapshot.json
+  - drizzle-postgres/0108_api_requests_usage_index.sql
   - tests/db/pg-baseline-sql-order.ts
   - tests/db/pg-baseline-sql-order.test.ts
   - scripts/lib/migration-backfills.ts

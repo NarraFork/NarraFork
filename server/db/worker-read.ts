@@ -22,6 +22,7 @@ import {
 import { DbReadError, readAborted } from "../lib/db-worker/errors";
 import {
 	runReadTask,
+	runScanReadTask,
 	runShortReadTask,
 	runTrackedPooledStreamTask,
 	WorkersUnavailableError,
@@ -80,6 +81,12 @@ export interface ReadQueryOptions {
 	 * queue. Only for indexed point lookups on a hot path; `maxRows` defaults to 1.
 	 */
 	shortRead?: boolean;
+	/**
+	 * Run on the single scan reader instead of the ordinary read queue. For statistics that read
+	 * most of a table: several at once would otherwise hold every ordinary reader and time out the
+	 * reads narrators wait on. Identical concurrent statements share one execution.
+	 */
+	scan?: boolean;
 	executionPolicy?: "compatible" | "worker-required";
 	/** Static diagnostic label only; never include bound values or other user content. */
 	diagnosticSource?: string;
@@ -228,8 +235,12 @@ async function runCompiledRead<T>(
 		});
 		return params;
 	});
-	const result =
-		options.shortRead && params.kind === "selectRows"
+	const result = options.scan
+		? await runScanReadTask<SelectRowsResult>(identity.path, params, {
+				...execution,
+				dedupeKey: JSON.stringify([params.sql, params.params, params.maxRows]),
+			})
+		: options.shortRead && params.kind === "selectRows"
 			? await runShortReadTask(identity.path, params, execution)
 			: await runReadTask<SelectRowsResult>(identity.path, params, execution);
 	if (!result.rows.length)
