@@ -21,6 +21,7 @@ import { assetUrl } from "@frontend/lib/base-path";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { normalizeOutlinePanelState, type OutlinePanelState } from "@frontend/lib/outline-panel";
 import { teamSessionHref } from "@frontend/lib/team-session-link";
+import { isCanvasId, isCanvasNarratorId } from "@shared/canvas";
 import { z } from "zod";
 import type { NarratorToolPanelType } from "../narrator/dock/dock-panel-types";
 import { isNarratorToolPanelType } from "../narrator/dock/dock-panel-types";
@@ -66,13 +67,32 @@ const previewToolId = (limit: number) =>
 				/^[A-Za-z0-9._:+|=~/-]+$/.test(id) &&
 				id.split("/").every(safeSegment),
 		);
-// Strip everything except identity, even if the opener passes a whole preview target.
-export const previewWindowSchema = z.object({
+// A link may have only an artifact ID. A supplied row is always a complete, bounded
+// triple, never a partial selector that could widen the tool-detail lookup.
+const canvasId = z.string().refine(isCanvasId);
+const conversation = z.string().refine(isCanvasNarratorId);
+export const previewNarratorId = contextIdSchema.refine(safeSegment);
+const previewIdentitySchema = z.object({
 	panelType: z.literal("ui-preview"),
-	narratorId: contextIdSchema.refine(safeSegment),
+	canvasId: canvasId.optional(),
+	narratorId: previewNarratorId,
 	toolUseId: previewToolId(200),
 	toolCallId: previewToolId(128), // The tool-detail selector has the tighter limit.
+	conversationId: conversation.optional(),
+	targetNarratorId: conversation.optional(),
+	requestId: canvasId.optional(),
+	assignmentVersion: z.number().int().positive().optional(),
 });
+export const previewWindowSchema = previewIdentitySchema
+	.or(
+		previewIdentitySchema.extend({
+			canvasId,
+			narratorId: z.undefined().optional(),
+			toolUseId: z.undefined().optional(),
+			toolCallId: z.undefined().optional(),
+		}),
+	)
+	.refine((view) => (view.requestId === undefined) === (view.assignmentVersion === undefined));
 export type PreviewWindowDescriptor = z.infer<typeof previewWindowSchema>;
 
 const pluginWindowHostContextSchema = z
@@ -391,8 +411,6 @@ export function openPanelInWindow(rawParams: unknown): boolean {
 /** Non-i18n fallback title; the window replaces it with the live localized one. */
 export function panelWindowTitle(descriptor: PanelWindowDescriptor): string {
 	switch (descriptor.panelType) {
-		case "ui-preview":
-			return "GenUI";
 		case "narrator-tool":
 			return PANEL_DEFAULT_TITLE[descriptor.toolType] ?? "Panel";
 		case "file":

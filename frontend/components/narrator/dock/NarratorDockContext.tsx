@@ -65,7 +65,7 @@ import {
 	type TeamPanelPlacementKind,
 	WIDE_TOOL_PANEL_TYPES,
 } from "../panels/tool-placement";
-import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
+import { normalizeUiPreviewPanelParams, updateUiPreviewView } from "../panels/ui-preview";
 import {
 	dockPanelId,
 	fileDockPanelId,
@@ -200,9 +200,12 @@ export interface NarratorDockContextValue {
 	 * one panel per path, keyed by a hash of the path (see `fileDockPanelId`).
 	 */
 	openFilePanel?: (filePath: string, fileName?: string, options?: FileOpenOptions) => void;
+	/** Workspace overlays may own focus independently of the hidden Dockview grid. */
+	ownsCanvasFocus?: () => boolean;
+	focusCanvasConversation?: () => void;
 	/** Source may be a child; the dock, not the caller, supplies the owning host. */
 	openUiPreviewPanel?: (
-		identity: Pick<UiPreviewPanelParams, "narratorId" | "toolUseId" | "toolCallId">,
+		identity: Omit<UiPreviewPanelParams, "panelType" | "hostNarratorId">,
 	) => boolean;
 	/** Selection metadata only; never copy an unsaved buffer into a saved-file reference. */
 	fileReferenceSelection?: FileReferenceEditorSelection | null;
@@ -669,8 +672,10 @@ export function NarratorDockProvider({
 			if (!params) return false;
 			const id = uiPreviewPanelId(params);
 			const existing = api.getPanel(id);
-			if (existing) existing.api.setActive();
-			else
+			if (existing) {
+				updateUiPreviewView(existing, params);
+				existing.api.setActive();
+			} else
 				addSecondaryPanel(
 					api,
 					{

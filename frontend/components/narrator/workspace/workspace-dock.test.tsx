@@ -956,13 +956,20 @@ describe("real workspace Dockview resource lifecycle", () => {
 		const panel = requiredPanel(id);
 		const params = { panelType: "ui-preview", hostNarratorId: "n0", ...preview };
 		expect(panel.params).toEqual(params);
-		expect(panel.api.title).toBe("GenUI");
+		expect(panel.api.title).toBe("Canvas");
 		expect(store.getTemporaryPanelIds().size).toBe(3);
 		expect(Object.keys(serializedLayout().panels).sort()).toEqual(["n0", "n1"]);
 		await change(() => store.openUiPreviewPanel("n0", preview));
 		expect(api.activePanel).toBe(panel);
 		expect(store.isActivePreview(id)).toBe(true);
 		expect(store.getSnapshot("n0").openToolTypes.size).toBe(0);
+		const view = { conversationId: "n0", targetNarratorId: "child" };
+		await change(() => store.openUiPreviewPanel("n0", { ...preview, ...view }));
+		expect(api.activePanel).toBe(panel);
+		expect(panel.params).toMatchObject(view);
+		await change(() => store.openUiPreviewPanel("n0", preview));
+		expect(panel.params?.targetNarratorId).toBeUndefined();
+		expect(panel.params?.conversationId).toBeUndefined();
 
 		// A native drop pins the existing instance. Only identifiers survive persistence.
 		await change(() => panel.api.moveTo({ group: requiredPanel("n1").group, position: "center" }));
@@ -974,7 +981,7 @@ describe("real workspace Dockview resource lifecycle", () => {
 		});
 		const saved = serializedLayout();
 		expect(saved.panels[id].params).toEqual(params);
-		expect(saved.panels[id].title).toBe("GenUI");
+		expect(saved.panels[id].title).toBe("Canvas");
 		expect(saved.panels[id].tabComponent).toBe("workspace-resource");
 		expect(saved.panels[id].renderer).toBe("always");
 		expect(JSON.stringify(saved)).not.toContain("private");
@@ -990,6 +997,73 @@ describe("real workspace Dockview resource lifecycle", () => {
 		expect(api.getPanel(id)).toBeUndefined();
 		expect(store.getTemporaryPanelIds()).toEqual(new Set([previewId("n1")]));
 		expect(api.panels).toHaveLength(2);
+	});
+
+	test("one canvas follows explicit host changes and restores without reviving old assignment routing", async () => {
+		await mountWorkspace();
+		const canvasId = "published";
+		const source = { ...preview, canvasId };
+		const route = {
+			conversationId: "n0",
+			targetNarratorId: "child",
+			requestId: "pick",
+			assignmentVersion: 2,
+		};
+		await change(() => store.openUiPreviewPanel("n0", { ...source, ...route }, "n0"));
+		const id = uiPreviewPanelId({ panelType: "ui-preview", hostNarratorId: "n0", ...source });
+		const panel = requiredPanel(id);
+		expect(panel.params).toMatchObject(route);
+		await change(() => store.openUiPreviewPanel("n1", { canvasId, conversationId: "n1" }, "n1"));
+		expect(api.activePanel).toBe(panel);
+		expect(store.getTemporaryPanelIds().size).toBe(1);
+		expect(store.captureTemporaryResources()[0].origin).toMatchObject({
+			hostNarratorId: "n1",
+			sourcePanelId: "n1",
+		});
+		for (const key of [
+			"requestId",
+			"assignmentVersion",
+			"targetNarratorId",
+			"toolUseId",
+			"toolCallId",
+			"narratorId",
+		])
+			expect(panel.params?.[key]).toBeUndefined();
+		await change(() => panel.api.moveTo({ group: requiredPanel("n0").group, position: "center" }));
+		const saved = serializedLayout();
+		expect(saved.panels[id].params).toEqual({
+			panelType: "ui-preview",
+			hostNarratorId: "n1",
+			canvasId,
+			conversationId: "n1",
+		});
+		await change(() => api.fromJSON(saved));
+		const restored = requiredPanel(id);
+		const next = { ...source, toolUseId: "next", toolCallId: "second", narratorId: "other" };
+		await change(() => store.openUiPreviewPanel("n1", next));
+		expect(api.activePanel).toBe(restored);
+		expect(api.panels).toHaveLength(3);
+		expect(restored.params).toMatchObject(next);
+	});
+
+	test("Director's live primary, not the hidden grid or a covered child, owns canvas focus", async () => {
+		await mountWorkspace();
+		await change(() => requiredPanel("n1").api.setActive());
+		expect(store.ownsCanvasFocus("n0")).toBe(false);
+		await change(() => store.setDirectorActive(true));
+		expect(store.ownsCanvasFocus("n0")).toBe(true);
+		await change(() => store.openSubagentPanel("n0", "child"));
+		const child = workspaceSubagentPanelId("n0", "child");
+		expect(store.ownsCanvasFocus("n0")).toBe(false);
+		expect(store.ownsCanvasFocus(child)).toBe(true);
+		await change(() => store.openUiPreviewPanel("n0", preview, child));
+		expect(store.ownsCanvasFocus(child)).toBe(false);
+		await change(() => store.focusCanvasConversation(child));
+		expect(store.ownsCanvasFocus(child)).toBe(true);
+		await change(() => store.focusCanvasConversation("n0"));
+		expect(store.getDirectorActive()).toBe(true);
+		expect(store.ownsCanvasFocus(child)).toBe(false);
+		expect(store.ownsCanvasFocus("n0")).toBe(true);
 	});
 
 	test("file identity distinguishes device, child narrator and tool execution without duplicating a repeat", async () => {

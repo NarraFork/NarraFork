@@ -1,11 +1,12 @@
-import { authorizedFetch } from "@frontend/lib/api/client";
-import { UI_MARKUP_LIMITS, UI_STATE_NAME } from "@shared/gen-ui-markup";
-import type {
-	GenUiRequestDetail,
-	GenUiRequestReceipt,
-	GenUiRequestSubmission,
+import { ApiError, authorizedFetch, request } from "@frontend/lib/api/client";
+import { type CanvasRef, isCanvasRef } from "@shared/canvas";
+import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
+import {
+	type GenUiRequestDetail,
+	type GenUiRequestReceipt,
+	type GenUiRequestSubmission,
+	readGenUiRequestFields,
 } from "@shared/gen-ui-request";
-import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 import { boundedText, type GenUiFormAnswer } from "./kit-client";
 
 export type RequestIdentity = Pick<GenUiRequestDetail, "narratorId" | "requestId" | "toolCallId">;
@@ -15,15 +16,6 @@ export class InvalidAnswer extends Error {}
 
 const present = (value: unknown): value is string =>
 	typeof value === "string" && !!value.trim() && value.trim() === value;
-
-function isField(value: unknown) {
-	return (
-		value === null ||
-		typeof value === "boolean" ||
-		Number.isFinite(value) ||
-		(typeof value === "string" && value.length <= 2000)
-	);
-}
 
 /** Unlike legacy chat and wait forms, a durable answer must not be trimmed to fit. */
 export function readRequestAnswer({
@@ -35,44 +27,9 @@ export function readRequestAnswer({
 	fields?: unknown;
 	message?: unknown;
 }): GenUiFormAnswer | null {
-	if (
-		typeof value !== "string" ||
-		!value.trim() ||
-		typeof message !== "string" ||
-		message.length > 2000 ||
-		!fields ||
-		typeof fields !== "object" ||
-		Array.isArray(fields)
-	)
-		return null;
-	const prototype = Object.getPrototypeOf(fields);
-	if (prototype !== null && prototype !== Object.prototype) return null;
-	const names = Object.keys(fields);
-	if (names.length < 1 || names.length > 200) return null;
-	// Keep the serialized order stable when the same answer is retried from another frame.
-	const output: Record<string, unknown> = {};
-	const encoder = new TextEncoder();
-	let room = QUESTION_ANSWER_MAX_BYTES;
-	for (const name of names.sort()) {
-		if (
-			!UI_STATE_NAME.test(name) ||
-			name.startsWith("__nf") ||
-			name === "prototype" ||
-			Object.hasOwn(Object.prototype, name)
-		)
-			return null;
-		const field = (fields as Record<string, unknown>)[name];
-		if (Array.isArray(field) ? field.length > 200 || !field.every(isField) : !isField(field))
-			return null;
-		room -= encoder.encode(JSON.stringify(field)).length;
-		if (room < 0) return null;
-		output[name] = field;
-	}
-	if (
-		encoder.encode(JSON.stringify({ fields: output, message })).length > QUESTION_ANSWER_MAX_BYTES
-	)
-		return null;
-	return { status: "submitted", fields: output, message };
+	if (typeof value !== "string" || !value.trim() || typeof message !== "string") return null;
+	const output = readGenUiRequestFields(fields, message);
+	return output ? { status: "submitted", fields: output, message } : null;
 }
 
 async function requestJson(
@@ -96,7 +53,7 @@ async function requestJson(
 		void response.body?.cancel().catch(() => {});
 		if (answer && [400, 413, 422].includes(response.status)) throw new InvalidAnswer();
 		if ([401, 403, 404, 410].includes(response.status)) throw new RequestUnavailable();
-		if (!answer && response.status === 409) throw new RequestChanged();
+		if (response.status === 409 && (!answer || answer.contentVersion)) throw new RequestChanged();
 		throw new Error("Request failed");
 	}
 	const text = await boundedText(response, answer ? 8 * 1024 : 128 * 1024);
@@ -104,13 +61,54 @@ async function requestJson(
 	return JSON.parse(text);
 }
 
+export function matchesCanvas(ref: CanvasRef, detail: GenUiRequestDetail) {
+	const { canvas } = detail;
+	if (!canvas) return false;
+	// A later show may provide a new authorized tool row for this same resource.
+	return ref.canvasId !== undefined
+		? canvas.canvasId === ref.canvasId
+		: canvas.narratorId === ref.narratorId &&
+				canvas.toolUseId === ref.toolUseId &&
+				canvas.toolCallId === ref.toolCallId;
+}
+
+export async function loadCanvasRequest(ref: CanvasRef, signal: AbortSignal) {
+	const query = new URLSearchParams(
+		ref.canvasId
+			? { canvasId: ref.canvasId }
+			: { toolUseId: ref.toolUseId, toolCallId: ref.toolCallId },
+	);
+	const { request: detail } = await request<{ request: GenUiRequestDetail | null }>(
+		`/narrators/${encodeURIComponent(ref.narratorId)}/gen-ui/canvas-request?${query}`,
+		{ signal, cache: "no-store", redirect: "error", maxResponseBytes: 128 * 1024 },
+	).catch((error) => {
+		if (error instanceof ApiError && error.status === 409) throw new RequestChanged();
+		throw error;
+	});
+	if (detail === null) return null;
+	assertRequestDetail(detail);
+	if (detail.status !== "open" || !matchesCanvas(ref, detail)) throw new RequestUnavailable();
+	return detail;
+}
+
 export async function loadRequest(identity: RequestIdentity, signal: AbortSignal) {
 	const detail: GenUiRequestDetail = await requestJson(identity, signal);
+	assertRequestDetail(detail);
 	if (
-		!detail ||
 		detail.narratorId !== identity.narratorId ||
 		detail.requestId !== identity.requestId ||
-		detail.toolCallId !== identity.toolCallId ||
+		detail.toolCallId !== identity.toolCallId
+	)
+		throw new RequestUnavailable();
+	return detail;
+}
+
+export function assertRequestDetail(detail: GenUiRequestDetail) {
+	if (
+		!detail ||
+		!present(detail.narratorId) ||
+		!present(detail.requestId) ||
+		!present(detail.toolCallId) ||
 		!present(detail.toolUseId) ||
 		typeof detail.title !== "string" ||
 		!detail.title.trim() ||
@@ -123,9 +121,11 @@ export async function loadRequest(identity: RequestIdentity, signal: AbortSignal
 		throw new RequestUnavailable();
 	if (detail.status === "open") {
 		if (
-			typeof detail.source !== "string" ||
-			!detail.source.trim() ||
-			detail.source.length > UI_MARKUP_LIMITS.sourceChars ||
+			(detail.canvas !== undefined
+				? !isCanvasRef(detail.canvas) || detail.source !== undefined
+				: typeof detail.source !== "string" ||
+					!detail.source.trim() ||
+					detail.source.length > UI_MARKUP_LIMITS.sourceChars) ||
 			detail.submissionId !== null ||
 			detail.answerMessageId !== null ||
 			detail.decidedAt !== null
@@ -138,7 +138,6 @@ export async function loadRequest(identity: RequestIdentity, signal: AbortSignal
 			(!present(detail.answerMessageId) || !present(detail.decidedAt)))
 	)
 		throw new RequestUnavailable();
-	return detail;
 }
 
 /** The POST receipt is bound to the submission. GET also names both versions. */
@@ -171,7 +170,12 @@ export async function submitRequest(
 		)
 			return receipt;
 	} catch (error) {
-		if (error instanceof InvalidAnswer || error instanceof RequestUnavailable) throw error;
+		if (
+			error instanceof InvalidAnswer ||
+			error instanceof RequestUnavailable ||
+			error instanceof RequestChanged
+		)
+			throw error;
 	}
 	// A lost or malformed response does not establish whether the write succeeded.
 	return null;

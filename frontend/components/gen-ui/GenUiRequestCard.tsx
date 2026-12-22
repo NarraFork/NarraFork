@@ -5,6 +5,7 @@ import { GEN_UI_INLINE_HEIGHTS, readGenUiInlineSize } from "@shared/gen-ui-tool-
 import { IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { CanvasRequestButton } from "../narrator/question/CanvasRequestButton";
 import { InlineRender } from "./InlineRender";
 import { previewDraftKey, type PreviewTarget } from "./preview-target";
 import { usePreview } from "./PreviewHost";
@@ -41,7 +42,7 @@ function RequestPreviewButtons({ detail }: { detail: GenUiRequestDetail }) {
 			{preview.open && (
 				<ActionIcon
 					size="sm"
-					variant="subtle"
+					variant="default"
 					aria-label={t("genUi.expand")}
 					title={t("genUi.expand")}
 					onClick={preview.open}
@@ -114,6 +115,29 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 				)}
 			</Text>
 		);
+	// Canvas owns the interaction. Never mount a second form or a local skip/submit action.
+	if (detail?.canvas)
+		return (
+			<Stack gap="xs" p="xs" align="flex-start" miw={0}>
+				<Text
+					size="sm"
+					fw="var(--mantine-font-weight-bold)"
+					maw="100%"
+					truncate
+					title={detail.title}
+				>
+					{detail.title}
+				</Text>
+				<CanvasRequestButton
+					canvas={detail.canvas}
+					conversationId={detail.narratorId}
+					requestId={detail.requestId}
+					assignmentVersion={detail.assignmentVersion}
+					label={detail.title}
+					primary
+				/>
+			</Stack>
+		);
 	const draftKey =
 		detail &&
 		JSON.stringify([
@@ -147,7 +171,7 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 									<ActionIcon
 										data-request-actions
 										aria-label={t("moreActions")}
-										variant="subtle"
+										variant="default"
 										size="sm"
 										color="gray"
 										disabled={busy}
@@ -177,7 +201,7 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 					</Box>
 				)}
 				{detail && (
-					<Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+					<Text size="xs" style={{ flexShrink: 0 }}>
 						{t("genUi.request.visible")}
 					</Text>
 				)}
@@ -187,7 +211,7 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 							{t(error === "formFailed" ? "genUi.formFailed" : `genUi.request.${error}`)}
 						</Text>
 						{(error === "unavailable" || error === "loadFailed") && (
-							<Button size="compact-xs" variant="light" onClick={reload}>
+							<Button size="compact-xs" variant="default" onClick={reload}>
 								{t("genUi.request.retry")}
 							</Button>
 						)}

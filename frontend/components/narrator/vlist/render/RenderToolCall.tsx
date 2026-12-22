@@ -96,6 +96,7 @@ import "../vlist-markdown.css";
 import { useShikiTokens } from "@frontend/hooks/useShikiTokens";
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
 import { resolveToolCallTiming } from "@shared/tool-display-duration";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { CopyButton } from "../../../common/CopyButton";
 import {
 	QUOTE_FILE_ATTR,
@@ -621,7 +622,7 @@ function ToolHeaderRow({
 					flexShrink: 0,
 				}}
 			>
-				{toolName}
+				{toolDisplayName(toolName)}
 			</span>
 			<span
 				style={{
@@ -2181,6 +2182,7 @@ export function RenderToolBody({
 		) : (
 			<GenUICard
 				narratorId={narratorId}
+				canvasId={model.canvasId}
 				file={model.file}
 				toolCallId={model.toolCallId}
 				request={
@@ -2211,6 +2213,7 @@ export function RenderToolBody({
 				}
 				kit={model.kit}
 				appShownAt={model.appShownAt}
+				display={model.display}
 				height={height}
 			/>
 		);
@@ -2743,7 +2746,7 @@ export function RenderToolCall({
 		measured.contentRole === "auxiliary"
 			? {}
 			: {
-					[QUOTE_TOOL_ATTR]: measured.toolName,
+					[QUOTE_TOOL_ATTR]: toolDisplayName(measured.toolName),
 					[QUOTE_TOOL_SUMMARY_ATTR]: measured.summary,
 					...(quoteFile ? { [QUOTE_FILE_ATTR]: quoteFile } : {}),
 					...(measured.toolUseId ? { [QUOTE_TOOL_ID_ATTR]: measured.toolUseId } : {}),

@@ -88,6 +88,8 @@
 		"questions": "提问",
 		"review": "评审",
 		"permission": "授权",
+		"handleCanvas": "在画布中处理",
+		"remoteCanvas": "请在完整版中打开画布。",
 		"other": "其他会话",
 		"details": "明细",
 		"collapse": "收起",

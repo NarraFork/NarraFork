@@ -28,6 +28,33 @@ describe("GenUI file preview classification", () => {
 			expect(measureToolBody(body, 360).height).toBe(88);
 		});
 	}
+	test("only a trusted result can promote a display into a stable canvas", () => {
+		const classify = (inputJson: object, metadata?: object) =>
+			classifyToolDetail({
+				toolName: "GenUI",
+				category: "generic",
+				status: "success",
+				toolUseId: fileReference.toolUseId,
+				toolCallId: fileReference.toolCallId,
+				inputJson,
+				metadata,
+			})?.sections[0]?.body;
+		const file = { ...fileReference, canvasId: "published" };
+		for (const action of ["render", "show"]) {
+			const input = { action, path: "demo", canvasId: "forged" };
+			expect(classify(input, { genUi: file })).toMatchObject({
+				kind: "gen-ui",
+				canvasId: "published",
+				file,
+			});
+			expect(classify(input, { genUi: fileReference })).not.toHaveProperty("canvasId");
+		}
+		const input = { action: "render", source: "<Text>Demo</Text>", canvasId: "forged" };
+		expect(classify(input)).not.toHaveProperty("canvasId");
+		expect(
+			classify(input, { genUiInline: { version: 1, kit: "builtin", canvasId: "published" } }),
+		).toMatchObject({ canvasId: "published" });
+	});
 	test("a COW card selects its visible row without rewriting the stored file reference", () => {
 		const result = classifyToolDetail({
 			toolName: "GenUI",
@@ -172,6 +199,39 @@ describe("GenUI file preview classification", () => {
 		})?.sections[0].body;
 		expect(created).not.toHaveProperty("appShownAt");
 		expect(created).not.toHaveProperty("contentPx");
+	});
+	for (const display of ["link", "panel", "inline"] as const) {
+		test(`host show(${display}) overrides untrusted input and reserves the actual row height`, () => {
+			const shownAt = "2026-10-16T19:00:00.000Z";
+			const body = classifyToolDetail({
+				toolName: "GenUI",
+				toolUseId: fileReference.toolUseId,
+				toolCallId: "visible-copy",
+				category: "generic",
+				status: "success",
+				inputJson: { action: "show", path: "demo", display: "inline" },
+				metadata: { genUi: fileReference, genUiShow: { version: 1, shownAt, display, size: "lg" } },
+			})?.sections[0].body;
+			expect(body).toMatchObject({
+				kind: "gen-ui",
+				display,
+				appShownAt: shownAt,
+				file: { toolCallId: "visible-copy" },
+			});
+			if (!body) throw new Error("Missing show receipt");
+			expect(measureToolBody(body, 360).height).toBe(display === "inline" ? 580 : 28);
+		});
+	}
+	test("legacy render(path) still runs inline after the live stream ends", () => {
+		const body = classifyToolDetail({
+			toolName: "GenUI",
+			toolUseId: "use",
+			toolCallId: "call",
+			category: "generic",
+			status: "success",
+			inputJson: { action: "render", path: "demo" },
+		})?.sections[0].body;
+		expect(body).toMatchObject({ kind: "gen-ui", display: "inline", contentPx: 400 });
 	});
 	test("public summaries never carry a private file reference", () => {
 		const result = classifyToolDetail({

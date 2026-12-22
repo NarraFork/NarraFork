@@ -406,6 +406,15 @@ function WorkspaceOutlineDockPanel(props: IDockviewPanelProps<WorkspaceOutlinePa
 	return <WorkspaceOutlineResourcePanel {...props} />;
 }
 
+function WorkspaceUiPreviewPanel(props: Parameters<typeof UiPreviewDockPanel>[0]) {
+	const dockValue = useWorkspaceNarratorDockValue(props.params.hostNarratorId, props.api.id);
+	return (
+		<NarratorDockContext.Provider value={dockValue}>
+			<UiPreviewDockPanel {...props} />
+		</NarratorDockContext.Provider>
+	);
+}
+
 function WorkspaceOutlineResourcePanel(props: IDockviewPanelProps<WorkspaceOutlinePanelParams>) {
 	const host = (props.params as { hostNarratorId: string }).hostNarratorId;
 	const dockValue = useWorkspaceNarratorDockValue(host, props.api.id);
@@ -483,7 +492,7 @@ export const workspacePanelComponents = {
 	[PANEL_COMPONENT.subagent]: withResourceFrame(SubagentDockPanel),
 	[PANEL_COMPONENT.file]: withResourceFrame(WorkspaceFileDockPanel),
 	[PANEL_COMPONENT.knowledge]: withResourceFrame(WorkspaceKnowledgeDockPanel),
-	[PANEL_COMPONENT.uiPreview]: withResourceFrame(UiPreviewDockPanel),
+	[PANEL_COMPONENT.uiPreview]: withResourceFrame(WorkspaceUiPreviewPanel),
 	[PANEL_COMPONENT.outline]: withResourceFrame(WorkspaceOutlineDockPanel),
 	[PANEL_COMPONENT.plugin]: withResourceFrame(WorkspacePluginDockPanel),
 	// dockview panel registry is heterogeneous

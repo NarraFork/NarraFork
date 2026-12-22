@@ -20,6 +20,7 @@ import type { FileSelection } from "@shared/file-reference";
 import { localFileDirectory } from "@shared/markdown-file-path";
 import type { OutlinePanelState } from "../../../lib/outline-panel";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
+import type { PreviewWindowDescriptor } from "../../window/panel-window";
 import type { TerminalLeafConfig, WebviewLeafConfig } from "../split-tree";
 import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-edit-reference";
 
@@ -106,18 +107,17 @@ export interface NarratorBoundPanelParams {
 }
 
 /** `narratorId` identifies the source row, not necessarily its layout host. */
-export interface UiPreviewPanelParams {
-	panelType: "ui-preview";
+export type UiPreviewPanelParams = PreviewWindowDescriptor & {
 	hostNarratorId: string;
-	narratorId: string;
-	toolUseId: string;
-	toolCallId: string;
-}
+};
 
-/** Provider ids may themselves contain separators; encode each field before joining. */
+/** Artifacts are unique across the dock. Keep old host/row keys for legacy layouts. */
 export function uiPreviewPanelId(params: UiPreviewPanelParams): string {
-	const parts = [params.hostNarratorId, params.narratorId, params.toolUseId, params.toolCallId];
-	return `ndock-ui-preview-${parts.map(encodeURIComponent).join(":")}`;
+	if (params.narratorId !== undefined && params.canvasId === undefined) {
+		const parts = [params.hostNarratorId, params.narratorId, params.toolUseId, params.toolCallId];
+		return `ndock-ui-preview-${parts.map(encodeURIComponent).join(":")}`;
+	}
+	return `ndock-ui-preview-${params.canvasId}`;
 }
 
 /** Params carried by a multi-instance subagent session panel. */
@@ -405,7 +405,7 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	filetree: "Files",
 	subagent: "Subagent",
 	file: "File",
-	"ui-preview": "GenUI",
+	"ui-preview": "Canvas",
 	knowledge: "Knowledge",
 	outline: "Outline",
 	"team-attention": "Needs you",

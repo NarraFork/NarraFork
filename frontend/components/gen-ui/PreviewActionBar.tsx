@@ -93,7 +93,7 @@ export function PreviewActionBar({
 					{t("genUi.promptSend")}
 				</Button>
 			)}
-			<Button data-preview-cancel size="compact-xs" variant="subtle" onClick={onDone}>
+			<Button data-preview-cancel size="compact-xs" variant="default" onClick={onDone}>
 				{t("genUi.cancel")}
 			</Button>
 		</Group>
