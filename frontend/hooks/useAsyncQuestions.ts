@@ -11,6 +11,12 @@ import { api } from "../lib/api";
 
 export const asyncQuestionsQueryKey = (narratorId: string) => ["async-questions", narratorId];
 export const globalQuestionsQueryKey = ["async-questions", "all"];
+export const asyncQuestionDetailKey = (
+	narratorId: string,
+	questionId: string,
+	userId: string,
+	generation: number,
+) => ["async-question-detail", narratorId, questionId, userId, generation] as const;
 
 /** Decisions from either surface must refresh both the inline form and global inbox. */
 export function invalidateAsyncQuestionQueries(queryClient: QueryClient, narratorId: string) {

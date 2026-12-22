@@ -71,20 +71,19 @@ function retainListener(client: QueryClient) {
 	};
 }
 
+/** Invalidation alone keeps the last successful pages visible during a failed account switch. */
+export function useAttentionAuth() {
+	return useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+}
+
 /** A session owns its cursor: filtering a page of the global inbox would miss older questions. */
-export function useHumanAttention(session?: {
-	narratorId: string;
-	generation: number;
-	userId: string;
-	enabled: boolean;
-}) {
+export function useHumanAttention(session?: { narratorId: string; enabled: boolean }) {
 	const client = useQueryClient();
+	const auth = useAttentionAuth();
 	useEffect(() => retainListener(client), [client]);
 	return useInfiniteQuery({
-		queryKey: session
-			? [...humanAttentionListKey, session.narratorId, session.userId, session.generation]
-			: humanAttentionListKey,
-		enabled: session?.enabled ?? true,
+		queryKey: [...humanAttentionListKey, session?.narratorId ?? null, auth.userId, auth.generation],
+		enabled: !!auth.userId && (session?.enabled ?? true),
 		queryFn: ({ pageParam, signal }) =>
 			api.getHumanAttention(
 				{
@@ -103,7 +102,7 @@ export function useHumanAttention(session?: {
 
 export function useHumanAttentionDetail(id: string) {
 	const client = useQueryClient();
-	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+	const auth = useAttentionAuth();
 	const query = useQuery({
 		queryKey: [...humanAttentionDetailKey(id), auth.userId, auth.generation],
 		queryFn: ({ signal }) => api.getHumanAttentionDetail(id, signal),

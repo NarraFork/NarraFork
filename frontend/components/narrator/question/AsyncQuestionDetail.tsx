@@ -1,4 +1,8 @@
-import { invalidateAsyncQuestionQueries } from "@frontend/hooks/useAsyncQuestions";
+import {
+	asyncQuestionDetailKey,
+	invalidateAsyncQuestionQueries,
+} from "@frontend/hooks/useAsyncQuestions";
+import { useAttentionAuth } from "@frontend/hooks/useHumanAttention";
 import { api } from "@frontend/lib/api";
 import { readSession, removeSession, writeSession } from "@frontend/lib/session-store";
 import type { AsyncQuestion } from "@frontend/types/narrator";
@@ -7,7 +11,7 @@ import type { SideCarBody } from "@shared/sidecar-body";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AskUserQuestionBanner } from "./AskUserQuestionBanner";
+import { askDraftKey, AskUserQuestionBanner } from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
 
 export type AsyncQuestionAnswerSnapshot = Extract<SideCarBody, { kind: "asyncQuestionAnswers" }>;
@@ -22,10 +26,8 @@ export function AsyncQuestionHistoricalSnapshot({
 	return (
 		<Stack gap="sm" data-question-historical-snapshot={snapshot.questionId}>
 			<Badge color="gray">{t("asyncQuestionHistoricalSnapshot")}</Badge>
-			<Text size="xs" c="dimmed">
-				{t("asyncQuestionHistoricalFallback")}
-			</Text>
-			<Text size="xs" c="dimmed">
+			<Text size="xs">{t("asyncQuestionHistoricalFallback")}</Text>
+			<Text size="xs">
 				{snapshot.questionId} · {snapshot.createdAt}
 			</Text>
 			<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -44,9 +46,7 @@ export function AsyncQuestionHistoricalSnapshot({
 							{option.description ? ` — ${option.description}` : ""}
 						</Text>
 					))}
-					<Text size="xs" c="dimmed">
-						{t("asyncQuestionHistoricalAnswer")}
-					</Text>
+					<Text size="xs">{t("asyncQuestionHistoricalAnswer")}</Text>
 					<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.answer}</Text>
 					{item.notes && (
 						<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.notes}</Text>
@@ -56,9 +56,7 @@ export function AsyncQuestionHistoricalSnapshot({
 			{snapshot.outcome === "dismissed" && <Text>{t("asyncQuestionState_dismissed")}</Text>}
 			{snapshot.supplement && (
 				<Stack gap="xs">
-					<Text size="xs" c="dimmed">
-						{t("asyncQuestionSupplement")}
-					</Text>
+					<Text size="xs">{t("asyncQuestionSupplement")}</Text>
 					<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
 						{snapshot.supplement}
 					</Text>
@@ -97,18 +95,17 @@ export function AsyncQuestionSummary({
 				)}
 			</Group>
 			<Text size="sm">{question.questions.map((item) => item.header).join(" · ")}</Text>
-			<Text size="xs" c="dimmed">
-				{question.context || t("asyncQuestionContextUnknown")}
-			</Text>
+			<Text size="xs">{question.context || t("asyncQuestionContextUnknown")}</Text>
 			{question.resolution && <Text size="sm">{question.resolution.note}</Text>}
 			{question.withdrawReason && <Text size="sm">{question.withdrawReason}</Text>}
-			<Button size="compact-xs" variant="subtle" onClick={() => setOpened(true)}>
+			<Button size="compact-xs" variant="default" onClick={() => setOpened(true)}>
 				{t("asyncQuestionDetails")}
 			</Button>
 			<Modal
 				opened={opened}
 				onClose={() => setOpened(false)}
 				title={t("asyncQuestionDetails")}
+				closeButtonProps={{ "aria-label": t("common:close") }}
 				size="lg"
 			>
 				{opened && (
@@ -134,6 +131,7 @@ type AsyncQuestionDetailProps = {
 
 export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 	const { t } = useTranslation("narrator");
+	const { userId, generation } = useAttentionAuth();
 	if (props.historicalOnly) {
 		return props.snapshot ? (
 			<AsyncQuestionHistoricalSnapshot snapshot={props.snapshot} />
@@ -142,7 +140,15 @@ export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 		);
 	}
 	// Keep live hooks unmounted for inherited history: readOnly alone still reads future state.
-	return <AsyncQuestionLiveDetail {...props} />;
+	if (!userId) return <Text>{t("humanAttentionLoading")}</Text>;
+	return (
+		<AsyncQuestionLiveDetail
+			key={JSON.stringify([userId, generation, props.questionId])}
+			{...props}
+			userId={userId}
+			generation={generation}
+		/>
+	);
 }
 
 function AsyncQuestionLiveDetail({
@@ -150,11 +156,13 @@ function AsyncQuestionLiveDetail({
 	questionId,
 	readOnly = false,
 	snapshot,
-}: AsyncQuestionDetailProps) {
+	userId,
+	generation,
+}: AsyncQuestionDetailProps & { userId: string; generation: number }) {
 	const { t } = useTranslation("narrator");
 	const client = useQueryClient();
 	const query = useInfiniteQuery({
-		queryKey: ["async-question-detail", narratorId, questionId],
+		queryKey: asyncQuestionDetailKey(narratorId, questionId, userId, generation),
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam }) => api.getAsyncQuestionDetail(narratorId, questionId, pageParam),
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
@@ -167,7 +175,7 @@ function AsyncQuestionLiveDetail({
 		!query.isError &&
 		query.data?.pages[0]?.canAct !== false &&
 		!query.data?.pages[0]?.tooLarge;
-	const draftKey = `supplement:${questionId}`;
+	const draftKey = askDraftKey(`supplement:${questionId}`, userId);
 	const [text, setText] = useState(() => readSession("ask-draft", draftKey) ?? "");
 	useEffect(() => {
 		if (!question || !canAct) return;
@@ -220,11 +228,11 @@ function AsyncQuestionLiveDetail({
 			)}
 			<Badge>{t(questionStateKey(question))}</Badge>
 			{question.status === "open" && (
-				<Text size="xs" c={question.awaited ? "yellow" : "dimmed"}>
+				<Text size="xs" c={question.awaited ? "yellow" : undefined}>
 					{t(question.awaited ? "asyncQuestionAwaitedNotice" : "asyncQuestionLater")}
 				</Text>
 			)}
-			<Text size="xs" c="dimmed">
+			<Text size="xs">
 				{question.id} · {question.createdAt}
 			</Text>
 			<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -262,7 +270,11 @@ function AsyncQuestionLiveDetail({
 					</Alert>
 				))}
 			{query.hasNextPage && (
-				<Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+				<Button
+					variant="default"
+					loading={query.isFetchingNextPage}
+					onClick={() => void query.fetchNextPage()}
+				>
 					{t("humanAttentionLoadMore")}
 				</Button>
 			)}
