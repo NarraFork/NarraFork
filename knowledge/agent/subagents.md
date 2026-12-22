@@ -84,11 +84,11 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 3feac67db2e9eb254e3692b3b62f407bcfde732d
+verified_at: a33fa11e59bdd538b3807dba63f62b6df42926f7
 ---
 # 子代理
 
-`Agent({ task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。模板可选，调整能力无需重新创建会话。
+`Agent({ title: "…", task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。模板可选，调整能力无需重新创建会话。
 
 ## 关键规则
 - 默认上限包含读写、Bash、Terminal、Browser、Agent 以及未被禁止的 MCP；父级、用户和项目的限制实时取交集。子代理不能直接提问、批准计划或切工作目录；`Watch` 不能等待别的代理。显式 `template`（兼容旧 `subagent_type`）按原预设或用户定义初始化提示词、工具和模型偏好。未指定时保留原模型池键（普通 `general`，新建或认领已有团队工作项均为 `worker`），但不以这个键限制工具。
@@ -97,7 +97,8 @@ verified_at: 3feac67db2e9eb254e3692b3b62f407bcfde732d
 - 嵌套深度：`MAX_DELEGATION_DEPTH = 2`——主叙述者为 0 层，其子代理 1 层，再下一层 helper 为 2 层，2 层的子代理不能启动或控制其他代理。创建时给能力上限打深度戳（`withDelegationDepth`，深度达上限时同时去掉 spawn/await 能力和对应工具）；兜底校验不信任戳，`delegation-depth.ts:delegationDepthOf` 沿 `parent_narrator_id` 向上数 `subagent` 类型的层数，环或过深的链直接报错。
 - ForkNarrator 是另一条递归通道：fork 链最多 8 层祖先（`FORK_NARRATOR_MAX_DEPTH`），沿父链遍历有步数上限，每步在读 Worker 上查一行（`worker-required`，30s 超时）（`fork-narrator-depth.ts:narratorForkDepth`）。
 - 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，frontmatter 加 markdown 正文；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
-- Agent 工具参数：可选 `template`、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由描述生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
+- Agent 工具参数：创建时必填 `title`（会话标题，由派活的模型起；漏填或只有空白时不创建，报错提示补上再调。更新、归档、恢复不带它。schema 不能按操作标必填，所以由校验把关，说明写在字段描述和 `task.txt` 里）；可选 `template`、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由标题生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
+- `description` 已退役，传了就报错并指向 `title`。旧调用的记录不改写：显示标题的地方（工具卡、子代理活动、时间线、执行日志、回忆、外部 API、网关）都先读 `title`，没有再读 `description`。
 - 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机：协调者的会话在远程设备上时，工人以服务器（`local`）为默认设备、在该 worktree 里运行；会话不许在服务器执行（`allowLocalExecution` 为 false）时，`Agent` 拒绝建立或进入工作项。审批同样按设备目录比较，见[审批流程](../security/tool-permissions/flow.md)。
 - `Agent` 把宿主提供的定时来源及执行主体传给 `runSubagent`，登记在子代理运行绑定中。委派不会新增 Recall 权限；已准入的定时跨会话读取仍检查任务创建者及父会话受众，见 [定时任务](../automation/scheduled.md)。
 - 委派血缘来自 `ToolContext.turnId` / `rootTurnId`，不是模型入参：`task.ts` 将其作为 `parentTurnId` / `rootTurnId` 传给 `runSubagent` 和 `createSubagent`。创建行用内部 `codex-lineage:` trait 保存 `sessionId`（根 session/cache，依次取父 lineage.sessionId、父通用缓存键、父 `apiConversationId`）、直接父 thread/turn、根 turn 与 agent path；子代理不再写 `prompt-cache-key:` trait，那个通用缓存键只用于 full-prefix aside。`codexLineage` 只由 Codex 模式投影，非 Codex provider 不把它变成上游身份。子代理的 `stickySessionKey` 仍是自己的 narratorId，`stickySessionSeed` 只从直接父会话开始。内部 traits 不下发前端，运行时如何恢复见[调度与执行](../narrator/runtime/orchestrator.md)。

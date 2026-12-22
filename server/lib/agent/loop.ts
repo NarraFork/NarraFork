@@ -234,7 +234,7 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	Read: { short: ["file_path", "offset", "limit"], large: [] },
 	Agent: {
 		short: [
-			"description",
+			"title",
 			"template",
 			"subagent_type",
 			"update",

@@ -262,7 +262,7 @@ export function getOutlineViewTaskLine(task: OutlineViewTask, locale: Locale): s
 export interface OutlineViewAgent {
 	/** Its narrator id: what Send, Stop and Watch take. */
 	id: string;
-	/** Its title (the Agent call's description), when it has one. */
+	/** Its title (the Agent call's title), when it has one. */
 	title: string | null;
 }
 

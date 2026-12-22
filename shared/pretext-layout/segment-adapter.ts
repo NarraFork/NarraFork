@@ -4789,6 +4789,8 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	const updateTarget = readNonEmptyString(projected, "update");
 	const taskPreview = readLeafText(projected.task)?.slice(0, 80);
 	const description =
+		readNonEmptyString(projected, "title") ??
+		// Calls from before `title` was required named the session here.
 		readNonEmptyString(projected, "description") ??
 		(projectedPrompt
 			? projectedPrompt.includes("\n")

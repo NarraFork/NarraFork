@@ -61,7 +61,10 @@ function context(): ToolContext {
 }
 
 const launch = () =>
-	agentTool.execute({ workdir: "/workspace/item", prompt: "Continue the item" }, context());
+	agentTool.execute(
+		{ title: "Continue the item", workdir: "/workspace/item", prompt: "Continue the item" },
+		context(),
+	);
 
 describe("Agent start settlement and restart checkpoints", () => {
 	for (const afterCreated of [false, true]) {
