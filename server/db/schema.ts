@@ -3065,7 +3065,7 @@ export const artifacts = sqliteTable(
 		narratorId: text("narrator_id").references(() => narrators.id, { onDelete: "set null" }),
 		rootId: text("root_id").references(() => narrators.id, { onDelete: "set null" }),
 		/** Frozen on detachment; null means unowned, never the creator by default. */
-		ownerUserId: text("owner_user_id"),
+		ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "set null" }),
 		creatorId: text("creator_id").notNull(),
 		toolCallId: text("tool_call_id"),
 		toolUseId: text("tool_use_id"),
@@ -3075,6 +3075,8 @@ export const artifacts = sqliteTable(
 		format: text("format").$type<import("@shared/artifacts").ArtifactFormat>().notNull(),
 		revision: text("revision").notNull(),
 		sourceHash: text("source_hash"),
+		/** Local bundle reference; snapshots must carry their own inline kit. */
+		kitHash: text("kit_hash"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -3083,6 +3085,8 @@ export const artifacts = sqliteTable(
 		index("idx_artifacts_updated").on(table.updatedAt, table.id),
 		index("idx_artifacts_source").on(table.narratorId, table.updatedAt, table.id),
 		index("idx_artifacts_root").on(table.rootId),
+		index("idx_artifacts_owner").on(table.ownerUserId),
+		index("idx_artifacts_kit_hash").on(table.kitHash),
 		index("idx_artifacts_tool_call").on(table.toolCallId),
 		index("idx_artifacts_creator").on(table.creatorId, table.updatedAt, table.id),
 		index("idx_artifacts_usage").on(table.usage, table.updatedAt, table.id),

@@ -611,10 +611,12 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
 	// 目录查询用来确认独立的前缀快照文件里有这张表。
-	// The import verifier indexes chunk rowids in TEMP so it never sorts the payload bytes.
+	// The import verifier orders binary identifiers in TEMP and writes an independent
+	// allowlist of verified rowids so it never sorts or duplicates the payload bytes.
 	"server/db/snapshot-builder-worker.ts": [
 		"driver",
 		"pragma",
+		"collate",
 		"vacuum",
 		"sqliteCatalog",
 		"json1",

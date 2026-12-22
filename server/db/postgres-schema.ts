@@ -1713,7 +1713,9 @@ export const artifacts = pgTable(
 			onDelete: "set null",
 		}),
 		rootId: text("root_id").references((): PgColumn => narrators.id, { onDelete: "set null" }),
-		ownerUserId: text("owner_user_id"),
+		ownerUserId: text("owner_user_id").references((): PgColumn => users.id, {
+			onDelete: "set null",
+		}),
 		creatorId: text("creator_id").notNull(),
 		toolCallId: text("tool_call_id"),
 		toolUseId: text("tool_use_id"),
@@ -1723,6 +1725,7 @@ export const artifacts = pgTable(
 		format: text("format").notNull(),
 		revision: text("revision").notNull(),
 		sourceHash: text("source_hash"),
+		kitHash: text("kit_hash"),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -1731,6 +1734,8 @@ export const artifacts = pgTable(
 		index("idx_artifacts_updated").on(table.updatedAt, table.id),
 		index("idx_artifacts_source").on(table.narratorId, table.updatedAt, table.id),
 		index("idx_artifacts_root").on(table.rootId),
+		index("idx_artifacts_owner").on(table.ownerUserId),
+		index("idx_artifacts_kit_hash").on(table.kitHash),
 		index("idx_artifacts_tool_call").on(table.toolCallId),
 		index("idx_artifacts_creator").on(table.creatorId, table.updatedAt, table.id),
 		index("idx_artifacts_usage").on(table.usage, table.updatedAt, table.id),
@@ -4926,7 +4931,7 @@ export const teamWorkEvents = pgTable(
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 161,
-  "columnCount": 2058,
+  "columnCount": 2059,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -14567,7 +14572,14 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "pgType": "text",
           "notNull": false,
           "primary": false,
-          "unique": false
+          "unique": false,
+          "references": {
+            "table": "users",
+            "column": "id",
+            "onDelete": "set null",
+            "constraintName": "artifacts_owner_user_id_users_id_fk"
+          },
+          "emitAsTableConstraint": false
         },
         {
           "property": "creatorId",
@@ -14651,6 +14663,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "kitHash",
+          "name": "kit_hash",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "createdAt",
           "name": "created_at",
           "kind": "text",
@@ -14698,6 +14719,20 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_artifacts_root",
           "columns": [
             "rootId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_owner",
+          "columns": [
+            "ownerUserId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_kit_hash",
+          "columns": [
+            "kitHash"
           ],
           "unique": false
         },

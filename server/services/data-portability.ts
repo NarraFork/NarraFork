@@ -107,6 +107,7 @@ import { getDbPath } from "../db/connection";
 import { narratorQuestions } from "../db/schema";
 import { buildSnapshotInSubprocess } from "../db/snapshot-build";
 import {
+	type ArtifactValidation,
 	InvalidArtifactArchiveError,
 	PORTABLE_OPEN_FORM_SQL,
 	SNAPSHOT_TABLES,
@@ -802,6 +803,11 @@ export interface ImportResult {
 	sessionsSkipped: number;
 	/** 被其它唯一约束挡住、无法落库的会话数；它们的消息/引用/请求也没有导入。 */
 	sessionsRejected: number;
+	artifactsInserted: number;
+	/** Includes invalid rows, local conflicts, and artifacts of skipped sessions. */
+	artifactsSkipped: number;
+	artifactsInvalid: number;
+	artifactIssues: ArtifactValidation["issues"];
 	providersAdded: number;
 	providersRenamed: number;
 	/** Provider keys restored from the archive's sealed file (0 for an archive without it). */
@@ -1238,6 +1244,8 @@ function copyTable(
 		excludeNarrators?: string[];
 		/** 无论目标库有没有对应行都置 NULL 的列（会话整类未导入时用）。 */
 		forceNull?: string[];
+		/** Alias of the private rowid allowlist built by the validation process. */
+		artifactApprovals?: string;
 	},
 ): number {
 	const target = new Set(tableColumns("main", table));
@@ -1269,6 +1277,17 @@ function copyTable(
 	if (where) {
 		filters.push(`"${where.column}" = ?`);
 		params.push(where.value);
+	}
+	if (table === "artifacts") {
+		if (!options?.artifactApprovals)
+			throw new Error("Artifact import requires a validation allowlist");
+		filters.push(
+			`artifacts.rowid IN (SELECT locator FROM ${options.artifactApprovals}.deliveries)`,
+		);
+		// A collision with even one local staged part would extend a published revision.
+		filters.push(
+			`NOT EXISTS (SELECT 1 FROM main.artifact_chunks c WHERE c.artifact_id = artifacts.id AND c.revision = artifacts.revision)`,
+		);
 	}
 	if (excluded.length > 0 && shared.includes("narrator_id")) {
 		const { groups, params: chunkParams } = chunkedInLists(excluded);
@@ -1668,6 +1687,10 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		sessionsOverwritten: 0,
 		sessionsSkipped: 0,
 		sessionsRejected: 0,
+		artifactsInserted: 0,
+		artifactsSkipped: 0,
+		artifactsInvalid: 0,
+		artifactIssues: [],
 		providersAdded: 0,
 		providersRenamed: 0,
 		keysImported: 0,
@@ -1706,6 +1729,10 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 	let addedGroups: ReadonlyMap<string, { id: string }> = new Map();
 
 	const attachName = `imp_${randomBytes(4).toString("hex")}`;
+	const approvals = `${attachName}_approved`;
+	let approvalPath: string | undefined;
+	let approvalAttached = false;
+	let validation: ArtifactValidation | undefined;
 	sqlite.run(`ATTACH DATABASE ? AS ${attachName}`, [preview.snapshotPath]);
 	try {
 		// Legacy archives contain no deliveries. Validate the private, extracted snapshot
@@ -1715,11 +1742,14 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			tableColumns(attachName, "artifacts").length > 0 &&
 			!!sqlite.prepare(`SELECT 1 FROM ${attachName}.artifacts LIMIT 1`).get();
 		if (importArtifacts) {
+			approvalPath = `${preview.snapshotPath}.${approvals}`;
 			try {
-				await buildSnapshotInSubprocess({
+				validation = await buildSnapshotInSubprocess({
 					mode: VALIDATE_ARTIFACTS,
 					sourcePath: preview.snapshotPath,
+					outputPath: approvalPath,
 				});
+				if (!validation) throw new Error("Missing artifact validation report");
 			} catch (error) {
 				if (!(error instanceof InvalidArtifactArchiveError)) throw error;
 				throw new AppError(
@@ -1771,19 +1801,18 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			})
 			.join(", ");
 
+		if (approvalPath && validation && validation.checked > validation.invalid) {
+			sqlite.run(`ATTACH DATABASE ? AS ${approvals}`, [approvalPath]);
+			approvalAttached = true;
+		}
 		let overwrittenIds: string[] = [];
 		let restoredForms = false;
 		const transaction = sqlite.transaction(() => {
 			const counts: ImportResult = {
-				requestsInserted: 0,
-				sessionsInserted: 0,
-				sessionsOverwritten: 0,
-				sessionsSkipped: 0,
-				sessionsRejected: 0,
-				providersAdded: 0,
-				providersRenamed: 0,
-				keysImported: 0,
-				keysFailed: 0,
+				...result,
+				artifactsSkipped: validation?.checked ?? 0,
+				artifactsInvalid: validation?.invalid ?? 0,
+				artifactIssues: validation?.issues ?? [],
 				communication: emptyCommunicationImportResult(),
 			};
 			// 批内互相引用（会话父子、消息↔引用）无法靠行序满足，统一延到提交时校验：
@@ -1963,33 +1992,23 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				backfillNarratorAliasSelectors(sqlite, { ownTransaction: false });
 				// Import only published content, never a local share or a partial revision. Existing
 				// artifacts and all of their pinned revisions win every conflict, even for an overwrite.
-				if (importArtifacts) {
-					copyTable(attachName, "artifacts", { excludeNarrators: excludedNarrators });
-					const baseline = baselines.get("artifacts") ?? 0;
-					// Do not mix in orphaned local parts, even when they use different part numbers.
-					if (
-						sqlite
-							.prepare(
-								`SELECT 1 FROM main.artifacts a WHERE a.rowid > ? AND EXISTS (
-						SELECT 1 FROM main.artifact_chunks c WHERE c.artifact_id = a.id AND c.revision = a.revision
-					) LIMIT 1`,
-							)
-							.get(baseline)
-					) {
-						throw new AppError(
-							"Import failed: artifact revision conflicts with local staged data. Retry after cleanup.",
-							409,
-							"IMPORT_ARTIFACT_CONFLICT",
-						);
-					}
-					// The worker checked the complete revision. Never silently drop a single part.
+				if (approvalAttached) {
+					counts.artifactsInserted = copyTable(attachName, "artifacts", {
+						excludeNarrators: excludedNarrators,
+						artifactApprovals: approvals,
+						// Only inline kits are portable. A hash must never select private local bytes.
+						forceNull: ["kit_hash"],
+					});
+					counts.artifactsSkipped -= counts.artifactsInserted;
+					// Both the exact verified part and a newly inserted delivery are required.
+					// Never silently drop a single part on a storage or constraint error.
 					sqlite.run(
 						`INSERT INTO main.artifact_chunks (artifact_id, revision, kind, part, data, created_at)
 						SELECT c.artifact_id, c.revision, c.kind, c.part, c.data, c.created_at
-						FROM ${attachName}.artifact_chunks c JOIN main.artifacts a
-						ON a.id = c.artifact_id AND a.revision = c.revision
+						FROM ${approvals}.chunks p JOIN ${attachName}.artifact_chunks c ON c.rowid = p.locator
+						JOIN main.artifacts a ON a.id = c.artifact_id AND a.revision = c.revision
 						WHERE a.rowid > ?`,
-						[baseline],
+						[baselines.get("artifacts") ?? 0],
 					);
 				}
 				copyTable(attachName, "folder_git_identity_bindings");
@@ -2086,13 +2105,25 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			}
 		}
 	} finally {
-		try {
-			sqlite.run(`DETACH DATABASE ${attachName}`);
-		} catch {
-			// 忽略
+		for (const alias of approvalAttached ? [approvals, attachName] : [attachName]) {
+			try {
+				sqlite.run(`DETACH DATABASE ${alias}`);
+			} catch (error) {
+				logger.warn("Cannot detach import database", { alias, error });
+			}
 		}
+		if (approvalPath)
+			await rm(approvalPath, { force: true }).catch((error) =>
+				logger.warn("Cannot remove artifact import allowlist", { error }),
+			);
 	}
 
+	if (result.artifactsSkipped)
+		logger.warn("Import skipped artifacts", {
+			skipped: result.artifactsSkipped,
+			invalid: result.artifactsInvalid,
+			samples: result.artifactIssues,
+		});
 	if (options.include?.sessions ?? true) {
 		invalidateGitIdentityCache();
 		// Overwritten sessions may bring another task backend; their import state was dropped.
