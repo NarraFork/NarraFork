@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:t
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import {
 	HUMAN_ATTENTION_DETAIL_MAX_BYTES,
+	type HumanAttentionItem,
 	type HumanAttentionPage,
 	sessionAttentionCursor,
 	sessionQuestionCursor,
@@ -24,8 +25,11 @@ import {
 	users,
 } from "../../db/schema";
 import * as workerRead from "../../db/worker-read";
+import { buildAppErrorResponse } from "../../lib/app-error-response";
 import { DbReadError } from "../../lib/db-worker/errors";
+import { logger } from "../../lib/logger";
 import type { PendingDangerReflection, PendingPermission } from "../narrator-session-state";
+import { checkAttentionRead } from "../outline/store/attention-read";
 import {
 	captureWorkerRejection,
 	captureWorkerRejectionThrower,
@@ -426,6 +430,8 @@ describe("session attention", () => {
 			expect(reads).toHaveLength(2);
 			for (const query of reads) {
 				expect(query.opts).toMatchObject({ executionPolicy: "worker-required" });
+				// The page's own rows are not bound to the optional sources' 2 s.
+				expect(query.opts).not.toHaveProperty("deadlineAt");
 				expect(query.sql).not.toMatch(
 					/questions_json|input_json|output_json|permission_suggestions|content_json/,
 				);
@@ -592,6 +598,130 @@ describe("session attention", () => {
 		expect(last.items.map((item) => item.id)).toEqual(["question:old"]);
 		expect(last.nextCursor).toBeNull();
 		expect((await page("n", undefined, 10, reader)).items).toHaveLength(0);
+	});
+});
+
+describe("session attention without an optional source", () => {
+	const page = (cursor?: string, limit = 20, signal?: AbortSignal) =>
+		list(owner, { cursor: sessionAttentionCursor("n", cursor), limit, signal });
+	const ids = (result: HumanAttentionPage) => result.items.map((item) => item.id);
+	const timeout = new DbReadError("DB_READ_TASK_TIMEOUT", "deadline");
+
+	async function seed() {
+		await narrator("n");
+		await permission("n", { id: "gate" });
+		await question("n", "a");
+		await question("n", "b");
+		const inbox = await import("../outline/inbox");
+		const decision: HumanAttentionItem = {
+			id: "outline:q:one",
+			kind: "outline_decision",
+			source: "outline",
+			requestId: "q:one",
+			toolCallId: "",
+			toolName: "Ask",
+			narratorId: "n",
+			narratorTitle: null,
+			parentNarratorId: null,
+			rootNarratorId: null,
+			// Before both questions, so a page that returned them has passed it.
+			createdAt: "2026-01-01T00:00:00.000Z",
+			blocking: false,
+			canAct: true,
+			summary: "",
+		};
+		return {
+			outline: spyOn(inbox, "sessionOutlineDecisions").mockResolvedValue({
+				items: [decision],
+				boundary: null,
+			}),
+		};
+	}
+
+	test("a hanging outline gives up at the page budget and keeps every row already read", async () => {
+		const { outline } = await seed();
+		outline.mockReturnValueOnce(new Promise(() => {}));
+		const warn = spyOn(logger, "warn").mockImplementation(() => {});
+		try {
+			const partial = await page();
+			expect(ids(partial)).toEqual(["permission:gate", "question:a", "question:b"]);
+			expect(partial).toMatchObject({ nextCursor: null, incomplete: true });
+			expect(
+				warn.mock.calls.filter(([, data]) => (data as { source?: string })?.source !== undefined),
+			).toEqual([
+				[expect.any(String), expect.objectContaining({ source: "outline", narratorId: "n" })],
+			]);
+			// The next change event or retry starts over and finds the decision.
+			const fresh = await page();
+			expect(ids(fresh)).toEqual(["permission:gate", "outline:q:one", "question:a", "question:b"]);
+			expect(fresh).not.toHaveProperty("incomplete");
+		} finally {
+			warn.mockRestore();
+			outline.mockRestore();
+		}
+	});
+
+	test("cursors return to the outline from blocking rows, and end while it stays unavailable", async () => {
+		const { outline } = await seed();
+		try {
+			outline.mockRejectedValueOnce(timeout);
+			const gate = await page(undefined, 1);
+			expect(ids(gate)).toEqual(["permission:gate"]);
+			// Decisions sort after every blocking row, so none was passed over.
+			expect(gate).not.toHaveProperty("incomplete");
+			const cursor = gate.nextCursor;
+			if (!cursor) throw new Error("Missing continuation");
+			expect(ids(await page(cursor, 1))).toEqual(["outline:q:one"]);
+
+			outline.mockRejectedValue(timeout);
+			const seen: string[] = [];
+			let next: string | null = cursor;
+			for (let i = 0; next && i < 5; i++) {
+				const result: HumanAttentionPage = await page(next, 1);
+				expect(result.incomplete).toBe(true);
+				seen.push(...ids(result));
+				next = result.nextCursor;
+			}
+			expect(next).toBeNull();
+			expect(seen).toEqual(["question:a", "question:b"]);
+		} finally {
+			outline.mockRestore();
+		}
+	});
+
+	test("an unavailable kit lookup leaves the rest; a defect or a cancellation does not pass", async () => {
+		const { outline } = await seed();
+		const kit = await import("../gen-ui/kit-requests");
+		const lookup = spyOn(kit, "getSessionKitAttention");
+		try {
+			lookup.mockRejectedValueOnce(new DbReadError("DB_READ_UNAVAILABLE", "no reader"));
+			const partial = await page();
+			expect(ids(partial)).toEqual([
+				"permission:gate",
+				"outline:q:one",
+				"question:a",
+				"question:b",
+			]);
+			expect(partial).toMatchObject({ nextCursor: null, incomplete: true });
+
+			const defect = new TypeError("defect");
+			lookup.mockRejectedValueOnce(defect);
+			expect(await captureWorkerRejection(page())).toBe(defect);
+
+			const controller = new AbortController();
+			lookup.mockImplementationOnce(async () => {
+				controller.abort(new Error("cancelled"));
+				throw timeout;
+			});
+			// The cancelled required reads can report it first, with the pool's own error.
+			const cancelled = await captureWorkerRejection(page(undefined, 20, controller.signal));
+			expect([controller.signal.reason.message, "database read task aborted"]).toContain(
+				(cancelled as Error).message,
+			);
+		} finally {
+			lookup.mockRestore();
+			outline.mockRestore();
+		}
 	});
 });
 
@@ -1199,21 +1329,20 @@ describe("bounded paging and detail", () => {
 		expect(second.nextCursor).toBeNull();
 	});
 
-	test("only an exhausted page deadline after live progress resumes the whole outline batch", async () => {
+	test("an unavailable outline is retried once after live gates, then left out of the inbox", async () => {
 		await narrator("visible");
 		await permission("visible", { id: "urgent" });
 		await question("visible", "normal");
 		const inbox = await import("../outline/inbox");
 		const controller = new AbortController();
-		const timeout = new DbReadError("DB_READ_TIMEOUT", "outline deadline");
-		const read = spyOn(inbox, "listOutlineAttention").mockImplementation(async (_, options) => {
-			if (!options?.read) throw new Error("Missing page budget");
-			options.read.deadlineAt = Date.now() - 1;
-			throw timeout;
-		});
+		const timeout = new DbReadError("DB_READ_TASK_TIMEOUT", "outline deadline");
+		const read = spyOn(inbox, "listOutlineAttention").mockRejectedValue(timeout);
+		const warn = spyOn(logger, "warn").mockImplementation(() => {});
 		try {
 			const first = await list(owner);
 			expect(first.items.map((i) => i.id)).toEqual(["permission:urgent"]);
+			// Nothing was passed over yet: the outline comes next.
+			expect(first).not.toHaveProperty("incomplete");
 			if (!first.nextCursor) throw new Error("Missing outline continuation");
 			const cursor = first.nextCursor;
 			expect(JSON.parse(Buffer.from(cursor, "base64url").toString())).toEqual({
@@ -1221,22 +1350,26 @@ describe("bounded paging and detail", () => {
 				phase: "outline",
 				after: "",
 			});
-			expect(await list(owner, { cursor }).catch((e) => e)).toBe(timeout);
-			const premature = new DbReadError("DB_READ_TASK_TIMEOUT", "worker task timed out early");
-			read.mockRejectedValueOnce(premature);
-			expect(await list(owner).catch((e) => e)).toBe(premature);
-			const failed = new DbReadError("DB_READ_UNAVAILABLE", "worker unavailable");
-			read.mockImplementationOnce(async (_, options) => {
-				if (options?.read) options.read.deadlineAt = 0;
-				throw failed;
-			});
-			expect(await list(owner).catch((e) => e)).toBe(failed);
-			read.mockImplementationOnce(async (_, options) => {
-				if (options?.read) options.read.deadlineAt = 0;
+			warn.mockClear();
+			const partial = await list(owner, { cursor });
+			expect(partial.items.map((i) => i.id)).toEqual(["question:normal"]);
+			expect(partial).toMatchObject({ nextCursor: null, incomplete: true });
+			expect(
+				warn.mock.calls.filter(([, data]) => (data as { source?: string })?.source === "outline"),
+			).toEqual([
+				[expect.any(String), expect.objectContaining({ phase: "outline", code: timeout.code })],
+			]);
+			read.mockRejectedValueOnce(new DbReadError("DB_READ_UNAVAILABLE", "worker unavailable"));
+			expect(await list(owner)).toEqual(first);
+			// Only reader failures are optional. A defect and a cancellation still surface.
+			const defect = new Error("defect");
+			read.mockRejectedValueOnce(defect);
+			expect(await list(owner, { cursor }).catch((e) => e)).toBe(defect);
+			read.mockImplementationOnce(async () => {
 				controller.abort(new Error("cancelled"));
 				throw timeout;
 			});
-			expect(await list(owner, { signal: controller.signal }).catch((e) => e)).toBe(
+			expect(await list(owner, { cursor, signal: controller.signal }).catch((e) => e)).toBe(
 				controller.signal.reason,
 			);
 			read.mockResolvedValueOnce([
@@ -1252,9 +1385,38 @@ describe("bounded paging and detail", () => {
 			const second = await list(owner, { cursor });
 			expect(second.items.map((i) => i.id)).toEqual(["outline:q:one", "question:normal"]);
 			expect(second.nextCursor).toBeNull();
+			expect(second).not.toHaveProperty("incomplete");
+		} finally {
+			warn.mockRestore();
+			read.mockRestore();
+		}
+	});
+
+	test("an outline that spent the whole page budget does not keep the questions out of the page", async () => {
+		await narrator("visible");
+		await question("visible", "normal");
+		const inbox = await import("../outline/inbox");
+		const read = spyOn(inbox, "listOutlineAttention").mockReturnValue(new Promise(() => {}));
+		try {
+			const page = await list(owner);
+			expect(page.items.map((i) => i.id)).toEqual(["question:normal"]);
+			expect(page).toMatchObject({ nextCursor: null, incomplete: true });
 		} finally {
 			read.mockRestore();
 		}
+	});
+
+	test("a spent outline deadline answers 503, as the reader's own timeout does", async () => {
+		const app = new Hono();
+		app.onError((error, c) => buildAppErrorResponse(error, c) ?? c.text("unmapped", 500));
+		app.get("/", (c) => {
+			checkAttentionRead({ deadlineAt: 0 });
+			return c.text("ok");
+		});
+		const response = await app.request("/");
+		expect(response.status).toBe(503);
+		expect(response.headers.get("Retry-After")).toBeTruthy();
+		expect(await response.json()).toMatchObject({ code: "DB_READ_TASK_TIMEOUT" });
 	});
 
 	test("stable cursors cross live/async phases without duplicates, with live and awaited priority", async () => {

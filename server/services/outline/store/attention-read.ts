@@ -13,7 +13,7 @@ import type {
 export function checkAttentionRead(read?: OutlineAttentionRead) {
 	read?.signal?.throwIfAborted();
 	if (read && Date.now() >= read.deadlineAt)
-		throw new DbReadError("DB_READ_TIMEOUT", "Outline decision read timed out");
+		throw new DbReadError("DB_READ_TASK_TIMEOUT", "Outline decision read timed out");
 }
 
 export function attentionReadOptions(read: OutlineAttentionRead, maxRows: number) {

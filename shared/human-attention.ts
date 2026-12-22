@@ -82,6 +82,12 @@ export interface HumanAttentionItem {
 export interface HumanAttentionPage {
 	items: HumanAttentionItem[];
 	nextCursor: string | null;
+	/**
+	 * A slow or unavailable source (outline decisions, kit approvals) was left out, and following
+	 * nextCursor does not return to it: with this on any loaded page, the list is partial until it
+	 * is read again from the start. Absent when nothing was left out.
+	 */
+	incomplete?: boolean;
 }
 
 export const HUMAN_ATTENTION_CURSOR_MAX_CHARS = 1_024;

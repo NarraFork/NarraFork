@@ -1207,7 +1207,7 @@ describe("bounded session outline reads", () => {
 				await outlineStore
 					.listOpenPendingForDecider(w.alice, 1, { narratorId: w.a, read: { deadlineAt: 1 } })
 					.catch((e) => e),
-			).toMatchObject({ code: "DB_READ_TIMEOUT" });
+			).toMatchObject({ code: "DB_READ_TASK_TIMEOUT" });
 			expect(queries).not.toHaveBeenCalled();
 			expect(pending).not.toHaveBeenCalled();
 			expect(await outlineStore.listQuestionLinks({ ids }, read).catch((e) => e)).toMatchObject({

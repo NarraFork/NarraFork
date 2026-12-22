@@ -58,7 +58,7 @@ keywords:
 - 头部标题后：团队协调者会话显示「团队」标记（`header/NarratorTeamBadge.tsx`，见[会话外框](session-chrome.md)）。是否显示由 `NarratorPanel` 用 `useNarratorTeamBadge` 决定（远程访问构建与工作区预览里不显示），宽度经 `titleBadgeWidth` 计入头部布局，窄到放不下时由 `headerLayout.showTitleBadge` 隐藏；底部输入区按叙述者写权限变成只读提示（见[输入框与交互](composer.md)）。头部总是由面板自己画，没有让宿主藏掉它的开关。列表卡片 `list/NarratorListCard.tsx` 的「跟随默认（模型）」经 `followDefaultLabel`。
 
 ## 本节点直接覆盖的部分
-- `narrator-panel-types.ts`：面板对外属性与快照类型；`narrator-panel-overrides.ts`：每叙述者设置的三态（跟随默认 `inherit` / 开 / 关）归一化，未知的存储值回落为“跟随默认”而不是当成显式覆盖；`narrator-panel-visibility.tsx`：嵌套的面板可见性上下文（父级与自身都可见才算可见）。
+- `narrator-panel-types.ts`：面板对外属性与快照类型；`interaction/reflection-types.ts`：每叙述者设置的三态（跟随默认 `inherit` / 开 / 关）归一化，未知的存储值回落为“跟随默认”而不是当成显式覆盖；`narrator-panel-visibility.tsx`：嵌套的面板可见性上下文（父级与自身都可见才算可见）。
 - 上下文菜单里阈值设置之后的「主模型压缩」开关复用 `ReflectionSwitchMenuControl`：读 `compactUsePrimaryModelOverride` 与实例 `agent.compactUsePrimaryModel` 求有效值，改动经 `reflectionOverridesMutation`（`PATCH /:id/reflection-overrides`），「设为默认」先写实例设置再把会话置回 `inherit`。`onReflectionOverridesChanged` 只合并帧里有值的字段，缺省字段不会把缓存里的覆盖清成 undefined。
 - `useNarratorPanelWS.ts:handlePlanReflect`：「计划反思」按钮的回调（`PermissionCallbacks.onPlanReflect`，类型在 `narrator-panel-types.ts`）。调 `api.reflectPlan`，先隐藏按钮、不乐观移除权限；409 时触发面板对账，其他错误恢复按钮并提示 `planReflectFailed`。
 - `useNarratorPanelWS.ts`：在线 `waiting` 不建 panel-state timer；仅页面可见、WS 离线、状态仍为 `waiting` 且没有待处理权限时，每 5 秒安全对账，不额外立即读一次。初始/连接边界和 `onControlPlaneRecovery` 各有对账入口，恢复时提升权限与缓冲代际；状态完整小补丁直接更新详情缓存，旧稀疏帧与子代理状态只在生命周期边界补读（见[数据获取与实时同步](../data-flow.md)）。

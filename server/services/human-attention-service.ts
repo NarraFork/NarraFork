@@ -28,6 +28,8 @@ import {
 	iterateTaskReflectionsAwaitingUser,
 	taskReflectionRequestForCall,
 } from "../lib/agent/tools/task-reflection";
+import { toDatabaseReadUnavailablePayload } from "../lib/app-error-response";
+import { DbReadError } from "../lib/db-worker/errors";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import {
@@ -254,6 +256,42 @@ function requestContext(principal: NarratorPrincipal, signal?: AbortSignal) {
 }
 
 type RequestContext = ReturnType<typeof requestContext>;
+
+/**
+ * A source the page can do without. Null when its read timed out or no reader was available;
+ * cancellation and every other error still fail the page. Some of its reads (space ACLs,
+ * workspace lookup, PostgreSQL) take no deadline, so the wait itself ends at the page's.
+ */
+async function readOptionalSource<T>(
+	context: RequestContext,
+	where: { source: "outline" | "kit"; phase: Cursor["phase"]; narratorId?: string },
+	read: () => Promise<T>,
+): Promise<{ value: T } | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new DbReadError("DB_READ_TASK_TIMEOUT", "Attention source read timed out")),
+				Math.max(0, context.read.deadlineAt - Date.now()),
+			);
+		});
+		return { value: await Promise.race([read(), deadline]) };
+	} catch (error) {
+		context.check();
+		// The same failures that would answer 503 if this source were the whole request.
+		const unavailable = toDatabaseReadUnavailablePayload(error);
+		if (!unavailable) throw error;
+		logger.warn("Human attention source unavailable, listing the others", {
+			...where,
+			elapsedMs: Math.round(performance.now() - context.started),
+			code: unavailable.code,
+			error: String(error),
+		});
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 function baseItem(owner: VisibleNarrator) {
 	return {
@@ -685,8 +723,9 @@ async function sessionPage(
 	context.check();
 	// Three bounded SQL streams plus at most 50 outline question groups and one kit request.
 	const size = Math.max(32, limit);
+	// These rows are the page. They keep the reader's own timeout, not the optional sources' 2 s.
 	const read = {
-		...context.read,
+		signal: context.read.signal,
 		executionPolicy: "worker-required" as const,
 		maxRows: size + 1,
 	};
@@ -730,19 +769,28 @@ async function sessionPage(
 		.orderBy(toolColumns.createdAt, narratorToolCalls.id)
 		.limit(size + 1);
 	const { sessionOutlineDecisions } = await import("./outline/inbox");
-	const [questionRows, callRows, outline, kit] = await Promise.all([
+	const where = { phase: cursor.phase, narratorId };
+	const [questionRows, callRows, outlineRead, kitRead] = await Promise.all([
 		readQuery(questions, read),
 		after && !after.blocking ? [] : readQuery(calls, read),
-		sessionOutlineDecisions(principal, narratorId, {
-			limit,
-			after: after && !after.blocking ? after : undefined,
-			read: context.read,
-		}),
-		getSessionKitAttention(narratorId),
+		readOptionalSource(context, { source: "outline", ...where }, () =>
+			sessionOutlineDecisions(principal, narratorId, {
+				limit,
+				after: after && !after.blocking ? after : undefined,
+				read: context.read,
+			}),
+		),
+		readOptionalSource(context, { source: "kit", ...where }, () =>
+			getSessionKitAttention(narratorId),
+		),
 	]);
 	context.check();
+	const outline = outlineRead?.value ?? { items: [], boundary: null };
+	const kit = kitRead?.value;
 	const candidates: Array<
 		SessionPosition & {
+			/** Projecting it takes another read (its canvas's session), so it can wait for a new page. */
+			reads?: boolean;
 			project: () => HumanAttentionItem | null | Promise<HumanAttentionItem | null>;
 		}
 	> = [];
@@ -771,6 +819,7 @@ async function sessionPage(
 			id: `question:${row.id}`,
 			blocking: row.priority === 0,
 			createdAt: row.createdAt,
+			reads: row.canvasId !== null || row.canvasToolCallId !== null,
 			project: () => questionItem(row, context),
 		});
 	}
@@ -780,13 +829,23 @@ async function sessionPage(
 	}
 	candidates.sort(compareSessionPosition);
 	const items: HumanAttentionItem[] = [];
-	const more = (key: SessionPosition) => ({ items, nextCursor: encodeCursor(codec.write(key)) });
+	// Outline and kit rows are never blocking. Until the keyset leaves the blocking rows, the
+	// next page still reads all of theirs; past that it may have passed one it never saw. It
+	// advances all the same: a cursor held back for a slow source would never end. A change
+	// event or a retry starts a new traversal, which reads the skipped source again.
+	const page = (key: SessionPosition | null): HumanAttentionPage => ({
+		items,
+		nextCursor: key && encodeCursor(codec.write(key)),
+		...((!outlineRead || !kitRead) && !key?.blocking ? { incomplete: true } : {}),
+	});
 	let last: SessionPosition | null = null;
 	for (const candidate of candidates) {
 		context.check();
 		if (outline.boundary && compareSessionPosition(candidate, outline.boundary) > 0)
-			return more(outline.boundary);
-		if (last && (items.length === limit || context.expired())) return more(last);
+			return page(outline.boundary);
+		// Rows already read are not dropped because a slow source spent the budget.
+		if (last && (items.length === limit || (candidate.reads && context.expired())))
+			return page(last);
 		const item = await candidate.project();
 		if (item && (item.canAct || item.canvasUnavailable)) items.push(item);
 		last = candidate;
@@ -795,9 +854,9 @@ async function sessionPage(
 			(callRows.length > size && candidate.id === `permission:${callRows[size - 1]?.id}`) ||
 			(questionRows.length > size && candidate.id === `question:${questionRows[size - 1]?.id}`)
 		)
-			return more(last);
+			return page(last);
 	}
-	return outline.boundary ? more(outline.boundary) : { items, nextCursor: null };
+	return page(outline.boundary);
 }
 
 /**
@@ -821,12 +880,14 @@ export async function listHumanAttentionForPrincipal(
 	context.check();
 	const entries: { item: HumanAttentionItem; cursor: Cursor }[] = [];
 	let checked = 0;
+	let incomplete = false;
 	const finish = (more: boolean): HumanAttentionPage => {
 		const page = entries.slice(0, limit);
 		const resume = entries.length > limit ? page.at(-1)?.cursor : cursor;
 		return {
 			items: page.map((entry) => entry.item),
 			nextCursor: more && resume ? encodeCursor(resume) : null,
+			...(incomplete ? { incomplete } : {}),
 		};
 	};
 	try {
@@ -858,24 +919,19 @@ export async function listHumanAttentionForPrincipal(
 			const after = cursor.after;
 			context.check();
 			if (checked > 0 && context.expired()) return finish(true);
-			let outline: HumanAttentionItem[];
-			try {
-				outline = await outlineItems(principal, context);
-			} catch (error) {
-				context.check();
-				// Only a spent page budget after live progress can yield a short page. Nothing
-				// from this batch has been consumed: resume at the start of the outline phase.
-				if (
-					checked &&
-					Date.now() >= context.read.deadlineAt &&
-					error instanceof Error &&
-					"code" in error &&
-					(error.code === "DB_READ_TIMEOUT" || error.code === "DB_READ_TASK_TIMEOUT")
-				)
-					return finish(true);
-				throw error;
+			const outline = await readOptionalSource(
+				context,
+				{ source: "outline", phase: "outline" },
+				() => outlineItems(principal, context),
+			);
+			if (!outline) {
+				// Live gates used part of the budget: return them, and give the outline a whole one on
+				// the next page. A page that got nowhere else goes on without it, or no request would
+				// ever reach the questions.
+				if (checked) return finish(true);
+				incomplete = true;
 			}
-			for (const item of outline) {
+			for (const item of outline?.value ?? []) {
 				context.check();
 				if (item.id <= after) continue;
 				checked++;
@@ -894,7 +950,8 @@ export async function listHumanAttentionForPrincipal(
 		const partition = cursor;
 		while (true) {
 			context.check();
-			if (checked >= CANDIDATE_BUDGET || context.expired()) return finish(true);
+			// One batch even after a skipped outline spent the time, so every page moves the cursor.
+			if (checked >= CANDIDATE_BUDGET || (checked > 0 && context.expired())) return finish(true);
 			const take = Math.min(CANDIDATE_BUDGET - checked, limit + 1 - entries.length);
 			const rows: QuestionSummary[] = await readDbAll<QuestionSummary>(
 				db,
