@@ -73,7 +73,7 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
 ---
 # 提问与计划模式
 
@@ -111,7 +111,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - `checkedCanvas` 验证当前来源会话内仍可见、成功且未清理的展示行，并核对产物、工作区和目录。结果须有匹配的 `genUi` 文件引用和 `genUiShow`，不能带 `genUiForm`。仅创建、内联标记、旧阻塞表单和写时复制的历史行不能用于开题。普通导航与发送可查看有效的 `genUiInline`，不依赖异步问题后端。
 - 链接不授权。来源与提问者必须是同一会话或同一主代理树（子代理按 `aclRootNarratorId` 判断）；两边均须可写、未归档、未删除，团队协调者还须通过项目写权限检查。提交事务内复验。跨会话打开时 `canvas-view` 另外校验打开会话和可选的普通消息目标。
 - `tool_call_id` 指发起请求的调用，`canvas_tool_call_id` 是当时的展示证据，`canvas_id` 才是资源身份。部分唯一索引 `idx_narrator_questions_open_canvas_id` 限制同一资源只有一条 open，旧索引保留兼容待认领的历史行。截断或回退先释放同批移除的 open，再按新到旧重开仍有来源且无人占用的请求。永久删除当前展示撤回关联的 open，不改已答记录；若已换到有效的新展示，删除旧展示不撤回。跨机快照不打包依赖工作区的画布待答。
-- 画布视图通过 `canvas-request` 发现首个本人待答。任务入口和已绑定草稿锁定 `requestId` 与 `assignmentVersion`，不能把旧草稿答给下一题。`answerCanvas` 对比当前帧的 `sourceHash` 与待答的 `contentVersion`，通过**提问会话**的 `GET/POST /api/narrators/:id/gen-ui/requests/:requestId` 查询或提交。开题和提交都复验可编译性，写事务再检查来源、权限与发布版本。普通消息目标不参与答复路由。
+- 画布视图通过 `canvas-request` 发现首个本人待答；只监听来源会话与资源匹配的 `canvas_request_changed`，不跟随全局收件箱刷新。来源临时不可用时，提问会话保留去除来源地址与摘要的 `canvasUnavailable` 待答，恢复后重新鉴权。任务入口和已绑定草稿锁定 `requestId` 与 `assignmentVersion`，不能把旧草稿答给下一题。`answerCanvas` 对比当前帧的 `sourceHash` 与待答的 `contentVersion`，通过**提问会话**的 `GET/POST /api/narrators/:id/gen-ui/requests/:requestId` 查询或提交。开题和提交都复验可编译性，写事务再检查来源、权限与发布版本。普通消息目标不参与答复路由。
 - 画布的动态答案校验见 `readGenUiRequestFields`：1–200 个非保留名称，值为字符串、有限数字、布尔、null 或最多 200 项的单层数组；字符串与 `message` 各不超过 2000 个 UTF-16 码元，`{fields,message}` 序列化后不超过 16 KiB，超限拒绝、不截断。
 - 收据按 `submissionId`、版本、责任代次、答复者及实际答案核对。同一次提交重发返回原消息 ID，不重复投递；换内容、换提交或旧代次返回冲突。画布提交丢失确认时只回查原请求，不再提交或改发聊天消息；终态保留收据标识，不再返回画布地址或表单源码。
 

@@ -124,7 +124,7 @@ export function FilePreview(props: FilePreviewProps) {
 		bundle?.canvasId && !props.file.canvasId
 			? { ...props.file, canvasId: bundle.canvasId }
 			: props.file,
-		bundle?.sourceHash,
+		props.file.previewOnly ? undefined : bundle?.sourceHash,
 		props.stateKey,
 		props.formToolUseId,
 	);
@@ -167,6 +167,11 @@ export function FilePreview(props: FilePreviewProps) {
 					<Text size="xs">{t("genUi.loading")}</Text>
 				</Group>
 			)}
+			{bundle?.publicationPending && (
+				<Text role="status" size="xs" px="sm" py={4}>
+					{t("genUi.publicationPending")}
+				</Text>
+			)}
 			{status &&
 				(status === "sending" ||
 				status === "sent" ||
@@ -190,15 +195,15 @@ export function FilePreview(props: FilePreviewProps) {
 function PreviewFrame({
 	onLimited,
 	narratorId,
-	file: { title, toolCallId },
+	file: { title, toolCallId, previewOnly },
 	bundle,
 	formToolUseId,
 	onSubmitted,
 	stateKey,
-	actions: { dispatch, busy, decision, owner, conversationId, targetNarratorId },
+	actions: { dispatch, busy, decision, owner, conversationId, targetNarratorId, messageRoute },
 }: FilePreviewProps & { bundle: PreviewBundle; actions: Actions }) {
 	const { t, i18n } = useTranslation("narrator");
-	const [request, setRequest] = useState<PreviewAction | null>(null);
+	const [request, setRequest] = useState<(PreviewAction & { recipient?: string }) | null>(null);
 	const pending = useRef(false);
 	const frame = useRef<HTMLIFrameElement>(null);
 	const loads = useRef(0);
@@ -208,6 +213,7 @@ function PreviewFrame({
 	const [srcDoc] = useState(() =>
 		createIsolatedAppShell(bundle, readPreviewTheme(), t("genUi.renderFailed"), {
 			kit: bundle.kitRuntime,
+			interactive: !previewOnly,
 			locale: i18n.resolvedLanguage,
 			restored: decision.restore(),
 		}),
@@ -252,34 +258,52 @@ function PreviewFrame({
 			// postMessage requests and external links still require host confirmation.
 			const direct = data?.type === "narrafork:canvas-action";
 			if (
+				!previewOnly &&
 				(direct || data?.type === "narrafork:ui-action") &&
 				!pending.current &&
 				!submitting.current &&
 				!busy.current
 			) {
-				if (direct && data.action !== "openLink") {
-					void dispatch(data);
-					return;
-				}
-				if (data.action === "submit" && formToolUseId !== undefined) {
-					// A waiting submit is only a form answer, even when the app sent bad data.
-					const answer = prepareForm(data);
+				const reply = data.action === "submit" || data.action === "sendPrompt";
+				if (reply && formToolUseId !== undefined) {
+					// Both bridges answer the original wait, even if a button names a chat target.
+					const answer = prepareForm(
+						data.action === "submit"
+							? data
+							: {
+									value: data.value,
+									message: data.value,
+									fields: {},
+								},
+					);
 					if (!answer) return;
 					pending.current = true;
 					setRequest({ kind: "form", ...answer });
 					return;
 				}
+				if (direct && data.action !== "openLink" && data.action !== "sendPrompt") {
+					void dispatch(data);
+					return;
+				}
 				if (typeof data.value !== "string") return;
-				const text = data.value.trim().slice(0, direct ? 4096 : 2000);
+				const text = data.value.trim();
 				if (!text) return;
 				if (data.action === "openLink") {
-					const url = httpUrl(text);
+					const url = httpUrl(text.slice(0, direct ? 4096 : 2000));
 					if (!url) return;
 					pending.current = true;
 					setRequest({ kind: "link", text: url });
-				} else if (data.action === "sendPrompt" || data.action === "submit") {
+				} else if (reply) {
+					// Legacy actions have no target override. Never let frame text supply the
+					// destination shown by the host, or re-resolve it after confirmation.
+					const route = messageRoute(text, direct ? data.targetNarratorId : undefined);
+					if (!route) return;
+					if (direct && route.direct) {
+						void dispatch(data);
+						return;
+					}
 					pending.current = true;
-					setRequest({ kind: "prompt", text });
+					setRequest({ kind: "prompt", text, recipient: route.target });
 				}
 			}
 			if (data?.type === "narrafork:ui-persist") {
@@ -295,6 +319,7 @@ function PreviewFrame({
 		return () => window.removeEventListener("message", onNavigation);
 	}, [
 		navigated,
+		previewOnly,
 		formToolUseId,
 		prepareForm,
 		submitting,
@@ -303,10 +328,14 @@ function PreviewFrame({
 		onLimited,
 		busy,
 		dispatch,
+		messageRoute,
 	]);
 	const send = (text: string) => {
-		if (getAuthSnapshot() !== owner || busy.current) return false;
-		void dispatch({ action: "sendPrompt", value: text }, true);
+		if (getAuthSnapshot() !== owner || busy.current || !request?.recipient) return false;
+		void dispatch(
+			{ action: "sendPrompt", value: text, targetNarratorId: request.recipient },
+			request.recipient,
+		);
 		return true;
 	};
 	if (navigated)
@@ -340,6 +369,14 @@ function PreviewFrame({
 					style={previewFrameStyle}
 				/>
 			</PreviewViewport>
+			{request?.recipient && (
+				<Text size="xs" px="xs" pt="xs" style={{ overflowWrap: "anywhere" }}>
+					{t("genUi.promptTarget")}{" "}
+					<bdi dir="ltr" data-preview-recipient>
+						{request.recipient}
+					</bdi>
+				</Text>
+			)}
 			<PreviewActionBar
 				action={request}
 				formFailed={formFailed}

@@ -82,12 +82,23 @@ test("desktop, mobile and standalone file navigation resolve the creator's cwd a
 			deviceId: "device-1",
 		});
 		expect(open).toHaveBeenCalledTimes(1);
+		const prompt = { action: "sendPrompt", value: "Confirmed" };
+		expect(actions.messageRoute(prompt.value)).toEqual({ target: "designer", direct: false });
+		expect(actions.messageRoute(prompt.value, "host")).toEqual({ target: "host", direct: false });
 		await act(async () => {
-			await actions.dispatch({ action: "sendPrompt", value: "Confirmed" }, true);
+			await actions.dispatch(prompt);
+			await actions.dispatch(prompt, "designer");
 		});
 		await render({ conversationId: "host" }, false);
+		expect(actions.messageRoute(prompt.value)).toEqual({ target: "host", direct: false });
 		await act(async () => {
-			await actions.dispatch({ action: "sendPrompt", value: "Confirmed" }, true);
+			expect(actions.messageRoute("a".repeat(2001))).toBeNull();
+		});
+		expect(actions.status).toBe("sendTooLong");
+		await act(async () => {
+			await actions.dispatch(prompt);
+			await actions.dispatch(prompt, "designer"); // A stale confirmation cannot follow a retarget.
+			await actions.dispatch(prompt, "host");
 		});
 		expect(urls).toEqual([
 			"/api/narrators/creator/file-references/resolve",
@@ -95,6 +106,68 @@ test("desktop, mobile and standalone file navigation resolve the creator's cwd a
 			"/api/narrators/designer/messages",
 			"/api/narrators/host/messages",
 		]);
+	} finally {
+		await root.dispose();
+	}
+});
+
+test("the submission lock and result survive row recycling, scoped to the assignment and conversation", async () => {
+	const gate = Promise.withResolvers<Response>();
+	let submissionId: string | undefined;
+	const posts: string[] = [];
+	const root = setupGenUiDom("recycle", (url, init) => {
+		if (init.method !== "POST") return Response.json({ request: question });
+		posts.push(url);
+		submissionId = JSON.parse(String(init.body)).submissionId;
+		return gate.promise;
+	});
+	let actions!: ReturnType<typeof useCanvasActions>;
+	function App() {
+		actions = useCanvasActions("creator", file, version, "recycle");
+		return null;
+	}
+	const render = async (view: CanvasView) =>
+		act(async () =>
+			root.render(
+				<CanvasViewContext.Provider value={view}>
+					<App />
+				</CanvasViewContext.Provider>,
+			),
+		);
+	const view = { requestId: question.requestId, assignmentVersion: question.assignmentVersion };
+	const submit = { action: "submit", fields: { choice: "red" } };
+	try {
+		await render(view);
+		let pending!: Promise<unknown>;
+		await act(async () => {
+			pending = actions.dispatch(submit);
+		});
+		expect(posts).toHaveLength(1);
+		await act(async () => root.render(null));
+		await render(view);
+		expect(actions.status).toBe("sending");
+		await act(async () => {
+			await actions.dispatch(submit);
+			gate.resolve(
+				Response.json({
+					ok: true,
+					status: "answered",
+					requestId: question.requestId,
+					submissionId,
+					answerMessageId: "ok",
+				}),
+			);
+			await pending;
+		});
+		expect(posts).toHaveLength(1);
+		expect(actions.status).toBe("request.answered");
+		await act(async () => root.render(null));
+		await render({ ...view, assignmentVersion: 4 });
+		expect(actions.status).toBeUndefined();
+		await render({ ...view, conversationId: "other" });
+		expect(actions.status).toBeUndefined();
+		await render(view);
+		expect(actions.status).toBe("request.answered");
 	} finally {
 		await root.dispose();
 	}
@@ -124,7 +197,7 @@ test("discovering the first assignment pins a persisted draft; a new task or ass
 	}
 });
 
-test("an attention event racing the initial empty read binds the first task before a subsequent task arrives", async () => {
+test("only a matching canvas event queues a single read behind an empty snapshot and pins the first task", async () => {
 	const initial = Promise.withResolvers<Response>();
 	let reads = 0;
 	const root = setupGenUiDom("late-open", () => {
@@ -140,7 +213,9 @@ test("an attention event racing the initial empty read binds the first task befo
 		await act(async () => root.render(<App />));
 		expect(reads).toBe(1);
 		await act(async () => {
-			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" });
+			const event = { type: "canvas_request_changed", narratorId: "creator", canvasId: "resource" };
+			narratorWSManager.dispatchLocalFrame(event);
+			narratorWSManager.dispatchLocalFrame(event);
 			initial.resolve(Response.json({ request: null }));
 		});
 		expect(reads).toBe(2);
@@ -149,6 +224,40 @@ test("an attention event racing the initial empty read binds the first task befo
 		});
 		expect(actions.status).toBe("decisionChanged");
 		expect(reads).toBe(3);
+	} finally {
+		await root.dispose();
+	}
+});
+
+test("unrelated attention and other canvas notifications never trigger lookup, including on wait forms", async () => {
+	const urls: string[] = [];
+	const root = setupGenUiDom("targeted", (url) => {
+		urls.push(url);
+		return Response.json({ request: null });
+	});
+	let actions!: ReturnType<typeof useCanvasActions>;
+	function App({ wait }: { wait?: string }) {
+		actions = useCanvasActions("creator", file, version, "targeted", wait);
+		return null;
+	}
+	const matching = { type: "canvas_request_changed", narratorId: "creator", canvasId: "resource" };
+	try {
+		await act(async () => root.render(<App />));
+		await act(async () => {
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" });
+			narratorWSManager.dispatchLocalFrame({ ...matching, narratorId: "other" });
+			narratorWSManager.dispatchLocalFrame({ ...matching, canvasId: "other" });
+		});
+		expect(urls).toHaveLength(1);
+		await act(async () => narratorWSManager.dispatchLocalFrame(matching));
+		expect(urls).toHaveLength(2);
+		await act(async () => root.render(<App wait="form" />));
+		await act(async () => {
+			narratorWSManager.dispatchLocalFrame(matching);
+			await actions.dispatch({ action: "submit", fields: { choice: "red" } });
+			await actions.dispatch({ action: "sendPrompt", value: "go" }, "creator");
+		});
+		expect(urls).toHaveLength(2);
 	} finally {
 		await root.dispose();
 	}

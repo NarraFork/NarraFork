@@ -47,7 +47,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
 ---
 # 与人交互的工具
 
@@ -64,9 +64,9 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - GenUI 文件预览按原目录读取**当前文件**，不是历史快照。本地建仓前的引用只接受同根建仓或能核实 Git 公共目录的同仓工作树；不跨设备或按同名目录猜测。原路径及依赖仍需通过当前 Read 权限与规范路径校验，返回前复查工作区和设备代次。没有结果引用时，只允许本会话、非历史副本的运行中 `render({path})` 在原执行设备和 cwd 解析。
 - 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。
 - `GenUICard` 可在会话侧栏或[独立窗口](../../frontend/panels.md)打开。`preview-target.ts` 按登录身份、代次、画布、打开会话与待答批次隔离草稿，旧卡兼容可见调用标识。文件应用只恢复主动交给 `genUI.persist` 的草稿，新窗口不复制原页面的草稿。
-- Canvas 是面向用户的名称，工具调用与历史仍以 `GenUI` 标识。`show` 默认 `display: panel`，只有当前有焦点的会话收到新成功回执才会主动打开；`link` 仅展示链接，`inline` 和旧文件卡保留按可见性加载。`create` 只写模板。`preview-updates.ts` 合并同工作区目录的文件变更，隐藏视图延后刷新，权限失效不延后；`preview-loader.ts` 控制预览并发、重试和取消。
-- 非等待的 `show`/`render` 发布到[产物页](../../collaboration/sharing.md)成功才返回 `nf-canvas://open?id=…` 和可信 `genUi.canvasId`（内联标记为 `genUiInline.canvasId`）。永久 ID 是 `artifacts.id`；`canvas-identity.ts` 仅用根会话、设备、工作区和规范目录定位同一文件应用，或为一次性标记定位来源。旧链接的会话、工具使用及工具行三元组只能作为来源证据，不能代替权限。旧卡展开前通过 `canvas-view` 解析资源；私有文件预览也可在 200 返回 `canvasId`、304 返回 `X-Canvas-Id`，旧帧可补身份，不能换到另一资源。`artifact` 可添加文件、改元数据或读取用户交接的指定版本；写回原件在 `show`/`render` 带齐 `artifactId` 与 `handoffId`，普通文件另须 `writeBack:true`。权限闸按完整入参区分读取与写回，失败不改存副本。
-- `request({canvas:链接})` 引用已展示的文件应用，不复制问题或选项。提交绑定 `requestId`、`assignmentVersion` 和实际所见的 `contentVersion`，不可转投下一题或普通聊天。`target` 只控制普通消息去向。`canvas.sendPrompt` 使用普通消息入口，入队时复查来源、同树目标和权限；只接收普通文字，不解释为斜杠命令。
+- Canvas 是面向用户的名称，工具调用与历史仍以 `GenUI` 标识。`show` 默认 `display: panel`，只有当前有焦点的会话收到新成功回执才会主动打开；`link` 仅展示链接，`inline` 和旧文件卡保留按可见性加载。`create` 只写模板。`preview-updates.ts` 仅对匹配设备与规范目录或同级 kit 的写入重载，忽略无目标的全局工具完成帧；隐藏视图延后刷新，权限失效不延后；`preview-loader.ts` 控制预览并发、重试和取消。
+- 非等待的 `show`/`render` 在只读会话或快照存储临时不可用时返回 `previewOnly` 私有预览，不能借用旧资源、开题或写回。明确交接、权限撤销、取消或构建错误不能降级。发布到[产物页](../../collaboration/sharing.md)成功才返回 `nf-canvas://open?id=…` 和可信 `genUi.canvasId`（内联标记为 `genUiInline.canvasId`）。永久 ID 是 `artifacts.id`；`canvas-identity.ts` 仅用根会话、设备、工作区和规范目录定位同一文件应用，或为一次性标记定位来源。旧链接的会话、工具使用及工具行三元组只能作为来源证据，不能代替权限。旧卡展开前通过 `canvas-view` 解析资源；私有文件预览也可在 200 返回 `canvasId`、304 返回 `X-Canvas-Id`，旧帧可补身份，不能换到另一资源。`artifact` 可添加文件、改元数据或读取用户交接的指定版本；写回原件在 `show`/`render` 带齐 `artifactId` 与 `handoffId`，普通文件另须 `writeBack:true`。权限闸按完整入参区分读取与写回，失败不改存副本。
+- `request({canvas:链接})` 引用已展示的文件应用，不复制问题或选项。提交绑定 `requestId`、`assignmentVersion` 和实际所见的 `contentVersion`，不可转投下一题或普通聊天。`target` 只控制普通消息去向。`canvas.sendPrompt` 仅在来源、打开会话和收件人一致时允许直接发送，跨会话由宿主确认实际目标和文字。入队时复查来源、同树目标和权限，以 `canvasOrigin` 保留来源给模型和界面；只接收普通文字，不解释为斜杠命令。等待式文件应用的 `submit`、`Form` 和 `sendPrompt` 都经原工具行确认并回传，不发送普通消息。视图重挂后按账号、会话、画布和待答批次恢复页面内提交锁和结果。内联标记卡片的 `sendPrompt` 和非等待 `submit` 使用同一来源校验；未完成或无永久 ID 的标记卡片不能直发聊天。
 - `createIsolatedAppShell` 的独立父文档限制子文档导航。新 `canvas` API 只通过启动时建立的私有消息端口转发真实点击，供自定义操作及 `Form` / `FloatingForm` 使用。旧 `genUI` 回传和外链仍需确认。公开产物和检查预览禁用会话组件与动作；公开会话转录仍为静态。
 - 文件应用与普通标记不是同一资源策略。`kit_status`、`kit_build` 成功回执、`create` 和 `show` 明确文件应用应自带数据和资源，不依赖联网。已存在的 kit 如果实际触发外部资源限制，只向当前视图转发一次受限标记，标题显示「离线预览」，不显示或转发 URL，不挤占应用区域。刷新重新判断；正常加载不显示。
 - 新的内置表单走 `GenUI({action:"request",title,context,source,size?})`：`request-definition.ts` 严格解析内置控件、绑定及提交按钮，拒绝未知字段、超限、重复、选项不匹配及非 submit 动作。不接受文件、项目 kit、wait。`input-request.ts` 核对提问权限、真实执行行与当前主体，冻结定义并立即返回 requestId 和状态，**不是答案**。独立工作可继续，答复由[异步问题链路](../../narrator/questions-plan.md)送达。同一调用重放返回原 ID 和当前状态；以 `Question` 查询、撤回或确认处理，不要重复发问。

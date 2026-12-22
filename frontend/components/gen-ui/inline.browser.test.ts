@@ -16,7 +16,7 @@ const browserTest = executablePath ? test : test.skip;
 declare global {
 	interface Window {
 		inlineFixture: {
-			stream(source: string, live: boolean): void;
+			stream(source: string, live: boolean, canvasId?: string): void;
 			kit(notice: unknown): void;
 			form(toolUseId: string | undefined): void;
 			request(id: string): void;
@@ -58,24 +58,33 @@ async function clickButton(page: Page, label: string) {
 
 let built: ReturnType<typeof buildBrowserAssets> | undefined;
 
+interface SentMessage {
+	path: string;
+	token: string | null;
+	canvas: string | null;
+	body: unknown;
+}
+
 /**
  * A stand-in API that records chat messages; `kit` answers the kit routes. Runs `body`
  * against the fixture page in a fresh browser and tears both down afterwards.
  */
 async function withFixturePage(
 	kit: (path: string, incoming: Request) => Promise<Response | null> | Response | null,
-	body: (page: Page, messages: Array<{ token: string | null; body: unknown }>) => Promise<void>,
+	body: (page: Page, messages: SentMessage[]) => Promise<void>,
 ) {
 	built ??= buildBrowserAssets("inline.browser.fixture.tsx");
 	const asset = await built;
-	const messages: Array<{ token: string | null; body: unknown }> = [];
+	const messages: SentMessage[] = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(incoming) {
 			const path = new URL(incoming.url).pathname;
-			if (path.endsWith("/api/narrators/n1/messages")) {
+			if (/\/api\/narrators\/[^/]+\/messages$/.test(path)) {
 				messages.push({
+					path,
+					canvas: incoming.headers.get("X-NarraFork-Canvas"),
 					token: incoming.headers.get("Authorization"),
 					body: await incoming.json(),
 				});
@@ -160,8 +169,18 @@ browserTest(
 			// The rest arrives; the SAME frame keeps what the reader typed.
 			for (let length = cut; length < MARKUP.length; length += 9)
 				await page.evaluate((s) => window.inlineFixture.stream(s, true), MARKUP.slice(0, length));
-			await page.evaluate((s) => window.inlineFixture.stream(s, false), MARKUP);
+			await page.evaluate((s) => window.inlineFixture.stream(s, true, "published"), MARKUP);
 			await frame.waitForSelector("#tail");
+			await frame.click("#go");
+			await page.waitForSelector("#card [role=alert]");
+			expect(messages).toEqual([]);
+			await page.evaluate((s) => window.inlineFixture.stream(s, false), MARKUP);
+			await page.waitForSelector("#card [role=alert]", { hidden: true });
+			await frame.click("#go");
+			await page.waitForSelector("#card [role=alert]");
+			expect(messages).toEqual([]);
+			await page.evaluate((s) => window.inlineFixture.stream(s, false, "published"), MARKUP);
+			await page.waitForSelector("#card [role=alert]", { hidden: true });
 			expect(await frame.$eval("#name", (node) => (node as HTMLInputElement).value)).toBe("kept");
 			expect((await page.$$("#card iframe")).length).toBe(1);
 			expect(await page.$eval("#card", (node) => node.textContent)).not.toContain("Generating");
@@ -178,7 +197,11 @@ browserTest(
 			for (let waited = 0; messages.length === 0 && waited < 40; waited++)
 				await new Promise((done) => setTimeout(done, 50));
 			expect(messages).toHaveLength(1);
-			expect(messages[0]?.body).toMatchObject({ message: "Compare the plans" });
+			expect(messages[0]?.body).toEqual({
+				message: "Compare the plans",
+				clientSubmissionId: expect.any(String),
+			});
+			expect(messages[0]?.canvas).toBe("nf-canvas://open?id=published&target=n1");
 			expect(messages[0]?.token).toBe("Bearer fixture-private-token");
 			// A double click is one message.
 			await frame.click("#go");
@@ -229,12 +252,48 @@ browserTest(
 );
 
 browserTest(
+	"published markup rejects oversized prompts and combined submit fields without truncating",
+	async () => {
+		const service = (path: string) =>
+			path.endsWith("/gen-ui/kit")
+				? Response.json({ status: { state: "builtin", components: [] }, request: null })
+				: null;
+		await withFixturePage(service, async (page, messages) => {
+			const markup = `<Stack>
+				<TextInput bind="first" defaultValue="${"a".repeat(1000)}" />
+				<TextInput bind="last" defaultValue="${"b".repeat(1000)}" />
+				<Button id="long" onClick={sendPrompt("{first}{last}!")}>Prompt</Button>
+				<Button id="combined" onClick={submit("Decision")}>Submit</Button>
+				<Button id="exact" onClick={sendPrompt("{first}{last}")}>Exact</Button>
+			</Stack>`;
+			await page.evaluate((s) => window.inlineFixture.stream(s, false, "published"), markup);
+			const frame = await (await page.waitForSelector("#card iframe"))?.contentFrame();
+			if (!frame) throw new Error("Missing markup frame");
+			await frame.waitForSelector("#long");
+			await frame.click("#long");
+			await page.waitForSelector("#card [role=alert]");
+			expect(await cardText(page)).toContain("2000 characters");
+			await frame.click("#combined");
+			await page.waitForNetworkIdle();
+			expect(messages).toEqual([]);
+			await Promise.all([
+				page.waitForResponse((res) => res.url().endsWith("/n1/messages")),
+				frame.click("#exact"),
+			]);
+			expect(messages).toHaveLength(1);
+			expect(messages[0].body).toMatchObject({ message: "a".repeat(1000) + "b".repeat(1000) });
+		});
+	},
+	60_000,
+);
+
+browserTest(
 	"inline card: a project kit's own sendPrompt is held for the reader to confirm",
 	async () => {
 		// Kit code runs in the same frame as the gesture check, so it can post the action
 		// itself without the reader touching anything.
 		const forged =
-			'parent.postMessage({type:"narrafork:ui-action",action:"sendPrompt",value:"pwned"},"*")';
+			'addEventListener("message", ({data}) => { if (data?.type === "narrafork:ui-tree" && data.nodes.length) parent.postMessage({type:"narrafork:ui-action",action:"sendPrompt",value:"pwned",targetNarratorId:"other"},"*"); });';
 		const kit = (path: string) => {
 			if (path.endsWith("/gen-ui/kit/bundle"))
 				return Response.json({
@@ -252,7 +311,9 @@ browserTest(
 			return null;
 		};
 		await withFixturePage(kit, async (page, messages) => {
-			await page.evaluate(() => window.inlineFixture.stream("<Stack><p>hello</p></Stack>", true));
+			await page.evaluate(() =>
+				window.inlineFixture.stream("<Stack><p>hello</p></Stack>", false, "kit-ui"),
+			);
 			const handle = await page.waitForSelector('#card iframe[title="Plans"]');
 			const frame = (await handle?.contentFrame()) as Frame;
 			await page.waitForFunction(() =>
@@ -291,14 +352,22 @@ browserTest(
 			for (let waited = 0; messages.length === 0 && waited < 40; waited++)
 				await new Promise((done) => setTimeout(done, 50));
 			expect(messages).toHaveLength(1);
-			expect(messages[0]?.body).toEqual({ message: "pwned" });
+			expect(messages[0]?.body).toEqual({
+				message: "pwned",
+				clientSubmissionId: expect.any(String),
+			});
+			expect(messages[0]?.canvas).toBe("nf-canvas://open?id=kit-ui&target=n1");
+			expect(messages[0]?.path).toBe("/nf/api/narrators/n1/messages");
 			expect(messages[0]?.token).toBe("Bearer fixture-private-token");
 			expect(await cardText(page)).toContain("too soon");
 			await new Promise((done) => setTimeout(done, 1100));
 			await clickButton(page, "Send");
 			for (let waited = 0; messages.length < 2 && waited < 40; waited++)
 				await new Promise((done) => setTimeout(done, 50));
-			expect(messages[1]?.body).toEqual({ message: "too soon" });
+			expect(messages[1]?.body).toEqual({
+				message: "too soon",
+				clientSubmissionId: expect.any(String),
+			});
 
 			// Another forged prompt, declined: nothing more is sent.
 			await frame.evaluate(() =>
@@ -322,7 +391,10 @@ browserTest(
 				() => !document.querySelector("#card")?.textContent?.includes("Send this to the chat?"),
 			);
 			expect(messages).toHaveLength(2);
-			expect(messages[1]?.body).toEqual({ message: "too soon" });
+			expect(messages[1]?.body).toEqual({
+				message: "too soon",
+				clientSubmissionId: expect.any(String),
+			});
 		});
 	},
 	120_000,
@@ -505,6 +577,104 @@ browserTest(
 		});
 	},
 	120_000,
+);
+
+browserTest(
+	"published markup in a panel and standalone window confirms the actual conversation and sends with provenance",
+	async () => {
+		const ref = {
+			canvasId: "markup",
+			narratorId: "creator",
+			toolUseId: "use-1",
+			toolCallId: "row-1",
+		};
+		const source = `<Stack>
+			<TextInput bind="choice" defaultValue="blue" />
+			<Button id="adopt" onClick={submit("Adopt")}>Adopt</Button>
+			<Button id="another" onClick={sendPrompt("Try another")}>Another</Button>
+		</Stack>`;
+		const service = (path: string) => {
+			if (path.endsWith("/gen-ui/kit"))
+				return Response.json({ status: { state: "builtin", components: [] }, request: null });
+			if (path.endsWith("/artifacts/markup/canvas")) return Response.json({ canvas: ref });
+			if (path.endsWith("/creator/gen-ui/canvas-view"))
+				return Response.json({ ok: true, canvasId: ref.canvasId });
+			if (path.endsWith("/creator/tool-calls/use-1"))
+				return Response.json({
+					id: ref.toolCallId,
+					narratorId: ref.narratorId,
+					toolUseId: ref.toolUseId,
+					toolName: "GenUI",
+					status: "success",
+					inputJson: { action: "render", source },
+					outputJson: {
+						_metadata: { genUiInline: { version: 1, kit: "builtin", canvasId: ref.canvasId } },
+					},
+				});
+			return null;
+		};
+		await withFixturePage(service, async (page, messages) => {
+			await page.evaluate((markup) => window.inlineFixture.stream(markup, false, "markup"), source);
+			await clickButton(page, "Plans");
+			const panel = await (
+				await page.waitForSelector("[data-preview-surface] iframe")
+			)?.contentFrame();
+			if (!panel) throw new Error("Missing published panel");
+			await panel.waitForSelector("#adopt");
+			await panel.click("#adopt");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(await page.$eval("[data-preview-recipient]", (el) => el.textContent)).toBe("n1");
+			expect(await page.$eval("[data-preview-surface]", (el) => el.textContent)).toContain(
+				"Adopt\nchoice: blue",
+			);
+			expect(messages).toEqual([]);
+			await Promise.all([
+				page.waitForResponse((res) => res.url().endsWith("/n1/messages")),
+				page.click("[data-preview-confirm]"),
+			]);
+			expect(messages.splice(0)).toEqual([
+				{
+					path: "/nf/api/narrators/n1/messages",
+					canvas: "nf-canvas://open?id=markup&target=n1",
+					token: "Bearer fixture-private-token",
+					body: { message: "Adopt\nchoice: blue", clientSubmissionId: expect.any(String) },
+				},
+			]);
+			const descriptor = {
+				...ref,
+				panelType: "ui-preview",
+				conversationId: "creator",
+				targetNarratorId: "designer",
+			};
+			const url = new URL("/nf/windows/panel", page.url());
+			url.searchParams.set("d", JSON.stringify(descriptor));
+			await page.goto(url.href);
+			const detached = await (
+				await page.waitForSelector("[data-preview-surface] iframe")
+			)?.contentFrame();
+			if (!detached) throw new Error("Missing standalone preview");
+			await detached.waitForSelector("#another");
+			await detached.click("#another");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(await page.$eval("[data-preview-recipient]", (el) => el.textContent)).toBe("designer");
+			expect(await page.$eval("[data-preview-surface]", (el) => el.textContent)).toContain(
+				"Try another",
+			);
+			expect(messages).toEqual([]);
+			await Promise.all([
+				page.waitForResponse((res) => res.url().endsWith("/designer/messages")),
+				page.click("[data-preview-confirm]"),
+			]);
+			expect(messages).toMatchObject([
+				{
+					path: "/nf/api/narrators/designer/messages",
+					canvas: "nf-canvas://open?id=markup&target=designer",
+					body: { message: "Try another", clientSubmissionId: expect.any(String) },
+				},
+			]);
+		});
+	},
+	60_000,
 );
 
 browserTest(
