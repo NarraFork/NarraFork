@@ -1,6 +1,6 @@
 {
-  "id": "209c92ab-5018-464d-8f84-03994ef33389",
-  "prevId": "83eae856-37f1-4454-8ffd-b5d7345a095d",
+  "id": "4dbf1e95-00c1-4c23-9f49-5ca1f0f50862",
+  "prevId": "209c92ab-5018-464d-8f84-03994ef33389",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1423,6 +1423,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "kit_hash": {
+          "name": "kit_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "text",
@@ -1505,6 +1511,36 @@
           "columns": [
             {
               "expression": "root_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_artifacts_owner": {
+          "name": "idx_artifacts_owner",
+          "columns": [
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_artifacts_kit_hash": {
+          "name": "idx_artifacts_kit_hash",
+          "columns": [
+            {
+              "expression": "kit_hash",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1605,6 +1641,19 @@
           "tableTo": "narrators",
           "columnsFrom": [
             "root_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "artifacts_owner_user_id_users_id_fk": {
+          "name": "artifacts_owner_user_id_users_id_fk",
+          "tableFrom": "artifacts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "owner_user_id"
           ],
           "columnsTo": [
             "id"

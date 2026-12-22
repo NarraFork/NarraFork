@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,6 +93,9 @@ const fileContent = Buffer.from(
 	JSON.stringify({ kind: "file", name: "report.txt", bytes: 1 }),
 ).toString("base64");
 function seedDelivery() {
+	sqlite.run(
+		`INSERT OR IGNORE INTO users (id,username,password_hash,created_at) VALUES ('creator','creator','x','now')`,
+	);
 	sqlite.run(`INSERT INTO artifacts (id, resource_key, narrator_id, root_id, owner_user_id, creator_id,
 		title, description, usage, format, revision, created_at, updated_at) VALUES ('delivery', 'key',
 		'portable-session','portable-session','creator','creator','Title','','long_term','document','live','now','now')`);
@@ -194,13 +197,47 @@ test("overwriting a purging root cannot change ownership or attach an incoming d
 	expect(sqlite.query("SELECT revision FROM artifact_chunks").get()).toBeNull();
 });
 
-test("malformed deliveries fail atomically and the complete version remains importable", async () => {
+test("an archive trigger can change checked data; reject the archive before merging", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "unsafe.zip");
+	await clearData("all");
+	{
+		using snapshot = new Database(preview.snapshotPath);
+		snapshot.run(
+			"CREATE TRIGGER change_on_merge AFTER UPDATE ON narrators BEGIN DELETE FROM artifact_chunks; END",
+		);
+	}
+	await expect(applyImport(preview.token, { include: selection })).rejects.toMatchObject({
+		code: "IMPORT_ARTIFACT_INVALID",
+	});
+	expect(sqlite.query("SELECT 1 FROM narrators").get()).toBeNull();
+});
+
+test("an archive cannot change approved chunk bytes through an update cascade", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "unsafe-fk.zip");
+	await clearData("all");
+	{
+		using snapshot = new Database(preview.snapshotPath);
+		snapshot.exec(`ALTER TABLE artifact_chunks RENAME TO old_chunks;
+			CREATE TABLE artifact_chunks (artifact_id TEXT, revision TEXT, kind TEXT, part INTEGER, data TEXT REFERENCES narrators(handle) ON UPDATE CASCADE, created_at TEXT);`);
+	}
+	await expect(applyImport(preview.token, { include: selection })).rejects.toMatchObject({
+		code: "IMPORT_ARTIFACT_INVALID",
+	});
+	expect(sqlite.query("SELECT 1 FROM narrators").get()).toBeNull();
+});
+
+test("invalid deliveries do not block independent session history", async () => {
 	seedDelivery();
 	const bytes = await exported();
 	await clearData("all");
 	for (const damage of [
 		"DROP TABLE artifact_chunks",
-		"CREATE TRIGGER change_on_merge AFTER UPDATE ON narrators BEGIN DELETE FROM artifact_chunks; END",
+		"UPDATE artifacts SET format = 'unknown'",
+		"UPDATE artifacts SET title = NULL",
+		"UPDATE artifacts SET id = NULL",
+		"UPDATE artifact_chunks SET created_at = NULL WHERE kind = 'download'",
 		"DELETE FROM artifact_chunks WHERE kind = 'content'",
 		"DELETE FROM artifact_chunks WHERE kind = 'download'",
 		"UPDATE artifact_chunks SET part = 1 WHERE kind = 'content'",
@@ -218,15 +255,161 @@ test("malformed deliveries fail atomically and the complete version remains impo
 		} finally {
 			snapshot.close();
 		}
-		await expect(applyImport(preview.token, { include: selection })).rejects.toMatchObject({
-			code: "IMPORT_ARTIFACT_INVALID",
+		const result = await applyImport(preview.token, { include: selection });
+		expect(result).toMatchObject({
+			sessionsInserted: 1,
+			artifactsInserted: 0,
+			artifactsSkipped: 1,
+			artifactsInvalid: 1,
 		});
-		for (const table of ["narrators", "artifacts", "artifact_chunks"])
+		expect(result.artifactIssues).toHaveLength(1);
+		for (const table of ["artifacts", "artifact_chunks"])
 			expect(sqlite.query(`SELECT 1 FROM ${table}`).get()).toBeNull();
+		await clearData("sessions");
 	}
 	const valid = await previewImport(bytes, "complete.zip");
 	await applyImport(valid.token, { include: selection });
 	expect(sqlite.query("SELECT revision FROM artifact_chunks").all()).toHaveLength(2);
+});
+
+test("a mixed archive restores only the checked metadata and parts, never a local kit reference", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "mixed.zip");
+	await clearData("all");
+	{
+		using snapshot = new Database(preview.snapshotPath);
+		// One invalid part, duplicate IDs, forged external content and metadata with a valid body.
+		// The good delivery comes last so early rejection must not poison the next iterator.
+		for (const id of ["bad-1", "bad-2", "duplicate", "duplicate", ":kit", "valid"]) {
+			snapshot.run(
+				`INSERT INTO artifacts (id, resource_key, narrator_id, root_id, creator_id,
+				title, description, usage, format, revision, created_at, updated_at, kit_hash)
+				SELECT ?, ?, narrator_id, root_id, creator_id, title, description, usage, format,
+				revision, created_at, updated_at, ? FROM artifacts WHERE id='delivery'`,
+				[id, id, "a".repeat(64)],
+			);
+			snapshot.run(
+				`INSERT INTO artifact_chunks SELECT ?, revision, kind, part, data, created_at FROM artifact_chunks WHERE artifact_id='delivery'`,
+				[id],
+			);
+		}
+		snapshot.exec(`UPDATE artifact_chunks SET data='?' WHERE artifact_id='bad-1' AND kind='content';
+			UPDATE artifacts SET description=NULL WHERE id='bad-2';
+			UPDATE artifact_chunks SET part='bad' WHERE artifact_id='delivery' AND kind='download';
+			INSERT INTO artifact_chunks VALUES ('valid','orphan','download',1,'AA==','now');
+			UPDATE artifacts SET rowid=9223372036854775807 WHERE id='valid';
+			UPDATE artifact_chunks SET rowid=9223372036854775807 WHERE artifact_id='valid' AND kind='content';`);
+	}
+	const result = await applyImport(preview.token, { include: selection });
+	expect(result).toMatchObject({
+		sessionsInserted: 1,
+		artifactsInserted: 1,
+		artifactsSkipped: 6,
+		artifactsInvalid: 6,
+	});
+	expect(result.artifactIssues.map((issue) => issue.id).sort()).toEqual([
+		":kit",
+		"bad-1",
+		"bad-2",
+		"delivery",
+		"duplicate",
+		"duplicate",
+	]);
+	expect(sqlite.query("SELECT id,kit_hash FROM artifacts").all()).toEqual([
+		{ id: "valid", kit_hash: null },
+	]);
+	expect(
+		sqlite.query("SELECT artifact_id,revision,data FROM artifact_chunks ORDER BY kind").all(),
+	).toEqual([
+		{ artifact_id: "valid", revision: "live", data: fileContent },
+		{ artifact_id: "valid", revision: "live", data: "YQ==" },
+	]);
+	expect(
+		(await readdir(dirname(preview.snapshotPath))).filter((name) => name.endsWith("_approved")),
+	).toEqual([]);
+});
+
+test("older embedded kits import without a kit_hash column; unknown owners stay NULL", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "legacy.zip");
+	await clearData("all");
+	const content = Buffer.from(
+		JSON.stringify({
+			kind: "markup",
+			source: "<Text>Legacy</Text>",
+			kit: { js: "old", css: "", hash: "inline", components: [], hasSetup: false },
+		}),
+	).toString("base64");
+	{
+		using snapshot = new Database(preview.snapshotPath);
+		snapshot.exec(`ALTER TABLE artifacts DROP COLUMN kit_hash;
+			ALTER TABLE artifacts DROP COLUMN source_hash;
+			UPDATE artifacts SET format='canvas', root_id=NULL, narrator_id=NULL, owner_user_id='missing-owner';
+			DELETE FROM artifact_chunks WHERE kind='download';`);
+		snapshot.run("UPDATE artifact_chunks SET data=?", [content]);
+	}
+	expect(await applyImport(preview.token, { include: selection })).toMatchObject({
+		artifactsInserted: 1,
+		artifactsSkipped: 0,
+	});
+	expect(sqlite.query("SELECT owner_user_id,kit_hash FROM artifacts").get()).toEqual({
+		owner_user_id: null,
+		kit_hash: null,
+	});
+	expect(sqlite.query("SELECT data FROM artifact_chunks").get()).toEqual({ data: content });
+});
+
+test("the invalid count is exact even when the diagnostic sample is capped", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "many-damaged.zip");
+	await clearData("all");
+	{
+		using snapshot = new Database(preview.snapshotPath);
+		snapshot.run(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < 500)
+			INSERT INTO artifacts (id, resource_key, creator_id, title, description, usage, format, revision, created_at, updated_at)
+			SELECT 'broken-' || i, 'key-' || i, 'creator', 'Missing body', '', 'temporary', 'canvas', 'rev', 'now', 'now' FROM ids`);
+	}
+	const result = await applyImport(preview.token, { include: selection });
+	expect(result).toMatchObject({
+		artifactsInserted: 1,
+		artifactsSkipped: 500,
+		artifactsInvalid: 500,
+	});
+	expect(result.artifactIssues).toHaveLength(10);
+});
+
+test("verifier permission failures and destination write errors abort instead of skipping data", async () => {
+	seedDelivery();
+	const preview = await previewImport(await exported(), "retry.zip");
+	await clearData("all");
+	const spawn = spyOn(Bun, "spawn").mockImplementation(() => {
+		throw new Error("permission denied starting verifier");
+	});
+	try {
+		await expect(applyImport(preview.token, { include: selection })).rejects.toThrow(
+			"permission denied starting verifier",
+		);
+	} finally {
+		spawn.mockRestore();
+	}
+	expect(sqlite.query("SELECT 1 FROM narrators").get()).toBeNull();
+	sqlite.run(
+		`CREATE TEMP TRIGGER block_chunk_write BEFORE INSERT ON main.artifact_chunks BEGIN SELECT RAISE(ABORT, 'destination write failed'); END`,
+	);
+	try {
+		await expect(applyImport(preview.token, { include: selection })).rejects.toThrow(
+			"destination write failed",
+		);
+	} finally {
+		sqlite.run("DROP TRIGGER block_chunk_write");
+	}
+	for (const table of ["narrators", "artifacts", "artifact_chunks"])
+		expect(sqlite.query(`SELECT 1 FROM ${table}`).get()).toBeNull();
+	expect(await applyImport(preview.token, { include: selection })).toMatchObject({
+		sessionsInserted: 1,
+		artifactsInserted: 1,
+		artifactsSkipped: 0,
+	});
 });
 
 test("multipart apps require the entire bundle and the source manifest", async () => {
@@ -259,9 +442,17 @@ test("multipart apps require the entire bundle and the source manifest", async (
 		} finally {
 			snapshot.close();
 		}
-		await expect(applyImport(preview.token, { include: selection })).rejects.toMatchObject({
-			code: "IMPORT_ARTIFACT_INVALID",
+		const result = await applyImport(preview.token, { include: selection });
+		expect(result).toMatchObject({
+			sessionsInserted: 1,
+			artifactsInserted: 0,
+			artifactsSkipped: 1,
+			artifactsInvalid: 1,
 		});
+		expect(result.artifactIssues[0]?.id).toBe("delivery");
+		expect(sqlite.query("SELECT 1 FROM artifacts").get()).toBeNull();
+		expect(sqlite.query("SELECT 1 FROM artifact_chunks").get()).toBeNull();
+		await clearData("sessions");
 	}
 	const preview = await previewImport(archive, "complete.zip");
 	await applyImport(preview.token, { include: selection });
@@ -274,8 +465,11 @@ test("local staged bytes cannot silently extend an imported revision", async () 
 	await clearData("all");
 	sqlite.run(`INSERT INTO artifact_chunks (artifact_id,revision,kind,part,data,created_at) VALUES
 		('delivery','live','download',1,'Yg==','now')`);
-	await expect(applyImport(preview.token, { include: selection })).rejects.toMatchObject({
-		code: "IMPORT_ARTIFACT_CONFLICT",
+	expect(await applyImport(preview.token, { include: selection })).toMatchObject({
+		sessionsInserted: 1,
+		artifactsInserted: 0,
+		artifactsSkipped: 1,
+		artifactsInvalid: 0,
 	});
 	expect(sqlite.query("SELECT id FROM artifacts").get()).toBeNull();
 	expect(sqlite.query("SELECT part FROM artifact_chunks").all()).toEqual([{ part: 1 }]);

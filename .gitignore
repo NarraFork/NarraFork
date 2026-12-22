@@ -192,6 +192,7 @@ drizzle-postgres/meta/_generation_pending.json
 # Generated model-history trigger contracts and their migration fixtures must ship with the generators.
 !scripts/lib/generated-model-history-triggers.ts
 !scripts/lib/narrator-counter-retirement.ts
+!scripts/lib/migration-backfills.ts
 !scripts/lib/__tests__/model-history-migration-fixture.ts
 !scripts/lib/__tests__/model-history-trigger-generators.test.ts
 # Full application loading/layout smoke is referenced by the browser regression tests.

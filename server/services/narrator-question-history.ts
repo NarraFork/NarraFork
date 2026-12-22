@@ -207,19 +207,20 @@ export function reconcileQuestionHistoryInTransaction(
 	tx: HistoryTx,
 	narratorId: string,
 	input: {
+		/** Only the caller's selected refs and tool blocks can rewrite its question history. */
 		deletedMessageIds: string[];
 		deletedToolBlocks?: { messageId: string; toolUseId: string }[];
-		/** COW gives the owner a historical tool copy, not a live display. */
-		detachedDisplayMessages?: string[];
+		/** GenUI tool PKs from proven orphan cleanup or owner COW, not additional selections. */
+		derivedDisplayToolIds?: readonly string[];
 	},
 ): QuestionHistoryResult {
 	if (
-		input.deletedMessageIds.length +
-			(input.deletedToolBlocks?.length ?? 0) +
-			(input.detachedDisplayMessages?.length ?? 0) >
+		input.deletedMessageIds.length + (input.deletedToolBlocks?.length ?? 0) >
 		QUESTION_HISTORY_LIMIT
 	)
 		throw new AppError("Question history mutation exceeds its bounded target set", 409);
+	if ((input.derivedDisplayToolIds?.length ?? 0) > QUESTION_HISTORY_LIMIT)
+		throw new AppError("Too many canvas displays in this history", 409);
 	const deleted = new Set(input.deletedMessageIds);
 	const questions = new Map<string, QuestionHistoryRow>();
 	const requests = new Set<string>();
@@ -233,10 +234,9 @@ export function reconcileQuestionHistoryInTransaction(
 		if (questions.size > QUESTION_HISTORY_LIMIT)
 			throw new AppError("Too many question history rows", 409);
 	};
-	const displays = new Set<string>();
+	const displays = new Set(input.derivedDisplayToolIds);
 	const collectDisplays = (messageId: string, toolUseId?: string) => {
-		// Also account for physical deletes of unreferenced child envelopes. Another
-		// holder unlinking a shared message does not invalidate the original show.
+		// Another holder unlinking a shared message does not invalidate the original show.
 		for (const row of read<{ id: string }>(
 			`SELECT t.id FROM narrator_tool_calls t INDEXED BY idx_toolcalls_message
 			 WHERE t.message_id=? AND t.tool_name='GenUI' AND (t.narrator_id=? OR NOT EXISTS (
@@ -254,9 +254,8 @@ export function reconcileQuestionHistoryInTransaction(
 		if (displays.size > QUESTION_HISTORY_LIMIT)
 			throw new AppError("Too many canvas displays in this history", 409);
 	};
-	const detached = new Set([...deleted, ...(input.detachedDisplayMessages ?? [])]);
-	for (const messageId of detached) collectDisplays(messageId);
 	for (const messageId of deleted) {
+		collectDisplays(messageId);
 		add(
 			read(
 				`SELECT ${QUESTION_HISTORY_COLUMNS} FROM narrator_tool_calls t INDEXED BY idx_toolcalls_message CROSS JOIN narrator_questions q INDEXED BY idx_narrator_questions_tool_call ON q.tool_call_id=t.id WHERE q.narrator_id=? AND t.message_id=? LIMIT ?`,
@@ -280,7 +279,8 @@ export function reconcileQuestionHistoryInTransaction(
 		);
 	}
 	for (const block of input.deletedToolBlocks ?? []) {
-		if (!detached.has(block.messageId)) collectDisplays(block.messageId, block.toolUseId);
+		if (deleted.has(block.messageId)) continue;
+		collectDisplays(block.messageId, block.toolUseId);
 		add(
 			read(
 				`SELECT ${QUESTION_HISTORY_COLUMNS} FROM narrator_tool_calls t INDEXED BY idx_toolcalls_message CROSS JOIN narrator_questions q INDEXED BY idx_narrator_questions_tool_call ON q.tool_call_id=t.id WHERE q.narrator_id=? AND t.message_id=? AND t.tool_use_id=? LIMIT ?`,

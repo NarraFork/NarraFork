@@ -23,6 +23,8 @@ export function readGenUiShow(value: unknown) {
 /** Written by the tool host; API callers cannot use a path as an authorization grant. */
 export interface GenUiFileReference {
 	version: 1;
+	/** Private non-published display. Never resolve it as a legacy publication. */
+	previewOnly?: true;
 	/** Permanent artifact identity; absent on create, waiting renders, and legacy receipts. */
 	canvasId?: string;
 	toolUseId: string;
@@ -44,6 +46,8 @@ export interface GenUiPreview {
 	directory: string;
 	entry: string;
 	files: string[];
+	/** The live build is usable, but its saved snapshot has not advanced. */
+	publicationPending?: boolean;
 	/** Content identity of the exact source snapshot consumed by the compiler. */
 	sourceHash?: string;
 	/** Historical previews carry their signed runtime when the active workspace cannot serve it. */
@@ -79,6 +83,7 @@ export function readGenUiFileReference(value: unknown): GenUiFileReference | nul
 	return {
 		version: 1,
 		...(ref.canvasId === undefined ? {} : { canvasId: ref.canvasId }),
+		...(ref.previewOnly === true ? { previewOnly: true } : {}),
 		toolUseId: ref.toolUseId as string,
 		toolCallId: ref.toolCallId as string,
 		deviceId: ref.deviceId as string,

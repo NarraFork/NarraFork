@@ -942,7 +942,37 @@ describe("destructive migration statement-level error tolerance", () => {
 				.query("select canvas_id, canvas_tool_call_id from narrator_questions where id='q0'")
 				.get(),
 		).toEqual({ canvas_id: null, canvas_tool_call_id: "old-display" });
-		sqlite.run("update artifacts set owner_user_id=null");
+		sqlite.exec(`INSERT INTO users VALUES ('survivor');
+			INSERT INTO artifacts (id,resource_key,owner_user_id,creator_id,title,description,usage,format,revision,created_at,updated_at) VALUES
+			('attached','another','survivor','creator','title','','temporary','canvas','live','t','t'),
+			('unowned','third',NULL,'creator','title','','temporary','canvas','live','t','t');
+			INSERT INTO artifact_shares (id,artifact_id,recipient_id,created_by,created_at) VALUES ('internal','resource','survivor','owner','t');
+			INSERT INTO artifact_shares (id,artifact_id,token_hash,created_by,created_at) VALUES ('public','attached','public-token','survivor','t');`);
+		migrate("0290_artifact_owner_kit");
+		expect(sqlite.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+		expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+		expect(
+			sqlite.query("SELECT id, owner_user_id, kit_hash FROM artifacts ORDER BY id").all(),
+		).toEqual([
+			{ id: "attached", owner_user_id: "survivor", kit_hash: null },
+			{ id: "resource", owner_user_id: null, kit_hash: null },
+			{ id: "unowned", owner_user_id: null, kit_hash: null },
+		]);
+		expect(rowCount(sqlite, "artifact_shares")).toBe(3);
+		expect(sqlite.query("SELECT data FROM artifact_chunks WHERE revision='pinned'").get()).toEqual({
+			data: "bytes",
+		});
+		sqlite.run("DELETE FROM users WHERE id='survivor'");
+		expect(sqlite.query("SELECT owner_user_id FROM artifacts WHERE id='attached'").get()).toEqual({
+			owner_user_id: null,
+		});
+		expect(sqlite.query("SELECT id, revision FROM artifact_shares ORDER BY id").all()).toEqual([
+			{ id: "fixed", revision: "pinned" },
+			{ id: "public", revision: null },
+		]);
+		expect(() => sqlite?.run("UPDATE artifacts SET owner_user_id='deleted'")).toThrow(
+			"FOREIGN KEY",
+		);
 		sqlite.run("update narrator_questions set canvas_id='resource' where id='q0'");
 		const add = sqlite.prepare(
 			"insert into narrator_questions values ('q1', 'open', 'new-display', 'resource')",

@@ -71,9 +71,19 @@ export const PORTABLE_OPEN_FORM_SQL = `
 	AND c.status = 'success' AND c.execution_identity_version = 1 AND c.execution_attempt >= 1
 	AND c.execution_origin_tool_call_id IS NULL AND c.output_cleared = 0
 	AND c.is_internal = 0 AND c.is_file_history_checkpoint = 0`;
+
+/** Only the counts and a bounded diagnostic sample go over stdout. The worker writes
+ * the full list of approved metadata and chunk rowids to a separate private file. */
+export const MAX_ARTIFACT_ISSUES = 10;
+export interface ArtifactValidation {
+	checked: number;
+	invalid: number;
+	issues: { id: string | null; reason: string }[];
+}
 export interface SnapshotBuildResult {
 	ok: boolean;
 	error?: string;
-	/** Only a completed read-only check may report valid or invalid artifact data. */
-	artifactsValid?: boolean;
+	/** A structurally unsafe archive cannot be used for a merge, even for other tables. */
+	unsafeArchive?: boolean;
+	artifacts?: ArtifactValidation;
 }
