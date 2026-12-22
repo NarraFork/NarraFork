@@ -813,6 +813,10 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "object",
 		valid: "mode: default | direct | system | custom; url: HTTP(S) 代理地址",
 	},
+	"agent.computerUse.binaryPath": {
+		desc: "ComputerUse 工具使用的 open-computer-use 可执行文件绝对路径。留空则依次在 PATH（open-computer-use、ocu）和常见安装位置自动查找；填写后只用该路径，路径无效时直接报错不回退。",
+		type: "string",
+	},
 	"agent.webFetchPolicy.proxy": {
 		desc: "Web Fetch 独立代理覆盖，同时用于 HTTP 抓取与浏览器渲染。省略或 default 跟随全局网络代理。",
 		type: "object",

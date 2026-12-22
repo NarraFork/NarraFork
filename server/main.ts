@@ -2245,6 +2245,10 @@ async function performGracefulShutdown(
 		await step("commandCode.models.stop", stopCommandCodeModelCatalog);
 		unregisterExternalProviderResolver();
 		await step("mcpManager.shutdown", () => mcpManager.shutdown());
+		// open-computer-use children are not MCP-manager servers; close them on their own.
+		await step("computerUse.close", () =>
+			import("./lib/computer-use/session").then((owner) => owner.closeAllComputerUseSessions()),
+		);
 		// Checkpoint-backed update/system shutdown: persist active browser sessions and flip the
 		// pool into preserve-on-close mode so browserPool.close disconnects (keeps Chrome alive)
 		// for recovery. A normal shutdown skips this and closes the browser as usual.

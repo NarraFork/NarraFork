@@ -1,0 +1,423 @@
+import { z } from "zod/v4";
+import {
+	missingComputerUseBinaryMessage,
+	resolveComputerUseBinary,
+} from "../../computer-use/binary";
+import { formatComputerUseResult } from "../../computer-use/result";
+import {
+	callComputerUseTool,
+	closeComputerUseSession,
+	getComputerUseSessionStatus,
+} from "../../computer-use/session";
+import { logger } from "../../logger";
+import { LOCAL_DEVICE_ID } from "../execution/backend";
+import type { ToolContext, ToolDefinition, ToolResult } from "../types";
+import { looseNumber, normalizeNumber } from "./number-param";
+
+/**
+ * ComputerUse: desktop control on the NarraFork host through open-computer-use (OCU).
+ *
+ * OCU is a stdio MCP server the user installs; this tool only finds and drives it
+ * (`server/lib/computer-use/`). It deliberately has no `device` parameter and no
+ * execution routing: the desktop it controls is the one of the machine NarraFork runs on,
+ * so a session whose default device is remote is refused instead of silently acting here.
+ */
+
+const FORWARDED_ACTIONS = [
+	"list_apps",
+	"get_app_state",
+	"click",
+	"perform_secondary_action",
+	"scroll",
+	"drag",
+	"type_text",
+	"press_key",
+	"set_value",
+	"list_windows",
+] as const;
+
+const ACTIONS = [...FORWARDED_ACTIONS, "status", "close"] as const;
+
+type Action = (typeof ACTIONS)[number];
+type ForwardedAction = (typeof FORWARDED_ACTIONS)[number];
+
+const SUPPORTED_PLATFORMS = new Set(["darwin", "linux", "win32"]);
+
+/**
+ * The fields each action accepts, mirroring the upstream tool schemas (all of which are
+ * `additionalProperties: false`). `secondary_action` is our name for upstream's `action`
+ * argument of `perform_secondary_action`, which would otherwise collide with our own
+ * `action` field; it is renamed back when forwarded.
+ */
+const ACTION_FIELDS: Record<Action, readonly string[]> = {
+	list_apps: [],
+	get_app_state: [
+		"app",
+		"window_id",
+		"text_limit",
+		"max_tree_nodes",
+		"max_tree_depth",
+		"include_ax",
+		"include_screenshot",
+	],
+	click: ["app", "element_index", "x", "y", "click_count", "mouse_button", "click_method"],
+	perform_secondary_action: ["app", "element_index", "secondary_action"],
+	scroll: ["app", "element_index", "direction", "pages"],
+	drag: ["app", "from_x", "from_y", "to_x", "to_y"],
+	type_text: ["app", "text", "key_method"],
+	press_key: ["app", "key", "key_method"],
+	set_value: ["app", "element_index", "value"],
+	list_windows: ["app"],
+	status: [],
+	close: [],
+};
+
+const REQUIRED_FIELDS: Record<Action, readonly string[]> = {
+	list_apps: [],
+	get_app_state: ["app"],
+	click: ["app"],
+	perform_secondary_action: ["app", "element_index", "secondary_action"],
+	scroll: ["app", "element_index", "direction"],
+	drag: ["app", "from_x", "from_y", "to_x", "to_y"],
+	type_text: ["app", "text"],
+	press_key: ["app", "key"],
+	set_value: ["app", "element_index", "value"],
+	list_windows: ["app"],
+	status: [],
+	close: [],
+};
+
+const ALL_FIELDS = new Set(Object.values(ACTION_FIELDS).flat());
+
+const DESCRIPTION =
+	"Control the desktop of the machine NarraFork runs on (the NarraFork host) through " +
+	"open-computer-use: list apps, read an app's accessibility tree and screenshot, click, type, " +
+	"press keys, scroll, drag and set values. It never controls a remote device: in a session " +
+	"whose default device is not the host it refuses to run.\n\n" +
+	"Workflow:\n" +
+	'1. "list_apps" to find the app name or bundle id.\n' +
+	'2. "get_app_state" with app to get the element tree (each element has an element_index) ' +
+	"and a screenshot.\n" +
+	"3. Act on an element_index from the LATEST get_app_state (click, set_value, scroll, " +
+	"perform_secondary_action), or use coordinates only when the tree lacks the target.\n" +
+	"4. After navigation, dialogs, reloads or a failed action, call get_app_state again: indexes " +
+	"from before a UI change are not valid.\n\n" +
+	"If an action reports that its outcome is unknown or that it may already have been delivered, " +
+	"call get_app_state to check before repeating it. Actions are never retried automatically.\n\n" +
+	"Actions:\n" +
+	'- "list_apps": running and launchable apps (read-only)\n' +
+	'- "get_app_state": element tree + screenshot of app (read-only). text_limit (positive integer ' +
+	'or "max", default 500 chars), max_tree_nodes, max_tree_depth, include_ax, include_screenshot ' +
+	"(at least one of the two must stay true), window_id (macOS/Windows; from list_windows)\n" +
+	'- "list_windows": windows of a running app with their window_id (macOS/Windows only, read-only)\n' +
+	'- "click": element_index, or x/y coordinates; click_count, mouse_button (left/right/middle), ' +
+	"click_method (auto/accessibility/app_post/sky_click/global). click_method=global moves the " +
+	"real pointer and only works when the NarraFork process was started with " +
+	"OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1\n" +
+	'- "perform_secondary_action": run an element\'s named accessibility action; pass the action ' +
+	"name as secondary_action (forwarded to open-computer-use as its `action` argument)\n" +
+	'- "scroll": element_index + direction (up/down/left/right), optional pages\n' +
+	'- "drag": from_x/from_y to to_x/to_y\n' +
+	'- "type_text": type text into the focused element; key_method (auto/sky_key)\n' +
+	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method\n' +
+	'- "set_value": set an element\'s value directly (preferred over typing when supported)\n' +
+	'- "status": which open-computer-use executable was found and whether this session\'s process ' +
+	"is running; starts nothing (read-only)\n" +
+	'- "close": stop this session\'s open-computer-use process; its element indexes are discarded\n\n' +
+	"Requirements: open-computer-use must be installed on the host (npm i -g open-computer-use). " +
+	"macOS needs Accessibility and Screen Recording permission (run open-computer-use doctor once). " +
+	"It needs a logged-in desktop session: a NarraFork started over plain SSH or as a service " +
+	"without a display (no DISPLAY/WAYLAND_DISPLAY on Linux) cannot use it. Treat the desktop as the " +
+	"user's real session and ask before sending, deleting, purchasing or other externally visible changes.";
+
+const RAW_JSON_SCHEMA = {
+	type: "object",
+	properties: {
+		action: {
+			description: "What to do on the NarraFork host's desktop",
+			type: "string",
+			enum: ACTIONS,
+		},
+		app: {
+			description: "App name or bundle identifier as returned by list_apps",
+			type: "string",
+		},
+		element_index: {
+			description: "Element index from the latest get_app_state",
+			type: "string",
+		},
+		x: { description: "Click x coordinate (window-relative)", type: "number" },
+		y: { description: "Click y coordinate (window-relative)", type: "number" },
+		click_count: { description: "Number of clicks, e.g. 2 for a double click", type: "integer" },
+		mouse_button: { type: "string", enum: ["left", "right", "middle"] },
+		click_method: {
+			type: "string",
+			enum: ["auto", "accessibility", "app_post", "sky_click", "global"],
+		},
+		secondary_action: {
+			description:
+				"perform_secondary_action only: the element action name (sent upstream as `action`)",
+			type: "string",
+		},
+		direction: { type: "string", enum: ["up", "down", "left", "right"] },
+		pages: { description: "Scroll distance in pages", type: "number" },
+		from_x: { type: "number" },
+		from_y: { type: "number" },
+		to_x: { type: "number" },
+		to_y: { type: "number" },
+		text: { description: "type_text: text to type", type: "string" },
+		key: {
+			description: 'press_key: key in xdotool syntax, e.g. "Return", "ctrl+a"',
+			type: "string",
+		},
+		key_method: { type: "string", enum: ["auto", "sky_key"] },
+		value: { description: "set_value: the value to set", type: "string" },
+		text_limit: {
+			description: 'get_app_state: characters of text per element, a positive integer or "max"',
+			anyOf: [
+				{ type: "integer", minimum: 1 },
+				{ type: "string", enum: ["max"] },
+			],
+		},
+		max_tree_nodes: { type: "integer", minimum: 1 },
+		max_tree_depth: { type: "integer", minimum: 1 },
+		include_ax: { description: "get_app_state: include the element tree", type: "boolean" },
+		include_screenshot: { description: "get_app_state: include a screenshot", type: "boolean" },
+		window_id: {
+			description: "get_app_state: window to observe, from list_windows (macOS/Windows)",
+			type: "integer",
+		},
+	},
+	required: ["action"],
+	additionalProperties: false,
+} as const;
+
+const PARAMETERS = z
+	.object({
+		action: z.enum(ACTIONS).describe("What to do on the NarraFork host's desktop"),
+		app: z.string().min(1).optional(),
+		// Models sometimes send an index as a number; upstream wants a string.
+		element_index: z.union([z.string().min(1), z.number()]).optional(),
+		x: looseNumber(),
+		y: looseNumber(),
+		click_count: looseNumber(),
+		mouse_button: z.enum(["left", "right", "middle"]).optional(),
+		click_method: z.enum(["auto", "accessibility", "app_post", "sky_click", "global"]).optional(),
+		secondary_action: z.string().min(1).optional(),
+		direction: z.enum(["up", "down", "left", "right"]).optional(),
+		pages: looseNumber(),
+		from_x: looseNumber(),
+		from_y: looseNumber(),
+		to_x: looseNumber(),
+		to_y: looseNumber(),
+		text: z.string().optional(),
+		key: z.string().min(1).optional(),
+		key_method: z.enum(["auto", "sky_key"]).optional(),
+		value: z.string().optional(),
+		text_limit: z.union([z.literal("max"), z.coerce.number()]).optional(),
+		max_tree_nodes: looseNumber(),
+		max_tree_depth: looseNumber(),
+		include_ax: z.boolean().optional(),
+		include_screenshot: z.boolean().optional(),
+		window_id: looseNumber(),
+	})
+	.strict()
+	.superRefine((input, ctx) => {
+		const action = input.action as Action;
+		const allowed = new Set(ACTION_FIELDS[action]);
+		for (const [field, value] of Object.entries(input)) {
+			if (field === "action" || value === undefined || allowed.has(field)) continue;
+			if (!ALL_FIELDS.has(field)) continue;
+			ctx.addIssue({
+				code: "custom",
+				path: [field],
+				message:
+					`"${field}" is not used by action "${action}". ` +
+					(allowed.size > 0
+						? `It accepts: ${[...allowed].join(", ")}.`
+						: "It takes no other fields."),
+			});
+		}
+		for (const field of REQUIRED_FIELDS[action]) {
+			if ((input as Record<string, unknown>)[field] === undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: [field],
+					message: `Action "${action}" requires "${field}".`,
+				});
+			}
+		}
+		if (
+			action === "click" &&
+			input.element_index === undefined &&
+			(input.x === undefined || input.y === undefined)
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["element_index"],
+				message: 'Action "click" needs element_index, or both x and y.',
+			});
+		}
+		if (input.include_ax === false && input.include_screenshot === false) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["include_screenshot"],
+				message: "include_ax and include_screenshot cannot both be false.",
+			});
+		}
+	});
+
+function formatValidationError(error: z.ZodError): string {
+	const lines = error.issues.slice(0, 8).map((issue) => {
+		const where = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+		return `- ${where}${issue.message}`;
+	});
+	return `Invalid ComputerUse arguments; nothing was sent to the desktop.\n${lines.join("\n")}`;
+}
+
+/** Host-only gate; returns the refusal, or null when this session may control the host desktop. */
+function hostRefusal(ctx: ToolContext): ToolResult | null {
+	if (ctx.allowLocalExecution === false) {
+		return {
+			output:
+				"This session may not run anything on the NarraFork host (OAuth policy), so ComputerUse " +
+				"is unavailable.",
+			isError: true,
+		};
+	}
+	if (ctx.defaultDeviceId && ctx.defaultDeviceId !== LOCAL_DEVICE_ID) {
+		return {
+			output:
+				"ComputerUse only controls the NarraFork host's desktop. This session runs on device " +
+				`"${ctx.defaultDeviceId}"; switch back with SwitchDevice("local") or use a session on the host.`,
+			isError: true,
+		};
+	}
+	if (!SUPPORTED_PLATFORMS.has(process.platform)) {
+		return {
+			output:
+				`ComputerUse is not supported on this host's platform (${process.platform}); ` +
+				"open-computer-use runs on macOS, Linux and Windows.",
+			isError: true,
+		};
+	}
+	return null;
+}
+
+/** Normalize lenient inputs and rename fields into the upstream argument object. */
+function upstreamArguments(
+	action: ForwardedAction,
+	args: Record<string, unknown>,
+): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const field of ACTION_FIELDS[action]) {
+		const raw = args[field];
+		if (raw === undefined) continue;
+		switch (field) {
+			case "element_index":
+				out.element_index = String(raw);
+				break;
+			case "secondary_action":
+				out.action = raw;
+				break;
+			case "x":
+			case "y":
+			case "from_x":
+			case "from_y":
+			case "to_x":
+			case "to_y":
+			case "pages":
+				out[field] = normalizeNumber(raw, { integer: false });
+				break;
+			case "click_count":
+			case "max_tree_nodes":
+			case "max_tree_depth":
+				out[field] = normalizeNumber(raw, { min: 1 });
+				break;
+			case "window_id":
+				out.window_id = normalizeNumber(raw, {});
+				break;
+			case "text_limit":
+				out.text_limit = raw === "max" ? "max" : normalizeNumber(raw, { min: 1 });
+				break;
+			default:
+				out[field] = raw;
+		}
+	}
+	return out;
+}
+
+async function handleStatus(ctx: ToolContext): Promise<ToolResult> {
+	const lines = [`Platform: ${process.platform}`];
+	let found = false;
+	try {
+		const resolution = await resolveComputerUseBinary();
+		if ("missing" in resolution) {
+			lines.push(`Executable: not found. ${missingComputerUseBinaryMessage(resolution)}`);
+		} else {
+			found = true;
+			lines.push(`Executable: ${resolution.path} (found via ${resolution.source})`);
+		}
+	} catch (error) {
+		lines.push(`Executable: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	const status = getComputerUseSessionStatus(ctx.narratorId);
+	lines.push(
+		status.running
+			? `This session's process: running${status.pid != null ? ` (pid ${status.pid})` : ""}`
+			: "This session's process: not running (the next action starts it)",
+		`Processes across all sessions: ${status.activeSessions} of at most ${status.maxSessions}`,
+	);
+	return {
+		output: lines.join("\n"),
+		metadata: { binaryFound: found, running: status.running },
+	};
+}
+
+export const computerUseTool: ToolDefinition = {
+	name: "ComputerUse",
+	description: DESCRIPTION,
+	rawJsonSchema: RAW_JSON_SCHEMA as unknown as Record<string, unknown>,
+	parameters: PARAMETERS,
+	formatValidationError,
+	// The permission step never rewrites this tool's input, so a call that cannot run is
+	// refused before anyone is asked to approve a desktop action.
+	validateBeforePermission: true,
+
+	async execute(args, ctx): Promise<ToolResult> {
+		const refusal = hostRefusal(ctx);
+		if (refusal) return refusal;
+
+		const action = args.action as Action;
+		if (action === "status") return handleStatus(ctx);
+		if (action === "close") {
+			const closed = await closeComputerUseSession(ctx.narratorId);
+			return {
+				output: closed
+					? "Stopped this session's open-computer-use process. The next action starts a new one; " +
+						"call get_app_state before acting on elements."
+					: "This session has no open-computer-use process running; nothing to close.",
+			};
+		}
+
+		const app = typeof args.app === "string" ? args.app : undefined;
+		try {
+			const { result, notice } = await callComputerUseTool(
+				ctx.narratorId,
+				action,
+				upstreamArguments(action, args),
+				{ signal: ctx.signal },
+			);
+			const shaped = await formatComputerUseResult(result, { app, action });
+			return notice ? { ...shaped, output: `${notice}\n\n${shaped.output}` } : shaped;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			logger.warn("ComputerUse action failed", {
+				narratorId: ctx.narratorId,
+				action,
+				error: message.slice(0, 500),
+			});
+			return { output: message, isError: true };
+		}
+	},
+};

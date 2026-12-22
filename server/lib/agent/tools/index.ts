@@ -3,6 +3,7 @@ import type { ToolDefinition } from "../types";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
+import { computerUseTool } from "./computer-use";
 import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
 import { editTool } from "./edit";
@@ -72,6 +73,7 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Notification",
 	"Recall",
 	"Browser",
+	"ComputerUse",
 	"ForkNarrator",
 	"ScheduledTask",
 	"NarraForkAdmin",
@@ -116,6 +118,7 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Notification", notificationTool],
 		["Recall", recallTool],
 		["Browser", browserTool],
+		["ComputerUse", computerUseTool],
 		["ForkNarrator", forkNarratorTool],
 		["ScheduledTask", scheduledTaskTool],
 		["NarraForkAdmin", narraforkAdminTool],

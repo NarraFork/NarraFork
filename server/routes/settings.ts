@@ -690,6 +690,7 @@ export const updateSettingsSchema = z
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
+				computerUse: z.object({ binaryPath: z.string().max(4096).optional() }).optional(),
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
 				webFetchPolicy: z
 					.object({
