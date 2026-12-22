@@ -462,6 +462,8 @@ export interface ToolAskQuestion {
 export interface ToolAskDetail {
 	kind: "ask";
 	questions: ToolAskQuestion[];
+	/** Immutable background for the inline async form. */
+	context?: string;
 }
 
 /**
@@ -2988,7 +2990,9 @@ function classifyAsk(
 				"";
 			// The option DESCRIPTION is half the information in the banner; carrying
 			// only the header dropped it entirely.
-			const descriptionText = (o ? readLeafText(o.description) : undefined) ?? "";
+			const descriptionText = [readLeafText(o?.description), readLeafText(o?.preview)]
+				.filter(Boolean)
+				.join("\n");
 			if (optionHeader) optionLabels.push(optionHeader);
 			options.push({
 				header: optionHeader,
@@ -3017,7 +3021,12 @@ function classifyAsk(
 				: {}),
 		});
 	}
-	return single("output.results", { kind: "ask", questions });
+	const context = readLeafText(input?.context);
+	return single("output.results", {
+		kind: "ask",
+		questions,
+		...(input?.async === true && context && { context }),
+	});
 }
 
 /**

@@ -23,7 +23,7 @@ import {
 	Text,
 	Textarea,
 } from "@mantine/core";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarratorPermissionsCapability } from "../../../hooks/usePlatform";
 import { isOutlinePlanApproval, OutlinePlanApproval } from "../../outline/plan/OutlinePlanApproval";
@@ -35,9 +35,8 @@ import type { QuestionResponse } from "../question/question-receipt";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { type PermButton, PermButtonBar } from "./PermButtonBar";
 import { usePermissionDecision, usePermissionDraft } from "./permission-draft";
-import { usePermissionTextareaStyle } from "./permission-textarea-typography";
+import { usePermissionTextareaStyle, usePlanFeedbackRows } from "./permission-textarea-typography";
 import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
-import { usePlanFormLayout } from "./plan-form-layout";
 
 const noop = () => {};
 
@@ -214,6 +213,9 @@ function PermissionEditor({
 	const isActivePermission = permission.id === activePermissionId;
 	// In the transcript both textareas paint the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
+	const feedbackRows = usePlanFeedbackRows();
+	const planDialog = permission.toolName === "ExitPlanMode" && feedbackRows !== undefined;
+	const editButton = useRef<HTMLButtonElement>(null);
 	const form = usePermissionDecision(draft, effectiveReadOnly, attention);
 	const { feedback, editedPlan } = form.version;
 
@@ -242,17 +244,13 @@ function PermissionEditor({
 			: null;
 	const isExitPlan = permission.toolName === "ExitPlanMode";
 	const planEdited = isExitPlan && editedPlan !== null && editedPlan !== planText;
-	// The transcript's tool body is immutable. Unlike the inbox preview it cannot show an
-	// incoming revision, so expose that revision in the editor before offering Execute.
-	const [manualEditing, setEditing] = useState(planEdited && !!attention);
+	// The inbox previews the shared draft; the transcript still shows the original plan.
+	// An incoming edit must not open a dialog or offer an unreviewed version to Enter.
+	const [manualEditing, setEditing] = useState(!planDialog && planEdited && !!attention);
 	const [reviewedPlan, setReviewedPlan] = useState<string | null>(null);
-	const editing = manualEditing || (!attention && planEdited && editedPlan !== reviewedPlan);
-	usePlanFormLayout(permission, {
-		editing,
-		planEdited,
-		plan: editedPlan ?? planText ?? "",
-		feedback,
-	});
+	const needsReview = !attention && planEdited && editedPlan !== reviewedPlan;
+	const editing = manualEditing || (!planDialog && needsReview);
+	const inlineEditing = editing && !planDialog;
 	// A second editor can both change the plan and start a decision while the portal is open.
 	if (confirmation && (confirmation.version !== form.version || form.busy || effectiveReadOnly))
 		setConfirmation(null);
@@ -286,10 +284,13 @@ function PermissionEditor({
 	}
 
 	const localizedDecisionReason = permission.decisionReason ?? null;
+	const hasPlanFeedback = isExitPlan && !!feedback.trim();
+	// Only an editable transcript plan with a live runner reserved a reflection slot.
+	const reflectSlot = planDialog && !!onPlanReflect && permission.planReflectionAvailable === true;
 
 	const allow = (compactAfter?: boolean) => {
 		setConfirmation(null);
-		if (!onDecision || (planEdited && !permissionInputSupported)) return;
+		if (!onDecision || editing || needsReview || (planEdited && !permissionInputSupported)) return;
 		form.run("allow", () =>
 			onDecision(
 				permission.id,
@@ -301,8 +302,8 @@ function PermissionEditor({
 		);
 	};
 	const handleAllow = (compactAfter?: boolean) => {
-		if (!form.canRun()) return;
-		if (isExitPlan && feedback.trim()) {
+		if (!form.canRun() || editing || needsReview) return;
+		if (hasPlanFeedback) {
 			setConfirmation({ version: form.version, compactAfter });
 		} else allow(compactAfter);
 	};
@@ -312,9 +313,31 @@ function PermissionEditor({
 			form.run("deny", () => onDecision(permission.id, "deny", feedback || undefined));
 	};
 
+	const closePlanEditor = (unreviewed: boolean) => {
+		setEditing(false);
+		// Enter follows the enabled buttons: Edit is first until Execute and Accept & Reset
+		// are restored. Escape closes the portal without certifying the shared revision.
+		if (planDialog && isActivePermission && focusIndex !== null) setFocusIndex(unreviewed ? 0 : 2);
+	};
+	const finishPlanEdit = () => {
+		if (!form.canRun()) return;
+		setReviewedPlan(editedPlan);
+		closePlanEditor(false);
+	};
+	const handleResetEdit = () => {
+		if (!form.canRun()) return;
+		form.write({ editedPlan: null });
+		setReviewedPlan(null);
+		closePlanEditor(false);
+	};
+
 	// Regular permission: feedback textarea + Allow/Deny buttons
 	return (
-		<Box mt="xs" {...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}>
+		<Box
+			mt="xs"
+			className={planDialog ? "nf-type-scope" : undefined}
+			{...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}
+		>
 			{/* ExitPlanMode is a plan-approval gate, not a filesystem/command action:
 			    its routed "target" is just the plan file the platform already read.
 			    Showing device/cwd/lexical/canonical paths there is noise, and the
@@ -370,7 +393,7 @@ function PermissionEditor({
 					</Paper>
 				)}
 			{permission.toolName === "StructSed" && <StructSedChangePreview permission={permission} />}
-			{planEdited && !editing && (
+			{planEdited && !editing && !planDialog && (
 				<Badge
 					size="xs"
 					color="indigo"
@@ -381,7 +404,50 @@ function PermissionEditor({
 					{t("planEdited")}
 				</Badge>
 			)}
-			{planText && editing && (
+			{planDialog && planText && (
+				<Modal
+					opened={editing}
+					onClose={() => closePlanEditor(needsReview)}
+					title={t("planEdit")}
+					size="xl"
+					centered
+					returnFocus={false}
+					onExitTransitionEnd={() => editButton.current?.focus({ preventScroll: true })}
+				>
+					<Textarea
+						data-testid="plan-editor"
+						data-autofocus
+						aria-label={t("planEdit")}
+						value={editedPlan ?? planText}
+						onChange={(e) => form.write({ editedPlan: e.currentTarget.value })}
+						disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						styles={{
+							input: {
+								...textareaStyle,
+								fontFamily: "monospace",
+								height: "min(55dvh, 36rem)",
+							},
+						}}
+					/>
+					<Group mt="sm" justify="flex-end">
+						<Button
+							variant="subtle"
+							color="gray"
+							onClick={handleResetEdit}
+							disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						>
+							{t("planEditReset")}
+						</Button>
+						<Button
+							onClick={finishPlanEdit}
+							disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						>
+							{t("planEditDone")}
+						</Button>
+					</Group>
+				</Modal>
+			)}
+			{planText && inlineEditing && (
 				<Textarea
 					mb="xs"
 					value={editedPlan ?? planText}
@@ -408,7 +474,9 @@ function PermissionEditor({
 						permission.toolName === "RemoveWorktree" ||
 						(permission.toolName === "Team" && permission.inputJson?.action === "cleanup")
 							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
-							: undefined
+							: planDialog
+								? { overflowWrap: "anywhere" }
+								: undefined
 					}
 				>
 					{localizedDecisionReason}
@@ -429,7 +497,8 @@ function PermissionEditor({
 						deny();
 					}
 				}}
-				autosize
+				autosize={feedbackRows === undefined}
+				rows={feedbackRows}
 				minRows={1}
 				maxRows={3}
 				mb="xs"
@@ -447,13 +516,13 @@ function PermissionEditor({
 				</Text>
 			) : (
 				<PermButtonBar
-					disabled={form.busy}
+					disabled={form.busy || (planDialog && editing)}
 					title={form.switching ? t("permissionWorkspaceSwitching") : undefined}
 					focusIndex={isActivePermission ? focusIndex : null}
 					setFocusIndex={isActivePermission ? setFocusIndex : undefined}
 					buttons={(() => {
 						const btns: PermButton[] = [];
-						if (!editing) {
+						if (!inlineEditing) {
 							btns.push({
 								label: isExitPlan
 									? t("planExecute")
@@ -461,12 +530,14 @@ function PermissionEditor({
 										? t("permissionRuleRequest.approve")
 										: tc("allow"),
 								color: "green",
+								disabled: needsReview,
 								onClick: () => handleAllow(),
 							});
 						}
-						if (!editing && isExitPlan) {
+						if (!inlineEditing && isExitPlan) {
 							btns.push({
 								label: t("acceptAndResetContext"),
+								disabled: needsReview,
 								color: "teal",
 								variant: "light",
 								onClick: () => handleAllow(true),
@@ -474,26 +545,28 @@ function PermissionEditor({
 						}
 						if (isExitPlan && planText && permissionInputSupported) {
 							btns.push({
-								label: editing ? t("planEditDone") : t("planEdit"),
+								ref: editButton,
+								planAction: planDialog ? "edit" : undefined,
+								planLabel: planDialog ? t("planEdit") : undefined,
+								label: inlineEditing
+									? t("planEditDone")
+									: planDialog && planEdited && !reflectSlot
+										? t("planEdited")
+										: t("planEdit"),
 								color: "indigo",
 								variant: "light",
 								onClick: () => {
-									if (editing) setReviewedPlan(editedPlan);
-									setEditing(!editing);
+									if (inlineEditing) finishPlanEdit();
+									else if (form.canRun()) setEditing(true);
 								},
 							});
 						}
-						if ((planEdited || editing) && permissionInputSupported) {
+						if (!planDialog && (planEdited || editing) && permissionInputSupported) {
 							btns.push({
 								label: t("planEditReset"),
 								color: "gray",
 								variant: "subtle",
-								onClick: () => {
-									if (!form.canRun()) return;
-									form.write({ editedPlan: null });
-									setReviewedPlan(null);
-									setEditing(false);
-								},
+								onClick: handleResetEdit,
 							});
 						}
 						if (
@@ -511,15 +584,24 @@ function PermissionEditor({
 								variant: "light",
 								onClick: () => form.run(null, () => onPlanReflect(permission.id)),
 							});
-						}
-						if (!editing) {
+						} else if (reflectSlot) {
+							// The runner would review the original. Replace its action with the draft
+							// status, keeping Deny in place even when reflection had a row to itself.
 							btns.push({
-								label:
-									isExitPlan && feedback.trim()
-										? t("planRevise")
-										: permission.toolName === "RequestPermissionRule"
-											? t("permissionRuleRequest.deny")
-											: tc("deny"),
+								label: t("planReflect"),
+								status: planEdited ? t("planEdited") : null,
+								disabled: true,
+							});
+						}
+						if (!inlineEditing) {
+							btns.push({
+								label: hasPlanFeedback
+									? t("planRevise")
+									: permission.toolName === "RequestPermissionRule"
+										? t("permissionRuleRequest.deny")
+										: tc("deny"),
+								planAction: planDialog ? "deny" : undefined,
+								planLabel: planDialog ? [tc("deny"), t("planRevise")] : undefined,
 								color: "red",
 								variant: "light",
 								onClick: deny,

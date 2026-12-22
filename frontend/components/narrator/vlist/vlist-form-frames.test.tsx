@@ -70,6 +70,7 @@ function card(toolName: string, lod: 1 | 2 | 5, folded = false) {
 	};
 	const measured = measureToolCall(data, 360, lod, {
 		preferOpen: true,
+		asyncQuestion: toolName === "AskUserQuestion",
 		isRecent: false,
 		...(folded ? { opened: false } : {}),
 	});
@@ -168,7 +169,7 @@ describe("a query result is not a second layout pass", () => {
 		}
 	});
 
-	it("sizes a short question from content and caps long forms without a DOM measurement", () => {
+	it("fits the projected async form without capping long questions or measuring the DOM", () => {
 		const frame = (description: string) =>
 			measureToolCall(
 				{
@@ -193,11 +194,13 @@ describe("a query result is not a second layout pass", () => {
 				},
 				360,
 				1,
+				{ asyncQuestion: true },
 			).questionFrameHeight;
 		expect(frame("Which path?")).toBeLessThan(
 			frame("Please select the most useful folder for this project. ".repeat(10))!,
 		);
-		expect(frame("Long context. ".repeat(1000))).toBe(420);
+		expect(frame("Long context. ".repeat(1000))).toBeGreaterThan(420);
+		expect(frame("Over budget. ".repeat(3000))).toBe(420);
 	});
 
 	it("withholds the form from provider-id namesakes, cleared history and unrelated tools", () => {

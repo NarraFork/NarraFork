@@ -106,6 +106,7 @@ export interface BuildPretextDocumentLayoutOptions {
 	/** Whether an error card may offer the model probe (shares that measured row). */
 	canOfferModelTest?: (errorText: string) => boolean;
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
+	questionReplayOnly?: boolean;
 	resolveQuestionStatus?: (
 		toolUseId: string | undefined,
 		toolCallId?: string,

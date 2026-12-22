@@ -1063,7 +1063,9 @@ export interface AdapterContext {
 	lod: RenderLod;
 	/** Explicit opt-in; absent/false preserves the historical projection. */
 	compactAuxiliaryContent?: boolean;
-	/** Actual question lifecycle from the existing async-question slot, never tool success alone. */
+	/** An external document has no live permission bridge. Never reserve an absent form. */
+	questionReplayOnly?: boolean;
+	/** Confirmed decisions by this reader, not passive inbox or tool status. */
 	resolveQuestionStatus?: (
 		toolUseId: string | undefined,
 		toolCallId?: string,
@@ -4255,10 +4257,7 @@ export function groupToolItemsForLod(
 			shouldShowCommunicationBubble(item.tc, policy?.compactAuxiliaryContent === true) ||
 			(item.isSubagent && (!policy?.compactAuxiliaryContent || !isCommunicationTool(item.tc))) ||
 			isActiveToolItem(item) ||
-			isPreferOpenTool(item.tc, {
-				...policy,
-				questionStatus: policy?.resolveQuestionStatus?.(item.tc.toolUseId),
-			}) ||
+			isPreferOpenTool(item.tc, policy) ||
 			isLatestSpecTasksToolItem(item, latestSpecTasksToolUseId)
 		) {
 			flush();
@@ -4556,13 +4555,29 @@ function adaptToolItemFull(
 	// `lodUserOverride` (the override channel FORCE-expands and cannot fold).
 	const preferOpen =
 		!cleared && isPreferOpenTool(item.tc, { compactAuxiliaryContent: ctx.compactAuxiliaryContent });
-	// A decision changes this row's geometry only. It must not regroup a historical
-	// run or change another occurrence of the same provider tool id.
-	const questionStatus =
-		!cleared && item.tc.toolName === "AskUserQuestion" && item.tc.id
-			? ctx.resolveQuestionStatus?.(item.tc.toolUseId, item.tc.id)
-			: undefined;
+	// A terminal WS event can precede its final arguments. Still look up this exact
+	// ledger row, but do not give a known synchronous replay an editable form.
+	const askInput =
+		!cleared && item.tc.toolName === "AskUserQuestion" ? asObject(item.tc.inputJson) : undefined;
+	const asyncQuestion =
+		!ctx.questionReplayOnly &&
+		!!item.tc.id &&
+		!!item.tc.toolUseId &&
+		askInput &&
+		!Object.keys(asObject(askInput.answers)).length &&
+		((askInput.async === true &&
+			Array.isArray(askInput.questions) &&
+			askInput.questions.length > 0) ||
+			projectedFieldMissing(askInput, "questions") ||
+			projectedFieldMissing(askInput, "async") ||
+			askInput._streamingChars != null ||
+			((item.tc.status === "success" || item.tc.status === "completed") &&
+				Object.keys(askInput).length === 0));
+	const questionStatus = asyncQuestion
+		? ctx.resolveQuestionStatus?.(item.tc.toolUseId, item.tc.id)
+		: undefined;
 	const opts = {
+		...(asyncQuestion ? { asyncQuestion: true } : {}),
 		...(questionStatus === "answered" ||
 		questionStatus === "dismissed" ||
 		questionStatus === "withdrawn"

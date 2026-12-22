@@ -237,7 +237,7 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		toolUseId: deferredQuestion.toolUseId,
 		toolName: "AskUserQuestion",
 		status: "success",
-		inputJson: { questions },
+		inputJson: { questions, async: true, deferredByUser: true },
 	};
 	function card(tc: typeof wait | typeof ask): VListItem {
 		const [spec] = adaptSegment(

@@ -30,6 +30,7 @@ keywords:
   - InlinePermission
   - PermButtonBar
   - AskUserQuestion
+  - ProjectedQuestion
   - 异步提问
   - 顺便提问
   - ask in passing
@@ -41,7 +42,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 ---
 # 工具卡片
 
@@ -63,9 +64,12 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
   - `await`/`bash` 且有 detail：展开。
   - 状态 `fail`：展开。其余折叠。
 - LOD 对展开的影响见 `resolveToolCallOpened`：`lodExempt`/`lodUserOverride` 恒展开；`preferOpen` 卡片（提问等）除非用户显式折叠否则展开；L5 除非 `userCollapsed` 否则展开；L4 仅最近 run-segment 用默认态；L3 及以下折叠。
-- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。普通问卷按题干、说明、选项预览和控件预排版，历史回放不另套表单视口；大纲问题、等待中的旧 Await、未知和超预算问题使用有界视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- `ProjectedQuestion` 与可写表单共用消息内不可变的背景、题干和选项断行。查询中、失效、只读和远端结束时，回答行展示题号与类型，操作行展示状态、重试或详情。核对账本身份、可写权限与题目后才原地作答；题目或已展示的背景不符，进入详情核对新版，不照抄旧选项。旧消息没有投影背景但详情提供了背景时，可从原文操作栏查看。列表的断行和输入框样式不进入详情弹窗。异步题用说明按钮编辑共享批注，更多菜单保留跳过和忽略；失败或结果未明的解释可展开，核验只读，不重复提交。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。普通工具补齐后以原始投影定外框。`ExitPlanMode` 完整正文按内容取高，Markdown 上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶；用户请求补齐的短计划不继承前缀占位。审批区另算反馈框、原因、摘要和本地化按钮的换行高度，不再保底 216px，首帧和改宽复用同一组标签。
-- 计划审批区在编辑、完成、重置、恢复草稿和反馈换行时按文本行数重算，仍封顶 420px。字号或字距原位变化时使用当前排版版本。`committed-tool-frame.ts` 不让无关截断字段锁死已完整的大纲计划，普通工具与未补齐的计划仍保留原外框。
+- 消息列表中的计划反馈框按占位文字预留 1–3 行，超长草稿仅在输入框内滚动。编辑计划使用独立弹窗，打开时暂停审批快捷键，保存编辑不等于批准。待处理栏和任务中心未传列表行数时仍走各自表单。
+- `planButtonWidth` 让预测和列表按钮共用字距与宽度，首按钮保留 Enter 提示空间，其他按钮在内边距内显示提示。改稿后不可反思的位置显示不可操作的已编辑状态；无反思时在编辑按钮上标示。按键导航只登记可执行操作，另一入口恢复或撤销草稿时按编辑、拒绝等操作身份保留焦点，不能把编辑的 Enter 变成批准。
+- 字号或字距变化时使用当前排版版本。`committed-tool-frame.ts` 放行用户主动补齐的计划和大纲树操作；重连时复用已提交视口，即使缓存已有全文。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
 - 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`shared/pretext-layout/bounded-diff.ts` 的行差异计算 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
 - 工具文件目标只信持久化的执行事实（`tool-file-target.ts:toolFileTarget`）：无 `deviceId` 返回 null，输入/输出文本不作授权依据；重试/COW 行不得借用别的行的执行身份（`toolExecutionFallback`）。接收文件导航的面板不是文件授权者（`useToolFileNavigation`）。

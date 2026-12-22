@@ -25,7 +25,7 @@
 
 import type { AsyncQuestion } from "@frontend/types/narrator";
 import { Button, Group, Text } from "@mantine/core";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type {
 	AsyncQuestionSlot,
@@ -35,7 +35,13 @@ import type {
 import { InlinePermission } from "../permission/InlinePermission";
 import { TranscriptPermissionTypography } from "../permission/permission-textarea-typography";
 import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuestionBanner";
-import { AsyncQuestionDetail, AsyncQuestionSummary } from "../question/AsyncQuestionDetail";
+import {
+	AsyncQuestionDetail,
+	AsyncQuestionSummary,
+	inlineQuestionStateKey,
+} from "../question/AsyncQuestionDetail";
+import { ProjectedQuestion } from "../question/ProjectedQuestion";
+import { QuestionLayoutContext } from "../question/transcript-question-layout";
 import { QuestionEventAction } from "./QuestionEventAction";
 import {
 	decidePermissionSlot,
@@ -52,6 +58,10 @@ import type { VListToolMeta } from "./vlist-tool-meta";
 
 export { findPendingForKey, toolUseIdFromSpecKey } from "./vlist-permission-match";
 
+// Only routing fields and the confirmed outcome. Never cache a prompt, answer or grant here.
+export type ConfirmedQuestion = Pick<AsyncQuestion, "id" | "narratorId" | "toolCallId"> & {
+	status: Exclude<AsyncQuestion["status"], "open">;
+};
 interface UsePermissionSlotsArgs {
 	renderItems: readonly VListItem[];
 	tools?: ReadonlyMap<string, VListToolMeta>;
@@ -68,6 +78,7 @@ interface UsePermissionSlotsArgs {
 	 */
 	asyncQuestions?: ReadonlyMap<string, AsyncQuestionSlot>;
 	questionFailures?: ReadonlyMap<string, () => void>;
+	confirmedQuestion?: (toolCallId: string) => ConfirmedQuestion | undefined;
 }
 
 /** Derive the batch from the actual mounted window, never the entire semantic document. */
@@ -202,6 +213,7 @@ export function usePermissionSlots({
 	reflections,
 	asyncQuestions,
 	questionFailures,
+	confirmedQuestion,
 	tools,
 }: UsePermissionSlotsArgs): Map<string, ReactNode> {
 	const pendingPermissions = permCb?.pendingPermissions;
@@ -222,7 +234,7 @@ export function usePermissionSlots({
 		// Nothing waiting on either channel → every row renders with its normal
 		// zero-DOM body. A row carrying only a reflection needs no slot at all now
 		// that the notice is measured.
-		if (!hasPending && !hasAsync && !questionFailures?.size) return map;
+		if (!hasPending && !hasAsync && !questionFailures?.size && !confirmedQuestion) return map;
 		const hostToolIds = new Set<string>();
 		for (const item of renderItems) {
 			if (!item || !isPermissionHostRow(item.spec.kind)) continue;
@@ -289,6 +301,16 @@ export function usePermissionSlots({
 				continue;
 			}
 			if (host.toolName !== "AskUserQuestion") continue;
+			// A just-acknowledged question can be recycled before the inline batch refreshes.
+			// Never paint a stale editor (or the whole replay) inside its compact receipt.
+			const confirmed = confirmedQuestion?.(pk);
+			if (confirmed && confirmed.toolCallId === pk) {
+				map.set(
+					item.spec.key,
+					<QuestionReceipt key={confirmed.id} question={{ ...confirmed, toolUseId: id }} compact />,
+				);
+				continue;
+			}
 			const slot = questionHosts?.get(pk);
 			const retry = questionFailures?.get(pk);
 			if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} />);
@@ -303,6 +325,7 @@ export function usePermissionSlots({
 		asyncQuestions,
 		asyncQuestionsReadOnly,
 		questionFailures,
+		confirmedQuestion,
 		tools,
 		onPermissionDecision,
 		onQuestionSubmit,
@@ -336,6 +359,9 @@ export function buildAsyncQuestionNode({
 
 function QuestionLookupFailure({ retry }: { retry: () => void }) {
 	const { t } = useTranslation("narrator");
+	const layout = useContext(QuestionLayoutContext);
+	if (layout?.async)
+		return <ProjectedQuestion layout={layout} error={t("humanAttentionLoadError")} retry={retry} />;
 	return (
 		<Group gap="xs" role="alert">
 			<Text size="xs">{t("humanAttentionLoadError")}</Text>
@@ -346,28 +372,45 @@ function QuestionLookupFailure({ retry }: { retry: () => void }) {
 	);
 }
 
-function QuestionReceipt({ question }: { question: AsyncQuestion }) {
+function QuestionReceipt({
+	question,
+	compact = false,
+}: {
+	question: Pick<AsyncQuestion, "id" | "narratorId" | "toolCallId" | "toolUseId" | "status">;
+	compact?: boolean;
+}) {
 	const { t } = useTranslation("narrator");
-	const label =
-		question.status === "answered"
-			? "asyncQuestionBadgeAnswered"
-			: question.status === "withdrawn"
-				? "asyncQuestionBadgeWithdrawn"
-				: "asyncQuestionBadgeDismissed";
+	const layout = useContext(QuestionLayoutContext);
+	const status = t(inlineQuestionStateKey(question));
+	const action = (
+		<QuestionEventAction
+			shortLabel={compact || !!layout?.async}
+			viewingNarratorId={question.narratorId}
+			reference={{
+				narratorId: question.narratorId,
+				questionId: question.id,
+				toolCallId: question.toolCallId,
+				toolUseId: question.toolUseId,
+			}}
+		/>
+	);
+	if (layout?.async)
+		return (
+			<div data-question-receipt={question.status}>
+				<ProjectedQuestion layout={layout} status={status} action={action} />
+			</div>
+		);
 	return (
 		<Group data-question-receipt={question.status} gap="xs" wrap="nowrap" h="100%">
-			<Text size="xs" truncate>
-				{t(label)}
+			<Text
+				size="xs"
+				truncate
+				title={status}
+				style={compact ? { fontSize: 12, lineHeight: "18px", letterSpacing: 0 } : undefined}
+			>
+				{status}
 			</Text>
-			<QuestionEventAction
-				viewingNarratorId={question.narratorId}
-				reference={{
-					narratorId: question.narratorId,
-					questionId: question.id,
-					toolCallId: question.toolCallId,
-					toolUseId: question.toolUseId,
-				}}
-			/>
+			{action}
 		</Group>
 	);
 }

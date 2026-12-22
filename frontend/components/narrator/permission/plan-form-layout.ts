@@ -1,61 +1,38 @@
-import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
-import { createContext, useContext, useLayoutEffect } from "react";
-import type { PendingPermission } from "../narrator-panel-types";
+import { measureNaturalWidth, prepareWithSegments } from "@chenglou/pretext";
+import { FONT_WEIGHT, SANS_FAMILY } from "@shared/pretext-layout/pretext-fonts";
+import { letterSpacingPxFor } from "@shared/pretext-layout/typography";
+import { createContext, useContext } from "react";
 
-/** Only discrete layout inputs cross into transcript state, never the draft or DOM geometry. */
-export interface PlanFormLayout {
-	planEditRows: number; // 0 outside the editor
-	planEdited: boolean; // the badge and reset action after editing
-	feedbackRows: number; // 0 uses the translated placeholder
-	hasFeedback: boolean;
+/** A measured sm button has 18px padding and a 1px border on each side. */
+export const PLAN_BUTTON_CHROME = (18 + 1) * 2;
+export type PlanButtonLabel = string | readonly [string, string];
+
+/** One explicit flex width for both the height model and the rendered action. Even a
+ * subpixel difference between canvas and CSS can wrap the last button onto a new row. */
+export function planButtonWidth(label: PlanButtonLabel, fontSize: number, first: boolean): number {
+	const font = `${FONT_WEIGHT.medium} ${fontSize}px ${SANS_FAMILY}`;
+	const letterSpacing = letterSpacingPxFor(fontSize);
+	const width = (text: string) => {
+		try {
+			return measureNaturalWidth(prepareWithSegments(text, font, { letterSpacing }));
+		} catch {
+			// No canvas: estimate the short localized labels in ems.
+			let advance = 0;
+			for (const char of text) advance += char.charCodeAt(0) < 128 ? 0.6 : 1;
+			return advance * fontSize + text.length * letterSpacing;
+		}
+	};
+	const text =
+		typeof label === "string" ? width(label) : Math.max(width(label[0]), width(label[1]));
+	// The primary action includes the default Enter cue (12px + 4px), even while
+	// another action is highlighted or a modal temporarily suppresses the cue.
+	return PLAN_BUTTON_CHROME + Math.ceil(text) + (first ? 16 : 0);
 }
 
-export const PlanFormLayoutContext = createContext<{
-	rows: (value: string, editor: boolean) => number;
-	report: (requestId: string, layout: PlanFormLayout) => void;
-} | null>(null);
+/** Present only inside a premeasured transcript approval. Drafts shared with
+ * the inbox and Dock must not change the committed row on mount or re-entry. */
+export const PlanFeedbackRows = createContext<number | undefined>(undefined);
 
-function useLayoutInputs(
-	requestId: string | undefined,
-	feedback: string,
-	plan: string | null,
-	planEdited: boolean,
-) {
-	const host = useContext(PlanFormLayoutContext);
-	const planEditRows = host && requestId && plan !== null ? host.rows(plan, true) : 0;
-	const feedbackRows = host && requestId && feedback ? host.rows(feedback, false) : 0;
-	const hasFeedback = !!host && !!requestId && !!feedback.trim();
-	useLayoutEffect(() => {
-		if (host && requestId)
-			host.report(requestId, { planEditRows, planEdited, feedbackRows, hasFeedback });
-	}, [host, requestId, planEditRows, planEdited, feedbackRows, hasFeedback]);
-}
-
-export function usePlanFormLayout(
-	permission: PendingPermission,
-	{
-		editing,
-		planEdited,
-		plan,
-		feedback,
-	}: {
-		editing: boolean;
-		planEdited: boolean;
-		plan: string;
-		feedback: string;
-	},
-) {
-	const filePlan =
-		permission.toolName === "ExitPlanMode" && !outlinePlanSubmissionOf(permission.inputJson);
-	useLayoutInputs(
-		filePlan ? permission.id : undefined,
-		feedback,
-		editing ? plan : null,
-		!editing && planEdited,
-	);
-}
-
-/** OutlinePlanApproval owns its own feedback, not the surrounding InlinePermission. */
-export function usePlanFeedbackLayout(permission: PendingPermission, feedback: string) {
-	useLayoutInputs(permission.id, feedback, null, false);
+export function usePlanFeedbackRows() {
+	return useContext(PlanFeedbackRows);
 }

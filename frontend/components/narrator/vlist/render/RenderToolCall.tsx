@@ -111,6 +111,9 @@ import { DocumentCodeBody } from "../../content/DocumentCodeBody";
 import { DocumentSourceStatus } from "../../content/DocumentSourceStatus";
 import { TokenFlowText } from "../../content/TokenLines";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
+import { TranscriptPermissionTypography } from "../../permission/permission-textarea-typography";
+import { ProjectedQuestion } from "../../question/ProjectedQuestion";
+import { QuestionLayoutContext } from "../../question/transcript-question-layout";
 import { AutoFollowScroll } from "../../scroll/AutoFollowScroll";
 import { OPTION_CONTROL_SIZE } from "../measure/measure-permission";
 import {
@@ -492,7 +495,9 @@ function InlineLines({
 										color,
 									}}
 								>
-									{frag.text}
+									{block.data?.role?.toString().startsWith("ask-")
+										? frag.text.trimEnd()
+										: frag.text}
 								</span>
 							</Fragment>
 						))}
@@ -2738,7 +2743,16 @@ export function RenderToolCall({
 					data-nf-question-frame
 					style={{ height: measured.questionFrameHeight, overflow: "auto", scrollbarWidth: "thin" }}
 				>
-					{liveSlot ?? detailBody}
+					<QuestionLayoutContext.Provider value={measured.questionLayout}>
+						{liveSlot ??
+							(effectiveOpened &&
+							measured.questionLayout?.async &&
+							detail?.disclosureTop === undefined ? (
+								<ProjectedQuestion layout={measured.questionLayout} />
+							) : (
+								detailBody
+							))}
+					</QuestionLayoutContext.Provider>
 				</div>
 			) : (
 				detailBody
@@ -2747,10 +2761,26 @@ export function RenderToolCall({
 			{permissionFormHeight > 0 ? (
 				<div
 					data-nf-permission-form
-					className={measured.toolName === "ExitPlanMode" ? "nf-type-scope" : undefined}
-					style={{ height: permissionFormHeight, overflow: "auto", scrollbarWidth: "thin" }}
+					style={{
+						display: "flow-root",
+						containerType: measured.planFeedbackRows != null ? "inline-size" : undefined,
+						height: permissionFormHeight,
+						...(measured.questionLayout || measured.planFeedbackRows != null
+							? {}
+							: { overflow: "auto", scrollbarWidth: "thin" }),
+					}}
 				>
-					{liveSlot}
+					{measured.questionLayout ? (
+						<QuestionLayoutContext.Provider value={measured.questionLayout}>
+							{liveSlot}
+						</QuestionLayoutContext.Provider>
+					) : measured.planFeedbackRows != null ? (
+						<TranscriptPermissionTypography planFeedbackRows={measured.planFeedbackRows}>
+							{liveSlot}
+						</TranscriptPermissionTypography>
+					) : (
+						liveSlot
+					)}
 				</div>
 			) : null}
 		</>

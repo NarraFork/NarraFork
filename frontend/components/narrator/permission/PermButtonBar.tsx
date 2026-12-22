@@ -15,20 +15,51 @@
  * that owns Enter (a link, a tab, a plan tree's toggle) or a modal dialog is open, the hint is
  * hidden: Enter would not decide there.
  */
-import { Button, Group, Text } from "@mantine/core";
-import { type CSSProperties, type FocusEvent, useEffect, useRef, useState } from "react";
+import { Badge, Button, Group, Text } from "@mantine/core";
+import { typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
+import {
+	type CSSProperties,
+	type FocusEvent,
+	type Ref,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { enterTakenFromPermission, PERM_BUTTON_BAR_ATTR } from "../interaction/enter-ownership";
+import {
+	PLAN_BUTTON_CHROME,
+	type PlanButtonLabel,
+	planButtonWidth,
+	usePlanFeedbackRows,
+} from "./plan-form-layout";
 
-export interface PermButton {
+/** A revision replaces the unavailable reflection action, never a keyboard target. */
+interface PlanStatus {
 	label: string;
+	status: string | null;
+	disabled: true;
+}
+
+interface PermAction {
+	label: string;
+	ref?: Ref<HTMLButtonElement>;
+	/** Immutable labels used by the transcript model even as the visible text changes. */
+	planLabel?: PlanButtonLabel;
+	/** These two actions survive an incoming draft, though their navigation indexes change. */
+	planAction?: "edit" | "deny";
+	/** Retain a locked action's footprint, but omit it from keyboard navigation. */
+	disabled?: boolean;
 	color: string;
 	variant?: string;
 	onClick: () => void;
 }
 
-/** The row's `index`th button. */
+export type PermButton = PermAction | PlanStatus;
+
+/** Navigation indexes count only the actions currently registered for Enter. */
 function buttonAt(row: HTMLElement | null, index: number): HTMLButtonElement | null {
-	return row?.querySelectorAll<HTMLButtonElement>(":scope > button")[index] ?? null;
+	return row?.querySelectorAll<HTMLButtonElement>(":scope > button:not([disabled])")[index] ?? null;
 }
 
 /** Whether the element's focus came from the keyboard (`:focus-visible`; false where unknown). */
@@ -82,6 +113,7 @@ export function PermButtonBar({
 	registerActions,
 }: {
 	buttons: PermButton[];
+	/** Suspend both pointer and keyboard decisions while busy or editing a plan. */
 	disabled?: boolean;
 	/** Why the row is locked, when the form itself does not show it. */
 	title?: string;
@@ -91,14 +123,26 @@ export function PermButtonBar({
 	setButtonCount: (n: number) => void;
 	registerActions: (actions: (() => void)[]) => void;
 }) {
-	useEffect(() => {
-		setButtonCount(disabled ? 0 : buttons.length);
-		registerActions(disabled ? [] : buttons.map((b) => b.onClick));
+	const active = !disabled && focusIndex !== null;
+	const previous = useRef<{ count: number; action: PermAction["planAction"] } | null>(null);
+	useLayoutEffect(() => {
+		const enabled = disabled ? [] : buttons.filter((btn): btn is PermAction => !btn.disabled);
+		// A shared draft can move Edit from index 2 to 0 and back. Enter must stay on
+		// Edit, not start executing the plan when another editor discards the draft.
+		const prior = previous.current;
+		previous.current = active
+			? { count: enabled.length, action: enabled[focusIndex]?.planAction }
+			: null;
+		if (active && prior && prior.count !== enabled.length) {
+			const index = enabled.findIndex((btn) => btn.planAction === (prior.action ?? "edit"));
+			if (index >= 0 && index !== focusIndex) setFocusIndex?.(index);
+		}
+		setButtonCount(enabled.length);
+		registerActions(enabled.map((btn) => btn.onClick));
 		// A form that is gone (decided, or its dialog closed) must not leave Enter its decision.
 		return () => registerActions([]);
-	}, [buttons, disabled, setButtonCount, registerActions]);
+	}, [active, buttons, disabled, focusIndex, setFocusIndex, setButtonCount, registerActions]);
 
-	const active = !disabled && focusIndex !== null;
 	const row = useRef<HTMLDivElement>(null);
 
 	// The arrow keys moved the highlight: the focus follows it while it is in the row.
@@ -123,6 +167,9 @@ export function PermButtonBar({
 			buttonAt(row.current, focusIndex)?.focus();
 	};
 	const hintTaken = useEnterTakenElsewhere(active);
+	const measuredPlan = usePlanFeedbackRows() !== undefined;
+	const font = typographyMetrics().size.sm;
+	let enabledIndex = 0;
 
 	return (
 		<Group
@@ -132,16 +179,48 @@ export function PermButtonBar({
 			{...{ [PERM_BUTTON_BAR_ATTR]: active ? "active" : "idle" }}
 		>
 			{buttons.map((btn, i) => {
-				const focused = active && focusIndex === i;
+				const label = "planLabel" in btn && btn.planLabel ? btn.planLabel : btn.label;
+				const width = measuredPlan ? planButtonWidth(label, font, i === 0) : undefined;
+				if ("status" in btn) {
+					return (
+						<span
+							key={btn.label}
+							style={{ width, maxWidth: "100%", height: 36, display: "grid", placeItems: "center" }}
+						>
+							{btn.status && (
+								<Badge color="indigo" variant="light" tt="none">
+									{btn.status}
+								</Badge>
+							)}
+						</span>
+					);
+				}
+				const index = btn.disabled ? -1 : enabledIndex++;
+				const focused = active && index >= 0 && focusIndex === index;
+				// Only shrink when a label would exceed the whole row. Its advance in ems
+				// already includes the reader's letter spacing; leave 2px for glyph rounding.
+				const em = width && (width - PLAN_BUTTON_CHROME) / font;
 				return (
 					<Button
-						key={`${btn.label}-${btn.color}`}
+						key={`${typeof label === "string" ? label : label[0]}-${btn.color}`}
+						ref={btn.ref}
+						title={title ?? (measuredPlan ? btn.label : undefined)}
+						styles={
+							em
+								? {
+										root: { width, maxWidth: "100%" },
+										label: {
+											fontSize: `min(1em, calc((100cqi - ${PLAN_BUTTON_CHROME + 2}px) / ${em}))`,
+										},
+									}
+								: undefined
+						}
 						size="sm"
 						color={btn.color}
 						variant={btn.variant as "light" | "subtle" | undefined}
-						disabled={disabled}
+						disabled={disabled || btn.disabled}
 						onClick={btn.onClick}
-						onFocus={onFocusButton(i)}
+						onFocus={onFocusButton(index)}
 						data-perm-button={focused ? "highlighted" : ""}
 						className={focused && !hintTaken ? "perm-btn-pulse" : undefined}
 						style={
@@ -153,8 +232,25 @@ export function PermButtonBar({
 						}
 					>
 						{btn.label}
+						{/* Keep the hint inside the padding on every measured button. */}
 						{focused && !hintTaken && (
-							<Text span size="xs" ml={4} opacity={0.7}>
+							<Text
+								span
+								size="xs"
+								ml={4}
+								opacity={0.7}
+								style={
+									measuredPlan
+										? {
+												position: "absolute",
+												insetInlineEnd: 3,
+												fontSize: 12,
+												letterSpacing: 0,
+												lineHeight: 1,
+											}
+										: undefined
+								}
+							>
 								⏎
 							</Text>
 						)}

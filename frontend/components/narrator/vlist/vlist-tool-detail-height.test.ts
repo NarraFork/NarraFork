@@ -44,6 +44,7 @@ function measure(
 	category: string,
 	ctx: Partial<AdapterContext> = {},
 	nested = false,
+	previous?: VListItem,
 ) {
 	const options: AdapterContext = {
 		lod: nested ? 2 : 5,
@@ -58,7 +59,12 @@ function measure(
 	const spec = nested
 		? adaptActivityUnit([item], `trace-${item.tc.toolUseId}`, options)
 		: adaptSegment({ kind: "tool-run", items: [item], sourceMessages: [] }, options)[0];
-	const measured = measureElementCached(
+	const measureRow = previous
+		? withCommittedToolFrames(measureElementCached, (key) =>
+				previous.spec.key === key ? previous : undefined,
+			)
+		: measureElementCached;
+	const measured = measureRow(
 		spec.kind,
 		spec.data,
 		600,
@@ -69,11 +75,146 @@ function measure(
 	);
 	const card = nested ? (measured as MeasuredCollapsibleTrace).rows[0]?.cardMeasured : measured;
 	if (!card) throw new Error(`missing ${item.tc.toolName} card`);
-	return { card, height: measured.height };
+	return { card, height: measured.height, row: { spec, measured, contentWidth: 600 } };
 }
 
+it("does not resize a terminal question as the REST arguments replace WS counters", () => {
+	const ask = (input: unknown) => call("AskUserQuestion", input);
+	const preview = measure(ask({ _streamingChars: 54 }), "ask");
+	const full = ask({
+		async: true,
+		context: "Background",
+		questions: [{ header: "A", description: "Long prompt. ".repeat(300), options: [] }],
+	});
+	const fresh = measure(full, "ask");
+	expect(fresh.height).toBeGreaterThan(420);
+	const shared = measure(full, "ask", { questionReplayOnly: true });
+	expect((shared.card as MeasuredToolCall).questionFrameHeight).toBeUndefined();
+	expect((shared.card as MeasuredToolCall).detail?.height).toBeGreaterThan(420);
+	const hydrated = measure(full, "ask", {}, false, preview.row);
+	expect(hydrated.height).toBe(preview.height);
+	expect(
+		(hydrated.card as MeasuredToolCall).questionLayout?.questions[0].description?.text,
+	).toContain("Long prompt.");
+	expect(measure(full, "ask", {}, false, hydrated.row).height).toBe(preview.height);
+	const compact = measure(
+		full,
+		"ask",
+		{ resolveQuestionStatus: () => "answered" },
+		false,
+		hydrated.row,
+	);
+	expect(compact.height).toBeLessThan(preview.height);
+	const retry = measure(
+		{ ...full, tc: { ...full.tc, id: "other" } },
+		"ask",
+		{},
+		false,
+		preview.row,
+	);
+	expect(retry.height).toBe(fresh.height);
+});
+
+it("does not reserve an async editor for known historical or withdrawal-only questions", () => {
+	for (const input of [
+		{ questions: [{ header: "Only title", options: [] }] },
+		{ async: true, questions: [{ header: "City?", options: [] }], answers: { "City?": "Paris" } },
+		{ withdraw: ["q"] },
+	]) {
+		const { card } = measure(call("AskUserQuestion", input), "ask");
+		const question = card as MeasuredToolCall;
+		expect(question.questionFrameHeight).toBeUndefined();
+		expect(question.height).toBe(question.collapsedHeight + (question.detail?.height ?? 0));
+	}
+});
 for (const nested of [false, true]) {
 	describe(nested ? "drilled-in tool detail" : "standalone tool detail", () => {
+		function failedPlan(
+			input: unknown,
+			opts: {
+				previous?: VListItem;
+				full?: unknown;
+				denial?: string;
+				view?: typeof DEFAULT_PLAN_TREE_VIEW;
+			} = {},
+		) {
+			const item = call("ExitPlanMode", input);
+			const failed = {
+				...item,
+				tc: { ...item.tc, status: "fail", permissionDenyMessage: opts.denial },
+			};
+			const result = measure(
+				failed,
+				"plan",
+				{ resolveFullToolInput: () => opts.full, planTreeView: () => opts.view },
+				nested,
+				opts.previous,
+			);
+			return { ...result, detail: (result.card as MeasuredToolCall).detail };
+		}
+
+		it("refits a requested plan once, not when reconnect adds the denial to a cached plan", () => {
+			const prefix = { plan: cut("# Short") };
+			const full = { plan: "# Short plan\n\nCheck the import." };
+			const initial = failedPlan(prefix);
+			expect(initial.detail?.sections[0].bodyHeight).toBe(400);
+			const loaded = failedPlan(prefix, { previous: initial.row, full });
+			expect(loaded.height).toBeLessThan(initial.height);
+			const denial = "Check permissions before continuing.";
+			for (const reload of [
+				failedPlan(prefix, { previous: loaded.row, full, denial }),
+				failedPlan(full, { previous: loaded.row, denial }),
+			]) {
+				expect(reload.height).toBe(loaded.height);
+				expect(reload.detail?.scrollable).toBe(true);
+				expect(reload.detail?.sections[0].measuredBody.model).toMatchObject({
+					kind: "error",
+					text: denial,
+				});
+				expect(reload.detail?.sections[1].measuredBody.sourceText).toBe(full.plan);
+			}
+		});
+
+		it("keeps a prefix viewport for a passive full frame or a clipped sibling's substitution", () => {
+			const prefix = { plan: cut("# Plan") };
+			const full = { plan: "# Plan\n\nA short step." };
+			const initial = failedPlan(prefix);
+			expect(failedPlan(full, { previous: initial.row }).height).toBe(initial.height);
+			const sibling = failedPlan({ ...full, note: cut("note") }, { previous: initial.row, full });
+			expect(sibling.height).toBe(initial.height);
+			const stillCut = failedPlan(prefix, { previous: initial.row, denial: "Review again" });
+			expect(stillCut.height).toBe(initial.height);
+			expect(failedPlan(prefix, { previous: stillCut.row, full }).height).toBeLessThan(
+				initial.height,
+			);
+		});
+
+		it("replaces an omitted plan with its tree and honors later reader folds", () => {
+			const input = { _omitted: cut("") };
+			const full = {
+				mode: "outline",
+				plan: "- [ ] Test\n  - [ ] Step\n    - [ ] Task\n" + "      - Details\n".repeat(40),
+			};
+			const initial = failedPlan(input);
+			expect(initial.detail?.disclosureTop).toBeDefined();
+			const tree = failedPlan(input, { previous: initial.row, full });
+			expect(tree.height).toBe(failedPlan(full).height);
+			expect(tree.height).not.toBe(initial.height);
+			expect(tree.detail?.sections[0].measuredBody.kind).toBe("plan-tree");
+			const view = applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" });
+			const open = failedPlan(input, { previous: tree.row, full, view });
+			expect(open.height).toBeGreaterThan(tree.height);
+			expect(open.detail?.sections[0].measuredBody.appliedCap).toBe(720);
+			const reload = failedPlan(input, {
+				previous: open.row,
+				full,
+				view: applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" }),
+				denial: "Another detail",
+			});
+			expect(reload.height).toBe(open.height);
+			expect(failedPlan(input, { previous: reload.row, full }).height).toBe(tree.height);
+		});
+
 		it("offers an explicit disclosure for a specialized card with no viewer yet", () => {
 			const item = call("GenUI", nested ? { _omitted: cut("") } : cut(""));
 			const before = measure(item, "generic", {}, nested);
