@@ -1,12 +1,15 @@
 import { OverrideValidationError } from "@shared/model-catalog/override";
 import type { ModelOverrideRequest } from "@shared/model-catalog/schema/api";
+import { parseModelId } from "@shared/model-id";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import type { AutoSourcePreview } from "@shared/model-routing";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { buildAppErrorResponse } from "../lib/app-error-response";
 import { logger } from "../lib/logger";
 import {
 	applyModelCatalogUpdate,
+	canonicalCatalogModelId,
 	catalogModelFamily,
 	catalogModelName,
 	checkModelCatalogUpdate,
@@ -25,7 +28,19 @@ import { buildRuntimeModelSummary } from "../lib/model-runtime";
 import { listAutoModels } from "../lib/model-sourcing/auto-models";
 import { requireNarratorAccess } from "../lib/narrator-access";
 import { FOLLOW_DEFAULT_MODEL } from "../lib/settings";
+import {
+	changeModelRoutingGrant,
+	hasModelRoutingGrant,
+} from "../lib/settings/model-routing-grants";
+import { getSourceGroupByPrefix } from "../lib/sourcing/source-groups";
 import { requireAdmin } from "../middleware/auth";
+import { lastServedProvider } from "../services/auto-sticky-source";
+import {
+	getRoutingView,
+	previewRouting,
+	saveRouting,
+	undoRouting,
+} from "../services/model-routing";
 import { getNarratorRuntimeModel } from "../services/narrator-session-state";
 import { resolveSubagentModelInheritance } from "../services/subagent-model";
 
@@ -79,6 +94,45 @@ modelCatalogRoutes.get("/options", async (c) => {
 	}
 });
 
+/** Cold triggers query just one model, without loading the full directory or treating
+ * a projected source as an observation. The ordinary options route cannot supply affinity. */
+modelCatalogRoutes.get("/source-preview", async (c) => {
+	const id = c.req.query("modelId")?.trim();
+	const narratorId = c.req.query("narratorId");
+	if (
+		!id ||
+		id.length > 256 ||
+		id.includes(":") ||
+		(narratorId !== undefined && (!narratorId || narratorId.length > 128))
+	)
+		return c.json({ error: "Invalid model or narrator id" }, 400);
+	if (narratorId) await requireNarratorAccess(c, narratorId, "read");
+	const stickyProvider = narratorId ? await lastServedProvider(narratorId) : undefined;
+	const sourceModelId = canonicalCatalogModelId(id) ?? id;
+	try {
+		const page = await modelOptionsClient.query(
+			{ q: "", scope: "concrete", sourceModelId, limit: 1, preview: { stickyProvider } },
+			c.req.raw.signal,
+		);
+		if (narratorId) await requireNarratorAccess(c, narratorId, "read");
+		const d = page.decision;
+		if (!d) return c.json({ error: "Source preview missing" }, 503);
+		const value = d.reason === "unavailable" ? null : d.value;
+		const provider = value ? (parseModelId(value).provider ?? null) : null;
+		const name = provider ? getSourceGroupByPrefix(provider)?.name : undefined;
+		const response: AutoSourcePreview = {
+			value,
+			provider,
+			reason: d.reason,
+			...(name && name.length <= 128 && { name }),
+		};
+		return c.json(response);
+	} catch (error) {
+		if (error instanceof ModelOptionsError)
+			return c.json({ error: error.message, code: error.code }, error.status);
+		throw error;
+	}
+});
 modelCatalogRoutes.get("/runtime", async (c) => {
 	const narratorId = c.req.query("narratorId");
 	const requested = c.req.query("model")?.trim();
@@ -110,7 +164,26 @@ modelCatalogRoutes.get("/runtime", async (c) => {
  * picker's first level and its "source" submenu. In-memory reads only; no secrets.
  */
 modelCatalogRoutes.get("/auto", (c) =>
-	c.json({ models: listAutoModels(catalogModelName, catalogModelFamily) }),
+	c.json(listAutoModels(catalogModelName, catalogModelFamily)),
+);
+
+// The grant subject is always the requesting session owner, never part of the request body.
+modelCatalogRoutes.get("/routing/grant", requireAdmin, (c) =>
+	c.json({ enabled: hasModelRoutingGrant(c.get("user").sub) }),
+);
+modelCatalogRoutes.put("/routing/grant", requireAdmin, smallBody, async (c) =>
+	c.json(await changeModelRoutingGrant(c.get("user").sub, await c.req.json(), c.req.raw.signal)),
+);
+// Policy only. Ordinary model browsing does not require access to the settings document or undo history.
+modelCatalogRoutes.get("/routing", requireAdmin, (c) => c.json(getRoutingView(c.req.query())));
+modelCatalogRoutes.post("/routing/preview", requireAdmin, smallBody, async (c) =>
+	c.json(previewRouting(await c.req.json())),
+);
+modelCatalogRoutes.put("/routing", requireAdmin, smallBody, async (c) =>
+	c.json(await saveRouting(await c.req.json())),
+);
+modelCatalogRoutes.post("/routing/undo", requireAdmin, smallBody, async (c) =>
+	c.json(await undoRouting(await c.req.json())),
 );
 
 /** The resolved card a running narrator uses; read by the model menu and status bar. */

@@ -1,5 +1,6 @@
 import { isAutoModelValue } from "@shared/auto-model";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import type { RoutingDecision } from "@shared/model-routing";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort } from "@shared/subagent-model-policy";
 import { eq } from "drizzle-orm";
@@ -31,11 +32,11 @@ import {
 	parseAggModelValue,
 	parseModelId,
 	resolveAggregation,
-	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
 import { listConcreteModelsForReference } from "../lib/settings/provider";
+import { resolveSessionModel } from "./auto-sticky-source";
 import { activeNarrators, getNarratorRuntimeModel } from "./narrator-session-state";
 import { resolveEffectiveTraits, resolveNarratorProjectId } from "./trait-layer-service";
 
@@ -52,8 +53,9 @@ export type SourceModelRef = RuntimeSourceRow & {
 export interface SubagentRunModel {
 	/** Parent reference has been unwrapped and checked against the allowed pool. */
 	modelRef: string;
-	/** Resolve routing once for this run, including provider/history construction. */
+	/** Initial routing for provider/history construction, after pool authorization. */
 	model: string;
+	autoRoute?: RoutingDecision;
 	/** Fixed tier from the selected pool entry; outranks the child's own override. */
 	reasoningEffort?: ReasoningEffort;
 	/**
@@ -446,8 +448,7 @@ export async function resolveSubagentModelForRun(
 	options: Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs"> = {},
 ): Promise<SubagentRunModel> {
 	if (narrator.model !== FOLLOW_PARENT_MODEL) {
-		const modelRef = narrator.model || FOLLOW_DEFAULT_MODEL;
-		return { modelRef, model: resolveEffectiveModel(modelRef, stickyProvider) };
+		return resolveSessionModel(narrator.model || FOLLOW_DEFAULT_MODEL, stickyProvider);
 	}
 	const { selection, inheritance } = await resolveSubagentModelInheritance(
 		narrator,
@@ -457,8 +458,7 @@ export async function resolveSubagentModelForRun(
 	);
 	if (narrator.id) recordInheritance(narrator.id, inheritance);
 	return {
-		modelRef: selection.model,
-		model: resolveEffectiveModel(selection.model, stickyProvider),
+		...resolveSessionModel(selection.model, stickyProvider),
 		...(selection.poolEntry?.reasoningEffort && {
 			reasoningEffort: selection.poolEntry.reasoningEffort,
 		}),

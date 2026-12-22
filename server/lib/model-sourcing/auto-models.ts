@@ -1,48 +1,60 @@
-/**
- * The `auto:` models and their sources, for the model picker (GET /api/model-catalog/auto).
- *
- * Sources are listed in the order `auto:` routing would try them now, with the facts that
- * ordering used, so the picker can say why the first one is chosen.
- */
-import type { AutoModelInfo } from "@shared/auto-model";
-import { autoModelValue } from "@shared/auto-model";
-import { autoSourceFacts, autoSourcePreview } from "../agent/auto-route-signals";
-import {
-	listAutoModelIds,
-	orderedAutoModelCandidates,
-	parseModelId,
-	referencePricePerMillion,
-} from "../settings";
+import { autoCandidates, type AutoModelInfo, autoModelValue } from "@shared/auto-model";
+import { orderAutoCandidates } from "@shared/auto-route-strategy";
+import { routingRule } from "@shared/model-routing";
+import { autoSourcePreview } from "../agent/auto-route-signals";
+import { autoCandidateGroups, autoRoutingSources, settings } from "../settings";
 
-/** Bounds the response; the picker lists at most this many logical models. */
 const MAX_AUTO_MODELS = 500;
-
+/** Snapshot all visible identities once; don't rescan the directory for every logical model. */
 export function listAutoModels(
 	nameOf: (modelId: string) => string | undefined,
 	familyOf: (modelId: string) => string | undefined = () => undefined,
-): AutoModelInfo[] {
+) {
+	const models: AutoModelInfo[] = [];
 	const now = Date.now();
-	return listAutoModelIds()
-		.slice(0, MAX_AUTO_MODELS)
-		.map((modelId) => ({
+	// Weak matches contribute a family label only. They remain distinct concrete choices.
+	const families = new Map<string, string>();
+	const familyById = new Map<string, string | undefined>();
+	const groups = autoCandidateGroups(undefined, (value, id) => {
+		if (families.size >= 2048 || value.length > 1024) return;
+		if (!familyById.has(id)) familyById.set(id, familyOf(id));
+		const name = familyById.get(id);
+		if (name) families.set(value, name);
+	});
+	for (const [modelId, { inputs, manual }] of groups) {
+		if (!inputs.length) continue;
+		const values = autoCandidates(modelId, inputs).map((c) => c.value);
+		const sources = autoRoutingSources(modelId, values);
+		const byValue = new Map(sources.map((s) => [s.value, s]));
+		const rule = routingRule(settings.agent.modelRouting, modelId);
+		const family = familyById.get(modelId) ?? familyOf(modelId);
+		for (const value of values) families.delete(value);
+		models.push({
 			value: autoModelValue(modelId),
 			modelId,
 			name: nameOf(modelId) ?? modelId,
-			...(familyOf(modelId) ? { family: familyOf(modelId) } : {}),
-			sources: orderedAutoModelCandidates(modelId).map((value) => {
-				const provider = parseModelId(value).provider as string;
-				const referencePrice = referencePricePerMillion(value);
-				const preview = autoSourcePreview(provider);
+			...(family && { family }),
+			...(manual.length && { manualSources: manual }),
+			...(sources.length > 1 && {
+				routingRule:
+					rule.mode === "ordered"
+						? { mode: "ordered", sources: rule.sources.filter((v) => byValue.has(v)) }
+						: rule,
+			}),
+			sources: orderAutoCandidates(sources, rule).map((value) => {
+				const source = byValue.get(value)!;
+				const preview = autoSourcePreview(source.provider, now);
 				return {
-					value,
-					provider,
-					...autoSourceFacts(provider, now, value),
-					...(referencePrice !== undefined ? { referencePrice } : {}),
+					...source,
 					...(preview?.label ? { credentialLabel: preview.label } : {}),
 					...(preview?.resetsAt ? { resetsAt: preview.resetsAt } : {}),
 				};
 			}),
-		}))
-		.filter((model) => model.sources.length > 0)
-		.sort((a, b) => a.name.localeCompare(b.name));
+		});
+		if (models.length >= MAX_AUTO_MODELS) break;
+	}
+	return {
+		models: models.sort((a, b) => a.name.localeCompare(b.name)),
+		families: Object.fromEntries(families),
+	};
 }

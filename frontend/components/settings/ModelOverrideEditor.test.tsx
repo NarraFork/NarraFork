@@ -176,6 +176,18 @@ async function typeBudget(field: string, value: string) {
 	});
 }
 
+test.each(["contextWindow", "reasoningLevels"] as const)(
+	"focuses the requested %s control when its description loads",
+	async (field) => {
+		const focus = spyOn(window.HTMLInputElement.prototype, "focus");
+		await render({ initialEditField: field });
+		const control = input(`[data-model-field="${field}"] input`);
+		expect([...document.querySelectorAll("input[data-autofocus]")]).toEqual([control]);
+		expect(focus.mock.contexts).toContain(control);
+		expect(requests).toEqual([]);
+	},
+);
+
 test("only available defaults are selectable, removing the last tier differs from keeping off", async () => {
 	await render();
 	expect(modelCatalogApi.describe).toHaveBeenCalledWith([model], true);

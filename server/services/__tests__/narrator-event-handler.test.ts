@@ -756,6 +756,7 @@ describe("request occupancy is independent from billing and historical usage", (
 					requestId: snapshot.requestId,
 					provider: "anthropic",
 					model: "claude-sonnet-4-20250514",
+					modelRoute: { startedAt: now, selection: "auto:claude-sonnet-4", routeReason: "price" },
 				},
 				ctx,
 			);
@@ -791,6 +792,11 @@ describe("request occupancy is independent from billing and historical usage", (
 			expect(readNarratorContextBlobSync(db, id)?.contextUsageSnapshotJson).toEqual(snapshot);
 			const request = db.select().from(apiRequests).where(eq(apiRequests.narratorId, id)).get();
 			expect(request?.inputTokens).toBe(510800);
+			expect(JSON.parse(request?.diagnosticsJson ?? "{}").modelRoute).toEqual({
+				startedAt: now,
+				selection: "auto:claude-sonnet-4",
+				routeReason: "price",
+			});
 			expect(request?.contextUsageSnapshotJson).toEqual(snapshot);
 			expect(request?.decodeMs).toBe(400);
 			expect(broadcastMessages.at(-1)).toMatchObject({

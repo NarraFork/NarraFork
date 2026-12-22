@@ -3,7 +3,9 @@ import {
 	type SubagentModelReasoningEfforts,
 } from "@shared/subagent-model-policy";
 import { ValidationError } from "../errors";
+import { generateId } from "../id";
 import { rewriteConnectionOverrides } from "../model-catalog";
+import { modelRoutingSettingsSchema } from "../validators/model-routing";
 import type {
 	AnthropicProviderConfig,
 	CustomApiProtocol,
@@ -537,6 +539,31 @@ export function migrateProviderPrefixReferences(
 		}
 	}
 
+	// Migrate ordered bindings and the single undo entry together, before moving any
+	// persistent connection overrides. Two old bindings must not silently become one.
+	const routing = settings.agent.modelRouting;
+	let migratedRouting = routing;
+	if (routing) {
+		const copy = structuredClone(routing);
+		const rules = [...Object.values(copy.overrides), copy.undo?.rule];
+		let changed = false;
+		for (const rule of rules) {
+			if (rule?.mode !== "ordered") continue;
+			rule.sources = rule.sources.map((value) => {
+				const target = renameConnection(value);
+				if (value !== target) changed = true;
+				return target;
+			});
+		}
+		if (changed) {
+			copy.revision = generateId();
+			if (!modelRoutingSettingsSchema.safeParse(copy).success)
+				throw new ValidationError(
+					"Provider rename conflicts with a saved routing order. Review the model's sources first.",
+				);
+			migratedRouting = copy;
+		}
+	}
 	const before = JSON.stringify({
 		defaultModel: settings.agent.defaultModel,
 		modelProtocols: settings.agent.modelProtocols,
@@ -558,6 +585,7 @@ export function migrateProviderPrefixReferences(
 
 	const connectionsMoved = rewriteConnectionOverrides(renameConnection);
 	Object.assign(settings.agent, migratedProtocols);
+	if (migratedRouting !== routing) settings.agent.modelRouting = migratedRouting;
 	settings.agent.defaultModel = rewriteModelReference(settings.agent.defaultModel, prefixMap);
 	settings.agent.summaryModel = rewriteModelReference(settings.agent.summaryModel, prefixMap);
 	settings.agent.translationModel = rewriteModelReference(
@@ -628,7 +656,7 @@ export function migrateProviderPrefixReferences(
 		autoExcludedProviders: settings.agent.autoExcludedProviders,
 		searchChannels: settings.search?.channels,
 	});
-	return connectionsMoved || before !== after;
+	return connectionsMoved || migratedRouting !== routing || before !== after;
 }
 
 export function normalizeCustomApiProviderSettings(settings: NarraForkSettings): boolean {

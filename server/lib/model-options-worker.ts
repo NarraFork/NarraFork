@@ -17,6 +17,7 @@ interface Request {
 	filterKind?: "hidden" | "excluded";
 	values?: string[];
 	facts?: import("@shared/auto-route-strategy").AutoRouteSignals[];
+	rule?: import("@shared/model-routing").RoutingRule;
 	sourceModelId?: string;
 	revision: string;
 	catalog?: { path: string; source: "builtin" | "downloaded"; version: string };
@@ -70,7 +71,7 @@ port.on("message", async (message: Request | { ping: boolean }) => {
 		else if (message.type === "sources" && message.sourceModelId)
 			result = index.sourceCandidates(message.revision, message.sourceModelId);
 		else if (message.type === "query" && message.query)
-			result = index.query(message.revision, message.query, message.facts);
+			result = index.query(message.revision, message.query, message.facts, message.rule);
 		port.postMessage({ id: message.id, ok: true, result });
 	} catch (error) {
 		index.discard();

@@ -1,3 +1,4 @@
+import type { RoutingDecision } from "@shared/model-routing";
 import type { ModelListSource } from "./sourcing/model-list-readers";
 import type { SourceGroupView } from "./sourcing/source-groups";
 
@@ -23,6 +24,7 @@ export interface ModelOptionInput {
 	aggregationMembers?: string[];
 	inputPrice?: number | null;
 	outputPrice?: number | null;
+	inputModalities?: string[] | null;
 }
 export interface ModelOptionSourceCandidate {
 	value: string;
@@ -30,6 +32,13 @@ export interface ModelOptionSourceCandidate {
 	modelId?: string;
 	inputPrice?: number | null;
 	outputPrice?: number | null;
+	inputModalities?: string[];
+}
+/** Bounded scalar projection for relative input capability; never transport a full model card. */
+export function modelOptionInputs(raw: unknown, vision?: unknown): string[] | null | undefined {
+	if (raw === null) return null;
+	if (!Array.isArray(raw)) return vision === true ? ["text", "image"] : undefined;
+	return ["text", "image", "audio", "video"].filter((kind) => raw.includes(kind));
 }
 /** Selected scalar prices only; never materialize a card to order a bounded source set. */
 export function modelOptionPrice(value: unknown, perToken = false): number | null | undefined {
@@ -59,12 +68,15 @@ export interface ModelOptionsQuery {
 	cursor?: string;
 	sourceModelId?: string;
 	aggregationId?: string;
+	/** Internal, validated server projection only. Not accepted by parseModelOptionsQuery. */
+	preview?: { stickyProvider?: string };
 }
 export interface ModelOptionsPage {
 	revision: string;
 	items: ModelOptionRow[];
 	nextCursor: string | null;
 	hasMore: boolean;
+	decision?: RoutingDecision;
 }
 export class ModelOptionsError extends Error {
 	constructor(

@@ -701,6 +701,37 @@ test("failed notice transaction leaves persisted load state unchanged", async ()
 	}
 });
 
+test("only administrators can discover or load ModelRouting", async () => {
+	const id = await fixture();
+	const adminId = generateId();
+	await db.insert(users).values({
+		id: adminId,
+		username: `model-routing-admin-${generateId(6)}`,
+		passwordHash: "test",
+		role: "admin",
+		createdAt: new Date().toISOString(),
+	});
+	const candidates = (userId?: string) =>
+		getToolSearchCandidates(id, userId).then((groups) =>
+			groups.find((g) => g.id === "model_routing"),
+		);
+	expect(await candidates()).toBeUndefined();
+	expect((await candidates(adminId))?.toolNames).toEqual(["ModelRouting"]);
+	const command = {
+		resolved: true as const,
+		loadTool: "ModelRouting",
+		rawCommand: "/load ModelRouting",
+	};
+	expect((await handleLoadToolCommand(id, command, "en")).loaded).toBe(false);
+	const loaded = await toolSearchTool.execute(
+		{ query: "模型来源 自动选路 优先级", limit: 1 },
+		{ ...context(id), userId: adminId },
+	);
+	expect(JSON.parse(loaded.output).results).toEqual([{ group: "model_routing", status: "loaded" }]);
+	await db.update(users).set({ role: "user" }).where(eq(users.id, adminId));
+	expect(await candidates(adminId)).toBeUndefined();
+});
+
 test("manual /load displays the service-side admin denial instead of a success", async () => {
 	const id = await fixture();
 	const command = {

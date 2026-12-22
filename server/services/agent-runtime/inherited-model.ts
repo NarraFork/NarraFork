@@ -1,7 +1,17 @@
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import type { RoutingDecision } from "@shared/model-routing";
 import type { ReasoningEffort } from "../../lib/agent";
 import { modelPoolKeyOf, policySourceIdOf, type RuntimeSourceRow } from "../../lib/runtime-source";
 import type { ActiveNarrator } from "../narrator-session-state";
+
+/** Auto affinity comes from an actual dispatch or a persisted reply. A balanced aggregation,
+ * however, must retain the member allocated during activation instead of taking a second turn. */
+export function sessionStickyProvider(active: ActiveNarrator, modelRef = active._modelRef) {
+	if (active._lastRequestProvider || active._autoRoute || active._autoReselectOnNextTurn) {
+		return active._lastRequestProvider;
+	}
+	return modelRef === active._modelRef ? active.provider : undefined;
+}
 
 /** Model fields plus the explicit source registration; no parent or template fields. */
 export type InheritedModelNarrator = RuntimeSourceRow & {
@@ -12,6 +22,7 @@ export type InheritedModelNarrator = RuntimeSourceRow & {
 export interface InheritedModelResolution {
 	model: string;
 	modelRef: string;
+	autoRoute?: RoutingDecision;
 	reasoningEffort?: ReasoningEffort;
 	parentReasoningEffort?: ReasoningEffort;
 	inheritance?: SubagentModelInheritance;
@@ -75,11 +86,8 @@ export function createInheritedModelRuntime(deps: InheritedModelDependencies) {
 				const sourceId = policySourceIdOf(narrator);
 				const poolKey = modelPoolKeyOf(narrator);
 				active._modelSourceNarratorId = sourceId;
-				const resolved = await deps.resolve(
-					narrator,
-					active._currentUserId ?? null,
-					active.provider,
-				);
+				const sticky = sessionStickyProvider(active);
+				const resolved = await deps.resolve(narrator, active._currentUserId ?? null, sticky);
 				if (!isCurrent()) return;
 				// Also guard writes that reached the DB but whose synchronous notification
 				// has not arrived yet. These are indexed, single-row projection reads.
@@ -97,6 +105,10 @@ export function createInheritedModelRuntime(deps: InheritedModelDependencies) {
 					throw new Error("Inherited model resolver returned an unresolved source reference");
 				}
 				deps.apply(active, resolved);
+				// A compact or a dispatch may have changed affinity during the awaited reads.
+				if (resolved.autoRoute && sticky !== active._lastRequestProvider) {
+					active._autoReselectOnNextTurn = true;
+				}
 				active._modelUnavailableWaitCancel?.();
 			} catch (error) {
 				if (!isCurrent()) return;

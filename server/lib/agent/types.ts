@@ -1,3 +1,4 @@
+import type { ModelRouteSnapshot } from "@server/lib/model-route-snapshot";
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
@@ -337,6 +338,8 @@ export type ToolExecutionRouting =
 export interface PermissionHandlerOptions {
 	/** Authenticated interactive principal of a worktree tool, supplied only by the executor. */
 	worktreeActorId?: string;
+	/** Interactive ModelRouting actor, supplied by the executor, never by tool input. */
+	modelRoutingActorId?: string;
 	/** Per-call preparation cancellation; prefer this over the whole-run signal. */
 	signal?: AbortSignal;
 	/** Exact execution row; never resolve a different row by provider toolUseId. */
@@ -868,6 +871,7 @@ export type AgentEvent =
 	| {
 			type: "api_request_start";
 			requestId: string;
+			modelRoute?: ModelRouteSnapshot;
 			userId?: string | null;
 			provider: string;
 			model: string;
@@ -1361,6 +1365,11 @@ export interface AgentConfig {
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
 	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
+	/** Observe a main-model dispatch. Only a verified match returns metadata for request history. */
+	onProviderRequestStart?: (request: {
+		provider: string;
+		model: string;
+	}) => Omit<ModelRouteSnapshot, "startedAt"> | void;
 	/**
 	 * Called before each non-first turn in the agent loop.
 	 * If it returns a rebuilt history, the loop replaces its history and transcript —

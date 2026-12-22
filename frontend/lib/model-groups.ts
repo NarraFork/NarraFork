@@ -19,9 +19,15 @@ export function groupSelectableModels(
 			: option.autoSources;
 		if (!sources.length) continue;
 		for (const source of sources) covered.add(source.value);
+		const manual = hidden?.size
+			? option.manualSources?.filter((value) => !hidden.has(value))
+			: option.manualSources;
+		for (const value of manual ?? []) covered.add(value);
 		entries.set(
 			option.value,
-			sources === option.autoSources ? option : { ...option, autoSources: sources },
+			sources === option.autoSources && manual === option.manualSources
+				? option
+				: { ...option, autoSources: sources, ...(manual && { manualSources: manual }) },
 		);
 	}
 	for (const value of covered) entries.delete(value);
@@ -35,13 +41,18 @@ export function modelSources(
 	concrete: ReadonlyMap<string, ModelOption>,
 ): ModelOption[] {
 	if (!option.autoSources) return [concrete.get(option.value) ?? option];
-	return option.autoSources.map((source) => {
+	const bindings: ModelOption[] = option.autoSources.map((source) => {
 		const entry = concrete.get(source.value);
 		return {
 			...(entry ?? { value: source.value, label: option.label, provider: source.provider }),
 			available: source.available && entry?.available !== false,
 		};
 	});
+	for (const value of option.manualSources ?? []) {
+		const entry = concrete.get(value);
+		if (entry) bindings.push(entry);
+	}
+	return bindings;
 }
 
 export function modelSourceStatus(option: ModelOption, readiness: ReadonlyMap<string, boolean>) {

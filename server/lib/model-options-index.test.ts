@@ -77,6 +77,23 @@ describe("bounded model options index", () => {
 		expect(source.items[0]?.value).toBe("a:alpha");
 		expect(source.hasMore).toBe(true);
 	});
+	test("a model-specific order is applied before paging and binds cursors", () => {
+		const index = build([input("alpha", "first"), input("alpha", "second")]);
+		const q = { ...query, sourceModelId: "alpha", limit: 1 };
+		const facts = ["first", "second"].map((provider) => ({
+			value: `${provider}:alpha`,
+			available: true,
+			subscription: false,
+		}));
+		const page = index.query("r1", q, facts, { mode: "ordered", sources: ["second:alpha"] });
+		expect(page.items[0]?.value).toBe("second:alpha");
+		expect(() =>
+			index.query("r1", { ...q, cursor: page.nextCursor ?? undefined }, facts, {
+				mode: "smart",
+				factors: [],
+			}),
+		).toThrow(/cursor expired/);
+	});
 	test("aggregation members load only on expansion, preserve pins and bind their cursor", () => {
 		const index = build([
 			input("a", "p", "Member A"),

@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { readQueryFirst } from "@server/db/worker-read";
 import { providerWaitKind, quotaExhaustedCode } from "@shared/agent-protocol/quota-exhausted";
-import { isAutoModelValue } from "@shared/auto-model";
 import { bufferedRowMode, resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import { fileReferenceMessageForDisplay, type FileReferenceSnapshot } from "@shared/file-reference";
@@ -188,6 +187,7 @@ import {
 	abortPendingBufferedGuidance,
 	accountRequestTokenUsage,
 	accountTokenUsageForTurn,
+	applyRuntimeModel,
 	applySessionDefaultDevice,
 	buildContextManagementHooks,
 	buildSystemPrompt,
@@ -211,7 +211,6 @@ import {
 	prepareOutlineRun,
 	questionAnswersMatchRecallScope,
 	rearmCutInSoftStopBeforeContinuing,
-	resolveRuntimeReasoningEffort,
 	resolveSessionDevices,
 	setNarratorDefaultDevice,
 	settleNarratorRuntimeModel,
@@ -236,7 +235,7 @@ import {
 	pendingPlanCompact,
 	pendingPlanDiff,
 	planModeAskedOnce,
-	recordNarratorRuntimeModel,
+	prepareRuntimeModelObservation,
 	withNarratorMutationAdmission,
 } from "../narrator-session-state";
 import { clearAliasRegistry, clearTeamFileChanges } from "../narrator-subagent";
@@ -1260,7 +1259,7 @@ export async function runAgentLoopUnlocked(
 
 			// The row is authoritative, including a pin made after the executor built
 			// its one-time snapshot. initialModel only identifies the initial history.
-			const modelSelectionRef = freshNarrator.model ?? FOLLOW_DEFAULT_MODEL;
+			const modelSelectionRef = freshNarrator.model?.trim() || FOLLOW_DEFAULT_MODEL;
 			if (
 				active._modelRefreshVersion !== modelVersionBeforeLoad &&
 				active._modelSelectionRef !== undefined
@@ -1275,23 +1274,7 @@ export async function runAgentLoopUnlocked(
 					inheritedModelRuntime.refresh(active);
 					await settleNarratorRuntimeModel(active);
 				} else {
-					active._modelRef = modelSelectionRef;
-					active._settingsRevision = getSettingsRevision();
-					// Right after a compact an auto: value picks afresh (new epoch, nothing cached
-					// to keep); otherwise it stays on the source it is on.
-					const reselect =
-						active._autoReselectOnNextTurn === true && isAutoModelValue(modelSelectionRef);
-					active._autoReselectOnNextTurn = undefined;
-					active.model = resolveEffectiveModel(
-						modelSelectionRef,
-						reselect ? undefined : active.provider,
-					);
-					active.provider = resolveProvider(active.model);
-					active.reasoningEffort = resolveRuntimeReasoningEffort(
-						active.provider,
-						active.model,
-						active._reasoningEffortRef,
-					);
+					applyRuntimeModel(active, modelSelectionRef);
 				}
 			}
 			runState.initialSettingsApplied = true;
@@ -1300,14 +1283,7 @@ export async function runAgentLoopUnlocked(
 			const turnModelRefreshVersion = active._modelRefreshVersion;
 			const resolved = resolveProviderAndModel(active.model, active.provider);
 			active.provider = resolved.provider;
-			recordNarratorRuntimeModel(
-				narratorId,
-				active._modelSelectionRef ?? active._modelRef ?? FOLLOW_DEFAULT_MODEL,
-				resolved.provider,
-				resolved.model,
-				turnEffectiveModel,
-				getSettingsRevision(),
-			);
+			let observeRequest = prepareRuntimeModelObservation(active);
 
 			// Resolve behavior-fence injection settings for this turn (narrator override → global default).
 			const fenceIntervalOverride = freshNarrator.behaviorFenceIntervalOverride;
@@ -2388,28 +2364,21 @@ export async function runAgentLoopUnlocked(
 					}
 					return { text: turnText ?? "", messageId: messageId ?? undefined };
 				},
+				onProviderRequestStart: (request) =>
+					owner.isCurrent() ? observeRequest(request) : undefined,
 				getRuntimeSettingsOverride: async () => {
 					await settleNarratorRuntimeModel(active);
-					// active.model/reasoningEffort are updated in real time by narrator routes.
-					// For raw refs that follow settings (__default__ / __agg__), also re-resolve
-					// when global settings change so the next API request picks up default-model
-					// or aggregation membership/routing updates, including retry attempts.
-					const revision = getSettingsRevision();
+					// A follower's settings revision has already gone back through pool policy.
+					// Recheck availability/preferences once per auto: attempt (including retries),
+					// not per probe, without consuming another balanced aggregation member.
 					if (
-						active._modelSelectionRef !== FOLLOW_PARENT_MODEL &&
-						active._settingsRevision !== revision
+						(active._modelSelectionRef !== FOLLOW_PARENT_MODEL &&
+							active._settingsRevision !== getSettingsRevision()) ||
+						(active._autoRoute && active._autoReselectOnNextTurn)
 					) {
-						active._settingsRevision = revision;
-						const modelRef = active._modelRef ?? FOLLOW_DEFAULT_MODEL;
-						const resolvedModel = resolveEffectiveModel(modelRef, active.provider);
-						active.model = resolvedModel;
-						active.provider = resolveProvider(resolvedModel);
-						active.reasoningEffort = resolveRuntimeReasoningEffort(
-							active.provider,
-							active.model,
-							active._reasoningEffortRef,
-						);
+						applyRuntimeModel(active, active._modelRef ?? FOLLOW_DEFAULT_MODEL);
 					}
+					observeRequest = prepareRuntimeModelObservation(active);
 
 					const next: import("../../lib/agent").RuntimeSettingsOverride = {};
 					if (active.model !== config.model) {
@@ -2667,7 +2636,7 @@ export async function runAgentLoopUnlocked(
 							active._modelRefreshVersion !== turnModelRefreshVersion ||
 							active._modelRef !== turnModelRef ||
 							active.model !== turnEffectiveModel ||
-							(active._modelSelectionRef === FOLLOW_PARENT_MODEL &&
+							((active._modelSelectionRef === FOLLOW_PARENT_MODEL || !!active._autoRoute) &&
 								active._settingsRevision !== getSettingsRevision()) ||
 							(turnModelRef === FOLLOW_DEFAULT_MODEL &&
 								resolveEffectiveModel(turnModelRef, active.provider) !== turnEffectiveModel),

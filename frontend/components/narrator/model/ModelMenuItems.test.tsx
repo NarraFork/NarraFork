@@ -171,6 +171,7 @@ async function render(
 									aggregations={aggregations}
 									providerLabels={{ a: "Provider A", xiaomi: "Xiaomi" }}
 									onSelect={(value) => selected.push(value)}
+									canManageModels={withGlobalRoleActions || withRoleEditors}
 									onShowPrice={options?.onShowPrice}
 									canFollowParent={options?.canFollowParent}
 									inheritance={options?.inheritance}
@@ -205,8 +206,11 @@ async function render(
 function buttons() {
 	return Array.from(host.querySelectorAll<HTMLButtonElement>("[data-menu-item]"));
 }
+function rowName(item: HTMLButtonElement) {
+	return item.querySelector("[data-model-name]")?.textContent ?? item.textContent;
+}
 function button(text: string) {
-	const found = buttons().find((item) => item.textContent === text);
+	const found = buttons().find((item) => rowName(item) === text);
 	if (!found) throw new Error(`Missing menu item: ${text}`);
 	return found;
 }
@@ -604,10 +608,8 @@ describe("follow parent selection", () => {
 		await render(FOLLOW_PARENT_MODEL, models, true, true, {
 			inheritance: { source: "parent", model: "a:one", parentModel: "a:one" },
 		});
-		// Group header + provider prefix line + resolved model label.
-		expect(host.textContent).toContain("Follow parent");
-		expect(host.textContent).toContain("One");
-		const follow = button("aOne");
+		// The role and actual provider now share a single compact row.
+		const follow = button("Follow parentOneProvider A");
 		expect(follow.disabled).toBe(false);
 		expect(host.textContent).not.toContain(narratorLocale["inheritance.fallbackReason"]);
 	});
@@ -656,8 +658,11 @@ describe("catalog details access", () => {
 			defaultModelValue: auto.value,
 			onShowPrice: (m) => details.push(m),
 		});
-		await clickControl('[data-model-option="__default__"] ~ [data-model-details]');
-		await clickControl('[data-model-option="__summary__"] ~ [data-model-details]');
+		for (const role of ["__default__", "__summary__"]) {
+			await clickControl(`[data-model-option="${role}"] ~ [data-model-quick]`);
+			expect(host.querySelector("[data-quick=contextWindow]")).toBeNull();
+			await clickControl('[data-model-details="auto:one"]');
+		}
 		expect(details).toEqual([auto, auto]);
 		expect(selected).toEqual([]);
 	});
@@ -670,9 +675,12 @@ describe("catalog details access", () => {
 		});
 		expect(host.querySelector('[aria-label="Model metadata and prices"]')).toBeNull();
 		// Follow-default and the two concrete models; aggregations have no details.
-		const items = host.querySelectorAll<HTMLButtonElement>("[data-model-details]");
+		const items = host.querySelectorAll<HTMLButtonElement>("[data-model-quick]");
 		expect(items).toHaveLength(3);
-		for (const item of items) await act(async () => item.click());
+		for (const item of items) {
+			await act(async () => item.click());
+			await clickControl("[data-model-details]");
+		}
 		expect(details.map((model) => model.value)).toEqual(["a:two:opaque", "a:one", "a:two"]);
 		expect(selected).toEqual([]);
 	});
@@ -684,6 +692,7 @@ describe("provider group header", () => {
 		const opened: string[] = [];
 		await render("a:one", models, true, true, {
 			extraProps: {
+				canManageModels: true,
 				providerBalances: { a: { text: "$12.50", tooltip: "Wallet: 12.5 USD" } },
 				providerActions: {
 					a: {
@@ -697,12 +706,12 @@ describe("provider group header", () => {
 		});
 		expect(host.querySelector("[data-provider-balance='a']")?.textContent).toBe("$12.50");
 		// Default and aggregation groups are not providers. Only the two concrete rows have actions.
-		const toggles = host.querySelectorAll<HTMLButtonElement>("[aria-label='Model actions']");
+		const toggles = host.querySelectorAll<HTMLButtonElement>("[data-model-quick]");
 		expect(toggles).toHaveLength(2);
 		expect(host.textContent).not.toContain(narratorLocale.refreshProviderModels);
 		await act(async () => toggles[0].click());
-		await act(async () => button(narratorLocale.refreshProviderModels).click());
-		await act(async () => button(narratorLocale.openProviderSettings).click());
+		await clickControl("[data-quick=refresh]");
+		await clickControl("[data-quick=settings]");
 		expect(refreshes).toBe(1);
 		expect(opened).toEqual(["a"]);
 		expect(selected).toEqual([]);
@@ -710,6 +719,49 @@ describe("provider group header", () => {
 });
 
 describe("group ordering", () => {
+	test("a shared family caption keeps distinct variants, channel labels, and every provider pin", async () => {
+		const singles = ["one", "two", "three"].flatMap((id) => {
+			const source = {
+				value: `nug:edge:${id}`,
+				provider: "nug",
+				available: true,
+				subscription: false,
+			};
+			return [
+				{
+					value: `auto:${id}`,
+					label: id,
+					family: "gpt",
+					provider: "__auto__",
+					autoSources: [source],
+				},
+				{ ...source, label: `edge · ${id}`, channel: "edge", family: "gpt" },
+			];
+		});
+		const variant = {
+			value: "nug:beta:one",
+			label: "beta · one",
+			family: "gpt",
+			channel: "beta",
+			provider: "nug",
+		};
+		await render("auto:two", [...singles, variant]);
+		expect(host.querySelector("[data-shared-source=nug]")?.textContent).toBe("GPTnug · edge");
+		expect(host.querySelector('[data-model-row="nug:beta:one"]')?.textContent).toBe(
+			"onenug · beta",
+		);
+		expect(buttons().map(rowName)).toEqual(["one", "two", "three", "one"]);
+		await clickControl('[data-model-menu-mode="models"]');
+		await clickControl('[data-provider="nug"]');
+		const bindings = Array.from(host.querySelectorAll("[data-model-source]")).map((button) =>
+			button.getAttribute("data-model-source"),
+		);
+		expect(bindings).toEqual([variant.value, "nug:edge:one", "nug:edge:two", "nug:edge:three"]);
+		expect(host.querySelectorAll("[data-channel]")).toHaveLength(2);
+		await clickControl('[data-model-source="nug:beta:one"]');
+		expect(selected).toEqual([variant.value]);
+	});
+
 	test("pins default, summary, and aggregations, then sorts providers by label", async () => {
 		// The translated aggregation title sorts after every Latin provider label under the default
 		// collation, so this header position only holds when the group is pinned.
@@ -728,24 +780,30 @@ describe("group ordering", () => {
 				providerLabels: { a: "Provider A", codex: "Codex", zeta: "Zeta Gateway" },
 			},
 		});
-		const headers = Array.from(host.querySelectorAll(".mantine-Menu-label")).map(
-			(header) => header.textContent?.trim() ?? "",
-		);
-		expect(headers).toEqual([
-			narratorZhLocale.modelGroupDefault,
-			narratorZhLocale.modelGroupSummary,
-			narratorZhLocale.modelGroupAggregations,
-			"Codex",
-			"Provider A",
-			"Zeta Gateway",
+		const rows = Array.from(host.querySelectorAll("[data-model-row]"));
+		expect(rows.map((item) => item.getAttribute("data-model-row"))).toEqual([
+			"__default__",
+			"__summary__",
+			"__agg__:group",
+			"codex:gpt",
+			"a:one",
+			"zeta:z1",
 		]);
+		expect(rows[0].textContent).toContain(narratorZhLocale.modelGroupDefault);
+		expect(rows[1].textContent).toContain(narratorZhLocale.modelGroupSummary);
+		expect(rows[2].previousElementSibling?.textContent).toBe(
+			narratorZhLocale.modelGroupAggregations,
+		);
+		expect(rows[3].textContent).toContain("Codex");
+		expect(rows[4].textContent).toContain("Provider A");
+		expect(rows[5].textContent).toContain("Zeta Gateway");
 	});
 });
 
 describe("per-model global role actions", () => {
 	test("hides the three-dot control when handlers are not provided", async () => {
 		await render("a:one");
-		expect(host.querySelector("[aria-label='Model actions']")).toBeNull();
+		expect(host.querySelector("[data-model-quick]")).toBeNull();
 	});
 	test("expands set-as actions for concrete models and assigns the row value", async () => {
 		await render("a:one", models, true, true, {
@@ -753,23 +811,16 @@ describe("per-model global role actions", () => {
 			defaultModelValue: "a:one",
 			summaryModelValue: null,
 		});
-		const toggles = host.querySelectorAll("[aria-label='Model actions']");
-		// Follow-default has no toggle; aggregation + two concrete models do.
-		expect(toggles.length).toBe(3);
-		// toggles[1] sits on the "One" row (aggregation is first).
-		await act(async () => {
-			toggles[1]?.dispatchEvent(new window.Event("click", { bubbles: true }));
-		});
-		const defaultAction = Array.from(host.querySelectorAll("[data-menu-item]")).find(
-			(item) => item.textContent === narratorLocale.setAsDefaultModel,
+		const toggles = host.querySelectorAll("[data-model-quick]");
+		// The configured role resolves to its concrete model, never to the sentinel.
+		expect(toggles.length).toBe(4);
+		expect(toggles[0].getAttribute("data-model-quick")).toBe("a:one");
+		await clickControl('[data-model-option="a:one"] ~ [data-model-quick]');
+		expect(host.querySelector("[data-quick=default]")?.getAttribute("aria-pressed")).toBe("true");
+		expect(host.querySelector("[data-quick=summary]")?.textContent).toBe(
+			narratorLocale.modelQuickSummary,
 		);
-		const summaryAction = Array.from(host.querySelectorAll("[data-menu-item]")).find(
-			(item) => item.textContent === narratorLocale.setAsSummaryModel,
-		);
-		if (!defaultAction || !summaryAction) throw new Error("Missing role action items");
-		await act(async () =>
-			defaultAction.dispatchEvent(new window.Event("click", { bubbles: true })),
-		);
+		await clickControl("[data-quick=default]");
 		expect(setAsDefault).toEqual(["a:one"]);
 		expect(setAsSummary).toEqual([]);
 	});
@@ -780,7 +831,7 @@ describe("per-model global role actions", () => {
 			{ value: "a:one", label: "One", provider: "a" },
 		];
 		await render("a:one", withSentinels, true, true, { withGlobalRoleActions: true });
-		const toggles = host.querySelectorAll("[aria-label='Model actions']");
+		const toggles = host.querySelectorAll("[data-model-quick]");
 		expect(toggles.length).toBe(1);
 		expect(host.textContent).toContain("One");
 	});
@@ -805,16 +856,16 @@ describe("per-model global role actions", () => {
 		expect(host.textContent).toContain(
 			narratorLocale.modelCatalogMissingHint.replace("{{roles}}", settingsLocale.summaryModel),
 		);
-		const toggles = host.querySelectorAll("[aria-label='Model actions']");
-		// Follow-default has none; both concrete models still have a three-dot.
-		expect(toggles.length).toBe(2);
-		// toggles[0] is the delisted row.
-		await act(async () => {
-			toggles[0]?.dispatchEvent(new window.Event("click", { bubbles: true }));
-		});
-		const items = Array.from(host.querySelectorAll("[data-menu-item]")).map((i) => i.textContent);
-		expect(items).toContain(narratorLocale.editSummaryModel);
-		expect(items).not.toContain(narratorLocale.setAsSummaryModel);
+		const toggles = host.querySelectorAll("[data-model-quick]");
+		// The unset role offers an editor; a delisted pin only offers re-assignment.
+		expect(toggles.length).toBe(3);
+		await clickControl('[data-model-quick="xiaomi:mimo-x-pro-preview"]');
+		expect(host.querySelector("[data-quick=editSummary]")?.textContent).toBe(
+			narratorLocale.editSummaryModel,
+		);
+		expect(host.querySelector("[data-quick=summary]")).toBeNull();
+		await clickControl("[data-quick=editSummary]");
+		expect(editSummary).toBe(1);
 	});
 });
 
@@ -850,15 +901,15 @@ describe("provider prefix on default/summary rows", () => {
 			summaryModelValue: "",
 		});
 		// Aggregation/empty targets have no single provider prefix to show.
-		const rows = Array.from(host.querySelectorAll("[data-menu-item]")).map((i) => i.textContent);
-		expect(rows.some((t) => t === "Follow default" || t === "Follow summary")).toBe(true);
+		expect(buttons().map(rowName)).toEqual(["Follow default", "Follow summary"]);
+		expect(host.querySelector("[data-role] [data-model-sources]")).toBeNull();
 	});
 });
 
 describe("aggregation choices inside model menu", () => {
 	test("exposes automatic routing and distinguishable provider members; preserves model values", async () => {
 		await render("__agg__:group:a:two");
-		expect(buttons().map((item) => item.textContent)).toContain(settingsLocale.aggAutoLabel);
+		expect(buttons().map(rowName)).toContain(settingsLocale.aggAutoLabel);
 		await act(async () => button("Provider A · One").click());
 		await act(async () => button(settingsLocale.aggAutoLabel).click());
 		expect(selected).toEqual(["__agg__:group:a:one", "__agg__:group"]);
@@ -886,14 +937,19 @@ describe("auto:<model> rows", () => {
 	const browse = () => clickControl('[data-model-sources="auto:gpt-5.5"]');
 	test("estimates do not mark a source as used; only the observed value can do that", async () => {
 		await render("auto:gpt-5.5", autoModels);
-		expect(host.textContent).toContain(narratorLocale.modelGroupFamilyOther);
+		expect(host.querySelector("[data-model-sources]")?.textContent).toBe("Provider A");
 		await browse();
-		expect(host.textContent).toContain(
-			narratorLocale.autoReasonFirst.replace("{{provider}}", "Provider A"),
+		expect(host.querySelector("[data-model-auto]")?.textContent).toBe(
+			`${narratorLocale.autoSourceAuto}Provider A`,
+		);
+		expect(host.querySelector("[data-model-reasons]")).toBeNull();
+		await clickControl("[data-model-routing-info]");
+		expect(host.querySelector("[data-model-reasons]")?.textContent).toContain(
+			`Provider A · ${narratorLocale.modelRoutingReason.availability}`,
 		);
 		expect(host.textContent).not.toContain(narratorLocale.autoSourceLastUsed);
 		await render("auto:gpt-5.5", autoModels, true, true, {
-			extraProps: { observedModel: "codex:gpt-5.5" },
+			extraProps: { observedModel: "codex:gpt-5.5", observedReason: "subscription" },
 		});
 		expect(host.querySelector('[data-model-source="codex:gpt-5.5"]')?.textContent).toContain(
 			narratorLocale.autoSourceLastUsed,
@@ -901,9 +957,43 @@ describe("auto:<model> rows", () => {
 		expect(host.querySelector('[data-model-source="a:gpt-5.5"]')?.textContent).not.toContain(
 			narratorLocale.autoSourceLastUsed,
 		);
-		expect(host.textContent).toContain(
-			narratorLocale.autoReasonFirst.replace("{{provider}}", "Provider A"),
+		const reasons = host.querySelector("[data-model-reasons]")?.textContent;
+		expect(reasons).toContain(`Provider A · ${narratorLocale.modelRoutingReason.availability}`);
+		expect(reasons).toContain(
+			`${narratorLocale.autoSourceLastUsed} · codex · ${narratorLocale.modelRoutingReason.subscription}`,
 		);
+		await clickControl("[data-model-routing-info]");
+		expect(host.querySelector("[data-model-reasons]")).toBeNull();
+		expect(selected).toEqual([]);
+	});
+
+	test("input-limited connections cannot be chosen and source metadata is not a hover tooltip", async () => {
+		const model: ModelOption = {
+			value: "auto:limited",
+			label: "Limited",
+			provider: "__auto__",
+			autoSources: [
+				{
+					value: "a:limited",
+					provider: "a",
+					subscription: false,
+					available: true,
+					inputLimited: true,
+					referencePrice: 0.5,
+					credentialLabel: "account",
+				},
+			],
+		};
+		await render(null, [model]);
+		await typeFilter("limited");
+		expect(host.querySelector("[data-model-candidate]")).toBeNull();
+		await clickControl('[data-model-sources="auto:limited"]');
+		expect(host.querySelector('[data-model-source="a:limited"]:disabled')).not.toBeNull();
+		expect(host.querySelector('[data-model-row="a:limited"]')?.hasAttribute("title")).toBe(false);
+		expect(host.textContent).not.toContain("account");
+		await clickControl("[data-model-routing-info]");
+		expect(host.textContent).toContain("account");
+		expect(host.textContent).toContain("$0.50");
 		expect(selected).toEqual([]);
 	});
 
@@ -959,8 +1049,10 @@ describe("auto:<model> rows", () => {
 		expect(host.textContent).not.toContain(alias.label);
 		await typeFilter("alias nug-hub");
 		expect(buttons().map((b) => b.textContent)).toEqual(["GPT-5.5"]);
+		await clickControl('[data-model-quick="auto:gpt-5.5"]');
 		await clickControl('[data-model-details="auto:gpt-5.5"]');
 		await browse();
+		await clickControl('[data-model-quick="a:gpt-5.5"]');
 		await clickControl('[data-model-details="a:gpt-5.5"]');
 		expect(details.map((m) => m.value)).toEqual(["auto:gpt-5.5", alias.value]);
 		expect(details[1].channel).toBe(alias.channel);
@@ -978,14 +1070,41 @@ describe("auto:<model> rows", () => {
 		});
 		await browse();
 		expect(host.querySelector('[data-provider-balance="a"]')?.textContent).toBe("$12.50");
-		await clickControl('[data-model-source="a:gpt-5.5"] ~ [aria-label="Model actions"]');
-		await act(async () => button(narratorLocale.refreshProviderModels).click());
+		await clickControl('[data-model-source="a:gpt-5.5"] ~ [data-model-quick]');
+		await clickControl("[data-quick=refresh]");
 		expect(reloads).toBe(1);
-		await act(async () => button(narratorLocale.setAsSummaryModel).click());
+		await clickControl("[data-quick=summary]");
 		expect(setAsSummary).toEqual(["a:gpt-5.5"]);
-		await clickControl('[data-model-auto] ~ [aria-label="Model actions"]');
-		await act(async () => button(narratorLocale.setAsDefaultModel).click());
+		expect(host.querySelector("[data-model-auto] ~ [data-model-quick]")).toBeNull();
+		await act(async () => {
+			host
+				.querySelector("[data-model-auto]")
+				?.dispatchEvent(new window.Event("contextmenu", { bubbles: true }));
+		});
+		await clickControl("[data-quick=default]");
 		expect(setAsDefault).toEqual(["auto:gpt-5.5"]);
+		expect(selected).toEqual([]);
+	});
+
+	test("read-only viewers get details but no assignment, edit, settings or priority actions", async () => {
+		const details: ModelOption[] = [];
+		await render("auto:gpt-5.5", autoModels, true, true, {
+			onShowPrice: (option) => details.push(option),
+			extraProps: {
+				canManageModels: false,
+				onOpenProviderSettings: () => {},
+				onSetAsDefaultModel: () => {},
+				onEditSummaryModel: () => {},
+			},
+		});
+		await browse();
+		expect(host.querySelector("[data-routing-priority]")).toBeNull();
+		await clickControl('[data-model-source="codex:gpt-5.5"] ~ [data-model-quick]');
+		expect(
+			Array.from(host.querySelectorAll("[data-quick]"), (item) => item.getAttribute("data-quick")),
+		).toEqual(["details"]);
+		await clickControl("[data-quick=details]");
+		expect(details.map((entry) => entry.value)).toEqual(["codex:gpt-5.5"]);
 		expect(selected).toEqual([]);
 	});
 
@@ -1094,7 +1213,7 @@ describe("opening selection positioning", () => {
 });
 
 describe("model filter input", () => {
-	test("keeps the search field in a sticky header without a mode switch", async () => {
+	test("keeps the search field and layout toggle in a sticky header", async () => {
 		await render("a:one");
 		const header = host.querySelector<HTMLElement>("[data-model-menu-header]");
 		if (!header) throw new Error("Missing search header");
@@ -1102,7 +1221,9 @@ describe("model filter input", () => {
 		expect(["0", "0px"]).toContain(header.style.top);
 		expect(header.style.backgroundColor).toBe("var(--mantine-color-body)");
 		expect(header.querySelector("input")).not.toBeNull();
-		expect(header.querySelectorAll("[data-model-menu-mode]")).toHaveLength(0);
+		expect(header.querySelector("[data-model-menu-mode]")?.getAttribute("aria-label")).toBe(
+			narratorLocale.modelMenuByProvider,
+		);
 	});
 
 	// Rendered with providerLabels { a: "Provider A", xiaomi: "Xiaomi" }.
@@ -1111,13 +1232,12 @@ describe("model filter input", () => {
 		{ value: "a:one", label: "One", provider: "a" },
 		{ value: "xiaomi:mimo-v2.6-pro", label: "MiMo Pro", provider: "xiaomi" },
 	];
-	const rows = () => buttons().map((item) => item.textContent);
+	const rows = () => buttons().map(rowName);
 
-	test("finds the Default row through its target provider's display name", async () => {
+	test("a provider display name finds only the binding, never follow default", async () => {
 		await render("a:one", filterModels, true, true, { defaultModelValue: "a:one" });
 		await typeFilter("provider a");
-		// The upstream layout moved provider metadata out of the role row label.
-		expect(rows()).toEqual(["Follow default", "One"]);
+		expect(rows()).toEqual(["One"]);
 	});
 
 	test("multi-word queries match terms across fields", async () => {
@@ -1126,7 +1246,7 @@ describe("model filter input", () => {
 		});
 		// No single field contains "xiaomi pro"; the provider and the label do.
 		await typeFilter("xiaomi pro");
-		expect(rows()).toEqual(["Follow default", "MiMo Pro"]);
+		expect(rows()).toEqual(["MiMo Pro"]);
 	});
 
 	test("finds models by provider prefix and by model id", async () => {
@@ -1137,11 +1257,11 @@ describe("model filter input", () => {
 		expect(rows()).toEqual(["MiMo Pro"]);
 	});
 
-	test("matches the translated group header", async () => {
+	test("search never offers translated role rows, even if the query names them", async () => {
 		await instance.changeLanguage("zh-CN");
 		await render("a:one", filterModels, true, true);
 		await typeFilter(narratorZhLocale.modelGroupDefault, narratorZhLocale.modelFilterPlaceholder);
-		expect(rows()).toEqual(["Follow default"]);
+		expect(rows()).toEqual([]);
 	});
 
 	test("shows the empty state and restores every row once cleared", async () => {
@@ -1181,11 +1301,11 @@ describe("shared search across models and sources", () => {
 		summaryModelValue: "__default__",
 		extraProps: { providerLabels: { edge: "Example Cloud", nug: "Gateway Hub" } },
 	};
-	const rows = () => buttons().map((item) => item.textContent);
+	const rows = () => buttons().map(rowName);
 	test("browsing sources preserves a multi-term query, scroll position and the pinned selection", async () => {
 		await render("edge:gpt-6-astra", catalog, true, true, options);
-		await typeFilter("Example Cloud GPT");
-		expect(rows()).toEqual(["Follow default", "Follow summary", "GPT 6 Astra"]);
+		await typeFilter("GPT Astra");
+		expect(rows()).toEqual(["GPT 6 Astra"]);
 		const dropdown = prepareGeometry();
 		dropdown.scrollTop = 51;
 		await clickControl('[data-model-sources="auto:gpt-6-astra"]');
@@ -1193,12 +1313,93 @@ describe("shared search across models and sources", () => {
 		expect(dropdown.scrollTop).toBe(0);
 		await clickControl(`[aria-label="${narratorLocale.modelMenuBack}"]`);
 		expect(dropdown.scrollTop).toBe(51);
-		expect(host.querySelector("input")?.value).toBe("Example Cloud GPT");
-		expect(rows()).toEqual(["Follow default", "Follow summary", "GPT 6 Astra"]);
+		expect(host.querySelector("input")?.value).toBe("GPT Astra");
+		expect(rows()).toEqual(["GPT 6 Astra"]);
 		expect(selected).toEqual([]);
 		await act(async () => button("GPT 6 Astra").click());
-		expect(selected).toEqual(["auto:gpt-6-astra"]);
+		// Re-selecting the currently pinned logical row must not silently clear the pin.
+		expect(selected).toEqual(["edge:gpt-6-astra"]);
 		expect(refreshed).toBe(1);
+	});
+
+	test("provider scope filters automatic and manual-only bindings before choosing a row", async () => {
+		const routed: ModelOption = {
+			value: "auto:claude-opus",
+			provider: "__auto__",
+			family: "claude",
+			label: "Claude Opus",
+			autoSources: [
+				{ provider: "Geek", value: "Geek:claude-opus", subscription: true, available: true },
+				{ provider: "nug2", value: "nug2:kiro:opaque", subscription: false, available: true },
+			],
+			manualSources: ["manual:source"],
+		};
+		await render(
+			"__default__",
+			[
+				...catalog,
+				routed,
+				{ value: "manual:source", provider: "manual", label: "Manually pinned" },
+				{ value: "nug2:kiro:opaque", provider: "nug2", label: "Hosted", channel: "kiro" },
+				{ value: "nug2:kiro:opaque-legacy", provider: "nug2", label: "Other" },
+				{ value: "nug2:kiro:disabled", provider: "nug2", label: "Unavailable", available: false },
+				{ value: "claude:specimen", provider: "claude", label: "Separate service" },
+			],
+			true,
+			true,
+			{
+				defaultModelValue: routed.value,
+				canFollowParent: true,
+				extraProps: { providerLabels: { Geek: "Geek", nug2: "北方 Gateway", manual: "手动连接" } },
+			},
+		);
+		const values = () => buttons().map((item) => item.dataset.modelOption);
+		for (const query of [
+			"nug2 opus",
+			"Opus NUG2",
+			"北方 Gateway opus",
+			"nug2:kiro:opaque",
+			"NUG2:KIRO:OPAQUE",
+		]) {
+			await typeFilter(query);
+			expect(values()).toEqual(["nug2:kiro:opaque"]);
+			expect(host.querySelector("[data-model-row]")?.textContent).toContain("北方 Gateway · kiro");
+			expect(host.querySelector("[data-model-candidate]")?.getAttribute("data-model-option")).toBe(
+				"nug2:kiro:opaque",
+			);
+		}
+		await typeFilter("nug2:kiro:disabled");
+		expect(host.querySelector("[data-model-candidate]")).toBeNull();
+		await typeFilter("手动连接 opus");
+		expect(values()).toEqual(["manual:source"]);
+		await typeFilter("claude opus");
+		expect(values()).toEqual([routed.value]);
+		await typeFilter("claude:");
+		expect(values()).toEqual(["claude:specimen"]);
+		await typeFilter("");
+		expect(host.textContent).toContain(narratorLocale.followParent);
+		expect(values()).toContain("__default__");
+	});
+
+	test("shared display names disambiguate both concrete prefixes, with an exact prefix taking priority", async () => {
+		const sameName = {
+			...options,
+			extraProps: { providerLabels: { edge: "通用网关", nug: "通用网关" } },
+		};
+		await render(null, catalog, true, true, sameName);
+		await typeFilter("通用网关");
+		expect(buttons().map((item) => item.dataset.modelOption)).toEqual([
+			"edge:gpt-6-astra",
+			"nug:opaque-id",
+		]);
+		expect(host.querySelector('[data-model-row="edge:gpt-6-astra"]')?.textContent).toContain(
+			"edge · 通用网关",
+		);
+		expect(host.querySelector('[data-model-row="nug:opaque-id"]')?.textContent).toContain(
+			"nug · 通用网关",
+		);
+		await typeFilter("nug");
+		expect(buttons().map((item) => item.dataset.modelOption)).toEqual(["nug:opaque-id"]);
 	});
 
 	test("requires every term and never mixes different models", async () => {
@@ -1224,6 +1425,6 @@ describe("shared search across models and sources", () => {
 		});
 		expect(rows()).toEqual([]);
 		await typeFilter("Renamed Cloud gpt");
-		expect(rows()).toEqual(["Follow default", "Follow summary", "GPT 6 Astra"]);
+		expect(rows()).toEqual(["GPT 6 Astra"]);
 	});
 });

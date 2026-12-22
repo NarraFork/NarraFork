@@ -1,0 +1,337 @@
+.root,
+.quick {
+	--menu-muted: var(--mantine-color-dimmed);
+	--menu-focus: var(--mantine-primary-color-light);
+	--menu-accent: var(--mantine-primary-color-light-color);
+	--menu-edge: var(--mantine-color-default-border);
+	--menu-hover: var(--mantine-color-default-hover);
+	--menu-slot: 24px;
+	font-size: var(--mantine-font-size-sm);
+	line-height: 1.4;
+	max-height: inherit;
+	min-width: 0;
+}
+
+.header,
+.title,
+.legend,
+.line,
+.row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.header {
+	z-index: 2;
+	gap: 4px;
+	padding: 0 2px 5px;
+}
+/* Cover the dropdown's top padding when the search bar sticks during scroll. */
+.header::before {
+	content: "";
+	position: absolute;
+	inset: -6px 0 100%;
+	background: inherit;
+	pointer-events: none;
+}
+.header > :first-child,
+.fill {
+	flex: 1;
+	min-width: 0;
+}
+.cut {
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	overflow: hidden;
+	min-width: 0;
+}
+.title {
+	padding: 3px 4px 6px;
+	border-bottom: 1px solid var(--menu-edge);
+	margin-bottom: 3px;
+	justify-content: space-between;
+	flex: none;
+}
+.title strong {
+	font-weight: 600;
+}
+.legend,
+.channel {
+	font-size: var(--mantine-font-size-xs);
+	color: var(--menu-muted);
+	padding: 6px 8px 3px;
+	justify-content: space-between;
+}
+.rule {
+	flex: 1;
+	border-top: 1px solid var(--menu-edge);
+}
+.row:not(:hover, :focus-within) .more[data-shared] {
+	opacity: 0;
+}
+.divider {
+	margin: 4px 8px;
+	border-top: 1px solid var(--menu-edge);
+}
+.channel {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--mantine-color-body);
+}
+.row {
+	gap: 0;
+	-webkit-touch-callout: none;
+	user-select: none;
+	border-radius: var(--mantine-radius-sm);
+}
+.item,
+.provider,
+.member,
+.parent,
+.more,
+.dots,
+.quick [data-quick] {
+	font: inherit;
+	border: none;
+	color: inherit;
+	border-radius: var(--mantine-radius-sm);
+	background: transparent;
+	cursor: pointer;
+	text-align: start;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 32px;
+	padding: 5px 8px;
+	overflow-wrap: anywhere;
+}
+.member,
+.parent,
+.provider,
+.quick [data-quick] {
+	width: 100%;
+	justify-content: space-between;
+}
+.member {
+	padding-inline-start: 24px;
+}
+.parent {
+	flex-wrap: wrap;
+}
+.row:is(:hover, :focus-within),
+:is(.parent, .member, .provider, .quick [data-quick]):is(:hover, :focus-visible) {
+	background: var(--menu-hover);
+}
+.root:has(input:focus) .row:has(> [data-model-candidate]),
+.root:has(input:focus) .provider[data-model-candidate],
+.row[data-open],
+.provider[data-open],
+.panel .row:has([aria-checked="true"]) {
+	background: var(--menu-focus);
+	color: var(--menu-accent);
+}
+.row:has(.item:focus-visible),
+:is(.parent, .member, .provider, .more, .dots, .quick [data-quick]):focus-visible {
+	outline: 1px solid var(--menu-accent);
+	outline-offset: -1px;
+}
+:is(.item, .parent, .member)[aria-checked="true"] {
+	color: var(--menu-accent);
+	font-weight: 600;
+}
+.item {
+	position: relative;
+	flex: 1;
+	padding-inline-end: calc(var(--menu-slot) + 2px);
+	outline: none;
+}
+.item:disabled,
+.quick [data-quick]:disabled {
+	color: var(--menu-muted);
+	cursor: not-allowed;
+}
+.item:disabled {
+	pointer-events: none;
+}
+.role,
+.row[data-role] .item,
+.parent {
+	font-size: var(--mantine-font-size-xs);
+}
+.role,
+.hint,
+.more,
+.line small,
+.provider small,
+.quick small {
+	color: var(--menu-muted);
+	font-size: var(--mantine-font-size-xs);
+	font-weight: 400;
+}
+.role,
+.line small {
+	flex-shrink: 0;
+}
+.hint {
+	margin-inline-start: auto;
+	text-align: end;
+}
+.metadata {
+	display: block;
+	color: var(--menu-muted);
+	font-size: var(--mantine-font-size-xs);
+	font-weight: 400;
+	margin-top: 2px;
+}
+.reasons {
+	margin: 2px 8px 4px;
+	padding-inline-start: 8px;
+	border-inline-start: 2px solid var(--menu-edge);
+	font-size: var(--mantine-font-size-xs);
+	color: var(--menu-muted);
+	overflow-wrap: anywhere;
+}
+.warn,
+.observed {
+	display: block;
+	font-size: var(--mantine-font-size-xs);
+	font-weight: 400;
+	color: var(--mantine-color-orange-text);
+}
+.observed {
+	color: var(--mantine-color-teal-text);
+}
+.check,
+.dots {
+	color: var(--menu-accent);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--menu-slot);
+	flex: none;
+}
+.check {
+	position: absolute;
+	inset-inline-end: 0;
+	pointer-events: none;
+}
+.dots {
+	position: relative;
+	padding: 0;
+	margin-inline-start: calc(-1 * var(--menu-slot));
+	min-height: 26px;
+	color: var(--menu-muted);
+	opacity: 0;
+	pointer-events: none;
+}
+.row:is(:hover, :focus-within) > .dots {
+	opacity: 1;
+	pointer-events: auto;
+}
+.row:has(.dots):is(:hover, :focus-within) .check {
+	opacity: 0;
+}
+.more {
+	gap: 4px;
+	justify-content: flex-end;
+	max-width: 44%;
+	padding: 4px 6px;
+}
+span.more {
+	cursor: default;
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	line-height: 24px;
+}
+button.more:is(:hover, :focus-visible),
+.dots:is(:hover, :focus-visible) {
+	color: var(--menu-accent);
+	background: var(--menu-focus);
+}
+.panel,
+.card {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	max-height: inherit;
+}
+.panel[data-floating],
+.card {
+	position: fixed;
+	z-index: 3;
+	padding: 4px;
+	background: var(--mantine-color-body);
+	border: 1px solid var(--menu-edge);
+	border-radius: var(--mantine-radius-sm);
+	box-shadow: var(--mantine-shadow-lg);
+}
+.panel:not([data-floating]) {
+	width: 100% !important;
+	max-height: inherit !important;
+}
+.panel .item {
+	min-height: 36px;
+}
+.scroll,
+.quick {
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+}
+.shield {
+	position: fixed;
+	inset: 0;
+	z-index: 4;
+	overscroll-behavior: contain;
+}
+.quick {
+	outline: none;
+}
+.quick select {
+	max-width: 62%;
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+	background: var(--mantine-color-body);
+	border: none;
+}
+.quick [data-quick] {
+	min-height: 34px;
+	padding: 6px 8px;
+}
+.quick .legend:not(:first-of-type) {
+	border-top: 1px solid var(--menu-edge);
+	margin-top: 4px;
+}
+.quick .title + .legend {
+	border: none;
+	margin: 0;
+}
+@media (min-width: 640px) {
+	[data-model-menu-scroll]:has(.root[data-providers]) {
+		max-width: 264px;
+	}
+}
+@media (max-width: 540px) {
+	.shield {
+		background: var(--mantine-color-overlay);
+	}
+}
+@media (pointer: coarse) {
+	.root {
+		--menu-slot: 28px;
+	}
+	.root :is(.item, .more, .member, .parent, .provider, .dots),
+	.quick [data-quick] {
+		min-height: 40px;
+	}
+	span.more {
+		line-height: 32px;
+	}
+}

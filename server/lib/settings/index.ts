@@ -61,6 +61,7 @@ import {
 import { loadSpeechSettings } from "../speech-settings";
 import { settingsUnreadable } from "../startup-status/startup-problems";
 import { _bindClaudeCliVersionReader } from "../user-agent";
+import { modelRoutingSettingsSchema, routingGrantsSchema } from "../validators/model-routing";
 import { normalizeCustomApiProviderSettings } from "./custom-api-providers";
 import { DEFAULTS } from "./defaults";
 import { _bindSettings } from "./provider";
@@ -102,6 +103,9 @@ export {
 	AGG_MODEL_PREFIX,
 	AutoModelUnavailableError,
 	anthropicProviderPrefix,
+	autoCandidateGroups,
+	autoModelDecision,
+	autoRoutingSources,
 	buildAggModelValue,
 	DEFAULT_AUTO_COMPACT_KEEP_PAIRS,
 	DEFAULT_CONTEXT_THRESHOLDS,
@@ -498,6 +502,10 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	const raw = text === undefined ? {} : parseSettingsText(text);
 	lastSettingsText = text;
 	const merged = deepMerge(DEFAULTS, raw);
+	if (merged.agent?.modelRouting !== undefined)
+		merged.agent.modelRouting = modelRoutingSettingsSchema.parse(merged.agent.modelRouting);
+	if (merged.agent?.modelRoutingGrants !== undefined)
+		merged.agent.modelRoutingGrants = routingGrantsSchema.parse(merged.agent.modelRoutingGrants);
 	// Do not let the generic defaults merge conceal an invalid partial speech config.
 	merged.speech = loadSpeechSettings(raw.speech);
 	merged.storageRetention = loadStorageRetentionSettings(raw.storageRetention);
@@ -1084,6 +1092,10 @@ export function saveSettings(newSettings: NarraForkSettings): void {
 	// Reject malformed policies before changing the singleton or any credential/config file.
 	const storageRetention = loadStorageRetentionSettings(newSettings.storageRetention);
 	const tableRetention = loadTableRetentionSettings(newSettings.tableRetention);
+	if (newSettings.agent.modelRouting !== undefined)
+		modelRoutingSettingsSchema.parse(newSettings.agent.modelRouting);
+	if (newSettings.agent.modelRoutingGrants !== undefined)
+		routingGrantsSchema.parse(newSettings.agent.modelRoutingGrants);
 	stripObsoleteSettingsKeys(newSettings as unknown as Record<string, unknown>);
 	normalizeCustomApiProviderSettings(newSettings);
 	syncProviderKeys(newSettings);

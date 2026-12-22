@@ -126,7 +126,6 @@ import {
 	getContextThresholds,
 	getSettingsRevision,
 	resolveDefaultReasoningEffort,
-	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
@@ -178,7 +177,10 @@ import {
 	wakeInboxIfEligible,
 	withInboxOwner,
 } from "./agent-runtime/inbox";
-import { createInheritedModelRuntime } from "./agent-runtime/inherited-model";
+import {
+	createInheritedModelRuntime,
+	sessionStickyProvider,
+} from "./agent-runtime/inherited-model";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import {
@@ -198,7 +200,7 @@ import {
 	resolveRuntimeQueueBackend,
 	type RuntimeMailboxRow,
 } from "./agent-runtime/runtime-queue-port";
-import { lastServedProvider } from "./auto-sticky-source";
+import { lastServedProvider, resolveSessionModel } from "./auto-sticky-source";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
 import { backgroundTaskService } from "./background-task-service";
 import {
@@ -1826,8 +1828,8 @@ async function createNarrator(
 				})
 			: null;
 	const narratorModelRef = inheritedModel?.modelRef ?? narrator.model ?? FOLLOW_DEFAULT_MODEL;
-	const narratorModel =
-		inheritedModel?.model ?? resolveEffectiveModel(narratorModelRef, stickyProvider);
+	const initial = inheritedModel ?? resolveSessionModel(narratorModelRef, stickyProvider);
+	const narratorModel = initial.model;
 	const narratorProvider = resolveProvider(narratorModel);
 
 	const active: ActiveNarrator = {
@@ -1844,6 +1846,8 @@ async function createNarrator(
 		_inheritedReasoningEffort: inheritedModel?.reasoningEffort,
 		_sourceReasoningEffort: inheritedModel?.parentReasoningEffort,
 		_settingsRevision: getSettingsRevision(),
+		_lastRequestProvider: stickyProvider,
+		_autoRoute: initial.autoRoute,
 		model: narratorModel,
 		provider: narratorProvider,
 		_reasoningEffortRef: narrator.reasoningEffort ?? null,
@@ -9998,6 +10002,41 @@ export function resolveRuntimeReasoningEffort(
 	return reasoningEffort ?? resolveDefaultReasoningEffort(provider, model) ?? null;
 }
 
+/** Apply an ordinary selection or refresh a previously authorized auto: route. A follower's
+ * modelRef is authorized separately; its effort precedence survives a change of source. */
+export function applyRuntimeModel(active: ActiveNarrator, modelRef: string): void {
+	const sticky = sessionStickyProvider(active, modelRef);
+	applyResolvedRuntimeModel(active, resolveSessionModel(modelRef, sticky), getSettingsRevision());
+}
+
+function applyResolvedRuntimeModel(
+	active: ActiveNarrator,
+	resolved: ReturnType<typeof resolveSessionModel>,
+	revision: number | undefined,
+): void {
+	active._modelRef = resolved.modelRef;
+	active._autoRoute = resolved.autoRoute;
+	active._autoReselectOnNextTurn = undefined;
+	active._settingsRevision = revision;
+	active.model = resolved.model;
+	active.provider = resolveProvider(resolved.model);
+	refreshRuntimeReasoningEffort(active);
+}
+
+function refreshRuntimeReasoningEffort(active: ActiveNarrator): void {
+	active.reasoningEffort = resolveRuntimeReasoningEffort(
+		active.provider,
+		active.model,
+		subagentRunReasoningEffort(
+			{
+				reasoningEffort: active._inheritedReasoningEffort,
+				parentReasoningEffort: active._sourceReasoningEffort,
+			},
+			active._reasoningEffortRef,
+		),
+	);
+}
+
 export const inheritedModelRuntime = createInheritedModelRuntime({
 	getActive: (id) => activeNarrators.get(id),
 	activeValues: () => activeNarrators.values(),
@@ -10018,17 +10057,9 @@ export const inheritedModelRuntime = createInheritedModelRuntime({
 		};
 	},
 	apply: (active, resolved) => {
-		active._modelRef = resolved.modelRef;
-		active.model = resolved.model;
-		active.provider = resolveProvider(resolved.model);
-		active._settingsRevision = resolved.settingsRevision;
 		active._inheritedReasoningEffort = resolved.reasoningEffort;
 		active._sourceReasoningEffort = resolved.parentReasoningEffort;
-		active.reasoningEffort = resolveRuntimeReasoningEffort(
-			active.provider,
-			active.model,
-			subagentRunReasoningEffort(resolved, active._reasoningEffortRef),
-		);
+		applyResolvedRuntimeModel(active, resolved, resolved.settingsRevision);
 		broadcastToNarrator(active.narratorId, {
 			type: "model_changed",
 			narratorId: active.narratorId,
@@ -10081,17 +10112,8 @@ export function updateNarratorModel(narratorId: string, model: string): void {
 			inheritedModelRuntime.sourceChanged(narratorId);
 			return;
 		}
-		active._modelRef = model || FOLLOW_DEFAULT_MODEL;
-		active._settingsRevision = getSettingsRevision();
-		const effectiveModel = resolveEffectiveModel(active._modelRef, active.provider);
-		active.model = effectiveModel;
-		active.provider = resolveProvider(effectiveModel);
+		applyRuntimeModel(active, model || FOLLOW_DEFAULT_MODEL);
 		active._modelUnavailableWaitCancel?.();
-		active.reasoningEffort = resolveRuntimeReasoningEffort(
-			active.provider,
-			active.model,
-			active._reasoningEffortRef,
-		);
 		broadcastToNarrator(narratorId, {
 			type: "model_changed",
 			narratorId,
@@ -10100,7 +10122,7 @@ export function updateNarratorModel(narratorId: string, model: string): void {
 		broadcastToNarrator(narratorId, {
 			type: "model_settings_changed",
 			narratorId,
-			model: effectiveModel,
+			model: active.model,
 			reasoningEffort: active.reasoningEffort ?? null,
 			status: active._loopRunning ? "pending" : "updated",
 			applyAt: active._loopRunning ? "next_model_request" : "next_request",
@@ -10116,17 +10138,7 @@ export function updateNarratorReasoningEffort(
 	const active = activeNarrators.get(narratorId);
 	if (active?.alive) {
 		active._reasoningEffortRef = reasoningEffort;
-		active.reasoningEffort = resolveRuntimeReasoningEffort(
-			active.provider,
-			active.model,
-			subagentRunReasoningEffort(
-				{
-					reasoningEffort: active._inheritedReasoningEffort,
-					parentReasoningEffort: active._sourceReasoningEffort,
-				},
-				reasoningEffort,
-			),
-		);
+		refreshRuntimeReasoningEffort(active);
 		broadcastToNarrator(narratorId, {
 			type: "model_settings_changed",
 			narratorId,

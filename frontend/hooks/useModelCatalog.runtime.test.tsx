@@ -13,7 +13,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { useNugQuota } from "../components/narrator/model/use-nug-quota";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "../lib/api/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
-import { modelCatalogKeys, useModelOptions, useRuntimeModel } from "./useModelCatalog";
+import {
+	modelCatalogKeys,
+	useAutoSourcePreview,
+	useModelOptions,
+	useRuntimeModel,
+} from "./useModelCatalog";
 import {
 	invalidateQuotaSnapshotRead,
 	quotaSnapshotsOptions,
@@ -49,6 +54,8 @@ let cursor: string | undefined;
 let q: string;
 let runtime: ReturnType<typeof useRuntimeModel>;
 let options: ReturnType<typeof useModelOptions>;
+let previewTarget: string | undefined;
+let preview: ReturnType<typeof useAutoSourcePreview>;
 let calls: string[];
 let signals: Array<AbortSignal | null | undefined>;
 let answer: ((value: Response) => void) | undefined;
@@ -104,6 +111,7 @@ function Harness() {
 	currentNugQuota = useNugQuota(nugModel, nugProviders, nugEnabled);
 	runtime = useRuntimeModel({ model, narratorId: "session", summary: narratorSummary, revision });
 	options = useModelOptions({ q, cursor }, opened);
+	preview = useAutoSourcePreview(previewTarget, true, "session");
 	return null;
 }
 async function flush() {
@@ -140,6 +148,7 @@ beforeEach(() => {
 	const { window } = parseHTML("<!doctype html><html><body></body></html>");
 	const values = new Map<string, string>();
 	model = undefined;
+	previewTarget = undefined;
 	narratorSummary = undefined;
 	revision = undefined;
 	serverSummary = summary;
@@ -175,6 +184,10 @@ beforeEach(() => {
 				return new Promise<Response>((resolve) => {
 					answer = resolve;
 				});
+			if (String(url).includes("/source-preview?"))
+				return Promise.resolve(
+					Response.json({ value: "demo:x", provider: "demo", reason: "only" }),
+				);
 			return Promise.resolve(
 				Response.json(
 					String(url).includes("/options")
@@ -586,6 +599,33 @@ test.each([200, 409])(
 			expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
 	},
 );
+test("closed automatic triggers share a bounded preview without fetching a full catalog or assigning a source", async () => {
+	await render();
+	previewTarget = "fixed:x";
+	await render();
+	expect(calls).toEqual([]);
+	previewTarget = "auto:x";
+	await render();
+	expect(calls).toEqual(["/api/model-catalog/source-preview?modelId=x&narratorId=session"]);
+	expect(preview.data?.provider).toBe("demo");
+	expect(runtime.data).toBeUndefined();
+	await render();
+	expect(calls.length).toBe(1);
+	delay = true;
+	previewTarget = "auto:y";
+	await render();
+	expect(preview.data).toBeUndefined();
+	const pending = answer!;
+	const signal = signals.at(-1);
+	await act(async () => {
+		setToken("actor-two");
+	});
+	await flush();
+	expect(signal?.aborted).toBe(true);
+	pending(Response.json({ value: "stale:y", provider: "stale", reason: "only" }));
+	await flush();
+	expect(preview.data).toBeUndefined();
+});
 test("an unloaded narrator and closed menu cause no model requests", async () => {
 	await render();
 	expect(calls).toEqual([]);

@@ -1,3 +1,4 @@
+import type { RoutingRule } from "./model-routing";
 /**
  * `auto:<logical model>` model values (docs/PROVIDER-SOURCING-DESIGN.md §4.1).
  *
@@ -36,12 +37,16 @@ export interface AutoModelInfo {
 	name: string;
 	/** Catalog model family (`gpt`, `claude`, …), for grouping by vendor; absent when unknown. */
 	family?: string;
+	routingRule?: RoutingRule;
+	/** Strong matches excluded from automatic routing; still selectable explicitly. */
+	manualSources?: string[];
 	sources: Array<{
 		/** `<prefix>:<upstream model>`; selecting it pins this provider. */
 		value: string;
 		provider: string;
 		available: boolean;
 		subscription: boolean;
+		inputLimited?: boolean;
 		/** Reference input + output USD per million tokens, when the catalog knows it. */
 		referencePrice?: number;
 		/** Label of the credential a new request would use (key label, account name/email). */

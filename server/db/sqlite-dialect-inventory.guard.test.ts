@@ -805,6 +805,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"fts5",
 		"errorCode",
 	],
+	// Extract only the dispatch snapshot; PostgreSQL validates and projects the same JSON key.
+	"server/services/model-routing-history.ts": ["json1"],
 	"server/services/narrator-timeline.ts": ["json1"],
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.

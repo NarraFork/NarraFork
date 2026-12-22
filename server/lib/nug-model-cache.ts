@@ -4,6 +4,7 @@ import { type ModelCard, validateRawMetadata } from "@shared/model-catalog/card"
 import { legacyMetadataToRaw, type LegacyResolvedEnvelope } from "./model-catalog/legacy-v1";
 import {
 	captureModelOptionsArray,
+	modelOptionInputs,
 	modelOptionPrice,
 	ModelOptionsCacheMap,
 	optionInput,
@@ -88,10 +89,15 @@ registerModelOptionsCapture("nug", (group) =>
 					? modelOptionPrice(grouped[side])
 					: modelOptionPrice(metadata?.[rawKey], true);
 			};
+			const metadata = model.modelCard?.metadata ?? model.metadata?.metadata;
 			return {
 				...optionInput(group, model.id, model.name ?? model.id),
 				inputPrice: price("input"),
 				outputPrice: price("output"),
+				inputModalities: modelOptionInputs(
+					metadata?.supported_modalities,
+					metadata?.supports_vision,
+				),
 				upstreamModelId: model.model || split?.bareModel || model.id,
 				providerKey: model.channelType || model.channel || split?.channel,
 			};

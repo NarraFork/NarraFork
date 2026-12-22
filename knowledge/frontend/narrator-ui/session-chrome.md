@@ -5,6 +5,9 @@ summary: 会话头部与工具栏、模型与额度、dock 与工作区布局、
 anchors:
   - frontend/components/narrator/header/
   - frontend/components/narrator/model/
+  - frontend/components/narrator/interaction/NarratorInteractionStatusBar.tsx
+  - frontend/components/narrator/CreateNarratorModal.tsx
+  - frontend/lib/model-routing.ts
   - frontend/components/narrator/dock/
   - frontend/components/narrator/workspace/
   - frontend/components/narrator/background/
@@ -52,6 +55,12 @@ keywords:
   - 模型详情
   - ModelPriceModal
   - ModelSourceBrowser
+  - narrafork_model_menu_layout
+  - 按供应商浏览
+  - createModelMenuSearch
+  - modelMenuRoutingInfo
+  - ModelQuickActions
+  - ModelRoutingEditor
   - 额度指示
   - 子代理模型池
   - 后台任务
@@ -65,7 +74,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # 会话外框
 
@@ -105,9 +114,16 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
 - 会话导入（`session-interchange/ImportSessionModal.tsx`）三种来源：浏览器上传（任何人）、服务器 `~/.claude`/`~/.codex` 扫描（仅管理员，否则隐藏）、在线设备扫描；UI 只隐藏服务端会拒绝的选项，服务端会重复校验。
 - 状态栏和思考强度用 runtime 设置与当前 `modelSummary`；`useModelMenuCatalog` 只在打开菜单时启用 `useAllModels` 和供应商余额读取，关闭后触发器可复用缓存。NUG 只查实际显示的 provider；未观察的 auto 不虚构额度或「上次使用」。
-- `ModelMenuItems` 用一个[分组列表](../../agent/model-catalog/sourcing.md)，不切换模型/供应商视图。点击可用的 auto 主行选自动路由；行尾来源按钮只进入 `ModelSourceBrowser`，选具体一行才固定来源。不可用项仍可查看详情。`data-model-menu-header` 固定搜索框或返回按钮，返回恢复搜索词与滚动位置；`centerModelMenuSelection` 扣除顶栏高度，只在打开时居中，不因搜索或目录刷新重置。
-- 详情按钮关闭下拉菜单，由外层挂载 `ModelPriceModal`，比较来源、查看参数与[计费详情](../../agent/model-catalog/catalog.md)。切换详情中的来源只改临时选择；确认使用才调用宿主的 `onUseModel`。
-- `ModelPickerMenu` 与状态栏桌面触发器通过 `modelMenuTriggerLabel` 统一保留提供商前缀、聚合标识与 auto 名称，避免重复前缀和暴露 `auto:` 内部前缀。聚合成员选择显示为聚合根；默认/摘要/父会话跟随值仍使用翻译标签。手机状态栏不从带提供商前缀的桌面标签取首字母。
+- `ModelMenuItems` 的两种布局共用 `modelMenuOptions` 和搜索索引。localStorage 的 `narrafork_model_menu_layout` 记 `providers` 和最后浏览的供应商 `last`，无有效偏好默认按模型；切换布局、浏览来源不改变会话选择。
+  - 按模型：默认、摘要、跟随父会话等用途与[分组模型](../../agent/model-catalog/sourcing.md)同列。主行选择逻辑模型；若该组当前已固定则主行保留固定值。行尾打开 `ModelSourceBrowser`，选「自动」恢复自动路由，选具体来源才固定；只供手选的来源有独立标记，不参与预测。未过滤的同家族列表中，连续至少三条同供应商、同渠道的可用单来源模型共用一行来源标题，不合并各自的选择值。
+  - 按供应商：列出所有具体绑定，含已折叠进 auto 的来源，按渠道分段。优先恢复仍可见的上次供应商；没有匹配时宽屏打开当前来源所在组或首组。
+  - 按模型搜索时，非空过滤隐藏默认、摘要、跟随父会话等用途行。普通关键词保留逻辑模型和变体；`createModelMenuSearch` 识别独立完整的供应商前缀、完整展示名或 `前缀:`，即使还有其他搜索词也只列该来源的具体绑定。名称与模型族或型号词冲突时用 `前缀:` 消歧。输入存在的完整绑定值只匹配该项；选中提交固定值，不换成 auto 首选。
+  - `useModelMenuNavigation` 的首项高亮、搜索框 Enter、下方向键和右方向键取同一渲染顺序的可用项；向右只展开这行，不借下一行的来源按钮。`ModelSourceBrowser` 的信息按钮或 `?` 按需展开预计选择理由与已观测的上次来源、理由；Esc 先收起说明，不改选择。
+  - `ModelMenuPanels` 按可视视口余量决定右侧面板或窄屏原位翻页。`useModelMenuNavigation` 处理键盘与输入法，返回恢复搜索、滚动和焦点；打开或切布局时才定位选中项，不因目录刷新而重置。
+- 模型行与[状态栏](composer.md)共用 `ModelQuickActions`：更多按钮、右键、Shift+F10/菜单键或触屏长按可打开；移动取消长按，成功后拦截合成点击。不可用项仍能查详情。
+  - 全局用途：管理员且宿主提供相应操作时，可将可用模型设为默认或摘要；提交原自动值或固定值，不写跟随哨兵，不随来源设置下拉框切换。
+  - 来源设置：按手选、实际观测、预测、首项确定面板显示的连接；可切换目标，按权限与回调显示刷新、供应商设置、上下文预算和思考强度。后两项直达[来源参数](../../agent/model-catalog/catalog.md)，不会选中该模型。
+- 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值（`ModelPickerMenu.browser.test.ts`）。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
 - 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，两种形式：在协调者自己的会话页（`TeamSessionProvider` 的团队就是这个会话）是弹层触发器（`mode: "popover"`，成员有等待项时写「团队 · N」并标琥珀色，宽度按「团队 · 99+」预留；弹层与其对话框懒加载，`NarratorPanel` 传 `teamBadgeActions`：有 dock 时 `dock.openToolPanel`/`openSubagentPanel`，手机上 `setMobileToolPanel` 与跳会话页，见[团队面板与审批](../../collaboration/teams/page.md)）；其他宿主（工作区等）是链接，点开协调者的会话页并铺开团队列 `/narrators/$teamId?team=open&project=…`（`team-session-link.ts:teamSessionLocation`，团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，没有团队面板）、工作区预览、没有路由上下文时不显示；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。
@@ -120,6 +136,7 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - `header/use-header-toolbar.tsx`、`narrator-toolbar-items.tsx`；`details/details-panel-sections.ts`（详情面板的折叠与过滤规则）。
 
 ## 改它时
+- 改模型菜单：`ModelMenuItems.browser.test.ts` 覆盖宽屏浮层边界与焦点、窄屏返回位置、输入法和供应商记忆、切换手选来源不影响全局用途。`ModelMenuItems.test.tsx`、`model-menu-selection.test.ts` 覆盖选择值与状态。
 - 后台任务的运行中、顺便提问、已结束分区各用一个带边框的 `Paper`，`BackgroundTasksDrawer.module.css` 给相邻任务画分隔线。普通任务、Watch 与顺便提问共用紧凑行样式，活动状态以圆点和文字同时标识；改布局跑 `background-tasks-layout.browser.test.ts`（含窄 dock、中英文长命令及按钮交互）。
 - `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。

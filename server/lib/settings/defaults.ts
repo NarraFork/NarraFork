@@ -576,6 +576,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 
 	// ── agent ───────────────────────────────────────────────────────────
+	"agent.modelRoutingGrants": {
+		desc: "管理员本人通过设置页单独授予 ModelRouting 的写权限，默认关闭。不能通过通用设置或 Agent 修改。",
+		type: "array",
+	},
+	"agent.modelRouting": {
+		desc: "自动选源的默认规则与模型例外。未配置时依次考虑沿用来源、订阅和参考价。请使用 ModelRouting 管理。",
+		type: "object",
+	},
 	"agent.defaultModel": {
 		desc: '新建叙述者的默认模型。格式为 "provider:modelId"，如 "anthropic:claude-sonnet-4.6"。留空表示未配置：此时任何依赖默认模型的操作都会直接报错，而不会回退到某个硬编码模型（回退会让报错指向用户从未选择过的 provider）。',
 		type: "string",

@@ -14,6 +14,7 @@ import {
 	Stack,
 	Text,
 } from "@mantine/core";
+import { autoModelValue, parseAutoModelValue } from "@shared/auto-model";
 import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import {
 	isSubagentReasoningEffort,
@@ -21,9 +22,13 @@ import {
 	type SubagentPoolType,
 } from "@shared/subagent-model-policy";
 import { IconCheck, IconChevronRight, IconRoute } from "@tabler/icons-react";
+import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type { UseInstanceSettingsReturn } from "../../hooks/useInstanceSettings";
+import { getAuthSnapshot } from "../../lib/api/client";
+import { modelRoutingApi } from "../../lib/api/model-routing";
 import {
 	AGG_MODEL_PREFIX,
 	FOLLOW_DEFAULT_MODEL,
@@ -41,10 +46,12 @@ import {
 	SubagentReasoningEffortSection,
 	SubagentReasoningEffortSelect,
 } from "../common/SubagentReasoningEffortSelect";
+import { ModelRoutingEditor } from "../narrator/model/ModelRoutingEditor";
 import {
 	removeDeselectedPoolEfforts,
 	setPoolReasoningEffort,
 } from "../narrator/model/subagent-model-pool-state";
+import { ModelRoutingGrant } from "./ModelRoutingGrant";
 
 const BrokenModelMigrationModal = lazy(() =>
 	import("./BrokenModelMigrationModal").then((m) => ({ default: m.BrokenModelMigrationModal })),
@@ -153,6 +160,93 @@ function useModelChoices({ models, settings, providerLabels }: ModelsSectionProp
 }
 
 type ModelChoices = ReturnType<typeof useModelChoices>;
+
+/** Rules have their own revision and save action, independent of the model role draft. */
+function RoutingControls({ choices }: { choices: ModelChoices }) {
+	const { t } = useTranslation("settings");
+	const user = useCurrentUser();
+	const { generation, hasToken, userId } = getAuthSnapshot();
+	const admin = hasToken && !user.isPlaceholderData && user.data?.role === "admin";
+	const [opened, setOpened] = useState(false);
+	const [editor, setEditor] = useState<{ modelId?: string }>();
+	const overrides = useQuery({
+		queryKey: ["routing-overrides", generation],
+		queryFn: async ({ signal }) => (await modelRoutingApi.get({}, signal)).overrides,
+		enabled: admin && opened,
+		retry: false,
+	});
+	const options = useMemo(() => {
+		const rows = new Map<string, string>();
+		// Put exceptions first. Even a hidden or retired model must be resettable.
+		for (const id of overrides.data ?? []) {
+			const value = autoModelValue(id);
+			rows.set(value, t("routing.exception", { model: choices.byValue.get(value)?.label ?? id }));
+		}
+		for (const model of choices.grouped) {
+			if (model.autoSources && !rows.has(model.value)) rows.set(model.value, model.label);
+		}
+		return Array.from(rows, ([value, label]) => ({ value, label }));
+	}, [choices, overrides.data, t]);
+	if (!admin) return null;
+	return (
+		<Group gap="xs">
+			<Button
+				leftSection={<IconRoute size={14} />}
+				size="xs"
+				variant="light"
+				onClick={() => setEditor({})}
+			>
+				{t("routing.defaults")}
+			</Button>
+			<Select
+				size="xs"
+				aria-label={t("routing.byModel")}
+				placeholder={t("routing.byModel")}
+				searchable
+				data={overrides.isLoading ? [] : options}
+				value={null}
+				filter={choices.filter}
+				limit={MODEL_SELECT_OPTION_LIMIT}
+				nothingFoundMessage={
+					overrides.isLoading ? t("common:loading") : t("narrator:noModelMatches")
+				}
+				onDropdownOpen={() => setOpened(true)}
+				onDropdownClose={() => setOpened(false)}
+				onChange={(value) => {
+					const modelId = parseAutoModelValue(value);
+					if (modelId) setEditor({ modelId });
+				}}
+			/>
+			{userId && userId === user.data?.id && !user.isError && (
+				<ModelRoutingGrant
+					key={`${generation}:${userId}`}
+					generation={generation}
+					userId={userId}
+				/>
+			)}
+			{opened && overrides.error && (
+				<Text size="xs" c="red" role="alert">
+					{overrides.error.message}
+				</Text>
+			)}
+			{editor && (
+				<Modal
+					opened
+					centered
+					size="sm"
+					padding="xs"
+					withCloseButton={false}
+					closeOnClickOutside={false}
+					closeOnEscape={false}
+					aria-label={editor.modelId ? t("routing.byModel") : t("routing.defaults")}
+					onClose={() => setEditor(undefined)}
+				>
+					<ModelRoutingEditor modelId={editor.modelId} onClose={() => setEditor(undefined)} />
+				</Modal>
+			)}
+		</Group>
+	);
+}
 
 function RoleModelSelect({
 	choices,
@@ -351,6 +445,7 @@ export function ModelsSection(props: ModelsSectionProps) {
 					{missingPinAlert(is.summaryModel, "summary")}
 				</div>
 			</SimpleGrid>
+			<RoutingControls choices={choices} />
 			<Divider />
 			{children}
 			<Accordion

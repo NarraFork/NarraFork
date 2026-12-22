@@ -7,6 +7,7 @@ import type { PathFlavor, RuleTargetSelector } from "@server/services/execution-
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
 import type { ExecutorRouteSettings } from "@shared/executor-routes";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
+import type { ModelRoutingSettings } from "@shared/model-routing";
 import type { NoProxyRule } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
 import type { SpeechSettings } from "@shared/speech";
@@ -1010,6 +1011,10 @@ export interface NarraForkSettings {
 		 * name them (`<prefix>:<model>`); use it for relays whose same-named models may differ.
 		 */
 		autoExcludedProviders?: string[];
+		/** Auto source policy, managed via the dedicated revision-checked routing API. */
+		modelRouting?: ModelRoutingSettings;
+		/** Optional per-admin write authority for ModelRouting only; not part of general settings updates. */
+		modelRoutingGrants?: Array<{ userId: string; grantId: string }>;
 		/** Browser proxy override for new sessions. Absent/"default" = global policy. */
 		browserProxy?: ProxyOverride;
 		/** Explicit pre-approval for Notification.send; never overrides read-only mode. */

@@ -21,6 +21,7 @@ import { useRuntimeSettings } from "../../hooks/useRuntimeSettings";
 
 const budgets = ["contextWindow", "maxOutputTokens"] as const;
 type Budget = (typeof budgets)[number];
+export type ModelEditField = "contextWindow" | "reasoningLevels";
 
 /** Mantine keeps partial decimals as strings. Three decimal places in K preserve exact token counts. */
 export type OverrideDraft = Omit<ModelOverride, Budget> & Partial<Record<Budget, number | string>>;
@@ -94,9 +95,11 @@ export function ModelOverrideBasics({
 	inherited,
 	limits,
 	legacyModel,
+	initialEditField,
 	disabled,
 	onChange,
 }: {
+	initialEditField?: ModelEditField;
 	draft: OverrideDraft;
 	inherited: ModelOverride;
 	limits?: ModelDescription["limits"];
@@ -118,6 +121,9 @@ export function ModelOverrideBasics({
 		choices,
 		draft.reasoningLevels ? undefined : legacyModel,
 	);
+	// Mantine's focus trap reads data-autofocus on open. A cold description can
+	// mount these fields afterwards, in which case React must focus the input.
+	const focusProps = { autoFocus: true, "data-autofocus": true };
 	const label = (level: string) => tn(`reasoning_${level}`);
 	const changeChoices = (values?: string[]) => {
 		const next: OverrideDraft = {
@@ -140,6 +146,7 @@ export function ModelOverrideBasics({
 					return (
 						<Stack key={field} gap={4} data-model-field={field}>
 							<NumberInput
+								{...(field === initialEditField ? focusProps : {})}
 								label={t(`catalog.editor.${field}`)}
 								placeholder={
 									automatic
@@ -195,6 +202,9 @@ export function ModelOverrideBasics({
 						{REASONING_EFFORT_VALUES.map((level) => (
 							<Checkbox
 								key={level}
+								{...(initialEditField === "reasoningLevels" && level === REASONING_EFFORT_VALUES[0]
+									? focusProps
+									: {})}
 								value={level}
 								size="sm"
 								disabled={disabled}

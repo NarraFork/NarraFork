@@ -7,6 +7,7 @@ import type {
 	ModelDescriptionsResponse,
 	ModelOverrideRequest,
 } from "@shared/model-catalog/schema/api";
+import type { AutoSourcePreview } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { request, type RequestOptions } from "./client";
 
@@ -49,6 +50,14 @@ function boundedOptions(options: RequestOptions | undefined, bytes: number): Req
 
 const root = "/model-catalog";
 export const modelCatalogApi = {
+	sourcePreview: (modelId: string, narratorId?: string, options?: RequestOptions) => {
+		const query = new URLSearchParams({ modelId });
+		if (narratorId) query.set("narratorId", narratorId);
+		return request<AutoSourcePreview>(
+			`${root}/source-preview?${query}`,
+			boundedOptions(options, 8192),
+		);
+	},
 	runtime: (input: { model: string; narratorId?: string }, options?: RequestOptions) => {
 		const query = new URLSearchParams({ model: input.model });
 		if (input.narratorId) query.set("narratorId", input.narratorId);
@@ -72,7 +81,8 @@ export const modelCatalogApi = {
 	},
 	status: () => request<CatalogStatus>(`${root}/status`),
 	/** Every `auto:<model>` some provider serves, sources in the order routing tries them. */
-	autoModels: () => request<{ models: AutoModelInfo[] }>(`${root}/auto`),
+	autoModels: () =>
+		request<{ models: AutoModelInfo[]; families?: Record<string, string> }>(`${root}/auto`),
 	/** The card a request for this full model value (`provider:model`) resolves to. */
 	card: (model: string) =>
 		request<ModelCard & { resolvedQuery: CatalogQuery }>(

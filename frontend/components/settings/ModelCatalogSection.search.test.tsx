@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { modelCatalogKeys } from "../../hooks/useModelCatalog";
 import { useAllModels } from "../../hooks/useModels";
+import { clearToken, setToken } from "../../lib/api/client";
 import { modelCatalogApi } from "../../lib/api/model-catalog";
 import commonEn from "../../locales/en/common.json";
 import narratorEn from "../../locales/en/narrator.json";
@@ -128,6 +129,7 @@ function installDom() {
 		frames.add(timer);
 		return timer;
 	};
+	const storage = new Map<string, string>();
 	const values: Record<string, unknown> = {
 		window,
 		document: window.document,
@@ -148,7 +150,11 @@ function installDom() {
 		},
 		requestAnimationFrame: raf,
 		cancelAnimationFrame: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
-		localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+		localStorage: {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
+		},
 		IS_REACT_ACT_ENVIRONMENT: true,
 	};
 	for (const [key, value] of Object.entries(values)) {
@@ -306,6 +312,160 @@ function SelectorHarness() {
 	);
 }
 
+describe("session model actions with real model hooks", () => {
+	const value = "edge:gpt-6-astra";
+	async function statusBar(role: "admin" | "user", model: string, observed: boolean) {
+		const { NarratorInteractionStatusBar } =
+			await import("../narrator/interaction/NarratorInteractionStatusBar");
+		const router = createRouter({
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			routeTree: createRootRoute(),
+		});
+		queryClient.setQueryData(["auth", "me"], { id: role, role });
+		// These sessions use only Edge. Keep the unrelated NUG background refresh out of the fixture.
+		queryClient.setQueryData(["settings"], { ...settings, nugProviders: [], nugModelsGrouped: [] });
+		const props = {
+			narratorId: "session",
+			narrator: { model },
+			currentUser: { role },
+			t: instance.getFixedT("en", "narrator"),
+			workIndicator: { plan: {}, statusBarDisplay: { color: "gray", labelKey: "status_idle" } },
+			tasks: {},
+			viewers: [],
+			quota: { entries: [] },
+			codexControls: {},
+			reasoning: {},
+			promote: {},
+			permission: { planReflection: {}, questionReflection: {}, dangerReflection: {} },
+			mobile: { actions: [] },
+			model: {
+				allModels: [],
+				aggregations: [],
+				providerLabels: { edge: "Example Cloud" },
+				refreshProps: {},
+				defaultModelValue: settings.agent.defaultModel,
+				mutation: { mutate: ({ model }: { model: string }) => selections.push(model) },
+				onSetAsSummaryModel: (model: string) => selections.push(`summary:${model}`),
+				summary: {
+					selection: {
+						value: model,
+						label: model,
+						target: model === "__default__" ? settings.agent.defaultModel : model,
+					},
+					state: observed ? "observed" : "not-observed",
+					concreteValue: observed ? value : null,
+				},
+			},
+		} as unknown as Parameters<typeof NarratorInteractionStatusBar>[0];
+		await render(
+			<RouterContextProvider router={router}>
+				<NarratorInteractionStatusBar {...props} />
+			</RouterContextProvider>,
+		);
+	}
+	function button(selector: string) {
+		const node = document.querySelector<HTMLButtonElement>(selector);
+		if (!node) throw new Error(`Missing status action: ${selector}`);
+		return node;
+	}
+	test("the first closed auto trigger shows the projected source without opening the catalog or pinning", async () => {
+		const projected = spyOn(modelCatalogApi, "sourcePreview").mockResolvedValue({
+			value,
+			provider: "edge",
+			name: "Example Cloud",
+			reason: "only",
+		});
+		try {
+			setToken("preview-fixture");
+			await statusBar("user", "__default__", false);
+			await act(async () => {
+				await new Promise((r) => setTimeout(r, 0));
+			});
+			for (const host of ["desktop", "mobile"]) {
+				const trigger = button(`[data-model-trigger="${host}"]`);
+				expect(trigger.textContent).toContain("Expected: Example Cloud");
+				expect(trigger.querySelector(".tabler-icon-pin")).toBeNull();
+			}
+			expect(projected.mock.calls[0]?.slice(0, 2)).toEqual(["gpt-6-astra", "session"]);
+			expect(autoSpy).not.toHaveBeenCalled();
+			expect(selections).toEqual([]);
+		} finally {
+			projected.mockRestore();
+			await act(async () => clearToken());
+		}
+	});
+	test("a followed auto target uses its actual provider, but quick assignment retains auto:", async () => {
+		await statusBar("admin", "__default__", true);
+		const trigger = button('[data-model-trigger="desktop"]');
+		expect(trigger.textContent).toContain("Example Cloud");
+		expect(trigger.textContent).not.toContain("__default__");
+		expect(trigger.textContent).not.toContain("Expected");
+		expect(autoSpy).not.toHaveBeenCalled();
+		await act(async () =>
+			trigger.dispatchEvent(Object.assign(makeEvent("keydown"), { key: "F10", shiftKey: true })),
+		);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		expect(document.querySelector("[data-model-menu-scroll]")).toBeNull();
+		expect(
+			document.querySelector("[data-model-role-actions]")?.getAttribute("data-model-role-actions"),
+		).toBe(settings.agent.defaultModel);
+		await act(async () => button('[data-quick="summary"]').click());
+		expect(selections).toEqual([`summary:${settings.agent.defaultModel}`]);
+	});
+	test("the dots next to a pin edit that connection without opening the main menu", async () => {
+		await statusBar("admin", value, false);
+		const trigger = button('[data-model-trigger="desktop"]');
+		expect(trigger.textContent).not.toContain("edge:");
+		expect(trigger.textContent).toContain("Example Cloud");
+		expect(trigger.getAttribute("aria-label")).toContain(narratorEn.modelMenuFixed);
+		expect(trigger.querySelector(".tabler-icon-pin")).not.toBeNull();
+		queryClient.setQueryData(
+			[...modelCatalogKeys.model(value), "editor"],
+			description(value, "Astral ultra"),
+		);
+		await act(async () => button('button[aria-label^="Quick actions"]').click());
+		expect(document.querySelector("[data-model-menu-scroll]")).toBeNull();
+		await act(async () => button('[data-quick="contextWindow"]').click());
+		expect(
+			document.querySelector('[data-model-field="contextWindow"] input[data-autofocus]'),
+		).not.toBeNull();
+		expect(document.querySelector("[data-model-role-actions]")).toBeNull();
+		expect(selections).toEqual([]);
+	});
+	test("a regular click still opens the model picker rather than quick actions", async () => {
+		await statusBar("user", value, false);
+		await act(async () => button('[data-model-trigger="mobile"]').click());
+		expect(document.querySelector("[data-model-menu-scroll]")).not.toBeNull();
+		expect(document.querySelector("[data-model-role-actions]")).toBeNull();
+		expect(selections).toEqual([]);
+	});
+	test.each([true, false])(
+		"the unobserved compact trigger previews only an available source (available: %s)",
+		async (available) => {
+			autoSpy.mockResolvedValue({
+				models: [{ ...autoModels[0], sources: [{ ...autoModels[0].sources[0], available }] }],
+			});
+			await statusBar("user", settings.agent.defaultModel, false);
+			const trigger = button('[data-model-trigger="mobile"]');
+			expect(trigger.textContent).toContain(narratorEn.autoSourceAuto);
+			expect(trigger.textContent).not.toContain("Example Cloud");
+			expect(autoSpy).not.toHaveBeenCalled();
+			await act(async () => trigger.dispatchEvent(makeEvent("contextmenu")));
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(button('[data-model-trigger="mobile"]').textContent).toContain(
+				available ? "Expected: Example Cloud" : narratorEn.autoReasonNoneAvailable,
+			);
+			expect(document.querySelector('[data-quick="details"]')).not.toBeNull();
+			expect(document.querySelector('[data-quick="contextWindow"]')).toBeNull();
+			expect(selections).toEqual([]);
+		},
+	);
+});
+
 describe("catalog search with real model hooks", () => {
 	test("shows time-of-use tariffs as labelled references, not standard prices", async () => {
 		const value = "edge:gpt-6-astra";
@@ -398,6 +558,45 @@ describe("catalog search with real model hooks", () => {
 		]);
 		expect(selections).toEqual([]);
 	});
+
+	test.each(["reasoningLevels", "contextWindow"] as const)(
+		"a shortcut on an unobserved auto model asks for an edit source before focusing %s",
+		async (initialEditField) => {
+			const value = "edge:gpt-6-astra";
+			queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+			queryClient.setQueryData(
+				[...modelCatalogKeys.model(value), "editor"],
+				description(value, "Astral ultra"),
+			);
+			const router = createRouter({
+				history: createMemoryHistory({ initialEntries: ["/"] }),
+				routeTree: createRootRoute(),
+			});
+			await render(
+				<RouterContextProvider router={router}>
+					<ModelPriceModal
+						opened
+						model={{ value: "auto:gpt-6-astra", label: "GPT 6 Astra" }}
+						initialEditField={initialEditField}
+						onUseModel={(v) => selections.push(v)}
+						onClose={() => {}}
+					/>
+				</RouterContextProvider>,
+			);
+			const dialog = document.querySelector('[role="dialog"]');
+			expect(dialog?.textContent).toContain(narratorEn.modelChooseEditSource);
+			expect(dialog?.querySelector("[data-model-field]")).toBeNull();
+			const choice = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(
+				(button) => button.textContent?.includes(value),
+			);
+			if (!choice) throw new Error("missing concrete edit source");
+			await act(async () => choice.click());
+			expect(
+				document.querySelector(`[data-model-field="${initialEditField}"] input[data-autofocus]`),
+			).not.toBeNull();
+			expect(selections).toEqual([]);
+		},
+	);
 
 	test("matches provider display names and combines them with catalog aliases", async () => {
 		await render(<ModelCatalogSection />);

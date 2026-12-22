@@ -17,10 +17,16 @@ const { PASS_NARRATOR_COLUMNS, runAgentLoopUnlocked } =
 	await import("../agent-runtime/orchestrator");
 const { narratorService } = await import("../narrator-service");
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
-const { activeNarrators } = await import("../narrator-session-state");
+const {
+	activeNarrators,
+	clearNarratorRuntimeModel,
+	getNarratorRuntimeModel,
+	resetActiveUpstreamSession,
+} = await import("../narrator-session-state");
 const { updateNarratorModel, updateNarratorReasoningEffort, settleNarratorRuntimeModel } =
 	await import("../narrator-session");
-const { settings, saveSettings } = await import("../../lib/settings");
+const { settings, saveSettings, normalizeCustomApiProviderSettings, registerAutoSourceProbe } =
+	await import("../../lib/settings");
 const websocket = await import("../../websocket/narrator-ws");
 const { nugAvailabilityPoller } = await import("../../lib/nug-availability-poller");
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
@@ -286,6 +292,105 @@ describe("shared orchestrator inherited runtime model", () => {
 		});
 		await f.run();
 		expect(checked).toBe(true);
+	});
+
+	test("only real starts publish auto decisions; the next attempt honors the new rule and pins", async () => {
+		const id = "claude-opus-4-6";
+		const selection = `auto:${id}`;
+		const first = `source-a:${id}`;
+		const second = `source-b:${id}`;
+		const saved = structuredClone(settings);
+		let checked = false;
+		try {
+			settings.customApiProviders = ["source-a", "source-b"].map((prefix) => ({
+				id: prefix,
+				prefix,
+				name: prefix,
+				baseUrl: "https://example.invalid/v1",
+				apiKey: "fixture-key",
+				protocol: "completions-compatible",
+				defaultModel: id,
+			}));
+			normalizeCustomApiProviderSettings(settings);
+			settings.agent.customModels = [first, second].map((value) => ({
+				value,
+				label: value,
+				provider: value.split(":")[0],
+			}));
+			registerAutoSourceProbe((provider) => ({
+				available: true,
+				subscription: provider === "source-b",
+			}));
+			const read = () => getNarratorRuntimeModel(CHILD, selection);
+			const f = fixture(async ({ config }, active) => {
+				expect(config.model).toBe(second);
+				await config.getRuntimeSettingsOverride?.();
+				expect(read()).toBeNull();
+				config.onProviderRequestStart?.({ provider: "source-b", model: second });
+				expect(read()).toMatchObject({ concreteValue: second, routeReason: "subscription" });
+				await config.getRuntimeSettingsOverride?.();
+				config.onProviderRequestStart?.({ provider: "source-b", model: second });
+				expect(read()?.routeReason).toBe("sticky");
+
+				// This rule changed after the last request, while the same pass is still active.
+				settings.agent.modelRouting = {
+					revision: "manual-first",
+					overrides: { [id]: { mode: "ordered", sources: [first, second] } },
+				};
+				saveSettings(settings);
+				expect((await config.getRuntimeSettingsOverride?.())?.model).toBe(first);
+				expect(read()).toMatchObject({ concreteValue: second, routeReason: "sticky" });
+				expect(config.onProviderRequestStart?.({ provider: "source-a", model: first })).toEqual({
+					selection,
+					routeReason: "order",
+				});
+				expect(read()).toMatchObject({ concreteValue: first, routeReason: "order" });
+
+				settings.agent.modelRouting = undefined;
+				saveSettings(settings);
+				await config.getRuntimeSettingsOverride?.();
+				expect(active.model).toBe(first);
+				resetActiveUpstreamSession(CHILD);
+				expect(read()).toBeNull();
+				await config.getRuntimeSettingsOverride?.();
+				expect(active.model).toBe(second);
+				writeModel(CHILD, first);
+				await config.getRuntimeSettingsOverride?.();
+				config.onProviderRequestStart?.({ provider: "source-a", model: first });
+				expect(getNarratorRuntimeModel(CHILD, first)).not.toHaveProperty("routeReason");
+				expect(getNarratorRuntimeModel(CHILD, first)?.concreteValue).toBe(first);
+
+				// Following a source must retain the pool's effort through a reroute.
+				settings.agent.subagentAllowedModels.general = [selection];
+				settings.agent.subagentModelReasoningEfforts = { general: { [selection]: "low" } };
+				writeModel(PARENT, selection);
+				writeModel(CHILD, FOLLOW_PARENT_MODEL);
+				await config.getRuntimeSettingsOverride?.();
+				expect(active.model).toBe(first);
+				config.onProviderRequestStart?.({ provider: "source-a", model: first });
+				expect(getNarratorRuntimeModel(CHILD, FOLLOW_PARENT_MODEL)?.routeReason).toBe("sticky");
+				registerAutoSourceProbe((provider) => ({
+					available: provider === "source-b",
+					subscription: false,
+				}));
+				await config.getRuntimeSettingsOverride?.();
+				expect(active.model).toBe(second);
+				expect(active.reasoningEffort).toBe("low");
+				config.onProviderRequestStart?.({ provider: "source-b", model: second });
+				expect(getNarratorRuntimeModel(CHILD, FOLLOW_PARENT_MODEL)?.routeReason).toBe(
+					"availability",
+				);
+				checked = true;
+				return finished;
+			});
+			writeModel(CHILD, selection);
+			await f.run();
+			expect(checked).toBe(true);
+		} finally {
+			clearNarratorRuntimeModel(CHILD);
+			registerAutoSourceProbe(null);
+			saveSettings(saved);
+		}
 	});
 
 	test("an allowed default change reaches a following child's next request", async () => {

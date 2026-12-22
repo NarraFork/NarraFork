@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
-import { type AutoRouteSignals, orderAutoCandidates } from "@shared/auto-route-strategy";
+import {
+	type AutoRouteSignals,
+	decideAutoRoute,
+	orderAutoCandidates,
+} from "@shared/auto-route-strategy";
 import { identifyModel } from "@shared/model-catalog/resolve";
 import type { RawCatalog, RawModel } from "@shared/model-catalog/schema/catalog";
+import type { RoutingRule } from "@shared/model-routing";
 import {
 	type ModelOptionInput,
+	modelOptionInputs,
 	modelOptionPrice,
 	type ModelOptionRow,
 	ModelOptionsError,
@@ -16,6 +22,7 @@ import {
 interface IndexedRow extends ModelOptionRow {
 	inputPrice?: number | null;
 	outputPrice?: number | null;
+	inputModalities?: string[];
 	search: string;
 	match?: string;
 	aggregationMembers?: string[];
@@ -142,9 +149,17 @@ export class ModelOptionsIndex {
 					true,
 				);
 			};
+			const metadata = identity.entry?.metadata;
+			const capability = (key: string) =>
+				metadata && Object.hasOwn(metadata, key) ? metadata[key] : baseMetadata?.[key];
+			const inputModalities =
+				input.inputModalities !== undefined
+					? input.inputModalities
+					: modelOptionInputs(capability("supported_modalities"), capability("supports_vision"));
 			const row: IndexedRow = {
 				inputPrice: price("inputPrice", "input_cost_per_token"),
 				outputPrice: price("outputPrice", "output_cost_per_token"),
+				...(inputModalities && { inputModalities }),
 				value: input.value,
 				label: input.label,
 				provider: input.provider,
@@ -231,6 +246,7 @@ export class ModelOptionsIndex {
 			...(row.modelId !== undefined && { modelId: row.modelId }),
 			...(row.inputPrice !== undefined && { inputPrice: row.inputPrice }),
 			...(row.outputPrice !== undefined && { outputPrice: row.outputPrice }),
+			...(row.inputModalities && { inputModalities: row.inputModalities }),
 		}));
 		if (
 			candidates.length > 256 ||
@@ -239,7 +255,12 @@ export class ModelOptionsIndex {
 			throw new ModelOptionsError("MODEL_OPTIONS_SOURCE_LIMIT", "Auto sources exceed budget");
 		return candidates;
 	}
-	query(revision: string, query: ModelOptionsQuery, facts?: AutoRouteSignals[]): ModelOptionsPage {
+	query(
+		revision: string,
+		query: ModelOptionsQuery,
+		facts?: AutoRouteSignals[],
+		rule?: RoutingRule,
+	): ModelOptionsPage {
 		const current = this.current;
 		if (!current || current.revision !== revision)
 			throw new ModelOptionsError(
@@ -255,6 +276,7 @@ export class ModelOptionsIndex {
 					query.sourceModelId ?? null,
 					query.aggregationId ?? null,
 					query.sourceModelId ? (facts ?? null) : null,
+					rule ?? null,
 				]),
 			)
 			.digest("hex");
@@ -306,7 +328,15 @@ export class ModelOptionsIndex {
 				throw new ModelOptionsError("MODEL_OPTIONS_SOURCE_LIMIT", "Auto sources exceed budget");
 			const byValue = new Map(rows.map((row) => [row.value, row]));
 			const signals = new Map(facts.map((fact) => [fact.value, fact]));
-			rows = orderAutoCandidates(facts).flatMap((value) => {
+			if (query.preview) {
+				const sources = facts.flatMap((signal) => {
+					const provider = byValue.get(signal.value)?.provider;
+					return provider ? [{ ...signal, provider }] : [];
+				});
+				const decision = decideAutoRoute(sources, rule, query.preview.stickyProvider);
+				return { revision, items: [], hasMore: false, nextCursor: null, decision };
+			}
+			rows = orderAutoCandidates(facts, rule).flatMap((value) => {
 				const row = byValue.get(value);
 				const signal = signals.get(value);
 				return row && signal ? [{ ...row, ...signal }] : [];
@@ -336,6 +366,7 @@ export class ModelOptionsIndex {
 				match: _match,
 				inputPrice: _inputPrice,
 				outputPrice: _outputPrice,
+				inputModalities: _inputModalities,
 				...item
 			} = row;
 			items.push(item);

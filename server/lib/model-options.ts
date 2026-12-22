@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import type { AutoRouteSignals } from "@shared/auto-route-strategy";
+import { type AutoRouteSignals, inputLimitedValues } from "@shared/auto-route-strategy";
 import { parseModelId } from "@shared/model-id";
+import { routingRule } from "@shared/model-routing";
 import { pluginProviderRegistry } from "../services/plugin-provider-registry";
 import { autoSourceFacts } from "./agent/auto-route-signals";
 import { getCodexManager } from "./codex-manager";
@@ -437,31 +438,48 @@ export class ModelOptionsClient {
 				if (candidates.length > 256)
 					throw new ModelOptionsError("MODEL_OPTIONS_SOURCE_LIMIT", "Auto sources exceed budget");
 				const now = Date.now();
-				facts = candidates.map(({ value, provider, modelId, inputPrice, outputPrice }) => {
-					if (Date.now() >= queryDeadline)
-						throw new ModelOptionsError(
-							"MODEL_OPTIONS_TIMEOUT",
-							"Model options worker deadline exceeded",
+				const declared = new Map<string, readonly string[]>();
+				facts = candidates.map(
+					({ value, provider, modelId, inputPrice, outputPrice, inputModalities }) => {
+						if (Date.now() >= queryDeadline)
+							throw new ModelOptionsError(
+								"MODEL_OPTIONS_TIMEOUT",
+								"Model options worker deadline exceeded",
+							);
+						const model = modelId ? getModelOverride("model", modelId) : undefined;
+						const connection = getModelOverride("connection", value);
+						const kinds = connection?.inputModalities ?? model?.inputModalities ?? inputModalities;
+						if (kinds) declared.set(value, kinds);
+						const modelPrices = model?.prices;
+						const connectionPrices = connection?.prices;
+						const input = modelOptionPrice(
+							connectionPrices?.input ?? modelPrices?.input ?? inputPrice,
 						);
-					const modelPrices = modelId ? getModelOverride("model", modelId)?.prices : undefined;
-					const connectionPrices = getModelOverride("connection", value)?.prices;
-					const input = modelOptionPrice(
-						connectionPrices?.input ?? modelPrices?.input ?? inputPrice,
-					);
-					const output = modelOptionPrice(
-						connectionPrices?.output ?? modelPrices?.output ?? outputPrice,
-					);
-					const referencePrice =
-						typeof input === "number" && typeof output === "number" ? input + output : undefined;
-					return {
-						value,
-						...autoSourceFacts(provider, now, value),
-						...(referencePrice !== undefined && { referencePrice }),
-					};
-				});
+						const output = modelOptionPrice(
+							connectionPrices?.output ?? modelPrices?.output ?? outputPrice,
+						);
+						const referencePrice =
+							typeof input === "number" && typeof output === "number" ? input + output : undefined;
+						return {
+							value,
+							...autoSourceFacts(provider, now, value),
+							...(referencePrice !== undefined && { referencePrice }),
+						};
+					},
+				);
+				const limited = inputLimitedValues(declared);
+				for (const fact of facts) if (limited.has(fact.value)) fact.inputLimited = true;
 			}
 			const page = (await this.rpc(
-				{ type: "query", revision: snapshot.revision, query: job.query, facts },
+				{
+					type: "query",
+					revision: snapshot.revision,
+					query: job.query,
+					facts,
+					rule: job.query.sourceModelId
+						? routingRule(settings.agent.modelRouting, job.query.sourceModelId)
+						: undefined,
+				},
 				queryDeadline,
 				signal,
 			)) as ModelOptionsPage;

@@ -40,6 +40,7 @@ import {
 	asDraft,
 	asOverride,
 	inheritedFields,
+	type ModelEditField,
 	ModelOverrideBasics,
 	type OverrideDraft,
 	withAvailableDefault,
@@ -283,6 +284,7 @@ interface ModelOverrideEditorProps {
 	/** Full model value, `provider:model`. */
 	model: string | undefined;
 	displayName?: string;
+	initialEditField?: ModelEditField;
 	opened: boolean;
 	onClose: () => void;
 	onBack?: () => void;
@@ -304,6 +306,7 @@ export function ModelOverrideEditor(props: ModelOverrideEditorProps) {
 function Editor({
 	model,
 	displayName,
+	initialEditField,
 	opened,
 	onClose,
 	onBack,
@@ -451,6 +454,7 @@ function Editor({
 					)}
 					<ModelOverrideBasics
 						key={scope}
+						initialEditField={scope === "connection" && !readOnly ? initialEditField : undefined}
 						draft={draft}
 						inherited={inherited}
 						legacyModel={

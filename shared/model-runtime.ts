@@ -1,9 +1,13 @@
 import type { FastModeTier } from "./fast-mode";
 import type { ModelReasoning } from "./model-catalog/profile";
+import type { RoutingReason } from "./model-routing";
 
 /** Bounded read projection; never a complete catalog card or provider configuration. */
 export interface RuntimeModelSummary {
-	selection: { value: string; label: string };
+	/** target unwraps follow references, preserving auto: without choosing a source. */
+	selection: { value: string; label: string; target?: string };
+	/** Only supplied with an observed source and its original dispatch decision. */
+	routeReason?: RoutingReason;
 	state: "configured" | "observed" | "not-observed";
 	concreteValue: string | null;
 	resolvedProvider: string | null;

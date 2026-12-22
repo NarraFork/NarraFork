@@ -16,7 +16,9 @@ anchors:
   - frontend/hooks/useModelCatalog.ts
   - frontend/hooks/useModelCatalog.runtime.test.tsx
   - server/lib/model-runtime.ts
-  - server/services/narrator-session-state.ts#recordNarratorRuntimeModel
+  - server/services/narrator-session-state.ts#prepareRuntimeModelObservation
+  - server/services/__tests__/narrator-runtime-model.test.ts
+  - shared/model-routing.ts#RoutingReason
   - server/lib/model-runtime.test.ts
   - server/routes/model-runtime.test.ts
   - shared/model-runtime.ts
@@ -27,6 +29,8 @@ anchors:
   - frontend/components/settings/ModelOverrideEditor.tsx
   - frontend/components/settings/ModelOverrideEditor.test.tsx
   - frontend/components/narrator/model/ModelPriceModal.tsx
+  - frontend/components/narrator/model/ModelQuickActions.tsx
+  - frontend/lib/model-routing.ts#previewModelSource
   - frontend/components/narrator/model/ModelBillingDetails.tsx
   - server/lib/settings/provider.ts#resolveDefaultReasoningEffort
   - server/services/narrator-session.ts
@@ -58,8 +62,11 @@ keywords:
   - /api/model-catalog/card
   - 输入模态
   - 推理档位
+  - initialEditField
+  - routeReason
+  - runtime_model_changed
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # 模型目录
 
@@ -84,8 +91,9 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - 请求快照：`withModelMetadataSnapshot(Iterator)` 冻结目录与覆盖，`agentLoop` 整个包在其中（`agent/loop.ts`），同一请求内每个模型只解析一次。
 - 当前模型轻摘要：已授权 narrator DTO 附 `modelSummary`，独立 `GET /api/model-catalog/runtime?model=&narratorId=` 用于刷新/草稿，带 narratorId 时先后复核读 ACL；只投影当前 selection、configured/observed/not-observed、concreteValue、必要 provider/quota generation、reasoning/能力与少量 provenance，≤4 KiB。优先使用 selection 匹配的真实运行 observation，其次无路由副作用的父模型/明确配置；未观察的 auto 或未固定聚合保持未知，不借首个候选冒充来源。整个过程在 metadata snapshot 内，读路径不得推进 balanced RR。
 - `fastModeTiers` 是可预选速度，不是渠道判定。固定 Codex 渠道按自身模型卡取值；Auto（含跟随默认/父模型等引用）若逻辑型号在 Codex 内置列表，始终按该型号的 Codex 目录元数据提供预选，不受上次渠道的档位子集或空列表限制，也不据此推断配额、具体来源或思考档位。发送时仍以实际适配器与模型卡为准。
-- 真实执行解析记录保留上游裸 `model`，另记当时 `turnEffectiveModel` 为 `concreteValue` 与 `settingsRevision`；前端不再从裸模型猜带前缀值。`useRuntimeModel` 优先复用已授权 DTO，同 token/selection/settingsRevision 才写入独立 runtime key，更旧设置或 observation 不覆盖新选择；未加载 narrator 不先请求默认占位，context-thresholds 等待 concrete provider 就绪。网关 effortLevels 的缺省、`[]`、非空与显式 `null` 不互相替代，本地覆盖优先。
-- runtime 来源标记：`recordNarratorRuntimeModel` 只有 requestedModel/provider/裸 model/concreteValue 四元组真变才经既有授权 `narrator:ws_broadcast` 桥发空数据 `runtime_model_changed(narratorId)`；首次未知→实际来源与后续换源会发，同来源仅时间戳/settingsRevision 刷新不发。前端只刷新精确 token/narrator/selection/settingsRevision key，共用 WeakMap 在途 coalescer：一批先取消旧初读一次，刷新中再到的标记补尾读，不反复 cancel/restart，不影响其他会话或身份。
+- `selection.target` 在能展开跟随引用且目标与选择不同、长度不超过 1024 时给出配置目标，保留 `auto:`，不是已选来源。摘要未配置或自指时沿默认模型展开。
+- [请求发起时](../../narrator/runtime/orchestrator.md)的记录保留 `requestedModel`、`provider`、上游裸 `model`、当次完整 `concreteValue` 与 `settingsRevision`。只有匹配选择、处于 `observed` 且提供商和模型相符时才投影已有的 `routeReason`，从不按新规则补算旧理由。`useRuntimeModel` 优先复用已授权 DTO，同 token/selection/settingsRevision 才写入独立 runtime key，更旧设置或 observation 不覆盖新选择；未加载 narrator 不先请求默认占位，context-thresholds 等待 concrete provider 就绪。网关 effortLevels 的缺省、`[]`、非空与显式 `null` 不互相替代，本地覆盖优先。
+- runtime 摘要的观测只取内存里最近一次真实请求，不从[持久请求历史](../usage.md)回填，也不把[冷预览](sourcing.md)当成 `concreteValue`。缓存按会话存最近一条（最多 256 个会话，读取时淘汰超过 30 分钟的条目），选择不匹配则不返回。`recordNarratorRuntimeModel` 在首次记录、选择、提供商、裸模型、完整值或原因变化时经授权 `narrator:ws_broadcast` 桥发 `runtime_model_changed(narratorId)`；显式清除已有记录也通知，仅时间戳或设置修订变化不发。前端只刷新精确 token/narrator/selection/settingsRevision key，共用 WeakMap 在途 coalescer：一批先取消旧初读一次，刷新中再到的标记补尾读，不反复 cancel/restart，不影响其他会话或身份。
 - `agent/provider-model-metadata.ts:resolveMetadataReasoning` 在发送前按实际档位约束强度，开启的意图不会降为 `none`。显式 `[]` 表示没有可选强度，不等于缺省：
   - 允许关闭时仍可单独选择 `none`；保持开启时省略具体档位。
   - 本地清空且不允许关闭时，`resolveRouteReasoning` 标为不支持，隐藏菜单也不发送思考参数。
@@ -96,6 +104,7 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - `server/lib/model-catalog/index.ts`：`getEffectiveModelCard`、`setModelOverride`、更新函数（入口，锚在总览节点）。
 - 模型设置的 `ModelCatalogSection` 展示已配置的模型，不是可下载的资料库。按[来源分组](sourcing.md)，可筛选异常、隐藏和有覆盖的项，窗口范围不计兜底值。常规浏览按每页 50 行获取参数；按元数据搜索或仅筛选有覆盖的模型时，对所有候选读取批量摘要。整组隐藏改的是各来源的完整值，作为默认或摘要的自动模型需先改用途再隐藏。资料更新在 `CatalogStatusCard`。
 - 会话、模型表和供应商共用 `ModelPriceModal`，按来源比较状态、窗口、能力、强度与价格；自动路由的预计来源不是运行记录。`ModelBillingDetails` 按具体模型查完整卡与历史。确认使用时把选中的逻辑值或固定值交还宿主；未提供回调则预选它新建会话，模型设置尚未保存时禁止新建。
+- `ModelPriceModal` 收到参数直达请求时优先用显式具体目标，其次是该模型已观测的匹配来源；自动模型无匹配观测时先选来源，不拿预测代替用户选择。仅可编辑的连接层将 `initialEditField` 传给 `ModelOverrideBasics`，聚焦 `contextWindow` 或 `reasoningLevels`，返回可看普通详情。
 - `ModelOverrideEditor` 默认编辑当前来源，非管理员只读；高级区可切换通用范围。两层草稿独立，来源预览会继承未保存的通用草稿。`ModelOverrideBasics` 用十进制 K 输入窗口与输出上限（小数三位对应 1 token），超出声明限制提示；「关闭」与强度档位分开存。
 - 保存依次提交有变化的通用覆盖、来源覆盖（`PUT /api/model-catalog/overrides`）与[单条协议](../../platform/settings.md)。并非原子事务：每步成功清除相应草稿，失败停在编辑器；「保存并测试」只在保存成功后打开具体来源的 `ModelTestDialog`。
 
@@ -104,8 +113,8 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - 刷新内置目录用 `bun server/lib/model-catalog/source.ts <catalog checkout>/models`，只从已提交、已校验的来源生成；版本是模型文件内容哈希，发布时间取来源 models 的最后提交时间。`shared/model-catalog/resolve.test.ts` 的 Neon 用例覆盖 Devin 与 Antigravity 四档变体继承、标准/Batch/Flex/Priority 价格及 USD/token→USD/MTok 展示换算，不能只测源 JSON 存在。
 - 覆盖写入口与更新类接口要管理员，`GET /card`、`/status`、`/auto` 只需登录；覆盖每次提交 `revision` 加一，状态对象不可变。
 - 改更新流程：保持上限（revision 1MB、归档 16MB、15s、禁重定向）与「写临时文件再 rename」。
-- 改 runtime 投影：`server/lib/model-runtime.test.ts`、`server/routes/model-runtime.test.ts` 覆盖预算、selection/settings 代际、真实裸模型记录的 concreteValue、三态与连续摘要读取不推进 balanced RR；`frontend/hooks/useModelCatalog.runtime.test.tsx` 覆盖 DTO 首读复用、关闭菜单零模型请求、显式翻页与身份切换。
-- 改思考强度：`ModelOverrideEditor.test.tsx` 覆盖两层草稿、移除不可选默认值与部分保存后重试；`provider-model-metadata.test.ts` 覆盖换源、独立关闭与不同传输；`subagent-pool-reasoning-effort.test.ts` 覆盖池、继承与本地默认的优先级。
+- 改 runtime 投影：`server/lib/model-runtime.test.ts`、`server/routes/model-runtime.test.ts` 覆盖预算、selection/settings 代际、真实裸模型记录的 concreteValue、三态与连续摘要读取不推进 balanced RR；`frontend/hooks/useModelCatalog.runtime.test.tsx` 覆盖 DTO 首读复用、关闭菜单不读完整目录、单模型[冷预览](sourcing.md)、显式翻页与身份切换。
+- 改思考强度：`ModelCatalogSection.search.test.tsx` 覆盖状态栏与详情的参数直达；`ModelOverrideEditor.test.tsx` 覆盖字段焦点、两层草稿、移除不可选默认值与部分保存后重试；`provider-model-metadata.test.ts` 覆盖换源、独立关闭与不同传输；`subagent-pool-reasoning-effort.test.ts` 覆盖池、继承与本地默认的优先级。
 
 ## 相关
 - [模型目录与来源](index.md)

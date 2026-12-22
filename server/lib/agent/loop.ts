@@ -4630,6 +4630,7 @@ async function* agentLoopInMetadataSnapshot(
 			const issuePaymentContext = () => requestPaymentContext?.();
 			let requestFinished = false;
 			let requestStartPending = false;
+			let modelRoute: Extract<AgentEvent, { type: "api_request_start" }>["modelRoute"];
 			let startFirstTokenTimerForAttempt: (() => void) | undefined;
 
 			const markRequestStarted = (info?: {
@@ -4654,6 +4655,28 @@ async function* agentLoopInMetadataSnapshot(
 				requestStartPending = true;
 				requestStartTime = Date.now();
 				startFirstTokenTimerForAttempt?.();
+				// api_request_start is flushed lazily. Capture the dispatched route now, before
+				// a live selection update or compact can replace the request's settings.
+				if (!config.reflectionLoop && config.onProviderRequestStart) {
+					try {
+						const observed = config.onProviderRequestStart({
+							provider: effectiveProvider,
+							model: effectiveModel,
+						});
+						if (observed) {
+							modelRoute = {
+								startedAt: new Date(requestStartTime).toISOString(),
+								selection: observed.selection,
+								routeReason: observed.routeReason,
+							};
+						}
+					} catch (error) {
+						logger.warn("Failed to observe the dispatched model", {
+							narratorId: config.narratorId,
+							error: String(error),
+						});
+					}
+				}
 			};
 
 			function* flushRequestStart(): Generator<AgentEvent> {
@@ -4666,6 +4689,7 @@ async function* agentLoopInMetadataSnapshot(
 					provider: effectiveProvider,
 					model: effectiveModel,
 					credentialId,
+					...(modelRoute && { modelRoute }),
 					referencePricingSnapshot: captureReferencePricingSnapshot(effectiveModel),
 				};
 			}
@@ -5378,6 +5402,7 @@ async function* agentLoopInMetadataSnapshot(
 				requestStarted = false;
 				requestFinished = false;
 				requestStartPending = false;
+				modelRoute = undefined;
 				requestTtftMs = undefined;
 				requestFirstContentAt = undefined;
 				requestUsage = undefined;

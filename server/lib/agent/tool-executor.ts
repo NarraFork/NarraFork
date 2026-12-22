@@ -1169,6 +1169,14 @@ async function executeToolUntraced(
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
 					// Only the runtime, never a model argument, identifies an interactive host run.
+					modelRoutingActorId:
+						tu.name === "ModelRouting" &&
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop
+							? (config.userId ?? undefined)
+							: undefined,
 					worktreeActorId:
 						!config.bot &&
 						!config.parentNarratorId &&
@@ -1754,6 +1762,15 @@ async function executeToolUntraced(
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
 					if (!finalTicket) throw new Error("A final execution permission fence is required");
+					// A routing write can queue behind the settings lock after tool admission.
+					// An immutable epoch declaration isn't a live session load or capability.
+					if (
+						tu.name === "ModelRouting" &&
+						((config.toolLoading?.managed.has(tu.name) &&
+							config.isToolLoaded?.(tu.name) === false) ||
+							config.toolFilter?.(tool) === false)
+					)
+						throw new Error("ModelRouting was unloaded or disabled before the write.");
 					finalTicket.assertStillCurrent();
 				};
 				config.signal.throwIfAborted();

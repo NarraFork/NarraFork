@@ -4,6 +4,7 @@ const MCP_TOOL_PREFIX = "mcp-tool:";
 /** Kept in this dependency-free module so command and search loading share one ceiling. */
 export const ADMIN_ONLY_LOAD_TOOLS = new Set([
 	"NarraForkAdmin",
+	"ModelRouting",
 	"KnowledgeAdmin",
 	"PluginInstall",
 	"McpAdmin",

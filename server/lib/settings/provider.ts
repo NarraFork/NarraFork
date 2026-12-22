@@ -8,13 +8,18 @@ import {
 	autoModelValue,
 	parseAutoModelValue,
 } from "@shared/auto-model";
-import { orderAutoCandidates } from "@shared/auto-route-strategy";
+import {
+	decideAutoRoute,
+	inputLimitedValues,
+	orderAutoCandidates,
+} from "@shared/auto-route-strategy";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
 import { parseModelId } from "@shared/model-id";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { type RoutingDecision, routingRule, type RoutingSource } from "@shared/model-routing";
 import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { getCodexManager } from "../codex-manager";
@@ -351,25 +356,39 @@ function isModelProviderDisabled(modelValue: string): boolean {
 // auto:<model> (docs/PROVIDER-SOURCING-DESIGN.md §4.1)
 // ---------------------------------------------------------------------------
 
-/**
- * The provider models that can serve `auto:<modelId>`, in provider order: visible,
- * enabled, taking part in auto routing, and a strong catalog match for the model.
- */
-export function listAutoModelCandidates(modelId: string): string[] {
+/** Resolve visible values once per snapshot. Excluded providers can still be pinned, but
+ * only an exact match/alias may be presented as a manual source of a logical model. */
+export function autoCandidateGroups(
+	onlyModelId?: string,
+	onIdentity?: (value: string, modelId: string) => void,
+) {
 	const excluded = new Set(s().agent.autoExcludedProviders ?? []);
-	const inputs: AutoCandidateInput[] = [];
+	const groups = new Map<string, { inputs: AutoCandidateInput[]; manual: string[] }>();
 	for (const value of getVisibleModels()) {
 		const { provider } = parseModelId(value);
-		if (!provider || excluded.has(provider) || autoModelIdOf(value) !== null) continue;
-		const identity = identifyModelValue(value);
-		inputs.push({
-			value,
-			provider,
-			...(identity.modelId ? { modelId: identity.modelId } : {}),
-			matchedVia: identity.matchedVia,
-		});
+		if (!provider || autoModelIdOf(value) !== null) continue;
+		const { modelId, matchedVia } = identifyModelValue(value);
+		if (modelId) onIdentity?.(value, modelId);
+		if (
+			!modelId ||
+			(onlyModelId && onlyModelId !== modelId) ||
+			(matchedVia !== "exact" && matchedVia !== "alias")
+		)
+			continue;
+		let group = groups.get(modelId);
+		if (!group) {
+			group = { inputs: [], manual: [] };
+			groups.set(modelId, group);
+		}
+		if (excluded.has(provider)) group.manual.push(value);
+		else group.inputs.push({ value, provider, modelId, matchedVia });
 	}
-	return autoCandidates(modelId, inputs).map((candidate) => candidate.value);
+	return groups;
+}
+
+export function listAutoModelCandidates(modelId: string): string[] {
+	const inputs = autoCandidateGroups(modelId).get(modelId)?.inputs ?? [];
+	return autoCandidates(modelId, inputs).map((c) => c.value);
 }
 
 /**
@@ -388,79 +407,60 @@ export function registerAutoSourceProbe(probe: AutoSourceProbe | null): void {
 	autoSourceProbe = probe;
 }
 
-/** Reference input + output price per million tokens (the catalog's unit), when known. */
+/** Read each profile once: ordering and the picker must see the same capability and price data. */
+function routingMetadata(value: string) {
+	try {
+		const { referencePricing, inputModalities } = getEffectiveModelProfile(value);
+		const input = Number(referencePricing?.input ?? NaN),
+			output = Number(referencePricing?.output ?? NaN);
+		const referencePrice = Number.isFinite(input + output) ? input + output : undefined;
+		return { referencePrice, inputModalities };
+	} catch {
+		return {};
+	}
+}
+
+/** Reference input + output price per million tokens, when known. */
 export function referencePricePerMillion(value: string): number | undefined {
-	try {
-		// Decimal strings; missing or null means unknown.
-		const pricing = getEffectiveModelProfile(value).referencePricing;
-		const input = Number(pricing?.input ?? Number.NaN);
-		const output = Number(pricing?.output ?? Number.NaN);
-		return Number.isFinite(input) && Number.isFinite(output) ? input + output : undefined;
-	} catch {
-		return undefined;
-	}
+	return routingMetadata(value).referencePrice;
 }
 
-/** Declared input modalities of one provider value; undefined when nothing is declared. */
-function declaredInputModalities(value: string): ReadonlySet<string> | undefined {
-	try {
-		const inputs = getEffectiveModelProfile(value).inputModalities;
-		return Array.isArray(inputs) ? new Set(inputs) : undefined;
-	} catch {
-		return undefined;
+/** Facts for one model; preview and request resolution use the same signals. */
+export function autoRoutingSources(
+	modelId: string,
+	candidates = listAutoModelCandidates(modelId),
+): RoutingSource[] {
+	const inputs = new Map<string, readonly string[]>();
+	const sources: RoutingSource[] = candidates.map((value) => {
+		const provider = parseModelId(value).provider as string;
+		const facts = autoSourceProbe?.(provider, value) ?? { available: true, subscription: false };
+		const { referencePrice: price, inputModalities } = routingMetadata(value);
+		if (inputModalities) inputs.set(value, inputModalities);
+		return {
+			value,
+			provider,
+			available: facts.available,
+			subscription: facts.subscription,
+			...(price !== undefined && { referencePrice: price }),
+		};
+	});
+	if (inputs.size > 1) {
+		const limited = inputLimitedValues(inputs);
+		for (const source of sources) if (limited.has(source.value)) source.inputLimited = true;
 	}
+	return sources;
 }
 
-/**
- * Candidates that declare fewer input kinds than another candidate of the same model (an image
- * model behind a text-only relay). Adapters reject media a model does not accept, history
- * included, so such a source is ordered with the unavailable ones: it is used only when
- * nothing else can serve. A candidate that declares nothing is not counted as limited.
- */
-function inputLimitedCandidates(values: readonly string[]): Set<string> {
-	const declared = new Map(values.map((value) => [value, declaredInputModalities(value)]));
-	const widest = new Set<string>();
-	for (const inputs of declared.values()) for (const kind of inputs ?? []) widest.add(kind);
-	const limited = new Set<string>();
-	for (const [value, inputs] of declared) {
-		if (inputs && [...widest].some((kind) => !inputs.has(kind))) limited.add(value);
-	}
-	return limited;
-}
-
-/** `auto:` candidates in routing order (shared/auto-route-strategy.ts). */
 export function orderedAutoModelCandidates(modelId: string): string[] {
-	const candidates = listAutoModelCandidates(modelId);
-	if (candidates.length < 2) return candidates;
-	const limited = inputLimitedCandidates(candidates);
 	return orderAutoCandidates(
-		candidates.map((value) => {
-			const provider = parseModelId(value).provider as string;
-			const facts = autoSourceProbe?.(provider, value) ?? { available: true, subscription: false };
-			const price = referencePricePerMillion(value);
-			return {
-				value,
-				...facts,
-				available: facts.available && !limited.has(value),
-				...(price !== undefined ? { referencePrice: price } : {}),
-			};
-		}),
+		autoRoutingSources(modelId),
+		routingRule(s().agent.modelRouting, modelId),
 	);
 }
 
 /** Every catalog model that at least one provider can serve through `auto:`. */
 export function listAutoModelIds(): string[] {
-	const excluded = new Set(s().agent.autoExcludedProviders ?? []);
-	const ids = new Set<string>();
-	for (const value of getVisibleModels()) {
-		const { provider } = parseModelId(value);
-		if (!provider || excluded.has(provider)) continue;
-		const identity = identifyModelValue(value);
-		if (identity.modelId && (identity.matchedVia === "exact" || identity.matchedVia === "alias")) {
-			ids.add(identity.modelId);
-		}
-	}
-	return [...ids];
+	return [...autoCandidateGroups()].flatMap(([id, group]) => (group.inputs.length ? [id] : []));
 }
 
 /**
@@ -479,27 +479,25 @@ function autoModelIdOf(value: string | null | undefined): string | null {
 	return modelId && !legacyAutoPrefixInUse() ? modelId : null;
 }
 
-/**
- * The concrete `<prefix>:<model>` an `auto:` value resolves to now.
- *
- * A session stays on the provider it already uses (`stickyProvider`) while that provider can
- * still serve, so a turn keeps its upstream cache (§4.3 "within an epoch"). When it cannot,
- * the best candidate in routing order takes over (§4.3 "forced switch"). Returns null when no
- * provider serves the model.
- */
-export function resolveAutoModel(modelId: string, stickyProvider?: string): string | null {
-	const candidates = orderedAutoModelCandidates(modelId);
-	if (!stickyProvider) return candidates[0] ?? null;
-	const sticky = candidates.find((value) => parseModelId(value).provider === stickyProvider);
-	if (!sticky) return candidates[0] ?? null;
-	const limited = inputLimitedCandidates(candidates);
-	const canServe = (value: string) =>
-		!limited.has(value) &&
-		(autoSourceProbe?.(parseModelId(value).provider as string, value).available ?? true);
-	if (canServe(sticky)) return sticky;
-	// Moving only helps when the next source can serve. When none can, the session stays where
-	// it is, so the cache is not given up for a source that would fail the same way.
-	return candidates.find((value) => value !== sticky && canServe(value)) ?? sticky;
+type OnAutoDecision = (decision: RoutingDecision) => void;
+export function autoModelDecision(modelId: string, stickyProvider?: string): RoutingDecision {
+	return decideAutoRoute(
+		autoRoutingSources(modelId),
+		routingRule(s().agent.modelRouting, modelId),
+		stickyProvider,
+	);
+}
+
+/** Only successful resolution publishes a decision. In particular a missing summary target
+ * must not be reported as the source when the default model actually served it. */
+export function resolveAutoModel(
+	modelId: string,
+	stickyProvider?: string,
+	onAutoDecision?: OnAutoDecision,
+): string | null {
+	const decision = autoModelDecision(modelId, stickyProvider);
+	if (decision.value) onAutoDecision?.(decision);
+	return decision.value;
 }
 
 /** An `auto:` value names a catalog model no provider serves right now. */
@@ -630,7 +628,10 @@ function sanitizeResolvedModelCandidate(model: string | null | undefined): strin
 	return trimmed;
 }
 
-function resolveConfiguredDefaultModel(stickyProvider?: string): string {
+function resolveConfiguredDefaultModel(
+	stickyProvider?: string,
+	onAutoDecision?: OnAutoDecision,
+): string {
 	const configured = s().agent.defaultModel?.trim();
 	if (!configured || isFollowDefaultModelValue(configured)) {
 		throw new DefaultModelNotConfiguredError();
@@ -646,7 +647,7 @@ function resolveConfiguredDefaultModel(stickyProvider?: string): string {
 	}
 	const autoId = autoModelIdOf(configured);
 	if (autoId) {
-		const candidate = resolveAutoModel(autoId, stickyProvider);
+		const candidate = resolveAutoModel(autoId, stickyProvider, onAutoDecision);
 		if (!candidate) throw new AutoModelUnavailableError(autoId);
 		return candidate;
 	}
@@ -654,13 +655,17 @@ function resolveConfiguredDefaultModel(stickyProvider?: string): string {
 	return configured;
 }
 
-function resolveConfiguredSummaryModel(stickyProvider?: string): string {
+function resolveConfiguredSummaryModel(
+	stickyProvider?: string,
+	onAutoDecision?: OnAutoDecision,
+): string {
 	const configured = s().agent.summaryModel?.trim();
 	// Fall back to the default model when summary is unset/self-referential.
 	if (!configured || isFollowSummaryModelValue(configured)) {
-		return resolveConfiguredDefaultModel(stickyProvider);
+		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
 	}
-	if (isFollowDefaultModelValue(configured)) return resolveConfiguredDefaultModel(stickyProvider);
+	if (isFollowDefaultModelValue(configured))
+		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
 
 	const agg = parseAggModelValue(configured);
 	if (agg) {
@@ -670,11 +675,15 @@ function resolveConfiguredSummaryModel(stickyProvider?: string): string {
 		const candidate = agg.pinnedModel
 			? sanitizeResolvedModelCandidate(agg.pinnedModel)
 			: sanitizeResolvedModelCandidate(resolveAggregation(agg.aggId, stickyProvider));
-		return candidate ?? resolveConfiguredDefaultModel(stickyProvider);
+		return candidate ?? resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
 	}
 	// Same rule for auto: a summary model nobody serves follows the default model.
 	const autoId = autoModelIdOf(configured);
-	if (autoId) return resolveAutoModel(autoId, stickyProvider) ?? resolveConfiguredDefaultModel();
+	if (autoId)
+		return (
+			resolveAutoModel(autoId, stickyProvider, onAutoDecision) ??
+			resolveConfiguredDefaultModel(stickyProvider, onAutoDecision)
+		);
 
 	return configured;
 }
@@ -866,13 +875,16 @@ export function expandAllowedPoolForDisplay(pool: string[]): string[] {
 export function resolveEffectiveModel(
 	model: string | null | undefined,
 	stickyProvider?: string,
+	onAutoDecision?: OnAutoDecision,
 ): string {
 	const raw = model?.trim();
 	if (raw === FOLLOW_PARENT_MODEL) {
 		throw new ValidationError("Follow-parent model must be resolved in a subagent context");
 	}
-	if (!raw || isFollowDefaultModelValue(raw)) return resolveConfiguredDefaultModel(stickyProvider);
-	if (isFollowSummaryModelValue(raw)) return resolveConfiguredSummaryModel(stickyProvider);
+	if (!raw || isFollowDefaultModelValue(raw))
+		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
+	if (isFollowSummaryModelValue(raw))
+		return resolveConfiguredSummaryModel(stickyProvider, onAutoDecision);
 
 	const agg = parseAggModelValue(raw);
 	if (agg) {
@@ -880,19 +892,19 @@ export function resolveEffectiveModel(
 		if (agg.pinnedModel) {
 			return (
 				sanitizeResolvedModelCandidate(agg.pinnedModel) ??
-				resolveConfiguredDefaultModel(stickyProvider)
+				resolveConfiguredDefaultModel(stickyProvider, onAutoDecision)
 			);
 		}
 		// Auto mode — resolve via aggregation routing
 		const resolved = sanitizeResolvedModelCandidate(resolveAggregation(agg.aggId, stickyProvider));
 		if (resolved) return resolved;
 		// Fallback to default if aggregation has no members
-		return resolveConfiguredDefaultModel(stickyProvider);
+		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
 	}
 	// auto:<model> never falls back to another model: the caller chose this model.
 	const autoId = autoModelIdOf(raw);
 	if (autoId) {
-		const resolved = resolveAutoModel(autoId, stickyProvider);
+		const resolved = resolveAutoModel(autoId, stickyProvider, onAutoDecision);
 		if (!resolved) throw new AutoModelUnavailableError(autoId);
 		return resolved;
 	}

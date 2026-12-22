@@ -71,6 +71,33 @@ describe("bounded runtime projections", () => {
 		).toBeNull();
 	});
 
+	test("only a matching observed dispatch carries its historical routing reason", () => {
+		const selection = "auto:claude-sonnet-4-5";
+		const observation = {
+			requestedModel: selection,
+			provider: "gateway",
+			model: "channel:claude-sonnet-4-5",
+			concreteValue: "gateway:channel:claude-sonnet-4-5",
+			resolvedAt: 123,
+			settingsRevision: -1,
+			routeReason: "order" as const,
+		};
+		const summary = buildRuntimeModelSummary({ selection, observation });
+		expect(summary).toMatchObject({ state: "observed", routeReason: "order", observedAt: 123 });
+		expect(bytes(summary)).toBeLessThan(4096);
+		for (const input of [
+			undefined,
+			{ ...observation, routeReason: undefined },
+			{ ...observation, requestedModel: "auto:other" },
+			{ ...observation, provider: "other" },
+			{ ...observation, model: "other" },
+		]) {
+			expect(buildRuntimeModelSummary({ selection, observation: input })).not.toHaveProperty(
+				"routeReason",
+			);
+		}
+	});
+
 	test("an observed Auto source carries the default's own provenance, independent of tiers", () => {
 		const selection = "auto:claude-sonnet-4-5";
 		const concreteValue = "runtime-nug:anthropic:claude-sonnet-4-5";
@@ -108,6 +135,8 @@ describe("bounded runtime projections", () => {
 				},
 			]) {
 				const summary = buildRuntimeModelSummary(input);
+				expect(summary.selection.target ?? summary.selection.value).toBe(selection);
+				expect(summary).not.toHaveProperty("routeReason");
 				expect(summary.fastModeTiers).toEqual(["priority", "ultrafast"]);
 				expect(summary.state).toBe("not-observed");
 				expect(summary.concreteValue).toBeNull();
@@ -132,6 +161,28 @@ describe("bounded runtime projections", () => {
 			expect(
 				buildRuntimeModelSummary({ selection: "openai:gpt-6.2-sol" }).fastModeTiers,
 			).toBeUndefined();
+		} finally {
+			settings.agent.defaultModel = old;
+		}
+	});
+
+	test("the optional expanded follow target cannot overflow the runtime budget", () => {
+		const old = settings.agent.defaultModel;
+		try {
+			settings.agent.defaultModel = `auto:${"界".repeat(1000)}`;
+			const dto = buildRuntimeModelSummary({
+				selection: "__default__",
+				observation: {
+					requestedModel: "__default__",
+					provider: "old",
+					model: "m".repeat(300),
+					concreteValue: `old:${"m".repeat(300)}`,
+					resolvedAt: 1,
+				},
+			});
+			expect(bytes(dto)).toBeLessThanOrEqual(4096);
+			expect(dto.selection.target).toBeUndefined();
+			expect(dto.resolvedProvider).toBe("old");
 		} finally {
 			settings.agent.defaultModel = old;
 		}

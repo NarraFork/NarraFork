@@ -90,6 +90,60 @@ function client(
 	return instance;
 }
 
+test("the Worker applies input capability before custom order and honors connection overrides", async () => {
+	const { settings } = await import("./settings");
+	const { replaceModelOverridesForTests } = await import("./model-catalog");
+	const modelId = "claude-opus-4-6";
+	const first = `first:${modelId}`,
+		second = `second:${modelId}`;
+	const old = settings.agent.modelRouting;
+	const data = snapshot(
+		[first, second].map((value, i) => ({
+			value,
+			label: value,
+			provider: value.split(":")[0],
+			upstreamModelId: modelId,
+			inputModalities: i ? ["text", "image"] : ["text"],
+		})),
+	);
+	const instance = client(() => data);
+	const sourceQuery = { ...query, sourceModelId: modelId, limit: 1 };
+	settings.agent.modelRouting = {
+		revision: "test",
+		overrides: { [modelId]: { mode: "ordered", sources: [first, second] } },
+	};
+	try {
+		expect((await instance.query(sourceQuery)).items[0]?.value).toBe(second);
+		const restricted = await instance.query({
+			...sourceQuery,
+			preview: { stickyProvider: "first" },
+		});
+		expect(restricted.decision).toEqual({ value: second, reason: "availability" });
+		expect(restricted.items).toEqual([]);
+		const restore = replaceModelOverridesForTests({
+			connections: { [first]: { inputModalities: ["text", "image"] } },
+		});
+		try {
+			const page = await instance.query(sourceQuery);
+			expect(page.items[0]?.value).toBe(first);
+			expect(page.items[0]).not.toHaveProperty("inputModalities");
+			expect(
+				(await instance.query({ ...sourceQuery, preview: { stickyProvider: "second" } })).decision,
+			).toEqual({ value: first, reason: "order" });
+			settings.agent.modelRouting = undefined;
+			expect(
+				(await instance.query({ ...sourceQuery, preview: { stickyProvider: "second" } })).decision,
+			).toEqual({ value: second, reason: "sticky" });
+			expect(
+				(await instance.query({ ...sourceQuery, sourceModelId: "missing", preview: {} })).decision,
+			).toEqual({ value: null, reason: "unavailable" });
+		} finally {
+			restore();
+		}
+	} finally {
+		settings.agent.modelRouting = old;
+	}
+});
 test("no startup/capture before actual demand; real worker builds 10k rows once and returns bounded pages", async () => {
 	let captures = 0;
 	let connects = 0;

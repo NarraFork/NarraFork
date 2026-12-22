@@ -727,9 +727,17 @@ export function useAllModels(enabled = true) {
 		const readiness = new Map<string, boolean>();
 		for (const { prefix, ready } of settingsData?.providerReadiness ?? [])
 			readiness.set(prefix, ready);
-		const allModels = mergeModels(...enabledModelArrays).map((option) =>
-			readiness.get(option.provider ?? "") === false ? { ...option, available: false } : option,
-		);
+		const allModels = mergeModels(...enabledModelArrays).map((option) => {
+			const family = autoModelsData?.families?.[option.value];
+			const unavailable = readiness.get(option.provider ?? "") === false;
+			return !unavailable && !family
+				? option
+				: {
+						...option,
+						...(unavailable && { available: false }),
+						...(typeof family === "string" && { family }),
+					};
+		});
 		const visibleModels = allModels.filter((m) => !hidden.has(m.value));
 
 		// --- Model aggregations ---
@@ -809,6 +817,7 @@ export function useAllModels(enabled = true) {
 
 		// --- auto:<model> (docs/PROVIDER-SOURCING-DESIGN.md §4.1, §10.2) ---
 		// A source the picker hides (disabled provider) is dropped; a model left with none is too.
+		const visibleValues = new Set(visibleModels.map((option) => option.value));
 		const autoOptions: ModelOption[] = (autoModelsData?.models ?? []).flatMap((model) => {
 			if (hidden.has(model.value)) return [];
 			const sources = model.sources
@@ -827,6 +836,10 @@ export function useAllModels(enabled = true) {
 					label: model.name,
 					provider: "__auto__",
 					autoSources: sources,
+					...(model.routingRule && { routingRule: model.routingRule }),
+					...(model.manualSources?.length && {
+						manualSources: model.manualSources.filter((value) => visibleValues.has(value)),
+					}),
 					...(model.family ? { family: model.family } : {}),
 				},
 			];

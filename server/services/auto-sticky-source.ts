@@ -8,10 +8,24 @@
  * the first reply of an epoch, and right after a compact, there is nothing to keep and routing
  * picks afresh.
  */
+import type { RoutingDecision } from "@shared/model-routing";
 import { and, desc, eq, gt, isNotNull } from "drizzle-orm";
 import { db as defaultDb } from "../db";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
+import { resolveEffectiveModel } from "../lib/settings";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
+
+/** Keep the decision that produced the value, never a later re-run of the strategy. */
+export function resolveSessionModel(
+	modelRef: string,
+	stickyProvider?: string,
+): { modelRef: string; model: string; autoRoute?: RoutingDecision } {
+	let autoRoute: RoutingDecision | undefined;
+	const model = resolveEffectiveModel(modelRef, stickyProvider, (decision) => {
+		autoRoute = decision;
+	});
+	return { modelRef, model, ...(autoRoute && { autoRoute }) };
+}
 
 /** Two bounded projection reads. Read failures must not silently discard the channel lock. */
 export async function lastServedProvider(

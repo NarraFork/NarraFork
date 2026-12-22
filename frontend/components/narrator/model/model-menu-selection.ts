@@ -10,20 +10,29 @@ import {
 	parseAggModelValue,
 } from "../../../lib/constants";
 import { groupSelectableModels } from "../../../lib/model-groups";
-import { modelProviderPrefix } from "../../../lib/model-search";
+import {
+	createModelQueryMatcher,
+	modelProviderPrefix,
+	modelSearchText,
+} from "../../../lib/model-search";
 
 export { modelProviderPrefix };
 
 /** A configured pin is editable before the first turn, but it isn't usage history. */
 export function modelMenuRuntime(
 	currentModel: string | null | undefined,
-	summary?: Pick<RuntimeModelSummary, "selection" | "state" | "concreteValue">,
-): { concrete?: string; observedModel?: string } {
+	summary?: Pick<RuntimeModelSummary, "selection" | "state" | "concreteValue" | "routeReason">,
+): {
+	concrete?: string;
+	observedModel?: string;
+	observedReason?: RuntimeModelSummary["routeReason"];
+} {
 	if (!summary || summary.selection.value !== (currentModel?.trim() || FOLLOW_DEFAULT_MODEL))
 		return {};
 	const concrete = summary.concreteValue;
 	if (summary.state === "not-observed" || !concrete || !modelProviderPrefix(concrete)) return {};
-	return summary.state === "observed" ? { concrete, observedModel: concrete } : { concrete };
+	if (summary.state !== "observed") return { concrete };
+	return { concrete, observedModel: concrete, observedReason: summary.routeReason };
 }
 
 /**
@@ -46,15 +55,14 @@ export function canAssignGlobalModelRole(value: string | null | undefined): bool
 	);
 }
 
-/** Preserve the compact trigger's provider prefix and aggregation marker without a catalog read. */
+/** The trigger renders the source separately. Strip just its prefix, not a gateway channel. */
 export function modelMenuTriggerLabel(value: string, label = value): string {
 	const aggregation = parseAggModelValue(value);
 	if (aggregation) return `\u26A1 ${label === value ? aggregation.aggId : label}`;
-	if (value.startsWith("auto:")) return label === value ? value.slice(5) : label;
 	const colon = value.indexOf(":");
 	if (colon < 1) return label;
 	const prefix = value.slice(0, colon + 1);
-	return label.startsWith(prefix) ? label : `${prefix}${label}`;
+	return label.startsWith(prefix) ? label.slice(prefix.length) : label;
 }
 
 export function modelMenuSelection(
@@ -246,44 +254,133 @@ export function formatReferencePrice(perMillion: number | undefined): string | n
 	return `$${perMillion.toFixed(digits)}`;
 }
 
-/** A prediction, never evidence that this session actually used a source. */
-export function autoChoiceReason(
-	sources: ReadonlyArray<{
-		value?: string;
-		provider: string;
-		available: boolean;
-		subscription: boolean;
-		referencePrice?: number;
-	}>,
-	providerLabels: Record<string, string>,
-	t: (key: string, options?: Record<string, unknown>) => string,
-	observedModel?: string,
-): string {
-	const previous = observedModel && sources.find((s) => s.available && s.value === observedModel);
-	const choice = previous || sources.find((source) => source.available);
-	if (!choice) return t("autoReasonNoneAvailable");
-	const provider = providerLabels[choice.provider] ?? choice.provider;
-	if (previous) return t("autoReasonPrevious", { provider });
-	if (choice.subscription) return t("autoReasonSubscription", { provider });
-	// "Cheapest" only when it was compared on price with another pay-per-use source.
-	const priced = sources.filter(
-		(source) => source.available && !source.subscription && source.referencePrice !== undefined,
+/** Both views share one availability check. The concrete and automatic catalogs can
+ * refresh independently; neither a stale route nor a manual-only pin revives an auto row. */
+export function modelMenuOptions(options: ModelOption[]) {
+	const byValue = new Map(options.map((model) => [model.value, model]));
+	for (const model of options) {
+		if (!model.autoSources) continue;
+		const sources = model.autoSources.map((source) => {
+			const item = byValue.get(source.value);
+			const available =
+				source.available &&
+				!source.inputLimited &&
+				item?.available !== false &&
+				!item?.catalogMissing;
+			if (!item || !available) {
+				byValue.set(source.value, {
+					...(item ?? { value: source.value, provider: source.provider, label: model.label }),
+					available,
+				});
+			}
+			return available === source.available ? source : { ...source, available };
+		});
+		if (
+			sources.some((source, i) => source !== model.autoSources?.[i]) ||
+			!sources.some((source) => source.available)
+		) {
+			byValue.set(model.value, {
+				...model,
+				autoSources: sources,
+				available: model.available !== false && sources.some((source) => source.available),
+			});
+		}
+	}
+	return byValue;
+}
+
+const normalizeSearch = (value: string) => value.trim().toLowerCase().replace(/\s+/gu, " ");
+
+/** Provider intent is exact, unlike the normal substring filter. The index links a pin
+ * only to its own logical name, not to the names of the model's other providers. */
+export function createModelMenuSearch(
+	byValue: ReadonlyMap<string, ModelOption>,
+	labels: Record<string, string>,
+) {
+	const providers = new Set<string>();
+	const concreteIds = new Set<string>();
+	const modelNames = new Set<string>();
+	const index = new Map<string, string>();
+	const bindings = new Map<string, ModelOption>();
+	for (const model of byValue.values()) {
+		const prefix = modelProviderPrefix(model.value);
+		if (prefix) {
+			providers.add(prefix);
+			concreteIds.add(normalizeSearch(model.value));
+		}
+		if (model.family) modelNames.add(normalizeSearch(model.family));
+		if (!model.autoSources) continue;
+		const id = normalizeSearch(model.value.slice("auto:".length));
+		modelNames.add(id);
+		modelNames.add(normalizeSearch(model.label));
+		for (const word of id.split(/[-_./:]+/u)) modelNames.add(word);
+		for (const source of model.autoSources) bindings.set(source.value, model);
+		for (const value of model.manualSources ?? []) bindings.set(value, model);
+	}
+	for (const model of byValue.values()) {
+		const parts = [modelSearchText(model, { providerLabels: labels })];
+		const parent = bindings.get(model.value);
+		if (parent) parts.push(parent.label, parent.family ?? "", parent.value.slice("auto:".length));
+		if (model.autoSources) {
+			parts.push(labels[`${AUTO_FAMILY_GROUP_PREFIX}${model.family ?? ""}`] ?? "");
+			for (const key of [
+				...model.autoSources.map((source) => source.value),
+				...(model.manualSources ?? []),
+			]) {
+				const source = byValue.get(key);
+				if (source) parts.push(modelSearchText(source, { providerLabels: labels }));
+			}
+		}
+		index.set(model.value, normalizeSearch(parts.join(" ")));
+	}
+	const aliases = [...providers].flatMap((prefix) =>
+		[prefix, labels[prefix]]
+			.filter(Boolean)
+			.map((name) => ({ prefix, name: normalizeSearch(name) })),
 	);
-	return t(
-		choice.referencePrice !== undefined && priced.length > 1
-			? "autoReasonCheapest"
-			: "autoReasonFirst",
-		{ provider },
-	);
+	return (filter: string) => {
+		const query = normalizeSearch(filter);
+		const words = ` ${query} `;
+		// A whole qualified value wins over a longer variant with the same prefix.
+		const exact = concreteIds.has(query);
+		const precise = exact && byValue.has(filter.trim());
+		const qualified = [...providers].filter((prefix) =>
+			words.includes(` ${normalizeSearch(prefix)}:`),
+		);
+		// A model family can also be a provider name. Require 'prefix:' to disambiguate it.
+		const mentioned = aliases.filter(
+			({ name }) => !modelNames.has(name) && words.includes(` ${name} `),
+		);
+		const longest = mentioned.reduce((n, item) => Math.max(n, item.name.length), 0);
+		const names = mentioned.filter(({ name }) => name.length === longest);
+		const prefixes = names.filter(({ prefix, name }) => name === normalizeSearch(prefix));
+		const scoped = new Set(
+			qualified.length
+				? qualified
+				: (prefixes.length ? prefixes : names).map(({ prefix }) => prefix),
+		);
+		const matches = createModelQueryMatcher(query);
+		return {
+			concrete: scoped.size > 0,
+			matches(model: ModelOption) {
+				if (exact)
+					return precise ? model.value === filter.trim() : normalizeSearch(model.value) === query;
+				if (!canAssignGlobalModelRole(model.value)) return false;
+				if (scoped.size && !scoped.has(modelProviderPrefix(model.value) ?? "")) return false;
+				return matches(index.get(model.value) ?? "");
+			},
+		};
+	};
 }
 
 /** Auto sources stay reachable from their logical model, never twice in the list. */
 export function groupModelOptions(options: readonly ModelOption[]): Map<string, ModelOption[]> {
 	const groups = new Map<string, ModelOption[]>();
 	for (const option of groupSelectableModels(options)) {
-		const key = option.autoSources
-			? `${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`
-			: (option.provider ?? "unknown");
+		const key =
+			option.autoSources || (option.family && modelProviderPrefix(option.value))
+				? `${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`
+				: (option.provider ?? "unknown");
 		const list = groups.get(key);
 		if (list) list.push(option);
 		else groups.set(key, [option]);

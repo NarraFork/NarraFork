@@ -11,6 +11,11 @@ import { diagnosticsFromError, normalizeApiRequestDiagnostics } from "./agent/er
 import type { ApiRequestDiagnostics } from "./agent/types";
 import { boundedContextSnapshot } from "./context-usage-snapshot";
 import { captureReferencePricingSnapshot, cloneReferencePricingSnapshot } from "./model-pricing";
+import {
+	type ModelRouteSnapshot,
+	modelRouteSnapshotSchema,
+	ROUTE_ONLY_SCHEMA,
+} from "./model-route-snapshot";
 import { bindRecordingRequest } from "./request-recorder";
 import { defaultRequestSourceId } from "./request-source";
 
@@ -44,6 +49,8 @@ export interface ApiRequestStartOptions {
 	model: string;
 	credentialId?: string | null;
 	kind?: ApiRequestKind;
+	/** Main-model dispatch only; captured on the attempt, never reconstructed at completion. */
+	modelRoute?: ModelRouteSnapshot;
 	/** Captured by the stream producer; absence means capture at this API boundary. */
 	referencePricingSnapshot?: ReferencePricingSnapshot;
 }
@@ -75,6 +82,8 @@ export interface ApiRequestFinishOptions {
 export function startApiRequest(options: ApiRequestStartOptions): ApiRequestHandle {
 	const handle: ApiRequestHandle = {
 		...options,
+		modelRoute:
+			options.kind === "narrator" && options.modelRoute ? { ...options.modelRoute } : undefined,
 		referencePricingSnapshot:
 			options.referencePricingSnapshot === undefined
 				? captureReferencePricingSnapshot(options.model)
@@ -97,19 +106,33 @@ function normalizedDiagnostics(
 /** Diagnostics are a bounded summary, never a dump; full evidence lives in the recorder. */
 export const DIAGNOSTICS_MAX_BYTES = 16 * 1024;
 
-export function serializeDiagnostics(options: ApiRequestFinishOptions): string | null {
+export function serializeDiagnostics(
+	options: ApiRequestFinishOptions,
+	snapshot?: ModelRouteSnapshot,
+): string | null {
+	const modelRoute = snapshot && modelRouteSnapshotSchema.safeParse(snapshot).data;
 	const diagnostics = normalizedDiagnostics(options);
-	if (!diagnostics) return null;
-	const json = JSON.stringify(diagnostics);
+	if (!diagnostics)
+		return modelRoute ? JSON.stringify({ schema: ROUTE_ONLY_SCHEMA, modelRoute }) : null;
+	const json = JSON.stringify({ ...diagnostics, modelRoute });
 	if (withinUtf8Budget(json, DIAGNOSTICS_MAX_BYTES)) return json;
-	// Normalized diagnostics are already field-bounded; this guards future additions.
-	return JSON.stringify({
+	// Retain the link, status and dispatch evidence even when diagnostic text needs clipping.
+	const required = {
+		schema: diagnostics.schema,
+		statusCode: diagnostics.statusCode,
+		recordingRequestId: diagnostics.recordingRequestId,
+		diagnosticsTruncated: true,
+		modelRoute,
+	};
+	const abbreviated = JSON.stringify({
+		...required,
 		provider: diagnostics.provider,
 		model: diagnostics.model,
 		message: sliceToUtf8Budget(diagnostics.message ?? "", 4096),
-		recordingRequestId: diagnostics.recordingRequestId,
-		diagnosticsTruncated: true,
 	});
+	return withinUtf8Budget(abbreviated, DIAGNOSTICS_MAX_BYTES)
+		? abbreviated
+		: JSON.stringify(required);
 }
 
 export async function finishApiRequest(
@@ -152,7 +175,7 @@ export async function finishApiRequest(
 		meterUsage: options.meterUsage ?? null,
 		meterUnit: options.meterUnit ?? null,
 		errorMessage: options.errorMessage ?? null,
-		diagnosticsJson: serializeDiagnostics(options),
+		diagnosticsJson: serializeDiagnostics(options, handle.modelRoute),
 		recordingRequestId: handle.recordingRequestId ?? null,
 		createdAt,
 	});

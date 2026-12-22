@@ -1122,6 +1122,12 @@ async function buildSettingsResponse(
 	const admin = extra?.admin === true;
 	const codexManager = getCodexManager();
 	const safeSource = { ...source } as NarraForkSettings & Record<string, unknown>;
+	// The picker receives only the applicable rule; stored exceptions and undo data are admin-only.
+	if (safeSource.agent.modelRouting || safeSource.agent.modelRoutingGrants) {
+		safeSource.agent = { ...safeSource.agent };
+		delete safeSource.agent.modelRouting;
+		delete safeSource.agent.modelRoutingGrants;
+	}
 	stripObsoleteSettingsKeys(safeSource);
 	const commandCodeCatalog = peekCommandCodeModels(
 		source.commandCode?.apiKey,

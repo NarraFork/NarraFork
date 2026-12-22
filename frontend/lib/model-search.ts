@@ -55,6 +55,7 @@ export interface ModelSearchOption {
 	rateMultiplier?: number;
 	/** Auto rows also match the concrete services that can serve the model. */
 	autoSources?: readonly { value: string; provider: string }[];
+	manualSources?: readonly string[];
 }
 
 export interface ModelSearchContext {
@@ -114,6 +115,10 @@ export function modelSearchText(option: ModelSearchOption, ctx: ModelSearchConte
 		...(option.autoSources ?? []).flatMap((source) => [
 			source.value,
 			providerLabel(labels, source.provider) ?? source.provider,
+		]),
+		...(option.manualSources ?? []).flatMap((value) => [
+			value,
+			providerLabel(labels, modelProviderPrefix(value)),
 		]),
 	];
 	const target = roleTargetValue(option.value, ctx);

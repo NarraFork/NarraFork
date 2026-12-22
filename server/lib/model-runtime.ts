@@ -1,5 +1,6 @@
 import { parseAutoModelValue } from "@shared/auto-model";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import type { RoutingReason } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
 import { getCustomApiCachedQuota } from "./custom-api-quota-cache";
@@ -39,6 +40,7 @@ export interface RuntimeObservation {
 	concreteValue?: string;
 	resolvedAt: number;
 	settingsRevision?: number;
+	routeReason?: RoutingReason;
 }
 
 /** Unwrap configuration references only. Never invoke the execution routing resolver. */
@@ -46,7 +48,13 @@ function configuredSelection(value: string, seen = new Set<string>()): string | 
 	if (!value || seen.has(value) || seen.size >= 8) return null;
 	seen.add(value);
 	if (value === FOLLOW_DEFAULT_MODEL) return configuredSelection(settings.agent.defaultModel, seen);
-	if (value === FOLLOW_SUMMARY_MODEL) return configuredSelection(settings.agent.summaryModel, seen);
+	if (value === FOLLOW_SUMMARY_MODEL) {
+		const summary = settings.agent.summaryModel?.trim();
+		return configuredSelection(
+			!summary || summary === FOLLOW_SUMMARY_MODEL ? FOLLOW_DEFAULT_MODEL : summary,
+			seen,
+		);
+	}
 	if (value === FOLLOW_PARENT_MODEL) return null;
 	const aggregation = parseAggModelValue(value);
 	if (aggregation)
@@ -174,7 +182,18 @@ export function buildRuntimeModelSummary(input: {
 			revision: `${getSettingsRevision()}:${getModelOptionsCatalogSource().version}:${getModelOverridesRevision()}:${observation?.resolvedAt ?? 0}`,
 			reasoning: {},
 		};
-		if (summary.state === "observed" && observation) summary.observedAt = observation.resolvedAt;
+		if (summary.state === "observed" && observation) {
+			summary.observedAt = observation.resolvedAt;
+			// A previous observation need not carry a decision. Never replay today's rules to
+			// explain it, even when the same provider would happen to be selected again.
+			if (
+				observation.routeReason &&
+				observation.provider === provider &&
+				(observation.model === bareModel || observation.model === concreteValue)
+			) {
+				summary.routeReason = observation.routeReason;
+			}
+		}
 		if (provider) summary.provider = runtimeProvider(provider);
 		if (concreteValue) {
 			let gateway: ReturnType<typeof resolveNugModelMeta> | undefined;
@@ -247,8 +266,15 @@ export function buildRuntimeModelSummary(input: {
 				);
 			return value;
 		});
-		if (new TextEncoder().encode(serialized).byteLength > MODEL_RUNTIME_MAX_BYTES)
+		const encoder = new TextEncoder();
+		const bytes = encoder.encode(serialized).byteLength;
+		if (bytes > MODEL_RUNTIME_MAX_BYTES)
 			throw new ValidationError("Model summary exceeds byte budget; use the model detail endpoint");
+		// A long follow target must not push an otherwise valid summary over its byte limit.
+		if (configured && configured !== selection && configured.length <= 1024) {
+			const extra = encoder.encode(`,"target":${JSON.stringify(configured)}`).byteLength;
+			if (bytes + extra <= MODEL_RUNTIME_MAX_BYTES) summary.selection.target = configured;
+		}
 		return summary;
 	});
 }
