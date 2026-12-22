@@ -53,7 +53,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: d1db8431c85a9041af22fec2625896dc993672c3
 ---
 # 面板与布局
 

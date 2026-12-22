@@ -32,6 +32,7 @@ anchors:
   - frontend/hooks/useGitStatusPageStats.ts
   - frontend/hooks/useGitStatusPages.ts
   - frontend/lib/git-commit-preview-navigation.ts
+  - frontend/lib/git-workspace-denial.ts
   - frontend/routes/git/narrators/$narratorId/commits/$sha.tsx
   - frontend/routes/windows/git/narrators/$narratorId/commits/$sha.tsx
   - server/lib/git-merge-limiter.ts
@@ -76,7 +77,7 @@ keywords:
   - git-commit-boundary
   - remote-git-service
 status: draft
-verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
+verified_at: d1db8431c85a9041af22fec2625896dc993672c3
 ---
 # git 服务与状态
 
@@ -101,7 +102,7 @@ verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
 - git 可用性：`lib/git-status.ts` 记录启动时探测的 `gitAvailable`/`gitVersion`，`recheckGit` 可重查（会先刷新 Windows PATH）；前端 `GitMissingAlert` 在健康检查报告 git 不可用时提示。
 - `GitMissingAlert` 的 `health` 查询无缓存时才尝试复用首次版本探测；无可用响应则调用 `api.health()`。已有数据的重新检查仍直接请求后端，避免错过新安装的 Git。
 - `lib/git-merge-limiter.ts`（有界 FIFO）目前除自身测试外没有生产调用点。
-- 前端：`components/git/GitPanel.tsx` 是面板入口，标签页 `GitCommitsTab`（含 `GitCommitGraph`、`git-graph-layout`）、`GitStashTab`、变更页（见 [暂存与变更列表](staging.md)）；差异显示 `GitFileDiff`/`GitPatchView`/`GitSplitDiff`（`split-diff.ts`）；提交详情弹窗与独立页 `routes/git/narrators/$narratorId/commits/$sha.tsx`、`routes/windows/...`；数据钩子 `hooks/useGit.ts`、`useGitStatusPages.ts`、`useGitStatusPageStats.ts`，提交图折叠/高度偏好 `useGitGraphCollapsed`/`useGitGraphHeight`。
+- 前端：`components/git/GitPanel.tsx` 是面板入口，标签页 `GitCommitsTab`（含 `GitCommitGraph`、`git-graph-layout`）、`GitStashTab`、变更页（见 [暂存与变更列表](staging.md)）；差异显示 `GitFileDiff`/`GitPatchView`/`GitSplitDiff`（`split-diff.ts`）；提交详情弹窗与独立页 `routes/git/narrators/$narratorId/commits/$sha.tsx`、`routes/windows/...`；数据钩子 `hooks/useGit.ts`、`useGitStatusPages.ts`、`useGitStatusPageStats.ts`，提交图折叠/高度偏好 `useGitGraphCollapsed`/`useGitGraphHeight`。工作区被拒（`accessDenied` 或订阅态 `denied`）时面板显示服务端命名的原因（`lib/git-workspace-denial.ts:gitWorkspaceDenialMessage`），`onOpenRules` 传入时另给「打开权限规则」按钮（dock 里由 `dock/panels.tsx` 传 `() => dock.openToolPanel("details")`，手机抽屉与分离窗口没有宿主所以不传）；提交预览页的 401/403 同样优先显示这条原因。
 - 远程设备的选择与监听推送见 [工作区归属与监听](workspace-watch.md)。
 
 ## 从哪读起
