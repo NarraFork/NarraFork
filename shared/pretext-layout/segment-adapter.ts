@@ -379,24 +379,13 @@ export interface AdapterToolItem {
 			model?: string | null;
 			/** Effective thinking tier, already resolved through the global default. */
 			reasoningEffort?: string | null;
-			/**
-			 * Child narrator id. Height-bearing: the recent-calls title row only
-			 * carries the "open full session" button once a child exists (the taller
-			 * compact-xs row), exactly like SubagentCard gates it.
-			 */
+			/** Real child id for navigation and matching the panel lifecycle. */
 			subagentNarratorId?: string | null;
-			/**
-			 * Files the child changed on disk, aggregated once per page by the server.
-			 * Height-affecting on the card (a row list), so it is keyed in
-			 * `subagentRevision`.
-			 */
+			/** Bounded file summary. Only the reader can open the list. */
 			fileChanges?: unknown;
-			/** Follow/fallback decision for `__parent__` children (height-neutral badge). */
+			/** Follow/fallback decision for `__parent__` children. */
 			modelInheritance?: unknown;
-			/**
-			 * The helpers this child launched itself (its one nested level). Height-affecting
-			 * (a row list), keyed in `subagentRevision` through the card's `nestedAgents`.
-			 */
+			/** Bounded list of helpers for the session picker. */
 			nested?: unknown;
 		} | null;
 		[key: string]: unknown;
@@ -4264,7 +4253,7 @@ export function groupToolItemsForLod(
 		if (!item) continue;
 		if (
 			shouldShowCommunicationBubble(item.tc, policy?.compactAuxiliaryContent === true) ||
-			(item.isSubagent && !policy?.compactAuxiliaryContent) ||
+			(item.isSubagent && (!policy?.compactAuxiliaryContent || !isCommunicationTool(item.tc))) ||
 			isActiveToolItem(item) ||
 			isPreferOpenTool(item.tc, {
 				...policy,
@@ -4300,7 +4289,6 @@ function isRecentToolItem(item: AdapterToolItem, ctx: AdapterContext): boolean {
 interface ToolRunContext {
 	inRun: boolean;
 	isLast: boolean;
-	isSoleSubagent: boolean;
 	/**
 	 * Height-neutral shimmer input: an earlier call in the same turn still owns
 	 * the execution slot. See `@shared/tool-shimmer` — painted as the parked
@@ -4535,7 +4523,7 @@ function hasLivePermission(item: AdapterToolItem, ctx: AdapterContext): boolean 
 function adaptToolItemFull(
 	item: AdapterToolItem,
 	ctx: AdapterContext,
-	runContext: ToolRunContext = { inRun: false, isLast: true, isSoleSubagent: false },
+	runContext: ToolRunContext = { inRun: false, isLast: true },
 ): ElementSpec {
 	item = visibleToolItem(item, ctx);
 	const cleared = item.tc.payloadCleared === true;
@@ -4553,13 +4541,6 @@ function adaptToolItemFull(
 	if (isCommunication && !hasPendingPermission) return adaptCommunicationBubble(item, ctx);
 	const key = toolItemKey(item);
 	const opened = ctx.isExpanded?.(key);
-	const defaultOpened =
-		opened === undefined &&
-		item.isSubagent &&
-		runContext.isSoleSubagent &&
-		!ctx.compactAuxiliaryContent
-			? true
-			: opened;
 	const lodUserOverride = ctx.isLodUserOverride?.(key) ?? false;
 	// The latest tasks.json call stays expanded at every LOD (the task board is the
 	// narrator's live working state). Like the permission flag it folds into the
@@ -4588,7 +4569,7 @@ function adaptToolItemFull(
 			? { questionReceipt: true }
 			: {}),
 		isRecent: isRecentToolItem(item, ctx),
-		...(defaultOpened === undefined ? {} : { opened: defaultOpened }),
+		...(opened === undefined ? {} : { opened }),
 		lodUserOverride,
 		viewportHeight: ctx.viewportHeight,
 		inRun: runContext.inRun,
@@ -4609,9 +4590,8 @@ function adaptToolItemFull(
 			!hasPendingPermission &&
 			!preferOpen &&
 			!isActiveToolItem(item) &&
-			(item.isSubagent
-				? ctx.lod === 1
-				: ctx.lod === 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
+			!item.isSubagent &&
+			(ctx.lod === 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
 	};
 	if (item.isSubagent && !isCommunication) {
 		const data = buildSubagentCardData(item, ctx);
@@ -4624,6 +4604,7 @@ function adaptToolItemFull(
 			opts: {
 				...opts,
 				isActive: data.isActive,
+				...(data.streamingPrompt ? { streamingContent: true } : {}),
 				inRun: runContext.inRun,
 				isLast: runContext.isLast,
 			},
@@ -4660,8 +4641,6 @@ function nestedCardFields(value: unknown): {
  * derivation is how the two would silently diverge.
  */
 function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
-	// Map height-relevant SubagentCardData fields (NOT `status` — that field
-	// doesn't exist on SubagentCardData; it uses isTerminal + recentCallCount).
 	const key = toolItemKey(item);
 	const activity = item.tc._subagentActivity;
 	const recentCalls = activity?.latestToolCalls ?? [];
@@ -4707,7 +4686,7 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	const launchSessionId = readAgentLaunchReceipt(outputJson);
 	const sessionId = agentCardSessionId(activity?.subagentNarratorId, metadata, launchSessionId);
 	const resultValue = readLeafText(outputJson) ?? readLeafText(asObject(outputJson)._text);
-	const isActive = !isTerminalStatus(item.tc.status);
+	const isActive = !TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "");
 	const resultContent =
 		launchSessionId || (resultValue === undefined && !Array.isArray(outputJson))
 			? undefined
@@ -4731,16 +4710,36 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	// reader OPENING the prompt — see the shell's promptExpandedToolUseIds).
 	const inputJson = withFullInput(item, ctx);
 	const input = toolInputFieldView(inputJson);
-	// Preserve projected prompt previews rather than dropping wrapper values.
-	const promptSource = "input.prompt";
-	const missingPrompt = projectedFieldMissing(input, "prompt");
-	const prompt = readLeafText(input.prompt) ?? (missingPrompt ? "" : undefined);
-	const promptTruncated = hasTruncatedLeaf(input.prompt) || missingPrompt;
+	// An input chunk is not a started session. Follow the actual field being
+	// written, not a child tool's activity or the launch call's running status.
+	const isAgentUpdate = !!(input.update || input.archive || input.unarchive);
+	const streamingPrompt =
+		launchTool &&
+		!isAgentUpdate &&
+		isActive &&
+		!sessionId &&
+		item.tc.status !== "pending" &&
+		item.tc.executionStartedAt == null &&
+		item.tc.streamCompletedAt == null &&
+		isStreamingToolItem(item);
+	const fieldName = streamingPrompt ? asObject(inputJson)._streamingFieldName : undefined;
+	const promptField =
+		fieldName === "prompt" || fieldName === "task"
+			? fieldName
+			: readLeafText(input.prompt) === undefined && readLeafText(input.task) !== undefined
+				? "task"
+				: "prompt";
+	const promptSource = `input.${promptField}` as const;
+	const missingPrompt = projectedFieldMissing(input, promptField);
+	const prompt = readLeafText(input[promptField]) ?? (missingPrompt ? "" : undefined);
+	const promptTruncated = hasTruncatedLeaf(input[promptField]) || missingPrompt;
 	const projected = inputJson === item.tc.inputJson ? input : toolInputFieldView(item.tc.inputJson);
 	const projectedPrompt = readLeafText(projected.prompt);
+	// Only the page projection can require a hydration window. A fully known
+	// instruction has its final contents as soon as the input stream closes.
 	const reservePromptCap =
-		hasTruncatedLeaf(projected.prompt) || projectedFieldMissing(projected, "prompt");
-	const reserveResultCap = hasTruncatedLeaf(item.tc.outputJson);
+		!streamingPrompt &&
+		(hasTruncatedLeaf(projected[promptField]) || projectedFieldMissing(projected, promptField));
 	const bodyContext: ClassifyToolDetailInput = {
 		...(item.dedupeSuffix ? { occurrence: item.dedupeSuffix } : {}),
 		...(item.tc.toolUseId ? { toolUseId: item.tc.toolUseId } : { previewId: key }),
@@ -4750,7 +4749,7 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		inputJson,
 		outputJson,
 		metadata,
-		isStreaming: isStreamingToolItem(item),
+		isStreaming: streamingPrompt,
 	};
 	const makeBody = (
 		source: ToolCappedDetail["source"],
@@ -4782,15 +4781,14 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 			? undefined
 			: makeBody("output.main", resultContent ?? "", resultTruncated);
 	const isBackground = input.background === true || input.run_in_background === true;
-	// An agent sent with an outline task (`task`, outline P2 PR 9): the card names the task under
-	// its description and marks a late result, from the call's metadata (the server writes it;
-	// no projection of the text cuts it), else from the result's note or the line a background
-	// launch names the task in (calls from before the metadata).
+	// Outline references may be resolved by a late report in older histories.
 	const delegation = readSubagentDelegation(readLeafText(input.task), resultContent, metadata);
+	// While writing, show only identity fields already supplied by the model.
+	// A tool-name fallback or a copy of the growing prompt is not a title.
 	const agentType =
-		readNonEmptyString(input, "template") ??
-		readNonEmptyString(input, "subagent_type") ??
-		item.tc.toolName;
+		nonEmptyTrimmed(input.template) ??
+		nonEmptyTrimmed(input.subagent_type) ??
+		(streamingPrompt ? "" : item.tc.toolName);
 	// Thinking-effort badge. Same precedence as SubagentCard.tsx minus the live
 	// narrator query (which the adapter has no access to): the activity summary
 	// already carries the child narrator's EFFECTIVE tier, so it wins over the
@@ -4800,26 +4798,29 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		nonEmptyTrimmed(activity?.reasoningEffort) ??
 		readNonEmptyString(input, "reasoning_effort") ??
 		readNonEmptyString(input, "reasoningEffort");
-	// The header is a wrapping summary of the original call, not part of the
-	// prompt viewer. Hydrating its fallback text would change the header height.
+	// Keep the original projected title independent of prompt hydration.
 	const updateTarget = readNonEmptyString(projected, "update");
 	const taskPreview = readLeafText(projected.task)?.slice(0, 80);
 	const description =
-		readNonEmptyString(projected, "title") ??
+		nonEmptyTrimmed(projected.title) ??
 		// Calls from before `title` was required named the session here.
-		readNonEmptyString(projected, "description") ??
-		(projectedPrompt
-			? projectedPrompt.includes("\n")
-				? projectedPrompt.slice(0, 80)
-				: projectedPrompt
-			: updateTarget
-				? `update: ${updateTarget.slice(0, 80)}`
-				: taskPreview || item.tc.toolName);
+		nonEmptyTrimmed(projected.description) ??
+		(streamingPrompt
+			? ""
+			: projectedPrompt
+				? projectedPrompt.includes("\n")
+					? projectedPrompt.slice(0, 80)
+					: projectedPrompt
+				: updateTarget
+					? `update: ${updateTarget.slice(0, 80)}`
+					: taskPreview || item.tc.toolName);
 	return {
 		agentType,
 		description,
+		...(sessionId ? { sessionId } : {}),
+		...(isAgentUpdate ? { isAgentUpdate: true } : {}),
+		...(streamingPrompt ? { streamingPrompt: true } : {}),
 		...(reservePromptCap ? { reservePromptCap: true } : {}),
-		...(reserveResultCap ? { reserveResultCap: true } : {}),
 		// Identity passthrough (height-neutral) so the shell can bind the
 		// on-demand prompt fetch to this exact tool call.
 		...(item.tc.toolUseId
@@ -4836,10 +4837,15 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		// the SAME `tool-<toolUseId>` the standalone card uses, so a prompt the reader
 		// opened inside a drilled-in row is still open after an LOD change.
 		...(ctx.isPromptOpen?.(key) === true ? { promptOpen: true } : {}),
+		...(ctx.isTextExpanded?.(key, "output.main") ? { resultOpen: true } : {}),
 		// Still a preview → the shell may fetch the real body while it is open.
 		...(promptTruncated ? { promptTruncated: true } : {}),
 		isBackground,
-		...(delegation ? { delegation } : {}),
+		// Free-form task text already owns the prompt viewer. Only put a distinct
+		// assignment or an outline reference alongside the model badges.
+		...(delegation && (promptField !== "task" || delegation.address || delegation.late)
+			? { delegation }
+			: {}),
 		// Files the child wrote. Absent when it changed nothing, so a card with no
 		// file list keeps the payload (and the height) it had before.
 		...(activity?.fileChanges ? { fileChanges: activity.fileChanges } : {}),
@@ -5855,7 +5861,7 @@ function toolTraceItem(
 						// recent calls + prompt fold + result), not the generic tool
 						// card — the same payload the L3+ card carries, from the same
 						// constructor.
-						card: buildSubagentCardData(item, ctx),
+						card: { ...buildSubagentCardData(item, ctx), preferenceKey: toolItemKey(item) },
 						cardKind: "subagent-card" as const,
 					}
 				: {
@@ -5865,7 +5871,6 @@ function toolTraceItem(
 							{
 								inRun: false,
 								isLast: true,
-								isSoleSubagent: false,
 								...(queuedBehindUpstream ? { queuedBehindUpstream: true } : {}),
 							},
 							hasLivePermission(item, ctx),
@@ -5891,8 +5896,6 @@ function toolTraceItem(
  * its full expanded card at its original position at every LOD.
  */
 function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpec[] {
-	const isSoleSubagent =
-		items.filter((item) => item.isSubagent && !isCommunicationTool(item.tc)).length === 1;
 	if (ctx.lod >= 3) {
 		const compact = ctx.compactAuxiliaryContent;
 		return items.map((item, index) => {
@@ -5907,7 +5910,6 @@ function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpe
 			return adaptToolItemFull(item, ctx, {
 				inRun: previousIsTool || nextIsTool,
 				isLast: !nextIsTool,
-				isSoleSubagent,
 				queuedBehindUpstream: isQueuedBehindUpstreamTools(item, items.slice(0, index), ctx),
 			});
 		});
@@ -5922,7 +5924,6 @@ function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpe
 				adaptToolItemFull(group.item, ctx, {
 					inRun: false,
 					isLast: true,
-					isSoleSubagent,
 					queuedBehindUpstream: isQueuedBehindUpstreamTools(
 						group.item,
 						items.slice(0, group.index),

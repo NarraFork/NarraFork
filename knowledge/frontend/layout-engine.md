@@ -82,7 +82,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 前端排版引擎
 
@@ -94,6 +94,8 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 - 清单与索引（`index.ts`）：`itemKey` 重复抛错；条目可带 `gapAfter` 覆盖统一的 `itemGap`，最后一项后的间距总被丢弃；索引提供按偏移二分、按 `itemKey`、按源 seq、按源消息 id 的查找；`captureAnchor`/`restoreAnchor` 在布局重建（例如 LOD 切换）后把锚点恢复到屏幕上的同一位置，贴底时记为 `bottom` 锚点；`checksumPretextLayoutItems` 是 FNV 校验和。`vlist-virtualization.ts` 与 `layout-pipeline.ts:computePretextVListLayout` 是纯管线：段 → 适配 → 逐条测量 → 布局 → 可见窗口。
 - 辅助内容（`auxiliary-content.ts`）：压缩模式下把后台通知、任务提醒、代理消息等系统注入，以及宿主的上下文更新行（`context_update`，会显示「当前任务」提醒的除外，`task-notice.ts:hasContextUpdateTaskNotice`），投影成 `auxiliary-content` 条目（L3+）或活动轨迹行（L1/L2），两处同一个键（`auxiliaryContentKey`）。
 - 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主可直接交来一个 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点。团队模式及历史页的定高 `historyFallback` 行使用此路径。
+- `buildSubagentCardData` 在参数生成期间只用 `template`（兼容 `subagent_type`）和 `title`（旧调用为 `description`）作为卡头，工具名和正文摘要仅在封口后兜底。启动回执、真实会话 ID 和历史结论分开；仅有派单时提示词查看器读取 `input.task`，普通任务正文不再重复放进徽章行；有独立提示词时读 `input.prompt`，保留不同的派单任务标题。大纲地址和迟到信息仍保留。`output.main` 的展开偏好独立于整卡。`groupToolItemsForLod` 与前端 `isKeptToolItem` 在紧凑模式也保留 Agent，避免工具变为终态后换成另一种高度的轨迹行；通信工具仍走原有路径。
+- `streamingPrompt` 只标记正在生成启动参数的 Agent/Task，显示字段由当前写入的 `prompt` 或 `task` 决定，而非 `isActive`。执行、待批、启动回执与子会话活动都不是输入流。截断的原始投影用 `reservePromptCap` 保留独立预算，完整的静态输入按正文折行测量。
 - `segment-adapter.ts:restoredActivityFold` 在 L1/L2 暖恢复时，按推理分步后的真实输出行确定折叠前缀。`visibleSuffix` 表示这个前缀自身仍展示几行（可以是 0），其后的独立行已占用其余可见名额。预选与实际适配共用 `foldsActivityByDefault`。折叠切口落在跨块推理时，`parseReasoningSegments` 提供原文步骤起点，按逻辑分组中起点所在的可见块记录原始步数和可见名额，纯续写块不占名额。切片直接消费已分好的步骤，不能再把后续块当新推理解析；整段译文只交给末步。`layout-pipeline.ts` 将原始步骤范围传入高低档适配器，`reasoningBodyAlias` 将拆分后各步的全文开关指向同一原始偏好，新增的开头续写段独立处理。预选只从末尾数到可见行上限，不生成工具详情；实际适配时待审批行仍强制可见。
 - `segment-adapter.ts:appendCardSpecs` 分开处理卡片测量和绘制。`publishedFrames` 冻结首次测量的 `inRun/isLast`，跨批次也不改旧行几何；`cardRun` 只记录当前视觉关系（`joined` 接下张、`last` 在共享框末尾），不进入测量缓存。被裁成单张的无框卡仍由列表画外框。
 - GenUI 的内联卡片携带 `stateKey`（工具使用 ID）和可见行 `toolCallId`，文件引用则在 `file` 上携带二者。`tool-detail.ts` 把已结束的等待表单投影成 `formEnded` 静态提示，不再携带可执行的源码和文件引用。展开预览是列表外的面板，不引入新条目种类；原行仍按 `contentPx` 或 88px 测量。

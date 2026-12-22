@@ -153,6 +153,7 @@ import {
 	BackgroundTasksDrawerHost,
 	useBackgroundTasksButton,
 } from "./background/BackgroundTasksDrawer";
+import { AgentLifecycleProvider } from "./background/useAgentLifecycle";
 import { COMPACTING_MARKER_ATTR, CompactSummaryModalCtx } from "./compact/compact-summary-modal";
 import { useCompactSummaryModal } from "./compact/use-compact-summary-modal";
 import type { FileReferenceScopeValue } from "./composer/FileReferenceScope";
@@ -1431,6 +1432,8 @@ function NarratorPanelBody({
 		runningCount: tasksRunningCount,
 		workCount: tasksWorkCount,
 		serviceCount: tasksServiceCount,
+		tasks: backgroundTasks,
+		tasksPartial,
 	} = useBackgroundTasksButton(narratorId, tasksButtonEnabled && firstScreenActivity);
 	// Open state and toggling for the tasks entry now live in the registry-driven
 	// header (`toolbarEntryActive` / `activateToolbarEntry`), which also handles the
@@ -3869,7 +3872,9 @@ function NarratorPanelBody({
 		<AgentReferenceOpenerContext.Provider value={handleVlistViewSubagentSession}>
 			<OutlineOpenerProvider value={outlineOpener}>
 				<PreviewHost narratorId={narratorId} enabled={!isWorkspacePreview}>
-					{body}
+					<AgentLifecycleProvider tasks={backgroundTasks} partial={tasksPartial}>
+						{body}
+					</AgentLifecycleProvider>
 				</PreviewHost>
 			</OutlineOpenerProvider>
 		</AgentReferenceOpenerContext.Provider>

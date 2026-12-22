@@ -1,6 +1,7 @@
 import type { MeasureElement, VListItem } from "@shared/pretext-layout/layout-pipeline";
 import type { AdapterToolDetailRef } from "@shared/pretext-layout/segment-adapter";
 import { isTerminalToolRowStatus } from "@shared/tool-row-status";
+import type { MeasuredSubagent, SubagentCardData } from "./measure/measure-subagent";
 import {
 	hasCompletePlan,
 	type MeasuredToolCall,
@@ -55,27 +56,67 @@ function retainViewport(
 	return { ...next, detail: { ...next.detail, committedHeight: measured.detail.height } };
 }
 
-type TraceItem = { key?: string; card?: Card; cardKind?: string };
+type AgentCard = SubagentCardData & { toolDetailRef?: AdapterToolDetailRef };
+
+/** Once opened, the immutable instruction can be re-projected by REST/WS.
+ * Reuse only its viewport, never the live creation row or the previous text. */
+function retainPrompt(next: AgentCard, prior: AgentCard | undefined, measured: MeasuredSubagent) {
+	if (
+		!next.promptOpen ||
+		!prior?.promptOpen ||
+		next.streamingPrompt ||
+		measured.streamingPrompt ||
+		!measured.effectiveExpanded ||
+		measured.promptBlockHeight <= 0
+	)
+		return next;
+	const ref = next.toolDetailRef;
+	const old = prior.toolDetailRef;
+	if (
+		!next.toolUseId ||
+		next.toolUseId !== prior.toolUseId ||
+		!ref?.messageId ||
+		ref.messageId !== old?.messageId ||
+		ref.toolCallId !== old.toolCallId ||
+		ref.executionAttempt !== old.executionAttempt
+	)
+		return next;
+	return { ...next, committedPromptBlockHeight: measured.promptBlockHeight };
+}
+
+type TraceItem = { key?: string; card?: Card | AgentCard; cardKind?: string };
 
 function retainTraceViewports(data: { items: TraceItem[] }, previous: VListItem) {
 	const rows = (previous.measured as MeasuredCollapsibleTrace).rows;
 	const prior = (previous.spec.data as { items: TraceItem[] }).items;
 	let items: TraceItem[] | undefined;
 	for (const row of rows) {
-		if (!row.expanded || row.cardKind !== "tool-call" || !row.cardMeasured) continue;
+		if (
+			!row.expanded ||
+			!row.cardMeasured ||
+			(row.cardKind !== "tool-call" && row.cardKind !== "subagent-card")
+		)
+			continue;
 		const index = row.itemIndex;
 		const next = data.items[index];
 		if (
 			!next?.card ||
-			(next.cardKind ?? "tool-call") !== "tool-call" ||
+			(next.cardKind ?? "tool-call") !== row.cardKind ||
 			next.key !== prior[index]?.key
 		)
 			continue;
-		const card = retainViewport(
-			next.card,
-			prior[index]?.card,
-			row.cardMeasured as MeasuredToolCall,
-		);
+		const card =
+			row.cardKind === "subagent-card"
+				? retainPrompt(
+						next.card as AgentCard,
+						prior[index]?.card as AgentCard | undefined,
+						row.cardMeasured as MeasuredSubagent,
+					)
+				: retainViewport(
+						next.card as Card,
+						prior[index]?.card as Card | undefined,
+						row.cardMeasured as MeasuredToolCall,
+					);
 		if (card === next.card) continue;
 		items ??= data.items.slice();
 		items[index] = { ...next, card };
@@ -90,13 +131,22 @@ export function withCommittedToolFrames(
 	previous: (key: string, lod: number) => VListItem | undefined,
 ): MeasureElement {
 	return (kind, data, width, lod, opts, key, revision) => {
-		if (key && (kind === "tool-call" || kind === "activity-trace")) {
+		if (key && (kind === "tool-call" || kind === "activity-trace" || kind === "subagent-card")) {
 			const old = previous(key, lod);
 			if (old?.spec.kind === kind && old.contentWidth === width) {
-				data =
-					kind === "tool-call"
-						? retainViewport(data as Card, old.spec.data as Card, old.measured as MeasuredToolCall)
-						: retainTraceViewports(data as { items: TraceItem[] }, old);
+				if (kind === "subagent-card")
+					data = retainPrompt(
+						data as AgentCard,
+						old.spec.data as AgentCard,
+						old.measured as MeasuredSubagent,
+					);
+				else if (kind === "tool-call")
+					data = retainViewport(
+						data as Card,
+						old.spec.data as Card,
+						old.measured as MeasuredToolCall,
+					);
+				else data = retainTraceViewports(data as { items: TraceItem[] }, old);
 			}
 		}
 		return measure(kind, data, width, lod, opts, key, revision);

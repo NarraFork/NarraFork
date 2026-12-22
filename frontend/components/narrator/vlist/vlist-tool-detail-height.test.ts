@@ -52,6 +52,7 @@ function measure(
 		isRowExpanded: () => true,
 		isExpanded: () => true,
 		isPromptOpen: () => true,
+		isTextExpanded: (_key, part) => part === "output.main",
 		...ctx,
 	};
 	const spec = nested
@@ -188,7 +189,18 @@ for (const nested of [false, true]) {
 				{ resolveFullToolInput: () => ({ task: "Review" }) },
 				nested,
 			);
-			expect((taskOnly.card as MeasuredSubagent).promptMeasured).toBeNull();
+			expect((taskOnly.card as MeasuredSubagent).promptMeasured?.model).toMatchObject({
+				source: "input.task",
+				text: "Review",
+			});
+			const noInstructions = measure(
+				item,
+				"agent",
+				{ resolveFullToolInput: () => ({ update: "reviewer" }) },
+				nested,
+			);
+			expect((noInstructions.card as MeasuredSubagent).promptMeasured).toBeNull();
+			expect(noInstructions.height).toBe(before.height);
 			expect(taskOnly.height).toBe(before.height);
 		});
 
@@ -254,7 +266,7 @@ for (const nested of [false, true]) {
 			expect(card.nestedRowCount).toBe(1);
 			expect(card.fileChangeRowCount).toBe(1);
 			expect(card.resultMeasured?.sourceText).toContain("Long conclusion");
-			expect(card.contentHeight).toBeGreaterThan(card.viewportHeight);
+			expect(card.contentHeight).toBe(card.viewportHeight);
 			expect(after.height).toBe(before.height);
 		});
 

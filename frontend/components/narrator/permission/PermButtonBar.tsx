@@ -91,6 +91,8 @@ export function PermButtonBar({
 	useEffect(() => {
 		setButtonCount(disabled ? 0 : buttons.length);
 		registerActions(disabled ? [] : buttons.map((b) => b.onClick));
+		// A form that is gone (decided, or its dialog closed) must not leave Enter its decision.
+		return () => registerActions([]);
 	}, [buttons, disabled, setButtonCount, registerActions]);
 
 	const active = !disabled && focusIndex !== null;

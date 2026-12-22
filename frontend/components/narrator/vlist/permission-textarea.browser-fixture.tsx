@@ -31,7 +31,7 @@ import {
 	RouterContextProvider,
 } from "@tanstack/react-router";
 import i18next from "i18next";
-import { createRef } from "react";
+import { createRef, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
@@ -51,6 +51,8 @@ import narratorZh from "../../../locales/zh-CN/narrator.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
 import settingsZh from "../../../locales/zh-CN/settings.json";
 import type { AsyncQuestion, PendingPermission } from "../../../types/narrator";
+import type { NarratorComposerHandle } from "../composer/NarratorComposer";
+import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
 import { RenderLodCtx } from "../lod/RenderLodCtx";
 import type { MessageListHandle } from "../message/message-list-handle";
 import { InlinePermission } from "../permission/InlinePermission";
@@ -64,9 +66,11 @@ import {
 	planTextareaHeight,
 	xsTextareaHeight,
 } from "./measure/measure-permission";
+import { measureSubagentCard } from "./measure/measure-subagent";
 import { measureToolCall } from "./measure/measure-tool-call";
 import { PretextExactMessageList } from "./PretextExactMessageList";
 import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPermission";
+import { RenderSubagent } from "./render/RenderSubagent";
 import { RenderToolCall } from "./render/RenderToolCall";
 import { buildAsyncQuestionNode, buildPermissionNode } from "./vlist-permission-bridge";
 import { predictInlinePermission } from "./vlist-permission-prediction";
@@ -947,6 +951,174 @@ export async function exactQuestions(via: "row" | "bar") {
 		api.getHumanAttention = original.attention;
 		api.getHumanAttentionDetail = original.attentionDetail;
 	}
+}
+
+// The one-line delegation keeps an approval entry, not an embedded form.
+export async function approveDelegation() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("en");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 120 });
+	const { container, mounted } = mountHost();
+	const permission = {
+		...permissionOf("inline"),
+		toolName: "Agent",
+		inputJson: { task: "Review" },
+	};
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	const data = {
+		agentType: "explore",
+		description: "Review a very long task ".repeat(20),
+		toolUseId: permission.toolUseId,
+	};
+	const decisions: string[] = [];
+	const node = buildPermissionNode(permission, {
+		onPermissionDecision: async (id, decision, feedback) => {
+			decisions.push(`${id}:${decision}:${feedback ?? ""}`);
+			return { ok: true };
+		},
+	});
+	function paint(pending: boolean) {
+		const measured = measureSubagentCard(data, 288, 1, { hasPendingPermission: pending });
+		flushSync(() =>
+			mounted.render(
+				<I18nextProvider i18n={instance}>
+					<MantineProvider theme={mantineTheme}>
+						<QueryClientProvider client={queryClient}>
+							<div style={{ width: 288 }}>
+								<RenderSubagent
+									{...data}
+									measured={measured}
+									permissionSlot={pending ? node : undefined}
+								/>
+								<div data-next-row />
+							</div>
+						</QueryClientProvider>
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		const frame = container.querySelector<HTMLElement>("[data-vlist-subagent-viewport]")!;
+		if (frame.scrollWidth !== frame.clientWidth || frame.scrollHeight !== frame.clientHeight)
+			throw Error("delegation overflows");
+		return container.querySelector<HTMLElement>("[data-next-row]")!.getBoundingClientRect().top;
+	}
+	const before = paint(false);
+	const pending = paint(true);
+	const button = container.querySelector<HTMLButtonElement>("[data-subagent-approval]");
+	if (!button || button.disabled) throw Error("approval entry not available");
+	flushSync(() => button.click());
+	for (
+		let frame = 0;
+		frame < 12 && !document.querySelector("[data-vlist-subagent-permission] textarea");
+		frame++
+	)
+		await nextFrame();
+	const dialog = document.querySelector<HTMLElement>("[data-vlist-subagent-permission]");
+	const feedback = dialog?.querySelector("textarea");
+	if (!dialog || !feedback) throw Error("Agent approval form missing");
+	const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+	flushSync(() => {
+		setValue.call(feedback, "Please check the task");
+		feedback.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	const during = paint(true);
+	const deny = [...dialog.querySelectorAll("button")].find((b) =>
+		b.textContent?.includes(instance.t("common:deny")),
+	);
+	if (!deny || deny.disabled) throw Error("Deny button missing");
+	flushSync(() => deny.click());
+	const after = paint(false);
+	await nextFrame();
+	return {
+		before,
+		pending,
+		during,
+		after,
+		decisions,
+		closed: !document.querySelector("[data-vlist-subagent-permission]"),
+	};
+}
+
+const keyboardDecisions: string[] = [];
+
+/** A plain request, then an Agent's, under the panel's own keyboard navigation. */
+function KeyboardApprovals() {
+	const [pending, setPending] = useState<PendingPermission[]>(() => [
+		permissionOf("inline"),
+		{
+			...permissionOf("inline"),
+			id: "req-agent",
+			toolUseId: "toolu_agent",
+			toolName: "Agent",
+			inputJson: { task: "Review" },
+		},
+	]);
+	const composerRef = useRef<NarratorComposerHandle | null>(null);
+	const { permEnterHintCtxValue } = usePermissionFocusNav({
+		pendingPermissionId: pending[0]?.id ?? null,
+		pendingPermissionToolName: pending[0]?.toolName,
+		composerSendable: false,
+		composerRef,
+	});
+	const nodeOf = (id: string) => {
+		const permission = pending.find((entry) => entry.id === id);
+		return permission
+			? buildPermissionNode(permission, {
+					onPermissionDecision: async (requestId, decision) => {
+						keyboardDecisions.push(`${requestId}:${decision}`);
+						setPending((rest) => rest.filter((entry) => entry.id !== requestId));
+						return { ok: true };
+					},
+				})
+			: undefined;
+	};
+	const agent = nodeOf("req-agent");
+	const data = { agentType: "explore", description: "Review", toolUseId: "toolu_agent" };
+	return (
+		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>
+			<div style={{ width: 288 }}>
+				{nodeOf("req-inline")}
+				<RenderSubagent
+					{...data}
+					measured={measureSubagentCard(data, 288, 1, { hasPendingPermission: !!agent })}
+					permissionSlot={agent}
+				/>
+			</div>
+		</PermEnterHintCtx.Provider>
+	);
+}
+
+export async function mountKeyboardApprovals() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("en");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 120 });
+	const { mounted } = mountHost();
+	keyboardDecisions.length = 0;
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	flushSync(() =>
+		mounted.render(
+			<I18nextProvider i18n={instance}>
+				<MantineProvider theme={mantineTheme}>
+					<QueryClientProvider client={queryClient}>
+						<KeyboardApprovals />
+					</QueryClientProvider>
+				</MantineProvider>
+			</I18nextProvider>,
+		),
+	);
+	await nextFrame();
+}
+
+export function keyboardApprovals() {
+	const form = document.querySelector("[data-vlist-subagent-permission]");
+	return {
+		decisions: [...keyboardDecisions],
+		/** The Agent's form is open and has the focus. */
+		open: !!form?.contains(document.activeElement),
+		mounted: !!form,
+	};
 }
 
 /** The measure host, with a fresh root (the previous one unmounted). */

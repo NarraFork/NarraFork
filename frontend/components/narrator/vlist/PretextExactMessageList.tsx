@@ -263,6 +263,7 @@ import {
 	toggleVListRow,
 	toggleVListShowEarlier,
 	toggleVListShowOriginal,
+	toggleVListTextExpanded,
 	toggleVListTraceRow,
 	type VListInteractionState,
 } from "./vlist-interaction-state";
@@ -1745,15 +1746,18 @@ export const PretextExactMessageList = memo(
 				},
 				[captureFoldBefore],
 			);
-			// Prompt fold for a card that is NOT its own list element: a drilled-in
-			// subagent card inside a trace row. The open state lives under the CARD's key
-			// (the same `tool-<toolUseId>` the standalone card uses, so the fold survives
-			// an LOD change), while the geometry capture belongs to the trace element that
-			// actually resizes.
+			// A drilled card uses the standalone card's preference key, but its containing
+			// trace owns the fold animation.
 			const togglePromptForKey = useCallback(
-				(elementKey: string, cardKey: string) => {
+				(elementKey: string, cardKey: string, part: "prompt" | "files" | "result" = "prompt") => {
 					captureFoldBefore(elementKey);
-					setInteraction((prev) => toggleVListPromptOpen(prev, cardKey));
+					setInteraction((prev) =>
+						part === "files"
+							? toggleVListFileChangesOpen(prev, cardKey)
+							: part === "result"
+								? toggleVListTextExpanded(prev, cardKey, "output.main")
+								: toggleVListPromptOpen(prev, cardKey),
+					);
 				},
 				[captureFoldBefore],
 			);
@@ -2917,6 +2921,7 @@ export const PretextExactMessageList = memo(
 						const requested = isFullPayloadRequestedRow(activeInteraction, item.spec.key);
 						if (
 							!measured.promptTruncated &&
+							!measured.resultMeasured?.model.textTruncated &&
 							!(requested && (source.promptBody?.textTruncated || source.resultBody?.textTruncated))
 						)
 							continue;
@@ -2951,6 +2956,7 @@ export const PretextExactMessageList = memo(
 								if (
 									!subCard.toolUseId ||
 									(!subCard.promptTruncated &&
+										!subCard.resultMeasured?.model.textTruncated &&
 										!(
 											requested &&
 											(source.promptBody?.textTruncated || source.resultBody?.textTruncated)

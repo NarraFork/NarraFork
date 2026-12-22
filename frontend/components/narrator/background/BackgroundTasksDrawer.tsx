@@ -276,15 +276,18 @@ export function useBackgroundTasksButton(
 	runningCount: number;
 	workCount: number;
 	serviceCount: number;
+	tasks: readonly BackgroundTaskListItem[] | undefined;
+	tasksPartial: boolean;
 } {
 	const subagentsCapability = useNarratorSubagentsCapability();
 	const supported = enabled && subagentsCapability.supported && subagentsCapability.background;
-	const { activeCount, activeWorkCount, activeServiceCount } = useBackgroundTaskList(
-		narratorId,
-		supported,
-	);
+	const { activeCount, activeWorkCount, activeServiceCount, tasks, hasNextPage, activeTruncated } =
+		useBackgroundTaskList(narratorId, supported);
 	return {
 		supported,
+		// Disabled observers can still see cached pages. Never expose them to cards.
+		tasks: supported ? tasks : undefined,
+		tasksPartial: hasNextPage || activeTruncated,
 		runningCount: activeCount,
 		workCount: activeWorkCount,
 		serviceCount: activeServiceCount,

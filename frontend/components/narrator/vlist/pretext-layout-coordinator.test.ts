@@ -249,6 +249,60 @@ describe("PretextLayoutCoordinator", () => {
 		});
 	}
 
+	it.each([1, 5] as const)(
+		"L%i keeps an already opened Agent prompt stable across projection changes",
+		async (lod) => {
+			const build = { ...buildOptions, lod, isExpanded: () => true, isPromptOpen: () => true };
+			const tool = (prompt: unknown, status = "running") =>
+				rowWithElements({ ...message(0, ""), bodyRevision: 7 }, [
+					{
+						type: "tool_use",
+						id: "ag",
+						tcId: "pk-ag",
+						executionAttempt: 1,
+						name: "Agent",
+						status,
+						inputJson: { description: "Inspect", prompt },
+					},
+				]) as TreeMessage;
+			const full = "A fixed instruction";
+			const cut = { _truncated: true, preview: "A fixed", fullLength: full.length };
+			const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: false });
+			for (const [initial, incoming] of [
+				[full, cut],
+				[cut, full],
+			]) {
+				const coordinator = new PretextLayoutCoordinator();
+				await coordinator.load(`agent-${lod}`, build, {
+					fetchPage: async () => ({ ...page(), messages: [tool(initial), message(1, "next")] }),
+				});
+				const geometry = () => {
+					const { index, items } = coordinator.getSnapshot();
+					expect(items?.[0]?.spec.kind).toBe("subagent-card");
+					return [index!.itemEnd(0), index!.itemStart(1)];
+				};
+				const before = geometry();
+				expect(coordinator.upsertMessage(tool(incoming, "success"), view)).toBe(true);
+				expect(geometry()).toEqual(before);
+				const measured = coordinator.getSnapshot().items![0]!
+					.measured as import("./measure/measure-subagent").MeasuredSubagent;
+				expect(measured.promptMeasured?.model.text).toBe(
+					typeof incoming === "string" ? full : cut.preview,
+				);
+				coordinator.rebuild(build);
+				expect(geometry()).toEqual(before);
+				coordinator.rebuild({ ...build, isPromptOpen: () => false });
+				const closed = coordinator.getSnapshot().items![0]!
+					.measured as import("./measure/measure-subagent").MeasuredSubagent;
+				expect(closed.recentCallsHeight).toBeGreaterThan(0);
+				expect(closed.promptBlockHeight).toBe(0);
+				expect(geometry()[0]).toBeCloseTo(
+					before[0] - measured.promptBlockHeight + closed.recentCallsHeight,
+					5,
+				);
+			}
+		},
+	);
 	for (const lod of [2, 5] as const) {
 		it(`keeps the same terminal tool viewport across bounded REST and WS packets at L${lod}`, async () => {
 			const { projectToolIO } = await import("@shared/pretext-layout/tool-io-projection");
