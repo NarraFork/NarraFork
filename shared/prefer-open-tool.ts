@@ -48,7 +48,16 @@ export function isPreferOpenTool(
 			// The inbox can arrive pages later; its live status changes the slot, not the
 			// layout. Async success is only an acknowledgement, not proof of an answer.
 			if (Object.keys(objectValue(input.answers)).length > 0) return false;
-			if (input.async === true) return true;
+			// A terminal WS patch can precede its complete arguments. Keep that
+			// occurrence addressable until the exact ledger lookup can identify it.
+			if (
+				input.async === true ||
+				input._streamingChars != null ||
+				input._truncated === true ||
+				(Object.keys(input).length === 0 &&
+					(tool.status === "success" || tool.status === "completed"))
+			)
+				return true;
 			return !isTerminal(tool.status);
 		}
 		if (tool.toolName === "ExitPlanMode") return !isTerminal(tool.status);

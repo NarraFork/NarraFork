@@ -1064,7 +1064,10 @@ export interface AdapterContext {
 	/** Explicit opt-in; absent/false preserves the historical projection. */
 	compactAuxiliaryContent?: boolean;
 	/** Actual question lifecycle from the existing async-question slot, never tool success alone. */
-	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	resolveQuestionStatus?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => string | undefined;
 	closedGenUiRequests?: ReadonlySet<string>;
 	/** Explicit interaction override; undefined preserves the measure's default. */
 	isExpanded?: (key: string) => boolean | undefined;
@@ -4191,9 +4194,12 @@ export function isActiveToolItem(item: AdapterToolItem): boolean {
 
 /** Synthetic tool inputs stream before their persisted status catches up. */
 export function isStreamingToolItem(item: AdapterToolItem): boolean {
-	// A GenUI completion can arrive before the full arguments replace a chunk.
-	// The old marker must not force a receipt or a failed call open indefinitely.
-	if (item.tc.toolName === "GenUI" && TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? ""))
+	// A completion can arrive before the full arguments replace a chunk. A stale
+	// marker must neither pin the receipt nor suppress the live questionnaire frame.
+	if (
+		(item.tc.toolName === "GenUI" || item.tc.toolName === "AskUserQuestion") &&
+		TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "")
+	)
 		return false;
 	const input = item.tc.inputJson;
 	return (
@@ -4228,7 +4234,10 @@ export function groupToolItemsForLod(
 	latestSpecTasksToolUseId?: string | null,
 	policy?: {
 		compactAuxiliaryContent?: boolean;
-		resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+		resolveQuestionStatus?: (
+			toolUseId: string | undefined,
+			toolCallId?: string,
+		) => string | undefined;
 	},
 ): ToolLodGroup[] {
 	const groups: ToolLodGroup[] = [];
@@ -4546,12 +4555,19 @@ function adaptToolItemFull(
 	// must stay false so the header toggle writes `expanded` rather than
 	// `lodUserOverride` (the override channel FORCE-expands and cannot fold).
 	const preferOpen =
-		!cleared &&
-		isPreferOpenTool(item.tc, {
-			compactAuxiliaryContent: ctx.compactAuxiliaryContent,
-			questionStatus: ctx.resolveQuestionStatus?.(item.tc.toolUseId),
-		});
+		!cleared && isPreferOpenTool(item.tc, { compactAuxiliaryContent: ctx.compactAuxiliaryContent });
+	// A decision changes this row's geometry only. It must not regroup a historical
+	// run or change another occurrence of the same provider tool id.
+	const questionStatus =
+		!cleared && item.tc.toolName === "AskUserQuestion" && item.tc.id
+			? ctx.resolveQuestionStatus?.(item.tc.toolUseId, item.tc.id)
+			: undefined;
 	const opts = {
+		...(questionStatus === "answered" ||
+		questionStatus === "dismissed" ||
+		questionStatus === "withdrawn"
+			? { questionReceipt: true }
+			: {}),
 		isRecent: isRecentToolItem(item, ctx),
 		...(opened === undefined ? {} : { opened }),
 		lodUserOverride,
@@ -4945,6 +4961,13 @@ function displayToolDetail(
 	// source / receipt is not a second body (or a full-payload disclosure).
 	const body = detail?.sections[0]?.body;
 	if (body?.kind === "gen-ui" && body.requestId) return detail;
+	// The plan has its own viewer and truncation flag. A clipped sibling or
+	// tool receipt must not add a second disclosure viewport below the plan.
+	if (
+		input.toolName === "ExitPlanMode" &&
+		detail?.sections.some((part) => part.key === "input.plan")
+	)
+		return detail;
 	// The shell paints only `_text` for command output. Hidden diagnostic
 	// metadata may be shortened on WS but complete in HTTP; it must not mint a
 	// second disclosure viewport. The tool inspector still exposes the metadata.
@@ -4978,9 +5001,9 @@ function detailMetadata(item: AdapterToolItem, metadata: unknown): unknown {
 }
 
 /**
- * The immutable page projection owns geometry. Resolved bytes own rendering and
- * viewer completeness, NEVER the size of the reserved viewport. Re-derive the
- * projection only on a substitution, not for every card in a history window.
+ * The page projection normally owns geometry; an explicitly loaded plan can
+ * replace its placeholder with its own bounded layout. Re-derive the projection
+ * only on a substitution, not for every card in a history window.
  * Keeping this on the detail also covers a card drilled into from a trace.
  */
 function classifyCardDetail(

@@ -10,17 +10,31 @@
  * ISOLATION: the isolated database from `tests/preload.ts`; every case makes its own users,
  * projects and sessions. The delivery to sessions is replaced through its seam.
  */
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { sessionAttentionCursor } from "@shared/human-attention";
 import { eq, inArray } from "drizzle-orm";
-import { db } from "../../../db";
-import { narratorMessages, narrators, outlineCommits, projects, users } from "../../../db/schema";
+import { db, sqlite } from "../../../db";
+import {
+	narratorMessages,
+	narrators,
+	outlineBlocks,
+	outlineCommits,
+	outlinePending,
+	outlineQuestions,
+	projects,
+	users,
+} from "../../../db/schema";
+import * as workerRead from "../../../db/worker-read";
 import { askUserQuestionTool } from "../../../lib/agent/tools/ask-user-question";
 import { askTool, outlineEditTool, outlineReadTool } from "../../../lib/agent/tools/outline";
 import type { ToolContext, ToolResult } from "../../../lib/agent/types";
 import { generateId } from "../../../lib/id";
 import { settings } from "../../../lib/settings";
 import { buildAgentMessageOrigin } from "../../agent-message-origin";
-import { listHumanAttentionForPrincipal } from "../../human-attention-service";
+import {
+	getHumanAttentionForPrincipal as detail,
+	listHumanAttentionForPrincipal,
+} from "../../human-attention-service";
 import { deliverInjection } from "../../narrator-injection";
 import { narratorService } from "../../narrator-service";
 import { narratorStore } from "../../narrator-store";
@@ -31,6 +45,7 @@ import { confirmOutlinePending, lockOutlineTask } from "../pending";
 import {
 	answerOutlineQuestions,
 	deliverOutlineAnswers,
+	OUTLINE_QUESTION_LIMITS,
 	OutlineQuestionError,
 	readQuestionsUnder,
 	setOutlineAnswerDelivery,
@@ -246,6 +261,14 @@ describe("Ask", () => {
 			summary: "Ship the importer",
 			outline: { what: "questions", blockId: w.task.blockId, count: 3 },
 		});
+		const sessionPage = await listHumanAttentionForPrincipal(
+			{ userId: w.alice, isAdmin: false },
+			{ cursor: sessionAttentionCursor(w.a) },
+		);
+		expect(sessionPage.items).toMatchObject([
+			{ id: row?.id, narratorId: w.a, canAct: true, outline: { count: 3 } },
+		]);
+		expect(sessionPage.nextCursor).toBeNull();
 		const page = await listHumanAttentionForPrincipal({ userId: w.alice, isAdmin: false });
 		expect(page.items.find((i) => i.id === row?.id)).toMatchObject({
 			projectId: w.projectId,
@@ -260,6 +283,111 @@ describe("Ask", () => {
 			["Q3", true, null],
 		]);
 		expect(group?.questions[1]?.parentId).toBe(ids[0]);
+	});
+
+	test("a cross-space parent cannot supply a group or title in either inbox", async () => {
+		const w = await world();
+		const other = await world();
+		const asked = await ask(w.ca, { questions: [{ question: "Format?", recommend: "v2" }] });
+		const [id] = asked.metadata?.blockIds as [string];
+		await db
+			.update(outlineBlocks)
+			.set({ parentId: other.task.blockId })
+			.where(eq(outlineBlocks.id, id));
+		const actor = { userId: w.alice, isAdmin: false };
+		const titles = spyOn(outlineStore, "getContentHeads");
+		try {
+			for (const cursor of [undefined, sessionAttentionCursor(w.a)]) {
+				const page = await listHumanAttentionForPrincipal(actor, { cursor });
+				expect(page.items).toEqual([]);
+			}
+			expect(titles).not.toHaveBeenCalled();
+		} finally {
+			titles.mockRestore();
+		}
+	});
+
+	test("a group wider than the detail scan cannot be a verified session decision", async () => {
+		const w = await world();
+		await writeOutline({
+			spaceId: w.space.id,
+			ops: [{ op: "insert", parent: { id: w.task.blockId }, content: "Not a question" }],
+			actor: { kind: "human", id: w.alice },
+			responsibleUserId: w.alice,
+		});
+		await ask(w.ca, { questions: [{ question: "Which format?", recommend: "v2" }] });
+		const actor = { userId: w.alice, isAdmin: false };
+		const session = { cursor: sessionAttentionCursor(w.a) };
+		expect((await listHumanAttentionForPrincipal(actor, session)).items).toHaveLength(1);
+		const limits = OUTLINE_QUESTION_LIMITS as { childScan: number };
+		const original = limits.childScan;
+		try {
+			limits.childScan = 1;
+			expect((await listHumanAttentionForPrincipal(actor, session)).items).toEqual([]);
+			const [row] = (await listHumanAttentionForPrincipal(actor)).items;
+			if (!row) throw new Error("The global row must still be readable");
+			expect(row.outline?.count).toBe(1);
+			expect((await detail(actor, row.id)).item).toEqual(row);
+			expect(await detail({ userId: w.bob, isAdmin: true }, row.id).catch((e) => e)).toMatchObject({
+				statusCode: 404,
+			});
+			await db.update(projects).set({ ownerUserId: w.bob }).where(eq(projects.id, w.projectId));
+			expect(await detail(actor, row.id).catch((e) => e)).toMatchObject({ statusCode: 404 });
+		} finally {
+			limits.childScan = original;
+		}
+	});
+
+	test("answered history over the group limit does not hide an open route on the global card", async () => {
+		const w = await world();
+		const actor = { userId: w.alice, isAdmin: false };
+		const result = await ask(w.ca, {
+			questions: [
+				{ question: "One?", recommend: "yes" },
+				{ question: "Two?", recommend: "yes" },
+			],
+		});
+		const [first, second] = result.metadata?.blockIds as [string, string];
+		await answerOutlineQuestions({ userId: w.alice, answers: [{ blockId: first, adopt: true }] });
+		const id = `outline:q:${w.task.blockId}`;
+		const limits = OUTLINE_QUESTION_LIMITS as { group: number };
+		const original = limits.group;
+		try {
+			limits.group = 1;
+			expect(
+				(await listHumanAttentionForPrincipal(actor, { cursor: sessionAttentionCursor(w.a) }))
+					.items,
+			).toEqual([]);
+			const global = (await listHumanAttentionForPrincipal(actor)).items;
+			expect(global[0]?.outline?.count).toBe(1);
+			expect((await detail(actor, id)).item).toEqual(global[0]);
+			await db
+				.update(outlineQuestions)
+				.set({ state: "withdrawn" })
+				.where(eq(outlineQuestions.blockId, second));
+			expect(await detail(actor, id).catch((e) => e)).toMatchObject({ statusCode: 404 });
+		} finally {
+			limits.group = original;
+		}
+	});
+
+	test("a group with two asking sessions stays in the global inbox only", async () => {
+		const w = await world();
+		const actor = { userId: w.alice, isAdmin: false };
+		for (const id of [w.a, w.c]) {
+			const result = await ask(ctx(id, w.alice), {
+				under: w.task.sid,
+				questions: [{ question: `Decision from ${id}?`, recommend: "yes" }],
+			});
+			expect(result.isError).toBeUndefined();
+		}
+		expect((await listOutlineAttention(actor))[0]?.outline?.count).toBe(2);
+		for (const id of [w.a, w.c]) {
+			const page = await listHumanAttentionForPrincipal(actor, {
+				cursor: sessionAttentionCursor(id),
+			});
+			expect(page.items).toEqual([]);
+		}
 	});
 
 	test("a group is answered at once, as the person's confirmation, and the asker is told once", async () => {
@@ -776,6 +904,327 @@ describe("Ask", () => {
 	});
 });
 
+describe("bounded session outline reads", () => {
+	test("pending detail is by identity after 100 earlier changes elsewhere, with receiver and space checks", async () => {
+		const w = await world();
+		const principal = { userId: w.alice, isAdmin: false };
+		const rows = Array.from({ length: 103 }, (_, index): typeof outlinePending.$inferInsert => {
+			const session = index < 100 ? w.c : w.a;
+			return {
+				id: generateId(),
+				spaceId: w.space.id,
+				pageId: w.task.blockId,
+				rootBlockId: generateId(),
+				kind: "locked_plan",
+				status: "open",
+				opCount: 1,
+				opsJson: [{ private: "never fetched" }],
+				baseJson: {},
+				subtreeJson: {},
+				blockIdsJson: [],
+				addsJson: [],
+				summary: `row-${index}`,
+				requesterSession: session,
+				requestedByJson: {
+					kind: "agent",
+					id: session,
+					narratorId: session,
+					responsibleUserId: w.alice,
+					messageId: null,
+					toolCallId: null,
+				},
+				deciderUserId: w.alice,
+				deciderJson: { by: { kind: "human", id: w.alice }, delegate: null },
+				createdAt: new Date(Date.parse(NOW) + index).toISOString(),
+				updatedAt: NOW,
+			};
+		});
+		await db.insert(outlinePending).values(rows);
+		const wanted = `outline:p:${rows[100]?.id}`;
+		expect((await listOutlineAttention(principal)).map((i) => i.id)).not.toContain(wanted);
+		const reads = spyOn(workerRead, "readQuery");
+		try {
+			const signal = new AbortController().signal;
+			const many = await listHumanAttentionForPrincipal(principal, {
+				cursor: sessionAttentionCursor(w.c),
+				limit: 1,
+				signal,
+			});
+			expect(many.items.map((item) => item.summary)).toEqual(["row-0"]);
+			expect(many.nextCursor).not.toBeNull();
+			let cursor: string | null = sessionAttentionCursor(w.a);
+			const summaries: string[] = [];
+			while (cursor && summaries.length < 4) {
+				const page = await listHumanAttentionForPrincipal(principal, { cursor, limit: 1, signal });
+				expect(page.items).toHaveLength(1);
+				summaries.push(page.items[0]?.summary ?? "");
+				cursor = page.nextCursor;
+			}
+			expect(summaries).toEqual(["row-100", "row-101", "row-102"]);
+			const result = await detail(principal, wanted, { signal });
+			expect(result.item).toMatchObject({
+				id: wanted,
+				narratorId: w.a,
+				canAct: true,
+				projectId: w.projectId,
+			});
+			const pendingReads = reads.mock.calls
+				.map(([query, options]) => ({ ...query.toSQL(), options }))
+				.filter((q) => q.sql.includes('from "outline_pending"'));
+			expect(pendingReads).toHaveLength(5);
+			for (const read of pendingReads) {
+				expect(read.options).toMatchObject({
+					signal,
+					executionPolicy: "worker-required",
+					deadlineAt: expect.any(Number),
+				});
+				expect(read.sql).not.toMatch(/ops_json|subtree_json|base_json/);
+				const plan = JSON.stringify(
+					sqlite.prepare(`explain query plan ${read.sql}`).all(...(read.params as never[])),
+				);
+				expect(plan).toContain("SEARCH outline_pending");
+			}
+			expect(pendingReads.at(-1)?.params).toContain(rows[100]?.id);
+		} finally {
+			reads.mockRestore();
+		}
+		const bob = { userId: w.bob, isAdmin: false };
+		expect(await detail({ ...bob, isAdmin: true }, wanted).catch((e) => e)).toMatchObject({
+			statusCode: 404,
+		});
+		// Still the named decider, but the project is no longer readable.
+		await db.update(projects).set({ ownerUserId: w.bob }).where(eq(projects.id, w.projectId));
+		expect(await detail(principal, wanted).catch((e) => e)).toMatchObject({ statusCode: 404 });
+	});
+
+	async function seedGroups(amount: number) {
+		const w = await world();
+		const askResult = await ask(w.ca, { questions: [{ question: "Which?", recommend: "v2" }] });
+		const id = (askResult.metadata?.blockIds as string[])[0] as string;
+		const parent = db
+			.select()
+			.from(outlineBlocks)
+			.where(eq(outlineBlocks.id, w.task.blockId))
+			.get();
+		const block = db.select().from(outlineBlocks).where(eq(outlineBlocks.id, id)).get();
+		const question = db
+			.select()
+			.from(outlineQuestions)
+			.where(eq(outlineQuestions.blockId, id))
+			.get();
+		if (!parent || !block || !question) throw new Error("Missing first group");
+		const copies = Array.from({ length: amount - 1 }, () => ({
+			rootId: generateId(),
+			id: generateId(),
+		}));
+		await db.insert(outlineBlocks).values(
+			copies.flatMap(({ rootId, id }) => [
+				{ ...parent, id: rootId, sid: rootId, alias: null },
+				{ ...block, id, sid: id, parentId: rootId, alias: null },
+			]),
+		);
+		await db
+			.insert(outlineQuestions)
+			.values(copies.map(({ id }) => ({ ...question, blockId: id })));
+		return { w, block, question, copies };
+	}
+
+	test("reopened routes beyond the admission cap page by user and group even at one timestamp", async () => {
+		const { w, block, question, copies } = await seedGroups(101);
+		const actor = { userId: w.alice, isAdmin: false };
+		// The first 50 routes are for another recipient, then 51 independent groups tied
+		// on createdAt. Neither the first 50 nor question IDs define this user's keyset.
+		await db
+			.update(outlineQuestions)
+			.set({ toUserId: w.bob, createdAt: "2000-01-01T00:00:00.000Z" })
+			.where(
+				inArray(
+					outlineQuestions.blockId,
+					copies.slice(0, 50).map((q) => q.id),
+				),
+			);
+		const expected = [w.task.blockId, ...copies.slice(50).map((q) => q.rootId)].sort();
+		// A later question on the first group falls in a later window. Its entire
+		// group must appear only at the original position and include both questions.
+		const later = generateId();
+		await db
+			.insert(outlineBlocks)
+			.values({ ...block, id: later, sid: later, parentId: expected[0], alias: null });
+		await db
+			.insert(outlineQuestions)
+			.values({ ...question, blockId: later, createdAt: "2099-01-01T00:00:00.000Z" });
+		const read = spyOn(outlineStore, "listQuestionRoutes");
+		try {
+			for (const limit of [100, 7]) {
+				let cursor: string | null = sessionAttentionCursor(w.a);
+				const found: string[] = [];
+				for (let n = 0; cursor && n < 12; n++) {
+					const page = await listHumanAttentionForPrincipal(actor, { cursor, limit });
+					if (n === 0) {
+						expect(page.items).toHaveLength(Math.min(50, limit));
+						expect(page.items[0]?.outline?.count).toBe(2);
+						expect(page.nextCursor).not.toBeNull();
+					}
+					found.push(...page.items.map((i) => i.id));
+					cursor = page.nextCursor;
+				}
+				expect(cursor).toBeNull();
+				expect(found).toEqual(expected.map((id) => `outline:q:${id}`));
+			}
+			for (const [query] of read.mock.calls)
+				expect(query).toMatchObject({ userId: w.alice, narratorId: w.a, limit: 51 });
+			expect(read.mock.calls[1]?.[0]).toMatchObject({ after: { id: `outline:q:${expected[49]}` } });
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	test("a 50-group session batches tree levels and verifies only the requested window", async () => {
+		const { w } = await seedGroups(50);
+		const actor = { userId: w.alice, isAdmin: false };
+		const queries = spyOn(workerRead, "readDbAll");
+		const links = spyOn(outlineStore, "listQuestionLinks");
+		try {
+			const signal = new AbortController().signal;
+			const cursor = sessionAttentionCursor(w.a);
+			const page = await listHumanAttentionForPrincipal(actor, { cursor, signal });
+			expect(page.items).toHaveLength(50);
+			expect(page.nextCursor).toBeNull();
+			const reads = queries.mock.calls.filter(
+				([, , opts]) => opts?.diagnosticSource === "outline-attention",
+			);
+			expect(reads.length).toBeLessThanOrEqual(12);
+			expect(reads.length).toBeGreaterThan(0);
+			for (const [, , opts] of reads)
+				expect(opts).toMatchObject({
+					signal,
+					executionPolicy: "worker-required",
+					deadlineAt: expect.any(Number),
+				});
+			links.mockClear();
+			const first = await listHumanAttentionForPrincipal(actor, { cursor, limit: 1 });
+			if (!first.nextCursor) throw new Error("Missing next group");
+			const second = await listHumanAttentionForPrincipal(actor, {
+				cursor: first.nextCursor,
+				limit: 1,
+			});
+			expect([...first.items, ...second.items]).toEqual(page.items.slice(0, 2));
+			for (const [by] of links.mock.calls)
+				if ("branches" in by) expect(by.branches).toHaveLength(1);
+			const global = spyOn(outlineStore, "listOpenQuestionsForUser").mockRejectedValue(
+				new Error("global scan"),
+			);
+			try {
+				const target = page.items[45]?.id as string;
+				expect((await detail(actor, target)).item.id).toBe(target);
+				expect(
+					await detail({ userId: w.bob, isAdmin: true }, target).catch((e) => e),
+				).toMatchObject({ statusCode: 404 });
+				expect(global).not.toHaveBeenCalled();
+			} finally {
+				global.mockRestore();
+			}
+		} finally {
+			queries.mockRestore();
+			links.mockRestore();
+		}
+	});
+
+	test("global open rows, live ancestors and pending changes share the request's deadline and signal", async () => {
+		const w = await world();
+		await ask(w.ca, { questions: [{ question: "Format?", recommend: "v2" }] });
+		const actor = { userId: w.alice, isAdmin: false };
+		const { signal } = new AbortController();
+		const queries = spyOn(workerRead, "readDbAll");
+		const sorted = spyOn(workerRead, "readQuery");
+		try {
+			await listHumanAttentionForPrincipal(actor, { signal });
+			const reads = queries.mock.calls.filter(
+				([, , opts]) => opts?.diagnosticSource === "outline-attention",
+			);
+			// One recursive read resolves the question and all live same-space ancestors.
+			expect(reads).toHaveLength(1);
+			const deadlineAt = reads[0]?.[2]?.deadlineAt;
+			expect(deadlineAt).toBeNumber();
+			for (const [, , opts] of reads)
+				expect(opts).toMatchObject({ signal, deadlineAt, executionPolicy: "worker-required" });
+			const ordered = sorted.mock.calls.filter(
+				([, opts]) => opts?.diagnosticSource === "outline-attention",
+			);
+			expect(ordered).toHaveLength(2);
+			for (const [, opts] of ordered)
+				expect(opts).toMatchObject({ signal, deadlineAt, executionPolicy: "worker-required" });
+			queries.mockRejectedValue(new Error("worker refused"));
+			expect(await listHumanAttentionForPrincipal(actor).catch((e) => e)).toMatchObject({
+				message: "worker refused",
+			});
+		} finally {
+			queries.mockRestore();
+			sorted.mockRestore();
+		}
+	});
+
+	test("cancellation after the pending read prevents projecting the next space", async () => {
+		const w = await world();
+		await ask(w.ca, { questions: [{ question: "Format?", recommend: "v2" }] });
+		const actor = { userId: w.alice, isAdmin: false };
+		const controller = new AbortController();
+		const spaces = spyOn(outlineStore, "getSpace");
+		const rows = spyOn(outlineStore, "listOpenPendingForDecider").mockImplementationOnce(
+			async () => {
+				controller.abort(new Error("cancel projection"));
+				return [];
+			},
+		);
+		try {
+			const read = { signal: controller.signal, deadlineAt: Date.now() + 2_000 };
+			expect(await listOutlineAttention(actor, { read }).catch((e) => e)).toBe(
+				controller.signal.reason,
+			);
+			expect(rows).toHaveBeenCalledTimes(1);
+			expect(spaces).not.toHaveBeenCalled();
+		} finally {
+			spaces.mockRestore();
+			rows.mockRestore();
+		}
+	});
+
+	test("a refused, cancelled or timed out worker read never falls back to synchronous projection", async () => {
+		const w = await world();
+		const abort = new AbortController();
+		abort.abort(new Error("cancelled"));
+		const read = { deadlineAt: Date.now() + 2_000 };
+		const queries = spyOn(workerRead, "readDbAll").mockRejectedValue(new Error("worker refused"));
+		const pending = spyOn(workerRead, "readQuery").mockRejectedValue(new Error("worker refused"));
+		try {
+			const ids = [w.task.blockId];
+			expect(
+				await outlineStore
+					.listQuestionLinks({ ids }, { ...read, signal: abort.signal })
+					.catch((e) => e),
+			).toMatchObject({ message: "cancelled" });
+			expect(
+				await outlineStore
+					.listOpenPendingForDecider(w.alice, 1, { narratorId: w.a, read: { deadlineAt: 1 } })
+					.catch((e) => e),
+			).toMatchObject({ code: "DB_READ_TASK_TIMEOUT" });
+			expect(queries).not.toHaveBeenCalled();
+			expect(pending).not.toHaveBeenCalled();
+			expect(await outlineStore.listQuestionLinks({ ids }, read).catch((e) => e)).toMatchObject({
+				message: "worker refused",
+			});
+			expect(
+				await outlineStore
+					.listOpenPendingForDecider(w.alice, 1, { narratorId: w.a, read })
+					.catch((e) => e),
+			).toMatchObject({ message: "worker refused" });
+		} finally {
+			queries.mockRestore();
+			pending.mockRestore();
+		}
+	});
+});
+
 describe("the inbox's other outline rows", () => {
 	test("a change to the locker's plan, then what the delegate confirmed for them (the digest)", async () => {
 		const w = await world();
@@ -816,6 +1265,15 @@ describe("the inbox's other outline rows", () => {
 			narratorId: w.a,
 			outline: { what: "pending", pendingId, count: 1 },
 		});
+		const sessionItems = async (id: string) =>
+			(
+				await listHumanAttentionForPrincipal(
+					{ userId: w.alice, isAdmin: false },
+					{ cursor: sessionAttentionCursor(id) },
+				)
+			).items;
+		expect(await sessionItems(w.a)).toMatchObject([{ id: `outline:p:${pendingId}`, canAct: true }]);
+		expect(await sessionItems(w.c)).toEqual([]);
 		const inbox = await listHumanAttentionForPrincipal({ userId: w.alice, isAdmin: false });
 		expect(inbox.items.find((i) => i.id === `outline:p:${pendingId}`)).toMatchObject({
 			projectId: w.projectId,
@@ -826,6 +1284,7 @@ describe("the inbox's other outline rows", () => {
 			by: { kind: "agent", narratorId: lead, responsibleUserId: w.alice },
 		});
 		const after = await listOutlineAttention({ userId: w.alice, isAdmin: false });
+		expect(await sessionItems(w.a)).toEqual([]);
 		expect(after.map((i) => i.id)).toEqual(["outline:d:digest"]);
 		expect(after[0]).toMatchObject({ kind: "outline_digest", outline: { count: 1 } });
 		const digest = await readOutlineDigest({ userId: w.alice, isAdmin: false });
@@ -898,6 +1357,20 @@ describe("the inbox's other outline rows", () => {
 		);
 		expect(second.items).toHaveLength(1);
 		expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
+		const principal = { userId: w.alice, isAdmin: false };
+		const sessionFirst = await listHumanAttentionForPrincipal(principal, {
+			limit: 1,
+			cursor: sessionAttentionCursor(w.a),
+		});
+		if (!sessionFirst.nextCursor) throw new Error("Missing outline continuation");
+		const sessionLast = await listHumanAttentionForPrincipal(principal, {
+			limit: 1,
+			cursor: sessionFirst.nextCursor,
+		});
+		expect(sessionLast.nextCursor).toBeNull();
+		expect([...sessionFirst.items, ...sessionLast.items].map((i) => i.id).sort()).toEqual(
+			[first.items[0]?.id, second.items[0]?.id].sort(),
+		);
 		const { getHumanAttentionForPrincipal } = await import("../../human-attention-service");
 		const detail = await getHumanAttentionForPrincipal(
 			{ userId: w.alice, isAdmin: false },

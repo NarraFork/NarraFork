@@ -128,7 +128,10 @@ export interface UsePretextDocumentOptions {
 	 * reference changes when the pending set changes, so folding it into
 	 * buildOptions triggers a document rebuild (cards expand / collapse). */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
-	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	resolveQuestionStatus?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => string | undefined;
 	closedGenUiRequests?: ReadonlySet<string>;
 	/**
 	 * First-frame layout / painted height of a live InlinePermission form. Both

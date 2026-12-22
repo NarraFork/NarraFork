@@ -166,6 +166,19 @@ describe("kit confirmation (the user's side)", () => {
 		expect(hasKitApproval("n", "workspace")).toBe(false);
 	});
 
+	test("switching workspaces invalidates both actions without changing the original request", async () => {
+		const { service, notified, workspace } = await fixture();
+		const request = requestKitBuild("n", "workspace", "build", "no kit");
+		workspace.contextKey = "another";
+		const other = requestKitBuild("n", "another", "update", "stale");
+		expect((await service.overview("n", "actor", signal())).request).toEqual(other);
+		await expect(service.approve("n", "actor", request.id)).rejects.toThrow("no longer open");
+		expect(await service.dismiss("n", request.id)).toEqual({ dismissed: false });
+		expect(notified).toEqual([]);
+		workspace.contextKey = "workspace";
+		expect((await service.overview("n", "actor", signal())).request).toEqual(request);
+	});
+
 	test("declining closes the prompt without telling the agent anything", async () => {
 		const { service, notified } = await fixture();
 		const request = requestKitBuild("n", "workspace", "build", "no kit");

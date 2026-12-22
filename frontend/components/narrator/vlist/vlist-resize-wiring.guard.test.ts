@@ -189,13 +189,33 @@ describe("production resize handler wiring", () => {
 });
 
 it("resizes form viewports by prediction only; late DOM readings cannot enter the layout", () => {
+	// The whole shell: a DOM reading may not hide in the prediction hook next door either.
+	for (const reading of [
+		"reportPermissionFormHeight",
+		"resolvePermissionFormHeight",
+		"resizeFormHeightsRef",
+	])
+		expect(shellSource()).not.toContain(reading);
 	const source = shell();
-	expect(source).not.toContain("reportPermissionFormHeight");
-	expect(source).not.toContain("resolvePermissionFormHeight");
-	expect(source).not.toContain("resizeFormHeightsRef");
+	// getResizeInputs → the latest `predict` of usePermissionPredictions → predictInlinePermission.
 	const resize = region(source, "const getResizeInputs = useCallback(");
-	expect(resize).toContain("predictInlinePermission(");
-	expect(resize).toContain("toolCardInnerWidth(width, false)");
+	expect(resize).toMatch(
+		/predictPermissionRef\.current\(\s*perm,\s*toolCardInnerWidth\(width, false\),?\s*\)/,
+	);
+	expect(source).toContain("predictPermissionRef.current = predictPermission;");
+	expect(source).toMatch(
+		/const \{[^}]*\bpredict: predictPermission\b[^}]*\} = usePermissionPredictions\(/,
+	);
+	const hook = shellModule("usePermissionPredictions.ts");
+	expect(hook).toMatch(
+		/import\s*\{[^}]*\bpredictInlinePermission\b[^}]*\}\s*from\s*"\.\/vlist-permission-prediction"/,
+	);
+	const predict = region(hook, "const predict = useMemo(");
+	expect(region(predict, "predictInlinePermission(")).toContain("innerWidth: width,");
+	expect(hook).toMatch(/return \{[^}]*\bpredict\b[^}]*\};/);
+	expect(hook).not.toMatch(
+		/getBoundingClientRect|getComputedStyle|ResizeObserver|(?:offset|client|scroll)Height/,
+	);
 });
 
 /**

@@ -300,6 +300,28 @@ test("L1: a long blocking question scrolls to a working submit without moving th
 	expect(errors).toEqual([]);
 }, 60_000);
 
+for (const via of ["row", "bar"] as const)
+	test(`L1 exact list: late detail, history, ${via} submission and confirmed receipt`, async () => {
+		if (!page) throw new Error("no page");
+		const result = await page
+			.evaluate((via) => (window as unknown as FixtureWindow).fixture.exactQuestions(via), via)
+			.catch((error) => {
+				throw new Error([String(error), ...errors].join("\n"));
+			});
+		expect(errors).toEqual([]);
+		expect(result).toMatchObject({
+			answers: ["choice"],
+			foreign: false,
+			revealed: true,
+			retainedFocus: true,
+			virtualized: true,
+			receipt: "answered",
+			readonly: true,
+		});
+		expect(result.anchorDelta).toBeLessThanOrEqual(1);
+		expect(result.closedHeight).toBeLessThan(result.openHeight / 2);
+	}, 25_000);
+
 test("a folded Agent can submit feedback without moving the next row", async () => {
 	if (!page) throw new Error("no page");
 	const result = await page.evaluate(() =>

@@ -54,8 +54,9 @@ import { useOutlineOpener } from "../../../lib/outline-opener";
 import type { PendingPermission } from "../../../types/narrator";
 import { MESSAGE_SELECTION_IGNORE_ATTR } from "../../narrator/message/MessageSelectionCtx";
 import { type PermButton, PermButtonBar } from "../../narrator/permission/PermButtonBar";
+import type { usePermissionDecision } from "../../narrator/permission/permission-draft";
 import { usePermissionTextareaStyle } from "../../narrator/permission/permission-textarea-typography";
-import type { AttentionDecisionEvents } from "../../narrator/question/GlobalQuestionInbox";
+import { usePlanFeedbackLayout } from "../../narrator/permission/plan-form-layout";
 import { PermEnterHintCtx } from "../../narrator/tool-call/tool-call-contexts";
 import { OutlinePlanDiffModal } from "./OutlinePlanDiffModal";
 
@@ -94,11 +95,11 @@ function useDelegateOptions(narratorId: string, enabled: boolean) {
 export function OutlinePlanApproval({
 	permission,
 	readOnly,
-	attention,
+	form,
 }: {
 	permission: PendingPermission;
 	readOnly: boolean;
-	attention?: AttentionDecisionEvents;
+	form: ReturnType<typeof usePermissionDecision>;
 }) {
 	const { t } = useTranslation("narrator");
 	const submission = useMemo(
@@ -116,14 +117,15 @@ export function OutlinePlanApproval({
 	const isActive = permission.id === activePermissionId;
 	// In the transcript the feedback box paints the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
-	const [feedback, setFeedback] = useState(() => attention?.readDraft() ?? "");
+	const { feedback } = form.version;
+	usePlanFeedbackLayout(permission, feedback);
 	const [diffOpen, setDiffOpen] = useState(false);
 	const [lockOpen, setLockOpen] = useState(false);
 	const [delegate, setDelegate] = useState<string | null>(null);
 	// "Reset the context" is chosen in a dialog and goes with that dialog's decision only
 	// (review round 1 N10): closing either dialog forgets it.
 	const [compact, setCompact] = useState(false);
-	const [busy, setBusy] = useState(false);
+	const { busy } = form;
 	const [error, setError] = useState<string | null>(null);
 	const opener = useOutlineOpener();
 	const narratorId = permission.ownerNarratorId ?? "";
@@ -179,46 +181,43 @@ export function OutlinePlanApproval({
 		setCompact(false);
 	};
 
-	const decide = async (action: "return" | "draft" | "lock", withCompact = false) => {
-		if (busy || readOnly) return;
-		setBusy(true);
-		setError(null);
-		attention?.onBusyChange(true);
-		try {
-			const result = await api.decideOutlinePlan(permission.id, {
-				action,
-				...(feedback.trim() ? { feedback: feedback.trim() } : {}),
-				...(action === "lock" ? { delegate } : {}),
-				seenSeq,
-				...(action !== "return" && withCompact ? { compactAfter: true } : {}),
-			});
-			if (!result.ok) {
-				setError(t("outlinePlan.failed"));
-				return;
-			}
-			closeLock();
-			closeDiff();
-			attention?.onDecided(action === "return" ? "deny" : "allow");
-		} catch (err) {
-			if (
-				err instanceof ApiError &&
-				err.status === 409 &&
-				err.data?.code === "OUTLINE_PLAN_CHANGED"
-			) {
-				setError(t("outlinePlan.changed"));
-				closeLock();
-				if (!REMOTE_BUILD) {
-					setDiffOpen(true);
-					void diff.refetch();
+	const decide = (action: "return" | "draft" | "lock", withCompact = false) => {
+		form.run(action === "return" ? "deny" : "allow", async () => {
+			setError(null);
+			try {
+				const result = await api.decideOutlinePlan(permission.id, {
+					action,
+					...(feedback.trim() ? { feedback: feedback.trim() } : {}),
+					...(action === "lock" ? { delegate } : {}),
+					seenSeq,
+					...(action !== "return" && withCompact ? { compactAfter: true } : {}),
+				});
+				if (result?.ok !== true) {
+					setError(t("outlinePlan.failed"));
+					return;
 				}
-			} else {
-				setError(`${t("outlinePlan.failed")}: ${err instanceof Error ? err.message : String(err)}`);
+				closeLock();
+				closeDiff();
+				return result;
+			} catch (err) {
+				if (
+					err instanceof ApiError &&
+					err.status === 409 &&
+					err.data?.code === "OUTLINE_PLAN_CHANGED"
+				) {
+					setError(t("outlinePlan.changed"));
+					closeLock();
+					if (!REMOTE_BUILD) {
+						setDiffOpen(true);
+						void diff.refetch();
+					}
+				} else {
+					setError(
+						`${t("outlinePlan.failed")}: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
 			}
-		} finally {
-			setBusy(false);
-			attention?.refresh();
-			attention?.onBusyChange(false);
-		}
+		});
 	};
 
 	const openBlock = (blockId: string) => {
@@ -406,10 +405,7 @@ export function OutlinePlanApproval({
 				size="xs"
 				placeholder={t("outlinePlan.feedbackPlaceholder")}
 				value={feedback}
-				onChange={(e) => {
-					setFeedback(e.currentTarget.value);
-					attention?.writeDraft(e.currentTarget.value);
-				}}
+				onChange={(e) => form.write({ feedback: e.currentTarget.value })}
 				autosize
 				minRows={1}
 				maxRows={3}
@@ -427,6 +423,7 @@ export function OutlinePlanApproval({
 					focusIndex={isActive ? focusIndex : null}
 					setFocusIndex={isActive ? setFocusIndex : undefined}
 					buttons={buttons}
+					disabled={busy}
 					setButtonCount={isActive ? setButtonCount : noop}
 					registerActions={isActive ? registerActions : noop}
 				/>

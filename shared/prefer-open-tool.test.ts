@@ -36,6 +36,23 @@ describe("prefer-open-tool", () => {
 		expect(isPreferOpenTool({ toolName: "ExitPlanMode", status: "success" })).toBe(true);
 	});
 
+	test("an acknowledgement delivered before its full arguments keeps an addressable card", () => {
+		for (const inputJson of [{ _streamingChars: 10 }, { _truncated: true }, {}, undefined]) {
+			expect(
+				isPreferOpenTool(
+					{ toolName: "AskUserQuestion", status: "success", inputJson },
+					{ compactAuxiliaryContent: true },
+				),
+			).toBe(true);
+		}
+		expect(
+			isPreferOpenTool(
+				{ toolName: "AskUserQuestion", status: "success", inputJson: { withdraw: ["id"] } },
+				{ compactAuxiliaryContent: true },
+			),
+		).toBe(false);
+	});
+
 	test("inbox status never changes the persisted question's preferred fold", () => {
 		const tool = { toolName: "AskUserQuestion", status: "success", inputJson: { async: true } };
 		for (const questionStatus of [

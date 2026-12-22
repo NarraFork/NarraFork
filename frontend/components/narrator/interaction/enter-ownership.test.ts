@@ -11,6 +11,7 @@ import {
 	enterOwnedByTarget,
 	enterTakenFromPermission,
 	inActivePermButtonBar,
+	keepEnterAfterSubmit,
 } from "./enter-ownership";
 
 function page(html: string) {
@@ -35,6 +36,14 @@ describe("Enter's owner", () => {
 		expect(enterOwnedByTarget(doc.body, doc)).toBe(false);
 		expect(enterOwnedByTarget(null, doc)).toBe(false);
 		expect(ENTER_OWNER_SELECTOR).toContain('[role="menu"]');
+	});
+
+	test("Enter right after an answer was submitted is no shortcut's, though the page has the focus", async () => {
+		const doc = page("<p>text</p>");
+		keepEnterAfterSubmit(20);
+		expect(enterOwnedByTarget(doc.body, doc)).toBe(true);
+		await Bun.sleep(30);
+		expect(enterOwnedByTarget(doc.body, doc)).toBe(false);
 	});
 
 	test("an open modal dialog owns every Enter", () => {

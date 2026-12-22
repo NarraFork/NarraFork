@@ -19,16 +19,27 @@
  */
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
+import type { HumanAttentionItem } from "@shared/human-attention";
+import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
 import { setTypography } from "@shared/pretext-layout/typography";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import i18next from "i18next";
-import { useRef, useState } from "react";
+import { createRef, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { asyncQuestionDetailKey } from "../../../hooks/useAsyncQuestions";
+import { humanAttentionQueryKey } from "../../../hooks/useHumanAttention";
+import { api, type TreeMessage } from "../../../lib/api";
 import { confirmAuthUser, setToken } from "../../../lib/api/client";
+import { narratorsApi } from "../../../lib/api/narrators";
 import { mantineTheme } from "../../../lib/mantine-theme";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
 import commonEn from "../../../locales/en/common.json";
@@ -42,7 +53,11 @@ import settingsZh from "../../../locales/zh-CN/settings.json";
 import type { AsyncQuestion, PendingPermission } from "../../../types/narrator";
 import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
+import { RenderLodCtx } from "../lod/RenderLodCtx";
+import type { MessageListHandle } from "../message/message-list-handle";
 import { InlinePermission } from "../permission/InlinePermission";
+import { SessionAttentionPanel } from "../question/SessionAttentionPanel";
+import { SessionQuestionInbox } from "../question/SessionQuestionInbox";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import {
 	type AskUserQuestionData,
@@ -53,6 +68,7 @@ import {
 } from "./measure/measure-permission";
 import { measureSubagentCard } from "./measure/measure-subagent";
 import { measureToolCall } from "./measure/measure-tool-call";
+import { PretextExactMessageList } from "./PretextExactMessageList";
 import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPermission";
 import { RenderSubagent } from "./render/RenderSubagent";
 import { RenderToolCall } from "./render/RenderToolCall";
@@ -200,9 +216,9 @@ export async function measure(
 									) : (
 										buildPermissionNode(permission, {
 											onPermissionDecision: () => {},
-											onQuestionSubmit: () => {},
-											onQuestionReflect: () => {},
-											onQuestionDeny: () => {},
+											onQuestionSubmit: async () => ({ ok: true }),
+											onQuestionReflect: async () => ({ ok: true }),
+											onQuestionDeny: async () => ({ ok: true }),
 										})
 									)}
 								</div>
@@ -391,12 +407,8 @@ export async function asyncQuestion(
 					<QueryClientProvider client={queryClient}>
 						<div style={{ width: 720 }} data-testid="form">
 							{buildAsyncQuestionNode({
-								id: question.id,
 								question,
 								summaryOnly: view === "summary",
-								questions: [],
-								onSubmit: () => {},
-								onDismiss: () => {},
 							})}
 						</div>
 					</QueryClientProvider>
@@ -527,10 +539,11 @@ export async function submitLongQuestion() {
 	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
 	let submission = "";
 	const node = buildPermissionNode(permission, {
-		onQuestionSubmit: (id, answers) => {
+		onQuestionSubmit: async (id, answers) => {
 			submission = `${id}:${Object.values(answers).join()}`;
+			return { ok: true };
 		},
-		onQuestionDeny: () => {},
+		onQuestionDeny: async () => ({ ok: true }),
 	});
 	flushSync(() =>
 		mounted.render(
@@ -576,6 +589,370 @@ export async function submitLongQuestion() {
 	};
 }
 
+/** Mount the real low-LOD list. Only the API boundary and incoming WS frames are fixtures. */
+export async function exactQuestions(via: "row" | "bar") {
+	const { narratorWSManager } = await import("../../../lib/narrator-ws-manager");
+	const { ConfirmDialogProvider } = await import("../../common/ConfirmDialogProvider");
+	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+	const { container, mounted } = mountHost();
+	const narratorId = `exact-private-${via}`;
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+	});
+	const generation = setToken("question-list-fixture");
+	confirmAuthUser(generation, "question-reader");
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	const question: AsyncQuestion = {
+		id: "active",
+		narratorId,
+		toolCallId: "active-ledger",
+		toolUseId: "repeated",
+		status: "open",
+		origin: "agent_async",
+		createdAt: "2026-01-01T00:00:00.000Z",
+		questions: [
+			{
+				...ASK_QUESTION,
+				id: "choice",
+				multiSelect: via === "row",
+				options: [{ header: "SQLite" }, { header: "PostgreSQL" }],
+			},
+		],
+		context: "Authoritative context",
+		answerMessageId: null,
+		decidedAt: null,
+		decidedBy: null,
+	};
+	const item: HumanAttentionItem = {
+		id: `question:${question.id}`,
+		kind: "async_question",
+		source: "question",
+		requestId: question.id,
+		narratorId,
+		toolCallId: question.toolCallId,
+		toolUseId: question.toolUseId,
+		messageId: "m25",
+		createdAt: question.createdAt,
+		toolName: "AskUserQuestion",
+		narratorTitle: "Review",
+		parentNarratorId: null,
+		rootNarratorId: null,
+		blocking: false,
+		canAct: true,
+		summary: ASK_QUESTION.header,
+	};
+	function message(seq: number, ledger?: string) {
+		const text = `Message ${seq}. ${"History and progress. ".repeat(9)}`;
+		return rowWithElements(
+			{
+				id: `m${seq}`,
+				narratorId,
+				parentToolUseId: null,
+				role: ledger ? "assistant" : "user",
+				contentText: ledger ? "" : text,
+				toolCalls: [],
+				createdAt: question.createdAt,
+				seq,
+			},
+			ledger
+				? [
+						{
+							type: "tool_use",
+							name: "AskUserQuestion",
+							id: question.toolUseId,
+							tcId: ledger,
+							status: "success",
+							inputJson:
+								via === "row" && ledger === question.toolCallId
+									? { _streamingChars: 40 }
+									: { async: true, questions: question.questions },
+							outputJson: { _text: "Submitted" },
+						},
+					]
+				: [{ type: "text", text }],
+		) as TreeMessage;
+	}
+	const messages = Array.from({ length: 24 }, (_, i) => message(i));
+	messages.push(message(24, "old-ledger"), message(25, question.toolCallId));
+	const original = {
+		page: narratorsApi.getPretextDocumentPage,
+		manifest: narratorsApi.getPretextWindowManifest,
+		location: narratorsApi.getMessageLocation,
+		list: api.getAsyncQuestions,
+		detail: api.getAsyncQuestionDetail,
+		answer: api.answerAsyncQuestion,
+		attention: api.getHumanAttention,
+		attentionDetail: api.getHumanAttentionDetail,
+	};
+	const late = Promise.withResolvers<void>();
+	const submissions: string[] = [];
+	const lookups: string[] = [];
+	let detailAsked = false;
+	let published = false;
+	let current = question;
+	api.getHumanAttention = async (params) => {
+		if (params?.narratorId !== narratorId) throw new Error("Wrong inbox owner");
+		return { items: published && current.status === "open" ? [item] : [], nextCursor: null };
+	};
+	api.getHumanAttentionDetail = async (id) => {
+		if (id !== item.id) throw new Error("Wrong inbox item");
+		return { item, question: current };
+	};
+	narratorsApi.getPretextWindowManifest = async () => null;
+	narratorsApi.getMessageLocation = async (_id, messageId) => ({
+		messageId,
+		topLevelMessageId: messageId,
+		seq: Number(messageId.slice(1)),
+		messageVersion: 1,
+	});
+	narratorsApi.getPretextDocumentPage = async (_id, opts) => {
+		const rows = messages.filter(
+			(m) => opts?.afterSeq === undefined || (m.seq ?? 0) > opts.afterSeq,
+		);
+		return {
+			messages: rows,
+			minSeq: rows[0]?.seq ?? null,
+			maxSeq: rows.at(-1)?.seq ?? null,
+			hasNext: false,
+			hasPrev: false,
+			messageVersion: 1,
+		};
+	};
+	api.getAsyncQuestions = async (owner, params) => {
+		if (owner !== narratorId || !params?.toolCallIds?.length) throw new Error("Unscoped read");
+		lookups.push(...params.toolCallIds);
+		return {
+			items: params.toolCallIds.includes(question.toolCallId)
+				? [{ ...current, canAct: true, questions: [], answers: null, context: null }]
+				: [],
+			openCount: 1,
+			nextCursor: "do-not-follow",
+		};
+	};
+	api.getAsyncQuestionDetail = async (owner, id) => {
+		if (owner !== narratorId || id !== question.id) throw new Error("Wrong identity");
+		detailAsked = true;
+		await late.promise;
+		return { question: current, supplements: [], canAct: true };
+	};
+	api.answerAsyncQuestion = async (owner, id, { answers }) => {
+		if (owner !== narratorId || id !== question.id) throw new Error("Wrong decision");
+		submissions.push(...Object.keys(answers));
+		current = { ...question, status: "answered", answers };
+		return { ok: true, question: current };
+	};
+	const list = createRef<MessageListHandle>();
+	const composer = createRef<HTMLInputElement>();
+	const waitFor = async (fn: () => unknown, name: string) => {
+		for (let i = 0; i < 95; i++) {
+			if (fn()) return;
+			await nextFrame();
+		}
+		throw new Error(
+			`${name} not observed: ${lookups.join(",")} ${container.innerText.slice(-380)} ${container.querySelectorAll("[data-nf-row-key]").length} rows`,
+		);
+	};
+	const jump = async (seq: number, toolCallId?: string) =>
+		list.current?.scrollToMessageTarget({
+			domIds: [],
+			targetIds: [`m${seq}`],
+			highlightId: `m${seq}`,
+			toolCallId,
+		});
+	try {
+		flushSync(() =>
+			mounted.render(
+				<I18nextProvider i18n={instance}>
+					<MantineProvider theme={mantineTheme}>
+						<QueryClientProvider client={queryClient}>
+							<RouterContextProvider router={router}>
+								<RenderLodCtx value={{ lod: 1, interactive: true }}>
+									<ConfirmDialogProvider>
+										<div style={{ display: "flex" }}>
+											<main
+												data-narrator-panel={narratorId}
+												style={{
+													height: 580,
+													width: 380,
+													display: "flex",
+													flexDirection: "column",
+												}}
+											>
+												<div style={{ flex: 1, minHeight: 0 }}>
+													<PretextExactMessageList
+														ref={list}
+														narratorId={narratorId}
+														permCb={{
+															asyncQuestionsEnabled: true,
+															pendingPermissions: [],
+															pendingPermission: null,
+															onPermissionDecision: () => {},
+															onQuestionSubmit: async () => ({ ok: true }),
+															onQuestionReflect: async () => ({ ok: true }),
+															onQuestionDeny: async () => ({ ok: true }),
+														}}
+													/>
+												</div>
+												<SessionQuestionInbox
+													narratorId={narratorId}
+													mobile={false}
+													onLocate={(messageId, toolCallId) =>
+														void jump(Number(messageId.slice(1)), toolCallId)
+													}
+												/>
+												<input ref={composer} />
+											</main>
+											{via === "row" && (
+												<aside style={{ height: 580, width: 480 }}>
+													<SessionAttentionPanel narratorId={narratorId} />
+												</aside>
+											)}
+										</div>
+									</ConfirmDialogProvider>
+								</RenderLodCtx>
+							</RouterContextProvider>
+						</QueryClientProvider>
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		await waitFor(() => detailAsked, "late detail request");
+		const viewport = container.querySelector<HTMLElement>("[data-pretext-exact-message-list]")!;
+		const open = () => viewport.querySelector<HTMLElement>("[data-question-detail=active]");
+		const choice = () =>
+			open()?.querySelector<HTMLInputElement>("input[type=radio],input[type=checkbox]");
+		late.resolve();
+		await waitFor(choice, "visible answer");
+		if (
+			viewport.querySelectorAll("[data-question-detail]").length !== 1 ||
+			!open()?.textContent?.includes("Authoritative context")
+		)
+			throw new Error("Wrong detail");
+		const openHeight = open()!.closest<HTMLElement>("[data-nf-question-frame]")!.clientHeight;
+		if (via === "row") {
+			const header = open()!
+				.closest("[data-nf-row-key]")
+				?.querySelector<HTMLElement>("[data-nf-card-header]");
+			if (!header) throw new Error("No header");
+			flushSync(() => header.click());
+			await waitFor(() => !open(), "manual fold");
+		}
+		if (!(await jump(4))) throw new Error("Could not visit history");
+		await waitFor(
+			() => !viewport.querySelector("[data-nf-question-frame]"),
+			"virtualized question",
+		);
+		const virtualized = !open();
+		composer.current!.focus({ preventScroll: true });
+		const before = viewport.scrollTop;
+		const heightBefore = viewport.scrollHeight;
+		for (let i = 26; i < 56; i++) {
+			const m = message(i, i === 26 ? "new-ledger" : undefined);
+			messages.push(m);
+			(narratorWSManager as unknown as { _dispatch: (event: unknown) => void })._dispatch({
+				type: "message",
+				narratorId,
+				message: m,
+			});
+		}
+		published = true;
+		await queryClient.invalidateQueries({ queryKey: humanAttentionQueryKey });
+		const bar = () => container.querySelector<HTMLElement>("[data-session-questions]");
+		const option = () => bar()?.querySelector<HTMLElement>("[data-question-option]");
+		await waitFor(
+			() => viewport.scrollHeight > heightBefore + 600 && option(),
+			"live history and bar",
+		);
+		await nextFrame();
+		const retainedFocus = document.activeElement === composer.current;
+		const anchorDelta = Math.abs(viewport.scrollTop - before);
+		const foreign = await jump(24, question.toolCallId);
+		if (via === "bar") {
+			list.current!.scrollToBottom(true);
+			await waitFor(
+				() => viewport.scrollHeight - viewport.scrollTop < viewport.clientHeight + 2 && !open(),
+				"offscreen original",
+			);
+			flushSync(() => option()!.click());
+			await waitFor(() => submissions.length && !bar(), "bar decision and dismissal");
+		}
+		let revealed = via === "bar" ? await jump(25, question.toolCallId) : false;
+		if (via === "row") {
+			const more = bar()?.querySelector<HTMLButtonElement>(
+				`[aria-label="${instance.t("narrator:attentionBar.more")}"]`,
+			);
+			if (!more) throw new Error("Missing bar menu");
+			flushSync(() => more.click());
+			const originalAction = () =>
+				[...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+					node.textContent?.includes(instance.t("narrator:attentionBar.original")),
+				);
+			await waitFor(originalAction, "original action");
+			flushSync(() => originalAction()!.click());
+			await waitFor(choice, "remounted question");
+			const originalRow = open()!.closest<HTMLElement>("[data-nf-row-key]")!;
+			await waitFor(() => originalRow.getAnimations().length > 0, "highlight on original tool");
+			revealed =
+				originalRow.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom &&
+				originalRow.getBoundingClientRect().bottom > viewport.getBoundingClientRect().top;
+			flushSync(() => choice()!.click());
+			await waitFor(
+				() =>
+					bar()?.querySelector("input:checked") &&
+					container.querySelector("[data-session-attention-panel] input:checked"),
+				"shared bar and panel selection",
+			);
+			const submit = [...open()!.querySelectorAll("button")].find((b) =>
+				b.textContent?.includes(instance.t("narrator:submitAnswer")),
+			);
+			if (!submit) throw new Error("No submit");
+			flushSync(() => submit.click());
+			await waitFor(() => submissions.length, "decision");
+		}
+		const receipt = () => viewport.querySelector<HTMLElement>("[data-question-receipt]");
+		await waitFor(
+			() =>
+				receipt() &&
+				receipt()!.closest<HTMLElement>("[data-nf-question-frame]")!.clientHeight < openHeight,
+			"compact receipt",
+		);
+		const closedHeight = receipt()!.closest<HTMLElement>("[data-nf-question-frame]")!.clientHeight;
+		flushSync(() => receipt()!.querySelector("button")!.click());
+		await waitFor(
+			() => document.querySelector(".mantine-Modal-content [data-question-detail]"),
+			"receipt detail",
+		);
+		const readonly = !document.querySelector(
+			".mantine-Modal-content textarea,.mantine-Modal-content input:not(:disabled)",
+		);
+		return {
+			answers: submissions,
+			revealed,
+			foreign,
+			virtualized,
+			retainedFocus,
+			anchorDelta,
+			openHeight,
+			closedHeight,
+			receipt: receipt()?.dataset.questionReceipt,
+			readonly,
+		};
+	} finally {
+		late.resolve();
+		mounted.unmount();
+		root = null;
+		queryClient.clear();
+		narratorsApi.getPretextDocumentPage = original.page;
+		narratorsApi.getPretextWindowManifest = original.manifest;
+		narratorsApi.getMessageLocation = original.location;
+		api.getAsyncQuestions = original.list;
+		api.getAsyncQuestionDetail = original.detail;
+		api.answerAsyncQuestion = original.answer;
+		api.getHumanAttention = original.attention;
+		api.getHumanAttentionDetail = original.attentionDetail;
+	}
+}
+
 // The one-line delegation keeps an approval entry, not an embedded form.
 export async function approveDelegation() {
 	ensureTypographyCssVars();
@@ -596,8 +973,10 @@ export async function approveDelegation() {
 	};
 	const decisions: string[] = [];
 	const node = buildPermissionNode(permission, {
-		onPermissionDecision: (id, decision, feedback) =>
-			decisions.push(`${id}:${decision}:${feedback ?? ""}`),
+		onPermissionDecision: async (id, decision, feedback) => {
+			decisions.push(`${id}:${decision}:${feedback ?? ""}`);
+			return { ok: true };
+		},
 	});
 	function paint(pending: boolean) {
 		const measured = measureSubagentCard(data, 288, 1, { hasPendingPermission: pending });
@@ -686,9 +1065,10 @@ function KeyboardApprovals() {
 		const permission = pending.find((entry) => entry.id === id);
 		return permission
 			? buildPermissionNode(permission, {
-					onPermissionDecision: (requestId, decision) => {
+					onPermissionDecision: async (requestId, decision) => {
 						keyboardDecisions.push(`${requestId}:${decision}`);
 						setPending((rest) => rest.filter((entry) => entry.id !== requestId));
+						return { ok: true };
 					},
 				})
 			: undefined;
@@ -750,6 +1130,8 @@ function mountHost(): { container: HTMLElement; mounted: Root } {
 		document.body.appendChild(container);
 	}
 	root?.unmount();
+	// Even a synchronous Ask needs a confirmed principal for its shared draft.
+	confirmAuthUser(setToken("permission-textarea-fixture"), "question-reader");
 	const mounted = createRoot(container);
 	root = mounted;
 	return { container, mounted };

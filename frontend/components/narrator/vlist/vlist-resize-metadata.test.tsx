@@ -4,7 +4,9 @@ import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { parseHTML } from "linkedom";
 import { act, useMemo, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { AsyncQuestionSlot, PermissionCallbacks } from "../narrator-panel-types";
 import { shellModule } from "./guard-source";
+import { measureToolCall, type ToolCallData } from "./measure/measure-tool-call";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import {
 	type PretextLayoutBuildOptions,
@@ -85,9 +87,15 @@ interface MetadataInput {
 	editingRow: { key: string } | null;
 	openTarget: VListViewTarget | null;
 	renderLabels: VListRenderLabels;
+	/** The mounted rows, and the questions the production hook answered for them. */
+	visible: { start: number; end: number };
+	asyncQuestions: ReadonlyMap<string, AsyncQuestionSlot>;
+	questionFailures: ReadonlyMap<string, () => void>;
+	permCb: PermissionCallbacks | undefined;
 }
 interface MetadataResult {
 	semanticItems: readonly VListItem[];
+	slotHosts: readonly VListItem[];
 	semanticManifestItems: NonNullable<PretextLayoutCoordinatorSnapshot["manifest"]>["items"];
 	permissionSlotByKey: ReturnType<typeof usePermissionSlots>;
 	outlineAskSlotByKey: ReturnType<typeof useOutlineAskSlots>;
@@ -105,14 +113,16 @@ const metadataCode = `
 	const { ${Object.keys(runtime).join(", ")} } = runtime;
 	return function metadata(input, stable) {
 		const { pretextDocument, contentWidth, rowWidthsRef, measuredByKeyRef,
-			heightOverrideWidthsRef, heightOverrides, editingRow, openTarget, renderLabels } = input;
-		const { narratorId, permCb, rowToolMetaIndex, reflectionIndex,
+			heightOverrideWidthsRef, heightOverrides, editingRow, openTarget, renderLabels,
+			visible, asyncQuestions, questionFailures, permCb } = input;
+		const { narratorId, rowToolMetaIndex, reflectionIndex,
 			activeInteraction, tailMeta, selectionIndex, rowHandlers } = stable;
 		const isActive = false;
 		const enableOutlineAsk = true;
 		const dataSource = undefined;
 		${source.slice(geometryStart, geometryEnd)}
 		${declaration("outlineAskSlotByKey", "useOutlineAskSlots")}
+		${declaration("slotHosts", "useMemo")}
 		${declaration("permissionSlotByKey", "usePermissionSlots")}
 		${declaration("tracePermissionSlotsByKey", "useTracePermissionSlots")}
 		${declaration("dynamicRowKeys", "useMemo")}
@@ -122,7 +132,7 @@ const metadataCode = `
 		${declaration("sourceIdsByKey", "useMemo")}
 		${declaration("traceBindingsByKey", "useVListTraceBindings")}
 		${declaration("openTargetState", "useMemo")}
-		return { semanticItems, semanticManifestItems, permissionSlotByKey, outlineAskSlotByKey,
+		return { semanticItems, semanticManifestItems, slotHosts, permissionSlotByKey, outlineAskSlotByKey,
 			tracePermissionSlotsByKey, dynamicRowKeys, effectiveHeightOverrides,
 			toolRunFrames, specTaskLiveGate, sourceIdsByKey, traceBindingsByKey, openTargetState };
 	};
@@ -140,7 +150,6 @@ const labels = {
 function stableInputs() {
 	return {
 		narratorId: "metadata-resize",
-		permCb: undefined,
 		rowToolMetaIndex: new Map(),
 		reflectionIndex: new Map(),
 		activeInteraction: createVListInteractionState(5),
@@ -158,6 +167,9 @@ let rowWidths: MetadataInput["rowWidthsRef"]["current"];
 let measured: MetadataInput["measuredByKeyRef"]["current"];
 const widthStamps = { current: new Map<string, number>() };
 const emptyOverrides = new Map<string, number>();
+const mountedWindow = { start: 0, end: 10 };
+const noQuestions: MetadataInput["asyncQuestions"] = new Map();
+const noFailures: MetadataInput["questionFailures"] = new Map();
 
 beforeAll(() => {
 	disposeCanvas = installCanvasStub();
@@ -193,6 +205,10 @@ function Harness(props: Pick<MetadataInput, "pretextDocument"> & Partial<Metadat
 			editingRow: null,
 			openTarget: null,
 			renderLabels: labels,
+			visible: mountedWindow,
+			asyncQuestions: noQuestions,
+			questionFailures: noFailures,
+			permCb: undefined,
 			...props,
 		},
 		stable,
@@ -288,6 +304,7 @@ describe("width previews retain production semantic metadata", () => {
 			// Width validation still runs, but scans only the empty override map.
 			expect(metadataRuns).toBe(runs + frame + 1);
 			for (const name of [
+				"slotHosts",
 				"permissionSlotByKey",
 				"outlineAskSlotByKey",
 				"tracePermissionSlotsByKey",
@@ -329,6 +346,84 @@ describe("width previews retain production semantic metadata", () => {
 		expect(rowWidths.get("missing")).toBeUndefined();
 		expect(measured.get("missing")).toBeUndefined();
 		expect(reads).toBe(5);
+	});
+
+	it("hosts a mounted question from the semantic window, unchanged by width previews", async () => {
+		const { coordinator } = await fixture();
+		const baseline = complete(coordinator);
+		const data: ToolCallData = {
+			toolName: "AskUserQuestion",
+			toolUseId: "ask-use",
+			summary: "Path?",
+			status: "success",
+			category: "ask",
+		};
+		const key = "tool-ask-use";
+		const askAt = (width: number) =>
+			({
+				spec: {
+					kind: "tool-call",
+					key,
+					data: { ...data, toolDetailRef: { toolCallId: "ledger" } },
+				},
+				measured: measureToolCall(data, width, 5, { preferOpen: true, isRecent: false }),
+				contentWidth: width,
+			}) as unknown as VListItem;
+		const withAsk = (items: readonly VListItem[], width: number) =>
+			items.map((item, index) => (index === 3 ? askAt(width) : item));
+		const semantic = withAsk(baseline.items, 860);
+		const asyncQuestions = new Map<string, AsyncQuestionSlot>([
+			[
+				"ledger",
+				{
+					question: {
+						id: "question",
+						narratorId: "metadata-resize",
+						toolCallId: "ledger",
+						toolUseId: "ask-use",
+						status: "open",
+						questions: [{ id: "path", header: "Path?", options: [{ header: "A" }] }],
+						origin: "agent_async",
+						answerMessageId: null,
+						decidedBy: null,
+						decidedAt: null,
+						createdAt: "2026-08-01T00:00:00.000Z",
+					},
+				},
+			],
+		]);
+		const initial = render(
+			{ ...baseline, items: semantic, semanticItems: semantic },
+			{ asyncQuestions },
+		);
+		// Only the mounted window is searched, and its rows are the committed ones.
+		expect(initial.slotHosts).toHaveLength(10);
+		for (const [index, item] of initial.slotHosts.entries()) expect(item).toBe(semantic[index]);
+		expect([...initial.permissionSlotByKey.keys()]).toEqual([key]);
+
+		coordinator.previewWidth(420, view);
+		const snapshot = complete(coordinator);
+		const preview = { ...snapshot, items: withAsk(snapshot.items, 420), semanticItems: semantic };
+		expect(preview.items[0]).not.toBe(semantic[0]);
+		const resized = render(preview, { asyncQuestions });
+		// A preview frame must not rebuild (and so remount) the reader's open form.
+		expect(resized.slotHosts).toBe(initial.slotHosts);
+		expect(resized.permissionSlotByKey).toBe(initial.permissionSlotByKey);
+
+		// Scrolled out of the window there is no form left to own.
+		const away = render(preview, { asyncQuestions, visible: { start: 10, end: 20 } });
+		expect(away.slotHosts.map((item) => item.spec.key)).toEqual(
+			semantic.slice(10, 20).map((item) => item.spec.key),
+		);
+		expect(away.permissionSlotByKey.size).toBe(0);
+
+		// A blocking request may be anywhere in the loaded history: the whole document again.
+		const permCb = {
+			pendingPermissions: [
+				{ id: "elsewhere", toolName: "Bash", toolUseId: "other-use", inputJson: {} },
+			],
+		} as PermissionCallbacks;
+		expect(render(preview, { asyncQuestions, permCb }).slotHosts).toBe(semantic);
 	});
 
 	it("invalidates only an existing override whose row width changed", async () => {
@@ -413,6 +508,7 @@ function productionEffectBefore(marker: string): string {
 it("bounds production row caches through repeated mounts/trims and narrator switches", () => {
 	const ref = () => ({ current: new Map<string, unknown>() });
 	let closedRequests: ReadonlySet<string> = new Set(["previous-request"]);
+	let questionReceipts: ReadonlyMap<string, string> = new Map([["previous-ask", "answered"]]);
 	const state = {
 		unknownHeightReporterCacheRef: ref(),
 		togglesCacheRef: ref(),
@@ -431,6 +527,13 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		setClosedGenUiRequests(update: (previous: ReadonlySet<string>) => ReadonlySet<string>) {
 			closedRequests = update(closedRequests);
 		},
+		setQuestionReceipts(
+			update: (previous: ReadonlyMap<string, string>) => ReadonlyMap<string, string>,
+		) {
+			questionReceipts = update(questionReceipts);
+		},
+		// A jump still loading history belongs to the narrator that asked for it.
+		jumpTokenRef: { current: 4 },
 		narratorId: "next-narrator",
 	};
 	const runtime = {
@@ -475,6 +578,8 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 	state.mermaidViewMemoryRef.current.set("diagram", { mode: "actual" });
 	reset(runtime, state, []);
 	expect(closedRequests.size).toBe(0);
+	expect(questionReceipts.size).toBe(0);
+	expect(state.jumpTokenRef.current).not.toBe(4);
 	expect(state.mermaidViewMemoryRef.current.size).toBe(0);
 	expect(state.textReadingDetachedRef.current).toBe(false);
 	expect(state.loadedTopNarratorRef.current).toBeNull();
@@ -483,8 +588,12 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 });
 
 it("wires every content-only metadata consumer to semantic items rather than preview geometry", () => {
+	// Forms are searched for in the mounted window, itself a slice of the semantic items (the
+	// `slotHosts` memo below): never of the preview geometry.
+	expect(declaration("permissionSlotByKey", "usePermissionSlots")).toMatch(
+		/\brenderItems: (?:slotHosts|semanticItems),/,
+	);
 	for (const name of [
-		"permissionSlotByKey",
 		"tracePermissionSlotsByKey",
 		"compact",
 		"askInPassing",
@@ -494,7 +603,6 @@ it("wires every content-only metadata consumer to semantic items rather than pre
 			name === "compact"
 				? "useVListCompactActions"
 				: {
-						permissionSlotByKey: "usePermissionSlots",
 						tracePermissionSlotsByKey: "useTracePermissionSlots",
 						askInPassing: "useVListAskInPassing",
 						traceBindingsByKey: "useVListTraceBindings",
@@ -502,6 +610,7 @@ it("wires every content-only metadata consumer to semantic items rather than pre
 		expect(declaration(name, call ?? "")).toContain("renderItems: semanticItems");
 	}
 	for (const name of [
+		"slotHosts",
 		"truncatedExpandedToolUseIds",
 		"openTargetState",
 		"dynamicRowKeys",

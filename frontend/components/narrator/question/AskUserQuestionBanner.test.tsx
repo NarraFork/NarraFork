@@ -40,10 +40,16 @@ import { QuestionEventAction } from "../vlist/QuestionEventAction";
 import { VLIST_REGISTRY } from "../vlist/registry";
 import { renderElement, resolveRenderExtra } from "../vlist/render-registry";
 import { askDraftKey, AskUserQuestionBanner } from "./AskUserQuestionBanner";
-import { type AsyncQuestionAnswerSnapshot, AsyncQuestionDetail } from "./AsyncQuestionDetail";
+import {
+	type AsyncQuestionAnswerSnapshot,
+	AsyncQuestionDetail,
+	QuestionOutcome,
+} from "./AsyncQuestionDetail";
+import { checkQuestionResult, questionReceipt } from "./question-receipt";
+import { hasQuestionDraft, useQuestionState } from "./question-state";
+import { SessionAttentionContext } from "./session-attention-context";
 
-const { buildAsyncQuestionNode, usePermissionSlots } =
-	await import("../vlist/vlist-permission-bridge");
+const { usePermissionSlots } = await import("../vlist/vlist-permission-bridge");
 const { buildToolMetaIndex } = await import("../vlist/vlist-tool-meta");
 
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
@@ -224,16 +230,7 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		]) as unknown as NarratorMsg,
 	]);
 	const asyncQuestions = new Map([
-		[
-			deferredQuestion.toolUseId as string,
-			{
-				id: deferredQuestion.id,
-				question: deferredQuestion,
-				questions,
-				onSubmit: () => {},
-				onDismiss: () => {},
-			} satisfies AsyncQuestionSlot,
-		],
+		[deferredQuestion.toolCallId, { question: deferredQuestion } satisfies AsyncQuestionSlot],
 	]);
 	const ask = {
 		id: deferredQuestion.toolCallId,
@@ -276,7 +273,9 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		};
 		// A historical namesake must neither receive the form nor steal it from Ask.
 		await present(card({ ...wait, id: "old-wait-call" }));
-		expect(container.querySelector("[data-ask] textarea")).not.toBeNull();
+		expect(container.querySelector<HTMLTextAreaElement>("[data-ask] textarea")?.value).toBe(
+			"Keep this unfinished answer",
+		);
 		expect(container.querySelector("[data-await] textarea")).toBeNull();
 		await present(active);
 		expect(container.querySelector("[data-ask] textarea")).toBeNull();
@@ -324,26 +323,32 @@ test("async read-only detail maps colliding headers by canonical question ID", a
 
 test("async submission uses frozen IDs and preserves its draft until successful retry", async () => {
 	writeSession("ask-draft", askDraftKey("stable-call"), draft);
-	let failed = true;
 	const submissions: Record<string, string>[] = [];
-	await render(
+	const editor = (
 		<AskUserQuestionBanner
+			narratorId="n1"
 			requestId="record"
 			draftId="stable-call"
 			answerKey="id"
 			questions={questions}
 			onSubmit={async (_id, answers) => {
 				submissions.push(answers);
-				if (failed) throw new Error("submission offline");
+				if (submissions.length === 1) throw new ApiError("invalid answer", 422);
+				return { ok: true };
 			}}
-		/>,
+		/>
 	);
+	await render(editor);
 	await act(async () => button("submitAnswer").click());
 	expect(submissions).toEqual([{ notes: "Keep this unfinished answer" }]);
 	expect(readSession("ask-draft", askDraftKey("stable-call"))).not.toBeNull();
-	expect(container.textContent).toContain("submission offline");
-	failed = false;
+	await render(null);
+	await render(editor);
+	expect(container.querySelector('[data-question-result="failed"]')).not.toBeNull();
+	expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
 	await act(async () => button("submitAnswer").click());
+	expect(submissions).toHaveLength(2);
+	expect(container.querySelector('[data-question-result="success"]')).not.toBeNull();
 	expect(readSession("ask-draft", askDraftKey("stable-call"))).toBeNull();
 });
 
@@ -810,10 +815,12 @@ describe("AskUserQuestion draft identity", () => {
 		const deferred: string[] = [];
 		await render(
 			<AskUserQuestionBanner
+				narratorId={deferredQuestion.narratorId}
 				requestId={deferredQuestion.toolCallId}
 				questions={questions}
-				onDefer={(id) => {
+				onDefer={async (id) => {
 					deferred.push(id);
+					return { ok: true };
 				}}
 			/>,
 		);
@@ -861,25 +868,6 @@ describe("AskUserQuestion draft identity", () => {
 		}
 	});
 
-	test("the inline slot uses the same draft identity and submits its own async record id", async () => {
-		writeSession("ask-draft", askDraftKey(deferredQuestion.toolCallId), draft);
-		const submitted: string[] = [];
-		await render(
-			buildAsyncQuestionNode({
-				id: deferredQuestion.id,
-				draftId: deferredQuestion.toolCallId,
-				questions,
-				onSubmit: (id) => {
-					submitted.push(id);
-				},
-				onDismiss: () => {},
-			}),
-		);
-		expect(document.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
-		await act(async () => button("submitAnswer").click());
-		expect(submitted).toEqual([deferredQuestion.id]);
-	});
-
 	test("adopts a legacy async-id draft and removes it on dismissal", async () => {
 		writeSession("ask-draft", askDraftKey(deferredQuestion.id), draft);
 		const dismissed: string[] = [];
@@ -888,8 +876,11 @@ describe("AskUserQuestion draft identity", () => {
 				requestId={deferredQuestion.id}
 				draftId={deferredQuestion.toolCallId}
 				questions={questions}
-				onDeny={(id) => {
+				answerKey="id"
+				narratorId={deferredQuestion.narratorId}
+				onDeny={async (id) => {
 					dismissed.push(id);
+					return { ok: true };
 				}}
 			/>,
 		);
@@ -910,8 +901,16 @@ describe("AskUserQuestion draft identity", () => {
 				requestId={deferredQuestion.id}
 				draftId={deferredQuestion.toolCallId}
 				questions={questions}
-				onDeny={(id) => denied.push(id)}
-				onIgnore={(id) => ignored.push(id)}
+				answerKey="id"
+				narratorId={deferredQuestion.narratorId}
+				onDeny={async (id) => {
+					denied.push(id);
+					return { ok: true };
+				}}
+				onIgnore={async (id) => {
+					ignored.push(id);
+					return { ok: true };
+				}}
 				ignoreLabel="Ignore it"
 			/>,
 		);
@@ -926,7 +925,7 @@ describe("AskUserQuestion draft identity", () => {
 			<AskUserQuestionBanner
 				requestId={deferredQuestion.id}
 				questions={questions}
-				onDeny={() => {}}
+				onDeny={async () => ({ ok: true })}
 			/>,
 		);
 		expect(
@@ -965,5 +964,385 @@ describe("AskUserQuestion draft identity", () => {
 		writeSession("ask-draft", askDraftKey("legacy-request"), draft);
 		await render(<AskUserQuestionBanner requestId="legacy-request" questions={questions} />);
 		expect(document.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+	});
+});
+
+describe("shared ordinary question sessions", () => {
+	const row = attentionItem(deferredQuestion);
+	const target = { ...row, source: "question" as const, deferred: true };
+	const common = {
+		narratorId: row.narratorId,
+		requestId: row.requestId,
+		draftId: row.toolCallId,
+		deferred: true,
+		answerKey: "id" as const,
+		questions,
+	};
+	const presentation = {
+		surface: "bar" as const,
+		expanded: false,
+		setExpanded() {},
+		markEditing() {},
+		onUncertain() {},
+	};
+
+	test("bar and full form share notes, step and selections without advancing a free text step", async () => {
+		const props = {
+			...common,
+			questions: [
+				{ id: "first", header: "First?", options: [{ header: "Apple" }, { header: "Pear" }] },
+				{ id: "second", header: "Second?", options: [] },
+			],
+		};
+		let current!: ReturnType<typeof useQuestionState>;
+		function Probe() {
+			current = useQuestionState(target);
+			return null;
+		}
+		const submissions: unknown[] = [];
+		const onSubmit = async (...args: unknown[]) => {
+			submissions.push(args);
+			return { ok: true };
+		};
+		const editor = (
+			<>
+				<Probe />
+				<SessionAttentionContext.Provider value={presentation}>
+					<AskUserQuestionBanner {...props} inbox onSubmit={onSubmit} />
+				</SessionAttentionContext.Provider>
+				<div data-full>
+					<AskUserQuestionBanner {...props} onSubmit={onSubmit} />
+				</div>
+			</>
+		);
+		await render(editor);
+		await act(async () => button("Apple").click());
+		expect(current.state.draft.currentId).toBe("second");
+		expect(current.state.draft.selections.first).toBe("Apple");
+		expect(submissions).toHaveLength(0);
+		await act(async () =>
+			current.session?.edit({
+				...current.state.draft,
+				customInputs: { second: "Memo" },
+				notes: { second: "More" },
+			}),
+		);
+		expect(container.querySelector<HTMLTextAreaElement>("[data-question-custom]")?.value).toBe(
+			"Memo",
+		);
+		await render(null);
+		await render(editor);
+		expect(current.state.draft).toMatchObject({
+			currentId: "second",
+			customInputs: { second: "Memo" },
+			notes: { second: "More" },
+		});
+		expect(container.querySelector<HTMLTextAreaElement>("[data-question-note]")?.defaultValue).toBe(
+			"More",
+		);
+		expect(
+			[...container.querySelectorAll("[data-full] textarea")].map(
+				(n) => (n as HTMLTextAreaElement).value,
+			),
+		).toEqual(["", "Memo", "More"]);
+		expect(hasQuestionDraft(row, qc)).toBe(true);
+		await act(async () =>
+			container.querySelector<HTMLButtonElement>("[data-question-submit]")?.click(),
+		);
+		expect(submissions).toEqual([
+			[row.requestId, { first: "Apple", second: "Memo" }, { second: { notes: "More" } }],
+		]);
+		expect(hasQuestionDraft(row, qc)).toBe(false);
+	});
+
+	test("an empty permission response never confirms a submission, even for an unscoped legacy prompt", async () => {
+		const approve = spyOn(api, "approvePermission").mockResolvedValue(undefined);
+		const detail = spyOn(api, "getHumanAttentionDetail").mockRejectedValue(
+			new TypeError("offline"),
+		);
+		try {
+			for (const narratorId of ["n1", undefined]) {
+				const requestId = narratorId ? "scoped" : "legacy";
+				writeSession("ask-draft", askDraftKey(requestId), draft);
+				await render(
+					<AskUserQuestionBanner
+						narratorId={narratorId}
+						requestId={requestId}
+						questions={questions}
+						onSubmit={(id, answers) => api.approvePermission(id, { answers })}
+					/>,
+				);
+				await act(async () => button("submitAnswer").click());
+				expect(container.querySelector('[data-question-result="unknown"]')).not.toBeNull();
+				expect(readSession("ask-draft", askDraftKey(requestId))).toBe(draft);
+				expect(detail).toHaveBeenCalledWith(`permission:${requestId}`);
+			}
+			expect(approve).toHaveBeenCalledTimes(2);
+		} finally {
+			approve.mockRestore();
+			detail.mockRestore();
+		}
+	});
+
+	test("one lock survives simultaneous clicks and recycling, manual verification never replays the POST", async () => {
+		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
+		let reject!: (reason: unknown) => void;
+		let submissions = 0;
+		const onSubmit = () => {
+			submissions++;
+			return new Promise<never>((_, fail) => {
+				reject = fail;
+			});
+		};
+		const detail = spyOn(api, "getAsyncQuestionDetail").mockRejectedValue(new TypeError("offline"));
+		const editor = (
+			<>
+				<AskUserQuestionBanner {...common} inbox onSubmit={onSubmit} />
+				<AskUserQuestionBanner {...common} onSubmit={onSubmit} />
+			</>
+		);
+		try {
+			await render(editor);
+			const buttons = [...container.querySelectorAll("button")].filter(
+				(b) => b.textContent === "submitAnswer",
+			);
+			expect(buttons).toHaveLength(2);
+			await act(async () => {
+				for (const node of buttons) node.click();
+			});
+			expect(submissions).toBe(1);
+			await render(null);
+			await render(editor);
+			expect(
+				[...container.querySelectorAll("textarea")].every((n) => n.hasAttribute("disabled")),
+			).toBe(true);
+			await act(async () => reject(new TypeError("no receipt")));
+			expect(detail).toHaveBeenCalledTimes(1);
+			expect(container.querySelectorAll('[data-question-result="unknown"]')).toHaveLength(2);
+			expect(hasQuestionDraft(row, qc)).toBe(true);
+			detail.mockResolvedValue({
+				question: {
+					...deferredQuestion,
+					status: "answered",
+					decidedBy: "owner",
+					answers: { notes: "Keep this unfinished answer" },
+				},
+				canAct: true,
+				supplements: [],
+			});
+			await act(async () => button("questionCheckResult").click());
+			expect(submissions).toBe(1);
+			expect(detail).toHaveBeenCalledTimes(2);
+			expect(container.querySelectorAll('[data-question-result="success"]')).toHaveLength(2);
+			expect(hasQuestionDraft(row, qc)).toBe(false);
+		} finally {
+			detail.mockRestore();
+		}
+	});
+
+	test("a conflicting decision preserves only the authorized user's draft, not the other answer", async () => {
+		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
+		const detail = spyOn(api, "getAsyncQuestionDetail").mockResolvedValue({
+			question: {
+				...deferredQuestion,
+				status: "answered",
+				decidedBy: "other",
+				answers: { notes: "another answer" },
+			},
+			canAct: true,
+			supplements: [],
+		});
+		try {
+			await render(
+				<AskUserQuestionBanner
+					{...common}
+					onSubmit={() => {
+						throw new ApiError("stale", 409);
+					}}
+				/>,
+			);
+			await act(async () => button("submitAnswer").click());
+			expect(container.querySelector('[data-question-result="closed"]')).not.toBeNull();
+			expect(container.querySelector("textarea")).toBeNull();
+			await render(<QuestionOutcome item={row} />);
+			await waitForDom(
+				() => !!container.querySelector("[data-question-retained-draft]"),
+				"authorized draft",
+			);
+			expect(container.textContent).toContain("Keep this unfinished answer");
+			expect(container.textContent).not.toContain("another answer");
+			detail.mockResolvedValue({
+				question: { ...deferredQuestion, status: "withdrawn" },
+				canAct: false,
+				supplements: [],
+			});
+			await act(async () => {
+				await qc.invalidateQueries({ queryKey: ["async-question-detail"] });
+			});
+			await waitForDom(
+				() => !container.querySelector("[data-question-retained-draft]"),
+				"access revoked",
+			);
+			expect(container.textContent).not.toContain("Keep this unfinished answer");
+		} finally {
+			detail.mockRestore();
+		}
+	});
+
+	test("owner, source, row, version, workspace and a new login all isolate edits and stale receipts", async () => {
+		const contextKey = ["workspaceContext", row.narratorId];
+		qc.setQueryData(contextKey, { deviceId: "a", contextKey: "one", revision: 1 });
+		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
+		let finish!: () => void;
+		let settled = 0;
+		const editor = (
+			<AskUserQuestionBanner
+				{...common}
+				onSubmit={() =>
+					new Promise((resolve) => {
+						finish = () => resolve({ ok: true });
+					})
+				}
+				onSettled={() => settled++}
+			/>
+		);
+		await render(editor);
+		for (const overrides of [
+			{ narratorId: "other" },
+			{ requestId: "other" },
+			{ toolCallId: "other" },
+			{ source: "permission" as const },
+			{ assignmentVersion: 2 },
+		]) {
+			expect(hasQuestionDraft({ ...row, ...overrides }, qc)).toBe(false);
+		}
+		await act(async () => button("submitAnswer").click());
+		await act(async () => {
+			qc.setQueryData(contextKey, { deviceId: "b", contextKey: "two", revision: 2 });
+		});
+		expect(container.querySelector("textarea")?.value).toBe("");
+		await act(async () => finish());
+		expect(settled).toBe(0);
+		await act(async () => confirmAuthUser(setToken("rotated"), "owner"));
+		expect(container.querySelector("textarea")?.value).toBe("");
+		expect(hasQuestionDraft(row, qc)).toBe(false);
+	});
+
+	test("a deferred question mounted by WS before the POST receipt inherits the original draft", async () => {
+		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
+		let finish!: () => void;
+		const blocking = (
+			<AskUserQuestionBanner
+				narratorId={row.narratorId}
+				requestId={row.toolCallId}
+				questions={questions}
+				onDefer={() =>
+					new Promise((resolve) => {
+						finish = () => resolve({ ok: true });
+					})
+				}
+			/>
+		);
+		await render(blocking);
+		await act(async () => button("deferQuestion").click());
+		await render(<AskUserQuestionBanner {...common} />);
+		expect(container.querySelector("textarea")?.value).toBe("");
+		await act(async () => finish());
+		expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+		expect(hasQuestionDraft(row, qc)).toBe(true);
+	});
+
+	test("a transcript answer pins and advances the same decision in a mounted inbox only once", async () => {
+		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
+		const events: unknown[] = [];
+		await render(
+			<>
+				<AskUserQuestionBanner {...common} onSubmit={async () => ({ ok: true })} />
+				<AskUserQuestionBanner
+					{...common}
+					inbox
+					onBusyChange={(value) => events.push(value)}
+					onSettled={(result, attempt, origin) => events.push([result, attempt.kind, origin])}
+				/>
+			</>,
+		);
+		await act(async () => button("submitAnswer").click());
+		expect(events).toEqual([true, ["success", "answer", false], false]);
+	});
+
+	test("another person's follow-up leaves ours editable, also past the first page of events", async () => {
+		const latest = {
+			...deferredQuestion,
+			status: "answered" as const,
+			answerMessageId: "event-6",
+		};
+		const event = (id: string, actor: string, text: string) => ({
+			messageId: id,
+			kind: "supplement" as const,
+			actor,
+			text,
+			createdAt: "2026-01-02",
+		});
+		const attempt = { kind: "supplement" as const, text: "mine", answerMessageId: "event-1" };
+		const supplementTarget = { ...target, deferred: false, supplement: true };
+		for (const [actor, text, expected] of [
+			["other", "theirs", "failed"],
+			["owner", "mine", "success"],
+		] as const) {
+			const detail = spyOn(api, "getAsyncQuestionDetail").mockImplementation(
+				async (_owner, _id, cursor) => ({
+					question: latest,
+					canAct: true,
+					supplements: cursor ? [event("event-6", actor, text)] : [event("event-1", "other", "a")],
+					nextCursor: cursor ? null : "5",
+				}),
+			);
+			try {
+				expect(await checkQuestionResult(supplementTarget, attempt, "owner")).toBe(expected);
+				expect(detail).toHaveBeenCalledTimes(2);
+			} finally {
+				detail.mockRestore();
+			}
+		}
+	});
+
+	test("a gate hidden by its own reflection is not a lost right", async () => {
+		const detail = spyOn(api, "getHumanAttentionDetail").mockRejectedValue(
+			new ApiError("not found", 404),
+		);
+		try {
+			const gate = { ...target, source: "permission" as const, deferred: false };
+			expect(await checkQuestionResult(gate, { kind: "reflect" }, "owner")).toBe("unknown");
+			expect(await checkQuestionResult(gate, { kind: "deny" }, "owner")).toBe("revoked");
+		} finally {
+			detail.mockRestore();
+		}
+	});
+
+	test("recovery compares all frozen answers and notes, not just the actor", () => {
+		const attempt = {
+			kind: "answer" as const,
+			answers: { a: "A", b: "B" },
+			annotations: { b: { notes: "exact" } },
+		};
+		const question = {
+			...deferredQuestion,
+			status: "answered" as const,
+			decidedBy: "owner",
+			answers: { b: "B", a: "A" },
+			annotations: attempt.annotations,
+		};
+		const receipt = (patch: Partial<AsyncQuestion>) =>
+			questionReceipt(target, attempt, "owner", {
+				question: { ...question, ...patch },
+				canAct: true,
+				supplements: [],
+			});
+		expect(receipt({})).toBe("success");
+		expect(receipt({ toolCallId: "old" })).toBe("revoked");
+		expect(receipt({ status: "open" })).toBe("failed");
+		expect(receipt({ status: "withdrawn" })).toBe("closed");
+		expect(receipt({ answers: { a: "A" } })).toBe("closed");
+		expect(receipt({ annotations: { b: { notes: "changed" } } })).toBe("closed");
 	});
 });

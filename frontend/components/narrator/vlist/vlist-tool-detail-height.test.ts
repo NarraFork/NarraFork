@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { applyPlanTreeAction, DEFAULT_PLAN_TREE_VIEW } from "@shared/outline-plan-tree";
+import type { VListItem } from "@shared/pretext-layout/layout-pipeline";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { withCommittedToolFrames } from "./committed-tool-frame";
 import type { MeasuredCommunicationBubble } from "./measure/measure-communication-bubble";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { type MeasuredToolCall, resolveDetailCap } from "./measure/measure-tool-call";
@@ -326,7 +329,7 @@ for (const nested of [false, true]) {
 	});
 }
 
-it("uses the same plan box across windows and keeps the next committed row stationary", () => {
+it("an explicitly loaded short plan fits its contents and moves the following row by exactly the reclaimed height", () => {
 	const plan = "# Short plan\n\nKeep this exact ending.";
 	const options = {
 		layoutRevision: "v1",
@@ -371,18 +374,83 @@ it("uses the same plan box across windows and keeps the next committed row stati
 		const index = before.items.findIndex((item) => item.spec.kind === "tool-call");
 		expect(index).toBeGreaterThanOrEqual(0);
 		expect(after.items.length).toBeGreaterThan(index + 1);
-		expect(after.index.itemStarts).toEqual(before.index.itemStarts);
-		expect(after.index.itemEnds).toEqual(before.index.itemEnds);
+		const initial = before.items[index].measured as MeasuredToolCall;
+		expect(initial.detail?.sections.at(-1)?.bodyHeight).toBe(resolveDetailCap("plan"));
+		expect(after.index.itemStarts[index]).toBe(before.index.itemStarts[index]);
 		const card = after.items[index].measured as MeasuredToolCall;
 		heights.add(card.height);
 		const body = card.detail?.sections.at(-1)?.measuredBody;
-		expect(body?.height).toBe(resolveDetailCap("plan", viewportHeight));
+		expect(body?.height).toBeLessThan(resolveDetailCap("plan"));
+		expect(card.height).toBeLessThan(initial.height);
+		expect(before.index.itemStarts[index + 1] - after.index.itemStarts[index + 1]).toBe(
+			initial.height - card.height,
+		);
+		expect(after.index.itemStarts[index + 1] - after.index.itemEnds[index]).toBe(
+			before.index.itemStarts[index + 1] - before.index.itemEnds[index],
+		);
 		expect(body?.sourceText).toBe(plan);
 		expect(body?.textTruncated).toBeUndefined();
 	}
 	expect(heights.size).toBe(1);
 });
 
+it("folds a committed outline with a clipped sibling without carrying its old viewport", () => {
+	const plan =
+		"- [ ] Root\n  - [ ] Phase\n    - [ ] Step\n      - Detail one\n      - Detail two\n      - Detail three";
+	const input = { mode: "outline", plan, note: cut("note") };
+	const item = call("ExitPlanMode", input);
+	const expanded = applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" });
+	function frame(open: boolean, prior?: VListItem) {
+		const [spec] = adaptSegment(
+			{ kind: "tool-run", items: [item], sourceMessages: [] },
+			{
+				lod: 5,
+				viewportHeight,
+				resolveToolCategory: () => "plan",
+				isExpanded: () => true,
+				planTreeView: () => (open ? expanded : DEFAULT_PLAN_TREE_VIEW),
+			},
+		);
+		const measure = withCommittedToolFrames(measureElementCached, () => prior);
+		const measured = measure(
+			spec.kind,
+			spec.data,
+			600,
+			5,
+			spec.opts,
+			spec.key,
+			"same-window",
+		) as MeasuredToolCall;
+		expect(measured.detail?.sections[0]?.measuredBody.model.kind).toBe("plan-tree");
+		expect(measured.detail?.retained).toBeUndefined();
+		expect(measured.detail?.scrollable).toBeUndefined();
+		expect(spec.data).toMatchObject({
+			truncatedLeafCount: 1,
+			toolDetailRef: { messageId: "m", toolCallId: "row-ExitPlanMode" },
+		});
+		return { spec, measured, contentWidth: 600 };
+	}
+	const initial = frame(false);
+	const opened = frame(true, initial);
+	expect(opened.measured.height).toBeGreaterThan(initial.measured.height);
+	expect(frame(false, opened).measured.height).toBe(initial.measured.height);
+});
+
+it("a clipped sibling or tool receipt never reserves another viewport for a complete plan", () => {
+	const plan = "# Plan\n\nShort.";
+	const full = measure(call("ExitPlanMode", { plan }), "plan");
+	for (const item of [
+		call("ExitPlanMode", { plan, note: cut("note") }),
+		call("ExitPlanMode", { plan }, { _metadata: { debug: cut("debug") } }),
+	]) {
+		const { card, height } = measure(item, "plan");
+		expect(height).toBe(full.height);
+		expect((card as MeasuredToolCall).detail?.disclosureTop).toBeUndefined();
+		expect(
+			(card as MeasuredToolCall).detail?.sections[0]?.measuredBody.textTruncated,
+		).toBeUndefined();
+	}
+});
 it("keeps a missing message field addressable without presenting an empty preview as complete", () => {
 	const item = call("Send", { id: "peer", _omitted: cut("") });
 	const before = measure(item, "send");

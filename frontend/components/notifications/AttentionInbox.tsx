@@ -6,6 +6,7 @@ import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { useTranslation } from "react-i18next";
 import {
 	humanAttentionListKey,
+	isAttentionIncomplete,
 	loadedHumanAttentionItems,
 	useHumanAttention,
 } from "../../hooks/useHumanAttention";
@@ -108,7 +109,8 @@ export default function AttentionInbox({ onClose, active, backRef, tools }: Prop
 	const busy = !!id && sending?.id === id;
 	const pendingForm = busy ? sending.form : undefined;
 	const card = current ?? pendingForm;
-	const partial = query.hasNextPage || query.isError;
+	const incomplete = isAttentionIncomplete(query.data?.pages);
+	const partial = query.hasNextPage || query.isError || incomplete;
 	const selected = projects.find((project) => project.key === round?.project);
 
 	function back() {
@@ -274,6 +276,19 @@ export default function AttentionInbox({ onClose, active, backRef, tools }: Prop
 								/>
 							);
 						})}
+						{incomplete && !query.isError && (
+							<Group gap="xs" role="status">
+								<Text size="sm">{n("humanAttentionIncomplete")}</Text>
+								<Button
+									variant="default"
+									size="compact-sm"
+									loading={query.isFetching}
+									onClick={() => void query.refetch()}
+								>
+									{n("humanAttentionRetry")}
+								</Button>
+							</Group>
+						)}
 						{query.hasNextPage && (
 							<Button
 								variant="default"

@@ -24,6 +24,7 @@ import i18next from "i18next";
 import { type ReactNode, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import { mantineTheme } from "../../../lib/mantine-theme";
 import { OutlineOpenerProvider } from "../../../lib/outline-opener";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
 import enChat from "../../../locales/en/chat.json";
@@ -41,6 +42,7 @@ import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { PlanFormLayoutContext } from "../permission/plan-form-layout";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { getCategory, getCategoryColor, getSummary } from "../tool-call/tool-display";
 import { toolCardInnerWidth } from "./measure/measure-tool-call";
@@ -48,6 +50,7 @@ import { FORMAT_EN, FORMAT_ZH, LEGACY } from "./outline-plan-tree.browser-plans"
 import { VLIST_REGISTRY } from "./registry";
 import { renderElement, resolveRenderExtra } from "./render-registry";
 import { type AdapterContext, type AdapterSegment, adaptSegments } from "./segment-adapter";
+import { usePermissionPredictions } from "./usePermissionPredictions";
 import { useVListLabels } from "./useVListLabels";
 import {
 	applyVListPlanTreeAction,
@@ -55,7 +58,6 @@ import {
 	resolvePlanTreeViewRow,
 } from "./vlist-interaction-state";
 import { buildPermissionNode } from "./vlist-permission-bridge";
-import { predictInlinePermission } from "./vlist-permission-prediction";
 
 const i18n = i18next.createInstance();
 await i18n.use(initReactI18next).init({
@@ -75,6 +77,11 @@ export function ready(): boolean {
 	return true;
 }
 
+/** A settings change in the same mounted list (not a new permission or a new fixture). */
+export function retype(fontScalePercent: number, letterSpacingPercent: number) {
+	setTypography({ fontScalePercent, letterSpacingPercent });
+}
+
 // ── The plans ──
 
 export const PLANS = {
@@ -89,6 +96,9 @@ export interface FixtureOptions {
 	 * format plan in the inbox's DOM tree; `before`: the old markdown body.
 	 */
 	scene: "format" | "legacy" | "inbox" | "inbox-legacy" | "before";
+	/** Use a short ordinary Markdown plan instead of a full tree. */
+	short?: boolean;
+	reflect?: boolean;
 	lang?: "zh-CN" | "en";
 	width: number;
 	scheme: "light" | "dark";
@@ -108,6 +118,7 @@ export interface FixtureOptions {
 const TOOL_USE = "toolu_plan_readability";
 
 function planText(options: FixtureOptions): string {
+	if (options.short) return "# Plan\n\nRun tests.";
 	if (options.scene === "legacy" || options.scene === "before" || options.scene === "inbox-legacy")
 		return PLANS.legacy;
 	return options.lang === "en" ? PLANS.formatEn : PLANS.formatZh;
@@ -141,6 +152,7 @@ function messages(options: FixtureOptions): NarratorMsg[] {
 		rowWithElements(
 			{
 				id: "a-plan",
+				seq: 1,
 				narratorId: "n1",
 				parentToolUseId: null,
 				role: "assistant",
@@ -167,10 +179,11 @@ function messages(options: FixtureOptions): NarratorMsg[] {
 
 function permissionOf(options: FixtureOptions): PendingPermission {
 	return {
-		id: "plan-request",
+		id: `plan-request-${options.scene}-${options.width}-${options.lang ?? "zh-CN"}`,
 		toolName: "ExitPlanMode",
 		toolUseId: TOOL_USE,
 		ownerNarratorId: "n1",
+		planReflectionAvailable: options.reflect,
 		inputJson: planInput(options),
 	} as unknown as PendingPermission;
 }
@@ -263,20 +276,36 @@ function InboxScene({ options }: { options: FixtureOptions }) {
 function Scene({ options }: { options: FixtureOptions }) {
 	const { adapterLabels, renderLabels } = useVListLabels();
 	const [interaction, setInteraction] = useState(() => createVListInteractionState(5));
-	const permission = options.approval ? permissionOf(options) : null;
-	const prediction = useMemo(() => {
-		if (!permission) return undefined;
-		return predictInlinePermission(permission as never, {
-			innerWidth: toolCardInnerWidth(options.width, false),
-			canDecide: true,
+	const pending = useMemo(() => (options.approval ? [permissionOf(options)] : []), [options]);
+	const permission = pending[0];
+	const labels = useMemo(
+		() => ({
 			planButtonLabels: [
 				i18n.t("outlinePlan.draft"),
 				i18n.t("outlinePlan.lock"),
 				i18n.t("outlinePlan.return"),
 			],
 			planFeedbackPlaceholder: i18n.t("outlinePlan.feedbackPlaceholder"),
-		});
-	}, [permission, options.width]);
+			feedbackPlaceholder: i18n.t("feedbackPlaceholder"),
+			filePlanLabels: {
+				execute: i18n.t("planExecute"),
+				reset: i18n.t("acceptAndResetContext"),
+				edit: i18n.t("planEdit"),
+				done: i18n.t("planEditDone"),
+				resetEdit: i18n.t("planEditReset"),
+				reflect: i18n.t("planReflect"),
+				deny: i18n.t("common:deny"),
+				revise: i18n.t("planRevise"),
+			},
+		}),
+		[],
+	);
+	const { planFormLayout, predict } = usePermissionPredictions(
+		pending,
+		toolCardInnerWidth(options.width, false),
+		labels,
+	);
+	const prediction = permission ? predict(permission) : undefined;
 	const ctx: AdapterContext = {
 		lod: 5,
 		labels: adapterLabels,
@@ -328,7 +357,11 @@ function Scene({ options }: { options: FixtureOptions }) {
 				if (spec.kind === "tool-call") {
 					extra.labels = renderLabels.toolCall;
 					if (permission) {
-						extra.permissionSlot = buildPermissionNode(permission, {});
+						extra.permissionSlot = (
+							<PlanFormLayoutContext value={planFormLayout}>
+								{buildPermissionNode(permission, { onPlanReflect: () => {} })}
+							</PlanFormLayoutContext>
+						);
 					}
 				}
 				return (
@@ -352,6 +385,70 @@ function Scene({ options }: { options: FixtureOptions }) {
 	);
 }
 
+/** The actual list, including the coordinator's synchronous type invalidation and scroll anchor. */
+export async function renderList() {
+	const { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } =
+		await import("@tanstack/react-router");
+	const { ConfirmDialogProvider } = await import("../../common/ConfirmDialogProvider");
+	const { RenderLodCtx } = await import("../lod/RenderLodCtx");
+	const { PretextExactMessageList } = await import("./PretextExactMessageList");
+	const options = {
+		scene: "before",
+		width: 720,
+		short: true,
+		lang: "en",
+		approval: true,
+		scheme: "light",
+	} as const;
+	const permission = permissionOf(options);
+	const rows = messages(options);
+	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+	root?.unmount();
+	await i18n.changeLanguage("en");
+	setTypography({});
+	root = createRoot(document.getElementById("root") as HTMLElement);
+	root.render(
+		<I18nextProvider i18n={i18n}>
+			<QueryClientProvider client={queryClient}>
+				<MantineProvider theme={mantineTheme} forceColorScheme="light">
+					<RouterContextProvider router={router}>
+						<RenderLodCtx value={{ lod: 5, interactive: true }}>
+							<ConfirmDialogProvider>
+								<KeyboardHost permissionId={permission.id}>
+									<main style={{ width: 720, height: 210 }}>
+										<PretextExactMessageList
+											narratorId="n1"
+											dataSource={{
+												subscribeMessages: () => () => {},
+												fetchPage: async () => ({
+													messages: rows,
+													minSeq: 1,
+													maxSeq: 1,
+													hasPrev: false,
+													hasNext: false,
+													messageVersion: 1,
+												}),
+											}}
+											permCb={{
+												pendingPermission: permission,
+												pendingPermissions: [permission],
+												onPermissionDecision: () => {},
+												onQuestionSubmit: async () => ({ ok: true }),
+												onQuestionReflect: async () => ({ ok: true }),
+												onQuestionDeny: async () => ({ ok: true }),
+											}}
+										/>
+									</main>
+								</KeyboardHost>
+							</ConfirmDialogProvider>
+						</RenderLodCtx>
+					</RouterContextProvider>
+				</MantineProvider>
+			</QueryClientProvider>
+		</I18nextProvider>,
+	);
+}
+
 /** Render a scene; resolves once it is committed and painted. */
 export async function render(options: FixtureOptions): Promise<void> {
 	ensureTypographyCssVars();
@@ -367,7 +464,7 @@ export async function render(options: FixtureOptions): Promise<void> {
 	root.render(
 		<I18nextProvider i18n={i18n}>
 			<QueryClientProvider client={queryClient}>
-				<MantineProvider forceColorScheme={options.scheme}>
+				<MantineProvider theme={mantineTheme} forceColorScheme={options.scheme}>
 					<ImageViewerProvider>
 						<OutlineOpenerProvider value={{ open: () => true }}>
 							{options.scene === "inbox" || options.scene === "inbox-legacy" ? (
@@ -427,11 +524,13 @@ export async function afterCommit(before: number): Promise<void> {
 	await settled(before);
 }
 
-/** Wait until the card's measured height has stopped moving (a reported form height). */
+/** Wait until the card's arithmetic height and the form's painted height agree across frames. */
 export async function steady(): Promise<void> {
 	let last = "";
 	for (let frame = 0; frame < 30; frame++) {
-		const now = [...document.querySelectorAll<HTMLElement>("[data-card]")]
+		const now = [
+			...document.querySelectorAll<HTMLElement>("[data-card], [data-nf-permission-form]"),
+		]
 			.map(
 				(card) =>
 					`${card.dataset.measured}:${card.firstElementChild?.getBoundingClientRect().height}`,

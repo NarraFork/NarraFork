@@ -43,13 +43,27 @@ import {
 	QUESTION_NOTE_MAX_BYTES,
 	QUESTION_RECEIPT_MAX_BYTES,
 	QUESTION_SNAPSHOT_MAX_BYTES,
+	QUESTION_TOOL_CALL_BATCH_LIMIT,
 	type QuestionFilter,
 	type QuestionResolution,
 } from "@shared/question-protocol";
 import type { SideCarAsyncQuestionAnswer, SideCarBody } from "@shared/sidecar-body";
-import { and, desc, eq, getTableColumns, inArray, lt, or, sql, type SQLWrapper } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	exists,
+	getTableColumns,
+	inArray,
+	isNull,
+	lt,
+	or,
+	sql,
+	type SQLWrapper,
+} from "drizzle-orm";
 import { db } from "../db";
 import {
+	narratorMessageRefs,
 	narratorMessages,
 	narratorQuestionEvents,
 	narratorQuestions,
@@ -261,13 +275,20 @@ const awaitedQuestions = hotSafe(
 	() => new Map<string, number>(),
 );
 
+/** Reverse lookup for one session's attention page, not a copy of the question data. */
+const awaitedByNarrator = hotSafe(
+	"narrafork:awaitedQuestionsByNarrator",
+	() => new Map<string, Set<string>>(),
+);
+
 /** True while at least one `Await` call is blocked on this question. */
 export function isAsyncQuestionAwaited(questionId: string): boolean {
 	return (awaitedQuestions.get(questionId) ?? 0) > 0;
 }
 
 /** All awaited question ids, for list / inbox projections. */
-export function listAwaitedAsyncQuestionIds(): string[] {
+export function listAwaitedAsyncQuestionIds(narratorId?: string): string[] {
+	if (narratorId !== undefined) return [...(awaitedByNarrator.get(narratorId) ?? [])];
 	return [...awaitedQuestions.keys()];
 }
 
@@ -957,6 +978,98 @@ export async function listQuestionEvents(
 		})),
 		nextCursor: rows.length > limit && last ? String(last.cursor) : null,
 	};
+}
+
+/** Virtual rows need only the frozen headers. Missing legacy summaries never trigger a snapshot read. */
+function questionHeaders(summary: string | null): { id: string; header: string }[] {
+	if (!summary) return [];
+	try {
+		const questions = JSON.parse(summary);
+		if (!Array.isArray(questions)) return [];
+		return questions
+			.slice(0, 4)
+			.flatMap((q) =>
+				typeof q?.id === "string" && typeof q.header === "string"
+					? [{ id: q.id, header: q.header.slice(0, 120) }]
+					: [],
+			);
+	} catch {
+		return [];
+	}
+}
+
+/** A single read-authorized session, addressed by real ledger PKs, not provider tool-use ids. */
+export async function listQuestionSummariesByToolCalls(
+	args: NarratorSurfaceReadBudget & {
+		narratorId: string;
+		toolCallIds: string[];
+		canAct: boolean;
+	},
+) {
+	const limit = args.toolCallIds.length;
+	if (!limit || limit > QUESTION_TOOL_CALL_BATCH_LIMIT)
+		throw new RangeError("Invalid question tool call batch size");
+	// Keep the session predicate inside the correlated probe. Otherwise SQLite can prefer
+	// scanning (narrator_id, status) over the unique question-by-tool index for a batch.
+	const visibleCall = db
+		.select({ one: sql`1` })
+		.from(narratorToolCalls)
+		.innerJoin(
+			narratorMessageRefs,
+			and(
+				eq(narratorMessageRefs.narratorId, narratorToolCalls.narratorId),
+				eq(narratorMessageRefs.messageId, narratorToolCalls.messageId),
+			),
+		)
+		.where(
+			and(
+				eq(narratorToolCalls.id, narratorQuestions.toolCallId),
+				eq(narratorToolCalls.narratorId, args.narratorId),
+				eq(narratorToolCalls.narratorId, narratorQuestions.narratorId),
+				eq(narratorToolCalls.toolUseId, narratorQuestions.toolUseId),
+				eq(narratorToolCalls.toolName, "AskUserQuestion"),
+				isNull(narratorToolCalls.executionOriginToolCallId),
+				eq(narratorToolCalls.isFileHistoryCheckpoint, false),
+				eq(narratorToolCalls.isInternal, false),
+			),
+		)
+		.limit(1);
+	const rows = await readQuery(
+		db
+			.select({
+				id: narratorQuestions.id,
+				narratorId: narratorQuestions.narratorId,
+				toolCallId: narratorQuestions.toolCallId,
+				toolUseId: narratorQuestions.toolUseId,
+				origin: narratorQuestions.origin,
+				status: narratorQuestions.status,
+				createdAt: narratorQuestions.createdAt,
+				answerMessageId: narratorQuestions.answerMessageId,
+				decidedAt: narratorQuestions.decidedAt,
+				decidedBy: narratorQuestions.decidedBy,
+				summary: sql<
+					string | null
+				>`case when octet_length(${narratorQuestions.summaryJson}) <= 16384 then ${narratorQuestions.summaryJson} end`,
+			})
+			.from(narratorQuestions)
+			.where(
+				and(
+					inArray(narratorQuestions.toolCallId, args.toolCallIds),
+					inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
+					exists(visibleCall),
+				),
+			)
+			.limit(limit),
+		{ ...narratorSurfaceReadOptions(args), maxRows: limit },
+	);
+	const items = rows.map(({ summary, ...row }) => ({
+		...row,
+		questions: questionHeaders(summary),
+		awaited: isAsyncQuestionAwaited(row.id),
+		canAct: args.canAct,
+	}));
+	// This count is local to the requested set. Never count the whole conversation.
+	return { items, nextCursor: null, openCount: items.filter((q) => q.status === "open").length };
 }
 
 /** Summaries avoid loading previews, answers, context and raw event payloads. */
@@ -1981,14 +2094,22 @@ export async function withdrawAsyncQuestions(
 // Awaiting a decision
 // ─────────────────────────────────────────────────────────────────────────────
 
-function retainAwait(questionId: string): void {
+function retainAwait(narratorId: string, questionId: string): void {
+	const ids = awaitedByNarrator.get(narratorId) ?? new Set<string>();
+	ids.add(questionId);
+	awaitedByNarrator.set(narratorId, ids);
 	awaitedQuestions.set(questionId, (awaitedQuestions.get(questionId) ?? 0) + 1);
 }
 
-function releaseAwait(questionId: string): void {
+function releaseAwait(narratorId: string, questionId: string): void {
 	const next = (awaitedQuestions.get(questionId) ?? 0) - 1;
 	if (next > 0) awaitedQuestions.set(questionId, next);
-	else awaitedQuestions.delete(questionId);
+	else {
+		awaitedQuestions.delete(questionId);
+		const ids = awaitedByNarrator.get(narratorId);
+		ids?.delete(questionId);
+		if (ids?.size === 0) awaitedByNarrator.delete(narratorId);
+	}
 }
 
 export type AwaitQuestionStatus = "answered" | "dismissed" | "withdrawn" | "timeout" | "aborted";
@@ -2050,7 +2171,7 @@ export async function awaitAsyncQuestion(opts: {
 		return { status: signal?.aborted ? "aborted" : "timeout", record: existing };
 	}
 	const seam = await resolveSeam();
-	retainAwait(questionId);
+	retainAwait(narratorId, questionId);
 	try {
 		// Announce urgency before the attention intent, with cleanup covering both.
 		await broadcastChange(existing, "awaited");
@@ -2129,7 +2250,7 @@ export async function awaitAsyncQuestion(opts: {
 			}
 		});
 	} finally {
-		releaseAwait(questionId);
+		releaseAwait(narratorId, questionId);
 		seam.emitAttentionResolved(narratorId, "waiting_permission");
 		// Re-broadcast so the inbox drops the "agent is waiting" flag even when the wait
 		// ended without a decision (timeout / interrupt).

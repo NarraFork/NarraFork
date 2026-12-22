@@ -297,6 +297,7 @@ async function build(
 			key,
 			before.status.hash ? "update" : "build",
 			"Use the project's components for the requested prototype",
+			{ toolCallId: env.ctx.toolCallBinding?.toolCallId, toolUseId: env.ctx.currentToolUseId },
 		);
 		return {
 			output: BUILD_PENDING,

@@ -171,6 +171,19 @@ describe("workspace primary reuse", () => {
 			expect(addPanel).not.toHaveBeenCalled();
 		});
 	}
+	test("a tool jump follows its session into a primary or a newly opened child", () => {
+		const { api, addPanel } = fixture();
+		const store = new WorkspaceDockStore({ current: api });
+		const scroll = mock(() => {});
+		store.registerScrollToMessage("primary", scroll);
+		store.openSubagentPanel("host", "primary", "message", "source", "second");
+		flushFrame();
+		expect(scroll).toHaveBeenCalledWith("message", { toolCallId: "second" });
+		store.openSubagentPanel("primary", "child", "message", "source", "second");
+		expect(addPanel.mock.calls[0]).toMatchObject([
+			{ params: { highlightMessageId: "message", highlightToolCallId: "second" } },
+		]);
+	});
 	test("still opens a child when there is no matching primary", () => {
 		const { api, addPanel } = fixture();
 		const store = new WorkspaceDockStore({ current: api });
@@ -198,10 +211,13 @@ describe("workspace primary reuse", () => {
 		const getPanel = api.getPanel;
 		api.getPanel = (id) => (id === child.id ? child : getPanel(id));
 		const store = new WorkspaceDockStore({ current: api });
-		store.openSubagentPanel("primary", "child", "message");
+		store.openSubagentPanel("primary", "child", "message", "source", "second");
+		store.openSubagentPanel("primary", "child", "message", "source", "second");
 		store.openSubagentPanel("primary", "child", "message");
 		expect(addPanel).not.toHaveBeenCalled();
-		expect(updateParameters).toHaveBeenCalledTimes(2);
+		expect(updateParameters).toHaveBeenCalledTimes(3);
+		expect(updateParameters.mock.calls[0]?.[0].highlightToolCallId).toBe("second");
+		expect(updateParameters.mock.calls[2]?.[0]).toHaveProperty("highlightToolCallId", undefined);
 		expect(updateParameters.mock.calls[0]?.[0].highlightMessageId).toBe("message");
 		expect(updateParameters.mock.calls[0]?.[0].highlightRequestId).not.toBe(
 			updateParameters.mock.calls[1]?.[0].highlightRequestId,

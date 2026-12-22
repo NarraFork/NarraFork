@@ -4,15 +4,24 @@ import {
 } from "@frontend/hooks/useAsyncQuestions";
 import { useAttentionAuth } from "@frontend/hooks/useHumanAttention";
 import { api } from "@frontend/lib/api";
-import { readSession, removeSession, writeSession } from "@frontend/lib/session-store";
+import { ApiError } from "@frontend/lib/api/client";
 import type { AsyncQuestion } from "@frontend/types/narrator";
 import { Alert, Badge, Button, Group, Modal, Stack, Text, Textarea } from "@mantine/core";
+import type { HumanAttentionItem } from "@shared/human-attention";
 import type { SideCarBody } from "@shared/sidecar-body";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { askDraftKey, AskUserQuestionBanner } from "./AskUserQuestionBanner";
+import {
+	AskUserQuestionBanner,
+	confirmQuestionText,
+	isolateQuestionKeys,
+	QuestionFeedback,
+	RetainedDraft,
+} from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
+import { matchesQuestion, type QuestionResult } from "./question-receipt";
+import { useQuestionState } from "./question-state";
 
 export type AsyncQuestionAnswerSnapshot = Extract<SideCarBody, { kind: "asyncQuestionAnswers" }>;
 
@@ -123,6 +132,10 @@ export function AsyncQuestionSummary({
 type AsyncQuestionDetailProps = {
 	narratorId: string;
 	questionId: string;
+	toolCallId?: string;
+	toolUseId?: string;
+	outcomeOnly?: boolean;
+	assignmentVersion?: number;
 	readOnly?: boolean;
 	snapshot?: AsyncQuestionAnswerSnapshot;
 	/** Inherited events are historical even when the original actor's API is authorized. */
@@ -143,7 +156,13 @@ export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 	if (!userId) return <Text>{t("humanAttentionLoading")}</Text>;
 	return (
 		<AsyncQuestionLiveDetail
-			key={JSON.stringify([userId, generation, props.questionId])}
+			key={JSON.stringify([
+				userId,
+				generation,
+				props.narratorId,
+				props.questionId,
+				props.toolCallId,
+			])}
 			{...props}
 			userId={userId}
 			generation={generation}
@@ -154,6 +173,10 @@ export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 function AsyncQuestionLiveDetail({
 	narratorId,
 	questionId,
+	toolCallId,
+	toolUseId,
+	outcomeOnly,
+	assignmentVersion,
 	readOnly = false,
 	snapshot,
 	userId,
@@ -167,7 +190,8 @@ function AsyncQuestionLiveDetail({
 		queryFn: ({ pageParam }) => api.getAsyncQuestionDetail(narratorId, questionId, pageParam),
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
 		// A frozen receipt needs no retries or cross-subject lookup after fork/ACL loss.
-		retry: snapshot ? false : undefined,
+		retry: false,
+		...(outcomeOnly ? { refetchOnMount: "always" as const } : {}),
 	});
 	const question = query.data?.pages[0]?.question;
 	const canAct =
@@ -175,83 +199,113 @@ function AsyncQuestionLiveDetail({
 		!query.isError &&
 		query.data?.pages[0]?.canAct !== false &&
 		!query.data?.pages[0]?.tooLarge;
-	const draftKey = askDraftKey(`supplement:${questionId}`, userId);
-	const [text, setText] = useState(() => readSession("ask-draft", draftKey) ?? "");
-	useEffect(() => {
-		if (!question || !canAct) return;
-		if (text && text.length <= 24000) writeSession("ask-draft", draftKey, text);
-		else if (!text) removeSession("ask-draft", draftKey);
-	}, [text, draftKey, question, canAct]);
-	const answer = useMutation({
-		mutationFn: (answers: Record<string, string>) =>
-			api.answerAsyncQuestion(narratorId, questionId, { answers }),
-		onSuccess: () => invalidateAsyncQuestionQueries(client, narratorId),
-	});
-	const dismiss = useMutation({
-		mutationFn: () => api.dismissAsyncQuestion(narratorId, questionId),
-		onSuccess: () => invalidateAsyncQuestionQueries(client, narratorId),
-	});
-	const ignore = useMutation({
-		mutationFn: () => api.ignoreAsyncQuestion(narratorId, questionId),
-		onSuccess: () => invalidateAsyncQuestionQueries(client, narratorId),
-	});
-	const supplement = useMutation({
-		onError: () =>
-			client.invalidateQueries({ queryKey: ["async-question-detail", narratorId, questionId] }),
-		mutationFn: () =>
-			api.supplementAsyncQuestion(narratorId, questionId, {
-				text,
-				...(question?.answerMessageId ? { answerMessageId: question.answerMessageId } : {}),
-			}),
-		onSuccess: async () => {
-			setText("");
-			removeSession("ask-draft", draftKey);
-			await invalidateAsyncQuestionQueries(client, narratorId);
-			await client.invalidateQueries({
-				queryKey: ["async-question-detail", narratorId, questionId],
+	const refresh = (result: QuestionResult) => {
+		if (result !== "unknown")
+			void invalidateAsyncQuestionQueries(client, narratorId, {
+				id: questionId,
+				toolCallId: question?.toolCallId,
 			});
-		},
-	});
-	if (query.isError && snapshot) return <AsyncQuestionHistoricalSnapshot snapshot={snapshot} />;
-	if (query.isError)
+	};
+	const matches =
+		!!question &&
+		matchesQuestion({ narratorId, requestId: questionId, toolCallId, toolUseId }, question);
+	const target =
+		matches && canAct
+			? {
+					source: "question" as const,
+					narratorId,
+					requestId: questionId,
+					toolCallId: question.toolCallId,
+					assignmentVersion,
+					deferred: question.origin === "user_deferred",
+				}
+			: null;
+	const original = useQuestionState(target && question?.status !== "open" ? target : null);
+	const { state, session } = useQuestionState(
+		target && !outcomeOnly && question?.status === "answered"
+			? { ...target, deferred: false, supplement: true }
+			: null,
+	);
+	const text = state.draft.customInputs.text ?? "";
+	const sendSupplement = () => {
+		if (!session || !text.trim() || !question) return;
+		const answerMessageId = question.answerMessageId;
+		void session.run(
+			{ kind: "supplement", text, answerMessageId },
+			() =>
+				api.supplementAsyncQuestion(narratorId, questionId, {
+					text,
+					...(answerMessageId ? { answerMessageId } : {}),
+				}),
+			{ onSettled: refresh },
+		);
+	};
+	if ((query.isError || (question && !matches)) && snapshot)
+		return <AsyncQuestionHistoricalSnapshot snapshot={snapshot} />;
+	if (query.isError || query.data?.pages[0]?.tooLarge || (question && !matches)) {
+		const status = query.error instanceof ApiError ? query.error.status : undefined;
+		const key =
+			status === 413 || query.data?.pages[0]?.tooLarge
+				? "humanAttentionTooLarge"
+				: (status && [401, 403, 404].includes(status)) || (question && !matches)
+					? "humanAttentionGone"
+					: "humanAttentionLoadError";
 		return (
 			<Alert color="red">
-				<Text>{query.error.message}</Text>
+				<Text>{t(key)}</Text>
 				<Button onClick={() => void query.refetch()}>{t("humanAttentionRetry")}</Button>
 			</Alert>
 		);
+	}
 	if (!question) return <Text>{t("humanAttentionLoading")}</Text>;
+	const retained = original.state.busy ? null : <RetainedDraft draft={original.state.draft} />;
+	if (outcomeOnly) {
+		if (query.isFetching || !query.isFetchedAfterMount)
+			return <Text size="sm">{t("humanAttentionLoading")}</Text>;
+		if (query.data?.pages[0]?.canAct !== true || question.status === "open")
+			return <Text size="sm">{t("humanAttentionGone")}</Text>;
+		return (
+			<Stack gap={4} data-question-result="closed">
+				<Text size="sm">{t(questionStateKey(question))}</Text>
+				{retained}
+			</Stack>
+		);
+	}
 	return (
-		<Stack gap="sm" data-question-detail={questionId}>
-			{query.data?.pages[0]?.tooLarge && (
-				<Alert color="yellow">{t("humanAttentionTooLarge")}</Alert>
-			)}
-			<Badge>{t(questionStateKey(question))}</Badge>
-			{question.status === "open" && (
-				<Text size="xs" c={question.awaited ? "yellow" : undefined}>
-					{t(question.awaited ? "asyncQuestionAwaitedNotice" : "asyncQuestionLater")}
+		<Stack
+			gap="sm"
+			data-question-detail={questionId}
+			onKeyDown={isolateQuestionKeys}
+			onKeyUp={isolateQuestionKeys}
+		>
+			{question.status !== "open" && <Badge>{t(questionStateKey(question))}</Badge>}
+			{question.status === "open" && question.awaited && (
+				<Text size="xs" c="yellow">
+					{t("asyncQuestionAwaitedNotice")}
 				</Text>
 			)}
-			<Text size="xs">
-				{question.id} · {question.createdAt}
-			</Text>
-			<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-				{question.context || t("asyncQuestionContextUnknown")}
-			</Text>
+			{question.context && (
+				<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{question.context}</Text>
+			)}
 			<AskUserQuestionBanner
+				narratorId={narratorId}
 				requestId={question.id}
 				draftId={question.toolCallId}
+				deferred={question.origin === "user_deferred"}
 				answerKey="id"
 				questions={toBannerQuestions(question.questions)}
 				answers={question.answers ?? undefined}
+				annotations={question.annotations}
 				readOnly={!canAct || question.status !== "open"}
-				busy={answer.isPending || dismiss.isPending || ignore.isPending}
-				onSubmit={(_id, answers) => answer.mutateAsync(answers)}
-				onDeny={() => dismiss.mutate()}
+				onSubmit={(id, answers, annotations) =>
+					api.answerAsyncQuestion(narratorId, id, { answers, ...(annotations && { annotations }) })
+				}
+				onDeny={(id) => api.dismissAsyncQuestion(narratorId, id)}
 				denyLabel={t("asyncQuestionDismiss")}
-				onIgnore={() => ignore.mutate()}
-				ignoreLabel={t("asyncQuestionIgnore")}
+				onIgnore={(id) => api.ignoreAsyncQuestion(narratorId, id)}
+				onSettled={refresh}
 			/>
+			{retained}
 			{question.resolution && (
 				<Alert color="gray">
 					<Text size="xs">
@@ -278,30 +332,68 @@ function AsyncQuestionLiveDetail({
 					{t("humanAttentionLoadMore")}
 				</Button>
 			)}
-			{question.status === "answered" && canAct && (
+			{session && (
+				<QuestionFeedback
+					state={state}
+					check={() => {
+						if (state.attempt) void session.run(state.attempt, null, { onSettled: refresh });
+					}}
+				/>
+			)}
+			{session && state.result !== "closed" && state.result !== "revoked" && (
 				<Stack gap="xs">
 					<Text size="xs">{t("asyncQuestionSupplementReference", { id: question.id })}</Text>
 					<Textarea
 						label={t("asyncQuestionSupplement")}
 						value={text}
-						onChange={(event) => setText(event.currentTarget.value)}
+						disabled={!session.editable}
+						onChange={(event) =>
+							session.edit({ ...state.draft, customInputs: { text: event.currentTarget.value } })
+						}
+						onKeyDown={(event) => confirmQuestionText(event, sendSupplement)}
 						autosize
 						minRows={3}
 						maxRows={10}
-						maxLength={24000}
+						maxLength={16_384}
 					/>
 					<Button
-						disabled={!text.trim()}
-						loading={supplement.isPending}
-						onClick={() => supplement.mutate()}
+						type="button"
+						disabled={!text.trim() || !session.editable}
+						loading={!!state.busy}
+						onClick={sendSupplement}
 					>
 						{t("asyncQuestionSendSupplement")}
 					</Button>
 				</Stack>
 			)}
-			{(supplement.error || dismiss.error || ignore.error) && (
-				<Alert color="red">{(supplement.error || dismiss.error || ignore.error)?.message}</Alert>
-			)}
 		</Stack>
+	);
+}
+
+/** Removal alone is not proof of a decision or of continuing access to the draft. */
+export function QuestionOutcome({
+	item,
+}: {
+	item: Pick<
+		HumanAttentionItem,
+		| "id"
+		| "narratorId"
+		| "requestId"
+		| "toolCallId"
+		| "kind"
+		| "toolName"
+		| "source"
+		| "assignmentVersion"
+	>;
+}) {
+	if (item.source !== "question" || item.toolName !== "AskUserQuestion") return null;
+	return (
+		<AsyncQuestionDetail
+			outcomeOnly
+			narratorId={item.narratorId}
+			questionId={item.requestId}
+			toolCallId={item.toolCallId}
+			assignmentVersion={item.assignmentVersion}
+		/>
 	);
 }

@@ -223,7 +223,7 @@ CASES.push(
 	},
 );
 
-test("hydrating Markdown keeps the mounted viewport and the next card stationary", async () => {
+test("a full Markdown plan fits a short body and caps a long one without leaving a gap before the next card", async () => {
 	const read = (hydratedPlan?: string) =>
 		page.evaluate(async (plan) => {
 			await (window as unknown as FixtureWindow).fixture.render({
@@ -237,8 +237,8 @@ test("hydrating Markdown keeps the mounted viewport and the next card stationary
 			const port = card.querySelector<HTMLElement>("[data-content-scrollport]");
 			if (!port || !next) throw new Error("plan viewport or following row missing");
 			return {
-				height: port.clientHeight,
-				scrollHeight: port.scrollHeight,
+				height: port.getBoundingClientRect().height,
+				scroll: port.scrollHeight - port.clientHeight,
 				text: port.textContent,
 				next: next.getBoundingClientRect().top,
 				measured: card.dataset.measured,
@@ -248,16 +248,17 @@ test("hydrating Markdown keeps the mounted viewport and the next card stationary
 	expect(before.text).not.toContain("ready");
 	const after = await read("# Plan\n\n**ready**");
 	expect(after.text).toContain("ready");
-	expect(after.height).toBeGreaterThan(200);
-	expect(after.scrollHeight).toBe(after.height);
+	expect(after.height).toBeLessThan(120);
+	const reclaimed = before.height - after.height;
+	expect(before.next - after.next).toBeCloseTo(reclaimed, 1);
+	expect(Number(before.measured) - Number(after.measured)).toBeCloseTo(reclaimed, 1);
+	expect(after.scroll).toBe(0);
 	const long = await read(`# Plan\n\n${"paragraph\n\n".repeat(100)}last detail`);
 	expect(long.text).toContain("last detail");
-	expect(long.scrollHeight).toBeGreaterThan(long.height);
-	for (const state of [after, long]) {
-		expect(state.height).toBe(before.height);
-		expect(state.measured).toBe(before.measured);
-		expect(state.next).toBe(before.next);
-	}
+	expect(long.scroll).toBeGreaterThan(0);
+	expect(long.height).toBe(before.height);
+	expect(long.measured).toBe(before.measured);
+	expect(long.next).toBe(before.next);
 });
 
 for (const { name, options } of CASES) {

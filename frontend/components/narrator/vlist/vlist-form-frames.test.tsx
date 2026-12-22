@@ -7,7 +7,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { AsyncQuestionSlot, PendingPermission } from "../narrator-panel-types";
+import type {
+	AsyncQuestionSlot,
+	PendingPermission,
+	PermissionCallbacks,
+} from "../narrator-panel-types";
 import {
 	type MeasuredToolCall,
 	measureToolCall,
@@ -40,7 +44,6 @@ function paint(node: ReactNode, queries = client()) {
 
 const questions = [{ id: "choice", header: "Path?", options: [{ header: "A" }, { header: "B" }] }];
 const slot = {
-	id: "inbox",
 	question: {
 		id: "inbox",
 		narratorId: "n1",
@@ -55,9 +58,6 @@ const slot = {
 		decidedAt: null,
 		createdAt: "2026-01-01T00:00:00Z",
 	},
-	questions: [],
-	onSubmit: () => {},
-	onDismiss: () => {},
 } satisfies AsyncQuestionSlot;
 
 function card(toolName: string, lod: 1 | 2 | 5, folded = false) {
@@ -73,7 +73,14 @@ function card(toolName: string, lod: 1 | 2 | 5, folded = false) {
 		isRecent: false,
 		...(folded ? { opened: false } : {}),
 	});
-	const item = { spec: { kind: "tool-call", key: "tool-q1", data }, measured } as VListItem;
+	const item = {
+		spec: {
+			kind: "tool-call",
+			key: "tool-q1",
+			data: { ...data, toolDetailRef: { toolCallId: "ledger", messageId: "msg" } },
+		},
+		measured,
+	} as VListItem;
 	return { item, measured };
 }
 
@@ -82,7 +89,12 @@ function Card({
 	measured,
 	inbox,
 	outline,
-}: ReturnType<typeof card> & { inbox?: AsyncQuestionSlot; outline?: boolean }) {
+	panelReadOnly,
+}: ReturnType<typeof card> & {
+	inbox?: AsyncQuestionSlot;
+	outline?: boolean;
+	panelReadOnly?: boolean;
+}) {
 	const renderItems = [item];
 	const tools = new Map([
 		[
@@ -97,7 +109,8 @@ function Card({
 	const forms = usePermissionSlots({
 		renderItems,
 		tools,
-		asyncQuestions: inbox && new Map([["q1", inbox]]),
+		permCb: { asyncQuestionsReadOnly: panelReadOnly } as PermissionCallbacks,
+		asyncQuestions: inbox && new Map([["ledger", inbox]]),
 	});
 	const outlines = useOutlineAskSlots({ renderItems, tools, enabled: outline });
 	return (
@@ -126,7 +139,10 @@ describe("a query result is not a second layout pass", () => {
 			const answered = { ...slot, question: { ...slot.question, status: "answered" as const } };
 			for (const inbox of [answered, { ...slot, readOnly: true }]) {
 				const frame = questionFrame(paint(<Card {...row} inbox={inbox} />), row.measured);
-				expect(frame.textContent).toContain("context from inbox");
+				if (inbox.question.status === "answered") {
+					expect(frame.querySelector('[data-question-receipt="answered"]')).not.toBeNull();
+					expect(frame.textContent).not.toContain("context from inbox");
+				} else expect(frame.textContent).toContain("context from inbox");
 				expect(frame.querySelector("button")).not.toBeNull();
 				expect(frame.querySelector("textarea")).toBeNull();
 				const folded = paint(<Card {...card("AskUserQuestion", lod, true)} inbox={inbox} />);
@@ -135,6 +151,70 @@ describe("a query result is not a second layout pass", () => {
 			}
 		});
 	}
+
+	it("a read-only transcript still has its own details and terminal receipts, never an editor", () => {
+		const row = card("AskUserQuestion", 1);
+		for (const status of ["open", "answered", "withdrawn"] as const) {
+			// A cached writable row cannot override the current panel's read-only capability.
+			const inbox = { question: { ...slot.question, status }, readOnly: false };
+			const frame = questionFrame(
+				paint(<Card {...row} inbox={inbox} panelReadOnly />),
+				row.measured,
+			);
+			if (status === "open") expect(frame.textContent).toContain("context from inbox");
+			else expect(frame.querySelector(`[data-question-receipt="${status}"]`)).not.toBeNull();
+			expect(frame.querySelector("button")?.textContent).toContain("asyncQuestionDetails");
+			expect(frame.querySelector("input, textarea, [data-question-detail]")).toBeNull();
+		}
+	});
+
+	it("sizes a short question from content and caps long forms without a DOM measurement", () => {
+		const frame = (description: string) =>
+			measureToolCall(
+				{
+					toolName: "AskUserQuestion",
+					category: "ask",
+					summary: "Path?",
+					status: "success",
+					detail: {
+						kind: "sections",
+						sections: [
+							{
+								key: "output.results",
+								body: {
+									kind: "ask",
+									questions: [
+										{ header: "Path?", description, options: [{ header: "A" }, { header: "B" }] },
+									],
+								},
+							},
+						],
+					},
+				},
+				360,
+				1,
+			).questionFrameHeight;
+		expect(frame("Which path?")).toBeLessThan(
+			frame("Please select the most useful folder for this project. ".repeat(10))!,
+		);
+		expect(frame("Long context. ".repeat(1000))).toBe(420);
+	});
+
+	it("withholds the form from provider-id namesakes, cleared history and unrelated tools", () => {
+		const row = card("AskUserQuestion", 1);
+		const fields = row.item.spec.data as Record<string, unknown>;
+		for (const override of [
+			{ toolName: "Bash" },
+			{ toolUseId: "unrelated" },
+			{ payloadCleared: true },
+			{ toolDetailRef: {} },
+			{ toolDetailRef: { toolCallId: "fork-ledger" } },
+		]) {
+			const item = { ...row.item, spec: { ...row.item.spec, data: { ...fields, ...override } } };
+			const root = paint(<Card {...row} item={item} inbox={{ ...slot, readOnly: true }} />);
+			expect(root.body.textContent).not.toContain("context from inbox");
+		}
+	});
 
 	it("keeps Outline's actual loader, error, writable choices and submit in the same box", async () => {
 		const row = card("Ask", 1);
@@ -182,7 +262,8 @@ describe("a query result is not a second layout pass", () => {
 		const snapshot = spyOn(auth, "getAuthSnapshot").mockReturnValue(reader);
 		try {
 			const frame = questionFrame(paint(<Card {...row} inbox={slot} />, queries), row.measured);
-			expect(frame.textContent).toContain("Inbox unavailable");
+			expect(frame.textContent).toContain("humanAttentionLoadError");
+			expect(frame.textContent).not.toContain("Inbox unavailable");
 			expect(frame.querySelector("button")).not.toBeNull();
 		} finally {
 			snapshot.mockRestore();

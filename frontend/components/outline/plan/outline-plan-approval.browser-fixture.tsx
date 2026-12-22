@@ -17,6 +17,7 @@ import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import { confirmAuthUser, getAuthSnapshot, getToken } from "../../../lib/api/client";
 import { mantineTheme } from "../../../lib/mantine-theme";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
@@ -103,6 +104,9 @@ export function focusedLabel(): string | null {
 
 /** Mount the approval form of one waiting plan (under the panel's keyboard navigation). */
 export function open(permission: PendingPermission, options: { keyboard?: boolean } = {}): void {
+	// The app confirms its login before a session paints; a question's shared draft needs that
+	// principal. This suite's test server uses the user id itself as the bearer token.
+	confirmAuthUser(getAuthSnapshot().generation, getToken() ?? "");
 	// The diff's page subscription rides the narrator socket, as in the app.
 	narratorWSManager.connect();
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

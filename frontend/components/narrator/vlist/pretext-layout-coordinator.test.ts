@@ -221,13 +221,31 @@ describe("PretextLayoutCoordinator", () => {
 				...options,
 				viewportHeight: 750,
 				pinLatestSpecTasks: false,
-				resolveQuestionStatus: () => "answered",
+				resolveQuestionStatus: (_, pk) => (pk === "other-call" ? "answered" : "open"),
 			});
 			measureCache.clear();
 			coordinator.rebuild(options);
 			unsubscribe();
 			expect(frames).toHaveLength(5);
 			for (const frame of frames) expect(frame).toEqual(first);
+			const at = first.findIndex((item) => item.key === "tool-tool-2");
+			expect(at).toBeGreaterThanOrEqual(0);
+			const next = first[at + 1];
+			const decided = coordinator.rebuild(
+				{
+					...options,
+					resolveQuestionStatus: (_, pk) => (pk === "call-2" ? "answered" : undefined),
+				},
+				{ kind: "item", itemKey: next.key, offsetWithinItem: 3, fallbackIndex: at + 1 },
+				100,
+			);
+			const after = geometry();
+			expect(after.map((item) => item.key)).toEqual(first.map((item) => item.key));
+			expect(after[at].height).toBeLessThan(first[at].height / 2);
+			expect(after.filter((item, i) => item.height !== first[i].height)).toEqual([after[at]]);
+			expect(decided.scrollTop).toBe(after[at + 1].start + 3);
+			coordinator.rebuild(options);
+			expect(geometry()).toEqual(first);
 		});
 	}
 

@@ -206,10 +206,14 @@ describe("closing-row retention is narrator-scoped", () => {
 		// so reordering the effect's body does not break the guard.
 		const anchor = SHELL.indexOf("reflectionTakeOverCacheRef.current.clear();");
 		expect(anchor).toBeGreaterThan(0);
-		const window = SHELL.slice(anchor, anchor + 700);
-		expect(window).toContain("setClosingRows(");
+		const effectAt = SHELL.lastIndexOf("useEffect(() => {", anchor);
+		expect(effectAt).toBeGreaterThan(0);
+		// The whole effect, however long it grows, and nothing after it.
+		const effect = sliceBracketedRegion(SHELL.slice(effectAt), "useEffect(");
+		expect(effect).toContain("reflectionTakeOverCacheRef.current.clear();");
+		expect(effect).toContain("setClosingRows(");
 		// Must be the same effect that is keyed on the narrator, not a nearby one.
-		expect(window).toContain("}, [narratorId]);");
+		expect(effect).toMatch(/\}, \[narratorId\]\)$/);
 	});
 });
 

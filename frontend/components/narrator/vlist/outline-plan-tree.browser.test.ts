@@ -419,7 +419,7 @@ describe("opening and closing", () => {
 		expect(card.rows).toHaveLength(30);
 		expect(card.rows.some((r) => r.ellipsis || r.preview)).toBe(false);
 		expect(card.rows.filter((r) => r.subtree).every((r) => r.subtree === "collapse")).toBe(true);
-		// Past 0.85 × the viewport the box scrolls, as the markdown plan did.
+		// Past the plan tree cap the box scrolls, as the markdown plan did.
 		expect(card.box && card.box.scrollHeight > card.box.clientHeight).toBe(true);
 		// Closing one node there: no longer all open; 「全部展开」 again opens it.
 		card = await click('[data-plan-row="r.2"] [data-plan-toggle]');
@@ -478,6 +478,163 @@ describe("a plan written before the format", () => {
 	}
 });
 
+async function approvalSpace() {
+	return page.evaluate(() => {
+		const form = document.querySelector<HTMLElement>("[data-nf-permission-form]");
+		const last = form?.querySelector<HTMLElement>("[data-perm-button]:last-child");
+		const port = document.querySelector<HTMLElement>("[data-card] [data-content-scrollport]");
+		if (!form || !last || !port) throw new Error("Missing plan, approval or action");
+		return {
+			gap: form.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
+			formScroll: form.scrollHeight - form.clientHeight,
+			formHeight: form.clientHeight,
+			body: port.clientHeight,
+			scroll: port.scrollHeight - port.clientHeight,
+		};
+	});
+}
+
+for (const [lang, width, reflect, enlarged] of [
+	["zh-CN", 720, false],
+	["zh-CN", 360, true],
+	["en", 360, false],
+	["en", 720, true],
+	["zh-CN", 328, true, true],
+	["en", 390, true, true],
+] as const) {
+	test(`ExitPlanMode: short and capped Markdown fit the approval without a blank tail (${lang} ${width}${enlarged ? " enlarged" : ""})`, async () => {
+		for (const short of [true, false]) {
+			const card = await render({
+				scene: "before",
+				width,
+				lang,
+				reflect,
+				short,
+				approval: true,
+				keyboard: true,
+				...(enlarged && ENLARGED),
+				scheme: "dark",
+			});
+			expectExact(card);
+			const space = await approvalSpace();
+			expect(space.formScroll).toBe(0);
+			expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
+			if (short) {
+				expect(space.body).toBeLessThan(enlarged ? 170 : 120);
+				expect(space.scroll).toBe(0);
+			} else {
+				expect(space.body).toBe(400);
+				expect(space.scroll).toBeGreaterThan(0);
+			}
+		}
+	});
+}
+async function fittedApproval() {
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.steady());
+	expectExact(await report());
+	const space = await approvalSpace();
+	expect(space.formScroll).toBe(0);
+	expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
+	return space;
+}
+
+async function fillApproval(selector: string, text: string) {
+	await page.$eval(
+		selector,
+		(el, value) => {
+			Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(el, value);
+			el.dispatchEvent(new Event("input", { bubbles: true }));
+		},
+		text,
+	);
+}
+
+for (const width of [720, 360]) {
+	test(`Markdown plan reflows on edit, restored draft, feedback, done and reset (${width}px)`, async () => {
+		const options = {
+			scene: "before",
+			width,
+			short: true,
+			approval: true,
+			keyboard: true,
+			scheme: "dark",
+		} as const;
+		const editor = '[data-nf-permission-form] textarea:not([data-testid="permission-feedback"])';
+		const feedback = '[data-testid="permission-feedback"]';
+		await render(options);
+		const initial = await fittedApproval();
+		expect(initial.formHeight).toBeLessThan(216);
+		await page.click("[data-perm-button]:nth-child(3)");
+		expect((await fittedApproval()).formHeight).toBe(288);
+		const text = "step\n".repeat(9);
+		await fillApproval(editor, text);
+		expect((await fittedApproval()).formHeight).toBe(332);
+		await fillApproval(feedback, "one\ntwo\nthree");
+		expect((await fittedApproval()).formHeight).toBe(376);
+		// Recycle the entire card. The form restores the draft, not any prior layout state.
+		await render(options);
+		expect(await page.$eval(editor, (el) => (el as HTMLTextAreaElement).value)).toBe(text);
+		expect((await fittedApproval()).formHeight).toBe(376);
+		await page.click("[data-perm-button]:first-child");
+		expect((await fittedApproval()).formHeight).toBeLessThan(376);
+		await page.click("[data-perm-button]:nth-child(4)");
+		await fittedApproval();
+		await fillApproval(feedback, "");
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+		await page.click("[data-perm-button]:nth-child(3)");
+		await fillApproval(editor, "step\n".repeat(100));
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.steady());
+		const capped = await approvalSpace();
+		expect(capped.formHeight).toBe(420);
+		expect(capped.formScroll).toBeGreaterThan(0);
+		await page.click("[data-perm-button]:last-child");
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+	});
+}
+
+test("the list stays bottom-anchored through live type changes and editing on the same request", async () => {
+	await page.setViewport({ width: 800, height: 900 });
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.renderList());
+	await page.waitForSelector("[data-nf-permission-form] [data-perm-button]", { timeout: 2500 });
+	const frame = async () => {
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.steady());
+		return page.evaluate(() => {
+			const list = document.querySelector<HTMLElement>("[data-pretext-exact-message-list]")!;
+			const form = list.querySelector<HTMLElement>("[data-nf-permission-form]")!;
+			const last = form.querySelector<HTMLElement>("[data-perm-button]:last-child")!;
+			return {
+				height: form.clientHeight,
+				gap: form.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
+				scroll: form.scrollHeight - form.clientHeight,
+				bottom: list.scrollHeight - list.scrollTop - list.clientHeight,
+				buttons: new Set(
+					[...form.querySelectorAll("[data-perm-button]")].map(
+						(b) => b.getBoundingClientRect().top,
+					),
+				).size,
+			};
+		});
+	};
+	const initial = await frame();
+	expect(initial).toMatchObject({ height: 89, gap: 0, scroll: 0, bottom: 0, buttons: 1 });
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.retype(130, 20));
+	expect(await frame()).toMatchObject({ gap: 0, scroll: 0, bottom: 0, buttons: 2 });
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.retype(100, 0));
+	expect(await frame()).toEqual(initial);
+	await page.click("[data-perm-button]:nth-child(3)");
+	expect(await frame()).toMatchObject({ height: 288, gap: 0, scroll: 0, bottom: 0 });
+}, 10_000);
+
+test("outline feedback grows to three lines and returns to its placeholder", async () => {
+	await render({ scene: "format", width: 360, approval: true, keyboard: true, scheme: "light" });
+	const initial = await fittedApproval();
+	const feedback = '[data-testid="outline-plan-feedback"]';
+	await fillApproval(feedback, "one\ntwo\nthree\nfour");
+	expect((await fittedApproval()).formHeight).toBeGreaterThan(initial.formHeight);
+	await fillApproval(feedback, "");
+	expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+});
+
 describe("the approval card", () => {
 	for (const [lang, scheme, width] of [
 		["zh-CN", "dark", 720],
@@ -490,6 +647,9 @@ describe("the approval card", () => {
 			await shot(`approval-${lang}-${scheme}-${width}`);
 			expect(card.approval).toBe(true);
 			expectExact(card);
+			const space = await approvalSpace();
+			expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
+			expect(space.formScroll).toBe(0);
 			expect(keys(card)).toEqual(DEFAULT_KEYS);
 			card = await click('[data-plan-row="r.1.0"] [data-plan-preview]');
 			expectExact(card);

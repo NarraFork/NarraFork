@@ -86,6 +86,7 @@ export function formReceiptTarget(item: HumanAttentionItem): HumanAttentionItem 
 		toolCallId,
 		toolUseId,
 		narratorId,
+		...(item.assignmentVersion != null ? { assignmentVersion: item.assignmentVersion } : {}),
 		canAct: false,
 		blocking: false,
 		summary: "",

@@ -1,78 +1,55 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { asyncQuestionsQueryKey } from "@frontend/hooks/useAsyncQuestions";
+import {
+	asyncQuestionDetailKey,
+	asyncQuestionsQueryKey,
+	invalidateAsyncQuestionQueries,
+	useApplyAsyncQuestionChange,
+} from "@frontend/hooks/useAsyncQuestions";
+import { invalidateHumanAttentionDecision } from "@frontend/hooks/useHumanAttention";
 import { api } from "@frontend/lib/api";
+import * as auth from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import type { AsyncQuestion } from "@frontend/types/narrator";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createInstance } from "i18next";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
-import { act, memo } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { I18nextProvider } from "react-i18next";
-import narratorEn from "../../locales/en/narrator.json";
-import narratorZh from "../../locales/zh-CN/narrator.json";
-import type { AsyncQuestionSlot } from "./narrator-panel-types";
 import { useNarratorAsyncQuestionSlots } from "./useNarratorAsyncQuestionSlots";
 
 const narratorId = "slots-narrator";
-const i18n = createInstance();
-await i18n.init({
-	lng: "en",
-	fallbackLng: "en",
-	initImmediate: false,
-	resources: { en: { narrator: narratorEn }, "zh-CN": { narrator: narratorZh } },
-});
-
-function question(id = "question-1", overrides: Partial<AsyncQuestion> = {}): AsyncQuestion {
+const reader = { userId: "alice", generation: 3, hasToken: true };
+function question(toolCallId: string, overrides: Partial<AsyncQuestion> = {}): AsyncQuestion {
 	return {
-		id,
+		id: `q-${toolCallId}`,
 		narratorId,
-		toolCallId: `call-${id}`,
-		toolUseId: `use-${id}`,
-		questions: [
-			{ id: "notes", header: "Notes?" },
-			{
-				id: "choice",
-				header: "Choice?",
-				multiSelect: true,
-				options: [{ header: "A", preview: "preview" }],
-			},
-		],
-		answers: null,
+		toolCallId,
+		toolUseId: "same-provider-id",
+		questions: [],
 		status: "open",
 		origin: "agent_async",
 		answerMessageId: null,
 		decidedBy: null,
 		decidedAt: null,
 		createdAt: "2026-01-01T00:00:00.000Z",
-		awaited: false,
 		...overrides,
 	};
 }
 
 let root: Root;
 let client: QueryClient;
-let slots: ReadonlyMap<string, AsyncQuestionSlot>;
-let consumerRenders: number;
+let state: ReturnType<typeof useNarratorAsyncQuestionSlots>;
 let restoreGlobals: () => void;
 let get: ReturnType<typeof spyOn<typeof api, "getAsyncQuestions">>;
-let answer: ReturnType<typeof spyOn<typeof api, "answerAsyncQuestion">>;
-let dismiss: ReturnType<typeof spyOn<typeof api, "dismissAsyncQuestion">>;
+let snapshot: ReturnType<typeof spyOn<typeof auth, "getAuthSnapshot">>;
 
-const Consumer = memo(({ value }: { value: ReadonlyMap<string, AsyncQuestionSlot> }) => {
-	consumerRenders++;
-	return <span>{value.size}</span>;
-});
-
-function Probe({ enabled, tick }: { enabled?: boolean; tick: number }) {
-	slots = useNarratorAsyncQuestionSlots(narratorId, enabled);
-	return (
-		<div data-tick={tick}>
-			<Consumer value={slots} />
-		</div>
-	);
+let apply: ReturnType<typeof useApplyAsyncQuestionChange>;
+function Probe({ ids, waits }: { ids: string[]; waits?: string[] }) {
+	apply = useApplyAsyncQuestionChange(narratorId);
+	state = useNarratorAsyncQuestionSlots(narratorId, ids, waits);
+	return null;
 }
 
-beforeEach(async () => {
+beforeEach(() => {
 	const { window } = parseHTML("<!doctype html><html><body></body></html>");
 	const globals = {
 		window,
@@ -94,35 +71,21 @@ beforeEach(async () => {
 			else Reflect.deleteProperty(globalThis, key);
 		}
 	};
-	await i18n.changeLanguage("en");
-	client = new QueryClient({
-		defaultOptions: {
-			queries: { staleTime: Infinity, gcTime: Infinity, retry: false },
-			mutations: { retry: false },
-		},
-	});
-	const container = document.createElement("div");
-	document.body.appendChild(container);
-	root = createRoot(container);
-	consumerRenders = 0;
-	get = spyOn(api, "getAsyncQuestions").mockResolvedValue({
-		items: [],
-		nextCursor: null,
-		openCount: 0,
-	});
-	answer = spyOn(api, "answerAsyncQuestion").mockResolvedValue({ ok: true, question: question() });
-	dismiss = spyOn(api, "dismissAsyncQuestion").mockResolvedValue({
-		ok: true,
-		question: question(),
-	});
+	client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	root = createRoot(document.createElement("div"));
+	snapshot = spyOn(auth, "getAuthSnapshot").mockReturnValue(reader);
+	get = spyOn(api, "getAsyncQuestions").mockImplementation(async (_id, params) => ({
+		items: params?.toolCallIds?.map((pk) => question(pk)) ?? [],
+		nextCursor: "never-follow",
+		openCount: 10000,
+	}));
 });
 
 afterEach(() => {
 	act(() => root.unmount());
 	client.clear();
 	get.mockRestore();
-	answer.mockRestore();
-	dismiss.mockRestore();
+	snapshot.mockRestore();
 	restoreGlobals();
 });
 
@@ -132,206 +95,242 @@ async function settle() {
 	});
 }
 
-async function render(tick = 0, enabled?: boolean) {
+async function render(ids: string[], waits?: string[]) {
 	await act(async () => {
 		root.render(
 			<QueryClientProvider client={client}>
-				<I18nextProvider i18n={i18n}>
-					<Probe tick={tick} enabled={enabled} />
-				</I18nextProvider>
+				<Probe ids={ids} waits={waits} />
 			</QueryClientProvider>,
 		);
 	});
 	await settle();
 }
 
-async function setQuestions(items: AsyncQuestion[]) {
-	await act(async () => {
-		client.setQueryData(asyncQuestionsQueryKey(narratorId), {
-			items,
-			nextCursor: null,
-			openCount: items.length,
-		});
-	});
-	await settle();
-}
-
-function slot(id = "question-1") {
-	const value = slots.get(`use-${id}`);
-	if (!value) throw new Error(`Missing slot ${id}`);
-	return value;
-}
-
 describe("useNarratorAsyncQuestionSlots", () => {
-	test("recovers older original cards through bounded cursor pages", async () => {
-		get.mockImplementation(async (_id, params) => {
-			if (!params?.cursor) return { items: [question("new")], nextCursor: "older", openCount: 1 };
-			if (params.cursor === "older")
-				return {
-					items: [{ ...question("old"), status: "answered" as const }],
-					nextCursor: "oldest",
-					openCount: 1,
-				};
-			return {
-				items: [{ ...question("oldest"), status: "withdrawn" as const }],
-				nextCursor: null,
-				openCount: 1,
-			};
-		});
-		await render();
-		for (let n = 0; n < 8; n++) await settle();
-		expect(slots.get("use-old")?.question?.status).toBe("answered");
-		expect(slots.get("use-oldest")?.question?.status).toBe("withdrawn");
-		expect(get).toHaveBeenCalledWith(narratorId, { filter: "all", cursor: "older", limit: 32 });
-		expect(get).toHaveBeenCalledWith(narratorId, { filter: "all", cursor: "oldest", limit: 32 });
-	});
-	test("answered, dismissed and withdrawn remain attached to their original tool with context and resolution", async () => {
-		const answered = {
-			...question("answered"),
-			status: "answered" as const,
-			context: "Original context",
-			resolution: {
-				answerMessageId: "m",
-				note: "Accepted",
-				resolvedAt: "2026-01-01",
-				actor: "agent",
-			},
-		};
-		const dismissed = { ...question("dismissed"), status: "dismissed" as const };
-		const withdrawn = {
-			...question("withdrawn"),
-			status: "withdrawn" as const,
-			withdrawReason: "Superseded",
-		};
-		await setQuestions([answered, dismissed, withdrawn]);
-		await render(0, false);
-		expect(slots.size).toBe(3);
-		expect(slots.get("use-answered")?.question).toEqual(answered);
-		expect(slots.get("use-dismissed")?.question?.status).toBe("dismissed");
-		expect(slots.get("use-withdrawn")?.question?.withdrawReason).toBe("Superseded");
-	});
-	test("keeps the fallback empty Map and memo consumer stable on unrelated parent renders", async () => {
-		await render(0, false);
-		const original = slots;
-		await render(1, false);
-		await render(2, false);
-		expect(slots.size).toBe(0);
-		expect(slots).toBe(original);
-		expect(consumerRenders).toBe(1);
+	test("groups mounted rows by ledger identity, never follows cursors and only loads cache misses", async () => {
+		await render([]);
 		expect(get).not.toHaveBeenCalled();
-	});
-
-	test("fetches by default and keeps a loaded empty Map stable", async () => {
-		await render();
-		expect(get).toHaveBeenCalledWith(narratorId, { filter: "all", limit: 32 });
-		const original = slots;
-		const renders = consumerRenders;
-		await render(1);
-		expect(slots).toBe(original);
-		expect(consumerRenders).toBe(renders);
-	});
-
-	test("replaces the Map on real additions, updates and removals, preserving all slot fields", async () => {
-		await setQuestions([]);
-		await render();
-		const empty = slots;
-		await setQuestions([question(), question("hidden", { toolUseId: "" })]);
-		expect(slots).not.toBe(empty);
-		expect(slots.size).toBe(1);
-		const slotValue = slot();
-		expect(slotValue.id).toBe("question-1");
-		expect(slotValue.draftId).toBe("call-question-1");
-		expect(slotValue.questions).toEqual([
-			{ id: "notes", header: "Notes?", options: [] },
-			{
-				id: "choice",
-				header: "Choice?",
-				multiSelect: true,
-				// coerce omits empty option descriptions
-				options: [{ header: "A", preview: "preview" }],
-			},
+		const ids = Array.from({ length: 33 }, (_, i) => `call-${i}`);
+		await render([...ids, "call-1", ""]);
+		expect(get.mock.calls.map((call) => call[1]?.toolCallIds)).toEqual([
+			ids.slice(0, 32),
+			ids.slice(32),
 		]);
-		expect(slotValue.busy).toBe(false);
-		expect(slotValue.denyLabel).toBe(narratorEn.asyncQuestionDismiss);
-		expect(slotValue.awaited).toBe(false);
-		expect(slotValue.awaitedLabel).toBe(narratorEn.asyncQuestionAwaitedNotice);
-		expect(typeof slotValue.onSubmit).toBe("function");
-		expect(typeof slotValue.onDismiss).toBe("function");
-		const added = slots;
-		await render(1);
-		expect(slots).toBe(added);
-		await setQuestions([
-			question("question-1", {
-				awaited: true,
-				questions: [{ id: "updated", header: "Update?" }],
-			}),
-		]);
-		expect(slots).not.toBe(added);
-		expect(slot().awaited).toBe(true);
-		expect(slot().questions[0]?.header).toBe("Update?");
-		const updated = slots;
-		await setQuestions([]);
-		expect(slots).not.toBe(updated);
-		expect(slots.size).toBe(0);
+		expect(state.slots.size).toBe(33);
+		expect(state.slots.get("call-0")?.question.id).toBe("q-call-0");
+		expect(state.slots.get("call-0")?.readOnly).toBe(true);
+		expect(state.slots.get("call-32")?.question.id).toBe("q-call-32");
+		const previous = state.slots;
+		await render(ids);
+		expect(state.slots).toBe(previous);
+		await render(["call-1", "new"]);
+		expect([...state.slots.keys()]).toEqual(["call-1", "new"]);
+		expect(get).toHaveBeenCalledTimes(3);
+		expect(get.mock.calls[2][1]?.toolCallIds).toEqual(["new"]);
 	});
-
-	test("refreshes both labels when the language changes", async () => {
-		await setQuestions([question()]);
-		await render();
-		const original = slots;
+	test("opened supersedes a late empty lookup for just its ledger row in a shared batch", async () => {
+		const before = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestions>>>();
+		get.mockImplementationOnce(() => before.promise);
+		await render(["a", "neighbor"]);
+		const push = { narratorId, id: "q-a", toolCallId: "a" };
 		await act(async () => {
-			await i18n.changeLanguage("zh-CN");
+			apply("opened", { ...push, narratorId: "child" });
+			apply("opened", { ...push, id: "q-offscreen", toolCallId: "offscreen" });
 		});
-		expect(slots).not.toBe(original);
-		expect(slot().denyLabel).toBe(narratorZh.asyncQuestionDismiss);
-		expect(slot().awaitedLabel).toBe(narratorZh.asyncQuestionAwaitedNotice);
-		expect(slot().questions).toEqual(original.get("use-question-1")?.questions ?? []);
+		expect(get).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			// The list stream and the open panel can deliver the same frame together.
+			apply("opened", push);
+			apply("opened", push);
+		});
+		await settle();
+		expect(get.mock.calls.map((call) => call[1]?.toolCallIds)).toEqual([["a", "neighbor"], ["a"]]);
+		expect(get.mock.calls[0][2]?.aborted).toBe(false);
+		expect(state.slots.get("a")?.question.id).toBe("q-a");
+		before.resolve({ items: [question("neighbor")], nextCursor: "not-followed", openCount: 1 });
+		await settle();
+		expect([...state.slots.keys()]).toEqual(["a", "neighbor"]);
+		expect(get).toHaveBeenCalledTimes(2);
 	});
 
-	for (const action of ["submit", "dismiss"] as const) {
-		for (const outcome of ["success", "error"] as const) {
-			test(`${action} forwards ids/answers and clears busy on ${outcome}`, async () => {
-				await setQuestions([question(), question("question-2")]);
-				await render(0, false);
-				const deferred =
-					Promise.withResolvers<Awaited<ReturnType<typeof api.answerAsyncQuestion>>>();
-				const mutation = action === "submit" ? answer : dismiss;
-				mutation.mockImplementation(() => deferred.promise);
-				const answers = { "Notes?": "Keep this answer" };
-				const original = slots;
-				// Use the supplied callback id, not the slot's closed-over question id.
-				await act(async () => {
-					if (action === "submit")
-						void Promise.resolve(slot().onSubmit("question-2", answers)).catch(() => {});
-					else slot().onDismiss("question-2");
-				});
-				await settle();
-				expect(slots).not.toBe(original);
-				expect(slot().busy).toBe(false);
-				expect(slot("question-2").busy).toBe(true);
-				if (action === "submit") {
-					expect(answer).toHaveBeenCalledWith(narratorId, "question-2", {
-						answers,
-						annotations: undefined,
-					});
-					expect(dismiss).not.toHaveBeenCalled();
-				} else {
-					expect(dismiss).toHaveBeenCalledWith(narratorId, "question-2");
-					expect(answer).not.toHaveBeenCalled();
-				}
-				const busy = slots;
-				await render(1, false);
-				expect(slots).toBe(busy);
-				await act(async () => {
-					if (outcome === "success")
-						deferred.resolve({ ok: true, question: question("question-2") });
-					else deferred.reject(new Error("decision failed"));
-				});
-				await settle();
-				expect(slots).not.toBe(busy);
-				expect(slot("question-2").busy).toBe(false);
-				expect(client.getQueryState(asyncQuestionsQueryKey(narratorId))?.isInvalidated).toBe(true);
+	for (const status of ["answered", "withdrawn"] as const) {
+		test(`${status} supersedes pre-decision reads, including a late first detail`, async () => {
+			const before = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestions>>>();
+			const beforeDetail =
+				Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestionDetail>>>();
+			const decided = question("a", { status });
+			get.mockImplementationOnce(() => before.promise);
+			get.mockResolvedValueOnce({ items: [decided], nextCursor: null, openCount: 0 });
+			await render(["a"]);
+			let reads = 0;
+			// Detail uses an infinite query and its transport does not consume the signal.
+			const detail = new InfiniteQueryObserver(client, {
+				queryKey: asyncQuestionDetailKey(narratorId, decided.id, reader.userId, reader.generation),
+				initialPageParam: undefined,
+				getNextPageParam: () => undefined,
+				queryFn: async () =>
+					++reads === 1 ? beforeDetail.promise : { question: decided, supplements: [] },
 			});
-		}
+			const unsubscribe = detail.subscribe(() => {});
+			try {
+				await act(async () =>
+					apply(status, { id: decided.id, narratorId, status, toolCallId: "a" }),
+				);
+				await settle();
+				expect(get.mock.calls[0][2]?.aborted).toBe(true);
+				expect(state.slots.get("a")?.question.status).toBe(status);
+				before.resolve({
+					items: [{ ...question("a"), canAct: true }],
+					nextCursor: null,
+					openCount: 1,
+				});
+				beforeDetail.resolve({ question: question("a"), canAct: true, supplements: [] });
+				await settle();
+				expect(reads).toBe(2);
+				expect(detail.getCurrentResult().data?.pages[0].question.status).toBe(status);
+				expect(state.slots.get("a")?.question.status).toBe(status);
+			} finally {
+				unsubscribe();
+			}
+		});
 	}
+
+	test("an inbox decision without a socket echo replaces the pending owner lookup", async () => {
+		const before = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestions>>>();
+		get.mockImplementationOnce(() => before.promise);
+		get.mockResolvedValueOnce({
+			items: [question("a", { status: "answered" })],
+			nextCursor: null,
+			openCount: 0,
+		});
+		await render(["a", "neighbor"]);
+		await act(async () => {
+			await invalidateHumanAttentionDecision(client, {
+				id: "question:q-a",
+				kind: "async_question",
+				source: "question",
+				requestId: "q-a",
+				toolCallId: "a",
+				toolName: "AskUserQuestion",
+				narratorId,
+				narratorTitle: null,
+				parentNarratorId: "parent",
+				rootNarratorId: null,
+				createdAt: question("a").createdAt,
+				blocking: false,
+				canAct: true,
+				summary: "h",
+			});
+		});
+		before.resolve({ items: [], openCount: 0, nextCursor: null });
+		await settle();
+		expect(get.mock.calls.map((call) => call[1]?.toolCallIds)).toEqual([["a", "neighbor"], ["a"]]);
+		expect(state.slots.get("a")?.question.status).toBe("answered");
+	});
+
+	test("reconnection supersedes pre-disconnect reads, without fetching unmounted rows", async () => {
+		const connection = spyOn(narratorWSManager, "onConnectionChange");
+		try {
+			const before = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestions>>>();
+			get.mockImplementationOnce(() => before.promise);
+			await render(["a", "gone"]);
+			const onChange = connection.mock.calls[0][0];
+			onChange(false, false);
+			await render(["a"]);
+			await act(async () => onChange(true, true));
+			before.resolve({ items: [], openCount: 0, nextCursor: null });
+			await settle();
+			expect(get.mock.calls.map((call) => call[1]?.toolCallIds)).toEqual([["a", "gone"], ["a"]]);
+			expect(state.slots.get("a")?.question.id).toBe("q-a");
+		} finally {
+			connection.mockRestore();
+		}
+	});
+
+	test("filters wrong owners, honors read-only results and refreshes decisions in place", async () => {
+		get.mockResolvedValueOnce({
+			items: [
+				question("outside"),
+				question("foreign", { narratorId: "other" }),
+				{ ...question("a"), canAct: false },
+			],
+			openCount: 0,
+			nextCursor: null,
+		});
+		await render(["a", "foreign"]);
+		expect([...state.slots.keys()]).toEqual(["a"]);
+		expect(state.slots.get("a")?.readOnly).toBe(true);
+		get.mockResolvedValueOnce({
+			items: [question("a", { status: "answered" }), question("foreign", { status: "withdrawn" })],
+			openCount: 0,
+			nextCursor: null,
+		});
+		await act(async () => {
+			await invalidateAsyncQuestionQueries(client, narratorId);
+		});
+		await settle();
+		expect(state.slots.get("a")?.question.status).toBe("answered");
+		expect(state.slots.get("foreign")?.question.status).toBe("withdrawn");
+	});
+	test("drops stale actions after error or identity change, and allows explicit retry", async () => {
+		await render(["a"]);
+		get.mockRejectedValueOnce(new Error("permission lost"));
+		await act(async () => {
+			await client.invalidateQueries({ queryKey: asyncQuestionsQueryKey(narratorId) });
+		});
+		await settle();
+		expect(state.slots.size).toBe(0);
+		await act(async () => state.failures.get("a")?.());
+		await settle();
+		expect(state.slots.size).toBe(1);
+		snapshot.mockReturnValue({ ...reader, userId: null, hasToken: false, generation: 4 });
+		await render(["a"]);
+		expect(state.slots.size).toBe(0);
+		expect(get).toHaveBeenCalledTimes(3);
+	});
+	test("keeps one batch alive for a remaining row, cancels it after the last unmount", async () => {
+		const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsyncQuestions>>>();
+		get.mockImplementationOnce(() => pending.promise);
+		await render(["one", "two"]);
+		const signal = get.mock.calls[0][2];
+		await render(["two"]);
+		expect(signal?.aborted).toBe(false);
+		await render([]);
+		expect(signal?.aborted).toBe(true);
+		pending.resolve({ items: [question("one"), question("two")], openCount: 2, nextCursor: null });
+		await settle();
+		expect(state.slots.size).toBe(0);
+	});
+
+	test("a read-only Ask takes precedence over a legacy wait for the same record", async () => {
+		get.mockImplementation(async (_id, params) => ({
+			items: [params?.toolCallIds ? { ...question("a"), canAct: false } : question("a")],
+			openCount: 1,
+			nextCursor: null,
+		}));
+		await render(["a"], ["q-a"]);
+		expect(state.slots.size).toBe(1);
+		expect(state.slots.get("a")).toMatchObject({ question: { id: "q-a" }, readOnly: true });
+	});
+
+	test("an old live wait cannot replace an empty exact lookup with a writable Ask", async () => {
+		get.mockImplementation(async (_id, params) => ({
+			items: params?.toolCallIds ? [] : [question("a")],
+			openCount: 1,
+			nextCursor: null,
+		}));
+		await render(["a"], ["q-a"]);
+		expect(state.slots.size).toBe(0);
+	});
+
+	test("a live legacy wait can request one bounded page without an original Ask", async () => {
+		get.mockResolvedValueOnce({
+			items: [question("a"), question("b")],
+			openCount: 2,
+			nextCursor: "ignored",
+		});
+		await render([], ["q-a"]);
+		expect([...state.slots]).toEqual([["a", { question: question("a"), readOnly: false }]]);
+		expect(get.mock.calls.map((call) => call[1])).toEqual([{ filter: "open", limit: 32 }]);
+	});
 });

@@ -1,8 +1,17 @@
 import type { SwitchWorkingDirectoryRequest, WorkspaceContext } from "@shared/workspace-context";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import {
+	hashKey,
+	QueriesObserver,
+	type QueryClient,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
+import { ApiError, decisionLoginScope, getAuthSnapshot } from "../lib/api/client";
 import { type ListenerHandle, narratorWSManager } from "../lib/narrator-ws-manager";
+import { readSession, writeSession } from "../lib/session-store";
 
 export const workspaceContextKey = (id: string) => ["workspaceContext", id] as const;
 const transitionKey = (id: string) => ["workspaceContextTransition", id] as const;
@@ -28,6 +37,85 @@ export function currentWorkspaceContext(qc: QueryClient, narratorId: string) {
 	return isWorkspaceContextIdentity(context) ? context : undefined;
 }
 
+// Only a first, ordinary cache fill may bind an editor that started before the GET.
+// Remember which revision owns that provisional key: after a switch, a reload must
+// not attach to the old draft while this tab is still waiting for its workspace.
+const firstBindings = new WeakMap<object, string | null>();
+const workspaceIdentity = (context: WorkspaceContext) =>
+	JSON.stringify([context.deviceId, context.contextKey, context.revision]);
+function bindingKey(id: string) {
+	return `decision-workspace:${decisionLoginScope(getAuthSnapshot())}:${id}`;
+}
+function cachedBinding(id: string) {
+	return readSession("ui-flag", bindingKey(id));
+}
+function clearFirstBinding(qc: QueryClient, id: string) {
+	const query = qc.getQueryCache().get(hashKey(workspaceContextKey(id)));
+	if (query) firstBindings.delete(query);
+}
+
+/** A transition (null) is never a draft scope. A remembered key is not a device target. */
+export function cachedWorkspaceScope(qc: QueryClient | undefined, narratorId: string) {
+	if (!qc || !narratorId) return "";
+	if (qc.getQueryData(transitionKey(narratorId)) === true) return null;
+	const query = qc.getQueryCache().get(hashKey(workspaceContextKey(narratorId)));
+	const context = query?.state.data;
+	if (!query || !isWorkspaceContextIdentity(context)) {
+		const last = cachedBinding(narratorId);
+		return last?.startsWith("[") ? last : "";
+	}
+	const identity = workspaceIdentity(context);
+	const first = firstBindings.get(query);
+	if (first === null) firstBindings.set(query, identity);
+	return first === null || first === identity ? "" : identity;
+}
+
+/** Retain the cached identity and share the owner's local WS listener. No workspace GET
+ * or extra server-side tab subscription is needed just to display a question. */
+export function useCachedWorkspaceScope(narratorId: string) {
+	const qc = useQueryClient();
+	const subscribe = useCallback(
+		(notify: () => void) => {
+			if (!narratorId) return () => {};
+			const observer = new QueriesObserver(qc, [
+				{ queryKey: workspaceContextKey(narratorId), enabled: false },
+				{ queryKey: transitionKey(narratorId), enabled: false },
+			]);
+			const [query] = observer.getQueries();
+			const saved = cachedBinding(narratorId);
+			if (!firstBindings.has(query) && qc.getQueryData(transitionKey(narratorId)) !== true) {
+				if (saved?.startsWith("initial:")) firstBindings.set(query, saved.slice("initial:".length));
+				else if (!saved && !query.state.data) firstBindings.set(query, null);
+			}
+			const stop = subscribeWorkspaceContext(qc, narratorId);
+			const remember = () => {
+				const scope = cachedWorkspaceScope(qc, narratorId);
+				// A switch may still be refused, so it keeps a binding to a known identity. Without
+				// one, the context that arrives after it may be the new workspace: do not adopt it.
+				if (scope === null) {
+					if (firstBindings.get(query) === null) firstBindings.delete(query);
+				} else if (isWorkspaceContextIdentity(query.state.data)) {
+					const value = scope || `initial:${workspaceIdentity(query.state.data)}`;
+					if (value !== cachedBinding(narratorId))
+						writeSession("ui-flag", bindingKey(narratorId), value);
+				}
+			};
+			remember();
+			const off = observer.subscribe(() => {
+				remember();
+				notify();
+			});
+			return () => {
+				off();
+				stop();
+			};
+		},
+		[qc, narratorId],
+	);
+	const read = () => cachedWorkspaceScope(qc, narratorId);
+	return useSyncExternalStore(subscribe, read, read);
+}
+
 export function workspaceFileTarget(context: WorkspaceContext | undefined) {
 	return isWorkspaceContextIdentity(context) && context.cwd
 		? { deviceId: context.deviceId, cwd: context.cwd }
@@ -46,6 +134,13 @@ export function latestWorkspaceContext(
 }
 
 export function applyWorkspaceContext(qc: QueryClient, id: string, context: WorkspaceContext) {
+	const previous = qc.getQueryData<WorkspaceContext>(workspaceContextKey(id));
+	if (
+		!isWorkspaceContextIdentity(previous) ||
+		(context.revision >= previous.revision &&
+			workspaceIdentity(context) !== workspaceIdentity(previous))
+	)
+		clearFirstBinding(qc, id);
 	qc.setQueryData<WorkspaceContext>(workspaceContextKey(id), (old) =>
 		latestWorkspaceContext(old, context),
 	);
@@ -127,7 +222,12 @@ export function useWorkspaceContext(narratorId: string) {
 	};
 }
 
+const transitions = new WeakMap<QueryClient, Map<string, number>>();
+const transitionNumber = (qc: QueryClient, id: string) => transitions.get(qc)?.get(id) ?? 0;
+
 async function beginWorkspaceTransition(qc: QueryClient, narratorId: string) {
+	const numbers = transitions.get(qc) ?? new Map<string, number>();
+	transitions.set(qc, numbers.set(narratorId, transitionNumber(qc, narratorId) + 1));
 	qc.setQueryData(transitionKey(narratorId), true);
 	await qc.cancelQueries({ queryKey: workspaceContextKey(narratorId) });
 }
@@ -149,7 +249,30 @@ async function recoverWorkspaceTransition(qc: QueryClient, narratorId: string) {
 	try {
 		await finishWorkspaceTransition(qc, narratorId);
 	} catch {
-		/* Keep the old cached device unavailable. */
+		// Keep the old cached device unavailable, but do not leave the session without one.
+		void retryWorkspaceRecovery(qc, narratorId);
+	}
+}
+
+const RECOVERY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000];
+
+/** Read again until the context is known, unless an event or a newer switch settles it first. */
+async function retryWorkspaceRecovery(qc: QueryClient, narratorId: string) {
+	const started = transitionNumber(qc, narratorId);
+	const pending = () =>
+		qc.getQueryData(transitionKey(narratorId)) === true &&
+		transitionNumber(qc, narratorId) === started;
+	for (let attempt = 0; pending(); attempt++) {
+		const delay = RECOVERY_DELAYS_MS[Math.min(attempt, RECOVERY_DELAYS_MS.length - 1)];
+		await new Promise((resolve) => setTimeout(resolve, delay));
+		if (!pending()) return;
+		try {
+			const context = await api.getWorkspaceContext(narratorId);
+			if (pending()) await finishWorkspaceTransition(qc, narratorId, context);
+		} catch (error) {
+			// The session is gone or no longer readable: its own views report that.
+			if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return;
+		}
 	}
 }
 

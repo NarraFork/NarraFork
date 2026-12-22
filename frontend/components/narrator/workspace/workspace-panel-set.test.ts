@@ -70,6 +70,30 @@ function layoutWith(
 	} as unknown as SerializedDockview;
 }
 
+test("attention follows its layout host, not another member for the same child conversation", () => {
+	const attention = (hostNarratorId: string) => ({
+		id: `ndock-attention-${hostNarratorId}:child`,
+		params: { panelType: "attention", hostNarratorId, narratorId: "child" },
+	});
+	const a = attention("a");
+	const b = attention("b");
+	const layout = layoutWith([narratorEntry("a"), narratorEntry("child"), a, b]);
+	for (const { id } of [a, b]) {
+		layout.panels[id].contentComponent = "attention";
+		layout.panels[id].title = "private title";
+		layout.panels[id].params = { ...layout.panels[id].params, answer: "private answer" };
+	}
+	const plan = reconcileLayoutWithPanels({
+		panels: [narratorMember("a", 0), narratorMember("child", 1)],
+		layout,
+	});
+	expect(plan.appended).toEqual([]);
+	expect(plan.droppedPanelIds).toEqual([b.id]);
+	expect(gridViews(plan.layout)).toEqual(["a", "child", a.id]);
+	expect(plan.layout?.panels[a.id].params).toEqual(a.params);
+	expect(JSON.stringify(plan.layout)).not.toContain("private");
+});
+
 test("unknown tools are dropped even when their host remains a member", () => {
 	const layout = layoutWith([
 		narratorEntry("a"),

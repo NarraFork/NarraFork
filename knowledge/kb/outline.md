@@ -101,6 +101,8 @@ anchors:
   - server/services/outline/handoff.ts
   - server/services/outline/in-process.ts
   - server/services/outline/inbox.ts
+  - server/services/outline/__tests__/questions.test.ts
+  - server/services/human-attention-service.ts#sessionPage
   - server/services/outline/keys.ts
   - server/services/outline/lease-keeper.ts
   - server/services/outline/link-display.ts
@@ -135,6 +137,7 @@ anchors:
   - server/services/outline/spaces.ts
   - server/services/outline/spec-import/
   - server/services/outline/store/
+  - server/services/outline/store/attention-read.ts#readQuestionLinks
   - server/services/outline/task-board.ts
   - server/services/outline/task-finished.ts
   - server/services/outline/task-json.ts
@@ -198,7 +201,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 大纲
 
@@ -215,6 +218,9 @@ verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 - 委派：`Agent({ task })` 只允许大纲根会话把活的任务交给子代理，先做完所有检查再创建子代理，之后一次系统提交把任务置为进行中并把认领交给子代理，子代理的结果作为汇报挂回任务下（`outline/delegation.ts`）。
 - 汇报（digest）：由提交区间而非正文文本推导，仅本人可见（`outline/digest.ts`、`routes/outline-digest.ts`）。
 - 通知中心由 `human-attention-service.ts` 对可见的提问者、提案会话补充可读主项目，用于[待处理分组](../collaboration/notifications.md)。归组不授予操作权限，隐藏来源和汇报不附带项目。`outline-inbox.browser.test.ts` 从实际项目进入问题卡，汇报测试仍从「其他会话」进入。
+- [会话待办栏](../narrator/questions-plan.md)的 `sessionOutlineDecisions` 只收来源会话可见且空间可写的决定，不收汇报。`readQuestionRoutes` 沿同空间同页的未删除祖先限深上溯。会话入口先按提问者和本人开放路由筛选，按创建时间、组根 ID、问题 ID 取 50+1，回退重开突破 50 条时仍可续页。被排除的组也推进边界；同组后续子题不能重复投影。`verifiedQuestionGroups` 另核实整组（每批最多 16 组，每层先限 2000 个孩子再筛题，不取正文），指派给本人的未答题混合来源或结构超限时不进入会话栏。
+- `OutlineEdit` 按提案会话、本人和游标查待确认变更，再由 `withCurrentDeciders` 按当前锁复核（无锁时沿用提案记录），只有 `by` 仍是本人时才显示。SQLite 排序和结构批读使用有截止时间、支持取消的只读 Worker，失败不转主线程。SQLite 和 PG 只投影列表字段。`readOutlineAttention` 按指定变更或题组 ID 复核收件人和访问权限，不再用全局前 100 项判断单卡是否存在。
+- 全局题组只从本人前 500 个开放路由投影。单卡不要求证明归属某会话：按目标根和本人开放路由有界查概览，再核实空间和来源可见性；历史题多、普通兄弟块过宽不再误作不存在。列表候选、待确认变更、决定者和逐空间投影共用请求截止时间和取消信号。
 - 旧 Dynamic Spec（`spec://`）会话按 `outline.specImport`（默认 `auto`）导入大纲（`outline/spec-import/`、`routes/admin-outline-spec-import.ts`）。
 - 存储端口有 SQLite 与 PG 两种实现，`outline/store/` 下由契约测试覆盖（`__tests__/store-contract.test.ts`）；大文本规范化放在 worker（`edit-text-worker.ts`）。
 

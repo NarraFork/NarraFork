@@ -815,6 +815,8 @@ describe("loaded-history scroll-to-top action", () => {
 			setMessageRevision: () => {},
 			setClosingRows: () => {},
 			setClosedGenUiRequests: () => {},
+			setQuestionReceipts: () => {},
+			jumpTokenRef: harness.bindings.jumpTokenRef,
 			unknownHeightReporterCacheRef: { current: new Map() },
 			togglesCacheRef: { current: new Map() },
 			reflectionTakeOverCacheRef: { current: new Map() },

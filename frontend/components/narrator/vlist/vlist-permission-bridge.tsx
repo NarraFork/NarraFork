@@ -23,7 +23,10 @@
  * the vlist, so the mounted component behaves exactly like the chunked path.
  */
 
+import type { AsyncQuestion } from "@frontend/types/narrator";
+import { Button, Group, Text } from "@mantine/core";
 import { type ReactNode, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import type {
 	AsyncQuestionSlot,
 	PendingPermission,
@@ -33,6 +36,7 @@ import { InlinePermission } from "../permission/InlinePermission";
 import { TranscriptPermissionTypography } from "../permission/permission-textarea-typography";
 import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuestionBanner";
 import { AsyncQuestionDetail, AsyncQuestionSummary } from "../question/AsyncQuestionDetail";
+import { QuestionEventAction } from "./QuestionEventAction";
 import {
 	decidePermissionSlot,
 	findPendingForKey,
@@ -55,7 +59,7 @@ interface UsePermissionSlotsArgs {
 	/** `toolUseId → reflection source`, derived from the loaded message tree. */
 	reflections?: ReadonlyMap<string, VListReflectionSource>;
 	/**
-	 * Open ASYNCHRONOUS questions, keyed by the tool_use id that asked them.
+	 * Asynchronous questions, identified by the exact ledger row that asked them.
 	 *
 	 * A second, lower-precedence source for the same slot. Ranking it below a pending
 	 * permission is not a style choice: a permission means the session is stopped right
@@ -63,9 +67,37 @@ interface UsePermissionSlotsArgs {
 	 * asked-without-blocking case must never take the slot from the blocked one.
 	 */
 	asyncQuestions?: ReadonlyMap<string, AsyncQuestionSlot>;
+	questionFailures?: ReadonlyMap<string, () => void>;
 }
 
-export type { AsyncQuestionSlot } from "../narrator-panel-types";
+/** Derive the batch from the actual mounted window, never the entire semantic document. */
+export function mountedQuestionHosts(
+	items: readonly VListItem[],
+	tools: ReadonlyMap<string, VListToolMeta>,
+	window: { start: number; end: number },
+) {
+	const toolCallIds: string[] = [];
+	const awaitedIds: string[] = [];
+	for (let i = window.start; i < window.end; i++) {
+		const item = items[i];
+		if (!item || item.spec.kind !== "tool-call" || !questionHostOpen(item)) continue;
+		const host = permissionHostData(item.spec.data);
+		const pk = host.toolDetailRef?.toolCallId;
+		if (
+			!pk ||
+			!host.toolUseId ||
+			host.payloadCleared ||
+			!(item.measured as { questionFrameHeight?: number }).questionFrameHeight
+		)
+			continue;
+		if (host.toolName === "AskUserQuestion") toolCallIds.push(pk);
+		if (host.toolName !== "Await") continue;
+		const meta = tools.get(host.toolUseId);
+		if (meta?.awaitQuestionId && ownsQuestionSlot(host, meta))
+			awaitedIds.push(meta.awaitQuestionId);
+	}
+	return { toolCallIds, awaitedIds };
+}
 
 /**
  * Build a `spec.key → live permission node` map for the pending-permission tool /
@@ -169,6 +201,7 @@ export function usePermissionSlots({
 	permCb,
 	reflections,
 	asyncQuestions,
+	questionFailures,
 	tools,
 }: UsePermissionSlotsArgs): Map<string, ReactNode> {
 	const pendingPermissions = permCb?.pendingPermissions;
@@ -178,15 +211,18 @@ export function usePermissionSlots({
 	const onQuestionDeny = permCb?.onQuestionDeny;
 	const onQuestionDefer = permCb?.onQuestionDefer;
 	const onPlanReflect = permCb?.onPlanReflect;
+	const asyncQuestionsReadOnly = permCb?.asyncQuestionsReadOnly;
 
 	return useMemo(() => {
 		const map = new Map<string, ReactNode>();
+		const questionNode = (slot: AsyncQuestionSlot) =>
+			buildAsyncQuestionNode(asyncQuestionsReadOnly ? { ...slot, readOnly: true } : slot);
 		const hasPending = !!pendingPermissions && pendingPermissions.length > 0;
 		const hasAsync = !!asyncQuestions && asyncQuestions.size > 0;
 		// Nothing waiting on either channel → every row renders with its normal
 		// zero-DOM body. A row carrying only a reflection needs no slot at all now
 		// that the notice is measured.
-		if (!hasPending && !hasAsync) return map;
+		if (!hasPending && !hasAsync && !questionFailures?.size) return map;
 		const hostToolIds = new Set<string>();
 		for (const item of renderItems) {
 			if (!item || !isPermissionHostRow(item.spec.kind)) continue;
@@ -194,7 +230,15 @@ export function usePermissionSlots({
 			const id = host.toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
 			const meta = id ? tools?.get(id) : undefined;
 			// Do not take the form away from Ask unless this exact Await can display it.
-			if (!id || !meta?.awaitQuestionId || !ownsQuestionSlot(host, meta) || !questionHostOpen(item))
+			if (
+				host.toolName !== "Await" ||
+				!host.toolDetailRef?.toolCallId ||
+				host.payloadCleared ||
+				!id ||
+				!meta?.awaitQuestionId ||
+				!ownsQuestionSlot(host, meta) ||
+				!questionHostOpen(item)
+			)
 				continue;
 			const decision = decidePermissionSlot(
 				item.spec.kind,
@@ -232,22 +276,24 @@ export function usePermissionSlots({
 				);
 				continue;
 			}
-			// No permission claimed this row: an open async question may. The host-kind
-			// check is re-applied because `decidePermissionSlot` returns a bare "none" for
-			// a non-hosting row, without the toolUseId that would gate it here.
-			if (!isPermissionHostRow(item.spec.kind)) continue;
-			const toolUseId =
-				permissionHostData(item.spec.data).toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
-			if (!toolUseId) continue;
-			const asyncSlot = questionHosts?.get(toolUseId);
-			const expectedPk =
-				asyncSlot?.question?.toolUseId === toolUseId ? asyncSlot.question.toolCallId : undefined;
-			if (!ownsQuestionSlot(item.spec.data, tools?.get(toolUseId), expectedPk)) continue;
-			// A late inbox page must respect an explicit fold, not mount an invisible
-			// form (with its own requests and keyboard handlers) under a header-only row.
-			if (asyncSlot && questionHostOpen(item)) {
-				map.set(item.spec.key, buildAsyncQuestionNode(asyncSlot));
+			if (item.spec.kind !== "tool-call" || !questionHostOpen(item)) continue;
+			const host = permissionHostData(item.spec.data);
+			const pk = host.toolDetailRef?.toolCallId;
+			const id = host.toolUseId;
+			if (!pk || !id || host.payloadCleared) continue;
+			if (host.toolName === "Await" && hostToolIds.has(id)) {
+				const meta = tools?.get(id);
+				const slot = questionHosts?.get(id);
+				if (slot && slot.question.id === meta?.awaitQuestionId && ownsQuestionSlot(host, meta))
+					map.set(item.spec.key, questionNode(slot));
+				continue;
 			}
+			if (host.toolName !== "AskUserQuestion") continue;
+			const slot = questionHosts?.get(pk);
+			const retry = questionFailures?.get(pk);
+			if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} />);
+			else if (slot?.question.toolCallId === pk && slot.question.toolUseId === id)
+				map.set(item.spec.key, questionNode(slot));
 		}
 		return map;
 	}, [
@@ -255,6 +301,8 @@ export function usePermissionSlots({
 		pendingPermissions,
 		reflections,
 		asyncQuestions,
+		asyncQuestionsReadOnly,
+		questionFailures,
 		tools,
 		onPermissionDecision,
 		onQuestionSubmit,
@@ -265,62 +313,62 @@ export function usePermissionSlots({
 	]);
 }
 
-/**
- * Mount the answer form for an open asynchronous question.
- *
- * No `onReflect` and no `reflectionDeadline`: an async question arms no automatic
- * answer timer, so offering "let the model answer" here would advertise a mechanism
- * that is not running.
- *
- * A form is marked as the transcript's (permission-textarea-typography.tsx, D49); a summary
- * is not. It paints no textarea of its own, and the one in its Details modal is not in the
- * transcript: the modal portals out of it, but context would follow, and the same form would
- * look different opened here than from the question inbox (D49 review round 1 S2).
- */
-export function buildAsyncQuestionNode(slot: AsyncQuestionSlot): ReactNode {
-	if (slot.question && (slot.summaryOnly || slot.question.status !== "open" || slot.readOnly))
-		return <AsyncQuestionSummary question={slot.question} readOnly={slot.readOnly} />;
-	const node = asyncQuestionForm(slot);
-	return node === null ? null : (
-		<TranscriptPermissionTypography>{node}</TranscriptPermissionTypography>
+/** Restrict transcript typography to the inline form, not the summary's portaled modal. */
+export function buildAsyncQuestionNode({
+	question,
+	readOnly,
+	summaryOnly,
+}: AsyncQuestionSlot): ReactNode {
+	if (question.status !== "open") return <QuestionReceipt key={question.id} question={question} />;
+	if (summaryOnly || readOnly)
+		return <AsyncQuestionSummary question={question} readOnly={readOnly} />;
+	return (
+		<TranscriptPermissionTypography>
+			<AsyncQuestionDetail
+				narratorId={question.narratorId}
+				questionId={question.id}
+				toolCallId={question.toolCallId}
+				toolUseId={question.toolUseId}
+			/>
+		</TranscriptPermissionTypography>
 	);
 }
 
-function asyncQuestionForm(slot: AsyncQuestionSlot): ReactNode {
-	if (slot.question) {
-		return <AsyncQuestionDetail narratorId={slot.question.narratorId} questionId={slot.id} />;
-	}
-	if (slot.questions.length === 0) return null;
-	const banner = (
-		<AskUserQuestionBanner
-			requestId={slot.id}
-			draftId={slot.draftId}
-			questions={slot.questions}
-			readOnly={slot.readOnly || slot.summaryOnly}
-			busy={slot.busy}
-			denyLabel={slot.denyLabel}
-			onSubmit={(id, answers) => slot.onSubmit(id, answers)}
-			onDeny={(id) => slot.onDismiss(id)}
-			onIgnore={slot.onIgnore ? (id) => slot.onIgnore?.(id) : undefined}
-		/>
-	);
-	if (!slot.awaited || !slot.awaitedLabel) return banner;
-	// An awaited question has stopped the session, so the card says so above the form.
-	// The notice and form scroll together inside the same measured viewport.
+function QuestionLookupFailure({ retry }: { retry: () => void }) {
+	const { t } = useTranslation("narrator");
 	return (
-		<div>
-			<div
-				style={{
-					fontSize: "var(--mantine-font-size-xs)",
-					color: "var(--mantine-color-yellow-6)",
-					fontWeight: 500,
-					marginBottom: 4,
+		<Group gap="xs" role="alert">
+			<Text size="xs">{t("humanAttentionLoadError")}</Text>
+			<Button size="compact-xs" onClick={retry}>
+				{t("humanAttentionRetry")}
+			</Button>
+		</Group>
+	);
+}
+
+function QuestionReceipt({ question }: { question: AsyncQuestion }) {
+	const { t } = useTranslation("narrator");
+	const label =
+		question.status === "answered"
+			? "asyncQuestionBadgeAnswered"
+			: question.status === "withdrawn"
+				? "asyncQuestionBadgeWithdrawn"
+				: "asyncQuestionBadgeDismissed";
+	return (
+		<Group data-question-receipt={question.status} gap="xs" wrap="nowrap" h="100%">
+			<Text size="xs" truncate>
+				{t(label)}
+			</Text>
+			<QuestionEventAction
+				viewingNarratorId={question.narratorId}
+				reference={{
+					narratorId: question.narratorId,
+					questionId: question.id,
+					toolCallId: question.toolCallId,
+					toolUseId: question.toolUseId,
 				}}
-			>
-				{slot.awaitedLabel}
-			</div>
-			{banner}
-		</div>
+			/>
+		</Group>
 	);
 }
 
@@ -364,14 +412,14 @@ function permissionNode(
 			return (
 				<AskUserQuestionBanner
 					requestId={permission.id}
+					narratorId={permission.ownerNarratorId ?? permission.subagentNarratorId ?? undefined}
+					draftId={permission.id}
 					questions={questions}
 					reflectionDeadline={permission.reflectionDeadline}
-					onSubmit={(reqId, answers) => handlers.onQuestionSubmit?.(reqId, answers)}
-					onReflect={(reqId) => handlers.onQuestionReflect?.(reqId)}
-					onDeny={(reqId) => handlers.onQuestionDeny?.(reqId)}
-					{...(handlers.onQuestionDefer
-						? { onDefer: (reqId: string) => handlers.onQuestionDefer?.(reqId) }
-						: {})}
+					onSubmit={handlers.onQuestionSubmit}
+					onReflect={handlers.onQuestionReflect}
+					onDeny={handlers.onQuestionDeny}
+					onDefer={handlers.onQuestionDefer}
 				/>
 			);
 		}
