@@ -41,6 +41,7 @@ import {
 	type TeamConversationLayoutOptions,
 } from "./team-conversation-transform";
 import type { VListItem } from "./vlist-pipeline";
+import { settledQuestionRows } from "./vlist-question-receipts";
 import { findLatestSpecTasksToolUseIdInMessages } from "./vlist-spec-tasks-pin";
 
 export interface BuildPretextDocumentLayoutOptions {
@@ -559,6 +560,7 @@ export function buildPretextDocumentLayout(
 		choices || options.pinLatestSpecTasks === false
 			? null
 			: findLatestSpecTasksToolUseIdInMessages(messages as NarratorMsg[]);
+	const settledRows = settledQuestionRows(messages as NarratorMsg[], options.layoutNarratorId);
 	// The pinned card must not fold into an activity unit at L1/L2 (its task board
 	// would vanish into a trace row). The keep set is expressed in TOOL-USE ids, so
 	// only THAT call leaves the fold: keeping the whole segment out — as this once
@@ -755,6 +757,10 @@ export function buildPretextDocumentLayout(
 		documentRevision,
 		recentMessageIds,
 		resolveLatestSpecTasksToolUseId: () => pinById,
+		// The live status wins; the transcript's own only spares the first paint an open form.
+		resolveQuestionStatus: (toolUseId, toolCallId) =>
+			options.resolveQuestionStatus?.(toolUseId, toolCallId) ??
+			(toolCallId ? settledRows.get(toolCallId) : undefined),
 		reasoningStepRange: choices?.restoredSteps,
 		renderUnits: adapterUnits,
 		resolveSource,

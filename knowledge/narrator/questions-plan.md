@@ -117,7 +117,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 全局待答项走 `/api/narrators/human-attention`，通知中心按需展开的待处理答复和问题历史走分页的 `/api/narrators/questions`。`/questions/all` 只保留服务端兼容，不再由前端另取一份。会话问卷仍走 `/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`。`useAsyncQuestions` 同时刷新会话内表单与全局列表，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
 - 消息列表按实际工具行批查问卷：`GET /:id/questions` 重复传 `toolCallIds`（1–32 个），不传 `status` 或游标，`filter` 仅可为 `all`，若给 `limit` 须容纳整批。读权限允许看摘要，`canAct` 另查会话写权限和团队协调者的项目写权限。
 - 正文可读但不可写时仍保留原行只读回执，分享和预览不走此私有读取。`useAsyncQuestions.ts` 对推送标明的所属会话、工具行及问题先取消旧读取再失效，首次查空也不会吞掉新建事件；重连只刷新已装载的查询。
-- `listQuestionSummariesByToolCalls` 在读 Worker 上按 `tool_call_id` 唯一索引查普通异步或延后问卷，核对同会话、同 `toolUseId` 和仍有消息引用的原始 `AskUserQuestion` 行；排除历史副本、内部行和文件历史检查点。只取状态、标识与短题头，摘要缺失、损坏或超过 16 KiB 不补读快照。`openCount` 只数本批，`nextCursor` 为 null。
+- `listQuestionSummariesByToolCalls` 在读 Worker 上按 `tool_call_id` 唯一索引查普通异步或延后问卷，核对同会话、同 `toolUseId` 和仍有消息引用的原始 `AskUserQuestion` 行；排除内部行和文件历史检查点。编辑分叉共用的消息会给本会话留下一份副本行：原始行在本会话已不可见时，才按副本的 `executionOriginToolCallId` 找到问题，用 `visibleToolCallId` 标明显示它的行；没有未命中的行就不做这次查询。只取状态、标识、短题头与不超过 2 KiB 的背景，摘要缺失、损坏或超过 16 KiB 不补读快照。`openCount` 只数本批，`nextCursor` 为 null。
 
 ### 会话待办栏
 - `human-attention` 的 `session_attention` 游标独立于全局分页。`sessionPage` 每页先核对当前会话未删除、未归档且本人可写；团队协调者另需所属项目写权限。旧 `session_questions` 仍只查问题；服务端继续接受旧分区，显式会话请求在发出前检查游标种类和所属会话，不能混用两个分区。

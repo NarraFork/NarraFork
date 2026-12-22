@@ -92,6 +92,7 @@ import {
 } from "@shared/pretext-layout/tool-detail";
 import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { sharePreviewHeight } from "@shared/share-preview";
+import { resolveToolRowStatusMark } from "@shared/tool-row-status";
 
 export type {
 	DetailCapKind,
@@ -168,6 +169,7 @@ import {
 	measureAskUserQuestion,
 	type MeasuredInlinePermission,
 	measureInlinePermission,
+	measureQuestionContextExtra,
 	OPTION_DESC_FONT,
 	OPTION_DESC_LINE_HEIGHT_BASELINE,
 	OPTION_DESC_MARGIN_TOP,
@@ -512,6 +514,9 @@ export const META_ROWS_MAX = 12;
 export const ENTRY_MAX = 10;
 /** Entry snippet clamp (`lineClamp`) — a fixed ceiling keeps entries bounded. */
 export const ENTRY_SNIPPET_MAX_LINES = 3;
+
+/** The "add a note" button under each question of a live form, with its gap. */
+const NOTE_BUTTON_ROW = 32;
 
 // ── Ask replay ceilings (mirror ASK_QUESTIONS_MAX / ASK_OPTIONS_MAX) ─────────
 /**
@@ -2255,13 +2260,26 @@ export function measureToolCall(
 				(preferOpen && (data.toolName === "Ask" || data.toolName === "Await")))
 		) {
 			const ask = (data.detail?.projection ?? data.detail)?.sections[0]?.body;
+			const mark = resolveToolRowStatusMark(data.status);
+			// Answered, refused or stopped in place: no form will ever mount, so the replay (or
+			// the error) keeps its own height.
+			const settled =
+				data.toolName === "AskUserQuestion" &&
+				(mark === "failed" ||
+					mark === "cancelled" ||
+					(ask?.kind === "ask" &&
+						ask.questions.some((q) => q.answer !== undefined || q.customAnswer !== undefined)));
 			if (opts.questionReceipt) {
 				questionFrameHeight = Math.max(30, typographyMetrics().line.xsBase + 6);
+			} else if (settled) {
+				questionFrameHeight = undefined;
 			} else if (data.toolName === "AskUserQuestion" && ask?.kind === "ask") {
-				// Use the immutable projected text, not a fetched form or an editing
-				// draft. Count controls, wrapped options, and space above for context.
+				// Use the immutable projected text, not a fetched form or an editing draft. The
+				// 72px hold one line of context and the first question's note button.
 				const form = measureAskUserQuestion({ questions: ask.questions }, innerWidth, lod);
-				questionFrameHeight = Math.min(420, form.height + 72);
+				const context = ask.context ? measureQuestionContextExtra(ask.context, innerWidth) : 0;
+				const notes = Math.max(0, ask.questions.length - 1) * NOTE_BUTTON_ROW;
+				questionFrameHeight = Math.min(420, form.height + 72 + context + notes);
 			} else {
 				questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
 			}

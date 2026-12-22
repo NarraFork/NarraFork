@@ -1866,6 +1866,7 @@ async function verifiedQuestionGroups(
 ): Promise<OutlineQuestionGroup[]> {
 	if (!ids.length) return [];
 	const roots = await store.listQuestionLinks({ ids }, read);
+	const wide: OutlineQuestionLink[] = [];
 	const active = new Map<
 		string,
 		{ root: OutlineQuestionLink; questions: OutlineQuestionLink[]; parents: string[] }
@@ -1893,12 +1894,13 @@ async function verifiedQuestionGroups(
 		for (const child of children) {
 			const entry = child.groupId && active.get(child.groupId);
 			if (!entry) continue;
-			if (
-				child.overflow ||
-				entry.questions.length >= OUTLINE_QUESTION_LIMITS.group ||
-				depth === OUTLINE_QUESTION_LIMITS.nestDepth
-			) {
+			if (child.overflow || depth === OUTLINE_QUESTION_LIMITS.nestDepth) {
 				active.delete(entry.root.id);
+				continue;
+			}
+			if (entry.questions.length >= OUTLINE_QUESTION_LIMITS.group) {
+				active.delete(entry.root.id);
+				wide.push(entry.root);
 				continue;
 			}
 			entry.questions.push(child);
@@ -1929,6 +1931,32 @@ async function verifiedQuestionGroups(
 			title: "",
 			questionIds: mine.map((q) => q.id),
 			askers: [...new Set(mine.flatMap((q) => (q.askerNarratorId ? [q.askerNarratorId] : [])))],
+		});
+	}
+	// Too many questions to read them all, most of them long answered. What must hold is that
+	// every question still open for this user is this session's, and those have an index.
+	for (const root of wide) {
+		const limit = OUTLINE_QUESTION_LIMITS.group;
+		const open = await store.listQuestionRoutes(
+			{
+				userId,
+				groupBlockId: root.id,
+				limit: limit + 1,
+				nestDepth: OUTLINE_QUESTION_LIMITS.nestDepth,
+			},
+			read,
+		);
+		const [first] = open;
+		if (!first || open.length > limit || open.some((q) => q.askerNarratorId !== narratorId))
+			continue;
+		groups.push({
+			groupBlockId: root.id,
+			spaceId: root.spaceId,
+			pageId: root.pageId,
+			createdAt: first.createdAt,
+			title: "",
+			questionIds: open.map((q) => q.blockId),
+			askers: [narratorId],
 		});
 	}
 	return titleGroups(store, groups);
@@ -1984,17 +2012,28 @@ export async function readQuestionsUnder(
 		}
 		if (depth === OUTLINE_QUESTION_LIMITS.nestDepth - 1 && level.length > 0) truncated = true;
 	}
-	// Each question followed by those under it (depth first), at most `limit`.
-	const chosen: string[] = [];
-	const take = (meta: OutlineBlockMeta) => {
-		if (chosen.length >= limit) {
-			truncated = true;
-			return;
-		}
-		chosen.push(meta.id);
-		for (const child of items.get(meta.id) ?? []) take(child);
+	// Each question followed by those under it (depth first), at most `limit`. Past it, open
+	// ones are kept first (the viewer's before others'), each with the questions it is under:
+	// answered history must not push out what is still waiting.
+	const ordered: { meta: OutlineBlockMeta; above: string[] }[] = [];
+	const walk = (meta: OutlineBlockMeta, above: string[]) => {
+		ordered.push({ meta, above });
+		for (const child of items.get(meta.id) ?? []) walk(child, [...above, meta.id]);
 	};
-	for (const q of firstLevel) take(q);
+	for (const q of firstLevel) walk(q, []);
+	const kept = new Set<string>();
+	const rank = ({ askJson }: OutlineBlockMeta) => {
+		if (!askJson || questionState(askJson) !== "open") return 2;
+		return askJson.to.kind === "human" && askJson.to.id === viewer.userId ? 0 : 1;
+	};
+	for (const wanted of [0, 1, 2])
+		for (const { meta, above } of ordered) {
+			if (kept.has(meta.id) || rank(meta) !== wanted) continue;
+			const added = [...above.filter((id) => !kept.has(id)), meta.id];
+			if (kept.size + added.length <= limit) for (const id of added) kept.add(id);
+		}
+	truncated ||= kept.size < ordered.length;
+	const chosen = ordered.flatMap(({ meta }) => (kept.has(meta.id) ? [meta.id] : []));
 	const loaded = await blocksById(store, chosen);
 	const questions = chosen.flatMap((id) => {
 		const block = loaded.get(id);

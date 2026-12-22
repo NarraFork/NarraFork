@@ -219,6 +219,26 @@ browserTest(
 );
 
 browserTest(
+	"05: a pointer resting on the bar holds its question only while it is there",
+	async () => {
+		await open("case=queue");
+		await page.locator(option).wait();
+		await page.hover(`${bar} [data-question-prompt]`);
+		await page.evaluate(() => window.__sessionAttention.publish(true));
+		await page.waitForFunction(
+			(selector) => document.querySelector(selector)?.textContent?.includes("9"),
+			{},
+			items,
+		);
+		await waitForQuestion(1);
+		await page.mouse.move(1, 1);
+		await page.waitForSelector('[data-session-question="permission:gate"]', { visible: true });
+		expect(await answers()).toEqual([]);
+	},
+	10_000,
+);
+
+browserTest(
 	"06/07/12/13: inline, bar and panel share edits and lock; close keeps draft, success leaves empty panel",
 	async () => {
 		await open("case=shared&inline&outcome=hold");

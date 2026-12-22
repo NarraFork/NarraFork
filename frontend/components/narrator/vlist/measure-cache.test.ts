@@ -1291,6 +1291,16 @@ describe("extractDataRevision", () => {
 			answer: "Answer: Alpha",
 		});
 		expect(extractDataRevision(unanswered)).not.toBe(extractDataRevision(answered));
+		// The background sizes the live form's frame, and can stream in after the questions.
+		const [section] = unanswered.detail.sections;
+		const withContext = {
+			...unanswered,
+			detail: {
+				kind: "sections",
+				sections: [{ ...section, body: { ...section.body, context: "Why it matters" } }],
+			},
+		};
+		expect(extractDataRevision(withContext)).not.toBe(extractDataRevision(unanswered));
 
 		// Option / question count and description text all move the revision.
 		const oneOption = askDetail({ header: "Pick", options: [{ header: "Alpha" }] });
