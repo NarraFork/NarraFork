@@ -39,7 +39,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 1277f7815766cdab3958acdb912f11584dfbd2c2
+verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
 ---
 # 表结构与 Drizzle
 
@@ -79,7 +79,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - `server/db/index.ts`：启动序列与后端选择（SQLite 或 PG）。
 - `server/db/connection.ts`、`ensure-columns.ts`：连接参数与补列。
 
-- `artifacts.id` 是交付文件和画布的永久 ID，`resource_key` 是发布位置的唯一查找键，`revision` 定位快照，`source_hash` 标识实际内容。脱离来源后 `owner_user_id` 允许为 NULL，不能用创建者补齐。`narrator_questions.canvas_id` 的部分唯一索引限制每个画布只有一条 open；旧 `canvas_tool_call_id` 仍作历史来源证据，不能将它或提问调用的 `tool_call_id` 当作永久画布 ID。
+- `artifacts.id` 是交付文件和画布的永久 ID，`resource_key` 是发布位置的唯一查找键，`revision` 定位快照，`source_hash` 标识实际内容。`owner_user_id` 有独立索引，引用 `users.id ON DELETE SET NULL`。脱离来源后原所有者被删除时产物变成无主，`creator_id` 是历史署名，不能用它补齐。`kit_hash` 是可空的本机组件包引用（索引 `idx_artifacts_kit_hash`），不接受归档指定本机包。`narrator_questions.canvas_id` 的部分唯一索引限制每个画布只有一条 open；旧 `canvas_tool_call_id` 仍作历史来源证据，不能将它或提问调用的 `tool_call_id` 当作永久画布 ID。
 
 ## 改它时
 - 加表或加列：只改 `schema.ts`，其余按上面「加一个字段的步骤」；迁移文件、`postgres-schema.ts` 都是生成物，不手改。

@@ -2031,6 +2031,13 @@
       "when": 1797849111554,
       "tag": "0289_canvas_resource_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "6",
+      "when": 1797899882889,
+      "tag": "0290_artifact_owner_kit",
+      "breakpoints": true
     }
   ]
 }

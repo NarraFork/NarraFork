@@ -12,7 +12,11 @@ afterEach(async () => {
 	for (const path of paths.splice(0)) await rm(path, { recursive: true, force: true });
 });
 
-const checkArtifacts = { mode: VALIDATE_ARTIFACTS, sourcePath: "/archive.sqlite" } as const;
+const checkArtifacts = {
+	mode: VALIDATE_ARTIFACTS,
+	sourcePath: "/archive.sqlite",
+	outputPath: "/approved.sqlite",
+} as const;
 const input = {
 	sourcePath: "/source.sqlite",
 	outputPath: "/snapshot.sqlite",
@@ -73,6 +77,36 @@ describe("dedicated snapshot process", () => {
 			await expect(buildSnapshotInSubprocess(checkArtifacts)).rejects.toThrow("no report");
 		} finally {
 			noReport.mockRestore();
+		}
+	});
+
+	test("validation never interprets a missing result or abnormal exit as a skipped artifact", async () => {
+		const original = Bun.spawn;
+		const spawn = spyOn(Bun, "spawn");
+		try {
+			for (const [exitCode, report] of [
+				[0, { ok: true }],
+				[0, { ok: true, artifacts: { checked: 2, invalid: 3, issues: [] } }],
+				[1, { ok: true, artifacts: { checked: 1, invalid: 1, issues: [] } }],
+				[1, { ok: false, error: "permission denied" }],
+			] as const) {
+				spawn.mockImplementation(
+					(_command, options?) =>
+						original(
+							[
+								process.execPath,
+								"-e",
+								`console.log(${JSON.stringify(JSON.stringify(report))}); process.exit(${exitCode})`,
+							],
+							options as never,
+						) as ReturnType<typeof Bun.spawn>,
+				);
+				await expect(buildSnapshotInSubprocess(checkArtifacts)).rejects.toThrow(
+					"validation failed",
+				);
+			}
+		} finally {
+			spawn.mockRestore();
 		}
 	});
 
