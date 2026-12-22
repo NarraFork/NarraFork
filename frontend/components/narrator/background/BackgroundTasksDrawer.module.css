@@ -42,6 +42,14 @@ code.summary {
 	line-height: var(--mantine-line-height-sm);
 }
 
+/* One line of a command, wherever it sits; the expanded row has all of it. */
+.commandLine,
+.summary.commandLine {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .preview {
 	overflow-wrap: anywhere;
 }
@@ -54,7 +62,7 @@ code.summary {
 	border-block-start: 1px solid var(--mantine-color-divider);
 }
 
-/* In a narrow dock, lead with the title and give long commands the full row. */
+/* In a narrow dock, lead with the title and give it the full row. */
 @container (max-width: 30rem) {
 	.header {
 		grid-template-columns: auto minmax(0, 1fr);
