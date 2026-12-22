@@ -1,3 +1,4 @@
+import type { ExecutionTargetIdentity } from "@frontend/lib/api/types";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	GEN_UI_DIRECTORY,
@@ -6,7 +7,10 @@ import {
 } from "@shared/gen-ui-files";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
 
-type PreviewFile = Pick<GenUiFileReference, "canvasId" | "directory" | "deviceId" | "toolCallId">;
+type PreviewFile = Pick<
+	GenUiFileReference,
+	"canvasId" | "directory" | "deviceId" | "cwd" | "toolCallId"
+>;
 
 function sameCanvas(file: PreviewFile, next: PreviewFile) {
 	if (file.canvasId || next.canvasId) return file.canvasId === next.canvasId;
@@ -34,8 +38,10 @@ export function isCanvasOpen(narratorId: string, file: GenUiFileReference) {
 /** Workspace hints are worktree-relative, while the authorized reference is absolute.
  * Treat a directory rename/deletion and kit edits as changes too. */
 function touchesApp(frame: Record<string, unknown>, directory: string) {
-	// With local file history disabled a mutation sends only an overflow hint.
-	if (frame.truncated === true) return true;
+	// Local history is disabled: every mutation sends an anonymous empty tree hint.
+	// Use the targeted write/canvas events instead, but keep real overflow and legacy hints.
+	if (frame.truncated === true)
+		return frame.toolUseId !== "" || (Array.isArray(frame.changes) && frame.changes.length > 0);
 	if (!Array.isArray(frame.changes)) return false;
 	const normalized = directory.replaceAll("\\", "/").replace(/\/$/, "");
 	const app = `${GEN_UI_DIRECTORY}/${normalized.split("/").at(-1)}`;
@@ -51,6 +57,24 @@ function touchesApp(frame: Record<string, unknown>, directory: string) {
 			path.startsWith(`${kit}/`)
 		);
 	});
+}
+
+/** Unlike tree deltas, the executor reports a normalized absolute path. Match the
+ * actual target (including redirects), not model input or a directory basename. */
+function writesApp(file: PreviewFile, target?: ExecutionTargetIdentity) {
+	if (target?.deviceId !== file.deviceId || target.pathFlavor === "spec") return false;
+	const path = target.canonicalPath ?? target.lexicalPath ?? target.resolvedFilePath;
+	if (typeof path !== "string") return false;
+	const windows =
+		target.pathFlavor === "windows" || (!target.pathFlavor && /^[a-z]:[\\/]/i.test(file.cwd));
+	const key = (value: string) => (windows ? value.replaceAll("\\", "/").toLowerCase() : value);
+	const directory = key(file.directory).replace(/\/$/, "");
+	const app = directory.startsWith(`${GEN_UI_DIRECTORY}/`)
+		? `${key(file.cwd).replace(/\/$/, "")}/${directory}`
+		: directory;
+	const kit = `${app.slice(0, app.lastIndexOf("/"))}/kit`;
+	const written = key(path);
+	return written.startsWith(`${app}/`) || written.startsWith(`${kit}/`);
 }
 
 export const PREVIEW_DEBOUNCE_MS = 350;
@@ -165,14 +189,16 @@ export function watchPreviewUpdates(
 					break;
 				case "tool_completed": {
 					if (frame.parentToolUseId || frame.status !== "success") return;
+					const metadata = frame.metadata as Record<string, unknown> | undefined;
 					if (frame.toolName === GEN_UI_TOOL_NAME) {
-						const metadata = frame.metadata as Record<string, unknown> | undefined;
 						const next = readGenUiFileReference(metadata?.genUi);
 						if (!next || next.toolCallId === file.toolCallId || !sameCanvas(file, next)) return;
-					} else if (!["Write", "Edit", "StructSed"].includes(String(frame.toolName))) {
-						// Outside a local Git worktree there is no workspace_paths_changed.
+					} else if (
+						!["Write", "Edit", "StructSed"].includes(String(frame.toolName)) ||
+						metadata?.dryRun === true ||
+						!writesApp(file, metadata?.executionTarget as ExecutionTargetIdentity | undefined)
+					)
 						return;
-					}
 					break;
 				}
 				default:

@@ -516,7 +516,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 161 tables and 2058 columns", () => {
+	test("covers 161 tables and 2059 columns", () => {
 		expect(target.tables.length).toBe(161);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -593,8 +593,19 @@ describe("real schema parity", () => {
 		// GenUI adds assignee, assignment version and submission ID to narrator_questions (3).
 		// The local worktree retirement journal adds nine columns; no export/import projection.
 		// Canvas adds the display and resource IDs on narrator_questions, plus the three tables below.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2058);
-		expect(target.tables.find((table) => table.name === "artifacts")?.columns).toHaveLength(16);
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2059);
+		const artifacts = target.tables.find((table) => table.name === "artifacts");
+		expect(artifacts?.columns).toHaveLength(17);
+		expect(artifacts?.columns.find((column) => column.property === "ownerUserId")).toMatchObject({
+			name: "owner_user_id",
+			notNull: false,
+			references: { table: "users", column: "id", onDelete: "set null" },
+		});
+		expect(artifacts?.columns.find((column) => column.property === "kitHash")).toMatchObject({
+			name: "kit_hash",
+			pgType: "text",
+			notNull: false,
+		});
 		expect(target.tables.find((table) => table.name === "artifact_chunks")?.columns).toHaveLength(
 			6,
 		);

@@ -130,7 +130,7 @@ browserTest(
 	async () => {
 		const asset = await buildBrowserAssets("preview.browser.fixture.tsx");
 		const file = { ...fileReference, toolCallId: "canvas-call", canvasId: "demo-resource" };
-		let current = file;
+		let current: typeof fileReference = file;
 		const narratorId = "narrator-id";
 		const bindings: string[] = [];
 		const receipt = {
@@ -295,6 +295,31 @@ browserTest(
 			]);
 			await previewFrame(page);
 			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("110%");
+			// A private receipt in the same directory must not resolve to the old publication.
+			await closePreviewTab(page);
+			const lookups: string[] = [];
+			page.on("request", (r) => {
+				if (/\/(?:canvas-view|canvas-request|artifacts\/|messages)/.test(r.url()))
+					lookups.push(r.url());
+			});
+			current = {
+				...fileReference,
+				toolUseId: "private-use",
+				toolCallId: "private-row",
+				previewOnly: true,
+			};
+			await page.evaluate((ref) => window.previewFixture.other(ref), current);
+			await page.locator("#other-card button").click();
+			const privateFrame = await previewFrame(page);
+			expect(await privateFrame.evaluate(() => Reflect.get(globalThis, "canvas").interactive)).toBe(
+				false,
+			);
+			await privateFrame.click("#increment");
+			await privateFrame.waitForFunction(
+				() => document.querySelector("#increment")?.textContent === "Count 1",
+			);
+			expect(bindings.at(-1)).toBe("private-row");
+			expect(lookups).toEqual([]);
 		} finally {
 			await browser?.close();
 			server.stop(true);

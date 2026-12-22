@@ -202,6 +202,8 @@ export function PreviewSurface({
 					) : (
 						<InlineRender
 							{...props}
+							canvasId={target.canvasId}
+							toolUseId={target.toolUseId}
 							toolCallId={target.toolCallId || undefined}
 							source={target.source}
 							live={target.live}

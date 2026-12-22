@@ -23,9 +23,12 @@ export default function App() {
 		<Button id="submit" onClick={() => genUI.submit({ size: "L", count: 2 }, "Chosen")}>Submit</Button>
 		<div>
 			<Button id="direct" onClick={() => canvas.sendPrompt("Try another", "designer")}>Try another</Button>
+			<Button id="local" onClick={() => canvas.sendPrompt("Local only")}>Local</Button>
 			<Button id="decide" onClick={() => canvas.submit({palette:"blue"})}>Adopt</Button>
 			<Button id="file" onClick={() => canvas.openFile("images/choice.png")}>Open image</Button>
 		</div>
+		<canvas.Form title="Vote" fields={[{name:"vote", label:"Vote"}]} message="Adopt" />
+		<canvas.Form title="Comments" action="sendPrompt" fields={[{name:"first"}, {name:"second"}]} />
 	</div>;
 }`;
 
@@ -193,11 +196,29 @@ browserTest(
 			const frame = await appFrame(page);
 			expect(builds).toBe(2);
 
-			// A genuine Canvas gesture may submit once, without confirming again. A
-			// decision always uses the question owner, even if chat goes to a child.
+			// A real click goes directly to the same conversation. A different target
+			// requires a single host confirmation showing both the exact ID and text.
+			await Promise.all([
+				page.waitForResponse((res) => res.url().endsWith("/narrator-id/messages")),
+				frame.click("#local"),
+			]);
+			await page.waitForFunction(() => document.body.textContent?.includes("genUi.sent"));
+			expect(await page.$("[data-preview-confirm]")).toBeNull();
+			expect(messages.splice(0)).toMatchObject([{ message: "Local only" }]);
+			await frame.click("#direct");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(await page.$eval("[data-preview-recipient]", (el) => el.textContent)).toBe("designer");
+			expect(await page.evaluate(() => document.body.textContent)).toContain(
+				"Send this to the chat? Try another",
+			);
+			expect(messages).toEqual([]);
+			await page.click("[data-preview-cancel]");
+			await frame.click("#direct");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(messages).toEqual([]);
 			const [message] = await Promise.all([
 				page.waitForRequest((req) => req.url().endsWith("/designer/messages")),
-				frame.click("#direct"),
+				page.click("[data-preview-confirm]"),
 			]);
 			expect(message.headers()["x-narrafork-canvas"]).toContain("&target=designer");
 			await page.waitForFunction(() => document.body.textContent?.includes("genUi.sent"));
@@ -299,6 +320,50 @@ browserTest(
 			await open();
 			const app = await fileAppFrame(page, "[data-preview-surface] iframe");
 			await app.waitForSelector("#submit");
+			// Neither the trusted relay nor a legacy sendPrompt can turn an answer for
+			// this waiting tool into chat or write to the open asynchronous question.
+			const waitUrl = "/nf/api/narrators/narrator-id/gen-ui/form/tool%2F1?toolCallId=call%2F1";
+			const unexpected: string[] = [];
+			page.on("request", (req) => {
+				if (/\/(?:messages|gen-ui\/(?:canvas-request|requests\/))/.test(req.url()))
+					unexpected.push(req.url());
+			});
+			await app.type("input[name=vote]", "Yes");
+			for (const [selector, message, fields] of [
+				["#decide", "", { palette: "blue" }],
+				['[role=form][aria-label="Vote"] button', "Adopt", { vote: "Yes" }],
+				["#direct", "Try another", {}],
+				["#ask", "Ship it", {}],
+			] as const) {
+				await app.click(selector);
+				await page.waitForSelector("[data-preview-confirm]");
+				expect(await page.$eval("[data-preview-surface]", (node) => node.textContent)).toContain(
+					`Submit this answer? ${JSON.stringify({ message, fields }, null, 2)}`,
+				);
+				expect(await page.$("[data-preview-recipient]")).toBeNull();
+				expect(answers).toEqual([]);
+				await Promise.all([
+					page.waitForResponse((response) => response.url().endsWith(waitUrl)),
+					page.click("[data-preview-confirm]"),
+				]);
+				await page.waitForSelector("[data-preview-surface] [role=alert]");
+				expect(answers.splice(0)).toEqual([
+					{ url: waitUrl, body: { status: "submitted", message, fields } },
+				]);
+				expect(unexpected).toEqual([]);
+			}
+			// Individual fields fit; composing the labels and two values for a message does not.
+			const comments = '[role=form][aria-label="Comments"]';
+			for (const name of ["first", "second"]) {
+				await app.focus(`${comments} input[name=${name}]`);
+				await page.keyboard.sendCharacter("x".repeat(1000));
+			}
+			await app.click(`${comments} button`);
+			const warning = await app.waitForSelector(`${comments} [role=alert]`);
+			expect(await warning?.evaluate((el) => el.textContent)).toContain("2000");
+			expect(await page.$("[data-preview-confirm]")).toBeNull();
+			expect(unexpected).toEqual([]);
+			await app.evaluate(() => window.scrollTo(0, 0));
 			for (let i = 0; i < 5; i++) await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("200%");
 			// Frame.click uses unscaled CSS coordinates inside transformed frames.

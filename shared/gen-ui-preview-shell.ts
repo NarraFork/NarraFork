@@ -401,7 +401,10 @@ export function createPreviewShell(
     const act = (action, value, form) => {
       if (!config.interactive || performance.now() - lastGesture > 1000) return;
       if (config.request && action !== "submit") return;
-      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, fieldLimit)} : {})}, "*");
+      // Keep an overflow sentinel for markup messages too. The host must reject, not send a prefix.
+      const markupMessage = config.mode === "markup" && !config.request;
+      const limit = markupMessage && action === "sendPrompt" ? 2001 : 2000;
+      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, limit), ...(form ? {fields: form.fields, message: form.message.slice(0, markupMessage ? 2001 : fieldLimit)} : {})}, "*");
     };
     // Named state: what a bind="x" control holds, read by $x and by the actions. It lives
     // for the frame, so a newer tree posted while the UI streams keeps what was typed.

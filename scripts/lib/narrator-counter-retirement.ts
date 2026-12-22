@@ -206,25 +206,3 @@ export function narratorRetirementStatements(
 		? [counters]
 		: (narratorRevisionRetirementStatements(before, after, dialect) ?? []);
 }
-
-/** The statements plus their breakpoints, as they stand at the start of a migration file. */
-export function narratorCounterRetirementPrefix(
-	before: Snapshot,
-	after: Snapshot,
-	dialect: MigrationDialect,
-): string {
-	return narratorRetirementStatements(before, after, dialect)
-		.map((statement) => `${statement}\n--> statement-breakpoint\n`)
-		.join("");
-}
-
-/** Put the backfill in front of a freshly generated migration (idempotent). */
-export function prependNarratorCounterRetirement(
-	sql: string,
-	before: Snapshot,
-	after: Snapshot,
-	dialect: MigrationDialect,
-): string {
-	const prefix = narratorCounterRetirementPrefix(before, after, dialect);
-	return !prefix || sql.startsWith(prefix) ? sql : `${prefix}${sql}`;
-}

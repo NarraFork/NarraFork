@@ -220,6 +220,7 @@ function Fixture() {
 							narratorId={narratorId}
 							toolCallId={other.toolCallId}
 							file={other}
+							display={other.previewOnly ? "link" : undefined}
 							publicSummary={shared}
 							height={88}
 						/>

@@ -239,7 +239,10 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		const visible = { ...reference, toolCallId: tool.id };
 		// Only successful, private, original show receipts can publish. Order the build
 		// itself with show and other readers; an already compiled bundle may be stale.
-		const receipt = metadata as { genUiShow?: { version?: unknown }; genUiForm?: unknown } | null;
+		const receipt = metadata as {
+			genUiShow?: { version?: unknown; previewOnly?: boolean };
+			genUiForm?: unknown;
+		} | null;
 		let preview: GenUiPreview;
 		if (
 			deps.preview === defaults.preview &&
@@ -247,6 +250,7 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 			tool.narratorId === narratorId &&
 			!tool.executionOriginToolCallId &&
 			receipt?.genUiShow?.version === 1 &&
+			receipt.genUiShow.previewOnly !== true &&
 			receipt.genUiForm === undefined
 		) {
 			const { refreshCanvasArtifact } = await import("../services/artifacts");
@@ -258,7 +262,7 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		if ((await deps.authorize(c, narratorId)) !== userId)
 			throw new AppError("Preview principal changed", 403, "UI_PRIVATE_FILES");
 		registerCanvasPreview(narratorId, visible);
-		if (preview.sourceHash) {
+		if (preview.sourceHash && !preview.publicationPending) {
 			const etag = `"${preview.sourceHash}"`;
 			c.header("ETag", etag);
 			// A matching browser copy does not prove the artifact snapshot was published.

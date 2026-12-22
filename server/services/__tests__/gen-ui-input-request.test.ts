@@ -350,6 +350,26 @@ function showAgain() {
 	return { ...newer, canvasId };
 }
 
+test("only a new canvas request notifies its source, without leaking question details", async () => {
+	const { eventBus } = await import("@server/lib/event-bus");
+	const frames: unknown[] = [];
+	const listen = (event: import("@server/lib/event-bus").NarraForkEvent) => {
+		if (event.type === "narrator:ws_broadcast" && event.message.type === "canvas_request_changed")
+			frames.push(event.message);
+	};
+	eventBus.on("narrator:ws_broadcast", listen);
+	try {
+		showCanvas();
+		await openCanvasRequest(ctx, { canvasId });
+		await openCanvasRequest(ctx, { canvasId });
+		expect(frames).toEqual([
+			{ type: "canvas_request_changed", narratorId: canvas.narratorId, canvasId },
+		]);
+	} finally {
+		eventBus.off("narrator:ws_broadcast", listen);
+	}
+});
+
 test("the permanent ID follows another session's show without moving the answer or the first evidence", async () => {
 	showCanvas();
 	const receipt = await openCanvasRequest(ctx, { canvasId });
@@ -386,6 +406,29 @@ test("the permanent ID follows another session's show without moving the answer 
 	expect((await api(requestId, { ...canvasAnswer, assignmentVersion: 2 })).status).toBe(200);
 	expect(lastBuild).toEqual({ ...actor, toolCallId: newer.toolCallId });
 	expect(notice).toMatchObject(actor);
+});
+
+test("a private preview cannot borrow an existing publication by directory or replace its link", async () => {
+	showCanvas();
+	const published = showAgain();
+	db.update(narratorToolOutputs)
+		.set({
+			outputJson: {
+				_metadata: { ...shown, genUiShow: { ...shown.genUiShow, previewOnly: true } },
+			},
+		})
+		.where(eq(narratorToolOutputs.toolCallId, canvas.toolCallId))
+		.run();
+	for (const locator of [canvas, { ...canvas, canvasId }]) {
+		expect(await captureWorkerRejectionThrower(openCanvasRequest(ctx, locator))).toThrow(
+			"interactive canvas",
+		);
+	}
+	expect(db.select().from(narratorQuestions).all()).toEqual([]);
+	const { requestId } = await openCanvasRequest(ctx, { canvasId });
+	expect(await (await lookup(`canvasId=${canvasId}`)).json()).toMatchObject({
+		request: { requestId, canvas: published },
+	});
 });
 
 test("a pre-ID open request deduplicates against later shows and upgrades by its exact authorized receipt", async () => {
@@ -506,6 +549,73 @@ test("creation requires a published, authorized, buildable resource and rechecks
 	expect(db.select().from(narratorQuestions).all()).toEqual([]);
 });
 
+test("a queued plain message freezes the authorized show, not a caller hint or a later publication", async () => {
+	showCanvas();
+	const { acceptUserMessage } = await import("../narrator-session");
+	const { claimInboxHead, inboxClaim, persistClaimedUserInput, withInboxOwner } =
+		await import("../agent-runtime/inbox");
+	const { projectMailboxUserMessage, toBufferSummary } = await import("../narrator-buffer");
+	const text = "Use this palette";
+	const options = {
+		userId: actor.userId,
+		queueOnly: true,
+		canvasAdmission: { canvas: { canvasId } },
+		submission: { clientSubmissionId: "ui-action", fingerprint: "once" },
+	};
+	const accepted = await acceptUserMessage(actor.narratorId, text, options);
+	expect(accepted.buffered).toBe(true);
+	showAgain();
+	await withInboxOwner(actor.narratorId, async () => {
+		const row = await claimInboxHead(actor.narratorId, () => true);
+		if (!row) throw new Error("Missing canvas message");
+		const source = { origin: "canvas", canvasId, sourceNarratorId: canvas.narratorId } as const;
+		expect(JSON.parse(row.metadataJson ?? "{}").canvasOrigin).toEqual(source);
+		expect(row.metadataJson).not.toContain(shown.genUi.directory);
+		expect(inboxClaim(row).canvasOrigin).toEqual(source);
+		const buffered = projectMailboxUserMessage(row);
+		const [summary] = toBufferSummary([buffered]);
+		expect(summary.originLabel).toBe("canvas");
+		expect(JSON.stringify(summary)).not.toContain(canvasId);
+		const saved = await persistClaimedUserInput({
+			claim: buffered._mailboxClaim!,
+			narratorId: actor.narratorId,
+			text: buffered.text,
+			createdBy: buffered.createdBy,
+			contentBlocks: [{ type: "text", text: buffered.text }],
+		});
+		const expected = {
+			origin: "user",
+			role: "user",
+			createdBy: actor.userId,
+			originLabel: `canvas:v1:${canvas.narratorId}:${canvasId}`,
+		};
+		expect(saved).toMatchObject({
+			...expected,
+			contentText: text,
+			contentJson: [{ type: "text", text }],
+		});
+		expect(
+			db.select().from(narratorMessages).where(eq(narratorMessages.id, saved.id)).get(),
+		).toMatchObject(expected);
+	});
+	expect(await acceptUserMessage(actor.narratorId, text, options)).toMatchObject({
+		...accepted,
+		duplicate: true,
+	});
+	const { assertCanvasAccessTx } = await import("../gen-ui/input-request");
+	expect(assertCanvasAccessTx({ ...actor, canvas }, db)).toEqual({
+		origin: "canvas",
+		canvasId,
+		sourceNarratorId: actor.narratorId,
+	});
+	db.delete(artifacts).run();
+	expect(assertCanvasAccessTx({ ...actor, canvas }, db)).toEqual({
+		origin: "canvas",
+		canvasId: null,
+		sourceNarratorId: canvas.narratorId,
+	});
+});
+
 test("a verified inline publication can open a view but cannot collect a file app decision", async () => {
 	showCanvas();
 	const resourceKey = markupResourceKey(actor.narratorId, canvas.narratorId, canvas.toolCallId);
@@ -516,16 +626,25 @@ test("a verified inline publication can open a view but cannot collect a file ap
 	const view = (query: string) =>
 		app.request(`/designer/gen-ui/canvas-view?canvasId=${canvasId}&${query}`);
 	expect((await view("conversationId=source")).status).toBe(200);
+	const { assertCanvasAccessTx } = await import("../gen-ui/input-request");
+	const admit = () => assertCanvasAccessTx({ ...actor, canvas: { canvasId } }, db);
+	expect(admit()).toEqual({ origin: "canvas", canvasId, sourceNarratorId: canvas.narratorId });
 	expect((await view("conversationId=other")).status).toBe(404);
 	expect((await view("conversationId=source&canvasId=wrong")).status).toBe(400);
 	expect(await (await lookup(`canvasId=${canvasId}`)).json()).toEqual({ request: null });
 	expect(await captureWorkerRejectionThrower(openCanvasRequest(ctx, { canvasId }))).toThrow(
 		"interactive canvas",
 	);
-	db.update(narratorToolOutputs)
-		.set({ outputJson: { _metadata: { genUiInline: { version: 1, canvasId: "wrong" } } } })
-		.run();
-	expect((await view("conversationId=source")).status).toBe(404);
+	for (const genUiInline of [
+		{ version: 1, canvasId: "wrong" },
+		{ version: 1, previewOnly: true },
+	]) {
+		db.update(narratorToolOutputs)
+			.set({ outputJson: { _metadata: { genUiInline } } })
+			.run();
+		expect((await view("conversationId=source")).status).toBe(404);
+		expect(admit).toThrow("interactive canvas");
+	}
 });
 
 test("PostgreSQL admission uses its own transaction for both identities and never requires question delivery", async () => {
@@ -544,13 +663,19 @@ test("PostgreSQL admission uses its own transaction for both identities and neve
 	} as unknown as Parameters<typeof assertCanvasAccessPg>[1];
 	bindNarratorMessageRefs({ backend: "postgres", port: {} as never });
 	try {
-		await assertCanvasAccessPg({ ...actor, canvas: { canvasId } }, tx);
-		await assertCanvasAccessPg({ ...actor, canvas }, tx);
+		const expected = { origin: "canvas", canvasId, sourceNarratorId: canvas.narratorId } as const;
+		expect(await assertCanvasAccessPg({ ...actor, canvas: { canvasId } }, tx)).toEqual(expected);
+		expect(await assertCanvasAccessPg({ ...actor, canvas }, tx)).toEqual(expected);
 		expect(await (await lookup(`canvasId=${canvasId}`)).json()).toEqual({ request: null });
 		expect((await api("not-deliverable")).status).toBe(503);
 		await expect(
 			assertCanvasAccessPg({ ...actor, narratorId: "other", canvas: { canvasId } }, tx),
 		).rejects.toThrow("interactive canvas");
+		showAgain();
+		expect(await assertCanvasAccessPg({ ...actor, canvas }, tx)).toEqual({
+			...expected,
+			sourceNarratorId: actor.narratorId,
+		});
 		db.update(artifacts).set({ resourceKey: "wrong" }).run();
 		await expect(assertCanvasAccessPg({ ...actor, canvas: { canvasId } }, tx)).rejects.toThrow(
 			"interactive canvas",
@@ -796,7 +921,9 @@ test("moving the source to a different tree before commit rolls back the message
 	expect((await api(requestId)).status).toBe(404);
 	expect(
 		(await listHumanAttentionForPrincipal({ userId: actor.userId, isAdmin: false })).items,
-	).toEqual([]);
+	).toMatchObject([
+		{ requestId, canAct: false, canvasUnavailable: true, summary: "", assignmentVersion: 1 },
+	]);
 	expect(db.select().from(narratorQuestions).get()).toMatchObject({
 		status: "open",
 		answerMessageId: null,

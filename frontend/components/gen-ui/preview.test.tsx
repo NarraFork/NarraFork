@@ -9,7 +9,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { loadGenUiPreview, type PreviewBundle } from "./preview-loader";
+import { CanvasIdentityChanged, loadGenUiPreview, type PreviewBundle } from "./preview-loader";
 import { createIsolatedAppShell, createPreviewShell } from "./preview-shell";
 import { PREVIEW_DEBOUNCE_MS } from "./preview-updates";
 import { fileReference, previewResult } from "./test-fixtures";
@@ -24,7 +24,14 @@ let build: number;
 const i18n = createInstance();
 await i18n.init({
 	lng: "en",
-	resources: { en: { narrator: { access: { denied: "Access denied" } } } },
+	resources: {
+		en: {
+			narrator: {
+				access: { denied: "Access denied" },
+				genUi: { identityChanged: "Reopen this canvas" },
+			},
+		},
+	},
 });
 type ProbeProps = { narratorId?: string; file?: typeof fileReference };
 function Probe(props: ProbeProps) {
@@ -207,6 +214,94 @@ function showPanel(visible: boolean) {
 	});
 }
 
+function completedWrite(
+	toolName: string,
+	executionTarget?: Record<string, unknown>,
+	dryRun = false,
+) {
+	narratorWSManager.dispatchLocalFrame({
+		type: "tool_completed",
+		narratorId: "narrator/id",
+		toolName,
+		status: "success",
+		metadata: { executionTarget, dryRun },
+	});
+}
+
+test("completed writes refresh only the matching device, workspace and app or its kit", async () => {
+	const directory = `${canvasFile.cwd}/${canvasFile.directory}`;
+	const target = { deviceId: "local", canonicalPath: `${directory}/parts/view.tsx` };
+	await showPanel(true);
+	jest.useFakeTimers();
+	try {
+		await showPanel(false);
+		// The local tree hook sends this before every write, including unrelated edits.
+		narratorWSManager.dispatchLocalFrame({
+			type: "workspace_paths_changed",
+			narratorId: "narrator/id",
+			toolUseId: "",
+			changes: [],
+			truncated: true,
+		});
+		completedWrite("Write", { ...target, canonicalPath: "/workspace/src/index.ts" });
+		completedWrite("Edit", { ...target, canonicalPath: `${directory}-other/App.tsx` });
+		completedWrite("Edit", { ...target, deviceId: "other" });
+		completedWrite("Write", {
+			...target,
+			lexicalPath: target.canonicalPath,
+			canonicalPath: `/other/${canvasFile.directory}/App.tsx`,
+		});
+		completedWrite("Write", { deviceId: "local", canonicalPath: "/other/.narrafork/gen_ui/kit/x" });
+		completedWrite("Write");
+		completedWrite("StructSed", target, true);
+		completedWrite("Read", target);
+		await showPanel(true);
+		await advance(5000);
+		expect(build).toBe(1);
+		await showPanel(false);
+		completedWrite("Edit", target);
+		await advance(5000);
+		expect(build).toBe(1);
+		await showPanel(true);
+		await advance();
+		expect(build).toBe(2);
+		completedWrite("Write", {
+			deviceId: "local",
+			lexicalPath: "/workspace/.narrafork/gen_ui/kit/x",
+		});
+		await advance();
+		expect(build).toBe(3);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("remote Windows writes use the target's case and separator semantics", async () => {
+	const file = {
+		...canvasFile,
+		deviceId: "remote",
+		cwd: "C:\\Work",
+		directory: "C:\\Work\\.narrafork\\gen_ui\\Demo",
+	};
+	const target = {
+		deviceId: file.deviceId,
+		pathFlavor: "windows",
+		canonicalPath: "c:/work/.narrafork/gen_ui/demo/App.tsx",
+	};
+	await act(async () => root.render(<Probe file={file} />));
+	jest.useFakeTimers();
+	try {
+		completedWrite("StructSed", { ...target, deviceId: "local" });
+		await advance();
+		expect(build).toBe(1);
+		completedWrite("StructSed", target);
+		await advance();
+		expect(build).toBe(2);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
 test("background workspace panels defer the first load and coalesce only their own canvas hints", async () => {
 	jest.useFakeTimers();
 	try {
@@ -364,9 +459,27 @@ test("a legacy preview can acquire the published ID on 304 without accepting a r
 	expect(canonical.canvasId).toBe("published");
 	expect(canonical.sourceHash).toBe(sourceHash);
 	expect(await read(canonical)).toBe(canonical);
+	const repaired = await read({ ...canonical, publicationPending: true });
+	expect(repaired.publicationPending).toBe(false);
+	expect(repaired.canvasId).toBe(canonical.canvasId);
 	nextResponse = async () =>
 		Response.json({ ...previewResult(), sourceHash, canvasId: "different" });
-	await expect(read(canonical)).rejects.toThrow("identity");
+	await expect(read(canonical)).rejects.toThrow(CanvasIdentityChanged);
+});
+
+test("an identity mismatch clears the frame and shows the localized recovery action", async () => {
+	await showPanel(true);
+	expect(current.bundle).not.toBeNull();
+	nextResponse = async () => Response.json({ ...previewResult(), canvasId: "another-canvas" });
+	jest.useFakeTimers();
+	try {
+		canvasChanged();
+		await advance();
+		expect(current.bundle).toBeNull();
+		expect(current.error).toBe("Reopen this canvas");
+	} finally {
+		jest.useRealTimers();
+	}
 });
 
 test("a busy server preserves the mounted frame during backoff, then retries without another edit", async () => {

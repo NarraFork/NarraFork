@@ -12,6 +12,8 @@
  * exactly as they were.
  */
 
+import { isCanvasId, isCanvasNarratorId } from "./canvas";
+
 /** Who wrote the message content. */
 export type MessageOrigin =
 	/** A human wrote it (including IM-gateway humans and OAuth-authorized users). */
@@ -37,6 +39,7 @@ export type MessageOriginSource =
 	| "scheduledTask"
 	| "forkNarrator"
 	| "chatGroup"
+	| "canvas"
 	| "gateway"
 	| "oauth"
 	| "recovery"
@@ -62,6 +65,40 @@ export function formatOriginLabel(source: MessageOriginSource, detail?: string |
 	return trimmed ? `${source}:${trimmed}` : source;
 }
 
+/** Delivery channel, independent of the authenticated human author. Only an
+ * unpublished legacy show lacks a permanent resource ID. Never carry tool IDs,
+ * paths, display names, request coordinates or authorization in this envelope. */
+export interface CanvasMessageOrigin {
+	origin: "canvas";
+	canvasId: string | null;
+	sourceNarratorId: string;
+}
+
+export function formatCanvasOriginLabel(source: CanvasMessageOrigin): string {
+	if (
+		source.origin !== "canvas" ||
+		!isCanvasNarratorId(source.sourceNarratorId) ||
+		(source.canvasId !== null && !isCanvasId(source.canvasId))
+	)
+		throw new TypeError("Invalid canvas message source");
+	return formatOriginLabel("canvas", `v1:${source.sourceNarratorId}:${source.canvasId ?? ""}`);
+}
+
+/** Do not interpret arbitrary legacy display labels or public summaries as provenance. */
+export function parseCanvasOriginLabel(
+	label: string | null | undefined,
+): CanvasMessageOrigin | null {
+	if (typeof label !== "string" || !label.startsWith("canvas:v1:")) return null;
+	const [, , sourceNarratorId, canvasId, extra] = label.split(":", 5);
+	if (
+		extra !== undefined ||
+		!isCanvasNarratorId(sourceNarratorId) ||
+		(canvasId !== "" && !isCanvasId(canvasId))
+	)
+		return null;
+	return { origin: "canvas", sourceNarratorId, canvasId: canvasId || null };
+}
+
 /** Parsed form of an `originLabel`, for rendering. */
 export interface ParsedOriginLabel {
 	/** Recognized source key, or null when the label is unrecognized free text. */
@@ -80,6 +117,7 @@ const ORIGIN_SOURCES = new Set<string>([
 	"scheduledTask",
 	"forkNarrator",
 	"chatGroup",
+	"canvas",
 	"gateway",
 	"oauth",
 	"recovery",
@@ -112,8 +150,8 @@ export interface MessageOriginOptions {
 	/** Defaults to `"user"` when omitted. */
 	origin?: MessageOrigin;
 	/**
-	 * Source label built by `formatOriginLabel`. Display-only metadata; never
-	 * sent to the model.
+	 * Source label built by `formatOriginLabel`. Never send this string to the model;
+	 * only the validated, versioned canvas coordinates can extend the human sender.
 	 */
 	originLabel?: string | null;
 }

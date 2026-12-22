@@ -17,14 +17,17 @@ import {
 	parseCanvasHref,
 } from "@shared/canvas";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
-import { type GenUiRequestSubmission, readGenUiRequestFields } from "@shared/gen-ui-request";
-import { HUMAN_ATTENTION_CHANGED_WS_TYPE } from "@shared/human-attention";
+import {
+	type GenUiRequestSubmission,
+	readGenUiRequestFields,
+	REQUEST_FIELD_LIMITS,
+} from "@shared/gen-ui-request";
 import { fileTargetFromHref } from "@shared/markdown-file-path";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { useOpenCanvas, useViewConversation } from "./canvas-navigation";
 import { readAppState, writeAppState } from "./preview-state";
-import { useCanvasView } from "./preview-target";
+import { previewIdentity, useCanvasView } from "./preview-target";
 import {
 	confirmedStatus,
 	InvalidAnswer,
@@ -62,13 +65,59 @@ type ActionStatus =
 	| "sendUnavailable"
 	| "sendUnknown"
 	| "sendExpired"
+	| "sendTooLong"
 	| "sendFailed";
 
 type Assignment = Pick<CanvasViewOptions, "requestId" | "assignmentVersion">;
 type Attempt = RequestIdentity & { submission: GenUiRequestSubmission };
 // Keep an unresolved click across an inline row being recycled. Never persist its answer.
 const unresolved = new Map<string, Attempt>();
-onTokenChange(() => unresolved.clear());
+// A host can leave the virtual list while its action is in flight. Keep only the lock and
+// last outcome in page memory; never evict an in-flight lock or share it across logins.
+const outcomes = new Map<string, ActionStatus>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+onTokenChange(() => {
+	unresolved.clear();
+	outcomes.clear();
+	for (const notify of listeners) notify();
+});
+
+function useActionStatus(key: string) {
+	const status = useSyncExternalStore(
+		subscribe,
+		() => outcomes.get(key),
+		() => undefined,
+	);
+	const busy = useMemo(
+		() => ({
+			get current() {
+				return outcomes.get(key) === "sending";
+			},
+		}),
+		[key],
+	);
+	const setStatus = useCallback(
+		(next: ActionStatus) => {
+			outcomes.delete(key);
+			outcomes.set(key, next);
+			if (outcomes.size > 100) {
+				for (const [entry, value] of outcomes) {
+					if (value !== "sending") outcomes.delete(entry);
+					if (outcomes.size <= 100) break;
+				}
+			}
+			for (const notify of listeners) notify();
+		},
+		[key],
+	);
+	return { status, busy, setStatus };
+}
 
 /** The first request seen by a draft owns it, even if the server later offers another one. */
 export class CanvasDecision {
@@ -149,7 +198,11 @@ export async function answerCanvas(
 		if (getAuthSnapshot() !== owner) throw new RequestUnavailable();
 	};
 	const key = decision.attemptKey(ref, owner.generation);
-	if (decision.discovery) await decision.discovery;
+	// A targeted notification may have queued another read behind the first empty result.
+	while (decision.discovery) {
+		await decision.discovery;
+		checkOwner();
+	}
 	checkOwner();
 	const previous = unresolved.get(key);
 	if (
@@ -229,13 +282,11 @@ export async function sendCanvasMessage(
 	target: string,
 	text: string,
 	signal: AbortSignal,
-	waitingForm = false,
 ) {
 	if (
 		!isCanvasNarratorId(target) ||
-		(waitingForm && target !== ref.narratorId) ||
 		!text.trim() ||
-		text.length > 2000 ||
+		text.length > REQUEST_FIELD_LIMITS.text ||
 		text.trimStart().startsWith("/")
 	)
 		throw new Error("Invalid canvas message");
@@ -254,8 +305,7 @@ export async function sendCanvasMessage(
 					method: "POST",
 					signal,
 					redirect: "error",
-					// An in-progress render({wait:true}) has no completed show to verify.
-					headers: waitingForm ? undefined : { "X-NarraFork-Canvas": href },
+					headers: { "X-NarraFork-Canvas": href },
 					body: JSON.stringify({ message: text, clientSubmissionId }),
 				});
 			} catch (error) {
@@ -298,22 +348,42 @@ export function useCanvasActions(
 		[narratorId, toolUseId, toolCallId, canvasId],
 	);
 	const [owner] = useState(getAuthSnapshot);
-	const [status, setStatus] = useState<ActionStatus>();
-	const busy = useRef<AbortSignal | null>(null);
 	const decision = useMemo(
 		() => new CanvasDecision({ requestId, assignmentVersion }, stateKey),
 		[stateKey, requestId, assignmentVersion],
 	);
-	useLayoutEffect(() => {
-		setStatus(undefined);
-		return () => {
-			busy.current = null;
-		};
-	}, [decision, conversationId, targetNarratorId]);
+	const { status, setStatus, busy } = useActionStatus(
+		JSON.stringify([
+			owner.generation,
+			owner.userId,
+			decision.key,
+			previewIdentity(ref),
+			conversationId,
+			targetNarratorId,
+			formToolUseId,
+		]),
+	);
+	const messageRoute = useCallback(
+		(text: string, explicit?: unknown) => {
+			const target = explicit === undefined ? (targetNarratorId ?? conversationId) : explicit;
+			if (!isCanvasNarratorId(target) || text.length > REQUEST_FIELD_LIMITS.text) {
+				setStatus(text.length > REQUEST_FIELD_LIMITS.text ? "sendTooLong" : "sendUnavailable");
+				return null;
+			}
+			return {
+				target,
+				direct:
+					narratorId === conversationId &&
+					target === conversationId &&
+					(targetNarratorId === undefined || targetNarratorId === conversationId),
+			};
+		},
+		[narratorId, conversationId, targetNarratorId, setStatus],
+	);
 
 	// A plain canvas may already contain a draft when its first task arrives. Once seen,
 	// pin that assignment before another window can close it and replace it with a new one.
-	const discoverable = !!sourceHash && !formToolUseId;
+	const discoverable = !!sourceHash && formToolUseId === undefined;
 	useLayoutEffect(() => {
 		if (!discoverable || decision.bound || !isCanvasRef(ref)) return;
 		const pending = unresolved.get(decision.attemptKey(ref, owner.generation));
@@ -350,9 +420,14 @@ export function useCanvasActions(
 					}
 				});
 		};
+		// The preview already subscribes to its source. A global attention change has no
+		// resource identity and must not fan out into a lookup for every visible canvas.
 		const handle = narratorWSManager.addListener(
-			{ types: [HUMAN_ATTENTION_CHANGED_WS_TYPE] },
-			discover,
+			{ types: ["canvas_request_changed"], narratorIds: [ref.narratorId] },
+			(frame) => {
+				if (ref.canvasId && frame.canvasId === ref.canvasId && frame.narratorId === ref.narratorId)
+					discover();
+			},
 		);
 		discover();
 		return () => {
@@ -363,8 +438,11 @@ export function useCanvasActions(
 	}, [discoverable, decision, ref, owner]);
 
 	const dispatch = useCallback(
-		async (data: CanvasAction, confirmedLegacy = false) => {
+		async (data: CanvasAction, confirmedTarget?: string) => {
 			if (busy.current || getAuthSnapshot() !== owner || !isCanvasRef(ref)) return;
+			// Waiting answers have a separate host confirmation and a tool-row-bound endpoint.
+			if (formToolUseId !== undefined && (data.action === "submit" || data.action === "sendPrompt"))
+				return;
 			const text = typeof data.value === "string" ? data.value.trim() : "";
 			if (data.action !== "submit" && (!text || text.length > 4096))
 				return setStatus("actionFailed");
@@ -396,24 +474,24 @@ export function useCanvasActions(
 				return openCanvas(link, { conversationId, targetNarratorId: data.targetNarratorId });
 			}
 			if (data.action !== "submit" && data.action !== "sendPrompt") return;
+			let recipient: string | undefined;
+			if (data.action === "sendPrompt") {
+				const route = messageRoute(text, data.targetNarratorId);
+				if (!route) return;
+				if (confirmedTarget === undefined ? !route.direct : route.target !== confirmedTarget)
+					return setStatus("sendUnavailable");
+				recipient = route.target;
+			}
 			const signal = AbortSignal.timeout(45_000);
-			busy.current = signal;
 			setStatus("sending");
 			const publish = (result: ActionStatus) => {
-				if (busy.current === signal && getAuthSnapshot() === owner) setStatus(result);
+				if (getAuthSnapshot() === owner) setStatus(result);
 			};
 			try {
-				if (data.action === "submit")
-					publish(await answerCanvas(ref, data, signal, sourceHash, decision));
-				else {
-					const waiting = confirmedLegacy && !!formToolUseId;
-					const target = waiting
-						? narratorId
-						: (data.targetNarratorId ?? targetNarratorId ?? conversationId);
-					if (!isCanvasNarratorId(target)) throw new RequestUnavailable();
-					await sendCanvasMessage(ref, target, text, signal, waiting);
+				if (recipient) {
+					await sendCanvasMessage(ref, recipient, text, signal);
 					publish("sent");
-				}
+				} else publish(await answerCanvas(ref, data, signal, sourceHash, decision));
 			} catch (error) {
 				if (error instanceof InvalidAnswer) publish("request.invalid");
 				else if (error instanceof RequestChanged) publish("contentChanged");
@@ -425,16 +503,15 @@ export function useCanvasActions(
 				)
 					publish(data.action === "submit" ? "request.unavailable" : "sendUnavailable");
 				else publish(data.action === "submit" ? "formFailed" : "sendFailed");
-			} finally {
-				if (busy.current === signal) busy.current = null;
 			}
 		},
 		[
 			ref,
 			owner,
-			narratorId,
+			busy,
+			setStatus,
 			conversationId,
-			targetNarratorId,
+			messageRoute,
 			viewer,
 			cwd,
 			deviceId,
@@ -445,5 +522,15 @@ export function useCanvasActions(
 			formToolUseId,
 		],
 	);
-	return { dispatch, status, busy, decision, owner, viewer, conversationId, targetNarratorId };
+	return {
+		dispatch,
+		status,
+		busy,
+		decision,
+		owner,
+		viewer,
+		conversationId,
+		targetNarratorId,
+		messageRoute,
+	};
 }
