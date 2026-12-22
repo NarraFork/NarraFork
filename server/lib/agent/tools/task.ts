@@ -322,6 +322,7 @@ export const agentTool: ToolDefinition = {
 	description: `${baseDescription}\nTo cancel a running agent, use Stop({ type: "agent", id }). Agent does not accept stop. Consult the current model and tool-availability context for available models, search tools and runtime restrictions.`,
 	parameters,
 	rawJsonSchema: { required: [], ...zodToJsonSchema(parameters) },
+	validateBeforePermission: true,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parameters.safeParse(args);
 		if (!parsed.success) return { output: parsed.error.issues[0].message, isError: true };
