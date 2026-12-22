@@ -1262,7 +1262,7 @@ function copyTable(
 		...shared.map((name) => {
 			// An external archive cannot attest a canvas admission on this installation.
 			if (table === "narrator_messages" && name === "origin_label")
-				return `CASE WHEN origin_label GLOB 'canvas:*' THEN 'canvas' ELSE origin_label END`;
+				return `CASE WHEN substr(origin_label, 1, 7) = 'canvas:' THEN 'canvas' ELSE origin_label END`;
 			if (table === "artifacts" && name === "owner_user_id") {
 				// Never resurrect an old owner if FK repair must detach a missing root.
 				return `CASE WHEN root_id IS NOT NULL THEN

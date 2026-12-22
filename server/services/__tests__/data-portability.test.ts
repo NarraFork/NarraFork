@@ -134,6 +134,9 @@ describe("data portability · 全链路", () => {
 		sqlite.run(
 			"UPDATE narrator_messages SET origin_label = 'canvas:v1:source:pretend' WHERE id = 'msg-1'",
 		);
+		sqlite.run(
+			"UPDATE narrator_messages SET origin_label = 'gateway:canvas:remote' WHERE id = 'msg-2'",
+		);
 		const zip = await readFile((await exportData()).zipPath);
 		await clearData("sessions");
 		const preview = await previewImport(toArrayBuffer(zip), "canvas-origin.zip");
@@ -141,6 +144,9 @@ describe("data portability · 全链路", () => {
 		expect(
 			sqlite.query("SELECT origin_label FROM narrator_messages WHERE id = 'msg-1'").get(),
 		).toEqual({ origin_label: "canvas" });
+		expect(
+			sqlite.query("SELECT origin_label FROM narrator_messages WHERE id = 'msg-2'").get(),
+		).toEqual({ origin_label: "gateway:canvas:remote" });
 	});
 	test("overwriting imported sessions refreshes cached primary and inherited fast mode", async () => {
 		sqlite.run("UPDATE narrators SET fast_mode_override = 'off' WHERE id = 'sess-1'");
