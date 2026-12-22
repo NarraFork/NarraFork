@@ -3191,6 +3191,8 @@
 	"dataImportDoneTitle": "Import completed",
 	"dataImportDoneBody": "Added {{requests}} requests, {{sessions}} sessions ({{overwritten}} overwritten, {{skipped}} skipped), {{providers}} providers ({{renamed}} renamed).",
 	"dataImportRejected": "{{count}} sessions could not be imported because of a unique constraint; their messages were skipped too.",
+	"dataImportArtifacts": "Imported {{inserted}} artifacts and skipped {{skipped}}, including {{invalid}} with invalid data.",
+	"dataImportArtifactIssues": "Invalid artifact IDs (up to 10): {{ids}}",
 	"dataImportKeys": "Restored {{count}} provider keys",
 	"dataImportKeysFailed": "{{count}} provider keys could not be saved; see the server log. You can add them on the provider page.",
 	"dataImportPassphraseLabel": "Passphrase for provider keys",

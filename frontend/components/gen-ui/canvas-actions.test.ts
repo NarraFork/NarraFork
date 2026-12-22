@@ -74,6 +74,28 @@ test("a canvas already open resolves the current request when clicked and answer
 	});
 });
 
+test("the 2000 character chat limit never truncates multi-field answers", async () => {
+	respond = (_, init) =>
+		init.method === "POST"
+			? Response.json({
+					ok: true,
+					requestId: question.requestId,
+					status: "answered",
+					submissionId: calls.at(-1)?.body.submissionId,
+					answerMessageId: "saved",
+				})
+			: Response.json({ request: question });
+	const fields = { first: "x".repeat(1200), second: "y".repeat(1100) };
+	await expect(
+		sendCanvasMessage(canvas, "designer", fields.first + fields.second, signal),
+	).rejects.toThrow();
+	expect(calls).toHaveLength(0);
+	expect(await answerCanvas(canvas, { ...action, fields }, signal, sourceHash)).toBe(
+		"request.answered",
+	);
+	expect(calls.at(-1)?.body).toMatchObject({ fields });
+});
+
 test("closed, invalid, wrong-resource and switched-login answers never fall through to chat", async () => {
 	respond = () => Response.json({ request: null });
 	expect(await answerCanvas(canvas, action, signal, sourceHash)).toBe("noDecision");

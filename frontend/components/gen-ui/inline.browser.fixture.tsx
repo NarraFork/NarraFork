@@ -31,6 +31,9 @@ await i18n.init({
 					streaming: "Generating {{title}}",
 					expand: "Expand",
 					sendFailed: "Send failed",
+					sendTooLong: "Message exceeds 2000 characters",
+					sendUnavailable: "Message unavailable",
+					promptTarget: "Destination conversation:",
 					formFailed: "Could not submit",
 					formEnded: "This form has closed",
 					linkConfirm: "Open {{url}}?",
@@ -69,7 +72,10 @@ const descriptor = parsePanelWindowDescriptor(new URL(location.href).searchParam
 
 /** The props a `render` tool row passes down, driven by the test like a stream would. */
 function Fixture() {
-	const [inline, setInline] = useState({ source: "", live: true });
+	const [inline, setInline] = useState<{ source: string; live: boolean; canvasId?: string }>({
+		source: "",
+		live: true,
+	});
 	const [kit, setKit] = useState<GenUiKitNotice | undefined>(undefined);
 	const [form, setForm] = useState<string | undefined>(undefined);
 	const [request, setRequest] = useState<string | undefined>(undefined);
@@ -78,7 +84,8 @@ function Fixture() {
 	const [narrator, setNarrator] = useState("n1");
 	Object.assign(window, {
 		inlineFixture: {
-			stream: (source: string, live: boolean) => setInline({ source, live }),
+			stream: (source: string, live: boolean, canvasId?: string) =>
+				setInline({ source, live, canvasId }),
 			kit: setKit,
 			form: setForm,
 			request: setRequest,
@@ -106,6 +113,7 @@ function Fixture() {
 								<div id="card" data-row={row} style={{ width: "100%" }}>
 									<GenUICard
 										narratorId={narrator}
+										canvasId={inline.canvasId}
 										toolCallId={row}
 										request={request ? { requestId: request, toolUseId: "use-1" } : undefined}
 										endedForm={ended ? { title: "Plans", toolUseId: "use-1" } : undefined}

@@ -85,9 +85,9 @@ test("only authorized viewers of a physical canvas get coalesced, path-free edit
 		{ type: "canvas_changed", narratorId: "child", canvasId: "artifact" },
 		{ type: "canvas_changed", narratorId: "sibling", toolCallId: "cow" },
 	]);
-	expect(
-		projectPublicNarratorEvent("parent", { type: "canvas_changed", canvasId: "artifact" }),
-	).toBeNull();
+	for (const type of ["canvas_changed", "canvas_request_changed"]) {
+		expect(projectPublicNarratorEvent("parent", { type, canvasId: "artifact" })).toBeNull();
+	}
 });
 
 test("newly authorized locations replace stale routes and match kit changes using the target path flavor", async () => {

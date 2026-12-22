@@ -321,6 +321,8 @@ function InlineCard({ target, kit, height }: CardProps<"inline">) {
 			<Suspense fallback={null}>
 				<InlineRender
 					narratorId={narratorId}
+					canvasId={target.canvasId}
+					toolUseId={target.toolUseId}
 					toolCallId={target.toolCallId || undefined}
 					source={target.source}
 					live={target.live}
@@ -378,7 +380,10 @@ function FileCard({
 	const app = display === "inline";
 	const compact = display === "link" || display === "panel";
 	const { narratorId, file, title, formToolUseId } = target;
-	const preview = usePreview(target, compact || (app && !live && !!file.workspaceKey));
+	const preview = usePreview(
+		target,
+		!file.previewOnly && (compact || (app && !live && !!file.workspaceKey)),
+	);
 	const { ref, started } = useVisibleApp(app);
 	const reload = useRef<() => void>(null);
 	const [limited, setLimited] = useState(false);

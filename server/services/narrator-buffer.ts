@@ -44,7 +44,7 @@ import { getNarraforkPath } from "../lib/narrafork-home";
 import type { ImageRef } from "../lib/uploads";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { boundedError, createMailboxStore, mailboxDedupeKey } from "./agent-runtime/mailbox";
-import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
+import { inboxClaim, scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import type { MailboxClaim, MailboxRow } from "./agent-runtime/mailbox-types";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import {
@@ -532,6 +532,7 @@ function ensureStagingDirectory(id: string): string {
 	return dir;
 }
 interface StagingMetadata {
+	canvasOrigin?: MailboxClaim["canvasOrigin"];
 	independentNewNarratorId?: string;
 	independentNewCompleted?: boolean;
 	submissionFingerprint?: string;
@@ -832,6 +833,7 @@ export function projectMailboxUserMessage(row: RuntimeMailboxRow): BufferedMessa
 	const payload = json<{ path: string } | null>(row.payloadRefJson, null);
 	const metadata = json<StagingMetadata>(row.metadataJson, {});
 	return {
+		originLabel: metadata.canvasOrigin?.origin,
 		_independentNewNarratorId: metadata.independentNewNarratorId,
 		_independentNewCompleted: metadata.independentNewCompleted,
 		executionIntent: metadata.executionIntent,
@@ -878,14 +880,7 @@ export function projectMailboxUserMessage(row: RuntimeMailboxRow): BufferedMessa
 		creator: json<BufferCreator | null>(row.creatorJson, null),
 		priority: row.priority,
 		...(row.state === "claimed" && row.claimToken && row.claimEpoch
-			? {
-					_mailboxClaim: {
-						id: row.id,
-						narratorId: row.narratorId,
-						token: row.claimToken,
-						epoch: row.claimEpoch,
-					},
-				}
+			? { _mailboxClaim: inboxClaim(row) }
 			: {}),
 	};
 }
@@ -1262,7 +1257,7 @@ export async function enqueueBufferedMessage(
 						: undefined,
 				})
 			: db.transaction((tx) => {
-					if (canvas) canvas.access.assertCanvasAccessTx(canvas.actor, tx);
+					const canvasOrigin = canvas?.access.assertCanvasAccessTx(canvas.actor, tx);
 					const rows = tx
 						.select({ id: mailbox.id, seq: mailbox.seq, priority: mailbox.priority })
 						.from(mailbox)
@@ -1289,6 +1284,7 @@ export async function enqueueBufferedMessage(
 					const accepted = store.enqueue(
 						{
 							...input,
+							...(canvasOrigin ? { metadata: { ...input.metadata, canvasOrigin } } : {}),
 							priority: position === "front",
 							seq,
 						},
@@ -2310,6 +2306,7 @@ export interface BufferedTextFileSummary {
 	size: number;
 }
 export interface BufferMessageSummary {
+	originLabel?: "canvas";
 	/** A reserved independent command can only be retried or removed. */
 	retryOnly?: boolean;
 	hasComposerDocument?: boolean;
@@ -2345,9 +2342,11 @@ export function toBufferSummary(
 		| "fileReferences"
 		| "hasComposerDocument"
 		| "_independentNewNarratorId"
+		| "originLabel"
 	>[],
 ): BufferMessageSummary[] {
 	return msgs.map((m) => ({
+		...(m.originLabel === "canvas" ? { originLabel: m.originLabel } : {}),
 		...(m._independentNewNarratorId ? { retryOnly: true } : {}),
 		hasComposerDocument: m.hasComposerDocument || undefined,
 		id: m.id,

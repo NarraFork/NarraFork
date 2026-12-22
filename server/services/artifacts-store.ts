@@ -26,7 +26,9 @@ import { type CanvasRef, isCanvasRef } from "@shared/canvas";
 import { GEN_UI_ENTRY, readGenUiFileReference } from "@shared/gen-ui-files";
 import { and, desc, eq, exists, gte, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { aliasedTable as alias } from "drizzle-orm/alias";
+import { artifactReads } from "./artifacts-admission";
 import { artifactCodec } from "./artifacts-codec";
+import { KIT_STORAGE_ID } from "./artifacts-payload";
 import { canvasResourceKey, markupResourceKey } from "./gen-ui/canvas-identity";
 import { visibleCanvasCall } from "./gen-ui/receipt";
 import type { NarratorPrincipal } from "./narrator-acl";
@@ -35,10 +37,9 @@ import { narratorProjectIdColumn } from "./narrator-project";
 import { bindPlaceholders, narratorWritableText, projectReadableText } from "./read/acl-sql";
 
 export type StoredArtifact = typeof artifacts.$inferSelect;
-export type Snapshot = { artifactId: string; revision: string };
+export type Snapshot = { artifactId: string; revision: string; budgetKey?: string };
 export const unavailable = () => new AppError("Artifact unavailable", 404, "ARTIFACT_UNAVAILABLE");
-export const busy = () =>
-	new AppError("Artifact service busy; retry shortly", 429, "ARTIFACT_BUSY");
+export { busy } from "./artifacts-admission";
 const root = alias(narrators, "artifact_root");
 const rootOf = sql<string>`case when ${narrators.type} = 'subagent' then ${narrators.aclRootNarratorId} else ${narrators.id} end`;
 
@@ -163,7 +164,8 @@ function visible(actor: NarratorPrincipal, query: ArtifactQuery = {}, id?: strin
 			and(
 				eq(shares.artifactId, artifacts.id),
 				eq(shares.recipientId, actor.userId),
-				sql`not (${canManage})`,
+				// Direct write access wins over a redundant delivery grant, including fixed grants.
+				sql`not coalesce((${canManage}) or (${writable}), false)`,
 			),
 		)
 		.leftJoin(users, eq(artifacts.creatorId, users.id))
@@ -268,14 +270,20 @@ export function resolveArtifactCanvas(actor: NarratorPrincipal, id: string): Can
 	const meta = (
 		call?.output as {
 			_metadata?: {
-				genUiInline?: { version?: unknown; canvasId?: unknown };
-				genUiShow?: { version?: unknown };
+				genUiInline?: { version?: unknown; canvasId?: unknown; previewOnly?: boolean };
+				genUiShow?: { version?: unknown; previewOnly?: boolean };
 				genUiForm?: unknown;
 				genUi?: unknown;
 			};
 		} | null
 	)?._metadata;
-	if (!meta || meta.genUiForm !== undefined) throw unavailable();
+	if (
+		!meta ||
+		meta.genUiForm !== undefined ||
+		meta.genUiInline?.previewOnly ||
+		meta.genUiShow?.previewOnly
+	)
+		throw unavailable();
 	if (meta.genUiInline?.version === 1) {
 		if (
 			(meta.genUiInline.canvasId !== undefined && meta.genUiInline.canvasId !== id) ||
@@ -331,9 +339,52 @@ export async function readDelivery(
 	signal: AbortSignal,
 	shared = false,
 	response?: { title: string; description: string },
+	metadataOnly = false,
 ) {
-	const bytes = await readSnapshot(snapshot, "content", signal);
-	return (await artifactCodec({ op: "decode", bytes, shared, response }, signal)).data;
+	return artifactReads.run(
+		snapshot.budgetKey ?? `artifact:${snapshot.artifactId}`,
+		signal,
+		async () => {
+			const bytes = await readChunks(
+				snapshot,
+				"content",
+				signal,
+				metadataOnly ? { offset: 0, length: 4096 } : undefined,
+			);
+			if (metadataOnly && bytes.length === 4096) throw unavailable();
+			let kit: Uint8Array | undefined;
+			if (!metadataOnly) {
+				const current = db
+					.select({ hash: artifacts.kitHash })
+					.from(artifacts)
+					.where(
+						and(eq(artifacts.id, snapshot.artifactId), eq(artifacts.revision, snapshot.revision)),
+					)
+					.limit(1)
+					.get();
+				if (current?.hash) {
+					if (shared)
+						throw new AppError(
+							"This canvas includes a private project component kit. Publish a standalone version before sharing.",
+							409,
+							"ARTIFACT_PRIVATE_KIT",
+						);
+					kit = await readChunks(
+						{ artifactId: KIT_STORAGE_ID, revision: current.hash },
+						"content",
+						signal,
+					);
+				}
+			}
+			return (
+				await artifactCodec(
+					{ op: "decode", bytes, kit, shared, response },
+					signal,
+					snapshot.budgetKey,
+				)
+			).data;
+		},
+	);
 }
 const kinds = ["content", "download", "sources"] as const;
 type Kind = (typeof kinds)[number];
@@ -351,7 +402,9 @@ function chunkKey(snapshot: Snapshot, kind: Kind) {
 const unpinned = sql<boolean>`not exists (select 1 from artifacts a
 	where a.id = ${chunks.artifactId} and a.revision = ${chunks.revision})
 	and not exists (select 1 from artifact_shares s
-	where s.artifact_id = ${chunks.artifactId} and s.revision = ${chunks.revision})`;
+	where s.artifact_id = ${chunks.artifactId} and s.revision = ${chunks.revision})
+	and (${chunks.artifactId} <> ${KIT_STORAGE_ID} or not exists (
+		select 1 from artifacts a where a.kit_hash = ${chunks.revision}))`;
 let releasing = 0;
 export function releaseSnapshot(snapshot: Snapshot) {
 	// The incremental sweep also covers interrupted, sparse or overloaded immediate releases.
@@ -418,7 +471,11 @@ export async function reclaimArtifactOrphans(
 		},
 	);
 	for (const key of keys) {
-		if (!key.orphan) continue;
+		if (
+			!key.orphan ||
+			(key.artifactId === KIT_STORAGE_ID && Array.from(pendingKits.values()).includes(key.revision))
+		)
+			continue;
 		db.delete(chunks)
 			.where(and(chunkKey(key, key.kind), eq(chunks.part, key.part), stale, unpinned))
 			.run();
@@ -431,103 +488,152 @@ let sweepAfter = 0;
 function scheduleSweep() {
 	if (Date.now() < sweepAfter) return;
 	sweepAfter = Infinity;
-	void reclaimArtifactOrphans(sweepCursor)
-		.then((next) => {
-			sweepCursor = next;
-		})
-		.catch((error) => logger.warn("Could not reclaim orphan artifact chunks", { error }))
-		.finally(() => {
-			sweepAfter = Date.now() + 1000;
-		});
+	void Promise.all([
+		reclaimArtifactOrphans(sweepCursor)
+			.then((next) => {
+				sweepCursor = next;
+			})
+			.catch((error) => logger.warn("Could not reclaim orphan artifact chunks", { error })),
+		import("./artifacts-retention")
+			.then(({ sweepExpiredArtifacts }) => sweepExpiredArtifacts())
+			.catch((error) => logger.warn("Could not expire temporary artifacts", { error })),
+	]).finally(() => {
+		sweepAfter = Date.now() + 1000;
+	});
 }
-let publishing = 0;
-/** Stage chunks asynchronously; the caller owns the synchronous pointer transaction. */
+
+async function writeChunks(
+	snapshot: Snapshot,
+	kind: Kind,
+	encoded: Uint8Array,
+	signal: AbortSignal,
+) {
+	const { artifactId, revision } = snapshot;
+	const createdAt = new Date().toISOString();
+	const bytes = Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
+	if (bytes.length > maxBytes[kind])
+		throw new AppError("Artifact exceeds snapshot limit", 413, "ARTIFACT_TOO_LARGE");
+	for (let part = 0; part === 0 || part * CHUNK_BYTES < bytes.length; part++) {
+		signal.throwIfAborted();
+		const data = bytes.subarray(part * CHUNK_BYTES, (part + 1) * CHUNK_BYTES).toString("base64");
+		const insert = db.insert(chunks).values({ artifactId, revision, kind, part, data, createdAt });
+		if (artifactId === KIT_STORAGE_ID) insert.onConflictDoNothing().run();
+		else insert.run();
+		if (bytes.length > CHUNK_BYTES) await yieldTurn();
+	}
+}
+
+/** At most one entry per active publication. The orphan sweeper must not reclaim
+ * an old, previously unreferenced kit while a new publication reuses it. */
+const pendingKits = new Map<string, string>();
+export function finishStaging(revision: string) {
+	pendingKits.delete(revision);
+}
+
+/** The publication admission slot is held until the caller's pointer transaction commits. */
 export async function stageSnapshot(
 	artifactId: string,
 	body: Publication,
 	signal: AbortSignal,
-): Promise<string> {
-	if (publishing >= 4) throw busy();
+	budgetKey: string,
+) {
 	const revision = generateId();
-	const createdAt = new Date().toISOString();
-	publishing++;
+	const snapshot = { artifactId, revision };
+	let kitHash: string | null = null;
 	try {
 		for (const kind of kinds) {
 			if (body[kind] === undefined) continue;
-			const encoded =
-				kind === "download"
-					? body.download!
-					: (await artifactCodec({ op: "encode", kind, value: body[kind]! }, signal)).bytes;
-			const bytes = Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
-			if (bytes.length > maxBytes[kind])
-				throw new AppError("Artifact exceeds snapshot limit", 413, "ARTIFACT_TOO_LARGE");
-			for (let part = 0; part === 0 || part * CHUNK_BYTES < bytes.length; part++) {
-				signal.throwIfAborted();
-				const data = bytes
-					.subarray(part * CHUNK_BYTES, (part + 1) * CHUNK_BYTES)
-					.toString("base64");
-				db.insert(chunks).values({ artifactId, revision, kind, part, data, createdAt }).run();
-				if (bytes.length > CHUNK_BYTES) await yieldTurn();
+			if (kind === "download") {
+				await writeChunks(snapshot, kind, body.download!, signal);
+				continue;
 			}
+			const { bytes, kit } = await artifactCodec(
+				{ op: "encode", kind, value: body[kind]! },
+				signal,
+				budgetKey,
+			);
+			if (kit) {
+				kitHash = kit.digest;
+				pendingKits.set(revision, kitHash);
+				const key = { artifactId: KIT_STORAGE_ID, revision: kitHash };
+				// Only seek the small part keys. Missing parts from an aborted stage are repaired.
+				const parts = db
+					.select({ part: chunks.part })
+					.from(chunks)
+					.where(chunkKey(key, "content"))
+					.orderBy(chunks.part)
+					.limit(MAX_PARTS)
+					.all();
+				if (
+					parts.length !== Math.ceil(kit.bytes.length / CHUNK_BYTES) ||
+					parts.some((row, i) => row.part !== i)
+				)
+					await writeChunks(key, "content", kit.bytes, signal);
+			}
+			await writeChunks(snapshot, kind, bytes, signal);
 		}
 		signal.throwIfAborted();
-		return revision;
+		return { revision, kitHash };
 	} catch (error) {
-		releaseSnapshot({ artifactId, revision });
+		finishStaging(revision);
+		releaseSnapshot(snapshot);
 		throw error;
 	} finally {
-		publishing--;
 		scheduleSweep();
 	}
 }
 
-let reading = 0;
-export async function readSnapshot(
+export function readSnapshot(
+	snapshot: Snapshot,
+	kind: Kind,
+	signal: AbortSignal,
+	range?: { offset: number; length: number },
+) {
+	return artifactReads.run(snapshot.budgetKey ?? `artifact:${snapshot.artifactId}`, signal, () =>
+		readChunks(snapshot, kind, signal, range),
+	);
+}
+
+async function readChunks(
 	snapshot: Snapshot,
 	kind: Kind,
 	signal: AbortSignal,
 	range?: { offset: number; length: number },
 ): Promise<Buffer> {
-	if (reading >= 4) throw busy();
 	const first = range ? Math.floor(range.offset / CHUNK_BYTES) : 0;
 	const stop = range ? Math.ceil((range.offset + range.length) / CHUNK_BYTES) : MAX_PARTS;
 	if (range && range.length === 0) return Buffer.alloc(0);
-	reading++;
-	try {
-		const parts: Buffer[] = [];
-		let size = 0;
-		for (let start = first; start < stop; start += 4) {
-			const rows = await readQuery(
-				db
-					.select({ part: chunks.part, data: chunks.data })
-					.from(chunks)
-					.where(and(chunkKey(snapshot, kind), gte(chunks.part, start)))
-					.orderBy(chunks.part)
-					.limit(Math.min(4, stop - start)),
-				{
-					signal,
-					executionPolicy: "worker-required",
-					timeoutMs: 5000,
-					maxRows: 4,
-					diagnosticSource: "artifacts.snapshot",
-				},
-			);
-			for (const row of rows) {
-				if (row.part !== first + parts.length || row.data.length > (CHUNK_BYTES * 4) / 3)
-					throw unavailable();
-				const part = Buffer.from(row.data, "base64");
-				size += part.length;
-				if (size > maxBytes[kind]) throw unavailable();
-				parts.push(part);
-			}
-			if (rows.length < 4) break;
+	const parts: Buffer[] = [];
+	let size = 0;
+	for (let start = first; start < stop; start += 4) {
+		const rows = await readQuery(
+			db
+				.select({ part: chunks.part, data: chunks.data })
+				.from(chunks)
+				.where(and(chunkKey(snapshot, kind), gte(chunks.part, start)))
+				.orderBy(chunks.part)
+				.limit(Math.min(4, stop - start)),
+			{
+				signal,
+				executionPolicy: "worker-required",
+				timeoutMs: 5000,
+				maxRows: 4,
+				diagnosticSource: "artifacts.snapshot",
+			},
+		);
+		for (const row of rows) {
+			if (row.part !== first + parts.length || row.data.length > (CHUNK_BYTES * 4) / 3)
+				throw unavailable();
+			const part = Buffer.from(row.data, "base64");
+			size += part.length;
+			if (size > maxBytes[kind]) throw unavailable();
+			parts.push(part);
 		}
-		if (!parts.length) throw unavailable();
-		const bytes = Buffer.concat(parts, size);
-		if (!range) return bytes;
-		const start = range.offset % CHUNK_BYTES;
-		return bytes.subarray(start, start + range.length);
-	} finally {
-		reading--;
+		if (rows.length < 4) break;
 	}
+	if (!parts.length) throw unavailable();
+	const bytes = Buffer.concat(parts, size);
+	if (!range) return bytes;
+	const start = range.offset % CHUNK_BYTES;
+	return bytes.subarray(start, start + range.length);
 }

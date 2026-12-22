@@ -13,7 +13,25 @@
  */
 import { generateId } from "../../lib/id";
 import { MAILBOX_LIMITS as L } from "./limits";
-import type { MailboxInput } from "./mailbox-types";
+import type { MailboxClaim, MailboxInput } from "./mailbox-types";
+import type { RuntimeMailboxRow } from "./runtime-queue-port";
+
+/** Both immediate and deferred inputs must use the admitted source, never the caller's link. */
+export function inboxClaim(row: RuntimeMailboxRow): MailboxClaim {
+	const claim = inboxClaimIdentity(row);
+	if (row.kind === "user_input" && row.metadataJson) {
+		const { canvasOrigin } = JSON.parse(row.metadataJson) as Pick<MailboxClaim, "canvasOrigin">;
+		if (canvasOrigin) claim.canvasOrigin = canvasOrigin;
+	}
+	return claim;
+}
+
+/** Release must still work when the payload itself cannot be decoded. */
+export function inboxClaimIdentity(row: RuntimeMailboxRow): MailboxClaim {
+	if (row.state !== "claimed" || !row.claimToken || !row.claimEpoch)
+		throw new Error("Mailbox row has no live claim");
+	return { id: row.id, narratorId: row.narratorId, token: row.claimToken, epoch: row.claimEpoch };
+}
 
 /** Rolls back any speculative mailbox insert and returns the original receipt to Send. */
 export class TaskAlreadyResolved extends Error {

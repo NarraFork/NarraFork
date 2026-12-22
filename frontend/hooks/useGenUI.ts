@@ -1,4 +1,8 @@
-import { loadGenUiPreview, type PreviewBundle } from "@frontend/components/gen-ui/preview-loader";
+import {
+	CanvasIdentityChanged,
+	loadGenUiPreview,
+	type PreviewBundle,
+} from "@frontend/components/gen-ui/preview-loader";
 import { watchPreviewUpdates } from "@frontend/components/gen-ui/preview-updates";
 import { useNarratorPanelVisible } from "@frontend/components/narrator/narrator-panel-visibility";
 import { getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
@@ -28,17 +32,17 @@ export function useGenUI(
 	const watcher = useRef<ReturnType<typeof watchPreviewUpdates> | null>(null);
 	const [revision, setRevision] = useState(0);
 	const [attempt, setAttempt] = useState(0);
-	const { canvasId, toolUseId, toolCallId, directory, deviceId } = file;
+	const { canvasId, toolUseId, toolCallId, directory, deviceId, cwd } = file;
 	// A panel can follow a new receipt without remounting. Never pair the prior
 	// bundle (or its action version) with a different authorization source.
 	const source = useMemo(
-		() => ({ narratorId, canvasId, toolUseId, toolCallId, directory, deviceId }),
-		[narratorId, canvasId, toolUseId, toolCallId, directory, deviceId],
+		() => ({ narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd }),
+		[narratorId, canvasId, toolUseId, toolCallId, directory, deviceId, cwd],
 	);
 	const [result, setResult] = useState<{
 		source: typeof source;
 		bundle?: PreviewBundle;
-		error?: string;
+		error?: Error;
 		denied?: boolean;
 	} | null>(null);
 	const reload = useCallback(() => {
@@ -61,7 +65,7 @@ export function useGenUI(
 					timeout.abort();
 					if (!current()) return;
 					previous = undefined;
-					setResult({ source, error: "Preview build timed out" });
+					setResult({ source, error: new Error("Preview build timed out") });
 				}, GEN_UI_FILE_LIMITS.timeoutMs + 5_000);
 				try {
 					const next = await loadGenUiPreview(
@@ -79,7 +83,7 @@ export function useGenUI(
 					previous = undefined;
 					setResult({
 						source,
-						error: reason instanceof Error ? reason.message : "Preview build failed",
+						error: reason instanceof Error ? reason : new Error("Preview build failed"),
 					});
 				} finally {
 					clearTimeout(timer);
@@ -101,6 +105,11 @@ export function useGenUI(
 		watcher.current?.setPanelVisible(visible);
 	});
 	const current = authorized && result?.source === source ? result : null;
-	const error = current?.denied || !authorized ? t("access.denied") : (current?.error ?? null);
+	const error =
+		current?.denied || !authorized
+			? t("access.denied")
+			: current?.error instanceof CanvasIdentityChanged
+				? t("genUi.identityChanged")
+				: (current?.error?.message ?? null);
 	return { bundle: current?.bundle ?? null, error, reload, revision };
 }

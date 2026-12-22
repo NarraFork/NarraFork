@@ -75,7 +75,7 @@ function message(
 	id: string,
 	narratorId: string,
 	seq: number,
-	tool?: { id: string; action: string },
+	tool?: { id: string; action: string; name?: string },
 ) {
 	db.insert(schema.narratorMessages)
 		.values({
@@ -86,7 +86,14 @@ function message(
 			contentJson: [
 				{ type: "text", text: id },
 				...(tool
-					? [{ type: "tool_use", name: "GenUI", id: tool.id, input: { action: tool.action } }]
+					? [
+							{
+								type: "tool_use",
+								name: tool.name ?? "GenUI",
+								id: tool.id,
+								input: { action: tool.action },
+							},
+						]
 					: []),
 			],
 		})
@@ -251,12 +258,72 @@ test("archive is reversible; a fork-only unlink cannot retire the legacy source"
 	expect(get("q1")?.status).toBe("withdrawn");
 });
 
-test("physical deletion of an orphan child display retires its surviving assignment", () => {
+for (const mode of ["range", "block"]) {
+	test(`${mode}: physical deletion of an orphan child display retires its surviving assignment`, async () => {
+		ask("q1", 1);
+		message("agent", "fork", 1, { id: "use-agent", action: "spawn", name: "Agent" });
+		insertToolCalls(db, {
+			id: "agent-call",
+			narratorId: "fork",
+			messageId: "agent",
+			toolUseId: "use-agent",
+			toolName: "Agent",
+			status: "success",
+			inputJson: {},
+			createdAt,
+		});
+		db.update(schema.narrators)
+			.set({
+				type: "subagent",
+				variant: "subagent:general",
+				parentNarratorId: "fork",
+				originToolCallId: "agent-call",
+			})
+			.where(eq(schema.narrators.id, "source"))
+			.run();
+		db.update(schema.narratorMessages)
+			.set({ parentToolUseId: "use-agent" })
+			.where(eq(schema.narratorMessages.id, "msg-show1"))
+			.run();
+		db.delete(schema.narratorMessageRefs)
+			.where(eq(schema.narratorMessageRefs.id, "ref-msg-show1"))
+			.run();
+		if (mode === "range")
+			await narratorMessageQueries.deleteMessage("fork", "agent", { skipRevert: true });
+		else await narratorMessageQueries.deleteMessageBlock("fork", "agent", 1, { skipRevert: true });
+		expect(
+			db
+				.select()
+				.from(schema.narratorToolCalls)
+				.where(eq(schema.narratorToolCalls.id, "show1"))
+				.get(),
+		).toBeUndefined();
+		expect(get("q1")?.status).toBe("withdrawn");
+	});
+}
+
+test("display dependencies and direct targets each retain their own 2048 limit", () => {
 	ask("q1", 1);
 	db.delete(schema.narratorMessageRefs)
 		.where(eq(schema.narratorMessageRefs.id, "ref-msg-show1"))
 		.run();
-	expect(reconcile("asker", "msg-show1").canvasRequestsChanged).toBe(true);
+	const ids = Array.from({ length: 2048 }, (_, i) => `tool-${i}`);
+	const run = (deletedMessageIds: string[], derivedDisplayToolIds: string[]) =>
+		db.transaction((tx) =>
+			reconcileQuestionHistoryInTransaction(tx, "fork", {
+				deletedMessageIds,
+				derivedDisplayToolIds,
+			}),
+		);
+	expect(() => run([...ids, "one-more"], [])).toThrow("bounded target set");
+	expect(() => run([], [...ids, "show1"])).toThrow("Too many canvas displays");
+	expect(get("q1")?.status).toBe("open");
+	ids[ids.length - 1] = "show1";
+	expect(run(["direct"], ids)).toEqual({
+		affectedQuestionIds: [],
+		withdrawnQuestionIds: [],
+		canvasRequestsChanged: true,
+	});
 	expect(get("q1")?.status).toBe("withdrawn");
 });
 

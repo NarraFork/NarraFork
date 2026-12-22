@@ -2,6 +2,11 @@ import type { CanvasRef } from "./canvas";
 import type { GenUiKitBundle } from "./gen-ui-kit";
 
 export const ARTIFACT_FILE_BYTES = 16 * 1024 * 1024;
+export const ARTIFACT_THUMBNAIL_BYTES = 512 * 1024;
+/** Only passive raster image formats are eligible for inline previews. */
+export function isArtifactThumbnailMime(mime: string): boolean {
+	return /^image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon)$/.test(mime);
+}
 export const ARTIFACT_CONTENT_BYTES = 25 * 1024 * 1024;
 export const ARTIFACT_CHUNK_BYTES = 192 * 1024;
 export const ARTIFACT_MAX_PARTS = 256;

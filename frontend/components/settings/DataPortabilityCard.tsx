@@ -230,6 +230,26 @@ export function DataPortabilityCard() {
 								{t("dataImportRejected", { count: importResult.sessionsRejected })}
 							</Text>
 						)}
+						{((importResult.artifactsInserted ?? 0) > 0 ||
+							(importResult.artifactsSkipped ?? 0) > 0) && (
+							<Text size="sm" c={importResult.artifactsSkipped ? "orange.6" : undefined} mt={4}>
+								{t("dataImportArtifacts", {
+									inserted: importResult.artifactsInserted,
+									skipped: importResult.artifactsSkipped,
+									invalid: importResult.artifactsInvalid,
+								})}
+							</Text>
+						)}
+						{importResult.artifactIssues?.some(({ id }) => id) && (
+							<Text size="sm" c="orange.6" style={{ overflowWrap: "anywhere" }}>
+								{t("dataImportArtifactIssues", {
+									ids: importResult.artifactIssues
+										.map(({ id }) => id)
+										.filter(Boolean)
+										.join(", "),
+								})}
+							</Text>
+						)}
 						{(importResult.keysImported ?? 0) > 0 && (
 							<Text size="sm" mt={4}>
 								{t("dataImportKeys", { count: importResult.keysImported })}

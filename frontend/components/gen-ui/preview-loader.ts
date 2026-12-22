@@ -18,6 +18,10 @@ import {
 	type UiRuntime,
 } from "./kit-client";
 
+export class CanvasIdentityChanged extends Error {
+	override readonly name = "CanvasIdentityChanged";
+}
+
 export interface PreviewBundle extends GenUiPreview {
 	runtimeJs: string;
 	runtimeCss: string;
@@ -120,11 +124,13 @@ export async function loadGenUiPreview(
 			(id !== undefined && (!isCanvasId(id) || (file.canvasId && id !== file.canvasId))) ||
 			(previous?.canvasId && id !== previous.canvasId)
 		)
-			throw new Error("Canvas identity changed; reopen the preview");
+			throw new CanvasIdentityChanged();
 	};
 	if (response.status === 304 && etag && previous) {
 		const canvasId = response.headers.get("X-Canvas-Id") ?? undefined;
 		checkIdentity(canvasId);
+		if (previous.publicationPending)
+			return { ...previous, canvasId: canvasId ?? previous.canvasId, publicationPending: false };
 		return canvasId && !previous.canvasId ? { ...previous, canvasId } : previous;
 	}
 	if (response.status === 401) {
@@ -190,6 +196,7 @@ export async function loadGenUiPreview(
 	if (
 		previous &&
 		previous.canvasId === preview.canvasId &&
+		!!previous.publicationPending === !!preview.publicationPending &&
 		previous.kit?.hash === preview.kit?.hash &&
 		(hash || preview.sourceHash
 			? hash === preview.sourceHash

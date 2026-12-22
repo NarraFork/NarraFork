@@ -9,13 +9,14 @@ import {
 } from "@server/services/artifacts";
 import {
 	type ArtifactReader,
+	artifactShareRateLimiter,
 	createArtifactShare,
 	listArtifactShares,
 	readArtifact,
+	readArtifactThumbnail,
 	revokeArtifactShare,
 } from "@server/services/artifacts-sharing";
 import { resolveArtifactCanvas } from "@server/services/artifacts-store";
-import { publicShareRateLimiter } from "@server/services/public-narrator-share-rate-limit";
 import { ARTIFACT_FORMATS, ARTIFACT_USAGES } from "@shared/artifacts";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -49,6 +50,7 @@ const file = metadata.extend({ narratorId: id, path: z.string().min(1).max(4096)
 const patch = metadata.refine((fields) => Object.keys(fields).length > 0);
 const grant = z.strictObject({ recipientId: id.optional(), version: z.enum(["fixed", "latest"]) });
 const target = z.strictObject({ narratorId: id });
+const thumbnailQuery = z.strictObject({ revision: z.tuple([id]) });
 // Retain only the verified session id across potentially long snapshot I/O, never its token.
 function requestActor(c: Context) {
 	return { ...narratorPrincipalOf(c), sid: c.get("user")?.sid };
@@ -68,20 +70,17 @@ async function content(c: Context, reader: ArtifactReader, download: boolean) {
 		return c.body(result.json);
 	}
 	if (!download || !result.bytes || result.content.kind !== "file") return c.json(result.content);
-	c.header("Content-Security-Policy", "default-src 'none'; sandbox");
 	c.header(
 		"Content-Disposition",
 		`attachment; filename*=UTF-8''${encodeURIComponent(result.content.name).replaceAll("'", "%27")}`,
 	);
-	c.header("Content-Type", result.content.mime);
-	c.header("Content-Length", String(result.bytes.length));
-	return c.body(
-		new Uint8Array(
-			result.bytes.buffer as ArrayBuffer,
-			result.bytes.byteOffset,
-			result.bytes.length,
-		),
-	);
+	return binary(c, result.content.mime, result.bytes);
+}
+function binary(c: Context, mime: string, bytes: Buffer) {
+	c.header("Content-Security-Policy", "default-src 'none'; sandbox");
+	c.header("Content-Type", mime);
+	c.header("Content-Length", String(bytes.length));
+	return c.body(new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.length));
 }
 
 /** Session credentials are checked at the mount. No public action can enter these handlers. */
@@ -96,6 +95,7 @@ artifactRoutes.use("*", bodyLimit({ maxSize: 16 * 1024 }));
 artifactRoutes.onError((error, c) => {
 	if (error instanceof z.ZodError || error instanceof SyntaxError)
 		return c.json({ error: "Invalid artifact request", code: "ARTIFACT_INPUT" }, 400);
+	if (error instanceof RateLimitError) c.header("Retry-After", String(error.retryAfterSeconds));
 	if (error instanceof AppError)
 		return c.json({ error: error.message, code: error.code }, error.statusCode as 400);
 	return c.json({ error: "Could not process this artifact", code: "ARTIFACT_FAILED" }, 500);
@@ -123,6 +123,17 @@ artifactRoutes.patch("/:id", async (c) =>
 		),
 	),
 );
+artifactRoutes.get("/:id/thumbnail", async (c) => {
+	const {
+		revision: [revision],
+	} = thumbnailQuery.parse(c.req.queries());
+	const { mime, bytes } = await readArtifactThumbnail(
+		{ actor: requestActor(c), artifactId: id.parse(c.req.param("id")) },
+		revision,
+		c.req.raw.signal,
+	);
+	return binary(c, mime, bytes);
+});
 artifactRoutes.get("/:id/canvas", (c) =>
 	c.json({ canvas: resolveArtifactCanvas(narratorPrincipalOf(c), id.parse(c.req.param("id"))) }),
 );
@@ -161,11 +172,12 @@ const missing = (c: Context) =>
 	c.json({ error: "Share link unavailable", code: "ARTIFACT_UNAVAILABLE" }, 404);
 publicArtifactRoutes.use("*", async (c, next) => {
 	headers(c);
-	publicShareRateLimiter.consume("ip", getClientIp(c) || "unknown");
+	artifactShareRateLimiter.consume("ip", getClientIp(c));
 	await next();
 });
 publicArtifactRoutes.onError((error, c) => {
-	if (error instanceof RateLimitError || (error instanceof AppError && error.statusCode === 429))
+	if (error instanceof RateLimitError) c.header("Retry-After", String(error.retryAfterSeconds));
+	if (error instanceof AppError && error.statusCode === 429)
 		return c.json({ error: "Too many sharing requests", code: error.code }, 429);
 	return missing(c);
 });
@@ -179,7 +191,6 @@ for (const action of ["content", "download"] as const) {
 	);
 	publicArtifactRoutes.get(`/:shareId/${action}`, (c) => {
 		const shareId = id.parse(c.req.param("shareId"));
-		publicShareRateLimiter.consume("read", `artifact:${shareId}`);
 		return content(
 			c,
 			{ shareId, authorization: c.req.header("Authorization") },

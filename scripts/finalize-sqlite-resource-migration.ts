@@ -20,10 +20,8 @@ import {
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./lib/generated-model-history-triggers";
-import {
-	narratorCounterRetirementPrefix,
-	toolOutputRetirementStatements,
-} from "./lib/narrator-counter-retirement";
+import { addsArtifactOwnerFk, migrationBackfillPrefix } from "./lib/migration-backfills";
+import { toolOutputRetirementStatements } from "./lib/narrator-counter-retirement";
 
 interface SnapshotTable {
 	columns: Record<
@@ -625,8 +623,8 @@ export function appendModelHistoryReinstall(
 	after: ResourceMigrationSnapshot,
 ): string {
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	// The counter backfill stays first, outside the wrapper.
-	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	// Required data fixes stay first, outside the wrapper.
+	const retirement = migrationBackfillPrefix(before, after, "sqlite");
 	const head = retirement && sql.startsWith(retirement) ? retirement : "";
 	const body = sql.slice(head.length);
 	if (!reinstall) return sql;
@@ -638,18 +636,18 @@ export function appendModelHistoryReinstall(
 		: sql;
 }
 /**
- * Split off the statements a transition that drops the `narrators` counter columns, or its
- * legacy model-history revision, must start with (`lib/narrator-counter-retirement.ts`).
- * Byte-exact: such a migration without them, or with any other text there, is refused, so the
- * drop never runs before the copy.
+ * Split off the required generated data fixes. Only that byte-exact prefix is allowed,
+ * so the DDL never runs without its prerequisite backfill.
  */
-function counterRetirementParts(
+function migrationBackfillParts(
 	sql: string,
 	before: ResourceMigrationSnapshot,
 	after: ResourceMigrationSnapshot,
 ): { retirement: string; rest: string } {
-	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const retirement = migrationBackfillPrefix(before, after, "sqlite");
 	if (!retirement) return { retirement, rest: sql };
+	if (!sql.startsWith(retirement) && addsArtifactOwnerFk(before, after, "sqlite"))
+		throw new Error("Adding the artifact owner FK requires clearing orphaned owners first");
 	if (!sql.startsWith(retirement))
 		throw new Error(
 			toolOutputRetirementStatements(before, after, "sqlite")
@@ -676,10 +674,10 @@ function validateTargetDDL(
 			for (const ddl of snapshotDDL(name, table, before)) actual.exec(ddl);
 		for (const [name, table] of Object.entries(after.tables))
 			for (const ddl of snapshotDDL(name, table, after)) expected.exec(ddl);
-		// Compile, never run, the retirement statements against the previous schema: every
-		// column they copy or write must exist there.
+		// Compile without executing. A cached EXPLAIN cursor can hold a schema lock across
+		// a subsequent DROP TABLE, so release the statement before replaying the DDL.
 		for (const statement of retirement.split("\n--> statement-breakpoint\n"))
-			if (statement.trim()) actual.query(`EXPLAIN ${statement.replace(/;$/, "")}`).all();
+			if (statement.trim()) actual.prepare(`EXPLAIN ${statement.replace(/;$/, "")}`).finalize();
 		if (modelHistory.reinstall) {
 			// Replay where the contract is installed: SQLite refuses a rebuild's RENAME while a
 			// trigger still names the dropped table, so this proves the prefix clears them all.
@@ -787,7 +785,7 @@ export function finalizeResourceMigration(
 	after: ResourceMigrationSnapshot,
 ): string {
 	if (Buffer.byteLength(sql) > 1024 * 1024) throw new Error("Migration exceeds generator budget");
-	const { retirement, rest } = counterRetirementParts(sql, before, after);
+	const { retirement, rest } = migrationBackfillParts(sql, before, after);
 	const modelHistory = modelHistoryParts(rest, before, after);
 	// Token offsets below are positions in the schema SQL, never in the wrapped input.
 	const { schemaSql } = modelHistory;
@@ -1051,7 +1049,7 @@ export function assertResourceMigrationValidated(
 	const signature = (source: string) =>
 		JSON.stringify(
 			statementsOf(
-				modelHistoryParts(counterRetirementParts(source, before, after).rest, before, after)
+				modelHistoryParts(migrationBackfillParts(source, before, after).rest, before, after)
 					.schemaSql,
 			).map(({ tokens }) =>
 				tokens.map((token) => [

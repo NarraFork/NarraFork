@@ -146,6 +146,27 @@ afterAll(async () => {
 	mock.module("../../db", () => realDbModule);
 });
 
+test("ordinary canvas text remains portable without private resource or source IDs", async () => {
+	seedNarrator();
+	await seedMessage({
+		id: "plain",
+		narratorId: "n1",
+		seq: 1,
+		role: "user",
+		contentText: "Palette",
+	});
+	sqlite.run(
+		"UPDATE narrator_messages SET origin = 'user', origin_label = 'canvas:v1:private-source:private-id' WHERE id = 'plain'",
+	);
+	for (const format of ["json", "markdown"] as const) {
+		const raw = await collect("n1", { format });
+		expect(raw).toContain("Palette");
+		expect(raw).not.toContain("private-source");
+		expect(raw).not.toContain("private-id");
+		if (format === "json") expect(JSON.parse(raw).messages[0].originLabel).toBe("canvas");
+	}
+});
+
 test("ordinary export excludes retained legacy reconstruction input after tool details are cleared", async () => {
 	seedNarrator();
 	await seedMessage({

@@ -166,6 +166,10 @@
 		"noDecision": "这张画布目前没有待答事项。",
 		"decisionChanged": "原待答事项已结束或变更。请从任务中心打开当前事项，核对后再提交。",
 		"contentChanged": "画布内容已更新。请刷新画布，核对后再提交。",
+		"identityChanged": "画布标识已变更，请重新打开预览。",
+		"publicationPending": "预览已更新，产物尚未保存。刷新可重试。",
+		"promptTarget": "收件会话：",
+		"sendTooLong": "消息超过 2000 个字符。请缩短合并后的内容再试。",
 		"sendUnknown": "未能确认消息是否送达。再次点击同一按钮时会先核对原消息。",
 		"sendExpired": "原消息的回执已过期。请在目标会话中核对是否已收到。",
 		"sendUnavailable": "无法向目标会话发送消息。请检查会话是否存在，以及你是否有发送权限。",
@@ -739,7 +743,10 @@
 			"system": "系统",
 			"assistant": "AI"
 		},
+		"canvasDetails": "来自画布 {{canvasId}} · 来源会话：{{sourceNarratorId}}",
+		"legacyCanvasDetails": "来自旧版画布 · 来源会话：{{sourceNarratorId}}",
 		"source": {
+			"canvas": "来自画布",
 			"autoContinuation": "自动续跑",
 			"review": "代码评审",
 			"rebase": "变基冲突",
