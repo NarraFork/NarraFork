@@ -111,6 +111,7 @@ describe("GenUI tool schema", () => {
 			{ action: "kit_build", skip_build: true },
 			{ action: "create", prefix: "demo" },
 			{ action: "show", path: "x" },
+			{ action: "show", path: "x", title: "Login", display: "panel" },
 		];
 		for (const input of ok) expect(genUiParameters.safeParse(input).success).toBe(true);
 		const bad = [
@@ -120,7 +121,8 @@ describe("GenUI tool schema", () => {
 			{ action: "kit_status", source: "<a/>" },
 			{ action: "kit_build", prefix: "x" },
 			{ action: "create", prefix: "demo", source: "<a/>" },
-			{ action: "show", path: "x", title: "t" },
+			{ action: "show", path: "x", source: "<a/>" },
+			{ action: "show", path: "x", display: "modal" },
 			{ action: "render", source: "x".repeat(12_001) },
 			{ action: "build" },
 		];

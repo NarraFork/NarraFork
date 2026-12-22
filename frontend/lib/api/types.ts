@@ -952,6 +952,7 @@ export interface BufferedMessageEditLease {
 }
 
 export interface BufferMessageSummary {
+	originLabel?: "canvas";
 	hasComposerDocument?: boolean;
 	/** Content-only revision, when supplied by a revision-aware server. */
 	contentRevision?: number;

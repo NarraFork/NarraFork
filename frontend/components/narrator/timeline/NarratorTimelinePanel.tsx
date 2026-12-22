@@ -40,6 +40,7 @@ import {
 	type TurnTimelineResponse,
 } from "@shared/narrator-timeline";
 import { formatTokensPerSecond, outputTokensPerSecond } from "@shared/pretext-layout/turn-usage";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconChevronLeft,
 	IconChevronRight,
@@ -156,7 +157,7 @@ function segmentTitle(
 	const item = segment.itemIds[0] ? items[segment.itemIds[0]] : undefined;
 	if (!item) return head;
 	if (item.kind === "tool")
-		return `${head} · ${item.toolName}${item.summary ? `: ${item.summary}` : ""}`;
+		return `${head} · ${toolDisplayName(item.toolName)}${item.summary ? `: ${item.summary}` : ""}`;
 	return item.model ? `${head} · ${item.model}` : head;
 }
 
@@ -805,7 +806,7 @@ function ItemDetail({
 		<Paper withBorder p={6} radius="sm">
 			<Group justify="space-between" wrap="nowrap">
 				<Text size="xs" fw={600}>
-					{item.toolName}
+					{toolDisplayName(item.toolName)}
 				</Text>
 				{item.childNarratorId && onOpenSubagent && (
 					<Button

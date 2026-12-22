@@ -29,6 +29,9 @@
 	--nl-bg: var(--mantine-color-selected);
 	--nl-hover: var(--mantine-color-hover-strong);
 	--nl-color: var(--mantine-color-bright);
+	/* A selected surface is closer to mid-gray. Lift the subtitle just enough
+	 * for it to remain readable, without giving it the title's bright colour. */
+	--mantine-color-dimmed: color-mix(in srgb, var(--nf-text-muted) 78%, var(--nl-color));
 }
 
 [data-active] .nf-nav-title {

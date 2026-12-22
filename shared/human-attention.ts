@@ -1,3 +1,5 @@
+import type { CanvasRef } from "./canvas";
+
 /** Actionable human decisions, independent of narrator execution status. */
 export type HumanAttentionKind =
 	| "async_question"
@@ -47,8 +49,16 @@ export interface HumanAttentionItem {
 	/** Actual answer/decision endpoint identity; reflection IDs can be synthetic. */
 	requestId: string;
 	toolCallId: string;
-	/** Identifies a frozen form's originating call together with toolCallId. */
+	/** The originating call's visible message, for scrolling to the decision in context. */
+	messageId?: string;
+	/** Identifies a request's originating call together with toolCallId. */
 	toolUseId?: string;
+	/** Optional destination for answering, distinct from the calling session above. */
+	canvas?: CanvasRef;
+	/** Still assigned, but not actionable. Omit the canvas and its title until access returns. */
+	canvasUnavailable?: boolean;
+	/** Pin a decision link to this assignment, not a later request for the same canvas. */
+	assignmentVersion?: number;
 	toolName: string;
 	/** The decision owner, never the parent's broadcast target. */
 	narratorId: string;

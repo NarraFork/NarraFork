@@ -114,6 +114,7 @@ import {
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { blockReadsEnabled } from "./narrator-block-scans";
 import {
 	assistantFlatText,
@@ -150,7 +151,10 @@ import {
 	updateRecipientMessageRef,
 } from "./narrator-persistence";
 import { attachPrefixHistorySource } from "./narrator-prefix-state";
-import { reconcileQuestionHistoryInTransaction } from "./narrator-question-history";
+import {
+	type QuestionHistoryResult,
+	reconcileQuestionHistoryInTransaction,
+} from "./narrator-question-history";
 import {
 	assertNoLazyChildrenForHistoryRewriteTx,
 	ensureRefsCoverMessage,
@@ -211,9 +215,11 @@ import { toolEditPreviewColumns } from "./tool-edit-preview";
 
 async function notifyQuestionHistoryAfterCommit(
 	narratorId: string,
-	questionIds: string[],
+	history?: QuestionHistoryResult,
 ): Promise<void> {
-	if (!questionIds.length) return;
+	if (history?.canvasRequestsChanged) notifyHumanAttentionChanged();
+	const questionIds = history?.affectedQuestionIds;
+	if (!questionIds?.length) return;
 	try {
 		const { notifyQuestionHistoryChanged } = await import("./narrator-question-service");
 		await notifyQuestionHistoryChanged(narratorId, questionIds);
@@ -546,6 +552,7 @@ function planDerivedHistoryCleanup(
 	const warnings: HistoryWarning[] = [];
 	const messageIds: string[] = [];
 	const toolCallIds: string[] = [];
+	const displayToolIds: string[] = [];
 	const checkpoints: FileHistoryCheckpointGroup[] = [];
 	const observations: unknown[] = [];
 	const warned = new Set<string>();
@@ -692,6 +699,7 @@ function planDerivedHistoryCleanup(
 			reserve(refs.length);
 			observations.push(refs);
 			const referenced = new Set(refs.map((ref) => ref.messageId));
+			const orphanIds: string[] = [];
 			for (const row of rows) {
 				if (seenMessages.has(row.id)) continue;
 				seenMessages.add(row.id);
@@ -705,29 +713,52 @@ function planDerivedHistoryCleanup(
 					continue;
 				}
 				reserve(1, row.bytes);
-				const childTools = loadHistoryToolsTx(tx, [row.id], reserve);
-				observations.push(childTools);
-				if (!skipRevert && childTools.length > 0) {
-					throw new AppError(
-						"Child tool history requires a complete rollback selection",
-						409,
-						"HISTORY_DERIVED_SELECTION_REQUIRED",
-					);
-				}
-				assertNoRunningCompactMessagesTx(tx, [row.id]);
-				messageIds.push(row.id);
-				toolCallIds.push(...childTools.map((tool) => tool.id));
-				if (skipRevert)
-					checkpoints.push(
-						...checkpointGroupsTx(tx, [{ messageId: row.id, seq }], reserve, childTools),
-					);
-				pending.push(
-					...childTools.map((tool) => ({ call: tool, seq, shared: false, depth: depth + 1 })),
+				orphanIds.push(row.id);
+			}
+			if (!orphanIds.length) continue;
+			// The row/byte budget covers the whole child batch. Inspect its ledger and
+			// compact state once, not once per envelope in a long child history.
+			const childTools = loadHistoryToolsTx(tx, orphanIds, reserve);
+			observations.push(childTools);
+			if (!skipRevert && childTools.length > 0) {
+				throw new AppError(
+					"Child tool history requires a complete rollback selection",
+					409,
+					"HISTORY_DERIVED_SELECTION_REQUIRED",
 				);
+			}
+			assertNoRunningCompactMessagesTx(tx, orphanIds);
+			messageIds.push(...orphanIds);
+			if (!childTools.length) continue;
+			const groups = checkpointGroupsTx(
+				tx,
+				orphanIds.map((messageId) => ({ messageId, seq })),
+				reserve,
+				childTools,
+			);
+			const checkpointByMessage = new Map(groups.map((group) => [group.messageId, group]));
+			const toolsByMessage = Map.groupBy(childTools, (tool) => tool.messageId);
+			// Keep traversal and checkpoint order independent of the batched SQL order.
+			for (const id of orphanIds) {
+				const checkpoint = checkpointByMessage.get(id);
+				if (checkpoint) checkpoints.push(checkpoint);
+				for (const tool of toolsByMessage.get(id) ?? []) {
+					toolCallIds.push(tool.id);
+					if (tool.toolName === GEN_UI_TOOL_NAME) displayToolIds.push(tool.id);
+					pending.push({ call: tool, seq, shared: false, depth: depth + 1 });
+				}
 			}
 		}
 	}
-	return { messageIds, toolCallIds, checkpoints, warnings, observations, subagentNarratorIds };
+	return {
+		messageIds,
+		toolCallIds,
+		displayToolIds,
+		checkpoints,
+		warnings,
+		observations,
+		subagentNarratorIds,
+	};
 }
 
 function assertNoRunningCompactMessagesTx(tx: MessageTx, messageIds: string[]) {
@@ -934,6 +965,15 @@ function planBlockDeletions(
 		!!opts?.skipRevert,
 		reserve,
 	);
+	// COW leaves a historical copy, not a live display. Only the original execution
+	// owner losing its ref invalidates the show; another holder's copy does not.
+	for (const plan of plans) {
+		if (!plan.isShared || !plan.remaining.length) continue;
+		for (const tool of plan.toolCalls) {
+			if (tool.narratorId === narratorId && tool.toolName === GEN_UI_TOOL_NAME)
+				derived.displayToolIds.push(tool.id);
+		}
+	}
 	derived.warnings.push(
 		...missingToolHistoryWarnings(
 			plans.flatMap((plan) =>
@@ -1165,7 +1205,7 @@ async function deleteBlockSelection(
 	let removedRefMessageIds = planned.plans
 		.filter((plan) => plan.remaining.length === 0)
 		.map((plan) => plan.message.id);
-	let affectedQuestionIds: string[] = [];
+	let questionHistory: QuestionHistoryResult | undefined;
 	const mutate = (tx: MessageTx) => {
 		// Recheck refs, content, tool evidence and narrator version after async rollback.
 		// A drift rejects the whole transaction rather than following a moved index.
@@ -1176,13 +1216,14 @@ async function deleteBlockSelection(
 				"HISTORY_DELETE_STALE",
 			);
 		}
-		affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
-			deletedMessageIds: [...removedRefMessageIds, ...planned.derived.messageIds],
+		questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+			deletedMessageIds: removedRefMessageIds,
+			derivedDisplayToolIds: planned.derived.displayToolIds,
 			deletedToolBlocks: toolUses.filter(
 				(block): block is { messageId: string; toolUseId: string } =>
 					typeof block.toolUseId === "string",
 			),
-		}).affectedQuestionIds;
+		});
 		insertFileHistoryCheckpoints(tx, narratorId, planned.derived.checkpoints);
 		deleteOrphanedMessages(tx, planned.derived.messageIds);
 		for (const plan of planned.plans) {
@@ -1240,7 +1281,7 @@ async function deleteBlockSelection(
 		throw error;
 	}
 	if (snapshotRevert) snapshotRevert = { ...snapshotRevert, historyCommitted: true };
-	await notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds);
+	await notifyQuestionHistoryAfterCommit(narratorId, questionHistory);
 
 	// Persisted block edits must reach already-open narrators. Broadcast the exact
 	// post-COW message row; a refresh remains the source of truth, while this keeps
@@ -1746,13 +1787,14 @@ async function deleteMessageRange(
 		}
 	};
 	try {
-		let affectedQuestionIds: string[] = [];
+		let questionHistory: QuestionHistoryResult | undefined;
 		const apply = (tx: MessageTx, planned: ReturnType<typeof planMessageRangeDeletion>) => {
 			if (planned.refs.length === 0) return;
 			measureSync("questions", () => {
-				affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+				questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
 					deletedMessageIds: planned.refs.map((ref) => ref.messageId),
-				}).affectedQuestionIds;
+					derivedDisplayToolIds: planned.derived.displayToolIds,
+				});
 			});
 			measureSync("checkpoints", () =>
 				insertFileHistoryCheckpoints(tx, narratorId, planned.checkpoints),
@@ -1855,7 +1897,7 @@ async function deleteMessageRange(
 			revertWarnings = result.warnings ?? [];
 		}
 		await measureAsync("questionNotifications", () =>
-			notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds),
+			notifyQuestionHistoryAfterCommit(narratorId, questionHistory),
 		);
 		// A removed Agent/Task card archives its subagent after the transaction commits.
 		if (planned.derived.subagentNarratorIds.length > 0) {

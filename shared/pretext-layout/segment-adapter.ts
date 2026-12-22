@@ -66,6 +66,7 @@ import {
 	subagentResultText,
 } from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
+import { toolDisplayName } from "../tool-display-name";
 import { formatProgressDuration } from "../tool-progress";
 import { resolveToolRowStatusMark, TERMINAL_TOOL_ROW_STATUSES } from "../tool-row-status";
 
@@ -5754,7 +5755,7 @@ function toolTraceItem(
 	item = visibleToolItem(item, ctx);
 	const cleared = item.tc.payloadCleared === true;
 	const summary = toolSummary(item.tc, ctx);
-	const name = item.tc.toolName === "Task" ? "Agent" : item.tc.toolName;
+	const name = toolDisplayName(item.tc.toolName);
 	// 一条已经结束、却拿不到入参的调用，不该只留一个工具名——那让「成功」和
 	// 「读到了什么」彻底脱钩（issue #743 里的 `Read` / `Grep · Grep`）。只在终态
 	// 说这句，流式阶段仍显示工具名，免得每一帧都闪一次提示。
@@ -5766,7 +5767,7 @@ function toolTraceItem(
 		(isCommunicationTool(item.tc) || name === "AskUserQuestion" || name === "ExitPlanMode");
 	const fallbackTitle = titleDetail ? `${name} · ${titleDetail}` : name;
 	const rawTitle =
-		cleared || compactTitle || name === "GenUI"
+		cleared || compactTitle || item.tc.toolName === "GenUI"
 			? fallbackTitle
 			: (ctx.resolveToolTitle?.(item.tc) ?? fallbackTitle);
 	// Only a real, identifiable tool call can be drilled into: the card's detail

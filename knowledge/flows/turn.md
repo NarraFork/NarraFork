@@ -4,6 +4,9 @@ title: 一轮对话
 summary: 用户消息进入、排队、组装上下文、请求模型、流式输出、落库、广播到前端。
 anchors:
   - server/routes/narrators.ts
+  - server/routes/__tests__/narrators-message-admission.test.ts
+  - server/services/gen-ui/input-request.ts
+  - server/services/__tests__/gen-ui-input-request.test.ts
   - server/services/narrator-session.ts
   - server/services/agent-runtime/run.ts
   - server/services/agent-runtime/orchestrator.ts
@@ -25,7 +28,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 ---
 # 一轮对话
 
@@ -59,6 +62,9 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
    - 已被既有规则准入的新 pass（例如工作区重放、held 运行接收明确输入）才会在模型调用前清旧 `hadError`、`terminalStatus` 与 `finalText`；须仍存活、持有当前 owner、未取消，并成功写回 `working`（`unlessArchived`）。后续成功不继承旧错误；后续再失败则保留这一次的错误。
    - 轮后 `injection-drain` 仅在 `hadError` 为 false 时消费注入并续跑；失败前排队的 Watch/agent 通知不是恢复授权。没有获准的新 pass 时保留失败终态；取消与 held 的停止规则不因错误清理而改变。
 16. 收尾：`run.ts:finishRun` 汇总终态、（子代理）提交交付结果、`settleStatus` 把叙述者置回 `idle`（`substatus` 为 `unread` / `error` / `interrupted` / `timeout`），释放所有权后 `afterRunRelease` 仅在允许时检查排队输入并唤醒下一轮；真实失败不自动唤醒。
+
+- 画布普通文字：`X-NarraFork-Canvas` 只接受目标与 URL 会话一致的链接，不解释为命令。路由预检后，SQLite 写入事务和 PG 队列的每次重试都按真实账号、目标会话与当前可见画布再次鉴权；来源取通过校验的发布记录，不能用请求正文或链接里的会话号替代。带 `clientSubmissionId` 的重放指纹包含去掉导航参数的画布定位符，不能与手输或另一画布混用。`requestId` 绑定的答复经[独立问题路径](../narrator/questions-plan.md)回原提问会话。
+- 消息落库、重试和重启重放共用[入队时冻结的来源](../narrator/runtime/mailbox.md)，正文不拼接来源文字。用户气泡在真实作者旁显示「来自画布」，模型在 [sender 标记](../narrator/prompts.md)读取渠道，均不因此获得任何权限。
 
 ## 改它时
 - 加一种新的输入来源（像 IM、定时任务）：要走步骤 2 的缓冲邮箱与步骤 4 的认领，不要绕过 `acceptUserMessage` 直接起 `runAgentLoop`；同时看 `sendMessage` 的 `origin` 归属参数。

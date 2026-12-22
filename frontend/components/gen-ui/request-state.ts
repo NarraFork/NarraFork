@@ -41,14 +41,27 @@ const active = new Map<string, RequestSession>();
 const attempts = new Map<string, string>();
 onTokenChange(() => attempts.clear());
 
-function submissionFor(key: string, detail: GenUiRequestDetail, answer: GenUiFormAnswer) {
-	const { revision, assignmentVersion, toolUseId } = detail;
-	const fingerprint = JSON.stringify([key, toolUseId, revision, assignmentVersion, answer]);
+export function submissionFor(
+	key: string,
+	detail: GenUiRequestDetail,
+	answer: GenUiFormAnswer,
+	contentVersion?: string,
+): GenUiRequestSubmission {
+	const { revision, assignmentVersion, toolUseId, requestId } = detail;
+	const fingerprint = JSON.stringify([
+		key,
+		requestId,
+		toolUseId,
+		revision,
+		assignmentVersion,
+		contentVersion,
+		answer,
+	]);
 	const submissionId = attempts.get(fingerprint) ?? nanoid();
 	attempts.delete(fingerprint);
 	attempts.set(fingerprint, submissionId);
 	if (attempts.size > 100) attempts.delete(attempts.keys().next().value as string);
-	return { submissionId, revision, assignmentVersion, ...answer };
+	return { submissionId, revision, assignmentVersion, contentVersion, ...answer };
 }
 
 /** The card, an expanded preview, and the inbox share one GET and one synchronous submit lock. */

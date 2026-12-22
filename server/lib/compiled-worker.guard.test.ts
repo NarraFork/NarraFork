@@ -168,6 +168,7 @@ const entryOwners: Record<(typeof COMPILED_WORKER_ENTRIES)[number], readonly str
 	"lib/document-preview/worker.ts": ["lib/document-preview/client.ts"],
 	"lib/modeltrace/worker.ts": ["lib/modeltrace/worker-client.ts"],
 	"lib/model-options-worker.ts": ["lib/model-options.ts"],
+	"services/artifacts-codec-worker.ts": ["services/artifacts-codec.ts"],
 	"services/editor-document-worker.ts": ["services/editor-document-jobs.ts"],
 	"services/editor-document-stream-worker.ts": ["services/editor-document-streams.ts"],
 	"services/outline/edit-text-worker.ts": ["services/outline/edit-text-runner.ts"],

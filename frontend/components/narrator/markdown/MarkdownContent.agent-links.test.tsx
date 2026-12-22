@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { CanvasHostContext } from "@frontend/components/gen-ui/canvas-navigation";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { MantineProvider } from "@mantine/core";
 import { createInstance } from "i18next";
@@ -20,6 +21,7 @@ let originals: Map<string, PropertyDescriptor | undefined>;
 let callback: ((data: Record<string, unknown>) => void) | undefined;
 let restore: Array<() => void>;
 const open = mock((_id: string) => {});
+const canvas = { narratorId: "requester", open: mock(() => {}), focus: () => {} };
 const i18n = createInstance();
 await i18n.init({
 	lng: "zh-CN",
@@ -97,11 +99,13 @@ async function render(
 								},
 							}}
 						>
-							{renderer === "flowing" ? (
-								<MarkdownContent text={text} streaming={streaming} />
-							) : (
-								<RenderMarkdown measured={measured} animateStreaming={streaming} />
-							)}
+							<CanvasHostContext.Provider value={enabled ? canvas : null}>
+								{renderer === "flowing" ? (
+									<MarkdownContent text={text} streaming={streaming} />
+								) : (
+									<RenderMarkdown measured={measured} animateStreaming={streaming} />
+								)}
+							</CanvasHostContext.Provider>
 						</FileReferenceScopeProvider>
 					</AgentReferenceOpenerContext.Provider>
 				</I18nextProvider>
@@ -113,6 +117,49 @@ async function render(
 
 for (const renderer of ["flowing", "prepared"] as const)
 	describe(`${renderer} agent references`, () => {
+		test("an artifact-only link keeps its current conversation and answer version", async () => {
+			canvas.open.mockClear();
+			const href = "nf-canvas://open?id=design&target=child&requestId=q&assignmentVersion=3";
+			await render(renderer, `[设计](${href}) [无效](${href}&id=other)`);
+			const links = host.querySelectorAll<HTMLAnchorElement>("a[data-canvas-link]");
+			expect(links).toHaveLength(1);
+			expect(
+				new URL(links[0].getAttribute("href")!, "https://test.invalid").searchParams.get("canvas"),
+			).toBe(href);
+			const event = new window.Event("click", { bubbles: true, cancelable: true });
+			Object.assign(event, { button: 0 });
+			act(() => links[0].dispatchEvent(event));
+			expect(canvas.open).toHaveBeenCalledWith({
+				canvasId: "design",
+				targetNarratorId: "child",
+				requestId: "q",
+				assignmentVersion: 3,
+			});
+		});
+		test("opens a validated canvas by ID in this conversation; shared and malformed links are inert", async () => {
+			canvas.open.mockClear();
+			const href =
+				"nf-canvas://open?narratorId=creator&toolUseId=tool%2F1&toolCallId=call&target=designer";
+			const text = `[原型](${href}) [无效](${href}&target=other)`;
+			await render(renderer, text);
+			const link = host.querySelector<HTMLAnchorElement>("a[data-canvas-link]");
+			expect(host.querySelectorAll("a[data-canvas-link]")).toHaveLength(1);
+			expect(link?.getAttribute("href")).toStartWith("/narrators/requester?");
+			const event = new window.Event("click", { bubbles: true, cancelable: true });
+			Object.defineProperty(event, "button", { value: 0 });
+			act(() => link?.dispatchEvent(event));
+			expect(event.defaultPrevented).toBe(true);
+			expect(canvas.open).toHaveBeenCalledWith({
+				narratorId: "creator",
+				toolUseId: "tool/1",
+				toolCallId: "call",
+				targetNarratorId: "designer",
+			});
+			await render(renderer, text, false);
+			expect(host.querySelector("[data-canvas-link], a[href^='nf-canvas:']")).toBeNull();
+			expect(host.textContent).toContain("原型");
+		});
+
 		test("opens through the session host, and never through file navigation or the custom scheme", async () => {
 			await render(renderer, "交给 [任务名称](nf-agent://open?id=Child_A)。");
 			const link = host.querySelector<HTMLAnchorElement>("a[data-agent-reference]");

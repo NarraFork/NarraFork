@@ -1749,6 +1749,7 @@ async function executeToolUntraced(
 				}
 				// Keep this invocation's authority local: parallel calls can start under different ceilings.
 				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
+				if (finalTicket?.genUiPreviewOnly) ctx.genUiPreviewOnly = true;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();

@@ -14,7 +14,7 @@ keywords:
   - narratorStore
   - 消息存储
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 消息存储
 
@@ -38,6 +38,8 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - `seq` 怎么分配、游标分页、压缩点、有界展示窗口、超大消息占位与独立详情、消息数、回合行、时间线、导出、消息来源 → [消息与引用](refs-paging.md)。
 - 块 kind/phase、`body_format`、块同步队列、回填任务、`body-reads/writes`、块协议 v2 页输出 → [块存储](blocks.md)。
 - `narrator_tool_calls` 各列、状态、耗时与成本、详情接口的限制 → [工具调用记录](tool-calls.md)。
+
+- 删除展示行或剥离可见引用时，`narrator-question-history.ts` 在同一事务按[画布资源](../questions-plan.md)检查当前展示，必要时撤回其他会话引用它的 open；提交后只广播刷新提示，不带问题内容。历史答案和仍有当前展示的请求保留。
 
 ## 改它时
 - 动历史表的写入：只能经 `narratorStore` / `narratorPersistence`，新增直接写这些表的模块会被 `narrator-history-writers.guard.test.ts` 拦下（要登记为受审计的写入者）。

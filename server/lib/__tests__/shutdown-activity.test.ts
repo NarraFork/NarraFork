@@ -398,6 +398,7 @@ describe("main shutdown wiring without booting the server", () => {
 			"owner.closeRevertBodyWorkers()",
 			"owner.closeRevertRewriteWorkers()",
 			"owner.closeSharePreviewHtmlWorkers()",
+			"owner.closeArtifactCodecWorkers()",
 			"owner.closeRequestJsonWorkers()",
 			"owner.closeStructuralWorkers()",
 			"owner.closeImageGenerationResponseWorkers()",

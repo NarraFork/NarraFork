@@ -1548,6 +1548,13 @@ describe("visible queued message collaboration details", () => {
 		}
 	});
 
+	test("a queued canvas action shows its channel beside the real sender", async () => {
+		await render(queueRow({ msg: { ...queued, originLabel: "canvas" } }));
+		const sender = document.querySelector("[data-queue-sender]")?.textContent;
+		expect(sender).toContain("teammate");
+		expect(sender).toContain(en.origin.source.canvas);
+	});
+
 	test("missing creator is explicit rather than silently attributed to the current user", async () => {
 		await render(queueRow({ msg: { ...queued, creator: null } }));
 		expect(document.querySelector("[data-queue-sender]")?.textContent).toContain(

@@ -1514,7 +1514,9 @@ function jsonMessage(message: ExportMessage, includeToolIO: boolean) {
 		id: message.row.id,
 		role: message.row.role,
 		origin: message.row.origin,
-		originLabel: message.row.originLabel,
+		originLabel: message.row.originLabel?.startsWith("canvas:")
+			? "canvas"
+			: message.row.originLabel,
 		createdAt: message.row.createdAt,
 		editedAt: message.row.editedAt,
 		model: message.row.model,

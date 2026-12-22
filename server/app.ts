@@ -31,6 +31,7 @@ import { APP_VERSION, GIT_COMMIT } from "./lib/version";
 import { requireSessionAuth } from "./middleware/auth";
 import { adminRoutes } from "./routes/admin";
 import { anthropicRoutes } from "./routes/anthropic";
+import { artifactRoutes, publicArtifactRoutes } from "./routes/artifacts";
 import { authRoutes } from "./routes/auth";
 import { benchmarkRoutes } from "./routes/benchmarks";
 import brandingRoutes from "./routes/branding";
@@ -455,6 +456,7 @@ app.route("/api/external/v1", externalV1Routes);
 
 // Anonymous sharing is a closed, Share-token-only prefix, never a login bypass.
 app.route("/api/public/narrator-shares", publicNarratorShareRoutes);
+app.route("/api/public/artifacts", publicArtifactRoutes);
 
 // Claimed by the `narrafork://` protocol client, which has no session: the one-time token is the
 // credential (see lib/reveal-protocol.ts).
@@ -486,6 +488,7 @@ app.route("/api/fs", fsPublicDownloadRoutes);
 // to the internal UI/API surface.
 app.use("/api/*", requireSessionAuth);
 app.route("/api/remote-access", remoteAccessRoutes);
+app.route("/api/artifacts", artifactRoutes);
 
 // When git is not installed, only block routes that are known to execute git.
 // Most settings, account, AI provider, standalone narrator, search, upload, and

@@ -2186,6 +2186,9 @@ export const narratorQuestions = sqliteTable(
 			.notNull()
 			.references(() => narratorToolCalls.id, { onDelete: "cascade" }),
 		toolUseId: text("tool_use_id").notNull(),
+		/** Permanent resource, separate from the original show receipt kept for provenance. */
+		canvasId: text("canvas_id"),
+		canvasToolCallId: text("canvas_tool_call_id"),
 		/** Frozen definition: question array, or a GenUiRequestDefinition for input_request. */
 		questionsJson: text("questions_json", { mode: "json" }).notNull(),
 		/** A deleted/revoked assignee must never silently turn a request into an unassigned poll. */
@@ -2238,6 +2241,17 @@ export const narratorQuestions = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("idx_narrator_questions_tool_call").on(table.toolCallId),
+		uniqueIndex("idx_narrator_questions_open_canvas_id")
+			.on(table.canvasId)
+			.where(sql`${table.status} = 'open'`),
+		index("idx_narrator_questions_legacy_canvas")
+			.on(table.canvasToolCallId)
+			.where(
+				sql`${table.status} = 'open' AND ${table.canvasId} IS NULL AND ${table.canvasToolCallId} IS NOT NULL`,
+			),
+		uniqueIndex("idx_narrator_questions_open_canvas")
+			.on(table.canvasToolCallId)
+			.where(sql`${table.status} = 'open'`),
 		index("idx_narrator_questions_narrator_status").on(table.narratorId, table.status),
 		index("idx_narrator_questions_answer_message").on(table.answerMessageId),
 		index("idx_narrator_questions_created").on(table.createdAt, table.id),
@@ -3039,6 +3053,86 @@ export const registrationCodes = sqliteTable(
 		uniqueIndex("idx_registration_codes_code_hash").on(table.codeHash),
 		index("idx_registration_codes_created_by").on(table.createdByUserId),
 		index("idx_registration_codes_used_by").on(table.usedByUserId),
+	],
+);
+
+/** The source is provenance, not the lifetime of a deliverable. No workspace paths here. */
+export const artifacts = sqliteTable(
+	"artifacts",
+	{
+		id: text("id").primaryKey(),
+		resourceKey: text("resource_key").notNull(),
+		narratorId: text("narrator_id").references(() => narrators.id, { onDelete: "set null" }),
+		rootId: text("root_id").references(() => narrators.id, { onDelete: "set null" }),
+		/** Frozen on detachment; null means unowned, never the creator by default. */
+		ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "set null" }),
+		creatorId: text("creator_id").notNull(),
+		toolCallId: text("tool_call_id"),
+		toolUseId: text("tool_use_id"),
+		title: text("title").notNull(),
+		description: text("description").notNull(),
+		usage: text("usage", { enum: ["temporary", "long_term"] }).notNull(),
+		format: text("format").$type<import("@shared/artifacts").ArtifactFormat>().notNull(),
+		revision: text("revision").notNull(),
+		sourceHash: text("source_hash"),
+		/** Local bundle reference; snapshots must carry their own inline kit. */
+		kitHash: text("kit_hash"),
+		createdAt: text("created_at").notNull(),
+		updatedAt: text("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("idx_artifacts_resource").on(table.resourceKey),
+		index("idx_artifacts_updated").on(table.updatedAt, table.id),
+		index("idx_artifacts_source").on(table.narratorId, table.updatedAt, table.id),
+		index("idx_artifacts_root").on(table.rootId),
+		index("idx_artifacts_owner").on(table.ownerUserId),
+		index("idx_artifacts_kit_hash").on(table.kitHash),
+		index("idx_artifacts_tool_call").on(table.toolCallId),
+		index("idx_artifacts_creator").on(table.creatorId, table.updatedAt, table.id),
+		index("idx_artifacts_usage").on(table.usage, table.updatedAt, table.id),
+	],
+);
+
+/** Immutable bounded chunks are staged before the revision pointer is atomically published. */
+export const artifactChunks = sqliteTable(
+	"artifact_chunks",
+	{
+		artifactId: text("artifact_id").notNull(),
+		revision: text("revision").notNull(),
+		kind: text("kind", { enum: ["content", "download", "sources"] }).notNull(),
+		part: integer("part").notNull(),
+		data: text("data").notNull(),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.artifactId, table.revision, table.kind, table.part] }),
+		index("idx_artifact_chunks_created").on(table.createdAt),
+	],
+);
+
+/** An internal grant or a hashed public capability. NULL revision follows the live pointer. */
+export const artifactShares = sqliteTable(
+	"artifact_shares",
+	{
+		id: text("id").primaryKey(),
+		artifactId: text("artifact_id")
+			.notNull()
+			.references(() => artifacts.id, { onDelete: "cascade" }),
+		recipientId: text("recipient_id").references(() => users.id, { onDelete: "cascade" }),
+		tokenHash: text("token_hash"),
+		createdBy: text("created_by").notNull(),
+		revision: text("revision"),
+		title: text("title"),
+		description: text("description"),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("idx_artifact_shares_recipient").on(table.recipientId, table.artifactId),
+		index("idx_artifact_shares_revision").on(table.artifactId, table.revision),
+		check(
+			"ck_artifact_share_audience",
+			sql`(${table.recipientId} is null) <> (${table.tokenHash} is null)`,
+		),
 	],
 );
 

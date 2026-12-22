@@ -611,7 +611,17 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
 	// 目录查询用来确认独立的前缀快照文件里有这张表。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog", "json1"],
+	// The import verifier orders binary identifiers in TEMP and writes an independent
+	// allowlist of verified rowids so it never sorts or duplicates the payload bytes.
+	"server/db/snapshot-builder-worker.ts": [
+		"driver",
+		"pragma",
+		"collate",
+		"vacuum",
+		"sqliteCatalog",
+		"json1",
+		"rowid",
+	],
 	"server/db/snapshot-protocol.ts": ["json1", "collate"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
@@ -619,6 +629,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/agent-runtime/publication-outbox.ts": ["nativeClient", "rowid"],
 	"server/services/agent-runtime/publication.ts": ["json1", "nativeClient"],
 	"server/services/agent-runtime/publication-reader.ts": ["driver"],
+	// A bounded legacy request probe and a write fence around historical canvas lookups.
+	"server/services/artifacts-retention.ts": ["indexHint", "sessionFn"],
 	// The injected occupancy source currently uses the SQLite builder; the maintained
 	// graph is backend-neutral, so this is not a permanently SQLite-only module.
 	"server/services/background-occupancy-store.ts": ["drizzleDialect"],
@@ -628,7 +640,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// `pragma` and `errorCode` left this file for `backend/sqlite-maintenance.ts`. `vacuum` stays
 	// because the admin operation is still exposed from here (through the port), and the chain-
 	// end test below depends on that remaining true.
-	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum"],
+	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum", "rowid"],
 	"server/lib/db-worker/storage-cleanup-context-query.ts": ["driver"],
 	"server/lib/db-worker/file-revert-selection-body-query.ts": ["driver"],
 	"server/services/execution-log-service.ts": ["json1"],
@@ -728,11 +740,12 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/lib/narrator-body-length.ts": ["json1"],
 	"server/services/narrator-export.ts": ["handle", "json1"],
 	"server/services/gen-ui/receipt.ts": ["json1"],
+	"server/services/gen-ui/input-request.ts": ["json1"],
 	"server/services/public-narrator-share-gen-ui.ts": ["json1"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
 	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
-	"server/services/narrator-purge.ts": ["handle", "rowid"],
+	"server/services/narrator-purge.ts": ["handle", "rowid", "indexHint"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],

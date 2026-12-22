@@ -8,10 +8,9 @@
  * be stored as `role: "user"`. `origin` carries the real author, and this badge
  * surfaces it.
  *
- * Deliberately understated: an icon only, with the full source in a tooltip.
- * Message headers are a fixed 20px row in the virtual list
- * (`USER_HEADER_HEIGHT`), so this must never grow the line box — hence a
- * borderless icon rather than a labelled badge.
+ * Message headers have a fixed 20px row in the virtual list. Most sources use
+ * only an icon; a short inline label distinguishes a canvas action from typed
+ * input on touch screens. The tooltip can hold the full source.
  */
 
 import { Avatar, Group, Paper, Text, Tooltip } from "@mantine/core";
@@ -19,6 +18,7 @@ import {
 	type MessageOrigin,
 	type MessageOriginSource,
 	normalizeMessageOrigin,
+	parseCanvasOriginLabel,
 	parseOriginLabel,
 } from "@shared/message-origin";
 import {
@@ -28,6 +28,7 @@ import {
 	IconEye,
 	IconGitBranch,
 	IconGitMerge,
+	IconLayoutBoard,
 	IconMessages,
 	IconPlugConnected,
 	IconRepeat,
@@ -46,6 +47,7 @@ const SOURCE_ICONS: Record<MessageOriginSource, typeof IconRobot> = {
 	scheduledTask: IconClock,
 	forkNarrator: IconGitBranch,
 	chatGroup: IconMessages,
+	canvas: IconLayoutBoard,
 	gateway: IconPlugConnected,
 	oauth: IconApi,
 	recovery: IconRepeat,
@@ -73,6 +75,12 @@ export function useOriginTooltip(
 	const parsed = parseOriginLabel(originLabel);
 	const normalized = normalizeMessageOrigin(origin);
 
+	if (parsed?.source === "canvas") {
+		const source = parseCanvasOriginLabel(originLabel);
+		return source
+			? t(source.canvasId ? "origin.canvasDetails" : "origin.legacyCanvasDetails", { ...source })
+			: t("origin.source.canvas");
+	}
 	if (parsed?.source) {
 		const sourceName = t(`origin.source.${parsed.source}`);
 		return parsed.detail ? `${sourceName} · ${parsed.detail}` : sourceName;
@@ -123,10 +131,26 @@ export function MessageOriginBadge({
 	originLabel?: string | null;
 	size?: number;
 }) {
+	const { t } = useTranslation("narrator");
 	const tooltip = useOriginTooltip(origin, originLabel);
 	const normalized = normalizeMessageOrigin(origin);
 	const parsed = parseOriginLabel(originLabel);
 
+	// Visible without hover (including on touch), within the fixed 20px header.
+	if (parsed?.source === "canvas" && tooltip)
+		return (
+			<Tooltip label={tooltip} withArrow openDelay={200}>
+				<Text
+					component="span"
+					size="xs"
+					c="dimmed"
+					aria-label={tooltip}
+					style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+				>
+					{t("origin.source.canvas")}
+				</Text>
+			</Tooltip>
+		);
 	// A human typing in the app needs no marker.
 	if (normalized === "user" && !parsed) return null;
 	if (!tooltip) return null;

@@ -882,6 +882,22 @@ test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt
 	expect(zh).toContain("可选工具目录");
 });
 
+test("Canvas discovery loads only the original permitted routine", async () => {
+	const id = await fixture();
+	settings.routines = { ...settings.routines, toolModes: { gen_ui: "auto" } };
+	const hint = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
+	expect(hint).toContain("- Canvas — 创建画布");
+	expect(hint).not.toContain("GenUI");
+	const result = await toolSearchTool.execute({ query: "Canvas", limit: 1 }, context(id));
+	expect(JSON.parse(result.output).results).toEqual([{ group: "canvas", status: "loaded" }]);
+	const [notice] = await notices(id);
+	expect(notice?.contentText).toContain("Canvas");
+	expect(notice?.contentJson).toMatchObject([{ toolName: "gen_ui", toolNames: ["GenUI"] }]);
+	expect(
+		(await db.query.narrators.findFirst({ where: eq(narrators.id, id) }))?.enabledTools,
+	).toEqual(["GenUI"]);
+});
+
 test("remote device tools stay out of discovery and loading without an online remote device", async () => {
 	const id = await fixture();
 	const candidates = await getToolSearchCandidates(id, null);

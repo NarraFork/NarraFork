@@ -552,7 +552,16 @@ export async function transferNarratorOwner(
 	const changed = await db
 		.update(narrators)
 		.set({ ownerUserId: newOwnerUserId, updatedAt: new Date().toISOString() })
-		.where(and(eq(narrators.id, narratorId), eq(narrators.type, "primary"), ownerMatches))
+		// The purge freezes this owner as it detaches each batch of artifacts. A
+		// concurrent transfer must either precede the tombstone or fail, never split a batch.
+		.where(
+			and(
+				eq(narrators.id, narratorId),
+				eq(narrators.type, "primary"),
+				isNull(narrators.deletedAt),
+				ownerMatches,
+			),
+		)
 		.returning({ id: narrators.id });
 	if (changed.length !== 1) {
 		// No announcement or access-view read on failure; disclose no new owner.

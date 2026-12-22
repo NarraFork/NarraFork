@@ -1,4 +1,5 @@
 import { getAuthSnapshot } from "@frontend/lib/api/client";
+import { readGenUiRequestFields } from "@shared/gen-ui-request";
 import {
 	useCallback,
 	useLayoutEffect,
@@ -75,15 +76,22 @@ const shownValue = (value: unknown): string =>
 			? value.map(shownValue).join(", ")
 			: String(value);
 
-/** The bounded summary that non-waiting forms send to chat. */
-export function submittedText(form: SubmittedForm): string {
-	const names = Object.keys(form.fields);
-	const room = Math.max(40, Math.floor((1900 - form.message.length) / Math.max(1, names.length)));
-	const lines = names.map((name) => {
-		const text = shownValue(form.fields[name]);
-		return `${name}: ${text.length > room ? `${text.slice(0, room - 1)}…` : text}`;
-	});
-	return [form.message, ...lines].filter(Boolean).join("\n").slice(0, 2000);
+/** A chat submission must never use the clipped wait-form payload or frame summary.
+ * Check the same plain-data bounds as a durable answer, but allow a message with no fields. */
+export function submittedText({
+	message,
+	fields,
+}: {
+	message: string;
+	fields: unknown;
+}): string | null {
+	if (!fields || typeof fields !== "object" || Array.isArray(fields)) return null;
+	const names = Object.keys(fields);
+	if (!names.length) return message.trim();
+	const checked = readGenUiRequestFields(fields, message);
+	if (!checked) return null;
+	const lines = names.map((name) => `${name}: ${shownValue(checked[name])}`);
+	return [message.trim(), ...lines].filter(Boolean).join("\n");
 }
 
 /** Capture the target at gesture time, including when confirmation happens later. */
