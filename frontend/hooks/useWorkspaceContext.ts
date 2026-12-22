@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
-import { decisionLoginScope, getAuthSnapshot } from "../lib/api/client";
+import { ApiError, decisionLoginScope, getAuthSnapshot } from "../lib/api/client";
 import { type ListenerHandle, narratorWSManager } from "../lib/narrator-ws-manager";
 import { readSession, writeSession } from "../lib/session-store";
 
@@ -90,8 +90,8 @@ export function useCachedWorkspaceScope(narratorId: string) {
 			const stop = subscribeWorkspaceContext(qc, narratorId);
 			const remember = () => {
 				const scope = cachedWorkspaceScope(qc, narratorId);
-				if (scope === null) firstBindings.delete(query);
-				else if (isWorkspaceContextIdentity(query.state.data)) {
+				// A switch may still be refused. Only another confirmed identity ends the binding.
+				if (scope !== null && isWorkspaceContextIdentity(query.state.data)) {
 					const value = scope || `initial:${workspaceIdentity(query.state.data)}`;
 					if (value !== cachedBinding(narratorId))
 						writeSession("ui-flag", bindingKey(narratorId), value);
@@ -219,8 +219,12 @@ export function useWorkspaceContext(narratorId: string) {
 	};
 }
 
+const transitions = new WeakMap<QueryClient, Map<string, number>>();
+const transitionNumber = (qc: QueryClient, id: string) => transitions.get(qc)?.get(id) ?? 0;
+
 async function beginWorkspaceTransition(qc: QueryClient, narratorId: string) {
-	clearFirstBinding(qc, narratorId);
+	const numbers = transitions.get(qc) ?? new Map<string, number>();
+	transitions.set(qc, numbers.set(narratorId, transitionNumber(qc, narratorId) + 1));
 	qc.setQueryData(transitionKey(narratorId), true);
 	await qc.cancelQueries({ queryKey: workspaceContextKey(narratorId) });
 }
@@ -242,7 +246,30 @@ async function recoverWorkspaceTransition(qc: QueryClient, narratorId: string) {
 	try {
 		await finishWorkspaceTransition(qc, narratorId);
 	} catch {
-		/* Keep the old cached device unavailable. */
+		// Keep the old cached device unavailable, but do not leave the session without one.
+		void retryWorkspaceRecovery(qc, narratorId);
+	}
+}
+
+const RECOVERY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000];
+
+/** Read again until the context is known, unless an event or a newer switch settles it first. */
+async function retryWorkspaceRecovery(qc: QueryClient, narratorId: string) {
+	const started = transitionNumber(qc, narratorId);
+	const pending = () =>
+		qc.getQueryData(transitionKey(narratorId)) === true &&
+		transitionNumber(qc, narratorId) === started;
+	for (let attempt = 0; pending(); attempt++) {
+		const delay = RECOVERY_DELAYS_MS[Math.min(attempt, RECOVERY_DELAYS_MS.length - 1)];
+		await new Promise((resolve) => setTimeout(resolve, delay));
+		if (!pending()) return;
+		try {
+			const context = await api.getWorkspaceContext(narratorId);
+			if (pending()) await finishWorkspaceTransition(qc, narratorId, context);
+		} catch (error) {
+			// The session is gone or no longer readable: its own views report that.
+			if (error instanceof ApiError && [401, 403, 404].includes(error.status)) return;
+		}
 	}
 }
 

@@ -56,7 +56,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 输入框与交互
 
@@ -90,7 +90,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
   - `/new [首条消息]`：忙碌时走 `turn` 队列（不打断）；空闲时用当前叙述者的 model/systemPrompt/permissionMode/reasoningEffort/cwd 等创建新叙述者，带文件引用则抛错。
 - 排队消息：`queue-message-mode.ts:queuedMessageMode` 取 `queueMode`，缺省时 `priority` 为真则 `tool` 否则 `turn`；拖拽排序只重排 `turn` 项（`moveQueuedTurn`）。
 - 停止按钮长按 600ms 才触发打断，提前松开只提示（`use-interrupt-long-press.ts`）。
-- Enter 归属（`interaction/enter-ownership.ts`）：输入框、按钮、链接、菜单、对话框、终端等自己的 Enter 不被面板级快捷键（等待中的权限、Enter 回到输入框）抢走；权限按钮条例外（`data-perm-button-bar`）。
+- Enter 归属（`interaction/enter-ownership.ts`）：输入框、按钮、链接、菜单、对话框、终端等自己的 Enter 不被面板级快捷键（等待中的权限、Enter 回到输入框）抢走；权限按钮条例外（`data-perm-button-bar`）。待处理栏里用 Enter 提交回答后，提交期间（最长 5 秒）及输入框解锁或消失后的 1 秒内，焦点虽落回页面，Enter 仍归该回答（`keepEnterAfterSubmit`），不会批准等待中的权限。
 - 会话引用是绑定稳定 `narratorId` 的 `narratorReference` 文档 atom。RecentTabs 拖入与 @ 选择共用插入事务，贯通草稿、历史、队列编辑、undo 与失败恢复；无需 handle。规范文本投影使用带精确 ID 的 agent 链接，即使同名或动态名单截断，模型输入也保留本次选择的身份。内部文档 MIME 可保留引用，普通文本/HTML 不会升级为引用或连接授权；插入草稿本身不建立联系，只有服务端接受（accepted）该次消息提交时才将引用端点建连；拒绝或仅编辑草稿、队列、历史不建连。
 - @ 候选先筛当前账号查询作用域内已加载的 recentTabs，再以 250ms leading/trailing throttle 搜索服务器；最近会话优先、组内活动时间降序，按 ID 去重和保持键盘选中。账号/token/访问代际/查询/源会话变化立即使旧请求失效；本地归属不依赖逐对象 Symbol 或公开字段 proof，合法改名/副标题/运行态 patch 不会抹掉本地候选。远端只返回授权后的有界 top-N 与 hasMore，提示缩小搜索范围，不维护无消费者的游标翻页。
 - RecentTabs 可读不代表可连接。本地候选保持可见但权限未知；未验证候选选择、直接拖入引用和手动连接通过同一候选 API 的精确 `targetId` 查询确认当前源/目标资格，不把目标缺席 top-N 当作拒绝。手动连接使用明确的 viewer 模式，默认 @ 保留执行约束，候选缓存不跨模式复用。已验证的远端 @ 候选不重复查询；异步确认期间不改稿，编辑、选区、焦点或作用域变化取消旧结果，成功后才在原书签位置插入。最终消息准入仍由服务端复核。

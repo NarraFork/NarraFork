@@ -1,4 +1,9 @@
-import { type KeyboardEvent, type MouseEvent as ReactMouseEvent, useRef } from "react";
+import {
+	type KeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
+	useLayoutEffect,
+	useRef,
+} from "react";
 import type { Question, QuestionOption } from "./ask-user-question-utils";
 
 /** The tool supplies this choice automatically; some older prompts also included it. */
@@ -26,11 +31,20 @@ export function isCompactQuestion(questions: readonly Question[]): boolean {
 /** A click count may restart at one when the old button was unmounted between clicks. */
 type QuestionClick = Pick<MouseEvent, "clientX" | "clientY" | "timeStamp"> & { id: string };
 
-export function repeatsPreviousStep(previous: QuestionClick | null, current: QuestionClick) {
+/**
+ * `shownAt` is when the current step replaced the previous one. The time counts from there, not
+ * only from the earlier click: a slow receipt can put the next question under the pointer long
+ * after that click, and a second press at the same spot is still meant for the old one.
+ */
+export function repeatsPreviousStep(
+	previous: QuestionClick | null,
+	current: QuestionClick,
+	shownAt = 0,
+) {
 	return (
 		previous !== null &&
 		previous.id !== current.id &&
-		current.timeStamp - previous.timeStamp < 500 &&
+		current.timeStamp - Math.max(previous.timeStamp, shownAt) < 500 &&
 		Math.hypot(current.clientX - previous.clientX, current.clientY - previous.clientY) < 10
 	);
 }
@@ -38,11 +52,15 @@ export function repeatsPreviousStep(previous: QuestionClick | null, current: Que
 /** Keep each surface's pointer history outside the keyed request or step being replaced. */
 export function useQuestionClickGuard(id: string | undefined) {
 	const previous = useRef<QuestionClick | null>(null);
+	const shownAt = useRef(0);
+	useLayoutEffect(() => {
+		shownAt.current = performance.now();
+	}, [id]);
 	return (event: ReactMouseEvent<HTMLElement>) => {
 		if (!id || !event.detail || !event.currentTarget.contains(event.target as Node)) return;
 		const { clientX, clientY, timeStamp } = event;
 		const click = { id, clientX, clientY, timeStamp };
-		if (repeatsPreviousStep(previous.current, click)) {
+		if (repeatsPreviousStep(previous.current, click, shownAt.current)) {
 			event.preventDefault();
 			event.stopPropagation();
 		} else previous.current = click;

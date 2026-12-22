@@ -81,6 +81,8 @@ export function usePermissionDraft(target: Target) {
 		return {
 			key,
 			gate,
+			/** The session is changing directory or device: no decision belongs to either yet. */
+			switching: workspace === null,
 			sameLogin,
 			current,
 			canSubmit: () => current() && workspace !== null && !client.isMutating(gate),
@@ -174,7 +176,8 @@ export function usePermissionDecision(
 	return {
 		version,
 		write: draft.write,
-		busy: busy || !!version.decided,
+		busy: busy || !!version.decided || draft.switching,
+		switching: draft.switching,
 		failed: mutation.isError,
 		canRun,
 		run(result: Decision, action: Action) {

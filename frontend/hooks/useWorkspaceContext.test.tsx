@@ -42,6 +42,7 @@ const {
 	useCachedWorkspaceScope,
 	useWorkspaceContext,
 	workspaceContextKey,
+	useSwitchWorkspaceContext,
 	useUpdateExecutionDevice,
 	workspaceDirectoryRequiredDeviceId,
 	workspaceFileTarget,
@@ -182,6 +183,55 @@ test("decision surfaces observe cached identity and never read a workspace on th
 		JSON.stringify([remote.deviceId, remote.contextKey, remote.revision]),
 	);
 });
+test("a refused switch keeps the draft scope; an unread context is retried until it is known", async () => {
+	const { spyOn } = await import("bun:test");
+	let change!: ReturnType<typeof useSwitchWorkspaceContext>;
+	function Scope() {
+		change = useSwitchWorkspaceContext("n");
+		const scope = useCachedWorkspaceScope("n");
+		return <output>{scope ?? "switching"}</output>;
+	}
+	const read = spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
+	spyOn(api, "switchWorkspaceContext").mockRejectedValue(new Error("busy"));
+	await act(async () =>
+		root.render(
+			<QueryClientProvider client={client}>
+				<Scope />
+			</QueryClientProvider>,
+		),
+	);
+	await act(async () => {
+		client.setQueryData(workspaceContextKey("n"), old);
+	});
+	const attempt = () =>
+		act(async () => {
+			change.mutate({
+				expectedRevision: old.revision,
+				requestId: "switch",
+				target: { deviceId: "local", cwd: "/new" },
+			});
+			await flush();
+		});
+	expect(container.textContent).toBe("");
+	await attempt();
+	expect(container.textContent).toBe("");
+	read.mockRejectedValueOnce(new Error("offline"));
+	await attempt();
+	expect(container.textContent).toBe("switching");
+	await act(async () => {
+		await Bun.sleep(2_100);
+	});
+	expect(container.textContent).toBe("");
+	// The same retry reports a switch that did land.
+	read.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(next);
+	await attempt();
+	await act(async () => {
+		await Bun.sleep(2_100);
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([next.deviceId, next.contextKey, next.revision]),
+	);
+}, 10_000);
 test("a refused switch reports which device still needs a directory", () => {
 	// What the device picker needs to turn the server's 409 into the directory dialog
 	// instead of a red toast — and to know WHICH device to ask about.

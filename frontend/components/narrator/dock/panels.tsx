@@ -72,7 +72,7 @@ import {
 import {
 	DockviewNarratorPanelVisibilityProvider,
 	useDockviewPanelVisible,
-	useEditorPanelVisible,
+	useNarratorPanelVisible,
 } from "../narrator-panel-visibility";
 import { attentionPanelId } from "../panels/attention";
 import {
@@ -220,7 +220,9 @@ export function AttentionDockPanel(props: IDockviewPanelProps<AttentionPanelPara
 	// A same-group tab switch unmounts the bar before this tab's ACL recheck finishes.
 	// Keep only the scoped ID cursor for the tab's lifetime, not a hidden list or editor.
 	useSessionAttentionCursor(narratorId);
-	const visible = useEditorPanelVisible(useDockviewPanelVisible(props.api));
+	// A hidden browser tab pauses its reads (`SessionAttentionPanel`) but keeps the open form.
+	const selected = useDockviewPanelVisible(props.api);
+	const visible = useNarratorPanelVisible() && selected;
 	const show =
 		visible &&
 		dock?.narratorId === hostNarratorId &&

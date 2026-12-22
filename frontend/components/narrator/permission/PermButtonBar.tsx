@@ -75,6 +75,7 @@ function useEnterTakenElsewhere(active: boolean): boolean {
 export function PermButtonBar({
 	buttons,
 	disabled = false,
+	title,
 	focusIndex,
 	setFocusIndex,
 	setButtonCount,
@@ -82,6 +83,8 @@ export function PermButtonBar({
 }: {
 	buttons: PermButton[];
 	disabled?: boolean;
+	/** Why the row is locked, when the form itself does not show it. */
+	title?: string;
 	focusIndex: number | null;
 	/** Move the highlight (the active permission's; absent for an inactive one). */
 	setFocusIndex?: (index: number | null) => void;
@@ -122,7 +125,12 @@ export function PermButtonBar({
 	const hintTaken = useEnterTakenElsewhere(active);
 
 	return (
-		<Group gap="sm" ref={row} {...{ [PERM_BUTTON_BAR_ATTR]: active ? "active" : "idle" }}>
+		<Group
+			gap="sm"
+			ref={row}
+			title={title}
+			{...{ [PERM_BUTTON_BAR_ATTR]: active ? "active" : "idle" }}
+		>
 			{buttons.map((btn, i) => {
 				const focused = active && focusIndex === i;
 				return (

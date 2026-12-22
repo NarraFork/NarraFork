@@ -111,8 +111,15 @@ export function useHumanAttention(session?: {
 		initialPageParam: null as string | null,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
 		staleTime: 30_000,
+		// No event says that a slow source recovered. Only a list that lacks one reads again.
+		refetchInterval: ({ state }) => (isAttentionIncomplete(state.data?.pages) ? 30_000 : false),
 		retry: false,
 	});
+}
+
+/** A source was left out of a page, and its cursor does not lead back to it: only a new read does. */
+export function isAttentionIncomplete(pages: readonly HumanAttentionPage[] = []) {
+	return pages.some((page) => page.incomplete);
 }
 
 export function useHumanAttentionDetail(id: string) {

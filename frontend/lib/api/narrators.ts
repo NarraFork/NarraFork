@@ -859,6 +859,12 @@ async function stageLargeAttachments(
 	}
 }
 
+/** A decision locks its item on every surface, so a stalled request must end (then it is checked). */
+const DECISION_TIMEOUT_MS = 30_000;
+/** "Answer for me" responds only after a model has. */
+const REFLECTION_TIMEOUT_MS = 10 * 60_000;
+const decisionTimeout = (ms = DECISION_TIMEOUT_MS) => AbortSignal.timeout(ms);
+
 export const narratorsApi = {
 	getRequestRecordingDetail: (narratorId: string, requestId: string, signal?: AbortSignal) =>
 		request<RequestRecordingDetail>(
@@ -1748,6 +1754,7 @@ export const narratorsApi = {
 			{
 				method: "POST",
 				body: JSON.stringify(payload),
+				signal: decisionTimeout(),
 			},
 		),
 	answerAsyncQuestion: (
@@ -1760,26 +1767,28 @@ export const narratorsApi = {
 	) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/answer`,
-			{ method: "POST", body: JSON.stringify(payload) },
+			{ method: "POST", body: JSON.stringify(payload), signal: decisionTimeout() },
 		),
 	dismissAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/dismiss`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	ignoreAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/ignore`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	approvePermission: (requestId: string, payload?: PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/approve`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			...(payload ? { body: JSON.stringify(payload) } : {}),
 		}),
 	denyPermission: (requestId: string, messageOrPayload?: string | PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/deny`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			body: JSON.stringify(
 				typeof messageOrPayload === "string"
 					? { message: messageOrPayload }
@@ -1789,12 +1798,16 @@ export const narratorsApi = {
 	// "Answer later": release the loop without deciding, moving the question to the
 	// async inbox. Not a deny — the question is accepted, just postponed.
 	deferPermissionQuestion: (requestId: string) =>
-		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, { method: "POST" }),
+		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, {
+			method: "POST",
+			signal: decisionTimeout(),
+		}),
 	reflectQuestion: (requestId: string) =>
 		request<{ ok: boolean; answers: Record<string, string> }>(
 			`/narrators/permissions/${requestId}/reflect-question`,
 			{
 				method: "POST",
+				signal: decisionTimeout(REFLECTION_TIMEOUT_MS),
 			},
 		),
 	/**
@@ -1805,6 +1818,7 @@ export const narratorsApi = {
 	reflectPlan: (requestId: string) =>
 		request<{ ok: boolean; started: boolean }>(`/narrators/permissions/${requestId}/reflect-plan`, {
 			method: "POST",
+			signal: decisionTimeout(),
 		}),
 	disarmQuestionReflection: (requestId: string) =>
 		request<{ ok: boolean; disarmed: boolean }>(

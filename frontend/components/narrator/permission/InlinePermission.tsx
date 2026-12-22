@@ -448,6 +448,7 @@ function PermissionEditor({
 			) : (
 				<PermButtonBar
 					disabled={form.busy}
+					title={form.switching ? t("permissionWorkspaceSwitching") : undefined}
 					focusIndex={isActivePermission ? focusIndex : null}
 					setFocusIndex={isActivePermission ? setFocusIndex : undefined}
 					buttons={(() => {

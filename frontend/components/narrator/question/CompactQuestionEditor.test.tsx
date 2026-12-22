@@ -5,6 +5,7 @@ import { act, type ComponentProps } from "react";
 import type { Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import narrator from "../../../locales/zh-CN/narrator.json";
+import { enterOwnedByTarget } from "../interaction/enter-ownership";
 import type { Question } from "./ask-user-question-utils";
 import { repeatsPreviousStep } from "./compact-question-helpers";
 import { CompactQuestionEditor, isCompactQuestion } from "./CompactQuestionEditor";
@@ -268,6 +269,12 @@ test("a near-simultaneous pointer click on a replacement step is suppressed", ()
 	expect(repeatsPreviousStep(click, { ...second, timeStamp: 1499, clientX: 109 })).toBe(true);
 	expect(repeatsPreviousStep(click, { ...second, timeStamp: 1500 })).toBe(false);
 	expect(repeatsPreviousStep(click, { ...second, clientX: 110 })).toBe(false);
+	// A slow receipt: the replacement appeared at 2500, long after the click it follows.
+	expect(repeatsPreviousStep(click, { ...second, timeStamp: 2700 }, 2500)).toBe(true);
+	expect(repeatsPreviousStep(click, { ...second, timeStamp: 2700, clientX: 200 }, 2500)).toBe(
+		false,
+	);
+	expect(repeatsPreviousStep(click, { ...second, timeStamp: 3000 }, 2500)).toBe(false);
 });
 
 test("navigation follows the shared step and only the last step can submit all answers", async () => {
@@ -292,6 +299,20 @@ test("navigation follows the shared step and only the last step can submit all a
 	await render({ ...filled, currentId: "q2" });
 	await click("submit");
 	expect(onSubmit.mock.calls).toEqual([[]]);
+});
+
+test("Enter keeps belonging to a submitted answer after its field is gone", async () => {
+	const filled = { questions: [{ ...simple, options: [] }], customInputs: { q1: "回答" } };
+	const taken = () => enterOwnedByTarget(document.body, document);
+	await render({ ...filled, allAnswered: true });
+	expect(taken()).toBe(false);
+	await enter("custom");
+	expect(onSubmit).toHaveBeenCalledTimes(1);
+	await render({ ...filled, allAnswered: true, busy: true });
+	await act(async () => root.render(null));
+	expect(taken()).toBe(true);
+	await Bun.sleep(1_050);
+	expect(taken()).toBe(false);
 });
 
 test("free text respects IME and held keys; multiline answers require Ctrl or Cmd+Enter", async () => {

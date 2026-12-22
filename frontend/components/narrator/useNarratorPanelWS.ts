@@ -725,7 +725,8 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				return { ok: true };
 			} catch (error) {
 				if (current()) {
-					if (error instanceof ApiError && (error.status === 404 || error.status === 409))
+					// No HTTP status (a timeout, a lost connection) means the server may have decided.
+					if (!(error instanceof ApiError) || error.status === 404 || error.status === 409)
 						requestPanelReconcileRef.current();
 					notifications.show({
 						message: t("permissionDecisionFailed"),

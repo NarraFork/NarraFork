@@ -55,8 +55,20 @@ function otherModalOpen(doc: Document): boolean {
 	return [...doc.querySelectorAll('[aria-modal="true"]')].some((el) => !showsActivePermission(el));
 }
 
+let keptUntil = 0;
+
+/**
+ * An answer submitted with Enter locks its field and then removes it, and the focus falls back to
+ * the page. The same key pressed again there still means that answer: for `ms`, no shortcut that
+ * acts on Enter "anywhere else" may take it (it would approve a waiting permission).
+ */
+export function keepEnterAfterSubmit(ms = 1_000): void {
+	keptUntil = performance.now() + ms;
+}
+
 /** Whether Enter at `target` belongs to it (or a modal dialog is open), not to a shortcut. */
 export function enterOwnedByTarget(target: EventTarget | null | undefined, doc: Document): boolean {
+	if (performance.now() < keptUntil) return true;
 	const owner = asElement(target)?.closest(ENTER_OWNER_SELECTOR);
 	if (owner && !showsActivePermission(owner)) return true;
 	return otherModalOpen(doc);

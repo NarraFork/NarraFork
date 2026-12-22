@@ -178,3 +178,42 @@ for (const mode of ["allow", "deny", "planReflect", "planExecute"] as const) {
 		}
 	});
 }
+
+test("a directory or device switch locks the approval and says why", async () => {
+	const dom = setupGenUiDom("gate-switch", async () => new Response(null, { status: 404 }));
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const decisions: string[] = [];
+	const allow = () => document.querySelector<HTMLButtonElement>("[data-perm-button]");
+	try {
+		await act(async () =>
+			dom.render(
+				<QueryClientProvider client={client}>
+					<InlinePermission
+						permission={{
+							id: "gate",
+							ownerNarratorId: "owner",
+							toolName: "Bash",
+							inputJson: { command: "ls" },
+						}}
+						onDecision={async (_id, decision) => {
+							decisions.push(decision);
+							return { ok: true };
+						}}
+					/>
+				</QueryClientProvider>,
+			),
+		);
+		expect(allow()?.hasAttribute("disabled")).toBe(false);
+		const transition = ["workspaceContextTransition", "owner"];
+		await act(async () => client.setQueryData(transition, true));
+		expect(allow()?.hasAttribute("disabled")).toBe(true);
+		expect(allow()?.parentElement?.getAttribute("title")).toBeTruthy();
+		await act(async () => client.setQueryData(transition, false));
+		expect(allow()?.hasAttribute("disabled")).toBe(false);
+		await act(async () => allow()?.click());
+		expect(decisions).toEqual(["allow"]);
+	} finally {
+		await dom.dispose();
+		client.clear();
+	}
+});

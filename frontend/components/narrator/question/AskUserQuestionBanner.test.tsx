@@ -45,7 +45,7 @@ import {
 	AsyncQuestionDetail,
 	QuestionOutcome,
 } from "./AsyncQuestionDetail";
-import { questionReceipt } from "./question-receipt";
+import { checkQuestionResult, questionReceipt } from "./question-receipt";
 import { hasQuestionDraft, useQuestionState } from "./question-state";
 import { SessionAttentionContext } from "./session-attention-context";
 
@@ -1268,6 +1268,55 @@ describe("shared ordinary question sessions", () => {
 		);
 		await act(async () => button("submitAnswer").click());
 		expect(events).toEqual([true, ["success", "answer", false], false]);
+	});
+
+	test("another person's follow-up leaves ours editable, also past the first page of events", async () => {
+		const latest = {
+			...deferredQuestion,
+			status: "answered" as const,
+			answerMessageId: "event-6",
+		};
+		const event = (id: string, actor: string, text: string) => ({
+			messageId: id,
+			kind: "supplement" as const,
+			actor,
+			text,
+			createdAt: "2026-01-02",
+		});
+		const attempt = { kind: "supplement" as const, text: "mine", answerMessageId: "event-1" };
+		const supplementTarget = { ...target, deferred: false, supplement: true };
+		for (const [actor, text, expected] of [
+			["other", "theirs", "failed"],
+			["owner", "mine", "success"],
+		] as const) {
+			const detail = spyOn(api, "getAsyncQuestionDetail").mockImplementation(
+				async (_owner, _id, cursor) => ({
+					question: latest,
+					canAct: true,
+					supplements: cursor ? [event("event-6", actor, text)] : [event("event-1", "other", "a")],
+					nextCursor: cursor ? null : "5",
+				}),
+			);
+			try {
+				expect(await checkQuestionResult(supplementTarget, attempt, "owner")).toBe(expected);
+				expect(detail).toHaveBeenCalledTimes(2);
+			} finally {
+				detail.mockRestore();
+			}
+		}
+	});
+
+	test("a gate hidden by its own reflection is not a lost right", async () => {
+		const detail = spyOn(api, "getHumanAttentionDetail").mockRejectedValue(
+			new ApiError("not found", 404),
+		);
+		try {
+			const gate = { ...target, source: "permission" as const, deferred: false };
+			expect(await checkQuestionResult(gate, { kind: "reflect" }, "owner")).toBe("unknown");
+			expect(await checkQuestionResult(gate, { kind: "deny" }, "owner")).toBe("revoked");
+		} finally {
+			detail.mockRestore();
+		}
 	});
 
 	test("recovery compares all frozen answers and notes, not just the actor", () => {

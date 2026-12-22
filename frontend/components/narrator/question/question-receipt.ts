@@ -79,9 +79,10 @@ export function questionReceipt(
 		if (question.answerMessageId === attempt.answerMessageId) return "failed";
 		const latest = supplements.find((s) => s.messageId === question.answerMessageId);
 		if (!latest) return "unknown";
+		// Someone else's follow-up came first. The question still takes ours, against the new event.
 		return latest.kind === "supplement" && latest.actor === userId && latest.text === attempt.text
 			? "success"
-			: "closed";
+			: "failed";
 	}
 	if (question.status === "open") return "failed";
 	if (question.decidedBy !== userId) return "closed";
@@ -101,6 +102,24 @@ export function questionReceipt(
 	return "closed";
 }
 
+const CHECK_TIMEOUT_MS = 20_000;
+const MAX_EVENT_PAGES = 20;
+
+/** The check holds the request's lock, so it must end: no answer is an unknown result. */
+async function bounded<T>(read: Promise<T>): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			read,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("Question check timed out")), CHECK_TIMEOUT_MS);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Network failures, malformed success bodies and conflicts all need a fresh, read-only check. */
 export async function checkQuestionResult(
 	target: QuestionTarget,
@@ -110,8 +129,8 @@ export async function checkQuestionResult(
 	try {
 		if (target.source === "permission") {
 			// A missing gate could be a deny, automatic reflection or ACL loss. It isn't a receipt.
-			const { item, permission, tooLarge } = await api.getHumanAttentionDetail(
-				`permission:${target.requestId}`,
+			const { item, permission, tooLarge } = await bounded(
+				api.getHumanAttentionDetail(`permission:${target.requestId}`),
 			);
 			if (tooLarge) return "unknown";
 			return item.canAct &&
@@ -123,9 +142,24 @@ export async function checkQuestionResult(
 				? "failed"
 				: "revoked";
 		}
-		const detail = await api.getAsyncQuestionDetail(target.narratorId, target.requestId);
+		const { narratorId, requestId } = target;
+		let detail = await bounded(api.getAsyncQuestionDetail(narratorId, requestId));
+		if (attempt.kind === "supplement") {
+			// Events come oldest first, a few to a page, and the one to compare is the latest.
+			const isLatest = (event: { messageId: string }) =>
+				event.messageId === detail.question.answerMessageId;
+			for (let page = 1; page < MAX_EVENT_PAGES && !detail.supplements.some(isLatest); page++) {
+				if (!detail.nextCursor) break;
+				detail = await bounded(
+					api.getAsyncQuestionDetail(narratorId, requestId, detail.nextCursor),
+				);
+			}
+		}
 		return questionReceipt(target, attempt, userId, detail);
 	} catch (error) {
+		// A reflection hides its gate while it runs. That is not yet a verdict or a lost right.
+		if (attempt.kind === "reflect" && error instanceof ApiError && error.status === 404)
+			return "unknown";
 		return error instanceof ApiError && [401, 403, 404].includes(error.status)
 			? "revoked"
 			: "unknown";

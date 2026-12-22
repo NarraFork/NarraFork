@@ -649,6 +649,42 @@ describe("questions next to the composer", () => {
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
 	});
+	test("a hidden browser tab pauses reads but keeps the open full-screen question", async () => {
+		listPage.items.push(ask);
+		details.set(ask.id, { item: ask, question: question(ask) });
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const open = document.querySelector<HTMLButtonElement>(
+			`[aria-label="${narratorEn.attentionBar.fullScreen}"]`,
+		);
+		if (!open) throw new Error("Missing full-screen control");
+		await act(async () => open.click());
+		await settle();
+		const field = document.querySelector('[role="dialog"] textarea');
+		expect(field).not.toBeNull();
+		const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
+		const turn = async (value: string) => {
+			Object.defineProperty(document, "visibilityState", { configurable: true, value });
+			await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+			await settle();
+		};
+		try {
+			await turn("hidden");
+			await turn("visible");
+			expect(document.querySelector('[role="dialog"] textarea')).toBe(field);
+		} finally {
+			if (original) Object.defineProperty(document, "visibilityState", original);
+			else Reflect.deleteProperty(document, "visibilityState");
+		}
+	});
+	test("a list that lacks a source says so and offers a new read, never an empty state", async () => {
+		listPage = { items: [], nextCursor: null, incomplete: true };
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const bar = document.querySelector("[data-session-questions]");
+		expect(bar?.textContent).toContain(narratorEn.humanAttentionIncomplete);
+		listPage = { items: [], nextCursor: null };
+		await click(narratorEn.humanAttentionRetry);
+		expect(document.querySelector("[data-session-questions]")).toBeNull();
+	});
 	test("reads one scoped page, then the selected detail; a confirmed answer invalidates without WS", async () => {
 		confirmAuthUser(setToken("session-owner"), "owner");
 		const extra = { ...ask, id: "question:extra", requestId: "extra", summary: "Second question" };

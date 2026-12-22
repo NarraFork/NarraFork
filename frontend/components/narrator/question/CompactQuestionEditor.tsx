@@ -6,8 +6,9 @@ import {
 	IconTextWrap,
 	IconTextWrapDisabled,
 } from "@tabler/icons-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { keepEnterAfterSubmit } from "../interaction/enter-ownership";
 import type { Question } from "./ask-user-question-utils";
 import {
 	isCompactQuestion,
@@ -308,6 +309,15 @@ function AnswerField({
 }) {
 	const { t } = useTranslation("narrator");
 	const composing = useRef(false);
+	const submitted = useRef(false);
+	useEffect(() => {
+		if (!busy || !submitted.current) return;
+		// The locked field has lost the focus. Keep its key while the answer is on its way (up to
+		// 5 s), and for a moment after the field is released or gone.
+		submitted.current = false;
+		keepEnterAfterSubmit(5_000);
+		return () => keepEnterAfterSubmit();
+	}, [busy]);
 	const [expanded, setExpanded] = useState(!!note);
 	const hasBreak = /[\r\n]/.test(value);
 	const multiline = expanded || hasBreak;
@@ -346,7 +356,10 @@ function AnswerField({
 					if (event.shiftKey || event.altKey || (multiline && !(event.metaKey || event.ctrlKey)))
 						return;
 					event.preventDefault();
-					if (!event.repeat && !busy) onConfirm();
+					if (event.repeat || busy) return;
+					submitted.current = true;
+					keepEnterAfterSubmit();
+					onConfirm();
 				}}
 			/>
 			{!hasBreak && (

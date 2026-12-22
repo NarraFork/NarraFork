@@ -23,7 +23,7 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNotificationDrawerNavigation } from "../../notifications/useNotificationDrawerNavigation";
-import { useEditorPanelVisible } from "../narrator-panel-visibility";
+import { useEditorPanelVisible, useNarratorPanelVisible } from "../narrator-panel-visibility";
 import { CanvasRequestButton } from "./CanvasRequestButton";
 import { preventRepeatedActivation, useQuestionClickGuard } from "./compact-question-helpers";
 import { SessionAttentionContext } from "./session-attention-context";
@@ -65,9 +65,10 @@ export function SessionQuestionInbox(props: Props) {
 
 function SessionBar({ narratorId, mobile, onLocate }: Props) {
 	const { t } = useTranslation("narrator");
-	const visible = useEditorPanelVisible();
+	// Switching browser tab or app only pauses reads: the view, its focus and scroll stay.
+	const visible = useNarratorPanelVisible();
 	const dock = useSessionAttentionDock(narratorId);
-	const queue = useSessionAttentionQueue(narratorId, visible);
+	const queue = useSessionAttentionQueue(narratorId, useEditorPanelVisible());
 	const [fullscreen, setFullscreen] = useState(false);
 	const close = useCallback(() => setFullscreen(false), []);
 	const { onKeyDown } = useNotificationDrawerNavigation(fullscreen, close);
@@ -80,7 +81,8 @@ function SessionBar({ narratorId, mobile, onLocate }: Props) {
 			queue.busy ||
 			queue.notice ||
 			queue.query.isError ||
-			queue.query.hasNextPage
+			queue.query.hasNextPage ||
+			queue.incomplete
 		) && !queue.denied;
 	useLayoutEffect(() => {
 		const bar = root.current;
@@ -162,8 +164,8 @@ function QueuePicker({ queue }: Pick<ViewProps, "queue">) {
 	const { items, index, choose, busy, query, current } = queue;
 	const [opened, setOpened] = useState(false);
 	const label = useItemLabel();
-	if (items.length < 2 && !query.hasNextPage && !query.isError) return null;
-	const more = query.isError || query.hasNextPage;
+	const more = query.isError || query.hasNextPage || queue.incomplete;
+	if (items.length < 2 && !more) return null;
 	const waiting = !current?.blocking && items.some((item) => item.blocking);
 	const step = (delta: number) => choose(items[(index + delta + items.length) % items.length]);
 	return (
@@ -205,7 +207,7 @@ function QueuePicker({ queue }: Pick<ViewProps, "queue">) {
 							/>
 						)}
 						{index + 1}/{items.length}
-						{query.hasNextPage ? "+" : ""}
+						{query.hasNextPage || queue.incomplete ? "+" : ""}
 					</UnstyledButton>
 				</Popover.Target>
 				<Popover.Dropdown p="xs" className={classes.list}>
@@ -236,7 +238,11 @@ function QueuePicker({ queue }: Pick<ViewProps, "queue">) {
 							loading={query.isFetching}
 							onClick={queue.retry}
 						>
-							{t(query.isError ? "humanAttentionRetry" : "humanAttentionLoadMore")}
+							{t(
+								query.hasNextPage && !query.isError
+									? "humanAttentionLoadMore"
+									: "humanAttentionRetry",
+							)}
 						</Button>
 					)}
 				</Popover.Dropdown>
@@ -498,12 +504,12 @@ export function SessionAttentionView(props: ViewProps) {
 					<Text size="sm">{t(busy ? "attentionBar.submitting" : "humanAttentionLoading")}</Text>
 				</Group>
 			);
-		if (query.isError || query.hasNextPage)
+		if (query.isError || query.hasNextPage || queue.incomplete)
 			return (
 				<Group gap="xs">
-					{query.isError && (
-						<Text size="sm" role="alert">
-							{t("humanAttentionLoadError")}
+					{(query.isError || queue.incomplete) && (
+						<Text size="sm" role={query.isError ? "alert" : "status"}>
+							{t(query.isError ? "humanAttentionLoadError" : "humanAttentionIncomplete")}
 						</Text>
 					)}
 					<Button
@@ -512,7 +518,11 @@ export function SessionAttentionView(props: ViewProps) {
 						loading={query.isFetching}
 						onClick={queue.retry}
 					>
-						{t(query.isError ? "humanAttentionRetry" : "humanAttentionLoadMore")}
+						{t(
+							query.hasNextPage && !query.isError
+								? "humanAttentionLoadMore"
+								: "humanAttentionRetry",
+						)}
 					</Button>
 				</Group>
 			);

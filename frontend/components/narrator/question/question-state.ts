@@ -318,7 +318,12 @@ class QuestionSession {
 						![404, 408, 409].includes(error.status)
 					)
 						result = "failed";
-					if (this.target.supplement && error instanceof Error && !(error instanceof ApiError))
+					if (
+						this.target.supplement &&
+						error instanceof Error &&
+						!(error instanceof ApiError) &&
+						error.name !== "TimeoutError"
+					)
 						message = error.message;
 				}
 			}

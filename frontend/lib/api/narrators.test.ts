@@ -27,6 +27,32 @@ describe("narrators API", () => {
 		}
 	});
 
+	test("a decision request always ends, so it cannot hold its item's lock forever", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const signals: unknown[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (_url: string, init?: RequestInit) => {
+				signals.push(init?.signal);
+				return Response.json({ ok: true });
+			},
+		});
+		await api.answerAsyncQuestion("n", "q", { answers: {} });
+		await api.supplementAsyncQuestion("n", "q", { text: "more" });
+		await api.dismissAsyncQuestion("n", "q");
+		await api.ignoreAsyncQuestion("n", "q");
+		await api.approvePermission("p");
+		await api.denyPermission("p");
+		await api.deferPermissionQuestion("p");
+		await api.reflectQuestion("p");
+		await api.reflectPlan("p");
+		expect(signals).toHaveLength(9);
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+	});
+
 	test("session attention rejects questions-only cursors before fetch; cursor-only calls still work", async () => {
 		Object.defineProperty(g, "localStorage", {
 			configurable: true,

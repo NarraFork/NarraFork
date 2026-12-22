@@ -1,5 +1,6 @@
 import { hasRequestDraft } from "@frontend/components/gen-ui/shared-state";
 import {
+	isAttentionIncomplete,
 	loadedHumanAttentionItems,
 	useAttentionAuth,
 	useHumanAttention,
@@ -227,6 +228,7 @@ export function useSessionAttentionQueue(narratorId: string, enabled: boolean) {
 	return {
 		scope,
 		query,
+		incomplete: !rejected && isAttentionIncomplete(query.data?.pages),
 		denied,
 		items,
 		current,
