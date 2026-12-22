@@ -3191,6 +3191,8 @@
 	"dataImportDoneTitle": "导入完成",
 	"dataImportDoneBody": "新增请求 {{requests}} 条、会话 {{sessions}} 个（覆盖 {{overwritten}}、跳过 {{skipped}}）、供应商 {{providers}} 个（重名副本 {{renamed}}）",
 	"dataImportRejected": "{{count}} 个会话因唯一约束未能导入，它们的消息也一并跳过",
+	"dataImportArtifacts": "导入产物 {{inserted}} 个，跳过 {{skipped}} 个（其中 {{invalid}} 个数据无效）。",
+	"dataImportArtifactIssues": "无效产物 ID（最多 10 个）：{{ids}}",
 	"dataImportKeys": "恢复了 {{count}} 个供应商 Key",
 	"dataImportKeysFailed": "{{count}} 个供应商 Key 没能写入，详见服务器日志；可以在供应商页手动补上",
 	"dataImportPassphraseLabel": "供应商 Key 的口令",

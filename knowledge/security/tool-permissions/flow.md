@@ -42,7 +42,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 ---
 # 审批流程
 
@@ -80,7 +80,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `server/routes/narrators.ts` 里 `permissions/:requestId/*` 一组路由。
 - 测试：`server/services/__tests__/narrator-permission-confirm.test.ts`、`team-permission.test.ts`。
 
-- `GenUI` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。仅查看用户发起的交接是读取；`show`、`render` 带交接标识写回原产物和 `artifact` 修改文件或元数据都按写操作判定。交接中的只读 `path` 是快照内路径，写回时才用真实文件路径做路由。
+- `GenUI` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。仅查看用户发起的交接是读取；`show`、`render` 带交接标识写回原产物和 `artifact` 修改文件或元数据都按写操作判定。交接中的只读 `path` 是快照内路径，写回时才用真实文件路径做路由。最终启动授权把会话、计划和审查上限通过 `genUiPreviewOnly` 传递给工具；只读展示跳过产物发布。写入前及切换指针的事务内再次确认执行权限。
 
 ## 改它时
 - 加一个权限模式：`server/db/schema.ts` 的 `permission_mode` 枚举、`lib/permission-modes.ts`、`resolvePermissionDecision` 的各模式分支、前端模式选择与 i18n 都要改；测试 `lib/__tests__/permission-modes.test.ts`、`services/__tests__/narrator-permission-confirm.test.ts`。

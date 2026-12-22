@@ -55,6 +55,8 @@ export interface HumanAttentionItem {
 	toolUseId?: string;
 	/** Optional destination for answering, distinct from the calling session above. */
 	canvas?: CanvasRef;
+	/** Still assigned, but not actionable. Omit the canvas and its title until access returns. */
+	canvasUnavailable?: boolean;
 	/** Pin a decision link to this assignment, not a later request for the same canvas. */
 	assignmentVersion?: number;
 	toolName: string;

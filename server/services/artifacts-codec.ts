@@ -9,7 +9,12 @@ import {
 } from "@server/lib/worker-runtime/pool";
 import { TaskQueueError } from "@server/lib/worker-runtime/queue";
 import { ARTIFACT_MAX_BYTES } from "@shared/artifacts";
+import { ArtifactAdmission } from "./artifacts-admission";
 import type { CodecJob, CodecResult } from "./artifacts-codec-worker";
+
+// Queue before dispatch to avoid the worker's byte limit rejecting a burst of small
+// writes, whose encoded size is unknown until the worker has done the work.
+const admission = hotSafe("artifact.codec-admission", () => new ArtifactAdmission(3000, 2, 8));
 
 const failed = () =>
 	new AppError("Artifact processor unavailable; retry shortly", 503, "ARTIFACT_CODEC");
@@ -71,6 +76,13 @@ async function create(context: WorkerTaskContext): Promise<PoolWorker<CodecJob, 
 						bytes.byteLength === bytes.buffer.byteLength
 							? [bytes.buffer]
 							: [];
+					if (
+						job.op === "decode" &&
+						job.kit &&
+						job.kit.buffer instanceof ArrayBuffer &&
+						job.kit.byteLength === job.kit.buffer.byteLength
+					)
+						transfer.push(job.kit.buffer);
 					worker.postMessage({ requestId, job }, transfer);
 				} catch (error) {
 					fail(error);
@@ -107,10 +119,26 @@ export async function resetArtifactCodecWorkersForTests() {
 export function artifactCodec<Job extends CodecJob>(
 	job: Job,
 	signal: AbortSignal,
+	budgetKey?: string,
 ): Promise<Extract<CodecResult, { op: Job["op"] }>>;
-export async function artifactCodec(job: CodecJob, signal: AbortSignal): Promise<CodecResult> {
+export function artifactCodec(
+	job: CodecJob,
+	signal: AbortSignal,
+	budgetKey = "internal",
+): Promise<CodecResult> {
+	const deadlineAt = Date.now() + 10000;
+	return admission.run(budgetKey, signal, () => dispatch(job, signal, deadlineAt));
+}
+async function dispatch(
+	job: CodecJob,
+	signal: AbortSignal,
+	deadlineAt: number,
+): Promise<CodecResult> {
 	signal.throwIfAborted();
-	const bytes = job.op === "encode" ? ARTIFACT_MAX_BYTES[job.kind] * 2 : job.bytes.byteLength;
+	const bytes =
+		job.op === "encode"
+			? ARTIFACT_MAX_BYTES[job.kind] * 2
+			: job.bytes.byteLength + (job.op === "decode" ? (job.kit?.byteLength ?? 0) : 0);
 	if (
 		job.op !== "encode" &&
 		bytes > ARTIFACT_MAX_BYTES[job.op === "sources" ? "sources" : "content"]
@@ -118,7 +146,7 @@ export async function artifactCodec(job: CodecJob, signal: AbortSignal): Promise
 		throw new AppError("Artifact exceeds snapshot limit", 413, "ARTIFACT_TOO_LARGE");
 	let result: CodecResult;
 	try {
-		result = await owner.pool.run(job, { signal, bytes, deadlineAt: Date.now() + 10_000 });
+		result = await owner.pool.run(job, { signal, bytes, deadlineAt });
 	} catch (error) {
 		signal.throwIfAborted();
 		if (error instanceof TaskQueueError && error.code === "TASK_QUEUE_FULL")

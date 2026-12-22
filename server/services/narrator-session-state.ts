@@ -390,6 +390,8 @@ export interface BufferedExecutionIntent {
 }
 
 export interface BufferedMessage {
+	/** Display-only queue marker; the claim holds the verified coordinates. */
+	originLabel?: "canvas";
 	hasComposerDocument?: boolean;
 	composerDocument?: import("@shared/composer-document").ComposerDocument;
 	queueMode?: import("@shared/buffer-queue-mode").BufferQueueMode;

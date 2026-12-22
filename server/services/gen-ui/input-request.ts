@@ -10,6 +10,7 @@ import {
 import { readDbAll, readQueryFirst } from "@server/db/worker-read";
 import type { ToolContext } from "@server/lib/agent/types";
 import { AppError } from "@server/lib/errors";
+import { eventBus } from "@server/lib/event-bus";
 import { generateId } from "@server/lib/id";
 import type { Locale } from "@server/lib/prompt-i18n";
 import { type CanvasLocator, type CanvasRef, isCanvasId, isCanvasRef } from "@shared/canvas";
@@ -24,6 +25,7 @@ import type {
 	GenUiRequestReceipt,
 	GenUiRequestSubmission,
 } from "@shared/gen-ui-request";
+import type { CanvasMessageOrigin } from "@shared/message-origin";
 import { QUESTION_ANSWER_MAX_BYTES, QUESTION_SNAPSHOT_MAX_BYTES } from "@shared/question-protocol";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
@@ -169,12 +171,16 @@ function shownReference(output: unknown, canvas: CanvasRef) {
 		output as {
 			_metadata?: {
 				genUi?: unknown;
-				genUiShow?: { version?: unknown };
+				genUiShow?: { version?: unknown; previewOnly?: unknown };
 				genUiForm?: unknown;
-				genUiInline?: { version?: unknown; canvasId?: unknown };
+				genUiInline?: { version?: unknown; canvasId?: unknown; previewOnly?: unknown };
 			};
 		} | null
 	)?._metadata;
+	// A private preview is not a pre-ID publication. Never map it by directory to a
+	// different, previously published receipt for decisions or conversation actions.
+	if (metadata?.genUiShow?.previewOnly === true || metadata?.genUiInline?.previewOnly === true)
+		throw unavailable();
 	if (metadata?.genUiInline !== undefined) {
 		const inline = metadata.genUiInline;
 		if (
@@ -214,12 +220,12 @@ function receiptKey(rootId: string, canvas: CanvasRef, ref: GenUiFileReference |
 
 /** A historical triple is evidence for finding the resource, not for bypassing the
  * current source's ACL. Conversely, a publication alone never proves a visible show.
- * Null means a valid inline preview with no interactive request surface. */
-function checkedResource(
+ * Inline previews have a source but no interactive request surface. */
+function authorizedResource(
 	tx: Reader,
 	args: CanvasActor,
 	owner = assertActor(tx, args),
-): CheckedCanvas | null {
+): CheckedCanvas | { canvas: CanvasRef; reference: null } {
 	const { canvas } = args;
 	const rootId = canvasRoot(owner);
 	if (!rootId || !validLocator(canvas)) throw unavailable();
@@ -257,7 +263,7 @@ function checkedResource(
 		receiptKey(rootId, current, show.reference) !== artifact.resourceKey
 	)
 		throw unavailable();
-	if (!show.reference) return null;
+	if (!show.reference) return { canvas: current, reference: null };
 	return {
 		...show,
 		reference: show.reference,
@@ -267,14 +273,24 @@ function checkedResource(
 	};
 }
 
+function checkedResource(tx: Reader, args: CanvasActor, owner = assertActor(tx, args)) {
+	const checked = authorizedResource(tx, args, owner);
+	return checked.reference ? checked : null;
+}
+
 function checkedCanvas(tx: Reader, args: CanvasActor, owner = assertActor(tx, args)) {
 	const checked = checkedResource(tx, args, owner);
 	if (!checked) throw unavailable();
 	return checked;
 }
 
-export function assertCanvasAccessTx(args: CanvasActor, tx: Reader): void {
-	checkedResource(tx, args);
+export function assertCanvasAccessTx(args: CanvasActor, tx: Reader): CanvasMessageOrigin {
+	const { canvas } = authorizedResource(tx, args);
+	return {
+		origin: "canvas",
+		canvasId: canvas.canvasId ?? null,
+		sourceNarratorId: canvas.narratorId,
+	};
 }
 
 /** PG can display canvases and send ordinary messages. Validate the current source
@@ -283,13 +299,13 @@ export function assertCanvasAccessTx(args: CanvasActor, tx: Reader): void {
 export async function assertCanvasAccessPg(
 	{ userId, narratorId, signal, canvas }: CanvasActor,
 	tx: Pick<PgRuntimeTx, "execute">,
-): Promise<void> {
+): Promise<CanvasMessageOrigin> {
 	signal?.throwIfAborted();
 	if (!validLocator(canvas)) throw unavailable();
 	const selected = canvas.canvasId
-		? sql`select narrator_id, tool_use_id, tool_call_id, root_id, resource_key from artifacts where id = ${canvas.canvasId} and format = 'canvas'`
+		? sql`select id as canvas_id, narrator_id, tool_use_id, tool_call_id, root_id, resource_key from artifacts where id = ${canvas.canvasId} and format = 'canvas'`
 		: isCanvasRef(canvas)
-			? sql`select ${canvas.narratorId}::text as narrator_id, ${canvas.toolUseId}::text as tool_use_id, ${canvas.toolCallId}::text as tool_call_id, null::text as root_id, null::text as resource_key`
+			? sql`select null::text as canvas_id, ${canvas.narratorId}::text as narrator_id, ${canvas.toolUseId}::text as tool_use_id, ${canvas.toolCallId}::text as tool_call_id, null::text as root_id, null::text as resource_key`
 			: null;
 	if (!selected) throw unavailable();
 	const [row] = await tx.execute(sql`
@@ -309,12 +325,14 @@ export async function assertCanvasAccessPg(
 	signal?.throwIfAborted();
 	if (!row || typeof row.live_root !== "string") throw unavailable();
 	const current = {
+		canvasId: row.canvas_id ?? undefined,
 		narratorId: row.narrator_id,
 		toolUseId: row.tool_use_id,
 		toolCallId: row.tool_call_id,
 	};
 	if (
 		!isCanvasRef(current) ||
+		current.canvasId !== canvas.canvasId ||
 		(isCanvasRef(canvas) &&
 			(canvas.narratorId !== current.narratorId ||
 				canvas.toolCallId !== current.toolCallId ||
@@ -329,14 +347,35 @@ export async function assertCanvasAccessPg(
 			throw unavailable();
 		}
 	}
-	const ref = shownReference(output, { ...current, canvasId: canvas.canvasId });
-	if (
+	const ref = shownReference(output, current);
+	const resourceKey = receiptKey(row.live_root, current, ref);
+	if (!current.canvasId) {
+		// A legacy receipt may point to a publication now shown by another
+		// narrator. Re-check that source by permanent ID in this same transaction.
+		const [publication] = await tx.execute(sql`
+			select id from artifacts where root_id = ${row.live_root}
+			and resource_key = ${resourceKey} and format = 'canvas' limit 1`);
+		signal?.throwIfAborted();
+		if (publication) {
+			if (!isCanvasId(publication.id) || (ref?.canvasId && ref.canvasId !== publication.id))
+				throw unavailable();
+			return assertCanvasAccessPg(
+				{ userId, narratorId, signal, canvas: { canvasId: publication.id } },
+				tx,
+			);
+		}
+		if (ref?.canvasId) throw unavailable();
+	} else if (
 		(ref?.canvasId && ref.canvasId !== canvas.canvasId) ||
-		(canvas.canvasId &&
-			(row.root_id !== row.live_root ||
-				row.resource_key !== receiptKey(row.live_root, current, ref)))
+		row.root_id !== row.live_root ||
+		row.resource_key !== resourceKey
 	)
 		throw unavailable();
+	return {
+		origin: "canvas",
+		canvasId: current.canvasId ?? null,
+		sourceNarratorId: current.narratorId,
+	};
 }
 
 /** Return the authorized publication identity so legacy links can reuse its open panel. */
@@ -344,10 +383,9 @@ export async function assertCanvasAccess(args: CanvasActor): Promise<string | un
 	if (activeDatabaseBackend === "postgres") {
 		if (!postgresRuntime || postgresRuntime.closed)
 			throw new AppError("Canvas database is unavailable", 503, "UI_REFERENCE_UNAVAILABLE");
-		await assertCanvasAccessPg(args, postgresRuntime.client.db);
-		return args.canvas.canvasId;
+		return (await assertCanvasAccessPg(args, postgresRuntime.client.db)).canvasId ?? undefined;
 	}
-	return checkedResource(db, args)?.canvas.canvasId ?? args.canvas.canvasId;
+	return assertCanvasAccessTx(args, db).canvasId ?? undefined;
 }
 
 /** Build as the actual user in the *source* workspace. Never accept an earlier
@@ -452,6 +490,7 @@ export async function legacyRequest(
 			and ${visibleCanvasCall}
 			and case when octet_length(o.output_json) <= 65536 and json_valid(o.output_json) then
 				json_extract(o.output_json, '$._metadata.genUiShow.version') = 1
+				and json_extract(o.output_json, '$._metadata.genUiShow.previewOnly') is not 1
 				and json_type(o.output_json, '$._metadata.genUiForm') is null
 				and json_type(o.output_json, '$._metadata.genUi') = 'object'
 				${
@@ -652,7 +691,19 @@ async function openRequest(
 		if (!inserted) throw canvasId ? alreadyOpen() : conflict();
 		return { requestId, status: "open", created: true };
 	});
-	if (result.created) notifyHumanAttentionChanged();
+	if (result.created) {
+		notifyHumanAttentionChanged();
+		// An already open preview needs to pin the first assignment, not to query on
+		// every unrelated inbox update. The private endpoint remains the only authority.
+		if (checked?.canvas.canvasId) {
+			const { narratorId, canvasId } = checked.canvas;
+			eventBus.emit({
+				type: "narrator:ws_broadcast",
+				narratorId,
+				message: { type: "canvas_request_changed", narratorId, canvasId },
+			});
+		}
+	}
 	return { requestId: result.requestId, status: result.status };
 }
 

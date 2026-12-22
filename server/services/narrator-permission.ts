@@ -1271,16 +1271,15 @@ export function resolvePermissionDecision(
 		return effectiveMode === "readOnly" || effectiveMode === "dontAsk" ? "deny" : "ask";
 	}
 
-	// Showing existing files is read-only; an allowlist must never let create
-	// write files from a read-only/review/planning session.
-	if (
-		toolName === "GenUI" &&
-		!isGenUiReadAction(input) &&
-		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
-	) {
-		if (meta)
-			meta.blacklistReason = "Creating or changing a Canvas requires an implementation session.";
-		return "deny";
+	// A display is still a read here. Carry the same restriction through final admission
+	// so a preview cannot implicitly publish, even in relaxed plan mode.
+	if (toolName === "GenUI" && (effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)) {
+		if (!isGenUiReadAction(input)) {
+			if (meta)
+				meta.blacklistReason = "Creating or changing a Canvas requires an implementation session.";
+			return "deny";
+		}
+		if (meta) meta.genUiPreviewOnly = true;
 	}
 
 	// A tool allowlist must not turn a read-only/strict-plan session into an
@@ -1892,6 +1891,7 @@ export interface CommandBlacklistEntry extends LegacyCommandBlacklistEntry {
 
 /** Metadata collected during permission decision (side-channel output). */
 export interface PermissionDecisionMeta {
+	genUiPreviewOnly?: true;
 	blacklistReason?: string;
 	commandBlacklistReason?: string;
 	commandBlacklistDenyPrompt?: string;
@@ -5355,6 +5355,7 @@ export interface FinalToolPermissionCheck {
 }
 export interface FinalToolPermissionFence {
 	assertStillCurrent(): void;
+	readonly genUiPreviewOnly?: true;
 	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
 const FINAL_PERMISSION_INPUT_MAX_BYTES = 512 * 1024;
@@ -6170,11 +6171,13 @@ export async function recheckFinalToolExecutionPermission(
 	// The dedicated receipt grants only this rule insertion, never generic Write/Bash.
 	// All latest deny layers and hard capability ceilings above still precede it.
 	const subagent = await loadSubagentDecision(check.narratorId, decisionTool, decisionInput, cwd);
+	const meta: PermissionDecisionMeta = {};
 	const decision =
 		dedicatedRuleApproval || sendInScope
 			? "allow"
 			: resolvePermissionDecision({
 					toolName: decisionTool,
+					meta,
 					input: subagent.input,
 					subagentDirectory: subagent.directory,
 					permMode: mode,
@@ -6237,7 +6240,7 @@ export async function recheckFinalToolExecutionPermission(
 			worktreeRemovalAuthorization: Object.freeze({ mode, path, digest, assertTeamTarget }),
 		};
 	}
-	return { assertStillCurrent };
+	return { assertStillCurrent, genUiPreviewOnly: meta.genUiPreviewOnly };
 }
 
 /** The concrete execution groups used by routed OAuth tools. */

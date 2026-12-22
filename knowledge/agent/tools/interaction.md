@@ -84,6 +84,9 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - `server/services/legacy-send-await.ts`：已退役的 `Send({ await: true })`。Send 不再等待，对方用自己的 Send 回复，作为普通消息唤醒请求者；旧进程在计划内更新时可能留下 `send_await` 检查点，恢复只按检查点记录的结果收尾，不重新发送消息。
 - GenUI 共享约定（`shared/gen-ui-*.ts`）：UI 源文件是普通工作区文件，目录 `.narrafork/gen_ui`，入口 `App.tsx`（`gen-ui-files.ts`）；组件库 kit 在 `.narrafork/gen_ui/kit`，由 `kit.json` 声明、宿主生成入口与 Vite 配置并构建，浏览器只看到宿主签收过的 `dist/`（`gen-ui-kit.ts`，清单 ≤256KiB、组件 ≤200）；`render` 的标记是数据而非代码（`gen-ui-markup.ts`）；预览壳（`gen-ui-preview-shell.ts`）；公开转录与可移植导出里 GenUI 卡片是静态的，预览引用不授予对活资源的访问（`gen-ui-public.ts`）；权限闸用无依赖的动作表（`gen-ui-tool-policy.ts`）。
 
+- `gen-ui-canvas-runtime.ts` 中，`Form` 使用 `sendPrompt` 或 `fillPrompt` 时先计算合并后的文字长度，超过 2000 字符在表单内提示，不能截断后发送；结构化提交保留单字段与整体大小限制。标记卡片的普通文字与提交说明最多向宿主多传一个字符，以便宿主识别超限而不是发送前缀。
+- 画布开题事务成功后只向来源发送带永久 ID 的 `canvas_request_changed`，不带题目、答题人或请求号。来源暂不可访问时，仍被指派且能访问提问会话的用户保留 `canvasUnavailable` 待办，不下发来源坐标、摘要和可操作权限。
+
 ## 改它时
 - GenUI 内置预览复用宿主的 Mantine 10 主题与原生颜色变量，项目组件包的 `Setup` 独立；不要在预览里加旧版颜色解析器。动态深浅色、内嵌和独立窗口由 `components/gen-ui/` 下的浏览器测试覆盖。
 - 给 Send 加目标选择方式：改 `send.ts` 的参数与 `agent-communication.ts:resolveSubagentTargets`；`user` 模式只给 Bot 叙述者，不能与代理目标、`resume`、`model` 同用，要保持。新增通信类工具/动作要加进 `isCommunicationTool`，否则送达回执与交接去重会漏。

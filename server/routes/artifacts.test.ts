@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { db } from "@server/db";
 import {
+	aclGrants,
 	artifactChunks,
 	artifacts,
 	artifactShares,
@@ -25,12 +26,28 @@ import {
 	refreshCanvasArtifact,
 	updateAgentArtifact,
 } from "@server/services/artifacts";
-import { assertArtifactHandoff } from "@server/services/artifacts-handoff";
-import { createArtifactShare, readArtifact } from "@server/services/artifacts-sharing";
+import { artifactReads } from "@server/services/artifacts-admission";
+import {
+	assertArtifactHandoff,
+	hasActiveArtifactHandoff,
+} from "@server/services/artifacts-handoff";
+import {
+	artifactShareRateLimiter,
+	createArtifactShare,
+	readArtifact,
+	readArtifactThumbnail,
+	revokeArtifactShare,
+} from "@server/services/artifacts-sharing";
+import * as artifactStore from "@server/services/artifacts-store";
 import { reclaimArtifactOrphans } from "@server/services/artifacts-store";
 import { workspaceKey } from "@server/services/gen-ui/files";
+import { publicShareRateLimiter } from "@server/services/public-narrator-share-rate-limit";
 import { workspaceContextService } from "@server/services/workspace-context-service";
-import type { Artifact, CreatedArtifactShare } from "@shared/artifacts";
+import {
+	type Artifact,
+	ARTIFACT_THUMBNAIL_BYTES,
+	type CreatedArtifactShare,
+} from "@shared/artifacts";
 import { GEN_UI_DIRECTORY, type GenUiFileReference } from "@shared/gen-ui-files";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -210,6 +227,36 @@ test("share-only grantees get no source fields, paths, conversation authority or
 	expect((await request(`${base}/content`, "GET", undefined, guest.userId)).status).toBe(404);
 });
 
+test("public requests use isolated IP protection and charge only verified artifact links", async () => {
+	const art = await markup("rate-limit", v1);
+	const share = await createArtifactShare(owner, art.id, { version: "latest" });
+	const second = await createArtifactShare(owner, art.id, { version: "fixed" });
+	const ip = "192.0.2.25";
+	const fetch = (id: string, token: string, clientIp = ip) =>
+		app.request(
+			`/public/${id}/content`,
+			{ headers: { Authorization: `Share ${token}` } },
+			{ clientIp },
+		);
+	const transcripts = publicShareRateLimiter.size;
+	const initial = artifactShareRateLimiter.size;
+	for (const id of ["bad", "X".repeat(21), "Y".repeat(21), share.id])
+		expect((await fetch(id, second.token!)).status).toBe(404);
+	expect((await fetch(share.id, "malformed")).status).toBe(404);
+	expect(artifactShareRateLimiter.size).toBe(initial + 1); // IP only, no guessed link keys.
+	expect((await fetch(share.id, share.token!)).status).toBe(200);
+	expect(artifactShareRateLimiter.size).toBe(initial + 2);
+	// Fill each bucket at a fixed future instant to avoid wall-time refill races.
+	const at = Date.now() + 60_000;
+	for (let i = 0; i < 240; i++) artifactShareRateLimiter.consume("read", share.id, at);
+	expect((await fetch(share.id, second.token!)).status).toBe(404);
+	expect((await fetch(share.id, share.token!, "192.0.2.26")).status).toBe(429);
+	expect((await fetch(second.id, second.token!)).status).toBe(200);
+	for (let i = 0; i < 120; i++) artifactShareRateLimiter.consume("ip", ip, at);
+	expect((await fetch("bad", "malformed")).status).toBe(429);
+	expect(publicShareRateLimiter.size).toBe(transcripts);
+});
+
 test("pinned and latest links survive source deletion, authenticate independently and revoke immediately", async () => {
 	const id = "ephemeral";
 	const art = await markup(id, v1, "art-delete");
@@ -303,6 +350,187 @@ test("explicit regular workspace deliveries only; bytes are retained, bounded, a
 	await expect(addFileArtifact({ ...input, userId: guest.userId, path: ".env" })).rejects.toThrow(
 		"unavailable",
 	);
+});
+
+const png = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+	"base64",
+);
+async function image(path: string, bytes: Buffer | string, userId = owner.userId) {
+	await writeFile(join(cwd, path), bytes);
+	return addFileArtifact({ ...author, userId, path });
+}
+function thumbnail(art: Artifact, userId = owner.userId) {
+	return request(`/${art.id}/thumbnail?revision=${art.revision}`, "GET", undefined, userId);
+}
+
+test("private thumbnails check revision and format before reading, then bound the requested byte range", async () => {
+	const atLimit = Buffer.alloc(ARTIFACT_THUMBNAIL_BYTES);
+	png.copy(atLimit);
+	const valid = await image("limit.png", atLimit);
+	const large = await image("large.png", Buffer.concat([atLimit, Buffer.from([0])]));
+	const svg = await image("unsafe.svg", "<svg/>");
+	const fake = await image("mislabeled.png", "<svg/>");
+	const canvas = await markup("not-an-image", v1);
+	const share = await createArtifactShare(owner, valid.id, { version: "fixed" });
+	const delivery = spyOn(artifactStore, "readDelivery");
+	const snapshot = spyOn(artifactStore, "readSnapshot");
+	const downloads = () => snapshot.mock.calls.filter(([, kind]) => kind === "download");
+	try {
+		expect((await thumbnail(valid, "")).status).toBe(401);
+		expect((await thumbnail(valid, guest.userId)).status).toBe(404);
+		expect((await link(share, `thumbnail?revision=${valid.revision}`)).status).toBe(404);
+		for (const query of ["", "?revision=bad&revision=again", "?revision=bad&other=1"])
+			expect((await request(`/${valid.id}/thumbnail${query}`)).status).toBe(400);
+		expect((await thumbnail({ ...valid, revision: large.revision })).status).toBe(404);
+		expect((await thumbnail(canvas)).status).toBe(404);
+		expect(delivery).not.toHaveBeenCalled();
+		expect((await thumbnail(large)).status).toBe(413);
+		expect((await thumbnail(svg)).status).toBe(404);
+		expect(downloads()).toHaveLength(0);
+		const result = await thumbnail(valid);
+		expect(result.status).toBe(200);
+		expect(result.headers.get("Content-Type")).toBe("image/png");
+		expect(result.headers.get("Content-Length")).toBe(String(512 * 1024));
+		expect(result.headers.get("Cache-Control")).toBe("no-store");
+		expect(result.headers.get("X-Content-Type-Options")).toBe("nosniff");
+		expect(result.headers.get("Content-Security-Policy")).toContain("sandbox");
+		expect(Buffer.from(await result.arrayBuffer()).equals(atLimit)).toBe(true);
+		expect(downloads()).toHaveLength(1);
+		expect(downloads()[0]![3]).toEqual({ offset: 0, length: 512 * 1024 });
+		expect(downloads()[0]![0].budgetKey).toBe(`user:${owner.userId}`);
+		expect((await thumbnail(fake)).status).toBe(404);
+		for (const [selected, , , , metadataOnly] of delivery.mock.calls) {
+			expect(metadataOnly).toBe(true);
+			expect(selected.budgetKey).toBe(`user:${owner.userId}`);
+		}
+	} finally {
+		snapshot.mockRestore();
+		delivery.mockRestore();
+	}
+});
+
+test("handoff reads wait behind the requesting user without blocking a recipient or a verified link", async () => {
+	const art = await image("budgets.png", png);
+	const share = await createArtifactShare(owner, art.id, { version: "latest" });
+	const grant = await createArtifactShare(owner, art.id, {
+		version: "latest",
+		recipientId: guest.userId,
+	});
+	const narratorId = "art-target";
+	const { handoffId } = createArtifactHandoff(owner, art.id, narratorId);
+	const signal = AbortSignal.timeout(5000);
+	const held = Promise.withResolvers<void>();
+	const ownerKey = `user:${owner.userId}`;
+	const blockers = [1, 2].map(() => artifactReads.run(ownerKey, signal, () => held.promise));
+	const admission = spyOn(artifactReads, "run");
+	const keys = () => admission.mock.calls.map(([key]) => key);
+	const handoff = readArtifactHandoff({
+		userId: owner.userId,
+		narratorId,
+		artifactId: art.id,
+		handoffId,
+		signal,
+	});
+	try {
+		expect((await thumbnail(art, guest.userId)).status).toBe(200);
+		expect((await link(share, "download")).status).toBe(200);
+		// Only the owner's metadata read is queued; the other two readers reached the bytes.
+		const guestKey = `user:${guest.userId}`;
+		const linkKey = `share:${share.id}`;
+		expect(keys()).toEqual([ownerKey, guestKey, guestKey, linkKey, linkKey]);
+		held.resolve();
+		expect(JSON.parse(await handoff).data).toBe(png.toString("base64"));
+		expect(keys().at(-1)).toBe(ownerKey);
+	} finally {
+		held.resolve();
+		await Promise.allSettled([...blockers, handoff]);
+		admission.mockRestore();
+		revokeArtifactShare(owner, art.id, grant.id);
+	}
+});
+
+test("an explicit writer retains read/write access despite a fixed grant, and revocation restores only that pin", async () => {
+	const path = "collaboration.png";
+	const fixed = await image(path, png);
+	const grantId = "artifact-write";
+	db.insert(aclGrants)
+		.values({
+			id: grantId,
+			scopeType: "narrator",
+			scopeId: "art-parent",
+			principalType: "user",
+			principalId: guest.userId,
+			capability: "write",
+			createdAt: now,
+		})
+		.run();
+	const share = await createArtifactShare(owner, fixed.id, {
+		version: "fixed",
+		recipientId: guest.userId,
+	});
+	const next = await image(path, Buffer.concat([png, Buffer.from([1])]));
+	const reader = { actor: guest, artifactId: fixed.id };
+	const signal = AbortSignal.timeout(5000);
+	try {
+		expect((await listArtifacts(guest, { q: path })).items[0]).toMatchObject({
+			id: next.id,
+			revision: next.revision,
+			narratorId: author.narratorId,
+			canManage: false,
+			received: null,
+		});
+		expect((await thumbnail(next, guest.userId)).status).toBe(200);
+		const edited = await image(path, Buffer.concat([png, Buffer.from([2])]), guest.userId);
+		expect(edited.id).toBe(fixed.id);
+		expect(edited.revision).not.toBe(next.revision);
+		const edit = {
+			userId: guest.userId,
+			narratorId: author.narratorId,
+			artifactId: fixed.id,
+			title: "New title",
+		};
+		expect((await updateAgentArtifact(edit)).title).toBe(edit.title);
+		expect((await request(`/${fixed.id}/shares`, "GET", undefined, guest.userId)).status).toBe(404);
+		const pending = readArtifactThumbnail(reader, edited.revision, signal).catch((e: unknown) => e);
+		db.delete(aclGrants).where(eq(aclGrants.id, grantId)).run();
+		expect(await pending).toMatchObject({ code: "ARTIFACT_UNAVAILABLE" });
+		await expect(updateAgentArtifact(edit)).rejects.toThrow("unavailable");
+		expect((await thumbnail(edited, guest.userId)).status).toBe(404);
+		expect((await thumbnail(fixed)).status).toBe(404);
+		const pinned = await thumbnail(fixed, guest.userId);
+		expect(pinned.status).toBe(200);
+		expect(Buffer.from(await pinned.arrayBuffer())).toEqual(png);
+		expect((await listArtifacts(guest, { q: path })).items[0]).toMatchObject({
+			revision: fixed.revision,
+			narratorId: null,
+			received: "fixed",
+		});
+	} finally {
+		db.delete(aclGrants).where(eq(aclGrants.id, grantId)).run();
+		revokeArtifactShare(owner, fixed.id, share.id);
+	}
+	expect((await thumbnail(fixed, guest.userId)).status).toBe(404);
+});
+
+test("thumbnail release rechecks live session and recipient grant even when the snapshot still exists", async () => {
+	const art = await image("revoked.png", png);
+	const grant = await createArtifactShare(owner, art.id, {
+		version: "latest",
+		recipientId: guest.userId,
+	});
+	const signal = AbortSignal.timeout(5000);
+	const read = (actor: typeof guest & { sid?: string }) =>
+		readArtifactThumbnail({ actor, artifactId: art.id }, art.revision, signal).catch(
+			(e: unknown) => e,
+		);
+	const pending = read(guest);
+	revokeArtifactShare(owner, art.id, grant.id);
+	expect(await pending).toMatchObject({ code: "ARTIFACT_UNAVAILABLE" });
+	const session = await verifyToken(await createToken(owner.userId));
+	await revokeSessionToken(session);
+	expect(await read({ ...owner, sid: session.sid })).toMatchObject({ code: "ARTIFACT_AUTH" });
+	expect((await thumbnail(art)).status).toBe(200);
 });
 
 test("compiled canvas deduplicates on directory; preview refresh stores exact editable inputs separately from shared output", async () => {
@@ -598,6 +826,61 @@ test("an explicit editing handoff follows the same owner and exact target, versi
 	expect(() => assertArtifactHandoff(edit)).toThrow();
 	expect(await (await link(fixed)).json()).toMatchObject({ source: v1 });
 	expect(await (await link(latest)).json()).toMatchObject({ source: v2 });
+});
+
+test("handoff quotas are per user; double clicks at capacity reuse the exact grant without extending its life", async () => {
+	const art = await recordCanvasArtifact({
+		userId: guest.userId,
+		narratorId: "art-guest-session",
+		toolCallId: "capacity",
+		toolUseId: "use-capacity",
+		source: v1,
+	});
+	const other = await markup("other-handoff", v1);
+	const targets = Array.from({ length: 33 }, (_, i) => `guest-target-${i}`);
+	db.insert(narrators)
+		.values(
+			targets.map((id) => ({
+				id,
+				title: id,
+				ownerUserId: guest.userId,
+				cwd,
+				createdAt: now,
+				updatedAt: now,
+			})),
+		)
+		.run();
+	const start = Date.now();
+	const clock = spyOn(Date, "now").mockReturnValue(start);
+	try {
+		const first = createArtifactHandoff(guest, art.id, targets[0]!);
+		for (const target of targets.slice(1, 32)) createArtifactHandoff(guest, art.id, target);
+		const route = `/${art.id}/continue`;
+		const denied = await request(route, "POST", { narratorId: targets[32] }, guest.userId);
+		expect(denied.status).toBe(429);
+		expect(denied.headers.get("Retry-After")).toBe("3600");
+		expect(await denied.json()).toMatchObject({ code: "ARTIFACT_HANDOFF_LIMIT" });
+		expect(
+			(await request(`/${other.id}/continue`, "POST", { narratorId: "art-target" })).status,
+		).toBe(200);
+		clock.mockReturnValue(start + 3_599_999);
+		const repeated = await request(route, "POST", { narratorId: targets[0] }, guest.userId);
+		expect(await repeated.json()).toEqual(first);
+		expect(hasActiveArtifactHandoff(art.id)).toBe(true);
+		clock.mockReturnValue(start + 3_600_000);
+		expect(hasActiveArtifactHandoff(art.id)).toBe(false);
+		expect(() =>
+			assertArtifactHandoff({
+				userId: guest.userId,
+				narratorId: targets[0]!,
+				artifactId: art.id,
+				handoffId: first.handoffId,
+			}),
+		).toThrow("expired");
+		expect(createArtifactHandoff(guest, art.id, targets[0]!).handoffId).not.toBe(first.handoffId);
+	} finally {
+		clock.mockRestore();
+	}
 });
 
 test("orphan recovery advances by primary key and skips staged, current and fixed snapshots", async () => {

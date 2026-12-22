@@ -206,6 +206,7 @@ test("a conditional private preview publishes before 304, reports a failed write
 	const headers = { "If-None-Match": `"${latest.sourceHash}"` };
 	const url = `/${author.narratorId}/gen-ui/preview/${reference.toolUseId}?toolCallId=${reference.toolCallId}`;
 	let selected = art.id;
+	let previewOnly = false;
 	const routes = createGenUiRoutes({
 		authorize: async () => userId,
 		tool: async () => ({
@@ -216,8 +217,8 @@ test("a conditional private preview publishes before 304, reports a failed write
 			toolName: "GenUI",
 			outputJson: {
 				_metadata: {
-					genUi: { ...reference, canvasId: selected },
-					genUiShow: { version: 1, shownAt: createdAt },
+					genUi: { ...reference, ...(previewOnly ? { previewOnly } : { canvasId: selected }) },
+					genUiShow: { version: 1, shownAt: createdAt, previewOnly },
 				},
 			},
 		}),
@@ -227,8 +228,14 @@ test("a conditional private preview publishes before 304, reports a failed write
 	);
 	try {
 		const failure = await routes.request(url, { headers });
-		expect(failure.status).toBe(503);
-		expect(await failure.json()).toMatchObject({ code: "ARTIFACT_PUBLISH_FAILED" });
+		expect(failure.status).toBe(200);
+		expect(failure.headers.has("ETag")).toBe(false);
+		expect(await failure.json()).toMatchObject({
+			canvasId: art.id,
+			publicationPending: true,
+			sourceHash: latest.sourceHash,
+			js: latest.js,
+		});
 		expect(row(art.id).revision).toBe(art.revision);
 		// Lock contention is a transient write failure. Retry this publication, not a cached success.
 		write.mockRejectedValueOnce(
@@ -245,6 +252,15 @@ test("a conditional private preview publishes before 304, reports a failed write
 		expect(write).toHaveBeenCalledTimes(3);
 		selected = "unrelated";
 		expect((await routes.request(url, { headers })).status).toBe(404);
+		previewOnly = true;
+		await edit(reference, "preview-only edit");
+		const privateView = await routes.request(url);
+		expect(privateView.status).toBe(200);
+		const body = (await privateView.json()) as { js: string; canvasId?: string };
+		expect(body.js).toContain("preview-only edit");
+		expect(body.canvasId).toBeUndefined();
+		expect(row(art.id).revision).toBe(repaired.revision);
+		expect(write).toHaveBeenCalledTimes(3);
 	} finally {
 		write.mockRestore();
 	}

@@ -16,6 +16,7 @@ import { withFileWrite } from "@server/services/file-write-queue";
 import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
+import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
@@ -25,6 +26,7 @@ import {
 	kitNoticeFor,
 	type KitToolEnvironment,
 } from "./kit-runtime";
+import { isArtifactStorageError } from "./publication-error";
 
 const TEMPLATE = `import { useState } from "react";
 import { Button, Stack, Text, Title } from "@mantine/core";
@@ -156,23 +158,31 @@ export async function executeGenUiTool(
 				? AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)])
 				: ctx.signal,
 	};
+	const assertCurrent = () => {
+		ctx.signal.throwIfAborted();
+		ctx.assertWorkspaceCurrent?.();
+		if (liveContext.workspaceContext?.revision !== workspace.revision)
+			throw uiError("Workspace changed during UI tool execution", 409);
+		ctx.assertFinalExecutionPermission?.();
+	};
 	const check = async () => {
 		ctx.signal.throwIfAborted();
 		ctx.assertWorkspaceCurrent?.();
 		await ctx.recheckAuthorization?.();
 		await createExecutionTargetContext({ backend, target });
-		if (liveContext.workspaceContext?.revision !== workspace.revision)
-			throw uiError("Workspace changed during UI tool execution", 409);
-		ctx.signal.throwIfAborted();
-		ctx.assertFinalExecutionPermission?.();
+		assertCurrent();
 	};
+	const policy = runtimePolicyForContext(ctx);
+	const previewOnly = ctx.genUiPreviewOnly || policy.tools.readOnly || policy.readOnlyGitShell;
+	if (previewOnly && !isGenUiReadAction(input))
+		throw uiError("Creating or changing a Canvas requires an implementation session.", 403);
 	if (input.action === "request") {
 		if (
 			("path" in input && input.path !== undefined) ||
 			("wait" in input && input.wait !== undefined)
 		)
 			throw uiError("A request takes only frozen markup and never waits", 400);
-		assertRuntimeCanAskQuestion(runtimePolicyForContext(ctx));
+		assertRuntimeCanAskQuestion(policy);
 		if (ctx.bot) throw uiError("Bots cannot open UI questions", 403);
 		if (
 			!ctx.narratorId?.trim() ||
@@ -277,22 +287,36 @@ export async function executeGenUiTool(
 	const publish = async (content: { reference: GenUiFileReference } | { source: string }) => {
 		if (input.action !== "show" && input.action !== "render")
 			throw uiError("Expected a display action", 400);
+		// Kit lookup and rendering can outlive the original permission check. A lost
+		// permission is not the same as being admitted for a read-only preview.
+		await check();
+		if (previewOnly)
+			return { notice: "Private preview only. This session cannot save to Artifacts." };
 		const { title, description, usage, artifactId, handoffId } = input;
 		const recordCanvas = deps.recordCanvas ?? (await import("../artifacts")).recordCanvasArtifact;
-		const artifact = await recordCanvas({
+		const publication = {
 			narratorId,
 			toolUseId,
 			toolCallId: binding.toolCallId,
 			userId,
 			signal: ctx.signal,
+			assertCurrent,
 			title,
 			description,
 			usage,
 			artifactId,
 			handoffId,
 			...content,
-		});
-		const canvasId = artifact.id;
+		};
+		let canvasId: string;
+		try {
+			canvasId = (await recordCanvas(publication)).id;
+		} catch (error) {
+			if (artifactId !== undefined || handoffId !== undefined || !isArtifactStorageError(error))
+				throw error;
+			await check();
+			return { notice: "Private preview only. This version was not saved to Artifacts." };
+		}
 		const href = canvasHref({ canvasId });
 		const label = (title || ("reference" in content ? content.reference.title : "Canvas")).replace(
 			/[\[\]\\\n\r]/g,
@@ -310,7 +334,10 @@ export async function executeGenUiTool(
 			output: `${result.output}\n${notice}`,
 			metadata: {
 				...result.metadata,
-				genUiInline: { ...(result.metadata?.genUiInline as object), canvasId },
+				genUiInline: {
+					...(result.metadata?.genUiInline as object),
+					...(canvasId ? { canvasId } : { previewOnly: true }),
+				},
 			},
 		};
 	}
@@ -455,7 +482,7 @@ export async function executeGenUiTool(
 	const waits = appRender && input.wait === true;
 	if (waits) {
 		if (!toolUseId) throw uiError("This call cannot wait for a form; render it without wait", 400);
-		assertRuntimeCanAskQuestion(runtimePolicyForContext(ctx));
+		assertRuntimeCanAskQuestion(policy);
 	}
 	const outcome = waits
 		? await waitForGenUiForm({
@@ -473,12 +500,11 @@ export async function executeGenUiTool(
 		if (answer) output = answer.output;
 		else {
 			const { canvasId, href, notice } = await publish({ reference });
-			reference.canvasId = canvasId;
-			output = [
-				`Shown: ${directory}/App.tsx. ${FILE_APP_GUIDANCE}`,
-				notice,
-				`For a decision, only after adding canvas.submit controls: ${JSON.stringify({ action: "request", canvas: href })}`,
-			].join("\n");
+			output = `Shown: ${directory}/App.tsx. ${FILE_APP_GUIDANCE}\n${notice}`;
+			if (canvasId) {
+				reference.canvasId = canvasId;
+				output += `\nFor a decision, only after adding canvas.submit controls: ${JSON.stringify({ action: "request", canvas: href })}`;
+			}
 		}
 		output += `\nInspect: ${JSON.stringify({ action: "inspect", toolUseId, toolCallId: binding.toolCallId })}`;
 	}
@@ -489,12 +515,16 @@ export async function executeGenUiTool(
 			title: reference.title,
 			metadata: {
 				...fileMetadata,
-				genUi: reference,
+				genUi:
+					appPath && !answer && !reference.canvasId
+						? { ...reference, previewOnly: true }
+						: reference,
 				...(appPath
 					? {
 							genUiShow: {
 								version: 1,
 								shownAt: new Date().toISOString(),
+								...(!answer && !reference.canvasId ? { previewOnly: true } : {}),
 								...(input.action === "show" ? { display: input.display ?? "panel" } : {}),
 								size: (input.action === "create" ? undefined : input.size) ?? "md",
 							},

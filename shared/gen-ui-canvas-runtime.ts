@@ -14,10 +14,14 @@ export const CANVAS_APP_RUNTIME = String.raw`
       const labels = zh ? {
         submit: "提交回答", sendPrompt: "发送消息", fillPrompt: "填入输入框", feedback: "反馈",
         collapse: "收起", expand: "展开表单", required: "请填写此项", empty: "没有匹配的选项",
+        tooLong: limit => "合并后的文字（含字段名）超过 " + limit + " 个字符，请缩短后重试。",
+        tooLarge: "回答总量超过 16 KiB，请缩短后重试。",
         invalid: "请检查表单字段和内容长度后重试。"
       } : {
         submit: "Submit answer", sendPrompt: "Send message", fillPrompt: "Fill composer", feedback: "Feedback",
         collapse: "Collapse", expand: "Expand form", required: "This field is required", empty: "No matching options",
+        tooLong: limit => "The combined text, including field labels, exceeds " + limit + " characters. Shorten it and try again.",
+        tooLarge: "The answer exceeds 16 KiB. Shorten it and try again.",
         invalid: "Check the form fields and response length, then try again."
       };
       const validName = name => typeof name === "string" && stateName.test(name) &&
@@ -75,7 +79,7 @@ export const CANVAS_APP_RUNTIME = String.raw`
         const [failure, setFailure] = React.useState(false);
         const heading = title || labels.feedback;
         const inputs = fields ?? [{name:"feedback", type:"textarea", label:labels.feedback, required:true}];
-        const problem = h(M ? M.Input.Error : "span", {role:"alert"}, labels.invalid);
+        const problem = h(M ? M.Input.Error : "span", {role:"alert"}, failure || labels.invalid);
         if (!Array.isArray(inputs) || !inputs.length || inputs.length > limits.fields ||
             !["submit", "sendPrompt", "fillPrompt"].includes(action) ||
             inputs.some(field => !validName(field?.name)) ||
@@ -89,10 +93,15 @@ export const CANVAS_APP_RUNTIME = String.raw`
           }
           setErrors(missing);
           if (Object.keys(missing).length) return;
-          const text = () => [message, ...inputs.map(({name, label}) => (label || name) + ": " + values[name])].filter(Boolean).join("\n");
-          const sent = action === "submit" ? api.submit(values, message)
-            : action === "sendPrompt" ? api.sendPrompt(text(), targetNarratorId) : api.fillPrompt(text());
-          setFailure(!sent);
+          if (action === "submit") {
+            if (encoder.encode(JSON.stringify({fields:values, message})).length > ${QUESTION_ANSWER_MAX_BYTES}) return setFailure(labels.tooLarge);
+            return setFailure(api.submit(values, message) ? false : labels.invalid);
+          }
+          const text = [message, ...inputs.map(({name, label}) => (label || name) + ": " + values[name])].filter(Boolean).join("\n");
+          const limit = action === "sendPrompt" ? limits.text : 4000;
+          if (text.length > limit) return setFailure(labels.tooLong(limit));
+          const sent = action === "sendPrompt" ? api.sendPrompt(text, targetNarratorId) : api.fillPrompt(text);
+          setFailure(sent ? false : labels.invalid);
         };
         const control = ({name, label = name, type = "text", placeholder = label, required, options = []}) => {
           const value = values[name];

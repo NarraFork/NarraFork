@@ -739,7 +739,10 @@
 			"system": "系统",
 			"assistant": "AI"
 		},
+		"canvasDetails": "来自画布 {{canvasId}} · 来源会话：{{sourceNarratorId}}",
+		"legacyCanvasDetails": "来自旧版画布 · 来源会话：{{sourceNarratorId}}",
 		"source": {
+			"canvas": "来自画布",
 			"autoContinuation": "自动续跑",
 			"review": "代码评审",
 			"rebase": "变基冲突",

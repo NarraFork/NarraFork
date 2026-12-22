@@ -856,6 +856,14 @@
 			"prevId": "83eae856-37f1-4454-8ffd-b5d7345a095d",
 			"version": "7",
 			"snapshotDigest": "fe20288cadb09eba1845c9a9b670cff613e17490efebf5ebdfbb9bac8959e130"
+		},
+		{
+			"idx": 107,
+			"tag": "0107_artifact_owner_kit",
+			"id": "4dbf1e95-00c1-4c23-9f49-5ca1f0f50862",
+			"prevId": "209c92ab-5018-464d-8f84-03994ef33389",
+			"version": "7",
+			"snapshotDigest": "c4a166e612691b755d655c72b34a4ebf349925e7456e2094d4afd2cf87c35c65"
 		}
 	]
 }

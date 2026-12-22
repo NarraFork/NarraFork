@@ -19,6 +19,7 @@ anchors:
   - server/services/__tests__/data-portability-staging.test.ts
   - server/services/__tests__/data-portability-tool-outputs.test.ts
   - server/db/snapshot-build.test.ts
+  - server/db/sqlite-dialect-inventory.guard.test.ts
   - frontend/components/settings/DataPortabilityCard.tsx
   - frontend/lib/api/storage-transfer.ts
   - server/db/snapshot-builder-worker.ts
@@ -43,7 +44,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
 ---
 # 数据导入导出
 
@@ -68,7 +69,8 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 - 运行期计数窄表 `narrator_runtime` 不在 `SNAPSHOT_TABLES` 里：它是本机的模型历史缓存键，本机行在导入后保留，值保持单调。归档格式不变：导出时快照构建（`snapshot-builder-worker.ts:fillArchiveCounters`）给快照的 `narrators` 加回 `model_history_revision`、`next_seq`、`message_version`、`message_count` 列（只导出请求、会话表为空时也加，旧版预览查询会点名 `message_count`）、填入非 NULL 的窄行值（其余为列默认值），所以旧版导入方照旧读到当前计数。导入时 `applyImport` 用 `writeImportedRuntimeCounters` 把归档里这四列（缺列读 0）写进窄行：新会话取归档值，`next_seq` 至少为最大 ref seq+1；被覆盖的会话 `next_seq` 取本机值、归档值和最大 ref seq+1 中的最大值，`message_version` 与模型历史修订号越过两边各加一，`message_count` 取两边较大值；事务提交后清掉这些会话的 seq 下限已修复标记。`clearData` 先删它再删 `narrators`。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。
 - 版本：manifest `version` 1=无密钥、3=带 sealed 密钥；高于导入端支持版本抛 `IMPORT_VERSION_TOO_NEW`（`assertVersion`）。供应商密钥不进 `providers.json`，用口令封进 `provider-keys.sealed.json`（`data-portability-keys.ts`）。
-- `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。归档与导入都将失效来源断开；导入前用只读快照子进程验证分块次序、尺寸、内容、文件长度和源码结构，损坏则整体拒绝。现有产物与固定快照不覆盖，冲突孤块不会混入。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
+- `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。归档与导入都将失效来源断开；缺失用户不恢复成创建者。只接收普通产物 ID，不允许保留的 `:kit` 进入主库；入站 `kit_hash` 一律置 NULL，兼容缺列和内联组件包。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
+- 产物校验子进程只读归档，逐份验证元数据、分块次序、尺寸、内容、文件长度和源码结构；将完整通过的元数据和块的精确 rowid 写进独立的临时 SQLite 白名单。损坏或重复 ID 的产物整体跳过，缺块表时仅跳过该批产物；其它合法产物及会话仍导入。仅本次新增的版本可写入其已验证的块；本机已有产物、固定快照、同版本孤块均不覆盖。`ImportResult` 返回 `artifactsInserted`、`artifactsSkipped`（含冲突和所属会话跳过）、`artifactsInvalid` 及最多 10 个 `artifactIssues` 样本；导入结果界面显示数量与可用 ID。归档触发器、产物表的更新级联动作、子进程故障或无有效回执、SQL 和存储错误仍使导入失败，不在主线程重算。
 - `clearData`（requests / sessions / providers / all）在一个事务内执行；清 sessions 要先断开 terminals、benchmark 结果等对会话的引用，并先删 team 五表（`team_path_locks`、`team_work_events`、`team_work_item_dependencies`、`team_work_items`、`project_teams`，它们不导出）。清空前由路由校验当前用户密码（`storage-transfer.ts` 的 `/clear`）。
 - 不导出的会话附属表：`outline_spec_imports`、`outline_spec_loss_*`、team 四表；导入后 `reconcileImportedTeamTraits` 按本机有无 team 行修正 `team` trait。
 - 会话拷贝之后、导入事务提交前，新增和覆盖的会话按最终 title 与 traits 重算 `title_slug` / `alias_selector`（`recomputeNarratorAliasSelectors`），不采用快照里的派生值。跳过的行不参与重算；`backfillNarratorAliasSelectors` 只补仍为 NULL 且需要索引的旧值。两列可空，缺列的旧快照仍可导入。
