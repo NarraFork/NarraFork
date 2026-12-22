@@ -52,7 +52,7 @@ interface CostCoverage {
 	partialRequestCount: number;
 }
 
-import { and, desc, eq, gt, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { and, type Column, desc, eq, gt, gte, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 
 export interface UsageHistoryFilters {
 	/** Historical owner; __unattributed__ selects requests with no recorded owner. */
@@ -409,6 +409,23 @@ interface UsageHistoryListRow {
 	projectId: string | null;
 }
 
+/** Statistics of one narrator are served by its index; all others read the history itself. */
+function readsWholeHistory(filters: UsageHistoryFilters): boolean {
+	return !filters.narratorId;
+}
+
+function isFiltered(filters: UsageHistoryFilters): boolean {
+	return [
+		filters.userId,
+		filters.narratorId,
+		filters.projectId,
+		filters.provider,
+		filters.credentialId,
+		filters.model,
+		filters.kind,
+	].some((value) => !!value?.trim());
+}
+
 export interface UsageHistoryExecutionOptions {
 	signal?: AbortSignal;
 }
@@ -416,24 +433,31 @@ export interface UsageHistoryExecutionOptions {
 export class UsageHistoryService {
 	constructor(private readonly database: typeof db = db) {}
 
-	/** Aggregates run on the read worker; they never fall back to a main-thread scan. */
-	private async aggregate<Row>(
+	/**
+	 * Every read here runs on a read worker; none falls back to a main-thread scan. Statements
+	 * over the whole history go to the single scan reader (`scan`): the page asks for several at
+	 * once, and on the ordinary readers they make narrator reads wait until those time out.
+	 */
+	private async read<Row>(
 		query: Parameters<typeof readQuery<Row>>[0],
 		maxRows: number,
+		scan: boolean,
 		execution: UsageHistoryExecutionOptions = {},
 	): Promise<Row[]> {
 		const startedAt = Date.now();
 		try {
-			return await readQuery(query, { maxRows, signal: execution.signal });
+			return await readQuery(query, { maxRows, scan, signal: execution.signal });
 		} catch (error) {
 			try {
 				const diagnostic = workerFailureDetails(error, false);
-				logger.warn("Usage history aggregation worker failed", {
-					entry: "usage-history-aggregation",
-					phase: "read",
-					errorType: diagnostic.errorType,
-					code: diagnostic.code,
-				});
+				// Leaving the page or changing a filter cancels its reads; that is not a failure.
+				if (!execution.signal?.aborted)
+					logger.warn("Usage history aggregation worker failed", {
+						entry: "usage-history-aggregation",
+						phase: "read",
+						errorType: diagnostic.errorType,
+						code: diagnostic.code,
+					});
 			} catch {
 				// Diagnostics must not replace the public error after the worker releases its task.
 			}
@@ -506,7 +530,7 @@ export class UsageHistoryService {
 			.orderBy(sql`lower(${apiRequests.provider}) asc`)
 			.limit(1000);
 
-		const rows = await this.aggregate(query, 1000, execution);
+		const rows = await this.read(query, 1000, true, execution);
 		return rows.flatMap((row) => (row.provider ? [row.provider] : []));
 	}
 
@@ -522,14 +546,12 @@ export class UsageHistoryService {
 		const countQuery = this.database
 			.select({ count: sql<number>`count(*)` })
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions));
 
-		const [countResult] = await this.aggregate(countQuery, 1, execution);
+		const [countResult] = await this.read(countQuery, 1, readsWholeHistory(filters), execution);
 		const total = countResult?.count ?? 0;
 
-		const records = await this.database
+		const query = this.database
 			.select({
 				id: apiRequests.id,
 				userId: apiRequests.userId,
@@ -569,6 +591,8 @@ export class UsageHistoryService {
 			.orderBy(desc(apiRequests.createdAt), desc(apiRequests.id))
 			.limit(pageSize)
 			.offset(offset);
+		// OFFSET walks every skipped row, so a page is never a short read.
+		const records = await this.read(query, pageSize, true, execution);
 
 		return {
 			records: records.map((row) => this.mapListRecord(row as UsageHistoryListRow)),
@@ -580,6 +604,7 @@ export class UsageHistoryService {
 		filters: UsageHistoryFilters,
 		limit = 50,
 		cursor?: UsageHistoryCursor,
+		execution: UsageHistoryExecutionOptions = {},
 	): Promise<{
 		records: UsageHistoryRecord[];
 		hasMore: boolean;
@@ -595,7 +620,7 @@ export class UsageHistoryService {
 			);
 		}
 
-		const rows = await this.database
+		const query = this.database
 			.select({
 				id: apiRequests.id,
 				userId: apiRequests.userId,
@@ -634,6 +659,9 @@ export class UsageHistoryService {
 			.where(and(...conditions))
 			.orderBy(desc(apiRequests.createdAt), desc(apiRequests.id))
 			.limit(boundedLimit + 1);
+		// Newest-first with no filter reads one page off the index. A filter can walk the whole
+		// history before it finds a page of matches.
+		const rows = await this.read(query, boundedLimit + 1, isFiltered(filters), execution);
 
 		const hasMore = rows.length > boundedLimit;
 		const records = (hasMore ? rows.slice(0, boundedLimit) : rows).map((row) =>
@@ -656,7 +684,7 @@ export class UsageHistoryService {
 		filters: UsageHistoryFilters,
 		execution: UsageHistoryExecutionOptions = {},
 	): Promise<UsageHistoryStats> {
-		const conditions = this.buildWhereConditions(filters);
+		const conditions = this.buildWhereConditions(filters, true);
 
 		const query = this.database
 			.select({
@@ -676,11 +704,9 @@ export class UsageHistoryService {
 				...decodeSpeedSelection,
 			})
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions));
 
-		const [stats] = await this.aggregate(query, 1, execution);
+		const [stats] = await this.read(query, 1, readsWholeHistory(filters), execution);
 		const totalInputTokens = stats?.totalInputTokens ?? 0;
 		const totalOutputTokens = stats?.totalOutputTokens ?? 0;
 		const totalCacheCreationTokens = stats?.totalCacheCreationTokens ?? 0;
@@ -723,11 +749,14 @@ export class UsageHistoryService {
 			timeZone,
 			options.now ?? new Date(),
 		);
-		const conditions = this.buildWhereConditions({
-			...filters,
-			startDate: range.effectiveStartDate,
-			endDate: range.effectiveEndDate,
-		});
+		const conditions = this.buildWhereConditions(
+			{
+				...filters,
+				startDate: range.effectiveStartDate,
+				endDate: range.effectiveEndDate,
+			},
+			true,
+		);
 		const bucket = getBucketExpression(granularity, timeZone, {
 			start: new Date(range.effectiveStartDate),
 			end: new Date(range.effectiveEndDate),
@@ -749,21 +778,37 @@ export class UsageHistoryService {
 				...costCoverageSelection,
 				averageDurationMs: sql<number>`coalesce(avg(${apiRequests.durationMs}), 0)`,
 				averageTtftMs: sql<number>`coalesce(avg(${apiRequests.ttftMs}), 0)`,
-				errorCount: sql<number>`coalesce(sum(case when ${apiRequests.errorMessage} is not null and trim(${apiRequests.errorMessage}) <> '' then 1 else 0 end), 0)`,
 				meterUsage: sql<number>`coalesce(sum(${apiRequests.meterUsage}), 0)`,
 				meterUnit: sql<
 					string | null
 				>`case when count(distinct ${apiRequests.meterUnit}) = 1 then max(${apiRequests.meterUnit}) when count(distinct ${apiRequests.meterUnit}) > 1 then 'mixed' else null end`,
 			})
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions))
 			.groupBy(bucket)
 			.orderBy(bucket);
 
-		const rows = await this.aggregate(query, config.maxBuckets, execution);
+		// Counted apart: error text is not in idx_api_requests_usage, and reading it in the main
+		// aggregate would visit every row of the table. Failed requests have an index of their own.
+		const errorQuery = this.database
+			.select({ bucket, errorCount: sql<number>`count(*)` })
+			.from(apiRequests)
+			.where(
+				and(
+					...conditions,
+					isNotNull(apiRequests.errorMessage),
+					sql`trim(${apiRequests.errorMessage}) <> ''`,
+				),
+			)
+			.groupBy(bucket);
+
+		const scan = readsWholeHistory(filters);
+		const [rows, errorRows] = await Promise.all([
+			this.read(query, config.maxBuckets, scan, execution),
+			this.read(errorQuery, config.maxBuckets, scan, execution),
+		]);
 		const rowsByBucket = new Map(rows.map((row) => [row.bucket, row]));
+		const errorsByBucket = new Map(errorRows.map((row) => [row.bucket, row.errorCount]));
 		const points = buildBucketTimestamps(
 			range.startBucketLabel,
 			range.endBucketLabel,
@@ -793,7 +838,7 @@ export class UsageHistoryService {
 				...costCoverage(row),
 				averageDurationMs: toNumber(row?.averageDurationMs),
 				averageTtftMs: toNumber(row?.averageTtftMs),
-				errorCount: toNumber(row?.errorCount),
+				errorCount: toNumber(errorsByBucket.get(timestamp)),
 				meterUsage: toNumber(row?.meterUsage),
 				meterUnit: row?.meterUnit ?? null,
 			};
@@ -813,8 +858,11 @@ export class UsageHistoryService {
 		};
 	}
 
-	async getUsageRecord(id: string): Promise<UsageHistoryRecord | null> {
-		const [record] = await this.database
+	async getUsageRecord(
+		id: string,
+		execution: UsageHistoryExecutionOptions = {},
+	): Promise<UsageHistoryRecord | null> {
+		const query = this.database
 			.select({
 				id: apiRequests.id,
 				userId: apiRequests.userId,
@@ -849,7 +897,9 @@ export class UsageHistoryService {
 			.from(apiRequests)
 			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
 			.leftJoin(users, eq(apiRequests.userId, users.id))
-			.where(eq(apiRequests.id, id));
+			.where(eq(apiRequests.id, id))
+			.limit(1);
+		const [record] = await this.read(query, 1, false, execution);
 
 		if (!record) return null;
 		const { diagnosticsJson, ...rest } = record;
@@ -879,7 +929,7 @@ export class UsageHistoryService {
 		execution: UsageHistoryExecutionOptions = {},
 	): Promise<UsageBreakdownResponse> {
 		const { dimension, metric, cluster = true } = options;
-		const conditions = this.buildWhereConditions(filters);
+		const conditions = this.buildWhereConditions(filters, true);
 
 		const dimensionColumn = this.getDimensionColumn(dimension);
 		const metricAgg = this.getMetricAggregation(metric);
@@ -898,14 +948,17 @@ export class UsageHistoryService {
 				overallCount: dimension === "user" ? sql<number>`sum(count(*)) over ()` : sql<number>`0`,
 			})
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions))
 			.groupBy(dimensionColumn)
 			.orderBy(sql`${metricAgg} DESC NULLS LAST`)
 			.limit(queryLimit);
 
-		const rows = await this.aggregate(query, queryLimit, execution);
+		// Coverage and the overall ratio include the whole filter, not just top-N. Asked for
+		// together so it shares the execution of the page's own statistics request.
+		const [rows, coverage] = await Promise.all([
+			this.read(query, queryLimit, readsWholeHistory(filters), execution),
+			this.getUsageStats(filters, execution),
+		]);
 		const grouped = new Map<
 			string,
 			{ label: string; value: number; count: number } & CacheHitRateTotals
@@ -936,8 +989,6 @@ export class UsageHistoryService {
 			.sort((a, b) => (b.value ?? -1) - (a.value ?? -1))
 			.slice(0, 20);
 
-		// Coverage and the overall ratio include the whole filter, not just top-N.
-		const coverage = await this.getUsageStats(filters, execution);
 		const visibleTotal = entries.reduce((sum, entry) => sum + (entry.value ?? 0), 0);
 		const total =
 			metric === "cacheHitRate"
@@ -999,11 +1050,14 @@ export class UsageHistoryService {
 			timeZone,
 			options.now ?? new Date(),
 		);
-		const conditions = this.buildWhereConditions({
-			...filters,
-			startDate: range.effectiveStartDate,
-			endDate: range.effectiveEndDate,
-		});
+		const conditions = this.buildWhereConditions(
+			{
+				...filters,
+				startDate: range.effectiveStartDate,
+				endDate: range.effectiveEndDate,
+			},
+			true,
+		);
 
 		const dimensionColumn = this.getDimensionColumn(dimension);
 		const metricAgg = this.getMetricAggregation(metric);
@@ -1017,13 +1071,16 @@ export class UsageHistoryService {
 				...cacheHitRateSelection,
 			})
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions))
 			.groupBy(dimensionColumn)
 			.orderBy(sql`${metricAgg} DESC NULLS LAST`, dimensionColumn)
 			.limit(shouldCluster ? 200 : topN);
-		const topLabelsRaw = await this.aggregate(topQuery, shouldCluster ? 200 : topN, execution);
+		const topLabelsRaw = await this.read(
+			topQuery,
+			shouldCluster ? 200 : topN,
+			readsWholeHistory(filters),
+			execution,
+		);
 		const familyTotals = new Map<string, number>();
 		const familyCacheTotals = new Map<string, CacheHitRateTotals>();
 		if (shouldCluster) {
@@ -1078,14 +1135,13 @@ export class UsageHistoryService {
 				...costCoverageSelection,
 			})
 			.from(apiRequests)
-			.leftJoin(narrators, eq(apiRequests.narratorId, narrators.id))
-			.leftJoin(users, eq(apiRequests.userId, users.id))
 			.where(and(...conditions))
 			.groupBy(bucket, groupedLabel)
 			.orderBy(bucket);
-		const rows = await this.aggregate(
+		const rows = await this.read(
 			bucketQuery,
 			shouldCluster ? 10_000 : USAGE_TIME_SERIES_CONFIG[granularity].maxBuckets * (topN + 1),
+			readsWholeHistory(filters),
 			execution,
 		);
 
@@ -1181,7 +1237,7 @@ export class UsageHistoryService {
 
 	private getDimensionLabel(dimension: UsageBreakdownDimension) {
 		return dimension === "user"
-			? sql<string>`case when ${apiRequests.userId} is null then '__unattributed__' else coalesce(${users.username}, ${apiRequests.userId}) end`
+			? sql<string>`case when ${apiRequests.userId} is null then '__unattributed__' else coalesce((select ${users.username} from ${users} where ${users.id} = ${apiRequests.userId}), ${apiRequests.userId}) end`
 			: this.getDimensionColumn(dimension);
 	}
 
@@ -1192,7 +1248,9 @@ export class UsageHistoryService {
 			case "model":
 				return sql<string>`coalesce(${apiRequests.model}, 'unknown')`;
 			case "kind":
-				return sql<string>`${apiRequests.kind}`;
+				// An expression like the others: grouping by the bare column makes SQLite walk
+				// idx_api_requests_kind and fetch every row from the table.
+				return sql<string>`coalesce(${apiRequests.kind}, 'unknown')`;
 			case "user":
 				return sql<string>`coalesce(${apiRequests.userId}, '__unattributed__')`;
 		}
@@ -1224,7 +1282,18 @@ export class UsageHistoryService {
 		}
 	}
 
-	private buildWhereConditions(filters: UsageHistoryFilters) {
+	/**
+	 * `aggregate`: the statement reads every match, not the first page of them. A provider, kind,
+	 * user or credential usually covers a large share of the history, and SQLite, without
+	 * statistics, would still pick that column's index and fetch each match from the wide table.
+	 * The unary plus keeps it on idx_api_requests_usage, which holds every aggregated column.
+	 * Not for one narrator's statistics (its index is the right one), nor on PostgreSQL, which
+	 * has statistics and no such operator for text.
+	 */
+	private buildWhereConditions(filters: UsageHistoryFilters, aggregate = false) {
+		const keepUsageIndex =
+			aggregate && readsWholeHistory(filters) && activeDatabaseBackend === "sqlite";
+		const filterable = (column: Column) => (keepUsageIndex ? sql`+${column}` : sql`${column}`);
 		const conditions = [];
 		const provider = filters.provider?.trim();
 		const model = normalizeModelFilter(filters.model);
@@ -1234,8 +1303,8 @@ export class UsageHistoryService {
 		if (userId) {
 			conditions.push(
 				userId === "__unattributed__"
-					? sql`${apiRequests.userId} IS NULL`
-					: eq(apiRequests.userId, userId),
+					? sql`${filterable(apiRequests.userId)} IS NULL`
+					: sql`${filterable(apiRequests.userId)} = ${userId}`,
 			);
 		}
 
@@ -1256,14 +1325,21 @@ export class UsageHistoryService {
 					: eq(apiRequests.narratorId, filters.narratorId),
 			);
 		}
-		if (filters.projectId) conditions.push(eq(narratorProjectIdColumn, filters.projectId));
-		if (provider) conditions.push(eq(apiRequests.provider, provider));
+		if (filters.projectId) {
+			// A subquery rather than a join, so statements that need no narrator column skip it.
+			conditions.push(
+				sql`${filterable(apiRequests.narratorId)} IN (SELECT ${narrators.id} FROM ${narrators} WHERE ${narratorProjectIdColumn} = ${filters.projectId})`,
+			);
+		}
+		if (provider) conditions.push(sql`${filterable(apiRequests.provider)} = ${provider}`);
 		// Exact match, backed by idx_api_requests_credential: credential ids are
 		// opaque nanoids, so a LIKE here would only buy a table scan.
-		if (credentialId) conditions.push(eq(apiRequests.credentialId, credentialId));
-		if (kind) conditions.push(eq(apiRequests.kind, kind));
-		// KNOWN SCAN: substring matching cannot use idx_api_requests_provider, so a
-		// model filter reads every candidate row. Kept as a substring because the UI
+		if (credentialId)
+			conditions.push(sql`${filterable(apiRequests.credentialId)} = ${credentialId}`);
+		if (kind) conditions.push(sql`${filterable(apiRequests.kind)} = ${kind}`);
+		// KNOWN SCAN: substring matching cannot seek any index, so a model filter tests
+		// every candidate entry of idx_api_requests_usage, on the scan reader.
+		// Kept as a substring because the UI
 		// exposes it as a free-text box ("Filter by model") and users rely on partial
 		// names like "codex" or "mini"; switching to a prefix would silently change
 		// what their saved filters return.

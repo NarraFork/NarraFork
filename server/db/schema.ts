@@ -4087,7 +4087,38 @@ export const apiRequests = sqliteTable(
 		index("idx_api_requests_message").on(table.messageId),
 		index("idx_api_requests_provider").on(table.provider, table.createdAt),
 		index("idx_api_requests_kind").on(table.kind, table.createdAt),
-		index("idx_api_requests_created").on(table.createdAt, table.id),
+		// Newest-first listing, and every column the usage statistics aggregate: they read this
+		// index instead of the table, whose rows also carry diagnostics and context snapshots.
+		// A column added to those statistics belongs here too, or they fall back to the table.
+		index("idx_api_requests_usage").on(
+			table.createdAt,
+			table.id,
+			table.userId,
+			table.narratorId,
+			table.kind,
+			table.provider,
+			table.credentialId,
+			table.model,
+			table.inputTokens,
+			table.outputTokens,
+			table.cachedInputTokens,
+			table.cacheCreationInputTokens,
+			table.cacheCreation5mTokens,
+			table.cacheCreation1hTokens,
+			table.reasoningTokens,
+			table.cacheUsageReported,
+			table.ttftMs,
+			table.durationMs,
+			table.decodeMs,
+			table.costUsd,
+			table.costStatus,
+			table.meterUsage,
+			table.meterUnit,
+		),
+		// Error text stays out of the index above; failures are counted through this one.
+		index("idx_api_requests_failed")
+			.on(table.createdAt)
+			.where(sql`"error_message" IS NOT NULL`),
 		index("idx_api_requests_token_accounting_pending")
 			.on(table.createdAt, table.id)
 			.where(sql`"token_accounting_version" IS NULL`),
