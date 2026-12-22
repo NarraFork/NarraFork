@@ -8,6 +8,10 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import type { AsyncQuestionSlot } from "./narrator-panel-types";
 
+/** The row that shows the question: its own, or the copy an edit of a shared message made. */
+export const questionRowId = (question: AsyncQuestion) =>
+	question.visibleToolCallId ?? question.toolCallId;
+
 /** Cache by occurrence, not the viewport: scrolling one more row into view must not
  * unmount an adjacent editor. Coalesce only the cache misses in the current tick. */
 function batchReader(narratorId: string) {
@@ -38,7 +42,7 @@ function batchReader(narratorId: string) {
 			const byId = new Map(
 				items
 					.filter((q) => q.narratorId === narratorId && q.toolUseId)
-					.map((q) => [q.toolCallId, q]),
+					.map((q) => [questionRowId(q), q]),
 			);
 			for (const row of batch) row.resolve(byId.get(row.id) ?? null);
 		} catch (error) {
@@ -148,7 +152,7 @@ export function useNarratorAsyncQuestionSlots(
 		for (const [i, { question, retry }] of summaries.entries()) {
 			if (retry) failures.set(ids[i], () => void retry());
 			if (question)
-				slots.set(question.toolCallId, { question, readOnly: question.canAct !== true });
+				slots.set(questionRowId(question), { question, readOnly: question.canAct !== true });
 		}
 		return { slots, failures };
 	}, [idKey, waitKey, summaries, userId, narratorId, waiting.data, waiting.isError]);

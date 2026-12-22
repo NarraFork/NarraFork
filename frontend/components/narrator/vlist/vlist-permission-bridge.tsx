@@ -36,6 +36,8 @@ import { InlinePermission } from "../permission/InlinePermission";
 import { TranscriptPermissionTypography } from "../permission/permission-textarea-typography";
 import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuestionBanner";
 import { AsyncQuestionDetail, AsyncQuestionSummary } from "../question/AsyncQuestionDetail";
+import { questionRowId } from "../useNarratorAsyncQuestionSlots";
+import { QUESTION_CONTEXT_LINES } from "./measure/measure-permission";
 import { QuestionEventAction } from "./QuestionEventAction";
 import {
 	decidePermissionSlot,
@@ -292,7 +294,7 @@ export function usePermissionSlots({
 			const slot = questionHosts?.get(pk);
 			const retry = questionFailures?.get(pk);
 			if (retry) map.set(item.spec.key, <QuestionLookupFailure retry={retry} />);
-			else if (slot?.question.toolCallId === pk && slot.question.toolUseId === id)
+			else if (slot && questionRowId(slot.question) === pk && slot.question.toolUseId === id)
 				map.set(item.spec.key, questionNode(slot));
 		}
 		return map;
@@ -329,6 +331,7 @@ export function buildAsyncQuestionNode({
 				questionId={question.id}
 				toolCallId={question.toolCallId}
 				toolUseId={question.toolUseId}
+				contextLines={QUESTION_CONTEXT_LINES}
 			/>
 		</TranscriptPermissionTypography>
 	);

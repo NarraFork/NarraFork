@@ -252,6 +252,56 @@ describe("async question lifecycle HTTP API", () => {
 		expect((await appAs().request(`/narrators/${PRIVATE}/questions?${params}`)).status).toBe(404);
 	});
 
+	test("a row copied by an edit finds the question of the original it replaced, with its background", async () => {
+		for (const id of ["edited", "both"]) {
+			await seedQuestion(id);
+			await db.insert(narratorMessages).values({
+				id: `message-copy-${id}`,
+				narratorId: ROOT,
+				role: "assistant",
+				contentJson: [],
+				createdAt: NOW,
+			});
+			await db.insert(narratorMessageRefs).values({
+				id: `ref-copy-${id}`,
+				narratorId: ROOT,
+				messageId: `message-copy-${id}`,
+				seq: ++nextSeq,
+			});
+			await db.insert(narratorToolCalls).values({
+				id: `copy-${id}`,
+				narratorId: ROOT,
+				messageId: `message-copy-${id}`,
+				toolUseId: `tool-${id}`,
+				toolName: "AskUserQuestion",
+				status: "success",
+				executionOriginToolCallId: `call-${id}`,
+				createdAt: NOW,
+			});
+		}
+		// Only the edit's session lost its original row; the other one still shows it.
+		sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-edited'");
+		const read = async (id: string) => {
+			const response = await appAs().request(
+				`/narrators/${ROOT}/questions?filter=all&toolCallIds=copy-${id}&toolCallIds=call-${id}`,
+			);
+			expect(response.status).toBe(200);
+			return (await response.json()).items;
+		};
+		expect(await read("edited")).toEqual([
+			expect.objectContaining({
+				id: "edited",
+				toolCallId: "call-edited",
+				visibleToolCallId: "copy-edited",
+				context: "采样登录，等待期间继续静态调查",
+				canAct: true,
+			}),
+		]);
+		const both = await read("both");
+		expect(both).toEqual([expect.objectContaining({ id: "both", toolCallId: "call-both" })]);
+		expect(both[0].visibleToolCallId).toBeUndefined();
+	});
+
 	test("empty, oversized, legacy or global row lookups cannot become a general list", async () => {
 		const base = `/narrators/${ROOT}/questions?`;
 		for (const query of [

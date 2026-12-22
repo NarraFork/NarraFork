@@ -57,10 +57,12 @@ import {
 	inArray,
 	isNull,
 	lt,
+	notExists,
 	or,
 	sql,
 	type SQLWrapper,
 } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { db } from "../db";
 import {
 	narratorMessageRefs,
@@ -1034,35 +1036,94 @@ export async function listQuestionSummariesByToolCalls(
 			),
 		)
 		.limit(1);
-	const rows = await readQuery(
+	const columns = {
+		id: narratorQuestions.id,
+		narratorId: narratorQuestions.narratorId,
+		toolCallId: narratorQuestions.toolCallId,
+		toolUseId: narratorQuestions.toolUseId,
+		origin: narratorQuestions.origin,
+		status: narratorQuestions.status,
+		createdAt: narratorQuestions.createdAt,
+		answerMessageId: narratorQuestions.answerMessageId,
+		decidedAt: narratorQuestions.decidedAt,
+		decidedBy: narratorQuestions.decidedBy,
+		context: sql<
+			string | null
+		>`case when octet_length(${narratorQuestions.context}) <= ${QUESTION_CONTEXT_MAX_BYTES} then ${narratorQuestions.context} end`,
+		summary: sql<
+			string | null
+		>`case when octet_length(${narratorQuestions.summaryJson}) <= 16384 then ${narratorQuestions.summaryJson} end`,
+	};
+	const plain = inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]);
+	const readOptions = { ...narratorSurfaceReadOptions(args), maxRows: limit };
+	const originals = await readQuery(
 		db
-			.select({
-				id: narratorQuestions.id,
-				narratorId: narratorQuestions.narratorId,
-				toolCallId: narratorQuestions.toolCallId,
-				toolUseId: narratorQuestions.toolUseId,
-				origin: narratorQuestions.origin,
-				status: narratorQuestions.status,
-				createdAt: narratorQuestions.createdAt,
-				answerMessageId: narratorQuestions.answerMessageId,
-				decidedAt: narratorQuestions.decidedAt,
-				decidedBy: narratorQuestions.decidedBy,
-				summary: sql<
-					string | null
-				>`case when octet_length(${narratorQuestions.summaryJson}) <= 16384 then ${narratorQuestions.summaryJson} end`,
-			})
+			.select(columns)
 			.from(narratorQuestions)
 			.where(
-				and(
-					inArray(narratorQuestions.toolCallId, args.toolCallIds),
-					inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
-					exists(visibleCall),
-				),
+				and(inArray(narratorQuestions.toolCallId, args.toolCallIds), plain, exists(visibleCall)),
 			)
 			.limit(limit),
-		{ ...narratorSurfaceReadOptions(args), maxRows: limit },
+		readOptions,
 	);
-	const items = rows.map(({ summary, ...row }) => ({
+	// Editing a message a fork shares gives this session its own copy of the row, with a new
+	// id. The question still names the original, which this session no longer shows.
+	const found = new Set(originals.map((row) => row.toolCallId));
+	const missing = args.toolCallIds.filter((id) => !found.has(id));
+	const originalRef = alias(narratorMessageRefs, "original_ref");
+	const originalCall = alias(narratorToolCalls, "original_call");
+	const copies = missing.length
+		? await readQuery(
+				db
+					.select({ ...columns, visibleToolCallId: narratorToolCalls.id })
+					.from(narratorToolCalls)
+					.innerJoin(
+						narratorQuestions,
+						and(
+							eq(narratorQuestions.toolCallId, narratorToolCalls.executionOriginToolCallId),
+							eq(narratorQuestions.narratorId, narratorToolCalls.narratorId),
+							eq(narratorQuestions.toolUseId, narratorToolCalls.toolUseId),
+						),
+					)
+					.where(
+						and(
+							inArray(narratorToolCalls.id, missing),
+							eq(narratorToolCalls.narratorId, args.narratorId),
+							eq(narratorToolCalls.toolName, "AskUserQuestion"),
+							eq(narratorToolCalls.isFileHistoryCheckpoint, false),
+							eq(narratorToolCalls.isInternal, false),
+							plain,
+							exists(
+								db
+									.select({ one: sql`1` })
+									.from(narratorMessageRefs)
+									.where(
+										and(
+											eq(narratorMessageRefs.narratorId, narratorToolCalls.narratorId),
+											eq(narratorMessageRefs.messageId, narratorToolCalls.messageId),
+										),
+									),
+							),
+							notExists(
+								db
+									.select({ one: sql`1` })
+									.from(originalCall)
+									.innerJoin(
+										originalRef,
+										and(
+											eq(originalRef.narratorId, args.narratorId),
+											eq(originalRef.messageId, originalCall.messageId),
+										),
+									)
+									.where(eq(originalCall.id, narratorQuestions.toolCallId)),
+							),
+						),
+					)
+					.limit(limit),
+				readOptions,
+			)
+		: [];
+	const items = [...originals, ...copies].map(({ summary, ...row }) => ({
 		...row,
 		questions: questionHeaders(summary),
 		awaited: isAsyncQuestionAwaited(row.id),

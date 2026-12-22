@@ -334,7 +334,7 @@ function DecisionRow({
 	const [tall, setTall] = useState(false);
 	const body = useRef<HTMLDivElement>(null);
 	const label = useItemLabel()(item);
-	const { busy, pin, markEditing, onUncertain } = queue;
+	const { busy, pin, hover, markEditing, onUncertain } = queue;
 	const open = useCallback(() => {
 		pin();
 		openPanel?.();
@@ -387,7 +387,8 @@ function DecisionRow({
 			<div
 				className={classes.row}
 				data-session-question={item.id}
-				onPointerEnter={pin}
+				onPointerEnter={() => hover(true)}
+				onPointerLeave={() => hover(false)}
 				onFocusCapture={pin}
 				onPointerDownCapture={pin}
 				onInputCapture={markEditing}

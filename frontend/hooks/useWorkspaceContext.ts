@@ -47,7 +47,7 @@ function bindingKey(id: string) {
 	return `decision-workspace:${decisionLoginScope(getAuthSnapshot())}:${id}`;
 }
 function cachedBinding(id: string) {
-	return readSession("ui-flag", bindingKey(id));
+	return readSession("workspace-binding", bindingKey(id));
 }
 function clearFirstBinding(qc: QueryClient, id: string) {
 	const query = qc.getQueryCache().get(hashKey(workspaceContextKey(id)));
@@ -97,7 +97,7 @@ export function useCachedWorkspaceScope(narratorId: string) {
 				} else if (isWorkspaceContextIdentity(query.state.data)) {
 					const value = scope || `initial:${workspaceIdentity(query.state.data)}`;
 					if (value !== cachedBinding(narratorId))
-						writeSession("ui-flag", bindingKey(narratorId), value);
+						writeSession("workspace-binding", bindingKey(narratorId), value);
 				}
 			};
 			remember();

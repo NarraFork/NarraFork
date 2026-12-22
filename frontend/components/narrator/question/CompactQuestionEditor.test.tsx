@@ -316,6 +316,16 @@ test("Enter keeps belonging to a submitted answer after its field is gone", asyn
 	expect(taken()).toBe(false);
 });
 
+test("the bar's answer and note stop at the length the server accepts", async () => {
+	await render({
+		customInputs: { q1: "回答" },
+		notes: { q1: "补充" },
+		maxLength: 10_000,
+	});
+	for (const name of ["custom", "note"])
+		expect(control(name).getAttribute("maxlength")).toBe("10000");
+});
+
 test("free text respects IME and held keys; multiline answers require Ctrl or Cmd+Enter", async () => {
 	const questions = [{ ...simple, options: [] }];
 	await render({ questions, customInputs: { q1: "回答" }, allAnswered: true });

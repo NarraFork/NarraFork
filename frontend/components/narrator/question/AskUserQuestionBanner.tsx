@@ -233,6 +233,7 @@ function QuestionEditor({
 	const { draft } = state;
 	const { selections, customInputs, notes } = draft;
 	const busy = !!(unavailable || state.busy || state.result === "unknown");
+	const answerMaxLength = answerKey === "id" ? 10_000 : undefined;
 	const [showNotes, setShowNotes] = useState<Record<string, boolean>>({});
 	const [now, setNow] = useState(() => Date.now());
 	const activeDeadline =
@@ -412,6 +413,7 @@ function QuestionEditor({
 					notes={notes}
 					onNotes={note}
 					hasContext={!!hasContext}
+					maxLength={answerMaxLength}
 					currentId={currentId}
 					onCurrentId={(id) => update(() => ({ currentId: id }))}
 					onRadioChange={radio}
@@ -512,7 +514,7 @@ function QuestionEditor({
 									disabled={busy}
 									onChange={(e) => custom(q.id, e.currentTarget.value)}
 									onKeyDown={(event) => confirmQuestionText(event, submit)}
-									maxLength={answerKey === "id" ? 10_000 : undefined}
+									maxLength={answerMaxLength}
 									autosize
 									minRows={1}
 									maxRows={3}

@@ -137,6 +137,8 @@ type AsyncQuestionDetailProps = {
 	outcomeOnly?: boolean;
 	assignmentVersion?: number;
 	readOnly?: boolean;
+	/** Scroll a background longer than this inside its own box (the transcript's fixed frame). */
+	contextLines?: number;
 	snapshot?: AsyncQuestionAnswerSnapshot;
 	/** Inherited events are historical even when the original actor's API is authorized. */
 	historicalOnly?: boolean;
@@ -178,6 +180,7 @@ function AsyncQuestionLiveDetail({
 	outcomeOnly,
 	assignmentVersion,
 	readOnly = false,
+	contextLines,
 	snapshot,
 	userId,
 	generation,
@@ -285,7 +288,19 @@ function AsyncQuestionLiveDetail({
 				</Text>
 			)}
 			{question.context && (
-				<Text style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{question.context}</Text>
+				<Text
+					size="sm"
+					data-question-context=""
+					// Keyboard readers can only scroll a region they can focus.
+					tabIndex={contextLines ? 0 : undefined}
+					style={{
+						whiteSpace: "pre-wrap",
+						overflowWrap: "anywhere",
+						...(contextLines && { maxHeight: `${contextLines}lh`, overflowY: "auto" }),
+					}}
+				>
+					{question.context}
+				</Text>
 			)}
 			<AskUserQuestionBanner
 				narratorId={narratorId}

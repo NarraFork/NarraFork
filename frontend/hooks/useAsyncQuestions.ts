@@ -30,7 +30,12 @@ export async function refreshDecisionReads(
 	// page have no row metadata and keep their normal invalidation semantics.
 	const filters: QueryFilters = {
 		queryKey,
-		predicate: ({ meta }) => !toolCallId || !meta?.toolCallId || meta.toolCallId === toolCallId,
+		predicate: ({ meta, state }) =>
+			!toolCallId ||
+			!meta?.toolCallId ||
+			meta.toolCallId === toolCallId ||
+			// A copied row asks by its own id; the push names the question's original one.
+			(state.data as { toolCallId?: string } | null | undefined)?.toolCallId === toolCallId,
 	};
 	await client.cancelQueries(filters);
 	return client.invalidateQueries(filters, { cancelRefetch: false });

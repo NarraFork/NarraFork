@@ -12,6 +12,7 @@ import type {
 	PendingPermission,
 	PermissionCallbacks,
 } from "../narrator-panel-types";
+import { QUESTION_CONTEXT_LINES } from "./measure/measure-permission";
 import {
 	type MeasuredToolCall,
 	measureToolCall,
@@ -198,6 +199,43 @@ describe("a query result is not a second layout pass", () => {
 			frame("Please select the most useful folder for this project. ".repeat(10))!,
 		);
 		expect(frame("Long context. ".repeat(1000))).toBe(420);
+	});
+
+	it("makes room for a few lines of background, and holds no form's space for a settled question", () => {
+		const frame = (context?: string, status = "success", answer?: string) =>
+			measureToolCall(
+				{
+					toolName: "AskUserQuestion",
+					category: "ask",
+					summary: "Path?",
+					status,
+					detail: {
+						kind: "sections",
+						sections: [
+							{
+								key: "output.results",
+								body: {
+									kind: "ask",
+									questions: [{ header: "Path?", options: [{ header: "A" }], answer }],
+									context,
+								},
+							},
+						],
+					},
+				},
+				360,
+				1,
+			).questionFrameHeight;
+		const lines = (count: number) => Array.from({ length: count }, (_, i) => `${i}`).join("\n");
+		const plain = frame() ?? 0;
+		expect(plain).toBeGreaterThan(0);
+		expect(frame(lines(1))).toBe(plain);
+		expect(frame(lines(4))).toBeGreaterThan(plain + 40);
+		// A longer background scrolls inside its own box, so the submit button stays in view.
+		expect(frame(lines(40))).toBe(frame(lines(QUESTION_CONTEXT_LINES)));
+		expect(frame(undefined, "success", "A")).toBeUndefined();
+		for (const status of ["error", "cancelled", "interrupted"])
+			expect(frame(lines(4), status)).toBeUndefined();
 	});
 
 	it("withholds the form from provider-id namesakes, cleared history and unrelated tools", () => {

@@ -623,6 +623,21 @@ export function measureAskUserQuestion(
 	};
 }
 
+/** Background lines the transcript's live question form shows; a longer one scrolls inside. */
+export const QUESTION_CONTEXT_LINES = 6;
+
+/** Height of a live question's background beyond its first line (`Text size="sm"`, pre-wrap). */
+export function measureQuestionContextExtra(context: string, contentWidth: number): number {
+	const line = scaledLineBoxHeight(FONT_SIZE.sm, LINE_HEIGHT.sm);
+	const blocks = context
+		.split("\n", QUESTION_CONTEXT_LINES)
+		.map((text) =>
+			makeInline(text || " ", typographyMetrics().font.body, line, 0, "vlist-ask-description"),
+		);
+	const { contentHeight } = accumulateFrame(blocks, contentWidth, pretextLineMetrics);
+	return Math.max(0, Math.min(QUESTION_CONTEXT_LINES * line, contentHeight) - line);
+}
+
 /** Parse once, measure many (e.g. on resize). Returns a reusable closure. */
 export function prepareAskUserQuestionMeasurer(
 	data: AskUserQuestionData,
