@@ -47,7 +47,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
+verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 ---
 # 与人交互的工具
 
@@ -60,6 +60,9 @@ verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
 - Notification：`list_channels` 查询某个确切用户的钉钉/飞书渠道状态，`send` 主动发送；必须恰好给 `user_id` 或 `username` 之一，不能枚举用户；`title` ≤120、`message` ≤4000，`channels` 最多 2 个且去重，选中但不可用的渠道不发送也不改投。只读或严格计划模式、或叙述者已不存在时拒绝发送（`NotificationSendForbiddenError`，`notification-service.ts:assertNotificationSendAllowed` 每次发送都重读叙述者当前模式）；查用户、叙述者与偏好都在读 Worker 上（`worker-required`），Worker 不可用时发送失败，不回主线程；其他错误统一返回通用文案，避免泄露查询或 webhook 地址。
 - ShareFile：生成临时下载链接，默认有效期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；目录自动打成 .tar.gz，单文件可选 gzip，传路径数组则打成 .zip（最多 128 个来源）。归档子进程有 5 分钟硬超时和 8KB 的 stderr 上限（`share-file.ts:runArchiver`）；分享前对来源做隐私扫描（`assertRecordingShareSource`，5 秒期限）；`preview: true` 让聊天卡片内联预览。链接任何持有 URL 的人都能访问。
 - GenUI：动作 `render`（以类 JSX 的“数据”渲染 Mantine/HTML，非代码；`bind` 保存控件状态，`sendPrompt`/`submit`/`openLink` 是唯一的回传手势，`wait:true` 时调用挂起直到提交、明确结束、超时或中止）、`request`（持久异步表单）、`create` + `show`（完整 React 应用，目录在 `GEN_UI_DIRECTORY`）、`inspect`、`kit_build`、`kit_status`。各动作的参数组合在入参校验里强制（`gen-ui.ts`）。人这一侧的路由（`routes/gen-ui.ts`）要会话写权限；查看或提交 `request`、回答 `wait:true` 的表单（`POST /:id/gen-ui/form/:toolUseId?toolCallId=…`，让挂起的调用继续）与批准构建 kit（`kit/approve`，唤醒会话）算驱动会话，`authorize(c, id, "drive")` 对团队协调者另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）；读 kit、取 bundle、驳回 kit 请求不受此限。这组路由挂在 `narratorRoutes` 之前，不经它的通用门。
+- 工具说明开头、`create` 和 `kit_status` 共用 `GEN_UI_KIT_GUIDANCE`：不要主动建议组件包；仅在用户明确要求按当前项目做原型时，自行判断是否需要真实组件，优先复用已有包。`create`、`show`、`render` 和 `kit_status` 不创建或附带构建请求，即使项目有 `package.json`、组件包未构建或已过期。
+- 只有显式 `kit_build` 才申请构建。`kit.ts:validateKitPaths` 在请求授权前及构建重新读取清单后都校验 Vite 根目录、组件、样式和 setup 的路径。清单无效不新建请求；已有可用包仍按原签名校验。请求按会话和工作区复用，用户在独立卡片确认后宿主才可运行项目 Vite，构建成功后消耗授权。
+- `KitNoticeBar` 按会话、请求 ID 挂载。新请求不沿用先前预览的空概览，同时挂载的卡片共用一次读取；读取失败或不确定提交结果时允许手动重读，不自动重发操作。`kit-requests.ts` 对同一请求的并发批准只投递一次，投递期间读取概览仍显示待确认。投递失败恢复原请求和原到期时间；投递成功但读取回执失败时，重试不再重复唤醒代理。
 
 - GenUI 文件预览按原目录读取**当前文件**，不是历史快照。本地建仓前的引用只接受同根建仓或能核实 Git 公共目录的同仓工作树；不跨设备或按同名目录猜测。原路径及依赖仍需通过当前 Read 权限与规范路径校验，返回前复查工作区和设备代次。没有结果引用时，只允许本会话、非历史副本的运行中 `render({path})` 在原执行设备和 cwd 解析。
 - 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。

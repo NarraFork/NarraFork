@@ -1,23 +1,32 @@
-.summary {
-	flex: 1;
+.action,
+.toggle {
+	display: flex;
+	align-items: center;
+	gap: var(--mantine-spacing-xs);
 	min-width: 0;
+	color: var(--mantine-color-bright);
+}
+
+.action {
+	flex: 1;
+	justify-content: space-between;
+}
+
+.action > :last-child,
+.toggle {
+	flex-shrink: 0;
 }
 
 .toggle {
-	flex: 1;
-	min-width: 0;
-	color: var(--mantine-color-bright);
-	font-weight: var(--mantine-font-weight-medium);
+	min-height: 2rem;
+	gap: 0;
 }
 
-.toggle svg,
-.count {
-	flex-shrink: 0;
+.action:not(:disabled):hover > :first-child {
+	text-decoration: underline;
 }
 
 .more {
 	/* Keep unbroken titles from widening ScrollArea's intrinsic table past the action. */
 	contain: inline-size;
-	/* Start subsequent questions at the first title, past its disclosure icon. */
-	padding-inline-start: calc(1rem + var(--mantine-spacing-xs));
 }

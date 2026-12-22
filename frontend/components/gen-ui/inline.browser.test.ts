@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import type { GenUiKitRequest } from "@shared/gen-ui-kit";
+import en from "@frontend/locales/en/narrator.json";
+import zh from "@frontend/locales/zh-CN/narrator.json";
+import { GEN_UI_CARD_HEADER, GEN_UI_KIT_CARD_HEIGHT } from "@shared/gen-ui-files";
+import type { GenUiKitNotice, GenUiKitRequest } from "@shared/gen-ui-kit";
 import type { GenUiRequestDetail, GenUiRequestSubmission } from "@shared/gen-ui-request";
 import puppeteer, { type Frame, type Page } from "puppeteer-core";
 import { buildBrowserAssets } from "./browser-test-assets";
@@ -17,7 +20,8 @@ declare global {
 	interface Window {
 		inlineFixture: {
 			stream(source: string, live: boolean, canvasId?: string): void;
-			kit(notice: unknown): void;
+			kit(notice: GenUiKitNotice): void;
+			language(lng: string): void;
 			form(toolUseId: string | undefined): void;
 			request(id: string): void;
 			invalidate(): void;
@@ -128,7 +132,8 @@ async function cardText(page: Page): Promise<string> {
 browserTest(
 	"inline card: streams into one frame, sends the reader's click as a chat message, gates the kit build",
 	async () => {
-		let request: GenUiKitRequest | null = {
+		let request: GenUiKitRequest | null = null;
+		const pending: GenUiKitRequest = {
 			id: "req-1",
 			kind: "build",
 			state: "pending",
@@ -218,23 +223,41 @@ browserTest(
 			);
 			await clickButton(page, "Cancel");
 
-			// The result lands with a kit request: the reader is asked, once, and confirms.
-			expect(await buttons(page)).not.toContain("Confirm");
-			await page.evaluate(() =>
-				window.inlineFixture.kit({
-					state: "builtin",
-					request: { id: "req-1", kind: "build", state: "pending" },
-				}),
+			// The preview cached request:null. A subsequent kit_build supplies a new request;
+			// the same notice on a legacy inline card must not steal a row from the iframe.
+			await page.waitForFunction(
+				() => !document.querySelector('#card a[href="https://example.com/docs"]'),
 			);
-			await clickButton(page, "Confirm");
-			await page.waitForFunction(() =>
-				document.querySelector("#card")?.textContent?.includes("Confirmed"),
+			const previewLayout = () =>
+				page.$eval("#card > div:first-child", (el) => ({
+					text: el.textContent,
+					rows: el.childElementCount,
+					height: el.querySelector("iframe")?.offsetHeight,
+				}));
+			const before = await previewLayout();
+			expect(before.height).toBe(400 - GEN_UI_CARD_HEADER);
+			expect(kitReads).toBe(1);
+			request = pending;
+			await page.evaluate(
+				(request) => window.inlineFixture.kit({ state: "unbuilt", request }),
+				pending,
+			);
+			await page.waitForSelector("#card > div:nth-child(2) button");
+			expect(kitReads).toBe(2);
+			expect(await previewLayout()).toEqual(before);
+			expect(await page.$eval("#card > div:nth-child(2)", (el) => el.textContent)).toContain(
+				en.genUi.kit.buildPrompt,
+			);
+			await page.click("#card > div:nth-child(2) button");
+			await page.waitForFunction(
+				(text) => document.querySelector("#card")?.textContent?.includes(text),
+				{},
+				en.genUi.kit.approved,
 			);
 			expect(approvals).toEqual([{ requestId: "req-1" }]);
-			expect(await buttons(page)).not.toContain("Confirm");
+			expect(await buttons(page)).not.toContain(en.genUi.kit.confirm);
 			// Asking did not disturb the UI the reader was using.
 			expect(await frame.$eval("#name", (node) => (node as HTMLInputElement).value)).toBe("kept");
-			expect(kitReads).toBeGreaterThan(0);
 
 			// A notice for a request the server no longer has shows nothing to click.
 			request = null;
@@ -244,11 +267,122 @@ browserTest(
 					request: { id: "req-gone", kind: "build", state: "pending" },
 				}),
 			);
-			await new Promise((done) => setTimeout(done, 400));
-			expect(await buttons(page)).not.toContain("Confirm");
+			await page.waitForFunction(
+				(text) => document.querySelector("#card")?.textContent?.includes(text),
+				{},
+				en.genUi.kit.closed,
+			);
+			expect(await buttons(page)).not.toContain(en.genUi.kit.confirm);
+			expect(kitReads).toBe(3);
 		});
 	},
 	120_000,
+);
+
+browserTest(
+	"kit confirmation: retry an offline read, keep the Vite prompt and controls visible on narrow cards",
+	async () => {
+		let reads = 0;
+		const dismissals: unknown[] = [];
+		const update: GenUiKitRequest = {
+			id: "update-1",
+			kind: "update",
+			state: "pending",
+			reason: "stale",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		const kit = async (path: string, incoming: Request) => {
+			if (path.endsWith("/gen-ui/kit"))
+				return Response.json({
+					status: { state: "stale", components: [] },
+					request: ++reads === 1 ? null : update,
+				});
+			if (path.endsWith("/gen-ui/kit/dismiss")) {
+				dismissals.push(await incoming.json());
+				// Another reader already approved it. A 200 response alone is not a dismissal.
+				update.state = "approved";
+				return Response.json({ dismissed: false });
+			}
+			return null;
+		};
+		await withFixturePage(kit, async (page) => {
+			const card = "#card > div:nth-child(2)";
+			await page.setViewport({ width: 220, height: 640 });
+			await page.evaluate(() => window.inlineFixture.stream("<Text>Preview</Text>", false));
+			await page.waitForSelector("#card iframe");
+			await page.setOfflineMode(true);
+			await page.evaluate(() =>
+				window.inlineFixture.kit({
+					state: "unbuilt",
+					request: { id: "update-1", kind: "build", state: "pending" },
+				}),
+			);
+			await page.waitForSelector(`${card} [role=alert]`);
+			expect(await cardText(page)).toContain(en.genUi.kit.loadFailed);
+			expect(
+				await page.$$eval(`${card} button`, (nodes) => nodes.map((b) => b.textContent)),
+			).toEqual([en.retry]);
+			await page.setOfflineMode(false);
+			await page.click(`${card} button`);
+			for (const [lng, labels] of [
+				["en", en.genUi.kit],
+				["zh-CN", zh.genUi.kit],
+			] as const) {
+				await page.evaluate((lang) => window.inlineFixture.language(lang), lng);
+				expect(labels.updatePrompt).toContain("Vite");
+				await page.waitForFunction(
+					(selector, text) => document.querySelector(selector)?.textContent?.includes(text),
+					{},
+					card,
+					labels.updatePrompt,
+				);
+				const layout = await page.$eval(card, (el) => {
+					const bounds = el.getBoundingClientRect();
+					const prompt = [...el.querySelectorAll("p")].find((p) => p.textContent?.includes("Vite"));
+					const fits = (node: HTMLElement) => {
+						const rect = node.getBoundingClientRect();
+						return (
+							node.scrollHeight <= node.clientHeight &&
+							node.scrollWidth <= node.clientWidth &&
+							rect.bottom <= bounds.bottom &&
+							rect.left >= bounds.left &&
+							rect.right <= bounds.right
+						);
+					};
+					const buttons = [...el.querySelectorAll("button")];
+					return {
+						height: bounds.height,
+						fullPrompt: prompt && fits(prompt),
+						buttons: buttons
+							.filter((b) => {
+								const { x, y, width, height } = b.getBoundingClientRect();
+								return (
+									!b.disabled &&
+									fits(b) &&
+									b.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+								);
+							})
+							.map((b) => b.textContent),
+					};
+				});
+				expect(layout).toEqual({
+					height: GEN_UI_KIT_CARD_HEIGHT,
+					fullPrompt: true,
+					buttons: [labels.confirm, labels.dismiss],
+				});
+			}
+			expect(reads).toBe(2);
+			await page.click(`${card} button:nth-of-type(2)`);
+			await page.waitForSelector(`${card} [role=alert]`);
+			expect(await cardText(page)).toContain(zh.genUi.kit.failed);
+			await page.click(`${card} button`);
+			await page.waitForSelector(`${card} [role=status]`);
+			expect(await cardText(page)).toContain(zh.genUi.kit.approved);
+			expect(dismissals).toEqual([{ requestId: update.id }]);
+			expect(reads).toBe(3);
+		});
+	},
+	60_000,
 );
 
 browserTest(

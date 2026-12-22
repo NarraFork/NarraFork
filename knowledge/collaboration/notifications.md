@@ -15,6 +15,7 @@ anchors:
   - frontend/components/nav/NavTopSection.tsx
   - frontend/components/narrator/question/GlobalQuestionInbox.tsx
   - frontend/components/narrator/question/SessionQuestionInbox.tsx
+  - frontend/components/narrator/question/SessionQuestionAction.tsx
   - frontend/components/narrator/question/SessionQuestionInbox.module.css
   - frontend/components/narrator/question/CanvasRequestButton.tsx
   - frontend/components/gen-ui/GenUiRequestCard.tsx
@@ -59,7 +60,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: ece6d0585d89979655639d17acac888319d5e05d
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 通知与注意力
 
@@ -76,7 +77,7 @@ verified_at: ece6d0585d89979655639d17acac888319d5e05d
 - 工作树和团队清理的审批从项目分组进入，显示服务端核实的目录与影响；团队的 `item` 只是工作项标识，不能当作文件路径。
 - 指派给当前账号的 GenUI 表单也是 `question:<id>`，归入提问。`input_request` 先在分页 SQL 过滤 `assigned_user_id`，再检查当前驱动会话的权限（含协调者项目写权限）；只有匹配者看到摘要，详情仅给引用。`GenUiRequestCard` 与会话、独窗复用受保护接口。待处理列表可能早于 POST 回执移除该项，此时隐藏内容，仅保留回执监听；只有确认自己的提交已保存才计入处理数。如果确认另一窗口先答，当前轮只保留“本次提交未生效”的静态提示，等用户点下一项。没有新的站外通知或审批语义。
 - 侧栏 `NavTopSection` 的「任务中心」直达 `NotificationBell` 同一抽屉的任务页；铃铛有待办或待办查询失败时也打开任务页，否则打开「动态」。仪表盘与铃铛共用 `useHumanAttention` 摘要缓存和监听，按来源 ID 去重；读动态、打开画布和收起入口都不是决定。单卡处理后按查询键前缀刷新待处理、问题历史和相关会话的分页摘要，不依赖 WS 回声。
-- 输入框上方 `SessionQuestionInbox` 默认展开当前会话可操作的待答，可收起，新问题到达再次展开。`getHumanAttention({narratorId})` 用 `session_questions` 游标在同一路由单独分页，先确认可操作，再按会话、open 状态、指派和可见性限定 SQL，含已被等待的异步问题，不通过遍历全局收件箱寻找。普通问题手动打开单卡回答，不抢输入焦点；缓存按会话、账号和登录代次区分。
+- 输入框上方 `SessionQuestionInbox` 中标题与右侧操作是同一个按钮：普通问题与表单打开答题抽屉，画布直接导航，不提交答案。单条没有折叠箭头；多条时箭头和数量只折叠其余待答，首条始终可操作，新问题到达再次展开。`getHumanAttention({narratorId})` 用 `session_questions` 游标在同一路由单独分页，先确认可操作，再按会话、open 状态、指派和可见性限定 SQL，含已被等待的异步问题，不通过遍历全局收件箱寻找。普通问题手动打开单卡回答，不抢输入焦点；缓存按会话、账号和登录代次区分。
 - `AttentionInbox.tsx` 自动续至 4 页，之后按批续取（空页仍可能有游标）；未读完标 `+`。`AttentionProjectList` 优先展示可操作、阻塞的任务；单项直接显示任务与操作，多项才显示可折叠的项目头和逐项处理入口。顶栏按需展开搜索与筛选，只覆盖已加载的摘要。「待 Agent 回应」与问题历史另行按需分页。主项目按 `narratorProjectIdColumn` 和 `projectReadableWhere` 解析，大纲提问、变更评审按可见来源会话批量补同样的主项目，不改变大纲操作权限。无项目、无项目读权、来源会话隐藏或汇总多会话的汇报归入「其他会话」。团队协调者还要通过团队项目写门禁才可操作。问题摘要只取首个短标题，不读完整表单。
 - 全局任务、问题历史和详情与会话待答一样按账号和登录代次分键，切号卸载旧轮次。`NotificationCenterDrawer` 仅在 `useAttentionAuth` 确认 `userId` 后挂载待办。验证期间只用 `useCurrentUser()` 显示进度和失败重试，不把缓存资料当作身份证明，也不展示服务器错误原文。详情预取与表单布局夹具共用 `asyncQuestionDetailKey`，前缀仍可跨代次失效；补充草稿按账号隔离。滚动后展开搜索或筛选会回到列表顶部并聚焦，Esc 退出并归还焦点。
 - 任务标题打开 `item.narratorId` 对应会话，有 `messageId` 时跳到 `#msg-…`；`state.taskJumpId` 让重复点击同一消息也能重新定位。隐藏来源不提供跳转。画布待答仍是同一个 `question:<id>`，投影带 `canvas` 引用而不是另一张表单；服务端核对指派、来源可操作、未归档未删除和同一会话树。列表、单卡、输入区和受保护请求卡共用 `CanvasRequestButton`，以 **提问会话** 为 `conversationId`，成对传递 `requestId` 和 `assignmentVersion`，创建者可以是子代理。远程版只给提示。打开或关闭画布不算提交。

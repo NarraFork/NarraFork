@@ -30,7 +30,7 @@ keywords:
   - 撤销修改
   - modifications
 status: draft
-verified_at: ece6d0585d89979655639d17acac888319d5e05d
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 一次文件修改与回退
 
@@ -45,7 +45,7 @@ Write / Edit 等工具改文件，写入被记录为"实际发生了什么"，�
 6. 队列释放后记证据（只有本机后端走到这里）：`FileChangeEvidenceService` 的 `beginOperation` → `recordEffect` → `finishOperation`，写的是 scope / operation / effect 元数据行，前后内容记为 `unknown/history_unavailable`，**不发布内容 blob**（`historyEnabled=false`；`file-change-runtime.test.ts` 有对应测试）。历史状态为 `disabled`，历史准备超过 1500ms 只会让历史变 `unavailable`，不影响写入结果。内容 blob 只在远程设备的编辑器保存（`executeEditorFileChange` 且 `request.remote`）时发布。见 [文件变更证据](../files/change-evidence.md)。
 7. 归因：工具调用 `track-file-change.ts:trackFileChange`，子代理记团队改动、查询与其他会话任务的重叠并把提示附在结果后；证据已记录则不重复记归因，否则 `recordAttribution` 写 `file_attributions`。该步失败不让写入失败。
 8. 结果：Write/Edit 经 `requestFileLineStats` 向共享差异 Worker 请求行统计。测得才把 `linesAdded / linesRemoved` 成对放进结果 metadata，随 `tool_result` 落库并广播（[一次工具调用](tool-call.md) 步骤 12）。统计缺失不改变实际写入结果。
-9. 界面里看到：`segment-adapter.ts:toolDiffStatsFields` 通过 `resolveFileDiffStats` 读已结束调用的统计，供 `RenderToolCall` 和 `RenderToolRun` 展示。缺值时不从 Edit 入参重算，因为输入不包含实际匹配文本和替换次数。Git 面板经 `routes/git.ts` 的 `/modifications` 读归属视图 `getWorkspaceModificationView`（历史观测，不是净差异）。见 [工具卡片](../frontend/narrator-ui/tool-cards.md)。
+9. 界面里看到：`segment-adapter.ts:toolDiffStatsFields` 通过 `resolveFileDiffStats` 读已结束调用的统计，供 `RenderToolCall` 和 `RenderToolRun` 展示。缺值时不从 Edit 入参重算，因为输入不包含实际匹配文本和替换次数。Git 面板经 `routes/git.ts` 的 `/modifications` 读归属视图 `getWorkspaceModificationView`（历史观测，不是净差异）。Canvas 文件卡的 `fileChangeHistoryUnavailable` 警告独立于组件包；旧的构建建议不再占用或遮挡该行。见 [工具卡片](../frontend/narrator-ui/tool-cards.md)。
 子代理委派卡按 `fileChanges` 显示统计，读者点开后才绘制文件列表。保留设备、工作区、子会话和路径的联合身份，并标注旧数据粗略归因、未统计及范围截断。汇总数字不是净变更，也不赋予回退权限。
 10. 回退预览：前端调 `POST /api/narrators/:id/revert-action-preview` 或 `/revert-plans`，`revert-planner-local-access.ts` 生成并持久化计划，返回受影响文件；计划 10 分钟过期。见 [回退与文件历史](../files/revert.md)。
 11. 回退确认：`POST /:id/revert-plans/:planId/apply` → `applyLocalRevertPlan`：校验计划与动作一致，`acquireNarratorRevertAdmission`（有运行中的工具调用等会阻塞），再交 `RevertTransactionService.execute`。

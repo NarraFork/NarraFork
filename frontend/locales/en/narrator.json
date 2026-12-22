@@ -226,19 +226,14 @@
 		"cancel": "Cancel",
 		"kit": {
 			"title": "Component kit",
-			"buildPrompt": "No component kit for this project yet. Let the agent build one from your component library?",
-			"updatePrompt": "The component kit is out of date. Let the agent update it?",
+			"buildPrompt": "Allow the agent to run this project’s Vite to build the kit?",
+			"updatePrompt": "Allow the agent to run this project’s Vite to update the kit?",
 			"confirm": "Confirm",
 			"dismiss": "Not now",
-			"approved": "Confirmed. The agent will build it at a suitable point.",
-			"failed": "Could not update the request. Try again.",
-			"state": {
-				"builtin": "Using the built-in components",
-				"unbuilt": "The project kit has not been built",
-				"stale": "The project kit is out of date",
-				"ready": "Using the project's components",
-				"invalid": "kit.json is invalid"
-			}
+			"approved": "Build approved.",
+			"closed": "This build request is no longer active.",
+			"loadFailed": "Could not load the build request.",
+			"failed": "Could not confirm the result. Reload the request."
 		}
 	},
 	"you": "You",

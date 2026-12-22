@@ -3,7 +3,10 @@ import { RenderLodCtx } from "@frontend/components/narrator/lod/RenderLodCtx";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
 import { mantineTheme } from "@frontend/lib/mantine-theme";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
+import en from "@frontend/locales/en/narrator.json";
+import zh from "@frontend/locales/zh-CN/narrator.json";
 import { MantineProvider } from "@mantine/core";
+import { GEN_UI_KIT_CARD_HEIGHT } from "@shared/gen-ui-files";
 import type { GenUiKitNotice } from "@shared/gen-ui-kit";
 import { createInstance } from "i18next";
 import { useState } from "react";
@@ -20,8 +23,10 @@ await i18n.init({
 	// As in the app: React escapes on render, so interpolated values are passed through.
 	interpolation: { escapeValue: false },
 	resources: {
+		"zh-CN": { narrator: zh },
 		en: {
 			narrator: {
+				retry: en.retry,
 				genUi: {
 					title: "UI",
 					loading: "Loading runtime",
@@ -51,16 +56,7 @@ await i18n.init({
 						withdrawn: "Withdrawn",
 						invalid: "Invalid answer",
 					},
-					kit: {
-						title: "Component kit",
-						buildPrompt: "Build a component kit?",
-						updatePrompt: "Update the component kit?",
-						confirm: "Confirm",
-						dismiss: "Not now",
-						approved: "Confirmed",
-						failed: "Request failed",
-						state: { builtin: "Built-in", unbuilt: "Unbuilt", stale: "Stale", ready: "Ready" },
-					},
+					kit: en.genUi.kit,
 				},
 			},
 		},
@@ -87,6 +83,7 @@ function Fixture() {
 			stream: (source: string, live: boolean, canvasId?: string) =>
 				setInline({ source, live, canvasId }),
 			kit: setKit,
+			language: (lng: string) => void i18n.changeLanguage(lng),
 			form: setForm,
 			request: setRequest,
 			invalidate: () => narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
@@ -118,10 +115,20 @@ function Fixture() {
 										request={request ? { requestId: request, toolUseId: "use-1" } : undefined}
 										endedForm={ended ? { title: "Plans", toolUseId: "use-1" } : undefined}
 										file={null}
-										inline={{ ...inline, title: "Plans", formToolUseId: form, stateKey: "use-1" }}
+										// Legacy previews could carry the same notice as the actual build card.
 										kit={kit}
+										inline={{ ...inline, title: "Plans", formToolUseId: form, stateKey: "use-1" }}
 										height={400}
 									/>
+									{kit && (
+										<GenUICard
+											narratorId={narrator}
+											toolCallId="build"
+											file={null}
+											kit={kit}
+											height={GEN_UI_KIT_CARD_HEIGHT}
+										/>
+									)}
 								</div>
 							</PreviewHost>
 						</div>

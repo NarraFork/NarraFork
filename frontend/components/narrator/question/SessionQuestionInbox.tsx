@@ -24,6 +24,7 @@ import { formReceiptTarget } from "../../notifications/attention-round";
 import { useNotificationDrawerNavigation } from "../../notifications/useNotificationDrawerNavigation";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { CanvasRequestButton } from "./CanvasRequestButton";
+import { SessionQuestionAction } from "./SessionQuestionAction";
 import classes from "./SessionQuestionInbox.module.css";
 
 const DecisionCard = lazy(() =>
@@ -75,7 +76,8 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 			);
 	const first = items[0];
 	// A new question should be visible even if the previous batch was collapsed.
-	const expanded = !hidden || items.some((item) => !hidden.has(item.id));
+	const multiple = items.length > 1;
+	const expanded = !multiple || !hidden || items.some((item) => !hidden.has(item.id));
 	// Never replace a form under the user's fingers when a push reorders or removes rows.
 	const forms = items.filter((item) => !item.canvas && !item.canvasUnavailable);
 	const current = forms.find((item) => item.id === selection?.id);
@@ -109,18 +111,17 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 	if (!first && !opened && !load) return null;
 	const action = (item: HumanAttentionItem) =>
 		item.canvasUnavailable ? (
-			<Button
+			<SessionQuestionAction
 				key={item.id}
-				size="xs"
-				variant="default"
+				label={label(item)}
+				action={nav("notificationRetry")}
 				loading={query.isFetching}
 				onClick={() => void query.refetch()}
-			>
-				{nav("notificationRetry")}
-			</Button>
+			/>
 		) : item.canvas ? (
 			<CanvasRequestButton
 				key={item.id}
+				inSession
 				canvas={item.canvas}
 				conversationId={item.narratorId}
 				requestId={item.requestId}
@@ -129,16 +130,14 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 				primary={first === item}
 			/>
 		) : (
-			<Button
+			<SessionQuestionAction
 				key={item.id}
-				size="xs"
-				variant={first === item ? undefined : "default"}
+				label={label(item)}
+				action={nav("attention.answer")}
+				primary={first === item}
 				aria-haspopup="dialog"
-				aria-label={`${nav("attention.answer")} · ${label(item)}`}
 				onClick={() => setSelection({ id: item.id })}
-			>
-				{nav("attention.answer")}
-			</Button>
+			/>
 		);
 	return (
 		<>
@@ -152,27 +151,22 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 					}}
 				>
 					<Group gap="xs" wrap="nowrap" data-session-question={first.id}>
-						<UnstyledButton
-							className={classes.toggle}
-							aria-expanded={expanded}
-							aria-label={`${nav(expanded ? "attention.collapseQuestions" : "attention.expandQuestions")}: ${label(first)}${items.length > 1 ? ` · ${count}` : ""}`}
-							onClick={() => setHidden(expanded ? new Set(items.map((item) => item.id)) : null)}
-						>
-							<Group gap="xs" wrap="nowrap">
+						{multiple && (
+							<UnstyledButton
+								className={classes.toggle}
+								aria-expanded={expanded}
+								aria-label={`${nav(expanded ? "attention.collapseQuestions" : "attention.expandQuestions")} · ${count}`}
+								onClick={() => setHidden(expanded ? new Set(items.map((item) => item.id)) : null)}
+							>
 								{expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
-								<Text component="span" size="sm" fw="inherit" truncate title={label(first)}>
-									{label(first)}
-								</Text>
-								{items.length > 1 && (
-									<Badge className={classes.count} size="sm" variant="default">
-										{count}
-									</Badge>
-								)}
-							</Group>
-						</UnstyledButton>
-						{expanded && action(first)}
+								<Badge component="span" size="sm" variant="default">
+									{count}
+								</Badge>
+							</UnstyledButton>
+						)}
+						{action(first)}
 					</Group>
-					{expanded && (items.length > 1 || (load && !opened)) && (
+					{expanded && (multiple || (load && !opened)) && (
 						<ScrollArea.Autosize
 							mah="min(18dvh, 9rem)"
 							type="auto"
@@ -182,9 +176,6 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 							<Stack className={classes.more} gap="xs">
 								{items.slice(1).map((item) => (
 									<Group key={item.id} gap="xs" wrap="nowrap" data-session-question={item.id}>
-										<Text size="sm" className={classes.summary} truncate title={label(item)}>
-											{label(item)}
-										</Text>
 										{action(item)}
 									</Group>
 								))}

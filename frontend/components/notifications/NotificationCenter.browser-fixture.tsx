@@ -206,7 +206,10 @@ createRoot(root).render(
 			<RouterContextProvider router={router}>
 				<MantineProvider>
 					{location.pathname === "/session" ? (
-						<SessionQuestionInbox narratorId="parent" mobile />
+						<SessionQuestionInbox
+							narratorId={location.search.includes("ordinary") ? item.narratorId : "parent"}
+							mobile
+						/>
 					) : (
 						<NotificationCenterDrawer
 							opened

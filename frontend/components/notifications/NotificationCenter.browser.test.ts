@@ -118,6 +118,33 @@ if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavail
 					).toBe(true);
 				}
 			}
+			// A lone item has no disclosure. The title is itself the answer target, even on narrow screens.
+			await page.setViewport({ width: 280, height: 640 });
+			await page.goto(`${origin}/session?ordinary&lang=zh-CN`);
+			const question = "[data-session-question]";
+			await page.locator(`${question} button`).wait();
+			expect(await page.$(`${question} [aria-expanded], [role=dialog]`)).toBeNull();
+			expect(await page.$$eval(`${question} button`, (nodes) => nodes.length)).toBe(1);
+			await page.click(`${question} [title]`);
+			await page.locator('[role="dialog"] input[type="radio"][value="A"]').wait();
+
+			// Only a real list has a disclosure; closing it keeps the first answer usable.
+			await page.goto(`${origin}/session?ordinary&long`);
+			const toggle = `${question} [aria-expanded]`;
+			const trayHeight = () => page.$eval("[data-session-questions]", (tray) => tray.clientHeight);
+			await page.locator(`${question} [title="Extra question 0"]`).wait();
+			const expandedHeight = await trayHeight();
+			await page.click(toggle);
+			await page.waitForSelector(`${question} [title="Extra question 0"]`, { hidden: true });
+			expect(await trayHeight()).toBeLessThan(expandedHeight);
+			expect(await page.$$eval(question, (rows) => rows.length)).toBe(1);
+			await page.click(toggle);
+			await page.locator(`${question} [title="Extra question 0"]`).wait();
+			expect(await trayHeight()).toBeGreaterThan(32);
+			await page.click(toggle);
+			await page.click(`${question} [title="Browser question"]`);
+			await page.locator('[role="dialog"] input[type="radio"][value="A"]').wait();
+			await page.setViewport({ width: 390, height: 844 });
 			await page.goto(`${origin}/?long`);
 			await page.locator('[data-attention-id="question:extra-25"]').wait();
 			const dialog = '[role="dialog"]';

@@ -1,4 +1,4 @@
-import { Button, Group, Text } from "@mantine/core";
+import { Button, Group, Loader, Text } from "@mantine/core";
 import type { GenUiKitNotice, GenUiKitRequest } from "@shared/gen-ui-kit";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -6,17 +6,10 @@ import {
 	approveKitRequest,
 	dismissKitRequest,
 	forgetKitOverview,
-	loadKitOverview,
+	loadKitRequest,
 } from "./kit-client";
 
-/**
- * The reader's side of the kit confirmation gate: one fixed-height row asking whether the
- * agent may build or update the component kit.
- *
- * The notice a tool result carries is a snapshot from when the call ran. Whether the
- * request is still open is the server's to say, so the row asks before offering a button
- * and shows nothing for a request that was already answered.
- */
+/** Only the server can say if the request on this kit_build receipt is still actionable. */
 export function KitNoticeBar({
 	narratorId,
 	notice,
@@ -26,74 +19,80 @@ export function KitNoticeBar({
 }) {
 	const { t } = useTranslation("narrator");
 	const requestId = notice.request?.id;
-	const [request, setRequest] = useState<GenUiKitRequest | null>(null);
+	const [request, setRequest] = useState<
+		GenUiKitRequest | null | "loading" | "loadFailed" | "failed"
+	>("loading");
 	const [busy, setBusy] = useState(false);
-	const [failed, setFailed] = useState(false);
 
 	useEffect(() => {
+		if (!requestId || request !== "loading") return;
 		const controller = new AbortController();
-		setRequest(null);
-		setFailed(false);
-		if (!requestId) return;
-		void loadKitOverview(narratorId, controller.signal)
-			.then((next) => {
-				if (!controller.signal.aborted)
-					setRequest(next.request?.id === requestId ? next.request : null);
+		void loadKitRequest(narratorId, requestId, controller.signal)
+			.then((current) => {
+				if (!controller.signal.aborted) setRequest(current);
 			})
-			// No access or no connection: there is nothing this reader could confirm.
-			.catch(() => {});
-		return () => controller.abort();
-	}, [narratorId, requestId]);
-
-	if (!request) return null;
-	const run = (action: () => Promise<GenUiKitRequest | null>) => {
-		setBusy(true);
-		setFailed(false);
-		void action()
-			.then(setRequest)
-			.catch(() => setFailed(true))
-			.finally(() => {
-				forgetKitOverview(narratorId);
-				setBusy(false);
+			.catch(() => {
+				if (!controller.signal.aborted) setRequest("loadFailed");
 			});
+		return () => controller.abort();
+	}, [narratorId, requestId, request]);
+
+	if (!requestId || !request)
+		return (
+			<Text size="xs" role="status">
+				{t("genUi.kit.closed")}
+			</Text>
+		);
+	if (request === "loading") return <Loader size="xs" />;
+	if (typeof request === "string")
+		return (
+			<>
+				<Text size="xs" c="red" role="alert">
+					{t(`genUi.kit.${request}`)}
+				</Text>
+				<Button size="xs" mt={4} variant="default" onClick={() => setRequest("loading")}>
+					{t("retry")}
+				</Button>
+			</>
+		);
+	if (request.state === "approved")
+		return (
+			<Text size="xs" role="status">
+				{t("genUi.kit.approved")}
+			</Text>
+		);
+
+	const run = async (action: "approve" | "dismiss") => {
+		setBusy(true);
+		try {
+			if (action === "approve") {
+				const next = await approveKitRequest(narratorId, requestId);
+				setRequest(next.request?.id === requestId ? next.request : null);
+			} else {
+				await dismissKitRequest(narratorId, requestId);
+				setRequest(null);
+			}
+		} catch {
+			// A lost response need not mean the action failed. Retry the read, never the POST.
+			setRequest("failed");
+		} finally {
+			forgetKitOverview(narratorId);
+			setBusy(false);
+		}
 	};
 	return (
-		<Group gap="xs" wrap="nowrap" style={{ height: 26, minWidth: 0 }}>
-			<Text size="xs" c={failed ? "red" : undefined} truncate style={{ flex: 1, minWidth: 0 }}>
-				{failed
-					? t("genUi.kit.failed")
-					: request.state === "approved"
-						? t("genUi.kit.approved")
-						: t(`genUi.kit.${request.kind}Prompt`)}
+		<>
+			<Text size="xs" lh={1.3} style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
+				{t(`genUi.kit.${request.kind}Prompt`)}
 			</Text>
-			{request.state === "pending" && (
-				<>
-					<Button
-						size="compact-xs"
-						loading={busy}
-						onClick={() =>
-							run(async () => (await approveKitRequest(narratorId, request.id)).request)
-						}
-						style={{ flexShrink: 0 }}
-					>
-						{t("genUi.kit.confirm")}
-					</Button>
-					<Button
-						size="compact-xs"
-						variant="default"
-						disabled={busy}
-						onClick={() =>
-							run(async () => {
-								await dismissKitRequest(narratorId, request.id);
-								return null;
-							})
-						}
-						style={{ flexShrink: 0 }}
-					>
-						{t("genUi.kit.dismiss")}
-					</Button>
-				</>
-			)}
-		</Group>
+			<Group mt={4} gap="xs" wrap="nowrap">
+				<Button size="xs" loading={busy} onClick={() => void run("approve")}>
+					{t("genUi.kit.confirm")}
+				</Button>
+				<Button size="xs" variant="default" disabled={busy} onClick={() => void run("dismiss")}>
+					{t("genUi.kit.dismiss")}
+				</Button>
+			</Group>
+		</>
 	);
 }

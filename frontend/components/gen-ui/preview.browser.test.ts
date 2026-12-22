@@ -459,6 +459,13 @@ browserTest(
 			expect(builds).toBe(0);
 			expect(await page.$("iframe")).toBeNull();
 			expect(received.some((request) => request.path.includes("/plugin-runtime/"))).toBe(false);
+			// A file receipt without an app or a warning is exactly one unclipped header.
+			expect(
+				await page.$eval("#chat > div:first-child", (card) => [
+					card.clientHeight,
+					card.scrollHeight,
+				]),
+			).toEqual([28, 28]);
 			await openPreview(page);
 			let frame = await previewFrame(page);
 			expect(builds).toBe(1);

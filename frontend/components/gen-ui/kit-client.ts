@@ -41,7 +41,10 @@ async function json<T>(response: Response, maxBytes: number): Promise<T> {
 // scroll through history). They share one answer for a few seconds; kit state changes
 // on the scale of builds, not frames.
 const OVERVIEW_TTL_MS = 3000;
-const overviews = new Map<string, { at: number; value: Promise<KitOverview> }>();
+const overviews = new Map<
+	string,
+	{ at: number; value: Promise<KitOverview>; checkedRequests: Set<string> }
+>();
 const overviewKey = (generation: number, narratorId: string) =>
 	JSON.stringify([generation, narratorId]);
 
@@ -60,7 +63,7 @@ export function loadKitOverview(narratorId: string, signal: AbortSignal): Promis
 			cache: "no-store",
 			redirect: "error",
 		}).then((response) => json<KitOverview>(response, 256 * 1024));
-		entry = { at: Date.now(), value };
+		entry = { at: Date.now(), value, checkedRequests: new Set() };
 		overviews.delete(key);
 		overviews.set(key, entry);
 		if (overviews.size > 8) overviews.delete(overviews.keys().next().value as string);
@@ -69,6 +72,28 @@ export function loadKitOverview(narratorId: string, signal: AbortSignal): Promis
 		});
 	}
 	return unlessAborted(entry.value, signal).finally(() => checkSession(generation));
+}
+
+/** A preview's cached or in-flight overview may predate this kit_build request. */
+export async function loadKitRequest(
+	narratorId: string,
+	requestId: string,
+	signal: AbortSignal,
+): Promise<GenUiKitRequest | null> {
+	const { generation } = getAuthSnapshot();
+	const key = overviewKey(generation, narratorId);
+	const previous = overviews.get(key);
+	// Let cards mounted together share one refresh, even for different historical IDs.
+	// Only invalidate the entry we saw at mount, and only once per request in its TTL.
+	await Promise.resolve();
+	signal.throwIfAborted();
+	checkSession(generation);
+	if (previous && overviews.get(key) === previous && !previous.checkedRequests.has(requestId))
+		overviews.delete(key);
+	const reading = loadKitOverview(narratorId, signal);
+	overviews.get(key)?.checkedRequests.add(requestId);
+	const { request } = await reading;
+	return request?.id === requestId ? request : null;
 }
 
 /** Call after anything that changes kit or request state, so the next read is fresh. */
@@ -168,7 +193,11 @@ export async function approveKitRequest(
 }
 
 export async function dismissKitRequest(narratorId: string, requestId: string): Promise<void> {
-	await json<unknown>(await post(narratorId, "dismiss", requestId), 16 * 1024);
+	const receipt = await json<{ dismissed?: boolean } | null>(
+		await post(narratorId, "dismiss", requestId),
+		16 * 1024,
+	);
+	if (receipt?.dismissed !== true) throw new Error("The kit request was not dismissed");
 }
 
 export type GenUiFormAnswer =
