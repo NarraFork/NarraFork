@@ -13,9 +13,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { formReceiptTarget } from "../../notifications/attention-round";
 import { hasQuestionDraft } from "./question-state";
 
+/** An answer survives a directory or device switch. Approvals, forms and builds start over. */
+function isPlainQuestion(item: HumanAttentionItem) {
+	return (
+		item.toolName === "AskUserQuestion" &&
+		item.source !== "outline" &&
+		!item.canvas &&
+		!item.canvasUnavailable
+	);
+}
+
 // Keep IDs, not copies of the question/permission, when a page is replaced by a push.
 export function decisionKey(item: HumanAttentionItem) {
 	return JSON.stringify([
+		isPlainQuestion(item),
 		item.narratorId,
 		item.source,
 		item.id,
@@ -26,6 +37,8 @@ export function decisionKey(item: HumanAttentionItem) {
 		item.canvas?.toolCallId,
 	]);
 }
+
+const isQuestionKey = (key: string) => JSON.parse(key)[0] === true;
 
 function sessionDecisions(
 	pages: readonly HumanAttentionPage[],
@@ -79,7 +92,7 @@ export function useSessionAttentionCursor(narratorId: string) {
 	const client = useQueryClient();
 	const auth = useAttentionAuth();
 	const workspace = useCachedWorkspaceScope(narratorId);
-	const scope = JSON.stringify([auth.userId, auth.generation, narratorId, workspace]);
+	const scope = JSON.stringify([auth.userId, auth.generation, narratorId]);
 	const cursorKey = useMemo(() => ["session-attention-cursor", scope] as const, [scope]);
 	const { data: cursor = empty } = useQuery<Cursor>({
 		queryKey: cursorKey,
@@ -93,6 +106,16 @@ export function useSessionAttentionCursor(narratorId: string) {
 		},
 		[client, cursorKey],
 	);
+	const shownIn = useRef({ scope, workspace });
+	useLayoutEffect(() => {
+		const { current: last } = shownIn;
+		shownIn.current = { scope, workspace };
+		if (last.scope !== scope || last.workspace === workspace) return;
+		// Its card is remounted for the new workspace, so a pending phase would never settle.
+		update((old) =>
+			!old.selected || isQuestionKey(old.selected) ? old : { completed: old.completed },
+		);
+	}, [scope, workspace, update]);
 	return { client, scope, workspace, cursor, update };
 }
 
@@ -226,7 +249,8 @@ export function useSessionAttentionQueue(narratorId: string, enabled: boolean) {
 		else void query.fetchNextPage({ cancelRefetch: false });
 	};
 	return {
-		scope,
+		/** Remounts the row for another login or, unless it is a plain question, workspace. */
+		rowKey: JSON.stringify([scope, key && isQuestionKey(key) ? "" : workspace, key]),
 		query,
 		incomplete: !rejected && isAttentionIncomplete(query.data?.pages),
 		denied,

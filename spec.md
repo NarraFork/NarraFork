@@ -55,7 +55,7 @@ Git 工作区栏（如有）
 
 ## 5. 同一决策、同一草稿、一次提交
 
-- 保持服务端权威；页面内同一问题跨列表、待处理栏、Dock 和任务中心共享选择、自定义输入、补充、子题进度、提交锁与错误。展开、滚动、面板尺寸各自独立。关联键覆盖账号和登录代次、所属会话、来源、请求与工具行；有指派/内容版本时也参与绑定。工作区或设备变化不能沿用不匹配的授权。不同窗口同步最终结果，不强制覆写未提交文字。
+- 保持服务端权威；页面内同一问题跨列表、待处理栏、Dock 和任务中心共享选择、自定义输入、补充、子题进度、提交锁与错误。展开、滚动、面板尺寸各自独立。关联键覆盖账号和登录代次、所属会话、来源、请求与工具行；有指派/内容版本时也参与绑定。工作区或设备变化不能沿用不匹配的授权；普通问卷的回答不涉及授权，代理切换目录或设备时草稿原样保留。不同窗口同步最终结果，不强制覆写未提交文字。
 - 进入提交时捕获确切请求身份及答案快照，立即锁同一事项，不锁聊天。明确成功才清草稿并前进；明确失败保留编辑内容并解释下一步。未知结果先查原回执/状态，不自动重发，仍不确定时给手动核验。其他人已回答、被撤回和本次成功不同，编辑中停留并显示结果，允许在仍有权时复制自己的文字；撤权、换号立即移除敏感信息和控件。
 - 复用原问卷、同步等待、权限、计划、反思、大纲、组件构建与 Canvas 的各自提交协议和校验。异步普通问卷按冻结问题 ID，旧同步按约定标题。不能调用普通聊天发送代替提交，也不能因 UI 合并放开权限。
 
@@ -101,8 +101,8 @@ Git 工作区栏（如有）
 |07|通过|[原行回执](frontend/components/narrator/vlist/permission-textarea.browser.test.ts#L303-L323)：栏提交后回到原文，状态为已答，回执高度小于原表单一半，详情只读。另测[按真实消息和工具行定位](frontend/components/narrator/vlist/permission-textarea.browser-fixture.tsx#L875-L923)，手动折叠可展开高亮，重复工具标识不误跳。|
 |08|通过|[窄栏测试](frontend/components/narrator/question/SessionAttention.browser.test.ts#L287-L334)在宽桌面内限制会话为 284px，中英文分别检查题干、长词和选项的文字边界及水平溢出，并实际点击末项。中文短题与八项队列在 680px 宽时均实测为一行、37px 高。|
 |09|通过|[真实鼠标双击](frontend/components/narrator/question/SessionAttention.browser.test.ts#L352-L379)及同位置尾击只产生一次回答，换题后立即点击另一位置的“其他”正常打开输入。另有[子题防连击与输入法测试](frontend/components/narrator/question/CompactQuestionEditor.test.tsx#L261)。|
-|10|通过|[故障注入](frontend/components/narrator/question/SessionAttention.browser.test.ts#L381-L430)：断网后自动及手动只读核验、不重发；已保存但回执丢失时核对原答卷；他人抢答显示已关闭或变更，不计本人成功。[跨实例审批锁](frontend/components/narrator/question/permission-decision-lock.test.tsx#L52)另测批准、拒绝、计划反思和执行期间卸载重挂。[团队完整问卷](frontend/components/narrator/question/SessionAttention.browser.test.ts#L476-L501)模拟 422：失败仍可编辑，手动关窗重开保留选择，未自动重发，点击重试成功后才自动关闭。|
-|11|通过|[复用相同请求 ID](frontend/components/narrator/question/SessionAttention.browser.test.ts#L432-L453)，分别切换账号、会话和工作区身份，选择与自定义草稿不串用；[Dock 重新鉴权](frontend/components/narrator/dock/attention-dock.browser.test.ts#L319)及[工作区授权失效](server/services/gen-ui/kit-service.test.ts#L158)分别验证旧权限不能沿用。[同一审批切账号或工作区](frontend/components/narrator/question/SessionAttention.browser.test.ts#L455-L474)时两边均有权操作，后一身份不能看到前者反馈；[迟到的成功回执](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1717-L1734)不删除新编辑。|
+|10|通过|[故障注入](frontend/components/narrator/question/SessionAttention.browser.test.ts#L381-L430)：断网后自动及手动只读核验、不重发；已保存但回执丢失时核对原答卷；他人抢答显示已关闭或变更，不计本人成功。[跨实例审批锁](frontend/components/narrator/question/permission-decision-lock.test.tsx#L52)另测批准、拒绝、计划反思和执行期间卸载重挂。[团队完整问卷](frontend/components/narrator/question/SessionAttention.browser.test.ts#L507-L532)模拟 422：失败仍可编辑，手动关窗重开保留选择，未自动重发，点击重试成功后才自动关闭。|
+|11|通过|[复用相同请求 ID](frontend/components/narrator/question/SessionAttention.browser.test.ts#L463-L484)，分别切换账号和会话身份，选择与自定义草稿不串用；切换工作区时普通问卷的草稿、输入框和焦点保留；[Dock 重新鉴权](frontend/components/narrator/dock/attention-dock.browser.test.ts#L319)及[工作区授权失效](server/services/gen-ui/kit-service.test.ts#L158)分别验证旧权限不能沿用。[同一审批切账号或工作区](frontend/components/narrator/question/SessionAttention.browser.test.ts#L486-L505)时两边均有权操作，后一身份不能看到前者反馈；[迟到的成功回执](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1717-L1734)不删除新编辑。|
 |12|通过|[最后一项的延迟回执](frontend/components/narrator/question/SessionAttention.browser.test.ts#L221-L285)确认后栏消失，[收起后从完整表单提交](frontend/components/narrator/question/SessionAttention.browser.test.ts#L336-L351)也会卸载栏；[Workspace](frontend/components/narrator/dock/attention-dock.browser.test.ts#L289-L317)保留手动打开的空面板。|
 |13|通过|[真实 Dockview](frontend/components/narrator/dock/attention-dock.browser.test.ts#L166-L216)切主子会话、合并标签和点击标题栏关闭，已勾选草稿仍在，布局未保存私有正文；[跨入口测试](frontend/components/narrator/question/SessionAttention.browser.test.ts#L221-L254)另断言关闭、重开均不提交。|
 |14|通过|[组件包运行时](server/services/gen-ui/kit-runtime.test.ts#L287-L390)验证普通画布、未构建及过期包均不主动提示，未确认不构建；[浏览器](frontend/components/gen-ui/inline.browser.test.ts#L226-L263)验证显式请求才出现独立授权，预览高度和已有输入不变；[会话投影](server/services/__tests__/human-attention-service.test.ts#L447)不把它当普通审批。|
@@ -120,11 +120,11 @@ Git 工作区栏（如有）
 | 边界 | 复核内容 |
 | --- | --- |
 | 远程前端 | [远程替代测试](frontend/remote/plugin-boundary.test.tsx)和真实远程 Vite 内存构建均通过。会话栏、组件包入口参与构建，原生 `components/gen-ui/` 模块为 0；不支持的授权只显示不可操作提示。 |
-| 同一审批 | [同屏三入口](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1634)和[真实浏览器](frontend/components/narrator/question/SessionAttention.browser.test.ts#L574-L627)检查修改稿实时同步、批准期间原文不能拒绝、`updatedPlan` 准确。锁限同页同一 QueryClient；跨设备仍由服务端原端点裁决。 |
-| 登录与工作区 | [首次缓存、真实切换及刷新](frontend/components/narrator/question/SessionAttention.browser.test.ts#L503-L571)：首次加载保持选择和提交锁，独立面板响应工作区事件；同登录刷新保留草稿，同账号重新登录不复活旧稿。 |
+| 同一审批 | [同屏三入口](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1634)和[真实浏览器](frontend/components/narrator/question/SessionAttention.browser.test.ts#L605-L658)检查修改稿实时同步、批准期间原文不能拒绝、`updatedPlan` 准确。锁限同页同一 QueryClient；跨设备仍由服务端原端点裁决。 |
+| 登录与工作区 | [首次缓存、真实切换及刷新](frontend/components/narrator/question/SessionAttention.browser.test.ts#L534-L602)：首次加载保持选择和提交锁，独立面板响应工作区事件；同登录刷新保留草稿，同账号重新登录不复活旧稿。 |
 | 问卷推送与只读 | [首读竞态与重连](frontend/components/narrator/useNarratorAsyncQuestionSlots.test.tsx#L131-L277)保留批内其他行，[会话栏首次空页](frontend/components/narrator/HumanAttentionInbox.test.tsx#L2426)与原文首读均不能覆盖新推送；可读不可写仍有回执，不授予答题权。 |
 | 计划高度 | [真实列表几何](frontend/components/narrator/vlist/outline-plan-tree.browser.test.ts#L553-L636)覆盖桌面和手机宽度、编辑及恢复、完成、重置、反馈换行、长稿 420px 上限，原位改字距字号时按钮 1→2→1 行且保持底部锚点。[完整大纲](frontend/components/narrator/vlist/vlist-tool-detail-height.test.ts#L385)不因截断的兄弟字段锁死旧高度。普通长问卷仍有内部滚动，不是此项修复内容。 |
-| 组件包与表单回执 | [组件包先移除后确认](frontend/components/narrator/question/SessionAttention.browser.test.ts#L629-L647)只发一次授权；[内置表单丢回执](frontend/components/gen-ui/GenUiRequestCard.test.tsx#L678)显示脱敏提示，仅 GET 核验，区分本人、他人和撤权。[B 先被移除](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1114)后，直接确认和手动核验成功均转到 C。 |
+| 组件包与表单回执 | [组件包先移除后确认](frontend/components/narrator/question/SessionAttention.browser.test.ts#L660-L678)只发一次授权；[内置表单丢回执](frontend/components/gen-ui/GenUiRequestCard.test.tsx#L678)显示脱敏提示，仅 GET 核验，区分本人、他人和撤权。[B 先被移除](frontend/components/narrator/HumanAttentionInbox.test.tsx#L1114)后，直接确认和手动核验成功均转到 C。 |
 | 面板与定位 | [真实 Dockview 与列表](frontend/components/narrator/dock/attention-dock.browser.test.ts#L217-L288)覆盖同组切签延迟重新鉴权、隐藏不抓列表、主子会话同消息第二个工具、Workspace 离开导演模式冷挂载。 |
 | 大纲及预算 | [会话第 51 组](server/services/outline/__tests__/questions.test.ts#L1032)可达，混合组仍不进会话；[历史过多和普通兄弟过宽](server/services/outline/__tests__/questions.test.ts#L310-L373)不再导致全局卡误报不存在。[预算与取消](server/services/outline/__tests__/questions.test.ts#L1133-L1192)向下传递，[已读阻塞项](server/services/__tests__/human-attention-service.test.ts#L1202)可在大纲耗尽本页预算时安全续读。 |
 
