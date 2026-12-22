@@ -31,7 +31,12 @@ import {
 } from "@shared/pretext-layout/reflection";
 import { worktreeRemovalLabel } from "@shared/pretext-layout/workspace-tool-display";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+	useInfiniteQuery,
+	useIsFetching,
+	useMutation,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
 	createContext,
@@ -48,6 +53,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { globalQuestionsQueryKey } from "../../../hooks/useAsyncQuestions";
 import {
+	humanAttentionQueryKey,
 	invalidateHumanAttentionDecision,
 	isAttentionGone,
 	useAttentionAuth,
@@ -284,6 +290,45 @@ export function HumanAttentionDecisionCard({
 	);
 }
 
+function CanvasDecision({ item }: { item: HumanAttentionItem }) {
+	const { t } = useTranslation("nav");
+	const onClose = useContext(CloseAttentionContext);
+	const client = useQueryClient();
+	const fetching = useIsFetching({ queryKey: humanAttentionQueryKey });
+	if (item.canvasUnavailable || !item.canvas)
+		return (
+			<Stack gap="xs" align="flex-start">
+				<Text size="sm" role="status">
+					{t("attention.canvasUnavailableHint")}
+				</Text>
+				<Button
+					size="xs"
+					variant="default"
+					loading={fetching > 0}
+					onClick={() => void client.invalidateQueries({ queryKey: humanAttentionQueryKey })}
+				>
+					{t("notificationRetry")}
+				</Button>
+			</Stack>
+		);
+	return (
+		<Stack gap="xs" align="flex-start">
+			<Text size="sm">{item.summary}</Text>
+			{item.canAct && item.narratorId && !item.outline?.sessionHidden && (
+				<CanvasRequestButton
+					canvas={item.canvas}
+					conversationId={item.narratorId}
+					requestId={item.requestId}
+					assignmentVersion={item.assignmentVersion}
+					label={item.summary || item.narratorTitle || item.narratorId}
+					onOpen={onClose}
+					primary
+				/>
+			)}
+		</Stack>
+	);
+}
+
 function HumanAttentionReview({
 	item,
 	attention,
@@ -349,21 +394,8 @@ function HumanAttentionReview({
 					{source && <Text size="xs">{source}</Text>}
 				</>
 			)}
-			{item.source === "question" && item.canvas ? (
-				<Stack gap="xs" align="flex-start">
-					<Text size="sm">{item.summary}</Text>
-					{item.canAct && item.narratorId && !item.outline?.sessionHidden && (
-						<CanvasRequestButton
-							canvas={item.canvas}
-							conversationId={item.narratorId}
-							requestId={item.requestId}
-							assignmentVersion={item.assignmentVersion}
-							label={item.summary || narrator}
-							onOpen={onClose}
-							primary
-						/>
-					)}
-				</Stack>
+			{item.source === "question" && (item.canvasUnavailable || item.canvas) ? (
+				<CanvasDecision item={item} />
 			) : outline ? (
 				<OutlineNavProvider
 					onNavigate={navigateOutline}
@@ -882,6 +914,9 @@ function HumanAttentionForm({
 	);
 	// GenUI also has regular permission gates. Only its assigned questions use the form endpoint.
 	if (item.source === "question" && item.toolName === "GenUI") {
+		// A refreshed detail can identify a canvas before its list projection catches up.
+		if (item.canvasUnavailable || (item.canvas && summary.canAct))
+			return query.isError ? loadError : <CanvasDecision item={item} />;
 		const visible = query.isSuccess && !query.data.tooLarge && summary.canAct && item.canAct;
 		if (visible || attention.awaitingFormReceipt) {
 			// A WS invalidation may beat the POST receipt. Hide the form immediately without

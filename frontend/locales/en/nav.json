@@ -82,6 +82,9 @@
 	"notificationCountUnknown": "Notification counts unavailable; open to retry",
 	"notificationTabAttention": "Task center",
 	"attention": {
+		"verifyingAccount": "Verifying your account…",
+		"accountError": "Could not verify your account to load tasks.",
+		"signIn": "Sign in to view tasks.",
 		"search": "Search tasks or sessions",
 		"filter": "Filter tasks",
 		"clearSearch": "Close search",
@@ -94,6 +97,8 @@
 		"permission": "Permissions",
 		"readOnly": "Read-only",
 		"handleCanvas": "Open in Canvas",
+		"canvasUnavailable": "Canvas unavailable",
+		"canvasUnavailableHint": "This canvas is unavailable. Try again later or ask the agent to withdraw the request in the original session.",
 		"remoteCanvas": "Use the full app to open this canvas.",
 		"answer": "Answer",
 		"inspect": "Review",

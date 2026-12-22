@@ -227,13 +227,16 @@ function TaskRow({
 	const close = useContext(CloseAttentionContext);
 	const category = taskCategory(item);
 	const kind = n(`humanAttentionKind.${item.kind}`);
-	const title = outlineRowText(n, item) || kind;
+	const title = item.canvasUnavailable
+		? t("attention.canvasUnavailable")
+		: outlineRowText(n, item) || kind;
 	const owner = !!item.narratorId && !item.outline?.sessionHidden;
 	const source = owner && item.narratorTitle !== title ? item.narratorTitle : null;
-	const waiting = item.canAct && item.blocking;
-	const Icon = item.canAct ? categoryIcon[category] : IconEye;
+	const canAct = item.canAct && !item.canvasUnavailable;
+	const waiting = canAct && item.blocking;
+	const Icon = canAct ? categoryIcon[category] : IconEye;
 	const subtitle = [
-		!item.canAct ? n("humanAttentionReadOnly") : waiting ? t("attention.waiting") : null,
+		!canAct ? n("humanAttentionReadOnly") : waiting ? t("attention.waiting") : null,
 		solo && project.key && project.name !== source && project.name !== title && project.name,
 		source,
 	]
@@ -241,7 +244,7 @@ function TaskRow({
 		.join(" · ");
 	const rowLabel = [title, !solo && project.name, subtitle].filter(Boolean).join(" · ");
 	const action = t(
-		!item.canAct
+		!canAct
 			? "attention.view"
 			: category === "questions"
 				? "attention.answer"
@@ -282,7 +285,7 @@ function TaskRow({
 			) : (
 				<div className={classes.body}>{content}</div>
 			)}
-			{item.canvas && item.canAct && owner ? (
+			{item.canvas && canAct && owner ? (
 				<CanvasRequestButton
 					canvas={item.canvas}
 					conversationId={item.narratorId}

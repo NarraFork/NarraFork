@@ -371,15 +371,46 @@ test("an unconfirmed or changed login cannot reuse global tasks, history, or an 
 	const list = spyOn(api, "getHumanAttention").mockRejectedValue(new Error("offline"));
 	history.mockRejectedValue(new Error("offline"));
 	const before = list.mock.calls.length;
+	// A cached profile is not evidence of the new credential, even if /auth/me fails.
+	qc.setQueryData(["auth", "me"], { id: "owner", username: "old account" });
+	let rejectMe!: (error: Error) => void;
+	const me = track(
+		spyOn(api, "me")
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectMe = reject;
+					}),
+			)
+			.mockImplementationOnce(async () => {
+				confirmAuthUser(setToken("new-login"), "other");
+				return { id: "other" };
+			}),
+	);
 	await act(async () => {
 		setToken("new-login");
 	});
+	await settle();
 	expect(
 		document.querySelector("[data-attention-round], [data-attention-id], [data-question-group]"),
 	).toBeNull();
 	expect(list).toHaveBeenCalledTimes(before);
-	await act(async () => confirmAuthUser(setToken("new-login"), "other"));
+	expect(document.body.textContent).toContain(navEn.attention.verifyingAccount);
+	await act(async () => rejectMe(new ApiError("private error", 404)));
 	await settle();
+	expect(list).toHaveBeenCalledTimes(before);
+	expect(document.body.textContent).toContain(navEn.attention.accountError);
+	for (const text of [
+		"old account",
+		"private error",
+		"private command",
+		"Private history",
+		task.summary,
+	])
+		expect(document.body.textContent).not.toContain(text);
+	await click(navEn.notificationRetry);
+	expect(me).toHaveBeenCalledTimes(2);
+	expect(document.body.textContent).not.toContain(navEn.attention.accountError);
 	expect(document.body.textContent).toContain(narratorEn.humanAttentionLoadError);
 	expect(document.body.textContent).not.toContain(task.summary);
 	expect(document.body.textContent).not.toContain("private command");
@@ -756,6 +787,13 @@ describe("canvas decisions", () => {
 		blocking: false,
 		canvas,
 	});
+	const unavailable: HumanAttentionItem = {
+		...decision,
+		canvas: undefined,
+		canvasUnavailable: true,
+		summary: "",
+		canAct: false,
+	};
 	const destination = {
 		to: "/narrators/$narratorId",
 		params: { narratorId: decision.narratorId },
@@ -789,6 +827,68 @@ describe("canvas decisions", () => {
 		expect(router.navigate).toHaveBeenCalledWith(destination);
 		expect(close).toHaveBeenCalledTimes(3);
 		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+	});
+
+	test("an unavailable canvas stays in the inbox without exposing or loading its source", async () => {
+		listPage.items.push(decision);
+		await openDrawer();
+		expect(row(decision.id).textContent).toContain(decision.summary);
+		listPage = { items: [unavailable], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		await click(navEn.attention.view, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(
+			document.querySelector("[data-handle-canvas],[data-request-card],iframe,form"),
+		).toBeNull();
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		await click(narratorEn.humanAttentionOpenSession, row(decision.id));
+		expect(router.navigate).toHaveBeenCalledWith({
+			to: "/narrators/$narratorId",
+			params: { narratorId: "owner" },
+			hash: "msg-decision-message",
+			state: { taskJumpId: expect.any(String) },
+		});
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(row(decision.id).textContent).not.toContain(navEn.attention.canvasUnavailableHint);
+		expect(router.navigate).toHaveBeenCalledTimes(1);
+	});
+
+	test("an unavailable detail takes precedence over a stale inline form projection", async () => {
+		listPage.items.push({ ...decision, canvas: undefined });
+		details.set(decision.id, { item: unavailable });
+		await openProject();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		expect(document.querySelector("[data-handle-canvas],[data-request-card],iframe")).toBeNull();
+		details.set(decision.id, { item: decision });
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
+	});
+
+	test("the composer retains only its own unavailable requests and retries without a form", async () => {
+		listPage.items.push(
+			unavailable,
+			{ ...unavailable, id: "question:other", narratorId: "other" },
+			{ ...unavailable, id: "question:readonly", canvasUnavailable: undefined },
+		);
+		await render(<SessionQuestionInbox narratorId="owner" mobile />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(entry.querySelector("[aria-haspopup], [data-handle-canvas]")).toBeNull();
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, entry);
+		expect(entry.textContent).toContain(navEn.attention.handleCanvas);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(router.navigate).not.toHaveBeenCalled();
 	});
 
 	test("an incomplete assignment cannot silently open an unbound canvas", async () => {

@@ -5,6 +5,7 @@ import { IconCheck } from "@tabler/icons-react";
 import { useRouter } from "@tanstack/react-router";
 import { lazy, type RefObject, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useAttentionAuth } from "../../hooks/useHumanAttention";
 import { useHasKnowledgeReviewNotices } from "../../hooks/useKnowledge";
 import { navigateToChatRoom } from "../chat/chat-room-navigation";
@@ -33,6 +34,26 @@ export interface NotificationBodyProps extends NotificationCenterDrawerProps {
 	backRef: RefObject<(() => void) | null>;
 	tools: HTMLDivElement | null;
 	tab: NotificationCenterTab;
+}
+
+/** The profile cache can belong to a previous login. Only use the query for status and retry. */
+function AttentionAuthStatus() {
+	const { t } = useTranslation("nav");
+	const me = useCurrentUser();
+	if (me.isFetching)
+		return (
+			<Text role="status" size="sm">
+				{t("attention.verifyingAccount")}
+			</Text>
+		);
+	return (
+		<Group gap="xs" role="alert">
+			<Text size="sm">{t("attention.accountError")}</Text>
+			<Button variant="default" size="compact-sm" onClick={() => void me.refetch()}>
+				{t("notificationRetry")}
+			</Button>
+		</Group>
+	);
 }
 
 export function NotificationCenterDrawerBody({
@@ -86,6 +107,14 @@ export function NotificationCenterDrawerBody({
 				</Alert>
 			)}
 			<Tabs.Panel value="attention" keepMounted>
+				{opened &&
+					tab === "attention" &&
+					!auth.userId &&
+					(auth.hasToken ? (
+						<AttentionAuthStatus />
+					) : (
+						<Text size="sm">{t("attention.signIn")}</Text>
+					))}
 				<Suspense fallback={<Loader size="sm" />}>
 					{opened && visitedAttention && auth.userId && (
 						<AttentionInbox

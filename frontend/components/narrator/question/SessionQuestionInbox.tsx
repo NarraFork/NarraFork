@@ -68,13 +68,16 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 	const items = rejected
 		? []
 		: loadedHumanAttentionItems(query.data?.pages).filter(
-				(item) => item.narratorId === narratorId && item.source === "question" && item.canAct,
+				(item) =>
+					item.narratorId === narratorId &&
+					item.source === "question" &&
+					(item.canAct || item.canvasUnavailable),
 			);
 	const first = items[0];
 	// A new question should be visible even if the previous batch was collapsed.
 	const expanded = !hidden || items.some((item) => !hidden.has(item.id));
 	// Never replace a form under the user's fingers when a push reorders or removes rows.
-	const forms = items.filter((item) => !item.canvas);
+	const forms = items.filter((item) => !item.canvas && !item.canvasUnavailable);
 	const current = forms.find((item) => item.id === selection?.id);
 	const card = current ?? selection?.pendingForm;
 	const opened = !!card || !!selection?.answeredElsewhere;
@@ -87,7 +90,9 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 	const title = t("asyncQuestionState_open");
 	const count = `${items.length}${query.hasNextPage ? "+" : ""}`;
 	const label = (item: HumanAttentionItem) =>
-		item.summary || t("humanAttentionKind.async_question");
+		item.canvasUnavailable
+			? nav("attention.canvasUnavailable")
+			: item.summary || t("humanAttentionKind.async_question");
 	const load = !denied && (query.hasNextPage || query.isError) && (
 		<Button
 			size="compact-xs"
@@ -103,7 +108,17 @@ function SessionQuestions({ narratorId, mobile }: Props) {
 	);
 	if (!first && !opened && !load) return null;
 	const action = (item: HumanAttentionItem) =>
-		item.canvas ? (
+		item.canvasUnavailable ? (
+			<Button
+				key={item.id}
+				size="xs"
+				variant="default"
+				loading={query.isFetching}
+				onClick={() => void query.refetch()}
+			>
+				{nav("notificationRetry")}
+			</Button>
+		) : item.canvas ? (
 			<CanvasRequestButton
 				key={item.id}
 				canvas={item.canvas}

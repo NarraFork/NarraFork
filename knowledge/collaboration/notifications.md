@@ -59,7 +59,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: a70fcc98902acf2d60d5acaa71688b3c7af46ab9
+verified_at: 1aa1a0cc0c648c3432317eab76495b4d01786238
 ---
 # 通知与注意力
 
@@ -77,8 +77,9 @@ verified_at: a70fcc98902acf2d60d5acaa71688b3c7af46ab9
 - 侧栏 `NavTopSection` 的「任务中心」直达 `NotificationBell` 同一抽屉的任务页；铃铛有待办或待办查询失败时也打开任务页，否则打开「动态」。仪表盘与铃铛共用 `useHumanAttention` 摘要缓存和监听，按来源 ID 去重；读动态、打开画布和收起入口都不是决定。单卡处理后按查询键前缀刷新待处理、问题历史和相关会话的分页摘要，不依赖 WS 回声。
 - 输入框上方 `SessionQuestionInbox` 默认展开当前会话可操作的待答，可收起，新问题到达再次展开。`getHumanAttention({narratorId})` 用 `session_questions` 游标在同一路由单独分页，先确认可操作，再按会话、open 状态、指派和可见性限定 SQL，含已被等待的异步问题，不通过遍历全局收件箱寻找。普通问题手动打开单卡回答，不抢输入焦点；缓存按会话、账号和登录代次区分。
 - `AttentionInbox.tsx` 自动续至 4 页，之后按批续取（空页仍可能有游标）；未读完标 `+`。`AttentionProjectList` 优先展示可操作、阻塞的任务；单项直接显示任务与操作，多项才显示可折叠的项目头和逐项处理入口。顶栏按需展开搜索与筛选，只覆盖已加载的摘要。「待 Agent 回应」与问题历史另行按需分页。主项目按 `narratorProjectIdColumn` 和 `projectReadableWhere` 解析，大纲提问、变更评审按可见来源会话批量补同样的主项目，不改变大纲操作权限。无项目、无项目读权、来源会话隐藏或汇总多会话的汇报归入「其他会话」。团队协调者还要通过团队项目写门禁才可操作。问题摘要只取首个短标题，不读完整表单。
-- 全局任务、问题历史和详情与会话待答一样按账号和登录代次分键，切号卸载旧轮次。详情预取与表单布局夹具共用 `asyncQuestionDetailKey`，前缀仍可跨代次失效；补充草稿按账号隔离。滚动后展开搜索或筛选会回到列表顶部并聚焦，Esc 退出并归还焦点。
+- 全局任务、问题历史和详情与会话待答一样按账号和登录代次分键，切号卸载旧轮次。`NotificationCenterDrawer` 仅在 `useAttentionAuth` 确认 `userId` 后挂载待办。验证期间只用 `useCurrentUser()` 显示进度和失败重试，不把缓存资料当作身份证明，也不展示服务器错误原文。详情预取与表单布局夹具共用 `asyncQuestionDetailKey`，前缀仍可跨代次失效；补充草稿按账号隔离。滚动后展开搜索或筛选会回到列表顶部并聚焦，Esc 退出并归还焦点。
 - 任务标题打开 `item.narratorId` 对应会话，有 `messageId` 时跳到 `#msg-…`；`state.taskJumpId` 让重复点击同一消息也能重新定位。隐藏来源不提供跳转。画布待答仍是同一个 `question:<id>`，投影带 `canvas` 引用而不是另一张表单；服务端核对指派、来源可操作、未归档未删除和同一会话树。列表、单卡、输入区和受保护请求卡共用 `CanvasRequestButton`，以 **提问会话** 为 `conversationId`，成对传递 `requestId` 和 `assignmentVersion`，创建者可以是子代理。远程版只给提示。打开或关闭画布不算提交。
+- `canvasUnavailable: true` 表示仍指派给当前用户的画布待答，`canAct: false`、摘要为空且无 `canvas`。任务列表和会话输入区保留只读提示与计数，不把它当作内联表单或显示原画布信息。任务标题与详情仍能回提问会话；重试只重读待办，恢复可操作投影后才提供画布入口。会话入口不因此放开其他只读问题。
 - `attention-round.ts` 固定本轮项目与事项 ID 顺序，实际卡片只用仍可见的最新投影，按需读取受保护的详情。点明细跳选后向后再绕回；前一条已提交的只看回执。「稍后处理」只改变本轮位置，不调用延后提问、拒绝或标记已读接口。逐张处理时，普通问答的委托、忽略与「让助手先继续」收进更多操作；表单「不回答并结束」是正式决定，回看与已答分开。提交失败保留草稿并只显示一条提示，刷新只用于重读。只有原决策端点成功才自动前进；其他人处理、失权不算本人完成。通知抽屉 Esc 和手机返回先回项目列表。会话自身的入口仍按当前会话分组。
 - 外部提醒（`notification-service.ts:handleAttention`）：叙述者 `done` 或 `waiting_permission` 时触发（`error` 不发）。收件人按会话类型分两支，之后按用户偏好（`notifyOnDone/Waiting`、钉钉/飞书开关与 webhook）分别投递：
   - 非团队会话：[最近标签页](recent-tabs.md)里有该叙述者的用户（`getRecentTabUserIdsForNarrator`），再去掉已无读权限的人（撤权后不得继续送达）。
