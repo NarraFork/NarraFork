@@ -30,6 +30,7 @@ import {
 	gitTargetKey,
 	type GitWorkspace,
 } from "../lib/api/git";
+import { gitWorkspaceDenialOf } from "../lib/git-workspace-denial";
 import {
 	gitFactKey,
 	gitSnapshotKey,
@@ -688,6 +689,14 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 	const unavailableFailure =
 		(query.isError && [401, 404].includes((query.error as ApiError)?.status)) ||
 		(summary.isError && [401, 404].includes((summary.error as ApiError)?.status));
+	// Why the server refused management, when it named a cause; the refusal itself is
+	// `accessDenied` below. Both channels are read because the summary probe answers 200 with a
+	// placeholder workspace while the authoritative probe answers 403.
+	const accessDenial =
+		gitWorkspaceDenialOf(query.error) ??
+		query.data?.denial ??
+		gitWorkspaceDenialOf(summary.error) ??
+		summaryWorkspace?.denial;
 	// The refusal below is applied in a passive effect, which can run after a newer probe has
 	// already granted access (e.g. a retry resolving before the effect of the refused render).
 	// Remember which grant this render observed so a stale refusal cannot re-block a newer grant.
@@ -742,9 +751,11 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 	useGitWorkspaceSubscription(resolvedTarget, "summary");
 	const authorizationState = resolvedTarget
 		? subscriptions.getState(resolvedTarget)
-		: query.isError || unavailableFailure
-			? "refresh_required"
-			: "waiting";
+		: accessFailure
+			? "denied"
+			: query.isError || unavailableFailure
+				? "refresh_required"
+				: "waiting";
 	const suspended =
 		scrubbed ||
 		(!!narratorId &&
@@ -783,6 +794,8 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 		 * rendering an empty or generic state.
 		 */
 		accessDenied: accessFailure || denied,
+		/** The named cause of a refusal, when the server sent one. */
+		accessDenial,
 		authorizationState,
 		refreshAuthorization: () => {
 			if (

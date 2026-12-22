@@ -1098,6 +1098,23 @@ describe("GitPanel", () => {
 		});
 	}
 
+	test("a named directory-rule refusal names the rule that blocks the workspace", async () => {
+		const rulePath = "/repo/app/web/src/main/resources";
+		const { container, queryClient } = await renderNarratorWorkspace(
+			readyWorkspace({
+				state: "access_denied",
+				workspaceKey: null,
+				rootPath: null,
+				capabilities: { read: false, write: false },
+				denial: { code: "directory_rule", rulePath },
+			}),
+		);
+		expect(container.textContent).toContain(
+			i18n.t("git:workspace.denial.directory_rule_path", { path: rulePath }),
+		);
+		queryClient.clear();
+	});
+
 	test("read-only workspace keeps status and diff but disables write actions", async () => {
 		const { container, queryClient, calls } = await renderNarratorWorkspace(
 			readyWorkspace({ capabilities: { read: true, write: false } }),

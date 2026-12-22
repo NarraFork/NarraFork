@@ -8,6 +8,18 @@ export type GitWorkspaceState =
 	| "device_offline"
 	| "unsupported";
 
+/**
+ * A refusal the server can name, so a client need not guess why management is blocked.
+ *
+ * `code` selects the explanation the UI shows. `rulePath` is present only when the caller may
+ * see it (the rule lives inside the working tree, so it is withheld exactly like the path of a
+ * working tree this caller must not learn).
+ */
+export interface GitWorkspaceDenial {
+	code: "directory_rule";
+	rulePath?: string;
+}
+
 export interface GitWorkspace {
 	workspaceKey: string | null;
 	repositoryKey: string | null;
@@ -19,6 +31,7 @@ export interface GitWorkspace {
 	branch?: string | null;
 	capabilities: { read: boolean; write: boolean };
 	reason?: string;
+	denial?: GitWorkspaceDenial;
 	narratorId?: string;
 	projectId?: string;
 }

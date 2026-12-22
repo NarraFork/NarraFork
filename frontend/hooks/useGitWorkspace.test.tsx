@@ -333,6 +333,41 @@ describe("non-blocking Git summaries and operation authority", () => {
 			expect(latest.displayCounts).toBeUndefined();
 		},
 	);
+	test("a 403 refusal is a denial rather than a refreshable state, and keeps the named cause", async () => {
+		detail("narrator", 3, "ready");
+		spyOn(api, "getGitWorkspace").mockRejectedValue(
+			new ApiError("Git workspace access denied", 403, {
+				error: "Git workspace access denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial: { code: "directory_rule", rulePath: "/repo/app/web" } },
+			}),
+		);
+		await mount();
+		expect(latest.accessDenied).toBe(true);
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual({ code: "directory_rule", rulePath: "/repo/app/web" });
+		expect(latest.data).toBeUndefined();
+	});
+	test("a named refusal without a path still reports the denial, without inventing one", async () => {
+		detail("narrator", 3, "ready");
+		spyOn(api, "getGitWorkspace").mockRejectedValue(
+			new ApiError("Git workspace access denied", 403, {
+				error: "Git workspace access denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial: { code: "directory_rule" } },
+			}),
+		);
+		await mount();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual({ code: "directory_rule" });
+	});
+	test("a 403 without a named cause reports no refusal reason", async () => {
+		detail("narrator", 3, "ready");
+		spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", 403));
+		await mount();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toBeUndefined();
+	});
 	test.each(["GIT_COMMIT_NOT_FOUND", "GIT_COMMIT_FILE_NOT_FOUND"])(
 		"preview %s preserves authorized workspace facts",
 		async (code) => {

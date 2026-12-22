@@ -4,7 +4,7 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Root } from "react-dom/client";
 import type { GitLineStats } from "../../../../shared/git-line-stats";
-import type { GitWorkspace } from "../../../../shared/git-workspace";
+import type { GitWorkspace, GitWorkspaceDenial } from "../../../../shared/git-workspace";
 
 const keys = ["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"] as const;
 const originals = keys.map(
@@ -23,6 +23,7 @@ let gitWorkspace: {
 	isPending?: boolean;
 	isError?: boolean;
 	authorizationState?: string;
+	accessDenial?: GitWorkspaceDenial;
 } = {};
 let createAvailability: boolean | undefined;
 let gitStatus:
@@ -132,6 +133,21 @@ afterAll(() => {
 		else Reflect.deleteProperty(globalThis, key);
 	}
 });
+test("a refused workspace is shown as a denial without a retry control", async () => {
+	gitWorkspace = {
+		isError: true,
+		authorizationState: "denied",
+		accessDenial: { code: "directory_rule", rulePath: "/repo/app/web" },
+	};
+	await act(async () => {
+		root.render(<NarratorGitBar narratorId="n" onOpenGitPanel={() => {}} />);
+		await flush();
+	});
+	expect(container.textContent).toContain("workspace.access_denied");
+	expect(container.textContent).not.toContain("workspace.retry");
+	expect(container.querySelector('[aria-label="workspace.retry"]')).toBeNull();
+});
+
 test("cold and cached non-Git use the same fixed cwd slot without Git activation", async () => {
 	gitWorkspace = { isPending: true };
 	await act(async () => {

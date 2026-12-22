@@ -651,7 +651,10 @@ export function GitDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams
 			detachKind="git"
 		>
 			<LazyPanelBoundary>
-				<GitPanel narratorId={narratorId} />
+				<GitPanel
+					narratorId={narratorId}
+					onOpenRules={dock ? () => dock.openToolPanel("details") : undefined}
+				/>
 			</LazyPanelBoundary>
 		</ToolPanelShell>
 	);

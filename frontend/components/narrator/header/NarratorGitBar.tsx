@@ -5,6 +5,7 @@ import {
 	useGitWorkspace,
 } from "@frontend/hooks/useGit";
 import { useWorkspaceContext } from "@frontend/hooks/useWorkspaceContext";
+import { gitWorkspaceDenialMessage } from "@frontend/lib/git-workspace-denial";
 import { ActionIcon, Badge, Group, Skeleton, Text, Tooltip } from "@mantine/core";
 import { IconFolder, IconGitBranch, IconRefresh } from "@tabler/icons-react";
 import { useEffect } from "react";
@@ -88,23 +89,32 @@ export function NarratorGitBar({
 				{workspace.isPending && !workspace.data ? (
 					<Skeleton height={12} width={140} radius="sm" />
 				) : (
-					<Text
-						size="xs"
-						c="dimmed"
-						ff="monospace"
-						truncate
-						title={
-							executionContext ? `${executionContext.deviceId}: ${executionContext.cwd}` : undefined
-						}
+					<Tooltip
+						label={gitWorkspaceDenialMessage(t, workspace.accessDenial) ?? ""}
+						disabled={!workspace.accessDenial}
+						multiline
+						w={340}
 					>
-						{workspaceState === "not_git"
-							? executionContext?.cwd
-							: workspaceState === "ready"
-								? status.data?.branch || workspace.data?.branch || t("workspace.ready")
-								: t(
-										`workspace.${authorizationLabel ?? (workspace.isError ? "error" : (workspaceState ?? "error"))}`,
-									)}
-					</Text>
+						<Text
+							size="xs"
+							c="dimmed"
+							ff="monospace"
+							truncate
+							title={
+								executionContext
+									? `${executionContext.deviceId}: ${executionContext.cwd}`
+									: undefined
+							}
+						>
+							{workspaceState === "not_git"
+								? executionContext?.cwd
+								: workspaceState === "ready"
+									? status.data?.branch || workspace.data?.branch || t("workspace.ready")
+									: t(
+											`workspace.${authorizationLabel ?? (workspace.isError ? "error" : (workspaceState ?? "error"))}`,
+										)}
+						</Text>
+					</Tooltip>
 				)}
 			</Group>
 			{counts && (

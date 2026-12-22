@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Group, Loader, Stack } from "@mantine/core";
+import { Alert, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
@@ -12,18 +12,32 @@ import {
 } from "../../hooks/useGit";
 import { describeApiError } from "../../lib/api-error";
 import { gitTargetKey } from "../../lib/api/git";
+import { gitWorkspaceDenialMessage } from "../../lib/git-workspace-denial";
 import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
 import { GitBranchBar } from "./GitBranchBar";
 import { GitChangesTab } from "./GitChangesTab";
 import { GitCommitGraph } from "./GitCommitGraph";
 
 /** Every narrator host resolves its own workspace capability. */
-export function GitPanel({ narratorId }: { narratorId?: string }) {
-	if (narratorId) return <NarratorGitPanel narratorId={narratorId} />;
+export function GitPanel({
+	narratorId,
+	onOpenRules,
+}: {
+	narratorId?: string;
+	/** Shows the way to the narrator's permission rules; absent where no rules host exists. */
+	onOpenRules?: () => void;
+}) {
+	if (narratorId) return <NarratorGitPanel narratorId={narratorId} onOpenRules={onOpenRules} />;
 	return null;
 }
 
-function NarratorGitPanel({ narratorId }: { narratorId: string }) {
+function NarratorGitPanel({
+	narratorId,
+	onOpenRules,
+}: {
+	narratorId: string;
+	onOpenRules?: () => void;
+}) {
 	const { t } = useTranslation(["git", "errors"]);
 	const qc = useQueryClient();
 	const workspaceQuery = useGitWorkspace(narratorId);
@@ -49,6 +63,8 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 	const state = subscriptionTarget ? subscriptions.getState(subscriptionTarget) : "waiting";
 	const suspended = !!subscriptionTarget && !subscriptions.canRead(subscriptionTarget);
 	const described = describeApiError(workspaceQuery.error, t);
+	const accessDenied = workspaceQuery.accessDenied || state === "denied";
+	const denialMessage = gitWorkspaceDenialMessage(t, workspaceQuery.accessDenial);
 
 	// A refusal withholds `data` and may drop the query entirely; explain it rather than spin or
 	// render nothing. No workspace facts are shown, only the refusal and a retry.
@@ -77,7 +93,7 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 						color="yellow"
 						title={t(
 							`workspace.${
-								workspaceQuery.accessDenied || state === "denied"
+								accessDenied
 									? "access_denied"
 									: suspended
 										? state === "refresh_required"
@@ -91,13 +107,31 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 							}`,
 						)}
 					>
-						{workspaceQuery.accessDenied || suspended
-							? null
-							: workspaceQuery.error
-								? described.status === 503 && !described.localized
-									? t("workspace.refresh_required")
-									: described.message
-								: workspace?.reason}
+						{accessDenied ? (
+							denialMessage ? (
+								<Stack gap="xs">
+									<Text size="sm">{denialMessage}</Text>
+									{onOpenRules && (
+										<Button
+											size="compact-xs"
+											variant="light"
+											style={{ alignSelf: "flex-start" }}
+											onClick={onOpenRules}
+										>
+											{t("workspace.openRules")}
+										</Button>
+									)}
+								</Stack>
+							) : null
+						) : suspended ? null : workspaceQuery.error ? (
+							described.status === 503 && !described.localized ? (
+								t("workspace.refresh_required")
+							) : (
+								described.message
+							)
+						) : (
+							workspace?.reason
+						)}
 					</Alert>
 				</Stack>
 			) : (

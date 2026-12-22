@@ -1,6 +1,16 @@
 import type { CompiledExecutionPolicy } from "./execution-policy/compiler";
 import type { ExecutionTargetContext } from "./execution-policy/types";
 
+/**
+ * Verdict for a whole-tree Git operation.
+ *
+ * `deny` names the directory rule that refused when a blacklist rule is responsible, so a
+ * caller can tell the user which rule keeps the whole tree unmanageable instead of only that
+ * something refused it.
+ */
+export type GitPathPolicyVerdict =
+	{ decision: "allow" } | { decision: "subtree" } | { decision: "deny"; rulePath?: string };
+
 /** A whole-tree operation cannot skip forbidden descendants or widen a subtree grant. */
 export function gitPathPolicyAllows(
 	policy: CompiledExecutionPolicy,
@@ -8,7 +18,7 @@ export function gitPathPolicyAllows(
 	root: string,
 	need: "read" | "write",
 ): boolean {
-	return gitPathPolicyDecision(policy, context, root, need) === "allow";
+	return gitPathPolicyDecision(policy, context, root, need).decision === "allow";
 }
 
 /** Only a single-worktree retirement may distinguish a subtree grant from a hard denial. */
@@ -17,19 +27,17 @@ export function gitPathPolicyDecision(
 	context: ExecutionTargetContext,
 	root: string,
 	need: "read" | "write",
-): "allow" | "deny" | "subtree" {
+): GitPathPolicyVerdict {
 	const paths = context.paths;
-	if (
-		policy.directoryBlacklist.some(
-			(rule) =>
-				rule.enabled &&
-				(rule.denyLevel === "denyAll" || need === "write") &&
-				(paths.contains(root, rule.path) || paths.contains(rule.path, root)),
-		)
-	)
-		return "deny";
+	const blocking = policy.directoryBlacklist.find(
+		(rule) =>
+			rule.enabled &&
+			(rule.denyLevel === "denyAll" || need === "write") &&
+			(paths.contains(root, rule.path) || paths.contains(rule.path, root)),
+	);
+	if (blocking) return { decision: "deny", rulePath: blocking.path };
 	const decision = policy.evaluatePath({ path: root, operation: need });
-	if (decision.decision === "deny") return "deny";
+	if (decision.decision === "deny") return { decision: "deny" };
 	// An explicit narrower grant is not permission to manage its containing repository.
 	// Only rules strictly INSIDE root count: a whitelist only ever grants, so an ancestor
 	// (or identical) rule with a lower access level — e.g. a readOnly grant on the parent
@@ -37,5 +45,5 @@ export function gitPathPolicyDecision(
 	const scoped = policy.directoryWhitelist.some(
 		(rule) => paths.contains(root, rule.path) && !paths.equals(root, rule.path),
 	);
-	return scoped && decision.decision !== "allow" ? "subtree" : "allow";
+	return scoped && decision.decision !== "allow" ? { decision: "subtree" } : { decision: "allow" };
 }

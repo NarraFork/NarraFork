@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import type { GitWorkspaceDenial } from "@shared/git-workspace";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { db } from "../db";
@@ -26,10 +27,23 @@ import { resolveOAuthDeviceRuntimeAuthorization } from "./oauth-device-runtime-p
 import { resolveOAuthNarratorRuntimePolicy } from "./oauth-narrator-runtime-policy";
 import { hasProjectAccess, loadProjectForAccess } from "./project-acl";
 
-const denied = () =>
-	new AppError("Git workspace access denied", 403, "GIT_WORKSPACE_ACCESS_DENIED");
+const denied = (details?: { denial?: GitWorkspaceDenial }) =>
+	new AppError(
+		"Git workspace access denied",
+		403,
+		"GIT_WORKSPACE_ACCESS_DENIED",
+		undefined,
+		details?.denial ? details : undefined,
+	);
 
-function redactDeniedTarget(target: GitWorkspaceTarget): void {
+/** The named refusal carried by a 403 body, for callers that only hold the error. */
+export function gitWorkspaceDenialIn(error: unknown): GitWorkspaceDenial | undefined {
+	if (!(error instanceof AppError)) return undefined;
+	const details = error.details as { denial?: GitWorkspaceDenial } | undefined;
+	return details?.denial?.code === "directory_rule" ? details.denial : undefined;
+}
+
+function redactDeniedTarget(target: GitWorkspaceTarget, denial?: GitWorkspaceDenial): void {
 	const { workspace } = target;
 	workspace.state = "access_denied";
 	workspace.reason = "Current permissions do not allow management of the Git working tree";
@@ -43,6 +57,8 @@ function redactDeniedTarget(target: GitWorkspaceTarget): void {
 	delete target.repositoryPath;
 	delete target.worktreeListOnly;
 	delete workspace.branch;
+	if (denial) workspace.denial = denial;
+	else delete workspace.denial;
 }
 
 async function requireSafeLocalGitPath(target: GitWorkspaceTarget, path: string): Promise<void> {
@@ -258,6 +274,8 @@ async function authorizeGitTargetWithinBudget(
 	const signal = budget.signal;
 	let canWrite = true;
 	let removalOnlyPath: string | undefined;
+	// Why a read of the working tree was refused, kept for the refusal built below.
+	let readDenial: GitWorkspaceDenial | undefined;
 	// A narrower grant can authorize discovery for that one retirement, never the
 	// repository metadata path or a blacklisted tree. Recheck on the discovered root.
 	function checkoutAllows(
@@ -266,8 +284,13 @@ async function authorizeGitTargetWithinBudget(
 		root: string,
 		operation: "read" | "write",
 	) {
-		const decision = gitPathPolicyDecision(compiled, context, root, operation);
-		if (decision !== "subtree") return decision === "allow";
+		const verdict = gitPathPolicyDecision(compiled, context, root, operation);
+		if (verdict.decision === "deny") {
+			if (operation === "read" && verdict.rulePath)
+				readDenial = { code: "directory_rule", rulePath: verdict.rulePath };
+			return false;
+		}
+		if (verdict.decision === "allow") return true;
 		if (!removalPath || !hasRemovalGrant(compiled, context, root, removalPath)) return false;
 		removalOnlyPath = removalPath;
 		return true;
@@ -287,6 +310,19 @@ async function authorizeGitTargetWithinBudget(
 	);
 	if (signal.aborted) throw catalogError("GIT_REQUEST_CANCELLED");
 	canWrite = await canWriteNarrator(narrator, principal, budget.readOptions());
+	// The rule that keeps a whole tree unmanageable sits inside that tree, so its path is
+	// disclosed only to a caller who already has the run of it: its owner or an administrator.
+	// Everyone else learns the reason without a path, exactly as `redactDeniedTarget` withholds
+	// the tree's own path from them.
+	const denialDetails = () =>
+		readDenial
+			? {
+					denial:
+						principal.isAdmin || narrator.ownerUserId === principal.userId
+							? readDenial
+							: { code: readDenial.code },
+				}
+			: undefined;
 	policy = await resolveOAuthNarratorRuntimePolicy(
 		source.narratorId,
 		undefined,
@@ -374,7 +410,7 @@ async function authorizeGitTargetWithinBudget(
 				budget.readOptions(),
 			);
 			const { policy: compiled, context } = narratorExecution;
-			if (!checkoutAllows(compiled, context, workspace.cwd, "read")) throw denied();
+			if (!checkoutAllows(compiled, context, workspace.cwd, "read")) throw denied(denialDetails());
 			canWrite &&= checkoutAllows(compiled, context, workspace.cwd, "write");
 			if (need === "write" && !canWrite) throw denied();
 		},
@@ -408,7 +444,7 @@ async function authorizeGitTargetWithinBudget(
 		const context = narratorExecution.context;
 		const compiled = narratorExecution.policy;
 		if (!context || !compiled) throw denied();
-		if (!checkoutAllows(compiled, context, root, "read")) throw denied();
+		if (!checkoutAllows(compiled, context, root, "read")) throw denied(denialDetails());
 		canWrite &&= checkoutAllows(compiled, context, root, "write");
 		if (target.repositoryPath) {
 			if (!gitPathPolicyAllows(compiled, context, target.repositoryPath, "read")) throw denied();
@@ -443,7 +479,7 @@ async function authorizeGitTargetWithinBudget(
 		};
 	} catch (error) {
 		if (!(error instanceof AppError) || error.statusCode !== 403) throw error;
-		redactDeniedTarget(target);
+		redactDeniedTarget(target, gitWorkspaceDenialIn(error));
 	} finally {
 		const elapsedMs = Math.round(performance.now() - scan.started);
 		if (elapsedMs >= 1000)

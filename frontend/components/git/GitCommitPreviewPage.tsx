@@ -14,6 +14,7 @@ import {
 	type CommitPreviewPageMode,
 	type CommitPreviewSearch,
 } from "../../lib/git-commit-preview-navigation";
+import { gitWorkspaceDenialMessage, gitWorkspaceDenialOf } from "../../lib/git-workspace-denial";
 import { GitCommitPreview } from "./GitCommitPreview";
 
 type Props = {
@@ -77,7 +78,8 @@ function PreviewFailure({ error, retry }: { error: unknown; retry: () => void })
 	let message = t("workspace.error");
 	if (unsupported) message = t("commitPreview.unsupported");
 	else if (failure?.status === 401 || failure?.status === 403)
-		message = t("workspace.access_denied");
+		message =
+			gitWorkspaceDenialMessage(t, gitWorkspaceDenialOf(error)) ?? t("workspace.access_denied");
 	else if (failure?.status === 404)
 		message = t("commitPreview.page.notFound", {
 			defaultValue: "The commit or its workspace no longer exists, or is not accessible.",

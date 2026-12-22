@@ -114,6 +114,7 @@ function app(user = owner) {
 				JSON.stringify({
 					error: error.message,
 					code: error instanceof AppError ? error.code : "TEST_ERROR",
+					...(error instanceof AppError && error.details ? { details: error.details } : {}),
 				}),
 				{
 					status: error instanceof AppError ? error.statusCode : 500,
@@ -948,6 +949,34 @@ describe("Git workspace discovery", () => {
 		const bare = join(root, "bare");
 		await git(root, "init", "--bare", bare);
 		expect((await probeLocalGitWorkspace(bare)).state).toBe("unsupported");
+	});
+	test("a denyAll directory rule inside the worktree names itself in the refusal", async () => {
+		const rulePath = join(repo, "app", "web", "src", "main", "resources");
+		await mkdir(rulePath, { recursive: true });
+		const id = await newNarrator(repo);
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: rulePath,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		const refused = await request("workspace", undefined, id);
+		expect(refused.status).toBe(403);
+		expect((await refused.json()).details).toEqual({
+			denial: { code: "directory_rule", rulePath },
+		});
+		// A reader who may not see the working tree's path learns the reason without it.
+		await db.update(narrators).set({ visibility: "public" }).where(eq(narrators.id, id));
+		const denied = await getNarratorGitSummary(
+			id,
+			0,
+			{ userId: generateId(), isAdmin: false },
+			new AbortController().signal,
+		);
+		expect(denied?.workspace.state).toBe("access_denied");
+		expect(denied?.workspace.denial).toEqual({ code: "directory_rule" });
 	});
 });
 
