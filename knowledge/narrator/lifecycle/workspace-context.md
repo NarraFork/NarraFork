@@ -49,7 +49,7 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 - 独立会话：创建没传目录时，只在 `settings.paths.defaultProjectDir` 指向已存在目录时采用，否则返回 `required`，不创建目录（`standalone-narrator-cwd.ts`）。
 - 创建期目标：`execution-device-target.ts` 的 `resolveCreationDevice` 判定新会话可用的设备（可见、在线，`"local"` 视为本服务器）、`resolveRemoteCreationCwd` 校验远端目录（按设备 flavor 判绝对路径并在该设备上 stat）、`isSameDeviceDirectory` 按设备语法比较两个目录。HTTP 创建会话与定时任务共用这些函数，不要在调用方各写一份。
 - 切换流程 `transitionWorkspaceContext`（`workspace-context-transition.ts`）：先在锁外检查准入并读当前上下文、比对 `expectedRevision`（不符报 `WORKSPACE_CONTEXT_CONFLICT`，409）、`prepare`；再在 `admit` 内重查准入与修订，目标上下文与原来相同（`contextKey` 不变）则直接返回 `changed: false`；否则修订号加 1，CAS 提交（`commit`）后 `install`，最后 `publish`。`install` 失败不回滚 cwd，而是 `pause` 运行时并报 `WORKSPACE_CONTEXT_INSTALL_FAILED`（409）。
-- `useCachedWorkspaceScope` 给问卷、审批和会话待处理栏共用。同步观察缓存与切换标记，复用本地 `workspace_context_changed` 监听，不发 GET、不新增服务端订阅。第一次普通读取绑定先打开的编辑器，不丢选择或在途锁；设备、上下文键或修订号确认变化才分隔草稿，被拒绝的切换不影响。切换中返回 `null`，问卷和审批控件锁定，迟到回执再核对。切换请求和随后的读取都失败时，`retryWorkspaceRecovery` 按 2/5/10/30 秒间隔重读，直到读到上下文、收到更新事件或开始新的切换。标签页记住的作用域标记只用于恢复同次登录的草稿，不参与设备选取和鉴权。
+- `useCachedWorkspaceScope` 给问卷、审批和会话待处理栏共用。同步观察缓存与切换标记，复用本地 `workspace_context_changed` 监听，不发 GET、不新增服务端订阅。第一次普通读取绑定先打开的编辑器，不丢选择或在途锁；设备、上下文键或修订号确认变化才分隔草稿，被拒绝的切换不影响。切换开始时还没读到过上下文的编辑器除外：之后读到的上下文可能已是新工作区，旧草稿不归给它。切换中返回 `null`，问卷和审批控件锁定，迟到回执再核对。切换请求和随后的读取都失败时，`retryWorkspaceRecovery` 按 2/5/10/30 秒间隔重读，直到读到上下文、收到更新事件或开始新的切换。标签页记住的作用域标记只用于恢复同次登录的草稿，不参与设备选取和鉴权。
 
 ## 从哪读起
 - `server/routes/narrator-workspace-context.ts`：HTTP 入口与校验。

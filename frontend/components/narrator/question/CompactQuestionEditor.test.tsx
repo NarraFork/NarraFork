@@ -5,7 +5,7 @@ import { act, type ComponentProps } from "react";
 import type { Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import narrator from "../../../locales/zh-CN/narrator.json";
-import { enterOwnedByTarget } from "../interaction/enter-ownership";
+import { enterOwnedByTarget, keepEnterAfterSubmit } from "../interaction/enter-ownership";
 import type { Question } from "./ask-user-question-utils";
 import { repeatsPreviousStep } from "./compact-question-helpers";
 import { CompactQuestionEditor, isCompactQuestion } from "./CompactQuestionEditor";
@@ -34,6 +34,7 @@ const onCurrentId = mock<Props["onCurrentId"]>(() => {});
 const onCheckboxChange = mock<Props["onCheckboxChange"]>(() => {});
 
 beforeEach(async () => {
+	keepEnterAfterSubmit(0);
 	for (const fn of [setExpanded, onSubmit, onRadioChange, onCurrentId, onCheckboxChange])
 		fn.mockClear();
 	const { window } = parseHTML("<html><body><main></main></body></html>");

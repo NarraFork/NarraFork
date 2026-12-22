@@ -90,8 +90,11 @@ export function useCachedWorkspaceScope(narratorId: string) {
 			const stop = subscribeWorkspaceContext(qc, narratorId);
 			const remember = () => {
 				const scope = cachedWorkspaceScope(qc, narratorId);
-				// A switch may still be refused. Only another confirmed identity ends the binding.
-				if (scope !== null && isWorkspaceContextIdentity(query.state.data)) {
+				// A switch may still be refused, so it keeps a binding to a known identity. Without
+				// one, the context that arrives after it may be the new workspace: do not adopt it.
+				if (scope === null) {
+					if (firstBindings.get(query) === null) firstBindings.delete(query);
+				} else if (isWorkspaceContextIdentity(query.state.data)) {
 					const value = scope || `initial:${workspaceIdentity(query.state.data)}`;
 					if (value !== cachedBinding(narratorId))
 						writeSession("ui-flag", bindingKey(narratorId), value);
