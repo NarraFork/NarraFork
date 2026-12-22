@@ -320,6 +320,7 @@ test("the bar's answer and note stop at the length the server accepts", async ()
 	await render({
 		customInputs: { q1: "回答" },
 		notes: { q1: "补充" },
+		onNotes: () => {},
 		maxLength: 10_000,
 	});
 	for (const name of ["custom", "note"])
