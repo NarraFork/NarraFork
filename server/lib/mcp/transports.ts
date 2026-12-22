@@ -1,9 +1,12 @@
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { endpointFetch } from "../net/proxied-fetch";
 import { envWithAmbientProxy } from "../net/proxy-env";
+import { IS_WINDOWS } from "../platform";
 import type { McpServerConfig } from "../settings";
 import { createMcpOAuthProvider, noteMcpOAuthChallenge } from "./oauth";
 
@@ -19,6 +22,44 @@ export function createTransport(config: McpServerConfig, oauthKey = config.id): 
 		default:
 			throw new Error(`Unsupported MCP transport: ${config.transport}`);
 	}
+}
+
+function envValue(env: Record<string, string> | undefined, name: string): string | undefined {
+	if (!env) return undefined;
+	const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+	return key ? env[key] : undefined;
+}
+
+/**
+ * Windows：cross-spawn 7.1+ 会给裸命令名加引号，cmd 通过 PATH 找到 .cmd 时
+ * `%~dp0` 会解析成当前目录，导致 npx 等包装脚本立即失败；先按子进程 PATH 转成绝对路径。
+ */
+export function resolveStdioCommand(command: string, env?: Record<string, string>): string {
+	if (!IS_WINDOWS || /[\\/]/.test(command)) return command;
+	const searchPath = envValue(env, "PATH") ?? process.env.PATH;
+	if (!searchPath) return command;
+	const rawExtensions = envValue(env, "PATHEXT") ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD";
+	// cmd 对裸命令名先按 PATHEXT 找可执行包装脚本，无扩展名的同名文件（如 node 目录的 sh 脚本 npx）留到最后。
+	const extensions = [
+		...rawExtensions
+			.split(";")
+			.map((ext) => ext.trim())
+			.filter(Boolean),
+		"",
+	];
+	for (const rawDir of searchPath.split(";")) {
+		const dir = rawDir.trim().replace(/^"|"$/g, "");
+		if (!dir) continue;
+		for (const extension of extensions) {
+			const candidate = join(dir, `${command}${extension}`);
+			try {
+				if (statSync(candidate).isFile()) return candidate;
+			} catch {
+				// 候选不存在，继续查找下一个
+			}
+		}
+	}
+	return command;
 }
 
 function createStdioTransport(config: McpServerConfig): Transport {
@@ -40,7 +81,7 @@ function createStdioTransport(config: McpServerConfig): Transport {
 	}
 
 	const transport = new StdioClientTransport({
-		command: config.command,
+		command: resolveStdioCommand(config.command, env),
 		args: config.args,
 		cwd: config.cwd,
 		env,
