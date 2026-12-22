@@ -248,11 +248,11 @@ test("the Agent card: the task row links the task, a late result is marked; 360 
 				lateReason: labels.subagentLateReason.taken_over,
 			});
 			// The extra row is measured exactly as Chromium paints it: the card's height, and the
-			// row's own box inside the header (whose height is fixed, so the card alone would not
+			// row's own box inside the metadata line (whose height is fixed, so the card alone would not
 			// show a row spilling past it).
 			for (const card of [current, late]) {
 				expect(Math.abs((card?.painted ?? 0) - (card?.measured ?? 0))).toBeLessThanOrEqual(0.5);
-				expect(card?.rowInHeader).toBe(true);
+				expect(card?.rowInMeta).toBe(true);
 				expect(Math.abs((card?.rowHeight ?? 0) - (card?.lineXs ?? 0))).toBeLessThanOrEqual(0.05);
 			}
 			expect(await call(page, (f) => f.horizontalOverflow())).toBeLessThanOrEqual(0);
@@ -274,7 +274,7 @@ test("the Agent card: the task row links the task, a late result is marked; 360 
 			await until(page, "the cards", (f) => f.cards().filter((c) => c.row !== null).length === 2);
 			for (const card of await call(page, (f) => f.cards())) {
 				expect(Math.abs(card.painted - card.measured)).toBeLessThanOrEqual(0.5);
-				expect(card.rowInHeader).toBe(true);
+				expect(card.rowInMeta).toBe(true);
 				expect(Math.abs((card.rowHeight ?? 0) - card.lineXs)).toBeLessThanOrEqual(0.05);
 			}
 		}

@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: ece6d0585d89979655639d17acac888319d5e05d
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -64,13 +64,14 @@ keywords:
 - `useNarratorPanelWS.ts`：在线 `waiting` 不建 panel-state timer；仅页面可见、WS 离线、状态仍为 `waiting` 且没有待处理权限时，每 5 秒安全对账，不额外立即读一次。初始/连接边界和 `onControlPlaneRecovery` 各有对账入口，恢复时提升权限与缓冲代际；状态完整小补丁直接更新详情缓存，旧稀疏帧与子代理状态只在生命周期边界补读（见[数据获取与实时同步](../data-flow.md)）。
 - 面板快照共享以挂载级 `readScope` 隔离：PanelWS 按 token/userId/narratorId 创建并显式交给 Composer；API 用 WeakMap 存仅在途池，键包含 token、叙述者、权限与 buffer 双游标，不复用别的面板订阅前的读、不缓存已完成权限。已在线挂载算 `initial`，真实连接边缘/前台恢复才 `fresh` 并提升权限/buffer 代际；监听原始连接回调，不靠 React 合并后的 boolean 判断重连。身份未就绪不匿名预读，token 变化中止并丢弃旧结果（`lib/api/narrators.ts`、`lib/narrator-panel-state.ts`）。
 - `NarratorPanelBody` 在详情或历史排版尚未就绪时并行预载有界尾页；列表等首次布局输入就绪再接管，不因已有详情缓存提前用默认字号绘制。
+- `NarratorPanelBody` 在 `PreviewHost` 内用 `AgentLifecycleProvider` 将本面板后台任务按钮已经订阅的任务窗口提供给委派卡。禁用时不透传缓存，不在卡片逐个订阅。状态匹配见[会话外框](session-chrome.md)。
 - 首屏 `GET /:id/ui-summary` 在 Worker 读取 ACL 小列并逐请求校验，响应 ≤2 KiB，仅 `narratorId/canWrite/teamProjectReadOnly/activeTerminalCount/discussion(roomId|null,unread,unreadCapped)`（`teamProjectReadOnly`：能写但对团队项目只读、驱动不了这个协调者，只在 `canWrite` 时多一次 `project_teams` 主键探测；旧服务端不带时按 false）；只查已有讨论室，不创建房间/成员、不读终端实体/所有房间未读。面板徽标、路由与终端权限门共用身份隔离查询（30 秒 stale、60 秒 GC）；未知或失败的写权限不允许打开终端。事件更新先取消旧 HTTP，计数帧不续期 ACL 新鲜度，access 变化先置不可写再重查。
 - `panel-source.ts`：给面板源码守卫测试读取源文件的辅助（面板本身无法单元挂载，若干不变量靠读源码断言）；移动 `NarratorPanel.tsx` 前要全仓搜旧路径。
 - `list/`：叙述者列表页的卡片与筛选（`NarratorListCard`、`narrator-list-utils`），被 `routes/narrators/index.tsx`、`archived.tsx` 使用。
 - `knowledge/`：把知识库条目嵌入面板的内容视图（`KnowledgeEntryPanelContent`）。
 - `split-tree.ts`：旧式递归分栏数据结构，仍被终端/窗口/工作区若干组件引用。
 - `mock/`：临时的流式回放调试台（`MockStreamPanel` 等，内容固定的脚本，不写数据库）；需本地偏好 `narrafork_mock_stream` 开启才可达，`mock/README-REMOVAL.md` 写明它将被删除，界面文案不走 i18n。
-- `narrator-message-helpers.ts`：流式文本预览、内容块处理等消息辅助函数。
+- `narrator-message-helpers.ts` 将流式工具参数合成消息；Agent/Task 一旦 `_started`（含执行先于已解析的参数到达），保留现有预览但不再生成 `_streamingChars`，避免已开始执行的委派卡回到输入流状态。
 - 测试：`*.browser.test.ts` 用 puppeteer-core 加载 `*.browser-fixture.tsx`，在真实 Chromium 里验证布局；`narrator-polling.browser*` 仅替换 WS 传输、运行生产 hooks/API 客户端，并在独占随机端口服务端统计真实 HTTP，请求计数覆盖在线静默与事件/恢复后的补读。
 
 ## 改它时

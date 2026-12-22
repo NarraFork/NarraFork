@@ -518,7 +518,7 @@ describe("exact detail refs remain independent of LOD/display identity", () => {
 
 describe("subagent canonical body adaptation", () => {
 	function data(
-		toolName: "Agent" | "Send",
+		toolName: "Agent" | "Task" | "Send",
 		inputJson: Record<string, unknown>,
 		status = "running",
 		metadata?: unknown,
@@ -581,6 +581,58 @@ describe("subagent canonical body adaptation", () => {
 		},
 	);
 
+	it.each(["Agent", "Task"] as const)(
+		"%s does not invent a streaming badge or duplicate the prompt as a title",
+		(toolName) => {
+			const base = {
+				_streamingChars: 12,
+				_streamingFieldName: "prompt",
+				_streamingFieldValue: "literal text",
+			};
+			const partial = (fields: Record<string, string>) =>
+				data(toolName, { ...base, _streamingFields: fields });
+			expect(partial({})).toMatchObject({ agentType: "", description: "", streamingPrompt: true });
+			expect(partial({ subagent_type: "review", description: "  " })).toMatchObject({
+				agentType: "review",
+				description: "",
+			});
+			// `title` names the session; calls from before it was required used `description`.
+			for (const name of [
+				{ title: "Review the fix" },
+				{ description: "Review the fix" },
+				{ title: "Review the fix", description: "old" },
+			] as Record<string, string>[])
+				expect(partial(name)).toMatchObject({ agentType: "", description: "Review the fix" });
+			expect(
+				partial({ template: "explore", subagent_type: "old", title: "Inspect" }),
+			).toMatchObject({ agentType: "explore", description: "Inspect" });
+			expect(data(toolName, { prompt: "literal text" })).toMatchObject({
+				agentType: toolName,
+				description: "literal text",
+			});
+		},
+	);
+	it("follows the current instruction field and keeps protocol fields out of the stream", () => {
+		const input = {
+			_streamingChars: 50,
+			_streamingFields: { prompt: "context" },
+			_streamingFieldName: "task",
+			_streamingFieldValue: "current task",
+		};
+		const card = data("Agent", input);
+		expect(card.streamingPrompt).toBe(true);
+		expect(card.promptBody).toMatchObject({
+			source: "input.task",
+			text: "current task",
+			live: true,
+		});
+		expect(data("Agent", { ...input, _streamingFieldName: "description" }).promptBody?.text).toBe(
+			"context",
+		);
+		for (const status of ["success", "fail", "failed", "timeout", "denied", "cancelled", "pending"])
+			expect(data("Agent", input, status).streamingPrompt).toBeUndefined();
+		expect(data("Agent", { ...input, update: "helper" }).streamingPrompt).toBeUndefined();
+	});
 	it("keeps an explicit empty prompt and forwards its source range", async () => {
 		const { createSourceText } = await import("@shared/pretext-layout/source-text");
 		const range = createSourceText("", { epoch: "input-epoch", originKnown: false }).range;
@@ -594,9 +646,10 @@ describe("subagent canonical body adaptation", () => {
 		expect(card.promptBody?.text).toBe("");
 		expect(card.promptBody?.range).toEqual(range);
 		const { measureSubagentCard } = await import("./measure/measure-subagent");
-		const measured = measureSubagentCard(card, 500, 5);
-		expect(measured.promptMeasured?.model).toBe(card.promptBody);
-		expect(measured.promptBlockHeight).toBeGreaterThan(0);
+		const measured = measureSubagentCard(card, 500, 5, { opened: true });
+		expect(measured.streamingPrompt?.lines).toEqual([]);
+		expect(measured.promptMeasured).toBeNull();
+		expect(measured.height).toBe(0);
 	});
 
 	it.each(["running", "success"])(
@@ -1861,12 +1914,23 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		});
 		expect(launch.agentType).toBe("frontend");
 		expect(launch.description).toBe("Investigate the failure");
+		const titled = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { title: "Fix login", template: "frontend", task: "Investigate the failure" },
+		});
+		expect(titled.description).toBe("Fix login");
+		expect(launch.promptBody).toMatchObject({
+			source: "input.task",
+			text: "Investigate the failure",
+		});
 		const update = subagentData({
 			toolName: "Agent",
 			status: "success",
 			inputJson: { update: "frontend", readOnly: true },
 		});
 		expect(update.description).toBe("update: frontend");
+		expect(update.isAgentUpdate).toBe(true);
 	});
 
 	it("derives description from prompt when no explicit description", () => {
@@ -2638,6 +2702,36 @@ describe("folded tool rows — drill-down payload", () => {
 		expect(closed.promptOpen).toBeUndefined();
 	});
 
+	it("binds all three drilled Agent disclosures to the retried standalone card", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const items = [0, 1].map((index) => ({
+			kind: "tool" as const,
+			msg: msgWith([], `msg${index}`),
+			blockIndex: 0,
+			tc: agentTc(),
+			isSubagent: true,
+			dedupeSuffix: index,
+		}));
+		const second = "tool-tu-a#dup1";
+		const spec = adaptActivityUnit(items, "act-1", {
+			lod: 2,
+			isRowExpanded: () => true,
+			isPromptOpen: (key) => key === second,
+			isFileChangesOpen: (key) => key === second,
+			isTextExpanded: (key, body) => key === second && body === "output.main",
+		});
+		const [first, retry] = activityRows(spec);
+		expect(first?.card).toMatchObject({ preferenceKey: "tool-tu-a" });
+		for (const flag of ["promptOpen", "fileChangesExpanded", "resultOpen"])
+			expect(first?.card).not.toHaveProperty(flag);
+		expect(retry?.card).toMatchObject({
+			preferenceKey: second,
+			promptOpen: true,
+			fileChangesExpanded: true,
+			resultOpen: true,
+		});
+	});
+
 	/**
 	 * A provider retry puts the same tool-use id in two persisted messages, and the
 	 * second row is suffixed (`tool-tu-1#1`) so the two cannot overlap. That suffixed
@@ -2902,7 +2996,7 @@ describe("LOD matrix adapter semantics", () => {
 		expect((specs[1]!.opts as { isRecent: boolean }).isRecent).toBe(true);
 	});
 
-	it("preserves full-run geometry and sole-subagent default expansion", () => {
+	it("preserves full-run geometry without auto-opening a lone agent", () => {
 		const messages = [
 			rowWithElements({ id: "tool-msg", role: "assistant" }, []),
 			rowWithElements({ id: "agent-msg", role: "assistant" }, []),
@@ -2935,7 +3029,7 @@ describe("LOD matrix adapter semantics", () => {
 			true,
 		);
 		expect((specs[1]?.opts as { isLast: boolean }).isLast).toBe(true);
-		expect((specs[1]?.opts as { opened: boolean }).opened).toBe(true);
+		expect(specs[1]?.opts?.opened).toBeUndefined();
 	});
 
 	it("maps _streamingChars to a streaming active tool card", () => {

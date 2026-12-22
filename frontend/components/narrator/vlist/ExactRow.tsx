@@ -268,7 +268,11 @@ export interface ExactRowProps {
 	 * `elementKey` is the trace, so the fold animation still captures the geometry
 	 * of the element that actually resizes.
 	 */
-	onTogglePromptForKey?: (elementKey: string, cardKey: string) => void;
+	onTogglePromptForKey?: (
+		elementKey: string,
+		cardKey: string,
+		part?: "prompt" | "files" | "result",
+	) => void;
 	/**
 	 * Bind the card-specific actions (open session / detach / cancel) for a
 	 * DRILLED-IN row's tool call. A trace element carries no per-row interaction
@@ -598,12 +602,15 @@ export const ExactRow = memo(
 						// collapsed header inside a box reserved for the full card.
 						onToggle: () => toggleRow(row.itemIndex, row.key),
 					};
-					// Prompt fold, keyed by the CARD's own key (`tool-<toolUseId>`, the row's
-					// unitId) — the same channel the standalone card uses, so a prompt the
-					// reader opened here is still open after an LOD change.
-					if (onTogglePromptForKey && row.unitId) {
-						const promptKey = row.unitId;
-						subExtra.onTogglePrompt = () => onTogglePromptForKey(item.spec.key, promptKey);
+					// Retried calls use #N in traces but #dupN for the standalone card.
+					// All three disclosures must update the exact key the adapter reads.
+					const cardKey =
+						typeof cardData.preferenceKey === "string" ? cardData.preferenceKey : row.unitId;
+					if (onTogglePromptForKey && cardKey) {
+						subExtra.onTogglePrompt = () => onTogglePromptForKey(item.spec.key, cardKey);
+						subExtra.onToggleFileChanges = () =>
+							onTogglePromptForKey(item.spec.key, cardKey, "files");
+						subExtra.onToggleResult = () => onTogglePromptForKey(item.spec.key, cardKey, "result");
 					}
 					// "Open full session": the standalone card gets this from its element
 					// interaction; a trace element has none, so bind it using this row's
@@ -844,6 +851,8 @@ export const ExactRow = memo(
 			// card), matching the chunked SubagentCard's own `showPrompt`.
 			extra.onTogglePrompt = toggles.onTogglePrompt;
 			extra.onToggleFileChanges = toggles.onToggleFileChanges;
+			const toggleText = toggles.onToggleTextExpanded;
+			if (toggleText) extra.onToggleResult = () => toggleText("output.main");
 		}
 		// Await-agent / single-target Send card: same "open full session" button the
 		// subagent card draws, bound from the same row action. Only rows whose target
