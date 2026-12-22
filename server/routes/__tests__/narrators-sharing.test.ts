@@ -806,6 +806,34 @@ describe("ownership transfer compare-and-swap races", () => {
 		}
 	});
 
+	test("a transfer cannot change the last owner after purge starts", async () => {
+		const id = await makeNarrator();
+		const hold = pauseTransferTargetLookups([FRIEND], 1);
+		const pending = request(OWNER, `/${id}/transfer-owner`, {
+			method: "POST",
+			body: { userId: FRIEND },
+		});
+		try {
+			await hold.ready();
+			await db
+				.update(narrators)
+				.set({ deletedAt: new Date().toISOString() })
+				.where(eq(narrators.id, id));
+			hold.release();
+			await expectConflict(await pending);
+			expect(
+				await db.query.narrators.findFirst({
+					where: eq(narrators.id, id),
+					columns: { ownerUserId: true },
+				}),
+			).toEqual({ ownerUserId: OWNER });
+		} finally {
+			hold.release();
+			await pending;
+			hold.restore();
+		}
+	});
+
 	test("an old owner's delayed write cannot overwrite a completed admin reassignment", async () => {
 		const id = await makeNarrator();
 		const hold = pauseTransferTargetLookups([FRIEND], 1);
