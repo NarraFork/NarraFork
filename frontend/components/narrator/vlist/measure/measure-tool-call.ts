@@ -2267,7 +2267,6 @@ export function measureToolCall(
 				data.toolName === "AskUserQuestion" &&
 				(mark === "failed" ||
 					mark === "cancelled" ||
-					data.status === "interrupted" ||
 					(ask?.kind === "ask" &&
 						ask.questions.some((q) => q.answer !== undefined || q.customAnswer !== undefined)));
 			if (opts.questionReceipt) {

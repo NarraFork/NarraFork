@@ -202,7 +202,7 @@ describe("a query result is not a second layout pass", () => {
 	});
 
 	it("makes room for a few lines of background, and holds no form's space for a settled question", () => {
-		const frame = (context?: string, status = "success", answer?: string) =>
+		const frame = (context?: string, status: ToolCallData["status"] = "success", answer?: string) =>
 			measureToolCall(
 				{
 					toolName: "AskUserQuestion",
@@ -234,7 +234,7 @@ describe("a query result is not a second layout pass", () => {
 		// A longer background scrolls inside its own box, so the submit button stays in view.
 		expect(frame(lines(40))).toBe(frame(lines(QUESTION_CONTEXT_LINES)));
 		expect(frame(undefined, "success", "A")).toBeUndefined();
-		for (const status of ["error", "cancelled", "interrupted"])
+		for (const status of ["fail", "cancelled"] as const)
 			expect(frame(lines(4), status)).toBeUndefined();
 	});
 
