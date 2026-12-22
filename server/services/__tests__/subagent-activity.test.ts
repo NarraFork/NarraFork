@@ -7,6 +7,13 @@ import { generateId } from "../../lib/id";
 import { getRecentSubagentToolActivity, summarizeSubagentToolCall } from "../subagent-activity";
 
 describe("summarizeSubagentToolCall", () => {
+	test("names an Agent call by its title, and an older call by its description", () => {
+		expect(summarizeSubagentToolCall("Agent", { title: "Run tests" })).toBe("Run tests");
+		expect(
+			summarizeSubagentToolCall("Agent", { subagentType: "explore", description: "Run tests" }),
+		).toBe("explore: Run tests");
+	});
+
 	test("shows the ContextAsk target without exposing questions or answers", () => {
 		expect(
 			summarizeSubagentToolCall("ContextAsk", {

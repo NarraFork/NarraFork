@@ -517,7 +517,7 @@ export function getSummary(
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {
 			if (fields.update) return `update: ${short(fields.update, 80)}`;
-			const parts = [fields.template || fields.subagent_type, fields.description].filter(Boolean);
+			const parts = [fields.template || fields.subagent_type, fields.title].filter(Boolean);
 			if (parts.length > 0) return parts.join(": ");
 		}
 		if (toolName === "Edit") {
@@ -638,7 +638,8 @@ export function getSummary(
 			if (update) return `update: ${short(update, 80)}`;
 			const parts = [
 				extractField(input, "template") || extractField(input, "subagent_type"),
-				extractField(input, "description") || short(extractField(input, "task") || "", 80),
+				// Calls from before `title` was required named the session in `description`.
+				extractField(input, "title", "description") || short(extractField(input, "task") || "", 80),
 			].filter(Boolean);
 			return parts.length > 0 ? parts.join(": ") : toolName;
 		}

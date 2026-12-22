@@ -138,7 +138,7 @@ export interface AwaitAgentResult {
 	 */
 	label: string;
 	/**
-	 * The subagent session's current title (the Agent call's `description`, or a
+	 * The subagent session's current title (the Agent call's `title`, or a
 	 * generated title) when the producing path already had the narrator row in
 	 * hand. Null when it did not — the frontend falls back to `label`.
 	 */

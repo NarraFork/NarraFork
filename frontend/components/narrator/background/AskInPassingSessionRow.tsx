@@ -110,6 +110,16 @@ export function AskInPassingSessionRow({
 				>
 					{askInPassingSessionLabel(session)}
 				</Text>
+				<Group gap={4} className={classes.status}>
+					{session.substatus.includes("unread") && (
+						<Badge size="sm" variant="dot" color="green" data-ask-in-passing-unread>
+							{t("status_unread")}
+						</Badge>
+					)}
+					<Badge size="sm" variant="dot" color={askInPassingStatusColor(session.status)}>
+						{askInPassingStatusLabel(session.status, t)}
+					</Badge>
+				</Group>
 				<Group gap={4} justify="flex-end" className={classes.actions}>
 					<Tooltip label={openLabel}>
 						<ActionIcon
@@ -164,14 +174,6 @@ export function AskInPassingSessionRow({
 								</ActionIcon>
 							</Tooltip>
 						))}
-					{session.substatus.includes("unread") && (
-						<Badge size="sm" variant="dot" color="green" data-ask-in-passing-unread>
-							{t("status_unread")}
-						</Badge>
-					)}
-					<Badge size="sm" variant="dot" color={askInPassingStatusColor(session.status)}>
-						{askInPassingStatusLabel(session.status, t)}
-					</Badge>
 				</Group>
 			</Box>
 		</Box>

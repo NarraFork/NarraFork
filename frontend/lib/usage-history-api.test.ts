@@ -19,6 +19,29 @@ describe("usageHistoryApi", () => {
 		}
 	});
 
+	test("statistics requests can be cancelled when the page or its filters change", async () => {
+		Object.defineProperty(g, "localStorage", {
+			value: { getItem: () => "token-1" },
+			configurable: true,
+		});
+		const signals: unknown[] = [];
+		Object.defineProperty(g, "fetch", {
+			value: async (_url: string, init?: RequestInit) => {
+				signals.push(init?.signal);
+				return Response.json({});
+			},
+			configurable: true,
+		});
+		const { signal } = new AbortController();
+		const options = { dimension: "model", metric: "tokens", signal } as const;
+		await usageHistoryApi.getStats({}, signal);
+		await usageHistoryApi.getTimeSeries({}, { signal });
+		await usageHistoryApi.listProviders(signal);
+		await usageHistoryApi.getBreakdown({}, options);
+		await usageHistoryApi.getTimeSeriesStacked({}, options);
+		expect(signals).toEqual([signal, signal, signal, signal, signal]);
+	});
+
 	test("preserves dedicated cache ratios and null values in aggregate API responses", async () => {
 		Object.defineProperty(g, "localStorage", {
 			value: { getItem: () => "token-1" },
