@@ -19,6 +19,7 @@ anchors:
   - server/services/__tests__/data-portability-staging.test.ts
   - server/services/__tests__/data-portability-tool-outputs.test.ts
   - server/db/snapshot-build.test.ts
+  - server/db/sqlite-dialect-inventory.guard.test.ts
   - frontend/components/settings/DataPortabilityCard.tsx
   - frontend/lib/api/storage-transfer.ts
   - server/db/snapshot-builder-worker.ts
@@ -43,7 +44,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
+verified_at: d906447a537dfb8fde0c7b977a1f2602b043f95c
 ---
 # 数据导入导出
 
@@ -52,7 +53,7 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ## 关键规则
 - 选择粒度是 `requests / sessions / providers` 三类（`TransferSelection`，`data-portability.ts:ALL_DATA_KINDS`）。ZIP 含 `snapshot.db`、`providers.json`、`manifest.json`；只选 providers 时不建快照。
 - `narrator_worktree_retirements` 与 `narrator_worktree_resources` 只保护本机检出，不在 `SNAPSHOT_TABLES`、`applyImport` 的合并列表或 `clearData` 的清空列表里。清会话会删除工作项，但不能因此释放未决退役对路径的保护；旧关联已经丢失时，恢复必须报告冲突，不能凭原 ID 认领新资源。
-- 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_questions`（仅下述待答投影）、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
+- 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_questions`（仅下述待答投影）、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`、`artifacts`、`artifact_chunks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
 - `copyOpenForms` 在快照读事务中仅带走本人普通主会话未决定的 GenUI 定义、关联 ID、责任版本和创建时间；不带执行主体、提交标识或问卷事件。核实真实调用、执行人和回合，排除定时运行；已在本机受限恢复的表单可再次备份。管理员 ZIP 仍包含原始聊天历史（包括已写入会话的答复），不是脱敏导出。
 - `restoreOpenForms` 仅在 SQLite 本地引用后端，且当前管理员、原受派人、会话所有者 ID 相同时恢复。会话、调用、消息、引用均须本次新增，成功回执、工具参数和内置定义须一致。重新校验提问权限，分配新责任版本并禁止跨会话 Recall；不投递或唤醒。旧包、覆盖、错账号只导入历史。待答投影超过 256 行或定义共超过 1 MiB 时整包仅保留历史并记录警告。
 - `createExportZip` 在建快照前取得导出名额：每个服务进程同时 1 份，至多 2 份排队，等候上限 1 分钟，全程预算 11 分钟（不含下载）。请求取消会传给排队、快照和封包。
@@ -66,8 +67,11 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 - 导入只合并 `applyImport` 显式处理的表；普通表由 `copyTable` 用「两库列交集」做 `INSERT OR IGNORE ... SELECT`。因此只在快照有的列不会导入，目标库新增的 NOT NULL 无默认值列会让旧快照导入失败。例外是 `DERIVED_IMPORT_COLUMNS` 登记的列：旧快照缺它、但有它依赖的源列时，用推导表达式代替默认值，例如 `narrator_tool_calls.output_cleared` 由 `legacyClearedToolOutputSql("output_json")` 从清理标记推出（大于 512 字节的输出不判为已清理）。通讯节点与 peer 由 `restoreImportedCommunication` 单独校验并恢复。
 - 叙述者大字段侧表 `narrator_context_blobs` 跟着会话行走：新增或覆盖的会话先删本机侧行（否则会遮住刚写入的旧列值），再拷归档里的侧行；旧归档没有这张表（或侧行里还没有摘要）时值留在 `narrators` 的旧列，读者回退读它，导出时也把侧行的值（含摘要）填回旧列，供旧版本导入；导入后重置 SQLite 的后台搬迁任务（`resetNarratorContextBlobsBackfill`）。快照子进程删墓碑会话时一并删它们的侧行。
 - 运行期计数窄表 `narrator_runtime` 不在 `SNAPSHOT_TABLES` 里：它是本机的模型历史缓存键，本机行在导入后保留，值保持单调。归档格式不变：导出时快照构建（`snapshot-builder-worker.ts:fillArchiveCounters`）给快照的 `narrators` 加回 `model_history_revision`、`next_seq`、`message_version`、`message_count` 列（只导出请求、会话表为空时也加，旧版预览查询会点名 `message_count`）、填入非 NULL 的窄行值（其余为列默认值），所以旧版导入方照旧读到当前计数。导入时 `applyImport` 用 `writeImportedRuntimeCounters` 把归档里这四列（缺列读 0）写进窄行：新会话取归档值，`next_seq` 至少为最大 ref seq+1；被覆盖的会话 `next_seq` 取本机值、归档值和最大 ref seq+1 中的最大值，`message_version` 与模型历史修订号越过两边各加一，`message_count` 取两边较大值；事务提交后清掉这些会话的 seq 下限已修复标记。`clearData` 先删它再删 `narrators`。
+- 归档不能证明本机的画布消息验权。导入 `narrator_messages` 时，`copyTable` 仅将 `origin_label` 以 `canvas:` 开头的来源降为 `canvas` 渠道标记，其他来源原样保留。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。
 - 版本：manifest `version` 1=无密钥、3=带 sealed 密钥；高于导入端支持版本抛 `IMPORT_VERSION_TOO_NEW`（`assertVersion`）。供应商密钥不进 `providers.json`，用口令封进 `provider-keys.sealed.json`（`data-portability-keys.ts`）。
+- `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。归档与导入都将失效来源断开；缺失用户不恢复成创建者。只接收普通产物 ID，不允许保留的 `:kit` 进入主库；入站 `kit_hash` 一律置 NULL，兼容缺列和内联组件包。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
+- 产物校验子进程只读归档，逐份验证元数据、分块次序、尺寸、内容、文件长度和源码结构；将完整通过的元数据和块的精确 rowid 写进独立的临时 SQLite 白名单。损坏或重复 ID 的产物整体跳过，缺块表时仅跳过该批产物；其它合法产物及会话仍导入。仅本次新增的版本可写入其已验证的块；本机已有产物、固定快照、同版本孤块均不覆盖。`ImportResult` 返回 `artifactsInserted`、`artifactsSkipped`（含冲突和所属会话跳过）、`artifactsInvalid` 及最多 10 个 `artifactIssues` 样本；导入结果界面显示数量与可用 ID。归档触发器、产物表的更新级联动作、子进程故障或无有效回执、SQL 和存储错误仍使导入失败，不在主线程重算。
 - `clearData`（requests / sessions / providers / all）在一个事务内执行；清 sessions 要先断开 terminals、benchmark 结果等对会话的引用，并先删 team 五表（`team_path_locks`、`team_work_events`、`team_work_item_dependencies`、`team_work_items`、`project_teams`，它们不导出）。清空前由路由校验当前用户密码（`storage-transfer.ts` 的 `/clear`）。
 - 不导出的会话附属表：`outline_spec_imports`、`outline_spec_loss_*`、team 四表；导入后 `reconcileImportedTeamTraits` 按本机有无 team 行修正 `team` trait。
 - 会话拷贝之后、导入事务提交前，新增和覆盖的会话按最终 title 与 traits 重算 `title_slug` / `alias_selector`（`recomputeNarratorAliasSelectors`），不采用快照里的派生值。跳过的行不参与重算；`backfillNarratorAliasSelectors` 只补仍为 NULL 且需要索引的旧值。两列可空，缺列的旧快照仍可导入。

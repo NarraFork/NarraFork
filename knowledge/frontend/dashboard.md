@@ -26,7 +26,7 @@ keywords:
   - getDashboardSummary
   - dashboard 命名空间
 status: draft
-verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
+verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
 ---
 # 首页
 
@@ -51,7 +51,7 @@ verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 - `frontend/components/dashboard/DashboardComposer.tsx`：建会话并发送。
 
 ## 改它时
-- 首页 `data-dashboard` 由 `AuthenticatedAppLayout` 按 `/` 设置，`styles/tokens.css` 仅在默认暗色下调整画布和 `.nf-session-card` 的层次；不要把首页配色直接写进共享 `SessionCard`，项目页也使用它。
+- 首页 `data-dashboard` 由 `AuthenticatedAppLayout` 按 `/` 设置，`styles/tokens.css` 让首页 `.nf-session-card` 使用共享面板色 `--mantine-color-default`，文字与画布跟随当前主题。不要把首页配色直接写进共享 `SessionCard`，项目页也使用它。
 - 文案在 `frontend/locales/{en,zh-CN}/dashboard.json`，路径 `/` 的命名空间集合在 `lib/i18n.ts:getNamespacesForPath`（`common`、`nav`、`dashboard`），加新键要两种语言同改，否则 `bun run i18n:check` 失败。
 - 改分组规则只动 `buildDashboardSessions`，由 `dashboard-sessions.test.ts` 覆盖；新增活动事件类型要同时加进 `ACTIVITY_EVENT_TYPES`（订阅过滤用它）与 `applyActivityEvent`，`dashboard-activity.test.ts` 覆盖。
 - 动 `DashboardComposer` 的建会话参数：`DashboardComposer.execution-device.test.tsx`（执行设备）与 `.media.test.tsx`（媒体附件）会拦；它与叙述者页共用 `composer/`、`interaction/` 下的 hooks，改那边会连带影响首页（见[输入框与交互](narrator-ui/composer.md)）。

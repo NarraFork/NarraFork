@@ -19,7 +19,7 @@ import {
 import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { getToken } from "../lib/api";
-import { isPublicNarratorSharePath } from "../lib/app-path-classify";
+import { isPublicSharePath } from "../lib/app-path-classify";
 import { APP_SHELL_NAMESPACES, getNamespacesForPath } from "../lib/i18n";
 import { isStandaloneWindowPath } from "../lib/standalone-window";
 import { I18nNamespaceGate } from "./common/I18nNamespaceGate";
@@ -96,7 +96,7 @@ export function RootErrorBoundary({ error, reset }: ErrorComponentProps) {
 export function RootLayout() {
 	const pathname = useRouterState({ select: (state) => state.location.pathname });
 	const publicSurface =
-		pathname === "/login" || pathname === "/oauth/authorize" || isPublicNarratorSharePath(pathname);
+		pathname === "/login" || pathname === "/oauth/authorize" || isPublicSharePath(pathname);
 	const publicPage =
 		pathname === "/licenses" ||
 		pathname === "/changelog" ||

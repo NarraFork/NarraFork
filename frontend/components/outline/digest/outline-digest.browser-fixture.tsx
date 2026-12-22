@@ -23,6 +23,7 @@ import { createInstance } from "i18next";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { api } from "../../../lib/api";
+import { confirmAuthUser, getAuthSnapshot } from "../../../lib/api/client";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,
@@ -70,6 +71,7 @@ export async function mount(options: {
 	userId: string;
 }): Promise<void> {
 	root?.unmount();
+	confirmAuthUser(getAuthSnapshot().generation, options.userId);
 	const i18n = createInstance();
 	await i18n.init({
 		lng: options.lang,

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { AsyncQuestion, HumanAttentionDetail } from "@frontend/types/narrator";
 import { MantineProvider } from "@mantine/core";
+import { canvasHref } from "@shared/canvas";
 import type { HumanAttentionItem, HumanAttentionPage } from "@shared/human-attention";
 import { type OutlineItem, serializeMarkdownOutline } from "@shared/outline";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -160,6 +161,7 @@ beforeEach(() => {
 		}
 	};
 	resetSessionStoreForTest();
+	confirmAuthUser(setToken("test-owner"), "owner");
 	qc = new QueryClient({
 		defaultOptions: { queries: { staleTime: Infinity, retry: false }, mutations: { retry: false } },
 	});
@@ -230,9 +232,10 @@ async function render(node: ReactNode) {
 	await settle();
 }
 function button(label: string, within: ParentNode = document) {
-	const found = [...within.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
-		node.textContent?.includes(label),
-	);
+	const buttons = [...within.querySelectorAll<HTMLButtonElement>("button")];
+	const found =
+		buttons.find((node) => node.textContent === label) ??
+		buttons.find((node) => node.textContent?.includes(label));
 	expect(found).toBeDefined();
 	return found as HTMLButtonElement;
 }
@@ -252,9 +255,24 @@ async function openDrawer(onClose = () => {}) {
 	await import("../notifications/AttentionInbox");
 	await render(<NotificationCenterDrawer opened initialTab="attention" onClose={onClose} />);
 }
-async function openProject(name = navEn.attention.other) {
+async function startProject(projectId = "") {
+	const start = document.querySelector<HTMLButtonElement>(`[data-attention-start="${projectId}"]`);
+	expect(start).not.toBeNull();
+	await act(async () => start?.click());
+	await settle();
+}
+async function openProject(projectId = "") {
 	await openDrawer();
-	await click(name);
+	await startProject(projectId);
+}
+async function openFilters() {
+	const toggle = document.querySelector<HTMLButtonElement>("[data-task-filter-toggle]");
+	expect(toggle).not.toBeNull();
+	await act(async () => toggle?.click());
+	await settle();
+	const filters = document.querySelector<HTMLElement>("[data-task-filters]");
+	expect(filters).not.toBeNull();
+	return filters as HTMLElement;
 }
 function addPermission(
 	row: HumanAttentionItem,
@@ -323,8 +341,83 @@ test("the notification center retains projects and paginates pending and histori
 	expect(historyGroup.textContent).toContain("Handled");
 	await click(narratorEn.humanAttentionLoadMore, historyGroup);
 	expect(page).toHaveBeenCalledWith("history", "next");
-	expect(button(navEn.attention.other).textContent).toContain("Review permission-remains");
+	expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+		"Review permission-remains",
+	);
 	expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+});
+
+test("an unconfirmed or changed login cannot reuse global tasks, history, or an open round", async () => {
+	const task = item("private-task");
+	addPermission(task, { command: "private command" });
+	const history = track(
+		spyOn(api, "getGlobalQuestionPage").mockResolvedValue({
+			items: [
+				{
+					...question(task),
+					status: "answered",
+					context: "Private history",
+					narratorTitle: "Owner",
+				},
+			],
+			nextCursor: null,
+		}),
+	);
+	await openDrawer();
+	await click(narratorEn.asyncQuestionHistoryGroup);
+	expect(document.body.textContent).toContain("Private history");
+	await startProject();
+	expect(document.body.textContent).toContain("private command");
+	const list = spyOn(api, "getHumanAttention").mockRejectedValue(new Error("offline"));
+	history.mockRejectedValue(new Error("offline"));
+	const before = list.mock.calls.length;
+	// A cached profile is not evidence of the new credential, even if /auth/me fails.
+	qc.setQueryData(["auth", "me"], { id: "owner", username: "old account" });
+	let rejectMe!: (error: Error) => void;
+	const me = track(
+		spyOn(api, "me")
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectMe = reject;
+					}),
+			)
+			.mockImplementationOnce(async () => {
+				confirmAuthUser(setToken("new-login"), "other");
+				return { id: "other" };
+			}),
+	);
+	await act(async () => {
+		setToken("new-login");
+	});
+	await settle();
+	expect(
+		document.querySelector("[data-attention-round], [data-attention-id], [data-question-group]"),
+	).toBeNull();
+	expect(list).toHaveBeenCalledTimes(before);
+	expect(document.body.textContent).toContain(navEn.attention.verifyingAccount);
+	await act(async () => rejectMe(new ApiError("private error", 404)));
+	await settle();
+	expect(list).toHaveBeenCalledTimes(before);
+	expect(document.body.textContent).toContain(navEn.attention.accountError);
+	for (const text of [
+		"old account",
+		"private error",
+		"private command",
+		"Private history",
+		task.summary,
+	])
+		expect(document.body.textContent).not.toContain(text);
+	await click(navEn.notificationRetry);
+	expect(me).toHaveBeenCalledTimes(2);
+	expect(document.body.textContent).not.toContain(navEn.attention.accountError);
+	expect(document.body.textContent).toContain(narratorEn.humanAttentionLoadError);
+	expect(document.body.textContent).not.toContain(task.summary);
+	expect(document.body.textContent).not.toContain("private command");
+	expect(button(narratorEn.asyncQuestionHistoryGroup).getAttribute("aria-expanded")).toBe("false");
+	await click(narratorEn.asyncQuestionHistoryGroup);
+	expect(history).toHaveBeenCalledTimes(2);
+	expect(document.body.textContent).not.toContain("Private history");
 });
 
 describe("human attention global listener and pagination", () => {
@@ -353,7 +446,9 @@ describe("human attention global listener and pagination", () => {
 			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
 		);
 		await settle();
-		expect(button(navEn.attention.other).textContent).toContain("Review outside-tabs");
+		expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+			"Review outside-tabs",
+		);
 		expect(list.mock.calls.length).toBe(before + 1);
 		await act(async () =>
 			narratorWSManager.dispatchLocalFrame({
@@ -399,7 +494,6 @@ describe("human attention global listener and pagination", () => {
 		);
 		const detail = spyOn(api, "getHumanAttentionDetail");
 		await openDrawer();
-		await click(navEn.attention.details);
 		expect(list.mock.calls.at(-1)?.[0]?.cursor).toBe("next/opaque");
 		expect(
 			[...document.querySelectorAll<HTMLElement>("[data-attention-jump]")].map(
@@ -407,7 +501,7 @@ describe("human attention global listener and pagination", () => {
 			),
 		).toEqual([child.id, asyncRow.id]);
 		expect(detail).not.toHaveBeenCalled();
-		await click(child.summary, row(child.id));
+		await click(navEn.attention.inspect, row(child.id));
 		expect(detail).toHaveBeenCalledTimes(1);
 		expect(detail.mock.calls[0][0]).toBe(child.id);
 		expect(row(child.id).textContent).toContain("Decision owner: background-child");
@@ -420,7 +514,9 @@ describe("human attention global listener and pagination", () => {
 		expect(document.body.textContent).not.toContain(narratorEn.humanAttentionEmpty);
 		list.mockResolvedValue({ items: [item("retry")], nextCursor: null });
 		await click(narratorEn.humanAttentionRetry);
-		expect(button(navEn.attention.other).textContent).toContain("Review retry");
+		expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+			"Review retry",
+		);
 	});
 });
 
@@ -449,11 +545,10 @@ describe("child async questions in the notification center", () => {
 		);
 		listPage = { items: [child], nextCursor: null };
 		details.set(child.id, { item: child, question: childQuestion });
-		writeSession("ask-draft", child.requestId, draft);
+		writeSession("ask-draft", askDraftKey(child.requestId), draft);
 		const close = mock(() => {});
 		await openDrawer(close);
-		await click(navEn.attention.details);
-		await click(narratorEn.humanAttentionOpenSession, row(child.id));
+		await click(child.summary, row(child.id));
 		expect(router.navigate).toHaveBeenCalledWith({
 			to: "/narrators/$narratorId",
 			params: { narratorId: "actual-child" },
@@ -467,7 +562,7 @@ describe("child async questions in the notification center", () => {
 		await click(narratorEn.submitAnswer, row(child.id));
 		expect(row(child.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 		expect(row(child.id).textContent).not.toContain("Child answer denied");
-		expect(readSession("ask-draft", child.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(child.toolCallId))).not.toBeNull();
 		listPage = { items: [], nextCursor: null };
 		await click(narratorEn.submitAnswer, row(child.id));
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -549,14 +644,16 @@ describe("questions next to the composer", () => {
 		const key = askDraftKey(ask.toolCallId);
 		writeSession("ask-draft", key, draft);
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
-		expect(button(ask.summary).textContent).toContain("(1+)");
+		expect(button(ask.summary).textContent).toBe(ask.summary);
+		expect(button(narratorEn.humanAttentionLoadMore)).toBeDefined();
 		expect(list).toHaveBeenCalledTimes(1);
-		await click(ask.summary);
+		await click(navEn.attention.answer);
 		expect(list).toHaveBeenCalledTimes(1);
 		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
 		await click(narratorEn.humanAttentionLoadMore);
 		expect(list.mock.calls[1]?.[0]).toMatchObject({ narratorId: "current", cursor: "next" });
-		expect(button(ask.summary).textContent).toContain("(2)");
+		expect(button(ask.summary).textContent).toContain("2");
+		expect(document.querySelectorAll("[data-session-question]")).toHaveLength(2);
 		expect(document.querySelectorAll("select option")).toHaveLength(2);
 		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
 		expect(document.body.textContent).not.toContain("Another session");
@@ -567,6 +664,39 @@ describe("questions next to the composer", () => {
 		});
 		expect(readSession("ask-draft", key)).toBeNull();
 		expect(document.querySelector('[role="dialog"], [data-session-questions]')).toBeNull();
+	});
+
+	test("disclosure keeps a compact count for multiple questions and reopens on a new arrival", async () => {
+		confirmAuthUser(setToken("owner-session"), "owner");
+		const later = { ...ask, id: "question:later", requestId: "later", summary: "Choose two" };
+		listPage.items.push(ask, later);
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(2);
+		expect(
+			[...entry.querySelectorAll('[aria-haspopup="dialog"]')].map((btn) =>
+				btn.getAttribute("aria-label"),
+			),
+		).toEqual([expect.stringContaining(ask.summary), expect.stringContaining(later.summary)]);
+		expect(entry.textContent).not.toContain(narratorEn.asyncQuestionState_open);
+		await click(ask.summary, entry);
+		expect(entry.textContent).toBe(`${ask.summary}2`);
+		expect(entry.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+		listPage = {
+			items: [
+				...listPage.items,
+				{ ...ask, id: "question:new", requestId: "new", summary: "Choose three" },
+			],
+			nextCursor: null,
+		};
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(3);
+		expect(entry.querySelectorAll('[aria-haspopup="dialog"]')).toHaveLength(3);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
 	});
 
 	test("an unanswered card is selected explicitly, not silently replaced by a push or lost ACL", async () => {
@@ -585,7 +715,7 @@ describe("questions next to the composer", () => {
 			question: { ...question(other), context: "Second context" },
 		});
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
-		await click(ask.summary);
+		await click(navEn.attention.answer);
 		const select = document.querySelector("select") as HTMLSelectElement;
 		Object.defineProperty(select, "value", { configurable: true, value: other.id });
 		await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
@@ -607,12 +737,13 @@ describe("questions next to the composer", () => {
 		);
 		await settle();
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		expect(button(ask.summary).textContent).toContain("(1)");
+		expect(button(ask.summary).textContent).toBe(ask.summary);
 		expect(document.body.textContent).not.toContain(other.summary);
 		expect(document.body.textContent).not.toContain("Second context");
 	});
 
 	test("account changes drop the open card, summary cache and previous user's draft", async () => {
+		setToken("unconfirmed");
 		listPage.items.push(ask);
 		details.set(ask.id, { item: ask, question: question(ask) });
 		const list = spyOn(api, "getHumanAttention");
@@ -621,7 +752,7 @@ describe("questions next to the composer", () => {
 		await act(async () => confirmAuthUser(setToken("first"), "alice"));
 		await settle();
 		writeSession("ask-draft", askDraftKey(ask.toolCallId), draft);
-		await click(ask.summary);
+		await click(navEn.attention.answer);
 		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
 		await act(async () => {
 			setToken("second");
@@ -631,9 +762,198 @@ describe("questions next to the composer", () => {
 		await settle();
 		expect(list).toHaveBeenCalledTimes(2);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		await click(ask.summary);
+		await click(navEn.attention.answer);
 		expect(document.querySelector("textarea")?.value).toBe("");
 		expect(readSession("ask-draft", askDraftKey(ask.toolCallId, "alice"))).toBe(draft);
+	});
+});
+
+describe("canvas decisions", () => {
+	const canvas = {
+		canvasId: "design",
+		narratorId: "designer",
+		toolCallId: "design-call",
+		toolUseId: "design-use",
+	};
+	const decision = item("palette", {
+		id: "question:palette",
+		source: "question",
+		kind: "async_question",
+		toolName: "GenUI",
+		narratorId: "owner",
+		messageId: "decision-message",
+		assignmentVersion: 4,
+		summary: "Choose the login palette",
+		blocking: false,
+		canvas,
+	});
+	const unavailable: HumanAttentionItem = {
+		...decision,
+		canvas: undefined,
+		canvasUnavailable: true,
+		summary: "",
+		canAct: false,
+	};
+	const destination = {
+		to: "/narrators/$narratorId",
+		params: { narratorId: decision.narratorId },
+		search: {
+			canvas: canvasHref({ ...canvas, requestId: decision.requestId, assignmentVersion: 4 }),
+			view: "monitor",
+		},
+	};
+
+	test("task title jumps to the source message while the action opens the child resource on the parent", async () => {
+		listPage.items.push(decision);
+		const close = mock(() => {});
+		await openDrawer(close);
+		expect(document.querySelector("[data-attention-start]")).toBeNull();
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		const navigate = spyOn(router, "navigate");
+		for (let i = 0; i < 2; i++) {
+			await click(decision.summary, row(decision.id));
+			expect(navigate).toHaveBeenLastCalledWith({
+				to: "/narrators/$narratorId",
+				params: { narratorId: "owner" },
+				hash: "msg-decision-message",
+				state: { taskJumpId: expect.any(String) },
+			});
+		}
+		expect(navigate.mock.calls[0][0].state).not.toEqual(navigate.mock.calls[1][0].state);
+		expect(
+			button(navEn.attention.handleCanvas, row(decision.id)).getAttribute("aria-label"),
+		).toContain(decision.summary);
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).toHaveBeenCalledWith(destination);
+		expect(close).toHaveBeenCalledTimes(3);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+	});
+
+	test("an unavailable canvas stays in the inbox without exposing or loading its source", async () => {
+		listPage.items.push(decision);
+		await openDrawer();
+		expect(row(decision.id).textContent).toContain(decision.summary);
+		listPage = { items: [unavailable], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		await click(navEn.attention.view, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(
+			document.querySelector("[data-handle-canvas],[data-request-card],iframe,form"),
+		).toBeNull();
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		await click(narratorEn.humanAttentionOpenSession, row(decision.id));
+		expect(router.navigate).toHaveBeenCalledWith({
+			to: "/narrators/$narratorId",
+			params: { narratorId: "owner" },
+			hash: "msg-decision-message",
+			state: { taskJumpId: expect.any(String) },
+		});
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(row(decision.id).textContent).not.toContain(navEn.attention.canvasUnavailableHint);
+		expect(router.navigate).toHaveBeenCalledTimes(1);
+	});
+
+	test("an unavailable detail takes precedence over a stale inline form projection", async () => {
+		listPage.items.push({ ...decision, canvas: undefined });
+		details.set(decision.id, { item: unavailable });
+		await openProject();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		expect(document.querySelector("[data-handle-canvas],[data-request-card],iframe")).toBeNull();
+		details.set(decision.id, { item: decision });
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
+	});
+
+	test("the composer retains only its own unavailable requests and retries without a form", async () => {
+		listPage.items.push(
+			unavailable,
+			{ ...unavailable, id: "question:other", narratorId: "other" },
+			{ ...unavailable, id: "question:readonly", canvasUnavailable: undefined },
+		);
+		await render(<SessionQuestionInbox narratorId="owner" mobile />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(entry.querySelector("[aria-haspopup], [data-handle-canvas]")).toBeNull();
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, entry);
+		expect(entry.textContent).toContain(navEn.attention.handleCanvas);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(router.navigate).not.toHaveBeenCalled();
+	});
+
+	test("an incomplete assignment cannot silently open an unbound canvas", async () => {
+		listPage.items.push({ ...decision, assignmentVersion: undefined });
+		const close = mock(() => {});
+		await openDrawer(close);
+		expect(button(navEn.attention.handleCanvas, row(decision.id)).hasAttribute("disabled")).toBe(
+			true,
+		);
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).not.toHaveBeenCalled();
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	test("a project round opens the child resource directly when it reaches a canvas decision", async () => {
+		listPage.items.push(
+			decision,
+			item("later", {
+				blocking: false,
+				createdAt: "2026-01-02T00:00:00.000Z",
+			}),
+		);
+		const close = mock(() => {});
+		await openDrawer(close);
+		await startProject();
+		expect(document.querySelector("[data-attention-round]")).not.toBeNull();
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).toHaveBeenLastCalledWith(destination);
+		expect(close).toHaveBeenCalledTimes(1);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
+	});
+
+	test("collapse and opening do not decide; an answer elsewhere clears both projections", async () => {
+		confirmAuthUser(setToken("canvas-owner"), "alice");
+		listPage.items.push(decision);
+		const answer = track(spyOn(api, "answerAsyncQuestion"));
+		await render(
+			<>
+				<SessionQuestionInbox narratorId="owner" mobile />
+				<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
+			</>,
+		);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
+		expect(entry.textContent).toBe(decision.summary + navEn.attention.handleCanvas);
+		expect(button(decision.summary, entry).getAttribute("aria-expanded")).toBe("true");
+		await click(decision.summary, entry);
+		expect(entry.textContent).toBe(decision.summary);
+		expect(button(decision.summary, entry).getAttribute("aria-expanded")).toBe("false");
+		expect(entry.querySelector("[data-handle-canvas]")).toBeNull();
+		expect(row(decision.id).textContent).toContain(decision.summary);
+		await click(decision.summary, entry);
+		await click(navEn.attention.handleCanvas, entry);
+		expect(router.navigate).toHaveBeenCalledWith(destination);
+		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(answer).not.toHaveBeenCalled();
+		listPage = { items: [], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(document.querySelector("[data-session-questions], [data-handle-canvas]")).toBeNull();
+		expect(document.body.textContent).toContain(narratorEn.humanAttentionEmpty);
 	});
 });
 
@@ -715,11 +1035,16 @@ describe("assigned GenUI requests", () => {
 			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
 		);
 		await settle();
-		expect(button(form.summary).textContent).toContain("(1)");
+		const entry = container.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.textContent).toBe(form.summary + navEn.attention.answer);
+		const toggleKey = new Event("keydown", { bubbles: true });
+		Object.defineProperty(toggleKey, "key", { value: "Enter" });
+		await act(async () => button(form.summary, entry).dispatchEvent(toggleKey));
+		expect(shortcut).not.toHaveBeenCalled();
 		expect(container.querySelector("textarea")).toBe(composer);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
-		await click(form.summary);
+		await click(navEn.attention.answer);
 		expect(document.querySelector("[data-request-card]")?.textContent).toContain(
 			"owner-form/form/call-form/original-tool",
 		);
@@ -777,8 +1102,8 @@ describe("assigned GenUI requests", () => {
 		details.set(next.id, { item: next, question: question(next) });
 		const answer = track(spyOn(api, "answerAsyncQuestion"));
 		await openDrawer();
-		await click(navEn.attention.questions);
-		await click(navEn.attention.other);
+		await click(navEn.attention.questions, await openFilters());
+		await startProject();
 		await click("Start delivery", row(form.id));
 		expect(button(navEn.attention.later).hasAttribute("disabled")).toBe(true);
 		await click("No receipt", row(form.id));
@@ -866,13 +1191,20 @@ test("notification project runs a stable filtered round, replays receipts and re
 		}),
 	);
 	await openDrawer();
-	await click(navEn.attention.permission);
+	expect(document.querySelector("[data-task-filters]")).toBeNull();
+	const filters = await openFilters();
+	const select = filters.querySelector("select") as HTMLSelectElement;
+	Object.defineProperty(select, "value", { configurable: true, value: "shop" });
+	await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+	await settle();
+	expect(document.querySelector('[data-attention-project="customer"]')).toBeNull();
+	await click(navEn.attention.permission, filters);
 	const group = document.querySelector('[data-attention-project="shop"]') as HTMLElement;
-	await click(navEn.attention.details, group);
+	expect(group.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
 	expect(group.querySelectorAll("[data-attention-jump]")).toHaveLength(3);
 	expect(group.textContent?.split(a.summary)).toHaveLength(2);
 	expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
-	await click(b.summary, group);
+	await click(navEn.attention.inspect, row(b.id));
 	expect(row(b.id).textContent).toContain("git diff --stat");
 	expect(document.querySelectorAll("fieldset")).toHaveLength(1);
 	await click(commonEn.allow, row(b.id));
@@ -885,7 +1217,9 @@ test("notification project runs a stable filtered round, replays receipts and re
 	await click(navEn.attention.later);
 	expect(row(a.id).textContent).toContain(a.summary);
 	await click(navEn.attention.back);
-	expect(button(navEn.attention.permission).getAttribute("aria-pressed")).toBe("true");
+	expect(button(navEn.attention.permission, await openFilters()).getAttribute("aria-pressed")).toBe(
+		"true",
+	);
 	expect(document.querySelectorAll("[data-attention-jump]")).toHaveLength(2);
 	await click(navEn.attention.resume);
 	await click(commonEn.allow, row(a.id));
@@ -905,7 +1239,7 @@ test("pending authority removes revoked content, ignores arrivals and does not c
 	addPermission(b);
 	addPermission(c);
 	const approve = track(spyOn(api, "approvePermission").mockResolvedValue({ ok: false }));
-	await openProject(project.projectName);
+	await openProject(project.projectId);
 	await click(commonEn.allow, row(a.id));
 	expect(row(a.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
 	listPage = { items: [item("arrival", project), c], nextCursor: null };
@@ -933,7 +1267,7 @@ test("a delayed success uses the latest project membership and skips a withdrawn
 		resolve = done;
 	});
 	track(spyOn(api, "approvePermission").mockImplementation(() => pending));
-	await openProject("Base");
+	await openProject("base");
 	await click(commonEn.allow, row(a.id));
 	expect(button(navEn.attention.later).hasAttribute("disabled")).toBe(true);
 	listPage = {
@@ -954,7 +1288,7 @@ test("single-card actions distinguish reviewing later from releasing a blocking 
 	addPermission(ask, { questions: question(ask).questions, context: "Release date" });
 	const permission = details.get(ask.id)?.permission;
 	if (permission) permission.reflectionDeadline = Date.now() + 60_000;
-	writeSession("ask-draft", ask.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(ask.toolCallId), draft);
 	const defer = track(spyOn(api, "deferPermissionQuestion").mockResolvedValue({ ok: true }));
 	await openProject();
 	expect(row(ask.id).textContent).toContain("Auto-answer in");
@@ -974,7 +1308,7 @@ test("single-card actions distinguish reviewing later from releasing a blocking 
 	).toEqual([narratorEn.humanAttentionDefer, narratorEn.humanAttentionReflect, commonEn.deny]);
 	await click(narratorEn.humanAttentionDefer);
 	expect(defer).toHaveBeenCalledWith(ask.requestId);
-	expect(readSession("ask-draft", ask.toolCallId)).toBe(draft);
+	expect(readSession("ask-draft", askDraftKey(ask.toolCallId))).toBe(draft);
 	expect(document.body.textContent).toContain("Handled: 1 · For later: 0");
 });
 
@@ -988,7 +1322,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	const value = question(child);
 	listPage = { items: [child], nextCursor: null };
 	details.set(child.id, { item: child, question: value });
-	writeSession("ask-draft", child.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(child.toolCallId), draft);
 	let shortcutEvents = 0;
 	let rejectAnswer: (error: Error) => void = () => {};
 	const answer = track(
@@ -1006,7 +1340,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 		</div>,
 	);
 	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-	await click(navEn.attention.other);
+	await startProject();
 	const input = row(child.id).querySelector("textarea");
 	expect(input?.value).toBe("Keep this answer");
 	expect(row(child.id).textContent).not.toContain(narratorEn.asyncQuestionContextUnknown);
@@ -1041,7 +1375,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	expect(row(child.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 	expect(row(child.id).textContent).not.toContain("Retry answer");
 	expect(row(child.id).textContent).not.toContain(narratorEn.humanAttentionRetry);
-	expect(readSession("ask-draft", child.toolCallId)).not.toBeNull();
+	expect(readSession("ask-draft", askDraftKey(child.toolCallId))).not.toBeNull();
 	await assertIsolated(button(navEn.notificationTabActivity));
 	// A failed authority read replaces the submission notice. Refresh never resends answers.
 	spyOn(api, "getHumanAttentionDetail").mockRejectedValueOnce(new Error("lost connection"));
@@ -1058,7 +1392,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	await click(narratorEn.submitAnswer, row(child.id));
 	expect(answer).toHaveBeenCalledTimes(2);
 	expect(answer.mock.calls[1]).toEqual(answer.mock.calls[0]);
-	expect(readSession("ask-draft", child.toolCallId)).toBeNull();
+	expect(readSession("ask-draft", askDraftKey(child.toolCallId))).toBeNull();
 	expect(document.body.textContent).toContain(navEn.attention.end);
 });
 
@@ -1076,7 +1410,7 @@ test("notification question stays editable and submits during a background autho
 	];
 	listPage = { items: [child], nextCursor: null };
 	details.set(child.id, { item: child, question: value });
-	writeSession("ask-draft", child.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(child.toolCallId), draft);
 	await openProject();
 	const input = row(child.id).querySelector("textarea");
 	const fieldset = row(child.id).querySelector("fieldset");
@@ -1507,7 +1841,7 @@ describe("human attention decisions", () => {
 				<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
 			</PermEnterHintCtx.Provider>,
 		);
-		await click(navEn.attention.other);
+		await startProject();
 		expect(row(edit.id).textContent).toContain("old task");
 		expect(row(edit.id).textContent).toContain("new task");
 		expect(row(edit.id).textContent).toContain("Missing completion evidence");
@@ -1535,8 +1869,7 @@ describe("human attention decisions", () => {
 		details.set(oversized.id, { item: oversized, tooLarge: true });
 		const approve = track(spyOn(api, "approvePermission"));
 		await openDrawer();
-		await click(navEn.attention.details);
-		await click(readonly.summary, row(readonly.id));
+		await click(navEn.attention.view, row(readonly.id));
 		expect(row(readonly.id).querySelector("textarea, fieldset button")).toBeNull();
 		expect(row(readonly.id).textContent).toContain(narratorEn.humanAttentionReadOnlyNotice);
 		await click(navEn.attention.later);
@@ -1574,8 +1907,8 @@ describe("human attention decisions", () => {
 		};
 		listPage.items.push(asyncRow);
 		details.set(asyncRow.id, { item: asyncRow, question: asyncQuestion });
-		writeSession("ask-draft", blocking.toolCallId, draft);
-		writeSession("ask-draft", asyncRow.requestId, draft);
+		writeSession("ask-draft", askDraftKey(blocking.toolCallId), draft);
+		writeSession("ask-draft", askDraftKey(asyncRow.requestId), draft);
 		const defer = track(
 			spyOn(api, "deferPermissionQuestion").mockRejectedValue(new Error("retry defer")),
 		);
@@ -1595,7 +1928,7 @@ describe("human attention decisions", () => {
 		await click(narratorEn.humanAttentionDefer);
 		expect(defer).toHaveBeenCalledWith("block");
 		expect(row(blocking.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
-		expect(readSession("ask-draft", blocking.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(blocking.toolCallId))).not.toBeNull();
 		await click(narratorEn.submitAnswer, row(blocking.id));
 		expect(approve).toHaveBeenCalledWith("block", { answers: { "Notes?": "Keep this answer" } });
 		expect(row(asyncRow.id).querySelector("textarea")?.value).toBe("Keep this answer");
@@ -1604,7 +1937,7 @@ describe("human attention decisions", () => {
 			answers: { notes: "Keep this answer" },
 			annotations: asyncQuestion.annotations,
 		});
-		expect(readSession("ask-draft", asyncRow.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(asyncRow.toolCallId))).not.toBeNull();
 		await click(narratorEn.moreActions, row(asyncRow.id));
 		expect(
 			[...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
@@ -1620,7 +1953,7 @@ describe("human attention decisions", () => {
 		const list = spyOn(api, "getHumanAttention");
 		await openDrawer();
 		const before = list.mock.calls.length;
-		await click(navEn.attention.other);
+		await startProject();
 		expect(detail).toHaveBeenCalledTimes(1);
 		expect(list).toHaveBeenCalledTimes(before + 1);
 		expect(row(gone.id).textContent).toContain(narratorEn.humanAttentionGone);
@@ -1670,7 +2003,7 @@ test("a repeated empty ACL page stops automatic paging but keeps manual load mor
 	const next = item("beyond-acl-window");
 	listPage = { items: [next], nextCursor: null };
 	await click(narratorEn.humanAttentionLoadMore);
-	expect(button(navEn.attention.other).textContent).toContain(next.summary);
+	expect(document.querySelector("[data-attention-project]")?.textContent).toContain(next.summary);
 	expect(document.body.textContent).not.toContain(navEn.attention.partial);
 });
 
@@ -1702,7 +2035,7 @@ test("detail failures offer retry, and ACL changes remove decision controls with
 test("a failed reflection from More actions keeps the card and its draft editable", async () => {
 	const blocking = item("reflect", { toolName: "AskUserQuestion", kind: "blocking_question" });
 	addPermission(blocking, { questions: question(blocking).questions });
-	writeSession("ask-draft", blocking.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(blocking.toolCallId), draft);
 	const reflect = track(
 		spyOn(api, "reflectQuestion").mockRejectedValue(new Error("reflection offline")),
 	);
@@ -1713,7 +2046,7 @@ test("a failed reflection from More actions keeps the card and its draft editabl
 	expect(row(blocking.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 	expect(row(blocking.id).querySelector("textarea")?.value).toBe("Keep this answer");
 	expect(row(blocking.id).querySelector("fieldset")?.hasAttribute("disabled")).toBe(false);
-	expect(readSession("ask-draft", blocking.toolCallId)).not.toBeNull();
+	expect(readSession("ask-draft", askDraftKey(blocking.toolCallId))).not.toBeNull();
 });
 
 test("Dashboard uses summaries only and Open inbox opens notification center pending tab", async () => {
@@ -1740,16 +2073,17 @@ test("Dashboard uses summaries only and Open inbox opens notification center pen
 	expect(permissions).not.toHaveBeenCalled();
 	expect(detail).not.toHaveBeenCalled();
 	await click("Open inbox");
-	expect(document.body.textContent).toContain("Notifications");
-	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-	expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Pending");
-	expect(document.querySelector("[data-attention-start]")?.textContent).toContain(
-		"Review dashboard",
+	expect(document.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe(
+		navEn.notificationCenter,
 	);
-	await click(navEn.attention.details);
+	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+	expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+		navEn.notificationTabAttention,
+	);
+	expect(document.querySelector("[data-task-session]")?.textContent).toContain("Review dashboard");
 	expect(row("permission:dashboard").querySelector("[data-attention-jump]")).not.toBeNull();
 	expect(detail).not.toHaveBeenCalled();
-	expect(qc.getQueryData(humanAttentionListKey)).toMatchObject({
-		pages: [{ items: [{ id: "permission:dashboard" }] }],
-	});
+	expect(
+		qc.getQueriesData({ queryKey: humanAttentionListKey }).map(([, page]) => page),
+	).toMatchObject([{ pages: [{ items: [{ id: "permission:dashboard" }] }] }]);
 });

@@ -7,6 +7,7 @@ import {
 	type StorageHistoryCandidate,
 	type StorageRetentionTarget,
 } from "@shared/storage-retention";
+import { retainedCanvasMessageSql, retainedCanvasToolSql } from "../canvas-question-sql";
 import { toolOutputSql } from "../tool-output-sql";
 
 export interface StorageHistoryBucket {
@@ -65,7 +66,7 @@ function selection(target: StorageRetentionTarget) {
 				length(CAST(coalesce(${toolOutputSql("t")}, '') AS BLOB))`,
 			eligible: `t.is_file_history_checkpoint = 0 AND t.status IN ('success', 'fail')
 				AND (t.input_json IS NOT NULL OR ${toolOutputSql("t")} IS NOT NULL)
-				AND NOT ${clearedToolOutputSql("t")}`,
+				AND NOT ${clearedToolOutputSql("t")} AND NOT ${retainedCanvasToolSql("t")}`,
 		};
 	}
 	return {
@@ -88,7 +89,8 @@ function selection(target: StorageRetentionTarget) {
 				WHERE b.message_id = m.id AND b.ordinal = 0
 				AND CASE WHEN json_valid(b.payload)
 					THEN json_extract(b.payload, '$.raw[0].historyClearVersion') = 1 ELSE 0 END)
-			AND (m.body_bytes > 0 OR m.content_json NOT IN ('[]', '', 'null'))`,
+			AND (m.body_bytes > 0 OR m.content_json NOT IN ('[]', '', 'null'))
+			AND NOT ${retainedCanvasMessageSql("m")}`,
 	};
 }
 

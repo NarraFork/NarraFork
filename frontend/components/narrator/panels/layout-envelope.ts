@@ -104,7 +104,7 @@ export function sanitizeUiPreviewLayout(
  */
 export function stripNavigationFromLayout(layout: SerializedDockview): SerializedDockview {
 	const safe = sanitizeUiPreviewLayout(layout);
-	if (!safe) throw new Error("Cannot remove invalid GenUI panels from the dock layout");
+	if (!safe) throw new Error("Cannot remove invalid Canvas panels from the dock layout");
 	const clone = structuredClone(safe);
 	const panels = (
 		clone as { panels?: Record<string, { params?: Record<string, unknown>; title?: string }> }

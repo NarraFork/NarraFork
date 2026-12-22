@@ -2,6 +2,7 @@ import { MarkdownContentListItem } from "@frontend/components/common/MarkdownLis
 import { MD_HEADING_SLUG_ATTR } from "@frontend/lib/markdown-anchor-scroll";
 import { Code, Divider, Table, Text } from "@mantine/core";
 import { parseAgentReference } from "@shared/agent-reference";
+import { CANVAS_LINK_PREFIX, parseCanvasHref } from "@shared/canvas";
 import { isDocumentAssetUrl } from "@shared/document-file-extensions";
 import {
 	prepareMarkdownEmphasis,
@@ -539,7 +540,9 @@ const animatedComponents = createMdComponents(animateText);
  * emptied the `src` of pictures embedded in a document preview — the image then rendered as its
  * alt text with no request made and nothing in the UI explaining why.
  */
-function markdownUrlTransform(url: string): string {
+function markdownUrlTransform(url: string, key: string): string {
+	// Only MarkdownLink can resolve this private reference. Never allow it in image sources.
+	if (key === "href" && url.startsWith(CANVAS_LINK_PREFIX) && parseCanvasHref(url)) return url;
 	return isDocumentAssetUrl(url) ? url : defaultUrlTransform(url);
 }
 

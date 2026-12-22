@@ -19,6 +19,7 @@ import {
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
 import { logger } from "../logger";
+import { runMainThreadEntry } from "../main-thread/entries";
 import {
 	getOutlineSpecMovedHint,
 	getOutlineSpecUnavailableHint,
@@ -799,8 +800,14 @@ export function executeTool(
 	options: ExecuteToolOptions = {},
 ): Promise<ToolExecResult> {
 	// SQL tracing (NF_SQL_TRACE): statements run by this tool call are attributed to it.
-	return withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
-		executeToolUntraced(tu, config, options),
+	return runMainThreadEntry(
+		"tool",
+		() => `tool ${tu.name}`,
+		() =>
+			withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
+				executeToolUntraced(tu, config, options),
+			),
+		{ narratorId: config.narratorId },
 	);
 }
 
@@ -1742,6 +1749,7 @@ async function executeToolUntraced(
 				}
 				// Keep this invocation's authority local: parallel calls can start under different ceilings.
 				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
+				if (finalTicket?.genUiPreviewOnly) ctx.genUiPreviewOnly = true;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();

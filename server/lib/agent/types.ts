@@ -122,6 +122,8 @@ export interface WorktreeRemovalAuthorization {
 export interface ToolFinalStartAuthorizationTicket {
 	/** The admitted call's ceiling, which may have changed since the model request. */
 	readonly runtimePolicy?: RuntimePolicy;
+	/** A GenUI display was admitted as a preview, not a delivery. */
+	readonly genUiPreviewOnly?: true;
 	assertStillCurrent: () => void;
 	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
@@ -170,6 +172,8 @@ export interface ToolContext {
 	blockedSkills?: { all: boolean; names: string[] } | null;
 	/** Server-resolved ceiling from final authorization or AgentConfig, never tool input. */
 	runtimePolicy?: RuntimePolicy;
+	/** Final permission decision for a display; never accepted from tool input. */
+	genUiPreviewOnly?: true;
 	/** Copied from `AgentConfig.bot`: a bot's own loop stays free for the conversation. */
 	bot?: boolean;
 	/** Parent narrator ID — set for subagents, used for Team file-change tracking */

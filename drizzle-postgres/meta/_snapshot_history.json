@@ -840,6 +840,38 @@
 			"prevId": "74624f47-6da3-4f6c-82e9-6813f61c41a4",
 			"version": "7",
 			"snapshotDigest": "04888ed275799fa1fcbb9b4018a42ba4de644c2cf810a6a0ee9a0e2ac9902856"
+		},
+		{
+			"idx": 105,
+			"tag": "0105_canvas_artifacts",
+			"id": "83eae856-37f1-4454-8ffd-b5d7345a095d",
+			"prevId": "4498b707-98ee-471a-9cef-63f5a4826166",
+			"version": "7",
+			"snapshotDigest": "5e08bfbfd26142e488a9d9778256ea155af60dcac786077313a3592b71c64b38"
+		},
+		{
+			"idx": 106,
+			"tag": "0106_canvas_resource_identity",
+			"id": "209c92ab-5018-464d-8f84-03994ef33389",
+			"prevId": "83eae856-37f1-4454-8ffd-b5d7345a095d",
+			"version": "7",
+			"snapshotDigest": "fe20288cadb09eba1845c9a9b670cff613e17490efebf5ebdfbb9bac8959e130"
+		},
+		{
+			"idx": 107,
+			"tag": "0107_artifact_owner_kit",
+			"id": "4dbf1e95-00c1-4c23-9f49-5ca1f0f50862",
+			"prevId": "209c92ab-5018-464d-8f84-03994ef33389",
+			"version": "7",
+			"snapshotDigest": "c4a166e612691b755d655c72b34a4ebf349925e7456e2094d4afd2cf87c35c65"
+		},
+		{
+			"idx": 108,
+			"tag": "0108_api_requests_usage_index",
+			"id": "d523076a-3680-4827-9fda-cfcb6c38a1e5",
+			"prevId": "4dbf1e95-00c1-4c23-9f49-5ca1f0f50862",
+			"version": "7",
+			"snapshotDigest": "1a022bfd00fa6b2f8af8d69f80f10cf0ff696fafa77aa3329cb33957d55d6ce8"
 		}
 	]
 }

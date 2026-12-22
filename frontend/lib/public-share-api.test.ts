@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { ARTIFACT_CONTENT_BYTES, ARTIFACT_FILE_BYTES } from "@shared/artifacts";
 import { resetAppBaseForTest } from "./base-path";
+import { publicArtifactReader, publicArtifactUrl } from "./public-artifact-api";
 import {
 	buildPublicShareUrl,
 	createPublicShareClient,
@@ -35,6 +37,72 @@ function noStorage() {
 		removeItem: forbidden,
 	});
 }
+
+describe("public artifact reader", () => {
+	test("the fragment never enters request URLs, cookies, login, storage or a redirect", async () => {
+		noStorage();
+		const page = "https://example.test/proxy/7778/artifacts?target=private";
+		replaceGlobal("document", { baseURI: "https://example.test/proxy/7778/" });
+		replaceGlobal("location", { href: page });
+		resetAppBaseForTest();
+		const url = publicArtifactUrl("link", credential, page);
+		expect(url).toBe(`https://example.test/proxy/7778/shared/artifacts/link#token=${credential}`);
+		const reader = publicArtifactReader("link", readPublicShareToken(new URL(url).hash));
+		const paths: string[] = [];
+		replaceGlobal("fetch", async (path: string, options: RequestInit) => {
+			paths.push(path);
+			expect(options).toMatchObject({
+				credentials: "omit",
+				redirect: "error",
+				cache: "no-store",
+				referrerPolicy: "no-referrer",
+				headers: { Authorization: `Share ${credential}` },
+			});
+			return path.endsWith("content") ? Response.json({ kind: "file" }) : new Response("bytes");
+		});
+		const { signal } = new AbortController();
+		expect((await reader.content(signal)).kind).toBe("file");
+		expect(await (await reader.download(signal)).text()).toBe("bytes");
+		expect(paths).toEqual([
+			"/proxy/7778/api/public/artifacts/link/content",
+			"/proxy/7778/api/public/artifacts/link/download",
+		]);
+	});
+	test("malformed links stay offline; expired access and oversized data fail closed", async () => {
+		noStorage();
+		const { signal } = new AbortController();
+		let requested = 0;
+		replaceGlobal("fetch", async () => {
+			requested++;
+			return new Response("", { status: 401 });
+		});
+		for (const [id, token] of [
+			["../narrators", credential],
+			["link", ""],
+			["link", "bad"],
+		]) {
+			await expect(publicArtifactReader(id, token).content(signal)).rejects.toBeInstanceOf(
+				PublicShareError,
+			);
+		}
+		expect(requested).toBe(0);
+		const reader = publicArtifactReader("link", credential);
+		await expect(reader.content(signal)).rejects.toMatchObject({ unavailable: true });
+		replaceGlobal(
+			"fetch",
+			async (path: string) =>
+				new Response("{}", {
+					headers: {
+						"Content-Length": String(
+							(path.endsWith("content") ? ARTIFACT_CONTENT_BYTES : ARTIFACT_FILE_BYTES) + 1,
+						),
+					},
+				}),
+		);
+		await expect(reader.content(signal)).rejects.toThrow();
+		await expect(reader.download(signal)).rejects.toThrow();
+	});
+});
 
 describe("public share cancellation links", () => {
 	test("already aborted sources win in input order without adding listeners", () => {

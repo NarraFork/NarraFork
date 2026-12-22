@@ -112,6 +112,7 @@ import {
 import {
 	defaultNarratorVisibilitySchema,
 	defaultNarratorWriteAudienceSchema,
+	diagnosticsSettingsSchema,
 	diskSafetySettingsSchema,
 } from "../lib/validators/settings";
 import { speechSettingsPatchSchema } from "../lib/validators/speech";
@@ -494,6 +495,7 @@ export const updateSettingsSchema = z
 			})
 			.optional(),
 		diskSafety: diskSafetySettingsSchema.optional(),
+		diagnostics: diagnosticsSettingsSchema.optional(),
 		paths: z
 			.object({
 				// "" = unset; a non-empty value must name an existing directory (checked on save).

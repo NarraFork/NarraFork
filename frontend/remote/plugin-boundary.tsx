@@ -1,5 +1,5 @@
 import { RemoteUnsupported } from "@frontend/components/narrator/RemoteUnsupported";
-import type { ReactNode } from "react";
+import { createContext, type ReactNode } from "react";
 
 /** Build-only replacements. No plugin registry/cache/iframe/runtime is imported. */
 export function PluginContributionPicker() {
@@ -33,6 +33,11 @@ export const GenUICard = RemoteUnsupported;
 export const GenUiRequestCard = RemoteUnsupported;
 export const PreviewWindow = RemoteUnsupported;
 export const UiPreviewDockPanel = RemoteUnsupported;
+export const CanvasRouteContext = createContext(null);
+export const CanvasHostContext = createContext(null);
+export const canvasBrowserHref = () => undefined;
+export const useOpenCanvas = () => () => undefined;
+export const useViewConversation = useOpenCanvas;
 export const PreviewDockBridge = PreviewHost;
 export function PreviewHost({ children }: { children: ReactNode }) {
 	return children;

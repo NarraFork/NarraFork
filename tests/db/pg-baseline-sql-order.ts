@@ -369,8 +369,8 @@ function dataOnly(tokens: readonly Token[]): void {
  * the v6 reinstall of migration 0096 (v5's bodies, bumping the revision on narrator_runtime),
  * the counter backfill of migration 0098 (it upserts narrator_runtime from narrators), and the
  * revision backfill and v7 reinstall of migration 0099 (v6's bodies, seeding a missing runtime
- * row with 1), and the result copy, cleared-marker flag and v9 reinstall of migration 0102 (v8's
- * bodies, reading results only from narrator_tool_outputs).
+ * row with 1), the result copy, cleared-marker flag and v9 reinstall of migration 0102 (v8's
+ * bodies, reading results only from narrator_tool_outputs), and 0107's artifact owner repair.
  * None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
@@ -1744,6 +1744,9 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 		"85e52a7d794da01019e25172842330d755b07ae1b7490c3147cb282b5c4e6382",
 		"seed model_history_revision_contracts",
 	],
+	// 0107_artifact_owner_kit.sql only clears orphaned owners before adding the FK.
+	// Pin this NOT EXISTS subquery rather than treating `exists` as a safe function.
+	["8e85c8a2bde83ac5c618d9fc9e3646d5162b10236cfaf76504cba5939c057804", "update artifacts"],
 ]);
 
 /** The exact source text of one statement, as the allow-list digests were computed. */

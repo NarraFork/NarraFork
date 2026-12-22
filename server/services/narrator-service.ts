@@ -9,6 +9,7 @@ import {
 import type { MessageOriginOptions } from "@shared/message-origin";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { foldHandle } from "@shared/narrator-handle";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	inferWorkspacePathFlavor,
 	isAbsoluteForFlavor,
@@ -624,12 +625,13 @@ export async function handleLoadToolCommand(
 		return { toolName: toolId, loaded: false, alreadyLoaded: false };
 	}
 	const toolNames = cmdResult.loadTools ?? [cmdResult.loadTool];
-	const displayToolName = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const groupId = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -652,7 +654,7 @@ export async function handleLoadToolCommand(
 						? `⛔ 工具当前不可加载：${displayToolName}`
 						: `⛔ Tool is not available for loading: ${displayToolName}`;
 		await narratorService.persistDisplayMessage(narratorId, infoText);
-		return { toolName: displayToolName, loaded: false, alreadyLoaded: false };
+		return { toolName: groupId, loaded: false, alreadyLoaded: false };
 	}
 	const alreadyLoaded = status === "already_loaded";
 	let infoText = alreadyLoaded
@@ -680,7 +682,7 @@ export async function handleLoadToolCommand(
 	}
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, loaded: true, alreadyLoaded };
+	return { toolName: groupId, loaded: true, alreadyLoaded };
 }
 
 /**
@@ -704,12 +706,13 @@ export async function handleUnloadToolCommand(
 	}
 
 	const toolNames = cmdResult.unloadTools ?? [cmdResult.unloadTool];
-	const displayToolName = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const groupId = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -733,7 +736,7 @@ export async function handleUnloadToolCommand(
 				: `🔧 Tool unloaded: ${displayToolName}`;
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, unloaded: !notLoaded && !unknownTool, notLoaded };
+	return { toolName: groupId, unloaded: !notLoaded && !unknownTool, notLoaded };
 }
 
 /**

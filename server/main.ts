@@ -90,7 +90,12 @@ import {
 	registerRuntimeAddressGetter,
 	registerServerRestart,
 } from "./lib/server-restart";
-import { reloadSettings, reloadSettingsIfChanged, settings } from "./lib/settings";
+import {
+	reloadSettings,
+	reloadSettingsIfChanged,
+	settings,
+	subscribeSettingsChanges,
+} from "./lib/settings";
 import { startServerAddressWatcher } from "./lib/settings-address-watcher";
 import { startSettingsFileWatcher } from "./lib/settings-file-watcher";
 import {
@@ -196,6 +201,7 @@ import {
 import { backfillIntegrationResourceBindingsOnStartup } from "./services/integration-resource-binding-service";
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
+import { mainThreadProfiler } from "./services/main-thread-profiler";
 import { setMigrationPgHandle } from "./services/migration-db";
 import {
 	startNarratorContextBlobsBackfill,
@@ -308,6 +314,11 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
+// Who blocked the main thread: off unless Settings > Server switches it on.
+const applyMainThreadProfilerSettings = () =>
+	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
+applyMainThreadProfilerSettings();
+subscribeSettingsChanges(applyMainThreadProfilerSettings);
 // Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
 void warmWindowsSystemProxy();
 
@@ -2287,6 +2298,7 @@ async function performGracefulShutdown(
 					owner.closeRevertRewriteWorkers(),
 				),
 				import("./lib/share-preview-html").then((owner) => owner.closeSharePreviewHtmlWorkers()),
+				import("./services/artifacts-codec").then((owner) => owner.closeArtifactCodecWorkers()),
 				import("./lib/agent/request-json").then((owner) => owner.closeRequestJsonWorkers()),
 				import("./lib/diff-worker/client").then((owner) => owner.closeDiffWorkers()),
 				import("./lib/agent/structural/worker-client").then((owner) =>

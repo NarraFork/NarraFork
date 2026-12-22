@@ -635,6 +635,11 @@ export interface NarraForkSettings {
 	tokendance?: TokenDanceSettings;
 	/** Tool-triggered local filesystem safety; absent older settings use safe defaults. */
 	diskSafety?: DiskSafetySettings;
+	/** Opt-in diagnostics; everything here is off when absent. */
+	diagnostics?: {
+		/** Who blocks the main thread (services/main-thread-profiler.ts). */
+		mainThreadProfiler?: { enabled?: boolean; stallThresholdMs?: number };
+	};
 	/** Instance-wide, monotonic setup completion; absent until legacy preferences are migrated. */
 	setupWizardCompleted?: boolean;
 	/**

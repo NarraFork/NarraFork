@@ -282,6 +282,7 @@ function sandbox(options: {
 			closeRevertBodyWorkers: settled,
 			closeRevertRewriteWorkers: settled,
 			closeSharePreviewHtmlWorkers: settled,
+			closeArtifactCodecWorkers: settled,
 			closeStructuralWorkers: settled,
 			closeSnapshotBuilds: settled,
 			closeTokenRecalculationWorkers: settled,

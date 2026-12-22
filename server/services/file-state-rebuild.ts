@@ -485,7 +485,7 @@ export function applyToolCall(
 		// Template bytes live in the v2 journal, not the input. Never silently
 		// replay generated creates as no-ops or recreate a historical template.
 		throw new ReplayDivergedError(
-			`GenUI call ${toolCall.toolUseId} requires its file-change journal.`,
+			`Canvas call ${toolCall.toolUseId} requires its file-change journal.`,
 			toolCall.toolUseId,
 		);
 	}

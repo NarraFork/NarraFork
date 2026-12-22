@@ -7,6 +7,11 @@ import { eventBus } from "../lib/event-bus";
 import { hotSafe, hotTimer, hotTimerClear } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
+import {
+	describeCurrentMainThreadEntry,
+	isMainThreadEntryTimingEnabled,
+	runMainThreadEntry,
+} from "../lib/main-thread/entries";
 import { runReadFanoutWebSocketScope } from "../lib/read-fanout-diagnostics";
 import { settings } from "../lib/settings";
 import { isUnattendedShutdownFenced } from "../lib/shutdown-activity";
@@ -642,7 +647,7 @@ function dispatchParsedMessage(
 	}
 }
 
-export const wsHandlers = {
+const handlers = {
 	open(ws: ServerWebSocket<WSData>) {
 		if (!acceptingWebSocketMessages || isUnattendedShutdownFenced()) {
 			try {
@@ -829,6 +834,13 @@ export const wsHandlers = {
 		}
 
 		const messageType = (parsed as { type?: unknown }).type;
+		if (isMainThreadEntryTimingEnabled()) {
+			const narratorId = (parsed as { narratorId?: unknown }).narratorId;
+			describeCurrentMainThreadEntry({
+				label: `ws ${channel} ${typeof messageType === "string" ? messageType.slice(0, 64) : "?"}`,
+				narratorId: typeof narratorId === "string" ? narratorId.slice(0, 64) : undefined,
+			});
+		}
 		const sqlSpan = startSqlTraceSpan(
 			"ws",
 			`ws ${channel} ${typeof messageType === "string" ? messageType.slice(0, 64) : "?"}`,
@@ -862,4 +874,33 @@ export const wsHandlers = {
 			handleDeviceWS.close(ws as ServerWebSocket<WSData & { channel: "device" }>);
 		}
 	},
+};
+
+/** Bun's WebSocket callbacks, each one a main-thread entry for the profiler. */
+export const wsHandlers: typeof handlers = {
+	...handlers,
+	open: (ws) =>
+		runMainThreadEntry(
+			"ws",
+			() => `ws ${ws.data.channel} open`,
+			() => handlers.open(ws),
+		),
+	message: (ws, message) =>
+		runMainThreadEntry(
+			"ws",
+			() => `ws ${ws.data.channel}`,
+			() => handlers.message(ws, message),
+		),
+	drain: (ws) =>
+		runMainThreadEntry(
+			"ws",
+			() => `ws ${ws.data.channel} drain`,
+			() => handlers.drain(ws),
+		),
+	close: (ws, code, reason) =>
+		runMainThreadEntry(
+			"ws",
+			() => `ws ${ws.data.channel} close`,
+			() => handlers.close(ws, code, reason),
+		),
 };

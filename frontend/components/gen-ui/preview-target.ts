@@ -1,18 +1,26 @@
 import { getAuthSnapshot } from "@frontend/lib/api/client";
+import type { CanvasLocator, CanvasRef, CanvasViewOptions } from "@shared/canvas";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
+import { createContext, useContext } from "react";
 
-export interface PreviewIdentity {
-	narratorId: string;
-	toolUseId: string;
-	/** Empty until the visible row has a stable database identity. */
-	toolCallId: string;
+/** A live row can have an empty toolCallId until it settles. */
+export type PreviewIdentity = CanvasRef;
+
+/** View-specific routing, never part of resource identity or the answer destination. */
+export interface CanvasView extends CanvasViewOptions {
+	conversationId?: string;
+}
+export const CanvasViewContext = createContext<CanvasView>({});
+export function useCanvasView(): CanvasView {
+	return useContext(CanvasViewContext);
 }
 
-/** In-memory view only. A window receives just the three IDs, never the content. */
-export type PreviewTarget = PreviewIdentity & {
-	title: string;
-	formToolUseId?: string;
-} & (
+/** In-memory view only. A window receives just the IDs, never the content. */
+export type PreviewTarget = PreviewIdentity &
+	CanvasView & {
+		title: string;
+		formToolUseId?: string;
+	} & (
 		| { kind: "inline"; source: string; live: boolean; runtime?: "builtin" | "project" }
 		| { kind: "file"; file: GenUiFileReference }
 		| { kind: "request"; requestId: string }
@@ -24,14 +32,26 @@ export function previewFileTitle(file: GenUiFileReference): string {
 	return file.title.replace(/^([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})-[\w-]{21}$/u, "$1");
 }
 
-export function previewIdentity({ narratorId, toolUseId, toolCallId }: PreviewIdentity): string {
-	return JSON.stringify([narratorId, toolUseId, toolCallId]);
+/** Use a resource identity for reusing views, never as a substitute for row authorization. */
+export function previewIdentity(target: CanvasLocator): string {
+	if (target.canvasId !== undefined || !("narratorId" in target))
+		return JSON.stringify([target.canvasId]);
+	return JSON.stringify([target.narratorId, target.toolUseId, target.toolCallId]);
 }
 
 // An unconfirmed login may share state within this page, never with a previous page's user.
 const page = Math.random().toString(36).slice(2);
-export function previewDraftKey(target: PreviewIdentity): string | undefined {
+export function previewDraftKey(target: PreviewIdentity & CanvasView): string | undefined {
 	if (!target.toolUseId) return undefined;
 	const { generation, userId } = getAuthSnapshot();
-	return JSON.stringify([userId, userId ? null : page, generation, previewIdentity(target)]);
+	const scope = target.canvasId
+		? [target.conversationId ?? target.narratorId, target.requestId, target.assignmentVersion]
+		: [];
+	return JSON.stringify([
+		userId,
+		userId ? null : page,
+		generation,
+		previewIdentity(target),
+		...scope,
+	]);
 }

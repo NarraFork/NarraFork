@@ -1,5 +1,7 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
+import { asyncQuestionDetailKey } from "@frontend/hooks/useAsyncQuestions";
 import { outlineKeys } from "@frontend/hooks/useOutline";
+import * as auth from "@frontend/lib/api/client";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
@@ -170,15 +172,21 @@ describe("a query result is not a second layout pass", () => {
 	it("keeps the open async question's failed detail and retry inside its frame", async () => {
 		const row = card("AskUserQuestion", 2);
 		const queries = client();
+		const reader = { userId: "question-reader", generation: 3, hasToken: true };
 		await queries.prefetchQuery({
-			queryKey: ["async-question-detail", "n1", "inbox"],
+			queryKey: asyncQuestionDetailKey("n1", "inbox", reader.userId, reader.generation),
 			queryFn: () => {
 				throw new Error("Inbox unavailable");
 			},
 		});
-		const frame = questionFrame(paint(<Card {...row} inbox={slot} />, queries), row.measured);
-		expect(frame.textContent).toContain("Inbox unavailable");
-		expect(frame.querySelector("button")).not.toBeNull();
+		const snapshot = spyOn(auth, "getAuthSnapshot").mockReturnValue(reader);
+		try {
+			const frame = questionFrame(paint(<Card {...row} inbox={slot} />, queries), row.measured);
+			expect(frame.textContent).toContain("Inbox unavailable");
+			expect(frame.querySelector("button")).not.toBeNull();
+		} finally {
+			snapshot.mockRestore();
+		}
 	});
 
 	it("reserves the synchronous banner even at low LOD with a stored reader fold", () => {

@@ -3,9 +3,8 @@
  *
  * ## What "default" means
  *
- * No saved choice, and the explicit Default preset, leave Mantine's own dark scale and
- * light body/dimmed alone. Those are the colors a fresh install already paints. Slate and
- * the other presets are opt-in.
+ * With no saved choice, or on reset, leave the provider's calibrated base palette
+ * alone. Slate and the other presets are opt-in.
  *
  * ## Why this is a stylesheet, not inline styles
  *
@@ -19,9 +18,8 @@
  * `:root[data-mantine-color-scheme="dark"]:not([data-oled="true"])`, so OLED's pure black
  * on `dark-*` still wins. A non-null plugin-theme key removes the sheet entirely.
  *
- * The accent still goes through `createTheme` (`accentRampOverride`). Mantine precomputes
- * `-light` / `-contrast` in JS. The default indigo ramp is Mantine's own, so it is not
- * passed back in, and a plugin theme suppresses the override.
+ * The accent goes through createTheme so v10 computes contrast against the actual
+ * fill. The base theme already owns indigo; plugin themes suppress user overrides.
  */
 
 import {
@@ -29,6 +27,7 @@ import {
 	DEFAULT_PALETTE,
 	type PaletteChoice,
 	parsePaletteChoice,
+	relativeLuminance,
 	type ResolvedPalette,
 	resolvePalette,
 } from "./palette-presets";
@@ -144,7 +143,8 @@ export function buildPaletteCss(choice: PaletteChoice): string {
 		"3": ink["ink-600"],
 		"4": ink["ink-600"], // input border
 		"5": ink["ink-700"], // decorative border
-		"6": ink["ink-800"], // selection
+		// On a user-lightened canvas a full two-step lift would wash out dimmed text.
+		"6": choice.neutral === "custom" ? ink["ink-850"] : ink["ink-800"],
 		"7": ink["ink-900"], // panel and input
 		"8": ink["ink-950"], // page
 		"9": ink["ink-990"], // sunken surface
@@ -157,7 +157,11 @@ export function buildPaletteCss(choice: PaletteChoice): string {
 		rule(':root[data-mantine-color-scheme="dark"]:not([data-oled="true"])', [
 			...Object.entries(slots).map(([slot, value]) => decl(`--mantine-color-dark-${slot}`, value)),
 		]),
-		rule(':root[data-mantine-color-scheme="light"]:not([data-oled="true"])', [
+		// OLED is a dark-only preference. The paper ramp must still follow the pick
+		// when the OS switches to light with the preference enabled.
+		rule(':root[data-mantine-color-scheme="light"]', [
+			// Scale the OKLab foreground mix with the page, not the brighter panel.
+			`\t--nf-paper-tone: ${Math.cbrt(relativeLuminance(paper["paper-50"])).toFixed(4)};`,
 			decl("--mantine-color-surface-page", paper["paper-50"]),
 			decl("--mantine-color-surface-panel", paper["paper-0"]),
 			decl("--mantine-color-surface-panel-2", paper["paper-0"]),
@@ -165,8 +169,18 @@ export function buildPaletteCss(choice: PaletteChoice): string {
 			decl("--mantine-color-surface-sunken", paper["paper-100"]),
 			decl("--mantine-color-surface-muted", paper["paper-100"]),
 			decl("--mantine-color-default-hover", paper["paper-100"]),
+			decl("--mantine-color-hover", paper["paper-100"]),
+			decl("--mantine-color-hover-strong", paper["paper-200"]),
+			decl("--mantine-color-selected", paper["paper-200"]),
+			decl("--mantine-color-active", paper["paper-200"]),
+			decl("--mantine-color-default-border", paper["paper-300"]),
+			decl("--mantine-color-border", paper["paper-300"]),
+			decl("--mantine-color-border-subtle", paper["paper-200"]),
+			decl("--mantine-color-border-input", paper["paper-500"]),
+			decl("--mantine-color-border-strong", paper["paper-500"]),
 			decl("--mantine-color-dimmed", paper["paper-600"]),
-			decl("--mantine-color-placeholder", paper["paper-600"]),
+			decl("--mantine-color-neutral-7", paper["paper-700"]),
+			decl("--mantine-color-placeholder", paper["paper-500"]),
 			decl("--mantine-color-text", paper["paper-900"]),
 		]),
 	].filter((block) => block.length > 0);
@@ -180,7 +194,7 @@ export function paletteCssFor(choice: PaletteChoice, pluginThemeKey: string | nu
 }
 
 /**
- * Accent ramp to pass into `createTheme`, or null to keep Mantine's own indigo.
+ * Accent ramp for `createTheme`, or null to keep the base indigo.
  * Null for the default indigo preset and whenever a plugin theme is active.
  */
 export function accentRampOverride(
@@ -226,7 +240,7 @@ export function applyPalette(
 /**
  * Apply the stored palette before React mounts.
  *
- * A missing or default choice writes nothing, so the first paint is Mantine's own
+ * A missing or default choice writes nothing, leaving the provider's base
  * scale. Called from `main.tsx` after the plugin-theme attribute is set.
  */
 export function applyInitialPalette(): void {

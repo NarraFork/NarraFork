@@ -9,6 +9,7 @@ anchors:
   - server/lib/git-identity.ts
   - shared/git-branches.ts
   - frontend/components/git/GitBranchBar.tsx
+  - frontend/components/git/git-branch-bar.browser-fixture.tsx
   - frontend/components/git/GitBranchModal.tsx
   - frontend/components/git/git-branch-list.ts
   - frontend/components/nav/FolderGitIdentityMenu.tsx
@@ -36,7 +37,7 @@ keywords:
   - 分支列表
   - git 身份
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: c838c2daa2b524589aa20605ffc5f305619fb09e
 ---
 # 分支与引用查询
 
@@ -55,7 +56,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 对外接口：`/api/auth/git-identities` 增删改查（`routes/auth.ts`）；提交与暂存提交调用 `resolveUserGitIdentityEnv`（`routes/git.ts`）。
 
 - 身份入口的其他 HTTP 面：叙述者的选择 `GET/PUT /api/narrators/:id/git-identity`（`routes/narrators.ts`），侧栏文件夹的选择 `GET/PUT /api/user-preferences/git-identity/folders/:folderId`（`routes/user-preferences.ts`）；分支列表与切换是 `GET .../git/branches`、`POST .../git/checkout`（`routes/git.ts`）。
-- 前端：`GitBranchBar`（分支条：HEAD 位置、领先落后、推送/拉取）、`GitBranchModal`（切换/新建/检出远程分支）、`git-branch-list.ts`（按名称、上游、提交号搜索，行不可点的原因）；身份在设置里的管理是 `GitIdentitiesSection`，菜单入口是 `TabGitIdentityMenu`（叙述者标签）与 `FolderGitIdentityMenu`（侧栏文件夹），共用 `GitIdentityMenuList`；`hooks/useGitIdentities.ts` 只返回调用者自己的身份与选择，`git-identity-query-keys.ts` 让布局代码不必引入钩子就能失效缓存，`useGitIdentityVisibility.ts` 把「哪些界面显示身份入口」存进 `user_preferences`（跟账号走，不是浏览器）。
+- 前端：`GitBranchBar`（分支条：HEAD 位置、领先落后、推送/拉取；分支按钮只有名字那么宽、放不下才截断，复制按钮紧跟其后，空白只由推拉按钮前的占位撑开，`git-branch-bar.browser.test.ts` 在 240–1100px 下量位置）、`GitBranchModal`（切换/新建/检出远程分支）、`git-branch-list.ts`（按名称、上游、提交号搜索，行不可点的原因）；身份在设置里的管理是 `GitIdentitiesSection`，菜单入口是 `TabGitIdentityMenu`（叙述者标签）与 `FolderGitIdentityMenu`（侧栏文件夹），共用 `GitIdentityMenuList`；`hooks/useGitIdentities.ts` 只返回调用者自己的身份与选择，`git-identity-query-keys.ts` 让布局代码不必引入钩子就能失效缓存，`useGitIdentityVisibility.ts` 把「哪些界面显示身份入口」存进 `user_preferences`（跟账号走，不是浏览器）。
 
 ## 从哪读起
 - `server/services/git-ref-queries.ts`：全部查询函数，短小。

@@ -15,6 +15,7 @@ import * as database from "../db";
 import { getDbPath } from "../db/connection";
 import { removeBlockIndexText } from "../db/fts";
 import { narratorMessages } from "../db/schema";
+import { retainedCanvasMessageSql, retainedCanvasToolSql } from "../lib/canvas-question-sql";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
 import { runEphemeralReadTask, runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
 import type { StorageHistoryBodyParams, StorageHistoryBodyResult } from "../lib/db-worker/protocol";
@@ -223,6 +224,14 @@ export async function clearStorageHistoryCandidate(input: {
 				if (target === "messageHistory") {
 					if (message.revision !== candidate.revision || message.createdAt >= cutoffAt)
 						return RETAINED;
+					if (
+						database.sqlite
+							.query(
+								`SELECT 1 FROM narrator_messages m WHERE m.id=? AND ${retainedCanvasMessageSql("m")}`,
+							)
+							.get(messageId)
+					)
+						return RETAINED;
 					if (isHistoryClearedContent(body.content)) return UNCHANGED;
 					const first = record(body.content[0]);
 					const compact = first?.type === "compact" || first?.type === "segment_compact";
@@ -304,7 +313,7 @@ export async function clearStorageHistoryCandidate(input: {
 						>(
 							`SELECT model_revision AS revision, created_at AS createdAt,
 					tool_use_id AS toolUseId, tool_name AS toolName, execution_attempt AS attempt, status, is_file_history_checkpoint AS checkpoint
-					FROM narrator_tool_calls WHERE id = ? AND message_id = ?`,
+					FROM narrator_tool_calls t WHERE id = ? AND message_id = ? AND NOT ${retainedCanvasToolSql("t")}`,
 						)
 						.get(candidate.id, messageId);
 					if (

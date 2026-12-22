@@ -1,8 +1,9 @@
-import { Hono } from "hono";
-import { AppError, ValidationError } from "../lib/errors";
+import { type Context, Hono, type Next } from "hono";
+import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { cpuProfileSchema } from "../lib/validators/diagnostics";
 import { requireAdmin, requireSessionAuth } from "../middleware/auth";
 import { cpuProfiler } from "../services/cpu-profiler";
+import { mainThreadProfiler } from "../services/main-thread-profiler";
 
 const MAX_BODY_BYTES = 1024;
 
@@ -39,22 +40,44 @@ async function readBody(request: Request): Promise<unknown> {
 	}
 }
 
+const noStore = async (c: Context, next: Next) => {
+	c.header("Cache-Control", "private, no-store");
+	await next();
+};
+
 export const diagnosticsRoutes = new Hono();
 
-diagnosticsRoutes.post(
-	"/cpu-profile",
-	async (c, next) => {
-		c.header("Cache-Control", "private, no-store");
-		await next();
-	},
+diagnosticsRoutes.post("/cpu-profile", noStore, requireSessionAuth, requireAdmin, async (c) => {
+	const input = cpuProfileSchema.safeParse(await readBody(c.req.raw));
+	if (!input.success) throw new ValidationError("Invalid CPU profile options");
+
+	const profile = await cpuProfiler.capture(input.data.durationMs, c.req.raw.signal);
+	c.header("Content-Disposition", `attachment; filename="cpu-${Date.now()}.cpuprofile"`);
+	return c.json(profile);
+});
+
+/** Main-thread profiler report: stalls, where busy time went, and whether it is running. */
+diagnosticsRoutes.get("/main-thread", noStore, requireSessionAuth, requireAdmin, (c) =>
+	c.json(mainThreadProfiler.snapshot()),
+);
+
+/** One stall's samples as a .cpuprofile (Chrome DevTools, speedscope). */
+diagnosticsRoutes.get(
+	"/main-thread/stalls/:id/profile",
+	noStore,
 	requireSessionAuth,
 	requireAdmin,
-	async (c) => {
-		const input = cpuProfileSchema.safeParse(await readBody(c.req.raw));
-		if (!input.success) throw new ValidationError("Invalid CPU profile options");
-
-		const profile = await cpuProfiler.capture(input.data.durationMs, c.req.raw.signal);
-		c.header("Content-Disposition", `attachment; filename="cpu-${Date.now()}.cpuprofile"`);
+	(c) => {
+		const id = c.req.param("id") ?? "";
+		const profile = /^s[0-9a-z]{1,12}$/.test(id) ? mainThreadProfiler.stallProfile(id) : null;
+		if (!profile) throw new NotFoundError("Main-thread stall profile", id);
+		c.header("Content-Disposition", `attachment; filename="main-thread-stall-${id}.cpuprofile"`);
 		return c.json(profile);
 	},
 );
+
+/** Forget recorded stalls and counters, to measure from a clean start. */
+diagnosticsRoutes.delete("/main-thread", noStore, requireSessionAuth, requireAdmin, (c) => {
+	mainThreadProfiler.reset();
+	return c.json({ ok: true });
+});

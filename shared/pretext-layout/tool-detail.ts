@@ -14,7 +14,15 @@
  */
 
 import { toolOutputImages } from "../agent-protocol/tool-output";
-import { GEN_UI_ENTRY, type GenUiFileReference, readGenUiFileReference } from "../gen-ui-files";
+import { isCanvasId } from "../canvas";
+import {
+	GEN_UI_CARD_HEADER,
+	GEN_UI_ENTRY,
+	GEN_UI_NOTICE_ROW,
+	type GenUiFileReference,
+	readGenUiFileReference,
+	readGenUiShow,
+} from "../gen-ui-files";
 import { type GenUiKitNotice, readGenUiKitNotice } from "../gen-ui-kit";
 import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "../gen-ui-public";
 import { GEN_UI_INLINE_HEIGHTS, readGenUiInlineSize } from "../gen-ui-tool-policy";
@@ -615,6 +623,7 @@ export type ToolSectionLabel =
 
 export interface ToolGenUiDetail {
 	kind: "gen-ui";
+	canvasId?: string;
 	file: GenUiFileReference | null;
 	publicSummary?: boolean;
 	historyUnavailable?: boolean;
@@ -649,11 +658,9 @@ export interface ToolGenUiDetail {
 	stateKey?: string;
 	/** Visible row, not the origin PK. File previews already carry it on file. */
 	toolCallId?: string;
-	/**
-	 * When a `show` call put its app in the chat. The card runs the app in place, and only
-	 * the most recent app starts without a click.
-	 */
+	/** A receipt, not a trigger: history must never take focus. */
 	appShownAt?: string;
+	display?: "panel" | "link" | "inline";
 }
 
 /** A body a section can host: every leaf kind EXCEPT `sections` (no nesting). */
@@ -1021,12 +1028,21 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	const uiFile = readGenUiFileReference(uiRef);
 	const uiKit =
 		toolName === "GenUI" ? (readGenUiKitNotice(metadata?.genUiKit) ?? undefined) : undefined;
-	const uiDrawnWith = asObject(metadata?.genUiInline)?.kit;
+	const uiInlineMetadata = toolName === "GenUI" ? asObject(metadata?.genUiInline) : undefined;
+	const uiDrawnWith = uiInlineMetadata?.kit;
+	const canvasId =
+		uiFile?.canvasId ??
+		(uiInlineMetadata?.version === 1 && isCanvasId(uiInlineMetadata.canvasId)
+			? uiInlineMetadata.canvasId
+			: undefined);
+	const visibleFile =
+		uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile;
 	const uiRuntime: "builtin" | "project" | undefined =
 		toolName === "GenUI" && (uiDrawnWith === "builtin" || uiDrawnWith === "project")
 			? uiDrawnWith
 			: undefined;
 	const uiKitFields = {
+		...(canvasId ? { canvasId } : {}),
 		...(uiKit ? { kit: uiKit } : {}),
 		...(uiRuntime ? { runtime: uiRuntime } : {}),
 		...(uiKit || uiRuntime
@@ -1035,13 +1051,7 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 				}
 			: {}),
 	};
-	const uiShowMeta = toolName === "GenUI" ? asObject(metadata?.genUiShow) : undefined;
-	const uiShow =
-		uiShowMeta?.version === 1 &&
-		typeof uiShowMeta.shownAt === "string" &&
-		!Number.isNaN(Date.parse(uiShowMeta.shownAt))
-			? { shownAt: uiShowMeta.shownAt, size: uiShowMeta.size }
-			: null;
+	const uiShow = toolName === "GenUI" ? readGenUiShow(metadata?.genUiShow) : null;
 	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
 	// A call that failed, was refused or was stopped drew nothing the reader should take
 	// for an answer: its status and error text are the body instead.
@@ -1072,8 +1082,8 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 				toolCallId: input.toolCallId,
 				stateKey: input.toolUseId,
 				revision: `request:${request.requestId}`,
-				// Omit the expanded reserve for a receipt: use the existing compact GenUI height.
-				...(input.closedGenUiRequests?.has(request.requestId)
+				// A canvas decision, like a receipt, needs only a compact link, not a form slot.
+				...(typeof ui.canvas === "string" || input.closedGenUiRequests?.has(request.requestId)
 					? {}
 					: { contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(ui.size)] }),
 			});
@@ -1104,7 +1114,8 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 		!uiUnusable
 			? single("gen-ui", {
 					kind: "gen-ui",
-					file: renderPath ? liveAppFile(renderPath, ui, input) : null,
+					file: renderPath ? (visibleFile ?? liveAppFile(renderPath, ui, input)) : null,
+					...(renderPath ? { display: "inline" as const } : {}),
 					text: typeof ui.source === "string" ? ui.source : undefined,
 					contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(ui.size)],
 					...(typeof ui.title === "string" ? { title: ui.title.slice(0, 80) } : {}),
@@ -1137,11 +1148,18 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 						kind: "gen-ui",
 						// Select the visible copy, not an origin PK retained in immutable tool output.
 						// The server checks both visibility and the copy's trusted provenance column.
-						file: uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile,
+						file: visibleFile,
 						...(uiShow && uiFile
 							? {
 									appShownAt: uiShow.shownAt,
-									contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)],
+									display: uiShow.display,
+									contentPx:
+										uiShow.display === "inline"
+											? GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)]
+											: GEN_UI_CARD_HEADER +
+												(uiKit?.request || metadata?.fileChangeHistoryUnavailable === true
+													? GEN_UI_NOTICE_ROW
+													: 0),
 								}
 							: {}),
 						...(metadata?.fileChangeHistoryUnavailable === true

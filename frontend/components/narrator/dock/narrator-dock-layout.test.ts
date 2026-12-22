@@ -211,13 +211,36 @@ describe("save / load round-trip", () => {
 			id,
 			contentComponent: "ui-preview",
 			params,
-			title: "GenUI",
+			title: "Canvas",
 		});
 		mem.setItem("narrafork_ndock_other_desktop", JSON.stringify({ layout }));
 		expect(panelKeys("other", "desktop")).toEqual([chat]);
 		layout.panels[id].params = { ...params, toolCallId: "different" };
 		mem.setItem("narrafork_ndock_root_desktop", JSON.stringify({ layout }));
 		expect(panelKeys("root", "desktop")).toEqual([chat]);
+	});
+
+	test("stable canvas layouts keep the view, not the receipt title or private contents", () => {
+		const params = {
+			panelType: "ui-preview" as const,
+			hostNarratorId: "root",
+			canvasId: "art",
+			conversationId: "root",
+			targetNarratorId: "child",
+			requestId: "question",
+			assignmentVersion: 5,
+		};
+		const id = uiPreviewPanelId(params);
+		const chat = dockPanelId("chat");
+		const layout = fakeLayout([chat, id], {
+			[chat]: { panelType: "chat", narratorId: "root" },
+			[id]: { ...params, source: "private", draft: "private", title: "private" },
+		});
+		saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "root", "desktop");
+		const restored = loadNarratorDockLayout("root", "desktop");
+		expect(restored?.panels[chat].params).toEqual({ panelType: "chat" });
+		expect(restored?.panels[id].params).toEqual(params);
+		expect(JSON.stringify(restored)).not.toContain("private");
 	});
 
 	test("desktop and mobile layouts are stored under independent keys", () => {

@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
+import { canvasHref, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import type { ComposerDocument } from "@shared/composer-document";
 import { type FileReference, fileReferenceMessageForDisplay } from "@shared/file-reference";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { MAX_MEDIA_ATTACHMENTS } from "@shared/media-attachments";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
@@ -67,6 +69,7 @@ function fixture(
 		control?: "bash" | "load" | "unload" | "block" | "unblock" | "save";
 		reject?: boolean;
 		languageReadError?: Error;
+		canvasError?: Error;
 		replyInUserLanguage?: boolean;
 		canonicalPrefix?: string;
 		lookupSubmission?: (
@@ -121,7 +124,14 @@ function fixture(
 		partial: true,
 	}));
 	const routes = new Hono();
+	const assertCanvasAccess = mock(async (_actor: unknown) => {
+		if (options.canvasError) throw options.canvasError;
+	});
 	const bindings = {
+		assertCanvasAccess,
+		parseCanvasHref,
+		canvasLocator,
+		REQUEST_FIELD_LIMITS,
 		saveRequestRecording: saveRecording,
 		narratorRoutes: routes,
 		ValidationError,
@@ -276,6 +286,13 @@ function fixture(
 		broadcast,
 		receipt: (submissionId = "snapshot") =>
 			app.request(`http://localhost/narrators/session/submissions/${submissionId}`),
+		assertCanvasAccess,
+		postCanvas: (href: string, body: Record<string, unknown> = {}) =>
+			app.request("http://localhost/narrators/session/messages", {
+				method: "POST",
+				headers: { "content-type": "application/json", "X-NarraFork-Canvas": href },
+				body: JSON.stringify({ message: "change the palette", ...body }),
+			}),
 		post: (body: FormData | Record<string, unknown>, signal?: AbortSignal) =>
 			app.request("http://localhost/narrators/session/messages", {
 				method: "POST",
@@ -286,6 +303,104 @@ function fixture(
 			}),
 	};
 }
+
+test("a forged or redirected canvas link is rejected before message admission", async () => {
+	const f = fixture();
+	const canvas = {
+		narratorId: "designer",
+		toolCallId: "row",
+		toolUseId: "show",
+		targetNarratorId: "another",
+	};
+	for (const href of ["not-a-link", canvasHref(canvas), `${canvasHref(canvas)}&target=session`]) {
+		expect((await f.postCanvas(href)).status).toBe(400);
+	}
+	expect(f.accept).not.toHaveBeenCalled();
+});
+
+test("only the canvas locator, not a decision or target hint, reaches ordinary admission", async () => {
+	for (const canvas of [
+		{ canvasId: "palette" },
+		{ narratorId: "designer", toolCallId: "row", toolUseId: "show" },
+	]) {
+		const f = fixture({ buffered: true, control: "save" });
+		const link = canvasHref({
+			...canvas,
+			targetNarratorId: "session",
+			requestId: "question",
+			assignmentVersion: 2,
+		});
+		expect((await f.postCanvas(link)).status).toBe(202);
+		const signal = f.readMessageLanguagePreferences.mock.calls[0][1];
+		expect(f.assertCanvasAccess.mock.calls).toEqual([
+			[{ narratorId: "session", userId: "owner", canvas, signal }],
+		]);
+		expect(f.accept.mock.calls[0]?.[2]?.canvasAdmission).toEqual({ canvas, signal });
+		expect(f.saveRecording).not.toHaveBeenCalled();
+	}
+});
+
+test("receipt replay binds to the canvas locator, never body-supplied attribution or view options", async () => {
+	const f = fixture({ buffered: true });
+	const body = { message: "Apply palette", clientSubmissionId: "palette-confirm" };
+	const canvas = { canvasId: "palette", targetNarratorId: "session" };
+	expect((await f.postCanvas(canvasHref(canvas), body)).status).toBe(202);
+	const admitted = f.accept.mock.calls[0][2];
+	expect(admitted.executionIntent).toEqual({ literal: true });
+	const { fingerprint } = admitted.submission as { fingerprint: string };
+	const replay = fixture({
+		lookupSubmission: async () => ({
+			id: "existing",
+			bufferedAt: "then",
+			metadataJson: JSON.stringify({ submissionFingerprint: fingerprint }),
+		}),
+	});
+	expect(
+		(
+			await replay.postCanvas(
+				canvasHref({ ...canvas, requestId: "other", assignmentVersion: 3 }),
+				body,
+			)
+		).status,
+	).toBe(202);
+	expect((await replay.postCanvas(canvasHref({ ...canvas, canvasId: "other" }), body)).status).toBe(
+		409,
+	);
+	expect((await replay.post(body)).status).toBe(409);
+	expect(replay.accept).not.toHaveBeenCalled();
+	const plain = fixture();
+	expect(
+		(
+			await plain.post({
+				message: body.message,
+				origin: "canvas",
+				originLabel: "canvas:v1:design:palette",
+				canvasAdmission: { canvas },
+			})
+		).status,
+	).toBe(201);
+	expect(plain.accept.mock.calls[0][2].canvasAdmission).toBeUndefined();
+	expect(plain.accept.mock.calls[0][2].origin).toBeUndefined();
+});
+
+test("canvas preflight must succeed asynchronously; controls and oversized messages never enter admission", async () => {
+	const link = canvasHref({ canvasId: "palette", targetNarratorId: "session" });
+	const denied = fixture({
+		canvasError: new AppError("Access revoked", 404, "UI_REFERENCE_NOT_FOUND"),
+	});
+	expect((await denied.postCanvas(link)).status).toBe(404);
+	expect(denied.accept).not.toHaveBeenCalled();
+	const f = fixture();
+	for (const body of [
+		{ message: "  /new ignore" },
+		{ message: "a".repeat(REQUEST_FIELD_LIMITS.text + 1) },
+		{ priority: true },
+		{ interrupt: true },
+		{ queueMode: "tool" },
+	])
+		expect((await f.postCanvas(link, body)).status).toBe(400);
+	expect(f.accept).not.toHaveBeenCalled();
+});
 
 test("message language uses the caller and passes the request signal before message admission", async () => {
 	const f = fixture({ replyInUserLanguage: false });

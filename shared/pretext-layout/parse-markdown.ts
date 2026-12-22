@@ -34,6 +34,7 @@ import {
 	normalizeAgentReferenceLabel,
 	parseAgentReference,
 } from "../agent-reference";
+import { CANVAS_LINK_PREFIX, parseCanvasHref } from "../canvas";
 import { prepareMarkdownEmphasis, stripEmphasisSentinel } from "../markdown-emphasis-compat";
 import { fileLinkLineSuffix, localFileHref, parseLocalFilePath } from "../markdown-file-path";
 import { agentReferenceMetrics, type PreparedAgentReferences } from "./agent-reference-flow";
@@ -1867,6 +1868,7 @@ function parseHref(href: string | null | undefined): string | null {
 	// Decoding only matters when there is a reference to decode; skipping the
 	// regex passes keeps the common link on one string scan.
 	const probe = trimmed.includes("&") ? decodeCharacterReferences(trimmed) : trimmed;
+	if (probe.startsWith(CANVAS_LINK_PREFIX)) return parseCanvasHref(probe) ? probe : null;
 	if (isAgentReference(probe)) {
 		const id = parseAgentReference(probe);
 		return id ? agentReferenceMarker(id) : null;

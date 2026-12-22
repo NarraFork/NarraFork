@@ -31,6 +31,7 @@ import {
 } from "../db-worker/pool";
 import { AppError, catalogError } from "../errors";
 import { logger } from "../logger";
+import { httpEntryLabel, runMainThreadEntry } from "../main-thread/entries";
 import {
 	beginGracefulRestartSession,
 	cancelGracefulRestartSession,
@@ -114,6 +115,8 @@ function entry(
 		MAX_ORDINARY_BODY_BYTES,
 		narratorWebSocketBackendRefusal: () => null,
 		lifecycle: createServerRequestLifecycle(),
+		runMainThreadEntry,
+		httpEntryLabel,
 		trustedRemoteRequestContext: () => null,
 		settings: { auth: { trustedProxyCidrs: [] } },
 		resolveClientIp: () => "127.0.0.1",

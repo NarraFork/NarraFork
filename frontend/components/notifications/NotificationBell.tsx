@@ -1,6 +1,6 @@
 import { ActionIcon, Indicator, Tooltip } from "@mantine/core";
 import { IconBell } from "@tabler/icons-react";
-import { useState } from "react";
+import { type Ref, useImperativeHandle, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { loadedHumanAttentionItems, useHumanAttention } from "../../hooks/useHumanAttention";
 import { useReviewInboxCount, useUnreadSubmissionOutcomeCount } from "../../hooks/useKnowledge";
@@ -11,10 +11,23 @@ import {
 import { formatUnreadBadge, type NotificationCenterTab } from "./types";
 import { useNotificationUnreadCounts } from "./useNotificationCenter";
 
-export function NotificationBell() {
+/** The sidebar shortcut and the bell share one drawer, including its mobile Back entry. */
+export function NotificationBell({
+	openTasks,
+	onOpen,
+}: {
+	openTasks?: Ref<() => void>;
+	onOpen?: () => void;
+}) {
 	const { t } = useTranslation("nav");
 	const [opened, setOpened] = useState(false);
 	const [initialTab, setInitialTab] = useState<NotificationCenterTab>("activity");
+	function open(tab: NotificationCenterTab) {
+		setInitialTab(tab);
+		setOpened(true);
+		onOpen?.();
+	}
+	useImperativeHandle(openTasks, () => () => open("attention"));
 	const counts = useNotificationUnreadCounts();
 	const attention = useHumanAttention();
 	const reviewInbox = useReviewInboxCount();
@@ -74,17 +87,13 @@ export function NotificationBell() {
 					style={{ display: "flex", alignItems: "center" }}
 				>
 					<ActionIcon
-						variant="subtle"
-						color={hasAttention ? "yellow" : reviewBadge ? "indigo" : "gray"}
+						variant="default"
 						aria-label={badgeAria}
 						data-testid="notification-bell"
 						onPointerEnter={preloadNotificationCenterDrawer}
 						onFocus={preloadNotificationCenterDrawer}
 						onPointerDown={preloadNotificationCenterDrawer}
-						onClick={() => {
-							setInitialTab(hasAttention || attention.isError ? "attention" : "activity");
-							setOpened(true);
-						}}
+						onClick={() => open(hasAttention || attention.isError ? "attention" : "activity")}
 					>
 						<IconBell size={20} />
 					</ActionIcon>

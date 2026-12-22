@@ -2017,6 +2017,34 @@
       "when": 1797771743035,
       "tag": "0287_worktree_retirements",
       "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "6",
+      "when": 1797832743886,
+      "tag": "0288_canvas_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 289,
+      "version": "6",
+      "when": 1797849111554,
+      "tag": "0289_canvas_resource_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "6",
+      "when": 1797899882889,
+      "tag": "0290_artifact_owner_kit",
+      "breakpoints": true
+    },
+    {
+      "idx": 291,
+      "version": "6",
+      "when": 1797925586058,
+      "tag": "0291_api_requests_usage_index",
+      "breakpoints": true
     }
   ]
 }
