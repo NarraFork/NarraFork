@@ -532,12 +532,5 @@ export function SessionAttentionView(props: ViewProps) {
 			</Text>
 		) : null;
 	}
-	return (
-		<DecisionRow
-			key={JSON.stringify([queue.scope, queue.key])}
-			{...props}
-			item={current}
-			guardClick={guardClick}
-		/>
-	);
+	return <DecisionRow key={queue.rowKey} {...props} item={current} guardClick={guardClick} />;
 }
