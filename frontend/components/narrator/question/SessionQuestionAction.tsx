@@ -23,7 +23,7 @@ export function SessionQuestionAction({
 			disabled={disabled || loading}
 			aria-label={`${action} · ${label}`}
 		>
-			<Text component="span" size="sm" fw={primary ? 600 : undefined} truncate title={label}>
+			<Text component="span" size="sm" fw={primary ? 600 : undefined} title={label}>
 				{label}
 			</Text>
 			<Button

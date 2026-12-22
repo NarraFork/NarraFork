@@ -23,7 +23,7 @@ import {
 	type HistoryDetailPage,
 	type HistoryFallback,
 } from "@shared/history-display";
-import { type HumanAttentionPage, sessionQuestionCursor } from "@shared/human-attention";
+import { type HumanAttentionPage, sessionAttentionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
@@ -35,6 +35,7 @@ import {
 	type TextDocumentRange,
 	type TextDocumentRef,
 } from "@shared/pretext-layout/text-document";
+import { QUESTION_TOOL_CALL_BATCH_LIMIT } from "@shared/question-protocol";
 import type { RequestRecordingDetail, SavedRecording } from "@shared/request-recording";
 import type { SubagentModelPools, SubagentModelUse } from "@shared/subagent-model-policy";
 import type { ToolEditPreview } from "@shared/tool-edit-preview";
@@ -1667,7 +1668,7 @@ export const narratorsApi = {
 		const cursor =
 			params?.narratorId === undefined
 				? params?.cursor
-				: sessionQuestionCursor(params.narratorId, params.cursor);
+				: sessionAttentionCursor(params.narratorId, params.cursor);
 		if (cursor) query.set("cursor", cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -1687,17 +1688,28 @@ export const narratorsApi = {
 			filter?: "all" | "open" | "pending" | "history";
 			cursor?: string;
 			limit?: number;
+			/** Exact visible ledger rows; never paginate the conversation to find them. */
+			toolCallIds?: readonly string[];
 		},
+		signal?: AbortSignal,
 	) => {
 		const query = new URLSearchParams();
 		if (params?.status) query.set("status", params.status);
 		if (params?.filter) query.set("filter", params.filter);
 		if (params?.cursor) query.set("cursor", params.cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
+		if (params?.toolCallIds !== undefined) {
+			const ids = params.toolCallIds;
+			if (!ids.length || ids.length > QUESTION_TOOL_CALL_BATCH_LIMIT)
+				return Promise.reject(new RangeError("Invalid question tool call batch size"));
+			for (const toolCallId of ids) query.append("toolCallIds", toolCallId);
+		}
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
-		return request<{ items: AsyncQuestion[]; nextCursor: string | null; openCount: number }>(
-			`/narrators/${id}/questions${suffix}`,
-		);
+		return request<{
+			items: (AsyncQuestion & { canAct?: boolean })[];
+			nextCursor: string | null;
+			openCount: number;
+		}>(`/narrators/${id}/questions${suffix}`, { signal });
 	},
 	getAsyncQuestionDetail: (narratorId: string, questionId: string, cursor?: string) =>
 		request<{

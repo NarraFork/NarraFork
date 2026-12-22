@@ -461,6 +461,7 @@ import {
 	listAllOpenAsyncQuestionsForPrincipal,
 	listAsyncQuestions,
 	listQuestionSummaries,
+	listQuestionSummariesByToolCalls,
 	supplementAsyncQuestion,
 } from "../services/narrator-question-service";
 import {
@@ -7257,9 +7258,29 @@ narratorRoutes.get("/:id/permissions", async (c) => {
  */
 narratorRoutes.get("/:id/questions", async (c) => {
 	const id = c.req.param("id");
-	const parsed = asyncQuestionListQuerySchema.safeParse(c.req.query());
+	const parsed = asyncQuestionListQuerySchema.safeParse({
+		...c.req.query(),
+		toolCallIds: c.req.queries("toolCallIds"),
+	});
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	c.header("Cache-Control", "no-store");
+	if (parsed.data.toolCallIds) {
+		const owner =
+			getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const principal = narratorPrincipalOf(c);
+		const budget = narratorSurfaceReadOptions({ signal: c.req.raw.signal });
+		const canAct =
+			(await canWriteNarrator(owner, principal, budget)) &&
+			(await canDriveTeamCoordinator(id, principal));
+		return c.json(
+			await listQuestionSummariesByToolCalls({
+				...budget,
+				narratorId: id,
+				toolCallIds: parsed.data.toolCallIds,
+				canAct,
+			}),
+		);
+	}
 	if (parsed.data.filter || !parsed.data.status) {
 		return c.json(
 			await listQuestionSummaries({

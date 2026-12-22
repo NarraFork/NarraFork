@@ -11,33 +11,40 @@
  * arithmetic card, then to the painted form) and neither step could be animated,
  * because the second one was not a layout the shell ever planned.
  *
- * The first-frame reserve is now the FINAL scroll viewport. Drafts, approval
- * choices, asynchronous diff previews and errors never resize the transcript.
+ * The reserve stays fixed for asynchronous previews and errors. A plan editor's
+ * discrete state (including a restored draft) can explicitly reflow the card;
+ * the same arithmetic and viewport cap apply on every change.
  *
  * ## What is predicted
  *
  * Mirrors the regions `InlinePermission` paints for a NON-AskUserQuestion request, in
  * its order: the execution-target block (not for ExitPlanMode), StructSed's preview
- * loading row, the decision reason, the feedback box (empty: the draft restore is
- * sessionStorage-only and invisible here), and the button bar. Wrapped line counts are
+ * loading row, the plan editor or edited badge, the decision reason, the feedback
+ * box (a placeholder until input or draft restore), and the button bar. Wrapped line counts are
  * estimated from character counts against the card's inner width — the prediction
  * only has to be close, as longer content scrolls. A few short strings are measured with
  * pretext as painted instead, so a card is predicted as well at phone width as at any other:
  * the feedback box's placeholder, since an empty autosize box is as tall as its placeholder,
  * which wraps in a narrow card at a large font size (outline P2 PR 8b review round 1; every
- * card since D49 review round 1, when the box's text began to follow that size); and an
- * outline plan's decision labels.
+ * card since D49 review round 1, when the box's text began to follow that size); and the
+ * decision labels on both Markdown and outline plans.
  *
  * Pure: no DOM, no React.
  */
 
-import { measureLineStats, measureNaturalWidth } from "@chenglou/pretext";
+import { measureLineStats, measureNaturalWidth, prepareWithSegments } from "@chenglou/pretext";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { getPreparedTextWithSegments } from "@shared/pretext-layout/prepared-markdown-cache";
 import { FONT_WEIGHT, SANS_FAMILY, typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
 import { letterSpacingPxFor } from "@shared/pretext-layout/typography";
 import type { PendingPermission } from "../narrator-panel-types";
-import type { InlinePermissionData } from "./measure/measure-permission";
+import type { PlanFormLayout } from "../permission/plan-form-layout";
+import {
+	CUSTOM_INPUT_MAX_ROWS,
+	type InlinePermissionData,
+	PLAN_TEXTAREA_MAX_ROWS,
+	PLAN_TEXTAREA_MIN_ROWS,
+} from "./measure/measure-permission";
 
 /**
  * Average advance of an xs glyph, in px, for the wrap ESTIMATE only.
@@ -131,13 +138,15 @@ function measuredWidth(text: string, font: string, letterSpacing: number): numbe
  * Mantine's Button paints it) plus its chrome, flowed left to right with the group's gap. The
  * labels are measured as painted (outline P2 PR 8b review round 1: a 0.6em-per-letter estimate
  * put a whole extra row on the English bar at 130%); without a canvas, estimated by character.
- * The first button carries the focus hint.
+ * The first button carries the focus hint unless feedback selects the last action.
  */
 export function estimateButtonRows(
 	labels: readonly string[],
 	width: number,
 	fontSize: number,
+	hintOnLast = false,
 ): number {
+	const hintAt = hintOnLast ? labels.length - 1 : 0;
 	let rows = 1;
 	let used = 0;
 	const font = `${FONT_WEIGHT.medium} ${fontSize}px ${SANS_FAMILY}`;
@@ -157,7 +166,7 @@ export function estimateButtonRows(
 			}
 			text = Math.ceil(em * fontSize);
 		}
-		const button = Math.min(width, text + SM_BUTTON_CHROME + (i === 0 ? hintWidth : 0));
+		const button = Math.min(width, text + SM_BUTTON_CHROME + (i === hintAt ? hintWidth : 0));
 		if (used > 0 && used + BUTTON_GAP + button > width) {
 			rows += 1;
 			used = button;
@@ -196,6 +205,30 @@ export function estimatePlaceholderRows(placeholder: string, width: number): num
 	return Math.min(3, Math.max(1, lines));
 }
 
+/** Predict the visible rows of a draft, not its pixel height. Keep keystrokes out of
+ * the shared prepared-text cache, and never lay out an unbounded paste. */
+export function estimatePlanTextareaRows(value: string, width: number, editor: boolean): number {
+	const min = editor ? PLAN_TEXTAREA_MIN_ROWS : 1;
+	const max = editor ? PLAN_TEXTAREA_MAX_ROWS : CUSTOM_INPUT_MAX_ROWS;
+	if (!value) return min;
+	if (value.length > MAX_SCAN) return max;
+	const metrics = typographyMetrics();
+	// The editor is a sm Textarea (12px padding, 1px border) with an xs monospace font.
+	const content = Math.max(1, width - (editor ? 26 : XS_TEXTAREA_HORIZONTAL_CHROME));
+	const font = editor ? `normal ${metrics.size.xs}px monospace` : metrics.font.xs;
+	let lines: number;
+	try {
+		const prepared = prepareWithSegments(value.endsWith("\n") ? `${value} ` : value, font, {
+			whiteSpace: "pre-wrap",
+			letterSpacing: metrics.letterSpacing.xs || undefined,
+		});
+		lines = measureLineStats(prepared, content).lineCount;
+	} catch {
+		lines = estimateLines(value, content);
+	}
+	return Math.max(min, Math.min(max, lines));
+}
+
 export interface PermissionPredictionContext {
 	/** The card's inner width (px) — what the form wraps against. */
 	innerWidth: number;
@@ -206,6 +239,18 @@ export interface PermissionPredictionContext {
 	 * bar's wrap at phone width); {@link OUTLINE_PLAN_BUTTON_LABELS} when absent.
 	 */
 	planButtonLabels?: readonly string[];
+	/** Markdown plan actions in the reader's language, including edit and feedback states. */
+	filePlanLabels?: {
+		execute: string;
+		reset: string;
+		edit: string;
+		done: string;
+		resetEdit: string;
+		reflect?: string;
+		deny: string;
+		revise: string;
+	};
+	planForm?: PlanFormLayout;
 	/**
 	 * The outline plan's feedback placeholder as the reader sees it (it decides the empty box's
 	 * rows); {@link OUTLINE_PLAN_FEEDBACK_PLACEHOLDER} when absent.
@@ -216,6 +261,37 @@ export interface PermissionPredictionContext {
 	 * rows); {@link FEEDBACK_PLACEHOLDER} when absent.
 	 */
 	feedbackPlaceholder?: string;
+}
+
+function planActionRows(permission: PendingPermission, ctx: PermissionPredictionContext) {
+	if (!ctx.canDecide) return 1;
+	const labels = ctx.filePlanLabels ?? {
+		execute: "Execute Plan",
+		reset: "Accept & Reset Context",
+		edit: "Edit Plan",
+		done: "Done Editing",
+		resetEdit: "Reset",
+		reflect: "Reflect on Plan",
+		deny: "Deny",
+		revise: "Revise Plan",
+	};
+	const form = ctx.planForm;
+	const actions = form?.planEditRows
+		? [labels.done, labels.resetEdit]
+		: [labels.execute, labels.reset];
+	if (!form?.planEditRows) {
+		if (typeof permission.inputJson?.plan === "string" && permission.inputJson.plan)
+			actions.push(labels.edit);
+		if (form?.planEdited) actions.push(labels.resetEdit);
+		else if (labels.reflect && permission.planReflectionAvailable) actions.push(labels.reflect);
+		actions.push(form?.hasFeedback ? labels.revise : labels.deny);
+	}
+	return estimateButtonRows(
+		actions,
+		ctx.innerWidth,
+		typographyMetrics().size.sm,
+		form?.hasFeedback,
+	);
 }
 
 /**
@@ -238,15 +314,18 @@ export function predictInlinePermission(
 			readOnly: !ctx.canDecide,
 			isExitPlanMode: true,
 			outlinePlanSummaryRows: plan.summary ? 2 : 1,
-			feedbackRows: estimatePlaceholderRows(
-				ctx.planFeedbackPlaceholder ?? OUTLINE_PLAN_FEEDBACK_PLACEHOLDER,
-				ctx.innerWidth,
-			),
+			feedbackRows:
+				ctx.planForm?.feedbackRows ||
+				estimatePlaceholderRows(
+					ctx.planFeedbackPlaceholder ?? OUTLINE_PLAN_FEEDBACK_PLACEHOLDER,
+					ctx.innerWidth,
+				),
 			buttonRows: ctx.canDecide
 				? estimateButtonRows(
 						ctx.planButtonLabels ?? OUTLINE_PLAN_BUTTON_LABELS,
 						ctx.innerWidth,
 						typographyMetrics().size.sm,
+						ctx.planForm?.hasFeedback,
 					)
 				: 1,
 		};
@@ -275,12 +354,13 @@ export function predictInlinePermission(
 			permission.toolName === "StructSed" && !!(permission.ownerNarratorId && permission.toolUseId),
 		hasDecisionReason: reason.length > 0,
 		decisionReasonLines: estimateLines(reason, ctx.innerWidth),
-		// In the transcript the box's text follows the reader's font size (D49), so its placeholder
-		// wraps at a large one in a narrow card (D49 review round 1 S1).
-		feedbackRows: estimatePlaceholderRows(
-			ctx.feedbackPlaceholder ?? FEEDBACK_PLACEHOLDER,
-			ctx.innerWidth,
-		),
-		buttonRows: 1,
+		...(isExitPlanMode && ctx.planForm?.planEditRows
+			? { isEditingPlan: true, planEditRows: ctx.planForm.planEditRows }
+			: {}),
+		...(isExitPlanMode && ctx.planForm?.planEdited ? { planEdited: true } : {}),
+		feedbackRows:
+			(isExitPlanMode && ctx.planForm?.feedbackRows) ||
+			estimatePlaceholderRows(ctx.feedbackPlaceholder ?? FEEDBACK_PLACEHOLDER, ctx.innerWidth),
+		buttonRows: isExitPlanMode ? planActionRows(permission, ctx) : 1,
 	};
 }

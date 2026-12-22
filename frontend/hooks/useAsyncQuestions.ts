@@ -1,7 +1,8 @@
 import type { AsyncQuestion } from "@frontend/types/narrator";
 import {
 	type QueryClient,
-	useInfiniteQuery,
+	type QueryFilters,
+	type QueryKey,
 	useMutation,
 	useQuery,
 	useQueryClient,
@@ -18,13 +19,38 @@ export const asyncQuestionDetailKey = (
 	generation: number,
 ) => ["async-question-detail", narratorId, questionId, userId, generation] as const;
 
+/** Invalidation alone reuses a pending first read, even one started before the push.
+ * Cancel that snapshot first. Concurrent observers can then share the replacement. */
+export async function refreshDecisionReads(
+	client: QueryClient,
+	queryKey: QueryKey,
+	toolCallId?: string,
+) {
+	// A push identifies a single ledger row. Paged summaries and the legacy wait
+	// page have no row metadata and keep their normal invalidation semantics.
+	const filters: QueryFilters = {
+		queryKey,
+		predicate: ({ meta }) => !toolCallId || !meta?.toolCallId || meta.toolCallId === toolCallId,
+	};
+	await client.cancelQueries(filters);
+	return client.invalidateQueries(filters, { cancelRefetch: false });
+}
+
 /** Decisions from either surface must refresh both the inline form and global inbox. */
-export function invalidateAsyncQuestionQueries(queryClient: QueryClient, narratorId: string) {
+export function invalidateAsyncQuestionQueries(
+	queryClient: QueryClient,
+	narratorId: string,
+	question?: Pick<AsyncQuestionPush, "id" | "toolCallId">,
+) {
 	return Promise.all([
-		queryClient.invalidateQueries({ queryKey: asyncQuestionsQueryKey(narratorId), exact: false }),
-		queryClient.invalidateQueries({ queryKey: globalQuestionsQueryKey, exact: false }),
-		queryClient.invalidateQueries({ queryKey: ["human-attention"] }),
-		queryClient.invalidateQueries({ queryKey: ["async-question-detail", narratorId] }),
+		refreshDecisionReads(queryClient, asyncQuestionsQueryKey(narratorId), question?.toolCallId),
+		queryClient.invalidateQueries({ queryKey: globalQuestionsQueryKey }),
+		refreshDecisionReads(queryClient, ["human-attention"]),
+		refreshDecisionReads(queryClient, [
+			"async-question-detail",
+			narratorId,
+			...(question ? [question.id] : []),
+		]),
 	]);
 }
 
@@ -41,23 +67,6 @@ export function useAsyncQuestions(narratorId: string, enabled = true) {
 		queryFn: () => api.getAsyncQuestions(narratorId, { filter: "all", limit: 32 }),
 		enabled: !!narratorId && enabled,
 		// Pushed question changes invalidate this bounded summary domain immediately.
-		staleTime: 10_000,
-	});
-}
-
-/** Older summary pages are fetched separately, keeping the first-page cache compatible. */
-export function useOlderAsyncQuestions(
-	narratorId: string,
-	cursor: string | null | undefined,
-	enabled = true,
-) {
-	return useInfiniteQuery({
-		queryKey: [...asyncQuestionsQueryKey(narratorId), "older", cursor ?? "none"],
-		initialPageParam: cursor ?? undefined,
-		queryFn: ({ pageParam }) =>
-			api.getAsyncQuestions(narratorId, { filter: "all", cursor: pageParam, limit: 32 }),
-		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled: !!narratorId && !!cursor && enabled,
 		staleTime: 10_000,
 	});
 }
@@ -80,6 +89,7 @@ export function readAsyncQuestionPush(data: Record<string, unknown>): AsyncQuest
 	return {
 		id,
 		narratorId: data.narratorId,
+		toolCallId: typeof data.toolCallId === "string" ? data.toolCallId : undefined,
 		status: data.status as AsyncQuestion["status"] | undefined,
 	};
 }
@@ -99,12 +109,15 @@ export function useApplyAsyncQuestionChange(narratorId?: string) {
 	const queryClient = useQueryClient();
 	return useCallback(
 		(change: AsyncQuestionChange, question: AsyncQuestionPush) => {
+			// A parent may receive a child's frame. Its rows never belong to the parent.
+			void invalidateAsyncQuestionQueries(queryClient, question.narratorId, question);
+			if (!question.questions || (narratorId && narratorId !== question.narratorId)) return;
 			queryClient.setQueryData<AsyncQuestionsPage>(
-				asyncQuestionsQueryKey(narratorId ?? question.narratorId),
+				asyncQuestionsQueryKey(question.narratorId),
 				(previous) => {
 					// Preserve terminal summaries at their original card. Never insert into an
 					// unloaded page: refetch supplies ordering and the authoritative cursor.
-					if (!previous || !question.questions) return previous;
+					if (!previous) return previous;
 					const record = question as AsyncQuestion;
 					const exists = previous.items.some((item) => item.id === question.id);
 					const next = exists
@@ -119,15 +132,6 @@ export function useApplyAsyncQuestionChange(narratorId?: string) {
 					};
 				},
 			);
-			void queryClient.invalidateQueries({
-				queryKey: asyncQuestionsQueryKey(narratorId ?? question.narratorId),
-			});
-			void queryClient.invalidateQueries({
-				queryKey: ["async-question-detail", question.narratorId, question.id],
-			});
-			// Global summaries need the server's ACL-filtered metadata, even for a hidden tab.
-			void queryClient.invalidateQueries({ queryKey: globalQuestionsQueryKey, exact: false });
-			void queryClient.invalidateQueries({ queryKey: ["human-attention"] });
 		},
 		[queryClient, narratorId],
 	);
@@ -180,7 +184,12 @@ export function useAnswerAsyncQuestion(narratorId: string) {
 		// The server also pushes `async_question_changed`, but a mutation that only waits
 		// for the socket would leave the form looking unsubmitted if the frame is delayed.
 		// Invalidating here is idempotent with the pushed update.
-		onSettled: () => invalidateAsyncQuestionQueries(queryClient, narratorId),
+		onSettled: (result, _error, { questionId }) =>
+			invalidateAsyncQuestionQueries(
+				queryClient,
+				narratorId,
+				result?.question ?? { id: questionId },
+			),
 	});
 }
 
@@ -190,7 +199,12 @@ export function useDismissAsyncQuestion(narratorId: string) {
 	return useMutation({
 		mutationFn: ({ questionId }: { questionId: string }) =>
 			api.dismissAsyncQuestion(narratorId, questionId),
-		onSettled: () => invalidateAsyncQuestionQueries(queryClient, narratorId),
+		onSettled: (result, _error, { questionId }) =>
+			invalidateAsyncQuestionQueries(
+				queryClient,
+				narratorId,
+				result?.question ?? { id: questionId },
+			),
 	});
 }
 
@@ -200,6 +214,11 @@ export function useIgnoreAsyncQuestion(narratorId: string) {
 	return useMutation({
 		mutationFn: ({ questionId }: { questionId: string }) =>
 			api.ignoreAsyncQuestion(narratorId, questionId),
-		onSettled: () => invalidateAsyncQuestionQueries(queryClient, narratorId),
+		onSettled: (result, _error, { questionId }) =>
+			invalidateAsyncQuestionQueries(
+				queryClient,
+				narratorId,
+				result?.question ?? { id: questionId },
+			),
 	});
 }

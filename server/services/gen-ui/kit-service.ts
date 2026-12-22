@@ -73,6 +73,10 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 			deps.authorize(narratorId, userId, workspace.deviceId, path, signal);
 		return { workspace, backend, authorize };
 	};
+	const currentRequestId = async (narratorId: string) => {
+		const workspace = await deps.workspace(narratorId);
+		return getKitRequest(narratorId, workspaceKey(workspace))?.id;
+	};
 	return {
 		async overview(narratorId: string, userId: string, signal: AbortSignal): Promise<KitOverview> {
 			const { workspace, backend, authorize } = await open(narratorId, userId);
@@ -85,6 +89,9 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 		},
 		/** The user's confirmation: the one thing that lets `kit_build` run. */
 		async approve(narratorId: string, userId: string, requestId: string): Promise<KitOverview> {
+			// A rendered confirmation can outlive a device or workspace switch.
+			if ((await currentRequestId(narratorId)) !== requestId)
+				throw uiError("This kit request is no longer open", 404);
 			const approved = approveKitRequest(narratorId, requestId, (request) => {
 				const update = request.kind === "update";
 				return deps.notifyApproved(
@@ -109,7 +116,11 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 			};
 		},
 		async dismiss(narratorId: string, requestId: string): Promise<{ dismissed: boolean }> {
-			return { dismissed: dismissKitRequest(narratorId, requestId) };
+			return {
+				dismissed:
+					(await currentRequestId(narratorId)) === requestId &&
+					dismissKitRequest(narratorId, requestId),
+			};
 		},
 	};
 }

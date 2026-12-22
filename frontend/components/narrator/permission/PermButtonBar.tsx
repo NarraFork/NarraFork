@@ -74,12 +74,14 @@ function useEnterTakenElsewhere(active: boolean): boolean {
  */
 export function PermButtonBar({
 	buttons,
+	disabled = false,
 	focusIndex,
 	setFocusIndex,
 	setButtonCount,
 	registerActions,
 }: {
 	buttons: PermButton[];
+	disabled?: boolean;
 	focusIndex: number | null;
 	/** Move the highlight (the active permission's; absent for an inactive one). */
 	setFocusIndex?: (index: number | null) => void;
@@ -87,11 +89,11 @@ export function PermButtonBar({
 	registerActions: (actions: (() => void)[]) => void;
 }) {
 	useEffect(() => {
-		setButtonCount(buttons.length);
-		registerActions(buttons.map((b) => b.onClick));
-	}, [buttons, setButtonCount, registerActions]);
+		setButtonCount(disabled ? 0 : buttons.length);
+		registerActions(disabled ? [] : buttons.map((b) => b.onClick));
+	}, [buttons, disabled, setButtonCount, registerActions]);
 
-	const active = focusIndex !== null;
+	const active = !disabled && focusIndex !== null;
 	const row = useRef<HTMLDivElement>(null);
 
 	// The arrow keys moved the highlight: the focus follows it while it is in the row.
@@ -120,13 +122,14 @@ export function PermButtonBar({
 	return (
 		<Group gap="sm" ref={row} {...{ [PERM_BUTTON_BAR_ATTR]: active ? "active" : "idle" }}>
 			{buttons.map((btn, i) => {
-				const focused = focusIndex === i;
+				const focused = active && focusIndex === i;
 				return (
 					<Button
 						key={`${btn.label}-${btn.color}`}
 						size="sm"
 						color={btn.color}
 						variant={btn.variant as "light" | "subtle" | undefined}
+						disabled={disabled}
 						onClick={btn.onClick}
 						onFocus={onFocusButton(i)}
 						data-perm-button={focused ? "highlighted" : ""}

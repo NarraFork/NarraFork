@@ -10,7 +10,12 @@ import { readGenUiKitNotice } from "@shared/gen-ui-kit";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { UNRESTRICTED_RUNTIME_POLICY } from "../agent-runtime/policy";
 import { answerGenUiForm, isGenUiFormWaiting } from "./form-wait";
-import { approveKitRequest, getKitRequest, resetKitRequestsForTest } from "./kit-requests";
+import {
+	approveKitRequest,
+	getKitRequest,
+	getSessionKitAttention,
+	resetKitRequestsForTest,
+} from "./kit-requests";
 import { executeKitAction, type KitToolEnvironment } from "./kit-runtime";
 import { resetKitSigningKeyForTest } from "./kit-signature";
 
@@ -103,6 +108,9 @@ describe("GenUI tool schema", () => {
 		expect(introduction).toContain("Do not suggest a component kit");
 		expect(introduction).toContain("explicitly requests a prototype matching this project's UI");
 		expect(introduction).toContain("Reuse an existing kit");
+	});
+	test("simple choices use the native questionnaire rather than a new canvas", () => {
+		expect(genUiTool.description).toContain("For simple A/B choices prefer AskUserQuestion");
 	});
 	test("each action accepts exactly its own fields", () => {
 		const ok = [
@@ -356,7 +364,18 @@ describe("kit_build confirmation", () => {
 	});
 	test("without the user's confirmation nothing is generated or run", async () => {
 		const { env, root, writes } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		env.ctx.currentToolUseId = "use";
+		env.ctx.toolCallBinding = { toolCallId: "row", attempt: 1 };
 		const result = await executeKitAction({ action: "kit_build" }, env);
+		const item = await getSessionKitAttention("n", async () => env.workspace);
+		expect(item).toMatchObject({
+			id: `kit:${notice(result)?.request?.id}`,
+			toolName: "GenUI",
+			toolCallId: "row",
+			toolUseId: "use",
+			blocking: false,
+		});
+		expect(item?.messageId).toBeUndefined();
 		expect(result.isError).toBeFalsy();
 		expect(result.output).toContain("waiting for the user's confirmation");
 		expect(notice(result)?.request).toMatchObject({ kind: "build", state: "pending" });

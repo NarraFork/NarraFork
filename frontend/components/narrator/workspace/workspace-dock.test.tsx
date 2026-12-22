@@ -1105,9 +1105,10 @@ describe("real workspace Dockview resource lifecycle", () => {
 		const child = api.getPanel(id);
 		const firstRequest = child?.params?.highlightRequestId;
 		const node = content(id);
-		await change(() => store.openSubagentPanel("n0", "child", "first-message"));
+		await change(() => store.openSubagentPanel("n0", "child", "first-message", "n0", "call2"));
 		expect(api.activePanel).toBe(child);
 		expect(child?.params?.highlightMessageId).toBe("first-message");
+		expect(child?.params?.highlightToolCallId).toBe("call2");
 		expect(child?.params?.highlightRequestId).not.toBe(firstRequest);
 		await change(() => store.pinResource(id, requiredPanel("n1").group.id));
 		await change(() =>
@@ -1128,6 +1129,7 @@ describe("real workspace Dockview resource lifecycle", () => {
 		await change(() => store.openSubagentPanel("n0", "child", "second-message"));
 		expect(api.activePanel).toBe(child);
 		expect(child?.params?.highlightMessageId).toBe("second-message");
+		expect(child?.params?.highlightToolCallId).toBeUndefined();
 		expect(content(id)).toBe(node);
 		expect(mounts.get(id)).toBe(1);
 		expect(api.getPanel("n0")?.api.isVisible).toBe(true);

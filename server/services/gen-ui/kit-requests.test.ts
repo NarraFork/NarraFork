@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { eventBus } from "@server/lib/event-bus";
+import type { WorkspaceContext } from "@shared/workspace-context";
 import {
 	approveKitRequest,
 	consumeKitApproval,
 	dismissKitRequest,
 	getKitRequest,
+	getSessionKitAttention,
 	hasKitApproval,
 	requestKitBuild,
 	resetKitRequestsForTest,
@@ -12,6 +15,70 @@ import {
 beforeEach(() => resetKitRequestsForTest());
 
 describe("component kit confirmation gate", () => {
+	test("only an explicit request in the current workspace is a session decision", async () => {
+		let lookups = 0;
+		const workspace = async (): Promise<WorkspaceContext> => {
+			lookups++;
+			return {
+				contextKey: "context",
+				revision: 1,
+				deviceId: "local",
+				cwd: "/project",
+				pathFlavor: "posix",
+				git: { workspaceKey: "w", repositoryKey: "repo", rootPath: "/project" },
+				capabilities: { switchDirectory: true },
+			};
+		};
+		const changes: unknown[] = [];
+		const changed = (event: unknown) => {
+			changes.push(event);
+		};
+		eventBus.on("human_attention:changed", changed);
+		const pending = () => getSessionKitAttention("n", workspace);
+		try {
+			requestKitBuild("other", "w", "build", "another narrator");
+			expect(await pending()).toBeNull();
+			expect(lookups).toBe(0);
+			requestKitBuild("n", "other", "build", "another workspace");
+			expect(await pending()).toBeNull();
+			const req = requestKitBuild("n", "w", "update", "private detail");
+			requestKitBuild("n", "w", "build", "duplicate");
+			expect(changes).toHaveLength(3);
+			const item = await pending();
+			expect(item).toMatchObject({
+				id: `kit:${req.id}`,
+				requestId: req.id,
+				source: "permission",
+				narratorId: "n",
+				blocking: false,
+				canAct: true,
+			});
+			expect(JSON.stringify(item)).not.toContain("private detail");
+			const gate = Promise.withResolvers<void>();
+			const attempt = approveKitRequest("n", req.id, () => gate.promise);
+			expect(await pending()).toEqual(item);
+			gate.reject(new Error("delivery failed"));
+			await expect(attempt?.notification).rejects.toThrow("delivery failed");
+			expect(await pending()).toEqual(item);
+			expect(changes).toHaveLength(4);
+			await approveKitRequest("n", req.id, async () => {})?.notification;
+			expect(await pending()).toBeNull();
+			expect(changes).toHaveLength(5);
+			consumeKitApproval("n", "w");
+			const next = requestKitBuild("n", "w", "update", "stale");
+			expect(dismissKitRequest("n", next.id)).toBe(true);
+			expect(await pending()).toBeNull();
+			expect(changes).toHaveLength(7);
+			requestKitBuild("n", "w", "update", "expire");
+			setSystemTime(new Date(Date.now() + 25 * 60 * 60_000));
+			expect(await pending()).toBeNull();
+			expect(changes).toEqual(Array(9).fill({ type: "human_attention:changed" }));
+		} finally {
+			setSystemTime();
+			eventBus.off("human_attention:changed", changed);
+		}
+	});
+
 	test("a build is approved only by an explicit confirmation of this narrator's request", () => {
 		expect(hasKitApproval("n", "w")).toBe(false);
 		const request = requestKitBuild("n", "w", "build", "no kit yet");

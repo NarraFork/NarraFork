@@ -1,43 +1,68 @@
+import { useEditorPanelVisible } from "@frontend/components/narrator/narrator-panel-visibility";
+import { getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
 import { Button, Group, Loader, Text } from "@mantine/core";
-import type { GenUiKitNotice, GenUiKitRequest } from "@shared/gen-ui-kit";
-import { useEffect, useState } from "react";
+import type { GenUiKitNotice } from "@shared/gen-ui-kit";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import {
-	approveKitRequest,
-	dismissKitRequest,
-	forgetKitOverview,
-	loadKitRequest,
-} from "./kit-client";
+import { type KitDecisionState, watchKitRequest } from "./kit-client";
 
-/** Only the server can say if the request on this kit_build receipt is still actionable. */
-export function KitNoticeBar({
-	narratorId,
-	notice,
-}: {
+type Props = {
 	narratorId: string;
-	notice: GenUiKitNotice;
-}) {
+	onDecided?: () => void;
+	onBusyChange?: (busy: boolean) => void;
+	onUnavailable?: () => void;
+} & ({ notice: GenUiKitNotice } | { requestId: string });
+
+/** The tool receipt and the session queue are hints. Only the kit service can authorize a build. */
+export function KitNoticeBar(props: Props) {
+	const { narratorId } = props;
+	const requestId = "notice" in props ? props.notice.request?.id : props.requestId;
 	const { t } = useTranslation("narrator");
-	const requestId = notice.request?.id;
-	const [request, setRequest] = useState<
-		GenUiKitRequest | null | "loading" | "loadFailed" | "failed"
-	>("loading");
-	const [busy, setBusy] = useState(false);
+	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+	const [generation] = useState(auth.generation);
+	const inQueue = "requestId" in props;
+	const usable = useEditorPanelVisible() && auth.hasToken && auth.generation === generation;
+	const [{ request, busy }, setState] = useState<KitDecisionState>({
+		request: "loading",
+		busy: false,
+	});
+	const observer = useRef<ReturnType<typeof watchKitRequest> | null>(null);
+	const latest = useRef(props);
+	useLayoutEffect(() => {
+		latest.current = props;
+	});
+	useLayoutEffect(() => {
+		if (!usable || !requestId || auth !== getAuthSnapshot()) return;
+		let pending = false;
+		const subscription = watchKitRequest(narratorId, requestId, inQueue, (next, saved) => {
+			setState(next);
+			if (saved) latest.current.onDecided?.();
+			else if (
+				!next.request ||
+				(typeof next.request !== "string" && next.request.state === "approved")
+			)
+				latest.current.onUnavailable?.();
+			if (pending !== next.busy) {
+				pending = next.busy;
+				latest.current.onBusyChange?.(pending);
+			}
+		});
+		observer.current = subscription;
+		return () => {
+			observer.current = null;
+			const { onDecided, onBusyChange } = latest.current;
+			subscription.dispose(
+				pending && inQueue
+					? (saved) => {
+							if (saved) onDecided?.();
+							onBusyChange?.(false);
+						}
+					: undefined,
+			);
+		};
+	}, [auth, usable, narratorId, requestId, inQueue]);
 
-	useEffect(() => {
-		if (!requestId || request !== "loading") return;
-		const controller = new AbortController();
-		void loadKitRequest(narratorId, requestId, controller.signal)
-			.then((current) => {
-				if (!controller.signal.aborted) setRequest(current);
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) setRequest("loadFailed");
-			});
-		return () => controller.abort();
-	}, [narratorId, requestId, request]);
-
-	if (!requestId || !request)
+	if (!usable || !requestId || !request)
 		return (
 			<Text size="xs" role="status">
 				{t("genUi.kit.closed")}
@@ -50,7 +75,7 @@ export function KitNoticeBar({
 				<Text size="xs" c="red" role="alert">
 					{t(`genUi.kit.${request}`)}
 				</Text>
-				<Button size="xs" mt={4} variant="default" onClick={() => setRequest("loading")}>
+				<Button size="xs" mt={4} variant="default" onClick={() => observer.current?.reload()}>
 					{t("retry")}
 				</Button>
 			</>
@@ -62,34 +87,37 @@ export function KitNoticeBar({
 			</Text>
 		);
 
-	const run = async (action: "approve" | "dismiss") => {
-		setBusy(true);
-		try {
-			if (action === "approve") {
-				const next = await approveKitRequest(narratorId, requestId);
-				setRequest(next.request?.id === requestId ? next.request : null);
-			} else {
-				await dismissKitRequest(narratorId, requestId);
-				setRequest(null);
-			}
-		} catch {
-			// A lost response need not mean the action failed. Retry the read, never the POST.
-			setRequest("failed");
-		} finally {
-			forgetKitOverview(narratorId);
-			setBusy(false);
-		}
-	};
 	return (
 		<>
 			<Text size="xs" lh={1.3} style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>
 				{t(`genUi.kit.${request.kind}Prompt`)}
 			</Text>
-			<Group mt={4} gap="xs" wrap="nowrap">
-				<Button size="xs" loading={busy} onClick={() => void run("approve")}>
+			<Group
+				mt={4}
+				gap="xs"
+				onKeyDown={(event) => {
+					if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+				}}
+			>
+				<Button
+					size="xs"
+					loading={busy}
+					onClick={(event) => {
+						if (event.detail > 1) return;
+						void observer.current?.submit(request, "approve");
+					}}
+				>
 					{t("genUi.kit.confirm")}
 				</Button>
-				<Button size="xs" variant="default" disabled={busy} onClick={() => void run("dismiss")}>
+				<Button
+					size="xs"
+					variant="default"
+					disabled={busy}
+					onClick={(event) => {
+						if (event.detail > 1) return;
+						void observer.current?.submit(request, "dismiss");
+					}}
+				>
 					{t("genUi.kit.dismiss")}
 				</Button>
 			</Group>

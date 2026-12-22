@@ -52,7 +52,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 构建与打包
 
@@ -86,7 +86,7 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 - 新增发布目标平台：`PLATFORMS` 的 `platformId` 必须与 `update-service.ts:getPlatform()` 一致，平台 id 还出现在 `scripts/lib/ci-release-types.ts`、`scripts/lib/github-release.ts`、`scripts/lib/stable-baseline-patch.ts` 和 `tests/scripts/ci-build-native.test.ts`、`github-release.test.ts`、`release-ci-smoke.test.ts` 等，要一起核对。
 - 改共享编译参数时跑 `tests/scripts/build-runtime.test.ts`（离线单文件、懒加载、Worker、插件/FFI 和 Git 子进程）和 `tests/scripts/build-profile.test.ts`（CLI 诊断档的源码行号和 CPU 采样）。
 - 改构建档位判定要动 `scripts/lib/build-profile.ts`，测试 `tests/scripts/build-profile.test.ts`、`build-alpha.test.ts`；`shared/build-repository.ts` 是编译期常量（`--define=__NARRAFORK_BUILD_REPOSITORY__`），只来自构建脚本，运行时代码不得读环境或用户仓库推断（`tests/scripts/build-repository.test.ts`）。
-- 远程访问前端：新增被远程构建替换的模块，登记到 `frontend/build/remote-boundaries.ts:REMOTE_MODULE_REPLACEMENTS`（按解析后的源文件身份替换）；没有专门守卫测试，改完要实际跑 `bun run build:remote`（制品校验见 `tests/scripts/remote-frontend-artifact.test.ts`）。
+- 远程访问前端：新增被远程构建替换的模块，登记到 `frontend/build/remote-boundaries.ts:REMOTE_MODULE_REPLACEMENTS`（按解析后的源文件身份替换）；`frontend/remote/plugin-boundary.test.tsx` 检查会话待办模块替换及占位，完整依赖图仍需实际跑 `bun run build:remote`（制品校验见 `tests/scripts/remote-frontend-artifact.test.ts`）。
 
 ## 相关
 - [发布与更新](release.md)

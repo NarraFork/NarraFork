@@ -3,9 +3,12 @@ import { confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/cl
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import type { GenUiRequestDetail, GenUiRequestSubmission } from "@shared/gen-ui-request";
 import { act, type ComponentProps } from "react";
+import { NarratorPanelVisibilityProvider } from "../narrator/narrator-panel-visibility";
+import { SessionAttentionContext } from "../narrator/question/session-attention-context";
 import type { GenUiRequestCardProps } from "./GenUiRequestCard";
 import type { InlineRender } from "./InlineRender";
 import { readRequestAnswer } from "./request-client";
+import { hasRequestDraft, readUiState, writeUiState } from "./shared-state";
 import { setupGenUiDom } from "./test-dom";
 
 let frame: ComponentProps<typeof InlineRender>;
@@ -266,9 +269,15 @@ test("two conflicting reads stop recovery without forgetting the attempt", async
 	await submit();
 	expect(requests).toHaveLength(4);
 	expect(events).toEqual([true, false]);
-	expect(document.querySelector("[role=alert]")?.textContent).toBe("genUi.formFailed");
+	expect(document.querySelector("[role=alert]")?.textContent).toBe("questionResultUnknown");
+	expect(document.querySelector("[data-frame], [data-request-actions]")).toBeNull();
+	await submit(); // even a queued callback from the old frame must not resend
+	expect(answers).toHaveLength(1);
 	read = () => Response.json(resolved(answers[0]));
-	await invalidate();
+	const verify = document.querySelector("button");
+	expect(verify?.textContent).toBe("questionCheckResult");
+	await act(async () => verify?.click());
+	expect(requests).toHaveLength(5);
 	expect(events).toEqual([true, false, "answered"]);
 	expect(answers).toHaveLength(1);
 });
@@ -321,7 +330,7 @@ test("a stale version, a competing answer and a withdrawn form never advance the
 
 test("a hidden inbox card reports a competing receipt before unlocking, never as saved", async () => {
 	const gate = Promise.withResolvers<Response>();
-	const props = { onAnsweredElsewhere: () => events.push("conflict") };
+	const props = { assignmentVersion: 5, onAnsweredElsewhere: () => events.push("conflict") };
 	await mount(props);
 	post = () => gate.promise;
 	await submit();
@@ -341,7 +350,8 @@ test("switching requests and credentials detaches pending gestures and late rece
 	await submit();
 	read = () => Response.json({ ...detail, requestId: "new" });
 	await mount({ requestId: "new" });
-	expect(requests[1].signal.aborted).toBe(true);
+	// Closing or switching a view must detach its callbacks, not cancel a deliberate answer.
+	expect(requests[1].signal.aborted).toBe(false);
 	expect(frame.stateKey).not.toBe(old.stateKey);
 	await act(async () => {
 		old.onRequestSubmit?.(gesture);
@@ -406,6 +416,382 @@ test("focus rechecks the assignment and a permission revocation tears down the f
 	expect(document.querySelector("[data-frame]")).toBeNull();
 	expect(document.body.textContent).not.toContain(detail.context);
 	expect(events).toEqual([]);
+});
+
+test("all mounted views share errors, a synchronous lock and a single receipt across recycling", async () => {
+	const gate = Promise.withResolvers<Response>();
+	post = () => gate.promise;
+	await mount();
+	const row = frame;
+	const key = row.stateKey as string;
+	writeUiState(key, gesture.fields, null);
+	const views = (count: number) =>
+		act(async () =>
+			root.render(
+				Array.from({ length: count }, (_, index) => (
+					<GenUiRequestCard key={index} {...target} standalone={index === 2} />
+				)),
+			),
+		);
+	await views(4);
+	const panel = frame;
+	expect(panel.stateKey).toBe(key);
+	expect(document.querySelectorAll("[data-frame]")).toHaveLength(4);
+	await act(async () => panel.onRequestSubmit?.({ ...gesture, fields: {} }));
+	expect(document.querySelectorAll("[role=alert]")).toHaveLength(4);
+	await act(async () => {
+		panel.onRequestSubmit?.(gesture);
+		panel.onRequestSubmit?.({ ...gesture, fields: { name: "second click" } });
+	});
+	expect(document.querySelectorAll("[aria-busy=true] [data-frame]")).toHaveLength(4);
+	await views(0);
+	await mount();
+	expect(document.querySelector("[aria-busy=true] [data-frame]")).not.toBeNull();
+	await submit();
+	expect(answers).toHaveLength(1);
+	expect(answers[0]).toMatchObject({ fields: gesture.fields, assignmentVersion: 5 });
+	await act(async () => gate.resolve(Response.json(receipt(answers[0]))));
+	expect(events).toEqual([true, "answered", false]);
+	expect(readUiState(key)).toBeUndefined();
+	expect(document.querySelector("[data-frame], details")).toBeNull();
+});
+
+test("detached or hidden views cannot submit through an active sibling", async () => {
+	const render = (show: boolean, hidden: boolean) =>
+		act(async () =>
+			root.render(
+				<>
+					<GenUiRequestCard {...target} />
+					{show && <GenUiRequestCard {...target} pendingOnly={hidden} />}
+				</>,
+			),
+		);
+	await render(true, false);
+	const inbox = frame;
+	await render(true, true);
+	await act(async () => inbox.onRequestSubmit?.(gesture));
+	await render(false, false);
+	await act(async () => inbox.onRequestSubmit?.(gesture));
+	expect(answers).toHaveLength(0);
+	expect(requests).toHaveLength(1);
+	await submit();
+	expect(answers).toHaveLength(1);
+});
+
+test("draft visibility follows the actual login, row, protected revision and assignment", async () => {
+	await mount();
+	const key = frame.stateKey as string;
+	writeUiState(key, gesture.fields, null);
+	expect(hasRequestDraft(target)).toBe(true);
+	expect(hasRequestDraft(detail)).toBe(true);
+	for (const mismatch of [
+		{ narratorId: "n2" },
+		{ toolUseId: "other" },
+		{ toolUseId: undefined },
+		{ toolCallId: "other" },
+		{ requestId: "other" },
+		{ assignmentVersion: 50 },
+	])
+		expect(hasRequestDraft({ ...target, ...mismatch })).toBe(false);
+	await act(async () => root.render(null));
+	await mount();
+	expect(frame.stateKey).toBe(key);
+	expect(readUiState(key)).toEqual(gesture.fields);
+	read = () => Response.json({ ...detail, revision: 4 });
+	await invalidate();
+	expect(frame.stateKey).not.toBe(key);
+	expect(readUiState(key)).toBeUndefined();
+	expect(hasRequestDraft(target)).toBe(false);
+	const newKey = frame.stateKey as string;
+	writeUiState(newKey, gesture.fields, null);
+	await act(async () => confirmAuthUser(setToken("fresh-login"), "reader"));
+	expect(hasRequestDraft(target)).toBe(false);
+	expect(readUiState(newKey)).toBeUndefined();
+	expect(document.querySelector("[data-frame]")).toBeNull();
+});
+
+test("background panels do not fetch or retain a private editor; showing them rechecks the draft", async () => {
+	const show = (visible: boolean) =>
+		act(async () =>
+			root.render(
+				<NarratorPanelVisibilityProvider value={visible}>
+					<GenUiRequestCard {...target} />
+				</NarratorPanelVisibilityProvider>,
+			),
+		);
+	await show(false);
+	await invalidate();
+	expect(requests).toHaveLength(0);
+	await show(true);
+	const key = frame.stateKey as string;
+	writeUiState(key, gesture.fields, null);
+	await show(false);
+	await invalidate();
+	expect(document.querySelector("[data-frame]")).toBeNull();
+	expect(requests).toHaveLength(1);
+	await show(true);
+	expect(requests).toHaveLength(2);
+	expect(frame.stateKey).toBe(key);
+	expect(readUiState(key)).toEqual(gesture.fields);
+});
+
+test("a pinned inbox cannot act on a later assignment; the row follows the authorized rewind", async () => {
+	const panel = (assignmentVersion: number) =>
+		act(async () =>
+			root.render(
+				<>
+					<section id="row">
+						<GenUiRequestCard {...target} />
+					</section>
+					<section id="inbox">
+						<GenUiRequestCard {...target} assignmentVersion={assignmentVersion} />
+					</section>
+				</>,
+			),
+		);
+	await panel(5);
+	expect(requests).toHaveLength(1);
+	expect(document.querySelectorAll("[data-frame]")).toHaveLength(2);
+	const old = frame;
+	read = () => Response.json({ ...detail, assignmentVersion: 6 });
+	await invalidate();
+	expect(document.querySelector("#inbox [data-frame], #inbox [data-request-actions]")).toBeNull();
+	expect(document.querySelector("#inbox")?.textContent).not.toContain(detail.context);
+	expect(document.querySelector("#row [data-frame]")).not.toBeNull();
+	await act(async () => old.onRequestSubmit?.(gesture));
+	expect(answers).toEqual([]);
+	await panel(6);
+	expect(document.querySelectorAll("[data-frame]")).toHaveLength(2);
+	await submit();
+	expect(answers[0]?.assignmentVersion).toBe(6);
+});
+
+test("the attention surface detects edits in an iframe and an unknown result before unlock", async () => {
+	const actions: string[] = [];
+	await act(async () =>
+		root.render(
+			<SessionAttentionContext.Provider
+				value={{
+					surface: "bar",
+					expanded: false,
+					setExpanded() {},
+					markEditing: () => actions.push("editing"),
+					onUncertain: () => actions.push("unknown"),
+				}}
+			>
+				<GenUiRequestCard
+					{...target}
+					onBusyChange={(busy) => actions.push(busy ? "busy" : "idle")}
+				/>
+			</SessionAttentionContext.Provider>,
+		),
+	);
+	expect(document.querySelector("[data-preview-window]")).toBeNull();
+	writeUiState(frame.stateKey as string, gesture.fields, null);
+	writeUiState(frame.stateKey as string, { name: "edited" }, null);
+	post = read = () => new Response(null, { status: 503 });
+	await submit();
+	expect(actions).toEqual(["editing", "busy", "unknown", "idle"]);
+});
+
+test("a lost receipt survives recycling and is checked without another POST", async () => {
+	await mount();
+	const key = frame.stateKey as string;
+	writeUiState(key, gesture.fields, null);
+	post = read = () => new Response(null, { status: 503 });
+	await submit();
+	expect(document.querySelector("[data-frame]")).toBeNull();
+	expect(readUiState(key)).toEqual(gesture.fields);
+	await act(async () => root.render(null));
+	read = () => Response.json(resolved(answers[0]));
+	await mount();
+	expect(events).toEqual([true, false, "answered"]);
+	expect(answers).toHaveLength(1);
+	expect(readUiState(key)).toBeUndefined();
+	await invalidate();
+	expect(events).toEqual([true, false, "answered"]);
+});
+
+test("only the current user's draft remains copyable after withdrawal, never after access loss", async () => {
+	await mount();
+	const key = frame.stateKey as string;
+	writeUiState(key, { name: "my local draft" }, null);
+	read = () => Response.json({ ...detail, status: "withdrawn", source: undefined });
+	await invalidate();
+	expect(document.querySelector("details")?.textContent).toContain("my local draft");
+	expect(document.querySelector("[data-frame], [data-request-actions]")).toBeNull();
+	await submit();
+	expect(answers).toHaveLength(0);
+	const check = Promise.withResolvers<Response>();
+	read = () => check.promise;
+	await act(async () => narratorWSManager.dispatchLocalFrame({ type: "project_access_changed" }));
+	expect(document.body.textContent).not.toContain("my local draft");
+	await act(async () => check.resolve(new Response(null, { status: 403 })));
+	expect(readUiState(key)).toBeUndefined();
+	expect(document.body.textContent).not.toContain(detail.context);
+	expect(events).toEqual([]);
+});
+
+test("access invalidation masks every view immediately and rejects a late POST even if its read fails", async () => {
+	await mount();
+	const gate = Promise.withResolvers<Response>();
+	const check = Promise.withResolvers<Response>();
+	post = () => gate.promise;
+	read = () => check.promise;
+	await submit();
+	await act(async () =>
+		narratorWSManager.dispatchLocalFrame({ type: "narrator_access_changed", narratorId: "n1" }),
+	);
+	expect(requests[1].signal.aborted).toBe(true);
+	expect(document.querySelector("[data-frame]")).toBeNull();
+	expect(document.body.textContent).not.toContain(detail.context);
+	await act(async () => {
+		gate.resolve(Response.json(receipt(answers[0])));
+		check.resolve(new Response(null, { status: 503 }));
+	});
+	expect(document.querySelector("[role=alert]")?.textContent).toBe("questionResultUnknown");
+	expect(document.querySelector("[data-frame], [data-request-actions]")).toBeNull();
+	expect(events).toEqual([true, false]);
+});
+
+test("a denied subscription removes a pending request and its draft without another read", async () => {
+	await mount();
+	const gate = Promise.withResolvers<Response>();
+	post = () => gate.promise;
+	const key = frame.stateKey as string;
+	writeUiState(key, gesture.fields, null);
+	await submit();
+	await act(async () =>
+		narratorWSManager.dispatchLocalFrame({
+			type: "subscribe_denied",
+			narratorId: target.narratorId,
+		}),
+	);
+	expect(requests[1].signal.aborted).toBe(true);
+	expect(requests).toHaveLength(2);
+	expect(readUiState(key)).toBeUndefined();
+	expect(document.querySelector("[data-frame]")).toBeNull();
+	await act(async () => gate.resolve(Response.json(receipt(answers[0]))));
+	expect(events).toEqual([true, false]);
+});
+
+test.each(["own", "elsewhere", "denied"])(
+	"a retired form rechecks a lost receipt after unmount without resubmitting (%s)",
+	async (outcome) => {
+		const gate = Promise.withResolvers<Response>();
+		const props = { assignmentVersion: detail.assignmentVersion };
+		post = () => gate.promise;
+		await mount(props);
+		const old = frame;
+		const key = old.stateKey as string;
+		writeUiState(key, gesture.fields, null);
+		await submit();
+		await mount({ ...props, pendingOnly: true });
+		read = () => new Response(null, { status: 503 });
+		await act(async () => gate.reject(new Error("lost response")));
+		expect(events).toEqual([true, false]);
+		await act(async () => root.render(null));
+		await mount({ ...props, outcomeOnly: true });
+
+		const check = async () => {
+			expect(document.querySelector("[role=alert]")?.textContent).toBe("questionResultUnknown");
+			expect(document.body.textContent).not.toContain(detail.title);
+			expect(document.body.textContent).not.toContain(detail.context);
+			expect(document.body.textContent).not.toContain(gesture.fields.name);
+			expect(document.querySelector("[data-frame], [data-request-actions], details")).toBeNull();
+			const verify = document.querySelector("button");
+			expect(verify?.textContent).toBe("questionCheckResult");
+			const before = requests.length;
+			await act(async () => verify?.click());
+			expect(requests).toHaveLength(before + 1);
+			expect(answers).toHaveLength(1);
+		};
+		// Even a fresh open snapshot must not restore the editor on this retired card.
+		read = () => Response.json(detail);
+		await check();
+		await act(async () => old.onRequestSubmit?.(gesture));
+		read = () => {
+			if (outcome === "denied") return new Response(null, { status: 403 });
+			const result = resolved(answers[0]);
+			if (outcome === "elsewhere") result.submissionId = "other-window";
+			return Response.json(result);
+		};
+		await check();
+		await invalidate();
+		expect(events).toEqual(outcome === "own" ? [true, false, "answered"] : [true, false]);
+		expect(document.querySelector("button, [data-frame]")).toBeNull();
+		if (outcome === "denied") {
+			expect(document.querySelector("[role=alert]")?.textContent).toBe("genUi.request.unavailable");
+			expect(readUiState(key)).toBeUndefined();
+		} else {
+			expect(document.querySelector("[role=status]")?.textContent).toBe(
+				outcome === "own" ? "genUi.request.answered" : "genUi.request.answeredElsewhere",
+			);
+		}
+		expect(document.body.textContent).not.toContain(detail.context);
+		expect(document.querySelector("details") !== null).toBe(outcome === "elsewhere");
+	},
+);
+
+test("outcome-only views require an authorized terminal GET and cannot act on a reopened request", async () => {
+	await mount({ assignmentVersion: 5 });
+	const old = frame;
+	writeUiState(old.stateKey as string, { name: "retained text" }, null);
+	await mount({ assignmentVersion: 5, outcomeOnly: true });
+	expect(document.querySelector("button, [data-frame], [role=status]")).toBeNull();
+	expect(document.body.textContent).not.toContain("retained text");
+	await act(async () => old.onRequestSubmit?.(gesture));
+	read = () => Response.json({ ...detail, source: undefined, status: "withdrawn" });
+	await invalidate();
+	expect(document.querySelector("[role=status]")?.textContent).toBe("genUi.request.withdrawn");
+	expect(document.querySelector("details")?.textContent).toContain("retained text");
+	expect(document.querySelector("button, [data-frame], [data-handle-canvas]")).toBeNull();
+	read = () => Response.json({ ...detail, assignmentVersion: 6 });
+	await invalidate();
+	expect(document.querySelector("[role=alert]")?.textContent).toBe("genUi.request.unavailable");
+	expect(document.body.textContent).not.toContain("retained text");
+	read = () => new Response(null, { status: 403 });
+	await invalidate();
+	expect(document.querySelector("[role=alert]")?.textContent).toBe("genUi.request.unavailable");
+	expect(document.querySelector("button, [data-frame], details")).toBeNull();
+	expect(answers).toHaveLength(0);
+	expect(events).toEqual([]);
+});
+
+test("a passive result cannot acknowledge a sibling's POST before its own protected GET", async () => {
+	const gate = Promise.withResolvers<Response>();
+	post = () => gate.promise;
+	const checked = Promise.withResolvers<Response>();
+	const render = (outcome: boolean) =>
+		act(async () =>
+			root.render(
+				<>
+					<GenUiRequestCard {...target} />
+					<section>
+						{outcome && (
+							<GenUiRequestCard
+								{...target}
+								outcomeOnly
+								onDecided={(result) => events.push(result)}
+								onBusyChange={(busy) => events.push(busy)}
+							/>
+						)}
+					</section>
+				</>,
+			),
+		);
+	await render(false);
+	await submit();
+	read = () => checked.promise;
+	await render(true);
+	await act(async () => gate.resolve(Response.json(receipt(answers[0]))));
+	expect(document.querySelector("section")?.textContent).toBe("");
+	await act(async () => checked.resolve(Response.json(resolved(answers[0]))));
+	expect(document.querySelector("section [role=status]")?.textContent).toBe(
+		"genUi.request.answered",
+	);
+	expect(events).toEqual([]);
+	expect(answers).toHaveLength(1);
 });
 
 test("durable values are never silently coerced or clipped to fit", () => {

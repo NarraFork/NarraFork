@@ -61,6 +61,36 @@ test("team panels are kept only for the team's coordinator on its own page", () 
 	]);
 });
 
+test("attention keeps only host and session identity, rejects forged and foreign tabs", () => {
+	const id = "ndock-attention-n1:child";
+	const params = { panelType: "attention", hostNarratorId: "n1", narratorId: "child" };
+	const layout = fakeLayout(["ndock-chat", id], { "ndock-chat": { panelType: "chat" } });
+	layout.grid.root = {
+		type: "branch",
+		data: [{ type: "leaf", data: { id: "main", views: ["ndock-chat", id], activeView: id } }],
+	};
+	layout.panels[id] = {
+		id,
+		contentComponent: "attention",
+		title: "private question",
+		renderer: "always",
+		params: { ...params, requestId: "private id", draft: "private draft" },
+	};
+	saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "n1", "desktop");
+	const saved = mem.getItem("narrafork_ndock_n1_desktop")!;
+	expect(saved).not.toContain("private");
+	expect(loadNarratorDockLayout("n1", "desktop")?.panels[id]).toMatchObject({
+		id,
+		params,
+		renderer: "always",
+	});
+	mem.setItem("narrafork_ndock_n2_desktop", saved);
+	expect(Object.keys(loadNarratorDockLayout("n2", "desktop")!.panels)).toEqual(["ndock-chat"]);
+	layout.panels[id].params = { ...params, narratorId: "other" };
+	mem.setItem("narrafork_ndock_n1_desktop", JSON.stringify({ version: 1, layout }));
+	expect(Object.keys(loadNarratorDockLayout("n1", "desktop")!.panels)).toEqual(["ndock-chat"]);
+});
+
 test("loading a retired-only layout falls back to defaults", () => {
 	const layout = fakeLayout(["ndock-filemod"], { "ndock-filemod": { panelType: "filemod" } });
 	mem.setItem("narrafork_ndock_n1_desktop", JSON.stringify({ version: 1, layout }));
@@ -417,6 +447,7 @@ describe("saveNarratorDockLayout — identity stripping", () => {
 					panelType: "subagent",
 					subagentNarratorId: "subagent_1",
 					highlightMessageId: "msg_42",
+					highlightToolCallId: "call_2",
 					highlightRequestId: "h7",
 				},
 			}),

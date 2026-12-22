@@ -3076,7 +3076,8 @@ function classifyPlan(
 	const markdown = capped("input.plan", "plan", {
 		contentLines: countLines(planText),
 		text: planText,
-		...truncatedFlag(inputJson),
+		// A clipped sibling (e.g. review metadata) does not make the plan a prefix.
+		...truncatedFlag(asObject(inputJson)?.plan),
 		format: "markdown",
 		...(planFile ? { sourcePath: planFile } : {}),
 	});

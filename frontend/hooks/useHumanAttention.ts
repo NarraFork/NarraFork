@@ -13,7 +13,11 @@ import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import { ApiError, getAuthSnapshot, subscribeAuth } from "../lib/api/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
-import { asyncQuestionsQueryKey, globalQuestionsQueryKey } from "./useAsyncQuestions";
+import {
+	asyncQuestionsQueryKey,
+	globalQuestionsQueryKey,
+	refreshDecisionReads,
+} from "./useAsyncQuestions";
 
 export const humanAttentionQueryKey = ["human-attention"] as const;
 export const humanAttentionListKey = [...humanAttentionQueryKey, "list"] as const;
@@ -28,6 +32,7 @@ const listeners = new WeakMap<QueryClient, { users: number; dispose: () => void 
 const changeTypes = [
 	HUMAN_ATTENTION_CHANGED_WS_TYPE,
 	"narrator_access_changed",
+	"workspace_context_changed",
 	"project_access_changed",
 	"narrator_deleted",
 	"narrators_deleted",
@@ -44,7 +49,7 @@ function retainListener(client: QueryClient) {
 			queued = true;
 			queueMicrotask(() => {
 				queued = false;
-				if (!disposed) void client.invalidateQueries({ queryKey: humanAttentionQueryKey });
+				if (!disposed) void refreshDecisionReads(client, humanAttentionQueryKey);
 			});
 		};
 		const handle = narratorWSManager.addListener({ types: changeTypes }, invalidate);
@@ -77,12 +82,22 @@ export function useAttentionAuth() {
 }
 
 /** A session owns its cursor: filtering a page of the global inbox would miss older questions. */
-export function useHumanAttention(session?: { narratorId: string; enabled: boolean }) {
+export function useHumanAttention(session?: {
+	narratorId: string;
+	enabled: boolean;
+	scope?: string;
+}) {
 	const client = useQueryClient();
 	const auth = useAttentionAuth();
 	useEffect(() => retainListener(client), [client]);
 	return useInfiniteQuery({
-		queryKey: [...humanAttentionListKey, session?.narratorId ?? null, auth.userId, auth.generation],
+		queryKey: [
+			...humanAttentionListKey,
+			session?.narratorId ?? null,
+			auth.userId,
+			auth.generation,
+			...(session?.scope ? [session.scope] : []),
+		],
 		enabled: !!auth.userId && (session?.enabled ?? true),
 		queryFn: ({ pageParam, signal }) =>
 			api.getHumanAttention(
@@ -132,13 +147,11 @@ export function invalidateHumanAttentionDecision(client: QueryClient, item: Huma
 		client.invalidateQueries({ queryKey: humanAttentionQueryKey }),
 		client.invalidateQueries({ queryKey: globalQuestionsQueryKey }),
 		item.source === "question" &&
-			client.invalidateQueries({
-				queryKey: ["async-question-detail", item.narratorId, item.requestId],
-			}),
+			refreshDecisionReads(client, ["async-question-detail", item.narratorId, item.requestId]),
 		...[...ids]
 			.filter((id): id is string => !!id)
 			.flatMap((id) => [
-				client.invalidateQueries({ queryKey: asyncQuestionsQueryKey(id) }),
+				refreshDecisionReads(client, asyncQuestionsQueryKey(id), item.toolCallId),
 				client.invalidateQueries({ queryKey: ["permissions", id] }),
 				client.invalidateQueries({ queryKey: ["narrators", id] }),
 			]),

@@ -14,7 +14,7 @@ export function QuestionEventAction({
 }: {
 	/** The session displaying the event, not its original actor. */
 	viewingNarratorId?: string;
-	reference: { narratorId: string; questionId: string };
+	reference: { narratorId: string; questionId: string; toolCallId?: string; toolUseId?: string };
 	snapshot?: AsyncQuestionAnswerSnapshot;
 }) {
 	const { t } = useTranslation("narrator");
@@ -42,6 +42,9 @@ export function QuestionEventAction({
 					<AsyncQuestionDetail
 						narratorId={reference.narratorId}
 						questionId={reference.questionId}
+						toolCallId={reference.toolCallId}
+						toolUseId={reference.toolUseId}
+						readOnly={!!reference.toolCallId}
 						snapshot={snapshot}
 						historicalOnly={historicalOnly}
 					/>

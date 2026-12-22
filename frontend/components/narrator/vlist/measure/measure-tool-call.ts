@@ -165,6 +165,7 @@ import {
 	HEADER_FONT,
 	HEADER_LINE_HEIGHT_BASELINE,
 	type InlinePermissionData,
+	measureAskUserQuestion,
 	type MeasuredInlinePermission,
 	measureInlinePermission,
 	OPTION_DESC_FONT,
@@ -769,6 +770,8 @@ export function earliestToolStartMs(timing: ToolTimingStamps): number | null {
 }
 
 export interface MeasureToolCallOpts {
+	/** A confirmed asynchronous decision has a compact, read-only receipt. */
+	questionReceipt?: boolean;
 	/** Presentation default, separate from a reader's explicit opened preference. */
 	defaultOpened?: boolean;
 	/** Legacy layout input; viewport height no longer changes the detail cap. */
@@ -1052,12 +1055,11 @@ export function resolvePermissionFormReserve(
 		return form.height;
 	}
 	const predicted = measureInlinePermission(form.prediction, innerWidth, lod);
-	const minimum = form.prediction.hasPreviewLoading
-		? 320
-		: form.prediction.isExitPlanMode
-			? 216
-			: 144;
-	return Math.min(420, Math.max(minimum, predicted.topMargin + predicted.height));
+	// The plan preview already owns its capped viewport. Reserve only the controls
+	// underneath it, including the rows their translated labels wrap onto.
+	const natural = predicted.topMargin + predicted.height;
+	if (form.prediction.isExitPlanMode) return Math.min(420, natural);
+	return Math.min(420, Math.max(form.prediction.hasPreviewLoading ? 320 : 144, natural));
 }
 
 /**
@@ -1734,17 +1736,34 @@ function clampedLineCount(text: string, font: string, width: number): number {
 	return Math.max(1, lineCount);
 }
 
+/** Only the plan's own prefix matters, not a truncated sibling or receipt. */
+export function hasCompletePlan(detail: ProjectedToolDetail): boolean {
+	return (
+		!detail.deferred &&
+		detail.sections.some(
+			({ key, body }) =>
+				key === "input.plan" &&
+				(body.kind === "plan-tree" ||
+					(body.kind === "capped" && body.cap === "plan" && !body.textTruncated)),
+		)
+	);
+}
+
 /** Place independently measured bodies; labels/gaps belong only to this level. */
 export function measureToolDetail(
 	detail: ProjectedToolDetail,
 	innerWidth: number,
 	viewportHeight?: number,
 ): MeasuredToolDetail {
-	// Match by semantic key, not array offset. A fetched payload can change a
-	// specialized classifier's section list (a Markdown prefix can become a tree).
-	const projection = detail.projection
-		? measureToolDetail(detail.projection, innerWidth, viewportHeight)
-		: undefined;
+	// An explicit full-plan read can turn a prefix into a short document or an
+	// outline. Its own measured viewport replaces the provisional one, not just
+	// the text inside it. All other tool projections retain their original frame.
+	const resolvedPlan = detail.projection && hasCompletePlan(detail);
+	const committed = resolvedPlan ? undefined : detail.committedHeight;
+	const projection =
+		detail.projection && !resolvedPlan
+			? measureToolDetail(detail.projection, innerWidth, viewportHeight)
+			: undefined;
 	const reserved =
 		projection &&
 		new Set(
@@ -1781,13 +1800,13 @@ export function measureToolDetail(
 	const disclosureTop = detail.deferred ? y + (sections.length > 0 ? SECTION_GAP : 0) : undefined;
 	const contentHeight =
 		disclosureTop !== undefined ? disclosureTop + DETAIL_CAPS.code : sections.length > 0 ? y : 0;
-	const height = detail.committedHeight ?? projection?.height ?? contentHeight;
+	const height = committed ?? projection?.height ?? contentHeight;
 	return {
 		kind: "sections",
 		height,
 		...(disclosureTop !== undefined ? { disclosureTop } : {}),
 		...(contentHeight > height ? { scrollable: true } : {}),
-		...(detail.committedHeight !== undefined ? { retained: true } : {}),
+		...(committed !== undefined ? { retained: true } : {}),
 		contentWidth: innerWidth,
 		sections,
 	};
@@ -2204,7 +2223,17 @@ export function measureToolCall(
 			(data.toolName === "AskUserQuestion" ||
 				(preferOpen && (data.toolName === "Ask" || data.toolName === "Await")))
 		) {
-			questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
+			const ask = (data.detail?.projection ?? data.detail)?.sections[0]?.body;
+			if (opts.questionReceipt) {
+				questionFrameHeight = Math.max(30, typographyMetrics().line.xsBase + 6);
+			} else if (data.toolName === "AskUserQuestion" && ask?.kind === "ask") {
+				// Use the immutable projected text, not a fetched form or an editing
+				// draft. Count controls, wrapped options, and space above for context.
+				const form = measureAskUserQuestion({ questions: ask.questions }, innerWidth, lod);
+				questionFrameHeight = Math.min(420, form.height + 72);
+			} else {
+				questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
+			}
 		}
 		innerContentH +=
 			questionFrameHeight ?? detail?.height ?? (communication ? DETAIL_CAPS.code : 0);

@@ -110,23 +110,57 @@ export function isSessionQuestionCursor(value: unknown): value is SessionQuestio
 	);
 }
 
-/** The route accepts only cursor and limit. Never reuse a global or another tab's cursor. */
+/** The continuation is opaque: even a skipped candidate can belong to a private outline. */
+export interface SessionAttentionCursor {
+	v: 1;
+	phase: "session_attention";
+	narratorId: string;
+	after: string;
+}
+
+export function isSessionAttentionCursor(value: unknown): value is SessionAttentionCursor {
+	if (!value || typeof value !== "object") return false;
+	const c = value as Record<string, unknown>;
+	return (
+		c.v === 1 &&
+		c.phase === "session_attention" &&
+		Object.keys(c).length === 4 &&
+		typeof c.narratorId === "string" &&
+		attentionId.test(c.narratorId) &&
+		typeof c.after === "string" &&
+		/^[A-Za-z0-9_-]*$/.test(c.after)
+	);
+}
+
+/** Old callers keep their questions-only partition, including on continuation. */
 export function sessionQuestionCursor(narratorId: string, cursor?: string): string {
+	return sessionCursor({ v: 1, phase: "session_questions", narratorId, questionId: "" }, cursor);
+}
+
+export function sessionAttentionCursor(narratorId: string, cursor?: string): string {
+	return sessionCursor({ v: 1, phase: "session_attention", narratorId, after: "" }, cursor);
+}
+
+/** The route accepts only cursor and limit. Never reuse a global or another tab's cursor. */
+function sessionCursor(
+	start: SessionQuestionCursor | SessionAttentionCursor,
+	cursor?: string,
+): string {
 	if (cursor === undefined) {
-		const start: SessionQuestionCursor = {
-			v: 1,
-			phase: "session_questions",
-			narratorId,
-			questionId: "",
-		};
-		if (!isSessionQuestionCursor(start)) throw new Error("Invalid human attention narrator ID");
+		if (typeof start.narratorId !== "string" || !attentionId.test(start.narratorId))
+			throw new Error("Invalid human attention narrator ID");
 		// All fields are ASCII, matching the server's base64url JSON encoding.
 		return btoa(JSON.stringify(start)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 	}
 	if (cursor.length <= HUMAN_ATTENTION_CURSOR_MAX_CHARS && /^[A-Za-z0-9_-]+$/.test(cursor)) {
 		try {
 			const parsed: unknown = JSON.parse(atob(cursor.replaceAll("-", "+").replaceAll("_", "/")));
-			if (isSessionQuestionCursor(parsed) && parsed.narratorId === narratorId) return cursor;
+			if (
+				(isSessionQuestionCursor(parsed) || isSessionAttentionCursor(parsed)) &&
+				parsed.phase === start.phase &&
+				parsed.narratorId === start.narratorId
+			)
+				return cursor;
 		} catch {
 			// Invalid or mismatched continuations must not restart the global inbox.
 		}

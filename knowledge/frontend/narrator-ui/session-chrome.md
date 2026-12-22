@@ -65,13 +65,15 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 会话外框
 
 围绕聊天区的一切：头部/工具栏、状态与模型控件、侧面板（文件、详情、Spec、终端、Git、浏览器、时间线、任务、搜索、外观…）如何在 dock 或工作区里摆放，以及压缩、上下文占用、会话导入导出等对话框。聊天区本身见[消息列表](message-list.md)，输入区见[输入框与交互](composer.md)。
 
 ## 关键规则
+- `attention` 待处理面板按宿主和所属会话复用。焦点聊天与子聊天通过面板可见性判断是否装载问题；切换标签保留聊天本身。面板不把请求内容写入布局，见[面板与布局](../panels.md)。
+- 会话栏与面板切签时，即使原编辑器已卸载、面板还在重验权限，宿主仍保留选中项，不读取隐藏面板详情。返回原文按消息与实际工具行定位，普通跳转不继承上次的工具行。
 - [子代理](../../agent/subagents.md)会话的「更多工具」打开 `AgentCapabilitiesModal`：按需读取写入、终端、浏览器和委派能力。每项分开显示有效状态、继承/允许/禁止和用户锁；只读用户只能查看。保存只发变化项，`custom_traits_changed` 失效刷新不覆盖正在编辑的字段。
 - 面板种类统一在 `panels/panel-kind.ts:PanelKind`：chat、terminal、details、spec、git、browser、tasks、communication、search、userchat、appearance、timeline、filetree、subagent、file、knowledge、outline、webview、plugin、mock。`ResourcePanelKind` 是工具栏控制的单例资源面板，排除 chat/subagent/file/knowledge/outline/webview/plugin（file、subagent 多实例，每路径/每子会话一个）。
 - 单叙述者 dock 布局存 localStorage（`dock/narrator-dock-layout.ts`），key 为 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与手机各一份；启动时清理 30 天未打开或格式损坏的布局（`narrator-dock-storage-cleanup.ts`，时间未知的保留）。恢复时分支：

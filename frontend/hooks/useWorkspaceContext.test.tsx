@@ -39,6 +39,7 @@ const { api } = await import("../lib/api");
 const {
 	applyWorkspaceContext,
 	latestWorkspaceContext,
+	useCachedWorkspaceScope,
 	useWorkspaceContext,
 	workspaceContextKey,
 	useUpdateExecutionDevice,
@@ -130,6 +131,56 @@ afterAll(() => {
 		if (value) Object.defineProperty(globalThis, key, value);
 		else Reflect.deleteProperty(globalThis, key);
 	}
+});
+test("decision surfaces observe cached identity and never read a workspace on their own", async () => {
+	function Scope() {
+		const scope = useCachedWorkspaceScope("n");
+		return <output>{scope ?? "switching"}</output>;
+	}
+	await act(async () =>
+		root.render(
+			<QueryClientProvider client={client}>
+				<Scope />
+			</QueryClientProvider>,
+		),
+	);
+	// Only a local event listener: no tab subscription and no workspace fetch.
+	expect(listeners).toHaveBeenCalledTimes(1);
+	expect(
+		client
+			.getQueryCache()
+			.getAll()
+			.every((q) => q.state.fetchStatus === "idle" && !q.isActive()),
+	).toBe(true);
+	expect(container.textContent).toBe("");
+	await act(async () => {
+		client.setQueryData(workspaceContextKey("n"), old);
+	});
+	expect(container.textContent).toBe(""); // First hydration is not a switch.
+	expect(currentWorkspaceContext(client, "n")).toEqual(old);
+	await act(async () => {
+		listeners.mock.calls[0]?.[1]({
+			type: "workspace_context_changed",
+			narratorId: "n",
+			current: next,
+		});
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([next.deviceId, next.contextKey, next.revision]),
+	);
+	const transition = ["workspaceContextTransition", "n"];
+	await act(async () => {
+		client.setQueryData(transition, true);
+		client.setQueryData(workspaceContextKey("n"), remote);
+	});
+	expect(container.textContent).toBe("switching");
+	expect(currentWorkspaceContext(client, "n")).toBeUndefined();
+	await act(async () => {
+		client.setQueryData(transition, false);
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([remote.deviceId, remote.contextKey, remote.revision]),
+	);
 });
 test("a refused switch reports which device still needs a directory", () => {
 	// What the device picker needs to turn the server's 409 into the directory dialog

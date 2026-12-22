@@ -1,7 +1,11 @@
 import type { MeasureElement, VListItem } from "@shared/pretext-layout/layout-pipeline";
 import type { AdapterToolDetailRef } from "@shared/pretext-layout/segment-adapter";
 import { isTerminalToolRowStatus } from "@shared/tool-row-status";
-import type { MeasuredToolCall, ToolCallData } from "./measure/measure-tool-call";
+import {
+	hasCompletePlan,
+	type MeasuredToolCall,
+	type ToolCallData,
+} from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 
 type Card = ToolCallData & { toolDetailRef?: AdapterToolDetailRef };
@@ -34,6 +38,9 @@ function retainViewport(
 	// is an intentional layout change, not hydration of the tool's raw bytes.
 	const body = next.detail.sections[0]?.body;
 	if (body?.kind === "gen-ui" && body.requestId) return next;
+	// A complete plan owns its bounded viewport. Folding the outline is a user
+	// action even if unrelated metadata still carries a truncated leaf.
+	if (next.toolName === "ExitPlanMode" && hasCompletePlan(next.detail)) return next;
 	const ref = next.toolDetailRef;
 	const old = prior.toolDetailRef;
 	if (

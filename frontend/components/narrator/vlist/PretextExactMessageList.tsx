@@ -81,7 +81,7 @@ import {
 	resolveOlderHistoryAutoLoadEnabled,
 } from "../history/older-history-auto-load";
 import { HistoryRecoveryPanel } from "../HistoryRecoveryPanel";
-import { useRenderLod } from "../lod/RenderLodCtx";
+import { useRenderInteractive, useRenderLod } from "../lod/RenderLodCtx";
 import { MermaidViewMemory, MermaidViewMemoryContext } from "../markdown/mermaid-view-state";
 import { resolveEditorInitialText } from "../message/message-edit-text";
 import type { MessageListHandle, MessageListTailMeta } from "../message/message-list-handle";
@@ -91,6 +91,7 @@ import { findLatestSpecTasksToolUseId } from "../narrator-message-helpers";
 import type { NarratorMsg, PermissionCallbacks } from "../narrator-panel-types";
 import { useNarratorPanelVisible } from "../narrator-panel-visibility";
 import { NarratorMessageListSkeleton } from "../NarratorMessageListSkeleton";
+import { PlanFormLayoutContext } from "../permission/plan-form-layout";
 import { getGlobalSwipeAnchor, subscribeGlobalSwipeAnchor } from "../scroll/swipeState";
 import { useTeamConversationMode } from "../team-conversation-mode";
 import { useToolCallInspectorHost } from "../tool-call/tool-call-inspector-host";
@@ -101,6 +102,7 @@ import {
 	subagentRecentCallSummary,
 } from "../tool-call/tool-display";
 import { recentRunSegmentMessageIds } from "../trace/run-segments";
+import { useNarratorAsyncQuestionSlots } from "../useNarratorAsyncQuestionSlots";
 import {
 	clearAllCompactProgress,
 	clearCompactProgress,
@@ -108,7 +110,6 @@ import {
 	setCompactProgress,
 } from "./compact-progress-store";
 import type { ExactRowProps } from "./ExactRow";
-import type { InlinePermissionData } from "./measure/measure-permission";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { type MeasuredToolCall, toolCardInnerWidth } from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
@@ -130,6 +131,7 @@ import { RoundRail } from "./round-rail/RoundRail";
 import { narratorRoundsQueryKey, useNarratorRounds } from "./round-rail/useNarratorRounds";
 import { useRoundPreviews } from "./round-rail/useRoundPreviews";
 import { resolveTextExpansionPreference } from "./segment-adapter";
+import { usePermissionPredictions } from "./usePermissionPredictions";
 import { usePretextDocument, type UsePretextDocumentResult } from "./usePretextDocument";
 import { useReasoningTranslationLivePatches } from "./useReasoningTranslationLivePatches";
 import { useVListContentView } from "./useVListContentView";
@@ -265,6 +267,7 @@ import {
 	type VListInteractionState,
 } from "./vlist-interaction-state";
 import {
+	findToolJumpRow,
 	type JumpScrollAlign,
 	jumpTargetItemIndex,
 	jumpTargetMessageId,
@@ -306,12 +309,12 @@ import {
 } from "./vlist-motion-scheduler";
 import { useOutlineAskSlots } from "./vlist-outline-ask-bridge";
 import {
+	mountedQuestionHosts,
 	toolUseIdFromSpecKey,
 	usePermissionSlots,
 	useTracePermissionSlots,
 } from "./vlist-permission-bridge";
 import { matchPendingPermission } from "./vlist-permission-match";
-import { predictInlinePermission } from "./vlist-permission-prediction";
 import { usePersistedToolLive } from "./vlist-persisted-tool-live";
 import type { VListItem } from "./vlist-pipeline";
 import { createPointerDragTracker } from "./vlist-pointer-drag";
@@ -322,7 +325,11 @@ import {
 	shouldSurfaceDeferredReload,
 } from "./vlist-reload-policy";
 import { indexWithHeightOverrides } from "./vlist-resize-preview";
-import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
+import {
+	findFoldedTextJumpRow,
+	openFoldedTextJumpRow,
+	openTraceJumpRow,
+} from "./vlist-round-fold-jump";
 import {
 	buildRowCtxActions,
 	buildRowToolActions,
@@ -452,6 +459,8 @@ type PretextExactMessageListProps = {
 	 * so no state crosses the boundary and no row re-renders for it.
 	 */
 	highlightMessageId?: string;
+	/** Decision links identify an exact ledger occurrence within the message. */
+	highlightToolCallId?: string;
 	/** A new request repeats the jump while retaining this list's loaded window. */
 	highlightRequestId?: string;
 	/** Text that picks which row of a multi-row message the jump lands on. */
@@ -575,6 +584,7 @@ export const PretextExactMessageList = memo(
 				permCb,
 				enableOutlineAsk = false,
 				highlightMessageId,
+				highlightToolCallId,
 				highlightRequestId,
 				highlightNeedle,
 				tailFooter,
@@ -748,6 +758,7 @@ export const PretextExactMessageList = memo(
 			 */
 			const compactProgressKeysRef = useRef<Map<string, boolean>>(new Map());
 			const panelVisible = useNarratorPanelVisible();
+			const interactive = useRenderInteractive();
 			const suspendedRef = useRef(suspended);
 			suspendedRef.current = suspended;
 			const interactionOwner = useMemo(
@@ -1831,8 +1842,16 @@ export const PretextExactMessageList = memo(
 					return next;
 				});
 			}, []);
-			// The paginated async inbox feeds render slots only. Its arrival must not
-			// invalidate the document or change a historical question's fold/group.
+			// Remember only the lifecycle geometry after a row scrolls out. A late
+			// answer changes one card's measure key, never its fold or run membership.
+			const [questionReceipts, setQuestionReceipts] = useState<ReadonlyMap<string, string>>(
+				() => new Map(),
+			);
+			const resolveQuestionStatus = useCallback(
+				(_toolUseId: string | undefined, toolCallId?: string) =>
+					toolCallId ? questionReceipts.get(toolCallId) : undefined,
+				[questionReceipts],
+			);
 			// ⚠️ The pinned latest-tasks card is NOT resolved here.
 			//
 			// The shell tracks its own `latestSpecTasksToolUseId` (the `LatestTodosToolUseIdCtx`
@@ -1871,50 +1890,42 @@ export const PretextExactMessageList = memo(
 			// serves both hosts.
 			// Always reserve the writable footprint. The real form controls authorization;
 			// capability discovery must not change an already committed frame.
-			// The outline plan's decision labels, in the reader's language: they decide where the
-			// card's button bar wraps (outline P2 PR 8, review round 1 U1).
-			const planButtonLabels = useMemo(
-				() => [t("outlinePlan.draft"), t("outlinePlan.lock"), t("outlinePlan.return")],
-				[t],
+			// First paint and width changes must wrap the same translated controls.
+			const permissionLabels = useMemo(
+				() => ({
+					planButtonLabels: [
+						t("outlinePlan.draft"),
+						t("outlinePlan.lock"),
+						t("outlinePlan.return"),
+					],
+					filePlanLabels: {
+						execute: t("planExecute"),
+						reset: t("acceptAndResetContext"),
+						edit: t("planEdit"),
+						done: t("planEditDone"),
+						resetEdit: t("planEditReset"),
+						reflect: permCb?.onPlanReflect ? t("planReflect") : undefined,
+						deny: tCommon("deny"),
+						revise: t("planRevise"),
+					},
+					planFeedbackPlaceholder: t("outlinePlan.feedbackPlaceholder"),
+					feedbackPlaceholder: t("feedbackPlaceholder"),
+				}),
+				[t, tCommon, permCb?.onPlanReflect],
 			);
-			const planButtonLabelsRef = useRef(planButtonLabels);
-			planButtonLabelsRef.current = planButtonLabels;
-			// Its empty feedback box is as tall as its placeholder (outline P2 PR 8b review round 1),
-			// and so is every other card's (D49 review round 1 S1).
-			const planFeedbackPlaceholder = t("outlinePlan.feedbackPlaceholder");
-			const planFeedbackPlaceholderRef = useRef(planFeedbackPlaceholder);
-			planFeedbackPlaceholderRef.current = planFeedbackPlaceholder;
-			const feedbackPlaceholder = t("feedbackPlaceholder");
-			const feedbackPlaceholderRef = useRef(feedbackPlaceholder);
-			feedbackPlaceholderRef.current = feedbackPlaceholder;
-			const permissionPredictionsByRequestId = useMemo(() => {
-				const map = new Map<string, InlinePermissionData>();
-				const innerWidth = toolCardInnerWidth(contentWidth, false);
-				for (const perm of permCb?.pendingPermissions ?? []) {
-					if (!perm.toolUseId) continue;
-					const prediction = predictInlinePermission(perm, {
-						innerWidth,
-						canDecide: true,
-						planButtonLabels,
-						planFeedbackPlaceholder,
-						feedbackPlaceholder,
-					});
-					if (prediction) map.set(perm.id, prediction);
-				}
-				return map;
-			}, [
+			const { planFormLayout, predict: predictPermission } = usePermissionPredictions(
 				permCb?.pendingPermissions,
-				contentWidth,
-				planButtonLabels,
-				planFeedbackPlaceholder,
-				feedbackPlaceholder,
-			]);
+				toolCardInnerWidth(contentWidth, false),
+				permissionLabels,
+			);
+			const predictPermissionRef = useRef(predictPermission);
+			predictPermissionRef.current = predictPermission;
 			const resolvePermissionFormPrediction = useCallback(
 				(toolUseId: string | undefined, toolCallId?: string) => {
 					const pending = resolvePending(toolUseId, toolCallId);
-					return pending ? permissionPredictionsByRequestId.get(pending.id) : undefined;
+					return pending ? predictPermission(pending) : undefined;
 				},
-				[permissionPredictionsByRequestId, resolvePending],
+				[predictPermission, resolvePending],
 			);
 			const resizeDirtyKeysRef = useRef(new Set<string>());
 			const resolvePendingRef = useRef(resolvePending);
@@ -1925,13 +1936,7 @@ export const PretextExactMessageList = memo(
 					resolvePermissionForm: (toolUseId: string, width: number, toolCallId?: string) => {
 						const perm = resolvePendingRef.current(toolUseId, toolCallId);
 						if (!perm) return undefined;
-						const prediction = predictInlinePermission(perm, {
-							innerWidth: toolCardInnerWidth(width, false),
-							canDecide: true,
-							planButtonLabels: planButtonLabelsRef.current,
-							planFeedbackPlaceholder: planFeedbackPlaceholderRef.current,
-							feedbackPlaceholder: feedbackPlaceholderRef.current,
-						});
+						const prediction = predictPermissionRef.current(perm, toolCardInnerWidth(width, false));
 						return { prediction };
 					},
 					onMeasuredKeys: (keys: ReadonlySet<string>) => {
@@ -2251,6 +2256,7 @@ export const PretextExactMessageList = memo(
 				resolveSubagentRecentSummary: resolveExactSubagentRecentSummary,
 				resolveRecentMessageIds,
 				closedGenUiRequests,
+				resolveQuestionStatus,
 				resolveHasPendingPermission,
 				resolvePermissionFormPrediction,
 				resolvePendingPlan,
@@ -2397,6 +2403,8 @@ export const PretextExactMessageList = memo(
 				reflectionTakeOverCacheRef.current.clear();
 				heightOverrideWidthsRef.current.clear();
 				setClosedGenUiRequests((prev) => (prev.size ? new Set() : prev));
+				setQuestionReceipts((prev) => (prev.size ? new Map() : prev));
+				jumpTokenRef.current++;
 				mermaidViewMemoryRef.current?.clear();
 				resizeDirtyKeysRef.current.clear();
 				// Closing rows are released by `MotionOp.onDone`, which only runs for
@@ -3093,13 +3101,6 @@ export const PretextExactMessageList = memo(
 				tools: rowToolMetaIndex,
 				enabled: enableOutlineAsk && !dataSource,
 			});
-			const permissionSlotByKey = usePermissionSlots({
-				renderItems: semanticItems,
-				tools: rowToolMetaIndex,
-				permCb,
-				reflections: reflectionIndex,
-				asyncQuestions: permCb?.asyncQuestions,
-			});
 			// The same forms for calls that stayed a row of their L1/L2 activity trace and
 			// were drilled open onto their card (see useTracePermissionSlots).
 			const tracePermissionSlotsByKey = useTracePermissionSlots({
@@ -3169,8 +3170,8 @@ export const PretextExactMessageList = memo(
 				});
 			}, [permCb?.pendingPermissions]);
 
-			// Question, Outline and permission forms have fixed scroll viewports. Only
-			// explicit editing and unpredictable blocks may report post-paint heights.
+			// Permission viewports (including plan editor rows) are arithmetic. Only
+			// message editing and unpredictable blocks may report post-paint heights.
 			const dynamicRowKeys = useMemo(() => {
 				const keys = new Set<string>();
 				for (const item of semanticItems) {
@@ -3224,6 +3225,63 @@ export const PretextExactMessageList = memo(
 			);
 			const visibleRef = useRef(visible);
 			visibleRef.current = visible;
+			const questionsEnabled =
+				permCb?.asyncQuestionsEnabled &&
+				interactive &&
+				panelVisible &&
+				!suspended &&
+				!dataSource &&
+				!privateDocumentUnavailable;
+			const questionHosts = useMemo(
+				() =>
+					questionsEnabled
+						? mountedQuestionHosts(renderItems, rowToolMetaIndex, visible)
+						: { toolCallIds: [], awaitedIds: [] },
+				[questionsEnabled, renderItems, rowToolMetaIndex, visible],
+			);
+			const { slots: asyncQuestions, failures: questionFailures } = useNarratorAsyncQuestionSlots(
+				narratorId,
+				questionHosts.toolCallIds,
+				questionHosts.awaitedIds,
+			);
+			useLayoutEffect(() => {
+				if (!asyncQuestions.size) return;
+				setQuestionReceipts((previous) => {
+					let next: Map<string, string> | undefined;
+					for (const [id, slot] of asyncQuestions) {
+						const status = slot.question.status;
+						if (previous.get(id) === (status === "open" ? undefined : status)) continue;
+						next ??= new Map(previous);
+						if (status === "open") next.delete(id);
+						else next.set(id, status);
+					}
+					return next ?? previous;
+				});
+			}, [asyncQuestions]);
+			// Do not traverse every history row when a single mounted batch changes.
+			// Live permission owners remain addressable even outside the window.
+			const slotHosts = useMemo(
+				() =>
+					permCb?.pendingPermissions?.length || (!asyncQuestions.size && !questionFailures.size)
+						? semanticItems
+						: semanticItems.slice(visible.start, visible.end),
+				[
+					semanticItems,
+					visible.start,
+					visible.end,
+					permCb?.pendingPermissions?.length,
+					asyncQuestions.size,
+					questionFailures.size,
+				],
+			);
+			const permissionSlotByKey = usePermissionSlots({
+				renderItems: slotHosts,
+				tools: rowToolMetaIndex,
+				permCb,
+				reflections: reflectionIndex,
+				asyncQuestions,
+				questionFailures,
+			});
 			// Descriptor-only hydration is bounded to mounted Write bodies. It does not
 			// change the explicit engagement gate of legacy full-payload downloads.
 			useEffect(() => {
@@ -4842,6 +4900,7 @@ export const PretextExactMessageList = memo(
 					targetIds,
 					highlightId,
 					needle,
+					toolCallId,
 					align = "center",
 					roundSeq,
 				}: {
@@ -4849,12 +4908,11 @@ export const PretextExactMessageList = memo(
 					targetIds: string[];
 					highlightId?: string;
 					needle?: string;
+					toolCallId?: string;
 					align?: JumpScrollAlign;
 					roundSeq?: number;
 				}) => {
-					// One jump at a time. A second jump (another search hit clicked while the
-					// first is still paging through history) invalidates the first, which must
-					// then stop scrolling and stop paging rather than fight the new target.
+					// A second jump cancels both scrolling and paging from the first.
 					const token = ++jumpTokenRef.current;
 					loadedTopNarratorRef.current = null;
 					const cancelled = () => token !== jumpTokenRef.current;
@@ -4883,17 +4941,41 @@ export const PretextExactMessageList = memo(
 						if (highlightId) highlightRef.current.flash(element);
 						return true;
 					};
-					// A hit inside assistant text that a finished round folded away at L1:
-					// open the fold path (trace, earlier range, row, full body) and land on the
-					// text row itself, not on the Process header that hides it.
-					const revealFoldedText = async (messageIds: readonly string[]) => {
-						const target = findFoldedTextJumpRow(renderItemsRef.current, messageIds, needle);
-						if (!target) return false;
-						const spec = renderItemsRef.current.find(
-							(item) => item.spec.key === target.traceKey,
-						)?.spec;
-						setInteraction((prev) => openFoldedTextJumpRow(prev, target, spec));
-						const rowSelector = `[data-nf-row-key="${CSS.escape(target.traceKey)}"] [data-nf-trace-row="${CSS.escape(target.rowKey)}"]`;
+					// A search hit in folded prose and a decision's exact source can both
+					// require opening a trace, its earlier range and a particular row.
+					const exactTool = () =>
+						toolCallId
+							? findToolJumpRow(
+									renderItemsRef.current,
+									targetIds[0],
+									toolCallId,
+									pretextDocumentRef.current.readWindow().index,
+								)
+							: null;
+					const revealCard = async (messageIds: readonly string[]) => {
+						const tool = exactTool();
+						const target = toolCallId
+							? tool?.trace
+							: findFoldedTextJumpRow(renderItemsRef.current, messageIds, needle);
+						const key = tool?.key ?? target?.traceKey;
+						if (!key) return false;
+						const spec = tool
+							? undefined
+							: renderItemsRef.current.find((item) => item.spec.key === key)?.spec;
+						setInteraction((prev) => {
+							if (target)
+								return tool
+									? openTraceJumpRow(prev, target)
+									: openFoldedTextJumpRow(prev, target, spec);
+							if (collapsesByLodByKeyRef.current.get(key))
+								return prev.lodUserOverrides.has(key)
+									? prev
+									: toggleVListLodUserOverride(prev, key);
+							return setVListExpanded(prev, key, true);
+						});
+						const rowSelector =
+							`[data-nf-row-key="${CSS.escape(key)}"]` +
+							(target ? ` [data-nf-trace-row="${CSS.escape(target.rowKey)}"]` : "");
 						// The rebuild commits on the next frame; the trace may also need a scroll
 						// to be mounted at all. A few frames cover both.
 						for (let attempt = 0; attempt < 4; attempt++) {
@@ -4902,6 +4984,21 @@ export const PretextExactMessageList = memo(
 							const node = viewportRef.current;
 							if (!node) return false;
 							const row = node.querySelector<HTMLElement>(rowSelector);
+							if (toolCallId) {
+								const current = exactTool();
+								if (current?.key !== key || current.trace?.rowKey !== target?.rowKey) return false;
+								const measured = measuredByKeyRef.current.get(key) as
+									| { effectiveOpened?: boolean; rows?: { key: string; cardMeasured?: unknown }[] }
+									| undefined;
+								if (
+									target
+										? !measured?.rows?.some(
+												(entry) => entry.key === target.rowKey && entry.cardMeasured,
+											)
+										: measured?.effectiveOpened === false
+								)
+									continue;
+							}
 							interactionAdmissionRef.current?.markHistoryIntent();
 							pinnedToBottomRef.current = false;
 							visibleViewportRef.current.setPinned(false);
@@ -4912,7 +5009,7 @@ export const PretextExactMessageList = memo(
 								return true;
 							}
 							const index = pretextDocumentRef.current.readWindow().index;
-							const traceItem = index?.itemByKey(target.traceKey);
+							const traceItem = index?.itemByKey(key);
 							if (index && traceItem) {
 								writeScrollTop(Math.max(0, index.itemStart(traceItem.index) - PAGE_PADDING));
 							}
@@ -4922,7 +5019,8 @@ export const PretextExactMessageList = memo(
 					// Scroll to a message that HAS a layout item, then let the mounted-window
 					// recomputation (one frame) produce the node the flash needs.
 					const revealByLayout = async (messageIds: readonly string[]) => {
-						if (await revealFoldedText(messageIds)) return true;
+						if (await revealCard(messageIds)) return true;
+						if (toolCallId) return false;
 						if (cancelled()) return false;
 						for (const messageId of messageIds) {
 							if (!messageId) continue;
@@ -4958,7 +5056,7 @@ export const PretextExactMessageList = memo(
 					const localIds = targetIds.map(messageIdFromTarget);
 					if (await revealByLayout(localIds)) return true;
 					if (cancelled()) return false;
-					if (revealMounted()) return true;
+					if (!toolCallId && revealMounted()) return true;
 
 					// Not in the loaded window.
 					//
@@ -4972,6 +5070,7 @@ export const PretextExactMessageList = memo(
 								? dataSource.locateMessage(narratorId, messageId)
 								: narratorsApi.getMessageLocation(narratorId, messageId),
 						fetchToolMessage: async (toolUseId) => {
+							if (toolCallId) return {};
 							const detail = dataSource?.fetchToolDetail
 								? await dataSource.fetchToolDetail(
 										narratorId,
@@ -5131,6 +5230,7 @@ export const PretextExactMessageList = memo(
 				const key = JSON.stringify([
 					narratorId,
 					highlightMessageId,
+					highlightToolCallId,
 					highlightRequestId,
 					highlightNeedle,
 				]);
@@ -5143,11 +5243,13 @@ export const PretextExactMessageList = memo(
 					domIds: [`msg-${highlightMessageId}`],
 					targetIds: [highlightMessageId],
 					highlightId: highlightMessageId,
+					toolCallId: highlightToolCallId,
 					needle: highlightNeedle,
 				});
 			}, [
 				documentReady,
 				highlightMessageId,
+				highlightToolCallId,
 				highlightRequestId,
 				highlightNeedle,
 				narratorId,
@@ -5930,7 +6032,9 @@ export const PretextExactMessageList = memo(
 										<HistoryDetailContext.Provider value={historyDetail.open}>
 											<GenUiRequestLayoutContext value={reportGenUiRequest}>
 												<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-													{windowRowElements}
+													<PlanFormLayoutContext value={planFormLayout}>
+														{windowRowElements}
+													</PlanFormLayoutContext>
 												</VListInteractionAdmissionContext.Provider>
 											</GenUiRequestLayoutContext>
 										</HistoryDetailContext.Provider>

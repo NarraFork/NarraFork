@@ -2724,8 +2724,7 @@ export function RenderToolCall({
 					data-nf-question-frame
 					style={{ height: measured.questionFrameHeight, overflow: "auto", scrollbarWidth: "thin" }}
 				>
-					{liveSlot}
-					{detailBody}
+					{liveSlot ?? detailBody}
 				</div>
 			) : (
 				detailBody
@@ -2734,6 +2733,7 @@ export function RenderToolCall({
 			{permissionFormHeight > 0 ? (
 				<div
 					data-nf-permission-form
+					className={measured.toolName === "ExitPlanMode" ? "nf-type-scope" : undefined}
 					style={{ height: permissionFormHeight, overflow: "auto", scrollbarWidth: "thin" }}
 				>
 					{liveSlot}

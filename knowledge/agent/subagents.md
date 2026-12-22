@@ -84,7 +84,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 3feac67db2e9eb254e3692b3b62f407bcfde732d
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 子代理
 

@@ -16,6 +16,45 @@
 
 import type { PretextLayoutIndex } from "@shared/pretext-layout/index";
 import type { MessageJumpOptions } from "../message/message-list-handle";
+import { permissionHostData } from "./vlist-permission-match";
+import type { VListItem } from "./vlist-pipeline";
+import type { FoldedTextJumpRow } from "./vlist-round-fold-jump";
+
+/** Never use provider ids for a decision jump (forks and retries can reuse them). */
+export function findToolJumpRow(
+	items: readonly VListItem[],
+	messageId: string,
+	toolCallId: string,
+	index?: PretextLayoutIndex,
+): { key: string; trace?: FoldedTextJumpRow } | null {
+	if (!messageId || !toolCallId) return null;
+	const matches = (data: unknown) => {
+		const { toolDetailRef, payloadCleared } = permissionHostData(data);
+		return (
+			!payloadCleared &&
+			toolDetailRef?.toolCallId === toolCallId &&
+			toolDetailRef.messageId === messageId
+		);
+	};
+	for (const at of index?.itemIndicesForSourceMessageId(messageId) ?? items.keys()) {
+		const item = items[at];
+		if (!item) continue;
+		const { key, kind, data } = item.spec;
+		if ((kind === "tool-call" || kind === "subagent-card") && matches(data)) return { key };
+		if (kind !== "activity-trace") continue;
+		const rows = (
+			data as { items?: readonly { key: string; identity?: unknown; card?: unknown }[] }
+		).items;
+		if (!rows) continue;
+		const rowIndex = rows.findIndex((row) => matches(row.card ?? row.identity));
+		if (rowIndex >= 0)
+			return {
+				key,
+				trace: { traceKey: key, rowKey: rows[rowIndex].key, rowIndex, rowCount: rows.length },
+			};
+	}
+	return null;
+}
 
 /**
  * Rows that annotate a message rather than carry its prose: thinking, tool calls,

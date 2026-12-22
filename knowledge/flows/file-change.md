@@ -29,7 +29,7 @@ keywords:
   - 撤销修改
   - modifications
 status: draft
-verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 一次文件修改与回退
 

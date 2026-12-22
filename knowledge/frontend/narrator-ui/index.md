@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -51,7 +51,7 @@ keywords:
   - 头部与工具栏：`header/HeaderToolbar`、`NarratorHeaderLayout`（见[会话外框](session-chrome.md)）。
   - 消息区：`vlist/PretextExactMessageList`，用 `lazy()` 动态加载，并在文件里预加载（见[消息列表](message-list.md)）。
   - 输入区：`NarratorInteractionArea` → `composer/` + `interaction/`（见[输入框与交互](composer.md)）。
-  - 权限与提问：当前会话的异步待答入口在输入框上方，消息列表中也有内联的 `permission/`、`question/`（见[工具卡片](tool-cards.md)）。
+  - 权限与提问：Git 栏上方的会话待处理栏只展示当前项；消息列表按可见工具行取问卷摘要并挂原位答题控件（见[工具卡片](tool-cards.md)）。待处理栏定位原文会把消息与工具行 ID 一起交给列表处理。
   - 侧面板：详情、Spec、文件面板等同样 `lazy()` 加载；`REMOTE_BUILD` 下被替换为 `RemoteUnsupported`（`remote-ui-panels.tsx`、`remote-ui-contexts.tsx` 提供构建别名），不加载这些模块（见[文件面板](file-panels.md)、[会话外框](session-chrome.md)）。
 - 同一个叙述者可以出现在 dock（桌面）、工作区预览、抽屉（手机/分离窗口）等不同宿主，面板通过 `NarratorDockContext` 等上下文与兄弟面板协作，无 Provider 时回退为旧的 prop 回调。
 - `gen-ui/PreviewHost` 只负责把卡片的「侧栏打开」交给所在的 `NarratorDockContext`；桌面不另分割会话。预览按实际工具行开成普通 [Dockview 面板](../panels.md)，拖放、标签和尺寸交给同一个表面。无 dock 时才使用抽屉，手机返回先收起预览。

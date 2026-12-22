@@ -12,6 +12,7 @@ anchors:
   - shared/workspace-context.ts
   - shared/workspace-directories.ts
   - frontend/hooks/useWorkspaceContext.ts
+  - frontend/hooks/useWorkspaceContext.test.tsx
   - frontend/lib/api/workspace-context.ts
 keywords:
   - WORKSPACE_CONTEXT_CONFLICT
@@ -33,7 +34,7 @@ keywords:
   - resolveNarratorSessionCwd
   - defaultProjectDir
 status: draft
-verified_at: 00cb221fa
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 执行工作区
 
@@ -48,6 +49,7 @@ verified_at: 00cb221fa
 - 独立会话：创建没传目录时，只在 `settings.paths.defaultProjectDir` 指向已存在目录时采用，否则返回 `required`，不创建目录（`standalone-narrator-cwd.ts`）。
 - 创建期目标：`execution-device-target.ts` 的 `resolveCreationDevice` 判定新会话可用的设备（可见、在线，`"local"` 视为本服务器）、`resolveRemoteCreationCwd` 校验远端目录（按设备 flavor 判绝对路径并在该设备上 stat）、`isSameDeviceDirectory` 按设备语法比较两个目录。HTTP 创建会话与定时任务共用这些函数，不要在调用方各写一份。
 - 切换流程 `transitionWorkspaceContext`（`workspace-context-transition.ts`）：先在锁外检查准入并读当前上下文、比对 `expectedRevision`（不符报 `WORKSPACE_CONTEXT_CONFLICT`，409）、`prepare`；再在 `admit` 内重查准入与修订，目标上下文与原来相同（`contextKey` 不变）则直接返回 `changed: false`；否则修订号加 1，CAS 提交（`commit`）后 `install`，最后 `publish`。`install` 失败不回滚 cwd，而是 `pause` 运行时并报 `WORKSPACE_CONTEXT_INSTALL_FAILED`（409）。
+- `useCachedWorkspaceScope` 给问卷、审批和会话待处理栏共用。同步观察缓存与切换标记，复用本地 `workspace_context_changed` 监听，不发 GET、不新增服务端订阅。第一次普通读取绑定先打开的编辑器，不丢选择或在途锁；明确切换、更新的工作区事件及设备、上下文键、修订号变化分隔草稿。切换中返回 `null`，迟到回执再核对。标签页记住的作用域标记只用于恢复同次登录的草稿，不参与设备选取和鉴权。
 
 ## 从哪读起
 - `server/routes/narrator-workspace-context.ts`：HTTP 入口与校验。

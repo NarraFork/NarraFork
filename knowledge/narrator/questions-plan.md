@@ -11,7 +11,16 @@ anchors:
   - server/services/gen-ui/input-request.ts
   - server/services/gen-ui/request-definition.ts
   - server/services/gen-ui/receipt.ts
-  - server/services/human-attention-service.ts#questionItem
+  - server/services/human-attention-service.ts#sessionPage
+  - server/services/human-attention-cursor.ts#sessionPositionCodec
+  - server/services/__tests__/human-attention-service.test.ts
+  - server/services/__tests__/narrator-surface-reads.test.ts
+  - server/lib/agent/tools/__tests__/ask-user-question.test.ts
+  - server/routes/narrators.ts#narratorRoutes
+  - server/routes/__tests__/async-question-lifecycle.test.ts
+  - server/lib/validators/narrators.ts#asyncQuestionListQuerySchema
+  - server/lib/validators/__tests__/async-question-lifecycle.test.ts
+  - frontend/components/narrator/useNarratorAsyncQuestionSlots.ts
   - server/db/schema.ts#narratorQuestions
   - server/db/snapshot-builder-worker.ts#copyOpenForms
   - shared/canvas.ts
@@ -52,6 +61,9 @@ keywords:
   - narrator_questions
   - narrator_question_events
   - async-questions
+  - toolCallIds
+  - 会话待办栏
+  - session_attention
   - /api/narrators/:id/questions
   - /api/narrators/:id/suggest-answers
   - reflect-question
@@ -73,18 +85,17 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 提问与计划模式
 
 Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，答案以消息回来）。计划模式让 Agent 先只读探索、提交计划，经人批准后再动手。
 
 ## 关键规则
-- `AskUserQuestion` 与 `ExitPlanMode` 属于“始终需要用户批准”的工具，与权限模式无关（`narrator-permission.ts:ALWAYS_ASK_TOOLS`）。同步提问由权限闸挂起会话，用户回答后工具以 `answers` 返回 “User answered: …”（`ask-user-question.ts:execute`）。
-- 一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
+- 同步 `AskUserQuestion` 和 `ExitPlanMode` 走[审批流程](../security/tool-permissions/flow.md)。同步提问由权限闸挂起，回答后工具以 `answers` 返回 “User answered: …”；异步提问和只撤回问题的调用不等审批。选择问卷答案不等于授权执行受保护操作。
+- 工具说明建议简单选择优先用 `AskUserQuestion`，题干写进问题 `description`，背景放顶层 `context`，选项 `header` 写清不同答案，含义明确时可省去选项说明。需要交互预览或表单再用[画布](../agent/tools/interaction.md)。一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
 - 异步提问：`async: true` 且必须带非空 `context`（上限 2KiB，`QUESTION_CONTEXT_MAX_BYTES`）；先落一行 `narrator_questions`（状态 open / answered / dismissed / withdrawn，来源 `agent_async` 或 `user_deferred`），`tool_call_id` 唯一索引保证重放不产生第二行（`narrator-question-service.ts:createAsyncQuestion`）。
 - `origin=input_request` 是 [GenUI](../agent/tools/interaction.md) 的内置表单或画布待答，沿用同一套状态、事件和消息投递。只指派给工具的真实执行用户，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收这类请求；`Question` 与待唤醒检查仍包含它们。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
-- 组件包构建授权与画布待答分开：普通预览不触发构建确认，显式 `kit_build` 的确认由原工具卡处理，不创建异步问题。
 - 答案回流：答案/驳回在一个同步事务内完成“条件更新状态 + 写消息 + 写历史引用”，失败则问题仍保持 open 可重试；撤回同样以 `status='open'` 为条件，先到者生效（返回 `stale`）。答案作为 `role: "user"` 的消息行经 `deliverInjection` 投递，因为模型每次请求都重放完整历史，改旧工具输出不会让正在运行的循环看到（见 [提示词与注入](prompts.md)）。
 - 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `GenUI` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
 - 启动恢复与旧会话升级：按索引合并已回答与已跳过两类未结案记录。已结案不再唤醒；未结案只凭同一答复的历史引用或当前收件版本上的持久采用标记判断已消费，后续助手文字或工具调用不算。无采用证据但具备受信主体的已保存答复，按原答复消息 ID 幂等恢复，不新增答案历史。旧记录没有受信主体时不自动唤醒。
@@ -104,7 +115,14 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 模型侧瘦身：文件型 `ExitPlanMode` 的计划全文在重建的模型历史中被短引用句替换，`isModelPlanReference` 等判断前后端共用，卡片遇到引用句要回退显示权威计划正文（`lib/agent/strip-plan-body.ts`、`shared/plan-reference.ts`）；AskUserQuestion 输入/回执投影给模型时只保留作者字段（`lib/agent/question-model-input.ts`）。
 - 历史回退时的提问对账：回退/删除消息时按固定行程序删除对应提问事件、必要时把提问置为 withdrawn（原因 `Question creation was removed from history.`），并取消指向被删消息的缓冲收件；单次最多处理 2048 个提问、4 MiB（`narrator-question-history.ts`，由 `narrator-messages.ts` 与 `revert-history-commit.ts` 调用）。
 - 全局待答项走 `/api/narrators/human-attention`，通知中心按需展开的待处理答复和问题历史走分页的 `/api/narrators/questions`。`/questions/all` 只保留服务端兼容，不再由前端另取一份。会话问卷仍走 `/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`。`useAsyncQuestions` 同时刷新会话内表单与全局列表，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
-- 当前会话的待答入口用 `human-attention` 的会话限定游标，展示本人可操作的普通异步问题、指派表单与画布待答。它不依赖全局待处理已翻到哪一页。`questionItem` 保留发起方的会话与工具 ID，另用 `canvas` 指向答题处；列表按索引取标识和短摘要，不取工具输入、输出或问题快照。
+- 消息列表按实际工具行批查问卷：`GET /:id/questions` 重复传 `toolCallIds`（1–32 个），不传 `status` 或游标，`filter` 仅可为 `all`，若给 `limit` 须容纳整批。读权限允许看摘要，`canAct` 另查会话写权限和团队协调者的项目写权限。
+- 正文可读但不可写时仍保留原行只读回执，分享和预览不走此私有读取。`useAsyncQuestions.ts` 对推送标明的所属会话、工具行及问题先取消旧读取再失效，首次查空也不会吞掉新建事件；重连只刷新已装载的查询。
+- `listQuestionSummariesByToolCalls` 在读 Worker 上按 `tool_call_id` 唯一索引查普通异步或延后问卷，核对同会话、同 `toolUseId` 和仍有消息引用的原始 `AskUserQuestion` 行；排除历史副本、内部行和文件历史检查点。只取状态、标识与短题头，摘要缺失、损坏或超过 16 KiB 不补读快照。`openCount` 只数本批，`nextCursor` 为 null。
+
+### 会话待办栏
+- `human-attention` 的 `session_attention` 游标独立于全局分页。`sessionPage` 每页先核对当前会话未删除、未归档且本人可写；团队协调者另需所属项目写权限。旧 `session_questions` 仍只查问题；服务端继续接受旧分区，显式会话请求在发出前检查游标种类和所属会话，不能混用两个分区。
+- 服务端分源限量读取[活跃审批](../security/tool-permissions/flow.md)、未答问题、[大纲决定](../kb/outline.md)与[组件包构建确认](../agent/tools/interaction.md)，按阻塞优先、时间从早到晚、来源及行 ID 排序。仍被等待的异步问题由会话内的等待索引提到阻塞组。`sessionPositionCodec` 把续页位置绑定到账号和会话，不透露被过滤的候选 ID；即使当前页为空，只要有 `nextCursor` 就未查完。
+- `questionItem` 保留提问会话、工具行 ID 和 `toolUseId`，不取工具输入、输出或问题快照。内置表单和画布只列指派给本人的请求，均带 `assignmentVersion`；`canvas` 单独指向答题处，来源不可用时保留不可操作的脱敏项。
 
 ### 内置表单与画布待答
 - 内置表单：`request({title,context,source,size?})` 冻结内置控件的声明。提交时按原声明核对字段、选项、类型和按钮消息，不从当前工作目录重建。
@@ -124,6 +142,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 
 ## 改它时
 - 改画布待答：保持来源、提问会话和普通消息目标三者独立。`gen-ui-input-request.test.ts` 覆盖同树权限、并发和历史回退；`request-definition.test.ts` 覆盖动态字段与冻结声明的边界；`canvas-actions.test.ts` 覆盖点击时查找、收据丢失和禁止转投。
+- 改问卷批查：`routes/__tests__/async-question-lifecycle.test.ts` 验证工具行归属、可见性与索引执行计划；`narrator-surface-reads.test.ts` 验证读 Worker 不可用时不回主线程。`human-attention-service.test.ts` 覆盖会话续页、空页、跨用户游标和撤权。
 - 新增提问字段：同改 `shared/question-protocol.ts`（限额）、`shared/ask-user-question-shape.ts`（归一）、`ask-user-question.ts` 的 schema、模型投影 `question-model-input.ts` 与前端表单；`narrator-question-service.test.ts` 覆盖状态机。
 - 改答案回流：必须保持“条件更新状态 + 写消息 + 写历史引用”在同一同步事务内（`async-question-runtime-delivery.test.ts`、`async-question-startup-recovery.test.ts` 覆盖）；`narrator_questions.tool_call_id` 的唯一索引保证重放幂等，别绕过。
 - 改计划文件路径或模式：`plan-file-path.ts` 与 `ExitPlanMode` 的路径校验（须仍在 `.narrafork/plans/` 内）一起改，`plan-body-integrity.test.ts` 会拦。

@@ -3,6 +3,7 @@ import { narratorsApi } from "@frontend/lib/api/narrators";
 import {
 	HUMAN_ATTENTION_DETAIL_MAX_BYTES,
 	type HumanAttentionPage,
+	sessionAttentionCursor,
 	sessionQuestionCursor,
 } from "@shared/human-attention";
 import { eq } from "drizzle-orm";
@@ -23,6 +24,7 @@ import {
 	users,
 } from "../../db/schema";
 import * as workerRead from "../../db/worker-read";
+import { DbReadError } from "../../lib/db-worker/errors";
 import type { PendingDangerReflection, PendingPermission } from "../narrator-session-state";
 import {
 	captureWorkerRejection,
@@ -294,7 +296,12 @@ describe("session question attention", () => {
 		}) as typeof fetch;
 		try {
 			const params = { narratorId: "current", limit: 1 };
-			const first = await narratorsApi.getHumanAttention(params);
+			const gates = await narratorsApi.getHumanAttention(params);
+			expect(gates.items).toMatchObject([
+				{ source: "permission", blocking: true, narratorId: "current" },
+			]);
+			if (!gates.nextCursor) throw new Error("Missing gates continuation");
+			const first = await narratorsApi.getHumanAttention({ ...params, cursor: gates.nextCursor });
 			expect(first.items.map((item) => item.id)).toEqual(["question:a"]);
 			if (!first.nextCursor) throw new Error("Missing session continuation");
 			const cursor = first.nextCursor;
@@ -317,6 +324,7 @@ describe("session question attention", () => {
 				toolName: "GenUI",
 				toolUseId: form.toolUseId,
 				toolCallId: form.id,
+				assignmentVersion: 1,
 				canAct: true,
 				summary: "Title d",
 			});
@@ -358,8 +366,12 @@ describe("session question attention", () => {
 			id: "question:b",
 			canAct: true,
 		});
+		const merged = await page(sessionAttentionCursor("n"));
+		if (!merged.nextCursor) throw new Error("Missing merged continuation");
+		expect(merged.items).toEqual(first.items);
 		await db.delete(aclGrants).where(eq(aclGrants.id, "drive"));
 		expect(await page(first.nextCursor)).toEqual(empty);
+		expect(await page(merged.nextCursor)).toEqual(empty);
 	});
 
 	test("the route rejects malformed, cross-session and unassigned anchors without restarting", async () => {
@@ -387,6 +399,199 @@ describe("session question attention", () => {
 		const global = await list(owner, { limit: 1 });
 		if (!global.nextCursor) throw new Error("Missing global continuation");
 		expect(() => sessionQuestionCursor("n", global.nextCursor ?? undefined)).toThrow();
+	});
+});
+
+describe("session attention", () => {
+	const page = (narratorId: string, cursor?: string, limit = 1, principal = owner) =>
+		list(principal, { cursor: sessionAttentionCursor(narratorId, cursor), limit });
+
+	test("queries only this owner's indexed open sets in the Worker, not bodies or live registries", async () => {
+		await narrator("local");
+		await narrator("foreign");
+		await permission("foreign");
+		await permission("local");
+		await question("local");
+		const capture = spyOn(workerRead, "readQuery");
+		const permissions = spyOn(pendingPermissions, Symbol.iterator);
+		const dangers = spyOn(pendingDangerReflections, Symbol.iterator);
+		try {
+			const result = await page("local", undefined, 20);
+			expect(result.items).toHaveLength(2);
+			expect(permissions).not.toHaveBeenCalled();
+			expect(dangers).not.toHaveBeenCalled();
+			const reads = capture.mock.calls
+				.map(([query, opts]) => ({ ...query.toSQL(), opts }))
+				.filter(({ sql }) => /from "narrator_(questions|tool_calls)"/.test(sql));
+			expect(reads).toHaveLength(2);
+			for (const query of reads) {
+				expect(query.opts).toMatchObject({ executionPolicy: "worker-required" });
+				expect(query.sql).not.toMatch(
+					/questions_json|input_json|output_json|permission_suggestions|content_json/,
+				);
+				expect(query.sql).toContain(" limit ");
+				const plan = JSON.stringify(
+					sqlite.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...(query.params as never[])),
+				);
+				expect(plan).toMatch(
+					/SEARCH narrator_(?:questions|tool_calls) USING INDEX idx_(?:narrator_questions_narrator_status|toolcalls_status(?:_narrator_created)?)/,
+				);
+				expect(plan).not.toMatch(/SCAN narrator_(questions|tool_calls)/);
+			}
+		} finally {
+			capture.mockRestore();
+			permissions.mockRestore();
+			dangers.mockRestore();
+		}
+	});
+
+	test("kit approvals join writable session pages only, never the global or permission APIs", async () => {
+		await narrator("n", { visibility: "public" });
+		await permission("n", { id: "gate" });
+		const kit = await import("../gen-ui/kit-requests");
+		const request = kit.requestKitBuild("n", "w", "build", "private reason");
+		const lookup = kit.getSessionKitAttention;
+		const read = spyOn(kit, "getSessionKitAttention").mockImplementation((id) =>
+			lookup(id, async () => ({
+				contextKey: "key",
+				revision: 1,
+				deviceId: "local",
+				cwd: "/project",
+				pathFlavor: "posix",
+				git: { workspaceKey: "w", repositoryKey: "repo", rootPath: "/project" },
+				capabilities: { switchDirectory: true },
+			})),
+		);
+		try {
+			expect((await list(owner)).items.map((item) => item.id)).toEqual(["permission:gate"]);
+			expect((await page("n", undefined, 1, reader)).items).toEqual([]);
+			expect(read).not.toHaveBeenCalled();
+			const first = await page("n");
+			expect(first.items[0]?.id).toBe("permission:gate");
+			if (!first.nextCursor) throw new Error("Missing kit continuation");
+			const last = await page("n", first.nextCursor);
+			expect(last.items).toMatchObject([
+				{ id: `kit:${request.id}`, blocking: false, narratorId: "n" },
+			]);
+			expect(last.nextCursor).toBeNull();
+			expect(JSON.stringify(last)).not.toContain("private reason");
+			expect(await captureWorkerRejection(detail(owner, `kit:${request.id}`))).toBeInstanceOf(
+				NotFoundError,
+			);
+			kit.dismissKitRequest("n", request.id);
+			expect((await page("n", first.nextCursor)).items).toEqual([]);
+		} finally {
+			read.mockRestore();
+			kit.resetKitRequestsForTest();
+		}
+	});
+
+	test("worker-visible pending calls require a matching live owner and identity, not the broadcast target", async () => {
+		await narrator("root");
+		await narrator("child", {
+			type: "subagent",
+			aclRootNarratorId: "root",
+			parentNarratorId: "root",
+		});
+		await db
+			.insert(narratorMessageRefs)
+			.values({ id: "ref", narratorId: "child", messageId: "message-child", seq: 1 });
+		const live = await permission("child", { live: { broadcastTargetId: "root" } });
+		await permission("child", { live: { toolUseId: "another" } });
+		await permission("root", { live: { narratorId: "child" } });
+		await permission("child", { live: { narratorId: "root" } });
+		expect((await page("root")).items).toEqual([]);
+		expect((await page("child", undefined, 10)).items).toEqual([
+			expect.objectContaining({
+				narratorId: "child",
+				id: `permission:${live.row.id}`,
+				messageId: "message-child",
+				toolUseId: live.row.toolUseId,
+			}),
+		]);
+		live.controller.abort();
+		expect((await page("child")).items).toEqual([]);
+	});
+
+	test("stale rows yield an opaque advancing empty page; account, scope and ACL are rechecked", async () => {
+		await narrator("n", { visibility: "public", writeAudience: "public" });
+		await narrator("other");
+		for (let i = 0; i < 36; i++) await call("n", { id: `private-${i}` });
+		await permission("n", { id: "visible" });
+		await question("n", "later");
+		const first = await page("n");
+		expect(first.items).toEqual([]);
+		if (!first.nextCursor) throw new Error("No continuation for stale rows");
+		const cursor = first.nextCursor;
+		const raw = Buffer.from(cursor, "base64url").toString();
+		expect(raw).not.toContain("private-");
+		const parsed = JSON.parse(raw);
+		for (const next of [
+			{ ...parsed, narratorId: "other" },
+			{ ...parsed, after: parsed.after.slice(1) },
+			{ ...parsed, extra: 1 },
+		]) {
+			expect(
+				await captureWorkerRejectionThrower(
+					list(owner, { cursor: Buffer.from(JSON.stringify(next)).toString("base64url") }),
+				),
+			).toThrow("Invalid human attention cursor");
+		}
+		expect(await captureWorkerRejectionThrower(page("n", cursor, 1, reader))).toThrow(
+			"Invalid human attention cursor",
+		);
+		const second = await page("n", cursor);
+		expect(second.items.map((item) => item.id)).toEqual(["permission:visible"]);
+		expect((await page("n", second.nextCursor ?? undefined)).items.map((item) => item.id)).toEqual([
+			"question:later",
+		]);
+		await db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, "n"));
+		expect(await page("n", cursor)).toEqual({ items: [], nextCursor: null });
+	});
+
+	test("orders across pages by blocking, timestamp and ID, retaining the old question partition", async () => {
+		await narrator("n", { visibility: "public" });
+		await permission("n", {
+			id: "plan",
+			toolName: "ExitPlanMode",
+			input: { plan: "private plan" },
+		});
+		await permission("n", {
+			id: "ask",
+			toolName: "AskUserQuestion",
+			input: { questions: [{ header: "Choice", description: "private question" }] },
+		});
+		await question("n", "new");
+		await question("n", "old");
+		const earlier = "2026-08-01T00:00:00.000Z";
+		await db
+			.update(narratorQuestions)
+			.set({ createdAt: earlier })
+			.where(eq(narratorQuestions.id, "old"));
+		await db
+			.update(narratorToolCalls)
+			.set({ permissionStartedAt: earlier })
+			.where(eq(narratorToolCalls.id, "plan"));
+		const order: string[] = [];
+		let cursor: string | undefined;
+		for (let i = 0; i < 6; i++) {
+			const result = await page("n", cursor);
+			expect(JSON.stringify(result)).not.toContain("private");
+			order.push(...result.items.map((item) => item.id));
+			if (!result.nextCursor) break;
+			cursor = result.nextCursor;
+		}
+		expect(order).toEqual(["permission:plan", "permission:ask", "question:old", "question:new"]);
+		const legacy = await list(owner, { cursor: sessionQuestionCursor("n"), limit: 1 });
+		expect(legacy.items.map((item) => item.id)).toEqual(["question:new"]);
+		const next = legacy.nextCursor;
+		if (!next || !cursor) throw new Error("Missing session continuations");
+		expect(() => sessionAttentionCursor("n", next)).toThrow();
+		expect(() => sessionQuestionCursor("n", cursor)).toThrow();
+		const last = await list(owner, { cursor: sessionQuestionCursor("n", next) });
+		expect(last.items.map((item) => item.id)).toEqual(["question:old"]);
+		expect(last.nextCursor).toBeNull();
+		expect((await page("n", undefined, 10, reader)).items).toHaveLength(0);
 	});
 });
 
@@ -715,6 +920,7 @@ describe("human attention discovery", () => {
 		expect(page.items[0]).not.toHaveProperty("canvas");
 		expect(JSON.stringify(page)).not.toMatch(/secret/i);
 		expect(await list(owner, session)).toEqual(page);
+		expect(await list(owner, { cursor: sessionAttentionCursor("asker") })).toEqual(page);
 		expect(await detail(owner, id)).toEqual({ item: page.items[0] });
 		const admin = { ...outsider, isAdmin: true };
 		expect((await list(admin)).items).toEqual([]);
@@ -855,7 +1061,10 @@ describe("human attention discovery", () => {
 		});
 		expect(getTaskReflectionAwaitingUser(requestId)).toBeNull();
 		expect((await list(owner)).items).toHaveLength(0);
+		const session = { cursor: sessionAttentionCursor("n") };
+		expect((await list(owner, session)).items).toEqual([]);
 		await takeOverTaskReflection(requestId);
+		expect(await list(owner, session)).toEqual(await list(owner));
 		expect((await list(owner)).items[0]).toMatchObject({
 			id: `permission:${requestId}`,
 			requestId,
@@ -925,6 +1134,9 @@ describe("human attention discovery", () => {
 			"blocking_question",
 			"reflection",
 		]);
+		expect(
+			(await list(owner, { cursor: sessionAttentionCursor("n") })).items.map((i) => i.kind).sort(),
+		).toEqual(["blocking_question", "reflection"]);
 		const realPlan = await permission("n", {
 			toolName: "ExitPlanMode",
 			input: { plan: "real approvable plan" },
@@ -987,6 +1199,64 @@ describe("bounded paging and detail", () => {
 		expect(second.nextCursor).toBeNull();
 	});
 
+	test("only an exhausted page deadline after live progress resumes the whole outline batch", async () => {
+		await narrator("visible");
+		await permission("visible", { id: "urgent" });
+		await question("visible", "normal");
+		const inbox = await import("../outline/inbox");
+		const controller = new AbortController();
+		const timeout = new DbReadError("DB_READ_TIMEOUT", "outline deadline");
+		const read = spyOn(inbox, "listOutlineAttention").mockImplementation(async (_, options) => {
+			if (!options?.read) throw new Error("Missing page budget");
+			options.read.deadlineAt = Date.now() - 1;
+			throw timeout;
+		});
+		try {
+			const first = await list(owner);
+			expect(first.items.map((i) => i.id)).toEqual(["permission:urgent"]);
+			if (!first.nextCursor) throw new Error("Missing outline continuation");
+			const cursor = first.nextCursor;
+			expect(JSON.parse(Buffer.from(cursor, "base64url").toString())).toEqual({
+				v: 1,
+				phase: "outline",
+				after: "",
+			});
+			expect(await list(owner, { cursor }).catch((e) => e)).toBe(timeout);
+			const premature = new DbReadError("DB_READ_TASK_TIMEOUT", "worker task timed out early");
+			read.mockRejectedValueOnce(premature);
+			expect(await list(owner).catch((e) => e)).toBe(premature);
+			const failed = new DbReadError("DB_READ_UNAVAILABLE", "worker unavailable");
+			read.mockImplementationOnce(async (_, options) => {
+				if (options?.read) options.read.deadlineAt = 0;
+				throw failed;
+			});
+			expect(await list(owner).catch((e) => e)).toBe(failed);
+			read.mockImplementationOnce(async (_, options) => {
+				if (options?.read) options.read.deadlineAt = 0;
+				controller.abort(new Error("cancelled"));
+				throw timeout;
+			});
+			expect(await list(owner, { signal: controller.signal }).catch((e) => e)).toBe(
+				controller.signal.reason,
+			);
+			read.mockResolvedValueOnce([
+				{
+					...first.items[0]!,
+					id: "outline:q:one",
+					kind: "outline_decision",
+					source: "outline",
+					requestId: "q:one",
+					blocking: false,
+				},
+			]);
+			const second = await list(owner, { cursor });
+			expect(second.items.map((i) => i.id)).toEqual(["outline:q:one", "question:normal"]);
+			expect(second.nextCursor).toBeNull();
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	test("stable cursors cross live/async phases without duplicates, with live and awaited priority", async () => {
 		await narrator("a");
 		await narrator("b");
@@ -1017,6 +1287,13 @@ describe("bounded paging and detail", () => {
 		});
 		await registered.promise;
 		expect(isAsyncQuestionAwaited(awaitedId)).toBe(true);
+		const merged = await list(owner, { cursor: sessionAttentionCursor("b"), limit: 1 });
+		expect(merged.items[0]?.id).toBe("permission:urgent");
+		if (!merged.nextCursor) throw new Error("Missing awaited continuation");
+		expect((await list(owner, { cursor: merged.nextCursor })).items[0]).toMatchObject({
+			id: "question:c",
+			blocking: true,
+		});
 		const session = await list(owner, { cursor: sessionQuestionCursor("b") });
 		expect(session.nextCursor).toBeNull();
 		expect(session.items).toHaveLength(1);

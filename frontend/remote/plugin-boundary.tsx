@@ -31,6 +31,7 @@ export function nextPluginPanelInstanceId(): never {
 }
 export const GenUICard = RemoteUnsupported;
 export const GenUiRequestCard = RemoteUnsupported;
+export const KitNoticeBar = RemoteUnsupported;
 export const PreviewWindow = RemoteUnsupported;
 export const UiPreviewDockPanel = RemoteUnsupported;
 export const CanvasRouteContext = createContext(null);

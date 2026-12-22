@@ -56,14 +56,14 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 输入框与交互
 
 面板底部的输入区：`NarratorInteractionArea` 把排队消息面板、他人 Agent 待处理消息面板、上传进度、状态栏（权限模式/模型/快速模式/反思开关等）和 `NarratorComposerRow` 拼在一起。输入框编辑器内核是基于 ProseMirror（`@tiptap/pm`）的 `InlineComposerEditor`，内容模型是 `@shared/composer-document` 的 `ComposerDocument`。
 
 ## 关键规则
-- 当前可交互会话的输入框上方由 `NarratorInteractionArea` 挂载 `question/SessionQuestionInbox`，点标题或右侧操作打开答题抽屉或对应画布。仅多条待答时才显示数量和折叠箭头，收起后仍能打开首条，切换列表不加载详情。新问题不抢焦点、不改变发送条件；隐藏面板、只读会话和工作区预览不主动读取。数据范围见[通知与注意力](../../collaboration/notifications.md)。
+- `NarratorInteractionArea` 在发送队列和 Git 栏之间挂 `SessionQuestionInbox`；无 Git 时在状态栏上方。只读、隐藏和工作区预览不主动取详情。待办与输入框独立，新问题不抢焦点或改变发送条件。当前项显示题干与控件，多项可前后切换和弹出摘要列表；复杂审核在 Dockview 或移动全屏，画布导航直达原资源。列表清空不留高度。详见[通知与注意力](../../collaboration/notifications.md)。
 - 快速模式：状态栏和[首页](../dashboard.md)按 `runtimeFastModeTiers` 判断是否提供闪电按钮，不能用上次渠道代替 Auto 的可选档位。单击固定快速/关闭，悬停或长按可恢复跟随、选择极速（Ultra Fast）。已有会话显示服务端解析出的 `effectiveFastModeTier`，子代理可跟随主代理，不读取查看者的默认值来猜状态。
 - 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；若富文档与当前文本、引用范围匹配，但占位符使投影超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`），草稿用 `legacyComposerDocumentText` 的文本和对应引用范围同步，保留完整富文档，发送时再按实际位置投影。仍超限则拒绝同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。
 - 本地镜像（`narrator-draft-storage.ts`）：key 为 `narrafork_draft_<len>:<userId>:<narratorId>`（用户 id 带长度前缀防碰撞），经 session-store 写入；只镜像不超过 `MAX_LOCAL_DRAFT_MIRROR_CHARS`=16000 的草稿，更长的仍同步到服务端但不落本地。本机未同步草稿若落后于服务端，会作为 `staleLocal` 提供给用户选择，不会自动覆盖。
