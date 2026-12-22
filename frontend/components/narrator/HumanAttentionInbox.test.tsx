@@ -618,6 +618,23 @@ describe("questions next to the composer", () => {
 		blocking: false,
 	});
 
+	test("a single title opens its question instead of toggling an empty list", async () => {
+		confirmAuthUser(setToken("session-owner"), "owner");
+		listPage.items.push(ask);
+		details.set(ask.id, {
+			item: ask,
+			question: { ...question(ask), context: "Review this choice" },
+		});
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelector("[aria-expanded]")).toBeNull();
+		expect(entry.querySelectorAll("button")).toHaveLength(1);
+		expect(button(ask.summary, entry)).toBe(button(navEn.attention.answer, entry));
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		await click(ask.summary, entry);
+		expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Review this choice");
+		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
+	});
 	test("reads one scoped page, then the selected detail; a confirmed answer invalidates without WS", async () => {
 		confirmAuthUser(setToken("session-owner"), "owner");
 		const extra = { ...ask, id: "question:extra", requestId: "extra", summary: "Second question" };
@@ -644,7 +661,8 @@ describe("questions next to the composer", () => {
 		const key = askDraftKey(ask.toolCallId);
 		writeSession("ask-draft", key, draft);
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
-		expect(button(ask.summary).textContent).toBe(ask.summary);
+		expect(button(ask.summary)).toBe(button(navEn.attention.answer));
+		expect(document.querySelector("[data-session-questions] [aria-expanded]")).toBeNull();
 		expect(button(narratorEn.humanAttentionLoadMore)).toBeDefined();
 		expect(list).toHaveBeenCalledTimes(1);
 		await click(navEn.attention.answer);
@@ -652,7 +670,9 @@ describe("questions next to the composer", () => {
 		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
 		await click(narratorEn.humanAttentionLoadMore);
 		expect(list.mock.calls[1]?.[0]).toMatchObject({ narratorId: "current", cursor: "next" });
-		expect(button(ask.summary).textContent).toContain("2");
+		expect(document.querySelector("[data-session-questions] [aria-expanded]")?.textContent).toBe(
+			"2",
+		);
 		expect(document.querySelectorAll("[data-session-question]")).toHaveLength(2);
 		expect(document.querySelectorAll("select option")).toHaveLength(2);
 		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
@@ -679,9 +699,18 @@ describe("questions next to the composer", () => {
 			),
 		).toEqual([expect.stringContaining(ask.summary), expect.stringContaining(later.summary)]);
 		expect(entry.textContent).not.toContain(narratorEn.asyncQuestionState_open);
-		await click(ask.summary, entry);
-		expect(entry.textContent).toBe(`${ask.summary}2`);
-		expect(entry.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+		const toggle = entry.querySelector<HTMLButtonElement>("[aria-expanded]");
+		if (!toggle) throw new Error("Missing list toggle");
+		expect(toggle.textContent).toBe("2");
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		await act(async () => toggle.click());
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).not.toContain(later.summary);
+		expect(button(ask.summary, entry)).toBe(button(navEn.attention.answer, entry));
+		await act(async () => toggle.click());
+		expect(entry.textContent).toContain(later.summary);
+		await act(async () => toggle.click());
 		listPage = {
 			items: [
 				...listPage.items,
@@ -737,7 +766,8 @@ describe("questions next to the composer", () => {
 		);
 		await settle();
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		expect(button(ask.summary).textContent).toBe(ask.summary);
+		expect(button(ask.summary)).toBe(button(navEn.attention.answer));
+		expect(document.querySelector("[data-session-questions] [aria-expanded]")).toBeNull();
 		expect(document.body.textContent).not.toContain(other.summary);
 		expect(document.body.textContent).not.toContain("Second context");
 	});
@@ -922,7 +952,7 @@ describe("canvas decisions", () => {
 		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
 	});
 
-	test("collapse and opening do not decide; an answer elsewhere clears both projections", async () => {
+	test("a single canvas title opens without deciding; an answer elsewhere clears both projections", async () => {
 		confirmAuthUser(setToken("canvas-owner"), "alice");
 		listPage.items.push(decision);
 		const answer = track(spyOn(api, "answerAsyncQuestion"));
@@ -935,14 +965,11 @@ describe("canvas decisions", () => {
 		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
 		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
 		expect(entry.textContent).toBe(decision.summary + navEn.attention.handleCanvas);
-		expect(button(decision.summary, entry).getAttribute("aria-expanded")).toBe("true");
-		await click(decision.summary, entry);
-		expect(entry.textContent).toBe(decision.summary);
-		expect(button(decision.summary, entry).getAttribute("aria-expanded")).toBe("false");
-		expect(entry.querySelector("[data-handle-canvas]")).toBeNull();
+		expect(entry.querySelector("[aria-expanded]")).toBeNull();
+		expect(entry.querySelector("[data-handle-canvas]")).toBe(button(decision.summary, entry));
 		expect(row(decision.id).textContent).toContain(decision.summary);
 		await click(decision.summary, entry);
-		await click(navEn.attention.handleCanvas, entry);
+		expect(router.navigate).toHaveBeenCalledTimes(1);
 		expect(router.navigate).toHaveBeenCalledWith(destination);
 		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
 		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
@@ -1044,7 +1071,8 @@ describe("assigned GenUI requests", () => {
 		expect(container.querySelector("textarea")).toBe(composer);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
-		await click(navEn.attention.answer);
+		expect(entry.querySelector("[aria-expanded]")).toBeNull();
+		await click(form.summary, entry);
 		expect(document.querySelector("[data-request-card]")?.textContent).toContain(
 			"owner-form/form/call-form/original-tool",
 		);
