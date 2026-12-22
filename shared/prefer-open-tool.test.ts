@@ -124,7 +124,7 @@ describe("prefer-open-tool", () => {
 		}
 	});
 
-	test("completed GenUI calls still expose pending kit confirmation in persisted result metadata", () => {
+	test("a finished kit_build folds: its receipt says pending long after the user decided", () => {
 		expect(
 			isPreferOpenTool(
 				{
@@ -142,7 +142,7 @@ describe("prefer-open-tool", () => {
 				},
 				{ compactAuxiliaryContent: true },
 			),
-		).toBe(true);
+		).toBe(false);
 	});
 
 	test("AskUserQuestion and ExitPlanMode are prefer-open", () => {

@@ -37,9 +37,8 @@ export function isPreferOpenTool(
 		if (action === "request" || action === "render" || action === "show" || action === undefined)
 			return true;
 		if (action !== "kit_build") return false;
-		const metadata = objectValue(objectValue(tool.outputJson)._metadata ?? tool._metadata);
-		const kitRequest = objectValue(objectValue(metadata.genUiKit).request);
-		return !isTerminal(tool.status) || kitRequest.state === "pending";
+		// The receipt says "pending" for ever; the session bar shows a build that still is.
+		return !isTerminal(tool.status);
 	}
 	if (policy?.compactAuxiliaryContent) {
 		const input = objectValue(tool.inputJson);
