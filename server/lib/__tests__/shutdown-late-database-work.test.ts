@@ -261,6 +261,7 @@ function sandbox(options: {
 			},
 			persistBrowserSessionsForUpdate: settled,
 			closeBrowser: settled,
+			closeAllComputerUseSessions: settled,
 			clearCodexResponsesWebSocketSessions: settled,
 			closeEditTextWorkers: settled,
 			closeEditorDocumentService: settled,
