@@ -342,6 +342,24 @@ describe("kit_build confirmation", () => {
 			expect(getKitRequest("n", "workspace")).toBeNull();
 		}
 	});
+	test("a manifest broken after the approval keeps it and says what to fix", async () => {
+		const { env, root } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		const asked = await executeKitAction({ action: "kit_build" }, env);
+		const id = notice(asked)?.request?.id as string;
+		approveKitRequest("n", id);
+		await writeFile(join(root, KIT, "kit.json"), "{");
+		const { runs, runCommand } = vite("1");
+		const broken = await executeKitAction({ action: "kit_build" }, { ...env, runCommand });
+		expect(broken.isError).toBe(true);
+		expect(broken.output).toContain("approval still stands");
+		expect(broken.output).not.toMatch(/No build requested|Do not suggest/);
+		expect(notice(broken)?.request).toMatchObject({ id, state: "approved" });
+		await writeFile(join(root, KIT, "kit.json"), KIT_JSON);
+		expect(runs).toEqual([]);
+		const built = await executeKitAction({ action: "kit_build" }, { ...env, runCommand });
+		expect(built.isError).toBeFalsy();
+		expect(runs).toHaveLength(1);
+	});
 	test("a manifest referencing files outside the workspace fails before asking for approval", async () => {
 		const { root, env, writes } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
 		for (const fields of [

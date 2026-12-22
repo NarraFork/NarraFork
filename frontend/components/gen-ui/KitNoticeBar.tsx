@@ -69,6 +69,12 @@ export function KitNoticeBar(props: Props) {
 			</Text>
 		);
 	if (request === "loading") return <Loader size="xs" />;
+	if (request === "denied")
+		return (
+			<Text size="xs" c="dimmed">
+				{t("genUi.kit.denied")}
+			</Text>
+		);
 	if (typeof request === "string")
 		return (
 			<>

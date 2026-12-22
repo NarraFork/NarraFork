@@ -63,7 +63,7 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
   - `await`/`bash` 且有 detail：展开。
   - 状态 `fail`：展开。其余折叠。
 - LOD 对展开的影响见 `resolveToolCallOpened`：`lodExempt`/`lodUserOverride` 恒展开；`preferOpen` 卡片（提问等）除非用户显式折叠否则展开；L5 除非 `userCollapsed` 否则展开；L4 仅最近 run-segment 用默认态；L3 及以下折叠。
-- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。压缩模式下，已结束的 `kit_build` 默认折叠：回执里的 `pending` 永远不变，仍待确认的构建由会话待处理栏显示。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。普通工具补齐后以原始投影定外框。`ExitPlanMode` 完整正文按内容取高，Markdown 上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶；用户请求补齐的短计划不继承前缀占位。审批区另算反馈框、原因、摘要和本地化按钮的换行高度，不再保底 216px，首帧和改宽复用同一组标签。
 - 计划审批区在编辑、完成、重置、恢复草稿和反馈换行时按文本行数重算，仍封顶 420px。字号或字距原位变化时使用当前排版版本。`committed-tool-frame.ts` 不让无关截断字段锁死已完整的大纲计划，普通工具与未补齐的计划仍保留原外框。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
