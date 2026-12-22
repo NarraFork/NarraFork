@@ -34,8 +34,16 @@ import {
 	IconRobot,
 	IconUsers,
 } from "@tabler/icons-react";
-import { type CSSProperties, type ReactNode, useState } from "react";
+import {
+	type CSSProperties,
+	isValidElement,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useState,
+} from "react";
 import { useAgentLifecycle } from "../../background/useAgentLifecycle";
+import { PermEnterHintCtx } from "../../tool-call/tool-call-contexts";
 import {
 	BLOCK_PADDING_BOTTOM,
 	BLOCK_PADDING_X,
@@ -799,6 +807,19 @@ function ApprovalAction({ permissionSlot, measured, labels, onOpenSession }: Car
 		(measured.selfPermissionMeasured ? (
 			<RenderInlinePermission measured={measured.selfPermissionMeasured} includeTopMargin={false} />
 		) : null);
+	// The form registers its own Enter shortcut once it is mounted. Until then Enter on the
+	// waiting request opens it, so the reader sees what they decide. The slot is keyed by request.
+	const { activePermissionId, setFocusIndex, setButtonCount, registerActions } =
+		useContext(PermEnterHintCtx);
+	const requestId = isValidElement(permissionSlot) ? permissionSlot.key : null;
+	const opensOnEnter = !opened && requestId !== null && requestId === activePermissionId;
+	useEffect(() => {
+		if (!opensOnEnter) return;
+		setFocusIndex(null);
+		setButtonCount(1);
+		registerActions([() => setOpened(true)]);
+		return () => registerActions([]);
+	}, [opensOnEnter, setFocusIndex, setButtonCount, registerActions]);
 	return (
 		<>
 			<UnstyledButton
@@ -829,7 +850,15 @@ function ApprovalAction({ permissionSlot, measured, labels, onOpenSession }: Car
 					title={labels.pendingTitle}
 					withinPortal
 				>
-					<div data-vlist-subagent-permission>{form}</div>
+					{/* Focus starts on the form, not on the close button, so Enter keeps deciding it. */}
+					<div
+						data-vlist-subagent-permission
+						data-autofocus
+						tabIndex={-1}
+						style={{ outline: "none" }}
+					>
+						{form}
+					</div>
 				</Modal>
 			) : null}
 		</>

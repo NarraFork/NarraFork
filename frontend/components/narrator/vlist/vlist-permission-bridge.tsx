@@ -340,14 +340,15 @@ interface PermissionNodeHandlers {
  * we short-circuit here for parity with the chunked path's card body).
  *
  * Every form is marked as the transcript's, so its textareas paint the rows the height
- * model reserved for them (permission-textarea-typography.tsx, D49).
+ * model reserved for them (permission-textarea-typography.tsx, D49). The node is keyed by the
+ * request, which is how a card that opens the form in a dialog knows which one it holds.
  */
 export function buildPermissionNode(
 	permission: PendingPermission,
 	handlers: PermissionNodeHandlers,
 ): ReactNode {
 	return (
-		<TranscriptPermissionTypography>
+		<TranscriptPermissionTypography key={permission.id}>
 			{permissionNode(permission, handlers)}
 		</TranscriptPermissionTypography>
 	);

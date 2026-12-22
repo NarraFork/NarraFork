@@ -23,6 +23,7 @@ import { typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
 import { setTypography } from "@shared/pretext-layout/typography";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import i18next from "i18next";
+import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
@@ -39,6 +40,8 @@ import narratorZh from "../../../locales/zh-CN/narrator.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
 import settingsZh from "../../../locales/zh-CN/settings.json";
 import type { AsyncQuestion, PendingPermission } from "../../../types/narrator";
+import type { NarratorComposerHandle } from "../composer/NarratorComposer";
+import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
 import { InlinePermission } from "../permission/InlinePermission";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import {
@@ -657,6 +660,87 @@ export async function approveDelegation() {
 		closed: !document.querySelector("[data-vlist-subagent-permission]"),
 	};
 }
+
+const keyboardDecisions: string[] = [];
+
+/** A plain request, then an Agent's, under the panel's own keyboard navigation. */
+function KeyboardApprovals() {
+	const [pending, setPending] = useState<PendingPermission[]>(() => [
+		permissionOf("inline"),
+		{
+			...permissionOf("inline"),
+			id: "req-agent",
+			toolUseId: "toolu_agent",
+			toolName: "Agent",
+			inputJson: { task: "Review" },
+		},
+	]);
+	const composerRef = useRef<NarratorComposerHandle | null>(null);
+	const { permEnterHintCtxValue } = usePermissionFocusNav({
+		pendingPermissionId: pending[0]?.id ?? null,
+		pendingPermissionToolName: pending[0]?.toolName,
+		composerSendable: false,
+		composerRef,
+	});
+	const nodeOf = (id: string) => {
+		const permission = pending.find((entry) => entry.id === id);
+		return permission
+			? buildPermissionNode(permission, {
+					onPermissionDecision: (requestId, decision) => {
+						keyboardDecisions.push(`${requestId}:${decision}`);
+						setPending((rest) => rest.filter((entry) => entry.id !== requestId));
+					},
+				})
+			: undefined;
+	};
+	const agent = nodeOf("req-agent");
+	const data = { agentType: "explore", description: "Review", toolUseId: "toolu_agent" };
+	return (
+		<PermEnterHintCtx.Provider value={permEnterHintCtxValue}>
+			<div style={{ width: 288 }}>
+				{nodeOf("req-inline")}
+				<RenderSubagent
+					{...data}
+					measured={measureSubagentCard(data, 288, 1, { hasPendingPermission: !!agent })}
+					permissionSlot={agent}
+				/>
+			</div>
+		</PermEnterHintCtx.Provider>
+	);
+}
+
+export async function mountKeyboardApprovals() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("en");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 120 });
+	const { mounted } = mountHost();
+	keyboardDecisions.length = 0;
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	flushSync(() =>
+		mounted.render(
+			<I18nextProvider i18n={instance}>
+				<MantineProvider theme={mantineTheme}>
+					<QueryClientProvider client={queryClient}>
+						<KeyboardApprovals />
+					</QueryClientProvider>
+				</MantineProvider>
+			</I18nextProvider>,
+		),
+	);
+	await nextFrame();
+}
+
+export function keyboardApprovals() {
+	const form = document.querySelector("[data-vlist-subagent-permission]");
+	return {
+		decisions: [...keyboardDecisions],
+		/** The Agent's form is open and has the focus. */
+		open: !!form?.contains(document.activeElement),
+		mounted: !!form,
+	};
+}
+
 /** The measure host, with a fresh root (the previous one unmounted). */
 function mountHost(): { container: HTMLElement; mounted: Root } {
 	let container = document.getElementById("measure-host");

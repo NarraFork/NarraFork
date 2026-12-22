@@ -312,6 +312,43 @@ test("a folded Agent can submit feedback without moving the next row", async () 
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("Enter opens a waiting Agent's approval, then decides it, and never repeats an earlier decision", async () => {
+	if (!page) throw new Error("no page");
+	const current = page;
+	const read = () =>
+		current.evaluate(() => (window as unknown as FixtureWindow).fixture.keyboardApprovals());
+	const settled = (open: boolean) =>
+		current.waitForFunction(
+			(want) => {
+				const state = (window as unknown as FixtureWindow).fixture.keyboardApprovals();
+				return want ? state.open : !state.mounted;
+			},
+			{ timeout: 10_000 },
+			open,
+		);
+	await current.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.mountKeyboardApprovals(),
+	);
+	await current.keyboard.press("Enter");
+	expect((await read()).decisions).toEqual(["req-inline:allow"]);
+	await current.evaluate(
+		() =>
+			new Promise<void>((resolve) =>
+				requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+			),
+	);
+	// The Agent's request is next. A held Enter opens its form and stops there.
+	await current.keyboard.down("Enter");
+	await settled(true);
+	await current.keyboard.down("Enter");
+	await current.keyboard.up("Enter");
+	expect(await read()).toMatchObject({ decisions: ["req-inline:allow"], open: true });
+	await current.keyboard.press("Enter");
+	await settled(false);
+	expect((await read()).decisions).toEqual(["req-inline:allow", "req-agent:allow"]);
+	expect(errors).toEqual([]);
+}, 60_000);
+
 test("the zero-DOM copies' stand-in textareas paint the live textarea's text", async () => {
 	const { standIns, live } = await purePath(130, 150, 25);
 	// The plan editor, the feedback box and the custom answer.
