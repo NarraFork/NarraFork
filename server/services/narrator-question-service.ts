@@ -49,6 +49,7 @@ import {
 } from "@shared/question-protocol";
 import type { SideCarAsyncQuestionAnswer, SideCarBody } from "@shared/sidecar-body";
 import {
+	aliasedTable,
 	and,
 	desc,
 	eq,
@@ -62,7 +63,6 @@ import {
 	sql,
 	type SQLWrapper,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/sqlite-core";
 import { db } from "../db";
 import {
 	narratorMessageRefs,
@@ -1070,8 +1070,8 @@ export async function listQuestionSummariesByToolCalls(
 	// id. The question still names the original, which this session no longer shows.
 	const found = new Set(originals.map((row) => row.toolCallId));
 	const missing = args.toolCallIds.filter((id) => !found.has(id));
-	const originalRef = alias(narratorMessageRefs, "original_ref");
-	const originalCall = alias(narratorToolCalls, "original_call");
+	const originalRef = aliasedTable(narratorMessageRefs, "original_ref");
+	const originalCall = aliasedTable(narratorToolCalls, "original_call");
 	const copies = missing.length
 		? await readQuery(
 				db
