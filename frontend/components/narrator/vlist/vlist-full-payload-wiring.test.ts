@@ -101,7 +101,7 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 			"const requested = isFullPayloadRequestedRow(activeInteraction, item.spec.key)",
 		);
 		expect(subagent).toMatch(
-			/!measured\.promptTruncated\s*&&\s*!\(requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)\)/,
+			/!measured\.promptTruncated\s*&&\s*!measured\.resultMeasured\?\.model\.textTruncated\s*&&\s*!\(requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)\)/,
 		);
 		expect(subagent).toContain(
 			"ids.push(toolDetailRequestFromData(measured.toolUseId, item.spec.data))",
@@ -121,7 +121,7 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 			"ownerRequestKey({ specKey: item.spec.key, traceItemIndex: row.itemIndex })",
 		);
 		expect(subagent).toMatch(
-			/!subCard\.promptTruncated\s*&&\s*!\(\s*requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)/,
+			/!subCard\.promptTruncated\s*&&\s*!subCard\.resultMeasured\?\.model\.textTruncated\s*&&\s*!\(\s*requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)/,
 		);
 		expect(subagent).toContain("ids.push(toolDetailRequestFromData(subCard.toolUseId, source))");
 	});

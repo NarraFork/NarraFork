@@ -48,8 +48,10 @@ import {
 	planTextareaHeight,
 	xsTextareaHeight,
 } from "./measure/measure-permission";
+import { measureSubagentCard } from "./measure/measure-subagent";
 import { measureToolCall } from "./measure/measure-tool-call";
 import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPermission";
+import { RenderSubagent } from "./render/RenderSubagent";
 import { RenderToolCall } from "./render/RenderToolCall";
 import { buildAsyncQuestionNode, buildPermissionNode } from "./vlist-permission-bridge";
 import { predictInlinePermission } from "./vlist-permission-prediction";
@@ -571,6 +573,90 @@ export async function submitLongQuestion() {
 	};
 }
 
+// The one-line delegation keeps an approval entry, not an embedded form.
+export async function approveDelegation() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("en");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 120 });
+	const { container, mounted } = mountHost();
+	const permission = {
+		...permissionOf("inline"),
+		toolName: "Agent",
+		inputJson: { task: "Review" },
+	};
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	const data = {
+		agentType: "explore",
+		description: "Review a very long task ".repeat(20),
+		toolUseId: permission.toolUseId,
+	};
+	const decisions: string[] = [];
+	const node = buildPermissionNode(permission, {
+		onPermissionDecision: (id, decision, feedback) =>
+			decisions.push(`${id}:${decision}:${feedback ?? ""}`),
+	});
+	function paint(pending: boolean) {
+		const measured = measureSubagentCard(data, 288, 1, { hasPendingPermission: pending });
+		flushSync(() =>
+			mounted.render(
+				<I18nextProvider i18n={instance}>
+					<MantineProvider theme={mantineTheme}>
+						<QueryClientProvider client={queryClient}>
+							<div style={{ width: 288 }}>
+								<RenderSubagent
+									{...data}
+									measured={measured}
+									permissionSlot={pending ? node : undefined}
+								/>
+								<div data-next-row />
+							</div>
+						</QueryClientProvider>
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		const frame = container.querySelector<HTMLElement>("[data-vlist-subagent-viewport]")!;
+		if (frame.scrollWidth !== frame.clientWidth || frame.scrollHeight !== frame.clientHeight)
+			throw Error("delegation overflows");
+		return container.querySelector<HTMLElement>("[data-next-row]")!.getBoundingClientRect().top;
+	}
+	const before = paint(false);
+	const pending = paint(true);
+	const button = container.querySelector<HTMLButtonElement>("[data-subagent-approval]");
+	if (!button || button.disabled) throw Error("approval entry not available");
+	flushSync(() => button.click());
+	for (
+		let frame = 0;
+		frame < 12 && !document.querySelector("[data-vlist-subagent-permission] textarea");
+		frame++
+	)
+		await nextFrame();
+	const dialog = document.querySelector<HTMLElement>("[data-vlist-subagent-permission]");
+	const feedback = dialog?.querySelector("textarea");
+	if (!dialog || !feedback) throw Error("Agent approval form missing");
+	const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+	flushSync(() => {
+		setValue.call(feedback, "Please check the task");
+		feedback.dispatchEvent(new Event("input", { bubbles: true }));
+	});
+	const during = paint(true);
+	const deny = [...dialog.querySelectorAll("button")].find((b) =>
+		b.textContent?.includes(instance.t("common:deny")),
+	);
+	if (!deny || deny.disabled) throw Error("Deny button missing");
+	flushSync(() => deny.click());
+	const after = paint(false);
+	await nextFrame();
+	return {
+		before,
+		pending,
+		during,
+		after,
+		decisions,
+		closed: !document.querySelector("[data-vlist-subagent-permission]"),
+	};
+}
 /** The measure host, with a fresh root (the previous one unmounted). */
 function mountHost(): { container: HTMLElement; mounted: Root } {
 	let container = document.getElementById("measure-host");

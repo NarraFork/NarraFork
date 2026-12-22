@@ -300,6 +300,18 @@ test("L1: a long blocking question scrolls to a working submit without moving th
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("a folded Agent can submit feedback without moving the next row", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.approveDelegation(),
+	);
+	expect(result.decisions).toEqual(["req-inline:deny:Please check the task"]);
+	expect(result.closed).toBe(true);
+	expect(result.before).toBeGreaterThan(0);
+	expect([result.pending, result.during, result.after]).toEqual(Array(3).fill(result.before));
+	expect(errors).toEqual([]);
+}, 60_000);
+
 test("the zero-DOM copies' stand-in textareas paint the live textarea's text", async () => {
 	const { standIns, live } = await purePath(130, 150, 25);
 	// The plan editor, the feedback box and the custom answer.

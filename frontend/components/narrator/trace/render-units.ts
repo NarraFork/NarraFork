@@ -200,7 +200,7 @@ export function groupToolRunItemsForLod(
 		const item = items[index];
 		if (
 			shouldShowCommunicationBubble(item.tc, opts?.compactAuxiliaryContent === true) ||
-			(item.isSubagent && !opts?.compactAuxiliaryContent) ||
+			(item.isSubagent && (!opts?.compactAuxiliaryContent || !isCommunicationTool(item.tc))) ||
 			isActiveToolItem(item) ||
 			isPreferOpenTool(item.tc, {
 				...opts,
@@ -335,9 +335,9 @@ function isKeptToolItem(
 	compactAuxiliaryContent = false,
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined,
 ): boolean {
+	// A launch receipt must not replace a live delegation card with a trace row.
 	const subagentKept =
-		item.isSubagent &&
-		(!compactAuxiliaryContent || (!isCommunicationTool(item.tc) && isActiveToolItem(item)));
+		item.isSubagent && (!compactAuxiliaryContent || !isCommunicationTool(item.tc));
 	if (
 		subagentKept ||
 		shouldShowCommunicationBubble(item.tc, compactAuxiliaryContent) ||

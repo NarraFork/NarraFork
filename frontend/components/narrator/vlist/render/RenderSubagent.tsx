@@ -1,42 +1,17 @@
-/**
- * RenderSubagent.tsx — Render copy for the SubagentCard (batch-2 P12).
- *
- * Pairs with measure-subagent.ts. Draws the composite card (header + recent
- * calls + LazyCollapse body) at the geometry the measure layer computed, with
- * zero DOM measurement. Visual parity target: SubagentCard.tsx.
- *
- * Regions (top → bottom), each an absolutely-positioned box at its measured top:
- *   - header       (always): badge row + description (truncate collapsed / wrap
- *                  expanded) + optional collapsed result preview.
- *   - recent calls (always when present): title row + ≤3 activity rows. Both the
- *                  title button and each row open the child session (parity with
- *                  SubagentCard, whose rows are UnstyledButtons).
- *   - body         (effectiveExpanded): selfPermission (RenderInlinePermission,
- *                  P11) + prompt toggle/body + pending cards (P10 placeholder) +
- *                  result (RenderMarkdown, maxHeight).
- *
- * Wrapping text (expanded description, result markdown) is materialized from the
- * SAME pretext flow the measure layer produced so rendered wrapping matches the
- * predicted height. This is a VISUAL copy: live interaction (navigation, detach,
- * cancel, i18n) lives in SubagentCard.tsx outside vlist/; callers inject handlers.
- *
- * Follows the RenderReasoning.tsx / RenderSystemSimple.tsx / RenderPermission.tsx
- * template.
- */
-
 import { formatLocaleDateTime } from "@frontend/lib/intl-format";
 import { useOutlineLinkProps } from "@frontend/lib/outline-opener";
 import {
 	Badge,
-	Box,
-	Button,
 	Group,
 	Loader,
+	Modal,
 	Paper,
+	Popover,
 	Text,
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { isBackgroundTaskActiveStatus } from "@shared/background-task-list";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import { outlineAddressPath } from "@shared/outline-links";
 import type { OutlineReportLateReason, SubagentDelegation } from "@shared/outline-report-note";
@@ -47,37 +22,33 @@ import { isNestedAgentActive, type SubagentNestedAgent } from "@shared/subagent-
 import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconAlertTriangle,
+	IconArrowUpRight,
 	IconBan,
 	IconChevronDown,
 	IconChevronRight,
 	IconCircleCheck,
 	IconCircleX,
+	IconFiles,
+	IconFileText,
 	IconLink,
 	IconRobot,
+	IconUsers,
 } from "@tabler/icons-react";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
+import { useAgentLifecycle } from "../../background/useAgentLifecycle";
 import {
-	badgeRowHeight,
+	BLOCK_PADDING_BOTTOM,
 	BLOCK_PADDING_X,
 	CARD_PADDING,
 	CHEVRON_SIZE,
-	DELEGATION_ROW_MARGIN_TOP,
-	DESC_LEFT,
-	DESC_MARGIN_TOP,
-	FILE_CHANGE_MAX_ROWS,
 	FILE_CHANGE_STACK_GAP,
 	type MeasuredSubagent,
-	PENDING_CARD_BORDER,
-	PROMPT_BODY_MARGIN_TOP,
-	PROMPT_TOGGLE_ROW_HEIGHT,
 	RECENT_STACK_GAP,
-	RECENT_TITLE_MARGIN_BOTTOM,
-	SELF_PERMISSION_MARGIN_X,
 	STATUS_ICON_SIZE,
 	subagentFileChangeIdentityKey,
 	subagentFileChangeScopeKey,
 	type SubagentFileChangesData,
-	THEME_ICON_SIZE,
+	SUMMARY_GAP,
 } from "../measure/measure-subagent";
 import { HEADER_CELL_GAP, type ToolCategory } from "../measure/measure-tool-call";
 // The recent-call rows ARE trace rows, so their lane geometry comes from the trace
@@ -91,7 +62,6 @@ import { categoryIcon } from "./category-icons";
 import { DiffStatsText } from "./diff-stats-text";
 import { swallowSelectionClick } from "./key-activate";
 import { MermaidBodyPart } from "./MermaidBodyPart";
-import { RenderMarkdown } from "./RenderMarkdown";
 import { RenderInlinePermission } from "./RenderPermission";
 import {
 	categoryColor,
@@ -99,14 +69,7 @@ import {
 	ToolTimingArea,
 	type ToolTimingLabels,
 } from "./RenderToolCall";
-import {
-	ROW_BUTTON_CLASS,
-	ROW_FLEX_CLASS,
-	ROW_TEXT_CLASS,
-	RowChip,
-	rowFlexStyle,
-	rowSpacing,
-} from "./row-chrome";
+import { ROW_BUTTON_CLASS, ROW_FLEX_CLASS, ROW_TEXT_CLASS, rowFlexStyle } from "./row-chrome";
 import { subagentFilePathDisplays } from "./subagent-file-paths";
 import {
 	isTerminalToolRowStatus,
@@ -121,6 +84,7 @@ import {
 export interface SubagentLabels {
 	/** Recent-calls section title ("Recent calls"). */
 	recentCalls?: string;
+	noCalls?: string;
 	/** "Open full session" button label. */
 	openSession?: string;
 	/** Prompt toggle label ("Prompt"). */
@@ -131,8 +95,10 @@ export interface SubagentLabels {
 	waitingBadge?: string;
 	launchStarted?: string;
 	launchFailed?: string;
-	/** Background badge label. */
-	backgroundBadge?: string;
+	starting?: string;
+	result?: string;
+	emptyDetail?: string;
+	statuses?: Record<string, string>;
 	/** The row naming the outline task the agent was sent with: `{title}` is the task's link. */
 	delegatedTask?: string;
 	/** The badge of a late result ("Late"): the task changed after the agent was sent. */
@@ -210,11 +176,25 @@ const DEFAULT_LATE_REASONS: Record<OutlineReportLateReason | "late", string> = {
 
 const DEFAULT_LABELS: Required<Omit<SubagentLabels, "timing" | "statusMark">> = {
 	recentCalls: "Recent calls",
+	noCalls: "No tool calls yet",
 	openSession: "Open full session",
 	prompt: "Prompt",
 	pendingTitle: "Waiting for permission",
-	waitingBadge: "Awaiting permission",
-	backgroundBadge: "Background",
+	waitingBadge: "Awaiting approval",
+	starting: "Starting",
+	result: "Result",
+	emptyDetail: "No content available",
+	statuses: {
+		running: "Running",
+		continued: "Continuing",
+		child_running: "Helpers running",
+		taken_over: "Taken over",
+		paused: "Paused",
+		completed: "Completed",
+		failed: "Failed",
+		cancelled: "Cancelled",
+		timeout: "Timed out",
+	},
 	launchStarted: "Started",
 	launchFailed: "Launch failed",
 	delegatedTask: "Task: {title}",
@@ -245,22 +225,14 @@ const DEFAULT_LABELS: Required<Omit<SubagentLabels, "timing" | "statusMark">> = 
 };
 
 /**
- * The single trailing row under a file list: hidden files, shell-touched files, and
- * the unmeasured tally, joined with `·`.
- *
- * One row rather than one per fact, because the row is MEASURED — each additional
- * line would make every such card taller. The tallies must still all appear: a list
- * that silently omits its unmeasured count reads as complete (see the NULL contract
- * in `subagent-file-changes.ts`).
+ * Keep all qualifiers on the trailing file detail line, including shell-only changes.
  */
 function overflowSummary(
 	changes: SubagentFileChangesData,
 	hidden: number,
-	expanded: boolean,
 	labels: ResolvedSubagentLabels,
 ): string {
 	const parts: string[] = [];
-	if (expanded) parts.push(labels.collapseFiles);
 	if (hidden > 0) parts.push(withCount(labels.moreFiles, hidden));
 	if (changes.bashTouchedCount > 0) {
 		parts.push(withCount(labels.shellTouched, changes.bashTouchedCount));
@@ -298,17 +270,13 @@ type ResolvedSubagentLabels = Required<Omit<SubagentLabels, "timing" | "statusMa
 interface RenderSubagentProps {
 	measured: MeasuredSubagent;
 	sharedFrame?: boolean;
-	/** Description line text (collapsed truncate / expanded wrap). */
+	/** Truncated to one line, with the full title available on hover. */
 	description: string;
 	/** Agent-type badge label. */
 	agentType?: string;
-	/** Extra background badge. */
+	/** Accepted for historical calls, not displayed. */
 	isBackground?: boolean;
-	/**
-	 * The outline task the agent was sent with (outline P2 PR 9b): a "Task: <title>" row under the
-	 * description (its height is `measured.delegationRowHeight`), linking the task where an outline
-	 * panel can open it; a late result adds a badge to the fixed badge row.
-	 */
+	/** Optional outline link and late-result marker. */
 	delegation?: SubagentDelegation;
 	/** Extra model badge. */
 	model?: string;
@@ -316,18 +284,13 @@ interface RenderSubagentProps {
 	modelInheritance?: SubagentModelInheritance;
 	/** Extra thinking-effort badge (cyan), mirroring SubagentCard.tsx. */
 	reasoningEffort?: string;
-	/** Collapsed result preview text (first ~120 chars). */
+	/** A bounded historical result for the three-line summary. */
 	resultPreview?: string;
 	/** Recent activity call tool names (≤3 drawn). */
 	recentCallNames?: string[];
-	/**
-	 * Files the child changed, with `+N -N` per path. Absent → no file block.
-	 *
-	 * Passed alongside `measured` rather than read out of it because the measure layer
-	 * keeps only what decides height (the row COUNT); the row contents live here.
-	 */
+	/** Only materialize paths and counts when the reader opens the file list. */
 	fileChanges?: SubagentFileChangesData;
-	/** Header status: active shows a Loader, else a status glyph (per `status`). */
+	/** Whether the launch tool (not necessarily its child) is still active. */
 	isActive?: boolean;
 	/** Raw terminal status for the glyph (success/fail/cancelled). Render-only. */
 	status?: string;
@@ -336,7 +299,8 @@ interface RenderSubagentProps {
 	onToggle?: () => void;
 	/** Prompt toggle click. */
 	onTogglePrompt?: () => void;
-	/** Expand/collapse the file-change list (its trailing overflow row). */
+	onToggleResult?: () => void;
+	/** Expand/collapse the file-change list independently. */
 	onToggleFileChanges?: () => void;
 	/** "Open full session" click. */
 	onOpenSession?: () => void;
@@ -348,12 +312,7 @@ interface RenderSubagentProps {
 	nestedTotal?: number;
 	/** Open one helper's own session (where its requests can also be decided). */
 	onOpenNestedSession?: (narratorId: string) => void;
-	/**
-	 * Live permission form node (real InlinePermission / AskUserQuestionBanner) for
-	 * a subagent that is itself requesting permission. When set, the card grows to
-	 * fit it (real height corrected after paint via the shell's onUnknownHeight)
-	 * instead of clipping to the arithmetic height.
-	 */
+	/** Live approval controls, opened from the always-visible header action. */
 	permissionSlot?: ReactNode;
 	/**
 	 * Fullscreen-viewer wiring for this card's prompt / result bodies
@@ -577,7 +536,6 @@ function RecentCallTiming({
 	);
 }
 
-/** Render a SubagentCard from its MeasuredSubagent. */
 /**
  * Narrow model badge: the model actually running, with an icon for how it was
  * chosen. The reason for a pool fallback lives in the tooltip, not the badge,
@@ -594,7 +552,14 @@ function SubagentModelBadge({
 }) {
 	if (model !== FOLLOW_PARENT_MODEL || !inheritance) {
 		return (
-			<Badge data-testid="subagent-model" size="xs" variant="light" color="violet">
+			<Badge
+				data-testid="subagent-model"
+				title={model === FOLLOW_PARENT_MODEL ? labels.followParent : model}
+				size="xs"
+				variant="light"
+				color="violet"
+				style={{ minWidth: 0, maxWidth: 260 }}
+			>
 				{model === FOLLOW_PARENT_MODEL ? labels.followParent : model}
 			</Badge>
 		);
@@ -610,6 +575,7 @@ function SubagentModelBadge({
 		<Tooltip label={tooltip} withinPortal>
 			<Badge
 				data-testid="subagent-model"
+				style={{ minWidth: 0, maxWidth: 260 }}
 				data-inheritance={inheritance.source}
 				size="xs"
 				variant="light"
@@ -623,34 +589,106 @@ function SubagentModelBadge({
 	);
 }
 
-export function RenderSubagent(props: RenderSubagentProps) {
-	const { measured, permissionSlot } = props;
-	const labels = { ...DEFAULT_LABELS, ...props.labels };
-	const hasPermission = measured.permissionFormHeight > 0;
-	// Keep the entire activity surface reachable, even if the button, session,
-	// nested agents or a result arrive after this row was first committed.
-	const inner = (
+function AgentIdentity({
+	agentType,
+	description,
+}: Pick<RenderSubagentProps, "agentType" | "description">) {
+	return (
 		<>
-			<div
-				data-vlist-subagent-viewport
-				style={{ height: measured.viewportHeight, overflow: "auto", scrollbarWidth: "thin" }}
-			>
-				<div style={{ position: "relative", height: measured.contentHeight }}>
-					<SubagentInner {...props} labels={labels} />
-				</div>
-			</div>
-			{hasPermission ? (
-				<div
-					data-vlist-subagent-permission
-					style={{
-						height: measured.permissionFormHeight,
-						overflow: "auto",
-						paddingInline: "var(--mantine-spacing-xs)",
-					}}
+			{agentType ? (
+				<Badge
+					component="span"
+					size="xs"
+					variant="light"
+					color="indigo"
+					style={{ maxWidth: description ? "40%" : "100%", minWidth: 0, flexShrink: 0 }}
 				>
-					{permissionSlot}
+					{agentType}
+				</Badge>
+			) : null}
+			{description ? (
+				<span
+					className={ROW_TEXT_CLASS}
+					data-truncate="end"
+					style={{ minWidth: 0, fontWeight: 500 }}
+				>
+					{description}
+				</span>
+			) : null}
+		</>
+	);
+}
+
+function headerStyle(height: number): CSSProperties {
+	return { ...rowFlexStyle(6), height, paddingInline: CARD_PADDING, boxSizing: "border-box" };
+}
+
+/** Read-only creation row. Keep identity outside the literal text so only
+ * source bytes (including real newlines) belong to the prompt. */
+function StreamingPrompt({
+	prompt,
+	headerHeight,
+	agentType,
+	description,
+}: Pick<RenderSubagentProps, "agentType" | "description"> & {
+	prompt: NonNullable<MeasuredSubagent["streamingPrompt"]>;
+	headerHeight: number;
+}) {
+	const { font, lineHeight, letterSpacing, lines } = prompt;
+	return (
+		<>
+			{headerHeight > 0 ? (
+				<div
+					className={ROW_FLEX_CLASS}
+					data-subagent-streaming-header
+					style={headerStyle(headerHeight)}
+					title={description || undefined}
+				>
+					<AgentIdentity agentType={agentType} description={description} />
 				</div>
 			) : null}
+			{prompt.height > 0 ? (
+				<div
+					data-subagent-streaming-prompt
+					style={{
+						padding: CARD_PADDING,
+						paddingTop: headerHeight ? 0 : CARD_PADDING,
+						font,
+						letterSpacing,
+						lineHeight: `${lineHeight}px`,
+						whiteSpace: "pre",
+						color: "var(--mantine-color-text)",
+					}}
+				>
+					{lines.map((line, i) => (
+						<span key={i} style={{ display: "block", height: lineHeight }}>
+							{line}
+						</span>
+					))}
+				</div>
+			) : null}
+		</>
+	);
+}
+/** The whole card is a stack of measured rows, never itself a scrollport. */
+export function RenderSubagent(props: RenderSubagentProps) {
+	const { measured, permissionSlot } = props;
+	if (measured.streamingPrompt && !measured.height) return null;
+	const labels = { ...DEFAULT_LABELS, ...props.labels };
+	const inner = (
+		<>
+			<div data-vlist-subagent-viewport style={{ height: measured.viewportHeight, minWidth: 0 }}>
+				{measured.streamingPrompt ? (
+					<StreamingPrompt
+						prompt={measured.streamingPrompt}
+						headerHeight={measured.headerHeight}
+						agentType={props.agentType}
+						description={props.description}
+					/>
+				) : (
+					<SubagentInner {...props} labels={labels} />
+				)}
+			</div>
 			{measured.dividerHeight > 0 ? (
 				<div
 					style={{
@@ -673,10 +711,7 @@ export function RenderSubagent(props: RenderSubagentProps) {
 				overflow: "hidden",
 				height: measured.height,
 				boxSizing: "border-box",
-				borderColor:
-					hasPermission || measured.selfPermissionBlockHeight > 0 || measured.pendingBlockHeight > 0
-						? cssColor("yellow", 6)
-						: undefined,
+				borderColor: permissionSlot || measured.hasPermission ? cssColor("yellow", 6) : undefined,
 				...(props.sharedFrame
 					? { background: "transparent", borderColor: "transparent", borderRadius: 0 }
 					: {}),
@@ -688,9 +723,7 @@ export function RenderSubagent(props: RenderSubagentProps) {
 }
 
 /**
- * "Task: <title>" under the description: the title links the task (`/outline/ref`, resolved by
- * the server with the reader's permissions) where an outline panel can open it, and is plain text
- * elsewhere. One truncating line of `line.xs` (`measured.delegationRowHeight` adds its margin).
+ * The outline title shares the metadata line with the model and detail actions.
  */
 function DelegationRow({
 	delegation,
@@ -713,8 +746,8 @@ function DelegationRow({
 				color: DIMMED,
 				height: line,
 				lineHeight: `${line}px`,
-				marginTop: rowSpacing(DELEGATION_ROW_MARGIN_TOP),
-				marginLeft: rowSpacing(DESC_LEFT),
+				minWidth: 0,
+				flex: "1 1 auto",
 			}}
 		>
 			{before}
@@ -757,278 +790,590 @@ function LateBadge({ late, labels }: { late: string; labels: ResolvedSubagentLab
 	);
 }
 
-function SubagentInner({
-	measured,
-	description,
-	agentType = "agent",
-	isBackground,
-	delegation,
-	model,
-	modelInheritance,
-	reasoningEffort,
-	resultPreview,
-	recentCallNames = [],
-	fileChanges,
-	isActive,
-	status,
-	labels,
-	onToggle,
-	onTogglePrompt,
-	onToggleFileChanges,
-	onOpenSession,
-	nestedAgents = [],
-	nestedTotal,
-	onOpenNestedSession,
-	viewTargets,
-	viewControls,
-}: RenderSubagentProps & { labels: ResolvedSubagentLabels }) {
-	const active = isActive === true;
-	// Agent-type badge colour (mirrors SubagentCard.tsx agentBadgeColor).
-	const agentBadgeColor = ["explore", "plan", "general", "worker", "agent", "send"].includes(
-		agentType,
-	)
-		? "indigo"
-		: "teal";
-	let top = 0;
+type CardProps = RenderSubagentProps & { labels: ResolvedSubagentLabels };
 
-	// ── Header ──────────────────────────────────────────────────────────────
-	const header = (
-		// Visual copy: the header is a click-to-toggle region (like RenderReasoning's
-		// Group onClick). The live keyboard/ARIA affordances live in SubagentCard.tsx
-		// outside vlist/. A Mantine Box (not a raw div) keeps the interactive handler
-		// off a static host element and avoids invalid nested-interactive HTML when
-		// the expanded description renders markdown links.
-		<Box
-			key="header"
-			// A modified click selects the block; only a plain click toggles the card.
-			onClick={onToggle ? swallowSelectionClick(onToggle) : undefined}
+function ApprovalAction({ permissionSlot, measured, labels, onOpenSession }: CardProps) {
+	const [opened, setOpened] = useState(false);
+	const form =
+		permissionSlot ??
+		(measured.selfPermissionMeasured ? (
+			<RenderInlinePermission measured={measured.selfPermissionMeasured} includeTopMargin={false} />
+		) : null);
+	return (
+		<>
+			<UnstyledButton
+				data-subagent-approval
+				aria-haspopup={form ? "dialog" : undefined}
+				disabled={!form && !onOpenSession}
+				onClick={form ? () => setOpened(true) : onOpenSession}
+				title={labels.pendingTitle}
+				style={{
+					color: cssColor("yellow", 7),
+					fontSize: "var(--mantine-font-size-xs)",
+					maxWidth: "42%",
+					minWidth: 0,
+					textOverflow: "ellipsis",
+					overflow: "hidden",
+					whiteSpace: "nowrap",
+					fontWeight: 600,
+				}}
+			>
+				{labels.waitingBadge}
+				{measured.pendingCardCount > 0 ? ` · ${measured.pendingCardCount}` : null}
+			</UnstyledButton>
+			{form && opened ? (
+				<Modal
+					opened
+					onClose={() => setOpened(false)}
+					size="lg"
+					title={labels.pendingTitle}
+					withinPortal
+				>
+					<div data-vlist-subagent-permission>{form}</div>
+				</Modal>
+			) : null}
+		</>
+	);
+}
+
+function stateLabel(state: string, labels: ResolvedSubagentLabels) {
+	switch (state) {
+		case "started":
+			return labels.launchStarted;
+		case "launch-failed":
+			return labels.launchFailed;
+		case "starting":
+			return labels.starting;
+		default:
+			return labels.statuses[state];
+	}
+}
+
+function AgentStatus({ state, labels }: { state: string; labels: ResolvedSubagentLabels }) {
+	const launch = state === "started" || state === "launch-failed";
+	const text = stateLabel(state, labels);
+	if (!text) return null;
+	const failed = state === "failed" || state === "launch-failed" || state === "timeout";
+	const color = failed
+		? "red"
+		: state === "completed"
+			? "green"
+			: state === "cancelled" || state === "paused"
+				? "orange"
+				: "blue";
+	return (
+		<span
+			className={ROW_FLEX_CLASS}
+			data-subagent-state={state}
+			data-subagent-launch-status={launch ? (failed ? "failed" : "started") : undefined}
+			style={{ ...rowFlexStyle(4), minWidth: 0, maxWidth: "38%", color: cssColor(color, 6) }}
+			title={text}
+		>
+			{state === "completed" || failed || state === "cancelled" ? (
+				<SubagentStatusGlyph status={failed ? "fail" : state} />
+			) : null}
+			<span className={ROW_TEXT_CLASS} data-truncate="end">
+				{text}
+			</span>
+		</span>
+	);
+}
+
+function fallbackState(
+	measured: MeasuredSubagent,
+	status: string | undefined,
+	isActive: boolean | undefined,
+) {
+	if (measured.launchStatus === "failed") return "launch-failed";
+	if (measured.launchStatus === "started" || measured.hasBackgroundNotice) return "started";
+	const mark = resolveToolRowStatusMark(status);
+	if (mark === "failed" || mark === "cancelled") return mark;
+	if (isActive) return "starting";
+	if (status !== "success" && status !== "completed") return "";
+	// A historical synchronous conclusion really is the result. A bare success
+	// without a conclusion only describes the operation of starting a session.
+	return measured.hasResult || measured.isAgentUpdate ? "completed" : "started";
+}
+
+/** The panel clock belongs to the child. The duration on the launch RPC does not. */
+function useDelegationState({ measured, status, isActive, resultPreview }: CardProps) {
+	const fallback = fallbackState(measured, status, isActive);
+	const disabled =
+		measured.isAgentUpdate ||
+		fallback === "launch-failed" ||
+		fallback === "failed" ||
+		fallback === "cancelled";
+	const task = useAgentLifecycle(
+		disabled ? null : measured.toolUseId,
+		disabled ? undefined : measured.sessionId,
+	);
+	const state = task?.status ?? fallback;
+	const active = isBackgroundTaskActiveStatus(state);
+	const finished = task ? !active : !!state && state !== "starting" && state !== "started";
+	const timing = !task && finished && state !== "launch-failed" ? measured.timing : undefined;
+	const start = task ? Date.parse(task.startedAt) : NaN;
+	const end = task?.completedAt ? Date.parse(task.completedAt) : NaN;
+	// A continued session or surviving child may still have the original start
+	// stamp. Do not present its age as the current run's elapsed time.
+	const startedAt =
+		state === "running" && Number.isFinite(start)
+			? start
+			: (timing?.startedAt ?? timing?.createdAt);
+	const durationMs = end >= start ? end - start : timing?.durationMs;
+	// A new run cannot inherit an old run's result or time. Only a historical
+	// tool conclusion has a separate inline body; panel snippets open the session.
+	const historical =
+		finished && measured.hasResult && (!task || task.status === fallback) && !task?.output;
+	const preview = historical ? resultPreview : task?.output?.slice(0, 320);
+	return {
+		state,
+		active,
+		startedAt,
+		durationMs,
+		timing,
+		preview,
+		historical,
+		finished,
+	};
+}
+
+function SubagentInner(props: CardProps) {
+	const {
+		measured,
+		description,
+		agentType = "agent",
+		delegation,
+		labels,
+		onToggle,
+		onOpenSession,
+		permissionSlot,
+		nestedAgents = [],
+		onOpenNestedSession,
+	} = props;
+	const { state, active, startedAt, durationMs, timing, preview, historical, finished } =
+		useDelegationState(props);
+	const expanded = measured.effectiveExpanded;
+	const canOpen = measured.hasRecentCallsButton && !!onOpenSession;
+	const pending = !!permissionSlot || measured.hasPermission;
+	const helper = nestedAgents.find((a) => a.awaitingPermission);
+	const awaiting = !finished && measured.childAwaiting;
+	const showCalls = !finished && measured.recentRowCount > 0 && !pending;
+	const toggle = onToggle ? swallowSelectionClick(onToggle) : undefined;
+	const Chevron = expanded ? IconChevronDown : IconChevronRight;
+	return (
+		<>
+			<div className={ROW_FLEX_CLASS} style={headerStyle(measured.headerHeight)}>
+				<button
+					type="button"
+					className={`${ROW_BUTTON_CLASS} ${ROW_FLEX_CLASS}`}
+					data-subagent-toggle
+					aria-expanded={expanded}
+					title={description}
+					onClick={toggle}
+					disabled={!toggle}
+					style={{ ...rowFlexStyle(6), minWidth: 0, flex: 1, height: "100%" }}
+				>
+					<Chevron size={CHEVRON_SIZE} style={{ flexShrink: 0 }} aria-hidden />
+					<AgentIdentity agentType={agentType} description={description} />
+				</button>
+				{delegation?.late ? <LateBadge late={delegation.late} labels={labels} /> : null}
+				{pending ? (
+					<ApprovalAction {...props} />
+				) : helper || awaiting ? (
+					<UnstyledButton
+						data-subagent-child-approval
+						title={helper?.title ?? labels.waitingBadge}
+						style={{
+							color: cssColor("yellow", 7),
+							maxWidth: "42%",
+							minWidth: 0,
+							textOverflow: "ellipsis",
+							overflow: "hidden",
+							whiteSpace: "nowrap",
+							fontSize: "var(--mantine-font-size-xs)",
+						}}
+						disabled={!onOpenSession && !(helper && onOpenNestedSession)}
+						onClick={
+							helper && onOpenNestedSession
+								? () => onOpenNestedSession(helper.subagentNarratorId)
+								: onOpenSession
+						}
+					>
+						{helper ? labels.nestedAwaiting : labels.waitingBadge}
+					</UnstyledButton>
+				) : (
+					<AgentStatus state={state} labels={labels} />
+				)}
+				<ToolTimingArea
+					running={active}
+					startedAt={startedAt}
+					durationMs={durationMs}
+					timing={timing}
+					labels={labels.timing}
+				/>
+				{canOpen ? (
+					<UnstyledButton
+						data-subagent-session
+						aria-label={labels.openSession}
+						title={labels.openSession}
+						style={{
+							display: "grid",
+							placeItems: "center",
+							width: 22,
+							height: 22,
+							flexShrink: 0,
+							color: DIMMED,
+						}}
+						onClick={(e) => {
+							e.stopPropagation();
+							onOpenSession();
+						}}
+					>
+						<IconArrowUpRight size={15} aria-hidden />
+					</UnstyledButton>
+				) : null}
+			</div>
+			{expanded ? (
+				<>
+					<Metadata {...props} />
+					{measured.recentCallsHeight > 0 ? (
+						<div
+							data-subagent-summary
+							style={{
+								height: measured.recentCallsHeight,
+								paddingInline: BLOCK_PADDING_X,
+								paddingBottom: BLOCK_PADDING_BOTTOM,
+								boxSizing: "border-box",
+							}}
+						>
+							{showCalls ? (
+								<RecentCalls {...props} />
+							) : (
+								<Summary
+									{...props}
+									preview={pending ? undefined : preview}
+									inlineResult={!pending && historical}
+									caption={
+										pending
+											? labels.pendingTitle
+											: finished
+												? canOpen
+													? labels.openSession
+													: labels.emptyDetail
+												: labels.noCalls
+									}
+								/>
+							)}
+						</div>
+					) : null}
+					<SubagentBody {...props} />
+				</>
+			) : null}
+		</>
+	);
+}
+
+function Summary({
+	measured,
+	labels,
+	preview,
+	inlineResult,
+	caption,
+	onOpenSession,
+	onToggleResult,
+	onToggleFileChanges,
+	fileChanges,
+}: CardProps & { preview?: string; caption: string; inlineResult: boolean }) {
+	const line = measured.fileChangeRowHeight;
+	const showFiles = measured.hasFileChanges && fileChanges;
+	const rows = showFiles ? 2 : 3;
+	const action = inlineResult ? onToggleResult : onOpenSession;
+	const text = preview || caption;
+	return (
+		<>
+			<UnstyledButton
+				data-subagent-preview
+				aria-expanded={inlineResult ? measured.resultBlockHeight > 0 : undefined}
+				disabled={!action}
+				onClick={action ? swallowSelectionClick(action) : undefined}
+				title={text}
+				style={{
+					display: "block",
+					width: "100%",
+					height: !preview && !showFiles ? line * rows : undefined,
+					textAlign: !preview && !showFiles ? "center" : "start",
+					color: preview ? "var(--mantine-color-text)" : DIMMED,
+					cursor: action ? "pointer" : "default",
+				}}
+			>
+				<span
+					className={ROW_TEXT_CLASS}
+					style={{
+						display: "-webkit-box",
+						WebkitLineClamp: rows,
+						WebkitBoxOrient: "vertical",
+						lineHeight: `${line}px`,
+						maxHeight: rows * line,
+						overflowWrap: "anywhere",
+						overflow: "hidden",
+					}}
+				>
+					{text}
+				</span>
+			</UnstyledButton>
+			{showFiles ? (
+				<UnstyledButton
+					data-subagent-file-summary
+					onClick={onToggleFileChanges ? swallowSelectionClick(onToggleFileChanges) : undefined}
+					disabled={!onToggleFileChanges}
+					aria-expanded={measured.fileChangesHeight > 0}
+					style={{ display: "block", maxWidth: "100%", height: line }}
+				>
+					<Text
+						component="span"
+						size="xs"
+						c="dimmed"
+						truncate
+						style={{ display: "block", lineHeight: `${line}px` }}
+					>
+						{labels.fileChanges} · {fileChanges.totalFiles}
+						{fileChanges.countsTruncated ? "+" : ""}
+						{fileChanges.bashTouchedCount
+							? ` · ${withCount(labels.shellTouched, fileChanges.bashTouchedCount)}`
+							: ""}
+					</Text>
+				</UnstyledButton>
+			) : null}
+		</>
+	);
+}
+
+function Metadata(props: CardProps) {
+	const {
+		measured,
+		model,
+		modelInheritance,
+		reasoningEffort,
+		delegation,
+		labels,
+		onTogglePrompt,
+		onToggleResult,
+		onToggleFileChanges,
+		nestedTotal,
+		nestedAgents = [],
+	} = props;
+	const compact = measured.contentWidth < 480;
+	const actions = [
+		{
+			id: "result",
+			show: measured.hasResult || measured.resultBlockHeight,
+			open: measured.resultBlockHeight > 0,
+			toggle: onToggleResult,
+			label: labels.result,
+			Icon: IconFileText,
+		},
+		{
+			id: "files",
+			show: measured.hasFileChanges || measured.fileChangesHeight,
+			open: measured.fileChangesHeight > 0,
+			toggle: onToggleFileChanges,
+			label: labels.fileChanges,
+			Icon: IconFiles,
+		},
+	];
+	return (
+		<div
+			className={ROW_FLEX_CLASS}
+			data-subagent-meta
 			style={{
-				position: "absolute",
-				top,
-				left: 0,
-				right: 0,
-				height: measured.headerHeight,
-				padding: CARD_PADDING,
+				...rowFlexStyle(6),
 				boxSizing: "border-box",
-				cursor: "pointer",
+				height: measured.metadataHeight,
+				paddingInline: BLOCK_PADDING_X,
+				paddingBottom: SUMMARY_GAP,
 			}}
 		>
-			<div className={ROW_FLEX_CLASS} style={{ ...rowFlexStyle(5), height: badgeRowHeight() }}>
-				<RowChip size={THEME_ICON_SIZE} color={agentBadgeColor}>
-					<IconRobot size={10} />
-				</RowChip>
-				<Badge size="xs" variant="light" color={agentBadgeColor}>
-					{agentType}
-				</Badge>
-				{isBackground ? (
-					<Badge size="xs" variant="light" color="blue">
-						{labels.backgroundBadge}
-					</Badge>
-				) : null}
-				{delegation?.late ? <LateBadge late={delegation.late} labels={labels} /> : null}
+			{measured.hasPrompt || measured.promptBlockHeight > 0 ? (
+				<UnstyledButton
+					type="button"
+					className={ROW_FLEX_CLASS}
+					data-testid="subagent-prompt-toggle"
+					aria-expanded={measured.promptBlockHeight > 0}
+					aria-label={labels.prompt}
+					onClick={onTogglePrompt ? swallowSelectionClick(onTogglePrompt) : undefined}
+					disabled={!onTogglePrompt}
+					style={{
+						...rowFlexStyle(4),
+						flexShrink: 0,
+						height: "100%",
+						color: measured.promptBlockHeight
+							? "var(--mantine-color-anchor)"
+							: "var(--mantine-color-text)",
+					}}
+				>
+					{measured.promptBlockHeight ? (
+						<IconChevronDown size={CHEVRON_SIZE} aria-hidden />
+					) : (
+						<IconChevronRight size={CHEVRON_SIZE} aria-hidden />
+					)}
+					<span className={ROW_TEXT_CLASS} style={{ fontWeight: 500, whiteSpace: "nowrap" }}>
+						{labels.prompt}
+					</span>
+				</UnstyledButton>
+			) : null}
+			<div className={ROW_FLEX_CLASS} style={{ ...rowFlexStyle(5), minWidth: 0, flex: 1 }}>
 				{model ? (
 					<SubagentModelBadge model={model} inheritance={modelInheritance} labels={labels} />
 				) : null}
 				{reasoningEffort ? (
-					<Badge data-testid="subagent-reasoning-effort" size="xs" variant="light" color="cyan">
+					<Badge
+						data-testid="subagent-reasoning-effort"
+						size="xs"
+						variant="light"
+						color="cyan"
+						style={{ flexShrink: 0, maxWidth: "46%", minWidth: 0 }}
+						title={reasoningEffort}
+					>
 						{reasoningEffort}
 					</Badge>
 				) : null}
-				<div style={{ flex: 1, minWidth: 0 }} />
-				{measured.launchStatus ? (
-					<Badge
-						size="xs"
-						color={measured.launchStatus === "started" ? "blue" : "red"}
-						variant="light"
-						data-subagent-launch-status={measured.launchStatus}
-					>
-						{measured.launchStatus === "started" ? labels.launchStarted : labels.launchFailed}
-					</Badge>
-				) : active ? (
-					<Loader size={STATUS_ICON_SIZE} color="blue" />
-				) : (
-					<SubagentStatusGlyph status={status} />
-				)}
-				{/* Header timing (SubagentCard.tsx:623 parity): elapsed while the child is
-				    still working, else its total duration, with the lifecycle breakdown in
-				    a portaled popover. Shares the fixed badge row → height-neutral. */}
-				<ToolTimingArea
-					running={active}
-					startedAt={measured.timing.startedAt ?? measured.timing.createdAt}
-					durationMs={measured.timing.durationMs}
-					timing={measured.timing}
-					labels={labels.timing}
-				/>
-				{measured.effectiveExpanded ? (
-					<IconChevronDown size={CHEVRON_SIZE} />
-				) : (
-					<IconChevronRight size={CHEVRON_SIZE} />
-				)}
+				{delegation ? <DelegationRow delegation={delegation} labels={labels} /> : null}
 			</div>
-
-			{/* Description: expanded → wrapped markdown-like inline; collapsed → truncate. */}
-			<div
-				style={{
-					marginTop: DESC_MARGIN_TOP,
-					marginLeft: DESC_LEFT,
-					height: measured.descriptionHeight,
-				}}
-			>
-				{measured.effectiveExpanded && measured.descriptionMeasured ? (
-					<MermaidBodyPart part="subagent:description">
-						<RenderMarkdown measured={measured.descriptionMeasured} />
-					</MermaidBodyPart>
-				) : (
-					<p className={ROW_TEXT_CLASS} data-truncate="end" style={{ color: DIMMED }}>
-						{description}
-					</p>
-				)}
-			</div>
-
-			{measured.delegationRowHeight > 0 && delegation ? (
-				<DelegationRow delegation={delegation} labels={labels} />
-			) : null}
-
-			{measured.hasResultPreview ? (
-				<p
-					className={ROW_TEXT_CLASS}
-					data-truncate="end"
-					style={{
-						color: DIMMED,
-						marginTop: rowSpacing(2),
-						marginLeft: rowSpacing(DESC_LEFT),
-						opacity: 0.7,
-					}}
+			{measured.nestedRowCount || measured.hasNestedOverflowRow ? (
+				<Popover
+					withinPortal
+					width="min(320px, 85vw)"
+					position="bottom-end"
+					shadow="md"
+					trapFocus
+					returnFocus
 				>
-					→ {resultPreview}
-				</p>
-			) : null}
-		</Box>
-	);
-	top += measured.headerHeight;
-
-	// ── Recent calls ──────────────────────────────────────────────────────────
-	let recentCalls: React.ReactNode = null;
-	if (measured.recentCallsHeight > 0) {
-		const rows = recentCallNames.slice(0, measured.recentRowCount);
-		// Resolved once per row, ahead of the map: the mark decides BOTH whether the
-		// 12px slot exists and which glyph fills it, and two separate evaluations of
-		// that question are how a slot ends up reserved around nothing.
-		const statusMarks = rows.map((_name, i) =>
-			resolveToolRowStatusMark(measured.recentCallTimings[i]?.status),
-		);
-		recentCalls = (
-			<div
-				key="recent"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.recentCallsHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<Group
-					justify={rows.length ? "space-between" : "flex-end"}
-					mb={rows.length ? RECENT_TITLE_MARGIN_BOTTOM : 0}
-					wrap="nowrap"
-				>
-					{rows.length > 0 && (
-						<Text size="xs" c="dimmed" fw={500}>
-							{labels.recentCalls}
-						</Text>
-					)}
-					{measured.hasRecentCallsButton ? (
-						<Button
-							disabled={!onOpenSession}
-							size="compact-xs"
-							variant="subtle"
-							onClick={(e) => {
-								e.stopPropagation();
-								onOpenSession?.();
-							}}
-						>
-							{labels.openSession}
-						</Button>
-					) : null}
-				</Group>
-				<div style={{ display: "flex", flexDirection: "column", gap: RECENT_STACK_GAP }}>
-					{rows.map((name, i) => (
-						// A TRACE ROW, not a tinted button: dot + category chip + one
-						// `Tool · summary` line + status + timing, at the trace row's own height
-						// (RECENT_ROW_HEIGHT === TRACE_ROW_HEIGHT). Still a button, because
-						// clicking opens the child session — disabled (plain surface) when no
-						// child is known, so the affordance never no-ops. Fixed height either
-						// way, so the measured geometry is unaffected.
-						<button
-							// recent rows are a stable ordered slice
-							key={i}
-							type="button"
-							className={ROW_BUTTON_CLASS}
-							data-testid="subagent-activity"
-							disabled={!onOpenSession}
-							onClick={
-								onOpenSession
-									? (e) => {
-											e.stopPropagation();
-											onOpenSession();
-										}
-									: undefined
-							}
+					<Popover.Target>
+						<UnstyledButton
+							className={ROW_FLEX_CLASS}
+							data-subagent-helpers
+							aria-label={labels.nestedTitle}
+							title={labels.nestedTitle}
 							style={{
-								display: "block",
-								width: "100%",
-								height: bareRowMetrics().height,
-								boxSizing: "border-box",
-								cursor: onOpenSession ? "pointer" : "default",
+								...rowFlexStyle(3),
+								height: 22,
+								color: DIMMED,
+								fontSize: "var(--mantine-font-size-xs)",
 							}}
 						>
-							<div
-								className={ROW_FLEX_CLASS}
-								style={{ ...rowFlexStyle(TRACE_ROW_GAP), height: "100%" }}
-							>
-								{/* Dot, not a chevron: an activity row has nothing to expand. */}
-								<div style={TRACE_CHEVRON_SLOT_STYLE}>
-									<span className={ROW_TEXT_CLASS} style={{ color: DIMMED, ...DOT_STYLE }}>
-										•
-									</span>
-								</div>
-								<RecentCallCategoryChip
-									category={measured.recentCallCategories[i]}
-									toolName={name}
-								/>
-								{/* `flex: 0 1 auto` (not `flex: 1`) keeps the status + duration HUGGING
+							<IconUsers size={14} />
+							{nestedTotal ?? nestedAgents.length}
+						</UnstyledButton>
+					</Popover.Target>
+					<Popover.Dropdown>
+						<NestedAgentList {...props} />
+					</Popover.Dropdown>
+				</Popover>
+			) : null}
+			{actions.map(({ id, show, open, toggle, label, Icon }) =>
+				show ? (
+					<UnstyledButton
+						key={id}
+						className={ROW_FLEX_CLASS}
+						data-testid={`subagent-${id}-toggle`}
+						aria-label={label}
+						aria-expanded={open}
+						title={id === "files" && open ? labels.collapseFiles : label}
+						disabled={!toggle}
+						onClick={toggle ? swallowSelectionClick(toggle) : undefined}
+						style={{
+							...rowFlexStyle(3),
+							height: 22,
+							minWidth: 22,
+							justifyContent: "center",
+							color: open ? "var(--mantine-color-anchor)" : DIMMED,
+						}}
+					>
+						<Icon size={14} aria-hidden />
+						{compact ? null : (
+							<span className={ROW_TEXT_CLASS} data-truncate="end">
+								{label}
+							</span>
+						)}
+					</UnstyledButton>
+				) : null,
+			)}
+		</div>
+	);
+}
+
+function RecentCalls({ recentCallNames = [], measured, labels, onOpenSession }: CardProps) {
+	const rows = recentCallNames.slice(0, measured.recentRowCount);
+	// Resolved once per row, ahead of the map: the mark decides BOTH whether the
+	// 12px slot exists and which glyph fills it, and two separate evaluations of
+	// that question are how a slot ends up reserved around nothing.
+	const statusMarks = rows.map((_name, i) =>
+		resolveToolRowStatusMark(measured.recentCallTimings[i]?.status),
+	);
+	return (
+		<div role="group" aria-label={labels.recentCalls}>
+			<div style={{ display: "flex", flexDirection: "column", gap: RECENT_STACK_GAP }}>
+				{rows.map((name, i) => {
+					const label = recentCallTitle(name, measured.recentCallSummaries[i] ?? null);
+					return (
+						<div
+							key={i}
+							className={ROW_FLEX_CLASS}
+							data-testid="subagent-activity"
+							style={{
+								...rowFlexStyle(TRACE_ROW_GAP),
+								height: bareRowMetrics().height,
+								position: "relative",
+							}}
+						>
+							{/* Keep navigation and the timing popover as sibling buttons. */}
+							<button
+								type="button"
+								className={ROW_BUTTON_CLASS}
+								data-subagent-activity-open
+								disabled={!onOpenSession}
+								aria-label={`${labels.openSession}: ${label.name} ${label.detail}`.trim()}
+								style={{
+									position: "absolute",
+									inset: 0,
+									cursor: onOpenSession ? "pointer" : "default",
+								}}
+								onClick={
+									onOpenSession
+										? (e) => {
+												e.stopPropagation();
+												onOpenSession();
+											}
+										: undefined
+								}
+							/>
+							{/* Dot, not a chevron: an activity row has nothing to expand. */}
+							<div style={TRACE_CHEVRON_SLOT_STYLE}>
+								<span className={ROW_TEXT_CLASS} style={{ color: DIMMED, ...DOT_STYLE }}>
+									•
+								</span>
+							</div>
+							<RecentCallCategoryChip category={measured.recentCallCategories[i]} toolName={name} />
+							{/* `flex: 0 1 auto` (not `flex: 1`) keeps the status + duration HUGGING
 								    this label rather than pinned to the row's right edge — see the
 								    trace row, whose layout this mirrors. */}
-								<p
-									data-testid="subagent-activity-label"
-									className={ROW_TEXT_CLASS}
-									data-truncate="end"
-									style={{ color: DIMMED, flex: "0 1 auto", minWidth: 0 }}
+							<p
+								data-testid="subagent-activity-label"
+								className={ROW_TEXT_CLASS}
+								data-truncate="end"
+								style={{ color: DIMMED, flex: "0 1 auto", minWidth: 0 }}
+							>
+								<span
+									style={{
+										fontWeight: 600,
+										...(label.detail ? { marginRight: HEADER_CELL_GAP } : {}),
+									}}
 								>
-									{(() => {
-										const label = recentCallTitle(name, measured.recentCallSummaries[i] ?? null);
-										return (
-											<>
-												{/* Flat gap, not a space character — see the trace row's TraceRowTitle. */}
-												<span
-													style={{
-														fontWeight: 600,
-														...(label.detail ? { marginRight: HEADER_CELL_GAP } : {}),
-													}}
-												>
-													{label.name}
-												</span>
-												{label.detail || null}
-											</>
-										);
-									})()}
-								</p>
-								{/* Only DEVIATION is marked (in flight / queued / awaiting / failed /
+									{label.name}
+								</span>
+								{label.detail || null}
+							</p>
+							{/* Only DEVIATION is marked (in flight / queued / awaiting / failed /
 								    cancelled); a successful call draws nothing, so the slot is absent
 								    rather than blank — see @shared/tool-row-status.
 
@@ -1037,461 +1382,264 @@ function SubagentInner({
 								    gate status, so a queued child call still reads as in flight here.
 								    `pending` is nonetheless corrected by the shared rule, which is the
 								    case these rows actually hit. */}
-								{statusMarks[i] ? (
-									<div data-testid="trace-row-status-slot" style={TRACE_ROW_STATUS_SLOT_STYLE}>
-										<TraceRowStatusGlyph
-											mark={statusMarks[i] as ToolRowStatusMark}
-											labels={labels.statusMark}
-										/>
-									</div>
-								) : null}
-								{/* Per-row timing (SubagentCard.tsx:684 parity). `recentCallTimings`
+							{statusMarks[i] ? (
+								<div data-testid="trace-row-status-slot" style={TRACE_ROW_STATUS_SLOT_STYLE}>
+									<TraceRowStatusGlyph
+										mark={statusMarks[i] as ToolRowStatusMark}
+										labels={labels.statusMark}
+									/>
+								</div>
+							) : null}
+							{/* Per-row timing (SubagentCard.tsx:684 parity). `recentCallTimings`
 								    is sliced to the drawn rows by the measure layer, so index i
 								    pairs with this row's name. */}
+							<div style={{ position: "relative", display: "flex", flexShrink: 0 }}>
 								<RecentCallTiming timing={measured.recentCallTimings[i]} labels={labels.timing} />
-								{/* Absorbs the slack so the cells above stay left-packed. */}
-								<div style={{ flex: 1, minWidth: 0 }} />
 							</div>
-						</button>
-					))}
-				</div>
+							<div style={{ flex: 1, minWidth: 0 }} />
+						</div>
+					);
+				})}
 			</div>
-		);
-		top += measured.recentCallsHeight;
-	}
+		</div>
+	);
+}
 
-	// ── Nested helpers (the card's one nested level) ────────────────────────────
-	let nested: React.ReactNode = null;
-	if (measured.nestedHeight > 0) {
-		nested = (
+export function NestedAgentList({
+	nestedAgents = [],
+	nestedTotal,
+	measured,
+	labels: overrides,
+	onOpenNestedSession,
+}: RenderSubagentProps) {
+	const labels = { ...DEFAULT_LABELS, ...overrides };
+	return (
+		<div data-testid="subagent-nested">
+			<Text size="xs" c="dimmed">
+				{labels.nestedTitle}
+			</Text>
+			<div style={{ display: "flex", flexDirection: "column", gap: RECENT_STACK_GAP }}>
+				{nestedAgents.slice(0, measured.nestedRowCount).map((agent) => (
+					<NestedAgentRow
+						key={agent.subagentNarratorId}
+						agent={agent}
+						labels={labels}
+						onOpen={onOpenNestedSession}
+					/>
+				))}
+				{measured.hasNestedOverflowRow ? (
+					<p
+						className={ROW_TEXT_CLASS}
+						data-truncate="end"
+						style={{ color: DIMMED, height: bareRowMetrics().height }}
+					>
+						{withCount(
+							labels.nestedMore,
+							Math.max(0, (nestedTotal ?? 0) - measured.nestedRowCount),
+						)}
+					</p>
+				) : null}
+			</div>
+		</div>
+	);
+}
+
+function SubagentBody({ measured, labels, fileChanges, viewTargets, viewControls }: CardProps) {
+	const detail = (
+		part: "prompt" | "result",
+		height: number,
+		body: MeasuredSubagent["promptMeasured"],
+	) =>
+		height ? (
 			<div
-				key="nested"
-				data-testid="subagent-nested"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.nestedHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
+				data-subagent-detail={part}
+				style={{ height, paddingInline: BLOCK_PADDING_X, boxSizing: "border-box" }}
 			>
-				<p
-					className={ROW_TEXT_CLASS}
-					data-truncate="end"
-					style={{
-						color: DIMMED,
-						fontWeight: 500,
-						height: typographyMetrics().line.xs,
-						marginBottom: RECENT_TITLE_MARGIN_BOTTOM,
-					}}
-				>
-					{labels.nestedTitle}
-				</p>
-				<div style={{ display: "flex", flexDirection: "column", gap: RECENT_STACK_GAP }}>
-					{nestedAgents.slice(0, measured.nestedRowCount).map((agent) => (
-						<NestedAgentRow
-							key={agent.subagentNarratorId}
-							agent={agent}
-							labels={labels}
-							onOpen={onOpenNestedSession}
+				{body ? (
+					<MermaidBodyPart part={`subagent:${part}`}>
+						<RenderToolBody
+							measured={body}
+							viewTarget={findViewTarget(viewTargets, body.model.source)}
+							viewControls={viewControls}
 						/>
-					))}
-					{measured.hasNestedOverflowRow ? (
-						<p
-							className={ROW_TEXT_CLASS}
-							data-truncate="end"
-							style={{ color: DIMMED, height: bareRowMetrics().height }}
-						>
-							{withCount(
-								labels.nestedMore,
-								Math.max(0, (nestedTotal ?? 0) - measured.nestedRowCount),
-							)}
-						</p>
-					) : null}
-				</div>
+					</MermaidBodyPart>
+				) : (
+					<Text size="xs" c="dimmed">
+						{labels.emptyDetail}
+					</Text>
+				)}
 			</div>
-		);
-		top += measured.nestedHeight;
-	}
-
-	// ── LazyCollapse body ───────────────────────────────────────────────────────
-	let body: React.ReactNode = null;
-	if (measured.effectiveExpanded && measured.expandedHeight > 0) {
-		body = (
-			<div
-				key="body"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.expandedHeight,
-				}}
-			>
-				<SubagentBody
-					measured={measured}
-					labels={labels}
-					fileChanges={fileChanges}
-					onTogglePrompt={onTogglePrompt}
-					onToggleFileChanges={onToggleFileChanges}
-					viewTargets={viewTargets}
-					viewControls={viewControls}
-				/>
-			</div>
-		);
-	}
-
+		) : null;
 	return (
 		<>
-			{header}
-			{recentCalls}
-			{nested}
-			{body}
+			{detail("prompt", measured.promptBlockHeight, measured.promptMeasured)}
+			{detail("result", measured.resultBlockHeight, measured.resultMeasured)}
+			{measured.fileChangesHeight > 0 ? (
+				<div
+					style={{
+						height: measured.fileChangesHeight,
+						boxSizing: "border-box",
+						paddingInline: BLOCK_PADDING_X,
+						paddingBottom: BLOCK_PADDING_BOTTOM,
+					}}
+				>
+					{fileChanges ? (
+						<FileList measured={measured} labels={labels} fileChanges={fileChanges} />
+					) : (
+						<Text size="xs" c="dimmed">
+							{labels.emptyDetail}
+						</Text>
+					)}
+				</div>
+			) : null}
 		</>
 	);
 }
 
-// ── expanded body: stacks the sub-blocks at their measured heights ───────────
-function SubagentBody({
+function FileList({
 	measured,
 	labels,
 	fileChanges,
-	onTogglePrompt,
-	onToggleFileChanges,
-	viewTargets,
-	viewControls,
-}: {
-	measured: MeasuredSubagent;
-	labels: ResolvedSubagentLabels;
-	fileChanges?: SubagentFileChangesData;
-	onTogglePrompt?: () => void;
-	onToggleFileChanges?: () => void;
-	/** The card's viewer bodies (prompt / result) + the shell's view controls. */
-	viewTargets?: readonly VListViewTarget[];
-	viewControls?: VListViewControls;
-}) {
-	let top = 0;
-	const parts: React.ReactNode[] = [];
-	const promptTarget = measured.promptMeasured
-		? findViewTarget(viewTargets, measured.promptMeasured.model.source)
-		: undefined;
-	const resultTarget = measured.resultMeasured
-		? findViewTarget(viewTargets, measured.resultMeasured.model.source)
-		: undefined;
-
-	// selfPermission (Box mx="xs" mb="xs" + InlinePermission).
-	if (measured.selfPermissionBlockHeight > 0 && measured.selfPermissionMeasured) {
-		parts.push(
-			<div
-				key="self-perm"
-				style={{
-					position: "absolute",
-					top,
-					left: SELF_PERMISSION_MARGIN_X,
-					right: SELF_PERMISSION_MARGIN_X,
-					height: measured.selfPermissionBlockHeight,
-				}}
-			>
-				<RenderInlinePermission
-					measured={measured.selfPermissionMeasured}
-					includeTopMargin={false}
-				/>
-			</div>,
-		);
-		top += measured.selfPermissionBlockHeight;
-	}
-
-	// prompt (toggle row + optional ContentViewer body).
-	if (measured.promptBlockHeight > 0) {
-		const promptOpen = measured.promptMeasured != null;
-		parts.push(
-			<div
-				key="prompt"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.promptBlockHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<Group
-					data-testid="subagent-prompt-toggle"
-					gap={4}
-					wrap="nowrap"
-					style={{ height: PROMPT_TOGGLE_ROW_HEIGHT, cursor: "pointer" }}
-					// A modified click selects the block; only a plain click toggles the prompt.
-					onClick={onTogglePrompt ? swallowSelectionClick(onTogglePrompt) : undefined}
-				>
-					{promptOpen ? (
-						<IconChevronDown size={CHEVRON_SIZE} />
-					) : (
-						<IconChevronRight size={CHEVRON_SIZE} />
-					)}
-					<Text size="xs" c="dimmed" fw={500}>
-						{labels.prompt}
-					</Text>
-				</Group>
-				{promptOpen && measured.promptMeasured ? (
-					<div style={{ marginTop: PROMPT_BODY_MARGIN_TOP }}>
-						<MermaidBodyPart part="subagent:prompt">
-							<RenderToolBody
-								measured={measured.promptMeasured}
-								viewTarget={promptTarget}
-								viewControls={viewControls}
-							/>
-						</MermaidBodyPart>
-					</div>
-				) : null}
-			</div>,
-		);
-		top += measured.promptBlockHeight;
-	}
-
-	// pendingPermissions (title + placeholder cards — P10 dependency).
-	if (measured.pendingBlockHeight > 0) {
-		parts.push(
-			<div
-				key="pending"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.pendingBlockHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<Text size="xs" c="yellow" fw={500} mb={4}>
-					{labels.pendingTitle}
+}: Pick<CardProps, "measured" | "labels"> & { fileChanges: SubagentFileChangesData }) {
+	const fileDisplays = subagentFilePathDisplays(fileChanges.files, labels);
+	const rows = fileChanges.files;
+	const hidden = Math.max(0, fileChanges.totalFiles - rows.length);
+	const summary = overflowSummary(fileChanges, hidden, labels);
+	const scopeKey = subagentFileChangeScopeKey(fileChanges);
+	const rowStyle = {
+		height: measured.fileChangeRowHeight,
+		lineHeight: `${measured.fileChangeRowHeight}px`,
+	};
+	// Legacy-only attribution is a caveat, not news: one quiet hint on the title
+	// row, with the explanation and requested window in its hover text.
+	const legacyHint =
+		(fileChanges.attributionScope ?? "legacy_unscoped") === "legacy_unscoped" &&
+		fileChanges.files.length > 0
+			? legacyAttributionTitle(fileChanges.scope, labels)
+			: null;
+	return (
+		<div
+			key={scopeKey}
+			data-testid="subagent-file-changes"
+			data-file-change-scope={scopeKey}
+			style={{
+				height: measured.fileChangesHeight - BLOCK_PADDING_BOTTOM,
+				overflowY: "auto",
+				overflowX: "hidden",
+			}}
+		>
+			<Group gap={6} wrap="nowrap" style={{ ...rowStyle, overflow: "hidden" }}>
+				<Text size="xs" c="dimmed" fw={500} truncate style={{ minWidth: 0 }}>
+					{labels.fileChanges} · {fileChanges.totalFiles}
 				</Text>
-				<div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-					{Array.from({ length: measured.pendingCardCount }).map((_, i) => (
-						<div
-							// pending cards are a stable ordered list
-							key={i}
-							style={{
-								border: `${PENDING_CARD_BORDER}px solid ${cssColor("yellow", 6)}`,
-								borderRadius: 4,
-								minHeight: typographyMetrics().line.xs,
-							}}
-						/>
-					))}
-				</div>
-			</div>,
-		);
-		top += measured.pendingBlockHeight;
-	}
-
-	// File changes: what the child wrote to disk. Rows reuse the recent-call geometry
-	// (one truncating xs mono line each), so the measured height is row count × line.
-	if (measured.fileChangesHeight > 0 && fileChanges) {
-		const fileDisplays = subagentFilePathDisplays(fileChanges.files, labels);
-		const rows = fileChanges.files.slice(0, measured.fileChangeRowCount);
-		const hidden = Math.max(0, fileChanges.totalFiles - rows.length);
-		const canToggle = fileChanges.files.length > FILE_CHANGE_MAX_ROWS && !!onToggleFileChanges;
-		const summary = overflowSummary(
-			fileChanges,
-			hidden,
-			rows.length > FILE_CHANGE_MAX_ROWS,
-			labels,
-		);
-		const scopeKey = subagentFileChangeScopeKey(fileChanges);
-		const rowStyle = {
-			height: measured.fileChangeRowHeight,
-			lineHeight: `${measured.fileChangeRowHeight}px`,
-		};
-		// Legacy-only attribution is a caveat, not news: one quiet hint on the title
-		// row, with the explanation and requested window in its hover text.
-		const legacyHint =
-			(fileChanges.attributionScope ?? "legacy_unscoped") === "legacy_unscoped" &&
-			fileChanges.files.length > 0
-				? legacyAttributionTitle(fileChanges.scope, labels)
-				: null;
-		parts.push(
-			<div
-				key={`file-changes:${scopeKey}`}
-				data-testid="subagent-file-changes"
-				data-file-change-scope={scopeKey}
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.fileChangesHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<Group gap={6} wrap="nowrap" style={{ ...rowStyle, overflow: "hidden" }}>
-					<Text size="xs" c="dimmed" fw={500} truncate style={{ minWidth: 0 }}>
-						{labels.fileChanges} · {fileChanges.totalFiles}
+				{legacyHint ? (
+					<Text
+						data-testid="subagent-file-changes-legacy"
+						size="xs"
+						c="dimmed"
+						title={legacyHint}
+						style={{
+							flexShrink: 0,
+							opacity: 0.7,
+							cursor: "help",
+							textDecoration: "underline dotted",
+						}}
+					>
+						· {labels.fileChangeLegacyBadge}
 					</Text>
-					{legacyHint ? (
-						<Text
-							data-testid="subagent-file-changes-legacy"
-							size="xs"
-							c="dimmed"
-							title={legacyHint}
-							style={{
-								flexShrink: 0,
-								opacity: 0.7,
-								cursor: "help",
-								textDecoration: "underline dotted",
-							}}
-						>
-							· {labels.fileChangeLegacyBadge}
-						</Text>
-					) : null}
-				</Group>
-				<div style={{ display: "flex", flexDirection: "column", gap: FILE_CHANGE_STACK_GAP }}>
-					{rows.map((file, index) => (
-						<Group
-							key={subagentFileChangeIdentityKey(file)}
-							data-testid="subagent-file-change"
-							data-file-identity={subagentFileChangeIdentityKey(file)}
-							title={fileDisplays[index].title}
-							gap={6}
-							wrap="nowrap"
-							style={{ ...rowStyle, overflow: "hidden" }}
-						>
-							{fileDisplays[index].location ? (
-								<Text
-									data-testid="subagent-file-location"
-									size="xs"
-									c="dimmed"
-									truncate
-									ff="monospace"
-									style={{ flex: "0 1 auto", minWidth: 0, maxWidth: "40%" }}
-									title={fileDisplays[index].title}
-								>
-									{fileDisplays[index].location}
-								</Text>
-							) : null}
+				) : null}
+			</Group>
+			<div style={{ display: "flex", flexDirection: "column", gap: FILE_CHANGE_STACK_GAP }}>
+				{rows.map((file, index) => (
+					<Group
+						key={subagentFileChangeIdentityKey(file)}
+						data-testid="subagent-file-change"
+						data-file-identity={subagentFileChangeIdentityKey(file)}
+						title={fileDisplays[index].title}
+						gap={6}
+						wrap="nowrap"
+						style={{ ...rowStyle, overflow: "hidden" }}
+					>
+						{fileDisplays[index].location ? (
 							<Text
-								data-testid="subagent-file-path"
+								data-testid="subagent-file-location"
 								size="xs"
 								c="dimmed"
 								truncate
 								ff="monospace"
-								style={{ flex: "0 1 auto", minWidth: 0 }}
+								style={{ flex: "0 1 auto", minWidth: 0, maxWidth: "40%" }}
 								title={fileDisplays[index].title}
 							>
-								{fileDisplays[index].path}
+								{fileDisplays[index].location}
 							</Text>
-							{/* Same green/red plain text the tool cards use, so one file reads
-						    identically wherever it appears. */}
-							<DiffStatsText
-								stats={
-									file.linesAdded == null || file.linesRemoved == null
-										? null
-										: { added: file.linesAdded, removed: file.linesRemoved }
-								}
-							/>
-							{/* The churn qualifier: without it `+42 -3` reads as "this file is now
-						    42 lines longer", which these figures do not measure. */}
-							{file.editCount > 1 ? (
-								<Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
-									· {withCount(labels.fileEdits, file.editCount)}
-								</Text>
-							) : null}
-							{file.linesAdded == null ||
-							file.linesRemoved == null ||
-							(file.unmeasuredCount ?? 0) > 0 ? (
-								<Text size="xs" c="dimmed" style={{ flexShrink: 0, opacity: 0.7 }}>
-									{labels.linesNotMeasured}
-								</Text>
-							) : null}
-							{/* Location is not undo authority. null/missing must never read as inside. */}
-							{file.outsideParentWorkspace === true ? (
-								<Text size="xs" c="yellow" style={{ flexShrink: 0 }} title={file.filePath}>
-									· {labels.outsideWorkspace}
-								</Text>
-							) : null}
-							{file.outsideParentWorkspace == null || !file.deviceId || !file.workspacePath ? (
-								<Text
-									data-testid="subagent-file-coverage-unknown"
-									size="xs"
-									c="yellow"
-									truncate
-									style={{ flex: "0 1 auto", minWidth: 0 }}
-									title={labels.unknownCoverage}
-								>
-									· {labels.unknownCoverage}
-								</Text>
-							) : null}
-						</Group>
-					))}
-				</div>
-				{measured.hasFileChangeOverflowRow ? (
-					<UnstyledButton
-						data-testid="subagent-file-changes-overflow"
-						disabled={!canToggle}
-						aria-expanded={canToggle ? rows.length > FILE_CHANGE_MAX_ROWS : undefined}
-						onClick={(e: React.MouseEvent) => {
-							e.stopPropagation();
-							onToggleFileChanges?.();
-						}}
-						style={{
-							...rowStyle,
-							display: "block",
-							width: "100%",
-							cursor: canToggle ? "pointer" : "default",
-						}}
-					>
-						<Text size="xs" c="dimmed" truncate style={rowStyle} title={summary}>
-							{summary}
+						) : null}
+						<Text
+							data-testid="subagent-file-path"
+							size="xs"
+							c="dimmed"
+							truncate
+							ff="monospace"
+							style={{ flex: "0 1 auto", minWidth: 0 }}
+							title={fileDisplays[index].title}
+						>
+							{fileDisplays[index].path}
 						</Text>
-					</UnstyledButton>
-				) : null}
-			</div>,
-		);
-		top += measured.fileChangesHeight;
-	}
-
-	// resultText (ContentViewer maxHeight:300 markdown).
-	// Background launch protocol text is suppressed at measure time (hasBackgroundNotice);
-	// no notice row is drawn in its place.
-	if (measured.resultBlockHeight > 0 && measured.resultMeasured) {
-		parts.push(
-			<div
-				key="result"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.resultBlockHeight,
-					paddingLeft: BLOCK_PADDING_X,
-					paddingRight: BLOCK_PADDING_X,
-					paddingBottom: BLOCK_PADDING_X,
-					boxSizing: "border-box",
-				}}
-			>
-				<MermaidBodyPart part="subagent:result">
-					<RenderToolBody
-						measured={measured.resultMeasured}
-						viewTarget={resultTarget}
-						viewControls={viewControls}
-					/>
-				</MermaidBodyPart>
-			</div>,
-		);
-		top += measured.resultBlockHeight;
-	}
-
-	return <>{parts}</>;
+						{/* Same green/red plain text the tool cards use, so one file reads
+						    identically wherever it appears. */}
+						<DiffStatsText
+							stats={
+								file.linesAdded == null || file.linesRemoved == null
+									? null
+									: { added: file.linesAdded, removed: file.linesRemoved }
+							}
+						/>
+						{/* The churn qualifier: without it `+42 -3` reads as "this file is now
+						    42 lines longer", which these figures do not measure. */}
+						{file.editCount > 1 ? (
+							<Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+								· {withCount(labels.fileEdits, file.editCount)}
+							</Text>
+						) : null}
+						{file.linesAdded == null ||
+						file.linesRemoved == null ||
+						(file.unmeasuredCount ?? 0) > 0 ? (
+							<Text size="xs" c="dimmed" style={{ flexShrink: 0, opacity: 0.7 }}>
+								{labels.linesNotMeasured}
+							</Text>
+						) : null}
+						{/* Location is not undo authority. null/missing must never read as inside. */}
+						{file.outsideParentWorkspace === true ? (
+							<Text size="xs" c="yellow" style={{ flexShrink: 0 }} title={file.filePath}>
+								· {labels.outsideWorkspace}
+							</Text>
+						) : null}
+						{file.outsideParentWorkspace == null || !file.deviceId || !file.workspacePath ? (
+							<Text
+								data-testid="subagent-file-coverage-unknown"
+								size="xs"
+								c="yellow"
+								truncate
+								style={{ flex: "0 1 auto", minWidth: 0 }}
+								title={labels.unknownCoverage}
+							>
+								· {labels.unknownCoverage}
+							</Text>
+						) : null}
+					</Group>
+				))}
+			</div>
+			{measured.hasFileChangeOverflowRow ? (
+				<Text
+					data-testid="subagent-file-changes-overflow"
+					size="xs"
+					c="dimmed"
+					truncate
+					style={rowStyle}
+					title={summary}
+				>
+					{summary}
+				</Text>
+			) : null}
+		</div>
+	);
 }

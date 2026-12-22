@@ -2331,16 +2331,30 @@ export function RenderToolBody({
 						maxHeight: appliedCap ?? undefined,
 						overflowX: wordWrap || (isMarkdown && !showSource) ? "hidden" : "auto",
 						boxSizing: "border-box",
-						background: "var(--vlist-detail-panel-bg)",
-						borderRadius: 4,
+						background: measured.prose
+							? "color-mix(in srgb, var(--mantine-color-text) 5%, transparent)"
+							: "var(--vlist-detail-panel-bg)",
+						boxShadow: measured.prose
+							? "inset 2px 0 var(--mantine-color-default-border)"
+							: undefined,
+						borderRadius: measured.prose ? 0 : 4,
 					}}
 					contentStyle={{
 						padding: `${DETAIL_BOX_PADDING_Y}px ${DETAIL_BOX_PADDING_X}px`,
 						boxSizing: "border-box",
-						fontSize: detailBodyFontSize(),
-						lineHeight: `${detailContentLineHeight()}px`,
-						fontFamily: "var(--mantine-font-family-monospace)",
-						color: "var(--vlist-detail-panel-fg)",
+						...(measured.prose
+							? {
+									font: measured.prose.font,
+									lineHeight: `${measured.prose.lineHeight}px`,
+									letterSpacing: measured.prose.letterSpacing,
+									color: "var(--mantine-color-text)",
+								}
+							: {
+									fontSize: detailBodyFontSize(),
+									lineHeight: `${detailContentLineHeight()}px`,
+									fontFamily: "var(--mantine-font-family-monospace)",
+									color: "var(--vlist-detail-panel-fg)",
+								}),
 						...(wordWrap
 							? { whiteSpace: "pre-wrap", wordBreak: "break-word" }
 							: { whiteSpace: "pre" }),
