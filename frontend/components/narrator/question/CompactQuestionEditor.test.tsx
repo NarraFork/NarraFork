@@ -323,7 +323,7 @@ test("the bar's answer and note stop at the length the server accepts", async ()
 		maxLength: 10_000,
 	});
 	for (const name of ["custom", "note"])
-		expect(control(name).getAttribute("maxlength")).toBe("10000");
+		expect(control(name).getAttribute("maxLength")).toBe("10000");
 });
 
 test("free text respects IME and held keys; multiline answers require Ctrl or Cmd+Enter", async () => {
