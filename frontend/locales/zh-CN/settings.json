@@ -3371,7 +3371,7 @@
 	"specImportAdminFenceNotRestored": "会话已退回，但旧的行为护栏没能恢复：它现在没有之前的规则。请在它的 Spec 面板里检查护栏。",
 	"paletteSection": "主题色",
 	"paletteNeutral": "背景与面板",
-	"paletteNeutralDesc": "只改变中性色：画布、面板、边框。文字对比度会自动保持在可读范围内。",
+	"paletteNeutralDesc": "自定义颜色可调整背景色调和亮度。面板和文字会随之调整，保持浅色和深色模式下的可读性。",
 	"paletteAccent": "强调色",
 	"paletteAccentDesc": "按钮、选中态、链接与焦点环。",
 	"paletteCustom": "自定义",

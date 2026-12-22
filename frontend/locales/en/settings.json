@@ -3371,7 +3371,7 @@
 	"specImportAdminFenceNotRestored": "The session was moved back, but its old behavior fence could not be restored: it runs without its earlier rules. Check the fence in its Spec panel.",
 	"paletteSection": "Theme colour",
 	"paletteNeutral": "Background & panels",
-	"paletteNeutralDesc": "Neutral surfaces only: canvas, panels, borders. Text contrast is kept readable automatically.",
+	"paletteNeutralDesc": "Choose a custom hue and brightness for the background. Panels and text adapt to stay readable in light and dark modes.",
 	"paletteAccent": "Accent",
 	"paletteAccentDesc": "Buttons, selection, links and focus rings.",
 	"paletteCustom": "Custom",
