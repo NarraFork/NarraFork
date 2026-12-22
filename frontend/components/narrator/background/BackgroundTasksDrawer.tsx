@@ -708,6 +708,11 @@ export function BackgroundTasksPanel({
 							{bashDescription ?? task.label}
 						</Text>
 					)}
+					<Group gap={4} className={classes.status}>
+						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
+							{statusLabel(task.status, task.activeChildTaskCount, t)}
+						</Badge>
+					</Group>
 					<Group gap={4} justify="flex-end" className={classes.actions}>
 						{canInspect && (
 							<Tooltip label={t("toolCallInspector.inspect")}>
@@ -739,9 +744,6 @@ export function BackgroundTasksPanel({
 								</ActionIcon>
 							</Tooltip>
 						)}
-						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
-							{statusLabel(task.status, task.activeChildTaskCount, t)}
-						</Badge>
 						{task.canCancelActiveWork && (
 							<ActionIcon
 								size="xs"

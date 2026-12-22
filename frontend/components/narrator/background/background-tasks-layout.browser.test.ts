@@ -224,6 +224,7 @@ for (const language of ["en", "zh-CN"]) {
 			expect(baseline.rows[0].icons.map((icon) => icon.width)).toEqual([12, 14]);
 			for (const row of baseline.rows) {
 				expect(row.summaryTop).toBe(row.identityTop);
+				expect(row.actionsRight).toBeCloseTo(row.headerRight, 0);
 				for (const width of row.buttons) expect(width).toBeGreaterThanOrEqual(18);
 			}
 			for (const [viewport, panelWidth, chromeless] of [
@@ -244,12 +245,17 @@ for (const language of ["en", "zh-CN"]) {
 					// Row 1 is a bare command: one ellipsized line, however long it is.
 					if (index !== 1) expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
 					expect(row.summaryBottom).toBeLessThanOrEqual(row.identityTop);
-					expect(row.summaryBottom).toBeLessThanOrEqual(row.actionsTop);
+					// Buttons stay in the top right corner; the status reads after the kind.
+					expect(row.actionsTop).toBe(row.summaryTop);
+					expect(row.actionsRight).toBeCloseTo(row.headerRight, 0);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.statusTop);
+					expect(row.statusLeft).toBeGreaterThanOrEqual(row.identityRight);
 					expect(row.separator).toBe(baseline.rows[index].separator);
 					expect(row.buttons).toEqual(baseline.rows[index].buttons);
 					for (const icon of row.icons) expect(icon.width).toBe(icon.expected);
 					if (index === 2 || index === 3) expect(row.height).toBeGreaterThan(row.lineHeight * 2);
-					else expect(row.height).toBeLessThan(row.lineHeight * 1.5);
+					// A description may wrap beside the buttons; a bare command never does.
+					else if (index !== 0) expect(row.height).toBeLessThan(row.lineHeight * 1.5);
 				}
 			}
 			expect(errors).toEqual([]);
