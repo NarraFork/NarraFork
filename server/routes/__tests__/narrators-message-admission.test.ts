@@ -340,6 +340,49 @@ test("only the canvas locator, not a decision or target hint, reaches ordinary a
 	}
 });
 
+test("receipt replay binds to the canvas locator, never body-supplied attribution or view options", async () => {
+	const f = fixture({ buffered: true });
+	const body = { message: "Apply palette", clientSubmissionId: "palette-confirm" };
+	const canvas = { canvasId: "palette", targetNarratorId: "session" };
+	expect((await f.postCanvas(canvasHref(canvas), body)).status).toBe(202);
+	const admitted = f.accept.mock.calls[0][2];
+	expect(admitted.executionIntent).toEqual({ literal: true });
+	const { fingerprint } = admitted.submission as { fingerprint: string };
+	const replay = fixture({
+		lookupSubmission: async () => ({
+			id: "existing",
+			bufferedAt: "then",
+			metadataJson: JSON.stringify({ submissionFingerprint: fingerprint }),
+		}),
+	});
+	expect(
+		(
+			await replay.postCanvas(
+				canvasHref({ ...canvas, requestId: "other", assignmentVersion: 3 }),
+				body,
+			)
+		).status,
+	).toBe(202);
+	expect((await replay.postCanvas(canvasHref({ ...canvas, canvasId: "other" }), body)).status).toBe(
+		409,
+	);
+	expect((await replay.post(body)).status).toBe(409);
+	expect(replay.accept).not.toHaveBeenCalled();
+	const plain = fixture();
+	expect(
+		(
+			await plain.post({
+				message: body.message,
+				origin: "canvas",
+				originLabel: "canvas:v1:design:palette",
+				canvasAdmission: { canvas },
+			})
+		).status,
+	).toBe(201);
+	expect(plain.accept.mock.calls[0][2].canvasAdmission).toBeUndefined();
+	expect(plain.accept.mock.calls[0][2].origin).toBeUndefined();
+});
+
 test("canvas preflight must succeed asynchronously; controls and oversized messages never enter admission", async () => {
 	const link = canvasHref({ canvasId: "palette", targetNarratorId: "session" });
 	const denied = fixture({

@@ -39,6 +39,8 @@ anchors:
   - frontend/lib/api/narrator-rounds.ts
   - shared/export-turn-range.ts
   - shared/message-origin.ts
+  - frontend/components/narrator/message/MessageOriginBadge.tsx
+  - frontend/components/narrator/vlist/vlist-user-bubble-header.test.tsx
   - shared/narrator-timeline.ts
   - shared/narrator-rounds.ts
 keywords:
@@ -79,7 +81,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 ---
 # 消息与引用
 
@@ -113,7 +115,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - 摘要卡长文本（只读）：`/ws/narrator` 上的 `round_previews_request`（`narratorId`、`requestId`、`fromSeq`、`toSeq`）→ `round_previews` / `round_previews_error`。按轮首 `seq` 范围最多取 `ROUND_PREVIEW_WINDOW_MAX_ROUNDS`=64 轮，原话 / 回复截到 `ROUND_PREVIEW_USER_TEXT_MAX_CHARS`=200 / `ROUND_PREVIEW_REPLY_MAX_CHARS`=240 字，复用索引的判据与回复扫描、不查压缩边界（`narrator-rounds.ts:listNarratorRoundPreviews`）。读权限走 `authorizeNarratorFrame`（帧在 `NARRATOR_FRAME_READ_TYPES`，无权静默丢弃）；PostgreSQL 后端、读失败、每连接在途超过 `ROUND_PREVIEWS_MAX_IN_FLIGHT`=4 都回错误帧；公开分享连接直接回错误帧（`websocket/round-previews-ws.ts`）。
 - 导出：`GET /api/narrators/:id/export`（Markdown 或 JSON，可选回合范围）流式分页输出，每页一条带索引的范围查询，字节预算由 SQL 强制；懒分叉的祖先历史用 `resolveLazyLineage` 联合读取，不触发回填写；每处截断都在输出里标注，JSON 以 `"complete": true` 收尾，没有它就是不完整（`narrator-export.ts`、`narrators.ts` 的 `/export`、`/export-turns`）。
 - Markdown/JSON 对 GenUI 表单答复复用[公开投影](../../collaboration/sharing.md)。轮次预览与截断的子消息可能丢失原生标记，Worker 须在截取前查消息关联或受限的注入块（兼容旧列和仅存块行）；只返回静态提示，不透露答复长度。
-- 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。
+- 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。普通画布消息仍保留 `user` 作者，`originLabel` 为 `canvas:v1:<来源会话 ID>:<永久画布 ID 或空>`；`MessageOriginBadge` 直接显示渠道，详情显示来源。公开分享和普通 JSON 导出只保留 `canvas`，不带两个 ID；SQLite 迁移包导入同样把该来源降为仅展示的 `canvas`，不当作本机已验证的 sender。
 - 基准脚本 `server/scripts/benchmark-narrator-history.ts` 对历史查询跑 EXPLAIN 与计时，不是运行时代码。
 
 ## 从哪读起

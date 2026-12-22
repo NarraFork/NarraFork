@@ -727,7 +727,10 @@
 			"system": "System",
 			"assistant": "AI"
 		},
+		"canvasDetails": "Via canvas {{canvasId}} · Source session: {{sourceNarratorId}}",
+		"legacyCanvasDetails": "Via a legacy canvas · Source session: {{sourceNarratorId}}",
 		"source": {
+			"canvas": "Via canvas",
 			"autoContinuation": "Auto-continuation",
 			"review": "Review",
 			"rebase": "Rebase",

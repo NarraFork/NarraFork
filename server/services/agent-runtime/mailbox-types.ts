@@ -64,6 +64,8 @@ export interface MailboxCancelOptions {
 	discardPendingAgentMessage?: boolean;
 }
 export interface MailboxClaim {
+	/** Frozen at user admission; no locator, request, or permission evidence survives. */
+	canvasOrigin?: import("@shared/message-origin").CanvasMessageOrigin;
 	id: string;
 	narratorId: string;
 	token: string;

@@ -16,6 +16,7 @@ anchors:
   - server/services/agent-runtime/user-submission.ts
   - server/services/agent-runtime/runtime-queue-port.ts
   - server/services/agent-runtime/postgres-runtime-queue.ts
+  - server/services/agent-runtime/postgres-runtime-queue.test.ts
   - server/services/agent-runtime/read-options.ts
   - server/services/agent-message-delivery.ts
   - server/services/agent-message-origin.ts
@@ -24,6 +25,8 @@ anchors:
   - server/services/send-delivery-resolution.ts
   - shared/agent-inbox.ts
   - shared/buffer-queue-mode.ts
+  - frontend/components/narrator/interaction/QueuedMessageRow.tsx
+  - frontend/components/narrator/message/MessageEditorPanel.file-references.test.tsx
 keywords:
   - narrator_buffered_messages
   - MAILBOX_LIMITS
@@ -38,7 +41,7 @@ keywords:
   - 收件箱
   - 排队消息
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 ---
 # 收件箱与唤醒
 
@@ -51,6 +54,7 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
   - `full`：容量满；`publication_pending`：同接收方同类 outbox 仍有 pending 的通知。
   - `inbox.ts:enqueueInboxAgent` 把 `full` 与 `publication_pending` 统一抛成 `Target message queue is full`。
 - 去重键：Send 用 `["send", 源叙述者, 源工具调用, 尝试号, sourceKey, 接收方]`，尝试号须为正整数；通知用 `sourceKey`；用户输入用 `requestKey`（缺省随机），去重 7 天后过期（`mailbox-shared.ts:mailboxDedupeKey`）。
+- 画布消息也是 `user_input`，不等同于手输。仅在账号与源、目标会话同树写权限及工具回执通过事务复核后写 `metadataJson.canvasOrigin`（`origin: "canvas"`、`canvasId`、`sourceNarratorId`）。旧链接如已有对应发布，需再校验当前来源；没有发布的旧展示只保留来源会话，`canvasId` 为 null。`toBufferSummary` 只带 `originLabel: "canvas"`，使排队列表同时显示发送者与渠道，不广播来源坐标。`inboxClaim` 让立即和排队路径在 `persistClaimedUserInput` 时把这份来源转入 `originLabel`，邮箱释放载荷后从消息历史重放，不重新解析链接或追随更新的发布。
 - 定时输入仍是 `user_input`。只有调度服务能经内部派发入口提供任务 ID：排队时写 `metadataJson.executionIntent.scheduledTaskId`，SQLite 和 PostgreSQL 共用 `mailboxInputSourceKey` 将 `sourceKey` 写成 `scheduled-task:<任务 ID>`，与 `requestKey` 去重分开。已物化收件回执保留 `sourceKey` 供按输入消息精确重试，见[中断与恢复](../recovery.md)。
 - 定时输入必须启动新的逻辑运行（`mailboxInputRequiresFreshTurn`）；旧运行不得把队首的定时输入认领为本次 pass，释放所有权后再按收件箱准入唤醒。认领时 `sourceKey` 与执行意图中的任务 ID 必须一致；缺用户的定时输入按匿名处理，不借上次运行身份。
 - 定时运行遇到新人工 `turn` 或 `interrupt` 也留给独立运行（`mailboxStartsHumanTurn`）；`tool` 指导和异步提问答案仍可续跑原运行。计划更新恢复若认领到新人工输入，仅保留恢复准入和相关检查，不把旧定时运行的绑定带过去。

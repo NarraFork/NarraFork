@@ -3043,7 +3043,15 @@ narratorRoutes.post("/:id/messages", async (c) => {
 	if (replayedSubmission) return c.json({ buffered: true, ...replayedSubmission }, 202);
 	const submission =
 		clientSubmissionId && fingerprint
-			? { clientSubmissionId, fingerprint, attachments: submissionAttachments }
+			? {
+					clientSubmissionId,
+					// Bind replays to this action, not just the text. The locator is only
+					// a dedupe coordinate; attribution comes from the admission transaction.
+					fingerprint: canvasAdmission
+						? submissionFingerprint({ fingerprint, canvas: canvasAdmission.canvas })
+						: fingerprint,
+					attachments: submissionAttachments,
+				}
 			: undefined;
 	// Explicit mode wins over legacy booleans; omission retains existing callers.
 	const interrupt = queueMode ? queueMode === "interrupt" : requestedInterrupt;
@@ -3555,7 +3563,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			interrupt,
 			queueMode,
 			queueOnly: queueBehindCompaction,
-			executionIntent: modelOverride?.model ? { modelOverride } : undefined,
+			executionIntent: canvasAdmission
+				? { literal: true }
+				: modelOverride?.model
+					? { modelOverride }
+					: undefined,
 		});
 		uploadsAccepted = !result.buffered || !result.duplicate;
 

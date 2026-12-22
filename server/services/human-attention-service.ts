@@ -1,4 +1,4 @@
-import { type CanvasRef, isCanvasRef } from "@shared/canvas";
+import { isCanvasRef } from "@shared/canvas";
 import {
 	HUMAN_ATTENTION_CURSOR_MAX_CHARS,
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -502,27 +502,8 @@ async function questionItem(
 	const owner = await context.narrator(row.narratorId);
 	const form = row.origin === "input_request";
 	if (!owner || (form && !owner.canAct)) return null;
-	let canvas: CanvasRef | undefined;
-	if (form && (row.canvasId !== null || row.canvasToolCallId !== null)) {
-		const address = {
-			...(row.canvasId !== null ? { canvasId: row.canvasId } : {}),
-			narratorId: row.canvasNarratorId,
-			toolCallId: row.canvasToolCallId,
-			toolUseId: row.canvasToolUseId,
-		};
-		if (!isCanvasRef(address)) return null;
-		const source = await context.narrator(address.narratorId);
-		if (
-			!source?.canAct ||
-			source.row.deletedAt ||
-			source.row.status === "archived" ||
-			!sharesCanvasTree(owner.row, source.row)
-		)
-			return null;
-		canvas = address;
-	}
-	const blocking = isAsyncQuestionAwaited(row.id);
-	return {
+	const hasCanvas = form && (row.canvasId !== null || row.canvasToolCallId !== null);
+	const item: HumanAttentionItem = {
 		...baseItem(owner),
 		id: `question:${row.id}`,
 		kind: "async_question",
@@ -530,11 +511,39 @@ async function questionItem(
 		requestId: row.id,
 		toolCallId: row.toolCallId,
 		...(row.messageId ? { messageId: row.messageId } : {}),
-		...(canvas ? { canvas, assignmentVersion: row.assignmentVersion } : {}),
+		...(hasCanvas ? { assignmentVersion: row.assignmentVersion } : {}),
 		...(form ? { toolName: "GenUI", toolUseId: row.toolUseId } : { toolName: "AskUserQuestion" }),
 		createdAt: row.createdAt,
-		blocking,
+		blocking: isAsyncQuestionAwaited(row.id),
 		summary: row.header?.trim() ?? "",
+	};
+	if (!hasCanvas) return item;
+
+	const canvas = {
+		...(row.canvasId !== null ? { canvasId: row.canvasId } : {}),
+		narratorId: row.canvasNarratorId,
+		toolCallId: row.canvasToolCallId,
+		toolUseId: row.canvasToolUseId,
+	};
+	if (isCanvasRef(canvas)) {
+		const source = await context.narrator(canvas.narratorId);
+		if (
+			source?.canAct &&
+			!source.row.deletedAt &&
+			source.row.status !== "archived" &&
+			sharesCanvasTree(owner.row, source.row)
+		)
+			return { ...item, canvas };
+	}
+	// Losing access to the display does not retire the asker's open assignment. The
+	// header can be the display's title, and the source can itself be the asker's parent.
+	return {
+		...item,
+		canvasUnavailable: true,
+		canAct: false,
+		summary: "",
+		parentNarratorId: null,
+		rootNarratorId: null,
 	};
 }
 
@@ -684,8 +693,8 @@ export async function listHumanAttentionForPrincipal(
 			cursor = { v: 1, phase: "questions", narratorId: "", questionId: "" };
 		}
 		if (cursor.phase === "session_questions") {
-			// Unlike the global inbox this partition is actionable only. Check the one
-			// owner before paging, so even a continuation cannot expose read-only items.
+			// This partition requires drive rights on the asker, including on continuations.
+			// Access to a separate canvas is checked per item and may lapse independently.
 			if (!(await context.narrator(cursor.narratorId))?.canAct) return finish(false);
 			await checkSessionQuestionAnchor(cursor, principal, options.signal);
 		}

@@ -16,6 +16,7 @@ anchors:
   - server/services/gen-ui/
   - server/services/legacy-send-await.ts
   - shared/communication-tool.ts
+  - shared/gen-ui-canvas-runtime.ts
   - shared/gen-ui-files.ts
   - shared/gen-ui-kit.ts
   - shared/gen-ui-markup.ts
@@ -43,7 +44,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 242fff71d55c2ec891938d13069a694de7a16872
+verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 ---
 # 与人交互的工具
 
@@ -76,6 +77,9 @@ verified_at: 242fff71d55c2ec891938d13069a694de7a16872
 - `server/services/agent-communication.ts`：给子代理发消息的服务端实现（`resolveSubagentTargets` 解析 `id/ids/name/names` 与别名，`sendSubagentMessageDetailed` 投递并返回每个目标的送达结果）。可解析集合是仍可寻址的成员（`idle` / `working` / `waiting`）；已归档别名不是 Send 的目标。归档和取消归档只解析调用者自己的子代理：归档看可寻址成员，取消归档只看已归档成员，精确 id 优先，同名历史候选报错。选择器查询先按状态过滤再限行。取消归档后只给真正的团队成员重新登记别名，已占用的名字留给当前的活成员，并在同一笔写入里改掉它拥有的 agent 任务别名；主会话分叉不写子代理别名。TeamStatus 的 `file_changes` 能按精确 id 找到已归档成员，被复用的名字保持歧义，只在汇报团队里查；团队外的精确 id 与不存在的会话同一句回复，不带标题。`resolveContextBriefTarget` 解析 ContextBrief 的目标（异步只读简报，规则见[上下文与压缩](../../narrator/context.md)）：每个目标都过 `assertCommunicationReadAuthorized`，拆组后的子代理用 `parent`/`main` 也读不到原父会话，而 Send 的父级路径过 `assertCommunicationSendAuthorized`；不可读与不存在同一句回复。恰有一个持久别名等于选择器时，投递压过另一个成员的标题 slug。Send 自动放行和投递解析同一个目标。一次发送里精确 id 指向已归档成员时，只把这一位记为失败，其余目标仍送达；这一位不进入中断、恢复或换模型的整单预检，预检只覆盖仍会送达的目标。若投递时它已恢复为可寻址，而这些控制还在这次调用里，就按投递时的状态补做 steer 授权，没有授权就不写消息、也不中断或恢复。复用的名字仍只解析可寻址成员。父级选择器 `parent`、`main`、`@parent`、`@main`（不区分大小写、先于同级别名解析）在 `shared/communication-tool.ts`，同一文件的 `isCommunicationTool` 把 `Send` 与 `TeamStatus` 的 `send`/`broadcast` 动作认作「通信」，供送达回执与交接去重使用。`awaitAgentResultDetailed` / `waitForSubagentResult` 是已退役的入口，直接拒绝读取，不解析目标。会话间通过 `Send` 显式传递结果。
 - `server/services/legacy-send-await.ts`：已退役的 `Send({ await: true })`。Send 不再等待，对方用自己的 Send 回复，作为普通消息唤醒请求者；旧进程在计划内更新时可能留下 `send_await` 检查点，恢复只按检查点记录的结果收尾，不重新发送消息。
 - GenUI 共享约定（`shared/gen-ui-*.ts`）：UI 源文件是普通工作区文件，目录 `.narrafork/gen_ui`，入口 `App.tsx`（`gen-ui-files.ts`）；组件库 kit 在 `.narrafork/gen_ui/kit`，由 `kit.json` 声明、宿主生成入口与 Vite 配置并构建，浏览器只看到宿主签收过的 `dist/`（`gen-ui-kit.ts`，清单 ≤256KiB、组件 ≤200）；`render` 的标记是数据而非代码（`gen-ui-markup.ts`）；预览壳（`gen-ui-preview-shell.ts`）；公开转录与可移植导出里 GenUI 卡片是静态的，预览引用不授予对活资源的访问（`gen-ui-public.ts`）；权限闸用无依赖的动作表（`gen-ui-tool-policy.ts`）。
+
+- `gen-ui-canvas-runtime.ts` 中，`Form` 使用 `sendPrompt` 或 `fillPrompt` 时先计算合并后的文字长度，超过 2000 字符在表单内提示，不能截断后发送；结构化提交保留单字段与整体大小限制。标记卡片的普通文字与提交说明最多向宿主多传一个字符，以便宿主识别超限而不是发送前缀。
+- 画布开题事务成功后只向来源发送带永久 ID 的 `canvas_request_changed`，不带题目、答题人或请求号。来源暂不可访问时，仍被指派且能访问提问会话的用户保留 `canvasUnavailable` 待办，不下发来源坐标、摘要和可操作权限。
 
 ## 改它时
 - GenUI 内置预览复用宿主的 Mantine 10 主题与原生颜色变量，项目组件包的 `Setup` 独立；不要在预览里加旧版颜色解析器。动态深浅色、内嵌和独立窗口由 `components/gen-ui/` 下的浏览器测试覆盖。
