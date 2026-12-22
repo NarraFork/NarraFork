@@ -17,7 +17,7 @@ import {
 	ARTIFACT_MAX_BYTES,
 	ARTIFACT_MAX_PARTS,
 } from "@shared/artifacts";
-import { manifest, payload } from "../services/artifacts-payload";
+import { KIT_STORAGE_ID, manifest, payload, restoreKit } from "../services/artifacts-payload";
 import { prefixSnapshotStorePath } from "./prefix-snapshot-store";
 import {
 	type ArtifactValidation,
@@ -510,6 +510,54 @@ function validateArtifactArchive(src: Database, approved: Database): ArtifactVal
 	return report;
 }
 
+/** Keep the portable format self-contained and backwards compatible. This runs
+ * exclusively in the snapshot subprocess, within the same source read transaction. */
+function inlineArtifactKits(out: Database) {
+	const read = out.query<{ part: number; data: string }, [string, string, number]>(
+		`SELECT part,data FROM src.artifact_chunks WHERE artifact_id=? AND revision=? AND kind='content' ORDER BY part LIMIT ?`,
+	);
+	const bytesFor = (id: string, revision: string) => {
+		const parts: Buffer[] = [];
+		let total = 0;
+		for (const part of read.iterate(id, revision, ARTIFACT_MAX_PARTS + 1)) {
+			if (part.part !== parts.length || part.data.length > (ARTIFACT_CHUNK_BYTES * 4) / 3)
+				throw new Error("Invalid private artifact chunk");
+			const bytes = Buffer.from(part.data, "base64");
+			total += bytes.length;
+			if (total > ARTIFACT_MAX_BYTES.content)
+				throw new Error("Private artifact exceeds snapshot limit");
+			parts.push(bytes);
+		}
+		return Buffer.concat(parts, total);
+	};
+	const insert = out.prepare(
+		"INSERT INTO main.artifact_chunks (artifact_id,revision,kind,part,data,created_at) VALUES (?,?,'content',?,?,?)",
+	);
+	for (const row of out
+		.query<{ id: string; revision: string; kit_hash: string; updated_at: string }, []>(
+			"SELECT id,revision,kit_hash,updated_at FROM src.artifacts WHERE kit_hash IS NOT NULL",
+		)
+		.iterate()) {
+		const raw = JSON.parse(
+			new TextDecoder("utf-8", { fatal: true }).decode(bytesFor(row.id, row.revision)),
+		);
+		const content = payload.parse(restoreKit(raw, bytesFor(KIT_STORAGE_ID, row.kit_hash)));
+		const bytes = Buffer.from(JSON.stringify(content));
+		if (bytes.length > ARTIFACT_MAX_BYTES.content)
+			throw new Error("Private artifact exceeds snapshot limit");
+		for (let offset = 0; offset < bytes.length; offset += ARTIFACT_CHUNK_BYTES) {
+			insert.run(
+				row.id,
+				row.revision,
+				offset / ARTIFACT_CHUNK_BYTES,
+				bytes.subarray(offset, offset + ARTIFACT_CHUNK_BYTES).toString("base64"),
+				row.updated_at,
+			);
+		}
+	}
+	out.run("UPDATE main.artifacts SET kit_hash=NULL WHERE kit_hash IS NOT NULL");
+}
+
 function build(): SnapshotBuildResult {
 	const source = process.env[DB_SNAPSHOT_SOURCE_ENV]?.trim();
 	const output = process.env[DB_SNAPSHOT_OUTPUT_ENV]?.trim();
@@ -563,8 +611,14 @@ function build(): SnapshotBuildResult {
 						)
 					) {
 						// Incomplete publications and older revisions pinned by local shares stay local.
+						const withKits = out
+							.query<{ name: string }, []>("PRAGMA src.table_info(artifacts)")
+							.all()
+							.some((column) => column.name === "kit_hash");
 						out.run(`INSERT INTO main.artifact_chunks SELECT c.* FROM src.artifact_chunks c
-							JOIN src.artifacts a ON a.id = c.artifact_id AND a.revision = c.revision`);
+							JOIN src.artifacts a ON a.id = c.artifact_id AND a.revision = c.revision
+							${withKits ? "WHERE a.kit_hash IS NULL OR c.kind <> 'content'" : ""}`);
+						if (withKits) inlineArtifactKits(out);
 						continue;
 					}
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);

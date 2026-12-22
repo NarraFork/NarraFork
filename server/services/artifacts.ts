@@ -1,10 +1,8 @@
 import { activeDatabaseBackend, db } from "@server/db";
 import { artifactChunks, artifacts, narratorQuestions } from "@server/db/schema";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
-import { AsyncMutex } from "@server/lib/async-mutex";
 import { withDbRetry } from "@server/lib/db-resilience";
 import { AppError } from "@server/lib/errors";
-import { hotSafe } from "@server/lib/hot-safe";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
 import {
@@ -19,10 +17,12 @@ import { GEN_UI_DIRECTORY, type GenUiFileReference, type GenUiPreview } from "@s
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import { classifySharePreview } from "@shared/share-preview";
 import { and, eq, or, sql } from "drizzle-orm";
+import { artifactPublications } from "./artifacts-admission";
 import { assertArtifactHandoff } from "./artifacts-handoff";
 import {
 	accessArtifact,
 	busy,
+	finishStaging,
 	principalFor,
 	projectArtifact,
 	type Publication,
@@ -40,6 +40,7 @@ import {
 import { checkedIdentity, workspaceRoot } from "./gen-ui/files";
 import { kitService } from "./gen-ui/kit-service";
 import { buildGenUiPreview, getPreviewSources } from "./gen-ui/preview";
+import { isArtifactStorageError } from "./gen-ui/publication-error";
 import type { NarratorPrincipal } from "./narrator-acl";
 
 export { listArtifacts } from "./artifacts-store";
@@ -48,7 +49,7 @@ export { createArtifactHandoff, readArtifactHandoff } from "./artifacts-handoff"
 type Author = { userId: string; narratorId: string; signal?: AbortSignal };
 type Origin = Author & ArtifactPatch;
 type Source = ReturnType<typeof sourceFor>;
-type Enrollment = Origin & { artifactId?: string; handoffId?: string };
+type Enrollment = Origin & { artifactId?: string; handoffId?: string; assertCurrent?: () => void };
 type CanvasInput = Enrollment &
 	CanvasRef &
 	({ source: string } | { reference: GenUiFileReference });
@@ -192,8 +193,20 @@ async function deliver({
 	sourceHash,
 }: Delivery) {
 	const id = previous?.id ?? generateId();
-	const commit = (revision: string) => {
+	const assertCurrent = () => {
+		try {
+			input.assertCurrent?.();
+		} catch {
+			throw new AppError(
+				"Canvas authorization changed; retry the operation",
+				403,
+				"ARTIFACT_PERMISSION_CHANGED",
+			);
+		}
+	};
+	const commit = (revision: string, kitHash: string | null) => {
 		signal.throwIfAborted();
+		assertCurrent();
 		const actor = principalFor(input.userId);
 		const live = sourceFor(input.narratorId, actor);
 		if (
@@ -211,7 +224,7 @@ async function deliver({
 		)
 			throw changed();
 		const now = new Date().toISOString();
-		const version = { revision, sourceHash: sourceHash ?? null, updatedAt: now, format };
+		const version = { revision, kitHash, sourceHash: sourceHash ?? null, updatedAt: now, format };
 		const origin = {
 			resourceKey: key,
 			rootId: source.rootId,
@@ -254,13 +267,18 @@ async function deliver({
 	try {
 		const result = await withDbRetry(
 			async () => {
-				const revision = snapshot ? await stageSnapshot(id, snapshot, signal) : previous!.revision;
+				assertCurrent();
+				const { revision, kitHash } = snapshot
+					? await stageSnapshot(id, snapshot, signal, `user:${input.userId}`)
+					: previous!;
 				try {
-					return db.transaction(() => commit(revision));
+					return db.transaction(() => commit(revision, kitHash));
 				} catch (error) {
 					// A failed pointer swap owns only this attempt's newly staged chunks.
 					if (snapshot) releaseSnapshot({ artifactId: id, revision });
 					throw error;
+				} finally {
+					if (snapshot) finishStaging(revision);
 				}
 			},
 			{ label: "artifact.publish", signal, maxAttempts: 3 },
@@ -283,44 +301,17 @@ async function deliver({
 	}
 }
 
-let active = 0;
-async function bounded<T>(
-	signal: AbortSignal | undefined,
-	work: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-	if (active >= 4) throw busy();
-	active++;
-	try {
-		const timeout = AbortSignal.timeout(30_000);
-		const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
-		deadline.throwIfAborted();
-		return await work(deadline);
-	} finally {
-		active--;
-	}
-}
-
-/** Serialize before reading files, not after compiling. A late old build can never
- * overwrite a newer one. Waiters neither consume compiler slots nor bypass a failed job. */
-const canvasQueue = hotSafe("narrafork.canvas-publish.v1", () => ({
-	lock: new AsyncMutex(),
-	count: 0,
-}));
-async function orderedCanvas<T>(
-	key: string,
+/** Serialize before reading files, not after compiling. Pending readers do not
+ * consume build slots and the same deadline covers both waiting and actual work. */
+function publishFor<T>(
+	userId: string,
+	key: string | undefined,
 	request: AbortSignal | undefined,
 	work: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-	request?.throwIfAborted();
-	if (canvasQueue.count >= 32) throw busy();
 	const timeout = AbortSignal.timeout(30_000);
 	const signal = request ? AbortSignal.any([request, timeout]) : timeout;
-	canvasQueue.count++;
-	try {
-		return await canvasQueue.lock.acquire(key, () => bounded(signal, work));
-	} finally {
-		canvasQueue.count--;
-	}
+	return artifactPublications.run(`user:${userId}`, signal, () => work(signal), key);
 }
 async function appBody(
 	input: Author,
@@ -358,7 +349,7 @@ export async function recordCanvasArtifact(
 	const key = ref
 		? canvasResourceKey(source.rootId, ref)
 		: markupResourceKey(source.rootId, narratorId, toolCallId);
-	return orderedCanvas(key, input.signal, async (signal) => {
+	return publishFor(userId, key, input.signal, async (signal) => {
 		const previous = targetFor(input, key, "canvas", Boolean(ref));
 		// A pre-ID decision can point to an even earlier show. Only legacy rows need
 		// the worker lookup; newly created requests are checked by id in commit().
@@ -430,7 +421,7 @@ export async function refreshCanvasArtifact({
 		const clear = () => {
 			if (pendingPreviews.get(group)?.controller === controller) pendingPreviews.delete(group);
 		};
-		const result = orderedCanvas(key, controller.signal, async (signal) => {
+		const result = publishFor(userId, key, controller.signal, async (signal) => {
 			clear();
 			const previous = resolveCanvasArtifact(source, reference);
 			// An old receipt is not permission to republish a moved or replaced resource.
@@ -445,17 +436,31 @@ export async function refreshCanvasArtifact({
 					throw changed();
 			} else if (previous) {
 				const input = { narratorId, userId };
-				await deliver({
-					input,
-					source,
-					signal,
-					key,
-					previous,
-					format: "canvas",
-					defaultTitle: previous.title,
-					sourceHash: preview.sourceHash,
-					body: () => appBody(input, preview, signal),
-				});
+				try {
+					await deliver({
+						input,
+						source,
+						signal,
+						key,
+						previous,
+						format: "canvas",
+						defaultTitle: previous.title,
+						sourceHash: preview.sourceHash,
+						body: () => appBody(input, preview, signal),
+					});
+				} catch (error) {
+					signal.throwIfAborted();
+					if (!isArtifactStorageError(error)) throw error;
+					// A live view is usable even if snapshot storage is busy. Do not
+					// advertise success or allow a 304 to hide the pending publication.
+					const latest = sourceFor(narratorId, principalFor(userId));
+					if (
+						latest.revision !== source.revision ||
+						resolveCanvasArtifact(latest, reference)?.revision !== previous.revision
+					)
+						throw changed();
+					return { ...preview, canvasId: previous.id, publicationPending: true };
+				}
 			}
 			// Attach after compilation: the source cache can serve different private resources.
 			return previous ? { ...preview, canvasId: previous.id } : preview;
@@ -493,7 +498,7 @@ export function filePresentation(name: string): { format: ArtifactFormat; mime: 
 	return { format: "other", mime };
 }
 export async function addFileArtifact(input: Enrollment & AddFileArtifact): Promise<Artifact> {
-	return bounded(input.signal, async (signal) => {
+	return publishFor(input.userId, undefined, input.signal, async (signal) => {
 		const { narratorId, userId } = input;
 		const source = sourceFor(narratorId, principalFor(userId));
 		const { workspaceContextService } = await import("./workspace-context-service");
