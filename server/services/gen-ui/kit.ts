@@ -157,6 +157,35 @@ function viteRoot(backend: ExecutionBackend, location: KitLocation, root: string
 	return resolved;
 }
 
+/** Check before asking for approval, and again against the files read for the build. */
+function validateKitPaths(
+	backend: ExecutionBackend,
+	location: KitLocation,
+	manifest: GenUiKitManifest,
+): string {
+	const projectRoot = viteRoot(backend, location, manifest.root);
+	// Files named by path are files the bundle will contain; they have to be the
+	// workspace's own. Package names and import aliases are resolved by the project's
+	// Vite and are its business: the build the user approved runs that project's code.
+	for (const specifier of [
+		manifest.setup,
+		...manifest.styles,
+		...manifest.components.map((component) => component.from),
+	]) {
+		if (!specifier) continue;
+		// kit.json is portable. A backslash is a separator even where the host's
+		// path API treats it as an ordinary character, and a drive prefix is never
+		// a file inside this workspace.
+		const portable = specifier.replaceAll("\\", "/");
+		if (!/^(?:\.{1,2}\/|[A-Za-z]:\/)/.test(portable)) continue;
+		const outside = `kit.json imports "${specifier.slice(0, 200)}", which is outside the workspace`;
+		if (/^[A-Za-z]:\//.test(portable)) throw uiError(outside, 403);
+		const target = backend.paths.resolve(location.kitDir, portable);
+		if (!backend.paths.contains(location.root, target)) throw uiError(outside, 403);
+	}
+	return projectRoot;
+}
+
 /**
  * Identity of everything the bundle is built FROM that the host can observe cheaply:
  * the manifest, the setup wrapper, and the dependency set. Edits inside the component
@@ -355,7 +384,7 @@ export async function readKit(
 	let manifest: GenUiKitManifest;
 	try {
 		manifest = parseGenUiKitManifest(JSON.parse(new TextDecoder().decode(manifestBytes)));
-		viteRoot(backend, location, manifest.root);
+		validateKitPaths(backend, location, manifest);
 	} catch (error) {
 		return {
 			location,
@@ -585,26 +614,7 @@ async function buildKitLocked(
 	} catch (error) {
 		throw uiError(error instanceof Error ? error.message : "kit.json is invalid", 422);
 	}
-	const projectRoot = viteRoot(backend, location, manifest.root);
-	// Files named by path are files the bundle will contain; they have to be the
-	// workspace's own. Package names and import aliases are resolved by the project's
-	// Vite and are its business: the build the user approved runs that project's code.
-	for (const specifier of [
-		manifest.setup,
-		...manifest.styles,
-		...manifest.components.map((component) => component.from),
-	]) {
-		if (!specifier) continue;
-		// kit.json is portable. A backslash is a separator even where the host's
-		// path API treats it as an ordinary character, and a drive prefix is never
-		// a file inside this workspace.
-		const portable = specifier.replaceAll("\\", "/");
-		if (!/^(?:\.{1,2}\/|[A-Za-z]:\/)/.test(portable)) continue;
-		const outside = `kit.json imports "${specifier.slice(0, 200)}", which is outside the workspace`;
-		if (/^[A-Za-z]:\//.test(portable)) throw uiError(outside, 403);
-		const target = backend.paths.resolve(location.kitDir, portable);
-		if (!backend.paths.contains(location.root, target)) throw uiError(outside, 403);
-	}
+	const projectRoot = validateKitPaths(backend, location, manifest);
 	const previous = await readSignedMeta(backend, location, authorize, signal, boundWorkspace);
 	const print = await fingerprint(backend, location, manifest, manifestBytes, authorize, signal);
 	const generation = (previous?.generation ?? 0) + 1;

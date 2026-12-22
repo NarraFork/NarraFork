@@ -18,6 +18,7 @@ import { isCanvasId } from "../canvas";
 import {
 	GEN_UI_CARD_HEADER,
 	GEN_UI_ENTRY,
+	GEN_UI_KIT_CARD_HEIGHT,
 	GEN_UI_NOTICE_ROW,
 	type GenUiFileReference,
 	readGenUiFileReference,
@@ -1026,8 +1027,9 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	// Only host-owned metadata is a file reference; never promote tool input or output text.
 	const uiRef = toolName === "GenUI" ? metadata?.genUi : null;
 	const uiFile = readGenUiFileReference(uiRef);
-	const uiKit =
-		toolName === "GenUI" ? (readGenUiKitNotice(metadata?.genUiKit) ?? undefined) : undefined;
+	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
+	// Older previews and kit_status receipts could carry an unsolicited build prompt.
+	const uiKit = uiInput?.action === "kit_build" ? readGenUiKitNotice(metadata?.genUiKit) : null;
 	const uiInlineMetadata = toolName === "GenUI" ? asObject(metadata?.genUiInline) : undefined;
 	const uiDrawnWith = uiInlineMetadata?.kit;
 	const canvasId =
@@ -1052,7 +1054,6 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 			: {}),
 	};
 	const uiShow = toolName === "GenUI" ? readGenUiShow(metadata?.genUiShow) : null;
-	const uiInput = toolName === "GenUI" ? asObject(fields) : undefined;
 	// A call that failed, was refused or was stopped drew nothing the reader should take
 	// for an answer: its status and error text are the body instead.
 	const uiMark = toolName === "GenUI" ? resolveToolRowStatusMark(status) : null;
@@ -1149,17 +1150,14 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 						// Select the visible copy, not an origin PK retained in immutable tool output.
 						// The server checks both visibility and the copy's trusted provenance column.
 						file: visibleFile,
-						...(uiShow && uiFile
+						...(uiFile
 							? {
-									appShownAt: uiShow.shownAt,
-									display: uiShow.display,
+									...(uiShow ? { appShownAt: uiShow.shownAt, display: uiShow.display } : {}),
 									contentPx:
-										uiShow.display === "inline"
+										uiShow?.display === "inline"
 											? GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)]
 											: GEN_UI_CARD_HEADER +
-												(uiKit?.request || metadata?.fileChangeHistoryUnavailable === true
-													? GEN_UI_NOTICE_ROW
-													: 0),
+												(metadata?.fileChangeHistoryUnavailable === true ? GEN_UI_NOTICE_ROW : 0),
 								}
 							: {}),
 						...(metadata?.fileChangeHistoryUnavailable === true
@@ -1171,7 +1169,12 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 					})
 				: // A kit build the user must confirm is something to act on, not text to read.
 					uiKit?.request && !uiUnusable
-					? single("gen-ui", { kind: "gen-ui", file: null, ...uiKitFields })
+					? single("gen-ui", {
+							kind: "gen-ui",
+							file: null,
+							contentPx: GEN_UI_KIT_CARD_HEIGHT,
+							...uiKitFields,
+						})
 					: null;
 	const base = withErrorSection(
 		toolName === "ImageGen"

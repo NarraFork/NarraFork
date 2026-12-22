@@ -16,16 +16,11 @@ import { withFileWrite } from "@server/services/file-write-queue";
 import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
-import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import { GEN_UI_KIT_GUIDANCE, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
-import {
-	executeKitAction,
-	FILE_APP_GUIDANCE,
-	kitNoticeFor,
-	type KitToolEnvironment,
-} from "./kit-runtime";
+import { executeKitAction, FILE_APP_GUIDANCE, type KitToolEnvironment } from "./kit-runtime";
 import { isArtifactStorageError } from "./publication-error";
 
 const TEMPLATE = `import { useState } from "react";
@@ -460,9 +455,6 @@ export async function executeGenUiTool(
 		}
 	}
 	if (appPath) await check();
-	// Which kit the preview will compile against, and whether the user is being asked
-	// to build one. Advisory: a kit problem must never fail a file preview.
-	const kitNotice = await kitNoticeFor(kitEnvironment);
 	const reference: GenUiFileReference = {
 		version: 1,
 		toolUseId,
@@ -495,7 +487,7 @@ export async function executeGenUiTool(
 	const answer = outcome ? describeGenUiFormOutcome(outcome) : undefined;
 	let output: string;
 	if (input.action === "create") {
-		output = `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it. ${FILE_APP_GUIDANCE}`;
+		output = `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it. ${FILE_APP_GUIDANCE} ${GEN_UI_KIT_GUIDANCE}`;
 	} else {
 		if (answer) output = answer.output;
 		else {
@@ -531,7 +523,6 @@ export async function executeGenUiTool(
 						}
 					: {}),
 				...(outcome ? { genUiForm: { version: 1, status: outcome.status } } : {}),
-				...(kitNotice ? { genUiKit: kitNotice } : {}),
 			},
 		},
 		ctx.locale,

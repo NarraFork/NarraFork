@@ -9,7 +9,12 @@ import { parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
-import { GEN_UI_ACTIONS, GEN_UI_TOOL_NAME, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	GEN_UI_ACTIONS,
+	GEN_UI_KIT_GUIDANCE,
+	GEN_UI_TOOL_NAME,
+	isGenUiReadAction,
+} from "@shared/gen-ui-tool-policy";
 import { QUESTION_CONTEXT_MAX_BYTES } from "@shared/question-protocol";
 import { z } from "zod/v4";
 import { targetPathSemantics } from "../execution/path-semantics";
@@ -200,6 +205,7 @@ export type GenUiInput =
 export const genUiTool: ToolDefinition = {
 	name: GEN_UI_TOOL_NAME,
 	description: `Create and show canvases. Call this feature Canvas (画布) when speaking to users.
+${GEN_UI_KIT_GUIDANCE}
 
 For a prototype, interactive report or custom decision UI: create({prefix}) once, edit App.tsx, then show({path,title,display?,usage?}). Default display is "panel". Use "link" to offer it without opening and "inline" only for quick, one-off views. Reuse and edit the same files to update an open canvas. Share the returned Markdown link; append &target=<sessionId> to its URL to direct ordinary messages to a related parent/child session, never answers.
 

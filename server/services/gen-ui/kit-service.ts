@@ -77,7 +77,7 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 		async overview(narratorId: string, userId: string, signal: AbortSignal): Promise<KitOverview> {
 			const { workspace, backend, authorize } = await open(narratorId, userId);
 			const { status } = await readKit(backend, workspace, authorize, bounded(signal));
-			return { status, request: getKitRequest(narratorId, workspaceKey(workspace)) };
+			return { status, request: getKitRequest(narratorId, workspaceKey(workspace), "reader") };
 		},
 		async bundle(narratorId: string, userId: string, signal: AbortSignal): Promise<GenUiKitBundle> {
 			const { workspace, backend, authorize } = await open(narratorId, userId);
@@ -85,12 +85,9 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 		},
 		/** The user's confirmation: the one thing that lets `kit_build` run. */
 		async approve(narratorId: string, userId: string, requestId: string): Promise<KitOverview> {
-			const approved = approveKitRequest(narratorId, requestId);
-			if (!approved) throw uiError("This kit request is no longer open", 404);
-			// Only the transition notifies: a double click must not queue two builds.
-			if (approved.newlyApproved) {
-				const update = approved.request.kind === "update";
-				await deps.notifyApproved(
+			const approved = approveKitRequest(narratorId, requestId, (request) => {
+				const update = request.kind === "update";
+				return deps.notifyApproved(
 					narratorId,
 					userId,
 					[
@@ -103,7 +100,9 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 						"3. If the build fails, fix the manifest or setup file and build again; this approval stays valid until a build succeeds.",
 					].join("\n"),
 				);
-			}
+			});
+			if (!approved) throw uiError("This kit request is no longer open", 404);
+			await approved.notification;
 			return {
 				status: (await this.overview(narratorId, userId, AbortSignal.timeout(20_000))).status,
 				request: approved.request,

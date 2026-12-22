@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import {
+	GEN_UI_CARD_HEADER,
+	GEN_UI_KIT_CARD_HEIGHT,
+	GEN_UI_NOTICE_ROW,
+} from "@shared/gen-ui-files";
 import { classifyToolDetail } from "@shared/pretext-layout/tool-detail";
 import { measureToolBody } from "../narrator/vlist/measure/measure-tool-call";
 import { installCanvasStub } from "../narrator/vlist/measure/test-canvas-stub";
@@ -15,7 +20,10 @@ describe("GenUI file preview classification", () => {
 				status: "completed",
 				inputJson: { action, prefix: "demo", path: "App.tsx" },
 				outputJson: "Done",
-				metadata: { genUi: { ...fileReference, narratorId: "forged" } },
+				metadata: {
+					genUi: { ...fileReference, narratorId: "forged" },
+					genUiKit: { state: "builtin", request: { id: "old", kind: "build", state: "pending" } },
+				},
 			});
 			expect(result?.sections).toHaveLength(1);
 			const body = result?.sections[0].body;
@@ -23,9 +31,10 @@ describe("GenUI file preview classification", () => {
 				kind: "gen-ui",
 				file: fileReference,
 				stateKey: fileReference.toolUseId,
+				contentPx: GEN_UI_CARD_HEADER,
 			});
 			if (!body) throw new Error("Missing card");
-			expect(measureToolBody(body, 360).height).toBe(88);
+			expect(measureToolBody(body, 360).height).toBe(28);
 		});
 	}
 	test("only a trusted result can promote a display into a stable canvas", () => {
@@ -67,6 +76,7 @@ describe("GenUI file preview classification", () => {
 			kind: "gen-ui",
 			file: { ...fileReference, toolCallId: "visible-copy" },
 			stateKey: fileReference.toolUseId,
+			contentPx: GEN_UI_CARD_HEADER,
 		});
 		expect(fileReference.toolCallId).toBe("call/1");
 	});
@@ -75,12 +85,35 @@ describe("GenUI file preview classification", () => {
 			toolName: "GenUI",
 			toolUseId: fileReference.toolUseId,
 			category: "generic",
-			metadata: { genUi: fileReference, fileChangeHistoryUnavailable: true },
+			metadata: {
+				genUi: fileReference,
+				fileChangeHistoryUnavailable: true,
+				genUiKit: { state: "builtin", request: { id: "old", kind: "build", state: "pending" } },
+			},
 		});
 		expect(result?.sections[0].body).toMatchObject({
 			kind: "gen-ui",
 			historyUnavailable: true,
+			contentPx: GEN_UI_CARD_HEADER + GEN_UI_NOTICE_ROW,
 		});
+	});
+	test("only an explicit build gets room for a multiline authorization prompt", () => {
+		const request = { id: "request", kind: "build", state: "pending" };
+		const body = (action: string) =>
+			classifyToolDetail({
+				toolName: "GenUI",
+				toolUseId: "kit-call",
+				category: "generic",
+				status: "success",
+				inputJson: { action },
+				outputJson: "Kit status",
+				metadata: { genUiKit: { state: "unbuilt", request } },
+			})?.sections[0]?.body;
+		expect(body("kit_status")?.kind).not.toBe("gen-ui");
+		const confirmation = body("kit_build");
+		if (!confirmation) throw new Error("Missing build confirmation");
+		expect(confirmation).toMatchObject({ kind: "gen-ui", kit: { request } });
+		expect(measureToolBody(confirmation, 280).height).toBe(GEN_UI_KIT_CARD_HEIGHT);
 	});
 	test("an inline preview can reopen the exact visible row, not just a reused provider id", () => {
 		const body = classifyToolDetail({
@@ -198,7 +231,7 @@ describe("GenUI file preview classification", () => {
 			metadata: { genUi: fileReference },
 		})?.sections[0].body;
 		expect(created).not.toHaveProperty("appShownAt");
-		expect(created).not.toHaveProperty("contentPx");
+		expect(created).toHaveProperty("contentPx", GEN_UI_CARD_HEADER);
 	});
 	for (const display of ["link", "panel", "inline"] as const) {
 		test(`host show(${display}) overrides untrusted input and reserves the actual row height`, () => {
@@ -210,7 +243,12 @@ describe("GenUI file preview classification", () => {
 				category: "generic",
 				status: "success",
 				inputJson: { action: "show", path: "demo", display: "inline" },
-				metadata: { genUi: fileReference, genUiShow: { version: 1, shownAt, display, size: "lg" } },
+				metadata: {
+					genUi: fileReference,
+					genUiShow: { version: 1, shownAt, display, size: "lg" },
+					// Old results carried a passive prompt. It must not reserve a blank row.
+					genUiKit: { state: "stale", request: { id: "old", kind: "update", state: "pending" } },
+				},
 			})?.sections[0].body;
 			expect(body).toMatchObject({
 				kind: "gen-ui",
@@ -219,6 +257,7 @@ describe("GenUI file preview classification", () => {
 				file: { toolCallId: "visible-copy" },
 			});
 			if (!body) throw new Error("Missing show receipt");
+			expect(body).not.toHaveProperty("kit");
 			expect(measureToolBody(body, 360).height).toBe(display === "inline" ? 580 : 28);
 		});
 	}

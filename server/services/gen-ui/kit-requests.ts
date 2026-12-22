@@ -15,8 +15,8 @@ import type { GenUiKitRequest } from "@shared/gen-ui-kit";
 interface Entry extends GenUiKitRequest {
 	workspaceKey: string;
 	expires: number;
-	/** The user declined; do not ask again for this workspace until it expires. */
-	dismissed?: boolean;
+	/** Concurrent confirmations share delivery, not the caller's authorized overview. */
+	notification?: Promise<void>;
 }
 
 const TTL_MS = 24 * 60 * 60_000;
@@ -47,43 +47,28 @@ function expose(entry: Entry): GenUiKitRequest {
 }
 
 /** The request the user can still act on, or that the agent may now fulfil. */
-export function getKitRequest(narratorId: string, workspaceKey: string): GenUiKitRequest | null {
-	const entry = live(narratorId, workspaceKey);
-	return entry && !entry.dismissed ? expose(entry) : null;
-}
-
-/**
- * Passive suggestion (a render noticed the kit is missing or out of date): ask the user
- * ONCE. Returns the request only on the call that created it, so one prompt appears in
- * the conversation instead of one under every piece of UI drawn while it is unanswered.
- * A workspace the user declined is not asked again.
- */
-export function suggestKitBuild(
+export function getKitRequest(
 	narratorId: string,
 	workspaceKey: string,
-	kind: GenUiKitRequest["kind"],
-	reason: string,
+	view: "agent" | "reader" = "agent",
 ): GenUiKitRequest | null {
-	return live(narratorId, workspaceKey)
-		? null
-		: requestKitBuild(narratorId, workspaceKey, kind, reason);
+	const entry = live(narratorId, workspaceKey);
+	if (!entry) return null;
+	const request = expose(entry);
+	// Reopening the card during delivery must not hide retry if delivery later fails.
+	if (view === "reader" && entry.notification) request.state = "pending";
+	return request;
 }
 
-/**
- * Explicit request (the agent called `kit_build`, typically because the user asked for
- * it in chat). Returns the open request, creating one if needed; `explicit` re-opens a
- * request the user had declined.
- */
+/** Only kit_build requests approval. Reuse an open request until dismissed or spent. */
 export function requestKitBuild(
 	narratorId: string,
 	workspaceKey: string,
 	kind: GenUiKitRequest["kind"],
 	reason: string,
-	explicit = false,
-): GenUiKitRequest | null {
+): GenUiKitRequest {
 	const existing = live(narratorId, workspaceKey);
-	if (existing && !existing.dismissed) return expose(existing);
-	if (existing?.dismissed && !explicit) return null;
+	if (existing) return expose(existing);
 	const entry: Entry = {
 		id: generateShortId(12),
 		kind,
@@ -94,7 +79,6 @@ export function requestKitBuild(
 		expires: Date.now() + TTL_MS,
 	};
 	const key = keyFor(narratorId, workspaceKey);
-	entries.delete(key);
 	entries.set(key, entry);
 	if (entries.size > MAX_ENTRIES) {
 		const oldest = entries.keys().next().value;
@@ -107,7 +91,7 @@ function byId(narratorId: string, requestId: string): Entry | undefined {
 	for (const [key, entry] of entries) {
 		// The id alone is not authority: it must belong to this narrator's request.
 		if (entry.id !== requestId || JSON.parse(key)[0] !== narratorId) continue;
-		return entry.expires > Date.now() && !entry.dismissed ? entry : undefined;
+		return entry.expires > Date.now() ? entry : undefined;
 	}
 	return undefined;
 }
@@ -116,25 +100,45 @@ function byId(narratorId: string, requestId: string): Entry | undefined {
 export function approveKitRequest(
 	narratorId: string,
 	requestId: string,
-): { request: GenUiKitRequest; newlyApproved: boolean } | null {
+	notify?: (request: GenUiKitRequest) => Promise<void>,
+): { request: GenUiKitRequest; newlyApproved: boolean; notification?: Promise<void> } | null {
 	const entry = byId(narratorId, requestId);
 	if (!entry) return null;
-	const newlyApproved = entry.state === "pending";
+	if (entry.state === "approved") {
+		return { request: expose(entry), newlyApproved: false, notification: entry.notification };
+	}
+	const expires = entry.expires;
+	// An agent woken by the notification must already be allowed to build.
 	entry.state = "approved";
 	entry.expires = Date.now() + TTL_MS;
-	return { request: expose(entry), newlyApproved };
+	const request = expose(entry);
+	if (notify) {
+		entry.notification = Promise.resolve().then(async () => {
+			try {
+				await notify(request);
+			} catch (error) {
+				// Restore only this entry, never reinsert a spent or replaced request.
+				entry.state = "pending";
+				entry.expires = expires;
+				throw error;
+			} finally {
+				delete entry.notification;
+			}
+		});
+	}
+	return { request, newlyApproved: true, notification: entry.notification };
 }
 
 export function dismissKitRequest(narratorId: string, requestId: string): boolean {
 	const entry = byId(narratorId, requestId);
 	if (!entry || entry.state !== "pending") return false;
-	entry.dismissed = true;
+	entries.delete(keyFor(narratorId, entry.workspaceKey));
 	return true;
 }
 
 export function hasKitApproval(narratorId: string, workspaceKey: string): boolean {
 	const entry = live(narratorId, workspaceKey);
-	return entry?.state === "approved" && !entry.dismissed;
+	return entry?.state === "approved";
 }
 
 /** A successful build spends the approval; the next build needs a new confirmation. */

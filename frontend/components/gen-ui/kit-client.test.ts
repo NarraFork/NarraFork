@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { setToken } from "@frontend/lib/api/client";
+import type { GenUiKitRequest } from "@shared/gen-ui-kit";
 import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +10,7 @@ import {
 	approveKitRequest,
 	forgetKitOverview,
 	loadKitOverview,
+	loadKitRequest,
 	loadUiRuntime,
 	resetUiRuntimeCachesForTest,
 } from "./kit-client";
@@ -441,6 +443,60 @@ describe("which runtime a card renders with", () => {
 });
 
 describe("kit overview", () => {
+	test("a new kit_build rechecks a cached preview, batching cards and matching only the live ID", async () => {
+		expect((await loadKitOverview("n1", signal())).request).toBeNull();
+		const request: GenUiKitRequest = {
+			id: "new",
+			kind: "build",
+			state: "pending",
+			reason: "unbuilt",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		server.overview = () =>
+			Response.json({ status: { state: "unbuilt", components: [] }, request });
+		const read = (id: string) => loadKitRequest("n1", id, signal());
+		const old = Array.from({ length: 20 }, (_, i) => read(`old-${i}`));
+		expect(await Promise.all([read("new"), read("new")])).toEqual([request, request]);
+		expect(await Promise.all(old)).toEqual(Array(20).fill(null));
+		expect(await read("new")).toEqual(request);
+		expect(await read("old-3")).toBeNull();
+		expect((await loadKitOverview("n1", signal())).request).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(2);
+		request.id = "next";
+		expect(await read("next")).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(3);
+	});
+
+	test("a slow preview lookup cannot hide a new request or overwrite its result", async () => {
+		const gate = Promise.withResolvers<Response>();
+		server.overview = () => gate.promise;
+		const preview = loadKitOverview("n1", signal());
+		const request: GenUiKitRequest = {
+			id: "fresh",
+			kind: "update",
+			state: "approved",
+			reason: "stale",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		server.overview = () => Response.json({ status: { state: "stale", components: [] }, request });
+		expect(await loadKitRequest("n1", request.id, signal())).toEqual(request);
+		gate.resolve(kitOverview());
+		expect((await preview).request).toBeNull();
+		expect((await loadKitOverview("n1", signal())).request).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(2);
+	});
+
+	test("cancelled or signed-out cards do not start a batched refresh", async () => {
+		const controller = new AbortController();
+		const cancelled = loadKitRequest("n1", "req", controller.signal);
+		controller.abort(new Error("unmounted"));
+		await expect(cancelled).rejects.toThrow("unmounted");
+		const stale = loadKitRequest("n1", "req", signal());
+		setToken("another-account");
+		await expect(stale).rejects.toThrow("Session changed");
+		expect(requests).toHaveLength(0);
+	});
+
 	test("is shared briefly and refreshed after the user acts on a request", async () => {
 		await loadKitOverview("n1", signal());
 		await loadKitOverview("n1", signal());

@@ -1,5 +1,7 @@
 /** Kept dependency-free so permission gates never load the preview compiler. */
 export const GEN_UI_TOOL_NAME = "GenUI";
+export const GEN_UI_KIT_GUIDANCE =
+	"Do not suggest a component kit. Only build or update one if the user explicitly requests a prototype matching this project's UI and you determine the real components are needed. Reuse an existing kit when possible.";
 export const GEN_UI_ACTIONS = [
 	"create",
 	"show",

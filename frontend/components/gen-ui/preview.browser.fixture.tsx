@@ -20,6 +20,7 @@ import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { useWcoTitlebarRows } from "@frontend/lib/wco-titlebar";
 import { MantineProvider } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
+import { GEN_UI_CARD_HEADER } from "@shared/gen-ui-files";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -211,7 +212,13 @@ function Fixture() {
 						publicSummary={shared}
 						appShownAt={shownAt}
 						display={display}
-						height={display ? 28 : shownAt ? 400 : 88}
+						height={
+							shared || waiting === "ended"
+								? 88
+								: waiting || (shownAt && !display)
+									? 400
+									: GEN_UI_CARD_HEADER
+						}
 					/>
 				)}
 				{other && (
@@ -222,7 +229,7 @@ function Fixture() {
 							file={other}
 							display={other.previewOnly ? "link" : undefined}
 							publicSummary={shared}
-							height={88}
+							height={shared ? 88 : GEN_UI_CARD_HEADER}
 						/>
 					</div>
 				)}

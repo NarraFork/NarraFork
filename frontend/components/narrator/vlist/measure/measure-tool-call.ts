@@ -1814,8 +1814,8 @@ export function measureToolBody(
 ): MeasuredToolBody {
 	switch (detail.kind) {
 		case "gen-ui":
-			// Inline UI reserves the height its declared size maps to; the file card and
-			// the kit prompt are three fixed text rows. Neither is ever measured.
+			// Previews, file receipts and build prompts declare their fixed heights.
+			// Static summaries and closed forms use the compact fallback.
 			return finishRegion(
 				detail,
 				[makeFixed(detail.contentPx ?? 88, "gen-ui", 0)],

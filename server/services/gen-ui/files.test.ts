@@ -16,6 +16,7 @@ import {
 	validateDirectory,
 } from "./files";
 import { answerGenUiForm, isGenUiFormWaiting } from "./form-wait";
+import { getKitRequest } from "./kit-requests";
 import { executeGenUiTool, type UiToolDependencies } from "./runtime";
 
 const roots: string[] = [];
@@ -311,8 +312,12 @@ describe("ordinary GenUI workspace files", () => {
 	});
 	test("creates one ordinary App.tsx, no config/package, through file journal and attribution", async () => {
 		const { root, ctx, deps, events } = await fixture();
+		await writeFile(join(root, "package.json"), "{}");
 		const result = await executeGenUiTool({ action: "create", prefix: "订单" }, ctx, deps);
 		expect(result.output).toContain("File apps run offline");
+		expect(result.output).toContain("explicitly requests a prototype");
+		expect(result.metadata?.genUiKit).toBeUndefined();
+		expect(getKitRequest("n", "workspace")).toBeNull();
 		const ref = readGenUiFileReference(result.metadata?.genUi);
 		expect(ref?.directory).toBe(join(root, ".narrafork/gen_ui/订单-unique"));
 		expect(ref?.toolUseId).toBe("use");
@@ -490,7 +495,8 @@ describe("ordinary GenUI workspace files", () => {
 		}
 	});
 	test("show publishes metadata and a stable link without writing workspace files", async () => {
-		const { base, ctx, deps, events } = await fixture();
+		const { base, ctx, deps, events, root } = await fixture();
+		await writeFile(join(root, "package.json"), "{}");
 		const directory = join(base, "existing");
 		await mkdir(directory, { recursive: true });
 		await writeFile(join(directory, "App.tsx"), "export default ()=>null");
@@ -510,6 +516,8 @@ describe("ordinary GenUI workspace files", () => {
 		expect(readGenUiFileReference(result.metadata?.genUi)?.canvasId).toBe("fixture-artifact");
 		expect(result.output).toContain("Artifact: fixture-artifact");
 		expect(result.metadata?.genUiShow).toMatchObject({ display: "panel" });
+		expect(result.metadata?.genUiKit).toBeUndefined();
+		expect(getKitRequest("n", "workspace")).toBeNull();
 		expect(result.output).toContain("File apps run offline");
 		expect(result.metadata?.genUiShow).toMatchObject({ version: 1, size: "lg" });
 		expect(

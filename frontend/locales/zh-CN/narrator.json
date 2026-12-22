@@ -225,19 +225,14 @@
 		"cancel": "取消",
 		"kit": {
 			"title": "组件包",
-			"buildPrompt": "此项目还没有组件包。让 Agent 根据你的组件库构建一个？",
-			"updatePrompt": "组件包已过期。让 Agent 更新它？",
+			"buildPrompt": "允许运行项目的 Vite 来构建组件包吗？",
+			"updatePrompt": "允许运行项目的 Vite 来更新组件包吗？",
 			"confirm": "确认",
 			"dismiss": "暂不",
-			"approved": "已确认，Agent 会在合适的时机构建。",
-			"failed": "操作失败，请重试。",
-			"state": {
-				"builtin": "正在使用内置组件",
-				"unbuilt": "项目组件包尚未构建",
-				"stale": "项目组件包已过期",
-				"ready": "正在使用项目自己的组件",
-				"invalid": "kit.json 无效"
-			}
+			"approved": "已授权构建。",
+			"closed": "该构建请求已失效。",
+			"loadFailed": "无法读取构建请求。",
+			"failed": "无法确认操作结果，请重新读取请求。"
 		}
 	},
 	"you": "你",
