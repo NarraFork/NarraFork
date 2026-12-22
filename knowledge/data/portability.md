@@ -44,7 +44,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
+verified_at: d906447a537dfb8fde0c7b977a1f2602b043f95c
 ---
 # 数据导入导出
 
@@ -67,6 +67,7 @@ verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
 - 导入只合并 `applyImport` 显式处理的表；普通表由 `copyTable` 用「两库列交集」做 `INSERT OR IGNORE ... SELECT`。因此只在快照有的列不会导入，目标库新增的 NOT NULL 无默认值列会让旧快照导入失败。例外是 `DERIVED_IMPORT_COLUMNS` 登记的列：旧快照缺它、但有它依赖的源列时，用推导表达式代替默认值，例如 `narrator_tool_calls.output_cleared` 由 `legacyClearedToolOutputSql("output_json")` 从清理标记推出（大于 512 字节的输出不判为已清理）。通讯节点与 peer 由 `restoreImportedCommunication` 单独校验并恢复。
 - 叙述者大字段侧表 `narrator_context_blobs` 跟着会话行走：新增或覆盖的会话先删本机侧行（否则会遮住刚写入的旧列值），再拷归档里的侧行；旧归档没有这张表（或侧行里还没有摘要）时值留在 `narrators` 的旧列，读者回退读它，导出时也把侧行的值（含摘要）填回旧列，供旧版本导入；导入后重置 SQLite 的后台搬迁任务（`resetNarratorContextBlobsBackfill`）。快照子进程删墓碑会话时一并删它们的侧行。
 - 运行期计数窄表 `narrator_runtime` 不在 `SNAPSHOT_TABLES` 里：它是本机的模型历史缓存键，本机行在导入后保留，值保持单调。归档格式不变：导出时快照构建（`snapshot-builder-worker.ts:fillArchiveCounters`）给快照的 `narrators` 加回 `model_history_revision`、`next_seq`、`message_version`、`message_count` 列（只导出请求、会话表为空时也加，旧版预览查询会点名 `message_count`）、填入非 NULL 的窄行值（其余为列默认值），所以旧版导入方照旧读到当前计数。导入时 `applyImport` 用 `writeImportedRuntimeCounters` 把归档里这四列（缺列读 0）写进窄行：新会话取归档值，`next_seq` 至少为最大 ref seq+1；被覆盖的会话 `next_seq` 取本机值、归档值和最大 ref seq+1 中的最大值，`message_version` 与模型历史修订号越过两边各加一，`message_count` 取两边较大值；事务提交后清掉这些会话的 seq 下限已修复标记。`clearData` 先删它再删 `narrators`。
+- 归档不能证明本机的画布消息验权。导入 `narrator_messages` 时，`copyTable` 仅将 `origin_label` 以 `canvas:` 开头的来源降为 `canvas` 渠道标记，其他来源原样保留。
 - 会话 id 冲突在预览阶段联查检出，由调用方选 `overwrite` / `skip`（`ConflictDecision`）；跳过的会话连同其消息、引用、工具调用、块一起不导入（`copyTable` 的 `excludeNarrators`）。
 - 版本：manifest `version` 1=无密钥、3=带 sealed 密钥；高于导入端支持版本抛 `IMPORT_VERSION_TOO_NEW`（`assertVersion`）。供应商密钥不进 `providers.json`，用口令封进 `provider-keys.sealed.json`（`data-portability-keys.ts`）。
 - `artifacts` 只带当前版本的 `artifact_chunks`，不迁移分享授权和交接凭证。归档与导入都将失效来源断开；缺失用户不恢复成创建者。只接收普通产物 ID，不允许保留的 `:kit` 进入主库；入站 `kit_hash` 一律置 NULL，兼容缺列和内联组件包。仅清 sessions 时固化最后根所有者并保留产物与分享，显式清 all 才删除三表。
