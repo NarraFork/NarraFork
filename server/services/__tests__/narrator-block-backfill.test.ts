@@ -40,6 +40,11 @@ const NOW = "2026-10-01T00:00:00.000Z";
 
 const { ensureFts, replaceBlockIndexRow, BLOCK_INDEX_MERGE_JOB, BLOCK_INDEX_REWRITE_JOB } =
 	await import("../../db/fts");
+const rewriteCore = await import("../block-index-rewrite-core");
+const { setBlockIndexRewriteRunnerForTests } = await import("../block-index-rewrite");
+/** The rewrite runs inline on the test database here; production runs it on its worker. */
+let rewritePacing = rewriteCore.newRewritePacing();
+const rewriteSleeps: number[] = [];
 ensureFts(sqlite, { wasClean: true });
 
 /** Explicit unit-test reader on the fixture connection; production only uses workers. */
@@ -121,6 +126,15 @@ beforeEach(() => {
 	sqlite.run("DELETE FROM narrator_block_diagnostics");
 	// A fresh index is written with the current text rules: no rewrite pass is owed.
 	markIndexRewritten();
+	rewritePacing = rewriteCore.newRewritePacing();
+	rewriteSleeps.length = 0;
+	setBlockIndexRewriteRunnerForTests(() =>
+		rewriteCore.runBlockIndexRewriteStep(sqlite, rewritePacing, {
+			sleep: async (ms) => {
+				rewriteSleeps.push(ms);
+			},
+		}),
+	);
 	backfill.resetBlockJobPacingForTests();
 });
 
@@ -863,6 +877,125 @@ describe("block index rewrite", () => {
 			"The medlars are in the larder.",
 			'Read\n{"file_path":"/pantry/shelves.md"}',
 		]);
+	});
+
+	/** Envelopes whose entries an older rule wrote: each a reply carrying `word`. */
+	async function olderReplies(words: string[]): Promise<void> {
+		for (const word of words) {
+			const step = await narratorStore.openStep("n1", { uuid: `u-${word}`, session_id: "s" });
+			await narratorStore.writeStepItem(step.id, "n1", {
+				type: "text",
+				id: `t-${word}`,
+				// Longer than a small transaction budget: one envelope a transaction.
+				text: `The ${word} are ripe. ${"ripe ".repeat(600)}`,
+				completed: true,
+				outputIndex: 0,
+			});
+		}
+		await drain();
+		const rows = sqlite
+			.prepare("SELECT rowid, model_text, payload FROM narrator_blocks WHERE kind = 'output'")
+			.all() as Array<{ rowid: number; payload: string }>;
+		sqlite.transaction(() => {
+			for (const row of rows) {
+				const text = (JSON.parse(row.payload) as { raw: Array<{ text: string }> }).raw[0].text;
+				replaceBlockIndexRow(sqlite, row.rowid, `${text} ${"stale ".repeat(800)}`);
+			}
+		})();
+		sqlite.run("DELETE FROM maintenance_jobs WHERE job IN (?, ?)", [
+			BLOCK_INDEX_REWRITE_JOB,
+			BLOCK_INDEX_MERGE_JOB,
+		]);
+	}
+
+	test("a restart mid-pass resumes from the last commit", async () => {
+		const words = ["plums", "sloes", "rowans", "haws", "bullaces"];
+		await olderReplies(words);
+		expect(indexed("stale")).toHaveLength(words.length);
+		// The process stops after the first write transaction: the pause in between is cut short.
+		const stop = new AbortController();
+		const pacing = rewriteCore.newRewritePacing();
+		pacing.chars = 2048;
+		expect(
+			await rewriteCore.runBlockIndexRewriteStep(sqlite, pacing, {
+				sleep: async () => stop.abort(),
+				signal: stop.signal,
+			}),
+		).toBe(true);
+		const partial = rewriteCore.blockIndexRewriteState(sqlite);
+		expect(partial.rewritten).toBe(false);
+		expect(partial.cursor).toBeGreaterThan(0);
+		const left = indexed("stale").length;
+		expect(left).toBeGreaterThan(0);
+		expect(left).toBeLessThan(words.length);
+		// A new process (fresh pacing, as a new worker has) picks it up from the saved cursor.
+		rewritePacing = rewriteCore.newRewritePacing();
+		await drain();
+		expect(indexed("stale")).toEqual([]);
+		for (const word of words) expect(indexed(word)).toHaveLength(1);
+		expect(rewriteCore.blockIndexRewriteState(sqlite)).toMatchObject({
+			rewritten: true,
+			merged: true,
+		});
+	});
+
+	/** The envelope (`narrator_messages.rowid`) of the second reply. */
+	const secondReply = () =>
+		sqlite
+			.prepare(
+				`SELECT m.rowid, m.id FROM narrator_blocks b JOIN narrator_messages m ON m.id = b.message_id
+				 WHERE b.kind = 'output' ORDER BY b.rowid LIMIT 1 OFFSET 1`,
+			)
+			.get() as { rowid: number; id: string };
+
+	test("an envelope that moved after the read is read again", async () => {
+		await olderReplies(["plums", "sloes", "rowans"]);
+		const target = secondReply();
+		const pacing = rewriteCore.newRewritePacing();
+		pacing.chars = 2048;
+		let moved = false;
+		// After the first transaction, the second reply changes (as an edit would).
+		const sleep = async () => {
+			if (moved) return;
+			moved = true;
+			sqlite.run(
+				`UPDATE narrator_blocks SET revision = revision + 1,
+					payload = json_set(payload, '$.raw[0].text', 'The damsons are ripe.')
+				 WHERE message_id = ?`,
+				[target.id],
+			);
+		};
+		let steps = 0;
+		while (!rewriteCore.blockIndexRewriteState(sqlite).rewritten && steps < 20) {
+			await rewriteCore.runBlockIndexRewriteStep(sqlite, pacing, { sleep });
+			steps++;
+		}
+		expect(steps).toBeGreaterThan(1);
+		expect(indexed("damsons")).toHaveLength(1);
+		expect(indexed("sloes")).toEqual([]);
+		expect(indexed("stale")).toEqual([]);
+	});
+
+	test("an envelope that keeps moving is passed over, left to the store's sync", async () => {
+		await olderReplies(["plums", "sloes", "rowans"]);
+		const target = secondReply();
+		const pacing = rewriteCore.newRewritePacing();
+		pacing.moving = { rowid: target.rowid, count: 5 };
+		while (await rewriteCore.runBlockIndexRewriteStep(sqlite, pacing, { sleep: async () => {} }));
+		expect(rewriteCore.blockIndexRewriteState(sqlite)).toMatchObject({
+			rewritten: true,
+			merged: true,
+		});
+		expect(indexed("stale")).toHaveLength(1);
+		expect(indexed("plums")).toHaveLength(1);
+		expect(indexed("rowans")).toHaveLength(1);
+	});
+
+	test("each write transaction is followed by a pause three times as long", async () => {
+		await olderReplies(["plums", "sloes", "rowans"]);
+		await drain();
+		expect(rewriteSleeps.length).toBeGreaterThan(0);
+		expect(indexed("stale")).toEqual([]);
 	});
 
 	test("a block index created empty owes no rewrite", () => {

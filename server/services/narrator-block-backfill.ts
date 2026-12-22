@@ -61,10 +61,9 @@ import { logger } from "../lib/logger";
 import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
 import {
-	advanceBlockIndexRewrite,
-	beginBlockIndexRewrite,
-	blockIndexRewriteState,
-	mergeBlockIndexStep,
+	blockIndexRewritePending,
+	runBlockIndexRewriteSlice,
+	stopBlockIndexRewrite,
 } from "./block-index-rewrite";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
@@ -183,6 +182,8 @@ export async function stopBlockBackgroundJobs(options: {
 		...legacyBackgroundJobs.active,
 		...backgroundJobs.active,
 		...(projection.upgrade ? [projection.upgrade] : []),
+		// A rewrite step ends at its next transaction; then its worker exits.
+		stopBlockIndexRewrite(),
 	];
 	options.signal?.throwIfAborted();
 	await new Promise<void>((resolve, reject) => {
@@ -419,11 +420,7 @@ function paceAfter(elapsedMs: number): void {
 }
 
 /** At most one line a minute: a run of large envelopes would otherwise log every slice. */
-function noteSlow(
-	job: BlockJob | "index_rewrite" | "index_merge",
-	elapsedMs: number,
-	detail: Record<string, number>,
-): void {
+function noteSlow(job: BlockJob, elapsedMs: number, detail: Record<string, number>): void {
 	const now = Date.now();
 	if (now - slowLog.at < SLOW_LOG_INTERVAL_MS) {
 		slowLog.suppressed++;
@@ -512,50 +509,15 @@ interface ReindexPosition {
 }
 
 /**
- * A pass over the envelopes' block index text: the reindex job (entries the index lacks) or
- * the rewrite (every entry, once per `BLOCK_INDEX_TEXT_VERSION`), each with its own cursor.
+ * One slice of `reindex`: a db-worker computes the index text the next envelopes' blocks lack
+ * (entries the store wrote are right as they are); the main thread writes it a block at a
+ * time, in transactions that end at their index text budget (`REINDEX_TX_CHARS`) or past
+ * `APPLY_TARGET_MS` and are paced like every job's, so an envelope with megabytes of tool
+ * output spans several. The cursor moves past an envelope once all of it is written; a
+ * restart redoes a partial one.
  */
-interface ReindexPass {
-	job: "reindex" | "index_rewrite";
-	rewrite: boolean;
-	/** Read inside each write transaction: a pause or a restart stops the slice there. */
-	state(): { cursor: number; complete: boolean; paused: boolean };
-	/** Inside the transaction that wrote up to `cursor`. */
-	advance(cursor: number, handled: number, complete: boolean): void;
-}
-
-const reindexPass: ReindexPass = {
-	job: "reindex",
-	rewrite: false,
-	state: () => jobState("reindex"),
-	advance: (cursor, handled, complete) => advance("reindex", cursor, handled, complete),
-};
-
-const rewritePass: ReindexPass = {
-	job: "index_rewrite",
-	rewrite: true,
-	state: () => {
-		const rewrite = blockIndexRewriteState(database.sqlite);
-		return {
-			cursor: rewrite.cursor,
-			complete: rewrite.rewritten,
-			paused: jobState("reindex").paused,
-		};
-	},
-	advance: (cursor, _handled, complete) =>
-		advanceBlockIndexRewrite(database.sqlite, cursor, complete),
-};
-
-/**
- * One slice of a reindex pass: a db-worker computes the index text the next envelopes' blocks
- * lack (entries the store wrote are right as they are), or, rewriting, every block's text; the
- * main thread writes it a block at a time, in transactions that end at their index text
- * budget (`REINDEX_TX_CHARS`) or past `APPLY_TARGET_MS` and are paced like every job's, so an
- * envelope with megabytes of tool output spans several. The cursor moves past an envelope
- * once all of it is written; a restart redoes a partial one.
- */
-async function reindexSlice(reader: SliceReader, pass: ReindexPass = reindexPass): Promise<void> {
-	const job = pass.state();
+async function reindexSlice(reader: SliceReader): Promise<void> {
+	const job = jobState("reindex");
 	// Before the read: a sync the worker cannot have seen is recorded from here on.
 	const watch = watchSyncs();
 	try {
@@ -566,7 +528,6 @@ async function reindexSlice(reader: SliceReader, pass: ReindexPass = reindexPass
 			maxSourceBytes: MAX_SLICE_SOURCE_BYTES,
 			maxIndexChars: REINDEX_SLICE_INDEX_CHARS,
 			budgetMs: SLICE_BUDGET_MS,
-			...(pass.rewrite ? { rewrite: true } : {}),
 		});
 		const at: ReindexPosition = { envelope: 0, block: 0 };
 		let cursor = job.cursor;
@@ -576,15 +537,13 @@ async function reindexSlice(reader: SliceReader, pass: ReindexPass = reindexPass
 			const started = performance.now();
 			const written = database.sqlite.transaction(() => {
 				// Paused, or sent back to the start, while this slice was being written.
-				const current = pass.state();
+				const current = jobState("reindex");
 				if (current.paused || current.complete || current.cursor !== cursor) return null;
-				// The rewrite's first deletes already leave only tombstones.
-				if (pass.rewrite) beginBlockIndexRewrite(database.sqlite);
 				const done = writeReindexed(slice.envelopes, at, watch.synced, started, budget);
 				if (done.envelopes > 0) cursor = slice.envelopes[at.envelope - 1].rowid;
 				const complete = slice.done && at.envelope === slice.envelopes.length;
 				if (complete) cursor = slice.lastRowid;
-				pass.advance(cursor, done.envelopes, complete);
+				advance("reindex", cursor, done.envelopes, complete);
 				return done;
 			})();
 			if (!written) return;
@@ -599,27 +558,11 @@ async function reindexSlice(reader: SliceReader, pass: ReindexPass = reindexPass
 			// One well past the target: a merge fell due at its commit, or one block or one
 			// envelope's sync took that long.
 			if (elapsedMs > 2 * APPLY_TARGET_MS)
-				noteSlow(pass.job, elapsedMs, { ...written, nextChars: reindexBudget.chars });
+				noteSlow("reindex", elapsedMs, { ...written, nextChars: reindexBudget.chars });
 		} while (at.envelope < slice.envelopes.length);
 	} finally {
 		watch.stop();
 	}
-}
-
-/**
- * One step of merging the block index after its rewrite (`block-index-rewrite.ts`): a few
- * pages of FTS5 merge work in its own paced transaction.
- */
-async function mergeIndexSlice(): Promise<void> {
-	await applyTurn();
-	const started = performance.now();
-	database.sqlite.transaction(() => {
-		if (jobState("reindex").paused) return;
-		mergeBlockIndexStep(database.sqlite);
-	})();
-	const elapsedMs = performance.now() - started;
-	paceAfter(elapsedMs);
-	if (elapsedMs > 2 * APPLY_TARGET_MS) noteSlow("index_merge", elapsedMs, {});
 }
 
 /**
@@ -690,7 +633,7 @@ function writeReindexed(
 
 /**
  * Run one slice of whichever job has work: convert first, then verify, then reindex, then the
- * block index rewrite and its merge (`block-index-rewrite.ts`).
+ * block index rewrite (`block-index-rewrite.ts`).
  * Returns whether a slice ran (false when all are complete or paused).
  */
 export async function runBlockJobSlice(reader: SliceReader = workerReader): Promise<boolean> {
@@ -714,16 +657,9 @@ export async function runBlockJobSlice(reader: SliceReader = workerReader): Prom
 		await reindexSlice(reader);
 		return true;
 	}
-	// Then existing entries follow the current index text rules, once per version.
-	const rewrite = blockIndexRewriteState(database.sqlite);
-	if (!rewrite.rewritten) {
-		await reindexSlice(reader, rewritePass);
-		return true;
-	}
-	if (!rewrite.merged) {
-		await mergeIndexSlice();
-		return true;
-	}
+	// Then existing entries follow the current index text rules, once per version, on the
+	// rewrite worker's own connection (`block-index-rewrite.ts`): never on this thread.
+	if (blockIndexRewritePending()) return await runBlockIndexRewriteSlice();
 	return false;
 }
 

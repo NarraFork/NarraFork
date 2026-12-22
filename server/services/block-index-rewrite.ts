@@ -1,129 +1,223 @@
 /**
- * block-index-rewrite.ts — bring the block search index's existing entries to the current
- * text rules (`BLOCK_INDEX_TEXT_VERSION`, shared/narrator-blocks/plan.ts §4.6).
+ * block-index-rewrite.ts — runs the block index rewrite (`block-index-rewrite-core.ts`) off the
+ * main thread, on the rewrite worker's own connection (`block-index-rewrite-worker.ts`). The
+ * block jobs (`narrator-block-backfill.ts`) call {@link runBlockIndexRewriteSlice} once the
+ * reindex job is complete; the main thread only waits for each step's answer.
  *
- * The store writes every new entry with the current rules. Once per version, after the reindex
- * job, the block jobs (`narrator-block-backfill.ts`) go over every block-format envelope again
- * and replace each block's entry; this module keeps that pass's durable state in
- * `maintenance_jobs` and does the index work around it. An index that starts empty (created,
- * or cleared for the reindex job) is marked current at once (`ensureFts`).
- *
- * Replacing an entry deletes the old one. By default FTS5 rewrites a segment as soon as a
- * tenth of its rows are deleted (`deletemerge`), which on a large index made single commits
- * rewrite hundreds of milliseconds' worth of segment. So the pass starts by setting
- * `deletemerge` to 0, where a delete only leaves a tombstone, and once every entry is
- * replaced the index is merged a few pages at a time (`merge`, about 10 ms a step) until
- * nothing is left to merge, which drops the old text and its tombstones; `deletemerge` then
- * goes back to the default. The index stays searchable throughout: a block is found by its
- * old text until the pass reaches it.
- *
- * SQLite only, like the rest of block storage.
+ * A worker that cannot start or fails stops the pass for this process: it is never run on the
+ * main thread instead, and resumes from its saved cursor at the next start.
  */
 
-import type { Database } from "bun:sqlite";
-import { BLOCK_INDEX_TEXT_VERSION } from "@shared/narrator-blocks/plan";
-import {
-	BLOCK_INDEX_MERGE_JOB as MERGE_JOB,
-	BLOCK_INDEX_REWRITE_JOB as REWRITE_JOB,
-	hasBlockIndex,
-} from "../db/fts";
+import type { Worker } from "node:worker_threads";
+import * as database from "../db";
+import { getDbPath } from "../db/connection";
+import { trackDbWriter } from "../db/write-lock-probe";
+import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
+import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
-/** FTS5's default `deletemerge`, restored once the pass is over. */
-const DEFAULT_DELETE_MERGE = 10;
-/** Pages of merge work one step does; negative merges even a lone segment (§ FTS5 'merge'). */
-const MERGE_STEP_PAGES = -16;
+import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
+import { TaskQueue } from "../lib/worker-runtime/queue";
+import { blockIndexRewriteState } from "./block-index-rewrite-core";
+import type {
+	BlockIndexRewriteWorkerRequest,
+	BlockIndexRewriteWorkerResponse,
+} from "./block-index-rewrite-worker";
 
-export interface BlockIndexRewriteState {
-	/** The rewrite's cursor: the last `narrator_messages.rowid` whose blocks it replaced. */
-	cursor: number;
-	/** Every envelope's entries were replaced. */
-	rewritten: boolean;
-	/** The index was merged afterwards and `deletemerge` restored: nothing left to do. */
-	merged: boolean;
+export { blockIndexRewriteState } from "./block-index-rewrite-core";
+
+/** One step of the pass; resolves whether there was work. Replaceable in tests. */
+export type BlockIndexRewriteRunner = () => Promise<boolean>;
+
+/** A step past this is treated as a hung worker (a step is a slice or two seconds of merging). */
+const STEP_TIMEOUT_MS = 120_000;
+
+/** One step at a time: the block jobs ask for the next only after the last one's answer. */
+function createStepQueue(): TaskQueue {
+	return new TaskQueue({ concurrency: 1, maxQueued: 1, timeoutMs: STEP_TIMEOUT_MS });
 }
 
-interface JobRow {
-	cursor: number;
-	complete: number;
+const owner = hotSafe("narrafork.block-index-rewrite.worker", () => ({
+	queue: createStepQueue(),
+	worker: undefined as Worker | undefined,
+	handle: undefined as WorkerHandle<Worker> | undefined,
+	starting: undefined as Promise<boolean> | undefined,
+	/** Set once the worker failed or the process is shutting down: the pass waits for a restart. */
+	stopped: false,
+	sequence: 0,
+	pending: undefined as
+		{ id: number; resolve(ran: boolean): void; reject(error: unknown): void } | undefined,
+	runner: undefined as BlockIndexRewriteRunner | undefined,
+	/** Tests: the database the worker opens, in place of the app's. */
+	dbPath: undefined as string | undefined,
+}));
+
+/** Whether the pass has work left on the main database (read on the main thread; cheap). */
+export function blockIndexRewritePending(): boolean {
+	const state = blockIndexRewriteState(database.sqlite);
+	return !state.rewritten || !state.merged;
 }
 
-function readJob(sqlite: Database, job: string): JobRow | null {
-	return (
-		sqlite
-			.query<JobRow, [string]>("SELECT cursor, complete FROM maintenance_jobs WHERE job = ?")
-			.get(job) ?? null
-	);
+function fail(reason: string, error?: unknown): false {
+	if (!owner.stopped)
+		logger.warn("Block index rewrite stopped; it resumes at the next start", {
+			reason,
+			...(error ? { error: String(error) } : {}),
+		});
+	owner.stopped = true;
+	void closeWorker();
+	return false;
 }
 
-function saveJob(sqlite: Database, job: string, cursor: number, complete: boolean): void {
-	sqlite
-		.query(
-			`INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(job) DO UPDATE SET cursor = excluded.cursor, complete = excluded.complete,
-				updated_at = excluded.updated_at`,
-		)
-		.run(job, cursor, complete ? 1 : 0, new Date().toISOString());
-}
-
-/** Set the index's `deletemerge`; an FTS5 without the option (before 3.43) has nothing to set. */
-function setDeleteMerge(sqlite: Database, percent: number): void {
+async function start(): Promise<boolean> {
 	try {
-		sqlite
-			.query("INSERT INTO narrator_blocks_fts(narrator_blocks_fts, rank) VALUES ('deletemerge', ?)")
-			.run(percent);
+		const connected = await connectCompiledWorker(
+			compiledWorkerSpecifiers(
+				"services/block-index-rewrite-worker.ts",
+				"./block-index-rewrite-worker.ts",
+				import.meta.url,
+			),
+		);
+		owner.worker = connected.worker;
+		owner.handle = connected.handle;
+		connected.worker.on("message", (message: BlockIndexRewriteWorkerResponse) => {
+			const pending = owner.pending;
+			if (!pending || !message || typeof message !== "object" || message.id !== pending.id) return;
+			owner.pending = undefined;
+			if ("error" in message) pending.reject(new Error(message.error));
+			else pending.resolve(message.ran);
+		});
+		connected.worker.on("exit", () => {
+			owner.worker = undefined;
+			owner.pending?.reject(new Error("Block index rewrite worker exited"));
+			owner.pending = undefined;
+		});
+		await send({ action: "init", dbPath: owner.dbPath ?? getDbPath() });
+		return true;
 	} catch (error) {
-		logger.info("Block FTS index has no deletemerge option", { error: String(error) });
+		return fail("worker did not start", error);
 	}
 }
 
-/** Where the pass stands. A database without the block index has nothing to rewrite. */
-export function blockIndexRewriteState(sqlite: Database): BlockIndexRewriteState {
-	if (!hasBlockIndex(sqlite)) return { cursor: 0, rewritten: true, merged: true };
-	const rewrite = readJob(sqlite, REWRITE_JOB);
-	const merge = readJob(sqlite, MERGE_JOB);
-	return {
-		cursor: rewrite?.cursor ?? 0,
-		rewritten: !!rewrite?.complete,
-		merged: !!merge?.complete,
-	};
+function send(
+	request:
+		| Omit<Extract<BlockIndexRewriteWorkerRequest, { action: "init" }>, "id">
+		| Omit<Extract<BlockIndexRewriteWorkerRequest, { action: "step" }>, "id">,
+): Promise<boolean> {
+	const worker = owner.worker;
+	if (!worker) return Promise.reject(new Error("Block index rewrite worker is not running"));
+	return new Promise<boolean>((resolve, reject) => {
+		const id = ++owner.sequence;
+		const timer = setTimeout(() => {
+			if (owner.pending?.id !== id) return;
+			owner.pending = undefined;
+			reject(new Error("Block index rewrite step timed out"));
+		}, STEP_TIMEOUT_MS);
+		owner.pending = {
+			id,
+			resolve: (ran) => {
+				clearTimeout(timer);
+				resolve(ran);
+			},
+			reject: (error) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		};
+		worker.postMessage({ ...request, id });
+	});
 }
 
-/**
- * Start the pass if it has not started: deletes from here on leave tombstones. Call inside the
- * transaction that writes the pass's first entries, so a crash cannot leave one without the
- * other.
- */
-export function beginBlockIndexRewrite(sqlite: Database): void {
-	if (readJob(sqlite, REWRITE_JOB)) return;
-	setDeleteMerge(sqlite, 0);
-	saveJob(sqlite, REWRITE_JOB, 0, false);
-	logger.info("Block index rewrite started", { version: BLOCK_INDEX_TEXT_VERSION });
+async function step(): Promise<boolean> {
+	if (owner.stopped) return false;
+	if (!owner.worker) {
+		owner.starting ??= start().finally(() => {
+			owner.starting = undefined;
+		});
+		if (!(await owner.starting)) return false;
+	}
+	// The worker's own connection writes: the write-lock probe names it meanwhile.
+	const done = trackDbWriter("block-index-rewrite");
+	try {
+		return await send({ action: "step" });
+	} catch (error) {
+		return fail("step failed", error);
+	} finally {
+		done();
+	}
 }
 
-/** Record the pass's progress; `complete` once every envelope's entries were replaced. */
-export function advanceBlockIndexRewrite(
-	sqlite: Database,
-	cursor: number,
-	complete: boolean,
-): void {
-	saveJob(sqlite, REWRITE_JOB, cursor, complete);
-	if (complete) logger.info("Block index rewrite complete; merging the index", { cursor });
+const workerRunner: BlockIndexRewriteRunner = async () => {
+	if (owner.stopped) return false;
+	// Tests run the pass inline or opt in to the worker on their own file
+	// (`useBlockIndexRewriteWorkerForTests`): a test running the block jobs never leaves a
+	// thread writing the shared test database behind it.
+	if (process.env.NODE_ENV === "test" && !owner.dbPath) return false;
+	try {
+		return await owner.queue.run(step, { deadlineAt: Date.now() + STEP_TIMEOUT_MS });
+	} catch (error) {
+		// Closed for shutdown, or a step already waiting: nothing to run now.
+		if (owner.stopped) return false;
+		return fail("step not admitted", error);
+	}
+};
+
+/** One step of the pass, on the worker (or the runner a test installed). */
+export function runBlockIndexRewriteSlice(): Promise<boolean> {
+	return (owner.runner ?? workerRunner)();
 }
 
-/**
- * One merge step, in the caller's transaction. Returns whether it did any work; the step that
- * finds nothing left restores `deletemerge` and finishes the pass.
- */
-export function mergeBlockIndexStep(sqlite: Database): boolean {
-	const changes = () => (sqlite.query("SELECT total_changes() AS n").get() as { n: number }).n;
-	const before = changes();
-	sqlite
-		.query("INSERT INTO narrator_blocks_fts(narrator_blocks_fts, rank) VALUES ('merge', ?)")
-		.run(MERGE_STEP_PAGES);
-	// FTS5: fewer than two rows changed means the merge found nothing to do.
-	if (changes() - before >= 2) return true;
-	setDeleteMerge(sqlite, DEFAULT_DELETE_MERGE);
-	saveJob(sqlite, MERGE_JOB, 0, true);
-	logger.info("Block index merged after its rewrite", { version: BLOCK_INDEX_TEXT_VERSION });
-	return false;
+async function closeWorker(): Promise<void> {
+	const { worker, handle } = owner;
+	owner.worker = undefined;
+	owner.handle = undefined;
+	if (!worker || !handle) return;
+	// Let a step end at its next transaction boundary rather than in the middle of one.
+	try {
+		worker.postMessage({ action: "stop" } satisfies BlockIndexRewriteWorkerRequest);
+	} catch {}
+	const pending = owner.pending;
+	if (pending)
+		await Promise.race([
+			new Promise<void>((resolve) => {
+				const settle = () => resolve();
+				owner.pending = {
+					...pending,
+					resolve: (ran) => {
+						pending.resolve(ran);
+						settle();
+					},
+					reject: (error) => {
+						pending.reject(error);
+						settle();
+					},
+				};
+			}),
+			new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+		]);
+	await handle.close();
+}
+
+/** Shutdown: the pass stops at its next transaction and the worker exits. */
+export async function stopBlockIndexRewrite(): Promise<void> {
+	owner.stopped = true;
+	const drained = owner.queue.close();
+	await owner.starting;
+	await closeWorker();
+	await drained;
+}
+
+/** Tests: run the pass inline (or allow the worker again with undefined). */
+export function setBlockIndexRewriteRunnerForTests(runner: BlockIndexRewriteRunner | undefined) {
+	owner.runner = runner;
+	owner.stopped = false;
+	owner.queue = createStepQueue();
+}
+
+/** Tests: run the real worker on `dbPath` (a worker already open on another database exits). */
+export async function useBlockIndexRewriteWorkerForTests(dbPath: string): Promise<void> {
+	await closeWorker();
+	owner.runner = undefined;
+	owner.stopped = false;
+	owner.queue = createStepQueue();
+	owner.dbPath = dbPath;
 }

@@ -701,7 +701,7 @@ narrator_block_assets
   - `reasoning`：不进索引（v2 起；v1 收推理分段原文）；
   - `tool`：工具名 + 输入的紧凑 JSON 前 2 KiB + 被采用结果的文本（取自账本，截断到 64 KiB）；Read、Grep、Glob、StructView 的结果是磁盘上的文件内容，不进索引（v2 起）；
   - `context`：有 `model_text` 时取它，UI 卡片取 `body` 里的标题与正文。
-- 规则变了，已有条目由重写任务跟上（`server/services/block-index-rewrite.ts`）：reindex 完成后，块任务把每个信封的每个块再写一遍（db-worker 算文本，主线程按 reindex 的预算与节奏写）。开始时把索引的 `deletemerge` 设为 0，删条目只留墓碑；全部写完后每步 `merge -16` 页（约 10 ms）合并到无事可做，旧文本随之落掉，再把 `deletemerge` 恢复为 10。进度记在 `maintenance_jobs`（`block_index_rewrite_vN`、`block_index_merge_vN`）；索引新建或被清空时直接记为已完成。重写期间搜索照常，没走到的块仍按旧文本命中。v2 在一台 1.2M 工具调用的库上估计让 9.9 GB 的索引小约一半，空间要跑一次 VACUUM 才还给系统。
+- 规则变了，已有条目由重写任务跟上（`server/services/block-index-rewrite-core.ts`）：reindex 完成后，块任务把每个信封的每个块再写一遍，然后合并索引。整段都在独立的重写 Worker（`block-index-rewrite-worker.ts`）里、用它自己的连接跑，主线程只等每一步的结果；Worker 起不来就停到下次启动，不回退到主线程。每个写事务目标 25 ms（超了下一次减半），之后停它耗时的 3 倍，最多占写锁四分之一的时间；连接的 busy_timeout 只有 50 ms，抢不到锁就退让 250 ms。开始时把索引的 `deletemerge` 设为 0，删条目只留墓碑；全部写完后按 `merge -16` 到 `-1` 页（步子超时就减半）合并到无事可做，旧文本随之落掉，再把 `deletemerge` 恢复为 10。每个写事务连同进度一起提交（`maintenance_jobs` 的 `block_index_rewrite_vN`、`block_index_merge_vN`），重启后从最后一次提交接着做，FTS5 的合并进度也存在索引里；索引新建或被清空时直接记为已完成。写入前核对信封的块、revision 和采用的账本尝试都没变，变了就下一步重读，连续变 5 次的信封（还在写的）跳过，由存储的同步按新规则写。存储页暂停块任务时它也停。重写期间搜索照常，没走到的块仍按旧文本命中。在一台 31 GB 的库上实测，索引从 10.5 GB 降到 3.5 GB；主线程版本在合并阶段把事件循环卡到 1.5 秒，这是挪进 Worker 的原因。空间要跑一次 VACUUM 才还给系统。
 - 搜索结果返回 `blockId`，前端直接定位到块并高亮；列表仍按信封聚合显示。
 - 迁移期两套索引并存：没有块的旧信封仍由信封级索引命中；回填（§10.3）为旧信封补写块级索引；回填完成后搜索只查块级索引，信封级 FTS 在 P3 退役（`content_text` 仍保留，供列表摘要）。退役的条件与做法见 P3c 实现说明。
 

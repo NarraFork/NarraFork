@@ -66,7 +66,14 @@ export interface ReindexEnvelope {
 	 * In ordinal order. `text` is what to write for a block the index lacks (empty: it is still
 	 * streaming and has an entry to drop); null leaves a block's entry as it is.
 	 */
-	blocks: Array<{ rowid: number; id: string; revision: number; text: string | null }>;
+	blocks: Array<{
+		rowid: number;
+		id: string;
+		revision: number;
+		text: string | null;
+		/** Rewrite slices only: the adopted ledger attempt the text was computed from. */
+		ledgerRevision?: string | null;
+	}>;
 	/** Not computed here (queued for its sync, or its rows do not line up with its body):
 	 *  the main thread syncs it itself. */
 	resync: boolean;
@@ -666,6 +673,20 @@ export function runBlockReindexSlice(
 		)
 			return { envelopes, lastRowid, done: false };
 		const envelope = reindexPlan(db, row.rowid, wanted);
+		// A rewrite is written by another connection (block-index-rewrite-core.ts), which checks
+		// the ledger has not moved since: the tool settled meanwhile may have had its text written.
+		if (params.rewrite && !envelope.resync) {
+			const ledgers = new Map(
+				(
+					db
+						.query(
+							"SELECT rowid, ledger_revision AS ledger FROM narrator_blocks WHERE message_id = ?",
+						)
+						.all(envelope.id) as Array<{ rowid: number; ledger: string | null }>
+				).map((block) => [block.rowid, block.ledger]),
+			);
+			for (const block of envelope.blocks) block.ledgerRevision = ledgers.get(block.rowid) ?? null;
+		}
 		envelopes.push(envelope);
 		if (envelope.blocks.some((block) => block.text !== null)) bytes += row.bytes;
 		for (const block of envelope.blocks) chars += block.text?.length ?? 0;
