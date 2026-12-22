@@ -1152,6 +1152,7 @@ function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignatu
 	// unanswered card's cached height and the answer row is clipped away.
 	if (Array.isArray(d.questions)) {
 		rev += `|aq:${d.questions.length}`;
+		if (typeof d.context === "string") rev += `|ax:${textSignature(d.context)}`;
 		for (const question of d.questions as unknown[]) {
 			if (question == null || typeof question !== "object") continue;
 			const q = question as Record<string, unknown>;

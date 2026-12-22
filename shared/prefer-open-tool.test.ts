@@ -36,6 +36,17 @@ describe("prefer-open-tool", () => {
 		expect(isPreferOpenTool({ toolName: "ExitPlanMode", status: "success" })).toBe(true);
 	});
 
+	test("a question that failed or was stopped folds, whatever its arguments look like", () => {
+		for (const status of ["error", "failed", "denied", "cancelled", "interrupted"])
+			for (const inputJson of [{ async: true }, { _truncated: true }, { questions: [] }])
+				expect(
+					isPreferOpenTool(
+						{ toolName: "AskUserQuestion", status, inputJson },
+						{ compactAuxiliaryContent: true },
+					),
+				).toBe(false);
+	});
+
 	test("an acknowledgement delivered before its full arguments keeps an addressable card", () => {
 		for (const inputJson of [{ _streamingChars: 10 }, { _truncated: true }, {}, undefined]) {
 			expect(

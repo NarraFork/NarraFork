@@ -1189,7 +1189,7 @@ describe("shared ordinary question sessions", () => {
 		}
 	});
 
-	test("owner, source, row, version, workspace and a new login all isolate edits and stale receipts", async () => {
+	test("owner, source, row, version and a new login isolate edits and stale receipts; a workspace switch keeps them", async () => {
 		const contextKey = ["workspaceContext", row.narratorId];
 		qc.setQueryData(contextKey, { deviceId: "a", contextKey: "one", revision: 1 });
 		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
@@ -1216,13 +1216,22 @@ describe("shared ordinary question sessions", () => {
 		]) {
 			expect(hasQuestionDraft({ ...row, ...overrides }, qc)).toBe(false);
 		}
+		const switching = ["workspaceContextTransition", row.narratorId];
+		await act(async () => {
+			qc.setQueryData(switching, true);
+		});
+		expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+		expect(button("submitAnswer").disabled).toBe(false);
 		await act(async () => button("submitAnswer").click());
 		await act(async () => {
 			qc.setQueryData(contextKey, { deviceId: "b", contextKey: "two", revision: 2 });
+			qc.setQueryData(switching, false);
 		});
-		expect(container.querySelector("textarea")?.value).toBe("");
+		expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+		expect(hasQuestionDraft(row, qc)).toBe(true);
 		await act(async () => finish());
-		expect(settled).toBe(0);
+		expect(settled).toBe(1);
+		expect(hasQuestionDraft(row, qc)).toBe(false);
 		await act(async () => confirmAuthUser(setToken("rotated"), "owner"));
 		expect(container.querySelector("textarea")?.value).toBe("");
 		expect(hasQuestionDraft(row, qc)).toBe(false);

@@ -864,6 +864,7 @@ function legacyProjectionHarness(normal = false) {
 		blockBackfillStatus: () => ({ projectionRunning: projection.running, ...jobs }),
 		startBlockBackfill: resume,
 		stopBlockIndexBackgroundJobs: async () => {},
+		stopBlockIndexRewrite: async () => {},
 		logger: { warn: mock(() => {}) },
 		AppError: Error,
 	};

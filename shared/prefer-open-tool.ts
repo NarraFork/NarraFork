@@ -43,6 +43,8 @@ export function isPreferOpenTool(
 	if (policy?.compactAuxiliaryContent) {
 		const input = objectValue(tool.inputJson);
 		if (tool.toolName === "AskUserQuestion") {
+			const mark = resolveToolRowStatusMark(tool.status);
+			if (mark === "failed" || mark === "cancelled" || tool.status === "interrupted") return false;
 			// Only the persisted call can determine a historical card's fold and grouping.
 			// The inbox can arrive pages later; its live status changes the slot, not the
 			// layout. Async success is only an acknowledgement, not proof of an answer.

@@ -283,7 +283,8 @@ test("an async question's form follows the transcript; its summary's Details mod
 	expect(modal.textareas.length).toBe(1);
 	expect(modal.textareas[0]?.line).toBeCloseTo(18.6, 5);
 	expect(modal.textareas[0]?.minHeight).toBe(30);
-	expect(modal.textareas[0]?.painted).toBe(30);
+	// The background above it ends on a fractional pixel, so the painted box is 30px within rounding.
+	expect(modal.textareas[0]?.painted).toBeCloseTo(30, 3);
 	expect(errors).toEqual([]);
 }, 60_000);
 

@@ -338,7 +338,7 @@ describe("Ask", () => {
 		}
 	});
 
-	test("answered history over the group limit does not hide an open route on the global card", async () => {
+	test("answered history over the group limit does not hide an open route in either inbox", async () => {
 		const w = await world();
 		const actor = { userId: w.alice, isAdmin: false };
 		const result = await ask(w.ca, {
@@ -354,10 +354,10 @@ describe("Ask", () => {
 		const original = limits.group;
 		try {
 			limits.group = 1;
-			expect(
-				(await listHumanAttentionForPrincipal(actor, { cursor: sessionAttentionCursor(w.a) }))
-					.items,
-			).toEqual([]);
+			const inSession = (
+				await listHumanAttentionForPrincipal(actor, { cursor: sessionAttentionCursor(w.a) })
+			).items;
+			expect(inSession.map((item) => [item.id, item.outline?.count])).toEqual([[id, 1]]);
 			const global = (await listHumanAttentionForPrincipal(actor)).items;
 			expect(global[0]?.outline?.count).toBe(1);
 			expect((await detail(actor, id)).item).toEqual(global[0]);

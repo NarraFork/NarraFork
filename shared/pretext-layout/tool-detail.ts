@@ -462,6 +462,8 @@ export interface ToolAskQuestion {
 export interface ToolAskDetail {
 	kind: "ask";
 	questions: ToolAskQuestion[];
+	/** An async question's background. Not painted here: the live form shows it above. */
+	context?: string;
 }
 
 /**
@@ -3017,7 +3019,9 @@ function classifyAsk(
 				: {}),
 		});
 	}
-	return single("output.results", { kind: "ask", questions });
+	const context =
+		input?.async === true && typeof input.context === "string" ? input.context.trim() : "";
+	return single("output.results", { kind: "ask", questions, ...(context ? { context } : {}) });
 }
 
 /**
