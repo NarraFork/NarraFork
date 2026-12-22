@@ -113,9 +113,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		tool: {
 			toolName: "GenUI",
 			descriptionEn:
-				"GenUI — draw UI in the conversation as it is generated, composed from the project's own component kit (or built-in components), and preview workspace UI files",
-			descriptionZh:
-				"GenUI — 在对话中边生成边绘制界面，使用项目自己的组件包（或内置组件）组合，并可预览工作区 UI 文件",
+				"Create a Canvas for interactive prototypes, charts, or forms. Ask for a decision separately when you need one.",
+			descriptionZh: "创建画布，展示交互原型、图表或表单。需要用户做决定时，再单独提问。",
 		},
 	},
 	{

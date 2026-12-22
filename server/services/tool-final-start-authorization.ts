@@ -249,6 +249,7 @@ export function buildFinalToolStartAuthorization(
 		const ceiling = JSON.stringify(runtimePolicy);
 		return {
 			worktreeRemovalAuthorization: policyFence.worktreeRemovalAuthorization,
+			genUiPreviewOnly: policyFence.genUiPreviewOnly,
 			runtimePolicy,
 			assertStillCurrent() {
 				config.signal.throwIfAborted();

@@ -63,11 +63,11 @@ export const KIT_AUTHORING_GUIDE = `To make previews use THIS project's componen
    - "root" is the directory holding the project's vite.config, relative to the workspace root.
    - List small reusable widgets (buttons, cards, inputs, layout primitives), not whole pages.
 2. If components need providers or global CSS, write ${GEN_UI_KIT_DIRECTORY}/setup.tsx default-exporting a component ({ children }) that mirrors what the app's entry file wraps around the app.
-3. Call GenUI {action:"kit_build"}. A build needs the user's confirmation, which they give in the chat UI.`;
+3. Use {action:"kit_build"}. A build needs the user's confirmation, which they give in the chat UI.`;
 
 const BUILD_PENDING =
 	"The component kit build is waiting for the user's confirmation, shown to them in the chat. Carry on with other work; you will be told when it is approved. Do not call kit_build again before then.";
-const PREBUILT_REFUSED = `Nothing was built or recorded. A prebuilt bundle cannot be registered as the component kit: NarraFork runs the project's Vite build itself and signs the result. Call GenUI {action:"kit_build"} without skip_build; the user's approval still stands.`;
+const PREBUILT_REFUSED = `Nothing was built or recorded. A prebuilt bundle cannot be registered as the component kit: NarraFork runs the project's Vite build itself and signs the result. Use {action:"kit_build"} without skip_build; the user's approval still stands.`;
 
 function authorizer(env: KitToolEnvironment): AuthorizeFile {
 	return async (path) => {

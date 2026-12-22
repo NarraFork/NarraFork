@@ -406,6 +406,7 @@ import {
 } from "./narrator-body-reads";
 import { readEnvelopeBody, writeEnvelopeBody } from "./narrator-body-writes";
 import {
+	type CanvasMessageAdmission,
 	cleanupBufferedTextFilesAsync,
 	dropBufferedMessage,
 	enqueueBufferedMessage,
@@ -4309,6 +4310,7 @@ export interface UserMessageAdmissionOptions {
 	humanReplyContext?: ReplyContext;
 	composerDocument?: import("@shared/composer-document").ComposerDocument;
 	submission?: import("./agent-runtime/user-submission").UserSubmission;
+	canvasAdmission?: CanvasMessageAdmission;
 	images?: ImageRef[];
 	media?: MediaRef[];
 	locale?: Locale;
@@ -4413,6 +4415,7 @@ export async function acceptUserMessage(
 					options.media,
 					humanReplyContext,
 					options.submission,
+					options.canvasAdmission,
 				);
 				if (!accepted.ok) throw new ValidationError("Message queue is full");
 				const queued = {

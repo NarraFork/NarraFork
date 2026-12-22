@@ -1,3 +1,4 @@
+import { isCanvasRef } from "@shared/canvas";
 import {
 	HUMAN_ATTENTION_CURSOR_MAX_CHARS,
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -12,6 +13,7 @@ import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
+	artifacts,
 	narratorQuestions,
 	narrators,
 	narratorToolCalls,
@@ -29,6 +31,7 @@ import {
 	type ApiExecutionTarget,
 	toolCallWithExecutionTargets,
 } from "../lib/tool-execution-target-projection";
+import { sharesCanvasTree, visibleCanvasCall } from "./gen-ui/receipt";
 import { canWriteNarrator, type NarratorPrincipal, narratorReadableWhere } from "./narrator-acl";
 import { isPendingPlanReflectionAvailable } from "./narrator-permission";
 import { narratorProjectIdColumn } from "./narrator-project";
@@ -156,6 +159,8 @@ async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) 
 
 const narratorColumns = {
 	id: narrators.id,
+	status: narrators.status,
+	deletedAt: narrators.deletedAt,
 	title: sql<string | null>`substr(${narrators.title}, 1, ${TITLE_CHARS})`,
 	parentNarratorId: narrators.parentNarratorId,
 	aclRootNarratorId: narrators.aclRootNarratorId,
@@ -358,6 +363,9 @@ function liveIdsAfter(after: string): string[] {
 
 const toolColumns = {
 	id: narratorToolCalls.id,
+	messageId: sql<
+		string | null
+	>`(select r.message_id from narrator_message_refs r where r.narrator_id = narrator_tool_calls.narrator_id and r.message_id = narrator_tool_calls.message_id)`,
 	narratorId: narratorToolCalls.narratorId,
 	toolUseId: narratorToolCalls.toolUseId,
 	toolName: narratorToolCalls.toolName,
@@ -410,6 +418,7 @@ async function permissionItem(requestId: string, context: RequestContext) {
 		source: "permission",
 		requestId,
 		toolCallId: row.id,
+		...(row.messageId ? { messageId: row.messageId } : {}),
 		toolName: row.toolName,
 		kind: live.kind,
 		createdAt: row.createdAt,
@@ -422,10 +431,49 @@ async function permissionItem(requestId: string, context: RequestContext) {
 
 type QuestionSummary = Pick<
 	typeof narratorQuestions.$inferSelect,
-	"id" | "narratorId" | "toolCallId" | "toolUseId" | "origin" | "createdAt"
-> & { header: string | null };
+	| "id"
+	| "narratorId"
+	| "toolCallId"
+	| "toolUseId"
+	| "origin"
+	| "createdAt"
+	| "canvasId"
+	| "assignmentVersion"
+> & {
+	header: string | null;
+	messageId: string | null;
+	canvasToolCallId: string | null;
+	canvasNarratorId: string | null;
+	canvasToolUseId: string | null;
+};
+// Both projections stay on indexed identities. The large tool input, output and
+// frozen request snapshot are not needed for a link to the caller or the canvas.
+const artifactJoin = and(
+	eq(artifacts.id, narratorQuestions.canvasId),
+	eq(artifacts.format, "canvas"),
+	sql`${artifacts.rootId} = case when ${narrators.type} = 'subagent' then ${narrators.aclRootNarratorId} else ${narrators.id} end`,
+);
+// A missing/revoked publication never falls back to the older show. Only an
+// unbound legacy question still follows the original receipt on its own.
+const currentCanvasCall = sql<string | null>`case when ${narratorQuestions.canvasId} is null
+	then ${narratorQuestions.canvasToolCallId} else ${artifacts.toolCallId} end`;
+const canvasJoin = and(
+	eq(narratorToolCalls.id, currentCanvasCall),
+	sql`(${narratorQuestions.canvasId} is null or (${artifacts.narratorId} = ${narratorToolCalls.narratorId}
+		and ${artifacts.toolUseId} = ${narratorToolCalls.toolUseId}))`,
+	visibleCanvasCall,
+);
 const questionColumns = {
 	id: narratorQuestions.id,
+	messageId: sql<string | null>`(select c.message_id from narrator_tool_calls c
+		join narrator_message_refs r on r.message_id = c.message_id and r.narrator_id = c.narrator_id
+		where c.id = ${narratorQuestions.toolCallId} and c.narrator_id = ${narratorQuestions.narratorId}
+		and c.tool_use_id = ${narratorQuestions.toolUseId})`,
+	canvasId: narratorQuestions.canvasId,
+	assignmentVersion: narratorQuestions.assignmentVersion,
+	canvasToolCallId: currentCanvasCall,
+	canvasNarratorId: narratorToolCalls.narratorId,
+	canvasToolUseId: narratorToolCalls.toolUseId,
 	narratorId: narratorQuestions.narratorId,
 	toolCallId: narratorQuestions.toolCallId,
 	toolUseId: narratorQuestions.toolUseId,
@@ -454,18 +502,48 @@ async function questionItem(
 	const owner = await context.narrator(row.narratorId);
 	const form = row.origin === "input_request";
 	if (!owner || (form && !owner.canAct)) return null;
-	const blocking = isAsyncQuestionAwaited(row.id);
-	return {
+	const hasCanvas = form && (row.canvasId !== null || row.canvasToolCallId !== null);
+	const item: HumanAttentionItem = {
 		...baseItem(owner),
 		id: `question:${row.id}`,
 		kind: "async_question",
 		source: "question",
 		requestId: row.id,
 		toolCallId: row.toolCallId,
+		...(row.messageId ? { messageId: row.messageId } : {}),
+		...(hasCanvas ? { assignmentVersion: row.assignmentVersion } : {}),
 		...(form ? { toolName: "GenUI", toolUseId: row.toolUseId } : { toolName: "AskUserQuestion" }),
 		createdAt: row.createdAt,
-		blocking,
+		blocking: isAsyncQuestionAwaited(row.id),
 		summary: row.header?.trim() ?? "",
+	};
+	if (!hasCanvas) return item;
+
+	const canvas = {
+		...(row.canvasId !== null ? { canvasId: row.canvasId } : {}),
+		narratorId: row.canvasNarratorId,
+		toolCallId: row.canvasToolCallId,
+		toolUseId: row.canvasToolUseId,
+	};
+	if (isCanvasRef(canvas)) {
+		const source = await context.narrator(canvas.narratorId);
+		if (
+			source?.canAct &&
+			!source.row.deletedAt &&
+			source.row.status !== "archived" &&
+			sharesCanvasTree(owner.row, source.row)
+		)
+			return { ...item, canvas };
+	}
+	// Losing access to the display does not retire the asker's open assignment. The
+	// header can be the display's title, and the source can itself be the asker's parent.
+	return {
+		...item,
+		canvasUnavailable: true,
+		canAct: false,
+		summary: "",
+		parentNarratorId: null,
+		rootNarratorId: null,
 	};
 }
 
@@ -475,6 +553,8 @@ async function readQuestionSummary(id: string, principal: NarratorPrincipal, sig
 			.select(questionColumns)
 			.from(narratorQuestions)
 			.innerJoin(narrators, eq(narrators.id, narratorQuestions.narratorId))
+			.leftJoin(artifacts, artifactJoin)
+			.leftJoin(narratorToolCalls, canvasJoin)
 			.where(
 				and(
 					eq(narratorQuestions.id, id),
@@ -533,8 +613,13 @@ function questionPageQuery(
 	return sql`select ${narratorQuestions.id} as id, ${narratorQuestions.narratorId} as narratorId,
 		${narratorQuestions.toolCallId} as toolCallId, ${narratorQuestions.createdAt} as createdAt,
 		${narratorQuestions.toolUseId} as toolUseId, ${narratorQuestions.origin} as origin,
-		${questionColumns.header} as header
+		${questionColumns.header} as header, ${questionColumns.messageId} as messageId,
+		${questionColumns.canvasId} as canvasId, ${questionColumns.assignmentVersion} as assignmentVersion,
+		${questionColumns.canvasToolCallId} as canvasToolCallId,
+		${questionColumns.canvasNarratorId} as canvasNarratorId, ${questionColumns.canvasToolUseId} as canvasToolUseId
 		from ${narrators} cross join ${narratorQuestions} indexed by idx_narrator_questions_narrator_status
+		left join ${artifacts} on ${artifactJoin}
+		left join ${narratorToolCalls} on ${canvasJoin}
 		where ${narratorQuestions.narratorId} = ${narrators.id}
 			and ${narratorQuestions.status} = 'open'
 			and ${questionAssignmentWhere(principal)}
@@ -608,8 +693,8 @@ export async function listHumanAttentionForPrincipal(
 			cursor = { v: 1, phase: "questions", narratorId: "", questionId: "" };
 		}
 		if (cursor.phase === "session_questions") {
-			// Unlike the global inbox this partition is actionable only. Check the one
-			// owner before paging, so even a continuation cannot expose read-only items.
+			// This partition requires drive rights on the asker, including on continuations.
+			// Access to a separate canvas is checked per item and may lapse independently.
 			if (!(await context.narrator(cursor.narratorId))?.canAct) return finish(false);
 			await checkSessionQuestionAnchor(cursor, principal, options.signal);
 		}

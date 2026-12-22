@@ -11,6 +11,8 @@ import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import {
 	aclGrants,
+	artifacts,
+	narratorMessageRefs,
 	narratorMessages,
 	narratorProjectLinks,
 	narratorQuestions,
@@ -170,6 +172,36 @@ async function inputRequest(narratorId: string, id: string, assignedUserId: stri
 		createdAt: now,
 	});
 	return row;
+}
+
+async function canvasRequest(asker: string, source: string, assignedUserId: string) {
+	const request = await inputRequest(asker, "decision", assignedUserId);
+	const show = await call(source, {
+		id: "secret-show",
+		toolUseId: "secret-use",
+		toolName: "GenUI",
+		status: "success",
+	});
+	await db.insert(narratorMessageRefs).values(
+		[asker, source].map((id) => ({
+			id: `ref-${id}`,
+			narratorId: id,
+			messageId: `message-${id}`,
+			seq: 1,
+		})),
+	);
+	await db
+		.update(narratorQuestions)
+		.set({
+			canvasToolCallId: show.id,
+			assignmentVersion: 3,
+			summaryJson: [{ id: "form", header: "Secret display title" }],
+		})
+		.where(eq(narratorQuestions.id, "decision"));
+	return {
+		request,
+		canvas: { narratorId: source, toolCallId: show.id, toolUseId: show.toolUseId },
+	};
 }
 
 beforeEach(async () => {
@@ -603,6 +635,112 @@ describe("human attention discovery", () => {
 		expect((await list(reader)).items.map((item) => item.canAct)).toEqual([true, true, true, true]);
 		expect((await detail(reader, "question:assigned")).item.toolName).toBe("GenUI");
 		expect((await list(reader, session)).items).toHaveLength(2);
+
+		// A worker can still ask after its coordinator's independent drive gate closes.
+		const { canvas } = await canvasRequest("worker", "lead", reader.userId);
+		const id = "question:decision";
+		expect((await detail(reader, id)).item).toMatchObject({ canAct: true, canvas });
+		await db.delete(aclGrants).where(eq(aclGrants.id, "project-write"));
+		const { item } = await detail(reader, id);
+		expect(item).toMatchObject({
+			narratorId: "worker",
+			canvasUnavailable: true,
+			canAct: false,
+			summary: "",
+			assignmentVersion: 3,
+		});
+		expect(item).not.toHaveProperty("canvas");
+		expect(JSON.stringify(item)).not.toContain("lead");
+		expect((await list(reader, { cursor: sessionQuestionCursor("worker") })).items).toContainEqual(
+			item,
+		);
+		await db.delete(aclGrants).where(eq(aclGrants.id, "session-write"));
+		expect(await captureWorkerRejection(detail(reader, id))).toBeInstanceOf(NotFoundError);
+		expect((await list(reader)).items).toEqual([]);
+	});
+
+	test("a lost canvas stays assigned without exposing its source and recovers on refresh", async () => {
+		await narrator("asker");
+		await narrator("secret-source", {
+			type: "subagent",
+			parentNarratorId: "asker",
+			aclRootNarratorId: "asker",
+		});
+		const { request, canvas } = await canvasRequest("asker", "secret-source", owner.userId);
+		const canvasId = "secret-canvas";
+		await db.insert(artifacts).values({
+			...canvas,
+			id: canvasId,
+			rootId: "asker",
+			resourceKey: "secret-resource",
+			creatorId: owner.userId,
+			title: "Secret display title",
+			description: "",
+			usage: "temporary",
+			format: "canvas",
+			revision: "1",
+			sourceHash: "a".repeat(64),
+			createdAt: now,
+			updatedAt: now,
+		});
+		await db.update(narratorQuestions).set({ canvasId });
+		const id = "question:decision";
+		const session = { cursor: sessionQuestionCursor("asker") };
+		const active = await detail(owner, id);
+		expect(active.item).toMatchObject({
+			canvas: { ...canvas, canvasId },
+			summary: "Secret display title",
+			assignmentVersion: 3,
+			canAct: true,
+		});
+		expect(active.item).not.toHaveProperty("canvasUnavailable");
+		const source = eq(narrators.id, canvas.narratorId);
+		await db.update(narrators).set({ status: "archived" }).where(source);
+		const page = await list(owner);
+		expect(page.items).toMatchObject([
+			{
+				id,
+				narratorId: "asker",
+				requestId: "decision",
+				assignmentVersion: 3,
+				toolName: "GenUI",
+				toolCallId: request.id,
+				toolUseId: request.toolUseId,
+				messageId: request.messageId,
+				canAct: false,
+				canvasUnavailable: true,
+				summary: "",
+			},
+		]);
+		expect(page.items[0]).not.toHaveProperty("canvas");
+		expect(JSON.stringify(page)).not.toMatch(/secret/i);
+		expect(await list(owner, session)).toEqual(page);
+		expect(await detail(owner, id)).toEqual({ item: page.items[0] });
+		const admin = { ...outsider, isAdmin: true };
+		expect((await list(admin)).items).toEqual([]);
+		expect(await captureWorkerRejection(detail(admin, id))).toBeInstanceOf(NotFoundError);
+
+		await db.update(narrators).set({ status: "idle" }).where(source);
+		expect(await detail(owner, id)).toEqual(active);
+		await db.update(narrators).set({ deletedAt: now }).where(source);
+		expect(await list(owner)).toEqual(page);
+		await db.update(narrators).set({ deletedAt: null }).where(source);
+		await db
+			.update(narratorToolCalls)
+			.set({ outputCleared: true })
+			.where(eq(narratorToolCalls.id, canvas.toolCallId));
+		expect(await list(owner)).toEqual(page);
+		await db
+			.update(narratorToolCalls)
+			.set({ outputCleared: false })
+			.where(eq(narratorToolCalls.id, canvas.toolCallId));
+		expect((await list(owner, session)).items).toEqual([active.item]);
+		// A missing publication must not fall back to the still visible original show.
+		await db.delete(artifacts).where(eq(artifacts.id, canvasId));
+		expect(await list(owner)).toEqual(page);
+		await db.update(narratorQuestions).set({ status: "withdrawn" });
+		expect((await list(owner)).items).toEqual([]);
+		expect(await captureWorkerRejection(detail(owner, id))).toBeInstanceOf(NotFoundError);
 	});
 
 	test("GenUI exposes only a summary to the assignee with current drive rights, never a proxy", async () => {

@@ -902,6 +902,8 @@ export type NarratorServerMessage =
 			changes: readonly { path: string; kind: "added" | "updated" | "deleted" }[];
 			truncated: boolean;
 	  }
+	/** Only the source's subscribers may discover a new assignment; no requester or answer data. */
+	| { type: "canvas_request_changed"; narratorId: string; canvasId: string }
 	/** Address of an already authorized preview, never the writer's session or paths. */
 	| ({ type: "canvas_changed"; narratorId: string } & (
 			{ canvasId: string } | { toolCallId: string }

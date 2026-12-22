@@ -162,6 +162,7 @@ async function call(input: Extract<GenUiInput, { action: "create" | "show" }>) {
 		requestPermission: async () => ({ behavior: "allow" }),
 	};
 	const deps: Partial<UiToolDependencies> = {
+		recordCanvas: async () => ({ id: "published-canvas" }),
 		nextId: () => "unique",
 		authorizeRead: async () => {},
 		authorizeWrite: async () => {},

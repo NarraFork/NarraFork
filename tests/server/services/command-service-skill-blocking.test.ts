@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { resolveCommand } from "../../../server/services/command-service";
+import {
+	getAvailableOptionalToolIds,
+	resolveCommand,
+} from "../../../server/services/command-service";
 
 // These commands short-circuit inside resolveCommand's /load and /unload branches
 // before any DB access, so they can be exercised without a database fixture.
@@ -21,6 +24,29 @@ describe("resolveCommand save_dump", () => {
 		await expect(resolveCommand("/save_dump extra", NARRATOR, USER)).rejects.toThrow(
 			"/save_dump does not accept arguments",
 		);
+	});
+});
+
+describe("Canvas command compatibility", () => {
+	test("only the public name is advertised", () => {
+		const ids = getAvailableOptionalToolIds();
+		expect(ids).toContain("canvas");
+		expect(ids).not.toContain("gen_ui");
+	});
+
+	test.each(["canvas", "Canvas", "gen_ui"])("%s uses the same registered tool", async (id) => {
+		const load = `/load ${id}`;
+		const unload = `/unload ${id}`;
+		expect(await resolveCommand(load, NARRATOR, USER)).toEqual({
+			resolved: true,
+			loadTool: "GenUI",
+			rawCommand: load,
+		});
+		expect(await resolveCommand(unload, NARRATOR, USER)).toEqual({
+			resolved: true,
+			unloadTool: "GenUI",
+			rawCommand: unload,
+		});
 	});
 });
 

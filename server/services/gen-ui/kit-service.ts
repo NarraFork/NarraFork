@@ -94,12 +94,12 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 					narratorId,
 					userId,
 					[
-						`[GenUI] The user approved ${update ? "updating" : "building"} this workspace's component kit.`,
+						`[Canvas] The user approved ${update ? "updating" : "building"} this workspace's component kit.`,
 						"Finish the step you are on, then:",
 						update
 							? "1. Check .narrafork/gen_ui/kit/kit.json (and setup.tsx) against the project's current component library and correct them."
-							: '1. If .narrafork/gen_ui/kit/kit.json does not exist yet, inspect the project\'s component library and write it (call GenUI {action:"kit_status"} for the format).',
-						'2. Call GenUI {action:"kit_build"}.',
+							: '1. If .narrafork/gen_ui/kit/kit.json does not exist yet, inspect the project\'s component library and write it (use {action:"kit_status"} for the format).',
+						'2. Use {action:"kit_build"} to build the Canvas component kit.',
 						"3. If the build fails, fix the manifest or setup file and build again; this approval stays valid until a build succeeds.",
 					].join("\n"),
 				);
