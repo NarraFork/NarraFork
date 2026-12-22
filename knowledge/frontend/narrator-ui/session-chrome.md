@@ -65,7 +65,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: a33fa11e59bdd538b3807dba63f62b6df42926f7
 ---
 # 会话外框
 
@@ -96,6 +96,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
 - 后台 Bash 行（`background/bash-task-summary.ts`、`BackgroundTasksDrawer.tsx`）和子代理行同一种排法：标题是说明文本，下面一行是等宽浅色的命令，超长省略，点它或标题行展开后看完整命令与输出，展开时这一行收起。说明就是任务的 `title`：Bash 工具没给 `description` 时服务端存的是命令前 80 个字符（`server/lib/agent/tools/bash.ts`），所以标题只是命令开头时按没有说明处理，标题位置只放一行命令。
+- 面板各种行共用一套表头网格（`BackgroundTasksDrawer.module.css`）：宽时一行，依次是类型、标题、状态、按钮；容器窄于 30rem 时标题在左上、按钮仍在右上角，类型和状态排成第二行，长状态不会挤标题。
 - 消息任务（`background/useAgentMessageTasks.ts`、`message-task-groups.ts`、`MessageTasksSection.tsx`）：`Send({task})` 的派单与回单不是进程，不单独占面板顶部。`useInfiniteQuery` 读 `["agent-message-tasks", narratorId]`，收件箱提示、重连与控制面恢复 100ms 合并后取消再失效，不轮询。按 `peerId` 归到已加载的子代理行（`subagentNarratorId`，不含 watch 行）：行上加一行说明，和工具活动行同一种排法：小圆点（黄 = 待回单，绿 = 已回单）、「派单 / 收到派单」、任务首行，末尾浅色状态字；有多条时领头的是还没回单的那条（否则最新），其余记成「另 N 条」。点说明行在行内展开全部任务的正文（限高的 markdown 查看器）与源消息 ID，不打开子会话。状态只用圆点和文字，不用徽章，免得消息任务比它描述的工作更显眼；分组基于未筛选的全部任务，被筛掉的子代理行连同它的任务一起隐藏。父会话、兄弟会话或未加载的子代理的任务归入「其他消息任务」折叠区（在顺便提问之后、已结束分隔线之前，默认折叠并记在 localStorage，标题带圆点和待回单数，一行一条只显示首行，受搜索框筛选）。更早的页由折叠区自己的按钮拉取；已结束区的加载更早按钮只看后台任务有没有下一页，点它时顺带拉消息任务的下一页。
 - 顺便提问子会话（`background/useAskInPassingSessions.ts`、`AskInPassingSessionRow.tsx`，服务端 `GET /api/narrators/:id/ask-in-passing`）：会话页此前只能靠聊天记录里的卡片回到一条顺便提问，面板补上入口。数据是「组」的：主会话以自身为 host，子会话以 `askInPassingGroupId ?? parentNarratorId` 为 host 并排除自身；host 不可读时返回空列表而不是子行（子行标题会复述无权限会话的提问）。活跃/已归档各 20 条上限（与主列表同一预算）并用 `*Truncated` 报溢出，超出只提示不丢数据、不分页。查询 `["ask-in-passing-sessions", narratorId]`，30 秒 stale/60 秒 GC，不轮询：父与所有已加载子会话的 `status`/`title` 事件 + `ask-in-passing-events` 的 `resolved` 各自触发失效，因此别处归档也会让行在分区之间移动。活跃行单独一个「顺便提问」分区（在「运行中」之后、已结束分隔线之前，空则不渲染），已归档行按**最后活动时间**（`askInPassingSessionSortTime` = `updatedAt || createdAt`）与已结束任务混排进「已结束」（`background-task-finish-order.ts`；同一时刻按类型排、类型内保持服务端顺序）。排序刻意是「最近动过」而不是重建的归档时刻：`narrators` 没有归档时间列，归档写 `updatedAt`，重命名也会写，所以改名会让已归档行回到最前——这是「按最近活动排序」的定义，不是把它当成完成事件。kind 图标过滤只作用于任务，搜索框两类共用；归档/恢复走现有 `PATCH /:id/archive|unarchive`，行内一键完成（可逆，不弹确认），归档会中断正在运行的子会话。每行带服务端算好的 `canWrite`（与归档端点同一条写规则），只读协作者能列出、能打开，但看不到归档/恢复按钮；归档复用 `useArchiveNarrator` 而不是裸调 api，否则已归档会话的侧栏最近标签会残留（侧栏只校验可读性）。
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
