@@ -16,6 +16,7 @@ import classes from "./BackgroundTasksDrawer.module.css";
 
 export const output = "Build output remains selectable and copyable.\nSecond output line.";
 export const command = `bun run build --filter frontend --output-directory /workspace/${"long-path-segment/".repeat(12)}`;
+export const commandDescription = "Build the frontend bundle";
 export const unbrokenCommand = `./${"unbroken-command".repeat(40)}`;
 
 declare global {
@@ -222,8 +223,9 @@ export async function start(
 			(scenario === "watch"
 				? watchScenarioTasks()
 				: [
-						task("command", {}),
-						task("unbroken", { command: unbrokenCommand }),
+						task("command", { title: commandDescription }),
+						// No description: the server stores the command's own first 80 characters.
+						task("unbroken", { command: unbrokenCommand, title: unbrokenCommand.slice(0, 80) }),
 						task("agent", {
 							type: "agent",
 							command: null,
