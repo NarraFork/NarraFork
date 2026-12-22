@@ -84,6 +84,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `server/routes/narrators.ts` 里 `permissions/:requestId/*` 一组路由。
 - 测试：`server/services/__tests__/narrator-permission-confirm.test.ts`、`team-permission.test.ts`。
 
+- `ComputerUse` 按动作分类（`agent-runtime/policy.ts:isComputerUseReadAction`）：`list_apps`、`get_app_state`、`list_windows`、`status`、`close` 进 `isReadOnlyCall`，其余是写；只读上限下执行前复核拒绝写动作，上限收紧时撤销待批的写动作。见[桌面控制](../../agent/tools/computer-use.md)。
 - `GenUI` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。仅查看用户发起的交接是读取；`show`、`render` 带交接标识写回原产物和 `artifact` 修改文件或元数据都按写操作判定。交接中的只读 `path` 是快照内路径，写回时才用真实文件路径做路由。最终启动授权把会话、计划和审查上限通过 `genUiPreviewOnly` 传递给工具；只读展示跳过产物发布。写入前及切换指针的事务内再次确认执行权限。
 
 ## 改它时
