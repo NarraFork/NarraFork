@@ -246,6 +246,36 @@ describe("a query result is not a second layout pass", () => {
 			expect(frame(lines(4), status)).toBeUndefined();
 	});
 
+	it("shows the full title once and keeps useful summaries when folded or unrelated", () => {
+		const title = questions[0].header;
+		const render = (summary: string, opened: boolean) => {
+			const measured = measureToolCall(
+				{
+					toolName: "AskUserQuestion",
+					category: "ask",
+					summary,
+					status: "success",
+					detail: {
+						kind: "sections",
+						sections: [{ key: "output.results", body: { kind: "ask", questions } }],
+					},
+				},
+				360,
+				1,
+				{ asyncQuestion: true, opened },
+			);
+			return paint(<RenderToolCall measured={measured} />);
+		};
+		const open = render(title, true);
+		expect(open.querySelector("[data-nf-card-header]")?.textContent).not.toContain(title);
+		expect(open.querySelector("[data-nf-question-frame]")?.textContent).toContain(title);
+		expect(render(title, false).querySelector("[data-nf-card-header]")?.textContent).toContain(
+			title,
+		);
+		expect(render("Workspace", true).querySelector("[data-nf-card-header]")?.textContent).toContain(
+			"Workspace",
+		);
+	});
 	it("paints a historical receipt before lookup and never mounts a stale full form in one line", () => {
 		const row = card("AskUserQuestion", 1);
 		const data = row.item.spec.data as ToolCallData;
@@ -266,6 +296,9 @@ describe("a query result is not a second layout pass", () => {
 		const initial = questionFrame(paint(<Card item={item} measured={measured} />), measured);
 		expect(initial.textContent).toContain("answered");
 		expect(initial.textContent).not.toContain("Path?");
+		expect(initial.parentElement?.querySelector("[data-nf-card-header]")?.textContent).toContain(
+			"Path?",
+		);
 		for (const inbox of [
 			slot,
 			{ ...slot, question: { ...slot.question, status: "answered" as const } },

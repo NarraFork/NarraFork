@@ -8,6 +8,9 @@ anchors:
   - frontend/components/narrator/permission/
   - frontend/components/narrator/HumanAttentionInbox.test.tsx
   - frontend/components/narrator/question/
+  - frontend/components/narrator/vlist/vlist-permission-bridge.tsx#QuestionReceipt
+  - frontend/components/narrator/vlist/render/RenderToolCall.tsx#RenderToolCall
+  - frontend/components/narrator/vlist/measure/measure-permission.ts#layoutTranscriptQuestion
   - frontend/components/narrator/ErrorRequestModal.tsx
   - frontend/components/narrator/SaveDumpModal.tsx
   - frontend/components/narrator/useErrorRequestDump.ts
@@ -42,7 +45,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 工具卡片
 
@@ -65,7 +68,7 @@ verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
   - 状态 `fail`：展开。其余折叠。
 - LOD 对展开的影响见 `resolveToolCallOpened`：`lodExempt`/`lodUserOverride` 恒展开；`preferOpen` 卡片（提问等）除非用户显式折叠否则展开；L5 除非 `userCollapsed` 否则展开；L4 仅最近 run-segment 用默认态；L3 及以下折叠。
 - `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠；失败、取消和中断的提问在压缩模式折叠。已结束的 `kit_build` 在压缩模式下默认折叠，仍待确认的构建由会话待处理栏显示。收件箱加载、答案、失败和重试不参与默认分组。普通问卷按题干、背景（最多 6 行，超出仅背景可滚动）、选项预览和控件预排版；已在原位答复、失败或取消的提问没有表单，按内容取高。大纲问题、旧 Await、未知和超预算问题保留有界视口，不回写 DOM 实高。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
-- `ProjectedQuestion` 与可写表单共用消息内不可变的背景、题干和选项断行。查询中、失效、只读和远端结束时，回答行展示题号与类型，操作行展示状态、重试或详情。核对账本身份、可写权限与题目后才原地作答；题目或已展示的背景不符，进入详情核对新版，不照抄旧选项。旧消息没有投影背景但详情提供了背景时，可从原文操作栏查看。列表的断行和输入框样式不进入详情弹窗。异步题用说明按钮编辑共享批注，更多菜单保留跳过和忽略；失败或结果未明的解释可展开，核验只读，不重复提交。
+- `ProjectedQuestion` 与可写表单共用消息内不可变的背景、题干和选项断行，直接排在工具卡里，不再套灰色或蓝色提示框。完整题目已在正文时，`RenderToolCall` 省去与首题完全相同的摘要，其他摘要、折叠标题和紧凑回执不变。未拿到有效答复时，回答行展示题号与类型。已回答时在同一行显示实际答案；紧凑回执按题序显示单行预览。长答案省略，点详情可看完整回答和批注。跳过、撤回、加载失败和身份不符时不显示答案。核对账本身份、可写权限与题目后才原地作答；题目或已展示的背景不符，进入详情核对新版，不照抄旧选项。旧消息没有投影背景但详情提供了背景时，可从原文操作栏查看。列表的断行和输入框样式不进入详情弹窗。异步题用说明按钮编辑共享批注，更多菜单保留跳过和忽略；失败或结果未明的解释可展开，核验只读，不重复提交。
 - `vlist-question-receipts.ts` 从首帧已有的答复和撤回识别历史回执；分叉继承的行仍显示原提问。窗口内已展示的问卷不会因后来补入的回执改变高度。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。普通工具补齐后以原始投影定外框。`ExitPlanMode` 完整正文按内容取高，Markdown 上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶；用户请求补齐的短计划不继承前缀占位。审批区另算反馈框、原因、摘要和本地化按钮的换行高度，不再保底 216px，首帧和改宽复用同一组标签。
 - 消息列表中的计划反馈框按占位文字预留 1–3 行，超长草稿仅在输入框内滚动。编辑计划使用独立弹窗，打开时暂停审批快捷键，保存编辑不等于批准。待处理栏和任务中心未传列表行数时仍走各自表单。

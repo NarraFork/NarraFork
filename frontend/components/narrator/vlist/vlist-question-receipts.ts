@@ -1,10 +1,14 @@
+import type { AsyncQuestion } from "@frontend/types/narrator";
 import { messageBody, type MessageWithBody } from "@shared/narrator-blocks/message-blocks";
-import { resolveDisplayText } from "@shared/pretext-layout/tool-detail";
+import { ASK_QUESTIONS_MAX, resolveDisplayText } from "@shared/pretext-layout/tool-detail";
 import { readSideCarBody } from "@shared/sidecar-body";
-import { isNestedRow } from "../message/nested-rows";
+import { isForeignSubagentRow, isNestedRow } from "../message/nested-rows";
+import type { TranscriptQuestionLayout } from "../question/transcript-question-layout";
 
 /** Structural minimum of a message: its elements and its tool-call rows. */
 export interface QuestionReceiptMessage extends MessageWithBody<unknown> {
+	id?: string;
+	parentToolUseId?: string | null;
 	narratorId?: string;
 	role?: string;
 	toolCalls?:
@@ -18,6 +22,71 @@ export interface QuestionReceiptMessage extends MessageWithBody<unknown> {
 	parentMessageId?: string | null;
 }
 
+/** Reuse only the exact answer event named by the authorized visible-row lookup.
+ * A fork's copy, a supplement from another request, or an old prompt isn't a match. */
+export function answersFromMessage(
+	message: QuestionReceiptMessage | undefined,
+	question: Pick<AsyncQuestion, "narratorId" | "id" | "status" | "answerMessageId">,
+	layout?: TranscriptQuestionLayout,
+) {
+	if (
+		!message ||
+		message.role !== "user" ||
+		isForeignSubagentRow(message) ||
+		isNestedRow(message) ||
+		message.narratorId !== question.narratorId ||
+		question.status !== "answered" ||
+		!question.answerMessageId ||
+		message.id !== question.answerMessageId
+	)
+		return;
+	for (const block of messageBody(message)) {
+		const body = readSideCarBody(block);
+		if (
+			body?.kind !== "asyncQuestionAnswers" ||
+			body.origin === "input_request" ||
+			body.outcome !== "answered" ||
+			body.questionId !== question.id ||
+			body.answerMessageId !== message.id
+		)
+			continue;
+		if (
+			!body.items.length ||
+			body.items.length > ASK_QUESTIONS_MAX ||
+			body.items.some(
+				(item) => !item || typeof item.answer !== "string" || typeof item.header !== "string",
+			)
+		)
+			return;
+		if (
+			layout &&
+			(layout.questions.length !== body.items.length ||
+				(layout.context && layout.context.text !== body.context) ||
+				layout.questions.some((q, i) => {
+					const item = body.items[i];
+					return (
+						item.header !== [q.header.text, q.description?.text].filter(Boolean).join("\n") ||
+						!!item.multiSelect !== q.multiSelect ||
+						(item.options?.length ?? 0) !== q.options.length ||
+						q.options.some((option, j) => {
+							const source = item.options?.[j];
+							// The frozen event does not carry preview text. Let the exact detail verify it.
+							return (
+								!source ||
+								!!source.hasPreview ||
+								option.header.text !== source.header ||
+								option.description?.text !== source.description
+							);
+						})
+					);
+				}))
+		)
+			return;
+		return body.items.map((item) =>
+			item.answerProvided === false ? undefined : item.answer || undefined,
+		);
+	}
+}
 // The receipt names the record it created: "… (id: <question id>)".
 const RECEIPT_ID = /\(id: ([\w-]+)\)/;
 const WITHDRAW_FAILED = /^Failed to withdraw questions/m;

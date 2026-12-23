@@ -517,7 +517,8 @@ function QuestionEditor({
 		1 + [onDeny, onIgnore, !reflectRow && onReflect, !deferRow && onDefer].filter(Boolean).length;
 	const form = (
 		<Stack
-			gap={bar ? 4 : layout ? 16 : undefined}
+			gap={bar ? 4 : layout?.gap}
+			pt={layout?.async ? undefined : layout?.top}
 			style={{ minWidth: 0, overflowWrap: "anywhere" }}
 			onKeyDown={isolateQuestionKeys}
 			onKeyUp={isolateQuestionKeys}
@@ -584,7 +585,7 @@ function QuestionEditor({
 						};
 					};
 					return (
-						<Stack key={q.id} gap={row ? 10 : "xs"}>
+						<Stack key={q.id} gap={layout?.itemGap ?? "xs"}>
 							{row ? (
 								<QuestionText layout={row.header} />
 							) : (
@@ -678,7 +679,11 @@ function QuestionEditor({
 										styles={textareaStyle ? { input: textareaStyle } : undefined}
 									/>
 									{showFailure && (
-										<span role="alert" data-question-result="failed">
+										<span
+											role="alert"
+											data-question-result="failed"
+											style={{ display: "flex", minWidth: 0 }}
+										>
 											{notice}
 										</span>
 									)}
@@ -830,7 +835,11 @@ function QuestionEditor({
 							</Popover>
 						)}
 						{layout?.async && state.result === "failed" ? (
-							<span role="alert" data-question-result="failed">
+							<span
+								role="alert"
+								data-question-result="failed"
+								style={{ display: "flex", minWidth: 0 }}
+							>
 								{notice}
 							</span>
 						) : (
@@ -922,7 +931,8 @@ function QuestionEditor({
 			)}
 		</Stack>
 	);
-	return inbox ? (
+	// In the transcript the tool card is already the surface for the whole form.
+	return inbox || layout ? (
 		form
 	) : (
 		<Alert color={readOnly ? "gray" : "blue"} radius="md">

@@ -1717,7 +1717,12 @@ export const narratorsApi = {
 			openCount: number;
 		}>(`/narrators/${id}/questions${suffix}`, { signal });
 	},
-	getAsyncQuestionDetail: (narratorId: string, questionId: string, cursor?: string) =>
+	getAsyncQuestionDetail: (
+		narratorId: string,
+		questionId: string,
+		cursor?: string,
+		signal?: AbortSignal,
+	) =>
 		request<{
 			question: AsyncQuestion;
 			supplements: {
@@ -1732,6 +1737,7 @@ export const narratorsApi = {
 			canAct?: boolean;
 		}>(
 			`/narrators/${narratorId}/questions/${questionId}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+			{ signal },
 		),
 	getGlobalQuestionPage: (filter: "open" | "pending" | "history", cursor?: string) => {
 		const query = new URLSearchParams({ filter, limit: "30" });

@@ -14,6 +14,10 @@ export interface QuestionLines {
 
 export interface TranscriptQuestionLayout {
 	height: number;
+	/** The tool header inset, gaps between sections and spacing within each question. */
+	top: number;
+	gap: number;
+	itemGap: number;
 	async?: boolean;
 	context?: QuestionLines;
 	questions: {

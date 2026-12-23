@@ -10,6 +10,7 @@ anchors:
   - frontend/components/narrator/vlist/measure/
   - frontend/components/narrator/vlist/committed-tool-frame.ts
   - frontend/components/narrator/vlist/vlist-question-receipts*
+  - frontend/components/narrator/question/ProjectedQuestion.tsx#AnswerPreview
   - frontend/components/narrator/vlist/vlist-round-fold-jump.ts
   - frontend/components/narrator/vlist/render/R*.tsx
   - frontend/components/narrator/vlist/render/[!R]*
@@ -95,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 消息列表
 
@@ -168,8 +169,9 @@ verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 - 流式 Mermaid：`parse-markdown.ts` 给 mermaid 块带 `closed`（`isFencedCodeClosed`，照 marked 的收尾围栏规则：最多三格缩进、只允许尾随空格），`RenderMarkdown.tsx` 把未收尾的块以 `provisional` 交给 `markdown/MermaidDiagram.tsx`。它同时只渲染一次、完成后取最新源码（流式时两次至少隔 `mermaidStreamingTimings.renderIntervalMs`）；成功过就一直显示上一张好图（源码已变时标 `data-nf-mermaid-stale`），从没成功过时显示暗色源码和「正在生成图表…」（`data-nf-mermaid-state="streaming"`）；解析失败只在围栏收尾后、或源码停在失败状态超过 `stalledSourceMs` 才显示。每次渲染和每次复用缓存 SVG 都换新的 DOM id（`nextRenderId`）：mermaid 在整个文档里按 id 找目标 `<svg>`，沿用屏上那张的 id 会画进它并返回空图。按源码的 LRU 渲染缓存让行重挂载（滚回窗口、流式行换成落库行）不再闪「渲染中」。所有状态都是 `MERMAID_COLLAPSED_HEIGHT`，高度只随用户切换实际尺寸改变（`vlist/mermaid-height.browser.test.ts`）。
 - `RenderToolCall` 将 GenUI 的可见行 ID 交给 `GenUICard`。`PreviewHost` 把展开操作交给所在的 Dockview，只有无 dock 的抽屉在本地保留当前卡；滚出可视区、折叠或行回收不卸载预览。生成期间不提供侧开，临时卡只向同一挂载的首个正式行交接输入。`PreviewViewport` 仅缩放 iframe，宿主确认、取消和错误条不参与缩放。GenUI `request` 报告表单开闭，回执或不可用状态切为紧凑高度。普通异步问卷只按已挂载且展开的工具行 ID 批查，每批最多 32 个，不扫历史分页；按账本行和工具 ID 匹配，仅本页确认成功的决定收紧对应卡片。`ConfirmedQuestion` 只保存会话、问题、原始及可见工具行标识与结果，旧摘要或空批次不能把已提交的行还原为编辑器；查看详情仍按原身份校验并只读。定位原文校验消息和工具行，保持手动折叠和只读历史隔离。见[会话界面](index.md)。
 - `pretext-window-choices.ts` 在窗口结构变化时读取 `settledQuestionRows`，仅为新出现的问卷选取首帧回执，已展示行沿用原选择。副本由带 `visibleToolCallId` 的同会话私有摘要绑定原始问题，详情与提交仍使用原账本行。
+- `useReceiptAnswers` 只给已挂载、已回答的私有问卷取预览。用 `answerMessageId` 查现有消息索引，`answersFromMessage` 核对会话、题目、回答事件及已展示的题干和选项；窗口里没有可复用的答复时，按原工具身份只读补取详情。最多同时 4 个，含排队 15 秒超时，离屏取消。答案只参与绘制，不进测量缓存；`freeAnswerReceipt` 实测短回答、长回答全文、错误身份与下一行起点。
 - `AsyncQuestionSlot` 只携带权威问题记录和只读、摘要标记。正在等待的旧 Await 可接管可编辑表单，原 Ask 行显示摘要；两种宿主都走 `AsyncQuestionDetail`，没有第二套直接提交的临时表单。同步权限请求仍由原审批桥接。
-- `layoutTranscriptQuestion` 使用不可变问题投影与实际卡内宽度，预先算好题干、预览、填写区和操作行。普通历史回放按已知正文排版，单个已在标题显示的问句不占空块。`withCommittedToolFrames` 保留同一终态问卷从 WS 字符计数到完整入参的外框。异步状态迟到或远端作答不写布局状态；`subscribeQuestionDecisions` 仅在共享会话得到本人明确成功回执时通知列表，按当前会话和账本行收紧。
+- `layoutTranscriptQuestion` 使用不可变问题投影与完整卡内宽度，预先算好题干、预览、填写区和操作行。工具卡统一提供外框和左右内边距；模型同时给出标题下方、段间和题内间距，填写和回显不另算提示框边距。普通历史回放按已知正文排版，单个已在标题显示的问句不占空块。`withCommittedToolFrames` 保留同一终态问卷从 WS 字符计数到完整入参的外框。异步状态迟到或远端作答不写布局状态；`subscribeQuestionDecisions` 仅在共享会话得到本人明确成功回执时通知列表，按当前会话和账本行收紧。
 - 私有可读会话按真实 `toolCallId` 补可见行，写权限与读取分开；只读详情不能提交。问卷推送先取消所属会话、行或问题的旧在途读取再失效，避免首个空响应盖掉 `opened`。从面板返回原文时，`highlightToolCallId` 与消息 ID 一起参与跳转去重、展开和高亮。
 - `usePermissionPredictions` 以实际使用时的排版版本校验缓存，初次和改宽复用同一套预测。列表只用不可变问题与审批文案预排版，草稿不回写行数。编辑计划使用弹窗，未读的共享改动须先核对才能批准。
 - 有完整投影的异步问卷在同一外框内交替展示 `ProjectedQuestion` 与真实表单，题干和选项复用断行。`permission-textarea.browser.test.ts` 检查下一行起点、内容底边、横纵溢出、失权时无输入、核验不重发与批注往返；计划审批另测共享改稿时的 Enter 目标与换行。

@@ -288,6 +288,14 @@ test("an async question's form follows the transcript; its summary's Details mod
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("phone: show the free answer in place, keep long details readable and reject another ledger", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.freeAnswerReceipt(),
+	);
+	expect(result).toEqual({ short: "好了", reads: 3, shift: 0 });
+	expect(errors).toEqual([]);
+}, 20_000);
 test("projected async questions stay readable through lookup, waiting, loss of authority and remote answers", async () => {
 	if (!page) throw new Error("no page");
 	for (const [width, lang, scale, count, line, spacing] of [

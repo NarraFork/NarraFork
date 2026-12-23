@@ -49,7 +49,8 @@ import { checkQuestionResult, questionReceipt } from "./question-receipt";
 import { hasQuestionDraft, useQuestionState } from "./question-state";
 import { SessionAttentionContext } from "./session-attention-context";
 
-const { usePermissionSlots } = await import("../vlist/vlist-permission-bridge");
+const { usePermissionSlots, buildAsyncQuestionNode } =
+	await import("../vlist/vlist-permission-bridge");
 const { buildToolMetaIndex } = await import("../vlist/vlist-tool-meta");
 
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
@@ -292,6 +293,53 @@ test("live Await question hosts one directly submittable menu using tool-call in
 	}
 });
 
+test("answer previews bound private reads, cancel on unmount and forget a previous login", async () => {
+	const gate = Promise.withResolvers<void>();
+	const active: AbortSignal[] = [];
+	const detail = spyOn(api, "getAsyncQuestionDetail").mockImplementation(
+		async (_owner, id, _cursor, signal) => {
+			if (!signal) throw new Error("Missing cancellation signal");
+			active.push(signal);
+			await gate.promise;
+			return {
+				question: {
+					...deferredQuestion,
+					id,
+					status: "answered",
+					answers: { notes: "Confirmed reply" },
+				},
+				canAct: false,
+				supplements: [],
+			};
+		},
+	);
+	const node = (id: string) =>
+		buildAsyncQuestionNode({
+			question: { ...deferredQuestion, id, status: "answered" },
+			readOnly: true,
+		});
+	try {
+		await render(<>{Array.from({ length: 8 }, (_, i) => node(`receipt-${i}`))}</>);
+		expect(active).toHaveLength(4);
+		await render(null);
+		expect(active.every((signal) => signal.aborted)).toBe(true);
+		gate.resolve();
+		await render(node("last"));
+		await waitForDom(
+			() => container.querySelector("[data-question-answer]")?.textContent === "Confirmed reply",
+			"answer after previous window was cancelled",
+		);
+		expect(active).toHaveLength(5);
+		await act(async () => {
+			setToken("unconfirmed");
+		});
+		expect(container.textContent).not.toContain("Confirmed reply");
+		expect(detail).toHaveBeenCalledTimes(5);
+	} finally {
+		gate.resolve();
+		detail.mockRestore();
+	}
+});
 test("async read-only detail maps colliding headers by canonical question ID", async () => {
 	const detail = spyOn(api, "getAsyncQuestionDetail").mockResolvedValue({
 		question: {

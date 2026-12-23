@@ -72,7 +72,11 @@ import { PretextExactMessageList } from "./PretextExactMessageList";
 import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPermission";
 import { RenderSubagent } from "./render/RenderSubagent";
 import { RenderToolCall } from "./render/RenderToolCall";
-import { buildAsyncQuestionNode, buildPermissionNode } from "./vlist-permission-bridge";
+import {
+	buildAsyncQuestionNode,
+	buildPermissionNode,
+	QuestionMessagesContext,
+} from "./vlist-permission-bridge";
 import { predictInlinePermission } from "./vlist-permission-prediction";
 
 const instance = i18next.createInstance();
@@ -435,6 +439,26 @@ export async function asyncQuestion(
 	};
 }
 
+/** The tool card owns the only surface. Its title and body must not repeat the same prompt. */
+function checkInlineQuestion(frame: HTMLElement, title: string) {
+	const header = frame.parentElement!.querySelector<HTMLElement>("[data-nf-card-header]");
+	const heading = [...frame.querySelectorAll<HTMLElement>('span[style*="white-space"]')].find(
+		(node) => node.innerText.replace(/\s/g, "") === title.replace(/\s/g, ""),
+	);
+	if (!header || !heading) throw new Error("Missing full question title");
+	if (
+		frame.querySelector(".mantine-Alert-root, .mantine-Paper-root") ||
+		header.innerText.includes(title)
+	)
+		throw new Error("Question adds a second card or repeats the tool summary");
+	const bounds = frame.getBoundingClientRect();
+	const rect = heading.getBoundingClientRect();
+	if (Math.abs(rect.left - bounds.left) > 1 || Math.abs(rect.right - bounds.right) > 1)
+		throw new Error("Question does not use the tool body width");
+	const first = frame.querySelector<HTMLElement>("[data-question-context]") ?? heading;
+	const gap = first.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+	if (gap !== 10) throw new Error(`Unexpected gap below tool header: ${gap}`);
+}
 /** The card and its neighbor are the same DOM nodes throughout the lookup. */
 export async function projectedQuestion(
 	width: number,
@@ -500,6 +524,7 @@ export async function projectedQuestion(
 		answerMessageId: null,
 		createdAt: "2026-01-01T00:00:00Z",
 	};
+	const saved = { choice0: "SQLite", choice1: "SQLite, PostgreSQL", choice2: "好了" };
 	const summary = {
 		...question,
 		questions: questions.map(({ id, header }) => ({ id, header })),
@@ -510,6 +535,7 @@ export async function projectedQuestion(
 	const original = api.getAsyncQuestionDetail;
 	const originalAnswer = api.answerAsyncQuestion;
 	let posts = 0;
+	let answered = false;
 	let offline = false;
 	let noteSubmitted = "";
 	api.answerAsyncQuestion = async (owner, id, payload) => {
@@ -523,6 +549,12 @@ export async function projectedQuestion(
 	api.getAsyncQuestionDetail = async () => {
 		await request.promise;
 		if (offline) throw new Error("lookup not available");
+		if (answered)
+			return {
+				question: { ...question, status: "answered", answers: saved },
+				canAct: false,
+				supplements: [],
+			};
 		return { question, canAct: true, supplements: [] };
 	};
 	const measured = measureToolCall(
@@ -559,6 +591,7 @@ export async function projectedQuestion(
 			| "readOnly"
 			| "answered",
 	) => {
+		answered = mode === "answered";
 		if (!["fallback", "loading", "readOnly", "answered"].includes(mode))
 			client.setQueryData(key, {
 				pages: [
@@ -570,7 +603,7 @@ export async function projectedQuestion(
 							...(mode === "changed" && {
 								questions: [{ id: "other", header: "Updated prompt", options: [] }],
 							}),
-							...(mode === "detailClosed" && { status: "answered" }),
+							...(mode === "detailClosed" && { status: "answered", answers: saved }),
 						},
 						canAct: mode !== "revoked",
 						supplements: [],
@@ -603,6 +636,31 @@ export async function projectedQuestion(
 		await nextFrame();
 		const frame = container.querySelector<HTMLElement>("[data-nf-question-frame]")!;
 		const last = frame.lastElementChild as HTMLElement;
+		checkInlineQuestion(frame, questions[0].header);
+		if (mode === "answered") {
+			for (let i = 0; i < 30 && !frame.querySelector("[data-question-answer]"); i++)
+				await nextFrame();
+		}
+		const answers = [...frame.querySelectorAll<HTMLElement>("[data-question-answer]")].map(
+			(node, index) => {
+				const style = getComputedStyle(node);
+				const title = measured.questionLayout!.questions[index].header;
+				if (
+					style.fontSize !== `${typographyMetrics().size.sm}px` ||
+					node.clientHeight !== title.lineHeight ||
+					node.scrollHeight > node.clientHeight + 1
+				)
+					throw new Error(
+						`Answer in ${mode} does not follow the question typography or was clipped`,
+					);
+				return node.textContent;
+			},
+		);
+		if (mode === "answered" || mode === "detailClosed") {
+			const expected = questions.map((q) => saved[q.id as keyof typeof saved]);
+			if (JSON.stringify(answers) !== JSON.stringify(expected))
+				throw new Error(`${mode}: expected ${expected}, saw ${answers}`);
+		} else if (answers.length) throw new Error(`${mode} showed a stale answer`);
 		const text = frame.textContent?.replace(/\s/g, "") ?? "";
 		const prompts = questions.every(
 			(q) =>
@@ -719,7 +777,9 @@ export async function projectedQuestion(
 					frame.scrollWidth !== frame.clientWidth ||
 					top !== container.querySelector<HTMLElement>("[data-neighbor]")!.offsetTop
 				)
-					throw new Error(`Overflow on ${result}`);
+					throw new Error(
+						`Overflow on ${result} (${width}px, ${lang}, ${scale}%): ${frame.scrollWidth}×${frame.scrollHeight}, expected ${frame.clientWidth}×${frame.clientHeight}`,
+					);
 			};
 			offline = true;
 			await click("[data-question-submit]");
@@ -745,7 +805,11 @@ export async function projectedQuestion(
 			overflow: frame.scrollHeight - frame.clientHeight,
 			overflowX: frame.scrollWidth - frame.clientWidth,
 			inputs: frame.querySelectorAll("input,textarea").length,
-			options: text.split("PostgreSQL").length - 1,
+			options: [
+				...frame.querySelectorAll<HTMLElement>(
+					"[role=listitem],.mantine-Radio-label,.mantine-Checkbox-label",
+				),
+			].filter((el) => el.textContent?.replace(/\s/g, "").includes("PostgreSQL")).length,
 			context: text.includes(question.context!.replace(/\s/g, "")),
 			clipped: clipped(),
 		};
@@ -774,6 +838,168 @@ export async function projectedQuestion(
 		root = null;
 		client.clear();
 		setTypography({ letterSpacingPercent: 0 });
+	}
+}
+
+/** A phone-width, read-only free response: the event can be present before the
+ * card mounts, or arrive via a private read when it is outside the window. */
+export async function freeAnswerReceipt() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("zh-CN");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 100, letterSpacingPercent: 0 });
+	const { container, mounted } = mountHost();
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const prompt = {
+		id: "confirm",
+		header: "重新准备副本",
+		description: "准备完成后，请回复「好了」。",
+		options: [],
+	};
+	const question: AsyncQuestion = {
+		id: "q-free",
+		narratorId: "session",
+		toolCallId: "ledger",
+		toolUseId: "ask",
+		questions: [prompt],
+		status: "answered",
+		origin: "agent_async",
+		answerMessageId: "response",
+		decidedAt: null,
+		decidedBy: null,
+		createdAt: "2026-01-01T00:00:00Z",
+	};
+	const event = rowWithElements({ id: "response", role: "user", narratorId: question.narratorId }, [
+		{
+			type: "text",
+			body: {
+				kind: "asyncQuestionAnswers",
+				questionId: question.id,
+				answerMessageId: "response",
+				outcome: "answered",
+				items: [
+					{
+						questionId: prompt.id,
+						header: `${prompt.header}\n${prompt.description}`,
+						answer: "好了",
+					},
+				],
+			},
+		},
+	]);
+	const windowMessages = new Map([[event.id, event]]);
+	const measured = measureToolCall(
+		{
+			toolName: "AskUserQuestion",
+			toolUseId: question.toolUseId,
+			summary: prompt.header,
+			category: "ask",
+			status: "success",
+			detail: {
+				kind: "sections",
+				sections: [{ key: "output.results", body: { kind: "ask", questions: [prompt] } }],
+			},
+		},
+		328,
+		1,
+		{ asyncQuestion: true },
+	);
+	const long = "已准备好。\n" + "继续核对这份副本。".repeat(40) + "最后一行";
+	const original = api.getAsyncQuestionDetail;
+	const pending = Promise.withResolvers<void>();
+	let reads = 0;
+	let wrong = false;
+	api.getAsyncQuestionDetail = async (owner, id) => {
+		reads++;
+		if (owner !== question.narratorId || id !== question.id) throw new Error("Wrong receipt");
+		await pending.promise;
+		return {
+			question: {
+				...question,
+				toolCallId: wrong ? "other" : question.toolCallId,
+				answerMessageId: wrong ? "other-reply" : "long",
+				answers: { confirm: wrong ? "WRONG ANSWER" : long },
+			},
+			canAct: false,
+			supplements: [],
+		};
+	};
+	const render = async (answerMessageId: string) => {
+		const slot = buildAsyncQuestionNode({
+			question: { ...question, answerMessageId },
+			readOnly: true,
+		});
+		flushSync(() =>
+			mounted.render(
+				<I18nextProvider i18n={instance}>
+					<MantineProvider theme={mantineTheme} forceColorScheme="dark">
+						<QueryClientProvider client={client}>
+							<QuestionMessagesContext value={windowMessages}>
+								<div className="nf-type-scope" style={{ width: 328 }}>
+									<RenderToolCall measured={measured} permissionSlot={slot} />
+									<div data-neighbor>下一条消息</div>
+								</div>
+							</QuestionMessagesContext>
+						</QueryClientProvider>
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		await nextFrame();
+		await nextFrame();
+	};
+	const frame = () => container.querySelector<HTMLElement>("[data-nf-question-frame]")!;
+	const answer = () => frame().querySelector<HTMLElement>("[data-question-answer]");
+	const next = () => container.querySelector<HTMLElement>("[data-neighbor]")!.offsetTop;
+	try {
+		await render("response");
+		checkInlineQuestion(frame(), prompt.header);
+		const start = next();
+		const short = answer();
+		if (
+			!short ||
+			short.textContent !== "好了" ||
+			short.scrollWidth > short.clientWidth ||
+			!short.clientWidth ||
+			reads !== 0 ||
+			frame().innerText.includes("自由回答")
+		)
+			throw new Error("Missing readable free answer from the loaded message");
+		await render("long");
+		if (answer() || !reads) throw new Error("Reused another receipt while loading");
+		pending.resolve();
+		for (let i = 0; i < 50 && !answer(); i++) await nextFrame();
+		const preview = answer();
+		if (
+			!preview ||
+			preview.textContent !== long ||
+			preview.scrollWidth <= preview.clientWidth ||
+			getComputedStyle(preview).textOverflow !== "ellipsis"
+		)
+			throw new Error("Long answer is not a single-line preview");
+		if (
+			frame().scrollHeight !== frame().clientHeight ||
+			frame().scrollWidth !== frame().clientWidth ||
+			next() !== start
+		)
+			throw new Error("Late answer changed the card");
+		flushSync(() => frame().querySelector("button")!.click());
+		const detail = () =>
+			document.querySelector<HTMLElement>(".mantine-Modal-content [data-question-detail]");
+		for (let i = 0; i < 50 && !detail(); i++) await nextFrame();
+		if (!detail()?.textContent?.includes(long) || detail()?.querySelector("input,textarea"))
+			throw new Error("Full read-only answer unavailable");
+		flushSync(() => document.querySelector<HTMLButtonElement>(".mantine-Modal-close")!.click());
+		wrong = true;
+		await render("other-reply");
+		if (answer() || frame().textContent?.includes("WRONG ANSWER"))
+			throw new Error("Another ledger's answer leaked");
+		return { short: short.textContent, reads, shift: next() - start };
+	} finally {
+		pending.resolve();
+		api.getAsyncQuestionDetail = original;
+		mounted.unmount();
+		root = null;
+		client.clear();
 	}
 }
 /**
@@ -911,6 +1137,7 @@ export async function submitLongQuestion() {
 	const radio = frame?.querySelector<HTMLInputElement>('input[type="radio"]');
 	const next = container.querySelector<HTMLElement>("[data-next-row]");
 	if (!frame || !radio || !next) throw new Error("question not mounted");
+	checkInlineQuestion(frame, ASK_QUESTION.header);
 	const before = next.offsetTop;
 	flushSync(() => radio.click());
 	await nextFrame();
@@ -936,6 +1163,7 @@ export async function submitLongQuestion() {
 		throw new Error("Failed submission changed blocking question or lost draft");
 	flushSync(() => submit.click());
 	await nextFrame();
+	checkInlineQuestion(frame, ASK_QUESTION.header);
 	if (
 		!frame.querySelector('[data-question-result="success"]') ||
 		frame.querySelector("textarea,input") ||
@@ -1129,7 +1357,7 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 	api.answerAsyncQuestion = async (owner, id, { answers }) => {
 		if (owner !== narratorId || id !== question.id) throw new Error("Wrong decision");
 		submissions.push(...Object.keys(answers));
-		current = { ...question, status: "answered", answers };
+		current = { ...question, status: "answered", answers, answerMessageId: "reply-active" };
 		return { ok: true, question: current };
 	};
 	const list = createRef<MessageListHandle>();
@@ -1212,6 +1440,18 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 		const open = () => viewport.querySelector<HTMLElement>("[data-question-detail=active]");
 		const choice = () =>
 			open()?.querySelector<HTMLInputElement>("input[type=radio],input[type=checkbox]");
+		const savedSelection = () => {
+			const options = document.querySelectorAll<HTMLInputElement>(
+				".mantine-Modal-content [data-question-detail=active] input:is([type=checkbox],[type=radio])",
+			);
+			// All three submission paths pick SQLite, the first option, and not PostgreSQL.
+			return (
+				options.length === 2 &&
+				options[0].checked &&
+				!options[1].checked &&
+				Array.from(options).every((option) => option.disabled)
+			);
+		};
 		const questionFrames = () => [
 			...viewport.querySelectorAll<HTMLElement>("[data-nf-question-frame]"),
 		];
@@ -1241,6 +1481,10 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 			const frame = viewport
 				.querySelector<HTMLElement>("[data-question-receipt=answered]")!
 				.closest<HTMLElement>("[data-nf-question-frame]")!;
+			await waitFor(
+				() => frame.querySelector("[data-question-answer]")?.textContent === "SQLite",
+				"copy answer preview",
+			);
 			if (
 				frame.clientHeight >= openHeight ||
 				frame.scrollHeight > frame.clientHeight ||
@@ -1248,10 +1492,7 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 			)
 				throw new Error("Wrong copy footprint");
 			flushSync(() => frame.querySelector("button")!.click());
-			await waitFor(
-				() => document.querySelector(".mantine-Modal-content [data-question-detail=active]"),
-				"copy detail",
-			);
+			await waitFor(savedSelection, "saved SQLite selection on the edited copy");
 			return { answers: submissions, copy: true, openHeight, closedHeight: frame.clientHeight };
 		}
 		if (via === "bar") {
@@ -1267,11 +1508,25 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 				});
 			const total = viewport.scrollHeight;
 			for (const status of ["answered", "dismissed", "withdrawn"] as const) {
-				current = { ...question, status };
+				current = {
+					...question,
+					status,
+					...(status === "answered" && {
+						answers: { choice: "好了" },
+						answerMessageId: "reply-remote",
+					}),
+				};
 				await refresh();
 				await waitFor(() => viewport.querySelector(`[data-question-receipt=${status}]`), status);
 				await nextFrame();
 				const closed = questionFrames().at(-1)!;
+				if (status === "answered")
+					await waitFor(
+						() => closed.querySelector("[data-question-answer]")?.textContent === "好了",
+						"remote free text under original prompt",
+					);
+				else if (closed.querySelector("[data-question-answer]"))
+					throw new Error("Unanswered question has an answer");
 				if (
 					!closed.textContent?.includes("PostgreSQL") ||
 					closed.querySelector("textarea, input") ||
@@ -1374,6 +1629,10 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 		);
 		const compactFrame = receipt()!.closest<HTMLElement>("[data-nf-question-frame]")!;
 		const closedHeight = compactFrame.clientHeight;
+		await waitFor(
+			() => compactFrame.querySelector("[data-question-answer]")?.textContent === "SQLite",
+			"answer visible before opening receipt detail",
+		);
 		if (
 			compactFrame.scrollHeight !== closedHeight ||
 			compactFrame.scrollWidth !== compactFrame.clientWidth ||
@@ -1392,10 +1651,7 @@ export async function exactQuestions(via: "row" | "bar" | "copy") {
 		)
 			throw new Error("Refreshing a submitted question moved its receipt");
 		flushSync(() => receipt()!.querySelector("button")!.click());
-		await waitFor(
-			() => document.querySelector(".mantine-Modal-content [data-question-detail]"),
-			"receipt detail",
-		);
+		await waitFor(savedSelection, "saved SQLite selection on the original receipt");
 		const readonly = !document.querySelector(
 			".mantine-Modal-content textarea,.mantine-Modal-content input:not(:disabled)",
 		);

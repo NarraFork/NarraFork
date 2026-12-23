@@ -33,6 +33,7 @@ anchors:
   - frontend/hooks/useHumanAttention.ts
   - frontend/hooks/useAsyncQuestions.ts#asyncQuestionDetailKey
   - frontend/components/narrator/question/AsyncQuestionDetail.tsx
+  - frontend/components/narrator/vlist/vlist-permission-bridge.tsx#useReceiptAnswers
   - frontend/components/narrator/vlist/permission-textarea.browser-fixture.tsx
   - frontend/components/narrator/vlist/vlist-form-frames.test.tsx
   - frontend/components/narrator/HumanAttentionInbox.test.tsx
@@ -67,7 +68,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 通知与注意力
 
@@ -93,6 +94,7 @@ verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 - 标准 Dock 宿主在切签重新鉴权期间保留隔离游标，不后台抓详情。提交时只冻结原后继身份；列表先移除当前项时，凭本人明确回执推进到仍可见的原后继。内置表单未知结果可手动 GET 核验，不恢复原表单或重发 POST；组件包卡卸载也要等原授权回执，移除本身不代表成功。
 - `AttentionInbox.tsx` 自动续至 4 页，之后按批续取（空页仍可能有游标）；未读完标 `+`。`AttentionProjectList` 优先展示可操作、阻塞的任务；单项直接显示任务与操作，多项才显示可折叠的项目头和逐项处理入口。顶栏按需展开搜索与筛选，只覆盖已加载的摘要。「待 Agent 回应」与问题历史另行按需分页。主项目按 `narratorProjectIdColumn` 和 `projectReadableWhere` 解析，大纲提问、变更评审按可见来源会话批量补同样的主项目，不改变大纲操作权限。无项目、无项目读权、来源会话隐藏或汇总多会话的汇报归入「其他会话」。团队协调者还要通过团队项目写门禁才可操作。问题摘要只取首个短标题，不读完整表单。
 - 全局任务、问题历史和详情与会话待答一样按账号和登录代次分键，切号卸载旧轮次。`NotificationCenterDrawer` 仅在 `useAttentionAuth` 确认 `userId` 后挂载待办。验证期间只用 `useCurrentUser()` 显示进度和失败重试，不把缓存资料当作身份证明，也不展示服务器错误原文。详情预取与表单布局夹具共用 `asyncQuestionDetailKey`，前缀仍可跨代次失效；补充草稿按账号隔离。滚动后展开搜索或筛选会回到列表顶部并聚焦，Esc 退出并归还焦点。
+- 问卷回执预览用 `asyncQuestionDetailKey` 的账号与登录代次前缀，追加 `inline-answer`、工具行、工具调用和回答消息标识。权限变化与重连能使其失效，预览不会覆盖可写编辑器的分页缓存。
 - 任务标题打开 `item.narratorId` 对应会话，有 `messageId` 时跳到 `#msg-…`；`state.taskJumpId` 让重复点击同一消息也能重新定位。隐藏来源不提供跳转。画布待答仍是同一个 `question:<id>`，投影带 `canvas` 引用而不是另一张表单；服务端核对指派、来源可操作、未归档未删除和同一会话树。列表、单卡、输入区和受保护请求卡共用 `CanvasRequestButton`，以 **提问会话** 为 `conversationId`，成对传递 `requestId` 和 `assignmentVersion`，创建者可以是子代理。远程版只给提示。打开或关闭画布不算提交。
 - `canvasUnavailable: true` 表示仍指派给当前用户的画布待答，`canAct: false`、摘要为空且无 `canvas`。任务列表和会话输入区保留只读提示与计数，不把它当作内联表单或显示原画布信息。任务标题与详情仍能回提问会话；重试只重读待办，恢复可操作投影后才提供画布入口。会话入口不因此放开其他只读问题。
 - `attention-round.ts` 固定本轮项目与事项 ID 顺序，实际卡片只用仍可见的最新投影，按需读取受保护的详情。点明细跳选后向后再绕回；前一条已提交的只看回执。「稍后处理」只改变本轮位置，不调用延后提问、拒绝或标记已读接口。逐张处理时，普通问答的委托、忽略与「让助手先继续」收进更多操作；表单「不回答并结束」是正式决定，回看与已答分开。提交失败保留草稿并只显示一条提示，刷新只用于重读。只有原决策端点成功才自动前进；其他人处理、失权不算本人完成。通知抽屉 Esc 和手机返回先回项目列表。会话自身的入口仍按当前会话分组。
