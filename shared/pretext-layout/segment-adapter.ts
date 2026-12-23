@@ -31,6 +31,7 @@ import {
 	fileReferenceDisplay,
 } from "../file-reference";
 import { normalizeFileReferenceContext } from "../file-reference-context";
+import { ACTIVITY_VISIBLE_SUFFIX } from "../history-display";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
 import { blockAtIndex, messageBody, type MessageWithBody } from "../narrator-blocks/message-blocks";
@@ -6475,12 +6476,7 @@ function isRecentActivityUnit(items: AdapterActivityInput[], ctx: AdapterContext
 	return false;
 }
 
-/**
- * Rows an `activity-trace` shows before its "earlier" toggle — mirrors the measure
- * layer's `ACTIVITY_MAX_VISIBLE` (the shared core cannot import from the frontend;
- * `segment-adapter.test.ts` pins the two together).
- */
-export const ADAPTER_ACTIVITY_MAX_VISIBLE = 10;
+export const ADAPTER_ACTIVITY_MAX_VISIBLE = ACTIVITY_VISIBLE_SUFFIX;
 
 function foldsActivityByDefault(
 	items: AdapterActivityInput[],

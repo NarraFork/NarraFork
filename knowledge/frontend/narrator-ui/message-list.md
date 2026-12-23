@@ -96,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
+verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ---
 # 消息列表
 
@@ -160,7 +160,7 @@ verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 - 自定义 `VListDataSource` 不接原生私有清单，仍可提供 `refreshWindow/finalizeRefreshWindow/refreshFailurePolicy:retain/onWindowChange`：聊天用自己的 ACK+固定 seq 恢复，临时错误保留旧历史并报错，不能静默退化成新 tail。
 - 宿主 finalizer 在最后一次异步 `prepareKatex` 与 current 检查后同步执行，再复查 current 并捕获最新锚点提交，finalizer 与 commit 之间无 await；用于聊天叠加读中到达的删除屏障，不能改成早于异步准备的旧投影（`pretext-layout-coordinator.ts:refreshCurrentWindow`）。
 - 首屏自动补页若遇到在途窗口重验，先等其成功并确认仍贴底；同游标补页失败暂停自动补页，仍可手动重试。
-- 更早历史的自动加载（`history/older-history-auto-load.ts`）：需要最近 2500ms 内有朝向历史的用户手势。分支：
+- 更早历史的自动加载（`history/older-history-auto-load.ts`）：原生会话距顶部不超过 2.5 个视口时触发；站内聊天、公开分享等外部数据源上翻，以及所有列表向下补新页，仍用 400px。原生列表 L1/L2 的 `beforeSeq` 按实时视口高度与当前字号的 `bareRowMetrics().height` 换算 3 屏可见行，随一次请求交给[服务端扩窗](../../narrator/messages/refs-paging.md)。前端只做一次合并与锚点恢复，不等排版后循环追页。外部数据源、显式页长和高 LOD 不协商。上滚门控要求最近 2500ms 内有朝向历史的用户手势。分支：
   - 无手势、手势已过期、或在底部：不加载，清空手势记录。
   - 关闭自动加载、无更早数据、正在展开、scrollTop 超过触发像素：不加载，但保留手势记录。
   - 其余：加载并清空记录。

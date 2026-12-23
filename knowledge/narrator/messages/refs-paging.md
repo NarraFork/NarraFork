@@ -81,7 +81,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
+verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ---
 # 消息与引用
 
@@ -91,7 +91,8 @@ verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 - `narrator_messages`：`role` 为 user/assistant/system/sys/disp；`contentJson` 存 content blocks，`parentToolUseId` 把子代理消息挂到工具调用下，`bodyRevision` 在模型可见内容变化时事务内递增；`bodyFormat` 为 1（旧式整体 JSON）或 2（块格式，见[块存储](blocks.md)）（`server/db/schema.ts:narratorMessages`）。
 - `narrator_message_refs`：叙述者与消息的 junction，`(narratorId, messageId)` 唯一，`seq` 定序，`isCompact=1` 标记压缩点，`segmentCompactId` 指向隐藏该引用的分段压缩摘要，`injectionConsumedAt` 记录注入何时被收件循环采纳。
 - `seq` 由 `narrator_runtime.next_seq`（NULL 或无窄行读作 0）单调分配：`narrator-refs/seq-store.ts:claimNextRefSeq` 用窄行 upsert 自增并返回旧值，PG 版先锁 narrators 行，所以同一叙述者的认领仍然串行；写事务应经 `seq-floor-tx.ts:dbTransactionWithSeqFloor`，先把计数抬到不低于现有最高 seq，且只在事务提交后才把叙述者标记为已修复（回滚不会留下假标记）。
-- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。固定版本读遇到版本变化抛 `PRETEXT_DOCUMENT_CHANGED`（409）；未固定时复核候选引用窗口，移动后在共享时限内有限重试。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
+- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，普通单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。固定版本读遇到版本变化抛 `PRETEXT_DOCUMENT_CHANGED`（409）；未固定时复核候选引用窗口，移动后在共享时限内有限重试。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
+- 私有 `beforeSeq` 可同时传 `historyLod=1|2` 和 `visibleRows=1..512`。`readCompactHistoryWindow` 单次请求最多候选 500 条，按实际准入的连续后缀向前读，每批至多 100 条；L1 按轮估算，L2 连续工具和推理仅计可见尾部，跨批不重置。达到行目标、耗尽、8 批或 Worker 投影累计达到 2 MiB 后不再开新批。共享取消、10 秒时限与版本校验。不改变行内容，预算或估算可能使实际高度小于目标，仍以返回的 `minSeq`、`hasPrev` 续读。
 - 恢复清单：私有 `GET /api/narrators/:id/pretext-document?manifest=1` 只接受 `afterSeq`、`throughSeq`、`limit` 作为附加参数。读取前后校验当前会话读权限，响应 `no-store`。`requireSqliteNarratorSurface` 仍在路由前拒绝 PostgreSQL（503 `POSTGRES_UNSUPPORTED`），服务层的 PG 异步查询不代表 HTTP 已开放。`readPostgresWindow` 只接收 `BunSQLDatabase`，用具名异步段执行只读事务，按剩余时限设置事务内 `statement_timeout`；SQLite 仍走 `worker-required`。
 - `narrator-window.ts:getPretextWindowManifest` 经 `readQuery` 读取当前会话已物化、未被分段压缩隐藏且符合 `ownTurnSql` 的引用，不按作者筛选，也不为清单回填祖先。范围是 `(afterSeq, throughSeq]`，左界默认 -1，未传右界则取可见尾（空为 -1）。按 `seq` 升序，最多 500 条，`limit+1` 判断范围内的 `hasNext`；页面边界同序号无法续读或本会话回合落点变化时拒绝确认。单次读取共用 10 秒时限和取消信号。
 - 清单不带正文，列出 `id/seq`、正文与状态修订及复用候选。仅受限的单个已封口输入或输出块可附 `displayKey`（含块身份、修订和展示元数据）；有工具账本、待同步块或无法核对的用量等则不复用。客户端还要核验缓存对象，见[消息列表](../../frontend/narrator-ui/message-list.md)。固定上界只限定范围，`messageVersion` 不保证各页来自同一快照。

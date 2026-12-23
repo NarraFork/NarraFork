@@ -22,6 +22,7 @@ import {
 	HISTORY_DETAIL_MAX_BYTES,
 	type HistoryDetailPage,
 	type HistoryFallback,
+	type OlderHistoryTarget,
 } from "@shared/history-display";
 import { type HumanAttentionPage, sessionAttentionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
@@ -1242,6 +1243,7 @@ export const narratorsApi = {
 		opts?: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			olderTarget?: OlderHistoryTarget;
 			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
@@ -1253,6 +1255,10 @@ export const narratorsApi = {
 		const params = new URLSearchParams();
 		if (opts?.afterSeq != null) params.set("afterSeq", String(opts.afterSeq));
 		if (opts?.beforeSeq != null) params.set("beforeSeq", String(opts.beforeSeq));
+		if (opts?.olderTarget) {
+			params.set("historyLod", String(opts.olderTarget.lod));
+			params.set("visibleRows", String(opts.olderTarget.visibleRows));
+		}
 		if (opts?.aroundSeq != null) params.set("aroundSeq", String(opts.aroundSeq));
 		if (opts?.limit != null) params.set("limit", String(opts.limit));
 		if (opts?.messageVersion != null) params.set("messageVersion", String(opts.messageVersion));

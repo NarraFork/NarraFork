@@ -16,7 +16,11 @@ import {
 	type FileReferenceSnapshot,
 } from "@shared/file-reference";
 import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
-import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	OLDER_HISTORY_MAX_VISIBLE_ROWS,
+	type OlderHistoryTarget,
+} from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
@@ -4714,15 +4718,30 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
-	const limit =
-		requestedLimit != null && !Number.isNaN(requestedLimit)
-			? Math.min(Math.max(requestedLimit, 1), 100)
-			: 100;
+	const lod = c.req.query("historyLod");
+	const visibleRows = c.req.query("visibleRows");
+	let olderTarget: OlderHistoryTarget | undefined;
+	if (lod != null || visibleRows != null) {
+		if (
+			beforeSeqRaw == null ||
+			!/^\d+$/.test(beforeSeqRaw) ||
+			!Number.isSafeInteger(beforeSeq) ||
+			afterSeqRaw != null ||
+			aroundSeqRaw != null ||
+			(lod !== "1" && lod !== "2") ||
+			!visibleRows ||
+			!/^[1-9]\d{0,2}$/.test(visibleRows) ||
+			Number(visibleRows) > OLDER_HISTORY_MAX_VISIBLE_ROWS
+		)
+			throw new ValidationError("Invalid older history viewport target");
+		olderTarget = { lod: lod === "1" ? 1 : 2, visibleRows: Number(visibleRows) };
+	}
 	const result = await narratorService.getPretextDocumentPage(id, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
 		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
-		limit,
+		limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+		olderTarget,
 		signal: c.req.raw.signal,
 		messageVersion:
 			expectedMessageVersion != null && !Number.isNaN(expectedMessageVersion)
