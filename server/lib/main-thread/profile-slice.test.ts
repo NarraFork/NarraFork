@@ -81,6 +81,48 @@ describe("profile slices", () => {
 		expect(inclusive.get("flushTerminalBuffer (narrafork.js:1)")).toBe(2);
 	});
 
+	test("a sample inside the entry wrapper itself still counts as busy time", () => {
+		// A timer callback: root → runMainThreadEntry → run → (the callback, or not there yet).
+		const timer: Profiler.Profile = {
+			nodes: [
+				{ id: 1, callFrame: frame("(root)"), children: [2] },
+				{
+					id: 2,
+					callFrame: frame(
+						"runMainThreadEntry",
+						"file:///app/server/lib/main-thread/entries.ts",
+						142,
+					),
+					children: [3],
+				},
+				{ id: 3, callFrame: frame("run", "node:async_hooks", 137), children: [4] },
+				{ id: 4, callFrame: frame("flush", "file:///app/server/services/activity.ts", 0) },
+			],
+			startTime: 1_000_000,
+			endTime: 1_020_000,
+			samples: [3, 4, 4],
+			timeDeltas: [0, 10_000, 10_000],
+		};
+		const index = indexProfile(timer);
+		const summary = summarizeSamples(timer, index, 1000, 1020, 10);
+		expect(summary.samples).toBe(3);
+		expect(trimProfile(timer, index, 1000, 1020).samples?.length).toBe(summary.samples);
+		expect(summary.topStacks).toEqual([
+			{ frames: ["flush (server/services/activity.ts:1)"], samples: 2, ms: 20 },
+			{
+				frames: [
+					"run (node:async_hooks:138)",
+					"runMainThreadEntry (server/lib/main-thread/entries.ts:143)",
+				],
+				samples: 1,
+				ms: 10,
+			},
+		]);
+		const self = new Map<string, number>();
+		expect(accumulateSamples(timer, index, self, new Map(), 100)).toBe(3);
+		expect(self.get("run (node:async_hooks:138)")).toBe(1);
+	});
+
 	test("a trimmed profile keeps the range's samples, their ancestors and the root", () => {
 		const index = indexProfile(profile);
 		const trimmed = trimProfile(profile, index, 1040, 1050);

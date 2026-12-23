@@ -26,7 +26,7 @@ keywords:
   - setSqlStatementObserver
   - keepNames
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 ---
 # 主线程阻塞分析
 
@@ -51,7 +51,7 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 
 ## 卡顿记录（`services/main-thread-profiler.ts`）
 - `event-loop-monitor.ts` 的 `setEventLoopStallListener` 在发现 ≥50ms 停顿的那次 tick 里同步回调；服务只收 ≥ 阈值的，放进待处理，等覆盖它的窗口切下来再记（采样器不在跑时立即记，`sampled` 为 null）。
-- 区间往前多取 50ms（监控最多晚一个 tick 才发现）。记录内容：时长；采样栈前 5（内层在前，去掉 AsyncLocalStorage 与 `runMainThreadEntry` 两层）与自身耗时前 10 的函数；重叠的计时回调前 10（自身时间按重叠比例折算）；语句按归一化 SQL 加入口分组求和，前 5，带次数；在途入口前 10；裁剪到该区间的 `.cpuprofile`（保留根节点，最近 20 条可下载）。最多保留 100 条，最新在前。
+- 区间往前多取 50ms（监控最多晚一个 tick 才发现）。记录内容：时长；采样栈前 5（内层在前，去掉 AsyncLocalStorage 与 `runMainThreadEntry` 两层；样本正好落在这两层里、没有别的帧时保留它们，照样计数，所以 `sampled.samples` 与下载的 profile 样本数一致）与自身耗时前 10 的函数；重叠的计时回调前 10（自身时间按重叠比例折算）；语句按归一化 SQL 加入口分组求和，前 5，带次数；在途入口前 10；裁剪到该区间的 `.cpuprofile`（保留根节点，最近 20 条可下载）。最多保留 100 条，最新在前。
 - 每条记一行 `Main thread blocked`（10 秒节流，带 `suppressedSinceLastLog`）：最热调用栈、入口标签与类型、narratorId、计时覆盖、最耗时的语句及次数。
 - 构成：所有窗口按函数累计自身与包含时间（各最多 5000 个键），加上入口与会话的同步耗时、最长一次、SQLite 耗时。
 
