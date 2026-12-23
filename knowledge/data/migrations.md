@@ -68,7 +68,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: e253ba312eada45352e085d82c80b1f5ba71af63
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -95,7 +95,7 @@ verified_at: e253ba312eada45352e085d82c80b1f5ba71af63
 - `migrate-role-to-disp.ts`（把 `role='system'` 改成 `disp`）和 `test-role-migration.ts` 是手动执行的一次性脚本，不在启动路径上；两者在 `narrator-body-access.guard.test.ts`、`narrator-history-writers.guard.test.ts` 里作为「一次性」例外登记。
 - 不改写已发布的 SQL 或 journal；回退已发布结构应追加补偿迁移（团队约定，见 CLAUDE.md，代码里由 receipt/摘要校验间接守护，具体拒绝条件未逐项核实）。
 
-- 只装触发器的迁移：`bun run db:generate --triggers-only --name <name>`、`bun run db:generate:pg --triggers-only --name <name>`。生成器把它转成 drizzle-kit 的 `--custom`，结构快照不变，再把 Drizzle 的空占位换成当前模型历史合同的完整安装 SQL（`generated-model-history-triggers.ts:modelHistoryContractOnlySql`）；只在前后两份快照都已有当前合同所需的表列、且文件仍是占位时才允许，SQLite 收尾脚本先装上一版合同再比对触发器目录，证明新合同能干净替换。已有迁移装过当前合同时（按合同写入 `model_history_revision_contracts` 的那行判断，`modelHistoryContractInstalled`），两个生成器都在 Drizzle 运行前拒绝，因为安装 SQL 用的是不带 IF NOT EXISTS 的 CREATE，重放第二次会失败。模型历史合同 v8（SQLite 0284、PG 0101）就是这样装的。
+- 只装触发器的迁移：`bun run db:generate --triggers-only --name <name>`、`bun run db:generate:pg --triggers-only --name <name>`。生成器把它转成 drizzle-kit 的 `--custom`，结构快照不变，再把 Drizzle 的空占位换成当前模型历史合同的完整安装 SQL（`generated-model-history-triggers.ts:modelHistoryContractOnlySql`）；只在前后两份快照都已有当前合同所需的表列、且文件仍是占位时才允许，SQLite 收尾脚本先装上一版合同再比对触发器目录，证明新合同能干净替换。已有迁移装过当前合同时（按合同写入 `model_history_revision_contracts` 的那行判断，`modelHistoryContractInstalled`），两个生成器都在 Drizzle 运行前拒绝，因为安装 SQL 用的是不带 IF NOT EXISTS 的 CREATE，重放第二次会失败。模型历史合同 v8（SQLite 0284、PG 0101）和 v10（SQLite 0292、PG 0109）就是这样装的。冲突判断看日志里走到哪一步：已有 v9 时只看 v10 装没装过，否则只看 v8（`modelHistoryTriggerOnlyConflict`）。
 
 ## 从哪读起
 - `scripts/generate-sqlite-migrations.ts`、`scripts/postgres-migrations.ts`：生成入口。
