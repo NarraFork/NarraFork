@@ -8,6 +8,7 @@ import {
 	Menu,
 	Modal,
 	NumberInput,
+	Popover,
 	Radio,
 	Stack,
 	Switch,
@@ -15,8 +16,14 @@ import {
 	Textarea,
 	Tooltip,
 } from "@mantine/core";
-import { IconClockHour4, IconDots, IconSettings } from "@tabler/icons-react";
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useState } from "react";
+import {
+	IconClockHour4,
+	IconDots,
+	IconInfoCircle,
+	IconNotes,
+	IconSettings,
+} from "@tabler/icons-react";
+import { type KeyboardEvent, useContext, useEffect, useId, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRuntimeSettings } from "../../../hooks/useRuntimeSettings";
 import { useUpdateRuntimeSettings } from "../../../hooks/useUpdateRuntimeSettings";
@@ -33,6 +40,7 @@ import {
 } from "./ask-user-question-utils";
 import { preventRepeatedActivation } from "./compact-question-helpers";
 import { CompactQuestionEditor } from "./CompactQuestionEditor";
+import { ProjectedQuestion, QuestionNotice, QuestionText } from "./ProjectedQuestion";
 import type {
 	QuestionAnnotations,
 	QuestionAttempt,
@@ -41,6 +49,7 @@ import type {
 } from "./question-receipt";
 import { hasDraftContent, type QuestionDraft, useQuestionState } from "./question-state";
 import { useSessionAttentionPresentation } from "./session-attention-context";
+import { QuestionLayoutContext } from "./transcript-question-layout";
 
 export { coerceQuestions, formatHMS } from "./ask-user-question-utils";
 export { askDraftKey } from "./question-state";
@@ -54,6 +63,8 @@ interface AskUserQuestionBannerProps {
 	deferred?: boolean;
 	questions: Question[];
 	inbox?: boolean;
+	awaited?: boolean;
+	extraContext?: string;
 	hasContext?: boolean;
 	answers?: Record<string, string>;
 	annotations?: QuestionAnnotations | null;
@@ -186,6 +197,62 @@ function answerFor(draft: QuestionDraft, id: string) {
 	return draft.customInputs[id]?.trim() || draft.selections[id] || "";
 }
 
+function TranscriptNote({
+	header,
+	value,
+	disabled,
+	onChange,
+	submit,
+}: {
+	header: string;
+	value: string;
+	disabled: boolean;
+	onChange: (value: string) => void;
+	submit: () => void;
+}) {
+	const { t } = useTranslation("narrator");
+	const label = t(value.trim() ? "inlineQuestion.editNote" : "inlineQuestion.note");
+	return (
+		<Popover
+			position="top-end"
+			width="min(22rem, 90vw)"
+			shadow="md"
+			withArrow
+			trapFocus
+			returnFocus
+		>
+			<Popover.Target>
+				<ActionIcon
+					type="button"
+					size="sm"
+					variant={value.trim() ? "filled" : "subtle"}
+					aria-label={`${header}: ${label}`}
+					title={label}
+					data-question-add-note=""
+					disabled={disabled}
+				>
+					<IconNotes size={16} />
+				</ActionIcon>
+			</Popover.Target>
+			<Popover.Dropdown>
+				<Textarea
+					data-autofocus
+					data-question-note=""
+					size="sm"
+					label={t("asyncQuestionSupplement")}
+					value={value}
+					onChange={(event) => onChange(event.currentTarget.value)}
+					onKeyDown={(event) => confirmQuestionText(event, submit)}
+					maxLength={10_000}
+					disabled={disabled}
+					autosize
+					minRows={2}
+					maxRows={6}
+				/>
+			</Popover.Dropdown>
+		</Popover>
+	);
+}
 function QuestionEditor({
 	requestId,
 	draftId,
@@ -194,6 +261,8 @@ function QuestionEditor({
 	deferred,
 	questions: rawQuestions,
 	inbox,
+	awaited,
+	extraContext,
 	hasContext,
 	answers: savedAnswers,
 	annotations,
@@ -217,7 +286,13 @@ function QuestionEditor({
 	const bar = presentation?.surface === "bar";
 	const name = useId();
 	const textareaStyle = usePermissionTextareaStyle();
+	const transcriptLayout = useContext(QuestionLayoutContext);
 	const questions = coerceQuestions(rawQuestions);
+	// The async detail checks the authoritative prompt before mounting its editor.
+	const layout =
+		!bar && !inbox && !readOnly && !!transcriptLayout?.async === (answerKey === "id")
+			? transcriptLayout
+			: undefined;
 	const { state, session } = useQuestionState(
 		readOnly
 			? null
@@ -263,17 +338,52 @@ function QuestionEditor({
 	// A decision made in the transcript also pins and advances the mounted queue for this item.
 	useLayoutEffect(() => (inbox && !unavailable ? session?.observe(events) : undefined));
 	if (!questions.length) return <Text size="sm">{t("humanAttentionUnavailable")}</Text>;
-	if (!readOnly && !session) return <Text size="sm">{t("humanAttentionLoading")}</Text>;
-	const feedback = (
-		<QuestionFeedback
-			state={state}
-			check={() => {
-				if (state.attempt) void session?.run(state.attempt, null, events);
-			}}
-		/>
+	if (!readOnly && !session)
+		return layout ? (
+			<ProjectedQuestion layout={layout} nested status={t("inlineQuestion.checking")} />
+		) : (
+			<Text size="sm">{t("humanAttentionLoading")}</Text>
+		);
+	const check = () => {
+		if (state.attempt) void session?.run(state.attempt, null, events);
+	};
+	const feedback = <QuestionFeedback state={state} check={check} />;
+	// Keep the original prompt visible even if the receipt wins the race with
+	// the next summary. Never append feedback to the measured stack.
+	const terminal =
+		state.result === "success" || state.result === "closed" || state.result === "revoked";
+	const notice = layout && state.result && state.result !== "success" && (
+		<QuestionNotice
+			label={t(
+				state.result === "closed"
+					? "inlineQuestion.closed"
+					: state.result === "revoked"
+						? "inlineQuestion.failed"
+						: "inlineQuestion.unconfirmed",
+			)}
+		>
+			{feedback}
+		</QuestionNotice>
 	);
-	if (state.result === "success" || state.result === "closed" || state.result === "revoked")
-		return feedback;
+	if (terminal) {
+		if (!layout) return feedback;
+		return (
+			<ProjectedQuestion
+				layout={layout}
+				nested
+				footer={
+					<Group
+						data-question-result={state.result}
+						role={state.result === "success" ? "status" : "alert"}
+						wrap="nowrap"
+						h={layout.buttonHeight}
+					>
+						{notice || feedback}
+					</Group>
+				}
+			/>
+		);
+	}
 	const update = (patch: (current: QuestionDraft) => Partial<QuestionDraft>) => {
 		if (!session?.editable || unavailable) return;
 		disarm();
@@ -348,9 +458,11 @@ function QuestionEditor({
 			transitionProps={bar ? { duration: 0 } : undefined}
 		>
 			<Menu.Target>
-				{bar ? (
+				{bar || layout?.async ? (
 					<ActionIcon
 						aria-label={t("attentionBar.more")}
+						title={t("attentionBar.more")}
+						data-question-more=""
 						size="sm"
 						variant="subtle"
 						color="gray"
@@ -394,9 +506,18 @@ function QuestionEditor({
 		answerKey,
 		canonicalQuestionIds: new Set(questions.map((question) => question.id)),
 	};
+	const countdown =
+		activeDeadline !== null
+			? t("questionReflectionCountdown", { time: formatHMS(activeDeadline - now) })
+			: undefined;
+	// The last extra row belongs to reflection (with settings), then to deferral.
+	const reflectRow = !!onReflect && !!layout && layout.buttonRows > 1;
+	const deferRow = !!onDefer && !!layout && layout.buttonRows > (reflectRow ? 2 : 1);
+	const columns =
+		1 + [onDeny, onIgnore, !reflectRow && onReflect, !deferRow && onDefer].filter(Boolean).length;
 	const form = (
 		<Stack
-			gap={bar ? 4 : undefined}
+			gap={bar ? 4 : layout ? 16 : undefined}
 			style={{ minWidth: 0, overflowWrap: "anywhere" }}
 			onKeyDown={isolateQuestionKeys}
 			onKeyUp={isolateQuestionKeys}
@@ -404,7 +525,7 @@ function QuestionEditor({
 			onFocusCapture={disarm}
 			aria-busy={!!state.busy}
 		>
-			{!unavailable && feedback}
+			{!unavailable && !layout && feedback}
 			{bar && !readOnly ? (
 				<CompactQuestionEditor
 					questions={questions}
@@ -426,7 +547,7 @@ function QuestionEditor({
 					moreActions={moreActions}
 				/>
 			) : (
-				questions.map((q, index) => {
+				questions.map((q, questionIndex) => {
 					const hasCustom = !readOnly && !!customInputs[q.id]?.trim();
 					const savedAnswer = readOnly
 						? resolveSavedAnswer(q, savedAnswers, savedAnswerOptions)
@@ -434,32 +555,57 @@ function QuestionEditor({
 					const customAnswer = readOnly
 						? getCustomSavedAnswer(q, savedAnswers, savedAnswerOptions)
 						: undefined;
-					const description = (option: Question["options"][number]) =>
-						option.preview ? (
-							<span style={{ whiteSpace: "pre-wrap" }}>
-								{[option.description, option.preview].filter(Boolean).join("\n")}
-							</span>
-						) : (
-							option.description
-						);
+					const row = layout?.questions[questionIndex];
+					const showFailure =
+						!!layout &&
+						!layout.async &&
+						state.result === "failed" &&
+						questionIndex === questions.length - 1;
+					const optionProps = (index: number) => {
+						const option = q.options[index]!;
+						const lines = row?.options[index];
+						if (!lines)
+							return {
+								label: option.header,
+								description: option.preview ? (
+									<span style={{ whiteSpace: "pre-wrap" }}>
+										{[option.description, option.preview].filter(Boolean).join("\n")}
+									</span>
+								) : (
+									option.description
+								),
+							};
+						return {
+							label: <QuestionText layout={lines.header} />,
+							description: lines.description ? (
+								<QuestionText layout={lines.description} />
+							) : undefined,
+							styles: { labelWrapper: { minWidth: 0 }, description: { marginTop: 5 } },
+						};
+					};
 					return (
-						<Stack key={q.id} gap="xs">
-							<Text size="sm" fw={500} style={{ whiteSpace: "pre-wrap" }}>
-								{q.header}
-							</Text>
-							{q.description && (
+						<Stack key={q.id} gap={row ? 10 : "xs"}>
+							{row ? (
+								<QuestionText layout={row.header} />
+							) : (
+								<Text size="sm" fw={500} style={{ whiteSpace: "pre-wrap" }}>
+									{q.header}
+								</Text>
+							)}
+							{row?.description ? (
+								<QuestionText layout={row.description} />
+							) : q.description ? (
 								<Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
 									{q.description}
 								</Text>
-							)}
+							) : null}
 							{q.options.length > 0 &&
 								(q.multiSelect ? (
 									<Stack gap={4}>
-										{q.options.map((opt, i) => (
+										{q.options.map((opt, index) => (
 											<Checkbox
-												key={`${i}-${opt.header}`}
-												label={opt.header}
-												description={description(opt)}
+												key={`${index}-${opt.header}`}
+												{...optionProps(index)}
 												disabled={readOnly || busy || hasCustom}
 												checked={
 													readOnly
@@ -476,7 +622,7 @@ function QuestionEditor({
 									</Stack>
 								) : (
 									<Radio.Group
-										name={`${name}-question-${index}`}
+										name={`${name}-question-${questionIndex}`}
 										value={
 											readOnly
 												? getSelectedOptionValue(q, savedAnswers, savedAnswerOptions)
@@ -487,12 +633,11 @@ function QuestionEditor({
 										onChange={readOnly ? () => {} : (val) => radio(q.id, val)}
 									>
 										<Stack gap={4}>
-											{q.options.map((opt, i) => (
+											{q.options.map((opt, index) => (
 												<Radio
-													key={`${i}-${opt.header}`}
+													key={`${index}-${opt.header}`}
 													value={opt.header}
-													label={opt.header}
-													description={description(opt)}
+													{...optionProps(index)}
 													disabled={readOnly || busy || hasCustom}
 												/>
 											))}
@@ -506,20 +651,47 @@ function QuestionEditor({
 									</Text>
 								)
 							) : (
-								<Textarea
-									size="xs"
-									placeholder={t("typeCustomAnswer")}
-									aria-label={q.header}
-									value={customInputs[q.id] ?? ""}
-									disabled={busy}
-									onChange={(e) => custom(q.id, e.currentTarget.value)}
-									onKeyDown={(event) => confirmQuestionText(event, submit)}
-									maxLength={answerMaxLength}
-									autosize
-									minRows={1}
-									maxRows={3}
-									styles={textareaStyle ? { input: textareaStyle } : undefined}
-								/>
+								<div
+									style={
+										layout?.async || showFailure
+											? { display: "flex", alignItems: "center", gap: 6, height: row?.answerHeight }
+											: undefined
+									}
+								>
+									<Textarea
+										size="xs"
+										placeholder={
+											layout?.async
+												? t(q.options.length ? "compactQuestion.other" : "inlineQuestion.answer")
+												: t("typeCustomAnswer")
+										}
+										style={layout?.async || showFailure ? { flex: 1, minWidth: 0 } : undefined}
+										aria-label={q.header}
+										value={customInputs[q.id] ?? ""}
+										disabled={busy}
+										onChange={(e) => custom(q.id, e.currentTarget.value)}
+										onKeyDown={(event) => confirmQuestionText(event, submit)}
+										maxLength={answerMaxLength}
+										autosize
+										minRows={row?.answerRows ?? 1}
+										maxRows={row?.answerRows ?? 3}
+										styles={textareaStyle ? { input: textareaStyle } : undefined}
+									/>
+									{showFailure && (
+										<span role="alert" data-question-result="failed">
+											{notice}
+										</span>
+									)}
+									{layout?.async && note && (
+										<TranscriptNote
+											header={q.header}
+											value={notes[q.id] ?? ""}
+											disabled={busy}
+											onChange={(value) => note(q.id, value)}
+											submit={submit}
+										/>
+									)}
+								</div>
 							)}
 							{readOnly && savedAnswer && (
 								<Badge size="xs" color="teal">
@@ -533,6 +705,7 @@ function QuestionEditor({
 							)}
 							{!readOnly &&
 								note &&
+								!layout?.async &&
 								(showNotes[q.id] || notes[q.id] ? (
 									<Textarea
 										size="xs"
@@ -562,74 +735,190 @@ function QuestionEditor({
 					);
 				})
 			)}
-			{activeDeadline !== null && (
-				<Group gap={6} wrap="nowrap">
+			{countdown !== undefined ? (
+				<Group
+					gap={6}
+					wrap="nowrap"
+					style={layout ? { height: layout.countdownHeight } : undefined}
+				>
 					<IconClockHour4
 						size={14}
 						color="var(--mantine-color-yellow-6)"
 						style={{ flexShrink: 0 }}
 					/>
-					<Text size="xs">
-						{t("questionReflectionCountdown", { time: formatHMS(activeDeadline - now) })}
+					<Text size="xs" truncate={!!layout} title={layout ? countdown : undefined}>
+						{countdown}
 					</Text>
 				</Group>
-			)}
-			{!readOnly && !bar && (
-				<Group>
+			) : layout?.countdownHeight ? (
+				// Disarming on pointer down must not move the button out from under the click.
+				<Text size="xs" c="dimmed" truncate style={{ lineHeight: `${layout.countdownHeight}px` }}>
+					{t("questionReflectionCancelled")}
+				</Text>
+			) : null}
+			{layout && state.result === "unknown" ? (
+				<Group
+					h={layout.buttonHeight}
+					gap={8}
+					wrap="nowrap"
+					data-question-result="unknown"
+					role="alert"
+				>
+					{notice}
 					<Button
 						type="button"
 						size="xs"
-						data-question-submit=""
-						onClick={() => submit()}
-						disabled={!!unanswered || busy || !onSubmit}
-						loading={state.busy === "answer"}
+						variant="default"
+						px={6}
+						style={{ fontSize: 12, flexShrink: 0 }}
+						styles={{ label: { letterSpacing: 0 } }}
+						onClick={check}
 					>
-						{t("submitAnswer")}
+						{t("questionCheckResult")}
 					</Button>
-					{inbox ? (
-						moreActions
-					) : (
-						<>
-							{onReflect && (
-								<Group gap={4} wrap="nowrap">
+				</Group>
+			) : (
+				!readOnly &&
+				!bar && (
+					<Group
+						gap={layout ? 8 : undefined}
+						style={
+							layout?.async
+								? { height: layout.buttonHeight, flexWrap: "nowrap" }
+								: layout
+									? {
+											display: "grid",
+											gridTemplateColumns: `repeat(${columns}, minmax(0, ${layout.buttonRows === 1 ? "max-content" : "auto"}))`,
+											gridAutoRows: 30,
+											justifyContent: layout.buttonRows === 1 ? "start" : "stretch",
+										}
+									: undefined
+						}
+					>
+						<Button
+							type="button"
+							size="xs"
+							data-question-submit=""
+							style={layout?.async ? { fontSize: 12, flexShrink: 0 } : undefined}
+							styles={layout?.async ? { label: { letterSpacing: 0 } } : undefined}
+							onClick={() => submit()}
+							disabled={!!unanswered || busy || !onSubmit}
+							loading={state.busy === "answer"}
+							px={layout ? 6 : undefined}
+							title={layout ? t("submitAnswer") : undefined}
+						>
+							{t("submitAnswer")}
+						</Button>
+						{layout?.async && extraContext && (
+							<Popover width="min(22rem, 90vw)" withArrow shadow="md" trapFocus returnFocus>
+								<Popover.Target>
+									<ActionIcon
+										type="button"
+										size="sm"
+										variant="subtle"
+										aria-label={t("inlineQuestion.context")}
+										title={t("inlineQuestion.context")}
+									>
+										<IconInfoCircle size={16} />
+									</ActionIcon>
+								</Popover.Target>
+								<Popover.Dropdown style={{ maxHeight: "min(60vh, 24rem)", overflowY: "auto" }}>
+									<Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+										{extraContext}
+									</Text>
+								</Popover.Dropdown>
+							</Popover>
+						)}
+						{layout?.async && state.result === "failed" ? (
+							<span role="alert" data-question-result="failed">
+								{notice}
+							</span>
+						) : (
+							layout?.async &&
+							awaited && (
+								<Text
+									data-question-waiting=""
+									role="status"
+									size="xs"
+									c="orange"
+									truncate
+									title={t("asyncQuestionAwaitedNotice")}
+									aria-label={t("asyncQuestionAwaitedNotice")}
+									style={{ minWidth: 0, fontSize: 12, lineHeight: "18px", letterSpacing: 0 }}
+								>
+									{t("inlineQuestion.waiting")}
+								</Text>
+							)
+						)}
+						{inbox || layout?.async ? (
+							moreActions
+						) : (
+							<>
+								{onReflect && (
+									<Group
+										gap={4}
+										wrap="nowrap"
+										style={reflectRow ? { order: 2, gridColumn: "1/-1", minWidth: 0 } : undefined}
+									>
+										<Button
+											size="xs"
+											variant="default"
+											disabled={busy}
+											loading={state.busy === "reflect"}
+											onClick={reflect}
+											px={layout ? 6 : undefined}
+											style={layout ? { minWidth: 0 } : undefined}
+											title={layout ? t("questionReflectionAnswer") : undefined}
+										>
+											{state.busy === "reflect"
+												? t("questionReflecting")
+												: t("questionReflectionAnswer")}
+										</Button>
+										<ReflectionSettings />
+									</Group>
+								)}
+								{onDefer && (
+									<Button
+										size="xs"
+										variant="default"
+										loading={state.busy === "defer"}
+										disabled={busy}
+										onClick={defer}
+										px={layout ? 6 : undefined}
+										style={deferRow ? { order: 1, gridColumn: "1/-1" } : undefined}
+										title={layout ? t("deferQuestion") : undefined}
+									>
+										{t("deferQuestion")}
+									</Button>
+								)}
+								{onDeny && (
+									<Button
+										size="xs"
+										variant="default"
+										c="red"
+										disabled={busy}
+										onClick={deny}
+										px={layout ? 6 : undefined}
+										title={layout ? (denyLabel ?? t("skipQuestion")) : undefined}
+									>
+										{denyLabel ?? t("skipQuestion")}
+									</Button>
+								)}
+								{onIgnore && (
 									<Button
 										size="xs"
 										variant="default"
 										disabled={busy}
-										loading={state.busy === "reflect"}
-										onClick={reflect}
+										onClick={ignore}
+										px={layout ? 6 : undefined}
 									>
-										{state.busy === "reflect"
-											? t("questionReflecting")
-											: t("questionReflectionAnswer")}
+										{ignoreLabel ?? t("asyncQuestionIgnore")}
 									</Button>
-									<ReflectionSettings />
-								</Group>
-							)}
-							{onDefer && (
-								<Button
-									size="xs"
-									variant="default"
-									loading={state.busy === "defer"}
-									disabled={busy}
-									onClick={defer}
-								>
-									{t("deferQuestion")}
-								</Button>
-							)}
-							{onDeny && (
-								<Button size="xs" variant="default" c="red" disabled={busy} onClick={deny}>
-									{denyLabel ?? t("skipQuestion")}
-								</Button>
-							)}
-							{onIgnore && (
-								<Button size="xs" variant="default" disabled={busy} onClick={ignore}>
-									{ignoreLabel ?? t("asyncQuestionIgnore")}
-								</Button>
-							)}
-						</>
-					)}
-				</Group>
+								)}
+							</>
+						)}
+					</Group>
+				)
 			)}
 		</Stack>
 	);

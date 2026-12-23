@@ -58,6 +58,7 @@ it("a late live question respects an explicit fold and shares the open detail fr
 			},
 		}),
 		effectiveOpened: false,
+		questionFrameHeight: 200,
 	};
 	const root = render(
 		<renderMod.RenderToolCall

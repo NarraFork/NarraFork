@@ -42,7 +42,7 @@ import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import { usePermissionFocusNav } from "../interaction/use-permission-focus-nav";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
-import { PlanFormLayoutContext } from "../permission/plan-form-layout";
+import { usePermissionDraft } from "../permission/permission-draft";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { getCategory, getCategoryColor, getSummary } from "../tool-call/tool-display";
 import { toolCardInnerWidth } from "./measure/measure-tool-call";
@@ -99,6 +99,7 @@ export interface FixtureOptions {
 	/** Use a short ordinary Markdown plan instead of a full tree. */
 	short?: boolean;
 	reflect?: boolean;
+	shared?: boolean;
 	lang?: "zh-CN" | "en";
 	width: number;
 	scheme: "light" | "dark";
@@ -112,6 +113,7 @@ export interface FixtureOptions {
 	keyboard?: boolean;
 	viewportHeight?: number;
 	fontScalePercent?: number;
+	letterSpacingPercent?: number;
 	lineHeightScalePercent?: number;
 }
 
@@ -273,6 +275,23 @@ function InboxScene({ options }: { options: FixtureOptions }) {
 	);
 }
 
+/** Write as another surface under the same QueryClient, without moving the card's focus. */
+function SharedPlanDraft({ requestId }: { requestId: string }) {
+	const draft = usePermissionDraft({
+		source: "permission",
+		narratorId: "n1",
+		requestId,
+		toolCallId: requestId,
+	});
+	return (
+		<textarea
+			hidden
+			data-testid="shared-plan-draft"
+			onChange={(e) => draft.write({ editedPlan: e.currentTarget.value || null })}
+		/>
+	);
+}
+
 function Scene({ options }: { options: FixtureOptions }) {
 	const { adapterLabels, renderLabels } = useVListLabels();
 	const [interaction, setInteraction] = useState(() => createVListInteractionState(5));
@@ -287,12 +306,10 @@ function Scene({ options }: { options: FixtureOptions }) {
 			],
 			planFeedbackPlaceholder: i18n.t("outlinePlan.feedbackPlaceholder"),
 			feedbackPlaceholder: i18n.t("feedbackPlaceholder"),
-			filePlanLabels: {
+			plainPlanButtonLabels: {
 				execute: i18n.t("planExecute"),
-				reset: i18n.t("acceptAndResetContext"),
+				compact: i18n.t("acceptAndResetContext"),
 				edit: i18n.t("planEdit"),
-				done: i18n.t("planEditDone"),
-				resetEdit: i18n.t("planEditReset"),
 				reflect: i18n.t("planReflect"),
 				deny: i18n.t("common:deny"),
 				revise: i18n.t("planRevise"),
@@ -300,7 +317,7 @@ function Scene({ options }: { options: FixtureOptions }) {
 		}),
 		[],
 	);
-	const { planFormLayout, predict } = usePermissionPredictions(
+	const { predict } = usePermissionPredictions(
 		pending,
 		toolCardInnerWidth(options.width, false),
 		labels,
@@ -344,6 +361,7 @@ function Scene({ options }: { options: FixtureOptions }) {
 				background: "var(--mantine-color-body)",
 			}}
 		>
+			{options.shared && permission && <SharedPlanDraft requestId={permission.id} />}
 			{specs.map((spec) => {
 				const entry = VLIST_REGISTRY[spec.kind];
 				if (!entry) return <div key={spec.key}>?? {spec.kind}</div>;
@@ -357,11 +375,14 @@ function Scene({ options }: { options: FixtureOptions }) {
 				if (spec.kind === "tool-call") {
 					extra.labels = renderLabels.toolCall;
 					if (permission) {
-						extra.permissionSlot = (
-							<PlanFormLayoutContext value={planFormLayout}>
-								{buildPermissionNode(permission, { onPlanReflect: () => {} })}
-							</PlanFormLayoutContext>
-						);
+						extra.permissionSlot = buildPermissionNode(permission, {
+							onPlanReflect: () => {
+								decisions.push("reflect");
+							},
+							onPermissionDecision: (_, decision) => {
+								decisions.push(decision);
+							},
+						});
 					}
 				}
 				return (
@@ -405,7 +426,7 @@ export async function renderList() {
 	const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 	root?.unmount();
 	await i18n.changeLanguage("en");
-	setTypography({});
+	setTypography({ fontScalePercent: 100, letterSpacingPercent: 0, lineHeightScalePercent: 100 });
 	root = createRoot(document.getElementById("root") as HTMLElement);
 	root.render(
 		<I18nextProvider i18n={i18n}>
@@ -455,6 +476,7 @@ export async function render(options: FixtureOptions): Promise<void> {
 	await i18n.changeLanguage(options.lang ?? "zh-CN");
 	setTypography({
 		fontScalePercent: options.fontScalePercent ?? 100,
+		letterSpacingPercent: options.letterSpacingPercent ?? 0,
 		lineHeightScalePercent: options.lineHeightScalePercent ?? 100,
 	});
 	const host = document.getElementById("root") as HTMLElement;

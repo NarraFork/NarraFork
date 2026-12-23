@@ -106,6 +106,21 @@ export interface QuestionEvents {
 	onSettled?: (result: QuestionResult, attempt: QuestionAttempt, initiatedHere: boolean) => void;
 }
 
+// The transcript may be offscreen when a bar or dock submission succeeds.
+// Notify the mounted document, never derive a user action from an inbox refresh.
+type DecisionListener = (
+	target: QuestionTarget,
+	status: "answered" | "dismissed" | "withdrawn",
+) => void;
+const decisionListeners = new WeakMap<QueryClient, Set<DecisionListener>>();
+export function subscribeQuestionDecisions(client: QueryClient, listener: DecisionListener) {
+	const listeners = decisionListeners.get(client) ?? new Set<DecisionListener>();
+	decisionListeners.set(client, listeners);
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
 // Keep locks alive across row recycling, but never grow with every visited question. New edits
 // persist under the complete identity. Untouched legacy values are claimed once until edited.
 const sessions = new Map<string, QuestionSession>();
@@ -145,7 +160,7 @@ class QuestionSession {
 	private readonly claimed: Map<string, string>;
 	private state: QuestionSnapshot;
 	constructor(
-		client: QueryClient,
+		private readonly client: QueryClient,
 		private readonly auth: AuthSnapshot,
 		readonly target: QuestionTarget,
 	) {
@@ -326,6 +341,20 @@ class QuestionSession {
 			}
 			if (!this.current()) return;
 			this.finish(attempt, result, message);
+			if (
+				result === "success" &&
+				this.target.source === "question" &&
+				(attempt.kind === "answer" || attempt.kind === "dismiss" || attempt.kind === "ignore")
+			) {
+				const status =
+					attempt.kind === "answer"
+						? "answered"
+						: attempt.kind === "dismiss"
+							? "dismissed"
+							: "withdrawn";
+				for (const listener of decisionListeners.get(this.client) ?? [])
+					listener(this.target, status);
+			}
 			for (const recipient of recipients)
 				recipient.onSettled?.(result, attempt, recipient === events);
 		} finally {

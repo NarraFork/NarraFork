@@ -2990,7 +2990,9 @@ function classifyAsk(
 				"";
 			// The option DESCRIPTION is half the information in the banner; carrying
 			// only the header dropped it entirely.
-			const descriptionText = (o ? readLeafText(o.description) : undefined) ?? "";
+			const descriptionText = [readLeafText(o?.description), readLeafText(o?.preview)]
+				.filter(Boolean)
+				.join("\n");
 			if (optionHeader) optionLabels.push(optionHeader);
 			options.push({
 				header: optionHeader,

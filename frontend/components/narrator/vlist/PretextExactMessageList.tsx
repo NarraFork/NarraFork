@@ -91,7 +91,7 @@ import { findLatestSpecTasksToolUseId } from "../narrator-message-helpers";
 import type { NarratorMsg, PermissionCallbacks } from "../narrator-panel-types";
 import { useNarratorPanelVisible } from "../narrator-panel-visibility";
 import { NarratorMessageListSkeleton } from "../NarratorMessageListSkeleton";
-import { PlanFormLayoutContext } from "../permission/plan-form-layout";
+import { subscribeQuestionDecisions } from "../question/question-state";
 import { getGlobalSwipeAnchor, subscribeGlobalSwipeAnchor } from "../scroll/swipeState";
 import { useTeamConversationMode } from "../team-conversation-mode";
 import { useToolCallInspectorHost } from "../tool-call/tool-call-inspector-host";
@@ -111,7 +111,11 @@ import {
 } from "./compact-progress-store";
 import type { ExactRowProps } from "./ExactRow";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
-import { type MeasuredToolCall, toolCardInnerWidth } from "./measure/measure-tool-call";
+import {
+	type MeasuredToolCall,
+	type ToolCallData,
+	toolCardInnerWidth,
+} from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import type { RenderLod } from "./prepared-block";
 import {
@@ -140,6 +144,7 @@ import { useVListLivePatches } from "./useVListLivePatches";
 import { useVListStreamingMessage } from "./useVListStreamingMessage";
 import {
 	sameToolDetailRequests,
+	toolDetailIdentityKey,
 	toolDetailRequestFromData,
 	useVListToolDetails,
 	type VListToolDetailRequest,
@@ -310,6 +315,7 @@ import {
 } from "./vlist-motion-scheduler";
 import { useOutlineAskSlots } from "./vlist-outline-ask-bridge";
 import {
+	type ConfirmedQuestion,
 	mountedQuestionHosts,
 	toolUseIdFromSpecKey,
 	usePermissionSlots,
@@ -1032,10 +1038,16 @@ export const PretextExactMessageList = memo(
 				},
 				[getSmoothFollower, narratorId, readViewportView, writeScrollTop],
 			);
+			// A fork can reuse both a display key and a ledger ID. Invalidate the previous
+			// document's requests and manual decisions before this render can commit.
+			const [interactionOwnerId, setInteractionOwnerId] = useState(narratorId);
 			const [interaction, setInteraction] = useState<VListInteractionState>(() =>
 				createVListInteractionState(lod),
 			);
-			if (interaction.lod !== lod) {
+			if (interactionOwnerId !== narratorId) {
+				setInteractionOwnerId(narratorId);
+				setInteraction(createVListInteractionState(lod));
+			} else if (interaction.lod !== lod) {
 				setInteraction(resetVListInteractionStateForLod(interaction, lod));
 			}
 			// The row currently in inline edit mode (at most one). The shell owns this so
@@ -1846,15 +1858,29 @@ export const PretextExactMessageList = memo(
 					return next;
 				});
 			}, []);
-			// Remember only the lifecycle geometry after a row scrolls out. A late
-			// answer changes one card's measure key, never its fold or run membership.
-			const [questionReceipts, setQuestionReceipts] = useState<ReadonlyMap<string, string>>(
-				() => new Map(),
+			// Only a successful decision in this client may compact a question. Passive
+			// slot lookups paint in place, even when the decision came from the same user.
+			const [questionReceipts, setQuestionReceipts] = useState<
+				ReadonlyMap<string, ConfirmedQuestion>
+			>(() => new Map());
+			// The old map survives until the switch cleanup; identical ledger IDs in
+			// a fork must not see its decisions even on the first render.
+			const receiptKey = useCallback(
+				(id: string) => JSON.stringify([narratorId, id]),
+				[narratorId],
+			);
+			const confirmedQuestion = useCallback(
+				(toolCallId: string) => questionReceipts.get(receiptKey(toolCallId)),
+				[questionReceipts, receiptKey],
 			);
 			const resolveQuestionStatus = useCallback(
-				(_toolUseId: string | undefined, toolCallId?: string) =>
-					toolCallId ? questionReceipts.get(toolCallId) : undefined,
-				[questionReceipts],
+				(toolUseId: string | undefined, toolCallId?: string) => {
+					const receipt = toolCallId ? confirmedQuestion(toolCallId) : undefined;
+					return receipt?.toolUseId && receipt.toolUseId !== toolUseId
+						? undefined
+						: receipt?.status;
+				},
+				[confirmedQuestion],
 			);
 			// ⚠️ The pinned latest-tasks card is NOT resolved here.
 			//
@@ -1894,33 +1920,39 @@ export const PretextExactMessageList = memo(
 			// serves both hosts.
 			// Always reserve the writable footprint. The real form controls authorization;
 			// capability discovery must not change an already committed frame.
-			// First paint and width changes must wrap the same translated controls.
-			const permissionLabels = useMemo(
+			// Both the initial build and a width preview must use the same actions
+			// and localized labels as the live approval, including optional reflection.
+			const questionDefer = !!permCb?.onQuestionDefer;
+			const hasPlanReflectHandler = !!permCb?.onPlanReflect;
+			const questionReflect = !!permCb?.onQuestionReflect;
+			const formLabels = useMemo(
 				() => ({
+					questionDefer,
+					questionReflect,
+					questionPlaceholder: t("typeCustomAnswer"),
+					hasPlanReflectHandler,
 					planButtonLabels: [
 						t("outlinePlan.draft"),
 						t("outlinePlan.lock"),
 						t("outlinePlan.return"),
 					],
-					filePlanLabels: {
+					plainPlanButtonLabels: {
 						execute: t("planExecute"),
-						reset: t("acceptAndResetContext"),
+						compact: t("acceptAndResetContext"),
 						edit: t("planEdit"),
-						done: t("planEditDone"),
-						resetEdit: t("planEditReset"),
-						reflect: permCb?.onPlanReflect ? t("planReflect") : undefined,
+						reflect: t("planReflect"),
 						deny: tCommon("deny"),
 						revise: t("planRevise"),
 					},
 					planFeedbackPlaceholder: t("outlinePlan.feedbackPlaceholder"),
 					feedbackPlaceholder: t("feedbackPlaceholder"),
 				}),
-				[t, tCommon, permCb?.onPlanReflect],
+				[t, tCommon, questionDefer, questionReflect, hasPlanReflectHandler],
 			);
-			const { planFormLayout, predict: predictPermission } = usePermissionPredictions(
+			const { predict: predictPermission } = usePermissionPredictions(
 				permCb?.pendingPermissions,
 				toolCardInnerWidth(contentWidth, false),
-				permissionLabels,
+				formLabels,
 			);
 			const predictPermissionRef = useRef(predictPermission);
 			predictPermissionRef.current = predictPermission;
@@ -2260,6 +2292,7 @@ export const PretextExactMessageList = memo(
 				resolveSubagentRecentSummary: resolveExactSubagentRecentSummary,
 				resolveRecentMessageIds,
 				closedGenUiRequests,
+				questionReplayOnly: !!dataSource,
 				resolveQuestionStatus,
 				resolveHasPendingPermission,
 				resolvePermissionFormPrediction,
@@ -2887,8 +2920,8 @@ export const PretextExactMessageList = memo(
 			// `promptOpen` gates the fetch (never mere card expansion, and never a card the
 			// reader only scrolled past).
 			//
-			// Arrival is not a fold. The adapter keeps the page projection for geometry
-			// even when the complete body fits in less than its reserved cap.
+			// An explicit read may refit the plan body. Bind that intent to the exact
+			// ledger occurrence, not a display key shared by retries.
 			const truncatedExpandedToolUseIds = useMemo(() => {
 				const ids: VListToolDetailRequest[] = [];
 				for (const item of semanticItems) {
@@ -2907,9 +2940,13 @@ export const PretextExactMessageList = memo(
 					if (item.spec.kind === "tool-call") {
 						const measured = item.measured as MeasuredToolCall;
 						if (measured.truncatedLeafCount <= 0) continue;
-						if (!isFullPayloadRequestedRow(activeInteraction, item.spec.key)) continue;
-						if (measured.toolUseId)
-							ids.push(toolDetailRequestFromData(measured.toolUseId, item.spec.data));
+						if (!measured.toolUseId) continue;
+						const request = toolDetailRequestFromData(measured.toolUseId, item.spec.data);
+						const key =
+							measured.toolName === "ExitPlanMode"
+								? toolDetailIdentityKey(request.toolUseId, request)
+								: item.spec.key;
+						if (isFullPayloadRequestedRow(activeInteraction, key)) ids.push(request);
 						continue;
 					}
 					if (item.spec.kind === "subagent-card") {
@@ -2969,14 +3006,15 @@ export const PretextExactMessageList = memo(
 							const card = row.cardMeasured as MeasuredToolCall;
 							if (card.truncatedLeafCount <= 0 || !card.toolUseId) continue;
 							const rowOwner = { specKey: item.spec.key, traceItemIndex: row.itemIndex };
-							const rowKey = ownerRequestKey(rowOwner);
-							if (!isFullPayloadRequestedRow(activeInteraction, rowKey)) continue;
-							ids.push(
-								toolDetailRequestFromData(
-									card.toolUseId,
-									resolveTraceRowCardData(item, row.itemIndex),
-								),
+							const request = toolDetailRequestFromData(
+								card.toolUseId,
+								resolveTraceRowCardData(item, row.itemIndex),
 							);
+							const rowKey =
+								card.toolName === "ExitPlanMode"
+									? toolDetailIdentityKey(request.toolUseId, request)
+									: ownerRequestKey(rowOwner);
+							if (isFullPayloadRequestedRow(activeInteraction, rowKey)) ids.push(request);
 						}
 					}
 				}
@@ -2998,6 +3036,19 @@ export const PretextExactMessageList = memo(
 			const requestRowFullPayload = useCallback(
 				(owner: VListViewOwner) => {
 					writeSources.retryErrors();
+					const index = pretextDocumentRef.current.index?.itemByKey(owner.specKey)?.index;
+					const item = index == null ? undefined : renderItemsRef.current[index];
+					const source = (
+						owner.traceItemIndex == null
+							? item?.spec.data
+							: item && resolveTraceRowCardData(item, owner.traceItemIndex)
+					) as ToolCallData | undefined;
+					if (source?.toolName === "ExitPlanMode") {
+						const request = toolDetailRequestFromData("", source);
+						const key = toolDetailIdentityKey(request.toolUseId, request);
+						setInteraction((prev) => markVListFullPayloadRequested(prev, key));
+						return;
+					}
 					setInteraction((prev) => markVListFullPayloadRequested(prev, ownerRequestKey(owner)));
 				},
 				[writeSources.retryErrors],
@@ -3072,12 +3123,9 @@ export const PretextExactMessageList = memo(
 				}
 				return {
 					...(target ? { target } : {}),
-					loading:
-						target?.truncated === true &&
-						isFullPayloadRequestedRow(activeInteraction, ownerRequestKey(target.owner)) &&
-						requestLoading,
+					loading: target?.truncated === true && requestLoading,
 				};
-			}, [openTarget, semanticItems, renderLabels, activeInteraction, resolveToolDetailStatus]);
+			}, [openTarget, semanticItems, renderLabels, resolveToolDetailStatus]);
 			const refreshOpenTarget = contentView.refreshOpenTarget;
 			const refreshedTarget = openTargetState.target;
 			useEffect(() => {
@@ -3251,24 +3299,47 @@ export const PretextExactMessageList = memo(
 				questionHosts.awaitedIds,
 			);
 			useLayoutEffect(() => {
-				if (!asyncQuestions.size) return;
-				setQuestionReceipts((previous) => {
-					let next: Map<string, string> | undefined;
-					for (const [id, slot] of asyncQuestions) {
-						const status = slot.question.status;
-						if (previous.get(id) === (status === "open" ? undefined : status)) continue;
-						next ??= new Map(previous);
-						if (status === "open") next.delete(id);
-						else next.set(id, status);
-					}
-					return next ?? previous;
+				if (!narratorId || dataSource || !permCb?.asyncQuestionsEnabled) return;
+				return subscribeQuestionDecisions(queryClient, (target, status) => {
+					if (target.narratorId !== narratorId || !target.toolCallId) return;
+					// Edits of a shared message may display a copy. Only a matching server
+					// projection can route a local decision to that visible ledger row.
+					const copy = [...asyncQuestions.values()].find(
+						({ question: q }) =>
+							q.visibleToolCallId &&
+							q.toolCallId === target.toolCallId &&
+							q.id === target.requestId &&
+							q.narratorId === narratorId,
+					)?.question;
+					const key = receiptKey(copy?.visibleToolCallId ?? target.toolCallId);
+					setQuestionReceipts((previous) => {
+						const prior = previous.get(key);
+						if (prior?.status === status && prior.id === target.requestId) return previous;
+						// The success receipt, not a future summary, identifies the detail to open.
+						return new Map(previous).set(key, {
+							narratorId,
+							id: target.requestId,
+							toolCallId: target.toolCallId,
+							visibleToolCallId: copy?.visibleToolCallId,
+							toolUseId: copy?.toolUseId,
+							status,
+						});
+					});
 				});
-			}, [asyncQuestions]);
+			}, [
+				narratorId,
+				dataSource,
+				permCb?.asyncQuestionsEnabled,
+				queryClient,
+				receiptKey,
+				asyncQuestions,
+			]);
 			// Do not traverse every history row when a single mounted batch changes.
 			// Live permission owners remain addressable even outside the window.
 			const slotHosts = useMemo(
 				() =>
-					permCb?.pendingPermissions?.length || (!asyncQuestions.size && !questionFailures.size)
+					permCb?.pendingPermissions?.length ||
+					(!asyncQuestions.size && !questionFailures.size && !questionReceipts.size)
 						? semanticItems
 						: semanticItems.slice(visible.start, visible.end),
 				[
@@ -3278,6 +3349,7 @@ export const PretextExactMessageList = memo(
 					permCb?.pendingPermissions?.length,
 					asyncQuestions.size,
 					questionFailures.size,
+					questionReceipts.size,
 				],
 			);
 			const permissionSlotByKey = usePermissionSlots({
@@ -3287,6 +3359,8 @@ export const PretextExactMessageList = memo(
 				reflections: reflectionIndex,
 				asyncQuestions,
 				questionFailures,
+				confirmedQuestion:
+					questionsEnabled && questionReceipts.size ? confirmedQuestion : undefined,
 			});
 			// Descriptor-only hydration is bounded to mounted Write bodies. It does not
 			// change the explicit engagement gate of legacy full-payload downloads.
@@ -6038,9 +6112,7 @@ export const PretextExactMessageList = memo(
 										<HistoryDetailContext.Provider value={historyDetail.open}>
 											<GenUiRequestLayoutContext value={reportGenUiRequest}>
 												<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-													<PlanFormLayoutContext value={planFormLayout}>
-														{windowRowElements}
-													</PlanFormLayoutContext>
+													{windowRowElements}
 												</VListInteractionAdmissionContext.Provider>
 											</GenUiRequestLayoutContext>
 										</HistoryDetailContext.Provider>

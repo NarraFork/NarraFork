@@ -139,6 +139,67 @@ describe("PretextLayoutCoordinator", () => {
 		expect(older).toBe(2);
 	});
 
+	it("uses a persisted receipt on first paint but never shrinks a committed question for a late answer", async () => {
+		const options = { ...buildOptions, resolveToolCategory: () => "ask" };
+		const call = {
+			id: "ask-row",
+			toolUseId: "ask",
+			toolName: "AskUserQuestion",
+			status: "success",
+			inputJson: {
+				async: true,
+				questions: [{ header: "Choose", options: [{ header: "A" }, { header: "B" }] }],
+			},
+			outputJson: "Submitted (id: q)",
+		};
+		const ask = rowWithElements({ ...message(0, ""), toolCalls: [call] }, [
+			{
+				type: "tool_use",
+				name: call.toolName,
+				tcId: call.id,
+				id: call.toolUseId,
+				status: call.status,
+				inputJson: call.inputJson,
+				outputJson: call.outputJson,
+			},
+		]) as unknown as TreeMessage;
+		const next = message(1, "Next");
+		const answer = rowWithElements({ ...message(2, "Answered"), role: "user" }, [
+			{
+				type: "text",
+				text: "Answered",
+				body: { kind: "asyncQuestionAnswers", questionId: "q", outcome: "answered", items: [] },
+			},
+		]) as unknown as TreeMessage;
+		const load = async (messages: TreeMessage[]) => {
+			const coordinator = new PretextLayoutCoordinator();
+			await coordinator.load("n1", options, {
+				fetchPage: async () => ({ ...page(), messages, maxSeq: messages.length - 1 }),
+			});
+			return coordinator;
+		};
+		const geometry = (c: PretextLayoutCoordinator) => {
+			const { items, index } = c.getSnapshot();
+			const i = items!.findIndex((item) => item.spec.key === "tool-ask");
+			expect(i).toBeGreaterThanOrEqual(0);
+			return { height: items![i].measured.height, next: index!.itemStart(i + 1) };
+		};
+		const live = await load([ask, next]);
+		const initial = geometry(live);
+		expect(
+			live.applyCatchUp([answer], () => ({
+				scrollTop: 0,
+				viewportHeight: 720,
+				pinnedToBottom: false,
+			})),
+		).toBe(true);
+		expect(geometry(live)).toEqual(initial);
+		live.rebuild(options);
+		expect(geometry(live)).toEqual(initial);
+		const historical = geometry(await load([ask, next, answer]));
+		expect(historical.height).toBeLessThan(initial.height);
+		expect(historical.next).toBeLessThan(initial.next);
+	});
 	for (const lod of [1, 2, 3, 4, 5] as const) {
 		it(`checks every committed prefix frame, not scroll correction, at L${lod}`, async () => {
 			const { measureCache } = await import("./measure-cache");

@@ -46,7 +46,13 @@
  * template. Zero DOM measurement.
  */
 
+import { layoutWithLines, prepareWithSegments } from "@chenglou/pretext";
 import { prepareRichInline, type RichInlineItem } from "@chenglou/pretext/rich-inline";
+import { ASK_OPTIONS_MAX, ASK_QUESTIONS_MAX } from "@shared/pretext-layout/tool-detail";
+import type {
+	QuestionLines,
+	TranscriptQuestionLayout,
+} from "../../question/transcript-question-layout";
 import {
 	accumulateFrame,
 	DEFAULT_RENDER_LOD,
@@ -297,6 +303,12 @@ export interface AskUserQuestionData {
 }
 
 export interface InlinePermissionData {
+	/** Only the blocking Ask banner has an immutable question list on first paint. */
+	questions?: AskQuestionData[];
+	questionDefer?: boolean;
+	questionReflect?: boolean;
+	questionPlaceholder?: string;
+	hasCountdown?: boolean;
 	/** readOnly display: drops the button bar for a single "unavailable" line. */
 	readOnly?: boolean;
 	/**
@@ -623,21 +635,102 @@ export function measureAskUserQuestion(
 	};
 }
 
-/** Background lines the transcript's live question form shows; a longer one scrolls inside. */
+/** Only the background scrolls beyond six lines; never cap the whole form. */
 export const QUESTION_CONTEXT_LINES = 6;
-
-/** Height of a live question's background beyond its first line (`Text size="sm"`, pre-wrap). */
-export function measureQuestionContextExtra(context: string, contentWidth: number): number {
-	const line = scaledLineBoxHeight(FONT_SIZE.sm, LINE_HEIGHT.sm);
-	const blocks = context
-		.split("\n", QUESTION_CONTEXT_LINES)
-		.map((text) =>
-			makeInline(text || " ", typographyMetrics().font.body, line, 0, "vlist-ask-description"),
-		);
-	const { contentHeight } = accumulateFrame(blocks, contentWidth, pretextLineMetrics);
-	return Math.max(0, Math.min(QUESTION_CONTEXT_LINES * line, contentHeight) - line);
+/** A live form needs hard breaks and indentation, not rich-inline whitespace
+ * collapsing. Materialize line breaks once for paint at the actual card width.
+ * Keep exceptional provider payloads in the bounded, fully accessible viewer. */
+export function layoutTranscriptQuestion(
+	data: Pick<
+		InlinePermissionData,
+		"questions" | "questionDefer" | "questionReflect" | "questionPlaceholder" | "hasCountdown"
+	>,
+	width: number,
+	asyncForm?: { context?: string },
+): TranscriptQuestionLayout | undefined {
+	const questions = data.questions;
+	if (!questions?.length || questions.length > ASK_QUESTIONS_MAX) return;
+	let budget = 32 * 1024 - (asyncForm?.context?.length ?? 0);
+	for (const q of questions) {
+		if (q.options.length > ASK_OPTIONS_MAX) return;
+		budget -= q.header.length + (q.description?.length ?? 0);
+		for (const opt of q.options) budget -= opt.header.length + (opt.description?.length ?? 0);
+		if (budget < 0) return;
+	}
+	const inner = Math.max(1, width - ALERT_HORIZONTAL_CHROME);
+	const metrics = typographyMetrics();
+	const text = (value: string, font: string, lineHeight: number, offset = 0): QuestionLines => {
+		const letterSpacing =
+			font === metrics.font.xs ? metrics.letterSpacing.xs : metrics.letterSpacing.body;
+		const prepared = prepareWithSegments(value, font, { whiteSpace: "pre-wrap", letterSpacing });
+		const { lines } = layoutWithLines(prepared, Math.max(1, inner - offset - 2), lineHeight);
+		return {
+			text: value,
+			lines: lines.map((line) => line.text.trimEnd()),
+			font,
+			lineHeight,
+			letterSpacing,
+		};
+	};
+	const size = (lines: QuestionLines) => lines.lines.length * lines.lineHeight;
+	const placeholderRows = data.questionPlaceholder
+		? clamp(
+				text(data.questionPlaceholder, metrics.font.xs, metrics.line.xsBase, 22).lines.length,
+				1,
+				3,
+			)
+		: 1;
+	let height = ALERT_VERTICAL_CHROME + (questions.length - 1) * ALERT_STACK_GAP;
+	const context = asyncForm?.context
+		? text(asyncForm.context, metrics.font.body, metrics.line.body)
+		: undefined;
+	if (context) {
+		context.visibleLines = Math.min(context.lines.length, QUESTION_CONTEXT_LINES);
+		height += context.visibleLines * context.lineHeight + ALERT_STACK_GAP;
+	}
+	const rows = questions.map((q) => {
+		const header = text(q.header, metrics.font.bodyMedium, metrics.line.body);
+		const description = q.description
+			? text(q.description, metrics.font.body, metrics.line.body)
+			: undefined;
+		height += size(header) + (description ? QUESTION_STACK_GAP + size(description) : 0);
+		const options = q.options.map((option, i) => {
+			const header = text(option.header, metrics.font.body, metrics.line.body, OPTION_INDENT);
+			const description = option.description
+				? text(option.description, metrics.font.xs, metrics.line.xs, OPTION_INDENT)
+				: undefined;
+			const labelHeight =
+				size(header) + (description ? OPTION_DESC_MARGIN_TOP + size(description) : 0);
+			height +=
+				(i === 0 ? QUESTION_STACK_GAP : OPTIONS_GAP) + Math.max(OPTION_CONTROL_SIZE, labelHeight);
+			return { header, description };
+		});
+		// Async notes use a popover next to the answer; the read-only view uses
+		// the same line for the question number and type, never for an empty editor.
+		const answerRows = asyncForm ? 1 : Math.max(placeholderRows, options.length ? 1 : 2);
+		const answerHeight = xsTextareaHeight(answerRows);
+		height += QUESTION_STACK_GAP + answerHeight;
+		return { header, description, options, answerRows, answerHeight, multiSelect: !!q.multiSelect };
+	});
+	const countdownHeight = data.hasCountdown ? Math.max(14, metrics.line.xs) : 0;
+	if (countdownHeight) height += ALERT_STACK_GAP + countdownHeight;
+	// Keep the common decisions together. Reflection and its settings button
+	// move as a unit, never pushing the submit button below the measured card.
+	const primaryRows = data.questionDefer && inner < 260 ? 2 : 1;
+	const buttonRows = asyncForm
+		? 1
+		: primaryRows + (data.questionReflect && inner < (data.questionDefer ? 480 : 365) ? 1 : 0);
+	const buttonHeight = buttonRows * ASK_BUTTON_ROW_HEIGHT + (buttonRows - 1) * 8;
+	height += ALERT_STACK_GAP + buttonHeight;
+	return {
+		questions: rows,
+		height,
+		buttonRows,
+		buttonHeight,
+		countdownHeight,
+		...(asyncForm && { async: true, context }),
+	};
 }
-
 /** Parse once, measure many (e.g. on resize). Returns a reusable closure. */
 export function prepareAskUserQuestionMeasurer(
 	data: AskUserQuestionData,

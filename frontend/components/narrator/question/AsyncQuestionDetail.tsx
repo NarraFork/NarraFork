@@ -10,8 +10,9 @@ import { Alert, Badge, Button, Group, Modal, Stack, Text, Textarea } from "@mant
 import type { HumanAttentionItem } from "@shared/human-attention";
 import type { SideCarBody } from "@shared/sidecar-body";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { OutsideTranscriptTypography } from "../permission/permission-textarea-typography";
 import {
 	AskUserQuestionBanner,
 	confirmQuestionText,
@@ -20,8 +21,10 @@ import {
 	RetainedDraft,
 } from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
+import { ProjectedQuestion, QuestionText } from "./ProjectedQuestion";
 import { matchesQuestion, type QuestionResult } from "./question-receipt";
 import { useQuestionState } from "./question-state";
+import { matchesQuestionLayout, QuestionLayoutContext } from "./transcript-question-layout";
 
 export type AsyncQuestionAnswerSnapshot = Extract<SideCarBody, { kind: "asyncQuestionAnswers" }>;
 
@@ -83,16 +86,80 @@ export function questionStateKey(question: AsyncQuestion) {
 		: `asyncQuestionState_${question.status}`;
 }
 
+export function inlineQuestionStateKey(question: Pick<AsyncQuestion, "status" | "awaited">) {
+	if (question.status === "answered") return "answered";
+	if (question.status !== "open") return `asyncQuestionState_${question.status}`;
+	return question.awaited ? "inlineQuestion.waiting" : "asyncQuestionState_open";
+}
 /** Durable summary stays on the originating tool; details are loaded on demand. */
 export function AsyncQuestionSummary({
 	question,
 	readOnly = false,
+	changed = false,
+	compact = false,
 }: {
 	question: AsyncQuestion;
 	readOnly?: boolean;
+	changed?: boolean;
+	compact?: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	const [opened, setOpened] = useState(false);
+	const layout = useContext(QuestionLayoutContext);
+	const details = (
+		<>
+			<Button
+				size={layout?.async ? "xs" : "compact-xs"}
+				variant={layout?.async || compact ? "subtle" : "default"}
+				style={layout?.async || compact ? { fontSize: 12, flexShrink: 0 } : undefined}
+				onClick={() => setOpened(true)}
+			>
+				{t(layout?.async || compact ? "inlineQuestion.details" : "asyncQuestionDetails")}
+			</Button>
+			<Modal
+				opened={opened}
+				onClose={() => setOpened(false)}
+				title={t("asyncQuestionDetails")}
+				closeButtonProps={{ "aria-label": t("common:close") }}
+				size="lg"
+			>
+				{opened && (
+					<OutsideTranscriptTypography>
+						<AsyncQuestionDetail
+							narratorId={question.narratorId}
+							questionId={question.id}
+							toolCallId={question.toolCallId}
+							toolUseId={question.toolUseId}
+							readOnly={readOnly}
+						/>
+					</OutsideTranscriptTypography>
+				)}
+			</Modal>
+		</>
+	);
+	if (compact)
+		return (
+			<Group wrap="nowrap" h="100%">
+				<Text size="xs" truncate style={{ fontSize: 12, lineHeight: "18px" }}>
+					{t(readOnly ? "humanAttentionReadOnly" : inlineQuestionStateKey(question))}
+				</Text>
+				{details}
+			</Group>
+		);
+	if (layout?.async)
+		return (
+			<ProjectedQuestion
+				layout={layout}
+				status={t(
+					changed
+						? "inlineQuestion.changed"
+						: readOnly && question.status === "open"
+							? "humanAttentionReadOnly"
+							: inlineQuestionStateKey(question),
+				)}
+				action={details}
+			/>
+		);
 	return (
 		<Stack gap="xs">
 			<Group gap="xs">
@@ -107,24 +174,7 @@ export function AsyncQuestionSummary({
 			<Text size="xs">{question.context || t("asyncQuestionContextUnknown")}</Text>
 			{question.resolution && <Text size="sm">{question.resolution.note}</Text>}
 			{question.withdrawReason && <Text size="sm">{question.withdrawReason}</Text>}
-			<Button size="compact-xs" variant="default" onClick={() => setOpened(true)}>
-				{t("asyncQuestionDetails")}
-			</Button>
-			<Modal
-				opened={opened}
-				onClose={() => setOpened(false)}
-				title={t("asyncQuestionDetails")}
-				closeButtonProps={{ "aria-label": t("common:close") }}
-				size="lg"
-			>
-				{opened && (
-					<AsyncQuestionDetail
-						narratorId={question.narratorId}
-						questionId={question.id}
-						readOnly={readOnly}
-					/>
-				)}
-			</Modal>
+			{details}
 		</Stack>
 	);
 }
@@ -147,6 +197,7 @@ type AsyncQuestionDetailProps = {
 export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 	const { t } = useTranslation("narrator");
 	const { userId, generation } = useAttentionAuth();
+	const layout = useContext(QuestionLayoutContext);
 	if (props.historicalOnly) {
 		return props.snapshot ? (
 			<AsyncQuestionHistoricalSnapshot snapshot={props.snapshot} />
@@ -155,7 +206,12 @@ export function AsyncQuestionDetail(props: AsyncQuestionDetailProps) {
 		);
 	}
 	// Keep live hooks unmounted for inherited history: readOnly alone still reads future state.
-	if (!userId) return <Text>{t("humanAttentionLoading")}</Text>;
+	if (!userId)
+		return layout?.async ? (
+			<ProjectedQuestion layout={layout} status={t("inlineQuestion.checking")} />
+		) : (
+			<Text>{t("humanAttentionLoading")}</Text>
+		);
 	return (
 		<AsyncQuestionLiveDetail
 			key={JSON.stringify([
@@ -187,6 +243,7 @@ function AsyncQuestionLiveDetail({
 }: AsyncQuestionDetailProps & { userId: string; generation: number }) {
 	const { t } = useTranslation("narrator");
 	const client = useQueryClient();
+	const transcript = useContext(QuestionLayoutContext);
 	const query = useInfiniteQuery({
 		queryKey: asyncQuestionDetailKey(narratorId, questionId, userId, generation),
 		initialPageParam: undefined as string | undefined,
@@ -200,7 +257,9 @@ function AsyncQuestionLiveDetail({
 	const canAct =
 		!readOnly &&
 		!query.isError &&
-		query.data?.pages[0]?.canAct !== false &&
+		(transcript?.async
+			? query.data?.pages[0]?.canAct === true
+			: query.data?.pages[0]?.canAct !== false) &&
 		!query.data?.pages[0]?.tooLarge;
 	const refresh = (result: QuestionResult) => {
 		if (result !== "unknown")
@@ -253,6 +312,10 @@ function AsyncQuestionLiveDetail({
 				: (status && [401, 403, 404].includes(status)) || (question && !matches)
 					? "humanAttentionGone"
 					: "humanAttentionLoadError";
+		if (transcript?.async)
+			return (
+				<ProjectedQuestion layout={transcript} error={t(key)} retry={() => void query.refetch()} />
+			);
 		return (
 			<Alert color="red">
 				<Text>{t(key)}</Text>
@@ -260,7 +323,12 @@ function AsyncQuestionLiveDetail({
 			</Alert>
 		);
 	}
-	if (!question) return <Text>{t("humanAttentionLoading")}</Text>;
+	if (!question)
+		return transcript?.async ? (
+			<ProjectedQuestion layout={transcript} status={t("inlineQuestion.checking")} />
+		) : (
+			<Text>{t("humanAttentionLoading")}</Text>
+		);
 	const retained = original.state.busy ? null : <RetainedDraft draft={original.state.draft} />;
 	if (outcomeOnly) {
 		if (query.isFetching || !query.isFetchedAfterMount)
@@ -274,41 +342,59 @@ function AsyncQuestionLiveDetail({
 			</Stack>
 		);
 	}
+	// A substituted prompt must be reviewed separately. Legacy calls can lack
+	// background; keep a detail-only context reachable next to the inline answer.
+	const questions = toBannerQuestions(question.questions);
+	if (transcript?.async) {
+		if (!canAct || question.status !== "open")
+			return <AsyncQuestionSummary question={question} readOnly />;
+		if (
+			(transcript.context && transcript.context.text !== question.context) ||
+			!matchesQuestionLayout(transcript, questions)
+		)
+			return <AsyncQuestionSummary question={question} changed />;
+	}
 	return (
 		<Stack
-			gap="sm"
+			gap={transcript?.async ? 16 : "sm"}
 			data-question-detail={questionId}
 			onKeyDown={isolateQuestionKeys}
 			onKeyUp={isolateQuestionKeys}
 		>
 			{question.status !== "open" && <Badge>{t(questionStateKey(question))}</Badge>}
-			{question.status === "open" && question.awaited && (
+			{!transcript?.async && question.status === "open" && question.awaited && (
 				<Text size="xs" c="yellow">
 					{t("asyncQuestionAwaitedNotice")}
 				</Text>
 			)}
-			{question.context && (
-				<Text
-					size="sm"
-					data-question-context=""
-					// Keyboard readers can only scroll a region they can focus.
-					tabIndex={contextLines ? 0 : undefined}
-					style={{
-						whiteSpace: "pre-wrap",
-						overflowWrap: "anywhere",
-						...(contextLines && { maxHeight: `${contextLines}lh`, overflowY: "auto" }),
-					}}
-				>
-					{question.context}
-				</Text>
-			)}
+			{transcript?.async
+				? transcript.context && <QuestionText layout={transcript.context} />
+				: question.context && (
+						<Text
+							size="sm"
+							data-question-context=""
+							// Keyboard readers can only scroll a region they can focus.
+							tabIndex={contextLines ? 0 : undefined}
+							style={{
+								whiteSpace: "pre-wrap",
+								overflowWrap: "anywhere",
+								...(contextLines && { maxHeight: `${contextLines}lh`, overflowY: "auto" }),
+							}}
+						>
+							{question.context}
+						</Text>
+					)}
 			<AskUserQuestionBanner
 				narratorId={narratorId}
 				requestId={question.id}
 				draftId={question.toolCallId}
 				deferred={question.origin === "user_deferred"}
 				answerKey="id"
-				questions={toBannerQuestions(question.questions)}
+				awaited={question.awaited}
+				extraContext={
+					transcript?.async && !transcript.context ? (question.context ?? undefined) : undefined
+				}
+				questions={questions}
 				answers={question.answers ?? undefined}
 				annotations={question.annotations}
 				readOnly={!canAct || question.status !== "open"}

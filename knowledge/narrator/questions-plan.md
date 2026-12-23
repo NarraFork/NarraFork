@@ -21,6 +21,8 @@ anchors:
   - server/lib/validators/narrators.ts#asyncQuestionListQuerySchema
   - server/lib/validators/__tests__/async-question-lifecycle.test.ts
   - frontend/components/narrator/useNarratorAsyncQuestionSlots.ts
+  - frontend/components/narrator/question/question-state.ts#subscribeQuestionDecisions
+  - frontend/components/narrator/question/question-receipt.ts#questionReceipt
   - server/db/schema.ts#narratorQuestions
   - server/db/snapshot-builder-worker.ts#copyOpenForms
   - shared/canvas.ts
@@ -85,7 +87,7 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 ---
 # 提问与计划模式
 
@@ -117,6 +119,8 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 全局待答项走 `/api/narrators/human-attention`，通知中心按需展开的待处理答复和问题历史走分页的 `/api/narrators/questions`。`/questions/all` 只保留服务端兼容，不再由前端另取一份。会话问卷仍走 `/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`。`useAsyncQuestions` 同时刷新会话内表单与全局列表，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
 - 消息列表按实际工具行批查问卷：`GET /:id/questions` 重复传 `toolCallIds`（1–32 个），不传 `status` 或游标，`filter` 仅可为 `all`，若给 `limit` 须容纳整批。读权限允许看摘要，`canAct` 另查会话写权限和团队协调者的项目写权限。
 - 正文可读但不可写时仍保留原行只读回执，分享和预览不走此私有读取。`useAsyncQuestions.ts` 对推送标明的所属会话、工具行及问题先取消旧读取再失效，首次查空也不会吞掉新建事件；重连只刷新已装载的查询。
+- 只有本页确认本人已成功回答、跳过或忽略普通异步问卷，`question-state.ts` 才通知[消息列表](../frontend/narrator-ui/message-list.md)按工具行收紧回执。若提交结果不明，`questionReceipt` 只读回查，核对问题身份、操作人和决定；回答还要比对答案与批注。后台刷新或另一窗口答完时，本页仅更新终态内容，保留原投影行高。
+- 消息原文有完整问题时，在查询、失败和远端已答期间继续展示消息自带的题干与选项，不从摘要推断可写内容。详情要同时匹配身份、写权限和展示内容才能原地作答；已展示的文本不一致时单独打开最新详情；仅在详情里才有的背景可从原文按钮查看。回答框旁的补充说明仍写入同一份 `notes` 草稿，随回答以 `annotations` 提交，不是已回答后的补充消息。
 - `listQuestionSummariesByToolCalls` 在读 Worker 上按 `tool_call_id` 唯一索引查普通异步或延后问卷，核对同会话、同 `toolUseId` 和仍有消息引用的原始 `AskUserQuestion` 行；排除内部行和文件历史检查点。编辑分叉共用的消息会给本会话留下一份副本行：原始行在本会话已不可见时，才按副本的 `executionOriginToolCallId` 找到问题，用 `visibleToolCallId` 标明显示它的行；没有未命中的行就不做这次查询。只取状态、标识、短题头与不超过 2 KiB 的背景，摘要缺失、损坏或超过 16 KiB 不补读快照。`openCount` 只数本批，`nextCursor` 为 null。
 
 ### 会话待办栏

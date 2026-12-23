@@ -49,7 +49,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 ---
 # 与人交互的工具
 
