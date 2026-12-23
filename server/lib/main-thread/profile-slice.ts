@@ -54,7 +54,10 @@ export function frameLabel(frame: Profiler.ProfileNode["callFrame"]): string {
 
 const ROOT = "(root)";
 
-/** Frames every entry adds (the AsyncLocalStorage hop and the entry wrapper): no information. */
+/**
+ * Frames every entry adds (the AsyncLocalStorage hop and the entry wrapper): no information, as
+ * long as something else is on the stack.
+ */
 function isPlumbing(frame: Profiler.ProfileNode["callFrame"]): boolean {
 	return frame.url === "node:async_hooks" || frame.functionName === "runMainThreadEntry";
 }
@@ -75,6 +78,22 @@ function stackOf(index: ProfileIndex, nodeId: number, cache: Map<number, string[
 		: [frameLabel(node.callFrame), ...parentStack];
 	cache.set(nodeId, stack);
 	return stack;
+}
+
+/**
+ * What a sample is reported as: its stack without the entry plumbing. A sample taken inside the
+ * plumbing itself (a timer callback's wrapper, before the callback starts) has nothing else on its
+ * stack; it was busy time all the same, so it keeps those frames instead of going uncounted.
+ */
+function sampleStack(index: ProfileIndex, nodeId: number, cache: Map<number, string[]>): string[] {
+	const stack = stackOf(index, nodeId, cache);
+	if (stack.length > 0) return stack;
+	const plumbing: string[] = [];
+	for (let id: number | undefined = nodeId; id !== undefined; id = index.parent.get(id)) {
+		const node = index.byId.get(id);
+		if (node && node.callFrame.functionName !== ROOT) plumbing.push(frameLabel(node.callFrame));
+	}
+	return plumbing;
 }
 
 export interface SampleSummary {
@@ -102,7 +121,7 @@ export function summarizeSamples(
 	for (let i = 0; i < ids.length; i++) {
 		const at = index.times[i] as number;
 		if (at < startMs || at > endMs) continue;
-		const stack = stackOf(index, ids[i] as number, cache);
+		const stack = sampleStack(index, ids[i] as number, cache);
 		if (stack.length === 0) continue;
 		samples++;
 		const frames = stack.slice(0, MAX_STACK_FRAMES);
@@ -138,7 +157,7 @@ export function accumulateSamples(
 	const distinct = new Map<number, string[]>();
 	let counted = 0;
 	for (const id of profile.samples ?? []) {
-		const stack = stackOf(index, id, cache);
+		const stack = sampleStack(index, id, cache);
 		if (stack.length === 0) continue;
 		counted++;
 		bump(self, stack[0] as string, maxKeys);
