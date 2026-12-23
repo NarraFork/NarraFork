@@ -458,6 +458,7 @@ export async function projectedQuestion(
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
 	});
+	const preview = "Local database file\n  projects.db";
 	const questions = Array.from({ length: count }, (_, i) => ({
 		id: `choice${i}`,
 		header: `Database ${i + 1}`,
@@ -470,7 +471,7 @@ export async function projectedQuestion(
 						{
 							header: "SQLite",
 							description: "Local file",
-							...(count > 1 && i === 0 && { preview: "PRAGMA journal_mode;\n  WAL" }),
+							...(count > 1 && i === 0 && { preview }),
 						},
 						{ header: "PostgreSQL", description: "Shared server" },
 					],
@@ -634,7 +635,7 @@ export async function projectedQuestion(
 			throw new Error("Missing identity error");
 		if (mode === "detailClosed" && !text.includes(instance.t("narrator:answered")))
 			throw new Error("Stale status");
-		if (count > 1 && !text.includes("PRAGMAjournal_mode;WAL")) throw new Error("Missing preview");
+		if (count > 1 && !text.includes(preview.replace(/\s/g, ""))) throw new Error("Missing preview");
 		if (mode === "changed" || mode === "readOnly") {
 			flushSync(() => frame.querySelector<HTMLButtonElement>("button")!.click());
 			await nextFrame();

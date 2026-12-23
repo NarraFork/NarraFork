@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { TreeMessage } from "@frontend/lib/api/types";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { parseHTML } from "linkedom";
-import { act, useMemo, useRef } from "react";
+import { act, useCallback, useMemo, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { AsyncQuestionSlot, PermissionCallbacks } from "../narrator-panel-types";
 import { shellModule } from "./guard-source";
@@ -28,7 +28,11 @@ import { retainKeysInPlace } from "./vlist-head-trim";
 import { pruneHeightOverrides } from "./vlist-height-overrides";
 import { createVListInteractionState, isFullPayloadRequestedRow } from "./vlist-interaction-state";
 import { useOutlineAskSlots } from "./vlist-outline-ask-bridge";
-import { usePermissionSlots, useTracePermissionSlots } from "./vlist-permission-bridge";
+import {
+	type ConfirmedQuestion,
+	usePermissionSlots,
+	useTracePermissionSlots,
+} from "./vlist-permission-bridge";
 import type { VListItem } from "./vlist-pipeline";
 import { resolveSpecTaskLiveGate } from "./vlist-spec-task-live";
 import { hostsUnpredictableBlock } from "./vlist-unpredictable-blocks";
@@ -52,6 +56,7 @@ if (geometryStart < 0 || geometryEnd < geometryStart) throw new Error("Missing m
 
 let metadataRuns = 0;
 const runtime = {
+	useCallback,
 	useMemo: (build: () => unknown, deps: readonly unknown[]) =>
 		useMemo(
 			() => {
@@ -91,6 +96,8 @@ interface MetadataInput {
 	visible: { start: number; end: number };
 	asyncQuestions: ReadonlyMap<string, AsyncQuestionSlot>;
 	questionFailures: ReadonlyMap<string, () => void>;
+	questionReceipts: ReadonlyMap<string, ConfirmedQuestion>;
+	questionsEnabled: boolean;
 	permCb: PermissionCallbacks | undefined;
 }
 interface MetadataResult {
@@ -114,7 +121,7 @@ const metadataCode = `
 	return function metadata(input, stable) {
 		const { pretextDocument, contentWidth, rowWidthsRef, measuredByKeyRef,
 			heightOverrideWidthsRef, heightOverrides, editingRow, openTarget, renderLabels,
-			visible, asyncQuestions, questionFailures, permCb } = input;
+			visible, asyncQuestions, questionFailures, questionReceipts, questionsEnabled, permCb } = input;
 		const { narratorId, rowToolMetaIndex, reflectionIndex,
 			activeInteraction, tailMeta, selectionIndex, rowHandlers } = stable;
 		const isActive = false;
@@ -122,6 +129,8 @@ const metadataCode = `
 		const dataSource = undefined;
 		${source.slice(geometryStart, geometryEnd)}
 		${declaration("outlineAskSlotByKey", "useOutlineAskSlots")}
+		${declaration("receiptKey", "useCallback")}
+		${declaration("confirmedQuestion", "useCallback")}
 		${declaration("slotHosts", "useMemo")}
 		${declaration("permissionSlotByKey", "usePermissionSlots")}
 		${declaration("tracePermissionSlotsByKey", "useTracePermissionSlots")}
@@ -170,6 +179,7 @@ const emptyOverrides = new Map<string, number>();
 const mountedWindow = { start: 0, end: 10 };
 const noQuestions: MetadataInput["asyncQuestions"] = new Map();
 const noFailures: MetadataInput["questionFailures"] = new Map();
+const noReceipts: MetadataInput["questionReceipts"] = new Map();
 
 beforeAll(() => {
 	disposeCanvas = installCanvasStub();
@@ -208,6 +218,8 @@ function Harness(props: Pick<MetadataInput, "pretextDocument"> & Partial<Metadat
 			visible: mountedWindow,
 			asyncQuestions: noQuestions,
 			questionFailures: noFailures,
+			questionReceipts: noReceipts,
+			questionsEnabled: true,
 			permCb: undefined,
 			...props,
 		},
@@ -410,6 +422,29 @@ describe("width previews retain production semantic metadata", () => {
 		expect(resized.slotHosts).toBe(initial.slotHosts);
 		expect(resized.permissionSlotByKey).toBe(initial.permissionSlotByKey);
 
+		// A confirmed receipt still owns the visible row with no live summary. Its
+		// callback and slot must survive a width preview, but not a disabled surface.
+		const receipt: ConfirmedQuestion = {
+			narratorId: "metadata-resize",
+			id: "question",
+			toolCallId: "ledger",
+			status: "answered",
+		};
+		const questionReceipts = new Map([
+			[JSON.stringify([receipt.narratorId, receipt.toolCallId]), receipt],
+		]);
+		const settled = render(
+			{ ...baseline, items: semantic, semanticItems: semantic },
+			{ questionReceipts },
+		);
+		expect(settled.slotHosts).toHaveLength(10);
+		expect([...settled.permissionSlotByKey.keys()]).toEqual([key]);
+		const settledPreview = render(preview, { questionReceipts });
+		expect(settledPreview.slotHosts).toBe(settled.slotHosts);
+		expect(settledPreview.permissionSlotByKey).toBe(settled.permissionSlotByKey);
+		expect(
+			render(preview, { questionReceipts, questionsEnabled: false }).permissionSlotByKey.size,
+		).toBe(0);
 		// Scrolled out of the window there is no form left to own.
 		const away = render(preview, { asyncQuestions, visible: { start: 10, end: 20 } });
 		expect(away.slotHosts.map((item) => item.spec.key)).toEqual(
@@ -508,7 +543,17 @@ function productionEffectBefore(marker: string): string {
 it("bounds production row caches through repeated mounts/trims and narrator switches", () => {
 	const ref = () => ({ current: new Map<string, unknown>() });
 	let closedRequests: ReadonlySet<string> = new Set(["previous-request"]);
-	let questionReceipts: ReadonlyMap<string, string> = new Map([["previous-ask", "answered"]]);
+	let questionReceipts: MetadataInput["questionReceipts"] = new Map([
+		[
+			"previous-ask",
+			{
+				id: "question",
+				narratorId: "previous-narrator",
+				toolCallId: "previous-ask",
+				status: "answered",
+			},
+		],
+	]);
 	const state = {
 		unknownHeightReporterCacheRef: ref(),
 		togglesCacheRef: ref(),
@@ -528,7 +573,7 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 			closedRequests = update(closedRequests);
 		},
 		setQuestionReceipts(
-			update: (previous: ReadonlyMap<string, string>) => ReadonlyMap<string, string>,
+			update: (previous: MetadataInput["questionReceipts"]) => MetadataInput["questionReceipts"],
 		) {
 			questionReceipts = update(questionReceipts);
 		},
