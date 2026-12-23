@@ -193,6 +193,7 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(isNewSubagentModelSelectionRun({ resumeRunId: "run-1" })).toBe(false);
 			expect(isNewSubagentModelSelectionRun({ admission: {} })).toBe(false);
 			expect(isNewSubagentModelSelectionRun({ skipModelReselect: true })).toBe(false);
+			expect(isNewSubagentModelSelectionRun({ resumesTurn: true })).toBe(false);
 		});
 	});
 
@@ -268,10 +269,14 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(writes[0]?.input.model).toBe(FOLLOW_PARENT_MODEL);
 		});
 
-		test("a manually pinned model on another provider is re-selected too", async () => {
+		test("a model picked by hand is kept, any other one on that provider is re-selected", async () => {
 			setPool(["provA:m1", "provB:m9"]);
 			setParent("provA:m1");
-			// Pinned by hand to an entry on another provider than the parent's current one.
+			setChild("provB:m9", "general", { traits: ["model-picked"] });
+			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(false);
+			// Not one-shot: the next new run keeps it too.
+			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(false);
+			expect(writes).toEqual([]);
 			setChild("provB:m9");
 			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(true);
 			expect(writes[0]?.input.model).toBe("provA:m1");
