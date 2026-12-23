@@ -37,7 +37,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: 567af687c
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 分叉与前缀快照
 

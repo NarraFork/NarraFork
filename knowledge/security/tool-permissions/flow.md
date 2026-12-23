@@ -4,14 +4,14 @@ title: 审批流程
 summary: 权限模式、判定顺序、待批请求的挂起与持久化、批准与拒绝入口（HTTP 与 WebSocket）、受保护路径、OAuth 硬上限。
 anchors:
   - server/services/narrator-permission.ts
-  - server/lib/agent/tools/model-routing-actions.ts
-  - server/lib/settings/model-routing-grants.ts
-  - server/lib/agent/tool-executor.ts
-  - server/lib/agent/tools/__tests__/model-routing.test.ts
   - server/services/tool-final-start-authorization.ts
   - server/services/__tests__/team-permission.test.ts
   - server/services/__tests__/team-path-lock-permission.test.ts
   - server/services/tool-final-start-authorization.test.ts
+  - server/lib/agent/tools/model-routing-actions.ts
+  - server/lib/settings/model-routing-grants.ts
+  - server/lib/agent/tool-executor.ts
+  - server/lib/agent/tools/__tests__/model-routing.test.ts
   - server/lib/permission-modes.ts
   - server/routes/narrators.ts
   - server/lib/fs-secret-paths.ts
@@ -47,7 +47,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 567af687c
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 审批流程
 

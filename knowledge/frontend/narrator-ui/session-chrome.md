@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 567af687c
+verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 ---
 # 会话外框
 

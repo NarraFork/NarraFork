@@ -52,7 +52,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: 567af687c
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 构建与打包
 
