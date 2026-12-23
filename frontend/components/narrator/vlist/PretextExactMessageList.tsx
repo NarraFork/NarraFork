@@ -410,8 +410,8 @@ const SEGMENT_GAP = 12;
  */
 const BOTTOM_DISTANCE_EPSILON = 1;
 const STREAMING_PLACEHOLDER_ID = "__streaming__";
-/** Scroll distance from the top within which an upward gesture may auto-load older history. */
-const OLDER_LOAD_TRIGGER_PX = 400;
+/** Newer paging on detached windows keeps its original threshold. */
+const NEWER_LOAD_TRIGGER_PX = 400;
 /** Constant-height header that hosts the manual "load older" control (never resizes). */
 const OLDER_HEADER_HEIGHT = 40;
 /**
@@ -4585,7 +4585,7 @@ export const PretextExactMessageList = memo(
 					expanding: loadingOlderRef.current,
 					atBottom,
 					scrollTop: scrollTopNow,
-					triggerPx: OLDER_LOAD_TRIGGER_PX,
+					triggerPx: viewportHeightRef.current * 2.5,
 				});
 				olderHistoryIntentAtRef.current = decision.nextIntentAt;
 				if (decision.shouldLoad) loadOlderRef.current();
@@ -4596,7 +4596,7 @@ export const PretextExactMessageList = memo(
 					if (suspendedRef.current) return;
 					if (!autoLoadEnabledRef.current || !hasNextRef.current || loadingNewerRef.current) return;
 					if (!scrolledDown) return;
-					if (distanceFromBottom <= OLDER_LOAD_TRIGGER_PX) loadNewerRef.current();
+					if (distanceFromBottom <= NEWER_LOAD_TRIGGER_PX) loadNewerRef.current();
 				},
 				[],
 			);

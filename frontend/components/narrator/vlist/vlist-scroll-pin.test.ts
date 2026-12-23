@@ -298,7 +298,7 @@ describe("loaded-history scroll-to-top action", () => {
 				loadingOlderRef: { current: false },
 				loadOlderRef: { current: () => olderLoads++ },
 				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
+				viewportHeightRef: { current: 600 },
 				Date: { now: () => 10_001 },
 			},
 		);
@@ -306,7 +306,9 @@ describe("loaded-history scroll-to-top action", () => {
 		expect(olderLoads).toBe(0);
 		expect(harness.olderHistoryIntentAtRef.current).toBe(10_000);
 		harness.bindings.suspendedRef.current = false;
-		maybeAutoLoadOlder(0, false);
+		maybeAutoLoadOlder(1501, false);
+		expect(olderLoads).toBe(0);
+		maybeAutoLoadOlder(1500, false);
 		expect(olderLoads).toBe(1);
 	});
 
@@ -377,7 +379,7 @@ describe("loaded-history scroll-to-top action", () => {
 				loadingOlderRef: { current: false },
 				loadOlderRef: { current: () => olderLoads++ },
 				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
+				viewportHeightRef: { current: 600 },
 				Date: { now: () => 10_001 },
 			},
 		);
