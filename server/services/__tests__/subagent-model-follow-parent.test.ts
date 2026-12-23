@@ -834,7 +834,7 @@ if (process.env[CHILD_ENV] !== "1") {
 					const call = await agentCall(child.id);
 					await db
 						.update(narratorToolCalls)
-						.set({ status: "cancelled", completedAt: new Date().toISOString() })
+						.set({ status: "fail", completedAt: new Date().toISOString() })
 						.where(eq(narratorToolCalls.id, call.binding.toolCallId));
 				}
 				await db
