@@ -101,17 +101,17 @@ describe("inherited runtime model refresh", () => {
 
 	test("routes by the last dispatch and reselects if affinity changes during refresh", async () => {
 		const f = fixture();
-		f.active._lastRequestProvider = "served";
+		f.active._lastRequestBinding = "served";
 		f.runtime.refresh(f.active);
 		await Promise.resolve();
 		expect(f.resolve).toHaveBeenCalledWith(f.childRow, "frozen-principal", "served");
-		f.active._lastRequestProvider = "newer";
+		f.active._lastRequestBinding = "newer";
 		f.resolutions[0].resolve({
 			...selected("served:allowed", "auto:allowed"),
 			autoRoute: { value: "served:allowed", reason: "sticky" },
 		});
 		await f.runtime.settle(f.active);
-		expect(f.active._lastRequestProvider).toBe("newer");
+		expect(f.active._lastRequestBinding).toBe("newer");
 		expect(f.active._autoReselectOnNextTurn).toBe(true);
 	});
 

@@ -45,6 +45,7 @@ import type {
 	RefMessageInput,
 	RefOperationOptions,
 } from "./port";
+import { servedBinding } from "./port";
 
 export type PgNarratorRefsTx = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
@@ -358,7 +359,7 @@ export function createPostgresNarratorMessageRefsPort(db: BunSQLDatabase): Narra
 					.orderBy(desc(refs.seq))
 					.limit(1);
 				const [row] = await tx
-					.select({ provider: messages.provider })
+					.select({ provider: messages.provider, model: messages.model })
 					.from(refs)
 					.innerJoin(messages, eq(messages.id, refs.messageId))
 					.where(
@@ -372,7 +373,7 @@ export function createPostgresNarratorMessageRefsPort(db: BunSQLDatabase): Narra
 					)
 					.orderBy(desc(refs.seq))
 					.limit(1);
-				return row?.provider ?? undefined;
+				return servedBinding(row);
 			});
 		},
 		async creator(userId) {

@@ -84,7 +84,7 @@ export function ModelRoutingOrder({
 						</Text>
 						{source && (!source.available || source.inputLimited) && (
 							<Text size="xs" c="orange">
-								{t("modelFlow.unavailable")}
+								{t(source.available ? "narrator:autoSourceInputLimited" : "modelFlow.unavailable")}
 							</Text>
 						)}
 						{factor && (

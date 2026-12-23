@@ -1,13 +1,15 @@
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { ModelLibrary, ModelLibraryAction } from "@shared/model-library";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../db";
 import { users } from "../db/schema";
+import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import {
 	getEffectiveModelProfile,
 	getModelEditorRevision,
+	getModelOverride,
 	replaceModelOverridesForTests,
 	rewriteConnectionOverrides,
 } from "../lib/model-catalog";
@@ -19,8 +21,10 @@ import {
 	libraryInventory,
 	libraryModel,
 	librarySnapshot,
+	MAX_LIBRARY_SOURCES,
 	publishLibrary,
 } from "../lib/model-catalog/model-library";
+import * as libraryStore from "../lib/model-catalog/model-library";
 import { ModelOptionsCacheMap } from "../lib/model-options-contract";
 import { deleteNugCachedModels, setNugCachedModels } from "../lib/nug-model-cache";
 import {
@@ -29,6 +33,7 @@ import {
 	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
+import { routingRuleSchema } from "../lib/validators/model-routing";
 import { getModelLibrary, startModelLibrary } from "../services/model-library";
 import { modelCatalogRoutes } from "./model-catalog";
 
@@ -344,4 +349,200 @@ test("a directory is not an account and multiple versions at one endpoint stay s
 		"libraryB:deepseek-v4.1-flash",
 		second,
 	]);
+});
+
+const addModel = (value: string) =>
+	settings.agent.customModels.push({ value, provider: value.split(":")[0], label: value });
+
+test("a provider prefix with inner spaces is listed, admitted, edited and ordered", async () => {
+	for (const prefix of ["My Relay", "团队 / api-v2"]) {
+		settings.customApiProviders!.push({
+			...settings.customApiProviders![0],
+			id: prefix,
+			prefix,
+			name: prefix,
+		});
+		addModel(`${prefix}:${opus}`);
+	}
+	const spaced = ["My Relay", "团队 / api-v2"].map((prefix) => `${prefix}:${opus}`);
+	const data = await load();
+	for (const value of spaced) {
+		expect(node(data, value).id).toBe(opus);
+		expect(resolveEffectiveModel(value)).toBe(value);
+	}
+	expect(listAutoModelCandidates(opus)).toEqual(expect.arrayContaining(spaced));
+	const split = await change({ action: "split", source: spaced[0], name: "Mine" });
+	expect(node(split, spaced[0]).name).toBe("Mine");
+	expect(routingRuleSchema.safeParse({ mode: "ordered", sources: [...spaced, a] }).success).toBe(
+		true,
+	);
+	const copy = JSON.parse(JSON.stringify(exportLibrary()));
+	publishLibrary(initial);
+	importLibrary(copy);
+	expect(libraryIdentity(spaced[1])?.modelId).toBe(opus);
+});
+
+test("shared parameters follow an independent variant, a move and a split, and undo returns them", async () => {
+	restore();
+	restore = replaceModelOverridesForTests({
+		models: { "gemini-4-neon": { contextWindow: 222000 }, [opus]: { prices: { input: "3" } } },
+	});
+	const variants = ["gemini-4-neon-high", "gemini-4-neon-medium"].map((id) => `libraryB:${id}`);
+	for (const value of variants) addModel(value);
+	const window = (value: string) => getEffectiveModelProfile(value).contextWindow;
+	for (const value of variants) expect(window(value)).toBe(222000);
+	const data = await load();
+	const ids = variants.map((value) => node(data, value).id);
+	expect(new Set(ids).size).toBe(2);
+	for (const value of variants) expect(window(value)).toBe(222000);
+
+	const variant = variants[ids.findIndex((id) => id.startsWith("local-"))];
+	const id = node(data, variant).id;
+	await change({ action: "move", source: variant, targetId: opus });
+	expect(getModelOverride("connection", variant)).toEqual({ contextWindow: 222000 });
+	expect(window(variant)).toBe(222000);
+	const undone = await change({ action: "undo" });
+	expect(node(undone, variant).id).toBe(id);
+	expect(getModelOverride("connection", variant)).toBeUndefined();
+	expect(window(variant)).toBe(222000);
+
+	const split = await change({ action: "split", source: a, name: "Lab" });
+	const lab = node(split, a).id;
+	expect(getModelOverride("model", lab)).toEqual({ prices: { input: "3" } });
+	expect(getEffectiveModelProfile(a).referencePricing?.input).toBe("3");
+	await change({ action: "undo" });
+	expect(getModelOverride("model", lab)).toBeUndefined();
+
+	// The source's own fields win; parameters edited after the move survive its undo.
+	expect(
+		(
+			await put("overrides", {
+				model: a,
+				scope: "connection",
+				key: a,
+				fields: { contextWindow: 90000, prices: { output: "7" } },
+				expectedRevision: getModelEditorRevision(),
+			})
+		).status,
+	).toBe(200);
+	await change({ action: "move", source: a, targetId: node(await load(), unknown).id });
+	expect(getModelOverride("connection", a)).toEqual({
+		contextWindow: 90000,
+		prices: { input: "3", output: "7" },
+	});
+	const edited = { contextWindow: 91000 };
+	await put("overrides", {
+		model: a,
+		scope: "connection",
+		key: a,
+		fields: edited,
+		expectedRevision: getModelEditorRevision(),
+	});
+	await change({ action: "undo" });
+	expect(getModelOverride("connection", a)).toEqual(edited);
+});
+
+test("a hidden source takes the automatic place only when nothing visible can", async () => {
+	const exact = "libraryB:deepseek-flash",
+		alias = "libraryB:deepseek-v4.1-flash";
+	addModel(exact);
+	addModel(alias);
+	settings.agent.hiddenModels = [exact];
+	const data = await load();
+	expect(node(data, alias).id).toBe("deepseek-flash");
+	expect(node(data, exact).id).not.toBe("deepseek-flash");
+	expect(listAutoModelCandidates("deepseek-flash")).toEqual([alias]);
+
+	// The hidden one was admitted alone first; a visible arrival still gets the place.
+	publishLibrary(initial);
+	settings.agent.customModels = settings.agent.customModels.filter((m) => m.value !== alias);
+	expect(node(await load(), exact).id).toBe("deepseek-flash");
+	addModel(alias);
+	await load();
+	expect(listAutoModelCandidates("deepseek-flash")).toEqual([alias]);
+});
+
+test("a full library drops unedited delisted sources, admits what fits and reports the rest", async () => {
+	const first = await load();
+	const delisted = Array.from({ length: 20 }, (_, i) => `libraryA:gone-${i}`);
+	delisted.forEach(addModel);
+	const seeded = await load();
+	const [renamed, toggled, tuned] = delisted;
+	await change({ action: "rename", modelId: node(seeded, renamed).id, name: "Keep" });
+	await change({ action: "automatic", source: toggled, enabled: true });
+	restore();
+	restore = replaceModelOverridesForTests({ connections: { [tuned]: { contextWindow: 5000 } } });
+
+	settings.agent.customModels = settings.agent.customModels.filter(
+		({ value }) => !delisted.includes(value),
+	);
+	const listed = first.models.flatMap((m) => m.sources).length;
+	const room = MAX_LIBRARY_SOURCES - listed - 3;
+	const names = Array.from(
+		{ length: room + 5 },
+		(_, i) => `libraryB:x-${String(i).padStart(4, "0")}`,
+	);
+	// Listing order must not decide who gets in.
+	names.toReversed().forEach(addModel);
+	const response = await app.request("/api/model-catalog/auto");
+	expect(response.status).toBe(200);
+	const payload = await response.json();
+	expect(payload.libraryIssue).toBe("limit");
+	expect(payload.models.some((m: { modelId: string }) => m.modelId === opus)).toBe(true);
+	const { sources } = libraryInventory();
+	expect(sources.size).toBe(MAX_LIBRARY_SOURCES);
+	expect(delisted.filter((value) => sources.has(value))).toEqual([renamed, toggled, tuned]);
+	expect(names.filter((value) => !sources.has(value))).toEqual(names.slice(room));
+	const revision = librarySnapshot().revision;
+	expect((await (await app.request("/api/model-catalog/auto")).json()).libraryIssue).toBe("limit");
+	expect(librarySnapshot().revision).toBe(revision);
+
+	settings.agent.customModels = settings.agent.customModels.filter(
+		({ value }) => !value.startsWith("libraryB:x-"),
+	);
+	expect(
+		(await (await app.request("/api/model-catalog/auto")).json()).libraryIssue,
+	).toBeUndefined();
+});
+
+test("an import with conflicting aliases or ids keeps both histories addressable", async () => {
+	const data = await load();
+	const [localOnly, ofMedium] = [node(data, unknown).id, node(data, medium).id];
+	const backup = JSON.parse(JSON.stringify(exportLibrary()));
+	// Here `medium` joined Opus; the archive still has it as its own model, and there Opus
+	// also answers for a model that exists on its own here.
+	await change({ action: "move", source: medium, targetId: opus });
+	expect(libraryModel(ofMedium)?.id).toBe(opus);
+	const archivedOpus = backup.models.find((m: { id: string }) => m.id === opus);
+	archivedOpus.aliases = [localOnly, "archived-old-id"];
+	backup.sources = backup.sources.filter((s: { value: string }) => s.value !== unknown);
+	backup.models = backup.models.filter((m: { id: string }) => m.id !== localOnly);
+	importLibrary(backup);
+	expect(libraryModel(ofMedium)?.id).toBe(ofMedium);
+	expect(libraryIdentity(medium)?.modelId).toBe(ofMedium);
+	expect(libraryModel(localOnly)?.id).toBe(localOnly);
+	expect(libraryModel("archived-old-id")?.id).toBe(opus);
+
+	// The archive knows the same binding under another local id: the id used here still works.
+	const renamed = JSON.parse(JSON.stringify(exportLibrary()).replaceAll(localOnly, "local-other"));
+	importLibrary(renamed);
+	expect(libraryIdentity(unknown)?.modelId).toBe("local-other");
+	expect(libraryModel(localOnly)?.id).toBe("local-other");
+});
+
+test("an unreadable library is reported while automatic models keep working", async () => {
+	const unreadable = spyOn(libraryStore, "assertLibraryReadable").mockImplementation(() => {
+		throw new AppError("unreadable", 503, "MODEL_LIBRARY_UNREADABLE");
+	});
+	try {
+		const response = await app.request("/api/model-catalog/auto");
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body.libraryIssue).toBe("unreadable");
+		expect(body.library).toBeUndefined();
+		expect(body.models.map((m: { modelId: string }) => m.modelId)).toContain(opus);
+	} finally {
+		unreadable.mockRestore();
+	}
+	expect(node(await load(), a).id).toBe(opus);
 });

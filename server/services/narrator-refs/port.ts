@@ -22,9 +22,20 @@ export interface RefOperationOptions {
 	enabledTools?: string[];
 }
 
+/** `provider:model` of a reply row, whose model may or may not carry the prefix already. */
+export function servedBinding(
+	row: { provider: string | null; model: string | null } | undefined,
+): string | undefined {
+	if (!row?.provider) return undefined;
+	const { provider, model } = row;
+	if (!model) return provider;
+	return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
+}
+
 /** Networked domain port. All results are Promises; no SQLite transaction handles cross it. */
 export interface NarratorMessageRefsPort {
-	/** Latest own assistant provider after the last compact; inherited fork replies do not count. */
+	/** Latest own assistant source (`provider:model`) after the last compact; inherited fork
+	 * replies do not count. */
 	lastServedProvider(
 		narratorId: string,
 		options?: RefOperationOptions,

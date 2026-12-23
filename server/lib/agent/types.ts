@@ -1186,6 +1186,8 @@ export interface AgentConfig {
 	userId?: string | null;
 	/** Scheduled origin captured by the host run binding, not by model input. */
 	scheduledTaskId?: string;
+	/** Live: whose own app input the run is acting on (`ActiveNarrator._personalInputUserId`). */
+	getPersonalInputUserId?: () => string | undefined;
 	/** Evaluated after the model request's exact answer receipts have been adopted. */
 	isCrossRecallRestricted?: () => boolean;
 	/** Project this narrator belongs to — scopes knowledge injection to this project + global. */

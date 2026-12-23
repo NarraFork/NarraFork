@@ -212,6 +212,7 @@ import {
 	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
+import { parseRuntimeModelSelection } from "../lib/settings/provider";
 import { expandStoredExecutionTargets } from "../lib/tool-execution-plan-storage";
 import {
 	deleteAvatarImage,
@@ -3342,6 +3343,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 						locale,
 						replyInUserLanguage,
 						userId,
+						{ personalInputUserId: userId },
 					).catch((error) => {
 						logger.warn("Accepted goal continuation deferred", {
 							narratorId: id,
@@ -3452,8 +3454,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		);
 
 		// Extract model override from resolved command (if any)
-		const modelOverride =
-			cmdResult.resolved && "command" in cmdResult ? cmdResult.command.modelOverride : undefined;
+		const command = cmdResult.resolved && "command" in cmdResult ? cmdResult.command : undefined;
+		const modelOverride = command?.modelOverride;
+		// Refuse before admission: the message is not saved, so the client keeps the draft.
+		if (command && modelOverride?.model && !parseRuntimeModelSelection(modelOverride.model))
+			throw catalogError("COMMAND_MODEL_UNAVAILABLE", { command: command.name });
 
 		// Busy = DB status says running OR a loop is actually running in memory. The
 		// in-memory check is authoritative: it catches the case where the DB status
@@ -4411,6 +4416,7 @@ narratorRoutes.patch("/:id/buffer/:mid", async (c) => {
 		const savedFiles = [...keptSavedFiles, ...createdSavedFiles];
 		c.req.raw.signal.throwIfAborted();
 		const ok = await updateBufferedMessage(id, mid, text, {
+			editedBy: c.get("user").sub,
 			signal: c.req.raw.signal,
 			images: [...keptImages, ...newImages],
 			media: [...keptMedia, ...createdMedia],

@@ -412,6 +412,7 @@ import {
 	enqueueBufferedMessage,
 	getBufferedMessages,
 	getBufferedMessagesAsync,
+	mailboxPersonalInputUserId,
 	mailboxScheduledTaskId,
 	mailboxStartsHumanTurn,
 	projectMailboxUserMessage,
@@ -1464,6 +1465,7 @@ async function resumeNextBufferedMessageUnlocked(
 						locale,
 						active._replyInUserLanguage ?? false,
 						first.createdBy,
+						{ personalInputUserId: claimedRow && mailboxPersonalInputUserId(claimedRow) },
 					);
 					if (!result.started) await settleAfterTerminalCommand();
 				})
@@ -1818,15 +1820,15 @@ async function createNarrator(
 
 	// Resolve the channel lock before following defaults or a policy source: either may
 	// resolve to auto:, and an evicted runtime must keep this session's own warm source.
-	const stickyProvider = await lastServedProvider(narratorId);
+	const stickySource = await lastServedProvider(narratorId);
 	const inheritedModel =
 		narrator.model === FOLLOW_PARENT_MODEL
-			? await resolveSubagentModelForRun(narrator, undefined, stickyProvider, {
+			? await resolveSubagentModelForRun(narrator, undefined, stickySource, {
 					signal: abortController.signal,
 				})
 			: null;
 	const narratorModelRef = inheritedModel?.modelRef ?? narrator.model ?? FOLLOW_DEFAULT_MODEL;
-	const initial = inheritedModel ?? resolveSessionModel(narratorModelRef, stickyProvider);
+	const initial = inheritedModel ?? resolveSessionModel(narratorModelRef, stickySource);
 	const narratorModel = initial.model;
 	const narratorProvider = resolveProvider(narratorModel);
 
@@ -1844,7 +1846,7 @@ async function createNarrator(
 		_inheritedReasoningEffort: inheritedModel?.reasoningEffort,
 		_sourceReasoningEffort: inheritedModel?.parentReasoningEffort,
 		_settingsRevision: getSettingsRevision(),
-		_lastRequestProvider: stickyProvider,
+		_lastRequestBinding: stickySource,
 		_autoRoute: initial.autoRoute,
 		model: narratorModel,
 		provider: narratorProvider,
@@ -2709,6 +2711,8 @@ async function deliverPendingInjectionsInOrder(
 							256 * 1024),
 			);
 			if (!row) break;
+			// Cleared before delivery, whatever its outcome; only a person's own answer sets it again.
+			if (active) active._personalInputUserId = undefined;
 			try {
 				const questionAnswer = inboxMetadata<{ questionAnswer?: { messageId: string } }>(
 					row,
@@ -2725,13 +2729,27 @@ async function deliverPendingInjectionsInOrder(
 						);
 					const ref = await readQueryFirst(
 						db
-							.select({ id: narratorMessageRefs.id })
+							.select({
+								id: narratorMessageRefs.id,
+								answeredBy: narratorQuestions.decidedBy,
+							})
 							.from(narratorMessageRefs)
+							// A GenUI form (`input_request`) is an agent-made page: not the person's words.
+							.leftJoin(
+								narratorQuestions,
+								and(
+									eq(narratorQuestions.narratorId, narratorId),
+									eq(narratorQuestions.answerMessageId, narratorMessageRefs.messageId),
+									eq(narratorQuestions.status, "answered"),
+									inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
+								),
+							)
 							.where(refWhere())
 							.limit(1),
 						sessionReadOptions(),
 					);
 					if (!ref) throw new Error("Question answer history reference no longer exists");
+					if (active) active._personalInputUserId = ref.answeredBy ?? undefined;
 					runtimeInbox.materialize(inboxClaim(row), (tx) => {
 						// The reference was observed off-thread; a rollback in between must not
 						// leave the receipt bound to a ref that no longer exists.
@@ -4215,6 +4233,13 @@ async function feedMessageUnlocked(
 					}
 				: requestedRun;
 		const recoveredInput = !!(internalOptions?.run?.recovered || recoveryStart);
+		// A person's message, or Continue a person asked for. The system resuming after a
+		// restart or an update (`recovered`, a planned update's token) sends its own "continue"
+		// through here: not a person's, unless it adopts a message a person queued.
+		const initiatedBy =
+			(internalOptions?.run?.recovered || recoveryStart) && !internalOptions?.bufferedId
+				? "system"
+				: "person";
 		const terminal = runAgentLoop(active, input.text, input.images, {
 			...run,
 			entry:
@@ -4227,13 +4252,9 @@ async function feedMessageUnlocked(
 			prePromptBashCommand: input.prePromptBashCommand,
 			media,
 			recoveryStart,
-			// A person's message, or Continue a person asked for. The system resuming after a
-			// restart or an update (`recovered`, a planned update's token) sends its own "continue"
-			// through here: not a person's, unless it adopts a message a person queued.
-			initiatedBy:
-				(internalOptions?.run?.recovered || recoveryStart) && !internalOptions?.bufferedId
-					? "system"
-					: "person",
+			initiatedBy,
+			personalInputUserId:
+				initiatedBy === "person" ? mailboxPersonalInputUserId(claimedInput) : undefined,
 		});
 		withTrackedNarratorSessionWork(() =>
 			terminal.catch(async (err) => {
@@ -5244,6 +5265,8 @@ export async function startSpecContinuationIfPossible(
 		 * when its run ends unfinished (outline P2 PR 10c-2).
 		 */
 		initiatedBy?: "person" | "system";
+		/** The signed-in user whose own app message asked for it (see `StartNarratorRunRequest`). */
+		personalInputUserId?: string;
 	} = {},
 ): Promise<{ started: boolean }> {
 	return continuationStartLock.acquire(narratorId, async () => {
@@ -5280,6 +5303,7 @@ export async function startSpecContinuationIfPossible(
 			entry: "spec_continuation",
 			principal: userId,
 			initiatedBy: options.initiatedBy ?? (options.explicitStart !== false ? "person" : "system"),
+			personalInputUserId: options.personalInputUserId,
 			...(options.preferTaskId ? { forTaskId: options.preferTaskId } : {}),
 		}).catch(async (err) => {
 			logger.error("runAgentLoop unhandled error (spec continuation)", {
@@ -6537,6 +6561,11 @@ async function retryLastMessageUnlocked(
 		crossRecallRestricted,
 		media: mediaRefs.length > 0 ? mediaRefs : undefined,
 		initiatedBy: "person",
+		// Retrying a message that came from elsewhere (an IM channel) does not make it theirs.
+		personalInputUserId:
+			humanReplyContext && userId && lastMsg.createdBy === userId && !lastMsg.originLabel
+				? userId
+				: undefined,
 	}).catch(async (err) => {
 		logger.error("runAgentLoop unhandled error (retry)", { narratorId, error: String(err) });
 		await reportUnsettledRunLoopError(narratorId, err);
@@ -6843,6 +6872,11 @@ async function continueNarratorUnlocked(
 		// restart, an update or a subagent's recovery (`recovered`, a planned update's token) is
 		// not.
 		initiatedBy: continueInitiatedBy,
+		// A trailing injection is what this turn answers: an agent's words, not the person's.
+		personalInputUserId:
+			continueInitiatedBy === "person" && options.humanReplyContext && !trailingInjection
+				? (userId ?? undefined)
+				: undefined,
 	});
 	terminal.catch(async (err) => {
 		logger.error("runAgentLoop unhandled error (continue)", { narratorId, error: String(err) });
@@ -8539,6 +8573,7 @@ async function editAndRegenerateUnlocked(
 			principal: opts?.userId,
 			media: existingMedia.length > 0 ? existingMedia : undefined,
 			initiatedBy: "person",
+			personalInputUserId: opts?.humanReplyContext ? (opts.userId ?? undefined) : undefined,
 		},
 	).catch(async (err) => {
 		logger.error("runAgentLoop unhandled error (editAndRegenerate)", {
@@ -10007,7 +10042,7 @@ export function resolveRuntimeReasoningEffort(
 /** Apply an ordinary selection or refresh a previously authorized auto: route. A follower's
  * modelRef is authorized separately; its effort precedence survives a change of source. */
 export function applyRuntimeModel(active: ActiveNarrator, modelRef: string): void {
-	const sticky = active._lastRequestProvider;
+	const sticky = active._lastRequestBinding;
 	applyResolvedRuntimeModel(active, resolveSessionModel(modelRef, sticky), getSettingsRevision());
 }
 
@@ -10016,8 +10051,14 @@ function applyResolvedRuntimeModel(
 	resolved: ReturnType<typeof resolveSessionModel>,
 	revision: number | undefined,
 ): void {
+	// Re-reading a decision that no request has used yet must not rewrite why it was made.
+	const undispatched =
+		!active._autoReselectOnNextTurn &&
+		active._modelRef === resolved.modelRef &&
+		active._settingsRevision === revision &&
+		active._autoRoute?.value === resolved.model;
+	if (!undispatched) active._autoRoute = resolved.autoRoute;
 	active._modelRef = resolved.modelRef;
-	active._autoRoute = resolved.autoRoute;
 	active._autoReselectOnNextTurn = undefined;
 	active._settingsRevision = revision;
 	active.model = resolved.model;

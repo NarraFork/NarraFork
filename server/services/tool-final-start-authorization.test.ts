@@ -167,6 +167,7 @@ async function fixture(
 		provider: "test",
 		cwd,
 		userId: owner,
+		getPersonalInputUserId: () => owner,
 		signal: new AbortController().signal,
 		requireToolCallBinding: true,
 		permissionHandler: (name, args, useId, options) =>
@@ -234,9 +235,13 @@ describe("ModelRouting personal approval", () => {
 		expect(result.output).not.toContain(owner);
 	});
 
-	test("another administrator's grant does not suppress the one-time prompt", async () => {
+	test.each([
+		["another administrator's grant", false],
+		["a grant in a run the administrator's own input does not drive", true],
+	])("%s does not suppress the one-time prompt", async (_name, agentDriven) => {
 		const f = await fixture("primary", "ModelRouting");
-		grant(generateId());
+		grant(agentDriven ? owner : generateId());
+		if (agentDriven) f.config.getPersonalInputUserId = () => undefined;
 		const waiting = Promise.withResolvers<void>();
 		const check = f.config.permissionHandler;
 		f.config.permissionHandler = (name, args, useId, options) =>

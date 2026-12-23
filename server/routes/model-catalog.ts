@@ -168,10 +168,14 @@ modelCatalogRoutes.get("/runtime", async (c) => {
  * picker's first level and its source submenu; private provider settings are never returned.
  */
 modelCatalogRoutes.get("/auto", async (c) => {
-	await discoverModels();
+	const libraryIssue = await discoverModels();
 	return c.json({
 		...listAutoModels(catalogModelName, catalogModelFamily),
-		library: getModelLibrary(c.get("user")?.role === "admin"),
+		// Without a readable library the client lists the providers' models directly.
+		...(libraryIssue !== "unreadable" && {
+			library: getModelLibrary(c.get("user")?.role === "admin"),
+		}),
+		...(libraryIssue && { libraryIssue }),
 	});
 });
 modelCatalogRoutes.put("/library", requireAdmin, smallBody, async (c) =>

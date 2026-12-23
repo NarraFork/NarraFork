@@ -1,4 +1,5 @@
 import { ROUTING_FACTORS } from "@shared/model-routing";
+import { MODEL_BINDING_PATTERN } from "@shared/model-selection";
 import { z } from "zod";
 
 const modelId = z
@@ -24,14 +25,7 @@ export const routingRuleSchema = z.discriminatedUnion("mode", [
 	z.strictObject({
 		mode: z.literal("ordered"),
 		sources: z
-			.array(
-				z
-					.string()
-					.trim()
-					.min(3)
-					.max(1024)
-					.regex(/^[^:\s]+:.+$/),
-			)
+			.array(z.string().trim().min(3).max(1024).regex(MODEL_BINDING_PATTERN))
 			.min(1)
 			.max(256)
 			.refine(unique, "Duplicate source"),

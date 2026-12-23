@@ -474,9 +474,9 @@ describe("custom API provider migration", () => {
 			providerOrder: ["other", "new"],
 			disabledProviders: ["new"],
 		});
-		expect(ownWindow("new:model-a")).toBe(1230);
-		expect(ownWindow("old:model-a")).toBeUndefined();
-		expect(ownWindow("other:model-b")).toBe(4560);
+		// Per-source files are renamed with the save, not while the draft is prepared.
+		expect(ownWindow("old:model-a")).toBe(1230);
+		expect(ownWindow("new:model-a")).toBeUndefined();
 	});
 
 	test("migrates effort keys including aggregate members and preserves per-type tiers", () => {

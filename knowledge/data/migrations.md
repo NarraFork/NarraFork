@@ -103,6 +103,7 @@ verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
   - 多成员选择：所有成员均有同一持久身份或目录精确/别名身份时转 `auto:<id>`。缺定义、无效、混合或未知改为 `__unavailable__:` 占位并记录原因，不取任意首项。
   - 子代理允许池与自定义限制：按原完整成员展开，不升级成允许未来来源的 `auto:`。同步转移固定强度，已有显式值优先，冲突或超限记入报告。
 - `aggregation-migration-service.ts` 处理默认、摘要、翻译、提示优化、子代理和搜索配置，移除旧定义与已退役元数据。SQLite 与 PG 经 `migration-db.ts` 按 ID 分页处理会话模型及恢复值、定时任务、Hook 和相关 traits，不改历史消息和请求。每批 128，计划最多 5 万处或 16 MiB，按原值比对更新，保存设置前复核修订。
+- 斜杠命令里的 `modelOverride.model` 同样迁移：`user_preferences.commands` 是数组，`projects.chapter_settings` 是 `{ commands }`，后者可能被整体再编码成 JSON 字符串，写回时保持原编码（`aggregation-retirement.ts:commands`）。单行超过 256 Ki 字符只记日志、保持原值，读不懂的 JSON 跳过，都不阻断其他行；超限的 traits 仍会让整次迁移失败。导入不写这两列。
 - `AggregationRetirement.backup` 记录定义与**计划**改动（改动记录累计上限 8 MiB），文件为数据目录下 `aggregation-retirement-<startup|import>-<id>.json`，不能把计划当作全部已写入。旧 v1 中断日志只逆转仍匹配的写入再重算；出错记日志，未迁移的选择不可运行，重启可再试。导入见[数据导入导出](portability.md)。
 - `migrate-role-to-disp.ts`（把 `role='system'` 改成 `disp`）和 `test-role-migration.ts` 是手动执行的一次性脚本，不在启动路径上；两者在 `narrator-body-access.guard.test.ts`、`narrator-history-writers.guard.test.ts` 里作为「一次性」例外登记。
 - 不改写已发布的 SQL 或 journal；回退已发布结构应追加补偿迁移（团队约定，见 CLAUDE.md，代码里由 receipt/摘要校验间接守护，具体拒绝条件未逐项核实）。

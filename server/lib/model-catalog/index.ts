@@ -25,6 +25,7 @@ import { isMainThread } from "node:worker_threads";
 import { type ModelCard, type RawMetadata, validateRawMetadata } from "@shared/model-catalog/card";
 import {
 	isEmptyOverride,
+	mergeOverride,
 	type ModelOverride,
 	normalizeOverride,
 	OverrideValidationError,
@@ -63,8 +64,13 @@ import {
 import {
 	exportLibrary,
 	importLibrary,
+	type Inventory,
+	libraryInventory,
 	libraryModel,
+	libraryRevision,
 	librarySnapshot,
+	previousLibrary,
+	publishLibrary,
 	rewriteLibrary,
 } from "./model-library";
 import {
@@ -260,6 +266,84 @@ export function getModelOverride(scope: OverrideScope, key: string): ModelOverri
 	return (scope === "model" ? state.models : state.connections).get(key.trim());
 }
 
+/** Remember both model files, so a multi-file edit that fails part-way can be put back. */
+export function modelDataCheckpoint(): () => void {
+	const saved = overrides;
+	const library = libraryInventory();
+	return () => {
+		if (overrides !== saved) commitOverrides(saved);
+		if (libraryInventory() !== library) publishLibrary(library);
+	};
+}
+
+/** `from`'s model-wide parameters keep applying under a source or a new model's id. */
+export interface CarriedOverride {
+	from: string;
+	scope: OverrideScope;
+	key: string;
+}
+interface AppliedOverride extends Pick<CarriedOverride, "scope" | "key"> {
+	before?: ModelOverride;
+	after: ModelOverride;
+}
+/** Valid for one library revision, like the single library edit that can be undone. */
+let carriedByLastEdit: { revision: string; applied: AppliedOverride[] } | undefined;
+
+const editableOverrides = () => ({
+	model: new Map(overrides.models),
+	connection: new Map(overrides.connections),
+});
+
+/** Publish a change of model ownership together with the parameters it would otherwise drop. */
+export function publishModelLibrary(
+	next: Inventory,
+	carried: readonly CarriedOverride[],
+	remember = false,
+): void {
+	const maps = editableOverrides();
+	const applied: AppliedOverride[] = [];
+	for (const { from, scope, key } of carried) {
+		const wide = overrides.models.get(from);
+		if (!wide) continue;
+		const before = maps[scope].get(key);
+		const after = mergeOverride(wide, before);
+		maps[scope].set(key, after);
+		applied.push({ scope, key, before, after });
+	}
+	const restore = modelDataCheckpoint();
+	try {
+		if (applied.length) commitOverrides({ models: maps.model, connections: maps.connection });
+		publishLibrary(next, remember);
+	} catch (error) {
+		restore();
+		throw error;
+	}
+	carriedByLastEdit = remember ? { revision: libraryRevision(), applied } : undefined;
+}
+
+/** Undo the last ownership edit and the parameters it carried, unless those were edited since. */
+export function undoModelLibrary(): void {
+	const previous = previousLibrary();
+	if (!previous) return;
+	const maps = editableOverrides();
+	let changed = false;
+	if (carriedByLastEdit?.revision === libraryRevision())
+		for (const { scope, key, before, after } of carriedByLastEdit.applied) {
+			if (maps[scope].get(key) !== after) continue;
+			if (before) maps[scope].set(key, before);
+			else maps[scope].delete(key);
+			changed = true;
+		}
+	const restore = modelDataCheckpoint();
+	try {
+		if (changed) commitOverrides({ models: maps.model, connections: maps.connection });
+		publishLibrary(previous);
+	} catch (error) {
+		restore();
+		throw error;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Settings binding
 // ---------------------------------------------------------------------------
@@ -360,8 +444,18 @@ export function importModelCatalogSettings(
 	const value = stored as Record<string, unknown>;
 	const ref = settingsRef;
 	settingsRef = providers ?? ref;
+	// Parameters do not depend on the library: an unusable one must not drop them.
 	try {
-		if (value.library !== undefined) importLibrary(value.library);
+		importLibrary(value.library);
+	} catch (error) {
+		logger.error(
+			"Model library could not be imported; model parameters are imported on their own",
+			{
+				error: sanitizeCatalogErrorText(error),
+			},
+		);
+	}
+	try {
 		if (value.local) importLegacyLocal(value);
 		if (value.overrides && typeof value.overrides === "object") {
 			const incoming = value.overrides as { models?: unknown; connections?: unknown };
@@ -510,8 +604,14 @@ export function rewriteConnectionOverrides(
 	}
 	const libraryChanged = rewriteLibrary(checkedTarget, { dryRun: true });
 	if (!options.dryRun) {
-		if (libraryChanged) rewriteLibrary(rename, options);
-		if (changed) commitOverrides({ models: overrides.models, connections: next });
+		const restore = modelDataCheckpoint();
+		try {
+			if (libraryChanged) rewriteLibrary(rename, options);
+			if (changed) commitOverrides({ models: overrides.models, connections: next });
+		} catch (error) {
+			restore();
+			throw error;
+		}
 	}
 	return changed || libraryChanged;
 }

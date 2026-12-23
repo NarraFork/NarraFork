@@ -52,6 +52,7 @@ export function useModelLibrary(enabled = true) {
 	});
 	return {
 		library,
+		issue: data?.libraryIssue,
 		pending: mutation.isPending,
 		async change(action: ModelLibraryAction, revision = library?.revision) {
 			if (!revision) throw new Error(t("modelLibraryNotReady"));

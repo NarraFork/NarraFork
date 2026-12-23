@@ -238,6 +238,9 @@ export function useModelMenuNavigation({
 		}
 		if (key === "Enter" && searching) {
 			take();
+			// Without a filter nothing is highlighted: the first row (follow default) was not asked for.
+			// A repeat is the Enter that opened the menu, still held down.
+			if (!filter.trim() || event.repeat) return;
 			const first = list.querySelector<HTMLElement>(choices);
 			if (providers) showChoice(first);
 			first?.click();

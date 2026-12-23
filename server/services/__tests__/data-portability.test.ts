@@ -945,6 +945,72 @@ describe("逐模型设置随供应商一起导出", () => {
 		}
 	});
 
+	test("备份里两个供应商都对应本地同一端点时保留第一个来源，会话照常导入", async () => {
+		const original = structuredClone(settings);
+		const inventory = libraryInventory();
+		const restores: Array<() => void> = [() => publishLibrary(inventory)];
+		try {
+			await seed(1);
+			restores.push(
+				replaceModelOverridesForTests({
+					connections: {
+						"twin-a:m": { contextWindow: 5000 },
+						"twin-b:m": { contextWindow: 7000 },
+						"twin-b:only": { contextWindow: 9000 },
+					},
+				}),
+			);
+			const exported = structuredClone(settings);
+			exported.customApiProviders = ["twin-a", "twin-b"].map((prefix) =>
+				apiProvider(prefix, prefix, "same-key", "https://twin.example/v1"),
+			);
+			saveSettings(exported);
+			const baseline = { catalogVersion: "v2:archive" };
+			const values = ["twin-a:m", "twin-b:m", "twin-b:only"];
+			publishLibrary({
+				models: new Map(
+					values.map((_, i) => [`local-${i}`, { id: `local-${i}`, name: `Model ${i}`, baseline }]),
+				),
+				sources: new Map(
+					values.map((value, i) => [
+						value,
+						{ value, modelId: `local-${i}`, automatic: false, matchedVia: "exact", baseline },
+					]),
+				),
+			});
+			const passphrase = "twin-endpoint-pass";
+			const zip = await readFile(
+				(await exportData({ requests: false, sessions: true, providers: true }, { passphrase }))
+					.zipPath,
+			);
+			const preview = await previewImport(toArrayBuffer(zip), "twins.zip");
+
+			publishLibrary(inventory);
+			restores.push(replaceModelOverridesForTests({}));
+			const local = structuredClone(original);
+			local.customApiProviders = [
+				apiProvider("mine", "mine", "same-key", "https://twin.example/v1"),
+			];
+			saveSettings(local);
+			sqlite.run("DELETE FROM narrator_message_refs");
+			sqlite.run("DELETE FROM narrator_tool_calls");
+			sqlite.run("DELETE FROM narrator_messages");
+			sqlite.run("DELETE FROM narrators");
+
+			await applyImport(preview.token, { conflictDefault: "skip", passphrase });
+			expect(count("narrators")).toBe(1);
+			expect((settings.customApiProviders ?? []).map((item) => item.prefix)).toEqual(["mine"]);
+			expect(libraryIdentity("mine:m")?.modelId).toBe("local-0");
+			expect(libraryIdentity("mine:only")?.modelId).toBe("local-2");
+			expect(libraryInventory().models.has("local-1")).toBe(false);
+			expect(getModelOverride("connection", "mine:m")).toEqual({ contextWindow: 5000 });
+			expect(getModelOverride("connection", "mine:only")).toEqual({ contextWindow: 9000 });
+		} finally {
+			while (restores.length) restores.pop()?.();
+			saveSettings(original);
+		}
+	});
+
 	test("跨 custom/NUG 的 id 与前缀冲突统一避让，会话跟随新前缀", async () => {
 		const original = structuredClone(settings);
 		try {

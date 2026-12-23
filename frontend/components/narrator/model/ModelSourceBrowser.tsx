@@ -352,6 +352,7 @@ export function ModelSourceBrowser({
 						<span className={classes.cut}>{sourceLabel(option.value)}</span>
 						{!source && <small>{t("modelMenuManualOnly")}</small>}
 						{source?.subscription && <small>{t("autoSourceSubscription")}</small>}
+						{source?.inputLimited && <small>{t("autoSourceInputLimited")}</small>}
 						{source && !source.available && source.resetsAt && (
 							<small>{t("autoSourceResetsIn", { time: formatCountdown(source.resetsAt) })}</small>
 						)}

@@ -8,6 +8,12 @@ export const FOLLOW_SUMMARY_MODEL = "__summary__";
 /** Migration tombstone. It must never be interpreted as a provider or a default. */
 export const UNAVAILABLE_MODEL_PREFIX = "__unavailable__:";
 
+/** A complete `provider:model` binding. A prefix is free text (settings only forbid a colon and
+ * trim it), so inner spaces are legal; surrounding ones, line breaks and controls are not. */
+export const MODEL_BINDING_PATTERN =
+	/^(?!\s)[^:\p{Cc}\u2028\u2029]+(?<!\s):[^\p{Cc}\u2028\u2029]+$/u;
+const PROVIDER_PATTERN = /^(?!\s)[^:\p{Cc}\u2028\u2029]+(?<!\s)$/u;
+
 const references = {
 	default: FOLLOW_DEFAULT_MODEL,
 	summary: FOLLOW_SUMMARY_MODEL,
@@ -44,7 +50,7 @@ export function parseModelSelection(
 	if (!model || model.trimStart() !== model || unavailable(model)) return null;
 	if (
 		provider &&
-		(/\s/.test(provider) ||
+		(!PROVIDER_PATTERN.test(provider) ||
 			provider === FOLLOW_DEFAULT_MODEL ||
 			provider === FOLLOW_SUMMARY_MODEL ||
 			provider === FOLLOW_PARENT_MODEL)

@@ -77,7 +77,7 @@ export function createInheritedModelRuntime(deps: InheritedModelDependencies) {
 				const sourceId = policySourceIdOf(narrator);
 				const poolKey = modelPoolKeyOf(narrator);
 				active._modelSourceNarratorId = sourceId;
-				const sticky = active._lastRequestProvider;
+				const sticky = active._lastRequestBinding;
 				const resolved = await deps.resolve(narrator, active._currentUserId ?? null, sticky);
 				if (!isCurrent()) return;
 				// Also guard writes that reached the DB but whose synchronous notification
@@ -97,7 +97,7 @@ export function createInheritedModelRuntime(deps: InheritedModelDependencies) {
 				}
 				deps.apply(active, resolved);
 				// A compact or a dispatch may have changed affinity during the awaited reads.
-				if (resolved.autoRoute && sticky !== active._lastRequestProvider) {
+				if (resolved.autoRoute && sticky !== active._lastRequestBinding) {
 					active._autoReselectOnNextTurn = true;
 				}
 				active._modelUnavailableWaitCancel?.();

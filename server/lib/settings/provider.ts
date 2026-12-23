@@ -354,10 +354,24 @@ export function listAutoModelCandidates(modelId: string): string[] {
 export type AutoSourceProbe = (
 	provider: string,
 	value?: string,
-) => { available: boolean; subscription: boolean };
+) => Pick<RoutingSource, "available" | "subscription" | "recoversAt">;
 let autoSourceProbe: AutoSourceProbe | null = null;
 export function registerAutoSourceProbe(probe: AutoSourceProbe | null): void {
 	autoSourceProbe = probe;
+}
+
+function autoSourceFactsFor(value: string): ReturnType<AutoSourceProbe> {
+	return (
+		autoSourceProbe?.(parseModelId(value).provider as string, value) ?? {
+			available: true,
+			subscription: false,
+		}
+	);
+}
+
+/** Whether a concrete binding can serve a request right now. */
+export function isAutoSourceAvailable(value: string): boolean {
+	return autoSourceFactsFor(value).available;
 }
 
 /** Read each profile once: ordering and the picker must see the same capability and price data. */
@@ -386,7 +400,7 @@ export function autoRoutingSources(
 	const inputs = new Map<string, readonly string[]>();
 	const sources: RoutingSource[] = candidates.map((value) => {
 		const provider = parseModelId(value).provider as string;
-		const facts = autoSourceProbe?.(provider, value) ?? { available: true, subscription: false };
+		const facts = autoSourceFactsFor(value);
 		const { referencePrice: price, inputModalities } = routingMetadata(value);
 		if (inputModalities) inputs.set(value, inputModalities);
 		return {
@@ -394,6 +408,7 @@ export function autoRoutingSources(
 			provider,
 			available: facts.available,
 			subscription: facts.subscription,
+			...(facts.recoversAt !== undefined && { recoversAt: facts.recoversAt }),
 			...(price !== undefined && { referencePrice: price }),
 		};
 	});
@@ -462,6 +477,24 @@ export function autoModelDecision(modelId: string, stickyProvider?: string): Rou
 		routingRule(s().agent.modelRouting, modelId),
 		stickyProvider,
 	);
+}
+
+/**
+ * Where an `auto:` selection goes after `failed` (a full binding) refused a request: `failed`
+ * itself while it still counts as able to serve (an ordinary error never switches), or when
+ * nothing else can. A short recovery does not hold it: the caller has already ruled out waiting.
+ */
+export function resolveAutoSourceAfterFailure(modelRef: string, failed: string): string {
+	const autoId = autoModelIdOf(modelRef);
+	if (!autoId) return failed;
+	const modelId = libraryModel(autoId)?.id ?? autoId;
+	const sources = autoRoutingSources(modelId).map((source) => ({
+		...source,
+		recoversAt: undefined,
+	}));
+	if (sources.some((it) => it.value === failed && it.available && !it.inputLimited)) return failed;
+	const rule = routingRule(s().agent.modelRouting, modelId);
+	return decideAutoRoute(sources, rule, failed).value ?? failed;
 }
 
 /** Only successful resolution publishes a decision. In particular a missing summary target

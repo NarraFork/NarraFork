@@ -17,6 +17,8 @@ export interface RoutingSource {
 	value: string;
 	provider: string;
 	available: boolean;
+	/** Blocked until this published reset (epoch ms), and its refusal is waited out until then. */
+	recoversAt?: number;
 	subscription: boolean;
 	inputLimited?: boolean;
 	referencePrice?: number;

@@ -2,7 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
-import { apiRequests, hooks, narratorMessages, narrators, scheduledTasks } from "../../db/schema";
+import {
+	apiRequests,
+	hooks,
+	narratorMessages,
+	narrators,
+	projects,
+	scheduledTasks,
+	userPreferences,
+	users,
+} from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { narraforkDir, type NarraForkSettings, saveSettings, settings } from "../../lib/settings";
 import {
@@ -16,6 +25,8 @@ const original = structuredClone(settings);
 const narratorIds: string[] = [];
 const taskIds: string[] = [];
 const hookIds: string[] = [];
+const projectIds: string[] = [];
+const userIds: string[] = [];
 const now = new Date().toISOString();
 const provider = (id: string, prefix: string) => ({
 	id,
@@ -43,6 +54,40 @@ function narrator(model: string | null, pending: string | null = null): string {
 		.run();
 	return id;
 }
+
+function userCommands(commands: string): string {
+	const id = generateId();
+	userIds.push(id);
+	db.insert(users).values({ id, username: id, passwordHash: "x", createdAt: now }).run();
+	db.insert(userPreferences)
+		.values({ id, userId: id, commands, createdAt: now, updatedAt: now })
+		.run();
+	return id;
+}
+
+function projectSettings(chapterSettings: unknown): string {
+	const id = generateId();
+	projectIds.push(id);
+	db.insert(projects)
+		.values({ id, name: "agg", chapterSettings, createdAt: now, updatedAt: now })
+		.run();
+	return id;
+}
+
+const commandsOf = (id: string) =>
+	db
+		.select({ commands: userPreferences.commands })
+		.from(userPreferences)
+		.where(eq(userPreferences.id, id))
+		.get()!.commands;
+const settingsOf = (id: string): any =>
+	db.select({ settings: projects.chapterSettings }).from(projects).where(eq(projects.id, id)).get()!
+		.settings;
+const command = (name: string, model?: string) => ({
+	name,
+	prompt: `private prompt of ${name}`,
+	...(model && { modelOverride: { model, mode: "temporary" } }),
+});
 
 const modelOf = (id: string) =>
 	db
@@ -94,6 +139,16 @@ afterEach(() => {
 		db.delete(scheduledTasks)
 			.where(inArray(scheduledTasks.id, taskIds.splice(0)))
 			.run();
+	if (projectIds.length)
+		db.delete(projects)
+			.where(inArray(projects.id, projectIds.splice(0)))
+			.run();
+	if (userIds.length) {
+		db.delete(userPreferences).where(inArray(userPreferences.userId, userIds)).run();
+		db.delete(users)
+			.where(inArray(users.id, userIds.splice(0)))
+			.run();
+	}
 	if (hookIds.length)
 		db.delete(hooks)
 			.where(inArray(hooks.id, hookIds.splice(0)))
@@ -262,6 +317,80 @@ describe("aggregation migration", () => {
 		expect(decoded.pools.plan).toEqual(["__unavailable__:gone"]);
 		expect(decoded.pools.review).toHaveLength(49);
 		expect(decoded.pools.review).not.toContain("pb:overflow");
+	});
+
+	test("migrates the models of user and project slash commands, leaving everything else as it was", async () => {
+		const list = [
+			command("same", "__agg__:same"),
+			command("pin", "__agg__:mixed:pb:gpt-5.5"),
+			command("gone", "__agg__:gone"),
+			command("plain", "pa:other"),
+			command("none"),
+		];
+		const migrated = [
+			command("same", "auto:claude-opus-4-6"),
+			command("pin", "pb:gpt-5.5"),
+			command("gone", "__unavailable__:gone"),
+			command("plain", "pa:other"),
+			command("none"),
+		];
+		const user = userCommands(JSON.stringify(list));
+		const mentions = JSON.stringify(
+			[{ name: "text", prompt: 'the "__agg__:same" value' }],
+			null,
+			1,
+		);
+		const untouched = userCommands(mentions);
+		const broken = userCommands('[{"modelOverride":{"model":"__agg__:same"');
+		const oversized = JSON.stringify([
+			{ ...command("large", "__agg__:same"), prompt: "x".repeat(256 * 1024) },
+		]);
+		const large = userCommands(oversized);
+		const raced = userCommands(JSON.stringify([command("raced", "__agg__:same")]));
+		const project = projectSettings({ routines: { toolModes: { a: "auto" } }, commands: list });
+		// Routine writers stringify into the JSON column; readers accept both.
+		const encoded = projectSettings(JSON.stringify({ commands: list, language: "zh-CN" }));
+		const files = new Set(reports());
+		const plan = await planAggregationMigration();
+		db.update(userPreferences).set({ commands: "[]" }).where(eq(userPreferences.id, raced)).run();
+		expect(await commitAggregationMigration(plan)).toBe(plan.rows.length - 1);
+
+		expect(JSON.parse(commandsOf(user))).toEqual(migrated);
+		expect(commandsOf(untouched)).toBe(mentions);
+		expect(commandsOf(broken)).toBe('[{"modelOverride":{"model":"__agg__:same"');
+		expect(commandsOf(large)).toBe(oversized);
+		expect(commandsOf(raced)).toBe("[]");
+		expect(settingsOf(project)).toEqual({
+			routines: { toolModes: { a: "auto" } },
+			commands: migrated,
+		});
+		expect(typeof settingsOf(encoded)).toBe("string");
+		expect(JSON.parse(settingsOf(encoded))).toEqual({ commands: migrated, language: "zh-CN" });
+
+		const text = readFileSync(
+			`${narraforkDir}/${reports().find((name) => !files.has(name))}`,
+			"utf8",
+		);
+		expect(text).toContain(`user_preferences.${user}.commands.2.modelOverride`);
+		expect(text).toContain(`projects.${encoded}.chapter_settings.0.modelOverride`);
+		expect(text).not.toContain("private prompt");
+		// Idempotent: neither the tombstone nor what could not be read is planned again.
+		const again = await planAggregationMigration();
+		expect(again.rows).toHaveLength(0);
+		expect(again.report.changed).toBe(false);
+	});
+
+	test("a provider renamed off the reserved prefix is followed into slash commands", async () => {
+		const user = userCommands(
+			JSON.stringify([command("a", "auto:m"), command("b", "__agg__:old:auto:m")]),
+		);
+		await commitAggregationMigration(
+			await planAggregationMigration(settings, new Map([["auto", "auto-2"]])),
+		);
+		expect(JSON.parse(commandsOf(user))).toEqual([
+			command("a", "auto-2:m"),
+			command("b", "auto-2:m"),
+		]);
 	});
 
 	test("a failed report write preserves both definitions and rows for a retry", async () => {

@@ -1205,6 +1205,7 @@
 	"autoReasonPrevious": "预计沿用 {{provider}}",
 	"autoSourceCredential": "预计使用的凭据：{{label}}",
 	"autoSourceResetsIn": "{{time}}后可恢复",
+	"autoSourceInputLimited": "支持的输入类型较少",
 	"autoSourceLastUsed": "上次使用",
 	"autoReasonNoneAvailable": "没有可用来源",
 	"modelQuickCommon": "编辑通用参数",

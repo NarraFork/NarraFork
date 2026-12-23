@@ -2247,27 +2247,25 @@ function remapIncomingModelSettings(
 	// 模型自定义参数里「单个来源」的键是 `前缀:模型`，跟着前缀改名；旧包的内联本地层同理。
 	const catalog = incoming.modelCatalog as Record<string, unknown> | undefined;
 	if (catalog && typeof catalog === "object") {
-		// A source and its override may share a key, but distinct origins must never
-		// collapse into one binding when a provider receives a new prefix.
+		// Two archived providers with one endpoint become one provider here, so their sources can
+		// become one binding. The first in archive order keeps it, with its own parameters.
 		const origins = new Map<string, string>();
-		const binding = (value: string) => {
+		const dropped = new Map<string, string>();
+		const binding = (value: string): string | null => {
 			const target = rewrite(value);
-			if (origins.has(target) && origins.get(target) !== value)
-				throw new AppError(
-					"Two imported model sources would share the same provider binding. Resolve the prefix conflict first.",
-					409,
-					"IMPORT_MODEL_SOURCE_CONFLICT",
-				);
-			origins.set(target, value);
-			return target;
+			const origin = origins.get(target) ?? value;
+			origins.set(target, origin);
+			if (origin === value) return target;
+			dropped.set(value, origin);
+			return null;
 		};
 		const rekey = (record: unknown) =>
 			record && typeof record === "object" && !Array.isArray(record)
 				? Object.fromEntries(
-						Object.entries(record as Record<string, unknown>).map(([key, value]) => [
-							binding(key),
-							value,
-						]),
+						Object.entries(record as Record<string, unknown>).flatMap(([key, value]) => {
+							const target = binding(key);
+							return target === null ? [] : [[target, value]];
+						}),
 					)
 				: record;
 		const copy: Record<string, unknown> = { ...catalog };
@@ -2275,9 +2273,11 @@ function remapIncomingModelSettings(
 		if (Array.isArray(library?.sources)) {
 			copy.library = {
 				...library,
-				sources: library.sources.map((source) =>
-					typeof source?.value === "string" ? { ...source, value: binding(source.value) } : source,
-				),
+				sources: library.sources.flatMap((source) => {
+					if (typeof source?.value !== "string") return [source];
+					const value = binding(source.value);
+					return value === null ? [] : [{ ...source, value }];
+				}),
 			};
 		}
 		for (const layer of ["overrides", "local"] as const) {
@@ -2285,6 +2285,11 @@ function remapIncomingModelSettings(
 			if (value && typeof value === "object")
 				copy[layer] = { ...value, connections: rekey(value.connections) };
 		}
+		if (dropped.size)
+			logger.warn("Imported model sources share one endpoint; kept the first of each", {
+				dropped: dropped.size,
+				sources: [...dropped].slice(0, 20).map(([source, kept]) => ({ source, kept })),
+			});
 		next.modelCatalog = copy;
 	}
 	return next;

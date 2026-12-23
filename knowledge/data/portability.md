@@ -94,7 +94,7 @@ verified_at: 567af687c
 - `server/db/snapshot-builder-worker.ts`：快照子进程入口，只读打开主库、不复制索引与触发器（避免导入时重复写 FTS）。
 - 改 schema 后跑 `bun test --isolate server/services/__tests__/data-portability*.test.ts`。
 
-- 供应商档案的 `modelCatalog` 经 `exportModelCatalogSettings` 导出本地模型库和覆盖，导入走 `importModelCatalogSettings`，不直接把模型资料塞入通用设置。`remapIncomingModelSettings` 将 `library.sources[*].value` 与连接覆盖一起改前缀，不改模型 ID 和渠道；不同原始绑定映射成同一目标时返回 409 `IMPORT_MODEL_SOURCE_CONFLICT`。
+- 供应商档案的 `modelCatalog` 经 `exportModelCatalogSettings` 导出本地模型库和覆盖，导入走 `importModelCatalogSettings`，不直接把模型资料塞入通用设置。`remapIncomingModelSettings` 将 `library.sources[*].value` 与连接覆盖一起改前缀，不改模型 ID 和渠道；不同原始绑定映射成同一目标时按档案顺序保留第一个（连同它的参数），其余丢弃并记日志，不中断导入。库按来源和模型合并，档案优先；某个 ID 既是模型又是别名时保留模型、去掉别名。库不可用只记错误，参数覆盖照常导入。
 - `remapImportedNarratorModels` 仅对本次写入的会话和归档实际包含的 `model`、`pending_model_restore`、`traits` 列分批处理（每批 64），不覆盖旧档未携带的本地恢复值。经[退役迁移](migrations.md)保留旧固定成员并映射提供商前缀；无定义的旧组根不猜成员，留下失效占位及导入报告，不改请求或消息历史。提供商档案内的旧聚合元数据报 `IMPORT_RETIRED_MODEL`。
 
 ## 改它时

@@ -1189,8 +1189,10 @@ async function executeToolUntraced(
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
 					// Only the runtime, never a model argument, identifies an interactive host run.
+					// The execution principal is not enough: agent wakes and IM messages carry it too.
 					modelRoutingActorId:
 						tu.name === "ModelRouting" &&
+						config.getPersonalInputUserId?.() === config.userId &&
 						!config.bot &&
 						!config.parentNarratorId &&
 						!config.scheduledTaskId &&

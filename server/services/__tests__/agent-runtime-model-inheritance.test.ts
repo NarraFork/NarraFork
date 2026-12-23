@@ -28,6 +28,7 @@ const { updateNarratorModel, updateNarratorReasoningEffort, settleNarratorRuntim
 const { settings, saveSettings, normalizeCustomApiProviderSettings, registerAutoSourceProbe } =
 	await import("../../lib/settings");
 const websocket = await import("../../websocket/narrator-ws");
+const { setNugCachedModels } = await import("../../lib/nug-model-cache");
 const { nugAvailabilityPoller } = await import("../../lib/nug-availability-poller");
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const providerBuilds: string[] = [];
@@ -495,5 +496,221 @@ describe("shared orchestrator inherited runtime model", () => {
 		const row = db.select().from(narrators).where(eq(narrators.id, CHILD)).get();
 		expect(row?.model).toBe(FOLLOW_PARENT_MODEL);
 		expect(row?.pendingModelRestore).toBeNull();
+	});
+});
+
+describe("automatic source selection inside a run", () => {
+	const id = "claude-opus-4-6";
+	const selection = `auto:${id}`;
+	const first = `source-a:${id}`;
+	const second = `source-b:${id}`;
+	const channelA = "gateway:kiro:claude-opus-4.6";
+	const channelB = `gateway:anthropic:${id}`;
+	const minutes = (count: number) => Date.now() + count * 60_000;
+	type Facts = { available: boolean; subscription: boolean; recoversAt?: number };
+	let facts: Record<string, Facts>;
+	let saved: typeof settings;
+
+	function setSources(...values: string[]) {
+		const prefixes = [...new Set(values.map((value) => value.split(":")[0] as string))];
+		settings.customApiProviders = prefixes.map((prefix) => ({
+			id: prefix,
+			prefix,
+			name: prefix,
+			baseUrl: "https://example.invalid/v1",
+			apiKey: "fixture-key",
+			protocol: "completions-compatible" as const,
+			defaultModel: id,
+		}));
+		normalizeCustomApiProviderSettings(settings);
+		settings.agent.customModels = values.map((value) => ({
+			value,
+			label: value,
+			provider: value.split(":")[0] as string,
+		}));
+		settings.agent.modelRouting = undefined;
+		facts = Object.fromEntries(
+			values.map((value) => [value, { available: true, subscription: false }]),
+		);
+	}
+	/** What the agent loop does at each request boundary: take the override, then dispatch. */
+	async function send(config: ExecuteLoopOptions["config"]) {
+		const override = await config.getRuntimeSettingsOverride?.();
+		if (override?.model) {
+			config.model = override.model;
+			config.provider = override.model.split(":")[0];
+		}
+		const observed = config.onProviderRequestStart?.({
+			provider: config.provider as string,
+			model: config.model,
+		});
+		return { model: config.model, reason: observed?.routeReason };
+	}
+	const failed: ExecuteLoopResult = {
+		...finished,
+		finalText: "fixture failure",
+		hasError: true,
+		completedNaturally: false,
+	};
+
+	beforeEach(() => {
+		saved = structuredClone(settings);
+		setSources(first, second);
+		registerAutoSourceProbe((_provider, value) => {
+			const fact = facts[value ?? ""];
+			if (!fact) throw new Error(`Missing source facts for ${value}`);
+			return fact;
+		});
+		writeModel(CHILD, selection);
+	});
+	afterEach(() => {
+		clearNarratorRuntimeModel(CHILD);
+		registerAutoSourceProbe(null);
+		setNugCachedModels("gateway", []);
+		saveSettings(saved);
+	});
+
+	test("a short known reset is waited out on the same source", async () => {
+		const models: string[] = [];
+		const f = fixture(async ({ config }) => {
+			models.push((await send(config)).model);
+			if (models.length > 1) return finished;
+			facts[first] = { available: false, subscription: false, recoversAt: minutes(3) };
+			// Another step of the same pass: no early move, the refusal takes the wait path.
+			models.push((await send(config)).model);
+			return {
+				...failed,
+				modelUnavailable: {
+					message: "fixture quota",
+					provider: "source-a",
+					model: config.model,
+					waitKind: "quota",
+					quotaProvider: "kimi",
+					resumeAt: Date.now() + 5,
+				},
+			};
+		});
+		await f.run();
+		expect(models).toEqual([first, first, first]);
+		expect(broadcasts.some((event) => event.type === "model_unavailable_waiting")).toBe(true);
+	});
+
+	test("a long or unknown outage moves before the next request and says why", async () => {
+		for (const recoversAt of [minutes(60), undefined]) {
+			setSources(first, second);
+			const seen: unknown[] = [];
+			const f = fixture(async ({ config }) => {
+				seen.push(await send(config));
+				facts[first] = { available: false, subscription: false, recoversAt };
+				seen.push(await send(config));
+				// The old source is back, but the epoch now belongs to the new one.
+				facts[first] = { available: true, subscription: true };
+				seen.push(await send(config));
+				return finished;
+			});
+			await f.run();
+			expect(seen).toEqual([
+				{ model: first, reason: "fallback" },
+				{ model: second, reason: "availability" },
+				{ model: second, reason: "sticky" },
+			]);
+			getExecutionOwner(CHILD)?.release();
+		}
+	});
+
+	test("moves before a request share the run's switch limit", async () => {
+		const models: string[] = [];
+		const f = fixture(async ({ config }) => {
+			for (let step = 0; step < 7; step++) {
+				const { model } = await send(config);
+				models.push(model);
+				// Each source goes down as soon as it is used, just as the other one returns.
+				const other = model === first ? second : first;
+				facts[model] = { available: false, subscription: false };
+				facts[other] = { available: true, subscription: false };
+			}
+			return failed;
+		});
+		await f.run();
+		expect(models).toEqual([first, second, first, second, second, second, second]);
+	});
+
+	test("two channels of one gateway: stay on the exact one, and move between them when refused", async () => {
+		setSources(channelA, channelB);
+		settings.customApiProviders = [];
+		settings.nugProviders = [
+			{
+				id: "gateway",
+				prefix: "gateway",
+				name: "gateway",
+				baseUrl: "https://example.invalid",
+				apiKey: "fixture-key",
+				defaultModel: "kiro:claude-opus-4.6",
+			},
+		];
+		setNugCachedModels(
+			"gateway",
+			[channelA, channelB].map((value) => ({
+				id: value.slice("gateway:".length),
+				channelType: "anthropic",
+				available: true,
+			})),
+		);
+		facts[channelA] = { available: false, subscription: false };
+		const models: string[] = [];
+		let passes = 0;
+		const f = fixture(async ({ config }) => {
+			passes++;
+			models.push((await send(config)).model);
+			if (passes > 1) return finished;
+			facts[channelA] = { available: true, subscription: true };
+			models.push((await send(config)).model);
+			facts[channelB] = { available: false, subscription: false };
+			return failed;
+		});
+		await f.run();
+		expect(models).toEqual([channelB, channelB, channelA]);
+	});
+
+	test("the source that failed is the one in use, not the one the pass started on", async () => {
+		const seen: unknown[] = [];
+		let passes = 0;
+		const f = fixture(async ({ config }) => {
+			passes++;
+			seen.push(await send(config));
+			if (passes > 1) return finished;
+			facts[first] = { available: false, subscription: false };
+			seen.push(await send(config));
+			facts[first] = { available: true, subscription: false };
+			facts[second] = { available: false, subscription: false };
+			return failed;
+		});
+		await f.run();
+		expect(seen).toEqual([
+			{ model: first, reason: "fallback" },
+			{ model: second, reason: "availability" },
+			{ model: first, reason: "availability" },
+		]);
+		expect(passes).toBe(2);
+	});
+
+	test("a rule that ranks subscriptions before affinity still moves back when its choice returns", async () => {
+		settings.agent.modelRouting = {
+			revision: "subscription-first",
+			overrides: { [id]: { mode: "smart", factors: ["subscription", "sticky"] } },
+		};
+		facts[first] = { available: false, subscription: true };
+		const seen: unknown[] = [];
+		const f = fixture(async ({ config }) => {
+			seen.push(await send(config));
+			facts[first] = { available: true, subscription: true };
+			seen.push(await send(config));
+			return finished;
+		});
+		await f.run();
+		expect(seen).toEqual([
+			{ model: second, reason: "availability" },
+			{ model: first, reason: "subscription" },
+		]);
 	});
 });

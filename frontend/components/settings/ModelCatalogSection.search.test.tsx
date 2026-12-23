@@ -732,6 +732,20 @@ describe("settings model library", () => {
 				} satisfies ModelDescription);
 			}
 	});
+	test.each(["limit", "unreadable", "failed"] as const)(
+		"an administrator sees why sources are missing: %s",
+		async (libraryIssue) => {
+			queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+			autoSpy.mockResolvedValue({
+				models: autoModels,
+				libraryIssue,
+				...(libraryIssue !== "unreadable" && { library: base }),
+			});
+			await renderCatalog();
+			expect(container.textContent).toContain(labels.issue[libraryIssue]);
+			expect(rows().length).toBeGreaterThan(0);
+		},
+	);
 	test("keeps delisted sources and separate context scopes; readers cannot mutate", async () => {
 		await renderCatalog();
 		expect(rows()).toEqual(["gpt-6-astra", "independent", "retired"]);

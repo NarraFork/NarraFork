@@ -191,7 +191,7 @@ export function ModelCatalogSection({
 	const { data: user, isPlaceholderData } = useCurrentUser();
 	const admin = !isPlaceholderData && user?.role === "admin";
 	const confirm = useConfirmDialog();
-	const { library, change, pending } = useModelLibrary();
+	const { library, issue, change, pending } = useModelLibrary();
 	const {
 		allModels,
 		autoModels,
@@ -513,6 +513,11 @@ export function ModelCatalogSection({
 			{error && (
 				<Alert p="xs" color="orange">
 					{error.message}
+				</Alert>
+			)}
+			{admin && issue && (
+				<Alert p="xs" color="orange">
+					{t(`modelLibrary.issue.${issue}`)}
 				</Alert>
 			)}
 			{modelsLoading && !library ? (

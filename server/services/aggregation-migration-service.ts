@@ -26,7 +26,11 @@ import {
 	saveSettings,
 	settings,
 } from "../lib/settings";
-import { AggregationRetirement, MAX_TRAITS_LENGTH } from "./aggregation-retirement";
+import {
+	AggregationRetirement,
+	MAX_COMMANDS_LENGTH,
+	MAX_TRAITS_LENGTH,
+} from "./aggregation-retirement";
 import { allRows, applyUpdates, type PlannedUpdate, selectFrom } from "./migration-db";
 
 const JOURNAL_PATH = `${narraforkDir}/aggregation-migration.json`;
@@ -42,7 +46,15 @@ const TABLES = {
 };
 
 type TableName = keyof typeof TABLES;
-type ColumnName = "model" | "pending_model_restore" | "traits";
+/** Database column to schema property. */
+const COLUMNS = {
+	model: "model",
+	pending_model_restore: "pendingModelRestore",
+	traits: "traits",
+	commands: "commands",
+	chapter_settings: "chapterSettings",
+} as const;
+type ColumnName = keyof typeof COLUMNS;
 
 export interface AggregationRowChange {
 	table: TableName;
@@ -156,6 +168,8 @@ export async function planAggregationMigration(
 	const next = migrateSettings(config, report);
 	const rows: AggregationRowChange[] = [];
 	let bytes = 0;
+	const readCommands = (column: SQLiteColumn) =>
+		sql`case when ${column} like ${reservedRenames?.size ? "%modelOverride%" : '%"__agg__%'} then substr(${column}, 1, ${MAX_COMMANDS_LENGTH + 1}) end`;
 	// Filter inside each indexed page, not in WHERE: a LIKE over a sparse unindexed
 	// column could scan the entire table in a single synchronous SQLite call.
 	for (const table of Object.keys(TABLES) as TableName[]) {
@@ -169,6 +183,10 @@ export async function planAggregationMigration(
 			...("traits" in source && {
 				traits: sql`case when ${source.traits} like '%custom-subagent-models:%' then substr(${source.traits}, 1, ${MAX_TRAITS_LENGTH + 1}) end`,
 			}),
+			...("commands" in source && { commands: readCommands(source.commands) }),
+			...("chapterSettings" in source && {
+				chapter_settings: readCommands(source.chapterSettings),
+			}),
 		};
 		let lastId: string | undefined;
 		for (;;) {
@@ -180,16 +198,19 @@ export async function planAggregationMigration(
 						.limit(BATCH_SIZE),
 				);
 			for (const row of batch) {
-				for (const column of ["model", "pending_model_restore", "traits"] as const) {
+				for (const column of Object.keys(COLUMNS) as ColumnName[]) {
 					const before = row[column];
 					if (!before) continue;
-					if (column !== "traits" && !reservedRenames?.size && !isAggregationValue(before))
-						continue;
 					const field = `${table}.${row.id}.${column}`;
-					if (column !== "traits" && before.length > 2048)
-						throw new Error(`Oversized legacy model at ${field}`);
-					const after =
-						column === "traits" ? report.traits(field, before) : report.choice(field, before);
+					let after: string;
+					if (column === "traits") after = report.traits(field, before);
+					else if (column === "commands" || column === "chapter_settings")
+						after = report.commands(field, before);
+					else {
+						if (!reservedRenames?.size && !isAggregationValue(before)) continue;
+						if (before.length > 2048) throw new Error(`Oversized legacy model at ${field}`);
+						after = report.choice(field, before);
+					}
 					if (after === before) continue;
 					bytes += Buffer.byteLength(before) + Buffer.byteLength(after) + Buffer.byteLength(row.id);
 					if (rows.length >= MAX_CHANGED_ROWS || bytes > MAX_PLAN_BYTES)
@@ -207,11 +228,11 @@ export async function planAggregationMigration(
 
 function update(row: AggregationRowChange): PlannedUpdate {
 	const table = TABLES[row.table];
-	const property = row.column === "pending_model_restore" ? "pendingModelRestore" : row.column;
+	const property = COLUMNS[row.column];
 	const fields: Partial<Record<typeof property, SQLiteColumn>> = table;
 	const column = fields[property];
 	if (!column) throw new Error(`Invalid aggregation target ${row.table}.${row.column}`);
-	// Compare raw text for JSON traits: normalization of whitespace would defeat CAS.
+	// Compare raw text for JSON columns: normalization of whitespace would defeat CAS.
 	return {
 		table,
 		set: { [property]: sql`${row.after}` },

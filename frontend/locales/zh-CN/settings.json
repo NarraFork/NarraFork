@@ -168,7 +168,12 @@
 		"kept": "已保留为独立模型",
 		"undo": "撤销",
 		"undone": "已撤销更改",
-		"stale": "模型列表或权限已更改，请关闭弹窗后重试。"
+		"stale": "模型列表或权限已更改，请关闭弹窗后重试。",
+		"issue": {
+			"limit": "模型库已满，部分新发现的来源没有加入。请在供应商设置中减少模型。",
+			"unreadable": "模型库文件无法读取，归类暂不可用，下面直接列出供应商的模型。请恢复 model-catalog/library.json 后重启。",
+			"failed": "新发现的模型没有保存，已有模型不受影响。详情见服务日志。"
+		}
 	},
 	"modelFlow": {
 		"sources": "来源",
@@ -1929,6 +1934,7 @@
 	"commandModelSelectPlaceholder": "选择模型...",
 	"commandModelTemporary": "临时切换",
 	"commandModelPermanent": "永久切换",
+	"commandModelUnavailable": "已不可用，请重新选择",
 	"codexAuthTitle": "Codex OAuth（ChatGPT Pro/Plus）",
 	"codexAuthDesc": "使用 ChatGPT 账号登录以使用 Codex 模型，无需 API Key。",
 	"codexProxy": "HTTPS 代理",

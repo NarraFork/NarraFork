@@ -236,6 +236,15 @@ async function flushFrames() {
 	});
 }
 /** Type into the model filter, driving both of React's change pipelines. */
+async function pressEnter(repeat = false) {
+	const input = host.querySelector<HTMLInputElement>("input");
+	if (!input) throw new Error("Missing model filter input");
+	await act(async () => {
+		const event = new window.Event("keydown", { bubbles: true, cancelable: true });
+		input.dispatchEvent(Object.assign(event, { key: "Enter", repeat }));
+	});
+}
+
 async function typeFilter(text: string, placeholder = narratorLocale.modelFilterPlaceholder) {
 	const input = host.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`);
 	if (!input) throw new Error("Missing model filter input");
@@ -707,6 +716,28 @@ describe("group ordering", () => {
 	});
 });
 
+describe("Enter in the search box", () => {
+	for (const layout of ["models", "providers"] as const)
+		test(`${layout}: selects nothing without a filter, nor on key repeat`, async () => {
+			await render("a:one");
+			if (layout === "providers") await clickControl('[data-model-menu-mode="models"]');
+			const placeholder =
+				layout === "providers" ? narratorLocale.modelMenuProviderFilter : undefined;
+			await pressEnter();
+			await typeFilter("  ", placeholder);
+			await pressEnter();
+			await typeFilter("a:one", placeholder);
+			await pressEnter(true);
+			expect(selected).toEqual([]);
+			expect(host.querySelector("[data-open]")).toBeNull();
+			if (layout === "models") {
+				const candidate = host.querySelector("[data-model-candidate]");
+				await pressEnter();
+				expect(selected).toEqual([candidate?.getAttribute("data-model-option") ?? "missing"]);
+			}
+		});
+});
+
 describe("per-model global role actions", () => {
 	test("hides the three-dot control when handlers are not provided", async () => {
 		await render("a:one");
@@ -888,7 +919,7 @@ describe("auto:<model> rows", () => {
 		expect(selected).toEqual([]);
 	});
 
-	test("input-limited connections cannot be chosen and source metadata is not a hover tooltip", async () => {
+	test("an input-limited connection can still be chosen, says so, and its metadata is not a hover tooltip", async () => {
 		const model: ModelOption = {
 			value: "auto:limited",
 			label: "Limited",
@@ -907,15 +938,24 @@ describe("auto:<model> rows", () => {
 		};
 		await render(null, [model]);
 		await typeFilter("limited");
-		expect(host.querySelector("[data-model-candidate]")).toBeNull();
+		expect(host.querySelector("[data-model-candidate]")?.getAttribute("data-model-option")).toBe(
+			"auto:limited",
+		);
 		await clickControl('[data-model-sources="auto:limited"]');
-		expect(host.querySelector('[data-model-source="a:limited"]:disabled')).not.toBeNull();
+		expect(host.querySelector<HTMLButtonElement>("[data-model-auto]")?.disabled).toBe(false);
+		expect(host.textContent).not.toContain(narratorLocale.autoReasonNoneAvailable);
+		expect(host.textContent).not.toContain(narratorLocale.modelTemporarilyUnavailable);
+		const source = host.querySelector<HTMLButtonElement>('[data-model-source="a:limited"]');
+		expect(source?.disabled).toBe(false);
+		expect(source?.textContent).toContain(narratorLocale.autoSourceInputLimited);
 		expect(host.querySelector('[data-model-row="a:limited"]')?.hasAttribute("title")).toBe(false);
 		expect(host.textContent).not.toContain("account");
 		await clickControl("[data-model-routing-info]");
 		expect(host.textContent).toContain("account");
 		expect(host.textContent).toContain("$0.50");
 		expect(selected).toEqual([]);
+		await clickControl('[data-model-source="a:limited"]');
+		expect(selected).toEqual(["a:limited"]);
 	});
 
 	test("the source page preserves values and distinguishes unavailable from automatic", async () => {

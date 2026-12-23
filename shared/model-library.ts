@@ -21,6 +21,8 @@ export interface ModelLibrary {
 	models: LibraryModel[];
 	canUndo: boolean;
 }
+/** Why the last discovery left sources out. The saved library and automatic list still work. */
+export type ModelLibraryIssue = "limit" | "unreadable" | "failed";
 export type ModelLibraryAction =
 	| { action: "rename"; modelId: string; name: string }
 	| { action: "move"; source: string; targetId: string }

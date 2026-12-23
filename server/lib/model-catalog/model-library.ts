@@ -10,6 +10,7 @@ import {
 import { resolve } from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { type ModelBaseline, parseModelBaseline } from "@shared/model-catalog/resolve";
+import { MODEL_BINDING_PATTERN } from "@shared/model-selection";
 import { z } from "zod";
 import { AppError, ValidationError } from "../errors";
 import { generateId } from "../id";
@@ -43,14 +44,13 @@ const nodeSchema = z.strictObject({
 	baseline: z.unknown(),
 });
 const bindingSchema = z.strictObject({
-	value: z
-		.string()
-		.max(1024)
-		.regex(/^[^:\s\p{Cc}]+:[^\p{Cc}]+$/u),
+	value: z.string().max(1024).regex(MODEL_BINDING_PATTERN),
 	modelId: modelKey,
 	automatic: z.boolean(),
 	matchedVia: z.enum(["exact", "alias"]),
 	suggest: z.literal(true).optional(),
+	/** Set by any explicit edit of this source. Only unedited entries can be rediscovered as they were. */
+	edited: z.literal(true).optional(),
 	baseline: z.unknown(),
 });
 export type LocalModel = Omit<z.infer<typeof nodeSchema>, "baseline"> & { baseline: ModelBaseline };
@@ -157,7 +157,11 @@ export function publishLibrary(next: Inventory, remember = false) {
 	const view = snapshot(next);
 	const bytes = JSON.stringify(portable(next));
 	if (Buffer.byteLength(bytes) > MAX_BYTES)
-		throw new ValidationError("Model library exceeds storage limit");
+		throw new AppError(
+			"Model library exceeds its 4 MiB storage limit. Narrow the provider listings.",
+			413,
+			"MODEL_LIBRARY_LIMIT",
+		);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const temp = `${path}.${process.pid}.${view.revision}.tmp`;
 	try {
@@ -174,12 +178,35 @@ export function publishLibrary(next: Inventory, remember = false) {
 export function exportLibrary() {
 	return data.sources.size ? structuredClone(portable(data)) : undefined;
 }
-export function importLibrary(input: unknown) {
-	if (input === undefined) return;
-	const incoming = decode(input);
-	const models = new Map([...data.models, ...incoming.models]);
+/** The archive wins per source and per model. An id names one model: a model of its own beats an
+ * alias, and the archive's alias beats a local one, so two histories never block the import. */
+function merged(incoming: Inventory): Inventory {
 	const sources = new Map([...data.sources, ...incoming.sources]);
-	publishLibrary({ models, sources });
+	const owned = new Set([...sources.values()].map((source) => source.modelId));
+	const models = new Map([...data.models, ...incoming.models].filter(([id]) => owned.has(id)));
+	const aliases = new Map<string, string>();
+	const claim = (id: string, owner: string) => {
+		if (!models.has(id) && !aliases.has(id)) aliases.set(id, owner);
+	};
+	for (const from of [incoming, data]) {
+		for (const node of from.models.values())
+			if (models.has(node.id)) for (const id of node.aliases ?? []) claim(id, node.id);
+		// A local model whose sources all moved in the archive still answers to its old id.
+		for (const { value, modelId } of from.sources.values())
+			if (!models.has(modelId)) {
+				const owner = sources.get(value)!.modelId;
+				for (const id of [modelId, ...(from.models.get(modelId)?.aliases ?? [])]) claim(id, owner);
+			}
+	}
+	const names = Map.groupBy(aliases.keys(), (id) => aliases.get(id)!);
+	for (const [id, { aliases: _, ...node }] of models) {
+		const own = names.get(id);
+		models.set(id, own ? { ...node, aliases: own } : node);
+	}
+	return { models, sources };
+}
+export function importLibrary(input: unknown) {
+	if (input !== undefined) publishLibrary(merged(decode(input)));
 }
 /** Participate in the same collision preflight as per-connection overrides. */
 export function rewriteLibrary(

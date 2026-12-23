@@ -95,7 +95,7 @@ describe("narrator runtime model cache", () => {
 			expect(resetActiveUpstreamSession(narratorId)).toBe(true);
 			start({ provider: "gateway", model: "gateway:channel:model" });
 			expect(read()).toBeNull();
-			expect(active._lastRequestProvider).toBeUndefined();
+			expect(active._lastRequestBinding).toBeUndefined();
 		} finally {
 			activeNarrators.delete(narratorId);
 			clearNarratorRuntimeModel(narratorId);

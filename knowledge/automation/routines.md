@@ -51,6 +51,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 启用 command 例程会写入全局命令，skill 例程写入全局技能目录；禁用时移除（`enableRoutineGlobal/disableRoutineGlobal`）。
 - 全局命令列表（`user_preferences.commands`）的读-改-写持 `userPreferencesLock`，读走 Worker（`routine-service.ts:addGlobalCommand`、`removeGlobalCommand`）。
 - 项目层写 `chapterSettings` 的读-改-写故意保留主线程同轮点读，不经 Worker，避免覆盖并发的项目设置保存（`setToolRoutineModeForProject`、`enable/disable/resetRoutineForProject`）。
+- 命令列表整表保存，所以 `validators/common.ts:commandSchema` 放行已退役的模型值（`__agg__…`、`__unavailable__:…`），一条旧值不会挡住其他命令。运行这样的命令时 `POST /api/narrators/:id/messages` 在接收消息前以 `COMMAND_MODEL_UNAVAILABLE` 拒绝，不换模型、不存消息；编辑器里显示为“已不可用”。升级前就已排队的命令在取出时报错并让后面的输入继续（`narrator-session.ts:applyAcceptedModelOverride`）。
 - 只读路径走读 Worker（`worker-required`）：`GET /api/routines/project/:projectId`、`command-service.ts` 读用户/项目命令与斜杠菜单的叙述者行。
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <例程名>` 触发。

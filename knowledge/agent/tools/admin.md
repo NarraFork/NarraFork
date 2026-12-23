@@ -58,7 +58,7 @@ verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
   - `list` 走 [options Worker](../model-catalog/sourcing.md)，仅列 auto，每页 25；`explain` 只看当前会话选择及其已有观测，缺失的原因不补算。
   - `history` 从[持久请求明细](../usage.md)按记账时间查询当前会话，不含子会话或 fork。只能传带时区的 `from/to`、`limit` 和续页 `cursor`；仅 `reply` 能证明关联了已存回复。
   - `get` 查规则，带 `modelId` 可看来源及未来决策；`preview` 只试算。投影按白名单返回，不给账号、凭据或撤销前值。
-  - `set/reset/undo` 默认逐次审批；仅管理员本人直接驱动且允许写入的主会话可用[个人预授权](../../security/tool-permissions/flow.md)，不传给子代理、Bot、定时或反思运行，外部会话禁止写。两种授权都共用[选路设置服务](../../platform/settings.md)的修订校验，锁内再检查执行权限。`undo` 还须准确匹配 `undoTarget` 的范围及模型。冲突应重新读取，不盲重试。
+  - `set/reset/undo` 默认逐次审批；仅管理员本人在应用内的输入驱动、且允许写入的主会话可用[个人预授权](../../security/tool-permissions/flow.md)，不用于代理唤醒、恢复续跑、IM 消息、子代理、Bot、定时或反思运行，外部会话禁止写。两种授权都共用[选路设置服务](../../platform/settings.md)的修订校验，锁内再检查执行权限。`undo` 还须准确匹配 `undoTarget` 的范围及模型。冲突应重新读取，不盲重试。
 - `agent.permissionRuleAutoApprove` 只允许管理员在设置页由人改。危险反思档位（`agent.dangerReflectionLevel`）没有这道限制，而打开它也会让「全部允许」会话的规则申请改由严格反思审批（见 [规则与执行策略](../../security/tool-permissions/rules.md)）。
 - `McpAdmin`：list/add/remove/connect/disconnect/refresh/test；传输为 stdio、streamable-http、sse。env 与 headers 的值从不回显，只列键名；`test` 也要审批；加载模式与 `enabled` 冲突时拒绝。
 - `HookAdmin`：list/get/create/update/delete；事件 PreToolUse、PostToolUse、Stop、Attention、AttentionResolved，类型 command（任意 shell）或 http；超时 1 到 600 秒；创建经 `createHookSchema` 校验。输出里 headers 不带值。

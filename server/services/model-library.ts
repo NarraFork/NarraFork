@@ -1,16 +1,26 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { parseAutoModelValue } from "@shared/auto-model";
-import type { LibraryModel, ModelLibrary, ModelLibraryAction } from "@shared/model-library";
+import type {
+	LibraryModel,
+	ModelLibrary,
+	ModelLibraryAction,
+	ModelLibraryIssue,
+} from "@shared/model-library";
+import { MODEL_BINDING_PATTERN } from "@shared/model-selection";
 import { AppError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
 	captureModelBaseline,
+	type CarriedOverride,
 	catalogModelFamily,
 	catalogModelName,
+	getModelOverride,
 	identifyModelValue,
+	publishModelLibrary,
 	queryForModel,
+	undoModelLibrary,
 } from "../lib/model-catalog";
 import {
 	assertLibraryReadable,
@@ -21,7 +31,6 @@ import {
 	type LocalSource,
 	MAX_LIBRARY_SOURCES,
 	previousLibrary,
-	publishLibrary,
 } from "../lib/model-catalog/model-library";
 import { subscribeModelListPublications } from "../lib/model-options-contract";
 import {
@@ -52,30 +61,55 @@ function label(value: string) {
 		.trim();
 }
 
+/** Delisted sources that rediscovery would admit exactly as they are now, oldest first. */
+function forgettable(data: Inventory, listed: ReadonlySet<string>): string[] {
+	const values: string[] = [];
+	for (const { value, modelId, edited } of data.sources.values()) {
+		if (edited || listed.has(value) || getModelOverride("connection", value)) continue;
+		const node = data.models.get(modelId)!;
+		if (node.renamed || node.aliases?.length) continue;
+		// A local id is not issued again, so parameters saved under it would be lost.
+		if (modelId.startsWith("local-") && getModelOverride("model", modelId)) continue;
+		values.push(value);
+	}
+	return values;
+}
+
 /** Materialize only newly published bindings, never the contents of a caller-supplied request.
  * Cold discovery is chunked. Publishing uses compare-and-swap, so a user edit made while
  * yielding cannot be lost. No lookup of a configured binding ever has to rebuild its seed. */
-async function discover() {
+async function discover(): Promise<ModelLibraryIssue | undefined> {
 	assertLibraryReadable();
 	const prior = libraryInventory();
-	const additions = getVisibleModels(true).filter(
+	const listed = getVisibleModels(true);
+	const hidden = new Set(settings.agent.hiddenModels);
+	const additions = listed.filter(
 		(value) =>
 			!prior.sources.has(value) &&
 			value.length <= 1024 &&
-			/^[^:\s\p{Cc}]+:[^\p{Cc}]+$/u.test(value) &&
+			MODEL_BINDING_PATTERN.test(value) &&
 			!value.startsWith("auto:") &&
 			!value.startsWith("__"),
 	);
 	if (!additions.length) return;
-	if (prior.sources.size + additions.length > MAX_LIBRARY_SOURCES)
-		throw new AppError(
-			"Too many discovered sources to update the model library. Narrow the provider listings.",
-			413,
-			"MODEL_LIBRARY_LIMIT",
-		);
-	const expected = revision();
 	const models = new Map(prior.models),
 		sources = new Map(prior.sources);
+	const excess = sources.size + additions.length - MAX_LIBRARY_SOURCES;
+	if (excess > 0) {
+		for (const value of forgettable(prior, new Set(listed)).slice(0, excess)) sources.delete(value);
+		const kept = new Set([...sources.values()].map((source) => source.modelId));
+		for (const id of models.keys()) if (!kept.has(id)) models.delete(id);
+	}
+	const room = MAX_LIBRARY_SOURCES - sources.size;
+	const issue = additions.length > room ? ("limit" as const) : undefined;
+	if (issue) {
+		// The same listing must admit the same sources in whatever order providers answered.
+		const order = (value: string) => Number(hidden.has(value));
+		additions.sort((a, b) => order(a) - order(b) || (a < b ? -1 : 1));
+		additions.length = room;
+		if (!room) return issue;
+	}
+	const expected = revision();
 	const custom = new Map(
 		(settings.agent.customModels ?? []).map((c) => [
 			c.value.includes(":") ? c.value : `${c.provider ?? "openai"}:${c.value}`,
@@ -84,12 +118,18 @@ async function discover() {
 	);
 	// Different upstream ids on the same connection/channel can represent distinct
 	// versions or reasoning tiers even when the public catalog aliases them together.
-	// Keep one representative (exact first, then lowest id) and leave alternatives independent.
+	// Keep one representative (one the user can see, then exact, then lowest id) and leave
+	// alternatives independent. A hidden source never serves `auto:`.
 	const slot = (id: string, value: string) =>
 		JSON.stringify([id, value.slice(0, value.lastIndexOf(":"))]);
-	const occupied = new Set([...prior.sources.values()].map((s) => slot(s.modelId, s.value)));
+	const occupied = new Map<string, { hidden: boolean }>();
+	for (const s of sources.values()) {
+		const key = slot(s.modelId, s.value);
+		if (occupied.get(key)?.hidden !== false) occupied.set(key, { hidden: hidden.has(s.value) });
+	}
 	const discovered = [];
-	const winners = new Map<string, { value: string; exact: boolean }>();
+	const winners = new Map<string, { value: string; rank: number }>();
+	const carried: CarriedOverride[] = [];
 	const variants = new Set<string>();
 	for (let i = 0; i < additions.length; i++) {
 		if (i && i % 32 === 0) {
@@ -111,23 +151,30 @@ async function discover() {
 		const bucket = canonical && slot(canonical, value);
 		if (bucket) {
 			const winner = winners.get(bucket);
-			const exact = identity.matchedVia === "exact";
+			const rank = Number(hidden.has(value)) * 2 + Number(identity.matchedVia !== "exact");
 			if (winner) variants.add(bucket);
-			if (!winner || (exact && !winner.exact) || (exact === winner.exact && value < winner.value))
-				winners.set(bucket, { value, exact });
+			if (!winner || rank < winner.rank || (rank === winner.rank && value < winner.value))
+				winners.set(bucket, { value, rank });
 		}
-		discovered.push({ value, canonical, bucket, matchedVia: identity.matchedVia, suggested });
+		discovered.push({ value, canonical, bucket, identity });
 	}
-	for (const [index, { value, canonical, bucket, matchedVia, suggested }] of discovered.entries()) {
+	for (const [index, { value, canonical, bucket, identity }] of discovered.entries()) {
+		const { matchedVia, modelId: suggested } = identity;
 		if (index && index % 32 === 0) {
 			await yieldToEventLoop();
 			if (expected !== revision()) return;
 		}
+		const occupant = bucket && occupied.get(bucket);
 		const strong =
-			bucket && !occupied.has(bucket) && winners.get(bucket)?.value === value
+			bucket &&
+			(!occupant || (occupant.hidden && !hidden.has(value))) &&
+			winners.get(bucket)?.value === value
 				? canonical
 				: undefined;
 		const id = strong ?? localId();
+		// Until now this source followed the parameters saved for the model it matched.
+		if (!strong && suggested && !identity.weak)
+			carried.push({ from: suggested, scope: "model", key: id });
 		const baseline = captureModelBaseline(value);
 		const upstream = queryForModel(value).query.upstreamModelId;
 		const raw = upstream === value ? value.slice(value.indexOf(":") + 1) : upstream;
@@ -151,15 +198,41 @@ async function discover() {
 			...(!canonical && { suggest: true as const }),
 		});
 	}
-	if (expected !== revision() || sources.size === prior.sources.size) return;
-	publishLibrary({ models, sources });
+	if (expected !== revision()) return issue;
+	publishModelLibrary({ models, sources }, carried);
+	return issue;
 }
-let pending: Promise<void> | undefined;
-export function discoverModels() {
-	if (!pending)
-		pending = discover().finally(() => {
-			pending = undefined;
-		});
+let pending: Promise<ModelLibraryIssue | undefined> | undefined;
+let reported: ModelLibraryIssue | undefined;
+/** Never rejects: whatever could not be added, the saved library is still usable. */
+export function discoverModels(): Promise<ModelLibraryIssue | undefined> {
+	pending ??= (async () => {
+		let issue: ModelLibraryIssue | undefined;
+		let error: unknown;
+		try {
+			issue = await discover();
+		} catch (caught) {
+			error = caught;
+			const code = caught instanceof AppError ? caught.code : undefined;
+			issue =
+				code === "MODEL_LIBRARY_LIMIT"
+					? "limit"
+					: code === "MODEL_LIBRARY_UNREADABLE"
+						? "unreadable"
+						: "failed";
+		}
+		// Every open list asks again; one line per change of state is enough.
+		if (issue && issue !== reported)
+			logger.warn("Some discovered models were not added to the model library", {
+				issue,
+				limit: MAX_LIBRARY_SOURCES,
+				...(error !== undefined && { error: String(error) }),
+			});
+		reported = issue;
+		return issue;
+	})().finally(() => {
+		pending = undefined;
+	});
 	return pending;
 }
 /** Service startup and settings/catalog refreshes seed the library without requiring an open menu. */
@@ -171,16 +244,11 @@ export function startModelLibrary() {
 		scheduled = true;
 		setImmediate(async () => {
 			if (stopped) return;
-			try {
-				// A notification arriving during a previous pass requires a fresh listing.
-				if (pending) await pending;
-				if (stopped) return;
-				scheduled = false;
-				await discoverModels();
-			} catch (error) {
-				scheduled = false;
-				logger.warn("Discovered model defaults could not be saved", { error: String(error) });
-			}
+			// A notification arriving during a previous pass requires a fresh listing.
+			if (pending) await pending;
+			if (stopped) return;
+			scheduled = false;
+			await discoverModels();
 		});
 	};
 	const unsubscribe = subscribeSettingsChanges(schedule);
@@ -272,7 +340,7 @@ function modified(data: Inventory, change: ModelLibraryAction): Inventory {
 	const source = sources.get(change.source);
 	if (!source) throw collision();
 	const node = models.get(source.modelId)!;
-	const next = { ...source };
+	const next: LocalSource = { ...source, edited: true };
 	switch (change.action) {
 		case "automatic": {
 			if (
@@ -356,6 +424,25 @@ function guardRoles(before: Inventory, next: Inventory) {
 			);
 	}
 }
+/** Leaving a model must not change what a source already does: the parameters it shared move
+ * along, to its own entry when joining other sources, else to the new model. */
+function carriedParameters(
+	before: Inventory,
+	next: Inventory,
+	change: ModelLibraryAction,
+): CarriedOverride[] {
+	if (change.action !== "move" && change.action !== "split") return [];
+	const from = before.sources.get(change.source)!.modelId;
+	if (!next.models.has(from) && settings.agent.modelRouting?.overrides[from])
+		// Kept under the old id: it is listed with the exceptions and returns on undo.
+		logger.warn("The merged model's own routing rule no longer applies", {
+			from,
+			to: next.sources.get(change.source)!.modelId,
+		});
+	return change.action === "move"
+		? [{ from, scope: "connection", key: change.source }]
+		: [{ from, scope: "model", key: next.sources.get(change.source)!.modelId }];
+}
 export async function changeModelLibrary(input: unknown, actor: string, signal: AbortSignal) {
 	const request = libraryChangeSchema.safeParse(input);
 	if (!request.success) throw new ValidationError("Invalid model library change");
@@ -371,7 +458,8 @@ export async function changeModelLibrary(input: unknown, actor: string, signal: 
 			next = modified(data, request.data);
 		if (next !== data) {
 			guardRoles(data, next);
-			publishLibrary(next, request.data.action !== "undo");
+			if (request.data.action === "undo") undoModelLibrary();
+			else publishModelLibrary(next, carriedParameters(data, next, request.data), true);
 			notifyModelLibraryChange();
 		}
 		return getModelLibrary();

@@ -168,7 +168,12 @@
 		"kept": "Kept as a separate model",
 		"undo": "Undo",
 		"undone": "Change undone",
-		"stale": "The model list or your access changed. Close this dialog and try again."
+		"stale": "The model list or your access changed. Close this dialog and try again.",
+		"issue": {
+			"limit": "The model library is full, so some newly found sources were not added. Reduce the models your providers list.",
+			"unreadable": "The model library file can't be read, so grouping is off and your providers' models are listed directly. Restore model-catalog/library.json and restart.",
+			"failed": "Newly found models were not saved. Existing models are unaffected. See the server log for details."
+		}
 	},
 	"modelFlow": {
 		"sources": "Sources",
@@ -1929,6 +1934,7 @@
 	"commandModelSelectPlaceholder": "Select a model...",
 	"commandModelTemporary": "Temporary",
 	"commandModelPermanent": "Permanent",
+	"commandModelUnavailable": "Unavailable, choose a model again",
 	"codexAuthTitle": "Codex OAuth (ChatGPT Pro/Plus)",
 	"codexAuthDesc": "Sign in with your ChatGPT account to use Codex models. No API key needed.",
 	"codexProxy": "HTTPS Proxy",

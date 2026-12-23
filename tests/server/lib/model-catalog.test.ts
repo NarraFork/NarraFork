@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { ModelOverride } from "@shared/model-catalog/override";
+import { mergeOverride, type ModelOverride } from "@shared/model-catalog/override";
 import { Hono } from "hono";
 import {
 	applyModelCatalogUpdate,
@@ -654,6 +654,48 @@ describe("local model recommendations", () => {
 		setModelOverride("model", id, null);
 		expect(profile(value).contextWindow).toBe(96000);
 		expect(describeModel(value).modelContextWindow).toBe(300000);
+	});
+
+	test("parameters are imported even when the archived library is unusable", () => {
+		importModelCatalogSettings({
+			library: { version: 1, models: "broken", sources: [] },
+			overrides: { connections: { "relay:kept": { contextWindow: 4321 } } },
+		});
+		expect(getModelOverride("connection", "relay:kept")).toEqual({ contextWindow: 4321 });
+		expect(libraryInventory()).toBe(prior);
+	});
+
+	test("merged parameters resolve like the two layers they replace", async () => {
+		const value = "relay:merge-probe";
+		const baseline = captureModelBaseline(value);
+		publishLibrary({
+			models: new Map([["local-probe", { id: "local-probe", name: "Probe", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId: "local-probe", automatic: false, matchedVia: "exact", baseline }],
+			]),
+		});
+		for (const [wide, own] of [
+			[{ contextWindow: 1000, prices: { input: "1" } }, { prices: { output: "2" } }],
+			[{ defaultReasoningLevel: "max" }, { reasoningLevels: ["low", "medium"] }],
+			[{ defaultReasoningLevel: "none" }, { canDisableReasoning: false, reasoningLevels: ["low"] }],
+			[{ canDisableReasoning: false }, { reasoningLevels: ["none", "high"] }],
+			[{ reasoningLevels: ["none", "high"] }, { reasoningLevels: ["high"] }],
+		] as const) {
+			let undo = replaceModelOverridesForTests({
+				models: { "local-probe": wide },
+				connections: { [value]: own },
+			});
+			const layered = profile(value);
+			undo();
+			undo = replaceModelOverridesForTests({
+				connections: { [value]: mergeOverride(wide as ModelOverride, own as ModelOverride) },
+			});
+			const single = profile(value);
+			undo();
+			expect(single.reasoning).toEqual(layered.reasoning);
+			expect(single.contextWindow).toBe(layered.contextWindow);
+			expect(single.referencePricing).toEqual(layered.referencePricing);
+		}
 	});
 
 	test("a gateway retains its own effort restrictions offline and honors a new live declaration", () => {

@@ -7,7 +7,7 @@ import type {
 	ModelDescriptionsResponse,
 	ModelOverrideRequest,
 } from "@shared/model-catalog/schema/api";
-import type { ModelLibrary, ModelLibraryChange } from "@shared/model-library";
+import type { ModelLibrary, ModelLibraryChange, ModelLibraryIssue } from "@shared/model-library";
 import type { AutoSourcePreview } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { request, type RequestOptions } from "./client";
@@ -78,10 +78,12 @@ export const modelCatalogApi = {
 	status: () => request<CatalogStatus>(`${root}/status`),
 	/** Routing candidates and the full membership (including manual-only groups). */
 	autoModels: (options?: { signal?: AbortSignal }) =>
-		request<{ models: AutoModelInfo[]; families?: Record<string, string>; library?: ModelLibrary }>(
-			`${root}/auto`,
-			boundedOptions({ signal: options?.signal }, 8 * 1024 * 1024),
-		),
+		request<{
+			models: AutoModelInfo[];
+			families?: Record<string, string>;
+			library?: ModelLibrary;
+			libraryIssue?: ModelLibraryIssue;
+		}>(`${root}/auto`, boundedOptions({ signal: options?.signal }, 8 * 1024 * 1024)),
 	changeLibrary: (input: ModelLibraryChange) =>
 		request<ModelLibrary>(`${root}/library`, {
 			...boundedOptions(undefined, 8 * 1024 * 1024),

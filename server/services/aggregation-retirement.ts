@@ -34,6 +34,7 @@ const groupSchema = z.object({
 });
 const TRAIT_PREFIX = "custom-subagent-models:";
 export const MAX_TRAITS_LENGTH = 256 * 1024;
+export const MAX_COMMANDS_LENGTH = 256 * 1024;
 const MAX_AUDIT_BYTES = 8 * 1024 * 1024;
 
 type Change = {
@@ -237,6 +238,41 @@ export class AggregationRetirement {
 		if (result.length > MAX_TRAITS_LENGTH)
 			throw new Error(`Expanded restrictions exceed the limit at ${field}`);
 		return result;
+	}
+
+	/**
+	 * Slash commands keep a model inside JSON: the user column is the array itself, project
+	 * settings are `{ commands }`, saved by some writers as a JSON string inside the JSON column.
+	 * A value that cannot be read has no active command, so it never holds up other rows.
+	 */
+	commands(field: string, raw: string): string {
+		if (raw.length > MAX_COMMANDS_LENGTH) {
+			logger.warn("Slash commands are too large to migrate; choose their models again", { field });
+			return raw;
+		}
+		let value: any;
+		let encoded = false;
+		try {
+			value = JSON.parse(raw);
+			encoded = typeof value === "string";
+			if (encoded) value = JSON.parse(value);
+		} catch {
+			return raw;
+		}
+		const list = Array.isArray(value) ? value : value?.commands;
+		if (!Array.isArray(list)) return raw;
+		let changed = false;
+		for (const [index, command] of list.entries()) {
+			const model = command?.modelOverride?.model;
+			if (typeof model !== "string" || !model) continue;
+			const next = this.choice(`${field}.${index}.modelOverride`, model);
+			if (next === model) continue;
+			command.modelOverride.model = next;
+			changed = true;
+		}
+		if (!changed) return raw;
+		const result = JSON.stringify(value);
+		return encoded ? JSON.stringify(result) : result;
 	}
 
 	/** Write before mutation. The report describes planned CAS changes, not unverified successes. */

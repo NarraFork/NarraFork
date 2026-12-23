@@ -208,6 +208,10 @@ describe("ModelRouting authority", () => {
 			{ bot: true },
 			{ scheduledTaskId: "timer" },
 			{ parentNarratorId: "parent" },
+			// An agent wake or an IM message runs as the same user, and unknown provenance too.
+			{ getPersonalInputUserId: () => undefined },
+			{ getPersonalInputUserId: undefined },
+			{ getPersonalInputUserId: () => "someone-else" },
 		]) {
 			let actor: string | undefined;
 			await executeTool(
@@ -224,6 +228,7 @@ describe("ModelRouting authority", () => {
 					cwd: ctx.cwd,
 					provider: "routeA",
 					model: modelId,
+					getPersonalInputUserId: () => userId,
 					...changes,
 					permissionHandler: async (_name, _input, _use, options) => {
 						actor = options?.modelRoutingActorId;

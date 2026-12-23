@@ -1207,6 +1207,7 @@
 	"autoReasonPrevious": "Expected to use {{provider}} again",
 	"autoSourceCredential": "Expected credential: {{label}}",
 	"autoSourceResetsIn": "Available again in {{time}}",
+	"autoSourceInputLimited": "Limited input types",
 	"autoSourceLastUsed": "Last used",
 	"autoReasonNoneAvailable": "No available sources",
 	"modelQuickCommon": "Edit shared parameters",

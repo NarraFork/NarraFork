@@ -210,8 +210,9 @@ export interface ActiveNarrator {
 	_substatus: Set<string>;
 	/** One-shot reset for reusable upstream provider sessions before the next request. */
 	_resetUpstreamSessionOnNextRequest?: boolean;
-	/** Last real main request (or a persisted reply on activation), never a provisional pick. */
-	_lastRequestProvider?: string;
+	/** Binding (`provider:model`) an `auto:` route stays on: the last real main request, a
+	 * persisted reply on activation, or the target of a forced switch. Never a provisional pick. */
+	_lastRequestBinding?: string;
 	/** Decision paired with `model`. Not an observation until the adapter starts. */
 	_autoRoute?: RoutingDecision;
 	/** An attempt has started or history changed: route again at the next request boundary. */
@@ -254,6 +255,14 @@ export interface ActiveNarrator {
 	 * read when it ends: the run then counts as a person's.
 	 */
 	_runPersonActed?: boolean;
+	/**
+	 * The signed-in user whose own app input (a message they sent, Continue, Retry, an edit, an
+	 * answered question) is the latest input of the current run; the only person whose ModelRouting
+	 * pre-authorization the run may use. Set when a run starts and by each input it takes up; any
+	 * other queued input (an agent message, a notice, an IM message) clears it. Unset is unknown:
+	 * the ordinary approval applies. Never the execution principal (`_currentUserId`).
+	 */
+	_personalInputUserId?: string;
 	_continuationSuppressed?: boolean;
 	/** Whether the current pass is a normal task continuation or a blocked-task recovery turn. */
 	_continuationTurn?: "task" | "blocked";
@@ -523,7 +532,7 @@ export function prepareRuntimeModelObservation(active: ActiveNarrator) {
 		const prefix = `${actual.provider}:`;
 		const bare = actual.model.startsWith(prefix) ? actual.model.slice(prefix.length) : actual.model;
 		if (provider !== actual.provider || (model !== actual.model && model !== prefix + bare)) return;
-		active._lastRequestProvider = actual.provider;
+		active._lastRequestBinding = model;
 		active._autoReselectOnNextTurn = true;
 		recordNarratorRuntimeModel(
 			narratorId,
@@ -587,7 +596,7 @@ export function resetActiveUpstreamSession(
 	clearNarratorRuntimeModel(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) return false;
-	active._lastRequestProvider = undefined;
+	active._lastRequestBinding = undefined;
 	active._autoReselectOnNextTurn = true;
 	active._requestModelEpoch = (active._requestModelEpoch ?? 0) + 1;
 	active._resetUpstreamSessionOnNextRequest = true;

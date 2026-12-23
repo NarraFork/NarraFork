@@ -26,8 +26,7 @@ export function isAggregationValue(value: string): boolean {
 
 function validBinding(value: unknown): value is string {
 	if (typeof value !== "string" || value.length > 1024 || value.trim() !== value) return false;
-	const selection = parseModelSelection(value);
-	return selection?.kind === "pin" && !/\s/.test(selection.provider) && !/[\r\n\0]/.test(value);
+	return parseModelSelection(value)?.kind === "pin";
 }
 
 /**

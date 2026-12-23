@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { type AutoRouteSignals, decideAutoRoute, orderAutoCandidates } from "./auto-route-strategy";
+import {
+	AUTO_SWITCH_WAIT_THRESHOLD_MS,
+	type AutoRouteSignals,
+	decideAutoRoute,
+	orderAutoCandidates,
+} from "./auto-route-strategy";
 
 const c = (
 	value: string,
@@ -78,6 +83,47 @@ describe("shared routing decisions", () => {
 			),
 		).toEqual({ value: a.value, reason: "unavailable" });
 		expect(decideAutoRoute([], order)).toEqual({ value: null, reason: "unavailable" });
+	});
+	test("affinity is to the full binding, then to its provider when that binding is gone", () => {
+		const kiro = { ...a, provider: "gw", value: "gw:kiro:m" };
+		const other = { ...kiro, value: "gw:anthropic:m", referencePrice: 9 };
+		const sources = [kiro, other, { ...b, subscription: false }];
+		expect(decideAutoRoute(sources, undefined, other.value)).toEqual({
+			value: other.value,
+			reason: "sticky",
+		});
+		expect(decideAutoRoute(sources, undefined, "gw:retired:m")).toEqual({
+			value: kiro.value,
+			reason: "price",
+		});
+		// Nothing can serve: the exact binding is retained, not the first of its provider.
+		const down = sources.map((source) => ({ ...source, available: false }));
+		expect(decideAutoRoute(down, undefined, other.value)).toEqual({
+			value: other.value,
+			reason: "unavailable",
+		});
+	});
+	test("a source about to recover is kept only by the session using it, and only for a short wait", () => {
+		const now = 1_000_000;
+		const resting = {
+			...a,
+			available: false,
+			recoversAt: now + AUTO_SWITCH_WAIT_THRESHOLD_MS,
+		};
+		const decide = (rule: typeof order | undefined, sticky?: string, at = now) =>
+			decideAutoRoute([resting, b], rule, sticky, at).value;
+		expect(decide(undefined, a.value)).toBe(a.value);
+		expect(decide(undefined, a.value, now - 1)).toBe(b.value);
+		expect(decide(undefined)).toBe(b.value);
+		// A rule that prefers another source anyway is not overridden by the wait.
+		expect(decide(order, a.value)).toBe(b.value);
+	});
+	test("without a full-input source a limited one is picked before an offline one", () => {
+		const offline = { ...a, available: false };
+		const limited = { ...b, inputLimited: true };
+		expect(decideAutoRoute([offline, limited]).value).toBe(limited.value);
+		// A session in use still keeps its own source and cache.
+		expect(decideAutoRoute([offline, limited], undefined, offline.value).value).toBe(offline.value);
 	});
 	test("only the tiebreaker that actually selected the winner is reported", () => {
 		expect(decideAutoRoute([a])).toEqual({ value: a.value, reason: "only" });

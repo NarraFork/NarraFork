@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { formatModelSelection, type ModelSelection, parseModelSelection } from "./model-selection";
+import {
+	formatModelSelection,
+	MODEL_BINDING_PATTERN,
+	type ModelSelection,
+	parseModelSelection,
+} from "./model-selection";
 
 describe("model selection wire boundary", () => {
 	const cases: Array<[string, ModelSelection]> = [
@@ -9,6 +14,8 @@ describe("model selection wire boundary", () => {
 		["auto:local:abc", { kind: "auto", modelId: "local:abc" }],
 		["gateway:kiro:opus:2", { kind: "pin", provider: "gateway", model: "kiro:opus:2" }],
 		["legacy-id", { kind: "legacy", model: "legacy-id" }],
+		["My Relay:gpt-5", { kind: "pin", provider: "My Relay", model: "gpt-5" }],
+		["团队 / api-v2:gpt-5", { kind: "pin", provider: "团队 / api-v2", model: "gpt-5" }],
 	];
 	for (const [raw, selection] of cases) {
 		test(`round-trips ${raw}`, () => {
@@ -35,7 +42,10 @@ describe("model selection wire boundary", () => {
 			" ",
 			":bad",
 			"service:",
-			"bad prefix:model",
+			"bad prefix :model",
+			"bad\tprefix:model",
+			"bad\nprefix:model",
+			"bad\u2028prefix:model",
 			"service: __agg__:id",
 			"service:bad\nname",
 			"auto: ",
@@ -49,5 +59,12 @@ describe("model selection wire boundary", () => {
 		]) {
 			expect(parseModelSelection(raw)).toBeNull();
 		}
+	});
+
+	test("a stored binding may have spaces inside its prefix, never around it", () => {
+		for (const value of ["My Relay:gpt-5", "团队 / api-v2:gpt-5", "gw:kiro:opus 5"])
+			expect(MODEL_BINDING_PATTERN.test(value)).toBe(true);
+		for (const value of [":gpt-5", " My Relay:gpt-5", "My Relay :gpt-5", "a\tb:m", "a:m\n", "a:"])
+			expect(MODEL_BINDING_PATTERN.test(value)).toBe(false);
 	});
 });

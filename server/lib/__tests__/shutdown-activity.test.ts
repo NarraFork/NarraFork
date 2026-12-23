@@ -148,7 +148,6 @@ describe("main shutdown wiring without booting the server", () => {
 			);
 			const cleanup = mock(async () => {});
 			const rebuild = mock(async () => {});
-			const migrate = mock(async () => {});
 			const retention = mock(() => {});
 			const blobsBackfill = mock(() => {});
 			const planCompaction = mock(() => {});
@@ -157,7 +156,6 @@ describe("main shutdown wiring without booting the server", () => {
 				"startTeamDatabaseMaintenance",
 				"retireLegacyChapterResources",
 				"scheduleProjectIndexRebuild",
-				"migrateAggregationsOnStartup",
 				"logger",
 				"narratorRecovery",
 				"httpLifecycle",
@@ -170,7 +168,6 @@ describe("main shutdown wiring without booting the server", () => {
 				() => {},
 				cleanup,
 				rebuild,
-				migrate,
 				{ warn() {} },
 				Promise.resolve(),
 				{ accepting: true },
@@ -194,10 +191,26 @@ describe("main shutdown wiring without booting the server", () => {
 			});
 			await startup.start();
 			startup.stop();
-			for (const operation of [cleanup, rebuild, migrate, retention, blobsBackfill, planCompaction])
+			for (const operation of [cleanup, rebuild, retention, blobsBackfill, planCompaction])
 				expect(operation).toHaveBeenCalledTimes(backend === "sqlite" && admitted ? 1 : 0);
 		},
 	);
+	test("retired model choices are migrated on both backends before anything can read them", () => {
+		// Column 0: awaited at the top level, not inside a branch or the SQLite-only maintenance.
+		const migrated = main.indexOf("\nawait migrateAggregationsOnStartup(");
+		expect(migrated).toBeGreaterThan(main.indexOf("\nif (postgresRuntime) setMigrationPgHandle("));
+		expect(migrated).toBeGreaterThan(main.indexOf("await migrateReservedAutoPrefixOnStartup()"));
+		expect(main.indexOf("migrateAggregationsOnStartup(", migrated + 40)).toBe(-1);
+		for (const reader of [
+			"= startModelLibrary();",
+			"composePostgresStores(postgresRuntime);",
+			"async function initializeDatabaseStartup(",
+			"Bun.serve(",
+		]) {
+			const at = main.indexOf(reader, main.indexOf("beginRecoveryDiscovery();"));
+			expect(at, reader).toBeGreaterThan(migrated);
+		}
+	});
 	test("shutdown cancels reader startup before stopping its producers", () => {
 		const stop = main.indexOf(
 			"databaseStartup.stop();",

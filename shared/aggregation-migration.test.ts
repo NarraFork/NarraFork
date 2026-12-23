@@ -12,11 +12,14 @@ const aggregations = new Map<string, AggregationForMigration>([
 	["single", { id: "single", models: ["relay:private-x"] }],
 	["bad", { id: "bad", models: ["a:claude-opus-4-6", ""] }],
 	["empty", { id: "empty", models: [] }],
+	["spaced", { id: "spaced", models: ["My Relay:gpt-5", "团队 / api-v2:gpt-5"] }],
 ]);
 const identities: Record<string, string> = {
 	"a:claude-opus-4-6": "claude-opus-4-6",
 	"b:claude-opus-4.6": "claude-opus-4-6",
 	"b:gpt-5.5": "gpt-5.5",
+	"My Relay:gpt-5": "gpt-5",
+	"团队 / api-v2:gpt-5": "gpt-5",
 };
 const migrate = (value: string) =>
 	migrateAggregationValue(value, aggregations, (member) => ({ strongModelId: identities[member] }));
@@ -35,10 +38,15 @@ describe("aggregation migration", () => {
 			value: "nug:anthropic:claude",
 		});
 		expect(migrate("__agg__:single")).toEqual({ kind: "pinned", value: "relay:private-x" });
+		expect(migrate("__agg__:gone:My Relay:gpt-5")).toEqual({
+			kind: "pinned",
+			value: "My Relay:gpt-5",
+		});
 	});
 
 	test("only members strongly identified as one model become auto", () => {
 		expect(migrate("__agg__:same")).toEqual({ kind: "auto", value: "auto:claude-opus-4-6" });
+		expect(migrate("__agg__:spaced")).toEqual({ kind: "auto", value: "auto:gpt-5" });
 		for (const [id, reason] of Object.entries({
 			mixed: "mixed",
 			outside: "unknown",

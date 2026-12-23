@@ -1,15 +1,13 @@
+import { MODEL_BINDING_PATTERN } from "@shared/model-selection";
 import { z } from "zod";
+
 const id = z
 	.string()
 	.trim()
 	.min(1)
 	.max(256)
 	.refine((s) => !s.includes(":") && !Object.hasOwn(Object.prototype, s));
-const source = z
-	.string()
-	.min(3)
-	.max(1024)
-	.regex(/^[^:\s\p{Cc}]+:[^\p{Cc}]+$/u);
+const source = z.string().min(3).max(1024).regex(MODEL_BINDING_PATTERN);
 const name = z
 	.string()
 	.trim()

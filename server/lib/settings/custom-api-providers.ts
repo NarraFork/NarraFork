@@ -433,8 +433,10 @@ function rewriteModelReferenceArray(values: string[], prefixMap: Map<string, str
 }
 
 /**
- * Atomically migrate every persisted agent-level model reference when a provider's
- * user-facing prefix changes while its stable provider id remains the same.
+ * Migrate every agent-level model reference in this settings document when a provider's
+ * user-facing prefix changes while its stable provider id remains the same. The model library
+ * and per-source overrides live in their own files: they are only checked for collisions here
+ * and move together with the save (`commitProviderPrefixMigration`).
  */
 export function migrateProviderPrefixReferences(
 	settings: NarraForkSettings,
@@ -445,11 +447,10 @@ export function migrateProviderPrefixReferences(
 	);
 	if (prefixMap.size === 0) return false;
 
-	// Provider entries' own model overrides move with the prefix. Checked on a scratch
-	// document first so a collision rejects the migration before anything is rewritten.
 	const renameConnection = (model: string) => rewriteModelReference(model, prefixMap);
+	let connectionsMove: boolean;
 	try {
-		rewriteConnectionOverrides(renameConnection, { dryRun: true });
+		connectionsMove = rewriteConnectionOverrides(renameConnection, { dryRun: true });
 	} catch (error) {
 		throw new ValidationError(
 			`Provider prefix migration would overwrite model overrides: ${
@@ -533,8 +534,7 @@ export function migrateProviderPrefixReferences(
 		}
 	}
 
-	// Migrate ordered bindings and the single undo entry together, before moving any
-	// persistent connection overrides. Two old bindings must not silently become one.
+	// Migrate ordered bindings and the single undo entry together. Two old bindings must not silently become one.
 	const routing = settings.agent.modelRouting;
 	let migratedRouting = routing;
 	if (routing) {
@@ -576,7 +576,6 @@ export function migrateProviderPrefixReferences(
 		searchChannels: settings.search?.channels,
 	});
 
-	const connectionsMoved = rewriteConnectionOverrides(renameConnection);
 	Object.assign(settings.agent, migratedProtocols);
 	if (migratedRouting !== routing) settings.agent.modelRouting = migratedRouting;
 	settings.agent.defaultModel = rewriteModelReference(settings.agent.defaultModel, prefixMap);
@@ -646,7 +645,7 @@ export function migrateProviderPrefixReferences(
 		searchChannels: settings.search?.channels,
 	});
 	return (
-		connectionsMoved || pendingMigrationMoved || migratedRouting !== routing || before !== after
+		connectionsMove || pendingMigrationMoved || migratedRouting !== routing || before !== after
 	);
 }
 
