@@ -84,11 +84,11 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
+verified_at: db8734e85db096befbb6223c25c7997446cc80c4
 ---
 # 子代理
 
-`Agent({ title: "…", task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。模板可选，调整能力无需重新创建会话。
+`Agent({ title: "…", task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。没选过 Git 提交身份时，提交署名跟随父会话（见 [分支与引用查询](../git/refs.md)）。模板可选，调整能力无需重新创建会话。
 
 ## 关键规则
 - 默认上限包含读写、Bash、Terminal、Browser、Agent 以及未被禁止的 MCP；父级、用户和项目的限制实时取交集。子代理不能直接提问、批准计划或切工作目录；`Watch` 不能等待别的代理。显式 `template`（兼容旧 `subagent_type`）按原预设或用户定义初始化提示词、工具和模型偏好。未指定时保留原模型池键（普通 `general`，新建或认领已有团队工作项均为 `worker`），但不以这个键限制工具。

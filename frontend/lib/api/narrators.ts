@@ -1985,6 +1985,8 @@ export const narratorsApi = {
 			selectedId: string | null;
 			/** 会话没有自己的 pick 时跟随的侧栏文件夹身份；没有文件夹或未设置时为 null。 */
 			folderSelectedId?: string | null;
+			/** 子代理跟随的父会话身份（父会话自己的选择或其文件夹的）；不是子代理或都没设时为 null。 */
+			parentSelectedId?: string | null;
 		}>(`/narrators/${id}/git-identity`),
 	setNarratorGitIdentity: (id: string, identityId: string | null) =>
 		request<{ ok: boolean }>(`/narrators/${id}/git-identity`, {
