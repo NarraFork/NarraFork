@@ -26,7 +26,7 @@ keywords:
   - setSqlStatementObserver
   - keepNames
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: 87c5bee49ab35f30090fcbdd30346700c33a9646
 ---
 # 主线程阻塞分析
 
