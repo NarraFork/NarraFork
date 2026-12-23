@@ -2,8 +2,8 @@
  * measure-permission.ts — Height model for the two permission / interaction
  * elements (batch-2 P11), both marked "strongly dynamic" in CONTRACT.md §4:
  *
- *   1. AskUserQuestionBanner (Alert, NO folding, NO LOD) — visual parity target:
- *      AskUserQuestionBanner.tsx.
+ *   1. Standalone AskUserQuestionBanner (Alert, NO folding, NO LOD). The live
+ *      tool body uses layoutTranscriptQuestion instead, without the Alert.
  *
  *        ┌ Alert p="md"(16) border 1px radius="md" ───────────────────────────────┐
  *        │  Stack gap="md"(16)                                                    │
@@ -657,7 +657,12 @@ export function layoutTranscriptQuestion(
 		for (const opt of q.options) budget -= opt.header.length + (opt.description?.length ?? 0);
 		if (budget < 0) return;
 	}
-	const inner = Math.max(1, width - ALERT_HORIZONTAL_CHROME);
+	// The transcript already has the tool card's padding and border. Use all of its
+	// body width and only the normal gap under the header, not another Alert.
+	const inner = Math.max(1, width);
+	const top = SPACING.xs;
+	const gap = SPACING.xs;
+	const itemGap = 6;
 	const metrics = typographyMetrics();
 	const text = (value: string, font: string, lineHeight: number, offset = 0): QuestionLines => {
 		const letterSpacing =
@@ -680,20 +685,20 @@ export function layoutTranscriptQuestion(
 				3,
 			)
 		: 1;
-	let height = ALERT_VERTICAL_CHROME + (questions.length - 1) * ALERT_STACK_GAP;
+	let height = top + (questions.length - 1) * gap;
 	const context = asyncForm?.context
 		? text(asyncForm.context, metrics.font.body, metrics.line.body)
 		: undefined;
 	if (context) {
 		context.visibleLines = Math.min(context.lines.length, QUESTION_CONTEXT_LINES);
-		height += context.visibleLines * context.lineHeight + ALERT_STACK_GAP;
+		height += context.visibleLines * context.lineHeight + gap;
 	}
 	const rows = questions.map((q) => {
 		const header = text(q.header, metrics.font.bodyMedium, metrics.line.body);
 		const description = q.description
 			? text(q.description, metrics.font.body, metrics.line.body)
 			: undefined;
-		height += size(header) + (description ? QUESTION_STACK_GAP + size(description) : 0);
+		height += size(header) + (description ? itemGap + size(description) : 0);
 		const options = q.options.map((option, i) => {
 			const header = text(option.header, metrics.font.body, metrics.line.body, OPTION_INDENT);
 			const description = option.description
@@ -701,19 +706,17 @@ export function layoutTranscriptQuestion(
 				: undefined;
 			const labelHeight =
 				size(header) + (description ? OPTION_DESC_MARGIN_TOP + size(description) : 0);
-			height +=
-				(i === 0 ? QUESTION_STACK_GAP : OPTIONS_GAP) + Math.max(OPTION_CONTROL_SIZE, labelHeight);
+			height += (i === 0 ? itemGap : OPTIONS_GAP) + Math.max(OPTION_CONTROL_SIZE, labelHeight);
 			return { header, description };
 		});
-		// Async notes use a popover next to the answer; the read-only view uses
-		// the same line for the question number and type, never for an empty editor.
+		// The verified answer or the type occupies the same line as the editor.
 		const answerRows = asyncForm ? 1 : Math.max(placeholderRows, options.length ? 1 : 2);
 		const answerHeight = xsTextareaHeight(answerRows);
-		height += QUESTION_STACK_GAP + answerHeight;
+		height += itemGap + answerHeight;
 		return { header, description, options, answerRows, answerHeight, multiSelect: !!q.multiSelect };
 	});
 	const countdownHeight = data.hasCountdown ? Math.max(14, metrics.line.xs) : 0;
-	if (countdownHeight) height += ALERT_STACK_GAP + countdownHeight;
+	if (countdownHeight) height += gap + countdownHeight;
 	// Keep the common decisions together. Reflection and its settings button
 	// move as a unit, never pushing the submit button below the measured card.
 	const primaryRows = data.questionDefer && inner < 260 ? 2 : 1;
@@ -721,10 +724,13 @@ export function layoutTranscriptQuestion(
 		? 1
 		: primaryRows + (data.questionReflect && inner < (data.questionDefer ? 480 : 365) ? 1 : 0);
 	const buttonHeight = buttonRows * ASK_BUTTON_ROW_HEIGHT + (buttonRows - 1) * 8;
-	height += ALERT_STACK_GAP + buttonHeight;
+	height += gap + buttonHeight;
 	return {
 		questions: rows,
 		height,
+		top,
+		gap,
+		itemGap,
 		buttonRows,
 		buttonHeight,
 		countdownHeight,

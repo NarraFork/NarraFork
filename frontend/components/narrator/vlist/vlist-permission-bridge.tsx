@@ -23,9 +23,13 @@
  * the vlist, so the mounted component behaves exactly like the chunked path.
  */
 
+import { asyncQuestionDetailKey } from "@frontend/hooks/useAsyncQuestions";
+import { useAttentionAuth } from "@frontend/hooks/useHumanAttention";
+import { api } from "@frontend/lib/api";
 import type { AsyncQuestion } from "@frontend/types/narrator";
 import { Button, Group, Text } from "@mantine/core";
-import { type ReactNode, useContext, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type {
 	AsyncQuestionSlot,
@@ -38,9 +42,11 @@ import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuest
 import {
 	AsyncQuestionDetail,
 	AsyncQuestionSummary,
+	inlineAnswers,
 	inlineQuestionStateKey,
 } from "../question/AsyncQuestionDetail";
-import { ProjectedQuestion } from "../question/ProjectedQuestion";
+import { AnswerPreview, ProjectedQuestion } from "../question/ProjectedQuestion";
+import { matchesQuestion } from "../question/question-receipt";
 import { QuestionLayoutContext } from "../question/transcript-question-layout";
 import { questionRowId } from "../useNarratorAsyncQuestionSlots";
 import { QUESTION_CONTEXT_LINES } from "./measure/measure-permission";
@@ -55,11 +61,16 @@ import {
 	toolUseIdFromSpecKey,
 } from "./vlist-permission-match";
 import type { VListItem } from "./vlist-pipeline";
+import { answersFromMessage, type QuestionReceiptMessage } from "./vlist-question-receipts";
 import type { VListReflectionSource } from "./vlist-reflection-index";
 import type { VListToolMeta } from "./vlist-tool-meta";
 
 export { findPendingForKey, toolUseIdFromSpecKey } from "./vlist-permission-match";
 
+/** The existing loaded window, not a second copy of private answers in layout state. */
+export const QuestionMessagesContext = createContext<
+	ReadonlyMap<string, QuestionReceiptMessage> | undefined
+>(undefined);
 // Only routing fields and the confirmed outcome. Never cache a prompt, answer or grant here.
 export type ConfirmedQuestion = Pick<AsyncQuestion, "id" | "narratorId" | "toolCallId"> & {
 	visibleToolCallId?: string;
@@ -320,7 +331,20 @@ export function usePermissionSlots({
 			) {
 				map.set(
 					item.spec.key,
-					<QuestionReceipt key={confirmed.id} question={{ ...confirmed, toolUseId: id }} compact />,
+					<QuestionReceipt
+						key={confirmed.id}
+						question={{
+							...confirmed,
+							toolUseId: id,
+							answerMessageId:
+								matched?.question.id === confirmed.id &&
+								matched.question.toolCallId === confirmed.toolCallId &&
+								matched.question.status === confirmed.status
+									? matched.question.answerMessageId
+									: undefined,
+						}}
+						compact
+					/>,
 				);
 				continue;
 			}
@@ -413,19 +437,109 @@ function QuestionLookupFailure({ retry, compact }: { retry: () => void; compact?
 	);
 }
 
+type ReceiptIdentity = Pick<
+	AsyncQuestion,
+	"id" | "narratorId" | "toolCallId" | "toolUseId" | "status"
+> & { answerMessageId?: string | null };
+
+/** Only mounted, answered cards without a matching message need a private read.
+ * Keep the auth and invalidation prefix, but never write a preview into the editor cache. */
+function useReceiptAnswers(question: ReceiptIdentity) {
+	const { userId, generation } = useAttentionAuth();
+	const layout = useContext(QuestionLayoutContext);
+	const messages = useContext(QuestionMessagesContext);
+	const { id, narratorId, toolCallId, toolUseId, answerMessageId } = question;
+	const enabled =
+		!!userId &&
+		question.status === "answered" &&
+		!!id &&
+		!!narratorId &&
+		!!toolCallId &&
+		!!toolUseId;
+	const snapshot =
+		enabled && answerMessageId
+			? answersFromMessage(
+					messages?.get(answerMessageId),
+					{ id, narratorId, status: question.status, answerMessageId },
+					layout,
+				)
+			: undefined;
+	const query = useQuery({
+		queryKey: [
+			...asyncQuestionDetailKey(narratorId, id, userId ?? "", generation),
+			"inline-answer",
+			toolCallId,
+			toolUseId,
+			answerMessageId,
+		],
+		queryFn: async ({ signal }) => {
+			const detail = await readReceiptDetail(narratorId, id, signal);
+			const answer = detail.question;
+			if (
+				detail.tooLarge ||
+				!answer ||
+				answer.status !== "answered" ||
+				!matchesQuestion({ narratorId, requestId: id, toolCallId, toolUseId }, answer) ||
+				(answerMessageId && answer.answerMessageId !== answerMessageId)
+			)
+				return null;
+			return answer;
+		},
+		enabled: enabled && !snapshot,
+		staleTime: (query) => (answerMessageId && query.state.data ? 30_000 : 0),
+		gcTime: 30_000,
+		retry: false,
+	});
+	if (!enabled || snapshot) return snapshot;
+	if (!query.isError && query.data) return inlineAnswers(query.data, layout);
+}
+
+// Scrolling past a run of old questions must not start a request per row at once.
+const MAX_RECEIPT_READS = 4;
+const pendingReads = new Set<() => void>();
+let activeReads = 0;
+async function readReceiptDetail(narratorId: string, id: string, signal: AbortSignal) {
+	const timeout = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+	timeout.throwIfAborted();
+	if (activeReads >= MAX_RECEIPT_READS) {
+		await new Promise<void>((resolve, reject) => {
+			const start = () => {
+				pendingReads.delete(start);
+				timeout.removeEventListener("abort", cancel);
+				resolve();
+			};
+			const cancel = () => {
+				pendingReads.delete(start);
+				reject(timeout.reason);
+			};
+			pendingReads.add(start);
+			timeout.addEventListener("abort", cancel, { once: true });
+		});
+	} else activeReads++;
+	try {
+		timeout.throwIfAborted();
+		return await api.getAsyncQuestionDetail(narratorId, id, undefined, timeout);
+	} finally {
+		const next = pendingReads.values().next().value;
+		if (next) next();
+		else activeReads--;
+	}
+}
 function QuestionReceipt({
 	question,
 	compact = false,
 }: {
-	question: Pick<AsyncQuestion, "id" | "narratorId" | "toolCallId" | "toolUseId" | "status">;
+	question: ReceiptIdentity;
 	compact?: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	const layout = useContext(QuestionLayoutContext);
 	const status = t(inlineQuestionStateKey(question));
+	const answers = useReceiptAnswers(question);
+	const preview = !layout?.async && answers?.filter(Boolean).join(" · ");
 	const action = (
 		<QuestionEventAction
-			shortLabel={compact || !!layout?.async}
+			shortLabel={compact || !!layout?.async || !!preview}
 			viewingNarratorId={question.narratorId}
 			reference={{
 				narratorId: question.narratorId,
@@ -438,19 +552,21 @@ function QuestionReceipt({
 	if (layout?.async)
 		return (
 			<div data-question-receipt={question.status}>
-				<ProjectedQuestion layout={layout} status={status} action={action} />
+				<ProjectedQuestion layout={layout} status={status} answers={answers} action={action} />
 			</div>
 		);
 	return (
 		<Group data-question-receipt={question.status} gap="xs" wrap="nowrap" h="100%">
 			<Text
+				c="dimmed"
 				size="xs"
 				truncate
 				title={status}
-				style={compact ? { fontSize: 12, lineHeight: "18px", letterSpacing: 0 } : undefined}
+				style={{ fontSize: 12, lineHeight: "18px", letterSpacing: 0, flexShrink: 0 }}
 			>
 				{status}
 			</Text>
+			{preview && <AnswerPreview answer={preview} />}
 			{action}
 		</Group>
 	);

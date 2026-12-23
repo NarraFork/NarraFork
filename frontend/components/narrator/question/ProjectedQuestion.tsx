@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Popover, Stack, Text } from "@mantine/core";
+import { Button, Group, Popover, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -42,6 +42,37 @@ export function QuestionText({ layout }: { layout: QuestionLines }) {
 	);
 }
 
+/** Preserve the entire selectable answer, but never grow a committed row. */
+export function AnswerPreview({
+	answer,
+	typography,
+}: {
+	answer: string;
+	typography?: QuestionLines;
+}) {
+	return (
+		<Text
+			data-question-answer=""
+			truncate
+			title={answer}
+			c="var(--mantine-color-text)"
+			style={{
+				minWidth: 0,
+				flex: 1,
+				...(typography
+					? {
+							font: typography.font,
+							lineHeight: `${typography.lineHeight}px`,
+							letterSpacing: typography.letterSpacing,
+						}
+					: { fontSize: 14, lineHeight: "18px", letterSpacing: 0 }),
+				userSelect: "text",
+			}}
+		>
+			{answer}
+		</Text>
+	);
+}
 /** The full explanation and any retained draft remain readable on touch and keyboard. */
 export function QuestionNotice({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -69,10 +100,11 @@ export function QuestionNotice({ label, children }: { label: string; children: R
 }
 /** Only the original message is readable before the private lookup succeeds.
  * Keep its prompts visible while the editor is loading, absent or no longer writable.
- * The input line becomes the question type, the action line becomes the status. */
+ * A verified answer replaces the question type, never the rest of the prompt. */
 export function ProjectedQuestion({
 	layout,
 	status,
+	answers,
 	action,
 	retry,
 	error,
@@ -81,6 +113,7 @@ export function ProjectedQuestion({
 }: {
 	layout: TranscriptQuestionLayout;
 	status?: string;
+	answers?: readonly (string | undefined)[];
 	action?: ReactNode;
 	retry?: () => void;
 	error?: string;
@@ -91,51 +124,72 @@ export function ProjectedQuestion({
 	const label = error ? t("inlineQuestion.failed") : (status ?? t("inlineQuestion.title"));
 	return (
 		<QuestionLayoutContext.Provider value={undefined}>
-			<Stack gap={16} data-question-projection="">
+			<Stack
+				gap={layout.gap}
+				pt={nested && layout.async ? undefined : layout.top}
+				role="group"
+				data-question-projection=""
+			>
 				{!nested && layout.context && <QuestionText layout={layout.context} />}
-				<Alert color={error ? "red" : "gray"} radius="md" role="group">
-					<Stack gap={16}>
-						{layout.questions.map((q, i) => (
-							<Stack key={i} gap={10}>
-								<QuestionText layout={q.header} />
-								{q.description && <QuestionText layout={q.description} />}
-								{q.options.length > 0 && (
-									<Stack gap={4} role="list">
-										{q.options.map((option, j) => (
-											<div
-												key={j}
-												role="listitem"
-												style={{ paddingInlineStart: 32, position: "relative", minHeight: 20 }}
-											>
-												<span
-													aria-hidden
-													style={{
-														position: "absolute",
-														insetInlineStart: 4,
-														lineHeight: `${option.header.lineHeight}px`,
-														color: "var(--mantine-color-dimmed)",
-														fontSize: 12,
-													}}
-												>
-													{j + 1}.
-												</span>
-												<QuestionText layout={option.header} />
-												{option.description && (
-													<div style={{ marginTop: 5 }}>
-														<QuestionText layout={option.description} />
-													</div>
-												)}
+				{layout.questions.map((q, i) => (
+					<Stack key={i} gap={layout.itemGap}>
+						<QuestionText layout={q.header} />
+						{q.description && <QuestionText layout={q.description} />}
+						{q.options.length > 0 && (
+							<Stack gap={4} role="list">
+								{q.options.map((option, j) => (
+									<div
+										key={j}
+										role="listitem"
+										style={{ paddingInlineStart: 32, position: "relative", minHeight: 20 }}
+									>
+										<span
+											aria-hidden
+											style={{
+												position: "absolute",
+												insetInlineStart: 4,
+												lineHeight: `${option.header.lineHeight}px`,
+												color: "var(--mantine-color-dimmed)",
+												fontSize: 12,
+											}}
+										>
+											{j + 1}.
+										</span>
+										<QuestionText layout={option.header} />
+										{option.description && (
+											<div style={{ marginTop: 5, color: "var(--mantine-color-dimmed)" }}>
+												<QuestionText layout={option.description} />
 											</div>
-										))}
-									</Stack>
-								)}
-								<Group
-									h={q.answerHeight}
-									gap={6}
-									wrap="nowrap"
-									c="dimmed"
-									style={{ fontSize: 12, lineHeight: "16px", letterSpacing: 0 }}
-								>
+										)}
+									</div>
+								))}
+							</Stack>
+						)}
+						<Group
+							h={q.answerHeight}
+							gap={6}
+							wrap="nowrap"
+							c="dimmed"
+							style={{ fontSize: 12, lineHeight: "16px", letterSpacing: 0 }}
+						>
+							{answers?.[i] ? (
+								<>
+									<Text
+										component="span"
+										size="xs"
+										style={{
+											fontSize: 12,
+											lineHeight: "16px",
+											flexShrink: 0,
+											letterSpacing: 0,
+										}}
+									>
+										{t("askAnswerPrefix")}
+									</Text>
+									<AnswerPreview answer={answers[i]} typography={q.header} />
+								</>
+							) : (
+								<>
 									{layout.questions.length > 1 && (
 										<span>
 											{t("compactQuestion.progress", {
@@ -154,53 +208,54 @@ export function ProjectedQuestion({
 													: "inlineQuestion.single",
 										)}
 									</span>
-								</Group>
-							</Stack>
-						))}
-						{layout.countdownHeight > 0 && (
-							<Text size="xs" truncate style={{ lineHeight: `${layout.countdownHeight}px` }}>
-								{t("questionReflectionCancelled")}
+								</>
+							)}
+						</Group>
+					</Stack>
+				))}
+				{layout.countdownHeight > 0 && (
+					<Text size="xs" truncate style={{ lineHeight: `${layout.countdownHeight}px` }}>
+						{t("questionReflectionCancelled")}
+					</Text>
+				)}
+				{footer ?? (
+					<Group
+						h={layout.buttonHeight}
+						gap={8}
+						wrap="nowrap"
+						justify="space-between"
+						role={error ? "alert" : "status"}
+					>
+						{error ? (
+							<QuestionNotice label={label}>{error}</QuestionNotice>
+						) : (
+							<Text
+								truncate
+								c="dimmed"
+								size="xs"
+								title={label}
+								style={{ minWidth: 0, fontSize: 12, lineHeight: "18px", letterSpacing: 0 }}
+							>
+								{label}
 							</Text>
 						)}
-						{footer ?? (
-							<Group
-								h={layout.buttonHeight}
-								gap={8}
-								wrap="nowrap"
-								justify="space-between"
-								role={error ? "alert" : "status"}
+						{retry ? (
+							<Button
+								size="xs"
+								variant="subtle"
+								onClick={retry}
+								title={t("humanAttentionRetry")}
+								px={6}
+								style={{ flexShrink: 0, fontSize: 12 }}
+								styles={{ label: { letterSpacing: 0 } }}
 							>
-								{error ? (
-									<QuestionNotice label={label}>{error}</QuestionNotice>
-								) : (
-									<Text
-										truncate
-										size="xs"
-										title={label}
-										style={{ minWidth: 0, fontSize: 12, lineHeight: "18px", letterSpacing: 0 }}
-									>
-										{label}
-									</Text>
-								)}
-								{retry ? (
-									<Button
-										size="xs"
-										variant="subtle"
-										onClick={retry}
-										title={t("humanAttentionRetry")}
-										px={6}
-										style={{ flexShrink: 0, fontSize: 12 }}
-										styles={{ label: { letterSpacing: 0 } }}
-									>
-										{t("common:retry")}
-									</Button>
-								) : (
-									action
-								)}
-							</Group>
+								{t("common:retry")}
+							</Button>
+						) : (
+							action
 						)}
-					</Stack>
-				</Alert>
+					</Group>
+				)}
 			</Stack>
 		</QuestionLayoutContext.Provider>
 	);

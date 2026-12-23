@@ -317,6 +317,7 @@ import { useOutlineAskSlots } from "./vlist-outline-ask-bridge";
 import {
 	type ConfirmedQuestion,
 	mountedQuestionHosts,
+	QuestionMessagesContext,
 	toolUseIdFromSpecKey,
 	usePermissionSlots,
 	useTracePermissionSlots,
@@ -6114,9 +6115,13 @@ export const PretextExactMessageList = memo(
 									<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
 										<HistoryDetailContext.Provider value={historyDetail.open}>
 											<GenUiRequestLayoutContext value={reportGenUiRequest}>
-												<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-													{windowRowElements}
-												</VListInteractionAdmissionContext.Provider>
+												<QuestionMessagesContext
+													value={questionsEnabled ? messagesById : undefined}
+												>
+													<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
+														{windowRowElements}
+													</VListInteractionAdmissionContext.Provider>
+												</QuestionMessagesContext>
 											</GenUiRequestLayoutContext>
 										</HistoryDetailContext.Provider>
 									</MermaidViewMemoryContext.Provider>

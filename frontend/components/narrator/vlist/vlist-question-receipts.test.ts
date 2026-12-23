@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { type QuestionReceiptMessage, settledQuestionRows } from "./vlist-question-receipts";
+import {
+	answersFromMessage,
+	type QuestionReceiptMessage,
+	settledQuestionRows,
+} from "./vlist-question-receipts";
 
 const call = (
 	id: string,
@@ -70,4 +74,43 @@ test("an answer outranks a later withdrawal, and a refused or running withdrawal
 test("a row inherited from another session keeps its replay", () => {
 	const inherited = (message: QuestionReceiptMessage) => ({ ...message, narratorId: "origin" });
 	expect(rows(inherited(asked("a")), inherited(decided("a", "answered")))).toEqual({});
+});
+
+test("only an exact, visible, same-session answer event can supply the original card", () => {
+	const question = { id: "q", narratorId: "n1", answerMessageId: "a", status: "answered" as const };
+	const body = {
+		kind: "asyncQuestionAnswers",
+		questionId: "q",
+		answerMessageId: "a",
+		outcome: "answered",
+		items: [
+			{ header: "Why?", answer: "好了" },
+			{ header: "Other?", answer: "missing", answerProvided: false },
+		],
+	};
+	const event = (overrides: Record<string, unknown> = {}) =>
+		({
+			id: "a",
+			narratorId: "n1",
+			role: "user",
+			blocks: [{ elements: [{ type: "text", body: { ...body, ...overrides } }] }],
+		}) as unknown as QuestionReceiptMessage;
+	expect(answersFromMessage(event(), question)).toEqual(["好了", undefined]);
+	for (const patch of [
+		{ questionId: "other" },
+		{ answerMessageId: "other" },
+		{ origin: "input_request" },
+		{ outcome: "dismissed" },
+		{ items: [null] },
+	])
+		expect(answersFromMessage(event(patch), question)).toBeUndefined();
+	for (const patch of [
+		{ id: "other" },
+		{ narratorId: "other" },
+		{ role: "assistant" },
+		{ parentMessageId: "outer" },
+		{ parentToolUseId: "other-session" },
+	])
+		expect(answersFromMessage({ ...event(), ...patch }, question)).toBeUndefined();
+	expect(answersFromMessage(event(), { ...question, status: "dismissed" })).toBeUndefined();
 });

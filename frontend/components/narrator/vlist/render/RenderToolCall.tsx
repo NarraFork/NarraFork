@@ -2680,13 +2680,22 @@ export function RenderToolCall({
 			onDeny={onPermissionDeny}
 		/>
 	) : null;
+	// Keep the complete, wrapping question in the body. Folded cards and compact
+	// receipts still need their summary, as does the raw detail view.
+	const inlineQuestion =
+		effectiveOpened &&
+		(liveSlot || (measured.questionLayout?.async && detail?.disclosureTop === undefined))
+			? measured.questionLayout
+			: undefined;
 	const header = (
 		<ToolHeaderRow
 			hideStatus={measured.contentRole === "auxiliary" && measured.sourceStatus == null}
 			queuedBehindUpstream={queuedBehindUpstream}
 			reflectionStatus={reflection?.status}
 			toolName={measured.toolName}
-			summary={measured.summary}
+			summary={
+				inlineQuestion?.questions[0].header.text === measured.summary ? "" : measured.summary
+			}
 			category={category}
 			status={status}
 			diffStats={measured.diffStats}
@@ -2741,16 +2750,18 @@ export function RenderToolCall({
 			{measured.questionFrameHeight ? (
 				<div
 					data-nf-question-frame
-					style={{ height: measured.questionFrameHeight, overflow: "auto", scrollbarWidth: "thin" }}
+					style={{
+						height: measured.questionFrameHeight,
+						overflow: "auto",
+						scrollbarWidth: "thin",
+					}}
 				>
 					<QuestionLayoutContext.Provider value={measured.questionLayout}>
 						{liveSlot ??
 							(measured.questionReceipt ? (
 								<ProjectedReceipt status={measured.questionReceipt} />
-							) : effectiveOpened &&
-							  measured.questionLayout?.async &&
-							  detail?.disclosureTop === undefined ? (
-								<ProjectedQuestion layout={measured.questionLayout} />
+							) : inlineQuestion?.async ? (
+								<ProjectedQuestion layout={inlineQuestion} />
 							) : (
 								detailBody
 							))}

@@ -13,6 +13,7 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { OutsideTranscriptTypography } from "../permission/permission-textarea-typography";
+import { resolveSavedAnswer } from "./ask-user-question-utils";
 import {
 	AskUserQuestionBanner,
 	confirmQuestionText,
@@ -24,7 +25,11 @@ import { toBannerQuestions } from "./async-question-questions";
 import { ProjectedQuestion, QuestionText } from "./ProjectedQuestion";
 import { matchesQuestion, type QuestionResult } from "./question-receipt";
 import { useQuestionState } from "./question-state";
-import { matchesQuestionLayout, QuestionLayoutContext } from "./transcript-question-layout";
+import {
+	matchesQuestionLayout,
+	QuestionLayoutContext,
+	type TranscriptQuestionLayout,
+} from "./transcript-question-layout";
 
 export type AsyncQuestionAnswerSnapshot = Extract<SideCarBody, { kind: "asyncQuestionAnswers" }>;
 
@@ -91,6 +96,24 @@ export function inlineQuestionStateKey(question: Pick<AsyncQuestion, "status" | 
 	if (question.status !== "open") return `asyncQuestionState_${question.status}`;
 	return question.awaited ? "inlineQuestion.waiting" : "asyncQuestionState_open";
 }
+/** Resolve in question order, never object insertion order. An answer to an edited
+ * prompt belongs in the full detail dialog, not below the previous wording. */
+export function inlineAnswers(question: AsyncQuestion, layout?: TranscriptQuestionLayout) {
+	if (question.status !== "answered" || !question.answers) return;
+	const questions = toBannerQuestions(question.questions);
+	if (
+		layout &&
+		((layout.context && layout.context.text !== question.context) ||
+			!matchesQuestionLayout(layout, questions))
+	)
+		return;
+	const options = {
+		answerKey: "id" as const,
+		canonicalQuestionIds: new Set(questions.map((q) => q.id)),
+		allowSingleAnswerFallback: questions.length === 1,
+	};
+	return questions.map((q) => resolveSavedAnswer(q, question.answers ?? undefined, options));
+}
 /** Durable summary stays on the originating tool; details are loaded on demand. */
 export function AsyncQuestionSummary({
 	question,
@@ -150,6 +173,7 @@ export function AsyncQuestionSummary({
 		return (
 			<ProjectedQuestion
 				layout={layout}
+				answers={inlineAnswers(question, layout)}
 				status={t(
 					changed
 						? "inlineQuestion.changed"
@@ -356,7 +380,8 @@ function AsyncQuestionLiveDetail({
 	}
 	return (
 		<Stack
-			gap={transcript?.async ? 16 : "sm"}
+			gap={transcript?.async ? transcript.gap : "sm"}
+			pt={transcript?.async ? transcript.top : undefined}
 			data-question-detail={questionId}
 			onKeyDown={isolateQuestionKeys}
 			onKeyUp={isolateQuestionKeys}

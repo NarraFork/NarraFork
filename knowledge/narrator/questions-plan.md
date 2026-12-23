@@ -44,6 +44,9 @@ anchors:
   - frontend/hooks/useAsyncQuestions.ts
   - frontend/hooks/useAsyncQuestions.test.ts
   - frontend/lib/api/narrators.ts#getGlobalQuestionPage
+  - frontend/lib/api/narrators.ts#getAsyncQuestionDetail
+  - frontend/components/narrator/question/AsyncQuestionDetail.tsx#inlineAnswers
+  - frontend/components/narrator/vlist/vlist-question-receipts.ts#answersFromMessage
   - frontend/lib/ask-in-passing-events.ts
   - server/lib/agent/question-model-input.ts
   - server/lib/agent/strip-plan-body.ts
@@ -87,7 +90,7 @@ keywords:
   - /api/narrators/:id/gen-ui/requests/:requestId
   - UI_CANVAS_REQUEST_OPEN
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 提问与计划模式
 
@@ -121,6 +124,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 正文可读但不可写时仍保留原行只读回执，分享和预览不走此私有读取。`useAsyncQuestions.ts` 对推送标明的所属会话、工具行及问题先取消旧读取再失效，首次查空也不会吞掉新建事件；重连只刷新已装载的查询。
 - 只有本页确认本人已成功回答、跳过或忽略普通异步问卷，`question-state.ts` 才通知[消息列表](../frontend/narrator-ui/message-list.md)按工具行收紧回执。若提交结果不明，`questionReceipt` 只读回查，核对问题身份、操作人和决定；回答还要比对答案与批注。后台刷新或另一窗口答完时，本页仅更新终态内容，保留原投影行高。
 - 消息原文有完整问题时，在查询、失败和远端已答期间继续展示消息自带的题干与选项，不从摘要推断可写内容。详情要同时匹配身份、写权限和展示内容才能原地作答；已展示的文本不一致时单独打开最新详情；仅在详情里才有的背景可从原文按钮查看。回答框旁的补充说明仍写入同一份 `notes` 草稿，随回答以 `annotations` 提交，不是已回答后的补充消息。
+- 已回答问卷在原题中只读回显。复用同会话对应回答消息，或用可取消的 `getAsyncQuestionDetail` 查首个详情页；只读预览按问题 ID 匹配答案，不读取草稿。详情先于批读结束时，同样检查题目与展示内容一致。摘要批读仍不查答案和批注字段。
 - `listQuestionSummariesByToolCalls` 在读 Worker 上按 `tool_call_id` 唯一索引查普通异步或延后问卷，核对同会话、同 `toolUseId` 和仍有消息引用的原始 `AskUserQuestion` 行；排除内部行和文件历史检查点。编辑分叉共用的消息会给本会话留下一份副本行：原始行在本会话已不可见时，才按副本的 `executionOriginToolCallId` 找到问题，用 `visibleToolCallId` 标明显示它的行；没有未命中的行就不做这次查询。只取状态、标识、短题头与不超过 2 KiB 的背景，摘要缺失、损坏或超过 16 KiB 不补读快照。`openCount` 只数本批，`nextCursor` 为 null。
 
 ### 会话待办栏
