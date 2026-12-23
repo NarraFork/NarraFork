@@ -2192,6 +2192,7 @@
 	"details.gitIdentityFollowDefault": "跟随默认身份（{{name}}）",
 	"details.gitIdentityFollowDefaultPlain": "跟随默认身份",
 	"details.gitIdentityFollowFolder": "跟随文件夹设置（{{name}}）",
+	"details.gitIdentityFollowParent": "跟随父会话（{{name}}）",
 	"details.gitIdentityUnconfigured": "尚未配置 Git 身份，可在「设置 → 个人资料」中添加；未配置时，提交沿用执行环境的 Git 配置。",
 	"details.gitIdentityLoadFailed": "无法加载 Git 身份，请重新打开会话详情重试。",
 	"details.relationships": "关联关系",

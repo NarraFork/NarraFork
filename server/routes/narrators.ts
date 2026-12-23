@@ -137,7 +137,6 @@ import {
 	replaceFileReferenceSnapshots,
 } from "../lib/file-reference-input";
 import { checkWriteBoundary } from "../lib/fs-write-boundary";
-import { getNarratorFolderIdForUser } from "../lib/git-identity";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
@@ -364,8 +363,9 @@ import {
 } from "../services/file-state-rebuild";
 import { assertCanvasAccess } from "../services/gen-ui/input-request";
 import {
-	getFolderGitIdentityPick,
+	getNarratorFolderGitIdentityPick,
 	getNarratorGitIdentityPick,
+	getParentGitIdentityPick,
 	listUserGitIdentities,
 	setNarratorGitIdentityPick,
 } from "../services/git-identities";
@@ -5959,16 +5959,14 @@ narratorRoutes.patch("/:id/default-device", async (c) => {
 narratorRoutes.get("/:id/git-identity", async (c) => {
 	const userId = c.get("user").sub;
 	const narratorId = c.req.param("id");
-	const [identities, selectedId, folderId] = await Promise.all([
+	// 会话自己没有 pick 时先跟它所在的侧栏文件夹，子代理再跟父会话：UI 要说清跟的是哪一条身份。
+	const [identities, selectedId, folderSelectedId, parentSelectedId] = await Promise.all([
 		listUserGitIdentities(userId),
 		getNarratorGitIdentityPick(userId, narratorId),
-		getNarratorFolderIdForUser(narratorId, userId),
+		getNarratorFolderGitIdentityPick(userId, narratorId),
+		getParentGitIdentityPick(userId, narratorId),
 	]);
-	// 会话自己没有 pick 时会跟随它所在的侧栏文件夹：UI 要说清跟的是哪一条身份。
-	const folderSelectedId = folderId
-		? await getFolderGitIdentityPick(userId, folderId).catch(() => null)
-		: null;
-	return c.json({ identities, selectedId, folderSelectedId });
+	return c.json({ identities, selectedId, folderSelectedId, parentSelectedId });
 });
 
 narratorRoutes.put("/:id/git-identity", async (c) => {

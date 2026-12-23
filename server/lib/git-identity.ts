@@ -18,10 +18,11 @@
  * A user keeps several identities (`user_git_identities`) and may pick, per
  * narrator, which one their own turns commit under
  * (`narrator_git_identity_bindings`). Resolution is: the acting user's pick for
- * that narrator → that user's default identity → nothing, which inherits the
- * host config. The pick is keyed by (user × narrator) on purpose: two people
- * driving the same narrator each keep their own pick, and neither can see or
- * overwrite the other's.
+ * that narrator → their pick for the sidebar folder it sits in → for a subagent,
+ * the same two steps on the session that launched it, up to the main session →
+ * that user's default identity → nothing, which inherits the host config. The pick
+ * is keyed by (user × narrator) on purpose: two people driving the same narrator
+ * each keep their own pick, and neither can see or overwrite the other's.
  *
  * Deliberately NOT used by `worktree-tree-snapshot.ts`: those commits are
  * NarraFork's own bookkeeping and must stay a pure function of their content,
@@ -183,6 +184,12 @@ const folderOfCacheKey = (narratorId: string, userId: string) => `folderOf:${nar
 const folderOfCache = new Map<string, { folderId: string | null; expiresAt: number }>();
 
 /**
+ * 子代理 → 启动它的会话；主会话（含 fork）是 null。只存这条关系，不存父会话选了哪个身份：
+ * 父会话的选择仍走它自己的 `pick:`/`folder:` 条目，改动时失效那一条，子代理就同时跟上。
+ */
+const launchedByCache = new Map<string, { parentId: string | null; expiresAt: number }>();
+
+/**
  * Drop one user's cached default identity and every pick they made, or the whole
  * cache when no user is named. Called whenever their identities or picks change:
  * a user who just fixed their name must not keep committing under the old one.
@@ -192,6 +199,7 @@ export function invalidateGitIdentityCache(userId?: string | null): void {
 	if (!userId) {
 		identityCache.clear();
 		folderOfCache.clear();
+		launchedByCache.clear();
 		return;
 	}
 	identityCache.delete(userCacheKey(userId));
@@ -265,25 +273,65 @@ export async function resolveGitIdentityForUser(
  * The identity a user commits under for a given narrator.
  *
  * Most specific first: the user's pick for this narrator, then the pick of the sidebar
- * folder that narrator sits in, then the user's default. A missing pick at every level —
- * or no narrator at all, which is how the user-scoped call sites resolve (manual commits,
- * project init, chapter merge/cleanup) — falls back to the default. `null` means "this
- * user configured nothing", which the callers turn into "inherit the host config".
+ * folder that narrator sits in, then — for a subagent — the same two on each session above
+ * it ({@link getGitIdentityNarratorChain}), then the user's default. A missing pick at every
+ * level — or no narrator at all, which is how the user-scoped call sites resolve (manual
+ * commits, project init, chapter merge/cleanup) — falls back to the default. `null` means
+ * "this user configured nothing", which the callers turn into "inherit the host config".
+ *
+ * Every level is read for the same `userId`: a subagent follows what this user picked on
+ * the parent session, never what someone else driving that session picked.
  */
 export async function resolveGitIdentityForTurn(
 	narratorId: string | null | undefined,
 	userId: string,
 ): Promise<GitIdentity | null> {
-	if (narratorId) {
-		const picked = await cachedNarratorPick(narratorId, userId);
+	for (const levelId of narratorId ? await getGitIdentityNarratorChain(narratorId) : []) {
+		const picked = await cachedNarratorPick(levelId, userId);
 		if (picked) return picked;
-		const folderId = await cachedNarratorFolder(narratorId, userId);
+		const folderId = await cachedNarratorFolder(levelId, userId);
 		if (folderId) {
 			const folderPick = await cachedFolderPick(folderId, userId);
 			if (folderPick) return folderPick;
 		}
 	}
 	return resolveGitIdentityForUser(userId);
+}
+
+/**
+ * The sessions whose picks apply to this narrator, nearest first, starting with itself.
+ *
+ * A subagent does its parent's work, so without a pick of its own it commits under the
+ * parent's; a nested one goes on up to the main session. Only `type = "subagent"` rows go
+ * up: a fork also records a `parentNarratorId`, but it is an independent session.
+ *
+ * Exposed for the pick UI, so what it says a subagent follows comes from the same chain.
+ */
+export async function getGitIdentityNarratorChain(narratorId: string): Promise<string[]> {
+	const chain = [narratorId];
+	let parentId = await cachedLaunchingNarrator(narratorId);
+	// A malformed parent loop must end the walk, not hang every Bash call.
+	while (parentId && !chain.includes(parentId)) {
+		chain.push(parentId);
+		parentId = await cachedLaunchingNarrator(parentId);
+	}
+	return chain;
+}
+
+async function cachedLaunchingNarrator(narratorId: string): Promise<string | null> {
+	const cached = launchedByCache.get(narratorId);
+	if (cached && cached.expiresAt > Date.now()) return cached.parentId;
+	const revision = identityCacheRevision;
+	let parentId: string | null;
+	try {
+		parentId = await fetchLaunchingNarratorId(narratorId);
+	} catch {
+		// Not cached: one failed read must not cut a subagent off its parent for the whole TTL.
+		return null;
+	}
+	if (revision === identityCacheRevision)
+		launchedByCache.set(narratorId, { parentId, expiresAt: Date.now() + IDENTITY_CACHE_TTL_MS });
+	return parentId;
 }
 
 async function cachedNarratorPick(narratorId: string, userId: string): Promise<GitIdentity | null> {
@@ -438,6 +486,20 @@ async function fetchNarratorFolderId(narratorId: string, userId: string): Promis
 	return rows[0]?.folderId ?? null;
 }
 
+/** The session that launched this subagent, or null for any other session. */
+async function fetchLaunchingNarratorId(narratorId: string): Promise<string | null> {
+	const { and, db, readQuery, eq, narrators } = await loadIdentityQueryDependencies();
+	const rows = await readQuery(
+		db
+			.select({ parentId: narrators.parentNarratorId })
+			.from(narrators)
+			.where(and(eq(narrators.id, narratorId), eq(narrators.type, "subagent")))
+			.limit(1),
+		{ executionPolicy: "worker-required", maxRows: 1 },
+	);
+	return rows[0]?.parentId ?? null;
+}
+
 /** Re-validate a stored row through the shared identifier rules. */
 function toIdentity(row: { name: string; email: string } | undefined): GitIdentity | null {
 	const name = normalizeGitIdentPart(row?.name);
@@ -458,7 +520,8 @@ export async function resolveUserGitIdentityEnv(
  * Prefers the triggering user and falls back to the narrator's owner, so a
  * background continuation still attributes its commits to the person whose
  * session it is rather than to the host machine. Whichever of the two applies,
- * their pick for this narrator beats their default identity
+ * their pick for this narrator (or, for a subagent, for the sessions above it)
+ * beats their default identity
  * ({@link resolveGitIdentityForTurn}).
  */
 export async function resolveNarratorGitIdentityEnv(input: {
