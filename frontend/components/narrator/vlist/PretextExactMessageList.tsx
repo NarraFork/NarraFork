@@ -410,8 +410,8 @@ const SEGMENT_GAP = 12;
  */
 const BOTTOM_DISTANCE_EPSILON = 1;
 const STREAMING_PLACEHOLDER_ID = "__streaming__";
-/** Newer paging on detached windows keeps its original threshold. */
-const NEWER_LOAD_TRIGGER_PX = 400;
+/** External data sources and newer paging keep the fixed edge distance. */
+const PAGE_EDGE_TRIGGER_PX = 400;
 /** Constant-height header that hosts the manual "load older" control (never resizes). */
 const OLDER_HEADER_HEIGHT = 40;
 /**
@@ -4575,28 +4575,31 @@ export const PretextExactMessageList = memo(
 			// the loaded window. Manual mode (autoLoad off) never triggers here; the user
 			// uses the header button instead. The exact rebuild anchors on the viewport
 			// top, so the prepended page grows the canvas upward with zero visible shift.
-			const maybeAutoLoadOlder = useCallback((scrollTopNow: number, atBottom: boolean) => {
-				if (suspendedRef.current) return;
-				const decision = resolveOlderHistoryAutoLoad({
-					intentAt: olderHistoryIntentAtRef.current,
-					now: Date.now(),
-					autoLoadEnabled: autoLoadEnabledRef.current,
-					hasOlder: hasPrevRef.current,
-					expanding: loadingOlderRef.current,
-					atBottom,
-					scrollTop: scrollTopNow,
-					triggerPx: viewportHeightRef.current * 2.5,
-				});
-				olderHistoryIntentAtRef.current = decision.nextIntentAt;
-				if (decision.shouldLoad) loadOlderRef.current();
-			}, []);
+			const maybeAutoLoadOlder = useCallback(
+				(scrollTopNow: number, atBottom: boolean) => {
+					if (suspendedRef.current) return;
+					const decision = resolveOlderHistoryAutoLoad({
+						intentAt: olderHistoryIntentAtRef.current,
+						now: Date.now(),
+						autoLoadEnabled: autoLoadEnabledRef.current,
+						hasOlder: hasPrevRef.current,
+						expanding: loadingOlderRef.current,
+						atBottom,
+						scrollTop: scrollTopNow,
+						triggerPx: nativeHistory ? viewportHeightRef.current * 2.5 : PAGE_EDGE_TRIGGER_PX,
+					});
+					olderHistoryIntentAtRef.current = decision.nextIntentAt;
+					if (decision.shouldLoad) loadOlderRef.current();
+				},
+				[nativeHistory],
+			);
 
 			const maybeAutoLoadNewer = useCallback(
 				(distanceFromBottom: number, scrolledDown: boolean) => {
 					if (suspendedRef.current) return;
 					if (!autoLoadEnabledRef.current || !hasNextRef.current || loadingNewerRef.current) return;
 					if (!scrolledDown) return;
-					if (distanceFromBottom <= NEWER_LOAD_TRIGGER_PX) loadNewerRef.current();
+					if (distanceFromBottom <= PAGE_EDGE_TRIGGER_PX) loadNewerRef.current();
 				},
 				[],
 			);
