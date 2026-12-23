@@ -496,6 +496,7 @@ export {
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_REVISION_CONTRACT_V8,
+	MODEL_HISTORY_REVISION_CONTRACT_V9,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
 	renderModelHistoryRevisionSqlV2,
@@ -505,4 +506,5 @@ export {
 	renderModelHistoryRevisionSqlV6,
 	renderModelHistoryRevisionSqlV7,
 	renderModelHistoryRevisionSqlV8,
+	renderModelHistoryRevisionSqlV9,
 };
