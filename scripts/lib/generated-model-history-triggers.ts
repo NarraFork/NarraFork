@@ -8,6 +8,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_REVISION_CONTRACT_V8,
+	MODEL_HISTORY_REVISION_CONTRACT_V9,
 	renderModelHistoryReinstallSql,
 	renderModelHistoryReinstallSqlV3,
 	renderModelHistoryReinstallSqlV4,
@@ -24,6 +25,7 @@ import {
 	renderModelHistoryRevisionSqlV6,
 	renderModelHistoryRevisionSqlV7,
 	renderModelHistoryRevisionSqlV8,
+	renderModelHistoryRevisionSqlV9,
 } from "../../server/services/agent-runtime/model-history-revision-sql";
 
 export type MigrationDialect = "sqlite" | "postgres";
@@ -58,7 +60,7 @@ const blockColumns = {
 const toolOutputColumns = { narrator_tool_outputs: ["tool_call_id", "output_json"] } as const;
 /** Where v8 also reads a result; v9 has none there. */
 const legacyToolOutputColumns = { narrator_tool_calls: ["output_json"] } as const;
-/** Tables the current contract's (v9, as v8) triggers are attached to or name in their bodies. */
+/** Tables the current contract's (v10, as v8 and v9) triggers are attached to or name in their bodies. */
 export const MODEL_HISTORY_TRIGGER_TABLES = [
 	"narrators",
 	"narrator_messages",
@@ -193,6 +195,7 @@ export function hasModelHistoryToolOutputOnlySchema(
 export function modelHistoryTriggerTables(contract: string): readonly string[] {
 	if (
 		contract === MODEL_HISTORY_REVISION_CONTRACT ||
+		contract === MODEL_HISTORY_REVISION_CONTRACT_V9 ||
 		contract === MODEL_HISTORY_REVISION_CONTRACT_V8
 	)
 		return MODEL_HISTORY_TRIGGER_TABLES;
@@ -214,11 +217,12 @@ export function modelHistoryTriggerTables(contract: string): readonly string[] {
 
 /**
  * The contract a schema transition installs, if any. Only the migration that introduces a
- * contract's schema carries its triggers; v2 to v9 are versioned reinstalls (each drops
+ * contract's schema carries its triggers; v2 to v10 are versioned reinstalls (each drops
  * the contracts before it). Never inferred from a process flag, never added to an
  * already-published migration. v8 has no schema transition of its own (its side table came
  * with an earlier migration that kept v7): a trigger-only migration installs it, see
- * {@link modelHistoryContractOnlyContract}. v9 comes with the drop of the legacy result column.
+ * {@link modelHistoryContractOnlyContract}. v9 comes with the drop of the legacy result column;
+ * v10 reads the same schema, so a trigger-only migration installs it too.
  */
 export function generatedModelHistoryTriggerContract(
 	before: Snapshot,
@@ -229,7 +233,7 @@ export function generatedModelHistoryTriggerContract(
 		hasModelHistoryToolOutputOnlySchema(after, dialect) &&
 		!hasModelHistoryToolOutputOnlySchema(before, dialect)
 	)
-		return MODEL_HISTORY_REVISION_CONTRACT;
+		return MODEL_HISTORY_REVISION_CONTRACT_V9;
 	if (
 		hasModelHistoryRuntimeOnlySchema(after, dialect) &&
 		!hasModelHistoryRuntimeOnlySchema(before, dialect)
@@ -289,6 +293,8 @@ export function renderModelHistoryContractSql(dialect: MigrationDialect, contrac
 		return renderModelHistoryRevisionSqlV7(dialect);
 	if (contract === MODEL_HISTORY_REVISION_CONTRACT_V8)
 		return renderModelHistoryRevisionSqlV8(dialect);
+	if (contract === MODEL_HISTORY_REVISION_CONTRACT_V9)
+		return renderModelHistoryRevisionSqlV9(dialect);
 	if (contract === MODEL_HISTORY_REVISION_CONTRACT) return renderModelHistoryRevisionSql(dialect);
 	throw new Error(`Unknown model-history contract ${contract}`);
 }
@@ -302,8 +308,8 @@ export function modelHistoryTriggerSuffix(
 
 /**
  * The contract a trigger-only migration may install between two snapshots, if any: the contract
- * whose schema is in place on both sides, v9 (the current one) or v8 (the published 0284, PG
- * 0101, whose side table came with an earlier migration). Such a migration changes no table;
+ * whose schema is in place on both sides, v10 (the current one, over v9's schema) or v8 (the
+ * published 0284, PG 0101, whose side table came with an earlier migration). Such a migration changes no table;
  * its whole SQL is {@link modelHistoryContractOnlySql}. The generators only ever write the
  * current contract's.
  */
@@ -342,12 +348,13 @@ export function modelHistoryContractInstalled(
 
 /**
  * The contract an earlier migration installs that a trigger-only migration would install again:
- * v8 (its trigger-only migration) or the current contract (installed by the legacy column drop).
+ * the current one once the legacy column drop (which installs v9) is in the journal, v8 before it.
  */
 export function modelHistoryTriggerOnlyConflict(priorSql: readonly string[]): string | undefined {
-	return [MODEL_HISTORY_REVISION_CONTRACT, MODEL_HISTORY_REVISION_CONTRACT_V8].find((contract) =>
-		modelHistoryContractInstalled(priorSql, contract),
-	);
+	const next = modelHistoryContractInstalled(priorSql, MODEL_HISTORY_REVISION_CONTRACT_V9)
+		? MODEL_HISTORY_REVISION_CONTRACT
+		: MODEL_HISTORY_REVISION_CONTRACT_V8;
+	return modelHistoryContractInstalled(priorSql, next) ? next : undefined;
 }
 
 /** The byte-exact SQL of a trigger-only migration: the contract's renderer output alone. */
@@ -358,8 +365,8 @@ export function modelHistoryContractOnlySql(dialect: MigrationDialect, contract:
 /**
  * The versioned reinstall a SQLite rebuild of a current-contract trigger table needs: the
  * previous schema already carries the installed contract's schema (an earlier migration
- * installed it) and this transition keeps it. That is v9 (tool results only in their side row)
- * once it is in place, and the frozen v8, v7, v6, v5, v4 or v3 reinstall for a database still on that
+ * installed it) and this transition keeps it. That is v10 once tool results live only in their
+ * side row (no rebuild was generated while v9 was current), and the frozen v8, v7, v6, v5, v4 or v3 reinstall for a database still on that
  * contract whose transition does not introduce the next one, so a rebuild generated before the
  * seed drop, runtime, summary or tombstone migration is still wrapped. An
  * older contract is never reinstalled: its rebuilds stay refused. A transition that installs
@@ -449,6 +456,7 @@ export function modelHistoryRendererFingerprint(dialect: MigrationDialect): stri
 		MODEL_HISTORY_REVISION_CONTRACT_V6,
 		MODEL_HISTORY_REVISION_CONTRACT_V7,
 		MODEL_HISTORY_REVISION_CONTRACT_V8,
+		MODEL_HISTORY_REVISION_CONTRACT_V9,
 		MODEL_HISTORY_REVISION_CONTRACT,
 	]
 		.map((contract) => `${contract}\n${renderModelHistoryContractSql(dialect, contract)}`)
