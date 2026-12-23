@@ -1,5 +1,7 @@
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
+import "@mantine/notifications/styles.css";
+import { Notifications } from "@mantine/notifications";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -46,6 +48,7 @@ function Fixture() {
 }
 createRoot(document.getElementById("root")!).render(
 	<MantineProvider>
+		<Notifications autoClose={12000} />
 		<I18nextProvider i18n={i18next}>
 			<QueryClientProvider client={client}>
 				<RouterContextProvider router={router}>

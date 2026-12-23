@@ -92,6 +92,11 @@ registerModelOptionsCapture("nug", (group) =>
 			const metadata = model.modelCard?.metadata ?? model.metadata?.metadata;
 			return {
 				...optionInput(group, model.id, model.name ?? model.id),
+				discovered: !!(
+					model.effortLevels ||
+					model.serviceTiers ||
+					(metadata ? Object.keys(metadata).length : (model.contextWindow ?? model.contextLength))
+				),
 				inputPrice: price("input"),
 				outputPrice: price("output"),
 				inputModalities: modelOptionInputs(

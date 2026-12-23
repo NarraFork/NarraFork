@@ -13,6 +13,7 @@ import {
 	IconCheck,
 	IconChevronRight,
 	IconColumns2,
+	IconDots,
 	IconList,
 	IconPin,
 	IconSearch,
@@ -21,14 +22,11 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next";
 import {
 	AUTO_MODEL_VALUE_PREFIX,
-	buildAggModelValue,
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_PARENT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	isAutoModelOptionValue,
-	type ModelAggregation,
 	type ModelOption,
-	parseAggModelValue,
 } from "../../../lib/constants";
 import { previewModelSource } from "../../../lib/model-routing";
 import { modelInheritanceLabel } from "./model-inheritance-label";
@@ -56,7 +54,7 @@ import classes from "./ModelMenuItems.module.css";
 
 interface ModelMenuItemsProps extends ModelMenuActions {
 	allModels: ModelOption[];
-	aggregations?: ModelAggregation[];
+	aliases?: ReadonlyMap<string, string>;
 	opened?: boolean;
 	currentModel: string | null | undefined;
 	totalCostUsd: number | null | undefined;
@@ -101,7 +99,7 @@ function providerGroups(models: ModelOption[]) {
 
 export function ModelMenuItems({
 	allModels,
-	aggregations = [],
+	aliases,
 	opened = true,
 	currentModel,
 	totalCostUsd,
@@ -114,9 +112,8 @@ export function ModelMenuItems({
 	...actions
 }: ModelMenuItemsProps) {
 	const { t } = useTranslation("narrator");
-	const { t: ts } = useTranslation("settings");
 	const menu = useMenuContext();
-	const selection = modelMenuSelection(currentModel, aggregations);
+	const selection = modelMenuSelection(currentModel, aliases);
 	const root = useRef<HTMLDivElement>(null);
 	const panel = useRef<HTMLDivElement>(null);
 	const [filter, setFilter] = useState("");
@@ -125,11 +122,13 @@ export function ModelMenuItems({
 	const [page, setPage] = useState<string | null>();
 	const [editing, edit] = useState(false);
 	const [quick, setQuick] = useState<{ model: ModelOption; origin: HTMLElement; role?: string }>();
-	const { defaultModelValue, observedModel } = actions;
+	const { observedModel } = actions;
+	const defaultModelValue =
+		actions.defaultModelValue && modelMenuSelection(actions.defaultModelValue, aliases);
 	const summaryModelValue =
 		!actions.summaryModelValue || actions.summaryModelValue === FOLLOW_DEFAULT_MODEL
 			? defaultModelValue
-			: actions.summaryModelValue;
+			: modelMenuSelection(actions.summaryModelValue, aliases);
 	const stickyProvider = modelProviderPrefix(observedModel) ?? undefined;
 	const byValue = useMemo(() => modelMenuOptions(allModels), [allModels]);
 	const models = useMemo(() => [...byValue.values()], [byValue]);
@@ -144,7 +143,6 @@ export function ModelMenuItems({
 			__default__: t("modelGroupDefault"),
 			__summary__: t("modelGroupSummary"),
 			__auto__: t("modelGroupAuto"),
-			__agg__: t("modelGroupAggregations"),
 		};
 		// Display names are not unique: keep exact prefixes visible for ambiguous labels.
 		const owners = new Map<string, string>();
@@ -188,11 +186,21 @@ export function ModelMenuItems({
 	const followed = currentModel === FOLLOW_PARENT_MODEL;
 	const follow = followed ? modelInheritanceLabel(inheritance, t) : null;
 	const followPrefix = modelProviderPrefix(follow?.model);
-	const followLabel = follow && (byValue.get(follow.model)?.label ?? follow.model);
+	const followLabel =
+		follow && (byValue.get(modelMenuSelection(follow.model, aliases))?.label ?? follow.model);
 	const showParent = !providers && !filter.trim() && (followed || canFollowParent);
 	const providerModels = providers && page ? visible.find(([key]) => key === page)?.[1] : undefined;
-	const source = !providers && page ? byValue.get(page) : undefined;
-	const browse = source?.autoSources || providerModels ? (page ?? undefined) : undefined;
+	const source = useMemo(() => {
+		if (providers || !page) return;
+		for (const [, rows] of entries) {
+			const match = rows.find((row) => row.value === page);
+			if (match) return match;
+		}
+	}, [providers, page, entries]);
+	const browse =
+		source?.autoSources || source?.manualSources || providerModels
+			? (page ?? undefined)
+			: undefined;
 	const wide = useModelMenuPlacement(root, panel, opened, browse, providers);
 	const nav = useModelMenuNavigation({
 		opened,
@@ -221,9 +229,9 @@ export function ModelMenuItems({
 	useLayoutEffect(() => {
 		if (!opened || !providers || page !== undefined || !visible.length) return;
 		const saved = visible.find(([key]) => key === last);
-		const current = visible.find(([key]) => key === modelProviderPrefix(selection.value));
+		const current = visible.find(([key]) => key === modelProviderPrefix(selection));
 		if (saved || wide) setPage((saved ?? current ?? visible[0])[0]);
-	}, [opened, providers, page, visible, wide, last, selection.value]);
+	}, [opened, providers, page, visible, wide, last, selection]);
 
 	function remember(next: Preference) {
 		setPreference(next);
@@ -306,7 +314,7 @@ export function ModelMenuItems({
 		return channel && channel !== provider ? `${provider} · ${channel}` : provider;
 	}
 	function itemLabel(model: ModelOption) {
-		const prefix = model.channel && `${model.channel} · `;
+		const prefix = !model.libraryId && model.channel && `${model.channel} · `;
 		return prefix && model.label.startsWith(prefix)
 			? model.label.slice(prefix.length)
 			: model.label;
@@ -326,81 +334,55 @@ export function ModelMenuItems({
 					})
 				: undefined;
 		const pinned =
-			autoSources &&
-			(autoSources.some((s) => s.value === selection.value) ||
-				model.manualSources?.includes(selection.value))
-				? byValue.get(selection.value)
+			autoSources?.some((s) => s.value === selection) || model.manualSources?.includes(selection)
+				? byValue.get(selection)
 				: undefined;
 		const target = resolved ?? pinned ?? model;
-		const selected = !!pinned || selection.baseValue === value;
-		const agg = selected && parseAggModelValue(value);
-		const members = agg && selection.members.length ? [undefined, ...selection.members] : [];
-		const centerRow =
-			pinned || (selection.targetValue === value && (!members.length || selection.value !== value));
-		const name = sourceName(target);
+		const selected = !!pinned || selection === value;
 		const multi = (autoSources?.length ?? 0) + (model.manualSources?.length ?? 0) > 1;
-		const suffix = autoSources ? (
-			<button
-				type="button"
-				data-model-sources={value}
-				data-shared={(shared && !selected) || undefined}
-				className={classes.more}
-				aria-expanded={browse === value}
-				aria-label={`${t("modelMenuBrowseSources", { model: model.label })} · ${name ?? ""}`}
-				onClick={() => inspect(value)}
-			>
-				{pinned && multi && <IconPin aria-label={t("modelMenuFixed")} size={12} />}
-				<span className={classes.cut}>{name}</span>
-				{multi && <IconChevronRight size={13} />}
-			</button>
-		) : name && (!shared || selected) ? (
-			<span className={classes.more}>{name}</span>
-		) : null;
-		return (
-			<Fragment key={value}>
-				<ModelMenuRow
-					model={pinned ? { ...pinned, value, label: model.label } : model}
-					selectionValue={pinned?.value}
-					target={target}
-					role={role}
-					controls={controls}
-					selected={selected}
-					selectedRef={centerRow ? nav.selected : undefined}
-					browse={suffix}
-					open={browse === value}
+		const mustInspect = !autoSources && multi;
+		const name = mustInspect && !pinned ? t("modelMenuManualOnly") : sourceName(target);
+		const suffix =
+			autoSources || model.manualSources ? (
+				<button
+					type="button"
+					data-model-sources={value}
+					data-shared={(shared && !selected) || undefined}
+					className={classes.more}
+					aria-expanded={browse === value}
+					aria-label={`${t("modelMenuBrowseSources", { model: model.label })} · ${name ?? ""}`}
+					onClick={() => inspect(value)}
 				>
-					{role && <span className={classes.role}>{labels[role]}</span>}
-					<span className={classes.cut} data-model-name>
-						{role && resolved && (model.label === resolved.value || model.label === resolved.label)
-							? itemLabel(resolved)
-							: itemLabel(model)}
-					</span>
-				</ModelMenuRow>
-				{agg &&
-					members.map((member) => {
-						const memberValue = buildAggModelValue(agg.aggId, member);
-						const checked = memberValue === selection.value;
-						const prefix = member?.split(":")[0] ?? "";
-						return (
-							<button
-								key={memberValue}
-								type="button"
-								tabIndex={-1}
-								className={classes.member}
-								data-menu-item
-								role="menuitemradio"
-								aria-checked={checked}
-								ref={checked ? nav.selected : undefined}
-								onClick={() => controls.onSelect(memberValue)}
-							>
-								{member
-									? `${labels[prefix] ?? prefix} · ${byValue.get(member)?.label ?? member.slice(prefix.length + 1)}`
-									: ts("aggAutoLabel")}
-								{checked && <IconCheck size={14} />}
-							</button>
-						);
-					})}
-			</Fragment>
+					{pinned && multi && <IconPin aria-label={t("modelMenuFixed")} size={12} />}
+					<span className={classes.cut}>{name}</span>
+					{multi && <IconChevronRight size={13} />}
+				</button>
+			) : name && (!shared || selected) ? (
+				<span className={classes.more}>{name}</span>
+			) : null;
+		return (
+			<ModelMenuRow
+				key={value}
+				model={pinned ? { ...pinned, value, label: model.label } : model}
+				selectionValue={pinned?.value}
+				onInspect={mustInspect ? () => inspect(value) : undefined}
+				target={target}
+				role={role}
+				controls={controls}
+				selected={selected}
+				selectedRef={selected ? nav.selected : undefined}
+				browse={suffix}
+				open={browse === value}
+			>
+				{role && <span className={classes.role}>{labels[role]}</span>}
+				<span className={classes.cut} data-model-name>
+					{role &&
+					resolved &&
+					(resolved.libraryId || model.label === resolved.value || model.label === resolved.label)
+						? itemLabel(resolved)
+						: itemLabel(model)}
+				</span>
+			</ModelMenuRow>
 		);
 	}
 	// Collapse only the repeated source caption, never the rows or their exact values.
@@ -437,7 +419,6 @@ export function ModelMenuItems({
 		}
 		return result;
 	}
-	const providerView = providerModels && browse;
 	const showPriority =
 		actions.canManageModels && source?.autoSources && source.autoSources.length > 1;
 	const placeholder = t(providers ? "modelMenuProviderFilter" : "modelFilterPlaceholder");
@@ -516,7 +497,7 @@ export function ModelMenuItems({
 				)}
 				{visible.map(([key, rows], index) => {
 					if (providers) {
-						const selected = rows.some((row) => row.value === selection.value);
+						const selected = rows.some((row) => row.value === selection);
 						return (
 							<button
 								key={key}
@@ -543,8 +524,7 @@ export function ModelMenuItems({
 					const role = key === FOLLOW_DEFAULT_MODEL || key === FOLLOW_SUMMARY_MODEL;
 					const provider = !key.startsWith("__");
 					const showHeading =
-						key === "__agg__" ||
-						(provider && (actions.providerBadges?.[key] || actions.providerBalances?.[key]));
+						provider && (actions.providerBadges?.[key] || actions.providerBalances?.[key]);
 					return (
 						<Fragment key={key}>
 							{showHeading ? (
@@ -588,7 +568,20 @@ export function ModelMenuItems({
 								<strong className={`${classes.fill} ${classes.cut}`}>
 									{source?.label ?? labels[browse] ?? browse}
 								</strong>
-								{providerView && !wide && layoutButton}
+								{!wide && layoutButton}
+								{source?.libraryId && actions.canManageModels && actions.onEditLibrary && (
+									<ActionIcon
+										variant="subtle"
+										color="gray"
+										size="sm"
+										aria-haspopup="dialog"
+										data-model-group-quick={source.libraryId}
+										aria-label={t("modelQuickActions", { model: source.label })}
+										onClick={(event) => controls.onQuick(source, event.currentTarget)}
+									>
+										<IconDots size={16} />
+									</ActionIcon>
+								)}
 								{showPriority && (
 									<Button
 										variant="subtle"
@@ -602,11 +595,7 @@ export function ModelMenuItems({
 							</div>
 							<div key={browse} data-model-scroll className={classes.scroll}>
 								{source && (
-									<ModelSourceBrowser
-										model={source}
-										controls={controls}
-										currentModel={selection.value}
-									/>
+									<ModelSourceBrowser model={source} controls={controls} currentModel={selection} />
 								)}
 								{providerModels?.map((model, index) => (
 									<Fragment key={model.value}>
@@ -618,7 +607,7 @@ export function ModelMenuItems({
 										<ModelMenuRow
 											model={model}
 											controls={controls}
-											selected={selection.value === model.value}
+											selected={selection === model.value}
 											source
 											title={model.value}
 										>
@@ -635,7 +624,11 @@ export function ModelMenuItems({
 				<ModelQuickOverlay origin={quick.origin} onDismiss={dismissQuick}>
 					<ModelQuickActions
 						{...actions}
-						model={byValue.get(quick.model.value) ?? quick.model}
+						model={
+							quick.model.manualSources && !quick.model.autoSources
+								? (source?.libraryId === quick.model.libraryId && source) || quick.model
+								: (byValue.get(quick.model.value) ?? quick.model)
+						}
 						role={quick.role}
 						providerLabels={labels}
 						allModels={models}

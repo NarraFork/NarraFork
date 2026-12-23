@@ -50,6 +50,20 @@ async function api(path: string, query: URLSearchParams, request: Request) {
 			return { value: "two:falcon", provider: "two", name: "Two", reason: "subscription" };
 		case "/api/model-catalog/auto":
 			return {
+				library: {
+					revision: "first",
+					canUndo: false,
+					models: [
+						{
+							id: "falcon",
+							name: "Falcon",
+							sources: providers.map(({ prefix }) => ({
+								value: `${prefix}:falcon`,
+								automatic: true,
+							})),
+						},
+					],
+				},
 				models: [
 					{
 						value: model,
@@ -69,8 +83,10 @@ async function api(path: string, query: URLSearchParams, request: Request) {
 			return {
 				models: models.map((model) => ({
 					model,
+					catalogModelId: "falcon",
+					modelWideEditable: true,
 					matchedVia: "exact",
-					effective: {},
+					effective: { contextWindow: { value: 128_000, origin: "override" } },
 					automatic: { contextWindow: 128_000 },
 				})),
 				revision: 1,
@@ -206,6 +222,96 @@ async function submit(page: Page, requests: string[], value: string) {
 		startInPlanMode: true,
 	});
 }
+
+test("create form: rename and undo update both views without submitting the draft", async () => {
+	const { page, requests } = await start();
+	const writes: unknown[] = [];
+	const data = await api("/api/model-catalog/auto", new URLSearchParams(), new Request(server.url));
+	if (!("library" in data) || !data.library) throw new Error("Missing fixture library");
+	const library = data.library;
+	try {
+		await page.setRequestInterception(true);
+		page.on("request", (request) => {
+			const path = new URL(request.url()).pathname;
+			if (path === "/api/model-catalog/library" && request.method() === "PUT") {
+				const update = JSON.parse(request.postData()!);
+				writes.push(update);
+				library.models[0].name = update.name ?? "Falcon";
+				library.canUndo = update.action === "rename";
+				library.revision = library.canUndo ? "renamed" : "undone";
+				void request.respond({ contentType: "application/json", body: JSON.stringify(library) });
+			} else if (path === "/api/model-catalog/auto") {
+				void request.respond({ contentType: "application/json", body: JSON.stringify(data) });
+			} else void request.continue();
+		});
+		await page.click(trigger);
+		await page.locator(sourceButton).click();
+		await page.locator("[data-model-group-quick]").click();
+		await page.locator('[data-quick="rename"]').click();
+		const input = '[role="dialog"] input[maxlength="80"]';
+		await page.locator(input).fill("Family name");
+		await page.keyboard.press("Enter");
+		await page.waitForSelector(input, { hidden: true });
+		await page.waitForFunction(() =>
+			document.querySelector("[data-draft-name]")?.textContent?.includes("Family name"),
+		);
+		expect(writes).toEqual([
+			{ action: "rename", name: "Family name", modelId: "falcon", revision: "first" },
+		]);
+		await page.click(trigger);
+		await page.waitForFunction(() =>
+			document
+				.querySelector('[data-model-option="auto:falcon"]')
+				?.textContent?.includes("Family name"),
+		);
+		await page.locator("[data-model-menu-mode]").click();
+		await page.waitForFunction(() =>
+			document.querySelector("[data-model-source]")?.textContent?.includes("Family name"),
+		);
+		await page.locator("[data-model-undo]").click();
+		await page.waitForFunction(() =>
+			document.querySelector("[data-draft-name]")?.textContent?.includes("Falcon"),
+		);
+		expect(writes[1]).toEqual({ action: "undo", revision: "renamed" });
+		await submit(page, requests, "__default__");
+	} finally {
+		await page.close();
+	}
+}, 25_000);
+
+test("create form: a source window edits only that binding and the common editor uses a concrete source", async () => {
+	const { page, requests } = await start(true);
+	try {
+		await page.tap(trigger);
+		await page.waitForSelector(sourceButton);
+		await page.tap(sourceButton);
+		const window = '[data-model-context="two:falcon"]';
+		await page.waitForFunction(
+			(selector) => document.querySelector(selector)?.textContent?.toLowerCase().includes("128"),
+			{},
+			window,
+		);
+		await page.tap(window);
+		await page.waitForSelector('[data-model-parameters="connection"]');
+		expect(await page.$eval("[data-model-parameters]", (form) => form.textContent)).toContain(
+			"two:falcon",
+		);
+		await page.keyboard.press("Escape");
+		await page.waitForSelector(`${trigger}:focus`);
+		await page.tap(trigger);
+		await page.waitForSelector(sourceButton);
+		await page.tap(sourceButton);
+		await page.tap("[data-model-group-quick]");
+		await page.tap('[data-quick="common"]');
+		await page.waitForSelector('[data-model-parameters="model"]');
+		await page.keyboard.press("Escape");
+		await page.waitForSelector(`${trigger}:focus`);
+		expect(requests).not.toContain("/api/model-catalog/library");
+		await submit(page, requests, "one:falcon");
+	} finally {
+		await page.close();
+	}
+}, 25_000);
 
 test("create form: keyboard reaches an unclipped source panel and Escape leaves the draft open", async () => {
 	const { page, requests } = await start();

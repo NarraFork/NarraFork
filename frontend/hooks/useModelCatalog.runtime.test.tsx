@@ -747,7 +747,6 @@ test("changing identity hides and aborts the old options response", async () => 
 		"x",
 		"",
 		"",
-		"",
 		40,
 	]);
 });

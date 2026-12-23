@@ -1,4 +1,5 @@
 import { ActionIcon, Badge, Group, Text, Tooltip } from "@mantine/core";
+import { useInViewport } from "@mantine/hooks";
 import { IconCheck, IconDots, IconInfoCircle } from "@tabler/icons-react";
 import { type ReactNode, type Ref, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +12,7 @@ import { formatReferencePrice, modelProviderPrefix } from "./model-menu-selectio
 import {
 	hasModelQuickActions,
 	type ModelMenuActions,
+	SourceWindowValue,
 	useModelQuickTriggers,
 } from "./ModelQuickActions";
 import { QuotaWindowBars } from "./QuotaWindowBars";
@@ -87,6 +89,7 @@ export function ModelMenuRow({
 	model,
 	target = model,
 	selectionValue,
+	onInspect,
 	controls,
 	selected,
 	selectedRef,
@@ -101,6 +104,8 @@ export function ModelMenuRow({
 	model: ModelOption;
 	target?: ModelOption;
 	selectionValue?: string;
+	/** A manual-only group always opens its bindings instead of choosing its first row. */
+	onInspect?: () => void;
 	controls: RowControls;
 	selected: boolean;
 	selectedRef?: Ref<HTMLButtonElement>;
@@ -123,6 +128,7 @@ export function ModelMenuRow({
 	const showDots = openQuick && !(source && autoSources);
 	const lastUsed = source && controls.observedModel === value;
 	const context =
+		!model.libraryId &&
 		model.contextWindow != null &&
 		model.contextWindow > 0 &&
 		t("modelMenuContext", { size: formatCompactNumber(model.contextWindow).compact });
@@ -149,8 +155,8 @@ export function ModelMenuRow({
 				data-model-option={value}
 				data-model-source={source && !autoSources ? value : undefined}
 				data-model-auto={source && autoSources ? value : undefined}
-				disabled={model.available === false || catalogMissing}
-				onClick={() => controls.onSelect(selectionValue ?? value)}
+				disabled={!onInspect && (model.available === false || catalogMissing)}
+				onClick={onInspect ?? (() => controls.onSelect(selectionValue ?? value))}
 			>
 				<span className={classes.fill}>
 					<span className={classes.line}>
@@ -158,12 +164,12 @@ export function ModelMenuRow({
 					</span>
 					{showMeta && detail && <span className={classes.metadata}>{detail}</span>}
 					{lastUsed && <span className={classes.observed}>{t("autoSourceLastUsed")}</span>}
-					{model.available === false && !catalogMissing && (
+					{!onInspect && model.available === false && !catalogMissing && (
 						<span className={classes.warn}>
 							{t(autoSources ? "autoReasonNoneAvailable" : "modelTemporarilyUnavailable")}
 						</span>
 					)}
-					{catalogMissing && (
+					{!onInspect && catalogMissing && (
 						<span className={classes.warn}>
 							{t("modelCatalogMissing")} ·{" "}
 							{model.pinnedAs?.length
@@ -182,6 +188,15 @@ export function ModelMenuRow({
 					</span>
 				)}
 			</button>
+			{source && !autoSources && model.libraryId && controls.library && (
+				<SourceContext
+					model={model}
+					onEdit={
+						controls.canManageModels && !model.catalogMissing ? controls.onShowPrice : undefined
+					}
+				/>
+			)}
+			{browse}
 			{showDots && (
 				<button
 					type="button"
@@ -194,8 +209,39 @@ export function ModelMenuRow({
 					<IconDots size={16} />
 				</button>
 			)}
-			{browse}
 		</div>
+	);
+}
+
+/** Only expanded sources read parameters. The same batched query backs settings and
+ * the editor; the discovery window may not reflect the user's local override. */
+function SourceContext({
+	model,
+	onEdit,
+}: {
+	model: ModelOption;
+	onEdit?: ModelMenuActions["onShowPrice"];
+}) {
+	const { t } = useTranslation("narrator");
+	const { ref, inViewport } = useInViewport<HTMLElement>();
+	const text = inViewport ? <SourceWindowValue model={model} /> : "—";
+	if (!onEdit)
+		return (
+			<span ref={ref} className={classes.more}>
+				{text}
+			</span>
+		);
+	return (
+		<button
+			ref={ref}
+			type="button"
+			className={classes.more}
+			data-model-context={model.value}
+			aria-label={t("modelQuickSourceContext", { source: model.value })}
+			onClick={() => onEdit(model, "contextWindow")}
+		>
+			{text}
+		</button>
 	);
 }
 
@@ -238,32 +284,34 @@ export function ModelSourceBrowser({
 				}
 			}}
 		>
-			<ModelMenuRow
-				model={model}
-				controls={controls}
-				selected={currentModel === model.value}
-				showMeta={expanded}
-				source
-				browse={
-					<ActionIcon
-						type="button"
-						data-model-routing-info
-						aria-label={t("modelMenuRoutingInfo")}
-						aria-expanded={expanded}
-						aria-controls={expanded ? infoId : undefined}
-						color="gray"
-						size="md"
-						variant="subtle"
-						onClick={() => setExpanded(!expanded)}
-					>
-						<IconInfoCircle size={15} />
-					</ActionIcon>
-				}
-			>
-				<span>{t("autoSourceAuto")}</span>
-				{predicted && <span className={classes.hint}>{predicted}</span>}
-			</ModelMenuRow>
-			{expanded && (
+			{automatic.size > 0 && (
+				<ModelMenuRow
+					model={model}
+					controls={controls}
+					selected={currentModel === model.value}
+					showMeta={expanded}
+					source
+					browse={
+						<ActionIcon
+							type="button"
+							data-model-routing-info
+							aria-label={t("modelMenuRoutingInfo")}
+							aria-expanded={expanded}
+							aria-controls={expanded ? infoId : undefined}
+							color="gray"
+							size="md"
+							variant="subtle"
+							onClick={() => setExpanded(!expanded)}
+						>
+							<IconInfoCircle size={15} />
+						</ActionIcon>
+					}
+				>
+					<span>{t("autoSourceAuto")}</span>
+					{predicted && <span className={classes.hint}>{predicted}</span>}
+				</ModelMenuRow>
+			)}
+			{expanded && automatic.size > 0 && (
 				<div id={infoId} className={classes.reasons} role="status" data-model-reasons>
 					<div>
 						{predicted

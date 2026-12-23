@@ -18,6 +18,8 @@ const previousHome = process.env.NARRAFORK_HOME;
 process.env.NARRAFORK_HOME = home;
 const { ModelOptionsClient, captureModelOptionsSnapshot } = await import("./model-options");
 const { decodeBundledCatalog } = await import("./model-catalog/source");
+const { librarySnapshot, libraryInventory, publishLibrary } =
+	await import("./model-catalog/model-library");
 const { CodexManager, __setCodexManagerForTests } = await import("./codex-manager");
 const clients: InstanceType<typeof ModelOptionsClient>[] = [];
 afterEach(async () => {
@@ -39,6 +41,7 @@ const rows = (count: number): ModelOptionInput[] =>
 function snapshot(input: ModelOptionInput[], revision = "r1"): ModelOptionsSnapshot {
 	return {
 		revision,
+		library: librarySnapshot(),
 		catalog: {
 			version: decodeBundledCatalog().catalogVersion,
 			source: "builtin" as const,
@@ -89,6 +92,82 @@ function client(
 	clients.push(instance);
 	return instance;
 }
+
+test("the Worker keeps saved identity, price and channel pins; edits invalidate cursors and previews", async () => {
+	const old = libraryInventory();
+	const { settings } = await import("./settings");
+	const custom = settings.agent.customModels;
+	const modelId = "local-identity";
+	const first = "relay:kiro:unknown";
+	const second = "relay:devin:unknown";
+	const baseline = {
+		catalogVersion: "removed",
+		model: {
+			id: "former",
+			metadata: { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 },
+		},
+		variant: { id: "former-variant", metadata: { output_cost_per_token: 0.000003 } },
+		discovered: { input_cost_per_token: 0.000004 },
+	};
+	const publish = (name: string, automatic: boolean) =>
+		publishLibrary({
+			models: new Map([[modelId, { id: modelId, aliases: ["previous"], name, baseline }]]),
+			sources: new Map(
+				[first, second].map((value) => [
+					value,
+					{
+						value,
+						modelId,
+						baseline,
+						automatic: automatic && value === first,
+						matchedVia: "alias" as const,
+					},
+				]),
+			),
+		});
+	try {
+		settings.agent.customModels = [first, second].map((value) => ({
+			value,
+			label: value,
+			provider: "relay",
+		}));
+		publish("Local display", true);
+		const instance = client(captureModelOptionsSnapshot);
+		const initial = await instance.query({ ...query, q: "Local display", scope: "auto" });
+		expect(initial.items).toEqual([
+			{ value: `auto:${modelId}`, label: "Local display", modelId, sourceCount: 2 },
+		]);
+		const sources = { ...query, sourceModelId: "previous", limit: 1 };
+		const page = await instance.query(sources);
+		expect(page.items[0]).toMatchObject({
+			value: first,
+			modelId,
+			automatic: true,
+			referencePrice: 7,
+		});
+		expect(page.nextCursor).toBeTruthy();
+		expect((await instance.query({ ...sources, preview: {} })).decision).toEqual({
+			value: first,
+			reason: "only",
+		});
+		publish("Edited", false);
+		const failure = await instance
+			.query({ ...sources, cursor: page.nextCursor! })
+			.catch((error: unknown) => error);
+		expect(failure).toMatchObject({ status: 409, code: "MODEL_OPTIONS_CURSOR_EXPIRED" });
+		expect((await instance.query({ ...query, q: "Edited", scope: "auto" })).items).toEqual([]);
+		expect(
+			(await instance.query({ ...query, q: "Edited" })).items.map((row) => row.value).sort(),
+		).toEqual([second, first]);
+		expect((await instance.query({ ...sources, preview: {} })).decision).toEqual({
+			value: null,
+			reason: "unavailable",
+		});
+	} finally {
+		settings.agent.customModels = custom;
+		publishLibrary(old);
+	}
+});
 
 test("the Worker applies input capability before custom order and honors connection overrides", async () => {
 	const { settings } = await import("./settings");
@@ -352,23 +431,14 @@ test("main capture enforces 20k rows, per-field and total 8MiB input; no publish
 	);
 	await expect(huge.query(query)).rejects.toThrow("input exceeds budget");
 	expect(fixture.posted.some((message) => message.type === "publish")).toBe(false);
-	const aggregationFixture = fakeConnection((message, worker) =>
+	const malformedFixture = fakeConnection((message, worker) =>
 		worker.emit("message", { id: message.id, ok: true }),
 	);
 	const malformed = client(
-		() =>
-			snapshot([
-				{
-					value: "__agg__:large",
-					label: "Large",
-					provider: "__agg__",
-					upstreamModelId: "large",
-					aggregationMembers: Array(21).fill("provider:member"),
-				},
-			]),
-		async () => aggregationFixture.connection,
+		() => snapshot(rows(1).map((row) => ({ ...row, label: "x".repeat(1025) }))),
+		async () => malformedFixture.connection,
 	);
-	await expect(malformed.query(query)).rejects.toThrow("Aggregation members exceed budget");
-	expect(aggregationFixture.posted.some((message) => message.type === "batch")).toBe(false);
-	expect(aggregationFixture.posted.some((message) => message.type === "publish")).toBe(false);
+	await expect(malformed.query(query)).rejects.toThrow("field exceeds budget");
+	expect(malformedFixture.posted.some((message) => message.type === "batch")).toBe(false);
+	expect(malformedFixture.posted.some((message) => message.type === "publish")).toBe(false);
 });

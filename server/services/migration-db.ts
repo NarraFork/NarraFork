@@ -25,7 +25,10 @@ export function setMigrationPgHandle(handle: BunSQLDatabase): void {
 }
 
 /** A SELECT builder on the active backend (PostgreSQL's handle, not the SQLite proxy). */
-export function selectFrom<T extends SQLiteTable>(table: T, columns: Record<string, SQLiteColumn>) {
+export function selectFrom<T extends SQLiteTable>(
+	table: T,
+	columns: Record<string, SQLiteColumn | SQL>,
+) {
 	if (isPg()) {
 		if (!pgHandle) throw new Error("PostgreSQL runtime is not ready");
 		// PG builder's column map is looser here

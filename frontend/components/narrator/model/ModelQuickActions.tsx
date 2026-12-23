@@ -1,8 +1,10 @@
 import { CloseButton } from "@mantine/core";
+import type { ModelLibrary } from "@shared/model-library";
 import type { RoutingReason } from "@shared/model-routing";
 import { IconCheck, IconChevronRight } from "@tabler/icons-react";
 import { type HTMLAttributes, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useModelDescription } from "../../../hooks/useModelCatalog";
 import { formatCompactNumber } from "../../../lib/compact-number";
 import {
 	FOLLOW_DEFAULT_MODEL,
@@ -12,14 +14,28 @@ import {
 } from "../../../lib/constants";
 import { modelSources } from "../../../lib/model-groups";
 import { previewModelSource } from "../../../lib/model-routing";
+import type { ModelLibraryEdit } from "../../settings/ModelLibraryModal";
 import { canAssignGlobalModelRole, modelProviderPrefix } from "./model-menu-selection";
 import type { ProviderBalanceBadge, ProviderQuotaBadge } from "./use-model-menu-provider-badges";
 import type { ProviderHeaderActions } from "./use-model-menu-refresh-props";
 import classes from "./ModelMenuItems.module.css";
 
+/** Display the effective window, not a stale gateway limit after a local edit. */
+export function SourceWindowValue({ model }: { model: ModelOption }) {
+	const { data } = useModelDescription(model.value);
+	const size = data?.effective.contextWindow?.value ?? model.contextWindow;
+	return size ? formatCompactNumber(size).compact : "—";
+}
+
 export interface ModelMenuActions {
 	canManageModels?: boolean;
-	onShowPrice?: (model: ModelOption, field?: "contextWindow" | "reasoningLevels") => void;
+	onShowPrice?: (
+		model: ModelOption,
+		field?: "contextWindow" | "reasoningLevels",
+		scope?: "model" | "connection",
+	) => void;
+	library?: ModelLibrary;
+	onEditLibrary?: (edit: ModelLibraryEdit) => void;
 	onEditDefaultModel?: () => void;
 	onEditSummaryModel?: () => void;
 	onSetAsDefaultModel?: (model: string) => void;
@@ -106,8 +122,13 @@ function quickCommands(model: ModelOption, actions: ModelMenuActions, role?: str
 	const { value, catalogMissing } = model;
 	const real = !!modelProviderPrefix(value);
 	const admin = actions.canManageModels;
+	const manualGroup = !model.autoSources && (model.manualSources?.length ?? 0) > 1;
 	const assign =
-		admin && canAssignGlobalModelRole(value) && !catalogMissing && model.available !== false;
+		admin &&
+		!manualGroup &&
+		canAssignGlobalModelRole(value) &&
+		!catalogMissing &&
+		model.available !== false;
 	return {
 		setDefault: assign && actions.onSetAsDefaultModel,
 		setSummary: assign && actions.onSetAsSummaryModel,
@@ -124,9 +145,10 @@ export function hasModelQuickActions(model: ModelOption, actions: ModelMenuActio
 	return (
 		Object.values(quickCommands(model, actions, role)).some(Boolean) ||
 		!!(
-			prefix &&
-			(actions.providerActions?.[prefix]?.onRefresh ||
-				(actions.canManageModels && actions.onOpenProviderSettings))
+			actions.canManageModels &&
+			((model.libraryId && actions.onEditLibrary) ||
+				(prefix &&
+					(actions.providerActions?.[prefix]?.onRefresh || actions.onOpenProviderSettings)))
 		)
 	);
 }
@@ -174,8 +196,14 @@ export function ModelQuickActions({
 		sources.find((item) => predicted && item.value === predicted.value) ??
 		sources[0];
 	const prefix = modelProviderPrefix(source?.value);
-	const refresh = prefix ? actions.providerActions?.[prefix] : undefined;
+	const refresh = prefix && actions.canManageModels ? actions.providerActions?.[prefix] : undefined;
 	const editable = actions.canManageModels && source && !source.catalogMissing && details;
+	const owner =
+		actions.canManageModels && model.libraryId
+			? actions.library?.models.find((item) => item.id === model.libraryId)
+			: undefined;
+	const edit = owner && actions.onEditLibrary;
+	const { t: ts } = useTranslation("settings");
 	const settings = prefix && actions.canManageModels && actions.onOpenProviderSettings;
 	const providerName = (provider: string) => actions.providerLabels?.[provider] ?? provider;
 	const sourceLabel = prefix
@@ -264,7 +292,35 @@ export function ModelQuickActions({
 					)}
 				</>
 			)}
-			{(editable || settings || refresh?.onRefresh) && (
+			{editable && owner && (
+				<button
+					type="button"
+					data-quick="common"
+					onClick={() => run(() => editable(source, undefined, "model"))}
+				>
+					{t("modelQuickCommon")}
+					<IconChevronRight size={13} />
+				</button>
+			)}
+			{edit && owner && (
+				<>
+					<button
+						type="button"
+						data-quick="rename"
+						onClick={() => run(() => edit({ kind: "rename", modelId: owner.id }))}
+					>
+						{ts("modelLibrary.rename")}
+					</button>
+					<button
+						type="button"
+						data-quick="add"
+						onClick={() => run(() => edit({ kind: "add", modelId: owner.id }))}
+					>
+						{ts("modelLibrary.add")}
+					</button>
+				</>
+			)}
+			{(editable || settings || refresh?.onRefresh || edit) && (
 				<div className={classes.legend}>
 					<span>{t("modelQuickSource")}</span>
 					{sources.length > 1 ? (
@@ -296,8 +352,15 @@ export function ModelQuickActions({
 						onClick={() => run(() => editable(source, "contextWindow"))}
 					>
 						<span className={classes.fill}>{t("modelQuickContext")}</span>
-						{source.contextWindow != null && source.contextWindow > 0 && (
-							<small>{formatCompactNumber(source.contextWindow).compact}</small>
+						{owner ? (
+							<small>
+								<SourceWindowValue model={source} />
+							</small>
+						) : (
+							source.contextWindow != null &&
+							source.contextWindow > 0 && (
+								<small>{formatCompactNumber(source.contextWindow).compact}</small>
+							)
 						)}
 						<IconChevronRight size={13} />
 					</button>
@@ -309,6 +372,30 @@ export function ModelQuickActions({
 						{t("modelQuickReasoning")}
 						<IconChevronRight size={13} />
 					</button>
+				</>
+			)}
+			{edit && owner && source && (
+				<>
+					<button
+						type="button"
+						data-quick="move"
+						onClick={() =>
+							run(() => edit({ kind: "move", modelId: owner.id, source: source.value }))
+						}
+					>
+						{ts(owner.sources.length === 1 ? "modelLibrary.mergeInto" : "modelLibrary.move")}
+					</button>
+					{owner.sources.length > 1 && (
+						<button
+							type="button"
+							data-quick="split"
+							onClick={() =>
+								run(() => edit({ kind: "split", modelId: owner.id, source: source.value }))
+							}
+						>
+							{ts("modelLibrary.split")}
+						</button>
+					)}
 				</>
 			)}
 			{refresh?.onRefresh && (
@@ -331,7 +418,7 @@ export function ModelQuickActions({
 					type="button"
 					data-quick="details"
 					data-model-details={value}
-					onClick={() => run(() => details(model))}
+					onClick={() => run(() => details(!auto && source ? source : model))}
 				>
 					{t("modelMenuDetails", { model: model.label })}
 				</button>

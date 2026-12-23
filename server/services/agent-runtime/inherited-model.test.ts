@@ -81,12 +81,13 @@ const selected = (model: string, modelRef = model): InheritedModelResolution => 
 });
 
 describe("inherited runtime model refresh", () => {
-	test("preserves the raw follower selection and pool-approved default/aggregation reference", async () => {
-		for (const ref of ["__default__", "__agg__:allowed"]) {
+	test("preserves the raw follower selection and pool-approved default or auto reference", async () => {
+		for (const ref of ["__default__", "auto:allowed"]) {
 			const f = fixture();
 			f.runtime.refresh(f.active);
 			await Promise.resolve();
-			expect(f.resolve).toHaveBeenCalledWith(f.rows.get("child"), "frozen-principal", "provider");
+			// The provider selected at activation has not actually served a request yet.
+			expect(f.resolve).toHaveBeenCalledWith(f.rows.get("child"), "frozen-principal", undefined);
 			f.resolutions[0].resolve(selected("provider:allowed", ref));
 			await f.runtime.settle(f.active);
 			expect(f.active.model).toBe("provider:allowed");
@@ -96,6 +97,22 @@ describe("inherited runtime model refresh", () => {
 			expect(f.active._modelUnavailableWaitCancel).toHaveBeenCalledTimes(1);
 			expect(f.active.abortController.signal.aborted).toBe(false);
 		}
+	});
+
+	test("routes by the last dispatch and reselects if affinity changes during refresh", async () => {
+		const f = fixture();
+		f.active._lastRequestProvider = "served";
+		f.runtime.refresh(f.active);
+		await Promise.resolve();
+		expect(f.resolve).toHaveBeenCalledWith(f.childRow, "frozen-principal", "served");
+		f.active._lastRequestProvider = "newer";
+		f.resolutions[0].resolve({
+			...selected("served:allowed", "auto:allowed"),
+			autoRoute: { value: "served:allowed", reason: "sticky" },
+		});
+		await f.runtime.settle(f.active);
+		expect(f.active._lastRequestProvider).toBe("newer");
+		expect(f.active._autoReselectOnNextTurn).toBe(true);
 	});
 
 	test("source updates only resolve active followers, including nested followers", async () => {

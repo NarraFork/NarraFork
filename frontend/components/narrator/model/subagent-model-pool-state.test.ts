@@ -15,7 +15,7 @@ describe("subagent pool edits preserve declarations and metadata", () => {
 		explore: [{ model: "default", purpose: "keep purpose", reasoningEffort: "high" }],
 		plan: [],
 		search: [{ model: "summary", purpose: "search", reasoningEffort: "none" }],
-		review: [{ model: "aggregation:r", reasoningEffort: "max" }],
+		review: [{ model: "auto:r", reasoningEffort: "max" }],
 		custom: [{ model: "provider:m (note)", purpose: "custom" }],
 	};
 

@@ -64,7 +64,7 @@ describe("bounded model options index", () => {
 		]);
 		const page = index.query("r1", { ...query, scope: "auto" });
 		expect(page.items).toEqual([
-			{ value: "auto:alpha", label: "Alpha", modelId: "alpha", sourceCount: 2 },
+			{ value: "auto:alpha", label: "Alpha", modelId: "alpha", sourceCount: 3 },
 		]);
 		expect(index.sourceCandidates("r1", "alpha")).toEqual([
 			{ value: "b:alpha", provider: "b", modelId: "alpha" },
@@ -76,6 +76,19 @@ describe("bounded model options index", () => {
 		]);
 		expect(source.items[0]?.value).toBe("a:alpha");
 		expect(source.hasMore).toBe(true);
+	});
+	test("channel-qualified sources on one provider remain distinct automatic candidates", () => {
+		const library = { modelId: "stable", name: "Shared", matchedVia: "exact" as const };
+		const index = build(
+			["kiro", "devin"].map((channel) => ({
+				...input(`${channel}:x`, "gateway"),
+				library,
+			})),
+		);
+		expect(index.sourceCandidates("r1", "stable").map((source) => source.value)).toEqual([
+			"gateway:kiro:x",
+			"gateway:devin:x",
+		]);
 	});
 	test("a model-specific order is applied before paging and binds cursors", () => {
 		const index = build([input("alpha", "first"), input("alpha", "second")]);
@@ -94,76 +107,76 @@ describe("bounded model options index", () => {
 			}),
 		).toThrow(/cursor expired/);
 	});
-	test("aggregation members load only on expansion, preserve pins and bind their cursor", () => {
+	test("confirmed automatic bindings on one provider remain independent in the source preview", () => {
+		const index = new ModelOptionsIndex();
+		const library = { modelId: "local-test", name: "Custom", matchedVia: "exact" as const };
+		index.begin("r1", catalog, [], []);
+		index.append([
+			{ ...input("v1", "a"), library },
+			{ ...input("v2", "a"), library },
+		]);
+		index.publish();
+		expect(index.sourceCandidates("r1", "local-test").map((c) => c.value)).toEqual([
+			"a:v1",
+			"a:v2",
+		]);
+		expect(index.query("r1", { ...query, scope: "concrete" }).items[0]).not.toHaveProperty(
+			"managed",
+		);
+	});
+	test("library identity wins over the catalog, with manual pins separated from auto previews", () => {
+		const index = new ModelOptionsIndex();
+		const library = { modelId: "stable", name: "Renamed", matchedVia: "exact" as const };
+		index.begin("r1", catalog, [], ["nug2"]);
+		index.append([
+			{ ...input("alpha", "a"), library },
+			{ ...input("devin:alpha", "nug2"), library },
+			{ ...input("kiro:alpha", "nug2"), library },
+			{ ...input("alias-alpha", "b"), library, auto: false },
+		]);
+		index.publish();
+		expect(index.query("r1", { ...query, q: "renamed", scope: "auto" }).items).toEqual([
+			{ value: "auto:stable", label: "Renamed", modelId: "stable", sourceCount: 4 },
+		]);
+		expect(index.sourceCandidates("r1", "alpha")).toEqual([]);
+		expect(index.sourceCandidates("r1", "stable")).toEqual([
+			{ value: "a:alpha", provider: "a", modelId: "stable" },
+		]);
+		const q = { ...query, sourceModelId: "stable", limit: 1 };
+		const facts = [{ value: "a:alpha", available: true, subscription: false }];
+		const first = index.query("r1", q, facts);
+		expect(first.items[0]).toMatchObject({ value: "a:alpha", automatic: true });
+		const next = index.query(
+			"r1",
+			{ ...q, limit: 3, cursor: first.nextCursor ?? undefined },
+			facts,
+		);
+		expect(next.items.map((row) => [row.value, row.automatic])).toEqual([
+			["nug2:devin:alpha", false],
+			["nug2:kiro:alpha", false],
+			["b:alias-alpha", false],
+		]);
+		expect(index.query("r1", { ...q, q: "nug2 kiro" }, facts).items[0]?.value).toBe(
+			"nug2:kiro:alpha",
+		);
+		expect(
+			index.query("r1", { ...q, preview: { stickyProvider: "nug2" } }, facts).decision,
+		).toEqual({ value: "a:alpha", reason: "only" });
+	});
+	test("manual-only groups have no auto entry and cannot be confused with retired references", () => {
 		const index = build([
-			input("a", "p", "Member A"),
-			input("b", "p", "Member B"),
-			{
-				value: "__agg__:group",
-				label: "Group",
-				provider: "__agg__",
-				upstreamModelId: "group",
-				auto: false,
-				aggregationMembers: ["p:a", "p:b"],
-			},
-			{
-				value: "__agg__:other",
-				label: "Other",
-				provider: "__agg__",
-				upstreamModelId: "other",
-				auto: false,
-				aggregationMembers: ["p:b"],
-			},
+			{ ...input("alpha"), auto: false },
+			input("old", "__agg__"),
+			input("old", "__unavailable__"),
 		]);
-		const group = index.query("r1", query).items.find((row) => row.value === "__agg__:group");
-		expect(group).toEqual({
-			value: "__agg__:group",
-			label: "Group",
-			provider: "__agg__",
-			aggregationId: "group",
-			memberCount: 2,
-		});
-		expect(JSON.stringify(group)).not.toContain("p:a");
-		const first = index.query("r1", { ...query, aggregationId: "group", limit: 1 });
-		expect(first.items).toEqual([
-			{ value: "__agg__:group:p:a", concreteValue: "p:a", label: "Member A", provider: "p" },
-		]);
-		expect(first.hasMore).toBe(true);
-		const next = index.query("r1", {
-			...query,
-			aggregationId: "group",
-			cursor: first.nextCursor ?? undefined,
-		});
-		expect(next.items[0]?.value).toBe("__agg__:group:p:b");
-		expect(next.hasMore).toBe(false);
-		expect(index.query("r1", { ...query, aggregationId: "group", q: "p:b" }).items[0]?.value).toBe(
-			"__agg__:group:p:b",
+		expect(index.query("r1", query).items.map((row) => row.value)).toEqual(["test:alpha"]);
+		expect(index.sourceCandidates("r1", "alpha")).toEqual([]);
+		expect(
+			index.query("r1", { ...query, sourceModelId: "alpha", preview: {} }, []).decision,
+		).toEqual({ value: null, reason: "unavailable" });
+		expect(() => parseModelOptionsQuery({ aggregationId: "group" })).toThrow(
+			"Invalid model options query",
 		);
-		for (const changed of [{ aggregationId: "other" }, { sourceModelId: "alpha" }, {}])
-			expect(() =>
-				index.query("r1", { ...query, ...changed, cursor: first.nextCursor ?? undefined }),
-			).toThrow("cursor expired");
-		expect(() => index.query("r1", { ...query, aggregationId: "deleted" })).toThrow(
-			"no longer available",
-		);
-		expect(parseModelOptionsQuery({ aggregationId: "group" }).aggregationId).toBe("group");
-		for (const invalid of [
-			{ aggregationId: "a".repeat(21) },
-			{ aggregationId: " " },
-			{ aggregationId: "group", sourceModelId: "alpha" },
-		])
-			expect(() => parseModelOptionsQuery(invalid)).toThrow("Invalid model options query");
-		expect(() =>
-			build([
-				{
-					value: "__agg__:large",
-					label: "Large",
-					provider: "__agg__",
-					upstreamModelId: "large",
-					aggregationMembers: Array(21).fill("p:a"),
-				},
-			]),
-		).toThrow("members exceed budget");
 	});
 
 	test("hidden and scope filters apply before pagination", () => {

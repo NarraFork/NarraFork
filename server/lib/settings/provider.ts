@@ -2,12 +2,7 @@
  * Provider resolution, model parsing, context window management, and model registry.
  * Extracted from the monolithic settings/index.ts.
  */
-import {
-	type AutoCandidateInput,
-	autoCandidates,
-	autoModelValue,
-	parseAutoModelValue,
-} from "@shared/auto-model";
+import { type AutoCandidateInput, autoCandidates, autoModelValue } from "@shared/auto-model";
 import {
 	decideAutoRoute,
 	inputLimitedValues,
@@ -18,8 +13,14 @@ import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
 import { parseModelId } from "@shared/model-id";
-import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { type RoutingDecision, routingRule, type RoutingSource } from "@shared/model-routing";
+import {
+	FOLLOW_DEFAULT_MODEL,
+	FOLLOW_SUMMARY_MODEL,
+	formatModelSelection,
+	type ModelSelection,
+	parseModelSelection,
+} from "@shared/model-selection";
 import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { getCodexManager } from "../codex-manager";
@@ -39,6 +40,7 @@ import {
 	identifyModelValue,
 	resolveEffectiveModelCard,
 } from "../model-catalog";
+import { libraryBindings, libraryIdentity, libraryModel } from "../model-catalog/model-library";
 import {
 	captureModelOptionsArray,
 	optionInput,
@@ -50,7 +52,6 @@ import { getTokenDanceCatalogModels, getTokenDanceRuntimeConfig } from "../token
 import type {
 	AnthropicProviderConfig,
 	GeminiProviderConfig,
-	ModelAggregation,
 	ModelProtocol,
 	NarraForkSettings,
 	NUGProviderConfig,
@@ -88,7 +89,11 @@ const FALLBACK_BUILTIN_CODEX_MODELS = [
 /** Built-in Codex model IDs (without provider prefix), led by the active catalog. */
 export function getBuiltinCodexModels(): string[] {
 	return [
-		...new Set([...getCatalogModelIdsForProvider("codex"), ...FALLBACK_BUILTIN_CODEX_MODELS]),
+		...new Set([
+			...getCatalogModelIdsForProvider("codex"),
+			...libraryBindings("codex").map((value) => value.slice(6)),
+			...FALLBACK_BUILTIN_CODEX_MODELS,
+		]),
 	];
 }
 
@@ -177,7 +182,11 @@ registerExtraModelSource("tokendance", {
 
 // Register codex model checker and lister immediately
 registerCodexModelChecker((model) => getBuiltinCodexModels().includes(model));
-registerCodexModelLister(() => getBuiltinCodexModels().map((m) => `codex:${m}`));
+registerCodexModelLister(() =>
+	getCodexManager().hasConfiguredCredentials
+		? getBuiltinCodexModels().map((m) => `codex:${m}`)
+		: [],
+);
 
 // The options Worker loads Codex catalog variants itself; only send the tiny compatibility floor.
 registerModelOptionsCapture("codex", (group) =>
@@ -244,18 +253,7 @@ export function registerGeminiModelLister(lister: () => string[]): void {
 // Model ID parsing & effective model resolution
 // ---------------------------------------------------------------------------
 
-/**
- * Sentinel value stored in `narrators.model` to indicate "follow the default model from settings".
- */
-export const FOLLOW_DEFAULT_MODEL = "__default__";
-
-/**
- * Sentinel value indicating "follow the summary model from settings"
- * (`settings.agent.summaryModel`). Like FOLLOW_DEFAULT_MODEL it is a meta
- * reference that resolves dynamically, so it keeps following the user's
- * summary-model setting rather than being pinned to a concrete model.
- */
-export const FOLLOW_SUMMARY_MODEL = "__summary__";
+export { FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL, parseModelId };
 
 /**
  * Raised when the default model cannot be resolved to a concrete model.
@@ -284,53 +282,6 @@ export class DefaultModelNotConfiguredError extends AppError {
 	}
 }
 
-/**
- * Prefix for model aggregation values stored in narrators.model.
- * Format: "__agg__:{aggId}" for auto mode, "__agg__:{aggId}:{provider:model}" for pinned provider.
- */
-export const AGG_MODEL_PREFIX = "__agg__:";
-
-/**
- * Parse a model string that may contain a "provider:" prefix.
- *
- * Re-exported from `@shared/model-id` so bundled plugin code can parse model
- * values without pulling this module's settings/Codex/NUG dependency graph.
- */
-export { parseModelId };
-
-/**
- * Parse an aggregation model value.
- * Returns null if the value is not an aggregation.
- */
-export function parseAggModelValue(raw?: string | null): {
-	aggId: string;
-	pinnedModel?: string;
-} | null {
-	if (!raw?.startsWith(AGG_MODEL_PREFIX)) return null;
-	const rest = raw.slice(AGG_MODEL_PREFIX.length);
-	// rest is either "aggId" or "aggId:provider:model"
-	const firstColon = rest.indexOf(":");
-	if (firstColon < 0) return { aggId: rest };
-	const aggId = rest.slice(0, firstColon);
-	const pinnedModel = rest.slice(firstColon + 1);
-	return { aggId, pinnedModel: pinnedModel || undefined };
-}
-
-/**
- * Build an aggregation model value string.
- */
-export function buildAggModelValue(aggId: string, pinnedModel?: string): string {
-	if (pinnedModel) return `${AGG_MODEL_PREFIX}${aggId}:${pinnedModel}`;
-	return `${AGG_MODEL_PREFIX}${aggId}`;
-}
-
-/**
- * Get an aggregation config by ID.
- */
-export function getAggregation(aggId: string): ModelAggregation | undefined {
-	return (s().agent.modelAggregations ?? []).find((a) => a.id === aggId);
-}
-
 function getDisabledProviderPrefixes(): Set<string> {
 	const disabled = new Set(s().agent.disabledProviders ?? []);
 	const tokenDance = getTokenDanceRuntimeConfig();
@@ -356,8 +307,8 @@ function isModelProviderDisabled(modelValue: string): boolean {
 // auto:<model> (docs/PROVIDER-SOURCING-DESIGN.md §4.1)
 // ---------------------------------------------------------------------------
 
-/** Resolve visible values once per snapshot. Excluded providers can still be pinned, but
- * only an exact match/alias may be presented as a manual source of a logical model. */
+/** User-confirmed identities take precedence. Unseen bindings may only join via a
+ * strong catalog match while the directory owner is publishing their initial defaults. */
 export function autoCandidateGroups(
 	onlyModelId?: string,
 	onIdentity?: (value: string, modelId: string) => void,
@@ -367,7 +318,8 @@ export function autoCandidateGroups(
 	for (const value of getVisibleModels()) {
 		const { provider } = parseModelId(value);
 		if (!provider || autoModelIdOf(value) !== null) continue;
-		const { modelId, matchedVia } = identifyModelValue(value);
+		const binding = libraryIdentity(value);
+		const { modelId, matchedVia } = binding ?? identifyModelValue(value);
 		if (modelId) onIdentity?.(value, modelId);
 		if (
 			!modelId ||
@@ -380,13 +332,14 @@ export function autoCandidateGroups(
 			group = { inputs: [], manual: [] };
 			groups.set(modelId, group);
 		}
-		if (excluded.has(provider)) group.manual.push(value);
-		else group.inputs.push({ value, provider, modelId, matchedVia });
+		if (binding?.automatic === false || excluded.has(provider)) group.manual.push(value);
+		else group.inputs.push({ value, provider, modelId, matchedVia, managed: !!binding });
 	}
 	return groups;
 }
 
 export function listAutoModelCandidates(modelId: string): string[] {
+	modelId = libraryModel(modelId)?.id ?? modelId;
 	const inputs = autoCandidateGroups(modelId).get(modelId)?.inputs ?? [];
 	return autoCandidates(modelId, inputs).map((c) => c.value);
 }
@@ -452,13 +405,14 @@ export function autoRoutingSources(
 }
 
 export function orderedAutoModelCandidates(modelId: string): string[] {
+	modelId = libraryModel(modelId)?.id ?? modelId;
 	return orderAutoCandidates(
 		autoRoutingSources(modelId),
 		routingRule(s().agent.modelRouting, modelId),
 	);
 }
 
-/** Every catalog model that at least one provider can serve through `auto:`. */
+/** Every model that at least one provider can serve through `auto:`. */
 export function listAutoModelIds(): string[] {
 	return [...autoCandidateGroups()].flatMap(([id, group]) => (group.inputs.length ? [id] : []));
 }
@@ -467,20 +421,42 @@ export function listAutoModelIds(): string[] {
  * An installation that already had a provider prefixed `auto` keeps its values working
  * until the provider is renamed; such values are not `auto:` routing.
  */
-function legacyAutoPrefixInUse(): boolean {
-	return [...(s().customApiProviders ?? []), ...(s().nugProviders ?? [])].some(
-		(provider) => provider.prefix === "auto",
+function legacyAutoPrefixInUse(source = s()): boolean {
+	return !!(
+		source.customApiProviders?.some((provider) => provider.prefix === "auto") ||
+		source.nugProviders?.some((provider) => provider.prefix === "auto")
 	);
 }
 
-/** The `auto:` catalog model id, unless `auto` is still a configured provider prefix. */
+/** The sole settings-dependent wire exception: a pre-existing provider named `auto`. */
+export function parseRuntimeModelSelection(
+	value: string | null | undefined,
+	source?: NarraForkSettings,
+): ModelSelection | null {
+	const selection = parseModelSelection(value);
+	return selection?.kind === "auto" && legacyAutoPrefixInUse(source)
+		? parseModelSelection(value, { legacyAutoProvider: true })
+		: selection;
+}
+
+export function requireModelSelection(value: string): ModelSelection {
+	const selection = parseRuntimeModelSelection(value);
+	if (!selection) {
+		throw new ValidationError(
+			"Invalid or retired model selection. Choose a model or a specific source again.",
+		);
+	}
+	return selection;
+}
+
 function autoModelIdOf(value: string | null | undefined): string | null {
-	const modelId = parseAutoModelValue(value);
-	return modelId && !legacyAutoPrefixInUse() ? modelId : null;
+	const selection = parseRuntimeModelSelection(value);
+	return selection?.kind === "auto" ? selection.modelId : null;
 }
 
 type OnAutoDecision = (decision: RoutingDecision) => void;
 export function autoModelDecision(modelId: string, stickyProvider?: string): RoutingDecision {
+	modelId = libraryModel(modelId)?.id ?? modelId;
 	return decideAutoRoute(
 		autoRoutingSources(modelId),
 		routingRule(s().agent.modelRouting, modelId),
@@ -500,7 +476,7 @@ export function resolveAutoModel(
 	return decision.value;
 }
 
-/** An `auto:` value names a catalog model no provider serves right now. */
+/** An `auto:` value names a model no provider serves right now. */
 export class AutoModelUnavailableError extends AppError {
 	constructor(readonly modelId: string) {
 		super(
@@ -514,89 +490,45 @@ export class AutoModelUnavailableError extends AppError {
 }
 
 /**
- * Check an `auto:` value being saved, and write it the catalog's way (`auto:<alias>` becomes
- * `auto:<id>`). Other values come back unchanged. Only the catalog is consulted: whether some
- * provider serves the model right now is a runtime question, and a saved value must survive a
- * provider being briefly off. Callers check only values the user is writing or changing, so a
- * catalog update never makes settings that are already saved unsaveable.
+ * Reject invalid selections and canonicalize automatic aliases to stable local model IDs.
+ * Do not require a live account: a temporary outage must not make saved settings uneditable.
+ * Only call for model values the user is writing or changing.
  */
 export function normalizeAutoModelValueForSave<T extends string | null | undefined>(
 	value: T,
 ): T | string {
-	const modelId = autoModelIdOf(value?.trim());
-	if (!modelId) return value;
+	if (!value?.trim()) return value;
+	const selection = requireModelSelection(value);
+	if (selection.kind !== "auto") return formatModelSelection(selection);
+	const { modelId } = selection;
 	const canonical = canonicalCatalogModelId(modelId);
 	if (!canonical) {
 		throw new ValidationError(
-			`"${modelId}" is not a model in the catalog, so auto cannot route it. ` +
-				"Choose a catalog model, or a provider explicitly.",
+			`"${modelId}" is not a known model, so auto cannot route it. ` +
+				"Choose a configured model or a provider explicitly.",
 		);
 	}
 	return autoModelValue(canonical);
 }
 
-/** Round-robin counter for balanced aggregation routing. */
-const aggRoundRobin = new Map<string, number>();
-
-/** Shared eligibility only: inspecting a window must not consume a balanced turn. */
-function eligibleAggregationModels(agg: ModelAggregation): string[] {
-	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
-	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
-	return available.length > 0 ? available : candidates;
+/** An unset or self-referential summary follows the default. An invalid value does not. */
+function summaryReference(source: NarraForkSettings): string {
+	const value = source.agent.summaryModel?.trim();
+	const selection = parseModelSelection(value);
+	return !value || (selection?.kind === "follow" && selection.target === "summary")
+		? FOLLOW_DEFAULT_MODEL
+		: value;
 }
 
-/**
- * Resolve an aggregation to a concrete model value.
- * @param aggId - The aggregation ID
- * @param stickyProvider - Provider prefix from the last successful call in this session
- * @returns The concrete "provider:model" value, or null if no member is available
- */
-export function resolveAggregation(aggId: string, stickyProvider?: string): string | null {
-	const agg = getAggregation(aggId);
-	if (!agg) return null;
-	const pool = eligibleAggregationModels(agg);
-	if (pool.length === 0) return null;
-
-	if (agg.routingMode === "balanced") {
-		// Balanced: the member order sets the round-robin starting sequence, and the
-		// sticky provider keeps a given session pinned to the member it landed on so
-		// its cache/context stays warm across turns.
-		if (stickyProvider) {
-			const stickyMatch = pool.find((m) => parseModelId(m).provider === stickyProvider);
-			if (stickyMatch) return stickyMatch;
-		}
-		const idx = aggRoundRobin.get(aggId) ?? 0;
-		const model = pool[idx % pool.length];
-		aggRoundRobin.set(aggId, idx + 1);
-		return model;
-	}
-
-	// Priority mode: always honor the configured order and return the first enabled
-	// member. Intentionally ignores stickyProvider so the "topmost model is tried
-	// first" contract holds — reordering members (or re-enabling a higher-priority
-	// one) takes effect on the next request instead of being pinned to whatever the
-	// session happened to use last.
-	return pool[0];
-}
-
-/**
- * Resolve the effective model string. If the stored value is null, undefined,
- * or the `__default__` sentinel (including accidental `provider:__default__` values),
- * fall back to the configured default model. If that default is itself a sentinel,
- * use a hard fallback so the placeholder is never sent upstream.
- * If the value is an aggregation (`__agg__:id` or `__agg__:id:provider:model`),
- * resolve to the pinned model or delegate to aggregation routing.
- */
-function isFollowDefaultModelValue(model: string): boolean {
-	if (model === FOLLOW_DEFAULT_MODEL) return true;
-	const parsed = parseModelId(model);
-	return !!parsed.provider && parsed.model === FOLLOW_DEFAULT_MODEL;
-}
-
-function isFollowSummaryModelValue(model: string): boolean {
-	if (model === FOLLOW_SUMMARY_MODEL) return true;
-	const parsed = parseModelId(model);
-	return !!parsed.provider && parsed.model === FOLLOW_SUMMARY_MODEL;
+/** Unwrap settings references only, never run routing. There are at most two hops:
+ * summary → default → selection. Parent following requires a separate ACL decision. */
+export function configuredModelSelection(value: string, source = s()) {
+	let selection = parseRuntimeModelSelection(value, source);
+	if (selection?.kind === "follow" && selection.target === "summary")
+		selection = parseRuntimeModelSelection(summaryReference(source), source);
+	if (selection?.kind === "follow" && selection.target === "default")
+		selection = parseRuntimeModelSelection(source.agent.defaultModel, source);
+	return selection?.kind === "follow" ? null : selection;
 }
 
 /**
@@ -607,95 +539,30 @@ function isFollowSummaryModelValue(model: string): boolean {
  * as `summaryGenerate`'s `modelOverride`, and an override pins the value at call
  * time. Returning the summary model here would freeze that binding, defeating
  * the "follow the summary model dynamically" contract of the `__summary__`
- * sentinel. Aggregations and `__default__` pass through untouched —
- * `resolveEffectiveModel` inside the generate path resolves them.
+ * sentinel. Other references are resolved inside the generate path.
  */
 export function resolveTranslationModelOverride(): string | undefined {
 	const configured = s().agent.translationModel?.trim();
-	if (!configured || isFollowSummaryModelValue(configured)) return undefined;
-	return configured;
-}
-
-/**
- * Normalize a resolved candidate. Returns null when the candidate is empty or
- * still self-referential — callers decide whether that is fatal, so a broken
- * value never silently becomes a concrete model nobody selected.
- */
-function sanitizeResolvedModelCandidate(model: string | null | undefined): string | null {
-	const trimmed = model?.trim();
-	if (!trimmed) return null;
-	if (isFollowDefaultModelValue(trimmed)) return null;
-	return trimmed;
-}
-
-function resolveConfiguredDefaultModel(
-	stickyProvider?: string,
-	onAutoDecision?: OnAutoDecision,
-): string {
-	const configured = s().agent.defaultModel?.trim();
-	if (!configured || isFollowDefaultModelValue(configured)) {
-		throw new DefaultModelNotConfiguredError();
-	}
-
-	const agg = parseAggModelValue(configured);
-	if (agg) {
-		const candidate = agg.pinnedModel
-			? sanitizeResolvedModelCandidate(agg.pinnedModel)
-			: sanitizeResolvedModelCandidate(resolveAggregation(agg.aggId, stickyProvider));
-		if (!candidate) throw new DefaultModelNotConfiguredError();
-		return candidate;
-	}
-	const autoId = autoModelIdOf(configured);
-	if (autoId) {
-		const candidate = resolveAutoModel(autoId, stickyProvider, onAutoDecision);
-		if (!candidate) throw new AutoModelUnavailableError(autoId);
-		return candidate;
-	}
-
-	return configured;
-}
-
-function resolveConfiguredSummaryModel(
-	stickyProvider?: string,
-	onAutoDecision?: OnAutoDecision,
-): string {
-	const configured = s().agent.summaryModel?.trim();
-	// Fall back to the default model when summary is unset/self-referential.
-	if (!configured || isFollowSummaryModelValue(configured)) {
-		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
-	}
-	if (isFollowDefaultModelValue(configured))
-		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
-
-	const agg = parseAggModelValue(configured);
-	if (agg) {
-		// An empty/broken summary aggregation falls back to the default model,
-		// mirroring the "unset summary follows default" rule above. The default
-		// resolver throws if it too is unconfigured, so nothing invents a model.
-		const candidate = agg.pinnedModel
-			? sanitizeResolvedModelCandidate(agg.pinnedModel)
-			: sanitizeResolvedModelCandidate(resolveAggregation(agg.aggId, stickyProvider));
-		return candidate ?? resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
-	}
-	// Same rule for auto: a summary model nobody serves follows the default model.
-	const autoId = autoModelIdOf(configured);
-	if (autoId)
-		return (
-			resolveAutoModel(autoId, stickyProvider, onAutoDecision) ??
-			resolveConfiguredDefaultModel(stickyProvider, onAutoDecision)
-		);
-
-	return configured;
+	if (!configured) return undefined;
+	const selection = requireModelSelection(configured);
+	return selection.kind === "follow" && selection.target === "summary" ? undefined : configured;
 }
 
 /**
  * Strip a trailing human-readable display annotation from a model reference,
  * e.g. "default (currently S2A:gpt-5.5)" -> "default" or
- * "__agg__:abc (→ x, y)" -> "__agg__:abc". This lets a caller pass back either
+ * "auto:abc (→ x, y)" -> "auto:abc". This lets a caller pass back either
  * the bare sentinel/token or the full annotated string shown in descriptions.
  */
 function stripModelDisplayAnnotation(model: string): string {
 	return model.replace(/\s*\((?:currently|→)[^)]*\)\s*$/i, "").trim();
+}
+
+/** Agent and Send can return the annotated token from their allowed-pool description. */
+export function normalizeSubagentModelArgument(model: string): string {
+	const ref = normalizeModelReference(model);
+	if (!ref) throw new ValidationError("A valid model selection is required");
+	return normalizeAutoModelValueForSave(ref);
 }
 
 function normalizeModelReference(model: string | null | undefined): string | null {
@@ -703,17 +570,13 @@ function normalizeModelReference(model: string | null | undefined): string | nul
 	if (!trimmed) return null;
 	if (trimmed === "default") return FOLLOW_DEFAULT_MODEL;
 	if (trimmed === "summary") return FOLLOW_SUMMARY_MODEL;
-	return trimmed;
+	const selection = parseRuntimeModelSelection(trimmed);
+	return selection && formatModelSelection(selection);
 }
 
 function isMetaModelReference(model: string): boolean {
-	return (
-		model === FOLLOW_PARENT_MODEL ||
-		isFollowDefaultModelValue(model) ||
-		isFollowSummaryModelValue(model) ||
-		!!parseAggModelValue(model) ||
-		autoModelIdOf(model) !== null
-	);
+	const selection = parseRuntimeModelSelection(model);
+	return !selection || selection.kind === "follow" || selection.kind === "auto";
 }
 
 function expandModelReferenceForMatching(
@@ -728,41 +591,13 @@ function expandModelReferenceForMatching(
 	if (seen.has(normalized)) return values;
 	seen.add(normalized);
 
-	if (isFollowDefaultModelValue(normalized)) {
-		for (const value of expandModelReferenceForMatching(s().agent.defaultModel, seen)) {
-			values.add(value);
-		}
-		return values;
-	}
-
-	if (isFollowSummaryModelValue(normalized)) {
-		for (const value of expandModelReferenceForMatching(s().agent.summaryModel, seen)) {
-			values.add(value);
-		}
-		return values;
-	}
-
-	// auto:<model> stands for every provider model that may serve it.
-	const autoId = autoModelIdOf(normalized);
-	if (autoId) {
-		for (const value of listAutoModelCandidates(autoId)) values.add(value);
-		return values;
-	}
-
-	const agg = parseAggModelValue(normalized);
-	if (!agg) return values;
-
-	if (agg.pinnedModel) {
-		for (const value of expandModelReferenceForMatching(agg.pinnedModel, seen)) {
-			values.add(value);
-		}
-		return values;
-	}
-
-	for (const member of getAggregation(agg.aggId)?.models ?? []) {
-		for (const value of expandModelReferenceForMatching(member, seen)) {
-			values.add(value);
-		}
+	if (normalized === FOLLOW_DEFAULT_MODEL || normalized === FOLLOW_SUMMARY_MODEL) {
+		const target =
+			normalized === FOLLOW_DEFAULT_MODEL ? s().agent.defaultModel : summaryReference(s());
+		for (const value of expandModelReferenceForMatching(target, seen)) values.add(value);
+	} else {
+		const autoId = autoModelIdOf(normalized);
+		if (autoId) for (const value of listAutoModelCandidates(autoId)) values.add(value);
 	}
 	return values;
 }
@@ -774,11 +609,7 @@ function findConcreteIntersection(left: Set<string>, right: Set<string>): string
 	return null;
 }
 
-/**
- * Resolve a candidate model against an allowed-model pool without triggering
- * aggregation routing. This is important for balanced aggregations: validation
- * should not advance round-robin state before the model is actually selected.
- */
+/** Check the allowed-model pool without dispatching a request or freezing its source. */
 export function resolveAllowedModelCandidate(
 	candidate: string | null | undefined,
 	allowedPool: string[],
@@ -795,7 +626,7 @@ export function resolveAllowedModelCandidateMatch(
 	if (!raw) return null;
 	if (allowedPool.length === 0) return { model: raw };
 
-	// A concrete entry (or explicitly named sentinel/aggregation) owns its metadata
+	// An exact entry (including a named reference) owns its metadata
 	// ahead of overlapping references. This must NOT reorder the model search itself.
 	const exactIndex = allowedPool.findIndex((entry) => normalizeModelReference(entry) === raw);
 	const candidateValues = expandModelReferenceForMatching(raw);
@@ -815,8 +646,7 @@ export function resolveAllowedModelCandidateMatch(
 
 /**
  * List the concrete models a (possibly meta) model reference can reach, in
- * reference order. Expansion reads settings only and never advances
- * aggregation routing, so callers can match by provider before selecting.
+ * reference order. Expansion does not choose a source or run the routing strategy.
  */
 export function listConcreteModelsForReference(model: string | null | undefined): string[] {
 	const result: string[] = [];
@@ -833,7 +663,7 @@ export function listConcreteModelsForReference(model: string | null | undefined)
  * but annotated with what they currently resolve to so the agent can pick
  * correctly without guessing:
  *   - follow-default sentinel  -> "default (currently <model>)"
- *   - aggregation              -> "__agg__:<id> (currently <models>)"
+ *   - automatic selection      -> "auto:<id> (currently <sources>)"
  * Concrete models are shown as-is. Order is preserved; duplicate tokens removed.
  *
  * Pass the resulting string (or just the bare token, e.g. "default") back as a
@@ -853,14 +683,7 @@ export function expandAllowedPoolForDisplay(pool: string[]): string[] {
 		}
 
 		// Meta reference: keep the token, annotate the current concrete target(s).
-		const concrete: string[] = [];
-		const concreteSeen = new Set<string>();
-		for (const value of expandModelReferenceForMatching(normalized)) {
-			if (!isMetaModelReference(value) && !concreteSeen.has(value)) {
-				concreteSeen.add(value);
-				concrete.push(value);
-			}
-		}
+		const concrete = listConcreteModelsForReference(normalized);
 		const token =
 			normalized === FOLLOW_DEFAULT_MODEL
 				? "default"
@@ -877,39 +700,31 @@ export function resolveEffectiveModel(
 	stickyProvider?: string,
 	onAutoDecision?: OnAutoDecision,
 ): string {
-	const raw = model?.trim();
-	if (raw === FOLLOW_PARENT_MODEL) {
-		throw new ValidationError("Follow-parent model must be resolved in a subagent context");
-	}
-	if (!raw || isFollowDefaultModelValue(raw))
-		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
-	if (isFollowSummaryModelValue(raw))
-		return resolveConfiguredSummaryModel(stickyProvider, onAutoDecision);
-
-	const agg = parseAggModelValue(raw);
-	if (agg) {
-		// Pinned to a specific provider within the aggregation
-		if (agg.pinnedModel) {
-			return (
-				sanitizeResolvedModelCandidate(agg.pinnedModel) ??
-				resolveConfiguredDefaultModel(stickyProvider, onAutoDecision)
-			);
+	let selection = requireModelSelection(model?.trim() || FOLLOW_DEFAULT_MODEL);
+	if (selection.kind === "follow" && selection.target === "summary") {
+		selection = requireModelSelection(summaryReference(s()));
+		// Keep the summary-only fallback. Explicit auto choices never change logical model.
+		if (selection.kind === "auto") {
+			const resolved = resolveAutoModel(selection.modelId, stickyProvider, onAutoDecision);
+			if (resolved) return resolved;
+			selection = { kind: "follow", target: "default" };
 		}
-		// Auto mode — resolve via aggregation routing
-		const resolved = sanitizeResolvedModelCandidate(resolveAggregation(agg.aggId, stickyProvider));
-		if (resolved) return resolved;
-		// Fallback to default if aggregation has no members
-		return resolveConfiguredDefaultModel(stickyProvider, onAutoDecision);
 	}
-	// auto:<model> never falls back to another model: the caller chose this model.
-	const autoId = autoModelIdOf(raw);
-	if (autoId) {
-		const resolved = resolveAutoModel(autoId, stickyProvider, onAutoDecision);
-		if (!resolved) throw new AutoModelUnavailableError(autoId);
+	if (selection.kind === "follow") {
+		if (selection.target === "parent") {
+			throw new ValidationError("Follow-parent model must be resolved in a subagent context");
+		}
+		const configured = s().agent.defaultModel?.trim();
+		if (!configured) throw new DefaultModelNotConfiguredError();
+		selection = requireModelSelection(configured);
+		if (selection.kind === "follow") throw new DefaultModelNotConfiguredError();
+	}
+	if (selection.kind === "auto") {
+		const resolved = resolveAutoModel(selection.modelId, stickyProvider, onAutoDecision);
+		if (!resolved) throw new AutoModelUnavailableError(selection.modelId);
 		return resolved;
 	}
-
-	return raw;
+	return formatModelSelection(selection);
 }
 
 /** Published directory only; settings/model-list management owns auth checks and refreshes. */
@@ -925,8 +740,8 @@ function listCommandCodeModelValues(): string[] {
  * Get all available model values (provider:id format), excluding hidden models
  * and models from disabled providers.
  */
-export function getVisibleModels(): string[] {
-	const hidden = new Set(s().agent.hiddenModels ?? []);
+export function getVisibleModels(includeHidden = false): string[] {
+	const hidden = new Set(includeHidden ? [] : (s().agent.hiddenModels ?? []));
 	const disabledPrefixes = getDisabledProviderPrefixes();
 	const openai = openaiModelLister?.() ?? [];
 	const anthropic = anthropicModelLister?.() ?? [];
@@ -954,8 +769,9 @@ export function getVisibleModels(): string[] {
 		...extra,
 	]) {
 		if (seen.has(v) || hidden.has(v)) continue;
-		const colonIdx = v.indexOf(":");
-		if (colonIdx > 0 && disabledPrefixes.has(v.slice(0, colonIdx))) continue;
+		const selection = parseRuntimeModelSelection(v);
+		if (!selection || selection.kind === "follow" || selection.kind === "auto") continue;
+		if (selection.kind === "pin" && disabledPrefixes.has(selection.provider)) continue;
 		seen.add(v);
 		result.push(v);
 	}
@@ -1226,14 +1042,14 @@ function getConfiguredProviderCandidates(): string[] {
 
 /** Resolve provider name for a given model (supports "provider:model" prefix). */
 export function resolveProvider(model?: string): string {
-	// `auto` is not a provider: name the one the value resolves to now, side-effect free.
-	const autoId = autoModelIdOf(model);
-	if (autoId) {
-		const first = orderedAutoModelCandidates(autoId)[0];
-		if (first) return parseModelId(first).provider as string;
+	const selection = model?.trim() ? requireModelSelection(model) : null;
+	if (selection?.kind === "pin") return selection.provider;
+	if (selection?.kind === "auto") {
+		const first = orderedAutoModelCandidates(selection.modelId)[0];
+		if (!first) throw new AutoModelUnavailableError(selection.modelId);
+		return parseModelId(first).provider as string;
 	}
-	const { provider: explicit, model: bare } = parseModelId(model);
-	if (explicit) return explicit;
+	const bare = selection?.kind === "legacy" ? selection.model : "";
 
 	if (bare) {
 		if (getBuiltinCodexModels().includes(bare)) return "codex";
@@ -1267,41 +1083,18 @@ export function resolveProvider(model?: string): string {
 // Context window sizes
 // ---------------------------------------------------------------------------
 
-/**
- * Resolve a meta-model reference (follow-default sentinel or aggregation value)
- * to a representative concrete "provider:model" for capability/context-window
- * lookups. Unlike `resolveEffectiveModel`/`resolveAggregation`, this is side
- * effect free: balanced aggregations resolve to their first eligible member instead of
- * advancing the round-robin counter, since lookups must not perturb routing.
- * Concrete or unknown values pass through unchanged.
- */
-function resolveMetaModelForLookup(model: string, seen = new Set<string>()): string {
-	const raw = model?.trim();
-	if (!raw || seen.has(raw)) return raw ?? "";
-	seen.add(raw);
-
-	if (isFollowDefaultModelValue(raw)) {
-		const configured = s().agent.defaultModel?.trim();
-		// No default configured: return the sentinel unchanged rather than naming
-		// a model nobody selected. This is a metadata lookup (context window,
-		// capabilities), so the caller detects "did not resolve" and uses its own
-		// tier default — it must not throw, and it must not fabricate a model
-		// whose context window would then be reported as fact.
-		if (!configured || isFollowDefaultModelValue(configured)) return raw;
-		return resolveMetaModelForLookup(configured, seen);
-	}
-
-	const autoId = autoModelIdOf(raw);
-	if (autoId) return orderedAutoModelCandidates(autoId)[0] ?? raw;
-
-	const agg = parseAggModelValue(raw);
-	if (!agg) return raw;
-
-	if (agg.pinnedModel) return resolveMetaModelForLookup(agg.pinnedModel, seen);
-
-	const group = getAggregation(agg.aggId);
-	const first = group && eligibleAggregationModels(group)[0];
-	return resolveMetaModelForLookup(first ?? FOLLOW_DEFAULT_MODEL, seen);
+/** Read-only estimate for budgets. Do not invent a binding or change the selection. */
+function resolveMetaModelForLookup(model: string): string | null {
+	const selection = configuredModelSelection(model);
+	if (!selection) return null;
+	if (selection.kind !== "auto") return formatModelSelection(selection);
+	const first = orderedAutoModelCandidates(selection.modelId)[0];
+	if (first) return first;
+	// Match the existing summary-only generation fallback, not an explicit override.
+	const reference = parseModelSelection(model);
+	return reference?.kind === "follow" && reference.target === "summary"
+		? resolveMetaModelForLookup(FOLLOW_DEFAULT_MODEL)
+		: null;
 }
 
 /**
@@ -1380,39 +1173,20 @@ export function resolveModelContextWindow(
 	/** `own: false` skips this binding. `automatic` skips both local scopes. */
 	options: { own?: boolean; automatic?: boolean } = {},
 ): ModelContextWindowResolution {
-	// Defensive: callers may pass a meta-model reference instead of a concrete
-	// model — either the follow-default sentinel or an aggregation value. When an
-	// aggregation value (`__agg__:<id>`) is split into provider/model halves by a
-	// caller, it arrives as provider="__agg__", model="<id>". Resolve such meta
-	// references to a representative concrete model first, otherwise the lookup
-	// matches nothing and silently falls back to the default context window (wrong tier for
-	// large-context models). Resolution here is side-effect free: it does not
-	// advance balanced-aggregation round-robin state.
+	// Callers may pass a full wire value or the already split provider and upstream ID.
+	// Never reinterpret a channel segment inside a pin as a separate selection.
 	const reconstructed =
 		provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
-	const metaRef = isMetaModelReference(reconstructed)
-		? reconstructed
-		: isMetaModelReference(model)
-			? model
-			: null;
-	if (metaRef) {
-		const concrete = resolveMetaModelForLookup(metaRef);
-		if (concrete && concrete !== metaRef) {
-			const parsed = parseModelId(concrete);
-			return resolveModelContextWindow(parsed.model, parsed.provider ?? "", options);
-		}
+	if (isMetaModelReference(reconstructed)) {
+		const concrete = resolveMetaModelForLookup(reconstructed);
+		if (!concrete) return { contextWindow: DEFAULT_CONTEXT_WINDOW, source: "fallback" };
+		const parsed = parseModelId(concrete);
+		return resolveModelContextWindow(parsed.model, parsed.provider ?? "", options);
 	}
 
-	const bareModel =
-		provider === "tokendance" && getTokenDanceRuntimeConfig()
-			? model.startsWith("tokendance:")
-				? model.slice("tokendance:".length)
-				: model
-			: parseModelId(model).model;
-	const fullModelValue = provider ? `${provider}:${bareModel}` : model;
-
 	if (provider === "tokendance" && getTokenDanceRuntimeConfig()) {
-		const user = getEffectiveModelProfile(fullModelValue, options);
+		const bareModel = parseModelId(reconstructed).model;
+		const user = getEffectiveModelProfile(reconstructed, options);
 		if (
 			typeof user.contextWindow === "number" &&
 			user.contextWindowSource?.layer.startsWith("local-")
@@ -1427,9 +1201,7 @@ export function resolveModelContextWindow(
 		return { contextWindow: DEFAULT_CONTEXT_WINDOW, source: "fallback" };
 	}
 
-	const metadataModel =
-		provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
-	const profile = getEffectiveModelProfile(metadataModel, options);
+	const profile = getEffectiveModelProfile(reconstructed, options);
 	const window = profile.contextWindow;
 	const layer = profile.contextWindowSource?.layer;
 	// Explicit unknown blocks every lower fallback.
@@ -1475,7 +1247,7 @@ export const DEFAULT_AUTO_COMPACT_KEEP_PAIRS = 2;
  * Uses the built-in card table when the provider has no explicit setting.
  *
  * The summary model is left EMPTY by design on a fresh install and then follows
- * the default model (see `resolveConfiguredSummaryModel`), so this lookup must
+ * the default model (see `summaryReference`), so this lookup must
  * follow the same rule. Parsing the raw setting instead handed `""` to the
  * model catalog, whose query validation threw "Invalid string at
  * ModelQuery.upstreamModelId" — before compact ever reached `summaryGenerate`,
@@ -1501,17 +1273,8 @@ export function getSummaryModelContextWindowDetail(modelOverride?: string): {
 	contextWindow: number;
 	source: ModelContextWindowSource;
 } {
-	const configured = s().agent.summaryModel?.trim();
-	const summaryRef =
-		!configured || isFollowSummaryModelValue(configured) ? FOLLOW_DEFAULT_MODEL : configured;
-	const override = modelOverride?.trim();
-	const requested = !override || isFollowSummaryModelValue(override) ? summaryRef : override;
-
-	let concrete = resolveMetaModelForLookup(requested);
-	// A broken/empty aggregation falls back to the default model, mirroring
-	// `resolveEffectiveModel` / `resolveConfiguredSummaryModel`.
-	if (isMetaModelReference(concrete)) concrete = resolveMetaModelForLookup(FOLLOW_DEFAULT_MODEL);
-	if (!concrete || isMetaModelReference(concrete)) {
+	const concrete = resolveMetaModelForLookup(modelOverride?.trim() || FOLLOW_SUMMARY_MODEL);
+	if (!concrete) {
 		return { contextWindow: DEFAULT_CONTEXT_WINDOW, source: "fallback" };
 	}
 

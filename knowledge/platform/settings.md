@@ -91,7 +91,7 @@ keywords:
   - ROUTING_GRANT_CONFLICT
   - 允许 Agent 修改选源规则
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 567af687c
 ---
 # 设置与数据目录
 
@@ -117,10 +117,12 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 管理员个人选源写入授权默认关闭，独立于共享规则和实例草稿。`GET/PUT /api/model-catalog/routing/grant` 只作用于登录管理员本人，返回 `enabled`，不能传目标用户。`agent.modelRoutingGrants` 最多存 1024 个互异用户的 `{userId,grantId}`，通用设置响应不返回名单。
   - `changeModelRoutingGrant` 在设置锁内核对 `expected` 与当前开关，不符报 409 `ROUTING_GRANT_CONFLICT`。每次从关到开生成新 `grantId`；撤销删本人记录，不撤销已保存的选源规则。它只免除符合条件的[本人主会话逐次审批](../security/tool-permissions/flow.md)，不授予管理员身份或其他工具权限。
   - `ModelsSection` 仅给身份匹配的管理员挂载 `ModelRoutingGrant`。开启须明确确认，关闭立即提交；按认证代际和用户隔离读写，身份变化取消在途写入，失败重读而不重放授权（`ModelRoutingEditor.test.tsx`）。
-- `useInstanceSettings` 的实例草稿与供应商表单分开保存。服务端模型引用或 `hiddenModels` 更新时重设基线，只同步本地未改的字段；显隐有变化才提交 `hiddenModels`。放弃草稿恢复整个实例快照。
+- 通用设置接口不再返回 `agent.modelAggregations`，PATCH 明确拒绝此字段。`saveSettings` 对已无旧定义和引用的配置拒绝重新引入旧聚合；旧文档在[启动迁移](../data/migrations.md)前仍允许为保留前缀恢复而保存。已退役选择不能当作实际提供商。
+- `useInstanceSettings` 的实例草稿与供应商表单分开保存。服务端模型引用或 `hiddenModels` 更新时重设基线，只同步本地未改的字段；模型用途、显隐、子代理绑定、允许池与强度各自对比保存基线，仅发送变更字段；嵌套映射有变化时仍整组提交。不因无关设置保存而回写已退役的旧选择或清空不可用的池。放弃草稿恢复整个实例快照。
 - 会话 UI 用 `GET /api/settings/runtime`：`settings/runtime.ts:buildRuntimeSettings` 从配置与只读运行时事实直接白名单构造（模型标识、reasoning/反思/压缩/提醒参数、outline、requestEvidence、revision），响应上限 8 KiB，不调用完整 `buildSettingsResponse`，不带 providers、prompt、密钥/头部、完整模型目录或额度图。管理员额外得到小型更新源与 `updateSettingsKey`；`PATCH /api/settings?view=runtime` 保持原管理员写入与冲突前置条件，只改变返回视图。
-- runtime 的 `summaryModelAvailable` 是纯只读三态：缓存配置可证为 true/false，未观察的 auto/未固定聚合/插件等返回 null，不调用执行 resolver 或以候选首项推导就绪；只有明确 false 才强制摘要模型设置。设置/插件等变化通过小型 revision 标记失效，未知不伪装成失败（`settings/runtime-readiness.ts`）。
-- `settings/provider.ts` 读聚合模型的代表窗口和实际路由共用 `eligibleAggregationModels` 排除禁用来源；窗口查询兼容完整和拆开的聚合引用，不推进均衡轮询，不等于断言模型已就绪。
+- `settings/runtime-readiness.ts:runtimeModelReadiness` 只读缓存配置，不调用执行 resolver。`configuredModelSelection` 展开摘要与默认引用，解析不了的值不可用。只有明确 `false` 才强制摘要模型设置。
+  - 已识别的 `auto:` 目标、旧裸模型名以及无法从配置断言就绪的插件等返回 `null`，不以候选首项推导就绪；未知 auto ID 返回 `false`。
+  - 固定来源按前缀、禁用状态与凭据配置检查。实际请求的引用与仅用于窗口估算的取值见[模型目录](../agent/model-catalog/catalog.md)。
 - `/api/user-preferences` 读偏好行走读 Worker（`prefsRead`：`worker-required`、带请求 signal、`maxRows: 1`，不回退主线程）；所有写合并 JSON 列的路由（完整 PATCH、`graph-viewports`、`plugin-overlays`、Spec 布局等）都持 `userPreferencesLock`，锁内读到的值不会被别的写覆盖（`routes/user-preferences.ts`）。
 - 用户 UI 偏好用 `GET/PATCH /api/user-preferences/ui`（本地兼容 `?view=ui`）：路由最先分支，SQL 显式选 UI 列，不读取整行或 legacy tabs/enrichTabs；白名单包含外观/语言/输入队列/长文本粘贴转附件阈值（`composerPasteAttachmentChars`，范围取自 `shared/composer-paste.ts`）/通知开关/导航与工具栏，排除命令正文、网关、webhook/secret、全会话 Spec 布局与日报。实际合并 DTO 写前校验，读写响应预算 64 KiB；完整编辑接口保留。
 - 前端 `useUserPreferences` 使用独立 `[user-preferences, ui, userId, authGeneration]` 与 30 秒 stale；完整编辑页用 `useUserPreferencesDetail/useUpdateUserPreferencesDetail`，瘦 DTO 不写进完整缓存，未载入字段不靠默认值保存。认证代际变化取消并移除旧偏好/身份查询；账户偏好事件使 UI/detail/当前 Spec 布局一起失效。runtime 用独立 `[settings-runtime, authGeneration]`（30 秒 stale/60 秒 GC），更新成功只写该瘦缓存；鉴权外壳的 `useRuntimeProjectionSync` 接 settings/catalog 标记与重连失效，换认证取消旧读并移除旧 runtime/options，关闭菜单不因失效读取完整目录；当前触发器的单模型预览可独立刷新。缓存键及单飞身份只包含非秘密代际，不序列化原始凭据。

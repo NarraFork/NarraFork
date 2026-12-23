@@ -1783,7 +1783,7 @@ export function useNarratorWS(
 					case "model_settings_applied":
 						// Runtime/applied model events describe the concrete model being used for the
 						// current request. Do not write them into the narrator query cache, because
-						// narrator.model may intentionally remain __default__ or an aggregation ref.
+						// narrator.model may intentionally follow a role or keep automatic routing.
 						break;
 					case "catch_up": {
 						if (windowHistory || callbackOwner.awaitingReload) break;

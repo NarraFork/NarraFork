@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { confirmAuthUser, setToken } from "../../../lib/api/client";
+import { confirmAuthUser, getAuthSnapshot, setToken } from "../../../lib/api/client";
 import common from "../../../locales/zh-CN/common.json";
 import narrator from "../../../locales/zh-CN/narrator.json";
 import settings from "../../../locales/zh-CN/settings.json";
@@ -112,7 +112,7 @@ beforeEach(() => {
 	qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
 	qc.setQueryData(["auth", "me"], { id: "user", role: "admin" });
 	qc.setQueryData(["settings"], { agent: { defaultModel: "alpha:upstream:v1" } });
-	qc.setQueryData(["settings", "auto-models", qc.getQueryState(["settings"])?.dataUpdatedAt], {
+	qc.setQueryData(["settings", "auto-models", getAuthSnapshot().generation], {
 		models: [{ value: "auto:sample", name: "Sample", sources }],
 	});
 	closed = false;

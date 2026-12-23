@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type AutoCandidateInput, autoCandidates, autoModelValue } from "@shared/auto-model";
 import {
 	type AutoRouteSignals,
 	decideAutoRoute,
@@ -7,15 +8,15 @@ import {
 import { identifyModel } from "@shared/model-catalog/resolve";
 import type { RawCatalog, RawModel } from "@shared/model-catalog/schema/catalog";
 import type { RoutingRule } from "@shared/model-routing";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	type ModelOptionInput,
-	modelOptionInputs,
-	modelOptionPrice,
 	type ModelOptionRow,
 	ModelOptionsError,
 	type ModelOptionSourceCandidate,
 	type ModelOptionsPage,
 	type ModelOptionsQuery,
+	optionRoutingMetadata,
 	OPTIONS_BUDGET,
 } from "./model-options-contract";
 
@@ -24,15 +25,19 @@ interface IndexedRow extends ModelOptionRow {
 	outputPrice?: number | null;
 	inputModalities?: string[];
 	search: string;
-	match?: string;
-	aggregationMembers?: string[];
+	matchedVia?: AutoCandidateInput["matchedVia"];
+	managed?: boolean;
+}
+type SourceRow = IndexedRow & AutoCandidateInput;
+interface ModelSources {
+	name?: string;
+	automatic: SourceRow[];
+	manual: SourceRow[];
 }
 interface Generation {
 	revision: string;
 	rows: IndexedRow[];
-	byValue: Map<string, IndexedRow>;
-	codexConfigured: boolean;
-	byModel: Map<string, Map<string, IndexedRow>>;
+	byModel: Map<string, ModelSources>;
 }
 /** Only the current generation and one building generation; no per-user index/cache. */
 export class ModelOptionsIndex {
@@ -45,17 +50,19 @@ export class ModelOptionsIndex {
 	private seen = new Set<string>();
 	private catalog?: RawCatalog;
 	private catalogModels = new Map<string, RawModel>();
-	begin(revision: string, catalog: RawCatalog, hidden: string[], excluded: string[]): void {
+	private legacyAutoProvider = false;
+	begin(
+		revision: string,
+		catalog: RawCatalog,
+		hidden: string[],
+		excluded: string[],
+		legacyAutoProvider = false,
+	): void {
 		this.discard();
 		this.catalog = catalog;
 		this.catalogModels = new Map(catalog.models.map((model) => [model.id, model]));
-		this.building = {
-			revision,
-			rows: [],
-			byValue: new Map(),
-			codexConfigured: false,
-			byModel: new Map(),
-		};
+		this.building = { revision, rows: [], byModel: new Map() };
+		this.legacyAutoProvider = legacyAutoProvider;
 		this.hidden = new Set(hidden);
 		this.excluded = new Set(excluded);
 		this.bytes = Buffer.byteLength(JSON.stringify([hidden, excluded]));
@@ -67,13 +74,15 @@ export class ModelOptionsIndex {
 	}
 	seedCodex(): void {
 		if (!this.catalog || !this.building) throw new Error("No build in progress");
-		this.building.codexConfigured = true;
 		let batch: ModelOptionInput[] = [];
 		for (const variant of this.catalog.variants) {
 			if (variant.providerKey !== "codex" || variant.status === "deprecated") continue;
 			const id = variant.modelId;
+			const value = `codex:${id}`;
+			// Saved bindings were sent first. Never let a catalog update displace those.
+			if (this.seen.has(value)) continue;
 			batch.push({
-				value: `codex:${id}`,
+				value,
 				label: variant.name ?? id,
 				provider: "codex",
 				upstreamModelId: id,
@@ -119,82 +128,56 @@ export class ModelOptionsIndex {
 			);
 		}
 		for (const input of rows) {
-			if (
-				input.aggregationMembers !== undefined &&
-				(!input.value.startsWith("__agg__:") ||
-					input.value.slice(8).length > 20 ||
-					input.aggregationMembers.length > 20 ||
-					input.aggregationMembers.some(
-						(member) => typeof member !== "string" || !member || member.length > 1024,
-					))
-			)
-				throw new ModelOptionsError(
-					"MODEL_OPTIONS_INPUT_LIMIT",
-					"Aggregation members exceed budget",
-				);
 			if (this.seen.has(input.value) || this.hidden.has(input.value)) continue;
-			this.seen.add(input.value);
-			const identity = identifyModel(this.catalog, {
-				upstreamModelId: input.upstreamModelId,
-				providerKey: input.providerKey,
+			const selection = parseModelSelection(input.value, {
+				legacyAutoProvider: this.legacyAutoProvider,
 			});
-			const baseMetadata = identity.modelId
-				? this.catalogModels.get(identity.modelId)?.metadata
-				: undefined;
-			const price = (field: "inputPrice" | "outputPrice", rawKey: string) => {
-				if (input[field] !== undefined) return input[field];
-				const metadata = identity.entry?.metadata;
-				return modelOptionPrice(
-					metadata && Object.hasOwn(metadata, rawKey) ? metadata[rawKey] : baseMetadata?.[rawKey],
-					true,
-				);
-			};
-			const metadata = identity.entry?.metadata;
-			const capability = (key: string) =>
-				metadata && Object.hasOwn(metadata, key) ? metadata[key] : baseMetadata?.[key];
-			const inputModalities =
-				input.inputModalities !== undefined
-					? input.inputModalities
-					: modelOptionInputs(capability("supported_modalities"), capability("supports_vision"));
-			const row: IndexedRow = {
-				inputPrice: price("inputPrice", "input_cost_per_token"),
-				outputPrice: price("outputPrice", "output_cost_per_token"),
+			if (selection?.kind !== "pin" || selection.provider !== input.provider) continue;
+			this.seen.add(input.value);
+			// Use the catalog only for a source not yet admitted. An empty saved baseline is
+			// meaningful: a later catalog match must not change its capabilities or price.
+			const catalog = input.library
+				? undefined
+				: identifyModel(this.catalog, {
+						upstreamModelId: input.upstreamModelId,
+						providerKey: input.providerKey,
+					});
+			const identity = input.library ?? catalog;
+			const modelId = identity?.modelId;
+			const matchedVia = identity?.matchedVia ?? "none";
+			const { inputPrice, outputPrice, inputModalities } = catalog
+				? optionRoutingMetadata(
+						input,
+						catalog.entry?.metadata,
+						modelId ? this.catalogModels.get(modelId)?.metadata : undefined,
+					)
+				: input;
+			const row: SourceRow = {
+				inputPrice,
+				outputPrice,
 				...(inputModalities && { inputModalities }),
 				value: input.value,
-				label: input.label,
+				label: input.library?.name ?? input.label,
 				provider: input.provider,
-				...(input.aggregationMembers && {
-					aggregationId: input.value.slice(8),
-					memberCount: input.aggregationMembers.length,
-					aggregationMembers: input.aggregationMembers,
-				}),
-				...(identity.modelId && { modelId: identity.modelId }),
-				search: `${input.label}\n${input.value}\n${identity.modelId ?? ""}`.toLowerCase(),
-				match: identity.matchedVia,
+				...(modelId && { modelId }),
+				search:
+					`${input.label}\n${input.value}\n${modelId ?? ""}\n${input.library?.name ?? ""}`.toLowerCase(),
+				matchedVia,
+				managed: !!input.library,
 			};
 			this.building.rows.push(row);
-			this.building.byValue.set(row.value, row);
-			if (
-				!identity.modelId ||
-				identity.weak ||
-				!["exact", "alias"].includes(identity.matchedVia) ||
-				input.auto === false ||
-				this.excluded.has(input.provider)
-			)
-				continue;
-			let providers = this.building.byModel.get(identity.modelId);
-			if (!providers) {
-				providers = new Map();
-				this.building.byModel.set(identity.modelId, providers);
+			if (!modelId || (matchedVia !== "exact" && matchedVia !== "alias")) continue;
+			let group = this.building.byModel.get(modelId);
+			if (!group) {
+				group = { automatic: [], manual: [] };
+				this.building.byModel.set(modelId, group);
 			}
-			const previous = providers.get(input.provider);
-			if (
-				!previous ||
-				(row.match === "exact" && previous.match !== "exact") ||
-				(row.match === previous.match && row.value < previous.value)
-			)
-				providers.set(input.provider, row);
-			if (providers.size > 256)
+			group.name ??= input.library?.name;
+			row.automatic =
+				!this.legacyAutoProvider && input.auto !== false && !this.excluded.has(input.provider);
+			if (row.automatic) group.automatic.push(row);
+			else group.manual.push(row);
+			if (group.automatic.length + group.manual.length > 256)
 				throw new ModelOptionsError(
 					"MODEL_OPTIONS_SOURCE_LIMIT",
 					"Auto model has too many sources",
@@ -203,20 +186,33 @@ export class ModelOptionsIndex {
 	}
 	publish(): void {
 		if (!this.building || !this.catalog) throw new Error("No build in progress");
-		const models = this.catalogModels;
-		for (const [modelId, providers] of this.building.byModel) {
-			const value = `auto:${modelId}`;
+		for (const [modelId, group] of this.building.byModel) {
+			if (!group.automatic.length) continue;
+			// Use the runtime's alias policy. Alternate channels keep their full binding;
+			// a displaced alias stays pinnable but never affects capabilities or previews.
+			const candidates = autoCandidates(modelId, group.automatic);
+			if (candidates.length !== group.automatic.length) {
+				const byValue = new Map(group.automatic.map((row) => [row.value, row]));
+				group.automatic = candidates.map(({ value }) => {
+					const source = byValue.get(value)!;
+					byValue.delete(value);
+					return source;
+				});
+				for (const other of byValue.values()) {
+					other.automatic = false;
+					group.manual.push(other);
+				}
+			}
+			const value = autoModelValue(modelId);
 			if (this.hidden.has(value)) continue;
-			const label = models.get(modelId)?.name ?? modelId;
-			const row = {
+			const label = group.name ?? this.catalogModels.get(modelId)?.name ?? modelId;
+			this.building.rows.push({
 				value,
 				label,
 				modelId,
-				sourceCount: providers.size,
+				sourceCount: group.automatic.length + group.manual.length,
 				search: `${label}\n${value}`.toLowerCase(),
-			};
-			this.building.rows.push(row);
-			this.building.byValue.set(value, row);
+			});
 		}
 		this.building.rows.sort(
 			(a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value),
@@ -240,9 +236,9 @@ export class ModelOptionsIndex {
 				"MODEL_OPTIONS_NOT_READY",
 				"Model options generation is not ready",
 			);
-		const candidates = [...(this.current.byModel.get(modelId)?.values() ?? [])].map((row) => ({
+		const candidates = (this.current.byModel.get(modelId)?.automatic ?? []).map((row) => ({
 			value: row.value,
-			provider: row.provider ?? "",
+			provider: row.provider,
 			...(row.modelId !== undefined && { modelId: row.modelId }),
 			...(row.inputPrice !== undefined && { inputPrice: row.inputPrice }),
 			...(row.outputPrice !== undefined && { outputPrice: row.outputPrice }),
@@ -274,7 +270,6 @@ export class ModelOptionsIndex {
 					query.scope,
 					query.q,
 					query.sourceModelId ?? null,
-					query.aggregationId ?? null,
 					query.sourceModelId ? (facts ?? null) : null,
 					rule ?? null,
 				]),
@@ -295,34 +290,8 @@ export class ModelOptionsIndex {
 				);
 			}
 		}
-		let rows = query.sourceModelId
-			? [...(current.byModel.get(query.sourceModelId)?.values() ?? [])]
-			: current.rows;
-		if (query.aggregationId) {
-			const group = current.byValue.get(`__agg__:${query.aggregationId}`);
-			if (!group?.aggregationMembers)
-				throw new ModelOptionsError(
-					"MODEL_OPTIONS_AGGREGATION_MISSING",
-					"Aggregation is no longer available",
-					409,
-				);
-			// Only this configured <=20 member set is materialized, never the directory.
-			rows = group.aggregationMembers.map((member) => {
-				const known = current.byValue.get(member);
-				const colon = member.indexOf(":");
-				const provider = colon > 0 ? member.slice(0, colon) : undefined;
-				const label = known?.label ?? member;
-				return {
-					value: `__agg__:${query.aggregationId}:${member}`,
-					concreteValue: member,
-					label,
-					provider: known?.provider ?? provider,
-					...(provider === "codex" && !current.codexConfigured && { available: false }),
-					...(known?.modelId && { modelId: known.modelId }),
-					search: `${label}\n${member}`.toLowerCase(),
-				};
-			});
-		}
+		const group = query.sourceModelId ? current.byModel.get(query.sourceModelId) : undefined;
+		let rows: IndexedRow[] = query.sourceModelId ? (group?.automatic ?? []) : current.rows;
 		if (query.sourceModelId && facts) {
 			if (facts.length > 256)
 				throw new ModelOptionsError("MODEL_OPTIONS_SOURCE_LIMIT", "Auto sources exceed budget");
@@ -342,6 +311,7 @@ export class ModelOptionsIndex {
 				return row && signal ? [{ ...row, ...signal }] : [];
 			});
 		}
+		if (group?.manual.length) rows = rows.concat(group.manual);
 		const terms = query.q.toLowerCase().trim().split(/\s+/).filter(Boolean);
 		const items: ModelOptionRow[] = [];
 		let matched = 0;
@@ -350,7 +320,6 @@ export class ModelOptionsIndex {
 			const auto = row.sourceCount !== undefined;
 			if (
 				!query.sourceModelId &&
-				!query.aggregationId &&
 				((query.scope === "auto" && !auto) || (query.scope === "concrete" && auto))
 			)
 				continue;
@@ -362,8 +331,8 @@ export class ModelOptionsIndex {
 			}
 			const {
 				search: _search,
-				aggregationMembers: _members,
-				match: _match,
+				matchedVia: _match,
+				managed: _managed,
 				inputPrice: _inputPrice,
 				outputPrice: _outputPrice,
 				inputModalities: _inputModalities,

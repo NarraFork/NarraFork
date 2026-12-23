@@ -1,3 +1,4 @@
+import { rewriteLegacyDefinitions, rewriteLegacyPin } from "@shared/aggregation-migration";
 import {
 	SUBAGENT_POOL_TYPES,
 	type SubagentModelReasoningEfforts,
@@ -421,17 +422,10 @@ export function getProviderPrefixChanges(
 }
 
 export function rewriteModelReference(value: string, prefixMap: Map<string, string>): string {
-	for (const [from, to] of prefixMap) {
-		if (value.startsWith(`${from}:`)) return `${to}:${value.slice(from.length + 1)}`;
-		if (value.startsWith("__agg__:")) {
-			const marker = `:${from}:`;
-			const markerIndex = value.indexOf(marker);
-			if (markerIndex >= 0) {
-				return `${value.slice(0, markerIndex)}:${to}:${value.slice(markerIndex + marker.length)}`;
-			}
-		}
-	}
-	return value;
+	const colon = value.indexOf(":");
+	if (colon < 1) return value;
+	const next = prefixMap.get(value.slice(0, colon));
+	return next ? `${next}${value.slice(colon)}` : rewriteLegacyPin(value, prefixMap);
 }
 
 function rewriteModelReferenceArray(values: string[], prefixMap: Map<string, string>): string[] {
@@ -574,7 +568,6 @@ export function migrateProviderPrefixReferences(
 		subagentModels: settings.agent.subagentModels,
 		subagentAllowedModels: settings.agent.subagentAllowedModels,
 		subagentModelReasoningEfforts: settings.agent.subagentModelReasoningEfforts,
-		modelAggregations: settings.agent.modelAggregations,
 		hiddenModels: settings.agent.hiddenModels,
 		customModels: settings.agent.customModels,
 		providerOrder: settings.agent.providerOrder,
@@ -610,10 +603,7 @@ export function migrateProviderPrefixReferences(
 			settings.agent.subagentAllowedModels[key] = rewriteModelReferenceArray(values, prefixMap);
 		}
 	}
-	settings.agent.modelAggregations = settings.agent.modelAggregations?.map((aggregation) => ({
-		...aggregation,
-		models: rewriteModelReferenceArray(aggregation.models, prefixMap),
-	}));
+	const pendingMigrationMoved = rewriteLegacyDefinitions(settings.agent, renameConnection);
 	settings.agent.hiddenModels = rewriteModelReferenceArray(
 		settings.agent.hiddenModels ?? [],
 		prefixMap,
@@ -648,7 +638,6 @@ export function migrateProviderPrefixReferences(
 		subagentModels: settings.agent.subagentModels,
 		subagentAllowedModels: settings.agent.subagentAllowedModels,
 		subagentModelReasoningEfforts: settings.agent.subagentModelReasoningEfforts,
-		modelAggregations: settings.agent.modelAggregations,
 		hiddenModels: settings.agent.hiddenModels,
 		customModels: settings.agent.customModels,
 		providerOrder: settings.agent.providerOrder,
@@ -656,7 +645,9 @@ export function migrateProviderPrefixReferences(
 		autoExcludedProviders: settings.agent.autoExcludedProviders,
 		searchChannels: settings.search?.channels,
 	});
-	return connectionsMoved || migratedRouting !== routing || before !== after;
+	return (
+		connectionsMoved || pendingMigrationMoved || migratedRouting !== routing || before !== after
+	);
 }
 
 export function normalizeCustomApiProviderSettings(settings: NarraForkSettings): boolean {

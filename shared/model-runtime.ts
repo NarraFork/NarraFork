@@ -12,6 +12,8 @@ export interface RuntimeModelSummary {
 	concreteValue: string | null;
 	resolvedProvider: string | null;
 	resolvedBareModel: string | null;
+	/** Gateway channel of the concrete NUG binding, distinct from its wire protocol. */
+	channel?: string;
 	revision: string;
 	settingsRevision: number;
 	observedAt?: number;

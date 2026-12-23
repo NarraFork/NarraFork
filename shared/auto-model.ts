@@ -3,7 +3,7 @@ import type { RoutingRule } from "./model-routing";
  * `auto:<logical model>` model values (docs/PROVIDER-SOURCING-DESIGN.md §4.1).
  *
  * A model value is either `<service prefix>:<upstream model>`, which pins that service,
- * or `auto:<catalog model id>`, which lets routing choose among every service that
+ * or `auto:<model id>`, which lets routing choose among every service that
  * offers the model. `auto` is a reserved prefix: no provider may use it.
  *
  * Pure text and rules only, so the host, the frontend and plugins share one definition.
@@ -11,12 +11,12 @@ import type { RoutingRule } from "./model-routing";
 
 export const AUTO_MODEL_PREFIX = "auto";
 
-/** The `auto:` value for a catalog model id. */
+/** The `auto:` value for a model id. */
 export function autoModelValue(modelId: string): string {
 	return `${AUTO_MODEL_PREFIX}:${modelId}`;
 }
 
-/** The catalog model id of an `auto:` value, or null for anything else. */
+/** The model id of an `auto:` value, or null for anything else. */
 export function parseAutoModelValue(value: string | null | undefined): string | null {
 	const raw = value?.trim();
 	if (!raw?.startsWith(`${AUTO_MODEL_PREFIX}:`)) return null;
@@ -64,18 +64,19 @@ export interface AutoCandidateInput {
 	value: string;
 	/** The provider prefix. */
 	provider: string;
-	/** Catalog model id the value resolved to, when it did. */
+	/** model id the value resolved to, when it did. */
 	modelId?: string;
 	matchedVia: AutoMatch;
+	/** Already admitted under a stable identity. Its own participation switch is authoritative. */
+	managed?: boolean;
 }
 
 /**
- * The provider models that serve `auto:<modelId>`, one per provider, in input order.
- *
+ * Sources in published order. Keep channel-qualified bindings distinct: capability and
+ * availability belong to the full binding, even when the provider is the same.
  * - Only exact and alias matches count: a dated suffix or a longest-prefix match only
  *   borrows parameters and may be a different model.
- * - When one provider offers several upstream ids for the same model, an exact match wins,
- *   then the lowest id, so the choice is stable.
+ * - Among unassigned simple synonyms from one provider an exact id wins, then the lowest id.
  */
 export function autoCandidates(
 	modelId: string,
@@ -86,16 +87,20 @@ export function autoCandidates(
 	for (const input of inputs) {
 		if (input.modelId !== modelId) continue;
 		if (input.matchedVia !== "exact" && input.matchedVia !== "alias") continue;
-		const current = byProvider.get(input.provider);
+		const slot =
+			input.managed || input.value.includes(":", input.provider.length + 1)
+				? input.value
+				: input.provider;
+		const current = byProvider.get(slot);
 		if (!current) {
-			byProvider.set(input.provider, input);
-			order.push(input.provider);
+			byProvider.set(slot, input);
+			order.push(slot);
 			continue;
 		}
 		const better =
 			(input.matchedVia === "exact" && current.matchedVia !== "exact") ||
 			(input.matchedVia === current.matchedVia && input.value < current.value);
-		if (better) byProvider.set(input.provider, input);
+		if (better) byProvider.set(slot, input);
 	}
 	return order.map((provider) => byProvider.get(provider) as AutoCandidateInput);
 }

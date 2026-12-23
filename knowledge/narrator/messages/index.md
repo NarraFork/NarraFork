@@ -14,7 +14,7 @@ keywords:
   - narratorStore
   - 消息存储
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: 567af687c
 ---
 # 消息存储
 

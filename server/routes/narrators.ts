@@ -2439,7 +2439,7 @@ narratorRoutes.get("/:id", async (c) => {
 		resolveNarratorFastMode(id, { signal: c.req.raw.signal }),
 	]);
 	const runtimeModel = getNarratorRuntimeModel(id, narrator.model?.trim() || FOLLOW_DEFAULT_MODEL);
-	// Policy decision only (no routing, so balanced aggregations do not advance).
+	// Policy decision only: do not predict or perform a dispatch on a read path.
 	// A resolution failure just leaves the plain "follow parent" label.
 	const modelInheritance =
 		narrator.model === FOLLOW_PARENT_MODEL

@@ -88,7 +88,6 @@
 }
 .item,
 .provider,
-.member,
 .parent,
 .more,
 .dots,
@@ -108,21 +107,17 @@
 	padding: 5px 8px;
 	overflow-wrap: anywhere;
 }
-.member,
 .parent,
 .provider,
 .quick [data-quick] {
 	width: 100%;
 	justify-content: space-between;
 }
-.member {
-	padding-inline-start: 24px;
-}
 .parent {
 	flex-wrap: wrap;
 }
 .row:is(:hover, :focus-within),
-:is(.parent, .member, .provider, .quick [data-quick]):is(:hover, :focus-visible) {
+:is(.parent, .provider, .quick [data-quick]):is(:hover, :focus-visible) {
 	background: var(--menu-hover);
 }
 .root:has(input:focus) .row:has(> [data-model-candidate]),
@@ -134,19 +129,22 @@
 	color: var(--menu-accent);
 }
 .row:has(.item:focus-visible),
-:is(.parent, .member, .provider, .more, .dots, .quick [data-quick]):focus-visible {
+:is(.parent, .provider, .more, .dots, .quick [data-quick]):focus-visible {
 	outline: 1px solid var(--menu-accent);
 	outline-offset: -1px;
 }
-:is(.item, .parent, .member)[aria-checked="true"] {
+:is(.item, .parent)[aria-checked="true"] {
 	color: var(--menu-accent);
 	font-weight: 600;
 }
 .item {
 	position: relative;
 	flex: 1;
-	padding-inline-end: calc(var(--menu-slot) + 2px);
+	padding-inline-end: 4px;
 	outline: none;
+}
+.item[aria-checked="true"] {
+	padding-inline-end: calc(var(--menu-slot) + 2px);
 }
 .item:disabled,
 .quick [data-quick]:disabled {
@@ -219,20 +217,9 @@
 	pointer-events: none;
 }
 .dots {
-	position: relative;
 	padding: 0;
-	margin-inline-start: calc(-1 * var(--menu-slot));
 	min-height: 26px;
 	color: var(--menu-muted);
-	opacity: 0;
-	pointer-events: none;
-}
-.row:is(:hover, :focus-within) > .dots {
-	opacity: 1;
-	pointer-events: auto;
-}
-.row:has(.dots):is(:hover, :focus-within) .check {
-	opacity: 0;
 }
 .more {
 	gap: 4px;
@@ -327,7 +314,7 @@ button.more:is(:hover, :focus-visible),
 	.root {
 		--menu-slot: 28px;
 	}
-	.root :is(.item, .more, .member, .parent, .provider, .dots),
+	.root :is(.item, .more, .parent, .provider, .dots),
 	.quick [data-quick] {
 		min-height: 40px;
 	}

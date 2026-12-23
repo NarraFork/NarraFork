@@ -23,7 +23,7 @@ keywords:
   - Hook
   - Plugin
 status: draft
-verified_at: 0b14898875458c4eeeb92ef0780205596c5c6742
+verified_at: 567af687c
 ---
 # 扩展与自动化
 

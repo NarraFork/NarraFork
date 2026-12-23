@@ -20,8 +20,10 @@ export interface ModelOptionInput {
 	upstreamModelId: string;
 	providerKey?: string;
 	auto?: boolean;
-	/** Only aggregation rows carry their configured, bounded member references. */
-	aggregationMembers?: string[];
+	/** Identity from the pinned local library. Never transfer full model baselines or cards. */
+	library?: { modelId: string; name: string; matchedVia: "exact" | "alias" };
+	/** An active report replaces the saved discovery layer, even if it omits prices. */
+	discovered?: boolean;
 	inputPrice?: number | null;
 	outputPrice?: number | null;
 	inputModalities?: string[] | null;
@@ -47,16 +49,35 @@ export function modelOptionPrice(value: unknown, perToken = false): number | nul
 	const price = Number(value) * (perToken ? 1_000_000 : 1);
 	return Number.isFinite(price) && price >= 0 ? price : undefined;
 }
+/** Highest priority first. Preserve explicit nulls: do not revive stale prices or capabilities. */
+export function optionRoutingMetadata(
+	input: ModelOptionInput,
+	...layers: (Record<string, unknown> | undefined)[]
+) {
+	const read = (key: string) => layers.find((layer) => layer && Object.hasOwn(layer, key))?.[key];
+	return {
+		inputPrice:
+			input.inputPrice !== undefined
+				? input.inputPrice
+				: modelOptionPrice(read("input_cost_per_token"), true),
+		outputPrice:
+			input.outputPrice !== undefined
+				? input.outputPrice
+				: modelOptionPrice(read("output_cost_per_token"), true),
+		inputModalities:
+			input.inputModalities !== undefined
+				? input.inputModalities
+				: modelOptionInputs(read("supported_modalities"), read("supports_vision")),
+	};
+}
 export interface ModelOptionRow {
 	value: string;
 	label: string;
 	provider?: string;
 	modelId?: string;
 	sourceCount?: number;
-	aggregationId?: string;
-	memberCount?: number;
-	/** Unwrapped member reference for catalog/protocol details, never the selection pin. */
-	concreteValue?: string;
+	/** On a concrete binding only: a manual choice may still be available and selectable. */
+	automatic?: boolean;
 	available?: boolean;
 	subscription?: boolean;
 	referencePrice?: number;
@@ -67,7 +88,6 @@ export interface ModelOptionsQuery {
 	limit: number;
 	cursor?: string;
 	sourceModelId?: string;
-	aggregationId?: string;
 	/** Internal, validated server projection only. Not accepted by parseModelOptionsQuery. */
 	preview?: { stickyProvider?: string };
 }
@@ -95,9 +115,9 @@ export function parseModelOptionsQuery(raw: Record<string, string | undefined>):
 		q.length > 100 ||
 		(raw.cursor?.length ?? 0) > 2048 ||
 		(raw.sourceModelId?.length ?? 0) > 256 ||
-		(raw.aggregationId?.length ?? 0) > 20 ||
-		(raw.aggregationId !== undefined && !raw.aggregationId.trim()) ||
-		(raw.aggregationId !== undefined && raw.sourceModelId !== undefined) ||
+		Object.keys(raw).some(
+			(key) => !["q", "cursor", "scope", "limit", "sourceModelId"].includes(key),
+		) ||
 		!["all", "auto", "concrete"].includes(scope) ||
 		!Number.isSafeInteger(limit) ||
 		limit < 1 ||
@@ -112,7 +132,6 @@ export function parseModelOptionsQuery(raw: Record<string, string | undefined>):
 		limit,
 		...(raw.cursor !== undefined && { cursor: raw.cursor }),
 		...(raw.sourceModelId !== undefined && { sourceModelId: raw.sourceModelId }),
-		...(raw.aggregationId !== undefined && { aggregationId: raw.aggregationId }),
 	};
 }
 
@@ -152,12 +171,24 @@ export function captureModelOptionsArray<T>(
 		},
 	};
 }
+const publicationListeners = new Set<() => void>();
+/** A directory owner published a new immutable listing. No listing, credentials or
+ * provider configuration is passed to subscribers. Workers have no listeners. */
+export function notifyModelListPublished() {
+	for (const listener of publicationListeners) listener();
+}
+export function subscribeModelListPublications(listener: () => void) {
+	publicationListeners.add(listener);
+	return () => publicationListeners.delete(listener);
+}
 /** Each publication, including a same-reference publication, advances the cache generation. */
 export class ModelOptionsCacheMap<K, V> extends Map<K, V> {
 	generation = 0;
 	override set(key: K, value: V): this {
 		this.generation++;
-		return super.set(key, value);
+		super.set(key, value);
+		notifyModelListPublished();
+		return this;
 	}
 	override delete(key: K): boolean {
 		this.generation++;

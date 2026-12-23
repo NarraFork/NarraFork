@@ -11,27 +11,24 @@ import {
 } from "../narrator-session-state";
 
 describe("narrator runtime model cache", () => {
-	test("returns the latest concrete member only for the current model reference", () => {
+	test("attributes the latest concrete source to the auto selection, not a pin to that source", () => {
 		const narratorId = `runtime-model-${crypto.randomUUID()}`;
-		recordNarratorRuntimeModel(
-			narratorId,
-			"__agg__:balanced",
-			"openai",
-			"gpt-5.4",
-			"openai:gpt-5.4",
-		);
-
-		expect(getNarratorRuntimeModel(narratorId, "__agg__:balanced")).toMatchObject({
-			requestedModel: "__agg__:balanced",
-			provider: "openai",
-			model: "gpt-5.4",
-			concreteValue: "openai:gpt-5.4",
-		});
-		expect(getNarratorRuntimeModel(narratorId, "anthropic:claude-sonnet-4.6")).toBeNull();
-		// A stale HTTP read of a different selection must not delete the newer runtime fact.
-		expect(getNarratorRuntimeModel(narratorId, "__agg__:balanced")?.concreteValue).toBe(
-			"openai:gpt-5.4",
-		);
+		const selection = "auto:gpt-5.4";
+		const pin = "gateway:codex:gpt-5.4";
+		try {
+			recordNarratorRuntimeModel(narratorId, selection, "openai", "gpt-5.4", "openai:gpt-5.4");
+			recordNarratorRuntimeModel(narratorId, selection, "gateway", "codex:gpt-5.4", pin);
+			// A stale HTTP read of a different selection must not delete the newer runtime fact.
+			expect(getNarratorRuntimeModel(narratorId, pin)).toBeNull();
+			expect(getNarratorRuntimeModel(narratorId, selection)).toMatchObject({
+				requestedModel: selection,
+				provider: "gateway",
+				model: "codex:gpt-5.4",
+				concreteValue: pin,
+			});
+		} finally {
+			clearNarratorRuntimeModel(narratorId);
+		}
 	});
 
 	test("emits data-free source markers for unknown to B to C, not timestamp-only records", () => {
@@ -128,16 +125,11 @@ describe("narrator runtime model cache", () => {
 	test("evicts the oldest entries when the bounded cache is full", () => {
 		const prefix = `runtime-model-bound-${crypto.randomUUID()}`;
 		for (let index = 0; index <= 256; index++) {
-			recordNarratorRuntimeModel(
-				`${prefix}-${index}`,
-				"__agg__:balanced",
-				"openai",
-				`model-${index}`,
-			);
+			recordNarratorRuntimeModel(`${prefix}-${index}`, "__default__", "openai", `model-${index}`);
 		}
 
-		expect(getNarratorRuntimeModel(`${prefix}-0`, "__agg__:balanced")).toBeNull();
-		expect(getNarratorRuntimeModel(`${prefix}-256`, "__agg__:balanced")?.model).toBe("model-256");
+		expect(getNarratorRuntimeModel(`${prefix}-0`, "__default__")).toBeNull();
+		expect(getNarratorRuntimeModel(`${prefix}-256`, "__default__")?.model).toBe("model-256");
 		for (let index = 0; index <= 256; index++) {
 			clearNarratorRuntimeModel(`${prefix}-${index}`);
 		}

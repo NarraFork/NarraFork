@@ -65,7 +65,7 @@ export function useModelMenuNavigation({
 	const scroll = useRef<number | undefined>(undefined);
 	const inline = !!browse && !wide;
 
-	// The rendered order includes disabled rows and aggregation members. Use the same
+	// The rendered order includes disabled rows. Use the same
 	// enabled-item selector for highlight, Enter, Down and Right, never a second ordering.
 	useLayoutEffect(() => {
 		if (!opened || !filter.trim() || inline) return;

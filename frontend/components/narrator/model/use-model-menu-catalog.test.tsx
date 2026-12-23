@@ -35,7 +35,7 @@ beforeEach(() => {
 		return {
 			settingsData: settingsLoaded ? { agent: {} } : undefined,
 			visibleWithDefault: catalogRows,
-			aggregations: [{ id: "g", name: "G", routingMode: "priority", models: ["a:one"] }],
+			library: { revision: "v1", models: [], canUndo: false },
 			providerLabels: { a: "Provider A" },
 			nugProviderIdByPrefix: {},
 			defaultModelValue: "a:one",
@@ -73,9 +73,7 @@ function renderCatalog(opened: boolean, withFallback = true) {
 	function Probe() {
 		result = useModelMenuCatalog(
 			opened,
-			withFallback
-				? { allModels: fallbackRows, aggregations: [], providerLabels: { a: "Summary A" } }
-				: undefined,
+			withFallback ? { allModels: fallbackRows, providerLabels: { a: "Summary A" } } : undefined,
 		);
 		return null;
 	}
@@ -95,7 +93,7 @@ describe("useModelMenuCatalog", () => {
 		const catalog = renderCatalog(true);
 		expect(enabledCalls).toEqual([true]);
 		expect(catalog.allModels.map((m) => m.value)).toContain("auto:gpt-5");
-		expect(catalog.aggregations).toHaveLength(1);
+		expect(catalog.library?.revision).toBe("v1");
 		expect(catalog.providerLabels).toEqual({ a: "Provider A" });
 		expect(catalog.providerBadges?.a?.text).toBe("50%");
 		expect(badgeCalls[0]).toEqual({ settings: { agent: {} }, enabled: true });
@@ -117,8 +115,7 @@ describe("ModelPickerMenu trigger", () => {
 		["a:one", "Runtime name", "One", "Provider A"],
 		["auto:gpt-5", "Runtime name", "gpt-5", "Expected: Preview A"],
 		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol", "Expected: Preview A"],
-		["__agg__:g:a:one", "G", "\u26A1 G", "Provider A"],
-		["__agg__:g", "Group", "\u26A1 Group", undefined],
+		["a:channel:model", "Custom name", "Custom name", "Provider A"],
 		[
 			"__default__",
 			"__default__",

@@ -23,7 +23,7 @@ interface Request {
 	catalog?: { path: string; source: "builtin" | "downloaded"; version: string };
 	hidden?: string[];
 	excluded?: string[];
-	codex?: boolean;
+	legacyAutoProvider?: boolean;
 	rows?: ModelOptionInput[];
 	query?: ModelOptionsQuery;
 }
@@ -61,7 +61,13 @@ port.on("message", async (message: Request | { ping: boolean }) => {
 		if (message.type === "begin") {
 			if (!message.catalog) throw new Error("Missing catalog source");
 			const catalog = await loadCatalog(message.catalog);
-			index.begin(message.revision, catalog, message.hidden ?? [], message.excluded ?? []);
+			index.begin(
+				message.revision,
+				catalog,
+				message.hidden ?? [],
+				message.excluded ?? [],
+				message.legacyAutoProvider,
+			);
 		} else if (message.type === "filters" && message.filterKind)
 			index.appendFilters(message.filterKind, message.values ?? []);
 		else if (message.type === "seed-codex") index.seedCodex();

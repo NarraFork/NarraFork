@@ -49,7 +49,7 @@ keywords:
   - NIM_MODIFY
   - 托盘图标
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: 567af687c
 ---
 # 启动与进程
 
@@ -90,6 +90,8 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 - `server/main.ts`：监听、`initializeDatabaseStartup`、`performGracefulShutdown`。
 - `server/dev-all.ts`：`bun run start` / `dev:all` 的父进程，只管理自己启动的子进程。
 - `server/manager/main.ts`：Windows 管理器面板。
+
+- `main.ts` 在接入迁移数据库并恢复提供商前缀后，先等待[旧模型引用退役](../data/migrations.md)，再启动[模型库](../agent/model-catalog/sourcing.md)的发现与设置订阅。请求和任务恢复不能抢在旧引用处理前启动。
 
 ## 改它时
 - 新增启动前分流的子进程入口：在 `server/index.ts` 的 `./main` 之前加分支，否则会以读写方式打开数据库并占实例锁；`server/services/file-change-physical-audit.test.ts` 里有一份入口白名单正则，新增或改名入口要同步。

@@ -7,24 +7,16 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
-import {
-	FOLLOW_PARENT_MODEL,
-	type ModelAggregation,
-	type ModelOption,
-	resolveDisplayModel,
-} from "../../../lib/constants";
+import { FOLLOW_PARENT_MODEL, type ModelOption } from "../../../lib/constants";
 import narratorLocale from "../../../locales/en/narrator.json";
 import settingsLocale from "../../../locales/en/settings.json";
 import narratorZhLocale from "../../../locales/zh-CN/narrator.json";
+import { capabilityModelReference } from "../interaction/use-resolved-model";
 import { ModelMenuItems } from "./ModelMenuItems";
 import { PaginatedModelMenuItems } from "./PaginatedModelMenuItems";
 
-const aggregations: ModelAggregation[] = [
-	{ id: "group", name: "Group", routingMode: "priority", models: ["a:one", "a:two"] },
-];
 const models: ModelOption[] = [
 	{ value: "__default__", label: "Follow default", provider: "__default__" },
-	{ value: "__agg__:group", label: "Group", provider: "__agg__" },
 	{ value: "a:one", label: "One", provider: "a" },
 	{ value: "a:two", label: "Two", provider: "a" },
 ];
@@ -168,7 +160,6 @@ async function render(
 									allModels={allModels}
 									currentModel={currentModel}
 									totalCostUsd={null}
-									aggregations={aggregations}
 									providerLabels={{ a: "Provider A", xiaomi: "Xiaomi" }}
 									onSelect={(value) => selected.push(value)}
 									canManageModels={withGlobalRoleActions || withRoleEditors}
@@ -349,12 +340,11 @@ test("paginated menu gates reads, pages by gesture, and waits for Chinese compos
 	}
 });
 
-test("paginated aggregation members preserve pins and never mix their cursors with auto sources", async () => {
+test("paginated sources preserve channel pins and never mix cursors across models", async () => {
 	const originalFetch = globalThis.fetch;
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	const calls: URL[] = [];
 	const choices: string[] = [];
-	const promoted: string[] = [];
 	const defaulted: string[] = [];
 	const summarized: string[] = [];
 	const details: ModelOption[] = [];
@@ -362,51 +352,27 @@ test("paginated aggregation members preserve pins and never mix their cursors wi
 	globalThis.fetch = (async (url: unknown) => {
 		const parsed = new URL(String(url), "http://test");
 		calls.push(parsed);
-		const agg = parsed.searchParams.get("aggregationId");
 		const source = parsed.searchParams.get("sourceModelId");
-		const next = parsed.searchParams.get("cursor") === "group-next";
+		const next = parsed.searchParams.get("cursor") === "sources-next";
+		const more = source === "group" && !next;
 		return Response.json({
 			revision: "one",
-			items: agg
-				? [
-						{
-							value: `__agg__:${agg}:${next ? "b:two" : "relay:model"}`,
-							concreteValue: next ? "b:two" : "relay:model",
-							label: next ? "Two" : "One",
-							provider: next ? "b" : "a",
-						},
-						...(!next
-							? [
-									{
-										value: `__agg__:${agg}:codex:locked`,
-										label: "Locked",
-										provider: "codex",
-										available: false,
-									},
-									{
-										value: `__agg__:${agg}:auto:nested`,
-										concreteValue: "auto:nested",
-										label: "Nested",
-										provider: "auto",
-									},
-								]
-							: []),
-					]
-				: source
-					? [{ value: "c:x", label: "Source X", provider: "c", available: false }]
-					: [
-							{
-								value: "__agg__:group",
-								label: "Group",
-								provider: "__agg__",
-								aggregationId: "group",
-								memberCount: 2,
-							},
-							{ value: "auto:x", label: "X", modelId: "x", sourceCount: 1 },
-							{ value: "plain:model", label: "Plain", provider: "plain" },
-						],
-			nextCursor: agg && !next ? "group-next" : null,
-			hasMore: !!agg && !next,
+			items:
+				source === "group"
+					? [
+							next
+								? { value: "relay:kiro:model", label: "Two", provider: "relay", automatic: false }
+								: { value: "relay:devin:model", label: "One", provider: "relay", automatic: true },
+						]
+					: source
+						? [{ value: "c:x", label: "Source X", provider: "c", available: false }]
+						: [
+								{ value: "auto:group", label: "Group", modelId: "group", sourceCount: 2 },
+								{ value: "auto:x", label: "X", modelId: "x", sourceCount: 1 },
+								{ value: "plain:model", label: "Plain", provider: "plain" },
+							],
+			nextCursor: more ? "sources-next" : null,
+			hasMore: more,
 		});
 	}) as unknown as typeof fetch;
 	const flush = async () => {
@@ -424,16 +390,10 @@ test("paginated aggregation members preserve pins and never mix their cursors wi
 							<Menu opened>
 								<PaginatedModelMenuItems
 									opened={opened}
-									currentModel="__agg__:group:hidden:pin"
+									currentModel="relay:kiro:model"
 									onSelect={(value) => choices.push(value)}
-									onSetAsDefaultModel={(value) => {
-										promoted.push(value);
-										defaulted.push(value);
-									}}
-									onSetAsSummaryModel={(value) => {
-										promoted.push(value);
-										summarized.push(value);
-									}}
+									onSetAsDefaultModel={(value) => defaulted.push(value)}
+									onSetAsSummaryModel={(value) => summarized.push(value)}
 									onShowPrice={(model) => details.push(model)}
 								/>
 							</Menu>
@@ -471,75 +431,31 @@ test("paginated aggregation members preserve pins and never mix their cursors wi
 		await openActions("Plainplain");
 		await click(narratorLocale.modelTooltip);
 		expect(details.map((row) => row.value)).toEqual(["plain:model"]);
-		await openActions("Group__agg__");
-		expect(
-			Array.from(host.querySelectorAll("button")).some(
-				(row) => row.textContent === narratorLocale.modelTooltip,
-			),
-		).toBe(false);
-		expect(
-			Array.from(host.querySelectorAll("button")).filter(
-				(row) =>
-					row.textContent === narratorLocale.setAsDefaultModel ||
-					row.textContent === narratorLocale.setAsSummaryModel,
-			),
-		).toHaveLength(2);
-		await click("Group__agg__");
-		expect(choices).toEqual(["__agg__:group"]);
+		await click("Group");
+		expect(choices).toEqual(["auto:group"]);
 		await click("2");
 		expect(calls).toHaveLength(2);
-		expect(calls[1].searchParams.get("aggregationId")).toBe("group");
-		expect(calls[1].searchParams.has("sourceModelId")).toBe(false);
-		await flush();
-		expect(calls).toHaveLength(2);
-		const blocked = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
-			(row) => row.textContent === "Lockedcodex",
-		);
-		if (!blocked) throw new Error("missing explicitly unavailable aggregation member");
-		expect(blocked.disabled).toBe(true);
-		await act(async () => blocked.click());
-		expect(choices).toEqual(["__agg__:group"]);
-		const actions = blocked.parentElement?.parentElement?.querySelector<HTMLButtonElement>(
-			`[aria-label="${narratorLocale.modelActions}"]`,
-		);
-		if (!actions) throw new Error("missing unavailable member actions");
-		await act(async () => actions.click());
-		await flush();
-		for (const label of [narratorLocale.setAsDefaultModel, narratorLocale.setAsSummaryModel]) {
-			const promote = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(
-				(row) => row.textContent === label,
-			);
-			if (!promote) throw new Error("missing promotion action");
-			expect(promote.disabled).toBe(true);
-			await act(async () => promote.click());
-		}
-		expect(promoted).toEqual([]);
-		await openActions("Nestedauto");
-		expect(
-			Array.from(host.querySelectorAll("button")).some(
-				(row) => row.textContent === narratorLocale.modelTooltip,
-			),
-		).toBe(false);
-		await click("Onea");
-		expect(choices.at(-1)).toBe("__agg__:group:relay:model");
-		await openActions("Onea");
+		expect(calls[1].searchParams.get("sourceModelId")).toBe("group");
+		await click("Onerelay:devin:model");
+		expect(choices.at(-1)).toBe("relay:devin:model");
+		await openActions("Onerelay:devin:model");
 		await click(narratorLocale.setAsDefaultModel);
 		await click(narratorLocale.setAsSummaryModel);
 		await click(narratorLocale.modelTooltip);
-		expect(defaulted).toEqual(["__agg__:group:relay:model"]);
-		expect(summarized).toEqual(["__agg__:group:relay:model"]);
-		expect(details.map((row) => row.value)).toEqual(["plain:model", "relay:model"]);
+		expect(defaulted).toEqual(["relay:devin:model"]);
+		expect(summarized).toEqual(["relay:devin:model"]);
+		expect(details.map((row) => row.value)).toEqual(["plain:model", "relay:devin:model"]);
 		await click(narratorLocale.contextComposition.loadMore);
 		expect(calls).toHaveLength(3);
-		expect(calls[2].searchParams.get("aggregationId")).toBe("group");
-		expect(calls[2].searchParams.get("cursor")).toBe("group-next");
+		expect(calls[2].searchParams.get("sourceModelId")).toBe("group");
+		expect(calls[2].searchParams.get("cursor")).toBe("sources-next");
 		// An unchanged empty filter must not schedule a later cursor reset.
 		await act(async () => {
 			await new Promise((resolve) => setTimeout(resolve, 200));
 		});
 		await flush();
-		await click("Twob");
-		expect(choices.at(-1)).toBe("__agg__:group:b:two");
+		await click("Tworelay:kiro:model · Manual only");
+		expect(choices.at(-1)).toBe("relay:kiro:model");
 		await click("back");
 		await click("1");
 		expect(calls).toHaveLength(4);
@@ -550,10 +466,10 @@ test("paginated aggregation members preserve pins and never mix their cursors wi
 		expect(choices.at(-1)).toBe("c:x");
 		await openActions("Source Xc");
 		await click(narratorLocale.modelTooltip);
-		expect(details.map((row) => row.value)).toEqual(["plain:model", "relay:model", "c:x"]);
+		expect(details.map((row) => row.value)).toEqual(["plain:model", "relay:devin:model", "c:x"]);
 		await click("back");
 		await click("2");
-		expect(calls).toHaveLength(4); // independently cached first aggregation page
+		expect(calls).toHaveLength(4); // independently cached first source page
 		await mount(false);
 		await qc.invalidateQueries({ queryKey: ["model-catalog", "options"] });
 		await flush();
@@ -594,9 +510,7 @@ describe("follow parent selection", () => {
 	);
 
 	test("does not invent a concrete model from the global default", () => {
-		expect(
-			resolveDisplayModel(FOLLOW_PARENT_MODEL, { defaultModelValue: "a:one", aggregations }),
-		).toBe(FOLLOW_PARENT_MODEL);
+		expect(capabilityModelReference(FOLLOW_PARENT_MODEL, undefined)).toBe(FOLLOW_PARENT_MODEL);
 	});
 
 	test("does not offer follow-parent for a concrete or primary selection", async () => {
@@ -674,7 +588,7 @@ describe("catalog details access", () => {
 			onShowPrice: (model) => details.push(model),
 		});
 		expect(host.querySelector('[aria-label="Model metadata and prices"]')).toBeNull();
-		// Follow-default and the two concrete models; aggregations have no details.
+		// Follow-default and the two concrete models.
 		const items = host.querySelectorAll<HTMLButtonElement>("[data-model-quick]");
 		expect(items).toHaveLength(3);
 		for (const item of items) {
@@ -705,7 +619,7 @@ describe("provider group header", () => {
 			},
 		});
 		expect(host.querySelector("[data-provider-balance='a']")?.textContent).toBe("$12.50");
-		// Default and aggregation groups are not providers. Only the two concrete rows have actions.
+		// Only the two concrete rows have provider actions.
 		const toggles = host.querySelectorAll<HTMLButtonElement>("[data-model-quick]");
 		expect(toggles).toHaveLength(2);
 		expect(host.textContent).not.toContain(narratorLocale.refreshProviderModels);
@@ -762,14 +676,11 @@ describe("group ordering", () => {
 		expect(selected).toEqual([variant.value]);
 	});
 
-	test("pins default, summary, and aggregations, then sorts providers by label", async () => {
-		// The translated aggregation title sorts after every Latin provider label under the default
-		// collation, so this header position only holds when the group is pinned.
+	test("pins default and summary, then sorts providers by label", async () => {
 		// Insertion order is scrambled and is neither prefix order nor label order.
 		await instance.changeLanguage("zh-CN");
 		const scrambled: ModelOption[] = [
 			{ value: "zeta:z1", label: "Z1", provider: "zeta" },
-			{ value: "__agg__:group", label: "Group", provider: "__agg__" },
 			{ value: "__summary__", label: "Follow summary", provider: "__summary__" },
 			{ value: "codex:gpt", label: "gpt", provider: "codex" },
 			{ value: "__default__", label: "Follow default", provider: "__default__" },
@@ -784,19 +695,15 @@ describe("group ordering", () => {
 		expect(rows.map((item) => item.getAttribute("data-model-row"))).toEqual([
 			"__default__",
 			"__summary__",
-			"__agg__:group",
 			"codex:gpt",
 			"a:one",
 			"zeta:z1",
 		]);
 		expect(rows[0].textContent).toContain(narratorZhLocale.modelGroupDefault);
 		expect(rows[1].textContent).toContain(narratorZhLocale.modelGroupSummary);
-		expect(rows[2].previousElementSibling?.textContent).toBe(
-			narratorZhLocale.modelGroupAggregations,
-		);
-		expect(rows[3].textContent).toContain("Codex");
-		expect(rows[4].textContent).toContain("Provider A");
-		expect(rows[5].textContent).toContain("Zeta Gateway");
+		expect(rows[2].textContent).toContain("Codex");
+		expect(rows[3].textContent).toContain("Provider A");
+		expect(rows[4].textContent).toContain("Zeta Gateway");
 	});
 });
 
@@ -813,7 +720,7 @@ describe("per-model global role actions", () => {
 		});
 		const toggles = host.querySelectorAll("[data-model-quick]");
 		// The configured role resolves to its concrete model, never to the sentinel.
-		expect(toggles.length).toBe(4);
+		expect(toggles.length).toBe(3);
 		expect(toggles[0].getAttribute("data-model-quick")).toBe("a:one");
 		await clickControl('[data-model-option="a:one"] ~ [data-model-quick]');
 		expect(host.querySelector("[data-quick=default]")?.getAttribute("aria-pressed")).toBe("true");
@@ -897,26 +804,40 @@ describe("provider prefix on default/summary rows", () => {
 			{ value: "__summary__", label: "Follow summary", provider: "__summary__" },
 		];
 		await render(null, withRoles, true, true, {
-			defaultModelValue: "__agg__:group",
+			defaultModelValue: "auto:missing",
 			summaryModelValue: "",
 		});
-		// Aggregation/empty targets have no single provider prefix to show.
+		// Unknown automatic targets have no single provider prefix to show.
 		expect(buttons().map(rowName)).toEqual(["Follow default", "Follow summary"]);
 		expect(host.querySelector("[data-role] [data-model-sources]")).toBeNull();
 	});
 });
 
-describe("aggregation choices inside model menu", () => {
-	test("exposes automatic routing and distinguishable provider members; preserves model values", async () => {
-		await render("__agg__:group:a:two");
-		expect(buttons().map(rowName)).toContain(settingsLocale.aggAutoLabel);
-		await act(async () => button("Provider A · One").click());
-		await act(async () => button(settingsLocale.aggAutoLabel).click());
-		expect(selected).toEqual(["__agg__:group:a:one", "__agg__:group"]);
+describe("manual-only models", () => {
+	const pins = ["devin", "kiro"].map((channel) => ({
+		value: `nug2:${channel}:claude-opus-5.5`,
+		provider: "nug2",
+		channel,
+		label: "Team Opus",
+		libraryId: "opus",
+		available: channel === "kiro",
+	}));
+	test("a manual group opens every channel and never picks its first binding or offers auto", async () => {
+		await render(null, pins);
+		expect(buttons()).toHaveLength(1);
+		await clickControl(`[data-model-option="${pins[0].value}"]`);
+		expect(selected).toEqual([]);
+		expect(host.querySelector("[data-model-auto]")).toBeNull();
+		expect(host.querySelectorAll("[data-model-source]")).toHaveLength(2);
+		await clickControl(`[data-model-source="${pins[1].value}"]`);
+		expect(selected).toEqual([pins[1].value]);
 	});
-	test("does not show aggregation members for ordinary models", async () => {
-		await render("a:one");
-		expect(host.textContent).not.toContain("Provider A · One");
+	test("provider search still lists every channel under its new name", async () => {
+		await render(pins[1].value, pins);
+		await typeFilter("nug2 team");
+		expect(buttons()).toHaveLength(2);
+		await clickControl(`[data-model-option="${pins[1].value}"]`);
+		expect(selected).toEqual([pins[1].value]);
 	});
 });
 
@@ -1092,6 +1013,8 @@ describe("auto:<model> rows", () => {
 			onShowPrice: (option) => details.push(option),
 			extraProps: {
 				canManageModels: false,
+				providerActions: { codex: { onRefresh: () => {} } },
+				onEditLibrary: () => {},
 				onOpenProviderSettings: () => {},
 				onSetAsDefaultModel: () => {},
 				onEditSummaryModel: () => {},
@@ -1122,9 +1045,7 @@ describe("auto:<model> rows", () => {
 describe("opening selection positioning", () => {
 	test.each([
 		["a:two", "Two"],
-		["__agg__:group", settingsLocale.aggAutoLabel],
-		["__agg__:group:a:two", "Provider A · Two"],
-		["__agg__:group:removed", "Group"],
+		["a:one", "One"],
 		[null, "Follow default"],
 	])("centers %s on %s", async (value, label) => {
 		await render(value);
@@ -1140,7 +1061,7 @@ describe("opening selection positioning", () => {
 		if (!header) throw new Error("Missing search header");
 		Object.defineProperty(header, "offsetHeight", { configurable: true, value: 48 });
 		await flushFrames();
-		expect(dropdown.scrollTop).toBe(186);
+		expect(dropdown.scrollTop).toBe(86);
 	});
 
 	test("uncovers a focused model row behind the sticky search header and sets scrollPaddingTop", async () => {
@@ -1182,7 +1103,7 @@ describe("opening selection positioning", () => {
 		await render("a:two");
 		prepareGeometry();
 		await flushFrames();
-		expect(dropdown.scrollTop).toBe(210);
+		expect(dropdown.scrollTop).toBe(110);
 		expect(refreshed).toBe(2);
 	});
 	test("quick reopen before unmount also recenters and refreshes once", async () => {
@@ -1193,7 +1114,7 @@ describe("opening selection positioning", () => {
 		await render("a:two", models, true, false);
 		await render("a:two");
 		await flushFrames();
-		expect(dropdown.scrollTop).toBe(210);
+		expect(dropdown.scrollTop).toBe(110);
 		expect(refreshed).toBe(2);
 	});
 	test("missing models leave the scroll position alone", async () => {

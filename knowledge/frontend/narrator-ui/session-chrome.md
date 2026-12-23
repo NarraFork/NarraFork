@@ -60,6 +60,9 @@ keywords:
   - createModelMenuSearch
   - modelMenuRoutingInfo
   - ModelQuickActions
+  - ModelParametersModal
+  - ModelMenuDialog
+  - libraryId
   - ModelRoutingEditor
   - 额度指示
   - 子代理模型池
@@ -74,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 567af687c
 ---
 # 会话外框
 
@@ -109,12 +112,13 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
 - 上下文构成菜单把占用分为 10 类：system、summary、toolDefinition、user、assistant、reasoning、toolCall、toolResult、attachment、other（`ContextCompositionMenu.tsx:CONTEXT_COLORS`）；阈值设置弹窗先夹取/取整再保存。
 - 点击工具定义、调用、结果的图例或分类色块，`ContextCompositionMenu.tsx:ToolBreakdown` 按工具名汇总，按字符数降序展示；顺序色块只看所选片段。顺序模式另有原生选择框，按原始分段下标选取工具片段，不足一个像素的色块也能选中。表内占比分母分别是当前类别（或片段）和全部已用上下文，token 按后者的占比分摊。部分缺失列为未归属，完全缺失时提示未记录。数据来自[请求冻结的上下文分段](../../narrator/context.md)，展开不发新请求。
+- 压缩摘要弹窗仍显示历史尝试的原始模型值，但 `parseModelSelection` 不接受的旧引用不能重新设为摘要模型。
 - 压缩摘要弹窗的目标状态被提升到虚拟行之上（`compact/use-compact-summary-modal.ts`），消息追加或流式更新不会卸载行而关掉弹窗；切换叙述者时重置。
 - 时间线（`timeline/useNarratorTimeline.ts`）：回合分页 50；实时回合最快 2500ms 轮询、最慢 15000ms；跟随兜底轮询 30000ms，主要靠 WS 的状态变更。
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
 - 会话导入（`session-interchange/ImportSessionModal.tsx`）三种来源：浏览器上传（任何人）、服务器 `~/.claude`/`~/.codex` 扫描（仅管理员，否则隐藏）、在线设备扫描；UI 只隐藏服务端会拒绝的选项，服务端会重复校验。
 - 状态栏和思考强度用 runtime 设置与当前 `modelSummary`；`useModelMenuCatalog` 只在打开菜单时启用 `useAllModels` 和供应商余额读取，关闭后触发器可复用缓存。NUG 只查实际显示的 provider；未观察的 auto 不虚构额度或「上次使用」。
-- `ModelMenuItems` 的两种布局共用 `modelMenuOptions` 和搜索索引。localStorage 的 `narrafork_model_menu_layout` 记 `providers` 和最后浏览的供应商 `last`，无有效偏好默认按模型；切换布局、浏览来源不改变会话选择。
+- `ModelMenuItems` 的两种布局共用 `modelMenuOptions` 和搜索索引。合并后旧 ID 经别名映射定位对应项，不为刷新展示而改写会话选择。localStorage 的 `narrafork_model_menu_layout` 记 `providers` 和最后浏览的供应商 `last`，无有效偏好默认按模型；切换布局、浏览来源不改变会话选择。
   - 按模型：默认、摘要、跟随父会话等用途与[分组模型](../../agent/model-catalog/sourcing.md)同列。主行选择逻辑模型；若该组当前已固定则主行保留固定值。行尾打开 `ModelSourceBrowser`，选「自动」恢复自动路由，选具体来源才固定；只供手选的来源有独立标记，不参与预测。未过滤的同家族列表中，连续至少三条同供应商、同渠道的可用单来源模型共用一行来源标题，不合并各自的选择值。
   - 按供应商：列出所有具体绑定，含已折叠进 auto 的来源，按渠道分段。优先恢复仍可见的上次供应商；没有匹配时宽屏打开当前来源所在组或首组。
   - 按模型搜索时，非空过滤隐藏默认、摘要、跟随父会话等用途行。普通关键词保留逻辑模型和变体；`createModelMenuSearch` 识别独立完整的供应商前缀、完整展示名或 `前缀:`，即使还有其他搜索词也只列该来源的具体绑定。名称与模型族或型号词冲突时用 `前缀:` 消歧。输入存在的完整绑定值只匹配该项；选中提交固定值，不换成 auto 首选。
@@ -122,7 +126,8 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
   - `ModelMenuPanels` 按可视视口余量决定右侧面板或窄屏原位翻页。`useModelMenuNavigation` 处理键盘与输入法，返回恢复搜索、滚动和焦点；打开或切布局时才定位选中项，不因目录刷新而重置。
 - 模型行与[状态栏](composer.md)共用 `ModelQuickActions`：更多按钮、右键、Shift+F10/菜单键或触屏长按可打开；移动取消长按，成功后拦截合成点击。不可用项仍能查详情。
   - 全局用途：管理员且宿主提供相应操作时，可将可用模型设为默认或摘要；提交原自动值或固定值，不写跟随哨兵，不随来源设置下拉框切换。
-  - 来源设置：按手选、实际观测、预测、首项确定面板显示的连接；可切换目标，按权限与回调显示刷新、供应商设置、上下文预算和思考强度。后两项直达[来源参数](../../agent/model-catalog/catalog.md)，不会选中该模型。
+  - 状态栏与草稿选择器共用 `ModelMenuDialog`，在菜单外打开[通用或来源参数](../../agent/model-catalog/catalog.md)、完整详情和归类弹窗。可从更多菜单重命名或添加已有来源，也可针对当前连接移动、拆分、刷新或打开供应商设置。来源操作保留完整绑定，修改参数与归属都不等于切换当前选择。
+  - 纯手选组按 `libraryId` 收起；有多条手动绑定时主行只展开列表，不替用户挑首项。`ModelSourceBrowser` 只有存在自动候选时才给自动入口。手选绑定仍可逐条选，来源窗口按具体值读取。
 - 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值（`ModelPickerMenu.browser.test.ts`）。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。

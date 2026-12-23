@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { syncDeepSeekBalanceCache } from "./deepseek-balance-cache";
 import { getEffectiveModelCard, setModelOverride } from "./model-catalog";
+import { libraryInventory, publishLibrary } from "./model-catalog/model-library";
 import { codexFastModeTiers, fastModeTierForRequest } from "./model-fast-mode";
 import { buildRuntimeModelSummary } from "./model-runtime";
 import { deleteNugCachedModels, setNugCachedModels } from "./nug-model-cache";
-import { resolveAggregation, settings } from "./settings";
+import { settings } from "./settings";
 import { buildRuntimeSettings } from "./settings/runtime";
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -37,18 +38,48 @@ describe("bounded runtime projections", () => {
 		expect(buildRuntimeSettings(source, true).updateSettingsKey).toBeString();
 	});
 
-	test("100 summary reads never advance balanced routing or guess the first member", () => {
-		const id = `runtime-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id, name: "balanced", routingMode: "balanced", models: ["anthropic:A", "openai:B"] },
-		];
-		expect(resolveAggregation(id)).toBe("anthropic:A");
-		for (let index = 0; index < 100; index++) {
-			const dto = buildRuntimeModelSummary({ selection: `__agg__:${id}` });
+	test("summary reads do not turn automatic, legacy or invalid selections into source pins", () => {
+		for (const selection of ["auto:gpt-5.5", "gpt-5.5", "__agg__:old", "__unavailable__:old"]) {
+			const dto = buildRuntimeModelSummary({ selection });
 			expect(dto.state).toBe("not-observed");
 			expect(dto.concreteValue).toBeNull();
+			expect(dto.selection.value).toBe(selection);
 		}
-		expect(resolveAggregation(id)).toBe("openai:B");
+	});
+
+	test("local names label cold pins and automatic or following selections without changing their values", () => {
+		const previous = libraryInventory();
+		const { defaultModel, summaryModel } = settings.agent;
+		const id = "local-model-55";
+		const value = "runtime-test:kiro:upstream";
+		const auto = `auto:${id}`;
+		const name = "Team model";
+		const baseline = { catalogVersion: "fixture" };
+		try {
+			settings.agent.defaultModel = auto;
+			settings.agent.summaryModel = value;
+			const before = buildRuntimeModelSummary({ selection: auto });
+			publishLibrary({
+				models: new Map([[id, { id, name, baseline, renamed: true }]]),
+				sources: new Map([
+					[value, { value, modelId: id, baseline, automatic: true, matchedVia: "alias" }],
+				]),
+			});
+			for (const selection of [value, auto, "__default__", "__summary__", "__parent__"]) {
+				const summary = buildRuntimeModelSummary({
+					selection,
+					inheritance: { source: "parent", parentModel: value, model: value },
+				});
+				expect(summary.selection).toMatchObject({ value: selection, label: name });
+				expect(summary.revision).not.toBe(before.revision);
+				expect(summary.concreteValue).toBe(
+					[auto, "__default__"].includes(selection) ? null : value,
+				);
+			}
+		} finally {
+			Object.assign(settings.agent, { defaultModel, summaryModel });
+			publishLibrary(previous);
+		}
 	});
 
 	test("bare upstream model does not replace the actual observed B source with A", () => {
@@ -226,9 +257,73 @@ describe("bounded runtime projections", () => {
 				},
 			}).concreteValue,
 		).toBe("openai:B");
-		expect(buildRuntimeModelSummary({ selection: "__agg__:example:openai:B" }).concreteValue).toBe(
-			"openai:B",
-		);
+		expect(
+			buildRuntimeModelSummary({ selection: "__agg__:example:openai:B" }).concreteValue,
+		).toBeNull();
+		expect(buildRuntimeModelSummary({ selection: "gateway:channel:B" })).toMatchObject({
+			state: "configured",
+			concreteValue: "gateway:channel:B",
+			resolvedProvider: "gateway",
+			resolvedBareModel: "channel:B",
+		});
+	});
+
+	test("NUG summaries distinguish channels from the shared protocol, even with cold cache", () => {
+		const previous = settings.nugProviders;
+		const provider = "runtime-nug";
+		const id = "runtime-gateway";
+		const upstream = "claude-opus-5.5";
+		const auto = `auto:${upstream}`;
+		try {
+			settings.nugProviders = [
+				{
+					id,
+					name: "Gateway",
+					prefix: provider,
+					apiKey: "fixture",
+					baseUrl: "https://private.invalid",
+					defaultModel: `kiro:${upstream}`,
+				},
+			];
+			const channels = ["kiro", "devin"];
+			for (const channel of channels) {
+				const selection = `${provider}:${channel}:${upstream}`;
+				expect(buildRuntimeModelSummary({ selection }).channel).toBe(channel);
+			}
+			setNugCachedModels(
+				id,
+				channels.map((channel) => ({
+					id: `${channel}:${upstream}`,
+					channel,
+					channelType: "anthropic",
+					model: upstream,
+				})),
+			);
+			for (const channel of channels) {
+				const model = `${channel}:${upstream}`;
+				const concreteValue = `${provider}:${model}`;
+				const observation = {
+					requestedModel: auto,
+					provider,
+					model,
+					concreteValue,
+					resolvedAt: 10,
+				};
+				const dto = buildRuntimeModelSummary({ selection: auto, observation });
+				expect(dto).toMatchObject({
+					channel,
+					concreteValue,
+					resolvedBareModel: model,
+					capabilities: { channelType: "anthropic" },
+				});
+			}
+			expect(buildRuntimeModelSummary({ selection: auto })).not.toHaveProperty("channel");
+			expect(buildRuntimeModelSummary({ selection: "other:kiro:upstream" })).not.toHaveProperty(
+				"channel",
+			);
+		} finally {
+			settings.nugProviders = previous;
+		}
 	});
 
 	test("gateway missing, empty, and populated levels stay distinct and respect local overrides", () => {
@@ -394,7 +489,9 @@ describe("bounded runtime projections", () => {
 		}));
 		expect(buildRuntimeSettings(settings).summaryModelAvailable).toBe(true);
 		settings.agent.summaryModel = "__agg__:removed:runtime-nug:anthropic:claude-sonnet-4-5";
-		expect(buildRuntimeSettings(settings).summaryModelAvailable).toBe(true);
+		expect(buildRuntimeSettings(settings).summaryModelAvailable).toBe(false);
+		settings.agent.summaryModel = "__unavailable__:removed";
+		expect(buildRuntimeSettings(settings).summaryModelAvailable).toBe(false);
 		settings.agent.summaryModel = "auto:claude-sonnet-4-5";
 		expect(buildRuntimeSettings(settings).summaryModelAvailable).toBeNull();
 	});

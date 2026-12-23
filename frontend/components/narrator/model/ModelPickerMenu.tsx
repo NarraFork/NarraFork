@@ -10,20 +10,18 @@ import {
 	FOLLOW_PARENT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	isAutoModelOptionValue,
-	type ModelOption,
-	parseAggModelValue,
 } from "../../../lib/constants";
 import { followDefaultLabel } from "../../../lib/follow-model-label";
-import type { ModelEditField } from "../../settings/ModelOverrideBasics";
 import {
 	MODEL_MENU_POSITIONING,
 	modelMenuRuntime,
 	modelMenuSelection,
+	modelMenuSourceLabel,
 	modelMenuTriggerLabel,
 	modelProviderPrefix,
 } from "./model-menu-selection";
+import { ModelMenuDialog, useModelMenuDialogs } from "./ModelMenuDialog";
 import { ModelMenuItems } from "./ModelMenuItems";
-import { ModelPriceModal } from "./ModelPriceModal";
 import {
 	hasModelQuickActions,
 	ModelQuickActions,
@@ -53,35 +51,39 @@ export function ModelPickerMenu({
 	const trigger = useRef<HTMLButtonElement>(null);
 	const inputMenu = useInputMenu();
 	const [panel, setPanel] = useState<"menu" | "quick">();
-	const [details, setDetails] = useState<{ model: ModelOption; field?: ModelEditField }>();
-	// Mantine listens for Escape on window in capture phase. Only the top dialog
-	// should close, including while changing from details to the source editor.
-	useLayoutEffect(() => {
-		if (!details || !onDialogChange) return;
-		onDialogChange(true);
-		return () => onDialogChange(false);
-	}, [details, onDialogChange]);
 	const { defaultModelValue, summaryModelValue, settingsData } = useModelRuntimeSettings();
 	const { data: summary } = useRuntimeModel({
 		model: value,
 		revision: settingsData?.revision == null ? undefined : String(settingsData.revision),
 		enabled: !!settingsData,
 	});
-	const catalog = useModelMenuCatalog(!!panel);
 	const { observedModel, observedReason } = modelMenuRuntime(value, summary);
+	const { dialog, closeDialog, showDetails, editLibrary } = useModelMenuDialogs(
+		() => setPanel(undefined),
+		observedModel,
+	);
+	// Mantine listens for Escape on window in capture phase. Only the top dialog
+	// should close, including while changing from details to the source editor.
+	useLayoutEffect(() => {
+		if (!dialog || !onDialogChange) return;
+		onDialogChange(true);
+		return () => onDialogChange(false);
+	}, [dialog, onDialogChange]);
+	const catalog = useModelMenuCatalog(!!panel);
 	const reference =
 		value === FOLLOW_SUMMARY_MODEL ? summaryModelValue || FOLLOW_DEFAULT_MODEL : value;
 	const configured = reference === FOLLOW_DEFAULT_MODEL ? defaultModelValue : reference;
-	const target =
-		summary?.selection.target ?? parseAggModelValue(configured)?.pinnedModel ?? configured;
+	const target = modelMenuSelection(summary?.selection.target ?? configured, catalog.aliases);
 	const pinned = modelProviderPrefix(target);
 	const auto = isAutoModelOptionValue(target);
 	const { data: preview } = useAutoSourcePreview(auto ? target : undefined, auto && !observedModel);
-	const base = modelMenuSelection(configured, catalog.aggregations).baseValue;
-	const option = catalog.allModels.find((row) => row.value === base);
+	const option = catalog.allModels.find((row) => row.value === target);
 	const name = modelMenuTriggerLabel(
-		configured,
-		option?.label ?? (value === configured ? summary?.selection.label : undefined),
+		target,
+		option?.label ??
+			(summary?.selection.label !== value || value === target
+				? summary?.selection.label
+				: undefined),
 	);
 	let caption = name;
 	if (value === FOLLOW_DEFAULT_MODEL) caption = followDefaultLabel(t, configured && name);
@@ -91,24 +93,31 @@ export function ModelPickerMenu({
 	const provider = pinned ?? modelProviderPrefix(observedModel);
 	let source: string | undefined;
 	if (provider) {
-		source =
+		const name =
 			catalog.providerLabels[provider] ||
 			(summary?.provider?.prefix === provider && summary.provider.name) ||
 			provider;
+		source = modelMenuSourceLabel(
+			name,
+			pinned ? target : observedModel,
+			catalog.allModels,
+			summary,
+		);
 	} else if (auto) {
 		const expected = preview?.name || preview?.provider;
 		if (preview?.reason === "unavailable") source = t("autoReasonNoneAvailable");
-		else if (expected) source = t("modelSourcePreview", { name: expected });
+		else if (expected)
+			source = t("modelSourcePreview", {
+				name: modelMenuSourceLabel(expected, preview?.value, catalog.allModels),
+			});
 		else source = t("autoSourceAuto");
 	}
 	const accessible = [label ?? t("modelTooltip"), caption, pinned && t("modelMenuFixed"), source]
 		.filter(Boolean)
 		.join(" · ");
-	const current = (base === target
-		? option
-		: catalog.allModels.find((row) => row.value === target)) ?? {
+	const current = option ?? {
 		value: target,
-		label: modelMenuTriggerLabel(target),
+		label: name,
 		provider: pinned ?? undefined,
 	};
 	const actions = {
@@ -120,10 +129,9 @@ export function ModelPickerMenu({
 		summaryModelValue,
 		observedModel,
 		observedReason,
-		onShowPrice(model: ModelOption, field?: ModelEditField) {
-			setPanel(undefined);
-			setDetails({ model, field });
-		},
+		library: catalog.library,
+		onShowPrice: showDetails,
+		onEditLibrary: editLibrary,
 	};
 	const quick = hasModelQuickActions(current, actions);
 	const gestures = useModelQuickTriggers(quick ? () => setPanel("quick") : undefined);
@@ -201,7 +209,7 @@ export function ModelPickerMenu({
 					<ModelMenuItems
 						{...actions}
 						opened={panel === "menu"}
-						aggregations={catalog.aggregations}
+						aliases={catalog.aliases}
 						currentModel={value}
 						totalCostUsd={null}
 						onSelect={onChange}
@@ -256,13 +264,11 @@ export function ModelPickerMenu({
 			) : (
 				controls
 			)}
-			{details && (
-				<ModelPriceModal
-					model={details.model}
-					initialEditField={details.field}
-					opened
+			{dialog && (
+				<ModelMenuDialog
+					dialog={dialog}
 					onClose={() => {
-						setDetails(undefined);
+						closeDialog();
 						trigger.current?.focus({ preventScroll: true });
 					}}
 					onUseModel={onChange}

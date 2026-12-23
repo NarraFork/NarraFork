@@ -44,10 +44,7 @@ export interface CodexImageGenerationFix {
 /**
  * Build the image-generation fix for one narrator.
  *
- * The provider is taken from `runtimeModel` when present (the concrete member an
- * aggregation actually dispatched to) and falls back to the narrator's own model
- * selection, then the global default — the same precedence the model-test action
- * uses, because "which provider served this turn" has one answer.
+ * Prefer the concrete source that served this turn, just like the model-test action.
  */
 export function useCodexImageGenerationFix(
 	narratorId: string,

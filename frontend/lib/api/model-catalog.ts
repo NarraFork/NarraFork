@@ -7,6 +7,7 @@ import type {
 	ModelDescriptionsResponse,
 	ModelOverrideRequest,
 } from "@shared/model-catalog/schema/api";
+import type { ModelLibrary, ModelLibraryChange } from "@shared/model-library";
 import type { AutoSourcePreview } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
 import { request, type RequestOptions } from "./client";
@@ -17,11 +18,8 @@ export interface ModelCatalogOption {
 	provider?: string;
 	modelId?: string;
 	sourceCount?: number;
-	aggregationId?: string;
-	memberCount?: number;
+	automatic?: boolean;
 	available?: boolean;
-	/** Raw configured member, distinct from the aggregation pin used for selection. */
-	concreteValue?: string;
 }
 export interface ModelCatalogOptionsPage {
 	revision: string;
@@ -35,7 +33,6 @@ export interface ModelCatalogOptionsInput {
 	limit?: number;
 	scope?: "all" | "auto" | "concrete";
 	sourceModelId?: string;
-	aggregationId?: string;
 }
 
 function boundedOptions(options: RequestOptions | undefined, bytes: number): RequestOptions {
@@ -73,16 +70,24 @@ export const modelCatalogApi = {
 		if (input.scope) query.set("scope", input.scope);
 		if (input.limit != null) query.set("limit", String(input.limit));
 		if (input.sourceModelId) query.set("sourceModelId", input.sourceModelId);
-		if (input.aggregationId) query.set("aggregationId", input.aggregationId);
 		return request<ModelCatalogOptionsPage>(
 			`${root}/options?${query}`,
 			boundedOptions(options, 64 * 1024),
 		);
 	},
 	status: () => request<CatalogStatus>(`${root}/status`),
-	/** Every `auto:<model>` some provider serves, sources in the order routing tries them. */
-	autoModels: () =>
-		request<{ models: AutoModelInfo[]; families?: Record<string, string> }>(`${root}/auto`),
+	/** Routing candidates and the full membership (including manual-only groups). */
+	autoModels: (options?: { signal?: AbortSignal }) =>
+		request<{ models: AutoModelInfo[]; families?: Record<string, string>; library?: ModelLibrary }>(
+			`${root}/auto`,
+			boundedOptions({ signal: options?.signal }, 8 * 1024 * 1024),
+		),
+	changeLibrary: (input: ModelLibraryChange) =>
+		request<ModelLibrary>(`${root}/library`, {
+			...boundedOptions(undefined, 8 * 1024 * 1024),
+			method: "PUT",
+			body: JSON.stringify(input),
+		}),
 	/** The card a request for this full model value (`provider:model`) resolves to. */
 	card: (model: string) =>
 		request<ModelCard & { resolvedQuery: CatalogQuery }>(

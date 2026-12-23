@@ -2,50 +2,60 @@ import {
 	ActionIcon,
 	Alert,
 	Badge,
-	Box,
 	Button,
 	Card,
 	Checkbox,
 	Group,
+	Indicator,
 	Loader,
-	Menu,
+	Popover,
+	Portal,
 	Stack,
 	Switch,
 	Table,
 	Text,
 	TextInput,
-	UnstyledButton,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import type { ModelDescription } from "@shared/model-catalog/schema/api";
-import { IconDotsVertical, IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { autoModelValue } from "@shared/auto-model";
+import type { ModelLibrary, ModelLibraryAction } from "@shared/model-library";
+import { IconCheck, IconFilter, IconSearch, IconX } from "@tabler/icons-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useCurrentUser } from "../../hooks/useAuth";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
 import {
 	useCatalogStatus,
 	useCatalogUpdate,
 	useModelDescriptions,
 } from "../../hooks/useModelCatalog";
+import { useModelLibrary } from "../../hooks/useModelLibrary";
 import { useAllModels } from "../../hooks/useModels";
-import { formatCompactNumber } from "../../lib/compact-number";
 import type { ModelOption } from "../../lib/constants";
 import { formatLocaleDate, formatLocaleDateTime } from "../../lib/intl-format";
+import { isModelUnavailable } from "../../lib/model-groups";
 import {
-	groupSelectableModels,
-	groupStatus,
-	isModelUnavailable,
-	modelSources,
-	modelSourceStatus,
-} from "../../lib/model-groups";
-import { createModelQueryMatcher, createModelSearchIndex } from "../../lib/model-search";
+	createModelQueryMatcher,
+	modelProviderPrefix,
+	modelSearchText,
+} from "../../lib/model-search";
+import { Z } from "../../lib/z-index";
+import { useConfirmDialog } from "../common/confirm-dialog-context";
+import { ModelParametersModal } from "../narrator/model/ModelParametersModal";
 import { ModelPriceModal } from "../narrator/model/ModelPriceModal";
+import {
+	type CatalogRow,
+	catalogRows,
+	type CatalogSource,
+	usableSource,
+} from "./model-catalog-rows";
+import { type CatalogRoles, ModelCatalogRow, type ParameterTarget } from "./ModelCatalogRow";
+import { type ModelLibraryEdit, ModelLibraryModal } from "./ModelLibraryModal";
 import classes from "./ModelCatalogSection.module.css";
 
 export function CatalogStatusCard() {
 	const { t } = useTranslation("settings");
-	const { data: user } = useCurrentUser();
-	const isAdmin = user?.role === "admin";
+	const { data: user, isPlaceholderData } = useCurrentUser();
+	const isAdmin = !isPlaceholderData && user?.role === "admin";
 	const status = useCatalogStatus();
 	const update = useCatalogUpdate();
 	const run = (input: Parameters<typeof update.mutate>[0]) =>
@@ -143,30 +153,30 @@ export function CatalogStatusCard() {
 	);
 }
 
-interface Props {
-	defaultModel?: string;
-	summaryModel?: string;
-	setDefaultModel?: (v: string) => void;
-	setSummaryModel?: (v: string) => void;
+interface Props extends CatalogRoles {
 	hiddenModels?: string[];
 	setHiddenModels?: (v: string[]) => void;
 	hasUnsavedChanges?: boolean;
 }
 
-function windowRange(descriptions: (ModelDescription | undefined)[]) {
-	const windows = descriptions.flatMap((info) => {
-		const field = info?.effective.contextWindow;
-		return field && field.origin !== "default" ? [field.value] : [];
-	});
-	if (!windows.length) return "—";
-	const low = Math.min(...windows);
-	const high = Math.max(...windows);
-	const label = formatCompactNumber(low).compact;
-	return low === high ? label : `${label}–${formatCompactNumber(high).compact}`;
+interface Panel {
+	id: string;
+	kind: "sources" | "suggestion";
+	revision?: string;
 }
 
 const PAGE_SIZE = 50;
-/** List real, configured models, not the downloadable metadata dictionary. */
+
+/** Moving a source to the last model must not fetch and mount every intervening page. */
+function page(rows: CatalogRow[], limit: number, expanded?: string) {
+	const shown = rows.slice(0, limit);
+	if (expanded && !shown.some((row) => row.id === expanded)) {
+		const target = rows.find((row) => row.id === expanded);
+		if (target) shown.push(target);
+	}
+	return shown;
+}
+/** List configured models, not the downloadable metadata dictionary. */
 export function ModelCatalogSection({
 	defaultModel,
 	summaryModel,
@@ -178,11 +188,16 @@ export function ModelCatalogSection({
 }: Props = {}) {
 	const { t } = useTranslation("settings");
 	const { t: tn } = useTranslation("narrator");
+	const { data: user, isPlaceholderData } = useCurrentUser();
+	const admin = !isPlaceholderData && user?.role === "admin";
+	const confirm = useConfirmDialog();
+	const { library, change, pending } = useModelLibrary();
 	const {
 		allModels,
 		autoModels,
 		providerLabels,
 		readiness,
+		disabledProviders,
 		hiddenModels: savedHidden,
 		modelsLoading,
 		modelsError,
@@ -192,258 +207,371 @@ export function ModelCatalogSection({
 	const [issues, setIssues] = useState(false);
 	const [includeHidden, showHidden] = useState(false);
 	const [onlyCustomized, custom] = useState(false);
-	const [editing, edit] = useState<ModelOption>();
 	const [limit, more] = useState(PAGE_SIZE);
+	const [panel, setPanel] = useState<Panel>();
+	const [editing, edit] = useState<ModelLibraryEdit>();
+	const [parameters, openParams] = useState<ParameterTarget>();
+	const [details, inspect] = useState<ModelOption>();
+	const [notice, setNotice] = useState<{
+		revision: string;
+		message: string;
+		previous?: Panel;
+		search: string;
+		includeHidden: boolean;
+		issues: boolean;
+		onlyCustomized: boolean;
+		limit: number;
+	}>();
+	const table = useRef<HTMLTableElement>(null);
+	const searchInput = useRef<HTMLInputElement>(null);
 	const hidden = useMemo(
 		() => (hiddenModels ? new Set(hiddenModels) : savedHidden),
 		[hiddenModels, savedHidden],
 	);
-	const options = useMemo(() => {
-		const concrete = new Map(allModels.map((option) => [option.value, option]));
-		const visible = groupSelectableModels([...autoModels, ...allModels], hidden);
-		if (includeHidden) visible.push(...allModels.filter((m) => hidden.has(m.value)));
-		return visible.map((option) => ({ option, sources: modelSources(option, concrete) }));
-	}, [allModels, autoModels, hidden, includeHidden]);
-	// Ordinary browsing describes only displayed rows. A metadata search (including aliases)
-	// or an override filter also needs the hidden-by-pagination rows.
+	const options = useMemo(
+		() =>
+			catalogRows({
+				library,
+				allModels,
+				autoModels,
+				providerLabels,
+				readiness,
+				disabledProviders,
+				hidden,
+				includeHidden,
+			}),
+		[
+			library,
+			allModels,
+			autoModels,
+			providerLabels,
+			readiness,
+			disabledProviders,
+			hidden,
+			includeHidden,
+		],
+	);
 	const candidates = useMemo(
 		() =>
 			issues
-				? options.filter(({ sources }) =>
-						sources.some((s) => isModelUnavailable(modelSourceStatus(s, readiness))),
-					)
+				? options.filter(({ sources }) => sources.some((s) => isModelUnavailable(s.status)))
 				: options,
-		[issues, options, readiness],
+		[issues, options],
 	);
+	// Ordinary browsing describes only displayed rows. A metadata search (including aliases)
+	// or an override filter also needs the hidden-by-pagination rows.
 	const needMetadataForAll = !!search.trim() || onlyCustomized;
 	const values = useMemo(
 		() => [
 			...new Set(
-				(needMetadataForAll ? candidates : candidates.slice(0, limit)).flatMap((row) =>
-					row.sources.map((source) => source.value),
+				(needMetadataForAll ? candidates : page(candidates, limit, panel?.id)).flatMap((row) =>
+					row.sources.map((s) => s.option.value),
 				),
 			),
 		],
-		[candidates, limit, needMetadataForAll],
+		[candidates, limit, needMetadataForAll, panel?.id],
 	);
 	const descriptions = useModelDescriptions(values);
 	const metadata = new Map(values.map((value, index) => [value, descriptions[index]?.data]));
-	const index = useMemo(
-		() => createModelSearchIndex([...allModels, ...autoModels], { providerLabels }),
-		[allModels, autoModels, providerLabels],
-	);
 	const matches = createModelQueryMatcher(search);
-	const rows = candidates.filter(({ option, sources }) => {
-		if (!needMetadataForAll) return true;
-		return sources.some((s) => {
-			const info = metadata.get(s.value);
-			if (onlyCustomized && !info?.connectionOverride && !info?.modelOverride) return false;
-			return matches(
-				`${index.get(option.value) ?? ""} ${index.get(s.value) ?? ""} ${info?.catalogName?.toLowerCase() ?? ""}`,
-			);
+	const rows = candidates.filter(
+		({ id, name, sources }) =>
+			!needMetadataForAll ||
+			sources.some((s) => {
+				const info = metadata.get(s.option.value);
+				if (onlyCustomized && !info?.connectionOverride && !info?.modelOverride) return false;
+				return matches(`${id} ${name} ${s.search} ${info?.catalogName ?? ""}`.toLowerCase());
+			}),
+	);
+	function filter(value: string) {
+		setSearch(value);
+		more(PAGE_SIZE);
+		if (panel?.kind === "suggestion") setPanel(undefined);
+	}
+	function focusRow(id: string) {
+		requestAnimationFrame(() => {
+			const row = Array.from(table.current?.rows ?? []).find((node) => node.dataset.model === id);
+			row?.querySelector("button")?.focus({ preventScroll: true });
+			row?.scrollIntoView({ block: "nearest" });
 		});
-	});
-	const toggle = (option: ModelOption, sources: ModelOption[], hide: boolean) => {
-		// Never silently strand an automatic default/summary by removing its last source.
+	}
+	function saved(next: ModelLibrary, action: ModelLibraryAction) {
+		if (action.action === "undo") {
+			if (notice) {
+				setSearch(notice.search);
+				more(notice.limit);
+				showHidden(notice.includeHidden);
+				setIssues(notice.issues);
+				custom(notice.onlyCustomized);
+				setPanel(notice.previous?.kind === "sources" ? notice.previous : undefined);
+				if (notice.previous) focusRow(notice.previous.id);
+			}
+			setNotice(undefined);
+			notifications.show({ message: t("modelLibrary.undone") });
+			return;
+		}
+		let message = t(action.action === "dismiss" ? "modelLibrary.kept" : "modelLibrary.saved");
+		if (action.action === "dismiss") {
+			setPanel(undefined);
+			if (panel) focusRow(panel.id);
+		} else if (action.action !== "automatic") {
+			const target = next.models.find((m) =>
+				action.action === "rename"
+					? m.id === action.modelId
+					: m.sources.some((s) => s.value === action.source),
+			);
+			if (target) {
+				const previous = new Map(
+					options.flatMap((row) => row.sources.map((s) => [s.option.value, s] as const)),
+				);
+				if (action.action === "move") {
+					message = t("modelLibrary.moved", {
+						source: previous.get(action.source)?.name ?? modelProviderPrefix(action.source),
+						name: target.name,
+					});
+				}
+				// Follow the edited model even when a former name was the only search match.
+				if (
+					search &&
+					!target.sources.some(({ value }) => {
+						const text = modelSearchText(
+							{ ...previous.get(value)?.option, value, label: target.name },
+							{ providerLabels },
+						);
+						return matches(
+							`${target.id} ${text} ${metadata.get(value)?.catalogName ?? ""}`.toLowerCase(),
+						);
+					})
+				)
+					setSearch("");
+				if (target.sources.every((s) => hidden.has(s.value))) showHidden(true);
+				if (action.action !== "rename") {
+					setIssues(false);
+					custom(false);
+				}
+				setPanel({ id: target.id, kind: "sources" });
+				focusRow(target.id);
+			}
+		}
+		setNotice({
+			revision: next.revision,
+			message,
+			previous: panel,
+			search,
+			includeHidden,
+			issues,
+			onlyCustomized,
+			limit,
+		});
+	}
+	useEffect(() => {
+		if (!notice) return;
+		const timer = setTimeout(() => setNotice(undefined), 10000);
+		return () => clearTimeout(timer);
+	}, [notice]);
+	const used = (value: string) => value === defaultModel || value === summaryModel;
+	function usedAuto(row: CatalogRow) {
+		return row.model
+			? used(autoModelValue(row.id)) ||
+					row.model.aliases?.some((alias) => used(autoModelValue(alias)))
+			: !!row.selection?.autoSources && used(row.selection.value);
+	}
+	function toggleHidden(row: CatalogRow, sources: CatalogSource[], hide: boolean) {
+		if (!admin) return;
+		const next = new Set(hidden);
+		for (const { option } of sources) {
+			if (hide) next.add(option.value);
+			else next.delete(option.value);
+		}
 		if (
 			hide &&
-			option.autoSources &&
-			(option.value === defaultModel || option.value === summaryModel)
+			(sources.some((s) => used(s.option.value)) ||
+				(usedAuto(row) &&
+					!row.sources.some((s) => s.automatic && usableSource(s) && !next.has(s.option.value))))
 		) {
 			notifications.show({ color: "orange", message: t("modelFlow.changeRoleFirst") });
 			return;
 		}
-		const next = new Set(hidden);
-		for (const source of sources) {
-			if (hide) next.add(source.value);
-			else next.delete(source.value);
-		}
 		setHiddenModels?.([...next]);
-	};
-	const error = descriptions.find((entry) => entry.error)?.error;
+	}
+	async function apply(action: ModelLibraryAction, row?: CatalogRow) {
+		if (!admin || !library || pending) return;
+		const revision =
+			action.action === "undo"
+				? notice?.revision
+				: panel?.kind === "suggestion"
+					? panel.revision
+					: library.revision;
+		if (
+			action.action === "automatic" &&
+			!action.enabled &&
+			row &&
+			!row.sources.some((s) => s.option.value !== action.source && s.automatic && usableSource(s))
+		) {
+			if (usedAuto(row)) {
+				notifications.show({ color: "orange", message: t("modelLibrary.lastInUse") });
+				return;
+			}
+			if (
+				!(await confirm({
+					title: t("modelLibrary.lastTitle"),
+					message: t("modelLibrary.lastHint", { name: row.name }),
+					confirmLabel: t("modelLibrary.disable"),
+				}))
+			)
+				return;
+		}
+		try {
+			saved(await change(action, revision), action);
+		} catch (err) {
+			if (panel?.kind === "suggestion") setPanel(undefined);
+			notifications.show({
+				color: "red",
+				message: err instanceof Error ? err.message : String(err),
+			});
+		}
+	}
+	const error = modelsError ?? autoModelsError ?? descriptions.find((entry) => entry.error)?.error;
+	const filterCount = Number(issues) + Number(includeHidden) + Number(onlyCustomized);
 	return (
 		<Stack gap="xs" className={classes.catalog}>
-			<Group gap="xs" className={classes.filters}>
+			<Group gap="xs" wrap="nowrap">
 				<TextInput
+					ref={searchInput}
 					size="xs"
 					leftSection={<IconSearch size={14} />}
 					aria-label={t("catalog.search")}
 					placeholder={t("catalog.search")}
 					value={search}
-					onChange={(e) => {
-						setSearch(e.currentTarget.value);
-						more(PAGE_SIZE);
-					}}
+					onChange={(e) => filter(e.currentTarget.value)}
 					className={classes.search}
+					rightSection={
+						search && (
+							<ActionIcon
+								variant="subtle"
+								color="gray"
+								size="sm"
+								aria-label={t("modelLibrary.clearSearch")}
+								onClick={() => {
+									filter("");
+									searchInput.current?.focus();
+								}}
+							>
+								<IconX size={14} />
+							</ActionIcon>
+						)
+					}
 				/>
-				<Checkbox
-					size="xs"
-					label={t("modelFlow.issues")}
-					checked={issues}
-					onChange={(e) => setIssues(e.currentTarget.checked)}
-				/>
-				<Checkbox
-					size="xs"
-					label={t("modelFlow.includeHidden")}
-					checked={includeHidden}
-					onChange={(e) => showHidden(e.currentTarget.checked)}
-				/>
-				<Checkbox
-					size="xs"
-					label={t("catalog.onlyCustomized")}
-					checked={onlyCustomized}
-					onChange={(e) => custom(e.currentTarget.checked)}
-				/>
+				<Text c="dimmed" size="xs">
+					{t("modelLibrary.count", { count: rows.length })}
+					<span className={classes.wide}>
+						{" "}
+						·{" "}
+						{t("modelSettingsSourceCount", {
+							count: rows.reduce((sum, row) => sum + row.sources.length, 0),
+						})}
+					</span>
+				</Text>
+				<Popover position="bottom-end" shadow="md" trapFocus returnFocus>
+					<Indicator label={filterCount} disabled={!filterCount} size={15} offset={4}>
+						<Popover.Target>
+							<ActionIcon
+								size={30}
+								color={filterCount ? "indigo" : "gray"}
+								variant={filterCount ? "light" : "subtle"}
+								title={t("modelLibrary.filters")}
+								aria-label={t("modelLibrary.filters")}
+							>
+								<IconFilter size={17} />
+							</ActionIcon>
+						</Popover.Target>
+					</Indicator>
+					<Popover.Dropdown>
+						<Stack gap="sm">
+							<Checkbox
+								size="xs"
+								label={t("modelFlow.issues")}
+								checked={issues}
+								onChange={(e) => setIssues(e.currentTarget.checked)}
+							/>
+							<Checkbox
+								size="xs"
+								label={t("modelFlow.includeHidden")}
+								checked={includeHidden}
+								onChange={(e) => showHidden(e.currentTarget.checked)}
+							/>
+							<Checkbox
+								size="xs"
+								label={t("catalog.onlyCustomized")}
+								checked={onlyCustomized}
+								onChange={(e) => custom(e.currentTarget.checked)}
+							/>
+						</Stack>
+					</Popover.Dropdown>
+				</Popover>
 			</Group>
-			{(modelsError || autoModelsError || error) && (
+			{error && (
 				<Alert p="xs" color="orange">
-					{(modelsError ?? autoModelsError ?? error)?.message}
+					{error.message}
 				</Alert>
 			)}
-			{modelsLoading ? (
+			{modelsLoading && !library ? (
 				<Loader size="sm" />
 			) : rows.length === 0 ? (
 				<Text size="sm" c="dimmed">
-					{!allModels.length ? t("catalog.noModels") : tn("noModelMatches")}
+					{!(library?.models.length ?? allModels.length)
+						? t("catalog.noModels")
+						: tn("noModelMatches")}
 				</Text>
 			) : (
 				<Table
-					striped
-					highlightOnHover
-					verticalSpacing={7}
-					horizontalSpacing="xs"
+					ref={table}
 					className={classes.grid}
+					onKeyDown={(event) => {
+						if (
+							event.key !== "Escape" ||
+							event.defaultPrevented ||
+							!panel ||
+							!event.currentTarget.contains(event.target as Node)
+						)
+							return;
+						setPanel(undefined);
+						focusRow(panel.id);
+					}}
 				>
 					<Table.Thead>
 						<Table.Tr>
 							<Table.Th>{t("catalog.col.model")}</Table.Th>
 							<Table.Th className={classes.wide}>{t("catalog.col.context")}</Table.Th>
-							<Table.Th className={classes.cap}>{t("modelFlow.capability")}</Table.Th>
 							<Table.Th>{t("modelFlow.sources")}</Table.Th>
-							<Table.Th className={classes.wide}>{t("modelFlow.status")}</Table.Th>
 							<Table.Th aria-label={tn("modelActions")} />
 						</Table.Tr>
 					</Table.Thead>
 					<Table.Tbody>
-						{rows.slice(0, limit).map(({ option, sources }) => {
-							const isHidden = hidden.has(option.value);
-							const status = groupStatus(sources.map((s) => modelSourceStatus(s, readiness)));
-							const usable = !isHidden && !isModelUnavailable(status);
-							const badge = (
-								<Badge
-									size="xs"
-									variant="light"
-									color={
-										isHidden || status === "unknown"
-											? "gray"
-											: status === "ready"
-												? "teal"
-												: "orange"
-									}
-								>
-									{t(`modelFlow.${isHidden ? "hidden" : status}`)}
-								</Badge>
-							);
-							const infos = sources.map((s) => metadata.get(s.value));
-							const range = windowRange(infos);
-							const capabilities =
-								[
-									infos.some((m) => m?.effective.inputModalities?.value.includes("image")) &&
-										t("catalog.modality.image"),
-									infos.some((m) => m?.effective.nativeSearch?.value) && t("modelFlow.web"),
-								]
-									.filter(Boolean)
-									.join(" · ") ||
-								(infos.some((m) => m?.effective.inputModalities?.value.includes("text"))
-									? t("catalog.modality.text")
-									: "—");
-							const sourceName =
-								providerLabels[sources[0].provider ?? ""] ||
-								sources[0].provider ||
-								sources[0].value;
-							return (
-								<Table.Tr
-									key={option.value}
-									data-model={option.value}
-									className={classes.row}
-									onClick={() => edit(option)}
-								>
-									<Table.Td>
-										<UnstyledButton onClick={() => edit(option)}>
-											<Text size="sm" fw={500}>
-												{option.label}
-											</Text>
-										</UnstyledButton>
-										<Text className={classes.narrow} size="xs" c="dimmed">
-											{range} · {capabilities}
-										</Text>
-									</Table.Td>
-									<Table.Td className={classes.wide}>{range}</Table.Td>
-									<Table.Td className={classes.cap}>{capabilities}</Table.Td>
-									<Table.Td>
-										{sources.length > 1
-											? t("modelSettingsSourceCount", { count: sources.length })
-											: sourceName}
-										{(isHidden || status !== "ready") && (
-											<Box className={classes.narrow}>{badge}</Box>
-										)}
-									</Table.Td>
-									<Table.Td className={classes.wide}>{badge}</Table.Td>
-									<Table.Td w={74}>
-										<Group
-											wrap="nowrap"
-											gap={2}
-											justify="flex-end"
-											onClick={(e) => e.stopPropagation()}
-										>
-											<Button variant="subtle" size="compact-xs" onClick={() => edit(option)}>
-												{t("modelFlow.details")}
-											</Button>
-											{setHiddenModels && (
-												<Menu position="bottom-end" shadow="md" withinPortal>
-													<Menu.Target>
-														<ActionIcon
-															aria-label={tn("modelActions")}
-															size="sm"
-															color="gray"
-															variant="subtle"
-														>
-															<IconDotsVertical size={14} />
-														</ActionIcon>
-													</Menu.Target>
-													<Menu.Dropdown>
-														{usable && setDefaultModel && (
-															<Menu.Item
-																disabled={option.value === defaultModel}
-																onClick={() => setDefaultModel(option.value)}
-															>
-																{tn("setAsDefaultModel")}
-															</Menu.Item>
-														)}
-														{usable && setSummaryModel && (
-															<Menu.Item
-																disabled={option.value === summaryModel}
-																onClick={() => setSummaryModel(option.value)}
-															>
-																{tn("setAsSummaryModel")}
-															</Menu.Item>
-														)}
-														<Menu.Item
-															leftSection={
-																isHidden ? <IconEye size={14} /> : <IconEyeOff size={14} />
-															}
-															onClick={() => toggle(option, sources, !isHidden)}
-														>
-															{t(isHidden ? "modelFlow.unhide" : "modelFlow.hide")}
-														</Menu.Item>
-													</Menu.Dropdown>
-												</Menu>
-											)}
-										</Group>
-									</Table.Td>
-								</Table.Tr>
-							);
-						})}
+						{page(rows, limit, panel?.id).map((row) => (
+							<ModelCatalogRow
+								key={row.id}
+								row={row}
+								admin={admin}
+								pending={pending}
+								metadata={metadata}
+								panel={panel?.id === row.id ? panel.kind : undefined}
+								onPanel={(kind) =>
+									setPanel(kind ? { kind, id: row.id, revision: library?.revision } : undefined)
+								}
+								onChange={(action) => void apply(action, row)}
+								onEdit={edit}
+								onParameters={openParams}
+								onDetails={inspect}
+								defaultModel={defaultModel}
+								summaryModel={summaryModel}
+								setDefaultModel={setDefaultModel}
+								setSummaryModel={setSummaryModel}
+								onHide={
+									setHiddenModels ? (sources, hide) => toggleHidden(row, sources, hide) : undefined
+								}
+							/>
+						))}
 					</Table.Tbody>
 				</Table>
 			)}
@@ -452,16 +580,66 @@ export function ModelCatalogSection({
 					{tn("contextComposition.loadMore")}
 				</Button>
 			)}
-			{editing && (
+			{notice && admin && notice.revision === library?.revision && (
+				<Portal>
+					<Group
+						wrap="nowrap"
+						gap={8}
+						role="status"
+						className={classes.notice}
+						style={{ zIndex: Z.toast }}
+					>
+						<IconCheck size={16} />
+						<Text size="sm" className={classes.wrap}>
+							{notice.message}
+						</Text>
+						{library.canUndo && (
+							<Button
+								size="compact-xs"
+								variant="subtle"
+								disabled={pending}
+								onClick={() => void apply({ action: "undo" })}
+							>
+								{t("modelLibrary.undo")}
+							</Button>
+						)}
+						<ActionIcon
+							size="sm"
+							color="gray"
+							variant="subtle"
+							aria-label={t("common:close")}
+							onClick={() => setNotice(undefined)}
+						>
+							<IconX size={14} />
+						</ActionIcon>
+					</Group>
+				</Portal>
+			)}
+			{editing && admin && (
+				<ModelLibraryModal edit={editing} onClose={() => edit(undefined)} onSaved={saved} />
+			)}
+			{parameters && (
+				<ModelParametersModal
+					{...parameters}
+					onClose={() => openParams(undefined)}
+					onDetails={() => {
+						inspect(parameters.model);
+						openParams(undefined);
+					}}
+				/>
+			)}
+			{details && (
 				<ModelPriceModal
 					opened
-					onClose={() => edit(undefined)}
-					model={editing}
+					onClose={() => inspect(undefined)}
+					model={details}
 					defaultModel={defaultModel}
 					summaryModel={summaryModel}
-					onSetAsDefaultModel={setDefaultModel}
-					onSetAsSummaryModel={setSummaryModel}
-					readOnlySelection={hidden.has(editing.value)}
+					onSetAsDefaultModel={admin ? setDefaultModel : undefined}
+					onSetAsSummaryModel={admin ? setSummaryModel : undefined}
+					readOnlySelection={
+						hidden.has(details.value) || details.available === false || details.catalogMissing
+					}
 					hasUnsavedChanges={hasUnsavedChanges}
 				/>
 			)}

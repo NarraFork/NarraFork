@@ -42,7 +42,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 567af687c
 ---
 # 调度与执行
 
@@ -79,7 +79,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
 - 常规选源：`resolveSessionModel` 从 `resolveEffectiveModel` 同一次解析拿到具体值和[自动选路决策](../../agent/model-catalog/sourcing.md)。激活时 `lastServedProvider` 只取最近压缩点之后本会话自己的 assistant 回复；预选结果不作为沿用依据。
-  - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列，不因重复探测轮换均衡聚合成员。
+  - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列。
   - `prepareRuntimeModelObservation` 冻结本次选择、模型、提供商、设置修订和决策。只有所有权仍有效、会话存活且历史代际与实际请求匹配时，`onProviderRequestStart` 才更新沿用依据与[运行摘要](../../agent/model-catalog/catalog.md)；未发出请求不算观测。
 - 配额耗尽后的强制切换另见 `auto-forced-switch.ts`：等待不超过 15 分钟则等，否则尝试另一个能服务同模型的来源；`<前缀>:<模型>` 不切换。
 - 计划批准：响应仍在流式时只标记，等响应落定再压缩并中止；响应落定前结束则丢弃批准（`plan-approval-restart.ts`）。

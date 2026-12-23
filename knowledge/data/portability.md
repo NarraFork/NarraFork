@@ -20,6 +20,10 @@ anchors:
   - server/services/__tests__/data-portability-tool-outputs.test.ts
   - server/db/snapshot-build.test.ts
   - server/db/sqlite-dialect-inventory.guard.test.ts
+  - server/services/aggregation-retirement.ts
+  - server/lib/model-catalog/index.ts#exportModelCatalogSettings
+  - server/lib/model-catalog/model-library.ts#importLibrary
+  - shared/aggregation-migration.ts
   - frontend/components/settings/DataPortabilityCard.tsx
   - frontend/lib/api/storage-transfer.ts
   - server/db/snapshot-builder-worker.ts
@@ -44,7 +48,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 567af687c
 ---
 # 数据导入导出
 
@@ -89,6 +93,9 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - `frontend/components/settings/DataPortabilityCard.tsx`（设置·存储页的导出/导入/清空 UI：导入先预检再选覆盖/跳过，清空要输入密码）与 `frontend/lib/api/storage-transfer.ts`。
 - `server/db/snapshot-builder-worker.ts`：快照子进程入口，只读打开主库、不复制索引与触发器（避免导入时重复写 FTS）。
 - 改 schema 后跑 `bun test --isolate server/services/__tests__/data-portability*.test.ts`。
+
+- 供应商档案的 `modelCatalog` 经 `exportModelCatalogSettings` 导出本地模型库和覆盖，导入走 `importModelCatalogSettings`，不直接把模型资料塞入通用设置。`remapIncomingModelSettings` 将 `library.sources[*].value` 与连接覆盖一起改前缀，不改模型 ID 和渠道；不同原始绑定映射成同一目标时返回 409 `IMPORT_MODEL_SOURCE_CONFLICT`。
+- `remapImportedNarratorModels` 仅对本次写入的会话和归档实际包含的 `model`、`pending_model_restore`、`traits` 列分批处理（每批 64），不覆盖旧档未携带的本地恢复值。经[退役迁移](migrations.md)保留旧固定成员并映射提供商前缀；无定义的旧组根不猜成员，留下失效占位及导入报告，不改请求或消息历史。提供商档案内的旧聚合元数据报 `IMPORT_RETIRED_MODEL`。
 
 ## 改它时
 - 新增需要迁移的表：加进 `snapshot-protocol.ts:SNAPSHOT_TABLES`，并在 `applyImport` 补 `copyTable`；要清空的在 `clearData` 处理；子进程 `snapshot-builder-worker.ts` 按 `SNAPSHOT_TABLES` 复制，但带 `narrator_id` 的表还要加进 `dropDeletedSessions` 的删除列表，否则墓碑会话的子行会留在归档里。

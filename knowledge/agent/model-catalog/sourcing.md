@@ -1,7 +1,7 @@
 ---
 id: agent.model-catalog.sourcing
 title: 来源组与模型列表
-summary: 来源组与模板、模型列表读取器、auto 模型路由与列表、NUG 模型缓存与可用性、前缀与聚合迁移、模型选择界面。
+summary: 来源组与发现、本地模型库的身份与归类、自动选源和手动固定、选项 Worker、NUG 模型缓存与可用性、前缀迁移。
 anchors:
   - server/lib/sourcing/allocate-group.ts
   - server/lib/sourcing/legacy-transfer.ts
@@ -12,6 +12,9 @@ anchors:
   - server/lib/model-sourcing/
   - server/lib/model-options.ts
   - server/lib/model-options-contract.ts
+  - server/lib/commandcode-models.ts
+  - server/services/plugin-provider-catalog-refresh.ts
+  - server/main.ts#startModelLibrary
   - server/lib/model-options-index.ts
   - server/lib/model-options-worker.ts
   - server/services/plugin-provider-registry.ts
@@ -40,7 +43,8 @@ anchors:
   - server/lib/nug-model-cache.ts
   - server/lib/nug-model-refresh-coordinator.ts
   - server/lib/nug-model-sync.ts
-  - server/services/aggregation-migration-service.ts
+  - server/routes/model-library.test.ts
+  - shared/model-selection.test.ts
   - server/services/broken-model-migration-service.ts
   - server/services/provider-prefix-migration-service.ts
   - server/lib/settings/custom-api-providers.ts#migrateProviderPrefixReferences
@@ -72,7 +76,15 @@ anchors:
   - frontend/components/providers/auto-participation.ts
   - frontend/components/settings/BrokenModelMigrationHost.tsx
   - frontend/components/settings/BrokenModelMigrationModal.tsx
-  - frontend/components/settings/ModelAggregationsSection.tsx
+  - shared/model-library.ts
+  - shared/model-selection.ts
+  - server/services/model-library.ts
+  - server/lib/model-catalog/model-library.ts
+  - server/lib/validators/model-library.ts
+  - frontend/hooks/useModelLibrary.ts
+  - frontend/components/settings/ModelLibraryModal.tsx
+  - frontend/components/settings/ModelCatalogRow.tsx
+  - frontend/components/settings/model-catalog-rows.ts
   - frontend/components/settings/ModelsSection.tsx
   - frontend/components/settings/broken-model-selection.ts
   - frontend/lib/follow-model-label.ts
@@ -95,8 +107,13 @@ keywords:
   - broken model
   - provider_missing
   - model_not_listed
-  - 聚合迁移
-  - __agg__
+  - 本地模型库
+  - /api/model-catalog/library
+  - MODEL_LIBRARY_CONFLICT
+  - MODEL_LIBRARY_IN_USE
+  - discoverModels
+  - projectModelLibrary
+  - ModelLibraryModal
   - auto 参与
   - groupSelectableModels
   - /settings/models
@@ -113,7 +130,7 @@ keywords:
   - manualSources
   - inputLimited
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: 567af687c
 ---
 # 来源组与模型列表
 
@@ -129,9 +146,15 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
   - 注册处：`routes/anthropic.ts`（`anthropic-messages`）、`routes/openai.ts`（`openai-responses`、`completions-compatible`）、`routes/gemini.ts`（`gemini-compatible`）、`routes/nug.ts`（`nug`）、`lib/settings/provider.ts`（codex、tokendance、command-code）、`services/plugin-platform-services.ts`（`plugin`，读插件注册表里 `providerInstanceId` 与组 id 完全相等的实例的全部模型，含已禁用）。
 - `GET /api/anthropic|openai|gemini|nug/providers/:id/models` 用 `source-groups.ts:sourceGroupForConnection` 为当前连接（含已禁用、未保存的草稿）构造来源组视图，再由 `listCachedTemplateModels` 按模板读到的 id 过滤该路由自己的缓存模型，保留其完整元数据和顺序，返回 `fromCache: true`；OpenAI 路由的协议由 `customApiProtocolFromOpenAI(config)` 决定，没有配置时按 `completions-compatible`。
 - `sourcing/templates.ts` 描述一类上游（`known`/`api`、官方端点、是否多凭证、是否订阅），来源组与预设都从它取类型和端点；`presets.ts` 经 `GET /api/sourcing/templates` 提供添加提供商的预设目录。模板上的额度探测函数（`probeQuota`）在运行时代码里没有调用方，只有测试用到（未核实是否仍在接入中）。
-- `settings/provider.ts:autoCandidateGroups` 按目录 ID 一次归组可见模型。只有精确匹配和别名能入组；后缀、前缀等弱匹配不能借用路由身份。
-  - 参与自动路由：`shared/auto-model.ts:autoCandidates` 每个提供商保留一条，精确优先，同等级取完整值字典序最小者，保留提供商初次出现顺序。
-  - `agent.autoExcludedProviders` 内的强匹配放在 `manualSources`，只能手动固定；没有自动候选时不生成 `auto:` 行。选择 `provider:model` 直接固定，不受路由规则影响。
+- `services/model-library.ts:startModelLibrary` 在启动、设置变化、供应商列表发布和 `plugin:provider_models_changed` 时合并调度发现；发现中再收到通知则等本轮结束后重读。`ModelOptionsCacheMap.set` 和 Command Code 成功发布经 `notifyModelListPublished` 发无参数通知。`GET /auto` 另会等待 `discoverModels`，不用打开菜单才能建档。
+- `discoverModels` 合并并发读取，只为新上架的具体绑定建档，包含隐藏项；已保存的归属、名称、自动参与偏好和[参数基线](catalog.md)不随重新发现或目录升级重建。每 32 项让出事件循环，发布前核对修订。发现后总数会超过 2048 时整批拒绝（413 `MODEL_LIBRARY_LIMIT`），不截断后假装成功。
+  - 新绑定精确或别名命中时，按模型 ID、连接与渠道分组；同批同组优先精确，再取完整值字典序最小者，已有绑定优先。代表项归入该模型并默认参与自动选源；额外同义项、弱匹配和未知项另建独立 `local-…` 模型，默认只可手选。只有唯一建议目标的单来源模型显示合并建议，不自动合并；`dismiss` 清除建议。
+  - `getBuiltinCodexModels` 合并目录推荐、已保存的 Codex 绑定和内置备选名。`getVisibleModels` 的 Codex 列表读取器另查 `hasConfiguredCredentials`，未配置账号不会把这些推荐当作已接入来源。
+  - `rename` 只改显示名；`move` 把已有绑定移到指定模型，原模型移空时把原 ID 和别名转给目标；`split` 从多来源模型拆出新 ID。完整来源值、来源基线和参与偏好随绑定保留。
+  - `automatic` 切换具体绑定的偏好；`agent.autoExcludedProviders` 优先，不能借改归属开启。`guardRoles` 拒绝令已用的自动用途失去最后一个可见、允许参与的绑定（409 `MODEL_LIBRARY_IN_USE`）。
+- `settings/provider.ts:autoCandidateGroups` 按可见绑定归组：优先本地模型库，未入库才查目录精确匹配或别名。`shared/auto-model.ts:autoCandidates` 与选项 Worker 共用去重规则。
+  - 尚未入库的普通同供应商别名只选一个自动候选，精确优先，同等时取字典序较小的完整值。已经确认归属的来源和上游 ID 自带冒号的渠道按完整绑定分别参与，保留首次出现顺序；显式开启的来源不会再被旧的供应商去重逻辑吞掉。
+  - 未入选的同款别名、关闭自动或供应商被排除的绑定仍可手动固定。没有自动候选不创建 `auto:` 入口；手动固定不受排序偏好影响。
 - `shared/model-routing.ts:routingRule` 按模型例外 → 实例默认 → 内置智能顺序查找，命中即整条采用。`orderAutoCandidates` 排列表，`decideAutoRoute` 返回来源和原因；前端 `previewModelSource` 用同一算法预测，不是[实际请求记录](catalog.md)。
   - 可用且未受输入限制的来源始终优先。`autoRoutingSources` 比较同一模型各来源已声明的输入模态，缺少并集中某种模态则标 `inputLimited`；未声明不当作受限。`autoSourceFacts` 只读内存，结合来源开关和模板的模型、凭证可用性；订阅标记取自模板（Codex、Kimi Code、OpenCode Go）。
   - 智能 `smart` 依启用顺序逐项比较；内置为沿用上次供应商 `sticky` → 订阅 `subscription` → 参考价 `price`（每百万输入与输出之和，未知价排后）。因素可重排或全关，相同优先级保持原序。
@@ -141,7 +164,8 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 网关返回的 `service_tiers` / `serviceTiers` 可为 ID 数组或含 `id` 的对象数组；归一化后的 `serviceTiers` 进入 `queryForModel` 的发现元数据，空数组禁止推断速度档位，未提供时保留目录判断。
 - 会话主菜单打开时 `useModelMenuCatalog` 启用 `useAllModels`，从 `GET /api/settings` 取具体模型，再从 `GET /api/model-catalog/auto` 取逻辑模型和按路由顺序排列的来源（`listAutoModels` 最多 500 个逻辑模型）。关闭菜单的触发器可用 runtime 摘要。设置页也用这套列表。
 - `/auto` 响应的可选 `families` 按完整值给具体模型补家族标签（最多 2048 条，值长不超过 1024）。`useAllModels` 合并后，`groupModelOptions` 可把未折叠的具体行与同家族模型放在一起。弱匹配只借标签，仍是独立固定值，不因此成为自动候选。
-- `/auto` 只为多自动来源附适用的 `routingRule`，手动顺序只含当前候选。`groupSelectableModels` 按完整值去重，只折叠 `autoSources` 和 `manualSources` 明列的绑定；未覆盖的别名、同名模型和单独来源仍单列。过滤隐藏项后无自动候选不显示逻辑行。`modelSources` 在自动候选之后追加仍有具体条目的手选来源；两类都能按来源检索。
+- `/auto` 附 `library`：按模型 ID 提供显示名、别名、来源绑定和参与状态；管理员还可见下架项、归类建议和可撤销状态。`projectModelLibrary` 与供应商发现值按完整绑定合并，只采纳归属仍匹配且允许自动参与的服务端候选。`groupSelectableModels` 按明确归属折叠具体来源，纯手选组用真实来源作行键，不伪造 `auto:` 值。`modelSources` 先列自动再列手选，两类都可按来源检索。
+- `PUT /api/model-catalog/library` 仅管理员可写，严格按操作校验作用对象；名称最长 80 字符，来源最长 1024 字符。`changeModelLibrary` 在设置锁内复查身份和由库、设置修订组合的 `revision`，冲突报 409 `MODEL_LIBRARY_CONFLICT`。`undo` 只恢复进程内上一份人工操作前的清单，不等同于选源规则撤销。`useModelLibrary` 按认证代际共用 `auto-models`，成功或 409 后刷新目录和关联投影，不重放旧修改。
 - `useAllModels` 把明确未就绪的供应商标到具体模型和 auto 候选上。`modelSourceStatus` 区分目录缺失、不可用、可用和未知；`groupStatus` 对部分来源可用的组单独标记，未知不当作不可用。
 - `GET /api/model-catalog/options` 是 `PaginatedModelMenuItems` 的独立分页通道，不是上述主菜单的数据源。只有实际请求才启动单个专用 Worker；`scope=all|auto|concrete`、q 最多 100 字符、limit 默认 40/最大 100、cursor 最多 2KiB，返回 `revision/items/nextCursor/hasMore`。静态索引最多当前与在建两代；来源组只读插件 registry 的小型 owner 投影，不克隆 configSchema。缓存 owner 的 capture 固定数组引用，先 slice 再仅投影 value/label/provider/identity 小字段，逐批最多 128 行/64KiB 且等待 ACK；筛选配置也按相同批预算传输。总输入最多 20,000 模型行/8MiB，队列合计最多 8 请求，构建 10s、查询 2s、含排队冷请求 12s；未就绪、崩溃、预算超限明确可重试错误，无主线程计算兜底。
 - options Worker 自行加载与核对当前 catalog 版本，构建 identity/去重与 modelId→provider 最佳候选反向索引并排序，不调用全量 legacy auto/readAll/card 函数。每个 auto 行仅给 sourceCount；展开用同接口 `sourceModelId` 只处理该模型最多 256 个候选，`ModelOptionsClient` 按模型和连接覆盖补足声明的输入能力，与请求共用 `inputLimitedValues` 比较，随后把 available/subscription/referencePrice/inputLimited 和该模型适用的 `rule` 一起发给 Worker，由 `ModelOptionsIndex.query` 在分页前按规则排序，不携带会话沿用来源或账号 label/email。游标绑定 revision/搜索/scope/来源模型、排序事实及规则；变化返回 409。settings/plugin/catalog/cache publication 的代际只在需求时检查；额度与 availability 不主动重建静态索引。
@@ -150,13 +174,13 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
   - `useAutoSourcePreview` 按认证代际、会话和模型隔离缓存，30 秒内新鲜、60 秒回收；客户端响应上限 8 KiB、15 秒超时、不自动重试。未观测的自动模型即使菜单关闭也能按需查这份预测，不启用完整目录或分页查询。
 - 配置 fallback 只补冷目录：某来源发现缓存为空、来源启用且凭据已配置时，加入其 provider default 与属于该前缀的全局 default/summary 两个 pin，标 `auto:false`，不合成 auto 来源。NUG 还要求 baseUrl；发现缓存非空时它是权威，不能把已下架的缺失 default/pin 补回来。显式/发现声明优先于 fallback 去重（`captureModelOptionsSnapshot`、`model-options-fallback.test.ts`）。
 - Codex 静态目录与配置 readiness 看只读 `hasConfiguredCredentials`，不是包含临时禁用的 `availableCount`：排除 archived、manual、banned 与无 reason 的旧禁用，保留 quota_exhausted/too_many_failures 运行时块。无配置凭据不 seed 目录，显式 Codex pin 标不可用；presence boolean 进入索引代际，额度/cooldown 或正数凭据个数波动不换代，读取不 revive、fetch、选路或持久化。
-- 分页通道的聚合成员按需展开：`/options` 列表页只有 `aggregationId/memberCount`，不带成员明细；点击后用互斥于 sourceModelId 的 `aggregationId` 查询，仅物化该组 ≤20 个配置成员，保留 `__agg__:id:member` 的 pin 值。cursor 绑定组 id、revision、搜索/scope，跨组/代际失效返回 409，不能把聚合展开做成全目录加载（`model-options-index.ts:query`）。成员的 `concreteValue` 仅用于目录详情/协议覆盖，选择与设为 default/summary 仍用 pin；根聚合与嵌套 meta 不冒充单个模型详情，不拿首成员猜真实来源。
-- 「跟随默认 / 跟随摘要」选项（`hooks/useModels.ts:useAllModels` 的 `buildFollowOption`）的标签是目标模型的标签，再退到目标值；目标为空（还没配置默认或摘要模型）时显示 `followDefaultUnset` / `followSummaryUnset`（「默认模型（未配置）」），从不显示 `__default__` 这类哨兵值（`lib/follow-model-label.ts`）。Default / Summary / Aggregations 分组标题走 `narrator` 命名空间翻译。草稿菜单触发器与列表卡片的「默认（模型）」经 `followDefaultLabel`；[会话状态栏](../../frontend/narrator-ui/composer.md)把用途、模型与来源分开呈现。
+- `captureModelOptionsSnapshot` 将模型库修订纳入索引代际，Codex 已入库的绑定在凭据就绪时先于 Worker 的目录项进入索引。`projectBinding` 逐批附上已保存的归属、名称、参与偏好及排序需要的基线字段。Worker 对未入库项才重新匹配目录。`sourceCount` 包含同组可手选绑定；展开时先排序自动候选，再附手选项，后者不影响输入限制、预览或请求选路。
+- 「跟随默认 / 跟随摘要」选项（`hooks/useModels.ts:useAllModels` 的 `buildFollowOption`）的标签是目标模型的标签，再退到目标值；目标为空（还没配置默认或摘要模型）时显示 `followDefaultUnset` / `followSummaryUnset`（「默认模型（未配置）」），从不显示 `__default__` 这类哨兵值（`lib/follow-model-label.ts`）。Default / Summary 分组标题走 `narrator` 命名空间翻译。草稿菜单触发器与列表卡片的「默认（模型）」经 `followDefaultLabel`；[会话状态栏](../../frontend/narrator-ui/composer.md)把用途、模型与来源分开呈现。
 
 ## 从哪读起
 - `frontend/lib/model-search.ts` 为模型选择器补全按来源、别名与实际模型检索。与 Mantine 10 一样，`limit` 跨分组累计匹配的选项数，分组标题不占名额，不显示空分组。
 - `server/lib/sourcing/source-groups.ts`、`model-list-readers.ts`、`templates.ts`。
-- `/settings/models`：`ModelsSection` 顶部选默认与摘要，`RoleModelSelect` 可在逻辑模型下固定具体 `provider:model`；列表暂缺的已选值只在原字段回显，不清空。翻译与提示词优化、强度、子代理偏好与池、迁移和资料更新收在折叠区。旧聚合可删除，单独串行保存。
+- `/settings/models`：`ModelsSection` 顶部选默认与摘要，`RoleModelSelect` 可在逻辑模型下固定具体 `provider:model`；列表暂缺的已选值只在原字段回显，不清空。翻译与提示词优化、强度、子代理偏好与池、迁移和资料更新收在折叠区。旧引用迁移失败的占位值只供识别与替换，不能重新设为用途。
 - `ModelsSection:RoutingControls` 提供管理员「默认选源规则」和「按模型设置选源规则」，下拉打开才取例外列表，已隐藏或下架的例外仍能清除。会话菜单在一个模型有多个自动来源时也能进入同一个 `ModelRoutingEditor`。
   - 全局仅可启用、禁用或重排智能因素；单模型可继承默认、单独智能排序或指定完整来源顺序。`ModelRoutingOrder` 支持拖放和上下移动。草稿保留两套排序，只序列化当前模式；改回继承保存 `null`，不复制当前默认规则。
   - 编辑器以管理 API 返回的候选在本地 `decideAutoRoute` 预览。离线项可保留顺位，`unavailable` 不展示为可用；仅手动来源不参与排序。默认规则不会覆盖已有例外。
@@ -164,10 +188,11 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 用途与显隐走实例草稿。`ModelSettingsLeaveGuard` 在有改动时拦截离开设置或转到独立的供应商页，允许保存、放弃整份草稿或取消；保存未成功不跳转。模型表、详情与覆盖见[模型目录](catalog.md)。
 - [供应商页](../providers/settings-ui.md)的 `AutoParticipationSwitch` 控制来源是否参与自动路由。`ModelProtocolSelect` 在来源参数的高级设置中使用，不由供应商列表写入；保存规则见[实例设置](../../platform/settings.md)。
 - 前缀迁移同时重写 `modelProtocols` 与旧 `modelProtocolOverrides`，保留上游 ID 内的冒号。还要改模型手动顺序及单步撤销里的绑定，涉及选路配置时更新其修订；协议键或顺序发生冲突，在移动连接级覆盖前拒绝迁移。
-- 迁移：改前缀 `provider-prefix-migration-service.ts`、旧 `__agg__:` 聚合值 `aggregation-migration-service.ts`（启动时后台运行一次）、模型已不可用的叙述者批量修复 `broken-model-migration-service.ts`（扫描 `scanBrokenModelNarrators` 按 id 键集每批 250 行在读 Worker 上执行，`worker-required`、30s 超时；`provider_missing` 默认勾选，`model_not_listed` 默认不勾，规则在前端 `broken-model-selection.ts`）。
+- [旧模型引用](../../data/migrations.md)在启动和导入时迁移。改前缀走 `provider-prefix-migration-service.ts`，`rewriteLibrary` 和连接覆盖一起预检冲突，保持模型 ID 与渠道。模型已不可用的叙述者批量修复见 `broken-model-migration-service.ts`（扫描 `scanBrokenModelNarrators` 按 id 键集每批 250 行在读 Worker 上执行，`worker-required`、30s 超时；`provider_missing` 默认勾选，`model_not_listed` 默认不勾，规则在前端 `broken-model-selection.ts`）。
 
 ## 改它时
 - 加一类来源：`sourcing/templates.ts` 描述它（每个模板都带 `listModels`，由 `byId` 统一补上），目录持有者要 `registerModelListReader` 注册读取器，`source-groups.ts` 派生视图，`presets.ts` 经 `GET /api/sourcing/templates` 给前端；设置或插件注册表修订号变化才重建来源组。
+- 改库身份或归类：`server/routes/model-library.test.ts` 测建议、拒绝、移动、拆分、撤销、上下架和前缀冲突，以及参数归属和最后自动来源保护。`shared/model-selection.test.ts` 守住用途引用、渠道和失效值。
 - 改 `auto:` 排序或可用性：`auto-route-strategy.ts` 与 `auto-route-signals.ts` 一起看，可用性函数只能读内存。`shared/auto-route-strategy.test.ts` 测条件优先级与原因，`model-options-index.test.ts` 测先排序后分页和游标失效，`frontend/lib/model-routing.test.ts` 测手选绑定不混入预测，`ModelRoutingEditor.test.tsx` 测范围切换、冲突、撤销与下架例外。
 - 改 NUG 模型刷新：冷却由服务端协调器统一管，前端守卫只是优化，不能代替。
 - 改 broken model 迁移默认勾选：服务端分类与前端 `broken-model-selection.ts` 一起改。

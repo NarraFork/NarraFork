@@ -34,7 +34,7 @@ keywords:
   - 能力上限
   - narrators.traits
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 567af687c
 ---
 # 会话特性层
 

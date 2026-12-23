@@ -1,14 +1,7 @@
 import type { MenuProps } from "@mantine/core";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
-import {
-	buildAggModelValue,
-	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_PARENT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
-	type ModelAggregation,
-	type ModelOption,
-	parseAggModelValue,
-} from "../../../lib/constants";
+import { FOLLOW_DEFAULT_MODEL, parseModelSelection } from "@shared/model-selection";
+import type { ModelOption } from "../../../lib/constants";
 import { groupSelectableModels } from "../../../lib/model-groups";
 import {
 	createModelQueryMatcher,
@@ -41,61 +34,44 @@ export function modelMenuRuntime(
  * as the default model (or "follow summary" as either slot) creates a circular
  * definition the resolver cannot break. "Follow parent" is subagent-only and
  * has no meaning in an instance-wide slot.
- *
- * Concretely selectable models and aggregation roots are allowed; indented
- * aggregation members are not menu entries with their own roles — selecting one
- * pins that member on the narrator session instead.
  */
 export function canAssignGlobalModelRole(value: string | null | undefined): boolean {
-	if (!value) return false;
-	return (
-		value !== FOLLOW_DEFAULT_MODEL &&
-		value !== FOLLOW_SUMMARY_MODEL &&
-		value !== FOLLOW_PARENT_MODEL
-	);
+	const selection = parseModelSelection(value);
+	return !!selection && selection.kind !== "follow";
 }
 
 /** The trigger renders the source separately. Strip just its prefix, not a gateway channel. */
 export function modelMenuTriggerLabel(value: string, label = value): string {
-	const aggregation = parseAggModelValue(value);
-	if (aggregation) return `\u26A1 ${label === value ? aggregation.aggId : label}`;
 	const colon = value.indexOf(":");
-	if (colon < 1) return label;
-	const prefix = value.slice(0, colon + 1);
-	return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+	return colon > 0 && label === value ? value.slice(colon + 1) : label;
 }
 
+/** Distinguish bindings even when a gateway serves the same model on two channels.
+ * A closed trigger may have only a runtime summary, not a loaded directory. */
+export function modelMenuSourceLabel(
+	name: string,
+	value: string | null | undefined,
+	rows: readonly ModelOption[],
+	summary?: Pick<RuntimeModelSummary, "concreteValue" | "channel">,
+): string {
+	if (!value) return name;
+	const channel =
+		rows.find((row) => row.value === value)?.channel ??
+		(summary?.concreteValue === value ? summary.channel : undefined);
+	return channel && channel !== name ? `${name} · ${channel}` : name;
+}
+
+/** Resolve a previous automatic ID for display only. Never rewrite the stored draft. */
 export function modelMenuSelection(
 	currentModel: string | null | undefined,
-	aggregations: ModelAggregation[],
+	aliases?: ReadonlyMap<string, string>,
 ) {
-	const value = currentModel || FOLLOW_DEFAULT_MODEL;
-	const parsed = parseAggModelValue(value);
-	const aggregation = parsed ? aggregations.find((item) => item.id === parsed.aggId) : undefined;
-	const members = aggregation?.models ?? [];
-	const baseValue = parsed ? buildAggModelValue(parsed.aggId) : value;
-	return {
-		value,
-		baseValue,
-		members,
-		// A removed pinned member still leaves its aggregation visible.
-		targetValue: parsed?.pinnedModel && !members.includes(parsed.pinnedModel) ? baseValue : value,
-	};
+	const value = currentModel?.trim() || FOLLOW_DEFAULT_MODEL;
+	return aliases?.get(value) ?? value;
 }
 
-/**
- * Role groups that stay pinned above the provider groups, in this exact order.
- * Default and Summary are the current selection; Auto (`auto:<model>`) and
- * Aggregations are virtual catalogs rather than providers. All four titles are
- * translated, so leaving any of them in the alphabetical pass would move that
- * group when the UI language changes.
- */
-const FIXED_MODEL_GROUP_ORDER: readonly string[] = [
-	"__default__",
-	"__summary__",
-	"__auto__",
-	"__agg__",
-];
+/** Role groups stay pinned above the provider groups independent of UI language. */
+const FIXED_MODEL_GROUP_ORDER: readonly string[] = ["__default__", "__summary__", "__auto__"];
 
 /** Group key prefix for auto models of one vendor family (`__auto__:claude`). */
 export const AUTO_FAMILY_GROUP_PREFIX = "__auto__:";
@@ -257,8 +233,11 @@ export function formatReferencePrice(perMillion: number | undefined): string | n
 /** Both views share one availability check. The concrete and automatic catalogs can
  * refresh independently; neither a stale route nor a manual-only pin revives an auto row. */
 export function modelMenuOptions(options: ModelOption[]) {
-	const byValue = new Map(options.map((model) => [model.value, model]));
+	const byValue = new Map<string, ModelOption>();
 	for (const model of options) {
+		if (parseModelSelection(model.value)) byValue.set(model.value, model);
+	}
+	for (const model of byValue.values()) {
 		if (!model.autoSources) continue;
 		const sources = model.autoSources.map((source) => {
 			const item = byValue.get(source.value);
@@ -367,7 +346,11 @@ export function createModelMenuSearch(
 					return precise ? model.value === filter.trim() : normalizeSearch(model.value) === query;
 				if (!canAssignGlobalModelRole(model.value)) return false;
 				if (scoped.size && !scoped.has(modelProviderPrefix(model.value) ?? "")) return false;
-				return matches(index.get(model.value) ?? "");
+				return (
+					matches(index.get(model.value) ?? "") ||
+					(!model.autoSources &&
+						!!model.manualSources?.some((value) => matches(index.get(value) ?? "")))
+				);
 			},
 		};
 	};

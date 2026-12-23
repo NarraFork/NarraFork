@@ -6,6 +6,7 @@ import type { AutoSourcePreview } from "@shared/model-routing";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { buildAppErrorResponse } from "../lib/app-error-response";
+import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import {
 	applyModelCatalogUpdate,
@@ -15,6 +16,7 @@ import {
 	checkModelCatalogUpdate,
 	getEffectiveModelCard,
 	getModelCatalogStatus,
+	getModelEditorRevision,
 	getModelOverridesRevision,
 	restoreBuiltinModelCatalog,
 	setModelCatalogAutoUpdate,
@@ -22,12 +24,13 @@ import {
 } from "../lib/model-catalog";
 import { describeModel, describeModels, MAX_DESCRIBED_MODELS } from "../lib/model-catalog/describe";
 import { sanitizeCatalogErrorText } from "../lib/model-catalog/error-text";
+import { libraryIdentity, libraryModel } from "../lib/model-catalog/model-library";
 import { modelOptionsClient } from "../lib/model-options";
 import { ModelOptionsError, parseModelOptionsQuery } from "../lib/model-options-contract";
 import { buildRuntimeModelSummary } from "../lib/model-runtime";
 import { listAutoModels } from "../lib/model-sourcing/auto-models";
 import { requireNarratorAccess } from "../lib/narrator-access";
-import { FOLLOW_DEFAULT_MODEL } from "../lib/settings";
+import { FOLLOW_DEFAULT_MODEL, notifyModelLibraryChange } from "../lib/settings";
 import {
 	changeModelRoutingGrant,
 	hasModelRoutingGrant,
@@ -35,6 +38,7 @@ import {
 import { getSourceGroupByPrefix } from "../lib/sourcing/source-groups";
 import { requireAdmin } from "../middleware/auth";
 import { lastServedProvider } from "../services/auto-sticky-source";
+import { changeModelLibrary, discoverModels, getModelLibrary } from "../services/model-library";
 import {
 	getRoutingView,
 	previewRouting,
@@ -161,10 +165,17 @@ modelCatalogRoutes.get("/runtime", async (c) => {
 
 /**
  * Every `auto:<model>` some provider serves, with its sources in routing order: the model
- * picker's first level and its "source" submenu. In-memory reads only; no secrets.
+ * picker's first level and its source submenu; private provider settings are never returned.
  */
-modelCatalogRoutes.get("/auto", (c) =>
-	c.json(listAutoModels(catalogModelName, catalogModelFamily)),
+modelCatalogRoutes.get("/auto", async (c) => {
+	await discoverModels();
+	return c.json({
+		...listAutoModels(catalogModelName, catalogModelFamily),
+		library: getModelLibrary(c.get("user")?.role === "admin"),
+	});
+});
+modelCatalogRoutes.put("/library", requireAdmin, smallBody, async (c) =>
+	c.json(await changeModelLibrary(await c.req.json(), c.get("user").sub, c.req.raw.signal)),
 );
 
 // The grant subject is always the requesting session owner, never part of the request body.
@@ -216,10 +227,26 @@ modelCatalogRoutes.put("/overrides", requireAdmin, smallBody, async (c) => {
 	if (body.scope !== "model" && body.scope !== "connection")
 		throw new OverrideValidationError("scope", "scope must be model or connection");
 	if (typeof body.key !== "string") throw new OverrideValidationError("key", "key is required");
+	const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+	const target = model ? libraryIdentity(model) : undefined;
+	const existing =
+		body.scope === "connection" ? libraryIdentity(body.key.trim()) : libraryModel(body.key.trim());
+	if (body.expectedRevision !== undefined || target || existing) {
+		const matches =
+			model &&
+			(body.scope === "connection"
+				? model === body.key
+				: (target?.modelId ?? (!existing && describeModel(model).catalogModelId)) === body.key);
+		if (body.expectedRevision !== getModelEditorRevision() || !matches)
+			throw new AppError(
+				"Model parameters or source ownership changed. Reopen the editor before saving.",
+				409,
+				"MODEL_OVERRIDE_CONFLICT",
+			);
+	}
 	setModelOverride(body.scope, body.key, body.fields ?? null);
-	// The entry being edited, re-described with the change applied.
-	const model = typeof body.model === "string" && body.model.trim() ? body.model : undefined;
-	return c.json(model ? describeModel(model) : { ok: true });
+	notifyModelLibraryChange();
+	return c.json(model ? describeModel(model, body.expectedRevision !== undefined) : { ok: true });
 });
 
 modelCatalogRoutes.post("/updates/check", requireAdmin, async (c) =>

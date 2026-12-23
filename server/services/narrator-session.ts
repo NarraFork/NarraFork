@@ -129,6 +129,7 @@ import {
 	resolveProvider,
 	settings,
 } from "../lib/settings";
+import { requireModelSelection } from "../lib/settings/provider";
 import { sideCarBodyWithText } from "../lib/sidecar-templates";
 import type { ImageRef, PersistedUserImageBlock, TextFileRef } from "../lib/uploads";
 import {
@@ -177,10 +178,7 @@ import {
 	wakeInboxIfEligible,
 	withInboxOwner,
 } from "./agent-runtime/inbox";
-import {
-	createInheritedModelRuntime,
-	sessionStickyProvider,
-} from "./agent-runtime/inherited-model";
+import { createInheritedModelRuntime } from "./agent-runtime/inherited-model";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import {
@@ -4924,6 +4922,7 @@ export async function updateNarratorProfileForPlugin(
 		planReflectionAutoApproveOverride?: BooleanOverride;
 	},
 ): Promise<{ updated: string[] }> {
+	if (input.model !== undefined) requireModelSelection(input.model);
 	const { persistTitle } = await import("./narrator-title");
 	const updated: string[] = [];
 	if (input.title !== undefined) {
@@ -10005,7 +10004,7 @@ export function resolveRuntimeReasoningEffort(
 /** Apply an ordinary selection or refresh a previously authorized auto: route. A follower's
  * modelRef is authorized separately; its effort precedence survives a change of source. */
 export function applyRuntimeModel(active: ActiveNarrator, modelRef: string): void {
-	const sticky = sessionStickyProvider(active, modelRef);
+	const sticky = active._lastRequestProvider;
 	applyResolvedRuntimeModel(active, resolveSessionModel(modelRef, sticky), getSettingsRevision());
 }
 
@@ -10091,7 +10090,7 @@ export async function settleNarratorRuntimeModel(active: ActiveNarrator): Promis
 		active._modelSelectionRef === FOLLOW_PARENT_MODEL &&
 		active._settingsRevision !== getSettingsRevision()
 	) {
-		// A default/aggregation change must go through pool policy again, not the
+		// A default or source change must go through pool policy again, not the
 		// ordinary resolveEffectiveModel shortcut (which knows nothing about ACL).
 		inheritedModelRuntime.refresh(active);
 		await inheritedModelRuntime.settle(active);
@@ -10159,6 +10158,7 @@ async function applyAcceptedModelOverride(
 	startsNewRun: boolean,
 ): Promise<void> {
 	if (!override?.model) return;
+	requireModelSelection(override.model);
 	const narrator = await narratorService.getById(narratorId);
 	// Both fields change together. A retried temporary override must preserve the
 	// original baseline, and a permanent override must clear any stale restore marker.

@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { isMainThread } from "node:worker_threads";
+import { isAggregationValue } from "@shared/aggregation-migration";
 import { normalizeMcpLoadingConfig } from "@shared/mcp-loading-mode";
 import { normalizeProxyUrl } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
@@ -100,13 +101,11 @@ export {
 export { DEFAULTS, SETTING_DOCS } from "./defaults";
 export {
 	_bindSettings,
-	AGG_MODEL_PREFIX,
 	AutoModelUnavailableError,
 	anthropicProviderPrefix,
 	autoCandidateGroups,
 	autoModelDecision,
 	autoRoutingSources,
-	buildAggModelValue,
 	DEFAULT_AUTO_COMPACT_KEEP_PAIRS,
 	DEFAULT_CONTEXT_THRESHOLDS,
 	DEFAULT_CONTEXT_WINDOW,
@@ -114,7 +113,6 @@ export {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	geminiProviderPrefix,
-	getAggregation,
 	getAnthropicProviderConfig,
 	getAutoCompactKeepPairs,
 	getBuiltinCodexModels,
@@ -149,7 +147,6 @@ export {
 	nugProviderPrefix,
 	openaiProviderPrefix,
 	orderedAutoModelCandidates,
-	parseAggModelValue,
 	parseModelId,
 	referencePricePerMillion,
 	registerAnthropicModelChecker,
@@ -164,7 +161,6 @@ export {
 	registerNugModelLister,
 	registerOpenaiModelChecker,
 	registerOpenaiModelLister,
-	resolveAggregation,
 	resolveAllowedModelCandidate,
 	resolveAllowedModelCandidateMatch,
 	resolveAutoModel,
@@ -502,6 +498,11 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	const raw = text === undefined ? {} : parseSettingsText(text);
 	lastSettingsText = text;
 	const merged = deepMerge(DEFAULTS, raw);
+	// Legacy files are imported on cold startup only, before any provider can run.
+	// A live file replacement must not resurrect retired choices in the singleton.
+	if (_cache.current && hasLegacyAggregations(merged)) {
+		throw new ValidationError("Legacy model aggregation settings require a restart for migration");
+	}
 	if (merged.agent?.modelRouting !== undefined)
 		merged.agent.modelRouting = modelRoutingSettingsSchema.parse(merged.agent.modelRouting);
 	if (merged.agent?.modelRoutingGrants !== undefined)
@@ -763,7 +764,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	}
 
 	// Loading settings must not destructively purge model references. Custom API
-	// providers, aggregations and plugin providers are not all represented by the
+	// providers and plugin providers are not all represented by the
 	// legacy provider arrays (plugins may not even be registered yet at startup).
 	// Explicit provider removal cleans up references in the settings PATCH route.
 
@@ -969,6 +970,12 @@ export function getSettingsRevision(): number {
 	return settingsRevision;
 }
 
+/** Model-library writes change the same projections without touching settings.json. */
+export function notifyModelLibraryChange(): void {
+	settingsRevision++;
+	for (const listener of settingsChangeListeners) listener();
+}
+
 /** Preserve the formerly shared Browser/WebFetch override once, on settings load. */
 export function migrateBrowserProxy(settings: NarraForkSettings): boolean {
 	if (settings.agent.browserProxy !== undefined) return false;
@@ -1087,8 +1094,40 @@ export function migrateGlobalProxy(
 	return changed;
 }
 
+function hasLegacyAggregations({ agent, search }: NarraForkSettings): boolean {
+	const retired = (value: unknown) => typeof value === "string" && isAggregationValue(value);
+	return (
+		"modelAggregations" in agent ||
+		[
+			agent.defaultModel,
+			agent.summaryModel,
+			agent.translationModel,
+			agent.promptOptimizeModel,
+		].some(retired) ||
+		Object.values(agent.subagentModels ?? {}).some(retired) ||
+		Object.values(agent.subagentAllowedModels ?? {}).some(
+			(pool) => Array.isArray(pool) && pool.some(retired),
+		) ||
+		Object.values(agent.subagentModelReasoningEfforts ?? {}).some((pool) =>
+			Object.keys(pool ?? {}).some(retired),
+		) ||
+		agent.hiddenModels?.some(retired) ||
+		agent.customModels?.some((entry) => retired(entry.value)) ||
+		Object.keys(agent.modelProtocols ?? {}).some(retired) ||
+		Object.keys(agent.modelProtocolOverrides ?? {}).some(retired) ||
+		!!search?.channels?.some((channel) => retired(channel.model))
+	);
+}
+
 export function saveSettings(newSettings: NarraForkSettings): void {
 	if (!isMainThread) throw new Error("settings.json is written only by the server's main thread");
+	// Prefix recovery may still have to save an existing pre-migration document.
+	if (
+		_cache.current &&
+		hasLegacyAggregations(newSettings) &&
+		!hasLegacyAggregations(_cache.current)
+	)
+		throw new ValidationError("Legacy aggregations are retired. Select a model or source instead.");
 	// Reject malformed policies before changing the singleton or any credential/config file.
 	const storageRetention = loadStorageRetentionSettings(newSettings.storageRetention);
 	const tableRetention = loadTableRetentionSettings(newSettings.tableRetention);

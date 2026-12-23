@@ -22,6 +22,8 @@ const { getProviderKeyStore } = await import("../../lib/provider-keys");
 const { resolveNarratorFastMode } = await import("../narrator-fast-mode");
 const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } =
 	await import("../../lib/model-catalog");
+const { libraryInventory, libraryIdentity, publishLibrary } =
+	await import("../../lib/model-catalog/model-library");
 const {
 	applyImport,
 	clearData,
@@ -130,6 +132,22 @@ beforeEach(async () => {
 });
 
 describe("data portability · 全链路", () => {
+	test("仅导入会话也退役旧引用，不用本机默认模型或同名聚合猜测来源", async () => {
+		sqlite.run(
+			`UPDATE narrators SET model = '__agg__:unknown', pending_model_restore='__agg__:old:nug:channel:id' WHERE id = 'sess-1'`,
+		);
+		const include = { sessions: true, providers: false, requests: false };
+		const zip = await readFile((await exportData(include)).zipPath);
+		const preview = await previewImport(toArrayBuffer(zip), "old-choices.zip");
+		sqlite.run(
+			`UPDATE narrators SET model = 'local:m',pending_model_restore=NULL WHERE id='sess-1'`,
+		);
+		await applyImport(preview.token, { conflictDefault: "overwrite", include });
+		expect(
+			sqlite.prepare(`SELECT model,pending_model_restore FROM narrators WHERE id='sess-1'`).get(),
+		).toEqual({ model: "__unavailable__:unknown", pending_model_restore: "nug:channel:id" });
+	});
+
 	test("导入快照不能冒充本机验证的画布消息来源", async () => {
 		sqlite.run(
 			"UPDATE narrator_messages SET origin_label = 'canvas:v1:source:pretend' WHERE id = 'msg-1'",
@@ -789,7 +807,7 @@ describe("逐模型设置随供应商一起导出", () => {
 					 VALUES (?, 'primary', ?, ?, ?, ?)`,
 					[id, model, restore, "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z"],
 				);
-			insertSession("sess-new", "openai:gpt-5.5", "__agg__:openai:gpt-5.5");
+			insertSession("sess-new", "openai:gpt-5.5", "__agg__:openai:openai:channel:gpt-5.5");
 			insertSession("sess-longer", "openai-extra:gpt-5.5");
 			insertSession("sess-auto", "auto:gpt-5.5");
 			insertSession("sess-kept", "openai:gpt-5.5");
@@ -822,7 +840,7 @@ describe("逐模型设置随供应商一起导出", () => {
 					.get(id) as { model: string | null; restore: string | null };
 			expect(modelOf("sess-new")).toEqual({
 				model: "openai-2:gpt-5.5",
-				restore: "__agg__:openai-2:gpt-5.5",
+				restore: "openai-2:channel:gpt-5.5",
 			});
 			expect(modelOf("sess-longer").model).toBe("openai-extra:gpt-5.5");
 			expect(modelOf("sess-auto").model).toBe("auto:gpt-5.5");
@@ -835,7 +853,8 @@ describe("逐模型设置随供应商一起导出", () => {
 
 	test("前缀冲突时逐模型设置改挂到新前缀，且不误伤更长的前缀", async () => {
 		const original = structuredClone(settings);
-		const restores: Array<() => void> = [];
+		const inventory = libraryInventory();
+		const restores: Array<() => void> = [() => publishLibrary(inventory)];
 		try {
 			restores.push(
 				replaceModelOverridesForTests({ connections: { "openai:ctx": { contextWindow: 5000 } } }),
@@ -861,11 +880,21 @@ describe("逐模型设置随供应商一起导出", () => {
 				"openai-extra",
 			];
 			saveSettings(exported);
+			const id = "local-imported";
+			const value = "openai:chan:ctx";
+			const baseline = { catalogVersion: "v2:archive", discovered: { max_input_tokens: 80000 } };
+			publishLibrary({
+				models: new Map([[id, { id, name: "Imported", baseline }]]),
+				sources: new Map([
+					[value, { value, modelId: id, automatic: false, matchedVia: "exact", baseline }],
+				]),
+			});
 
 			const zip = await readFile(
 				(await exportData({ requests: false, sessions: false, providers: true })).zipPath,
 			);
 			const preview = await previewImport(toArrayBuffer(zip), "prefix.zip");
+			publishLibrary(inventory);
 
 			const local = structuredClone(original);
 			local.customApiProviders = [
@@ -883,6 +912,12 @@ describe("逐模型设置随供应商一起导出", () => {
 			await applyImport(preview.token, { conflictDefault: "skip" });
 			expect(getModelOverride("connection", "openai-2:ctx")).toEqual({ contextWindow: 5000 });
 			expect(getModelOverride("connection", "openai:ctx")).toBeUndefined();
+			expect(libraryIdentity(value)).toBeUndefined();
+			expect(libraryIdentity("openai-2:chan:ctx")).toMatchObject({
+				modelId: id,
+				automatic: false,
+				baseline,
+			});
 
 			expect((settings.customApiProviders ?? []).map((item) => item.prefix).sort()).toEqual([
 				"openai",

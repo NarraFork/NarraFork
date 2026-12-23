@@ -24,6 +24,11 @@ export function listAutoModels(
 	for (const [modelId, { inputs, manual }] of groups) {
 		if (!inputs.length) continue;
 		const values = autoCandidates(modelId, inputs).map((c) => c.value);
+		// Other aliases remain selectable; only the representative enters the strategy.
+		if (inputs.length !== values.length) {
+			const elected = new Set(values);
+			for (const { value } of inputs) if (!elected.has(value)) manual.push(value);
+		}
 		const sources = autoRoutingSources(modelId, values);
 		const byValue = new Map(sources.map((s) => [s.value, s]));
 		const rule = routingRule(settings.agent.modelRouting, modelId);

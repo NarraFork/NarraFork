@@ -42,7 +42,7 @@ export interface ActiveNarrator {
 	_workspacePassInvalidated?: boolean;
 	/** Installation failure blocks further tools until activation reloads persisted state. */
 	_workspaceInstallFailed?: boolean;
-	/** Runtime reference (e.g. __default__ or __agg__:id), never the __parent__ sentinel. */
+	/** Runtime reference (e.g. __default__ or auto:id), never the __parent__ sentinel. */
 	_modelRef?: string;
 	/** Persisted selection, kept separate from the pool-authorized runtime reference. */
 	_modelSelectionRef?: string;

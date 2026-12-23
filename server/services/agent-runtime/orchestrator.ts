@@ -2370,7 +2370,7 @@ export async function runAgentLoopUnlocked(
 					await settleNarratorRuntimeModel(active);
 					// A follower's settings revision has already gone back through pool policy.
 					// Recheck availability/preferences once per auto: attempt (including retries),
-					// not per probe, without consuming another balanced aggregation member.
+					// not per probe.
 					if (
 						(active._modelSelectionRef !== FOLLOW_PARENT_MODEL &&
 							active._settingsRevision !== getSettingsRevision()) ||

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider, Select } from "@mantine/core";
 import type { AutoModelInfo } from "@shared/auto-model";
 import type { ModelDescription } from "@shared/model-catalog/schema/api";
+import type { ModelLibrary } from "@shared/model-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -16,11 +17,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { modelCatalogKeys } from "../../hooks/useModelCatalog";
 import { useAllModels } from "../../hooks/useModels";
+import { api } from "../../lib/api";
 import { clearToken, setToken } from "../../lib/api/client";
 import { modelCatalogApi } from "../../lib/api/model-catalog";
 import commonEn from "../../locales/en/common.json";
 import narratorEn from "../../locales/en/narrator.json";
 import settingsEn from "../../locales/en/settings.json";
+import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
 import { ModelPriceModal } from "../narrator/model/ModelPriceModal";
 import OpenSessionModelSelect from "../outline/task-board/OpenSessionModelSelect";
 import { ModelCatalogSection } from "./ModelCatalogSection";
@@ -277,13 +280,22 @@ async function type(input: HTMLInputElement | null, value: string) {
 		input.dispatchEvent(makeEvent("keyup"));
 	});
 }
+function renderCatalog() {
+	return render(
+		<ConfirmDialogProvider>
+			<ModelCatalogSection />
+		</ConfirmDialogProvider>,
+	);
+}
 function catalogInput() {
 	return container.querySelector<HTMLInputElement>(
 		`input[placeholder="${settingsEn.catalog.search}"]`,
 	);
 }
 function rows() {
-	return [...container.querySelectorAll("tbody tr")].map((row) => row.getAttribute("data-model"));
+	return [...container.querySelectorAll("tbody tr[data-model]")].map((row) =>
+		row.getAttribute("data-model"),
+	);
 }
 function pickerInput() {
 	return container.querySelector<HTMLInputElement>('input[aria-label="model-picker"]');
@@ -340,7 +352,6 @@ describe("session model actions with real model hooks", () => {
 			mobile: { actions: [] },
 			model: {
 				allModels: [],
-				aggregations: [],
 				providerLabels: { edge: "Example Cloud" },
 				refreshProps: {},
 				defaultModelValue: settings.agent.defaultModel,
@@ -599,7 +610,7 @@ describe("catalog search with real model hooks", () => {
 	);
 
 	test("matches provider display names and combines them with catalog aliases", async () => {
-		await render(<ModelCatalogSection />);
+		await renderCatalog();
 		await type(catalogInput(), "Example Cloud ULTRA");
 		expect(rows()).toHaveLength(1);
 		expect(rows()).toEqual(["auto:gpt-6-astra"]);
@@ -609,7 +620,7 @@ describe("catalog search with real model hooks", () => {
 	});
 
 	test("finds opaque gateway ids through bare model and channel metadata", async () => {
-		await render(<ModelCatalogSection />);
+		await renderCatalog();
 		await type(catalogInput(), "MOONSHOT kimi-k3");
 		expect(rows()).toHaveLength(1);
 		expect(rows()).toEqual(["nug:opaque-id"]);
@@ -618,7 +629,7 @@ describe("catalog search with real model hooks", () => {
 	});
 
 	test("clearing search restores only visible, enabled models", async () => {
-		await render(<ModelCatalogSection />);
+		await renderCatalog();
 		await type(catalogInput(), "missing-model");
 		expect(rows()).toEqual([]);
 		await type(catalogInput(), "");
@@ -632,13 +643,18 @@ describe("catalog search with real model hooks", () => {
 			modelCatalogKeys.model("edge:hidden-entry"),
 			description("edge:hidden-entry", "Hidden model"),
 		);
-		await render(<ModelCatalogSection />);
+		await renderCatalog();
 		expect(rows()).toEqual(["auto:gpt-6-astra", "nug:opaque-id"]);
 		expect(container.querySelector("thead")?.textContent).not.toContain("Reference prices");
-		const checkbox = Array.from(container.querySelectorAll("label")).find(
+		const filters = container.querySelector<HTMLButtonElement>(
+			`[aria-label="${settingsEn.modelLibrary.filters}"]`,
+		);
+		if (!filters) throw new Error("Missing filters toggle");
+		await act(async () => filters.click());
+		const checkbox = Array.from(document.querySelectorAll("label")).find(
 			(label) => label.textContent === settingsEn.modelFlow.includeHidden,
 		);
-		const input = container.querySelector<HTMLInputElement>(
+		const input = document.querySelector<HTMLInputElement>(
 			`[id="${checkbox?.htmlFor ?? checkbox?.getAttribute("for")}"]`,
 		);
 		if (!input) throw new Error("Missing hidden filter");
@@ -649,7 +665,7 @@ describe("catalog search with real model hooks", () => {
 		expect(rows()).toContain("edge:hidden-entry");
 	});
 	test("provider renaming refreshes the index without clearing the query", async () => {
-		await render(<ModelCatalogSection />);
+		await renderCatalog();
 		await type(catalogInput(), "Example Cloud ultra");
 		const next = structuredClone(settings);
 		next.openaiProviders[0].name = "Renamed Cloud";
@@ -662,6 +678,198 @@ describe("catalog search with real model hooks", () => {
 		await type(catalogInput(), "Renamed Cloud ultra");
 		expect(rows()).toHaveLength(1);
 	});
+});
+
+describe("settings model library", () => {
+	const gateway = "nug:channel:full-id";
+	const base: ModelLibrary = {
+		revision: "v1",
+		canUndo: false,
+		models: [
+			{
+				id: "gpt-6-astra",
+				name: "Astra",
+				sources: [
+					{ value: "edge:gpt-6-astra", automatic: true },
+					{ value: "nug:opaque-id", automatic: true, excluded: true },
+				],
+			},
+			{
+				id: "independent",
+				name: "Channel edition",
+				suggestion: "gpt-6-astra",
+				sources: [{ value: gateway, automatic: true, excluded: true }],
+			},
+			{
+				id: "retired",
+				name: "Archived",
+				sources: [{ value: "edge:old", automatic: false, unavailable: true }],
+			},
+		],
+	};
+	const labels = settingsEn.modelLibrary;
+	function button(text: string) {
+		const button = [...document.querySelectorAll("button")].find((b) => b.textContent === text);
+		if (!button) throw new Error(`Missing button: ${text}`);
+		return button;
+	}
+	async function click(element: HTMLElement) {
+		await act(async () => element.click());
+		await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+	}
+	beforeEach(() => {
+		// Discovery order deliberately places another row between the suggestion and its target.
+		autoSpy.mockResolvedValue({
+			models: autoModels,
+			library: { ...base, models: [base.models[0], base.models[2], base.models[1]] },
+		});
+		for (const model of base.models)
+			for (const { value } of model.sources) {
+				queryClient.setQueryData(modelCatalogKeys.model(value), {
+					...description(value, model.name),
+					modelContextWindow: 256_000,
+					effective: { contextWindow: { value: 128_000, origin: "connection" } },
+				} satisfies ModelDescription);
+			}
+	});
+	test("keeps delisted sources and separate context scopes; readers cannot mutate", async () => {
+		await renderCatalog();
+		expect(rows()).toEqual(["gpt-6-astra", "independent", "retired"]);
+		expect(container.querySelector('[data-model="retired"]')?.textContent).toContain(
+			settingsEn.modelFlow.unavailable,
+		);
+		expect(container.textContent).not.toContain(labels.merge);
+		expect(container.querySelector('[data-model="gpt-6-astra"]')?.textContent).toContain("256K");
+		await click(button("Astra"));
+		expect(container.querySelectorAll("[data-source]")).toHaveLength(2);
+		expect(container.querySelector('[data-source="edge:gpt-6-astra"]')?.textContent).toContain(
+			"128K",
+		);
+		expect(container.querySelector("[data-source] input")).toBeNull();
+		await click(button("Channel edition"));
+		expect(container.querySelectorAll("[data-source]")).toHaveLength(1);
+		expect(container.querySelector("[data-source]")?.getAttribute("data-source")).toBe(gateway);
+		await type(catalogInput(), "Gateway channel:full-id");
+		expect(rows()).toEqual(["independent"]);
+	});
+	test.each(["model", "connection"] as const)(
+		"context opens the %s draft without changing selection",
+		async (scope) => {
+			queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+			const value = "edge:gpt-6-astra";
+			queryClient.setQueryData([...modelCatalogKeys.model(value), "editor"], {
+				...description(value, "Astra"),
+				catalogModelId: "gpt-6-astra",
+				modelAutomatic: { contextWindow: 256_000 },
+				connectionOverride: { contextWindow: 128_000 },
+			});
+			await renderCatalog();
+			if (scope === "connection") await click(button("Astra"));
+			await click(button(scope === "model" ? "256K" : "128K"));
+			const input = document.querySelector<HTMLInputElement>(
+				`[data-model-parameters="${scope}"] [data-model-field="contextWindow"] input`,
+			);
+			expect(input?.value).toBe(scope === "model" ? "256" : "128");
+			expect(selections).toEqual([]);
+		},
+	);
+	test("a provider exclusion is not another candidate: cancelling the last automatic source makes no write", async () => {
+		queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+		const write = spyOn(modelCatalogApi, "changeLibrary").mockResolvedValue(base);
+		try {
+			await renderCatalog();
+			await click(button("Astra"));
+			expect(container.querySelectorAll("[data-source] input")).toHaveLength(1);
+			const toggle = container.querySelector<HTMLInputElement>("[data-source] input");
+			if (!toggle) throw new Error("Missing automatic source switch");
+			await act(async () => {
+				toggle.checked = false;
+				toggle.dispatchEvent(makeEvent("click"));
+			});
+			expect(document.querySelector("[role=dialog]")?.textContent).toContain(labels.lastTitle);
+			await click(button(commonEn.cancel));
+			expect(write).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+		}
+	});
+	test("renaming an entry refuses a stale draft after the directory refreshes", async () => {
+		queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+		await renderCatalog();
+		const trigger = container.querySelector<HTMLButtonElement>(
+			'[data-model="gpt-6-astra"] td:last-child button',
+		);
+		if (!trigger) throw new Error("Missing row menu");
+		await click(trigger);
+		await click(button(labels.rename));
+		await type(document.querySelector("[role=dialog] input"), "My Astra");
+		expect(button(settingsEn.catalog.save).disabled).toBe(false);
+		autoSpy.mockResolvedValue({
+			models: autoModels,
+			library: { ...base, revision: "another-admin" },
+		});
+		await act(async () => {
+			await queryClient.invalidateQueries({ queryKey: ["settings", "auto-models"] });
+			await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		});
+		expect(document.querySelector("[role=dialog]")?.textContent).toContain(labels.stale);
+		expect(document.querySelector("[role=dialog] button[type=submit]")).toBeNull();
+	});
+	test.each(["move", "dismiss"] as const)(
+		"inline %s submits the exact source and undo uses the returned revision",
+		async (action) => {
+			queryClient.setQueryData(["auth", "me"], { id: "admin", role: "admin" });
+			const next = structuredClone(base);
+			next.revision = "v2";
+			next.canUndo = true;
+			if (action === "move") next.models[0].sources.push(...next.models.splice(1, 1)[0].sources);
+			else delete next.models[1].suggestion;
+			const loadSettings = spyOn(api, "getSettings").mockResolvedValue(
+				queryClient.getQueryData(["settings"])!,
+			);
+			const describeModels = spyOn(modelCatalogApi, "describe").mockImplementation(
+				async (values) => ({
+					revision: 1,
+					models: values.map((value) => description(value, value)),
+				}),
+			);
+			const write = spyOn(modelCatalogApi, "changeLibrary").mockImplementation(async (input) => {
+				const library = input.action === "undo" ? base : next;
+				autoSpy.mockResolvedValue({ models: autoModels, library });
+				return library;
+			});
+			try {
+				await renderCatalog();
+				await click(button(labels.merge));
+				expect(container.textContent).toContain(labels.keepManual);
+				expect(write).not.toHaveBeenCalled();
+				await click(button(action === "move" ? labels.confirm : labels.dismiss));
+				expect(write).toHaveBeenCalledWith({
+					action,
+					revision: "v1",
+					source: gateway,
+					...(action === "move" && { targetId: "gpt-6-astra" }),
+				});
+				expect(container.textContent).not.toContain(labels.merge);
+				if (action === "move") {
+					expect(rows()).toEqual(["gpt-6-astra", "retired"]);
+					expect(container.querySelectorAll("[data-source]")).toHaveLength(3);
+					expect(container.querySelector(`[data-source="${gateway}"] input`)).toBeNull();
+					expect(container.querySelector(`[data-source="${gateway}"]`)?.textContent).toContain(
+						labels.manual,
+					);
+				} else expect(rows()).toContain("independent");
+				await click(button(labels.undo));
+				expect(write).toHaveBeenLastCalledWith({ action: "undo", revision: "v2" });
+				expect(rows()).toContain("independent");
+				expect(container.textContent).toContain(labels.merge);
+			} finally {
+				write.mockRestore();
+				describeModels.mockRestore();
+				loadSettings.mockRestore();
+			}
+		},
+	);
 });
 
 describe("projected Mantine Select with real useAllModels", () => {

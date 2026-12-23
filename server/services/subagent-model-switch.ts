@@ -13,9 +13,9 @@ import {
 	expandAllowedPoolForDisplay,
 	FOLLOW_DEFAULT_MODEL,
 	getSubagentVisibleModels,
-	normalizeAutoModelValueForSave,
 	resolveEffectiveModel,
 } from "../lib/settings";
+import { normalizeSubagentModelArgument } from "../lib/settings/provider";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { narratorService } from "./narrator-service";
 import { updateNarratorProfileForPlugin } from "./narrator-session";
@@ -86,8 +86,7 @@ export async function planSubagentModelSwitch(
 	actingUserId: string | null,
 ): Promise<SubagentModelSwitchPlan> {
 	// `auto:<alias>` is written the catalog's way before the pool check compares it.
-	const model = normalizeAutoModelValueForSave(requested.trim());
-	if (!model) throw new ValidationError("model must not be empty");
+	const model = normalizeSubagentModelArgument(requested);
 	if (FOLLOW_PARENT_ALIASES.has(model)) {
 		if (!policySourceIdOf(target))
 			throw new ValidationError("This agent has no registered source whose model it could follow");

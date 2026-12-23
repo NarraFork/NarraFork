@@ -51,6 +51,7 @@ import { saveSettings, settings } from "@server/lib/settings";
 import type { NarraForkSettings } from "@server/lib/settings/types";
 import { createGroupAllocator } from "@server/lib/sourcing/allocate-group";
 import type { ServiceTemplateId } from "@server/lib/sourcing/templates";
+import { AggregationRetirement, MAX_TRAITS_LENGTH } from "@server/services/aggregation-retirement";
 import { createExportZip } from "@server/services/data-export-zip";
 import { MAX_SMALL_ENTRY_BYTES } from "@server/services/data-export-zip-protocol";
 import {
@@ -86,6 +87,7 @@ import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
 import { resolveNarratorRuntimePolicyNow } from "@server/services/trait-layer-service";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
+import { isAggregationValue } from "@shared/aggregation-migration";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
@@ -2045,17 +2047,15 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 
 			// 5) 供应商合并：`saveSettings` 是原子写（临时文件 + rename），放在事务末尾，
 			// 失败时数据整批回滚，不会留下「数据进了、供应商没进」的半成品。
-			if (include.providers) {
-				const merge = mergeProviders(incomingProviders, transferItems);
+			const merge = include.providers ? mergeProviders(incomingProviders, transferItems) : null;
+			// Old snapshots never carried the source installation's group definitions. A local
+			// group with the same id is *not* evidence of identity, even on session-only imports.
+			if (include.sessions) {
+				remapImportedNarratorModels(touchedNarratorIds, narratorColumns, merge?.prefixRemaps);
+			}
+			if (merge) {
 				// Read after the transaction commits; a retried transaction recomputes them.
 				addedGroups = merge.addedGroups;
-				// 改名的供应商：本次写入的会话跟着指向新前缀，不留在本地同名的另一个服务上。
-				if (include.sessions) {
-					remapImportedNarratorModels(
-						incomingIds.filter((id) => !excludedNarrators.includes(id)),
-						merge.prefixRemaps,
-					);
-				}
 				if (merge.changed) {
 					const next = structuredClone(settings) as NarraForkSettings;
 					for (const key of PROVIDER_KEYS) {
@@ -2180,16 +2180,15 @@ function sameProvider(
  * 按模型键的第一段（`prefix:model`）改写。
  *
  * 不用 `startsWith(prefix + ":")` 扫整张表：`openai` 会误中 `openai-2:model`。
- * 只认冒号前的完整前缀。`__agg__:prefix:model` 的前缀在第二段。
+ * 只认冒号前的完整前缀。旧虚拟值不是合法的供应商配置键。
  */
 function rewritePrefixedModelKey(value: string, remaps: Map<string, string>): string {
-	if (value.startsWith("__agg__:")) {
-		const rest = value.slice("__agg__:".length);
-		const colon = rest.indexOf(":");
-		if (colon < 0) return value;
-		const next = remaps.get(rest.slice(0, colon));
-		if (!next) return value;
-		return `__agg__:${next}:${rest.slice(colon + 1)}`;
+	if (isAggregationValue(value)) {
+		throw new AppError(
+			"Retired aggregation metadata in providers.json. Remove the legacy model entry or import sessions only.",
+			400,
+			"IMPORT_RETIRED_MODEL",
+		);
 	}
 	const colon = value.indexOf(":");
 	if (colon < 0) return value;
@@ -2215,7 +2214,6 @@ function remapIncomingModelSettings(
 	incoming: Partial<Record<ProviderKey, unknown>>,
 	remaps: Map<string, string>,
 ): Partial<Record<ProviderKey, unknown>> {
-	if (remaps.size === 0) return incoming;
 	const rewrite = (value: string) => rewritePrefixedModelKey(value, remaps);
 	const next: Partial<Record<ProviderKey, unknown>> = { ...incoming };
 	if (Array.isArray(incoming.hiddenModels)) {
@@ -2249,16 +2247,39 @@ function remapIncomingModelSettings(
 	// 模型自定义参数里「单个来源」的键是 `前缀:模型`，跟着前缀改名；旧包的内联本地层同理。
 	const catalog = incoming.modelCatalog as Record<string, unknown> | undefined;
 	if (catalog && typeof catalog === "object") {
+		// A source and its override may share a key, but distinct origins must never
+		// collapse into one binding when a provider receives a new prefix.
+		const origins = new Map<string, string>();
+		const binding = (value: string) => {
+			const target = rewrite(value);
+			if (origins.has(target) && origins.get(target) !== value)
+				throw new AppError(
+					"Two imported model sources would share the same provider binding. Resolve the prefix conflict first.",
+					409,
+					"IMPORT_MODEL_SOURCE_CONFLICT",
+				);
+			origins.set(target, value);
+			return target;
+		};
 		const rekey = (record: unknown) =>
 			record && typeof record === "object" && !Array.isArray(record)
 				? Object.fromEntries(
 						Object.entries(record as Record<string, unknown>).map(([key, value]) => [
-							rewrite(key),
+							binding(key),
 							value,
 						]),
 					)
 				: record;
 		const copy: Record<string, unknown> = { ...catalog };
+		const library = catalog.library as { sources?: unknown } | undefined;
+		if (Array.isArray(library?.sources)) {
+			copy.library = {
+				...library,
+				sources: library.sources.map((source) =>
+					typeof source?.value === "string" ? { ...source, value: binding(source.value) } : source,
+				),
+			};
+		}
 		for (const layer of ["overrides", "local"] as const) {
 			const value = catalog[layer] as Record<string, unknown> | undefined;
 			if (value && typeof value === "object")
@@ -2485,39 +2506,48 @@ function mergeProviders(
 	};
 }
 
-/** Session columns that hold a model value (`<prefix>:<model>`, `__agg__:<prefix>:<model>`, …). */
-const NARRATOR_MODEL_COLUMNS = ["model", "pending_model_restore"] as const;
-
-/**
- * Point imported sessions at the providers' new prefixes.
- *
- * A provider that came in renamed (`openai` → `openai-2`) leaves the sessions that used it
- * naming the local `openai`, which is a different service. Only the rows this import wrote
- * are touched. Each value is rewritten once with the same rule as the model settings, so a
- * chain of renames (`a` → `a-2` while `a-2` → `a-3`) cannot apply twice. Reads only the two
- * short model columns of the imported sessions.
- */
-function remapImportedNarratorModels(ids: readonly string[], remaps: Map<string, string>): void {
-	if (remaps.size === 0 || ids.length === 0) return;
-	const present = tableColumns("main", "narrators");
-	const columns = NARRATOR_MODEL_COLUMNS.filter((column) => present.includes(column));
-	if (columns.length === 0) return;
+/** Only rewrite columns this import wrote, never local restorations omitted by old archives. */
+function remapImportedNarratorModels(
+	ids: readonly string[],
+	imported: readonly string[],
+	remaps?: Map<string, string>,
+): void {
+	if (!ids.length) return;
+	const columns = ["model", "pending_model_restore", "traits"].filter((column) =>
+		imported.includes(column),
+	);
+	if (!columns.length) return;
+	const migration = new AggregationRetirement(undefined, remaps);
+	const projection = columns.map((column) =>
+		column === "traits"
+			? `CASE WHEN traits LIKE '%custom-subagent-models:%' THEN substr(traits,1,${MAX_TRAITS_LENGTH + 1}) END AS traits`
+			: `substr("${column}",1,2049) AS "${column}"`,
+	);
 	const select = sqlite.prepare(
-		`SELECT id, ${columns.map((column) => `"${column}"`).join(", ")}
-		 FROM main.narrators WHERE id IN (SELECT value FROM json_each(?))`,
+		`SELECT id, ${projection.join(", ")}
+		 FROM main.narrators WHERE id IN (SELECT value FROM json_each(?)) LIMIT 64`,
 	);
 	const updates = columns.map((column) =>
 		sqlite.prepare(`UPDATE main.narrators SET "${column}" = ? WHERE id = ?`),
 	);
-	const rows = select.all(JSON.stringify(ids)) as Array<Record<string, string | null>>;
-	for (const row of rows) {
-		columns.forEach((column, index) => {
-			const value = row[column];
-			if (!value) return;
-			const next = rewritePrefixedModelKey(value, remaps);
-			if (next !== value) updates[index]?.run(next, row.id as string);
-		});
+	for (let start = 0; start < ids.length; start += 64) {
+		const rows = select.all(JSON.stringify(ids.slice(start, start + 64))) as Array<
+			Record<string, string | null>
+		>;
+		for (const row of rows) {
+			columns.forEach((column, index) => {
+				const value = row[column];
+				if (!value) return;
+				if (typeof value !== "string" || (column !== "traits" && value.length > 2048))
+					throw new AppError("Invalid imported model or restriction", 400, "IMPORT_INVALID_MODEL");
+				const field = `narrators.${row.id}.${column}`;
+				const next =
+					column === "traits" ? migration.traits(field, value) : migration.choice(field, value);
+				if (next !== value) updates[index]?.run(next, row.id as string);
+			});
+		}
 	}
+	migration.backup("import");
 }
 
 // ── 清空 ─────────────────────────────────────────────────────────────────

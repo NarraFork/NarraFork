@@ -1,4 +1,5 @@
 import { SUPPORTED_LOCALES } from "@shared/i18n-locales";
+import { parseModelSelection } from "@shared/model-selection";
 import { z } from "zod";
 
 export const localeSchema = z.enum(SUPPORTED_LOCALES);
@@ -79,7 +80,12 @@ export const commandSchema = z.object({
 		.optional(),
 	modelOverride: z
 		.object({
-			model: z.string().min(1).max(100),
+			model: z
+				.string()
+				.trim()
+				.min(1)
+				.max(100)
+				.refine((value) => !!parseModelSelection(value), "Invalid model selection"),
 			mode: z.enum(["temporary", "permanent"]),
 		})
 		.optional(),

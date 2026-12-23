@@ -44,6 +44,13 @@ anchors:
   - server/db/test-role-migration.ts
   - server/services/migration-db.ts
   - shared/aggregation-migration.ts
+  - shared/aggregation-migration.test.ts
+  - shared/model-selection.ts
+  - server/services/aggregation-retirement.ts
+  - server/services/aggregation-migration-service.ts
+  - server/services/__tests__/aggregation-migration.test.ts
+  - server/services/__tests__/aggregation-migration.pg.test.ts
+  - server/main.ts#migrateAggregationsOnStartup
 keywords:
   - db:generate
   - db:migrate
@@ -65,7 +72,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: e253ba312eada45352e085d82c80b1f5ba71af63
+verified_at: 567af687c
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -88,7 +95,12 @@ verified_at: e253ba312eada45352e085d82c80b1f5ba71af63
 - 独占路径写时锁表 `team_path_locks` 由 SQLite 0272（`0272_team_path_locks.sql`）、PG 0089（`0089_team_path_locks.sql`）创建，同一迁移删掉 `team_work_items.exclusive_key` 及其唯一部分索引；两边都由生成器生成（PG 经 `db:generate:pg`），`db:check:pg` 通过。
 - Alias selector 的列和索引由 SQLite 0264、PG 0081 加入；通讯拓扑由后续 SQLite 0265、PG 0082 加入，只创建通讯节点和精确联系人两表，不回填旧会话或更改其 ACL。
 - 迁移 0207（`drop_legacy_request_dumps`）的物理半边由 `legacy-request-storage.ts` 拆开：先删便宜的修复表与部分索引；`api_requests` 三列删除要重写整表，所以在仍保留请求转储时延后（回执前缀 `LEGACY_REQUEST_RETIREMENT_RECEIPT_PREFIX`），管理员在存储页分批清转储后下次启动补完（`run-migrations.ts` 里调用 `retireLegacyRequestStorage` / `completeDeferredLegacyRequestRetirement`）。
-- 模型聚合值迁移（`__agg__:<id>` → `auto:<model>`）：纯规则在 `shared/aggregation-migration.ts`，由 `main.ts` 启动后调用 `migrateAggregationsOnStartup`；`server/services/migration-db.ts` 让同一份查询在 SQLite（同步事务）和 PG（异步事务）上都能跑。
+- 旧模型聚合只在迁移边界解读。`main.ts` 在保留前缀恢复后、请求与任务恢复前等待 `migrateAggregationsOnStartup`，再启动[本地模型库](../agent/model-catalog/index.md)。若仍有自定义 API 或 NUG 使用 `auto` 前缀则推迟。`shared/aggregation-migration.ts` 区分选择与授权：
+  - 明确固定成员、或去重后仅一个合法成员：保留完整绑定，包括渠道；损坏的固定值不能改当组根。
+  - 多成员选择：所有成员均有同一持久身份或目录精确/别名身份时转 `auto:<id>`。缺定义、无效、混合或未知改为 `__unavailable__:` 占位并记录原因，不取任意首项。
+  - 子代理允许池与自定义限制：按原完整成员展开，不升级成允许未来来源的 `auto:`。同步转移固定强度，已有显式值优先，冲突或超限记入报告。
+- `aggregation-migration-service.ts` 处理默认、摘要、翻译、提示优化、子代理和搜索配置，移除旧定义与已退役元数据。SQLite 与 PG 经 `migration-db.ts` 按 ID 分页处理会话模型及恢复值、定时任务、Hook 和相关 traits，不改历史消息和请求。每批 128，计划最多 5 万处或 16 MiB，按原值比对更新，保存设置前复核修订。
+- `AggregationRetirement.backup` 记录定义与**计划**改动（改动记录累计上限 8 MiB），文件为数据目录下 `aggregation-retirement-<startup|import>-<id>.json`，不能把计划当作全部已写入。旧 v1 中断日志只逆转仍匹配的写入再重算；出错记日志，未迁移的选择不可运行，重启可再试。导入见[数据导入导出](portability.md)。
 - `migrate-role-to-disp.ts`（把 `role='system'` 改成 `disp`）和 `test-role-migration.ts` 是手动执行的一次性脚本，不在启动路径上；两者在 `narrator-body-access.guard.test.ts`、`narrator-history-writers.guard.test.ts` 里作为「一次性」例外登记。
 - 不改写已发布的 SQL 或 journal；回退已发布结构应追加补偿迁移（团队约定，见 CLAUDE.md，代码里由 receipt/摘要校验间接守护，具体拒绝条件未逐项核实）。
 
@@ -100,6 +112,7 @@ verified_at: e253ba312eada45352e085d82c80b1f5ba71af63
 - `server/db/postgres-runtime.ts`：PG 启动时的迁移派发。
 
 ## 改它时
+- 改旧模型引用规则：`shared/aggregation-migration.test.ts` 测选择转换，`aggregation-migration.test.ts` 测设置、数据库与重入。`aggregation-migration.pg.test.ts` 用 Drizzle `pg-proxy` 检查 PG 分页查询、按原值更新和隔离 SQLite，不是实库集成测试。
 - 改库结构一律：`schema.ts` → `bun run db:generate`（SQLite）→ `bun scripts/generate-postgres-schema.ts` + `bun run db:generate:pg --name <name>`（PG）；不手改 `drizzle/`、`drizzle-postgres/`。
 - 加迁移会让这些检查对新文件重新计算：`scripts/check-sqlite-migration-assets.ts`（CI static-checks 里跑，上限：4096 文件、总 128MiB、单 SQL 1MiB，测试 `tests/db/sqlite-migration-assets.test.ts`）、`tests/db/pg-*.test.ts`（PG 谱系与单基线，例如 `pg-metadata-assets.test.ts` 断言只留一份全量基线快照）、`server/db/run-migrations.test.ts`。
 - 编译后的二进制只用内嵌迁移数据：新增迁移文件由 `scripts/lib/build-materials.ts` 在构建时打进 `embedded-migrations-data.ts` / `embedded-postgres-migrations-data.ts`，无需另外登记。

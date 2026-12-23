@@ -81,7 +81,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
+verified_at: 567af687c
 ---
 # 消息与引用
 
@@ -123,6 +123,8 @@ verified_at: 86c48b0b1611de91355f6c06d767226722e3e36f
 - `server/services/narrator-messages.ts:narratorMessageQueries`：全部消息读写入口。
 - 前端：`lib/api/narrator-timeline.ts` 是时间线客户端，`lib/api/narrator-rounds.ts` 是轮次索引客户端。
 - 测试：`narrator-messages-history.test.ts`、`narrator-refs/__tests__/seq-store-contract.test.ts`、`store-selection.test.ts`、`narrator-timeline.test.ts`、`narrator-rounds.test.ts`、`narrator-rounds-no-large-fields.test.ts`、`narrator-export.test.ts`。
+
+- `narrator-messages.ts` 补子代理历史卡片时保留原始模型值，未固定强度则从配置目标取默认值，`auto:` 用对应模型 ID，不为每张卡重跑选路。无法解析的旧值不阻止打开历史；跟随父模型只读上次继承决策。
 
 ## 改它时
 - 动历史表的写入：只能经 `narratorStore` / `narratorPersistence`；新增直接写这些表的模块会被 `narrator-history-writers.guard.test.ts` 拦下（要登记为受审计的写入者）。

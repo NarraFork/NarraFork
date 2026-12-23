@@ -1,21 +1,21 @@
+import { parseModelSelection } from "@shared/model-selection";
 import type { TokenDancePublicConnection } from "@shared/tokendance";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
-import { modelCatalogApi } from "../lib/api/model-catalog";
 import {
-	AGG_MODEL_PREFIX,
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	groupModelsByProvider,
 	mergeModels,
-	type ModelAggregation,
 	type ModelOption,
 	modelValue,
 } from "../lib/constants";
 import { followOptionLabel } from "../lib/follow-model-label";
+import { projectModelLibrary } from "../lib/model-groups";
 import { createModelOptionsFilter } from "../lib/model-search";
+import { useAutoModels } from "./useModelLibrary";
 import type { ProviderCapabilityKey } from "./usePlatform";
 import { useRuntimeSettings } from "./useRuntimeSettings";
 
@@ -104,12 +104,8 @@ export function getConfiguredFallbackModels(
 		const trimmedPrefix = prefix.trim();
 		const trimmedModel = model.trim();
 		if (!configuredPrefixes.has(trimmedPrefix) || !trimmedModel) return;
-		if (
-			trimmedModel === FOLLOW_DEFAULT_MODEL ||
-			trimmedModel === FOLLOW_SUMMARY_MODEL ||
-			trimmedModel.startsWith(AGG_MODEL_PREFIX)
-		)
-			return;
+		const selection = parseModelSelection(trimmedModel);
+		if (!selection || selection.kind === "follow" || selection.kind === "auto") return;
 		const value = modelIsFullValue
 			? trimmedModel
 			: trimmedModel.startsWith(`${trimmedPrefix}:`)
@@ -230,7 +226,6 @@ export function useAllModels(enabled = true) {
 	const { t } = useTranslation("narrator");
 	const {
 		data: settingsData,
-		dataUpdatedAt: settingsUpdatedAt,
 		isLoading: modelsLoading,
 		error: modelsError,
 	} = useQuery({
@@ -268,20 +263,11 @@ export function useAllModels(enabled = true) {
 		};
 	}, [enabled, qc]);
 
-	// Legacy management views still need complete rows. A small cache generation replaces
-	// the former configuration-JSON key; session UI uses runtime/options instead.
 	const {
 		data: autoModelsData,
 		error: autoModelsError,
 		isLoading: autoModelsLoading,
-	} = useQuery({
-		queryKey: ["settings", "auto-models", settingsUpdatedAt],
-		queryFn: modelCatalogApi.autoModels,
-		enabled: enabled && !!settingsData,
-		staleTime: MODELS_SETTINGS_QUERY_STALE_TIME_MS,
-		gcTime: MODELS_SETTINGS_QUERY_GC_TIME_MS,
-		placeholderData: (previous) => previous,
-	});
+	} = useAutoModels(enabled && !!settingsData);
 
 	return useMemo(() => {
 		const hidden = new Set<string>(settingsData?.agent?.hiddenModels ?? []);
@@ -727,29 +713,13 @@ export function useAllModels(enabled = true) {
 		const readiness = new Map<string, boolean>();
 		for (const { prefix, ready } of settingsData?.providerReadiness ?? [])
 			readiness.set(prefix, ready);
-		const allModels = mergeModels(...enabledModelArrays).map((option) => {
-			const family = autoModelsData?.families?.[option.value];
-			const unavailable = readiness.get(option.provider ?? "") === false;
-			return !unavailable && !family
-				? option
-				: {
-						...option,
-						...(unavailable && { available: false }),
-						...(typeof family === "string" && { family }),
-					};
-		});
-		const visibleModels = allModels.filter((m) => !hidden.has(m.value));
-
-		// --- Model aggregations ---
-		const aggregations: ModelAggregation[] = settingsData?.agent?.modelAggregations ?? [];
-		const availableModelValues = new Set(allModels.map((model) => model.value));
-		const aggModels: ModelOption[] = aggregations
-			.filter((agg) => agg.models.some((model) => availableModelValues.has(model)))
-			.map((agg) => ({
-				value: `${AGG_MODEL_PREFIX}${agg.id}`,
-				label: agg.name,
-				provider: "__agg__",
-			}));
+		const { allModels, visibleModels, autoOptions, aliases } = projectModelLibrary(
+			mergeModels(...enabledModelArrays),
+			autoModelsData,
+			hidden,
+			readiness,
+			(prefix) => isSelectableProviderPrefix(prefix, disabledProviders),
+		);
 
 		// --- "Follow default" / "Follow summary" options ---
 		// Build a meta "follow" option that carries the resolved target model's
@@ -760,7 +730,10 @@ export function useAllModels(enabled = true) {
 			targetValue: string,
 			unsetLabel: string,
 		): ModelOption => {
-			const target = visibleModels.find((m) => m.value === targetValue);
+			const actual = aliases.get(targetValue) ?? targetValue;
+			const target =
+				visibleModels.find((m) => m.value === actual) ??
+				autoOptions.find((m) => m.value === actual);
 			return {
 				value,
 				// The target's label, else its value; with no target configured, the role's
@@ -815,50 +788,17 @@ export function useAllModels(enabled = true) {
 			t("followSummaryUnset"),
 		);
 
-		// --- auto:<model> (docs/PROVIDER-SOURCING-DESIGN.md §4.1, §10.2) ---
-		// A source the picker hides (disabled provider) is dropped; a model left with none is too.
-		const visibleValues = new Set(visibleModels.map((option) => option.value));
-		const autoOptions: ModelOption[] = (autoModelsData?.models ?? []).flatMap((model) => {
-			if (hidden.has(model.value)) return [];
-			const sources = model.sources
-				.filter(
-					(source) =>
-						!hidden.has(source.value) &&
-						isSelectableProviderPrefix(source.provider, disabledProviders),
-				)
-				.map((source) =>
-					readiness.get(source.provider) === false ? { ...source, available: false } : source,
-				);
-			if (sources.length === 0) return [];
-			return [
-				{
-					value: model.value,
-					label: model.name,
-					provider: "__auto__",
-					autoSources: sources,
-					...(model.routingRule && { routingRule: model.routingRule }),
-					...(model.manualSources?.length && {
-						manualSources: model.manualSources.filter((value) => visibleValues.has(value)),
-					}),
-					...(model.family ? { family: model.family } : {}),
-				},
-			];
-		});
-
-		// Prepend follow-default, follow-summary, auto and aggregations to visible models
 		const visibleWithDefault = [
 			followDefaultOption,
 			followSummaryOption,
 			...autoOptions,
-			...aggModels,
 			...visibleModels,
 		];
 		const groupedModels = groupModelsByProvider(visibleWithDefault, {
 			...providerLabels,
 			__default__: t("modelGroupDefault"),
 			__summary__: t("modelGroupSummary"),
-			__auto__: "Auto",
-			__agg__: t("modelGroupAggregations"),
+			__auto__: t("modelGroupAuto"),
 		});
 
 		// Provider prefix → NUG provider id. Model pickers group by prefix, so this
@@ -874,7 +814,7 @@ export function useAllModels(enabled = true) {
 		// Its identity changes only with the settings/auto-model snapshots.
 		const modelOptionsFilter = createModelOptionsFilter(
 			{ providerLabels, defaultModelValue, summaryModelValue },
-			[...allModels, followDefaultOption, followSummaryOption, ...autoOptions, ...aggModels],
+			[...allModels, followDefaultOption, followSummaryOption, ...autoOptions],
 		);
 
 		return {
@@ -887,9 +827,9 @@ export function useAllModels(enabled = true) {
 			allModels,
 			/** Models after hiddenModels filter. */
 			visibleModels,
-			/** Models with "follow default" and aggregations prepended, after hiddenModels filter. */
+			/** All visible choices, including references and automatic rows. */
 			visibleWithDefault,
-			/** Grouped for Mantine Select (includes "follow default" and aggregations). */
+			/** Grouped for Mantine Select. */
 			groupedModels,
 			/**
 			 * `filter` for model Select / MultiSelect: matches provider display name,
@@ -904,8 +844,8 @@ export function useAllModels(enabled = true) {
 			defaultModelValue,
 			/** The current summary model value from settings. */
 			summaryModelValue,
-			/** Model aggregations from settings. */
-			aggregations,
+			library: autoModelsData?.library,
+			aliases,
 			/** Codex models only. */
 			codexModels,
 			commandcodeModels,

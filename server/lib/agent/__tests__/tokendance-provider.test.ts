@@ -17,6 +17,7 @@ import {
 	type TokenDanceCatalogModel,
 } from "@shared/tokendance";
 import { z } from "zod/v4";
+import { ValidationError } from "../../errors";
 import { registerTokenDanceRuntime } from "../../tokendance-runtime";
 import type { ChatParams } from "../provider";
 import type { TokenDanceProvider as ProviderType } from "../tokendance-provider";
@@ -527,7 +528,7 @@ describe("strict TokenDance protocol mapping", () => {
 		config.disabled = true;
 		expect(settingsProvider.getVisibleModels()).not.toContain("tokendance:opaque-model");
 	});
-	test("default, aggregation and original colon-containing model ID remain intact", () => {
+	test("fixed and default selections preserve the entire colon-containing model ID", () => {
 		models = [
 			{
 				id: "vendor:opaque/id",
@@ -536,25 +537,26 @@ describe("strict TokenDance protocol mapping", () => {
 				supported_protocols: ["openai:responses"],
 			},
 		];
-		const previousDefault = settings.agent.defaultModel;
-		const previousAggregations = settings.agent.modelAggregations;
-		try {
-			settings.agent.defaultModel = "tokendance:vendor:opaque/id";
-			settings.agent.modelAggregations = [
-				{
-					id: "td-test",
-					name: "test",
-					models: [settings.agent.defaultModel],
-					routingMode: "priority",
-				},
-			];
-			expect(resolve("__default__").model).toBe("tokendance:vendor:opaque/id");
-			expect(resolve("__agg__:td-test").model).toBe("tokendance:vendor:opaque/id");
-			expect(settingsProvider.usesStatefulModel("tokendance", "vendor:opaque/id")).toBe(true);
-			expect(settingsProvider.getModelContextWindow("vendor:opaque/id", "tokendance")).toBe(456789);
-		} finally {
-			settings.agent.defaultModel = previousDefault;
-			settings.agent.modelAggregations = previousAggregations;
+		const binding = "tokendance:vendor:opaque/id";
+		settings.agent.defaultModel = binding;
+		for (const selection of [binding, "__default__"]) {
+			const resolved = resolve(selection);
+			expect(resolved.adapter).toBeInstanceOf(TokenDanceProvider);
+			expect(resolved.model).toBe(binding);
+		}
+		expect(settingsProvider.usesStatefulModel("tokendance", "vendor:opaque/id")).toBe(true);
+		expect(settingsProvider.getModelContextWindow("vendor:opaque/id", "tokendance")).toBe(456789);
+	});
+	test("retired or unavailable selections cannot call a pinned member or the configured default", () => {
+		catalog("openai:responses");
+		settings.agent.defaultModel = "tokendance:opaque-model";
+		expect(resolve("__default__").adapter).toBeInstanceOf(TokenDanceProvider);
+		for (const value of [
+			"__agg__:td-test",
+			"__agg__:td-test:tokendance:opaque-model",
+			"__unavailable__:td-test",
+		]) {
+			expect(() => resolve(value)).toThrow(ValidationError);
 		}
 	});
 	test("disconnected singleton does not hijack existing legacy prefix", () => {

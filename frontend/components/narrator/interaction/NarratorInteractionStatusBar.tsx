@@ -12,6 +12,7 @@ import {
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { parseAutoModelValue } from "@shared/auto-model";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { QuotaSnapshotEntry } from "@shared/quota-snapshot";
 import {
@@ -34,9 +35,7 @@ import {
 	FOLLOW_PARENT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	isAutoModelOptionValue,
-	type ModelAggregation,
 	type ModelOption,
-	parseAggModelValue,
 	statusRegistry,
 } from "../../../lib/constants";
 import { previewModelSource } from "../../../lib/model-routing";
@@ -45,7 +44,6 @@ import {
 	AwaitingConfirmationBadge,
 	type AwaitingConfirmationCounts,
 } from "../../outline/task-board/AwaitingConfirmationBadge";
-import type { ModelEditField } from "../../settings/ModelOverrideBasics";
 import { UserAvatar } from "../../UserAvatar";
 import type {
 	getNarratorStatusBarDisplay,
@@ -63,11 +61,13 @@ import {
 	MODEL_MENU_POSITIONING,
 	modelMenuOptions,
 	modelMenuRuntime,
+	modelMenuSelection,
+	modelMenuSourceLabel,
 	modelMenuTriggerLabel,
 	modelProviderPrefix,
 } from "../model/model-menu-selection";
+import { ModelMenuDialog, useModelMenuDialogs } from "../model/ModelMenuDialog";
 import { ModelMenuItems } from "../model/ModelMenuItems";
-import { ModelPriceModal } from "../model/ModelPriceModal";
 import {
 	hasModelQuickActions,
 	ModelQuickActions,
@@ -177,7 +177,6 @@ export interface NarratorInteractionStatusBarProps {
 	model: {
 		summary?: import("@shared/model-runtime").RuntimeModelSummary;
 		allModels: ModelOption[];
-		aggregations: ModelAggregation[];
 		providerLabels: Record<string, string>;
 		/** Settings projection, for the allowance/balance badges on provider groups. */
 		settingsData?: Parameters<typeof useModelMenuProviderBadges>[0];
@@ -334,27 +333,19 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		onOpen: quota.onOpenNugRecharge,
 	};
 
-	// Keep the details dialog alive when its originating menu closes. Reading the
-	// runtime summary here never loads a full catalog for a closed picker.
-	const [modelDialog, setModelDialog] = useState<{
-		model: ModelOption;
-		initialEditField?: ModelEditField;
-		observedModel?: string;
-	} | null>(null);
 	const { concrete, observedModel, observedReason } = modelMenuRuntime(
 		narrator.model,
 		model.summary,
 	);
 	type ModelMenu = "desktop" | "mobile" | "quickDesktop" | "quickMobile";
 	const [openMenu, setOpenMenu] = useState<ModelMenu>();
-	const showDetails = (option: ModelOption, initialEditField?: ModelEditField) => {
-		setOpenMenu(undefined);
-		setModelDialog({ model: option, initialEditField, observedModel });
-	};
+	const { dialog, closeDialog, showDetails, editLibrary } = useModelMenuDialogs(
+		() => setOpenMenu(undefined),
+		observedModel,
+	);
 	const selectModel = (value: string) => model.mutation.mutate({ id: narratorId, model: value });
 	const menuCatalog = useModelMenuCatalog(!!openMenu, {
 		allModels: model.allModels,
-		aggregations: model.aggregations,
 		providerLabels: model.providerLabels,
 		refreshProps: model.refreshProps,
 	});
@@ -460,8 +451,10 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 			? model.summaryModelValue || FOLLOW_DEFAULT_MODEL
 			: reference;
 	const configured = followed === FOLLOW_DEFAULT_MODEL ? model.defaultModelValue : followed;
-	const aggregation = parseAggModelValue(configured);
-	const target = summary?.selection.target ?? aggregation?.pinnedModel ?? (configured || selected);
+	const target = modelMenuSelection(
+		summary?.selection.target ?? (configured || selected),
+		menuCatalog.aliases,
+	);
 	const pinned = modelProviderPrefix(target);
 	const automatic = isAutoModelOptionValue(target);
 	const quickVisible = openMenu === "quickDesktop" || openMenu === "quickMobile";
@@ -473,17 +466,13 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 			? modelMenuOptions(menuCatalog.allModels).get(target)
 			: menuCatalog.allModels.find((row) => row.value === target);
 	}, [quickVisible, menuCatalog.loaded, menuCatalog.allModels, target]);
-	const label = modelMenuTriggerLabel(
+	const modelName = modelMenuTriggerLabel(
 		target,
-		entry?.label ?? (target === selected ? summary?.selection.label : undefined),
+		entry?.label ??
+			(target === selected || summary?.selection.label !== selected
+				? summary?.selection.label
+				: undefined),
 	);
-	const modelName = aggregation
-		? modelMenuTriggerLabel(
-				configured,
-				menuCatalog.aggregations.find((agg) => agg.id === aggregation.aggId)?.name ??
-					(configured === selected ? summary?.selection.label : undefined),
-			)
-		: label;
 	let caption = modelName;
 	if (followsParent) {
 		caption = inheritance
@@ -494,7 +483,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	} else if (selected === FOLLOW_DEFAULT_MODEL || selected === FOLLOW_SUMMARY_MODEL) {
 		const isDefault = selected === FOLLOW_DEFAULT_MODEL;
 		caption =
-			pinned || automatic || aggregation
+			pinned || automatic
 				? `${t(isDefault ? "modelGroupDefault" : "modelGroupSummary")} · ${modelName}`
 				: t(isDefault ? "followDefaultUnset" : "followSummaryUnset");
 	}
@@ -514,15 +503,22 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	const expected = preview?.reason === "unavailable" ? null : modelProviderPrefix(preview?.value);
 	const provider = pinned ?? actual;
 	let sourceLabel: string | undefined;
-	if (provider) sourceLabel = sourceName(provider);
-	else if (expected)
+	if (provider)
+		sourceLabel = modelMenuSourceLabel(
+			sourceName(provider),
+			pinned ? target : observedModel,
+			menuCatalog.allModels,
+			summary,
+		);
+	else if (expected) {
+		const name =
+			coldPreview?.provider === expected && coldPreview.name
+				? coldPreview.name
+				: sourceName(expected);
 		sourceLabel = t("modelSourcePreview", {
-			name:
-				coldPreview?.provider === expected && coldPreview.name
-					? coldPreview.name
-					: sourceName(expected),
+			name: modelMenuSourceLabel(name, preview?.value, menuCatalog.allModels),
 		});
-	else if (automatic) sourceLabel = t(preview ? "autoReasonNoneAvailable" : "autoSourceAuto");
+	} else if (automatic) sourceLabel = t(preview ? "autoReasonNoneAvailable" : "autoSourceAuto");
 	const sourceHint = pinned
 		? `${t("modelMenuFixed")} · ${sourceLabel}`
 		: actual
@@ -537,7 +533,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		.join(" · ");
 	const currentModel: ModelOption = entry ?? {
 		value: target,
-		label: pinned || automatic ? label : caption,
+		label: pinned || automatic ? modelName : caption,
 		provider: pinned ?? undefined,
 		// A role can outlive its catalog entry. Do not offer to promote a missing model.
 		available: false,
@@ -550,7 +546,9 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		providerLabels: menuCatalog.providerLabels,
 		observedModel,
 		observedReason,
+		library: menuCatalog.library,
 		onShowPrice: showDetails,
+		onEditLibrary: editLibrary,
 		onEditDefaultModel: model.onEditDefaultModel,
 		onEditSummaryModel: model.onEditSummaryModel,
 		onSetAsDefaultModel: model.onSetAsDefaultModel,
@@ -565,23 +563,27 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 	const mobileTriggers = useModelQuickTriggers(
 		hasQuick ? () => setOpenMenu("quickMobile") : undefined,
 	);
+	// Automatic selections edit shared parameters; use an actual or previewed binding
+	// solely to load its model. Neither the selection nor observed usage is rewritten.
+	const effortBinding = pinned ? target : (concrete ?? (expected ? preview?.value : undefined));
 	const effortTarget =
-		pinned || automatic
-			? currentModel
-			: concrete
-				? {
-						value: concrete,
-						label: summary?.resolvedBareModel ?? concrete,
-						provider: summary?.resolvedProvider ?? undefined,
-					}
-				: undefined;
+		effortBinding && modelProviderPrefix(effortBinding)
+			? {
+					value: effortBinding,
+					label: modelName,
+					libraryId: entry?.libraryId ?? parseAutoModelValue(target) ?? undefined,
+					provider: modelProviderPrefix(effortBinding) ?? undefined,
+				}
+			: undefined;
 	const editEfforts =
 		canManageModels && effortTarget ? (
 			<>
 				<Menu.Divider />
 				<Menu.Item
 					leftSection={<IconSettings size={14} />}
-					onClick={() => showDetails(effortTarget, "reasoningLevels")}
+					onClick={() =>
+						showDetails(effortTarget, "reasoningLevels", automatic ? "model" : "connection")
+					}
 				>
 					{t("configureReasoningEfforts")}
 				</Menu.Item>
@@ -670,7 +672,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 						<ModelMenuItems
 							{...modelActions}
 							opened={opened}
-							aggregations={menuCatalog.aggregations}
+							aliases={menuCatalog.aliases}
 							currentModel={narrator.model}
 							canFollowParent={!!narrator.variant?.startsWith("subagent:")}
 							inheritance={narrator.modelInheritance}
@@ -1269,16 +1271,13 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					</>
 				)}
 			</NarratorStatusBar>
-			{modelDialog && (
-				<ModelPriceModal
-					model={modelDialog.model}
-					initialEditField={modelDialog.initialEditField}
-					observedModel={modelDialog.observedModel}
+			{dialog && (
+				<ModelMenuDialog
+					dialog={dialog}
 					onUseModel={selectModel}
 					onSetAsDefaultModel={model.onSetAsDefaultModel}
 					onSetAsSummaryModel={model.onSetAsSummaryModel}
-					opened
-					onClose={() => setModelDialog(null)}
+					onClose={closeDialog}
 				/>
 			)}
 		</>

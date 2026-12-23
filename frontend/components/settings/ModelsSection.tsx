@@ -15,6 +15,7 @@ import {
 	Text,
 } from "@mantine/core";
 import { autoModelValue, parseAutoModelValue } from "@shared/auto-model";
+import { parseModelSelection } from "@shared/model-selection";
 import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import {
 	isSubagentReasoningEffort,
@@ -29,12 +30,7 @@ import { useCurrentUser } from "../../hooks/useCurrentUser";
 import type { UseInstanceSettingsReturn } from "../../hooks/useInstanceSettings";
 import { getAuthSnapshot } from "../../lib/api/client";
 import { modelRoutingApi } from "../../lib/api/model-routing";
-import {
-	AGG_MODEL_PREFIX,
-	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
-	type ModelOption,
-} from "../../lib/constants";
+import { FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL, type ModelOption } from "../../lib/constants";
 import { groupSelectableModels, modelSources } from "../../lib/model-groups";
 import {
 	createModelOptionsFilter,
@@ -75,7 +71,6 @@ export interface ModelsSectionProps {
 	catalogMissingModels?: readonly ModelOption[];
 	children: ReactNode;
 	catalogStatus: ReactNode;
-	legacyAggregations?: ReactNode;
 }
 
 function isFollow(value: string) {
@@ -88,9 +83,10 @@ function useModelChoices({ models, settings, providerLabels }: ModelsSectionProp
 	const { t: tn } = useTranslation("narrator");
 	const { hiddenModels, defaultModel, summaryModel } = settings;
 	const catalog = useMemo(() => {
-		const grouped = groupSelectableModels(models, new Set(hiddenModels));
+		const selectable = models.filter((model) => parseModelSelection(model.value));
+		const grouped = groupSelectableModels(selectable, new Set(hiddenModels));
 		const concrete = new Map(
-			models
+			selectable
 				.filter((model) => !model.autoSources && !isFollow(model.value))
 				.map((model) => [model.value, model]),
 		);
@@ -102,7 +98,6 @@ function useModelChoices({ models, settings, providerLabels }: ModelsSectionProp
 		const auto = tn("autoSourceAuto");
 		const fixedLabel = (model: Pick<ModelOption, "value">) => {
 			const prefix = modelProviderPrefix(model.value);
-			if (model.value.startsWith(AGG_MODEL_PREFIX)) return tn("modelGroupAggregations");
 			return t("modelSettingsFixedSource", {
 				provider:
 					prefix && Object.hasOwn(providerLabels, prefix)
@@ -138,10 +133,13 @@ function useModelChoices({ models, settings, providerLabels }: ModelsSectionProp
 		// Follow labels and search use the current draft, not a stale saved role or a sentinel.
 		const main = isFollow(defaultModel) ? "" : defaultModel;
 		const summary = !summaryModel || isFollow(summaryModel) ? main : summaryModel;
-		const follow = (value: string, label: string, target: string) => ({
-			value,
-			label: target ? `${label} · ${catalog.labels.get(target) ?? target}` : label,
-		});
+		const follow = (value: string, label: string, target: string) => {
+			if (!target) return { value, label };
+			const name = parseModelSelection(target)
+				? (catalog.labels.get(target) ?? target)
+				: t("modelFlow.unavailable");
+			return { value, label: `${label} · ${name}` };
+		};
 		const followDefault = follow(FOLLOW_DEFAULT_MODEL, t("modelSettingsFollowDefault"), main);
 		const followSummary = follow(FOLLOW_SUMMARY_MODEL, t("modelSettingsFollowSummary"), summary);
 		const poolRows = [followDefault, followSummary];
@@ -270,6 +268,7 @@ function RoleModelSelect({
 	const [sourceFor, setSourceFor] = useState<string>();
 	const inspecting = sourceFor ? choices.byValue.get(sourceFor) : undefined;
 	const selected = choices.byValue.get(value);
+	const invalid = !!value && !parseModelSelection(value);
 	const options = useMemo(() => {
 		const rows = [...choices.rows];
 		if (role !== "default") rows.unshift(choices.followDefault);
@@ -281,10 +280,10 @@ function RoleModelSelect({
 		} else if (value && !selected && !isFollow(value)) {
 			// The catalog can be partial during refresh. Keep the stored value visible only in
 			// its own field, without clearing the draft or making it a new choice elsewhere.
-			rows.unshift({ value, label: value, disabled: true });
+			rows.unshift({ value, label: invalid ? t("modelFlow.unavailable") : value, disabled: true });
 		}
 		return rows;
-	}, [choices, role, selected, value]);
+	}, [choices, role, selected, value, invalid, t]);
 	const selectSource = (next: string) => {
 		setSourceFor(undefined);
 		onChange(next);
@@ -297,6 +296,7 @@ function RoleModelSelect({
 					miw={0}
 					label={label}
 					description={description}
+					error={invalid ? t("modelSettingsUnavailable") : undefined}
 					data={options}
 					value={(selected?.value ?? value) || null}
 					placeholder={
@@ -385,17 +385,19 @@ function RoleModelSelect({
 }
 
 export function ModelsSection(props: ModelsSectionProps) {
-	const { settings: is, children, legacyAggregations, catalogStatus, catalogMissingModels } = props;
+	const { settings: is, children, catalogStatus, catalogMissingModels } = props;
 	const { t } = useTranslation("settings");
 	const { t: tn } = useTranslation("narrator");
 	const [migrationOpened, setMigrationOpened] = useState(false);
 	const choices = useModelChoices(props);
 	const { subagentAllowedModels: pools, subagentModelReasoningEfforts: efforts } = is;
-	const fixedCount = SUBAGENT_POOL_TYPES.reduce(
-		(count, type) =>
-			count +
-			(pools[type] ?? []).filter((model) => isSubagentReasoningEffort(efforts[type]?.[model]))
-				.length,
+	const effortPools = SUBAGENT_POOL_TYPES.map((type) => ({
+		type,
+		models: (pools[type] ?? []).filter((model) => parseModelSelection(model)),
+	}));
+	const fixedCount = effortPools.reduce(
+		(count, { type, models }) =>
+			count + models.filter((model) => isSubagentReasoningEffort(efforts[type]?.[model])).length,
 		0,
 	);
 	const changePoolModels = (type: SubagentPoolType, selected: string[]) => {
@@ -558,13 +560,21 @@ export function ModelsSection(props: ModelsSectionProps) {
 								const missing = selected.filter(
 									(value) => !isFollow(value) && !choices.byValue.has(value),
 								);
+								// Keep unavailable restrictions removable. An empty pool would grant every model.
+								const extra = [...new Set(missing)].map((value) => ({
+									value,
+									label: parseModelSelection(value) ? value : t("modelFlow.unavailable"),
+								}));
 								return (
 									<MultiSelect
 										key={type}
 										label={t(POOL_LABELS[type])}
-										data={
-											missing.length ? [...choices.poolRows, ...new Set(missing)] : choices.poolRows
+										error={
+											missing.some((value) => !parseModelSelection(value))
+												? t("modelSettingsPoolUnavailable")
+												: undefined
 										}
+										data={extra.length ? [...choices.poolRows, ...extra] : choices.poolRows}
 										searchable
 										filter={choices.filter}
 										limit={MODEL_SELECT_OPTION_LIMIT}
@@ -579,14 +589,14 @@ export function ModelsSection(props: ModelsSectionProps) {
 								count={fixedCount}
 								help={t("subagentPoolReasoningEffortHelp")}
 							>
-								{SUBAGENT_POOL_TYPES.map(
-									(type) =>
-										(pools[type] ?? []).length > 0 && (
+								{effortPools.map(
+									({ type, models }) =>
+										models.length > 0 && (
 											<Stack key={type} gap={6}>
 												<Text size="xs" fw={600}>
 													{tn(`details.subagentType_${type}`)}
 												</Text>
-												{(pools[type] ?? []).map((model) => (
+												{models.map((model) => (
 													<SubagentReasoningEffortSelect
 														key={model}
 														model={model}
@@ -615,7 +625,6 @@ export function ModelsSection(props: ModelsSectionProps) {
 							<Button variant="light" onClick={() => setMigrationOpened(true)}>
 								{t("brokenModelMigrationEntry")}
 							</Button>
-							{legacyAggregations}
 						</Stack>
 					</Accordion.Panel>
 				</Accordion.Item>
