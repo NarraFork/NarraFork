@@ -3907,6 +3907,7 @@ async function feedMessageUnlocked(
 			import("./agent-runtime/run").StartNarratorRunRequest,
 			| "entry"
 			| "resumeRunId"
+			| "resumesTurn"
 			| "recovered"
 			| "cancelSignal"
 			| "principal"
@@ -4217,6 +4218,7 @@ async function feedMessageUnlocked(
 			entry:
 				requestedRun?.entry ??
 				(internalOptions?.bufferedId ? "queued_message" : recoveredInput ? "recovery" : "message"),
+			resumesTurn: requestedRun?.resumesTurn,
 			...(freshHumanInput ? { freshHumanInput: true } : {}),
 			...(scheduledTaskId ? { scheduledTaskId } : {}),
 			...(userId !== undefined ? { principal: userId } : {}),
@@ -6791,7 +6793,7 @@ async function continueNarratorUnlocked(
 				...(continueTiming.preserveTurnStart
 					? { preserveTurnStart: true, turnStartedAt: continueTiming.turnStartedAt }
 					: {}),
-				run: { ...run, entry: continueEntry },
+				run: { ...run, entry: continueEntry, resumesTurn: true },
 			},
 		);
 		broadcastToNarrator(narratorId, {
@@ -6831,6 +6833,7 @@ async function continueNarratorUnlocked(
 	const terminal = runAgentLoop(active, "", undefined, {
 		...run,
 		entry: continueEntry,
+		resumesTurn: true,
 		...(userId !== undefined ? { principal: userId } : {}),
 		recoveryStart,
 		// Continue or Resume a person asked for is theirs; the system resuming a run after a
