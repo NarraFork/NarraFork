@@ -1,4 +1,5 @@
 import type { TreeMessage } from "@frontend/lib/api/types";
+import { OLDER_HISTORY_MAX_VISIBLE_ROWS } from "@shared/history-display";
 import {
 	capturePretextLayoutAnchor,
 	type PretextLayoutAnchor,
@@ -7,6 +8,7 @@ import {
 	restorePretextLayoutAnchor,
 } from "@shared/pretext-layout";
 import { resetPreparedMarkdownCache } from "@shared/pretext-layout/prepared-markdown-cache";
+import { bareRowMetrics } from "@shared/pretext-layout/row-metrics";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { MessageSegmentationCache } from "../message/message-segments";
 import { isNestedRow } from "../message/nested-rows";
@@ -492,10 +494,28 @@ export class PretextLayoutCoordinator {
 		this.current = { ...this.current, loadingOlder: true };
 		this.emit();
 		try {
-			const next = await loadPretextDocumentOlder(this.narratorId, previous, {
-				...this.loadOptions,
-				signal,
-			});
+			// Negotiate once, before the request. Never use a post-layout height check
+			// to walk consecutive transport pages across a remote connection.
+			const { lod } = buildOptions;
+			const compact =
+				(lod === 1 || lod === 2) &&
+				!this.loadOptions.fetchPage &&
+				this.loadOptions.pageSize == null;
+			const height = compact ? getView().viewportHeight : 0;
+			const next = await loadPretextDocumentOlder(
+				this.narratorId,
+				previous,
+				{ ...this.loadOptions, signal },
+				compact && height > 0
+					? {
+							lod,
+							visibleRows: Math.min(
+								OLDER_HISTORY_MAX_VISIBLE_ROWS,
+								Math.ceil((3 * height) / bareRowMetrics().height),
+							),
+						}
+					: undefined,
+			);
 			if (generation !== this.generation) return 0;
 			// An older page may introduce the document's first formula; resolved before
 			// the prepend commits so the newly prepended rows are never re-measured.
