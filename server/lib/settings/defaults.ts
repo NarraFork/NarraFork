@@ -705,7 +705,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "boolean",
 	},
 	"agent.permissionRuleAutoApprove": {
-		desc: "仅人类管理员可开启。全部允许模式的单条叙述者权限规则申请仍须绑定当前工具执行并完成严格危险反思；不受普通反思关闭或宽松档影响。应用授权防护，并非操作系统沙箱。默认关闭。",
+		desc: "仅人类管理员可开启。全部允许模式下，危险反思开启（任一档位）时，单条叙述者权限规则申请默认由专门的严格反思审批，不等人；本开关让危险反思关闭的会话也这样处理，否则须人工批准。申请始终绑定当前工具执行。应用授权防护，并非操作系统沙箱。默认关闭。",
 		type: "boolean",
 	},
 	"agent.questionReflectionTimeoutMs": {

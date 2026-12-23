@@ -28,7 +28,7 @@ keywords:
   - 引导设置
   - restricted to administrators
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ---
 # 管理工具
 
@@ -39,7 +39,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 执行闸：每次执行前 `tool-executor.ts` 调 `isAdminToolExecutionAllowed` 重查调用用户的当前角色，非管理员（含他人加载后继续用）得「restricted to administrators」。`NarraForkAdmin` 自身不再查角色，靠这道闸；`McpAdmin`、`HookAdmin`、`ScheduledTaskAdmin`、`PluginInstall` 在写动作前还会自查 `admin-common.ts:isAdminUser`（`PluginInstall` 用同样实现的 `plugin-install.ts:defaultIsAdminUser`；都在读 Worker 上查 `users.role`，`worker-required`、30s 超时，读失败即抛错，不回主线程），`KnowledgeAdmin` 查 `knowledgeAcl` 的 `isAdmin`。
 - 写入审批：写动作先 `ctx.requestPermission`（`admin-common.ts:requestWritePermission`），被拒或危险反思未决即返回错误；读动作（list/get 等）直接执行。`KnowledgeAdmin` 的写动作还在 `narrator-permission.ts` 被归为危险，bypass 模式下也触发危险反思；读写动作划分的唯一来源是 `knowledge-actions.ts`。
 - `NarraForkAdmin`：get_settings / get_setting / update_settings / reset_setting。读到的凭据键（`*secret`、`*apiKey`、`*token`、`*password`、敏感请求头等）与 URL 内嵌凭据一律替换为 `***MASKED***`；写回掩码值表示保留已存值，掩码对应的已存值不存在则报错。更新是深度合并，写 `mcpServers` 数组时按 id 做补丁式合并。
-- `NarraForkAdmin` 永远不能改 `agent.permissionRuleAutoApprove`（含整体重置 `agent`）：这个开关只允许管理员在设置页由人改（`isPermissionRuleAutoApproveMutation`）。
+- `NarraForkAdmin` 永远不能改 `agent.permissionRuleAutoApprove`（含整体重置 `agent`）：这个开关只允许管理员在设置页由人改（`isPermissionRuleAutoApproveMutation`）。危险反思档位（`agent.dangerReflectionLevel`）没有这道限制，而打开它也会让「全部允许」会话的规则申请改由严格反思审批（见 [规则与执行策略](../../security/tool-permissions/rules.md)）。
 - `McpAdmin`：list/add/remove/connect/disconnect/refresh/test；传输为 stdio、streamable-http、sse。env 与 headers 的值从不回显，只列键名；`test` 也要审批；加载模式与 `enabled` 冲突时拒绝。
 - `HookAdmin`：list/get/create/update/delete；事件 PreToolUse、PostToolUse、Stop、Attention、AttentionResolved，类型 command（任意 shell）或 http；超时 1 到 600 秒；创建经 `createHookSchema` 校验。输出里 headers 不带值。
 - `ScheduledTaskAdmin`：list/get/create/update/toggle/run/delete/runs，面向全部定时任务；`run` 立即手动触发一次，也要审批。它与普通会话可用的 `ScheduledTask`（见 [流程与协作工具](workflow.md)）是两套入口，后者按动作审批且不限管理员。
