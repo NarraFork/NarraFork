@@ -135,7 +135,9 @@ if (location.pathname === "/request-inbox") {
 					canvas,
 					visibleQuestion,
 					...extra,
-					...visiblePermissions.filter((row) => !approvals.includes(row.requestId)),
+					...visiblePermissions.filter(
+						(row) => location.pathname !== "/session" && !approvals.includes(row.requestId),
+					),
 				],
 		nextCursor: null,
 	});
@@ -151,6 +153,9 @@ if (location.pathname === "/request-inbox") {
 					ownerNarratorId: row.narratorId,
 				},
 			};
+		const extraRow = extra.find((row) => row.id === id);
+		if (extraRow && detail.question)
+			return { item: extraRow, question: { ...detail.question, id: extraRow.requestId } };
 		if (!refreshing) return detail;
 		return new Promise((resolve) => {
 			finishRefresh = () => {
@@ -206,7 +211,10 @@ createRoot(root).render(
 			<RouterContextProvider router={router}>
 				<MantineProvider>
 					{location.pathname === "/session" ? (
-						<SessionQuestionInbox narratorId="parent" mobile />
+						<SessionQuestionInbox
+							narratorId={location.search.includes("ordinary") ? item.narratorId : "parent"}
+							mobile
+						/>
 					) : (
 						<NotificationCenterDrawer
 							opened

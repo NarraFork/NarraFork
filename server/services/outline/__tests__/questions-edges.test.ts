@@ -33,6 +33,7 @@ import {
 	answerOutlineQuestions,
 	deliverOutlineAnswers,
 	listQuestionGroupsForUser,
+	OUTLINE_QUESTION_LIMITS,
 	outlineAnswerMessageId,
 	OutlineQuestionError,
 	readQuestionsUnder,
@@ -539,6 +540,30 @@ describe("where questions go", () => {
 		// Its own question's form takes it too.
 		const under = await readQuestionsUnder(item, { userId: w.alice.id, isAdmin: false });
 		expect(under?.questions.map((q) => q.text)).toEqual(["detail?", "Q two?"]);
+	});
+
+	test("past the limit, a group's form keeps what is still open before answered history", async () => {
+		const w = await world();
+		const asked = await ask(w.ca, {
+			questions: ["One?", "Two?", "Three?"].map((question) => ({ question, recommend: "yes" })),
+		});
+		const ids = asked.metadata?.blockIds as string[];
+		for (const blockId of ids.slice(0, 2))
+			await answerOutlineQuestions({ userId: w.alice.id, answers: [{ blockId, adopt: true }] });
+		const limits = OUTLINE_QUESTION_LIMITS as { group: number };
+		const original = limits.group;
+		try {
+			limits.group = 2;
+			const form = await readQuestionsUnder(w.task.blockId, {
+				userId: w.alice.id,
+				isAdmin: false,
+			});
+			// Still in their written order.
+			expect(form?.questions.map((q) => q.text)).toEqual(["One?", "Three?"]);
+			expect(form?.truncated).toBe(true);
+		} finally {
+			limits.group = original;
+		}
 	});
 
 	test("without under, Ask goes under the innermost task the session is doing, whatever its to-dos (S4, probes P8 and P10)", async () => {

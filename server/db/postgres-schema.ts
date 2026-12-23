@@ -2379,7 +2379,34 @@ export const apiRequests = pgTable(
 		index("idx_api_requests_message").on(table.messageId),
 		index("idx_api_requests_provider").on(table.provider, table.createdAt),
 		index("idx_api_requests_kind").on(table.kind, table.createdAt),
-		index("idx_api_requests_created").on(table.createdAt, table.id),
+		index("idx_api_requests_usage").on(
+			table.createdAt,
+			table.id,
+			table.userId,
+			table.narratorId,
+			table.kind,
+			table.provider,
+			table.credentialId,
+			table.model,
+			table.inputTokens,
+			table.outputTokens,
+			table.cachedInputTokens,
+			table.cacheCreationInputTokens,
+			table.cacheCreation5mTokens,
+			table.cacheCreation1hTokens,
+			table.reasoningTokens,
+			table.cacheUsageReported,
+			table.ttftMs,
+			table.durationMs,
+			table.decodeMs,
+			table.costUsd,
+			table.costStatus,
+			table.meterUsage,
+			table.meterUnit,
+		),
+		index("idx_api_requests_failed")
+			.on(table.createdAt)
+			.where(sql.raw('"error_message" IS NOT NULL')),
 		index("idx_api_requests_token_accounting_pending")
 			.on(table.createdAt, table.id)
 			.where(sql.raw('"token_accounting_version" IS NULL')),
@@ -18269,12 +18296,41 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "idx_api_requests_created",
+          "name": "idx_api_requests_usage",
           "columns": [
             "createdAt",
-            "id"
+            "id",
+            "userId",
+            "narratorId",
+            "kind",
+            "provider",
+            "credentialId",
+            "model",
+            "inputTokens",
+            "outputTokens",
+            "cachedInputTokens",
+            "cacheCreationInputTokens",
+            "cacheCreation5mTokens",
+            "cacheCreation1hTokens",
+            "reasoningTokens",
+            "cacheUsageReported",
+            "ttftMs",
+            "durationMs",
+            "decodeMs",
+            "costUsd",
+            "costStatus",
+            "meterUsage",
+            "meterUnit"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_api_requests_failed",
+          "columns": [
+            "createdAt"
+          ],
+          "unique": false,
+          "predicate": "\"error_message\" IS NOT NULL"
         },
         {
           "name": "idx_api_requests_token_accounting_pending",

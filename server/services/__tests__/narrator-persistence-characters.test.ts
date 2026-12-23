@@ -406,6 +406,31 @@ describe("character statistics at actual persistence boundaries", () => {
 		).toBeNull();
 	});
 
+	test("the hand-picked mark follows the model a person chose, on subagents only", async () => {
+		const traits = () =>
+			JSON.parse(
+				(sqlite.prepare("SELECT traits FROM narrators WHERE id = 'n1'").get() as { traits: string })
+					.traits,
+			);
+		const pick = (model: string) =>
+			narratorPersistence.updateModel("n1", model, { pickedByUser: true });
+		await pick("prov:a");
+		expect(traits()).not.toContain("model-picked");
+
+		sqlite.run(`UPDATE narrators SET type = 'subagent', traits = '["background"]' WHERE id = 'n1'`);
+		await pick("prov:a");
+		expect(traits()).toEqual(["background", "model-picked"]);
+		// An agent restating the same model changes nothing; another model is no longer the pick.
+		await narratorPersistence.updateModel("n1", "prov:a");
+		expect(traits()).toEqual(["background", "model-picked"]);
+		await narratorPersistence.updateModel("n1", "prov:b");
+		expect(traits()).toEqual(["background"]);
+
+		await pick("prov:a");
+		await pick("__parent__");
+		expect(traits()).toEqual(["background"]);
+	});
+
 	test("COW inheritance preserves legacy null, semantic edit only measures its new private version", async () => {
 		seedNarrator("n2");
 		const msg = await narratorPersistence.persistUserMessage("n1", "old");

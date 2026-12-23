@@ -128,7 +128,11 @@ export interface UsePretextDocumentOptions {
 	 * reference changes when the pending set changes, so folding it into
 	 * buildOptions triggers a document rebuild (cards expand / collapse). */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
-	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	questionReplayOnly?: boolean;
+	resolveQuestionStatus?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => string | undefined;
 	closedGenUiRequests?: ReadonlySet<string>;
 	/**
 	 * First-frame layout / painted height of a live InlinePermission form. Both
@@ -460,6 +464,7 @@ export function usePretextDocument(
 			canOfferProviderFix: options.canOfferProviderFix,
 			canOfferModelTest: options.canOfferModelTest,
 			resolveHasPendingPermission: options.resolveHasPendingPermission,
+			questionReplayOnly: options.questionReplayOnly,
 			resolveQuestionStatus: options.resolveQuestionStatus,
 			closedGenUiRequests: options.closedGenUiRequests,
 			resolvePermissionFormPrediction: options.resolvePermissionFormPrediction,
@@ -523,6 +528,7 @@ export function usePretextDocument(
 			// Rebuild when the pending-permission set changes (its reference changes
 			// with the set), so cards expand/collapse as permissions come and go.
 			options.resolveHasPendingPermission,
+			options.questionReplayOnly,
 			options.resolveQuestionStatus,
 			options.closedGenUiRequests,
 			// The live form's reserve: a new request (prediction) and a new painted height

@@ -26,7 +26,7 @@ import { isNarratorToolPanelType } from "../dock/dock-panel-types";
 import {
 	isUnknownPanel,
 	pruneDockviewLayout as pruneWorkspaceLayout,
-	sanitizeUiPreviewLayout,
+	sanitizeSessionResourceLayout,
 } from "../panels/layout-envelope";
 import type { PanelSpec } from "./dockview-layout";
 import { PANEL_COMPONENT } from "./panel-types";
@@ -115,6 +115,7 @@ function dependentHostNarratorId(params: Record<string, unknown>): string | null
 		panelType === "file" ||
 		panelType === "knowledge" ||
 		panelType === "ui-preview" ||
+		panelType === "attention" ||
 		panelType === "outline"
 	) {
 		// A session's outline resource lives and dies with its host; a member has no host.
@@ -179,9 +180,9 @@ export function reconcileLayoutWithPanels(input: {
 	if (!input.layout || !rawPanels) {
 		return { layout: null, appended: members, droppedPanelIds: [] };
 	}
-	// Validate preview identity before considering membership. Keep the original keys
-	// for diagnostics but never hand an imported preview's arbitrary params to Dockview.
-	const safeLayout = sanitizeUiPreviewLayout(input.layout);
+	// Validate session resources before considering membership. Keep the original keys
+	// for diagnostics but never hand imported arbitrary params to Dockview.
+	const safeLayout = sanitizeSessionResourceLayout(input.layout);
 	if (!safeLayout)
 		return { layout: null, appended: members, droppedPanelIds: Object.keys(rawPanels) };
 

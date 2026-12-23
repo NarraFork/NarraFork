@@ -444,12 +444,16 @@ const SKIP_DIR_NAMES: ReadonlySet<string> = new Set([
 	"generated",
 ]);
 
+/** `compiled-worker*.test.ts` writes and deletes these under `server/` while this gate may be scanning. */
+const TEMPORARY_PROBE_PREFIX = ".compiled-worker-probe-";
+
 function toPosixRelative(absolute: string): string {
 	return relative(REPO_ROOT, absolute).split(sep).join("/");
 }
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {
+		if (entry.startsWith(TEMPORARY_PROBE_PREFIX)) continue;
 		const full = join(dir, entry);
 		if (statSync(full).isDirectory()) {
 			if (SKIP_DIR_NAMES.has(entry)) continue;
@@ -475,6 +479,7 @@ function collectSourceFiles(dir: string, out: string[] = []): string[] {
 /** Every .ts/.tsx file, exemptions included — used to prove the exemptions stay small. */
 function allTypeScriptFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {
+		if (entry.startsWith(TEMPORARY_PROBE_PREFIX)) continue;
 		const full = join(dir, entry);
 		if (statSync(full).isDirectory()) {
 			if (SKIP_DIR_NAMES.has(entry)) continue;

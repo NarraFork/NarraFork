@@ -118,6 +118,33 @@ if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavail
 					).toBe(true);
 				}
 			}
+			// A single ordinary question is immediately usable even in a compact chat.
+			await page.setViewport({ width: 280, height: 640 });
+			await page.goto(`${origin}/session?ordinary&lang=zh-CN`);
+			const question = "[data-session-question]";
+			await page.locator(`${question} [data-question-option]`).wait();
+			expect(await page.$("[role=dialog]")).toBeNull();
+			expect(
+				await page.$$eval(`${question} [data-question-option]`, (nodes) =>
+					nodes.map((n) => n.textContent),
+				),
+			).toEqual(["A", "B"]);
+			expect(await page.$eval(question, (n) => n.scrollWidth <= n.clientWidth)).toBe(true);
+			// No dock on a phone: full-screen review is explicit and system Back dismisses it.
+			await page.click(`${question} [aria-label="全屏查看"]`);
+			await page.locator('[role="dialog"] input[type="radio"][value="A"]').wait();
+			await page.evaluate(() => window.__notificationFixture.back());
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			await page.locator(`${question} [data-question-option]`).wait();
+			await page.goto(`${origin}/session?ordinary&long`);
+			const picker = `${question} [aria-label="${narratorEn.attentionBar.items}"]`;
+			await page.locator(picker).wait();
+			expect(await page.$$eval(question, (rows) => rows.length)).toBe(1);
+			await page.click(picker);
+			await page.locator("::-p-text(Extra question 0)").wait();
+			await page.keyboard.press("Escape");
+			await page.waitForSelector('[role="dialog"]', { hidden: true });
+			await page.setViewport({ width: 390, height: 844 });
 			await page.goto(`${origin}/?long`);
 			await page.locator('[data-attention-id="question:extra-25"]').wait();
 			const dialog = '[role="dialog"]';
@@ -179,6 +206,7 @@ if (!chrome) console.warn("SKIP notification focus regression: Chrome is unavail
 			const labels = (selector: string) =>
 				page.$$eval(selector, (nodes) => nodes.map((node) => node.textContent?.trim()));
 			expect(await labels("fieldset button")).toEqual([
+				narratorEn.asyncQuestionSupplement,
 				narratorEn.submitAnswer,
 				narratorEn.moreActions,
 			]);

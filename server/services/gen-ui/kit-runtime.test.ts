@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LocalBackend } from "@server/lib/agent/execution/local-backend";
-import { genUiParameters } from "@server/lib/agent/tools/gen-ui";
+import { genUiParameters, genUiTool } from "@server/lib/agent/tools/gen-ui";
 import type { ToolContext } from "@server/lib/agent/types";
 import { readGenUiKitNotice } from "@shared/gen-ui-kit";
 import type { WorkspaceContext } from "@shared/workspace-context";
@@ -12,8 +12,8 @@ import { UNRESTRICTED_RUNTIME_POLICY } from "../agent-runtime/policy";
 import { answerGenUiForm, isGenUiFormWaiting } from "./form-wait";
 import {
 	approveKitRequest,
-	dismissKitRequest,
 	getKitRequest,
+	getSessionKitAttention,
 	resetKitRequestsForTest,
 } from "./kit-requests";
 import { executeKitAction, type KitToolEnvironment } from "./kit-runtime";
@@ -102,6 +102,16 @@ async function buildWithApproval(env: KitToolEnvironment) {
 const KIT_JSON = JSON.stringify({ version: 1, components: [{ name: "Pill", from: "./Pill" }] });
 
 describe("GenUI tool schema", () => {
+	test("the first tool description gates kit_build on a project-specific prototype", () => {
+		const description = String(genUiTool.description);
+		const introduction = description.slice(0, 512);
+		expect(introduction).toContain("Do not suggest a component kit");
+		expect(introduction).toContain("explicitly requests a prototype matching this project's UI");
+		expect(introduction).toContain("Reuse an existing kit");
+	});
+	test("simple choices use the native questionnaire rather than a new canvas", () => {
+		expect(genUiTool.description).toContain("For simple A/B choices prefer AskUserQuestion");
+	});
 	test("each action accepts exactly its own fields", () => {
 		const ok = [
 			{ action: "render", source: "<Stack />" },
@@ -152,8 +162,7 @@ describe("render", () => {
 		expect(result.title).toBe("Plans");
 		expect(result.output).toContain("built-in Mantine component kit (4 elements)");
 		expect(result.metadata?.genUiInline).toEqual({ version: 1, kit: "builtin" });
-		// Not a frontend project (no package.json): the user is not nagged about a kit.
-		expect(notice(result)).toEqual({ state: "builtin" });
+		expect(result.metadata?.genUiKit).toBeUndefined();
 	});
 
 	test("unknown tags become placeholders and the model is told what it probably meant", async () => {
@@ -275,33 +284,37 @@ describe("render", () => {
 			);
 	});
 
-	test("a frontend project without a kit is asked once, not under every render", async () => {
-		const { env } = await fixture({ "package.json": "{}" });
-		const first = await executeKitAction({ action: "render", source: "<Stack />" }, env);
-		const second = await executeKitAction({ action: "render", source: "<Group />" }, env);
-		// The prompt is on the first card only; the request itself stays open.
-		expect(notice(first)?.request).toMatchObject({ kind: "build", state: "pending" });
-		expect(notice(second)).toEqual({ state: "builtin" });
-		expect(getKitRequest("n", "workspace")?.id).toBe(notice(first)?.request?.id as string);
-		// The agent hears about the prompt when the user does, and is told it will not repeat;
-		// a build still needs the user's approval, so later renders need not say it again.
-		expect(first.output).toContain("Do not build until they confirm");
-		expect(first.output).toContain("Rendering again does not ask them again");
-		expect(second.output).not.toContain("Do not build until they confirm");
-		// Once the user confirms, the next result carries the approval for the agent.
-		approveKitRequest("n", notice(first)?.request?.id as string);
-		const third = await executeKitAction({ action: "render", source: "<Group />" }, env);
-		expect(notice(third)?.request).toMatchObject({ state: "approved" });
-		expect(third.output).toContain("has approved a kit build");
+	test("no build prompts for frontend workspaces, unbuilt kits or stale bundles", async () => {
+		const { env, root } = await fixture({ "package.json": "{}" });
+		const render = async (runtime: string) => {
+			const result = await executeKitAction({ action: "render", source: "<div />" }, env);
+			expect(result.metadata?.genUiInline).toEqual({ version: 1, kit: runtime });
+			expect(result.metadata?.genUiKit).toBeUndefined();
+			expect(result.output).not.toMatch(/confirm|kit_build|has been asked/);
+			expect(getKitRequest("n", "workspace")).toBeNull();
+		};
+		await render("builtin");
+		await mkdir(join(root, KIT), { recursive: true });
+		const manifest = join(root, KIT, "kit.json");
+		await writeFile(manifest, KIT_JSON);
+		await render("builtin");
+		await buildWithApproval(env);
+		await writeFile(manifest, `${KIT_JSON}\n`);
+		expect(notice(await executeKitAction({ action: "kit_status" }, env))?.state).toBe("stale");
+		await render("project");
 	});
 
-	test("a declined prompt stays declined for passive suggestions", async () => {
-		const { env } = await fixture({ "package.json": "{}" });
-		const first = await executeKitAction({ action: "render", source: "<Stack />" }, env);
-		dismissKitRequest("n", notice(first)?.request?.id as string);
-		const later = await executeKitAction({ action: "render", source: "<Stack />" }, env);
-		expect(notice(later)).toEqual({ state: "builtin" });
-		expect(later.output).not.toContain("Do not build until they confirm");
+	test("renders never repeat an explicit build request or its approval", async () => {
+		const { env } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		const request = notice(await executeKitAction({ action: "kit_build" }, env))?.request;
+		if (!request) throw new Error("Expected a build request");
+		for (const state of ["pending", "approved"]) {
+			if (state === "approved") approveKitRequest("n", request.id);
+			const result = await executeKitAction({ action: "render", source: "<Stack />" }, env);
+			expect(result.metadata?.genUiKit).toBeUndefined();
+			expect(result.output).not.toMatch(/confirm|approved|kit_build/);
+			expect(getKitRequest("n", "workspace")).toMatchObject({ id: request.id, state });
+		}
 	});
 
 	test("a built project kit replaces the built-in component set", async () => {
@@ -318,9 +331,69 @@ describe("render", () => {
 });
 
 describe("kit_build confirmation", () => {
+	test("a missing or malformed manifest never prompts the user to build", async () => {
+		const { env, root } = await fixture();
+		await mkdir(join(root, KIT), { recursive: true });
+		for (const content of [undefined, "{"]) {
+			if (content) await writeFile(join(root, KIT, "kit.json"), content);
+			const result = await executeKitAction({ action: "kit_build" }, env);
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("No build requested");
+			expect(getKitRequest("n", "workspace")).toBeNull();
+		}
+	});
+	test("a manifest broken after the approval keeps it and says what to fix", async () => {
+		const { env, root } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		const asked = await executeKitAction({ action: "kit_build" }, env);
+		const id = notice(asked)?.request?.id as string;
+		approveKitRequest("n", id);
+		await writeFile(join(root, KIT, "kit.json"), "{");
+		const { runs, runCommand } = vite("1");
+		const broken = await executeKitAction({ action: "kit_build" }, { ...env, runCommand });
+		expect(broken.isError).toBe(true);
+		expect(broken.output).toContain("approval still stands");
+		expect(broken.output).not.toMatch(/No build requested|Do not suggest/);
+		expect(notice(broken)?.request).toMatchObject({ id, state: "approved" });
+		await writeFile(join(root, KIT, "kit.json"), KIT_JSON);
+		expect(runs).toEqual([]);
+		const built = await executeKitAction({ action: "kit_build" }, { ...env, runCommand });
+		expect(built.isError).toBeFalsy();
+		expect(runs).toHaveLength(1);
+	});
+	test("a manifest referencing files outside the workspace fails before asking for approval", async () => {
+		const { root, env, writes } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		for (const fields of [
+			{ components: [{ name: "Pill", from: "../../../../outside/Pill" }] },
+			{ components: [{ name: "Pill", from: "C:\\outside\\Pill" }] },
+			{ styles: ["../../../../external.css"] },
+			{ setup: "..\\..\\..\\..\\outside\\setup.tsx" },
+		]) {
+			await writeFile(
+				join(root, KIT, "kit.json"),
+				JSON.stringify({ ...JSON.parse(KIT_JSON), ...fields }),
+			);
+			const result = await executeKitAction({ action: "kit_build" }, env);
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("outside the workspace");
+			expect(notice(result)?.request).toBeUndefined();
+			expect(getKitRequest("n", "workspace")).toBeNull();
+		}
+		expect(writes).toEqual([]);
+	});
 	test("without the user's confirmation nothing is generated or run", async () => {
 		const { env, root, writes } = await fixture({ [`${KIT}/kit.json`]: KIT_JSON });
+		env.ctx.currentToolUseId = "use";
+		env.ctx.toolCallBinding = { toolCallId: "row", attempt: 1 };
 		const result = await executeKitAction({ action: "kit_build" }, env);
+		const item = await getSessionKitAttention("n", async () => env.workspace);
+		expect(item).toMatchObject({
+			id: `kit:${notice(result)?.request?.id}`,
+			toolName: "GenUI",
+			toolCallId: "row",
+			toolUseId: "use",
+			blocking: false,
+		});
+		expect(item?.messageId).toBeUndefined();
 		expect(result.isError).toBeFalsy();
 		expect(result.output).toContain("waiting for the user's confirmation");
 		expect(notice(result)?.request).toMatchObject({ kind: "build", state: "pending" });
@@ -399,6 +472,8 @@ describe("kit_status", () => {
 		const { env } = await fixture();
 		const result = await executeKitAction({ action: "kit_status" }, env);
 		expect(result.output).toContain("No project component kit");
+		expect(result.output).toContain("explicitly requests a prototype");
+		expect(getKitRequest("n", "workspace")).toBeNull();
 		expect(result.output).toContain("kit.json");
 		expect(result.output).toContain('{action:"kit_build"}');
 	});
@@ -416,6 +491,7 @@ describe("kit_status", () => {
 		expect(result.output).toContain("File apps run offline, including with a project kit");
 		expect(result.output).toContain("<Pill> — Rounded label");
 		expect(result.output).toContain("Do not build until they confirm");
-		expect(notice(result)?.request?.state).toBe("pending");
+		expect(notice(result)?.request).toBeUndefined();
+		expect(getKitRequest("n", "workspace")?.state).toBe("pending");
 	});
 });

@@ -120,8 +120,8 @@
 	},
 	"treatAsLocalAccess": "Treat access as local and show file manager menus",
 	"treatAsLocalAccessDesc": "Show file manager menus even when accessing through a domain or LAN address. The file manager opens on the NarraFork server, not on the browser's device. Enable only when both are on the same machine. This preference applies to all browsers signed in as this user; remote executor files remain excluded.",
-	"permissionRuleAutoApprove": "Automatically approve permission rule requests",
-	"permissionRuleAutoApproveDesc": "Administrator only; off by default. When enabled AND the narrator uses Allow all mode, rule requests still require dedicated strict reflection, regardless of the ordinary danger-reflection level. Otherwise a human must approve. This does not bypass inherited deny rules or capability ceilings.",
+	"permissionRuleAutoApprove": "Review permission rule requests automatically even when danger reflection is off",
+	"permissionRuleAutoApproveDesc": "Administrator only; off by default. In Allow all mode with danger reflection on, at any level, a dedicated strict reflection decides rule requests without waiting for a person. Turn this on to do the same for Allow all sessions whose danger reflection is off. Otherwise a human must approve. This does not bypass inherited deny rules or capability ceilings.",
 	"modelLibrary": {
 		"filters": "Filter models",
 		"count_one": "{{count}} model",

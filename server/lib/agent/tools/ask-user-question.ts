@@ -9,6 +9,9 @@ import { z } from "zod/v4";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 
 const nonEmptyText = z.string().trim().min(1);
+const questionPrompt =
+	"The FULL question text, including essential constraints. Keep simple questions short; put background in context.";
+const optionExplanation = "Explain the impact of this choice only if the header is not enough.";
 
 /** Read the `withdraw` list off a raw tool input, ignoring malformed entries. */
 export function readWithdrawIds(input: unknown): string[] {
@@ -64,9 +67,11 @@ export const askUserQuestionTool: ToolDefinition = {
 		"2. Clarify ambiguous instructions\n" +
 		"3. Get decisions on implementation choices as you work\n" +
 		"4. Offer choices to the user about what direction to take.\n\n" +
-		"IMPORTANT — use ONLY these two field names on questions and options:\n" +
-		"- `header`: SHORT title (about 1-8 words). Same role on questions and options.\n" +
-		"- `description`: The longer text. On a question this is the FULL prompt the user must read (background, constraints, and the actual question). On an option it is what that choice means. Both are displayed.\n" +
+		"Prefer this native questionnaire to Canvas for simple A/B choices. A choice is not permission to execute a protected action.\n" +
+		"IMPORTANT — use ONLY these two field names for text on questions and options:\n" +
+		"- `header`: SHORT title for the question; a clear, distinct, short answer on each option.\n" +
+		"- `description`: Put the FULL prompt in the question's description, as one short question when possible. Put background in top-level `context`. Omit option descriptions when the headers suffice.\n" +
+		"For complex decisions explain why the choice matters, how the options differ, their effects and why you recommend one.\n" +
 		"Do not invent other field names (`id`, `question`, `content`, `label`, ...). Do not cram the long prompt into `header`.\n\n" +
 		"Usage notes:\n" +
 		'- Users will always be able to select "Other" to provide custom text input\n' +
@@ -110,8 +115,7 @@ export const askUserQuestionTool: ToolDefinition = {
 							minLength: 1,
 						},
 						description: {
-							description:
-								"The FULL question text the user reads — background, constraints, and the actual question. Displayed under the header. Put the long prompt here.",
+							description: questionPrompt,
 							type: "string",
 						},
 						options: {
@@ -130,8 +134,7 @@ export const askUserQuestionTool: ToolDefinition = {
 										minLength: 1,
 									},
 									description: {
-										description:
-											"Explanation of what this option means or what will happen if chosen.",
+										description: optionExplanation,
 										type: "string",
 									},
 									preview: {
@@ -198,18 +201,12 @@ export const askUserQuestionTool: ToolDefinition = {
 				.array(
 					z.object({
 						header: nonEmptyText.describe("SHORT title for this question (about 1-8 words)"),
-						description: z
-							.string()
-							.optional()
-							.describe("The FULL question text the user reads — put the long prompt here"),
+						description: z.string().optional().describe(questionPrompt),
 						options: z
 							.array(
 								z.object({
 									header: nonEmptyText.describe("Short option title shown to the user"),
-									description: z
-										.string()
-										.optional()
-										.describe("Explanation of what this option means"),
+									description: z.string().optional().describe(optionExplanation),
 									preview: z.string().optional(),
 								}),
 							)

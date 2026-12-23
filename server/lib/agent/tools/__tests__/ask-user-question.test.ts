@@ -187,6 +187,10 @@ describe("AskUserQuestion — async mode predicates", () => {
 		expect(askUserQuestionTool.description).toContain("SHORT title");
 		expect(askUserQuestionTool.description).toContain("FULL prompt");
 		expect(askUserQuestionTool.description).toContain("Do not cram the long prompt into `header`");
+		expect(askUserQuestionTool.description).toContain("simple A/B choices");
+		expect(askUserQuestionTool.description).toContain("background in top-level `context`");
+		expect(askUserQuestionTool.description).toContain("Omit option descriptions");
+		expect(askUserQuestionTool.description).toContain("why you recommend one");
 	});
 });
 

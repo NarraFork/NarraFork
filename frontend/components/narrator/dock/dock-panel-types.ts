@@ -9,6 +9,7 @@
 import type { IDockviewPanel } from "dockview-react";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import {
+	type AttentionPanelParams,
 	dockPanelId as sharedDockPanelId,
 	type FilePanelParams,
 	type KnowledgePanelParams,
@@ -37,6 +38,7 @@ export type NarratorDockPanelParams =
 	| SubagentPanelParams
 	| FilePanelParams
 	| UiPreviewPanelParams
+	| AttentionPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamPanelParams
@@ -61,6 +63,7 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	subagent: PANEL_COMPONENT.subagent,
 	file: PANEL_COMPONENT.file,
 	"ui-preview": PANEL_COMPONENT["ui-preview"],
+	attention: PANEL_COMPONENT.attention,
 	knowledge: PANEL_COMPONENT.knowledge,
 	outline: PANEL_COMPONENT.outline,
 	"team-attention": PANEL_COMPONENT["team-attention"],
@@ -75,7 +78,7 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 export function dockPanelId(
 	type: Exclude<
 		NarratorDockPanelType,
-		"subagent" | "file" | "ui-preview" | "knowledge" | "outline" | "team-item"
+		"subagent" | "file" | "ui-preview" | "attention" | "knowledge" | "outline" | "team-item"
 	>,
 ): string {
 	return sharedDockPanelId(type);
@@ -225,6 +228,7 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	subagent: PANEL_DEFAULT_TITLE.subagent,
 	file: PANEL_DEFAULT_TITLE.file,
 	"ui-preview": PANEL_DEFAULT_TITLE["ui-preview"],
+	attention: PANEL_DEFAULT_TITLE.attention,
 	knowledge: PANEL_DEFAULT_TITLE.knowledge,
 	outline: PANEL_DEFAULT_TITLE.outline,
 	"team-attention": PANEL_DEFAULT_TITLE["team-attention"],

@@ -10,6 +10,8 @@ anchors:
   - server/services/notification-service.ts
   - server/services/bot-chat.ts
   - frontend/components/gen-ui/
+  - frontend/components/narrator/question/SessionKitAttention.tsx
+  - server/services/human-attention-service.ts#sessionPage
   - server/routes/gen-ui.ts
   - server/lib/validators/gen-ui.ts
   - server/services/agent-communication.ts
@@ -47,7 +49,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 ---
 # 与人交互的工具
 
@@ -60,6 +62,11 @@ verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
 - Notification：`list_channels` 查询某个确切用户的钉钉/飞书渠道状态，`send` 主动发送；必须恰好给 `user_id` 或 `username` 之一，不能枚举用户；`title` ≤120、`message` ≤4000，`channels` 最多 2 个且去重，选中但不可用的渠道不发送也不改投。只读或严格计划模式、或叙述者已不存在时拒绝发送（`NotificationSendForbiddenError`，`notification-service.ts:assertNotificationSendAllowed` 每次发送都重读叙述者当前模式）；查用户、叙述者与偏好都在读 Worker 上（`worker-required`），Worker 不可用时发送失败，不回主线程；其他错误统一返回通用文案，避免泄露查询或 webhook 地址。
 - ShareFile：生成临时下载链接，默认有效期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；目录自动打成 .tar.gz，单文件可选 gzip，传路径数组则打成 .zip（最多 128 个来源）。归档子进程有 5 分钟硬超时和 8KB 的 stderr 上限（`share-file.ts:runArchiver`）；分享前对来源做隐私扫描（`assertRecordingShareSource`，5 秒期限）；`preview: true` 让聊天卡片内联预览。链接任何持有 URL 的人都能访问。
 - GenUI：动作 `render`（以类 JSX 的“数据”渲染 Mantine/HTML，非代码；`bind` 保存控件状态，`sendPrompt`/`submit`/`openLink` 是唯一的回传手势，`wait:true` 时调用挂起直到提交、明确结束、超时或中止）、`request`（持久异步表单）、`create` + `show`（完整 React 应用，目录在 `GEN_UI_DIRECTORY`）、`inspect`、`kit_build`、`kit_status`。各动作的参数组合在入参校验里强制（`gen-ui.ts`）。人这一侧的路由（`routes/gen-ui.ts`）要会话写权限；查看或提交 `request`、回答 `wait:true` 的表单（`POST /:id/gen-ui/form/:toolUseId?toolCallId=…`，让挂起的调用继续）与批准构建 kit（`kit/approve`，唤醒会话）算驱动会话，`authorize(c, id, "drive")` 对团队协调者另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）；读 kit、取 bundle、驳回 kit 请求不受此限。这组路由挂在 `narratorRoutes` 之前，不经它的通用门。
+- 工具说明开头、`create` 和 `kit_status` 共用 `GEN_UI_KIT_GUIDANCE`：不要主动建议组件包；仅在用户明确要求按当前项目做原型时，自行判断是否需要真实组件，优先复用已有包。`create`、`show`、`render` 和 `kit_status` 不创建或附带构建请求，即使项目有 `package.json`、组件包未构建或已过期。
+- 只有显式 `kit_build` 才申请构建。`kit.ts:validateKitPaths` 在请求授权前及构建重新读取清单后都校验 Vite 根目录、组件、样式和 setup 的路径。清单无效不新建请求，也不改动已有批准：批准后才写坏清单时，回执说明原因和批准仍有效，不说「没有请求构建」。已有可用包仍按原签名校验。请求按会话和工作区复用，用户在原工具卡或会话待办中确认后宿主才可运行项目 Vite，构建成功后消耗授权。
+- `kit-requests.ts:getSessionKitAttention` 只把当前会话、当前工作区的待确认请求作为非阻塞 `kit:` 项放进[会话待办栏](../../narrator/questions-plan.md)，不进全局收件箱或问卷表。请求在进程内保留 24 小时，最多 2000 条；新增、结束或到期会通知待办刷新。批准和暂不构建都由 `kit-service.ts` 重新核对当前工作区的请求 ID，不走通用工具审批。
+- 组件包确认由 `kit-client.ts` 共享同一请求锁。读取返回 403 时只显示一行说明，不报错也不给重试，会话权限变化后才重读；请求已不在时写「已处理或已失效」，因为看不出是哪一种。若审批卡因列表先刷新而卸载，保留原请求的结果回调到完成；不把卸载、其他人处理或 GET 看不到请求当作本人批准。内置表单结果未知时只显示脱敏核验入口，不允许重发 POST。
+- `SessionKitAttention` 和原工具卡复用 `KitNoticeBar`。`kit-client.ts:watchKitRequest` 按账号、登录代次、会话和请求 ID 共享概览及提交锁，提交期间卸载也不释放锁。新请求不沿用旧预览的空概览，结果不明时只重读，不自动重发。服务端并发批准只投递一次；投递中给读者仍显示待确认，失败恢复原请求和原到期时间。
 
 - GenUI 文件预览按原目录读取**当前文件**，不是历史快照。本地建仓前的引用只接受同根建仓或能核实 Git 公共目录的同仓工作树；不跨设备或按同名目录猜测。原路径及依赖仍需通过当前 Read 权限与规范路径校验，返回前复查工作区和设备代次。没有结果引用时，只允许本会话、非历史副本的运行中 `render({path})` 在原执行设备和 cwd 解析。
 - 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。
@@ -70,7 +77,8 @@ verified_at: 5441fa68f3951f51b6fe185125ec4dfb67a3c839
 - `createIsolatedAppShell` 的独立父文档限制子文档导航。新 `canvas` API 只通过启动时建立的私有消息端口转发真实点击，供自定义操作及 `Form` / `FloatingForm` 使用。旧 `genUI` 回传和外链仍需确认。公开产物和检查预览禁用会话组件与动作；公开会话转录仍为静态。
 - 文件应用与普通标记不是同一资源策略。`kit_status`、`kit_build` 成功回执、`create` 和 `show` 明确文件应用应自带数据和资源，不依赖联网。已存在的 kit 如果实际触发外部资源限制，只向当前视图转发一次受限标记，标题显示「离线预览」，不显示或转发 URL，不挤占应用区域。刷新重新判断；正常加载不显示。
 - 新的内置表单走 `GenUI({action:"request",title,context,source,size?})`：`request-definition.ts` 严格解析内置控件、绑定及提交按钮，拒绝未知字段、超限、重复、选项不匹配及非 submit 动作。不接受文件、项目 kit、wait。`input-request.ts` 核对提问权限、真实执行行与当前主体，冻结定义并立即返回 requestId 和状态，**不是答案**。独立工作可继续，答复由[异步问题链路](../../narrator/questions-plan.md)送达。同一调用重放返回原 ID 和当前状态；以 `Question` 查询、撤回或确认处理，不要重复发问。
-- 答复以服务端确认的提交 ID 为准。回执丢失时只重读状态。如果另一个提交已经答完，当前页面显示本次提交未生效，在解除提交锁前单独通知收件箱，不推进处理数；同一回执刷新后仍保留提示，回退重开不沿用。双页并发与丢失回执由 `gen-ui-input-request.test.ts` 覆盖：只观察 POST 之后的核验 GET，按 SQLite 中胜出的提交 ID 断言两个页面各自可见的结果，不依赖卸载后浏览器还保留响应体。
+- 内置表单的工具卡和待办入口在同一页面按登录代次、账号、会话、请求和工具行共享读取与提交锁，最后一张卡卸载也要等提交核验结束。`shared-state.ts:requestDraftKey` 另按鉴权后详情里的 `toolUseId`、责任代次和修订隔离草稿；待办摘要不能授权显示内容。请求确认不可用时清除草稿，另一窗口先答时仍获授权者可复制本页原有文字。
+- 答复以服务端确认的提交 ID 为准。回执丢失时只重读状态，仍不确定则只提供核验入口，不再显示可提交的旧表单。如果另一个提交已经答完，当前页面显示本次提交未生效，在解除提交锁前单独通知收件箱，不推进处理数；同一回执刷新后仍保留提示，回退重开不沿用。双页并发与丢失回执由 `gen-ui-input-request.test.ts` 覆盖：只观察 POST 之后的核验 GET，按 SQLite 中胜出的提交 ID 断言两个页面各自可见的结果，不依赖卸载后浏览器还保留响应体。
 - 答复属于共享会话，但在匿名分享、Markdown/JSON 和 CLI 导出中与工具卡一样静态化。`gen-ui/receipt.ts` 识别结构标记、答复或事件消息索引及旧档的精确请求 ID，不依赖标题、字段名或用户正文。管理员原始备份另见[数据迁移](../../data/portability.md)。
 - 兼容的 `render({wait:true})` 仍在内存等候。提交和明确结束共用登录代次、会话、`toolUseId`、`toolCallId` 的在途和已答判定。缺行 ID 返回 400 而非 409，避免旧页面将回答改发聊天。项目组件包和文件应用都须先经宿主确认实际回答。收起不作答，失败不转聊天。
 

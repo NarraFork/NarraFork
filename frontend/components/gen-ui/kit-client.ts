@@ -1,10 +1,17 @@
-import { authorizedFetch, getAuthSnapshot, onTokenChange } from "@frontend/lib/api/client";
+import {
+	ApiError,
+	authorizedFetch,
+	getAuthSnapshot,
+	onTokenChange,
+} from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	GEN_UI_KIT_LIMITS as LIMITS,
 	type GenUiKitBundle,
 	type GenUiKitRequest,
 	type GenUiKitStatus,
 } from "@shared/gen-ui-kit";
+import { HUMAN_ATTENTION_CHANGED_WS_TYPE } from "@shared/human-attention";
 import {
 	boundedText,
 	loadBuiltinRuntime,
@@ -32,7 +39,7 @@ async function json<T>(response: Response, maxBytes: number): Promise<T> {
 		} catch {
 			// Do not display arbitrary HTML returned by an upstream proxy.
 		}
-		throw new Error(message);
+		throw new ApiError(message, response.status);
 	}
 	return JSON.parse(text) as T;
 }
@@ -41,7 +48,10 @@ async function json<T>(response: Response, maxBytes: number): Promise<T> {
 // scroll through history). They share one answer for a few seconds; kit state changes
 // on the scale of builds, not frames.
 const OVERVIEW_TTL_MS = 3000;
-const overviews = new Map<string, { at: number; value: Promise<KitOverview> }>();
+const overviews = new Map<
+	string,
+	{ at: number; value: Promise<KitOverview>; checkedRequests: Set<string> }
+>();
 const overviewKey = (generation: number, narratorId: string) =>
 	JSON.stringify([generation, narratorId]);
 
@@ -60,7 +70,7 @@ export function loadKitOverview(narratorId: string, signal: AbortSignal): Promis
 			cache: "no-store",
 			redirect: "error",
 		}).then((response) => json<KitOverview>(response, 256 * 1024));
-		entry = { at: Date.now(), value };
+		entry = { at: Date.now(), value, checkedRequests: new Set() };
 		overviews.delete(key);
 		overviews.set(key, entry);
 		if (overviews.size > 8) overviews.delete(overviews.keys().next().value as string);
@@ -69,6 +79,34 @@ export function loadKitOverview(narratorId: string, signal: AbortSignal): Promis
 		});
 	}
 	return unlessAborted(entry.value, signal).finally(() => checkSession(generation));
+}
+
+/** A preview's cached or in-flight overview may predate this kit_build request. */
+export async function loadKitRequest(
+	narratorId: string,
+	requestId: string,
+	signal: AbortSignal,
+): Promise<GenUiKitRequest | null> {
+	const { generation } = getAuthSnapshot();
+	const key = overviewKey(generation, narratorId);
+	const previous = overviews.get(key);
+	// Let cards mounted together share one refresh, even for different historical IDs.
+	// Only invalidate the entry we saw at mount, and only once per request in its TTL.
+	await Promise.resolve();
+	signal.throwIfAborted();
+	checkSession(generation);
+	if (previous && overviews.get(key) === previous && !previous.checkedRequests.has(requestId))
+		overviews.delete(key);
+	const reading = loadKitOverview(narratorId, signal);
+	overviews.get(key)?.checkedRequests.add(requestId);
+	const { request } = await reading;
+	if (request?.id !== requestId) return null;
+	if (
+		(request.kind !== "build" && request.kind !== "update") ||
+		(request.state !== "pending" && request.state !== "approved")
+	)
+		throw new Error("Invalid kit request");
+	return request;
 }
 
 /** Call after anything that changes kit or request state, so the next read is fresh. */
@@ -168,7 +206,148 @@ export async function approveKitRequest(
 }
 
 export async function dismissKitRequest(narratorId: string, requestId: string): Promise<void> {
-	await json<unknown>(await post(narratorId, "dismiss", requestId), 16 * 1024);
+	const receipt = await json<{ dismissed?: boolean } | null>(
+		await post(narratorId, "dismiss", requestId),
+		16 * 1024,
+	);
+	if (receipt?.dismissed !== true) throw new Error("The kit request was not dismissed");
+}
+
+export interface KitDecisionState {
+	/** `denied`: this reader may not decide on builds, so there is nothing to retry. */
+	request: GenUiKitRequest | null | "loading" | "denied" | "loadFailed" | "failed";
+	busy: boolean;
+}
+
+type KitListener = (state: KitDecisionState, saved?: boolean) => void;
+const decisions = new Map<string, ReturnType<typeof kitDecision>>();
+
+/** One authoritative read and one synchronous lock for the tool row, bar and dock. */
+function kitDecision(key: string, narratorId: string, requestId: string) {
+	const owner = getAuthSnapshot();
+	const listeners = new Set<KitListener>();
+	// The list may remove the card before the POST finishes. Keep only its receipt callback.
+	const receipts = new Set<(saved: boolean) => void>();
+	let state: KitDecisionState = { request: "loading", busy: false };
+	let reading: AbortController | undefined;
+	let disposed = false;
+	const current = () => !disposed && owner === getAuthSnapshot();
+	const publish = (next: KitDecisionState, saved = false) => {
+		state = next;
+		for (const listener of listeners) listener(state, saved);
+	};
+	const reload = (fresh = true, quiet = false) => {
+		if (!current() || state.busy) return;
+		reading?.abort();
+		const controller = new AbortController();
+		reading = controller;
+		if (fresh) forgetKitOverview(narratorId);
+		if (!quiet) publish({ request: "loading", busy: false });
+		void loadKitRequest(narratorId, requestId, controller.signal).then(
+			(request) => {
+				if (current() && !controller.signal.aborted) publish({ request, busy: false });
+			},
+			(error) => {
+				if (!current() || controller.signal.aborted) return;
+				const denied = error instanceof ApiError && error.status === 403;
+				publish({ request: denied ? "denied" : "loadFailed", busy: false });
+			},
+		);
+	};
+	const refreshOpen = (quiet: boolean) => {
+		// Another session's or request's change does not grant access.
+		if (quiet && state.request === "denied") return;
+		if (state.request && (typeof state.request === "string" || state.request.state === "pending"))
+			reload(true, quiet);
+	};
+	const handle = narratorWSManager.addListener(
+		{
+			types: [
+				HUMAN_ATTENTION_CHANGED_WS_TYPE,
+				"workspace_context_changed",
+				"narrator_access_changed",
+				"project_access_changed",
+			],
+		},
+		(event) => {
+			if (event.type === "workspace_context_changed") {
+				if (event.narratorId === narratorId) reload();
+			} else refreshOpen(event.type === HUMAN_ATTENTION_CHANGED_WS_TYPE);
+		},
+	);
+	const disconnect = narratorWSManager.onConnectionChange((connected) => {
+		if (connected) refreshOpen(false);
+	});
+	const disposeIfUnused = () => {
+		// Recycling a row must not let a second copy submit during the same POST.
+		if (listeners.size || state.busy || disposed) return;
+		disposed = true;
+		reading?.abort();
+		narratorWSManager.removeListener(handle);
+		disconnect();
+		decisions.delete(key);
+	};
+	const submit = async (request: GenUiKitRequest, action: "approve" | "dismiss") => {
+		if (!current() || state.busy || request !== state.request || request.state !== "pending")
+			return;
+		reading?.abort();
+		publish({ request, busy: true });
+		let result: GenUiKitRequest | null | "failed" = "failed";
+		try {
+			if (action === "approve") {
+				const next = await approveKitRequest(narratorId, requestId);
+				if (next.request?.id === requestId && next.request.state === "approved")
+					result = next.request;
+			} else {
+				await dismissKitRequest(narratorId, requestId);
+				result = null;
+			}
+		} catch {
+			// Retry is a fresh GET only; never repeat a possibly successful authorization.
+		} finally {
+			if (current()) {
+				forgetKitOverview(narratorId);
+				publish({ request: result, busy: false }, result !== "failed");
+				for (const finish of receipts) finish(result !== "failed");
+			} else state = { request: null, busy: false };
+			receipts.clear();
+			disposeIfUnused();
+		}
+	};
+	return {
+		subscribe(listener: KitListener, inQueue: boolean) {
+			// A newly projected request may have been checked in a different workspace
+			// while its historical tool row was visible. Recheck a previous negative result.
+			if (!reading || (inQueue && !state.request)) reload(inQueue);
+			listeners.add(listener);
+			listener(state);
+			return {
+				reload,
+				submit,
+				dispose(finish?: (saved: boolean) => void) {
+					if (state.busy && finish) receipts.add(finish);
+					listeners.delete(listener);
+					disposeIfUnused();
+				},
+			};
+		},
+	};
+}
+
+export function watchKitRequest(
+	narratorId: string,
+	requestId: string,
+	inQueue: boolean,
+	listener: KitListener,
+) {
+	const { generation, userId } = getAuthSnapshot();
+	const key = JSON.stringify([generation, userId, narratorId, requestId]);
+	let decision = decisions.get(key);
+	if (!decision) {
+		decision = kitDecision(key, narratorId, requestId);
+		decisions.set(key, decision);
+	}
+	return decision.subscribe(listener, inQueue);
 }
 
 export type GenUiFormAnswer =

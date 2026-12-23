@@ -9,6 +9,8 @@ export const REMOTE_MODULE_REPLACEMENTS: Readonly<Record<string, string>> = {
 	"components/plugins/PluginUiSurfaceContext.tsx": "remote/plugin-boundary.tsx",
 	"components/gen-ui/GenUICard.tsx": "remote/plugin-boundary.tsx",
 	"components/gen-ui/GenUiRequestCard.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/KitNoticeBar.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/shared-state.ts": "remote/unsupported-hooks.ts",
 	"components/gen-ui/PreviewHost.tsx": "remote/plugin-boundary.tsx",
 	"components/gen-ui/canvas-navigation.ts": "remote/plugin-boundary.tsx",
 	"components/gen-ui/PreviewWindow.tsx": "remote/plugin-boundary.tsx",

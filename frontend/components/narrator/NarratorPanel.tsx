@@ -153,6 +153,7 @@ import {
 	BackgroundTasksDrawerHost,
 	useBackgroundTasksButton,
 } from "./background/BackgroundTasksDrawer";
+import { AgentLifecycleProvider } from "./background/useAgentLifecycle";
 import { COMPACTING_MARKER_ATTR, CompactSummaryModalCtx } from "./compact/compact-summary-modal";
 import { useCompactSummaryModal } from "./compact/use-compact-summary-modal";
 import type { FileReferenceScopeValue } from "./composer/FileReferenceScope";
@@ -212,7 +213,11 @@ import { type RenderLod, RenderLodCtx } from "./lod/RenderLodCtx";
 import { AgentReferenceOpenerContext } from "./markdown/AgentReferenceLink";
 import { inputBlockIdOf } from "./message/block-target";
 import { EditingMessageCtx, type EditingMessageState } from "./message/EditingMessageCtx";
-import type { MessageListHandle, MessageListTailMeta } from "./message/message-list-handle";
+import {
+	messageJumpTarget,
+	type MessageListHandle,
+	type MessageListTailMeta,
+} from "./message/message-list-handle";
 import { BLOCK_ID_ATTR, MessageSelectionCtx } from "./message/MessageSelectionCtx";
 import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 // TEMPORARY: streaming harness activity flag (see ./mock/README-REMOVAL.md).
@@ -253,7 +258,6 @@ import {
 	LatestTodosToolUseIdCtx,
 	PermEnterHintCtx,
 } from "./tool-call/tool-call-contexts";
-import { useNarratorAsyncQuestionSlots } from "./useNarratorAsyncQuestionSlots";
 import { useNarratorPanelWS } from "./useNarratorPanelWS";
 import { useWorkspaceDock } from "./workspace/workspace-dock";
 
@@ -314,6 +318,7 @@ function NarratorPanelBody({
 	narratorId,
 	narrator: narratorProp,
 	highlightMessageId,
+	highlightToolCallId,
 	highlightRequestId,
 	highlightNeedle,
 	appendInputRef,
@@ -1426,6 +1431,8 @@ function NarratorPanelBody({
 		runningCount: tasksRunningCount,
 		workCount: tasksWorkCount,
 		serviceCount: tasksServiceCount,
+		tasks: backgroundTasks,
+		tasksPartial,
 	} = useBackgroundTasksButton(narratorId, tasksButtonEnabled && firstScreenActivity);
 	// Open state and toggling for the tasks entry now live in the registry-driven
 	// header (`toolbarEntryActive` / `activateToolbarEntry`), which also handles the
@@ -1511,23 +1518,12 @@ function NarratorPanelBody({
 		[dockApiRef, pluginSurface, narratorId, projectId, workspaceDock],
 	);
 
-	// ── Asynchronous questions (AskUserQuestion with `async: true`) ──────────
-	//
-	// Kept entirely apart from `renderPermCb.pendingPermissions`: nothing is suspended
-	// waiting for these, so they must not reach the composer send gate, the Enter-key
-	// binding or the attention notifications, all of which read that list to mean "the
-	// session is blocked on the user".
-	//
-	// This query feeds the inline tool cards, including question history. The composer
-	// uses only this session's actionable attention summaries (including GenUI forms).
-	const asyncQuestionSlots = useNarratorAsyncQuestionSlots(
-		narratorId,
-		firstScreenActivity || substatus.includes("waiting"),
-		isWorkspacePreview,
-	);
+	// Private transcript readers can inspect receipts even when they cannot answer.
+	const asyncQuestionsEnabled = firstScreenActivity && fileDrawerVisible && !isWorkspacePreview;
+	const asyncQuestionsReadOnly = canOpenTerminals !== true || teamProjectReadOnly;
 	const permCbWithAsyncQuestions = useMemo(
-		() => ({ ...renderPermCb, asyncQuestions: asyncQuestionSlots }),
-		[renderPermCb, asyncQuestionSlots],
+		() => ({ ...renderPermCb, asyncQuestionsEnabled, asyncQuestionsReadOnly }),
+		[renderPermCb, asyncQuestionsEnabled, asyncQuestionsReadOnly],
 	);
 
 	const isWorking = narrator?.status === "working";
@@ -2201,18 +2197,8 @@ function NarratorPanelBody({
 	 * off" as "revealed" would mark the jump done and never retry. Callers that only fire and
 	 * forget can `void` it.
 	 */
-	const scrollToMessageTarget = useCallback(
-		async ({
-			domIds,
-			targetIds,
-			highlightId,
-			needle,
-		}: {
-			domIds: string[];
-			targetIds: string[];
-			highlightId?: string;
-			needle?: string;
-		}): Promise<boolean> => {
+	const scrollToMessageTarget = useCallback<MessageListHandle["scrollToMessageTarget"]>(
+		async (target) => {
 			// The virtual list owns the whole jump (reveal, flash, and paging upward into
 			// not-yet-loaded history). Short-circuiting on a mounted DOM node here would
 			// hand it only the easy case AND paint no highlight: the flash is written to
@@ -2220,7 +2206,7 @@ function NarratorPanelBody({
 			// `highlightedId` state.
 			const handle = chunkListRef.current;
 			if (!handle) return false;
-			return await handle.scrollToMessageTarget({ domIds, targetIds, highlightId, needle });
+			return await handle.scrollToMessageTarget(target);
 		},
 		[],
 	);
@@ -2233,12 +2219,7 @@ function NarratorPanelBody({
 		return registerScrollToMessage((messageId, options) => {
 			// The dock callback is synchronous; the list reports an unreachable target to the
 			// user itself, so there is nothing for the search panel to do with the result.
-			void scrollToMessageTarget({
-				domIds: [`msg-${messageId}`],
-				targetIds: [messageId],
-				highlightId: messageId,
-				needle: options?.needle,
-			});
+			void scrollToMessageTarget(messageJumpTarget(messageId, options));
 		});
 	}, [registerScrollToMessage, scrollToMessageTarget]);
 
@@ -3342,6 +3323,7 @@ function NarratorPanelBody({
 															permCb={permCbWithAsyncQuestions}
 															enableOutlineAsk={!isWorkspacePreview}
 															highlightMessageId={highlightMessageId}
+															highlightToolCallId={highlightToolCallId}
 															highlightRequestId={highlightRequestId}
 															highlightNeedle={highlightNeedle}
 														/>
@@ -3483,6 +3465,9 @@ function NarratorPanelBody({
 						}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
 						showSessionQuestions={fileDrawerVisible && firstScreenActivity}
+						onLocateQuestion={(messageId, toolCallId) => {
+							void scrollToMessageTarget(messageJumpTarget(messageId, { toolCallId }));
+						}}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}
 						attachedTextFiles={attachedTextFiles}
@@ -3885,7 +3870,9 @@ function NarratorPanelBody({
 		<AgentReferenceOpenerContext.Provider value={handleVlistViewSubagentSession}>
 			<OutlineOpenerProvider value={outlineOpener}>
 				<PreviewHost narratorId={narratorId} enabled={!isWorkspacePreview}>
-					{body}
+					<AgentLifecycleProvider tasks={backgroundTasks} partial={tasksPartial}>
+						{body}
+					</AgentLifecycleProvider>
 				</PreviewHost>
 			</OutlineOpenerProvider>
 		</AgentReferenceOpenerContext.Provider>

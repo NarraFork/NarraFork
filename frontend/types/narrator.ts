@@ -72,9 +72,12 @@ export interface AsyncQuestion {
 	narratorId: string;
 	toolCallId: string;
 	toolUseId: string;
+	/** The row that shows the question here, when its message was copied by an edit. */
+	visibleToolCallId?: string;
 	questions: AsyncQuestionDefinition[];
 	/** Present only in the detail response. */
 	answers?: Record<string, string> | null;
+	/** Absent when this response does not carry it; null when the question has none. */
 	context?: string | null;
 	withdrawReason?: string | null;
 	resolution?: {

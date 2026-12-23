@@ -40,6 +40,7 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  * - `subagent` — a multi-instance child-narrator session in the cluster's secondary area.
  * - `file`     — a multi-instance read-only file viewer in the secondary area.
  * - `ui-preview` — a GenUI tool row (one tab per host, source session and invocation).
+ * - `attention` — current decisions for one conversation within a host cluster.
  * - `filetree` — a singleton browser of the narrator's cwd, which opens `file` panels.
  * - `webview`  — a standalone webview (workspace only).
  * - `outline`  — a multi-instance outline page (or a space's pages, or the outline home):
@@ -66,6 +67,7 @@ export type PanelKind =
 	| "subagent"
 	| "file"
 	| "ui-preview"
+	| "attention"
 	| "knowledge"
 	| "outline"
 	| "team-attention"
@@ -89,6 +91,7 @@ export type ResourcePanelKind = Exclude<
 	| "subagent"
 	| "file"
 	| "ui-preview"
+	| "attention"
 	| "knowledge"
 	| "outline"
 	| "team-item"
@@ -102,7 +105,14 @@ export type ResourcePanelKind = Exclude<
  * here is only a serialization hint (see `stripIdentityFromLayout`).
  */
 export interface NarratorBoundPanelParams {
-	panelType: Exclude<PanelKind, "subagent" | "ui-preview" | "webview">;
+	panelType: Exclude<PanelKind, "subagent" | "ui-preview" | "attention" | "webview">;
+	narratorId: string;
+}
+
+/** A host can open one attention tab per conversation, including a child conversation. */
+export interface AttentionPanelParams {
+	panelType: "attention";
+	hostNarratorId: string;
 	narratorId: string;
 }
 
@@ -121,22 +131,25 @@ export function uiPreviewPanelId(params: UiPreviewPanelParams): string {
 }
 
 /** Params carried by a multi-instance subagent session panel. */
-export interface SubagentPanelParams {
+export interface SubagentPanelParams extends MessageHighlight {
 	panelType: "subagent";
 	/** The child narrator rendered by this panel. This identity must be persisted. */
 	subagentNarratorId: string;
 	/** Owning root narrator cluster (required by workspace surfaces). */
 	hostNarratorId?: string;
+}
+
+export interface MessageHighlight {
 	/**
 	 * Scroll to and flash this message once the panel mounts.
 	 *
 	 * A REQUEST, not state: it records "the reader clicked a row that points here",
-	 * which is true at click time and meaningless later. Both this and
-	 * `highlightRequestId` are therefore stripped before a layout is persisted
-	 * (`stripIdentityFromLayout`) — restoring a saved layout must reopen the session
-	 * where the reader left it, not re-run a jump from a previous visit.
+	 * which is true at click time and meaningless later. All three highlight fields
+	 * are stripped before persistence so a restore does not replay a previous jump.
 	 */
 	highlightMessageId?: string;
+	/** Exact tool-call ledger id within that message, not a provider's tool-use id. */
+	highlightToolCallId?: string;
 	/**
 	 * Distinguishes one jump request from the next.
 	 *
@@ -157,6 +170,17 @@ let highlightRequestSeq = 0;
 export function nextHighlightRequestId(): string {
 	highlightRequestSeq += 1;
 	return `h${highlightRequestSeq}`;
+}
+
+/** Explicit undefined clears a prior tool target when Dockview merges a plain message jump. */
+export function messageHighlight(messageId?: string, toolCallId?: string): MessageHighlight {
+	return messageId
+		? {
+				highlightMessageId: messageId,
+				highlightToolCallId: toolCallId,
+				highlightRequestId: nextHighlightRequestId(),
+			}
+		: {};
 }
 
 /**
@@ -339,6 +363,7 @@ export type AnyPanelParams =
 	| SubagentPanelParams
 	| FilePanelParams
 	| UiPreviewPanelParams
+	| AttentionPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamItemPanelParams
@@ -371,6 +396,7 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	subagent: "subagent",
 	file: "file",
 	"ui-preview": "ui-preview",
+	attention: "attention",
 	knowledge: "knowledge",
 	outline: "outline",
 	"team-attention": "team-attention",
@@ -406,6 +432,7 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	subagent: "Subagent",
 	file: "File",
 	"ui-preview": "Canvas",
+	attention: "Pending decisions",
 	knowledge: "Knowledge",
 	outline: "Outline",
 	"team-attention": "Needs you",

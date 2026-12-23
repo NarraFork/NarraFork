@@ -23,9 +23,10 @@ export function folderGitIdentityQueryKey(folderId: string) {
 /**
  * Refresh every narrator's pick state.
  *
- * A narrator with no pick of its own follows its sidebar folder, and the server reports
- * that folder's pick alongside the narrator's. Changing a folder's pick, or moving a
- * session between folders, therefore changes what those menus must say.
+ * A narrator with no pick of its own follows its sidebar folder, and a subagent then
+ * follows its parent session; the server reports both alongside the narrator's own pick.
+ * Changing any session's or folder's pick, or moving a session between folders, therefore
+ * changes what other narrators' menus must say.
  */
 export function invalidateNarratorGitIdentities(qc: QueryClient): Promise<void> {
 	return qc.invalidateQueries({ queryKey: NARRATOR_GIT_IDENTITY_PREFIX });

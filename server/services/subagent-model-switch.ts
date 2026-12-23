@@ -8,6 +8,7 @@ import {
 	resolveEffectiveSubagentModelPolicy,
 	resolveSubagentModelSelectionFromPolicy,
 } from "../lib/narrator-custom-traits";
+import { hasTrait, MODEL_PICKED_TRAIT, parseTraits } from "../lib/narrator-utils";
 import { modelPoolKeyOf, policySourceIdOf } from "../lib/runtime-source";
 import {
 	expandAllowedPoolForDisplay,
@@ -165,7 +166,8 @@ async function typePreferenceOf(
 /**
  * Whether a run start is a NEW logical run that may re-select the model. Recovery
  * (`recovered`, or a token-scoped recovery `admission`), an adopted already
- * registered run (`resumeRunId`) and a caller that just chose the model keep it.
+ * registered run (`resumeRunId`), a caller that just chose the model and Continue
+ * (`resumesTurn`, the interrupted turn goes on) keep it.
  * Later passes of the same run never reach a run start.
  */
 export function isNewSubagentModelSelectionRun(req: {
@@ -173,8 +175,15 @@ export function isNewSubagentModelSelectionRun(req: {
 	resumeRunId?: string;
 	admission?: unknown;
 	skipModelReselect?: boolean;
+	resumesTurn?: boolean;
 }): boolean {
-	return !req.recovered && !req.resumeRunId && !req.admission && !req.skipModelReselect;
+	return (
+		!req.recovered &&
+		!req.resumeRunId &&
+		!req.admission &&
+		!req.skipModelReselect &&
+		!req.resumesTurn
+	);
 }
 
 /**
@@ -182,9 +191,10 @@ export function isNewSubagentModelSelectionRun(req: {
  * model is on a different provider than its source's current one, choose again with
  * the creation rule (`selectSubagentModel`) and persist through the ordinary switch.
  *
- * Kept as is: `__parent__` rows (they follow live), same provider, a provider that
- * cannot be determined on either side, a missing source, and a model explicitly
- * requested for this run. Returns whether the stored model changed. Never throws.
+ * Kept as is: `__parent__` rows (they follow live), a model a person picked by hand
+ * (`MODEL_PICKED_TRAIT`), same provider, a provider that cannot be determined on either
+ * side, a missing source, and a model explicitly requested for this run. Returns whether
+ * the stored model changed. Never throws.
  */
 export async function reselectSubagentModelForNewRun(
 	narratorId: string,
@@ -196,6 +206,7 @@ export async function reselectSubagentModelForNewRun(
 		const currentModel = child.model || FOLLOW_DEFAULT_MODEL;
 		if (consumeExplicitSubagentModelPin(narratorId, currentModel)) return false;
 		if (currentModel === FOLLOW_PARENT_MODEL) return false;
+		if (hasTrait(parseTraits(child.traits), MODEL_PICKED_TRAIT)) return false;
 		const sourceId = policySourceIdOf(child);
 		if (!sourceId) return false;
 		const source = await narratorService.getById(sourceId).catch(() => null);

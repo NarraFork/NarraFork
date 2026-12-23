@@ -88,6 +88,7 @@ import {
 	codexLineageFromTraits,
 	isSubagentVariant,
 	KNOWLEDGE_KIND_TRAIT,
+	MODEL_PICKED_TRAIT,
 	type NarratorTrait,
 	parseTraits,
 	promptCacheKeyFromTraits,
@@ -1382,6 +1383,7 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 		"background",
 		BOT_TRAIT,
 		TEAM_TRAIT,
+		MODEL_PICKED_TRAIT,
 	]);
 	const traits = [
 		"standalone",

@@ -4,6 +4,8 @@ title: 审批流程
 summary: 权限模式、判定顺序、待批请求的挂起与持久化、批准与拒绝入口（HTTP 与 WebSocket）、受保护路径、OAuth 硬上限。
 anchors:
   - server/services/narrator-permission.ts
+  - server/services/human-attention-service.ts#livePermission
+  - server/services/__tests__/human-attention-service.test.ts
   - server/services/tool-final-start-authorization.ts
   - server/services/__tests__/team-permission.test.ts
   - server/services/__tests__/team-path-lock-permission.test.ts
@@ -78,11 +80,13 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - OAuth 任务有运行时权限约束，作为硬上限，不继承宽松计划（`handlePermission` 的 `runtimeConstraint`，`recheckFinalToolExecutionPermission` 在执行前最后复核），约束来源见 [OAuth 服务端](../oauth-api/oauth-server.md)。
 
 ## 审批入口
+- [会话待办栏](../../narrator/questions-plan.md)不是新的审批接口。`sessionPage` 只查当前会话的 `pending` 工具行，逐项对照 `livePermission` 的实际会话、工具行 ID、`toolUseId` 和工具名。父会话收到子代理广播不等于拥有审批，已中止的普通审批、正在自动作答的问卷和没有活跃请求的历史行都不列入。同步提问、计划审批和已交还人的反思同属阻塞项；`requestId` 用于决定，`toolCallId` 用于定位原调用，两者不一定相同。
 - HTTP：`POST /api/narrators/permissions/:requestId/{approve,deny,plan,defer,reflect-question,reflect-plan}`；每次决定前都要求对所属叙述者有 write 权限，并在决定时再校验一次（`routes/narrators.ts:prepareDecision`、`assertStillAllowed`）；所属叙述者是团队协调者时两处都另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，WebSocket 的 `permission_decision` 同样按 `canDriveTeamCoordinator` 丢弃，见[团队与成员](../../collaboration/teams/records.md)）。
 - `reflect-plan`：对已挂起的 `ExitPlanMode` 按需启动计划反思，立即返回 `started: true`，不可用时 409；审查结论经 `resolvePermission` 以 `decidedBy: "reflection"` 落到该请求，生效前再复查发起人写权限，协调者的请求还复查项目写权限（见 [反思门](reflection.md)、[团队与成员](../../collaboration/teams/records.md)）。停止自动评审或倒计时的 `stop-*-reflection`、`disarm-question-reflection` 不做决定，协调者上只要会话写权限。`GET /:id/permissions` 对 `ExitPlanMode` 请求附带 `planReflectionAvailable`。
 - approve/deny 路由与 WebSocket 的决定入口（`websocket/narrator-ws.ts`）最终都调用 `resolvePermissionOrDangerReflection(requestId, "allow"|"deny", opts)`：请求挂在待决权限表里就按普通审批解除，挂在危险反思表里则解除反思（反思分支见 [反思门](reflection.md)）。
 - 旧页面尝试接管已结束的危险反思时，`abortPersistedDangerReflectionWithoutRuntime` 按落库结果重新广播，保留原始原因和检查失败标记；只有仍是 `running` / `awaiting_user` 的无主请求才改成 `aborted`。
 - 前端：`hooks/usePermissions.ts` 用 query key `["permissions", narratorId]` 读待审批列表，不轮询；注释称靠 `permission_request` / `permission_resolved` 事件触发失效，`useNarratorPanelWS.ts` 的危险反思开始回调确实会对该 key 调用 `invalidateQueries`，其他事件是否逐一覆盖未核实。
+- 原文普通批准、拒绝与任务中心共用受保护的 HTTP 审批路径，保留反馈、修改计划和压缩参数；同一页面按请求 ID 同步互斥。启动计划反思不是批准，大纲计划仍走有 `seenSeq` 的独立决定端点。客户端锁不替代服务端权限核实。
 - `server/scripts/approve-all.ts`（`bun run approve [--watch]`）：前端不可用时的应急脚本。它经 `openDatabase` 往库里写一条管理员会话（只存令牌哈希，300 秒过期，本轮结束时吊销，连接用完即关；它要和运行中的服务一起用，所以不拿实例锁），读出 `narrator_tool_calls` 里待审批的请求，再用该令牌逐个调 `POST /api/narrators/permissions/:id/approve`。它借管理员身份批准所有请求，只用于应急。
 
 ## 从哪读起

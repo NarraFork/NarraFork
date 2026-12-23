@@ -92,7 +92,9 @@ export function UsageBreakdownChart({ filters }: UsageBreakdownChartProps) {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["usage-history", "breakdown", filters, dimension, metric, cluster],
-		queryFn: () => usageHistoryApi.getBreakdown(filters, { dimension, metric, cluster }),
+		queryFn: ({ signal }) =>
+			usageHistoryApi.getBreakdown(filters, { dimension, metric, cluster, signal }),
+		refetchOnWindowFocus: false,
 		gcTime: 60_000,
 	});
 

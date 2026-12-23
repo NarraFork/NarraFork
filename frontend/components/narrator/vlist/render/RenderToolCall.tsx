@@ -111,6 +111,9 @@ import { DocumentCodeBody } from "../../content/DocumentCodeBody";
 import { DocumentSourceStatus } from "../../content/DocumentSourceStatus";
 import { TokenFlowText } from "../../content/TokenLines";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
+import { TranscriptPermissionTypography } from "../../permission/permission-textarea-typography";
+import { ProjectedQuestion, ProjectedReceipt } from "../../question/ProjectedQuestion";
+import { QuestionLayoutContext } from "../../question/transcript-question-layout";
 import { AutoFollowScroll } from "../../scroll/AutoFollowScroll";
 import { OPTION_CONTROL_SIZE } from "../measure/measure-permission";
 import {
@@ -492,7 +495,9 @@ function InlineLines({
 										color,
 									}}
 								>
-									{frag.text}
+									{block.data?.role?.toString().startsWith("ask-")
+										? frag.text.trimEnd()
+										: frag.text}
 								</span>
 							</Fragment>
 						))}
@@ -2331,16 +2336,30 @@ export function RenderToolBody({
 						maxHeight: appliedCap ?? undefined,
 						overflowX: wordWrap || (isMarkdown && !showSource) ? "hidden" : "auto",
 						boxSizing: "border-box",
-						background: "var(--vlist-detail-panel-bg)",
-						borderRadius: 4,
+						background: measured.prose
+							? "color-mix(in srgb, var(--mantine-color-text) 5%, transparent)"
+							: "var(--vlist-detail-panel-bg)",
+						boxShadow: measured.prose
+							? "inset 2px 0 var(--mantine-color-default-border)"
+							: undefined,
+						borderRadius: measured.prose ? 0 : 4,
 					}}
 					contentStyle={{
 						padding: `${DETAIL_BOX_PADDING_Y}px ${DETAIL_BOX_PADDING_X}px`,
 						boxSizing: "border-box",
-						fontSize: detailBodyFontSize(),
-						lineHeight: `${detailContentLineHeight()}px`,
-						fontFamily: "var(--mantine-font-family-monospace)",
-						color: "var(--vlist-detail-panel-fg)",
+						...(measured.prose
+							? {
+									font: measured.prose.font,
+									lineHeight: `${measured.prose.lineHeight}px`,
+									letterSpacing: measured.prose.letterSpacing,
+									color: "var(--mantine-color-text)",
+								}
+							: {
+									fontSize: detailBodyFontSize(),
+									lineHeight: `${detailContentLineHeight()}px`,
+									fontFamily: "var(--mantine-font-family-monospace)",
+									color: "var(--vlist-detail-panel-fg)",
+								}),
 						...(wordWrap
 							? { whiteSpace: "pre-wrap", wordBreak: "break-word" }
 							: { whiteSpace: "pre" }),
@@ -2661,13 +2680,22 @@ export function RenderToolCall({
 			onDeny={onPermissionDeny}
 		/>
 	) : null;
+	// Keep the complete, wrapping question in the body. Folded cards and compact
+	// receipts still need their summary, as does the raw detail view.
+	const inlineQuestion =
+		effectiveOpened &&
+		(liveSlot || (measured.questionLayout?.async && detail?.disclosureTop === undefined))
+			? measured.questionLayout
+			: undefined;
 	const header = (
 		<ToolHeaderRow
 			hideStatus={measured.contentRole === "auxiliary" && measured.sourceStatus == null}
 			queuedBehindUpstream={queuedBehindUpstream}
 			reflectionStatus={reflection?.status}
 			toolName={measured.toolName}
-			summary={measured.summary}
+			summary={
+				inlineQuestion?.questions[0].header.text === measured.summary ? "" : measured.summary
+			}
 			category={category}
 			status={status}
 			diffStats={measured.diffStats}
@@ -2722,10 +2750,22 @@ export function RenderToolCall({
 			{measured.questionFrameHeight ? (
 				<div
 					data-nf-question-frame
-					style={{ height: measured.questionFrameHeight, overflow: "auto", scrollbarWidth: "thin" }}
+					style={{
+						height: measured.questionFrameHeight,
+						overflow: "auto",
+						scrollbarWidth: "thin",
+					}}
 				>
-					{liveSlot}
-					{detailBody}
+					<QuestionLayoutContext.Provider value={measured.questionLayout}>
+						{liveSlot ??
+							(measured.questionReceipt ? (
+								<ProjectedReceipt status={measured.questionReceipt} />
+							) : inlineQuestion?.async ? (
+								<ProjectedQuestion layout={inlineQuestion} />
+							) : (
+								detailBody
+							))}
+					</QuestionLayoutContext.Provider>
 				</div>
 			) : (
 				detailBody
@@ -2734,9 +2774,26 @@ export function RenderToolCall({
 			{permissionFormHeight > 0 ? (
 				<div
 					data-nf-permission-form
-					style={{ height: permissionFormHeight, overflow: "auto", scrollbarWidth: "thin" }}
+					style={{
+						display: "flow-root",
+						containerType: measured.planFeedbackRows != null ? "inline-size" : undefined,
+						height: permissionFormHeight,
+						...(measured.questionLayout || measured.planFeedbackRows != null
+							? {}
+							: { overflow: "auto", scrollbarWidth: "thin" }),
+					}}
 				>
-					{liveSlot}
+					{measured.questionLayout ? (
+						<QuestionLayoutContext.Provider value={measured.questionLayout}>
+							{liveSlot}
+						</QuestionLayoutContext.Provider>
+					) : measured.planFeedbackRows != null ? (
+						<TranscriptPermissionTypography planFeedbackRows={measured.planFeedbackRows}>
+							{liveSlot}
+						</TranscriptPermissionTypography>
+					) : (
+						liveSlot
+					)}
 				</div>
 			) : null}
 		</>

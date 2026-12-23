@@ -1,23 +1,155 @@
-.summary {
-	flex: 1;
+.bar {
 	min-width: 0;
+	max-height: min(320px, var(--attention-height, 35dvh));
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: 0 var(--mantine-spacing-xs);
+	border-bottom: 1px solid var(--mantine-color-default-border);
+	container-type: inline-size;
 }
 
-.toggle {
+.panel {
 	flex: 1;
+	min-height: 0;
 	min-width: 0;
+	overflow: auto;
+	padding: var(--mantine-spacing-sm);
+	overflow-wrap: anywhere;
+}
+
+.row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas: "queue body tools";
+	align-items: start;
+	padding-block: 0.25rem;
+	min-height: 2.25rem;
+	min-width: 0;
+	gap: 0 var(--mantine-spacing-xs);
+}
+
+.controls {
+	grid-area: queue;
+	display: flex;
+	align-items: center;
+	align-self: start;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+	max-width: 10rem;
+}
+
+.controls:empty,
+.tools:empty {
+	display: none;
+}
+
+.picker,
+.tools,
+.waiting {
+	min-height: 1.75rem;
+	align-items: center;
+}
+
+.waiting {
+	display: flex;
+}
+
+.counter {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	min-height: 1.75rem;
+	font-size: var(--mantine-font-size-xs);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	padding-inline: 0.125rem;
+}
+
+.indicator {
+	border-radius: 50%;
+	width: 0.45rem;
+	height: 0.45rem;
+	background: var(--mantine-color-orange-filled);
+}
+
+.tools {
+	grid-area: tools;
+	justify-self: end;
+}
+
+.body {
+	grid-area: body;
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.action,
+.restore {
+	display: flex;
+	align-items: center;
+	gap: var(--mantine-spacing-xs);
+	width: 100%;
+	min-width: 0;
+	min-height: 1.75rem;
 	color: var(--mantine-color-bright);
-	font-weight: var(--mantine-font-weight-medium);
+	font-size: var(--mantine-font-size-sm);
+	justify-content: space-between;
+	overflow-wrap: anywhere;
+	flex-wrap: wrap;
 }
 
-.toggle svg,
-.count {
+.action > :first-child {
+	min-width: min(7rem, 100%);
+	flex: 1;
+}
+
+.action > :last-child {
 	flex-shrink: 0;
 }
 
-.more {
-	/* Keep unbroken titles from widening ScrollArea's intrinsic table past the action. */
-	contain: inline-size;
-	/* Start subsequent questions at the first title, past its disclosure icon. */
-	padding-inline-start: calc(1rem + var(--mantine-spacing-xs));
+.action:not(:disabled):hover > :first-child,
+.restore:hover {
+	text-decoration: underline;
+}
+
+.list {
+	max-height: min(50dvh, 24rem);
+	overflow-y: auto;
+}
+
+.entry {
+	display: block;
+	width: 100%;
+	padding: var(--mantine-spacing-xs);
+	border-radius: var(--mantine-radius-sm);
+	font-size: var(--mantine-font-size-sm);
+	overflow-wrap: anywhere;
+}
+
+.entry[aria-current],
+.entry:hover,
+.counter:hover {
+	background: var(--mantine-color-default-hover);
+}
+
+.panel .row {
+	grid-template-columns: minmax(0, 1fr) auto;
+	grid-template-areas: "queue tools" "body body";
+	row-gap: var(--mantine-spacing-xs);
+}
+
+@container (max-width: 34rem) {
+	.row:has(.controls:not(:empty)) {
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas: "queue tools" "body body";
+		row-gap: 0.25rem;
+	}
+}
+
+@container (max-width: 19rem) {
+	.row {
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-areas: "queue tools" "body body";
+	}
 }

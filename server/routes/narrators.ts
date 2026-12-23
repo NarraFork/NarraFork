@@ -16,7 +16,11 @@ import {
 	type FileReferenceSnapshot,
 } from "@shared/file-reference";
 import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
-import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	OLDER_HISTORY_MAX_VISIBLE_ROWS,
+	type OlderHistoryTarget,
+} from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
@@ -137,7 +141,6 @@ import {
 	replaceFileReferenceSnapshots,
 } from "../lib/file-reference-input";
 import { checkWriteBoundary } from "../lib/fs-write-boundary";
-import { getNarratorFolderIdForUser } from "../lib/git-identity";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
@@ -364,8 +367,9 @@ import {
 } from "../services/file-state-rebuild";
 import { assertCanvasAccess } from "../services/gen-ui/input-request";
 import {
-	getFolderGitIdentityPick,
+	getNarratorFolderGitIdentityPick,
 	getNarratorGitIdentityPick,
+	getParentGitIdentityPick,
 	listUserGitIdentities,
 	setNarratorGitIdentityPick,
 } from "../services/git-identities";
@@ -461,6 +465,7 @@ import {
 	listAllOpenAsyncQuestionsForPrincipal,
 	listAsyncQuestions,
 	listQuestionSummaries,
+	listQuestionSummariesByToolCalls,
 	supplementAsyncQuestion,
 } from "../services/narrator-question-service";
 import {
@@ -4713,15 +4718,30 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
-	const limit =
-		requestedLimit != null && !Number.isNaN(requestedLimit)
-			? Math.min(Math.max(requestedLimit, 1), 100)
-			: 100;
+	const lod = c.req.query("historyLod");
+	const visibleRows = c.req.query("visibleRows");
+	let olderTarget: OlderHistoryTarget | undefined;
+	if (lod != null || visibleRows != null) {
+		if (
+			beforeSeqRaw == null ||
+			!/^\d+$/.test(beforeSeqRaw) ||
+			!Number.isSafeInteger(beforeSeq) ||
+			afterSeqRaw != null ||
+			aroundSeqRaw != null ||
+			(lod !== "1" && lod !== "2") ||
+			!visibleRows ||
+			!/^[1-9]\d{0,2}$/.test(visibleRows) ||
+			Number(visibleRows) > OLDER_HISTORY_MAX_VISIBLE_ROWS
+		)
+			throw new ValidationError("Invalid older history viewport target");
+		olderTarget = { lod: lod === "1" ? 1 : 2, visibleRows: Number(visibleRows) };
+	}
 	const result = await narratorService.getPretextDocumentPage(id, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
 		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
-		limit,
+		limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+		olderTarget,
 		signal: c.req.raw.signal,
 		messageVersion:
 			expectedMessageVersion != null && !Number.isNaN(expectedMessageVersion)
@@ -5958,16 +5978,14 @@ narratorRoutes.patch("/:id/default-device", async (c) => {
 narratorRoutes.get("/:id/git-identity", async (c) => {
 	const userId = c.get("user").sub;
 	const narratorId = c.req.param("id");
-	const [identities, selectedId, folderId] = await Promise.all([
+	// 会话自己没有 pick 时先跟它所在的侧栏文件夹，子代理再跟父会话：UI 要说清跟的是哪一条身份。
+	const [identities, selectedId, folderSelectedId, parentSelectedId] = await Promise.all([
 		listUserGitIdentities(userId),
 		getNarratorGitIdentityPick(userId, narratorId),
-		getNarratorFolderIdForUser(narratorId, userId),
+		getNarratorFolderGitIdentityPick(userId, narratorId),
+		getParentGitIdentityPick(userId, narratorId),
 	]);
-	// 会话自己没有 pick 时会跟随它所在的侧栏文件夹：UI 要说清跟的是哪一条身份。
-	const folderSelectedId = folderId
-		? await getFolderGitIdentityPick(userId, folderId).catch(() => null)
-		: null;
-	return c.json({ identities, selectedId, folderSelectedId });
+	return c.json({ identities, selectedId, folderSelectedId, parentSelectedId });
 });
 
 narratorRoutes.put("/:id/git-identity", async (c) => {
@@ -5997,7 +6015,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 		);
 	}
 	const model = normalizeAutoModelValueForSave(parsed.data.model);
-	await narratorService.updateModel(id, model);
+	await narratorService.updateModel(id, model, { pickedByUser: true });
 	await updateNarratorModel(id, model);
 	return c.json({ ok: true });
 });
@@ -7257,9 +7275,29 @@ narratorRoutes.get("/:id/permissions", async (c) => {
  */
 narratorRoutes.get("/:id/questions", async (c) => {
 	const id = c.req.param("id");
-	const parsed = asyncQuestionListQuerySchema.safeParse(c.req.query());
+	const parsed = asyncQuestionListQuerySchema.safeParse({
+		...c.req.query(),
+		toolCallIds: c.req.queries("toolCallIds"),
+	});
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	c.header("Cache-Control", "no-store");
+	if (parsed.data.toolCallIds) {
+		const owner =
+			getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const principal = narratorPrincipalOf(c);
+		const budget = narratorSurfaceReadOptions({ signal: c.req.raw.signal });
+		const canAct =
+			(await canWriteNarrator(owner, principal, budget)) &&
+			(await canDriveTeamCoordinator(id, principal));
+		return c.json(
+			await listQuestionSummariesByToolCalls({
+				...budget,
+				narratorId: id,
+				toolCallIds: parsed.data.toolCallIds,
+				canAct,
+			}),
+		);
+	}
 	if (parsed.data.filter || !parsed.data.status) {
 		return c.json(
 			await listQuestionSummaries({

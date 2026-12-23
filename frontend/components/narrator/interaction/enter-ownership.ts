@@ -7,7 +7,8 @@
  * A control keeps its own Enter: a field, a button, a link, anything with a button-like or
  * composite role, a terminal, and everything while a modal dialog is open. The waiting
  * permission's own button row is the one exception, decided by its handler: Enter there runs the
- * highlighted decision (`PERM_BUTTON_BAR_ATTR`).
+ * highlighted decision (`PERM_BUTTON_BAR_ATTR`). A dialog that itself shows that row (an Agent
+ * card's approval) belongs to the permission too, so it does not take Enter from it.
  */
 
 /** Elements (or their insides) whose Enter is theirs. */
@@ -44,10 +45,33 @@ function asElement(target: EventTarget | null | undefined): Element | null {
 	return target && typeof (target as Element).closest === "function" ? (target as Element) : null;
 }
 
+/** Whether `el` is a container (the approval dialog) of the waiting permission's active row. */
+function showsActivePermission(el: Element): boolean {
+	return !!el.querySelector(`[${PERM_BUTTON_BAR_ATTR}="active"]`);
+}
+
+/** An open modal dialog other than the waiting permission's own. */
+function otherModalOpen(doc: Document): boolean {
+	return [...doc.querySelectorAll('[aria-modal="true"]')].some((el) => !showsActivePermission(el));
+}
+
+let keptUntil = 0;
+
+/**
+ * An answer submitted with Enter locks its field and then removes it, and the focus falls back to
+ * the page. The same key pressed again there still means that answer: for `ms`, no shortcut that
+ * acts on Enter "anywhere else" may take it (it would approve a waiting permission).
+ */
+export function keepEnterAfterSubmit(ms = 1_000): void {
+	keptUntil = performance.now() + ms;
+}
+
 /** Whether Enter at `target` belongs to it (or a modal dialog is open), not to a shortcut. */
 export function enterOwnedByTarget(target: EventTarget | null | undefined, doc: Document): boolean {
-	if (asElement(target)?.closest(ENTER_OWNER_SELECTOR)) return true;
-	return !!doc.querySelector('[aria-modal="true"]');
+	if (performance.now() < keptUntil) return true;
+	const owner = asElement(target)?.closest(ENTER_OWNER_SELECTOR);
+	if (owner && !showsActivePermission(owner)) return true;
+	return otherModalOpen(doc);
 }
 
 /** Whether `target` is in the waiting permission's active button row. */
@@ -72,7 +96,7 @@ function isTextField(el: Element): boolean {
  */
 export function enterTakenFromPermission(doc: Document): boolean {
 	const el = doc.activeElement;
-	if (doc.querySelector('[aria-modal="true"]')) return true;
+	if (otherModalOpen(doc)) return true;
 	if (!el || el === doc.body || el === doc.documentElement) return false;
 	if (inActivePermButtonBar(el) || isTextField(el)) return false;
 	return enterOwnedByTarget(el, doc);

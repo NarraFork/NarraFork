@@ -125,6 +125,8 @@ export interface StartNarratorRunRequest {
 	admission?: { check(): void; onAdmitted(): void };
 	/** Delegation creation already selected this run's model. */
 	skipModelReselect?: boolean;
+	/** Continue: the interrupted turn goes on, so a subagent keeps the model it ran on. */
+	resumesTurn?: boolean;
 	/** Verified in the creating tool attempt, before it returned its receipt. */
 	initialExecutionSegmentId?: string;
 }

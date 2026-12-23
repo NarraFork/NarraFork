@@ -72,7 +72,7 @@ export interface GenUICardProps {
 		/** The tool call: frames of this card share what the reader entered. */
 		stateKey?: string;
 	};
-	/** The kit this result used, and any build the user is being asked to confirm. */
+	/** Standalone confirmation for an explicit kit_build, never part of a preview. */
 	kit?: GenUiKitNotice;
 	/** The persisted show marker distinguishes an app from a create receipt, not a freshness limit. */
 	appShownAt?: string;
@@ -141,7 +141,6 @@ export function GenUICard(props: GenUICardProps) {
 			<InlineCard
 				key={JSON.stringify([narratorId, target.toolUseId])}
 				target={target}
-				kit={kit}
 				height={height}
 			/>
 		);
@@ -164,7 +163,6 @@ export function GenUICard(props: GenUICardProps) {
 				display={inline ? "inline" : (props.display ?? (props.appShownAt ? "inline" : undefined))}
 				live={inline?.live}
 				historyUnavailable={props.historyUnavailable}
-				kit={kit}
 				height={height}
 			/>
 		);
@@ -175,11 +173,12 @@ export function GenUICard(props: GenUICardProps) {
 				<Text className={classes.title} size="sm">
 					{t("genUi.kit.title")}
 				</Text>
-				<Text size="xs" truncate>
-					{t(`genUi.kit.state.${kit.state}`)}
-				</Text>
 				<Suspense fallback={null}>
-					<KitNoticeBar narratorId={narratorId} notice={kit} />
+					<KitNoticeBar
+						key={JSON.stringify([narratorId, kit.request.id])}
+						narratorId={narratorId}
+						notice={kit}
+					/>
 				</Suspense>
 			</Box>
 		);
@@ -193,7 +192,6 @@ export function GenUICard(props: GenUICardProps) {
 
 interface CardProps<T extends PreviewTarget["kind"]> {
 	target: Extract<PreviewTarget, { kind: T }>;
-	kit?: GenUiKitNotice;
 	height: number;
 }
 
@@ -234,7 +232,7 @@ function useInlineDraft(target: CardProps<"inline">["target"]) {
 	return { frame: row.frame, stateKey };
 }
 
-function InlineCard({ target, kit, height }: CardProps<"inline">) {
+function InlineCard({ target, height }: CardProps<"inline">) {
 	const { t } = useTranslation("narrator");
 	const { narratorId, title, formToolUseId: form } = target;
 	const preview = usePreview(target);
@@ -251,7 +249,6 @@ function InlineCard({ target, kit, height }: CardProps<"inline">) {
 		onSubmitted: preview.submitted,
 	});
 	const ready = !target.live && !!target.toolCallId;
-	const notice = kit?.request ? NOTICE_ROW : 0;
 	return (
 		<Box key={frame} h={height} className={classes.card}>
 			<Group h={INLINE_HEADER} px="xs" gap="xs" wrap="nowrap" justify="space-between">
@@ -300,13 +297,6 @@ function InlineCard({ target, kit, height }: CardProps<"inline">) {
 					)}
 				</Group>
 			</Group>
-			{kit?.request && (
-				<Box px="xs">
-					<Suspense fallback={<Box h={NOTICE_ROW} />}>
-						<KitNoticeBar narratorId={narratorId} notice={kit} />
-					</Suspense>
-				</Box>
-			)}
 			{form && failed && (
 				<Input.Error
 					role="alert"
@@ -326,7 +316,7 @@ function InlineCard({ target, kit, height }: CardProps<"inline">) {
 					toolCallId={target.toolCallId || undefined}
 					source={target.source}
 					live={target.live}
-					height={Math.max(60, height - INLINE_HEADER - notice - (form && failed ? NOTICE_ROW : 0))}
+					height={Math.max(60, height - INLINE_HEADER - (form && failed ? NOTICE_ROW : 0))}
 					title={title}
 					runtime={target.runtime}
 					formToolUseId={form}
@@ -370,7 +360,6 @@ function FileCard({
 	live,
 	height,
 	historyUnavailable,
-	kit,
 }: CardProps<"file"> & {
 	display?: GenUICardProps["display"];
 	live?: boolean;
@@ -389,7 +378,6 @@ function FileCard({
 	const [limited, setLimited] = useState(false);
 	const [submitted, setSubmitted] = useState(false);
 	const path = `${file.directory.replace(/[\\/]$/, "")}/${file.entry}`;
-	const notice = kit?.request ? NOTICE_ROW : 0;
 	if (submitted)
 		return (
 			<Text p="xs" size="xs">
@@ -426,14 +414,7 @@ function FileCard({
 					</>
 				)}
 			</Group>
-			{kit?.request && (
-				<Box px="xs">
-					<Suspense fallback={<Box h={NOTICE_ROW} />}>
-						<KitNoticeBar narratorId={narratorId} notice={kit} />
-					</Suspense>
-				</Box>
-			)}
-			{!app && historyUnavailable && !kit?.request && (
+			{!app && historyUnavailable && (
 				<Text size="xs" px="xs" c="orange" truncate>
 					{t("genUi.historyUnavailable")}
 				</Text>
@@ -445,7 +426,7 @@ function FileCard({
 						onLimited={setLimited}
 						narratorId={narratorId}
 						file={file}
-						height={Math.max(60, height - INLINE_HEADER - notice)}
+						height={Math.max(60, height - INLINE_HEADER)}
 						formToolUseId={formToolUseId}
 						onSubmitted={() => {
 							setSubmitted(true);

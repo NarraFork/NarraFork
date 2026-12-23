@@ -112,7 +112,13 @@ beforeAll(async () => {
 						? {
 								...response,
 								tasks: [
-									item({ id: "old", effectiveStatus: "completed", canCancelActiveWork: false }),
+									item({
+										id: "old",
+										subagentNarratorId: "older-child",
+										effectiveStatus: "completed",
+										currentNarratorStatus: "idle",
+										canCancelActiveWork: false,
+									}),
 								],
 								activeTasks: undefined,
 								nextCursor: null,
@@ -182,6 +188,11 @@ async function start(narratorId: string, run: (page: Page) => Promise<void>) {
 		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
 		await page.evaluate((id) => (window as unknown as FixtureWindow).fixture.start(id), narratorId);
 		await loaded(page);
+		expect(await snapshot(page)).toMatchObject({
+			cardStatuses: ["continued", "unknown"],
+			listRenders: 1,
+			subscriptions: 1,
+		});
 		await run(page);
 		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.unmount());
 		expect(await snapshot(page)).toMatchObject({ subscriptions: 0, connections: 0, listeners: [] });
@@ -219,6 +230,8 @@ test("subagent reasoning/reflecting/status noise never refetches or discards loa
 		expect(await snapshot(page)).toMatchObject({
 			pages: 2,
 			version: 1,
+			listRenders: 1,
+			cardStatuses: ["continued", "completed"],
 			listeners: [["background_task_list_delta", "background_task_progress"]],
 		});
 	});
@@ -252,6 +265,8 @@ test("precise delta and progress update production cache without GET", async () 
 		}, service);
 		await loaded(page, 2);
 		expect(await snapshot(page)).toMatchObject({
+			listRenders: 1,
+			cardStatuses: ["child_running", "unknown"],
 			activeCount: 1,
 			activeWorkCount: 0,
 			activeServiceCount: 1,
@@ -286,7 +301,11 @@ test("precise delta and progress update production cache without GET", async () 
 			}),
 		);
 		await loaded(page, 3);
-		expect((await snapshot(page)).tasks).toEqual([]);
+		expect(await snapshot(page)).toMatchObject({
+			tasks: [],
+			listRenders: 1,
+			cardStatuses: ["unknown", "unknown"],
+		});
 		expect(reads(id)).toHaveLength(1);
 	});
 }, 15_000);
@@ -324,6 +343,8 @@ for (const reason of ["invalidate", "gap", "epoch", "reconnect", "refresh"] as c
 			expect(await snapshot(page)).toMatchObject({
 				listEpoch,
 				pages: 1,
+				listRenders: 1,
+				cardStatuses: ["child_running", "unknown"],
 				tasks: [{ effectiveStatus: "child_running", activeChildTaskCount: 3 }],
 			});
 		});

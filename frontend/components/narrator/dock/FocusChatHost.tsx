@@ -9,6 +9,10 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+	NarratorPanelVisibilityProvider,
+	useNarratorPanelVisible,
+} from "../narrator-panel-visibility";
 import { NarratorDockContext, useNarratorDockContext } from "./NarratorDockContext";
 
 export interface FocusChatChrome {
@@ -19,6 +23,7 @@ export interface FocusChatChrome {
 
 interface ChatSlot extends FocusChatChrome {
 	element: HTMLDivElement;
+	visible: boolean;
 }
 
 interface ChatSlotBridge {
@@ -157,15 +162,17 @@ export function FocusChatSlot({
 }: FocusChatChrome & { children: ReactNode }) {
 	const bridge = useContext(FocusChatSlotContext);
 	const ref = useRef<HTMLDivElement>(null);
-	const chrome = useRef({ compact, onHeaderPointerDown });
-	chrome.current = { compact, onHeaderPointerDown };
+	// The portal follows its React parent, not the slot DOM's visibility context.
+	const visible = useNarratorPanelVisible();
+	const chrome = useRef({ compact, onHeaderPointerDown, visible });
+	chrome.current = { compact, onHeaderPointerDown, visible };
 	useLayoutEffect(() => {
 		if (bridge && ref.current) return bridge.register({ element: ref.current, ...chrome.current });
 	}, [bridge]);
 	useLayoutEffect(() => {
 		if (bridge && ref.current)
-			bridge.update({ element: ref.current, compact, onHeaderPointerDown });
-	}, [bridge, compact, onHeaderPointerDown]);
+			bridge.update({ element: ref.current, compact, onHeaderPointerDown, visible });
+	}, [bridge, compact, onHeaderPointerDown, visible]);
 	return (
 		<div ref={ref} data-focus-chat-slot style={{ height: "100%", overflow: "hidden" }}>
 			{bridge ? null : children}
@@ -237,7 +244,9 @@ function StableFocusChatHost({
 				if (currentSlot.current?.element !== next.element) return;
 				// Do not replace currentSlot: register's cleanup owns that exact object.
 				headerPointerHandler.current = next.onHeaderPointerDown;
-				setSlot((previous) => (previous?.compact === next.compact ? previous : next));
+				setSlot((previous) =>
+					previous?.compact === next.compact && previous.visible === next.visible ? previous : next,
+				);
 			},
 		}),
 		[container],
@@ -276,15 +285,17 @@ function StableFocusChatHost({
 			/>
 			{createPortal(
 				<NarratorDockContext.Provider value={isMobile ? null : chatDock}>
-					{renderChat(
-						isMobile
-							? { compact: false }
-							: {
-									compact: slot?.compact ?? true,
-									onHeaderPointerDown: desktopPointerDelegate,
-									onViewSubagentSession: dock?.openSubagentPanel,
-								},
-					)}
+					<NarratorPanelVisibilityProvider value={isMobile || !!slot?.visible}>
+						{renderChat(
+							isMobile
+								? { compact: false }
+								: {
+										compact: slot?.compact ?? true,
+										onHeaderPointerDown: desktopPointerDelegate,
+										onViewSubagentSession: dock?.openSubagentPanel,
+									},
+						)}
+					</NarratorPanelVisibilityProvider>
 				</NarratorDockContext.Provider>,
 				container,
 			)}

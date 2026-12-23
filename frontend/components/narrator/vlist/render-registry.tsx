@@ -207,8 +207,7 @@ export function resolveRenderExtra(spec: {
 			if ("modelInheritance" in data) extra.modelInheritance = data.modelInheritance;
 			if ("reasoningEffort" in data) extra.reasoningEffort = data.reasoningEffort;
 			if ("isBackground" in data) extra.isBackground = data.isBackground;
-			// The outline task the agent was sent with (P2 PR 9b): its row and the late badge are
-			// painted from here; the measure layer keeps only the row's height.
+			// Optional outline link and late-result marker, both painted in fixed rows.
 			if ("delegation" in data) extra.delegation = data.delegation;
 			if ("resultPreview" in data) extra.resultPreview = data.resultPreview;
 			if ("resultText" in data) extra.resultText = data.resultText;
@@ -589,6 +588,7 @@ export function renderElement(
 					labels={extra.labels as never}
 					onToggle={extra.onToggle as (() => void) | undefined}
 					onTogglePrompt={extra.onTogglePrompt as (() => void) | undefined}
+					onToggleResult={extra.onToggleResult as (() => void) | undefined}
 					onToggleFileChanges={extra.onToggleFileChanges as (() => void) | undefined}
 					onOpenSession={extra.onOpenSession as (() => void) | undefined}
 					nestedAgents={extra.nestedAgents as never}

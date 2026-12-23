@@ -120,8 +120,8 @@
 	},
 	"treatAsLocalAccess": "视作本地访问，提供打开文件管理器的菜单",
 	"treatAsLocalAccessDesc": "即使通过域名或局域网地址访问，也显示打开文件管理器的菜单。文件管理器在 NarraFork 服务器上打开，而不是浏览器所在设备上；仅在两者为同一台机器时开启。此偏好适用于当前用户的所有浏览器，远程执行设备文件仍不支持。",
-	"permissionRuleAutoApprove": "自动审批权限规则申请",
-	"permissionRuleAutoApproveDesc": "仅管理员可开启，默认关闭。开启且叙述者处于「全部允许」模式时，申请仍强制独立的严格反思，不受普通危险反思级别影响；否则须人工批准。不会绕过继承的拒绝规则或能力上限。",
+	"permissionRuleAutoApprove": "关闭危险反思时也自动审批权限规则申请",
+	"permissionRuleAutoApproveDesc": "仅管理员可开启，默认关闭。叙述者处于「全部允许」模式且开启了危险反思时，不论哪一档，申请都由独立的严格反思审批，不等人。打开此开关后，关闭了危险反思的「全部允许」会话也这样处理。其他情况须人工批准。不会绕过继承的拒绝规则或能力上限。",
 	"modelLibrary": {
 		"filters": "筛选模型",
 		"count_one": "{{count}} 个模型",

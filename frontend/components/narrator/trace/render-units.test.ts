@@ -178,7 +178,7 @@ describe("compact auxiliary grouping", () => {
 		}
 	});
 
-	test("completed subagents fold in compact mode while live agents remain cards", () => {
+	test("compact mode keeps the same delegation cards before and after launch", () => {
 		const items = toolRunItems(["success", "running"]);
 		for (const item of items) {
 			item.tc.toolName = "Agent";
@@ -189,7 +189,8 @@ describe("compact auxiliary grouping", () => {
 			true,
 			{ compactAuxiliaryContent: true },
 		);
-		expect(units.map((unit) => unit.kind)).toEqual(["activity", "segment"]);
+		expect(units.map((unit) => unit.kind)).toEqual(["segment"]);
+		expect(units[0]).toMatchObject({ seg: { items } });
 	});
 
 	test("recency includes auxiliary ids in the same run and legacy stays unchanged", () => {

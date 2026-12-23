@@ -5,9 +5,11 @@ import type { GenUiKitBundle } from "./gen-ui-kit";
 export const GEN_UI_DIRECTORY = ".narrafork/gen_ui";
 export const GEN_UI_ENTRY = "App.tsx";
 
-/** A compact file link occupies just the header, plus any host confirmation row. */
+/** Compact receipts need only a header and, when applicable, a file history warning. */
 export const GEN_UI_CARD_HEADER = 28;
 export const GEN_UI_NOTICE_ROW = 26;
+/** A separate build confirmation has room for wrapped text and a row of actions. */
+export const GEN_UI_KIT_CARD_HEIGHT = 128;
 
 /** Only host metadata can choose the presentation. Old show receipts always ran inline. */
 export function readGenUiShow(value: unknown) {

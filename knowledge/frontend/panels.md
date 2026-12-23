@@ -12,6 +12,9 @@ anchors:
   - frontend/hooks/narrator-toolbar-layout.test.ts
   - frontend/components/narrator/workspace/
   - frontend/components/narrator/panels/ui-preview.ts
+  - frontend/components/narrator/panels/attention.ts
+  - frontend/components/narrator/question/useSessionAttentionDock.ts
+  - frontend/components/narrator/question/SessionAttentionPanel.tsx
   - frontend/components/narrator/panels/ToolPanelHeader.tsx
   - frontend/components/narrator/communication/CommunicationTopologyPanel.tsx
   - frontend/components/narrator/communication/Topology.module.css
@@ -53,7 +56,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 面板与布局
 
@@ -76,6 +79,8 @@ verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 
 - 拖拽状态：`lib/panel-drag.ts` 是与框架无关的指针拖拽单例（侧栏最近标签、面板头都经它拖到 dockview 表面上），拖拽对象分 `narrator`（只有它能新建工作区或实体化成叙述者面板）与 `tool`（只在表面内重排，永不新建工作区）；另有 @dnd-kit 路径 `startDragManual/moveDrag/endDrag`（此时指针归 @dnd-kit 管）。
 - 独立窗口：任一 dock 面板可经 `window/panel-window.ts` 把规范化后的参数序列化进 `/windows/panel` 的 `d` 查询参数，`StandalonePanelWindow` 直接渲染面板内容组件而不是 dockview 适配器；描述符丢弃面板行 ID、一次性高亮请求和未知字段，新旧版本互相降级到共同字段，调试用 `mock` 面板不可打开（`panel-window.ts` 里对 `mock` 直接返回 null）。侧栏标签的「在窗口中打开」（`recentTabWindowHref`）：会话与子代理开聊天面板窗口，工作区开整个表面，项目开完整应用的项目页，团队开完整应用的协调者会话页并铺开团队列（`team-session-link.ts:teamSessionHref`，聊天窗口没有团队面板）。窗口是独立的 JS 环境，自行应用账户排版与语言后放行历史首次布局，自带叙述者 WS 连接（`StandaloneWindowLayout` 自己不连）；它在没有令牌或会话丢失时跳 `/login`，临时的鉴权查询失败不会清掉会话。依赖 dock 的跨面板桥（聊天↔终端推送、详情上下文、文件引用发布）在窗口里缺席。窗口没有来处，聊天窗口头部左上角的返回按钮由 `StandalonePanelWindow.tsx:ChatWindow` 显式传 `onBack` 回首页 `/`；不传时 `NarratorPanel` 会退到 `navigate({ to: ".." })`，从 `/windows/panel` 落到只有布局、没有页面的 `/windows`。裸 `/windows` 本身由 `routes/windows/index.tsx` 在 `beforeLoad` 里重定向到 `/`（`replace`）。
+- `attention` 是按宿主及目标会话复用的待处理面板，ID 由 `attentionPanelId` 生成。单会话和 Workspace 都使用普通 Dockview 工具面板与标题栏。子会话只继承本资源的打开入口；临时浮窗不写成员行，固定后布局存 ID 和通用标题，不存当前请求和草稿。展示前重新核对登录代次、会话及项目权限；只有可见的面板内容激活时，待处理栏才切到导航模式。
+- `useSessionAttentionCursor` 只持有按登录、会话、工作区隔离的本页游标，切签重验期间不挂后台列表。返回原文同时传 `messageId` 和真实 `toolCallId`；子面板的一次性高亮不进布局，主聊天在文档就绪后定位。
 - Canvas `ui-preview` 是单会话和工作区的多实例 Dockview 面板。任务中心和会话中的画布链接复用 `useOpenCanvas`，优先进入已挂载的会话，未挂载时通过路由的一次性参数打开。`conversationId` 决定「查看会话」返回哪里，`targetNarratorId` 仅路由普通消息，不参与面板身份。跨会话打开先请求 `canvas-view` 校验权限及主子会话关系。`openUiPreviewPanel` 优先按永久 `canvasId` 复用；显式旧链接先经 `canvas-view` 复核并解析永久 ID，未收录的旧资源才按来源三元组兼容定位。不同待答批次、普通消息目标和返回会话都不是面板 ID。显式打开可更新路由和激活原标签，后台展示不会夺焦；同一目录再次展示不丢缩放，另一张画布可以同组或分栏。子会话由 `PreviewDockBridge` 继承预览入口。工作区把它当作宿主的依赖资源，不创建成员行。已加载的同组标签切换不卸载预览，加载、失权、无效或表单结束时也复用可拖可关的 `ToolPanelHeader`，拖放、关闭、固定、窗口按钮让位由现有面板体系负责。无 dock 的手机和独立聊天使用抽屉。
 - `layout-envelope.ts` 只保存已校验的预览 ID 和通用标签名，不保存源码、绝对路径、实际标题或草稿。独窗仍用 `/windows/panel`、`noopener,noreferrer` 和 `narratorId/toolUseId/toolCallId`。两者由 `gen-ui/PreviewWindow.tsx` 以当前登录重读可见工具行；共享历史可以保留不同作者，等待表单和 `request` 必须是本会话的原始调用。文件另走原预览路由鉴权。
 - 手机端终端抽屉：`useMobileTerminalDrawerOpen` 打开抽屉前，若终端受支持且没有运行中的终端，先建一个名为 `Terminal 1` 的终端。

@@ -214,7 +214,7 @@ test("passes image/file resources into the composer without an external attachme
 	);
 });
 
-test("only an interactive visible session mounts its question entry just above the composer", () => {
+test("only an interactive visible session mounts its decision bar above Git or the composer", () => {
 	const props = {
 		common: { narratorId: "current", isWorkspacePreview: false },
 		showSessionQuestions: true,
@@ -227,6 +227,11 @@ test("only an interactive visible session mounts its question entry just above t
 	const html = renderToStaticMarkup(<NarratorInteractionArea {...props} />);
 	expect(html).toContain('data-region="session-questions" data-narrator="current"');
 	expect(html.indexOf("session-questions")).toBeLessThan(html.indexOf('data-region="composer"'));
+	const withGit = renderToStaticMarkup(
+		<NarratorInteractionArea {...props} onOpenGitPanel={() => {}} />,
+	);
+	expect(withGit.indexOf("session-questions")).toBeGreaterThan(-1);
+	expect(withGit.indexOf("session-questions")).toBeLessThan(withGit.indexOf('data-region="git"'));
 	for (const override of [
 		{ showSessionQuestions: false },
 		{ readOnly: true },

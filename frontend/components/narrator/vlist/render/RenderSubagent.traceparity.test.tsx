@@ -94,7 +94,7 @@ function subagentRows(calls: Call[]): Element {
 			...(c.durationMs > 0 ? { durationMs: c.durationMs } : {}),
 		})),
 	};
-	const measured = measureSubagentCard(data, WIDTH, LOD, { isActive: false });
+	const measured = measureSubagentCard(data, WIDTH, LOD, { isActive: false, opened: true });
 	return render(
 		<RenderSubagent
 			measured={measured}

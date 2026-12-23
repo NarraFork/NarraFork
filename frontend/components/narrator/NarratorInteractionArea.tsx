@@ -53,6 +53,7 @@ export interface NarratorInteractionAreaProps {
 	pendingPermissions?: readonly PendingPermission[];
 	/** Hidden dock panels do not subscribe to a separate actionable-question page. */
 	showSessionQuestions: boolean;
+	onLocateQuestion?: (messageId: string, toolCallId: string) => void;
 	/** Model traces expose read-only sampling/retry controls, never the composer. */
 	onModelTraceReturn?: () => void;
 	/**
@@ -375,6 +376,13 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 				handleCancelAllQueued={handleCancelAllQueued}
 			/>
 
+			{props.showSessionQuestions && !props.common.isWorkspacePreview && !props.readOnly && (
+				<SessionQuestionInbox
+					narratorId={props.common.narratorId}
+					mobile={props.common.isMobileViewport}
+					onLocate={props.onLocateQuestion}
+				/>
+			)}
 			{/* Git workspace strip — clicking it opens the Git view. */}
 			{props.onOpenGitPanel && (
 				<Box style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
@@ -400,12 +408,6 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 				borderTop={props.onOpenGitPanel ? undefined : statusBar.borderTop}
 			/>
 
-			{props.showSessionQuestions && !props.common.isWorkspacePreview && !props.readOnly && (
-				<SessionQuestionInbox
-					narratorId={props.common.narratorId}
-					mobile={props.common.isMobileViewport}
-				/>
-			)}
 			{/* Upload / send progress while attachments upload. */}
 			<UploadProgressBar sendingState={props.sendingState} cancelSending={props.cancelSending} />
 			{/* Input */}

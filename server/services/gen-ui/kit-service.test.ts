@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	spyOn,
+	test,
+} from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,7 +42,7 @@ afterAll(async () => {
 	await rm(signingHome, { recursive: true, force: true });
 });
 
-async function fixture(files: Record<string, string> = {}) {
+async function fixture(files: Record<string, string> = {}, onNotify?: () => Promise<void>) {
 	const root = await mkdtemp(join(tmpdir(), "nf-ui-kit-service-"));
 	roots.push(root);
 	for (const [path, content] of Object.entries(files)) {
@@ -60,6 +69,7 @@ async function fixture(files: Record<string, string> = {}) {
 		},
 		notifyApproved: async (narratorId, userId, text) => {
 			notified.push({ narratorId, userId, text });
+			await onNotify?.();
 		},
 	});
 	return { root, workspace, backend, service, notified, authorized };
@@ -90,6 +100,53 @@ describe("kit confirmation (the user's side)", () => {
 		expect(notified).toHaveLength(1);
 	});
 
+	test("concurrent confirmations share a failed delivery and the same card can retry", async () => {
+		const started = Promise.withResolvers<void>();
+		const delivery = Promise.withResolvers<void>();
+		let fail = true;
+		const { service, notified } = await fixture({}, async () => {
+			if (!fail) return;
+			started.resolve();
+			await delivery.promise;
+		});
+		const request = requestKitBuild("n", "workspace", "build", "no kit");
+		const first = service.approve("n", "actor", request.id);
+		await started.promise;
+		expect(hasKitApproval("n", "workspace")).toBe(true);
+		expect((await service.overview("n", "second", signal())).request).toEqual(request);
+		expect(await service.dismiss("n", request.id)).toEqual({ dismissed: false });
+		const replies = Promise.allSettled([first, service.approve("n", "second", request.id)]);
+		const reason = new Error("delivery failed");
+		delivery.reject(reason);
+		expect(await replies).toEqual([
+			{ status: "rejected", reason },
+			{ status: "rejected", reason },
+		]);
+		expect(notified).toHaveLength(1);
+		expect(hasKitApproval("n", "workspace")).toBe(false);
+		expect((await service.overview("n", "actor", signal())).request).toEqual(request);
+
+		fail = false;
+		const retry = await Promise.all([
+			service.approve("n", "second", request.id),
+			service.approve("n", "actor", request.id),
+		]);
+		expect(retry.map((result) => result.request?.state)).toEqual(["approved", "approved"]);
+		expect(notified.map((call) => call.userId)).toEqual(["actor", "second"]);
+		expect(hasKitApproval("n", "workspace")).toBe(true);
+	});
+
+	test("an overview error after successful delivery does not notify again on retry", async () => {
+		const { service, notified } = await fixture();
+		const request = requestKitBuild("n", "workspace", "build", "no kit");
+		spyOn(service, "overview").mockRejectedValueOnce(new Error("overview failed"));
+		await expect(service.approve("n", "actor", request.id)).rejects.toThrow("overview failed");
+		expect(hasKitApproval("n", "workspace")).toBe(true);
+		const retry = await service.approve("n", "actor", request.id);
+		expect(retry.request?.state).toBe("approved");
+		expect(notified).toHaveLength(1);
+	});
+
 	test("an update approval asks the agent to re-check the manifest, not to write a new one", async () => {
 		const { service, notified } = await fixture();
 		const request = requestKitBuild("n", "workspace", "update", "stale");
@@ -107,6 +164,19 @@ describe("kit confirmation (the user's side)", () => {
 		await expect(service.approve("n", "actor", "missing")).rejects.toThrow("no longer open");
 		expect(notified).toEqual([]);
 		expect(hasKitApproval("n", "workspace")).toBe(false);
+	});
+
+	test("switching workspaces invalidates both actions without changing the original request", async () => {
+		const { service, notified, workspace } = await fixture();
+		const request = requestKitBuild("n", "workspace", "build", "no kit");
+		workspace.contextKey = "another";
+		const other = requestKitBuild("n", "another", "update", "stale");
+		expect((await service.overview("n", "actor", signal())).request).toEqual(other);
+		await expect(service.approve("n", "actor", request.id)).rejects.toThrow("no longer open");
+		expect(await service.dismiss("n", request.id)).toEqual({ dismissed: false });
+		expect(notified).toEqual([]);
+		workspace.contextKey = "workspace";
+		expect((await service.overview("n", "actor", signal())).request).toEqual(request);
 	});
 
 	test("declining closes the prompt without telling the agent anything", async () => {

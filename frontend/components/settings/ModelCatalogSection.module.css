@@ -1,7 +1,7 @@
 .catalog {
 	container-type: inline-size;
 	min-width: 0;
-	--muted: light-dark(#626971, #aeafb7);
+	--muted: var(--nf-text-muted);
 	--accent: var(--mantine-color-indigo-light-color);
 	--light: var(--mantine-color-indigo-light);
 	--context-width: 15%;

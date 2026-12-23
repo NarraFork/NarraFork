@@ -9,7 +9,12 @@ import { parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
-import { GEN_UI_ACTIONS, GEN_UI_TOOL_NAME, isGenUiReadAction } from "@shared/gen-ui-tool-policy";
+import {
+	GEN_UI_ACTIONS,
+	GEN_UI_KIT_GUIDANCE,
+	GEN_UI_TOOL_NAME,
+	isGenUiReadAction,
+} from "@shared/gen-ui-tool-policy";
 import { QUESTION_CONTEXT_MAX_BYTES } from "@shared/question-protocol";
 import { z } from "zod/v4";
 import { targetPathSemantics } from "../execution/path-semantics";
@@ -200,6 +205,9 @@ export type GenUiInput =
 export const genUiTool: ToolDefinition = {
 	name: GEN_UI_TOOL_NAME,
 	description: `Create and show canvases. Call this feature Canvas (画布) when speaking to users.
+${GEN_UI_KIT_GUIDANCE}
+
+For simple A/B choices prefer AskUserQuestion, not Canvas. Put the complete short question in description, distinct short answers in option headers, and background in context. Use Canvas when the decision needs a form or an interactive preview.
 
 For a prototype, interactive report or custom decision UI: create({prefix}) once, edit App.tsx, then show({path,title,display?,usage?}). Default display is "panel". Use "link" to offer it without opening and "inline" only for quick, one-off views. Reuse and edit the same files to update an open canvas. Share the returned Markdown link; append &target=<sessionId> to its URL to direct ordinary messages to a related parent/child session, never answers.
 
@@ -217,7 +225,7 @@ render({title, size, source}) — display only. Draws markup inline in the chat 
 - source is JSX-like DATA, not code. Attributes are string/number/boolean literals, {[…]} / {{…}} literals, JSX ({<Icon />}) or $name. No other variables, no expressions, map(), hooks, imports or onChange: write repeated items out.
 - State: bind="name" on a control (TextInput, Select, Slider, Checkbox, Switch, SegmentedControl, Radio.Group, Tabs…) keeps its value under that name, starting from defaultValue / defaultChecked; give every bound control one, or it starts empty. $name reads it anywhere: an attribute (radius={$radius}), a style ({{ borderRadius: $radius }}) or a child ({$radius}px). That is how one control drives the rest of the UI. A control without bind keeps its own value, which nothing else can read; never write a literal value= or checked=, it freezes the control.
 - Handlers (onClick and other gesture props only): sendPrompt("text") sends text as the user's next message, with {name} replaced by that state's value at click time; submit("message") sends the message followed by every bound value as "name: value" lines; openLink("https://…") opens a link after the user confirms. Values reach you only through a click on one of these.
-- render({source, wait:true}) is legacy only. For new built-in questions use request, never render or a chat submit.
+- render({source, wait:true}) is legacy only. For new built-in Canvas forms use request, never render or a chat submit.
 - Put title and size before source: "sm" (240px), "md" (400px, default) or "lg" (580px).
 Example: <Stack gap="sm"><Title order={4}>Card corners</Title><Slider bind="radius" defaultValue={12} min={0} max={48} /><Card withBorder radius={$radius}><Text>border-radius: {$radius}px</Text></Card></Stack>
 
