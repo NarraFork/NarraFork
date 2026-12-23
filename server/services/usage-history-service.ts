@@ -6,6 +6,7 @@ import { resolveCredentialDisplayName } from "@server/lib/credential-display-nam
 import { workerFailureDetails } from "@server/lib/db-worker/failure";
 import { AppError } from "@server/lib/errors";
 import { logger } from "@server/lib/logger";
+import { ROUTE_ONLY_PREFIX } from "@server/lib/model-route-snapshot";
 import {
 	encodeUsageHistoryCursor,
 	type UsageHistoryCursor,
@@ -20,6 +21,10 @@ import {
 	normalizeUsageTimeZone,
 } from "@shared/usage-time-zone";
 import { usageBucketExpression } from "./usage-bucket-sql";
+
+// A successful main request also stores its route in diagnostics_json. Do not turn it
+// into an error/diagnostics affordance or pull the JSON into either list query.
+const hasErrorDiagnostics = sql<number>`CASE WHEN ${apiRequests.diagnosticsJson} NOT LIKE ${`${ROUTE_ONLY_PREFIX}%`} THEN 1 ELSE 0 END`;
 
 const costCoverageSelection = {
 	unpricedRequestCount: sql<number>`coalesce(sum(case when ${apiRequests.costStatus} in ('partial','unknown') or (${apiRequests.costStatus} is null and ${apiRequests.costUsd} is null) then 1 else 0 end), 0)`,
@@ -515,7 +520,9 @@ export class UsageHistoryService {
 	private parseDiagnostics(diagnosticsJson: string | null): unknown | null {
 		if (!diagnosticsJson) return null;
 		try {
-			return JSON.parse(diagnosticsJson);
+			const parsed = JSON.parse(diagnosticsJson);
+			if (parsed && typeof parsed === "object") delete parsed.modelRoute;
+			return parsed;
 		} catch {
 			return null;
 		}
@@ -577,7 +584,7 @@ export class UsageHistoryService {
 				contextPercent: apiRequests.contextPercent,
 				meterUsage: apiRequests.meterUsage,
 				meterUnit: apiRequests.meterUnit,
-				hasDiagnostics: sql<number>`CASE WHEN ${apiRequests.diagnosticsJson} IS NOT NULL THEN 1 ELSE 0 END`,
+				hasDiagnostics: hasErrorDiagnostics,
 				recordingRequestId: apiRequests.recordingRequestId,
 				errorMessage: apiRequests.errorMessage,
 				createdAt: apiRequests.createdAt,
@@ -646,7 +653,7 @@ export class UsageHistoryService {
 				contextPercent: apiRequests.contextPercent,
 				meterUsage: apiRequests.meterUsage,
 				meterUnit: apiRequests.meterUnit,
-				hasDiagnostics: sql<number>`CASE WHEN ${apiRequests.diagnosticsJson} IS NOT NULL THEN 1 ELSE 0 END`,
+				hasDiagnostics: hasErrorDiagnostics,
 				recordingRequestId: apiRequests.recordingRequestId,
 				errorMessage: apiRequests.errorMessage,
 				createdAt: apiRequests.createdAt,
@@ -903,6 +910,7 @@ export class UsageHistoryService {
 
 		if (!record) return null;
 		const { diagnosticsJson, ...rest } = record;
+		const hasDiagnostics = !!diagnosticsJson && !diagnosticsJson.startsWith(ROUTE_ONLY_PREFIX);
 		return {
 			...rest,
 			credentialName: this.getCredentialName(record.provider, record.credentialId),
@@ -913,8 +921,8 @@ export class UsageHistoryService {
 			cacheCreation5mTokens: record.cacheCreation5mTokens ?? 0,
 			cacheCreation1hTokens: record.cacheCreation1hTokens ?? 0,
 			reasoningTokens: record.reasoningTokens ?? 0,
-			hasDiagnostics: !!diagnosticsJson,
-			diagnostics: this.parseDiagnostics(diagnosticsJson),
+			hasDiagnostics,
+			diagnostics: hasDiagnostics ? this.parseDiagnostics(diagnosticsJson) : null,
 			errorMessage: record.errorMessage,
 		};
 	}

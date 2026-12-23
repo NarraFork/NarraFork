@@ -13,6 +13,7 @@ import {
 	mergeExecutorRouteSettings,
 } from "@shared/executor-routes";
 import { parseModelId } from "@shared/model-id";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -25,6 +26,7 @@ import {
 	REQUEST_EVIDENCE_AUTO_PIN_VALUES,
 } from "@shared/request-recording";
 import { stripErrorDisplayPrefix } from "@shared/retry-rule-keyword";
+import type { SubagentPoolType } from "@shared/subagent-model-policy";
 import { updateSettingsKey } from "@shared/update-settings";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -145,8 +147,12 @@ import {
 	purgeOpenaiProviderCache,
 } from "./openai";
 
+const modelReferenceSchema = z.string().refine((value) => !!parseModelSelection(value), {
+	message: "Invalid or retired model reference. Select a model or source.",
+});
+
 const modelOptionSchema = z.object({
-	value: z.string().min(1),
+	value: modelReferenceSchema,
 	label: z.string().min(1),
 	provider: z.string().optional(),
 	channel: z.string().optional(),
@@ -179,10 +185,10 @@ const toolResultImagesSchema = z.enum(["off", "inline", "separate"]).optional();
 const customApiProviderSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
-	prefix: z.string().min(1),
+	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
-	defaultModel: z.string(),
+	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	protocol: customApiProtocolSchema,
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
@@ -210,10 +216,10 @@ const customApiProviderSchema = z.object({
 const openaiProviderSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
-	prefix: z.string().min(1),
+	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
-	defaultModel: z.string(),
+	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	responsesApi: z.boolean().optional(),
 	apiMode: z.enum(["responses", "completions", "codex"]).optional(),
 	codexAccountId: z.string().optional(),
@@ -232,10 +238,10 @@ const openaiProviderSchema = z.object({
 const anthropicProviderSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
-	prefix: z.string().min(1),
+	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
-	defaultModel: z.string(),
+	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	defaultReasoningEffort: z
 		.enum(["none", "low", "medium", "high", "xhigh", "max"])
 		.nullable()
@@ -254,10 +260,10 @@ const nugProviderSchema = z.object({
 	toolResultImages: toolResultImagesSchema,
 	id: z.string().min(1),
 	name: z.string(),
-	prefix: z.string().min(1),
+	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
-	defaultModel: z.string(),
+	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	nugUsername: z.string().optional(),
 	nugUserId: z.string().optional(),
 	oauthClientId: z.string().optional(),
@@ -277,10 +283,10 @@ const geminiProviderSchema = z.object({
 	extraHeaders: extraHeadersSchema,
 	id: z.string().min(1),
 	name: z.string(),
-	prefix: z.string().min(1),
+	prefix: z.string().trim().min(1),
 	apiKey: z.string(),
 	baseUrl: z.string(),
-	defaultModel: z.string(),
+	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
 	defaultReasoningEffort: z
@@ -450,7 +456,7 @@ export const updateSettingsSchema = z
 		// One concrete binding, applied under settingsUpdateLock without rewriting other rows.
 		modelProtocolChange: z
 			.object({
-				model: z.string().trim().min(3).max(1024),
+				model: modelReferenceSchema.trim().min(3).max(1024),
 				protocol: z.enum(MODEL_PROTOCOLS).nullable(),
 				expected: z.enum(MODEL_PROTOCOLS).nullable(),
 			})
@@ -536,7 +542,7 @@ export const updateSettingsSchema = z
 			.optional(),
 		agent: z
 			.object({
-				defaultModel: z.string().min(1),
+				defaultModel: z.string().trim().min(1),
 				defaultPermissionMode: legacyPermissionModeSchema,
 				defaultNarratorVisibility: defaultNarratorVisibilitySchema,
 				defaultNarratorWriteAudience: defaultNarratorWriteAudienceSchema,
@@ -546,11 +552,11 @@ export const updateSettingsSchema = z
 				promptOptimizeModel: z.string(),
 				promptOptimizeContextMaxMessages: z.number().int().min(1).max(50),
 				customModels: z.array(modelOptionSchema),
-				hiddenModels: z.array(z.string()),
+				hiddenModels: z.array(modelReferenceSchema),
 				/** 逐模型的协议覆盖，键为带前缀的完整模型 ID。 */
 				modelProtocols: z
 					.record(
-						z.string(),
+						modelReferenceSchema,
 						z.enum([
 							"anthropic-messages",
 							"openai-responses",
@@ -562,7 +568,7 @@ export const updateSettingsSchema = z
 				/** 「编辑此连接覆盖」里单独保存的协议，优先级高于 modelProtocols。 */
 				modelProtocolOverrides: z
 					.record(
-						z.string(),
+						modelReferenceSchema,
 						z.enum([
 							"anthropic-messages",
 							"openai-responses",
@@ -714,17 +720,8 @@ export const updateSettingsSchema = z
 					})
 					.optional(),
 				defaultSystemPrompt: z.string().max(50000).optional(),
-				modelAggregations: z
-					.array(
-						z.object({
-							id: z.string().min(1).max(20),
-							name: z.string().min(1).max(100),
-							models: z.array(z.string().min(1)).min(1).max(20),
-							routingMode: z.enum(["priority", "balanced"]),
-						}),
-					)
-					.max(50)
-					.optional(),
+				// Do not let Zod silently strip a retired field and report a successful edit.
+				modelAggregations: z.never().optional(),
 				providerOrder: z.array(z.string()).max(50).optional(),
 				disabledProviders: z.array(z.string()).max(200).optional(),
 				autoExcludedProviders: z.array(z.string().min(1).max(100)).max(200).optional(),
@@ -1122,6 +1119,12 @@ async function buildSettingsResponse(
 	const admin = extra?.admin === true;
 	const codexManager = getCodexManager();
 	const safeSource = { ...source } as NarraForkSettings & Record<string, unknown>;
+	// The picker receives only the applicable rule; stored exceptions and undo data are admin-only.
+	safeSource.agent = { ...safeSource.agent };
+	delete safeSource.agent.modelRouting;
+	delete safeSource.agent.modelRoutingGrants;
+	// Never expose pending migration data, even if the file could not yet be saved.
+	if ("modelAggregations" in safeSource.agent) delete safeSource.agent.modelAggregations;
 	stripObsoleteSettingsKeys(safeSource);
 	const commandCodeCatalog = peekCommandCodeModels(
 		source.commandCode?.apiKey,
@@ -1464,7 +1467,7 @@ settingsRoutes.get("/context-thresholds", (c) => {
 // --- Test model endpoint ---
 
 const testModelSchema = z.object({
-	model: z.string().min(1),
+	model: modelReferenceSchema,
 	prompt: z.string().min(1).max(10000),
 });
 
@@ -1600,7 +1603,9 @@ const testSearchSchema = z.object({
 	query: z.string().min(2).max(1000),
 	purpose: z.string().max(1000).optional(),
 	channelId: z.string().optional(),
-	channel: searchChannelSchema.optional(),
+	channel: searchChannelSchema
+		.extend({ model: z.union([z.literal(""), modelReferenceSchema]).optional() })
+		.optional(),
 	customProvider: customSearchProviderSchema.optional(),
 });
 
@@ -1753,7 +1758,13 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		// Validate provider prefix conflicts — reserved prefixes and cross-provider duplicates
 		{
 			// `auto` selects a source for `auto:<model>` values (shared/auto-model.ts).
-			const RESERVED_PREFIXES = new Set(["codex", "tokendance", "auto"]);
+			const RESERVED_PREFIXES = new Set([
+				"codex",
+				"tokendance",
+				"auto",
+				"__agg__",
+				"__unavailable__",
+			]);
 			const allPrefixes: Array<{ prefix: string; source: string; legacyTokenDance?: boolean }> = [];
 			const previousCustomProviders = [
 				...(current.customApiProviders ?? []),
@@ -1820,6 +1831,25 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		}
 
 		if (validated.agent) normalizeChangedAutoModelValues(validated.agent, current.agent);
+		for (const [type, pool] of Object.entries(
+			validated.agent?.subagentModelReasoningEfforts ?? {},
+		)) {
+			const saved = current.agent.subagentModelReasoningEfforts?.[type as SubagentPoolType];
+			for (const [model, effort] of Object.entries(pool ?? {})) {
+				if (saved?.[model] !== effort && !parseModelSelection(model))
+					throw new ValidationError("Choose a valid model for the subagent reasoning effort.");
+			}
+		}
+		for (const channel of validated.search?.channels ?? []) {
+			if (
+				channel.model &&
+				!parseModelSelection(channel.model) &&
+				!current.search?.channels.some(
+					(saved) => saved.id === channel.id && saved.model === channel.model,
+				)
+			)
+				throw new ValidationError("Choose a valid search model.");
+		}
 
 		// An explicit "" from the UI means "auto" — drop the stored tier instead of
 		// persisting an invalid empty value.
@@ -2348,7 +2378,7 @@ const disableCodexImageGenerationSchema = z.object({
 	 * narrator's runtime model). Never the flag value: the target is resolved and
 	 * the write decided server-side.
 	 */
-	model: z.string().min(1).max(200),
+	model: modelReferenceSchema.max(200),
 });
 
 /**

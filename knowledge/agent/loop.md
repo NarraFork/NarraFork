@@ -4,6 +4,7 @@ title: Agent Loop
 summary: 一轮请求如何构造历史、流式处理、工具调用与重试。
 anchors:
   - server/lib/agent/loop.ts
+  - server/lib/agent/__tests__/loop-service-tier.test.ts
   - server/lib/agent/pending-plan-reflection.ts
   - server/lib/agent/history-build.ts
   - server/lib/agent/pipeline-rules.ts
@@ -58,7 +59,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # Agent Loop
 
@@ -87,6 +88,7 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
 - 请求准入（`config.beforeProviderRequest`）：每次实际 provider 请求（含重试）前调用，抛错即不发送；返回 `{ reprepare }` 表示这份请求准备于一次并发历史写入之前，循环以 `rebuildRequestHistory` 重建并强制新上游会话后再问，最多 `MAX_ADMISSION_REPREPARES`（3）次，无重建钩子或用尽则抛出 `reprepare`（编排器放的是原始身份冲突错误）。任何重建的 replacement 带 `resetUpstreamSession` 时，`applyHistoryReplacement` 同样强制新上游会话（来源见[上下文与压缩](../narrator/context.md)的对话身份）。
+- 请求观测与准入分开：适配器 `onRequestStart` 调 `markRequestStarted`，每次真实尝试只向 `config.onProviderRequestStart` 报一次有效提供商和模型，不等延迟派发的 `api_request_start` 事件。回调返回观测时，连同本次 `startedAt` 冻结成 `modelRoute`，由 `api_request_start` 交给[请求记账](usage.md)，下次尝试重新采集。预检与反思不记，回调异常只警告，不阻断请求；见 `loop-service-tier.test.ts` 和[调度与执行](../narrator/runtime/orchestrator.md)。
 - 缓存前缀锚点：非反思循环的每次请求在 `onRequestStart` 里 `rememberCachedPrefixAnchor`，优先用 `info.projectedTools` 保存适配器最终声明，附带 `transcript.lastHostRow()`（最后一条宿主行的 id/seq，跳过 `loop-row-` 前缀的内存行）与 `config.contextSummary`；用量到达后 `noteCachedPrefixAnchorUsage` 补 promptTokens/contextWindow。`applyHistoryReplacement` 带新系统提示时同步替换 `config.contextSummary`。见[缓存前缀分叉](cached-prefix-fork.md)。
 - `config.promptCacheKey` 原样进请求参数（`promptCacheKey`），只有借用宿主缓存键的 full-prefix aside 会设，子代理根 session/cache 改由 `codexLineage.sessionId` 携带，见[分叉与前缀快照](../narrator/fork.md)；`config.stickySessionSeed` 同理进 `stickySessionSeed`，让凭证池先试直接父会话（子代理）或显示宿主（aside）的账号。
 - 辅助 AI 调用（摘要、标题、反思等）的重试次数被硬限在 10（`error-handling.ts:getAuxiliaryMaxRetries`）。

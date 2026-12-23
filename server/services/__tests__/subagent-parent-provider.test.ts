@@ -3,8 +3,7 @@ import {
 	type EffectiveSubagentModelPolicy,
 	resolveSubagentModelSelectionFromPolicy,
 } from "../../lib/narrator-custom-traits";
-import { resolveAggregation, settings } from "../../lib/settings";
-import type { ModelAggregation } from "../../lib/settings/types";
+import { settings } from "../../lib/settings";
 import {
 	type ActiveNarrator,
 	activeNarrators,
@@ -21,7 +20,6 @@ const pool: EffectiveSubagentModelPolicy = {
 };
 
 describe("resolveParentNarratorProvider", () => {
-	let originalAggregations: ModelAggregation[] | undefined;
 	let originalDisabledProviders: string[] | undefined;
 	let originalDefaultModel: string;
 	const ids: string[] = [];
@@ -32,7 +30,6 @@ describe("resolveParentNarratorProvider", () => {
 	};
 
 	beforeEach(() => {
-		originalAggregations = settings.agent.modelAggregations;
 		originalDisabledProviders = settings.agent.disabledProviders;
 		originalDefaultModel = settings.agent.defaultModel;
 		settings.agent.disabledProviders = [];
@@ -43,7 +40,6 @@ describe("resolveParentNarratorProvider", () => {
 			activeNarrators.delete(id);
 			clearNarratorRuntimeModel(id);
 		}
-		settings.agent.modelAggregations = originalAggregations;
 		settings.agent.disabledProviders = originalDisabledProviders;
 		settings.agent.defaultModel = originalDefaultModel;
 	});
@@ -104,6 +100,8 @@ describe("resolveParentNarratorProvider", () => {
 					explicitModel: other.model,
 				})?.storedModel,
 			).toBe(other.model);
+			settings.agent.disabledProviders = ["provB"];
+			expect(resolveParentNarratorProvider(newId(), input.parentModel)).toBe("provA");
 		} finally {
 			settings.customApiProviders = providers;
 			settings.agent.customModels = models;
@@ -113,13 +111,10 @@ describe("resolveParentNarratorProvider", () => {
 	});
 
 	test("a runtime record counts only while it matches the stored model", () => {
-		const aggId = `parent-balanced-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id: aggId, name: "B", models: ["provB:x", "provA:y"], routingMode: "balanced" },
-		];
 		const id = newId();
-		recordNarratorRuntimeModel(id, `__agg__:${aggId}`, "provA", "y");
-		expect(resolveParentNarratorProvider(id, `__agg__:${aggId}`)).toBe("provA");
+		const auto = "auto:claude-opus-4-6";
+		recordNarratorRuntimeModel(id, auto, "provA", "kiro:claude-opus-4-6");
+		expect(resolveParentNarratorProvider(id, auto)).toBe("provA");
 		// A stale record (stored model changed) is ignored and derivation takes over.
 		expect(resolveParentNarratorProvider(id, "provC:z")).toBe("provC");
 	});
@@ -131,22 +126,23 @@ describe("resolveParentNarratorProvider", () => {
 		expect(resolveParentNarratorProvider(newId(), "__default__")).toBe("provD");
 	});
 
-	test("priority aggregation uses its first enabled member", () => {
-		const aggId = `parent-priority-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id: aggId, name: "P", models: ["provB:x", "provA:y"], routingMode: "priority" },
-		];
-		settings.agent.disabledProviders = ["provB"];
-		expect(resolveParentNarratorProvider(newId(), `__agg__:${aggId}`)).toBe("provA");
-		expect(resolveParentNarratorProvider(newId(), `__agg__:${aggId}:provB:x`)).toBe("provB");
+	test("a fixed channel uses its provider, even through a following parent", () => {
+		const pin = "provA:kiro:claude-opus-4-6";
+		expect(resolveParentNarratorProvider(newId(), pin)).toBe("provA");
+		expect(resolveParentNarratorProvider(newId(), "__parent__", pin)).toBe("provA");
 	});
 
-	test("balanced aggregation without a record stays undetermined and keeps the first entry", () => {
-		const aggId = `parent-balanced-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id: aggId, name: "B", models: ["provA:y", "provB:x"], routingMode: "balanced" },
-		];
-		const provider = resolveParentNarratorProvider(newId(), `__agg__:${aggId}`);
+	test.each(["__agg__:retired", "__agg__:retired:provA:kiro:m2", "__unavailable__:retired"])(
+		"invalid %s yields no provider directly or through a following parent",
+		(model) => {
+			expect(resolveParentNarratorProvider(newId(), model)).toBeUndefined();
+			expect(resolveParentNarratorProvider(newId(), "__parent__", model)).toBeUndefined();
+		},
+	);
+
+	test("an unresolved auto parent does not manufacture a provider preference", () => {
+		settings.agent.defaultModel = "provA:m2";
+		const provider = resolveParentNarratorProvider(newId(), "auto:no-such-model");
 		expect(provider).toBeUndefined();
 		expect(
 			resolveSubagentModelSelectionFromPolicy({
@@ -155,8 +151,6 @@ describe("resolveParentNarratorProvider", () => {
 				preferredProvider: provider,
 			})?.model,
 		).toBe("provB:m1");
-		// Resolution never advanced the round-robin counter.
-		expect(resolveAggregation(aggId)).toBe("provA:y");
 	});
 
 	test("a following parent's record is read under its stored sentinel, not what it resolves to", () => {
@@ -165,10 +159,6 @@ describe("resolveParentNarratorProvider", () => {
 		expect(resolveParentNarratorProvider(id, "__parent__", "provB:m1")).toBe("provA");
 		// The lookup keeps the record for later calls.
 		expect(resolveParentNarratorProvider(id, "__parent__", "provB:m1")).toBe("provA");
-	});
-
-	test("a following parent without a record derives from what it resolves to", () => {
-		expect(resolveParentNarratorProvider(newId(), "__parent__", "provB:m1")).toBe("provB");
 	});
 
 	test("the follow-parent sentinel yields no provider", () => {

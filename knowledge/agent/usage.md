@@ -30,6 +30,12 @@ anchors:
   - server/lib/agent/request-json.ts
   - server/lib/agent/request-url-tracker.ts
   - server/lib/api-request-tracker.ts
+  - server/lib/model-route-snapshot.ts
+  - server/services/model-routing-history.ts
+  - server/services/model-routing-history.test.ts
+  - server/services/narrator-event-handler.ts
+  - server/services/__tests__/narrator-event-handler.test.ts
+  - server/lib/agent/tools/model-routing.ts
   - server/lib/model-pricing.ts
   - server/lib/reference-usage-cost.ts
   - server/lib/request-recorder-protocol.ts
@@ -71,6 +77,10 @@ keywords:
   - 输出速率
   - credential-totals
   - unpricedRequestCount
+  - api_requests.diagnostics_json
+  - modelRoute
+  - ModelRouting.history
+  - listModelRoutingHistory
 status: draft
 verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 ---
@@ -79,6 +89,14 @@ verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 每次模型请求在 `api_requests` 留一行明细（token 分桶、费用、耗时、提供商/凭证/模型、归属），同时在同一事务里累加两个汇总：按用户的终身合计 `user_usage_totals` 和按日汇总 `usage_daily`。明细可以被清理，汇总不依赖明细存活。
 
 ## 关键规则
+- [主请求发起](loop.md)的 `api_request_start` 经 `narrator-event-handler.ts` 传给 `startApiRequest`。只有 `kind=narrator` 接纳经 `modelRouteSnapshotSchema` 筛选的 `startedAt`、可选 `selection` 和 `routeReason`。`finishApiRequest` 把 `modelRoute` 随本次尝试写进既有 `api_requests.diagnostics_json`，无需另建历史表。
+  - 有错误诊断：合并后按 16 KiB 预算缩减诊断文本，保留路由证据。用量详情剥除 `modelRoute`，不把它当作错误内容。
+  - 只有路由快照：用 `narrafork.model-route.v1` 标记，`usage-history-service.ts` 列表与详情均不算作有错误诊断。
+- [ModelRouting.history](tools/admin.md) 由 `listModelRoutingHistory` 只查当前会话的 `kind=narrator` 请求。`from` 含、`to` 不含，按记账时间 `created_at` 而非发出时间 `startedAt` 过滤；以 `(created_at, id)` 倒序游标翻页，默认 20、最多 50，取 `limit+1` 判断续页。
+  - 读 Worker（`worker-required`，3 秒、可取消）只投影来源、模型、记账时间、结果与有界 JSON 里的 `modelRoute`；不返回提示词、凭据、错误正文或完整诊断。读取再过白名单，旧记录缺少的开始时间、选择和原因不推断。会话压缩、进程重启不清账，明细清理或会话删除后不再可查。
+  - `failed`：存在 `error_message`。
+  - `reply`：无错误且关联本会话 assistant 消息。
+  - `completed`：无错误但没有上述关联，不能据此断言有已保存回复（`model-routing-history.test.ts`）。
 - 写入口 `user-usage-totals.ts:insertApiRequestWithUserUsage`：单个事务内插入明细（主键冲突则不插、返回 false，因此重复完成不会重复计费）、`addUsageDaily` 累加日汇总，有 `userId` 时再 upsert 用户合计。只做索引查找与 upsert，不做聚合扫描；失败要抛出，不允许明细没有汇总。新行打上 `tokenAccountingVersion = TOKEN_ACCOUNTING_VERSION`（当前为 1：未缓存输入与缓存读、缓存写分开存放）。
 - 归属（`usage-daily.ts:resolveRequestAttribution`）：付费人 `billingUserId` 取根叙述者（`aclRootNarratorId`，否则自身）的 owner，项目 `projectId` 取根叙述者的主项目；无叙述者时付费人为发起人、无项目。子代理继承所在会话的归属。两者在写入时冻结，不随用户或项目删除而改写（表上无外键）。`userId` 是发起人，可与 `billingUserId` 不同。
 - `usage_daily` 以 UTC 日 + 付费用户 + 项目 + 提供商 + 凭证 + 模型为唯一键（空值存空串），累加请求数、各 token 桶、费用与“未定价请求数”。费用 `costStatus` 为 `complete` / `partial` / `unknown`（空表示未改动的历史记录）；只有 complete（或空）且 `costUsd` 有限非负才算已定价。汇总状态由 `aggregateCostStatus`：无未定价为 complete，有 partial 或部分未定价为 partial，否则 unknown（`lib/cost-estimate.ts`）。

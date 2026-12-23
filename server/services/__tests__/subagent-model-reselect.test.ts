@@ -113,7 +113,6 @@ if (process.env[CHILD_ENV] !== "1") {
 		allowed: settings.agent.subagentAllowedModels,
 		efforts: settings.agent.subagentModelReasoningEfforts,
 		prefs: settings.agent.subagentModels,
-		aggregations: settings.agent.modelAggregations,
 		disabled: settings.agent.disabledProviders,
 	};
 	const setPool = (models: string[], efforts: Record<string, string> = {}) => {
@@ -135,7 +134,6 @@ if (process.env[CHILD_ENV] !== "1") {
 		settings.agent.subagentAllowedModels = original.allowed;
 		settings.agent.subagentModelReasoningEfforts = original.efforts;
 		settings.agent.subagentModels = original.prefs;
-		settings.agent.modelAggregations = original.aggregations;
 		settings.agent.disabledProviders = original.disabled;
 	});
 	afterAll(() => mock.restore());
@@ -207,8 +205,9 @@ if (process.env[CHILD_ENV] !== "1") {
 		});
 
 		for (const runtime of ["active", "recorded", "unknown"] as const) {
-			test(`a nested helper uses its following worker's ${runtime} provider`, async () => {
-				setPool(["provB:m1", "provA:m2", "provA:m3"]);
+			test(`a nested helper uses its following worker's ${runtime} channel`, async () => {
+				const pin = "provA:kiro:m3";
+				setPool(["provB:m1", "provA:devin:m3", pin]);
 				rows.set(PARENT, {
 					id: PARENT,
 					type: "subagent",
@@ -217,13 +216,12 @@ if (process.env[CHILD_ENV] !== "1") {
 				});
 				setChild("provB:m1");
 				if (runtime === "active")
-					activeNarrators.set(PARENT, { provider: "provA", model: "provA:m3" } as never);
+					activeNarrators.set(PARENT, { provider: "provA", model: pin } as never);
 				if (runtime === "recorded")
-					recordNarratorRuntimeModel(PARENT, FOLLOW_PARENT_MODEL, "provA", "m3");
+					recordNarratorRuntimeModel(PARENT, FOLLOW_PARENT_MODEL, "provA", "kiro:m3");
 				expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(runtime !== "unknown");
-				expect(writes).toEqual(
-					runtime === "unknown" ? [] : [{ id: CHILD, input: { model: "provA:m3" } }],
-				);
+				const expected = { id: CHILD, input: { model: pin } };
+				expect(writes).toEqual(runtime === "unknown" ? [] : [expected]);
 			});
 		}
 
@@ -282,17 +280,14 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(writes[0]?.input.model).toBe("provA:m1");
 		});
 
-		test("an undeterminable provider keeps the model", async () => {
-			const aggId = `reselect-balanced-${crypto.randomUUID()}`;
-			settings.agent.modelAggregations = [
-				{ id: aggId, name: "B", models: ["provB:x", "provA:y"], routingMode: "balanced" },
-			] as never;
+		test("unresolved auto on either side never triggers a cross-model rewrite", async () => {
+			const unresolved = "auto:no-such-model";
 			setPool(["provA:m1", "provB:m2"]);
-			setParent(`__agg__:${aggId}`);
+			setParent(unresolved);
 			setChild("provB:m2");
 			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(false);
 			setParent("provA:m1");
-			setChild(`__agg__:${aggId}`);
+			setChild(unresolved);
 			expect(await reselectSubagentModelForNewRun(CHILD, null)).toBe(false);
 			expect(writes).toEqual([]);
 		});

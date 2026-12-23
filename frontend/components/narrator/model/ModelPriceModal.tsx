@@ -26,11 +26,13 @@ import { RUNTIME_SETTINGS_QUERY_KEY } from "../../../hooks/useRuntimeSettings";
 import { api } from "../../../lib/api";
 import { isAutoModelOptionValue, type ModelOption } from "../../../lib/constants";
 import { isModelUnavailable, modelSources, modelSourceStatus } from "../../../lib/model-groups";
+import { previewModelSource } from "../../../lib/model-routing";
 import { modelProviderPrefix } from "../../../lib/model-search";
 import { Z } from "../../../lib/z-index";
 import { formatWindow } from "../../providers/ContextWindowField";
 import { MODEL_PROTOCOL_OPTIONS, ModelProtocolSelect } from "../../providers/ModelProtocolSelect";
 import type { CustomApiProtocol } from "../../providers/types";
+import type { ModelEditField } from "../../settings/ModelOverrideBasics";
 import { ModelOverrideEditor } from "../../settings/ModelOverrideEditor";
 import { ModelBillingDetails } from "./ModelBillingDetails";
 
@@ -45,8 +47,9 @@ interface DetailsProps {
 	model: ModelOption | null;
 	opened: boolean;
 	onClose: () => void;
-	/** A shortcut from the session's effort menu, not a change to its selection. */
+	/** An explicitly requested concrete source, not a change to the session's selection. */
 	initialEditModel?: string;
+	initialEditField?: ModelEditField;
 	observedModel?: string;
 	onUseModel?: (value: string) => void;
 	onSetAsDefaultModel?: (value: string) => void;
@@ -68,6 +71,7 @@ function Details({
 	model,
 	onClose,
 	initialEditModel,
+	initialEditField,
 	observedModel,
 	onUseModel,
 	onSetAsDefaultModel,
@@ -98,12 +102,16 @@ function Details({
 	} = useAllModels();
 	const navigate = useNavigate();
 	const [selection, setSelection] = useState(model.value);
-	const [editing, edit] = useState(initialEditModel);
+	// undefined follows the shortcut; null means Back returned to the regular details page.
+	const [editTarget, edit] = useState<string | null>();
 	const [testing, test] = useState<string>();
 	const [creating, create] = useState<string>();
 	const byValue = useMemo(() => new Map(allModels.map((m) => [m.value, m])), [allModels]);
 	const auto = autoModels.find(
-		(row) => row.value === model.value || row.autoSources?.some((s) => s.value === model.value),
+		(row) =>
+			row.value === model.value ||
+			row.autoSources?.some((s) => s.value === model.value) ||
+			row.manualSources?.includes(model.value),
 	);
 	const logical = auto ?? model;
 	// An unresolved role or auto reference must never become the key of a connection override.
@@ -116,14 +124,30 @@ function Details({
 					: [],
 		[auto, byValue, model],
 	);
-	const descriptions = useModelDescriptions(sources.map((s) => s.value));
+	const observed = sources.find((s) => s.value === observedModel);
+	// A preview predicts the next route, but it is not permission to edit that connection.
+	const shortcut = modelProviderPrefix(initialEditModel)
+		? initialEditModel
+		: initialEditField
+			? modelProviderPrefix(model.value)
+				? model.value
+				: observed?.value
+			: undefined;
+	const editing = editTarget === undefined ? shortcut : editTarget;
+	const choosingSource = !!initialEditField && editTarget === undefined && !editing;
+	const descriptions = useModelDescriptions(
+		editing || choosingSource ? [] : sources.map((s) => s.value),
+	);
 	const status = (s: ModelOption) =>
 		disabledProviders.has(s.provider ?? "") ? "unavailable" : modelSourceStatus(s, readiness);
 	const usable = (s: ModelOption) => !isModelUnavailable(status(s)) && !hiddenModels.has(s.value);
 	const automatic = selection === auto?.value;
-	const chosen = automatic
-		? (sources.find((s) => s.value === observedModel && usable(s)) ?? sources.find(usable))
-		: sources.find((s) => s.value === selection);
+	const preview = auto ? previewModelSource(auto, observed?.provider) : undefined;
+	const expected =
+		preview?.reason === "unavailable"
+			? undefined
+			: sources.find((s) => s.value === preview?.value && usable(s));
+	const chosen = automatic ? expected : sources.find((s) => s.value === selection);
 	const allowed = !readOnlySelection && chosen && usable(chosen);
 	const showRouteChoice = auto && (sources.length > 1 || model.value !== auto.value);
 	const applySelection = (v: string) => {
@@ -164,9 +188,10 @@ function Details({
 				model={editing}
 				displayName={`${logical.label} · ${sourceName(sources.find((s) => s.value === editing) ?? model)}`}
 				settingsData={settingsData}
+				initialEditField={initialEditField}
 				admin={admin}
 				onClose={onClose}
-				onBack={() => edit(undefined)}
+				onBack={() => edit(null)}
 				onTest={() => test(editing)}
 			/>
 		);
@@ -188,6 +213,35 @@ function Details({
 					<Text size="sm" c="dimmed">
 						{t("modelFlow.noSource")}
 					</Text>
+				) : choosingSource ? (
+					<>
+						<Text size="sm" fw={500}>
+							{tn("modelChooseEditSource")} ·{" "}
+							{t(
+								initialEditField === "reasoningLevels"
+									? "catalog.editor.available"
+									: "catalog.editor.contextWindow",
+							)}
+						</Text>
+						{sources.map((source) => (
+							<UnstyledButton
+								key={source.value}
+								p="xs"
+								style={{
+									border: "1px solid var(--mantine-color-default-border)",
+									borderRadius: "var(--mantine-radius-sm)",
+								}}
+								onClick={() => edit(source.value)}
+							>
+								<Text size="sm" fw={500}>
+									{sourceName(source)}
+								</Text>
+								<Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+									{source.value}
+								</Text>
+							</UnstyledButton>
+						))}
+					</>
 				) : (
 					<>
 						<Group gap="xs">
@@ -214,7 +268,7 @@ function Details({
 										p="xs"
 										value={auto.value}
 										label={t("modelFlow.auto")}
-										disabled={!sources.some(usable)}
+										disabled={!expected}
 										styles={{
 											root: {
 												background: automatic ? "var(--mantine-color-indigo-light)" : undefined,
@@ -264,6 +318,11 @@ function Details({
 												>
 													{t(`modelFlow.${status(s)}`)}
 												</Badge>
+												{auto?.manualSources?.includes(s.value) && (
+													<Badge size="xs" variant="light" color="gray">
+														{tn("modelMenuManualOnly")}
+													</Badge>
+												)}
 												{last && (
 													<Badge size="xs" variant="light">
 														{t("modelFlow.last")}
@@ -404,6 +463,7 @@ function SourceSettings({
 	model,
 	displayName,
 	settingsData,
+	initialEditField,
 	admin,
 	onBack,
 	onClose,
@@ -412,6 +472,7 @@ function SourceSettings({
 	model: string;
 	displayName: string;
 	settingsData: ReturnType<typeof useAllModels>["settingsData"];
+	initialEditField?: ModelEditField;
 	admin: boolean;
 	onBack: () => void;
 	onClose: () => void;
@@ -458,6 +519,7 @@ function SourceSettings({
 		<ModelOverrideEditor
 			model={model}
 			displayName={displayName}
+			initialEditField={initialEditField}
 			opened
 			onBack={onBack}
 			onClose={onClose}

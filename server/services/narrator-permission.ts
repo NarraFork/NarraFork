@@ -77,6 +77,10 @@ import {
 	KNOWLEDGE_MERGE_ACTION_SET,
 } from "../lib/agent/tools/knowledge-actions";
 import {
+	isModelRoutingReadAction,
+	isModelRoutingWriteAction,
+} from "../lib/agent/tools/model-routing-actions";
+import {
 	OUTLINE_ASK_TOOL,
 	OUTLINE_EDIT_TOOL,
 	OUTLINE_READ_TOOL,
@@ -132,6 +136,7 @@ import { getToolMessage, getToolMessageWithParams, type Locale } from "../lib/pr
 import type { RuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { isTeamMember, type RuntimeSourceRow, teamRootOf } from "../lib/runtime-source";
 import { narraforkDir, settings } from "../lib/settings";
+import { modelRoutingGrantId } from "../lib/settings/model-routing-grants";
 import { assertToolSpecPaths, toolSpecPathError } from "../lib/spec-uri";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
@@ -931,6 +936,13 @@ interface RemovalReceipt {
 // can carry this one-use proof to the final gate. Cloning, replay and restart lose it.
 const worktreeReceipts = new WeakMap<AllowPermissionResult, RemovalReceipt>();
 
+// A preapproval is personal, scoped to one execution attempt and one grant lifetime.
+// Never reconstruct it from model input, a historical tool row or a newly re-enabled grant.
+const modelRoutingApprovals = new WeakMap<
+	AllowPermissionResult,
+	{ actor: string; grant: string; callId: string; attempt: number }
+>();
+
 async function teamCleanupContext(narratorId: string, input: Record<string, unknown>, cwd: string) {
 	if (typeof input.item !== "string" || !input.item)
 		throw new AppError("Team cleanup requires an item ID", 400, "INVALID_ARGUMENT");
@@ -1290,6 +1302,22 @@ export function resolvePermissionDecision(
 		effectiveMode === "readOnly"
 	) {
 		return "deny";
+	}
+
+	// Automatic routing affects other sessions. Authorize once at this gate, before any
+	// whitelist or bypass shortcut; the final execution fence checks the same action again.
+	if (toolName === "ModelRouting") {
+		if (isModelRoutingReadAction(input.action)) return "allow";
+		if (planMode || reviewReadOnlyBash) {
+			// Hard denial: strict plan's generic one-time soft approval cannot promote it.
+			if (meta)
+				meta.blacklistReason = "ModelRouting changes are unavailable during planning or review.";
+			return "deny";
+		}
+		if (effectiveMode === "readOnly" || effectiveMode === "dontAsk") return "deny";
+		return opts.modelRoutingPreapproved && isModelRoutingWriteAction(input.action)
+			? "allow"
+			: "ask";
 	}
 
 	// Never substitute a tool allowlist, team bookkeeping or a cached confirmation.
@@ -1661,6 +1689,7 @@ const READ_ONLY_TOOLS = [
 function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boolean {
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
 	if (toolName === "Notification") return input.action === "list_channels";
+	if (toolName === "ModelRouting") return isModelRoutingReadAction(input.action);
 	if (toolName === "GenUI") return isGenUiReadAction(input);
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
@@ -2008,6 +2037,8 @@ export interface PermissionDecisionOpts {
 	/** Legacy compatibility fields; routed main flow uses executionContext. */
 	executionBackend?: ExecutionBackend;
 	executionTarget?: Readonly<ToolExecutionTarget>;
+	/** Derived from the trusted interactive actor and their current personal grant. */
+	modelRoutingPreapproved?: boolean;
 	notificationPolicy?: { allowSend?: boolean };
 	webFetchPolicy?: {
 		allowAll?: boolean;
@@ -5774,6 +5805,31 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	) {
 		finalPermissionDeny("the exact tool attempt has no persisted approval");
 	}
+	// This snapshot is also checked under the settings lock, immediately before writing.
+	// A person's one-time decision stands on its own; only automatic writes need a grant.
+	let modelRoutingPreapproved = false;
+	if (check.toolName === "ModelRouting" && isModelRoutingWriteAction(check.input.action)) {
+		if (check.runtimeConstraint)
+			finalPermissionDeny("External sessions cannot change model routing");
+		if (call.decidedBy !== "user") {
+			const receipt =
+				check.approvedPermission && modelRoutingApprovals.get(check.approvedPermission);
+			if (
+				!receipt ||
+				receipt.actor !== check.actingUserId ||
+				receipt.callId !== call.id ||
+				receipt.attempt !== call.attempt ||
+				narrator.type !== "primary" ||
+				narrator.parentNarratorId ||
+				isBotNarrator(narrator.traits) ||
+				modelRoutingGrantId(receipt.actor) !== receipt.grant
+			)
+				finalPermissionDeny(
+					"ModelRouting preapproval is missing or was revoked. Request a new approval.",
+				);
+			modelRoutingPreapproved = true;
+		}
+	}
 	const internalReadAuthority = captureFinalInternalReadAuthority(call);
 	const policy = executionPolicyRepository.loadNow(check.narratorId);
 	// The global save counter invalidates caches, but is not an authorization fact. Compare
@@ -5797,7 +5853,15 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 			}),
 		)
 		.digest("hex");
-	return { narrator, call, internalReadAuthority, policy, approvalSettings, revision };
+	return {
+		narrator,
+		call,
+		internalReadAuthority,
+		policy,
+		approvalSettings,
+		modelRoutingPreapproved,
+		revision,
+	};
 }
 
 function takeRemovalReceipt(
@@ -6141,9 +6205,14 @@ export async function recheckFinalToolExecutionPermission(
 					analysis.nonWhitelisted.length > 0 ||
 					analysis.dangerousPatterns.length > 0 ||
 					analysis.hasEnvInjection)) ||
-			(["GenUI", "Notification", "ScheduledTask", "Worktree", TEAM_TOOL_NAME].includes(
-				check.toolName,
-			) &&
+			([
+				"GenUI",
+				"ModelRouting",
+				"Notification",
+				"ScheduledTask",
+				"Worktree",
+				TEAM_TOOL_NAME,
+			].includes(check.toolName) &&
 				!isReadOnlyCall(check.toolName, check.input)) ||
 			(check.toolName === "Browser" && !isBrowserReadAction(check.input)))
 	)
@@ -6194,6 +6263,7 @@ export async function recheckFinalToolExecutionPermission(
 					planFilePath: activeNarrators.get(check.narratorId)?._planFilePath,
 					reviewReadOnlyBash: readOnlyGitShell,
 					worktreeRemovalPlan: removalReceipt?.plan,
+					modelRoutingPreapproved: before.modelRoutingPreapproved,
 					notificationPolicy: before.approvalSettings.notificationPolicy,
 					webFetchPolicy: before.approvalSettings.webFetchPolicy,
 					...(await teamWorktreeAllowance(
@@ -6913,8 +6983,33 @@ export async function handlePermission(
 		locale,
 	);
 	const subagent = await loadSubagentDecision(narratorId, toolName, effectiveInput, cwd);
+	const routingWrite =
+		toolName === "ModelRouting" && isModelRoutingWriteAction(effectiveInput.action);
+	if (routingWrite && runtimeConstraint)
+		return { behavior: "deny", message: "External sessions cannot change model routing." };
+	const actor = options?.modelRoutingActorId;
+	const grant =
+		routingWrite &&
+		actor &&
+		binding &&
+		narrator?.type === "primary" &&
+		!narrator.parentNarratorId &&
+		!isBotNarrator(narrator.traits) &&
+		!getPermissionRecovery(options)
+			? modelRoutingGrantId(actor)
+			: undefined;
+	const routingApproval =
+		grant && actor && binding
+			? { actor, grant, callId: binding.toolCallId, attempt: binding.attempt }
+			: undefined;
+	if (routingApproval) {
+		const { isAdminUser } = await import("../lib/agent/tools/admin-common");
+		if (!(await isAdminUser(routingApproval.actor)))
+			return { behavior: "deny", message: "ModelRouting is restricted to administrators." };
+	}
 	const decisionOptions: PermissionDecisionOpts = {
 		toolName,
+		modelRoutingPreapproved: !!routingApproval,
 		input: subagent.input,
 		subagentDirectory: subagent.directory,
 		permMode: decisionPermMode,
@@ -7338,6 +7433,12 @@ export async function handlePermission(
 				status: "running",
 				permissionDecidedBy: "auto",
 				permissionDecidedAt: new Date().toISOString(),
+				...(routingApproval && {
+					permissionDecisionReason:
+						locale === "zh-CN"
+							? "管理员已为本人开启「允许 Agent 修改选源规则」。"
+							: "ModelRouting preapproved by the acting administrator in Settings.",
+				}),
 				...(removalReceipt
 					? {
 							permissionDecisionReason: `${deletion}: ${JSON.stringify(removalReceipt.plan.path)} (${permMode === "bypassPermissions" ? permMode : "full"}); keep branch`,
@@ -7358,6 +7459,7 @@ export async function handlePermission(
 			...(planRedirectNotice ? { notice: planRedirectNotice } : {}),
 		};
 		if (removalReceipt) worktreeReceipts.set(approval, removalReceipt);
+		if (routingApproval) modelRoutingApprovals.set(approval, routingApproval);
 		return approval;
 	}
 	// Plan mode soft deny → ask the user once before falling back to auto-deny.
@@ -7515,6 +7617,12 @@ export async function handlePermission(
 
 	// Build decisionReason from bash analysis
 	let decisionReason: string | undefined;
+	if (routingWrite) {
+		decisionReason =
+			locale === "zh-CN"
+				? "这会修改跨会话生效的自动选源规则，不影响手动固定的来源。此次批准仅限本次；管理员可在设置中为本人开启或撤销「允许 Agent 修改选源规则」。"
+				: "Changes automatic source selection across sessions, not manually pinned sources. Approval is for this call only. Administrators can enable or revoke personal preapproval in Settings.";
+	}
 	if (bashAnalysis && !bashAnalysis.allWhitelisted) {
 		const parts: string[] = [];
 		if (bashAnalysis.nonWhitelisted.length > 0) {
@@ -9351,6 +9459,8 @@ export function reprocessAllPendingPermissions(narratorId: string): number {
 		const originalContext = pendingPermissionContexts.get(pending);
 		const reprocessOptions: PermissionHandlerOptions = {
 			...originalContext?.options,
+			// Enabling preapproval later must not silently answer an existing human prompt.
+			modelRoutingActorId: undefined,
 			suppressAttention: true,
 		};
 		if (pending.executionTarget) {

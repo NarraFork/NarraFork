@@ -437,14 +437,6 @@ describe("custom API provider migration", () => {
 			general: ["old:model-c"],
 			search: ["old:model-d"],
 		};
-		settings.agent.modelAggregations = [
-			{
-				id: "agg",
-				name: "Aggregation",
-				models: ["old:model-a", "other:model-b"],
-				routingMode: "priority",
-			},
-		];
 		settings.agent.hiddenModels = ["old:hidden"];
 		settings.agent.modelProtocols = { "old:opaque:model": "openai-responses" };
 		settings.agent.modelProtocolOverrides = { "old:opaque:model": "anthropic-messages" };
@@ -482,10 +474,9 @@ describe("custom API provider migration", () => {
 			providerOrder: ["other", "new"],
 			disabledProviders: ["new"],
 		});
-		expect(settings.agent.modelAggregations?.[0]?.models).toEqual(["new:model-a", "other:model-b"]);
-		expect(ownWindow("new:model-a")).toBe(1230);
-		expect(ownWindow("old:model-a")).toBeUndefined();
-		expect(ownWindow("other:model-b")).toBe(4560);
+		// Per-source files are renamed with the save, not while the draft is prepared.
+		expect(ownWindow("old:model-a")).toBe(1230);
+		expect(ownWindow("new:model-a")).toBeUndefined();
 	});
 
 	test("migrates effort keys including aggregate members and preserves per-type tiers", () => {

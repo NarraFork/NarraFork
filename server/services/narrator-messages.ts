@@ -13,6 +13,7 @@ import {
 	type OlderHistoryTarget,
 } from "@shared/history-display";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import { formatModelSelection } from "@shared/model-selection";
 import type { CatchUpChildAnchor, CatchUpCursor } from "@shared/narrator-catch-up";
 import { MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
 import {
@@ -103,6 +104,7 @@ import {
 	RUNTIME_SOURCE_COLUMNS,
 } from "../lib/runtime-source";
 import { resolveDefaultReasoningEffort, resolveProvider } from "../lib/settings";
+import { configuredModelSelection } from "../lib/settings/provider";
 import { toolCallWithExecutionTargets } from "../lib/tool-execution-target-projection";
 import { MAX_BATCH_DELETE_BLOCKS } from "../lib/validators/narrators";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
@@ -2750,11 +2752,16 @@ async function buildSubagentActivities(
 	const nestedByNarrator = await loadNestedSubagentSummaries(narratorIds);
 	const toolCallsByNarrator = await loadHistorySubagentToolCalls(narratorIds, signal, deadlineAt);
 	for (const owner of owners) {
+		// An old or currently unsourced selection must not prevent opening history.
+		// Inspect the configured target without running routing for every activity card.
+		const target =
+			owner.model && !owner.reasoningEffort ? configuredModelSelection(owner.model) : null;
+		const profile =
+			target?.kind === "auto" ? target.modelId : target && formatModelSelection(target);
+		const provider = target?.kind === "legacy" ? resolveProvider(target.model) : undefined;
 		const effectiveReasoningEffort =
 			owner.reasoningEffort ??
-			(owner.model
-				? resolveDefaultReasoningEffort(resolveProvider(owner.model), owner.model)
-				: undefined);
+			(profile ? resolveDefaultReasoningEffort(provider, profile) : undefined);
 		// In-memory read of the last run's decision; resolving traits per card here
 		// would turn a history page into a query storm.
 		const modelInheritance =

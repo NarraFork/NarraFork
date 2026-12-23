@@ -188,6 +188,8 @@ export function buildFinalToolStartAuthorization(
 		const actorBefore = actorId
 			? actorAuthorizationSnapshot(config.narratorId, actorId, removal)
 			: undefined;
+		if (context.toolUse.name === "ModelRouting" && !actorBefore?.isAdmin)
+			throw new Error("ModelRouting is restricted to administrators.");
 		if (actorId && actorBefore) {
 			const principal = { userId: actorId, isAdmin: actorBefore.isAdmin };
 			await loadNarratorForAccess(config.narratorId, principal, "write");

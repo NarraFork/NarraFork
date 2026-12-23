@@ -3617,6 +3617,7 @@ export async function processEvent(
 					model: event.model,
 					credentialId: event.credentialId,
 					referencePricingSnapshot: event.referencePricingSnapshot,
+					modelRoute: event.modelRoute,
 					kind: "narrator",
 				}),
 			);

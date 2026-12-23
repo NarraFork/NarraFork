@@ -12,7 +12,6 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessages, narrators } from "../../db/schema";
 import { estimateTokens } from "../../lib/agent/estimate-tokens";
-import { AGG_MODEL_PREFIX, resolveAggregation } from "../../lib/settings/provider";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 const fixture = getRuntimeTestDb();
@@ -363,31 +362,32 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 		expect(fallback).toHaveBeenCalledTimes(1);
 	});
 
-	test("idle manual compaction stays on the cached balanced provider without rotating it", async () => {
-		const id = "compact-balanced-sticky";
-		const previous = settings.agent.modelAggregations;
-		const first = "openai:gpt-5.4";
-		settings.agent.modelAggregations = [
-			...(previous ?? []),
-			{ id, name: "Balanced", models: [first, narratorModel], routingMode: "balanced" },
+	test("idle manual compaction reuses the cached auto source and attributes it to that binding", async () => {
+		const selection = "auto:claude-haiku-4-5";
+		const relay = "relay:claude-haiku-4-5";
+		settings.customApiProviders = [
+			{
+				id: "compact-relay",
+				name: "Relay",
+				prefix: "relay",
+				apiKey: "fixture-key",
+				baseUrl: "https://relay.invalid/v1",
+				defaultModel: "claude-haiku-4-5",
+				protocol: "anthropic-messages",
+			},
 		];
-		try {
-			await db
-				.update(narrators)
-				.set({ model: `${AGG_MODEL_PREFIX}${id}` })
-				.where(eq(narrators.id, narratorId));
-			const onChat = mock(() => {});
-			rememberAnchor({ onChat });
-			const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
-				summary: "Summary-model fallback",
-			});
-			await runCustomCompact(narratorId, "en");
-			expect(onChat).toHaveBeenCalledTimes(1);
-			expect(fallback).not.toHaveBeenCalled();
-			expect(resolveAggregation(id)).toBe(first);
-		} finally {
-			settings.agent.modelAggregations = previous;
-		}
+		settings.agent.customModels = [relay, narratorModel].map((value) => ({ value, label: value }));
+		expect(resolveEffectiveModel(selection)).toBe(relay);
+		await db.update(narrators).set({ model: selection }).where(eq(narrators.id, narratorId));
+		const onChat = mock(() => {});
+		rememberAnchor({ onChat });
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model fallback",
+		});
+		await runCustomCompact(narratorId, "en");
+		expect(onChat).toHaveBeenCalledTimes(1);
+		expect(fallback).not.toHaveBeenCalled();
+		expect((await compactedMarker()).model).toBe(narratorModel);
 	});
 
 	test("a retryable primary failure stops after its own budget and leaves the summary model's", async () => {

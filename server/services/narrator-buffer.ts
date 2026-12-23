@@ -538,6 +538,8 @@ interface StagingMetadata {
 	submissionFingerprint?: string;
 	submissionAttachments?: UserSubmission["attachments"];
 	humanReplyContext?: import("@shared/reply-context").ReplyContext;
+	/** Last editor of the queued text; null when the edit did not say who. */
+	editedBy?: string | null;
 	composerDocumentPath?: string;
 	queueMode?: BufferQueueMode;
 	executionIntent?: BufferedMessage["executionIntent"];
@@ -784,6 +786,22 @@ export function mailboxStartsHumanTurn(
 		resolveBufferQueueMode(json<StagingMetadata>(row.metadataJson, {}).queueMode, row.priority) !==
 			"tool"
 	);
+}
+
+/**
+ * The signed-in user who personally sent this input from the app, or undefined when it came any
+ * other way: an IM gateway, a plugin, the scheduler, an agent-made canvas, or a queued message
+ * someone else edited. `humanReplyContext` is written only by the trusted human entries;
+ * `createdBy` alone proves nothing (a gateway message carries the bound account).
+ */
+export function mailboxPersonalInputUserId(
+	row: Pick<RuntimeMailboxRow, "kind" | "createdBy" | "metadataJson">,
+): string | undefined {
+	if (row.kind !== "user_input" || !row.createdBy || mailboxScheduledTaskId(row)) return;
+	const metadata = json<StagingMetadata>(row.metadataJson, {});
+	if (!metadata.humanReplyContext || metadata.canvasOrigin) return;
+	if (metadata.editedBy !== undefined && metadata.editedBy !== row.createdBy) return;
+	return row.createdBy;
 }
 
 export function mailboxScheduledTaskId(row: Pick<RuntimeMailboxRow, "metadataJson">) {
@@ -1382,6 +1400,8 @@ export async function enqueueBufferedMessage(
 	}
 }
 export interface BufferedMessageAttachmentUpdate {
+	/** The signed-in user making this edit. */
+	editedBy?: string;
 	signal?: AbortSignal;
 	composerDocument?: ComposerDocument;
 	images?: ImageRef[];
@@ -1486,6 +1506,7 @@ async function updateBufferedMessageUnlocked(
 				: freezeFileReferenceSnapshots(opts.fileReferences),
 	};
 	const metadata = json<StagingMetadata>(row.metadataJson, {});
+	metadata.editedBy = opts.editedBy ?? null;
 	const stagingId = metadata.stagingId ?? row.id;
 	const prepared: string[] = [];
 	const superseded: string[] = [];

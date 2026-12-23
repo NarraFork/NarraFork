@@ -1,4 +1,5 @@
 /** Live auto-router facts and picker previews. Templates own policy; reads are memory-only. */
+import type { RoutingSource } from "@shared/model-routing";
 import { getCodexManager } from "../codex-manager";
 import { getProviderKeyStore } from "../provider-keys";
 import { registerAutoSourceProbe } from "../settings";
@@ -10,17 +11,24 @@ export function autoSourceFacts(
 	provider: string,
 	now = Date.now(),
 	value?: string,
-): { available: boolean; subscription: boolean } {
+): Pick<RoutingSource, "available" | "subscription" | "recoversAt"> {
 	const group = getSourceGroupByPrefix(provider);
 	// Unknown prefixes still reach the lower-level resolver's configuration error.
 	if (!group) return { available: true, subscription: false };
 	const template = getServiceTemplate(group.templateId);
+	const available =
+		!group.disabled &&
+		template.isModelAvailable?.(group, value) !== false &&
+		template.hasAvailableCredentials?.(group, now, value) !== false;
+	// Only where a refusal is waited out; elsewhere it fails the turn, so staying gains nothing.
+	const recoversAt =
+		!available && !group.disabled && template.waitsForReset
+			? template.routingPreview?.(group, now)?.resetsAt
+			: undefined;
 	return {
-		available:
-			!group.disabled &&
-			template.isModelAvailable?.(group, value) !== false &&
-			template.hasAvailableCredentials?.(group, now, value) !== false,
+		available,
 		subscription: template.subscription,
+		...(recoversAt !== undefined && { recoversAt }),
 	};
 }
 

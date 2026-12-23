@@ -2,15 +2,23 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { ModelOverride } from "@shared/model-catalog/override";
+import { mergeOverride, type ModelOverride } from "@shared/model-catalog/override";
 import { Hono } from "hono";
 import {
 	applyModelCatalogUpdate,
 	bindModelCatalogSettings,
+	canonicalCatalogModelId,
+	captureModelBaseline,
+	catalogModelFamily,
+	catalogModelName,
 	checkModelCatalogUpdate,
+	exportModelCatalogSettings,
 	getEffectiveModelCard,
 	getEffectiveModelProfile,
+	getModelEditorRevision,
 	getModelOverride,
+	identifyModelValue,
+	importModelCatalogSettings,
 	keepModelCatalogSettings,
 	migrateModelCatalogSettings,
 	replaceModelOverridesForTests,
@@ -21,7 +29,9 @@ import {
 	withModelMetadataSnapshot,
 	withModelMetadataSnapshotIterator,
 } from "../../../server/lib/model-catalog";
+import { describeModel } from "../../../server/lib/model-catalog/describe";
 import type { LegacyResolvedEnvelope } from "../../../server/lib/model-catalog/legacy-v1";
+import { libraryInventory, publishLibrary } from "../../../server/lib/model-catalog/model-library";
 import {
 	CATALOG_ARCHIVE_BASE,
 	CATALOG_REVISION_URL,
@@ -270,6 +280,10 @@ describe("overrides", () => {
 			setModelOverride("connection", "openai:deepseek-v4-pro", { defaultReasoningLevel: "medium" }),
 		).toThrow("not one this model offers");
 		expect(getModelOverride("connection", "openai:deepseek-v4-pro")).toBeUndefined();
+		for (const key of ["auto:opaque", "openai:__default__", "__agg__:retired", "openai:"])
+			expect(() => setModelOverride("connection", key, { contextWindow: 1 })).toThrow(
+				"provider:model",
+			);
 	});
 
 	test("overrides persist to their own file, not settings.json", () => {
@@ -565,6 +579,245 @@ describe("discovered metadata", () => {
 		);
 		expect(resolveNugModelMeta(config.id, config.prefix, "gw:ch:m").modelCard).toBeUndefined();
 		expect(profile("gw:ch:m").contextWindow).toBe(333333);
+	});
+});
+
+describe("local model recommendations", () => {
+	const prior = libraryInventory();
+	afterEach(() => publishLibrary(prior));
+
+	test("the source and generic seeds survive catalog removal, disk reload and backup import", async () => {
+		const id = "fixture-admitted";
+		const value = `codex:${id}`;
+		await mockCatalog("local-recommendations", (catalog) => {
+			catalog.models.push({
+				id,
+				metadata: {
+					max_input_tokens: 300000,
+					max_output_tokens: 8000,
+					input_cost_per_token: 2e-6,
+					reasoning_effort_levels: ["medium", "high"],
+					supported_modalities: ["text"],
+				},
+			});
+			catalog.variants.push({
+				id: `${id}@codex`,
+				modelId: id,
+				providerKey: "codex",
+				upstreamModelIds: [id],
+				metadata: { max_input_tokens: 96000, reasoning_effort_levels: ["high"] },
+			});
+		});
+		expect((await checkModelCatalogUpdate()).lastError).toBeUndefined();
+		applyModelCatalogUpdate();
+		setModelOverride("model", id, { contextWindow: 120000 });
+		setModelOverride("connection", value, { contextWindow: 67000 });
+		const baseline = captureModelBaseline(value);
+		publishLibrary({
+			models: new Map([[id, { id, name: "Custom name", family: "my-family", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId: id, automatic: true, matchedVia: "exact", baseline }],
+			]),
+		});
+		restoreBuiltinModelCatalog();
+		expect(identifyModelValue(value).modelId).toBeUndefined();
+		expect(canonicalCatalogModelId(id)).toBe(id);
+		expect(catalogModelName(id)).toBe("Custom name");
+		expect(catalogModelFamily(id)).toBe("my-family");
+		expect(profile(value)).toMatchObject({
+			contextWindow: 67000,
+			maxOutputTokens: 8000,
+			referencePricing: { input: "2" },
+			card: { catalogVersion: baseline.catalogVersion, variantId: `${id}@codex` },
+		});
+		const backup = JSON.parse(JSON.stringify(exportModelCatalogSettings()));
+		const libraryPath = "../../../server/lib/model-catalog/model-library.ts";
+		const reloaded = await import(`${libraryPath}?reopen-library`);
+		expect(reloaded.libraryInventory()).not.toBe(libraryInventory());
+		expect(reloaded.libraryIdentity(value).baseline).toEqual(baseline);
+		publishLibrary(prior);
+		setModelOverride("connection", value, null);
+		importModelCatalogSettings(backup);
+		expect(describeModel(value, true)).toMatchObject({
+			modelContextWindow: 120000,
+			effective: { contextWindow: { value: 67000, origin: "connection" } },
+			automatic: { contextWindow: 96000, reasoningLevels: ["high"] },
+			modelAutomatic: { contextWindow: 300000, reasoningLevels: ["medium", "high"] },
+			limits: { contextWindow: 96000, maxOutputTokens: 8000 },
+			overrideRevision: getModelEditorRevision(),
+		});
+		expect(() =>
+			setModelOverride("connection", value, { defaultReasoningLevel: "medium" }),
+		).toThrow("not one this model offers");
+		setModelOverride("connection", value, null);
+		expect(profile(value).contextWindow).toBe(120000);
+		setModelOverride("model", id, null);
+		expect(profile(value).contextWindow).toBe(96000);
+		expect(describeModel(value).modelContextWindow).toBe(300000);
+	});
+
+	test("parameters are imported even when the archived library is unusable", () => {
+		importModelCatalogSettings({
+			library: { version: 1, models: "broken", sources: [] },
+			overrides: { connections: { "relay:kept": { contextWindow: 4321 } } },
+		});
+		expect(getModelOverride("connection", "relay:kept")).toEqual({ contextWindow: 4321 });
+		expect(libraryInventory()).toBe(prior);
+	});
+
+	test("merged parameters resolve like the two layers they replace", async () => {
+		const value = "relay:merge-probe";
+		const baseline = captureModelBaseline(value);
+		publishLibrary({
+			models: new Map([["local-probe", { id: "local-probe", name: "Probe", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId: "local-probe", automatic: false, matchedVia: "exact", baseline }],
+			]),
+		});
+		for (const [wide, own] of [
+			[{ contextWindow: 1000, prices: { input: "1" } }, { prices: { output: "2" } }],
+			[{ defaultReasoningLevel: "max" }, { reasoningLevels: ["low", "medium"] }],
+			[{ defaultReasoningLevel: "none" }, { canDisableReasoning: false, reasoningLevels: ["low"] }],
+			[{ canDisableReasoning: false }, { reasoningLevels: ["none", "high"] }],
+			[{ reasoningLevels: ["none", "high"] }, { reasoningLevels: ["high"] }],
+		] as const) {
+			let undo = replaceModelOverridesForTests({
+				models: { "local-probe": wide },
+				connections: { [value]: own },
+			});
+			const layered = profile(value);
+			undo();
+			undo = replaceModelOverridesForTests({
+				connections: { [value]: mergeOverride(wide as ModelOverride, own as ModelOverride) },
+			});
+			const single = profile(value);
+			undo();
+			expect(single.reasoning).toEqual(layered.reasoning);
+			expect(single.contextWindow).toBe(layered.contextWindow);
+			expect(single.referencePricing).toEqual(layered.referencePricing);
+		}
+	});
+
+	test("a gateway retains its own effort restrictions offline and honors a new live declaration", () => {
+		const config = {
+			id: "nug-test",
+			name: "NUG",
+			prefix: "gateway",
+			baseUrl: "https://example.invalid",
+			apiKey: "unused",
+			defaultModel: "",
+		};
+		local.nugProviders = [config];
+		const id = "local-opaque";
+		const value = "gateway:route:opaque";
+		const refresh = (effortLevels: string[], contextLength: number) =>
+			applyNugModelCatalogUpdate(
+				config,
+				[
+					{
+						id: "route:opaque",
+						model: "opaque",
+						channel: "route",
+						channelType: "openai",
+						effortLevels,
+						contextLength,
+					},
+				],
+				String(contextLength),
+				{ saveCache: false },
+			);
+		refresh([], 16000);
+		const baseline = captureModelBaseline(value);
+		publishLibrary({
+			models: new Map([[id, { id, name: "Opaque", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId: id, automatic: false, matchedVia: "exact", baseline }],
+			]),
+		});
+		deleteNugCachedModels(config.id);
+		expect(profile(value)).toMatchObject({ contextWindow: 16000, reasoning: { levels: [] } });
+		withModelMetadataSnapshot(() => {
+			expect(profile(value).reasoning.levels).toEqual([]);
+			refresh(["low"], 32000);
+			expect(profile(value)).toMatchObject({ contextWindow: 16000, reasoning: { levels: [] } });
+		});
+		expect(profile(value)).toMatchObject({ contextWindow: 32000, reasoning: { levels: ["low"] } });
+		expect(describeModel(value).modelContextWindow).toBeUndefined();
+	});
+
+	test("an unknown source follows its current owner without losing its connection or snapshot", async () => {
+		const old = "local-first",
+			id = "local-next";
+		const value = "relay:chan:opaque",
+			other = "relay:other:opaque";
+		const baseline = captureModelBaseline(value);
+		const source = {
+			value,
+			modelId: old,
+			baseline,
+			matchedVia: "exact" as const,
+			automatic: false,
+		};
+		const target = { id, name: "Target", baseline };
+		const sibling = { ...source, value: other, modelId: id };
+		publishLibrary({
+			models: new Map([
+				[old, { id: old, name: "Original", baseline }],
+				[id, target],
+			]),
+			sources: new Map([
+				[value, source],
+				[other, sibling],
+			]),
+		});
+		setModelOverride("model", old, { contextWindow: 30000 });
+		setModelOverride("model", id, {
+			contextWindow: 60000,
+			reasoningLevels: ["medium", "high"],
+			defaultReasoningLevel: "high",
+		});
+		setModelOverride("connection", value, { contextWindow: 55000, prices: { input: "4" } });
+		const before = getModelEditorRevision();
+		await withModelMetadataSnapshot(async () => {
+			publishLibrary({
+				models: new Map([[id, { ...target, aliases: [old] }]]),
+				sources: new Map([
+					[value, { ...source, modelId: id }],
+					[other, sibling],
+				]),
+			});
+			await Promise.resolve();
+			// Even a first read after a concurrent move sees the request's original owner.
+			expect(describeModel(value, true)).toMatchObject({
+				catalogModelId: old,
+				modelWideEditable: true,
+				modelContextWindow: 30000,
+				overrideRevision: before,
+			});
+		});
+		expect(canonicalCatalogModelId(old)).toBe(id);
+		expect(getModelEditorRevision()).not.toBe(before);
+		expect(profile(value)).toMatchObject({
+			contextWindow: 55000,
+			referencePricing: { input: "4" },
+			reasoning: { defaultLevel: "high" },
+			card: { modelId: id },
+		});
+		expect(profile(other).referencePricing).toBeUndefined();
+		expect(profile(other).contextWindow).toBe(60000);
+		const rename = (key: string) => key.replace(/^relay:/, "new:");
+		const moved = rename(value);
+		setModelOverride("connection", rename(other), { contextWindow: 90000 });
+		expect(() => rewriteConnectionOverrides(rename)).toThrow("would both become");
+		expect(profile(value).card.modelId).toBe(id);
+		setModelOverride("connection", rename(other), null);
+		expect(rewriteConnectionOverrides(rename, { dryRun: true })).toBe(true);
+		expect(profile(value).contextWindow).toBe(55000);
+		expect(rewriteConnectionOverrides(rename)).toBe(true);
+		expect(getModelOverride("connection", value)).toBeUndefined();
+		expect(profile(moved)).toMatchObject({ contextWindow: 55000, card: { modelId: id } });
+		setModelOverride("connection", moved, null);
+		expect(profile(moved).contextWindow).toBe(60000);
 	});
 });
 

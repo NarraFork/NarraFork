@@ -454,7 +454,6 @@ function NarratorPanelBody({
 		() => (resolvedModelOption ? [resolvedModelOption] : []),
 		[resolvedModelOption],
 	);
-	const aggregations = useMemo(() => [], []);
 	const providerLabels = useMemo(
 		() =>
 			modelSummary?.provider ? { [modelSummary.provider.prefix]: modelSummary.provider.name } : {},
@@ -3558,7 +3557,6 @@ function NarratorPanelBody({
 							model: {
 								summary: modelSummary ?? undefined,
 								allModels,
-								aggregations,
 								providerLabels,
 								settingsData: undefined,
 								defaultModelValue,

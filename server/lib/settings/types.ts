@@ -7,6 +7,7 @@ import type { PathFlavor, RuleTargetSelector } from "@server/services/execution-
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
 import type { ExecutorRouteSettings } from "@shared/executor-routes";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
+import type { ModelRoutingSettings } from "@shared/model-routing";
 import type { NoProxyRule } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
 import type { SpeechSettings } from "@shared/speech";
@@ -379,17 +380,6 @@ export interface SearchSettings {
 	customProviders: CustomSearchProviderConfig[];
 	defaultTimeoutMs?: number;
 	maxOutputChars?: number;
-}
-
-export interface ModelAggregation {
-	/** Unique short ID (8 chars, nanoid). */
-	id: string;
-	/** Display name, e.g. "Claude Opus 4.6". */
-	name: string;
-	/** Member model values (provider:modelId format), ordered by priority. */
-	models: string[];
-	/** Routing mode when auto is selected: "priority" uses first available, "balanced" round-robins. */
-	routingMode: "priority" | "balanced";
 }
 
 /** Per-tool permission behavior override for an MCP server. */
@@ -991,11 +981,6 @@ export interface NarraForkSettings {
 		/** Default system prompt — used as base prompt for all narrators when their own systemPrompt is null. */
 		defaultSystemPrompt?: string;
 		/**
-		 * Model aggregations — group models from different providers under a single virtual entry.
-		 * Users can select an aggregation and route to a specific provider or use auto mode.
-		 */
-		modelAggregations?: ModelAggregation[];
-		/**
 		 * Ordered list of provider prefixes controlling display & merge order.
 		 * Providers not listed are appended at the end in their default order.
 		 */
@@ -1010,6 +995,10 @@ export interface NarraForkSettings {
 		 * name them (`<prefix>:<model>`); use it for relays whose same-named models may differ.
 		 */
 		autoExcludedProviders?: string[];
+		/** Auto source policy, managed via the dedicated revision-checked routing API. */
+		modelRouting?: ModelRoutingSettings;
+		/** Optional per-admin write authority for ModelRouting only; not part of general settings updates. */
+		modelRoutingGrants?: Array<{ userId: string; grantId: string }>;
 		/** Browser proxy override for new sessions. Absent/"default" = global policy. */
 		browserProxy?: ProxyOverride;
 		/** Explicit pre-approval for Notification.send; never overrides read-only mode. */

@@ -15,6 +15,7 @@ const MAX_VALIDATION_ISSUES = 20;
 const LOCAL_PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
 export const HOST_RESERVED_PREFIXES = new Set([
 	"__agg__",
+	"__unavailable__",
 	"auto",
 	"__default__",
 	"__summary__",

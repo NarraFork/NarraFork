@@ -4,6 +4,7 @@ import type { ComposerDocument } from "@shared/composer-document";
 import { type FileReference, fileReferenceMessageForDisplay } from "@shared/file-reference";
 import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { MAX_MEDIA_ATTACHMENTS } from "@shared/media-attachments";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -64,7 +65,7 @@ function fixture(
 		buffered?: boolean;
 		subagent?: boolean;
 		compact?: boolean;
-		modelOverride?: boolean;
+		modelOverride?: boolean | string;
 		expandedCommand?: boolean;
 		control?: "bash" | "load" | "unload" | "block" | "unblock" | "save";
 		reject?: boolean;
@@ -214,7 +215,16 @@ function fixture(
 								expandedPrompt: "expanded",
 								rawCommand: message,
 								bashCommand: "pwd",
-								command: { modelOverride: { model: "replacement", mode: "temporary" } },
+								command: {
+									name: "custom",
+									modelOverride: {
+										model:
+											typeof options.modelOverride === "string"
+												? options.modelOverride
+												: "replacement",
+										mode: "temporary",
+									},
+								},
 							}
 						: options.expandedCommand
 							? {
@@ -258,6 +268,7 @@ function fixture(
 		isRefusedOutlineGoal: async (_id: string, text: string) =>
 			options.taskBackend === "outline" && !!options.subagent && text.startsWith("/goal"),
 		catalogError,
+		parseRuntimeModelSelection: parseModelSelection,
 	};
 	new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
 	const app = new Hono();
@@ -823,6 +834,22 @@ describe("primary HTTP message admission", () => {
 			expect.objectContaining({ preBashCommand: "pwd", commandText: "/custom" }),
 		]);
 	});
+
+	test.each(["__agg__:old", "__unavailable__:old"])(
+		"a command whose model was retired (%s) is refused by name before admission",
+		async (modelOverride) => {
+			for (const busy of [false, true]) {
+				const f = fixture({ busy, status: busy ? "working" : "idle", modelOverride });
+				const response = await f.post({ message: "/custom" });
+				expect(response.status).toBe(400);
+				expect(await response.json()).toMatchObject({
+					messageCode: "COMMAND_MODEL_UNAVAILABLE",
+					messageParams: { command: "custom" },
+				});
+				expect(f.accept).not.toHaveBeenCalled();
+			}
+		},
+	);
 
 	test("loop-less runtime owner with stale idle status does not receive a model override", async () => {
 		const f = fixture({ runtimeBusy: true, buffered: true, modelOverride: true });

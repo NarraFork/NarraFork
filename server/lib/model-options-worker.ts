@@ -17,12 +17,13 @@ interface Request {
 	filterKind?: "hidden" | "excluded";
 	values?: string[];
 	facts?: import("@shared/auto-route-strategy").AutoRouteSignals[];
+	rule?: import("@shared/model-routing").RoutingRule;
 	sourceModelId?: string;
 	revision: string;
 	catalog?: { path: string; source: "builtin" | "downloaded"; version: string };
 	hidden?: string[];
 	excluded?: string[];
-	codex?: boolean;
+	legacyAutoProvider?: boolean;
 	rows?: ModelOptionInput[];
 	query?: ModelOptionsQuery;
 }
@@ -60,7 +61,13 @@ port.on("message", async (message: Request | { ping: boolean }) => {
 		if (message.type === "begin") {
 			if (!message.catalog) throw new Error("Missing catalog source");
 			const catalog = await loadCatalog(message.catalog);
-			index.begin(message.revision, catalog, message.hidden ?? [], message.excluded ?? []);
+			index.begin(
+				message.revision,
+				catalog,
+				message.hidden ?? [],
+				message.excluded ?? [],
+				message.legacyAutoProvider,
+			);
 		} else if (message.type === "filters" && message.filterKind)
 			index.appendFilters(message.filterKind, message.values ?? []);
 		else if (message.type === "seed-codex") index.seedCodex();
@@ -70,7 +77,7 @@ port.on("message", async (message: Request | { ping: boolean }) => {
 		else if (message.type === "sources" && message.sourceModelId)
 			result = index.sourceCandidates(message.revision, message.sourceModelId);
 		else if (message.type === "query" && message.query)
-			result = index.query(message.revision, message.query, message.facts);
+			result = index.query(message.revision, message.query, message.facts, message.rule);
 		port.postMessage({ id: message.id, ok: true, result });
 	} catch (error) {
 		index.discard();
