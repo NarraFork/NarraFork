@@ -31,7 +31,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: d394ceacb1681024523e0ca581410269ca0da606
 ---
 # 工具体系
 
@@ -61,7 +61,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - [文件工具](file-tools.md)：Read / Write / Edit / Glob / Grep / 结构化编辑。
 - [命令与终端工具](shell.md)：Bash、后台任务、Watch、Stop、Terminal 工具（Await 已退役）。
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
-- [桌面控制](computer-use.md)：ComputerUse，经 open-computer-use 操作 NarraFork 宿主机桌面，远程设备不可用。
+- [桌面控制](computer-use.md)：ComputerUse，经 open-computer-use 操作 NarraFork 宿主机桌面，默认关闭、仅管理员本人可用，远程设备不可用。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、GenUI。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、ModelRouting、插件安装、引导设置。

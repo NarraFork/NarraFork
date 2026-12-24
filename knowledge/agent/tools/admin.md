@@ -42,18 +42,18 @@ keywords:
   - 引导设置
   - restricted to administrators
 status: draft
-verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
+verified_at: d394ceacb1681024523e0ca581410269ca0da606
 ---
 # 管理工具
 
 管理类可选工具包括 `NarraForkAdmin`（设置）、`ModelRouting`（自动选源）、`McpAdmin`、`HookAdmin`、`ScheduledTaskAdmin`、`KnowledgeAdmin`（知识库结构与 ACL）、`PluginInstall`。它们改的是特权状态，所以有三道闸。
 
 ## 关键规则
-- 加载闸：这些名字在 `tool-load-markers.ts:ADMIN_ONLY_LOAD_TOOLS`，非管理员不能加载（`tool-loading-service.ts`）。
+- 加载闸：这些名字（以及 `ComputerUse`）在 `tool-load-markers.ts:ADMIN_ONLY_LOAD_TOOLS`，非管理员不能加载（`tool-loading-service.ts`）。
 - 执行闸：每次执行前 `tool-executor.ts` 调 `isAdminToolExecutionAllowed` 重查调用用户的当前角色，非管理员（含他人加载后继续用）得「restricted to administrators」。`NarraForkAdmin` 自身不再查角色，靠这道闸；`McpAdmin`、`HookAdmin`、`ScheduledTaskAdmin`、`PluginInstall` 在写动作前还会自查 `admin-common.ts:isAdminUser`（`PluginInstall` 用同样实现的 `plugin-install.ts:defaultIsAdminUser`；都在读 Worker 上查 `users.role`，`worker-required`、30s 超时，读失败即抛错，不回主线程），`KnowledgeAdmin` 查 `knowledgeAcl` 的 `isAdmin`。
 - 写入审批：除 `ModelRouting` 由权限层统一审批外，写动作先 `ctx.requestPermission`（`admin-common.ts:requestWritePermission`），被拒或危险反思未决即返回错误；读动作（list/get 等）直接执行。`KnowledgeAdmin` 的写动作还在 `narrator-permission.ts` 被归为危险，bypass 模式下也触发危险反思；读写动作划分的唯一来源是 `knowledge-actions.ts`。
 - `NarraForkAdmin`：get_settings / get_setting / update_settings / reset_setting。读到的凭据键（`*secret`、`*apiKey`、`*token`、`*password`、敏感请求头等）与 URL 内嵌凭据一律替换为 `***MASKED***`；写回掩码值表示保留已存值，掩码对应的已存值不存在则报错。更新是深度合并，写 `mcpServers` 数组时按 id 做补丁式合并。
-- `NarraForkAdmin` 的 `mutatesAgentField` 拒绝写入或重置 `agent.permissionRuleAutoApprove`、`agent.modelRouting`、`agent.modelRoutingGrants`，包括子路径及整体重置或替换 `agent`。规则本身使用 `ModelRouting`；个人授权只能由管理员本人在设置页修改，通用设置工具也不返回授权名单。
+- `NarraForkAdmin` 的 `mutatesAgentField` 拒绝写入或重置 `agent.permissionRuleAutoApprove`、`agent.computerUse`（[桌面控制](computer-use.md)的开关与程序路径）、`agent.modelRouting`、`agent.modelRoutingGrants`，包括子路径及整体重置或替换 `agent`。规则本身使用 `ModelRouting`；个人授权只能由管理员本人在设置页修改，通用设置工具也不返回授权名单。
 - `ModelRouting` 是管理员按需加载的[例程](../../automation/routines.md)，工具体在执行时再次查角色。参数不接受会话 ID、`stickyProvider` 或凭据。
   - `list` 走 [options Worker](../model-catalog/sourcing.md)，仅列 auto，每页 25；`explain` 只看当前会话选择及其已有观测，缺失的原因不补算。
   - `history` 从[持久请求明细](../usage.md)按记账时间查询当前会话，不含子会话或 fork。只能传带时区的 `from/to`、`limit` 和续页 `cursor`；仅 `reply` 能证明关联了已存回复。
@@ -75,7 +75,7 @@ verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ## 改它时
 - 加一个管理工具：名字加进 `services/tool-load-markers.ts:ADMIN_ONLY_LOAD_TOOLS`（加载闸，非管理员不能 `/load`），明确写入审批在权限层还是工具内，读写动作划分放叶子模块（如 `model-routing-actions.ts`），再进 `tools/index.ts` 的 `OPTIONAL_TOOLS`；执行闸 `isAdminToolExecutionAllowed` 在 `tool-executor.ts`，按名字清单判断，漏登记就没有这道闸。
 - 返回值不得带密钥：读设置要走掩码（`***MASKED***`），MCP/Hook 的 env 与 headers 只列键名；改掩码规则跑 `tools/__tests__/narrafork-admin-secrets.test.ts`。
-- `agent.permissionRuleAutoApprove` 不能被 `NarraForkAdmin` 改（含整体重置 `agent`），这条要保持。
+- `agent.permissionRuleAutoApprove` 与 `agent.computerUse` 不能被 `NarraForkAdmin` 改（含整体重置 `agent`），这条要保持。
 - `PluginInstall` 的路径与 URL 限制（`~/.narrafork/plugin-imports`、拒私有地址、64 MiB、3 次重定向）是安全边界，改动要补 `plugin-install.test.ts`。
 - 测试：`tools/__tests__/` 下的 `mcp-admin`、`hook-admin`、`scheduled-task-admin`、`plugin-install`、`narrafork-admin-secrets`、`model-routing`（审批、撤权、观测与预测分离、精确撤销目标）。
 
