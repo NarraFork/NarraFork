@@ -123,6 +123,8 @@ export function summarizeSubagentToolCall(
 			return asCompactText(hints.skillName, 48) || undefined;
 		case "Browser":
 			return joinParts(action || undefined, url || undefined);
+		case "ComputerUse":
+			return action || undefined;
 		case "KnowledgeSearch":
 		case "OutlineSearch":
 			return query || undefined;

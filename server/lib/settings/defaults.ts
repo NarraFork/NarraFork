@@ -111,6 +111,7 @@ export const DEFAULTS: NarraForkSettings = {
 		planReflectionAllowAutoCompact: false,
 		questionReflectionEnabled: false,
 		permissionRuleAutoApprove: false,
+		computerUse: { enabled: false },
 		questionReflectionTimeoutMs: 300_000,
 		dangerReflectionLevel: "standard",
 		dangerReflectionRules: [],
@@ -820,6 +821,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		desc: "Browser 独立代理覆盖，应用于新会话，不影响已有会话。省略或 default 跟随全局网络代理。",
 		type: "object",
 		valid: "mode: default | direct | system | custom; url: HTTP(S) 代理地址",
+	},
+	"agent.computerUse.enabled": {
+		desc: "桌面控制（ComputerUse）的唯一开关，默认关闭。管理员打开后一直有效，管理员账号下的会话查看和操作 NarraFork 宿主机的真实桌面时不再审批或反思；关闭时运行中的进程会立即结束。只能由管理员本人在设置页的 Agent 安全防护或会话里弹出的开关上修改，不能通过 NarraForkAdmin 修改。",
+		type: "boolean",
+	},
+	"agent.computerUse.binaryPath": {
+		desc: "ComputerUse 工具使用的 open-computer-use 可执行文件绝对路径。留空则依次在 PATH（open-computer-use、ocu）和常见安装位置自动查找；填写后只用该路径，路径无效时直接报错不回退。与开关一样，只能由管理员在设置页修改。",
+		type: "string",
 	},
 	"agent.webFetchPolicy.proxy": {
 		desc: "Web Fetch 独立代理覆盖，同时用于 HTTP 抓取与浏览器渲染。省略或 default 跟随全局网络代理。",

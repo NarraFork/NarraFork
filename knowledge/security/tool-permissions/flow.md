@@ -51,7 +51,7 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
 ---
 # 审批流程
 
@@ -97,6 +97,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - `server/routes/narrators.ts` 里 `permissions/:requestId/*` 一组路由。
 - 测试：`server/services/__tests__/narrator-permission-confirm.test.ts`、`team-permission.test.ts`。
 
+- `ComputerUse` 由管理员的一个持久开关代替审批：打开后各模式直接放行（只读、严格计划、评审只能看），也不进入危险反思；关闭时调用挂起并显示开关，普通批准不能放行，只有打开开关才会（`releaseComputerUseRequests`）。见[桌面控制](../../agent/tools/computer-use.md)。
 - `GenUI` 的上限、只读豁免、待审批撤权与执行路由都给 `isGenUiReadAction` 传完整入参。仅查看用户发起的交接是读取；`show`、`render` 带交接标识写回原产物和 `artifact` 修改文件或元数据都按写操作判定。交接中的只读 `path` 是快照内路径，写回时才用真实文件路径做路由。最终启动授权把会话、计划和审查上限通过 `genUiPreviewOnly` 传递给工具；只读展示跳过产物发布。写入前及切换指针的事务内再次确认执行权限。
 
 ## 改它时

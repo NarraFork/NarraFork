@@ -1001,6 +1001,13 @@ export interface NarraForkSettings {
 		modelRoutingGrants?: Array<{ userId: string; grantId: string }>;
 		/** Browser proxy override for new sessions. Absent/"default" = global policy. */
 		browserProxy?: ProxyOverride;
+		/** ComputerUse tool (open-computer-use on the NarraFork host). */
+		computerUse?: {
+			/** Administrator switch for the whole tool; absent = off. */
+			enabled?: boolean;
+			/** Absolute path of the open-computer-use executable; empty/absent = discover it. */
+			binaryPath?: string;
+		};
 		/** Explicit pre-approval for Notification.send; never overrides read-only mode. */
 		notificationPolicy?: { allowSend?: boolean };
 		/** WebFetch permission policy. */

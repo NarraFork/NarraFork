@@ -66,6 +66,7 @@ const BUILTIN_TOOLS: ToolMeta[] = [
 	{ name: "Notification", descKey: "tpToolDescNotification", category: "optional" },
 	{ name: "Terminal", descKey: "tpToolDescTerminal", category: "optional" },
 	{ name: "Browser", descKey: "tpToolDescBrowser", category: "optional" },
+	{ name: "ComputerUse", descKey: "tpToolDescComputerUse", category: "optional" },
 	{ name: "Recall", descKey: "tpToolDescRecall", category: "optional" },
 	{ name: "ScheduledTask", descKey: "tpToolDescScheduledTask", category: "optional" },
 ];

@@ -160,6 +160,28 @@ export function isBrowserReadAction(input: Record<string, unknown>): boolean {
 }
 
 /**
+ * ComputerUse controls the NarraFork host's real desktop. It is deliberately in no template
+ * tool list and not among the read-only optional tools: a delegate never gets it by default.
+ */
+export const COMPUTER_USE_TOOL = "ComputerUse";
+
+/** Whether a ComputerUse call never reaches the desktop: the status probe and stopping the process. */
+export function isComputerUseLocalAction(input: Record<string, unknown>): boolean {
+	return input.action === "status" || input.action === "close";
+}
+
+const COMPUTER_USE_VIEW_ACTIONS: ReadonlySet<unknown> = new Set([
+	"list_apps",
+	"list_windows",
+	"get_app_state",
+]);
+
+/** Whether a ComputerUse call only looks at the desktop, which a read-only session may do. */
+export function isComputerUseViewAction(input: Record<string, unknown>): boolean {
+	return COMPUTER_USE_VIEW_ACTIONS.has(input.action);
+}
+
+/**
  * The optional tools a template's subagent starts with loaded. Only what its ceiling (and the
  * delegator's, `isRuntimeToolAllowed` on the merged policy) allows is kept by the caller.
  */

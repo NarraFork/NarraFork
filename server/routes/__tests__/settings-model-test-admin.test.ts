@@ -431,6 +431,42 @@ describe("settings conditional admin guards", () => {
 		settings.auth.registrationOpen = original;
 	});
 
+	test("only admins can switch ComputerUse on, which releases waiting calls, and switching it off ends its processes", async () => {
+		const permission = await import("../../services/narrator-permission");
+		const release = spyOn(permission, "releaseComputerUseRequests").mockResolvedValue();
+		const original = structuredClone(settings);
+		const session = await import("../../lib/computer-use/session");
+		const patch = (role: "admin" | "user", computerUse: unknown) =>
+			appForRole(role).request("http://localhost/settings", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ agent: { computerUse } }),
+			});
+		session.setComputerUseSpawnOverrideForTests({
+			command: process.execPath,
+			args: [join(import.meta.dir, "../../lib/computer-use/__tests__/fixtures/fake-ocu.ts"), "mcp"],
+		});
+		try {
+			expect(getDefaults().agent.computerUse?.enabled).toBe(false);
+			expect((await patch("user", { enabled: true })).status).toBe(403);
+			expect(settings.agent.computerUse?.enabled).toBe(false);
+			expect((await patch("admin", { enabled: "yes" })).status).toBe(400);
+			expect(release).not.toHaveBeenCalled();
+			expect((await patch("admin", { enabled: true, binaryPath: "/opt/ocu" })).status).toBe(200);
+			expect(settings.agent.computerUse).toEqual({ enabled: true, binaryPath: "/opt/ocu" });
+			expect(release).toHaveBeenCalledTimes(1);
+			await session.callComputerUseTool("n", "list_apps", {});
+			expect((await patch("admin", { enabled: false })).status).toBe(200);
+			expect(settings.agent.computerUse).toEqual({ enabled: false, binaryPath: "/opt/ocu" });
+			expect(session.getComputerUseSessionStatus("n").running).toBe(false);
+		} finally {
+			release.mockRestore();
+			await session.closeAllComputerUseSessions();
+			session.setComputerUseSpawnOverrideForTests(null);
+			saveSettings(original);
+		}
+	});
+
 	test("allows admins to update trustedProxyCidrs", async () => {
 		const original = structuredClone(settings.auth.trustedProxyCidrs);
 		const response = await appForRole("admin").request("/settings", {

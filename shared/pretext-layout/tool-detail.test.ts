@@ -2028,6 +2028,62 @@ describe("classifyToolDetail — browser", () => {
 	});
 });
 
+describe("classifyToolDetail — computerUse", () => {
+	it("keeps the tree text and adds the screenshot as its own media body", () => {
+		const d = classifyToolDetail({
+			previewId: "classifier-fixture",
+			toolName: "ComputerUse",
+			category: "computerUse",
+			status: "success",
+			inputJson: { action: "get_app_state", app: "TextEdit" },
+			outputJson: '[0] button "OK"',
+			metadata: { previewUrl: "/p/cu", width: 800, height: 600, app: "TextEdit" },
+		});
+		const parts = asSections(d).sections;
+		expect(parts.map((part) => part.key)).toEqual([
+			"meta.computerUse",
+			"output.main",
+			"output.media",
+		]);
+		expect(metaBadgeLabels(d)).toEqual(["get_app_state", "TextEdit"]);
+		const text = parts.find((part) => part.key === "output.main")?.body as ToolCappedDetail;
+		expect(text.text).toBe('[0] button "OK"');
+		const media = parts.find((part) => part.key === "output.media")?.body as ToolCappedDetail;
+		expect(media.cap).toBe("media");
+		expect(media.source).toBe("output.media");
+		expect(media.media?.previewUrl).toBe("/p/cu");
+		expect(media.media?.width).toBe(800);
+		expect(media.media?.height).toBe(600);
+	});
+	it("has no media body without a preview", () => {
+		const d = classifyToolDetail({
+			previewId: "classifier-fixture",
+			toolName: "ComputerUse",
+			category: "computerUse",
+			status: "success",
+			inputJson: { action: "click", app: "TextEdit", element_index: "1" },
+			outputJson: "clicked",
+		});
+		expect(asSections(d).sections.map((part) => part.key)).toEqual([
+			"meta.computerUse",
+			"output.main",
+		]);
+	});
+	it("returns error on a failed action with no output", () => {
+		const d = bodyOfKind(
+			classifyToolDetail({
+				previewId: "classifier-fixture",
+				toolName: "ComputerUse",
+				category: "computerUse",
+				status: "fail",
+				inputJson: { action: "click", app: "TextEdit" },
+			}),
+			"error",
+		);
+		expect(d.kind).toBe("error");
+	});
+});
+
 describe("classifyToolDetail — knowledge", () => {
 	it("maps KnowledgeSearch results to linked entries with tag badges", () => {
 		const d = bodyOfKind(
@@ -2695,6 +2751,7 @@ describe("canonical sections and source lifecycle", () => {
 		["StartPipeline", "pipeline"],
 		["Terminal", "terminal"],
 		["Browser", "browser"],
+		["ComputerUse", "computerUse"],
 		["KnowledgeRead", "knowledge"],
 	])("%s keeps an empty output and its own truncation flag", (toolName, category) => {
 		for (const truncated of [false, true]) {

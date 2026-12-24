@@ -31,7 +31,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: ed238d1ff007203909d7e75108412a1942efddd2
+verified_at: d394ceacb1681024523e0ca581410269ca0da606
 ---
 # 工具体系
 
@@ -41,7 +41,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - 注册：`tools/index.ts` 在模块末尾调用 `registerCoreTools`，注册 `core` 与 `optional` 两个 provider。provider 的工具是惰性实体化的（首次 `get/all` 才调用 `tools()`），避免循环导入时读到未初始化的绑定；显式 `register` 的工具优先于 provider 里的同名工具；每次变更递增 `revision`（`tool-registry.ts`）。
 - 名称必须符合 `^[a-zA-Z0-9_-]+$`（OpenAI/Anthropic/Gemini 交集）；shell 工具在所有平台都叫 `Bash`，旧别名 `Shell` 在 `get` 中回退到 `Bash`，精确匹配优先（`tool-name.ts`、`ToolRegistry.get`）。MCP 与插件工具的名称在生成处规范化；声明阶段不合法的工具会被丢弃，历史里已有的非法名称在投影时按同一规则重写（调用与结果两侧），存储行保持原值（`projection/turns.ts`）。
 - core 包括 ToolSearch、Bash、Read/Write/Edit/Glob/Grep、StructView/StructSed、WebSearch/WebFetch、计划模式、子代理（`agentTool`，线上名 `Agent`）、Stop/Watch/Send、Team、Skill、知识库与大纲读取、设备/目录/worktree 切换，以及各类反思确认工具（danger/exit-plan/task）。
-- `OPTIONAL_TOOLS` 是默认不加载的集合：Eval、Terminal、ShareFile、GenUI、ImageGen、Notification、Recall、Browser、ForkNarrator、ScheduledTask、ModelRouting、各种 *Admin 工具、知识库编辑、Pack、PluginInstall、OutlineEdit、Pipeline 工具等（`tools/index.ts:OPTIONAL_TOOLS`）。
+- `OPTIONAL_TOOLS` 是默认不加载的集合：Eval、Terminal、ShareFile、GenUI、ImageGen、Notification、Recall、Browser、ComputerUse、ForkNarrator、ScheduledTask、ModelRouting、各种 *Admin 工具、知识库编辑、Pack、PluginInstall、OutlineEdit、Pipeline 工具等（`tools/index.ts:OPTIONAL_TOOLS`）。
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
 - 定时运行可按当前模式收到 Recall 提示（`getScheduledRecallHint`）：`auto` 通过已可用的 ToolSearch 发现，`resident` 只有 Recall 可调用才提示。提示不预装工具，也不放宽能力限制或审批。
 - 前缀保持（`tool-loading.ts`）：在一个上下文纪元（最近一次 compact 之后）内，请求的 `tools` 数组固定，会话中途加载的工具以协议原生形式插入历史：`anthropic_tool_addition`、`anthropic_deferred_tail`、`openai_additional_tools`、`kimi_system_tools`，否则 `custom_injection`（把 schema 写进加载通知）。模型卡未声明模式时按模型名取默认（claude、gpt、deepseek、kimi 各有默认，其余 `custom_injection`）。目标协议无法追加时，下次请求以新的缓存基线重新声明，对话保留（ToolSearch 输出里的 note）。卸载不会缩减声明，执行器会拒绝已卸载的工具。加载/卸载通知由 `narrator-epochs.ts:reconcileEpoch` 在请求准备时按漂移补写；MCP 服务器或会话设备正在重连（重启后 2 分钟宽限，见 [MCP 集成](../mcp.md)、[设备与远程执行](../../remote/devices.md)）时，它的工具不写卸载通知、仍列在可用工具里，回来了也不写加载通知；宽限过后仍不在才写卸载通知。
@@ -61,6 +61,7 @@ verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 - [文件工具](file-tools.md)：Read / Write / Edit / Glob / Grep / 结构化编辑。
 - [命令与终端工具](shell.md)：Bash、后台任务、Watch、Stop、Terminal 工具（Await 已退役）。
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
+- [桌面控制](computer-use.md)：ComputerUse，经 open-computer-use 操作 NarraFork 宿主机桌面，默认关闭、仅管理员本人可用，远程设备不可用。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、GenUI。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、ModelRouting、插件安装、引导设置。

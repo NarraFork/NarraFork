@@ -40,6 +40,10 @@ function SettingsAgentPage() {
 				isAdmin={currentUser?.role === "admin"}
 				permissionRuleAutoApprove={is.permissionRuleAutoApprove}
 				setPermissionRuleAutoApprove={is.setPermissionRuleAutoApprove}
+				computerUseEnabled={is.computerUseEnabled}
+				setComputerUseEnabled={is.setComputerUseEnabled}
+				computerUseBinaryPath={is.computerUseBinaryPath}
+				setComputerUseBinaryPath={is.setComputerUseBinaryPath}
 				permissionMode={is.permissionMode}
 				setPermissionMode={is.setPermissionMode}
 				maxTurns={is.maxTurns}

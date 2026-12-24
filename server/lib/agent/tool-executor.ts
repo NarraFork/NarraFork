@@ -1,4 +1,5 @@
 import { isCheckpointStop } from "@server/services/agent-runtime/checkpoint-stop";
+import { COMPUTER_USE_TOOL } from "@server/services/agent-runtime/policy";
 import {
 	isAdminToolExecutionAllowed,
 	mcpServerMarker,
@@ -19,6 +20,7 @@ import {
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
 import type { ZodError } from "zod/v4";
+import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../computer-use/access";
 import { logger } from "../logger";
 import { runMainThreadEntry } from "../main-thread/entries";
 import {
@@ -1782,15 +1784,18 @@ async function executeToolUntraced(
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
 					if (!finalTicket) throw new Error("A final execution permission fence is required");
-					// A routing write can queue behind the settings lock after tool admission.
+					// A routing write can queue behind the settings lock after tool admission, and a
+					// desktop call behind another session's.
 					// An immutable epoch declaration isn't a live session load or capability.
 					if (
-						tu.name === "ModelRouting" &&
+						(tu.name === "ModelRouting" || tu.name === COMPUTER_USE_TOOL) &&
 						((config.toolLoading?.managed.has(tu.name) &&
 							config.isToolLoaded?.(tu.name) === false) ||
 							config.toolFilter?.(tool) === false)
 					)
-						throw new Error("ModelRouting was unloaded or disabled before the write.");
+						throw new Error(`${tu.name} was unloaded or disabled before the write.`);
+					if (tu.name === COMPUTER_USE_TOOL && !isComputerUseEnabled())
+						throw new Error(COMPUTER_USE_DISABLED_MESSAGE);
 					finalTicket.assertStillCurrent();
 				};
 				config.signal.throwIfAborted();

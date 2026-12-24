@@ -15,6 +15,7 @@ import {
 	queueContextCharacterRefresh,
 } from "../lib/context-characters";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
+import { COMPUTER_USE_TOOL } from "./agent-runtime/policy";
 import { loadNarratorForAccess, NARRATOR_ACL_COLUMNS } from "./narrator-acl";
 
 /** Trusted permission-time canonicalization belongs to the exact unstarted receipt.
@@ -188,8 +189,11 @@ export function buildFinalToolStartAuthorization(
 		const actorBefore = actorId
 			? actorAuthorizationSnapshot(config.narratorId, actorId, removal)
 			: undefined;
-		if (context.toolUse.name === "ModelRouting" && !actorBefore?.isAdmin)
-			throw new Error("ModelRouting is restricted to administrators.");
+		if (
+			(context.toolUse.name === "ModelRouting" || context.toolUse.name === COMPUTER_USE_TOOL) &&
+			!actorBefore?.isAdmin
+		)
+			throw new Error(`${context.toolUse.name} is restricted to administrators.`);
 		if (actorId && actorBefore) {
 			const principal = { userId: actorId, isAdmin: actorBefore.isAdmin };
 			await loadNarratorForAccess(config.narratorId, principal, "write");
