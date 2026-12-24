@@ -327,6 +327,25 @@ export function mergeRecoveryPatches(
 	return { ...fresh, messages };
 }
 
+/** Verified rows above the seam, live rows from the seam on. The newest page was
+ * committed earlier and has followed the subscription since, so an older copy of
+ * it in the verified read must not win. Undefined when the seam is gone. */
+export function joinAtSeam(
+	verified: PretextDocumentInput,
+	live: PretextDocumentInput,
+	seamId: string,
+): PretextDocumentInput | undefined {
+	const above = verified.messages.findIndex((row) => row.id === seamId);
+	const from = live.messages.findIndex((row) => row.id === seamId);
+	if (above < 0 || from < 0) return undefined;
+	return {
+		...live,
+		messages: [...verified.messages.slice(0, above), ...live.messages.slice(from)],
+		oldestLoadedSeq: verified.oldestLoadedSeq,
+		hasPrev: verified.hasPrev,
+	};
+}
+
 /** One owner per document window. Persisted events racing an authoritative
  * read dirty the next pass instead of retaining an unbounded frame queue.
  * A retry is scoped to this instance and cannot cross an explicit navigation. */
@@ -342,6 +361,12 @@ export class HistoryRecovery {
 	) {}
 	invalidate() {
 		this.dirty = true;
+	}
+	/** Consume the mark right before a read that will cover whatever set it. */
+	takeInvalidation(): boolean {
+		const dirty = this.dirty;
+		this.dirty = false;
+		return dirty;
 	}
 	stop() {
 		this.retired = true;

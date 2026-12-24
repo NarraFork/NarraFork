@@ -103,8 +103,12 @@ describe("AuthReadAdmission", () => {
 		const waiting = admission.run(async () => {
 			ran = true;
 		});
-		expect((await rejection(waiting))?.name).toBe("DbReadTaskTimeoutError");
-		expect((await rejection(held))?.name).toBe("DbReadTaskTimeoutError");
+		// Either timer may fire first: observe both before waiting for one.
+		const errors = await Promise.all([rejection(waiting), rejection(held)]);
+		expect(errors.map((error) => error?.name)).toEqual([
+			"DbReadTaskTimeoutError",
+			"DbReadTaskTimeoutError",
+		]);
 		gate.resolve();
 		await Bun.sleep(0);
 		expect(ran).toBe(false);

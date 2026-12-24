@@ -52,7 +52,7 @@ import {
 } from "./pretext-document-loader";
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
 import { resetWindowChoices } from "./pretext-window-choices";
-import { HistoryRecovery, mergeRecoveryPatches } from "./pretext-window-recovery";
+import { HistoryRecovery, joinAtSeam, mergeRecoveryPatches } from "./pretext-window-recovery";
 import { createScopedMeasureElement } from "./registry";
 import { StreamingBlockCache } from "./streaming-block-cache";
 import { projectPendingReasoning, projectStreamingDocument } from "./streaming-handoff";
@@ -224,6 +224,9 @@ export class PretextLayoutCoordinator {
 	private awaitingHistoryBarrier = false;
 	private recoveryNeedsRounds = false;
 	private narrowRecovery = false;
+	/** First row of the newest page that is already current while recovery still
+	 * verifies the rows above it. From here on live events apply normally. */
+	private liveSeamId: string | undefined;
 	private pendingWindowRefresh:
 		| {
 				promise: Promise<boolean>;
@@ -1071,7 +1074,7 @@ export class PretextLayoutCoordinator {
 			this.input.messages.findLast((row) => !isNestedRow(row))?.id === ask.sourceMessageId;
 		if (endpointAsk && this.detachedAsks.size < MAX_ENDPOINT_ASKS)
 			this.detachedAsks.add(message.id);
-		if (this.deferDuringRecovery()) return true;
+		if (this.deferDuringRecovery(message)) return true;
 		if (ask) this.askMutationEpoch++;
 		const existed = this.input.messages.some((row) => row.id === message.id);
 		const askAnchoredInWindow =
@@ -1123,7 +1126,7 @@ export class PretextLayoutCoordinator {
 		const view = getView?.();
 		const anchor =
 			view && this.current.index ? captureCoordinatorAnchor(this.current.index, view) : undefined;
-		const generation = this.advanceGeneration();
+		const generation = this.advanceGeneration(!!this.liveSeamId);
 		this.commitLayout(
 			this.input,
 			this.lastBuildOptions,
@@ -1140,7 +1143,7 @@ export class PretextLayoutCoordinator {
 	applyCatchUp(messages: readonly TreeMessage[], getView: () => PrependView): boolean {
 		if (!this.input || !this.lastBuildOptions || this.suspended || this.input.hasNext) return false;
 		if (!messages.length) return true;
-		if (this.deferDuringRecovery()) return true;
+		if (this.deferDuringRecovery(...messages)) return true;
 		const batch = mergeCatchUpWindow(this.input.messages, messages);
 		if (!batch) return false;
 		if (batch.messages === this.input.messages) return true;
@@ -1160,7 +1163,7 @@ export class PretextLayoutCoordinator {
 			this.lastBuildOptions,
 			anchor,
 			view.viewportHeight,
-			this.advanceGeneration(),
+			this.advanceGeneration(!!this.liveSeamId),
 			batch.appended,
 		);
 		return true;
@@ -1226,14 +1229,34 @@ export class PretextLayoutCoordinator {
 		this.recoveryNeedsRounds = false;
 		this.awaitingHistoryBarrier = false;
 		this.narrowRecovery = false;
+		this.liveSeamId = undefined;
 	}
 
 	/** While membership is uncertain keep the streamed tail separate. Do not
 	 * admit an unverified C into A's permanent layout batch or the warm cache. */
-	private deferDuringRecovery() {
+	private deferDuringRecovery(...messages: readonly TreeMessage[]) {
 		if (!this.recovery) return false;
+		if (messages.length && messages.every((message) => this.belongsToLiveTail(message)))
+			return false;
 		this.recovery.invalidate();
 		return true;
+	}
+
+	/** At or below the seam membership is certain: an existing row there, or an append. */
+	private belongsToLiveTail(message: TreeMessage): boolean {
+		if (!this.liveSeamId || !this.input || askInPassingBlock(message)) return false;
+		const { messages, newestLoadedSeq } = this.input;
+		const seam = messages.findIndex((row) => row.id === this.liveSeamId);
+		if (seam < 0) return false;
+		const owner = isNestedRow(message) ? message.parentMessageId : message.id;
+		const at = messages.findIndex((row) => row.id === owner);
+		if (at >= 0) return at >= seam;
+		return (
+			!isNestedRow(message) &&
+			typeof message.seq === "number" &&
+			newestLoadedSeq != null &&
+			message.seq > newestLoadedSeq
+		);
 	}
 
 	historyRecovery(
@@ -1361,6 +1384,9 @@ export class PretextLayoutCoordinator {
 		)
 			return previous.promise;
 		previous?.controller.abort();
+		// This read replaces the newest page as well: until it is committed again,
+		// events racing it have to be read back rather than applied under it.
+		this.liveSeamId = undefined;
 		const controller = new AbortController();
 		const loadOptions = this.loadOptions;
 		const parentSignal = loadOptions.signal;
@@ -1384,6 +1410,38 @@ export class PretextLayoutCoordinator {
 			this.generation === entry.generation &&
 			pretextSessionEpoch() === sessionEpoch;
 		const superseded = () => new DOMException("Window refresh superseded", "AbortError");
+		let base = input;
+		let seamId: string | undefined;
+		// The newest page is what a pinned reader looks at. Show it as soon as it is
+		// read; the rows above it stay on screen as they were until they are verified.
+		const commitFreshTail = async (window: PretextDocumentInput, id: string) => {
+			await this.prepareKatex(window);
+			if (!current() || askMutationEpoch !== this.askMutationEpoch) throw superseded();
+			const view = getView();
+			if (!this.input || !this.current.index || !this.lastBuildOptions) throw superseded();
+			const next = mergeRecoveryPatches(
+				base,
+				this.input,
+				loadOptions.finalizeRefreshWindow?.(window) ?? window,
+			);
+			const anchor = captureCoordinatorAnchor(this.current.index, view);
+			this.input = next;
+			this.structureVersion = undefined;
+			base = next;
+			this.commitLayout(
+				next,
+				this.lastBuildOptions,
+				anchor,
+				view.viewportHeight,
+				this.advanceGeneration(true),
+			);
+			// Persisted events deferred while this page was read may be missing from it.
+			seamId = id;
+			if (this.recovery?.takeInvalidation()) return false;
+			// Before the subscription is confirmed nothing vouches for the live tail.
+			if (this.recovery) this.liveSeamId = id;
+			return true;
+		};
 		entry.promise = (async () => {
 			let committing = false;
 			try {
@@ -1407,6 +1465,7 @@ export class PretextLayoutCoordinator {
 								return anchor.kind === "item" ? anchor.sourceMessageIds?.[0] : undefined;
 							},
 							onRecoveryDrift: () => this.recovery?.invalidate(),
+							onFreshTail: commitFreshTail,
 						});
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
@@ -1420,8 +1479,12 @@ export class PretextLayoutCoordinator {
 				// A delete may arrive while preparation is awaiting. Overlay the host's
 				// latest barriers synchronously, leaving no await between projection and commit.
 				next = loadOptions.finalizeRefreshWindow?.(next) ?? next;
-				if (loadOptions.fetchManifest && this.input)
-					next = mergeRecoveryPatches(input, this.input, next);
+				if (loadOptions.fetchManifest && this.input) {
+					next = mergeRecoveryPatches(base, this.input, next);
+					const joined = seamId ? joinAtSeam(next, this.input, seamId) : next;
+					if (!joined) return false;
+					next = joined;
+				}
 				if (!current()) throw superseded();
 				if (askMutationEpoch !== this.askMutationEpoch) return false;
 				const view = getView();
