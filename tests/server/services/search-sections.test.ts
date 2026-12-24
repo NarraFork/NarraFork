@@ -432,6 +432,24 @@ describe("session ranking", () => {
 		).toEqual(["new", "old"]);
 	});
 
+	it("puts a recent session above an old one that has more hits only because it is long", () => {
+		const daysBefore = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+		const order = (cands: ReturnType<typeof candidate>[]) =>
+			rankSessions(cands, "relevance", NOW).map(({ candidate: c }) => c.narratorId);
+		const longOld = candidate("long-old", { hitCount: 300, lastHitAt: daysBefore(60) });
+		const recent = candidate("recent", { hitCount: 1, lastHitAt: daysBefore(1) });
+		expect(order([longOld, recent])).toEqual(["recent", "long-old"]);
+		// Even when the old session also holds the best single match.
+		expect(order([{ ...longOld, bestRank: -9 }, recent])).toEqual(["recent", "long-old"]);
+		// A title match is a strong enough signal to stay ahead of recency.
+		expect(order([{ ...longOld, titleMatch: true }, recent])).toEqual(["long-old", "recent"]);
+		// Past saturation, more hits no longer separate equally recent sessions.
+		expect(order([candidate("b", { hitCount: 300 }), candidate("a", { hitCount: 20 })])).toEqual([
+			"a",
+			"b",
+		]);
+	});
+
 	it("orders by latest activity for the time sort", () => {
 		const ranked = rankSessions(
 			[
