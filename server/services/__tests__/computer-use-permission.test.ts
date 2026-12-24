@@ -142,6 +142,7 @@ const ACTS = [
 	{ action: "click", app: "TextEdit", element_index: "1" },
 	{ action: "type_text", app: "TextEdit", text: "hi" },
 	{ action: "press_key", app: "TextEdit", key: "Return" },
+	{ action: "run_steps", app: "TextEdit", steps: [{ action: "press_key", key: "Return" }] },
 	{ action: "set_value", app: "TextEdit", element_index: "1", value: "x" },
 	{ action: "scroll", app: "TextEdit", element_index: "1", direction: "down" },
 	{ action: "drag", app: "TextEdit", from_x: 1, from_y: 1, to_x: 2, to_y: 2 },

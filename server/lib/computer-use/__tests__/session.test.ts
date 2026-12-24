@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eventBus } from "../../event-bus";
 import {
+	callComputerUseSteps,
 	callComputerUseTool,
 	closeAllComputerUseSessions,
 	closeComputerUseSession,
 	getComputerUseSessionStatus,
 	setComputerUseLimitsForTests,
+	setComputerUsePlatformForTests,
 	setComputerUseSpawnOverrideForTests,
 } from "../session";
 
@@ -64,6 +66,8 @@ beforeEach(async () => {
 	// The child inherits process.env via envWithAmbientProxy.
 	process.env.FAKE_OCU_CALL_LOG = callLog;
 	delete process.env.FAKE_OCU_CLICK_MS;
+	// Not what the machine running the tests happens to be.
+	setComputerUsePlatformForTests("linux");
 	setComputerUseSpawnOverrideForTests({ command: process.execPath, args: [FIXTURE, "mcp"] });
 	setComputerUseLimitsForTests(null);
 });
@@ -71,6 +75,8 @@ beforeEach(async () => {
 afterEach(async () => {
 	await closeAllComputerUseSessions();
 	setComputerUseLimitsForTests(null);
+	setComputerUsePlatformForTests(null);
+	delete process.env.FAKE_OCU_KEY_MS;
 	await rm(dir, { recursive: true, force: true });
 });
 
@@ -321,5 +327,233 @@ describe("ComputerUse sessions", () => {
 		expect((error as Error).message).toContain("failed to start");
 		expect((error as Error).message).toContain("Nothing was sent");
 		expect(getComputerUseSessionStatus("n1").running).toBe(false);
+	});
+});
+
+describe("ComputerUse key combinations on Windows", () => {
+	beforeEach(() => setComputerUsePlatformForTests("win32"));
+
+	const press = (key: string, app = "Notepad", signal?: AbortSignal) =>
+		callComputerUseTool("n1", "press_key", { app, key }, signal ? { signal } : {});
+
+	test("are pressed with real keys, and the state comes from the process whose indexes count", async () => {
+		const main = pidOf(
+			textOf(await callComputerUseTool("n1", "get_app_state", { app: "Notepad" })),
+		);
+		const outcome = await press("ctrl+a");
+		expect(outcome.result.isError).toBeUndefined();
+		expect(pidOf(textOf(outcome))).toBe(main);
+		expect(textOf(outcome)).toContain("app=Notepad");
+		expect(outcome.result.content.some((item) => item.type === "image")).toBe(true);
+		expect(await loggedCalls()).toEqual([
+			"get_app_state",
+			"get_app_state",
+			"press_key:ctrl+a",
+			"released:ctrl+a",
+			"get_app_state",
+		]);
+	});
+
+	test("only the process that presses them may use the real mouse and keyboard", async () => {
+		await press("ctrl+a");
+		expect(textOf(await callComputerUseTool("n1", "env", {}))).toBe("real_input=false focus=1");
+	});
+
+	test("a single key, and any key elsewhere, takes the ordinary path", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		expect(textOf(await press("Return"))).toContain("pressed Return");
+		expect(textOf(await press("+"))).toContain("Window messages");
+		setComputerUsePlatformForTests("linux");
+		expect((await press("ctrl+a")).result.isError).toBe(true);
+		expect(await loggedCalls()).toEqual([
+			"get_app_state",
+			"press_key:Return",
+			"press_key:+",
+			"press_key:ctrl+a",
+		]);
+	});
+
+	test("go to the window that was read last", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad", window_id: 7 });
+		await press("ctrl+a", "notepad");
+		expect((await loggedCalls()).filter((name) => name.startsWith("get_app_state"))).toEqual([
+			"get_app_state@7",
+			"get_app_state@7",
+			"get_app_state@7",
+		]);
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		await press("ctrl+a");
+		expect((await loggedCalls()).at(-1)).toBe("get_app_state");
+	});
+
+	test("a window that cannot come forward is reported with what to do", async () => {
+		const outcome = await press("ctrl+a", "Behind");
+		expect(outcome.result.isError).toBe(true);
+		expect(textOf(outcome)).toContain("not foreground");
+		expect(textOf(outcome)).toContain('"ctrl+a" was not pressed');
+		expect(textOf(outcome)).toContain("SetFocus");
+		expect(await loggedCalls()).not.toContain("released:ctrl+a");
+	});
+
+	test("a window the keys closed is no failed press", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Closing" });
+		const outcome = await press("alt+F4", "Closing");
+		expect(outcome.result.isError).toBeUndefined();
+		expect(textOf(outcome)).toContain('"alt+F4" was pressed in Closing');
+		expect(textOf(outcome)).toContain("windowNotFound");
+	});
+
+	test("stopping never leaves a key held down", async () => {
+		process.env.FAKE_OCU_KEY_MS = "300";
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		const controller = new AbortController();
+		const pending = press("ctrl+a", "Notepad", controller.signal).catch((e: Error) => e);
+		const deadline = Date.now() + 10_000;
+		while (!(await loggedCalls()).includes("press_key:ctrl+a")) {
+			if (Date.now() > deadline) throw new Error("press_key never reached fake-ocu");
+			await Bun.sleep(5);
+		}
+		controller.abort();
+		expect(((await pending) as Error).message).toContain('"ctrl+a" was pressed in Notepad');
+		expect(await loggedCalls()).toContain("released:ctrl+a");
+	});
+
+	test("the second process ends with the session and counts as part of it", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		await press("ctrl+a");
+		expect(getComputerUseSessionStatus("n1").activeSessions).toBe(1);
+		const calls = (await loggedCalls()).length;
+		expect(await closeComputerUseSession("n1")).toBe(true);
+		expect(await closeComputerUseSession("n1")).toBe(false);
+		await press("ctrl+c");
+		// Both processes are new, so the app is read again before the press.
+		expect((await loggedCalls()).slice(calls)).toEqual([
+			"get_app_state",
+			"press_key:ctrl+c",
+			"released:ctrl+c",
+			"get_app_state",
+		]);
+	});
+});
+
+describe("ComputerUse steps", () => {
+	const click = (index: number) => ({ name: "click", args: { element_index: String(index) } });
+	const fill = (value: string) => ({ name: "set_value", args: { element_index: "3", value } });
+	const run = (
+		steps: Parameters<typeof callComputerUseSteps>[2],
+		options?: Parameters<typeof callComputerUseSteps>[3],
+	) => callComputerUseSteps("n1", "Form", steps, options);
+	const stateText = (outcome: Awaited<ReturnType<typeof run>>) =>
+		outcome.state?.content[0]?.text ?? "";
+	/** What reached the elements, without the reads and the raw call names. */
+	const acted = async () =>
+		(await loggedCalls()).filter((name) => /^(clicked|set|released)\b/.test(name));
+
+	beforeEach(async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+	});
+
+	test("run in order and return the state once", async () => {
+		const outcome = await run([fill("Ann"), click(4)]);
+		expect(outcome.done).toBe(2);
+		expect(outcome.failure).toBeUndefined();
+		expect(await acted()).toEqual(["set edit Name", "clicked button Send"]);
+		expect(stateText(outcome)).toContain("Value: Ann");
+		// The actions returned it; no extra read.
+		expect((await loggedCalls()).filter((name) => name === "get_app_state")).toHaveLength(1);
+	});
+
+	test("follow an element whose index a step moved", async () => {
+		// "Add" pushes everything below it down by one.
+		const outcome = await run([click(1), fill("Ann"), click(1), click(4)]);
+		expect(outcome.done).toBe(4);
+		expect(await acted()).toEqual([
+			"clicked button Add",
+			"set edit Name",
+			"clicked button Add",
+			"clicked button Send",
+		]);
+		// The next call counts from the state this one returned, where "Send" is number 6.
+		expect(stateText(outcome)).toContain("6 button Send");
+		await run([click(6)]);
+		expect((await acted()).at(-1)).toBe("clicked button Send");
+	});
+
+	test("stop before an element that is gone, and hand back the state", async () => {
+		const outcome = await run([click(2), click(4), fill("Ann")]);
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toContain("element_index 4 was not sent");
+		expect(await acted()).toEqual(["clicked button Remove"]);
+		expect(stateText(outcome)).not.toContain("button Send");
+	});
+
+	test("stop at the first step that fails, and read the app again", async () => {
+		const outcome = await run([click(1), click(5), click(4)]);
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toBe("the slider cannot be clicked");
+		expect(await acted()).toEqual(["clicked button Add", "clicked slider"]);
+		expect(stateText(outcome)).toContain("1 text Added");
+		expect((await loggedCalls()).at(-1)).toBe("get_app_state");
+	});
+
+	test("send nothing for an app this session has not read", async () => {
+		const outcome = await callComputerUseSteps("n1", "Other", [click(1)]);
+		expect(outcome).toMatchObject({ done: 0 });
+		expect(outcome.failure).toContain("get_app_state");
+		// Read under another name since, so these indexes may be from either tree.
+		await callComputerUseTool("n1", "get_app_state", { app: "Form title" });
+		expect((await run([click(1)])).failure).toContain("get_app_state");
+		await closeComputerUseSession("n1");
+		expect((await run([click(1)])).failure).toContain("get_app_state");
+		expect(await acted()).toEqual([]);
+	});
+
+	test("keep the desktop to themselves until the last", async () => {
+		process.env.FAKE_OCU_CLICK_MS = "100";
+		await closeComputerUseSession("n1");
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+		const steps = run([click(4), click(4), click(4)]);
+		const other = callComputerUseTool("n2", "list_apps", {});
+		await Promise.all([steps, other]);
+		const calls = await loggedCalls();
+		expect(calls.indexOf("list_apps")).toBeGreaterThan(calls.lastIndexOf("clicked button Send"));
+	});
+
+	test("stopping ends the step under way and sends no other", async () => {
+		process.env.FAKE_OCU_CLICK_MS = "300";
+		await closeComputerUseSession("n1");
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+		const controller = new AbortController();
+		const pending = run([fill("Ann"), click(4), click(4)], { signal: controller.signal });
+		const deadline = Date.now() + 10_000;
+		while (!(await loggedCalls()).includes("click")) {
+			if (Date.now() > deadline) throw new Error("click never reached fake-ocu");
+			await Bun.sleep(5);
+		}
+		controller.abort();
+		const outcome = await pending;
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toContain("outcome is unknown");
+		await Bun.sleep(400);
+		expect(await acted()).toEqual(["set edit Name"]);
+	});
+
+	test("permission is checked again before every step", async () => {
+		let checks = 0;
+		const outcome = await run([click(4), click(4), click(4)], {
+			assertAllowed: () => {
+				if (++checks > 2) throw new Error("switched off");
+			},
+		});
+		expect(outcome).toMatchObject({ done: 2, failure: "switched off" });
+		expect(await acted()).toHaveLength(2);
+	});
+
+	test("may press a combination on Windows", async () => {
+		setComputerUsePlatformForTests("win32");
+		const ctrlA = { name: "press_key", args: { key: "ctrl+a" } };
+		const outcome = await run([click(1), ctrlA, click(4)]);
+		expect(outcome.done).toBe(3);
+		expect(await acted()).toEqual(["clicked button Add", "released:ctrl+a", "clicked button Send"]);
 	});
 });
