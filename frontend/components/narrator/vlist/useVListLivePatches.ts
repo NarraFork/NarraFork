@@ -70,7 +70,7 @@ export interface UseVListLivePatchesOptions {
 			changed: boolean;
 		},
 	) => boolean;
-	/** Revalidate when a terminal event arrived before its message was loaded. */
+	/** Revalidate when a terminal event found no loaded row to settle. */
 	onUnappliedToolCompletion?: () => void;
 }
 
@@ -253,8 +253,13 @@ export function useVListLivePatches(
 		};
 	}, [narratorId, enabled]);
 
-	const reflectionHandlers = useMemo(
-		() => ({
+	const reflectionHandlers = useMemo(() => {
+		// The end of a gate is announced once. When this page's own row is not loaded
+		// or shows another state, only a fresh read can stop it saying "reviewing". A
+		// subagent's gate lives on its own page, so missing it here is expected.
+		const recheckOwn = (event: { subagentNarratorId?: string; parentToolUseId?: string }) =>
+			event.subagentNarratorId || event.parentToolUseId ? undefined : onUnappliedToolCompletion;
+		return {
 			started:
 				(kind: ReflectionKind) =>
 				(event: {
@@ -285,6 +290,8 @@ export function useVListLivePatches(
 				(kind: ReflectionKind) =>
 				(event: {
 					requestId: string;
+					subagentNarratorId?: string;
+					parentToolUseId?: string;
 					toolUseId: string;
 					reason?: string;
 					danger?: unknown;
@@ -302,12 +309,15 @@ export function useVListLivePatches(
 							...(event.inputJson ? { inputJson: event.inputJson } : {}),
 							fallbackReason: REFLECTION_FALLBACK[kind].stopped,
 						}),
+						recheckOwn(event),
 					);
 				},
 			resolved:
 				(kind: ReflectionKind) =>
 				(event: {
 					requestId: string;
+					subagentNarratorId?: string;
+					parentToolUseId?: string;
 					toolUseId: string;
 					decision: string;
 					reason?: string;
@@ -322,11 +332,11 @@ export function useVListLivePatches(
 							...(event.reason !== undefined ? { reason: event.reason } : {}),
 							...(event.nextSteps !== undefined ? { nextSteps: event.nextSteps } : {}),
 						}),
+						recheckOwn(event),
 					);
 				},
-		}),
-		[enqueue],
-	);
+		};
+	}, [enqueue, onUnappliedToolCompletion]);
 
 	useNarratorWS(
 		enabled ? narratorId : undefined,

@@ -13,6 +13,7 @@ anchors:
   - server/services/__tests__/restart-recovery-service.test.ts
   - server/lib/agent/recovery-gate.ts
   - server/services/abandoned-tool-cleanup.ts
+  - server/services/settled-tool-broadcast.ts
   - shared/continue-tail.ts
   - shared/narrator-catch-up.ts
   - frontend/components/narrator/vlist/pretext-window-recovery.ts#reconcileHistoryWindow
@@ -52,6 +53,9 @@ verified_at: 567af687c
 - 点“继续”只续当前会话。普通重启按会话自己的运行快照和续接记录恢复：父消息里的 `Agent` 卡、子会话的创建位置或旧后台任务行，都不能替另一个会话授权启动。子会话的完成与错误只记在它自己的历史，不会改写父卡或自动发送正文。
 - 计划更新可收尾旧 `foreground_agent`、`background_agent` 和 `await_agent` 检查点：对尚未结束的启动调用补会话引用，对旧等待写入已退役说明；已有终态回执保留。此过程不启动或等待子会话，不创建后台任务行。旧 Agent 发件箱事件与未送达通知也不再投递；Bash、终端和传输的通知不受此规则影响。
 
+- 不经 `tool_result` 事件直接改账本终态的写入都要通知页面：已打开的页面只从工具自己的帧得知状态，所属消息不会重发，漏发会让卡片一直显示运行中，直到刷新。
+  - 停止运行时的 `cleanupOrphanedToolCalls`、计划批准后的 `completeOrphanedToolCalls`、中止的权限等待和废弃行清理，用 `settled-tool-broadcast.ts:broadcastSettledToolCalls` 按实际改动的行逐条发 `tool_completed`（带账本 ID 与执行尝试）。
+  - 半截消息收尾：`finalizeOrCleanupPartialMessage` 保留时重发整条消息（中断、重试、终止错误都走这里），删除已显示过的消息时发 `messages_deleted`。
 - 重启时的陈旧工具行：`narrator-session.ts:recoverStaleToolCallsOnStartup` 按状态（pending / running / initializing）在 Worker 上按 id 分页读取（每页 128，`STARTUP_RECOVERY_PAGE`），逐行在写事务内用状态与 `executionAttempt` 做比较交换后置为 fail（`Interrupted by server restart`；pending 行同时记 `permissionDecidedBy: "server_restart"` 并中止进行中的反思），读取后已被改动的行跳过；受启动保护的工具调用不碰。
 - 废弃的未启动工具行：非终态（initializing / pending / running）且 `execution_started_at` 为空、创建超过 30 分钟（`ABANDONED_TOOL_CALL_TTL_MS`）的 `narrator_tool_calls` 行被置为 fail（`Tool call abandoned: execution never started…`）；本进程里仍有待决权限的行跳过，一次最多处理 5000 行；只在启动后台跑一次（`main.ts` 调 `cleanupAbandonedToolCalls`，`abandoned-tool-cleanup.ts`）。已开始执行的 running 行不碰。
 - “继续”按钮与接口共用判定：末尾一行角色为 `assistant` 或 `sys`（服务端注入）时才允许继续（`shared/continue-tail.ts:tailRoleAllowsContinue`，前端 `NarratorPanel` 与服务端都用它）。
