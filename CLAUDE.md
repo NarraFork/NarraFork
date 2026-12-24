@@ -56,7 +56,7 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 **Bash 工具注意事项：** 当命令输出很大时，系统会自动将完整输出存放到一个你有权限读取的临时文件中，请使用 Read 工具读取该文件获取完整内容。**禁止手动将输出重定向或 `cat` 到 `/tmp`**，这会导致路径超出工作目录范围，需要额外的用户批准。
 
 **后台任务与 Watch 使用规则（严格遵守）：**
-- `Agent({ task: "任务正文" })` 创建独立会话并立即返回链接；子会话最终回复不会自动回传，须用 `Send({ resolve: 原任务消息ID, message: "结果" })` 办结。`prompt` 只发普通初始消息。后台 Bash 有自己的完成通知。启动后继续无依赖工作，或结束本轮等消息，不在回合内轮询。
+- `Agent({ title: "会话标题", task: "任务正文" })` 创建独立会话并立即返回链接，`title` 必填；子会话最终回复不会自动回传，须用 `Send({ resolve: 原任务消息ID, message: "结果" })` 办结。`prompt` 只发普通初始消息。后台 Bash 有自己的完成通知。启动后继续无依赖工作，或结束本轮等消息，不在回合内轮询。
 - `Watch({ type: "terminal" | "bash", id, pattern?, timeout?, start_at? })` 登记非阻塞观察并立即返回；`timeout` 单位为毫秒，默认 600000、上限 86400000，只约束观察，不停止目标。终端写入的 `notify_on` 保持原子写入并登记，Terminal 的 `timeout` 仍使用秒。
 - Watch 卡片的“已登记观察”不是工具仍在运行。任务完成、输出命中或观察超时会通过通知送达；结果已保存时可用 Watch 获取有界结果。
 - 会话有待送达的收件箱消息、活动 Watch、后台任务、运行中的子代理或未回答的异步问题时，空回复或纯 reasoning 可以安静结束等待唤醒，不重试，也不立即续跑 Spec；无待唤醒工作时沿用原有恢复规则。
@@ -104,7 +104,7 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 - **禁止使用 `npx`** — 可能解析到错误或缺失的包，始终使用 `bunx` 代替
 - **npm 镜像不进仓库** — `bunfig.toml` 不设 registry（Dependabot 会读它）。本地镜像放 `~/.bunfig.toml` 或 `BUN_CONFIG_REGISTRY`；增删/升级依赖时用 `BUN_CONFIG_REGISTRY=https://registry.npmjs.org bun install …`，否则 `bun.lock` 会写入镜像 tarball URL 被 CI 拒绝
 - **后端：** Hono v4 运行于 Bun.serve()，SQLite 通过 `bun:sqlite`，Drizzle ORM
-- **前端：** React 19 + Mantine v9（暗色主题，indigo 主色），TanStack Router（基于文件），TanStack React Query，@xyflow/react（图可视化），xterm.js（终端），react-i18next（国际化）
+- **前端：** React 19 + Mantine 10（预发布版，indigo 主色），TanStack Router（基于文件），TanStack React Query，@xyflow/react（图可视化），xterm.js（终端），react-i18next（国际化）
 - **AI：** 自定义 Agent Loop 架构（`server/lib/agent/`），支持多提供商：Anthropic API、OpenAI API、Gemini、Codex、NUG（统一网关）；MCP 集成通过 `@modelcontextprotocol/sdk`
 - **校验：** Zod v4
 - **代码规范：** Bun lint 与 Bun fmt（tab 缩进，100 字符行宽）

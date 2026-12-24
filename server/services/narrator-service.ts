@@ -7,8 +7,9 @@ import {
 	mediaRefToContentBlock,
 } from "@shared/media-attachments";
 import type { MessageOriginOptions } from "@shared/message-origin";
-import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { foldHandle } from "@shared/narrator-handle";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	inferWorkspacePathFlavor,
 	isAbsoluteForFlavor,
@@ -87,6 +88,7 @@ import {
 	codexLineageFromTraits,
 	isSubagentVariant,
 	KNOWLEDGE_KIND_TRAIT,
+	MODEL_PICKED_TRAIT,
 	type NarratorTrait,
 	parseTraits,
 	promptCacheKeyFromTraits,
@@ -116,7 +118,8 @@ import {
 	type RuntimeSourceRow,
 	teamMembersWhere,
 } from "../lib/runtime-source";
-import { FOLLOW_DEFAULT_MODEL, resolveEffectiveModel, settings } from "../lib/settings";
+import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
+import { requireModelSelection } from "../lib/settings/provider";
 import { escapeLikeNeedle } from "../lib/sql-like";
 import {
 	type ImageRef,
@@ -624,12 +627,13 @@ export async function handleLoadToolCommand(
 		return { toolName: toolId, loaded: false, alreadyLoaded: false };
 	}
 	const toolNames = cmdResult.loadTools ?? [cmdResult.loadTool];
-	const displayToolName = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const groupId = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -652,7 +656,7 @@ export async function handleLoadToolCommand(
 						? `⛔ 工具当前不可加载：${displayToolName}`
 						: `⛔ Tool is not available for loading: ${displayToolName}`;
 		await narratorService.persistDisplayMessage(narratorId, infoText);
-		return { toolName: displayToolName, loaded: false, alreadyLoaded: false };
+		return { toolName: groupId, loaded: false, alreadyLoaded: false };
 	}
 	const alreadyLoaded = status === "already_loaded";
 	let infoText = alreadyLoaded
@@ -680,7 +684,7 @@ export async function handleLoadToolCommand(
 	}
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, loaded: true, alreadyLoaded };
+	return { toolName: groupId, loaded: true, alreadyLoaded };
 }
 
 /**
@@ -704,12 +708,13 @@ export async function handleUnloadToolCommand(
 	}
 
 	const toolNames = cmdResult.unloadTools ?? [cmdResult.unloadTool];
-	const displayToolName = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const groupId = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -733,7 +738,7 @@ export async function handleUnloadToolCommand(
 				: `🔧 Tool unloaded: ${displayToolName}`;
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, unloaded: !notLoaded && !unknownTool, notLoaded };
+	return { toolName: groupId, unloaded: !notLoaded && !unknownTool, notLoaded };
 }
 
 /**
@@ -1378,6 +1383,7 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 		"background",
 		BOT_TRAIT,
 		TEAM_TRAIT,
+		MODEL_PICKED_TRAIT,
 	]);
 	const traits = [
 		"standalone",
@@ -1616,10 +1622,12 @@ export async function prepareNarratorCreation(
 		input.kind !== "bot" && (input.startInPlanMode ?? settings.agent.defaultStartInPlanMode);
 	const previousPermissionMode = startInPlanMode ? resolvedPermMode : null;
 	const planFileId = startInPlanMode ? generateWordSlug() : null;
-	if (input.model === FOLLOW_PARENT_MODEL) {
+	const storedModel = formatModelSelection(
+		requireModelSelection(input.model?.trim() || FOLLOW_DEFAULT_MODEL),
+	);
+	if (storedModel === FOLLOW_PARENT_MODEL) {
 		throw new ValidationError("Only subagents can follow a parent model");
 	}
-	const storedModel = input.model ?? FOLLOW_DEFAULT_MODEL;
 	// Do not固化 the global default: store null unless an explicit effort was
 	// passed. A null reasoningEffort means "follow the global default", which
 	// is resolved (and clamped per-model) at request time.
@@ -2080,11 +2088,10 @@ export const narratorService = {
 				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
 			});
 
-			// Preserve inheritance instead of freezing the parent's current model at creation.
-			const storedModel =
-				!input.model || input.model === FOLLOW_PARENT_MODEL
-					? FOLLOW_PARENT_MODEL
-					: resolveEffectiveModel(input.model);
+			// Store the pool-authorized reference, never the provider chosen during preflight.
+			const storedModel = formatModelSelection(
+				requireModelSelection(input.model?.trim() || FOLLOW_PARENT_MODEL),
+			);
 			// A following child stores no tier of its own: it reads the parent's override
 			// live at run time (subagentRunReasoningEffort), so a later parent change
 			// reaches it. Copying it here would freeze a snapshot that then outranks the
@@ -3023,7 +3030,9 @@ export const narratorService = {
 
 			const now = new Date().toISOString();
 			const id = generateId();
-			const storedModel = parent.model ?? FOLLOW_DEFAULT_MODEL;
+			const storedModel = formatModelSelection(
+				requireModelSelection(parent.model || FOLLOW_DEFAULT_MODEL),
+			);
 			const resolvedPermMode = (parent.permissionMode ?? "default") as
 				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 
@@ -3266,7 +3275,9 @@ export const narratorService = {
 				inheritMode === "fresh" ? null : (opts?.forkMessageId ?? forkMessageUuid);
 			let pendingCompactIds: string[] = [];
 
-			const storedModel = opts?.model ?? parent.model ?? FOLLOW_DEFAULT_MODEL;
+			const storedModel = formatModelSelection(
+				requireModelSelection(opts?.model?.trim() || parent.model || FOLLOW_DEFAULT_MODEL),
+			);
 			// Inherit the parent's explicit override if any; otherwise store null
 			// (follow the global default). Never固化 the resolved default here.
 			const resolvedReasoningEffort = parent.reasoningEffort ?? null;

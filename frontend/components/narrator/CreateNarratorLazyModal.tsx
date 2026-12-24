@@ -1,5 +1,5 @@
 import { useMediaQuery } from "@mantine/hooks";
-import { lazy } from "react";
+import { lazy, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LazyOverlayShell } from "../common/LazyOverlayBoundary";
 import type { CreateNarratorModalProps } from "./CreateNarratorModal";
@@ -18,9 +18,11 @@ export function CreateNarratorLazyModal(props: CreateNarratorModalProps & { busy
 	const { t } = useTranslation("narrators");
 	const isWide = useMediaQuery("(min-width: 62em)") ?? false;
 	const { busy, ...bodyProps } = props;
+	const [modelDialog, setModelDialog] = useState(false);
 	return (
 		<LazyOverlayShell
 			type="modal"
+			closeOnEscape={!modelDialog}
 			opened={props.opened}
 			onClose={props.onClose}
 			busy={busy}
@@ -36,7 +38,7 @@ export function CreateNarratorLazyModal(props: CreateNarratorModalProps & { busy
 				},
 			}}
 		>
-			<CreateNarratorBody {...bodyProps} />
+			<CreateNarratorBody {...bodyProps} onModelDialogChange={setModelDialog} />
 		</LazyOverlayShell>
 	);
 }

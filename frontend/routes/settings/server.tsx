@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DataDirectorySecurityCheckButton } from "../../components/DataDirectorySecurityAlert";
+import { MainThreadProfilerCard } from "../../components/settings/MainThreadProfilerCard";
 import { ServerSystemSection } from "../../components/settings/ServerSystemSection";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 
@@ -67,6 +68,7 @@ function SettingsServerPage() {
 				brandIconColor={is.brandIconColor}
 				setBrandIconColor={is.setBrandIconColor}
 			/>
+			<MainThreadProfilerCard />
 		</Stack>
 	);
 }

@@ -7,6 +7,8 @@ anchors:
   - scripts/release.ts
   - scripts/lib/ci-release-types.ts
   - scripts/lib/ci-release-plan.ts
+  - tests/scripts/release-ci-plan.test.ts
+  - scripts/lib/update-index.ts
   - scripts/lib/stable-baseline-patch.ts
   - scripts/mirror-update-server.ts
   - .github/workflows/release.yml
@@ -106,7 +108,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 519e13ac8db14a9b949e736e0a97f632fd5d1138
 ---
 # 发布与更新
 
@@ -116,17 +118,19 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 - 发布入口是 `bun scripts/release.ts <version> [--target=github|update-server]`，版本须通过 `shared/release-version.ts:isValidReleaseVersion`（`x.y.z` 或带预发布段）。默认目标是 `update-server`：只调用 `mirror-update-server.ts:mirrorPublishedGitHubRelease` 镜像已公开的 Release（默认只传补丁与元数据，`--include-full` 才含完整二进制；`--preview` 只读核对；`--dry-run` 完全离线）。镜像模式不构建、不打 tag、不需要 `dist/`，镜像时不会自己生成补丁。
 - `--target=github` 才发布：先读 `changelogs/v<version>.json`（字段 `version`、`date`、`en`、`zh-CN`），升 `package.json` 版本，提交 `release: v<version>`（提交只允许含 `package.json` 和该 changelog，工作区有别的改动直接拒绝），再 tag `v<version>`。已声明 remote-peer 的版本（`releaseSourceDeclaresRemotePeer`）不在本机构建：要求 HEAD 干净、打 tag 后用 `scripts/lib/main-release-dispatch.ts:dispatchMainRelease` 触发并等待 `.github/workflows/release.yml`；其它情形走本机 `build-cross-platform.ts` 构建后上传（本机没有 Go 时只打警告，产物不含本地执行器）。已发布的 Release 身份不可变，`--overwrite-release` 已被拒绝，只能发新版本。
 - `release.yml` 只能 `workflow_dispatch`（输入 `tag`、`publish`、`index_only` 等），`publish` 默认 false；作业链为 preflight → 各平台 peer 构建/冒烟/组装 → verify（调用 ci.yml 全量检查）→ 各目标 Build（装 Go 1.26.12，构建 Linux/macOS 目标内嵌的本地执行器，见[构建与打包](build.md)）与原生 Smoke → assemble → publish verified release → Release Gate；并发组 `main-program-release` 串行，不取消进行中的发布。另有一组 `restore-*` 作业用于不重建地恢复原始产物。
+- 主程序的构建和原生验收共用预检生成的八平台矩阵。`scripts/lib/ci-release-types.ts` 中 `darwin-arm64` 两步都用 `macos-26`，`darwin-x64` 两步都用 `macos-15-intel`。矩阵来自工作流提交，构建源码来自目标标签。
 - Bun 版本绑定（`scripts/lib/ci-release-plan.ts`）：新建发布要求目标 tag 的 `packageManager` 等于 `CI_RELEASE_BUN`，计划里记下这个版本；`source_run_id`/`build_run_id` 恢复按封存计划记录的 `bunVersion` 核对 tag 的钉版；`index_only` 不编译，接受已发布 tag 自己钉的 Bun 并记入计划。所以升级 Bun 后，旧版本发布仍能恢复和修索引。
 - `promote=true` 与恢复参数互斥，预检走 index-only。只读作业输出绑定索引 head、tag、提交和完整资产身份的证明；受保护的发布作业复核后才可将已有 Release 设为正式版和 Latest，复用原 notes、文件和补丁，保留较新的 beta。重复晋升不额外增加索引代次。普通发布的防降级检查也按公开的 prerelease 标记识别已转正版本。
 - `prepareIndexRepairReceiptAssets` 在变更索引前检查公开资产，有远程前端时必须同时有可验证的 manifest 和归档。回执再次核对 Release 和资产 ID；仅主程序已公开索引修复可标记 `promote: true`。
 - 镜像工作流根据晋升回执或手动 main 晋升参数分流。直连 POST `mirror/promote` 后读回公开索引；WebDAV 只传控制数据和带签名的 ready，暂存不等于提交。两种方式都由 `promoteMain` 按已提交目标的覆盖范围在服务器本地重新校验，缺件或内容冲突拒绝切换，不自动上传。
 - changelog 在构建时被嵌入（`scripts/lib/build-materials.ts:renderChangelogs` 生成 `server/generated/embedded-changelog.ts`，缺 `version`/`date`/`en` 或解析失败的文件被静默跳过，按版本倒序）；`/changelog` 页展示它。
-- 新 stable 按平台选最近公开版本与最近正式版作为补丁基线。历史候选以 GitHub `prerelease=false` 为准，包括由 beta 转正的非 `.0` 版本；新发布的初始通道仍按版本号判断。
+- 新 stable 按平台选最近公开版本与最近正式版作为补丁基线。历史候选以 GitHub `prerelease=false` 为准，包括由 beta 转正的非 `.0` 版本；新发布默认 `x.y.0` 为 stable，其余为 beta。对应版本 changelog 可显式声明 `channel: "stable"`，仅限相同的纯数字版本。CI 预检和发布前复核该声明，补丁基线、GitHub 发布与更新索引共用 `releaseChannel`。
 - 补丁：更新用 zstd 差分补丁（`server/lib/zstd-patch.ts`，`vendor/zstd`）。`scripts/lib/stable-baseline-patch.ts` 为某版本成为稳定版时，额外生成以“上一个稳定版”为基线的补丁，免得稳定通道用户重放整条 beta 链。`release.ts` 明确声明补丁只由 GitHub Release CI 生成，镜像不生成。
 - 客户端更新源：`settings.update.source` 为 `github`（默认）或 `update-server`，`channel` 默认 `stable`；`update-service.ts:getCurrentUpdateSourceIdentity` 把当前来源固化成身份，下载/应用前用 `isUpdateSourceCurrent` 核对，来源中途变了就报 `UPDATE_SOURCE_CHANGED`。
 - 客户端 API `/api/update/*`（`server/routes/update.ts`）：`check`、`download`、`apply` 需管理员或本机 manager 令牌（`localPeerUpdateRoutes`）；`notes`、`version`、`cleanup`、`directory`、`status`、`cancel`、`shutdown` 需登录并管理员（`version` 仅需登录）。`apply` 会先排空运行中的 Bash/子代理再重启；`shutdown` 是不等排空的对应入口。
 - GitHub 源的数据面：客户端读仓库 `narrafork-updates` 分支上的 `update-index-v1.json`（上限 256KB、最多 32 个 Release，`shared/update-index-types.ts`），`github-release-patch-planner.ts` 规划补丁链（最多 16 步，`MAX_RELEASE_PATCH_STEPS`），`github-release-patch-apply.ts` 应用（总时限 15 分钟）；镜像源走 `update-mirror-client.ts`、`shared/independent-update-mirror.ts`、`mirror-relay.ts`、`webdav-transport.ts`。
 - 前端：`UpdateBadge` / `UpdateModal` / `VersionUpdateBanner` 展示更新；`useUpdateSchedule` 轮询已准备更新的状态；`lib/version-match.ts` 比较前后端构建版本（前端用短哈希、发布服务端二进制用完整 40 位提交，所以基础版本相同且提交哈希互为前缀就算匹配，一方缺提交哈希时只与同样缺的匹配）；`lib/version-refresh.ts` 对同一对版本每个标签页只自动刷新一次，避免陈旧代理造成刷新循环；设置页 `routes/settings/about.tsx` 与 `useUpdateSourcePrompt` 处理更新源。
+- `createVersionRefreshMonitor` 只将首次进行中的健康探测共享给同次挂载的应用外壳，取消和超时仍由版本检查控制；不使用外壳缓存来判断是否应刷新。
 - 更新检查/下载与更新源弹窗读取小型 runtime settings 的管理员更新源投影，保留 `updateSettingsKey` 的前后比较和 `expectedUpdateSettingsKey` 写前置条件；强制重读再换源，瘦响应不填充完整 `[settings]` 缓存（`useUpdateCheck.ts`、`useUpdateSourcePrompt.ts`）。
 - 更新服务器（`update-server/index.ts`，Hono + Bun.serve，默认端口参数 `--port=7780`）：公开路由 `GET /api/v2/products/:product/releases/latest?channel=&platform=&version=`（`routes/check.ts`）、下载与补丁下载、`/api/v3/products` 镜像写入（`routes/mirror.ts`，需 `requireAuth` 令牌）、`/api/v2/tokens`、`/health`；存储是本地文件系统（`storage/local.ts`）。契约测试在 `tests/update-server-*.test.ts`。
 

@@ -36,7 +36,7 @@ keywords:
   - 执行设备
   - 定时
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 567af687c
 ---
 # 定时任务
 
@@ -72,6 +72,8 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - `server/services/scheduled-task-scheduler.ts`：轮询器。
 - `server/services/scheduled-task-cleanup.ts`：任务产出叙述者的保留与清理。
 - `server/services/execution-device-target.ts`：创建设备与远端目录校验，HTTP 创建路由与定时任务共用。
+
+- `scheduled-task-service.ts` 在创建与更新任务时使用 `normalizeAutoModelValueForSave` 核对[模型选择](../agent/model-catalog/index.md)；已有任务中的旧聚合引用由[启动迁移](../data/migrations.md)处理。
 
 ## 改它时
 - 加任务字段：`schema.ts:scheduledTasks` → `bun run db:generate`，`validators/scheduled-tasks.ts`、`routes/scheduled-tasks.ts`、前端 `lib/api/scheduled-tasks.ts` 与创建/详情页一起改；表要进数据导入导出时看 `data-portability.ts`（是否包含这两张表：未核实）。

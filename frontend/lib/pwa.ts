@@ -1,4 +1,5 @@
 import { STARTUP_STATUS_HEADER } from "@shared/startup-status";
+import type { api } from "./api";
 import { apiUrl, getAppBase } from "./base-path";
 
 const WORKER_UPDATE_TIMEOUT_MS = 8000;
@@ -109,10 +110,41 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
+type AppHealth = Awaited<ReturnType<typeof api.health>>;
+let mountProbe: ReturnType<typeof probeServerHealth> | undefined;
+
+/** The Git banner mounts before the version banner. Let both effects run, then borrow only
+ * the live, still-pending mount probe. A failed or version-only response isn't API data. */
+export async function readMountHealth(): Promise<AppHealth | undefined> {
+	await Promise.resolve();
+	const result = await mountProbe;
+	if (!result?.ok) return;
+	const health: Partial<AppHealth> = result.health;
+	if (
+		health.status === "ok" &&
+		typeof health.gitAvailable === "boolean" &&
+		typeof health.commit === "string" &&
+		(health.platform === "windows" || health.platform === "macos" || health.platform === "linux")
+	) {
+		return health as AppHealth;
+	}
+}
+
 export async function fetchServerHealth(
 	timeoutMs = 3000,
 	signal?: AbortSignal,
+	shareWithShell = false,
 ): Promise<ServerHealth | null> {
+	const probe = probeServerHealth(timeoutMs, signal);
+	if (shareWithShell) mountProbe = probe;
+	try {
+		return (await probe)?.health ?? null;
+	} finally {
+		if (mountProbe === probe) mountProbe = undefined;
+	}
+}
+
+async function probeServerHealth(timeoutMs: number, signal?: AbortSignal) {
 	if (signal?.aborted) return null;
 	const controller = new AbortController();
 	const abortFromParent = () => controller.abort();
@@ -129,6 +161,7 @@ export async function fetchServerHealth(
 		// recovery failed. Preserve that payload so polling can stop and surface the real error.
 		const health: unknown = await response.json();
 		if (
+			controller.signal.aborted ||
 			!health ||
 			typeof health !== "object" ||
 			!("version" in health) ||
@@ -137,7 +170,10 @@ export async function fetchServerHealth(
 		) {
 			return null;
 		}
-		return health as ServerHealth;
+		return {
+			ok: response.ok && !response.headers.has(STARTUP_STATUS_HEADER),
+			health: health as ServerHealth,
+		};
 	} catch {
 		return null;
 	} finally {

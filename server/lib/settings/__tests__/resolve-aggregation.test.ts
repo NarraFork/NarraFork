@@ -1,213 +1,145 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { resolveProviderAndModel } from "../../agent/provider";
+import { ValidationError } from "../../errors";
+import { resolveSubagentModelSelectionFromPolicy } from "../../narrator-custom-traits";
+import { validateSubagentModelRestrictionInput } from "../../validators/subagent-models";
 import {
 	DEFAULTS,
-	getModelContextWindow,
+	expandAllowedPoolForDisplay,
+	getVisibleModels,
+	normalizeAutoModelValueForSave,
 	purgeStaleAgentModelRefs,
-	resolveAggregation,
+	resolveAllowedModelCandidate,
 	resolveEffectiveModel,
+	resolveProvider,
 	resolveTranslationModelOverride,
 	settings,
 } from "../index";
-import type { ModelAggregation } from "../types";
+import {
+	configuredModelSelection,
+	listConcreteModelsForReference,
+	normalizeSubagentModelArgument,
+} from "../provider";
 
-// resolveAggregation maps an aggregation id to a concrete "provider:model" value.
-// These tests pin the routing contract:
-//   - priority mode always honors the configured member order (ignores the
-//     session sticky provider) so reordering takes effect on the next request;
-//   - balanced mode round-robins but keeps a session pinned via sticky provider.
-
-const AGG_ID = "testaggr";
-
-function setAggregation(agg: Omit<ModelAggregation, "id">) {
-	if (!settings.agent) throw new Error("settings.agent missing");
-	settings.agent.modelAggregations = [{ id: AGG_ID, ...agg }];
-}
-
-describe("resolveAggregation", () => {
-	let originalAggregations: ModelAggregation[] | undefined;
-	let originalDisabledProviders: string[] | undefined;
-	let originalDefaultModel: string;
-	let originalSummaryModel: string;
-	let originalTranslationModel: string;
-
+describe("model references after aggregation retirement", () => {
+	const pin = "gateway:kiro:claude-opus-5.5";
+	let original: typeof settings.agent;
 	beforeEach(() => {
-		originalAggregations = settings.agent?.modelAggregations;
-		originalDisabledProviders = settings.agent?.disabledProviders;
-		originalDefaultModel = settings.agent.defaultModel;
-		originalSummaryModel = settings.agent.summaryModel;
-		originalTranslationModel = settings.agent.translationModel;
-		if (settings.agent) settings.agent.disabledProviders = [];
+		original = settings.agent;
+		settings.agent = { ...original, defaultModel: pin, summaryModel: "summary:other" };
 	});
-
 	afterEach(() => {
-		if (settings.agent) {
-			settings.agent.modelAggregations = originalAggregations;
-			settings.agent.disabledProviders = originalDisabledProviders;
-			settings.agent.defaultModel = originalDefaultModel;
-			settings.agent.summaryModel = originalSummaryModel;
-			settings.agent.translationModel = originalTranslationModel;
+		settings.agent = original;
+	});
+
+	for (const value of ["__agg__:id", `__agg__:id:${pin}`, "__unavailable__:id", "auto:"]) {
+		test(`${value} cannot be saved, executed, followed, listed, or used to bypass a pool`, () => {
+			expect(() => normalizeAutoModelValueForSave(value)).toThrow(ValidationError);
+			expect(() => resolveEffectiveModel(value)).toThrow(ValidationError);
+			expect(() => resolveProvider(value)).toThrow(ValidationError);
+			expect(() => resolveProviderAndModel(value)).toThrow(ValidationError);
+			expect(resolveAllowedModelCandidate(value, [])).toBeNull();
+			expect(resolveAllowedModelCandidate(pin, [value])).toBeNull();
+			expect(expandAllowedPoolForDisplay([value])).toEqual([]);
+			expect(listConcreteModelsForReference(value)).toEqual([]);
+			settings.agent.customModels = [{ value, label: "Invalid", provider: "gateway" }];
+			expect(getVisibleModels()).not.toContain(value);
+			settings.agent.summaryModel = value;
+			expect(() => resolveEffectiveModel("__summary__")).toThrow(ValidationError);
+			expect(configuredModelSelection("__summary__")).toBeNull();
+			settings.agent.translationModel = value;
+			expect(() => resolveTranslationModelOverride()).toThrow(ValidationError);
+			settings.agent.defaultModel = value;
+			expect(() => resolveEffectiveModel(undefined)).toThrow(ValidationError);
+			expect(() => validateSubagentModelRestrictionInput({ general: [value] })).toThrow(
+				ValidationError,
+			);
+			expect(() =>
+				validateSubagentModelRestrictionInput({ pools: { general: [{ model: value }] } }),
+			).toThrow(ValidationError);
+			const policy = {
+				source: "settings" as const,
+				poolKey: "general",
+				isExplicitEmpty: false,
+				models: [{ model: value }],
+			};
+			expect(
+				resolveSubagentModelSelectionFromPolicy({ policy, candidates: [pin] }),
+			).toBeUndefined();
+			const valid = { model: pin, reasoningEffort: "high" as const };
+			expect(
+				resolveSubagentModelSelectionFromPolicy({
+					policy: { ...policy, models: [...policy.models, valid] },
+					candidates: [pin],
+				}),
+			).toEqual({ model: pin, poolEntry: valid });
+		});
+	}
+
+	test("qualified sentinels, a legacy bare alias and complete gateway pins survive", () => {
+		expect(resolveEffectiveModel("gateway:__default__")).toBe(pin);
+		expect(resolveEffectiveModel("gateway:__summary__")).toBe("summary:other");
+		expect(resolveEffectiveModel("bare-model")).toBe("bare-model");
+		expect(normalizeAutoModelValueForSave(pin)).toBe(pin);
+		expect(resolveEffectiveModel(pin)).toBe(pin);
+		expect(resolveAllowedModelCandidate(pin, ["__default__"])).toBe(pin);
+		expect(resolveAllowedModelCandidate("gateway:claude-opus-5.5", [pin])).toBeNull();
+		expect(() => resolveEffectiveModel("__parent__")).toThrow(ValidationError);
+	});
+
+	test("subagent arguments retain their pool token, not its display annotation", () => {
+		for (const ref of ["__default__", "__summary__", "auto:claude-opus-4-6"]) {
+			const [shown] = expandAllowedPoolForDisplay([ref]);
+			expect(normalizeSubagentModelArgument(shown)).toBe(ref);
 		}
-	});
-
-	test("priority mode returns the first member regardless of sticky provider", () => {
-		setAggregation({
-			name: "Test",
-			models: ["provA:model", "provB:model"],
-			routingMode: "priority",
-		});
-
-		// A session that last used provB must NOT stay pinned to it — the configured
-		// order wins so a reorder (or a re-enabled higher-priority member) takes effect.
-		expect(resolveAggregation(AGG_ID, "provB")).toBe("provA:model");
-		expect(resolveAggregation(AGG_ID)).toBe("provA:model");
-	});
-
-	test("priority mode reflects a reordered member list on the next call", () => {
-		setAggregation({
-			name: "Test",
-			models: ["provA:model", "provB:model"],
-			routingMode: "priority",
-		});
-		expect(resolveAggregation(AGG_ID, "provA")).toBe("provA:model");
-
-		// Reorder so provB is now the top priority.
-		setAggregation({
-			name: "Test",
-			models: ["provB:model", "provA:model"],
-			routingMode: "priority",
-		});
-		// Even with a sticky provA session, the new order is honored immediately.
-		expect(resolveAggregation(AGG_ID, "provA")).toBe("provB:model");
-	});
-
-	test("priority mode skips disabled providers", () => {
-		setAggregation({
-			name: "Test",
-			models: ["provA:model", "provB:model"],
-			routingMode: "priority",
-		});
-		if (settings.agent) settings.agent.disabledProviders = ["provA"];
-
-		expect(resolveAggregation(AGG_ID, "provA")).toBe("provB:model");
-	});
-
-	test("window lookup skips disabled members without consuming a balanced turn", () => {
-		const id = "compact-window-balanced";
-		const ref = `__agg__:${id}`;
-		settings.agent.modelAggregations = [
-			{
-				id,
-				name: "Window",
-				routingMode: "balanced",
-				models: ["first:old-model", "anthropic:claude-haiku-4-5", "third:other-model"],
-			},
-		];
-		const before = getModelContextWindow(ref, "__agg__");
-		settings.agent.disabledProviders = ["first"];
-		const expected = getModelContextWindow("claude-haiku-4-5", "anthropic");
-		expect(before).not.toBe(expected);
-		expect(getModelContextWindow(ref, "__agg__")).toBe(expected);
-		expect(resolveAggregation(id)).toBe("anthropic:claude-haiku-4-5");
-		expect(getModelContextWindow(id, "__agg__")).toBe(expected);
-		expect(resolveAggregation(id)).toBe("third:other-model");
-		settings.agent.disabledProviders = ["first", "anthropic", "third"];
-		settings.agent.defaultModel = "anthropic-alt:claude-haiku-4-5";
-		expect(getModelContextWindow(ref, "__agg__")).toBe(
-			getModelContextWindow("claude-haiku-4-5", "anthropic-alt"),
+		expect(normalizeSubagentModelArgument(`auto:claude-opus-4-6 (currently ${pin})`)).toBe(
+			"auto:claude-opus-4-6",
+		);
+		expect(() => normalizeSubagentModelArgument(`__agg__:old (currently ${pin})`)).toThrow(
+			ValidationError,
 		);
 	});
 
-	test("balanced mode keeps a session pinned via sticky provider", () => {
-		setAggregation({
-			name: "Test",
-			models: ["provA:model", "provB:model"],
-			routingMode: "balanced",
-		});
-
-		// A session that landed on provB stays there for cache/context warmth.
-		expect(resolveAggregation(AGG_ID, "provB")).toBe("provB:model");
-		expect(resolveAggregation(AGG_ID, "provB")).toBe("provB:model");
+	test("self-referential summary follows default; cyclic default never reaches upstream", () => {
+		settings.agent.summaryModel = "old:__summary__";
+		expect(resolveEffectiveModel("__summary__")).toBe(pin);
+		expect(listConcreteModelsForReference("__summary__")).toEqual([pin]);
+		settings.agent.defaultModel = "__summary__";
+		expect(() => resolveEffectiveModel("__summary__")).toThrow();
+		expect(configuredModelSelection("__summary__")).toBeNull();
+		expect(listConcreteModelsForReference("__summary__")).toEqual([]);
 	});
 
-	test("translation model defaults to dynamically following the summary model", () => {
-		expect(DEFAULTS.agent.translationModel).toBe("__summary__");
-		settings.agent.defaultModel = "provDefault:model";
-		settings.agent.summaryModel = "provSummary:model";
-
-		expect(resolveEffectiveModel(DEFAULTS.agent.translationModel)).toBe("provSummary:model");
-		settings.agent.summaryModel = "provNext:model";
-		expect(resolveEffectiveModel(DEFAULTS.agent.translationModel)).toBe("provNext:model");
-		expect(resolveEffectiveModel("provTranslation:model")).toBe("provTranslation:model");
+	test("translation and optimization defaults follow the summary model dynamically", () => {
+		for (const ref of [DEFAULTS.agent.translationModel, DEFAULTS.agent.promptOptimizeModel]) {
+			expect(ref).toBe("__summary__");
+			settings.agent.summaryModel = "provSummary:model";
+			expect(resolveEffectiveModel(ref)).toBe("provSummary:model");
+			settings.agent.summaryModel = "provNext:model";
+			expect(resolveEffectiveModel(ref)).toBe("provNext:model");
+		}
 	});
 
-	// The translation setting only takes effect through this resolver: reasoning
-	// translation passes its return value as summaryGenerate's `modelOverride`.
-	// It must return `undefined` (not the resolved summary model) while following,
-	// because an override pins the model at call time and would freeze the binding.
-	test("translation override is undefined while following the summary model", () => {
-		settings.agent.defaultModel = "provDefault:model";
-		settings.agent.summaryModel = "provSummary:model";
-
-		settings.agent.translationModel = "__summary__";
-		expect(resolveTranslationModelOverride()).toBeUndefined();
-
-		// A provider-qualified sentinel is the same instruction, not a real model.
-		settings.agent.translationModel = "provA:__summary__";
-		expect(resolveTranslationModelOverride()).toBeUndefined();
-
-		// Empty means "unconfigured", which also follows the summary model.
-		settings.agent.translationModel = "";
-		expect(resolveTranslationModelOverride()).toBeUndefined();
+	test("translation override keeps non-summary references unexpanded", () => {
+		for (const ref of ["", "__summary__", "provA:__summary__"]) {
+			settings.agent.translationModel = ref;
+			expect(resolveTranslationModelOverride()).toBeUndefined();
+		}
+		for (const ref of [pin, "__default__", "auto:claude-opus-4-6"]) {
+			settings.agent.translationModel = ref;
+			expect(resolveTranslationModelOverride()).toBe(ref);
+		}
 	});
 
-	test("a configured translation model is returned verbatim, not resolved", () => {
-		settings.agent.defaultModel = "provDefault:model";
-		settings.agent.summaryModel = "provSummary:model";
-
-		settings.agent.translationModel = "provTranslation:model";
-		expect(resolveTranslationModelOverride()).toBe("provTranslation:model");
-
-		// Meta references other than __summary__ pass through untouched — the
-		// generate path resolves them, so they keep following their own target.
-		settings.agent.translationModel = "__default__";
-		expect(resolveTranslationModelOverride()).toBe("__default__");
-		settings.agent.translationModel = `__agg__:${AGG_ID}`;
-		expect(resolveTranslationModelOverride()).toBe(`__agg__:${AGG_ID}`);
-	});
-
-	test("stale translation model falls back to following the summary model", () => {
+	test("removed providers leave the auto-excluded list and reset the dependent overrides", () => {
 		const draft = structuredClone(DEFAULTS);
 		draft.agent.translationModel = "removed:model";
-
+		draft.agent.promptOptimizeModel = "removed:model";
+		draft.agent.autoExcludedProviders = ["removed", "kept"];
 		expect(purgeStaleAgentModelRefs(draft, (prefix) => prefix === "removed")).toBe(true);
 		expect(draft.agent.translationModel).toBe("__summary__");
-	});
-
-	test("a removed provider leaves the auto-excluded list, so a new one of that prefix joins auto", () => {
-		const draft = structuredClone(DEFAULTS);
-		draft.agent.autoExcludedProviders = ["removed", "kept"];
-
-		expect(purgeStaleAgentModelRefs(draft, (prefix) => prefix === "removed")).toBe(true);
-		expect(draft.agent.autoExcludedProviders).toEqual(["kept"]);
-	});
-
-	test("prompt optimize model defaults to dynamically following the summary model", () => {
-		expect(DEFAULTS.agent.promptOptimizeModel).toBe("__summary__");
-		settings.agent.defaultModel = "provDefault:model";
-		settings.agent.summaryModel = "provSummary:model";
-
-		expect(resolveEffectiveModel(DEFAULTS.agent.promptOptimizeModel)).toBe("provSummary:model");
-		settings.agent.summaryModel = "provNext:model";
-		expect(resolveEffectiveModel(DEFAULTS.agent.promptOptimizeModel)).toBe("provNext:model");
-		expect(resolveEffectiveModel("provOptimize:model")).toBe("provOptimize:model");
-	});
-
-	test("stale prompt optimize model falls back to following the summary model", () => {
-		const draft = structuredClone(DEFAULTS);
-		draft.agent.promptOptimizeModel = "removed:model";
-
-		expect(purgeStaleAgentModelRefs(draft, (prefix) => prefix === "removed")).toBe(true);
 		expect(draft.agent.promptOptimizeModel).toBe("__summary__");
+		expect(draft.agent.autoExcludedProviders).toEqual(["kept"]);
 	});
 
 	test("purging a stale summary model logs the previous value and prefix", async () => {
@@ -220,7 +152,6 @@ describe("resolveAggregation", () => {
 		try {
 			const draft = structuredClone(DEFAULTS);
 			draft.agent.summaryModel = "removed:model";
-
 			expect(purgeStaleAgentModelRefs(draft, (prefix) => prefix === "removed")).toBe(true);
 			expect(draft.agent.summaryModel).toBe("");
 			expect(warnCalls).toHaveLength(1);
@@ -231,16 +162,5 @@ describe("resolveAggregation", () => {
 		} finally {
 			logger.warn = originalWarn;
 		}
-	});
-
-	test("returns null when every member's provider is disabled", () => {
-		setAggregation({
-			name: "Test",
-			models: ["provA:model", "provB:model"],
-			routingMode: "priority",
-		});
-		if (settings.agent) settings.agent.disabledProviders = ["provA", "provB"];
-
-		expect(resolveAggregation(AGG_ID)).toBeNull();
 	});
 });

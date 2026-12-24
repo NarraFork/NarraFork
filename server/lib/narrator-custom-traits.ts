@@ -1,4 +1,3 @@
-import { isAutoModelValue } from "@shared/auto-model";
 import { parseModelId } from "@shared/model-id";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
@@ -14,7 +13,11 @@ import type { ToolDefinition } from "./agent/types";
 import { parseTraits } from "./narrator-utils";
 import { resolveKnownUnavailableNugModel } from "./nug-model-availability";
 import { getSubagentVisibleModels, resolveAllowedModelCandidateMatch, settings } from "./settings";
-import { expandAllowedPoolForDisplay, listConcreteModelsForReference } from "./settings/provider";
+import {
+	expandAllowedPoolForDisplay,
+	listConcreteModelsForReference,
+	parseRuntimeModelSelection,
+} from "./settings/provider";
 
 export const SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX = "custom-subagent-models:";
 export const DISABLED_TOOLS_TRAIT_PREFIX = "custom-disabled-tools:";
@@ -348,21 +351,24 @@ export function resolveSubagentModelFromPolicy(
 export function resolveSubagentModelSelectionFromPolicy(
 	params: SubagentModelSelectionParams,
 ): SubagentModelSelection | undefined {
-	const allowedPool = params.policy.models.map((item) => item.model);
 	if (params.policy.source === "none") {
 		const model =
 			params.explicitModel ||
 			params.candidates.find((candidate): candidate is string => !!candidate);
-		return model ? { model } : undefined;
+		return model && parseRuntimeModelSelection(model) ? { model } : undefined;
 	}
-	if (params.policy.isExplicitEmpty) return undefined;
+	// A pool containing only invalid/migration markers is still a restriction, not
+	// the empty (unrestricted) list accepted by resolveAllowedModelCandidateMatch.
+	const entries = params.policy.models.filter((item) => parseRuntimeModelSelection(item.model));
+	if (params.policy.isExplicitEmpty || !entries.length) return undefined;
+	const allowedPool = entries.map((entry) => entry.model);
 
 	const matchCandidate = (candidate: string | null | undefined) => {
 		const match = resolveAllowedModelCandidateMatch(candidate, allowedPool);
 		if (!match) return undefined;
 		return {
 			model: match.model,
-			...(match.poolIndex !== undefined && { poolEntry: params.policy.models[match.poolIndex] }),
+			...(match.poolIndex !== undefined && { poolEntry: entries[match.poolIndex] }),
 		};
 	};
 	if (params.explicitModel) return matchCandidate(params.explicitModel);
@@ -374,24 +380,14 @@ export function resolveSubagentModelSelectionFromPolicy(
 		if (!isModelReferenceKnownUnavailable(resolved.model)) return resolved;
 		unavailableCandidateFallback ??= resolved;
 	}
-	const preferredAvailable = selectPoolEntryForProvider(
-		params.policy.models,
-		params.preferredProvider,
-		true,
-	);
+	const preferredAvailable = selectPoolEntryForProvider(entries, params.preferredProvider, true);
 	if (preferredAvailable) return preferredAvailable;
-	const firstAvailable = params.policy.models.find(
-		(entry) => !isModelReferenceKnownUnavailable(entry.model),
-	);
+	const firstAvailable = entries.find((entry) => !isModelReferenceKnownUnavailable(entry.model));
 	if (firstAvailable) return { model: firstAvailable.model, poolEntry: firstAvailable };
 	if (unavailableCandidateFallback) return unavailableCandidateFallback;
-	const preferred = selectPoolEntryForProvider(
-		params.policy.models,
-		params.preferredProvider,
-		false,
-	);
+	const preferred = selectPoolEntryForProvider(entries, params.preferredProvider, false);
 	if (preferred) return preferred;
-	const poolEntry = params.policy.models[0];
+	const poolEntry = entries[0];
 	return poolEntry ? { model: poolEntry.model, poolEntry } : undefined;
 }
 
@@ -409,10 +405,8 @@ function isModelReferenceKnownUnavailable(model: string): boolean {
 }
 
 /**
- * First pool entry (in pool order) able to reach `provider`, resolved to that
- * provider's concrete member so aggregations do not route elsewhere at creation.
+ * First pool entry (in pool order) able to reach `provider`.
  * `auto:<model>` entries stay `auto:` so runtime failover remains enabled.
- * Expansion is settings-only and never advances aggregation round-robin.
  */
 function selectPoolEntryForProvider(
 	entries: SubagentModelUse[],
@@ -428,7 +422,8 @@ function selectPoolEntryForProvider(
 		);
 		if (model) {
 			return {
-				model: isAutoModelValue(poolEntry.model) ? poolEntry.model : model,
+				model:
+					parseRuntimeModelSelection(poolEntry.model)?.kind === "auto" ? poolEntry.model : model,
 				poolEntry,
 			};
 		}
@@ -437,7 +432,8 @@ function selectPoolEntryForProvider(
 }
 
 export function formatSubagentModelUse(entry: SubagentModelUse): string {
-	const models = expandAllowedPoolForDisplay([entry.model]).join(", ") || entry.model;
+	const models = expandAllowedPoolForDisplay([entry.model]).join(", ");
+	if (!models) return "";
 	const effort = entry.reasoningEffort ? ` [fixed reasoning_effort=${entry.reasoningEffort}]` : "";
 	return `${models}${effort}${entry.purpose ? ` — ${entry.purpose}` : ""}`;
 }

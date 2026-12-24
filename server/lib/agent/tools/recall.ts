@@ -3,7 +3,34 @@ import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
 import type { RecallMessageResult } from "../../../services/search/types";
 import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
-import { type RecallArguments, recallParameters } from "./recall-schema";
+import { readDialogue } from "./recall-dialogue";
+import {
+	type RecallArguments,
+	recallCall,
+	recallExample,
+	recallHelp,
+	recallInputSchema,
+	recallToolParameters,
+} from "./recall-schema";
+
+function recipe(args: Record<string, unknown>) {
+	return JSON.stringify(recallCall(args));
+}
+function invalidRecall(error: import("zod/v4").ZodError, input?: unknown) {
+	const issue = error.issues[0];
+	if (issue?.code === "custom") return `Recall: ${issue.message}`;
+	const action =
+		input && typeof input === "object" && "action" in input ? input.action : "dialogue";
+	const example = recallExample(action);
+	if (!example)
+		return 'Recall: Use {"action":"help"} for examples or {"action":"help","query":"search"} for a specific action.';
+	const field = issue?.path.join(".") || "arguments";
+	const message =
+		issue?.code === "unrecognized_keys"
+			? "Unknown field."
+			: (issue?.message.slice(0, 160) ?? "Invalid value.");
+	return `Recall: ${field}: ${message} Example: ${JSON.stringify(example)}`;
+}
 
 function formatSender(sender?: {
 	kind: RecallSender["kind"];
@@ -20,42 +47,16 @@ function formatSender(sender?: {
 
 export const recallTool: ToolDefinition = {
 	name: "Recall",
-	description: `Find saved conversation evidence, then read the original source. Do not mistake a search snippet, a preview, an assistant paraphrase, or an automatic approval for the user's own words.
-
-Choose the smallest action (progressive retrieval: map -> filter -> read):
-- overview: inspect a conversation map first — message count, time span, participants (with real sender IDs), tool distribution (total/failed), key anchors (compacts, AskUserQuestion, commits), and spawned subagents.
-- list_conversations: find saved sessions by title, scope (all/project/subagents), and creation time (from/to or time_range). sort:recent_activity (default) orders by last activity, sort:created by creation. Set all_narrators:true for scope:all/project; scope:subagents lists this session's own subagents without the flag, under the same access checks. Copy nextCursor as conversation_cursor.
-- list_tool_calls: filter tool calls directly by tool_names, tool_statuses, path, query, or time without scanning message bodies. Returns toolUseId, summary, error, and inputChars/outputChars so you can jump straight to read_tool_call.
-- search: locate messages with plain keywords. Filter by sender_kinds (human/agent/system), sender_ids, roles, origins, or time before limit. Supports narrator_ids for targeted multi-conversation search and group_by:"conversation" to prevent one long session from monopolizing results. Tool block hits include toolUseId and toolName.
-- read_conversation: browse chronological previews without keywords. Supports sender_kinds, sender_ids, roles, origins, tool_names (implies include_tool_calls:true), and only_with_tools:true. Copy {seq,messageId} cursor with direction:older/newer.
-- read_message: read complete saved message body by message_id (or batch message_ids, up to 5 sharing the output budget). offset/max_chars use Unicode code points.
-- read_tool_call: inspect saved input/output by toolUseId (tool_call_id, or batch tool_call_ids up to 5). Resolves across fork lineage. Use part:input or part:output and continue with nextOffset.
-
-Recipes:
-Inspect current conversation map: {action:"overview"}.
-Find human requirements: {action:"search",query:"requirements",sender_kinds:["human"],sort:"oldest"}.
-Find failed Bash or file edits: {action:"list_tool_calls",tool_names:["Bash"],tool_statuses:["fail"]}.
-Find sessions in this project: {action:"list_conversations",all_narrators:true,scope:"project",time_range:"7d"}.
-Find this session's subagents: {action:"list_conversations",scope:"subagents"}.
-Batch read hits: {action:"read_message",message_ids:["<id1>","<id2>"]}.
-
-Scope: defaults to this conversation, including inherited fork history. Reading another conversation, a spawned subagent included, ALWAYS requires all_narrators:true and may need approval; only listing own subagents via scope:"subagents" omits the flag. Copy IDs and continuation parameters from results; do not invent them.`,
-	parameters: recallParameters,
+	description: `Use {} for recent messages, {query:"topic"} to search, or {message_id:"…"} for context. Add action:"read_message" for exact text. Examples: {action:"help"}.`,
+	parameters: recallToolParameters,
+	rawJsonSchema: recallInputSchema(),
+	formatValidationError: invalidRecall,
 	async execute(args, ctx): Promise<ToolResult> {
 		ctx.signal.throwIfAborted();
-		const parsed = recallParameters.safeParse(args);
-		if (!parsed.success) {
-			return {
-				isError: true,
-				output: `Invalid Recall arguments:\n${parsed.error.issues
-					.slice(0, 5)
-					.map((issue) => `- ${issue.path.join(".") || "arguments"}: ${issue.message}`)
-					.join(
-						"\n",
-					)}\nChoose overview, list_conversations, list_tool_calls, search, read_conversation, read_message, or read_tool_call; only supply fields for that action.`,
-			};
-		}
+		const parsed = recallToolParameters.safeParse(args);
+		if (!parsed.success) return { isError: true, output: invalidRecall(parsed.error, args) };
 		const input = parsed.data;
+		if (input.action === "help") return { output: recallHelp(input.query), title: "Recall: help" };
 		const foreignNarratorIds = (input.narrator_ids ?? []).filter((id) => id !== ctx.narratorId);
 		if (
 			((input.narrator_id && input.narrator_id !== ctx.narratorId) ||
@@ -159,6 +160,9 @@ function deniedRecall(reason: "identity" | "destination" | "source"): ToolResult
 function readHistory(input: RecallArguments, ctx: ToolContext, filter?: TimeFilter) {
 	const { narratorId, signal } = ctx;
 	switch (input.action) {
+		case "dialogue":
+			if (input.query) return handleSearch(input, narratorId, filter, signal);
+			return readDialogue(input, input.narrator_id ?? narratorId, filter, signal);
 		case "overview":
 			return handleOverview(input, narratorId, signal);
 		case "list_tool_calls":
@@ -227,7 +231,7 @@ async function handleOverview(
 		}
 	}
 	lines.push(
-		`\nDrill down: ${JSON.stringify({ action: "list_tool_calls", ...scope })} or ${JSON.stringify({ action: "read_conversation", ...scope, sender_kinds: ["human"] })}`,
+		`\nDrill down: ${recipe({ action: "list_tool_calls", ...scope })} or ${recipe({ action: "read_conversation", ...scope, sender_kinds: ["human"] })}`,
 	);
 	return {
 		output: lines.join("\n"),
@@ -284,7 +288,7 @@ async function handleListToolCalls(
 	}
 	if (result.hasMore && result.nextCursor) {
 		lines.push(
-			`\nOlder page: ${JSON.stringify({
+			`\nOlder page: ${recipe({
 				action: "list_tool_calls",
 				...scope,
 				...(input.tool_names ? { tool_names: input.tool_names } : {}),
@@ -387,8 +391,7 @@ async function handleListConversations(
 			return `- ${timeText}  narrator=${row.narratorId}  msgs=${row.messageCount}  status=${row.status}${row.subagentType ? `  subagent=${row.subagentType}` : ""}  ${JSON.stringify(row.title)}`;
 		}),
 	];
-	if (nextCursor)
-		lines.push(`Older page: ${JSON.stringify({ ...args, conversation_cursor: nextCursor })}`);
+	if (nextCursor) lines.push(`Older page: ${recipe({ ...args, conversation_cursor: nextCursor })}`);
 	if (results[0])
 		lines.push(
 			`Read history: ${JSON.stringify({ action: "read_conversation", ...continuationScope(results[0].narratorId, ctx.narratorId) })}`,
@@ -593,7 +596,8 @@ async function handleSearch(
 			(Array.isArray(input.query) ? input.query : [input.query ?? ""]).map((query) => query.trim()),
 		),
 	];
-	const limit = input.limit ?? RECALL_LIMITS.defaultResults;
+	const dialogue = input.action === "dialogue";
+	const limit = input.limit ?? (dialogue ? 3 : RECALL_LIMITS.defaultResults);
 	const targetNarratorIds: (string | null)[] = input.narrator_ids?.length
 		? [...new Set(input.narrator_ids)]
 		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
@@ -608,8 +612,7 @@ async function handleSearch(
 		if (!text)
 			return {
 				isError: true,
-				output:
-					"A search query has no keywords after sanitization. Use plain keywords; to browse without keywords, use read_conversation.",
+				output: `Enter keywords or use {} for recent messages.`,
 			};
 		for (const target of targetNarratorIds) {
 			signal.throwIfAborted();
@@ -623,6 +626,7 @@ async function handleSearch(
 				text,
 				strategy: globalStrategy(text),
 				limit: target === null ? fetchLimit : limit + 1,
+				...(dialogue ? { dialogue: true } : {}),
 				narratorId: target,
 				roles: input.roles,
 				origins: input.origins,
@@ -688,6 +692,15 @@ async function handleSearch(
 			? groupResultsByConversation(candidates, limit)
 			: { results: candidates.slice(0, limit), groupedTruncated: candidates.length > limit };
 	const hasMore = groupedTruncated || lists.some((entry) => entry.rows.length > limit);
+	const scanTruncated = lists.some((entry) => entry.rows.scanTruncated);
+	const unranked = lists.some((entry) => entry.rows.unranked);
+	if (dialogue)
+		return readDialogue(input, input.narrator_id ?? currentNarratorId, timeFilter, signal, {
+			results,
+			hasMore,
+			scanTruncated,
+			unranked,
+		});
 	const filters = {
 		roles: input.roles,
 		origins: input.origins,
@@ -733,8 +746,6 @@ async function handleSearch(
 		lines.push(
 			"More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.",
 		);
-	const scanTruncated = lists.some((entry) => entry.rows.scanTruncated);
-	const unranked = lists.some((entry) => entry.rows.unranked);
 	if (scanTruncated)
 		lines.push(
 			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.`,
@@ -853,11 +864,11 @@ async function handleReadConversation(
 	const pagination = snapshot.pagination;
 	if (pagination.hasOlder && pagination.olderCursor !== null)
 		lines.push(
-			`\nOlder page: ${JSON.stringify({ action: "read_conversation", ...scope, ...filterArguments, direction: "older", cursor: pagination.olderCursor, limit: input.limit ?? RECALL_LIMITS.defaultResults })}`,
+			`\nOlder page: ${recipe({ action: "read_conversation", ...scope, ...filterArguments, direction: "older", cursor: pagination.olderCursor, limit: input.limit ?? RECALL_LIMITS.defaultResults })}`,
 		);
 	if (pagination.hasNewer && pagination.newerCursor !== null)
 		lines.push(
-			`\nNewer page: ${JSON.stringify({ action: "read_conversation", ...scope, ...filterArguments, direction: "newer", cursor: pagination.newerCursor, limit: input.limit ?? RECALL_LIMITS.defaultResults })}`,
+			`\nNewer page: ${recipe({ action: "read_conversation", ...scope, ...filterArguments, direction: "newer", cursor: pagination.newerCursor, limit: input.limit ?? RECALL_LIMITS.defaultResults })}`,
 		);
 	if (messages[0])
 		lines.push(
@@ -969,7 +980,7 @@ async function handleReadToolCall(
 		if (continuations.has(key)) return;
 		continuations.add(key);
 		next.push(
-			`${label}: ${JSON.stringify({ action: "read_tool_call", ...continuationScope(targetNarratorId ?? metadata?.narratorId ?? currentNarratorId, currentNarratorId), tool_call_id: input.tool_call_id, part, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
+			`${label}: ${recipe({ action: "read_tool_call", ...continuationScope(targetNarratorId ?? metadata?.narratorId ?? currentNarratorId, currentNarratorId), tool_call_id: input.tool_call_id, part, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
 		);
 	};
 	addContinuation("Continue input", "input", metadata?.pages?.input);
@@ -1049,7 +1060,7 @@ async function handleReadMessage(
 			}
 			if (page.hasMore && page.nextOffset !== null) {
 				itemLines.push(
-					`Continue: ${JSON.stringify({ action: "read_message", ...continuationScope(narratorId, currentNarratorId), message_id: page.messageId, offset: page.nextOffset, max_chars: perItemMaxChars })}`,
+					`Continue: ${recipe({ action: "read_message", ...continuationScope(narratorId, currentNarratorId), message_id: page.messageId, offset: page.nextOffset, max_chars: perItemMaxChars })}`,
 				);
 			}
 			sections.push(itemLines.join("\n"));
@@ -1099,7 +1110,7 @@ async function handleReadMessage(
 		);
 	if (page.hasMore && page.nextOffset !== null)
 		lines.push(
-			`\nContinue this message: ${JSON.stringify({ action: "read_message", ...continuationScope(narratorId, currentNarratorId), message_id: page.messageId, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
+			`\nContinue this message: ${recipe({ action: "read_message", ...continuationScope(narratorId, currentNarratorId), message_id: page.messageId, offset: page.nextOffset, max_chars: input.max_chars ?? RECALL_LIMITS.defaultPageChars })}`,
 		);
 	// origin_label is display-only provenance; never forward it to model text or metadata.
 	const { originLabel: _displayOnlyLabel, ...messagePage } = page as typeof page & {

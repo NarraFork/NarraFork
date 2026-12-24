@@ -3,7 +3,10 @@ import { RenderLodCtx } from "@frontend/components/narrator/lod/RenderLodCtx";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
 import { mantineTheme } from "@frontend/lib/mantine-theme";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
-import { MantineProvider, v8CssVariablesResolver } from "@mantine/core";
+import en from "@frontend/locales/en/narrator.json";
+import zh from "@frontend/locales/zh-CN/narrator.json";
+import { MantineProvider } from "@mantine/core";
+import { GEN_UI_KIT_CARD_HEIGHT } from "@shared/gen-ui-files";
 import type { GenUiKitNotice } from "@shared/gen-ui-kit";
 import { createInstance } from "i18next";
 import { useState } from "react";
@@ -20,8 +23,10 @@ await i18n.init({
 	// As in the app: React escapes on render, so interpolated values are passed through.
 	interpolation: { escapeValue: false },
 	resources: {
+		"zh-CN": { narrator: zh },
 		en: {
 			narrator: {
+				retry: en.retry,
 				genUi: {
 					title: "UI",
 					loading: "Loading runtime",
@@ -31,6 +36,9 @@ await i18n.init({
 					streaming: "Generating {{title}}",
 					expand: "Expand",
 					sendFailed: "Send failed",
+					sendTooLong: "Message exceeds 2000 characters",
+					sendUnavailable: "Message unavailable",
+					promptTarget: "Destination conversation:",
 					formFailed: "Could not submit",
 					formEnded: "This form has closed",
 					linkConfirm: "Open {{url}}?",
@@ -48,16 +56,7 @@ await i18n.init({
 						withdrawn: "Withdrawn",
 						invalid: "Invalid answer",
 					},
-					kit: {
-						title: "Component kit",
-						buildPrompt: "Build a component kit?",
-						updatePrompt: "Update the component kit?",
-						confirm: "Confirm",
-						dismiss: "Not now",
-						approved: "Confirmed",
-						failed: "Request failed",
-						state: { builtin: "Built-in", unbuilt: "Unbuilt", stale: "Stale", ready: "Ready" },
-					},
+					kit: en.genUi.kit,
 				},
 			},
 		},
@@ -69,7 +68,10 @@ const descriptor = parsePanelWindowDescriptor(new URL(location.href).searchParam
 
 /** The props a `render` tool row passes down, driven by the test like a stream would. */
 function Fixture() {
-	const [inline, setInline] = useState({ source: "", live: true });
+	const [inline, setInline] = useState<{ source: string; live: boolean; canvasId?: string }>({
+		source: "",
+		live: true,
+	});
 	const [kit, setKit] = useState<GenUiKitNotice | undefined>(undefined);
 	const [form, setForm] = useState<string | undefined>(undefined);
 	const [request, setRequest] = useState<string | undefined>(undefined);
@@ -78,8 +80,10 @@ function Fixture() {
 	const [narrator, setNarrator] = useState("n1");
 	Object.assign(window, {
 		inlineFixture: {
-			stream: (source: string, live: boolean) => setInline({ source, live }),
+			stream: (source: string, live: boolean, canvasId?: string) =>
+				setInline({ source, live, canvasId }),
 			kit: setKit,
+			language: (lng: string) => void i18n.changeLanguage(lng),
 			form: setForm,
 			request: setRequest,
 			invalidate: () => narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
@@ -94,11 +98,7 @@ function Fixture() {
 	});
 	return (
 		<I18nextProvider i18n={i18n}>
-			<MantineProvider
-				theme={mantineTheme}
-				cssVariablesResolver={v8CssVariablesResolver}
-				forceColorScheme="light"
-			>
+			<MantineProvider theme={mantineTheme} forceColorScheme="light">
 				{descriptor?.panelType === "ui-preview" ? (
 					<div style={{ height: "100dvh" }}>
 						<PreviewWindow descriptor={descriptor} />
@@ -110,14 +110,25 @@ function Fixture() {
 								<div id="card" data-row={row} style={{ width: "100%" }}>
 									<GenUICard
 										narratorId={narrator}
+										canvasId={inline.canvasId}
 										toolCallId={row}
 										request={request ? { requestId: request, toolUseId: "use-1" } : undefined}
 										endedForm={ended ? { title: "Plans", toolUseId: "use-1" } : undefined}
 										file={null}
-										inline={{ ...inline, title: "Plans", formToolUseId: form, stateKey: "use-1" }}
+										// Legacy previews could carry the same notice as the actual build card.
 										kit={kit}
+										inline={{ ...inline, title: "Plans", formToolUseId: form, stateKey: "use-1" }}
 										height={400}
 									/>
+									{kit && (
+										<GenUICard
+											narratorId={narrator}
+											toolCallId="build"
+											file={null}
+											kit={kit}
+											height={GEN_UI_KIT_CARD_HEIGHT}
+										/>
+									)}
 								</div>
 							</PreviewHost>
 						</div>

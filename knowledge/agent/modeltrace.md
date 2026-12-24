@@ -16,6 +16,7 @@ keywords:
   - /modeltrace
   - --fork
   - --calibrate
+  - --single
   - modeltrace_result
   - lmfpd-sdk
   - 模型指纹
@@ -32,19 +33,19 @@ keywords:
   - /api/narrators/:id/modeltrace
   - adoptLegacyModelTraceNarrators
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 
 # 模型鉴别（ModelTrace）
 
-用来检查「这个提供商后面的模型是不是它声称的那个」：向上游发数数挑战，让本地检测器按输出的数字模式给候选模型打分。命令 `/modeltrace`（可带 `--fork`、`--calibrate`）触发，结果是一条仅供界面显示的 `modeltrace_result` 块，不进模型对话历史。
+用来检查「这个提供商后面的模型是不是它声称的那个」：向上游发数数挑战，让本地检测器按输出的数字模式给候选模型打分。命令 `/modeltrace`（默认三次，`-s` 仅一次，可加 `-f`）触发，结果是一条仅供界面显示的 `modeltrace_result` 块，不进模型对话历史。
 
 ## 关键规则
 - 入口：`POST /api/narrators/:id/modeltrace`（body 严格对象 `{ fork?, calibrate? }`，无 body 视为旧的单样本请求，返回 201 与诊断叙述者 id）；`POST /api/narrators/:id/modeltrace/retry` 在同一诊断会话里重跑一轮；`GET /api/narrators/modeltrace/lookup?model=` 查当前用户该模型已有的诊断叙述者（`routes/narrators.ts`，校验在 `validators/narrators.ts:modelTraceOptionsSchema`）。
-- 三种取样方式，每个分支一行：
-  - 默认：向由来源叙述者解析出的提供商/模型发 1 个挑战；历史、工具为空，每个样本用全新的传输会话键，不复用来源会话的缓存与亲和键。
-  - `--calibrate`：连续发 3 个挑战，结果带 `calibrationRequested`；挑战提示依次作为用户消息发布到诊断会话里。
-  - `--fork`：重放来源会话最近一次上游请求的冻结前缀（锚点存储在 `cached-prefix-fork.ts`，`modeltrace-request.ts` 只是旧名包装；按叙述者记住，最多 64 条、不含反思循环，上游会话重置时遗忘，见[缓存前缀分叉](cached-prefix-fork.md)），追加一条普通用户消息提出挑战；要求连接与凭证仍是原来的，否则报错让用户先发一条消息再试；分叉要求对来源叙述者同时有写和读权限（`requireReadWriteAccess`，ContextBrief 的 primary_cached 复用同一检查，见[上下文与压缩](../narrator/context.md)）；每个分叉新建独立的私有诊断叙述者，结果带每次请求的缓存读 token（`cacheReadTokens`，未报告为 null）。
+- 命令在客户端显式选择取样次数，保留无 body API 的旧行为。非 fork 请求的历史、工具为空，各样本使用独立的传输会话键。
+  - 默认（`-c` / `--calibrate`）：并行发 3 个挑战，共享一张进度卡。每个样本独立重试，计数和预览在新尝试开始时归零。服务端按 150 ms 合并推送 `sampleProgress`，`numberCount` 取本次尝试累计的数字个数，`text` 只保留末尾 120 字符。界面仅在 `progressOnly` 时为各样本展示两行（编号、计数和右端最新输出），最终排名不再显示进度，缓存全部未知时不显示缓存行。
+  - `-s` / `--single`：只发一次挑战，保留普通问答流。不能和 `-c` 同用；若结果有 `calibrationId`，可在诊断会话里调用 `POST /api/narrators/:id/modeltrace/calibrate` 复用有效样本，只补缺失的挑战。
+  - `-f` / `--fork`（可叠加任一取样次数）：重放来源会话最近一次上游请求的冻结前缀（锚点存储在 `cached-prefix-fork.ts`，`modeltrace-request.ts` 只是旧名包装；按叙述者记住，最多 64 条、不含反思循环，上游会话重置时遗忘，见[缓存前缀分叉](cached-prefix-fork.md)），追加一条普通用户消息提出挑战；要求连接与凭证仍是原来的，否则报错让用户先发一条消息再试；分叉要求对来源叙述者同时有写和读权限（`requireReadWriteAccess`，ContextBrief 的 primary_cached 复用同一检查，见[上下文与压缩](../narrator/context.md)）；每个分叉新建独立的私有诊断叙述者，结果带每次请求的缓存读 token（`cacheReadTokens`，未报告为 null）。
   - 重试与校准会保存包含适配器的请求计划。热重载时丢弃旧协议的轮次，避免旧适配器忽略追加消息；旧轮次需从源会话重新发起。
 - 挑战与采样：`lmfpd-sdk` 的 `generateChallenges` 出题，提示要求不用工具、直接生成数字；回答最长 10,000 字符、期望个数在 292–332；流式接收时按 `\d+` 数字段计数（`protocol.ts:createNumberCounter`，跨分片的半个数字只算一次），超过 `MODELTRACE_MAX_NUMBERS`（1000 个）立即中止该样本并判失败、不重试（防降智路由的模型一直数下去）；样本发出期间任何工具调用、`invalidState`、静默断开、输出被截断或停止原因不是正常结束，都按失败处理，每个样本（成功或失败，失败的可能带可计费用量）都经 `finishApiRequest` 记一条 `api_requests`（`kind: "modeltrace"`），记账失败只告警；单次尝试 240 秒、整轮 17 分钟超时（`modeltrace-service.ts`）。
 - 评分在本地：`lib/modeltrace/` 的检测器和词库（`shared_detector.bin`、`unified_bank.json`）随构建内嵌，不联网、无缓存；每次分析起一个一次性工作线程、不排队（`maxQueued: 0`）、超时 5 秒；工作线程被禁用（`NARRAFORK_DISABLE_MODELTRACE_WORKER=1`）、起不来或失败时结果为 `unscorable`（「本地检测暂不可用」），不在主线程重算。取消返回「检测已取消」。结果块 `decision` 取值：`scored`（概率为 null）、`partial`（单样本，概率是未校准的相对权重，温度 1 的 softmax）、`unscorable`、`not_model`；最多 5 行，每行 model/displayName ≤256 字符。

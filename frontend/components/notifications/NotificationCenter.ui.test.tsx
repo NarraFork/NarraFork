@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { HumanAttentionPage } from "@shared/human-attention";
@@ -17,6 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import type { KnowledgeSubmissionListItem, KnowledgeSubmissionOutcome } from "../../lib/api";
 import { api } from "../../lib/api";
+import { confirmAuthUser, setToken } from "../../lib/api/client";
 import { narratorWSManager } from "../../lib/narrator-ws-manager";
 import knowledgeEn from "../../locales/en/knowledge.json";
 import narratorEn from "../../locales/en/narrator.json";
@@ -193,17 +194,17 @@ let submissionPayload: KnowledgeSubmissionListItem[] = [];
 
 type TestRouter = ReturnType<typeof testRouter>;
 
-function testRouter() {
+function testRouter(path: string) {
 	const rootRoute = createRootRoute({ component: () => null as never });
 	return createRouter({
 		routeTree: rootRoute,
-		history: createMemoryHistory({ initialEntries: ["/"] }),
+		history: createMemoryHistory({ initialEntries: [path] }),
 	});
 }
 
-async function renderWithProviders(ui: ReactNode) {
+async function renderWithProviders(ui: ReactNode, path = "/") {
 	if (!root || !queryClient) throw new Error("harness missing");
-	const router: TestRouter = testRouter();
+	const router: TestRouter = testRouter(path);
 	const originalNavigate = router.navigate.bind(router);
 	router.navigate = (async (opts: never) => {
 		navigations.push(opts);
@@ -225,6 +226,7 @@ async function renderWithProviders(ui: ReactNode) {
 
 beforeEach(async () => {
 	restoreDom = installDom();
+	confirmAuthUser(setToken("fixture"), "owner");
 	navigations = [];
 	listPayload = { items: [], nextCursor: null, asOf: 1234 };
 	unreadPayload = {
@@ -334,6 +336,21 @@ async function clickText(text: string) {
 }
 
 describe("new center integration", () => {
+	test("the direct task shortcut always opens Tasks in the same drawer, even with no pending items", async () => {
+		const openTasks: { current: (() => void) | null } = { current: null };
+		const onOpen = mock(() => {});
+		await renderWithProviders(<NotificationBell openTasks={openTasks} onOpen={onOpen} />);
+		await act(async () => openTasks.current?.());
+		await waitForDom(() => !!document.querySelector("[data-task-search]"), "task toolbar");
+		expect(document.querySelector('input[type="search"], [data-task-filters]')).toBeNull();
+		await clickElement("[data-task-search]");
+		expect(document.querySelector('input[type="search"]')).not.toBeNull();
+		expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+		expect(textOf('[role="tab"][aria-selected="true"]')).toBe(navEn.notificationTabAttention);
+		expect(onOpen).toHaveBeenCalledTimes(1);
+		await clickText(navEn.notificationTabActivity);
+		expect(document.querySelector('[data-testid="notification-mark-all-read"]')).not.toBeNull();
+	});
 	test("pending authority wins over unread history, reuses rows and closes on actual owner navigation", async () => {
 		attentionPayload = {
 			items: [pendingItem("question", true), pendingItem("permission")],
@@ -354,7 +371,6 @@ describe("new center integration", () => {
 		// The Drawer can render before its nested lazy inbox has committed.
 		await waitForDom(() => !!document.querySelector("[data-attention-project]"), "pending project");
 		expect(document.querySelectorAll("[data-attention-project]")).toHaveLength(1);
-		await clickText(navEn.attention.details);
 		expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 		expect(
 			[...document.querySelectorAll("[data-attention-id]")].map((row) =>
@@ -364,8 +380,12 @@ describe("new center integration", () => {
 		expect(document.querySelector('[data-testid="notification-mark-all-read"]')).toBeNull();
 		expect(document.body.textContent).toContain(narratorEn.humanAttentionReadOnly);
 		const owner = document.querySelector(
-			'[data-attention-id="question"] button:last-child',
+			'[data-attention-id="question"] [data-task-session]',
 		) as HTMLElement;
+		expect(owner.getAttribute("aria-label")).toContain(narratorEn.humanAttentionReadOnly);
+		expect(
+			document.querySelector('[data-attention-jump="permission"]')?.getAttribute("aria-label"),
+		).toContain("Review permission");
 		await act(async () => owner.click());
 		await settle();
 		expect(JSON.stringify(navigations)).toContain("owner-question");
@@ -375,7 +395,7 @@ describe("new center integration", () => {
 	test("groups deduplicated project items across empty ACL pages and requires another batch after four", async () => {
 		const project = { projectId: "project", projectName: "Atlas" };
 		const first = { ...pendingItem("one"), ...project };
-		const second = { ...pendingItem("two", true), ...project };
+		const second = { ...pendingItem("two", true), ...project, canAct: true };
 		const seen: (string | undefined)[] = [];
 		api.getHumanAttention = async ({ cursor } = {}) => {
 			seen.push(cursor);
@@ -398,6 +418,7 @@ describe("new center integration", () => {
 			"project lower bound",
 		);
 		expect(seen).not.toContain("p5");
+		await clickElement("[data-task-filter-toggle]");
 		await clickText(navEn.attention.questions);
 		expect(document.querySelector('[data-attention-project="project"]')?.textContent).toContain(
 			second.summary,
@@ -471,7 +492,7 @@ describe("new center integration", () => {
 			navEn.notificationMarkReadFailed,
 		);
 		await clickText(navEn.notificationTabAttention);
-		expect(textOf("[data-attention-start]")).toContain("Review still-pending");
+		expect(textOf("[data-task-session]")).toContain("Review still-pending");
 		expect(document.querySelector('[data-testid="notification-mark-all-read"]')).toBeNull();
 	});
 
@@ -782,6 +803,32 @@ describe("NotificationCenterDrawer", () => {
 		expect(container?.querySelector('[data-testid="notification-filter-control"]')).not.toBeNull();
 		expect(textOf('[data-testid="notification-mark-all-read"]')).toContain("Mark activity as read");
 		expect(container?.innerHTML ?? "").not.toMatch(/Approve|Deny/i);
+	});
+
+	test("a notification for the open room marks it read and closes without navigating", async () => {
+		const marked: string[] = [];
+		api.markNotificationsRead = async (body) => {
+			if (body.scope === "items") marked.push(...body.ids);
+			return { updated: marked.length };
+		};
+		listPayload = { items: [sampleItem()], nextCursor: null, asOf: 1234 };
+		let closed = false;
+		await renderWithProviders(
+			<NotificationCenterDrawer
+				opened
+				onClose={() => {
+					closed = true;
+				}}
+			/>,
+			"/messages?room=room-42",
+		);
+		await act(async () =>
+			container?.querySelector<HTMLElement>('[data-testid="notification-list-item"]')?.click(),
+		);
+		await settle();
+		expect(marked).toEqual(["n-chat"]);
+		expect(closed).toBe(true);
+		expect(navigations).toEqual([]);
 	});
 
 	test("gone rows gray and not navigable; chat rows navigate to /messages?room=", async () => {

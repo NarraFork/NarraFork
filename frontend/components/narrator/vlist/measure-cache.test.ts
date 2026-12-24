@@ -1267,6 +1267,36 @@ describe("extractDataRevision", () => {
 		);
 	});
 
+	it("invalidates question line breaks and action rows for standalone, grouped and drilled-in forms", async () => {
+		const { extractDataRevision } = await import("./measure-cache");
+		const variants = [
+			{},
+			{ questionReflect: true },
+			{ questionDefer: true },
+			{ questionPlaceholder: "Write a longer answer" },
+			{ hasCountdown: true },
+			{ questions: [{ header: "Pick", description: "Longer", options: [] }] },
+			{ questions: [{ header: "Pick", multiSelect: true, options: [] }] },
+			{ questions: [{ header: "Pick", options: [{ header: "A", description: "Preview" }] }] },
+		];
+		for (const wrap of [
+			(card: unknown) => card,
+			(card: unknown) => ({ toolCalls: [card] }),
+			(card: unknown) => ({ items: [{ key: "q", card }] }),
+		]) {
+			const keys = variants.map((overrides) =>
+				extractDataRevision(
+					wrap({
+						toolName: "AskUserQuestion",
+						permissionForm: {
+							prediction: { questions: [{ header: "Pick", options: [] }], ...overrides },
+						},
+					}),
+				),
+			);
+			expect(new Set(keys).size).toBe(variants.length);
+		}
+	});
 	it("tracks an ask replay gaining its answer", async () => {
 		const { extractDataRevision } = await import("./measure-cache");
 		// The card keeps its spec.key while the question is answered, so without a
@@ -1291,6 +1321,16 @@ describe("extractDataRevision", () => {
 			answer: "Answer: Alpha",
 		});
 		expect(extractDataRevision(unanswered)).not.toBe(extractDataRevision(answered));
+		// The background sizes the live form's frame, and can stream in after the questions.
+		const [section] = unanswered.detail.sections;
+		const withContext = {
+			...unanswered,
+			detail: {
+				kind: "sections",
+				sections: [{ ...section, body: { ...section.body, context: "Why it matters" } }],
+			},
+		};
+		expect(extractDataRevision(withContext)).not.toBe(extractDataRevision(unanswered));
 
 		// Option / question count and description text all move the revision.
 		const oneOption = askDetail({ header: "Pick", options: [{ header: "Alpha" }] });
@@ -1543,15 +1583,8 @@ describe("extractDataRevision", () => {
 			);
 		});
 
-		/**
-		 * A drilled-in SUBAGENT card carries the standalone card's whole live-patch
-		 * exposure INSIDE the fold: `patchSubagentActivity` grows its recent-calls block
-		 * and launch metadata arrives with the receipt, both without moving
-		 * spec.key, messageVersion or opts. Keyed by folding `subagentRevision` over the
-		 * row's card — without it the fold would serve the height it had when the child
-		 * had made no calls yet, and the rows would be clipped away (the exact failure
-		 * the standalone card's `|gn:` component exists to prevent).
-		 */
+		// A drilled card must repaint activity, session identity and disclosures even
+		// when the owning trace has the same key, message version and fold options.
 		const agentCard = (over: Record<string, unknown> = {}) => ({
 			agentType: "explore",
 			description: "trace the vlist path",
@@ -1571,6 +1604,20 @@ describe("extractDataRevision", () => {
 			expect(after).toContain("gn:2");
 		});
 
+		it("re-keys both card forms for changed child identity or explicit detail choices", async () => {
+			const { extractDataRevision } = await import("./measure-cache");
+			const versions = [
+				{ sessionId: "a" },
+				{ sessionId: "b" },
+				{ sessionId: "a", isAgentUpdate: true },
+				{ sessionId: "a", resultOpen: true },
+				{ sessionId: "a", fileChangesExpanded: true },
+			].map(agentCard);
+			expect(new Set(versions.map((card) => extractDataRevision(card))).size).toBe(versions.length);
+			expect(new Set(versions.map((card) => extractDataRevision(traceWith(card)))).size).toBe(
+				versions.length,
+			);
+		});
 		it("a launch receipt re-keys a folded historical Agent card even at the same tool status", async () => {
 			const { extractDataRevision } = await import("./measure-cache");
 			expect(extractDataRevision(traceWith(agentCard({ launchStatus: "started" })))).not.toBe(

@@ -11,6 +11,7 @@ import {
 	TOOL_ROUTINE_MODES,
 	type ToolRoutineMode,
 } from "@shared/routine-modes";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useContentCapability } from "../../hooks/usePlatform";
@@ -91,6 +92,7 @@ export function ProjectRoutinesList({
 						// Tool routines: the three modes plus "follow global"; command and skill routines
 						// keep the original follow global / on / off.
 						const isTool = routine.type === "tool";
+						const name = isTool ? toolDisplayName(routine.name) : routine.name;
 						const modeOverride =
 							routine.modeOverride ??
 							(routine.override === "global"
@@ -113,7 +115,7 @@ export function ProjectRoutinesList({
 								<Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
 									<Group gap="xs" wrap="nowrap">
 										<Text size="sm" fw={500} truncate>
-											{routine.type === "command" ? `/${routine.name}` : routine.name}
+											{routine.type === "command" ? `/${name}` : name}
 										</Text>
 										<Badge size="xs" variant="light" color="gray" tt="none">
 											{ts(`routineType.${routine.type}`)}
@@ -138,7 +140,7 @@ export function ProjectRoutinesList({
 										allowDeselect={false}
 										value={modeOverride}
 										disabled={!editable}
-										aria-label={routine.name}
+										aria-label={name}
 										onChange={(value) => {
 											const next = normalizeToolRoutineModeOverride(value);
 											if (!editable || !next || next === modeOverride) return;
@@ -161,7 +163,7 @@ export function ProjectRoutinesList({
 										allowDeselect={false}
 										value={routine.override}
 										disabled={!editable}
-										aria-label={routine.name}
+										aria-label={name}
 										onChange={(value) => {
 											const action = value ? routineOverrideToAction(value) : null;
 											if (!editable || !action) return;

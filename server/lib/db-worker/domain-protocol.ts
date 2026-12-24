@@ -1,9 +1,11 @@
 import type { readPublicationTerminalResultTask } from "../../services/agent-runtime/publication-reader";
 import {
+	RECALL_DIRECTIONS,
 	RECALL_LIMITS,
 	RECALL_ORIGINS,
 	RECALL_ROLES,
 	RECALL_SENDER_KINDS,
+	RECALL_TOOL_PARTS,
 	RECALL_TOOL_STATUSES,
 } from "../recall-contract";
 import type { ComposerDocumentMetadata, ComposerDocumentParams } from "./composer-document-query";
@@ -236,6 +238,7 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 							"createdFrom",
 							"createdTo",
 							"includeToolCalls",
+							"dialogue",
 						].includes(key),
 				) ||
 				!boundedId(input.narratorId) ||
@@ -269,7 +272,7 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 				idList(input.toolNames, RECALL_LIMITS.maxToolNames) &&
 				(input.onlyWithTools === undefined || typeof input.onlyWithTools === "boolean") &&
 				(input.direction === undefined ||
-					["older", "newer", "around"].includes(String(input.direction))) &&
+					RECALL_DIRECTIONS.some((direction) => direction === input.direction)) &&
 				(input.cursor === undefined ||
 					(Number.isSafeInteger(input.cursor) && Number(input.cursor) >= 0) ||
 					(record(input.cursor) &&
@@ -280,6 +283,7 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 						Number(input.cursor.seq) >= 0 &&
 						boundedId(input.cursor.messageId))) &&
 				(input.includeToolCalls === undefined || typeof input.includeToolCalls === "boolean") &&
+				(input.dialogue === undefined || typeof input.dialogue === "boolean") &&
 				date(input.createdFrom) &&
 				date(input.createdTo) &&
 				!(
@@ -319,7 +323,7 @@ export const DOMAIN_READ_DEFINITIONS: { [K in DomainReadTaskKind]: DomainDefinit
 			Object.keys(input).length === 5 &&
 			boundedId(input.toolCallId) &&
 			nullableId(input.narratorId) &&
-			["both", "input", "output"].includes(String(input.part)) &&
+			RECALL_TOOL_PARTS.some((part) => part === input.part) &&
 			Number.isSafeInteger(input.offset) &&
 			Number(input.offset) >= 0 &&
 			Number.isInteger(input.maxChars) &&

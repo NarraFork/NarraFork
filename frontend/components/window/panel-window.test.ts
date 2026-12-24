@@ -57,8 +57,13 @@ describe("buildPanelWindowHref + parsePanelWindowDescriptor", () => {
 			token: "credential",
 		};
 		expect(roundtrip(target)).toEqual(identity);
+		const view = { conversationId: "requester", targetNarratorId: "agent" };
+		expect(roundtrip({ ...target, ...view })).toEqual({ ...identity, ...view });
+		for (const key of Object.keys(view)) {
+			expect(normalizePanelWindowDescriptor({ ...target, ...view, [key]: "../other" })).toBeNull();
+		}
 		expect(buildPanelWindowHref(target)).toBe(buildPanelWindowHref(identity));
-		expect(panelWindowTitle(identity)).toBe("GenUI");
+		expect(panelWindowTitle(identity)).toBe("Canvas");
 		for (const [field, limit] of Object.entries({
 			narratorId: 128,
 			toolUseId: 200,
@@ -91,6 +96,32 @@ describe("buildPanelWindowHref + parsePanelWindowDescriptor", () => {
 				expect(normalizePanelWindowDescriptor(bad)).toBeNull();
 				expect(parsePanelWindowDescriptor(JSON.stringify(bad))).toBeNull();
 			}
+		}
+	});
+
+	test("canvas windows accept a bare artifact with routing but never a partial source or question", () => {
+		const view = {
+			panelType: "ui-preview",
+			canvasId: "art",
+			conversationId: "chat",
+			targetNarratorId: "child",
+			requestId: "req",
+			assignmentVersion: 2,
+		} as const;
+		const target = { ...view, title: "private", draft: "secret" };
+		expect(roundtrip(target)).toEqual(view);
+		const full = { ...view, narratorId: "designer", toolUseId: "u", toolCallId: "c" };
+		expect(roundtrip(full)).toEqual(full);
+		for (const invalid of [
+			{ canvasId: "../art" },
+			{ narratorId: "n" },
+			{ toolUseId: "u" },
+			{ requestId: undefined },
+			{ assignmentVersion: undefined },
+			{ assignmentVersion: 0 },
+			{ assignmentVersion: 1.5 },
+		]) {
+			expect(normalizePanelWindowDescriptor({ ...view, ...invalid })).toBeNull();
 		}
 	});
 

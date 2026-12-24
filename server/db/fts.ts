@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { BLOCK_INDEX_TEXT_VERSION } from "@shared/narrator-blocks/plan";
 import { logger } from "../lib/logger";
 import { MAX_REPORT_DETAIL_CHARS, MAX_REPORT_FINDINGS } from "./integrity-protocol";
 
@@ -154,13 +155,38 @@ function createBlockIndex(sqlite: Database): boolean {
 		});
 		sqlite.run("CREATE VIRTUAL TABLE narrator_blocks_fts USING fts5(text, tokenize='trigram')");
 	}
+	markBlockIndexTextCurrent(sqlite);
 	return true;
+}
+
+/** `maintenance_jobs` rows of the pass that brings old entries to the current text rules. */
+export const BLOCK_INDEX_REWRITE_JOB = `block_index_rewrite_v${BLOCK_INDEX_TEXT_VERSION}`;
+export const BLOCK_INDEX_MERGE_JOB = `block_index_merge_v${BLOCK_INDEX_TEXT_VERSION}`;
+
+/**
+ * The block index is empty (just created, or cleared for the reindex job to refill): every
+ * entry it gets is written with the current text rules, so the rewrite pass for this version
+ * has nothing to do (`block-index-rewrite.ts`).
+ */
+function markBlockIndexTextCurrent(sqlite: Database): void {
+	const jobs = sqlite
+		.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_jobs'")
+		.get();
+	if (!jobs) return;
+	const now = new Date().toISOString();
+	for (const job of [BLOCK_INDEX_REWRITE_JOB, BLOCK_INDEX_MERGE_JOB])
+		sqlite
+			.prepare(
+				`INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, 0, 1, ?)
+				 ON CONFLICT(job) DO UPDATE SET complete = 1, updated_at = excluded.updated_at`,
+			)
+			.run(job, now);
 }
 
 /** Connections known to carry the block index; the helpers below are no-ops elsewhere. */
 const blockIndexPresent = new WeakMap<Database, boolean>();
 
-function hasBlockIndex(sqlite: Database): boolean {
+export function hasBlockIndex(sqlite: Database): boolean {
 	let present = blockIndexPresent.get(sqlite);
 	if (present === undefined) {
 		present = !!sqlite
@@ -290,6 +316,7 @@ function repairBlockIndex(sqlite: Database, corrupt: boolean): boolean {
 		.get();
 	if (!deleteTrigger) {
 		sqlite.run("DELETE FROM narrator_blocks_fts");
+		markBlockIndexTextCurrent(sqlite);
 		logger.info("Block FTS index cleared before restoring its missing delete trigger");
 		return true;
 	}

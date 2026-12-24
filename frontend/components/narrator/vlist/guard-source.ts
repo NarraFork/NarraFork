@@ -60,6 +60,7 @@ const VLIST_DIR = import.meta.dir;
 export const SHELL_MODULES = [
 	"PretextExactMessageList.tsx",
 	"ExactRow.tsx",
+	"usePermissionPredictions.ts",
 	"useVListWindowRows.tsx",
 	"vlist-exact-document.ts",
 	"vlist-exact-layout.ts",

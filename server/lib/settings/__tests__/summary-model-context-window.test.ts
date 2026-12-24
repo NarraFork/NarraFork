@@ -11,7 +11,6 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { replaceModelOverridesForTests } from "../../model-catalog";
-import type { ModelAggregation } from "../../settings/types";
 import {
 	DEFAULT_CONTEXT_WINDOW,
 	getModelContextWindow,
@@ -43,14 +42,12 @@ describe("getSummaryModelContextWindow", () => {
 	let original: {
 		defaultModel: string;
 		summaryModel: string;
-		modelAggregations: ModelAggregation[] | undefined;
 	};
 
 	beforeEach(() => {
 		original = {
 			defaultModel: settings.agent.defaultModel,
 			summaryModel: settings.agent.summaryModel,
-			modelAggregations: settings.agent.modelAggregations,
 		};
 		settings.agent.defaultModel = DEFAULT_MODEL;
 	});
@@ -58,7 +55,6 @@ describe("getSummaryModelContextWindow", () => {
 	afterEach(() => {
 		settings.agent.defaultModel = original.defaultModel;
 		settings.agent.summaryModel = original.summaryModel;
-		settings.agent.modelAggregations = original.modelAggregations;
 	});
 
 	test("an empty summary model follows the default model instead of throwing", () => {
@@ -84,11 +80,14 @@ describe("getSummaryModelContextWindow", () => {
 		expect(getSummaryModelContextWindow(SUMMARY_MODEL)).toBe(windowOf(SUMMARY_MODEL));
 	});
 
-	test("an empty aggregation falls back to the default model", () => {
-		settings.agent.modelAggregations = [
-			{ id: "emptyagg", name: "Empty", models: [], routingMode: "priority" },
-		];
-		settings.agent.summaryModel = "__agg__:emptyagg";
+	test("a retired or unavailable selection never borrows the default model's window", () => {
+		for (const ref of ["__agg__:old", "__unavailable__:old"]) {
+			settings.agent.summaryModel = ref;
+			expect(getSummaryModelContextWindowDetail()).toEqual({
+				contextWindow: DEFAULT_CONTEXT_WINDOW,
+				source: "fallback",
+			});
+		}
 	});
 
 	test("with no model configured anywhere it degrades to the tier default, never throws", () => {

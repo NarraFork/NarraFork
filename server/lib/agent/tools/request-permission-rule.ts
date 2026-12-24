@@ -90,8 +90,8 @@ export const requestPermissionRuleTool: ToolDefinition = {
 		"Request one new enabled narrator-only directory/command allow/deny rule with a required reason. " +
 		"This cannot update/delete rules, select all devices, or change another narrator. Omitted device is frozen to this call's current device. " +
 		"Rules never override inherited deny rules, protected paths, catastrophic commands, review or OAuth ceilings. " +
-		"Human approval is required unless a human administrator has enabled permissionRuleAutoApprove in bypassPermissions, " +
-		"which still requires strict dedicated reflection. This is an application guard, not an OS sandbox.",
+		"In bypassPermissions with danger reflection on, or with permissionRuleAutoApprove enabled by a human administrator, " +
+		"a strict dedicated reflection decides without waiting for a human; otherwise a human must approve. This is an application guard, not an OS sandbox.",
 	parameters: requestPermissionRuleSchema,
 	rawJsonSchema: REQUEST_PERMISSION_RULE_JSON_SCHEMA,
 	async execute(args, ctx) {

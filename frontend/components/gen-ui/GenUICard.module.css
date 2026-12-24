@@ -1,0 +1,15 @@
+.card {
+	overflow: hidden;
+}
+
+.title {
+	min-width: 0;
+	font-weight: var(--mantine-font-weight-bold);
+	color: var(--mantine-color-bright);
+}
+
+.error {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

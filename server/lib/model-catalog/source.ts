@@ -4,8 +4,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { type RawCatalog, rawCatalogFromModelFiles } from "@shared/model-catalog/card";
-import bundledCatalogJSON from "@shared/model-catalog/dist/catalog.json";
 import { validateRawCatalog } from "@shared/model-catalog/src/validation";
+import { sanitizeCatalogErrorText } from "./error-text";
 import { legacyCatalogToRaw } from "./legacy-v1";
 
 // Commit details include file patches; branch metadata keeps checks independent of diff size.
@@ -45,17 +45,26 @@ export function decodeCatalog(value: unknown): RawCatalog {
 }
 
 let bundledDecoded: RawCatalog | undefined;
-/**
- * The catalog shipped in the binary, decoded once per process.
- *
- * Both the model catalog and the legacy built-in card table derive from this same document, and
- * each used to decode and fully validate it at import time (~35-45 ms apiece) in every process,
- * including every isolated test file. Only the bundled module object is memoised: catalogs read
- * from disk or the network keep going through `decodeCatalog` and are validated every time.
- * Callers must treat the result as read-only, as they already treat any decoded document.
- */
+export let bundledCatalogError: string | undefined;
+/** Optional seed, decoded once per process. Keep a literal require for Bun's binary
+ * bundler, but load inside the guard: a missing or malformed JSON module in a source
+ * install must not prevent opening the local library, in the server or options Worker. */
 export function decodeBundledCatalog(): RawCatalog {
-	bundledDecoded ??= decodeCatalog(bundledCatalogJSON);
+	if (bundledDecoded) return bundledDecoded;
+	try {
+		bundledDecoded = decodeCatalog(require("@shared/model-catalog/dist/catalog.json"));
+	} catch (error) {
+		const reason = sanitizeCatalogErrorText(error).split("\n", 1)[0];
+		bundledCatalogError = `Built-in model catalog unavailable; check for updates or repair the installation: ${reason}`;
+		bundledDecoded = {
+			schemaVersion: 2,
+			catalogVersion: "v2:unavailable",
+			sourceVersion: "unavailable",
+			publishedAt: "",
+			models: [],
+			variants: [],
+		};
+	}
 	return bundledDecoded;
 }
 

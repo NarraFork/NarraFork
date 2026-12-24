@@ -1,5 +1,9 @@
 import { type AppearanceValues, isAccountAppearanceValues } from "@shared/appearance-preferences";
 import { PASTE_ATTACHMENT_CHARS_MAX, PASTE_ATTACHMENT_CHARS_MIN } from "@shared/composer-paste";
+import {
+	MAIN_THREAD_STALL_THRESHOLD_MAX_MS,
+	MAIN_THREAD_STALL_THRESHOLD_MIN_MS,
+} from "@shared/main-thread-diagnostics";
 import { PERSISTED_NARRATOR_TOOLBAR_IDS } from "@shared/narrator-toolbar";
 import { PERSISTED_NAV_IDS } from "@shared/nav-layout";
 import { LEGACY_LINE_HEIGHT_RANGE, TYPOGRAPHY_RANGE } from "@shared/pretext-layout/typography";
@@ -35,6 +39,24 @@ export const diskSafetySettingsSchema = z
 		probeTimeoutMs: z.number().int().min(50).max(2000),
 	})
 	.partial();
+
+/** Settings > Server: the main-thread profiler, off unless switched on. */
+export const diagnosticsSettingsSchema = z
+	.object({
+		mainThreadProfiler: z
+			.object({
+				enabled: z.boolean(),
+				stallThresholdMs: z
+					.number()
+					.int()
+					.min(MAIN_THREAD_STALL_THRESHOLD_MIN_MS)
+					.max(MAIN_THREAD_STALL_THRESHOLD_MAX_MS),
+			})
+			.partial()
+			.strict(),
+	})
+	.partial()
+	.strict();
 
 export const defaultNarratorVisibilitySchema = z.enum(["auto", "private", "public"]);
 export const defaultNarratorWriteAudienceSchema = z.enum(["auto", "owner", "project", "public"]);

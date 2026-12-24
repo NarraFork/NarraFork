@@ -1,4 +1,5 @@
 import { pickLocalizedValue } from "@shared/i18n-locales";
+import { toolCommandId } from "@shared/tool-display-name";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { CommandItem } from "../components/narrator/composer/CommandPopover";
@@ -88,8 +89,8 @@ function useSlashMenuItems({
 					name: "modeltrace",
 					prompt: "",
 					description: localize(
-						"Sample the model fingerprint. --fork reuses the conversation prefix; --calibrate takes three samples.",
-						"采样模型指纹。--fork 复用当前会话前缀；--calibrate 采样三次。",
+						"Sample the model fingerprint three times by default. -s/--single takes one sample; -f/--fork reuses the conversation prefix.",
+						"默认采样三次模型指纹。-s/--single 只采样一次；-f/--fork 复用当前会话前缀。",
 					),
 					source: "builtin",
 					type: "command" as const,
@@ -186,7 +187,7 @@ function useSlashMenuItems({
 					descriptionEn: string;
 					descriptionZh: string;
 				}>;
-				const toolNames = typedToolItems.map((t) => t.id).join(", ");
+				const toolNames = typedToolItems.map((t) => toolCommandId(t.id)).join(", ");
 				items.push(
 					{
 						name: "load",
@@ -213,14 +214,14 @@ function useSlashMenuItems({
 				for (const t of typedToolItems) {
 					items.push(
 						{
-							name: `load ${t.id}`,
+							name: `load ${toolCommandId(t.id)}`,
 							prompt: "",
 							description: localize(t.descriptionEn, t.descriptionZh),
 							source: "builtin",
 							type: "tool" as const,
 						},
 						{
-							name: `unload ${t.id}`,
+							name: `unload ${toolCommandId(t.id)}`,
 							prompt: "",
 							description: localize(t.descriptionEn, t.descriptionZh),
 							source: "builtin",

@@ -379,3 +379,78 @@ test("a run end writes what a request left held, once", async () => {
 	await service.flushUsage("n");
 	expect(storedUsage()).toBeNull();
 });
+
+/** A file database (so reads can go to a worker) with this file's schema and history. */
+async function withFileDatabase(
+	run: (file: Database, mainSql: () => string[]) => Promise<void>,
+): Promise<void> {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const dir = mkdtempSync(join(tmpdir(), "context-composition-worker-"));
+	const memory = database;
+	try {
+		database = new Database(join(dir, "db.sqlite"));
+		database.run("PRAGMA journal_mode=WAL");
+		for (const { sql } of memory
+			.query("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+			.all() as { sql: string }[])
+			database.run(sql);
+		database.run("INSERT INTO narrators(id) VALUES ('n')");
+		for (let i = 0; i < 100; i++) message(`m${i}`, i, [{ category: "user", chars: 2 }]);
+		const file = database;
+		const query = mock(file.query.bind(file));
+		const prepare = mock(file.prepare.bind(file));
+		file.query = query as typeof file.query;
+		file.prepare = prepare as typeof file.prepare;
+		await run(file, () =>
+			[...query.mock.calls, ...prepare.mock.calls]
+				.map(([sql]) => String(sql))
+				.filter((sql) => /narrator_message_refs|FROM narrators/.test(sql)),
+		);
+	} finally {
+		database.close();
+		database = memory;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("the viewer's composition reads history in a database worker", async () => {
+	await withFileDatabase(async (file, mainSql) => {
+		const result = await createContextCharacterService(file).get("n");
+		expect(result.totalChars).toBe(200);
+		expect(mainSql()).toEqual([]);
+	});
+});
+
+test("without a worker the viewer's read fails instead of running on the main connection", async () => {
+	const previous = process.env.NARRAFORK_DB_WORKER;
+	process.env.NARRAFORK_DB_WORKER = "off";
+	const { resetDbWorkerPoolForTest } = await import("../../lib/db-worker/pool");
+	await resetDbWorkerPoolForTest();
+	try {
+		await withFileDatabase(async (file, mainSql) => {
+			await expect(createContextCharacterService(file).get("n")).rejects.toThrow();
+			expect(mainSql()).toEqual([]);
+		});
+	} finally {
+		if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
+		else process.env.NARRAFORK_DB_WORKER = previous;
+		await resetDbWorkerPoolForTest();
+	}
+});
+
+test("a cancelled viewer read cancels its worker read", async () => {
+	const { workerReadContextQuery } = await import("../context-composition-history");
+	await withFileDatabase(async (file, mainSql) => {
+		const controller = new AbortController();
+		const reading = workerReadContextQuery(file, controller.signal).all(
+			"SELECT message_id FROM narrator_message_refs WHERE narrator_id = ?",
+			["n"],
+		);
+		controller.abort();
+		await expect(reading).rejects.toThrow();
+		expect(await workerReadContextQuery(file).all("SELECT 1 AS one", [])).toEqual([{ one: 1 }]);
+		expect(mainSql()).toEqual([]);
+	});
+});

@@ -204,11 +204,13 @@ test("async question joins ledger id, returns saved answers and never mistakes r
 	expect(JSON.parse((evidence.answers as RecallTextPage).text)).toEqual({
 		异步原问题: "用户真实答案",
 	});
+	expect(read()?.output).toContain("status: answered; origin: agent_async");
 	expect(read()?.output).not.toContain("代理解释不是用户答案");
 	// A stale input.answers must never be used when an async ledger row is still unanswered.
 	database.exec(
 		"UPDATE narrator_questions SET answers_json=NULL, decided_by=NULL, decided_at=NULL, answer_message_id=NULL, status='open'",
 	);
+	expect(read()?.output).toContain("status: open; origin: agent_async");
 	expect(question()).toMatchObject({
 		answers: null,
 		decidedBy: null,

@@ -355,8 +355,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
 						: "") +
 					(view.blockedBy.length > 0
-						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, task }), the task starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier."
-						: "Delegate it with Agent({ workdir: item.worktree, task }); no approval is needed for this directory."),
+						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ title, workdir: item.worktree, task }), the task starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier."
+						: "Delegate it with Agent({ title, workdir: item.worktree, task }); no approval is needed for this directory."),
 			});
 		}
 		case "work.update": {
@@ -397,7 +397,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				notes.push(
 					view.blockedBy.length > 0
 						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancel sends no note). Nothing stops you from starting it earlier."
-						: "It waits for nothing: delegate it with Agent({ workdir: item.worktree, ... }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase.",
+						: "It waits for nothing: delegate it with Agent({ title, workdir: item.worktree, ... }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase.",
 				);
 			return result({
 				item: view,
@@ -426,7 +426,7 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? "Recorded; the item's state did not change. Mark it with work.ready once its worker reports done."
 						: label
 							? `Recorded; the item's state did not change. Send the blocking findings to the author with Send({ id: "${label}", message }); it keeps its context. If it is archived, restore it first with Agent({ unarchive: "${label}" }). ${round >= 2 ? "That was the last review round: do not review again; if the author disagrees with the findings, put both views to the members." : "At most one more review round; if the reviewer and the author still disagree after it, put both views to the members."}`
-							: "Recorded; the item's state did not change. The item has no worker yet: delegate the fixes with Agent({ workdir: item.worktree, ... }).",
+							: "Recorded; the item's state did not change. The item has no worker yet: delegate the fixes with Agent({ title, workdir: item.worktree, ... }).",
 			});
 		}
 		case "work.ready": {

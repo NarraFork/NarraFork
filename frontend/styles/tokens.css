@@ -23,11 +23,9 @@
  *
  * ## Dark surfaces group; they do not divide
  *
- * Adjacent dark surfaces cannot be pushed far apart — past roughly 1.5:1 the UI starts
- * to look muddy and grey rather than deep. So the surface ramp only *groups* (each step
- * is ≥1.12:1 from its neighbour) and real boundaries use `--nf-line` (≈2:1, decorative)
- * or `--nf-line-strong` (3.4:1, meets WCAG 1.4.11 for interactive control boundaries).
- * Please do not "make the layers clearer" by brightening the surfaces.
+ * Mantine's semantic surfaces group related content. Use the normal border for
+ * decoration, the strong border for emphasis, and the input border on controls.
+ * Contrast depends on the active theme; do not infer it from a palette index.
  *
  * ## Relationship to the plugin token set
  *
@@ -159,12 +157,7 @@
 }
 
 :root[data-mantine-color-scheme="light"] {
-	/*
-	 * Color-scheme only. Do not retint `--mantine-color-body` / `dimmed` here: with no
-	 * saved palette the light scheme must stay on Mantine's own values (`body` #fff,
-	 * `dimmed` gray-6). A chosen preset writes those variables from `palette-apply.ts`,
-	 * on a selector that loses to OLED.
-	 */
+	/* The provider owns the default neutrals; the user palette replaces them by scheme. */
 	color-scheme: light;
 }
 
@@ -189,17 +182,13 @@
 
 	--nf-surface-canvas: var(--mantine-color-body);
 	--nf-surface: var(--mantine-color-default);
-	--nf-surface-raised: var(--nf-paper-100);
-	--nf-surface-overlay: var(--nf-paper-200);
-	/*
-	 * Derived from the Mantine border variable rather than the palette so it follows OLED
-	 * and plugin themes; mixed with the surface to land at the decorative weight (~2:1).
-	 */
-	--nf-line: color-mix(in srgb, var(--mantine-color-default-border) 62%, var(--nf-surface));
-	--nf-line-strong: var(--mantine-color-default-border);
+	--nf-surface-raised: var(--mantine-color-surface-panel);
+	--nf-surface-overlay: var(--mantine-color-surface-panel-2);
+	--nf-line: var(--mantine-color-border);
+	--nf-line-strong: var(--mantine-color-border-strong);
 
 	--nf-text: var(--mantine-color-text);
-	--nf-text-secondary: var(--nf-paper-700);
+	--nf-text-secondary: var(--mantine-color-neutral-7);
 	--nf-text-muted: var(--mantine-color-dimmed);
 
 	--nf-action: var(--nf-action-fill-light);
@@ -221,17 +210,6 @@
 :root[data-mantine-color-scheme="dark"] {
 	color-scheme: dark;
 
-	--nf-surface-canvas: var(--mantine-color-body);
-	--nf-surface: var(--mantine-color-default);
-	--nf-surface-raised: var(--nf-ink-850);
-	--nf-surface-overlay: var(--nf-ink-800);
-	--nf-line: color-mix(in srgb, var(--mantine-color-default-border) 62%, var(--nf-surface));
-	--nf-line-strong: var(--mantine-color-default-border);
-
-	--nf-text: var(--mantine-color-text);
-	--nf-text-secondary: var(--nf-ink-200);
-	--nf-text-muted: var(--mantine-color-dimmed);
-
 	--nf-action: var(--nf-action-fill-dark);
 	--nf-action-hover: var(--nf-action-fill-hover-dark);
 	--nf-action-label: var(--nf-action-text-dark);
@@ -248,30 +226,10 @@
 	--nf-diff-hunk-line: var(--nf-diff-hunk-line-dark);
 }
 
-/* Default dark dashboard only. An explicit neutral palette injects #nf-palette in
- * <head>; respect it, OLED, wallpaper and plugin themes without duplicating state.
- * Keep these tones local: the softer decorative line isn't a control border. */
-:root[data-mantine-color-scheme="dark"]:not(
-		[data-oled="true"],
-		[data-nf-bg="on"],
-		[data-plugin-theme],
-		:has(> head > #nf-palette)
-	)
-	.nf-app-shell-main[data-dashboard] {
-	--nf-dashboard-canvas: #202124;
-	--nf-dashboard-panel: #2e3035;
-	--nf-dashboard-line: #4e525b;
-	--nf-dashboard-text: #e2e4e9;
-	--nf-dashboard-meta: #b3b8c2;
-
-	background-color: var(--nf-dashboard-canvas);
-	color: var(--nf-dashboard-text);
-
-	& .nf-session-card {
-		background-color: var(--nf-dashboard-panel);
-		border-color: var(--nf-dashboard-line);
-		--mantine-color-dimmed: var(--nf-dashboard-meta);
-	}
+/* Card normally paints the page surface. Group dashboard sessions on the panel
+ * surface, including when it is tinted by a palette or translucent over wallpaper. */
+.nf-app-shell-main[data-dashboard] .nf-session-card {
+	background-color: var(--mantine-color-default);
 }
 
 @media (prefers-reduced-motion: reduce) {

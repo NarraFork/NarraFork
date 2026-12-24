@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 const oldHome = process.env.NARRAFORK_HOME;
 const home = mkdtempSync(join(tmpdir(), "nf-search-probe-"));
 process.env.NARRAFORK_HOME = home;
-const { settings } = await import("../../settings");
+const { registerAutoSourceProbe, settings } = await import("../../settings");
 const { executeSearch, testSearchChannel } = await import("../router");
 const { toolRegistry } = await import("../../agent/tool-registry");
 const { webSearchTool } = await import("../../agent/tools/web-search");
@@ -168,45 +168,44 @@ describe("search subagent settings probe", () => {
 		expect(requests[1].tool_choice).toEqual({ type: "tool", name: "web_search" });
 		expect(JSON.stringify(settings.search)).toBe(saved);
 	});
-	test("pins the selected balanced aggregation member for the entire probe", async () => {
-		const first = settings.anthropicProviders?.[0];
-		if (!first) throw new Error("Missing probe provider");
+	test("resolves auto once per probe and reuses that source for native search and both turns", async () => {
+		const provider = settings.anthropicProviders?.[0];
+		if (!provider) throw new Error("Missing probe provider");
+		const first = { ...provider, defaultModel: "claude-opus-4-6" };
 		const second = {
 			...first,
 			id: "probe-second",
 			prefix: "probe_second",
 			baseUrl: "https://second.invalid/v1",
-			defaultModel: "claude-sonnet-4-6",
+			defaultModel: "claude-opus-4.6",
 		};
-		settings.anthropicProviders = [first, second];
-		settings.customApiProviders = [
-			{ ...first, protocol: "anthropic-messages" },
-			{ ...second, protocol: "anthropic-messages" },
-		];
-		settings.agent.modelAggregations = [
-			{
-				id: "balanced-probe",
-				name: "Balanced probe",
-				routingMode: "balanced",
-				models: [model, "probe_second:claude-sonnet-4-6"],
-			},
-		];
-		const draft = { ...channel, model: "__agg__:balanced-probe" };
-		capture();
-		expect((await testSearchChannel(request, { channel: draft })).text).toContain("Verified");
-		capture();
-		expect((await testSearchChannel(request, { channel: draft })).text).toContain("Verified");
-		expect(requests).toHaveLength(6);
-		expect(requests.slice(0, 3).map((body) => body.model)).toEqual([
-			"claude-opus-5",
-			"claude-opus-5",
-			"claude-opus-5",
-		]);
-		expect(requests.slice(3).map((body) => body.model)).toEqual([
-			"claude-sonnet-4-6",
-			"claude-sonnet-4-6",
-			"claude-sonnet-4-6",
-		]);
+		const sources = [first, second];
+		settings.anthropicProviders = sources;
+		settings.customApiProviders = sources.map((source) => ({
+			...source,
+			protocol: "anthropic-messages",
+		}));
+		settings.agent.customModels = sources.map(({ prefix, defaultModel }) => ({
+			value: `${prefix}:${defaultModel}`,
+			label: defaultModel,
+		}));
+		const draft = { ...channel, model: `auto:${first.defaultModel}` };
+		try {
+			for (const selected of sources) {
+				const probe = mock((prefix: string) => ({
+					available: prefix === selected.prefix,
+					subscription: false,
+				}));
+				registerAutoSourceProbe(probe);
+				capture();
+				expect((await testSearchChannel(request, { channel: draft })).text).toContain("Verified");
+				expect(probe.mock.calls.map(([prefix]) => prefix)).toEqual([first.prefix, second.prefix]);
+				expect(requests.map((body) => body.model)).toEqual(Array(3).fill(selected.defaultModel));
+				requests.length = 0;
+			}
+		} finally {
+			registerAutoSourceProbe(null);
+		}
 	});
 	test("a live search uses the caller's search model pool and grants no fetch or session tools", async () => {
 		const capabilities = await import("../../../services/trait-layer-service");

@@ -135,7 +135,7 @@ describe("auto model routing", () => {
 		expect(() => resolveEffectiveModel("auto:no-such-model")).toThrow(AutoModelUnavailableError);
 		settings.agent.defaultModel = "auto:claude-opus-4-6";
 		expect(resolveEffectiveModel("__default__")).toBe("provA:claude-opus-4-6");
-		// An unservable summary model follows the default, like an empty aggregation does.
+		// Following the summary model preserves its existing default fallback.
 		settings.agent.summaryModel = "auto:no-such-model";
 		expect(resolveEffectiveModel("__summary__")).toBe("provA:claude-opus-4-6");
 	});
@@ -185,11 +185,13 @@ describe("auto model routing", () => {
 		expect(resolveEffectiveModel("auto:claude-opus-4-6", "provA")).toBe("provA:claude-opus-4-6");
 	});
 
-	test("saving an auto: value writes the catalog id and refuses ids the catalog lacks", () => {
+	test("saving an auto: value canonicalizes aliases and refuses unknown model IDs", () => {
 		expect(normalizeAutoModelValueForSave("auto:claude-opus-4-6")).toBe("auto:claude-opus-4-6");
 		// An alias is written as the catalog id, so pools and routing compare one spelling.
 		expect(normalizeAutoModelValueForSave("auto:claude-opus-4.6")).toBe("auto:claude-opus-4-6");
-		expect(() => normalizeAutoModelValueForSave("auto:private-model-x")).toThrow(/catalog/);
+		expect(() => normalizeAutoModelValueForSave("auto:private-model-x")).toThrow(
+			/not a known model/,
+		);
 		// Only auto: values are checked; a named service may run models the catalog lacks.
 		expect(normalizeAutoModelValueForSave("provE:private-model-x")).toBe("provE:private-model-x");
 		expect(normalizeAutoModelValueForSave("__default__")).toBe("__default__");

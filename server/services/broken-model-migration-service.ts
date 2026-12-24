@@ -8,14 +8,12 @@ import { ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { isNugCachedModelAvailable } from "../lib/nug-model-cache";
 import {
-	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
 	getNugProviderConfig,
 	getVisibleModels,
 	narraforkDir,
-	parseAggModelValue,
 	parseModelId,
 } from "../lib/settings";
+import { parseRuntimeModelSelection } from "../lib/settings/provider";
 
 /**
  * Batch repair for narrators pinned to a model that can no longer run.
@@ -103,19 +101,11 @@ interface UndoRecord {
 	entries: UndoEntry[];
 }
 
-/**
- * Meta references follow global configuration instead of naming a provider, so
- * removing one provider can never break them: `__default__` / `__summary__`
- * re-resolve through settings, and an aggregation drops disabled members.
- */
-function isMetaModelValue(model: string): boolean {
-	if (model === FOLLOW_DEFAULT_MODEL || model === FOLLOW_SUMMARY_MODEL) return true;
-	if (parseAggModelValue(model)) return true;
-	const parsed = parseModelId(model);
-	return (
-		!!parsed.provider &&
-		(parsed.model === FOLLOW_DEFAULT_MODEL || parsed.model === FOLLOW_SUMMARY_MODEL)
-	);
+/** This repair only handles provider pins and legacy bare models. Follow/auto values
+ * have no single provider to repair; invalid references belong to the startup migration. */
+function isProviderModel(model: string): boolean {
+	const selection = parseRuntimeModelSelection(model);
+	return selection?.kind === "pin" || selection?.kind === "legacy";
 }
 
 /** Resolution outcome for one persisted model reference. */
@@ -214,7 +204,7 @@ export async function scanBrokenModelNarrators(
 
 		for (const row of rows) {
 			const model = row.model?.trim();
-			if (!model || isMetaModelValue(model)) continue;
+			if (!model || !isProviderModel(model)) continue;
 
 			const health = classifyModel(model, visibleModels);
 			if (health.state === "ok") continue;
@@ -238,7 +228,7 @@ export async function scanBrokenModelNarrators(
 				status: row.status,
 				hasBrokenPendingRestore:
 					!!pending &&
-					!isMetaModelValue(pending) &&
+					isProviderModel(pending) &&
 					classifyModel(pending, visibleModels).state === "broken",
 			};
 			if (group) group.narrators.push(entry);
@@ -378,7 +368,11 @@ export async function migrateBrokenModelNarrators(input: {
 
 	// Never move narrators from one unusable model to another. Meta references are
 	// accepted as-is: they follow global settings and are validated there.
-	if (!isMetaModelValue(targetModel)) {
+	const target = parseRuntimeModelSelection(targetModel);
+	if (!target || (target.kind === "follow" && target.target === "parent")) {
+		throw new ValidationError("Choose a valid target model for a primary narrator");
+	}
+	if (target.kind !== "follow") {
 		try {
 			resolveProviderAndModel(targetModel);
 		} catch (error) {

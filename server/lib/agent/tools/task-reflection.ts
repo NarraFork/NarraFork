@@ -50,6 +50,14 @@ const pendingTaskReflections = hotSafe<Map<string, PendingTaskReflection>>(
 	() => new Map(),
 );
 
+/** A task gate's public request id is synthetic. Look it up by the actual pending call,
+ * without enumerating other sessions or parsing potentially large persisted mutations. */
+const taskGateByCall = hotSafe("narrafork.taskGateByCall", () => new Map<string, string>());
+
+export function taskReflectionRequestForCall(toolCallId: string): string | undefined {
+	return taskGateByCall.get(toolCallId);
+}
+
 /** Read-only views of user-owned gates. Automatic/resolved reflections never escape. */
 export type HumanTaskReflection = Readonly<
 	Pick<
@@ -374,12 +382,14 @@ async function resolveTaskReflection(
 	pending.resolved = true;
 	notifyHumanAttentionChanged();
 	await markTaskReflectionStatus(pending, status, reason, nextSteps);
-	if (pendingTaskReflections.delete(requestId)) notifyHumanAttentionChanged();
+	cleanupTaskReflection(requestId);
 	pending.resolve(decision);
 	return true;
 }
 
 export function cleanupTaskReflection(requestId: string): void {
+	const toolCallId = pendingTaskReflections.get(requestId)?.toolCallId;
+	if (toolCallId && taskGateByCall.get(toolCallId) === requestId) taskGateByCall.delete(toolCallId);
 	if (pendingTaskReflections.delete(requestId)) notifyHumanAttentionChanged();
 }
 
@@ -444,6 +454,8 @@ export async function takeOverTaskReflection(requestId: string, reason?: string)
 	pending.reflectionStoppedByUser = true;
 	pending.abortController?.abort(new Error(message));
 	await markTaskReflectionStatus(pending, "awaiting_user", message);
+	if (pending.toolCallId && !pending.resolved && pendingTaskReflections.get(requestId) === pending)
+		taskGateByCall.set(pending.toolCallId, requestId);
 	notifyHumanAttentionChanged();
 	return true;
 }

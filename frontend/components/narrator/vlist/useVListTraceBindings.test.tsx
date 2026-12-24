@@ -414,7 +414,7 @@ describe("useVListTraceBindings", () => {
 			onCancelBackgroundTask: cancel,
 		});
 		const first = render(input);
-		act(() => host.querySelector<HTMLButtonElement>("button")?.click());
+		act(() => host.querySelector<HTMLButtonElement>("[data-subagent-session]")?.click());
 		expect(open).toHaveBeenLastCalledWith("child-agent");
 		for (const meta of [
 			{ subagentNarratorId: "new-child" },
@@ -426,7 +426,7 @@ describe("useVListTraceBindings", () => {
 			const current = render(input);
 			expect(current.get("old")).toBe(first.get("old"));
 			const actions = current.get("agent")?.resolveRowToolActions("tool-agent");
-			act(() => host.querySelector<HTMLButtonElement>("button")?.click());
+			act(() => host.querySelector<HTMLButtonElement>("[data-subagent-session]")?.click());
 			expect(open).toHaveBeenLastCalledWith("new-child");
 			if (meta.isTerminal) {
 				expect(actions?.onCancelBackgroundTask).toBeUndefined();
@@ -509,7 +509,8 @@ describe("useVListTraceBindings", () => {
 			toolCallId: "card-call",
 			executionAttempt: 2,
 		});
-		expect(host.textContent).toContain("open-child");
+		// The card stays painted while its row closes.
+		expect(host.querySelector("[data-subagent-toggle]")).not.toBeNull();
 	});
 
 	test("cleans deleted, cropped and LOD-changed rows and resets on narrator switch", () => {

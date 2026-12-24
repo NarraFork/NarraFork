@@ -62,6 +62,7 @@ describe("compileThemeTokens - happy path", () => {
 			"both",
 		);
 		expect(css).toContain("--mantine-color-body: #1a1512;");
+		expect(css).toContain("--mantine-color-surface-page: #1a1512;");
 		expect(css).toContain("--mantine-color-text: #f0f0f0;");
 		// "both" scheme omits the color-scheme attribute selector.
 		expect(css).not.toContain("data-mantine-color-scheme");

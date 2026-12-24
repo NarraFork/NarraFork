@@ -61,7 +61,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
+verified_at: 567af687c
 ---
 # 上下文与压缩
 
@@ -100,7 +100,7 @@ verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
   - 比对失败的含义是「这份请求是在一次历史/身份写入之前准备的」，处理是重新准备而不是让这一轮报错：`preparePrefixRequest` 捕获后调用 `adoptRequestIdentity`（`adoptPersistedConversationIdentity`：把库里当前的身份采纳为本会话的写回基线并置 `_resetUpstreamSessionOnNextRequest`，等同协作写入方调用的 `resetActiveUpstreamSession`），再重读历史并重新认领，最多 `CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS`（3）次。叙述者上的重置标记只在 loop 启动时读取，所以轮内重建（`narrator-session.ts:rebuildHistoryForCurrentContext`）发生过采纳时，在返回的 replacement 上带 `resetUpstreamSession: true`，由 `applyHistoryReplacement` 让下一次请求开新的上游会话；每次请求前的 `beforeProviderRequest` 失败时返回 `{ reprepare }`，`loop.ts` 用 `rebuildRequestHistory` 在新的上游会话上重建请求再准入，最多 3 次，没有重建钩子（反思等）或仍失败才抛出。认领本身照旧拒绝发送写入前准备的请求；被替换掉的会话对象（`activeNarrators` 已非本对象）采纳也会拒绝。
 - 压缩后的占用估计：普通和区段压缩在请求摘要前用 `captureCompactBasis` 保存会话的数字基准。`compactBasis` 优先用运行中、其次用已落库的 `source: "usage"` 快照，以同一次请求的 `occupiedTokens / inputCharacters.totalChars` 得到系数；没有实测配对时每字符按 0.3 token 估算。
 - 最终请求有原生媒体时，`countInputCharacters` 标出 `hasMedia`；输入 token 包含媒体开销，字符数却不含媒体字节，不能把该请求当作文本换算基准。快照不带此标志时沿用原有文本口径。
-- 压缩标记的 `turnUsageJson.compact_basis` 保存换算系数及常驻字符数，符合重测条件的摘要编辑复用它，不复用旧正文的精确 token。窗口按当前会话模型重查；设置版本变化后不用旧运行模型，查询不推进均衡轮询。
+- 压缩标记的 `turnUsageJson.compact_basis` 保存换算系数及常驻字符数，符合重测条件的摘要编辑复用它，不复用旧正文的精确 token。窗口按当前会话模型重查；设置版本变化后不用旧运行模型，[窗口估算](../agent/model-catalog/catalog.md)不等于真实请求观测。
 - 历史导入可能没有字符统计。只对保留历史中分段为空的可见 user / assistant 消息，每批按主键在读 Worker 核对原计数列是否为 NULL；缺失就不发布残缺估计。已记录的空分段仍是有效零值。
 - `estimateNarratorBuildHistoryTokens` 用 `liveCharacters` 读取最新压缩点之后的字符统计，而非上次请求冻结的分段。系统提示（不含旧摘要）、工具定义、当前摘要和保留历史各算一次；不重建模型请求，不读图片字节。扫描截断不发布部分估计。估算只用于展示，预算 10 秒（编辑摘要后 5 秒）。
 - 主模型压缩只用能分离出的正文输出 token 替换新摘要本身的换算值，追加的紧急提示仍按字符计。`primarySummaryTokens` 对 OpenAI 协议扣除已知推理数，Gemini 的候选正文数不再扣；推理消耗无法分离时按字符估算。摘要请求的输入占用不作压缩后百分比。

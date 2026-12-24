@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { readQueryFirst } from "@server/db/worker-read";
 import { providerWaitKind, quotaExhaustedCode } from "@shared/agent-protocol/quota-exhausted";
-import { isAutoModelValue } from "@shared/auto-model";
 import { bufferedRowMode, resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
 import { fileReferenceMessageForDisplay, type FileReferenceSnapshot } from "@shared/file-reference";
@@ -44,7 +43,7 @@ import { buildAttachedFilesHint } from "../../lib/attached-files";
 import { normalizeBooleanOverride, resolveBooleanOverride } from "../../lib/boolean-override";
 import { queueContextCharacterRefresh } from "../../lib/context-characters";
 import { dbBusyErrorFrom } from "../../lib/db-busy";
-import { withDbRetry } from "../../lib/db-resilience";
+import { withDbRetry, withRunDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
@@ -97,6 +96,7 @@ import {
 	getContextThresholds,
 	getSettingsRevision,
 	isAnthropicProvider,
+	isAutoSourceAvailable,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveProvider,
@@ -133,6 +133,7 @@ import {
 	cleanupBufferedTextFilesAsync,
 	getBufferedMessagesAsync,
 	mailboxInputRequiresFreshTurn,
+	mailboxPersonalInputUserId,
 	mailboxStartsHumanTurn,
 	projectMailboxUserMessage,
 	restoreBufferedMessage,
@@ -188,6 +189,7 @@ import {
 	abortPendingBufferedGuidance,
 	accountRequestTokenUsage,
 	accountTokenUsageForTurn,
+	applyRuntimeModel,
 	applySessionDefaultDevice,
 	buildContextManagementHooks,
 	buildSystemPrompt,
@@ -211,7 +213,6 @@ import {
 	prepareOutlineRun,
 	questionAnswersMatchRecallScope,
 	rearmCutInSoftStopBeforeContinuing,
-	resolveRuntimeReasoningEffort,
 	resolveSessionDevices,
 	setNarratorDefaultDevice,
 	settleNarratorRuntimeModel,
@@ -236,7 +237,7 @@ import {
 	pendingPlanCompact,
 	pendingPlanDiff,
 	planModeAskedOnce,
-	recordNarratorRuntimeModel,
+	prepareRuntimeModelObservation,
 	withNarratorMutationAdmission,
 } from "../narrator-session-state";
 import { clearAliasRegistry, clearTeamFileChanges } from "../narrator-subagent";
@@ -545,6 +546,7 @@ export async function runAgentLoopUnlocked(
 		return { started: false };
 	}
 	active._loopRunning = true;
+	active._personalInputUserId = run?.personalInputUserId;
 	let unregisterUpdateLoop: () => void = () => {};
 	let shouldUpdateTitle = false;
 
@@ -616,10 +618,15 @@ export async function runAgentLoopUnlocked(
 		if (run) delete run.releasePreparingTarget;
 		// A legitimately admitted run is an explicit recovery from a previous stop.
 		if (!active.abortController.signal.aborted)
-			db.update(narrators)
-				.set({ lastStopReason: "normal" })
-				.where(eq(narrators.id, narratorId))
-				.run();
+			await withRunDbRetry("runAgentLoop.lastStopReason", () => {
+				// A Stop that landed while a retry waited has recorded its own reason, which a
+				// later agent message reads to decide whether to wake the session: keep it.
+				if (active.abortController.signal.aborted) return;
+				db.update(narrators)
+					.set({ lastStopReason: "normal" })
+					.where(eq(narrators.id, narratorId))
+					.run();
+			});
 		// Envelopes link to their exact host-recorded turn, including scheduler scope on replay.
 		const scheduledTaskId = run?.binding?.scheduledTaskId;
 		if (scheduledTaskId && !run?.logicalRunId) throw new Error("Scheduled turn has no logical run");
@@ -738,6 +745,7 @@ export async function runAgentLoopUnlocked(
 				return independent ? consumeNextInput() : "none";
 			}
 			personSpoke = true;
+			active._personalInputUserId = bufferedRow && mailboxPersonalInputUserId(bufferedRow);
 			active._bufferSoftStopTaken = false;
 			// Keep accepted snapshots and uploaded files recoverable until the
 			// ordinary user message commits, just like the interrupt drain path.
@@ -1255,7 +1263,7 @@ export async function runAgentLoopUnlocked(
 
 			// The row is authoritative, including a pin made after the executor built
 			// its one-time snapshot. initialModel only identifies the initial history.
-			const modelSelectionRef = freshNarrator.model ?? FOLLOW_DEFAULT_MODEL;
+			const modelSelectionRef = freshNarrator.model?.trim() || FOLLOW_DEFAULT_MODEL;
 			if (
 				active._modelRefreshVersion !== modelVersionBeforeLoad &&
 				active._modelSelectionRef !== undefined
@@ -1270,39 +1278,15 @@ export async function runAgentLoopUnlocked(
 					inheritedModelRuntime.refresh(active);
 					await settleNarratorRuntimeModel(active);
 				} else {
-					active._modelRef = modelSelectionRef;
-					active._settingsRevision = getSettingsRevision();
-					// Right after a compact an auto: value picks afresh (new epoch, nothing cached
-					// to keep); otherwise it stays on the source it is on.
-					const reselect =
-						active._autoReselectOnNextTurn === true && isAutoModelValue(modelSelectionRef);
-					active._autoReselectOnNextTurn = undefined;
-					active.model = resolveEffectiveModel(
-						modelSelectionRef,
-						reselect ? undefined : active.provider,
-					);
-					active.provider = resolveProvider(active.model);
-					active.reasoningEffort = resolveRuntimeReasoningEffort(
-						active.provider,
-						active.model,
-						active._reasoningEffortRef,
-					);
+					applyRuntimeModel(active, modelSelectionRef);
 				}
 			}
 			runState.initialSettingsApplied = true;
 			const turnModelRef = active._modelRef;
-			const turnEffectiveModel = active.model;
 			const turnModelRefreshVersion = active._modelRefreshVersion;
 			const resolved = resolveProviderAndModel(active.model, active.provider);
 			active.provider = resolved.provider;
-			recordNarratorRuntimeModel(
-				narratorId,
-				active._modelSelectionRef ?? active._modelRef ?? FOLLOW_DEFAULT_MODEL,
-				resolved.provider,
-				resolved.model,
-				turnEffectiveModel,
-				getSettingsRevision(),
-			);
+			let observeRequest = prepareRuntimeModelObservation(active);
 
 			// Resolve behavior-fence injection settings for this turn (narrator override → global default).
 			const fenceIntervalOverride = freshNarrator.behaviorFenceIntervalOverride;
@@ -1931,13 +1915,15 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					db.transaction((tx) => {
-						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
-						tx.update(narrators)
-							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
-							.where(eq(narrators.id, narratorId))
-							.run();
-					});
+					await withRunDbRetry("clearCompactSummary", () =>
+						db.transaction((tx) => {
+							writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+							tx.update(narrators)
+								.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+								.where(eq(narrators.id, narratorId))
+								.run();
+						}),
+					);
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},
@@ -2160,6 +2146,7 @@ export async function runAgentLoopUnlocked(
 				skillScopeKey: active._skillScopeKey ?? undefined,
 				userId: active._currentUserId ?? null,
 				scheduledTaskId: run?.binding?.scheduledTaskId,
+				getPersonalInputUserId: () => active._personalInputUserId,
 				isCrossRecallRestricted: () => run?.binding?.crossRecallRestricted === true,
 				projectId: oauthRuntime?.projectId ?? active._projectId ?? null,
 				// A pass owns its device identity; selection changes only affect the next pass.
@@ -2381,28 +2368,32 @@ export async function runAgentLoopUnlocked(
 					}
 					return { text: turnText ?? "", messageId: messageId ?? undefined };
 				},
+				onProviderRequestStart: (request) =>
+					owner.isCurrent() ? observeRequest(request) : undefined,
 				getRuntimeSettingsOverride: async () => {
 					await settleNarratorRuntimeModel(active);
-					// active.model/reasoningEffort are updated in real time by narrator routes.
-					// For raw refs that follow settings (__default__ / __agg__), also re-resolve
-					// when global settings change so the next API request picks up default-model
-					// or aggregation membership/routing updates, including retry attempts.
-					const revision = getSettingsRevision();
+					const modelRef = active._modelRef ?? FOLLOW_DEFAULT_MODEL;
+					// A follower's settings revision has already gone back through pool policy.
 					if (
 						active._modelSelectionRef !== FOLLOW_PARENT_MODEL &&
-						active._settingsRevision !== revision
+						active._settingsRevision !== getSettingsRevision()
 					) {
-						active._settingsRevision = revision;
-						const modelRef = active._modelRef ?? FOLLOW_DEFAULT_MODEL;
-						const resolvedModel = resolveEffectiveModel(modelRef, active.provider);
-						active.model = resolvedModel;
-						active.provider = resolveProvider(resolvedModel);
-						active.reasoningEffort = resolveRuntimeReasoningEffort(
-							active.provider,
-							active.model,
-							active._reasoningEffortRef,
-						);
+						applyRuntimeModel(active, modelRef);
+					} else if (active._autoRoute && active._autoReselectOnNextTurn) {
+						// Recheck availability/preferences once per auto: attempt (including retries),
+						// not per probe. Leaving a source because it cannot serve is a forced switch
+						// like switchAutoSource below, so both draw on one limit; past it the request
+						// goes out and is waited on or reported.
+						const binding = active._lastRequestBinding;
+						const blocked = binding === active.model && !isAutoSourceAvailable(binding);
+						if (blocked && runState.recovery.autoSwitches >= MAX_AUTO_SWITCHES_PER_RUN) {
+							active._autoReselectOnNextTurn = undefined;
+						} else {
+							applyRuntimeModel(active, modelRef);
+							if (blocked && active.model !== binding) runState.recovery.autoSwitches += 1;
+						}
 					}
+					observeRequest = prepareRuntimeModelObservation(active);
 
 					const next: import("../../lib/agent").RuntimeSettingsOverride = {};
 					if (active.model !== config.model) {
@@ -2519,21 +2510,16 @@ export async function runAgentLoopUnlocked(
 			 * `auto:` forced switch (agent-runtime/auto-forced-switch.ts): when the source this
 			 * turn used cannot serve for longer than a cache lifetime, move the session to
 			 * another source of the same model instead of waiting or failing. Returns true when
-			 * it moved; the caller then `continue`s and the loop top resolves the new source,
-			 * since the narrator's provider is what `auto:` resolution stays on.
+			 * it moved; the caller then `continue`s and the loop top stays on the new source,
+			 * since it becomes the binding `auto:` resolution keeps.
 			 */
-			const switchAutoSource = async (
-				resumeAt?: number,
-				failedProvider: string = resolved.provider,
-			): Promise<boolean> => {
+			const switchAutoSource = async (resumeAt?: number): Promise<boolean> => {
 				if (!active.alive || runState.recovery.autoSwitches >= MAX_AUTO_SWITCHES_PER_RUN) {
 					return false;
 				}
-				const target = autoForcedSwitchTarget({
-					modelRef: turnModelRef,
-					provider: failedProvider,
-					resumeAt,
-				});
+				// The loop may have changed source since this pass began; config follows it.
+				const failed = config.model;
+				const target = autoForcedSwitchTarget({ modelRef: turnModelRef, failed, resumeAt });
 				if (!target) return false;
 				const partialId = active._partialMessageId;
 				active._partialMessageId = undefined;
@@ -2550,12 +2536,15 @@ export async function runAgentLoopUnlocked(
 				logger.info("auto: moved to another source", {
 					narratorId,
 					modelRef: turnModelRef,
-					from: resolved.model,
+					from: failed,
 					to: target,
 					resumeAt,
 				});
 				active.model = target;
 				active.provider = resolveProvider(target);
+				active._lastRequestBinding = target;
+				active._autoRoute = { value: target, reason: "availability" };
+				active._autoReselectOnNextTurn = undefined;
 				return true;
 			};
 
@@ -2659,11 +2648,11 @@ export async function runAgentLoopUnlocked(
 						hasModelChanged: () =>
 							active._modelRefreshVersion !== turnModelRefreshVersion ||
 							active._modelRef !== turnModelRef ||
-							active.model !== turnEffectiveModel ||
-							(active._modelSelectionRef === FOLLOW_PARENT_MODEL &&
+							active.model !== config.model ||
+							((active._modelSelectionRef === FOLLOW_PARENT_MODEL || !!active._autoRoute) &&
 								active._settingsRevision !== getSettingsRevision()) ||
 							(turnModelRef === FOLLOW_DEFAULT_MODEL &&
-								resolveEffectiveModel(turnModelRef, active.provider) !== turnEffectiveModel),
+								resolveEffectiveModel(turnModelRef, config.model) !== config.model),
 						subscribe: subscribeSettingsChanges,
 						wait: (signal) =>
 							quotaResumeAt
@@ -2995,7 +2984,7 @@ export async function runAgentLoopUnlocked(
 							: undefined;
 				// An auto: session moves to another source instead of reporting the wall or
 				// waiting past a cache lifetime. A wait it would refuse counts as unbounded.
-				if (await switchAutoSource(quotaRefusalReason ? undefined : quotaResumeAt, mu.provider)) {
+				if (await switchAutoSource(quotaRefusalReason ? undefined : quotaResumeAt)) {
 					continue;
 				}
 				if (quotaRefusalReason) {
@@ -3991,7 +3980,13 @@ export async function runAgentLoopUnlocked(
 	if (runState.lastPass?.paymentRequired)
 		finalText = `Payment required: ${runState.lastPass.paymentRequired.message}`;
 	if (runState.hadError && !aborted)
-		db.update(narrators).set({ lastStopReason: "error" }).where(eq(narrators.id, narratorId)).run();
+		await withRunDbRetry("runAgentLoop.lastStopReason", () =>
+			db
+				.update(narrators)
+				.set({ lastStopReason: "error" })
+				.where(eq(narrators.id, narratorId))
+				.run(),
+		);
 	return {
 		started: true,
 		allowInboxWake: !runState.hadError && !aborted,

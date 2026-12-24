@@ -29,7 +29,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { PgRemoteDatabase } from "drizzle-orm/pg-proxy";
 import { drizzle as drizzleProxy } from "drizzle-orm/pg-proxy";
 import { migrate } from "drizzle-orm/pg-proxy/migrator";
-import { migrationScript, psqlProxyCallback } from "../../../../tests/db/pg-baseline-model";
+import { psqlProxyCallback, quietMigrationScript } from "../../../../tests/db/pg-baseline-model";
 import { withPostgres } from "../../../../tests/db/pg-test-harness";
 import { getTestDb } from "../../../../tests/setup";
 import type { PgExecutor } from "../../../db/pg-fts";
@@ -482,7 +482,7 @@ describe("search parity: SQLite FTS5 vs PostgreSQL pg_trgm", () => {
 				await migrate(
 					proxyDb,
 					async (queries) => {
-						const applied = await exec(migrationScript(queries));
+						const applied = await exec(quietMigrationScript(queries));
 						if (applied.code !== 0) {
 							throw new Error(`migration failed (${applied.code}): ${applied.stderr.slice(-400)}`);
 						}
@@ -893,6 +893,62 @@ describe("search parity: SQLite FTS5 vs PostgreSQL pg_trgm", () => {
 						expect(rows[0]?.snippet, `recall markers survive (${backend})`).toContain(">>>");
 						expect(rows[0]?.snippet, `recall markers survive (${backend})`).toContain("<<<");
 					}
+
+					// A legacy /load can look like user input with a NULL origin. It must not
+					// displace the matching assistant reply even when it is newer.
+					for (const sql of [
+						`INSERT INTO narrator_messages (id,narrator_id,role,content_json,content_text,created_at)
+						 VALUES ('notice','n2','user','[{"type":"tool_loaded"}]','三阶段充电','2026-10-01')`,
+						`INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq)
+						 VALUES ('notice-ref','n2','notice',3)`,
+					]) {
+						sqlite.run(sql);
+						await pg.unsafe(sql);
+					}
+					for (const strategy of ["index", "substring"] as const) {
+						const request: RecallSearchQuery = {
+							text: strategy === "index" ? "三阶段" : "充电",
+							narratorId: "n2",
+							dialogue: true,
+							strategy,
+							sort: "newest",
+							limit: 1,
+							previewChars: 240,
+						};
+						for (const s of [lite, store]) {
+							expect(messageIds(await s.searchRecallMessages(request))).toEqual(["m3"]);
+						}
+					}
+
+					// First match at character 900; astral text on both sides catches a window
+					// that loses the hit when Recall takes its first 300 UTF-16 code units.
+					const lateReply = `${"前".repeat(700)}${"𠮷".repeat(199)}通知已发 Ab %_${"𠮷".repeat(300)}`;
+					await pg.unsafe("UPDATE narrator_messages SET content_text = $1 WHERE id = 'm3'", [
+						lateReply,
+					]);
+					const shortQuery: RecallSearchQuery = {
+						narratorId: "n2",
+						strategy: "substring",
+						text: "通知",
+						previewChars: 300,
+						limit: 1,
+					};
+					const [raw] = await store.searchRecallMessages(shortQuery);
+					expect(raw?.snippet).toBe("前".repeat(300));
+					for (const text of ["通知", "%_ ab 通知"]) {
+						const [hit] = await store.searchRecallMessages({ ...shortQuery, dialogue: true, text });
+						expect(hit?.snippet).toContain("通知已发 Ab %_");
+						expect(hit?.snippet.length).toBeLessThanOrEqual(shortQuery.previewChars);
+					}
+					const [tight] = await store.searchRecallMessages({
+						...shortQuery,
+						dialogue: true,
+						previewChars: 2,
+					});
+					expect(tight?.snippet).toBe("通知");
+					expect(
+						await store.searchRecallMessages({ ...shortQuery, dialogue: true, text: "通知 _%" }),
+					).toEqual([]);
 
 					// ── knowledge entries: recall, field restriction, markers ──────────────
 					const entryCases: [string, KnowledgeSearchQuery, string[]][] = [

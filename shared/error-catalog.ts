@@ -223,6 +223,12 @@ export const ERROR_CATALOG = {
 		code: "SPEC_OUTLINE_SESSION",
 		en: "/goal adds a task to the session itself. Send it in the main session, not to a subagent.",
 	},
+	/** A slash command whose model override was retired and still needs a new choice. */
+	COMMAND_MODEL_UNAVAILABLE: {
+		status: 400,
+		code: "VALIDATION_ERROR",
+		en: "/{command} uses a model that is no longer available, so the message was not sent. Edit the command, choose its model again, then resend.",
+	},
 
 	// --- git -------------------------------------------------------------------
 	GIT_AUTH_REQUIRED: {
@@ -278,6 +284,28 @@ export const ERROR_CATALOG = {
 		status: 503,
 		code: "DB_BUSY",
 		en: "The database is busy, so this action could not be completed. Try again in a few seconds.",
+	},
+	/**
+	 * `DB_BUSY` with the write-lock probe's verdict (`server/db/write-lock-probe.ts`) when the
+	 * retry budget ran out: another program held the lock, and `lsof` named the other processes
+	 * that had the database open. Same behaviour code as `DB_BUSY`; only the wording differs.
+	 */
+	DB_BUSY_HELD_BY_PROGRAMS: {
+		status: 503,
+		code: "DB_BUSY",
+		en: "The database is busy: another program held its write lock for about {seconds} s, so this action could not be completed. Programs that had the database open: {programs}. Close any that should not use NarraFork's data and try again. To report it, copy the lock diagnostics in Settings > Storage.",
+	},
+	/** As `DB_BUSY_HELD_BY_PROGRAMS`, when the other processes could not be listed. */
+	DB_BUSY_HELD_OUTSIDE: {
+		status: 503,
+		code: "DB_BUSY",
+		en: "The database is busy: a program outside NarraFork held its write lock for about {seconds} s, so this action could not be completed. Backup, sync or antivirus tools, or a second NarraFork, can do this when they use NarraFork's data folder. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Storage.",
+	},
+	/** As `DB_BUSY_HELD_BY_PROGRAMS`, when one of NarraFork's own background writers held it. */
+	DB_BUSY_HELD_IN_PROCESS: {
+		status: 503,
+		code: "DB_BUSY",
+		en: "The database is busy: NarraFork's own background task ({writers}) held its write lock for about {seconds} s, so this action could not be completed. Try again in a few seconds. To report it, copy the lock diagnostics in Settings > Storage.",
 	},
 	TOKEN_INVALID: {
 		status: 401,

@@ -167,6 +167,45 @@ export function compileCacheKey(sources: SourceFile[], kitHash: string | undefin
 	return hash.digest("hex");
 }
 
+/** Multiple readers of a changed canvas can arrive before the cache is populated.
+ * Share just the worker job. Each request still checks all of its own permissions
+ * before and after compiling, and keeps its own deadline and cancellation. */
+const compiling = new Map<
+	string,
+	{
+		controller: AbortController;
+		result: ReturnType<typeof compilePreview>;
+		readers: number;
+	}
+>();
+
+async function compileOnce(
+	key: string,
+	signal: AbortSignal,
+	start: (signal: AbortSignal) => ReturnType<typeof compilePreview>,
+) {
+	signal.throwIfAborted();
+	let job = compiling.get(key);
+	if (!job) {
+		const controller = new AbortController();
+		job = { controller, result: start(controller.signal), readers: 0 };
+		compiling.set(key, job);
+	}
+	job.readers++;
+	const release = () => {
+		if (--job.readers > 0) return;
+		compiling.delete(key);
+		if (signal.aborted) job.controller.abort(signal.reason);
+	};
+	signal.addEventListener("abort", release, { once: true });
+	try {
+		return await job.result;
+	} finally {
+		signal.removeEventListener("abort", release);
+		if (!signal.aborted) release();
+	}
+}
+
 function remember(key: string, result: { js: string; css: string }): void {
 	const bytes = (result.js.length + result.css.length) * 2;
 	if (bytes > COMPILE_CACHE_BYTES / 2) return;
@@ -184,6 +223,12 @@ function remember(key: string, result: { js: string; css: string }): void {
 /** Test seam: cases must not see each other's builds. */
 export function resetPreviewCacheForTest(): void {
 	compiled.clear();
+}
+
+/** Exact authorized inputs for a private editing handoff. Never a property of the HTTP payload. */
+const previewSources = new WeakMap<GenUiPreview, SourceFile[]>();
+export function getPreviewSources(preview: GenUiPreview): SourceFile[] | undefined {
+	return previewSources.get(preview);
 }
 
 let activePreviews = 0;
@@ -284,7 +329,9 @@ export async function buildGenUiPreview(
 				}
 				const result = hit
 					? { js: hit.js, css: hit.css }
-					: await deps.compile(sources, signal, kit ?? undefined);
+					: await compileOnce(key, signal, (workerSignal) =>
+							deps.compile(sources, workerSignal, kit ?? undefined),
+						);
 				signal.throwIfAborted();
 				await checkCurrent("compiling");
 				// The ordinary kit URL follows the active workspace. Never use it for a
@@ -320,6 +367,7 @@ export async function buildGenUiPreview(
 				}
 				// Only a build that passed every check is kept.
 				if (!hit) remember(key, result);
+				previewSources.set(preview, sources);
 				return preview;
 			})(),
 		]);

@@ -38,6 +38,8 @@ import type { NarratorPrincipal } from "./narrator-acl";
 import {
 	buildQuestionHistoryInboxProgram,
 	buildQuestionHistoryProgram,
+	canvasWithdrawalProgram,
+	newestQuestionsFirst,
 	QUESTION_HISTORY_BYTES,
 	QUESTION_HISTORY_COLUMNS,
 	QUESTION_HISTORY_LIMIT,
@@ -91,6 +93,7 @@ export interface RevertHistoryApplyResult {
 	/** Send sources whose receipt pages changed; refresh only, never reset upstream sessions. */
 	refreshedNarratorIds: string[];
 	affectedQuestionIds: string[];
+	canvasRequestsChanged?: boolean;
 	replacements: { refId: string; previousMessageId: string; messageId: string }[];
 }
 
@@ -428,6 +431,7 @@ export class RevertHistoryCommitService {
 				affectedNarratorIds: [...snapshot.result.affectedNarratorIds],
 				refreshedNarratorIds: [...snapshot.result.refreshedNarratorIds],
 				affectedQuestionIds: [...snapshot.result.affectedQuestionIds],
+				...(snapshot.result.canvasRequestsChanged ? { canvasRequestsChanged: true } : {}),
 				replacements: snapshot.result.replacements.map((row) => ({ ...row })),
 			};
 		} finally {
@@ -811,11 +815,11 @@ export class RevertHistoryCommitService {
 				);
 			}
 		}
-		const { program: questionProgram, inboxIds } = await this.prepareQuestions(
-			work,
-			selection,
-			allTools,
-		);
+		const {
+			program: questionProgram,
+			reopens,
+			inboxIds,
+		} = await this.prepareQuestions(work, selection, allTools);
 		// Every fixed owner ref this program changes is a recipient target: removed refs become
 		// deletions; a rewrite keeps its message ID and a COW retargets its same ref to a new
 		// one (allocated here so the receipt and the inserted copy share one identity).
@@ -1027,6 +1031,7 @@ export class RevertHistoryCommitService {
 		const relatedChanges =
 			associationProgram.length +
 			questionProgram.length +
+			reopens.length +
 			recipient.program.length +
 			narratorProgram.length +
 			[...changes.values()].filter((action) => action !== "retain").length;
@@ -1061,6 +1066,9 @@ export class RevertHistoryCommitService {
 		for (const message of messages)
 			if (message.action === "delete")
 				work.statements.push(deletion("narrator_messages", { id: message.id }));
+		// Physical question deletes run in associationProgram. Test availability only
+		// after those claims, selected display refs and their tool rows are gone.
+		work.statements.push(...reopens);
 		work.result.affectedNarratorIds = [...affected];
 		work.result.refreshedNarratorIds = recipient.refreshedIds;
 		const selector = selection.selector;
@@ -1266,8 +1274,26 @@ export class RevertHistoryCommitService {
 					"UNAUTHORIZED_ASSOCIATION",
 					"Question owner is outside the fixed history manifest",
 				);
-			const { id, narrator_id, tool_call_id, answer_message_id, status } = row;
-			capture(questions, id, { id, narrator_id, tool_call_id, answer_message_id, status });
+			const {
+				id,
+				rowid,
+				narrator_id,
+				tool_call_id,
+				answer_message_id,
+				status,
+				canvas_id,
+				canvas_tool_call_id,
+			} = row;
+			capture(questions, id, {
+				id,
+				rowid,
+				narrator_id,
+				tool_call_id,
+				answer_message_id,
+				status,
+				canvas_id,
+				canvas_tool_call_id,
+			});
 			if (requestRemoved) requests.add(id);
 			bound(questions.size, QUESTION_HISTORY_LIMIT, "question history rows");
 		};
@@ -1301,13 +1327,22 @@ export class RevertHistoryCommitService {
 		const deletedTools = new Set(
 			selection.history.toolChanges.filter((row) => row.action === "delete").map((row) => row.id),
 		);
+		const displays = new Set<string>();
 		for (const message of selection.history.messages) {
 			const whole = message.action === "delete" || message.action === "unlink";
 			// Full inventory, not only physical deletes: unlink and COW must also withdraw
 			// the original owner's request when its creation block disappears.
 			for (const tool of toolsByMessage.get(message.id) ?? []) {
-				if (!whole && !removedBlocks.get(message.id)?.has(tool.tool_use_id)) continue;
+				const removed = whole || removedBlocks.get(message.id)?.has(tool.tool_use_id);
 				const physical = Number(deletedTools.has(tool.id));
+				if (
+					tool.tool_name === "GenUI" &&
+					(physical ||
+						(tool.narrator_id === message.narratorId &&
+							(removed || message.action === "copy_on_write")))
+				)
+					displays.add(tool.id);
+				if (!removed) continue;
 				const rows = read<QuestionHistoryRow>(
 					`SELECT ${QUESTION_HISTORY_COLUMNS} FROM narrator_questions q INDEXED BY idx_narrator_questions_tool_call WHERE q.tool_call_id=? AND (q.narrator_id=? OR ?=1) LIMIT ?`,
 					[tool.id, message.narratorId, physical, QUESTION_HISTORY_LIMIT + 1],
@@ -1370,11 +1405,17 @@ export class RevertHistoryCommitService {
 				deletedByOwner.set(row.narrator_id, ids);
 			}
 		}
-		const program: Statement[] = [];
+		// Only retire active dependencies of the fixed displays. This does not authorize
+		// reading another narrator's questions, answers or history, or exposing their ids.
+		const canvas = canvasWithdrawalProgram(displays, ({ text, values }) => read(text, values));
+		work.checks.push(...canvas.checks);
+		if (canvas.statements.length) work.result.canvasRequestsChanged = true;
+		const program: Statement[] = canvas.statements;
+		const reopens: Statement[] = [];
 		const inboxRows = new Map<string, QuestionHistoryInboxRow>();
 		let count = 0;
 		let bytes = 0;
-		for (const question of questions.values()) {
+		for (const question of newestQuestionsFirst(questions.values())) {
 			const sizes = await this.page<{
 				question_id: string;
 				message_id: string;
@@ -1443,9 +1484,10 @@ export class RevertHistoryCommitService {
 				requests.has(question.id),
 				physicallyDeleted.has(question.id),
 			);
-			if (plan.statements.length || physicallyDeleted.has(question.id))
+			if (plan.statements.length || plan.reopen || physicallyDeleted.has(question.id))
 				work.result.affectedQuestionIds.push(question.id);
 			program.push(...plan.statements);
+			if (plan.reopen) reopens.push(plan.reopen);
 			await this.pause(work);
 		}
 		work.checks.push(
@@ -1485,7 +1527,7 @@ export class RevertHistoryCommitService {
 			),
 		);
 		program.push(...buildQuestionHistoryInboxProgram([...inboxRows.values()]));
-		return { program, inboxIds: new Set(inboxRows.keys()) as ReadonlySet<string> };
+		return { program, reopens, inboxIds: new Set(inboxRows.keys()) as ReadonlySet<string> };
 	}
 
 	private report(phase: "prepare" | "apply", started: number, statements: number) {

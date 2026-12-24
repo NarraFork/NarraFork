@@ -1,0 +1,68 @@
+.list {
+	container-type: inline-size;
+}
+
+.row {
+	min-height: 2.875rem;
+}
+
+.row:hover,
+.row:focus-within {
+	background-color: var(--mantine-color-default-hover);
+}
+
+.open {
+	flex: 1;
+	min-width: 0;
+}
+
+.open:focus-visible {
+	outline-offset: 0;
+}
+
+.summary {
+	flex: 1;
+	min-width: 0;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: center;
+	padding-block: calc(var(--mantine-spacing-sm) / 2);
+}
+
+.title {
+	color: var(--mantine-color-bright);
+	font-weight: var(--mantine-font-weight-medium);
+}
+
+@container (min-width: 38rem) {
+	.summary {
+		grid-template-columns: 34cqi minmax(0, 1fr);
+		gap: var(--mantine-spacing-md);
+		padding-block: var(--mantine-spacing-sm);
+	}
+}
+
+/* Keep the menu visible on phones and touch tablets. Keyboard focus reveals it on desktop. */
+@media (min-width: 48em) and (not (pointer: coarse)) {
+	.row:not(:hover, :focus-within) .actions:not([aria-expanded="true"], [data-loading]) {
+		opacity: 0;
+	}
+}
+
+.dialogTitle {
+	color: var(--mantine-color-bright);
+	font-weight: var(--mantine-font-weight-bold);
+	font-family: var(--mantine-font-family-headings);
+	overflow-wrap: anywhere;
+}
+
+.icon {
+	flex: 0 0 1.75rem;
+}
+
+.thumbnail {
+	width: 1.75rem;
+	height: 1.75rem;
+	object-fit: cover;
+	border-radius: var(--mantine-radius-sm);
+}

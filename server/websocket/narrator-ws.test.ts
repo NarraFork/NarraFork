@@ -1531,6 +1531,69 @@ describe("narrator WebSocket activity subscription", () => {
 		}
 	});
 
+	it("reads the activity snapshot in a database worker, newest four calls per narrator", async () => {
+		await seedNarrators();
+		const at = (second: number) => `2026-07-19T00:00:${String(second).padStart(2, "0")}.000Z`;
+		db.insert(narratorMessages)
+			.values({
+				id: "activity-message",
+				narratorId: "narrator-idle",
+				role: "assistant",
+				contentJson: [{ type: "text", text: "tools" }],
+				contentText: "tools",
+				createdAt: at(1),
+			})
+			.run();
+		db.insert(narratorMessageRefs)
+			.values({
+				id: "activity-ref",
+				narratorId: "narrator-idle",
+				messageId: "activity-message",
+				seq: 1,
+			})
+			.run();
+		db.insert(narratorToolCalls)
+			.values(
+				[1, 2, 3, 4, 5].map((n) => ({
+					id: `activity-call-${n}`,
+					narratorId: "narrator-idle",
+					messageId: "activity-message",
+					toolUseId: `activity-use-${n}`,
+					toolName: "Read",
+					status: "success" as const,
+					createdAt: at(n + 1),
+				})),
+			)
+			.run();
+		const query = spyOn(sqlite, "query");
+		const prepare = spyOn(sqlite, "prepare");
+		const { ws, sent } = openFakeWs();
+		let mainThreadSql: string[] = [];
+		try {
+			await handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "activity",
+				narratorIds: ["narrator-idle"],
+				requestId: "activity-worker",
+			});
+			mainThreadSql = [...query.mock.calls, ...prepare.mock.calls].map(([sql]) => String(sql));
+		} finally {
+			query.mockRestore();
+			prepare.mockRestore();
+		}
+		const snapshot = sent.find((event) => event.type === "activity_snapshot") as
+			{ toolCalls: Array<{ toolUseId: string }> } | undefined;
+		expect(snapshot?.toolCalls.map((call) => call.toolUseId)).toEqual([
+			"activity-use-2",
+			"activity-use-3",
+			"activity-use-4",
+			"activity-use-5",
+		]);
+		// One query per subscribed narrator on the main connection held the event loop for
+		// seconds when a client subscribed to a hundred narrators at once.
+		expect(mainThreadSql.filter((sql) => /narrator_tool_calls/.test(sql))).toEqual([]);
+	});
+
 	it("sends a snapshot and only the activity projection of the stream", async () => {
 		await seedNarrators();
 		const { ws, sent } = openFakeWs();

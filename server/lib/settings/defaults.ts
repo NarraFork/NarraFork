@@ -284,6 +284,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 	"tokendance.disabled": { desc: "暂停 TokenDance 模型使用但保留连接。", type: "boolean" },
 	"tokendance.generation": { desc: "TokenDance 连接版本，用于取消旧代请求。", type: "number" },
+	"diagnostics.mainThreadProfiler.enabled": {
+		desc: "主线程阻塞分析：持续采样调用栈并给请求、WS 消息、定时器等入口计时，卡顿时记下是谁占住了主线程。默认关闭；数据库语句计时在开启后重启才生效。",
+		type: "boolean",
+	},
+	"diagnostics.mainThreadProfiler.stallThresholdMs": {
+		desc: "主线程卡住多少毫秒才记一条卡顿，默认 200，范围 50–60000。",
+		type: "number",
+	},
 	"diskSafety.mode": {
 		desc: "磁盘安全策略：enforce 拒绝危险写入；warn 仅提示；off 关闭。管理员可临时覆盖，普通工具权限不会绕过。",
 		type: "string",
@@ -568,6 +576,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 
 	// ── agent ───────────────────────────────────────────────────────────
+	"agent.modelRoutingGrants": {
+		desc: "管理员本人通过设置页单独授予 ModelRouting 的写权限，默认关闭。不能通过通用设置或 Agent 修改。",
+		type: "array",
+	},
+	"agent.modelRouting": {
+		desc: "自动选源的默认规则与模型例外。未配置时依次考虑沿用来源、订阅和参考价。请使用 ModelRouting 管理。",
+		type: "object",
+	},
 	"agent.defaultModel": {
 		desc: '新建叙述者的默认模型。格式为 "provider:modelId"，如 "anthropic:claude-sonnet-4.6"。留空表示未配置：此时任何依赖默认模型的操作都会直接报错，而不会回退到某个硬编码模型（回退会让报错指向用户从未选择过的 provider）。',
 		type: "string",
@@ -697,7 +713,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "boolean",
 	},
 	"agent.permissionRuleAutoApprove": {
-		desc: "仅人类管理员可开启。全部允许模式的单条叙述者权限规则申请仍须绑定当前工具执行并完成严格危险反思；不受普通反思关闭或宽松档影响。应用授权防护，并非操作系统沙箱。默认关闭。",
+		desc: "仅人类管理员可开启。全部允许模式下，危险反思开启（任一档位）时，单条叙述者权限规则申请默认由专门的严格反思审批，不等人；本开关让危险反思关闭的会话也这样处理，否则须人工批准。申请始终绑定当前工具执行。应用授权防护，并非操作系统沙箱。默认关闭。",
 		type: "boolean",
 	},
 	"agent.questionReflectionTimeoutMs": {

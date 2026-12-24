@@ -80,11 +80,29 @@ function modelChars(block: CanonicalBlock | null): number {
 }
 
 const INDEX_RESULT_CHARS = 64 * 1024;
+/** Characters of a tool block's input JSON the index keeps: names, paths, commands, patterns. */
+const INDEX_INPUT_CHARS = 2 * 1024;
+/**
+ * Tools whose result is file content already on disk (and in the next Read): their input is
+ * indexed, their result is not. Read, Grep, Glob and StructView results were most of the
+ * index text on real databases.
+ */
+const UNINDEXED_RESULT_TOOLS: ReadonlySet<string> = new Set(["Read", "Grep", "Glob", "StructView"]);
+
+/**
+ * Version of {@link blockIndexText}'s rules. The store writes the current rules; existing
+ * entries follow once the block index rewrite job (`block-index-rewrite.ts`) has gone over
+ * every block, which it does once per version.
+ *
+ * 2: reasoning is not indexed, a tool's input JSON is cut to {@link INDEX_INPUT_CHARS}, and
+ *    the results of {@link UNINDEXED_RESULT_TOOLS} are left out.
+ */
+export const BLOCK_INDEX_TEXT_VERSION = 2;
 
 /**
  * The text a block is found by (§4.6). The reindex job only fills entries the index lacks,
- * trusting the ones the store wrote, so changing this text needs the block index cleared
- * (`narrator_blocks_fts`) and the job started over for existing blocks to follow.
+ * trusting the ones the store wrote; a change to this text bumps
+ * {@link BLOCK_INDEX_TEXT_VERSION}, and the rewrite job brings existing entries along.
  */
 export function blockIndexText(block: CanonicalBlock | null, adoptedOutput?: unknown): string {
 	if (
@@ -105,12 +123,19 @@ export function blockIndexText(block: CanonicalBlock | null, adoptedOutput?: unk
 			}
 			return block.payload.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
 		case "output":
-		case "reasoning":
 			return block.payload.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+		case "reasoning":
+			return "";
 		case "tool": {
 			const result =
-				adoptedOutput === undefined ? "" : outputToText(adoptedOutput).slice(0, INDEX_RESULT_CHARS);
-			return [block.subtype, JSON.stringify(block.payload.input ?? null), result]
+				adoptedOutput === undefined || UNINDEXED_RESULT_TOOLS.has(block.subtype)
+					? ""
+					: outputToText(adoptedOutput).slice(0, INDEX_RESULT_CHARS);
+			return [
+				block.subtype,
+				JSON.stringify(block.payload.input ?? null).slice(0, INDEX_INPUT_CHARS),
+				result,
+			]
 				.filter(Boolean)
 				.join("\n");
 		}

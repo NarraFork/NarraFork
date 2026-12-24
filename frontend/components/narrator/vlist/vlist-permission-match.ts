@@ -33,9 +33,9 @@ export function resolveAsyncQuestionHosts(
 	tools: ReadonlyMap<string, VListToolMeta> | undefined,
 	hostToolIds: ReadonlySet<string>,
 ): ReadonlyMap<string, AsyncQuestionSlot> | undefined {
-	if (!questions?.size || !tools) return questions;
+	if (!questions?.size || !tools || !hostToolIds.size) return questions;
 	const result = new Map(questions);
-	const byId = new Map([...questions].map(([host, slot]) => [slot.id, { host, slot }]));
+	const byId = new Map([...questions].map(([host, slot]) => [slot.question.id, { host, slot }]));
 	const newestByQuestion = new Map<string, { toolId: string; meta: VListToolMeta }>();
 	for (const [toolId, meta] of tools) {
 		if (!hostToolIds.has(toolId) || !meta.awaitQuestionId) continue;
@@ -46,11 +46,10 @@ export function resolveAsyncQuestionHosts(
 		}
 	}
 	for (const [questionId, { toolId }] of newestByQuestion) {
-		const question = byId.get(questionId);
-		if (!question) continue;
-		if (question.slot.question?.status && question.slot.question.status !== "open") continue;
-		result.set(question.host, { ...question.slot, summaryOnly: true });
-		result.set(toolId, question.slot);
+		const source = byId.get(questionId);
+		if (!source || source.slot.question.status !== "open" || result.has(toolId)) continue;
+		result.set(source.host, { ...source.slot, summaryOnly: true });
+		result.set(toolId, source.slot);
 	}
 	return result;
 }
@@ -102,7 +101,9 @@ export function matchPendingPermission(
 }
 
 interface PermissionHostData {
+	toolName?: string;
 	toolUseId?: string;
+	payloadCleared?: boolean;
 	toolDetailRef?: { toolCallId?: string; messageId?: string };
 	status?: string;
 	isTerminal?: boolean;
@@ -113,13 +114,9 @@ export function permissionHostData(data: unknown): PermissionHostData {
 }
 
 /** Never offer questions belonging to the latest Ask on every historical namesake. */
-export function ownsQuestionSlot(
-	data: unknown,
-	meta: VListToolMeta | undefined,
-	expectedPk?: string,
-): boolean {
+export function ownsQuestionSlot(data: unknown, meta: VListToolMeta | undefined): boolean {
 	const ref = permissionHostData(data).toolDetailRef;
-	const owner = expectedPk ?? meta?.toolCallId;
+	const owner = meta?.toolCallId;
 	if (owner && ref?.toolCallId) return ref.toolCallId === owner;
 	if (meta?.ambiguous) return false;
 	return !meta?.messageId || !ref?.messageId || meta.messageId === ref.messageId;

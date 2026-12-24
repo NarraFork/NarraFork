@@ -18,6 +18,7 @@ anchors:
   - frontend/lib/tokendance-recovery.ts
   - frontend/components/providers/tokendance-flow.ts
   - frontend/components/settings/TokenDanceRechargeDialog.tsx
+  - frontend/components/settings/TokenDanceRechargeDialog.test.tsx
   - frontend/components/settings/TokenDanceRecoveryHost.tsx
   - frontend/routes/settings/providers.tokendance.callback.tsx
   - frontend/lib/qr.ts
@@ -51,7 +52,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: 21105d8d91f2085382acab40a9575d298409d453
+verified_at: 567af687c
 ---
 # 网关类提供商
 
@@ -76,6 +77,8 @@ verified_at: 21105d8d91f2085382acab40a9575d298409d453
 - `server/routes/nug.ts`、`tokendance.ts`、`commandcode.ts`：对应路由。
 - 设置页区块 `NUGProvidersSection`、`TokenDanceSection`、`CommandCodeSection` 见 [设置页与路由](settings-ui.md)。
 - 测试：`agent/__tests__/nug-*.test.ts`、`tokendance-provider.test.ts`、`opencode-session.test.ts`、`gateway-events.test.ts`；`routes/__tests__/commandcode-routes.test.ts`。
+
+- Command Code 拉取成功且配置代际仍匹配后，先发布缓存再通知[本地模型库](../model-catalog/sourcing.md)发现新来源；失败或过期响应不会当作新目录发布。
 
 ## 改它时
 - 改 NUG 图片去重要保证「请求结束（成败皆然）必须还原内联数据」，见 `nug-image-dedup.test.ts`、`nug-tool-images.test.ts`。

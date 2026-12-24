@@ -149,6 +149,7 @@ async function openAt(
 	wco: boolean,
 	viewport: { width: number; height: number } = VIEWPORT,
 	sidebarWidth = 250,
+	previous?: string,
 ): Promise<{ page: Page; errors: string[] }> {
 	const context = await browser.createBrowserContext();
 	const page = await context.newPage();
@@ -159,7 +160,13 @@ async function openAt(
 	await page.evaluate(() => localStorage.setItem("narrafork_token", "u1"));
 	await page.waitForFunction(() => (window as unknown as { fixture?: unknown }).fixture);
 	if (wco) await call(page, (f, g: typeof WCO) => f.setWco("right", g), WCO);
-	await call(page, (f, p: string, w: number) => f.open(p, w), path, sidebarWidth);
+	await call(
+		page,
+		(f, p: string, w: number, from?: string) => f.open(p, w, from),
+		path,
+		sidebarWidth,
+		previous,
+	);
 	return { page, errors };
 }
 
@@ -351,6 +358,79 @@ test("wide enough beside the buttons, the same pages stay the title bar (WCO)", 
 		}
 	}
 }, 60_000);
+
+test("phone messages: the list and room each get the full width, including direct links", async () => {
+	const viewport = { width: 390, height: 844 };
+	const { page, errors } = await openAt("/messages?room=room-1", false, viewport);
+	const back = 'button[aria-label="Back to conversations"]';
+	const row = 'main [role="button"][tabindex="0"]';
+	try {
+		await page.waitForSelector(back, { visible: true });
+		const visibleHeaderWidths = () =>
+			page.$$eval("main .nf-chat-header", (headers) =>
+				headers.map((h) => h.getBoundingClientRect().width).filter(Boolean),
+			);
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		await page.click(back);
+		await page.waitForSelector(row, { visible: true });
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		expect(await page.$(back)).toBeNull();
+		await page.click(row);
+		await page.waitForSelector(back, { visible: true });
+		expect(await visibleHeaderWidths()).toEqual([viewport.width]);
+		await page.setViewport(VIEWPORT);
+		await page.waitForSelector(row, { visible: true });
+		expect(await visibleHeaderWidths()).toHaveLength(2);
+		expect(await page.$(back)).toBeNull();
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
+
+test("desktop messages: selecting the open room again preserves one Back to the list", async () => {
+	const { page, errors } = await openAt("/messages", false);
+	const empty = '[data-testid="messages-empty-header"]';
+	const row = 'main [role="button"][tabindex="0"]';
+	try {
+		await page.waitForSelector(row, { visible: true });
+		await page.click(row);
+		await page.waitForSelector(empty, { hidden: true });
+		await page.click(row);
+		await call(page, (f) => f.back());
+		await page.waitForSelector(empty, { visible: true, timeout: 5000 });
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
+
+test("phone messages: room round trips do not add duplicate list entries", async () => {
+	const { page, errors } = await openAt(
+		"/messages?room=room-1",
+		false,
+		{ width: 390, height: 844 },
+		250,
+		"/settings/appearance",
+	);
+	try {
+		const back = 'button[aria-label="Back to conversations"]';
+		const row = 'main [role="button"][tabindex="0"]';
+		// A direct link cannot pop to the previous page. After returning to the
+		// list, however, each room must pop to that same list entry.
+		for (let visit = 0; visit < 3; visit++) {
+			await page.waitForSelector(back, { visible: true });
+			await page.click(back);
+			await page.waitForSelector(row, { visible: true });
+			if (visit < 2) await page.click(row);
+		}
+		await call(page, (f) => f.back());
+		await page.waitForSelector('[data-testid="settings-tall"]', { timeout: 5000 });
+		expect(errors).toEqual([]);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
 
 test("a narrow window: the menu button is in the leading title-bar row and opens the drawer (WCO)", async () => {
 	// Below Mantine's `sm` breakpoint the sidebar is a drawer, opened by the phone's menu button.

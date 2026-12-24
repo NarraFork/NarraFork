@@ -135,7 +135,7 @@ mock.module("@tanstack/react-router", () => ({
 }));
 mock.module("../../hooks/usePlatform", () => ({ usePlatform: () => "linux" }));
 mock.module("../../hooks/useSetupWizardGuard", () => ({ useSetupWizardGuard: () => () => true }));
-mock.module("../../hooks/useModels", () => ({ useAllModels: () => ({ groupedModels: [] }) }));
+mock.module("../narrator/model/ModelPickerMenu", () => ({ ModelPickerMenu: () => null }));
 const validProjectDir = { usablePath: "/instance" as string | null, needsChoice: false };
 let projectDirStatus = validProjectDir;
 mock.module("../../hooks/useProjectDirStatus", () => ({

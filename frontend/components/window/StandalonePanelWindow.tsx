@@ -272,7 +272,7 @@ function WebviewWindow({ initialConfig }: { initialConfig: WebviewLeafConfig }) 
 /** The workspace's narrator-tool wrapper, resolved to the narrator-bound renderer. */
 function NarratorToolWindow({ toolType, narratorId }: { toolType: string; narratorId: string }) {
 	const d = normalizePanelWindowDescriptor({ panelType: toolType, narratorId });
-	if (!d || !("narratorId" in d)) return null;
+	if (!d || !("narratorId" in d) || !d.narratorId) return null;
 	return <NarratorBoundWindow descriptor={d} />;
 }
 

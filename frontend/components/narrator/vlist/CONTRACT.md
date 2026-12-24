@@ -218,7 +218,7 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 - **effectiveOpened**：lodExempt(running/streaming/pendingPermission)恒展开；**最近一次 `spec://tasks.json` 调用的卡（latestSpecTasksToolUseId）恒展开**（`opts.forceExpanded`，由 adapter 从 shell 注入的 `resolveLatestSpecTasksToolUseId` 派生，任务板是叙述者的实时工作状态）；**preferOpen（AskUserQuestion 等操作型卡）在所有 LOD 默认展开，但读者显式折叠（`userCollapsed`）时仍可收起**；**L5 默认展开，但读者显式折叠（`userCollapsed`）时折叠**；L4 近卡随 opened、旧卡折叠；L3 全折叠 header；L1/L2 上游 gate 处理。
   - **⚠️ L5 不是"恒展开"**：早先这里 `return true`，于是 L5 的表头 chevron 是**死的**——shell 的 toggle 把 `!effectiveOpened` 写进 `expanded`，而该分支从不读这个通道，点击存进了没人读的状态，卡片高度毫无变化且没有任何反馈。最难受的正是最需要折叠的卡：被拒的 ExitPlanMode 实测 ~1200px（旧版计划正文 + 反思通知），超过一屏却收不起来。
   - **`userCollapsed` 必须与"派生出的 `opened === false`"区分**。后者来自 `computeDefaultOpen`，不代表读者的意图；在 L5 读它会把所有非自动展开类别的卡全部折叠。因此只有 shell 存有该 key 的偏好时才算显式折叠。
-  - **`lodExempt` 优先于显式折叠**：待审批的卡折叠后权限表单无处可去。`resolveSubagentExpanded` 同一套语义（同样的缺陷、同样的修法）。
+  - **`lodExempt` 优先于显式折叠**：普通工具的审批表单需要展开区域。Agent 委派卡的审批入口在固定卡头，不依赖展开状态。
   - **`preferOpen` ≠ `lodExempt`/`forceExpanded`**：AskUserQuestion 的选项/表单、ExitPlanMode 的 plan 正文是操作内容，低 LOD 也必须默认可见；但读者应能点 chevron 收起。因此 preferOpen 只改默认（`userCollapsed !== true` 时展开），且 adapter 把这类卡的 `collapsesByLod` 设为 false——header toggle 走 `expanded` 通道（可写 false），而不是 `lodUserOverride`（只会强制展开，点不下去）。L1/L2 activity fold 同步豁免 prefer-open 工具：`isKeptToolItem` / `groupToolItemsForLod` / `groupToolRunItemsForLod` 都把它们当 active 留下完整卡。
   - **prefer-open 按工具名，不按 category `"plan"`**：`EnterPlanMode` 与 `ExitPlanMode` 共享 category `plan`，但前者几乎没有可审阅的 plan body。判定单源在 `shared/prefer-open-tool.ts`（`AskUserQuestion` + `ExitPlanMode`）；measure 的 category 兜底只认 `"ask"`，adapter 用 `isPreferOpenTool(toolName)` 写 `opts.preferOpen`。
 - **分组卡**：Paper p=xs + header(+×N badge) + 展开体(子 ToolCallCard 累加)。折叠 default=false。
@@ -240,18 +240,20 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 - **ReasoningCountLine**（L1/L2）：单行 ≈20.8px🟢。
 - **ReasoningStepsTrace**（L3–L5）：表头 + min(N,5)×18.8 + 展开 step markdown🔴。**不读 LOD**：不存在"标题可见但正文打不开"的档位（旧 `titlesOnly` 已下线），L3/L4/L5 形态一致，只有读者展开了哪些步骤不同。
 
-### SubagentCard（唯一直接读 useRenderLod）
-- **外框不由最近活动决定**：`measureSubagentCard` 将内容高度和滚动视口分开。按徽标、描述和导航预留；活动区展开预留三行，折叠预留一行。用户打开 prompt 或文件列表才增加视口预算。待批表单独立预留 240px。委派、结果预览、嵌套和最近调用改变内部内容，不回写整卡高度。
-  - **任务行**（outline P2 PR 9b）：`Agent` 带 `task` 派出时，description 下面一行「任务：标题」🟢，mt2 + 一行 xs（`DELEGATION_ROW_MARGIN_TOP + line.xs`），**不论展开折叠都在**，高度只由它在不在决定（`delegationRowHeight`）；渲染层把这一行的 `height` / `lineHeight` 钉在 `line.xs`，任何排版设置下画出来都正好是测量的那一行。标题和地址先读调用结果的 metadata（`_metadata.outlineDelegation`：Agent 工具写入任务地址、标题、认领代数，前台结果交付后再带附注头的 status/reason）；没有 metadata（旧调用或受限预览）才退回读文本：结果末尾的附注（`<outline_report …>` 头、正文、闭合 `</outline_report>` 三行，先去掉 run service 追加在附注后的 `<subagent_file_changes>` 块）或文本开头 `<background_task_id>` 之后那行「Delegated [[key/sid|标题]]」，都读不到时用调用写的 `task`；地址能解析时标题是大纲链接（`useOutlineLinkProps`，会话宿主里开大纲面板，服务端按读者权限解析，宿主外是纯文字）。
+### SubagentCard（委派记录）
+- 生成启动参数时，已解析的 `template`（或 `subagent_type`）与 `title`（旧调用为 `description`）共享只读单行卡头，哪个先到就先显示哪个。下方仅画当前 `prompt` 或 `task` 的流式纯文本；没有身份字段不留卡头，没有正文不留正文空间，两者都没有时高为 0。`layoutStreamingPrompt` 用同一套字形、字距和宽度折行，按行增长，不设 200px 上限、不画操作栏或摘要。参数封口或提前进入执行即切回委派记录；不能用子代理的活动状态重新开启输入流。
+- L1–L5 都默认单行。`resolveSubagentExpanded` 只认用户选择和显式钻入。关闭时描述、类型、状态、耗时与可用的会话入口共用卡头；执行、启动回执、补载、待批和完成都不能自动展开或改变分组。`sharedFrame` 只改外框绘制。
+- 展开后，模型、推理强度、大纲标题（有权限时链接）、帮手选择与详情开关共用一行。`readSubagentDelegation` 优先使用 `_metadata.outlineDelegation`，历史数据可读结果附注。没有独立的后台徽标。
   - **迟到徽标**：metadata（或退回时的附注）说迟到时，徽标行加一个「迟到」徽标（橙色，tooltip 写原因），徽标行高度不变。新调用只记录启动回执，不因子代理稍后完成而改写。
-  - 三者（标题、地址、迟到原因）都从缓存的 payload 画出来，且保存或投影的工具 metadata 可以单独带来它们（`tool_completed` patch 带 `_metadata`），所以都进 `subagentRevision`（`gtk:` / `gta:` / `gtl:`）。若投影保留了 metadata，可直接画出任务链接和迟到徽标；若只得到前缀，附注被截掉就只显示调用写的 `task`、没有迟到徽标，直到 shell 取回全文——**展开卡片不会取全文**，只有全屏打开结果、或在内联查看器里读过一半时才取（`useVListContentView.ts` 的 `requestFullPayload`）。
-- Recent Calls：≤3 行 × **18.8px（= `TRACE_ROW_HEIGHT`）🟢，行间无缝**（`RECENT_STACK_GAP = 0`）。这些行就是 trace 行：dot + 14px 类别 chip + 单行 `Tool · summary` + 状态槽 + 耗时，高度直接引用 `measure-tool-run` 而不是自己再算一遍；成功不画勾与"耗时紧贴标题"的规则同上，两条渲染路径的一致性由 `RenderSubagent.traceparity.test.tsx` 逐项比对守住。
+  - 任务标题、链接、迟到原因、子会话 ID、详情偏好和活动数据均进入 `subagentRevision`。父面板的 `AgentLifecycleProvider` 只提供绘制数据，不参与测量；没有匹配的后台任务时，启动回执不等于完成，发起调用的耗时也不是子会话执行时间。
+  - 展开概览固定三行 `bareRowMetrics().height`，正在执行显示最多三条连续的活动行，终态在同一空间显示结果或错误摘要及文件统计。状态只在卡头，不在空摘要里复述。读者打开任何详情时，详情取代摘要；最后一项关闭才恢复摘要。即使有新活动、切换执行状态或需要审批，也不能打断用户阅读。会话与审批按钮独立于折叠开关。
   `recentCallSummaries` / `recentCallCategories` 是 render-only（切到 `recentRowCount`），summary 由 shell 注入的 `resolveSubagentRecentSummary` 从 header 的 `inputSummary` 得出；两者都进 `subagentRevision`（`gs:` / `gc:`），因为流式补全 `inputSummary` 时行数/名字/状态都不动，它们是唯一增量。
-- 展开体：prompt ContentViewer **maxHeight:200🟡**、result ContentViewer **maxHeight:300🟡**、permission 子块。
-- effectiveExpanded：lodExempt 恒展开；**L5 默认展开、显式折叠（`userCollapsed`）时折叠**（与 `effectiveOpened` 同一语义，见 §4 那条 ⚠️）；L4 近卡随 opened、旧卡折叠；L3 折叠。
+- 卡片本身不滚动。流式与封口后的提示词共用 `promptTypography()` 的会话正文字体、行高与字距，原样保留换行、空格和 Markdown 字面量。开关文字在窄屏也保留，正文紧接开关。用户点开已知提示词时，按实际行数计高，`resolveDetailCap("code")` 仅为上限。读取截断投影时保留详情窗口；同一调用打开后，重验和补载由 `committed-tool-frame.ts` 复用已提交的提示词高度，不复用正文。历史结果与文件列表仍分别按 `resolveDetailCap("agent-result")` 和七行计高。展开卡片本身不补取全文。
 
 ### 其它列表级元素
-- 问答组件内部内容随表单和答案变化。历史问题和大纲提问使用初始投影决定的 192–420px 视口，待批 AskUserQuestion 使用 320px 视口。溢出在框内滚动，不通过 ResizeObserver 让列表改高。
+- 问卷首帧按内容排版。同步待答与已知异步题直接使用工具卡正文，`layoutTranscriptQuestion` 用完整卡内宽度排出题干、说明、选项（含预览）、回答框和按钮。可写和只读共用模型给出的顶部、段间和题内间距，不再预留或绘制内层提示框。展开原题时只隐藏与首题完全相同的标题栏摘要，收起和紧凑回执仍显示摘要。普通历史答复直接用 `ask` 正文，只剩标题时不占空行。活动 `Await(question)`、大纲 Ask 和缺失入参保留有界视口，超出题数、选项或文本预算的输入保留可滚动入口。只有本页确认成功的异步操作可令对应工具行收成紧凑回执；该回执按会话与账本行绑定真实问题 ID，不依赖下一次批查。补查、重连和其他客户端的决定只替换框内展示。
+- 有完整投影的异步问卷在查状态、只读和远端完结时仍绘制原题及选项，状态与可写控件使用相同的行预算。背景超过六行时只有背景区滚动，键盘可聚焦。窗口首次展示时已有的历史回执按单行排版，后来补入的历史答复不能收紧已展示行。已答原题在原有回答框位置展示答案，紧凑回执在状态与详情之间展示单行答案；长回答在只读详情中查看，不参与测量。补充说明和完整错误解释按需弹出，核验替换操作栏。权威题目与投影不一致时从详情核对，不用旧断行渲染新题。详情弹窗不继承列表断行或输入框排版。
+- `ExitPlanMode` 正文与审批分别排版。Markdown 正文限高 400px，大纲树盒子限高 720px，短正文不垫高，超出只滚正文。点击读取全文的意图按会话、账本行和执行尝试隔离；主动首次补齐计划或操作树可重排，后续缓存和重连沿用已提交视口。审批区按摘要、原因、反馈和本地化按钮行数排版，列表里的计划编辑使用弹窗，反馈草稿在输入框内滚动。
 
 ## 4.5 Live patch —— 实时生成与已提交历史分离
 
@@ -473,7 +475,7 @@ chunked 路径靠 Mantine `<Collapse>`：正文在正常流里，浏览器补间
 | 几何 revision pin effect | 文档**建立/沉降** | 瞬时贴底 |
 | `processScrollFrame` 的 re-glue | 行 paint 后**落定高度** | 瞬时贴底 |
 
-后两者是**兜底路径**，接住的是一切几何变化：首次加载、切换叙述者（restore 提交后台 reload 再替换窗口）、prepend 重吸附、行上报真实高度（权限表单 textarea / 图片 / reflection notice）、footer 解析、视口 resize。这些增量**个个都很小**，所以一旦路由到同一个门控就会逐个通过并开始滑行——**症状是切换叙述者时列表从上方一路滚下来，而不是直接贴底打开**（已实际发生过）。纯函数门控测试抓不到这类问题：门控本身完全正确，错的是"谁有资格问它"。
+后两者是**兜底路径**，接住的是一切几何变化：首次加载、切换叙述者（restore 提交后台 reload 再替换窗口）、prepend 重吸附、读者切换图表原始尺寸或行内编辑触发的高度更新、footer 解析、视口 resize。这些增量**个个都很小**，所以一旦路由到同一个门控就会逐个通过并开始滑行——**症状是切换叙述者时列表从上方一路滚下来，而不是直接贴底打开**（已实际发生过）。纯函数门控测试抓不到这类问题：门控本身完全正确，错的是"谁有资格问它"。
 
 **但后两者也不能无条件瞬时写**：那会在下一帧覆盖写到底，把流式修正刚启动的追赶整段截断。所以它们的规则是**追赶在跑时让位**（`smoothFollowerRef.current?.isActive()`）——追赶每帧重读实时底部，它们要答的那次增长已经在追赶的目标里了。
 
@@ -529,7 +531,7 @@ item 锚点修正、marker 跳转、reveal 跳转、`scrollToBottom` 一律瞬�
 
 ### 前置二：表单高度是算术，不是 dynamic 行
 
-审批表单在首帧就按**预测高度**预留（`vlist-permission-prediction.ts`：PendingPermission → InlinePermissionData 纯函数），挂载后由 `PermissionFormHeightReporter` 上报实高，经 `permissionFormRevision` 进缓存键。结构化编辑（StructSed）的 diff 预览在表单挂载后才拉取，首帧画的是 `preview-loading` 行（`PREVIEW_LOADING_ROW_HEIGHT`），预测必须包含它，否则预览一到就顶跳一次。
+审批表单首帧按 `vlist-permission-prediction.ts` 的纯计算结果排版，初始构建和宽度预览使用同一组文案与操作。`permissionFormRevision` 把问卷原文、选项、占位文字、按钮与行数等测量输入纳入缓存键，不用挂载后的 DOM 实高覆盖行高。结构化编辑（StructSed）的 diff 预览在表单挂载后才拉取，初始布局必须包含 `preview-loading` 行（`PREVIEW_LOADING_ROW_HEIGHT`）。
 
 ### 前置三：`pending` 高于 `initializing`
 

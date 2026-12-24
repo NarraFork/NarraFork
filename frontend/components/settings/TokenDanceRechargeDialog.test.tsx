@@ -36,7 +36,7 @@ const globals = {
 	window,
 	document: window.document,
 	Document: window.Document,
-	navigator: { userAgent: "Desktop" },
+	navigator: { ...window.navigator, userAgent: "Desktop" },
 	HTMLElement: window.HTMLElement,
 	HTMLInputElement: window.HTMLInputElement,
 	Element: window.Element,
@@ -307,6 +307,12 @@ async function renderSection(
 async function inputAmount(value: string) {
 	const input = container.querySelector("input");
 	if (!input) throw new Error("Missing amount input");
+	// NumberInput repositions the caret as it formats the value. linkedom has no selection API.
+	input.setSelectionRange = (start, end) => {
+		input.selectionStart = start;
+		input.selectionEnd = end;
+	};
+	input.setSelectionRange(value.length, value.length);
 	await act(async () => {
 		input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
 		const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;

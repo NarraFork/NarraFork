@@ -175,7 +175,7 @@ export async function prepareUpdateIndexRelease(
 		version: options.version,
 		tag: `v${options.version}`,
 		commit: options.commit,
-		prerelease: releaseChannel(options.version) !== "stable",
+		prerelease: releaseChannel(options.version, options.changelog) !== "stable",
 		publishedAt: options.publishedAt ?? new Date().toISOString(),
 		notes: { path: notes.path, size: notes.size, sha256: notes.sha256 },
 		files,

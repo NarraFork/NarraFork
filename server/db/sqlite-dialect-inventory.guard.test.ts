@@ -434,6 +434,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"wires the SQLite write-lock probe to the main connection and the lock-error notices",
 	],
 	[
+		"server/db/retry-attempt-wait.ts",
+		"shortens the main SQLite connection's `busy_timeout` for lock-retry attempts after the first; a server-managed engine has no synchronous lock wait on the JS thread",
+	],
+	[
 		"server/db/wal-checkpoint-loop.ts",
 		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
 	],
@@ -515,6 +519,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
 	"server/db/write-lock-probe.ts": ["driver", "pragma"],
 	"server/db/write-lock-probe-runtime.ts": ["driver"],
+	"server/db/retry-attempt-wait.ts": ["pragma"],
 	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/offline-connection.ts": ["connectionModule"],
@@ -606,7 +611,17 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
 	// 目录查询用来确认独立的前缀快照文件里有这张表。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog", "json1"],
+	// The import verifier orders binary identifiers in TEMP and writes an independent
+	// allowlist of verified rowids so it never sorts or duplicates the payload bytes.
+	"server/db/snapshot-builder-worker.ts": [
+		"driver",
+		"pragma",
+		"collate",
+		"vacuum",
+		"sqliteCatalog",
+		"json1",
+		"rowid",
+	],
 	"server/db/snapshot-protocol.ts": ["json1", "collate"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
@@ -614,6 +629,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/agent-runtime/publication-outbox.ts": ["nativeClient", "rowid"],
 	"server/services/agent-runtime/publication.ts": ["json1", "nativeClient"],
 	"server/services/agent-runtime/publication-reader.ts": ["driver"],
+	// A bounded legacy request probe and a write fence around historical canvas lookups.
+	"server/services/artifacts-retention.ts": ["indexHint", "sessionFn"],
 	// The injected occupancy source currently uses the SQLite builder; the maintained
 	// graph is backend-neutral, so this is not a permanently SQLite-only module.
 	"server/services/background-occupancy-store.ts": ["drizzleDialect"],
@@ -623,7 +640,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// `pragma` and `errorCode` left this file for `backend/sqlite-maintenance.ts`. `vacuum` stays
 	// because the admin operation is still exposed from here (through the port), and the chain-
 	// end test below depends on that remaining true.
-	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum"],
+	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum", "rowid"],
 	"server/lib/db-worker/storage-cleanup-context-query.ts": ["driver"],
 	"server/lib/db-worker/file-revert-selection-body-query.ts": ["driver"],
 	"server/services/execution-log-service.ts": ["json1"],
@@ -723,11 +740,12 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/lib/narrator-body-length.ts": ["json1"],
 	"server/services/narrator-export.ts": ["handle", "json1"],
 	"server/services/gen-ui/receipt.ts": ["json1"],
+	"server/services/gen-ui/input-request.ts": ["json1"],
 	"server/services/public-narrator-share-gen-ui.ts": ["json1"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
 	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
-	"server/services/narrator-purge.ts": ["handle", "rowid"],
+	"server/services/narrator-purge.ts": ["handle", "rowid", "indexHint"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
@@ -787,6 +805,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"fts5",
 		"errorCode",
 	],
+	// Extract only the dispatch snapshot; PostgreSQL validates and projects the same JSON key.
+	"server/services/model-routing-history.ts": ["json1"],
 	"server/services/narrator-timeline.ts": ["json1"],
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
@@ -799,6 +819,18 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// One-time sharded rowid walk that stores old execution targets in the compact form
 	// (SQLite-only; PostgreSQL rows keep their full values).
 	"server/services/execution-plan-compaction.ts": ["driver", "handle", "rowid"],
+	// The block index rewrite: FTS5 `deletemerge`/`merge` commands and their total_changes() check,
+	// on the rewrite worker's own connection.
+	"server/services/block-index-rewrite-core.ts": [
+		"driver",
+		"fts5",
+		"sessionFn",
+		"rowid",
+		"errorCode",
+	],
+	"server/services/block-index-rewrite-worker.ts": ["driver", "connectionModule", "pragma"],
+	// Starts the rewrite worker on the database file; reads its progress on the main connection.
+	"server/services/block-index-rewrite.ts": ["handle", "connectionModule"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],

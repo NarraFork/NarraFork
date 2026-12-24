@@ -3,6 +3,7 @@ import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { composerDocumentText, parseComposerDocument } from "@shared/composer-document";
 import { type FastModeOverride, type FastModeTier, resolveFastModeTier } from "@shared/fast-mode";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	IconAdjustmentsHorizontal,
 	IconDevices,
@@ -157,7 +158,10 @@ export function DashboardComposer() {
 	// `local` = this server. A remote id makes `cwd` a path on THAT machine, so the local
 	// picker (favorites, drives, mkdir) does not apply there.
 	const [chosenDeviceId, setChosenDeviceId] = useState<string>(prefs.deviceId || LOCAL_DEVICE);
-	const [model, setModel] = useState(prefs.model || FOLLOW_DEFAULT_MODEL);
+	// A remembered choice can be retired since (an old aggregation): the server refuses it.
+	const [model, setModel] = useState(
+		prefs.model && parseModelSelection(prefs.model) ? prefs.model : FOLLOW_DEFAULT_MODEL,
+	);
 	const [fastModeOverride, setFastModeOverride] = useState<FastModeOverride>("inherit");
 	// Same "null = follow the instance default" rule for the create-time session
 	// options, so an untouched composer behaves exactly like a session created

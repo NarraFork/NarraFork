@@ -441,4 +441,25 @@ describe("authorized real-schema topology projection", () => {
 		expect(targets.find((n) => n.id === "grand")?.aliases).toEqual(["grand-helper"]);
 		expect(JSON.stringify(targets)).not.toContain("private-extra");
 	});
+	test("target reads look narrators up by id instead of scanning them", async () => {
+		tree();
+		for (let i = 0; i < 40; i++) seed(`unrelated-${i}`);
+		const plans: string[] = [];
+		const { createCommunicationTargetReader } = await import("../narrator-communication/reader");
+		const read = createCommunicationTargetReader(async (text, params) => {
+			const bound = params as never[];
+			if (text.includes("targets(id)"))
+				for (const row of sqlite.query(`EXPLAIN QUERY PLAN ${text}`).all(...bound) as {
+					detail: string;
+				}[])
+					plans.push(row.detail);
+			return sqlite.query(text).all(...bound) as Record<string, unknown>[];
+		});
+		const targets = await read("grand", { selector: { name: "sibling", activeAliasIds: [] } });
+		expect(targets.map((target) => target.id)).toEqual(["sibling"]);
+		expect(plans.length).toBeGreaterThan(0);
+		// A join against the targets CTE made SQLite scan every narrator and build an
+		// automatic index on the CTE for each prompt build.
+		expect(plans.filter((detail) => /AUTOMATIC|^SCAN n\b/.test(detail))).toEqual([]);
+	});
 });

@@ -736,6 +736,41 @@
 			"when": 1797771752993,
 			"tag": "0104_worktree_retirements",
 			"breakpoints": true
+		},
+		{
+			"idx": 105,
+			"version": "7",
+			"when": 1797832757243,
+			"tag": "0105_canvas_artifacts",
+			"breakpoints": true
+		},
+		{
+			"idx": 106,
+			"version": "7",
+			"when": 1797849112843,
+			"tag": "0106_canvas_resource_identity",
+			"breakpoints": true
+		},
+		{
+			"idx": 107,
+			"version": "7",
+			"when": 1797899860377,
+			"tag": "0107_artifact_owner_kit",
+			"breakpoints": true
+		},
+		{
+			"idx": 108,
+			"version": "7",
+			"when": 1797925416448,
+			"tag": "0108_api_requests_usage_index",
+			"breakpoints": true
+		},
+		{
+			"idx": 109,
+			"version": "7",
+			"when": 1797995115089,
+			"tag": "0109_summary-bump-owner",
+			"breakpoints": true
 		}
   ]
 }

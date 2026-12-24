@@ -1,7 +1,8 @@
 /**
  * `GET /narrators/:id/git-identity` reports the pick of the sidebar folder the session sits
  * in. A session with no pick of its own commits under that folder's identity, so the menus
- * need it to say which identity "follow" means.
+ * need it to say which identity "follow" means. A subagent also reports what it takes from
+ * the session that launched it.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -68,6 +69,17 @@ beforeAll(async () => {
 		{ id: "in-folder", ...base },
 		{ id: "loose", ...base },
 	]);
+	await db.insert(narrators).values([
+		{
+			id: "helper",
+			...base,
+			type: "subagent",
+			parentNarratorId: "in-folder",
+			aclRootNarratorId: "in-folder",
+		},
+		// A fork records where it came from too, but it is a session of its own.
+		{ id: "fork", ...base, parentNarratorId: "in-folder" },
+	]);
 	await db.insert(userGitIdentities).values({
 		id: IDENTITY,
 		userId: USER,
@@ -105,7 +117,11 @@ function app() {
 async function read(narratorId: string) {
 	const response = await app().request(`http://localhost/narrators/${narratorId}/git-identity`);
 	expect(response.status).toBe(200);
-	return (await response.json()) as { selectedId: string | null; folderSelectedId: string | null };
+	return (await response.json()) as {
+		selectedId: string | null;
+		folderSelectedId: string | null;
+		parentSelectedId: string | null;
+	};
 }
 
 test("a session in a folder with a pick reports that folder's pick", async () => {
@@ -114,4 +130,17 @@ test("a session in a folder with a pick reports that folder's pick", async () =>
 
 test("a session outside every folder has no folder pick", async () => {
 	expect(await read("loose")).toMatchObject({ selectedId: null, folderSelectedId: null });
+});
+
+test("a subagent reports the pick it takes from its parent session's folder", async () => {
+	expect(await read("helper")).toMatchObject({
+		selectedId: null,
+		folderSelectedId: null,
+		parentSelectedId: IDENTITY,
+	});
+});
+
+test("only a subagent follows a parent: a fork and a main session report none", async () => {
+	expect(await read("fork")).toMatchObject({ folderSelectedId: null, parentSelectedId: null });
+	expect(await read("in-folder")).toMatchObject({ parentSelectedId: null });
 });

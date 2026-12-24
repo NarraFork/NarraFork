@@ -149,13 +149,16 @@ export function ready(): boolean {
 	return true;
 }
 
+let history: ReturnType<typeof createMemoryHistory>;
+export function back() {
+	history.back();
+}
+
 /** Mount the shell at `path` (a fresh router and query cache each time). */
-export function open(path: string, sidebarWidth = 250): void {
+export function open(path: string, sidebarWidth = 250, previous?: string): void {
 	navWidth = sidebarWidth;
-	const router = createRouter({
-		routeTree,
-		history: createMemoryHistory({ initialEntries: [path] }),
-	});
+	history = createMemoryHistory({ initialEntries: previous ? [previous, path] : [path] });
+	const router = createRouter({ routeTree, history });
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	root?.unmount();
 	root = createRoot(document.getElementById("root") as HTMLElement);

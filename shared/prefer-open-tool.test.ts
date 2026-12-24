@@ -36,6 +36,34 @@ describe("prefer-open-tool", () => {
 		expect(isPreferOpenTool({ toolName: "ExitPlanMode", status: "success" })).toBe(true);
 	});
 
+	test("a question that failed or was stopped folds, whatever its arguments look like", () => {
+		for (const status of ["error", "failed", "denied", "cancelled", "interrupted"])
+			for (const inputJson of [{ async: true }, { _truncated: true }, { questions: [] }])
+				expect(
+					isPreferOpenTool(
+						{ toolName: "AskUserQuestion", status, inputJson },
+						{ compactAuxiliaryContent: true },
+					),
+				).toBe(false);
+	});
+
+	test("an acknowledgement delivered before its full arguments keeps an addressable card", () => {
+		for (const inputJson of [{ _streamingChars: 10 }, { _truncated: true }, {}, undefined]) {
+			expect(
+				isPreferOpenTool(
+					{ toolName: "AskUserQuestion", status: "success", inputJson },
+					{ compactAuxiliaryContent: true },
+				),
+			).toBe(true);
+		}
+		expect(
+			isPreferOpenTool(
+				{ toolName: "AskUserQuestion", status: "success", inputJson: { withdraw: ["id"] } },
+				{ compactAuxiliaryContent: true },
+			),
+		).toBe(false);
+	});
+
 	test("inbox status never changes the persisted question's preferred fold", () => {
 		const tool = { toolName: "AskUserQuestion", status: "success", inputJson: { async: true } };
 		for (const questionStatus of [
@@ -96,7 +124,7 @@ describe("prefer-open-tool", () => {
 		}
 	});
 
-	test("completed GenUI calls still expose pending kit confirmation in persisted result metadata", () => {
+	test("a finished kit_build folds: its receipt says pending long after the user decided", () => {
 		expect(
 			isPreferOpenTool(
 				{
@@ -114,7 +142,7 @@ describe("prefer-open-tool", () => {
 				},
 				{ compactAuxiliaryContent: true },
 			),
-		).toBe(true);
+		).toBe(false);
 	});
 
 	test("AskUserQuestion and ExitPlanMode are prefer-open", () => {

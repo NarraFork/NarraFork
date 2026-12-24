@@ -6,6 +6,7 @@ anchors:
   - package.json
   - bunfig.toml
   - tests/preload.ts
+  - tests/linkedom-mantine.ts
   - scripts/run-ci-tests.ts
   - scripts/test-database-regression.ts
   - tests/scripts/test-database-regression.test.ts
@@ -49,7 +50,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # 测试
 
@@ -69,7 +70,7 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 - 读 Worker 测试要用文件库：`worker-required` 读在 `:memory:` 库或事务内直接抛 `DB_READ_UNSUPPORTED`（`server/db/worker-read.ts:inlineReason`），所以夹具用临时目录下的 WAL 文件库（`__tests__/file-worker-database.ts:openFileWorkerDatabase`、`narrator-worker-fixture.ts:getNarratorWorkerTestDb`）。
 - 文件数据库夹具关闭时先等待读 Worker 退出，再 `sqlite.close(true)` 立即释放准备语句；否则默认延迟关闭可让 Windows 的 WAL 文件保持占用。目录清理仍必须成功，不能用吞掉 `EBUSY` 来代替资源释放（`narrator-worker-fixture.ts`）。
 - Bun 1.5 的 `.rejects` / `.resolves` 断言返回 Promise，测试须 `await` 或返回断言。旧版嵌套等待可能卡住复用的读 Worker，现有 Worker 测试仍先等操作结算再同步断言，用 `settleWorkerRead(...).result()`（`file-worker-database.ts`）或 `captureWorkerRejection` / `captureWorkerRejectionThrower`（`narrator-worker-fixture.ts`）。等待 Worker 读之后才发生的事件时，轮询必须让出宏任务（如 `setTimeout`），只 `await Promise.resolve()` 的循环会永远空转（`workspace-title.test.ts:modelCalled`）。
-- SQLite 方言守卫按具体源登记，而非放宽整个模块：单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
+- SQLite 方言守卫按具体源登记，而非放宽整个模块：[选路历史](../agent/usage.md)在 `sqlite-dialect-inventory.guard.test.ts` 仅为 `server/services/model-routing-history.ts` 登记 `json1`，PG 路径另行验证并提取相同的 `modelRoute` 字段。单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
 - GenUI 待答快照、公开回执识别及截断前的导出投影按使用点登记 JSON1；快照的共享筛选条件用 `COLLATE BINARY` 精确比对受派人、来源和状态。方言登记不豁免 Worker、行数和字节上限。
 - 历史详情的 SQLite `indexHint/json1` 仅登记 `narrator-history-detail.ts`。`PG_INTEGRATION=1` 启用 `display-page-reader.pg.test.ts` 和 `narrator-history-detail.pg.test.ts` 的临时 PostgreSQL 真实读取、预算与撤权回归。
 - 待办首题短标题在 `server/services/human-attention-service.ts` 用 JSON1 从有大小上限的 `summary_json` 投影，对应清单只登记 `json1`。`human-attention-service.test.ts` 覆盖 Worker 查询不拉取完整工具输入。
@@ -86,6 +87,7 @@ verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 - `docs/TESTING.md`：补充背景（仅线索，以代码为准）。
 
 ## 改它时
+- `tests/linkedom-mantine.ts` 仅在 `.test.tsx` 补齐 Mantine 10 和 Floating UI 所需的 `:modal`、`HTMLAnchorElement` 与 `navigator.platform`，测试文件结束后还原。模拟 DOM 不能替代真实浏览器的浮层焦点、Escape 和布局检查。
 - 移动或改名被守卫测试用 `readFileSync` / 目录枚举引用的源文件后，必须全仓搜索旧路径字符串：类型检查和构建都不会报错，只有对应 `*.guard.test.ts` 失败。
 - 改 CI 工作流（作业、权限、动作 pin、分片、Chrome 版本、步骤顺序）要同步 `tests/scripts/ci-workflow.test.ts`，它按字符串/结构断言这些；CI 的测试命令参数只允许 `run-ci-tests.ts:buildNativeTestCommand` 认的那一组，加 `--timeout`、重试或改 reporter 路径会被 `ci-workflow.test.ts` / `run-ci-tests` 相关测试拒绝。
 - 改测试环境隔离（HOME、`NARRAFORK_HOME`、settings 快照恢复）动 `tests/preload.ts`，由 `tests/preload-isolation.test.ts` 校验；改库结构时测试库模板会按 `tests/sqlite-template.ts:sqliteTemplateKey` 自动失效重建。

@@ -7,7 +7,7 @@ import {
 	type ToolOutputImageRef,
 } from "@shared/agent-protocol/tool-output";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
-import { ERROR_CATALOG } from "@shared/error-catalog";
+import type { ErrorMessageCode, ErrorMessageParams } from "@shared/error-catalog";
 import type { FileReferenceContext } from "@shared/file-reference";
 import { isNugPaymentContext } from "@shared/nug-payment";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
@@ -48,7 +48,7 @@ import {
 import { queueContextCharacterRefresh } from "../lib/context-characters";
 import { boundedContextSnapshot } from "../lib/context-usage-snapshot";
 import { updateCustomApiQuotaByPrefix } from "../lib/custom-api-quota-cache";
-import { dbBusyErrorFrom } from "../lib/db-busy";
+import { type DbBusyError, dbBusyErrorFrom, isDbBusyError } from "../lib/db-busy";
 import { sqliteErrorCode } from "../lib/db-resilience";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -597,11 +597,15 @@ function withoutInterpolatedCause(message: string, cause: unknown): string {
 }
 
 /** The stored and broadcast text for a persistence failure. */
-function publishedPersistenceMessage(message: string, cause: unknown, busy: boolean): string {
+function publishedPersistenceMessage(
+	message: string,
+	cause: unknown,
+	busy: DbBusyError | undefined,
+): string {
 	if (busy) {
 		// Lock contention: the catalog sentence, never the driver text or a query dump, even
 		// when the caller already interpolated the cause into its summary.
-		return capPublished(`${withoutInterpolatedCause(message, cause)}: ${ERROR_CATALOG.DB_BUSY.en}`);
+		return capPublished(`${withoutInterpolatedCause(message, cause)}: ${busy.message}`);
 	}
 	const detail = persistenceCauseText(cause);
 	const summary =
@@ -616,17 +620,22 @@ function publishedPersistenceMessage(message: string, cause: unknown, busy: bool
 
 export class CriticalEventPersistenceError extends Error {
 	/**
-	 * `DB_BUSY` when the cause was lock contention (a `DbBusyError` from `withDbRetry`, or a raw
-	 * lock error from a write with no retry). `serializeCatalogErrorMessage` then stores a
-	 * catalog error, so the narrator's error shows localized text instead of the driver's.
+	 * The `DbBusyError`'s code (`DB_BUSY`, or a `DB_BUSY_HELD_*` one naming who held the lock)
+	 * when the cause was lock contention (a `DbBusyError` from `withDbRetry`, or a raw lock error
+	 * from a write with no retry). `serializeCatalogErrorMessage` then stores a catalog error, so
+	 * the narrator's error shows localized text instead of the driver's.
 	 */
-	readonly messageCode?: "DB_BUSY";
+	readonly messageCode?: ErrorMessageCode;
+	readonly messageParams?: ErrorMessageParams;
 
 	constructor(message: string, options?: ErrorOptions) {
-		const busy = dbBusyErrorFrom(options?.cause, "event_persistence") !== undefined;
+		const busy = dbBusyErrorFrom(options?.cause, "event_persistence");
 		super(publishedPersistenceMessage(message, options?.cause, busy), options);
 		this.name = "CriticalEventPersistenceError";
-		if (busy) this.messageCode = "DB_BUSY";
+		if (busy) {
+			this.messageCode = busy.messageCode;
+			this.messageParams = busy.messageParams;
+		}
 	}
 }
 
@@ -2736,6 +2745,8 @@ export async function processEvent(
 						toolResultPersisted = true;
 					} catch (error) {
 						commitError = error;
+						// The commit already retried lock contention for its whole budget.
+						if (isDbBusyError(error)) break;
 					}
 				}
 				ctx.preparedPlanModeToolCalls?.delete(event.toolUseId);
@@ -3606,6 +3617,7 @@ export async function processEvent(
 					model: event.model,
 					credentialId: event.credentialId,
 					referencePricingSnapshot: event.referencePricingSnapshot,
+					modelRoute: event.modelRoute,
 					kind: "narrator",
 				}),
 			);

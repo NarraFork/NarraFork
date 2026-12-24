@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import {
@@ -9,6 +9,7 @@ import {
 	narratorToolCalls,
 	users,
 } from "../../db/schema";
+import * as pool from "../../lib/db-worker/pool";
 import { AppError } from "../../lib/errors";
 import { getNarratorWorkerTestDb } from "../../services/__tests__/narrator-worker-fixture";
 
@@ -158,6 +159,159 @@ describe("async question lifecycle HTTP API", () => {
 		expect(text).not.toContain("large-preview");
 		const page = JSON.parse(text);
 		expect(page.items.map((item: { id: string }) => item.id).sort()).toEqual(["answered", "open"]);
+	});
+
+	test("a full tool-id batch reaches older questions in one indexed Worker read without snapshots", async () => {
+		await seedQuestion("a-old", ROOT, "answered");
+		await seedQuestion("a-legacy");
+		sqlite.run("UPDATE narrator_questions SET summary_json = NULL WHERE id = 'a-legacy'");
+		for (let i = 0; i < 34; i++) await seedQuestion(`new-${i}`);
+		const base = `/narrators/${ROOT}/questions?filter=all&limit=32`;
+		const first = await (await appAs().request(base)).json();
+		expect(first.nextCursor).toBeTruthy();
+		expect(first.items.some((row: { id: string }) => row.id.startsWith("a-"))).toBe(false);
+		const ids = ["a-old", "a-legacy", ...Array.from({ length: 30 }, (_, i) => `new-${i}`)];
+		const query = ids.map((id) => `&toolCallIds=call-${id}`).join("");
+		const dispatch = spyOn(pool, "runReadTask");
+		try {
+			const response = await appAs().request(base + query);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			const text = await response.text();
+			expect(text).not.toContain(SECRET);
+			expect(text).not.toContain("large-preview");
+			const page = JSON.parse(text);
+			expect(page.nextCursor).toBeNull();
+			expect(page.openCount).toBe(31);
+			expect(page.items.map((row: { id: string }) => row.id).sort()).toEqual(ids.sort());
+			expect(page.items).toContainEqual(
+				expect.objectContaining({
+					id: "a-old",
+					toolCallId: "call-a-old",
+					toolUseId: "tool-a-old",
+					narratorId: ROOT,
+					status: "answered",
+					questions: [{ id: "login", header: "如何登录？" }],
+				}),
+			);
+			expect(page.items).toContainEqual(expect.objectContaining({ id: "a-legacy", questions: [] }));
+			const tasks = dispatch.mock.calls.flatMap(([, task]) =>
+				task.kind === "selectRows" && task.sql.includes("narrator_questions") ? [task] : [],
+			);
+			expect(tasks).toHaveLength(1);
+			const [task] = tasks;
+			expect(task.maxRows).toBe(32);
+			expect(task.sql).not.toMatch(
+				/questions_json|answers_json|annotations_json|input_json|output_json|count\(/i,
+			);
+			const plan = sqlite
+				.prepare<{ detail: string }, typeof task.params>(`EXPLAIN QUERY PLAN ${task.sql}`)
+				.all(...task.params);
+			expect(plan.some(({ detail }) => detail.includes("idx_narrator_questions_tool_call"))).toBe(
+				true,
+			);
+			expect(plan.some(({ detail }) => detail.startsWith("SCAN "))).toBe(false);
+		} finally {
+			dispatch.mockRestore();
+		}
+	});
+
+	test("tool-id lookup requires an original visible Ask row in the authorized session", async () => {
+		const ids = [
+			"deferred",
+			"copy",
+			"detached",
+			"mismatch",
+			"wrong-owner",
+			"wrong-tool",
+			"form",
+			"internal",
+			"checkpoint",
+		];
+		for (const id of ids) await seedQuestion(id, PUBLIC);
+		await seedQuestion("hidden", PRIVATE);
+		sqlite.run("UPDATE narrator_questions SET origin = 'user_deferred' WHERE id = 'deferred'");
+		sqlite.run("UPDATE narrator_questions SET origin = 'input_request' WHERE id = 'form'");
+		sqlite.run(
+			"UPDATE narrator_tool_calls SET execution_origin_tool_call_id = 'call-deferred' WHERE id = 'call-copy'",
+		);
+		sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-detached'");
+		sqlite.run("UPDATE narrator_questions SET tool_use_id = 'tool-deferred' WHERE id = 'mismatch'");
+		sqlite.run("UPDATE narrator_questions SET narrator_id = ? WHERE id = 'wrong-owner'", [ROOT]);
+		sqlite.run("UPDATE narrator_tool_calls SET tool_name = 'Bash' WHERE id = 'call-wrong-tool'");
+		sqlite.run("UPDATE narrator_tool_calls SET is_internal = 1 WHERE id = 'call-internal'");
+		sqlite.run(
+			"UPDATE narrator_tool_calls SET is_file_history_checkpoint = 1 WHERE id = 'call-checkpoint'",
+		);
+		const params = new URLSearchParams({ filter: "all" });
+		for (const id of [...ids, "deferred", "hidden"]) params.append("toolCallIds", `call-${id}`);
+		const response = await appAs(VIEWER).request(`/narrators/${PUBLIC}/questions?${params}`);
+		expect(response.status).toBe(200);
+		const page = await response.json();
+		expect(page.items).toEqual([expect.objectContaining({ id: "deferred", canAct: false })]);
+		expect((await appAs().request(`/narrators/${PRIVATE}/questions?${params}`)).status).toBe(404);
+	});
+
+	test("a row copied by an edit finds the question of the original it replaced, with its background", async () => {
+		for (const id of ["edited", "both"]) {
+			await seedQuestion(id);
+			await db.insert(narratorMessages).values({
+				id: `message-copy-${id}`,
+				narratorId: ROOT,
+				role: "assistant",
+				contentJson: [],
+				createdAt: NOW,
+			});
+			await db.insert(narratorMessageRefs).values({
+				id: `ref-copy-${id}`,
+				narratorId: ROOT,
+				messageId: `message-copy-${id}`,
+				seq: ++nextSeq,
+			});
+			await db.insert(narratorToolCalls).values({
+				id: `copy-${id}`,
+				narratorId: ROOT,
+				messageId: `message-copy-${id}`,
+				toolUseId: `tool-${id}`,
+				toolName: "AskUserQuestion",
+				status: "success",
+				executionOriginToolCallId: `call-${id}`,
+				createdAt: NOW,
+			});
+		}
+		// Only the edit's session lost its original row; the other one still shows it.
+		sqlite.run("DELETE FROM narrator_message_refs WHERE id = 'ref-edited'");
+		const read = async (id: string) => {
+			const response = await appAs().request(
+				`/narrators/${ROOT}/questions?filter=all&toolCallIds=copy-${id}&toolCallIds=call-${id}`,
+			);
+			expect(response.status).toBe(200);
+			return (await response.json()).items;
+		};
+		expect(await read("edited")).toEqual([
+			expect.objectContaining({
+				id: "edited",
+				toolCallId: "call-edited",
+				visibleToolCallId: "copy-edited",
+				context: "采样登录，等待期间继续静态调查",
+				canAct: true,
+			}),
+		]);
+		const both = await read("both");
+		expect(both).toEqual([expect.objectContaining({ id: "both", toolCallId: "call-both" })]);
+		expect(both[0].visibleToolCallId).toBeUndefined();
+	});
+
+	test("empty, oversized, legacy or global row lookups cannot become a general list", async () => {
+		const base = `/narrators/${ROOT}/questions?`;
+		for (const query of [
+			"toolCallIds=",
+			"status=open&toolCallIds=a",
+			"toolCallIds=a&".repeat(33),
+		]) {
+			expect((await appAs().request(base + query)).status).toBe(400);
+		}
+		expect((await appAs().request("/narrators/questions?toolCallIds=a")).status).toBe(400);
 	});
 
 	test("pending and history views classify current processing confirmation", async () => {

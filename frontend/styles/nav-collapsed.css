@@ -24,19 +24,17 @@
 	scrollbar-gutter: stable;
 }
 
-/* A page gets a rail; a recent item keeps the status icon as its only color cue. */
-:is(.nf-nav-page, .nf-nav-recent)[data-active] {
-	--nl-bg: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
-	--nl-hover: var(--nl-bg);
+/* Page links use Mantine's rail; recent items have their own status icon. */
+.nf-nav-recent[data-active] {
+	--nl-bg: var(--mantine-color-selected);
+	--nl-hover: var(--mantine-color-hover-strong);
 	--nl-color: var(--mantine-color-bright);
+	/* A selected surface is closer to mid-gray. Lift the subtitle just enough
+	 * for it to remain readable, without giving it the title's bright colour. */
+	--mantine-color-dimmed: color-mix(in srgb, var(--nf-text-muted) 78%, var(--nl-color));
 }
 
-.nf-nav-page[data-active] {
-	box-shadow: inset 3px 0 var(--mantine-primary-color-5);
-}
-
-.nf-nav-page[data-active] .nf-nav-title,
-.nf-nav-recent[data-active] .nf-nav-title {
+[data-active] .nf-nav-title {
 	font-weight: var(--mantine-font-weight-medium);
 }
 

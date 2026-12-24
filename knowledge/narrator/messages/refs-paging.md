@@ -39,6 +39,8 @@ anchors:
   - frontend/lib/api/narrator-rounds.ts
   - shared/export-turn-range.ts
   - shared/message-origin.ts
+  - frontend/components/narrator/message/MessageOriginBadge.tsx
+  - frontend/components/narrator/vlist/vlist-user-bubble-header.test.tsx
   - shared/narrator-timeline.ts
   - shared/narrator-rounds.ts
 keywords:
@@ -79,7 +81,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ---
 # 消息与引用
 
@@ -89,7 +91,8 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - `narrator_messages`：`role` 为 user/assistant/system/sys/disp；`contentJson` 存 content blocks，`parentToolUseId` 把子代理消息挂到工具调用下，`bodyRevision` 在模型可见内容变化时事务内递增；`bodyFormat` 为 1（旧式整体 JSON）或 2（块格式，见[块存储](blocks.md)）（`server/db/schema.ts:narratorMessages`）。
 - `narrator_message_refs`：叙述者与消息的 junction，`(narratorId, messageId)` 唯一，`seq` 定序，`isCompact=1` 标记压缩点，`segmentCompactId` 指向隐藏该引用的分段压缩摘要，`injectionConsumedAt` 记录注入何时被收件循环采纳。
 - `seq` 由 `narrator_runtime.next_seq`（NULL 或无窄行读作 0）单调分配：`narrator-refs/seq-store.ts:claimNextRefSeq` 用窄行 upsert 自增并返回旧值，PG 版先锁 narrators 行，所以同一叙述者的认领仍然串行；写事务应经 `seq-floor-tx.ts:dbTransactionWithSeqFloor`，先把计数抬到不低于现有最高 seq，且只在事务提交后才把叙述者标记为已修复（回滚不会留下假标记）。
-- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。固定版本读遇到版本变化抛 `PRETEXT_DOCUMENT_CHANGED`（409）；未固定时复核候选引用窗口，移动后在共享时限内有限重试。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
+- 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，普通单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。固定版本读遇到版本变化抛 `PRETEXT_DOCUMENT_CHANGED`（409）；未固定时复核候选引用窗口，移动后在共享时限内有限重试。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
+- 私有 `beforeSeq` 可同时传 `historyLod=1|2` 和 `visibleRows=1..512`。`readCompactHistoryWindow` 单次请求最多候选 500 条，按实际准入的连续后缀向前读，每批至多 100 条；L1 按轮估算，L2 连续工具和推理仅计可见尾部，跨批不重置。达到行目标、耗尽、8 批或 Worker 投影累计达到 2 MiB 后不再开新批。共享取消、10 秒时限与版本校验。不改变行内容，预算或估算可能使实际高度小于目标，仍以返回的 `minSeq`、`hasPrev` 续读。
 - 恢复清单：私有 `GET /api/narrators/:id/pretext-document?manifest=1` 只接受 `afterSeq`、`throughSeq`、`limit` 作为附加参数。读取前后校验当前会话读权限，响应 `no-store`。`requireSqliteNarratorSurface` 仍在路由前拒绝 PostgreSQL（503 `POSTGRES_UNSUPPORTED`），服务层的 PG 异步查询不代表 HTTP 已开放。`readPostgresWindow` 只接收 `BunSQLDatabase`，用具名异步段执行只读事务，按剩余时限设置事务内 `statement_timeout`；SQLite 仍走 `worker-required`。
 - `narrator-window.ts:getPretextWindowManifest` 经 `readQuery` 读取当前会话已物化、未被分段压缩隐藏且符合 `ownTurnSql` 的引用，不按作者筛选，也不为清单回填祖先。范围是 `(afterSeq, throughSeq]`，左界默认 -1，未传右界则取可见尾（空为 -1）。按 `seq` 升序，最多 500 条，`limit+1` 判断范围内的 `hasNext`；页面边界同序号无法续读或本会话回合落点变化时拒绝确认。单次读取共用 10 秒时限和取消信号。
 - 清单不带正文，列出 `id/seq`、正文与状态修订及复用候选。仅受限的单个已封口输入或输出块可附 `displayKey`（含块身份、修订和展示元数据）；有工具账本、待同步块或无法核对的用量等则不复用。客户端还要核验缓存对象，见[消息列表](../../frontend/narrator-ui/message-list.md)。固定上界只限定范围，`messageVersion` 不保证各页来自同一快照。
@@ -113,7 +116,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - 摘要卡长文本（只读）：`/ws/narrator` 上的 `round_previews_request`（`narratorId`、`requestId`、`fromSeq`、`toSeq`）→ `round_previews` / `round_previews_error`。按轮首 `seq` 范围最多取 `ROUND_PREVIEW_WINDOW_MAX_ROUNDS`=64 轮，原话 / 回复截到 `ROUND_PREVIEW_USER_TEXT_MAX_CHARS`=200 / `ROUND_PREVIEW_REPLY_MAX_CHARS`=240 字，复用索引的判据与回复扫描、不查压缩边界（`narrator-rounds.ts:listNarratorRoundPreviews`）。读权限走 `authorizeNarratorFrame`（帧在 `NARRATOR_FRAME_READ_TYPES`，无权静默丢弃）；PostgreSQL 后端、读失败、每连接在途超过 `ROUND_PREVIEWS_MAX_IN_FLIGHT`=4 都回错误帧；公开分享连接直接回错误帧（`websocket/round-previews-ws.ts`）。
 - 导出：`GET /api/narrators/:id/export`（Markdown 或 JSON，可选回合范围）流式分页输出，每页一条带索引的范围查询，字节预算由 SQL 强制；懒分叉的祖先历史用 `resolveLazyLineage` 联合读取，不触发回填写；每处截断都在输出里标注，JSON 以 `"complete": true` 收尾，没有它就是不完整（`narrator-export.ts`、`narrators.ts` 的 `/export`、`/export-turns`）。
 - Markdown/JSON 对 GenUI 表单答复复用[公开投影](../../collaboration/sharing.md)。轮次预览与截断的子消息可能丢失原生标记，Worker 须在截取前查消息关联或受限的注入块（兼容旧列和仅存块行）；只返回静态提示，不透露答复长度。
-- 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。
+- 消息来源：`MessageOrigin` 为 user / system / assistant，`originLabel` 存 `sourceKey` 或 `sourceKey:detail` 的稳定机器标记（如 `autoContinuation`、`forkNarrator`、`agentMessage`），前端渲染时再走 i18n（`shared/message-origin.ts`）。普通画布消息仍保留 `user` 作者，`originLabel` 为 `canvas:v1:<来源会话 ID>:<永久画布 ID 或空>`；`MessageOriginBadge` 直接显示渠道，详情显示来源。公开分享和普通 JSON 导出只保留 `canvas`，不带两个 ID；SQLite 迁移包导入同样把该来源降为仅展示的 `canvas`，不当作本机已验证的 sender。
 - 基准脚本 `server/scripts/benchmark-narrator-history.ts` 对历史查询跑 EXPLAIN 与计时，不是运行时代码。
 
 ## 从哪读起
@@ -121,6 +124,8 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - `server/services/narrator-messages.ts:narratorMessageQueries`：全部消息读写入口。
 - 前端：`lib/api/narrator-timeline.ts` 是时间线客户端，`lib/api/narrator-rounds.ts` 是轮次索引客户端。
 - 测试：`narrator-messages-history.test.ts`、`narrator-refs/__tests__/seq-store-contract.test.ts`、`store-selection.test.ts`、`narrator-timeline.test.ts`、`narrator-rounds.test.ts`、`narrator-rounds-no-large-fields.test.ts`、`narrator-export.test.ts`。
+
+- `narrator-messages.ts` 补子代理历史卡片时保留原始模型值，未固定强度则从配置目标取默认值，`auto:` 用对应模型 ID，不为每张卡重跑选路。无法解析的旧值不阻止打开历史；跟随父模型只读上次继承决策。
 
 ## 改它时
 - 动历史表的写入：只能经 `narratorStore` / `narratorPersistence`；新增直接写这些表的模块会被 `narrator-history-writers.guard.test.ts` 拦下（要登记为受审计的写入者）。

@@ -6,8 +6,14 @@ import {
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import { type FileReferenceDisplay, fileReferenceDisplay } from "@shared/file-reference";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
-import type { HistoryFallback } from "@shared/history-display";
+import {
+	ACTIVITY_VISIBLE_SUFFIX,
+	type HistoryFallback,
+	OLDER_HISTORY_MAX_REFS,
+	type OlderHistoryTarget,
+} from "@shared/history-display";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import { formatModelSelection } from "@shared/model-selection";
 import type { CatchUpChildAnchor, CatchUpCursor } from "@shared/narrator-catch-up";
 import { MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
 import {
@@ -98,6 +104,7 @@ import {
 	RUNTIME_SOURCE_COLUMNS,
 } from "../lib/runtime-source";
 import { resolveDefaultReasoningEffort, resolveProvider } from "../lib/settings";
+import { configuredModelSelection } from "../lib/settings/provider";
 import { toolCallWithExecutionTargets } from "../lib/tool-execution-target-projection";
 import { MAX_BATCH_DELETE_BLOCKS } from "../lib/validators/narrators";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
@@ -114,6 +121,7 @@ import {
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
 import { resolveNarratorMessageOnlyRevert } from "./file-history-policy";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { blockReadsEnabled } from "./narrator-block-scans";
 import {
 	assistantFlatText,
@@ -150,7 +158,10 @@ import {
 	updateRecipientMessageRef,
 } from "./narrator-persistence";
 import { attachPrefixHistorySource } from "./narrator-prefix-state";
-import { reconcileQuestionHistoryInTransaction } from "./narrator-question-history";
+import {
+	type QuestionHistoryResult,
+	reconcileQuestionHistoryInTransaction,
+} from "./narrator-question-history";
 import {
 	assertNoLazyChildrenForHistoryRewriteTx,
 	ensureRefsCoverMessage,
@@ -211,9 +222,11 @@ import { toolEditPreviewColumns } from "./tool-edit-preview";
 
 async function notifyQuestionHistoryAfterCommit(
 	narratorId: string,
-	questionIds: string[],
+	history?: QuestionHistoryResult,
 ): Promise<void> {
-	if (!questionIds.length) return;
+	if (history?.canvasRequestsChanged) notifyHumanAttentionChanged();
+	const questionIds = history?.affectedQuestionIds;
+	if (!questionIds?.length) return;
 	try {
 		const { notifyQuestionHistoryChanged } = await import("./narrator-question-service");
 		await notifyQuestionHistoryChanged(narratorId, questionIds);
@@ -546,6 +559,7 @@ function planDerivedHistoryCleanup(
 	const warnings: HistoryWarning[] = [];
 	const messageIds: string[] = [];
 	const toolCallIds: string[] = [];
+	const displayToolIds: string[] = [];
 	const checkpoints: FileHistoryCheckpointGroup[] = [];
 	const observations: unknown[] = [];
 	const warned = new Set<string>();
@@ -692,6 +706,7 @@ function planDerivedHistoryCleanup(
 			reserve(refs.length);
 			observations.push(refs);
 			const referenced = new Set(refs.map((ref) => ref.messageId));
+			const orphanIds: string[] = [];
 			for (const row of rows) {
 				if (seenMessages.has(row.id)) continue;
 				seenMessages.add(row.id);
@@ -705,29 +720,52 @@ function planDerivedHistoryCleanup(
 					continue;
 				}
 				reserve(1, row.bytes);
-				const childTools = loadHistoryToolsTx(tx, [row.id], reserve);
-				observations.push(childTools);
-				if (!skipRevert && childTools.length > 0) {
-					throw new AppError(
-						"Child tool history requires a complete rollback selection",
-						409,
-						"HISTORY_DERIVED_SELECTION_REQUIRED",
-					);
-				}
-				assertNoRunningCompactMessagesTx(tx, [row.id]);
-				messageIds.push(row.id);
-				toolCallIds.push(...childTools.map((tool) => tool.id));
-				if (skipRevert)
-					checkpoints.push(
-						...checkpointGroupsTx(tx, [{ messageId: row.id, seq }], reserve, childTools),
-					);
-				pending.push(
-					...childTools.map((tool) => ({ call: tool, seq, shared: false, depth: depth + 1 })),
+				orphanIds.push(row.id);
+			}
+			if (!orphanIds.length) continue;
+			// The row/byte budget covers the whole child batch. Inspect its ledger and
+			// compact state once, not once per envelope in a long child history.
+			const childTools = loadHistoryToolsTx(tx, orphanIds, reserve);
+			observations.push(childTools);
+			if (!skipRevert && childTools.length > 0) {
+				throw new AppError(
+					"Child tool history requires a complete rollback selection",
+					409,
+					"HISTORY_DERIVED_SELECTION_REQUIRED",
 				);
+			}
+			assertNoRunningCompactMessagesTx(tx, orphanIds);
+			messageIds.push(...orphanIds);
+			if (!childTools.length) continue;
+			const groups = checkpointGroupsTx(
+				tx,
+				orphanIds.map((messageId) => ({ messageId, seq })),
+				reserve,
+				childTools,
+			);
+			const checkpointByMessage = new Map(groups.map((group) => [group.messageId, group]));
+			const toolsByMessage = Map.groupBy(childTools, (tool) => tool.messageId);
+			// Keep traversal and checkpoint order independent of the batched SQL order.
+			for (const id of orphanIds) {
+				const checkpoint = checkpointByMessage.get(id);
+				if (checkpoint) checkpoints.push(checkpoint);
+				for (const tool of toolsByMessage.get(id) ?? []) {
+					toolCallIds.push(tool.id);
+					if (tool.toolName === GEN_UI_TOOL_NAME) displayToolIds.push(tool.id);
+					pending.push({ call: tool, seq, shared: false, depth: depth + 1 });
+				}
 			}
 		}
 	}
-	return { messageIds, toolCallIds, checkpoints, warnings, observations, subagentNarratorIds };
+	return {
+		messageIds,
+		toolCallIds,
+		displayToolIds,
+		checkpoints,
+		warnings,
+		observations,
+		subagentNarratorIds,
+	};
 }
 
 function assertNoRunningCompactMessagesTx(tx: MessageTx, messageIds: string[]) {
@@ -934,6 +972,15 @@ function planBlockDeletions(
 		!!opts?.skipRevert,
 		reserve,
 	);
+	// COW leaves a historical copy, not a live display. Only the original execution
+	// owner losing its ref invalidates the show; another holder's copy does not.
+	for (const plan of plans) {
+		if (!plan.isShared || !plan.remaining.length) continue;
+		for (const tool of plan.toolCalls) {
+			if (tool.narratorId === narratorId && tool.toolName === GEN_UI_TOOL_NAME)
+				derived.displayToolIds.push(tool.id);
+		}
+	}
 	derived.warnings.push(
 		...missingToolHistoryWarnings(
 			plans.flatMap((plan) =>
@@ -1165,7 +1212,7 @@ async function deleteBlockSelection(
 	let removedRefMessageIds = planned.plans
 		.filter((plan) => plan.remaining.length === 0)
 		.map((plan) => plan.message.id);
-	let affectedQuestionIds: string[] = [];
+	let questionHistory: QuestionHistoryResult | undefined;
 	const mutate = (tx: MessageTx) => {
 		// Recheck refs, content, tool evidence and narrator version after async rollback.
 		// A drift rejects the whole transaction rather than following a moved index.
@@ -1176,13 +1223,14 @@ async function deleteBlockSelection(
 				"HISTORY_DELETE_STALE",
 			);
 		}
-		affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
-			deletedMessageIds: [...removedRefMessageIds, ...planned.derived.messageIds],
+		questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+			deletedMessageIds: removedRefMessageIds,
+			derivedDisplayToolIds: planned.derived.displayToolIds,
 			deletedToolBlocks: toolUses.filter(
 				(block): block is { messageId: string; toolUseId: string } =>
 					typeof block.toolUseId === "string",
 			),
-		}).affectedQuestionIds;
+		});
 		insertFileHistoryCheckpoints(tx, narratorId, planned.derived.checkpoints);
 		deleteOrphanedMessages(tx, planned.derived.messageIds);
 		for (const plan of planned.plans) {
@@ -1240,7 +1288,7 @@ async function deleteBlockSelection(
 		throw error;
 	}
 	if (snapshotRevert) snapshotRevert = { ...snapshotRevert, historyCommitted: true };
-	await notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds);
+	await notifyQuestionHistoryAfterCommit(narratorId, questionHistory);
 
 	// Persisted block edits must reach already-open narrators. Broadcast the exact
 	// post-COW message row; a refresh remains the source of truth, while this keeps
@@ -1746,13 +1794,14 @@ async function deleteMessageRange(
 		}
 	};
 	try {
-		let affectedQuestionIds: string[] = [];
+		let questionHistory: QuestionHistoryResult | undefined;
 		const apply = (tx: MessageTx, planned: ReturnType<typeof planMessageRangeDeletion>) => {
 			if (planned.refs.length === 0) return;
 			measureSync("questions", () => {
-				affectedQuestionIds = reconcileQuestionHistoryInTransaction(tx, narratorId, {
+				questionHistory = reconcileQuestionHistoryInTransaction(tx, narratorId, {
 					deletedMessageIds: planned.refs.map((ref) => ref.messageId),
-				}).affectedQuestionIds;
+					derivedDisplayToolIds: planned.derived.displayToolIds,
+				});
 			});
 			measureSync("checkpoints", () =>
 				insertFileHistoryCheckpoints(tx, narratorId, planned.checkpoints),
@@ -1855,7 +1904,7 @@ async function deleteMessageRange(
 			revertWarnings = result.warnings ?? [];
 		}
 		await measureAsync("questionNotifications", () =>
-			notifyQuestionHistoryAfterCommit(narratorId, affectedQuestionIds),
+			notifyQuestionHistoryAfterCommit(narratorId, questionHistory),
 		);
 		// A removed Agent/Task card archives its subagent after the transaction commits.
 		if (planned.derived.subagentNarratorIds.length > 0) {
@@ -2591,11 +2640,17 @@ interface SubagentActivityOwner {
  * dashboard activity cards' snapshot. Same bounded projection as a subagent
  * card's recent calls: never reads `input_json` or outputs into JS.
  */
+/**
+ * The newest tool rows of each narrator, for activity cards. On SQLite this runs in a
+ * database read worker: a WebSocket subscription can ask for a hundred narrators at
+ * once, and running one query per narrator on the main thread held it for seconds.
+ */
 export function loadRecentToolCallActivity(
 	narratorIds: string[],
 	limit: number,
+	signal?: AbortSignal,
 ): Promise<Map<string, SubagentActivityToolCall[]>> {
-	return loadLatestSubagentToolCalls(narratorIds, limit);
+	return loadHistorySubagentToolCalls(narratorIds, signal, undefined, limit);
 }
 
 async function loadLatestSubagentToolCalls(
@@ -2649,6 +2704,7 @@ async function loadHistorySubagentToolCalls(
 	narratorIds: string[],
 	signal?: AbortSignal,
 	deadlineAt?: number,
+	limit = SUBAGENT_ACTIVITY_LIMIT,
 ): Promise<Map<string, SubagentActivityToolCall[]>> {
 	if (!narratorIds.length) return new Map();
 	assertDisplayReadActive(signal, deadlineAt);
@@ -2657,12 +2713,12 @@ async function loadHistorySubagentToolCalls(
 		activeDatabaseBackend === "postgres" ||
 		(process.env.NODE_ENV === "test" && sqlite.filename === ":memory:")
 	)
-		return loadLatestSubagentToolCalls(narratorIds);
+		return loadLatestSubagentToolCalls(narratorIds, limit);
 	if (!sqlite.filename || sqlite.filename === ":memory:" || sqlite.inTransaction)
 		throw new WorkersUnavailableError("requires_committed_file");
 	const rows = await runReadTask<SubagentActivityRows>(
 		sqlite.filename,
-		{ kind: "subagentActivity", narratorIds },
+		{ kind: "subagentActivity", narratorIds, limit },
 		{ signal, timeoutMs: deadlineAt === undefined ? 15_000 : Math.max(1, deadlineAt - Date.now()) },
 	);
 	assertDisplayReadActive(signal, deadlineAt);
@@ -2696,11 +2752,16 @@ async function buildSubagentActivities(
 	const nestedByNarrator = await loadNestedSubagentSummaries(narratorIds);
 	const toolCallsByNarrator = await loadHistorySubagentToolCalls(narratorIds, signal, deadlineAt);
 	for (const owner of owners) {
+		// An old or currently unsourced selection must not prevent opening history.
+		// Inspect the configured target without running routing for every activity card.
+		const target =
+			owner.model && !owner.reasoningEffort ? configuredModelSelection(owner.model) : null;
+		const profile =
+			target?.kind === "auto" ? target.modelId : target && formatModelSelection(target);
+		const provider = target?.kind === "legacy" ? resolveProvider(target.model) : undefined;
 		const effectiveReasoningEffort =
 			owner.reasoningEffort ??
-			(owner.model
-				? resolveDefaultReasoningEffort(resolveProvider(owner.model), owner.model)
-				: undefined);
+			(profile ? resolveDefaultReasoningEffort(provider, profile) : undefined);
 		// In-memory read of the last run's decision; resolving traits per card here
 		// would turn a history page into a query storm.
 		const modelInheritance =
@@ -3036,6 +3097,7 @@ async function loadAggregateRefMessages(
 	deadlineAt?: number,
 	maxRawBytes = AGGREGATE_BODY_BYTE_LIMIT,
 	historyAnchor?: number,
+	onOutputBytes?: (bytes: number) => void,
 ) {
 	assertDisplayReadActive(signal, deadlineAt);
 	const refs = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds));
@@ -3043,6 +3105,7 @@ async function loadAggregateRefMessages(
 		ioBudget,
 		boundedHistory: true,
 		historyAnchor,
+		onOutputBytes,
 		signal,
 		maxRawBytes,
 		timeoutMs: deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - Date.now()),
@@ -3225,6 +3288,7 @@ async function buildTreeFromTopLevelRefs(
 	historyAnchor: number,
 	signal?: AbortSignal,
 	deadlineAt = Date.now() + 10_000,
+	onOutputBytes?: (bytes: number) => void,
 ) {
 	const started = performance.now();
 	const messageIds = refRows.map((r) => r.messageId);
@@ -3236,6 +3300,7 @@ async function buildTreeFromTopLevelRefs(
 		deadlineAt,
 		DISPLAY_PAGE_LIMITS.maxRawBytes,
 		historyAnchor,
+		onOutputBytes,
 	);
 	const seqMap = new Map(refRows.map((r) => [r.messageId, r.seq]));
 	topMessages.sort((a, b) => (seqMap.get(a.id) ?? 0) - (seqMap.get(b.id) ?? 0));
@@ -3263,6 +3328,9 @@ async function buildTreeFromTopLevelRefs(
 		ioBudget,
 		signal,
 		deadlineAt,
+		AGGREGATE_BODY_BYTE_LIMIT,
+		undefined,
+		onOutputBytes,
 	);
 	const scopedAt = performance.now();
 	const activities = await loadSubagentActivitiesForToolUseIds(
@@ -3368,6 +3436,7 @@ async function readHistoryWindow(
 	placement: OwnTurnPlacement,
 	deadlineAt: number,
 	signal?: AbortSignal,
+	onOutputBytes?: (bytes: number) => void,
 ) {
 	for (;;) {
 		assertDisplayReadActive(signal, deadlineAt);
@@ -3380,6 +3449,7 @@ async function readHistoryWindow(
 				anchor,
 				signal,
 				deadlineAt,
+				onOutputBytes,
 			);
 		} catch (error) {
 			const invalid = error instanceof AppError && error.code === "DISPLAY_PAGE_INVALID_JSON";
@@ -3402,6 +3472,98 @@ async function readHistoryWindow(
 			({ rows, anchor } = smallerHistoryWindow(rows, anchor));
 		}
 	}
+}
+
+/** Count compact rows newest first, carrying folds across worker windows. This
+ * is an admission estimate, not a second layout engine: never measure or parse
+ * markdown here. The newest activity can disappear into the loaded boundary. */
+function compactHistoryCounter(lod: 1 | 2) {
+	let visible = 0;
+	let activity = ACTIVITY_VISIBLE_SUFFIX;
+	let countedReply = false;
+	return (
+		messages: readonly {
+			role: string;
+			origin?: unknown;
+			contentJson?: unknown;
+			historyFallback?: unknown;
+		}[],
+	) => {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i];
+			const blocks = Array.isArray(message.contentJson) ? message.contentJson : [];
+			const turn =
+				message.role === "user" &&
+				(message.origin == null || message.origin === "user" || message.origin === "assistant") &&
+				!blocks.every((block) => block.type === "tool_result");
+			if (turn || message.historyFallback) {
+				visible += turn ? 2 : 1;
+				activity = 0;
+				countedReply = false;
+				continue;
+			}
+			if (message.role !== "assistant") continue;
+			for (let j = blocks.length - 1; j >= 0; j--) {
+				const block = blocks[j];
+				if (
+					block.type === "text" &&
+					typeof block.text === "string" &&
+					block.text.length &&
+					(lod === 2 || !countedReply)
+				) {
+					visible += 2;
+					countedReply = true;
+					activity = 0;
+				} else if (
+					block.type === "tool_use" ||
+					block.type === "reasoning" ||
+					block.type === "thinking"
+				) {
+					// L1 keeps one process header per finished round, L2 the visible suffix.
+					if (activity++ < (lod === 1 ? 1 : ACTIVITY_VISIBLE_SUFFIX)) visible++;
+				}
+			}
+		}
+		return visible;
+	};
+}
+
+/** One authorization/version fence and deadline for the entire negotiated page.
+ * Each projection may admit only a suffix. Continue immediately BEFORE that
+ * suffix, not before the requested batch (seq values need not be consecutive). */
+async function readCompactHistoryWindow(
+	narratorId: string,
+	rows: HistoryRef[],
+	target: OlderHistoryTarget,
+	placement: OwnTurnPlacement,
+	deadlineAt: number,
+	signal?: AbortSignal,
+) {
+	const count = compactHistoryCounter(target.lod);
+	let end = rows.length;
+	let projectedBytes = 0;
+	const charge = (bytes: number) => {
+		projectedBytes += bytes;
+	};
+	const tree: Awaited<ReturnType<typeof readHistoryWindow>>["tree"][number][] = [];
+	// Stop admitting batches at 2 MiB. A final bounded top + inline projection
+	// adds at most another 2 MiB; cap work even for tiny/isolated fallback rows.
+	for (let batch = 0; batch < 8 && end > 0 && projectedBytes < 2 * 1024 * 1024; batch++) {
+		const slice = rows.slice(Math.max(0, end - 100), end);
+		const part = await readHistoryWindow(
+			narratorId,
+			slice,
+			slice.length - 1,
+			placement,
+			deadlineAt,
+			signal,
+			charge,
+		);
+		end -= part.rows.length;
+		tree.unshift(...part.tree);
+		if (count(part.tree) >= target.visibleRows) break;
+	}
+	return { tree, rows: rows.slice(end) };
 }
 /**
  * Resolve the pending Await-agent selectors across a batch of loaded messages.
@@ -4471,6 +4633,7 @@ const narratorMessageQueriesUnlocked = {
 		opts: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			olderTarget?: OlderHistoryTarget;
 			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
@@ -4479,7 +4642,15 @@ const narratorMessageQueriesUnlocked = {
 	) {
 		const deadlineAt = Date.now() + 10_000;
 		assertDisplayReadActive(opts.signal, deadlineAt);
-		const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 100), 1), 100);
+		const olderTarget =
+			opts.beforeSeq != null &&
+			Number.isSafeInteger(opts.beforeSeq) &&
+			opts.afterSeq == null &&
+			opts.aroundSeq == null
+				? opts.olderTarget
+				: undefined;
+		const ceiling = olderTarget ? OLDER_HISTORY_MAX_REFS : 100;
+		const limit = Math.min(Math.max(Math.trunc(opts.limit ?? ceiling), 1), ceiling);
 		const hasAroundSeq =
 			opts.afterSeq == null &&
 			opts.beforeSeq == null &&
@@ -4605,12 +4776,15 @@ const narratorMessageQueriesUnlocked = {
 						hasOlderAround,
 					};
 				}
-				const refRows = await db
+				const refsQuery = db
 					.select({ messageId: narratorMessageRefs.messageId, seq: narratorMessageRefs.seq })
 					.from(narratorMessageRefs)
 					.where(and(...conditions))
 					.orderBy(ascending ? asc(narratorMessageRefs.seq) : desc(narratorMessageRefs.seq))
 					.limit(limit + 1);
+				const refRows = olderTarget
+					? await readQuery(refsQuery, narratorSurfaceReadOptions(readBudget))
+					: await refsQuery;
 				const hasMoreInDirection = refRows.length > limit;
 				const pageRows = hasMoreInDirection ? refRows.slice(0, limit) : refRows;
 				// Descending queries return newest-first; flip to the ascending order the
@@ -4698,14 +4872,16 @@ const narratorMessageQueriesUnlocked = {
 			const target =
 				aroundTarget == null ? -1 : pageRows.findIndex((row) => row.seq >= aroundTarget);
 			const anchor = ascending ? 0 : target < 0 ? pageRows.length - 1 : target;
-			const admitted = await readHistoryWindow(
-				narratorId,
-				pageRows,
-				anchor,
-				placement,
-				deadlineAt,
-				opts.signal,
-			);
+			const admitted = olderTarget
+				? await readCompactHistoryWindow(
+						narratorId,
+						pageRows,
+						olderTarget,
+						placement,
+						deadlineAt,
+						opts.signal,
+					)
+				: await readHistoryWindow(narratorId, pageRows, anchor, placement, deadlineAt, opts.signal);
 			const tree = stripProviderMetadata(stripRedundantToolCallRows(admitted.tree));
 			const minSeq = admitted.rows[0].seq;
 			const maxSeq = admitted.rows[admitted.rows.length - 1].seq;

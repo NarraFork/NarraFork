@@ -45,7 +45,6 @@ import {
 	type OAIContentPart,
 	type OAIMessage,
 	OpenAIProvider,
-	requestPromptCacheKey,
 	resolveCodexRequestReasoningEffort,
 	type ResponsesFunctionCallOutputMessage,
 	stampReasoningSource,
@@ -953,7 +952,6 @@ export class CodexProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		applyOpenAIChatOptions(request, params, true);
-		if (params.replay) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

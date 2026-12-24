@@ -18,6 +18,7 @@ import {
 	resumeDbWorkerPool,
 	runEphemeralReadTask,
 	runReadTask,
+	runScanReadTask,
 	runShortReadTask,
 	setDbWorkerSpecifiersForTest,
 	shutdownDbWorkerPool,
@@ -367,6 +368,40 @@ test("short reads execute and reuse a worker while the ordinary pool is full", a
 		controller.abort();
 		await Promise.all([active, ...queued]);
 	}
+});
+
+test("table scans queue behind their own reader and leave the ordinary ones free", async () => {
+	const dbPath = shortReadDb();
+	fixture(hanging);
+	const controller = new AbortController();
+	const scan = (value: number, options: { dedupeKey?: string } = {}) =>
+		failureOf(
+			runScanReadTask(
+				dbPath,
+				{ ...shortTask, sql: `SELECT ${value}` },
+				{ signal: controller.signal, ...options },
+			),
+		);
+	// More scans than there are readers in the ordinary pool; the last two are the same scan.
+	const scans = [scan(1), scan(2), scan(3), scan(4), scan(5, { dedupeKey: "same" })];
+	scans.push(scan(5, { dedupeKey: "same" }));
+	try {
+		await nextTaskPost.promise;
+		setDbWorkerSpecifiersForTest(null);
+		expect(await runReadTask(dbPath, shortTask)).toEqual(shortResult);
+		expect(getDbWorkerPoolStats()).toMatchObject({
+			busy: 0,
+			queued: 0,
+			workers: 1,
+			scans: { workers: 1, concurrency: 1, queued: 4, maxQueued: 64 },
+		});
+	} finally {
+		controller.abort();
+		for (const failure of await Promise.all(scans))
+			expect(failure).toMatchObject({ code: "DB_READ_ABORTED" });
+	}
+	// The interrupted reader is replaced: the next scan runs.
+	expect(await runScanReadTask<typeof shortResult>(dbPath, shortTask)).toEqual(shortResult);
 });
 
 test("short-read congestion rejects overflow and drops cancelled or expired waiters", async () => {

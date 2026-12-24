@@ -10,7 +10,7 @@ import { buildBrowserAssets, fileAppFrame, previewDockResponse } from "./browser
 import { browserLaunchEnvironment, fileReference } from "./test-fixtures";
 
 /**
- * A shown app starts on entering the viewport, even in history. Actions still need confirmation.
+ * An old inline card runs when visible. Only verified Canvas gestures bypass confirmation.
  */
 const executablePath = process.env.BROWSER_EXECUTABLE || process.env.NF_TEST_CHROMIUM_PATH;
 const browserTest = executablePath ? test : test.skip;
@@ -21,6 +21,14 @@ export default function App() {
 		<p id="ready">app</p>
 		<Button id="ask" onClick={() => genUI.sendPrompt("Ship it")}>Ask</Button>
 		<Button id="submit" onClick={() => genUI.submit({ size: "L", count: 2 }, "Chosen")}>Submit</Button>
+		<div>
+			<Button id="direct" onClick={() => canvas.sendPrompt("Try another", "designer")}>Try another</Button>
+			<Button id="local" onClick={() => canvas.sendPrompt("Local only")}>Local</Button>
+			<Button id="decide" onClick={() => canvas.submit({palette:"blue"})}>Adopt</Button>
+			<Button id="file" onClick={() => canvas.openFile("images/choice.png")}>Open image</Button>
+		</div>
+		<canvas.Form title="Vote" fields={[{name:"vote", label:"Vote"}]} message="Adopt" />
+		<canvas.Form title="Comments" action="sendPrompt" fields={[{name:"first"}, {name:"second"}]} />
 	</div>;
 }`;
 
@@ -47,7 +55,7 @@ async function visibleControls(page: Page) {
 }
 
 browserTest(
-	"a shown app runs in its card, and what it sends waits for the reader",
+	"canvas gestures act directly while legacy prompts and waiting forms still require confirmation",
 	async () => {
 		const asset = await buildBrowserAssets("preview.browser.fixture.tsx");
 		const root = await realpath(await mkdtemp(join(tmpdir(), "nf-app-ui-browser-")));
@@ -68,6 +76,9 @@ browserTest(
 			repositoryKey: "repo",
 		});
 		let builds = 0;
+		let contentVersion: string | undefined;
+		let decisionOpen = false;
+		let holdDecision: Promise<void> | undefined;
 		let detail: "waiting" | "expired" = "waiting";
 		const messages: unknown[] = [];
 		const answers: Array<{ url: string; body: unknown }> = [];
@@ -78,6 +89,52 @@ browserTest(
 				const path = new URL(request.url).pathname;
 				const dock = previewDockResponse(request, detail);
 				if (dock) return dock;
+				if (path.endsWith("/canvas-request")) {
+					if (!decisionOpen) return Response.json({ request: null });
+					const version = contentVersion;
+					await holdDecision;
+					return Response.json({
+						request: {
+							contentVersion: version,
+							narratorId: "main",
+							requestId: "decision",
+							toolUseId: "ask",
+							toolCallId: "request-row",
+							revision: 1,
+							assignmentVersion: 1,
+							status: "open",
+							title: "Choose a palette",
+							context: "",
+							canvas: {
+								narratorId: "narrator-id",
+								toolUseId: saved.toolUseId,
+								toolCallId: saved.toolCallId,
+							},
+							answerMessageId: null,
+							submissionId: null,
+							decidedAt: null,
+						},
+					});
+				}
+				if (path.endsWith("/main/gen-ui/requests/decision")) {
+					const answer = await request.json();
+					return Response.json({
+						ok: true,
+						requestId: "decision",
+						submissionId: answer.submissionId,
+						status: "answered",
+						answerMessageId: "saved",
+					});
+				}
+				if (path.endsWith("/file-references/resolve")) return Response.json(await request.json());
+				if (path.endsWith("/file-references/image-preview"))
+					return new Response(
+						Buffer.from(
+							"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+							"base64",
+						),
+						{ headers: { "Content-Type": "image/png" } },
+					);
 				if (path.endsWith("/messages")) {
 					messages.push(await request.json());
 					return Response.json({ ok: true });
@@ -93,12 +150,13 @@ browserTest(
 						backend: () => backend,
 						authorize: async (_n, _u, _d, path) => path,
 					});
+					contentVersion = bundle.sourceHash;
 					return Response.json(bundle);
 				}
 				const file = asset(path);
 				if (file) return file;
 				return new Response(
-					'<!doctype html><html><head><base href="/nf/"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>',
+					'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><base href="/nf/"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>',
 					{ headers: { "Content-Type": "text/html" } },
 				);
 			},
@@ -138,8 +196,76 @@ browserTest(
 			const frame = await appFrame(page);
 			expect(builds).toBe(2);
 
-			// The app asks to send: nothing goes out until the reader confirms.
-			await frame.click("#ask");
+			// A real click goes directly to the same conversation. A different target
+			// requires a single host confirmation showing both the exact ID and text.
+			await Promise.all([
+				page.waitForResponse((res) => res.url().endsWith("/narrator-id/messages")),
+				frame.click("#local"),
+			]);
+			await page.waitForFunction(() => document.body.textContent?.includes("genUi.sent"));
+			expect(await page.$("[data-preview-confirm]")).toBeNull();
+			expect(messages.splice(0)).toMatchObject([{ message: "Local only" }]);
+			await frame.click("#direct");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(await page.$eval("[data-preview-recipient]", (el) => el.textContent)).toBe("designer");
+			expect(await page.evaluate(() => document.body.textContent)).toContain(
+				"Send this to the chat? Try another",
+			);
+			expect(messages).toEqual([]);
+			await page.click("[data-preview-cancel]");
+			await frame.click("#direct");
+			await page.waitForSelector("[data-preview-confirm]");
+			expect(messages).toEqual([]);
+			const [message] = await Promise.all([
+				page.waitForRequest((req) => req.url().endsWith("/designer/messages")),
+				page.click("[data-preview-confirm]"),
+			]);
+			expect(message.headers()["x-narrafork-canvas"]).toContain("&target=designer");
+			await page.waitForFunction(() => document.body.textContent?.includes("genUi.sent"));
+			expect(messages.splice(0)).toMatchObject([{ message: "Try another" }]);
+			decisionOpen = true;
+			const displayed = contentVersion;
+			expect(displayed).toMatch(/^[0-9a-f]{64}$/);
+			const gate = Promise.withResolvers<void>();
+			holdDecision = gate.promise;
+			await Promise.all([
+				page.waitForRequest((req) => req.url().includes("/gen-ui/canvas-request?")),
+				frame.click("#decide"),
+			]);
+			// Replace the iframe before the lookup returns. The original click remains
+			// locked to its own preview, never to the replacement build.
+			await writeFile(join(directory, "App.tsx"), APP.replace('id="ready"', 'id="rebuilt"'));
+			const previous = await page.$('iframe[title="Demo preview"]');
+			await page.evaluate(() =>
+				window.previewFixture.emit({
+					type: "workspace_paths_changed",
+					narratorId: "narrator-id",
+					truncated: true,
+				}),
+			);
+			await page.waitForFunction(() => document.body.textContent?.includes("genUi.sending"));
+			await page.waitForFunction((old) => !old?.isConnected, {}, previous);
+			const nextFrame = await appFrame(page);
+			await nextFrame.waitForSelector("#rebuilt");
+			expect(contentVersion).not.toBe(displayed);
+			await nextFrame.click("#direct");
+			const submitted = page.waitForRequest((req) =>
+				req.url().endsWith("/main/gen-ui/requests/decision"),
+			);
+			gate.resolve();
+			const decision = await submitted;
+			expect(JSON.parse(decision.postData() ?? "{}")).toMatchObject({
+				fields: { palette: "blue" },
+				status: "submitted",
+				contentVersion: displayed,
+			});
+			await page.waitForFunction(() =>
+				document.body.textContent?.includes("genUi.request.answered"),
+			);
+			expect(await page.$("[data-preview-confirm]")).toBeNull();
+
+			// Legacy app API still asks for confirmation.
+			await nextFrame.click("#ask");
 			await page.waitForFunction(() =>
 				document.body.textContent?.includes("Send this to the chat? Ship it"),
 			);
@@ -149,17 +275,21 @@ browserTest(
 					page.waitForResponse((response) => response.url().endsWith("/messages")),
 					page.click("[data-preview-confirm]"),
 				]);
-			await confirmChat();
-			expect(messages).toEqual([{ message: "Ship it" }]);
+			const [legacy] = await confirmChat();
+			expect(legacy.request().headers()["x-narrafork-canvas"]).toContain("&target=narrator-id");
+			expect(messages).toEqual([{ message: "Ship it", clientSubmissionId: expect.any(String) }]);
 
-			await frame.click("#submit");
+			await nextFrame.click("#submit");
 			await page.waitForFunction(() => document.body.textContent?.includes("size: L"));
 			await page.click("[data-preview-cancel]");
 			expect(messages).toHaveLength(1);
-			await frame.click("#submit");
+			await nextFrame.click("#submit");
 			await page.waitForFunction(() => document.body.textContent?.includes("size: L"));
 			await confirmChat();
-			expect(messages[1]).toEqual({ message: "Chosen\nsize: L\ncount: 2" });
+			expect(messages[1]).toEqual({
+				message: "Chosen\nsize: L\ncount: 2",
+				clientSubmissionId: expect.any(String),
+			});
 
 			// The same app as a waiting render must never offer an expired answer as chat.
 			await page.evaluate(() => window.previewFixture.wait(true));
@@ -169,7 +299,7 @@ browserTest(
 			const alert = await page.waitForSelector(".dv-render-overlay [role=alert]");
 			expect(await alert?.evaluate((el) => el.textContent)).toBe("This form has closed");
 			expect(await page.$("[data-preview-surface], [data-preview-confirm]")).toBeNull();
-			expect(builds).toBe(2);
+			expect(builds).toBe(3);
 			expect(await page.evaluate(() => window.previewFixture.floatPreview())).toBe("floating");
 			await page.waitForSelector(".dv-resize-container .dv-active-tab", { hidden: true });
 			await page.click(".nf-panel-header > button:last-of-type");
@@ -190,6 +320,50 @@ browserTest(
 			await open();
 			const app = await fileAppFrame(page, "[data-preview-surface] iframe");
 			await app.waitForSelector("#submit");
+			// Neither the trusted relay nor a legacy sendPrompt can turn an answer for
+			// this waiting tool into chat or write to the open asynchronous question.
+			const waitUrl = "/nf/api/narrators/narrator-id/gen-ui/form/tool%2F1?toolCallId=call%2F1";
+			const unexpected: string[] = [];
+			page.on("request", (req) => {
+				if (/\/(?:messages|gen-ui\/(?:canvas-request|requests\/))/.test(req.url()))
+					unexpected.push(req.url());
+			});
+			await app.type("input[name=vote]", "Yes");
+			for (const [selector, message, fields] of [
+				["#decide", "", { palette: "blue" }],
+				['[role=form][aria-label="Vote"] button', "Adopt", { vote: "Yes" }],
+				["#direct", "Try another", {}],
+				["#ask", "Ship it", {}],
+			] as const) {
+				await app.click(selector);
+				await page.waitForSelector("[data-preview-confirm]");
+				expect(await page.$eval("[data-preview-surface]", (node) => node.textContent)).toContain(
+					`Submit this answer? ${JSON.stringify({ message, fields }, null, 2)}`,
+				);
+				expect(await page.$("[data-preview-recipient]")).toBeNull();
+				expect(answers).toEqual([]);
+				await Promise.all([
+					page.waitForResponse((response) => response.url().endsWith(waitUrl)),
+					page.click("[data-preview-confirm]"),
+				]);
+				await page.waitForSelector("[data-preview-surface] [role=alert]");
+				expect(answers.splice(0)).toEqual([
+					{ url: waitUrl, body: { status: "submitted", message, fields } },
+				]);
+				expect(unexpected).toEqual([]);
+			}
+			// Individual fields fit; composing the labels and two values for a message does not.
+			const comments = '[role=form][aria-label="Comments"]';
+			for (const name of ["first", "second"]) {
+				await app.focus(`${comments} input[name=${name}]`);
+				await page.keyboard.sendCharacter("x".repeat(1000));
+			}
+			await app.click(`${comments} button`);
+			const warning = await app.waitForSelector(`${comments} [role=alert]`);
+			expect(await warning?.evaluate((el) => el.textContent)).toContain("2000");
+			expect(await page.$("[data-preview-confirm]")).toBeNull();
+			expect(unexpected).toEqual([]);
+			await app.evaluate(() => window.scrollTo(0, 0));
 			for (let i = 0; i < 5; i++) await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("200%");
 			// Frame.click uses unscaled CSS coordinates inside transformed frames.
@@ -240,6 +414,43 @@ browserTest(
 				"Send this to the chat?",
 			);
 			expect(messages).toHaveLength(2);
+
+			// No dock on a phone: use the scoped file reader, not /fs or the chat route.
+			const phone = await browser.newPage();
+			phone.setDefaultTimeout(8_000);
+			await phone.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+			await phone.goto(`http://127.0.0.1:${server.port}/nf/`, { waitUntil: "networkidle0" });
+			await phone.evaluate(() => window.previewFixture.show(new Date().toISOString()));
+			const mobileApp = await appFrame(phone);
+			expect(await phone.evaluate(() => document.querySelector(".dv-groupview") === null)).toBe(
+				true,
+			);
+			const errors: string[] = [];
+			phone.on("pageerror", (error) => errors.push(String(error)));
+			for (const theme of ["light", "dark"] as const) {
+				await phone.evaluate((value) => window.previewFixture.theme(value), theme);
+				const [image] = await Promise.all([
+					phone.waitForRequest((req) =>
+						req.url().includes("/narrator-id/file-references/image-preview?"),
+					),
+					mobileApp.click("#file"),
+				]).catch(async (error) => {
+					throw new Error(
+						`Canvas file drawer failed: ${errors.join(", ")} ${await phone.evaluate(() => document.body.innerText)}`,
+						{ cause: error },
+					);
+				});
+				const query = new URL(image.url()).searchParams;
+				expect(query.get("path")).toBe("/workspace/images/choice.png");
+				expect(query.get("deviceId")).toBe("local");
+				await phone.waitForSelector("[role=dialog] img");
+				expect(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+					true,
+				);
+				await phone.keyboard.press("Escape");
+				await phone.waitForSelector("[role=dialog]", { hidden: true });
+			}
+			await phone.close();
 
 			// A different tab changed credentials, but this page hasn't received storage yet.
 			await clickZoomed("#ask");

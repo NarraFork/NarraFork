@@ -30,6 +30,7 @@ import {
 	TOOL_ROUTINE_MODES,
 	type ToolRoutineMode,
 } from "@shared/routine-modes";
+import { toolCommandId, toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconChevronDown,
 	IconChevronRight,
@@ -291,10 +292,10 @@ function OptionalToolsTab() {
 							<div style={{ flex: 1, minWidth: 0 }}>
 								<Group gap="xs">
 									<Text size="sm" fw={600}>
-										{routine.name}
+										{toolDisplayName(routine.name)}
 									</Text>
 									<Badge size="xs" variant="light" color="yellow">
-										/load {routine.id}
+										/load {toolCommandId(routine.id)}
 									</Badge>
 								</Group>
 								<Text size="xs" c="dimmed">

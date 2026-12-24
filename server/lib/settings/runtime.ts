@@ -44,7 +44,7 @@ export function buildRuntimeSettings(source: NarraForkSettings, admin = false): 
 		},
 		outline: { enabled: source.outline?.enabled ?? false },
 		requestEvidence: { autoPin: source.requestEvidence?.autoPin ?? "off" },
-		// Unknown auto/aggregation readiness is not a confirmed failure; do not route.
+		// Unknown auto readiness is not a confirmed failure; do not route.
 		summaryModelAvailable: runtimeModelReadiness(source, agent.summaryModel),
 	};
 	if (admin) {

@@ -120,7 +120,7 @@ it("reserves only a compact receipt for a finished GenUI request and restores it
 	expect(height("req")).toBe(Number(open) - 580 + 88);
 	expect(height()).toBe(open);
 });
-describe("subagent cards default to folded at L1 and expanded at L2–L5", () => {
+describe("delegation cards default to folded at all LODs", () => {
 	it.each([1, 2, 3, 4, 5] as const)(
 		"L%s keeps multiple finished subagents between their ordinary-tool neighbours",
 		(lod) => {
@@ -161,16 +161,19 @@ describe("subagent cards default to folded at L1 and expanded at L2–L5", () =>
 				lod <= 2 ? "activity-trace" : "tool-call",
 			]);
 			for (const item of built.items.filter((item) => item.spec.kind === "subagent-card")) {
-				expect(item.spec.opts?.collapsesByLod).toBe(lod === 1);
+				expect(item.spec.opts?.collapsesByLod).toBe(false);
 				const measured = item.measured as MeasuredSubagent;
-				expect(measured.effectiveExpanded).toBe(lod !== 1);
-				expect(measured.resultBlockHeight > 0).toBe(lod !== 1);
+				expect(measured.effectiveExpanded).toBe(false);
+				expect(measured.resultBlockHeight).toBe(0);
+				expect(measured.viewportHeight).toBe(measured.headerHeight);
 				for (const opened of [false, true]) {
 					const toggled = VLIST_REGISTRY["subagent-card"].measure(item.spec.data, 600, lod, {
 						...item.spec.opts,
-						...(lod === 1 ? { lodUserOverride: opened } : { opened }),
+						opened,
 					}) as MeasuredSubagent;
 					expect(toggled.effectiveExpanded).toBe(opened);
+					expect(toggled.height > measured.height).toBe(opened);
+					expect(toggled.resultBlockHeight).toBe(0);
 				}
 			}
 		},

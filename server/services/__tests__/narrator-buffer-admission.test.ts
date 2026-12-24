@@ -27,7 +27,15 @@ import { chmodSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { eq } from "drizzle-orm";
 import { users as pgUsers } from "../../db/postgres-schema";
-import { narratorBufferedMessages, narrators, users } from "../../db/schema";
+import {
+	narratorBufferedMessages,
+	narratorMessageRefs,
+	narratorMessages,
+	narrators,
+	narratorToolCalls,
+	narratorToolOutputs,
+	users,
+} from "../../db/schema";
 import { logger } from "../../lib/logger";
 import { MAILBOX_LIMITS } from "../agent-runtime/limits";
 import { createMailboxStore } from "../agent-runtime/mailbox";
@@ -113,6 +121,98 @@ describe("queued user identity", () => {
 	db.insert(users)
 		.values({ ...author, passwordHash: "private-hash", createdAt: new Date().toISOString() })
 		.run();
+
+	test("canvas access revoked at SQLite transaction entry prevents even busy admission", async () => {
+		const { assertCanvasAccess } = await import("../gen-ui/input-request");
+		const { acceptUserMessage } = await import("../narrator-session");
+		const now = new Date().toISOString();
+		const narratorId = "canvas-target";
+		const canvas = { narratorId: "canvas-source", toolCallId: "canvas-row", toolUseId: "show" };
+		const session = { ownerUserId: author.id, createdAt: now, updatedAt: now };
+		db.insert(narrators)
+			.values({ ...session, id: narratorId })
+			.run();
+		db.insert(narrators)
+			.values({
+				...session,
+				id: canvas.narratorId,
+				type: "subagent",
+				parentNarratorId: narratorId,
+				aclRootNarratorId: narratorId,
+			})
+			.run();
+		const origin = { narratorId: canvas.narratorId, messageId: "canvas-msg" };
+		db.insert(narratorMessages)
+			.values({
+				id: origin.messageId,
+				narratorId: origin.narratorId,
+				role: "assistant",
+				contentJson: [],
+				createdAt: now,
+			})
+			.run();
+		db.insert(narratorMessageRefs)
+			.values({ ...origin, id: "canvas-ref", seq: 1 })
+			.run();
+		const directory = "/project/.narrafork/gen_ui/palette";
+		db.insert(narratorToolCalls)
+			.values({
+				...origin,
+				id: canvas.toolCallId,
+				toolUseId: canvas.toolUseId,
+				toolName: "GenUI",
+				status: "success",
+				executionIdentityVersion: 1,
+				executionAttempt: 1,
+				inputJson: { action: "show", path: directory },
+				createdAt: now,
+				completedAt: now,
+			})
+			.run();
+		db.insert(narratorToolOutputs)
+			.values({
+				toolCallId: canvas.toolCallId,
+				outputJson: {
+					_metadata: {
+						genUi: {
+							version: 1,
+							toolUseId: canvas.toolUseId,
+							toolCallId: canvas.toolCallId,
+							workspaceKey: "fixture",
+							deviceId: "local",
+							cwd: "/project",
+							directory,
+							entry: "App.tsx",
+							title: "Palette",
+						},
+						genUiShow: { version: 1, size: "md", shownAt: now },
+					},
+				},
+			})
+			.run();
+		await assertCanvasAccess({ narratorId, userId: author.id, canvas });
+		registerLiveLoop(narratorId);
+		const transaction = db.transaction.bind(db);
+		const revoke = spyOn(db, "transaction").mockImplementationOnce((work, config) => {
+			db.update(narratorToolCalls)
+				.set({ outputCleared: true })
+				.where(eq(narratorToolCalls.id, canvas.toolCallId))
+				.run();
+			return transaction(work, config);
+		});
+		try {
+			const attempt = acceptUserMessage(narratorId, "From the canvas", {
+				userId: author.id,
+				creator: author,
+				canvasAdmission: { canvas },
+			});
+			await expect(attempt).rejects.toMatchObject({ statusCode: 404 });
+			expect(revoke).toHaveBeenCalled();
+			expect(await readPersistedTexts(narratorId)).toEqual([]);
+		} finally {
+			revoke.mockRestore();
+		}
+	});
 
 	test("explicit primary snapshot survives canonical profile changes", async () => {
 		const snapshot = { ...author, username: "snapshot-name", avatarColor: "pink" };

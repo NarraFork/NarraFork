@@ -1,0 +1,181 @@
+.editor,
+.options,
+.actions,
+.field {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.editor {
+	flex: 1;
+	column-gap: var(--mantine-spacing-xs);
+	color: var(--mantine-color-text);
+	font-size: var(--mantine-font-size-sm);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+/* Break between the prompt and the whole action group before wrapping either one. */
+.prompt {
+	flex: 1 1 auto;
+	min-width: 0;
+	max-width: 100%;
+	white-space: pre-wrap;
+	font-weight: 500;
+}
+
+.context {
+	color: inherit;
+	background: none;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	white-space: inherit;
+	overflow-wrap: anywhere;
+	text-align: start;
+	cursor: pointer;
+}
+
+.context:hover {
+	text-decoration: underline;
+}
+
+.context svg {
+	vertical-align: middle;
+}
+
+.hint,
+.description,
+.preview {
+	font-size: var(--mantine-font-size-xs);
+	color: var(--mantine-color-dimmed);
+	font-weight: 400;
+}
+
+.hint {
+	margin-inline: 0.35rem;
+}
+
+.description {
+	display: block;
+}
+
+.options[data-details],
+.options[data-details] > [data-question-option],
+.options[data-details] > label,
+.preview,
+.field {
+	flex-basis: 100%;
+}
+
+.choice,
+.icon,
+.submit {
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	min-width: 0;
+	max-width: 100%;
+	min-height: 1.75rem;
+	padding: 0.2rem 0.55rem;
+	color: var(--mantine-color-text);
+	background: var(--mantine-color-default);
+	border: 1px solid var(--mantine-color-default-border);
+	border-radius: var(--mantine-radius-sm);
+	font: inherit;
+	font-size: var(--mantine-font-size-xs);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	text-align: start;
+	cursor: pointer;
+}
+
+.choice svg,
+.choice input {
+	flex-shrink: 0;
+	margin: 0;
+	accent-color: var(--mantine-primary-color-filled);
+}
+
+.icon {
+	padding: 0.25rem;
+	min-width: 1.75rem;
+	justify-content: center;
+	color: var(--mantine-color-dimmed);
+	background: transparent;
+	border-color: transparent;
+}
+
+:is(.choice, .icon):hover:not(:disabled) {
+	background: var(--mantine-color-default-hover);
+}
+
+.choice[aria-pressed="true"],
+.choice:has(input:checked),
+.icon[aria-expanded="true"] {
+	background: var(--mantine-primary-color-light);
+	border-color: var(--mantine-primary-color-filled);
+}
+
+.submit {
+	background: var(--mantine-primary-color-filled);
+	color: var(--mantine-primary-color-contrast);
+	border-color: transparent;
+}
+
+.submit:hover:not(:disabled) {
+	background: var(--mantine-primary-color-filled-hover);
+}
+
+:is(.choice, .icon, .submit):disabled,
+.choice:has(input:disabled) {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.preview pre {
+	white-space: pre-wrap;
+	font-family: var(--mantine-font-family-monospace);
+	margin: 0;
+	color: var(--mantine-color-text);
+}
+
+.field {
+	flex-wrap: nowrap;
+	align-items: flex-start;
+}
+
+.field textarea {
+	min-width: 0;
+	flex: 1;
+	font: inherit;
+	border-radius: var(--mantine-radius-sm);
+	border: 1px solid var(--mantine-color-default-border);
+	background: var(--mantine-color-body);
+	padding: 0.25rem 0.5rem;
+	color: inherit;
+	resize: vertical;
+}
+
+.actions {
+	margin-inline-start: auto;
+}
+
+.editor :is(button, textarea, input):focus-visible {
+	outline: 2px solid var(--mantine-primary-color-filled);
+	outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+	.choice,
+	.icon,
+	.submit {
+		min-height: 2.25rem;
+		min-width: min(100%, 2.25rem);
+	}
+}

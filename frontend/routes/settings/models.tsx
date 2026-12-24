@@ -1,11 +1,8 @@
 import { Alert, Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { IconPlus } from "@tabler/icons-react";
-import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useBlocker } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { ModelAggregationsSection } from "../../components/settings/ModelAggregationsSection";
 import {
 	CatalogStatusCard,
 	ModelCatalogSection,
@@ -14,8 +11,6 @@ import { ModelsSection } from "../../components/settings/ModelsSection";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 import { useAllModels } from "../../hooks/useModels";
 import { useSettingsFeatureCapability } from "../../hooks/usePlatform";
-import { api } from "../../lib/api";
-import type { ModelAggregation } from "../../lib/constants";
 
 export const Route = createFileRoute("/settings/models")({
 	component: SettingsModelsPage,
@@ -69,9 +64,7 @@ function SettingsModelsPage() {
 	const {
 		visibleWithDefault,
 		allModels,
-		visibleModels,
 		providerLabels,
-		aggregations,
 		agentModeUnsupportedProviders,
 		catalogMissingModels,
 	} = useAllModels();
@@ -80,60 +73,6 @@ function SettingsModelsPage() {
 	const models = useMemo(
 		() => [...visibleWithDefault, ...allModels],
 		[visibleWithDefault, allModels],
-	);
-	const qc = useQueryClient();
-	const [localAggregations, setLocalAggregations] = useState<ModelAggregation[]>(aggregations);
-	const serverAggregationsRef = useRef(aggregations);
-	const saveInFlightRef = useRef(false);
-	const pendingSaveRef = useRef<ModelAggregation[] | null>(null);
-	const mountedRef = useRef(true);
-
-	useEffect(() => {
-		return () => {
-			mountedRef.current = false;
-		};
-	}, []);
-
-	useEffect(() => {
-		serverAggregationsRef.current = aggregations;
-		if (!saveInFlightRef.current && pendingSaveRef.current === null) {
-			setLocalAggregations(aggregations);
-		}
-	}, [aggregations]);
-
-	const flushAggregationSave = useCallback(async () => {
-		if (saveInFlightRef.current) return;
-		const next = pendingSaveRef.current;
-		if (!next) return;
-		pendingSaveRef.current = null;
-		saveInFlightRef.current = true;
-		try {
-			const data = await api.updateSettings({ agent: { modelAggregations: next } });
-			serverAggregationsRef.current = next;
-			qc.setQueryData(["settings"], data);
-		} catch (err) {
-			pendingSaveRef.current = null;
-			if (mountedRef.current) {
-				setLocalAggregations(serverAggregationsRef.current);
-				notifications.show({
-					title: t("modelAggregationsSaveError"),
-					message: err instanceof Error ? err.message : String(err),
-					color: "red",
-				});
-			}
-		} finally {
-			saveInFlightRef.current = false;
-			if (pendingSaveRef.current) void flushAggregationSave();
-		}
-	}, [qc, t]);
-
-	const handleAggregationsChange = useCallback(
-		(aggs: ModelAggregation[]) => {
-			setLocalAggregations(aggs);
-			pendingSaveRef.current = aggs;
-			void flushAggregationSave();
-		},
-		[flushAggregationSave],
 	);
 
 	return (
@@ -169,16 +108,6 @@ function SettingsModelsPage() {
 				providerLabels={providerLabels}
 				catalogMissingModels={catalogMissingModels}
 				catalogStatus={<CatalogStatusCard />}
-				legacyAggregations={
-					localAggregations.length > 0 && (
-						<ModelAggregationsSection
-							aggregations={localAggregations}
-							onChange={handleAggregationsChange}
-							allModels={visibleModels}
-							providerLabels={providerLabels}
-						/>
-					)
-				}
 			>
 				<ModelCatalogSection
 					defaultModel={is.defaultModel}

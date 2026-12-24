@@ -232,6 +232,7 @@ export class BufferManager {
 	 */
 	private writeChain: Promise<void> = Promise.resolve();
 	private readSequence = 0;
+	private receivedChars = 0;
 	private layoutSequence = 0;
 	private readonly ownedReadCursors = new Map<BufferReadCursor, ReadCursorState>();
 	private layoutSnapshotBytes = 0;
@@ -329,12 +330,21 @@ export class BufferManager {
 	 * snapshot only once the chunk has been parsed.
 	 */
 	append(data: string, streamSeq?: number): void {
+		this.receivedChars += data.length;
 		this.setCurrentReadView(undefined);
 		this.trackMouseMode(data);
 		this.pendingWrites.push(data);
 		if (streamSeq !== undefined) this.pendingStreamSeq = streamSeq;
 		this.dirty = true;
 		if (!this.draining) this.drain();
+	}
+
+	/**
+	 * Characters of output appended so far. A cheap "has anything arrived" signal for
+	 * callers that would otherwise serialise the whole scrollback to find out.
+	 */
+	get outputReceived(): number {
+		return this.receivedChars;
 	}
 
 	/** Source position of the output the emulator has parsed so far, if numbered. */

@@ -1,7 +1,14 @@
 import type { HumanAttentionItem } from "@shared/human-attention";
 import type { HumanAttentionDecision } from "../narrator/question/GlobalQuestionInbox";
 
-export const attentionFilters = ["all", "waiting", "questions", "review", "permission"] as const;
+export const attentionFilters = [
+	"all",
+	"waiting",
+	"questions",
+	"review",
+	"permission",
+	"readOnly",
+] as const;
 export type AttentionFilter = (typeof attentionFilters)[number];
 export type AttentionProject = { key: string; name: string; items: HumanAttentionItem[] };
 
@@ -10,7 +17,7 @@ export function projectKey(item: HumanAttentionItem) {
 	return item.outline?.sessionHidden || !item.projectName ? "" : item.projectId || "";
 }
 
-function category(item: HumanAttentionItem): AttentionFilter {
+export function taskCategory(item: HumanAttentionItem) {
 	if (item.kind === "permission") return "permission";
 	if (
 		item.kind === "async_question" ||
@@ -27,12 +34,17 @@ export function attentionProjects(
 	filter: AttentionFilter,
 	search: string,
 	otherLabel: string,
+	scope: string | null = null,
 ): AttentionProject[] {
 	const text = search.trim().toLowerCase();
 	const projects = new Map<string, AttentionProject>();
 	const matching = items.filter((item) => {
-		if (filter === "waiting" && !(item.blocking && item.canAct)) return false;
-		if (filter !== "all" && filter !== "waiting" && filter !== category(item)) return false;
+		if (scope !== null && projectKey(item) !== scope) return false;
+		if (filter === "waiting") {
+			if (!item.blocking || !item.canAct) return false;
+		} else if (filter === "readOnly") {
+			if (item.canAct) return false;
+		} else if (filter !== "all" && (!item.canAct || filter !== taskCategory(item))) return false;
 		if (!text) return true;
 		return [
 			projectKey(item) ? item.projectName : otherLabel,
@@ -43,6 +55,7 @@ export function attentionProjects(
 	});
 	matching.sort(
 		(a, b) =>
+			Number(b.canAct) - Number(a.canAct) ||
 			Number(b.blocking) - Number(a.blocking) ||
 			a.createdAt.localeCompare(b.createdAt) ||
 			a.id.localeCompare(b.id),
@@ -73,6 +86,7 @@ export function formReceiptTarget(item: HumanAttentionItem): HumanAttentionItem 
 		toolCallId,
 		toolUseId,
 		narratorId,
+		...(item.assignmentVersion != null ? { assignmentVersion: item.assignmentVersion } : {}),
 		canAct: false,
 		blocking: false,
 		summary: "",

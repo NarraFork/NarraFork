@@ -27,7 +27,18 @@ describe("what a submit sends", () => {
 		expect(JSON.stringify(form?.fields).length).toBeLessThanOrEqual(32 * 1024);
 		expect(form?.fields).not.toHaveProperty("bad name");
 		expect(form?.fields.nested).toBe('{"deep":1}');
-		expect(submittedText(form as NonNullable<typeof form>).length).toBeLessThanOrEqual(2000);
+	});
+
+	test("ordinary chat can detect over-budget labels and values without losing the last field", () => {
+		const first = "a".repeat(1000);
+		const last = "b".repeat(1000);
+		const text = submittedText({ message: "Choice", fields: { first, last } });
+		expect(text).toBe(`Choice\nfirst: ${first}\nlast: ${last}`);
+		expect(text?.length).toBeGreaterThan(2000);
+		expect(submittedText({ message: " Vote ", fields: {} })).toBe("Vote");
+		expect(
+			submittedText({ message: "Vote", fields: { notes: Array(20).fill(first.repeat(2)) } }),
+		).toBeNull();
 	});
 
 	test("a submit without a form object is not a form", () => {

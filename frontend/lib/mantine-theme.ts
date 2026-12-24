@@ -8,7 +8,59 @@
  * identical to the host instead of drifting against a hand-copied set of tokens.
  */
 
-import { createTheme } from "@mantine/core";
+import {
+	createTheme,
+	type CSSVariablesResolver,
+	DEFAULT_THEME,
+	luminance,
+	type MantineColorsTuple,
+	V9_DEFAULT_COLORS,
+} from "@mantine/core";
+import { basePalette, hexToOklch } from "./palette-presets";
+
+// Use the 0.9.20 swatches as reference points for tints and on-dark glyphs.
+// Keep the v10 solid shades (6–9) and its contrast decisions for filled controls.
+function calibratedRamp(name: string): MantineColorsTuple {
+	return DEFAULT_THEME.colors[name].map((color, i) => {
+		if (i >= 6) return color;
+		const { L, C, H } = hexToOklch(V9_DEFAULT_COLORS[name][i]);
+		return `oklch(${L.toFixed(4)} ${C.toFixed(4)} ${H.toFixed(2)})`;
+	}) as unknown as MantineColorsTuple;
+}
+
+const tints = Object.fromEntries(
+	Object.keys(V9_DEFAULT_COLORS)
+		.filter((name) => name !== "monochrome" && !(name in basePalette))
+		.map((name) => [name, calibratedRamp(name)]),
+);
+
+/**
+ * Add only the soft tints to Mantine's native resolver. Tool rows, ThemeIcon and
+ * badges all consume these same variables. Use translucent colour over the actual
+ * surface, not an opaque blend against the page (which also flattens nested rows).
+ */
+export const mantineVariables: CSSVariablesResolver = (theme) => {
+	const light: Record<`--${string}`, string> = {};
+	const dark: Record<`--${string}`, string> = {};
+	for (const [name, ramp] of Object.entries(theme.colors)) {
+		if (name === "monochrome" || name === "dark") continue;
+		const prefix = `--mantine-color-${name}` as const;
+		const tint = (percent: number) =>
+			`color-mix(in srgb, var(${prefix}-6) ${percent}%, transparent)`;
+		light[`${prefix}-light`] = tint(10);
+		light[`${prefix}-light-hover`] = tint(12);
+		dark[`${prefix}-light`] = tint(15);
+		dark[`${prefix}-light-hover`] = tint(20);
+		dark[`${prefix}-light-color`] = `var(${prefix}-3)`;
+		// 0.9.20 used step 6 even for yellow on white. Keep its hue but limit
+		// luminance for a readable foreground on the 10% tint. In OKLab, mixing
+		// with black scales linear luminance by the cube of the colour fraction.
+		const weight = 100 * Math.min(1, Math.cbrt(0.15 / luminance(ramp[6])));
+		light[`${prefix}-light-color`] =
+			`color-mix(in oklab, var(${prefix}-6) calc(${weight.toFixed(2)}% * var(--nf-paper-tone, 1)), var(--mantine-color-black))`;
+	}
+	return { variables: {}, light, dark };
+};
 
 export const mantineTheme = createTheme({
 	primaryColor: "indigo",
@@ -25,22 +77,16 @@ export const mantineTheme = createTheme({
 		'ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
 	fontFamilyMonospace: 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", monospace',
 	colors: {
+		...basePalette,
+		...tints,
 		/*
 		 * Blue-toned neutral for "the system is waiting on itself" states — e.g. a
 		 * narrator parked until an unavailable model recovers. Orange/yellow is
 		 * reserved for states that genuinely need the user's attention, so those
 		 * two must never share a hue.
 		 *
-		 * The palette is deliberately tuned between two neighbours it must not be
-		 * confused with, at the `-5` step used for status accents:
-		 *   idle    gray-6  #868e96 — 11% saturation (flat neutral)
-		 *   this    slate-5 #7d95b8 — 32% saturation (clearly blue-leaning)
-		 *   working blue-6  #228be6 — 85% saturation (unmistakably "active")
-		 * An earlier attempt used Tailwind slate, whose light steps sit at ~20%
-		 * saturation and read as plain gray next to idle. Keep enough blue here to
-		 * separate from idle without impersonating an actively working narrator.
-		 *
-		 * Note on shades: Mantine's dark `primaryShade` is 8, so
+		 * Keep the slate-5 accent visibly bluer than idle gray, but less saturated
+		 * than the blue used for active narrators. Mantine's dark `primaryShade` is 7, so
 		 * `--mantine-color-slate-filled` resolves to the darkest steps, too dark to
 		 * read as a dot or badge on a dark surface. Consumers pick an explicit
 		 * light step via the registry's `accentShade`.
@@ -59,23 +105,13 @@ export const mantineTheme = createTheme({
 		],
 	},
 	components: {
-		NavLink: {
-			styles: {
-				root: {
-					borderTopLeftRadius: "var(--mantine-radius-sm)",
-					borderTopRightRadius: "var(--mantine-radius-sm)",
-					borderBottomLeftRadius: "var(--mantine-radius-sm)",
-					borderBottomRightRadius: "var(--mantine-radius-sm)",
-				},
-			},
-		},
 		/*
 		 * `nf-overlay-layer` marks every floating layer that can paint over the WCO
 		 * drag surface (the header row, or the standalone window strip). app-region
 		 * hit-testing is purely geometric: an overlay painted above a drag rect still
 		 * has its clicks consumed as a window drag unless its own rect is subtracted
-		 * with `no-drag`. Mantine v9 emits no stable component classes, so the hook
-		 * is injected from here; the matching rule lives in styles/wco.css.
+		 * with `no-drag`. Use our own hook instead of Mantine's internal selectors;
+		 * the matching rule lives in styles/wco.css.
 		 *
 		 * Modal/Drawer mark the root (its overlay covers the whole viewport, so while
 		 * one is open nothing can drag anyway — clicking the dimmed strip must reach

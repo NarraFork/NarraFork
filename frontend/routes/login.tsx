@@ -32,6 +32,7 @@ import {
 } from "../hooks/useAuth";
 import { api, type ApiError, getToken } from "../lib/api";
 import {
+	isCompleteTotp,
 	isMfaChallenge,
 	isPasskeySupported,
 	isUserCancelledWebAuthn,
@@ -319,7 +320,7 @@ function LoginPage() {
 		setError("");
 		if (!mfaToken) return;
 		const code = (codeOverride ?? mfaCode).trim();
-		if (!code) return;
+		if (!code || (mfaMode === "totp" && !isCompleteTotp(code))) return;
 		try {
 			await mfaVerify.mutateAsync({
 				mfaToken,
@@ -459,7 +460,10 @@ function LoginPage() {
 										<Button
 											onClick={() => handleMfaVerify()}
 											loading={mfaVerify.isPending}
-											disabled={!mfaCode.trim() || mfaRetrySeconds > 0}
+											disabled={
+												mfaRetrySeconds > 0 ||
+												(mfaMode === "backup" ? !mfaCode.trim() : !isCompleteTotp(mfaCode))
+											}
 										>
 											{mfaRetrySeconds > 0
 												? t("retryInSeconds", { seconds: mfaRetrySeconds })

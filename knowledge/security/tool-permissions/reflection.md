@@ -11,6 +11,7 @@ anchors:
   - server/lib/boolean-override.ts
   - server/services/narrator-permission.ts
   - server/services/reflection-broadcast.ts
+  - server/services/human-attention-service.ts#livePermission
   - server/services/pending-permission-visibility.ts
   - server/services/narrator-review-boundary.ts
   - shared/custom-danger-rules.ts
@@ -56,7 +57,7 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: df6479dfa34fba955a8ffa1695ace7211387db4e
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 反思门
 
@@ -92,6 +93,7 @@ verified_at: df6479dfa34fba955a8ffa1695ace7211387db4e
 - 原生危险决策须等响应结束，截断、断流、工具调用编号缺失、同号上报不同工具或互相矛盾的参数都不能放行。后来的正常停止信号不能覆盖先前的截断。`isCurrentDangerPause` 是仅在服务端传递的身份检查，接管或替换挂起对象即失效。旧页面接管已结束的检查时也要按持久化结果保留 `failed` 和原原因。
 - 开始/结束帧由 `services/reflection-broadcast.ts` 广播到所有观看者：子代理的门同时发给父叙述者页和子代理自己的页，避免一边一直显示运行中。进度（`reflection_progress`）只广播不落库。
 - 列表可见性：`pending-permission-visibility.ts:shouldHidePendingPermission` 决定谁算“等人决定”：反思仍在运行或已自行结束的不显示，只有 `awaiting_user` 或无反思的才显示。
+- 任务反思请求号不是工具行 ID。`takeOverTaskReflection` 在交还用户、确认请求仍有效后登记 `toolCallId → requestId`，`cleanupTaskReflection` 只撤掉指向本请求的映射。[会话待办栏](flow.md)用 `taskReflectionRequestForCall` 反查，再校验活跃请求，不靠解析落库的任务内容或扫描别的会话。
 - 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单。可信标记是不会进入 JSON 的 Symbol，所以 `finalPermissionSnapshot` 另把验签通过的规则 id 纳入执行前复核，见 [审批流程](flow.md)。
 
 ## 从哪读起

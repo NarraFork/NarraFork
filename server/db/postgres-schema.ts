@@ -1192,6 +1192,8 @@ export const narratorQuestions = pgTable(
 			.notNull()
 			.references((): PgColumn => narratorToolCalls.id, { onDelete: "cascade" }),
 		toolUseId: text("tool_use_id").notNull(),
+		canvasId: text("canvas_id"),
+		canvasToolCallId: text("canvas_tool_call_id"),
 		questionsJson: jsonText("questions_json").notNull(),
 		assignedUserId: text("assigned_user_id"),
 		assignmentVersion: integer("assignment_version").notNull().default(1),
@@ -1212,6 +1214,19 @@ export const narratorQuestions = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_narrator_questions_tool_call").on(table.toolCallId),
+		uniqueIndex("idx_narrator_questions_open_canvas_id")
+			.on(table.canvasId)
+			.where(sql.raw("\"status\" = 'open'")),
+		index("idx_narrator_questions_legacy_canvas")
+			.on(table.canvasToolCallId)
+			.where(
+				sql.raw(
+					'"status" = \'open\' AND "canvas_id" IS NULL AND "canvas_tool_call_id" IS NOT NULL',
+				),
+			),
+		uniqueIndex("idx_narrator_questions_open_canvas")
+			.on(table.canvasToolCallId)
+			.where(sql.raw("\"status\" = 'open'")),
 		index("idx_narrator_questions_narrator_status").on(table.narratorId, table.status),
 		index("idx_narrator_questions_answer_message").on(table.answerMessageId),
 		index("idx_narrator_questions_created").on(table.createdAt, table.id),
@@ -1686,6 +1701,85 @@ export const registrationCodes = pgTable(
 		uniqueIndex("idx_registration_codes_code_hash").on(table.codeHash),
 		index("idx_registration_codes_created_by").on(table.createdByUserId),
 		index("idx_registration_codes_used_by").on(table.usedByUserId),
+	],
+);
+
+export const artifacts = pgTable(
+	"artifacts",
+	{
+		id: text("id").primaryKey().notNull(),
+		resourceKey: text("resource_key").notNull(),
+		narratorId: text("narrator_id").references((): PgColumn => narrators.id, {
+			onDelete: "set null",
+		}),
+		rootId: text("root_id").references((): PgColumn => narrators.id, { onDelete: "set null" }),
+		ownerUserId: text("owner_user_id").references((): PgColumn => users.id, {
+			onDelete: "set null",
+		}),
+		creatorId: text("creator_id").notNull(),
+		toolCallId: text("tool_call_id"),
+		toolUseId: text("tool_use_id"),
+		title: text("title").notNull(),
+		description: text("description").notNull(),
+		usage: text("usage").notNull(),
+		format: text("format").notNull(),
+		revision: text("revision").notNull(),
+		sourceHash: text("source_hash"),
+		kitHash: text("kit_hash"),
+		createdAt: text("created_at").notNull(),
+		updatedAt: text("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("idx_artifacts_resource").on(table.resourceKey),
+		index("idx_artifacts_updated").on(table.updatedAt, table.id),
+		index("idx_artifacts_source").on(table.narratorId, table.updatedAt, table.id),
+		index("idx_artifacts_root").on(table.rootId),
+		index("idx_artifacts_owner").on(table.ownerUserId),
+		index("idx_artifacts_kit_hash").on(table.kitHash),
+		index("idx_artifacts_tool_call").on(table.toolCallId),
+		index("idx_artifacts_creator").on(table.creatorId, table.updatedAt, table.id),
+		index("idx_artifacts_usage").on(table.usage, table.updatedAt, table.id),
+	],
+);
+
+export const artifactChunks = pgTable(
+	"artifact_chunks",
+	{
+		artifactId: text("artifact_id").notNull(),
+		revision: text("revision").notNull(),
+		kind: text("kind").notNull(),
+		part: integer("part").notNull(),
+		data: text("data").notNull(),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		index("idx_artifact_chunks_created").on(table.createdAt),
+		primaryKey({ columns: [table.artifactId, table.revision, table.kind, table.part] }),
+	],
+);
+
+export const artifactShares = pgTable(
+	"artifact_shares",
+	{
+		id: text("id").primaryKey().notNull(),
+		artifactId: text("artifact_id")
+			.notNull()
+			.references((): PgColumn => artifacts.id, { onDelete: "cascade" }),
+		recipientId: text("recipient_id").references((): PgColumn => users.id, { onDelete: "cascade" }),
+		tokenHash: text("token_hash"),
+		createdBy: text("created_by").notNull(),
+		revision: text("revision"),
+		title: text("title"),
+		description: text("description"),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("idx_artifact_shares_recipient").on(table.recipientId, table.artifactId),
+		index("idx_artifact_shares_revision").on(table.artifactId, table.revision),
+		check(
+			"ck_artifact_share_audience",
+			sql.raw('("recipient_id" is null) <> ("token_hash" is null)'),
+		),
 	],
 );
 
@@ -2285,7 +2379,34 @@ export const apiRequests = pgTable(
 		index("idx_api_requests_message").on(table.messageId),
 		index("idx_api_requests_provider").on(table.provider, table.createdAt),
 		index("idx_api_requests_kind").on(table.kind, table.createdAt),
-		index("idx_api_requests_created").on(table.createdAt, table.id),
+		index("idx_api_requests_usage").on(
+			table.createdAt,
+			table.id,
+			table.userId,
+			table.narratorId,
+			table.kind,
+			table.provider,
+			table.credentialId,
+			table.model,
+			table.inputTokens,
+			table.outputTokens,
+			table.cachedInputTokens,
+			table.cacheCreationInputTokens,
+			table.cacheCreation5mTokens,
+			table.cacheCreation1hTokens,
+			table.reasoningTokens,
+			table.cacheUsageReported,
+			table.ttftMs,
+			table.durationMs,
+			table.decodeMs,
+			table.costUsd,
+			table.costStatus,
+			table.meterUsage,
+			table.meterUnit,
+		),
+		index("idx_api_requests_failed")
+			.on(table.createdAt)
+			.where(sql.raw('"error_message" IS NOT NULL')),
 		index("idx_api_requests_token_accounting_pending")
 			.on(table.createdAt, table.id)
 			.where(sql.raw('"token_accounting_version" IS NULL')),
@@ -4836,8 +4957,8 @@ export const teamWorkEvents = pgTable(
 );
 // prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 158,
-  "columnCount": 2025,
+  "tableCount": 161,
+  "columnCount": 2059,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -11423,6 +11544,24 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "canvasId",
+          "name": "canvas_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "canvasToolCallId",
+          "name": "canvas_tool_call_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "questionsJson",
           "name": "questions_json",
           "kind": "text",
@@ -11595,6 +11734,30 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "toolCallId"
           ],
           "unique": true
+        },
+        {
+          "name": "idx_narrator_questions_open_canvas_id",
+          "columns": [
+            "canvasId"
+          ],
+          "unique": true,
+          "predicate": "\"status\" = 'open'"
+        },
+        {
+          "name": "idx_narrator_questions_legacy_canvas",
+          "columns": [
+            "canvasToolCallId"
+          ],
+          "unique": false,
+          "predicate": "\"status\" = 'open' AND \"canvas_id\" IS NULL AND \"canvas_tool_call_id\" IS NOT NULL"
+        },
+        {
+          "name": "idx_narrator_questions_open_canvas",
+          "columns": [
+            "canvasToolCallId"
+          ],
+          "unique": true,
+          "predicate": "\"status\" = 'open'"
         },
         {
           "name": "idx_narrator_questions_narrator_status",
@@ -14371,6 +14534,477 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       ],
       "checks": [],
       "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "artifacts",
+      "name": "artifacts",
+      "columns": [
+        {
+          "property": "id",
+          "name": "id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "resourceKey",
+          "name": "resource_key",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "set null",
+            "constraintName": "artifacts_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "rootId",
+          "name": "root_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "set null",
+            "constraintName": "artifacts_root_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "ownerUserId",
+          "name": "owner_user_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "users",
+            "column": "id",
+            "onDelete": "set null",
+            "constraintName": "artifacts_owner_user_id_users_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "creatorId",
+          "name": "creator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "toolCallId",
+          "name": "tool_call_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "toolUseId",
+          "name": "tool_use_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "title",
+          "name": "title",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "description",
+          "name": "description",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "usage",
+          "name": "usage",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "format",
+          "name": "format",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "revision",
+          "name": "revision",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "sourceHash",
+          "name": "source_hash",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "kitHash",
+          "name": "kit_hash",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "updatedAt",
+          "name": "updated_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_artifacts_resource",
+          "columns": [
+            "resourceKey"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_artifacts_updated",
+          "columns": [
+            "updatedAt",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_source",
+          "columns": [
+            "narratorId",
+            "updatedAt",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_root",
+          "columns": [
+            "rootId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_owner",
+          "columns": [
+            "ownerUserId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_kit_hash",
+          "columns": [
+            "kitHash"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_tool_call",
+          "columns": [
+            "toolCallId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_creator",
+          "columns": [
+            "creatorId",
+            "updatedAt",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_artifacts_usage",
+          "columns": [
+            "usage",
+            "updatedAt",
+            "id"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "artifactChunks",
+      "name": "artifact_chunks",
+      "columns": [
+        {
+          "property": "artifactId",
+          "name": "artifact_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "revision",
+          "name": "revision",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "kind",
+          "name": "kind",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "part",
+          "name": "part",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "data",
+          "name": "data",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_artifact_chunks_created",
+          "columns": [
+            "createdAt"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": [
+        {
+          "columns": [
+            "artifactId",
+            "revision",
+            "kind",
+            "part"
+          ]
+        }
+      ]
+    },
+    {
+      "exportName": "artifactShares",
+      "name": "artifact_shares",
+      "columns": [
+        {
+          "property": "id",
+          "name": "id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "artifactId",
+          "name": "artifact_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "artifacts",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "artifact_shares_artifact_id_artifacts_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "recipientId",
+          "name": "recipient_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false,
+          "references": {
+            "table": "users",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "artifact_shares_recipient_id_users_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "tokenHash",
+          "name": "token_hash",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdBy",
+          "name": "created_by",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "revision",
+          "name": "revision",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "title",
+          "name": "title",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "description",
+          "name": "description",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_artifact_shares_recipient",
+          "columns": [
+            "recipientId",
+            "artifactId"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_artifact_shares_revision",
+          "columns": [
+            "artifactId",
+            "revision"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [
+        "ck_artifact_share_audience"
+      ],
+      "checkDefinitions": [
+        {
+          "name": "ck_artifact_share_audience",
+          "expression": "(\"recipient_id\" is null) <> (\"token_hash\" is null)"
+        }
+      ],
       "foreignKeys": [],
       "uniqueConstraints": [],
       "primaryKeys": []
@@ -17662,12 +18296,41 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "idx_api_requests_created",
+          "name": "idx_api_requests_usage",
           "columns": [
             "createdAt",
-            "id"
+            "id",
+            "userId",
+            "narratorId",
+            "kind",
+            "provider",
+            "credentialId",
+            "model",
+            "inputTokens",
+            "outputTokens",
+            "cachedInputTokens",
+            "cacheCreationInputTokens",
+            "cacheCreation5mTokens",
+            "cacheCreation1hTokens",
+            "reasoningTokens",
+            "cacheUsageReported",
+            "ttftMs",
+            "durationMs",
+            "decodeMs",
+            "costUsd",
+            "costStatus",
+            "meterUsage",
+            "meterUnit"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_api_requests_failed",
+          "columns": [
+            "createdAt"
+          ],
+          "unique": false,
+          "predicate": "\"error_message\" IS NOT NULL"
         },
         {
           "name": "idx_api_requests_token_accounting_pending",

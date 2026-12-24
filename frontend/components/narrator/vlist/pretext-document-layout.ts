@@ -41,6 +41,7 @@ import {
 	type TeamConversationLayoutOptions,
 } from "./team-conversation-transform";
 import type { VListItem } from "./vlist-pipeline";
+import { settledQuestionRows } from "./vlist-question-receipts";
 import { findLatestSpecTasksToolUseIdInMessages } from "./vlist-spec-tasks-pin";
 
 export interface BuildPretextDocumentLayoutOptions {
@@ -106,7 +107,11 @@ export interface BuildPretextDocumentLayoutOptions {
 	/** Whether an error card may offer the model probe (shares that measured row). */
 	canOfferModelTest?: (errorText: string) => boolean;
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
-	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	questionReplayOnly?: boolean;
+	resolveQuestionStatus?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => string | undefined;
 	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
@@ -556,6 +561,8 @@ export function buildPretextDocumentLayout(
 		choices || options.pinLatestSpecTasks === false
 			? null
 			: findLatestSpecTasksToolUseIdInMessages(messages as NarratorMsg[]);
+	const settledRows =
+		choices?.settledRows ?? settledQuestionRows(messages, options.layoutNarratorId);
 	// The pinned card must not fold into an activity unit at L1/L2 (its task board
 	// would vanish into a trace row). The keep set is expressed in TOOL-USE ids, so
 	// only THAT call leaves the fold: keeping the whole segment out — as this once
@@ -752,6 +759,10 @@ export function buildPretextDocumentLayout(
 		documentRevision,
 		recentMessageIds,
 		resolveLatestSpecTasksToolUseId: () => pinById,
+		// Only the local reader's confirmed decision may override the first published outcome.
+		resolveQuestionStatus: (toolUseId, toolCallId) =>
+			options.resolveQuestionStatus?.(toolUseId, toolCallId) ??
+			(toolCallId ? settledRows.get(toolCallId) : undefined),
 		reasoningStepRange: choices?.restoredSteps,
 		renderUnits: adapterUnits,
 		resolveSource,

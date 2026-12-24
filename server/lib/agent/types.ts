@@ -1,3 +1,4 @@
+import type { ModelRouteSnapshot } from "@server/lib/model-route-snapshot";
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
@@ -122,6 +123,8 @@ export interface WorktreeRemovalAuthorization {
 export interface ToolFinalStartAuthorizationTicket {
 	/** The admitted call's ceiling, which may have changed since the model request. */
 	readonly runtimePolicy?: RuntimePolicy;
+	/** A GenUI display was admitted as a preview, not a delivery. */
+	readonly genUiPreviewOnly?: true;
 	assertStillCurrent: () => void;
 	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
@@ -170,6 +173,8 @@ export interface ToolContext {
 	blockedSkills?: { all: boolean; names: string[] } | null;
 	/** Server-resolved ceiling from final authorization or AgentConfig, never tool input. */
 	runtimePolicy?: RuntimePolicy;
+	/** Final permission decision for a display; never accepted from tool input. */
+	genUiPreviewOnly?: true;
 	/** Copied from `AgentConfig.bot`: a bot's own loop stays free for the conversation. */
 	bot?: boolean;
 	/** Parent narrator ID — set for subagents, used for Team file-change tracking */
@@ -333,6 +338,8 @@ export type ToolExecutionRouting =
 export interface PermissionHandlerOptions {
 	/** Authenticated interactive principal of a worktree tool, supplied only by the executor. */
 	worktreeActorId?: string;
+	/** Interactive ModelRouting actor, supplied by the executor, never by tool input. */
+	modelRoutingActorId?: string;
 	/** Per-call preparation cancellation; prefer this over the whole-run signal. */
 	signal?: AbortSignal;
 	/** Exact execution row; never resolve a different row by provider toolUseId. */
@@ -397,6 +404,11 @@ export interface ToolDefinition {
 	 * the rejected input, only for choosing fixed text (e.g. what replaced a retired action).
 	 */
 	formatValidationError?: (error: z.ZodError, input?: unknown) => string;
+	/**
+	 * Refuse invalid arguments before asking for permission, so nobody approves a call that cannot
+	 * run. Only for tools whose permission step never repairs or rewrites their input.
+	 */
+	validateBeforePermission?: boolean;
 	/** Pre-built JSON Schema to send to providers, bypassing zodToJsonSchema conversion.
 	 *  Used by MCP tools to preserve the original inputSchema without lossy Zod round-tripping. */
 	rawJsonSchema?: Record<string, unknown>;
@@ -864,6 +876,7 @@ export type AgentEvent =
 	| {
 			type: "api_request_start";
 			requestId: string;
+			modelRoute?: ModelRouteSnapshot;
 			userId?: string | null;
 			provider: string;
 			model: string;
@@ -1173,6 +1186,8 @@ export interface AgentConfig {
 	userId?: string | null;
 	/** Scheduled origin captured by the host run binding, not by model input. */
 	scheduledTaskId?: string;
+	/** Live: whose own app input the run is acting on (`ActiveNarrator._personalInputUserId`). */
+	getPersonalInputUserId?: () => string | undefined;
 	/** Evaluated after the model request's exact answer receipts have been adopted. */
 	isCrossRecallRestricted?: () => boolean;
 	/** Project this narrator belongs to — scopes knowledge injection to this project + global. */
@@ -1357,6 +1372,11 @@ export interface AgentConfig {
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
 	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
+	/** Observe a main-model dispatch. Only a verified match returns metadata for request history. */
+	onProviderRequestStart?: (request: {
+		provider: string;
+		model: string;
+	}) => Omit<ModelRouteSnapshot, "startedAt"> | void;
 	/**
 	 * Called before each non-first turn in the agent loop.
 	 * If it returns a rebuilt history, the loop replaces its history and transcript —

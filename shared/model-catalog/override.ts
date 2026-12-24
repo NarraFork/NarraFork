@@ -6,6 +6,11 @@
  * window can be spelled four ways or that prices are stored per token. Each override is
  * validated on its own when saved; nothing about it is re-checked on a request.
  */
+import {
+	clampReasoningEffort,
+	localReasoningEffort,
+	REASONING_EFFORT_VALUES,
+} from "../reasoning-effort";
 import { allowsReasoningDefault, decimalValue } from "./card";
 import type { Modality } from "./profile";
 import type { RawMetadata } from "./schema/catalog";
@@ -164,6 +169,35 @@ export function normalizeOverride(input: unknown): ModelOverride {
 
 export function isEmptyOverride(override: ModelOverride | undefined): boolean {
 	return !override || Object.keys(override).length === 0;
+}
+
+/**
+ * One override that resolves like `wide` (model-wide) with `own` (this source) on top, for a
+ * source that leaves the model whose parameters it inherited.
+ */
+export function mergeOverride(wide: ModelOverride, own: ModelOverride = {}): ModelOverride {
+	const merged: ModelOverride = { ...wide, ...own };
+	const prices = { ...wide.prices, ...own.prices };
+	if (Object.keys(prices).length) merged.prices = prices;
+	// Listing "none" is itself a switch (see overrideToRaw), so the later layer decides it.
+	for (const layer of [own, wide]) {
+		const canDisable =
+			layer.canDisableReasoning ?? (layer.reasoningLevels?.includes("none") || undefined);
+		if (canDisable === undefined) continue;
+		merged.canDisableReasoning = canDisable;
+		break;
+	}
+	if (!allowsReasoningDefault(overrideToRaw(merged))) {
+		// Same clamp a card applies when the source's levels exclude the model-wide default.
+		const desired = localReasoningEffort(merged.defaultReasoningLevel, "local-model");
+		const tiers = REASONING_EFFORT_VALUES.filter(
+			(tier) => tier !== "none" && (merged.reasoningLevels as string[] | undefined)?.includes(tier),
+		);
+		if (desired && tiers.length)
+			merged.defaultReasoningLevel = clampReasoningEffort(desired, tiers) as ReasoningLevel;
+		else delete merged.defaultReasoningLevel;
+	}
+	return normalizeOverride(merged);
 }
 
 /** The raw catalog keys an override stands for; merged as the highest layers. */

@@ -77,9 +77,14 @@ if (process.env.NF_PUBLIC_ADMISSION_CHILD !== "1") {
 		}
 		expect(creations).toBe(2);
 		expect(listSource).toContain("const interactionAdmission = interactionOwner.admission;");
-		expect(listSource).toMatch(
-			/<VListInteractionAdmissionContext.Provider value=\{interactionAdmission\}>\s*\{windowRowElements\}\s*<\/VListInteractionAdmissionContext.Provider>/,
+		// The rows are painted once, inside the provider; other contexts may wrap them there.
+		const admitted = listSource.match(
+			/<VListInteractionAdmissionContext\.Provider value=\{interactionAdmission\}>([\s\S]*?)<\/VListInteractionAdmissionContext\.Provider>/,
+		)?.[1];
+		expect(admitted).toMatch(
+			/^\s*(?:<(\w+) value=\{\w+\}>\s*\{windowRowElements\}\s*<\/\1>|\{windowRowElements\})\s*$/,
 		);
+		expect(listSource.split("{windowRowElements}")).toHaveLength(2);
 	});
 
 	it("disabled admission registers no visibility/scrollend listeners and cleans the previous owner", () => {
