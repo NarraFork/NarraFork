@@ -144,10 +144,19 @@ export function report() {
 	const lines = [...body.querySelectorAll<HTMLElement>("[data-vlist-line]")].filter(
 		(line) => !line.closest("[data-vlist-table]"),
 	);
-	const glyphs = lines.map((line) => {
-		const range = document.createRange();
-		range.selectNodeContents(line);
-		return range.getBoundingClientRect();
+	// A wrapped line keeps the space it broke at, which hangs past the text and shows nothing.
+	const glyphs = lines.flatMap((line) => {
+		const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+		const rects: DOMRect[] = [];
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const visible = node.textContent?.trimEnd().length ?? 0;
+			if (visible === 0) continue;
+			const range = document.createRange();
+			range.setStart(node, 0);
+			range.setEnd(node, visible);
+			rects.push(range.getBoundingClientRect());
+		}
+		return rects;
 	});
 	return {
 		/** Wider than the frame's inside: the strip that used to bring the bars up. */

@@ -133,7 +133,7 @@ describe("communication bubble geometry", () => {
 	test("a diagram or formula gets the whole wrap width instead of the text's", () => {
 		const text = measureCommunicationBubble({ message: "short" }, 900);
 		expect(text.usedWidth).toBeLessThan(text.contentWidth);
-		for (const block of ["```mermaid\ngraph TD; A-->B;\n```", "$$\nx\n$$"]) {
+		for (const block of ["```mermaid\ngraph TD; A-->B;\n```", "```math\nx\n```"]) {
 			const measured = measureCommunicationBubble({ message: `short\n\n${block}` }, 900);
 			expect(measured.blocks.some(({ kind }) => kind === "unknown")).toBe(true);
 			expect(measured.usedWidth).toBe(measured.contentWidth + INJECTION_BUBBLE_PADDING * 2);
