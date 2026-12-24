@@ -10,7 +10,7 @@ import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { AppError } from "../lib/errors";
-import { genUiRequestSubmissionSchema } from "../lib/validators/gen-ui";
+import { genUiRequestSubmissionSchema, knowledgeCanvasQuerySchema } from "../lib/validators/gen-ui";
 import { answerGenUiForm, readGenUiFormFields } from "../services/gen-ui/form-wait";
 import type { KitOverview } from "../services/gen-ui/kit-service";
 import { registerCanvasPreview } from "../services/gen-ui/preview-updates";
@@ -46,6 +46,7 @@ export interface GenUiRouteDependencies {
 	 * qualifies, and the service refuses anything outside the workspace GenUI directory.
 	 */
 	liveReference: typeof import("../services/gen-ui/live-reference").resolveLiveGenUiReference;
+	knowledgeReference: typeof import("../services/gen-ui/live-reference").resolveKnowledgeCanvas;
 	preview(
 		narratorId: string,
 		userId: string,
@@ -86,6 +87,10 @@ const defaults: GenUiRouteDependencies = {
 	async liveReference(options) {
 		const { resolveLiveGenUiReference } = await import("../services/gen-ui/live-reference");
 		return resolveLiveGenUiReference(options);
+	},
+	async knowledgeReference(options) {
+		const { resolveKnowledgeCanvas } = await import("../services/gen-ui/live-reference");
+		return resolveKnowledgeCanvas(options);
 	},
 	async preview(...args) {
 		const { buildGenUiPreview } = await import("../services/gen-ui/preview");
@@ -145,6 +150,19 @@ function canvasQuery(c: Context, mode: "request" | "view"): CanvasLocator {
 		400,
 		"UI_REFERENCE_REQUIRED",
 	);
+}
+
+function sendPreview(c: Context, preview: GenUiPreview) {
+	if (preview.sourceHash && !preview.publicationPending) {
+		const etag = `"${preview.sourceHash}"`;
+		c.header("ETag", etag);
+		// A matching browser copy does not prove the artifact snapshot was published.
+		if (c.req.header("If-None-Match") === etag) {
+			if (preview.canvasId) c.header("X-Canvas-Id", preview.canvasId);
+			return c.body(null, 304);
+		}
+	}
+	return c.json(preview);
 }
 
 const requestPath = "/:id/gen-ui/requests/:requestId";
@@ -262,16 +280,23 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		if ((await deps.authorize(c, narratorId)) !== userId)
 			throw new AppError("Preview principal changed", 403, "UI_PRIVATE_FILES");
 		registerCanvasPreview(narratorId, visible);
-		if (preview.sourceHash && !preview.publicationPending) {
-			const etag = `"${preview.sourceHash}"`;
-			c.header("ETag", etag);
-			// A matching browser copy does not prove the artifact snapshot was published.
-			if (c.req.header("If-None-Match") === etag) {
-				if (preview.canvasId) c.header("X-Canvas-Id", preview.canvasId);
-				return c.body(null, 304);
-			}
-		}
-		return c.json(preview);
+		return sendPreview(c, preview);
+	});
+	// A canvas kept in the repository's knowledge/ has no tool call behind it. The file itself
+	// is the authority: same access as reading it, display only, never published.
+	app.get("/:id/gen-ui/knowledge", async (c) => {
+		c.header("Cache-Control", "no-store");
+		c.header("X-Content-Type-Options", "nosniff");
+		const narratorId = c.req.param("id");
+		const query = knowledgeCanvasQuerySchema.safeParse(c.req.query());
+		if (!query.success)
+			throw new AppError("deviceId and path are required", 400, "UI_REFERENCE_REQUIRED");
+		const userId = await deps.authorize(c, narratorId);
+		const reference = await deps.knowledgeReference({ narratorId, ...query.data });
+		const preview = await deps.preview(narratorId, userId, reference, c.req.raw.signal);
+		if ((await deps.authorize(c, narratorId)) !== userId)
+			throw new AppError("Preview principal changed", 403, "UI_PRIVATE_FILES");
+		return sendPreview(c, preview);
 	});
 	// Component kit: state for the chat UI, the built bundle, and the user's confirmation
 	// of a build. Same audience as previews: the files are the workspace's own.

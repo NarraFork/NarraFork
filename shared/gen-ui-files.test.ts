@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { GEN_UI_ENTRY, GEN_UI_FILE_LIMITS, readGenUiFileReference } from "./gen-ui-files";
+import {
+	GEN_UI_ENTRY,
+	GEN_UI_FILE_LIMITS,
+	knowledgePageKind,
+	readGenUiFileReference,
+} from "./gen-ui-files";
 
 const reference = {
 	version: 1 as const,
@@ -45,4 +50,16 @@ describe("file-backed GenUI metadata", () => {
 		expect(GEN_UI_FILE_LIMITS.timeoutMs).toBe(15_000);
 		expect("historyRefs" in GEN_UI_FILE_LIMITS).toBe(false);
 	});
+});
+
+test("only pages under knowledge/ open as pages", () => {
+	expect(knowledgePageKind("/repo/knowledge/git/graph/App.tsx")).toBe("canvas");
+	expect(knowledgePageKind("C:\\repo\\knowledge\\graph\\App.tsx")).toBe("canvas");
+	expect(knowledgePageKind("/repo/knowledge/report.HTML")).toBe("html");
+	// Everything beside App.tsx is part of the build, so a canvas needs its own directory.
+	expect(knowledgePageKind("/repo/knowledge/App.tsx")).toBeNull();
+	expect(knowledgePageKind("/repo/knowledge/graph/view.tsx")).toBeNull();
+	expect(knowledgePageKind("/repo/knowledge/index.md")).toBeNull();
+	expect(knowledgePageKind("/repo/src/App.tsx")).toBeNull();
+	expect(knowledgePageKind("/repo/my-knowledge/a.html")).toBeNull();
 });

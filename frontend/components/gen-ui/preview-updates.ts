@@ -3,13 +3,14 @@ import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	GEN_UI_DIRECTORY,
 	type GenUiFileReference,
+	KNOWLEDGE_DIRECTORY,
 	readGenUiFileReference,
 } from "@shared/gen-ui-files";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
 
 type PreviewFile = Pick<
 	GenUiFileReference,
-	"canvasId" | "directory" | "deviceId" | "cwd" | "toolCallId"
+	"canvasId" | "directory" | "deviceId" | "cwd" | "toolCallId" | "knowledge"
 >;
 
 function sameCanvas(file: PreviewFile, next: PreviewFile) {
@@ -37,20 +38,23 @@ export function isCanvasOpen(narratorId: string, file: GenUiFileReference) {
 
 /** Workspace hints are worktree-relative, while the authorized reference is absolute.
  * Treat a directory rename/deletion and kit edits as changes too. */
-function touchesApp(frame: Record<string, unknown>, directory: string) {
+function touchesApp(frame: Record<string, unknown>, { directory, knowledge }: PreviewFile) {
 	// Local history is disabled: every mutation sends an anonymous empty tree hint.
 	// Use the targeted write/canvas events instead, but keep real overflow and legacy hints.
 	if (frame.truncated === true)
 		return frame.toolUseId !== "" || (Array.isArray(frame.changes) && frame.changes.length > 0);
 	if (!Array.isArray(frame.changes)) return false;
 	const normalized = directory.replaceAll("\\", "/").replace(/\/$/, "");
-	const app = `${GEN_UI_DIRECTORY}/${normalized.split("/").at(-1)}`;
+	const app = knowledge
+		? normalized.slice(normalized.lastIndexOf(`/${KNOWLEDGE_DIRECTORY}/`) + 1)
+		: `${GEN_UI_DIRECTORY}/${normalized.split("/").at(-1)}`;
 	const kit = `${GEN_UI_DIRECTORY}/kit`;
 	return frame.changes.some((change) => {
 		if (typeof change?.path !== "string") return false;
 		const path = change.path.replaceAll("\\", "/").replace(/^\.\//, "");
 		return (
 			path === GEN_UI_DIRECTORY ||
+			(knowledge && app.startsWith(`${path}/`)) ||
 			path === app ||
 			path.startsWith(`${app}/`) ||
 			path === kit ||
@@ -185,7 +189,7 @@ export function watchPreviewUpdates(
 						return;
 					break;
 				case "workspace_paths_changed":
-					if (!touchesApp(frame, file.directory)) return;
+					if (!touchesApp(frame, file)) return;
 					break;
 				case "tool_completed": {
 					if (frame.parentToolUseId || frame.status !== "success") return;

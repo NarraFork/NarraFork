@@ -4,6 +4,7 @@ import type { PreviewTheme } from "@shared/gen-ui-preview-shell";
 
 export {
 	createIsolatedAppShell,
+	createIsolatedHtmlPage,
 	createPreviewShell,
 	type PreviewShellOptions,
 	type PreviewShellSource,

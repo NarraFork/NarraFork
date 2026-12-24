@@ -5,6 +5,7 @@ import { browserLaunchEnvironment } from "@frontend/components/gen-ui/test-fixtu
 import { parseUiMarkup } from "@shared/gen-ui-markup";
 import {
 	createIsolatedAppShell,
+	createIsolatedHtmlPage,
 	type PreviewShellOptions,
 	type PreviewShellSource,
 } from "@shared/gen-ui-preview-shell";
@@ -23,6 +24,9 @@ async function mount(page: Page, source: PreviewShellSource, options: PreviewShe
 		"Failed",
 		options,
 	);
+	return mountHtml(page, html, options);
+}
+async function mountHtml(page: Page, html: string, options: PreviewShellOptions = {}) {
 	const nodes =
 		options.mode === "markup"
 			? parseUiMarkup(
@@ -236,6 +240,25 @@ browserTests("isolated Canvas actions", () => {
 		await markup.type("input", "local");
 		await markup.waitForFunction(() => document.body.innerText.includes("local"));
 		expect(await markup.$("button")).toBeNull();
+		expect(await messages(page)).toEqual([]);
+	}, 20000);
+	test("an HTML page runs offline, scrolls its own links and never leaves", async () => {
+		const app = await mountHtml(
+			page,
+			createIsolatedHtmlPage(`<!doctype html><title>x</title>
+<script>const blocked = [];
+addEventListener("securitypolicyviolation", event => { blocked.push(event.effectiveDirective); document.querySelector("#state").textContent = blocked.sort().join(); });</script>
+<a id="toc" href="#end">End</a><a id="out" href="https://example.com/leave">Out</a>
+<p id="state"></p><div style="height:5000px"></div><h2 id="end">End</h2>
+<script>new Image().src = "https://example.com/pixel.png"; fetch("https://example.com/data").catch(() => {});</script>`),
+		);
+		await app.waitForFunction(
+			() => document.querySelector("#state")?.textContent === "connect-src,img-src",
+		);
+		expect(await app.evaluate(() => document.compatMode)).toBe("CSS1Compat");
+		await app.click("#out");
+		await app.click("#toc");
+		await app.waitForFunction(() => window.scrollY > 1000);
 		expect(await messages(page)).toEqual([]);
 	}, 20000);
 });

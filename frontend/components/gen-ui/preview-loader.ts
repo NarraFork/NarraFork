@@ -96,7 +96,10 @@ function waitForPreviewSlot(attempt: number, signal: AbortSignal) {
 
 export async function loadGenUiPreview(
 	narratorId: string,
-	file: Pick<GenUiFileReference, "canvasId" | "toolUseId" | "toolCallId">,
+	file: Pick<
+		GenUiFileReference,
+		"canvasId" | "toolUseId" | "toolCallId" | "knowledge" | "deviceId" | "directory"
+	>,
 	signal: AbortSignal,
 	previous?: PreviewBundle,
 ): Promise<PreviewBundle> {
@@ -108,7 +111,10 @@ export async function loadGenUiPreview(
 		signal.throwIfAborted();
 		if (generation !== getAuthSnapshot().generation) throw new Error("Session changed");
 	};
-	const url = `/api/narrators/${encodeURIComponent(narratorId)}/gen-ui/preview/${encodeURIComponent(file.toolUseId)}?toolCallId=${encodeURIComponent(file.toolCallId)}`;
+	const base = `/api/narrators/${encodeURIComponent(narratorId)}/gen-ui`;
+	const url = file.knowledge
+		? `${base}/knowledge?${new URLSearchParams({ deviceId: file.deviceId, path: file.directory })}`
+		: `${base}/preview/${encodeURIComponent(file.toolUseId)}?toolCallId=${encodeURIComponent(file.toolCallId)}`;
 	let result = await fetchBuild(url, signal, ensureCurrent, etag);
 	for (let attempt = 0; result.response.status === 429 && attempt < 4; attempt++) {
 		ensureCurrent();

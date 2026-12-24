@@ -276,6 +276,41 @@ test("completed writes refresh only the matching device, workspace and app or it
 	}
 });
 
+test("a knowledge/ canvas loads by path and reloads for its own files or a moved parent", async () => {
+	const directory = "/workspace/knowledge/git/graph";
+	const file = {
+		...fileReference,
+		knowledge: true as const,
+		toolUseId: "",
+		toolCallId: "",
+		cwd: "",
+		directory,
+	};
+	await act(async () => root.render(<Probe file={file} />));
+	expect(requests[0].url).toBe(
+		"/api/narrators/narrator%2Fid/gen-ui/knowledge?deviceId=local&path=%2Fworkspace%2Fknowledge%2Fgit%2Fgraph",
+	);
+	jest.useFakeTimers();
+	try {
+		const before = build;
+		change("knowledge/git/index.md");
+		change("knowledge/git/graph-old/App.tsx");
+		await advance(5000);
+		expect(build).toBe(before);
+		change("knowledge/git/graph/App.tsx");
+		await advance();
+		expect(build).toBe(before + 1);
+		change("knowledge/git");
+		await advance();
+		expect(build).toBe(before + 2);
+		completedWrite("Edit", { deviceId: "local", canonicalPath: `${directory}/view.tsx` });
+		await advance();
+		expect(build).toBe(before + 3);
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
 test("remote Windows writes use the target's case and separator semantics", async () => {
 	const file = {
 		...canvasFile,
