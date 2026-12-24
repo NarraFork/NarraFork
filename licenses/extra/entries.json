@@ -202,7 +202,7 @@
 	},
 	{
 		"name": "github.com/pion/ice/v4 (remote-peer)",
-		"version": "4.4.9",
+		"version": "4.4.10",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/ice",
@@ -211,7 +211,7 @@
 	},
 	{
 		"name": "github.com/pion/interceptor (remote-peer)",
-		"version": "0.1.51",
+		"version": "0.1.53",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/interceptor",
@@ -248,7 +248,7 @@
 	},
 	{
 		"name": "github.com/pion/rtcp (remote-peer)",
-		"version": "1.2.20",
+		"version": "1.2.21",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/rtcp",
@@ -266,7 +266,7 @@
 	},
 	{
 		"name": "github.com/pion/sctp (remote-peer)",
-		"version": "1.12.1",
+		"version": "1.12.3",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/sctp",
@@ -303,7 +303,7 @@
 	},
 	{
 		"name": "github.com/pion/transport/v5 (remote-peer)",
-		"version": "5.1.5",
+		"version": "5.1.7",
 		"license": "MIT AND BSD-3-Clause",
 		"author": "The Pion community; The Go Authors",
 		"repository": "https://github.com/pion/transport",
@@ -313,7 +313,7 @@
 	},
 	{
 		"name": "github.com/pion/turn/v5 (remote-peer)",
-		"version": "5.1.3",
+		"version": "5.1.4",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/turn",
@@ -322,7 +322,7 @@
 	},
 	{
 		"name": "github.com/pion/webrtc/v4 (remote-peer)",
-		"version": "4.2.29",
+		"version": "4.2.30",
 		"license": "MIT",
 		"author": "The Pion community",
 		"repository": "https://github.com/pion/webrtc",

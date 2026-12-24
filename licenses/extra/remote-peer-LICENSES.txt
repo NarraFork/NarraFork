@@ -365,7 +365,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 === Source 19 ===
 Module: github.com/pion/webrtc/v4
-Version: v4.2.29
+Version: v4.2.30
 Upstream: https://github.com/pion/webrtc
 Source file: LICENSE
 License / notice: MIT
@@ -459,7 +459,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 25 ===
 Module: github.com/pion/ice/v4
-Version: v4.4.9
+Version: v4.4.10
 Upstream: https://github.com/pion/ice
 Source file: LICENSE
 License / notice: MIT
@@ -468,7 +468,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 26 ===
 Module: github.com/pion/interceptor
-Version: v0.1.51
+Version: v0.1.53
 Upstream: https://github.com/pion/interceptor
 Source file: LICENSE
 License / notice: MIT
@@ -541,7 +541,7 @@ SOFTWARE.
 
 === Source 29 ===
 Module: github.com/pion/rtcp
-Version: v1.2.20
+Version: v1.2.21
 Upstream: https://github.com/pion/rtcp
 Source file: LICENSE
 License / notice: MIT
@@ -570,7 +570,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 === Source 31 ===
 Module: github.com/pion/sctp
-Version: v1.12.1
+Version: v1.12.3
 Upstream: https://github.com/pion/sctp
 Source file: LICENSE
 License / notice: MIT
@@ -619,7 +619,7 @@ Source SHA-256: a432957d21745499063512eb345d76bac3fbdeeeba8c8480e0001c9d5755b2b0
 
 === Source 36 ===
 Module: github.com/pion/transport/v5
-Version: v5.1.5
+Version: v5.1.7
 Upstream: https://github.com/pion/transport
 Source file: LICENSE
 License / notice: MIT AND BSD-3-Clause
@@ -628,7 +628,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 37 ===
 Module: github.com/pion/transport/v5
-Version: v5.1.5
+Version: v5.1.7
 Upstream: https://github.com/pion/transport
 Source file: utils/xor/xor_generic.go:1-4 (verbatim source notice)
 License / notice: BSD-3-Clause; full Go license reproduced in the Go standard-library section
@@ -643,7 +643,7 @@ Source SHA-256: 4f6e5aeb3c8aa598c5e6cfe8a4bee06ab1b7f866a419acaa452f9555a104eefc
 
 === Source 38 ===
 Module: github.com/pion/turn/v5
-Version: v5.1.3
+Version: v5.1.4
 Upstream: https://github.com/pion/turn
 Source file: LICENSE
 License / notice: MIT
