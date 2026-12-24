@@ -43,6 +43,7 @@ verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 
 ## 从哪读起
 - `cached-prefix-fork.ts`：类型、存储、`buildCachedPrefixForkParams`、`runCachedPrefixFork`（记 `api_requests`）、`tryCachedPrefixFork`。
+- 锚点最多留 64 个会话，会话空闲也不释放，所以它带的 `validateCredential` 不能捕获请求本身：`credential-report.ts` 在单独的函数里建它，请求记录结束时（`request-dump.ts` 的 `finish`）也放掉正文全文。否则每个锚点会把那次请求的正文多留一份。
 - `loop.ts` 的 `onRequestStart` 与用量处理；`modeltrace-request.ts` 是旧名的薄包装。
 - 测试：`server/lib/agent/__tests__/cached-prefix-fork.test.ts`、`loop-modeltrace-request.test.ts`。
 

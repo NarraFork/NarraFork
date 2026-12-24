@@ -184,6 +184,8 @@ describe("live request recording", () => {
 			parse.mockRestore();
 		}
 		expect(dump.lastRequestBody()).toEqual({ input: "actual serialized bytes" });
+		dump.finish();
+		expect(dump.lastRequestBody()).toBeUndefined();
 	});
 
 	test("raw chunks are recorded before completion, cancellation remains pull-only", async () => {

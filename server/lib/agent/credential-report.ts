@@ -11,15 +11,27 @@ export function credentialRequestStart(
 		onRequestStart({
 			...info,
 			...(credentialId !== undefined ? { credentialId } : {}),
-			validateCredential: () => {
-				try {
-					return isCurrent() && info?.validateCredential?.() !== false;
-				} catch {
-					// A removed route or expired runtime generation is no longer usable.
-					return false;
-				}
-			},
+			validateCredential: credentialValidator(isCurrent, info?.validateCredential),
 		});
+}
+
+/**
+ * The replay anchor keeps this for as long as the session is remembered. Built out here it
+ * captures only the two checks; inside the callback above it would also hold `onRequestStart`,
+ * and with it the whole request.
+ */
+function credentialValidator(
+	isCurrent: () => boolean,
+	inner: (() => boolean) | undefined,
+): () => boolean {
+	return () => {
+		try {
+			return isCurrent() && inner?.() !== false;
+		} catch {
+			// A removed route or expired runtime generation is no longer usable.
+			return false;
+		}
+	};
 }
 
 /**
