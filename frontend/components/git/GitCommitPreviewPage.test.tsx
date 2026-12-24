@@ -724,6 +724,29 @@ describe("standalone commit file routes with real memory history", () => {
 		},
 	);
 
+	test("a refused workspace names the blocking rule and recovers on retry", async () => {
+		const denial = {
+			code: "directory_rule",
+			rulePath: "/repo/secret",
+			source: "narrator",
+		} as const;
+		spyOn(api, "getGitWorkspace").mockRejectedValue(
+			new ApiError("Forbidden", 403, {
+				error: "Forbidden",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial },
+			}),
+		);
+		await mount(buildCommitPreviewHref(TARGET, SHA, FILE));
+		await waitFor(() => text().includes("/repo/secret"));
+		expect(text()).toContain(gitLocale["workspace.denial.fix.narrator"]);
+		expect(text()).not.toContain(gitLocale["workspace.access_denied"]);
+		expect(api.getGitCommitDetail).not.toHaveBeenCalled();
+		spyOn(api, "getGitWorkspace").mockResolvedValue(workspace());
+		click("button");
+		await expectSelected(FILE);
+	});
+
 	test.each([404, 409, 503])("HTTP %i remains explicit and offers retry", async (status) => {
 		spyOn(api, "getGitCommitDetail").mockRejectedValue(new ApiError("Unavailable", status));
 		await mount(buildCommitPreviewHref(TARGET, SHA));

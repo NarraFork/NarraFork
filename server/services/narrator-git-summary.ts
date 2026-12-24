@@ -5,7 +5,7 @@ import { narrators } from "../db/schema";
 import { readQuery } from "../db/worker-read";
 import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
-import { authorizeGitTargetForPrincipal } from "./git-workspace-access";
+import { authorizeGitTargetForPrincipal, gitWorkspaceDenialIn } from "./git-workspace-access";
 import type { NarratorPrincipal } from "./narrator-acl";
 
 /** Opt-in authorized discovery, independent of detail first paint. Never scan status/diff here. */
@@ -48,6 +48,7 @@ export async function getNarratorGitSummary(
 			return null;
 		}
 		// Permission failures remain explicit and cannot expose cached Git facts.
+		const denial = gitWorkspaceDenialIn(error);
 		return {
 			revision,
 			branch: null,
@@ -60,6 +61,7 @@ export async function getNarratorGitSummary(
 				repositoryKey: null,
 				state: "access_denied",
 				capabilities: { read: false, write: false },
+				...(denial ? { denial } : {}),
 			},
 		};
 	} finally {

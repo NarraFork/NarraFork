@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
+import type { GitWorkspaceDenial } from "@shared/git-workspace";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import i18next from "i18next";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { type GitStatusSummary, invalidateWorkspaceQueries } from "../../hooks/useGit";
@@ -44,6 +45,25 @@ mock.module("../../lib/i18n", () => ({
 	changeAppLanguage: async () => i18n,
 	initI18n: async () => i18n,
 	default: i18n,
+}));
+// The editor has its own suite; the panel only has to open it. Links need no router here.
+mock.module("../narrator/interaction/PathRulesPopover", () => ({
+	PathRulesPopover: ({ controlled }: { controlled: { opened: boolean } }) => (
+		<div data-path-rules={String(controlled.opened)} />
+	),
+}));
+const router = await import("@tanstack/react-router");
+mock.module("@tanstack/react-router", () => ({
+	...router,
+	Link: ({
+		to,
+		params,
+		children,
+	}: {
+		to: string;
+		params?: Record<string, string>;
+		children?: ReactNode;
+	}) => <a href={to.replace(/\$(\w+)/g, (_, name) => params?.[name] ?? "")}>{children}</a>,
 }));
 const { GitPanel, GitPanelContent } = await import("./GitPanel");
 
@@ -1099,6 +1119,62 @@ describe("GitPanel", () => {
 			queryClient.clear();
 		});
 	}
+
+	test("a named directory-rule refusal names the rule that blocks the workspace", async () => {
+		const rulePath = "/repo/app/web/src/main/resources";
+		const { container, queryClient } = await renderNarratorWorkspace(
+			readyWorkspace({
+				state: "access_denied",
+				workspaceKey: null,
+				rootPath: null,
+				capabilities: { read: false, write: false },
+				denial: { code: "directory_rule", rulePath },
+			}),
+		);
+		expect(container.textContent).toContain(
+			i18n.t("git:workspace.denial.directory_rule_path", {
+				path: rulePath,
+				fix: i18n.t("git:workspace.denial.fix.unknown"),
+			}),
+		);
+		expect(container.textContent).not.toContain(i18n.t("git:workspace.openRules"));
+		queryClient.clear();
+	});
+
+	const refusedBy = (denial: Partial<GitWorkspaceDenial>) =>
+		readyWorkspace({
+			state: "access_denied",
+			workspaceKey: null,
+			rootPath: null,
+			capabilities: { read: false, write: false },
+			denial: { code: "directory_rule", rulePath: "/repo/secret", ...denial },
+		});
+
+	test("the narrator's own blocking rule opens the rule editor, which outlives the refusal", async () => {
+		const { container, queryClient, update } = await renderNarratorWorkspace(
+			refusedBy({ source: "narrator" }),
+		);
+		expect(container.querySelector("[data-path-rules]")).toBeNull();
+		await workspaceAct(async () => buttonByText(container, "Open path rules").click());
+		expect(container.querySelector('[data-path-rules="true"]')).not.toBeNull();
+		await update(readyWorkspace());
+		await waitForWorkspace(() => container.textContent?.includes("Changes") === true);
+		expect(container.querySelector('[data-path-rules="true"]')).not.toBeNull();
+		queryClient.clear();
+	});
+
+	test.each([
+		["project", "/projects/p1/settings"],
+		["parent", undefined],
+	] as const)("a %s rule is not offered in this narrator's editor", async (source, href) => {
+		const { container, queryClient } = await renderNarratorWorkspace(
+			refusedBy({ source, ...(source === "project" ? { projectId: "p1" } : {}) }),
+		);
+		expect(container.textContent).toContain(i18n.t(`git:workspace.denial.fix.${source}`));
+		expect(container.textContent).not.toContain("Open path rules");
+		expect(container.querySelector("a")?.getAttribute("href")).toBe(href as string);
+		queryClient.clear();
+	});
 
 	test("read-only workspace keeps status and diff but disables write actions", async () => {
 		const { container, queryClient, calls } = await renderNarratorWorkspace(
