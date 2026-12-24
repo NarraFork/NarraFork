@@ -13,7 +13,7 @@ import { db, sqlite } from "../db";
 import { userPreferences } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
 import { userPreferencesLock } from "../lib/async-mutex";
-import { AppError, ValidationError } from "../lib/errors";
+import { AppError, catalogError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { assertNotificationWebhook } from "../lib/notification-webhook";
@@ -699,6 +699,10 @@ userPreferencesRoutes.patch("/", async (c) => {
 		);
 	}
 	const body = await c.req.json();
+	// The gateway is one per instance and runs with an administrator's configuration.
+	if (isRecord(body) && body.gatewayConfig != null && c.get("user").role !== "admin") {
+		throw catalogError("ADMIN_REQUIRED");
+	}
 
 	const updated = await userPreferencesLock.acquire(userId, async () => {
 		const existing = await readQueryFirst(

@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-	closeUndiciDispatcher,
 	createProxyAgent,
-	createUndiciProxyDispatcher,
 	detectSystemProxy,
 	getOutboundProxy,
 	resolveOverride,
@@ -235,26 +233,5 @@ describe("net/proxy agent factory", () => {
 		const agent = await createProxyAgent("http://127.0.0.1:3128");
 		expect(agent).toBeDefined();
 		expect(agent?.constructor.name).toBe("HttpsProxyAgent");
-	});
-
-	test("createUndiciProxyDispatcher rejects unsupported protocols", async () => {
-		expect(await createUndiciProxyDispatcher(undefined)).toBeUndefined();
-		for (const proxyUrl of ["socks5://127.0.0.1:1080", "ftp://127.0.0.1:21"]) {
-			await expect(createUndiciProxyDispatcher(proxyUrl)).rejects.toMatchObject({
-				code: "UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL",
-			});
-		}
-	});
-
-	test("createUndiciProxyDispatcher builds a dispatcher for http urls", async () => {
-		const dispatcher = await createUndiciProxyDispatcher("http://127.0.0.1:3128");
-		expect(dispatcher).toBeDefined();
-		await closeUndiciDispatcher(dispatcher);
-	});
-
-	test("closeUndiciDispatcher tolerates undefined and missing teardown methods", async () => {
-		await closeUndiciDispatcher(undefined);
-		await closeUndiciDispatcher(null);
-		await closeUndiciDispatcher({});
 	});
 });

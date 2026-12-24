@@ -31,7 +31,6 @@ const EXPECTED_PERSONAL = [
 	"/settings/notifications",
 	"/settings/appearance",
 	// Previously missing from the mobile picker entirely.
-	"/settings/gateway",
 	"/settings/devices",
 ] as const;
 
@@ -43,6 +42,8 @@ const EXPECTED_INSTANCE = [
 	"/settings/agent",
 	"/settings/search",
 	"/settings/proxy",
+	// Instance-level: the gateway runs with one administrator's configuration.
+	"/settings/gateway",
 	"/settings/workspace",
 	"/settings/server",
 	"/settings/remote-access",
@@ -76,16 +77,17 @@ describe("settings nav inventory", () => {
 		expect(new Set(paths).size).toBe(paths.length);
 	});
 
-	test("personal pages include gateway and devices; plugins is instance-level", () => {
+	test("personal pages include devices; plugins and gateway are instance-level", () => {
 		const { personal, instance } = getSettingsNavGroups();
 		const personalPaths = personal.map((item) => item.to);
 		const instancePaths = instance.map((item) => item.to);
-		expect(personalPaths).toContain("/settings/gateway");
 		expect(personalPaths).toContain("/settings/devices");
 		// Plugins is admin-only via ADMIN_PATHS; the mobile list used to put it in
 		// personal for everyone, which still redirected non-admins away.
 		expect(personalPaths).not.toContain("/settings/plugins");
 		expect(instancePaths).toContain("/settings/plugins");
+		expect(personalPaths).not.toContain("/settings/gateway");
+		expect(instancePaths).toContain("/settings/gateway");
 		expect(instancePaths).toContain("/settings/execution-log");
 	});
 
@@ -142,7 +144,7 @@ describe("settings admin boundary", () => {
 		expect(isAdminPath("/settings/plugins/some-id")).toBe(true);
 		expect(isAdminPath("/settings/profile")).toBe(false);
 		expect(isAdminPath("/settings/devices")).toBe(false);
-		expect(isAdminPath("/settings/gateway")).toBe(false);
+		expect(isAdminPath("/settings/gateway")).toBe(true);
 		expect(isAdminPath("/settings/about")).toBe(false);
 	});
 

@@ -69,6 +69,8 @@ export const ADMIN_PATHS: ReadonlySet<string> = new Set([
 	"/settings/providers",
 	"/settings/search",
 	"/settings/proxy",
+	// One gateway per instance, run with an administrator's configuration.
+	"/settings/gateway",
 	"/settings/workspace",
 	"/settings/server",
 	"/settings/remote-access",
@@ -111,7 +113,6 @@ const personalItems: readonly SettingsNavItem[] = [
 	{ to: "/settings/connected-apps", labelKey: "connectedAppsSection", Icon: IconPlugConnected },
 	{ to: "/settings/notifications", labelKey: "notificationSection", Icon: IconBell },
 	{ to: "/settings/appearance", labelKey: "appearanceSection", Icon: IconPalette },
-	{ to: "/settings/gateway", labelKey: "gatewaySection", Icon: IconMessageCircle },
 	{ to: "/settings/devices", labelKey: "devicesSection", Icon: IconDeviceLaptop },
 ];
 
@@ -134,6 +135,7 @@ const instanceItems: readonly SettingsNavItem[] = [
 	{ to: "/settings/agent", labelKey: "agentSection", Icon: IconBrain },
 	{ to: "/settings/search", labelKey: "searchSection", Icon: IconSearch },
 	{ to: "/settings/proxy", labelKey: "proxyManagementSection", Icon: IconShield },
+	{ to: "/settings/gateway", labelKey: "gatewaySection", Icon: IconMessageCircle },
 	{ to: "/settings/workspace", labelKey: "workspaceAndContainersSection", Icon: IconBox },
 	{ to: "/settings/server", labelKey: "serverAndSystemSection", Icon: IconServer },
 	{ to: "/settings/remote-access", labelKey: "remoteAccessSection", Icon: IconPlugConnected },

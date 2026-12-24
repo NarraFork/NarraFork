@@ -56,15 +56,13 @@ export class TelegramAdapter extends BaseAdapter {
 			this.connected = true;
 			return true;
 		} catch (err) {
-			logger.error("[telegram] Connection failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			this.lastError = err instanceof Error ? err.message : String(err);
+			logger.error("[telegram] Connection failed", { error: this.lastError });
 			return false;
 		}
 	}
 
 	async disconnect(): Promise<void> {
-		this.cancelReconnect();
 		if (this.bot) {
 			await this.bot.stopPolling();
 			this.bot = null;
