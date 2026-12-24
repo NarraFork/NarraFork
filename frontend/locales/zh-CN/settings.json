@@ -1634,7 +1634,7 @@
 	"auxiliaryContentDisplayLegacy": "保留原有展示",
 	"lodAltGesture": "Alt+滚轮调节详细程度",
 	"lodAltGestureDesc": "按住 Alt 滚动（触屏双指捏合）可调节叙述者消息的渲染详细程度，按住 Alt 也会显示级别指示器。关闭后 Alt 不再参与调节，可改用叙述者工具栏中的「详细程度」入口。",
-	"selectionButtons": "划词后显示引用按钮",
+	"selectionButtons": "划词后显示引用和提问按钮",
 	"selectionButtonsDesc": "在会话中选中文字后显示悬浮的「引用」和「顺便提问」，在文件中选中内容后在行号旁显示引用按钮。关闭后都不再出现，Tab 键也不再引用选中内容。仍可从消息菜单使用「顺便提问」，或在输入框输入 #selection 引用文件选区。",
 	"mockStreamPanel": "模拟流式输出面板（调试）",
 	"mockStreamPanelDesc": "在叙述者 dock 中显示一个临时面板，可回放脚本化的思考 / 文本 / 工具输出，用于调优列表动画。不会写入任何数据。",
