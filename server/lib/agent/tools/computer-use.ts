@@ -108,10 +108,11 @@ const DESCRIPTION =
 	'1. "list_apps" to find the app name or bundle id.\n' +
 	'2. "get_app_state" with app to get the element tree (each element has an element_index) ' +
 	"and a screenshot.\n" +
-	"3. Act on an element_index from the LATEST get_app_state (click, set_value, scroll, " +
+	"3. Act on an element_index from the latest result (click, set_value, scroll, " +
 	"perform_secondary_action), or use coordinates only when the tree lacks the target.\n" +
-	"4. After navigation, dialogs, reloads or a failed action, call get_app_state again: indexes " +
-	"from before a UI change are not valid.\n\n" +
+	"4. Every action already returns the app's new element tree and screenshot, so go straight on with " +
+	"the indexes in it; older indexes are not valid. Call get_app_state again only when an action " +
+	"failed, when its result came too early to show the change, or for another app or window.\n\n" +
 	"If an action reports that its outcome is unknown or that it may already have been delivered, " +
 	"call get_app_state to check before repeating it. Actions are never retried automatically. A " +
 	"timed-out or stopped action also stops open-computer-use, and every earlier element_index with it.\n\n" +
@@ -126,11 +127,16 @@ const DESCRIPTION =
 	"real pointer and only works when the NarraFork process was started with " +
 	"OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1\n" +
 	'- "perform_secondary_action": run an element\'s named accessibility action; pass the action ' +
-	"name as secondary_action (forwarded to open-computer-use as its `action` argument)\n" +
+	"name as secondary_action (forwarded to open-computer-use as its `action` argument). On Windows " +
+	'"SetFocus" works on any element, listed or not: it gives it the keyboard and brings its window ' +
+	"to the front\n" +
 	'- "scroll": element_index + direction (up/down/left/right), optional pages\n' +
 	'- "drag": from_x/from_y to to_x/to_y\n' +
 	'- "type_text": type text into the focused element; key_method (auto/sky_key)\n' +
-	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method\n' +
+	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method ' +
+	"(auto/sky_key/global). On Windows a combination is pressed with real keys, which only reach the " +
+	'window in front, so "SetFocus" the element that should get them first; key_method=global ' +
+	"(Windows only) does the same for a single key that an app ignores\n" +
 	'- "set_value": set an element\'s value directly (preferred over typing when supported)\n' +
 	'- "status": whether the switch is on, which open-computer-use executable was found and whether this session\'s process ' +
 	"is running; starts nothing\n" +
@@ -154,7 +160,7 @@ const RAW_JSON_SCHEMA = {
 			type: "string",
 		},
 		element_index: {
-			description: "Element index from the latest get_app_state",
+			description: "Element index from the latest result for this app",
 			type: "string",
 		},
 		x: { description: "Click x coordinate (window-relative)", type: "number" },
@@ -181,7 +187,11 @@ const RAW_JSON_SCHEMA = {
 			description: 'press_key: key in xdotool syntax, e.g. "Return", "ctrl+a"',
 			type: "string",
 		},
-		key_method: { type: "string", enum: ["auto", "sky_key"] },
+		key_method: {
+			description: "auto (default), sky_key (macOS), or global (press_key on Windows: real keys)",
+			type: "string",
+			enum: ["auto", "sky_key", "global"],
+		},
 		value: { description: "set_value: the value to set", type: "string" },
 		text_limit: {
 			description: 'get_app_state: characters of text per element, a positive integer or "max"',
@@ -223,7 +233,7 @@ const PARAMETERS = z
 		to_y: looseNumber(),
 		text: z.string().optional(),
 		key: z.string().min(1).optional(),
-		key_method: z.enum(["auto", "sky_key"]).optional(),
+		key_method: z.enum(["auto", "sky_key", "global"]).optional(),
 		value: z.string().optional(),
 		text_limit: z.union([z.literal("max"), z.coerce.number()]).optional(),
 		max_tree_nodes: looseNumber(),

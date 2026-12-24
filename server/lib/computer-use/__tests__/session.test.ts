@@ -9,6 +9,7 @@ import {
 	closeComputerUseSession,
 	getComputerUseSessionStatus,
 	setComputerUseLimitsForTests,
+	setComputerUsePlatformForTests,
 	setComputerUseSpawnOverrideForTests,
 } from "../session";
 
@@ -64,6 +65,8 @@ beforeEach(async () => {
 	// The child inherits process.env via envWithAmbientProxy.
 	process.env.FAKE_OCU_CALL_LOG = callLog;
 	delete process.env.FAKE_OCU_CLICK_MS;
+	// Not what the machine running the tests happens to be.
+	setComputerUsePlatformForTests("linux");
 	setComputerUseSpawnOverrideForTests({ command: process.execPath, args: [FIXTURE, "mcp"] });
 	setComputerUseLimitsForTests(null);
 });
@@ -71,6 +74,8 @@ beforeEach(async () => {
 afterEach(async () => {
 	await closeAllComputerUseSessions();
 	setComputerUseLimitsForTests(null);
+	setComputerUsePlatformForTests(null);
+	delete process.env.FAKE_OCU_KEY_MS;
 	await rm(dir, { recursive: true, force: true });
 });
 
@@ -321,5 +326,111 @@ describe("ComputerUse sessions", () => {
 		expect((error as Error).message).toContain("failed to start");
 		expect((error as Error).message).toContain("Nothing was sent");
 		expect(getComputerUseSessionStatus("n1").running).toBe(false);
+	});
+});
+
+describe("ComputerUse key combinations on Windows", () => {
+	beforeEach(() => setComputerUsePlatformForTests("win32"));
+
+	const press = (key: string, app = "Notepad", signal?: AbortSignal) =>
+		callComputerUseTool("n1", "press_key", { app, key }, signal ? { signal } : {});
+
+	test("are pressed with real keys, and the state comes from the process whose indexes count", async () => {
+		const main = pidOf(
+			textOf(await callComputerUseTool("n1", "get_app_state", { app: "Notepad" })),
+		);
+		const outcome = await press("ctrl+a");
+		expect(outcome.result.isError).toBeUndefined();
+		expect(pidOf(textOf(outcome))).toBe(main);
+		expect(textOf(outcome)).toContain("app=Notepad");
+		expect(outcome.result.content.some((item) => item.type === "image")).toBe(true);
+		expect(await loggedCalls()).toEqual([
+			"get_app_state",
+			"get_app_state",
+			"press_key:ctrl+a",
+			"released:ctrl+a",
+			"get_app_state",
+		]);
+	});
+
+	test("only the process that presses them may use the real mouse and keyboard", async () => {
+		await press("ctrl+a");
+		expect(textOf(await callComputerUseTool("n1", "env", {}))).toBe("real_input=false focus=1");
+	});
+
+	test("a single key, and any key elsewhere, takes the ordinary path", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		expect(textOf(await press("Return"))).toContain("pressed Return");
+		expect(textOf(await press("+"))).toContain("Window messages");
+		setComputerUsePlatformForTests("linux");
+		expect((await press("ctrl+a")).result.isError).toBe(true);
+		expect(await loggedCalls()).toEqual([
+			"get_app_state",
+			"press_key:Return",
+			"press_key:+",
+			"press_key:ctrl+a",
+		]);
+	});
+
+	test("go to the window that was read last", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad", window_id: 7 });
+		await press("ctrl+a", "notepad");
+		expect((await loggedCalls()).filter((name) => name.startsWith("get_app_state"))).toEqual([
+			"get_app_state@7",
+			"get_app_state@7",
+			"get_app_state@7",
+		]);
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		await press("ctrl+a");
+		expect((await loggedCalls()).at(-1)).toBe("get_app_state");
+	});
+
+	test("a window that cannot come forward is reported with what to do", async () => {
+		const outcome = await press("ctrl+a", "Behind");
+		expect(outcome.result.isError).toBe(true);
+		expect(textOf(outcome)).toContain("not foreground");
+		expect(textOf(outcome)).toContain('"ctrl+a" was not pressed');
+		expect(textOf(outcome)).toContain("SetFocus");
+		expect(await loggedCalls()).not.toContain("released:ctrl+a");
+	});
+
+	test("a window the keys closed is no failed press", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Closing" });
+		const outcome = await press("alt+F4", "Closing");
+		expect(outcome.result.isError).toBeUndefined();
+		expect(textOf(outcome)).toContain('"alt+F4" was pressed in Closing');
+		expect(textOf(outcome)).toContain("windowNotFound");
+	});
+
+	test("stopping never leaves a key held down", async () => {
+		process.env.FAKE_OCU_KEY_MS = "300";
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		const controller = new AbortController();
+		const pending = press("ctrl+a", "Notepad", controller.signal).catch((e: Error) => e);
+		const deadline = Date.now() + 10_000;
+		while (!(await loggedCalls()).includes("press_key:ctrl+a")) {
+			if (Date.now() > deadline) throw new Error("press_key never reached fake-ocu");
+			await Bun.sleep(5);
+		}
+		controller.abort();
+		expect(((await pending) as Error).message).toContain('"ctrl+a" was pressed in Notepad');
+		expect(await loggedCalls()).toContain("released:ctrl+a");
+	});
+
+	test("the second process ends with the session and counts as part of it", async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Notepad" });
+		await press("ctrl+a");
+		expect(getComputerUseSessionStatus("n1").activeSessions).toBe(1);
+		const calls = (await loggedCalls()).length;
+		expect(await closeComputerUseSession("n1")).toBe(true);
+		expect(await closeComputerUseSession("n1")).toBe(false);
+		await press("ctrl+c");
+		// Both processes are new, so the app is read again before the press.
+		expect((await loggedCalls()).slice(calls)).toEqual([
+			"get_app_state",
+			"press_key:ctrl+c",
+			"released:ctrl+c",
+			"get_app_state",
+		]);
 	});
 });

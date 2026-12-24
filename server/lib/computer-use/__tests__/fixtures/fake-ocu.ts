@@ -7,6 +7,9 @@
  * every 20 ms) and ignores SIGTERM and a closed stdin, `crash` exits with code 3 after writing to stderr, and
  * every call of a tool is counted in a file named by FAKE_OCU_CALL_LOG, so a test can
  * prove an action was not retried.
+ *
+ * `press_key` follows the Windows program: only an app this process has read, no combination
+ * without real keys, no real keys without their environment flag, and no app that is not in front.
  */
 import { appendFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -23,6 +26,14 @@ if (process.argv[2] !== "mcp") {
 /** 1×1 transparent PNG. */
 const PNG_1X1 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/** Apps this process has read, as the real program remembers them. */
+const seenApps = new Set<string>();
+const REAL_INPUT = process.env.OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS === "1";
+
+function fail(text: string) {
+	return { content: [{ type: "text" as const, text }], isError: true };
+}
 
 function logCall(name: string): void {
 	const file = process.env.FAKE_OCU_CALL_LOG;
@@ -45,9 +56,19 @@ server.registerTool("list_apps", { description: "List apps" }, async () => {
 
 server.registerTool(
 	"get_app_state",
-	{ description: "App state", inputSchema: { app: z.string() } },
-	async ({ app }) => {
-		logCall("get_app_state");
+	{
+		description: "App state",
+		inputSchema: {
+			app: z.string(),
+			window_id: z.number().optional(),
+			include_screenshot: z.boolean().optional(),
+			max_tree_nodes: z.number().optional(),
+		},
+	},
+	async ({ app, window_id }) => {
+		logCall(window_id === undefined ? "get_app_state" : `get_app_state@${window_id}`);
+		if (app === "Closing" && seenApps.has(app) && !REAL_INPUT) return fail("windowNotFound");
+		seenApps.add(app);
 		return {
 			content: [
 				{ type: "text", text: `pid=${process.pid} app=${app}\n[0] button "OK"` },
@@ -73,6 +94,34 @@ server.registerTool(
 		};
 	},
 );
+
+server.registerTool(
+	"press_key",
+	{
+		description: "Press key",
+		inputSchema: { app: z.string(), key: z.string(), key_method: z.string().optional() },
+	},
+	async ({ app, key, key_method }) => {
+		logCall(`press_key:${key}`);
+		if (!seenApps.has(app)) return fail(`No app state is available for ${app}.`);
+		if (key_method === "global") {
+			if (!REAL_INPUT) return fail("key_method global requires the environment flag");
+			if (app === "Behind") return fail("Global input refused: target window is not foreground.");
+			await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_OCU_KEY_MS ?? 0)));
+			logCall(`released:${key}`);
+		} else if (key.includes("+")) return fail("Window messages cannot carry modifier keys");
+		return { content: [{ type: "text", text: `pid=${process.pid} pressed ${key} in ${app}` }] };
+	},
+);
+
+server.registerTool("env", { description: "Flags this process was started with" }, async () => ({
+	content: [
+		{
+			type: "text",
+			text: `real_input=${REAL_INPUT} focus=${process.env.OPEN_COMPUTER_USE_WINDOWS_ALLOW_FOCUS_ACTIONS ?? ""}`,
+		},
+	],
+}));
 
 server.registerTool("hang", { description: "Never answers" }, async () => {
 	logCall("hang");
