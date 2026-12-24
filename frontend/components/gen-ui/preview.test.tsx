@@ -598,7 +598,7 @@ test("visible history shares the build limit and discards recycled cards still i
 		const controller = new AbortController();
 		const result = loadGenUiPreview(
 			"n",
-			{ toolUseId: `card${index}`, toolCallId: `id${index}` },
+			{ ...fileReference, toolUseId: `card${index}`, toolCallId: `id${index}` },
 			controller.signal,
 		);
 		return { controller, result };
