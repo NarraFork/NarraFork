@@ -89,7 +89,7 @@
 		"shiki": "^4.6.1",
 		"tldts": "6.1.86",
 		"tree-sitter-bash": "0.25.1",
-		"tweetnacl": "^0.14.5",
+		"tweetnacl": "^1.0.3",
 		"undici": "6.29.2",
 		"web-tree-sitter": "0.27.2",
 		"ws": "^8.23.4",

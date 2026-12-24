@@ -200,6 +200,7 @@ test.each(["text-v1", "bounded-preview"] as const)(
 		);
 		expect(host.querySelector("[data-complete-editor]")).toBeNull();
 		expect(host.querySelector("pre")?.textContent).toBe("page at 0");
+		expect(host.querySelector("pre [data-lines]")?.getAttribute("data-lines")).toBe("1");
 		expect(page).toHaveBeenCalledTimes(1);
 	},
 );

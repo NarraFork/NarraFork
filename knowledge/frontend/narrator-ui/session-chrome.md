@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
+verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 ---
 # 会话外框
 
@@ -101,6 +101,7 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 - 没有 dock 的宿主（手机页、分离窗口）：`MobileToolPanelHost` 用抽屉承载工具面板（协调者自己的会话页另有 `team-attention`/`team-work`/`team-activity` 三种团队抽屉，从徽标弹层打开，内容懒加载），`OutlineDrawerHost` 用抽屉承载大纲；`REMOTE_BUILD` 下详情/Spec/文件面板/保存转储等替换为 `RemoteUnsupported`（`remote-ui-panels.tsx` 别名）。
 - `communication` 工具栏项同时声明 dock/drawer 宿主，旧自定义布局会追加新入口而不移动已有区位；协调者自己的会话页上 dock 面板与手机抽屉用 team scope（整个团队）。dock/workspace 隐藏标签经现有可见性 Provider 释放图订阅、取消拖动；重新显示取新快照，不卸载旁侧会话或草稿。
 - 头部工具栏容量（`header/narrator-header-toolbar-capacity.ts`）：预算来自头部整行宽度而非工具栏自身宽度（避免级联收缩）；条目宽度是常量 22px、间距 10px；标题至少保留 140px；折叠的条目要多出 12px 才恢复（迟滞）；溢出的进入 `NarratorToolbarOverflowMenu`。该菜单在可拖动列表下面还有固定项（兼容性、大纲、保存的录制、「升级为团队」，最后是归档）；「升级为团队」只在 `onUpgradeToTeam` 传入时出现，对话框由 `NarratorPanel` 在菜单外渲染（见[团队面板与审批](../../collaboration/teams/page.md)）。条目注册表 `narrator-toolbar-items.tsx` 用 `hosts` 声明哪些宿主能呈现，手机走抽屉。
+- 状态栏 `header/NarratorGitBar.tsx` 按 `useGitWorkspace` 的 `authorizationState` 选文案：`denied` 显示 `workspace.access_denied` 并在悬停提示里给出服务端命名的原因（`workspace.denial.*`）；有原因时整条可点，打开 Git 面板看说明（工具栏的 Git 入口此时不显示，手机上也没有悬停）。`refresh_required` 和 `denied` 都渲染刷新按钮：项目、全局或父会话的规则改好后没有事件通知，要手动重试。`authorized` 才可创建 worktree。
 - 创建 worktree 是步骤机（`header/worktree-flow.ts`：idle→prepare→create→reconcile→switch→done），失败结果未知时保留冻结的原请求供对账，不改写 requestId；失败带服务端错误码时记在 `errorCode`（`error` 换成不带码的值时自动清掉），`NarratorWorktreeControls` 优先显示 `errors:<code>` 的译文（如 `GIT_TOO_OLD_FOR_PARTIAL_CLONE`），没有译文才显示服务端原句；删除对话框的 `translated` 先查 `worktree.removeBlocker_<code>`，再回落到 `errors` 命名空间；移除流程 `worktree-removal-flow.ts` 的确认项必须是用户真正勾选的，不从计划推断。
 - 工作树列表只在面板真实可见、菜单打开、权限允许且搜索防抖完成时读；稳定 key 包含 principal、opaque credential identity、narrator/device/repository/workspace 与搜索排序，不用随机 generation。30 秒 stale/60 秒 GC；关闭、换条件或卸载先取消再只保留首页，保留原 `dataUpdatedAt/isInvalidated`，新鲜重开不读、过期只读首页，不复活旧 cursor 链；另一个可见 observer 仍拥有列表时不裁它。关闭不恢复过期游标；创建未知结果/成功对账只标 stale，删除后先裁页再失效。创建能力来自 GitBar 已有权威 workspace probe，不能为未打开列表预读（`header/worktree-query-cache.ts`、`NarratorWorktreeControls.tsx`）。
 - `WorktreeRemovalDialog` 每次打开按会话、工作区和目标路径隔离状态；只有 `ready` 且带 `digest`、无需恢复并勾完确认的计划能提交。普通刷新仅在摘要及修订都相同时保留勾选；提交绑定 `planDigest`，强删附相同的 `confirmedLoss.digest`，忽略文件或隐藏索引单独勾选 `ignored` 后才传 `acknowledgeIgnored`。只撤记录（`rows`）不询问文件损失。

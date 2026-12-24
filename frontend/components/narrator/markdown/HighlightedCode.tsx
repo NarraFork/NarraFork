@@ -3,6 +3,7 @@ import { Code } from "@mantine/core";
 import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { BundledLanguage } from "shiki";
 import { loadShiki } from "../../../lib/shiki-loader";
+import { NumberedText } from "../content/NumberedText";
 import {
 	cacheKey,
 	FILE_HIGHLIGHT_OPTIONS,
@@ -12,6 +13,7 @@ import {
 	peekCachedHtml,
 	setCachedHtml,
 } from "./highlight-cache";
+import numbered from "../content/NumberedText.module.css";
 import classes from "./HighlightedCode.module.css";
 
 // Re-export for backward compat — callers that imported from here still work.
@@ -26,6 +28,7 @@ interface HighlightedCodeProps {
 	style?: CSSProperties;
 	/** File panels opt into a larger bounded budget; chat previews keep 20k. */
 	maxHighlightChars?: number;
+	lineNumbers?: boolean;
 }
 
 /**
@@ -38,6 +41,7 @@ export const HighlightedCode = memo(function HighlightedCode({
 	lang = "text",
 	style,
 	maxHighlightChars = MAX_CACHEABLE_CODE_CHARS,
+	lineNumbers,
 }: HighlightedCodeProps) {
 	const highlightLimit = Math.min(maxHighlightChars, MAX_FILE_HIGHLIGHT_CODE_CHARS);
 	const computedScheme = useSharedComputedColorScheme("dark");
@@ -163,14 +167,14 @@ export const HighlightedCode = memo(function HighlightedCode({
 					...style,
 				}}
 			>
-				{code}
+				{lineNumbers ? <NumberedText text={code} /> : code}
 			</Code>
 		);
 	}
 
 	return (
 		<div
-			className={classes.root}
+			className={lineNumbers ? `${classes.root} ${numbered.highlighted}` : classes.root}
 			style={style}
 			// shiki output is trusted
 			dangerouslySetInnerHTML={highlightedHtml}

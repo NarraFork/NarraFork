@@ -1,5 +1,6 @@
 import type { editor } from "monaco-editor/editor/editor.api";
 
+export const MONACO_LINE_HEIGHT = 20;
 export const MONACO_LONG_LINE_LIMIT = 10_000;
 export const MONACO_LARGE_DOCUMENT_LENGTH = 1024 * 1024;
 export function editorRawProfile(profile: {
@@ -28,7 +29,9 @@ export function monacoEditorOptions(
 		readOnly,
 		fontSize: 13,
 		fontFamily: "var(--mantine-font-family-monospace)",
-		lineHeight: 20,
+		lineHeight: MONACO_LINE_HEIGHT,
+		lineNumbers: "on",
+		lineNumbersMinChars: 3,
 		minimap: { enabled: false },
 		wordWrap: wrapping && !longLine ? "on" : "off",
 		wrappingStrategy: "simple",

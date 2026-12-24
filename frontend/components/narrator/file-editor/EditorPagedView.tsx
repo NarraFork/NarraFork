@@ -8,6 +8,7 @@ import { assertEditorRawMetadata } from "@shared/editor-stream-codec";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { editorDocumentApi } from "../../../lib/api/editor-documents";
+import { NumberedText } from "../content/NumberedText";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
 import { EditorStreamDecoder } from "./editor-stream-decoder";
 
@@ -145,7 +146,9 @@ export function EditorPagedView({
 			{changed ? null : error ? (
 				<Text c="red">{error}</Text>
 			) : page ? (
-				<pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{page.text}</pre>
+				<pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+					<NumberedText text={page.text} />
+				</pre>
 			) : (
 				<Loader size="sm" />
 			)}

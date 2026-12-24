@@ -33,6 +33,7 @@ import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution
 import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { getHome } from "../lib/platform";
+import { settings } from "../lib/settings";
 import { safeSpawn } from "../lib/spawn";
 import { narratorGitRoutes } from "../routes/git";
 import { compileExecutionPolicy } from "./execution-policy/compiler";
@@ -114,6 +115,7 @@ function app(user = owner) {
 				JSON.stringify({
 					error: error.message,
 					code: error instanceof AppError ? error.code : "TEST_ERROR",
+					...(error instanceof AppError && error.details ? { details: error.details } : {}),
 				}),
 				{
 					status: error instanceof AppError ? error.statusCode : 500,
@@ -949,6 +951,125 @@ describe("Git workspace discovery", () => {
 		await git(root, "init", "--bare", bare);
 		expect((await probeLocalGitWorkspace(bare)).state).toBe("unsupported");
 	});
+	test("a denyAll directory rule inside the worktree names itself in the refusal", async () => {
+		const rulePath = join(repo, "app", "web", "src", "main", "resources");
+		await mkdir(rulePath, { recursive: true });
+		const id = await newNarrator(repo);
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: rulePath,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		const refused = await request("workspace", undefined, id);
+		expect(refused.status).toBe(403);
+		expect((await refused.json()).details).toEqual({
+			denial: { code: "directory_rule", rulePath, source: "narrator" },
+		});
+		// A reader who may not see the working tree's path learns the reason without it.
+		await db.update(narrators).set({ visibility: "public" }).where(eq(narrators.id, id));
+		const denied = await getNarratorGitSummary(
+			id,
+			0,
+			{ userId: generateId(), isAdmin: false },
+			new AbortController().signal,
+		);
+		expect(denied?.workspace.state).toBe("access_denied");
+		expect(denied?.workspace.denial).toEqual({ code: "directory_rule" });
+	});
+	test("a denyAll rule on a parent of the working tree is named too", async () => {
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId,
+			path: root,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(narratorId);
+		expect((await (await request("workspace")).json()).details).toEqual({
+			denial: { code: "directory_rule", rulePath: root, source: "narrator" },
+		});
+	});
+	test("a rule beside the session directory but inside its repository names itself on every Git read", async () => {
+		const rulePath = join(repo, "secret");
+		await mkdir(rulePath);
+		await mkdir(join(repo, "sub"));
+		const id = await newNarrator(join(repo, "sub"));
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: rulePath,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		const denial = { code: "directory_rule", rulePath, source: "narrator" };
+		expect(await workspace(id)).toMatchObject({ state: "access_denied", rootPath: null, denial });
+		const status = await request("status", undefined, id);
+		expect(status.status).toBe(403);
+		expect((await status.json()).details).toEqual({ denial });
+	});
+	test.each(["parent", "project", "global"] as const)(
+		"a %s rule says where it is set, to the owner and an administrator only",
+		async (source) => {
+			const rulePath = join(repo, "secret");
+			await mkdir(rulePath);
+			const rule = { path: rulePath, denyLevel: "denyAll" as const };
+			const previous = settings.agent.blacklistDirs;
+			let projectId: string | undefined;
+			let id = narratorId;
+			try {
+				if (source === "parent") {
+					await db
+						.insert(narratorBlacklistDirs)
+						.values({ ...rule, id: generateId(), narratorId, createdAt: now() });
+					id = await newNarrator(repo, { policySourceNarratorId: narratorId });
+				} else if (source === "project") {
+					projectId = await project(repo);
+					scanProjectIds.push(projectId);
+					await db
+						.update(projects)
+						.set({ chapterSettings: { blacklistDirs: [rule] } })
+						.where(eq(projects.id, projectId));
+					await db
+						.update(narrators)
+						.set({ contextProjectId: projectId })
+						.where(eq(narrators.id, id));
+				} else settings.agent.blacklistDirs = [rule];
+				executionPolicyEngine.invalidate(id);
+				const denial = {
+					code: "directory_rule",
+					rulePath,
+					source,
+					...(projectId ? { projectId } : {}),
+				};
+				expect((await (await request("workspace", undefined, id)).json()).details).toEqual({
+					denial,
+				});
+				await db.update(narrators).set({ visibility: "public" }).where(eq(narrators.id, id));
+				if (projectId)
+					await db.update(projects).set({ visibility: "public" }).where(eq(projects.id, projectId));
+				const seenBy = async (isAdmin: boolean) =>
+					(
+						await getNarratorGitSummary(
+							id,
+							0,
+							{ userId: generateId(), isAdmin },
+							new AbortController().signal,
+						)
+					)?.workspace.denial;
+				expect(await seenBy(true)).toMatchObject(denial);
+				expect(await seenBy(false)).toEqual({ code: "directory_rule" });
+			} finally {
+				settings.agent.blacklistDirs = previous;
+				executionPolicyEngine.invalidate(id);
+				if (projectId)
+					await db.update(narrators).set({ contextProjectId: null }).where(eq(narrators.id, id));
+			}
+		},
+	);
 });
 
 describe("Git workspace project scan pagination", () => {

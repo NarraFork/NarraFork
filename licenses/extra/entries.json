@@ -111,7 +111,7 @@
 	},
 	{
 		"name": "github.com/coder/websocket",
-		"version": "1.8.16",
+		"version": "1.8.17",
 		"license": "ISC",
 		"author": "Coder",
 		"repository": "https://github.com/coder/websocket",
