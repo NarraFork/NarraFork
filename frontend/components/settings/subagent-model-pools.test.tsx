@@ -14,7 +14,7 @@ import {
 } from "@tanstack/react-router";
 import i18next, { type i18n } from "i18next";
 import { parseHTML } from "linkedom";
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import {
@@ -27,6 +27,7 @@ import {
 	useNarratorCustomTraits,
 	useUpdateSubagentModelRestriction,
 } from "../../hooks/useNarrator";
+import { SettingsDraftContext, type SettingsDraftRef } from "../../hooks/useSettingsDraft";
 import type { NarratorCustomTraits } from "../../lib/api/narrators";
 import { createModelOptionsFilter } from "../../lib/model-search";
 import commonEn from "../../locales/en/common.json";
@@ -40,6 +41,7 @@ import {
 	useSubagentModelPoolDraft,
 } from "../narrator/model/SubagentModelPoolEditor";
 import { ModelsSection } from "./ModelsSection";
+import { SettingsLeaveGuard } from "./SettingsLeaveGuard";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -622,7 +624,7 @@ async function saveGlobal() {
 	});
 }
 
-test("the models route protects instance drafts when leaving for providers", async () => {
+test("leaving settings asks about the instance draft; moving between settings pages keeps it", async () => {
 	const writes = installSettings();
 	const { Route } = await import("../../routes/settings/models");
 	if (!Route.options.component) throw new Error("missing model settings route");
@@ -632,21 +634,25 @@ test("the models route protects instance drafts when leaving for providers", asy
 	const router = createRouter({
 		history,
 		routeTree: app.addChildren(
-			["settings/models", "settings/providers", "settings/providers/add"].map((path) =>
+			["settings/models", "settings/providers", "settings/providers/add", "narrators"].map((path) =>
 				createRoute({ getParentRoute: () => app, path }),
 			),
 		),
 	});
 	function ModelSettingsRoute() {
 		const settings = useInstanceSettings();
+		const [drafts, setDrafts] = useState<readonly SettingsDraftRef[]>([]);
 		latestSettings = settings;
 		return (
 			<InstanceSettingsProvider value={settings}>
-				<RouterContextProvider router={router}>
-					<ConfirmDialogProvider>
-						<Page />
-					</ConfirmDialogProvider>
-				</RouterContextProvider>
+				<SettingsDraftContext.Provider value={setDrafts}>
+					<RouterContextProvider router={router}>
+						<ConfirmDialogProvider>
+							<SettingsLeaveGuard drafts={drafts} />
+							<Page />
+						</ConfirmDialogProvider>
+					</RouterContextProvider>
+				</SettingsDraftContext.Provider>
 			</InstanceSettingsProvider>
 		);
 	}
@@ -659,28 +665,31 @@ test("the models route protects instance drafts when leaving for providers", asy
 	);
 	await act(async () => latestSettings?.setDefaultModel("p:draft"));
 	await act(async () => history.push("/settings/providers/add"));
-	expect(history.location.pathname).toBe("/settings/models");
+	expect(history.location.pathname).toBe("/settings/providers/add");
+	expect(latestSettings?.defaultModel).toBe("p:draft");
+	await act(async () => history.push("/narrators"));
+	expect(history.location.pathname).toBe("/settings/providers/add");
 	const dialogButton = (label: string) =>
 		[...document.querySelectorAll('[role="dialog"] button')].find(
 			(element) => element.textContent === label,
 		) ?? null;
-	await click(dialogButton(commonEn.cancel));
+	await click(dialogButton(settingsEn.unsavedKeepEditing));
 	expect(latestSettings?.defaultModel).toBe("p:draft");
-	expect(history.location.pathname).toBe("/settings/models");
-	await act(async () => history.push("/settings/providers"));
+	expect(history.location.pathname).toBe("/settings/providers/add");
+	await act(async () => history.push("/narrators"));
 	await click(dialogButton(settingsEn.unsavedDiscard));
 	expect(latestSettings?.defaultModel).toBe("p:visible");
-	expect(history.location.pathname).toBe("/settings/providers");
+	expect(history.location.pathname).toBe("/narrators");
 	expect(writes).toHaveLength(0);
 	await act(async () => history.push("/settings/models"));
 	await act(async () => latestSettings?.setSummaryModel("__default__"));
-	await act(async () => history.push("/settings/providers/add"));
+	await act(async () => history.push("/narrators"));
 	await click(dialogButton(settingsEn.unsavedSave));
 	await act(async () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	});
 	expect(writes[0].agent.summaryModel).toBe("__default__");
-	expect(history.location.pathname).toBe("/settings/providers/add");
+	expect(history.location.pathname).toBe("/narrators");
 });
 
 describe("model settings roles", () => {
@@ -907,7 +916,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 		expect(latestSettings?.subagentModelReasoningEfforts).toEqual(efforts);
 		expect(container.textContent).toContain("p:visible");
 		await saveGlobal();
-		expect(writes[0].agent).not.toHaveProperty("subagentModelReasoningEfforts");
+		expect(writes).toHaveLength(0);
 	});
 
 	test("configure and clear through collapsed save, keeping other types and map entries", async () => {
@@ -934,7 +943,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 		expect(writes[1].agent.subagentModelReasoningEfforts).toEqual(original);
 	});
 
-	test("clearing the last configured tier sends an explicit empty map, then later saves omit it", async () => {
+	test("clearing the last configured tier sends an explicit empty map, and an unedited save sends nothing", async () => {
 		const writes = installSettings({ explore: { "p:visible": "none" } });
 		await render(<GlobalEditor />);
 		await openSettingsPanel(settingsEn.subagentAllowedModels);
@@ -944,7 +953,7 @@ describe("global ModelsSection + real useInstanceSettings + settings request", (
 		await saveGlobal();
 		expect(writes[0].agent.subagentModelReasoningEfforts).toEqual({});
 		await saveGlobal();
-		expect(writes[1].agent).not.toHaveProperty("subagentModelReasoningEfforts");
+		expect(writes).toHaveLength(1);
 	});
 
 	test("failed settings load cannot save empty initial models or a manufactured map", async () => {

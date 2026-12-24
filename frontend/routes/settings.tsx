@@ -6,19 +6,23 @@ import {
 	Button,
 	Group,
 	NavLink,
+	Paper,
 	ScrollArea,
 	Text,
 	Transition,
 } from "@mantine/core";
 import { IconArrowLeft, IconShieldLock, IconWand } from "@tabler/icons-react";
 import { createFileRoute, Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { SettingsLeaveGuard } from "../components/settings/SettingsLeaveGuard";
 import { useCurrentUser } from "../hooks/useAuth";
 import { InstanceSettingsProvider, useInstanceSettings } from "../hooks/useInstanceSettings";
 import {
 	useSettingsFeatureCapability,
 	useSettingsValidationCapability,
 } from "../hooks/usePlatform";
+import { SettingsDraftContext, type SettingsDraftRef } from "../hooks/useSettingsDraft";
 import { APP_VIEWPORT_BOTTOM, SAFE_AREA_INSET_BOTTOM } from "../lib/safe-area";
 import {
 	getSettingsNavGroups,
@@ -41,7 +45,8 @@ function SettingsLayout() {
 	const { t } = useTranslation("settings");
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
 	const instanceSettings = useInstanceSettings();
-	const { isDirty, isSaving, save, highlight } = instanceSettings;
+	const { isDirty, isSaving, save, discard, highlight } = instanceSettings;
+	const [drafts, setDrafts] = useState<readonly SettingsDraftRef[]>([]);
 	const settingsValidation = useSettingsValidationCapability();
 	const settingsFeatureCapability = useSettingsFeatureCapability();
 	const isAdmin = user?.role === "admin";
@@ -61,6 +66,10 @@ function SettingsLayout() {
 	if (user && !isAdmin && isAdminPath(pathname)) {
 		return <Navigate to="/settings/profile" replace />;
 	}
+
+	// The providers page has its own save bar in the same corner: sit above it and say
+	// that these are the other pages' changes.
+	const onProvidersPage = pathname === "/settings/providers";
 
 	const renderNavItem = (item: SettingsNavItem) => (
 		<NavLink
@@ -204,32 +213,55 @@ function SettingsLayout() {
 								{t("settingsPatchUnsupportedWarningDesc")}
 							</Alert>
 						)}
-						<Outlet />
+						<SettingsDraftContext.Provider value={setDrafts}>
+							<SettingsLeaveGuard drafts={drafts} />
+							<Outlet />
+						</SettingsDraftContext.Provider>
 					</Box>
 				</Box>
 
-				{/* Floating save button for instance settings (hidden on providers page which has its own) */}
-				<Affix position={{ bottom: `calc(24px + ${SAFE_AREA_INSET_BOTTOM})`, right: 24 }}>
-					<Transition transition="slide-up" mounted={isDirty && pathname !== "/settings/providers"}>
+				{/* Floating save bar for the instance settings draft, which all pages here share. */}
+				<Affix
+					position={{
+						bottom: `calc(${onProvidersPage ? 88 : 24}px + ${SAFE_AREA_INSET_BOTTOM})`,
+						right: 24,
+					}}
+				>
+					<Transition transition="slide-up" mounted={isDirty}>
 						{(styles) => (
-							<Button
-								onClick={save}
-								loading={isSaving}
-								disabled={!settingsFeatureCapability.patchSupported}
-								title={
-									!settingsFeatureCapability.patchSupported
-										? t("settingsPatchUnsupportedWarningDesc")
-										: undefined
-								}
-								size="md"
+							<Paper
+								p={6}
+								radius="md"
 								style={{
 									...styles,
 									boxShadow: "0 4px 14px rgba(0, 0, 0, 0.25)",
 									animation: highlight ? "settingsPulse 1.5s ease" : undefined,
 								}}
 							>
-								{t("unsavedSave")}
-							</Button>
+								<Group gap="xs" wrap="nowrap">
+									{onProvidersPage && (
+										<Text size="sm" pl="xs">
+											{t("unsavedOtherPages")}
+										</Text>
+									)}
+									<Button variant="subtle" size="md" disabled={isSaving} onClick={discard}>
+										{t("unsavedDiscard")}
+									</Button>
+									<Button
+										onClick={() => void save()}
+										loading={isSaving}
+										disabled={!settingsFeatureCapability.patchSupported}
+										title={
+											!settingsFeatureCapability.patchSupported
+												? t("settingsPatchUnsupportedWarningDesc")
+												: undefined
+										}
+										size="md"
+									>
+										{t("unsavedSave")}
+									</Button>
+								</Group>
+							</Paper>
 						)}
 					</Transition>
 				</Affix>

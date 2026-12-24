@@ -250,7 +250,9 @@ function RuleRow({
 						onChange={(event) => setDenyPrompt(event.currentTarget.value)}
 						onBlur={() => {
 							const value = denyPrompt.trim();
-							if (value !== (rule.denyPrompt ?? "")) patch({ denyPrompt: value || null });
+							if (value === (rule.denyPrompt ?? "")) return;
+							const { denyPrompt: _previous, ...rest } = rule;
+							onUpdate(index, value ? { ...rest, denyPrompt: value } : rest);
 						}}
 					/>
 				)}

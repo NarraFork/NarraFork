@@ -53,7 +53,12 @@ export const commandWhitelistEntrySchema = z.object({
 /** Reusable schema for command blacklist entries (global / project level). */
 export const commandBlacklistEntrySchema = z.object({
 	pattern: z.string().trim().min(1).max(200),
-	denyPrompt: z.string().max(2000).optional(),
+	// null reads as "cleared": the rule is stored without a prompt.
+	denyPrompt: z
+		.string()
+		.max(2000)
+		.nullish()
+		.transform((value) => value ?? undefined),
 	enabled: z.boolean().default(true),
 	...targetSelectorFields,
 });

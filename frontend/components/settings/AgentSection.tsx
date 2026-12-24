@@ -17,7 +17,6 @@ import {
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
-import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
 import {
 	REQUEST_EVIDENCE_AUTO_PIN_VALUES,
@@ -36,7 +35,7 @@ import {
 	IconTrash,
 } from "@tabler/icons-react";
 import { type UseMutationResult, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
 	AutoContinuationMode,
@@ -53,6 +52,8 @@ import type {
 	DirectoryWhitelistRuleInput,
 	PathFlavor,
 } from "../../lib/api/types";
+import { reminderInterval } from "../../lib/draft-number";
+import { DraftNumberInput } from "../common/DraftNumberInput";
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
 import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
 
@@ -199,13 +200,6 @@ export function AgentSection(props: AgentSectionProps) {
 		staleTime: 30_000,
 	});
 	const [dumpWarningOpen, setDumpWarningOpen] = useState(false);
-	// Preserve incomplete input ("" or "-") while typing the unlimited sentinel.
-	const [compactRetryDraft, setCompactRetryDraft] = useState<number | string>(
-		props.compactMaxRetries,
-	);
-	useEffect(() => {
-		setCompactRetryDraft(props.compactMaxRetries);
-	}, [props.compactMaxRetries]);
 
 	// Pinning every request can fill the disk quickly; confirm before switching to it.
 	const handleAutoPinChange = (value: string | null) => {
@@ -267,15 +261,17 @@ export function AgentSection(props: AgentSectionProps) {
 					);
 				}}
 				value={props.permissionMode}
+				allowDeselect={false}
 				onChange={(v) => props.setPermissionMode(v ?? "default")}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("maxTurns")}
 				description={t("maxTurnsDesc")}
 				value={props.maxTurns}
-				onChange={(v) => props.setMaxTurns(typeof v === "number" ? v : 1000)}
+				onCommit={props.setMaxTurns}
 				min={1}
 				max={1000}
+				allowDecimal={false}
 			/>
 			<Switch
 				label={t("legacyEncoding")}
@@ -303,7 +299,7 @@ export function AgentSection(props: AgentSectionProps) {
 					onChange={(e) => props.setRingEnabled(e.currentTarget.checked)}
 				/>
 				<Group grow>
-					<NumberInput
+					<DraftNumberInput
 						label={t("requestEvidenceRequestCapacity")}
 						description={t("requestEvidenceCapacityDesc")}
 						value={props.ringRequestBytes / (1024 * 1024)}
@@ -311,9 +307,9 @@ export function AgentSection(props: AgentSectionProps) {
 						max={512}
 						suffix=" MiB"
 						decimalScale={2}
-						onChange={(v) => props.setRingRequestBytes(Math.round(Number(v) * 1024 * 1024))}
+						onCommit={(v) => props.setRingRequestBytes(Math.round(v * 1024 * 1024))}
 					/>
-					<NumberInput
+					<DraftNumberInput
 						label={t("requestEvidenceResponseCapacity")}
 						description={t("requestEvidenceCapacityDesc")}
 						value={props.ringResponseBytes / (1024 * 1024)}
@@ -321,7 +317,7 @@ export function AgentSection(props: AgentSectionProps) {
 						max={2048}
 						suffix=" MiB"
 						decimalScale={2}
-						onChange={(v) => props.setRingResponseBytes(Math.round(Number(v) * 1024 * 1024))}
+						onCommit={(v) => props.setRingResponseBytes(Math.round(v * 1024 * 1024))}
 					/>
 				</Group>
 				<Select
@@ -427,15 +423,11 @@ export function AgentSection(props: AgentSectionProps) {
 				checked={props.questionReflectionEnabled}
 				onChange={(e) => props.setQuestionReflectionEnabled(e.currentTarget.checked)}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("questionReflectionTimeout")}
 				description={t("questionReflectionTimeoutDesc")}
 				value={props.questionReflectionTimeoutMs / 1000}
-				onChange={(v) =>
-					props.setQuestionReflectionTimeoutMs(
-						typeof v === "number" ? Math.round(v * 1000) : 300000,
-					)
-				}
+				onCommit={(v) => props.setQuestionReflectionTimeoutMs(Math.round(v * 1000))}
 				min={10}
 				max={3600}
 				step={10}
@@ -456,6 +448,7 @@ export function AgentSection(props: AgentSectionProps) {
 				label={t("dangerReflectionLevel")}
 				description={t("dangerReflectionLevelDesc")}
 				value={props.dangerReflectionLevel}
+				allowDeselect={false}
 				onChange={(value) => {
 					const level = (value ?? "standard") as DangerReflectionLevel;
 					props.setDangerReflectionLevel(level);
@@ -510,6 +503,7 @@ export function AgentSection(props: AgentSectionProps) {
 				label={t("autoContinuationMode")}
 				description={t("autoContinuationModeDesc")}
 				value={props.autoContinuationMode}
+				allowDeselect={false}
 				onChange={(value) => {
 					props.setAutoContinuationMode((value ?? "protectedOnly") as AutoContinuationMode);
 				}}
@@ -520,117 +514,74 @@ export function AgentSection(props: AgentSectionProps) {
 					{ value: "off", label: t("autoContinuationMode_off") },
 				]}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("maxTransientRetries")}
 				description={t("maxTransientRetriesDesc")}
 				value={props.maxTransientRetries}
-				onChange={(v) => props.setMaxTransientRetries(typeof v === "number" ? v : 10)}
+				onCommit={props.setMaxTransientRetries}
 				min={-1}
 				max={100}
-			/>
-			<NumberInput
-				label={t("compactMaxRetries")}
-				description={t("compactMaxRetriesDesc")}
-				value={compactRetryDraft}
-				onChange={(value) => {
-					setCompactRetryDraft(value);
-					if (value === "" || value === "-") return;
-					const parsed = typeof value === "number" ? value : Number(value);
-					if (Number.isSafeInteger(parsed) && parsed >= -1) {
-						props.setCompactMaxRetries(parsed);
-					}
-				}}
-				onBlur={() => setCompactRetryDraft(normalizeCompactRetryLimit(props.compactMaxRetries))}
-				min={-1}
 				allowDecimal={false}
 			/>
-			<NumberInput
+			<DraftNumberInput
+				label={t("compactMaxRetries")}
+				description={t("compactMaxRetriesDesc")}
+				value={props.compactMaxRetries}
+				onCommit={(v) => props.setCompactMaxRetries(normalizeCompactRetryLimit(v))}
+				min={-1}
+				max={Number.MAX_SAFE_INTEGER}
+				allowDecimal={false}
+			/>
+			<DraftNumberInput
 				label={t("maxToolCallsPerResponse")}
 				description={t("maxToolCallsPerResponseDesc")}
 				value={props.maxToolCallsPerResponse}
-				onChange={(v) =>
-					props.setMaxToolCallsPerResponse(
-						typeof v === "number" ? Math.max(1, Math.min(128, Math.trunc(v))) : 32,
-					)
-				}
+				onCommit={props.setMaxToolCallsPerResponse}
 				min={1}
 				max={128}
 				step={1}
 				decimalScale={0}
 				allowDecimal={false}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("silentToolCallThreshold")}
 				description={t("silentToolCallThresholdDesc")}
 				value={props.silentToolCallThreshold}
-				onChange={(v) => props.setSilentToolCallThreshold(typeof v === "number" ? v : 50)}
+				onCommit={props.setSilentToolCallThreshold}
 				min={-1}
 				max={1000}
 				step={1}
 				decimalScale={0}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("pipelineUnusedToolCallThreshold")}
 				description={t("pipelineUnusedToolCallThresholdDesc")}
 				value={props.pipelineUnusedToolCallThreshold}
-				onChange={(v) => {
-					if (typeof v !== "number") {
-						props.setPipelineUnusedToolCallThreshold(10);
-						return;
-					}
-					const next = Math.max(-1, Math.min(1000, Math.trunc(v)));
-					props.setPipelineUnusedToolCallThreshold(next === 0 ? 1 : next);
-				}}
+				onCommit={(v) => props.setPipelineUnusedToolCallThreshold(v === 0 ? 1 : v)}
 				min={-1}
 				max={1000}
 				step={1}
 				decimalScale={0}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("behaviorFenceInterval")}
 				description={t("behaviorFenceIntervalDesc")}
 				value={props.behaviorFenceInterval}
-				onChange={(v) => {
-					if (typeof v === "number") {
-						const next = Math.trunc(v);
-						let clamped = Math.max(-1, Math.min(1000, next));
-						if (clamped >= 0 && clamped <= 4) {
-							if (props.behaviorFenceInterval < clamped) {
-								clamped = 5;
-							} else {
-								clamped = -1;
-							}
-						}
-						props.setBehaviorFenceInterval(clamped);
-					} else {
-						props.setBehaviorFenceInterval(-1);
-					}
-				}}
+				onCommit={(v) =>
+					props.setBehaviorFenceInterval(reminderInterval(v, props.behaviorFenceInterval))
+				}
 				min={-1}
 				max={1000}
 				step={1}
 				decimalScale={0}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("tasksReminderInterval")}
 				description={t("tasksReminderIntervalDesc")}
 				value={props.tasksReminderInterval}
-				onChange={(v) => {
-					if (typeof v === "number") {
-						const next = Math.trunc(v);
-						let clamped = Math.max(-1, Math.min(1000, next));
-						if (clamped >= 0 && clamped <= 4) {
-							if (props.tasksReminderInterval < clamped) {
-								clamped = 5;
-							} else {
-								clamped = -1;
-							}
-						}
-						props.setTasksReminderInterval(clamped);
-					} else {
-						props.setTasksReminderInterval(15);
-					}
-				}}
+				onCommit={(v) =>
+					props.setTasksReminderInterval(reminderInterval(v, props.tasksReminderInterval))
+				}
 				min={-1}
 				max={1000}
 				step={1}
@@ -642,26 +593,22 @@ export function AgentSection(props: AgentSectionProps) {
 				checked={props.behaviorFenceAttachTasks}
 				onChange={(e) => props.setBehaviorFenceAttachTasks(e.currentTarget.checked)}
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("retryBackoffCeil")}
 				description={t("retryBackoffCeilDesc")}
 				value={props.retryBackoffCeilMs / 1000}
-				onChange={(v) =>
-					props.setRetryBackoffCeilMs(typeof v === "number" ? Math.round(v * 1000) : 20000)
-				}
+				onCommit={(v) => props.setRetryBackoffCeilMs(Math.round(v * 1000))}
 				min={1}
 				max={300}
 				step={1}
 				decimalScale={0}
 				suffix="s"
 			/>
-			<NumberInput
+			<DraftNumberInput
 				label={t("firstTokenTimeout")}
 				description={t("firstTokenTimeoutDesc")}
 				value={props.firstTokenTimeoutMs / 1000}
-				onChange={(v) =>
-					props.setFirstTokenTimeoutMs(typeof v === "number" ? Math.round(v * 1000) : 60000)
-				}
+				onCommit={(v) => props.setFirstTokenTimeoutMs(Math.round(v * 1000))}
 				min={0}
 				max={600}
 				step={1}
@@ -690,11 +637,11 @@ export function AgentSection(props: AgentSectionProps) {
 				{t("contextThresholdsDesc")}
 			</Text>
 			<Group grow>
-				<NumberInput
+				<DraftNumberInput
 					label={t("autoCompactKeepPairs")}
 					description={t("autoCompactKeepPairsDesc")}
 					value={props.autoCompactKeepPairs}
-					onChange={(v) => props.setAutoCompactKeepPairs(typeof v === "number" ? v : 2)}
+					onCommit={props.setAutoCompactKeepPairs}
 					min={1}
 					max={25}
 					allowDecimal={false}
@@ -716,18 +663,14 @@ export function AgentSection(props: AgentSectionProps) {
 				{t("contextThresholdsStandard")}
 			</Text>
 			<Group grow>
-				<NumberInput
+				<DraftNumberInput
 					label={t("compactStart")}
 					description={t("compactStartDesc")}
 					value={props.contextThresholds.standard.compactStart}
-					onChange={(v) =>
+					onCommit={(compactStart) =>
 						props.setContextThresholds({
 							...props.contextThresholds,
-							standard: {
-								...props.contextThresholds.standard,
-								compactStart:
-									typeof v === "number" ? v : DEFAULT_CONTEXT_THRESHOLDS.standard.compactStart,
-							},
+							standard: { ...props.contextThresholds.standard, compactStart },
 						})
 					}
 					min={50}
@@ -739,18 +682,14 @@ export function AgentSection(props: AgentSectionProps) {
 				{t("contextThresholdsLarge")}
 			</Text>
 			<Group grow>
-				<NumberInput
+				<DraftNumberInput
 					label={t("compactStart")}
 					description={t("compactStartDesc")}
 					value={props.contextThresholds.large.compactStart}
-					onChange={(v) =>
+					onCommit={(compactStart) =>
 						props.setContextThresholds({
 							...props.contextThresholds,
-							large: {
-								...props.contextThresholds.large,
-								compactStart:
-									typeof v === "number" ? v : DEFAULT_CONTEXT_THRESHOLDS.large.compactStart,
-							},
+							large: { ...props.contextThresholds.large, compactStart },
 						})
 					}
 					min={10}
