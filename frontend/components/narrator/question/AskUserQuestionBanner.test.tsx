@@ -49,7 +49,8 @@ import { checkQuestionResult, questionReceipt } from "./question-receipt";
 import { hasQuestionDraft, useQuestionState } from "./question-state";
 import { SessionAttentionContext } from "./session-attention-context";
 
-const { usePermissionSlots } = await import("../vlist/vlist-permission-bridge");
+const { usePermissionSlots, buildAsyncQuestionNode } =
+	await import("../vlist/vlist-permission-bridge");
 const { buildToolMetaIndex } = await import("../vlist/vlist-tool-meta");
 
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
@@ -237,7 +238,7 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		toolUseId: deferredQuestion.toolUseId,
 		toolName: "AskUserQuestion",
 		status: "success",
-		inputJson: { questions },
+		inputJson: { questions, async: true, deferredByUser: true },
 	};
 	function card(tc: typeof wait | typeof ask): VListItem {
 		const [spec] = adaptSegment(
@@ -292,6 +293,53 @@ test("live Await question hosts one directly submittable menu using tool-call in
 	}
 });
 
+test("answer previews bound private reads, cancel on unmount and forget a previous login", async () => {
+	const gate = Promise.withResolvers<void>();
+	const active: AbortSignal[] = [];
+	const detail = spyOn(api, "getAsyncQuestionDetail").mockImplementation(
+		async (_owner, id, _cursor, signal) => {
+			if (!signal) throw new Error("Missing cancellation signal");
+			active.push(signal);
+			await gate.promise;
+			return {
+				question: {
+					...deferredQuestion,
+					id,
+					status: "answered",
+					answers: { notes: "Confirmed reply" },
+				},
+				canAct: false,
+				supplements: [],
+			};
+		},
+	);
+	const node = (id: string) =>
+		buildAsyncQuestionNode({
+			question: { ...deferredQuestion, id, status: "answered" },
+			readOnly: true,
+		});
+	try {
+		await render(<>{Array.from({ length: 8 }, (_, i) => node(`receipt-${i}`))}</>);
+		expect(active).toHaveLength(4);
+		await render(null);
+		expect(active.every((signal) => signal.aborted)).toBe(true);
+		gate.resolve();
+		await render(node("last"));
+		await waitForDom(
+			() => container.querySelector("[data-question-answer]")?.textContent === "Confirmed reply",
+			"answer after previous window was cancelled",
+		);
+		expect(active).toHaveLength(5);
+		await act(async () => {
+			setToken("unconfirmed");
+		});
+		expect(container.textContent).not.toContain("Confirmed reply");
+		expect(detail).toHaveBeenCalledTimes(5);
+	} finally {
+		gate.resolve();
+		detail.mockRestore();
+	}
+});
 test("async read-only detail maps colliding headers by canonical question ID", async () => {
 	const detail = spyOn(api, "getAsyncQuestionDetail").mockResolvedValue({
 		question: {
@@ -1189,7 +1237,7 @@ describe("shared ordinary question sessions", () => {
 		}
 	});
 
-	test("owner, source, row, version, workspace and a new login all isolate edits and stale receipts", async () => {
+	test("owner, source, row, version and a new login isolate edits and stale receipts; a workspace switch keeps them", async () => {
 		const contextKey = ["workspaceContext", row.narratorId];
 		qc.setQueryData(contextKey, { deviceId: "a", contextKey: "one", revision: 1 });
 		writeSession("ask-draft", askDraftKey(row.toolCallId), draft);
@@ -1216,13 +1264,22 @@ describe("shared ordinary question sessions", () => {
 		]) {
 			expect(hasQuestionDraft({ ...row, ...overrides }, qc)).toBe(false);
 		}
+		const switching = ["workspaceContextTransition", row.narratorId];
+		await act(async () => {
+			qc.setQueryData(switching, true);
+		});
+		expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+		expect(button("submitAnswer").disabled).toBe(false);
 		await act(async () => button("submitAnswer").click());
 		await act(async () => {
 			qc.setQueryData(contextKey, { deviceId: "b", contextKey: "two", revision: 2 });
+			qc.setQueryData(switching, false);
 		});
-		expect(container.querySelector("textarea")?.value).toBe("");
+		expect(container.querySelector("textarea")?.value).toBe("Keep this unfinished answer");
+		expect(hasQuestionDraft(row, qc)).toBe(true);
 		await act(async () => finish());
-		expect(settled).toBe(0);
+		expect(settled).toBe(1);
+		expect(hasQuestionDraft(row, qc)).toBe(false);
 		await act(async () => confirmAuthUser(setToken("rotated"), "owner"));
 		expect(container.querySelector("textarea")?.value).toBe("");
 		expect(hasQuestionDraft(row, qc)).toBe(false);

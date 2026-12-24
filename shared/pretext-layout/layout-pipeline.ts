@@ -115,6 +115,7 @@ export interface ComputeLayoutOptions {
 	/** True when a tool/subagent item has a live pending permission request; forces
 	 * its card expanded and folds into the measure cache key. */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
+	questionReplayOnly?: boolean;
 	resolveQuestionStatus?: (
 		toolUseId: string | undefined,
 		toolCallId?: string,
@@ -206,6 +207,7 @@ export function computePretextVListLayout(
 		canOfferProviderFix: opts.canOfferProviderFix,
 		canOfferModelTest: opts.canOfferModelTest,
 		resolveHasPendingPermission: opts.resolveHasPendingPermission,
+		questionReplayOnly: opts.questionReplayOnly,
 		resolveQuestionStatus: opts.resolveQuestionStatus,
 		closedGenUiRequests: opts.closedGenUiRequests,
 		resolvePermissionFormPrediction: opts.resolvePermissionFormPrediction,

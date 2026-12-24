@@ -7,28 +7,38 @@ import {
 	Loader,
 	Menu,
 	NativeSelect,
+	Popover,
 	Text,
 	Tooltip,
 	UnstyledButton,
 } from "@mantine/core";
+import { parseAutoModelValue } from "@shared/auto-model";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { QuotaSnapshotEntry } from "@shared/quota-snapshot";
-import { IconLock, IconLockOpen, IconSettings, IconShield } from "@tabler/icons-react";
+import {
+	IconChevronDown,
+	IconDots,
+	IconLock,
+	IconLockOpen,
+	IconPin,
+	IconSettings,
+	IconShield,
+} from "@tabler/icons-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useInputMenu } from "../../../hooks/useInputMenu";
+import { useAutoSourcePreview } from "../../../hooks/useModelCatalog";
 import type { SpecTaskItem } from "../../../lib/api/spec";
 import { REMOTE_BUILD } from "../../../lib/build-target";
 import {
-	AGG_MODEL_PREFIX,
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_PARENT_MODEL,
-	type ModelAggregation,
+	FOLLOW_SUMMARY_MODEL,
+	isAutoModelOptionValue,
 	type ModelOption,
-	parseAggModelValue,
 	statusRegistry,
 } from "../../../lib/constants";
-import { followDefaultLabel } from "../../../lib/follow-model-label";
+import { previewModelSource } from "../../../lib/model-routing";
 import { TruncatedText } from "../../common/TruncatedText";
 import {
 	AwaitingConfirmationBadge,
@@ -49,12 +59,20 @@ import { CodexQuotaIndicator } from "../model/CodexQuotaIndicator";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import {
 	MODEL_MENU_POSITIONING,
+	modelMenuOptions,
 	modelMenuRuntime,
 	modelMenuSelection,
+	modelMenuSourceLabel,
 	modelMenuTriggerLabel,
+	modelProviderPrefix,
 } from "../model/model-menu-selection";
+import { ModelMenuDialog, useModelMenuDialogs } from "../model/ModelMenuDialog";
 import { ModelMenuItems } from "../model/ModelMenuItems";
-import { ModelPriceModal } from "../model/ModelPriceModal";
+import {
+	hasModelQuickActions,
+	ModelQuickActions,
+	useModelQuickTriggers,
+} from "../model/ModelQuickActions";
 import { QuotaSnapshotIndicator } from "../model/QuotaSnapshotIndicator";
 import { useModelMenuCatalog } from "../model/use-model-menu-catalog";
 import type { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";
@@ -159,7 +177,6 @@ export interface NarratorInteractionStatusBarProps {
 	model: {
 		summary?: import("@shared/model-runtime").RuntimeModelSummary;
 		allModels: ModelOption[];
-		aggregations: ModelAggregation[];
 		providerLabels: Record<string, string>;
 		/** Settings projection, for the allowance/balance badges on provider groups. */
 		settingsData?: Parameters<typeof useModelMenuProviderBadges>[0];
@@ -316,41 +333,19 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		onOpen: quota.onOpenNugRecharge,
 	};
 
-	// Keep the details dialog alive when its originating menu closes. Reading the
-	// runtime summary here never loads a full catalog for a closed picker.
-	const [modelDialog, setModelDialog] = useState<{
-		model: ModelOption;
-		initialEditModel?: string;
-	} | null>(null);
-	const showDetails = (option: ModelOption) => setModelDialog({ model: option });
+	const { concrete, observedModel, observedReason } = modelMenuRuntime(
+		narrator.model,
+		model.summary,
+	);
+	type ModelMenu = "desktop" | "mobile" | "quickDesktop" | "quickMobile";
+	const [openMenu, setOpenMenu] = useState<ModelMenu>();
+	const { dialog, closeDialog, showDetails, editLibrary } = useModelMenuDialogs(
+		() => setOpenMenu(undefined),
+		observedModel,
+	);
 	const selectModel = (value: string) => model.mutation.mutate({ id: narratorId, model: value });
-	const { concrete, observedModel } = modelMenuRuntime(narrator.model, model.summary);
-	const editEfforts =
-		!REMOTE_BUILD && currentUser?.role === "admin" && concrete ? (
-			<>
-				<Menu.Divider />
-				<Menu.Item
-					leftSection={<IconSettings size={14} />}
-					onClick={() =>
-						setModelDialog({
-							model: {
-								value: concrete,
-								label: model.summary?.resolvedBareModel ?? concrete,
-								provider: model.summary?.resolvedProvider ?? undefined,
-							},
-							initialEditModel: concrete,
-						})
-					}
-				>
-					{t("configureReasoningEfforts")}
-				</Menu.Item>
-			</>
-		) : null;
-	const [menuOpenDesktop, setMenuOpenDesktop] = useState(false);
-	const [menuOpenMobile, setMenuOpenMobile] = useState(false);
-	const menuCatalog = useModelMenuCatalog(menuOpenDesktop || menuOpenMobile, {
+	const menuCatalog = useModelMenuCatalog(!!openMenu, {
 		allModels: model.allModels,
-		aggregations: model.aggregations,
 		providerLabels: model.providerLabels,
 		refreshProps: model.refreshProps,
 	});
@@ -445,31 +440,287 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 				)
 			: ""
 	}`;
-	const followsParent = narrator.model === FOLLOW_PARENT_MODEL;
-	const canFollowParent = !!narrator.variant?.startsWith("subagent:");
+	const selected = narrator.model?.trim() || FOLLOW_DEFAULT_MODEL;
+	const summary = model.summary?.selection.value === selected ? model.summary : undefined;
+	const followsParent = selected === FOLLOW_PARENT_MODEL;
 	const inheritance = followsParent ? modelInheritanceLabel(narrator.modelInheritance, t) : null;
-	const followLabel = inheritance?.label ?? t("followParent");
-	const summaryTriggerValue = modelMenuSelection(
-		model.summary?.selection.value,
-		menuCatalog.aggregations,
-	).baseValue;
-	const summaryTriggerOption = menuCatalog.allModels.find(
-		(option) => option.value === summaryTriggerValue,
+	// Follow the role, but never promote the last automatic connection to a pin.
+	const reference = followsParent ? (narrator.modelInheritance?.model ?? selected) : selected;
+	const followed =
+		reference === FOLLOW_SUMMARY_MODEL
+			? model.summaryModelValue || FOLLOW_DEFAULT_MODEL
+			: reference;
+	const configured = followed === FOLLOW_DEFAULT_MODEL ? model.defaultModelValue : followed;
+	const target = modelMenuSelection(
+		summary?.selection.target ?? (configured || selected),
+		menuCatalog.aliases,
 	);
-	const summaryDisplayLabel =
-		model.summary?.selection.value === FOLLOW_DEFAULT_MODEL
-			? followDefaultLabel(t, model.defaultModelValue)
-			: model.summary?.selection.value === FOLLOW_PARENT_MODEL
-				? followLabel
-				: model.summary?.selection.value === "__summary__"
-					? t("modelGroupSummary")
-					: (summaryTriggerOption?.label ?? model.summary?.selection.label);
-	const summaryTriggerLabel = model.summary
-		? modelMenuTriggerLabel(model.summary.selection.value, summaryDisplayLabel)
-		: undefined;
-	const followTooltip = inheritance
-		? (inheritance.reason ?? t("inheritance.followTooltip"))
-		: t("followParent");
+	const pinned = modelProviderPrefix(target);
+	const automatic = isAutoModelOptionValue(target);
+	const quickVisible = openMenu === "quickDesktop" || openMenu === "quickMobile";
+	// Only an open quick menu needs to reconcile all concrete bindings with the
+	// router snapshot. The trigger can reuse a single cached row without fetching.
+	const entry = useMemo(() => {
+		if (!menuCatalog.loaded) return;
+		return quickVisible
+			? modelMenuOptions(menuCatalog.allModels).get(target)
+			: menuCatalog.allModels.find((row) => row.value === target);
+	}, [quickVisible, menuCatalog.loaded, menuCatalog.allModels, target]);
+	const modelName = modelMenuTriggerLabel(
+		target,
+		entry?.label ??
+			(target === selected || summary?.selection.label !== selected
+				? summary?.selection.label
+				: undefined),
+	);
+	let caption = modelName;
+	if (followsParent) {
+		caption = inheritance
+			? t(inheritance.fallback ? "inheritance.fallbackLabel" : "inheritance.followLabel", {
+					model: modelName,
+				})
+			: t("followParent");
+	} else if (selected === FOLLOW_DEFAULT_MODEL || selected === FOLLOW_SUMMARY_MODEL) {
+		const isDefault = selected === FOLLOW_DEFAULT_MODEL;
+		caption =
+			pinned || automatic
+				? `${t(isDefault ? "modelGroupDefault" : "modelGroupSummary")} · ${modelName}`
+				: t(isDefault ? "followDefaultUnset" : "followSummaryUnset");
+	}
+	const sourceName = (prefix: string) =>
+		menuCatalog.providerLabels[prefix] ||
+		model.providerLabels[prefix] ||
+		(summary?.provider?.prefix === prefix && summary.provider.name) ||
+		prefix;
+	const actual = modelProviderPrefix(observedModel);
+	// A closed menu may retain an older disabled directory query. Keep the single-model
+	// projection active until the first actual request so policy changes can replace that data.
+	const { data: coldPreview } = useAutoSourcePreview(target, automatic && !actual, narratorId);
+	const preview =
+		automatic && !actual
+			? (coldPreview ?? (entry?.autoSources ? previewModelSource(entry) : undefined))
+			: undefined;
+	const expected = preview?.reason === "unavailable" ? null : modelProviderPrefix(preview?.value);
+	const provider = pinned ?? actual;
+	let sourceLabel: string | undefined;
+	if (provider)
+		sourceLabel = modelMenuSourceLabel(
+			sourceName(provider),
+			pinned ? target : observedModel,
+			menuCatalog.allModels,
+			summary,
+		);
+	else if (expected) {
+		const name =
+			coldPreview?.provider === expected && coldPreview.name
+				? coldPreview.name
+				: sourceName(expected);
+		sourceLabel = t("modelSourcePreview", {
+			name: modelMenuSourceLabel(name, preview?.value, menuCatalog.allModels),
+		});
+	} else if (automatic) sourceLabel = t(preview ? "autoReasonNoneAvailable" : "autoSourceAuto");
+	const sourceHint = pinned
+		? `${t("modelMenuFixed")} · ${sourceLabel}`
+		: actual
+			? `${t("autoSourceLastUsed")} · ${sourceLabel}`
+			: sourceLabel;
+	const tooltip = [
+		inheritance?.reason ?? (followsParent ? t("inheritance.followTooltip") : t("modelTooltip")),
+		caption,
+		sourceHint,
+	]
+		.filter(Boolean)
+		.join(" · ");
+	const currentModel: ModelOption = entry ?? {
+		value: target,
+		label: pinned || automatic ? modelName : caption,
+		provider: pinned ?? undefined,
+		// A role can outlive its catalog entry. Do not offer to promote a missing model.
+		available: false,
+	};
+	const canManageModels = !REMOTE_BUILD && currentUser?.role === "admin";
+	const modelActions = {
+		...menuCatalog.refreshProps,
+		canManageModels,
+		allModels: menuCatalog.allModels,
+		providerLabels: menuCatalog.providerLabels,
+		observedModel,
+		observedReason,
+		library: menuCatalog.library,
+		onShowPrice: showDetails,
+		onEditLibrary: editLibrary,
+		onEditDefaultModel: model.onEditDefaultModel,
+		onEditSummaryModel: model.onEditSummaryModel,
+		onSetAsDefaultModel: model.onSetAsDefaultModel,
+		onSetAsSummaryModel: model.onSetAsSummaryModel,
+		defaultModelValue: model.defaultModelValue,
+		summaryModelValue: model.summaryModelValue,
+	};
+	const hasQuick = hasModelQuickActions(currentModel, modelActions, selected);
+	const desktopTriggers = useModelQuickTriggers(
+		hasQuick ? () => setOpenMenu("quickDesktop") : undefined,
+	);
+	const mobileTriggers = useModelQuickTriggers(
+		hasQuick ? () => setOpenMenu("quickMobile") : undefined,
+	);
+	// Automatic selections edit shared parameters; use an actual or previewed binding
+	// solely to load its model. Neither the selection nor observed usage is rewritten.
+	const effortBinding = pinned ? target : (concrete ?? (expected ? preview?.value : undefined));
+	const effortTarget =
+		effortBinding && modelProviderPrefix(effortBinding)
+			? {
+					value: effortBinding,
+					label: modelName,
+					libraryId: entry?.libraryId ?? parseAutoModelValue(target) ?? undefined,
+					provider: modelProviderPrefix(effortBinding) ?? undefined,
+				}
+			: undefined;
+	const editEfforts =
+		canManageModels && effortTarget ? (
+			<>
+				<Menu.Divider />
+				<Menu.Item
+					leftSection={<IconSettings size={14} />}
+					onClick={() =>
+						showDetails(effortTarget, "reasoningLevels", automatic ? "model" : "connection")
+					}
+				>
+					{t("configureReasoningEfforts")}
+				</Menu.Item>
+			</>
+		) : null;
+
+	function renderModelPicker(variant: "desktop" | "mobile") {
+		const small = variant === "mobile";
+		const quick = small ? "quickMobile" : "quickDesktop";
+		const opened = openMenu === variant;
+		const quickOpened = openMenu === quick;
+		const triggers = small ? mobileTriggers : desktopTriggers;
+		const toggle = (menu: ModelMenu, next: boolean) =>
+			setOpenMenu((active) => (next ? menu : active === menu ? undefined : active));
+		return (
+			<Group gap={2} wrap="nowrap">
+				<Menu
+					{...inputMenu.menuProps}
+					{...MODEL_MENU_POSITIONING}
+					position="top-end"
+					withinPortal
+					opened={opened}
+					onChange={(next) => toggle(variant, next)}
+				>
+					<div {...triggers}>
+						<Menu.Target>
+							<Tooltip label={tooltip} disabled={opened || quickOpened}>
+								<UnstyledButton
+									{...inputMenu.targetProps}
+									aria-label={tooltip}
+									aria-haspopup="menu"
+									aria-expanded={opened}
+									aria-keyshortcuts={hasQuick ? "Shift+F10" : undefined}
+									onKeyDown={(event) => {
+										inputMenu.targetProps.onKeyDown();
+										if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+											event.preventDefault();
+											toggle(variant, true);
+										}
+									}}
+									data-model-trigger={variant}
+									c={inheritance?.fallback ? "yellow" : undefined}
+									style={{
+										display: "flex",
+										alignItems: "center",
+										gap: small ? 4 : 7,
+										paddingInline: small ? 4 : 8,
+										height: small ? 24 : 30,
+										maxWidth: small ? "min(34vw, 158px)" : 310,
+										border: "1px solid var(--mantine-color-default-border)",
+										borderRadius: "var(--mantine-radius-sm)",
+										background: "var(--mantine-color-default)",
+										userSelect: "none",
+										WebkitTouchCallout: "none",
+									}}
+								>
+									<Text span size="xs" truncate>
+										{caption}
+									</Text>
+									{sourceLabel && (
+										<Group
+											component="span"
+											gap={3}
+											wrap="nowrap"
+											c="dimmed"
+											miw={0}
+											maw="48%"
+											pl={small ? 4 : 7}
+											style={{
+												borderInlineStart: "1px solid var(--mantine-color-default-border)",
+												flexShrink: 0,
+											}}
+										>
+											{pinned && <IconPin size={12} aria-hidden style={{ flexShrink: 0 }} />}
+											<Text span size="xs" truncate>
+												{sourceLabel}
+											</Text>
+										</Group>
+									)}
+									{!small && <IconChevronDown size={13} aria-hidden style={{ flexShrink: 0 }} />}
+								</UnstyledButton>
+							</Tooltip>
+						</Menu.Target>
+					</div>
+					<Menu.Dropdown data-model-menu-scroll style={{ maxHeight: "60vh", overflowY: "auto" }}>
+						<ModelMenuItems
+							{...modelActions}
+							opened={opened}
+							aliases={menuCatalog.aliases}
+							currentModel={narrator.model}
+							canFollowParent={!!narrator.variant?.startsWith("subagent:")}
+							inheritance={narrator.modelInheritance}
+							totalCostUsd={narrator.totalCostUsd}
+							onSelect={selectModel}
+							providerBadges={menuCatalog.providerBadges}
+							providerBalances={menuCatalog.providerBalances}
+						/>
+					</Menu.Dropdown>
+				</Menu>
+				{hasQuick && (
+					<Popover
+						{...inputMenu.menuProps}
+						position="top-end"
+						width="min(298px, calc(100vw - 16px))"
+						withinPortal
+						opened={quickOpened}
+						onChange={(next) => toggle(quick, next)}
+					>
+						<div {...triggers}>
+							<Popover.Target>
+								<ActionIcon
+									{...inputMenu.targetProps}
+									variant="subtle"
+									color="gray"
+									size="sm"
+									aria-label={t("modelQuickActions", { model: caption })}
+									onClick={() => toggle(quick, !quickOpened)}
+								>
+									<IconDots size={16} />
+								</ActionIcon>
+							</Popover.Target>
+						</div>
+						<Popover.Dropdown p={0} style={{ maxHeight: "60dvh", overflowY: "auto" }}>
+							{quickOpened && (
+								<ModelQuickActions
+									{...modelActions}
+									model={currentModel}
+									role={selected}
+									onClose={() => toggle(quick, false)}
+								/>
+							)}
+						</Popover.Dropdown>
+					</Popover>
+				)}
+			</Group>
+		);
+	}
 
 	return (
 		<>
@@ -621,102 +872,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 									<NarratorStatusToolbar
 										leading={
 											<Group gap={6} wrap="nowrap">
-												<Tooltip label={followsParent ? followTooltip : t("modelTooltip")}>
-													<Menu
-														position="top-end"
-														{...inputMenu.menuProps}
-														{...MODEL_MENU_POSITIONING}
-														opened={menuOpenDesktop}
-														onChange={setMenuOpenDesktop}
-													>
-														<Menu.Target>
-															<NativeSelect
-																{...inputMenu.targetProps}
-																size="xs"
-																// The menu renders the full catalog; the trigger only needs
-																// the selected option so native sizing ignores longer models.
-																data={
-																	model.summary
-																		? [
-																				{
-																					value: parseAggModelValue(model.summary.selection.value)
-																						? `${AGG_MODEL_PREFIX}${parseAggModelValue(model.summary.selection.value)?.aggId}`
-																						: model.summary.selection.value,
-																					label:
-																						summaryTriggerLabel ?? model.summary.selection.value,
-																				},
-																			]
-																		: followsParent
-																			? [{ value: FOLLOW_PARENT_MODEL, label: followLabel }]
-																			: model.allModels
-																					.filter((m) => {
-																						const raw = narrator.model ?? FOLLOW_DEFAULT_MODEL;
-																						const agg = parseAggModelValue(raw);
-																						return (
-																							m.value ===
-																							(agg ? `${AGG_MODEL_PREFIX}${agg.aggId}` : raw)
-																						);
-																					})
-																					.map((m) => ({
-																						value: m.value,
-																						label:
-																							m.value === FOLLOW_DEFAULT_MODEL
-																								? followDefaultLabel(t, model.defaultModelValue)
-																								: m.provider === "__agg__"
-																									? `⚡ ${m.label}`
-																									: m.provider === "__auto__"
-																										? m.label
-																										: m.provider
-																											? `${m.provider}:${m.label}`
-																											: m.label,
-																					}))
-																}
-																value={(() => {
-																	const raw = narrator.model ?? FOLLOW_DEFAULT_MODEL;
-																	const agg = parseAggModelValue(raw);
-																	// For pinned aggregation, map back to the base agg value
-																	if (agg) return `${AGG_MODEL_PREFIX}${agg.aggId}`;
-																	return raw;
-																})()}
-																onChange={() => {}}
-																onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-																style={{ pointerEvents: "auto" }}
-																styles={
-																	inheritance?.fallback
-																		? { input: { color: "var(--mantine-color-yellow-5)" } }
-																		: undefined
-																}
-															/>
-														</Menu.Target>
-														<Menu.Dropdown
-															data-model-menu-scroll
-															style={{ maxHeight: "60vh", overflowY: "auto" }}
-														>
-															<ModelMenuItems
-																opened={menuOpenDesktop}
-																aggregations={menuCatalog.aggregations}
-																allModels={menuCatalog.allModels}
-																currentModel={narrator.model}
-																canFollowParent={canFollowParent}
-																inheritance={narrator.modelInheritance}
-																totalCostUsd={narrator.totalCostUsd}
-																onSelect={selectModel}
-																onShowPrice={showDetails}
-																observedModel={observedModel}
-																providerLabels={menuCatalog.providerLabels}
-																providerBadges={menuCatalog.providerBadges}
-																providerBalances={menuCatalog.providerBalances}
-																onEditDefaultModel={model.onEditDefaultModel}
-																onEditSummaryModel={model.onEditSummaryModel}
-																onSetAsDefaultModel={model.onSetAsDefaultModel}
-																onSetAsSummaryModel={model.onSetAsSummaryModel}
-																defaultModelValue={model.defaultModelValue}
-																summaryModelValue={model.summaryModelValue}
-																{...menuCatalog.refreshProps}
-															/>
-														</Menu.Dropdown>
-													</Menu>
-												</Tooltip>
+												{renderModelPicker("desktop")}
 
 												{/* Reasoning Effort (Codex + Anthropic providers) */}
 												{reasoning.supported && (
@@ -942,72 +1098,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 								<NarratorStatusToolbar
 									leading={
 										<>
-											<Tooltip label={followsParent ? followTooltip : t("modelTooltip")}>
-												<Menu
-													position="top-end"
-													withinPortal
-													{...inputMenu.menuProps}
-													{...MODEL_MENU_POSITIONING}
-													opened={menuOpenMobile}
-													onChange={setMenuOpenMobile}
-												>
-													<Menu.Target>
-														<ActionIcon
-															variant="subtle"
-															size="sm"
-															color={inheritance?.fallback ? "yellow" : "gray"}
-															aria-label={followsParent ? followLabel : t("modelTooltip")}
-															{...inputMenu.targetProps}
-														>
-															<Text size="xs" fw={600}>
-																{(() => {
-																	if (followsParent)
-																		return (inheritance?.model ?? t("followParent"))
-																			.charAt(0)
-																			.toUpperCase();
-																	if (narrator.model === FOLLOW_DEFAULT_MODEL || !narrator.model)
-																		return "D";
-																	const m = model.allModels.find((x) => x.value === narrator.model);
-																	// charAt(0) is safe on empty strings ("" → ""); fall back to "?"
-																	// so an empty label never produces `undefined.toUpperCase()`.
-																	return (
-																		(summaryDisplayLabel || m?.label || narrator.model || "?")
-																			.charAt(0)
-																			.toUpperCase() || "?"
-																	);
-																})()}
-															</Text>
-														</ActionIcon>
-													</Menu.Target>
-													<Menu.Dropdown
-														data-model-menu-scroll
-														style={{ maxHeight: "60vh", overflowY: "auto" }}
-													>
-														<ModelMenuItems
-															opened={menuOpenMobile}
-															aggregations={menuCatalog.aggregations}
-															allModels={menuCatalog.allModels}
-															currentModel={narrator.model}
-															canFollowParent={canFollowParent}
-															inheritance={narrator.modelInheritance}
-															totalCostUsd={narrator.totalCostUsd}
-															onSelect={selectModel}
-															onShowPrice={showDetails}
-															observedModel={observedModel}
-															providerLabels={menuCatalog.providerLabels}
-															providerBadges={menuCatalog.providerBadges}
-															providerBalances={menuCatalog.providerBalances}
-															onEditDefaultModel={model.onEditDefaultModel}
-															onEditSummaryModel={model.onEditSummaryModel}
-															onSetAsDefaultModel={model.onSetAsDefaultModel}
-															onSetAsSummaryModel={model.onSetAsSummaryModel}
-															defaultModelValue={model.defaultModelValue}
-															summaryModelValue={model.summaryModelValue}
-															{...menuCatalog.refreshProps}
-														/>
-													</Menu.Dropdown>
-												</Menu>
-											</Tooltip>
+											{renderModelPicker("mobile")}
 
 											{/* Reasoning Effort (Codex + Anthropic providers) - Mobile */}
 											{reasoning.supported && (
@@ -1180,16 +1271,13 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					</>
 				)}
 			</NarratorStatusBar>
-			{modelDialog && (
-				<ModelPriceModal
-					model={modelDialog.model}
-					initialEditModel={modelDialog.initialEditModel}
-					observedModel={observedModel}
+			{dialog && (
+				<ModelMenuDialog
+					dialog={dialog}
 					onUseModel={selectModel}
 					onSetAsDefaultModel={model.onSetAsDefaultModel}
 					onSetAsSummaryModel={model.onSetAsSummaryModel}
-					opened
-					onClose={() => setModelDialog(null)}
+					onClose={closeDialog}
 				/>
 			)}
 		</>

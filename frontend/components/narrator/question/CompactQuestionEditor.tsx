@@ -37,6 +37,8 @@ interface CompactQuestionEditorProps {
 	allAnswered: boolean;
 	busy: boolean;
 	hasContext: boolean;
+	/** The server refuses a longer answer or note. */
+	maxLength?: number;
 	moreActions: ReactNode;
 }
 
@@ -78,6 +80,7 @@ function QuestionStep({
 	allAnswered,
 	busy,
 	hasContext,
+	maxLength,
 	moreActions,
 }: CompactQuestionEditorProps & { index: number; promptId: string }) {
 	const { t } = useTranslation("narrator");
@@ -225,6 +228,7 @@ function QuestionStep({
 				<AnswerField
 					label={t("compactQuestion.custom")}
 					value={custom}
+					maxLength={maxLength}
 					busy={busy}
 					focusOnOpen={otherOpen}
 					onChange={(value) => {
@@ -239,6 +243,7 @@ function QuestionStep({
 					note
 					label={t("asyncQuestionSupplement")}
 					value={note}
+					maxLength={maxLength}
 					busy={busy}
 					focusOnOpen={notesOpen}
 					onChange={(value) => {
@@ -294,6 +299,7 @@ function AnswerField({
 	note,
 	label,
 	value,
+	maxLength,
 	busy,
 	focusOnOpen,
 	onChange,
@@ -302,6 +308,7 @@ function AnswerField({
 	note?: boolean;
 	label: string;
 	value: string;
+	maxLength?: number;
 	busy: boolean;
 	focusOnOpen: boolean;
 	onChange: (value: string) => void;
@@ -333,6 +340,7 @@ function AnswerField({
 				rows={multiline ? 3 : 1}
 				disabled={busy}
 				value={value}
+				maxLength={maxLength}
 				onChange={(event) => {
 					const nextValue = event.currentTarget.value;
 					if (/[\r\n]/.test(nextValue)) setExpanded(true);

@@ -76,6 +76,18 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 		expect(marker).not.toContain("await ");
 	});
 
+	it("keeps explicit plan load intent scoped to the narrator and exact detail identity in both hosts", () => {
+		const select = sliceBracketedRegion(
+			SHELL,
+			"const truncatedExpandedToolUseIds = useMemo(() => {",
+		);
+		const mark = sliceBracketedRegion(SHELL, "const requestRowFullPayload = useCallback(");
+		const reset = sliceBracketedRegion(SHELL, "if (interactionOwnerId !== narratorId) {");
+		expect(reset).toContain("setInteraction(createVListInteractionState(lod))");
+		expect(mark).toContain('source?.toolName === "ExitPlanMode"');
+		expect(mark).toContain("toolDetailIdentityKey(request.toolUseId, request)");
+		expect(select?.match(/toolDetailIdentityKey\(request.toolUseId, request\)/g)).toHaveLength(2);
+	});
 	it("preserves the trace owner when forwarding a body request", () => {
 		expect(read("useVListContentView.ts")).toContain(
 			"requestFullPayloadRef.current?.(target.owner)",

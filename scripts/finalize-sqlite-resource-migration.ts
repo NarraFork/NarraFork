@@ -11,6 +11,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_REVISION_CONTRACT_V8,
+	MODEL_HISTORY_REVISION_CONTRACT_V9,
 	MODEL_HISTORY_TRIGGER_TABLES,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
@@ -551,6 +552,8 @@ const CONTRACT_ONLY_PREVIOUS: Record<string, string> = {
 	// v8 (#956, 0284): writers moved results to narrator_tool_outputs over the v7 schema. v9 is
 	// never trigger-only: the migration that drops the legacy column installs it.
 	[MODEL_HISTORY_REVISION_CONTRACT_V8]: MODEL_HISTORY_REVISION_CONTRACT_V7,
+	// v10: a summary change stops bumping other holders, over the v9 schema.
+	[MODEL_HISTORY_REVISION_CONTRACT]: MODEL_HISTORY_REVISION_CONTRACT_V9,
 };
 /** Byte-exact allowlist, not a grammar relaxation: anything else stays schema SQL, which the
  * ordinary parser rejects (DROP/CREATE TRIGGER, altered bodies, extra statements). */

@@ -4,11 +4,13 @@
  * Two properties carry the feature and are the reason this file exists:
  *   1. the identity tables are per-USER and the picks are per-(user × narrator),
  *      so two people driving one narrator never see or overwrite each other;
- *   2. resolution order is pick → default → nothing, where "nothing" means the
- *      commit inherits the host git config (the original behaviour).
+ *   2. resolution order is pick → folder → (for a subagent) the sessions above it →
+ *      default → nothing, where "nothing" means the commit inherits the host git
+ *      config (the original behaviour).
  */
 
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narrators, userGitIdentities, userRecentTabs, users } from "../../db/schema";
 import { generateId } from "../../lib/id";
@@ -32,13 +34,18 @@ const {
 	deleteUserGitIdentity,
 	getFolderGitIdentityPick,
 	getNarratorGitIdentityPick,
+	getParentGitIdentityPick,
 	listUserGitIdentities,
 	setFolderGitIdentityPick,
 	setNarratorGitIdentityPick,
 	updateUserGitIdentity,
 } = await import("../git-identities");
-const { invalidateGitIdentityCache, resolveGitIdentityForTurn, resolveGitIdentityForUser } =
-	await import("../../lib/git-identity");
+const {
+	invalidateGitIdentityCache,
+	resolveGitIdentityForTurn,
+	resolveGitIdentityForUser,
+	resolveNarratorGitIdentityEnv,
+} = await import("../../lib/git-identity");
 const { sqliteAuthSessionStore: profileStore } = await import("../auth/sqlite-session-store");
 const { dissolveRecentTabFolder, moveRecentTab } = await import("../recent-tabs-service");
 const { updateProfileSchema } = await import("../../lib/validators/auth");
@@ -65,7 +72,7 @@ async function makeUser(label: string): Promise<string> {
 	return id;
 }
 
-async function makeNarrator(): Promise<string> {
+async function makeNarrator(extra: Partial<typeof narrators.$inferInsert> = {}): Promise<string> {
 	const id = generateId();
 	const now = new Date().toISOString();
 	await db.insert(narrators).values({
@@ -74,6 +81,7 @@ async function makeNarrator(): Promise<string> {
 		visibility: "private",
 		createdAt: now,
 		updatedAt: now,
+		...extra,
 	});
 	return id;
 }
@@ -684,5 +692,135 @@ describe("folder inheritance", () => {
 
 		await expect(setFolderGitIdentityPick(alice, myFolder, bobs.id)).rejects.toThrow();
 		expect(await getFolderGitIdentityPick(alice, myFolder)).toBeNull();
+	});
+});
+
+describe("subagent inheritance", () => {
+	const MAIN = { name: "Alice", email: "a@e.com" };
+	const WORK = { name: "Alice (work)", email: "aw@e.com" };
+	const OSS = { name: "Alice (oss)", email: "ao@e.com" };
+
+	const launchFrom = (parentNarratorId: string) =>
+		makeNarrator({ type: "subagent", parentNarratorId, aclRootNarratorId: narratorId });
+
+	/** Alice's default plus two more; `narratorId` is the main session in every case here. */
+	async function seedAlice() {
+		const main = await createUserGitIdentity(alice, MAIN);
+		const work = await createUserGitIdentity(alice, WORK);
+		const oss = await createUserGitIdentity(alice, OSS);
+		return { main, work, oss };
+	}
+
+	test("follows the parent's pick, and the default only when the parent has none", async () => {
+		const { work } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(MAIN);
+		expect(await getParentGitIdentityPick(alice, helper)).toBeNull();
+
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(WORK);
+		expect(await getParentGitIdentityPick(alice, helper)).toBe(work.id);
+	});
+
+	test("a changed or cleared parent pick applies to an already resolved subagent at once", async () => {
+		const { work, oss } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(WORK);
+
+		await setNarratorGitIdentityPick(alice, narratorId, oss.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(OSS);
+
+		await setNarratorGitIdentityPick(alice, narratorId, null);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(MAIN);
+	});
+
+	test("follows the parent's folder, which the parent's own pick beats", async () => {
+		const { work, oss } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		const folderId = await makeFolder(alice);
+		await putNarratorInFolder(alice, folderId, narratorId);
+		await setFolderGitIdentityPick(alice, folderId, work.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(WORK);
+		expect(await getParentGitIdentityPick(alice, helper)).toBe(work.id);
+
+		await setNarratorGitIdentityPick(alice, narratorId, oss.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(OSS);
+		expect(await getParentGitIdentityPick(alice, helper)).toBe(oss.id);
+	});
+
+	test("a nested subagent follows the main session, or a nearer one that has a pick", async () => {
+		const { work, oss } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		const nested = await launchFrom(helper);
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		expect(await resolveGitIdentityForTurn(nested, alice)).toEqual(WORK);
+		expect(await getParentGitIdentityPick(alice, nested)).toBe(work.id);
+
+		await setNarratorGitIdentityPick(alice, helper, oss.id);
+		expect(await resolveGitIdentityForTurn(nested, alice)).toEqual(OSS);
+		expect(await getParentGitIdentityPick(alice, nested)).toBe(oss.id);
+	});
+
+	test("the subagent's own pick wins and does not reach the parent", async () => {
+		const { work, oss } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		await setNarratorGitIdentityPick(alice, helper, oss.id);
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(OSS);
+		expect(await resolveGitIdentityForTurn(narratorId, alice)).toEqual(WORK);
+	});
+
+	test("each user follows only their own pick on the parent", async () => {
+		const { work } = await seedAlice();
+		const helper = await launchFrom(narratorId);
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		// Bob has no identity: his turn inherits the host config, not Alice's pick.
+		expect(await resolveGitIdentityForTurn(helper, bob)).toBeNull();
+		expect(await getParentGitIdentityPick(bob, helper)).toBeNull();
+
+		const bobs = await createUserGitIdentity(bob, { name: "Bob", email: "b@e.com" });
+		await setNarratorGitIdentityPick(bob, narratorId, bobs.id);
+		expect(await resolveGitIdentityForTurn(helper, bob)).toEqual({ name: "Bob", email: "b@e.com" });
+		expect(await resolveGitIdentityForTurn(helper, alice)).toEqual(WORK);
+	});
+
+	test("the Bash environment carries it, for the triggering user and for the owner fallback", async () => {
+		const { work } = await seedAlice();
+		const helper = await makeNarrator({
+			type: "subagent",
+			parentNarratorId: narratorId,
+			aclRootNarratorId: narratorId,
+			ownerUserId: alice,
+		});
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		const env = {
+			GIT_AUTHOR_NAME: WORK.name,
+			GIT_AUTHOR_EMAIL: WORK.email,
+			GIT_COMMITTER_NAME: WORK.name,
+			GIT_COMMITTER_EMAIL: WORK.email,
+		};
+		const resolve = (turnUserId: string | null) =>
+			resolveNarratorGitIdentityEnv({ turnUserId, narratorId: helper });
+		expect(await resolve(alice)).toEqual(env);
+		expect(await resolve(null)).toEqual(env);
+		// Bob triggered this turn and configured nothing: the owner's identity is not his.
+		expect(await resolve(bob)).toBeNull();
+	});
+
+	test("a fork is a session of its own and keeps following the default", async () => {
+		const { work } = await seedAlice();
+		const fork = await makeNarrator({ type: "primary", parentNarratorId: narratorId });
+		await setNarratorGitIdentityPick(alice, narratorId, work.id);
+		expect(await resolveGitIdentityForTurn(fork, alice)).toEqual(MAIN);
+		expect(await getParentGitIdentityPick(alice, fork)).toBeNull();
+	});
+
+	test("a parent loop in a damaged database ends at the default instead of hanging", async () => {
+		await seedAlice();
+		const helper = await launchFrom(narratorId);
+		const nested = await launchFrom(helper);
+		await db.update(narrators).set({ parentNarratorId: nested }).where(eq(narrators.id, helper));
+		expect(await resolveGitIdentityForTurn(nested, alice)).toEqual(MAIN);
 	});
 });

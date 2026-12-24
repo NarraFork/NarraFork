@@ -101,6 +101,8 @@ export interface StartNarratorRunRequest {
 	crossRecallRestricted?: boolean;
 	/** Only queued inbox input authorizes this start; old history alone must not invoke the model. */
 	inboxWake?: boolean;
+	/** The signed-in user who personally started this run from the app; omitted for anything else. */
+	personalInputUserId?: string;
 	/** Host-driven wake of the same session, not a new human turn. */
 	preserveScheduledOrigin?: boolean;
 	/** Host-owned classification of genuinely new human input, never a replay. */
@@ -125,6 +127,8 @@ export interface StartNarratorRunRequest {
 	admission?: { check(): void; onAdmitted(): void };
 	/** Delegation creation already selected this run's model. */
 	skipModelReselect?: boolean;
+	/** Continue: the interrupted turn goes on, so a subagent keeps the model it ran on. */
+	resumesTurn?: boolean;
 	/** Verified in the creating tool attempt, before it returned its receipt. */
 	initialExecutionSegmentId?: string;
 }
@@ -248,6 +252,7 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 		const run: RunControl = {
 			startedAt: Date.now(),
 			inboxWake: req.inboxWake,
+			personalInputUserId: req.personalInputUserId,
 			cancel: new AbortController(),
 			timedOut: false,
 			terminal,

@@ -26,6 +26,7 @@ import { knowledgeCreateTool, knowledgeEditTool } from "./knowledge-edit";
 import { knowledgeReviewTool } from "./knowledge-review";
 import { learningGuideTool } from "./learning-guide";
 import { mcpAdminTool } from "./mcp-admin";
+import { modelRoutingTool } from "./model-routing";
 import { narraforkAdminTool } from "./narrafork-admin";
 import { notificationTool } from "./notification";
 import { askTool, outlineEditTool, outlineReadTool, outlineSearchTool } from "./outline";
@@ -77,6 +78,7 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"ForkNarrator",
 	"ScheduledTask",
 	"NarraForkAdmin",
+	"ModelRouting",
 	"PackList",
 	"PackActivate",
 	"PackDeactivate",
@@ -122,6 +124,7 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["ForkNarrator", forkNarratorTool],
 		["ScheduledTask", scheduledTaskTool],
 		["NarraForkAdmin", narraforkAdminTool],
+		["ModelRouting", modelRoutingTool],
 		["PackList", packListTool],
 		["PackActivate", packActivateTool],
 		["PackDeactivate", packDeactivateTool],

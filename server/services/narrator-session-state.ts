@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { EventEmitter } from "node:events";
 import type { FileReferenceSnapshot } from "@shared/file-reference";
+import type { RoutingDecision, RoutingReason } from "@shared/model-routing";
 import type { DangerInfo, PermissionResult, ReasoningEffort } from "../lib/agent";
 import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import type { PendingPlanReflectionRunner } from "../lib/agent/pending-plan-reflection";
@@ -41,7 +42,7 @@ export interface ActiveNarrator {
 	_workspacePassInvalidated?: boolean;
 	/** Installation failure blocks further tools until activation reloads persisted state. */
 	_workspaceInstallFailed?: boolean;
-	/** Runtime reference (e.g. __default__ or __agg__:id), never the __parent__ sentinel. */
+	/** Runtime reference (e.g. __default__ or auto:id), never the __parent__ sentinel. */
 	_modelRef?: string;
 	/** Persisted selection, kept separate from the pool-authorized runtime reference. */
 	_modelSelectionRef?: string;
@@ -209,11 +210,15 @@ export interface ActiveNarrator {
 	_substatus: Set<string>;
 	/** One-shot reset for reusable upstream provider sessions before the next request. */
 	_resetUpstreamSessionOnNextRequest?: boolean;
-	/**
-	 * One-shot: a compact opened a new epoch, so the next `auto:` resolution picks a source
-	 * afresh instead of staying on the current one (§4.3 "epoch boundary").
-	 */
+	/** Binding (`provider:model`) an `auto:` route stays on: the last real main request, a
+	 * persisted reply on activation, or the target of a forced switch. Never a provisional pick. */
+	_lastRequestBinding?: string;
+	/** Decision paired with `model`. Not an observation until the adapter starts. */
+	_autoRoute?: RoutingDecision;
+	/** An attempt has started or history changed: route again at the next request boundary. */
 	_autoReselectOnNextTurn?: boolean;
+	/** Ignore dispatch notifications for a request prepared before history was reset. */
+	_requestModelEpoch?: number;
 	/**
 	 * The persisted `apiConversationId` this session started from, used as the
 	 * compare-and-set baseline when teardown writes the id back.
@@ -250,6 +255,14 @@ export interface ActiveNarrator {
 	 * read when it ends: the run then counts as a person's.
 	 */
 	_runPersonActed?: boolean;
+	/**
+	 * The signed-in user whose own app input (a message they sent, Continue, Retry, an edit, an
+	 * answered question) is the latest input of the current run; the only person whose ModelRouting
+	 * pre-authorization the run may use. Set when a run starts and by each input it takes up; any
+	 * other queued input (an agent message, a notice, an IM message) clears it. Unset is unknown:
+	 * the ordinary approval applies. Never the execution principal (`_currentUserId`).
+	 */
+	_personalInputUserId?: string;
 	_continuationSuppressed?: boolean;
 	/** Whether the current pass is a normal task continuation or a blocked-task recovery turn. */
 	_continuationTurn?: "task" | "blocked";
@@ -451,15 +464,7 @@ export type NarratorEvent =
 /** Session settings/cache view, not an independent execution authority. */
 export const activeNarrators = createRuntimeMapView("session");
 
-export interface NarratorRuntimeModel {
-	requestedModel: string;
-	provider: string;
-	model: string;
-	/** Actual execution value; model above remains the upstream bare identifier. */
-	concreteValue?: string;
-	settingsRevision?: number;
-	resolvedAt: number;
-}
+export type NarratorRuntimeModel = import("../lib/model-runtime").RuntimeObservation;
 
 const RECENT_RUNTIME_MODELS_MAX = 256;
 const RECENT_RUNTIME_MODEL_TTL_MS = 30 * 60 * 1_000;
@@ -475,6 +480,7 @@ export function recordNarratorRuntimeModel(
 	model: string,
 	concreteValue?: string,
 	settingsRevision?: number,
+	routeReason?: RoutingReason,
 ): void {
 	const previous = recentRuntimeModels.get(narratorId);
 	const sourceChanged =
@@ -482,7 +488,8 @@ export function recordNarratorRuntimeModel(
 		previous.requestedModel !== requestedModel ||
 		previous.provider !== provider ||
 		previous.model !== model ||
-		previous.concreteValue !== concreteValue;
+		previous.concreteValue !== concreteValue ||
+		previous.routeReason !== routeReason;
 	recentRuntimeModels.delete(narratorId);
 	recentRuntimeModels.set(narratorId, {
 		requestedModel,
@@ -490,6 +497,7 @@ export function recordNarratorRuntimeModel(
 		model,
 		concreteValue,
 		settingsRevision,
+		...(routeReason && { routeReason }),
 		resolvedAt: Date.now(),
 	});
 	while (recentRuntimeModels.size > RECENT_RUNTIME_MODELS_MAX) {
@@ -497,16 +505,46 @@ export function recordNarratorRuntimeModel(
 		if (oldest === undefined) break;
 		recentRuntimeModels.delete(oldest);
 	}
-	if (sourceChanged)
-		eventBus.emit({
-			type: "narrator:ws_broadcast",
-			narratorId,
-			message: { type: "runtime_model_changed", narratorId },
-		});
+	if (sourceChanged) notifyRuntimeModelChanged(narratorId);
+}
+
+function notifyRuntimeModelChanged(narratorId: string): void {
+	eventBus.emit({
+		type: "narrator:ws_broadcast",
+		narratorId,
+		message: { type: "runtime_model_changed", narratorId },
+	});
 }
 
 export function clearNarratorRuntimeModel(narratorId: string): void {
-	recentRuntimeModels.delete(narratorId);
+	if (recentRuntimeModels.delete(narratorId)) notifyRuntimeModelChanged(narratorId);
+}
+
+/** Freeze the request's original selection before asynchronous history/adapter preparation. */
+export function prepareRuntimeModelObservation(active: ActiveNarrator) {
+	const { narratorId, model, provider, _autoRoute: decision, _settingsRevision: revision } = active;
+	const reason = decision?.value === model ? decision.reason : undefined;
+	const requested = active._modelSelectionRef ?? active._modelRef;
+	const epoch = active._requestModelEpoch;
+	return (actual: { provider: string; model: string }) => {
+		if (!active.alive || active._requestModelEpoch !== epoch || !requested) return;
+		// Some adapters report the already-prefixed value, others the upstream identifier.
+		const prefix = `${actual.provider}:`;
+		const bare = actual.model.startsWith(prefix) ? actual.model.slice(prefix.length) : actual.model;
+		if (provider !== actual.provider || (model !== actual.model && model !== prefix + bare)) return;
+		active._lastRequestBinding = model;
+		active._autoReselectOnNextTurn = true;
+		recordNarratorRuntimeModel(
+			narratorId,
+			requested,
+			actual.provider,
+			bare,
+			model,
+			revision,
+			reason,
+		);
+		return { selection: requested, routeReason: reason };
+	};
 }
 
 export function getNarratorRuntimeModel(
@@ -555,8 +593,12 @@ export function resetActiveUpstreamSession(
 	// compact, revert, undo, clear context). The cached request prefix no longer matches
 	// it, active or not, so cached-prefix forks must wait for the next request.
 	forgetCachedPrefixAnchor(narratorId);
+	clearNarratorRuntimeModel(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) return false;
+	active._lastRequestBinding = undefined;
+	active._autoReselectOnNextTurn = true;
+	active._requestModelEpoch = (active._requestModelEpoch ?? 0) + 1;
 	active._resetUpstreamSessionOnNextRequest = true;
 	if (options.persistedIdentityCleared) active._persistedConversationId = null;
 	return true;
@@ -624,8 +666,6 @@ export function markActiveHistoryCompactPending(narratorId: string, seq?: number
 	if (!active?.alive) return false;
 	const nextSeq = typeof seq === "number" ? seq : 0;
 	active._pendingHistoryCompactSeq = Math.max(active._pendingHistoryCompactSeq ?? 0, nextSeq);
-	// The compact opened a new epoch: the cache the sticky source held is gone.
-	active._autoReselectOnNextTurn = true;
 	return true;
 }
 

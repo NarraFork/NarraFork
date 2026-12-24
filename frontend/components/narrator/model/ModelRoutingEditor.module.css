@@ -1,0 +1,56 @@
+.editor {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	max-height: min(36rem, 80dvh);
+	flex: 1 1 auto;
+	overflow-wrap: anywhere;
+}
+
+.header,
+.footer {
+	flex-shrink: 0;
+	padding: 5px;
+}
+
+.header {
+	border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.body {
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: thin;
+	padding: 8px;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 38px;
+	border-radius: var(--mantine-radius-sm);
+}
+
+.row[draggable="true"] {
+	cursor: grab;
+}
+
+.row[draggable="true"]:hover {
+	background: var(--mantine-color-default-hover);
+}
+
+.footer,
+.preview {
+	border-top: 1px solid var(--mantine-color-default-border);
+	padding-top: 8px;
+}
+
+@media (pointer: coarse) {
+	.row button {
+		min-height: 36px;
+		min-width: 32px;
+	}
+}

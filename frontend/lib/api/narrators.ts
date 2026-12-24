@@ -22,6 +22,7 @@ import {
 	HISTORY_DETAIL_MAX_BYTES,
 	type HistoryDetailPage,
 	type HistoryFallback,
+	type OlderHistoryTarget,
 } from "@shared/history-display";
 import { type HumanAttentionPage, sessionAttentionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
@@ -1242,6 +1243,7 @@ export const narratorsApi = {
 		opts?: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			olderTarget?: OlderHistoryTarget;
 			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
@@ -1253,6 +1255,10 @@ export const narratorsApi = {
 		const params = new URLSearchParams();
 		if (opts?.afterSeq != null) params.set("afterSeq", String(opts.afterSeq));
 		if (opts?.beforeSeq != null) params.set("beforeSeq", String(opts.beforeSeq));
+		if (opts?.olderTarget) {
+			params.set("historyLod", String(opts.olderTarget.lod));
+			params.set("visibleRows", String(opts.olderTarget.visibleRows));
+		}
 		if (opts?.aroundSeq != null) params.set("aroundSeq", String(opts.aroundSeq));
 		if (opts?.limit != null) params.set("limit", String(opts.limit));
 		if (opts?.messageVersion != null) params.set("messageVersion", String(opts.messageVersion));
@@ -1717,7 +1723,12 @@ export const narratorsApi = {
 			openCount: number;
 		}>(`/narrators/${id}/questions${suffix}`, { signal });
 	},
-	getAsyncQuestionDetail: (narratorId: string, questionId: string, cursor?: string) =>
+	getAsyncQuestionDetail: (
+		narratorId: string,
+		questionId: string,
+		cursor?: string,
+		signal?: AbortSignal,
+	) =>
 		request<{
 			question: AsyncQuestion;
 			supplements: {
@@ -1732,6 +1743,7 @@ export const narratorsApi = {
 			canAct?: boolean;
 		}>(
 			`/narrators/${narratorId}/questions/${questionId}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+			{ signal },
 		),
 	getGlobalQuestionPage: (filter: "open" | "pending" | "history", cursor?: string) => {
 		const query = new URLSearchParams({ filter, limit: "30" });
@@ -1973,6 +1985,8 @@ export const narratorsApi = {
 			selectedId: string | null;
 			/** 会话没有自己的 pick 时跟随的侧栏文件夹身份；没有文件夹或未设置时为 null。 */
 			folderSelectedId?: string | null;
+			/** 子代理跟随的父会话身份（父会话自己的选择或其文件夹的）；不是子代理或都没设时为 null。 */
+			parentSelectedId?: string | null;
 		}>(`/narrators/${id}/git-identity`),
 	setNarratorGitIdentity: (id: string, identityId: string | null) =>
 		request<{ ok: boolean }>(`/narrators/${id}/git-identity`, {

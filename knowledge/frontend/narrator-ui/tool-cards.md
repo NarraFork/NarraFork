@@ -8,6 +8,9 @@ anchors:
   - frontend/components/narrator/permission/
   - frontend/components/narrator/HumanAttentionInbox.test.tsx
   - frontend/components/narrator/question/
+  - frontend/components/narrator/vlist/vlist-permission-bridge.tsx#QuestionReceipt
+  - frontend/components/narrator/vlist/render/RenderToolCall.tsx#RenderToolCall
+  - frontend/components/narrator/vlist/measure/measure-permission.ts#layoutTranscriptQuestion
   - frontend/components/narrator/ErrorRequestModal.tsx
   - frontend/components/narrator/SaveDumpModal.tsx
   - frontend/components/narrator/useErrorRequestDump.ts
@@ -30,6 +33,7 @@ keywords:
   - InlinePermission
   - PermButtonBar
   - AskUserQuestion
+  - ProjectedQuestion
   - 异步提问
   - 顺便提问
   - ask in passing
@@ -41,7 +45,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 工具卡片
 
@@ -52,7 +56,7 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
 - `RemoveWorktree` 的摘要和全局审批收件箱共用 `worktreeRemovalLabel`，仅 `preview:true` 显示预检。卡片详情用独立的等宽行显示目标路径，审批说明允许长路径换行，不用当前会话 cwd 代替删除目标。
 - 消息里的持久 GenUI 表单只在成功的 `request` 返回宿主请求 ID 后挂载 `gen-ui/GenUiRequestCard`。消息、独窗和通知单卡都按账号、会话和工具行校验受保护详情；答案不能回退到普通聊天。内置沙箱只收绑定值和 submit，收起预览不等于跳过。网络结果不明时按原提交 ID 查回执，不自动重发。待办先消失时保留的回执监听器也区分本人成功与其他窗口已答，不把冲突当作完成。
 - GenUI 的 `request` 在压缩模式和低细节级别也默认单独展开，保留手动收起。工具头使用操作摘要，不展示表单内容、模型用法说明或源码路径；技术输出和失败详情由读者按需展开。表单读取失败只占紧凑行，重试读到开放状态才恢复完整高度。输入区的 `SessionQuestionInbox` 和通知中心复用同一答题卡；待处理栏自动装载当前轻量问题或内置表单，自定义 Canvas 直接打开对应资源。
-- 普通问卷由 `question-state.ts` 在同页共享草稿和提交锁，按登录代次、所属会话、工作区、真实工具行、来源、指派等绑定。`AskUserQuestionBanner` 在待处理栏挂 `CompactQuestionEditor`，单题 2–4 个明确单选、无说明、预览或冲突草稿时可一键作答；多题分步编辑，最后统一提交。消息、面板与任务中心保留完整表单。栏收起时保留当前题的回执监听；换事项和换子题使用同一套防连击规则、各自记录上次点击。阻塞题和异步题都需要明确的提交回执；WS 入队、空返回和未传会话 ID 都不代表成功。`question-receipt.ts` 只查询回执核实未确认操作，未获明确结论不自动重发。
+- 普通问卷由 `question-state.ts` 在同页共享草稿和提交锁，按登录代次、所属会话、真实工具行、来源、指派等绑定。不绑定工作区：回答只是给代理的话，两种提交都不核对目录或设备，代理或用户切换目录时正在写的内容、输入框和提交锁都保留，切换中也能答。审批反馈、计划修改仍按工作区隔离（见下）。`AskUserQuestionBanner` 在待处理栏挂 `CompactQuestionEditor`，单题 2–4 个明确单选、无说明、预览或冲突草稿时可一键作答；多题分步编辑，最后统一提交。消息、面板与任务中心保留完整表单。栏收起时保留当前题的回执监听；换事项和换子题使用同一套防连击规则、各自记录上次点击。阻塞题和异步题都需要明确的提交回执；WS 入队、空返回和未传会话 ID 都不代表成功。`question-receipt.ts` 只查询回执核实未确认操作，未获明确结论不自动重发。
 - `GlobalQuestionInbox` 的普通审批、计划和反思卡按登录身份、所属会话、请求与工具行共用 QueryClient 中的在途锁；面板重开和任务中心同时点击也不重复发起原审批。
 - 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、computerUse、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言；`work.update` 可改依赖或基线（P3a），记两种事件之一，所以表里不对应事件、文案是中性的「更新工作项」），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文、`lock.assign`/`lock.release` 的路径（指定时再加 `→ 持有者`）；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
 - `Agent` 摘要优先读可选的 `template`，兼容历史 `subagent_type`；只给 `task` 也能显示任务摘要，`update` 显示被调整的目标，不作新会话启动回执。
@@ -63,9 +67,13 @@ verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
   - `await`/`bash` 且有 detail：展开。
   - 状态 `fail`：展开。其余折叠。
 - LOD 对展开的影响见 `resolveToolCallOpened`：`lodExempt`/`lodUserOverride` 恒展开；`preferOpen` 卡片（提问等）除非用户显式折叠否则展开；L5 除非 `userCollapsed` 否则展开；L4 仅最近 run-segment 用默认态；L3 及以下折叠。
-- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠；失败、取消和中断的提问在压缩模式折叠。已结束的 `kit_build` 在压缩模式下默认折叠，仍待确认的构建由会话待处理栏显示。收件箱加载、答案、失败和重试不参与默认分组。普通问卷按题干、背景（最多 6 行，超出仅背景可滚动）、选项预览和控件预排版；已在原位答复、失败或取消的提问没有表单，按内容取高。大纲问题、旧 Await、未知和超预算问题保留有界视口，不回写 DOM 实高。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- `ProjectedQuestion` 与可写表单共用消息内不可变的背景、题干和选项断行，直接排在工具卡里，不再套灰色或蓝色提示框。完整题目已在正文时，`RenderToolCall` 省去与首题完全相同的摘要，其他摘要、折叠标题和紧凑回执不变。未拿到有效答复时，回答行展示题号与类型。已回答时在同一行显示实际答案；紧凑回执按题序显示单行预览。长答案省略，点详情可看完整回答和批注。跳过、撤回、加载失败和身份不符时不显示答案。核对账本身份、可写权限与题目后才原地作答；题目或已展示的背景不符，进入详情核对新版，不照抄旧选项。旧消息没有投影背景但详情提供了背景时，可从原文操作栏查看。列表的断行和输入框样式不进入详情弹窗。异步题用说明按钮编辑共享批注，更多菜单保留跳过和忽略；失败或结果未明的解释可展开，核验只读，不重复提交。
+- `vlist-question-receipts.ts` 从首帧已有的答复和撤回识别历史回执；分叉继承的行仍显示原提问。窗口内已展示的问卷不会因后来补入的回执改变高度。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。普通工具补齐后以原始投影定外框。`ExitPlanMode` 完整正文按内容取高，Markdown 上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶；用户请求补齐的短计划不继承前缀占位。审批区另算反馈框、原因、摘要和本地化按钮的换行高度，不再保底 216px，首帧和改宽复用同一组标签。
-- 计划审批区在编辑、完成、重置、恢复草稿和反馈换行时按文本行数重算，仍封顶 420px。字号或字距原位变化时使用当前排版版本。`committed-tool-frame.ts` 不让无关截断字段锁死已完整的大纲计划，普通工具与未补齐的计划仍保留原外框。
+- 消息列表中的计划反馈框按占位文字预留 1–3 行，超长草稿仅在输入框内滚动。编辑计划使用独立弹窗，打开时暂停审批快捷键，保存编辑不等于批准。待处理栏和任务中心未传列表行数时仍走各自表单。
+- `planButtonWidth` 让预测和列表按钮共用字距与宽度，首按钮保留 Enter 提示空间，其他按钮在内边距内显示提示。改稿后不可反思的位置显示不可操作的已编辑状态；无反思时在编辑按钮上标示。按键导航只登记可执行操作，另一入口恢复或撤销草稿时按编辑、拒绝等操作身份保留焦点，不能把编辑的 Enter 变成批准。
+- 字号或字距变化时使用当前排版版本。`committed-tool-frame.ts` 放行用户主动补齐的计划和大纲树操作；重连时复用已提交视口，即使缓存已有全文。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
 - 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`shared/pretext-layout/bounded-diff.ts` 的行差异计算 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
 - 工具文件目标只信持久化的执行事实（`tool-file-target.ts:toolFileTarget`）：无 `deviceId` 返回 null，输入/输出文本不作授权依据；重试/COW 行不得借用别的行的执行身份（`toolExecutionFallback`）。接收文件导航的面板不是文件授权者（`useToolFileNavigation`）。

@@ -487,6 +487,9 @@ async function approvalSpace() {
 		return {
 			gap: form.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom,
 			formScroll: form.scrollHeight - form.clientHeight,
+			clipped: [...form.querySelectorAll<HTMLElement>("[data-perm-button] .mantine-Button-label")]
+				.filter((label) => label.scrollWidth > label.clientWidth + 1)
+				.map((label) => label.textContent),
 			formHeight: form.clientHeight,
 			body: port.clientHeight,
 			scroll: port.scrollHeight - port.clientHeight,
@@ -518,6 +521,7 @@ for (const [lang, width, reflect, enlarged] of [
 			expectExact(card);
 			const space = await approvalSpace();
 			expect(space.formScroll).toBe(0);
+			expect(space.clipped).toEqual([]);
 			expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
 			if (short) {
 				expect(space.body).toBeLessThan(enlarged ? 170 : 120);
@@ -529,11 +533,30 @@ for (const [lang, width, reflect, enlarged] of [
 		}
 	});
 }
+test("ExitPlanMode: the reset label fits a 328px phone even at 180% type", async () => {
+	const card = await render({
+		scene: "before",
+		width: 328,
+		lang: "en",
+		reflect: true,
+		short: true,
+		approval: true,
+		keyboard: true,
+		fontScalePercent: 180,
+		scheme: "dark",
+	});
+	expectExact(card);
+	const space = await approvalSpace();
+	expect(space.clipped).toEqual([]);
+	expect(space.formScroll).toBe(0);
+	expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
+});
 async function fittedApproval() {
 	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.steady());
 	expectExact(await report());
 	const space = await approvalSpace();
 	expect(space.formScroll).toBe(0);
+	expect(space.clipped).toEqual([]);
 	expect(Math.abs(space.gap)).toBeLessThanOrEqual(0.5);
 	return space;
 }
@@ -549,47 +572,201 @@ async function fillApproval(selector: string, text: string) {
 	);
 }
 
-for (const width of [720, 360]) {
-	test(`Markdown plan reflows on edit, restored draft, feedback, done and reset (${width}px)`, async () => {
+for (const [lang, scene] of [
+	["en", "before"],
+	["zh-CN", "format"],
+] as const) {
+	test(`the plan's Enter cue cannot rewrap the actions at the last pixel (${lang} ${scene})`, async () => {
+		const options = {
+			scene,
+			lang,
+			scheme: "light",
+			approval: true,
+			keyboard: true,
+			reflect: true,
+			short: scene === "before",
+		} as const;
+		// Derive the one-row breakpoint from the loaded fonts, not a particular CI machine.
+		await render({ ...options, width: 1200 });
+		const threshold = await page.$eval("[data-perm-button-bar]", (bar) => {
+			const buttons = [...bar.querySelectorAll("button")];
+			const gap = Number.parseFloat(getComputedStyle(bar).columnGap);
+			const chrome = 1200 - bar.getBoundingClientRect().width;
+			return Math.ceil(
+				chrome +
+					buttons.reduce((sum, btn) => sum + btn.getBoundingClientRect().width, 0) +
+					gap * (buttons.length - 1),
+			);
+		});
+		for (const width of [threshold - 1, threshold]) {
+			await render({ ...options, width });
+			const positions = () =>
+				page.$$eval("[data-perm-button]", (buttons) =>
+					buttons.map((btn) => {
+						const { x, y, width } = btn.getBoundingClientRect();
+						// Focusing below the viewport can scroll the page, not the buttons.
+						return { x: x + scrollX, y: y + scrollY, width };
+					}),
+				);
+			const initial = await positions();
+			expect(new Set(initial.map((btn) => btn.y)).size).toBe(width === threshold ? 1 : 2);
+			await fittedApproval();
+			await page.focus("[data-nf-permission-form] textarea");
+			await page.keyboard.press("Tab");
+			await page.keyboard.press("ArrowRight");
+			await fittedApproval();
+			expect(await positions()).toEqual(initial);
+			expect(
+				await page.$eval('[data-perm-button="highlighted"]', (btn) =>
+					btn.matches(":focus:nth-child(2)"),
+				),
+			).toBe(true);
+		}
+	});
+}
+
+test("incoming and discarded shared plans keep Enter on Edit, never Execute", async () => {
+	await render({
+		scene: "before",
+		scheme: "light",
+		lang: "en",
+		width: 360,
+		short: true,
+		reflect: true,
+		keyboard: true,
+		approval: true,
+		shared: true,
+	});
+	const initial = await fittedApproval();
+	const peer = "[data-testid=shared-plan-draft]";
+	const focused = () =>
+		page.$eval('[data-perm-button="highlighted"]:focus', (btn) => btn.getAttribute("title"));
+	await page.focus("[data-testid=permission-feedback]");
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("Tab");
+	expect(await focused()).toBe("Edit Plan");
+	await fillApproval(peer, "Not reviewed on this card");
+	expect(await fittedApproval()).toEqual(initial);
+	expect(await focused()).toBe("Edit Plan");
+	expect(
+		await page.$$eval("[data-perm-button]:enabled", (buttons) =>
+			buttons.map((b) => b.getAttribute("title")),
+		),
+	).toEqual(["Edit Plan", "Deny"]);
+	await page.keyboard.press("ArrowRight");
+	expect(await focused()).toBe("Deny");
+	await page.keyboard.press("ArrowLeft");
+	expect(await focused()).toBe("Edit Plan");
+	await fillApproval(peer, "");
+	expect(await fittedApproval()).toEqual(initial);
+	expect(await focused()).toBe("Edit Plan");
+	await page.keyboard.press("Enter");
+	const editor = "[role=dialog] [data-testid=plan-editor]";
+	await page.waitForSelector(`${editor}:focus`, { timeout: 2000 });
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Escape");
+	await page.waitForSelector(editor, { hidden: true, timeout: 2000 });
+	expect(await decisions()).toBe(0);
+});
+
+for (const [width, lang, reflect, fontScalePercent, letterSpacingPercent] of [
+	[720, "zh-CN", false, 100, 0],
+	[360, "zh-CN", false, 100, 0],
+	[328, "zh-CN", true, 130, 10],
+	[328, "en", true, 180, 25],
+] as const) {
+	test(`Markdown plan keeps its viewport on edit, recycled draft, feedback, done and reset (${lang} ${width}px)`, async () => {
 		const options = {
 			scene: "before",
 			width,
+			lang,
+			reflect,
+			fontScalePercent,
+			letterSpacingPercent,
 			short: true,
 			approval: true,
 			keyboard: true,
 			scheme: "dark",
 		} as const;
-		const editor = '[data-nf-permission-form] textarea:not([data-testid="permission-feedback"])';
+		const editor = "[role=dialog] [data-testid=plan-editor]";
+		const openEditor = async () => {
+			await page.click("[data-perm-button]:nth-child(3)");
+			await page.waitForSelector(editor, { visible: true, timeout: 2000 });
+		};
+		const closeEditor = async (reset = false) => {
+			await page.$eval(
+				"[role=dialog]",
+				(modal, reset) => {
+					const actions = modal.querySelectorAll<HTMLButtonElement>("button:not([aria-label])");
+					const button = actions[actions.length - (reset ? 2 : 1)];
+					if (!button) throw new Error("missing editor action");
+					button.click();
+				},
+				reset,
+			);
+			await page.waitForSelector(editor, { hidden: true, timeout: 2000 });
+		};
 		const feedback = '[data-testid="permission-feedback"]';
+		const approvalLocks = () =>
+			page.$$eval("[data-nf-permission-form] [data-perm-button]", (buttons) =>
+				buttons.slice(0, 2).map((button) => (button as HTMLButtonElement).disabled),
+			);
 		await render(options);
 		const initial = await fittedApproval();
-		expect(initial.formHeight).toBeLessThan(216);
-		await page.click("[data-perm-button]:nth-child(3)");
-		expect((await fittedApproval()).formHeight).toBe(288);
+		if (fontScalePercent === 100) expect(initial.formHeight).toBeLessThan(216);
+		const actions = () =>
+			page.$$eval("[data-nf-permission-form] [data-perm-button]", (buttons) =>
+				buttons.map((b) => b.getAttribute("title")),
+			);
+		const original = await actions();
+		expect(original).toHaveLength(reflect ? 5 : 4);
+		await openEditor();
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
 		const text = "step\n".repeat(9);
 		await fillApproval(editor, text);
-		expect((await fittedApproval()).formHeight).toBe(332);
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+		await closeEditor();
+		expect(await approvalLocks()).toEqual([false, false]);
+		expect(await actions()).toHaveLength(4);
 		await fillApproval(feedback, "one\ntwo\nthree");
-		expect((await fittedApproval()).formHeight).toBe(376);
-		// Recycle the entire card. The form restores the draft, not any prior layout state.
+		expect((await actions()).at(-1)).toBe(lang === "en" ? "Revise Plan" : "修正计划");
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+		expect(await page.$eval(feedback, (el) => el.scrollHeight > el.clientHeight)).toBe(true);
+		// Recycle the entire card. Restore both drafts without opening the modal or moving the next row.
 		await render(options);
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+		expect(await page.$(editor)).toBeNull();
+		// The transcript still displays the immutable original. A restored revision
+		// cannot be approved before it has explicitly been reviewed here.
+		expect(await approvalLocks()).toEqual([true, true]);
+		expect(await page.$eval(feedback, (el) => (el as HTMLTextAreaElement).value)).toBe(
+			"one\ntwo\nthree",
+		);
+		await openEditor();
 		expect(await page.$eval(editor, (el) => (el as HTMLTextAreaElement).value)).toBe(text);
-		expect((await fittedApproval()).formHeight).toBe(376);
-		await page.click("[data-perm-button]:first-child");
-		expect((await fittedApproval()).formHeight).toBeLessThan(376);
-		await page.click("[data-perm-button]:nth-child(4)");
-		await fittedApproval();
+		await page.keyboard.press("Escape");
+		await page.waitForSelector(editor, { hidden: true, timeout: 2000 });
+		expect(await approvalLocks()).toEqual([true, true]);
+		await openEditor();
+		await closeEditor();
+		expect(await approvalLocks()).toEqual([false, false]);
+		await openEditor();
+		await closeEditor(true);
 		await fillApproval(feedback, "");
 		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
-		await page.click("[data-perm-button]:nth-child(3)");
+		await openEditor();
+		expect(await page.$eval(editor, (el) => (el as HTMLTextAreaElement).value)).toBe(
+			"# Plan\n\nRun tests.",
+		);
 		await fillApproval(editor, "step\n".repeat(100));
-		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.steady());
-		const capped = await approvalSpace();
-		expect(capped.formHeight).toBe(420);
-		expect(capped.formScroll).toBeGreaterThan(0);
-		await page.click("[data-perm-button]:last-child");
 		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
-	});
+		expect(await page.$eval(editor, (el) => el.scrollHeight > el.clientHeight)).toBe(true);
+		await closeEditor(true);
+		expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+		expect(await actions()).toEqual(original);
+		expect(await decisions()).toBe(0);
+	}, 10_000);
 }
 
 test("the list stays bottom-anchored through live type changes and editing on the same request", async () => {
@@ -622,15 +799,20 @@ test("the list stays bottom-anchored through live type changes and editing on th
 	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.retype(100, 0));
 	expect(await frame()).toEqual(initial);
 	await page.click("[data-perm-button]:nth-child(3)");
-	expect(await frame()).toMatchObject({ height: 288, gap: 0, scroll: 0, bottom: 0 });
+	await page.waitForSelector("[role=dialog] [data-testid=plan-editor]", {
+		visible: true,
+		timeout: 2000,
+	});
+	expect(await frame()).toEqual(initial);
 }, 10_000);
 
-test("outline feedback grows to three lines and returns to its placeholder", async () => {
+test("outline feedback scrolls inside the field, keeping the approval height", async () => {
 	await render({ scene: "format", width: 360, approval: true, keyboard: true, scheme: "light" });
 	const initial = await fittedApproval();
 	const feedback = '[data-testid="outline-plan-feedback"]';
 	await fillApproval(feedback, "one\ntwo\nthree\nfour");
-	expect((await fittedApproval()).formHeight).toBeGreaterThan(initial.formHeight);
+	expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
+	expect(await page.$eval(feedback, (el) => el.scrollHeight > el.clientHeight)).toBe(true);
 	await fillApproval(feedback, "");
 	expect((await fittedApproval()).formHeight).toBe(initial.formHeight);
 });

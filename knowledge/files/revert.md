@@ -46,7 +46,7 @@ anchors:
   - server/services/revert-transaction-worker-protocol.ts
   - server/services/revert-transaction-worker.ts
 status: draft
-verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
+verified_at: 567af687c
 ---
 # 回退与文件历史
 

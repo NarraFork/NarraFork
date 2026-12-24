@@ -239,8 +239,8 @@ export function markDatabaseCleanShutdown(): boolean {
  *
  * Used on the degraded graceful-shutdown path (a teardown step timed out or failed, or requests
  * never drained). We still stop the periodic upkeep timer and release the lock so an
- * update-handoff replacement can start, but we deliberately leave the clean marker unset so the
- * next startup verifies rather than trusting a shutdown we could not prove was consistent.
+ * update-handoff replacement can start, but we deliberately leave the clean marker unset: it must
+ * not claim a shutdown we could not prove was consistent. The next startup scans nothing for it.
  */
 export function releaseDatabaseInstanceLockOnly(): void {
 	if (sqliteLifecycle) {

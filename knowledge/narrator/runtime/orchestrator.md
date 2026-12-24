@@ -15,6 +15,10 @@ anchors:
   - server/services/agent-runtime/auto-forced-switch.ts
   - server/services/agent-runtime/model-availability-wait.ts
   - server/services/agent-runtime/inherited-model.ts
+  - server/services/auto-sticky-source.ts
+  - server/services/narrator-session.ts#applyRuntimeModel
+  - server/services/narrator-session-state.ts#prepareRuntimeModelObservation
+  - server/services/__tests__/agent-runtime-model-inheritance.test.ts
   - server/services/agent-runtime/prepare-prefix-request.ts
   - server/services/agent-runtime/finalization-reads.ts
   - server/services/agent-runtime/prompt-characters.ts
@@ -38,7 +42,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
+verified_at: 567af687c
 ---
 # 调度与执行
 
@@ -74,7 +78,10 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 - 组装 `AgentConfig` 时，orchestrator 从 `freshNarrator.traits` 恢复 `codexLineage` 与 `promptCacheKey`：子代理根 session/cache 在 `codexLineage.sessionId`，通用 `promptCacheKey` 经 `narratorPromptCacheKey` 读取，来自 full-prefix aside 的 `prompt-cache-key:` trait，记录源在当前 provider 的实际缓存键；普通子代理即使遗留旧通用 trait 也会忽略它，新建子代理不再写后者，二级 aside 的普通 Responses 子线程键与 Codex 根键因此可以不同。`rootTurnId` 取血缘里的根 turn（缺省由 loop 等于本次 turnId）；`stickySessionSeed` 对子代理取直接 `parentNarratorId`，对顺便提问取 `askInPassingGroupId`，而 `stickySessionKey` 仍是当前 narratorId。血缘 trait 不下发前端，且只有 Codex 模式投影到线上，见 [Codex](../../agent/providers/codex.md)。
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
-- `auto:` 模型：等待不超过 15 分钟则等，否则切到另一个能服务同模型的来源；`<前缀>:<模型>` 不切换（`auto-forced-switch.ts`）。
+- 常规选源：`resolveSessionModel` 从 `resolveEffectiveModel` 同一次解析拿到具体值和[自动选路决策](../../agent/model-catalog/sourcing.md)。激活时 `lastServedProvider` 只取最近压缩点之后本会话自己的 assistant 回复，返回完整 `供应商:模型`（消息没存模型时只有供应商）；预选结果不作为沿用依据，强制切换的目标除外。
+  - `getRuntimeSettingsOverride` 在请求边界先等待继承解析。普通选择遇设置修订变化，或上次 auto 请求已经发出、历史已重置时，`applyRuntimeModel` 重算来源与实际思考强度；重试也在此列。当前来源（`_lastRequestBinding`）不能服务而换走时，计入本次运行的 `auto:` 切换次数；到上限后不再换，照常发出请求，由等待或报错处理。规则或设置修订引起的换源不计。
+  - `prepareRuntimeModelObservation` 冻结本次选择、模型、提供商、设置修订和决策。只有所有权仍有效、会话存活且历史代际与实际请求匹配时，`onProviderRequestStart` 才更新沿用依据与[运行摘要](../../agent/model-catalog/catalog.md)；未发出请求不算观测。
+- 配额耗尽后的强制切换另见 `auto-forced-switch.ts`：等待不超过 15 分钟则等，否则尝试另一个能服务同模型的来源；`<前缀>:<模型>` 不切换。判断对象是实际失败的完整绑定（`config.model`，同一轮里可能已换过源），同一网关的另一渠道也算别的来源；它仍能服务时普通错误不切换。
 - 计划批准：响应仍在流式时只标记，等响应落定再压缩并中止；响应落定前结束则丢弃批准（`plan-approval-restart.ts`）。
 - 检查点停止：`CheckpointStop` 是进程内释放，不是取消也不是终态；orchestrator 遇到时不写终态，保留待重启接手（`checkpoint-stop.ts`、`orchestrator.ts` 收尾分支）。
 - 跟随父会话模型：每次更新用代际作废旧解析，请求边界 `settle` 一次后清除错误（`inherited-model.ts`）。

@@ -201,7 +201,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 ---
 # 大纲
 
@@ -218,7 +218,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 - 委派：`Agent({ task })` 只允许大纲根会话把活的任务交给子代理，先做完所有检查再创建子代理，之后一次系统提交把任务置为进行中并把认领交给子代理，子代理的结果作为汇报挂回任务下（`outline/delegation.ts`）。
 - 汇报（digest）：由提交区间而非正文文本推导，仅本人可见（`outline/digest.ts`、`routes/outline-digest.ts`）。
 - 通知中心由 `human-attention-service.ts` 对可见的提问者、提案会话补充可读主项目，用于[待处理分组](../collaboration/notifications.md)。归组不授予操作权限，隐藏来源和汇报不附带项目。`outline-inbox.browser.test.ts` 从实际项目进入问题卡，汇报测试仍从「其他会话」进入。
-- [会话待办栏](../narrator/questions-plan.md)的 `sessionOutlineDecisions` 只收来源会话可见且空间可写的决定，不收汇报。`readQuestionRoutes` 沿同空间同页的未删除祖先限深上溯。会话入口先按提问者和本人开放路由筛选，按创建时间、组根 ID、问题 ID 取 50+1，回退重开突破 50 条时仍可续页。被排除的组也推进边界；同组后续子题不能重复投影。`verifiedQuestionGroups` 另核实整组（每批最多 16 组，每层先限 2000 个孩子再筛题，不取正文），指派给本人的未答题混合来源或结构超限时不进入会话栏。
+- [会话待办栏](../narrator/questions-plan.md)的 `sessionOutlineDecisions` 只收来源会话可见且空间可写的决定，不收汇报。`readQuestionRoutes` 沿同空间同页的未删除祖先限深上溯。会话入口先按提问者和本人开放路由筛选，按创建时间、组根 ID、问题 ID 取 50+1，回退重开突破 50 条时仍可续页。被排除的组也推进边界；同组后续子题不能重复投影。`verifiedQuestionGroups` 另核实整组（每批最多 16 组，每层先限 2000 个孩子再筛题，不取正文），指派给本人的未答题混合来源或结构超限时不进入会话栏。题数超过 50 的组不再整组读取，改按本人开放路由核实未答题都出自本会话；`readQuestionsUnder` 超限时先留未答题（本人的在前），再留历史，保持原有顺序。
 - `OutlineEdit` 按提案会话、本人和游标查待确认变更，再由 `withCurrentDeciders` 按当前锁复核（无锁时沿用提案记录），只有 `by` 仍是本人时才显示。SQLite 排序和结构批读使用有截止时间、支持取消的只读 Worker，失败不转主线程。SQLite 和 PG 只投影列表字段。`readOutlineAttention` 按指定变更或题组 ID 复核收件人和访问权限，不再用全局前 100 项判断单卡是否存在。
 - 全局题组只从本人前 500 个开放路由投影。单卡不要求证明归属某会话：按目标根和本人开放路由有界查概览，再核实空间和来源可见性；历史题多、普通兄弟块过宽不再误作不存在。列表候选、待确认变更、决定者和逐空间投影共用请求截止时间和取消信号。
 - 旧 Dynamic Spec（`spec://`）会话按 `outline.specImport`（默认 `auto`）导入大纲（`outline/spec-import/`、`routes/admin-outline-spec-import.ts`）。
@@ -242,6 +242,7 @@ verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 前端：`frontend/components/outline/`（页面 `OutlineView`/`OutlineSurface`、`tree/`、`editor/`（Yjs 编辑器与 `live-*`）、`mindmap/`、`plan/`、`task-board/`、`digest/`、`QuickSwitcher`）、`outline-dock/`（会话旁的页面坞；桌面上大纲页本身也是一个 dock，填满外壳，WCO 下是标题栏页：页面主面板组的标签条是窗口标题栏，右侧的组下移到窗口按钮之下，见[前端通用工具](../frontend/utils.md)；标签菜单的关闭命令不关页面主面板，见[面板与布局](../frontend/panels.md)）、`routes/outline/`（`/outline`、`/outline/$spaceId[/$blockId]`、`digest`、`ref`）、设置页 `settings/outline-import`（`SpecImportAdminSection`/`SpecLossAdminSection`，仅管理员）与 `OutlineDigestSettingsSection`、`hooks/useOutline*.ts`、`lib/outline-*.ts`。共享类型在 `shared/outline*.ts` 与 `shared/outline/`（后者须保持纯净，守卫测试 `shared/outline/__tests__/purity.guard.test.ts`）。
 
 通知中心单卡仍使用 `OutlineQuestionsForm`、`PendingDetail`、`OutlineDigestInbox` 和 `OutlinePlanApproval` 的原请求。只读不开放决定；整组作答需回执覆盖提交的问题，确认汇报需所涉及的汇报与代确认两类标记都成功。仅看报告、打开差异或发生冲突不触发下一张。大纲来源会话不可见时不显示名称或原会话链接。
+消息列表内的大纲计划正文盒子保留 720px 上限，审批区单独排版。反馈草稿复用共享版本，长文本在反馈框内滚动；冲突或提交失败在摘要行提示，详情与重试不改变列表行高。
 
 ## 从哪读起
 - `server/services/outline/model.ts`：词汇与写入不变量。

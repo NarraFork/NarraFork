@@ -381,10 +381,9 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 	// Completeness changes the request gate even when the measured prefix and
 	// viewport are identical. The nested trace path keys it via `|tdn:`.
 	if (typeof d.truncatedLeafCount === "number") rev += `|tp:${d.truncatedLeafCount}`;
-	// The live permission form's reserve on a STANDALONE card (the drilled-in card's
-	// copy is keyed by `traceRevision`). Height-affecting, and it is the only component
-	// that moves when the form's painted height is reported.
-	rev += permissionFormRevision(d.permissionForm);
+	// Live questions are absent from the read-only replay. Include their immutable
+	// text even if the tool status and request id did not change.
+	rev += permissionFormRevision(d.permissionForm, textSignature);
 	// Grouped cards measure their children as standalone tools. Include the
 	// wrapping sources, not just the presence of a permission form.
 	if (Array.isArray(d.toolCalls)) {
@@ -392,7 +391,7 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 		for (const child of d.toolCalls) {
 			if (!child || typeof child !== "object") continue;
 			rev += `|child:${child.status ?? ""}`;
-			rev += permissionFormRevision(child.permissionForm);
+			rev += permissionFormRevision(child.permissionForm, textSignature);
 			rev += detailTextRevision(child.detail, textSignature);
 			rev += reflectionRevision(child.reflection, textSignature);
 		}
@@ -533,10 +532,10 @@ function diffStatsRevision(value: unknown): string {
 /**
  * Revision of a card's live permission-form reserve (`ToolCallData.permissionForm`).
  *
- * O(1): the painted height is one number; the prediction is a flat record of a dozen
- * primitive region flags/counts, so its keys are read directly rather than stringified.
+ * Most predictions are flat. The blocking question adds its bounded prompt
+ * and option signatures, using the same exact-text validation as the replay.
  */
-function permissionFormRevision(value: unknown): string {
+function permissionFormRevision(value: unknown, textSignature: TextSignature): string {
 	if (value == null || typeof value !== "object") return "";
 	const form = value as { prediction?: unknown; height?: unknown };
 	let rev = "|pf";
@@ -544,6 +543,8 @@ function permissionFormRevision(value: unknown): string {
 	const prediction = form.prediction;
 	if (prediction != null && typeof prediction === "object") {
 		const p = prediction as Record<string, unknown>;
+		if (Array.isArray(p.questions))
+			rev += leafTextRevision({ questions: p.questions }, textSignature);
 		for (const key of PERMISSION_PREDICTION_KEYS) {
 			const v = p[key];
 			if (v === undefined) continue;
@@ -556,6 +557,10 @@ function permissionFormRevision(value: unknown): string {
 /** Every height-bearing field of `InlinePermissionData`, in a fixed order. */
 const PERMISSION_PREDICTION_KEYS = [
 	"readOnly",
+	"questionDefer",
+	"questionReflect",
+	"questionPlaceholder",
+	"hasCountdown",
 	"hasExecutionTarget",
 	"executionCwdLines",
 	"executionPathLines",
@@ -699,9 +704,7 @@ function traceRevision(d: Record<string, unknown>, textSignature: TextSignature)
 			if (card.contentRole === "auxiliary") {
 				rev += `|auxcard:${textSignature(String(card.toolName ?? ""))}:${textSignature(String(card.summary ?? ""))}:${String(card.category ?? "")}:${String(card.sourceStatus ?? "")}`;
 			}
-			// The live form's reserve: appears/disappears with the request and grows
-			// with the painted height, while status and key can stay put.
-			rev += permissionFormRevision(card.permissionForm);
+			rev += permissionFormRevision(card.permissionForm, textSignature);
 			// A drilled-in card paints its deadline from the cached measured payload.
 			// `timeout_updated` changes only this field, so its trace must re-key even
 			// though the nested card's height is unchanged.
@@ -1152,10 +1155,13 @@ function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignatu
 	// unanswered card's cached height and the answer row is clipped away.
 	if (Array.isArray(d.questions)) {
 		rev += `|aq:${d.questions.length}`;
+		if (typeof d.context === "string") rev += `|ax:${textSignature(d.context)}`;
 		for (const question of d.questions as unknown[]) {
 			if (question == null || typeof question !== "object") continue;
 			const q = question as Record<string, unknown>;
 			if (typeof q.header === "string") rev += `|ah:${textSignature(q.header)}`;
+			if (typeof q.description === "string") rev += `|aqd:${textSignature(q.description)}`;
+			if (q.multiSelect === true) rev += "|aqm:1";
 			if (q.omitHeader === true) rev += "|ao:1";
 			if (typeof q.answer === "string") rev += `|aa:${textSignature(q.answer)}`;
 			if (typeof q.customAnswer === "string") rev += `|ac:${textSignature(q.customAnswer)}`;
@@ -1208,8 +1214,8 @@ function digestOpts(opts: Record<string, unknown>): string {
 	let result = "";
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
-		// Plans, including drilled-in ones, now use the same fixed cap as other
-		// scroll boxes. Viewport-only changes must not churn the geometry family.
+		// Plans use document-independent caps, including inside a trace.
+		// Viewport-only changes must not churn the geometry family.
 		if (!k || k === "viewportHeight") continue;
 		const v = opts[k];
 		if (v === undefined) continue;

@@ -1267,6 +1267,36 @@ describe("extractDataRevision", () => {
 		);
 	});
 
+	it("invalidates question line breaks and action rows for standalone, grouped and drilled-in forms", async () => {
+		const { extractDataRevision } = await import("./measure-cache");
+		const variants = [
+			{},
+			{ questionReflect: true },
+			{ questionDefer: true },
+			{ questionPlaceholder: "Write a longer answer" },
+			{ hasCountdown: true },
+			{ questions: [{ header: "Pick", description: "Longer", options: [] }] },
+			{ questions: [{ header: "Pick", multiSelect: true, options: [] }] },
+			{ questions: [{ header: "Pick", options: [{ header: "A", description: "Preview" }] }] },
+		];
+		for (const wrap of [
+			(card: unknown) => card,
+			(card: unknown) => ({ toolCalls: [card] }),
+			(card: unknown) => ({ items: [{ key: "q", card }] }),
+		]) {
+			const keys = variants.map((overrides) =>
+				extractDataRevision(
+					wrap({
+						toolName: "AskUserQuestion",
+						permissionForm: {
+							prediction: { questions: [{ header: "Pick", options: [] }], ...overrides },
+						},
+					}),
+				),
+			);
+			expect(new Set(keys).size).toBe(variants.length);
+		}
+	});
 	it("tracks an ask replay gaining its answer", async () => {
 		const { extractDataRevision } = await import("./measure-cache");
 		// The card keeps its spec.key while the question is answered, so without a
@@ -1291,6 +1321,16 @@ describe("extractDataRevision", () => {
 			answer: "Answer: Alpha",
 		});
 		expect(extractDataRevision(unanswered)).not.toBe(extractDataRevision(answered));
+		// The background sizes the live form's frame, and can stream in after the questions.
+		const [section] = unanswered.detail.sections;
+		const withContext = {
+			...unanswered,
+			detail: {
+				kind: "sections",
+				sections: [{ ...section, body: { ...section.body, context: "Why it matters" } }],
+			},
+		};
+		expect(extractDataRevision(withContext)).not.toBe(extractDataRevision(unanswered));
 
 		// Option / question count and description text all move the revision.
 		const oneOption = askDetail({ header: "Pick", options: [{ header: "Alpha" }] });

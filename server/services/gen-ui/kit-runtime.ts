@@ -286,9 +286,19 @@ async function build(
 	await env.check();
 	// A speculative call without a usable manifest should not ask the user to run Vite.
 	if (!before.manifest) {
+		const reason = before.status.reason ?? "kit.json is missing";
+		// An approved build is still wanted: say what to fix, not that there is nothing to build.
+		if (hasKitApproval(env.ctx.narratorId, key))
+			return {
+				isError: true,
+				output: `Nothing was built: ${reason}. Fix kit.json and call kit_build again; the user's approval still stands. Use kit_status for the manifest format.`,
+				metadata: {
+					genUiKit: notice(before.status, getKitRequest(env.ctx.narratorId, key)),
+				},
+			};
 		return {
 			isError: true,
-			output: `No build requested: ${before.status.reason ?? "kit.json is missing"}. ${GEN_UI_KIT_GUIDANCE} Use kit_status for the manifest format.`,
+			output: `No build requested: ${reason}. ${GEN_UI_KIT_GUIDANCE} Use kit_status for the manifest format.`,
 		};
 	}
 	if (!hasKitApproval(env.ctx.narratorId, key)) {

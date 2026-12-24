@@ -244,6 +244,9 @@ function sandbox(options: {
 		getNarratorRunShutdownSnapshot: () => ({ stopped: true, pending: 0, failed: 0 }),
 		stopVNetUdpRendezvous: settled,
 		pluginManager: { shutdown: options.onPluginShutdown },
+		stopModelLibrary: () => {
+			trace.push("modelLibrary.stop");
+		},
 		stopCommandCodeModelCatalog: () => {
 			trace.push("commandCode.models.stop");
 		},

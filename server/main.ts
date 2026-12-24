@@ -203,6 +203,7 @@ import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
 import { mainThreadProfiler } from "./services/main-thread-profiler";
 import { setMigrationPgHandle } from "./services/migration-db";
+import { startModelLibrary } from "./services/model-library";
 import {
 	startNarratorContextBlobsBackfill,
 	stopNarratorContextBlobsBackfill,
@@ -282,9 +283,15 @@ const stopCommandCodeModelCatalog = await startCommandCodeModelCatalog();
 // `auto` is reserved for auto:<model>; an older provider using it is renamed. A failure is
 // logged and leaves it working as an ordinary prefix, so startup never depends on it.
 // Runs on both backends (services/migration-db.ts picks the active handle).
-await migrateReservedAutoPrefixOnStartup().catch((error) => {
+const reservedRenames = await migrateReservedAutoPrefixOnStartup().catch((error) => {
 	logger.error("Could not rename the provider prefixed `auto`", { error: String(error) });
+	return [];
 });
+
+// Both databases must retire legacy choices after prefix recovery but before requests,
+// unattended work or continuation recovery can read them.
+await migrateAggregationsOnStartup(new Map(reservedRenames.map(({ from, to }) => [from, to])));
+const stopModelLibrary = startModelLibrary();
 
 // When the PostgreSQL backend is active, inject every PG-capable store from the single
 // composition seam — one runtime, one client, all-or-nothing. `./db` has already finished
@@ -1657,10 +1664,6 @@ async function initializeDatabaseStartup(): Promise<void> {
 		if (httpLifecycle.accepting) startExecutionPlanCompaction();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
-		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
-		// SQLite only, like the provider prefix migration: it rewrites narrator rows through the
-		// SQLite handle. On PostgreSQL the aggregation values keep resolving as before.
-		void migrateAggregationsOnStartup();
 	}
 	await narratorRecovery;
 }
@@ -2242,6 +2245,7 @@ async function performGracefulShutdown(
 			),
 		);
 		await step("pluginManager.shutdown", () => pluginManager.shutdown(), 125_000);
+		stopModelLibrary();
 		await step("commandCode.models.stop", stopCommandCodeModelCatalog);
 		unregisterExternalProviderResolver();
 		await step("mcpManager.shutdown", () => mcpManager.shutdown());
@@ -2610,8 +2614,8 @@ const safeShutdown = () => {
 // directly and deliver NO signal, so none of these handlers run. A Windows-native
 // SetConsoleCtrlHandler (via bun:ffi JSCallback) could catch console-close more reliably, but
 // it cannot catch TerminateProcess either, adds FFI-callback risk at a fragile exit point, and
-// the codebase has no JSCallback precedent — so we intentionally do not use it. The startup
-// fallback (quick_check + conditional FTS rebuild) is what protects the unclean cases.
+// the codebase has no JSCallback precedent — so we intentionally do not use it. An unclean exit
+// costs nothing at the next start: SQLite replays its WAL, and startup scans no table for damage.
 shutdownState.onSignal = safeShutdown;
 if (hotOnce("narrafork.mainShutdown.signals")) {
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {

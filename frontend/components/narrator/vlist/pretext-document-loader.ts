@@ -1,6 +1,7 @@
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import type { PretextDocumentPageResult, TreeMessage } from "@frontend/lib/api/types";
 import { narratorLoadingMetrics } from "@frontend/lib/narrator-loading-metrics";
+import { OLDER_HISTORY_MAX_REFS, type OlderHistoryTarget } from "@shared/history-display";
 import type { NarratorRoundsPage } from "@shared/narrator-rounds";
 import { endOfNestedRows, isNestedRow } from "../message/nested-rows";
 import { peekCachedPretextDocument } from "./pretext-document-cache";
@@ -17,6 +18,7 @@ export type PretextDocumentFetchPage = (
 	opts: {
 		afterSeq?: number;
 		beforeSeq?: number;
+		olderTarget?: OlderHistoryTarget;
 		aroundSeq?: number;
 		limit: number;
 		messageVersion?: number;
@@ -808,8 +810,9 @@ export async function loadPretextDocumentOlder(
 	narratorId: string,
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions = {},
+	olderTarget?: OlderHistoryTarget,
 ): Promise<PretextDocumentInput> {
-	return loadAdjacentPage(narratorId, previous, options, "older");
+	return loadAdjacentPage(narratorId, previous, options, "older", olderTarget);
 }
 
 async function loadAdjacentPage(
@@ -817,6 +820,7 @@ async function loadAdjacentPage(
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions,
 	direction: "older" | "newer",
+	olderTarget?: OlderHistoryTarget,
 ): Promise<PretextDocumentInput> {
 	if (options.signal?.aborted) throw abortTailError();
 	const older = direction === "older";
@@ -826,11 +830,16 @@ async function loadAdjacentPage(
 		: (previous.newestLoadedSeq ?? newestSeqOf(previous.messages));
 	if (cursor == null || !Number.isSafeInteger(cursor) || cursor < 0)
 		throw new Error("pretext document is missing a valid page cursor");
-	const pageSize = resolvePageSize(options.pageSize);
 	const maxMessages = resolveMaxMessages(options.maxMessages);
+	// Only negotiated reads accept a larger contiguous page. An older server
+	// simply clamps the requested limit to 100 and ignores the optional hint.
+	const pageSize = olderTarget
+		? Math.min(OLDER_HISTORY_MAX_REFS, Math.max(1, maxMessages - previous.messages.length))
+		: resolvePageSize(options.pageSize);
 	const fetchPage = resolveFetchPage(options.fetchPage);
 	const page = await fetchPage(narratorId, {
 		...(older ? { beforeSeq: cursor } : { afterSeq: cursor }),
+		...(olderTarget && { olderTarget }),
 		limit: pageSize,
 		signal: options.signal,
 		maxResponseBytes: MAX_PAGE_BYTES,

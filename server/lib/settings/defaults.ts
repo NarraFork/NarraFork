@@ -576,6 +576,14 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 	},
 
 	// ── agent ───────────────────────────────────────────────────────────
+	"agent.modelRoutingGrants": {
+		desc: "管理员本人通过设置页单独授予 ModelRouting 的写权限，默认关闭。不能通过通用设置或 Agent 修改。",
+		type: "array",
+	},
+	"agent.modelRouting": {
+		desc: "自动选源的默认规则与模型例外。未配置时依次考虑沿用来源、订阅和参考价。请使用 ModelRouting 管理。",
+		type: "object",
+	},
 	"agent.defaultModel": {
 		desc: '新建叙述者的默认模型。格式为 "provider:modelId"，如 "anthropic:claude-sonnet-4.6"。留空表示未配置：此时任何依赖默认模型的操作都会直接报错，而不会回退到某个硬编码模型（回退会让报错指向用户从未选择过的 provider）。',
 		type: "string",
@@ -705,7 +713,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "boolean",
 	},
 	"agent.permissionRuleAutoApprove": {
-		desc: "仅人类管理员可开启。全部允许模式的单条叙述者权限规则申请仍须绑定当前工具执行并完成严格危险反思；不受普通反思关闭或宽松档影响。应用授权防护，并非操作系统沙箱。默认关闭。",
+		desc: "仅人类管理员可开启。全部允许模式下，危险反思开启（任一档位）时，单条叙述者权限规则申请默认由专门的严格反思审批，不等人；本开关让危险反思关闭的会话也这样处理，否则须人工批准。申请始终绑定当前工具执行。应用授权防护，并非操作系统沙箱。默认关闭。",
 		type: "boolean",
 	},
 	"agent.questionReflectionTimeoutMs": {

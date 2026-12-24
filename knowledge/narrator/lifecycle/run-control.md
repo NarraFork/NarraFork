@@ -44,13 +44,14 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: bba00925603caedbd3d5269a020cb7112131ac69
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 运行与停止
 
 创建、状态写入在 `narrator-service`，运行一轮在 `narrator-session`，单次 agent loop 的事件消费在 `narrator-executor` 与 `narrator-event-handler`；叙述者间控制在 `narrator-control`，归档在 `narrator-archive`。
 
 ## 关键规则
+- `narrator-session-state.ts` 区分活动会话的预选决策 `_autoRoute` 和最近一次真实请求的提供商 `_lastRequestProvider`；`resetActiveUpstreamSession` 清掉[来源观测](../../agent/model-catalog/catalog.md)，递增活动会话的请求代际，使旧回调不能恢复已清除的来源。
 - `POST /api/narrators`：侧栏继承项目设备提交 `deviceProjectId`；若同时给出 `contextProjectId`，两者必须一致。路由对有效项目校验写权限、解析设备并把项目存为会话上下文，供运行时解析同一设备；只有显式 `contextProjectId` 选择项目页可见性默认值，单传设备项目不自动公开会话（`tests/server/routes/narrator-create-device.test.ts`）。
 - 创建：`narratorService.create` 先 `prepareNarratorCreation` 组装行（校验 handle、项目、工作区、traits，`kind` 为 knowledge/setup/bot 时预装对应工具/提示词），再由 `createPreparedNarratorInTransaction` 在同一事务里同步断言并插入，提交后 `publishNarratorCreated` 做事件副作用（`narrator-service.ts`）。
 - 运行入口 `narrator-session.ts:acceptUserMessage`：先在 `withNarratorStartAdmission`（按叙述者串行）内把输入写进缓冲邮箱 `enqueueBufferedMessage`（满则 `ValidationError("Message queue is full")`）；空闲则 `claimInboxHead` 认领并 `feedMessageUnlocked` 立即起跑，忙则按 `queueMode`（turn / tool / interrupt）排队、软停或紧急插入。

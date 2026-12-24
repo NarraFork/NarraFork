@@ -283,23 +283,100 @@ test("an async question's form follows the transcript; its summary's Details mod
 	expect(modal.textareas.length).toBe(1);
 	expect(modal.textareas[0]?.line).toBeCloseTo(18.6, 5);
 	expect(modal.textareas[0]?.minHeight).toBe(30);
-	expect(modal.textareas[0]?.painted).toBe(30);
+	// The background above it ends on a fractional pixel, so the painted box is 30px within rounding.
+	expect(modal.textareas[0]?.painted).toBeCloseTo(30, 3);
 	expect(errors).toEqual([]);
 }, 60_000);
 
-test("L1: a long blocking question scrolls to a working submit without moving the next row", async () => {
+test("phone: show the free answer in place, keep long details readable and reject another ledger", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.freeAnswerReceipt(),
+	);
+	expect(result).toEqual({ short: "好了", reads: 3, shift: 0 });
+	expect(errors).toEqual([]);
+}, 20_000);
+test("projected async questions stay readable through lookup, waiting, loss of authority and remote answers", async () => {
+	if (!page) throw new Error("no page");
+	for (const [width, lang, scale, count, line, spacing] of [
+		[328, "zh-CN", 100, 1],
+		[328, "en", 180, 3],
+		[720, "en", 100, 3],
+		[720, "zh-CN", 180, 1],
+		[288, "en", 180, 3, 185, 25],
+		[288, "en", 180, 1, 185, 25],
+		[328, "zh-CN", 70, 3, 60, -5],
+		[328, "en", 70, 1, 60, -5],
+	] as const) {
+		const readings = await page.evaluate(
+			(...args) =>
+				(window as unknown as FixtureWindow).fixture.projectedQuestion(
+					...(args as Parameters<typeof Fixture.projectedQuestion>),
+				),
+			width,
+			lang,
+			scale,
+			count,
+			line ?? 100,
+			spacing ?? 0,
+		);
+		expect(readings.map((r) => r.mode)).toEqual([
+			"fallback",
+			"loading",
+			"wrongIdentity",
+			"changed",
+			"open",
+			"awaited",
+			"revoked",
+			"detailClosed",
+			"readOnly",
+			"answered",
+		]);
+		for (const state of readings) {
+			const editable = state.mode === "open" || state.mode === "awaited";
+			expect(state).toMatchObject({
+				height: readings[0].height,
+				predicted: readings[0].height,
+				next: readings[0].next,
+				overflow: 0,
+				overflowX: 0,
+				gap: 0,
+				inputs: editable ? count + Math.min(2, count) * 2 : 0,
+				prompts: true,
+				options: Math.min(2, count),
+				context: true,
+				hasWaiting: state.mode === "awaited",
+				clipped: [],
+			});
+		}
+	}
+	expect(errors).toEqual([]);
+}, 30_000);
+test("L1: a long blocking question uses the transcript scroll and keeps submit reachable", async () => {
 	if (!page) throw new Error("no page");
 	const result = await page.evaluate(() =>
 		(window as unknown as FixtureWindow).fixture.submitLongQuestion(),
 	);
 	expect(result.height).toBe(result.predicted);
-	expect(result.scrolled).toBe(true);
+	expect(result.height).toBeGreaterThan(420);
+	expect(result.scrolled).toBe(false);
+	expect(result.overflow).toBe(0);
+	expect(result.gap).toBeLessThanOrEqual(1);
+	expect(result.receiptGap).toBeLessThanOrEqual(1);
 	expect(result.visible).toBe(true);
 	expect(result.submission).toBe("req-ask:SQLite");
 	expect(result.after).toBe(result.before);
 	expect(errors).toEqual([]);
 }, 60_000);
 
+test("an edited copy answers on the original ledger and compacts only its visible row", async () => {
+	if (!page) throw new Error("no page");
+	const result = await page.evaluate(() =>
+		(window as unknown as FixtureWindow).fixture.exactQuestions("copy"),
+	);
+	expect(result).toMatchObject({ copy: true, answers: ["choice"] });
+	expect(errors).toEqual([]);
+}, 25_000);
 for (const via of ["row", "bar"] as const)
 	test(`L1 exact list: late detail, history, ${via} submission and confirmed receipt`, async () => {
 		if (!page) throw new Error("no page");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+	commandSchema,
 	createProjectSchema,
 	createScheduledTaskSchema,
 	localeSchema,
@@ -40,6 +41,28 @@ describe("createProjectSchema", () => {
 			gitPath: "/tmp/my-project",
 		});
 		expect(result.success).toBe(false);
+	});
+});
+
+describe("slash command model overrides", () => {
+	const save = (model: string) =>
+		commandSchema.safeParse({
+			name: "review",
+			prompt: "p",
+			modelOverride: { model, mode: "temporary" },
+		});
+
+	it("a retired choice is kept as it was, so it cannot block saving the other commands", () => {
+		for (const model of ["__unavailable__:mixed", "__agg__:old", "__agg__:old:pa:m"])
+			expect(save(model).data?.modelOverride?.model).toBe(model);
+	});
+
+	it("still refuses what was never a model selection", () => {
+		for (const model of ["", ":model", "pa:", "a\nb"]) expect(save(model).success).toBe(false);
+	});
+
+	it("accepts a migrated pin with a long upstream channel", () => {
+		expect(save(`pa:${"m".repeat(300)}`).success).toBe(true);
 	});
 });
 

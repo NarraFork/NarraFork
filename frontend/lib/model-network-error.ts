@@ -1,3 +1,5 @@
+import { parseModelSelection } from "@shared/model-selection";
+
 const NETWORK_ERROR_CODE_PATTERN =
 	/\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETDOWN|ENETUNREACH|UND_ERR_[A-Z_]+|CONNECTIONRESET|CONNECTIONREFUSED|CONNECTIONABORTED)\b/i;
 
@@ -18,12 +20,13 @@ export function isModelNetworkError(message: string | null | undefined): boolean
 	);
 }
 
-/** Prefer the concrete member used by the failed turn; otherwise keep the original model reference. */
+/** Test the source of the failed turn. A new route could probe a different connection. */
 export function resolveModelTestTarget(
 	selectedModel: string | null | undefined,
 	runtimeModel?: { provider?: unknown; model?: unknown } | null,
 ): string {
 	const provider = typeof runtimeModel?.provider === "string" ? runtimeModel.provider.trim() : "";
 	const model = typeof runtimeModel?.model === "string" ? runtimeModel.model.trim() : "";
-	return provider && model ? `${provider}:${model}` : (selectedModel?.trim() ?? "");
+	const target = provider && model ? `${provider}:${model}` : (selectedModel?.trim() ?? "");
+	return parseModelSelection(target)?.kind === "pin" ? target : "";
 }

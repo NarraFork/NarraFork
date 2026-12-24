@@ -12,6 +12,7 @@ import type {
 	PendingPermission,
 	PermissionCallbacks,
 } from "../narrator-panel-types";
+import { QUESTION_CONTEXT_LINES } from "./measure/measure-permission";
 import {
 	type MeasuredToolCall,
 	measureToolCall,
@@ -70,6 +71,7 @@ function card(toolName: string, lod: 1 | 2 | 5, folded = false) {
 	};
 	const measured = measureToolCall(data, 360, lod, {
 		preferOpen: true,
+		asyncQuestion: toolName === "AskUserQuestion",
 		isRecent: false,
 		...(folded ? { opened: false } : {}),
 	});
@@ -168,7 +170,7 @@ describe("a query result is not a second layout pass", () => {
 		}
 	});
 
-	it("sizes a short question from content and caps long forms without a DOM measurement", () => {
+	it("fits the projected async form without capping long questions or measuring the DOM", () => {
 		const frame = (description: string) =>
 			measureToolCall(
 				{
@@ -193,13 +195,123 @@ describe("a query result is not a second layout pass", () => {
 				},
 				360,
 				1,
+				{ asyncQuestion: true },
 			).questionFrameHeight;
 		expect(frame("Which path?")).toBeLessThan(
 			frame("Please select the most useful folder for this project. ".repeat(10))!,
 		);
-		expect(frame("Long context. ".repeat(1000))).toBe(420);
+		expect(frame("Long context. ".repeat(1000))).toBeGreaterThan(420);
+		expect(frame("Over budget. ".repeat(3000))).toBe(420);
 	});
 
+	it("makes room for a few lines of background, and holds no form's space for a settled question", () => {
+		const frame = (context?: string, status: ToolCallData["status"] = "success", answer?: string) =>
+			measureToolCall(
+				{
+					toolName: "AskUserQuestion",
+					category: "ask",
+					summary: "Path?",
+					status,
+					detail: {
+						kind: "sections",
+						sections: [
+							{
+								key: "output.results",
+								body: {
+									kind: "ask",
+									questions: [{ header: "Path?", options: [{ header: "A" }], answer }],
+									context,
+								},
+							},
+						],
+					},
+				},
+				360,
+				1,
+				{ asyncQuestion: true },
+			).questionFrameHeight;
+		const lines = (count: number) => Array.from({ length: count }, (_, i) => `${i}`).join("\n");
+		const plain = frame() ?? 0;
+		expect(plain).toBeGreaterThan(0);
+		// No placeholder for missing context: the first line has its own height and gap.
+		expect(frame(lines(1))).toBeGreaterThan(plain);
+		expect(frame(lines(4))! - frame(lines(1))!).toBe(
+			frame(lines(QUESTION_CONTEXT_LINES))! - frame(lines(3))!,
+		);
+		expect(frame(lines(4))).toBeGreaterThan(plain + 40);
+		// A longer background scrolls inside its own box, so the submit button stays in view.
+		expect(frame(lines(40))).toBe(frame(lines(QUESTION_CONTEXT_LINES)));
+		expect(frame(undefined, "success", "A")).toBeUndefined();
+		for (const status of ["fail", "cancelled"] as const)
+			expect(frame(lines(4), status)).toBeUndefined();
+	});
+
+	it("shows the full title once and keeps useful summaries when folded or unrelated", () => {
+		const title = questions[0].header;
+		const render = (summary: string, opened: boolean) => {
+			const measured = measureToolCall(
+				{
+					toolName: "AskUserQuestion",
+					category: "ask",
+					summary,
+					status: "success",
+					detail: {
+						kind: "sections",
+						sections: [{ key: "output.results", body: { kind: "ask", questions } }],
+					},
+				},
+				360,
+				1,
+				{ asyncQuestion: true, opened },
+			);
+			return paint(<RenderToolCall measured={measured} />);
+		};
+		const open = render(title, true);
+		expect(open.querySelector("[data-nf-card-header]")?.textContent).not.toContain(title);
+		expect(open.querySelector("[data-nf-question-frame]")?.textContent).toContain(title);
+		expect(render(title, false).querySelector("[data-nf-card-header]")?.textContent).toContain(
+			title,
+		);
+		expect(render("Workspace", true).querySelector("[data-nf-card-header]")?.textContent).toContain(
+			"Workspace",
+		);
+	});
+	it("paints a historical receipt before lookup and never mounts a stale full form in one line", () => {
+		const row = card("AskUserQuestion", 1);
+		const data = row.item.spec.data as ToolCallData;
+		const opts = { asyncQuestion: true, questionReceipt: "answered" as const };
+		const measured = measureToolCall(
+			{
+				...data,
+				detail: {
+					kind: "sections",
+					sections: [{ key: "output.results", body: { kind: "ask", questions } }],
+				},
+			},
+			360,
+			1,
+			opts,
+		);
+		const item = { ...row.item, measured, spec: { ...row.item.spec, opts } };
+		const initial = questionFrame(paint(<Card item={item} measured={measured} />), measured);
+		expect(initial.textContent).toContain("answered");
+		expect(initial.textContent).not.toContain("Path?");
+		expect(initial.parentElement?.querySelector("[data-nf-card-header]")?.textContent).toContain(
+			"Path?",
+		);
+		for (const inbox of [
+			slot,
+			{ ...slot, question: { ...slot.question, status: "answered" as const } },
+		]) {
+			const frame = questionFrame(
+				paint(<Card item={item} measured={measured} inbox={inbox} />),
+				measured,
+			);
+			expect(frame.querySelector("button")).not.toBeNull();
+			expect(frame.querySelector("input,textarea,[data-question-detail]")).toBeNull();
+			expect(frame.textContent).not.toContain("context from inbox");
+		}
+	});
 	it("withholds the form from provider-id namesakes, cleared history and unrelated tools", () => {
 		const row = card("AskUserQuestion", 1);
 		const fields = row.item.spec.data as Record<string, unknown>;

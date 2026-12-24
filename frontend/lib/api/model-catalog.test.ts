@@ -27,6 +27,20 @@ afterEach(() => {
 });
 
 describe("model catalog wire contract", () => {
+	test("loads one directory and writes a versioned change with the full upstream id", async () => {
+		await modelCatalogApi.autoModels();
+		const change = {
+			action: "move",
+			source: "nug2:kiro:claude-opus-5.5",
+			targetId: "opus",
+			revision: "v2",
+		} as const;
+		await modelCatalogApi.changeLibrary(change);
+		expect(calls).toEqual([
+			{ url: "/api/model-catalog/auto", method: "GET" },
+			{ url: "/api/model-catalog/library", method: "PUT", body: change },
+		]);
+	});
 	test("reads use the mounted API root and keep opaque model values intact", async () => {
 		await modelCatalogApi.status();
 		await modelCatalogApi.card("my-provider:channel:model:opaque");
@@ -57,18 +71,15 @@ describe("model catalog wire contract", () => {
 		expect(options.searchParams.get("sourceModelId")).toBe("model:1");
 		expect(options.searchParams.get("scope")).toBe("concrete");
 	});
-	test("aggregation member options carry only the group identifier and bounded cursor", async () => {
-		await modelCatalogApi.options({
-			aggregationId: "group-123",
-			cursor: "members-next",
-			scope: "concrete",
-			limit: 40,
-		});
+	test("option requests never forward retired expansion parameters", async () => {
+		const input = { aggregationId: "old", sourceModelId: "model-id", cursor: "sources-next" };
+		await modelCatalogApi.options(input);
 		const options = new URL(calls[0].url, "http://test");
 		expect(options.pathname).toBe("/api/model-catalog/options");
-		expect(options.searchParams.get("aggregationId")).toBe("group-123");
-		expect(options.searchParams.get("cursor")).toBe("members-next");
-		expect(options.searchParams.has("sourceModelId")).toBe(false);
+		expect(Object.fromEntries(options.searchParams)).toEqual({
+			sourceModelId: "model-id",
+			cursor: "sources-next",
+		});
 	});
 	test("runtime and option responses enforce their independent byte budgets", async () => {
 		globalThis.fetch = (async () =>

@@ -277,38 +277,48 @@ describe("read from the start during streaming", () => {
 });
 
 describe("loaded-history scroll-to-top action", () => {
-	it("keeps a suspended queued scroll frame and older-history admission inert", async () => {
-		const harness = await loadedTopHarness();
-		const before = harness.readState();
-		const originalTop = harness.bindings.scrollTopRef.current;
-		harness.bindings.suspendedRef.current = true;
-		harness.readerScrollTo(0);
-		expect(harness.bindings.scrollTopRef.current).toBe(originalTop);
-		expect(harness.readState()).toEqual(before);
-		expect(harness.events).toEqual([]);
-		let olderLoads = 0;
-		const maybeAutoLoadOlder = shellScrollCallback<(top: number, atBottom: boolean) => void>(
-			harness.source,
-			"maybeAutoLoadOlder",
-			{
-				suspendedRef: harness.bindings.suspendedRef,
-				olderHistoryIntentAtRef: harness.olderHistoryIntentAtRef,
-				autoLoadEnabledRef: { current: true },
-				hasPrevRef: { current: true },
-				loadingOlderRef: { current: false },
-				loadOlderRef: { current: () => olderLoads++ },
-				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
-				Date: { now: () => 10_001 },
-			},
-		);
-		maybeAutoLoadOlder(0, false);
-		expect(olderLoads).toBe(0);
-		expect(harness.olderHistoryIntentAtRef.current).toBe(10_000);
-		harness.bindings.suspendedRef.current = false;
-		maybeAutoLoadOlder(0, false);
-		expect(olderLoads).toBe(1);
-	});
+	it.each([
+		{ nativeHistory: true, triggerPx: 1500 },
+		{ nativeHistory: false, triggerPx: 400 },
+	])(
+		"respects suspension and the $triggerPx px older page threshold (native: $nativeHistory)",
+		async ({ nativeHistory, triggerPx }) => {
+			const harness = await loadedTopHarness();
+			const before = harness.readState();
+			const originalTop = harness.bindings.scrollTopRef.current;
+			harness.bindings.suspendedRef.current = true;
+			harness.readerScrollTo(0);
+			expect(harness.bindings.scrollTopRef.current).toBe(originalTop);
+			expect(harness.readState()).toEqual(before);
+			expect(harness.events).toEqual([]);
+			let olderLoads = 0;
+			const maybeAutoLoadOlder = shellScrollCallback<(top: number, atBottom: boolean) => void>(
+				harness.source,
+				"maybeAutoLoadOlder",
+				{
+					suspendedRef: harness.bindings.suspendedRef,
+					olderHistoryIntentAtRef: harness.olderHistoryIntentAtRef,
+					autoLoadEnabledRef: { current: true },
+					hasPrevRef: { current: true },
+					loadingOlderRef: { current: false },
+					loadOlderRef: { current: () => olderLoads++ },
+					resolveOlderHistoryAutoLoad,
+					viewportHeightRef: { current: 600 },
+					nativeHistory,
+					PAGE_EDGE_TRIGGER_PX: 400,
+					Date: { now: () => 10_001 },
+				},
+			);
+			maybeAutoLoadOlder(0, false);
+			expect(olderLoads).toBe(0);
+			expect(harness.olderHistoryIntentAtRef.current).toBe(10_000);
+			harness.bindings.suspendedRef.current = false;
+			maybeAutoLoadOlder(triggerPx + 1, false);
+			expect(olderLoads).toBe(0);
+			maybeAutoLoadOlder(triggerPx, false);
+			expect(olderLoads).toBe(1);
+		},
+	);
 
 	it("keeps first-screen fill paused until the surface resumes", async () => {
 		const harness = await loadedTopHarness(1);
@@ -377,7 +387,8 @@ describe("loaded-history scroll-to-top action", () => {
 				loadingOlderRef: { current: false },
 				loadOlderRef: { current: () => olderLoads++ },
 				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
+				viewportHeightRef: { current: 600 },
+				nativeHistory: true,
 				Date: { now: () => 10_001 },
 			},
 		);

@@ -200,6 +200,19 @@ describe("CI GitHub baseline selection", () => {
 				result.filter((base) => base.platform === target.platform).map((base) => base.version),
 			).toEqual(["0.9.21", "0.9.20"]);
 	});
+	test("an explicitly stable patch selects the last stable and the nearest beta", async () => {
+		const f = fixture();
+		f.release("1.9.0");
+		f.release("1.9.1");
+		const target = plan("1.9.2");
+		target.channel = "stable";
+		target.changelog.channel = "stable";
+		const result = await selectGitHubBaselines(target, { run: f.run });
+		for (const { platform } of CI_RELEASE_TARGETS)
+			expect(
+				result.filter((base) => base.platform === platform).map((base) => base.version),
+			).toEqual(["1.9.1", "1.9.0"]);
+	});
 	test("beta takes one baseline and a stable nearest is deduplicated", async () => {
 		const f = fixture();
 		f.release("1.9.0");

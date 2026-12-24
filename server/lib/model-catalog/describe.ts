@@ -27,10 +27,12 @@ import {
 import {
 	catalogModelName,
 	getEffectiveModelProfile,
+	getModelEditorRevision,
 	getModelOverride,
 	getModelOverridesRevision,
 	getPresetModelProfile,
 	queryForModel,
+	withModelMetadataSnapshot,
 } from "./index";
 
 export const MAX_DESCRIBED_MODELS = 1000;
@@ -149,6 +151,12 @@ export function describeModel(model: string, editor = false): ModelDescription {
 	const modelOverride =
 		card.modelId && strong ? getModelOverride("model", card.modelId) : undefined;
 	const connectionOverride = getModelOverride("connection", value);
+	const name = card.modelId && catalogModelName(card.modelId);
+	const generic =
+		card.modelId && strong && (editor || !modelOverride?.contextWindow)
+			? getPresetModelProfile(card.modelId)
+			: undefined;
+	const modelContextWindow = modelOverride?.contextWindow ?? generic?.contextWindow;
 	const defaults: Pick<ModelDescription, "automatic" | "modelAutomatic" | "limits" | "protocols"> =
 		{};
 	if (editor) {
@@ -158,8 +166,7 @@ export function describeModel(model: string, editor = false): ModelDescription {
 			contextWindow: resolveModelContextWindow(bare, provider ?? "", { automatic: true })
 				.contextWindow,
 		};
-		if (card.modelId && strong)
-			defaults.modelAutomatic = baseline(getPresetModelProfile(card.modelId));
+		if (generic) defaults.modelAutomatic = baseline(generic);
 		const { maxInputTokens, totalContextTokens, maxOutputTokens } = automatic.card.view.limits;
 		const limits = [maxInputTokens, totalContextTokens].filter(
 			(n): n is number => typeof n === "number",
@@ -172,11 +179,11 @@ export function describeModel(model: string, editor = false): ModelDescription {
 	}
 	return {
 		model: value,
+		...(typeof modelContextWindow === "number" && { modelContextWindow }),
+		...(editor && { overrideRevision: getModelEditorRevision() }),
 		...defaults,
 		...(card.modelId ? { catalogModelId: card.modelId } : {}),
-		...(card.modelId && catalogModelName(card.modelId)
-			? { catalogName: catalogModelName(card.modelId) }
-			: {}),
+		...(name && { catalogName: name }),
 		matchedVia: card.matchedVia,
 		modelWideEditable: !!card.modelId && strong,
 		effective,
@@ -192,10 +199,12 @@ export async function describeModels(models: string[]): Promise<ModelDescription
 		0,
 		MAX_DESCRIBED_MODELS,
 	);
-	const described: ModelDescription[] = [];
-	for (let index = 0; index < unique.length; index += CHUNK) {
-		if (index) await yieldToEventLoop();
-		for (const model of unique.slice(index, index + CHUNK)) described.push(describeModel(model));
-	}
-	return { revision: getModelOverridesRevision(), models: described };
+	return withModelMetadataSnapshot(async () => {
+		const described: ModelDescription[] = [];
+		for (let index = 0; index < unique.length; index += CHUNK) {
+			if (index) await yieldToEventLoop();
+			for (const model of unique.slice(index, index + CHUNK)) described.push(describeModel(model));
+		}
+		return { revision: getModelOverridesRevision(), models: described };
+	});
 }

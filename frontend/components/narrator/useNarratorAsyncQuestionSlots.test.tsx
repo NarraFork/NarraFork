@@ -272,6 +272,34 @@ describe("useNarratorAsyncQuestionSlots", () => {
 		expect(state.slots.get("a")?.question.status).toBe("answered");
 		expect(state.slots.get("foreign")?.question.status).toBe("withdrawn");
 	});
+	test("a row copied by an edit hosts the question that still names its original, and follows it", async () => {
+		const copied = { visibleToolCallId: "copy", canAct: true };
+		get.mockResolvedValueOnce({
+			items: [{ ...question("original"), ...copied }],
+			openCount: 1,
+			nextCursor: null,
+		});
+		await render(["copy"]);
+		expect([...state.slots.keys()]).toEqual(["copy"]);
+		expect(state.slots.get("copy")).toMatchObject({
+			question: { toolCallId: "original" },
+			readOnly: false,
+		});
+		get.mockResolvedValueOnce({
+			items: [{ ...question("original", { status: "answered" }), ...copied }],
+			openCount: 0,
+			nextCursor: null,
+		});
+		// The push knows only the original row.
+		await act(async () => {
+			await invalidateAsyncQuestionQueries(client, narratorId, {
+				id: "q-original",
+				toolCallId: "original",
+			});
+		});
+		await settle();
+		expect(state.slots.get("copy")?.question.status).toBe("answered");
+	});
 	test("drops stale actions after error or identity change, and allows explicit retry", async () => {
 		await render(["a"]);
 		get.mockRejectedValueOnce(new Error("permission lost"));

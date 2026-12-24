@@ -68,6 +68,7 @@
  * reasoning / measure-system-simple templates.
  */
 
+import { ACTIVITY_VISIBLE_SUFFIX } from "@shared/history-display";
 import {
 	BARE_ROW_CHEVRON,
 	BARE_ROW_CONTENT,
@@ -241,7 +242,7 @@ export const TRACE_BODY_BORDER_LEFT = 2;
 /** Generic default (reasoning-style). */
 export const TRACE_DEFAULT_MAX_VISIBLE = 5;
 /** ActivityTrace rows visible before the fold. */
-export const ACTIVITY_MAX_VISIBLE = 10;
+export const ACTIVITY_MAX_VISIBLE = ACTIVITY_VISIBLE_SUFFIX;
 /** ReasoningStepsTrace step titles visible before the fold. */
 export const REASONING_STEPS_MAX_VISIBLE = 5;
 

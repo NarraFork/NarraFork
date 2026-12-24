@@ -805,6 +805,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"fts5",
 		"errorCode",
 	],
+	// Extract only the dispatch snapshot; PostgreSQL validates and projects the same JSON key.
+	"server/services/model-routing-history.ts": ["json1"],
 	"server/services/narrator-timeline.ts": ["json1"],
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
@@ -817,6 +819,18 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// One-time sharded rowid walk that stores old execution targets in the compact form
 	// (SQLite-only; PostgreSQL rows keep their full values).
 	"server/services/execution-plan-compaction.ts": ["driver", "handle", "rowid"],
+	// The block index rewrite: FTS5 `deletemerge`/`merge` commands and their total_changes() check,
+	// on the rewrite worker's own connection.
+	"server/services/block-index-rewrite-core.ts": [
+		"driver",
+		"fts5",
+		"sessionFn",
+		"rowid",
+		"errorCode",
+	],
+	"server/services/block-index-rewrite-worker.ts": ["driver", "connectionModule", "pragma"],
+	// Starts the rewrite worker on the database file; reads its progress on the main connection.
+	"server/services/block-index-rewrite.ts": ["handle", "connectionModule"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],

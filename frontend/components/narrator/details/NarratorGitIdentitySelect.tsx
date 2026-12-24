@@ -12,16 +12,15 @@ export function NarratorGitIdentitySelect({ narratorId }: { narratorId: string }
 	const setPick = useSetNarratorGitIdentity(narratorId);
 	const identities = data?.identities ?? [];
 	const defaultIdentity = identities.find((identity) => identity.isDefault);
-	// 会话自己没有 pick 时跟的是文件夹（若设过），不是全局默认。
-	const folderIdentity = data?.folderSelectedId
-		? identities.find((identity) => identity.id === data.folderSelectedId)
-		: undefined;
-	const followDefaultLabel =
-		followIdentityKind(folderIdentity, defaultIdentity) === "folder"
-			? t("details.gitIdentityFollowFolder", { name: folderIdentity?.name })
-			: defaultIdentity
-				? t("details.gitIdentityFollowDefault", { name: defaultIdentity.name })
-				: t("details.gitIdentityFollowDefaultPlain");
+	// 会话自己没有 pick 时跟的是文件夹，子代理再跟父会话（若设过），最后才是全局默认。
+	const folderIdentity = identities.find((identity) => identity.id === data?.folderSelectedId);
+	const parentIdentity = identities.find((identity) => identity.id === data?.parentSelectedId);
+	const followDefaultLabel = {
+		folder: t("details.gitIdentityFollowFolder", { name: folderIdentity?.name }),
+		parent: t("details.gitIdentityFollowParent", { name: parentIdentity?.name }),
+		default: t("details.gitIdentityFollowDefault", { name: defaultIdentity?.name }),
+		none: t("details.gitIdentityFollowDefaultPlain"),
+	}[followIdentityKind(folderIdentity, defaultIdentity, parentIdentity)];
 
 	return (
 		<Stack gap={4}>

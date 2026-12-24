@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 36d82b79607ec98191886394fbf345ed7835b99a
+verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -60,6 +60,7 @@ keywords:
 ## 本节点直接覆盖的部分
 - `narrator-panel-types.ts`：面板对外属性与快照类型；`interaction/reflection-types.ts`：每叙述者设置的三态（跟随默认 `inherit` / 开 / 关）归一化，未知的存储值回落为“跟随默认”而不是当成显式覆盖；`narrator-panel-visibility.tsx`：嵌套的面板可见性上下文（父级与自身都可见才算可见）。
 - 上下文菜单里阈值设置之后的「主模型压缩」开关复用 `ReflectionSwitchMenuControl`：读 `compactUsePrimaryModelOverride` 与实例 `agent.compactUsePrimaryModel` 求有效值，改动经 `reflectionOverridesMutation`（`PATCH /:id/reflection-overrides`），「设为默认」先写实例设置再把会话置回 `inherit`。`onReflectionOverridesChanged` 只合并帧里有值的字段，缺省字段不会把缓存里的覆盖清成 undefined。
+- `useNarratorPanelWS.ts` 的 `settleQuestion` 与 `handlePermissionDecision` 分别处理同步问卷和普通工具/计划审批。均等 HTTP 成功回执，且登录代次和权限生命周期未变才主动移除本地待批项。审批遇到网络错误、404 或 409 时触发面板对账，不把 WS 入队视为成功。
 - `useNarratorPanelWS.ts:handlePlanReflect`：「计划反思」按钮的回调（`PermissionCallbacks.onPlanReflect`，类型在 `narrator-panel-types.ts`）。调 `api.reflectPlan`，先隐藏按钮、不乐观移除权限；409 时触发面板对账，其他错误恢复按钮并提示 `planReflectFailed`。
 - `useNarratorPanelWS.ts`：在线 `waiting` 不建 panel-state timer；仅页面可见、WS 离线、状态仍为 `waiting` 且没有待处理权限时，每 5 秒安全对账，不额外立即读一次。初始/连接边界和 `onControlPlaneRecovery` 各有对账入口，恢复时提升权限与缓冲代际；状态完整小补丁直接更新详情缓存，旧稀疏帧与子代理状态只在生命周期边界补读（见[数据获取与实时同步](../data-flow.md)）。
 - 面板快照共享以挂载级 `readScope` 隔离：PanelWS 按 token/userId/narratorId 创建并显式交给 Composer；API 用 WeakMap 存仅在途池，键包含 token、叙述者、权限与 buffer 双游标，不复用别的面板订阅前的读、不缓存已完成权限。已在线挂载算 `initial`，真实连接边缘/前台恢复才 `fresh` 并提升权限/buffer 代际；监听原始连接回调，不靠 React 合并后的 boolean 判断重连。身份未就绪不匿名预读，token 变化中止并丢弃旧结果（`lib/api/narrators.ts`、`lib/narrator-panel-state.ts`）。

@@ -37,13 +37,14 @@ export function isPreferOpenTool(
 		if (action === "request" || action === "render" || action === "show" || action === undefined)
 			return true;
 		if (action !== "kit_build") return false;
-		const metadata = objectValue(objectValue(tool.outputJson)._metadata ?? tool._metadata);
-		const kitRequest = objectValue(objectValue(metadata.genUiKit).request);
-		return !isTerminal(tool.status) || kitRequest.state === "pending";
+		// The receipt says "pending" for ever; the session bar shows a build that still is.
+		return !isTerminal(tool.status);
 	}
 	if (policy?.compactAuxiliaryContent) {
 		const input = objectValue(tool.inputJson);
 		if (tool.toolName === "AskUserQuestion") {
+			const mark = resolveToolRowStatusMark(tool.status);
+			if (mark === "failed" || mark === "cancelled" || tool.status === "interrupted") return false;
 			// Only the persisted call can determine a historical card's fold and grouping.
 			// The inbox can arrive pages later; its live status changes the slot, not the
 			// layout. Async success is only an acknowledgement, not proof of an answer.

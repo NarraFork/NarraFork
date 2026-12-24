@@ -4,8 +4,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { aclGrants, narrators, users } from "../../db/schema";
 import type { ChatParams } from "../../lib/agent/provider";
-import { settings } from "../../lib/settings";
-import { AGG_MODEL_PREFIX, resolveAggregation } from "../../lib/settings/provider";
+import { resolveEffectiveModel, settings } from "../../lib/settings";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
@@ -732,6 +731,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 	const callerUser = `brief-caller-user-${suffix}`;
 	const otherUser = `brief-other-user-${suffix}`;
 	const callerId = `brief-caller-${suffix}`;
+	const callerModel = "claude-sonnet-4-6";
 	const ownedTargetId = `brief-owned-${suffix}`;
 	const inheritingSubagentId = `brief-inherit-${suffix}`;
 	const foreignTargetId = `brief-foreign-${suffix}`;
@@ -752,7 +752,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 			{
 				id: callerId,
 				title: "Caller",
-				model: "claude-sonnet-4-6",
+				model: callerModel,
 				ownerUserId: callerUser,
 				createdAt: now,
 				updatedAt: now,
@@ -918,23 +918,13 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		expect(chat).toHaveBeenCalledTimes(2);
 	});
 
-	test("pins balanced aggregation resolution to the anchor provider without advancing round-robin", async () => {
-		const aggId = "ctx-brief-balanced-sticky";
-		const prevAggs = settings.agent.modelAggregations;
-		const prevCallerModel = "anthropic:claude-sonnet-4-6";
-		settings.agent.modelAggregations = [
-			...(prevAggs ?? []),
-			{
-				id: aggId,
-				name: "Balanced test",
-				models: ["anthropic:claude-sonnet-4-6", "openai:gpt-5.4"],
-				routingMode: "balanced",
-			},
-		];
-		await db
-			.update(narrators)
-			.set({ model: `${AGG_MODEL_PREFIX}${aggId}` })
-			.where(eq(narrators.id, callerId));
+	test("replays an inherited auto source only while it remains eligible", async () => {
+		const selection = "auto:gpt-5.4";
+		const first = "codex:gpt-5.4";
+		const cached = "openai:gpt-5.4";
+		settings.agent.customModels = [first, cached].map((value) => ({ value, label: value }));
+		expect(resolveEffectiveModel(selection)).toBe(first);
+		await db.update(narrators).set({ model: selection }).where(eq(narrators.id, callerId));
 		try {
 			contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
 			narratorService.getById = originalGetById;
@@ -942,26 +932,30 @@ describe("ContextBrief primary_cached replay authorization", () => {
 				makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
 			);
 			const chat = mock(async function* () {
-				yield { text: "Sticky balanced primary brief." };
+				yield { text: "Sticky primary brief." };
 			});
-			// Anchor lives on the second member ("openai") while the round-robin cursor is at index 0 ("anthropic").
-			installAnchor(chat, { provider: "openai", model: "openai:gpt-5.4" });
+			installAnchor(chat, { provider: "openai", model: cached });
 			contextAskService._generate = mock(async () => ({ text: "summary" }));
 
-			const result = await contextAskService.ask({
+			const request = {
 				callerNarratorId: callerId,
 				targetNarratorId: inheritingSubagentId,
 				userId: callerUser,
-				mode: "primary_cached",
-			});
+				mode: "primary_cached" as const,
+			};
+			const result = await contextAskService.ask(request);
 			expect(result.executionMode).toBe("primary_cached");
-			expect(result.answer).toBe("Sticky balanced primary brief.");
+			expect(result.answer).toBe("Sticky primary brief.");
+
+			// A cached prefix cannot override a change to manual-only eligibility.
+			settings.agent.autoExcludedProviders = ["openai"];
+			await expect(contextAskService.ask(request)).rejects.toThrow(
+				"Primary cached ContextBrief is unavailable",
+			);
 			expect(chat).toHaveBeenCalledTimes(1);
-			// The balanced round-robin cursor must still point to the first slot.
-			expect(resolveAggregation(aggId)).toBe("anthropic:claude-sonnet-4-6");
+			expect(contextAskService._generate).not.toHaveBeenCalled();
 		} finally {
-			settings.agent.modelAggregations = prevAggs;
-			await db.update(narrators).set({ model: prevCallerModel }).where(eq(narrators.id, callerId));
+			await db.update(narrators).set({ model: callerModel }).where(eq(narrators.id, callerId));
 		}
 	});
 });

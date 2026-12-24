@@ -33,7 +33,7 @@ verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
 `frontend/routes/index.tsx` 的 `DashboardPage` 只做装配：标题（`dashboard:heading`）、`DashboardComposer`、`DashboardSessions`。输入即开始：不需要先建会话。
 
 ## 关键规则
-- 输入框 `DashboardComposer.tsx` 复用叙述者的 `NarratorComposer`，但以“草稿模式”运行：草稿、输入历史、暂存附件都存在本机，键是 `DASHBOARD_COMPOSER_KEY = "dashboard-composer"`，不对应任何叙述者。目录、设备、模型、思考强度、权限模式、是否从计划模式开始存在 `localStorage["narrafork_dashboard_composer"]`，读写失败（隐私模式）时只是不记忆。
+- 输入框 `DashboardComposer.tsx` 复用叙述者的 `NarratorComposer`，但以“草稿模式”运行：草稿、输入历史、暂存附件都存在本机，键是 `DASHBOARD_COMPOSER_KEY = "dashboard-composer"`，不对应任何叙述者。目录、设备、模型、思考强度、权限模式、是否从计划模式开始存在 `localStorage["narrafork_dashboard_composer"]`，读写失败（隐私模式）时只是不记忆。记住的模型若已退役（`parseModelSelection` 解析不了），按跟随默认处理。
 - 闪电按钮和会话状态栏共用 `useFastModeControl`。首页从当前模型摘要取 `fastModeTiers`，未建会话时只在草稿里记本次选择。默认跟随用户偏好，不写覆盖；选了快速、极速或关闭，则在创建时带 `fastModeOverride`，首条消息即生效。改档会放弃失败首发的待重试会话；切换模型或发送成功后恢复跟随。
 - 发送顺序：`send` 先 `createNarrator.mutateAsync(...)` 建会话（只带显式选择的字段：有 `chosenCwd` 才带 `cwd`，选了远程设备才带 `deviceId`，思考强度只在显式覆盖时带，权限模式与计划模式只在对应菜单值已知时带），再 `api.sendNarratorMessage` 发首条消息，成功后清草稿与附件、`addRecentTab`、导航到 `/narrators/$narratorId`。建会话成功但发送失败时会话保存在 `pendingSessionRef`，下次发送复用而不重建；任何创建期选项（目录、设备、模型等）一改就清掉它。
 - 阻断条件：`directoryRequired`（选了远程设备但目录为空，或未选目录且 `useProjectDirStatus().needsChoice`）时发送改为打开目录选择器；`deviceUnavailable`（所选远程设备已不在线，且设备列表已成功取回）时直接不发，不允许退回到本机。远程访问构建（`REMOTE_BUILD`）不查设备列表。

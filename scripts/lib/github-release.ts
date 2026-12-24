@@ -122,7 +122,20 @@ export function validateGitHubRepository(repository: string): void {
 	}
 }
 
-export function releaseChannel(version: string): "stable" | "beta" {
+/** A reviewed patch changelog can opt into stable before building. Never infer it from prose. */
+export function releaseChannel(
+	version: string,
+	changelog?: string | { version?: string; channel?: string },
+): "stable" | "beta" {
+	if (typeof changelog === "object" && changelog?.channel !== undefined) {
+		if (
+			changelog.channel !== "stable" ||
+			changelog.version !== version ||
+			!/^\d+\.\d+\.\d+$/.test(version)
+		)
+			throw new Error("Explicit stable channel requires the matching numeric changelog version");
+		return "stable";
+	}
 	return /^\d+\.\d+\.0$/.test(version) ? "stable" : "beta";
 }
 
@@ -699,7 +712,7 @@ export async function publishGitHubRelease(
 	};
 	const body = githubReleaseBody(options.changelog, downloads);
 	if (Buffer.byteLength(body) > MAX_TEXT_BYTES) throw new Error("Release notes exceed size limit");
-	let prerelease = releaseChannel(options.version) === "beta";
+	let prerelease = releaseChannel(options.version, options.changelog) === "beta";
 	const directory = await mkdtemp(join(tmpdir(), "narrafork-github-release-"));
 	try {
 		const assets = await stageAssets(options, directory);

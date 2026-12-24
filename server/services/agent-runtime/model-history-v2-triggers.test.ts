@@ -11,7 +11,7 @@
  * it, its side row's value or else the legacy `narrators` column. v6: every bump lands on the
  * narrow `narrator_runtime` row and never rewrites `narrators`. v7: that row is the only home
  * of the revision (no row reads 0). v9: a call's result lives only on its `narrator_tool_outputs`
- * row, and writes there count.
+ * row, and writes there count. v10: a summary counts for its owner alone.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -346,14 +346,14 @@ describe("model-history v2 triggers", () => {
 			),
 		).toBe(false);
 		expect(bumps(side("UPDATE narrators SET context_summary = NULL WHERE id = 'n1'"))).toBe(false);
-		// Split: the side value counts, for the owner and for a session holding its message.
+		// Split: the side value counts for the owner. A session holding its message never reads it.
 		const fork = forkRevision();
 		expect(
 			bumps(
 				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
 			),
 		).toBe(true);
-		expect(forkRevision()).toBeGreaterThan(fork);
+		expect(forkRevision()).toBe(fork);
 		expect(
 			bumps(
 				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
@@ -390,6 +390,49 @@ describe("model-history v2 triggers", () => {
 				side("UPDATE narrator_context_blobs SET context_summary = 'gone' WHERE narrator_id = 'n1'"),
 			),
 		).toBe(false);
+	});
+
+	test("v10: a summary change stops at its owner, a title change reaches every holder", () => {
+		for (const id of ["m1", "m2"]) {
+			envelope(id, 2, "assistant");
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, 'fork', ?, (SELECT coalesce(max(seq), 0) + 1 FROM narrator_message_refs WHERE narrator_id = 'fork'))",
+				[`ref-fork-${id}`, id],
+			);
+		}
+		const forkBumps = (action: () => void) => {
+			const read = () => readSqliteModelHistorySignature(sqlite, "fork").revision;
+			const before = read();
+			const owner = bumps(action);
+			return { owner, holder: read() !== before };
+		};
+		const legacy = (value: string | null) => () =>
+			sqlite.run("UPDATE narrators SET context_summary = ? WHERE id = 'n1'", [value]);
+		const compact = (contextSummary: string | null) => () =>
+			writeNarratorContextBlobsNative(sqlite, "n1", { contextSummary });
+		// An unsplit session's legacy column, then every write a compact or a clear makes.
+		for (const change of [legacy("legacy"), legacy(null), compact("one"), compact("two")])
+			expect(forkBumps(change)).toEqual({ owner: true, holder: false });
+		expect(forkBumps(compact(null))).toEqual({ owner: true, holder: false });
+		// Compacting writes the summary, the owner's runtime row and nothing else.
+		const changes = () => (sqlite.prepare("SELECT total_changes() AS c").get() as { c: number }).c;
+		const before = changes();
+		compact("three")();
+		expect(changes() - before).toBe(2);
+		// The holder's history names the author by title, so a rename still reaches it.
+		expect(
+			forkBumps(() => sqlite.run("UPDATE narrators SET title = 'renamed' WHERE id = 'n1'")),
+		).toEqual({ owner: true, holder: true });
+	});
+
+	test("v10: a compact never looks up the session's messages", () => {
+		const bodies = sqlite
+			.query<{ name: string; sql: string }, []>(
+				"SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'model_history_v*_summary_*'",
+			)
+			.all();
+		expect(bodies).toHaveLength(3);
+		for (const { sql } of bodies) expect(sql).not.toMatch(/narrator_message/);
 	});
 
 	test("v7: a bump writes the narrow runtime row, starting from 0, and narrators has no revision", () => {

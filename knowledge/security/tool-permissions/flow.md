@@ -10,6 +10,11 @@ anchors:
   - server/services/__tests__/team-permission.test.ts
   - server/services/__tests__/team-path-lock-permission.test.ts
   - server/services/tool-final-start-authorization.test.ts
+  - server/services/__tests__/personal-input-provenance.test.ts
+  - server/lib/agent/tools/model-routing-actions.ts
+  - server/lib/settings/model-routing-grants.ts
+  - server/lib/agent/tool-executor.ts
+  - server/lib/agent/tools/__tests__/model-routing.test.ts
   - server/lib/permission-modes.ts
   - server/routes/narrators.ts
   - server/lib/fs-secret-paths.ts
@@ -21,6 +26,8 @@ keywords:
   - bun run approve
   - handlePermission
   - resolvePermissionDecision
+  - ModelRouting
+  - _personalInputUserId
   - resolveEffectiveRelaxedPlan
   - effectiveMode
   - ALWAYS_ASK_TOOLS
@@ -58,7 +65,13 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - plan 是叙述者的 trait，不是模式：严格计划模式下有效模式降为 `readOnly`；开启宽松计划（`relaxedPlan`）则沿用原模式；`bypassPermissions` 强制宽松计划（`lib/permission-modes.ts:resolveEffectiveRelaxedPlan`，`resolvePermissionDecision` 里的 `effectiveMode`）。
 - 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 独占路径写时锁 deny（不看模式，`resolveTeamPathLockDeny`，锁状态由 `loadTeamPathLocksForCall` 先异步预取；执行前复核再读一次，见[重叠与独占路径](../../collaboration/teams/overlap.md)）→ 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
 - Send 在同团队里按权限等级自动放行前，`shouldAutoAllowSendWithinScope` 用和投递相同的 `resolveSubagentTargets` 解析目标。别名改派后，被比较等级的成员就是将被送达的成员。
-- 各模式的处理：`bypassPermissions` 放行；`dontAsk` 拒绝所有需要询问的；`readOnly` 拒绝写；`acceptEdits` 自动放行编辑类。
+- 各模式的一般处理：`bypassPermissions` 放行；`dontAsk` 拒绝所有需要询问的；`readOnly` 拒绝写；`acceptEdits` 自动放行编辑类。
+- [ModelRouting](../../agent/tools/admin.md) 在通用白名单和模式放行前按 `isModelRoutingReadAction` 单独判定；管理员检查独立于这一步。
+  - `list/get/explain/history/preview` 按只读处理；只有 `isModelRoutingWriteAction` 明列的 `set/reset/undo` 有资格使用[本人持久授权](../../platform/settings.md)。未知动作不能借授权放行。
+  - 外部 OAuth 运行禁止写；计划（含宽松计划）、评审只读、`readOnly`、`dontAsk` 下同样拒绝写。其余模式默认询问一次，`bypassPermissions` 本身也不能跳过。
+  - `tool-executor.ts` 只为非 Bot、非子代理、非定时任务、非反思，且最近一条输入由执行人本人在应用内给出的运行传实际 `modelRoutingActorId`。`handlePermission` 确认是无父级的普通主会话、有本次调用绑定且不是审批恢复，再检查该执行人自己的授权与管理员角色。其他管理员的授权不能借用。重算待批请求时清除这个身份提示，事后打开授权不会替人回答已经弹出的审批。
+  - “本人输入”看 `ActiveNarrator._personalInputUserId`，不看执行身份：代理唤醒和 IM 消息也以该账号运行。应用内发送（含 `/goal`）、继续、重试、编辑消息、回答异步提问会设置它；恢复续跑、IM、插件、画布表单、被别人改过的排队消息不会。运行中取用代理消息或任务通知即清除，本人的新消息可再次设置。来源不明时照常弹审批，不报错（`personal-input-provenance.test.ts`）。
+  - 个人预授权放行会记 `decidedBy=auto` 和原因；内存回执绑定批准对象、实际执行人、`grantId`、调用 ID 与尝试号。最终启动与设置锁内同步复核，撤权后重新授权也不能沿用旧回执。本人逐次批准不依赖这份预授权；两条路径都要过管理员、会话权限与运行时能力检查（`tool-final-start-authorization.test.ts`）。
 - `ExitPlanMode`、`AskUserQuestion` 始终询问（`ALWAYS_ASK_TOOLS`）；异步提问和只撤回的提问不需要审批。
 - 路由类工具必须带冻结的执行目标上下文，缺失或校验失败即 deny（`handlePermission` 的 `freezePermissionExecutionContext` 段）；工具调用记录有歧义或缺失也 deny。
 - 执行前复核（`recheckFinalToolExecutionPermission`）：`finalPermissionSnapshot` 校验本次调用与已落库的批准，取得最新合并规则。编译直接用这份规则，不再独立加载；异步判定完成及工具主体开始前，`assertStillCurrent` 同步重读，对比会话、调用、内部 Read 和 OAuth 凭据、规则与审批相关设置。设置保存次数不参与比较；目录或命令规则变化会拒绝，WebFetch、Notification 等还核对各自的权限设置。`Stop` 不做路径策略编译，仍复核权限快照和适用的任务控制授权。

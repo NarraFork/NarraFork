@@ -17,7 +17,7 @@ import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
-import { confirmAuthUser, getAuthSnapshot, getToken } from "../../../lib/api/client";
+import { confirmAuthUser, setToken } from "../../../lib/api/client";
 import { mantineTheme } from "../../../lib/mantine-theme";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
@@ -31,6 +31,7 @@ import type { PendingPermission } from "../../../types/narrator";
 import type { NarratorComposerHandle } from "../../narrator/composer/NarratorComposer";
 import { usePermissionFocusNav } from "../../narrator/interaction/use-permission-focus-nav";
 import { InlinePermission } from "../../narrator/permission/InlinePermission";
+import { TranscriptPermissionTypography } from "../../narrator/permission/permission-textarea-typography";
 import { PermEnterHintCtx } from "../../narrator/tool-call/tool-call-contexts";
 import { measureInlinePermission } from "../../narrator/vlist/measure/measure-permission";
 import { buildPermissionNode } from "../../narrator/vlist/vlist-permission-bridge";
@@ -46,6 +47,10 @@ await instance.use(initReactI18next).init({
 	react: { useSuspense: false },
 });
 
+/** The isolated server uses its generated test user id as the socket token. */
+export function login(userId: string) {
+	confirmAuthUser(setToken(userId), userId);
+}
 export function ready(): boolean {
 	return true;
 }
@@ -103,27 +108,28 @@ export function focusedLabel(): string | null {
 }
 
 /** Mount the approval form of one waiting plan (under the panel's keyboard navigation). */
-export function open(permission: PendingPermission, options: { keyboard?: boolean } = {}): void {
-	// The app confirms its login before a session paints; a question's shared draft needs that
-	// principal. This suite's test server uses the user id itself as the bearer token.
-	confirmAuthUser(getAuthSnapshot().generation, getToken() ?? "");
+export function open(
+	permission: PendingPermission,
+	options: { keyboard?: boolean; measured?: boolean } = {},
+): void {
 	// The diff's page subscription rides the narrator socket, as in the app.
 	narratorWSManager.connect();
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	queryClient.setQueryData(["settings"], { outline: { enabled: true } });
 	const root = document.getElementById("root") as HTMLElement;
+	const form = options.measured ? (
+		<TranscriptPermissionTypography planFeedbackRows={1}>
+			{buildPermissionNode(permission, { onPermissionDecision: record })}
+		</TranscriptPermissionTypography>
+	) : (
+		<InlinePermission permission={permission} onDecision={record} />
+	);
 	createRoot(root).render(
 		<I18nextProvider i18n={instance}>
 			<MantineProvider>
 				<QueryClientProvider client={queryClient}>
 					<div style={{ maxWidth: 720, padding: 16, boxSizing: "border-box" }}>
-						{options.keyboard ? (
-							<KeyboardHost permission={permission}>
-								<InlinePermission permission={permission} onDecision={record} />
-							</KeyboardHost>
-						) : (
-							<InlinePermission permission={permission} onDecision={record} />
-						)}
+						{options.keyboard ? <KeyboardHost permission={permission}>{form}</KeyboardHost> : form}
 					</div>
 				</QueryClientProvider>
 			</MantineProvider>

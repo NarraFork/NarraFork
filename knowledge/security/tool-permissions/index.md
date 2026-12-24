@@ -15,7 +15,7 @@ keywords:
   - bypassPermissions
   - permission_request
 status: draft
-verified_at: df6479dfa34fba955a8ffa1695ace7211387db4e
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # 工具调用审批
 

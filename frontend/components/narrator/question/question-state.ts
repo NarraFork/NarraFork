@@ -1,4 +1,3 @@
-import { cachedWorkspaceScope, useCachedWorkspaceScope } from "@frontend/hooks/useWorkspaceContext";
 import {
 	ApiError,
 	type AuthSnapshot,
@@ -69,12 +68,13 @@ function decodeDraft(raw: string): QuestionDraft | null {
 	}
 }
 
-function identity(auth: AuthSnapshot, target: QuestionTarget, workspace: string) {
+/** Not bound to a workspace: an answer is words to the agent, and no submission checks the
+ * directory or device. The agent may switch either while the user is still writing. */
+function identity(auth: AuthSnapshot, target: QuestionTarget) {
 	const scope = [
 		auth.userId,
 		decisionLoginScope(auth),
 		target.narratorId,
-		workspace,
 		target.toolCallId,
 		target.assignmentVersion,
 	];
@@ -106,6 +106,21 @@ export interface QuestionEvents {
 	onSettled?: (result: QuestionResult, attempt: QuestionAttempt, initiatedHere: boolean) => void;
 }
 
+// The transcript may be offscreen when a bar or dock submission succeeds.
+// Notify the mounted document, never derive a user action from an inbox refresh.
+type DecisionListener = (
+	target: QuestionTarget,
+	status: "answered" | "dismissed" | "withdrawn",
+) => void;
+const decisionListeners = new WeakMap<QueryClient, Set<DecisionListener>>();
+export function subscribeQuestionDecisions(client: QueryClient, listener: DecisionListener) {
+	const listeners = decisionListeners.get(client) ?? new Set<DecisionListener>();
+	decisionListeners.set(client, listeners);
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
 // Keep locks alive across row recycling, but never grow with every visited question. New edits
 // persist under the complete identity. Untouched legacy values are claimed once until edited.
 const sessions = new Map<string, QuestionSession>();
@@ -122,9 +137,7 @@ export function hasQuestionDraft(item: HumanAttentionItem, client?: QueryClient)
 	const auth = getAuthSnapshot();
 	if (!auth.userId || item.toolName !== "AskUserQuestion" || item.source === "outline")
 		return false;
-	const workspace = cachedWorkspaceScope(client, item.narratorId);
-	if (workspace === null) return false;
-	const ids = identity(auth, { ...item, source: item.source }, workspace);
+	const ids = identity(auth, { ...item, source: item.source });
 	const session = sessions.get(ids.key);
 	if (session) return hasDraftContent(session.snapshot().draft);
 	if (readSession("ask-draft", ids.key) || readSession("ask-draft", ids.deferredKey)) return true;
@@ -150,9 +163,8 @@ class QuestionSession {
 		private readonly client: QueryClient,
 		private readonly auth: AuthSnapshot,
 		readonly target: QuestionTarget,
-		private readonly workspace: string,
 	) {
-		const ids = identity(auth, target, workspace);
+		const ids = identity(auth, target);
 		this.ids = ids;
 		this.claimed = legacyOwners.get(client) ?? new Map();
 		legacyOwners.set(client, this.claimed);
@@ -204,11 +216,7 @@ class QuestionSession {
 		for (const listener of this.listeners) listener();
 	}
 	private current() {
-		return (
-			getAuthSnapshot() === this.auth &&
-			cachedWorkspaceScope(this.client, this.target.narratorId) === this.workspace &&
-			sessions.get(this.ids.key) === this
-		);
+		return getAuthSnapshot() === this.auth && sessions.get(this.ids.key) === this;
 	}
 	get editable() {
 		return (
@@ -333,6 +341,20 @@ class QuestionSession {
 			}
 			if (!this.current()) return;
 			this.finish(attempt, result, message);
+			if (
+				result === "success" &&
+				this.target.source === "question" &&
+				(attempt.kind === "answer" || attempt.kind === "dismiss" || attempt.kind === "ignore")
+			) {
+				const status =
+					attempt.kind === "answer"
+						? "answered"
+						: attempt.kind === "dismiss"
+							? "dismissed"
+							: "withdrawn";
+				for (const listener of decisionListeners.get(this.client) ?? [])
+					listener(this.target, status);
+			}
 			for (const recipient of recipients)
 				recipient.onSettled?.(result, attempt, recipient === events);
 		} finally {
@@ -347,18 +369,16 @@ const empty: QuestionSnapshot = { draft: emptyDraft() };
 const noopSubscribe = () => () => {};
 const emptySnapshot = () => empty;
 
-/** Observe only cached workspace identity; rendering a question must not fetch a workspace. */
+/** One draft and one submit lock for every surface that shows this question. */
 export function useQuestionState(target: QuestionTarget | null) {
 	const client = useQueryClient();
 	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
-	const owner = target?.narratorId ?? "";
-	const workspace = useCachedWorkspaceScope(owner);
 	let session: QuestionSession | undefined;
-	if (target && workspace !== null && (!owner || auth.userId)) {
-		const { key } = identity(auth, target, workspace);
+	if (target && (!target.narratorId || auth.userId)) {
+		const { key } = identity(auth, target);
 		session = sessions.get(key);
 		if (!session) {
-			session = new QuestionSession(client, auth, target, workspace);
+			session = new QuestionSession(client, auth, target);
 			trimIdle();
 			sessions.set(key, session);
 		}

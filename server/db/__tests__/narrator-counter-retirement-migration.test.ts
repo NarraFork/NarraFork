@@ -202,7 +202,7 @@ test("the legacy model-history revision moves into narrator_runtime before its c
  * build finds some of these hashes missing and replays them on a current-contract database. The
  * retirement backfills find their source column gone (the values already moved), and the v6, v7
  * and v8 installs would put back older triggers (v6's and v8's name dropped columns); the runner
- * skips the one and restores the current contract after the others.
+ * skips the one and restores the current contract after the others. 0285 alone would put v9 back.
  */
 for (const holes of [
 	["0282"],
@@ -213,6 +213,8 @@ for (const holes of [
 	["0282", "0283", "0284"],
 	["0285"],
 	["0284", "0285"],
+	["0285", "0292"],
+	["0292"],
 ] as const) {
 	test(`a current-contract database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
 		const journal = readJournal();
@@ -248,7 +250,7 @@ for (const holes of [
 		applyPendingMigrationsByHash(database, folder);
 
 		expect(triggers()).toEqual(installed);
-		expect(triggers().every((name) => name.startsWith("model_history_v9_"))).toBe(true);
+		expect(triggers().every((name) => name.startsWith("model_history_v10_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
@@ -319,7 +321,7 @@ for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
 		).not.toContain("output_json");
 		const triggers = modelHistoryTriggers();
 		expect(triggers.length).toBeGreaterThan(0);
-		expect(triggers.every((name) => name.startsWith("model_history_v9_"))).toBe(true);
+		expect(triggers.every((name) => name.startsWith("model_history_v10_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
@@ -468,7 +470,7 @@ test("legacy tool results move into narrator_tool_outputs before the column is d
 	expect(
 		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
-	// The v9 triggers count a result on its side row.
+	// The current triggers count a result on its side row.
 	const revision = () =>
 		(
 			database
