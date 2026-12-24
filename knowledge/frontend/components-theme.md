@@ -51,13 +51,14 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 通用组件与主题
 
 UI 基于 Mantine 10，使用原生 CSS 变量、语义表面和自动对比度。默认深色画布/面板取 0.9.20 的 `#242424` / `#2e2e2e`，分别放在 v10 的 `dark-8` / `dark-7`，输入框也用面板色。壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。
 
 ## 关键规则
+- `MarkdownContentListItem` 在普通列表和任务列表两条路径都保留可选的 `data-line`、`data-line-end` 源码锚点，供文件预览按块定位。
 - `CoreProviders.tsx` 依次包裹 `MantineProvider`（`defaultColorScheme="auto"`，主题 `lib/mantine-theme.ts:mantineTheme`，主色 indigo，默认圆角 sm，并带自定义 `slate` 色板）、`DatesProvider`（周一为一周起点）、`ConfirmDialogProvider`、`ImageViewerProvider`、`AppNotifications`、`QueryClientProvider`。用户选的强调色经 `usePaletteChoice` 覆盖 indigo 色阶。
 - 色阶（OKLCH 或十六进制）→ `--mantine-*` → 语义令牌 `--nf-*` → 组件。`lib/mantine-theme.ts` 用 0.9.20 的参考色校准彩色阶 0–5，保留 v10 的填充色与自动前景选择；中性色和 indigo 单独在 `lib/palette-presets.ts:basePalette` 与预览共用。`CoreProviders` 的 `mantineVariables` 只补 `light` 变体，半透明底叠在实际表面上，深色图标取第 3 阶，浅色按亮度调节。虚拟列表的 `CategoryChip` 与普通 `ThemeIcon` 通过同一组变量着色，不要给每行另写一套颜色。
 - CSS 导入顺序在 `main.tsx` 里有意义：Mantine 样式 → `tokens.css` → `oled.css` 等；`tokens.css` 必须在 `oled.css` 之前，否则会盖掉它对 `--mantine-color-body` 的覆盖。

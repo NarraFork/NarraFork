@@ -96,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: db8734e85db096befbb6223c25c7997446cc80c4
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 消息列表
 
@@ -188,6 +188,8 @@ verified_at: db8734e85db096befbb6223c25c7997446cc80c4
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
 - Canvas 链接：普通 Markdown 和预排版路径都保留 `nf-canvas://open`。`classifyToolDetail` 只从受信结果的 `genUi` / `genUiInline` 提取 `canvasId`，文件 `render` 成功后改用真实引用，写时复制仍选择可见行。只在已登录、有交互宿主的会话中调用 `useOpenCanvas`，公开转录和远程精简构建不开放会话能力。`create` 文件回执与 `show` 的 `panel`、`link` 模式都使用紧凑标题，只有文件历史不可用时才为警告另加一行，挂载历史行不触发自动打开。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
+- `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。`rehypeMathSourceLines` 在 KaTeX 替换独立公式或 math 围栏前把源码范围保留在外层，行内公式沿用段落锚点。普通聊天不生成这些属性。
+- 文件源码的 `lineNumbers` 是显式开关：`ContentViewer` 的内嵌和全屏视图都传给 `ContentBody`，共享文件的源码视图也启用。普通聊天代码、渲染后的 Markdown 和差异视图不变。`content/NumberedText.tsx` 为纯文本生成行号，Shiki 直接复用 `.line`；两者都用 CSS 生成左栏，不改复制内容。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 
 ## 从哪读起
