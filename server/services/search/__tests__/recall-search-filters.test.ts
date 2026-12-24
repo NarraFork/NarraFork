@@ -397,6 +397,45 @@ for (const blockOnly of [false, true]) {
 				).toEqual({ count: 2 });
 			});
 
+			test("time-sorted pages keep filters and miss nothing; a hidden narrator has none", async () => {
+				const bounded = createSqliteSearchStore(
+					async (sql, params) =>
+						sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+					{
+						blockOnly: () => blockOnly,
+						scopedRecallLimits: { candidates: 1, substringScan: 1, rankDocs: 1 },
+					},
+				);
+				const paged = q({ origins: ["user"], sort: "newest", paged: true });
+				const hidden = await bounded.searchRecallMessages({ ...paged, narratorId: "hidden" });
+				expect(hidden).toHaveLength(0);
+				expect(hidden.window).toBeUndefined();
+				for (const sort of ["newest", "oldest"] as const)
+					for (const narratorId of ["owner", null]) {
+						const request = { ...paged, sort, narratorId };
+						const all = ids(await store.searchRecallMessages({ ...request, limit: 50 }));
+						const seen: string[] = [];
+						let cursor: RecallSearchQuery["cursor"];
+						for (let page = 0; page < 200; page++) {
+							const rows = await bounded.searchRecallMessages({ ...request, limit: 2, cursor });
+							const [first, more] = rows;
+							if (first) seen.push(first.messageId);
+							if (more)
+								cursor = {
+									createdAt: first.createdAt,
+									id: first.messageId,
+									...(rows.window ? { window: rows.window.start } : {}),
+								};
+							else if (rows.window?.next !== undefined) cursor = { window: rows.window.next };
+							else break;
+						}
+						expect(all.length).toBeGreaterThan(1);
+						expect(seen.toSorted()).toEqual(all.toSorted());
+						// Without windows (global) the pages are one strict time order.
+						if (narratorId === null) expect(seen).toEqual(all);
+					}
+			});
+
 			test("newest/oldest order before LIMIT, breaking equal timestamps by id", async () => {
 				const newest = q({ origins: ["user"], sort: "newest", limit: 2 });
 				expect(ids(await store.searchRecallMessages(newest))).toEqual(["a-user", "b-user"]);
@@ -875,6 +914,23 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			expect(calls.at(-1)?.sql).not.toContain("m.origin IS NULL");
 			await store.searchRecallMessages(query({ strategy, roles: [], origins: [] }));
 			expect(calls.at(-1)?.sql).toContain("AND FALSE");
+			for (const [sort, beyond] of [
+				["newest", "<"],
+				["oldest", ">"],
+			] as const) {
+				const cursor = { createdAt: NOW, id: "last-shown" };
+				await store.searchRecallMessages(query({ strategy, sort, paged: true, cursor }));
+				const { sql, params } = calls.at(-1) ?? { sql: "", params: [] };
+				const keyset = sql.match(
+					/m\.created_at ([<>]) \$(\d+) OR \(m\.created_at = \$(\d+) AND m\.id > \$(\d+)\)/,
+				);
+				expect(keyset?.[1]).toBe(beyond);
+				expect(keyset?.slice(2).map((index) => params[Number(index) - 1])).toEqual([
+					NOW,
+					NOW,
+					"last-shown",
+				]);
+			}
 		});
 	}
 });

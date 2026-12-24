@@ -268,6 +268,22 @@ export interface TimelineSearchQuery {
 }
 
 /**
+ * Where a time-sorted Recall search continues.
+ *
+ * `createdAt` and `id`, always given together, are the last message shown: the next page starts
+ * strictly after it in the sort's order. `window` is where a scoped SQLite search was examining
+ * the conversation (a block or envelope rowid on the index path, a ref `seq` on the substring
+ * path): such a search reads its matches in storage order, one bounded window at a time, and
+ * sorts within the window, so each page costs what the first did however many matches there
+ * are. A cursor with only `window` starts the next window.
+ */
+export interface RecallSearchCursor {
+	createdAt?: string;
+	id?: string;
+	window?: number;
+}
+
+/**
  * Recall's message search.
  *
  * `narratorId: null` means "across every narrator", which is a wider capability the tool
@@ -291,6 +307,10 @@ export interface RecallSearchQuery {
 	strategy: SearchStrategy;
 	limit: number;
 	narratorId: string | null;
+	/** The caller pages this time-sorted search, so a scoped one reports its `window`. */
+	paged?: boolean;
+	/** Continue a time-sorted search; see {@link RecallSearchCursor}. */
+	cursor?: RecallSearchCursor;
 	createdFrom?: string;
 	createdTo?: string;
 	/** Characters of body text the substring path returns as its excerpt. */
@@ -489,11 +509,13 @@ export interface RecallMessageRow {
  * Recall's search rows. `scanTruncated` says a scoped search reached its examination bound
  * (index candidates, or refs on the substring path), so matches beyond it were not seen;
  * `unranked` says a relevance sort fell back to newest first because a term is too common
- * index-wide to rank cheaply.
+ * index-wide to rank cheaply. `window` is set on a paged scoped search: where its rows came
+ * from (`start`), and where the next window begins when this one reached the bound (`next`).
  */
 export type RecallMessageResult = RecallMessageRow[] & {
 	scanTruncated?: boolean;
 	unranked?: boolean;
+	window?: { start: number; next?: number };
 };
 
 export interface KnowledgeSearchRow {

@@ -69,6 +69,14 @@ export const recallParameters = z
 			.strictObject({ createdAt: z.string().trim().min(1).max(64), id: reference })
 			.optional()
 			.describe("Continue from the last tool call on the previous page."),
+		search_cursor: z
+			.strictObject({
+				createdAt: z.string().trim().min(1).max(64).optional(),
+				id: reference.optional(),
+				window: z.number().int().optional(),
+			})
+			.optional()
+			.describe("Copy it from the previous page's Next page arguments."),
 		narrator_ids: z
 			.array(reference)
 			.min(1)
@@ -260,6 +268,19 @@ export const recallParameters = z
 				fail("query", "search requires query. To browse without keywords, use read_conversation.");
 			if (args.narrator_id && args.narrator_ids)
 				fail("narrator_ids", "Use either narrator_id or narrator_ids, not both.");
+			if (args.search_cursor) {
+				const { createdAt, id, window } = args.search_cursor;
+				if ((createdAt === undefined) !== (id === undefined) || (!id && window === undefined))
+					fail("search_cursor", "Copy search_cursor unchanged from the Next page arguments.");
+				if (args.sort !== "newest" && args.sort !== "oldest")
+					fail("search_cursor", "search_cursor requires sort newest or oldest.");
+				if (Array.isArray(args.query))
+					fail("search_cursor", "search_cursor accepts a single query string.");
+				if (args.narrator_ids)
+					fail("search_cursor", "search_cursor supports one target; use narrator_id.");
+				if (args.group_by && args.group_by !== "none")
+					fail("search_cursor", "search_cursor cannot be combined with group_by.");
+			}
 		}
 		if (args.action === "read_message") {
 			if (!args.message_id && !args.message_ids)
@@ -344,6 +365,7 @@ const allowed: Record<RecallArguments["action"], ReadonlySet<string>> = {
 		"group_by",
 		"limit",
 		"sort",
+		"search_cursor",
 		"from",
 		"to",
 		"time_range",
@@ -416,7 +438,7 @@ const examples = {
 	},
 	search: {
 		task: "List individual matches, oldest first",
-		tip: "Use all_narrators:true without a narrator_id to search across conversations.",
+		tip: "Use all_narrators:true without a narrator_id to search across conversations. Sorted by newest or oldest, a search can be continued: call it again with the printed Next page arguments.",
 		input: { action: "search", query: "layout", options: { sort: "oldest" } },
 	},
 	read_conversation: {
