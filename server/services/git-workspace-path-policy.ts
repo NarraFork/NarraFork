@@ -1,15 +1,17 @@
 import type { CompiledExecutionPolicy } from "./execution-policy/compiler";
-import type { ExecutionTargetContext } from "./execution-policy/types";
+import type { DirectoryBlacklistRule, ExecutionTargetContext } from "./execution-policy/types";
 
 /**
  * Verdict for a whole-tree Git operation.
  *
- * `deny` names the directory rule that refused when a blacklist rule is responsible, so a
- * caller can tell the user which rule keeps the whole tree unmanageable instead of only that
- * something refused it.
+ * `deny` carries the directory rule that refused when a blacklist rule is responsible, so a
+ * caller can tell the user which rule keeps the whole tree unmanageable, and where it is set,
+ * instead of only that something refused it.
  */
 export type GitPathPolicyVerdict =
-	{ decision: "allow" } | { decision: "subtree" } | { decision: "deny"; rulePath?: string };
+	| { decision: "allow" }
+	| { decision: "subtree" }
+	| { decision: "deny"; rule?: DirectoryBlacklistRule };
 
 /** A whole-tree operation cannot skip forbidden descendants or widen a subtree grant. */
 export function gitPathPolicyAllows(
@@ -35,7 +37,7 @@ export function gitPathPolicyDecision(
 			(rule.denyLevel === "denyAll" || need === "write") &&
 			(paths.contains(root, rule.path) || paths.contains(rule.path, root)),
 	);
-	if (blocking) return { decision: "deny", rulePath: blocking.path };
+	if (blocking) return { decision: "deny", rule: blocking };
 	const decision = policy.evaluatePath({ path: root, operation: need });
 	if (decision.decision === "deny") return { decision: "deny" };
 	// An explicit narrower grant is not permission to manage its containing repository.

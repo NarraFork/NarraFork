@@ -17,7 +17,11 @@ import { getHome } from "../lib/platform";
 import { narraforkDir } from "../lib/settings";
 import { isDeviceAuthorized } from "./device-service";
 import { executionPolicyEngine, type ResolvedExecutionPolicy } from "./execution-policy/engine";
-import type { ExecutionDeviceClass, ExecutionTargetContext } from "./execution-policy/types";
+import type {
+	DirectoryBlacklistRule,
+	ExecutionDeviceClass,
+	ExecutionTargetContext,
+} from "./execution-policy/types";
 import { type GitWorkspaceTarget, resolveNarratorGitTarget } from "./git-workspace";
 import { ACCESS_PAGE_SIZE, GitAccessScan } from "./git-workspace-access-scan";
 import { gitPathPolicyAllows, gitPathPolicyDecision } from "./git-workspace-path-policy";
@@ -41,6 +45,17 @@ export function gitWorkspaceDenialIn(error: unknown): GitWorkspaceDenial | undef
 	if (!(error instanceof AppError)) return undefined;
 	const details = error.details as { denial?: GitWorkspaceDenial } | undefined;
 	return details?.denial?.code === "directory_rule" ? details.denial : undefined;
+}
+
+/** Rules of the narrator's policy-source chain are all "narrator" rules; only its own are editable here. */
+function directoryRuleDenial(narratorId: string, rule: DirectoryBlacklistRule): GitWorkspaceDenial {
+	const inherited = rule.source === "narrator" && rule.ownerId !== narratorId;
+	return {
+		code: "directory_rule",
+		rulePath: rule.path,
+		source: inherited ? "parent" : rule.source,
+		...(rule.source === "project" ? { projectId: rule.ownerId } : {}),
+	};
 }
 
 function redactDeniedTarget(target: GitWorkspaceTarget, denial?: GitWorkspaceDenial): void {
@@ -286,8 +301,8 @@ async function authorizeGitTargetWithinBudget(
 	) {
 		const verdict = gitPathPolicyDecision(compiled, context, root, operation);
 		if (verdict.decision === "deny") {
-			if (operation === "read" && verdict.rulePath)
-				readDenial = { code: "directory_rule", rulePath: verdict.rulePath };
+			if (operation === "read" && verdict.rule)
+				readDenial = directoryRuleDenial(source.narratorId, verdict.rule);
 			return false;
 		}
 		if (verdict.decision === "allow") return true;
@@ -310,10 +325,9 @@ async function authorizeGitTargetWithinBudget(
 	);
 	if (signal.aborted) throw catalogError("GIT_REQUEST_CANCELLED");
 	canWrite = await canWriteNarrator(narrator, principal, budget.readOptions());
-	// The rule that keeps a whole tree unmanageable sits inside that tree, so its path is
-	// disclosed only to a caller who already has the run of it: its owner or an administrator.
-	// Everyone else learns the reason without a path, exactly as `redactDeniedTarget` withholds
-	// the tree's own path from them.
+	// The rule's path tells where the working tree is, and its source which settings hold it, so
+	// both are disclosed only to the narrator's owner or an administrator. Everyone else learns
+	// the bare reason, exactly as `redactDeniedTarget` withholds the tree's own path from them.
 	const denialDetails = () =>
 		readDenial
 			? {
@@ -668,5 +682,7 @@ export function requireReadyGitTarget<T extends GitWorkspaceTarget>(
 			target.workspace.reason ?? "Git workspace unavailable",
 			target.workspace.state === "access_denied" ? 403 : 409,
 			"GIT_WORKSPACE_UNAVAILABLE",
+			undefined,
+			target.workspace.denial ? { denial: target.workspace.denial } : undefined,
 		);
 }

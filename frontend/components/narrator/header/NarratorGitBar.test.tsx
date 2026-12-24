@@ -24,6 +24,7 @@ let gitWorkspace: {
 	isError?: boolean;
 	authorizationState?: string;
 	accessDenial?: GitWorkspaceDenial;
+	refreshAuthorization?: () => void;
 } = {};
 let createAvailability: boolean | undefined;
 let gitStatus:
@@ -133,19 +134,27 @@ afterAll(() => {
 		else Reflect.deleteProperty(globalThis, key);
 	}
 });
-test("a refused workspace is shown as a denial without a retry control", async () => {
+test("a refused workspace is shown as a denial that can be retried and opens its explanation", async () => {
+	const refreshAuthorization = mock(() => {});
+	const openGit = mock(() => {});
 	gitWorkspace = {
 		isError: true,
 		authorizationState: "denied",
+		refreshAuthorization,
 		accessDenial: { code: "directory_rule", rulePath: "/repo/app/web" },
 	};
 	await act(async () => {
-		root.render(<NarratorGitBar narratorId="n" onOpenGitPanel={() => {}} />);
+		root.render(<NarratorGitBar narratorId="n" onOpenGitPanel={openGit} />);
 		await flush();
 	});
 	expect(container.textContent).toContain("workspace.access_denied");
-	expect(container.textContent).not.toContain("workspace.retry");
-	expect(container.querySelector('[aria-label="workspace.retry"]')).toBeNull();
+	expect(container.textContent).not.toContain("workspace.refresh_required");
+	const retry = container.querySelector<HTMLElement>('[aria-label="workspace.retry"]');
+	await act(async () => retry?.click());
+	expect(refreshAuthorization).toHaveBeenCalledTimes(1);
+	expect(openGit).not.toHaveBeenCalled();
+	await act(async () => container.querySelector<HTMLElement>('[role="button"]')?.click());
+	expect(openGit).toHaveBeenCalledTimes(1);
 });
 
 test("cold and cached non-Git use the same fixed cwd slot without Git activation", async () => {

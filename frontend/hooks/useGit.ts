@@ -411,12 +411,23 @@ const gitAccessSubscriptions = new WeakMap<
 	QueryClient,
 	{ count: number; handle: ListenerHandle }
 >();
+/** A narrator's own rule changed: the refusal it may have caused is worth asking about again. */
+function retryDeniedWorkspace(qc: QueryClient, narratorId: string) {
+	if (!deniedGitSummaries.get(qc)?.has(narratorId)) return;
+	if (!workspaceSubscriptions(qc).refreshDenied(narratorId))
+		void qc.invalidateQueries({ queryKey: ["gitWorkspace", narratorId] });
+}
+
 function subscribeGitAccess(qc: QueryClient) {
 	let entry = gitAccessSubscriptions.get(qc);
 	if (!entry) {
 		const handle = narratorWSManager.addListener(
-			{ narratorIds: "*", types: ["narrator_access_changed"] },
-			() => {
+			{ narratorIds: "*", types: ["narrator_access_changed", "permission:policy_changed"] },
+			(event) => {
+				if (event.type === "permission:policy_changed") {
+					retryDeniedWorkspace(qc, event.narratorId as string);
+					return;
+				}
 				clearGitDisplay(qc);
 				void qc.cancelQueries({ queryKey: ["gitSummary"] });
 				qc.removeQueries({ queryKey: ["gitSummary"] });
@@ -635,7 +646,12 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 				.catch((error: unknown) => {
 					const status = (error as ApiError)?.status;
 					if (!signal.aborted && [401, 403, 404].includes(status)) {
-						subscriptions.revokeNarrator(narratorId as string, status === 403);
+						// Rejecting a live workspace cancels this very read, so its cause goes along.
+						subscriptions.revokeNarrator(
+							narratorId as string,
+							status === 403,
+							gitWorkspaceDenialOf(error),
+						);
 						if (status === 403) blockGitSummary(qc, narratorId as string);
 						else clearGitDisplay(qc, narratorId as string);
 					} else if (!signal.aborted && status >= 500)
@@ -689,14 +705,6 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 	const unavailableFailure =
 		(query.isError && [401, 404].includes((query.error as ApiError)?.status)) ||
 		(summary.isError && [401, 404].includes((summary.error as ApiError)?.status));
-	// Why the server refused management, when it named a cause; the refusal itself is
-	// `accessDenied` below. Both channels are read because the summary probe answers 200 with a
-	// placeholder workspace while the authoritative probe answers 403.
-	const accessDenial =
-		gitWorkspaceDenialOf(query.error) ??
-		query.data?.denial ??
-		gitWorkspaceDenialOf(summary.error) ??
-		summaryWorkspace?.denial;
 	// The refusal below is applied in a passive effect, which can run after a newer probe has
 	// already granted access (e.g. a retry resolving before the effect of the refused render).
 	// Remember which grant this render observed so a stale refusal cannot re-block a newer grant.
@@ -749,9 +757,20 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 	const resolvedTarget = currentTarget ?? (scrubbed ? binding.current.target : null);
 	// The opaque binding owns recovery; denied/not-found metadata is removed from the cache.
 	useGitWorkspaceSubscription(resolvedTarget, "summary");
+	// Why the server refused management, when it named a cause; the refusal itself is
+	// `accessDenied` below. A live workspace is refused over the socket; otherwise the summary
+	// probe answers 200 with a placeholder workspace while the authoritative probe answers 403.
+	const accessDenied = accessFailure || denied;
+	const accessDenial = accessDenied
+		? ((resolvedTarget && subscriptions.getDenial(resolvedTarget)) ??
+			gitWorkspaceDenialOf(query.error) ??
+			query.data?.denial ??
+			gitWorkspaceDenialOf(summary.error) ??
+			summaryWorkspace?.denial)
+		: undefined;
 	const authorizationState = resolvedTarget
 		? subscriptions.getState(resolvedTarget)
-		: accessFailure
+		: accessDenied
 			? "denied"
 			: query.isError || unavailableFailure
 				? "refresh_required"
@@ -793,7 +812,7 @@ export function useGitWorkspace(narratorId: string | null | undefined, revision?
 		 * path or counts may leak), so consumers need this to explain the refusal instead of
 		 * rendering an empty or generic state.
 		 */
-		accessDenied: accessFailure || denied,
+		accessDenied,
 		/** The named cause of a refusal, when the server sent one. */
 		accessDenial,
 		authorizationState,

@@ -11,13 +11,17 @@ export type GitWorkspaceState =
 /**
  * A refusal the server can name, so a client need not guess why management is blocked.
  *
- * `code` selects the explanation the UI shows. `rulePath` is present only when the caller may
- * see it (the rule lives inside the working tree, so it is withheld exactly like the path of a
- * working tree this caller must not learn).
+ * `code` selects the explanation the UI shows. Everything else says which rule it is and where
+ * it is set, and is present only for the narrator's owner or an administrator: the rule's path
+ * gives away the working tree's own path, which is withheld from every other caller.
  */
 export interface GitWorkspaceDenial {
 	code: "directory_rule";
 	rulePath?: string;
+	/** `narrator` is this narrator's own rule; `parent` one it inherits from its policy source. */
+	source?: "narrator" | "parent" | "project" | "global";
+	/** The project holding the rule, when `source` is `project`. */
+	projectId?: string;
 }
 
 export interface GitWorkspace {

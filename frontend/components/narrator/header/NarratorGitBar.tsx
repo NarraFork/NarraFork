@@ -52,7 +52,12 @@ export function NarratorGitBar({
 		if (status.data) workspace.rememberCounts?.(status.data);
 	}, [status.data, workspace.rememberCounts]);
 	const counts = status.data ?? workspace.displayCounts;
-	const canOpen = !!target;
+	const denialMessage =
+		authorizationState === "denied"
+			? gitWorkspaceDenialMessage(t, workspace.accessDenial)
+			: undefined;
+	// The panel is the only place with room to explain a refusal and lead to the blocking rule.
+	const canOpen = !!target || !!denialMessage;
 	const WorkspaceIcon = workspaceState === "not_git" ? IconFolder : IconGitBranch;
 	return (
 		<Group
@@ -89,12 +94,7 @@ export function NarratorGitBar({
 				{workspace.isPending && !workspace.data ? (
 					<Skeleton height={12} width={140} radius="sm" />
 				) : (
-					<Tooltip
-						label={gitWorkspaceDenialMessage(t, workspace.accessDenial) ?? ""}
-						disabled={!workspace.accessDenial}
-						multiline
-						w={340}
-					>
+					<Tooltip label={denialMessage} disabled={!denialMessage} multiline w={340}>
 						<Text
 							size="xs"
 							c="dimmed"
@@ -132,7 +132,8 @@ export function NarratorGitBar({
 					</Badge>
 				</Tooltip>
 			)}
-			{authorizationState === "refresh_required" && (
+			{/* A denial stays retryable: a project, global or parent rule changes without an event. */}
+			{(authorizationState === "refresh_required" || authorizationState === "denied") && (
 				<ActionIcon
 					size="xs"
 					variant="subtle"

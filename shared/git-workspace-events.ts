@@ -1,5 +1,6 @@
 import type { GitLineStatsFile } from "./git-line-stats";
 import type { GitStatusPageCacheState } from "./git-status-page";
+import type { GitWorkspaceDenial } from "./git-workspace";
 
 /** Published SQLite observation plus database/WAL identities, sampled in the Worker. */
 export interface GitStagingWatchState {
@@ -110,6 +111,8 @@ export interface GitWorkspaceError {
 	version?: number;
 	/** True only while automatic reauthorization is scheduled or in flight. */
 	retrying?: boolean;
+	/** The named cause of a `denied`, redacted for this subscriber like the HTTP refusal. */
+	denial?: GitWorkspaceDenial;
 }
 
 export type GitWorkspaceServerMessage =

@@ -1216,6 +1216,28 @@ describe("Git workspace WS subscriptions", () => {
 		s.qc.clear();
 	});
 
+	test("a refusal keeps its named cause until access returns, and only a refused narrator asks again", () => {
+		const s = setup();
+		const off = s.subscriptions.subscribe(s.target);
+		const subscribes = () =>
+			s.sent.filter((message) => message.type === "git_workspace_subscribe").length;
+		s.emit("git_workspace_subscribed");
+		expect(s.subscriptions.refreshDenied("n")).toBe(false);
+		const denial = { code: "directory_rule", rulePath: "/repo/secret", source: "narrator" };
+		s.emit("git_workspace_error", { kind: "denied", code: "GIT_WORKSPACE_ACCESS_DENIED", denial });
+		expect(s.subscriptions.isDenied(s.target)).toBe(true);
+		expect(s.subscriptions.getDenial(s.target)).toEqual(denial as never);
+		expect(s.subscriptions.refreshDenied("other")).toBe(false);
+		expect(subscribes()).toBe(1);
+		expect(s.subscriptions.refreshDenied("n")).toBe(true);
+		expect(subscribes()).toBe(2);
+		s.emit("git_workspace_subscribed");
+		expect(s.subscriptions.canRead(s.target)).toBe(true);
+		expect(s.subscriptions.getDenial(s.target)).toBeUndefined();
+		off();
+		s.qc.clear();
+	});
+
 	test("write-result guards survive ordinary Git notifications and same-grant projection changes", () => {
 		const s = setup();
 		const off = s.subscriptions.subscribe(s.target, "summary");

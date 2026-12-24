@@ -173,24 +173,26 @@ function NarratorWorkspacePreview({
 	if (workspace.isError && !workspace.accessDenied)
 		return <PreviewFailure error={workspace.error} retry={() => void refetch()} />;
 	if (mismatch) return <PreviewFailure error={{ status: 409 }} retry={() => void refetch()} />;
+	const refused = workspace.accessDenied || workspace.authorizationState === "denied";
 	if (!target || workspace.accessDenied)
 		return (
 			<Alert color="yellow" role="alert">
 				<Stack gap="sm">
-					{t(
-						`workspace.${
-							workspace.accessDenied || workspace.authorizationState === "denied"
-								? "access_denied"
-								: workspace.authorizationState === "paused" ||
-									  workspace.authorizationState === "workspace_changed"
-									? "recovering"
-									: workspace.authorizationState === "refresh_required"
-										? "refresh_required"
-										: !workspace.data && workspace.authorizationState === "waiting"
-											? "loading"
-											: (workspace.data?.state ?? "error")
-						}`,
-					)}
+					{(refused && gitWorkspaceDenialMessage(t, workspace.accessDenial)) ||
+						t(
+							`workspace.${
+								refused
+									? "access_denied"
+									: workspace.authorizationState === "paused" ||
+										  workspace.authorizationState === "workspace_changed"
+										? "recovering"
+										: workspace.authorizationState === "refresh_required"
+											? "refresh_required"
+											: !workspace.data && workspace.authorizationState === "waiting"
+												? "loading"
+												: (workspace.data?.state ?? "error")
+							}`,
+						)}
 					<Button variant="light" size="xs" onClick={workspace.refreshAuthorization}>
 						{t("workspace.retry")}
 					</Button>

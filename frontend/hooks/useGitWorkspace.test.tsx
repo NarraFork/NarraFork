@@ -30,19 +30,23 @@ mock.module("./useWorkspaceContext", () => ({
 			enabled: false,
 		}),
 }));
-const accessListeners = new Set<() => void>();
+const accessListeners = new Set<(event: Record<string, unknown>) => void>();
 mock.module("../lib/narrator-ws-manager", () => ({
 	narratorWSManager: {
 		connected: false,
 		send: () => true,
 		onConnectionChange: () => () => {},
-		addListener: (_filter: unknown, listener: () => void) => {
+		addListener: (_filter: unknown, listener: (event: Record<string, unknown>) => void) => {
 			accessListeners.add(listener);
 			return listener;
 		},
-		removeListener: (listener: () => void) => accessListeners.delete(listener),
+		removeListener: (listener: (event: Record<string, unknown>) => void) =>
+			accessListeners.delete(listener),
 	},
 }));
+function emit(event: Record<string, unknown>) {
+	for (const listener of accessListeners) listener(event);
+}
 const { QueryClient, QueryClientProvider, useQuery } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { api, ApiError } = await import("../lib/api");
@@ -361,6 +365,62 @@ describe("non-blocking Git summaries and operation authority", () => {
 		expect(latest.authorizationState).toBe("denied");
 		expect(latest.accessDenial).toEqual({ code: "directory_rule" });
 	});
+	test.each([
+		["HTTP 403", "error"],
+		["access_denied workspace", "state"],
+	])("a narrator rule change re-asks after a %s and recovers", async (_name, kind) => {
+		detail("narrator", 3, "ready");
+		const denial = { code: "directory_rule", rulePath: "/repo/app", source: "narrator" } as const;
+		const probe = spyOn(api, "getGitWorkspace");
+		if (kind === "error")
+			probe.mockRejectedValue(
+				new ApiError("denied", 403, {
+					error: "denied",
+					code: "GIT_WORKSPACE_ACCESS_DENIED",
+					details: { denial },
+				}),
+			);
+		else probe.mockResolvedValue({ ...workspace("access_denied"), denial });
+		await mount();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual(denial);
+		probe.mockClear();
+		probe.mockResolvedValue(workspace("ready", "restored"));
+		emit({ type: "permission:policy_changed", narratorId: "someone-else" });
+		await flush();
+		expect(probe).not.toHaveBeenCalled();
+		emit({ type: "permission:policy_changed", narratorId: "narrator" });
+		await flush();
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(latest.accessDenied).toBe(false);
+		expect(latest.accessDenial).toBeUndefined();
+		expect(branch()).toBe("restored");
+	});
+	test("a rule change leaves an authorized workspace alone, and retry recovers a refused one", async () => {
+		const probe = spyOn(api, "getGitWorkspace").mockResolvedValue(workspace());
+		await mount();
+		probe.mockClear();
+		emit({ type: "permission:policy_changed", narratorId: "narrator" });
+		await flush();
+		expect(probe).not.toHaveBeenCalled();
+		const denial = { code: "directory_rule", rulePath: "/repo/app", source: "narrator" } as const;
+		probe.mockRejectedValueOnce(
+			new ApiError("denied", 403, {
+				error: "denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial },
+			}),
+		);
+		await latest.refetch();
+		await flush();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual(denial);
+		probe.mockResolvedValue(workspace("ready", "restored"));
+		latest.refreshAuthorization();
+		await flush();
+		expect(latest.accessDenied).toBe(false);
+		expect(branch()).toBe("restored");
+	});
 	test("a 403 without a named cause reports no refusal reason", async () => {
 		detail("narrator", 3, "ready");
 		spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", 403));
@@ -445,7 +505,7 @@ describe("non-blocking Git summaries and operation authority", () => {
 			.mockReturnValueOnce(oldSummary.promise)
 			.mockReturnValue(deferred<GitWorkspaceSummary | null>().promise);
 		await mount();
-		for (const listener of accessListeners) listener();
+		emit({ type: "narrator_access_changed", narratorId: "narrator" });
 		await flush();
 		old.resolve(workspace("ready", "private"));
 		oldSummary.resolve({ revision: 3, branch: "private", workspace: workspace() });

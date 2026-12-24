@@ -1,8 +1,11 @@
 import { Alert, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
+import type { GitWorkspaceDenial } from "@shared/git-workspace";
 import { IconRefresh } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { Link } from "@tanstack/react-router";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useAuth";
 import {
 	type GitTarget,
 	gitWorkspaceTarget,
@@ -14,20 +17,86 @@ import { describeApiError } from "../../lib/api-error";
 import { gitTargetKey } from "../../lib/api/git";
 import { gitWorkspaceDenialMessage } from "../../lib/git-workspace-denial";
 import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
+import { PathRulesPopover } from "../narrator/interaction/PathRulesPopover";
 import { GitBranchBar } from "./GitBranchBar";
 import { GitChangesTab } from "./GitChangesTab";
 import { GitCommitGraph } from "./GitCommitGraph";
 
 /** Every narrator host resolves its own workspace capability. */
-export function GitPanel({
+export function GitPanel({ narratorId }: { narratorId?: string }) {
+	// Undefined until first asked for. The dialog lives here, not beside the refusal that opens
+	// it: Git recovers as soon as the blocking rule changes, while its editor is still in use.
+	const [rulesOpened, setRulesOpened] = useState<boolean>();
+	if (!narratorId) return null;
+	return (
+		<>
+			<NarratorGitPanel narratorId={narratorId} onOpenRules={() => setRulesOpened(true)} />
+			{rulesOpened !== undefined && (
+				<PathRulesDialog
+					narratorId={narratorId}
+					opened={rulesOpened}
+					onClose={() => setRulesOpened(false)}
+				/>
+			)}
+		</>
+	);
+}
+
+function PathRulesDialog({
 	narratorId,
+	...controlled
+}: {
+	narratorId: string;
+	opened: boolean;
+	onClose: () => void;
+}) {
+	const { t } = useTranslation("narrator");
+	return <PathRulesPopover narratorId={narratorId} t={t} controlled={controlled} />;
+}
+
+/** The way to the place where the blocking rule can be changed, when this reader can get there. */
+function DenialAction({
+	denial,
 	onOpenRules,
 }: {
-	narratorId?: string;
-	/** Shows the way to the narrator's permission rules; absent where no rules host exists. */
-	onOpenRules?: () => void;
+	denial: GitWorkspaceDenial;
+	onOpenRules: () => void;
 }) {
-	if (narratorId) return <NarratorGitPanel narratorId={narratorId} onOpenRules={onOpenRules} />;
+	const { t } = useTranslation("git");
+	const { data: user } = useCurrentUser();
+	const link = { textDecoration: "none", alignSelf: "flex-start" };
+	if (denial.source === "narrator")
+		return (
+			<Button
+				size="compact-xs"
+				variant="light"
+				style={{ alignSelf: "flex-start" }}
+				onClick={onOpenRules}
+			>
+				{t("workspace.openRules")}
+			</Button>
+		);
+	if (denial.source === "project" && denial.projectId)
+		return (
+			<Link
+				to="/projects/$projectId/settings"
+				params={{ projectId: denial.projectId }}
+				style={link}
+			>
+				<Button component="span" size="compact-xs" variant="light">
+					{t("workspace.openProjectSettings")}
+				</Button>
+			</Link>
+		);
+	// The page itself redirects everyone but an administrator.
+	if (denial.source === "global" && user?.role === "admin")
+		return (
+			<Link to="/settings/agent" style={link}>
+				<Button component="span" size="compact-xs" variant="light">
+					{t("workspace.openGlobalSettings")}
+				</Button>
+			</Link>
+		);
 	return null;
 }
 
@@ -36,7 +105,7 @@ function NarratorGitPanel({
 	onOpenRules,
 }: {
 	narratorId: string;
-	onOpenRules?: () => void;
+	onOpenRules: () => void;
 }) {
 	const { t } = useTranslation(["git", "errors"]);
 	const qc = useQueryClient();
@@ -111,15 +180,8 @@ function NarratorGitPanel({
 							denialMessage ? (
 								<Stack gap="xs">
 									<Text size="sm">{denialMessage}</Text>
-									{onOpenRules && (
-										<Button
-											size="compact-xs"
-											variant="light"
-											style={{ alignSelf: "flex-start" }}
-											onClick={onOpenRules}
-										>
-											{t("workspace.openRules")}
-										</Button>
+									{workspaceQuery.accessDenial && (
+										<DenialAction denial={workspaceQuery.accessDenial} onOpenRules={onOpenRules} />
 									)}
 								</Stack>
 							) : null
