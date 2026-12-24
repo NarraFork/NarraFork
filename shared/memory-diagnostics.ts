@@ -63,6 +63,8 @@ export interface MemoryHolderUsage {
 	/** The parts of `bytes` that are text, and typed arrays or ArrayBuffers. */
 	readonly stringBytes: number;
 	readonly bufferBytes: number;
+	/** Functions it holds. What they capture is not in `bytes`. */
+	readonly functions: number;
 	readonly entries: number;
 	readonly limitBytes?: number;
 	/** Detailed reports only: the biggest entries, largest first. */
@@ -79,6 +81,7 @@ export interface MemoryHolderEntry {
 	readonly objects: number;
 	readonly stringBytes: number;
 	readonly bufferBytes: number;
+	readonly functions: number;
 }
 
 export interface MemorySessionUsage {

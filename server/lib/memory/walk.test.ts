@@ -29,6 +29,14 @@ test("what two holders share counts for the first one only", async () => {
 	expect((await walk.measure([shared, { copy: shared.text }])).bytes).toBeLessThan(1024);
 });
 
+test("functions are counted, because what they capture is not", async () => {
+	const captured = text(MIB);
+	const keep = () => captured;
+	const held = await walker().measure([{ keep }, { again: keep }]);
+	expect(held.functions).toBe(1);
+	expect(held.bytes).toBeLessThan(1024);
+});
+
 test("getters and proxies are not run", async () => {
 	let ran = 0;
 	const lazy = Object.defineProperty({}, "value", { enumerable: true, get: () => ++ran });

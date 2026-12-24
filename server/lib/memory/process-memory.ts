@@ -9,17 +9,28 @@ export interface MappedMemory {
 	structures: number;
 	stacks: number;
 	files: number;
+	/** Address space WebAssembly memories hold but cannot use yet; null where it is not listed. */
+	wasmReserve: number | null;
 }
 
 const KIB = 1024;
 /** JSC reserves exactly this much address space for object shapes. */
 const STRUCTURE_REGION_BYTES = 4 * KIB ** 3;
+/**
+ * JSC reserves over 4 GiB for each WebAssembly memory, and the allocator counts all of it as
+ * live. The unused rest stays inaccessible; nothing else reserves that much at once.
+ */
+const WASM_RESERVE_MIN_BYTES = KIB ** 3;
 const MAPPING = /^([0-9a-f]+)-([0-9a-f]+) (\S{4}) [0-9a-f]+ [0-9a-f]+:[0-9a-f]+ \d+(?:\s+(.*))?$/;
+
+function noMappings() {
+	return { general: 0, jitCode: 0, structures: 0, stacks: 0, files: 0 };
+}
 
 /** Splits `/proc/self/smaps`. Names of anonymous mappings exist only on some kernels. */
 export function parseSmaps(text: string): MappedMemory {
-	const mapped: MappedMemory = { general: 0, jitCode: 0, structures: 0, stacks: 0, files: 0 };
-	let kind: keyof MappedMemory = "general";
+	const mapped = { ...noMappings(), wasmReserve: 0 };
+	let kind: keyof ReturnType<typeof noMappings> = "general";
 	for (const line of text.split("\n")) {
 		const header = MAPPING.exec(line);
 		if (header) {
@@ -31,6 +42,8 @@ export function parseSmaps(text: string): MappedMemory {
 			else if (/JSStructureHeap/.test(name) || (!name && size === STRUCTURE_REGION_BYTES))
 				kind = "structures";
 			else kind = "general";
+			if (!name && permissions === "---p" && size >= WASM_RESERVE_MIN_BYTES)
+				mapped.wasmReserve += size;
 			continue;
 		}
 		mapped[kind] += privateKib(line) * KIB;
@@ -59,6 +72,8 @@ export async function readPrivateBytes(): Promise<number> {
 export interface AllocatorStats {
 	committed: number;
 	live: number;
+	/** The part of `live` in blocks too large for a size class. */
+	huge: number;
 	sizes: { blockBytes: number; count: number }[];
 }
 
@@ -78,6 +93,7 @@ export interface MainHeapStats {
 interface MimallocCounters {
 	committed?: { current?: number };
 	allocated?: { current?: number };
+	malloc_huge?: { current?: number };
 	malloc_bins?: { block_size: number; current: number }[];
 }
 
@@ -93,12 +109,19 @@ export function readMainHeap(): MainHeapStats {
 		allocator: {
 			committed: stats.mimalloc?.committed?.current ?? 0,
 			live: stats.mimalloc?.allocated?.current ?? 0,
+			huge: stats.mimalloc?.malloc_huge?.current ?? 0,
 			sizes: (stats.mimalloc?.malloc_bins ?? []).map((bin) => ({
 				blockBytes: bin.block_size,
 				count: Math.max(0, bin.current),
 			})),
 		},
 	};
+}
+
+/** Each reservation is 4 GiB and a little more, far beyond any real buffer in the process. */
+function estimateWasmReserve(huge: number): number {
+	const reservation = 4 * KIB ** 3;
+	return Math.floor(huge / reservation) * reservation;
 }
 
 /** Everything is `general` where the system reports one number for the whole process. */
@@ -111,7 +134,7 @@ export async function readMappedMemory(): Promise<{
 	const general = await readPrivateBytes();
 	return {
 		source: "footprint",
-		mapped: { general, jitCode: 0, structures: 0, stacks: 0, files: 0 },
+		mapped: { ...noMappings(), general, wasmReserve: null },
 	};
 }
 
@@ -120,6 +143,23 @@ export async function readMappedMemory(): Promise<{
  * is the 4608-byte size class, which little else in the process uses.
  */
 const SQLITE_PAGE_BLOCK_BYTES = 4608;
+
+/** The allocator's counters without the address space that WebAssembly only reserves. */
+export function withoutWasmReserve(
+	allocator: AllocatorStats,
+	mapped: MappedMemory,
+): AllocatorStats {
+	const reserve = Math.min(
+		mapped.wasmReserve ?? estimateWasmReserve(allocator.huge),
+		allocator.huge,
+	);
+	return {
+		...allocator,
+		committed: allocator.committed - reserve,
+		live: allocator.live - reserve,
+		huge: allocator.huge - reserve,
+	};
+}
 
 /** Splits the process total. The parts add up exactly, whatever the counters say. */
 export function accountMemory(input: {

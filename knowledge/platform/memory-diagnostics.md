@@ -38,9 +38,9 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 
 ## 总账（`lib/memory/process-memory.ts`）
 - 进程总量：Linux 解析 `/proc/self/smaps` 的 `Anonymous` + `Swap`，按映射分成普通匿名内存、JIT 代码（带执行权限）、对象结构表、线程栈、文件映射的私有副本。结构表靠内核给的 `JSStructureHeap` 名字识别，没有名字时靠 4 GiB 的保留区大小；它只放对象的形状，普通对象、字符串和缓冲区不在里面。其他系统用 `Bun.unsafe.memoryFootprint()`，只有一个总数，`source` 为 `footprint`。
-- 分配器：Bun 1.5 的 `heapStats()` 运行时带 `mimalloc` 计数（类型声明里没有），是**整个进程**的：所有线程的 JS 堆、SQLite 和原生分配都在里面。`allocated` 是在用的，`committed` 减去它是程序已释放、分配器还留着的。
+- 分配器：Bun 1.5 的 `heapStats()` 运行时带 `mimalloc` 计数（类型声明里没有），是**整个进程**的：所有线程的 JS 堆、SQLite 和原生分配都在里面。`allocated` 是在用的，`committed` 减去它是程序已释放、分配器还留着的。每块 WebAssembly 内存（如 tree-sitter 的）会保留 4 GiB 多的地址空间，两个计数都把它整个算进去；`withoutWasmReserve` 按 smaps 里不可访问的大映射扣掉没用上的部分，没有映射列表的系统按 4 GiB 的整数倍估算。
 - SQLite 页缓存：4 KiB 的页连同页头落在 4608 字节这一档，所以这一档的块数就是所有连接缓存的页（估算；页大小不是 4 KiB 的库不适用）。
-- `accountMemory` 把以上拼成 `parts`，最后一项 `unattributed` 是总量减去其余各项，所以各部分之和恒等于总量；它可以是负数，表示计数互相重叠了多少（例如已分配但从未写过的页）。
+- `accountMemory` 把以上拼成 `parts`，最后一项 `unattributed` 是总量减去其余各项，所以各部分之和恒等于总量；它可以是负数，表示计数互相重叠了多少（例如已分配但从未写过的页，WebAssembly 内存的初始 32 MiB 就大多如此）。
 
 ## 线程（`lib/worker-runtime/lifecycle.ts`）
 - 启动线程的地方（`compiled-worker.ts` 的两种连接、gen-ui 编译、本地 glob）用 `trackWorkerThread` 登记每个线程：名字（入口路径最后两段，源码文本为 `inline`）、启动时间、发给它的消息数（大致等于任务量）和最近一次的时间，退出时删掉。不能放进 `WorkerHandle` 里：`programmatic/bootstrap.ts` 用 `toString()` 把这个类的源码送到另一个运行时，它不能引用类外的东西。计数包在线程对象自己的 `postMessage` 上，不加 `message` 监听器。
@@ -48,7 +48,7 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 
 ## 谁占着（`lib/memory/holders.ts`、`walk.ts`）
 - 用 `hotSafe` 固定的值自动按键名列出。模块私有或闭包里的缓存用 `registerMemoryHolder` 登记名字和读取函数，已登记：最近会话的上次请求（`cached-prefix-fork.ts`）、模型历史行、运行中的转录、流式快照（这四个按会话分）、前缀快照、合并后的前缀状态、上传图片 base64、知识关键词匹配器、技能文件、模型目录、提供商模型列表、编译后的预览、指令文件。以对象为键的 WeakMap 用 `registerMemorySideTable`（请求体 JSON 片段）。
-- `MemoryWalker` 从这些根往下估算大小：每 5 ms 让出一次事件循环，总共最多 20 秒、200 万个对象，超出时 `stopped` 说明原因。几处共用的对象和 256 字符以上的字符串只算给先测到的那一个。不运行 getter 和代理，看不到闭包、`#私有字段`、弱引用和原生内存，所以通常偏小；主线程堆减去它们之和是 `unlistedBytes`，配合对象类型计数看。
+- `MemoryWalker` 从这些根往下估算大小：每 5 ms 让出一次事件循环，总共最多 20 秒、200 万个对象，超出时 `stopped` 说明原因。几处共用的对象和 256 字符以上的字符串只算给先测到的那一个。不运行 getter 和代理，看不到闭包捕获的变量、`#私有字段`、弱引用和原生内存，所以通常偏小；每项的 `functions` 是碰到的函数个数，某项字节数很小却带着函数、`unlistedBytes` 又很大时，先查那些函数捕获了什么；主线程堆减去它们之和是 `unlistedBytes`，配合对象类型计数看。
 - 转录只留弱引用（`trackLoopTranscript`），诊断不会让结束的运行多活。
 
 ## 接口与界面

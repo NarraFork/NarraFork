@@ -20,6 +20,8 @@ export interface HeldMemory {
 	/** The parts of `bytes` that are text, and typed arrays or ArrayBuffers. */
 	stringBytes: number;
 	bufferBytes: number;
+	/** Functions reached. What they capture is in no count, and can be most of what is held. */
+	functions: number;
 }
 
 export const noMemory = (): HeldMemory => ({
@@ -27,6 +29,7 @@ export const noMemory = (): HeldMemory => ({
 	objects: 0,
 	stringBytes: 0,
 	bufferBytes: 0,
+	functions: 0,
 });
 
 export function addMemory(total: HeldMemory, more: HeldMemory): void {
@@ -34,6 +37,7 @@ export function addMemory(total: HeldMemory, more: HeldMemory): void {
 	total.objects += more.objects;
 	total.stringBytes += more.stringBytes;
 	total.bufferBytes += more.bufferBytes;
+	total.functions += more.functions;
 }
 
 export interface WalkLimits {
@@ -86,7 +90,10 @@ export class MemoryWalker {
 			const value = values.pop();
 			const owner = owners.pop() as HeldMemory;
 			if (typeof value === "string") this.countString(value, owner);
-			else if (value !== null && typeof value === "object" && !this.seen.has(value)) {
+			else if (typeof value === "function") {
+				if (!this.seen.has(value)) owner.functions++;
+				this.seen.add(value);
+			} else if (value !== null && typeof value === "object" && !this.seen.has(value)) {
 				this.seen.add(value);
 				owner.objects++;
 				const shallow = estimateShallowMemoryUsageOf(value);
@@ -173,5 +180,9 @@ function pushChildren(value: object, shallow: number, out: unknown[]): number {
 }
 
 function isCounted(value: unknown): boolean {
-	return typeof value === "string" || (typeof value === "object" && value !== null);
+	return (
+		typeof value === "string" ||
+		typeof value === "function" ||
+		(typeof value === "object" && value !== null)
+	);
 }

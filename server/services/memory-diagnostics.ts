@@ -18,6 +18,7 @@ import {
 	readMainHeap,
 	readMappedMemory,
 	readPrivateBytes,
+	withoutWasmReserve,
 } from "../lib/memory/process-memory";
 import { addMemory, MemoryWalker, noMemory } from "../lib/memory/walk";
 import { APP_VERSION } from "../lib/version";
@@ -137,7 +138,8 @@ async function measureProcess() {
 	// Busy threads can take a second to give up on; read the rest together afterwards.
 	const workers = await Promise.all(liveWorkerThreads().map(measureWorker));
 	const { source, mapped } = await readMappedMemory();
-	const heap = readMainHeap();
+	const main = readMainHeap();
+	const heap = { ...main, allocator: withoutWasmReserve(main.allocator, mapped) };
 	const account: MemoryAccount = accountMemory({
 		mapped,
 		main: heap,
