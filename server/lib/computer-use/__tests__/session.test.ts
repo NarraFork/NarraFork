@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eventBus } from "../../event-bus";
 import {
+	callComputerUseSteps,
 	callComputerUseTool,
 	closeAllComputerUseSessions,
 	closeComputerUseSession,
@@ -432,5 +433,127 @@ describe("ComputerUse key combinations on Windows", () => {
 			"released:ctrl+c",
 			"get_app_state",
 		]);
+	});
+});
+
+describe("ComputerUse steps", () => {
+	const click = (index: number) => ({ name: "click", args: { element_index: String(index) } });
+	const fill = (value: string) => ({ name: "set_value", args: { element_index: "3", value } });
+	const run = (
+		steps: Parameters<typeof callComputerUseSteps>[2],
+		options?: Parameters<typeof callComputerUseSteps>[3],
+	) => callComputerUseSteps("n1", "Form", steps, options);
+	const stateText = (outcome: Awaited<ReturnType<typeof run>>) =>
+		outcome.state?.content[0]?.text ?? "";
+	/** What reached the elements, without the reads and the raw call names. */
+	const acted = async () =>
+		(await loggedCalls()).filter((name) => /^(clicked|set|released)\b/.test(name));
+
+	beforeEach(async () => {
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+	});
+
+	test("run in order and return the state once", async () => {
+		const outcome = await run([fill("Ann"), click(4)]);
+		expect(outcome.done).toBe(2);
+		expect(outcome.failure).toBeUndefined();
+		expect(await acted()).toEqual(["set edit Name", "clicked button Send"]);
+		expect(stateText(outcome)).toContain("Value: Ann");
+		// The actions returned it; no extra read.
+		expect((await loggedCalls()).filter((name) => name === "get_app_state")).toHaveLength(1);
+	});
+
+	test("follow an element whose index a step moved", async () => {
+		// "Add" pushes everything below it down by one.
+		const outcome = await run([click(1), fill("Ann"), click(1), click(4)]);
+		expect(outcome.done).toBe(4);
+		expect(await acted()).toEqual([
+			"clicked button Add",
+			"set edit Name",
+			"clicked button Add",
+			"clicked button Send",
+		]);
+		// The next call counts from the state this one returned, where "Send" is number 6.
+		expect(stateText(outcome)).toContain("6 button Send");
+		await run([click(6)]);
+		expect((await acted()).at(-1)).toBe("clicked button Send");
+	});
+
+	test("stop before an element that is gone, and hand back the state", async () => {
+		const outcome = await run([click(2), click(4), fill("Ann")]);
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toContain("element_index 4 was not sent");
+		expect(await acted()).toEqual(["clicked button Remove"]);
+		expect(stateText(outcome)).not.toContain("button Send");
+	});
+
+	test("stop at the first step that fails, and read the app again", async () => {
+		const outcome = await run([click(1), click(5), click(4)]);
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toBe("the slider cannot be clicked");
+		expect(await acted()).toEqual(["clicked button Add", "clicked slider"]);
+		expect(stateText(outcome)).toContain("1 text Added");
+		expect((await loggedCalls()).at(-1)).toBe("get_app_state");
+	});
+
+	test("send nothing for an app this session has not read", async () => {
+		const outcome = await callComputerUseSteps("n1", "Other", [click(1)]);
+		expect(outcome).toMatchObject({ done: 0 });
+		expect(outcome.failure).toContain("get_app_state");
+		// Read under another name since, so these indexes may be from either tree.
+		await callComputerUseTool("n1", "get_app_state", { app: "Form title" });
+		expect((await run([click(1)])).failure).toContain("get_app_state");
+		await closeComputerUseSession("n1");
+		expect((await run([click(1)])).failure).toContain("get_app_state");
+		expect(await acted()).toEqual([]);
+	});
+
+	test("keep the desktop to themselves until the last", async () => {
+		process.env.FAKE_OCU_CLICK_MS = "100";
+		await closeComputerUseSession("n1");
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+		const steps = run([click(4), click(4), click(4)]);
+		const other = callComputerUseTool("n2", "list_apps", {});
+		await Promise.all([steps, other]);
+		const calls = await loggedCalls();
+		expect(calls.indexOf("list_apps")).toBeGreaterThan(calls.lastIndexOf("clicked button Send"));
+	});
+
+	test("stopping ends the step under way and sends no other", async () => {
+		process.env.FAKE_OCU_CLICK_MS = "300";
+		await closeComputerUseSession("n1");
+		await callComputerUseTool("n1", "get_app_state", { app: "Form" });
+		const controller = new AbortController();
+		const pending = run([fill("Ann"), click(4), click(4)], { signal: controller.signal });
+		const deadline = Date.now() + 10_000;
+		while (!(await loggedCalls()).includes("click")) {
+			if (Date.now() > deadline) throw new Error("click never reached fake-ocu");
+			await Bun.sleep(5);
+		}
+		controller.abort();
+		const outcome = await pending;
+		expect(outcome.done).toBe(1);
+		expect(outcome.failure).toContain("outcome is unknown");
+		await Bun.sleep(400);
+		expect(await acted()).toEqual(["set edit Name"]);
+	});
+
+	test("permission is checked again before every step", async () => {
+		let checks = 0;
+		const outcome = await run([click(4), click(4), click(4)], {
+			assertAllowed: () => {
+				if (++checks > 2) throw new Error("switched off");
+			},
+		});
+		expect(outcome).toMatchObject({ done: 2, failure: "switched off" });
+		expect(await acted()).toHaveLength(2);
+	});
+
+	test("may press a combination on Windows", async () => {
+		setComputerUsePlatformForTests("win32");
+		const ctrlA = { name: "press_key", args: { key: "ctrl+a" } };
+		const outcome = await run([click(1), ctrlA, click(4)]);
+		expect(outcome.done).toBe(3);
+		expect(await acted()).toEqual(["clicked button Add", "released:ctrl+a", "clicked button Send"]);
 	});
 });

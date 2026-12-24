@@ -10,6 +10,9 @@
  *
  * `press_key` follows the Windows program: only an app this process has read, no combination
  * without real keys, no real keys without their environment flag, and no app that is not in front.
+ *
+ * The app "Form" has numbered elements, and every action on it answers with the new tree, as the
+ * real program does: "Add" puts a line above the others, "Remove" takes "Send" away.
  */
 import { appendFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -33,6 +36,23 @@ const REAL_INPUT = process.env.OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS 
 
 function fail(text: string) {
 	return { content: [{ type: "text" as const, text }], isError: true };
+}
+
+const form = ["window Form", "button Add", "button Remove", "edit Name", "button Send", "slider"];
+const FORM_NAMES = new Set(["Form", "Form title"]);
+let typed = "";
+
+function formState() {
+	const tree = form.map((element, i) => {
+		const value = element === "edit Name" && typed ? ` Value: ${typed}` : "";
+		return `${i === 0 ? "\t" : "\t\t"}${i} ${element}${value} Frame: {x: 0, y: ${i}, width: 9, height: 9}`;
+	});
+	return {
+		content: [
+			{ type: "text" as const, text: ["App=form (pid 1)", ...tree].join("\n") },
+			{ type: "image" as const, data: PNG_1X1, mimeType: "image/png" },
+		],
+	};
 }
 
 function logCall(name: string): void {
@@ -69,6 +89,7 @@ server.registerTool(
 		logCall(window_id === undefined ? "get_app_state" : `get_app_state@${window_id}`);
 		if (app === "Closing" && seenApps.has(app) && !REAL_INPUT) return fail("windowNotFound");
 		seenApps.add(app);
+		if (FORM_NAMES.has(app)) return formState();
 		return {
 			content: [
 				{ type: "text", text: `pid=${process.pid} app=${app}\n[0] button "OK"` },
@@ -87,11 +108,32 @@ server.registerTool(
 	async ({ app, element_index }) => {
 		logCall("click");
 		await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_OCU_CLICK_MS ?? 0)));
+		if (FORM_NAMES.has(app)) {
+			const element = form[Number(element_index)];
+			logCall(`clicked ${element}`);
+			if (element === "button Add") form.splice(1, 0, "text Added");
+			if (element === "button Remove") form.splice(form.indexOf("button Send"), 1);
+			if (element === "slider") return fail("the slider cannot be clicked");
+			return formState();
+		}
 		return {
 			content: [
 				{ type: "text", text: `pid=${process.pid} clicked ${app}#${element_index ?? "?"}` },
 			],
 		};
+	},
+);
+
+server.registerTool(
+	"set_value",
+	{
+		description: "Set value",
+		inputSchema: { app: z.string(), element_index: z.string(), value: z.string() },
+	},
+	async ({ element_index, value }) => {
+		logCall(`set ${form[Number(element_index)]}`);
+		typed = value;
+		return formState();
 	},
 );
 

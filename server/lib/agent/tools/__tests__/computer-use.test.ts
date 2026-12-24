@@ -152,6 +152,57 @@ describe("ComputerUse actions", () => {
 		expect(hours).toBeLessThanOrEqual(24);
 	});
 
+	test("run_steps answers once for all steps", async () => {
+		await computerUseTool.execute({ action: "get_app_state", app: "Form" }, ctx());
+		const result = await computerUseTool.execute(
+			{
+				action: "run_steps",
+				app: "Form",
+				steps: [
+					{ action: "set_value", element_index: 3, value: "Ann" },
+					{ action: "click", element_index: "4" },
+				],
+			},
+			ctx(),
+		);
+		expect(result.isError).toBeUndefined();
+		expect(result.output).toStartWith("All 2 steps were carried out.");
+		expect(result.output).toContain("Value: Ann");
+		expect(result.images).toHaveLength(1);
+		expect(result.metadata).toMatchObject({ stepsDone: 2, screenshotPreview: true });
+	});
+
+	test("run_steps says which step failed, what was done and how the app is now", async () => {
+		await computerUseTool.execute({ action: "get_app_state", app: "Form" }, ctx());
+		const result = await computerUseTool.execute(
+			{
+				action: "run_steps",
+				app: "Form",
+				steps: ["1", "5", "4"].map((element_index) => ({ action: "click", element_index })),
+			},
+			ctx(),
+		);
+		expect(result.isError).toBe(true);
+		expect(result.output).toStartWith(
+			"Step 2 of 3 (click) did not succeed: the slider cannot be clicked\n" +
+				"Carried out before it: step 1; not attempted: step 3.",
+		);
+		expect(result.output).toContain("1 text Added");
+		// Anthropic rejects an image in a failed result; the preview is for the person.
+		expect(result.images).toBeUndefined();
+		expect(result.metadata).toMatchObject({ stepsDone: 1, screenshotPreview: true });
+	});
+
+	test("run_steps on an app that was not read says to read it", async () => {
+		const result = await computerUseTool.execute(
+			{ action: "run_steps", app: "Form", steps: [{ action: "click", element_index: "1" }] },
+			ctx(),
+		);
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("Carried out before it: nothing.");
+		expect(result.output).toContain("Call get_app_state for Form");
+	});
+
 	test("close stops this session's process", async () => {
 		await computerUseTool.execute({ action: "list_apps" }, ctx());
 		expect(getComputerUseSessionStatus("cu-narrator").running).toBe(true);
@@ -183,6 +234,21 @@ describe("ComputerUse arguments", () => {
 		const press = { action: "press_key", app: "A", key: "ctrl+a" };
 		expect(parse(press).success).toBe(true);
 		expect(parse({ ...press, key_method: "global" }).success).toBe(true);
+	});
+
+	test("run_steps checks every step like a single call", () => {
+		const steps = (...list: Record<string, unknown>[]) =>
+			parse({ action: "run_steps", app: "A", steps: list }).success;
+		expect(steps({ action: "click", element_index: 3 }, { action: "press_key", key: "a" })).toBe(
+			true,
+		);
+		expect(steps()).toBe(false);
+		expect(steps({ action: "click" })).toBe(false);
+		expect(steps({ action: "press_key", key: "a", text: "b" })).toBe(false);
+		expect(steps({ action: "get_app_state" })).toBe(false);
+		expect(steps({ action: "press_key", key: "a", app: "B" })).toBe(false);
+		expect(parse({ action: "run_steps", app: "A" }).success).toBe(false);
+		expect(parse({ action: "click", app: "A", x: 1, y: 2, steps: [] }).success).toBe(false);
 	});
 
 	test("validation errors say nothing was sent", () => {

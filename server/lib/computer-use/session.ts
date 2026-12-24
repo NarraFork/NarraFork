@@ -8,6 +8,7 @@ import { envWithAmbientProxy } from "../net/proxy-env";
 import { killProcessTree } from "../spawn";
 import { missingComputerUseBinaryMessage, resolveComputerUseBinary } from "./binary";
 import type { ComputerUseMcpResult } from "./result";
+import { type ElementTree, locateElement, parseElementTree } from "./tree";
 
 /**
  * One open-computer-use (OCU) child process per narrator.
@@ -99,14 +100,37 @@ interface ComputerUseSession {
 	/** The process went away without NarraFork asking it to. */
 	exited: boolean;
 	idleTimer: ReturnType<typeof setTimeout> | null;
-	/** Apps last read through an explicit `window_id`; OCU acts on that window until the next read. */
-	observedWindows: Map<string, number>;
+	/** What the last result showed of each app, by the lowercase name it was asked for. */
+	observed: Map<string, ObservedApp>;
+}
+
+interface ObservedApp {
+	/** Set when the app was last read through one; OCU acts on that window until the next read. */
+	windowId?: number;
+	/** From the result's first line; the same app can be asked for by name, title or pid. */
+	pid?: string;
+	tree: ElementTree;
 }
 
 export interface ComputerUseCallOutcome {
 	result: ComputerUseMcpResult;
 	/** One-time note for this narrator, e.g. that its earlier element indexes are invalid. */
 	notice?: string;
+}
+
+export interface ComputerUseStep {
+	name: string;
+	/** Arguments without `app`, which all steps share. */
+	args: Record<string, unknown>;
+}
+
+export interface ComputerUseStepsOutcome {
+	/** Steps carried out, one after another from the first. */
+	done: number;
+	/** Why the step after those did not succeed; the rest were not attempted. */
+	failure?: string;
+	/** The app as it is now, unless it could not be read. */
+	state?: ComputerUseMcpResult;
 }
 
 export interface ComputerUseSessionStatus {
@@ -393,7 +417,7 @@ async function startSession(
 		closeReason: null,
 		exited: false,
 		idleTimer: null,
-		observedWindows: new Map(),
+		observed: new Map(),
 	};
 	await reserveSlot(session);
 	// Set before connect: the SDK chains a pre-existing onclose into its own handler, which
@@ -554,11 +578,7 @@ async function callProcess(
 		});
 		const result = raw as unknown as ComputerUseMcpResult;
 		if (kind === "keys") return { result };
-		if (name === "get_app_state" && result.isError !== true) {
-			const app = String(args.app).toLowerCase();
-			if (typeof args.window_id === "number") current.observedWindows.set(app, args.window_id);
-			else current.observedWindows.delete(app);
-		}
+		rememberObserved(current, name, args, result);
 		const notice = invalidated.get(narratorId);
 		invalidated.delete(narratorId);
 		return { result, ...(notice ? { notice } : {}) };
@@ -575,6 +595,38 @@ async function callProcess(
 		current.lastUsedAt = Date.now();
 		if (sessions.get(current.key) === current) scheduleIdleClose(current);
 	}
+}
+
+/** Every result that shows an app, an action's too, renumbers its elements. */
+function rememberObserved(
+	session: ComputerUseSession,
+	name: string,
+	args: Record<string, unknown>,
+	result: ComputerUseMcpResult,
+): void {
+	if (typeof args.app !== "string" || name === "list_windows" || result.isError === true) return;
+	const app = args.app.toLowerCase();
+	const windowId = name === "get_app_state" ? args.window_id : session.observed.get(app)?.windowId;
+	const text = resultText(result);
+	const pid = /^App=.* \(pid (\d+)\)/m.exec(text)?.[1];
+	// Under its other names the app now has a numbering the model has moved on from.
+	for (const [alias, other] of session.observed)
+		if (pid !== undefined && other.pid === pid) session.observed.delete(alias);
+	session.observed.set(app, {
+		...(typeof windowId === "number" ? { windowId } : {}),
+		...(pid === undefined ? {} : { pid }),
+		tree: parseElementTree(text),
+	});
+}
+
+function observedApp(narratorId: string, app: string): ObservedApp | undefined {
+	return sessions.get(sessionKey(narratorId, "main"))?.observed.get(app.toLowerCase());
+}
+
+/** The arguments that read the same window of `app` as last time. */
+function sameWindow(narratorId: string, app: string): Record<string, unknown> {
+	const windowId = observedApp(narratorId, app)?.windowId;
+	return { app, ...(windowId === undefined ? {} : { window_id: windowId }) };
 }
 
 /**
@@ -605,10 +657,7 @@ async function pressWithRealKeys(
 	options: CallOptions,
 ): Promise<ComputerUseCallOutcome> {
 	const app = String(args.app);
-	const windowId = sessions
-		.get(sessionKey(narratorId, "main"))
-		?.observedWindows.get(app.toLowerCase());
-	const target = { app, ...(windowId === undefined ? {} : { window_id: windowId }) };
+	const target = sameWindow(narratorId, app);
 	// OCU acts only on an app the same process has read; this is the cheapest read it offers.
 	const seen = await callProcess(
 		narratorId,
@@ -654,6 +703,18 @@ async function pressWithRealKeys(
 	return { result: { content: [{ type: "text", text: unread(resultText(after.result)) }] } };
 }
 
+/** Send one tool call by the way it needs. The caller holds the desktop. */
+function dispatch(
+	narratorId: string,
+	name: string,
+	args: Record<string, unknown>,
+	options: CallOptions,
+): Promise<ComputerUseCallOutcome> {
+	return needsRealKeys(name, args)
+		? pressWithRealKeys(narratorId, args, options)
+		: callProcess(narratorId, "main", name, args, options);
+}
+
 /**
  * Call one OCU tool for a narrator, starting its process on first use.
  *
@@ -670,11 +731,86 @@ export async function callComputerUseTool(
 ): Promise<ComputerUseCallOutcome> {
 	const release = await acquireDesktop(name, options.signal);
 	try {
-		return needsRealKeys(name, args)
-			? await pressWithRealKeys(narratorId, args, options)
-			: await callProcess(narratorId, "main", name, args, options);
+		return await dispatch(narratorId, name, args, options);
 	} finally {
 		release();
+	}
+}
+
+/**
+ * Carry out several actions on one app in order, holding the desktop until the last, and stop at
+ * the first that fails. Stopping the session and `assertAllowed` count between steps as they do
+ * within one.
+ *
+ * The steps' element indexes are those of the last result before this call. OCU renumbers the
+ * elements after every action, so each index is looked up again, and a step whose element cannot
+ * be told for sure is not sent. Only a cancelled wait for the desktop throws.
+ */
+export async function callComputerUseSteps(
+	narratorId: string,
+	app: string,
+	steps: readonly ComputerUseStep[],
+	options: CallOptions = {},
+): Promise<ComputerUseStepsOutcome> {
+	const release = await acquireDesktop("run_steps", options.signal);
+	try {
+		const seen = observedApp(narratorId, app)?.tree;
+		if (!seen) {
+			return {
+				done: 0,
+				failure:
+					`This session has not read "${app}" yet, or its open-computer-use process was closed ` +
+					"since. Call get_app_state for it first, then use the indexes in that result.",
+			};
+		}
+		let state: ComputerUseMcpResult | undefined;
+		for (const [done, step] of steps.entries()) {
+			const args: Record<string, unknown> = { app, ...step.args };
+			if (args.element_index !== undefined) {
+				const now = observedApp(narratorId, app)?.tree ?? [];
+				const index = locateElement(seen, now, Number(args.element_index));
+				if (index === undefined) {
+					const failure =
+						`element_index ${args.element_index} was not sent: that element is not in the tree you ` +
+						"read, or the interface changed and it can no longer be told for sure.";
+					return { done, failure, ...(state ? { state } : {}) };
+				}
+				args.element_index = String(index);
+			}
+			try {
+				if (options.signal?.aborted) throw new Error("Stopped before it was sent.");
+				const { result } = await dispatch(narratorId, step.name, args, options);
+				if (result.isError === true) {
+					const now = await readAfterFailure(narratorId, app, options);
+					return { done, failure: resultText(result), ...(now ? { state: now } : {}) };
+				}
+				state = result;
+			} catch (error) {
+				return { done, failure: error instanceof Error ? error.message : String(error) };
+			}
+		}
+		return { done: steps.length, ...(state ? { state } : {}) };
+	} finally {
+		release();
+	}
+}
+
+/** After a refused action OCU may have dropped its indexes; saves the model the call to get new ones. */
+async function readAfterFailure(
+	narratorId: string,
+	app: string,
+	options: CallOptions,
+): Promise<ComputerUseMcpResult | undefined> {
+	try {
+		const target = sameWindow(narratorId, app);
+		const { result } = await callProcess(narratorId, "main", "get_app_state", target, options);
+		return result.isError === true ? undefined : result;
+	} catch (error) {
+		logger.warn("ComputerUse: reading the app after a failed step failed", {
+			narratorId,
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return undefined;
 	}
 }
 
