@@ -840,6 +840,11 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 					filterSuffix += ` AND ${ids.sql.replace(/\?/g, () => params.add(ids.params[pIdx++]))}`;
 				}
 			}
+			if (query.cursor?.createdAt && query.cursor.id) {
+				const createdAt = params.add(query.cursor.createdAt);
+				const id = params.add(query.cursor.id);
+				filterSuffix += ` AND (m.created_at ${query.sort === "oldest" ? ">" : "<"} ${createdAt} OR (m.created_at = ${createdAt} AND m.id > ${id}))`;
+			}
 			const seqExpr = global
 				? "(SELECT hr.seq FROM narrator_message_refs hr WHERE hr.message_id = m.id AND hr.narrator_id = n.id LIMIT 1) AS seq"
 				: "r.seq AS seq";

@@ -1,6 +1,6 @@
 import { searchStore } from "../../../services/search/backend";
 import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
-import type { RecallMessageResult } from "../../../services/search/types";
+import type { RecallMessageResult, RecallSearchCursor } from "../../../services/search/types";
 import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { readDialogue } from "./recall-dialogue";
@@ -602,6 +602,16 @@ async function handleSearch(
 		? [...new Set(input.narrator_ids)]
 		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
 	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
+	const groupBy = input.group_by ?? "none";
+	// Only one query over one target has a single order to continue, and only by time.
+	const pageable =
+		input.action === "search" &&
+		queries.length === 1 &&
+		targetNarratorIds.length === 1 &&
+		groupBy === "none";
+	const paged = pageable && (input.sort === "newest" || input.sort === "oldest");
+	const sortHint =
+		pageable && !paged ? ' Sort "newest" or "oldest" pages through all of them.' : "";
 	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
 	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults + 1 : limit + 1;
 	const lists: { query: string; rows: RecallMessageResult }[] = [];
@@ -632,6 +642,8 @@ async function handleSearch(
 				origins: input.origins,
 				...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
 				...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+				...(paged ? { paged } : {}),
+				...(paged && input.search_cursor ? { cursor: input.search_cursor } : {}),
 				sort:
 					input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
 						? input.sort
@@ -677,7 +689,8 @@ async function handleSearch(
 		}
 	}
 	const candidates = [...unique.values()];
-	if (input.sort === "oldest" || input.sort === "newest") {
+	// One list is already in the store's order, which its cursor follows.
+	if (lists.length > 1 && (input.sort === "oldest" || input.sort === "newest")) {
 		const ascending = input.sort === "oldest";
 		candidates.sort(
 			(a, b) =>
@@ -686,12 +699,23 @@ async function handleSearch(
 					: b.createdAt.localeCompare(a.createdAt)) || a.id.localeCompare(b.id),
 		);
 	}
-	const groupBy = input.group_by ?? "none";
 	const { results, groupedTruncated } =
 		groupBy === "conversation"
 			? groupResultsByConversation(candidates, limit)
 			: { results: candidates.slice(0, limit), groupedTruncated: candidates.length > limit };
 	const hasMore = groupedTruncated || lists.some((entry) => entry.rows.length > limit);
+	let nextCursor: RecallSearchCursor | undefined;
+	if (paged) {
+		const { window } = lists[0].rows;
+		const last = results.at(-1);
+		if (hasMore && last)
+			nextCursor = {
+				createdAt: last.createdAt,
+				id: last.id,
+				...(window ? { window: window.start } : {}),
+			};
+		else if (window?.next !== undefined) nextCursor = { window: window.next };
+	}
 	const scanTruncated = lists.some((entry) => entry.rows.scanTruncated);
 	const unranked = lists.some((entry) => entry.rows.unranked);
 	if (dialogue)
@@ -742,13 +766,34 @@ async function handleSearch(
 			`\nSnippets are previews, not the complete source. Read the first hit: ${JSON.stringify({ action: "read_message", message_id: results[0].id, ...continuationScope(results[0].narratorId, currentNarratorId) })}.${firstToolHit ? ` Read matched tool call: ${JSON.stringify({ action: "read_tool_call", tool_call_id: firstToolHit.toolUseId, ...continuationScope(firstToolHit.narratorId, currentNarratorId) })}.` : ""} Use each hit's IDs to read another.`,
 		);
 	}
-	if (hasMore)
+	if (nextCursor)
 		lines.push(
-			"More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.",
+			`\n${results.length ? "" : "This part of the conversation has none; the rest has not been searched yet. "}Next page: ${recipe(
+				{
+					action: "search",
+					query: queries[0],
+					sort: input.sort,
+					...(targetNarratorIds[0] === null
+						? { all_narrators: true }
+						: continuationScope(targetNarratorIds[0], currentNarratorId)),
+					...(input.sender_kinds ? { sender_kinds: input.sender_kinds } : {}),
+					...(input.sender_ids ? { sender_ids: input.sender_ids } : {}),
+					...(input.roles ? { roles: input.roles } : {}),
+					...(input.origins ? { origins: input.origins } : {}),
+					...(timeFilter?.from ? { from: timeFilter.from } : {}),
+					...(timeFilter?.to ? { to: timeFilter.to } : {}),
+					search_cursor: nextCursor,
+					limit,
+				},
+			)}`,
 		);
-	if (scanTruncated)
+	else if (hasMore)
 		lines.push(
-			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.`,
+			`More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.${sortHint}`,
+		);
+	if (scanTruncated && !nextCursor)
+		lines.push(
+			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.${hasMore ? "" : sortHint}`,
 		);
 	if (unranked)
 		lines.push(
@@ -761,7 +806,8 @@ async function handleSearch(
 			action: "search",
 			...(queries.length === 1 ? { query: queries[0] } : { queries }),
 			results,
-			hasMore,
+			hasMore: hasMore || nextCursor !== undefined,
+			...(nextCursor ? { nextCursor } : {}),
 			...(scanTruncated ? { scanTruncated } : {}),
 			...(unranked ? { unranked } : {}),
 			limit,

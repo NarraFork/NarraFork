@@ -460,6 +460,82 @@ test("search uses global scope only when explicitly requested without a target",
 	expect(search.mock.calls[0]?.[0].narratorId).toBeNull();
 });
 
+const nextPage = (output: string) => {
+	const line = output.split("\n").find((candidate) => candidate.includes("Next page: "));
+	return line && JSON.parse(line.slice(line.indexOf("{")));
+};
+
+test("a time-sorted search prints arguments that continue after its last hit", async () => {
+	hits = Object.assign([hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1")], {
+		window: { start: 90, next: 40 },
+	});
+	const first = await run({
+		action: "search",
+		query: "request",
+		narrator_id: "other",
+		all_narrators: true,
+		roles: ["user"],
+		time_range: "24h",
+		sort: "newest",
+		limit: 1,
+	});
+	expect(search.mock.calls[0]?.[0]).toMatchObject({ limit: 2, sort: "newest", paged: true });
+	const search_cursor = { createdAt: "2026-01-02T00:00:00.000Z", id: "m2", window: 90 };
+	expect(first.metadata).toMatchObject({ hasMore: true, nextCursor: search_cursor });
+	expect(first.output).not.toContain("More matches exist");
+	const args = recallToolParameters.parse(nextPage(first.output));
+	expect(args).toMatchObject({ narrator_id: "other", all_narrators: true, search_cursor });
+	// A relative range would move between pages.
+	expect(args).not.toHaveProperty("time_range");
+
+	hits = [hit("m1")];
+	const second = await run(args);
+	const firstSearch = search.mock.calls[0]?.[0];
+	expect(search.mock.calls[1]?.[0]).toMatchObject({
+		cursor: search_cursor,
+		narratorId: "other",
+		roles: ["user"],
+		limit: 2,
+		createdFrom: firstSearch?.createdFrom,
+		createdTo: firstSearch?.createdTo,
+	});
+	expect(firstSearch?.createdFrom).toBeString();
+	expect(second.metadata).toMatchObject({ hasMore: false });
+	expect(nextPage(second.output)).toBeUndefined();
+});
+
+test("a bounded scan continues with the next window, also from an empty page", async () => {
+	for (const rows of [[], [hit("m1")]]) {
+		hits = Object.assign(rows, { scanTruncated: true, window: { start: 90, next: 40 } });
+		const result = await run({ action: "search", query: "request", sort: "oldest" });
+		expect(result.metadata).toMatchObject({ hasMore: true, nextCursor: { window: 40 } });
+		expect(result.output).not.toContain("Search bound reached");
+		expect(result.output.includes("has not been searched yet")).toBe(rows.length === 0);
+		expect(recallToolParameters.parse(nextPage(result.output))).toMatchObject({
+			sort: "oldest",
+			search_cursor: { window: 40 },
+		});
+	}
+});
+
+test("relevance, multi-target and grouped searches have no next page", async () => {
+	hits = [hit("m2"), hit("m1")];
+	for (const input of [
+		{},
+		{ query: ["request", "answer"], sort: "newest" },
+		{ narrator_ids: ["self", "other"], all_narrators: true, sort: "newest" },
+		{ group_by: "conversation", sort: "newest" },
+	]) {
+		search.mockClear();
+		const result = await run({ action: "search", query: "request", limit: 1, ...input });
+		expect(search.mock.calls[0]?.[0]).not.toHaveProperty("paged");
+		expect(result.metadata).toMatchObject({ hasMore: true });
+		expect(nextPage(result.output)).toBeUndefined();
+		// Only a search that would then page is told to sort by time.
+		expect(result.output.includes('Sort "newest"')).toBe(!("sort" in input));
+	}
+});
+
 test("invalid dates and empty sanitized queries are actionable errors, not unfiltered searches", async () => {
 	for (const input of [
 		{ action: "search", query: "request", from: "2026-02-31" },
