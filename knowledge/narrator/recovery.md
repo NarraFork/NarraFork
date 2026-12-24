@@ -38,7 +38,7 @@ keywords:
   - rewindHistoryForRetry
   - keepMessageIds
 status: draft
-verified_at: 567af687c
+verified_at: e3ed3f4eb
 ---
 # 中断与恢复
 
