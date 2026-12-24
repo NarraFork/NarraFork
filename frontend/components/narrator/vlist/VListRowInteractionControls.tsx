@@ -9,6 +9,7 @@ import type { FileTarget } from "@shared/file-reference";
 import {
 	IconArrowBackUp,
 	IconArrowsMaximize,
+	IconBookmark,
 	IconCheck,
 	IconCloudOff,
 	IconCopy,
@@ -67,6 +68,8 @@ export function VListRowInteractionControls({
 	toolMeta,
 	toolActions,
 	onViewOriginal,
+	onToggleRoundFavorite,
+	roundFavorited,
 	onOpenFullscreen,
 	inspectContent,
 	fileLinkTarget,
@@ -110,7 +113,8 @@ export function VListRowInteractionControls({
 		msgCtx.onEditMessage ||
 		msgCtx.onCancelQueued ||
 		msgCtx.onRetryQueued ||
-		onViewOriginal;
+		onViewOriginal ||
+		onToggleRoundFavorite;
 
 	// Card-specific (command-style) items, mirroring what the chunked
 	// ToolCallCard / SubagentCard add on top of the shared message menu.
@@ -282,6 +286,17 @@ export function VListRowInteractionControls({
 			{hasViewActions && hasToolActions ? <Menu.Divider /> : null}
 			{toolMenuItemsNode}
 			{(hasViewActions || hasToolActions) && hasMessageActions ? <Menu.Divider /> : null}
+			{onToggleRoundFavorite && (
+				<Menu.Item
+					leftSection={<IconBookmark size={14} fill={roundFavorited ? "currentColor" : "none"} />}
+					onClick={() => {
+						onToggleRoundFavorite();
+						swipe.closeSwipe();
+					}}
+				>
+					{tNarrator(roundFavorited ? "roundRailUnfavorite" : "roundRailFavorite")}
+				</Menu.Item>
+			)}
 			{onViewOriginal && (
 				<Menu.Item
 					leftSection={<IconPencil size={14} />}
