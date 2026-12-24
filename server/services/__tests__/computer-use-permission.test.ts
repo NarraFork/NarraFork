@@ -230,7 +230,23 @@ test("off: approving the call does not turn it on, turning it on releases every 
 	settings.agent.computerUse = { enabled: true };
 	await releaseComputerUseRequests();
 	expect((await look).result.behavior).toBe("allow");
-	expect((await act).result.behavior).toBe("allow");
+	const { result, binding } = await act;
+	expect(result.behavior).toBe("allow");
+	// A released call also passes the final start gate, and no longer once the switch is off again.
+	await persistence.claimToolCallExecution("n", "off-act", binding, Date.now());
+	const check = {
+		narratorId: "n",
+		toolName: COMPUTER_USE_TOOL,
+		toolUseId: "off-act",
+		binding,
+		input: ACTS[0],
+		cwd,
+		signal,
+		runtimePolicy: generalPolicy,
+	};
+	(await recheckFinalToolExecutionPermission(check)).assertStillCurrent();
+	settings.agent.computerUse = { enabled: false };
+	await expect(recheckFinalToolExecutionPermission(check)).rejects.toThrow();
 });
 
 test("off: a person can leave it off", async () => {
