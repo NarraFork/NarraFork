@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 7ec22316f971e0f87ca7988029e355549b28ef57
+verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
 ---
 # 会话外框
 
@@ -135,7 +135,7 @@ verified_at: 7ec22316f971e0f87ca7988029e355549b28ef57
   - 全局用途：管理员且宿主提供相应操作时，可将可用模型设为默认或摘要；提交原自动值或固定值，不写跟随哨兵，不随来源设置下拉框切换。
   - 状态栏与草稿选择器共用 `ModelMenuDialog`，在菜单外打开[通用或来源参数](../../agent/model-catalog/catalog.md)、完整详情和归类弹窗。可从更多菜单重命名或添加已有来源，也可针对当前连接移动、拆分、刷新或打开供应商设置。来源操作保留完整绑定，修改参数与归属都不等于切换当前选择。
   - 纯手选组按 `libraryId` 收起；有多条手动绑定时主行只展开列表，不替用户挑首项。`ModelSourceBrowser` 只有存在自动候选时才给自动入口。手选绑定仍可逐条选，来源窗口按具体值读取。
-- 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值（`ModelPickerMenu.browser.test.ts`）。
+- 详情由菜单外的 `ModelPriceModal` 挂载；切换详情中的来源只改临时选择，确认使用才调用宿主 `onUseModel`。`modelMenuTriggerLabel` 只剥去首个匹配前缀、保留网关渠道；草稿 `ModelPickerMenu` 和状态栏都把来源独立显示，只有固定来源带固定标记。首页与 `CreateNarratorModal` 共用该草稿菜单，使用同一双布局列表与快捷操作，预测不改变草稿值；模型名与触发按钮共用一个字号（首页 `xs`、表单 `sm`），`Text` 的 `size` 没有 `inherit` 这个值，写了会退回 16px（`ModelPickerMenu.browser.test.ts`）。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。
 - 团队标记（`header/NarratorTeamBadge.tsx`）：带 `team` trait 且有项目（`NarratorPanel` 的 `compatibilityProjectId`）的会话在标题后显示「团队」徽标，两种形式：在协调者自己的会话页（`TeamSessionProvider` 的团队就是这个会话）是弹层触发器（`mode: "popover"`，成员有等待项时写「团队 · N」并标琥珀色，宽度按「团队 · 99+」预留；弹层与其对话框懒加载，`NarratorPanel` 传 `teamBadgeActions`：有 dock 时 `dock.openToolPanel`/`openSubagentPanel`，手机上 `setMobileToolPanel` 与跳会话页，见[团队面板与审批](../../collaboration/teams/page.md)）；其他宿主（工作区等）是链接，点开协调者的会话页并铺开团队列 `/narrators/$teamId?team=open&project=…`（`team-session-link.ts:teamSessionLocation`，团队 id 就是协调者的叙述者 id）。`useNarratorTeamBadge` 决定显示与否并给出固定宽度：Remote Access 构建（`REMOTE_BUILD`，没有团队面板）、工作区预览、没有路由上下文时不显示；原生 `href` 用 `router.buildLocation` + `history.createHref`，反代子路径下带前缀。宽度由 `header-title-width.ts:headerBadgeLayoutWidth`（canvas 量完整文字 + sm 徽标固定外框）给出，徽标按该 px 宽度绘制，并作为 `titleBadgeWidth` 计入 `resolveHeaderLayoutAfterTitle` 预算：工具先收进溢出菜单，标题再缩；连最小标题宽度旁都放不下时 `showTitleBadge` 为 false，不显示徽标，溢出与关闭按钮不会被挤出标题行（`header-team-badge.browser.test.ts` 在 en / zh-CN 窄宽度下验证）。模型菜单触发器（`model/ModelPickerMenu.tsx`）的「默认（模型）」经 `followDefaultLabel`。

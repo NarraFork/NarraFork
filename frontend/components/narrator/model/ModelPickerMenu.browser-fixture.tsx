@@ -20,6 +20,7 @@ import narrators from "../../../locales/en/narrators.json";
 import settings from "../../../locales/en/settings.json";
 import { CreateNarratorLazyModal } from "../CreateNarratorLazyModal";
 import { CreateNarratorModal } from "../CreateNarratorModal";
+import { ModelPickerMenu } from "./ModelPickerMenu";
 
 const router = createRouter({
 	history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -37,6 +38,8 @@ await i18next.init({
 });
 function Fixture() {
 	const [opened, setOpened] = useState(true);
+	// The home page row uses the picker without a form label.
+	if (params.has("bare")) return <ModelPickerMenu value="one:falcon" onChange={() => {}} />;
 	return (
 		<Dialog
 			opened={opened}

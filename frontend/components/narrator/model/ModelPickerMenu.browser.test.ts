@@ -223,6 +223,25 @@ async function submit(page: Page, requests: string[], value: string) {
 	});
 }
 
+test.each(["/", "/?bare"])(
+	"draft trigger (%s): the model name uses the button's font size",
+	async (path) => {
+		const page = await browser.newPage();
+		page.setDefaultTimeout(5000);
+		try {
+			await page.goto(new URL(path, server.url).href);
+			await page.waitForSelector("[data-draft-name]");
+			const [button, name] = await page.$$eval(`${trigger}, [data-draft-name]`, (nodes) =>
+				nodes.map((node) => getComputedStyle(node).fontSize),
+			);
+			expect(name).toBe(button);
+		} finally {
+			await page.close();
+		}
+	},
+	20_000,
+);
+
 test("create form: rename and undo update both views without submitting the draft", async () => {
 	const { page, requests } = await start();
 	const writes: unknown[] = [];
