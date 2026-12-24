@@ -4,7 +4,7 @@ import { readPngImageDimensions } from "../agent/image-generation";
 import type { ToolResult } from "../agent/types";
 import { generateShortId } from "../id";
 import { logger } from "../logger";
-import { createShare, getShareDir, SCREENSHOT_PREVIEW_EXPIRY_HOURS } from "../shares";
+import { createShare, getShareDir } from "../shares";
 
 /** Minimal shape of an MCP `tools/call` result we consume. */
 export interface ComputerUseMcpContent {
@@ -30,6 +30,12 @@ export interface FormatComputerUseResultOptions {
 const MAX_OUTPUT_CHARS = 80_000;
 /** Keep tool results and the next provider request bounded; larger screenshots stay share-only. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+/**
+ * A preview link opens without signing in, and this one shows the host user's real desktop: a day
+ * (the shortest `isDurablePreviewExpiry` allows) instead of the week of Browser screenshots.
+ */
+const DESKTOP_PREVIEW_EXPIRY_HOURS = 24;
 
 const IMAGE_FORMATS: Record<string, string> = {
 	"image/png": "png",
@@ -134,7 +140,7 @@ async function createScreenshotPreview(
 			storagePath: filePath,
 			size: bytes.length,
 			createdBy: "computer-use",
-			expiryHours: SCREENSHOT_PREVIEW_EXPIRY_HOURS,
+			expiryHours: DESKTOP_PREVIEW_EXPIRY_HOURS,
 		});
 		const app = typeof opts.app === "string" && opts.app.length > 0 ? opts.app : undefined;
 		return {

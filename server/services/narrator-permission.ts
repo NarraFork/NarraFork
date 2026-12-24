@@ -142,7 +142,8 @@ import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
 	COMPUTER_USE_TOOL,
 	isBrowserReadAction,
-	isComputerUseReadAction,
+	isComputerUseLocalAction,
+	isComputerUseViewAction,
 	resolveRuntimePolicy,
 	type RuntimePolicy,
 } from "./agent-runtime/policy";
@@ -1322,6 +1323,21 @@ export function resolvePermissionDecision(
 			: "ask";
 	}
 
+	// The host user's real desktop: looking at it needs the same approval as acting on it, and no
+	// allowlist or acceptEdits stands in for that. Allow all goes on to danger reflection.
+	if (toolName === COMPUTER_USE_TOOL) {
+		if (isComputerUseLocalAction(input)) return "allow";
+		if (planMode || reviewReadOnlyBash || effectiveMode === "readOnly") {
+			// Hard denial: strict plan's generic one-time soft approval cannot promote it.
+			if (meta)
+				meta.blacklistReason =
+					"ComputerUse cannot look at or act on the desktop during planning or review, or in read-only mode.";
+			return "deny";
+		}
+		if (effectiveMode === "dontAsk") return "deny";
+		return effectiveMode === "bypassPermissions" ? "allow" : "ask";
+	}
+
 	// Never substitute a tool allowlist, team bookkeeping or a cached confirmation.
 	const deletion = worktreeDeletion(toolName, input);
 	if (deletion) return removalPolicyDecision(opts, deletion, compiledPolicy, context);
@@ -1696,7 +1712,7 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
-	if (toolName === COMPUTER_USE_TOOL) return isComputerUseReadAction(input);
+	if (toolName === COMPUTER_USE_TOOL) return isComputerUseLocalAction(input);
 	return toolName === "StructSed" && input.dry_run !== false;
 }
 
@@ -4022,6 +4038,50 @@ function classifyToolDanger(
 		);
 	}
 
+	// ComputerUse names no path either. Typing into a terminal window is an unchecked Bash call and
+	// a click can act on any page the host user is signed in to, so acting is always high. Looking
+	// changes nothing but puts what is on the screen into the conversation: the content of an app
+	// is medium (the standard level reflects), the names of apps and windows low.
+	if (toolName === COMPUTER_USE_TOOL) {
+		if (isComputerUseLocalAction(input)) return null;
+		const action = typeof input.action === "string" ? input.action : "unknown";
+		const app = typeof input.app === "string" ? input.app : "unspecified";
+		const details = [
+			`Action: ${action}`,
+			`App: ${app}`,
+			// What would be typed, pressed or clicked, bounded.
+			...Object.entries(input)
+				.filter(([field, value]) => field !== "action" && field !== "app" && value !== undefined)
+				.map(([field, value]) => {
+					const text = String(value);
+					return `${field}: ${text.length > 500 ? `${text.slice(0, 500)}… (${text.length} characters)` : text}`;
+				}),
+		];
+		if (isComputerUseViewAction(input))
+			return danger(
+				`ComputerUse looks at the NarraFork host's desktop: ${action}.`,
+				[
+					"Whatever is on screen, such as mail, passwords or other people's data, reaches the model and stays in the conversation.",
+				],
+				["Look only at the app the task needs, and use Browser or a file tool when they suffice."],
+				details,
+				action === "get_app_state" ? "medium" : "low",
+			);
+		return danger(
+			`ComputerUse acts on the NarraFork host's real desktop: ${action}.`,
+			[
+				"Typing or pressing keys in a terminal runs commands without the command and path checks of Bash.",
+				"Clicks act with the host user's own sign-ins: sending, deleting, buying or changing settings cannot be undone here.",
+			],
+			[
+				"Use Bash, the file tools or Browser when they can do the same.",
+				"Confirm the app, the element and the text match what the user asked for.",
+			],
+			details,
+			"high",
+		);
+	}
+
 	// Outline writes, like knowledge writes, touch no files, so the path heuristics below never
 	// flag them. Every one is a commit that can be reverted: adding and rewriting blocks is low,
 	// deleting or moving subtrees medium, so the standard level reflects on those.
@@ -6218,7 +6278,7 @@ export async function recheckFinalToolExecutionPermission(
 			].includes(check.toolName) &&
 				!isReadOnlyCall(check.toolName, check.input)) ||
 			(check.toolName === "Browser" && !isBrowserReadAction(check.input)) ||
-			(check.toolName === COMPUTER_USE_TOOL && !isComputerUseReadAction(check.input)))
+			(check.toolName === COMPUTER_USE_TOOL && !isComputerUseLocalAction(check.input)))
 	)
 		finalPermissionDeny("read-only capability ceiling");
 	const sendInScope =
@@ -9359,7 +9419,7 @@ export function reprocessPendingAgentPermissions(
 			(context.blockedByStrictShell ||
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
-				(toolName === COMPUTER_USE_TOOL && !isComputerUseReadAction(input)) ||
+				(toolName === COMPUTER_USE_TOOL && !isComputerUseLocalAction(input)) ||
 				(toolName === "GenUI" && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}

@@ -122,6 +122,10 @@
 	"treatAsLocalAccessDesc": "Show file manager menus even when accessing through a domain or LAN address. The file manager opens on the NarraFork server, not on the browser's device. Enable only when both are on the same machine. This preference applies to all browsers signed in as this user; remote executor files remain excluded.",
 	"permissionRuleAutoApprove": "Review permission rule requests automatically even when danger reflection is off",
 	"permissionRuleAutoApproveDesc": "Administrator only; off by default. In Allow all mode with danger reflection on, at any level, a dedicated strict reflection decides rule requests without waiting for a person. Turn this on to do the same for Allow all sessions whose danger reflection is off. Otherwise a human must approve. This does not bypass inherited deny rules or capability ceilings.",
+	"computerUseEnabled": "Allow ComputerUse to control the host desktop",
+	"computerUseEnabledDesc": "Administrator only; off by default. Lets an administrator's own main sessions load ComputerUse, which takes screenshots of and clicks and types on the real desktop of the machine NarraFork runs on. Scheduled tasks, bots, subagents and runs continued by another session cannot use it. Looking and acting both ask for approval; in Allow all mode, danger reflection reviews them. Agents cannot change this switch. Requires open-computer-use on that machine.",
+	"computerUseBinaryPath": "open-computer-use executable path",
+	"computerUseBinaryPathDesc": "Absolute path on the NarraFork host. Leave empty to find it automatically.",
 	"modelLibrary": {
 		"filters": "Filter models",
 		"count_one": "{{count}} model",

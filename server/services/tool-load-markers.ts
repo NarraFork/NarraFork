@@ -5,6 +5,7 @@ const MCP_TOOL_PREFIX = "mcp-tool:";
 export const ADMIN_ONLY_LOAD_TOOLS = new Set([
 	"NarraForkAdmin",
 	"ModelRouting",
+	"ComputerUse",
 	"KnowledgeAdmin",
 	"PluginInstall",
 	"McpAdmin",

@@ -28,12 +28,10 @@ export type MissingComputerUseBinary = {
 
 export type ComputerUseBinaryResolution = ResolvedComputerUseBinary | MissingComputerUseBinary;
 
-// There is no settings page field for this; it is written through the settings API or the
-// NarraForkAdmin tool, so the hint names the key instead of a UI location.
 const FIX_SETTING_HINT =
-	"An administrator can fix or clear agent.computerUse.binaryPath (settings API or NarraForkAdmin).";
+	"An administrator can fix or clear it in Settings > AI Agent > Safety guards.";
 const FIX_SETTING_HINT_LOWER =
-	"an administrator can fix or clear agent.computerUse.binaryPath (settings API or NarraForkAdmin).";
+	"an administrator can fix or clear it in Settings > AI Agent > Safety guards.";
 
 /** Process-local cache, invalidated whenever the configured value or PATH changes. */
 let cached: { key: string; value: ResolvedComputerUseBinary } | null = null;
@@ -159,6 +157,6 @@ export function missingComputerUseBinaryMessage(
 	return (
 		`open-computer-use is not installed. Install it with: ${install}.${authorize} ` +
 		"Alternatively, an administrator can set agent.computerUse.binaryPath to the executable " +
-		`path (settings API or NarraForkAdmin). Checked: ${missing.tried.join(", ")}.`
+		`path in Settings > AI Agent > Safety guards. Checked: ${missing.tried.join(", ")}.`
 	);
 }

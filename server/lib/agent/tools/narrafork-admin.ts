@@ -246,7 +246,7 @@ function annotateSettings(
 // ---------------------------------------------------------------------------
 
 function mutatesAgentField(
-	field: "permissionRuleAutoApprove" | "modelRouting" | "modelRoutingGrants",
+	field: "permissionRuleAutoApprove" | "computerUse" | "modelRouting" | "modelRoutingGrants",
 	action: string,
 	path?: string,
 	value?: Record<string, unknown>,
@@ -317,6 +317,16 @@ export const narraforkAdminTool: ToolDefinition = {
 			return {
 				output:
 					"permissionRuleAutoApprove can only be changed by a human administrator in settings.",
+				isError: true,
+			};
+		}
+		// The switch for the host desktop, and the program it starts: an agent may not turn on (or
+		// repoint) its own access.
+		if (mutatesAgentField("computerUse", action, path, value)) {
+			return {
+				output:
+					"ComputerUse settings (agent.computerUse) can only be changed by a human administrator in " +
+					"Settings > AI Agent > Safety guards.",
 				isError: true,
 			};
 		}

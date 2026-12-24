@@ -1,4 +1,5 @@
 import { isCheckpointStop } from "@server/services/agent-runtime/checkpoint-stop";
+import { COMPUTER_USE_TOOL } from "@server/services/agent-runtime/policy";
 import {
 	isAdminToolExecutionAllowed,
 	mcpServerMarker,
@@ -19,6 +20,7 @@ import {
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
 import type { ZodError } from "zod/v4";
+import { computerUseRefusal } from "../computer-use/access";
 import { logger } from "../logger";
 import { runMainThreadEntry } from "../main-thread/entries";
 import {
@@ -51,6 +53,7 @@ import {
 	localBackend,
 	resolveBackend,
 } from "./execution/registry";
+import { personalActorId } from "./personal-actor";
 import {
 	capturePipelineOutput,
 	clipText,
@@ -999,6 +1002,12 @@ async function executeToolUntraced(
 			};
 		}
 
+		// Before any prompt: nobody should approve a desktop action this run may not take.
+		if (tool.name === COMPUTER_USE_TOOL) {
+			const refusal = computerUseRefusal(config);
+			if (refusal) return { output: refusal, isError: true, durationMs: 0 };
+		}
+
 		if (tool.metadata?.mcpServerId) {
 			const server = settings.mcpServers?.find((item) => item.id === tool.metadata?.mcpServerId);
 			if (
@@ -1190,15 +1199,7 @@ async function executeToolUntraced(
 					toolCallBinding,
 					// Only the runtime, never a model argument, identifies an interactive host run.
 					// The execution principal is not enough: agent wakes and IM messages carry it too.
-					modelRoutingActorId:
-						tu.name === "ModelRouting" &&
-						config.getPersonalInputUserId?.() === config.userId &&
-						!config.bot &&
-						!config.parentNarratorId &&
-						!config.scheduledTaskId &&
-						!config.reflectionLoop
-							? (config.userId ?? undefined)
-							: undefined,
+					modelRoutingActorId: tu.name === "ModelRouting" ? personalActorId(config) : undefined,
 					worktreeActorId:
 						!config.bot &&
 						!config.parentNarratorId &&
@@ -1782,15 +1783,18 @@ async function executeToolUntraced(
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
 					if (!finalTicket) throw new Error("A final execution permission fence is required");
-					// A routing write can queue behind the settings lock after tool admission.
+					// A routing write can queue behind the settings lock after tool admission, and a
+					// desktop action behind another session's.
 					// An immutable epoch declaration isn't a live session load or capability.
 					if (
-						tu.name === "ModelRouting" &&
+						(tu.name === "ModelRouting" || tu.name === COMPUTER_USE_TOOL) &&
 						((config.toolLoading?.managed.has(tu.name) &&
 							config.isToolLoaded?.(tu.name) === false) ||
 							config.toolFilter?.(tool) === false)
 					)
-						throw new Error("ModelRouting was unloaded or disabled before the write.");
+						throw new Error(`${tu.name} was unloaded or disabled before the write.`);
+					const refusal = tu.name === COMPUTER_USE_TOOL ? computerUseRefusal(config) : null;
+					if (refusal) throw new Error(refusal);
 					finalTicket.assertStillCurrent();
 				};
 				config.signal.throwIfAborted();

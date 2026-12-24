@@ -166,20 +166,24 @@ export function isBrowserReadAction(input: Record<string, unknown>): boolean {
 export const COMPUTER_USE_TOOL = "ComputerUse";
 
 /**
- * ComputerUse actions that touch nothing on the desktop: listing apps and windows, reading an
- * app's tree/screenshot, the local status probe, and stopping the session's own process.
+ * Whether a ComputerUse call neither looks at the desktop nor acts on it: the local status probe
+ * and stopping the session's own process. Only these run without approval and under a read-only
+ * ceiling. Looking is not harmless here: a screenshot or element tree of the host user's real
+ * session (mail, password manager, terminals) goes to the model and into the conversation.
  */
-const COMPUTER_USE_READ_ACTIONS: ReadonlySet<string> = new Set([
+export function isComputerUseLocalAction(input: Record<string, unknown>): boolean {
+	return input.action === "status" || input.action === "close";
+}
+
+const COMPUTER_USE_VIEW_ACTIONS: ReadonlySet<unknown> = new Set([
 	"list_apps",
-	"get_app_state",
 	"list_windows",
-	"status",
-	"close",
+	"get_app_state",
 ]);
 
-/** Whether a ComputerUse call only observes; every other action is a desktop write. */
-export function isComputerUseReadAction(input: Record<string, unknown>): boolean {
-	return typeof input.action === "string" && COMPUTER_USE_READ_ACTIONS.has(input.action);
+/** Whether a ComputerUse call only looks at the desktop. Grades its danger, never its approval. */
+export function isComputerUseViewAction(input: Record<string, unknown>): boolean {
+	return COMPUTER_USE_VIEW_ACTIONS.has(input.action);
 }
 
 /**

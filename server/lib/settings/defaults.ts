@@ -111,6 +111,7 @@ export const DEFAULTS: NarraForkSettings = {
 		planReflectionAllowAutoCompact: false,
 		questionReflectionEnabled: false,
 		permissionRuleAutoApprove: false,
+		computerUse: { enabled: false },
 		questionReflectionTimeoutMs: 300_000,
 		dangerReflectionLevel: "standard",
 		dangerReflectionRules: [],
@@ -821,8 +822,12 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		type: "object",
 		valid: "mode: default | direct | system | custom; url: HTTP(S) 代理地址",
 	},
+	"agent.computerUse.enabled": {
+		desc: "是否允许 ComputerUse 工具查看和操作 NarraFork 宿主机的真实桌面，默认关闭。关闭时不能加载也不能执行，运行中的进程会立即结束；开启后也只有管理员本人在主会话里操作时可用。只能由管理员在设置页的 Agent 安全防护中修改，不能通过 NarraForkAdmin 修改。",
+		type: "boolean",
+	},
 	"agent.computerUse.binaryPath": {
-		desc: "ComputerUse 工具使用的 open-computer-use 可执行文件绝对路径。留空则依次在 PATH（open-computer-use、ocu）和常见安装位置自动查找；填写后只用该路径，路径无效时直接报错不回退。",
+		desc: "ComputerUse 工具使用的 open-computer-use 可执行文件绝对路径。留空则依次在 PATH（open-computer-use、ocu）和常见安装位置自动查找；填写后只用该路径，路径无效时直接报错不回退。与开关一样，只能由管理员在设置页修改。",
 		type: "string",
 	},
 	"agent.webFetchPolicy.proxy": {

@@ -9,6 +9,7 @@ import {
 	setComputerUseSpawnOverrideForTests,
 } from "../../../computer-use/session";
 import { settings } from "../../../settings";
+import { getShare } from "../../../shares";
 import type { ToolContext } from "../../types";
 import { computerUseTool } from "../computer-use";
 
@@ -27,12 +28,14 @@ function ctx(extra: Partial<ToolContext> = {}): ToolContext {
 		signal: new AbortController().signal,
 		locale: "en",
 		requestPermission: async () => ({ behavior: "allow", updatedInput: {} }) as never,
+		assertFinalExecutionPermission: () => undefined,
 		...extra,
 	};
 }
 
 beforeEach(async () => {
 	emptyDir = await mkdtemp(join(tmpdir(), "nf-cu-tool-"));
+	settings.agent.computerUse = { enabled: true };
 	setComputerUseSpawnOverrideForTests({ command: process.execPath, args: [FIXTURE, "mcp"] });
 });
 
@@ -77,6 +80,42 @@ describe("ComputerUse host-only gate", () => {
 	});
 });
 
+describe("ComputerUse administrator switch and final check", () => {
+	test("is off by default: neither offered nor executed, and says where to turn it on", async () => {
+		for (const value of [undefined, {}, { enabled: false }]) {
+			settings.agent.computerUse = value;
+			expect(computerUseTool.isAvailable?.()).toBe(false);
+			for (const args of [{ action: "list_apps" }, { action: "status" }]) {
+				const result = await computerUseTool.execute(args, ctx());
+				expect(result.isError).toBe(true);
+				expect(result.output).toContain("Settings > AI Agent > Safety guards");
+			}
+		}
+		expect(getComputerUseSessionStatus("cu-narrator").running).toBe(false);
+		settings.agent.computerUse = { enabled: true };
+		expect(computerUseTool.isAvailable?.()).toBe(true);
+	});
+
+	test("nothing reaches the desktop when the final permission check fails or is missing", async () => {
+		const revoked = await computerUseTool.execute(
+			{ action: "get_app_state", app: "TextEdit" },
+			ctx({
+				assertFinalExecutionPermission: () => {
+					throw new Error("Actor ACL changed before the tool body started");
+				},
+			}),
+		);
+		expect(revoked.isError).toBe(true);
+		expect(revoked.output).toContain("Actor ACL changed");
+		const missing = await computerUseTool.execute(
+			{ action: "list_apps" },
+			ctx({ assertFinalExecutionPermission: undefined }),
+		);
+		expect(missing.isError).toBe(true);
+		expect(getComputerUseSessionStatus("cu-narrator").running).toBe(false);
+	});
+});
+
 describe("ComputerUse actions", () => {
 	test("status reports without starting a process", async () => {
 		const result = await computerUseTool.execute({ action: "status" }, ctx());
@@ -87,7 +126,6 @@ describe("ComputerUse actions", () => {
 
 	test("a missing binary returns install instructions", async () => {
 		setComputerUseSpawnOverrideForTests(null);
-		settings.agent.computerUse = undefined;
 		process.env.PATH = emptyDir;
 		const result = await computerUseTool.execute({ action: "list_apps" }, ctx());
 		// A real installation in a known location is the other legitimate outcome here.
@@ -110,6 +148,11 @@ describe("ComputerUse actions", () => {
 		expect(result.metadata?.width).toBe(1);
 		expect(result.metadata?.height).toBe(1);
 		expect(result.metadata?.app).toBe("TextEdit");
+		// The link opens without signing in: at most a day for a picture of the real desktop.
+		const share = getShare(String(result.metadata?.previewUrl).split("/")[3] ?? "");
+		const hours = ((share?.expiresAt.getTime() ?? 0) - Date.now()) / 3_600_000;
+		expect(hours).toBeGreaterThan(23);
+		expect(hours).toBeLessThanOrEqual(24);
 	});
 
 	test("close stops this session's process", async () => {

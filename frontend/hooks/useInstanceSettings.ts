@@ -92,6 +92,8 @@ export interface InstanceSettingsState {
 	defaultRelaxedPlan: boolean;
 	planModeAllowInlinePlan: boolean;
 	permissionRuleAutoApprove: boolean;
+	computerUseEnabled: boolean;
+	computerUseBinaryPath: string;
 	planReflectionAutoApprove: boolean;
 	planReflectionAllowAutoCompact: boolean;
 	questionReflectionEnabled: boolean;
@@ -364,6 +366,8 @@ function makeDefaults(): InstanceSettingsState {
 		defaultRelaxedPlan: false,
 		planModeAllowInlinePlan: true,
 		permissionRuleAutoApprove: false,
+		computerUseEnabled: false,
+		computerUseBinaryPath: "",
 		planReflectionAutoApprove: false,
 		planReflectionAllowAutoCompact: false,
 		questionReflectionEnabled: false,
@@ -470,6 +474,8 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				defaultRelaxedPlan: settings.agent?.defaultRelaxedPlan ?? false,
 				planModeAllowInlinePlan: settings.agent?.planModeAllowInlinePlan ?? true,
 				permissionRuleAutoApprove: settings.agent?.permissionRuleAutoApprove ?? false,
+				computerUseEnabled: settings.agent?.computerUse?.enabled ?? false,
+				computerUseBinaryPath: settings.agent?.computerUse?.binaryPath ?? "",
 				planReflectionAutoApprove: settings.agent?.planReflectionAutoApprove ?? false,
 				planReflectionAllowAutoCompact: settings.agent?.planReflectionAllowAutoCompact ?? false,
 				questionReflectionEnabled: settings.agent?.questionReflectionEnabled ?? false,
@@ -638,6 +644,10 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					defaultRelaxedPlan: state.defaultRelaxedPlan,
 					planModeAllowInlinePlan: state.planModeAllowInlinePlan,
 					permissionRuleAutoApprove: state.permissionRuleAutoApprove,
+					computerUse: {
+						enabled: state.computerUseEnabled,
+						binaryPath: state.computerUseBinaryPath.trim(),
+					},
 					planReflectionAutoApprove: state.planReflectionAutoApprove,
 					planReflectionAllowAutoCompact: state.planReflectionAllowAutoCompact,
 					questionReflectionEnabled: state.questionReflectionEnabled,

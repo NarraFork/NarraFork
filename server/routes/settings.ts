@@ -41,6 +41,7 @@ import { normalizeBrandingSettings } from "../lib/branding";
 import { isValidTrustedProxyCidr } from "../lib/client-ip";
 import { getCodexManager } from "../lib/codex-manager";
 import { peekCommandCodeModels } from "../lib/commandcode-models";
+import { closeAllComputerUseSessions } from "../lib/computer-use/session";
 import { getCredentialMigrationConflicts } from "../lib/credential-migration";
 import { purgeCustomApiQuotaCache } from "../lib/custom-api-quota-cache";
 import {
@@ -696,7 +697,9 @@ export const updateSettingsSchema = z
 				queueDuringCompaction: z.boolean().optional(),
 				compactUsePrimaryModel: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
-				computerUse: z.object({ binaryPath: z.string().max(4096).optional() }).optional(),
+				computerUse: z
+					.object({ enabled: z.boolean().optional(), binaryPath: z.string().max(4096).optional() })
+					.optional(),
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
 				webFetchPolicy: z
 					.object({
@@ -1832,6 +1835,13 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		}
 
 		if (validated.agent) normalizeChangedAutoModelValues(validated.agent, current.agent);
+		// The switch and the executable path are separate settings: a patch naming one keeps the other.
+		if (validated.agent?.computerUse) {
+			validated.agent.computerUse = {
+				...current.agent.computerUse,
+				...validated.agent.computerUse,
+			};
+		}
 		for (const [type, pool] of Object.entries(
 			validated.agent?.subagentModelReasoningEfforts ?? {},
 		)) {
@@ -2144,6 +2154,9 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		// configs: new local-egress providers connect immediately, removed or
 		// reverted providers are torn down (docs/CODEX_CLIENT_RELAY.md).
 		reconcileNugRelayClients(merged.nugProviders ?? []);
+		if (!merged.agent.computerUse?.enabled) {
+			void closeAllComputerUseSessions("turned off");
+		}
 		if (oauthExternalWebSocketChanged) {
 			clearOAuthWsTickets();
 			closeAllExternalNarratorConnections(1001, "external WebSocket settings changed");

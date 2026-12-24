@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../../computer-use/access";
 import {
 	missingComputerUseBinaryMessage,
 	resolveComputerUseBinary,
@@ -21,6 +22,10 @@ import { looseNumber, normalizeNumber } from "./number-param";
  * (`server/lib/computer-use/`). It deliberately has no `device` parameter and no
  * execution routing: the desktop it controls is the one of the machine NarraFork runs on,
  * so a session whose default device is remote is refused instead of silently acting here.
+ *
+ * Who may use it (the administrator switch, the role, a run driven by that person's own input) is
+ * checked by the executor (`computer-use/access.ts`) and again through
+ * `ctx.assertFinalExecutionPermission` after the wait for the desktop.
  */
 
 const FORWARDED_ACTIONS = [
@@ -93,7 +98,9 @@ const DESCRIPTION =
 	"Control the desktop of the machine NarraFork runs on (the NarraFork host) through " +
 	"open-computer-use: list apps, read an app's accessibility tree and screenshot, click, type, " +
 	"press keys, scroll, drag and set values. It never controls a remote device: in a session " +
-	"whose default device is not the host it refuses to run.\n\n" +
+	"whose default device is not the host it refuses to run. Only an administrator typing in this " +
+	"session can use it, one session at a time; looking at the desktop needs approval just like " +
+	"acting on it.\n\n" +
 	"Workflow:\n" +
 	'1. "list_apps" to find the app name or bundle id.\n' +
 	'2. "get_app_state" with app to get the element tree (each element has an element_index) ' +
@@ -103,13 +110,14 @@ const DESCRIPTION =
 	"4. After navigation, dialogs, reloads or a failed action, call get_app_state again: indexes " +
 	"from before a UI change are not valid.\n\n" +
 	"If an action reports that its outcome is unknown or that it may already have been delivered, " +
-	"call get_app_state to check before repeating it. Actions are never retried automatically.\n\n" +
+	"call get_app_state to check before repeating it. Actions are never retried automatically. A " +
+	"timed-out or stopped action also stops open-computer-use, and every earlier element_index with it.\n\n" +
 	"Actions:\n" +
-	'- "list_apps": running and launchable apps (read-only)\n' +
-	'- "get_app_state": element tree + screenshot of app (read-only). text_limit (positive integer ' +
+	'- "list_apps": running and launchable apps\n' +
+	'- "get_app_state": element tree + screenshot of app. text_limit (positive integer ' +
 	'or "max", default 500 chars), max_tree_nodes, max_tree_depth, include_ax, include_screenshot ' +
 	"(at least one of the two must stay true), window_id (macOS/Windows; from list_windows)\n" +
-	'- "list_windows": windows of a running app with their window_id (macOS/Windows only, read-only)\n' +
+	'- "list_windows": windows of a running app with their window_id (macOS/Windows only)\n' +
 	'- "click": element_index, or x/y coordinates; click_count, mouse_button (left/right/middle), ' +
 	"click_method (auto/accessibility/app_post/sky_click/global). click_method=global moves the " +
 	"real pointer and only works when the NarraFork process was started with " +
@@ -122,7 +130,7 @@ const DESCRIPTION =
 	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method\n' +
 	'- "set_value": set an element\'s value directly (preferred over typing when supported)\n' +
 	'- "status": which open-computer-use executable was found and whether this session\'s process ' +
-	"is running; starts nothing (read-only)\n" +
+	"is running; starts nothing\n" +
 	'- "close": stop this session\'s open-computer-use process; its element indexes are discarded\n\n' +
 	"Requirements: open-computer-use must be installed on the host (npm i -g open-computer-use). " +
 	"macOS needs Accessibility and Screen Recording permission (run open-computer-use doctor once). " +
@@ -384,7 +392,11 @@ export const computerUseTool: ToolDefinition = {
 	// refused before anyone is asked to approve a desktop action.
 	validateBeforePermission: true,
 
+	// Off by default: it can be neither offered nor loaded until an administrator turns it on.
+	isAvailable: isComputerUseEnabled,
+
 	async execute(args, ctx): Promise<ToolResult> {
+		if (!isComputerUseEnabled()) return { output: COMPUTER_USE_DISABLED_MESSAGE, isError: true };
 		const refusal = hostRefusal(ctx);
 		if (refusal) return refusal;
 
@@ -401,12 +413,29 @@ export const computerUseTool: ToolDefinition = {
 		}
 
 		const app = typeof args.app === "string" ? args.app : undefined;
+		const assertAllowed = ctx.assertFinalExecutionPermission;
+		// Fail closed: without the fence, a revocation during the wait for the desktop goes unseen.
+		if (!assertAllowed) {
+			return {
+				output: "ComputerUse needs a final execution permission check, which this caller lacks.",
+				isError: true,
+			};
+		}
+		// Every look and action leaves a server log line, whatever the permission mode and
+		// reflection level. Never what was typed.
+		logger.info("ComputerUse: desktop call", {
+			narratorId: ctx.narratorId,
+			toolUseId: ctx.currentToolUseId,
+			userId: ctx.userId,
+			action,
+			app,
+		});
 		try {
 			const { result, notice } = await callComputerUseTool(
 				ctx.narratorId,
 				action,
 				upstreamArguments(action, args),
-				{ signal: ctx.signal },
+				{ signal: ctx.signal, assertAllowed },
 			);
 			const shaped = await formatComputerUseResult(result, { app, action });
 			return notice ? { ...shaped, output: `${notice}\n\n${shaped.output}` } : shaped;
