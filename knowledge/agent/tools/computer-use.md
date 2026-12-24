@@ -20,8 +20,12 @@ keywords:
   - isComputerUseSwitchRequest
   - releaseComputerUseRequests
   - ComputerUseSwitch
+  - Windows 组合键
+  - key_method
+  - pressWithRealKeys
+  - OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS
 status: draft
-verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
+verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
 ---
 # 桌面控制（ComputerUse）
 
@@ -38,6 +42,7 @@ verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
 
 ## 关键规则
 - 动作：`list_apps`、`get_app_state`、`click`、`perform_secondary_action`、`scroll`、`drag`、`type_text`、`press_key`、`set_value`、`list_windows` 原样转发为同名 MCP 调用；`status`（本地诊断，不启动子进程）和 `close`（结束本叙述者的子进程）是本地动作（`tools/computer-use.ts:ACTIONS`）。
+- 上游的每个动作都会返回动作之后的界面树和截图，工具说明要求模型直接用它，不要每步再读一次。
 - 参数按动作逐个登记（`ACTION_FIELDS`、`REQUIRED_FIELDS`），多余或缺失字段在 zod `superRefine` 里报错；`validateBeforePermission: true`，参数不对时不弹审批。`perform_secondary_action` 的上游 `action` 参数在本工具里叫 `secondary_action`，转发时改名（`upstreamArguments`）。
 - 宿主机限定，按顺序在 `execute` 最前检查（`hostRefusal`），任一不满足返回 `isError` 且不启动子进程：
   - `ctx.allowLocalExecution === false`：OAuth 策略禁止在宿主机执行。
@@ -50,15 +55,20 @@ verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
   - 再查常见安装位置（macOS `.app`、`~/.npm-global/bin`、`/usr/local/bin`、`/opt/homebrew/bin`、Windows `%APPDATA%\npm\open-computer-use.cmd`）。
   - 命中结果按「设置值 + PATH」缓存；没找到不缓存，返回 `tried` 列表，`missingComputerUseBinaryMessage` 给出安装指引。
 - 子进程（`computer-use/session.ts`）：
-  - 每叙述者一个子进程，因为上游的 `element_index` 快照存在进程内。
+  - 每叙述者一个主进程（`main`），因为上游的 `element_index` 快照存在进程内。Windows 上按过组合键的叙述者另有一个 `keys` 进程，见下面「Windows 组合键」。
   - 桌面只有一套鼠标、键盘和窗口：所有叙述者的转发动作（含读屏）按先后排队，一次只执行一个（`acquireDesktop`）。最多等 2 分钟，可取消；放弃等待的不会让后面的人越过仍在执行的动作。`status`、`close` 不排队。排队只保证动作不交错；两次调用之间界面仍可能被别的会话或用户改变。
-  - 全局最多 4 个；新会话会关掉最久未用的进程。被关掉的叙述者下次调用时会收到一次「索引已失效」提示。
+  - 每种进程全局最多 4 个；新会话会关掉同种里最久未用的进程。被关掉的叙述者下次调用时会收到一次「索引已失效」提示。
   - 空闲 10 分钟关闭；启动（spawn + initialize）上限 30s；单次调用上限 60s。
   - 超时、取消、进程中途退出都报「结果不确定」，不自动重试。超时或取消后先结束整个进程树再让出桌面，免得长输入或拖拽继续；下次调用重新启动，并提示旧 `element_index` 失效。
   - 会话归档（`narrator:status_changed`）或删除（`narrator:deleted`）时结束它的进程。
   - stderr 立即消费，只保留最后 8 KiB 用于报错；进程意外退出用 `transport.onclose` 发现。
   - 环境基于 `envWithAmbientProxy()`，并设 `OPEN_COMPUTER_USE_VISUAL_CURSOR=0`。关闭先 `lib/spawn.ts:killProcessTree`（Unix 按 `pgrep` 逐级 SIGKILL，Windows `taskkill /T /F`），再 `transport.close()`：npm 启动器和 `.cmd` 外壳只是父进程，先杀它就找不到真正操作桌面的子进程了。
   - 关机步骤 `computerUse.close`（`server/main.ts`，紧跟 `mcpManager.shutdown`）调用 `closeAllComputerUseSessions`。
+- Windows 组合键（`session.ts:needsRealKeys`、`pressWithRealKeys`）：上游在 Windows 默认用窗口消息按键，带不了 Ctrl/Shift/Alt，所以拒绝所有组合键；真实按键要 `key_method=global` 加进程环境变量 `OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS=1`。
+  - 这个变量还会把点击、拖动、滚动的后备方式变成真实鼠标，窗口不在最前就失败，所以只给 `keys` 进程，主进程不设，其他动作照旧在后台进行。
+  - `auto` 的组合键和 `key_method=global` 走 `keys` 进程：先最小读取一次应用（上游要求同一进程读过），再按键，最后由主进程读回界面，返回的编号才和主进程一致。主进程上次按 `window_id` 读取时，三步都用同一个窗口。
+  - 真实按键只送到最前的窗口。上游会先把目标切到最前，Windows 不允许时拒绝且不按键，结果里附上做法：对要输入的元素执行 `SetFocus`。主进程为此设 `OPEN_COMPUTER_USE_WINDOWS_ALLOW_FOCUS_ACTIONS=1`。
+  - 按键这一步不随停止取消，免得在按下和松开之间杀掉进程，让 Ctrl 一直按着；按完立即停。
 - 结果整形（`computer-use/result.ts:formatComputerUseResult`）：
   - text 块按序拼接；没有文本时把 `structuredContent` 序列化成 JSON。超过 80000 字符截断，首行注明。
   - 第一张 image 块进 `images`。base64 解码后超过 5 MiB 不进 `images`，只留说明，但仍建截图预览。

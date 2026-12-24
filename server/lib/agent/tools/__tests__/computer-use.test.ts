@@ -180,6 +180,9 @@ describe("ComputerUse arguments", () => {
 				.success,
 		).toBe(false);
 		expect(parse({ action: "get_app_state", app: "A", text_limit: "max" }).success).toBe(true);
+		const press = { action: "press_key", app: "A", key: "ctrl+a" };
+		expect(parse(press).success).toBe(true);
+		expect(parse({ ...press, key_method: "global" }).success).toBe(true);
 	});
 
 	test("validation errors say nothing was sent", () => {

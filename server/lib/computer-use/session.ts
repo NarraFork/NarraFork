@@ -19,12 +19,14 @@ import type { ComputerUseMcpResult } from "./result";
  * describes a screen that is already gone. Stopping a process never waits for that turn.
  * Nothing here retries an action: a desktop action that timed out may already have
  * happened, and repeating it blindly could click or type twice.
+ *
+ * On Windows a narrator gets a second process for key combinations, see `pressWithRealKeys`.
  */
 
 const DEFAULT_LIMITS = {
 	/** Close a process after this long without a call. */
 	idleTtlMs: 10 * 60_000,
-	/** Processes allowed at once across all narrators; the least recently used is closed. */
+	/** Processes of one kind allowed at once across all narrators; the least recently used is closed. */
 	maxSessions: 4,
 	/** Upper bound for one tools/call; never retried. */
 	callTimeoutMs: 60_000,
@@ -45,6 +47,9 @@ export interface ComputerUseSpawnSpec {
 	command: string;
 	args: string[];
 }
+
+/** `keys` only presses real keys on Windows; everything else, reading included, is `main`. */
+type ProcessKind = "main" | "keys";
 
 type CloseReason =
 	| "explicit"
@@ -78,7 +83,9 @@ class StderrTail {
 }
 
 interface ComputerUseSession {
+	key: string;
 	narratorId: string;
+	kind: ProcessKind;
 	command: string;
 	client: Client;
 	transport: StdioClientTransport;
@@ -92,6 +99,8 @@ interface ComputerUseSession {
 	/** The process went away without NarraFork asking it to. */
 	exited: boolean;
 	idleTimer: ReturnType<typeof setTimeout> | null;
+	/** Apps last read through an explicit `window_id`; OCU acts on that window until the next read. */
+	observedWindows: Map<string, number>;
 }
 
 export interface ComputerUseCallOutcome {
@@ -112,6 +121,7 @@ export interface ComputerUseSessionStatus {
 
 let limits: ComputerUseLimits = { ...DEFAULT_LIMITS };
 let spawnOverride: ComputerUseSpawnSpec | null = null;
+let platform: NodeJS.Platform = process.platform;
 
 const sessions = hotSafe(
 	"narrafork:computer-use-sessions",
@@ -131,6 +141,19 @@ if (hotOnce("narrafork:computer-use-session-ends")) {
 	eventBus.on("narrator:status_changed", (event) => {
 		if (event.status === "archived") end(event.narratorId);
 	});
+}
+
+function sessionKey(narratorId: string, kind: ProcessKind): string {
+	return kind === "main" ? narratorId : `${narratorId}\u0000${kind}`;
+}
+
+function sessionsOfKind(kind: ProcessKind): ComputerUseSession[] {
+	return [...sessions.values()].filter((session) => session.kind === kind);
+}
+
+/** Tell the narrator on its next call; only the main process holds indexes the model has seen. */
+function markInvalidated(session: ComputerUseSession, why: string): void {
+	if (session.kind === "main") invalidated.set(session.narratorId, staleIndexNotice(why));
 }
 
 function staleIndexNotice(why: string): string {
@@ -162,11 +185,17 @@ async function settleStderr(session: ComputerUseSession): Promise<void> {
 	if (timer) clearTimeout(timer);
 }
 
-function childEnv(): Record<string, string> {
+function childEnv(kind: ProcessKind): Record<string, string> {
 	const env: Record<string, string> = {};
+	const windows: Record<string, string> = {};
+	// Lets the model bring a window forward: "SetFocus" as a secondary action, refused otherwise.
+	if (platform === "win32") windows.OPEN_COMPUTER_USE_WINDOWS_ALLOW_FOCUS_ACTIONS = "1";
+	// Real keys. The flag also turns clicks, drags and scrolling into real mouse input that fails
+	// unless the window is in front, which is why only the `keys` process gets it.
+	if (kind === "keys") windows.OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS = "1";
 	// The user's ambient proxy, like any MCP stdio server; no software cursor drawn by a
 	// process the person at the desktop did not start themselves.
-	const source = envWithAmbientProxy({ OPEN_COMPUTER_USE_VISUAL_CURSOR: "0" });
+	const source = envWithAmbientProxy({ OPEN_COMPUTER_USE_VISUAL_CURSOR: "0", ...windows });
 	for (const [key, value] of Object.entries(source)) if (value !== undefined) env[key] = value;
 	return env;
 }
@@ -246,7 +275,7 @@ async function closeSession(session: ComputerUseSession, reason: CloseReason): P
 	if (session.closeReason !== null) return;
 	session.closeReason = reason;
 	clearIdleTimer(session);
-	if (sessions.get(session.narratorId) === session) sessions.delete(session.narratorId);
+	if (sessions.get(session.key) === session) sessions.delete(session.key);
 	await stopProcess(session, reason);
 }
 
@@ -282,11 +311,8 @@ function scheduleIdleClose(session: ComputerUseSession): void {
 	const ttl = limits.idleTtlMs;
 	const timer = setTimeout(() => {
 		// A call that is using the process cleared this timer; it schedules its own when done.
-		if (sessions.get(session.narratorId) !== session || session.busy) return;
-		invalidated.set(
-			session.narratorId,
-			staleIndexNotice(`after ${describeDuration(ttl)} without use`),
-		);
+		if (sessions.get(session.key) !== session || session.busy) return;
+		markInvalidated(session, `after ${describeDuration(ttl)} without use`);
 		void closeSession(session, "idle");
 	}, ttl);
 	timer.unref?.();
@@ -298,15 +324,15 @@ function scheduleIdleClose(session: ComputerUseSession): void {
  * The caller has the desktop to itself, so every registered process is idle.
  */
 async function reserveSlot(session: ComputerUseSession): Promise<void> {
-	while (sessions.size >= limits.maxSessions) {
-		const victim = [...sessions.values()].reduce((oldest, candidate) =>
+	for (;;) {
+		const running = sessionsOfKind(session.kind);
+		if (running.length < limits.maxSessions) break;
+		const victim = running.reduce((oldest, candidate) =>
 			candidate.lastUsedAt < oldest.lastUsedAt ? candidate : oldest,
 		);
-		invalidated.set(
-			victim.narratorId,
-			staleIndexNotice(
-				`to stay within the limit of ${limits.maxSessions} concurrent ComputerUse processes`,
-			),
+		markInvalidated(
+			victim,
+			`to stay within the limit of ${limits.maxSessions} concurrent ComputerUse processes`,
 		);
 		logger.info("ComputerUse: closing the least recently used open-computer-use process", {
 			narratorId: victim.narratorId,
@@ -314,16 +340,21 @@ async function reserveSlot(session: ComputerUseSession): Promise<void> {
 		});
 		await closeSession(victim, "evicted");
 	}
-	sessions.set(session.narratorId, session);
+	sessions.set(session.key, session);
 }
 
-async function startSession(narratorId: string, signal?: AbortSignal): Promise<ComputerUseSession> {
+async function startSession(
+	narratorId: string,
+	kind: ProcessKind,
+	signal?: AbortSignal,
+): Promise<ComputerUseSession> {
+	const key = sessionKey(narratorId, kind);
 	const spec = await spawnSpec();
 	const connectTimeoutMs = limits.connectTimeoutMs;
 	const transport = new StdioClientTransport({
 		command: spec.command,
 		args: spec.args,
-		env: childEnv(),
+		env: childEnv(kind),
 		stderr: "pipe",
 	});
 	const stderr = new StderrTail();
@@ -348,7 +379,9 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 	);
 	const now = Date.now();
 	const session: ComputerUseSession = {
+		key,
 		narratorId,
+		kind,
 		command: spec.command,
 		client,
 		transport,
@@ -360,6 +393,7 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 		closeReason: null,
 		exited: false,
 		idleTimer: null,
+		observedWindows: new Map(),
 	};
 	await reserveSlot(session);
 	// Set before connect: the SDK chains a pre-existing onclose into its own handler, which
@@ -378,7 +412,7 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 			}
 		}
 		clearIdleTimer(session);
-		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
+		if (sessions.get(key) === session) sessions.delete(key);
 	};
 	try {
 		await raceDeadline(client.connect(transport), connectTimeoutMs, signal);
@@ -386,13 +420,13 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 	} catch (error) {
 		starting = false;
 		session.closeReason = "failed";
-		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
+		if (sessions.get(key) === session) sessions.delete(key);
 		await stopProcess(session, "failed");
 		await settleStderr(session);
 		throw startupError(session, error, connectTimeoutMs);
 	}
 	if (session.exited || session.closeReason !== null) {
-		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
+		if (sessions.get(key) === session) sessions.delete(key);
 		// A close may have come before the child existed; make sure no process is left.
 		await stopProcess(session, session.closeReason ?? "failed");
 		await settleStderr(session);
@@ -403,6 +437,7 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 	}
 	logger.info("ComputerUse: started open-computer-use", {
 		narratorId,
+		kind,
 		command: spec.command,
 		pid: transport.pid,
 	});
@@ -487,6 +522,138 @@ async function acquireDesktop(name: string, signal?: AbortSignal): Promise<() =>
 	return release;
 }
 
+interface CallOptions {
+	signal?: AbortSignal;
+	assertAllowed?: () => void;
+}
+
+/** Send one call to a narrator's process, starting it on first use. The caller holds the desktop. */
+async function callProcess(
+	narratorId: string,
+	kind: ProcessKind,
+	name: string,
+	args: Record<string, unknown>,
+	{ signal, assertAllowed }: CallOptions,
+): Promise<ComputerUseCallOutcome> {
+	assertAllowed?.();
+	let session = sessions.get(sessionKey(narratorId, kind));
+	if (!session) {
+		session = await startSession(narratorId, kind, signal);
+		scheduleIdleClose(session);
+		session.busy = false;
+		assertAllowed?.();
+	}
+	const current = session;
+	current.busy = true;
+	current.lastUsedAt = Date.now();
+	clearIdleTimer(current);
+	try {
+		const raw = await current.client.callTool({ name, arguments: args }, undefined, {
+			...(signal ? { signal } : {}),
+			timeout: limits.callTimeoutMs,
+		});
+		const result = raw as unknown as ComputerUseMcpResult;
+		if (kind === "keys") return { result };
+		if (name === "get_app_state" && result.isError !== true) {
+			const app = String(args.app).toLowerCase();
+			if (typeof args.window_id === "number") current.observedWindows.set(app, args.window_id);
+			else current.observedWindows.delete(app);
+		}
+		const notice = invalidated.get(narratorId);
+		invalidated.delete(narratorId);
+		return { result, ...(notice ? { notice } : {}) };
+	} catch (error) {
+		const failure = await callError(current, name, error, signal);
+		// Cancelling the request does not stop a long drag or text already under way.
+		if (current.closeReason === null && !current.exited && interrupted(error, signal)) {
+			markInvalidated(current, "because an action was cancelled or timed out");
+			await closeSession(current, "interrupted");
+		}
+		throw failure;
+	} finally {
+		current.busy = false;
+		current.lastUsedAt = Date.now();
+		if (sessions.get(current.key) === current) scheduleIdleClose(current);
+	}
+}
+
+/**
+ * Whether `press_key` has to press real keys. On Windows OCU otherwise posts window messages,
+ * which cannot carry Ctrl, Shift or Alt, so it refuses every combination.
+ */
+function needsRealKeys(name: string, args: Record<string, unknown>): boolean {
+	if (platform !== "win32" || name !== "press_key") return false;
+	if (args.key_method === "global") return true;
+	const key = String(args.key);
+	return (args.key_method ?? "auto") === "auto" && key.length > 1 && key.includes("+");
+}
+
+function resultText(result: ComputerUseMcpResult): string {
+	return result.content.map((item) => item.text ?? "").join("\n");
+}
+
+/**
+ * Press keys on Windows through the narrator's `keys` process, then read the app back through its
+ * main process, whose element indexes are the ones the model uses.
+ *
+ * Real keys go to the window in front. OCU brings the target forward first and refuses, with
+ * nothing pressed, when Windows does not let it.
+ */
+async function pressWithRealKeys(
+	narratorId: string,
+	args: Record<string, unknown>,
+	options: CallOptions,
+): Promise<ComputerUseCallOutcome> {
+	const app = String(args.app);
+	const windowId = sessions
+		.get(sessionKey(narratorId, "main"))
+		?.observedWindows.get(app.toLowerCase());
+	const target = { app, ...(windowId === undefined ? {} : { window_id: windowId }) };
+	// OCU acts only on an app the same process has read; this is the cheapest read it offers.
+	const seen = await callProcess(
+		narratorId,
+		"keys",
+		"get_app_state",
+		{ ...target, include_screenshot: false, max_tree_nodes: 1 },
+		options,
+	);
+	if (seen.result.isError === true) return seen;
+	if (options.signal?.aborted) {
+		throw new Error('"press_key" was cancelled before it was sent; no key was pressed.');
+	}
+	// Not cancellable: killing the process between key down and key up would leave Ctrl held.
+	const { result } = await callProcess(
+		narratorId,
+		"keys",
+		"press_key",
+		{ app, key: args.key, key_method: "global" },
+		{ assertAllowed: options.assertAllowed },
+	);
+	if (result.isError === true) {
+		if (!resultText(result).includes("not foreground")) return { result };
+		const hint =
+			`"${args.key}" was not pressed: it needs real keys, which only reach the window in front, and ` +
+			`Windows did not let ${app} come forward. Run perform_secondary_action with secondary_action ` +
+			'"SetFocus" on the element that should get the keys, or click the app\'s button in the app ' +
+			'"Taskbar", then press the keys again.';
+		return { result: { ...result, content: [...result.content, { type: "text", text: hint }] } };
+	}
+	const unread = (why: string) =>
+		`"${args.key}" was pressed in ${app}, but reading the app afterwards failed: ${why}\n` +
+		"Run get_app_state before the next action instead of pressing it again.";
+	let after: ComputerUseCallOutcome;
+	try {
+		after = await callProcess(narratorId, "main", "get_app_state", target, options);
+	} catch (error) {
+		throw new Error(unread(error instanceof Error ? error.message : String(error)), {
+			cause: error,
+		});
+	}
+	if (after.result.isError !== true) return after;
+	// The keys may have closed the window, which is no failure of the press.
+	return { result: { content: [{ type: "text", text: unread(resultText(after.result)) }] } };
+}
+
 /**
  * Call one OCU tool for a narrator, starting its process on first use.
  *
@@ -499,57 +666,20 @@ export async function callComputerUseTool(
 	narratorId: string,
 	name: string,
 	args: Record<string, unknown>,
-	options: { signal?: AbortSignal; assertAllowed?: () => void } = {},
+	options: CallOptions = {},
 ): Promise<ComputerUseCallOutcome> {
-	const { signal, assertAllowed } = options;
-	const release = await acquireDesktop(name, signal);
+	const release = await acquireDesktop(name, options.signal);
 	try {
-		assertAllowed?.();
-		let session = sessions.get(narratorId);
-		if (!session) {
-			session = await startSession(narratorId, signal);
-			scheduleIdleClose(session);
-			session.busy = false;
-			assertAllowed?.();
-		}
-		const current = session;
-		current.busy = true;
-		current.lastUsedAt = Date.now();
-		clearIdleTimer(current);
-		try {
-			const raw = await current.client.callTool({ name, arguments: args }, undefined, {
-				...(signal ? { signal } : {}),
-				timeout: limits.callTimeoutMs,
-			});
-			const notice = invalidated.get(narratorId);
-			invalidated.delete(narratorId);
-			return {
-				result: raw as unknown as ComputerUseMcpResult,
-				...(notice ? { notice } : {}),
-			};
-		} catch (error) {
-			const failure = await callError(current, name, error, signal);
-			// Cancelling the request does not stop a long drag or text already under way.
-			if (current.closeReason === null && !current.exited && interrupted(error, signal)) {
-				invalidated.set(
-					narratorId,
-					staleIndexNotice("because an action was cancelled or timed out"),
-				);
-				await closeSession(current, "interrupted");
-			}
-			throw failure;
-		} finally {
-			current.busy = false;
-			current.lastUsedAt = Date.now();
-			if (sessions.get(narratorId) === current) scheduleIdleClose(current);
-		}
+		return needsRealKeys(name, args)
+			? await pressWithRealKeys(narratorId, args, options)
+			: await callProcess(narratorId, "main", name, args, options);
 	} finally {
 		release();
 	}
 }
 
 /**
- * End a narrator's OCU process at once, also in the middle of a call (which then reports an
+ * End a narrator's OCU processes at once, also in the middle of a call (which then reports an
  * unknown outcome); its element indexes go with it.
  */
 export async function closeComputerUseSession(
@@ -557,16 +687,18 @@ export async function closeComputerUseSession(
 	reason: "explicit" | "session ended" = "explicit",
 ): Promise<boolean> {
 	invalidated.delete(narratorId);
-	const session = sessions.get(narratorId);
-	if (!session) return false;
-	await closeSession(session, reason);
-	return true;
+	const own = [...sessions.values()].filter((session) => session.narratorId === narratorId);
+	await Promise.all(own.map((session) => closeSession(session, reason)));
+	return own.length > 0;
 }
 
 /** Local snapshot for diagnostics; never starts a process. */
 export function getComputerUseSessionStatus(narratorId: string): ComputerUseSessionStatus {
-	const session = sessions.get(narratorId);
-	const base = { activeSessions: sessions.size, maxSessions: limits.maxSessions };
+	const session = sessions.get(sessionKey(narratorId, "main"));
+	const base = {
+		activeSessions: sessionsOfKind("main").length,
+		maxSessions: limits.maxSessions,
+	};
 	if (!session || session.exited || session.closeReason !== null)
 		return { running: false, ...base };
 	return {
@@ -596,4 +728,9 @@ export function setComputerUseSpawnOverrideForTests(spec: ComputerUseSpawnSpec |
 /** Test-only: shorten timeouts and limits; `null` restores the production values. */
 export function setComputerUseLimitsForTests(overrides: Partial<ComputerUseLimits> | null): void {
 	limits = { ...DEFAULT_LIMITS, ...(overrides ?? {}) };
+}
+
+/** Test-only: act as if NarraFork ran on this platform; `null` restores the real one. */
+export function setComputerUsePlatformForTests(value: NodeJS.Platform | null): void {
+	platform = value ?? process.platform;
 }
