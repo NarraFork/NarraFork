@@ -867,6 +867,8 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				);
 				if (strategy === "index" && sort === "relevance") {
 					expect(beforeLimit).toContain("ORDER BY rank_score ASC NULLS LAST");
+					// The rank is discounted by the message's age.
+					expect(beforeLimit).toContain("now() - m.created_at::timestamptz");
 				}
 			}
 			await store.searchRecallMessages(query({ strategy, origins: ["user"] }));

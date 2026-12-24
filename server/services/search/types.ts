@@ -283,8 +283,9 @@ export interface RecallSearchQuery {
 	origins?: readonly RecallOrigin[];
 	senderKinds?: readonly RecallSenderKind[];
 	senderIds?: readonly string[];
-	/** Defaults to relevance; without index ranks, relevance falls back to newest.
-	 * All modes break ties by message id ascending, index relevance first by newest. */
+	/** Defaults to relevance: the index rank discounted by age ({@link RECALL_FRESHNESS});
+	 * without index ranks it falls back to newest. All modes break ties by message id
+	 * ascending, index relevance first by newest. */
 	sort?: RecallSort;
 	text: string;
 	strategy: SearchStrategy;
@@ -295,6 +296,15 @@ export interface RecallSearchQuery {
 	/** Characters of body text the substring path returns as its excerpt. */
 	previewChars: number;
 }
+
+/**
+ * How Recall's relevance sort discounts age. A match keeps `floor + (1 - floor) * h / (h + age)`
+ * of its strength, `h` being `halfLifeDays`: all of it today, 65% after a month, never less than
+ * `floor`. Match strength alone kept surfacing months-old messages over the recent one being
+ * looked for. A factor, not a sum, because backends' strengths have no common scale, and within
+ * one old conversation it is nearly constant, which leaves the order to the match.
+ */
+export const RECALL_FRESHNESS = { floor: 0.3, halfLifeDays: 30 } as const;
 
 /** Match all terms, or any one of them. Any-term matching exists for passive injection,
  *  whose input is a natural-language sentence rather than a deliberate query. */
