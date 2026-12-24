@@ -35,14 +35,14 @@ describe("retired settings", () => {
 				transfersDir: "/srv/transfers",
 				transferConcurrency: 2,
 			},
-			codex: { ...base.codex, defaultReasoningEffort: null, useWebSearch: false },
+			codex: { ...base.codex, defaultReasoningEffort: null, useWebSocket: false },
 		});
 
 		const loaded = reloadSettings();
 		expect(loaded.workspace.localExecutor).toBe(false);
 		expect(loaded.update?.channel).toBe("beta");
 		expect(loaded.devices?.transferConcurrency).toBe(2);
-		expect(loaded.codex?.useWebSearch).toBe(false);
+		expect(loaded.codex?.useWebSocket).toBe(false);
 
 		const saved = JSON.parse(readFileSync(path, "utf8"));
 		for (const group of ["chapters", "containers", "editor"]) {
