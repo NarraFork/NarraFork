@@ -6,7 +6,6 @@ import {
 	Center,
 	Group,
 	Loader,
-	NumberInput,
 	ScrollArea,
 	SegmentedControl,
 	Text,
@@ -17,6 +16,7 @@ import type { OutlineBoardTask } from "@shared/outline-task-board";
 import { IconChecklist, IconInfoCircle, IconLock, IconX } from "@tabler/icons-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../../hooks/useAuth";
 import {
 	useNarrator,
 	useUpdateBehaviorFence,
@@ -35,8 +35,10 @@ import { useSpecImportStatus } from "../../../hooks/useSpecImport";
 import { useNarratorCurrentTask } from "../../../hooks/useTaskBoard";
 import { useUpdateRuntimeSettings } from "../../../hooks/useUpdateRuntimeSettings";
 import type { SpecOutlineBehavior, SpecTaskItem } from "../../../lib/api/spec";
+import { reminderInterval } from "../../../lib/draft-number";
 import { outlineTargetHref } from "../../../lib/outline-href";
 import { isOpenClick, useOutlineOpener, wantsNewPanel } from "../../../lib/outline-opener";
+import { DraftNumberInput } from "../../common/DraftNumberInput";
 import { SessionTaskBoard } from "../../outline/task-board/TaskBoardViews";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { NarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
@@ -803,6 +805,8 @@ function resolveAutoContinuationMode(
 
 function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 	const { t } = useTranslation("narrator");
+	const { data: user } = useCurrentUser();
+	const isAdmin = user?.role === "admin";
 	const { data: settingsData } = useRuntimeSettings();
 	const { data: narrator } = useNarrator(narratorId);
 
@@ -842,25 +846,26 @@ function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 	}, [narratorId, reflectionOverridesMutation]);
 
 	const handleSetAsDefault = useCallback(() => {
-		updateSettingsMutation.mutate({ agent: { autoContinuationMode: effectiveMode } });
-		reflectionOverridesMutation.mutate({ id: narratorId, autoContinuationOverride: "inherit" });
+		// Drop the session's own value only once the instance default is saved.
+		void updateSettingsMutation
+			.mutateAsync({ agent: { autoContinuationMode: effectiveMode } })
+			.then(
+				() =>
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						autoContinuationOverride: "inherit",
+					}),
+				() => {},
+			);
 	}, [effectiveMode, narratorId, reflectionOverridesMutation, updateSettingsMutation]);
 
 	const handleIntervalChange = useCallback(
 		async (value: number) => {
-			const next = Number.isFinite(value) ? Math.trunc(value) : -1;
-			let clamped = Math.max(-1, Math.min(1000, next));
-			if (clamped >= 0 && clamped <= 4) {
-				if (effectiveInterval < clamped) {
-					clamped = 5;
-				} else {
-					clamped = -1;
-				}
-			}
-			if (clamped === effectiveInterval) return;
+			const next = reminderInterval(value, effectiveInterval);
+			if (next === effectiveInterval) return;
 			reflectionOverridesMutation.mutate({
 				id: narratorId,
-				tasksReminderIntervalOverride: clamped === globalInterval ? null : clamped,
+				tasksReminderIntervalOverride: next === globalInterval ? null : next,
 			});
 		},
 		[effectiveInterval, narratorId, globalInterval, reflectionOverridesMutation],
@@ -871,8 +876,17 @@ function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 	}, [narratorId, reflectionOverridesMutation]);
 
 	const handleSetIntervalAsDefault = useCallback(() => {
-		updateSettingsMutation.mutate({ agent: { tasksReminderInterval: effectiveInterval } });
-		reflectionOverridesMutation.mutate({ id: narratorId, tasksReminderIntervalOverride: null });
+		// Drop the session's own value only once the instance default is saved.
+		void updateSettingsMutation
+			.mutateAsync({ agent: { tasksReminderInterval: effectiveInterval } })
+			.then(
+				() =>
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						tasksReminderIntervalOverride: null,
+					}),
+				() => {},
+			);
 	}, [effectiveInterval, narratorId, reflectionOverridesMutation, updateSettingsMutation]);
 
 	const isPending = reflectionOverridesMutation.isPending || updateSettingsMutation.isPending;
@@ -910,16 +924,18 @@ function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 					>
 						{t("override_followDefault")}
 					</Anchor>
-					<Anchor
-						component="button"
-						type="button"
-						size="xs"
-						c="dimmed"
-						style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
-						onClick={handleSetAsDefault}
-					>
-						{t("override_setAsDefault")}
-					</Anchor>
+					{isAdmin && (
+						<Anchor
+							component="button"
+							type="button"
+							size="xs"
+							c="dimmed"
+							style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
+							onClick={handleSetAsDefault}
+						>
+							{t("override_setAsDefault")}
+						</Anchor>
+					)}
 				</Group>
 			)}
 
@@ -928,7 +944,16 @@ function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 				<Text size="xs" fw={600}>
 					{t("spec.tasksReminderIntervalLabel")}
 				</Text>
-				<IntervalNumberInput value={effectiveInterval} onCommit={handleIntervalChange} />
+				<DraftNumberInput
+					size="xs"
+					w={110}
+					min={-1}
+					max={1000}
+					step={1}
+					allowDecimal={false}
+					value={effectiveInterval}
+					onCommit={handleIntervalChange}
+				/>
 			</Group>
 			<Text size="xs" c="dimmed" mb={intervalDiffers ? 2 : 4}>
 				{effectiveInterval > 0
@@ -947,77 +972,21 @@ function AutoContinuationControl({ narratorId }: { narratorId: string }) {
 					>
 						{t("override_followDefault")}
 					</Anchor>
-					<Anchor
-						component="button"
-						type="button"
-						size="xs"
-						c="dimmed"
-						style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
-						onClick={handleSetIntervalAsDefault}
-					>
-						{t("override_setAsDefault")}
-					</Anchor>
+					{isAdmin && (
+						<Anchor
+							component="button"
+							type="button"
+							size="xs"
+							c="dimmed"
+							style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
+							onClick={handleSetIntervalAsDefault}
+						>
+							{t("override_setAsDefault")}
+						</Anchor>
+					)}
 				</Group>
 			)}
 		</Box>
-	);
-}
-
-/**
- * Interval NumberInput that keeps the typed value as local draft state and only
- * commits on blur or Enter. Committing per keystroke would fire a save on every
- * character and the accompanying `disabled` toggle would strip keyboard focus
- * mid-typing. Intentionally never disabled for the same reason: the value is
- * re-synced from props whenever the field is not being edited.
- */
-function IntervalNumberInput({
-	value,
-	onCommit,
-}: {
-	value: number;
-	onCommit: (next: number) => void;
-}) {
-	const [draft, setDraft] = useState<number | string>(value);
-	// Live-typing flag as a ref: it never affects the render output, it only gates
-	// the prop-sync effect below.
-	const editingRef = useRef(false);
-
-	useEffect(() => {
-		if (editingRef.current) return;
-		setDraft(value);
-	}, [value]);
-
-	const commit = useCallback(() => {
-		editingRef.current = false;
-		const parsed = typeof draft === "number" ? draft : Number.parseInt(String(draft).trim(), 10);
-		if (!Number.isFinite(parsed)) {
-			setDraft(value);
-			return;
-		}
-		onCommit(parsed);
-	}, [draft, onCommit, value]);
-
-	return (
-		<NumberInput
-			size="xs"
-			w={110}
-			min={-1}
-			max={1000}
-			step={1}
-			allowDecimal={false}
-			value={draft}
-			onChange={(v) => {
-				editingRef.current = true;
-				setDraft(v);
-			}}
-			onBlur={commit}
-			onKeyDown={(e) => {
-				if (e.key === "Enter") {
-					e.preventDefault();
-					commit();
-				}
-			}}
-		/>
 	);
 }
 
@@ -1041,6 +1010,8 @@ function resolveFenceAttach(override: FenceAttachOverride, globalDefault: boolea
  */
 function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 	const { t } = useTranslation("narrator");
+	const { data: user } = useCurrentUser();
+	const isAdmin = user?.role === "admin";
 	const { data: settingsData } = useRuntimeSettings();
 	const { data: narrator } = useNarrator(narratorId);
 
@@ -1065,20 +1036,12 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 
 	const handleIntervalChange = useCallback(
 		async (value: number) => {
-			const next = Number.isFinite(value) ? Math.trunc(value) : -1;
-			let clamped = Math.max(-1, Math.min(1000, next));
-			if (clamped >= 0 && clamped <= 4) {
-				if (effectiveInterval < clamped) {
-					clamped = 5;
-				} else {
-					clamped = -1;
-				}
-			}
-			if (clamped === effectiveInterval) return;
+			const next = reminderInterval(value, effectiveInterval);
+			if (next === effectiveInterval) return;
 			// Store as override; if it equals the global default, fall back to "follow default".
 			fenceMutation.mutate({
 				id: narratorId,
-				behaviorFenceIntervalOverride: clamped === globalInterval ? null : clamped,
+				behaviorFenceIntervalOverride: next === globalInterval ? null : next,
 			});
 		},
 		[effectiveInterval, fenceMutation, narratorId, globalInterval],
@@ -1100,8 +1063,13 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 	}, [fenceMutation, narratorId]);
 
 	const handleSetIntervalAsDefault = useCallback(() => {
-		updateSettingsMutation.mutate({ agent: { behaviorFenceInterval: effectiveInterval } });
-		fenceMutation.mutate({ id: narratorId, behaviorFenceIntervalOverride: null });
+		// Drop the session's own value only once the instance default is saved.
+		void updateSettingsMutation
+			.mutateAsync({ agent: { behaviorFenceInterval: effectiveInterval } })
+			.then(
+				() => fenceMutation.mutate({ id: narratorId, behaviorFenceIntervalOverride: null }),
+				() => {},
+			);
 	}, [effectiveInterval, fenceMutation, narratorId, updateSettingsMutation]);
 
 	const handleFollowDefaultAttach = useCallback(() => {
@@ -1109,8 +1077,13 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 	}, [fenceMutation, narratorId]);
 
 	const handleSetAttachAsDefault = useCallback(() => {
-		updateSettingsMutation.mutate({ agent: { behaviorFenceAttachTasks: effectiveAttach } });
-		fenceMutation.mutate({ id: narratorId, behaviorFenceAttachOverride: "inherit" });
+		// Drop the session's own value only once the instance default is saved.
+		void updateSettingsMutation
+			.mutateAsync({ agent: { behaviorFenceAttachTasks: effectiveAttach } })
+			.then(
+				() => fenceMutation.mutate({ id: narratorId, behaviorFenceAttachOverride: "inherit" }),
+				() => {},
+			);
 	}, [effectiveAttach, fenceMutation, narratorId, updateSettingsMutation]);
 
 	const intervalDiffers = intervalOverride !== null;
@@ -1123,7 +1096,16 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 				<Text size="xs" fw={600}>
 					{t("spec.fenceIntervalLabel")}
 				</Text>
-				<IntervalNumberInput value={effectiveInterval} onCommit={handleIntervalChange} />
+				<DraftNumberInput
+					size="xs"
+					w={110}
+					min={-1}
+					max={1000}
+					step={1}
+					allowDecimal={false}
+					value={effectiveInterval}
+					onCommit={handleIntervalChange}
+				/>
 			</Group>
 			<Text size="xs" c="dimmed" mb={intervalDiffers ? 2 : 6}>
 				{effectiveInterval > 0
@@ -1142,16 +1124,18 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 					>
 						{t("override_followDefault")}
 					</Anchor>
-					<Anchor
-						component="button"
-						type="button"
-						size="xs"
-						c="dimmed"
-						style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
-						onClick={handleSetIntervalAsDefault}
-					>
-						{t("override_setAsDefault")}
-					</Anchor>
+					{isAdmin && (
+						<Anchor
+							component="button"
+							type="button"
+							size="xs"
+							c="dimmed"
+							style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
+							onClick={handleSetIntervalAsDefault}
+						>
+							{t("override_setAsDefault")}
+						</Anchor>
+					)}
 				</Group>
 			)}
 
@@ -1186,16 +1170,18 @@ function BehaviorFenceControl({ narratorId }: { narratorId: string }) {
 					>
 						{t("override_followDefault")}
 					</Anchor>
-					<Anchor
-						component="button"
-						type="button"
-						size="xs"
-						c="dimmed"
-						style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
-						onClick={handleSetAttachAsDefault}
-					>
-						{t("override_setAsDefault")}
-					</Anchor>
+					{isAdmin && (
+						<Anchor
+							component="button"
+							type="button"
+							size="xs"
+							c="dimmed"
+							style={{ textDecoration: "underline", opacity: isPending ? 0.45 : 1 }}
+							onClick={handleSetAttachAsDefault}
+						>
+							{t("override_setAsDefault")}
+						</Anchor>
+					)}
 				</Group>
 			)}
 		</Box>

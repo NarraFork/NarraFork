@@ -41,6 +41,8 @@ const TEMPLATE_PREFIXES = [
 	"executorRouteFallbackReason_",
 	"executorRouteFixed_",
 	"executorRouteStage_",
+	"gatewayConnectReason_",
+	"gatewayProxyScope_",
 	"integrationsAttention_",
 	"ldapStage_",
 	"modelLibrary.issue.",
@@ -94,6 +96,7 @@ const TEMPLATE_KEYS = [
 	...["ready", "unknown", "unavailable", "missing", "partial", "hidden"].map(
 		(s) => `modelFlow.${s}`,
 	),
+	...["ReadOnly", "DontAsk", "Bypass"].map((mode) => `oauthAppsPolicyPermissionMode${mode}Desc`),
 	...["Gentle", "Chime", "Alert", "Soft"].map((name) => `notifySound${name}`),
 ];
 

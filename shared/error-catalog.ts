@@ -104,6 +104,20 @@ export const ERROR_CATALOG = {
 		en: "Messaging or running a team coordinator, or changing its team's base branch, requires write access to its project",
 	},
 
+	// --- notifications ---------------------------------------------------------
+	/** A DingTalk/Feishu webhook that is not a complete https address, when tested or saved. */
+	NOTIFICATION_WEBHOOK_HTTPS_REQUIRED: {
+		status: 400,
+		code: "VALIDATION_ERROR",
+		en: "The webhook must be a complete address starting with https://",
+	},
+	/** Only an administrator may point a webhook at this machine or its local network. */
+	NOTIFICATION_WEBHOOK_LOCAL_ADDRESS: {
+		status: 400,
+		code: "VALIDATION_ERROR",
+		en: "The webhook points to this machine or its local network. Only an administrator can use such an address.",
+	},
+
 	// --- retired features ------------------------------------------------------
 	TUTORIAL_REMOVED: {
 		status: 410,

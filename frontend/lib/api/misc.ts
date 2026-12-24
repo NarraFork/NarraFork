@@ -5,6 +5,7 @@ import type {
 import type { ResolvedBranding } from "@shared/branding";
 import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
 import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
+import type { GatewayStatusResponse } from "@shared/gateway-status";
 import type { MainThreadDiagnostics } from "@shared/main-thread-diagnostics";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MemoryReport } from "@shared/memory-diagnostics";
@@ -1840,11 +1841,12 @@ export const miscApi = {
 			qrcodeUrl?: string;
 			qrcodeToken?: string;
 		}>("/gateway/weixin/qr-poll"),
+	gatewayStatus: () => request<GatewayStatusResponse>("/gateway/status"),
 	gatewayReload: (platforms?: string[]) =>
-		request<{ ok: boolean; reloaded: string[]; status: { started: boolean; platforms: string[] } }>(
-			"/gateway/reload",
-			{ method: "POST", body: JSON.stringify({ platforms }) },
-		),
+		request<GatewayStatusResponse>("/gateway/reload", {
+			method: "POST",
+			body: JSON.stringify({ platforms }),
+		}),
 
 	// Hooks
 	listHooks: (projectId?: string) =>

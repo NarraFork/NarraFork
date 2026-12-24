@@ -130,7 +130,7 @@ keywords:
   - manualSources
   - inputLimited
 status: draft
-verified_at: 567af687c
+verified_at: c4a854eb0
 ---
 # 来源组与模型列表
 
@@ -188,7 +188,7 @@ verified_at: 567af687c
   - 全局仅可启用、禁用或重排智能因素；单模型可继承默认、单独智能排序或指定完整来源顺序。`ModelRoutingOrder` 支持拖放和上下移动。草稿保留两套排序，只序列化当前模式；改回继承保存 `null`，不复制当前默认规则。
   - 编辑器以管理 API 返回的候选在本地 `decideAutoRoute` 预览。离线项可保留顺位，`unavailable` 不展示为可用；仅手动来源不参与排序。默认规则不会覆盖已有例外。
   - 独立于用途草稿[按修订保存](../../platform/settings.md)。409 时保留本地修改，显式重新加载才丢弃；无改动且 `undoTarget` 匹配当前范围与模型时才提供撤销并要求确认。
-- 用途与显隐走实例草稿。`ModelSettingsLeaveGuard` 在有改动时拦截离开设置或转到独立的供应商页，允许保存、放弃整份草稿或取消；保存未成功不跳转。模型表、详情与覆盖见[模型目录](catalog.md)。
+- 用途与显隐走实例草稿。离开设置时由[统一的离开确认](../../platform/settings.md)处理，在设置内切换页面不丢草稿。模型表、详情与覆盖见[模型目录](catalog.md)。
 - [供应商页](../providers/settings-ui.md)的 `AutoParticipationSwitch` 控制来源是否参与自动路由。`ModelProtocolSelect` 在来源参数的高级设置中使用，不由供应商列表写入；保存规则见[实例设置](../../platform/settings.md)。
 - 前缀迁移同时重写 `modelProtocols` 与旧 `modelProtocolOverrides`，保留上游 ID 内的冒号。还要改模型手动顺序及单步撤销里的绑定，涉及选路配置时更新其修订；协议键或顺序发生冲突，在移动连接级覆盖前拒绝迁移。
 - [旧模型引用](../../data/migrations.md)在启动和导入时迁移。改前缀走 `provider-prefix-migration-service.ts`，`rewriteLibrary` 和连接覆盖一起预检冲突，保持模型 ID 与渠道；`migrateProviderPrefixReferences` 只改设置草稿，模型库与覆盖在数据库更新成功后和设置保存同步写入，失败一起还原，中途停机由启动时的日志恢复回退。前缀中间可以有空格，首尾空白、换行和控制字符不行（`MODEL_BINDING_PATTERN`）。模型已不可用的叙述者批量修复见 `broken-model-migration-service.ts`（扫描 `scanBrokenModelNarrators` 按 id 键集每批 250 行在读 Worker 上执行，`worker-required`、30s 超时；`provider_missing` 默认勾选，`model_not_listed` 默认不勾，规则在前端 `broken-model-selection.ts`）。

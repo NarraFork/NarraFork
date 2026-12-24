@@ -283,7 +283,8 @@ export function PathRulesPopover({
 						updateCmdBl.mutate({
 							entryId: rule.id ?? "",
 							pattern: rule.pattern,
-							denyPrompt: rule.denyPrompt,
+							// This endpoint keeps fields that are left out; null clears it.
+							denyPrompt: rule.denyPrompt ?? null,
 							enabled: rule.enabled,
 							selector: rule.selector,
 						})

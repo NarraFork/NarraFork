@@ -1,7 +1,7 @@
-import { Alert, Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
+import { Alert, Button, Group, Stack, Title } from "@mantine/core";
 import { IconPlus } from "@tabler/icons-react";
-import { createFileRoute, Link, useBlocker } from "@tanstack/react-router";
-import { useEffect, useMemo } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	CatalogStatusCard,
@@ -10,54 +10,10 @@ import {
 import { ModelsSection } from "../../components/settings/ModelsSection";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 import { useAllModels } from "../../hooks/useModels";
-import { useSettingsFeatureCapability } from "../../hooks/usePlatform";
 
 export const Route = createFileRoute("/settings/models")({
 	component: SettingsModelsPage,
 });
-
-function ModelSettingsLeaveGuard() {
-	const { t } = useTranslation("settings");
-	const { isDirty, isSaving, save, discard } = useInstanceSettingsContext();
-	const { patchSupported } = useSettingsFeatureCapability();
-	// Other instance pages share this draft. Providers has its own form and save button.
-	const blocker = useBlocker({
-		disabled: !isDirty,
-		enableBeforeUnload: isDirty,
-		withResolver: true,
-		shouldBlockFn: ({ next }) =>
-			!/^\/settings(?:\/|$)/.test(next.pathname) ||
-			/^\/settings\/providers(?:\/|$)/.test(next.pathname),
-	});
-	// Saving is asynchronous. Only leave once the shared draft is clean, never on failure.
-	useEffect(() => {
-		if (!isDirty) blocker.proceed?.();
-	}, [blocker.proceed, isDirty]);
-	return (
-		<Modal
-			opened={blocker.status === "blocked"}
-			onClose={() => blocker.reset?.()}
-			title={t("modelSettingsLeaveTitle")}
-			centered
-			size="sm"
-		>
-			<Stack>
-				<Text size="sm">{t("modelSettingsLeaveHint")}</Text>
-				<Group justify="flex-end" gap="xs">
-					<Button size="xs" variant="subtle" onClick={() => blocker.reset?.()}>
-						{t("common:cancel")}
-					</Button>
-					<Button size="xs" color="red" variant="light" disabled={isSaving} onClick={discard}>
-						{t("unsavedDiscard")}
-					</Button>
-					<Button size="xs" loading={isSaving} disabled={!patchSupported} onClick={save}>
-						{t("unsavedSave")}
-					</Button>
-				</Group>
-			</Stack>
-		</Modal>
-	);
-}
 
 function SettingsModelsPage() {
 	const { t } = useTranslation("settings");
@@ -77,7 +33,6 @@ function SettingsModelsPage() {
 
 	return (
 		<Stack>
-			<ModelSettingsLeaveGuard />
 			<Group justify="space-between" gap="xs">
 				<Title order={3}>{t("modelsSection")}</Title>
 				<Group gap={6}>

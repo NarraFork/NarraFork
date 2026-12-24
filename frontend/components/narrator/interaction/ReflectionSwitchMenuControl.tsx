@@ -28,7 +28,7 @@ export function ReflectionSwitchMenuControl({
 	disabled: boolean;
 	onChange: (value: BooleanOverride) => void;
 	onFollowDefault: () => void;
-	onSetAsDefault: () => void;
+	onSetAsDefault?: () => void;
 	t: (key: string) => string;
 }) {
 	if (!visible) return null;

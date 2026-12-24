@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type {
 	PersistedRecentTab,
 	RecentTabsMutationResult,
@@ -1007,6 +1007,26 @@ function expectMaskedSecrets(preferences: Record<string, unknown>): void {
 }
 
 describe("user preferences secret serialization", () => {
+	// Gateway settings are saved by administrators; afterEach restores the role.
+	beforeEach(() => {
+		authUser.role = "admin";
+	});
+
+	it("saves gateway settings for administrators only", async () => {
+		seedPreferences([], { gatewayConfig: JSON.stringify(storedGatewayConfig) });
+		authUser.role = "user";
+		const patch = (body: unknown) =>
+			requestJson("/", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		expect((await patch({ gatewayConfig: { enabled: true } })).status).toBe(403);
+		expect((await patch({ language: "en" })).status).toBe(200);
+		const stored = db.select().from(userPreferences).get();
+		expect(JSON.parse(stored?.gatewayConfig ?? "{}")).toEqual(storedGatewayConfig);
+	});
+
 	it("safely serializes GET fields and masks nested gateway secrets", async () => {
 		seedPreferences([], {
 			...storedSecrets,
@@ -1076,6 +1096,41 @@ describe("user preferences secret serialization", () => {
 		const stored = db.select().from(userPreferences).get();
 		expect(stored).toMatchObject(storedSecrets);
 		expect(JSON.parse(stored?.gatewayConfig ?? "{}")).toEqual(storedGatewayConfig);
+	});
+
+	it("checks a new notification webhook and leaves the stored one alone", async () => {
+		const stored = "https://10.0.0.8/hook/123456";
+		seedPreferences([], { notifyFeishuWebhook: stored });
+		const patch = (body: Record<string, unknown>) =>
+			requestJson("/", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		const row = () => db.select().from(userPreferences).get();
+
+		for (const [webhook, messageCode] of [
+			["http://example.com/hook", "NOTIFICATION_WEBHOOK_HTTPS_REQUIRED"],
+			["https://localhost/hook", "NOTIFICATION_WEBHOOK_LOCAL_ADDRESS"],
+		]) {
+			expect(await patch({ notifyDingtalkWebhook: webhook })).toMatchObject({
+				status: 400,
+				body: { messageCode },
+			});
+		}
+		expect(row()?.notifyDingtalkWebhook).toBe("");
+
+		// The masked and the plain stored value both come back unchanged.
+		for (const webhook of ["********3456", stored]) {
+			expect((await patch({ notifyFeishuWebhook: webhook })).status).toBe(200);
+			expect(row()?.notifyFeishuWebhook).toBe(stored);
+		}
+		expect((await patch({ notifyFeishuWebhook: "" })).status).toBe(200);
+		expect(row()?.notifyFeishuWebhook).toBe("");
+
+		authUser.role = "admin";
+		expect((await patch({ notifyDingtalkWebhook: "https://localhost/hook" })).status).toBe(200);
+		expect(row()?.notifyDingtalkWebhook).toBe("https://localhost/hook");
 	});
 
 	it("uses the latest stored secrets when a masked PATCH races with secret rotation", async () => {

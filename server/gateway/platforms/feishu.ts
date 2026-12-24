@@ -1,5 +1,6 @@
 /**
- * Feishu (Lark) platform adapter.
+ * Feishu platform adapter. Connects to open.feishu.cn only; apps created on the
+ * international Lark platform are not supported yet.
  *
  * Uses @larksuiteoapi/node-sdk with WebSocket event subscription.
  * Supports message editing for progressive streaming via PATCH API.
@@ -29,12 +30,15 @@ interface FeishuClientLike {
 
 interface FeishuWsClientLike {
 	start: (args: { eventDispatcher: unknown }) => Promise<unknown>;
+	close: (args?: { force?: boolean }) => void;
+	getConnectionStatus: () => { state: string };
 }
 
+/** `im.message.receive_v1` payload: `sender` sits beside `message`. */
 interface FeishuMessageData {
+	sender?: { sender_id?: { open_id?: string; union_id?: string } };
 	message?: {
 		message_type?: string;
-		sender?: { sender_id?: { open_id?: string; union_id?: string } };
 		content?: string;
 		chat_id?: string;
 	};
@@ -83,7 +87,7 @@ export class FeishuAdapter extends BaseAdapter {
 			// Disable axios's own env-based proxy so the agent (or direct) is used exclusively.
 			httpInstance.defaults.proxy = false;
 
-			this.client = new lark.Client({
+			const client = new lark.Client({
 				appId: this.config.appId,
 				appSecret: this.config.appSecret,
 				appType: lark.AppType.SelfBuild,
@@ -94,17 +98,25 @@ export class FeishuAdapter extends BaseAdapter {
 					ConstructorParameters<typeof lark.Client>[0]["httpInstance"]
 				>,
 			}) as unknown as FeishuClientLike;
+			this.client = client;
 
-			// Create WebSocket client for event subscription
-			this.wsClient = new lark.WSClient({
+			// Create WebSocket client for event subscription. `start()` returns before
+			// the connection is made; the callbacks report how it went.
+			const ready = Promise.withResolvers<void>();
+			const wsClient = new lark.WSClient({
 				appId: this.config.appId,
 				appSecret: this.config.appSecret,
 				loggerLevel: lark.LoggerLevel.warn,
+				onReady: () => ready.resolve(),
+				onError: (err) => ready.reject(err),
 			}) as unknown as FeishuWsClientLike;
+			this.wsClient = wsClient;
 
 			// Register message event handler
 			const eventDispatcher = new lark.EventDispatcher({}).register({
 				"im.message.receive_v1": (data: FeishuMessageData) => {
+					// Events may still arrive while a disconnected client is closing.
+					if (this.wsClient !== wsClient) return;
 					this.handleFeishuMessage(data).catch((err) => {
 						logger.error("[feishu] Message handler error", {
 							error: err instanceof Error ? err.message : String(err),
@@ -113,11 +125,14 @@ export class FeishuAdapter extends BaseAdapter {
 				},
 			});
 
-			await this.wsClient.start({ eventDispatcher });
+			await wsClient.start({ eventDispatcher });
+			// The SDK only logs a malformed App ID and never calls back.
+			if (wsClient.getConnectionStatus().state === "idle") throw new Error("Invalid App ID");
+			await ready.promise;
 
 			// Get bot identity
 			try {
-				const botInfo = await this.client.contact.user.get({
+				const botInfo = await client.contact.user.get({
 					path: { user_id: "me" },
 					params: { user_id_type: "open_id" },
 				});
@@ -130,20 +145,17 @@ export class FeishuAdapter extends BaseAdapter {
 			this.connected = true;
 			return true;
 		} catch (err) {
-			logger.error("[feishu] Connection failed", {
-				error: err instanceof Error ? err.message : String(err),
-			});
+			this.lastError = err instanceof Error ? err.message : String(err);
+			logger.error("[feishu] Connection failed", { error: this.lastError });
 			return false;
 		}
 	}
 
 	async disconnect(): Promise<void> {
-		this.cancelReconnect();
-		if (this.wsClient) {
-			// The SDK doesn't expose a clean stop method; null it out
-			this.wsClient = null;
-		}
+		const wsClient = this.wsClient;
+		this.wsClient = null;
 		this.client = null;
+		wsClient?.close({ force: true });
 		this.connected = false;
 	}
 
@@ -226,7 +238,7 @@ export class FeishuAdapter extends BaseAdapter {
 		if (message.message_type !== "text") return;
 
 		// Skip bot's own messages
-		const senderId = message.sender?.sender_id?.open_id;
+		const senderId = data.sender?.sender_id?.open_id;
 		if (senderId && senderId === this.botOpenId) return;
 
 		// Parse text content
@@ -241,7 +253,7 @@ export class FeishuAdapter extends BaseAdapter {
 		if (!text.trim()) return;
 
 		const userId = senderId ?? "";
-		const username = message.sender?.sender_id?.union_id ?? senderId ?? "unknown";
+		const username = data.sender?.sender_id?.union_id ?? senderId ?? "unknown";
 
 		// Check allowlist — fail closed: an empty/unset allowlist denies all users.
 		if (!this.config.allowedUsers?.length || !this.config.allowedUsers.includes(userId)) {

@@ -92,6 +92,9 @@ export interface PlatformAdapter {
 	/** Whether this platform supports message editing (progressive streaming). */
 	readonly supportsEdit: boolean;
 
+	/** Raw cause of the last failed `connect()`, when known. */
+	readonly lastError?: string;
+
 	/** Connect to the platform. Returns true on success. */
 	connect(): Promise<boolean>;
 
@@ -169,7 +172,7 @@ export interface WeixinConfig extends GatewayPlatformConfig {
 	baseUrl?: string;
 	/** WeChat CDN base URL (default: https://novac2c.cdn.weixin.qq.com/c2c) */
 	cdnBaseUrl?: string;
-	/** Allowlisted user IDs (empty = allow all) */
+	/** User IDs that may use the bot (empty = nobody) */
 	allowedUsers?: string[];
 	/** Delay in seconds between outbound text chunks (default: 0.35) */
 	sendChunkDelay?: number;
@@ -183,9 +186,9 @@ export interface QQBotConfig extends GatewayPlatformConfig {
 	appId: string;
 	/** QQ Bot App Secret (required) */
 	clientSecret: string;
-	/** Allowlisted user OpenIDs for DM access (empty = allow all) */
+	/** User OpenIDs that may DM the bot; read only when `dmPolicy` is "allowlist" (empty = nobody) */
 	allowedUsers?: string[];
-	/** Allowlisted group OpenIDs (empty = allow all) */
+	/** Groups the bot answers in; read only when `groupPolicy` is "allowlist" (empty = none) */
 	allowedGroups?: string[];
 	/** DM access policy: "open" | "allowlist" | "disabled" */
 	dmPolicy?: string;

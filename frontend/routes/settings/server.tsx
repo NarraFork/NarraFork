@@ -51,6 +51,9 @@ function SettingsServerPage() {
 				setTlsPassphrase={is.setTlsPassphrase}
 				tlsCaFile={is.tlsCaFile}
 				setTlsCaFile={is.setTlsCaFile}
+				onTlsCertIssued={(tlsCertFile, tlsKeyFile) =>
+					is.acceptSaved({ tlsEnabled: true, tlsCertFile, tlsKeyFile })
+				}
 				encryptSecrets={is.encryptSecrets}
 				setEncryptSecrets={is.setEncryptSecrets}
 				updateSource={is.updateSource}

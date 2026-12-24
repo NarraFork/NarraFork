@@ -38,24 +38,34 @@ function parseCommaSeparated(value: string | undefined): string[] | undefined {
 }
 
 /**
- * Load gateway config from the database.
- * Uses the admin user's preferences (or the first user if no admin).
+ * The account whose saved gateway config is in effect: the first admin among the
+ * five oldest accounts, else the oldest account.
  */
+export async function resolveGatewayConfigOwner(): Promise<{
+	id: string;
+	username: string;
+} | null> {
+	const allUsers = await readQuery(
+		db
+			.select({ id: users.id, username: users.username, role: users.role })
+			.from(users)
+			.orderBy(users.createdAt)
+			.limit(5),
+		{ executionPolicy: "worker-required", maxRows: 5 },
+	);
+	const owner = allUsers.find((u) => u.role === "admin") ?? allUsers[0];
+	return owner ? { id: owner.id, username: owner.username } : null;
+}
+
+/** Load gateway config from the preferences of {@link resolveGatewayConfigOwner}. */
 async function loadDbConfig(): Promise<Partial<GatewayConfig>> {
 	try {
-		// Find admin user (or first user)
-		const allUsers = await readQuery(
-			db.select({ id: users.id, role: users.role }).from(users).orderBy(users.createdAt).limit(5),
-			{ executionPolicy: "worker-required", maxRows: 5 },
-		);
-		if (allUsers.length === 0) return {};
-
-		const admin = allUsers.find((u) => u.role === "admin");
-		const userId = admin?.id ?? allUsers[0].id;
+		const owner = await resolveGatewayConfigOwner();
+		if (!owner) return {};
 
 		const pref = await readQuery(
 			db.query.userPreferences.findFirst({
-				where: eq(userPreferences.userId, userId),
+				where: eq(userPreferences.userId, owner.id),
 				columns: { gatewayConfig: true },
 			}),
 			{ executionPolicy: "worker-required", maxRows: 1 },

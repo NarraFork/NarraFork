@@ -18,12 +18,13 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ProxyOverrideField } from "../../components/common/ProxyOverrideField";
 import { useCurrentUser } from "../../hooks/useAuth";
+import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
 import { useUserPreferencesDetail } from "../../hooks/useUserPreferences";
 import { api } from "../../lib/api";
 import { miscApi } from "../../lib/api/misc";
@@ -48,6 +49,14 @@ export const Route = createFileRoute("/settings/proxy")({
 });
 
 const PROXY_SETTINGS_QUERY_GC_TIME_MS = 60_000;
+
+/**
+ * The proxy policy as last loaded or saved. The two cards below each send the other's half,
+ * and may be saved one right after the other, so it is read when sending, not when rendering.
+ */
+function savedProxyPolicy(qc: QueryClient): unknown {
+	return qc.getQueryData<{ proxy?: unknown }>(["admin", "settings"])?.proxy;
+}
 
 function ProxyManagementPage() {
 	const { t } = useTranslation("settings");
@@ -120,10 +129,11 @@ function OutboundProxyCard() {
 				buildOutboundProxyPatch({
 					mode: payload.mode,
 					url: payload.url,
-					noProxyRules: summarizeNoProxyRules(currentPolicy),
+					noProxyRules: summarizeNoProxyRules(savedProxyPolicy(qc)),
 				}),
 			),
-		onSuccess: () => {
+		onSuccess: (data) => {
+			qc.setQueryData(["admin", "settings"], data);
 			qc.invalidateQueries({ queryKey: ["admin", "settings"] });
 			notifications.show({ message: t("proxySaved"), color: "green" });
 		},
@@ -134,22 +144,38 @@ function OutboundProxyCard() {
 	const customUrlInvalid =
 		mode === "custom" && initialized && !!url.trim() && !normalizeProxyUrl(url);
 
-	const handleSave = useCallback(() => {
+	const handleSave = useCallback(async (): Promise<boolean> => {
 		// Settings replace `proxy` wholesale. Saving before they load would send
 		// `noProxyRules: []` and wipe the stored list.
-		if (!initialized) return;
+		if (!initialized) return false;
+		const payload: { mode: OutboundProxyMode; url?: string } = { mode };
 		if (mode === "custom") {
 			const normalized = normalizeProxyUrl(url);
 			if (!normalized) {
 				notifications.show({ message: t("proxyInvalidUrl"), color: "red" });
-				return;
+				return false;
 			}
 			setUrl(normalized);
-			saveMut.mutate({ mode: "custom", url: normalized });
-		} else {
-			saveMut.mutate({ mode });
+			payload.url = normalized;
 		}
+		return saveMut.mutateAsync(payload).then(
+			() => true,
+			() => false,
+		);
 	}, [initialized, mode, url, saveMut, t]);
+
+	const savedPolicy = summarizeOutboundProxyPolicy(currentPolicy);
+	useRegisterSettingsDraft({
+		path: "/settings/proxy",
+		dirty:
+			initialized &&
+			(mode !== savedPolicy.mode || (mode === "custom" && url.trim() !== savedPolicy.url)),
+		save: handleSave,
+		discard: () => {
+			setMode(savedPolicy.mode);
+			setUrl(savedPolicy.url);
+		},
+	});
 
 	return (
 		<Card withBorder padding="md" maw={640}>
@@ -199,7 +225,7 @@ function OutboundProxyCard() {
 				<Group justify="flex-end">
 					<Button
 						size="xs"
-						onClick={handleSave}
+						onClick={() => void handleSave()}
 						loading={saveMut.isPending}
 						disabled={!initialized}
 					>
@@ -239,7 +265,6 @@ function NoProxyRulesCard() {
 
 	// dynamic JSON structure
 	const currentPolicy = (settingsData as any)?.proxy;
-	const policySummary = summarizeOutboundProxyPolicy(currentPolicy);
 	const [rules, setRules] = useState<NoProxyRule[]>([]);
 	const [initialized, setInitialized] = useState(false);
 
@@ -278,12 +303,12 @@ function NoProxyRulesCard() {
 			// travel with the rule list.
 			api.updateSettings(
 				buildOutboundProxyPatch({
-					mode: policySummary.mode,
-					url: policySummary.url,
+					...summarizeOutboundProxyPolicy(savedProxyPolicy(qc)),
 					noProxyRules: nextRules,
 				}),
 			),
-		onSuccess: () => {
+		onSuccess: (data) => {
+			qc.setQueryData(["admin", "settings"], data);
 			qc.invalidateQueries({ queryKey: ["admin", "settings"] });
 			notifications.show({ message: t("proxySaved"), color: "green" });
 		},
@@ -295,18 +320,28 @@ function NoProxyRulesCard() {
 		},
 	});
 
-	const handleSave = useCallback(() => {
+	const handleSave = useCallback(async (): Promise<boolean> => {
 		const error = findNoProxyRuleError(editedRules);
 		if (error) {
 			notifications.show({
 				message: t("noProxyInvalidRegex", { error: error.message }),
 				color: "red",
 			});
-			return;
+			return false;
 		}
 		setRules(editedRules);
-		saveMut.mutate(editedRules);
+		return saveMut.mutateAsync(editedRules).then(
+			() => true,
+			() => false,
+		);
 	}, [editedRules, saveMut, t]);
+
+	useRegisterSettingsDraft({
+		path: "/settings/proxy",
+		dirty: initialized && dirty,
+		save: handleSave,
+		discard: () => setRules(summarizeNoProxyRules(currentPolicy)),
+	});
 
 	return (
 		<Card withBorder padding="md" maw={640}>
@@ -417,7 +452,7 @@ function NoProxyRulesCard() {
 					</Button>
 					<Button
 						size="xs"
-						onClick={handleSave}
+						onClick={() => void handleSave()}
 						loading={saveMut.isPending}
 						disabled={isLoading || !dirty}
 					>
@@ -723,6 +758,8 @@ function GatewayOverrides() {
 	const gatewayConfig = (prefs as any)?.gatewayConfig as
 		{ platforms?: GatewayPlatformLike[] } | undefined;
 	const platforms = gatewayConfig?.platforms ?? [];
+	// Webhook only receives requests, so it has nothing to send through a proxy.
+	const proxiedPlatforms = platforms.filter((p) => p.platform !== "webhook");
 
 	const saveMut = useMutation({
 		mutationFn: async ({
@@ -749,9 +786,13 @@ function GatewayOverrides() {
 	});
 
 	return (
-		<GroupCard title={t("proxyGroupImGateway")} loading={isLoading} empty={platforms.length === 0}>
+		<GroupCard
+			title={t("proxyGroupImGateway")}
+			loading={isLoading}
+			empty={proxiedPlatforms.length === 0}
+		>
 			<Stack gap="sm">
-				{platforms.map((p) => (
+				{proxiedPlatforms.map((p) => (
 					<OverrideRow
 						key={p.platform}
 						name={p.platform}

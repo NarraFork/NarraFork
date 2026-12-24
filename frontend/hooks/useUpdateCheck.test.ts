@@ -352,12 +352,8 @@ describe("update source behavior", () => {
 		await settle();
 		settingsState?.save();
 		await settle();
-		expect(saved?.update).toEqual({
-			source: "github",
-			githubRepository: "fork/project",
-			serverUrl: "https://old.example",
-			channel: "beta",
-		});
+		// Only the edited field is sent, so the server keeps the other endpoint as it is.
+		expect(saved).toEqual({ update: { githubRepository: "fork/project" } });
 		expect(queryClient?.getQueryData(["update-check"])).toBeUndefined();
 		expect(queryClient?.getQueryData<typeof prepared>(["update-status", "1.1.0"])).toEqual(
 			prepared,
