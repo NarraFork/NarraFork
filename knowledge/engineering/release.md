@@ -7,6 +7,8 @@ anchors:
   - scripts/release.ts
   - scripts/lib/ci-release-types.ts
   - scripts/lib/ci-release-plan.ts
+  - tests/scripts/release-ci-plan.test.ts
+  - scripts/lib/update-index.ts
   - scripts/lib/stable-baseline-patch.ts
   - scripts/mirror-update-server.ts
   - .github/workflows/release.yml
@@ -106,7 +108,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
+verified_at: f05db310702e08387c10740864aa6fbd711d03ae
 ---
 # 发布与更新
 
@@ -121,7 +123,7 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 - `prepareIndexRepairReceiptAssets` 在变更索引前检查公开资产，有远程前端时必须同时有可验证的 manifest 和归档。回执再次核对 Release 和资产 ID；仅主程序已公开索引修复可标记 `promote: true`。
 - 镜像工作流根据晋升回执或手动 main 晋升参数分流。直连 POST `mirror/promote` 后读回公开索引；WebDAV 只传控制数据和带签名的 ready，暂存不等于提交。两种方式都由 `promoteMain` 按已提交目标的覆盖范围在服务器本地重新校验，缺件或内容冲突拒绝切换，不自动上传。
 - changelog 在构建时被嵌入（`scripts/lib/build-materials.ts:renderChangelogs` 生成 `server/generated/embedded-changelog.ts`，缺 `version`/`date`/`en` 或解析失败的文件被静默跳过，按版本倒序）；`/changelog` 页展示它。
-- 新 stable 按平台选最近公开版本与最近正式版作为补丁基线。历史候选以 GitHub `prerelease=false` 为准，包括由 beta 转正的非 `.0` 版本；新发布的初始通道仍按版本号判断。
+- 新 stable 按平台选最近公开版本与最近正式版作为补丁基线。历史候选以 GitHub `prerelease=false` 为准，包括由 beta 转正的非 `.0` 版本；新发布默认 `x.y.0` 为 stable，其余为 beta。对应版本 changelog 可显式声明 `channel: "stable"`，仅限相同的纯数字版本。CI 预检和发布前复核该声明，补丁基线、GitHub 发布与更新索引共用 `releaseChannel`。
 - 补丁：更新用 zstd 差分补丁（`server/lib/zstd-patch.ts`，`vendor/zstd`）。`scripts/lib/stable-baseline-patch.ts` 为某版本成为稳定版时，额外生成以“上一个稳定版”为基线的补丁，免得稳定通道用户重放整条 beta 链。`release.ts` 明确声明补丁只由 GitHub Release CI 生成，镜像不生成。
 - 客户端更新源：`settings.update.source` 为 `github`（默认）或 `update-server`，`channel` 默认 `stable`；`update-service.ts:getCurrentUpdateSourceIdentity` 把当前来源固化成身份，下载/应用前用 `isUpdateSourceCurrent` 核对，来源中途变了就报 `UPDATE_SOURCE_CHANGED`。
 - 客户端 API `/api/update/*`（`server/routes/update.ts`）：`check`、`download`、`apply` 需管理员或本机 manager 令牌（`localPeerUpdateRoutes`）；`notes`、`version`、`cleanup`、`directory`、`status`、`cancel`、`shutdown` 需登录并管理员（`version` 仅需登录）。`apply` 会先排空运行中的 Bash/子代理再重启；`shutdown` 是不等排空的对应入口。

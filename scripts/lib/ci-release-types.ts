@@ -68,6 +68,7 @@ export type CiReleaseTarget = (typeof CI_RELEASE_TARGETS)[number]["target"];
 
 export interface CiReleaseChangelog {
 	version: string;
+	channel?: "stable";
 	date: string;
 	en: string;
 	"zh-CN": string;
