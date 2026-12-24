@@ -171,6 +171,13 @@ export async function killWindowsProcessTree(pid: number): Promise<void> {
 	}
 }
 
+/** Force-kill `pid` and everything it started, on any platform. Best effort, never rejects. */
+export function killProcessTree(pid: number): Promise<void> {
+	return process.platform === "win32"
+		? killWindowsProcessTree(pid)
+		: killUnixProcessTree(pid, "SIGKILL");
+}
+
 /**
  * Spawn a process and safely drain both stdout and stderr before awaiting exit.
  *

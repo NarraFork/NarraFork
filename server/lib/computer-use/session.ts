@@ -1,9 +1,11 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { AsyncMutex } from "../async-mutex";
+import { eventBus } from "../event-bus";
+import { hotOnce, hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { envWithAmbientProxy } from "../net/proxy-env";
+import { killProcessTree } from "../spawn";
 import { missingComputerUseBinaryMessage, resolveComputerUseBinary } from "./binary";
 import type { ComputerUseMcpResult } from "./result";
 
@@ -12,7 +14,9 @@ import type { ComputerUseMcpResult } from "./result";
  *
  * OCU keeps the `element_index` snapshot of its last `get_app_state` inside its own
  * process, so two narrators sharing one process would invalidate each other's indexes.
- * Calls of one narrator are serialized so two actions never interleave on the desktop.
+ * There is one mouse, one keyboard and one set of windows, so only one call at a time reaches the
+ * desktop, across all narrators and reading included: a tree read while another session clicks
+ * describes a screen that is already gone. Stopping a process never waits for that turn.
  * Nothing here retries an action: a desktop action that timed out may already have
  * happened, and repeating it blindly could click or type twice.
  */
@@ -24,6 +28,8 @@ const DEFAULT_LIMITS = {
 	maxSessions: 4,
 	/** Upper bound for one tools/call; never retried. */
 	callTimeoutMs: 60_000,
+	/** How long a call waits for other calls to be done with the desktop. */
+	desktopWaitMs: 120_000,
 	/** Upper bound for spawn + MCP initialize. */
 	connectTimeoutMs: 30_000,
 };
@@ -40,7 +46,15 @@ export interface ComputerUseSpawnSpec {
 	args: string[];
 }
 
-type CloseReason = "explicit" | "idle" | "evicted" | "shutdown" | "failed";
+type CloseReason =
+	| "explicit"
+	| "idle"
+	| "evicted"
+	| "interrupted"
+	| "session ended"
+	| "turned off"
+	| "shutdown"
+	| "failed";
 
 class StderrTail {
 	private buffer = Buffer.alloc(0);
@@ -99,10 +113,25 @@ export interface ComputerUseSessionStatus {
 let limits: ComputerUseLimits = { ...DEFAULT_LIMITS };
 let spawnOverride: ComputerUseSpawnSpec | null = null;
 
-const sessions = new Map<string, ComputerUseSession>();
-const locks = new AsyncMutex();
+const sessions = hotSafe(
+	"narrafork:computer-use-sessions",
+	() => new Map<string, ComputerUseSession>(),
+);
+/** The tail of the queue for the desktop; settles when everyone queued so far is done with it. */
+const desktop = hotSafe("narrafork:computer-use-desktop", () => ({ tail: Promise.resolve() }));
 /** Narrators whose process NarraFork closed behind their back; told once on the next call. */
-const invalidated = new Map<string, string>();
+const invalidated = hotSafe("narrafork:computer-use-invalidated", () => new Map<string, string>());
+
+// An archived or deleted session has no use for its process; do not leave it to the idle timer.
+if (hotOnce("narrafork:computer-use-session-ends")) {
+	const end = (narratorId: string) => {
+		void closeComputerUseSession(narratorId, "session ended");
+	};
+	eventBus.on("narrator:deleted", (event) => end(event.narratorId));
+	eventBus.on("narrator:status_changed", (event) => {
+		if (event.status === "archived") end(event.narratorId);
+	});
+}
 
 function staleIndexNotice(why: string): string {
 	return (
@@ -149,11 +178,11 @@ async function spawnSpec(): Promise<ComputerUseSpawnSpec> {
 	return { command: resolution.path, args: ["mcp"] };
 }
 
-class StartupTimeoutError extends Error {}
-class StartupAbortedError extends Error {}
+class DeadlineError extends Error {}
+class AbortedError extends Error {}
 
-/** Bound startup by a deadline and the caller's signal without leaving a rejection unhandled. */
-function raceStartup<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+/** Bound a wait by a deadline and the caller's signal without leaving a rejection unhandled. */
+function raceDeadline<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const cleanup = () => {
@@ -162,7 +191,7 @@ function raceStartup<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSi
 		};
 		const onAbort = () => {
 			cleanup();
-			reject(new StartupAbortedError("aborted"));
+			reject(new AbortedError("aborted"));
 		};
 		if (signal?.aborted) {
 			promise.catch(() => undefined);
@@ -171,7 +200,7 @@ function raceStartup<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSi
 		}
 		timer = setTimeout(() => {
 			cleanup();
-			reject(new StartupTimeoutError("timeout"));
+			reject(new DeadlineError("timeout"));
 		}, timeoutMs);
 		signal?.addEventListener("abort", onAbort, { once: true });
 		promise.then(
@@ -192,12 +221,12 @@ function startupError(
 	error: unknown,
 	connectTimeoutMs: number,
 ): Error {
-	if (error instanceof StartupAbortedError) {
+	if (error instanceof AbortedError) {
 		return new Error(
 			"ComputerUse was cancelled while open-computer-use was starting; nothing was sent to the desktop.",
 		);
 	}
-	if (error instanceof StartupTimeoutError) {
+	if (error instanceof DeadlineError) {
 		return new Error(
 			`open-computer-use (${session.command}) did not finish starting within ` +
 				`${Math.round(connectTimeoutMs / 1000)}s, so nothing was sent to the desktop. ` +
@@ -218,8 +247,19 @@ async function closeSession(session: ComputerUseSession, reason: CloseReason): P
 	session.closeReason = reason;
 	clearIdleTimer(session);
 	if (sessions.get(session.narratorId) === session) sessions.delete(session.narratorId);
+	await stopProcess(session, reason);
+}
+
+/**
+ * Kill the process with everything it started, then let the SDK clean up its pipes. The tree goes
+ * first: the npm launcher (`open-computer-use`, a `.cmd` shim on Windows) only starts the program
+ * that drives the desktop, and once the launcher is gone its children can no longer be found.
+ * open-computer-use keeps nothing worth a graceful exit.
+ */
+async function stopProcess(session: ComputerUseSession, reason: CloseReason): Promise<void> {
 	try {
-		// stdin end → SIGTERM → SIGKILL, each step bounded by the SDK.
+		const { pid } = session.transport;
+		if (pid != null) await killProcessTree(pid);
 		await session.transport.close();
 	} catch (error) {
 		logger.warn("ComputerUse: closing open-computer-use failed", {
@@ -241,49 +281,27 @@ function scheduleIdleClose(session: ComputerUseSession): void {
 	clearIdleTimer(session);
 	const ttl = limits.idleTtlMs;
 	const timer = setTimeout(() => {
-		void locks
-			.acquire(session.narratorId, async () => {
-				// A call that ran while this timer waited for the lock rescheduled its own.
-				if (sessions.get(session.narratorId) !== session || session.busy) return;
-				if (Date.now() - session.lastUsedAt < ttl) return;
-				invalidated.set(
-					session.narratorId,
-					staleIndexNotice(`after ${describeDuration(ttl)} without use`),
-				);
-				await closeSession(session, "idle");
-			})
-			.catch((error) =>
-				logger.warn("ComputerUse: idle close failed", {
-					narratorId: session.narratorId,
-					error: error instanceof Error ? error.message : String(error),
-				}),
-			);
+		// A call that is using the process cleared this timer; it schedules its own when done.
+		if (sessions.get(session.narratorId) !== session || session.busy) return;
+		invalidated.set(
+			session.narratorId,
+			staleIndexNotice(`after ${describeDuration(ttl)} without use`),
+		);
+		void closeSession(session, "idle");
 	}, ttl);
 	timer.unref?.();
 	session.idleTimer = timer;
 }
 
 /**
- * Register `session`, first closing the least recently used idle processes while the cap is
- * reached. A busy process (running or starting an action) is never closed: interrupting it
- * would leave that action's outcome unknown, so the new call is refused instead.
- *
- * The final capacity check and the registration happen without an await in between, so two
- * narrators starting at once cannot both slip past the cap.
+ * Register `session`, first closing the least recently used processes while the cap is reached.
+ * The caller has the desktop to itself, so every registered process is idle.
  */
 async function reserveSlot(session: ComputerUseSession): Promise<void> {
 	while (sessions.size >= limits.maxSessions) {
-		let victim: ComputerUseSession | undefined;
-		for (const candidate of sessions.values()) {
-			if (candidate.busy) continue;
-			if (!victim || candidate.lastUsedAt < victim.lastUsedAt) victim = candidate;
-		}
-		if (!victim) {
-			throw new Error(
-				`All ${limits.maxSessions} open-computer-use processes are busy with other sessions' ` +
-					"actions, so nothing was sent to the desktop. Try again when one of them finishes.",
-			);
-		}
+		const victim = [...sessions.values()].reduce((oldest, candidate) =>
+			candidate.lastUsedAt < oldest.lastUsedAt ? candidate : oldest,
+		);
 		invalidated.set(
 			victim.narratorId,
 			staleIndexNotice(
@@ -338,7 +356,6 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 		stderrDone,
 		startedAt: now,
 		lastUsedAt: now,
-		// Busy while starting, so a concurrent start elsewhere never evicts it half-built.
 		busy: true,
 		closeReason: null,
 		exited: false,
@@ -364,24 +381,20 @@ async function startSession(narratorId: string, signal?: AbortSignal): Promise<C
 		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
 	};
 	try {
-		await raceStartup(client.connect(transport), connectTimeoutMs, signal);
+		await raceDeadline(client.connect(transport), connectTimeoutMs, signal);
 		starting = false;
 	} catch (error) {
 		starting = false;
 		session.closeReason = "failed";
 		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
-		try {
-			await transport.close();
-		} catch {
-			// The startup error below is what the caller needs; close failures add nothing.
-		}
+		await stopProcess(session, "failed");
 		await settleStderr(session);
 		throw startupError(session, error, connectTimeoutMs);
 	}
 	if (session.exited || session.closeReason !== null) {
 		if (sessions.get(narratorId) === session) sessions.delete(narratorId);
-		// Shutdown may have closed it before the child existed; make sure no process is left.
-		await transport.close().catch(() => undefined);
+		// A close may have come before the child existed; make sure no process is left.
+		await stopProcess(session, session.closeReason ?? "failed");
 		await settleStderr(session);
 		throw new Error(
 			`open-computer-use (${spec.command}) exited right after starting; nothing was sent to the desktop.` +
@@ -401,13 +414,19 @@ function outcomeUnknownMessage(name: string, why: "timeout" | "cancelled"): stri
 		why === "timeout"
 			? `open-computer-use did not answer "${name}" within ${Math.round(limits.callTimeoutMs / 1000)}s`
 			: `"${name}" was cancelled before open-computer-use answered`;
-	const tail =
-		why === "timeout"
-			? ' If calls keep timing out, use action "close" to restart open-computer-use.'
-			: "";
 	return (
 		`${head}, so its outcome is unknown: an action may already have been delivered. ` +
-		`Call get_app_state to check the app before repeating it; it was not retried.${tail}`
+		"open-computer-use was stopped so that it cannot go on acting, and the action was not retried. " +
+		"The next call starts a new process: earlier element_index values are no longer valid, so call " +
+		"get_app_state to check the app before repeating anything."
+	);
+}
+
+/** The call ended on our side (stop or timeout) while open-computer-use may still be acting. */
+function interrupted(error: unknown, signal?: AbortSignal): boolean {
+	return (
+		signal?.aborted === true ||
+		(error instanceof McpError && error.code === ErrorCode.RequestTimeout)
 	);
 }
 
@@ -432,37 +451,67 @@ async function callError(
 				`"${name}" was running, so its outcome is unknown. Call get_app_state before repeating it.`,
 		);
 	}
-	if (signal?.aborted) return new Error(outcomeUnknownMessage(name, "cancelled"));
-	if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
-		return new Error(outcomeUnknownMessage(name, "timeout"));
+	if (interrupted(error, signal)) {
+		return new Error(outcomeUnknownMessage(name, signal?.aborted ? "cancelled" : "timeout"));
 	}
 	const message = error instanceof Error ? error.message : String(error);
 	return new Error(`open-computer-use could not run "${name}": ${message}`);
 }
 
 /**
+ * Wait for every earlier call to be done with the desktop, then hold it until the returned release
+ * is called. A caller that gives up hands its place on at once, without letting anyone overtake
+ * the calls still ahead of it.
+ */
+async function acquireDesktop(name: string, signal?: AbortSignal): Promise<() => void> {
+	const ahead = desktop.tail;
+	let release!: () => void;
+	const done = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	desktop.tail = ahead.then(() => done);
+	const waitMs = limits.desktopWaitMs;
+	try {
+		await raceDeadline(ahead, waitMs, signal);
+	} catch (error) {
+		release();
+		throw new Error(
+			error instanceof DeadlineError
+				? `"${name}" waited ${describeDuration(waitMs)} for another session that is using the ` +
+						"NarraFork host's desktop, so nothing was sent. Only one session can use the desktop at " +
+						"a time; try again later, or ask the user to stop the other session."
+				: `"${name}" was cancelled before it was sent; nothing reached the desktop.`,
+			{ cause: error },
+		);
+	}
+	return release;
+}
+
+/**
  * Call one OCU tool for a narrator, starting its process on first use.
  *
  * Throws with an actionable message on any failure; a timed-out or cancelled call is
- * reported as an unknown outcome and never retried.
+ * reported as an unknown outcome and never retried, and its process is stopped before the
+ * desktop is handed to the next call. `assertAllowed` runs after each wait, right before
+ * something is started or sent; whatever it throws ends the call.
  */
 export async function callComputerUseTool(
 	narratorId: string,
 	name: string,
 	args: Record<string, unknown>,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; assertAllowed?: () => void } = {},
 ): Promise<ComputerUseCallOutcome> {
-	const { signal } = options;
-	return locks.acquire(narratorId, async () => {
-		if (signal?.aborted) {
-			throw new Error(`"${name}" was cancelled before it was sent; nothing reached the desktop.`);
-		}
+	const { signal, assertAllowed } = options;
+	const release = await acquireDesktop(name, signal);
+	try {
+		assertAllowed?.();
 		let session = sessions.get(narratorId);
-		if (session && (session.exited || session.closeReason !== null)) {
-			sessions.delete(narratorId);
-			session = undefined;
+		if (!session) {
+			session = await startSession(narratorId, signal);
+			scheduleIdleClose(session);
+			session.busy = false;
+			assertAllowed?.();
 		}
-		if (!session) session = await startSession(narratorId, signal);
 		const current = session;
 		current.busy = true;
 		current.lastUsedAt = Date.now();
@@ -479,24 +528,39 @@ export async function callComputerUseTool(
 				...(notice ? { notice } : {}),
 			};
 		} catch (error) {
-			throw await callError(current, name, error, signal);
+			const failure = await callError(current, name, error, signal);
+			// Cancelling the request does not stop a long drag or text already under way.
+			if (current.closeReason === null && !current.exited && interrupted(error, signal)) {
+				invalidated.set(
+					narratorId,
+					staleIndexNotice("because an action was cancelled or timed out"),
+				);
+				await closeSession(current, "interrupted");
+			}
+			throw failure;
 		} finally {
 			current.busy = false;
 			current.lastUsedAt = Date.now();
 			if (sessions.get(narratorId) === current) scheduleIdleClose(current);
 		}
-	});
+	} finally {
+		release();
+	}
 }
 
-/** End a narrator's OCU process; its element indexes go with it. */
-export async function closeComputerUseSession(narratorId: string): Promise<boolean> {
-	return locks.acquire(narratorId, async () => {
-		invalidated.delete(narratorId);
-		const session = sessions.get(narratorId);
-		if (!session) return false;
-		await closeSession(session, "explicit");
-		return true;
-	});
+/**
+ * End a narrator's OCU process at once, also in the middle of a call (which then reports an
+ * unknown outcome); its element indexes go with it.
+ */
+export async function closeComputerUseSession(
+	narratorId: string,
+	reason: "explicit" | "session ended" = "explicit",
+): Promise<boolean> {
+	invalidated.delete(narratorId);
+	const session = sessions.get(narratorId);
+	if (!session) return false;
+	await closeSession(session, reason);
+	return true;
 }
 
 /** Local snapshot for diagnostics; never starts a process. */
@@ -515,11 +579,13 @@ export function getComputerUseSessionStatus(narratorId: string): ComputerUseSess
 	};
 }
 
-/** Shutdown hook: close every OCU process without waiting for in-flight calls. */
-export async function closeAllComputerUseSessions(): Promise<void> {
+/** Shutdown or switched off: close every OCU process without waiting for in-flight calls. */
+export async function closeAllComputerUseSessions(
+	reason: "shutdown" | "turned off" = "shutdown",
+): Promise<void> {
 	const all = [...sessions.values()];
 	invalidated.clear();
-	await Promise.allSettled(all.map((session) => closeSession(session, "shutdown")));
+	await Promise.allSettled(all.map((session) => closeSession(session, reason)));
 }
 
 /** Test-only: spawn this command instead of the discovered binary. */

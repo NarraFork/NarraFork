@@ -3,7 +3,8 @@
  * A stand-in for `open-computer-use mcp` used by the ComputerUse session tests.
  *
  * Tools echo `process.pid` so tests can tell whether calls reused one process. `hang`
- * never answers (timeout path), `crash` exits with code 3 after writing to stderr, and
+ * never answers (timeout path), `keep_acting` never answers, goes on "acting" (one logged `tick`
+ * every 20 ms) and ignores SIGTERM and a closed stdin, `crash` exits with code 3 after writing to stderr, and
  * every call of a tool is counted in a file named by FAKE_OCU_CALL_LOG, so a test can
  * prove an action was not retried.
  */
@@ -75,6 +76,14 @@ server.registerTool(
 
 server.registerTool("hang", { description: "Never answers" }, async () => {
 	logCall("hang");
+	await new Promise(() => undefined);
+	return { content: [] };
+});
+
+server.registerTool("keep_acting", { description: "Acts until killed" }, async () => {
+	logCall("keep_acting");
+	process.on("SIGTERM", () => undefined);
+	setInterval(() => logCall("tick"), 20);
 	await new Promise(() => undefined);
 	return { content: [] };
 });

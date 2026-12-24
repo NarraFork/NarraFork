@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { eventBus } from "../../event-bus";
 import {
 	callComputerUseTool,
 	closeAllComputerUseSessions,
@@ -12,6 +13,7 @@ import {
 } from "../session";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "fake-ocu.ts");
+const LAUNCHER = join(import.meta.dir, "fixtures", "fake-launcher.ts");
 let dir: string;
 let callLog: string;
 const savedLog = process.env.FAKE_OCU_CALL_LOG;
@@ -119,9 +121,7 @@ describe("ComputerUse sessions", () => {
 		expect((error as Error).message).toContain("outcome is unknown");
 		expect((error as Error).message).toContain("get_app_state");
 		expect((await loggedCalls()).filter((name) => name === "hang")).toHaveLength(1);
-		// The process survives a timeout and keeps serving.
-		const after = await callComputerUseTool("n1", "list_apps", {});
-		expect(textOf(after)).toContain("pid=");
+		expect((error as Error).message).toContain("element_index values are no longer valid");
 	});
 
 	test("a cancelled call reports an unknown outcome", async () => {
@@ -178,6 +178,138 @@ describe("ComputerUse sessions", () => {
 		expect(await waitForExit(pid)).toBe(true);
 		expect(getComputerUseSessionStatus("n1").running).toBe(false);
 		expect((await callComputerUseTool("n1", "list_apps", {})).notice).toContain("without use");
+	});
+
+	/** Wait until fake-ocu logged `name`, i.e. the call reached the "desktop". */
+	async function reached(name: string): Promise<void> {
+		const deadline = Date.now() + 10_000;
+		while (!(await loggedCalls()).includes(name)) {
+			if (Date.now() > deadline) throw new Error(`${name} never reached fake-ocu`);
+			await Bun.sleep(5);
+		}
+	}
+
+	test("only one narrator uses the desktop at a time, reading included", async () => {
+		process.env.FAKE_OCU_CLICK_MS = "300";
+		await callComputerUseTool("n1", "list_apps", {});
+		await callComputerUseTool("n2", "list_apps", {});
+		const order: string[] = [];
+		const click = callComputerUseTool("n1", "click", { app: "A", element_index: "1" }).then(() =>
+			order.push("click"),
+		);
+		await reached("click");
+		const read = callComputerUseTool("n2", "get_app_state", { app: "A" }).then(() =>
+			order.push("read"),
+		);
+		await Bun.sleep(100);
+		expect(await loggedCalls()).not.toContain("get_app_state");
+		await Promise.all([click, read]);
+		expect(order).toEqual(["click", "read"]);
+	});
+
+	test("a wait for the desktop ends by itself or by cancelling, without letting others overtake", async () => {
+		setComputerUseLimitsForTests({ desktopWaitMs: 100 });
+		process.env.FAKE_OCU_CLICK_MS = "600";
+		await callComputerUseTool("n1", "list_apps", {});
+		const order: string[] = [];
+		const click = callComputerUseTool("n1", "click", { app: "A", element_index: "1" }).then(() =>
+			order.push("click"),
+		);
+		await reached("click");
+		const tooLong = callComputerUseTool("n2", "get_app_state", { app: "A" }).catch((e: Error) => e);
+		setComputerUseLimitsForTests(null);
+		const controller = new AbortController();
+		const cancelled = callComputerUseTool(
+			"n3",
+			"get_app_state",
+			{ app: "A" },
+			{ signal: controller.signal },
+		).catch((e: Error) => e);
+		const behind = callComputerUseTool("n4", "no_such_tool", {})
+			.catch(() => undefined)
+			.then(() => order.push("behind"));
+		controller.abort();
+		expect(((await cancelled) as Error).message).toContain("nothing reached the desktop");
+		expect(((await tooLong) as Error).message).toContain("another session");
+		expect(((await tooLong) as Error).message).toContain("nothing was sent");
+		// Both gave up while the click was still running, and started nothing.
+		expect(order).toEqual([]);
+		expect(getComputerUseSessionStatus("n2").running).toBe(false);
+		await Promise.all([click, behind]);
+		expect(order).toEqual(["click", "behind"]);
+		expect(await loggedCalls()).not.toContain("get_app_state");
+	});
+
+	test("close stops a running action at once and never waits for the desktop", async () => {
+		await callComputerUseTool("n1", "list_apps", {});
+		await callComputerUseTool("n2", "list_apps", {});
+		const running = callComputerUseTool("n1", "hang", {}).catch((e: Error) => e);
+		await reached("hang");
+		// Another narrator's close and status, then the acting narrator's own close.
+		expect(getComputerUseSessionStatus("n1").running).toBe(true);
+		expect(await closeComputerUseSession("n2")).toBe(true);
+		expect(await closeComputerUseSession("n1")).toBe(true);
+		expect(((await running) as Error).message).toContain("was closed (explicit)");
+	});
+
+	test.each(["timeout", "cancel"] as const)(
+		"after a %s the whole process tree is dead and the next call starts afresh",
+		async (how) => {
+			setComputerUseSpawnOverrideForTests({ command: process.execPath, args: [LAUNCHER, "mcp"] });
+			const actor = pidOf(textOf(await callComputerUseTool("n1", "list_apps", {})));
+			const launcher = getComputerUseSessionStatus("n1").pid as number;
+			// The launcher is what NarraFork started; the program that acts is its child.
+			expect(actor).not.toBe(launcher);
+			if (how === "timeout") setComputerUseLimitsForTests({ callTimeoutMs: 300 });
+			const controller = new AbortController();
+			const pending = callComputerUseTool("n1", "keep_acting", {}, { signal: controller.signal });
+			const settled = pending.catch((e: Error) => e);
+			await reached("tick");
+			if (how === "cancel") controller.abort();
+			expect(((await settled) as Error).message).toContain("outcome is unknown");
+			// It has stopped acting by the time the call reports back, not some seconds later.
+			const ticks = (await loggedCalls()).length;
+			await Bun.sleep(100);
+			expect((await loggedCalls()).length).toBe(ticks);
+			expect(await waitForExit(actor)).toBe(true);
+			expect(await waitForExit(launcher)).toBe(true);
+			setComputerUseLimitsForTests(null);
+			const after = await callComputerUseTool("n1", "list_apps", {});
+			expect(pidOf(textOf(after))).not.toBe(actor);
+			expect(after.notice).toContain("no longer valid");
+		},
+	);
+
+	test("permission is checked again after the wait, before anything is started", async () => {
+		await callComputerUseTool("n1", "list_apps", {});
+		const blocked = await callComputerUseTool(
+			"n2",
+			"get_app_state",
+			{ app: "A" },
+			{
+				assertAllowed: () => {
+					throw new Error("revoked while waiting");
+				},
+			},
+		).catch((e: Error) => e);
+		expect((blocked as Error).message).toBe("revoked while waiting");
+		expect(getComputerUseSessionStatus("n2").running).toBe(false);
+		expect(await loggedCalls()).not.toContain("get_app_state");
+		// The desktop was handed on.
+		expect(textOf(await callComputerUseTool("n1", "list_apps", {}))).toContain("pid=");
+	});
+
+	test("archiving or deleting a session ends its process", async () => {
+		const archived = pidOf(textOf(await callComputerUseTool("n1", "list_apps", {})));
+		const deleted = pidOf(textOf(await callComputerUseTool("n2", "list_apps", {})));
+		const other = pidOf(textOf(await callComputerUseTool("n3", "list_apps", {})));
+		eventBus.emit({ type: "narrator:status_changed", narratorId: "n3", status: "idle" });
+		eventBus.emit({ type: "narrator:status_changed", narratorId: "n1", status: "archived" });
+		eventBus.emit({ type: "narrator:deleted", narratorId: "n2", title: null });
+		expect(await waitForExit(archived)).toBe(true);
+		expect(await waitForExit(deleted)).toBe(true);
+		expect(isAlive(other)).toBe(true);
+		expect(getComputerUseSessionStatus("n3").activeSessions).toBe(1);
 	});
 
 	test("a start failure reports the command and sends nothing", async () => {
