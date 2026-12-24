@@ -513,7 +513,7 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 				.replace(/::(?:text|bigint)/g, "")
 				.replace(/\$(\d+)/g, "?$1")
 				.replace(/\bILIKE\b/g, "LIKE")
-				.replace(/\(1 - GREATEST\([\s\S]*?\)\) AS rank_score/, "0 AS rank_score")
+				.replace(/\(1 - \(1 - \(1 - GREATEST\([\s\S]*? AS rank_score/, "0 AS rank_score")
 				.replace(/\bstrpos\(/g, "instr(")
 				.replace(/\bGREATEST\(/g, "max(")
 				.replace(
@@ -867,6 +867,8 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				);
 				if (strategy === "index" && sort === "relevance") {
 					expect(beforeLimit).toContain("ORDER BY rank_score ASC NULLS LAST");
+					// The rank is discounted by the message's age.
+					expect(beforeLimit).toContain("now() - m.created_at::timestamptz");
 				}
 			}
 			await store.searchRecallMessages(query({ strategy, origins: ["user"] }));

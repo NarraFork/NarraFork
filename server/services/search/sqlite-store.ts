@@ -79,6 +79,7 @@ import {
 	type NarratorSearchRow,
 	orderSessionAggregates,
 	PREVIEW_CHARS,
+	RECALL_FRESHNESS,
 	RECALL_SNIPPET,
 	type RecallMessageResult,
 	type RecallMessageRow,
@@ -490,7 +491,11 @@ export function createSqliteSearchStore(
 	function recallOrder(query: RecallSearchQuery, rank?: string): string {
 		if (query.sort === "oldest") return "m.created_at ASC, m.id ASC";
 		if (query.sort === "newest" || !rank) return "m.created_at DESC, m.id ASC";
-		return `${rank} IS NULL, ${rank} ASC, m.created_at DESC, m.id ASC`;
+		// FTS5 ranks are negative, best lowest, so a smaller factor pushes a match back.
+		const { floor, halfLifeDays } = RECALL_FRESHNESS;
+		const ageDays = "max(0.0, julianday('now') - coalesce(julianday(m.created_at), 0.0))";
+		const freshness = `(${floor} + ${1 - floor} * ${halfLifeDays} / (${halfLifeDays} + ${ageDays}))`;
+		return `${rank} IS NULL, ${rank} * ${freshness} ASC, m.created_at DESC, m.id ASC`;
 	}
 
 	/** How global Recall reaches a message's narrator; see {@link recallStmt}. */
