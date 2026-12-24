@@ -42,7 +42,7 @@ export interface MemoryWorkerThread {
 	readonly name: string;
 	readonly threadId: number;
 	readonly ageMs: number;
-	/** Messages received from it, and how long ago the last one arrived. */
+	/** Messages sent to it, roughly its tasks, and how long ago the last one was. */
 	readonly messages: number;
 	readonly lastMessageAgeMs: number | null;
 	/** Null when it was too busy to answer; its heap is then inside `nativeOther`. */
@@ -60,8 +60,25 @@ export interface MemoryHolderUsage {
 	/** Estimated, and only what no holder listed before it already counted. */
 	readonly bytes: number;
 	readonly objects: number;
+	/** The parts of `bytes` that are text, and typed arrays or ArrayBuffers. */
+	readonly stringBytes: number;
+	readonly bufferBytes: number;
 	readonly entries: number;
 	readonly limitBytes?: number;
+	/** Detailed reports only: the biggest entries, largest first. */
+	readonly largest?: readonly MemoryHolderEntry[];
+}
+
+export interface MemoryHolderEntry {
+	/**
+	 * A field name from the code or a narrator id. Null for an entry of a cache: its key can be
+	 * a path or a token, so it is left out.
+	 */
+	readonly name: string | null;
+	readonly bytes: number;
+	readonly objects: number;
+	readonly stringBytes: number;
+	readonly bufferBytes: number;
 }
 
 export interface MemorySessionUsage {
@@ -81,6 +98,8 @@ export interface MemorySample {
 
 export interface MemoryReport {
 	readonly at: number;
+	/** True when no list below was shortened and holders name their biggest entries. */
+	readonly detailed: boolean;
 	readonly version: string;
 	readonly platform: string;
 	readonly bun: string;

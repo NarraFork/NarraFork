@@ -12,6 +12,8 @@ anchors:
   - shared/memory-diagnostics.ts
   - server/routes/diagnostics.ts
   - server/lib/validators/diagnostics.ts
+  - server/lib/agent/tools/narrafork-admin.ts
+  - server/lib/agent/tools/__tests__/narrafork-admin-memory.test.ts
   - frontend/components/settings/MemoryDiagnosticsCard.tsx
 keywords:
   - 内存诊断
@@ -19,6 +21,7 @@ keywords:
   - Memory report
   - /api/diagnostics/memory
   - MEMORY_REPORT_BUSY
+  - memory_report
   - registerMemoryHolder
   - registerMemorySideTable
   - hotSafeValues
@@ -40,7 +43,7 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 - `accountMemory` 把以上拼成 `parts`，最后一项 `unattributed` 是总量减去其余各项，所以各部分之和恒等于总量；它可以是负数，表示计数互相重叠了多少（例如已分配但从未写过的页）。
 
 ## 线程（`lib/worker-runtime/lifecycle.ts`）
-- `WorkerHandle.thread`/`bunThread` 是创建线程的唯一入口，它给每个活着的线程记名字（入口路径最后两段，源码字符串为 `inline`）、启动时间、收到的消息数和最近一次的时间，线程退出时删掉。
+- 启动线程的地方（`compiled-worker.ts` 的两种连接、gen-ui 编译、本地 glob）用 `trackWorkerThread` 登记每个线程：名字（入口路径最后两段，源码文本为 `inline`）、启动时间、发给它的消息数（大致等于任务量）和最近一次的时间，退出时删掉。不能放进 `WorkerHandle` 里：`programmatic/bootstrap.ts` 用 `toString()` 把这个类的源码送到另一个运行时，它不能引用类外的东西。计数包在线程对象自己的 `postMessage` 上，不加 `message` 监听器。
 - 报告对每个线程调用 Bun Worker 自带的 `getHeapStatistics()` 和 `cpuUsage()`，不需要入口文件配合。应答要等那个线程回到事件循环，1 秒没应答就记 `heap: null`，它的堆此时落在“其他在用的原生内存”里。
 
 ## 谁占着（`lib/memory/holders.ts`、`walk.ts`）
@@ -49,13 +52,16 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 - 转录只留弱引用（`trackLoopTranscript`），诊断不会让结束的运行多活。
 
 ## 接口与界面
-- `POST /api/diagnostics/memory`，正文 `{"gc": false}`，仅管理员，`no-store`。同时只测一份，再来的回 409 `MEMORY_REPORT_BUSY`。`gc: true` 先记一份总账，在主线程做一次完整回收，等 1.5 秒让分配器归还，再测；只回收主线程的堆，不碰 Worker。
+- `POST /api/diagnostics/memory`，正文 `{"gc": false, "detail": false}`，仅管理员，`no-store`。同时只测一份，再来的回 409 `MEMORY_REPORT_BUSY`。`gc: true` 先记一份总账，在主线程做一次完整回收，等 1.5 秒让分配器归还，再测；只回收主线程的堆，不碰 Worker。
+- `detail: true`：各列表不截断（对象类型、分配器档位、占用者、会话），每个占用者多一份 `largest`（最大的 50 项）。`hotSafe` 固定的对象按字段名拆开，Map 和 Set 按元素拆开；缓存的键可能是路径或令牌，所以名字记 `null`，只有字段名和叙述者 ID 会写出来。
+- agent 用 `NarraForkAdmin` 的 `memory_report`（可带 `gc`）：总是 `detail`，完整 JSON 经 `truncate.ts:persistOutput` 写进工具输出临时目录（读它不用审批，7 天后清理），返回 MiB 为单位的摘要和文件路径。它是读动作，审批规则见[管理工具](../agent/tools/admin.md)。
 - 开销（Bun 1.5 实测）：`heapStats()` 每百万个堆对象约停主线程 40 ms；完整回收在 100 MB、280 万个对象的堆上约 70 ms；读 smaps 约 2 ms；读 `smaps_rollup` 约 1 ms。
 - `startMemorySampling`（`main.ts`）每 5 分钟记一次进程总量、主线程堆大小和线程数，内存里最多留 288 条（一天），随报告返回，用来区分持续增长和平台期。
 - 报告只有名称、叙述者 ID 和大小：登记名和 `hotSafe` 键是代码里的常量，缓存条目的键不返回，不含对话内容和路径。
 
 ## 改它时
 - 新的长期缓存：用 `hotSafe` 就自动出现；否则在它旁边 `registerMemoryHolder`，有字节上限就填 `limitBytes`，按会话存的设 `perSession` 并用叙述者 ID 作 id。
+- 新的线程启动点：绕过 `connectCompiledWorker` 直接用 `WorkerHandle` 时，套一层 `trackWorkerThread`，否则报告里没有它。
 - 换 Bun 版本：确认 `heapStats().mimalloc` 和 Worker 的 `getHeapStatistics` 还在，`memory-diagnostics.test.ts` 用真实线程和 SQLite 验证。
 
 ## 相关

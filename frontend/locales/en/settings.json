@@ -2507,7 +2507,7 @@
 	"memorySession": "Session",
 	"memoryWorker": "Worker thread",
 	"memoryAge": "Running for",
-	"memoryMessages": "Messages",
+	"memoryMessages": "Messages sent",
 	"memorySeconds": "{{value}} s",
 	"memoryBusy": "Busy, no answer",
 	"storageLockTitle": "Database lock diagnostics",

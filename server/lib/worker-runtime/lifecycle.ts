@@ -1,53 +1,5 @@
 import { Worker as NodeWorker, type WorkerOptions as NodeWorkerOptions } from "node:worker_threads";
 
-/** One live worker thread of this process, for memory diagnostics. */
-export interface LiveWorkerThread {
-	/** Last two segments of the entry path; `inline` for source passed as text. */
-	readonly name: string;
-	readonly thread: NodeWorker | globalThis.Worker;
-	readonly startedAt: number;
-	/** Messages received from the thread and when the last one arrived. */
-	messages: number;
-	lastMessageAt: number | null;
-}
-
-// Pinned like `hotSafe`, so a hot reload keeps listing the threads it leaves running. This
-// module imports nothing of ours: compiled-worker fixtures build it from a few copied files.
-const liveThreadsKey = Symbol.for("narrafork.liveWorkerThreads");
-const pinned = globalThis as unknown as { [liveThreadsKey]?: Set<LiveWorkerThread> };
-const liveThreads = (pinned[liveThreadsKey] ??= new Set());
-
-/** Every worker thread started through `WorkerHandle` that has not exited yet. */
-export function liveWorkerThreads(): readonly LiveWorkerThread[] {
-	return [...liveThreads];
-}
-
-function workerName(entry: string | URL, inline: boolean): string {
-	const text = String(entry);
-	if (inline || /^(?:blob|data):/.test(text)) return "inline";
-	const segments = text.split(/[\\/]/).slice(-2);
-	return segments.join("/").replace(/\.[cm]?[jt]s$/, "");
-}
-
-/** Returns the receive counter and the exit callback for one thread. */
-function trackThread(thread: LiveWorkerThread["thread"], name: string) {
-	const entry: LiveWorkerThread = {
-		name,
-		thread,
-		startedAt: Date.now(),
-		messages: 0,
-		lastMessageAt: null,
-	};
-	liveThreads.add(entry);
-	return {
-		received() {
-			entry.messages++;
-			entry.lastMessageAt = Date.now();
-		},
-		exited: () => void liveThreads.delete(entry),
-	};
-}
-
 /** A failed startup stop still owns a resource; callers must retain it until exited settles. */
 export class WorkerCleanupError extends Error {
 	constructor(
@@ -107,7 +59,6 @@ export class WorkerHandle<Resource> {
 	/** Entries must already be normalized by compiled-worker, or be trusted eval source. */
 	static thread(entry: string | URL, options?: NodeWorkerOptions): WorkerHandle<NodeWorker> {
 		const worker = new NodeWorker(entry, options);
-		const tracked = trackThread(worker, workerName(entry, options?.eval === true));
 		let exited!: (code: number) => void;
 		const exit = new Promise<number>((resolve) => {
 			exited = resolve;
@@ -115,11 +66,7 @@ export class WorkerHandle<Resource> {
 		const handle = new WorkerHandle(worker, exit, () => worker.terminate());
 		worker.on("error", (error: Error) => handle.fail(error));
 		worker.on("messageerror", () => handle.fail(new Error("Worker message could not be decoded")));
-		worker.on("message", tracked.received);
-		worker.once("exit", (code) => {
-			tracked.exited();
-			exited(code);
-		});
+		worker.once("exit", exited);
 		return handle;
 	}
 
@@ -129,7 +76,6 @@ export class WorkerHandle<Resource> {
 		options?: Bun.WorkerOptions,
 	): WorkerHandle<globalThis.Worker> {
 		const worker = new globalThis.Worker(entry, options);
-		const tracked = trackThread(worker, workerName(entry, false));
 		let exited!: (code: number) => void;
 		const exit = new Promise<number>((resolve) => {
 			exited = resolve;
@@ -142,15 +88,7 @@ export class WorkerHandle<Resource> {
 			handle.fail(new Error("Worker message could not be decoded")),
 		);
 		// lib.dom's Worker map omits Bun's close event, which is a CloseEvent at runtime.
-		worker.addEventListener("message", tracked.received);
-		worker.addEventListener(
-			"close",
-			(event) => {
-				tracked.exited();
-				exited((event as CloseEvent).code);
-			},
-			{ once: true },
-		);
+		worker.addEventListener("close", (event) => exited((event as CloseEvent).code), { once: true });
 		return handle;
 	}
 
@@ -176,4 +114,69 @@ export class WorkerHandle<Resource> {
 		// Keep lifetime error listeners: Bun can report a late error while terminating a probe.
 		void this.close().catch(() => {});
 	}
+}
+
+/** One live worker thread of this process, for memory diagnostics. */
+export interface LiveWorkerThread {
+	/** Last two segments of the entry path; `inline` for source passed as text. */
+	readonly name: string;
+	readonly thread: NodeWorker | globalThis.Worker;
+	readonly startedAt: number;
+	/** Messages sent to the thread, roughly its tasks, and when the last one was. */
+	messages: number;
+	lastMessageAt: number | null;
+}
+
+// Pinned like `hotSafe`, so a hot reload keeps listing the threads it leaves running. This
+// module imports nothing of ours: compiled-worker fixtures build it from a few copied files.
+const liveThreadsKey = Symbol.for("narrafork.liveWorkerThreads");
+const pinned = globalThis as unknown as { [liveThreadsKey]?: Set<LiveWorkerThread> };
+const liveThreads = (pinned[liveThreadsKey] ??= new Set());
+
+/** Every tracked worker thread that has not exited yet. */
+export function liveWorkerThreads(): readonly LiveWorkerThread[] {
+	return [...liveThreads];
+}
+
+/**
+ * Lists a handle's thread until it exits. Whoever starts a thread calls this, not the handle:
+ * the class is also sent to another runtime as source, so it cannot use anything around it.
+ */
+export function trackWorkerThread<Thread extends NodeWorker | globalThis.Worker>(
+	handle: WorkerHandle<Thread>,
+	entry: string | URL,
+): WorkerHandle<Thread> {
+	const thread = handle.resource;
+	const text = String(entry);
+	const live: LiveWorkerThread = {
+		name: /^(?:blob|data):/.test(text)
+			? "inline"
+			: text
+					.split(/[\\/]/)
+					.slice(-2)
+					.join("/")
+					.replace(/\.[cm]?[jt]s$/, ""),
+		thread,
+		startedAt: Date.now(),
+		messages: 0,
+		lastMessageAt: null,
+	};
+	liveThreads.add(live);
+	const forget = () => void liveThreads.delete(live);
+	void handle.exited.then(forget, forget);
+	// Counted where messages are sent: a listener of our own would show up in the listener
+	// counts owners check. A method replaced on the thread before, or on the prototype at any
+	// time, is still the one that runs.
+	const own = Object.hasOwn(thread, "postMessage") ? thread.postMessage : undefined;
+	const prototype = Object.getPrototypeOf(thread) as Pick<NodeWorker, "postMessage">;
+	Object.defineProperty(thread, "postMessage", {
+		configurable: true,
+		writable: true,
+		value(...args: Parameters<NodeWorker["postMessage"]>) {
+			live.messages++;
+			live.lastMessageAt = Date.now();
+			return Reflect.apply(own ?? prototype.postMessage, thread, args);
+		},
+	});
+	return handle;
 }

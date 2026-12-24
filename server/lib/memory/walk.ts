@@ -17,6 +17,23 @@ const INLINE_PROPERTIES = 6;
 export interface HeldMemory {
 	bytes: number;
 	objects: number;
+	/** The parts of `bytes` that are text, and typed arrays or ArrayBuffers. */
+	stringBytes: number;
+	bufferBytes: number;
+}
+
+export const noMemory = (): HeldMemory => ({
+	bytes: 0,
+	objects: 0,
+	stringBytes: 0,
+	bufferBytes: 0,
+});
+
+export function addMemory(total: HeldMemory, more: HeldMemory): void {
+	total.bytes += more.bytes;
+	total.objects += more.objects;
+	total.stringBytes += more.stringBytes;
+	total.bufferBytes += more.bufferBytes;
 }
 
 export interface WalkLimits {
@@ -46,7 +63,7 @@ export class MemoryWalker {
 		this.side = sideTables.map((table) => ({
 			name: table.name,
 			lookup: (owner) => table.lookup(owner),
-			held: { bytes: 0, objects: 0 },
+			held: noMemory(),
 		}));
 	}
 
@@ -60,7 +77,7 @@ export class MemoryWalker {
 	}
 
 	async measure(root: unknown): Promise<HeldMemory> {
-		const held: HeldMemory = { bytes: 0, objects: 0 };
+		const held = noMemory();
 		const values: unknown[] = [root];
 		const owners: HeldMemory[] = [held];
 		let steps = 0;
@@ -75,6 +92,8 @@ export class MemoryWalker {
 				const shallow = estimateShallowMemoryUsageOf(value);
 				const from = values.length;
 				owner.bytes += shallow + pushChildren(value, shallow, values);
+				if (ArrayBuffer.isView(value) || types.isAnyArrayBuffer(value))
+					owner.bufferBytes += shallow;
 				while (owners.length < values.length) owners.push(owner);
 				for (const table of this.side) {
 					const extra = table.lookup(value);
@@ -95,6 +114,7 @@ export class MemoryWalker {
 		// A rope reports only its own cell. Hashing it would flatten it, so count its length.
 		if (shallow < value.length) {
 			owner.bytes += shallow + value.length;
+			owner.stringBytes += shallow + value.length;
 			return;
 		}
 		if (value.length >= DEDUPE_STRING_CHARS) {
@@ -102,6 +122,7 @@ export class MemoryWalker {
 			this.seen.add(value);
 		}
 		owner.bytes += shallow;
+		owner.stringBytes += shallow;
 	}
 
 	private async pause(): Promise<void> {

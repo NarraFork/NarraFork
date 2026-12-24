@@ -18,6 +18,8 @@ test("strings, nested containers and buffers are counted at their size", async (
 	);
 	expect(held.bytes).toBeGreaterThan(4 * MIB);
 	expect(held.bytes).toBeLessThan(4.1 * MIB);
+	expect(Math.round(held.stringBytes / MIB)).toBe(2);
+	expect(Math.round(held.bufferBytes / MIB)).toBe(2);
 });
 
 test("what two holders share counts for the first one only", async () => {

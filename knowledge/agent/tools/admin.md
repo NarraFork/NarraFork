@@ -8,6 +8,7 @@ anchors:
   - server/lib/agent/tools/model-routing-actions.ts
   - server/lib/agent/tools/__tests__/model-routing.test.ts
   - server/lib/agent/tools/__tests__/narrafork-admin-secrets.test.ts
+  - server/lib/agent/tools/__tests__/narrafork-admin-memory.test.ts
   - server/services/model-routing.ts
   - server/services/model-routing-history.ts
   - server/lib/settings/model-routing-grants.ts
@@ -52,7 +53,8 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
 - 加载闸：这些名字（以及 `ComputerUse`）在 `tool-load-markers.ts:ADMIN_ONLY_LOAD_TOOLS`，非管理员不能加载（`tool-loading-service.ts`）。
 - 执行闸：每次执行前 `tool-executor.ts` 调 `isAdminToolExecutionAllowed` 重查调用用户的当前角色，非管理员（含他人加载后继续用）得「restricted to administrators」。`NarraForkAdmin` 自身不再查角色，靠这道闸；`McpAdmin`、`HookAdmin`、`ScheduledTaskAdmin`、`PluginInstall` 在写动作前还会自查 `admin-common.ts:isAdminUser`（`PluginInstall` 用同样实现的 `plugin-install.ts:defaultIsAdminUser`；都在读 Worker 上查 `users.role`，`worker-required`、30s 超时，读失败即抛错，不回主线程），`KnowledgeAdmin` 查 `knowledgeAcl` 的 `isAdmin`。
 - 写入审批：除 `ModelRouting` 由权限层统一审批外，写动作先 `ctx.requestPermission`（`admin-common.ts:requestWritePermission`），被拒或危险反思未决即返回错误；读动作（list/get 等）直接执行。`KnowledgeAdmin` 的写动作还在 `narrator-permission.ts` 被归为危险，bypass 模式下也触发危险反思；读写动作划分的唯一来源是 `knowledge-actions.ts`。
-- `NarraForkAdmin`：get_settings / get_setting / update_settings / reset_setting。读到的凭据键（`*secret`、`*apiKey`、`*token`、`*password`、敏感请求头等）与 URL 内嵌凭据一律替换为 `***MASKED***`；写回掩码值表示保留已存值，掩码对应的已存值不存在则报错。更新是深度合并，写 `mcpServers` 数组时按 id 做补丁式合并。
+- `NarraForkAdmin` 的 `memory_report` 是读动作：测量服务进程内存用在哪，返回摘要，把完整数据写进工具输出临时目录（[内存诊断](../../platform/memory-diagnostics.md)）。工具内不另外申请审批，所以管理员的「全部允许」会话直接执行。
+- `NarraForkAdmin`：get_settings / get_setting / update_settings / reset_setting / memory_report。读到的凭据键（`*secret`、`*apiKey`、`*token`、`*password`、敏感请求头等）与 URL 内嵌凭据一律替换为 `***MASKED***`；写回掩码值表示保留已存值，掩码对应的已存值不存在则报错。更新是深度合并，写 `mcpServers` 数组时按 id 做补丁式合并。
 - `NarraForkAdmin` 的 `mutatesAgentField` 拒绝写入或重置 `agent.permissionRuleAutoApprove`、`agent.computerUse`（[桌面控制](computer-use.md)的开关与程序路径）、`agent.modelRouting`、`agent.modelRoutingGrants`，包括子路径及整体重置或替换 `agent`。规则本身使用 `ModelRouting`；个人授权只能由管理员本人在设置页修改，通用设置工具也不返回授权名单。
 - `ModelRouting` 是管理员按需加载的[例程](../../automation/routines.md)，工具体在执行时再次查角色。参数不接受会话 ID、`stickyProvider` 或凭据。
   - `list` 走 [options Worker](../model-catalog/sourcing.md)，仅列 auto，每页 25；`explain` 只看当前会话选择及其已有观测，缺失的原因不补算。

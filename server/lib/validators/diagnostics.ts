@@ -4,8 +4,14 @@ import {
 	MAX_CPU_PROFILE_DURATION_MS,
 } from "../../services/cpu-profiler";
 
-/** `gc` collects garbage on the main thread first and reports both sides. */
-export const memoryReportSchema = z.strictObject({ gc: z.boolean().default(false) });
+/**
+ * `gc` collects garbage on the main thread first and reports both sides. `detail` keeps every
+ * list whole and breaks each holder into its biggest entries.
+ */
+export const memoryReportSchema = z.strictObject({
+	gc: z.boolean().default(false),
+	detail: z.boolean().default(false),
+});
 
 export const cpuProfileSchema = z.strictObject({
 	durationMs: z

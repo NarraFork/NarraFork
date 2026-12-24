@@ -1,6 +1,8 @@
 import { heapSize } from "bun:jsc";
+import { types } from "node:util";
 import type {
 	MemoryAccount,
+	MemoryHolderEntry,
 	MemoryHolderUsage,
 	MemoryReport,
 	MemorySample,
@@ -9,7 +11,7 @@ import type {
 } from "@shared/memory-diagnostics";
 import { AppError } from "../lib/errors";
 import { hotSafe, hotSafeValues, hotTimer } from "../lib/hot-safe";
-import { type MemoryHolder, memoryHolders, memorySideTables } from "../lib/memory/holders";
+import { memoryHolders, memorySideTables } from "../lib/memory/holders";
 import {
 	accountMemory,
 	type MainHeapStats,
@@ -17,7 +19,7 @@ import {
 	readMappedMemory,
 	readPrivateBytes,
 } from "../lib/memory/process-memory";
-import { MemoryWalker } from "../lib/memory/walk";
+import { addMemory, MemoryWalker, noMemory } from "../lib/memory/walk";
 import { APP_VERSION } from "../lib/version";
 import { type LiveWorkerThread, liveWorkerThreads } from "../lib/worker-runtime/lifecycle";
 
@@ -35,6 +37,10 @@ const LISTED_HOLDERS = 30;
 const LISTED_SESSIONS = 20;
 const LISTED_TYPES = 25;
 const LISTED_SIZES = 12;
+/** Entries listed for each holder of a detailed report. */
+const DETAILED_ENTRIES = 50;
+/** A pinned Map or Set with more entries is measured whole. */
+const MAX_SPLIT_ENTRIES = 10_000;
 
 const samples = hotSafe("memory.samples", () => [] as MemorySample[]);
 const state = hotSafe("memory.report", () => ({ collecting: false }));
@@ -67,8 +73,12 @@ export async function recordMemorySample(): Promise<void> {
  */
 export async function collectMemoryReport(options: {
 	gc: boolean;
+	/** Keep every list whole and break each holder into its biggest entries. */
+	detail?: boolean;
 	signal?: AbortSignal;
 }): Promise<MemoryReport> {
+	const detailed = options.detail ?? false;
+	const listed = (count: number) => (detailed ? undefined : count);
 	if (state.collecting) {
 		throw new AppError("A memory report is already being collected", 409, "MEMORY_REPORT_BUSY");
 	}
@@ -85,9 +95,10 @@ export async function collectMemoryReport(options: {
 		}
 		// Sizing the holders allocates, so the process is measured before it.
 		const process_ = await measureProcess();
-		const held = await measureHolders(process_.heap, options.signal);
+		const held = await measureHolders(process_.heap, detailed, options.signal);
 		return {
 			at: Date.now(),
+			detailed,
 			version: APP_VERSION,
 			platform: `${process.platform}-${process.arch}`,
 			bun: Bun.version,
@@ -102,7 +113,7 @@ export async function collectMemoryReport(options: {
 				largestSizes: process_.heap.allocator.sizes
 					.map((size) => ({ ...size, bytes: size.blockBytes * size.count }))
 					.sort((a, b) => b.bytes - a.bytes)
-					.slice(0, LISTED_SIZES),
+					.slice(0, listed(LISTED_SIZES)),
 			},
 			mainHeap: {
 				usedBytes: process_.heap.used,
@@ -111,7 +122,7 @@ export async function collectMemoryReport(options: {
 				types: Object.entries(process_.heap.types)
 					.map(([name, count]) => ({ name, count }))
 					.sort((a, b) => b.count - a.count)
-					.slice(0, LISTED_TYPES),
+					.slice(0, listed(LISTED_TYPES)),
 			},
 			workers: process_.workers,
 			...held,
@@ -179,8 +190,33 @@ async function measureWorker(live: LiveWorkerThread): Promise<MemoryWorkerThread
 	};
 }
 
+interface MeasuredHolder {
+	readonly name: string;
+	readonly limitBytes?: number;
+	readonly perSession?: boolean;
+	/** Entry names are null where they are cache keys. */
+	read(): Iterable<readonly [name: string | null, value: unknown]>;
+}
+
+/** Entries of a value pinned with `hotSafe`: its fields by name, or its elements unnamed. */
+function pinnedEntries(value: unknown): (readonly [name: string | null, value: unknown])[] {
+	if (value === null || typeof value !== "object" || types.isProxy(value)) return [];
+	if (value instanceof Map || value instanceof Set) {
+		if (value.size > MAX_SPLIT_ENTRIES) return [[null, value]];
+		return [...value.entries()].map(([key, item]) => [null, [key, item]] as const);
+	}
+	if (Array.isArray(value) || ArrayBuffer.isView(value) || types.isPromise(value)) {
+		return [[null, value]];
+	}
+	return Object.entries(Object.getOwnPropertyDescriptors(value)).map(
+		// Fields are identifiers in the code; any other key is data.
+		([name, field]) => [/^[A-Za-z_$][\w$]{0,40}$/.test(name) ? name : null, field.value] as const,
+	);
+}
+
 async function measureHolders(
 	heap: MainHeapStats,
+	detailed: boolean,
 	signal: AbortSignal | undefined,
 ): Promise<Pick<MemoryReport, "holders" | "sessions">> {
 	const startedAt = performance.now();
@@ -188,42 +224,47 @@ async function measureHolders(
 		{ maxVisited: WALK_MAX_VISITED, deadlineAt: Date.now() + WALK_MAX_MS, signal },
 		memorySideTables(),
 	);
-	const pinned = hotSafeValues().filter(([key]) => !key.startsWith("memory."));
+	const holders: readonly MeasuredHolder[] = [
+		...memoryHolders().map((holder) => ({
+			...holder,
+			read: () =>
+				[...holder.read()].map(([id, value]) => [holder.perSession ? id : null, value] as const),
+		})),
+		...hotSafeValues()
+			.filter(([key]) => !key.startsWith("memory."))
+			.map(([name, value]) => ({ name, read: () => pinnedEntries(value) })),
+	];
 	const items: MemoryHolderUsage[] = [];
 	const sessions = new Map<string, { bytes: number; holders: Record<string, number> }>();
-	const registered = memoryHolders();
-	const all: readonly MemoryHolder[] = [
-		...registered,
-		...pinned.map(([name, value]) => ({ name, read: () => [["", value] as const] })),
-	];
-	for (const holder of all) {
-		let bytes = 0;
-		let objects = 0;
-		let entries = 0;
-		for (const [id, value] of [...holder.read()]) {
+	for (const holder of holders) {
+		const total = noMemory();
+		const entries: MemoryHolderEntry[] = [];
+		for (const [name, value] of holder.read()) {
 			const held = await walker.measure(value);
-			entries++;
-			bytes += held.bytes;
-			objects += held.objects;
-			if (!holder.perSession) continue;
-			const session = sessions.get(id) ?? { bytes: 0, holders: {} };
+			addMemory(total, held);
+			entries.push({ name, ...held });
+			if (!holder.perSession || name === null) continue;
+			const session = sessions.get(name) ?? { bytes: 0, holders: {} };
 			session.bytes += held.bytes;
 			session.holders[holder.name] = (session.holders[holder.name] ?? 0) + held.bytes;
-			sessions.set(id, session);
+			sessions.set(name, session);
 		}
 		items.push({
 			name: holder.name,
-			bytes,
-			objects,
-			entries,
+			...total,
+			entries: entries.length,
 			...(holder.limitBytes === undefined ? {} : { limitBytes: holder.limitBytes }),
+			...(detailed
+				? { largest: entries.sort((a, b) => b.bytes - a.bytes).slice(0, DETAILED_ENTRIES) }
+				: {}),
 		});
 	}
 	for (const { name, held } of walker.sideTotals) items.push({ name, ...held, entries: 0 });
 	const bytes = items.reduce((sum, item) => sum + item.bytes, 0);
+	const listed = (count: number) => (detailed ? undefined : count);
 	return {
 		holders: {
-			items: items.sort((a, b) => b.bytes - a.bytes).slice(0, LISTED_HOLDERS),
+			items: items.sort((a, b) => b.bytes - a.bytes).slice(0, listed(LISTED_HOLDERS)),
 			bytes,
 			unlistedBytes: heap.used - bytes,
 			elapsedMs: Math.round(performance.now() - startedAt),
@@ -232,6 +273,6 @@ async function measureHolders(
 		sessions: [...sessions]
 			.map(([narratorId, session]): MemorySessionUsage => ({ narratorId, ...session }))
 			.sort((a, b) => b.bytes - a.bytes)
-			.slice(0, LISTED_SESSIONS),
+			.slice(0, listed(LISTED_SESSIONS)),
 	};
 }

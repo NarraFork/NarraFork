@@ -2507,7 +2507,7 @@
 	"memorySession": "会话",
 	"memoryWorker": "Worker 线程",
 	"memoryAge": "已运行",
-	"memoryMessages": "消息数",
+	"memoryMessages": "收到的任务消息",
 	"memorySeconds": "{{value}} 秒",
 	"memoryBusy": "正忙，没有应答",
 	"storageLockTitle": "数据库锁诊断",
