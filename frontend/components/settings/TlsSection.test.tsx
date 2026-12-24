@@ -229,13 +229,15 @@ describe("TLS startup update settings", () => {
 			expect(settingsForm.tlsAutoReissue).toBe(savedValue ?? true);
 			expect(settingsForm.isDirty).toBe(false);
 
+			const changed = !(savedValue ?? true);
+			act(() => settingsForm.setTlsAutoReissue(changed));
 			await act(async () => {
-				settingsForm.save();
-				await new Promise((resolve) => setTimeout(resolve, 0));
+				await settingsForm.save();
 			});
 			expect(saveSettings).toHaveBeenCalledTimes(1);
-			expect(saveSettings.mock.calls[0]?.[0]).toMatchObject({
-				server: { tls: { autoReissue: savedValue ?? true } },
+			// Only the edited section is sent; the server replaces the TLS block as a whole.
+			expect(saveSettings.mock.calls[0]?.[0]).toEqual({
+				server: { tls: { enabled: false, autoReissue: changed, certFile: "", keyFile: "" } },
 			});
 		});
 	}
@@ -248,13 +250,37 @@ describe("TLS startup update settings", () => {
 		expect(settingsForm.tlsAutoReissue).toBe(false);
 		expect(settingsForm.isDirty).toBe(true);
 		await act(async () => {
-			settingsForm.save();
-			await new Promise((resolve) => setTimeout(resolve, 0));
+			await settingsForm.save();
 		});
 		expect(saveSettings.mock.calls[0]?.[0]).toMatchObject({
 			server: { tls: { autoReissue: false } },
 		});
 		expect(settingsForm.isDirty).toBe(false);
+	});
+
+	test("an unedited save sends nothing, and paths stored by issuing are not unsaved changes", async () => {
+		queryState.current = { data: {} };
+		renderSection(true);
+		act(() =>
+			settingsForm.acceptSaved({ tlsEnabled: true, tlsCertFile: "/c.pem", tlsKeyFile: "/k.pem" }),
+		);
+		expect(settingsForm.tlsCertFile).toBe("/c.pem");
+		expect(settingsForm.isDirty).toBe(false);
+		await act(async () => {
+			expect(await settingsForm.save()).toBe(true);
+		});
+		expect(saveSettings).not.toHaveBeenCalled();
+	});
+
+	test("HTTPS without a certificate is stopped before sending", async () => {
+		queryState.current = { data: {} };
+		renderSection(true);
+		act(() => settingsForm.setTlsEnabled(true));
+		await act(async () => {
+			expect(await settingsForm.save()).toBe(false);
+		});
+		expect(saveSettings).not.toHaveBeenCalled();
+		expect(settingsForm.isDirty).toBe(true);
 	});
 
 	test("wires the startup update switch and provides both translations", () => {

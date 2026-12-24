@@ -7,6 +7,7 @@ import {
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
+import { renderErrorMessage } from "@shared/error-catalog";
 import {
 	executorRouteSettingsSchema,
 	type ExecutorRoutesResponse,
@@ -1711,6 +1712,29 @@ function normalizeChangedAutoModelValues(
 	}
 }
 
+const MAX_REPORTED_SETTINGS_ISSUES = 3;
+
+/**
+ * Name the rejected fields: the settings page saves several pages at once, so "which one" is
+ * what the user needs. Only paths and Zod's messages are reported, never the submitted values.
+ */
+function rejectedSettingsError(
+	issues: readonly { path: PropertyKey[]; message: string }[],
+): ValidationError {
+	const reported = issues
+		.slice(0, MAX_REPORTED_SETTINGS_ISSUES)
+		.map(({ path, message }) => ({ path: path.map(String).join("."), message }));
+	const detail = reported
+		.map(({ path, message }) => (path ? `${path}: ${message}` : message))
+		.join("; ");
+	return new ValidationError(
+		renderErrorMessage("VALIDATION_FAILED", { detail }),
+		"VALIDATION_ERROR",
+		{ messageCode: "VALIDATION_FAILED", messageParams: { detail } },
+		{ issues: reported },
+	);
+}
+
 settingsRoutes.patch("/", requireAdmin, async (c) => {
 	const requestStartedAt = performance.now();
 	return settingsUpdateLock.acquire("settings", async () => {
@@ -1722,7 +1746,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 			if (parsed.error.issues.some((issue) => issue.path[0] === "speech")) {
 				throw new ValidationError("Invalid speech settings patch");
 			}
-			throw new ValidationError(parsed.error.message);
+			throw rejectedSettingsError(parsed.error.issues);
 		}
 
 		const current = structuredClone(settings);

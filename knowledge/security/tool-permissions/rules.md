@@ -71,6 +71,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 - 子代理撤权：申请准备阶段保留执行策略已有的有界来源链，登记后、展示前再检查能力。自身或上级收紧时，人工待批和严格反思都走该申请的取消路径，按调用和尝试号终结申请、清理暂停并返回拒绝，不伪造人工决定，也不由普通审批重算重新启动计时。权限模式、能力设置或有效规则变化时及批准前，比较原提案的 `contextRevision` 和当前上下文，失效则取消，未变则保留原审批和倒计时。
 - 预置规则：`lib/robot-diagnostic-policy.ts` 是只读命令/目录白名单预置（`ExecutionPolicyPreset = "robotDiagnostic"`，由 OAuth 客户端策略 `allowRobotDiagnosticPreset` 打开）；只收只读形式、按 token 前缀匹配，不含 `sudo`，目录规则只授 `readOnly`。`engine.ts` 里按 `ExecutionPolicyPreset` 取出预置规则集（目前只有 `robotDiagnostic`）。
 - 前端：规则管理页 `routes/routines/tool-permissions.tsx`（`/routines/tool-permissions`，i18n 命名空间 `routines`）；规则编辑与设备目录选择在 `components/permissions/`（`PermissionRuleEditor`、`RuleTargetSelector`、`RemoteDirectoryBrowser` 等）。
+- 清空命令黑名单的拒绝提示词：编辑器去掉 `denyPrompt` 字段。全局和项目列表整份保存，省略或 `null` 都表示没有提示词（`validators/common.ts:commandBlacklistEntrySchema`）；会话规则按条 PATCH，省略表示不改，所以 `PathRulesPopover` 传 `null`。
 
 ## 从哪读起
 - `server/services/execution-policy/engine.ts`、`compiler.ts`：规则合并与求值；`types.ts` 是规则与目标的类型。

@@ -22,6 +22,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useAllModels } from "../../hooks/useModels";
+import { useRegisterSettingsDraft } from "../../hooks/useSettingsDraft";
 import { api } from "../../lib/api";
 import type {
 	CustomSearchProviderConfig,
@@ -198,6 +199,19 @@ function SettingsSearchPage() {
 	});
 
 	const dirty = useMemo(() => JSON.stringify(state) !== JSON.stringify(saved), [state, saved]);
+
+	useRegisterSettingsDraft({
+		path: "/settings/search",
+		dirty,
+		save: async () => {
+			if (!state) return false;
+			return updateSettings.mutateAsync(state).then(
+				() => true,
+				() => false,
+			);
+		},
+		discard: () => setState(saved),
+	});
 
 	if (user?.role !== "admin") return null;
 	if (isLoading || !state) return <Text>{tc("loading")}</Text>;
