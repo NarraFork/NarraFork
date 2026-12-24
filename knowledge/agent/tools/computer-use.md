@@ -1,11 +1,11 @@
 ---
 id: agent.tools.computer-use
 title: 桌面控制（ComputerUse）
-summary: ComputerUse 可选工具：经 open-computer-use 查看和操作 NarraFork 宿主机桌面；默认关闭，仅管理员本人可用，查看也要审批，全局一次只有一个会话使用桌面。
+summary: ComputerUse 可选工具：经 open-computer-use 查看和操作 NarraFork 宿主机桌面；只有一个管理员持久开关，关闭时调用会在会话里显示开关，打开后不审批也不反思，各会话的调用排队执行。
 anchors:
   - server/lib/agent/tools/computer-use.ts
   - server/lib/computer-use/
-  - server/lib/agent/personal-actor.ts
+  - frontend/components/narrator/permission/ComputerUseSwitch.tsx
 keywords:
   - ComputerUse
   - open-computer-use
@@ -17,22 +17,24 @@ keywords:
   - element_index
   - isComputerUseLocalAction
   - agent.computerUse.enabled
-  - computerUseRefusal
-  - personalActorId
+  - isComputerUseSwitchRequest
+  - releaseComputerUseRequests
+  - ComputerUseSwitch
 status: draft
-verified_at: d394ceacb1681024523e0ca581410269ca0da606
+verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
 ---
 # 桌面控制（ComputerUse）
 
-`ComputerUse` 是可选内置工具（routine `computer_use`，缺省 `manual`），把用户自己装的 open-computer-use（stdio MCP 服务，`open-computer-use mcp`）包成一个用 `action` 分派的工具。它只操作 NarraFork 宿主机的桌面，不走设备路由。NarraFork 不下载、不内置上游代码或二进制。
+`ComputerUse` 是可选内置工具（routine `computer_use`，缺省 `auto`），把用户自己装的 open-computer-use（stdio MCP 服务，`open-computer-use mcp`）包成一个用 `action` 分派的工具。它只操作 NarraFork 宿主机的桌面，不走设备路由。NarraFork 不下载、不内置上游代码或二进制。
 
-## 谁能用
-按顺序都要满足，任一不满足就不弹审批、不碰桌面，错误里写明原因：
-- 管理员开关 `agent.computerUse.enabled` 已打开（默认关闭，设置页 AI 代理 > 安全防护）。关闭时 `isAvailable` 为假，不出现在 ToolSearch 与请求里，`/load` 得 `denied_computer_use_off`；已声明的旧调用由执行器拒绝。在设置页关闭会立即结束所有子进程（`routes/settings.ts`）。
-- 整个 `agent.computerUse`（开关和可执行文件路径）只能由管理员在设置页改：PATCH 走 `requireAdmin`，`NarraForkAdmin` 拒绝写入或重置（`mutatesAgentField`），代理不能替自己打开。
-- 当前执行人是管理员：在 `ADMIN_ONLY_LOAD_TOOLS` 里，加载、每次执行前（`isAdminToolExecutionAllowed`）和最终启动（`tool-final-start-authorization.ts`）都重查。
-- 这次运行由执行人本人在应用内的输入驱动（`computer-use/access.ts:computerUseRefusal` → `agent/personal-actor.ts:personalActorId`，与 ModelRouting 预授权共用）：计划任务、Bot、子代理、反思，以及被其他会话、后台通知、IM 消息唤醒或重启后恢复的运行都拒绝，即使它们以管理员账号执行。
-- 等到桌面之后、启动或发送之前，再经 `ctx.assertFinalExecutionPermission` 同步复核一次上面各项与权限模式；没有这道复核的调用方直接拒绝。
+## 一个开关
+产品决定（2026-12-24）：逐次审批会让桌面控制慢到没有使用价值，所以只留 `agent.computerUse.enabled` 一个持久开关，默认关闭；要安全的用户不打开即可。不要再加逐次审批、反思或「必须本人发起」之类的限制。
+- 打开后：`resolvePermissionDecision` 直接放行，不看权限模式（默认、允许编辑、全部允许、`dontAsk`），`classifyToolDanger` 不给它分级（管理员自己写的危险规则仍会匹配）。计划任务、Bot、被其他会话或通知唤醒的运行都一样能用。唯一保留的模式限制是只读、严格计划和评审会话只能看，不能操作（`isComputerUseViewAction`）。
+- 关闭时：除 `status`、`close` 外的调用挂成待决请求（`dontAsk` 直接拒绝），卡片是 `ComputerUseSwitch`：开关本身加「不打开」。agent 就是这样把开关显示在会话里，所以工具在关闭时也要能被发现和加载（routine 缺省 `auto`，没有 `isAvailable`）。
+- 只有开关能放行这张卡：开关走 `PATCH /api/settings`（`requireAdmin`），保存后 `releaseComputerUseRequests` 放行所有在等的 ComputerUse 调用，在设置页打开也一样。普通批准不算（`resolvePermission` 返回 false，HTTP 得 409），IM 的「允许」、`approve-all` 脚本、别的叙述者代批都打不开。开关不注册为 Enter 动作。
+- agent 不能替自己打开：`NarraForkAdmin` 拒绝写入或重置整个 `agent.computerUse`（含可执行文件路径，`mutatesAgentField`）。
+- 关闭立即结束所有子进程（`routes/settings.ts`）；等桌面的调用在发送前经 `ctx.assertFinalExecutionPermission` 再查开关、角色与权限快照，没有这道复核的调用方直接拒绝。
+- 执行人须是管理员账号：在 `ADMIN_ONLY_LOAD_TOOLS` 里，加载、每次执行前（`isAdminToolExecutionAllowed`）和最终启动（`tool-final-start-authorization.ts`）都查。
 
 ## 关键规则
 - 动作：`list_apps`、`get_app_state`、`click`、`perform_secondary_action`、`scroll`、`drag`、`type_text`、`press_key`、`set_value`、`list_windows` 原样转发为同名 MCP 调用；`status`（本地诊断，不启动子进程）和 `close`（结束本叙述者的子进程）是本地动作（`tools/computer-use.ts:ACTIONS`）。
@@ -62,16 +64,13 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
   - 第一张 image 块进 `images`。base64 解码后超过 5 MiB 不进 `images`，只留说明，但仍建截图预览。
   - `isError: true` 原样映射，且不建预览。
   - 非错误结果的截图写成 share（`createdBy: "computer-use"`，有效期 24 小时，链接不用登录就能打开，所以比 Browser 截图的一周短），metadata 带 `screenshotPreview`、`previewUrl`、PNG 的 `width`/`height`、`app`。share 失败只记 warn。
-- 权限（`agent-runtime/policy.ts:isComputerUseLocalAction`）：只有 `status`、`close` 免审批。查看桌面（`list_apps`、`list_windows`、`get_app_state`）和操作桌面的判定完全一样，因为截图和界面文字会把宿主机屏幕上的内容带进模型和会话记录。
-  - `resolvePermissionDecision` 在黑名单之后、白名单之前单独判定：`default`、`acceptEdits` 询问，目录白名单不能代替；`readOnly`、`dontAsk`、计划（含宽松计划）、评审拒绝；`bypassPermissions` 放行并交给危险反思。
-  - 危险等级（`classifyToolDanger`）：操作一律 `high`（每一档都反思），`get_app_state` 为 `medium`（标准、严格档反思），`list_apps`、`list_windows` 为 `low`（仅严格档）。每次转发动作都写一条服务器日志（会话、执行人、动作、应用，不含输入的文字）。
-  - 最终执行闸门在只读上限下拒绝除 `status`、`close` 外的一切（`read-only capability ceiling`）；上限收紧时撤销待批的调用（`reprocessPendingAgentPermissions`）。
-  - 它不在任何委派模板的工具表、`READ_ONLY_OPTIONAL_TOOLS`、`DELEGATION_OPTIONAL_TOOLS`、`PARALLEL_SAFE_TOOL_NAMES` 里。
+- 每次转发动作都写一条服务器日志（会话、执行人、动作、应用，不含输入的文字）。
+- 它不在任何委派模板的工具表、`READ_ONLY_OPTIONAL_TOOLS`、`DELEGATION_OPTIONAL_TOOLS`、`PARALLEL_SAFE_TOOL_NAMES` 里：普通子代理默认没有这个工具，继承全部能力或自定义工具表点名它的可以用。最终执行闸门在只读上限下拒绝操作（`read-only capability ceiling`），上限收紧时撤销待决的操作（`reprocessPendingAgentPermissions`）。
 - 前端分类 `computerUse`（青色、`IconDeviceDesktop`，摘要 `action: app`）；详情（`shared/pretext-layout/tool-detail.ts:classifyComputerUse`）是 `meta.computerUse` 徽章、`output.main` 文本和有预览时的 `output.media` 截图。
 
 ## 与 Browser 的区别
 - Browser 驱动 NarraFork 自己的 puppeteer 浏览器、按 `session_id` 多会话；ComputerUse 驱动宿主机上已登录的真实桌面应用，每叙述者一个进程、没有会话 ID。
-- Browser 在评审模式下有只读动作开口；ComputerUse 没有，评审模板不含它，查看桌面在只读会话里也拒绝。
+- 两者在评审模式下都只有只读动作；评审模板不含 ComputerUse。
 
 ## 从哪读起
 - `server/lib/agent/tools/computer-use.ts`：参数、描述、宿主机限定、`status`/`close`。
@@ -79,10 +78,10 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
 - `server/lib/computer-use/binary.ts`、`result.ts`。
 
 ## 改它时
-- 加一个转发动作：同时改 `ACTIONS`/`FORWARDED_ACTIONS`、`ACTION_FIELDS`、`REQUIRED_FIELDS`、`rawJsonSchema`；只看不动的还要进 `policy.ts:COMPUTER_USE_VIEW_ACTIONS`，否则危险等级按操作算。审批与此无关，新动作默认要审批。
+- 加一个转发动作：同时改 `ACTIONS`/`FORWARDED_ACTIONS`、`ACTION_FIELDS`、`REQUIRED_FIELDS`、`rawJsonSchema`；只看不动的还要进 `policy.ts:COMPUTER_USE_VIEW_ACTIONS`，否则只读会话不能用。
 - 动作永不重试：超时或取消后上游可能已执行，改 `callComputerUseTool` 不要加重试。
 - 工具定义必须是静态数据属性（`tools/__tests__/static-definitions.test.ts`）；设置字段 `agent.computerUse` 登记在 `routes/settings.ts`（`.strict()`）与 `settings/defaults.ts:SETTING_DOCS`（`settings-docs.test.ts`）。
-- 测试：`server/lib/computer-use/__tests__/binary.test.ts`、`session.test.ts`（假服务器 `fixtures/fake-ocu.ts`）、`server/lib/agent/tools/__tests__/computer-use.test.ts`、`server/services/__tests__/computer-use-permission.test.ts`、`server/services/tool-final-start-authorization.test.ts`（管理员本人、撤权与排队）、`shared/pretext-layout/tool-detail.test.ts`。
+- 测试：`server/lib/computer-use/__tests__/binary.test.ts`、`session.test.ts`（假服务器 `fixtures/fake-ocu.ts`）、`server/lib/agent/tools/__tests__/computer-use.test.ts`、`server/services/__tests__/computer-use-permission.test.ts`、`server/services/tool-final-start-authorization.test.ts`（管理员角色、撤权与排队）、`frontend/components/narrator/permission/ComputerUseSwitch.test.tsx`、`shared/pretext-layout/tool-detail.test.ts`。
 - 未在真实桌面上验证；测试只用假 MCP 服务器。
 
 ## 相关

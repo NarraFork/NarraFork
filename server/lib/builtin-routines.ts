@@ -153,6 +153,7 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		id: "computer_use",
 		type: "tool",
 		category: "tools",
+		defaultMode: "auto",
 		tool: {
 			toolName: "ComputerUse",
 			descriptionEn:

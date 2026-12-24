@@ -81,19 +81,16 @@ describe("ComputerUse host-only gate", () => {
 });
 
 describe("ComputerUse administrator switch and final check", () => {
-	test("is off by default: neither offered nor executed, and says where to turn it on", async () => {
+	test("is off by default: the desktop is not touched, and status says so", async () => {
 		for (const value of [undefined, {}, { enabled: false }]) {
 			settings.agent.computerUse = value;
-			expect(computerUseTool.isAvailable?.()).toBe(false);
-			for (const args of [{ action: "list_apps" }, { action: "status" }]) {
-				const result = await computerUseTool.execute(args, ctx());
-				expect(result.isError).toBe(true);
-				expect(result.output).toContain("Settings > AI Agent > Safety guards");
-			}
+			const result = await computerUseTool.execute({ action: "list_apps" }, ctx());
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("Settings > AI Agent > Safety guards");
+			const status = await computerUseTool.execute({ action: "status" }, ctx());
+			expect(status.output).toContain("Desktop control switch: off");
 		}
 		expect(getComputerUseSessionStatus("cu-narrator").running).toBe(false);
-		settings.agent.computerUse = { enabled: true };
-		expect(computerUseTool.isAvailable?.()).toBe(true);
 	});
 
 	test("nothing reaches the desktop when the final permission check fails or is missing", async () => {

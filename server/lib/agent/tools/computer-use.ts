@@ -23,8 +23,9 @@ import { looseNumber, normalizeNumber } from "./number-param";
  * execution routing: the desktop it controls is the one of the machine NarraFork runs on,
  * so a session whose default device is remote is refused instead of silently acting here.
  *
- * Who may use it (the administrator switch, the role, a run driven by that person's own input) is
- * checked by the executor (`computer-use/access.ts`) and again through
+ * One administrator switch (`computer-use/access.ts`) decides whether it runs. While it is on no
+ * call asks for approval; while it is off a call shows the switch in the conversation and waits
+ * (`narrator-permission.ts`). Both the switch and the role are checked again through
  * `ctx.assertFinalExecutionPermission` after the wait for the desktop.
  */
 
@@ -98,9 +99,11 @@ const DESCRIPTION =
 	"Control the desktop of the machine NarraFork runs on (the NarraFork host) through " +
 	"open-computer-use: list apps, read an app's accessibility tree and screenshot, click, type, " +
 	"press keys, scroll, drag and set values. It never controls a remote device: in a session " +
-	"whose default device is not the host it refuses to run. Only an administrator typing in this " +
-	"session can use it, one session at a time; looking at the desktop needs approval just like " +
-	"acting on it.\n\n" +
+	"whose default device is not the host it refuses to run. Calls of different sessions take turns.\n\n" +
+	"An administrator turns desktop control on once with a switch; after that no call asks for approval. " +
+	"While it is off, any call that needs the desktop shows that switch in this conversation and waits " +
+	"for the person, so to offer the switch just make the first call you need (list_apps). Do so only " +
+	"when the person's task needs the desktop, and if they decline, do not call again until they ask.\n\n" +
 	"Workflow:\n" +
 	'1. "list_apps" to find the app name or bundle id.\n' +
 	'2. "get_app_state" with app to get the element tree (each element has an element_index) ' +
@@ -129,7 +132,7 @@ const DESCRIPTION =
 	'- "type_text": type text into the focused element; key_method (auto/sky_key)\n' +
 	'- "press_key": key in xdotool syntax, e.g. "Return", "Tab", "ctrl+a", "super+c"; key_method\n' +
 	'- "set_value": set an element\'s value directly (preferred over typing when supported)\n' +
-	'- "status": which open-computer-use executable was found and whether this session\'s process ' +
+	'- "status": whether the switch is on, which open-computer-use executable was found and whether this session\'s process ' +
 	"is running; starts nothing\n" +
 	'- "close": stop this session\'s open-computer-use process; its element indexes are discarded\n\n' +
 	"Requirements: open-computer-use must be installed on the host (npm i -g open-computer-use). " +
@@ -356,7 +359,10 @@ function upstreamArguments(
 }
 
 async function handleStatus(ctx: ToolContext): Promise<ToolResult> {
-	const lines = [`Platform: ${process.platform}`];
+	const lines = [
+		`Desktop control switch: ${isComputerUseEnabled() ? "on" : "off"}`,
+		`Platform: ${process.platform}`,
+	];
 	let found = false;
 	try {
 		const resolution = await resolveComputerUseBinary();
@@ -389,14 +395,10 @@ export const computerUseTool: ToolDefinition = {
 	parameters: PARAMETERS,
 	formatValidationError,
 	// The permission step never rewrites this tool's input, so a call that cannot run is
-	// refused before anyone is asked to approve a desktop action.
+	// refused before anyone is shown the switch for it.
 	validateBeforePermission: true,
 
-	// Off by default: it can be neither offered nor loaded until an administrator turns it on.
-	isAvailable: isComputerUseEnabled,
-
 	async execute(args, ctx): Promise<ToolResult> {
-		if (!isComputerUseEnabled()) return { output: COMPUTER_USE_DISABLED_MESSAGE, isError: true };
 		const refusal = hostRefusal(ctx);
 		if (refusal) return refusal;
 
@@ -412,6 +414,7 @@ export const computerUseTool: ToolDefinition = {
 			};
 		}
 
+		if (!isComputerUseEnabled()) return { output: COMPUTER_USE_DISABLED_MESSAGE, isError: true };
 		const app = typeof args.app === "string" ? args.app : undefined;
 		const assertAllowed = ctx.assertFinalExecutionPermission;
 		// Fail closed: without the fence, a revocation during the wait for the desktop goes unseen.

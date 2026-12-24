@@ -123,7 +123,7 @@
 	"permissionRuleAutoApprove": "关闭危险反思时也自动审批权限规则申请",
 	"permissionRuleAutoApproveDesc": "仅管理员可开启，默认关闭。叙述者处于「全部允许」模式且开启了危险反思时，不论哪一档，申请都由独立的严格反思审批，不等人。打开此开关后，关闭了危险反思的「全部允许」会话也这样处理。其他情况须人工批准。不会绕过继承的拒绝规则或能力上限。",
 	"computerUseEnabled": "允许 ComputerUse 控制宿主机桌面",
-	"computerUseEnabledDesc": "仅管理员可开启，默认关闭。开启后，管理员本人的主会话可以加载 ComputerUse，对运行 NarraFork 的机器的真实桌面截图、点击和输入。计划任务、机器人、子代理，以及由其他会话接着运行的回合都不能使用。查看和操作都要审批；「全部允许」模式下由危险反思审查。Agent 不能修改此开关。需要先在该机器上安装 open-computer-use。",
+	"computerUseEnabledDesc": "仅管理员可开关，默认关闭，打开后一直有效。打开后，管理员账号下的会话可以对运行 NarraFork 的机器的真实桌面截图、点击和输入，不再逐次审批，也不经过危险反思，包括计划任务和机器人。Agent 不能自己打开，但会在会话里显示这个开关让你打开。需要先在该机器上安装 open-computer-use。",
 	"computerUseBinaryPath": "open-computer-use 可执行文件路径",
 	"computerUseBinaryPathDesc": "NarraFork 宿主机上的绝对路径，留空则自动查找。",
 	"modelLibrary": {

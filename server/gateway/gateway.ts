@@ -965,8 +965,11 @@ class Gateway {
 		if (!isApprove && !isDeny) return false;
 
 		if (await this.refuseTeamDecision(pending.narratorId, msg.chatId, adapter, locale)) return true;
-		const { resolvePermission } = await import("../services/narrator-permission");
-		if (isApprove) {
+		const { isComputerUseSwitchRequest, resolvePermission } =
+			await import("../services/narrator-permission");
+		if (isApprove && isComputerUseSwitchRequest(requestId)) {
+			await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+		} else if (isApprove) {
 			await resolvePermission(requestId, "allow");
 			await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 		} else {
@@ -1614,7 +1617,12 @@ class Gateway {
 					await adapter.send(msg.chatId, t("gateway.noPermissionPending", locale));
 					break;
 				}
-				const { resolvePermission } = await import("../services/narrator-permission");
+				const { isComputerUseSwitchRequest, resolvePermission } =
+					await import("../services/narrator-permission");
+				if (isComputerUseSwitchRequest(pending.requestId)) {
+					await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+					break;
+				}
 				await resolvePermission(pending.requestId, "allow");
 				await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 				break;

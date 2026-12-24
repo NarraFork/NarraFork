@@ -644,8 +644,12 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					defaultRelaxedPlan: state.defaultRelaxedPlan,
 					planModeAllowInlinePlan: state.planModeAllowInlinePlan,
 					permissionRuleAutoApprove: state.permissionRuleAutoApprove,
+					// The switch can also be turned on from a conversation while this page is open:
+					// send only what was changed here.
 					computerUse: {
-						enabled: state.computerUseEnabled,
+						...(state.computerUseEnabled !== serverSnapshot.current.computerUseEnabled && {
+							enabled: state.computerUseEnabled,
+						}),
 						binaryPath: state.computerUseBinaryPath.trim(),
 					},
 					planReflectionAutoApprove: state.planReflectionAutoApprove,

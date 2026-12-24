@@ -123,7 +123,7 @@
 	"permissionRuleAutoApprove": "Review permission rule requests automatically even when danger reflection is off",
 	"permissionRuleAutoApproveDesc": "Administrator only; off by default. In Allow all mode with danger reflection on, at any level, a dedicated strict reflection decides rule requests without waiting for a person. Turn this on to do the same for Allow all sessions whose danger reflection is off. Otherwise a human must approve. This does not bypass inherited deny rules or capability ceilings.",
 	"computerUseEnabled": "Allow ComputerUse to control the host desktop",
-	"computerUseEnabledDesc": "Administrator only; off by default. Lets an administrator's own main sessions load ComputerUse, which takes screenshots of and clicks and types on the real desktop of the machine NarraFork runs on. Scheduled tasks, bots, subagents and runs continued by another session cannot use it. Looking and acting both ask for approval; in Allow all mode, danger reflection reviews them. Agents cannot change this switch. Requires open-computer-use on that machine.",
+	"computerUseEnabledDesc": "Administrator only; off by default, and stays on once turned on. While it is on, sessions running under an administrator's account can take screenshots of, click and type on the real desktop of the machine NarraFork runs on, without approvals or danger reflection, scheduled tasks and bots included. Agents cannot turn it on themselves, but show you this switch in the conversation. Requires open-computer-use on that machine.",
 	"computerUseBinaryPath": "open-computer-use executable path",
 	"computerUseBinaryPathDesc": "Absolute path on the NarraFork host. Leave empty to find it automatically.",
 	"modelLibrary": {

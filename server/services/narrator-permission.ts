@@ -109,6 +109,7 @@ import {
 	resolveBooleanOverride,
 	resolveDangerReflectionLevel,
 } from "../lib/boolean-override";
+import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../lib/computer-use/access";
 import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
@@ -1323,19 +1324,24 @@ export function resolvePermissionDecision(
 			: "ask";
 	}
 
-	// The host user's real desktop: looking at it needs the same approval as acting on it, and no
-	// allowlist or acceptEdits stands in for that. Allow all goes on to danger reflection.
+	// One administrator switch stands for every approval: while it is on, nothing asks. While it is
+	// off, the call waits on a card that shows the switch (`releaseComputerUseRequests`).
 	if (toolName === COMPUTER_USE_TOOL) {
 		if (isComputerUseLocalAction(input)) return "allow";
-		if (planMode || reviewReadOnlyBash || effectiveMode === "readOnly") {
+		const readOnly = reviewReadOnlyBash || effectiveMode === "readOnly";
+		if (readOnly && !isComputerUseViewAction(input)) {
 			// Hard denial: strict plan's generic one-time soft approval cannot promote it.
 			if (meta)
 				meta.blacklistReason =
-					"ComputerUse cannot look at or act on the desktop during planning or review, or in read-only mode.";
+					"ComputerUse cannot act on the desktop during planning or review, or in read-only mode.";
 			return "deny";
 		}
-		if (effectiveMode === "dontAsk") return "deny";
-		return effectiveMode === "bypassPermissions" ? "allow" : "ask";
+		if (isComputerUseEnabled()) return "allow";
+		if (effectiveMode === "dontAsk") {
+			if (meta) meta.blacklistReason = COMPUTER_USE_DISABLED_MESSAGE;
+			return "deny";
+		}
+		return "ask";
 	}
 
 	// Never substitute a tool allowlist, team bookkeeping or a cached confirmation.
@@ -1712,7 +1718,8 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
-	if (toolName === COMPUTER_USE_TOOL) return isComputerUseLocalAction(input);
+	if (toolName === COMPUTER_USE_TOOL)
+		return isComputerUseLocalAction(input) || isComputerUseViewAction(input);
 	return toolName === "StructSed" && input.dry_run !== false;
 }
 
@@ -4038,50 +4045,6 @@ function classifyToolDanger(
 		);
 	}
 
-	// ComputerUse names no path either. Typing into a terminal window is an unchecked Bash call and
-	// a click can act on any page the host user is signed in to, so acting is always high. Looking
-	// changes nothing but puts what is on the screen into the conversation: the content of an app
-	// is medium (the standard level reflects), the names of apps and windows low.
-	if (toolName === COMPUTER_USE_TOOL) {
-		if (isComputerUseLocalAction(input)) return null;
-		const action = typeof input.action === "string" ? input.action : "unknown";
-		const app = typeof input.app === "string" ? input.app : "unspecified";
-		const details = [
-			`Action: ${action}`,
-			`App: ${app}`,
-			// What would be typed, pressed or clicked, bounded.
-			...Object.entries(input)
-				.filter(([field, value]) => field !== "action" && field !== "app" && value !== undefined)
-				.map(([field, value]) => {
-					const text = String(value);
-					return `${field}: ${text.length > 500 ? `${text.slice(0, 500)}… (${text.length} characters)` : text}`;
-				}),
-		];
-		if (isComputerUseViewAction(input))
-			return danger(
-				`ComputerUse looks at the NarraFork host's desktop: ${action}.`,
-				[
-					"Whatever is on screen, such as mail, passwords or other people's data, reaches the model and stays in the conversation.",
-				],
-				["Look only at the app the task needs, and use Browser or a file tool when they suffice."],
-				details,
-				action === "get_app_state" ? "medium" : "low",
-			);
-		return danger(
-			`ComputerUse acts on the NarraFork host's real desktop: ${action}.`,
-			[
-				"Typing or pressing keys in a terminal runs commands without the command and path checks of Bash.",
-				"Clicks act with the host user's own sign-ins: sending, deleting, buying or changing settings cannot be undone here.",
-			],
-			[
-				"Use Bash, the file tools or Browser when they can do the same.",
-				"Confirm the app, the element and the text match what the user asked for.",
-			],
-			details,
-			"high",
-		);
-	}
-
 	// Outline writes, like knowledge writes, touch no files, so the path heuristics below never
 	// flag them. Every one is a commit that can be reverted: adding and rewriting blocks is low,
 	// deleting or moving subtrees medium, so the standard level reflects on those.
@@ -6278,7 +6241,7 @@ export async function recheckFinalToolExecutionPermission(
 			].includes(check.toolName) &&
 				!isReadOnlyCall(check.toolName, check.input)) ||
 			(check.toolName === "Browser" && !isBrowserReadAction(check.input)) ||
-			(check.toolName === COMPUTER_USE_TOOL && !isComputerUseLocalAction(check.input)))
+			(check.toolName === COMPUTER_USE_TOOL && !isReadOnlyCall(check.toolName, check.input)))
 	)
 		finalPermissionDeny("read-only capability ceiling");
 	const sendInScope =
@@ -7687,6 +7650,8 @@ export async function handlePermission(
 				? "这会修改跨会话生效的自动选源规则，不影响手动固定的来源。此次批准仅限本次；管理员可在设置中为本人开启或撤销「允许 Agent 修改选源规则」。"
 				: "Changes automatic source selection across sessions, not manually pinned sources. Approval is for this call only. Administrators can enable or revoke personal preapproval in Settings.";
 	}
+	if (toolName === COMPUTER_USE_TOOL)
+		decisionReason = getToolMessage("computerUseSwitchReason", locale);
 	if (bashAnalysis && !bashAnalysis.allWhitelisted) {
 		const parts: string[] = [];
 		if (bashAnalysis.nonWhitelisted.length > 0) {
@@ -7907,6 +7872,9 @@ export async function handlePermission(
 		// after `pendingPermissions.set` — releasing before the request is discoverable would let
 		// a restart checkpoint see neither an in-flight tool nor a recoverable request.
 		options?.onAwaitingUserDecision?.();
+		// The switch may have been turned on since the decision above.
+		if (toolName === COMPUTER_USE_TOOL && isComputerUseEnabled())
+			void resolvePermission(toolCallId, "allow", { decidedBy: "auto" });
 	});
 }
 
@@ -8317,6 +8285,26 @@ export async function cancelPendingExitPlanMode(
 	return requests.length;
 }
 
+/** Whether this pending request shows the ComputerUse switch, which is still off. */
+export function isComputerUseSwitchRequest(requestId: string): boolean {
+	return (
+		pendingPermissions.get(requestId)?.toolName === COMPUTER_USE_TOOL && !isComputerUseEnabled()
+	);
+}
+
+/** An administrator turned ComputerUse on: every call that was waiting for the switch goes on. */
+export async function releaseComputerUseRequests(): Promise<void> {
+	for (const [requestId, pending] of [...pendingPermissions]) {
+		if (pending.toolName !== COMPUTER_USE_TOOL) continue;
+		await resolvePermission(requestId, "allow", { decidedBy: "auto" }).catch((error) =>
+			logger.error("Could not release a ComputerUse call after the switch was turned on", {
+				requestId,
+				error: String(error),
+			}),
+		);
+	}
+}
+
 /** Called when a pending permission receives a user or automatic decision. */
 export async function resolvePermission(
 	requestId: string,
@@ -8344,6 +8332,8 @@ export async function resolvePermission(
 		});
 		return false;
 	}
+	// Only the administrator's switch answers this card; approving one call does not turn it on.
+	if (isComputerUseSwitchRequest(requestId) && decision === "allow") return false;
 	const removalReceipt = pendingPermissionContexts.get(pending)?.removalReceipt;
 	if (decision === "allow" && worktreeDeletion(pending.toolName, pending.input)) {
 		if (
@@ -9419,7 +9409,7 @@ export function reprocessPendingAgentPermissions(
 			(context.blockedByStrictShell ||
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
-				(toolName === COMPUTER_USE_TOOL && !isComputerUseLocalAction(input)) ||
+				(toolName === COMPUTER_USE_TOOL && !isReadOnlyCall(toolName, input)) ||
 				(toolName === "GenUI" && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}

@@ -3757,5 +3757,11 @@
 		"reviewClear": "通过",
 		"reviewBlocker": "有阻塞问题",
 		"minutes": "{{count}} 分钟后"
+	},
+	"computerUseSwitch": {
+		"label": "打开桌面控制",
+		"decline": "不打开",
+		"adminOnly": "只有管理员可以打开",
+		"failed": "没有打开，请再试一次"
 	}
 }

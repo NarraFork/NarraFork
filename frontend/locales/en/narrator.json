@@ -3769,5 +3769,11 @@
 		"reviewClear": "clear",
 		"reviewBlocker": "blocking issues",
 		"minutes": "in {{count}} min"
+	},
+	"computerUseSwitch": {
+		"label": "Turn on desktop control",
+		"decline": "Keep it off",
+		"adminOnly": "Only an administrator can turn this on",
+		"failed": "It was not turned on. Try again."
 	}
 }

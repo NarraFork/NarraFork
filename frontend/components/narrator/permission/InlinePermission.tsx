@@ -33,6 +33,7 @@ import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuest
 import type { AttentionDecisionEvents } from "../question/GlobalQuestionInbox";
 import type { QuestionResponse } from "../question/question-receipt";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
+import { ComputerUseSwitch } from "./ComputerUseSwitch";
 import { type PermButton, PermButtonBar } from "./PermButtonBar";
 import { usePermissionDecision, usePermissionDraft } from "./permission-draft";
 import { usePermissionTextareaStyle, usePlanFeedbackRows } from "./permission-textarea-typography";
@@ -224,11 +225,13 @@ function PermissionEditor({
 	useEffect(() => {
 		if (isActivePermission) setHasFeedback(!!feedback);
 	}, [feedback, setHasFeedback, isActivePermission]);
+	// A ComputerUse call only ever waits for the desktop control switch, which Enter never presses.
+	const isDesktopSwitch = permission.toolName === "ComputerUse";
 	useEffect(() => {
-		if (!isActivePermission || !effectiveReadOnly) return;
+		if (!isActivePermission || !(effectiveReadOnly || isDesktopSwitch)) return;
 		setButtonCount(0);
 		registerActions([]);
-	}, [effectiveReadOnly, isActivePermission, registerActions, setButtonCount]);
+	}, [effectiveReadOnly, isActivePermission, isDesktopSwitch, registerActions, setButtonCount]);
 
 	// Feedback confirmation dialog state (must be before early returns)
 	const [confirmation, setConfirmation] = useState<{
@@ -514,6 +517,13 @@ function PermissionEditor({
 				<Text size="xs" c="dimmed">
 					{t("permissionActionsUnavailable")}
 				</Text>
+			) : isDesktopSwitch ? (
+				<ComputerUseSwitch
+					busy={form.busy}
+					failed={form.failed}
+					onTurnOn={(turnOn) => form.run("allow", turnOn)}
+					onDecline={deny}
+				/>
 			) : (
 				<PermButtonBar
 					disabled={form.busy || (planDialog && editing)}

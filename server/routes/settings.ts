@@ -2154,9 +2154,12 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		// configs: new local-egress providers connect immediately, removed or
 		// reverted providers are torn down (docs/CODEX_CLIENT_RELAY.md).
 		reconcileNugRelayClients(merged.nugProviders ?? []);
-		if (!merged.agent.computerUse?.enabled) {
-			void closeAllComputerUseSessions("turned off");
-		}
+		if (merged.agent.computerUse?.enabled) {
+			if (!current.agent.computerUse?.enabled) {
+				const { releaseComputerUseRequests } = await import("../services/narrator-permission");
+				void releaseComputerUseRequests();
+			}
+		} else void closeAllComputerUseSessions("turned off");
 		if (oauthExternalWebSocketChanged) {
 			clearOAuthWsTickets();
 			closeAllExternalNarratorConnections(1001, "external WebSocket settings changed");

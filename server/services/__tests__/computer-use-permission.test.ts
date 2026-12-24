@@ -1,8 +1,8 @@
 /**
- * Only ComputerUse's `status` and `close` run without approval. Looking at the host's real
- * desktop needs the same approval as acting on it, and both are refused in read-only, plan and
- * review sessions and by a read-only ceiling at the final start gate, even under
- * bypassPermissions, where danger reflection reviews them instead of a person.
+ * One administrator switch decides ComputerUse. On: every call runs without an approval or a
+ * danger reflection, in every mode that may act. Off: a call waits on a card with the switch,
+ * which approving the call cannot stand in for. Read-only, plan and review sessions may look but
+ * not act, also at the final start gate.
  */
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -12,6 +12,7 @@ import { eq } from "drizzle-orm";
 import { cleanDb, getFileTestDb } from "../../../tests/setup";
 import { narrators, narratorToolCalls } from "../../db/schema";
 import { generateId } from "../../lib/id";
+import { settings } from "../../lib/settings";
 import {
 	compileDelegationPolicy,
 	COMPUTER_USE_TOOL,
@@ -27,9 +28,11 @@ mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const {
 	classifyBuiltinDanger,
 	handlePermission,
+	isComputerUseSwitchRequest,
 	recheckFinalToolExecutionPermission,
+	releaseComputerUseRequests,
 	resolvePermissionDecision,
-	shouldTriggerDangerReflection,
+	resolvePermissionOrDangerReflection,
 } = await import("../narrator-permission");
 await import("../narrator-service");
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
@@ -73,8 +76,11 @@ beforeEach(async () => {
 	cleanDb(sqlite);
 	executionPolicyEngine.invalidate("n");
 	cwd = await mkdtemp(join(tmpdir(), "nf-computer-use-perm-"));
+	settings.agent.computerUse = { enabled: true };
 });
+const savedSwitch = settings.agent.computerUse;
 afterEach(async () => {
+	settings.agent.computerUse = savedSwitch;
 	executionPolicyEngine.invalidate("n");
 	cleanDb(sqlite);
 	await rm(cwd, { recursive: true, force: true });
@@ -100,18 +106,6 @@ async function persistedCall(toolUseId: string, input: Record<string, unknown>) 
 
 async function decide(input: Record<string, unknown>, toolUseId: string) {
 	const binding = await persistedCall(toolUseId, input);
-	// A default-mode `ask` waits for a person; resolve it as soon as it is pending.
-	const result = await Promise.race([
-		handlePermission("n", signal, COMPUTER_USE_TOOL, input, toolUseId, cwd, "en", undefined, {
-			toolCallBinding: binding,
-		}),
-		waitForPending(toolUseId),
-	]);
-	return { result, binding };
-}
-
-async function decideUnraced(input: Record<string, unknown>, toolUseId: string) {
-	const binding = await persistedCall(toolUseId, input);
 	const result = await handlePermission(
 		"n",
 		signal,
@@ -126,15 +120,16 @@ async function decideUnraced(input: Record<string, unknown>, toolUseId: string) 
 	return { result, binding };
 }
 
-async function waitForPending(toolUseId: string): Promise<{ behavior: "ask" }> {
+/** The request id once the call waits on its card. */
+async function pendingRequest(toolUseId: string): Promise<string> {
 	for (let i = 0; i < 200; i++) {
 		const row = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, toolUseId),
 		});
-		if (row?.status === "pending") return { behavior: "ask" };
+		if (row && isComputerUseSwitchRequest(row.id)) return row.id;
 		await Bun.sleep(10);
 	}
-	return new Promise(() => undefined);
+	throw new Error("The call never waited for the switch");
 }
 
 const LOCAL = [{ action: "status" }, { action: "close" }];
@@ -164,90 +159,92 @@ test("only status and close leave the desktop alone", () => {
 		expect(isComputerUseLocalAction(input)).toBe(false);
 });
 
-const everything = { path: "/", accessLevel: "full" as const, enabled: true };
 type Decision = Parameters<typeof resolvePermissionDecision>[0];
+// [name, mode, looking / acting with the switch on, looking / acting with it off]
 test.each([
-	["default", { permMode: "default" }, "ask"],
-	["acceptEdits", { permMode: "acceptEdits" }, "ask"],
-	// Directory allowlists are about files, never a stand-in for approving the desktop.
-	[
-		"default with a full directory allowlist",
-		{ permMode: "default", whitelistDirs: [everything] },
-		"ask",
-	],
-	["bypassPermissions", { permMode: "bypassPermissions" }, "allow"],
-	["dontAsk", { permMode: "dontAsk" }, "deny"],
-	["readOnly", { permMode: "readOnly" }, "deny"],
-	["plan", { permMode: "default", planMode: true }, "deny"],
+	["default", { permMode: "default" }, "allow", "allow", "ask", "ask"],
+	["acceptEdits", { permMode: "acceptEdits" }, "allow", "allow", "ask", "ask"],
+	["bypassPermissions", { permMode: "bypassPermissions" }, "allow", "allow", "ask", "ask"],
+	["dontAsk", { permMode: "dontAsk" }, "allow", "allow", "deny", "deny"],
+	["readOnly", { permMode: "readOnly" }, "allow", "deny", "ask", "deny"],
+	["plan", { permMode: "default", planMode: true }, "allow", "deny", "ask", "deny"],
 	[
 		"relaxed plan under Allow all",
 		{ permMode: "bypassPermissions", planMode: true, relaxedPlan: true },
+		"allow",
+		"allow",
+		"ask",
+		"ask",
+	],
+	[
+		"review",
+		{ permMode: "bypassPermissions", reviewReadOnlyBash: true },
+		"allow",
+		"deny",
+		"ask",
 		"deny",
 	],
-	["review", { permMode: "bypassPermissions", reviewReadOnlyBash: true }, "deny"],
-] satisfies Array<[string, Partial<Decision>, string]>)(
-	"%s: looking and acting are decided alike, status and close always run",
-	(_name, mode, expected) => {
-		const decide = (input: Record<string, unknown>) =>
+] satisfies Array<[string, Partial<Decision>, string, string, string, string]>)(
+	"%s: the switch decides, status and close always run",
+	(_name, mode, lookOn, actOn, lookOff, actOff) => {
+		const decision = (input: Record<string, unknown>) =>
 			resolvePermissionDecision({
 				toolName: COMPUTER_USE_TOOL,
 				input,
 				cwd: "/repo",
 				...mode,
 			} as Decision);
-		for (const input of [...LOOKS, ...ACTS]) expect(decide(input)).toBe(expected as "ask");
-		for (const input of LOCAL) expect(decide(input)).toBe("allow");
+		for (const [enabled, look, act] of [
+			[true, lookOn, actOn],
+			[false, lookOff, actOff],
+		] as const) {
+			settings.agent.computerUse = { enabled };
+			for (const input of LOOKS) expect(decision(input)).toBe(look as "ask");
+			for (const input of ACTS) expect(decision(input)).toBe(act as "ask");
+			for (const input of LOCAL) expect(decision(input)).toBe("allow");
+		}
 	},
 );
 
-test("Allow all: acting is high, looking at an app medium, names low, status and close nothing", () => {
-	const danger = (input: Record<string, unknown>) =>
-		classifyBuiltinDanger(COMPUTER_USE_TOOL, input, "/repo");
-	for (const input of [...ACTS, { action: "future_action" }]) {
-		const info = danger(input);
-		expect(info?.severity).toBe("high");
-		if (info) expect(shouldTriggerDangerReflection(info, "light")).toBe(true);
-	}
-	const look = danger(LOOKS[1]);
-	expect(look?.severity).toBe("medium");
-	if (look) expect(shouldTriggerDangerReflection(look, "standard")).toBe(true);
-	expect(danger(LOOKS[0])?.severity).toBe("low");
-	expect(danger(LOOKS[2])?.severity).toBe("low");
-	for (const input of LOCAL) expect(danger(input)).toBeNull();
-	// The reviewer sees what would be typed.
-	expect(danger({ action: "type_text", app: "Terminal", text: "rm -rf ~" })?.details).toContain(
-		"text: rm -rf ~",
-	);
+test.each(["default", "bypassPermissions"] as const)(
+	"%s with the switch on: nothing asks and nothing is reflected on",
+	async (mode) => {
+		await insertNarrator(mode);
+		await db.update(narrators).set({ dangerReflectionOverride: "strict" });
+		for (const [index, input] of [...LOOKS, ...ACTS].entries()) {
+			expect(classifyBuiltinDanger(COMPUTER_USE_TOOL, input, "/repo")).toBeNull();
+			expect((await decide(input, `on-${index}`)).result.behavior).toBe("allow");
+		}
+	},
+);
+
+test("off: approving the call does not turn it on, turning it on releases every waiting call", async () => {
+	settings.agent.computerUse = undefined;
+	await insertNarrator("bypassPermissions");
+	const look = decide(LOOKS[0], "off-look");
+	const act = decide(ACTS[0], "off-act");
+	const id = await pendingRequest("off-look");
+	await pendingRequest("off-act");
+	expect(await resolvePermissionOrDangerReflection(id, "allow", { userId: "admin" })).toBe(false);
+	expect(isComputerUseSwitchRequest(id)).toBe(true);
+	settings.agent.computerUse = { enabled: true };
+	await releaseComputerUseRequests();
+	expect((await look).result.behavior).toBe("allow");
+	expect((await act).result.behavior).toBe("allow");
 });
 
-test("default mode asks a person before looking and before acting", async () => {
+test("off: a person can leave it off", async () => {
+	settings.agent.computerUse = undefined;
 	await insertNarrator("default");
-	expect((await decide(LOOKS[1], "default-look")).result.behavior).toBe("ask");
-	expect((await decide(ACTS[0], "default-click")).result.behavior).toBe("ask");
-	expect((await decide(LOCAL[0], "default-status")).result.behavior).toBe("allow");
+	const look = decide(LOOKS[0], "off-declined");
+	const id = await pendingRequest("off-declined");
+	expect(await resolvePermissionOrDangerReflection(id, "deny", { userId: "admin" })).toBe(true);
+	expect((await look).result.behavior).toBe("deny");
+	expect(settings.agent.computerUse).toBeUndefined();
 });
 
-test("readOnly mode refuses looking and acting", async () => {
-	await insertNarrator("readOnly");
-	expect((await decide(LOOKS[1], "readonly-look")).result.behavior).toBe("deny");
-	expect((await decide(ACTS[0], "readonly-click")).result.behavior).toBe("deny");
-	expect((await decide(LOCAL[1], "readonly-close")).result.behavior).toBe("allow");
-});
-
-test("Allow all pauses looking at an app and acting for danger reflection", async () => {
+test("the final start gate allows looking but not acting under a read-only ceiling", async () => {
 	await insertNarrator("bypassPermissions");
-	for (const [input, id] of [
-		[LOOKS[1], "bypass-look"],
-		[ACTS[1], "bypass-type"],
-	] as const) {
-		const { result } = await decideUnraced(input, id);
-		expect(result.behavior).toBe("dangerReflection");
-	}
-});
-
-test("the final start gate refuses looking and acting under a read-only ceiling", async () => {
-	await insertNarrator("bypassPermissions");
-	await db.update(narrators).set({ dangerReflectionOverride: "off" });
 	const check = async (toolUseId: string, input: Record<string, unknown>) => {
 		const { result, binding } = await decide(input, toolUseId);
 		expect(result.behavior).toBe("allow");
@@ -267,9 +264,9 @@ test("the final start gate refuses looking and acting under a read-only ceiling"
 		recheckFinalToolExecutionPermission({ ...click, runtimePolicy: readOnlyPolicy }),
 	).rejects.toThrow("read-only capability ceiling");
 	const look = await check("final-look", LOOKS[1]);
-	await expect(
-		recheckFinalToolExecutionPermission({ ...look, runtimePolicy: readOnlyPolicy }),
-	).rejects.toThrow("read-only capability ceiling");
+	(
+		await recheckFinalToolExecutionPermission({ ...look, runtimePolicy: readOnlyPolicy })
+	).assertStillCurrent();
 	const status = await check("final-status", LOCAL[0]);
 	(
 		await recheckFinalToolExecutionPermission({ ...status, runtimePolicy: readOnlyPolicy })

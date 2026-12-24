@@ -652,13 +652,9 @@ export async function handleLoadToolCommand(
 					? locale === "zh-CN"
 						? "⛔ 只有管理员才能加载此工具"
 						: "⛔ Only administrators can load this tool"
-					: status === "denied_computer_use_off"
-						? locale === "zh-CN"
-							? "⛔ 桌面控制（ComputerUse）未开启。请管理员在 设置 > AI 代理 > 安全防护 打开「允许 ComputerUse 控制宿主机桌面」后再加载。"
-							: '⛔ ComputerUse is turned off. Ask an administrator to turn on "Allow ComputerUse to control the host desktop" in Settings > AI Agent > Safety guards, then load it again.'
-						: locale === "zh-CN"
-							? `⛔ 工具当前不可加载：${displayToolName}`
-							: `⛔ Tool is not available for loading: ${displayToolName}`;
+					: locale === "zh-CN"
+						? `⛔ 工具当前不可加载：${displayToolName}`
+						: `⛔ Tool is not available for loading: ${displayToolName}`;
 		await narratorService.persistDisplayMessage(narratorId, infoText);
 		return { toolName: groupId, loaded: false, alreadyLoaded: false };
 	}

@@ -18,7 +18,6 @@ import {
 	getBuiltinToolNames,
 	getBuiltinToolRoutines,
 } from "../lib/builtin-routines";
-import { isComputerUseEnabled } from "../lib/computer-use/access";
 import { resolveInjectedDevices } from "../lib/device-injection-trait";
 import { getDisabledToolSet } from "../lib/narrator-custom-traits";
 import { isKnowledgeStewardNarrator } from "../lib/narrator-utils";
@@ -26,7 +25,6 @@ import { getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
 import { type ModelProtocol, settings } from "../lib/settings";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
-import { COMPUTER_USE_TOOL } from "./agent-runtime/policy";
 import { narratorStore } from "./narrator-store";
 import { assertOAuthNarratorRuntimeActive } from "./oauth-narrator-runtime-policy";
 import { runtimeToolFilter } from "./subagent-tools";
@@ -374,15 +372,12 @@ export type ToolGroupChangeStatus =
 	| "not_loaded"
 	| "denied"
 	| "denied_trait"
-	| "denied_admin"
-	| "denied_computer_use_off";
+	| "denied_admin";
 
 function denialReason(catalog: CatalogView, toolNames: readonly string[]): ToolGroupChangeStatus {
 	if (toolNames.some((name) => catalog.disabled.has(name))) return "denied_trait";
 	if (!catalog.isAdmin && toolNames.some((name) => ADMIN_ONLY_LOAD_TOOLS.has(name)))
 		return "denied_admin";
-	if (toolNames.includes(COMPUTER_USE_TOOL) && !isComputerUseEnabled())
-		return "denied_computer_use_off";
 	return "denied";
 }
 

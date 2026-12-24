@@ -507,6 +507,7 @@ import {
 	interruptAndWaitForIdle,
 	interruptNarrator,
 	isCompactInProgress,
+	isComputerUseSwitchRequest,
 	isLoopRunning,
 	isNarratorActive,
 	isRefusedOutlineGoal,
@@ -7563,6 +7564,8 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
+	if (isComputerUseSwitchRequest(requestId))
+		return c.json({ error: "An administrator must turn desktop control on with its switch" }, 409);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
 		assertStillAllowed,
 		answers: parsed.success ? parsed.data.answers : undefined,

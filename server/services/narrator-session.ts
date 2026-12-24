@@ -10924,6 +10924,7 @@ export {
 	createDangerFingerprint,
 	extractToolPaths,
 	handlePermission,
+	isComputerUseSwitchRequest,
 	isInsideWorktree,
 	normalizeDangerReflectionLevel,
 	reprocessAllPendingPermissions,

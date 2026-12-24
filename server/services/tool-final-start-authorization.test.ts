@@ -356,7 +356,7 @@ describe("ModelRouting personal approval", () => {
 	}
 });
 
-describe("ComputerUse is for an administrator's own run", () => {
+describe("ComputerUse runs for an administrator while its switch is on", () => {
 	let original: typeof settings;
 	beforeEach(async () => {
 		original = structuredClone(settings);
@@ -373,48 +373,28 @@ describe("ComputerUse is for an administrator's own run", () => {
 		saveSettings(original);
 	});
 
-	test("runs when the administrator's own message drives the session", async () => {
-		const f = await fixture("primary", "ComputerUse");
-		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
-		expect(result.isError, result.output).toBeFalsy();
-		expect(result.output).toContain("pid=");
-	});
-
 	test.each([
-		["scheduled task", { scheduledTaskId: "task" }],
-		["bot", { bot: true }],
-		["subagent", { parentNarratorId: "parent" }],
-		["another session", { getPersonalInputUserId: () => undefined }],
+		["their own message", {}],
+		["a scheduled task", { scheduledTaskId: "task" }],
+		["a bot", { bot: true }],
+		["a subagent", { parentNarratorId: "parent" }],
+		["another session or a background notice", { getPersonalInputUserId: () => undefined }],
 	] satisfies Array<[string, Partial<AgentConfig>]>)(
-		"a run by %s under the administrator's account is refused without a prompt",
-		async (reason, extra) => {
+		"a run by %s goes straight to the desktop",
+		async (_name, extra) => {
 			const f = await fixture("primary", "ComputerUse");
-			let asked = false;
-			const check = f.config.permissionHandler;
 			Object.assign(f.config, extra);
-			f.config.permissionHandler = (...args) => {
-				asked = true;
-				return check(...args);
-			};
 			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain(reason);
-			expect(asked).toBe(false);
-			expect(getComputerUseSessionStatus(f.id).running).toBe(false);
+			expect(result.isError, result.output).toBeFalsy();
+			expect(result.output).toContain("pid=");
 		},
 	);
 
-	test("other roles and a switched-off tool are refused", async () => {
+	test("other roles are refused", async () => {
 		await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
 		const user = await fixture("primary", "ComputerUse");
 		const refused = await executeTool(user.tu, user.config, { toolCallBinding: user.binding });
 		expect(refused.output).toContain("restricted to administrators");
-		await db.update(users).set({ role: "admin" }).where(eq(users.id, owner));
-		settings.agent.computerUse = undefined;
-		const off = await fixture("primary", "ComputerUse");
-		const result = await executeTool(off.tu, off.config, { toolCallBinding: off.binding });
-		expect(result.isError).toBe(true);
-		expect(result.output).toContain("turned off");
 	});
 
 	for (const revoke of ["switch off", "role change", "read-only", "tool unload"] as const) {

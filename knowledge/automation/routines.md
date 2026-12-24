@@ -35,7 +35,7 @@ keywords:
   - 自动
   - 例程
 status: draft
-verified_at: d394ceacb1681024523e0ca581410269ca0da606
+verified_at: ebeb27277ffa4df298c8f380ba86161a4372f894
 ---
 # 例程与可选工具
 
@@ -56,7 +56,7 @@ verified_at: d394ceacb1681024523e0ca581410269ca0da606
 - 路由 `/api/routines`：`GET /`、`POST /:id/toggle`、`POST /:id/mode`（值只能是 manual/auto/resident）、`/project/:projectId...`（项目 mode 额外允许 `global`，需项目 manage 权限）、`/global-prompt`（读取上限 200000 字节，写入需管理员）。
 - 会话级临时装载（`narrators.enabledTools`）与此正交，由 `command-service.ts` 的 `/load <例程名>` 触发。
 - Canvas（画布）用 `/load canvas`、`/unload canvas`；旧参数 `gen_ui` 仍有效。例程设置键仍是 `gen_ui`，实际工具声明、历史调用、加载清单和权限仍用 `GenUI`。`shared/tool-display-name.ts` 分开展示名和命令参数；两者都不替代权限判定用的工具名。ToolSearch 只在已有授权候选里按 Canvas 查找。
-- 内置 `computer_use`（工具 `ComputerUse`）与 `browser` 一样不设 `defaultEnabled`，缺省 `manual`；另需管理员先打开 `agent.computerUse.enabled`，且只有管理员能加载；见[桌面控制](../agent/tools/computer-use.md)。
+- 内置 `computer_use`（工具 `ComputerUse`）缺省 `auto`，只有管理员能发现和加载；总开关关闭时也能加载，因为 agent 要靠它在会话里显示开关，见[桌面控制](../agent/tools/computer-use.md)。
 - `model_routing` 例程注册[管理工具 ModelRouting](../agent/tools/admin.md)，缺省 `auto`。只有管理员可经 ToolSearch 发现或 `/load` 加载；撤销管理员角色后不再可发现（`tool-search-service.test.ts`）。
 - 内置 Recall 缺省为 `manual`。定时运行使用同一项目优先的模式解析：有效模式为 `auto` 或 `resident` 且工具准入满足时才提示如何发现历史会话（`tool-loading-service.ts:getScheduledRecallHint`）；提示既不加载工具，也不批准跨会话读取。
 - Recall 的中英发现文案优先介绍最近交流、话题上下文及原始证据；常用调用不要求先选择 action。对话入口和原始动作见[流程与协作工具](../agent/tools/workflow.md)。
