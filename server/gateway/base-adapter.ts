@@ -1,8 +1,8 @@
 /**
  * Abstract base class for IM platform adapters.
  *
- * Provides common utilities: message truncation, reconnection with
- * exponential back-off, rate limiting, and a typed message callback.
+ * Provides common utilities: message truncation, rate limiting, and a typed
+ * message callback. Retrying a failed connection is the gateway's job.
  */
 
 import { logger } from "../lib/logger";
@@ -24,11 +24,8 @@ export abstract class BaseAdapter implements PlatformAdapter {
 	protected messageHandler: PlatformAdapterEvents["message"] | null = null;
 	protected connected = false;
 
-	// Reconnection state
-	private reconnectAttempt = 0;
-	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-	private readonly maxReconnectDelay = 60_000; // 60 s
-	private readonly baseReconnectDelay = 1_000; // 1 s
+	/** Raw cause of the last failed `connect()`; the gateway shortens it for display. */
+	lastError?: string;
 
 	// -----------------------------------------------------------------------
 	// Lifecycle (to be implemented by subclasses)
@@ -120,52 +117,6 @@ export abstract class BaseAdapter implements PlatformAdapter {
 		}
 
 		return chunks;
-	}
-
-	// -----------------------------------------------------------------------
-	// Reconnection with exponential back-off + jitter
-	// -----------------------------------------------------------------------
-
-	protected scheduleReconnect(): void {
-		if (this.reconnectTimer) return;
-
-		this.reconnectAttempt++;
-		const delay = Math.min(
-			this.baseReconnectDelay * 2 ** (this.reconnectAttempt - 1),
-			this.maxReconnectDelay,
-		);
-		// Add ±25 % jitter
-		const jitter = delay * (0.75 + Math.random() * 0.5);
-
-		logger.info(
-			`[${this.platform}] Reconnecting in ${Math.round(jitter)}ms (attempt ${this.reconnectAttempt})`,
-		);
-
-		this.reconnectTimer = setTimeout(async () => {
-			this.reconnectTimer = null;
-			try {
-				const ok = await this.connect();
-				if (ok) {
-					this.reconnectAttempt = 0;
-					logger.info(`[${this.platform}] Reconnected successfully`);
-				} else {
-					this.scheduleReconnect();
-				}
-			} catch (err) {
-				logger.error(`[${this.platform}] Reconnect failed`, {
-					error: err instanceof Error ? err.message : String(err),
-				});
-				this.scheduleReconnect();
-			}
-		}, jitter);
-	}
-
-	protected cancelReconnect(): void {
-		if (this.reconnectTimer) {
-			clearTimeout(this.reconnectTimer);
-			this.reconnectTimer = null;
-		}
-		this.reconnectAttempt = 0;
 	}
 }
 

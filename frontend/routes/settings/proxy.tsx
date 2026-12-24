@@ -723,6 +723,8 @@ function GatewayOverrides() {
 	const gatewayConfig = (prefs as any)?.gatewayConfig as
 		{ platforms?: GatewayPlatformLike[] } | undefined;
 	const platforms = gatewayConfig?.platforms ?? [];
+	// Webhook only receives requests, so it has nothing to send through a proxy.
+	const proxiedPlatforms = platforms.filter((p) => p.platform !== "webhook");
 
 	const saveMut = useMutation({
 		mutationFn: async ({
@@ -749,9 +751,13 @@ function GatewayOverrides() {
 	});
 
 	return (
-		<GroupCard title={t("proxyGroupImGateway")} loading={isLoading} empty={platforms.length === 0}>
+		<GroupCard
+			title={t("proxyGroupImGateway")}
+			loading={isLoading}
+			empty={proxiedPlatforms.length === 0}
+		>
 			<Stack gap="sm">
-				{platforms.map((p) => (
+				{proxiedPlatforms.map((p) => (
 					<OverrideRow
 						key={p.platform}
 						name={p.platform}

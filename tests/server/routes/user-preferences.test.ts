@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type {
 	PersistedRecentTab,
 	RecentTabsMutationResult,
@@ -1007,6 +1007,26 @@ function expectMaskedSecrets(preferences: Record<string, unknown>): void {
 }
 
 describe("user preferences secret serialization", () => {
+	// Gateway settings are saved by administrators; afterEach restores the role.
+	beforeEach(() => {
+		authUser.role = "admin";
+	});
+
+	it("saves gateway settings for administrators only", async () => {
+		seedPreferences([], { gatewayConfig: JSON.stringify(storedGatewayConfig) });
+		authUser.role = "user";
+		const patch = (body: unknown) =>
+			requestJson("/", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		expect((await patch({ gatewayConfig: { enabled: true } })).status).toBe(403);
+		expect((await patch({ language: "en" })).status).toBe(200);
+		const stored = db.select().from(userPreferences).get();
+		expect(JSON.parse(stored?.gatewayConfig ?? "{}")).toEqual(storedGatewayConfig);
+	});
+
 	it("safely serializes GET fields and masks nested gateway secrets", async () => {
 		seedPreferences([], {
 			...storedSecrets,

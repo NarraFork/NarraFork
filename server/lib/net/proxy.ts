@@ -21,11 +21,10 @@
 
 import type { Agent } from "node:http";
 import type { NoProxyRule } from "@shared/proxy-settings";
-import type { Dispatcher } from "undici";
 import { settings } from "../settings";
 import type { ProxyOverride } from "../settings/types";
 import { matchNoProxyRules, type NoProxyRuleMatch } from "./no-proxy";
-import { createOutboundProxyDispatcher, OutboundProxyConfigurationError } from "./outbound-fetch";
+import { OutboundProxyConfigurationError } from "./outbound-fetch";
 import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
 import { getWindowsSystemProxy } from "./windows-system-proxy";
 
@@ -208,9 +207,8 @@ export function resolveProxyForUrl(
 
 /**
  * Node HTTP agent passed to gateway clients that speak `http.Agent`
- * (`ws`, `@slack/bolt`, axios). `HttpsProxyAgent` is one of these.
- * Discord REST takes an undici {@link Dispatcher} from
- * {@link createUndiciProxyDispatcher} instead; that client is not an `http.Agent`.
+ * (`ws`, axios). `HttpsProxyAgent` is one of these. Slack and Discord REST take a
+ * fetch function instead and go through `outboundFetch`.
  */
 export type GatewayProxyAgent = Agent;
 
@@ -235,7 +233,7 @@ function normalizeHttpProxyUrl(proxyUrl: string): string {
 
 /**
  * Create an HTTP(S) proxy agent for libraries that accept a node `http.Agent`
- * (ws, axios, @slack/bolt, node-fetch). Returns undefined for a falsy URL.
+ * (ws, axios, node-fetch). Returns undefined for a falsy URL.
  * Callers MUST destroy per-connection agents during teardown/reconnect.
  */
 export async function createProxyAgent(
@@ -244,34 +242,4 @@ export async function createProxyAgent(
 	if (!proxyUrl) return undefined;
 	const { HttpsProxyAgent } = await import("https-proxy-agent");
 	return new HttpsProxyAgent(normalizeHttpProxyUrl(proxyUrl));
-}
-
-/** A real undici dispatcher with best-effort teardown methods. */
-export interface UndiciDispatcherLike {
-	close?: () => Promise<void> | void;
-	destroy?: () => Promise<void> | void;
-}
-
-/**
- * Create a caller-owned real undici dispatcher for HTTP(S) proxies.
- * Unsupported protocols fail closed instead of silently falling back to direct.
- */
-export async function createUndiciProxyDispatcher(
-	proxyUrl: string | undefined,
-): Promise<Dispatcher | undefined> {
-	if (!proxyUrl) return undefined;
-	return createOutboundProxyDispatcher(proxyUrl);
-}
-
-/** Best-effort teardown of an undici dispatcher (close → destroy → noop). */
-export async function closeUndiciDispatcher(
-	dispatcher: UndiciDispatcherLike | Dispatcher | null | undefined,
-): Promise<void> {
-	if (!dispatcher) return;
-	try {
-		if (typeof dispatcher.close === "function") await dispatcher.close();
-		else if (typeof dispatcher.destroy === "function") await dispatcher.destroy();
-	} catch {
-		/* ignore teardown errors */
-	}
 }

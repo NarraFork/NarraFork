@@ -1,5 +1,3 @@
-import type { Dispatcher } from "undici";
-import { ProxyAgent } from "undici/index.js";
 import {
 	redactDiagnosticHeaders,
 	redactDiagnosticText,
@@ -68,14 +66,6 @@ function normalizeProxyUrl(proxyUrl: string, supportedProtocols: Set<string>): U
 		});
 	}
 	return parsed;
-}
-
-function createProxyDispatcher(proxyUrl: string, tlsRejectUnauthorized: boolean): Dispatcher {
-	const parsed = normalizeProxyUrl(proxyUrl, SUPPORTED_PROXY_PROTOCOLS);
-	return new ProxyAgent({
-		uri: parsed.toString(),
-		requestTls: { rejectUnauthorized: tlsRejectUnauthorized },
-	});
 }
 
 function writeVerboseBlock(lines: string[]): void {
@@ -355,19 +345,6 @@ export async function outboundFetch(
 /** Explicit test-only injection; production callers must never set this. */
 export function setOutboundFetchOverrideForTest(override: OutboundFetchOverride | null): void {
 	outboundFetchOverride = override;
-}
-
-/** Create a caller-owned proxy dispatcher for non-fetch clients. */
-export function createOutboundProxyDispatcher(
-	proxyUrl: string,
-	tlsRejectUnauthorized = true,
-): Dispatcher {
-	return createProxyDispatcher(proxyUrl, tlsRejectUnauthorized);
-}
-
-/** Backward-compatible dispatcher factory for non-fetch clients. */
-export function createHttpProxyDispatcher(proxyUrl: string): Dispatcher {
-	return createOutboundProxyDispatcher(proxyUrl);
 }
 
 /** No shared dispatchers remain; retained as a compatibility/test teardown hook. */
