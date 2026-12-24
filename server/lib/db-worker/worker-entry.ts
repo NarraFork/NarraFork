@@ -87,9 +87,10 @@ function getConnection(identity: string, dbPath: string = identity): Database {
 		instrumentSqliteConnection(new Database(dbPath, { readonly: true })),
 	);
 	db.run("PRAGMA query_only = ON");
-	// Match the main connection's read tuning. No write pragmas: this handle is read-only.
+	// Read tuning like the main connection's, but a smaller page cache: every read thread has its
+	// own, and pages it misses are usually still in the system's file cache.
 	try {
-		db.run("PRAGMA cache_size = -16000");
+		db.run("PRAGMA cache_size = -4000");
 		db.run("PRAGMA temp_store = MEMORY");
 		db.run("PRAGMA mmap_size = 268435456");
 		// Fail fast instead of parking this thread inside SQLite's busy handler.

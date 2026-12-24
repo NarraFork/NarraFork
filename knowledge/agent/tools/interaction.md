@@ -101,6 +101,7 @@ verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
 - 改 Notification：渠道发送失败不得改投其他渠道，错误统一返回通用文案；校验在工具层与 `notification-service.ts`，见 `tests/server/services/notification-tool-registration.test.ts`。
 - 改 ShareFile：归档子进程保持 5 分钟硬超时与 stderr 上限，分享前的隐私扫描不能去掉；测试 `share-file-archiver.test.ts`。
 - 改 GenUI：新增动作要同时改 `gen-ui-tool-policy.ts` 的动作表（权限闸只依赖它）、`gen-ui.ts` 的参数组合校验与 `routes/gen-ui.ts`；公开转录里卡片必须保持静态。
+- 编译器只需要内置运行时的导出名，记录在 `builtin-exports.ts`，由 `scripts/generate-gen-ui-exports.ts` 生成；不要在服务端导入 Mantine 来取名字，那会让它的全部代码留在主线程。升级 React 或 Mantine 后重新生成，`compiler.test.ts` 会比对。
 - `compiler.ts` 和 `inspection-runtime.ts` 都可独立编译。`files.ts` 只放不依赖宿主服务的文件校验；涉及 Git 和会话工作区的历史定位放在 `preview.ts`，避免独立二进制也要打包服务端插件。
 - 测试：`tools/__tests__/send-navigation.test.ts`、`send-*`、`services/gen-ui/` 下的单测。
 

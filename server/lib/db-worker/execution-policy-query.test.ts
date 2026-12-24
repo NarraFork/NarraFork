@@ -45,3 +45,25 @@ test.each([1, 2001])("policy iteration releases its snapshot after reading %s ru
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("stored registrations are handed to the caller, oversized ones as an invalid value", () => {
+	const { sqlite } = getTestDb();
+	try {
+		const insert = sqlite.query(
+			`INSERT INTO narrators (id, type, cwd, created_at, updated_at, runtime_registration_json,
+			policy_source_narrator_id) VALUES (?, 'primary', '.', 'now', 'now', ?, ?)`,
+		);
+		const large = JSON.stringify({ version: 1, modelPool: "x".repeat(70_000) });
+		insert.run("root", large, null);
+		insert.run("plain", null, "root");
+		insert.run("child", '{"version":1}', "plain");
+		const { registrations } = readExecutionPolicySnapshot(
+			sqlite,
+			"child",
+			new AbortController().signal,
+		);
+		expect(registrations).toEqual(['{"version":1}', "false"]);
+	} finally {
+		sqlite.close();
+	}
+});

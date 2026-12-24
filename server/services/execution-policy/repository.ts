@@ -11,10 +11,12 @@ import type { ReadQueryOptions } from "@server/db/worker-read";
 import {
 	EXECUTION_POLICY_RULE_LIMIT,
 	type ExecutionPolicyFacts,
+	type ExecutionPolicySnapshot,
 } from "@server/lib/db-worker/execution-policy-query";
 import { runReadTask, WorkersUnavailableError } from "@server/lib/db-worker/pool";
 import { MAX_POLICY_SOURCE_DEPTH, policySourceIdOf } from "@server/lib/runtime-source";
 import { getSettingsRevision, settings } from "@server/lib/settings";
+import { readRuntimeRegistrationColumn } from "@server/lib/validators/runtime-registration";
 import { eq, inArray } from "drizzle-orm";
 import { narratorProjectIdColumn } from "../narrator-project";
 import { isSignedReviewBoundaryRow, markTrustedReviewBoundary } from "../narrator-review-boundary";
@@ -52,7 +54,7 @@ export class ExecutionPolicyRepository {
 		if (!sqlite.filename || sqlite.filename === ":memory:" || sqlite.inTransaction) {
 			throw new WorkersUnavailableError("requires_committed_file");
 		}
-		const facts = await runReadTask<ExecutionPolicyFacts>(
+		const facts = await runReadTask<ExecutionPolicySnapshot>(
 			sqlite.filename,
 			{ kind: "executionPolicyFacts", narratorId },
 			{
@@ -63,6 +65,9 @@ export class ExecutionPolicyRepository {
 			},
 		);
 		signal?.throwIfAborted();
+		// An invalid registration anywhere in the chain refuses the policy, as in `loadNow`.
+		for (const registration of facts.registrations)
+			readRuntimeRegistrationColumn(JSON.parse(registration));
 		return materializeExecutionPolicy(narratorId, facts);
 	}
 
