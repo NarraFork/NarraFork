@@ -13,6 +13,7 @@ import {
 	TextInput,
 	Tooltip,
 } from "@mantine/core";
+import { looksLikeRegexCommandPattern } from "@shared/command-pattern";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -173,6 +174,11 @@ function RuleRow({
 						<IconTrash size={15} />
 					</ActionIcon>
 				</Group>
+				{!isDirectory(kind) && looksLikeRegexCommandPattern(text) && (
+					<Text size="xs" c="orange">
+						{t("cmd_pattern_regex_hint")}
+					</Text>
+				)}
 				{/* The target is a summary line by default; most rules never change it. */}
 				<Group gap={6} wrap="nowrap" justify="space-between">
 					<Text size="xs" c="dimmed" truncate>
@@ -403,6 +409,11 @@ export function PermissionRuleEditor({
 							</ActionIcon>
 						</Tooltip>
 					</Group>
+					{!directory && looksLikeRegexCommandPattern(text) && (
+						<Text size="xs" c="orange">
+							{t("cmd_pattern_regex_hint")}
+						</Text>
+					)}
 					<Group gap={6} wrap="nowrap" justify="space-between">
 						<Text size="xs" c="dimmed" truncate>
 							{describeSelector(selector, devices, t)}

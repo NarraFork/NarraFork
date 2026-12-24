@@ -42,14 +42,16 @@ export interface UsePermissionModeControlOptions {
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
 	}>;
-	updateSettingsMutation: Mutation<{
-		agent: {
-			planReflectionAutoApprove?: boolean;
-			dangerReflectionLevel?: DangerReflectionLevel;
-			dangerReflectionEnabled?: boolean;
-			questionReflectionEnabled?: boolean;
-		};
-	}>;
+	updateSettingsMutation: {
+		mutateAsync: (input: {
+			agent: {
+				planReflectionAutoApprove?: boolean;
+				dangerReflectionLevel?: DangerReflectionLevel;
+				dangerReflectionEnabled?: boolean;
+				questionReflectionEnabled?: boolean;
+			};
+		}) => Promise<unknown>;
+	};
 	confirm: (options: { message: ReactNode }) => Promise<boolean>;
 	t: (key: string) => string;
 }
@@ -77,7 +79,8 @@ export interface UsePermissionModeControlResult {
  * Plan-mode toggle plus the plan/danger reflection override controls: resolves the
  * effective override state from the narrator's own value and the instance default,
  * and wires the change / follow-default / set-as-default handlers (including the
- * "disabling danger reflection" confirmation guard).
+ * "disabling danger reflection" confirmation guard). Set-as-default drops the session's own
+ * value only once the instance default is saved: until then that value is the one in force.
  *
  * Kept lifted (called from the panel): its outputs are assembled into the big
  * status-bar control-menu object, and `hasPlanTrait` (which several other panel
@@ -151,13 +154,16 @@ export function usePermissionModeControl(
 	}, [handlePlanReflectionAutoApproveOverride]);
 	const handleSetPlanReflectionAsDefault = useCallback(() => {
 		if (!settingsLoaded || !planReflectionSupported) return;
-		updateSettingsMutation.mutate({
-			agent: { planReflectionAutoApprove: planReflectionAutoApproveEffective },
-		});
-		reflectionOverridesMutation.mutate({
-			id: narratorId,
-			planReflectionAutoApproveOverride: "inherit",
-		});
+		void updateSettingsMutation
+			.mutateAsync({ agent: { planReflectionAutoApprove: planReflectionAutoApproveEffective } })
+			.then(
+				() =>
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						planReflectionAutoApproveOverride: "inherit",
+					}),
+				() => {},
+			);
 	}, [
 		narratorId,
 		planReflectionAutoApproveEffective,
@@ -181,13 +187,16 @@ export function usePermissionModeControl(
 	}, [handleQuestionReflectionOverride]);
 	const handleSetQuestionReflectionAsDefault = useCallback(() => {
 		if (!settingsLoaded || !questionReflectionSupported) return;
-		updateSettingsMutation.mutate({
-			agent: { questionReflectionEnabled: questionReflectionEffective },
-		});
-		reflectionOverridesMutation.mutate({
-			id: narratorId,
-			questionReflectionOverride: "inherit",
-		});
+		void updateSettingsMutation
+			.mutateAsync({ agent: { questionReflectionEnabled: questionReflectionEffective } })
+			.then(
+				() =>
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						questionReflectionOverride: "inherit",
+					}),
+				() => {},
+			);
 	}, [
 		narratorId,
 		questionReflectionEffective,
@@ -225,12 +234,16 @@ export function usePermissionModeControl(
 			const ok = await confirm({ message: t("dangerReflectionDisableWarning") });
 			if (!ok) return;
 		}
-		updateSettingsMutation.mutate({
-			agent: {
-				dangerReflectionLevel: dangerReflectionEffectiveLevel,
-				dangerReflectionEnabled: dangerReflectionEffectiveLevel !== "off",
-			},
-		});
+		try {
+			await updateSettingsMutation.mutateAsync({
+				agent: {
+					dangerReflectionLevel: dangerReflectionEffectiveLevel,
+					dangerReflectionEnabled: dangerReflectionEffectiveLevel !== "off",
+				},
+			});
+		} catch {
+			return; // The settings mutation reports its own error.
+		}
 		reflectionOverridesMutation.mutate({ id: narratorId, dangerReflectionOverride: "inherit" });
 	}, [
 		confirm,

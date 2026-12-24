@@ -54,6 +54,7 @@ import {
 	createDefaultOAuthAppPolicy,
 	type DeviceOperationLevel,
 	OAUTH_APP_AVAILABLE_SCOPES,
+	OAUTH_APP_PERMISSION_MODES,
 	type OAuthAppManifest,
 	type OAuthAppMessageDetail,
 	type OAuthAppPermissionMode,
@@ -61,13 +62,17 @@ import {
 	type OAuthAppSystemPromptMode,
 } from "../../lib/api/oauth-apps";
 import { formatLocaleDateTime } from "../../lib/intl-format";
+import {
+	oauthPermissionModeColor,
+	oauthPermissionModeDescriptionKey,
+	oauthPermissionModeLabel,
+} from "../../lib/oauth-permission-mode";
 import { APP_VIEWPORT_BOTTOM } from "../../lib/safe-area";
 
 export const Route = createFileRoute("/settings/oauth-apps")({
 	component: SettingsOAuthAppsPage,
 });
 
-const PERMISSION_MODES = ["readOnly", "dontAsk"] as const;
 const DEVICE_OPERATION_LEVELS = ["denied", "readOnly", "readWrite"] as const;
 const DEVICE_ACCESS_GROUPS = ["host", "global", "selfRegistered"] as const;
 const MESSAGE_DETAIL_LEVELS = ["none", "summary", "full"] as const;
@@ -431,14 +436,12 @@ function SettingsOAuthAppsPage() {
 		);
 
 	const getPolicyError = (candidate: OAuthAppPolicy): string | null => {
-		if (!PERMISSION_MODES.some((mode) => mode === candidate.defaultPermissionMode)) {
+		if (!OAUTH_APP_PERMISSION_MODES.includes(candidate.defaultPermissionMode)) {
 			return t("oauthAppsPolicyInvalidDefaultPermissionMode");
 		}
 		if (
 			candidate.allowedPermissionModes.length === 0 ||
-			!candidate.allowedPermissionModes.every((allowed) =>
-				PERMISSION_MODES.some((mode) => mode === allowed),
-			)
+			!candidate.allowedPermissionModes.every((mode) => OAUTH_APP_PERMISSION_MODES.includes(mode))
 		) {
 			return t("oauthAppsPolicyInvalidAllowedPermissionModes");
 		}
@@ -1127,14 +1130,18 @@ function PolicyFields({
 	onChange: (policy: OAuthAppPolicy) => void;
 }) {
 	const { t } = useTranslation("settings");
-	const permissionModeLabel = (mode: OAuthAppPermissionMode) =>
-		mode === "readOnly"
-			? t("oauthAppsPolicyPermissionModeReadOnly")
-			: t("oauthAppsPolicyPermissionModeDontAsk");
-	const permissionModeDescription = (mode: OAuthAppPermissionMode) =>
-		mode === "readOnly"
-			? t("oauthAppsPolicyPermissionModeReadOnlyDesc")
-			: t("oauthAppsPolicyPermissionModeDontAskDesc");
+	// Modes outside the known list stay visible, so they can be seen and switched off.
+	const permissionModes = [
+		...new Set([
+			...OAUTH_APP_PERMISSION_MODES,
+			policy.defaultPermissionMode,
+			...policy.allowedPermissionModes,
+		]),
+	];
+	const permissionModeDescription = (mode: OAuthAppPermissionMode) => {
+		const key = oauthPermissionModeDescriptionKey(mode);
+		return key && t(key);
+	};
 	const updateDefaultPermissionMode = (value: string | null) => {
 		if (!value) return;
 		const mode = value as OAuthAppPermissionMode;
@@ -1182,7 +1189,10 @@ function PolicyFields({
 				label={t("oauthAppsPolicyDefaultPermissionMode")}
 				description={t("oauthAppsPolicyDefaultPermissionModeDesc")}
 				value={policy.defaultPermissionMode}
-				data={PERMISSION_MODES.map((mode) => ({ value: mode, label: permissionModeLabel(mode) }))}
+				data={permissionModes.map((mode) => ({
+					value: mode,
+					label: oauthPermissionModeLabel(mode, t),
+				}))}
 				onChange={updateDefaultPermissionMode}
 				allowDeselect={false}
 			/>
@@ -1193,10 +1203,10 @@ function PolicyFields({
 				<Text size="xs" c="dimmed">
 					{t("oauthAppsPolicyAllowedPermissionModesDesc")}
 				</Text>
-				{PERMISSION_MODES.map((mode) => (
+				{permissionModes.map((mode) => (
 					<Checkbox
 						key={mode}
-						label={permissionModeLabel(mode)}
+						label={oauthPermissionModeLabel(mode, t)}
 						description={permissionModeDescription(mode)}
 						checked={policy.allowedPermissionModes.includes(mode)}
 						disabled={mode === policy.defaultPermissionMode}
@@ -1316,10 +1326,6 @@ function PolicySummary({
 	policy: OAuthAppPolicy;
 	t: (key: string, options?: Record<string, unknown>) => string;
 }) {
-	const permissionModeLabel = (mode: OAuthAppPermissionMode) =>
-		mode === "readOnly"
-			? t("oauthAppsPolicyPermissionModeReadOnly")
-			: t("oauthAppsPolicyPermissionModeDontAsk");
 	const systemPromptLabel =
 		policy.systemPromptMode === "managed"
 			? t("oauthAppsPolicySystemPromptModeManaged")
@@ -1332,11 +1338,13 @@ function PolicySummary({
 		t(`oauthAppsPolicyMessageDetail${level[0].toUpperCase()}${level.slice(1)}`);
 	return (
 		<Stack gap={4}>
-			<Text size="xs">{permissionModeLabel(policy.defaultPermissionMode)}</Text>
+			<Text size="xs" c={oauthPermissionModeColor(policy.defaultPermissionMode)}>
+				{oauthPermissionModeLabel(policy.defaultPermissionMode, t)}
+			</Text>
 			<Group gap={4}>
 				{policy.allowedPermissionModes.map((mode) => (
-					<Badge key={mode} size="xs" variant="light">
-						{permissionModeLabel(mode)}
+					<Badge key={mode} size="xs" variant="light" color={oauthPermissionModeColor(mode)}>
+						{oauthPermissionModeLabel(mode, t)}
 					</Badge>
 				))}
 			</Group>

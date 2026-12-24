@@ -11,6 +11,7 @@ anchors:
   - server/lib/robot-diagnostic-policy.ts
   - shared/permission-policy-events.ts
   - shared/permission-rule-request.ts
+  - shared/command-pattern.ts
   - frontend/components/permissions/
   - frontend/routes/routines/tool-permissions.tsx
 keywords:
@@ -46,7 +47,7 @@ keywords:
   - 规则申请
   - /routines/tool-permissions
 status: draft
-verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 规则与执行策略
 
@@ -56,6 +57,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 - 规则存储：四类规则存在 `narrator_whitelist_dirs`、`narrator_blacklist_dirs`、`narrator_whitelist_cmds`、`narrator_blacklist_cmds`。增删改 REST 在 `routes/narrators.ts` 的 `/:id/whitelist-dirs|blacklist-dirs|cmd-whitelist|cmd-blacklist` 与 `/narrators/<类型>/:ruleId`。
 - 执行策略 `services/execution-policy/`：规则分目录白/黑名单与命令白/黑名单，来源 `global` / `project` / `narrator`（`PermissionRuleSource`；策略来源链上各会话的规则都算 `narrator`，目录黑名单另带 `ownerId` 指出规则所在的会话或项目），带目标选择器 `all` / `host` / `device` / `oauthGroup`（`selector.ts`，老数据的 `deviceScope` 由 `selectorFromLegacyDeviceScope` 转换）。
 - 编译：`compileExecutionPolicy` 只保留启用、目标匹配且路径文法（`pathFlavor`）与目标一致的规则，所以 Windows 规则不能授权 POSIX 目标。普通叙述者的 `deviceClass` 为 `null`，匹配不到 `oauthGroup` 选择器。
+- 命令规则的匹配（`command-policy.ts:commandPatternMatches`）：按空白切词，从命令第一个词起逐词比较，规则比命令短也算匹配（`git push` 匹配 `git push origin main`）；`*` 是唯一通配符，只在一个词内生效；不支持正则。规则管理页和 `PermissionRuleEditor` 对看起来像正则的写法给一行提示（`shared/command-pattern.ts:looksLikeRegexCommandPattern`），不拦保存，不改写已存规则。
 - 读取：`ExecutionPolicyRepository.load`（读 worker，需已提交的文件库）；`engine.ts` 按叙述者缓存加载与编译结果，缓存项带设置版本，并在最后一个等待者离开时取消共享的加载。
 - 执行前终检不借用上述缓存：`compileExecutionPolicySnapshot` 接收 `loadNow` 已经合并的规则，叠加适用预置、按冻结目标筛选并规范化目录路径，不再查库。普通编译和危险确认指纹仍使用带设置版本的修订号；[审批流程](flow.md) 的同步复核按权限内容比较。
 - 写入后失效：`permission-rule-service.ts` 写入后触发 `permissionPolicyChanges`，先让 `executionPolicyEngine.invalidate(narratorId)`，再通知观察者；`narrator-ws.ts` 把它转成 `permission:policy_changed`（`shared/permission-policy-events.ts`，只带 id 与变更类型，不带规则内容）。同一约束冲突抛 409 `RULE_CONFLICT`。

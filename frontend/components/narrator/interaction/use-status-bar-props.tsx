@@ -62,6 +62,7 @@ export interface UseStatusBarPropsOptions {
 	reasoningEffortMutation: PendingMutate<{ id: string; reasoningEffort: string | null }>;
 	updateSettingsMutation: {
 		mutate: (data: Record<string, unknown>, options?: { onSuccess?: () => void }) => void;
+		mutateAsync: (data: Record<string, unknown>) => Promise<unknown>;
 	};
 
 	// fast mode
@@ -164,6 +165,8 @@ export function useStatusBarProps(
 		confirm: options.confirm,
 		t: options.t,
 	});
+	// "Set as default" changes the setting for the whole instance.
+	const isAdmin = options.currentUser?.role === "admin";
 
 	return {
 		narratorId: options.narratorId,
@@ -189,7 +192,7 @@ export function useStatusBarProps(
 			followsDefault: modelSelection.reasoningFollowsDefault,
 			mutation: options.reasoningEffortMutation,
 			onFollowDefault: modelSelection.handleFollowDefaultReasoning,
-			onSetAsDefault: modelSelection.handleSetReasoningAsDefault,
+			onSetAsDefault: isAdmin ? modelSelection.handleSetReasoningAsDefault : undefined,
 		},
 		permission: {
 			availableModes: options.availablePermissionModes,
@@ -207,7 +210,7 @@ export function useStatusBarProps(
 				global: options.planReflectionAutoApproveGlobal,
 				onChange: permissionControl.handlePlanReflectionAutoApproveOverride,
 				onFollowDefault: permissionControl.handleFollowDefaultPlanReflection,
-				onSetAsDefault: permissionControl.handleSetPlanReflectionAsDefault,
+				onSetAsDefault: isAdmin ? permissionControl.handleSetPlanReflectionAsDefault : undefined,
 			},
 			questionReflection: {
 				supported: options.questionReflectionSupported,
@@ -216,7 +219,9 @@ export function useStatusBarProps(
 				global: options.questionReflectionGlobal,
 				onChange: permissionControl.handleQuestionReflectionOverride,
 				onFollowDefault: permissionControl.handleFollowDefaultQuestionReflection,
-				onSetAsDefault: permissionControl.handleSetQuestionReflectionAsDefault,
+				onSetAsDefault: isAdmin
+					? permissionControl.handleSetQuestionReflectionAsDefault
+					: undefined,
 			},
 			dangerReflection: {
 				supported: options.dangerReflectionSupported,
@@ -225,7 +230,7 @@ export function useStatusBarProps(
 				globalLevel: options.dangerReflectionGlobalLevel,
 				onChange: permissionControl.handleDangerReflectionOverride,
 				onFollowDefault: permissionControl.handleFollowDefaultDangerReflection,
-				onSetAsDefault: permissionControl.handleSetDangerReflectionAsDefault,
+				onSetAsDefault: isAdmin ? permissionControl.handleSetDangerReflectionAsDefault : undefined,
 			},
 			reflectionSettingsDisabled: options.reflectionSettingsDisabled,
 		},

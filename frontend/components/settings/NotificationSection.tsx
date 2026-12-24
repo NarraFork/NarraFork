@@ -18,6 +18,7 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
+import { describeApiError } from "../../lib/api-error";
 import { apiUrl } from "../../lib/base-path";
 import {
 	BUILTIN_SOUND_NAMES,
@@ -131,7 +132,7 @@ export function NotificationSection({ userPrefs, updateUserPref }: NotificationS
 			setTestResult({
 				type: "dingtalk",
 				ok: false,
-				error: err instanceof Error ? err.message : String(err),
+				error: describeApiError(err, t).message,
 			});
 		}
 		setTestingDingtalk(false);
@@ -153,7 +154,7 @@ export function NotificationSection({ userPrefs, updateUserPref }: NotificationS
 			setTestResult({
 				type: "feishu",
 				ok: false,
-				error: err instanceof Error ? err.message : String(err),
+				error: describeApiError(err, t).message,
 			});
 		}
 		setTestingFeishu(false);

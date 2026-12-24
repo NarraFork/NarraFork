@@ -343,6 +343,164 @@ describe("verified history window", () => {
 			expect(requests).toBe(moved ? 5 : 1);
 		}
 	});
+	describe("a pinned reader returning to a cached session", () => {
+		const pinned = () => ({ ...view(), pinnedToBottom: true });
+		const last = (co: PretextLayoutCoordinator, count: number) => ids(co)?.slice(-count);
+		const statusOf = (co: PretextLayoutCoordinator, id: string) => {
+			const row = co.getSnapshot().input?.messages.find((message) => message.id === id);
+			return row && messageBody(row)[0].status;
+		};
+		/** `cached` was on screen earlier, `current` is what the server holds now. The
+		 * rows above the newest page stay unread until `openHistory` is called. */
+		async function reopened(name: string, cached: TreeMessage[], current: TreeMessage[]) {
+			const co = new PretextLayoutCoordinator();
+			const { source } = fixture(cached, current);
+			const history = Promise.withResolvers<void>();
+			const tails: number[] = [];
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			const manifestFetch = source.fetchManifest as NonNullable<typeof source.fetchManifest>;
+			let opened = false;
+			source.fetchPage = async (...args) => {
+				if (args[1].afterSeq != null) return fetch(...args);
+				if (!opened) return { ...page(cached), hasPrev: true };
+				tails.push(args[1].limit);
+				return { ...page(current.slice(-args[1].limit)), hasPrev: true };
+			};
+			source.fetchManifest = async (...args) => {
+				await history.promise;
+				return manifestFetch(...args);
+			};
+			await co.load(name, options, source);
+			opened = true;
+			return { co, source, tails, openHistory: () => history.resolve() };
+		}
+		const until = async (check: () => boolean) => {
+			for (let i = 0; i < 200 && !check(); i++) await Bun.sleep(1);
+			expect(check()).toBe(true);
+		};
+		const old = Array.from({ length: 150 }, (_, i) => text(`T${i}`, i + 1));
+
+		test("sees the newest messages before the older rows are checked", async () => {
+			const stuck = tool("stuck", 40, "running");
+			const cached = [...old.slice(0, 39), stuck, ...old.slice(40)];
+			const fresh = Array.from({ length: 5 }, (_, i) => text(`new${i}`, 151 + i));
+			const current = [
+				...old.slice(0, 39),
+				tool("stuck", 40, "success"),
+				...old.slice(40),
+				...fresh,
+			];
+			const { co, tails, openHistory } = await reopened("tail-first", cached, current);
+			try {
+				const recovery = co.historyRecovery("ready", pinned);
+				await until(() => last(co, 1)?.[0] === "new4");
+				expect(tails).toEqual([100]);
+				expect(ids(co)).toEqual(current.map((row) => row.id));
+				expect(statusOf(co, "stuck")).toBe("running");
+				openHistory();
+				expect(await recovery).toBe(true);
+				expect(ids(co)).toEqual(current.map((row) => row.id));
+				expect(statusOf(co, "stuck")).toBe("success");
+				expect(tails).toEqual([100]);
+			} finally {
+				co.cancel();
+			}
+		});
+		test("keeps receiving messages while the older rows are checked", async () => {
+			const current = [...old, tool("work", 151, "running")];
+			const { co, openHistory } = await reopened("live-tail", old, current);
+			try {
+				const recovery = co.historyRecovery("ready", pinned);
+				await until(() => last(co, 1)?.[0] === "work");
+				// A new message, a finished tool and a new body of a row in the newest page.
+				co.upsertMessage(text("live", 152), pinned);
+				co.applyLivePatch((rows) =>
+					patchToolCallFields(rows, "work", {
+						status: "success",
+						toolCallId: "ledger-work-1",
+						executionAttempt: 1,
+					}),
+				);
+				expect(last(co, 2)).toEqual(["work", "live"]);
+				expect(statusOf(co, "work")).toBe("success");
+				openHistory();
+				expect(await recovery).toBe(true);
+				expect(ids(co)).toEqual([...current.map((row) => row.id), "live"]);
+				expect(statusOf(co, "work")).toBe("success");
+			} finally {
+				co.cancel();
+			}
+		});
+		test("reads the newest page again when an event raced it", async () => {
+			const current = [...old, text("first", 151)];
+			const { co, source, tails, openHistory } = await reopened("raced-tail", old, current);
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			source.fetchPage = async (...args) => {
+				const result = await fetch(...args);
+				if (args[1].afterSeq == null && tails.length === 1) {
+					const raced = text("raced", 152);
+					current.push(raced);
+					co.upsertMessage(raced, pinned);
+				}
+				return result;
+			};
+			co.setLoadOptions(source);
+			try {
+				const recovery = co.historyRecovery("ready", pinned);
+				await until(() => last(co, 1)?.[0] === "raced");
+				expect(tails).toHaveLength(2);
+				openHistory();
+				expect(await recovery).toBe(true);
+				expect(ids(co)).toEqual(current.map((row) => row.id));
+			} finally {
+				co.cancel();
+			}
+		});
+		test("still corrects the older rows when every read of the newest page is raced", async () => {
+			const cached = [...old.slice(0, 39), tool("stuck", 40, "running"), ...old.slice(40)];
+			const current = [...old.slice(0, 39), tool("stuck", 40, "success"), ...old.slice(40)];
+			const { co, source, openHistory } = await reopened("always-raced", cached, current);
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			let seq = 150;
+			source.fetchPage = async (...args) => {
+				const result = await fetch(...args);
+				if (args[1].afterSeq == null) {
+					const raced = text(`busy${++seq}`, seq);
+					current.push(raced);
+					co.upsertMessage(raced, pinned);
+				}
+				return result;
+			};
+			co.setLoadOptions(source);
+			openHistory();
+			try {
+				expect(await co.historyRecovery("ready", pinned)).toBe(true);
+				expect(statusOf(co, "stuck")).toBe("success");
+			} finally {
+				co.cancel();
+			}
+		});
+		test("shows the newest page alone across a gap, then fills it in", async () => {
+			const missed = Array.from({ length: 130 }, (_, i) => text(`M${i}`, 151 + i));
+			const current = [...old, ...missed];
+			const { co, openHistory } = await reopened("gap", old, current);
+			const windows: string[] = [];
+			co.subscribe(() => windows.push(ids(co)?.join() ?? ""));
+			try {
+				const recovery = co.historyRecovery("ready", pinned);
+				await until(() => last(co, 1)?.[0] === "M129");
+				// Never the old rows next to messages they aren't adjacent to.
+				expect(ids(co)).toEqual(current.slice(-100).map((row) => row.id));
+				openHistory();
+				expect(await recovery).toBe(true);
+				expect(ids(co)).toEqual(current.map((row) => row.id));
+				const whole = current.map((row) => row.id).join();
+				for (const window of windows) expect(whole).toContain(window);
+			} finally {
+				co.cancel();
+			}
+		});
+	});
 	test("publish only verified post-subscription round seeds and request missing projections once", async () => {
 		const co = new PretextLayoutCoordinator();
 		const first = text("first", 4);
@@ -716,7 +874,8 @@ describe("verified history window", () => {
 			await co.load(`budget-${pinnedToBottom}`, options, source);
 			const getView = () => ({ ...view(), pinnedToBottom });
 			expect(await co.historyRecovery("ready", getView)).toBe(false);
-			expect(ids(co)).toEqual(["A"]);
+			// A pinned reader already has the newest page; only what is above it failed.
+			expect(ids(co)).toEqual(pinnedToBottom ? ["B", "C"] : ["A"]);
 			expect(await co.historyRecovery("check", getView)).toBe(true);
 			expect(ids(co)).toEqual(pinnedToBottom ? ["B", "C"] : ["A", "B"]);
 			expect(co.getSnapshot().hasNext).toBe(!pinnedToBottom);

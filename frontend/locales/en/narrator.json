@@ -1250,6 +1250,7 @@
 	"cmd_blacklist_title": "Command Blacklist",
 	"cmd_blacklist_empty": "No command blacklist",
 	"cmd_blacklist_placeholder": "Enter command pattern...",
+	"cmd_pattern_regex_hint": "This is matched literally. Regular expressions are not supported, so it may never match.",
 	"cmd_deny_prompt_placeholder": "Deny prompt...",
 	"permissionTargetLabel": "Target",
 	"permissionTargetAll": "All targets",
