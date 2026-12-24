@@ -1682,11 +1682,14 @@ async function createNarrator(
 					?.cwd;
 	// A former chapter session's directory came from its committed workspace first (its
 	// own cwd column was often never written); every other session keeps its own cwd first.
-	const storedCwd =
-		localDeviceCwd ??
-		(isFormerChapterSessionWithoutDirectory({ cwd: null, traits: narrator.traits })
-			? committedLocalCwd || narrator.cwd
-			: narrator.cwd || committedLocalCwd);
+	// On a remote device `narrator.cwd` is the device's path, never this server's.
+	const storedLocalCwd = isFormerChapterSessionWithoutDirectory({
+		cwd: null,
+		traits: narrator.traits,
+	})
+		? committedLocalCwd || narrator.cwd
+		: narrator.cwd || committedLocalCwd;
+	const storedCwd = executionDeviceId === "local" ? storedLocalCwd : (localDeviceCwd ?? null);
 	if (
 		executionDeviceId === "local" &&
 		isFormerChapterSessionWithoutDirectory({ cwd: storedCwd, traits: narrator.traits })

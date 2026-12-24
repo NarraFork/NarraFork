@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { agentReferenceHref } from "@shared/agent-reference";
 import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
 import { and, asc, eq } from "drizzle-orm";
@@ -9,6 +12,8 @@ import {
 	narratorCommunicationNodes,
 	narratorMessages,
 	narrators,
+	projects,
+	remoteDevices,
 	users,
 } from "../../db/schema";
 import { OpenAIProvider } from "../../lib/agent/openai-provider";
@@ -437,6 +442,89 @@ test("consumes earlier cancelled task notices before sending a new idle user inp
 
 	closeNarrator(narratorId);
 });
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+	"a remote-device session saves a pasted text attachment on the server, not in the device path",
+	async () => {
+		const narratorId = "mailbox-send-remote-attachment";
+		const projectId = "remote-attachment-project";
+		const ownerId = "remote-attachment-owner";
+		const deviceId = "remote-attachment-device";
+		const projectDir = mkdtempSync(join(tmpdir(), "nf-remote-attach-project-"));
+		const lockedParent = mkdtempSync(join(tmpdir(), "nf-remote-attach-locked-"));
+		const remoteCwd = join(lockedParent, "workspace");
+		try {
+			db.insert(users)
+				.values({ id: ownerId, username: ownerId, passwordHash: "test", createdAt: now })
+				.run();
+			db.insert(projects)
+				.values({
+					id: projectId,
+					name: "Remote attachment project",
+					gitPath: projectDir,
+					ownerUserId: ownerId,
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			db.insert(remoteDevices)
+				.values({
+					id: deviceId,
+					name: "Remote attachment device",
+					slug: deviceId,
+					tokenHash: "fixture-only",
+					tokenPrefix: "fixture",
+					scope: "project",
+					projectId,
+					ownerScope: "shared",
+					createdBy: ownerId,
+					defaultCwd: remoteCwd,
+					platformOs: "linux",
+					platformArch: "x64",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			seedNarrator(narratorId);
+			db.update(narrators)
+				.set({
+					cwd: remoteCwd,
+					defaultDeviceId: deviceId,
+					contextProjectId: projectId,
+					workspaceRevision: 3,
+					workspaceContext: {
+						revision: 3,
+						deviceId,
+						cwd: remoteCwd,
+						pathFlavor: "posix",
+						contextKey: `fixture:${deviceId}:${remoteCwd}`,
+						contextProjectId: projectId,
+						capabilities: { switchDirectory: true },
+					},
+					workspaceDirectories: { [deviceId]: { cwd: remoteCwd, pathFlavor: "posix" } },
+				})
+				.where(eq(narrators.id, narratorId))
+				.run();
+			// The remote path happens to sit under an unwritable server ancestor: a local
+			// mkdir of the device directory fails with EACCES.
+			chmodSync(lockedParent, 0o500);
+
+			const sent = await sendMessage(narratorId, "", undefined, "en", false, undefined, undefined, [
+				new File(["pasted body"], "pasted-text-20261224-000000-000.txt", {
+					type: "text/plain",
+				}),
+			]);
+			await waitForIdle(narratorId);
+			expect(sent.contentText).toContain(join(projectDir, ".narrafork", "attached"));
+			expect(existsSync(join(lockedParent, "workspace"))).toBe(false);
+		} finally {
+			chmodSync(lockedParent, 0o700);
+			rmSync(projectDir, { recursive: true, force: true });
+			rmSync(lockedParent, { recursive: true, force: true });
+			closeNarrator(narratorId);
+		}
+	},
+);
 
 test("accepts idle input behind an earlier user without reporting durable acceptance as an error", async () => {
 	const narratorId = "mailbox-send-earlier-user";
