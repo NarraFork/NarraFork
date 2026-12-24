@@ -4915,12 +4915,20 @@ export const PretextExactMessageList = memo(
 					loadedTopNarratorRef.current = null;
 					olderHistoryIntentAtRef.current = Date.now();
 				};
+				// At the scroll limit (a jump can land there with newer pages still unloaded) a
+				// downward gesture moves nothing, so no scroll frame would ask for the next page.
+				const loadNewerAtScrollLimit = () => {
+					const distance = getDistanceFromBottom(node);
+					if (distance <= BOTTOM_DISTANCE_EPSILON) maybeAutoLoadNewer(distance, true);
+				};
 				const onWheel = (event: WheelEvent) => {
 					const dir = resolveWheelLodStep(event, lodAltGesture);
 					if (dir === null) {
 						if (event.deltaY < 0) {
 							detachFromBottom();
 							markUpwardIntent();
+						} else if (event.deltaY > 0) {
+							loadNewerAtScrollLimit();
 						}
 						return;
 					}
@@ -4945,6 +4953,8 @@ export const PretextExactMessageList = memo(
 						if (y - lastTouchY > 0) {
 							detachFromBottom();
 							markUpwardIntent();
+						} else if (y < lastTouchY) {
+							loadNewerAtScrollLimit();
 						}
 						lastTouchY = y;
 						return;
@@ -4976,7 +4986,7 @@ export const PretextExactMessageList = memo(
 					node.removeEventListener("touchmove", onTouchMove);
 					node.removeEventListener("touchend", onTouchEnd);
 				};
-			}, [detachFromBottom, lodAltGesture]);
+			}, [detachFromBottom, lodAltGesture, maybeAutoLoadNewer]);
 
 			const scrollToMessageTarget = useCallback(
 				async ({

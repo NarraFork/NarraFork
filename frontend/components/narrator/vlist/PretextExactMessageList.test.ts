@@ -134,6 +134,45 @@ describe("PretextExactMessageList", () => {
 			source.indexOf("{messageViewport}"),
 		);
 	});
+	it("a downward gesture at the scroll limit asks for the next page, since no scroll event will", () => {
+		const run = shellEffectHarness("const dir = resolveWheelLodStep(event, lodAltGesture);");
+		const handlers = new Map<string, (event: unknown) => void>();
+		const node = {
+			addEventListener: (type: string, handler: (event: unknown) => void) =>
+				handlers.set(type, handler),
+			removeEventListener() {},
+		};
+		let distance = 0;
+		let requests = 0;
+		run({
+			viewportRef: { current: node },
+			createLodStepThrottle: () => ({ tryStep: () => false }),
+			loadedTopNarratorRef: {},
+			olderHistoryIntentAtRef: {},
+			detachFromBottom() {},
+			lodAltGesture: true,
+			resolveWheelLodStep: () => null,
+			getDistanceFromBottom: () => distance,
+			BOTTOM_DISTANCE_EPSILON: 1,
+			maybeAutoLoadNewer: (_distance: number, scrolledDown: boolean) => {
+				if (scrolledDown) requests += 1;
+			},
+		});
+		const touch = (type: string, clientY: number) =>
+			handlers.get(type)?.({ touches: [{ clientY }] });
+		handlers.get("wheel")?.({ deltaY: -10 });
+		touch("touchstart", 100);
+		touch("touchmove", 120);
+		expect(requests).toBe(0);
+		handlers.get("wheel")?.({ deltaY: 10 });
+		touch("touchmove", 90);
+		expect(requests).toBe(2);
+		// Away from the limit the resulting scroll frame decides.
+		distance = 40;
+		handlers.get("wheel")?.({ deltaY: 10 });
+		touch("touchmove", 60);
+		expect(requests).toBe(2);
+	});
 	it("suspension tears down the external subscription and resume installs exactly one owner", () => {
 		const run = shellEffectHarness("return externalSubscribeMessages(stableExternalHandlers);");
 		let owners = 0;
