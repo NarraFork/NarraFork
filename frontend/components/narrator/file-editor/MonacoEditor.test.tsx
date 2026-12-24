@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import type { editor, IPosition, IRange } from "monaco-editor/editor/editor.api";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { appearanceStore } from "../../../lib/appearance-preference-store";
 import { EDITOR_HIDE_DELAY_MS } from "../narrator-panel-visibility";
 import * as languages from "./monaco-languages";
 import * as loader from "./monaco-loader";
@@ -72,6 +73,7 @@ class Model {
 class View {
 	model: Model | null = null;
 	disposed = false;
+	glyphMargin = false;
 	selection: IRange = { startLineNumber: 1, endLineNumber: 1, startColumn: 1, endColumn: 1 };
 	cursor = new Signal<editor.ICursorSelectionChangedEvent>();
 	focusEvent = new Signal<void>();
@@ -257,6 +259,7 @@ beforeEach(() => {
 				expect(options.model).toBeNull();
 				creationOrder.push("editor");
 				const view = new View();
+				view.glyphMargin = !!options.glyphMargin;
 				views.push(view);
 				return view;
 			},
@@ -835,6 +838,40 @@ test("selection quote clears for absent callback, owner change, reload and unmou
 	expect(view.widgets.size).toBe(0);
 	detached?.dispatchEvent(new Event("click"));
 	expect(quote).not.toHaveBeenCalled();
+});
+
+test("the selection buttons switch hides the gutter quote live and reserves no margin", async () => {
+	const quote = mock((_selection: unknown) => {});
+	const setButtons = (enabled: boolean) =>
+		act(async () => appearanceStore.set("narrafork_selection_buttons", enabled));
+	const selected = { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 2 };
+	const select = (view: View) => {
+		view.selection = selected;
+		view.cursor.emit({ selection: selected, reason: 3 } as editor.ICursorSelectionChangedEvent);
+	};
+	try {
+		await render({ onQuoteSelection: quote });
+		expect(views[0].glyphMargin).toBe(true);
+		select(views[0]);
+		expect(views[0].widgets.size).toBe(1);
+		const detached = [...views[0].widgets][0].getDomNode().querySelector("button");
+		await setButtons(false);
+		expect(views[0].widgets.size).toBe(0);
+		detached?.dispatchEvent(new Event("click"));
+		expect(quote).not.toHaveBeenCalled();
+		await setButtons(true);
+		expect(views[0].widgets.size).toBe(1);
+
+		await setButtons(false);
+		await render({ onQuoteSelection: quote, documentKey: "other" });
+		expect(views[1].glyphMargin).toBe(false);
+		select(views[1]);
+		expect(views[1].widgets.size).toBe(0);
+		// Selection reporting (used by `#selection`) does not depend on the button.
+		expect(selectionChange).toHaveBeenLastCalledWith(selected, true);
+	} finally {
+		await setButtons(true);
+	}
 });
 
 test("shortcuts use latest callbacks and readonly blocks toolbar history commands", async () => {

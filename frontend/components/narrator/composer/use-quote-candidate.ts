@@ -112,14 +112,17 @@ export function editorSelectionCandidate(
  * button that never changes the composer's layout. File selections use source-bound
  * Monaco gutter buttons, never this popup or the global Tab.
  * Consuming/dismissing hides a candidate until its source selection changes.
+ * Disabled, it attaches no listeners and a selection stays a plain browser selection.
  */
 export function useQuoteCandidate({
 	textareaRef,
 	element,
+	enabled = true,
 	onShortcut,
 }: {
 	textareaRef: RefObject<HTMLElement | null>;
 	element?: HTMLElement | null;
+	enabled?: boolean;
 	onShortcut: (candidate: QuoteCandidate) => void;
 }) {
 	const [candidate, setCandidate] = useState<QuoteCandidate | null>(null);
@@ -141,7 +144,15 @@ export function useQuoteCandidate({
 		setCandidate((current) => (current?.key === value.key ? null : current));
 	}, []);
 
+	// Turning the buttons back on must not revive an offer for an old selection.
 	useEffect(() => {
+		if (enabled) return;
+		setCandidate(null);
+		hiddenKeysRef.current = { text: null, file: null };
+	}, [enabled]);
+
+	useEffect(() => {
+		if (!enabled) return;
 		const doc = (element ?? textareaRef.current)?.ownerDocument;
 		if (!doc) return;
 		const record = (touch: boolean, updateHint = true) => {
@@ -174,9 +185,10 @@ export function useQuoteCandidate({
 			doc.removeEventListener("touchstart", touch, true);
 			doc.removeEventListener("keydown", keyboard, true);
 		};
-	}, [textareaRef, element]);
+	}, [textareaRef, element, enabled]);
 
 	useEffect(() => {
+		if (!enabled) return;
 		const textarea = element ?? textareaRef.current;
 		if (!textarea) return;
 		const doc = textarea.ownerDocument;
@@ -238,7 +250,7 @@ export function useQuoteCandidate({
 			doc.removeEventListener("pointerup", pointerUp, true);
 			doc.removeEventListener("pointercancel", pointerUp, true);
 		};
-	}, [textareaRef, element]);
+	}, [textareaRef, element, enabled]);
 
 	useEffect(() => {
 		const owner = ownerRef.current;
@@ -253,6 +265,7 @@ export function useQuoteCandidate({
 	);
 
 	useEffect(() => {
+		if (!enabled) return;
 		const view = (element ?? textareaRef.current)?.ownerDocument.defaultView;
 		if (!view) return;
 		const handler = (event: KeyboardEvent) => {
@@ -275,7 +288,7 @@ export function useQuoteCandidate({
 		// Capture only a live source selection; normal editor Tab and focus navigation remain native.
 		view.addEventListener("keydown", handler, true);
 		return () => view.removeEventListener("keydown", handler, true);
-	}, [textareaRef, element, hide]);
+	}, [textareaRef, element, enabled, hide]);
 
-	return { candidate, hide, showShortcut };
+	return { candidate: enabled ? candidate : null, hide, showShortcut };
 }

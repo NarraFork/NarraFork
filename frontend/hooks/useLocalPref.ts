@@ -30,6 +30,9 @@ type Key =
 	// whole transcript renders. With it off, Alt does nothing for LOD — the
 	// toolbar's detail-level menu (`lodlevel`) is the remaining click entry point.
 	| "narrafork_lod_alt_gesture"
+	// Buttons offered for selected text: the floating 引用/顺便提问 toolbar with its Tab
+	// shortcut, and the file editor's gutter quote button. Default ON.
+	| "narrafork_selection_buttons"
 	// Unified morph driver (visual-state + single rAF loop) instead of the keyframe
 	// planners. Now DEFAULT ON, after the browser comparison this gate existed for: the
 	// keyframe path loses a whole activity group's animation whenever the two levels'
