@@ -49,6 +49,12 @@ export interface PretextDocumentLoadOptions {
 	/** Re-resolved at the end of the first manifest scan, not captured at mount. */
 	recoveryPinned?: () => boolean;
 	onRecoveryDrift?: () => void;
+	/**
+	 * A pinned reader's newest page, read after the subscription and joined to the
+	 * loaded rows above it, before those rows are verified. `seamId` is its first
+	 * row. Return false when persisted events raced the read, to read it once more.
+	 */
+	onFreshTail?: (window: PretextDocumentInput, seamId: string) => Promise<boolean>;
 	onRecoveredRounds?: (narratorId: string, page?: NarratorRoundsPage) => void;
 	/** Only native narrator documents use the private scoped history handshake. */
 	fetchManifest?: typeof narratorsApi.getPretextWindowManifest;
@@ -99,6 +105,8 @@ const MAX_PAGE_BYTES = 8 * 1024 * 1024;
 const MAX_WINDOW_PAGES = 100;
 const MAX_WINDOW_ROWS = 10_000;
 const MAX_WINDOW_BYTES = 32 * 1024 * 1024;
+/** Newest-page reads in one pass while persisted events keep racing them. */
+const MAX_FRESH_TAIL_READS = 3;
 /**
  * Sentinel `afterSeq` for "from the very start". Top-level ref seq is always >= 0
  * (allocated as `(max ?? -1) + 1`), and no cursor now means the tail page, so the
@@ -626,28 +634,63 @@ async function readForwardWindow(
 					hasNext: page.hasNext,
 				};
 			}
-			// A single fresh post-subscription page certifies its own membership
-			// and bodies. Most cold first screens are exactly this tail. Never stitch
-			// it onto an older prefix, or trim the reader's history if the tail moved.
-			if (
-				previous.hasPrev &&
-				!previous.hasNext &&
-				previous.messages.length > 0 &&
-				previous.messages.length <= pageSize &&
-				options.recoveryPinned?.()
+			// The newest page first: it is what a pinned reader looks at, and one fresh
+			// post-subscription page certifies its own membership and bodies. Walking
+			// the loaded rows oldest first would hold it back until every page is read.
+			let verify = previous;
+			let newest: PretextDocumentInput | undefined;
+			let attempt = 1;
+			for (
+				;
+				!previous.hasNext && previous.messages.length > 0 && options.recoveryPinned?.();
+				attempt++
 			) {
-				const fresh = await tail(previous.messages.length);
-				if (
-					options.recoveryPinned() &&
-					(!fresh.hasPrev || fresh.messages.some((row) => row.id === previous.messages[0].id))
-				)
-					return fresh;
+				// A window that starts at the first message may fit one whole page.
+				const fresh = await tail(
+					previous.hasPrev ? Math.min(pageSize, previous.messages.length) : pageSize,
+				);
+				if (!options.recoveryPinned()) break;
+				const first = fresh.messages[0];
+				const above = previous.messages.findIndex((row) => row.id === first?.id);
+				// It covers everything that was loaded: nothing is left to verify.
+				if (!fresh.hasPrev || !first || above === 0) return fresh;
+				if (!options.onFreshTail) break;
+				// Join it to the rows it touches. Across a gap it stands alone until the
+				// rows in between are read: an old prefix is never spliced onto it.
+				const prefix = previous.messages.slice(0, Math.max(0, above));
+				const joined = prefix.length
+					? {
+							...fresh,
+							messages: [...prefix, ...fresh.messages],
+							oldestLoadedSeq: previous.oldestLoadedSeq,
+							hasPrev: previous.hasPrev,
+						}
+					: fresh;
+				const settled = await options.onFreshTail(joined, first.id);
+				if (!settled && attempt < MAX_FRESH_TAIL_READS) continue;
+				// Events keep racing it. Still verify the rows above, or a busy session would
+				// never correct them, and have the caller read once more afterwards.
+				if (!settled) options.onRecoveryDrift?.();
+				newest = fresh;
+				if (prefix.length) verify = { ...previous, messages: prefix };
+				break;
 			}
-			const bounds = await resolveRecoveryBounds(previous, locateSeq, options.recoveryAskIds);
-			const recovered = await reconcileHistoryWindow(previous, {
+			// The reader scrolled up after a raced page was shown; that page needs another read.
+			if (!newest && attempt > 1) options.onRecoveryDrift?.();
+			const bounds = await resolveRecoveryBounds(
+				verify,
+				locateSeq,
+				newest ? [] : options.recoveryAskIds,
+			);
+			if (newest) {
+				// Up to and including the seam, so a row inserted right above it cannot hide.
+				bounds.end = newest.oldestLoadedSeq as number;
+				bounds.endId = newest.messages[0].id;
+			}
+			const recovered = await reconcileHistoryWindow(verify, {
 				pageSize,
 				get pinned() {
-					return options.recoveryPinned?.() ?? false;
+					return !newest && (options.recoveryPinned?.() ?? false);
 				},
 				changed: () => options.onRecoveryDrift?.(),
 				maxRows: maxMessages,
@@ -671,6 +714,10 @@ async function readForwardWindow(
 					return page;
 				},
 			});
+			// Too much is missing above the newest page to read it in one pass. Keep that
+			// page alone; the reader can page up from it.
+			if (recovered && newest && !recovered.messages.some((row) => row.id === bounds.endId))
+				return newest;
 			if (recovered) return recovered;
 			// A v2-only peer ignored the new parameter. Use the existing pinned walk.
 			if (!previous.messages.length) return tail();

@@ -275,6 +275,7 @@ import {
 	projectPendingInjection,
 } from "./parent-injection-queue";
 import { syncNarratorProjectLinksSafely } from "./project-index";
+import { broadcastSettledToolCalls, settledToolCallColumns } from "./settled-tool-broadcast";
 import { broadcastSpecChanged } from "./spec-broadcast";
 import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
 import { specVfsService } from "./spec-vfs-service";
@@ -1943,7 +1944,7 @@ async function createNarrator(
 }
 
 /**
- * Broadcast a kept partial assistant message after an interrupt so the
+ * Broadcast a kept partial assistant message after a run was cut short so the
  * frontend can replace its optimistic streaming text with the persisted
  * message in the same render. Without this, the frontend's `onStatusChange`
  * (interrupted) clears the streaming blocks but never receives the real
@@ -1952,10 +1953,7 @@ async function createNarrator(
  * Mirrors the `assistant_message` broadcast in narrator-event-handler so the
  * WS payload is shaped identically to the normal completion path.
  */
-async function broadcastInterruptedPartialMessage(
-	narratorId: string,
-	partialId: string,
-): Promise<void> {
+async function broadcastKeptPartialMessage(narratorId: string, partialId: string): Promise<void> {
 	try {
 		const fullMessage = fillBody(
 			await db.query.narratorMessages.findFirst({
@@ -1988,7 +1986,7 @@ async function broadcastInterruptedPartialMessage(
 			message: fileReferenceMessageForDisplay({ ...processed, parentToolUseId: null }),
 		});
 	} catch (err) {
-		logger.warn("Failed to broadcast interrupted partial message", {
+		logger.warn("Failed to broadcast kept partial message", {
 			narratorId,
 			partialId,
 			error: String(err),
@@ -2021,13 +2019,7 @@ export async function finalizeInterruptedRun(
 			// where the finalizer sees only "initializing" tool calls and deletes the
 			// whole message, making already-visible tool calls disappear from history.
 			await markInterruptedToolCallsForMessage(narratorId, partialId, active.locale);
-			const kept = await finalizeOrCleanupPartialMessage(partialId, narratorId);
-			// Broadcast the kept message so the frontend swaps its optimistic
-			// streaming text for the persisted message immediately, instead of
-			// dropping it until the next catch-up reload.
-			if (kept) {
-				await broadcastInterruptedPartialMessage(narratorId, partialId);
-			}
+			await finalizeOrCleanupPartialMessage(partialId, narratorId);
 		} catch (err) {
 			logger.warn("Failed to finalize interrupted partial message", {
 				narratorId,
@@ -9099,7 +9091,9 @@ export async function cleanupPartialMessage(partialId: string, narratorId: strin
 
 async function cleanupPartialMessageUnlocked(partialId: string, narratorId: string): Promise<void> {
 	try {
-		db.transaction((tx) => {
+		const published = db.transaction((tx) => {
+			// Blocks are announced as they commit; an empty shell never reached a page.
+			const body = readEnvelopeBody(tx, partialId);
 			tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, partialId)).run();
 			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.messageId, partialId)).run();
 			tx.delete(narratorMessages).where(eq(narratorMessages.id, partialId)).run();
@@ -9111,7 +9105,14 @@ async function cleanupPartialMessageUnlocked(partialId: string, narratorId: stri
 				})
 				.where(eq(narrators.id, narratorId))
 				.run();
+			return Array.isArray(body) && body.length > 0;
 		});
+		if (published)
+			broadcastToNarrator(narratorId, {
+				type: "messages_deleted",
+				narratorId,
+				deletedMessageIds: [partialId],
+			});
 	} catch (err) {
 		logger.warn("Failed to clean up partial message on error", {
 			narratorId,
@@ -9295,6 +9296,10 @@ async function finalizeOrCleanupPartialMessageUnlocked(
 				removedCount: outcome.removedCount,
 			});
 		}
+		// The cut may have dropped unexecuted tool blocks and failed running ones. Pages
+		// already show this message, so send the kept version on every path (interrupt,
+		// retry, terminal error); it also replaces their optimistic streaming text.
+		await broadcastKeptPartialMessage(narratorId, partialId);
 		return true;
 	} catch (err) {
 		logger.warn("Failed to finalize partial message, falling back to cleanup", {
@@ -9384,11 +9389,13 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 					inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
 				),
 			)
-			.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId })
+			.returning({ ...settledToolCallColumns, messageId: narratorToolCalls.messageId })
 			.all();
 		for (const row of rows) writeToolOutputSync(tx, row.id, output);
 		return rows;
 	});
+	// The interrupted loop yields no tool_result for these, so this is their only signal.
+	broadcastSettledToolCalls(narratorId, changed, { status: "fail", output });
 	for (const row of changed) queueContextCharacterRefresh(narratorId, row.messageId);
 }
 
@@ -9399,7 +9406,7 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
  */
 export async function completeOrphanedToolCalls(narratorId: string): Promise<void> {
 	const staleStatuses = ["initializing", "pending", "running"] as const;
-	await db
+	const changed = await db
 		.update(narratorToolCalls)
 		.set({ status: "success" })
 		.where(
@@ -9407,7 +9414,9 @@ export async function completeOrphanedToolCalls(narratorId: string): Promise<voi
 				eq(narratorToolCalls.narratorId, narratorId),
 				inArray(narratorToolCalls.status, [...staleStatuses]),
 			),
-		);
+		)
+		.returning(settledToolCallColumns);
+	broadcastSettledToolCalls(narratorId, changed, { status: "success" });
 }
 
 export function abortActiveNarratorLoopForPlannedUpdateRecovery(

@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import { eq } from "drizzle-orm";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { narratorMessages, narrators, narratorToolCalls } from "../../db/schema";
+import { eventBus } from "../../lib/event-bus";
 
 const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../db")) };
@@ -125,10 +126,22 @@ describe("cleanupAbandonedToolCalls", () => {
 		});
 		await seedToolCall({ id: "already-success", status: "success", createdAt: old });
 
+		const frames: Array<Record<string, unknown>> = [];
+		const onFrame = (event: { message: { type: string } }) => frames.push(event.message);
+		eventBus.on("narrator:message_broadcast", onFrame);
 		const result = await cleanupAbandonedToolCalls({
 			now: NOW,
 			livePendingToolCallIds: new Set(["live-permission"]),
 		});
+		eventBus.off("narrator:message_broadcast", onFrame);
+		// An open page has no other way to learn that the card is over.
+		expect(frames.filter((frame) => frame.type === "tool_completed")).toEqual([
+			expect.objectContaining({
+				toolCallId: "stuck-send",
+				toolUseId: "stuck-send-use",
+				status: "fail",
+			}),
+		]);
 		expect(result.cleaned).toBe(1);
 		expect(result.skippedLive).toBe(1);
 

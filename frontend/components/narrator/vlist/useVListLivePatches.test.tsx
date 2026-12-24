@@ -430,6 +430,16 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 		});
 		await raf();
 		expect(unapplied).toBe(beforeOverflow + 1);
+		// The end of this page's own review that finds no row is read back. A subagent's
+		// review belongs to its own page.
+		for (const type of ["danger_reflection_resolved", "danger_reflection_stopped"]) {
+			const before = unapplied;
+			const event = { type, requestId: "gate", toolUseId: "unloaded", decision: "allow" };
+			await frame({ ...event, subagentNarratorId: "child", parentToolUseId: "agent" });
+			expect(unapplied).toBe(before);
+			await frame(event);
+			expect(unapplied).toBe(before + 1);
+		}
 		await frame({ type: "messages_deleted", deletedMessageIds: ["unloaded-parent"] });
 		await act(async () => replace([agentRow()]));
 		const beforeTopLevel = applications;
