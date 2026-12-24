@@ -783,7 +783,7 @@ export function useRuntimeMaintenanceCapability(): typeof RUNTIME_MAINTENANCE_CA
 
 // === storage ===
 
-type StorageCleanupTarget = "uploads" | "chatAttachments" | "shares" | "worktrees" | "containers";
+type StorageCleanupTarget = "uploads" | "chatAttachments" | "shares" | "containers";
 
 type StorageCleanupRuntimeCapability = {
 	supported: boolean;
@@ -825,7 +825,6 @@ const STORAGE_CAPABILITY: StorageCapability = Object.freeze({
 		uploads: SUPPORTED,
 		chatAttachments: SUPPORTED,
 		shares: SUPPORTED,
-		worktrees: SUPPORTED,
 		containers: SUPPORTED,
 	}),
 });
@@ -879,26 +878,10 @@ export function useStorageDatabaseCleanupCapabilities(): typeof STORAGE_DATABASE
 	return STORAGE_DATABASE_CLEANUP_CAPABILITIES;
 }
 
-type StorageCleanupOperationCapability = StorageCleanupRuntimeCapability & {
-	route: "storage" | "runtime";
-	runtimeTarget?: RuntimeCleanupTarget;
-};
-
-/**
- * Every target is served by the storage route. The runtime-route branch existed to send
- * worktree cleanup elsewhere when storage cleanup reported itself unsupported, which the
- * storage capability never did.
- */
 const STORAGE_CLEANUP_OPERATION_CAPABILITIES: Record<
 	StorageCleanupTarget,
-	StorageCleanupOperationCapability
-> = Object.freeze({
-	uploads: Object.freeze({ supported: true, route: "storage" }),
-	chatAttachments: Object.freeze({ supported: true, route: "storage" }),
-	shares: Object.freeze({ supported: true, route: "storage" }),
-	containers: Object.freeze({ supported: true, route: "storage" }),
-	worktrees: Object.freeze({ supported: true, route: "storage" }),
-});
+	StorageCleanupRuntimeCapability
+> = STORAGE_CAPABILITY.cleanup;
 
 export function useStorageCleanupOperationCapabilities(): typeof STORAGE_CLEANUP_OPERATION_CAPABILITIES {
 	return STORAGE_CLEANUP_OPERATION_CAPABILITIES;

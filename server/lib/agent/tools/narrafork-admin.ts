@@ -338,7 +338,7 @@ export const narraforkAdminTool: ToolDefinition = {
 			.string()
 			.optional()
 			.describe(
-				"Dot-separated path to a setting key (e.g. 'agent.defaultModel', 'workspace.treeSnapshotsEnabled'). " +
+				"Dot-separated path to a setting key (e.g. 'agent.defaultModel', 'workspace.localExecutor'). " +
 					"Required for 'get_setting' and 'reset_setting'.",
 			),
 		value: z

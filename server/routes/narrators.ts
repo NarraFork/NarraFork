@@ -2762,17 +2762,17 @@ narratorRoutes.post("/:id/optimize-prompt", async (c) => {
 
 	// Parse and validate input
 	const body = await c.req.json();
-	const { text, style, withContext, messageId } = optimizePromptSchema.parse(body);
+	const { text, style, withContext, contextMessageCount, messageId } =
+		optimizePromptSchema.parse(body);
 
 	const locale = await getUserLanguage(userId);
 
 	// Load context if requested
 	let contextText = "";
 	if (withContext) {
-		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } =
+		const { loadRecentMessages, formatMessagesAsContext } =
 			await import("../lib/prompts/prompt-optimize-context");
-		const maxMessages = getMaxContextMessages();
-		const contextMessages = await loadRecentMessages(narratorId, messageId, maxMessages);
+		const contextMessages = await loadRecentMessages(narratorId, messageId, contextMessageCount);
 		contextText = formatMessagesAsContext(contextMessages);
 	}
 

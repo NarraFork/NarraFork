@@ -33,6 +33,7 @@ export interface OAuthAppPolicy {
 	allowedPermissionModes: OAuthAppPermissionMode[];
 	systemPromptMode: OAuthAppSystemPromptMode;
 	maxSystemPromptChars: number;
+	/** Kept as stored by saves and imports; the page sets `deviceAccess.global` instead. */
 	allowGlobalDevice: boolean;
 	allowKnowledgeWrite: boolean;
 	deviceAccess: DeviceAccessPolicy;

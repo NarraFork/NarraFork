@@ -24,7 +24,6 @@ import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { assertDbReadersReady, closeReadDatabase } from "../lib/db-worker/pool";
 import { generateId } from "../lib/id";
 import { getNarraforkPath } from "../lib/narrafork-home";
-import { settings } from "../lib/settings";
 import * as spawn from "../lib/spawn";
 import * as localIo from "./file-change-local-io";
 import { LocalFileChangeRuntime } from "./file-change-runtime";
@@ -336,13 +335,6 @@ describe("actual tree-scan observation receipts", () => {
 	});
 
 	test("late warm completion persists only its own observation, not a tool before boundary", async () => {
-		const enabledBefore = settings.workspace.treeSnapshotsEnabled;
-		settings.workspace.treeSnapshotsEnabled = true;
-		cleanupSpies.push({
-			mockRestore: () => {
-				settings.workspace.treeSnapshotsEnabled = enabledBefore;
-			},
-		});
 		const delayed = gateAdd();
 		const finished = finishNotification();
 		const realHot = worktreeTreeSnapshot.tryCaptureHot.bind(worktreeTreeSnapshot);

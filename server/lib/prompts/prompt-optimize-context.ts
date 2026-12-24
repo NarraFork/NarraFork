@@ -2,25 +2,16 @@
  * Helper functions for prompt optimization with conversation context.
  */
 
+import { promptOptimizeContextCount } from "@shared/prompt-optimize";
 import { and, desc, eq, lt } from "drizzle-orm";
 import { db } from "../../db";
 import { narratorMessageRefs } from "../../db/schema";
 import { bodyColumns, fillBodies } from "../../services/narrator-body-reads";
+import { settings } from "../settings";
 
-/**
- * Maximum number of context messages to include.
- * Reads from settings, with fallback to 3.
- */
+/** How many recent messages to include, from `agent.promptOptimizeContextMaxMessages`. */
 export function getMaxContextMessages(): number {
-	try {
-		// Dynamic import to avoid circular dependency during module initialization
-		// eslint-disable-next-line @typescript-eslint/no-var-requires
-		const settingsModule = require("../../settings/index");
-		return settingsModule.settings?.agent?.promptOptimizeContextMaxMessages ?? 3;
-	} catch {
-		// Fallback if settings not available
-		return 3;
-	}
+	return promptOptimizeContextCount(settings.agent.promptOptimizeContextMaxMessages);
 }
 
 /**
@@ -136,24 +127,19 @@ function extractTextContent(contentJson: unknown): string {
 }
 
 /**
- * Truncate context messages to fit within token estimate.
+ * Truncate context messages to fit within token estimate, keeping the most recent ones.
  * Rough estimate: 1 character ≈ 0.25 tokens (conservative for CJK).
  */
 function truncateContextByTokens(messages: ContextMessage[], maxTokens: number): ContextMessage[] {
 	const maxChars = maxTokens * 4; // 1 token ≈ 4 chars
 	let totalChars = 0;
-	const result: ContextMessage[] = [];
-
-	for (const msg of messages) {
-		const msgChars = msg.content.length;
-		if (totalChars + msgChars > maxChars && result.length > 0) {
-			break; // Stop adding messages
-		}
-		result.push(msg);
-		totalChars += msgChars;
+	let start = messages.length;
+	while (start > 0) {
+		totalChars += messages[start - 1].content.length;
+		if (totalChars > maxChars && start < messages.length) break;
+		start--;
 	}
-
-	return result;
+	return messages.slice(start);
 }
 
 /**

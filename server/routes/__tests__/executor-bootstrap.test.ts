@@ -34,8 +34,6 @@ const ORIGINAL_UPDATE = settings.update ?? {
 	serverUrl: "https://legacy.example",
 	product: "narrafork",
 	channel: "stable" as const,
-	checkIntervalMinutes: 60,
-	autoDownload: false,
 };
 const BINARY = Buffer.alloc(256);
 BINARY.writeUInt32BE(0x7f454c46, 0);

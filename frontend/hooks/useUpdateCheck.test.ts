@@ -331,7 +331,7 @@ describe("update source behavior", () => {
 
 	test("settings default to GitHub and preserve unselected endpoints when saving", async () => {
 		api.getSettings = async () => ({
-			update: { serverUrl: "https://old.example", channel: "beta", autoDownload: true },
+			update: { serverUrl: "https://old.example", channel: "beta" },
 		});
 		let saved: Record<string, unknown> | undefined;
 		api.updateSettings = async (data) => {
@@ -758,7 +758,6 @@ describe("first GitHub check mirror prompt", () => {
 				source: "github",
 				githubRepository: "NarraFork/NarraFork",
 				channel: "beta",
-				autoDownload: false,
 				proxy: { mode: "direct" },
 			},
 		});

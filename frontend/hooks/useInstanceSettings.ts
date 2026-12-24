@@ -71,7 +71,6 @@ export interface InstanceSettingsState {
 	updateGithubRepository: string;
 	updateServerUrl: string;
 	updateChannel: "stable" | "beta";
-	updateAutoDownload: boolean;
 	// Branding — empty name means "use the NarraFork default".
 	brandName: string;
 	brandIconColor: string;
@@ -111,7 +110,6 @@ export interface InstanceSettingsState {
 	questionReflectionTimeoutMs: number;
 	dangerReflectionLevel: DangerReflectionLevel;
 	dangerReflectionRules: CustomDangerRule[];
-	dangerReflectionEnabled: boolean;
 	dangerSkipReadOnlyConfirmations: boolean;
 	autoContinuationMode: AutoContinuationMode;
 	maxTransientRetries: number;
@@ -147,8 +145,6 @@ export interface InstanceSettingsState {
 	globalBlacklistDirs: DirectoryBlacklistRuleInput[];
 	globalCommandWhitelist: CommandWhitelistRuleInput[];
 	globalCommandBlacklist: CommandBlacklistRuleInput[];
-	// Workspace
-	treeSnapshots: boolean;
 }
 
 type Setters = {
@@ -393,7 +389,6 @@ function makeDefaults(): InstanceSettingsState {
 		updateGithubRepository: DEFAULT_GITHUB_REPOSITORY,
 		updateServerUrl: "",
 		updateChannel: "stable",
-		updateAutoDownload: false,
 		brandName: "",
 		brandIconColor: DEFAULT_BRAND_ICON_COLOR,
 		// Empty until the user picks one (see server defaults): no hardcoded
@@ -431,7 +426,6 @@ function makeDefaults(): InstanceSettingsState {
 		questionReflectionTimeoutMs: 300000,
 		dangerReflectionLevel: "standard",
 		dangerReflectionRules: [],
-		dangerReflectionEnabled: true,
 		dangerSkipReadOnlyConfirmations: false,
 		autoContinuationMode: "protectedOnly",
 		maxTransientRetries: 10,
@@ -455,7 +449,6 @@ function makeDefaults(): InstanceSettingsState {
 		globalBlacklistDirs: [],
 		globalCommandWhitelist: [],
 		globalCommandBlacklist: [],
-		treeSnapshots: true,
 	};
 }
 
@@ -477,7 +470,6 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		updateGithubRepository: settings.update?.githubRepository ?? DEFAULT_GITHUB_REPOSITORY,
 		updateServerUrl: settings.update?.serverUrl ?? "",
 		updateChannel: settings.update?.channel ?? "stable",
-		updateAutoDownload: settings.update?.autoDownload ?? false,
 		brandName: settings.branding?.name ?? "",
 		brandIconColor: settings.branding?.iconColor ?? DEFAULT_BRAND_ICON_COLOR,
 		...readInstanceModelRefs(settings.agent),
@@ -513,7 +505,6 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 			(settings.agent?.dangerReflectionLevel as DangerReflectionLevel | undefined) ??
 			(settings.agent?.dangerReflectionEnabled === false ? "off" : "standard"),
 		dangerReflectionRules: normalizeDangerReflectionRules(settings.agent?.dangerReflectionRules),
-		dangerReflectionEnabled: settings.agent?.dangerReflectionEnabled ?? true,
 		dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
 		autoContinuationMode:
 			(settings.agent?.autoContinuationMode as AutoContinuationMode | undefined) ?? "protectedOnly",
@@ -546,7 +537,6 @@ export function readInstanceSettings(settings: ApiEntity): InstanceSettingsState
 		globalCommandBlacklist: normalizeSharedRules<CommandBlacklistRuleInput>(
 			settings.agent?.commandBlacklist,
 		),
-		treeSnapshots: settings.workspace?.treeSnapshotsEnabled ?? true,
 	};
 }
 
@@ -598,7 +588,6 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			questionReflectionTimeoutMs: state.questionReflectionTimeoutMs,
 			dangerReflectionLevel: state.dangerReflectionLevel,
 			dangerReflectionRules: state.dangerReflectionRules,
-			dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 			dangerSkipReadOnlyConfirmations: state.dangerSkipReadOnlyConfirmations,
 			autoContinuationMode: state.autoContinuationMode,
 			behaviorFenceInterval: state.behaviorFenceInterval,
@@ -633,14 +622,12 @@ function instanceSettingsBody(state: InstanceSettingsState) {
 			ringResponseBytes: state.ringResponseBytes,
 			autoPin: state.autoPin,
 		},
-		workspace: { treeSnapshotsEnabled: state.treeSnapshots },
 		update: {
 			source: state.updateSource,
 			githubRepository: state.updateGithubRepository.trim(),
 			// "" (not undefined) resets the server back to the built-in default.
 			serverUrl: normalizeUrlProtocol(state.updateServerUrl) ?? "",
 			channel: state.updateChannel,
-			autoDownload: state.updateAutoDownload,
 		},
 	};
 }

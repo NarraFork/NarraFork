@@ -8,8 +8,6 @@ import {
 const MODAL_HOSTS = [
 	"./DirectoryPicker.tsx",
 	"./DeviceDirectoryPicker.tsx",
-	"./PathInputWithBrowse.tsx",
-	"./DirListEditor.tsx",
 	"../permissions/TargetPathInput.tsx",
 	"../narrator/header/DeviceDirectoryDialog.tsx",
 ] as const;

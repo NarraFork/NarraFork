@@ -2,7 +2,6 @@ import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
 import { lstat, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
 	STORAGE_CATEGORY_KEYS,
 	STORAGE_CATEGORY_PROGRESS_MESSAGE,
@@ -12,7 +11,6 @@ import { and, asc, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../db";
 import { chatAttachments, chatRooms, narratorMessages, narrators, projects } from "../db/schema";
 import { readQuery } from "../db/worker-read";
-import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import {
 	CHAT_DRAFT_ATTACHMENT_TTL_MS,
 	deleteChatAttachmentFiles,
@@ -37,7 +35,6 @@ import {
 } from "./storage/database-storage-port";
 import { databaseStoragePort } from "./storage/store";
 import { uploadReferencePredicate } from "./storage/upload-reference-predicate";
-import { worktreeTreeSnapshot } from "./worktree-tree-snapshot";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -1179,31 +1176,6 @@ export async function cleanupAllShares(): Promise<{ removed: number; freedBytes:
 	return { removed, freedBytes };
 }
 
-/**
- * Repack the tree-snapshot repositories. Each captured state writes loose objects, so
- * without this they grow with every tool call.
- *
- * Worktree directories under `<project>/.worktrees` are never removed here: those left
- * by removed chapters have no owner record, and deleting one would lose whatever it
- * still holds.
- */
-export async function repackTreeSnapshots(): Promise<{
-	removed: number;
-	freedBytes: number;
-}> {
-	// These repositories belong to local file history. Preserve their existing
-	// objects without scanning or repacking; other storage maintenance is separate.
-	if (!isFileHistoryEnabledForDevice(LOCAL_DEVICE_ID)) return { removed: 0, freedBytes: 0 };
-	try {
-		await worktreeTreeSnapshot.gcAll();
-	} catch (err) {
-		logger.warn("Failed to gc tree snapshot repositories", { error: String(err) });
-	}
-
-	cachedResult = null;
-	return { removed: 0, freedBytes: 0 };
-}
-
 export async function pruneContainerImages(): Promise<{ success: boolean; output: string }> {
 	try {
 		// Only prune dangling images (-f without -a) to avoid removing intentionally kept images
@@ -1225,6 +1197,5 @@ export const storageService = {
 	cleanupOrphanedUploads,
 	cleanupOrphanedChatAttachments,
 	cleanupAllShares,
-	repackTreeSnapshots,
 	pruneContainerImages,
 };

@@ -155,7 +155,6 @@ export function anthropicProviderToCustomApi(
 		defaultModel: provider.defaultModel,
 		defaultContextWindow: provider.defaultContextWindow,
 		protocol: customApiProtocolFromAnthropic(provider.officialApi),
-		defaultReasoningEffort: provider.defaultReasoningEffort,
 		proxy: provider.proxy,
 		tlsRejectUnauthorized: provider.tlsRejectUnauthorized,
 		// Legacy non-official entries never joined native-search routing (the old
@@ -183,7 +182,6 @@ export function geminiProviderToCustomApi(provider: GeminiProviderConfig): Custo
 		userAgentMode: provider.userAgentMode,
 		customUserAgent: provider.customUserAgent,
 		extraHeaders: provider.extraHeaders,
-		defaultReasoningEffort: provider.defaultReasoningEffort,
 		proxy: provider.proxy,
 	};
 }
@@ -260,7 +258,6 @@ export function customApiProviderToAnthropic(
 		baseUrl: provider.baseUrl,
 		defaultModel: provider.defaultModel,
 		defaultContextWindow: provider.defaultContextWindow,
-		defaultReasoningEffort: provider.defaultReasoningEffort ?? undefined,
 		proxy: provider.proxy,
 		tlsRejectUnauthorized: provider.tlsRejectUnauthorized,
 		// The unified Anthropic Messages protocol always speaks the Claude Code
@@ -300,7 +297,6 @@ export function customApiProviderToGemini(
 		customUserAgent: provider.customUserAgent,
 		extraHeaders: provider.extraHeaders,
 		defaultContextWindow: provider.defaultContextWindow,
-		defaultReasoningEffort: provider.defaultReasoningEffort ?? undefined,
 		proxy: provider.proxy,
 	};
 }
@@ -363,7 +359,6 @@ export function normalizeCustomApiProvider(
 			protocol === "gemini-compatible"
 				? (provider.geminiTransport ?? "generate-content")
 				: provider.geminiTransport,
-		defaultReasoningEffort: provider.defaultReasoningEffort ?? undefined,
 		codexAccountId: provider.codexAccountId ?? "",
 		codexWebSocket: provider.codexWebSocket ?? false,
 		// Migration pins win over stored values (ghost materializations — see

@@ -223,8 +223,6 @@ function section() {
 			setBlurInMs={() => {}}
 			streamTokenMs={320}
 			setStreamTokenMs={() => {}}
-			expandReasoning={false}
-			setExpandReasoning={setBoolean}
 			centeredColumn={false}
 			setCenteredColumn={setBoolean}
 			lodAltGesture={true}
@@ -347,12 +345,16 @@ describe("Appearance sync controls", () => {
 		const keys = [...container.querySelectorAll("[data-appearance-sync]")].map((button) =>
 			button.getAttribute("data-appearance-sync"),
 		);
-		// `narrafork_round_folding` is retired: registered only so synced accounts still validate.
 		const expected = APPEARANCE_KEYS.filter(
 			(key) =>
-				!["narrafork_mock_stream", "narrafork_unified_morph", "narrafork_round_folding"].includes(
-					key,
-				),
+				![
+					"narrafork_mock_stream",
+					"narrafork_unified_morph",
+					// Retired: registered only so synced accounts still validate.
+					"narrafork_round_folding",
+					"narrafork_expand_reasoning",
+					"showOutputStats",
+				].includes(key),
 		);
 		expect([...keys].sort()).toEqual([...expected].sort());
 		expect(new Set(keys).size).toBe(keys.length);

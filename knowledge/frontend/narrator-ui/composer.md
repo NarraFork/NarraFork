@@ -33,6 +33,7 @@ anchors:
   - frontend/lib/dashboard-composer-focus.ts
   - frontend/lib/image-actions.ts
   - frontend/lib/prompt-optimize-tasks.ts
+  - shared/prompt-optimize.ts
   - server/lib/composer-document.ts
   - server/lib/speech-settings.ts
   - server/lib/validators/speech-requests.ts
@@ -118,6 +119,7 @@ verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
   - 非远程构建的管理员可从强度菜单直达[参数面板](../../agent/model-catalog/catalog.md)的 `reasoningLevels`。固定来源编辑该绑定；自动模型编辑通用层，已知或预计绑定仅用于载入参数，不会将会话固定到该来源。
 - 会话里的「设置为默认」（权限菜单的危险/计划/问题反思、推理强度、上下文菜单的主模型压缩、会话详情、Spec 面板的续跑与注入）只给管理员：`use-status-bar-props.tsx` 对其他人不传 `onSetAsDefault`，`InlineOverrideActions` 随之不显示。先写实例设置，成功后才清掉会话自己的值；失败时会话的值不变（`use-permission-mode-control.test.tsx`）。
 - `use-model-selection.ts` 与新会话草稿共用 `modelReasoningDefaults` 和 `displayReasoningEffort`，按[实际来源的默认值](../../agent/model-catalog/catalog.md)和可用档位显示；会话显式值优先，跟随时先看继承值。恢复跟随只把会话 `reasoningEffort` 置空，不修改来源设置。固定强度但允许关闭时，`enabled` 只是显示状态，不是要提交的档位。
+- 优化提示词：`usePromptOptimize` 经 `prompt-optimize-tasks.ts` 发 `POST /api/narrators/:id/optimize-prompt`。勾选「包含上下文」时一并发送菜单里显示的条数 `contextMessageCount`（初值是 `agent.promptOptimizeContextMaxMessages`，范围见 `shared/prompt-optimize.ts`）；请求没带条数时服务端用实例设置。
 
 ## 从哪读起
 - `composer/NarratorComposer.tsx`（约 2000 行）：草稿同步、附件、发送入口；`composer/InlineComposerEditor.tsx`：编辑器。

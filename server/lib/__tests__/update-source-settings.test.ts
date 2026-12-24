@@ -143,8 +143,6 @@ describe("update source settings", () => {
 			serverUrl: "https://updates.example.com",
 			product: "private-product",
 			channel: "beta" as const,
-			checkIntervalMinutes: 0,
-			autoDownload: true,
 		};
 		const result = updateSettingsSchema.safeParse({ update });
 		expect(result.success).toBe(true);
@@ -158,7 +156,6 @@ describe("update source settings", () => {
 			product: "private-product",
 			githubRepository: "private-owner/releases",
 			channel: "beta" as const,
-			autoDownload: true,
 		};
 		for (const source of ["github", "update-server"] as const) {
 			const parsed = updateSettingsSchema.parse({ update: { source } });

@@ -74,7 +74,6 @@ beforeEach(async () => {
 		})
 		.run();
 	token = await createToken(userId);
-	settings.workspace.treeSnapshotsEnabled = false;
 	applyCalls = 0;
 	io = {
 		...fileChangeLocalIo,

@@ -212,7 +212,6 @@ function normalizeCustomApiProvider(
 				? (provider.geminiTransport ?? "generate-content")
 				: provider.geminiTransport,
 		defaultContextWindow: provider.defaultContextWindow,
-		defaultReasoningEffort: provider.defaultReasoningEffort,
 		proxy: provider.proxy,
 		tlsRejectUnauthorized: provider.tlsRejectUnauthorized ?? true,
 		nativeSearch: provider.nativeSearch ?? provider.protocol === "anthropic-messages",

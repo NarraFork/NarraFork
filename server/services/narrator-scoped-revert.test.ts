@@ -14,7 +14,6 @@ import { writeTool } from "../lib/agent/tools/write";
 import type { ToolExecutionTarget } from "../lib/agent/types";
 import { createToken } from "../lib/auth";
 import { generateId } from "../lib/id";
-import { settings } from "../lib/settings";
 import * as narratorWs from "../websocket/narrator-ws";
 import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
 import { ensureConversationIdentityPersisted } from "./narrator-conversation-identity";
@@ -73,7 +72,6 @@ beforeEach(async () => {
 	db.insert(schema.narrators)
 		.values({ id: narratorId, cwd, ownerUserId: userId, createdAt: now(), updatedAt: now() })
 		.run();
-	settings.workspace.treeSnapshotsEnabled = false;
 });
 afterEach(async () => {
 	mock.restore();

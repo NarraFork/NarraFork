@@ -177,8 +177,8 @@ storageRoutes.post("/cleanup", requireAdmin, async (c) => {
 			return c.json({ ok: true, ...result });
 		}
 		case "worktrees": {
-			const result = await storageService.repackTreeSnapshots();
-			return c.json({ ok: true, ...result });
+			// Older pages still offer this button. Worktrees are only removed one by one, from a session.
+			return c.json({ ok: true, removed: 0, freedBytes: 0 });
 		}
 		case "containers": {
 			const result = await storageService.pruneContainerImages();

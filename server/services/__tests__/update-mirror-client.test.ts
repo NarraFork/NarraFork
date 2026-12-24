@@ -921,8 +921,6 @@ describe("canonical mirror actual file pipeline", () => {
 			serverUrl: identity.serverUrl,
 			product: identity.product,
 			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
 			proxy: { mode: "direct" },
 		};
 		mode = "absent";
@@ -991,8 +989,6 @@ describe("canonical mirror actual file pipeline", () => {
 				serverUrl: identity.serverUrl,
 				product: identity.product,
 				channel: "stable",
-				checkIntervalMinutes: 60,
-				autoDownload: false,
 			};
 			mode = "absent";
 			const result = await checkForUpdate({ force: true, transport });

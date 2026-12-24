@@ -16,8 +16,6 @@ export const DEFAULT_UPDATE_SETTINGS = {
 	serverUrl: LEGACY_UPDATE_SERVER_URL,
 	product: "narrafork",
 	channel: "stable",
-	checkIntervalMinutes: 60,
-	autoDownload: false,
 } satisfies NonNullable<NarraForkSettings["update"]>;
 
 /** Shared by the settings PATCH route and isolated validation tests. */
@@ -46,8 +44,6 @@ export const updateSourceSettingsSchema = z
 			.optional(),
 		product: z.string().min(1).optional(),
 		channel: z.enum(["stable", "beta"]).optional(),
-		checkIntervalMinutes: z.number().int().min(0).optional(),
-		autoDownload: z.boolean().optional(),
 	})
 	.partial()
 	.optional();

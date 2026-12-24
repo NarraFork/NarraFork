@@ -89,7 +89,6 @@ import {
 	type NarratorStatusVersion,
 	nextNarratorStatusVersion,
 } from "../services/narrator-status-version";
-import { addStatsSubscriber, removeStatsSubscriber } from "../services/output-stats";
 import { permissionPolicyChanges } from "../services/permission-rule-service";
 import type { PublicShareConnectionLease } from "../services/public-narrator-share-connections";
 import {
@@ -156,7 +155,6 @@ export interface NarratorWSData {
 	 * sets it, any other kind clears it.
 	 */
 	activityOnlyNarrators?: Set<string>;
-	subscribedStats?: boolean;
 	/** narratorId → number of in-flight catch-up queries buffering realtime frames. */
 	catchingUpNarrators: Map<string, number>;
 	catchUpBuffers: Map<string, CatchUpBuffer>;
@@ -2254,7 +2252,6 @@ export const handleNarratorWS = {
 		const msg = result.data;
 
 		// Anonymous grants permit only the transcript/room protocol and heartbeat.
-		// In particular, output-stats sends directly from the connection registry.
 		if (
 			ws.data.publicShare &&
 			![
@@ -2751,20 +2748,10 @@ export const handleNarratorWS = {
 				for (const roomId of msg.roomIds) removeChatSubscription(ws, roomId);
 				break;
 			}
-			case "subscribe_stats": {
-				if (!ws.data.subscribedStats) {
-					ws.data.subscribedStats = true;
-					addStatsSubscriber();
-				}
+			case "subscribe_stats":
+			case "unsubscribe_stats":
+				// Sent only by pages from before the output rate indicator was removed.
 				break;
-			}
-			case "unsubscribe_stats": {
-				if (ws.data.subscribedStats) {
-					ws.data.subscribedStats = false;
-					removeStatsSubscriber();
-				}
-				break;
-			}
 			case "sync_check": {
 				const narratorId = msg.narratorId;
 				const requestId = msg.requestId;
@@ -2856,10 +2843,6 @@ export const handleNarratorWS = {
 	},
 
 	close(ws: NarratorWS) {
-		if (ws.data.subscribedStats) {
-			ws.data.subscribedStats = false;
-			removeStatsSubscriber();
-		}
 		removeAllPresence(ws);
 		removeAllChatSubscriptions(ws);
 		ws.data.catchingUpNarrators?.clear();

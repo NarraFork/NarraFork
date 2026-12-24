@@ -29,7 +29,8 @@ const blockSync = await import("../narrator-block-sync");
 const { narratorMessageQueries } = await import("../narrator-messages");
 const bodyReads = await import("../narrator-body-reads");
 const { toolContinuationService } = await import("../tool-continuation-service");
-const { loadRecentMessages } = await import("../../lib/prompts/prompt-optimize-context");
+const { getMaxContextMessages, loadRecentMessages } =
+	await import("../../lib/prompts/prompt-optimize-context");
 const { getRuntimePublicationService, runtimePublication } =
 	await import("../agent-runtime/publication");
 runtimePublication.stop();
@@ -340,6 +341,49 @@ describe("prompt optimization context", () => {
 		const { legacy, blocks } = await readBoth(() => loadRecentMessages("n1"));
 		expect(blocks).toEqual(legacy);
 		expect(legacy.length).toBeGreaterThan(0);
+	});
+
+	test("the configured count decides how many messages are carried", async () => {
+		const configured = settings.agent.promptOptimizeContextMaxMessages;
+		const carried = async (limit?: number) =>
+			(await loadRecentMessages("n1", undefined, limit)).map((message) => message.content);
+		try {
+			for (const text of ["one", "two", "three", "four", "five"]) {
+				await narratorStore.appendInput("n1", text);
+			}
+			settings.agent.promptOptimizeContextMaxMessages = 4;
+			expect(await carried()).toEqual(["two", "three", "four", "five"]);
+			settings.agent.promptOptimizeContextMaxMessages = 1;
+			expect(await carried()).toEqual(["five"]);
+			// A request's own count wins over the setting.
+			expect(await carried(2)).toEqual(["four", "five"]);
+		} finally {
+			settings.agent.promptOptimizeContextMaxMessages = configured;
+		}
+	});
+
+	test("a hand-edited count is kept inside 1-50, and an unusable one uses the default", () => {
+		const configured = settings.agent.promptOptimizeContextMaxMessages;
+		try {
+			for (const [value, expected] of [
+				[0, 1],
+				[500, 50],
+				["20", 3],
+				[undefined, 3],
+			] as const) {
+				settings.agent.promptOptimizeContextMaxMessages = value as number | undefined;
+				expect(getMaxContextMessages()).toBe(expected);
+			}
+		} finally {
+			settings.agent.promptOptimizeContextMaxMessages = configured;
+		}
+	});
+
+	test("when the messages are too long together, the most recent ones are kept", async () => {
+		await narratorStore.appendInput("n1", "a".repeat(20_000));
+		await narratorStore.appendInput("n1", "b".repeat(20_000));
+		const messages = await loadRecentMessages("n1", undefined, 2);
+		expect(messages.map((message) => message.content[0])).toEqual(["b"]);
 	});
 });
 

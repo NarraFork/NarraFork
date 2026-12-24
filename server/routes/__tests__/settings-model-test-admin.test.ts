@@ -593,6 +593,30 @@ describe("settings conditional admin guards", () => {
 		}
 	});
 
+	test("a page from an older version may still send retired keys; they are ignored", async () => {
+		const original = structuredClone(settings);
+		try {
+			const response = await appForRole("admin").request("/settings", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					workspace: { treeSnapshotsEnabled: true, localExecutor: false },
+					editor: { type: "vscode" },
+					update: { channel: "beta", autoDownload: true, checkIntervalMinutes: 0 },
+					codex: { defaultReasoningEffort: null },
+				}),
+			});
+
+			expect(response.status).toBe(200);
+			expect(settings.workspace).toEqual({ ...original.workspace, localExecutor: false });
+			expect(settings).not.toHaveProperty("editor");
+			expect(settings.update).toEqual({ ...original.update!, channel: "beta" });
+			expect(settings.codex).not.toHaveProperty("defaultReasoningEffort");
+		} finally {
+			saveSettings(original);
+		}
+	});
+
 	test("restricts external OAuth WebSocket settings to admins and deep-merges valid patches", async () => {
 		const original = structuredClone(settings);
 		try {
@@ -1042,7 +1066,6 @@ describe("conditional update source settings", () => {
 					...initialUpdate,
 					source: "github",
 					channel: "beta",
-					autoDownload: true,
 					proxy: { mode: "direct" },
 				},
 			});

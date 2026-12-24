@@ -244,7 +244,7 @@ describe("StorageSection health states", () => {
 		await settleStorageSection();
 
 		const text = document.body.textContent ?? "";
-		expect(text).toContain("Loading storage capabilities");
+		expect(text).toContain("Reading storage status");
 		expect(text).not.toContain("Storage scan unavailable");
 		expect(findStorageButton("Scan").disabled).toBe(true);
 	});
@@ -261,7 +261,7 @@ describe("StorageSection health states", () => {
 		await settleStorageSection();
 
 		let text = document.body.textContent ?? "";
-		expect(text).toContain("Storage status unavailable");
+		expect(text).toContain("Could not read storage status");
 		expect(text).toContain("health endpoint offline");
 		expect(text).not.toContain("Storage scan unavailable");
 		expect(findStorageButton("Scan").disabled).toBe(true);
@@ -271,7 +271,7 @@ describe("StorageSection health states", () => {
 
 		text = document.body.textContent ?? "";
 		expect(attempts).toBe(2);
-		expect(text).not.toContain("Storage status unavailable");
+		expect(text).not.toContain("Could not read storage status");
 		expect(text).toContain("Click Scan to analyze storage usage");
 		expect(findStorageButton("Scan").disabled).toBe(false);
 	});
@@ -282,8 +282,8 @@ describe("StorageSection health states", () => {
 
 		const text = document.body.textContent ?? "";
 		expect(text).toContain("Click Scan to analyze storage usage");
-		expect(text).not.toContain("Loading storage capabilities");
-		expect(text).not.toContain("Storage status unavailable");
+		expect(text).not.toContain("Reading storage status");
+		expect(text).not.toContain("Could not read storage status");
 		expect(findStorageButton("Scan").disabled).toBe(false);
 	});
 

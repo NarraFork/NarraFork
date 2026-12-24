@@ -99,9 +99,9 @@ describe("instanceSettingsPatch", () => {
 		});
 	});
 
-	test("反思档位连同旧的开关一起改", () => {
+	test("反思档位只发档位本身", () => {
 		expect(instanceSettingsPatch(edit({ dangerReflectionLevel: "off" }), base)).toEqual({
-			agent: { dangerReflectionLevel: "off", dangerReflectionEnabled: false },
+			agent: { dangerReflectionLevel: "off" },
 		});
 	});
 

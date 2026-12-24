@@ -129,8 +129,7 @@ const WARMUP_GIT_TIMEOUT_MS = 10 * 60_000;
  * Without a cooldown the next tool call would immediately launch another full
  * background scan, turning a hopeless tree into a permanent scan loop that keeps
  * the disk, CPU and antivirus busy forever. During the window the hot path returns
- * null instantly; the in-memory maps reset on process restart. (The old
- * `workspace.treeSnapshotsEnabled` setting is a legacy field this module never reads.)
+ * null instantly; the in-memory maps reset on process restart.
  */
 const WARMUP_FAILURE_COOLDOWN_MS = 15 * 60_000;
 
