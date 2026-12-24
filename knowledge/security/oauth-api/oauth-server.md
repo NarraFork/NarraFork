@@ -20,6 +20,7 @@ anchors:
   - frontend/routes/oauth/authorize.tsx
   - frontend/routes/settings/connected-apps.tsx
   - frontend/routes/settings/oauth-apps.tsx
+  - frontend/lib/oauth-permission-mode.ts
 keywords:
   - /api/oauth/authorize
   - /api/oauth/token
@@ -51,7 +52,7 @@ keywords:
   - OAuth 应用
   - 授权同意
 status: draft
-verified_at: 776dbf07e
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # OAuth 服务端
 
@@ -74,7 +75,7 @@ NarraFork 自带一个 OAuth 2.0 授权服务器：管理员登记第三方应�
 
 ## 前端
 - `routes/oauth/authorize.tsx`：授权同意页（调 `GET/POST /api/oauth/authorize`）。
-- `routes/settings/oauth-apps.tsx` + `lib/api/oauth-apps.ts`：管理员管理应用（scope 勾选、策略、导入导出）。`OAUTH_APP_AVAILABLE_SCOPES` 在前端另有一份。`routes/admin/oauth-apps.tsx` 只是跳转到 `/settings/oauth-apps`。
+- `routes/settings/oauth-apps.tsx` + `lib/api/oauth-apps.ts`：管理员管理应用（scope 勾选、策略、导入导出）。`OAUTH_APP_AVAILABLE_SCOPES` 与 `OAUTH_APP_PERMISSION_MODES` 在前端另有一份。权限模式的名称与说明在 `lib/oauth-permission-mode.ts`，叫法和会话里的 `perm_*` 一致，`bypassPermissions` 用红色；不认识的模式显示原名。`routes/admin/oauth-apps.tsx` 只是跳转到 `/settings/oauth-apps`。
 - `routes/settings/connected-apps.tsx` + `lib/api/oauth-grants.ts`：用户查看并撤销自己的授权。
 
 ## 从哪读起

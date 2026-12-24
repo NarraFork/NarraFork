@@ -173,7 +173,7 @@ const BASEURL_FIX_BROADCAST_DEBOUNCE_MS = 30_000;
 const lastBaseUrlFixBroadcast = new Map<string, number>();
 
 /**
- * Broadcast a `provider_baseurl_fix_suggested` event to all WS clients
+ * Broadcast a `provider_baseurl_fix_suggested` event to administrator connections
  * (debounced per base URL). Fired whenever a `/v1` fallback succeeds for a
  * base URL that lacks `/v1`, so the frontend can offer to persist the fix.
  * Lazy-imports narrator-ws to avoid a circular dependency.
@@ -190,8 +190,8 @@ async function broadcastBaseUrlFixSuggested(info: {
 	if (now - last < BASEURL_FIX_BROADCAST_DEBOUNCE_MS) return;
 	lastBaseUrlFixBroadcast.set(info.currentBaseUrl, now);
 	try {
-		const { broadcastToAll } = await import("../../websocket/narrator-ws");
-		broadcastToAll({ type: "provider_baseurl_fix_suggested", ...info });
+		const { broadcastToAdmins } = await import("../../websocket/narrator-ws");
+		broadcastToAdmins({ type: "provider_baseurl_fix_suggested", ...info });
 	} catch {
 		// WS module not loaded yet — ignore
 	}
