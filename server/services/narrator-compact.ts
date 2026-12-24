@@ -687,8 +687,7 @@ async function currentPrimaryCompactAnchor(
 	if (active?.alive && active.model) {
 		identity = { model: active.model, provider: active.provider };
 	} else {
-		// Checking an idle session must not pick the next balanced member instead
-		// of the provider that actually owns its cached prefix.
+		// Check against the provider that actually owns the idle session's cached prefix.
 		const anchor = getCachedPrefixAnchor(narratorId);
 		if (!anchor) return null;
 		try {

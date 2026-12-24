@@ -24,7 +24,8 @@
  */
 
 import type { Database } from "bun:sqlite";
-import { toolOutputSql } from "../lib/tool-output-sql";
+import { retainedCanvasToolSql } from "../lib/canvas-question-sql";
+import { toolOutputBytesSql } from "../lib/tool-output-sql";
 
 // ── Category taxonomy ──────────────────────────────────────────────────────
 
@@ -907,24 +908,18 @@ export interface StorageByteSummary {
 
 const EMPTY_BYTE_SUMMARY: StorageByteSummary = { count: 0, approxBytes: 0, oldestAt: null };
 
+export const PAYLOAD_BYTES_SQL = `coalesce(octet_length(tc.input_json),0) + coalesce(${toolOutputBytesSql("tc")},0)`;
+export const PAYLOAD_CANDIDATE_SQL = `tc.created_at <= ? AND tc.is_file_history_checkpoint = 0
+	AND (tc.input_json IS NOT NULL OR ${toolOutputBytesSql("tc")} IS NOT NULL)
+	AND NOT ${retainedCanvasToolSql("tc")}`;
+export const PAYLOAD_SUMMARY_SQL = `SELECT COUNT(*) AS count,
+	COALESCE(SUM(${PAYLOAD_BYTES_SQL}), 0) AS approxBytes, MIN(tc.created_at) AS oldestAt
+	FROM narrator_tool_calls tc WHERE ${PAYLOAD_CANDIDATE_SQL}`;
+
 /** Byte total for tool-call payloads older than the cutoff. Same predicate as the cleanup preview. */
 export function summarizeToolCallPayloads(sqlite: Database, cutoffIso: string): StorageByteSummary {
 	if (!tableExists(sqlite, "narrator_tool_calls")) return { ...EMPTY_BYTE_SUMMARY };
-	const summary = sqlite
-		.prepare(
-			`SELECT
-				COUNT(*) AS count,
-				COALESCE(SUM(
-					length(CAST(coalesce(input_json, '') AS BLOB)) +
-					length(CAST(coalesce(${toolOutputSql()}, '') AS BLOB))
-				), 0) AS approxBytes,
-				MIN(created_at) AS oldestAt
-			 FROM narrator_tool_calls
-			 WHERE created_at <= ?
-				 AND is_file_history_checkpoint = 0
-				 AND (input_json IS NOT NULL OR ${toolOutputSql()} IS NOT NULL)`,
-		)
-		.get(cutoffIso) as {
+	const summary = sqlite.prepare(PAYLOAD_SUMMARY_SQL).get(cutoffIso) as {
 		count: number | string | bigint;
 		approxBytes: number | string | bigint;
 		oldestAt: string | null;

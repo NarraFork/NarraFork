@@ -192,7 +192,8 @@ function SettingsUsagePage() {
 
 	const { data: stats, refetch: refetchStats } = useQuery({
 		queryKey: ["usage-history", "stats", filters],
-		queryFn: () => usageHistoryApi.getStats(filters),
+		queryFn: ({ signal }) => usageHistoryApi.getStats(filters, signal),
+		refetchOnWindowFocus: false,
 		gcTime: USAGE_HISTORY_QUERY_GC_TIME_MS,
 	});
 
@@ -202,13 +203,15 @@ function SettingsUsagePage() {
 		refetch: refetchTimeSeries,
 	} = useQuery({
 		queryKey: ["usage-history", "timeseries", filters, granularity],
-		queryFn: () => usageHistoryApi.getTimeSeries(filters, { granularity }),
+		queryFn: ({ signal }) => usageHistoryApi.getTimeSeries(filters, { granularity, signal }),
+		refetchOnWindowFocus: false,
 		gcTime: USAGE_HISTORY_QUERY_GC_TIME_MS,
 	});
 
 	const { data: providersData } = useQuery({
 		queryKey: ["usage-history", "providers"],
-		queryFn: () => usageHistoryApi.listProviders(),
+		queryFn: ({ signal }) => usageHistoryApi.listProviders(signal),
+		refetchOnWindowFocus: false,
 		gcTime: USAGE_HISTORY_QUERY_GC_TIME_MS,
 	});
 	// Recorded providers are bare prefixes; the filter value must stay the prefix

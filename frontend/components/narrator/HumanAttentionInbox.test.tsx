@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { AsyncQuestion, HumanAttentionDetail } from "@frontend/types/narrator";
 import { MantineProvider } from "@mantine/core";
+import { canvasHref } from "@shared/canvas";
 import type { HumanAttentionItem, HumanAttentionPage } from "@shared/human-attention";
 import { type OutlineItem, serializeMarkdownOutline } from "@shared/outline";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -27,7 +28,10 @@ import narratorEn from "../../locales/en/narrator.json";
 import navEn from "../../locales/en/nav.json";
 import { DashboardSessions, useDashboardSessions } from "../dashboard/DashboardSessions";
 import { NotificationCenterDrawer } from "../notifications/NotificationCenterDrawer";
+import { InlinePermission } from "./permission/InlinePermission";
+import { permissionDraftKey } from "./permission/permission-draft";
 import { askDraftKey } from "./question/AskUserQuestionBanner";
+import { HumanAttentionDecisionCard } from "./question/GlobalQuestionInbox";
 import { SessionQuestionInbox } from "./question/SessionQuestionInbox";
 import { PermEnterHintCtx } from "./tool-call/tool-call-contexts";
 
@@ -160,6 +164,7 @@ beforeEach(() => {
 		}
 	};
 	resetSessionStoreForTest();
+	confirmAuthUser(setToken("test-owner"), "owner");
 	qc = new QueryClient({
 		defaultOptions: { queries: { staleTime: Infinity, retry: false }, mutations: { retry: false } },
 	});
@@ -230,9 +235,10 @@ async function render(node: ReactNode) {
 	await settle();
 }
 function button(label: string, within: ParentNode = document) {
-	const found = [...within.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
-		node.textContent?.includes(label),
-	);
+	const buttons = [...within.querySelectorAll<HTMLButtonElement>("button")];
+	const found =
+		buttons.find((node) => node.textContent === label) ??
+		buttons.find((node) => node.textContent?.includes(label));
 	expect(found).toBeDefined();
 	return found as HTMLButtonElement;
 }
@@ -252,9 +258,24 @@ async function openDrawer(onClose = () => {}) {
 	await import("../notifications/AttentionInbox");
 	await render(<NotificationCenterDrawer opened initialTab="attention" onClose={onClose} />);
 }
-async function openProject(name = navEn.attention.other) {
+async function startProject(projectId = "") {
+	const start = document.querySelector<HTMLButtonElement>(`[data-attention-start="${projectId}"]`);
+	expect(start).not.toBeNull();
+	await act(async () => start?.click());
+	await settle();
+}
+async function openProject(projectId = "") {
 	await openDrawer();
-	await click(name);
+	await startProject(projectId);
+}
+async function openFilters() {
+	const toggle = document.querySelector<HTMLButtonElement>("[data-task-filter-toggle]");
+	expect(toggle).not.toBeNull();
+	await act(async () => toggle?.click());
+	await settle();
+	const filters = document.querySelector<HTMLElement>("[data-task-filters]");
+	expect(filters).not.toBeNull();
+	return filters as HTMLElement;
 }
 function addPermission(
 	row: HumanAttentionItem,
@@ -323,8 +344,83 @@ test("the notification center retains projects and paginates pending and histori
 	expect(historyGroup.textContent).toContain("Handled");
 	await click(narratorEn.humanAttentionLoadMore, historyGroup);
 	expect(page).toHaveBeenCalledWith("history", "next");
-	expect(button(navEn.attention.other).textContent).toContain("Review permission-remains");
+	expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+		"Review permission-remains",
+	);
 	expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+});
+
+test("an unconfirmed or changed login cannot reuse global tasks, history, or an open round", async () => {
+	const task = item("private-task");
+	addPermission(task, { command: "private command" });
+	const history = track(
+		spyOn(api, "getGlobalQuestionPage").mockResolvedValue({
+			items: [
+				{
+					...question(task),
+					status: "answered",
+					context: "Private history",
+					narratorTitle: "Owner",
+				},
+			],
+			nextCursor: null,
+		}),
+	);
+	await openDrawer();
+	await click(narratorEn.asyncQuestionHistoryGroup);
+	expect(document.body.textContent).toContain("Private history");
+	await startProject();
+	expect(document.body.textContent).toContain("private command");
+	const list = spyOn(api, "getHumanAttention").mockRejectedValue(new Error("offline"));
+	history.mockRejectedValue(new Error("offline"));
+	const before = list.mock.calls.length;
+	// A cached profile is not evidence of the new credential, even if /auth/me fails.
+	qc.setQueryData(["auth", "me"], { id: "owner", username: "old account" });
+	let rejectMe!: (error: Error) => void;
+	const me = track(
+		spyOn(api, "me")
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						rejectMe = reject;
+					}),
+			)
+			.mockImplementationOnce(async () => {
+				confirmAuthUser(setToken("new-login"), "other");
+				return { id: "other" };
+			}),
+	);
+	await act(async () => {
+		setToken("new-login");
+	});
+	await settle();
+	expect(
+		document.querySelector("[data-attention-round], [data-attention-id], [data-question-group]"),
+	).toBeNull();
+	expect(list).toHaveBeenCalledTimes(before);
+	expect(document.body.textContent).toContain(navEn.attention.verifyingAccount);
+	await act(async () => rejectMe(new ApiError("private error", 404)));
+	await settle();
+	expect(list).toHaveBeenCalledTimes(before);
+	expect(document.body.textContent).toContain(navEn.attention.accountError);
+	for (const text of [
+		"old account",
+		"private error",
+		"private command",
+		"Private history",
+		task.summary,
+	])
+		expect(document.body.textContent).not.toContain(text);
+	await click(navEn.notificationRetry);
+	expect(me).toHaveBeenCalledTimes(2);
+	expect(document.body.textContent).not.toContain(navEn.attention.accountError);
+	expect(document.body.textContent).toContain(narratorEn.humanAttentionLoadError);
+	expect(document.body.textContent).not.toContain(task.summary);
+	expect(document.body.textContent).not.toContain("private command");
+	expect(button(narratorEn.asyncQuestionHistoryGroup).getAttribute("aria-expanded")).toBe("false");
+	await click(narratorEn.asyncQuestionHistoryGroup);
+	expect(history).toHaveBeenCalledTimes(2);
+	expect(document.body.textContent).not.toContain("Private history");
 });
 
 describe("human attention global listener and pagination", () => {
@@ -353,7 +449,9 @@ describe("human attention global listener and pagination", () => {
 			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
 		);
 		await settle();
-		expect(button(navEn.attention.other).textContent).toContain("Review outside-tabs");
+		expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+			"Review outside-tabs",
+		);
 		expect(list.mock.calls.length).toBe(before + 1);
 		await act(async () =>
 			narratorWSManager.dispatchLocalFrame({
@@ -399,7 +497,6 @@ describe("human attention global listener and pagination", () => {
 		);
 		const detail = spyOn(api, "getHumanAttentionDetail");
 		await openDrawer();
-		await click(navEn.attention.details);
 		expect(list.mock.calls.at(-1)?.[0]?.cursor).toBe("next/opaque");
 		expect(
 			[...document.querySelectorAll<HTMLElement>("[data-attention-jump]")].map(
@@ -407,7 +504,7 @@ describe("human attention global listener and pagination", () => {
 			),
 		).toEqual([child.id, asyncRow.id]);
 		expect(detail).not.toHaveBeenCalled();
-		await click(child.summary, row(child.id));
+		await click(navEn.attention.inspect, row(child.id));
 		expect(detail).toHaveBeenCalledTimes(1);
 		expect(detail.mock.calls[0][0]).toBe(child.id);
 		expect(row(child.id).textContent).toContain("Decision owner: background-child");
@@ -420,7 +517,9 @@ describe("human attention global listener and pagination", () => {
 		expect(document.body.textContent).not.toContain(narratorEn.humanAttentionEmpty);
 		list.mockResolvedValue({ items: [item("retry")], nextCursor: null });
 		await click(narratorEn.humanAttentionRetry);
-		expect(button(navEn.attention.other).textContent).toContain("Review retry");
+		expect(document.querySelector("[data-attention-project]")?.textContent).toContain(
+			"Review retry",
+		);
 	});
 });
 
@@ -449,11 +548,10 @@ describe("child async questions in the notification center", () => {
 		);
 		listPage = { items: [child], nextCursor: null };
 		details.set(child.id, { item: child, question: childQuestion });
-		writeSession("ask-draft", child.requestId, draft);
+		writeSession("ask-draft", askDraftKey(child.requestId), draft);
 		const close = mock(() => {});
 		await openDrawer(close);
-		await click(navEn.attention.details);
-		await click(narratorEn.humanAttentionOpenSession, row(child.id));
+		await click(child.summary, row(child.id));
 		expect(router.navigate).toHaveBeenCalledWith({
 			to: "/narrators/$narratorId",
 			params: { narratorId: "actual-child" },
@@ -467,7 +565,7 @@ describe("child async questions in the notification center", () => {
 		await click(narratorEn.submitAnswer, row(child.id));
 		expect(row(child.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 		expect(row(child.id).textContent).not.toContain("Child answer denied");
-		expect(readSession("ask-draft", child.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(child.toolCallId))).not.toBeNull();
 		listPage = { items: [], nextCursor: null };
 		await click(narratorEn.submitAnswer, row(child.id));
 		expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -523,6 +621,70 @@ describe("questions next to the composer", () => {
 		blocking: false,
 	});
 
+	test("a single open question shows the actual choices without a drawer or extra click", async () => {
+		confirmAuthUser(setToken("session-owner"), "owner");
+		await import("./question/GlobalQuestionInbox");
+		listPage.items.push(ask);
+		details.set(ask.id, {
+			item: ask,
+			question: {
+				...question(ask),
+				context: "Review this choice",
+				questions: [
+					{
+						id: "db",
+						header: "Storage",
+						description: "Which database should we use?",
+						options: [{ header: "SQLite" }, { header: "Postgres" }],
+					},
+				],
+			},
+		});
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).toContain("Which database should we use?");
+		expect(button("SQLite", entry)).toBeDefined();
+		expect(button("Postgres", entry)).toBeDefined();
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
+	});
+	test("a hidden browser tab pauses reads but keeps the open full-screen question", async () => {
+		listPage.items.push(ask);
+		details.set(ask.id, { item: ask, question: question(ask) });
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const open = document.querySelector<HTMLButtonElement>(
+			`[aria-label="${narratorEn.attentionBar.fullScreen}"]`,
+		);
+		if (!open) throw new Error("Missing full-screen control");
+		await act(async () => open.click());
+		await settle();
+		const field = document.querySelector('[role="dialog"] textarea');
+		expect(field).not.toBeNull();
+		const original = Object.getOwnPropertyDescriptor(document, "visibilityState");
+		const turn = async (value: string) => {
+			Object.defineProperty(document, "visibilityState", { configurable: true, value });
+			await act(async () => document.dispatchEvent(new window.Event("visibilitychange")));
+			await settle();
+		};
+		try {
+			await turn("hidden");
+			await turn("visible");
+			expect(document.querySelector('[role="dialog"] textarea')).toBe(field);
+		} finally {
+			if (original) Object.defineProperty(document, "visibilityState", original);
+			else Reflect.deleteProperty(document, "visibilityState");
+		}
+	});
+	test("a list that lacks a source says so and offers a new read, never an empty state", async () => {
+		listPage = { items: [], nextCursor: null, incomplete: true };
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const bar = document.querySelector("[data-session-questions]");
+		expect(bar?.textContent).toContain(narratorEn.humanAttentionIncomplete);
+		listPage = { items: [], nextCursor: null };
+		await click(narratorEn.humanAttentionRetry);
+		expect(document.querySelector("[data-session-questions]")).toBeNull();
+	});
 	test("reads one scoped page, then the selected detail; a confirmed answer invalidates without WS", async () => {
 		confirmAuthUser(setToken("session-owner"), "owner");
 		const extra = { ...ask, id: "question:extra", requestId: "extra", summary: "Second question" };
@@ -531,7 +693,7 @@ describe("questions next to the composer", () => {
 		);
 		listPage = {
 			items: [
-				item("approval", { narratorId: "current" }),
+				item("approval", { narratorId: "different-session" }),
 				{ ...ask, id: "other", narratorId: "other", summary: "Another session" },
 				{ ...ask, id: "reader", canAct: false, summary: "Read only" },
 				ask,
@@ -549,15 +711,24 @@ describe("questions next to the composer", () => {
 		const key = askDraftKey(ask.toolCallId);
 		writeSession("ask-draft", key, draft);
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
-		expect(button(ask.summary).textContent).toContain("(1+)");
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
 		expect(list).toHaveBeenCalledTimes(1);
-		await click(ask.summary);
-		expect(list).toHaveBeenCalledTimes(1);
-		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
-		await click(narratorEn.humanAttentionLoadMore);
+		// Linkedom, unlike Chromium, does not mirror the initial defaultValue to value.
+		const saved = document.querySelector<HTMLTextAreaElement>(
+			"[data-session-question] [data-question-custom]",
+		);
+		expect(saved?.value || saved?.defaultValue).toBe("Keep this answer");
+		const more = document.querySelector<HTMLButtonElement>(
+			`[aria-label="${narratorEn.attentionBar.next}"]`,
+		);
+		if (!more) throw new Error("Missing pagination control");
+		await act(async () => more.click());
+		await settle();
 		expect(list.mock.calls[1]?.[0]).toMatchObject({ narratorId: "current", cursor: "next" });
-		expect(button(ask.summary).textContent).toContain("(2)");
-		expect(document.querySelectorAll("select option")).toHaveLength(2);
+		expect(
+			document.querySelector(`[aria-label="${narratorEn.attentionBar.items}"]`)?.textContent,
+		).toBe("1/2");
+		expect(document.querySelectorAll("[data-session-question]")).toHaveLength(1);
 		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
 		expect(document.body.textContent).not.toContain("Another session");
 		expect(document.body.textContent).not.toContain("Read only");
@@ -567,6 +738,31 @@ describe("questions next to the composer", () => {
 		});
 		expect(readSession("ask-draft", key)).toBeNull();
 		expect(document.querySelector('[role="dialog"], [data-session-questions]')).toBeNull();
+	});
+
+	test("one decision at a time, with no preloading or simplified grants for approvals", async () => {
+		const approval = item("approval", { narratorId: ask.narratorId });
+		listPage.items.push(ask, approval);
+		details.set(ask.id, { item: ask, question: question(ask) });
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).toContain("1/2");
+		expect(entry.textContent).toContain(approval.summary);
+		expect(
+			entry.querySelector("[data-session-question]")?.getAttribute("data-session-question"),
+		).toBe(approval.id);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		const next = entry.querySelector<HTMLButtonElement>(
+			`[aria-label="${narratorEn.attentionBar.next}"]`,
+		);
+		if (!next) throw new Error("Missing navigation");
+		await act(async () => next.click());
+		await settle();
+		expect(entry.textContent).toContain("Notes?");
+		expect(entry.textContent).not.toContain(approval.summary);
+		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
 	});
 
 	test("an unanswered card is selected explicitly, not silently replaced by a push or lost ACL", async () => {
@@ -582,13 +778,17 @@ describe("questions next to the composer", () => {
 		details.set(ask.id, { item: ask, question: question(ask) });
 		details.set(other.id, {
 			item: other,
-			question: { ...question(other), context: "Second context" },
+			question: {
+				...question(other),
+				questions: [{ id: "two", header: "Second context", options: [] }],
+			},
 		});
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
-		await click(ask.summary);
-		const select = document.querySelector("select") as HTMLSelectElement;
-		Object.defineProperty(select, "value", { configurable: true, value: other.id });
-		await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+		const next = document.querySelector<HTMLButtonElement>(
+			`[aria-label="${narratorEn.attentionBar.next}"]`,
+		);
+		if (!next) throw new Error("Missing navigation");
+		await act(async () => next.click());
 		await settle();
 		expect(document.body.textContent).toContain("Second context");
 		listPage = { items: [{ ...ask, blocking: true }, other], nextCursor: null };
@@ -607,22 +807,26 @@ describe("questions next to the composer", () => {
 		);
 		await settle();
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		expect(button(ask.summary).textContent).toContain("(1)");
+		expect(
+			document.querySelector("[data-session-question]")?.getAttribute("data-session-question"),
+		).toBe(ask.id);
 		expect(document.body.textContent).not.toContain(other.summary);
 		expect(document.body.textContent).not.toContain("Second context");
 	});
 
 	test("account changes drop the open card, summary cache and previous user's draft", async () => {
+		setToken("unconfirmed");
 		listPage.items.push(ask);
 		details.set(ask.id, { item: ask, question: question(ask) });
 		const list = spyOn(api, "getHumanAttention");
 		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
 		expect(list).not.toHaveBeenCalled();
+		writeSession("ask-draft", askDraftKey(ask.toolCallId, "alice"), draft);
 		await act(async () => confirmAuthUser(setToken("first"), "alice"));
 		await settle();
-		writeSession("ask-draft", askDraftKey(ask.toolCallId), draft);
-		await click(ask.summary);
-		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
+		const field = () =>
+			document.querySelector<HTMLInputElement>("[data-session-question] [data-question-custom]");
+		expect(field()?.value || field()?.defaultValue).toBe("Keep this answer");
 		await act(async () => {
 			setToken("second");
 		});
@@ -631,9 +835,194 @@ describe("questions next to the composer", () => {
 		await settle();
 		expect(list).toHaveBeenCalledTimes(2);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		await click(ask.summary);
-		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(field()?.value).toBe("");
 		expect(readSession("ask-draft", askDraftKey(ask.toolCallId, "alice"))).toBe(draft);
+	});
+});
+
+describe("canvas decisions", () => {
+	const canvas = {
+		canvasId: "design",
+		narratorId: "designer",
+		toolCallId: "design-call",
+		toolUseId: "design-use",
+	};
+	const decision = item("palette", {
+		id: "question:palette",
+		source: "question",
+		kind: "async_question",
+		toolName: "GenUI",
+		narratorId: "owner",
+		messageId: "decision-message",
+		assignmentVersion: 4,
+		summary: "Choose the login palette",
+		blocking: false,
+		canvas,
+	});
+	const unavailable: HumanAttentionItem = {
+		...decision,
+		canvas: undefined,
+		canvasUnavailable: true,
+		summary: "",
+		canAct: false,
+	};
+	const destination = {
+		to: "/narrators/$narratorId",
+		params: { narratorId: decision.narratorId },
+		search: {
+			canvas: canvasHref({ ...canvas, requestId: decision.requestId, assignmentVersion: 4 }),
+			view: "monitor",
+		},
+	};
+
+	test("task title jumps to the source message while the action opens the child resource on the parent", async () => {
+		listPage.items.push(decision);
+		const close = mock(() => {});
+		await openDrawer(close);
+		expect(document.querySelector("[data-attention-start]")).toBeNull();
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		const navigate = spyOn(router, "navigate");
+		for (let i = 0; i < 2; i++) {
+			await click(decision.summary, row(decision.id));
+			expect(navigate).toHaveBeenLastCalledWith({
+				to: "/narrators/$narratorId",
+				params: { narratorId: "owner" },
+				hash: "msg-decision-message",
+				state: { taskJumpId: expect.any(String) },
+			});
+		}
+		expect(navigate.mock.calls[0][0].state).not.toEqual(navigate.mock.calls[1][0].state);
+		expect(
+			button(navEn.attention.handleCanvas, row(decision.id)).getAttribute("aria-label"),
+		).toContain(decision.summary);
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).toHaveBeenCalledWith(destination);
+		expect(close).toHaveBeenCalledTimes(3);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+	});
+
+	test("an unavailable canvas stays in the inbox without exposing or loading its source", async () => {
+		listPage.items.push(decision);
+		await openDrawer();
+		expect(row(decision.id).textContent).toContain(decision.summary);
+		listPage = { items: [unavailable], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		await click(navEn.attention.view, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(
+			document.querySelector("[data-handle-canvas],[data-request-card],iframe,form"),
+		).toBeNull();
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		await click(narratorEn.humanAttentionOpenSession, row(decision.id));
+		expect(router.navigate).toHaveBeenCalledWith({
+			to: "/narrators/$narratorId",
+			params: { narratorId: "owner" },
+			hash: "msg-decision-message",
+			state: { taskJumpId: expect.any(String) },
+		});
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(row(decision.id).textContent).not.toContain(navEn.attention.canvasUnavailableHint);
+		expect(router.navigate).toHaveBeenCalledTimes(1);
+	});
+
+	test("an unavailable detail takes precedence over a stale inline form projection", async () => {
+		listPage.items.push({ ...decision, canvas: undefined });
+		details.set(decision.id, { item: unavailable });
+		await openProject();
+		expect(row(decision.id).textContent).toContain(navEn.attention.canvasUnavailableHint);
+		expect(document.body.innerHTML).not.toContain(decision.summary);
+		expect(document.querySelector("[data-handle-canvas],[data-request-card],iframe")).toBeNull();
+		details.set(decision.id, { item: decision });
+		await click(navEn.notificationRetry, row(decision.id));
+		expect(row(decision.id).textContent).toContain(navEn.attention.handleCanvas);
+		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
+	});
+
+	test("the composer retains only its own unavailable requests and retries without a form", async () => {
+		listPage.items.push(
+			unavailable,
+			{ ...unavailable, id: "question:other", narratorId: "other" },
+			{ ...unavailable, id: "question:readonly", canvasUnavailable: undefined },
+		);
+		await render(<SessionQuestionInbox narratorId="owner" mobile />);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelectorAll("[data-session-question]")).toHaveLength(1);
+		expect(entry.textContent).toContain(navEn.attention.canvasUnavailable);
+		expect(entry.querySelector("[aria-haspopup], [data-handle-canvas]")).toBeNull();
+		listPage = { items: [decision], nextCursor: null };
+		await click(navEn.notificationRetry, entry);
+		expect(entry.textContent).toContain(navEn.attention.handleCanvas);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(router.navigate).not.toHaveBeenCalled();
+	});
+
+	test("an incomplete assignment cannot silently open an unbound canvas", async () => {
+		listPage.items.push({ ...decision, assignmentVersion: undefined });
+		const close = mock(() => {});
+		await openDrawer(close);
+		expect(button(navEn.attention.handleCanvas, row(decision.id)).hasAttribute("disabled")).toBe(
+			true,
+		);
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).not.toHaveBeenCalled();
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	test("a project round opens the child resource directly when it reaches a canvas decision", async () => {
+		listPage.items.push(
+			decision,
+			item("later", {
+				blocking: false,
+				createdAt: "2026-01-02T00:00:00.000Z",
+			}),
+		);
+		const close = mock(() => {});
+		await openDrawer(close);
+		await startProject();
+		expect(document.querySelector("[data-attention-round]")).not.toBeNull();
+		await click(navEn.attention.handleCanvas, row(decision.id));
+		expect(router.navigate).toHaveBeenLastCalledWith(destination);
+		expect(close).toHaveBeenCalledTimes(1);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(document.querySelector("[data-request-card],iframe")).toBeNull();
+	});
+
+	test("a single canvas title opens without deciding; an answer elsewhere clears both projections", async () => {
+		confirmAuthUser(setToken("canvas-owner"), "alice");
+		listPage.items.push(decision);
+		const answer = track(spyOn(api, "answerAsyncQuestion"));
+		await render(
+			<>
+				<SessionQuestionInbox narratorId="owner" mobile />
+				<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
+			</>,
+		);
+		const entry = document.querySelector("[data-session-questions]") as HTMLElement;
+		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
+		expect(entry.textContent).toBe(decision.summary + navEn.attention.handleCanvas);
+		expect(entry.querySelector("[aria-expanded]")).toBeNull();
+		expect(entry.querySelector("[data-handle-canvas]")).toBe(button(decision.summary, entry));
+		expect(row(decision.id).textContent).toContain(decision.summary);
+		await click(decision.summary, entry);
+		expect(router.navigate).toHaveBeenCalledTimes(1);
+		expect(router.navigate).toHaveBeenCalledWith(destination);
+		expect(document.querySelectorAll("[data-handle-canvas]")).toHaveLength(2);
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		expect(answer).not.toHaveBeenCalled();
+		listPage = { items: [], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(document.querySelector("[data-session-questions], [data-handle-canvas]")).toBeNull();
+		expect(document.body.textContent).toContain(narratorEn.humanAttentionEmpty);
 	});
 });
 
@@ -644,11 +1033,20 @@ describe("assigned GenUI requests", () => {
 	mock.module("../gen-ui/GenUiRequestCard", () => ({
 		GenUiRequestCard: (props: Props) => {
 			const [sent, setSent] = useState(false);
+			if (props.outcomeOnly)
+				return (
+					<button type="button" onClick={() => props.onDecided?.("answered")}>
+						Verified receipt
+					</button>
+				);
 			if (props.pendingOnly)
 				return sent ? (
 					<>
 						<button type="button" onClick={() => props.onDecided?.("dismissed")}>
 							Late receipt
+						</button>
+						<button type="button" onClick={() => props.onBusyChange?.(false)}>
+							Lost receipt
 						</button>
 						<button
 							type="button"
@@ -693,7 +1091,10 @@ describe("assigned GenUI requests", () => {
 		blocking: false,
 	});
 
-	test("a scoped session opens a form only on demand and hides its text before a late receipt", async () => {
+	beforeEach(async () => {
+		await import("./question/GlobalQuestionInbox");
+	});
+	test("a scoped session shows the current form inline and hides its text before a late receipt", async () => {
 		confirmAuthUser(setToken("test-session"), "owner");
 		const list = spyOn(api, "getHumanAttention");
 		const answer = track(spyOn(api, "answerAsyncQuestion"));
@@ -715,11 +1116,12 @@ describe("assigned GenUI requests", () => {
 			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
 		);
 		await settle();
-		expect(button(form.summary).textContent).toContain("(1)");
+		const entry = container.querySelector("[data-session-questions]") as HTMLElement;
+		expect(entry.querySelector("[data-request-card]")).not.toBeNull();
+		expect(shortcut).not.toHaveBeenCalled();
 		expect(container.querySelector("textarea")).toBe(composer);
 		expect(document.querySelector('[role="dialog"]')).toBeNull();
-		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
-		await click(form.summary);
+		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
 		expect(document.querySelector("[data-request-card]")?.textContent).toContain(
 			"owner-form/form/call-form/original-tool",
 		);
@@ -743,6 +1145,38 @@ describe("assigned GenUI requests", () => {
 		expect(composer?.value).toBe("Unsent chat");
 		expect(answer).not.toHaveBeenCalled();
 	});
+
+	test.each([false, true])(
+		"WS removal preserves the next form after verification=%s",
+		async (lost) => {
+			const rows = ["a", "b", "c"].map((id) => ({
+				...form,
+				id: `question:${id}`,
+				requestId: id,
+				toolCallId: `row-${id}`,
+			}));
+			listPage = { items: rows, nextCursor: null };
+			for (const item of rows) details.set(item.id, { item });
+			await render(<SessionQuestionInbox narratorId={form.narratorId} mobile={false} />);
+			const next = container.querySelector<HTMLButtonElement>(
+				`[aria-label="${narratorEn.attentionBar.next}"]`,
+			);
+			await act(async () => next?.click());
+			await settle();
+			expect(container.textContent).toContain("row-b");
+			await click("Start delivery");
+			listPage = { items: [rows[0], rows[2]], nextCursor: null };
+			details.delete(rows[1].id);
+			await act(async () =>
+				narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+			);
+			await settle();
+			if (lost) await click("Lost receipt");
+			await click(lost ? "Verified receipt" : "Late receipt");
+			await settle();
+			expect(container.textContent).toContain("row-c");
+		},
+	);
 
 	test("a project loads a child form only after fresh authorization; GenUI approvals stay approvals", async () => {
 		const approval = item("approval", { toolName: "GenUI" });
@@ -777,8 +1211,8 @@ describe("assigned GenUI requests", () => {
 		details.set(next.id, { item: next, question: question(next) });
 		const answer = track(spyOn(api, "answerAsyncQuestion"));
 		await openDrawer();
-		await click(navEn.attention.questions);
-		await click(navEn.attention.other);
+		await click(navEn.attention.questions, await openFilters());
+		await startProject();
 		await click("Start delivery", row(form.id));
 		expect(button(navEn.attention.later).hasAttribute("disabled")).toBe(true);
 		await click("No receipt", row(form.id));
@@ -856,7 +1290,7 @@ test("notification project runs a stable filtered round, replays receipts and re
 	for (const request of [a, b, c, outside, plan]) addPermission(request);
 	writeSession(
 		"permission-draft",
-		c.requestId,
+		permissionDraftKey(c),
 		JSON.stringify({ feedback: "Still reviewing", editedPlan: null }),
 	);
 	const approve = track(
@@ -866,13 +1300,20 @@ test("notification project runs a stable filtered round, replays receipts and re
 		}),
 	);
 	await openDrawer();
-	await click(navEn.attention.permission);
+	expect(document.querySelector("[data-task-filters]")).toBeNull();
+	const filters = await openFilters();
+	const select = filters.querySelector("select") as HTMLSelectElement;
+	Object.defineProperty(select, "value", { configurable: true, value: "shop" });
+	await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+	await settle();
+	expect(document.querySelector('[data-attention-project="customer"]')).toBeNull();
+	await click(navEn.attention.permission, filters);
 	const group = document.querySelector('[data-attention-project="shop"]') as HTMLElement;
-	await click(navEn.attention.details, group);
+	expect(group.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
 	expect(group.querySelectorAll("[data-attention-jump]")).toHaveLength(3);
 	expect(group.textContent?.split(a.summary)).toHaveLength(2);
 	expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
-	await click(b.summary, group);
+	await click(navEn.attention.inspect, row(b.id));
 	expect(row(b.id).textContent).toContain("git diff --stat");
 	expect(document.querySelectorAll("fieldset")).toHaveLength(1);
 	await click(commonEn.allow, row(b.id));
@@ -885,7 +1326,9 @@ test("notification project runs a stable filtered round, replays receipts and re
 	await click(navEn.attention.later);
 	expect(row(a.id).textContent).toContain(a.summary);
 	await click(navEn.attention.back);
-	expect(button(navEn.attention.permission).getAttribute("aria-pressed")).toBe("true");
+	expect(button(navEn.attention.permission, await openFilters()).getAttribute("aria-pressed")).toBe(
+		"true",
+	);
 	expect(document.querySelectorAll("[data-attention-jump]")).toHaveLength(2);
 	await click(navEn.attention.resume);
 	await click(commonEn.allow, row(a.id));
@@ -905,7 +1348,7 @@ test("pending authority removes revoked content, ignores arrivals and does not c
 	addPermission(b);
 	addPermission(c);
 	const approve = track(spyOn(api, "approvePermission").mockResolvedValue({ ok: false }));
-	await openProject(project.projectName);
+	await openProject(project.projectId);
 	await click(commonEn.allow, row(a.id));
 	expect(row(a.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
 	listPage = { items: [item("arrival", project), c], nextCursor: null };
@@ -933,7 +1376,7 @@ test("a delayed success uses the latest project membership and skips a withdrawn
 		resolve = done;
 	});
 	track(spyOn(api, "approvePermission").mockImplementation(() => pending));
-	await openProject("Base");
+	await openProject("base");
 	await click(commonEn.allow, row(a.id));
 	expect(button(navEn.attention.later).hasAttribute("disabled")).toBe(true);
 	listPage = {
@@ -954,7 +1397,7 @@ test("single-card actions distinguish reviewing later from releasing a blocking 
 	addPermission(ask, { questions: question(ask).questions, context: "Release date" });
 	const permission = details.get(ask.id)?.permission;
 	if (permission) permission.reflectionDeadline = Date.now() + 60_000;
-	writeSession("ask-draft", ask.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(ask.toolCallId), draft);
 	const defer = track(spyOn(api, "deferPermissionQuestion").mockResolvedValue({ ok: true }));
 	await openProject();
 	expect(row(ask.id).textContent).toContain("Auto-answer in");
@@ -974,7 +1417,7 @@ test("single-card actions distinguish reviewing later from releasing a blocking 
 	).toEqual([narratorEn.humanAttentionDefer, narratorEn.humanAttentionReflect, commonEn.deny]);
 	await click(narratorEn.humanAttentionDefer);
 	expect(defer).toHaveBeenCalledWith(ask.requestId);
-	expect(readSession("ask-draft", ask.toolCallId)).toBe(draft);
+	expect(readSession("ask-draft", askDraftKey(ask.toolCallId))).toBe(draft);
 	expect(document.body.textContent).toContain("Handled: 1 · For later: 0");
 });
 
@@ -988,7 +1431,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	const value = question(child);
 	listPage = { items: [child], nextCursor: null };
 	details.set(child.id, { item: child, question: value });
-	writeSession("ask-draft", child.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(child.toolCallId), draft);
 	let shortcutEvents = 0;
 	let rejectAnswer: (error: Error) => void = () => {};
 	const answer = track(
@@ -1006,7 +1449,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 		</div>,
 	);
 	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-	await click(navEn.attention.other);
+	await startProject();
 	const input = row(child.id).querySelector("textarea");
 	expect(input?.value).toBe("Keep this answer");
 	expect(row(child.id).textContent).not.toContain(narratorEn.asyncQuestionContextUnknown);
@@ -1032,6 +1475,14 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 		document.querySelector('[data-testid="notification-mark-all-read"]') as Element,
 	);
 	// Failure arrives while the pending panel is hidden; its mutation and draft owner must survive.
+	track(
+		spyOn(api, "getAsyncQuestionDetail").mockResolvedValue({
+			question: value,
+			canAct: true,
+			supplements: [],
+			nextCursor: null,
+		}),
+	);
 	await act(async () => rejectAnswer(new Error("Retry answer")));
 	await settle();
 	await click(navEn.notificationTabAttention);
@@ -1041,7 +1492,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	expect(row(child.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 	expect(row(child.id).textContent).not.toContain("Retry answer");
 	expect(row(child.id).textContent).not.toContain(narratorEn.humanAttentionRetry);
-	expect(readSession("ask-draft", child.toolCallId)).not.toBeNull();
+	expect(readSession("ask-draft", askDraftKey(child.toolCallId))).not.toBeNull();
 	await assertIsolated(button(navEn.notificationTabActivity));
 	// A failed authority read replaces the submission notice. Refresh never resends answers.
 	spyOn(api, "getHumanAttentionDetail").mockRejectedValueOnce(new Error("lost connection"));
@@ -1058,7 +1509,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 	await click(narratorEn.submitAnswer, row(child.id));
 	expect(answer).toHaveBeenCalledTimes(2);
 	expect(answer.mock.calls[1]).toEqual(answer.mock.calls[0]);
-	expect(readSession("ask-draft", child.toolCallId)).toBeNull();
+	expect(readSession("ask-draft", askDraftKey(child.toolCallId))).toBeNull();
 	expect(document.body.textContent).toContain(navEn.attention.end);
 });
 
@@ -1076,7 +1527,7 @@ test("notification question stays editable and submits during a background autho
 	];
 	listPage = { items: [child], nextCursor: null };
 	details.set(child.id, { item: child, question: value });
-	writeSession("ask-draft", child.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(child.toolCallId), draft);
 	await openProject();
 	const input = row(child.id).querySelector("textarea");
 	const fieldset = row(child.id).querySelector("fieldset");
@@ -1131,7 +1582,7 @@ test("notification tab switches retain the expanded plan editor and unsubmitted 
 	addPermission(plan, { plan: "Original plan" });
 	writeSession(
 		"permission-draft",
-		plan.requestId,
+		permissionDraftKey(plan),
 		JSON.stringify({ feedback: "Unsubmitted feedback", editedPlan: "Unsubmitted edited plan" }),
 	);
 	await openProject();
@@ -1143,7 +1594,246 @@ test("notification tab switches retain the expanded plan editor and unsubmitted 
 	expect(row(plan.id)).toBe(expanded);
 	expect(button(narratorEn.planEditDone, row(plan.id))).toBe(editor);
 	expect(row(plan.id).textContent).toContain("Unsubmitted edited plan");
-	expect(readSession("permission-draft", plan.requestId)).toContain("Unsubmitted feedback");
+	expect(readSession("permission-draft", permissionDraftKey(plan))).toContain(
+		"Unsubmitted feedback",
+	);
+});
+
+describe("approval drafts", () => {
+	const card = (row: HumanAttentionItem) => (
+		<HumanAttentionDecisionCard item={row} onBusyChange={() => {}} onDecided={() => {}} />
+	);
+	const feedback = () => {
+		const input = document.querySelector<HTMLTextAreaElement>(
+			"[data-testid=permission-feedback], [data-testid=outline-plan-feedback]",
+		);
+		if (!input) throw new Error("Missing approval feedback");
+		return input;
+	};
+	async function editFeedback(value: string, input = feedback()) {
+		// React's linkedom value watcher uses the legacy input path.
+		Object.assign(input, { attachEvent() {}, detachEvent() {} });
+		const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+		await act(async () => {
+			input.dispatchEvent(new Event("focusin", { bubbles: true }));
+			set?.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+			input.dispatchEvent(new Event("keyup", { bubbles: true }));
+		});
+	}
+
+	test("a remounted permission is scoped to the confirmed login, ledger row and workspace", async () => {
+		const gate = item("shared", { toolCallId: "shared" });
+		addPermission(gate);
+		const permission = details.get(gate.id)?.permission;
+		if (!permission) throw new Error("Missing permission");
+		writeSession("permission-draft", gate.requestId, JSON.stringify({ feedback: "Anonymous" }));
+		await render(<InlinePermission permission={permission} />);
+		expect(feedback().value).toBe("");
+		await editFeedback("Private review");
+		const key = permissionDraftKey(gate);
+		expect(readSession("permission-draft", key)).toContain("Private review");
+		await render(card(gate));
+		expect(feedback().value).toBe("Private review");
+		for (const patch of [{ narratorId: "different" }, { toolCallId: "other" }])
+			expect(permissionDraftKey({ ...gate, ...patch })).not.toBe(key);
+		await render(null);
+		confirmAuthUser(setToken("other-token"), "other");
+		await render(card(gate));
+		expect(feedback().value).toBe("");
+		await editFeedback("Other review");
+		await act(async () => confirmAuthUser(setToken("renewed"), "other"));
+		await settle();
+		expect(feedback().value).toBe("");
+		await editFeedback("Renewed review");
+		const transition = ["workspaceContextTransition", gate.narratorId];
+		await act(async () => {
+			qc.setQueryData(transition, true);
+		});
+		await settle();
+		expect(feedback().value).toBe("");
+		await editFeedback("While switching");
+		expect(readSession("permission-draft", permissionDraftKey(gate))).toContain("Renewed review");
+		await act(async () => {
+			qc.setQueryData(transition, false);
+			qc.setQueryData(["workspaceContext", gate.narratorId], {
+				deviceId: "local",
+				contextKey: "new",
+				revision: 2,
+			});
+		});
+		await settle();
+		expect(feedback().value).toBe("");
+		expect(readSession("permission-draft", key)).toContain("Private review");
+	});
+
+	test("one live plan across transcript, panel and inbox; only an acknowledged revision clears it", async () => {
+		const plan = item("shared-plan", {
+			toolName: "ExitPlanMode",
+			kind: "plan_approval",
+			toolCallId: "shared-plan",
+		});
+		addPermission(plan, { plan: "Original" });
+		const permission = details.get(plan.id)?.permission;
+		if (!permission) throw new Error("Missing plan");
+		permission.planReflectionAvailable = true;
+		const pending = Promise.withResolvers<{ ok: boolean }>();
+		const approve = track(spyOn(api, "approvePermission").mockResolvedValue({ ok: false }));
+		const decide = mock(async () => pending.promise);
+		await render(
+			<>
+				<section id="original">
+					<InlinePermission permission={permission} onDecision={decide} />
+				</section>
+				<section id="panel">
+					<HumanAttentionDecisionCard
+						item={plan}
+						inSession
+						onBusyChange={() => {}}
+						onDecided={() => {}}
+					/>
+				</section>
+				<section id="inbox">{card(plan)}</section>
+			</>,
+		);
+		const original = document.getElementById("original")!;
+		const panel = document.getElementById("panel")!;
+		const inbox = document.getElementById("inbox")!;
+		const field = (el: Element) =>
+			el.querySelector<HTMLTextAreaElement>("[data-testid=permission-feedback]")!;
+		await editFeedback("Check the rollout", field(original));
+		expect(field(panel).value).toBe("Check the rollout");
+		expect(field(inbox).value).toBe("Check the rollout");
+		await click(narratorEn.planEdit, panel);
+		await editFeedback("Revised", panel.querySelector<HTMLTextAreaElement>("textarea")!);
+		expect(original.querySelector("textarea")?.value).toBe("Revised");
+		expect(inbox.textContent).toContain("Revised");
+		expect(inbox.textContent).not.toContain(narratorEn.planReflect);
+		await click(narratorEn.acceptAndResetContext, inbox);
+		await click(narratorEn.planExecuteWithoutRevision);
+		expect(approve).toHaveBeenCalledWith(plan.requestId, {
+			feedbackText: "Check the rollout",
+			compactAfter: true,
+			updatedPlan: "Revised",
+		});
+		expect(readSession("permission-draft", permissionDraftKey(plan))).toContain("Revised");
+		await click(narratorEn.planEditDone, original);
+		await click(narratorEn.planExecute, original);
+		await click(narratorEn.planExecuteWithoutRevision);
+		expect(decide).toHaveBeenCalledWith(
+			plan.requestId,
+			"allow",
+			"Check the rollout",
+			undefined,
+			"Revised",
+		);
+		expect(field(original).hasAttribute("disabled")).toBe(true);
+		expect(panel.querySelector("textarea")?.hasAttribute("disabled")).toBe(true);
+		expect(readSession("permission-draft", permissionDraftKey(plan))).toContain("Revised");
+		await act(async () => pending.resolve({ ok: true }));
+		await settle();
+		expect(readSession("permission-draft", permissionDraftKey(plan))).toBeNull();
+		expect(field(inbox).value).toBe("");
+	});
+
+	test("starting a plan reflection does not consume feedback as a verdict", async () => {
+		const plan = item("reflect", { toolName: "ExitPlanMode", kind: "plan_approval" });
+		addPermission(plan, { plan: "Original" });
+		const permission = details.get(plan.id)?.permission;
+		if (!permission) throw new Error("Missing permission");
+		permission.planReflectionAvailable = true;
+		const reflect = track(spyOn(api, "reflectPlan").mockResolvedValue({ ok: true, started: true }));
+		await render(card(plan));
+		await editFeedback("Needs review");
+		await click(narratorEn.planReflect);
+		expect(reflect).toHaveBeenCalledWith(plan.requestId);
+		expect(readSession("permission-draft", permissionDraftKey(plan))).toContain("Needs review");
+	});
+
+	test("pending approval preserves feedback, and late success cannot erase a newer edit", async () => {
+		const gate = item("late", { toolCallId: "late" });
+		addPermission(gate);
+		const pending = Promise.withResolvers<{ ok: boolean }>();
+		const approve = track(spyOn(api, "approvePermission").mockReturnValue(pending.promise));
+		await render(card(gate));
+		await editFeedback("Initial feedback");
+		await click(commonEn.allow);
+		const key = permissionDraftKey(gate);
+		expect(approve.mock.calls[0]?.[1]?.feedbackText).toBe("Initial feedback");
+		expect(readSession("permission-draft", key)).toContain("Initial feedback");
+		const permission = details.get(gate.id)?.permission;
+		if (!permission) throw new Error("Missing permission");
+		await render(<InlinePermission permission={permission} />);
+		await editFeedback("Newer feedback");
+		await act(async () => pending.resolve({ ok: true }));
+		await settle();
+		expect(readSession("permission-draft", key)).toContain("Newer feedback");
+	});
+
+	test("outline feedback never reuses unowned or previous-login text; only success clears it", async () => {
+		const plan = item("outline-feedback", {
+			toolName: "ExitPlanMode",
+			kind: "plan_approval",
+			toolCallId: "outline-feedback",
+		});
+		addPermission(plan, {
+			mode: "outline",
+			_planRoot: {
+				blockId: "b",
+				spaceId: "s",
+				pageId: "p",
+				address: "s/b",
+				title: "Plan",
+				round: 1,
+			},
+			_planSeq: 3,
+			_planBaseSeq: 0,
+			_planDiff: { counts: { added: 1, removed: 0, text: 0, task: 0, moved: 0 } },
+		});
+		writeSession("permission-draft", `attention:${plan.id}`, "Anonymous");
+		const decide = track(
+			spyOn(api, "decideOutlinePlan")
+				.mockRejectedValueOnce(new Error("offline"))
+				.mockResolvedValueOnce({ ok: true, commit: null }),
+		);
+		await render(card(plan));
+		expect(feedback().value).toBe("");
+		await editFeedback("Private outline feedback");
+		await render(null);
+		await render(card(plan));
+		expect(feedback().value).toBe("Private outline feedback");
+		await act(async () => confirmAuthUser(setToken("other-token"), "other"));
+		await settle();
+		expect(feedback().value).toBe("");
+		const permission = details.get(plan.id)?.permission;
+		if (!permission) throw new Error("Missing outline plan");
+		await render(
+			<>
+				{card(plan)}
+				<section id="original">
+					<InlinePermission permission={permission} />
+				</section>
+			</>,
+		);
+		await editFeedback("Revise the plan");
+		const original = document.getElementById("original")!;
+		expect(original.querySelector("textarea")?.value).toBe("Revise the plan");
+		const key = permissionDraftKey(plan);
+		await act(async () => {
+			button(narratorEn.outlinePlan.return).click();
+			button(narratorEn.outlinePlan.draft, original).click();
+		});
+		await settle();
+		expect(decide).toHaveBeenCalledTimes(1);
+		expect(decide.mock.calls[0]?.[1]).toMatchObject({
+			seenSeq: 3,
+			action: "return",
+			feedback: "Revise the plan",
+		});
+		expect(readSession("permission-draft", key)).toContain("Revise the plan");
+		await click(narratorEn.outlinePlan.return);
+		expect(readSession("permission-draft", key)).toBeNull();
+	});
 });
 
 describe("human attention decisions", () => {
@@ -1152,7 +1842,7 @@ describe("human attention decisions", () => {
 		addPermission(plan, { plan: "Original full plan\nReview every step" });
 		writeSession(
 			"permission-draft",
-			plan.requestId,
+			permissionDraftKey(plan),
 			JSON.stringify({ feedback: "Check rollout", editedPlan: "Edited full plan\nWith tests" }),
 		);
 		const approve = track(
@@ -1170,7 +1860,14 @@ describe("human attention decisions", () => {
 			updatedPlan: "Edited full plan\nWith tests",
 		});
 		expect(row(plan.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
-		expect(readSession("permission-draft", "plan")).not.toBeNull();
+		const key = permissionDraftKey(plan);
+		expect(readSession("permission-draft", key)).toContain("Edited full plan");
+		approve.mockResolvedValueOnce({ ok: true });
+		await click(narratorEn.planExecute, row(plan.id));
+		expect(approve).toHaveBeenCalledTimes(1);
+		await click(narratorEn.planExecuteWithoutRevision);
+		expect(approve).toHaveBeenCalledTimes(2);
+		expect(readSession("permission-draft", key)).toBeNull();
 		for (const key of [
 			["human-attention"],
 			["permissions", plan.narratorId],
@@ -1425,7 +2122,7 @@ describe("human attention decisions", () => {
 		}
 		writeSession(
 			"permission-draft",
-			two.requestId,
+			permissionDraftKey(two),
 			JSON.stringify({ feedback: "Do not delete", editedPlan: null }),
 		);
 		let finish: (value: unknown) => void = () => {};
@@ -1466,7 +2163,7 @@ describe("human attention decisions", () => {
 		await click(commonEn.deny, row(two.id));
 		expect(deny).toHaveBeenCalledWith("two", { feedbackText: "Do not delete" });
 		expect(row(two.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
-		expect(readSession("permission-draft", two.requestId)).toContain("Do not delete");
+		expect(readSession("permission-draft", permissionDraftKey(two))).toContain("Do not delete");
 	});
 
 	test("Write/Edit show full old/new input and task mutations; session link opens actual owner and never registers the inline Enter handler", async () => {
@@ -1507,7 +2204,7 @@ describe("human attention decisions", () => {
 				<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
 			</PermEnterHintCtx.Provider>,
 		);
-		await click(navEn.attention.other);
+		await startProject();
 		expect(row(edit.id).textContent).toContain("old task");
 		expect(row(edit.id).textContent).toContain("new task");
 		expect(row(edit.id).textContent).toContain("Missing completion evidence");
@@ -1535,8 +2232,7 @@ describe("human attention decisions", () => {
 		details.set(oversized.id, { item: oversized, tooLarge: true });
 		const approve = track(spyOn(api, "approvePermission"));
 		await openDrawer();
-		await click(navEn.attention.details);
-		await click(readonly.summary, row(readonly.id));
+		await click(navEn.attention.view, row(readonly.id));
 		expect(row(readonly.id).querySelector("textarea, fieldset button")).toBeNull();
 		expect(row(readonly.id).textContent).toContain(narratorEn.humanAttentionReadOnlyNotice);
 		await click(navEn.attention.later);
@@ -1574,8 +2270,8 @@ describe("human attention decisions", () => {
 		};
 		listPage.items.push(asyncRow);
 		details.set(asyncRow.id, { item: asyncRow, question: asyncQuestion });
-		writeSession("ask-draft", blocking.toolCallId, draft);
-		writeSession("ask-draft", asyncRow.requestId, draft);
+		writeSession("ask-draft", askDraftKey(blocking.toolCallId), draft);
+		writeSession("ask-draft", askDraftKey(asyncRow.requestId), draft);
 		const defer = track(
 			spyOn(api, "deferPermissionQuestion").mockRejectedValue(new Error("retry defer")),
 		);
@@ -1595,16 +2291,24 @@ describe("human attention decisions", () => {
 		await click(narratorEn.humanAttentionDefer);
 		expect(defer).toHaveBeenCalledWith("block");
 		expect(row(blocking.id).textContent).toContain(narratorEn.humanAttentionDecisionError);
-		expect(readSession("ask-draft", blocking.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(blocking.toolCallId))).not.toBeNull();
 		await click(narratorEn.submitAnswer, row(blocking.id));
 		expect(approve).toHaveBeenCalledWith("block", { answers: { "Notes?": "Keep this answer" } });
 		expect(row(asyncRow.id).querySelector("textarea")?.value).toBe("Keep this answer");
+		track(
+			spyOn(api, "getAsyncQuestionDetail").mockResolvedValue({
+				question: asyncQuestion,
+				canAct: true,
+				supplements: [],
+				nextCursor: null,
+			}),
+		);
 		await click(narratorEn.submitAnswer, row(asyncRow.id));
 		expect(answer).toHaveBeenCalledWith(asyncRow.narratorId, "async", {
 			answers: { notes: "Keep this answer" },
 			annotations: asyncQuestion.annotations,
 		});
-		expect(readSession("ask-draft", asyncRow.toolCallId)).not.toBeNull();
+		expect(readSession("ask-draft", askDraftKey(asyncRow.toolCallId))).not.toBeNull();
 		await click(narratorEn.moreActions, row(asyncRow.id));
 		expect(
 			[...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
@@ -1620,7 +2324,7 @@ describe("human attention decisions", () => {
 		const list = spyOn(api, "getHumanAttention");
 		await openDrawer();
 		const before = list.mock.calls.length;
-		await click(navEn.attention.other);
+		await startProject();
 		expect(detail).toHaveBeenCalledTimes(1);
 		expect(list).toHaveBeenCalledTimes(before + 1);
 		expect(row(gone.id).textContent).toContain(narratorEn.humanAttentionGone);
@@ -1670,7 +2374,7 @@ test("a repeated empty ACL page stops automatic paging but keeps manual load mor
 	const next = item("beyond-acl-window");
 	listPage = { items: [next], nextCursor: null };
 	await click(narratorEn.humanAttentionLoadMore);
-	expect(button(navEn.attention.other).textContent).toContain(next.summary);
+	expect(document.querySelector("[data-attention-project]")?.textContent).toContain(next.summary);
 	expect(document.body.textContent).not.toContain(navEn.attention.partial);
 });
 
@@ -1702,7 +2406,7 @@ test("detail failures offer retry, and ACL changes remove decision controls with
 test("a failed reflection from More actions keeps the card and its draft editable", async () => {
 	const blocking = item("reflect", { toolName: "AskUserQuestion", kind: "blocking_question" });
 	addPermission(blocking, { questions: question(blocking).questions });
-	writeSession("ask-draft", blocking.toolCallId, draft);
+	writeSession("ask-draft", askDraftKey(blocking.toolCallId), draft);
 	const reflect = track(
 		spyOn(api, "reflectQuestion").mockRejectedValue(new Error("reflection offline")),
 	);
@@ -1713,7 +2417,7 @@ test("a failed reflection from More actions keeps the card and its draft editabl
 	expect(row(blocking.id).textContent).toContain(narratorEn.humanAttentionSubmitFailed);
 	expect(row(blocking.id).querySelector("textarea")?.value).toBe("Keep this answer");
 	expect(row(blocking.id).querySelector("fieldset")?.hasAttribute("disabled")).toBe(false);
-	expect(readSession("ask-draft", blocking.toolCallId)).not.toBeNull();
+	expect(readSession("ask-draft", askDraftKey(blocking.toolCallId))).not.toBeNull();
 });
 
 test("Dashboard uses summaries only and Open inbox opens notification center pending tab", async () => {
@@ -1740,16 +2444,40 @@ test("Dashboard uses summaries only and Open inbox opens notification center pen
 	expect(permissions).not.toHaveBeenCalled();
 	expect(detail).not.toHaveBeenCalled();
 	await click("Open inbox");
-	expect(document.body.textContent).toContain("Notifications");
-	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-	expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Pending");
-	expect(document.querySelector("[data-attention-start]")?.textContent).toContain(
-		"Review dashboard",
+	expect(document.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe(
+		navEn.notificationCenter,
 	);
-	await click(navEn.attention.details);
+	expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+	expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+		navEn.notificationTabAttention,
+	);
+	expect(document.querySelector("[data-task-session]")?.textContent).toContain("Review dashboard");
 	expect(row("permission:dashboard").querySelector("[data-attention-jump]")).not.toBeNull();
 	expect(detail).not.toHaveBeenCalled();
-	expect(qc.getQueryData(humanAttentionListKey)).toMatchObject({
-		pages: [{ items: [{ id: "permission:dashboard" }] }],
+	expect(
+		qc.getQueriesData({ queryKey: humanAttentionListKey }).map(([, page]) => page),
+	).toMatchObject([{ pages: [{ items: [{ id: "permission:dashboard" }] }] }]);
+});
+
+test("a change during the first empty session page replaces the in-flight read", async () => {
+	const row = item("newly-open", {
+		id: "question:newly-open",
+		source: "question",
+		kind: "async_question",
+		toolName: "AskUserQuestion",
+		blocking: false,
 	});
+	const stale = Promise.withResolvers<typeof listPage>();
+	const list = spyOn(api, "getHumanAttention").mockImplementationOnce(() => stale.promise);
+	await render(<SessionQuestionInbox narratorId={row.narratorId} mobile={false} />);
+	expect(list).toHaveBeenCalledTimes(1);
+	details.set(row.id, { item: row, question: question(row) });
+	listPage = { items: [row], nextCursor: null };
+	await act(async () => narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }));
+	await act(async () => stale.resolve({ items: [], nextCursor: null }));
+	await settle();
+	expect(list).toHaveBeenCalledTimes(2);
+	expect(
+		container.querySelector("[data-session-question]")?.getAttribute("data-session-question"),
+	).toBe(row.id);
 });

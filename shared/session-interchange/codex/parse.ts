@@ -467,7 +467,7 @@ export function parseCodexSession(input: {
 				(typeof callInput?.subagent_type === "string" ? callInput.subagent_type : undefined),
 			title:
 				parsed.agentNickname ??
-				(typeof callInput?.description === "string" ? callInput.description : undefined),
+				(typeof callInput?.title === "string" ? callInput.title : undefined),
 			messages: parsed.messages,
 		});
 	}

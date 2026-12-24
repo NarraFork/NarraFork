@@ -701,6 +701,37 @@ test("failed notice transaction leaves persisted load state unchanged", async ()
 	}
 });
 
+test("only administrators can discover or load ModelRouting", async () => {
+	const id = await fixture();
+	const adminId = generateId();
+	await db.insert(users).values({
+		id: adminId,
+		username: `model-routing-admin-${generateId(6)}`,
+		passwordHash: "test",
+		role: "admin",
+		createdAt: new Date().toISOString(),
+	});
+	const candidates = (userId?: string) =>
+		getToolSearchCandidates(id, userId).then((groups) =>
+			groups.find((g) => g.id === "model_routing"),
+		);
+	expect(await candidates()).toBeUndefined();
+	expect((await candidates(adminId))?.toolNames).toEqual(["ModelRouting"]);
+	const command = {
+		resolved: true as const,
+		loadTool: "ModelRouting",
+		rawCommand: "/load ModelRouting",
+	};
+	expect((await handleLoadToolCommand(id, command, "en")).loaded).toBe(false);
+	const loaded = await toolSearchTool.execute(
+		{ query: "模型来源 自动选路 优先级", limit: 1 },
+		{ ...context(id), userId: adminId },
+	);
+	expect(JSON.parse(loaded.output).results).toEqual([{ group: "model_routing", status: "loaded" }]);
+	await db.update(users).set({ role: "user" }).where(eq(users.id, adminId));
+	expect(await candidates(adminId)).toBeUndefined();
+});
+
 test("manual /load displays the service-side admin denial instead of a success", async () => {
 	const id = await fixture();
 	const command = {
@@ -880,6 +911,22 @@ test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt
 	expect(await buildToolCatalogHint({ narratorId: id, locale: "en" })).toBe(hint);
 	const zh = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
 	expect(zh).toContain("可选工具目录");
+});
+
+test("Canvas discovery loads only the original permitted routine", async () => {
+	const id = await fixture();
+	settings.routines = { ...settings.routines, toolModes: { gen_ui: "auto" } };
+	const hint = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
+	expect(hint).toContain("- Canvas — 创建画布");
+	expect(hint).not.toContain("GenUI");
+	const result = await toolSearchTool.execute({ query: "Canvas", limit: 1 }, context(id));
+	expect(JSON.parse(result.output).results).toEqual([{ group: "canvas", status: "loaded" }]);
+	const [notice] = await notices(id);
+	expect(notice?.contentText).toContain("Canvas");
+	expect(notice?.contentJson).toMatchObject([{ toolName: "gen_ui", toolNames: ["GenUI"] }]);
+	expect(
+		(await db.query.narrators.findFirst({ where: eq(narrators.id, id) }))?.enabledTools,
+	).toEqual(["GenUI"]);
 });
 
 test("remote device tools stay out of discovery and loading without an online remote device", async () => {

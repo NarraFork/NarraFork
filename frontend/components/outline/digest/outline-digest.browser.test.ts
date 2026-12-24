@@ -617,9 +617,6 @@ const ROW = '[data-attention-id="outline:d:digest"]';
 const REPORT = "[data-testid=outline-report]";
 
 async function openDigestCard(page: Page) {
-	const details = '[data-attention-project=""] button[aria-expanded=false]';
-	await until(page, "other sessions", has, details);
-	await call(page, (f, s) => f.click(s as never), details);
 	await until(page, "digest in the project details", has, `${ROW} [data-attention-jump]`);
 	await call(page, (f, s) => f.click(s as never), `${ROW} [data-attention-jump]`);
 	await until(page, "digest card", has, `[data-attention-round] ${ROW}`);

@@ -14,6 +14,11 @@ describe("subagent recent-call rows", () => {
 		expect(subagentRecentCallSummary("Read", { file_path: "src/main.ts" })).toBe("main.ts");
 	});
 
+	test("a nested Agent row names its session, whichever field the call stored it in", () => {
+		expect(subagentRecentCallSummary("Agent", { title: "Run tests" })).toBe("Run tests");
+		expect(subagentRecentCallSummary("Agent", { description: "Run tests" })).toBe("Run tests");
+	});
+
 	test("a projected key that says nothing about this tool yields no label", () => {
 		expect(subagentRecentCallSummary("Grep", { url: "https://example.com" })).toBeNull();
 	});

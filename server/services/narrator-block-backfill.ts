@@ -23,6 +23,8 @@
  *   - `clear` drops the `content_json` projection of every verified block-format envelope
  *     whose rows assemble to it exactly, leaving it rows-only (`body_rows_only`); a compact
  *     marker keeps a stub of its lifecycle (`rowsOnlyColumn`), a retention fence all of it.
+ *     Once complete it runs again only when a projection was left behind since
+ *     (`oweProjectionClear`), never as a per-startup sweep.
  *     Only with `narratorBlocks.compactJson` in effect and convert and verify complete.
  *     Envelopes the sync queue builds from their column drop it there (`syncQueuedEnvelope`);
  *     one past its inline budget is handed back here (`deferProjectionClear`).
@@ -60,10 +62,16 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { hasRowsOnlyBodies } from "../lib/narrator-bodies";
 import { saveSettings, settings } from "../lib/settings";
+import {
+	blockIndexRewritePending,
+	runBlockIndexRewriteSlice,
+	stopBlockIndexRewrite,
+} from "./block-index-rewrite";
 import { noteRowsOnlyEnvelopes, rowsOnlyEnvelopesExist } from "./narrator-block-scans";
 import {
 	DROP_PROJECTION_SQL,
 	onDeferredProjectionClear,
+	oweProjectionClear,
 	reindexEnvelope,
 	resyncFromColumn,
 	rowsOnlyWrites,
@@ -177,6 +185,8 @@ export async function stopBlockBackgroundJobs(options: {
 		...legacyBackgroundJobs.active,
 		...backgroundJobs.active,
 		...(projection.upgrade ? [projection.upgrade] : []),
+		// A rewrite step ends at its next transaction; then its worker exits.
+		stopBlockIndexRewrite(),
 	];
 	options.signal?.throwIfAborted();
 	await new Promise<void>((resolve, reject) => {
@@ -454,6 +464,8 @@ async function convertSlice(reader: SliceReader): Promise<void> {
 	const outcomes = database.sqlite.transaction(() => {
 		const applied = slice.envelopes.map(applyEnvelope);
 		advance("convert", slice.lastRowid, slice.envelopes.length, slice.done);
+		// They keep the projection they were converted from.
+		if (slice.envelopes.length) oweProjectionClear(job.cursor);
 		return applied;
 	})();
 	adapt("convert", performance.now() - started, slice.envelopes.length);
@@ -625,7 +637,8 @@ function writeReindexed(
 }
 
 /**
- * Run one slice of whichever job has work: convert first, then verify, then reindex.
+ * Run one slice of whichever job has work: convert first, then verify, then reindex, then the
+ * block index rewrite (`block-index-rewrite.ts`).
  * Returns whether a slice ran (false when all are complete or paused).
  */
 export async function runBlockJobSlice(reader: SliceReader = workerReader): Promise<boolean> {
@@ -644,9 +657,15 @@ export async function runBlockJobSlice(reader: SliceReader = workerReader): Prom
 		return true;
 	}
 	const reindex = jobState("reindex");
-	if (reindex.complete || reindex.paused) return false;
-	await reindexSlice(reader);
-	return true;
+	if (reindex.paused) return false;
+	if (!reindex.complete) {
+		await reindexSlice(reader);
+		return true;
+	}
+	// Then existing entries follow the current index text rules, once per version, on the
+	// rewrite worker's own connection (`block-index-rewrite.ts`): never on this thread.
+	if (blockIndexRewritePending()) return await runBlockIndexRewriteSlice();
+	return false;
 }
 
 /**
@@ -711,9 +730,9 @@ export function startBlockBackfill(
 	if (backgroundJobs.stopping || !hasSchema()) return;
 	if (state.running) return;
 	resumeSingleCopyUpgrade();
-	// Resume an interrupted pass without resetting its durable cursor. A completed pass
-	// gets one fresh sweep per startup, including projections restored during a rollback.
-	const restartClear = jobState("clear").complete;
+	// Resume an interrupted pass without resetting its durable cursor. A completed pass stays
+	// completed: whatever leaves a projection behind reopens the job itself
+	// (`oweProjectionClear`), so a startup never walks the message table looking for one.
 	rearmBlockConvert();
 	const resumedProjection = activeProjection();
 	// Keep an automatic clear queued while prerequisites run, rather than launching it
@@ -736,7 +755,7 @@ export function startBlockBackfill(
 							return current.complete && !current.paused;
 						}) &&
 						!jobState("clear").paused &&
-						(restartClear || !jobState("clear").complete)
+						!jobState("clear").complete
 					) {
 						// No scan here: only persist job intent and schedule bounded worker slices.
 						beginProjectionJob("clear", readProjection);
@@ -1016,6 +1035,7 @@ async function restoreSlice(read: ProjectionReader): Promise<void> {
 					envelope.stateRevision,
 				).changes;
 		projection.pass.restored += count;
+		if (count) oweProjectionClear();
 		if (!slice.done) {
 			advance("restore", slice.lastRowid, count, false);
 			return "more";

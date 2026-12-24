@@ -221,9 +221,7 @@ describe("model wait runtime wiring", () => {
 		expect(source).not.toContain("profile.kind");
 		expect(source).toContain("const turnModelRef = active._modelRef;");
 		expect(source).toContain("subscribe: subscribeSettingsChanges");
-		expect(source).toContain(
-			"resolveEffectiveModel(turnModelRef, active.provider) !== turnEffectiveModel",
-		);
+		expect(source).toContain("resolveEffectiveModel(turnModelRef, config.model) !== config.model");
 		expect(source).toContain("isCurrent: () => active.alive && owner.isCurrent()");
 	});
 	test("explicit model update notifies the wait only after replacing runtime model", () => {

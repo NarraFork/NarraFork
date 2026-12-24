@@ -18,30 +18,34 @@ import {
 import { notifications } from "@mantine/notifications";
 import type { TimeOfUsePriceGroup } from "@shared/model-catalog/card";
 import {
-	isEmptyOverride,
 	MODALITIES,
 	type ModelOverride,
-	normalizeOverride,
 	type OverrideField,
-	OverrideValidationError,
 	PRICE_FIELDS,
 	TOOL_LOADING_MODES,
 } from "@shared/model-catalog/override";
 import type { FieldOrigin, ModelDescription } from "@shared/model-catalog/schema/api";
 import { IconArrowLeft } from "@tabler/icons-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
-import { useModelDescription, useSetModelOverride } from "../../hooks/useModelCatalog";
+import {
+	invalidateModelCatalog,
+	useModelDescription,
+	useSetModelOverride,
+} from "../../hooks/useModelCatalog";
 import { ApiError } from "../../lib/api/client";
 import { formatLocaleNumber } from "../../lib/intl-format";
 import { Z } from "../../lib/z-index";
 import {
 	asDraft,
-	asOverride,
+	changeFor,
 	inheritedFields,
+	type ModelEditField,
 	ModelOverrideBasics,
 	type OverrideDraft,
+	useOverrideErrorMessage,
 	withAvailableDefault,
 } from "./ModelOverrideBasics";
 
@@ -266,23 +270,11 @@ function AdvancedFields({
 	);
 }
 
-/** Normalize before comparing so empty prices and equivalent decimal spellings are not writes. */
-function changeFor(draft: OverrideDraft | undefined, saved: ModelOverride = {}) {
-	if (!draft) return {};
-	try {
-		const fields = normalizeOverride(asOverride(draft));
-		if (JSON.stringify(fields) === JSON.stringify(normalizeOverride(saved))) return {};
-		return { fields: isEmptyOverride(fields) ? null : fields };
-	} catch (error) {
-		if (!(error instanceof OverrideValidationError)) throw error;
-		return { error };
-	}
-}
-
 interface ModelOverrideEditorProps {
 	/** Full model value, `provider:model`. */
 	model: string | undefined;
 	displayName?: string;
+	initialEditField?: ModelEditField;
 	opened: boolean;
 	onClose: () => void;
 	onBack?: () => void;
@@ -304,17 +296,21 @@ export function ModelOverrideEditor(props: ModelOverrideEditorProps) {
 function Editor({
 	model,
 	displayName,
+	initialEditField,
 	opened,
 	onClose,
 	onBack,
 	onTest,
 	extraSettings,
 }: ModelOverrideEditorProps & { model: string }) {
-	const { t, i18n } = useTranslation("settings");
-	const { data: user } = useCurrentUser();
-	const readOnly = user?.role !== "admin";
+	const { t } = useTranslation("settings");
+	const user = useCurrentUser();
+	const readOnly = user.isPlaceholderData || user.data?.role !== "admin";
+	const client = useQueryClient();
 	const description = useModelDescription(model, opened, true);
-	const info = description.data;
+	// A background refetch must never give an old draft a newer write token or a new target.
+	const [base, setBase] = useState<ModelDescription>();
+	const info = base ?? description.data;
 	const save = useSetModelOverride();
 	const [selected, setSelected] = useState<Scope>("connection");
 	const [drafts, setDrafts] = useState<Partial<Record<Scope, OverrideDraft>>>({});
@@ -340,6 +336,7 @@ function Editor({
 		if (tiersChanged && scope === "model" && info && drafts.connection) {
 			updated.connection = withAvailableDefault(drafts.connection, inheritedFields(info, next));
 		}
+		setBase(info);
 		setDrafts(updated);
 		setError("");
 	};
@@ -355,17 +352,7 @@ function Editor({
 	const resettable =
 		Object.values(draft).some((value) => value !== undefined) ||
 		(scope === "connection" && (extraSettings?.canReset ?? extraSettings?.dirty));
-	const errorMessage = (cause: unknown) => {
-		const field =
-			cause instanceof OverrideValidationError
-				? cause.field
-				: cause instanceof ApiError && typeof cause.data?.field === "string"
-					? cause.data.field
-					: "";
-		const key = `catalog.invalid.${field.split(".")[0]}`;
-		if (field && i18n.exists(key, { ns: "settings" })) return t(key);
-		return cause instanceof Error ? cause.message : String(cause);
-	};
+	const errorMessage = useOverrideErrorMessage();
 
 	const submit = async (action: "test" | "save") => {
 		if (!info || disabled || invalid) return;
@@ -378,19 +365,34 @@ function Editor({
 		let stage: Scope | "extra" = "model";
 		try {
 			// A local default can depend on new model-wide levels. Save in inheritance order.
+			let expectedRevision = info.overrideRevision;
 			for (const target of ["model", "connection"] as const) {
 				const key = target === "model" ? wideKey : model;
 				const fields = changes[target].fields;
 				if (!key || fields === undefined) continue;
 				stage = target;
-				await save.mutateAsync({ scope: target, key, fields, model });
+				const saved = await save.mutateAsync({
+					scope: target,
+					key,
+					fields,
+					model,
+					expectedRevision,
+				});
+				expectedRevision = saved.overrideRevision;
+				setBase(saved);
 				setDrafts((previous) => ({ ...previous, [target]: undefined }));
 			}
 			stage = "extra";
 			if (extraSettings?.dirty) await extraSettings.save();
 		} catch (cause) {
 			setSelected(stage === "model" ? "model" : "connection");
-			const message = errorMessage(cause);
+			const conflict = stage !== "extra" && cause instanceof ApiError && cause.status === 409;
+			if (conflict) {
+				await invalidateModelCatalog(client);
+				setBase(undefined);
+				setDrafts({});
+			}
+			const message = conflict ? t("modelParameters.changed") : errorMessage(cause);
 			setError(
 				stage === "connection" && wideDirty
 					? t("catalog.editor.partial", { error: message })
@@ -451,6 +453,7 @@ function Editor({
 					)}
 					<ModelOverrideBasics
 						key={scope}
+						initialEditField={scope === "connection" && !readOnly ? initialEditField : undefined}
 						draft={draft}
 						inherited={inherited}
 						legacyModel={

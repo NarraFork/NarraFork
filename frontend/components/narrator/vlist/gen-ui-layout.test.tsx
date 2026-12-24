@@ -67,6 +67,19 @@ function layout(msg: NarratorMsg, overrides: Partial<BuildPretextDocumentLayoutO
 	return { row, card, body: card.detail?.sections[0]?.measuredBody, items };
 }
 
+test("canvas decisions reserve only a compact link, never an inline questionnaire", () => {
+	const { body } = layout(
+		message({
+			...form,
+			input: {
+				action: "request",
+				canvas: "nf-canvas://open?narratorId=n&toolUseId=show&toolCallId=row",
+			},
+		}),
+	);
+	expect(body?.height).toBe(88);
+});
+
 test.each([1, 2, 3, 4, 5] as const)(
 	"L%s: consecutive history requests remain independent and foldable",
 	(lod) => {
@@ -206,7 +219,8 @@ test("the failed header stays marked without exposing usage; expanding recovers 
 			const header = parseHTML(html).document.querySelector("[data-nf-card-header]");
 			expect(header?.getAttribute("aria-expanded")).toBe("false");
 			expect(header?.textContent).toContain("生成失败");
-			expect(header?.textContent?.match(/GenUI/g)).toHaveLength(1);
+			expect(header?.textContent?.match(/Canvas/g)).toHaveLength(1);
+			expect(header?.textContent).not.toContain("GenUI");
 			expect(html).not.toMatch(/internal-use-only|private markup/);
 			const clicked = row.spec.opts?.collapsesByLod
 				? { isLodUserOverride: () => true }
@@ -239,7 +253,7 @@ test("low-LOD failures keep an addressable status row and their diagnostic on dr
 		const closed = trace(false);
 		expect(closed.spec.data).toMatchObject({
 			failureCount: 1,
-			items: [{ title: "GenUI · 生成失败", status: "fail" }],
+			items: [{ toolName: "GenUI", title: "Canvas · 生成失败", status: "fail" }],
 		});
 		expect(JSON.stringify(closed.measured)).not.toContain(usage);
 		const card = (trace(true).measured as MeasuredCollapsibleTrace).rows[0]

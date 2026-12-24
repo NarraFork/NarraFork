@@ -20,6 +20,7 @@
 
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { DEFAULT_PALETTE, resolvePalette } from "../frontend/lib/palette-presets";
 
 const FRONTEND = join(import.meta.dir, "..", "frontend");
 const MAX_FILES = 20_000;
@@ -188,8 +189,8 @@ const CONTRAST_PAIRS: ReadonlyArray<{
 	bg: string;
 	min: number;
 }> = [
-	{ label: "dashboard text", fg: "--nf-dashboard-text", bg: "--nf-dashboard-panel", min: 4.5 },
-	{ label: "dashboard metadata", fg: "--nf-dashboard-meta", bg: "--nf-dashboard-panel", min: 4.5 },
+	{ label: "dashboard text", fg: "default:ink-100", bg: "default:ink-900", min: 4.5 },
+	{ label: "dashboard metadata", fg: "default:ink-300", bg: "default:ink-900", min: 4.5 },
 	{ label: "dark body text", fg: "--nf-ink-100", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark muted text", fg: "--nf-ink-300", bg: "--nf-ink-900", min: 4.5 },
 	{ label: "dark control border", fg: "--nf-ink-600", bg: "--nf-ink-900", min: 3 },
@@ -251,6 +252,10 @@ async function checkContrast(): Promise<Issue[]> {
 	const palette = new Map<string, string>();
 	for (const match of tokensCss.matchAll(/(--nf-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\s*;/g)) {
 		palette.set(match[1], match[2]);
+	}
+	// The dashboard now shares the provider's default panel and text colours.
+	for (const [name, value] of Object.entries(resolvePalette(DEFAULT_PALETTE).ink)) {
+		palette.set(`default:${name}`, value);
 	}
 	for (const pair of CONTRAST_PAIRS) {
 		const fg = palette.get(pair.fg);

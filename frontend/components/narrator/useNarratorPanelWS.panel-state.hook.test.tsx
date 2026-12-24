@@ -1034,6 +1034,68 @@ describe("event-driven panel control plane", () => {
 });
 
 describe("mounted panel and real WS hook reconciliation", () => {
+	test("online approval keeps edits and the exact gate until the protected HTTP receipt", async () => {
+		const plan = { id: "plan", toolName: "ExitPlanMode", inputJson: { plan: "Draft" } };
+		const removal = { id: "removal", toolName: "RemoveWorktree", inputJson: { path: "worktree" } };
+		panelSpy.mockResolvedValue(page([plan, removal]));
+		const receipt = deferred<{ ok: boolean }>();
+		const approve = spyOn(api, "approvePermission")
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ ok: false })
+			.mockReturnValueOnce(receipt.promise);
+		const deny = spyOn(api, "denyPermission").mockResolvedValue({ ok: true });
+		const show = spyOn(notifications, "show").mockReturnValue("test");
+		for (const spy of [approve, deny, show]) restores.push(() => spy.mockRestore());
+		connected = true;
+		await render();
+		const submit = () =>
+			current.renderPermCb.onPermissionDecision(plan.id, "allow", "Note", true, "Edited");
+		expect(await submit()).toEqual({ ok: false });
+		expect(await submit()).toEqual({ ok: false });
+		expect(show).toHaveBeenCalledTimes(2);
+		const pending = submit();
+		expect(current.pendingPermissions).toEqual([plan, removal]);
+		expect(approve).toHaveBeenCalledTimes(3);
+		expect(approve).toHaveBeenCalledWith(plan.id, {
+			feedbackText: "Note",
+			compactAfter: true,
+			updatedPlan: "Edited",
+		});
+		await act(async () => {
+			receipt.resolve({ ok: true });
+			expect(await pending).toEqual({ ok: true });
+		});
+		expect(current.pendingPermissions).toEqual([removal]);
+		await act(async () => {
+			await current.renderPermCb.onPermissionDecision(removal.id, "deny", "Not this path");
+		});
+		expect(deny).toHaveBeenCalledWith(removal.id, { feedbackText: "Not this path" });
+		expect(current.pendingPermissions).toEqual([]);
+	});
+
+	test("ordinary questions return the HTTP receipt and stay pending until it acknowledges success", async () => {
+		const question = { id: "question", toolName: "AskUserQuestion", inputJson: {} };
+		panelSpy.mockResolvedValue(page([question]));
+		const answers = { Color: "Blue" };
+		const approve = spyOn(api, "approvePermission")
+			.mockRejectedValueOnce(new ApiError("invalid answer", 422))
+			.mockResolvedValueOnce({ ok: false })
+			.mockResolvedValueOnce({ ok: true });
+		restores.push(() => approve.mockRestore());
+		connected = true;
+		await render();
+		const submit = () => current.renderPermCb.onQuestionSubmit(question.id, answers);
+		await expect(submit()).rejects.toMatchObject({ status: 422 });
+		expect(await submit()).toEqual({ ok: false });
+		expect(current.pendingPermissions).toEqual([question]);
+		await act(async () => {
+			expect(await submit()).toEqual({ ok: true });
+		});
+		expect(current.pendingPermissions).toEqual([]);
+		expect(approve).toHaveBeenCalledTimes(3);
+		expect(approve).toHaveBeenCalledWith(question.id, { answers });
+	});
+
 	test("mounting on an already connected socket starts one initial mount-scoped read", async () => {
 		connected = true;
 		panelSpy.mockResolvedValue(page(permissions(1)));

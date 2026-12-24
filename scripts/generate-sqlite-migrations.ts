@@ -17,7 +17,7 @@ import {
 	modelHistoryRendererFingerprint,
 	modelHistoryTriggerOnlyConflict,
 } from "./lib/generated-model-history-triggers";
-import { prependNarratorCounterRetirement } from "./lib/narrator-counter-retirement";
+import { prependMigrationBackfills } from "./lib/migration-backfills";
 import { acquireSqliteGenerationLock } from "./lib/sqlite-generation-lock";
 
 interface Entry {
@@ -330,10 +330,10 @@ async function generateLocked(
 	}
 	const triggerSuffix = generatedModelHistoryTriggerSuffix(before, after, "sqlite");
 	// A contract's first install appends its triggers; a rebuild of a table the installed
-	// contract's triggers live on or name is wrapped in its versioned reinstall. Dropping the
-	// narrators counter columns starts with their narrator_runtime backfill.
+	// contract's triggers live on or name is wrapped in its versioned reinstall. Data fixes
+	// required before a drop or new constraint precede both.
 	const finalized = (options.finalize ?? finalizeResourceMigration)(
-		prependNarratorCounterRetirement(
+		prependMigrationBackfills(
 			appendModelHistoryReinstall(
 				appendGeneratedModelHistoryTriggers(source, triggerSuffix),
 				before,

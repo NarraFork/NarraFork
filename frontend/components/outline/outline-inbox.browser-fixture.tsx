@@ -22,6 +22,7 @@ import { I18nextProvider } from "react-i18next";
 import { humanAttentionQueryKey } from "../../hooks/useHumanAttention";
 import { useOutlineBlock } from "../../hooks/useOutline";
 import { api } from "../../lib/api";
+import { confirmAuthUser, getAuthSnapshot, getToken } from "../../lib/api/client";
 import narratorEn from "../../locales/en/narrator.json";
 import navEn from "../../locales/en/nav.json";
 import outlineEn from "../../locales/en/outline.json";
@@ -123,6 +124,8 @@ function Contents({ inbox, panes }: { inbox: boolean; panes: Pane[] }) {
 
 /** Mount real inbox, outline section and narrator Ask slots using one query client. */
 export function open(options: { inbox?: boolean; panes?: Pane[] } = {}): void {
+	// This fixture's test server uses the user ID itself as the bearer token.
+	confirmAuthUser(getAuthSnapshot().generation, getToken() ?? "");
 	client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	client.setQueryData(["settings"], { outline: { enabled: true } });
 	const queryClient = client;

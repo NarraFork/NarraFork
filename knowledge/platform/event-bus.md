@@ -17,7 +17,7 @@ keywords:
   - auth:changed
   - 事件广播
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # 事件总线
 
@@ -27,6 +27,7 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 - 事件是 `NarraForkEvent` 判别联合（以 `type` 区分，如 `narrator:status_changed`、`narrator:deleted`、`auth:changed`、`chat:message_created`、`project:access_changed`），`eventBus` 是模块单例（`server/lib/event-bus.ts`）。
 - 接口：`emit`、`on(type, handler)`、`off`、`onAny`/`offAny`；底层是 `EventEmitter`，最大监听数 100（`event-bus.ts:NarraForkEventBus`）。
 - `emit` 是同步分发：先该类型的监听者，再 `"*"` 监听者；每个监听者单独 try/catch，同步抛错或异步 Promise 拒绝都只记日志，不影响其他监听者，也不改变 `emit` 的同步语义。
+- 主线程阻塞分析开启时，每次监听者调用经 `runMainThreadEntry` 计时，标签 `<事件类型> → <监听函数名>`，嵌套在发出事件的入口里（[主线程阻塞分析](main-thread-profiler.md)）。
 - `narrator:message_broadcast` 与 `narrator:ws_broadcast` 不写 debug 日志（`SILENT_EVENTS`），其他事件在 `NARRAFORK_LOG_LEVEL=debug` 时每次 emit 都记 debug 日志；非 debug 级别连事件副本都不构造（`DEBUG_EVENT_LOGGING`）。
 - 事件载荷约定为只带标识和标量，不带正文或凭据：文件内注释对 `chat:*`、通知中心、OAuth 失效事件都这样要求（如 `chat:message_created` 只有 id/seq）；订阅方要内容需自行走授权接口读取。此为注释所述约定，未逐个核对所有事件。
 - 典型消费方：`websocket/editor-file-ws.ts`（`onAny`）、`websocket/narrator-ws.ts`（偏好、待人决策等）、`websocket/external-narrator-ws.ts`（OAuth 令牌/授权失效）、`services/teams/*`、`services/git-workspace-watch.ts`、`gateway/gateway.ts`。

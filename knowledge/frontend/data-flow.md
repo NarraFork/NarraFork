@@ -53,7 +53,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 数据获取与实时同步
 
@@ -86,6 +86,7 @@ verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 - `frontend/hooks/useNarratorWS.ts`（约 2200 行）：把管理器事件翻成叙述者面板状态的 hook；`useRecentTabsWS.ts` 同类。
 - `frontend/hooks/use*.ts`：一个领域一个 hook 文件（`useProjects`、`useGit*`、`useKnowledge`、`useOutline`、`usePermissions`…），内部是 `useQuery/useMutation` + 查询键与 invalidate 约定（例如 `useProjects.ts:invalidateProjectDeleteQueries`）。
 
+- 问卷及审批持久草稿的 `decisionLoginScope` 与页面内的 `generation` 分开。认证仍按当前代际核对；本次登录的非凭据随机标识仅用于隔离草稿，不用来鉴权。见[登录与会话令牌](../security/auth/index.md)。
 ## 改它时
 - 加一个 REST 接口：在 `frontend/lib/api/<领域>.ts` 加方法并并入 `api/index.ts` 的 `api`，路径不写 `/api` 前缀；远程访问构建只放行 `remote/` 里 `resolveRemoteRequestRule` 允许的请求，新接口若要在远程可用要同步 `shared/remote-access/request-policy.ts:resolveRemoteRequestRule` 的规则表（`frontend/remote/` 下 `bootstrap`、`recovering-transport`、`selection`、`socket` 等有对应 `.test.ts`）。
 - 加一个叙述者 WS 事件类型：服务端广播之外，前端要在 `useNarratorWS.ts`（或对应监听器）里处理，并考虑订阅粒度——只订 `activity` 的界面（如[首页](dashboard.md)）只收到有限的事件集合；管理器的行为由 `lib/narrator-ws-manager.test.ts` 覆盖。

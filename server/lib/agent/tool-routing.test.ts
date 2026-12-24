@@ -64,6 +64,36 @@ describe("GenUI file execution routing", () => {
 		}
 	});
 
+	test("only reading a handoff is exempt from the write ceiling", () => {
+		const grant = { artifactId: "one", handoffId: "grant" };
+		const read = { action: "artifact", ...grant, path: "App.tsx", offset: 0 };
+		expect(resolveTarget(read)).toMatchObject({
+			operation: "read",
+			path: `${cwd}/.narrafork/gen_ui`,
+		});
+		expect(
+			resolvePermissionDecision({ toolName: "GenUI", input: read, cwd, permMode: "readOnly" }),
+		).toBe("allow");
+		for (const input of [
+			{ action: "show", path, ...grant },
+			{ action: "render", source: "<Text>new</Text>", ...grant },
+			{ action: "artifact", path, writeBack: true, ...grant },
+		]) {
+			expect(resolveTarget(input)).toMatchObject({
+				operation: "write",
+				...("path" in input ? { path } : {}),
+			});
+			for (const ceiling of [
+				{ permMode: "readOnly" },
+				{ permMode: "bypassPermissions", planMode: true, relaxedPlan: true },
+				{ permMode: "bypassPermissions", reviewReadOnlyBash: true },
+			])
+				expect(resolvePermissionDecision({ toolName: "GenUI", input, cwd, ...ceiling })).toBe(
+					"deny",
+				);
+		}
+	});
+
 	test("inspection is an execution/write operation, not an exempt UI read", () => {
 		const input = { action: "inspect", toolUseId: "use", toolCallId: "call" };
 		expect(resolveTarget(input)).toMatchObject({ operation: "write", deviceId: "local" });

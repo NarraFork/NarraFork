@@ -37,9 +37,24 @@ const { db, sqlite, ready } = getRuntimeTestDb();
 await ready;
 const realDbModule = { ...(await import("../db")) };
 mock.module("../db", () => ({ db, sqlite }));
+// Lets a test hold a finished read before it returns, as a slow worker read would.
+const realWorkerRead = { ...(await import("../db/worker-read")) };
+let holdReads: Promise<void> | undefined;
+mock.module("../db/worker-read", () => ({
+	...realWorkerRead,
+	readQuery: async (...args: Parameters<typeof realWorkerRead.readQuery>) => {
+		const rows = await realWorkerRead.readQuery(...args);
+		if (holdReads) await holdReads;
+		return rows;
+	},
+}));
 
-const { broadcastToNarrator, getNarratorConnections, handleNarratorWS } =
-	await import("./narrator-ws");
+const {
+	broadcastToNarrator,
+	dropNarratorSubscriptionsForUnauthorizedUsers,
+	getNarratorConnections,
+	handleNarratorWS,
+} = await import("./narrator-ws");
 
 type SentMessage = Record<string, unknown>;
 type FakeNarratorWS = Parameters<typeof handleNarratorWS.open>[0];
@@ -171,6 +186,7 @@ afterEach(async () => {
 afterAll(async () => {
 	await closeRuntimeTestDb(sqlite);
 	mock.module("../db", () => realDbModule);
+	mock.module("../db/worker-read", () => realWorkerRead);
 });
 
 it("new-room discovery reaches only authorized subscribers of that narrator without joining chat", async () => {
@@ -439,6 +455,37 @@ describe("subscribe authorization", () => {
 		});
 
 		expect(ws.data.subscribedNarrators.has("private-4")).toBe(true);
+	});
+
+	it("a share revoked while the subscribe is being checked is not granted", async () => {
+		seedNarrator("revoked-mid-check", "private");
+		grantRead("revoked-mid-check", VIEWER);
+		const { ws, sent } = openWs({ userId: VIEWER });
+		let release = () => {};
+		holdReads = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			// The readability read has answered "allowed" but has not returned yet.
+			const subscribing = handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "list",
+				narratorIds: ["revoked-mid-check"],
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			// The owner revokes; the eviction finds nothing registered to drop.
+			sqlite.run("DELETE FROM acl_grants WHERE scope_id = 'revoked-mid-check'");
+			await dropNarratorSubscriptionsForUnauthorizedUsers("revoked-mid-check");
+			holdReads = undefined;
+			release();
+			await subscribing;
+		} finally {
+			holdReads = undefined;
+			release();
+		}
+
+		expect(ws.data.subscribedNarrators.has("revoked-mid-check")).toBe(false);
+		expect(sent).toContainEqual({ type: "subscribe_denied", narratorId: "revoked-mid-check" });
 	});
 
 	it("accepts the allowed ids of a mixed batch and denies the rest", async () => {

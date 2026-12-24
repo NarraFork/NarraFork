@@ -89,6 +89,8 @@ export interface ServiceTemplate {
 	/** Whether any credential can serve; specialised pools retain their own policies. */
 	hasAvailableCredentials?: CredentialRouting["hasAvailableCredentials"];
 	routingPreview?: (group: SourceGroupView, now: number) => RoutingPreview | null;
+	/** The agent loop waits for this plan's published reset (`lib/provider-quota-wait.ts`). */
+	waitsForReset?: boolean;
 	/** Complete cached model entries. Explicit refresh stays with the catalog owner. */
 	listModels: (
 		group: SourceGroupView,
@@ -225,6 +227,7 @@ const TEMPLATES: readonly Omit<ServiceTemplate, "listModels" | "dedupeKeys">[] =
 	{
 		id: "kimi-code",
 		kind: "known",
+		waitsForReset: true,
 		preferredPrefix: "kimi",
 		regions: { china: KIMI_CODE("api.kimi.com"), international: KIMI_CODE("api.kimi.ai") },
 		authKinds: ["api_key"],
@@ -237,6 +240,7 @@ const TEMPLATES: readonly Omit<ServiceTemplate, "listModels" | "dedupeKeys">[] =
 	{
 		id: "opencode-go",
 		kind: "known",
+		waitsForReset: true,
 		preferredPrefix: "opencode",
 		endpoints: {
 			"anthropic-messages": "https://opencode.ai/zen/go/v1",

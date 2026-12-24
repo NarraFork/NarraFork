@@ -51,23 +51,23 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: c24faa51cf8707677a888f844d18c6b68d2dd7f0
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 通用组件与主题
 
-UI 基于 Mantine 10，主应用和 GenUI 都使用原生 CSS 变量解析器。自选暗色预设将 `dark-8` 映射为页面、`dark-7` 为面板和输入，浅色用 `surface-*`；壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。`components/common/` 放跨领域的小组件，`styles/` 放全局 CSS。
+UI 基于 Mantine 10，使用原生 CSS 变量、语义表面和自动对比度。默认深色画布/面板取 0.9.20 的 `#242424` / `#2e2e2e`，分别放在 v10 的 `dark-8` / `dark-7`，输入框也用面板色。壁纸从不透明的 `surface-page`、`surface-panel` 派生半透明的 `body`、`default`，避免变量自引用。
 
 ## 关键规则
 - `MarkdownContentListItem` 在普通列表和任务列表两条路径都保留可选的 `data-line`、`data-line-end` 源码锚点，供文件预览按块定位。
 - `CoreProviders.tsx` 依次包裹 `MantineProvider`（`defaultColorScheme="auto"`，主题 `lib/mantine-theme.ts:mantineTheme`，主色 indigo，默认圆角 sm，并带自定义 `slate` 色板）、`DatesProvider`（周一为一周起点）、`ConfirmDialogProvider`、`ImageViewerProvider`、`AppNotifications`、`QueryClientProvider`。用户选的强调色经 `usePaletteChoice` 覆盖 indigo 色阶。
-- 令牌方向固定：调色板十六进制 → `--mantine-*` → 语义令牌 `--nf-*` → 组件（`styles/tokens.css` 文件头）。语义令牌读 `--mantine-*` 而不是直指调色板，这样 OLED、调色板预设、插件主题改写 `--mantine-*` 时能传导到所有界面。
+- 色阶（OKLCH 或十六进制）→ `--mantine-*` → 语义令牌 `--nf-*` → 组件。`lib/mantine-theme.ts` 用 0.9.20 的参考色校准彩色阶 0–5，保留 v10 的填充色与自动前景选择；中性色和 indigo 单独在 `lib/palette-presets.ts:basePalette` 与预览共用。`CoreProviders` 的 `mantineVariables` 只补 `light` 变体，半透明底叠在实际表面上，深色图标取第 3 阶，浅色按亮度调节。虚拟列表的 `CategoryChip` 与普通 `ThemeIcon` 通过同一组变量着色，不要给每行另写一套颜色。
 - CSS 导入顺序在 `main.tsx` 里有意义：Mantine 样式 → `tokens.css` → `oled.css` 等；`tokens.css` 必须在 `oled.css` 之前，否则会盖掉它对 `--mantine-color-body` 的覆盖。
 - `useHistoryAppearance` 让主壳和独立窗在账户作用域、本地覆盖、排版与语言生效后才首次测量历史；不拦截数据预载。公共页或无令牌不等待，失败或冷启动等待 1.5 秒后按当前作用域的快照入场，迟到的初值不重排已经打开的列表。主动修改仍生效，退出读者后恢复完整偏好。
 - OLED：`useAuthenticatedAppearance` 经 `useLocalPref("narrafork_oled")` 读取，在 `<html>` 上设 `data-oled="true"`，`styles/oled.css` 仅在暗色且该属性存在时把暗色阶改成纯黑。取值走 `lib/appearance-preference-store.ts:AppearancePreferenceStore`（`appearanceStore`），不是直接读 `localStorage`：
   - 登录后的值保存在带命名空间和用户 ID 的存储键下（`narrafork_appearance_sync_v1:<命名空间>:<userId>`，命名空间来自 `getAppBase`）。
   - 默认只存本机（`shared/appearance-preferences.ts` 里 `local(false, "narrafork_oled")`，`defaultSync: false`）；该项启用同步后，值随账号偏好的 `appearancePreferences` 读写，并能从服务端拉到别的设备。
   - 旧的裸键 `narrafork_oled` 仍被镜像写入，匿名（未识别用户）与旧数据迁移时读它。
-- 调色板：`lib/palette-apply.ts` 通过注入样式表（不是行内样式）写暗色阶，限定在非 OLED 暗色下，以免行内变量压过 OLED 和插件主题；选择了插件主题（`data-plugin-theme`）时调色板覆盖停用。
+- 调色板：`lib/palette-apply.ts` 通过样式表（不是行内样式）发布用户预设。默认不注入，插件主题启用时中性色和强调色都让位。OLED 只拦截暗色覆盖，不影响浅色。`customSurfaces` 保留所选颜色的亮度变化，在另一明暗模式下压缩范围，移动画布及邻近表面后再按暗色面板、浅色画布校正文字和控件边框。浅色 `--nf-paper-tone` 随画布亮度变化；设置预览使用当前模式。
 - 字面颜色受 CI 检查：`bun run check:tokens`（`scripts/check-style-tokens.ts`）在 `frontend/` 里发现不在允许清单内的十六进制/颜色字面量就失败；允许项（终端配色、Monaco 主题、品牌色选择、PWA manifest 等）逐条写明理由。`var(--x, #fallback)` 形式放行；`fontSize` 数字目前只警告。
 - 错误边界与载入占位：`common/RouteChunkErrorBoundary.tsx`（路由 chunk 加载失败）、`common/LazyOverlayBoundary.tsx`、`common/I18nNamespaceGate.tsx`。
 
@@ -83,7 +83,7 @@ UI 基于 Mantine 10，主应用和 GenUI 都使用原生 CSS 变量解析器。
 - `frontend/lib/palette-presets.ts`、`frontend/hooks/usePaletteChoice.ts`。
 
 ## 改它时
-- 首页暗色中间阶仅用于默认中性色，`tokens.css` 通过 `<head>` 中是否存在 `#nf-palette` 辨认用户调色；启用插件主题、OLED 或壁纸时也让出覆盖。`check:tokens` 对首页正文及元信息与卡片的对比度单独设下限，卡片装饰线不用于控件边界。
+- 首页会话卡片复用 `--mantine-color-default`，不再有独立暗色调色板。`check:tokens` 从默认预览读取首页正文和元信息，检查对面板的对比度。`lib/mantine-theme.browser.test.tsx` 验证真实 Provider 下的明暗色、工具图标、侧栏目录、首页、OLED 与壁纸层叠。
 - 加一个外观偏好：在 `shared/appearance-preferences.ts:APPEARANCE_PREFERENCES` 登记（选 `local` 或 `account`；`account` 项的 `field` 要与用户偏好字段同名，`splitPatch` 按它把写入分流到账号），再在 `AppearanceSection`/`routes/settings/appearance.tsx` 里用 `AppearancePreferenceRow` 包装；读取走 `useLocalPref`/`appearanceStore`，不要直接读 `localStorage`。`lib/appearance-preference-store.test.ts` 覆盖作用域、同步与多标签竞态。
 - 加颜色：写成 `--nf-*`/`--mantine-*` 令牌，不要在 `frontend/` 里写十六进制字面量，否则 `bun run check:tokens` 失败；确属例外要进 `scripts/check-style-tokens.ts` 的允许清单并写理由。
 - 改 CSS 导入顺序（`main.tsx`）前先确认 `tokens.css` 仍在 `oled.css` 之前。`lib/mantine-theme.test.tsx` 断言 Modal 根与 Menu 下拉带 `nf-overlay-layer`。

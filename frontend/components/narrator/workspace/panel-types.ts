@@ -8,8 +8,11 @@
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import type { NarratorToolPanelType } from "../dock/dock-panel-types";
 import type {
+	AttentionPanelParams,
 	FilePanelParams,
+	MessageHighlight,
 	OutlinePanelParams,
+	SubagentPanelParams as SharedSubagentPanelParams,
 	UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import type { TerminalLeafConfig, WebviewLeafConfig } from "../split-tree";
@@ -24,11 +27,12 @@ export type WorkspacePanelType =
 	| "file"
 	| "knowledge"
 	| "ui-preview"
+	| "attention"
 	| "outline"
 	| "plugin";
 
 /** Params carried by a narrator panel. */
-export interface NarratorPanelParams {
+export interface NarratorPanelParams extends MessageHighlight {
 	panelType: "narrator";
 	narratorId: string;
 }
@@ -76,19 +80,8 @@ export interface NarratorToolPanelParams {
 }
 
 /** Multi-instance child session belonging to one root narrator cluster. */
-export interface SubagentPanelParams {
-	panelType: "subagent";
+export interface SubagentPanelParams extends SharedSubagentPanelParams {
 	hostNarratorId: string;
-	subagentNarratorId: string;
-	/**
-	 * One-shot jump request: scroll to and flash this message once mounted. Set when
-	 * the panel was opened from a row pointing at one specific thing the child said.
-	 * Stripped before persistence — see the focus dock's counterpart in
-	 * `../panels/panel-kind` for why a request must not be restored.
-	 */
-	highlightMessageId?: string;
-	/** Distinguishes consecutive jump requests so a repeat click re-fires. */
-	highlightRequestId?: string;
 }
 
 /**
@@ -145,6 +138,7 @@ export type WorkspacePanelParams =
 	| WorkspaceFilePanelParams
 	| WorkspaceKnowledgePanelParams
 	| UiPreviewPanelParams
+	| AttentionPanelParams
 	| WorkspaceOutlinePanelParams
 	| PluginDockPanelParams;
 
@@ -158,6 +152,7 @@ export const PANEL_COMPONENT = {
 	file: "file",
 	knowledge: "knowledge",
 	uiPreview: "ui-preview",
+	attention: "attention",
 	outline: "outline",
 	plugin: "plugin",
 } as const;

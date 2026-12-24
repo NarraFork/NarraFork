@@ -13,6 +13,7 @@ import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
+import { normalizeAutoModelValueForSave } from "../lib/settings";
 import {
 	isSameDeviceDirectory,
 	resolveCreationDevice,
@@ -282,7 +283,7 @@ export const scheduledTaskService = {
 			timezone: input.timezone ?? null,
 			prompt: input.prompt,
 			systemPrompt: input.systemPrompt ?? null,
-			model: input.model ?? null,
+			model: normalizeAutoModelValueForSave(input.model) ?? null,
 			permissionMode: input.permissionMode ?? "bypassPermissions",
 			locale: input.locale ?? DEFAULT_LOCALE,
 			runContext,
@@ -381,7 +382,10 @@ export const scheduledTaskService = {
 			...(input.timezone !== undefined && { timezone: input.timezone }),
 			...(input.prompt !== undefined && { prompt: input.prompt }),
 			...(input.systemPrompt !== undefined && { systemPrompt: input.systemPrompt }),
-			...(input.model !== undefined && { model: input.model }),
+			...(input.model !== undefined &&
+				input.model !== existing.model && {
+					model: normalizeAutoModelValueForSave(input.model),
+				}),
 			...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
 			...(input.locale !== undefined && { locale: input.locale }),
 			...((input.runContext !== undefined || existing.runContext !== runContext) && { runContext }),

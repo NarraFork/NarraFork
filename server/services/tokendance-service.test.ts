@@ -15,7 +15,7 @@ import { quotaStore, STREAM_QUOTA_SOURCE } from "../lib/sourcing/quota-store";
 const fakeSettings = {
 	server: { allowedOrigins: ["https://ui.example"] },
 	tokendance: { apiKey: "", disabled: false, generation: 0 },
-	agent: { hiddenModels: [], modelAggregations: [] },
+	agent: { hiddenModels: [] },
 } as unknown as NarraForkSettings;
 let saves = 0;
 mock.module("../lib/settings", () => ({
@@ -51,10 +51,7 @@ beforeEach(async () => {
 	Date.now = originalNow;
 	await service.deleteTokenDanceConnection();
 	saves = 0;
-	fakeSettings.agent = {
-		hiddenModels: [],
-		modelAggregations: [],
-	} as unknown as NarraForkSettings["agent"];
+	fakeSettings.agent = { hiddenModels: [] } as unknown as NarraForkSettings["agent"];
 });
 afterAll(() => {
 	globalThis.fetch = originalFetch;
@@ -1308,7 +1305,10 @@ describe("TokenDance backend", () => {
 		expect(JSON.stringify(service.getTokenDanceConnection())).not.toContain("secret-never-return");
 		const source = readFileSync(new URL("../routes/settings.ts", import.meta.url), "utf8");
 		expect(source).toContain("tokendance: getTokenDanceConnection()");
-		expect(source).toContain('new Set(["codex", "tokendance", "auto"])');
+		const reserved = source.match(/const RESERVED_PREFIXES = new Set\(\[([^\]]+)\]/)?.[1];
+		for (const prefix of ["codex", "tokendance", "auto", "__agg__", "__unavailable__"]) {
+			expect(reserved).toContain(JSON.stringify(prefix));
+		}
 	});
 	test.each([
 		"not-a-url",
@@ -1545,16 +1545,14 @@ describe("TokenDance backend", () => {
 		fakeSettings.tokendance = { apiKey: "key-private", disabled: false, generation: 600 };
 		fakeSettings.agent.defaultModel = "tokendance:chat";
 		fakeSettings.agent.hiddenModels = ["tokendance:chat", "other:chat"];
-		fakeSettings.agent.modelAggregations = [
-			{ id: "x", name: "X", routingMode: "priority", models: ["tokendance:chat"] },
-		];
+		fakeSettings.agent.summaryModel = "auto:gpt-5.4";
 		const controller = new AbortController();
 		service.registerTokenDanceRequest(controller, 600);
 		await service.deleteTokenDanceConnection();
 		expect(controller.signal.aborted).toBe(true);
 		expect(fakeSettings.agent.defaultModel).toBe("");
 		expect(fakeSettings.agent.hiddenModels).toEqual(["other:chat"]);
-		expect(fakeSettings.agent.modelAggregations).toEqual([]);
+		expect(fakeSettings.agent.summaryModel).toBe("auto:gpt-5.4");
 	});
 	test("delete clears only known model references and preserves unrelated prefix-like strings", async () => {
 		fakeSettings.tokendance = { apiKey: "key-private", disabled: false, generation: 700 };
@@ -1577,23 +1575,22 @@ describe("TokenDance backend", () => {
 			],
 			subagentModels: { explore: "tokendance:chat", plan: "other:chat" },
 			subagentAllowedModels: {
-				explore: ["tokendance:chat", "other:chat"],
+				explore: ["tokendance:vendor:gpt-5.4", "auto:gpt-5.4", "other:vendor:gpt-5.4"],
 				plan: [],
 				general: [],
 				search: [],
 				review: [],
 			},
+			subagentModelReasoningEfforts: {
+				explore: {
+					"tokendance:vendor:gpt-5.4": "high",
+					"auto:gpt-5.4": "medium",
+					"other:vendor:gpt-5.4": "low",
+				},
+			},
 			hiddenModels: ["tokendance:chat", "other:chat"],
 			providerOrder: ["tokendance", "other"],
 			disabledProviders: ["tokendance", "other"],
-			modelAggregations: [
-				{
-					id: "mixed",
-					name: "tokendance: label",
-					routingMode: "priority",
-					models: ["tokendance:chat", "other:chat"],
-				},
-			],
 		} as unknown as NarraForkSettings["agent"];
 		const unrelated = structuredClone({
 			prompt: fakeSettings.agent.defaultSystemPrompt,
@@ -1630,12 +1627,16 @@ describe("TokenDance backend", () => {
 			{ modelKey: "other:chat", notes: "tokendance: keep this note" },
 		]);
 		expect(fakeSettings.agent.subagentModels).toEqual({ explore: "", plan: "other:chat" });
-		expect(fakeSettings.agent.subagentAllowedModels.explore).toEqual(["other:chat"]);
+		expect(fakeSettings.agent.subagentAllowedModels.explore).toEqual([
+			"auto:gpt-5.4",
+			"other:vendor:gpt-5.4",
+		]);
+		expect(fakeSettings.agent.subagentModelReasoningEfforts?.explore).toEqual({
+			"auto:gpt-5.4": "medium",
+			"other:vendor:gpt-5.4": "low",
+		});
 		expect(fakeSettings.agent.providerOrder).toEqual(["other"]);
 		expect(fakeSettings.agent.disabledProviders).toEqual(["other"]);
-		expect(fakeSettings.agent.modelAggregations).toEqual([
-			{ id: "mixed", name: "tokendance: label", routingMode: "priority", models: ["other:chat"] },
-		]);
 	});
 	test("persisted catalog survives runtime cache invalidation and disabled refresh", async () => {
 		const catalog = [

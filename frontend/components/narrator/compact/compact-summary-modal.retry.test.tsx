@@ -970,6 +970,25 @@ describe("CompactSummaryModal live output and retry", () => {
 		expect(retryCalls).toEqual([["narrator-1", "compact-old", { model: "other:model" }]]);
 	});
 
+	test("keeps historical attempts visible without saving a retired model as the summary model", async () => {
+		const saveCalls: unknown[] = [];
+		api.updateRuntimeSettings = async (body) => {
+			saveCalls.push(body);
+			return {} as Awaited<ReturnType<typeof api.updateRuntimeSettings>>;
+		};
+		const detail = failedDetail();
+		detail.attempts[0].model = "__agg__:retired:provider:model";
+		await renderModal({ initialDetail: detail });
+		expect(document.body.textContent).toContain(detail.attempts[0].model);
+		const button = Array.from(document.body.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent === narratorLocale.saveSummaryModel,
+		);
+		if (!(button instanceof HTMLButtonElement)) throw new Error("save summary model not found");
+		expect(button.disabled).toBe(true);
+		await act(async () => button.click());
+		expect(saveCalls).toEqual([]);
+	});
+
 	test("saves the shown retry model as the permanent summary model", async () => {
 		const saveCalls: unknown[] = [];
 		api.updateRuntimeSettings = async (body) => {

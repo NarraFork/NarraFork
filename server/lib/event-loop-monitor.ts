@@ -39,6 +39,7 @@ const DEFAULT_WARN_THRESHOLD_MS = 1_000;
 const DEFAULT_WARN_THROTTLE_MS = 30_000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let stallListener: ((start: number, end: number) => void) | null = null;
 let expectedAt = 0;
 let lastWarnAt = 0;
 let nextRequestId = 0;
@@ -80,6 +81,7 @@ export function startEventLoopMonitor(options: EventLoopMonitorOptions = {}): vo
 		if (lagMs >= STALL_MIN_MS) {
 			stalls.push({ start: now - lagMs, end: now });
 			if (stalls.length > MAX_STALLS) stalls.shift();
+			stallListener?.(now - lagMs, now);
 		}
 
 		state.currentLagMs = roundedLag;
@@ -108,6 +110,16 @@ export function startEventLoopMonitor(options: EventLoopMonitorOptions = {}): vo
 	timer = hotTimer("narrafork.eventLoopMonitor.timer", () => setInterval(onTick, intervalMs));
 
 	if (typeof timer === "object" && "unref" in timer) timer.unref();
+}
+
+/**
+ * Called on the tick that notices a stall (≥ 50ms late), with its interval on the
+ * `performance.now()` clock. One listener: the main-thread profiler.
+ */
+export function setEventLoopStallListener(
+	listener: ((start: number, end: number) => void) | null,
+): void {
+	stallListener = listener;
 }
 
 export function getEventLoopLagSnapshot(): EventLoopLagSnapshot {

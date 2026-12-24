@@ -23,9 +23,15 @@ func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	pid := cmd.Process.Pid
-	_ = exec.Command("taskkill", "/T", "/F", "/PID", itoa(pid)).Run()
+	_ = taskkillCommand(cmd.Process.Pid).Run()
 	_ = cmd.Process.Kill()
+}
+
+// The detached executor needs the cleanup helper to be windowless too.
+func taskkillCommand(pid int) *exec.Cmd {
+	kill := exec.Command("taskkill", "/T", "/F", "/PID", itoa(pid))
+	configureProcAttr(kill)
+	return kill
 }
 
 func itoa(n int) string {

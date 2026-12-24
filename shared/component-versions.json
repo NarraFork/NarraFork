@@ -1,6 +1,6 @@
 {
 	"executor": {
-		"version": "0.9.20",
+		"version": "0.10.0",
 		"protocolVersion": 1
 	},
 	"remotePeer": {

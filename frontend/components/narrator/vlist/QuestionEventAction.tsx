@@ -11,11 +11,13 @@ export function QuestionEventAction({
 	viewingNarratorId,
 	reference,
 	snapshot,
+	shortLabel,
 }: {
 	/** The session displaying the event, not its original actor. */
 	viewingNarratorId?: string;
-	reference: { narratorId: string; questionId: string };
+	reference: { narratorId: string; questionId: string; toolCallId?: string; toolUseId?: string };
 	snapshot?: AsyncQuestionAnswerSnapshot;
+	shortLabel?: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	const [opened, setOpened] = useState(false);
@@ -27,10 +29,11 @@ export function QuestionEventAction({
 			<Button
 				size="compact-xs"
 				variant="subtle"
-				style={{ height: "100%", minHeight: 0, flexShrink: 0 }}
+				style={{ height: "100%", minHeight: 0, flexShrink: 0, ...(shortLabel && { fontSize: 12 }) }}
+				styles={shortLabel ? { label: { letterSpacing: 0 } } : undefined}
 				onClick={() => setOpened(true)}
 			>
-				{t("asyncQuestionDetails")}
+				{t(shortLabel ? "inlineQuestion.details" : "asyncQuestionDetails")}
 			</Button>
 			<Modal
 				opened={opened}
@@ -42,6 +45,9 @@ export function QuestionEventAction({
 					<AsyncQuestionDetail
 						narratorId={reference.narratorId}
 						questionId={reference.questionId}
+						toolCallId={reference.toolCallId}
+						toolUseId={reference.toolUseId}
+						readOnly={!!reference.toolCallId}
 						snapshot={snapshot}
 						historicalOnly={historicalOnly}
 					/>

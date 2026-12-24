@@ -612,7 +612,7 @@ export class LocalFileChangeRuntime {
 		};
 		const { ctx, backend } = request;
 		if (request.toolName === "GenUI" && !request.exclusiveCreate)
-			throw new Error("GenUI file changes require exclusive creation");
+			throw new Error("Canvas file changes require exclusive creation");
 		const frozen = ctx.toolCallBinding ? this.validateCall(request) : undefined;
 		if (!frozen && (request.toolName === "StructSed" || request.toolName === "GenUI"))
 			throw new Error(`${request.toolName} requires a recorded tool call to write`);

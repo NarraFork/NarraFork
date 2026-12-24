@@ -1,49 +1,28 @@
-import { ActionIcon, Badge, Box, Group, Menu, Text, Tooltip, useMenuContext } from "@mantine/core";
-import {
-	IconCheck,
-	IconDotsVertical,
-	IconInfoCircle,
-	IconRefresh,
-	IconSettings,
-} from "@tabler/icons-react";
-import type { ReactNode, Ref } from "react";
+import { ActionIcon, Badge, Group, Text, Tooltip } from "@mantine/core";
+import { useInViewport } from "@mantine/hooks";
+import { IconCheck, IconDots, IconInfoCircle } from "@tabler/icons-react";
+import { type ReactNode, type Ref, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatCompactNumber } from "../../../lib/compact-number";
 import type { ModelOption } from "../../../lib/constants";
 import { modelSources } from "../../../lib/model-groups";
+import { previewModelSource } from "../../../lib/model-routing";
 import { formatCountdown } from "../../../lib/relative-time";
+import { formatReferencePrice, modelProviderPrefix } from "./model-menu-selection";
 import {
-	autoChoiceReason,
-	canAssignGlobalModelRole,
-	formatReferencePrice,
-	modelProviderPrefix,
-} from "./model-menu-selection";
+	hasModelQuickActions,
+	type ModelMenuActions,
+	SourceWindowValue,
+	useModelQuickTriggers,
+} from "./ModelQuickActions";
 import { QuotaWindowBars } from "./QuotaWindowBars";
-import type { ProviderBalanceBadge, ProviderQuotaBadge } from "./use-model-menu-provider-badges";
-import type { ProviderHeaderActions } from "./use-model-menu-refresh-props";
+import classes from "./ModelMenuItems.module.css";
 
-export interface ModelMenuActions {
-	onSelect: (value: string) => void;
-	onShowPrice?: (model: ModelOption) => void;
-	onEditDefaultModel?: () => void;
-	onEditSummaryModel?: () => void;
-	onSetAsDefaultModel?: (model: string) => void;
-	onSetAsSummaryModel?: (model: string) => void;
-	defaultModelValue?: string | null;
-	summaryModelValue?: string | null;
-	providerActions?: Record<string, ProviderHeaderActions>;
-	onOpenProviderSettings?: (prefix: string) => void;
-	providerBadges?: Record<string, ProviderQuotaBadge>;
-	providerBalances?: Record<string, ProviderBalanceBadge>;
-}
-
-interface RowControls extends ModelMenuActions {
+export interface RowControls extends ModelMenuActions {
 	byValue: ReadonlyMap<string, ModelOption>;
 	providerLabels: Record<string, string>;
-	/** Runtime observation only. Neither the selected pin nor the first candidate counts. */
-	observedModel?: string;
-	expanded: string | null;
-	toggleActions: (value: string) => void;
+	onSelect: (value: string) => void;
+	onQuick: (model: ModelOption, origin: HTMLElement, role?: string) => void;
 }
 
 export function ProviderBadges({
@@ -105,185 +84,168 @@ export function ProviderBadges({
 	);
 }
 
-/** The same independent controls apply to standalone models and pins inside an auto row. */
+/** The primary button, its quick actions, and its source are separate targets. */
 export function ModelMenuRow({
 	model,
-	details,
+	target = model,
+	selectionValue,
+	onInspect,
 	controls,
 	selected,
 	selectedRef,
 	browse,
-	source,
+	source = false,
+	role,
 	children,
+	open,
+	title,
+	showMeta,
 }: {
 	model: ModelOption;
-	details?: ModelOption;
+	target?: ModelOption;
+	selectionValue?: string;
+	/** A manual-only group always opens its bindings instead of choosing its first row. */
+	onInspect?: () => void;
 	controls: RowControls;
 	selected: boolean;
 	selectedRef?: Ref<HTMLButtonElement>;
 	browse?: ReactNode;
 	source?: boolean;
+	role?: string;
 	children?: ReactNode;
+	open?: boolean;
+	title?: string;
+	/** In the source list, reveal full IDs and costs on demand, not on every hover. */
+	showMeta?: boolean;
 }) {
 	const { t } = useTranslation("narrator");
 	const { t: ts } = useTranslation("settings");
-	const menu = useMenuContext();
 	const { value, catalogMissing, autoSources } = model;
-	const { onShowPrice, onOpenProviderSettings, defaultModelValue, summaryModelValue } = controls;
-	const provider = modelProviderPrefix(value);
-	const refresh = provider ? controls.providerActions?.[provider] : undefined;
-	// The source and concrete catalogs refresh independently; either can mark a binding offline.
-	const candidates = autoSources?.filter((s) => {
-		const binding = controls.byValue.get(s.value);
-		return s.available && binding?.available !== false && !binding?.catalogMissing;
-	});
-	const unavailable = model.available === false || candidates?.length === 0;
-	const isRole = !canAssignGlobalModelRole(value);
-	// A delisted role must point somewhere else, never be promoted back to the same dead pin.
-	const setDefault = catalogMissing
-		? controls.onEditDefaultModel
-		: !unavailable && controls.onSetAsDefaultModel;
-	const setSummary = catalogMissing
-		? controls.onEditSummaryModel
-		: !unavailable && controls.onSetAsSummaryModel;
-	const hasActions =
-		!isRole &&
-		(setDefault || setSummary || (provider && (refresh?.onRefresh || onOpenProviderSettings)));
-	const expanded = !!hasActions && controls.expanded === value;
-	const infoLabel = details && t("modelMenuDetails", { model: details.label });
+	const openQuick = hasModelQuickActions(target, controls, role)
+		? (origin: HTMLElement) => controls.onQuick(target, origin, role)
+		: undefined;
+	const triggers = useModelQuickTriggers(openQuick);
+	const showDots = openQuick && !(source && autoSources);
+	const lastUsed = source && controls.observedModel === value;
+	const context =
+		!model.libraryId &&
+		model.contextWindow != null &&
+		model.contextWindow > 0 &&
+		t("modelMenuContext", { size: formatCompactNumber(model.contextWindow).compact });
+	const detail = [title, context, model.rateMultiplier != null && `×${model.rateMultiplier}`]
+		.filter(Boolean)
+		.join(" · ");
 	return (
-		<>
-			<Group gap={2} wrap="nowrap">
-				<Menu.Item
-					ref={selectedRef}
-					data-model-option={value}
-					data-model-source={source && !autoSources ? value : undefined}
-					data-model-auto={source && autoSources ? value : undefined}
-					py={isRole ? 2 : 6}
-					style={{ flex: 1, minWidth: 0 }}
-					styles={{ itemLabel: { minWidth: 0, whiteSpace: "normal", overflowWrap: "anywhere" } }}
-					fw={selected ? 600 : 400}
-					disabled={unavailable || catalogMissing}
-					onClick={() => controls.onSelect(value)}
-					rightSection={selected && <IconCheck size={14} />}
-				>
-					{children ?? (
-						<Text size={isRole ? "xs" : "sm"} fw="inherit">
-							{isRole && details && model.label === details.value ? details.label : model.label}
-						</Text>
-					)}
-					{source && candidates && !unavailable && (
-						<Text size="xs" c="dimmed">
-							{autoChoiceReason(candidates, controls.providerLabels, t, controls.observedModel)}
-						</Text>
-					)}
-					{!isRole && model.contextWindow != null && model.contextWindow > 0 && (
-						<Text size="xs" c="dimmed">
-							{t("modelMenuContext", { size: formatCompactNumber(model.contextWindow).compact })}
-						</Text>
-					)}
-					{model.rateMultiplier != null && (
-						<Badge size="xs" variant="outline" color="gray">
-							×{model.rateMultiplier}
-						</Badge>
-					)}
-					{controls.observedModel === value && (
-						<Text size="xs" c="teal">
-							{t("autoSourceLastUsed")}
-						</Text>
-					)}
-					{unavailable && !catalogMissing && (
-						<Text size="xs" c="yellow">
+		<div
+			className={classes.row}
+			data-model-row={value}
+			data-open={open || undefined}
+			data-role={role}
+			title={showMeta == null && detail ? detail : undefined}
+			{...triggers}
+		>
+			<button
+				type="button"
+				ref={selectedRef}
+				role="menuitemradio"
+				aria-checked={selected}
+				tabIndex={-1}
+				className={classes.item}
+				data-menu-item
+				data-model-option={value}
+				data-model-source={source && !autoSources ? value : undefined}
+				data-model-auto={source && autoSources ? value : undefined}
+				disabled={!onInspect && (model.available === false || catalogMissing)}
+				onClick={onInspect ?? (() => controls.onSelect(selectionValue ?? value))}
+			>
+				<span className={classes.fill}>
+					<span className={classes.line}>
+						{children ?? <span className={classes.cut}>{model.label}</span>}
+					</span>
+					{showMeta && detail && <span className={classes.metadata}>{detail}</span>}
+					{lastUsed && <span className={classes.observed}>{t("autoSourceLastUsed")}</span>}
+					{!onInspect && model.available === false && !catalogMissing && (
+						<span className={classes.warn}>
 							{t(autoSources ? "autoReasonNoneAvailable" : "modelTemporarilyUnavailable")}
-						</Text>
+						</span>
 					)}
-					{catalogMissing && (
-						<Text size="xs" c="orange">
+					{!onInspect && catalogMissing && (
+						<span className={classes.warn}>
 							{t("modelCatalogMissing")} ·{" "}
 							{model.pinnedAs?.length
 								? t("modelCatalogMissingHint", {
 										roles: model.pinnedAs
-											.map((role) => (role === "default" ? ts("defaultModel") : ts("summaryModel")))
+											.map((pin) => (pin === "default" ? ts("defaultModel") : ts("summaryModel")))
 											.join(" / "),
 									})
 								: t("modelCatalogMissingHintGeneric")}
-						</Text>
+						</span>
 					)}
-				</Menu.Item>
-				{browse}
-				{onShowPrice && details && (
-					<ActionIcon
-						size="sm"
-						variant="subtle"
-						color="gray"
-						data-model-details={details.value}
-						aria-label={infoLabel}
-						title={infoLabel}
-						onClick={() => {
-							menu.closeDropdown();
-							onShowPrice(details);
-						}}
-					>
-						<IconInfoCircle size={15} />
-					</ActionIcon>
+				</span>
+				{selected && (
+					<span className={classes.check}>
+						<IconCheck size={15} />
+					</span>
 				)}
-				{hasActions && (
-					<ActionIcon
-						size="sm"
-						variant="subtle"
-						color="gray"
-						aria-expanded={expanded}
-						aria-label={t("modelActions")}
-						title={t("modelActions")}
-						onClick={() => controls.toggleActions(value)}
-					>
-						<IconDotsVertical size={14} />
-					</ActionIcon>
-				)}
-			</Group>
-			{expanded && (
-				<Box data-model-role-actions={value} pl="md">
-					{setDefault && (
-						<Menu.Item
-							rightSection={defaultModelValue === value && <IconCheck size={14} />}
-							onClick={() => setDefault(value)}
-						>
-							{t(catalogMissing ? "editDefaultModel" : "setAsDefaultModel")}
-						</Menu.Item>
-					)}
-					{setSummary && (
-						<Menu.Item
-							rightSection={summaryModelValue === value && <IconCheck size={14} />}
-							onClick={() => setSummary(value)}
-						>
-							{t(catalogMissing ? "editSummaryModel" : "setAsSummaryModel")}
-						</Menu.Item>
-					)}
-					{refresh?.onRefresh && (
-						<Menu.Item
-							leftSection={<IconRefresh size={14} />}
-							closeMenuOnClick={false}
-							disabled={refresh.refreshing}
-							onClick={refresh.onRefresh}
-						>
-							{t("refreshProviderModels")}
-						</Menu.Item>
-					)}
-					{provider && onOpenProviderSettings && (
-						<Menu.Item
-							leftSection={<IconSettings size={14} />}
-							onClick={() => onOpenProviderSettings(provider)}
-						>
-							{t("openProviderSettings")}
-						</Menu.Item>
-					)}
-				</Box>
+			</button>
+			{source && !autoSources && model.libraryId && controls.library && (
+				<SourceContext
+					model={model}
+					onEdit={
+						controls.canManageModels && !model.catalogMissing ? controls.onShowPrice : undefined
+					}
+				/>
 			)}
-		</>
+			{browse}
+			{showDots && (
+				<button
+					type="button"
+					className={classes.dots}
+					data-model-quick={target.value}
+					aria-haspopup="dialog"
+					aria-label={t("modelQuickActions", { model: target.label })}
+					onClick={(event) => openQuick(event.currentTarget)}
+				>
+					<IconDots size={16} />
+				</button>
+			)}
+		</div>
 	);
 }
 
-/** Browsing a logical model is read-only until the user explicitly chooses a row. */
+/** Only expanded sources read parameters. The same batched query backs settings and
+ * the editor; the discovery window may not reflect the user's local override. */
+function SourceContext({
+	model,
+	onEdit,
+}: {
+	model: ModelOption;
+	onEdit?: ModelMenuActions["onShowPrice"];
+}) {
+	const { t } = useTranslation("narrator");
+	const { ref, inViewport } = useInViewport<HTMLElement>();
+	const text = inViewport ? <SourceWindowValue model={model} /> : "—";
+	if (!onEdit)
+		return (
+			<span ref={ref} className={classes.more}>
+				{text}
+			</span>
+		);
+	return (
+		<button
+			ref={ref}
+			type="button"
+			className={classes.more}
+			data-model-context={model.value}
+			aria-label={t("modelQuickSourceContext", { source: model.value })}
+			onClick={() => onEdit(model, "contextWindow")}
+		>
+			{text}
+		</button>
+	);
+}
+
+/** Automatic and manual-only sources are never interchangeable in the preview. */
 export function ModelSourceBrowser({
 	model,
 	controls,
@@ -295,64 +257,109 @@ export function ModelSourceBrowser({
 }) {
 	const { t } = useTranslation("narrator");
 	const bindings = modelSources(model, controls.byValue);
+	const automatic = new Map(model.autoSources?.map((item) => [item.value, item]));
+	const decision = previewModelSource(
+		model,
+		modelProviderPrefix(controls.observedModel) ?? undefined,
+	);
+	const choice =
+		decision.value && decision.reason !== "unavailable" && automatic.get(decision.value);
+	const infoId = useId();
+	const [expanded, setExpanded] = useState(false);
+	const observed = bindings.find((item) => item.value === controls.observedModel);
+	function sourceLabel(value: string) {
+		const prefix = modelProviderPrefix(value) ?? "";
+		const channel = controls.byValue.get(value)?.channel;
+		return `${controls.providerLabels[prefix] ?? prefix}${channel ? ` · ${channel}` : ""}`;
+	}
+	const predicted = choice && model.available !== false && sourceLabel(choice.value);
 	return (
-		<>
-			<ModelMenuRow
-				model={model}
-				details={model}
-				controls={controls}
-				selected={currentModel === model.value}
-				source
-			>
-				<Text size="sm" fw="inherit">
-					{t("autoSourceAuto")}
-				</Text>
-			</ModelMenuRow>
-			<Menu.Divider />
-			{model.autoSources?.map((source, index) => {
-				const option = bindings[index];
-				const price = formatReferencePrice(source.referencePrice);
+		<div
+			onKeyDown={(event) => {
+				if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+				if (event.key === "?" || (expanded && event.key === "Escape")) {
+					event.preventDefault();
+					event.stopPropagation();
+					setExpanded(!expanded);
+				}
+			}}
+		>
+			{automatic.size > 0 && (
+				<ModelMenuRow
+					model={model}
+					controls={controls}
+					selected={currentModel === model.value}
+					showMeta={expanded}
+					source
+					browse={
+						<ActionIcon
+							type="button"
+							data-model-routing-info
+							aria-label={t("modelMenuRoutingInfo")}
+							aria-expanded={expanded}
+							aria-controls={expanded ? infoId : undefined}
+							color="gray"
+							size="md"
+							variant="subtle"
+							onClick={() => setExpanded(!expanded)}
+						>
+							<IconInfoCircle size={15} />
+						</ActionIcon>
+					}
+				>
+					<span>{t("autoSourceAuto")}</span>
+					{predicted && <span className={classes.hint}>{predicted}</span>}
+				</ModelMenuRow>
+			)}
+			{expanded && automatic.size > 0 && (
+				<div id={infoId} className={classes.reasons} role="status" data-model-reasons>
+					<div>
+						{predicted
+							? `${t("modelSourcePreview", { name: predicted })} · ${t(`modelRoutingReason.${decision.reason}`)}`
+							: t("autoReasonNoneAvailable")}
+					</div>
+					{observed && (
+						<div>
+							{t("autoSourceLastUsed")} · {sourceLabel(observed.value)}
+							{controls.observedReason &&
+								` · ${t(`modelRoutingReason.${controls.observedReason}`)}`}
+						</div>
+					)}
+				</div>
+			)}
+			<div className={classes.legend}>{t("modelMenuFixed")}</div>
+			{bindings.map((option) => {
+				const source = automatic.get(option.value);
+				const prefix = modelProviderPrefix(option.value) ?? option.provider ?? "";
+				const price = formatReferencePrice(source?.referencePrice);
+				const info = [
+					option.value,
+					price && t("autoSourcePrice", { price }),
+					source?.credentialLabel && t("autoSourceCredential", { label: source.credentialLabel }),
+				]
+					.filter(Boolean)
+					.join(" · ");
 				return (
 					<ModelMenuRow
-						key={source.value}
+						key={option.value}
 						model={option}
-						details={option}
 						controls={controls}
-						selected={currentModel === source.value}
+						selected={currentModel === option.value}
 						source
+						title={info}
+						showMeta={expanded}
 					>
-						<Group gap={5}>
-							<Text size="sm" fw="inherit">
-								{controls.providerLabels[source.provider] ?? source.provider}
-							</Text>
-							{source.subscription && (
-								<Badge variant="light" size="xs" color="teal">
-									{t("autoSourceSubscription")}
-								</Badge>
-							)}
-							<ProviderBadges prefix={source.provider} controls={controls} />
-						</Group>
-						<Text size="xs" c="dimmed">
-							{source.value}
-						</Text>
-						{price && (
-							<Text size="xs" c="dimmed">
-								{t("autoSourcePrice", { price })}
-							</Text>
+						<span className={classes.cut}>{sourceLabel(option.value)}</span>
+						{!source && <small>{t("modelMenuManualOnly")}</small>}
+						{source?.subscription && <small>{t("autoSourceSubscription")}</small>}
+						{source?.inputLimited && <small>{t("autoSourceInputLimited")}</small>}
+						{source && !source.available && source.resetsAt && (
+							<small>{t("autoSourceResetsIn", { time: formatCountdown(source.resetsAt) })}</small>
 						)}
-						{source.credentialLabel && (
-							<Text size="xs" c="dimmed">
-								{t("autoSourceCredential", { label: source.credentialLabel })}
-							</Text>
-						)}
-						{!source.available && source.resetsAt && (
-							<Text size="xs" c="dimmed">
-								{t("autoSourceResetsIn", { time: formatCountdown(source.resetsAt) })}
-							</Text>
-						)}
+						<ProviderBadges prefix={prefix} controls={controls} />
 					</ModelMenuRow>
 				);
 			})}
-		</>
+		</div>
 	);
 }

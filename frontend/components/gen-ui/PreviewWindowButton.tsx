@@ -16,12 +16,17 @@ export function PreviewWindowButton({ target }: { target: PreviewTarget }) {
 		narratorId,
 		toolUseId,
 		toolCallId,
+		canvasId: target.canvasId,
+		conversationId: target.conversationId ?? (target.canvasId ? narratorId : undefined),
+		targetNarratorId: target.targetNarratorId,
+		requestId: target.kind === "request" ? undefined : target.requestId,
+		assignmentVersion: target.assignmentVersion,
 	});
 	if (!descriptor) return null;
 	return (
 		<ActionIcon
 			data-preview-window
-			variant="subtle"
+			variant="default"
 			size="sm"
 			title={t("genUi.newWindow")}
 			aria-label={t("genUi.newWindow")}

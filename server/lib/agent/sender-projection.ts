@@ -1,5 +1,9 @@
 import { isNonTurnHostRow } from "@shared/continue-tail";
-import { parseOriginLabel } from "@shared/message-origin";
+import {
+	type CanvasMessageOrigin,
+	parseCanvasOriginLabel,
+	parseOriginLabel,
+} from "@shared/message-origin";
 import { isNativeModelContextBlock, modelTextFromContentBlocks } from "@shared/native-injection";
 import type { DbMessage } from "./provider";
 
@@ -7,6 +11,7 @@ export interface MessageSender {
 	kind: "human" | "agent" | "system";
 	id?: string;
 	name?: string;
+	canvasOrigin?: CanvasMessageOrigin;
 }
 
 /** Structural input only: this module never resolves identities through a database. */
@@ -82,8 +87,12 @@ export function resolveMessageSender(message: SenderMessage): MessageSender {
 	// A segment-compact marker is written as a user row without an origin, but no human
 	// wrote it: its summary is the system's.
 	if (record(blocksOf(message)[0])?.type === "segment_compact") return systemSender(message);
-	if (message.role === "user" && (message.origin == null || message.origin === "user"))
-		return sender("human", message.createdBy, message.creator?.username);
+	if (message.role === "user" && (message.origin == null || message.origin === "user")) {
+		const human = sender("human", message.createdBy, message.creator?.username);
+		const canvas = message.origin === "user" && parseCanvasOriginLabel(message.originLabel);
+		if (canvas) human.canvasOrigin = canvas;
+		return human;
+	}
 	return systemSender(message);
 }
 
@@ -112,7 +121,11 @@ function attribute(value: string): string {
 		});
 }
 function marker(value: MessageSender): string {
-	return `<sender kind="${value.kind}"${known(value.id) ? ` id="${attribute(value.id as string)}"` : ""}${known(value.name) ? ` name="${attribute(value.name as string)}"` : ""} />`;
+	const canvas = value.canvasOrigin;
+	const channel = canvas
+		? ` origin="canvas"${canvas.canvasId ? ` canvasId="${attribute(canvas.canvasId)}"` : ""} sourceNarratorId="${attribute(canvas.sourceNarratorId)}"`
+		: "";
+	return `<sender kind="${value.kind}"${known(value.id) ? ` id="${attribute(value.id as string)}"` : ""}${known(value.name) ? ` name="${attribute(value.name as string)}"` : ""}${channel} />`;
 }
 
 /** Deliberately no content sniffing: a user-written marker remains ordinary input. */

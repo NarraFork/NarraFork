@@ -3223,6 +3223,7 @@ class BackgroundTaskService {
 						>`substr(${narrators.backgroundResult}, 1, ${LIST_OUTPUT_PREVIEW_CHARS + 1})`,
 				backgroundResultChars: sql<number>`coalesce(length(${narrators.backgroundResult}), 0)`,
 				backgroundCompletedAt: narrators.backgroundCompletedAt,
+				turnStartedAt: narrators.turnStartedAt,
 				status: narrators.status,
 				createdAt: narrators.createdAt,
 				title: narrators.title,
@@ -3285,7 +3286,9 @@ class BackgroundTaskService {
 					// nothing was lost at write time, only at preview time.
 					outputTruncated: false,
 					outputPreviewTruncated: preview.truncated,
-					startedAt: row.createdAt,
+					// An independent session keeps running as this same row: its clock is the
+					// current (or last) turn, not the age of the session.
+					startedAt: row.turnStartedAt ?? row.createdAt,
 					completedAt: row.backgroundCompletedAt,
 					createdAt: row.createdAt,
 					legacy: true,
@@ -3995,10 +3998,9 @@ class BackgroundTaskService {
 						this.outputBroadcastTimers.delete(taskId);
 						if (this.bashLifecycle.isStopped || !this.bashLifecycle.canStartTerminal(taskId))
 							return;
-						const totalBytes = (this.outputChunks.get(taskId) ?? []).reduce(
-							(sum, c) => sum + Buffer.byteLength(c, "utf-8"),
-							0,
-						);
+						// Kept by appendOutput; summing every chunk again cost milliseconds per
+						// broadcast once a task had produced megabytes.
+						const totalBytes = this.outputByteCounts.get(taskId) ?? 0;
 						this.getBroadcastFn().then((fn) => {
 							if (
 								fn &&
@@ -4202,6 +4204,11 @@ class BackgroundTaskService {
 			return { status: "found", output: buf };
 		}
 
+		// Only the end of what was already searched can start a match that a new chunk
+		// completes, so each chunk is searched with that overlap instead of joining and
+		// rescanning the whole buffer (megabytes) on every chunk.
+		const overlap = Math.max(0, text.length - 1);
+		let searchedTail = overlap > 0 ? (buf ?? "").slice(-overlap) : "";
 		return new Promise<WaitResult>((resolve) => {
 			let settled = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4217,13 +4224,15 @@ class BackgroundTaskService {
 				signal?.removeEventListener("abort", onAbort);
 			};
 
-			const onOutput = (event: { taskId: string }) => {
+			const onOutput = (event: { taskId: string; chunk: string }) => {
 				if (settled || event.taskId !== taskId) return;
-				const currentBuf = this.getOutputBuffer(taskId) ?? "";
-				if (currentBuf.includes(text)) {
+				const window = searchedTail + event.chunk;
+				if (window.includes(text)) {
 					cleanup();
-					resolve({ status: "found", output: currentBuf });
+					resolve({ status: "found", output: this.getOutputBuffer(taskId) ?? window });
+					return;
 				}
+				searchedTail = overlap > 0 ? window.slice(-overlap) : "";
 			};
 
 			const onCompleted = (event: {

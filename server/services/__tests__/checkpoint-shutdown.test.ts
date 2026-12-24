@@ -553,7 +553,7 @@ test.each([false, true])(
 						{
 							toolUseId: "slow-agent-receipt",
 							name: "Agent",
-							input: { prompt: "Independent child", description: "Slow child" },
+							input: { prompt: "Independent child", title: "Slow child" },
 						},
 					],
 				};
@@ -700,7 +700,7 @@ for (const failPersistence of [false, true]) {
 							name: "Agent",
 							input: {
 								prompt: "Run independently",
-								description: "Checkpoint child",
+								title: "Checkpoint child",
 								subagent_type: "general",
 							},
 						},

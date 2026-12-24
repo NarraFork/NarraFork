@@ -9,6 +9,7 @@ import {
 import { normalizeFastModeOverride } from "@shared/fast-mode";
 import type { FileReference } from "@shared/file-reference";
 import type { SavedRecording } from "@shared/request-recording";
+import { toolDisplayName } from "@shared/tool-display-name";
 import type { TFunction } from "i18next";
 import type React from "react";
 import {
@@ -663,7 +664,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 			if (!isCurrentSendScope()) return;
 			// Handle /load tool response — not a real message, just a tool load confirmation
 			if (result?.loaded) {
-				const toolName = result.toolName ?? "tool";
+				const toolName = toolDisplayName(result.toolName ?? "tool");
 				notifications.show({
 					title: result.alreadyLoaded ? t("toolAlreadyLoaded") : t("toolLoaded"),
 					message: toolName,

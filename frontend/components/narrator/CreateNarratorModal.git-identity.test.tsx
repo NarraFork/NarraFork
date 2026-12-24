@@ -120,7 +120,7 @@ mock.module("@tanstack/react-query", () => ({
 	// The dialog's device list lives next to the workspace-context mutations.
 	useMutation: () => ({ mutate: mock(() => {}), reset: mock(() => {}), isPending: false }),
 }));
-mock.module("../../hooks/useModels", () => ({ useAllModels: () => ({ groupedModels: [] }) }));
+mock.module("./model/ModelPickerMenu", () => ({ ModelPickerMenu: () => null }));
 mock.module("../../hooks/useProjectDirStatus", () => ({
 	useProjectDirStatus: () => ({ usablePath: "/instance", needsChoice: false, isLoading: false }),
 }));

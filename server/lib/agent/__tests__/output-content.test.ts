@@ -89,6 +89,51 @@ describe("output content lifecycle", () => {
 		expect(blocks(content.flush())).toEqual([]);
 	});
 
+	test("lanes alternating delta by delta checkpoint once per lane, not per delta", () => {
+		const content = new OutputContentAccumulator();
+		const reasoningLane = { outputIndex: 0 };
+		const textLane = { outputIndex: 1 };
+		let checkpoints = 0;
+		for (let i = 0; i < 500; i++) {
+			checkpoints += blocks(content.begin("reasoning", reasoningLane)).length;
+			content.append("reasoning", "r", reasoningLane);
+			checkpoints += blocks(content.begin("text", textLane)).length;
+			content.append("text", "t", textLane);
+		}
+		// The first switch makes reasoning real before text shows; the rest waits.
+		expect(checkpoints).toBe(1);
+		expect(blocks(content.flush())).toEqual([
+			expect.objectContaining({ type: "reasoning", text: "r".repeat(500) }),
+			expect.objectContaining({ type: "text", text: "t".repeat(500) }),
+		]);
+	});
+
+	test("text between one tool's argument chunks is not rewritten per chunk", () => {
+		const content = new OutputContentAccumulator();
+		const textLane = { outputIndex: 0 };
+		let checkpoints = 0;
+		for (let i = 0; i < 500; i++) {
+			checkpoints += blocks(content.begin("text", textLane)).length;
+			content.append("text", "w", textLane);
+			checkpoints += blocks(content.beforeExternalChunk("tool-1", 1)).length;
+		}
+		// Only the tool's first chunk commits the text before its card shows.
+		expect(checkpoints).toBe(1);
+		const final = blocks(content.beforeExternal("tool-1", 1));
+		expect(final).toEqual([expect.objectContaining({ type: "text", text: "w".repeat(500) })]);
+	});
+
+	test("a different tool's first argument chunk still checkpoints the text before it", () => {
+		const content = new OutputContentAccumulator();
+		content.append("text", "before one");
+		expect(blocks(content.beforeExternalChunk("tool-1"))).toHaveLength(1);
+		blocks(content.begin("text"));
+		content.append("text", "before two");
+		expect(blocks(content.beforeExternalChunk("tool-2"))).toEqual([
+			expect.objectContaining({ type: "text", text: "before two" }),
+		]);
+	});
+
 	test("checkpoint retains the raw baseline for later deltas of the SAME item", () => {
 		const content = new OutputContentAccumulator();
 		const lane = { blockId: "native-item", outputIndex: 0 };

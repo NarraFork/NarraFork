@@ -100,6 +100,27 @@ afterEach(async () => {
 });
 
 describe("settings fixed reasoning efforts", () => {
+	test("retired model values cannot be reintroduced through settings or model metadata", async () => {
+		const value = "__agg__:old:p:channel:m";
+		const before = readDisk();
+		const app = appAs();
+		for (const patch of [
+			{ agent: { modelAggregations: [] } },
+			{ agent: { defaultModel: value } },
+			{ agent: { summaryModel: value } },
+			{ agent: { subagentModels: { plan: value } } },
+			{ agent: { subagentAllowedModels: { general: [value] } } },
+			{ agent: { subagentModelReasoningEfforts: { general: { [value]: "low" } } } },
+			{ agent: { customModels: [{ value, label: "old" }] } },
+			{ agent: { hiddenModels: [value] } },
+			{ agent: { modelProtocols: { [value]: "anthropic-messages" } } },
+			{ search: { channels: [{ id: "old", enabled: true, kind: "subagent", model: value }] } },
+		]) {
+			expect((await write(app, "/settings", patch)).status).toBe(400);
+		}
+		expect(readDisk()).toBe(before);
+	});
+
 	test("defaults to an empty optional map", () => {
 		expect(getDefaults().agent.subagentModelReasoningEfforts).toEqual({});
 	});

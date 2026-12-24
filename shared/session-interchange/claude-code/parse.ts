@@ -604,7 +604,7 @@ export function parseClaudeCodeSession(input: {
 			subagentType:
 				file.agentType ??
 				(typeof callInput?.subagent_type === "string" ? callInput.subagent_type : undefined),
-			title: typeof callInput?.description === "string" ? callInput.description : undefined,
+			title: typeof callInput?.title === "string" ? callInput.title : undefined,
 			messages: parsed.messages,
 		});
 	}
