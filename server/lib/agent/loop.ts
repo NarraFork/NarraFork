@@ -93,6 +93,7 @@ import { buildAdapterHistory, historyTail } from "./history-build";
 import { countInputCharacters } from "./input-characters";
 import {
 	LoopTranscript,
+	trackLoopTranscript,
 	type TranscriptImage,
 	type TranscriptToolResult,
 	withGatedStep,
@@ -3210,6 +3211,7 @@ async function* agentLoopInMetadataSnapshot(
 
 	/** The conversation this loop's requests are projected from (`loop-transcript.ts`). */
 	const transcript = new LoopTranscript(initialHistory.rows);
+	trackLoopTranscript(config.narratorId, transcript);
 	/** The turn's input until the model has answered it; then it is a transcript row. */
 	let uncommittedInput: {
 		text: string;

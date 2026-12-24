@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { url } from "node:inspector";
+import type { MemoryReport } from "@shared/memory-diagnostics";
 import { Hono } from "hono";
 import { app } from "../../app";
 import { db } from "../../db";
@@ -160,3 +161,21 @@ test("main-thread diagnostics are admin-only and report the profiler off by defa
 	});
 	expect(reset.status).toBe(403);
 });
+
+test("the memory report is for administrators, validates its options and names real caches", async () => {
+	const memory = "/api/diagnostics/memory";
+	expect((await router.request(memory, post("{}", userToken))).status).toBe(403);
+	expect((await router.request(memory, post('{"gc":"yes"}', adminToken))).status).toBe(400);
+
+	const response = await app.request(memory, post('{"gc":true}', adminToken));
+	expect(response.status).toBe(200);
+	expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+	const report = (await response.json()) as MemoryReport;
+	const parts = Object.values(report.account.parts);
+	expect(parts.reduce((sum, bytes) => sum + bytes, 0)).toBe(report.account.totalBytes);
+	expect(report.gc).not.toBeNull();
+	expect(report.holders.stopped).toBeNull();
+	const names = report.holders.items.map((item) => item.name);
+	expect(names).toContain("Model catalog");
+	expect(names.filter((name) => name.startsWith("memory."))).toEqual([]);
+}, 60_000);

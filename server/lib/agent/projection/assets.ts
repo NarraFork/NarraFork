@@ -8,6 +8,7 @@
 import type { NativeMediaInput } from "@shared/media-attachments";
 import type { CanonicalEnvelope, ImagePart } from "@shared/narrator-blocks/types";
 import { logger } from "../../logger";
+import { registerMemoryHolder } from "../../memory/holders";
 import { getImagePath, imageToBase64 } from "../../uploads";
 import { resolveNativeMediaBlocks } from "../native-media";
 import type { ProjectionAssets, ResolvedImage } from "./turns";
@@ -27,6 +28,11 @@ const FORMAT_BY_MEDIA_TYPE: Record<string, string> = {
 const UPLOAD_CACHE_BUDGET_CHARS = 64 * 1024 * 1024;
 const uploadCache = new Map<string, ResolvedImage>();
 let uploadCacheChars = 0;
+registerMemoryHolder({
+	name: "Uploaded images as base64",
+	limitBytes: UPLOAD_CACHE_BUDGET_CHARS,
+	read: () => uploadCache,
+});
 
 function cachedUpload(key: string): ResolvedImage | undefined {
 	const hit = uploadCache.get(key);

@@ -3,6 +3,7 @@ import type { ToolDefinitionSnapshot } from "../lib/agent/tool-loading";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { AppError } from "../lib/errors";
 import { hotSafe } from "../lib/hot-safe";
+import { registerMemoryHolder } from "../lib/memory/holders";
 import { WorkerCleanupError } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import type {
@@ -282,6 +283,11 @@ export function createPrefixSnapshotStore(
 	const cache = new Map<string, { value: unknown; bytes: number }>();
 	const pendingReads = new Map<string, Promise<unknown>>();
 	const weakValues = new Map<string, WeakRef<object>>();
+	registerMemoryHolder({
+		name: "Prefix snapshots",
+		limitBytes: cacheBytes,
+		read: () => [...cache].map(([key, entry]) => [key, entry.value] as const),
+	});
 	const activeLeases = new Map<string, number>();
 	// Publication owns its protection until publish finally, beyond the lease RPC's pool slot.
 	const publications = new Set<Promise<unknown>>();

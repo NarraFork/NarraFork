@@ -7,6 +7,7 @@ import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/data
 import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
 import type { MainThreadDiagnostics } from "@shared/main-thread-diagnostics";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
+import type { MemoryReport } from "@shared/memory-diagnostics";
 import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment";
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
 import type { ToolRoutineMode, ToolRoutineModeOverride } from "@shared/routine-modes";
@@ -1683,6 +1684,12 @@ export const miscApi = {
 		request<MainThreadDiagnostics>("/diagnostics/main-thread", { signal }),
 	resetMainThreadDiagnostics: () =>
 		request<{ ok: true }>("/diagnostics/main-thread", { method: "DELETE" }),
+	/** Takes seconds when a worker is busy or the caches are large. */
+	collectMemoryReport: (options: { gc: boolean }) =>
+		request<MemoryReport>("/diagnostics/memory", {
+			method: "POST",
+			body: JSON.stringify(options),
+		}),
 	/** One stall's samples as a .cpuprofile, for Chrome DevTools or speedscope. */
 	downloadMainThreadStallProfile: async (id: string) => {
 		const res = await authorizedFetch(

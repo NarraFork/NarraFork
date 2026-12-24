@@ -1,7 +1,7 @@
 import parserSource from "@babel/parser" with { type: "text" };
 import { PLUGIN_UI_SHARED_MODULES } from "@frontend/plugin-runtime/contract";
 import { hotSafe } from "@server/lib/hot-safe";
-import { WorkerHandle } from "@server/lib/worker-runtime/lifecycle";
+import { trackWorkerThread, WorkerHandle } from "@server/lib/worker-runtime/lifecycle";
 import {
 	type PoolWorker,
 	WorkerPool,
@@ -202,7 +202,7 @@ async function compilerWorker(
 	const url = URL.createObjectURL(new Blob([COMPILER_SOURCE], { type: "application/javascript" }));
 	let handle: WorkerHandle<Worker>;
 	try {
-		handle = WorkerHandle.bunThread(url);
+		handle = trackWorkerThread(WorkerHandle.bunThread(url), url);
 	} catch (error) {
 		URL.revokeObjectURL(url);
 		throw error;

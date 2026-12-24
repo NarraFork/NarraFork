@@ -17,6 +17,7 @@ import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import { registerMemoryHolder } from "../../lib/memory/holders";
 import {
 	type ModelHistoryPreparation,
 	ModelHistoryTimeoutError,
@@ -66,6 +67,12 @@ export class ModelHistorySourceCache {
 	}
 	get retainedBytes() {
 		return this.bytes;
+	}
+	/** Keyed by narrator id: keys are `<database>\0<narrator>`. */
+	held(): (readonly [narratorId: string, source: ModelHistorySource])[] {
+		return [...this.entries].map(
+			([key, entry]) => [key.slice(key.lastIndexOf("\0") + 1), entry.source] as const,
+		);
 	}
 	private delete(key: string): void {
 		const entry = this.entries.get(key);
@@ -150,6 +157,12 @@ function checkLegacyHistory(): void {
 // Re-evaluation may change source ownership/types; keep admission state, never old source objects.
 state.cache.clear();
 state.cache = new ModelHistorySourceCache();
+registerMemoryHolder({
+	name: "Model history rows",
+	perSession: true,
+	limitBytes: GLOBAL_CACHE_BYTES,
+	read: () => state.cache.held(),
+});
 // Bun --hot re-evaluates this module in a live process and keeps the pool, but a pooled thread
 // keeps running the code it loaded. Those threads finish their reads and stop; every later read
 // gets a thread loaded now, checked against the contract this evaluation trusts.

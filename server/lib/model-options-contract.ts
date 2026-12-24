@@ -1,4 +1,5 @@
 import type { RoutingDecision } from "@shared/model-routing";
+import { registerMemoryHolder } from "./memory/holders";
 import type { ModelListSource } from "./sourcing/model-list-readers";
 import type { SourceGroupView } from "./sourcing/source-groups";
 
@@ -182,8 +183,17 @@ export function subscribeModelListPublications(listener: () => void) {
 	return () => publicationListeners.delete(listener);
 }
 /** Each publication, including a same-reference publication, advances the cache generation. */
+const modelListCaches: Map<unknown, unknown>[] = [];
+registerMemoryHolder({
+	name: "Provider model lists",
+	read: () => modelListCaches.map((cache) => ["", cache] as const),
+});
 export class ModelOptionsCacheMap<K, V> extends Map<K, V> {
 	generation = 0;
+	constructor() {
+		super();
+		modelListCaches.push(this);
+	}
 	override set(key: K, value: V): this {
 		this.generation++;
 		super.set(key, value);

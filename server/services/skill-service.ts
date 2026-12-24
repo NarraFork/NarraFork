@@ -25,6 +25,7 @@ import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { hotSafe, hotTimer } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
+import { registerMemoryHolder } from "../lib/memory/holders";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { isInsidePath } from "../lib/platform-path";
 import { resolveNarratorProjectId } from "./narrator-project";
@@ -142,6 +143,7 @@ interface CachedSkill {
 
 /** Cache keyed by SKILL.md absolute path → parsed result + mtime. */
 const skillCache = new Map<string, CachedSkill>();
+registerMemoryHolder({ name: "Skill files", read: () => skillCache });
 
 const SKILL_SUMMARY_REFRESH_TTL_MS = 15_000;
 const SKILL_DIRECTORY_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;

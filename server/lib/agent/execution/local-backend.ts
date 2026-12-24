@@ -20,7 +20,7 @@ import { resolveRgPath } from "../../ripgrep";
 import { loadSettings } from "../../settings";
 import { windowsSpawnEnvironment } from "../../win-env";
 import { clearInheritableHandlesBeforeSpawn } from "../../win-handle-guard";
-import { WorkerHandle } from "../../worker-runtime/lifecycle";
+import { trackWorkerThread, WorkerHandle } from "../../worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../../worker-runtime/pool";
 import { buildMinimalEnv, detectShell, killTree, type ShellInfo } from "../shell";
 import type {
@@ -90,7 +90,7 @@ async function globWorker(
 	const url = URL.createObjectURL(new Blob([BOUNDED_GLOB_WORKER], { type: "text/javascript" }));
 	let handle: WorkerHandle<Worker>;
 	try {
-		handle = WorkerHandle.bunThread(url);
+		handle = trackWorkerThread(WorkerHandle.bunThread(url), url);
 	} catch (error) {
 		URL.revokeObjectURL(url);
 		throw error;

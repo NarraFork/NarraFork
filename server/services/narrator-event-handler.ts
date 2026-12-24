@@ -53,6 +53,7 @@ import { sqliteErrorCode } from "../lib/db-resilience";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
+import { registerMemoryHolder } from "../lib/memory/holders";
 import { pinRecordingRequest } from "../lib/request-recorder";
 import {
 	DEFAULT_CONTEXT_THRESHOLDS,
@@ -801,6 +802,11 @@ const streamingSnapshots = hotSafe<Map<string, StreamingSnapshot>>(
 	"narrafork.streamingSnapshots",
 	() => new Map(),
 );
+registerMemoryHolder({
+	name: "Streaming snapshots",
+	perSession: true,
+	read: () => streamingSnapshots,
+});
 
 function getOrCreateSnapshot(narratorId: string): StreamingSnapshot {
 	let snap = streamingSnapshots.get(narratorId);

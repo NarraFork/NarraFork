@@ -1,6 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { registerMemoryHolder } from "./memory/holders";
 import { readFileCapped } from "./read-file-capped";
 
 type InstructionFile = NonNullable<Awaited<ReturnType<typeof readFileCapped>>>;
@@ -171,6 +172,7 @@ export class InstructionFileCache {
 }
 
 const instructionFileCache = new InstructionFileCache();
+registerMemoryHolder({ name: "Instruction files", read: () => [["", instructionFileCache]] });
 export const readInstructionFileCached = (path: string, maxBytes?: number) =>
 	instructionFileCache.read(path, maxBytes);
 

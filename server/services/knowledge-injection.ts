@@ -3,6 +3,7 @@ import { formatKnowledgeInjections as formatInjectionsBare } from "@shared/sidec
 
 export { formatInjectionsBare };
 
+import { registerMemoryHolder } from "../lib/memory/holders";
 import { settings } from "../lib/settings";
 import { knowledgeAcl } from "./knowledge-acl";
 import { knowledgeInjectionReads, knowledgeService } from "./knowledge-service";
@@ -179,6 +180,10 @@ interface MatcherCacheEntry {
 }
 const matcherCache = new Map<string, MatcherCacheEntry>();
 const MATCHER_CACHE_MAX_SCOPES = 64;
+registerMemoryHolder({
+	name: "Knowledge keyword matchers",
+	read: () => [...matcherCache].map(([scope, entry]) => [scope, entry.matcher] as const),
+});
 
 function matcherCacheKey(opts: {
 	collectionId?: string;

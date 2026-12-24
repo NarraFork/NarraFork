@@ -202,6 +202,7 @@ import { backfillIntegrationResourceBindingsOnStartup } from "./services/integra
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
 import { mainThreadProfiler } from "./services/main-thread-profiler";
+import { startMemorySampling } from "./services/memory-diagnostics";
 import { setMigrationPgHandle } from "./services/migration-db";
 import { startModelLibrary } from "./services/model-library";
 import {
@@ -326,6 +327,8 @@ const applyMainThreadProfilerSettings = () =>
 	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
 applyMainThreadProfilerSettings();
 subscribeSettingsChanges(applyMainThreadProfilerSettings);
+// One sample every five minutes: a memory report can then show growth, not just a moment.
+startMemorySampling();
 // Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
 void warmWindowsSystemProxy();
 

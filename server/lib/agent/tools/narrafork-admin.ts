@@ -1,4 +1,5 @@
 import { applyMcpLoadingPatch } from "@shared/mcp-loading-mode";
+import type { MemoryReport } from "@shared/memory-diagnostics";
 import { z } from "zod/v4";
 import { type NarraForkSettings, SETTING_DOCS } from "../../../lib/settings/index";
 import { isSensitiveHeaderName } from "../../../lib/settings/search-header-secrets";
@@ -9,7 +10,7 @@ import type { ToolDefinition, ToolResult } from "../types";
  *
  * Only loadable by admin users (enforced in handleLoadToolCommand).
  * Write operations (update/reset) require user permission via requestPermission.
- * Read operations (get) rely on loop-layer permission checks.
+ * Read operations (get, memory_report) rely on loop-layer permission checks.
  * Field documentation lives in settings/index.ts as SETTING_DOCS.
  */
 
@@ -276,6 +277,47 @@ export function isPermissionRuleAutoApproveMutation(
 	return mutatesAgentField("permissionRuleAutoApprove", action, path, value);
 }
 
+const MIB = 1024 * 1024;
+const mib = (bytes: number) => Math.round((bytes / MIB) * 10) / 10;
+const mibByName = (values: Readonly<Record<string, number>>) =>
+	Object.fromEntries(Object.entries(values).map(([name, bytes]) => [name, mib(bytes)]));
+
+/** What the model reads at once; everything else stays in the file. Sizes are MiB. */
+function summarizeMemoryReport(report: MemoryReport, file: string): string {
+	const busy = report.workers.filter((worker) => !worker.heap).length;
+	return JSON.stringify(
+		{
+			file,
+			note:
+				"Sizes are MiB; the file has bytes and every list in full. Parts add up to total. " +
+				"structures holds object shapes only. Holder sizes are estimates of the main thread, " +
+				"and data shared by several holders counts for the first one measured.",
+			total: mib(report.account.totalBytes),
+			parts: mibByName({ ...report.account.parts }),
+			...(report.gc
+				? {
+						beforeGc: {
+							total: mib(report.gc.before.totalBytes),
+							parts: mibByName({ ...report.gc.before.parts }),
+						},
+						gcPauseMs: report.gc.pauseMs,
+					}
+				: {}),
+			workers: { count: report.workers.length, ...(busy ? { busy } : {}) },
+			largestHolders: report.holders.items
+				.slice(0, 10)
+				.map(({ name, bytes, entries }) => ({ name, size: mib(bytes), entries })),
+			mainHeapNotInHolders: mib(report.holders.unlistedBytes),
+			...(report.holders.stopped ? { holdersIncomplete: report.holders.stopped } : {}),
+			largestSessions: report.sessions
+				.slice(0, 5)
+				.map(({ narratorId, bytes }) => ({ narratorId, size: mib(bytes) })),
+		},
+		null,
+		2,
+	);
+}
+
 export const narraforkAdminTool: ToolDefinition = {
 	name: "NarraForkAdmin",
 	description:
@@ -283,11 +325,14 @@ export const narraforkAdminTool: ToolDefinition = {
 		"Actions: get_settings (all settings with docs), " +
 		"get_setting (single key by dot-path), " +
 		"update_settings (partial merge, requires approval), " +
-		"reset_setting (revert to default, requires approval). " +
+		"reset_setting (revert to default, requires approval), " +
+		"memory_report (measure where the server process's memory is: threads, caches, sessions, " +
+		"SQLite, allocator; returns a summary and writes the full structured data to a temporary " +
+		"JSON file on the NarraFork host). " +
 		`Credentials are returned as ${MASK}; writing ${MASK} back keeps the stored value.`,
 	parameters: z.object({
 		action: z
-			.enum(["get_settings", "get_setting", "update_settings", "reset_setting"])
+			.enum(["get_settings", "get_setting", "update_settings", "reset_setting", "memory_report"])
 			.describe("The action to perform"),
 		path: z
 			.string()
@@ -303,13 +348,37 @@ export const narraforkAdminTool: ToolDefinition = {
 				"Settings object to merge (for 'update_settings'). " +
 					"Supports partial updates via deep merge. Example: { agent: { maxTurns: 300 } }",
 			),
+		gc: z
+			.boolean()
+			.optional()
+			.describe(
+				"For 'memory_report': collect garbage on the server's main thread first and report " +
+					"before and after. Pauses the server briefly.",
+			),
 	}),
 	async execute(args, ctx): Promise<ToolResult> {
-		const { action, path, value } = args as {
-			action: "get_settings" | "get_setting" | "update_settings" | "reset_setting";
+		const { action, path, value, gc } = args as {
+			action:
+				"get_settings" | "get_setting" | "update_settings" | "reset_setting" | "memory_report";
 			path?: string;
 			value?: Record<string, unknown>;
+			gc?: boolean;
 		};
+
+		if (action === "memory_report") {
+			const [{ collectMemoryReport }, { persistOutput }] = await Promise.all([
+				import("../../../services/memory-diagnostics"),
+				import("../truncate"),
+			]);
+			const report = await collectMemoryReport({
+				gc: gc ?? false,
+				detail: true,
+				signal: ctx.signal,
+			});
+			// The directory agents read long tool output from, cleaned up after a week.
+			const file = persistOutput(JSON.stringify(report, null, "\t"));
+			return { output: summarizeMemoryReport(report, file), title: "Memory report" };
+		}
 
 		// Application authorization guard, not an OS sandbox. Only the authenticated
 		// administrator settings route can change this opt-in, never an agent tool.

@@ -189,8 +189,9 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		category: "tools",
 		tool: {
 			toolName: "NarraForkAdmin",
-			descriptionEn: "Admin settings management — get and modify all NarraFork settings",
-			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置",
+			descriptionEn:
+				"Admin settings management — get and modify all NarraFork settings, and measure where the server's memory is",
+			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置，测量服务端内存用在哪",
 		},
 	},
 	{
