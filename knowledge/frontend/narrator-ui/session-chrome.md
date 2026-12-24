@@ -77,7 +77,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
+verified_at: 7ec22316f971e0f87ca7988029e355549b28ef57
 ---
 # 会话外框
 
@@ -107,6 +107,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 - `WorktreeRemovalDialog` 每次打开按会话、工作区和目标路径隔离状态；只有 `ready` 且带 `digest`、无需恢复并勾完确认的计划能提交。普通刷新仅在摘要及修订都相同时保留勾选；提交绑定 `planDigest`，强删附相同的 `confirmedLoss.digest`，忽略文件或隐藏索引单独勾选 `ignored` 后才传 `acknowledgeIgnored`。只撤记录（`rows`）不询问文件损失。
 - 删除失败后清空勾选和旧计划；无副作用且 409 附同目标的新计划时直接采用，否则保持忙碌并重取计划。失败原因和已执行的迁移、关闭等影响与预期影响分开；重取失败仍可单独重试检查，不能重放删除。
 - `recovery` 为 `pending` 或 `unknown` 时，弹窗提供核验而非删除。已恢复或无变更时再读计划；已完成退役时结束，不再请求删除。Git 清单已无该路径时，本机有删除能力的会话可在列表里按原路径单独核验。核验与创建回执对账走不同端点。
+- 输入框上方状态栏（`header/NarratorStatusToolbar.tsx`）的预算取整行宽度减去固定兄弟项，为状态文字留 96px，按优先级把动作收进「更多」。全收完仍放不下时，桌面的模型触发器收缩并省略，不越过左侧的用量圈；测量始终用未压缩的宽度。会话面板窄于 640px 用窄版控件，此时视口可能很宽，不能按 `vw` 估算剩余空间。
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
@@ -150,6 +151,7 @@ verified_at: 20211f863a72a84445beebe682d9777b9a5387bc
 - 改模型菜单：`ModelMenuItems.browser.test.ts` 覆盖宽屏浮层边界与焦点、窄屏返回位置、输入法和供应商记忆、切换手选来源不影响全局用途。`ModelMenuItems.test.tsx`、`model-menu-selection.test.ts` 覆盖选择值与状态。
 - 后台任务的运行中、顺便提问、已结束分区各用一个带边框的 `Paper`，`BackgroundTasksDrawer.module.css` 给相邻任务画分隔线。普通任务、Watch 与顺便提问共用紧凑行样式，活动状态以圆点和文字同时标识；改布局跑 `background-tasks-layout.browser.test.ts`（含窄 dock、中英文长命令及按钮交互）。
 - `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
+- 改状态栏布局：`interaction/NarratorInteractionStatusBar.browser.test.ts` 用真实 Chromium 检查手机宽度、窄分栏和桌面控件互不重叠，以及窄版字母上的快捷操作。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。
