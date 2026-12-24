@@ -1099,6 +1099,7 @@ describe("user preferences secret serialization", () => {
 	});
 
 	it("checks a new notification webhook and leaves the stored one alone", async () => {
+		authUser.role = "user";
 		const stored = "https://10.0.0.8/hook/123456";
 		seedPreferences([], { notifyFeishuWebhook: stored });
 		const patch = (body: Record<string, unknown>) =>
