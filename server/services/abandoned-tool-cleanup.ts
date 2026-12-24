@@ -21,6 +21,7 @@ import { db } from "../db";
 import { narratorToolCalls } from "../db/schema";
 import { logger } from "../lib/logger";
 import { pendingPermissions } from "./narrator-session-state";
+import { broadcastSettledToolCalls, settledToolCallColumns } from "./settled-tool-broadcast";
 
 /** Never-started non-terminal rows older than this are considered abandoned. */
 export const ABANDONED_TOOL_CALL_TTL_MS = 30 * 60_000;
@@ -120,8 +121,13 @@ export async function cleanupAbandonedToolCalls(
 					isNull(narratorToolCalls.executionStartedAt),
 				),
 			)
-			.returning({ id: narratorToolCalls.id });
-		if (updated.length === 1) cleaned++;
+			.returning(settledToolCallColumns);
+		if (updated.length !== 1) continue;
+		cleaned++;
+		broadcastSettledToolCalls(row.narratorId, updated, {
+			status: "fail",
+			output: ABANDONED_TOOL_CALL_ERROR,
+		});
 	}
 
 	if (cleaned > 0 || skippedLive > 0) {

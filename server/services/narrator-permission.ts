@@ -152,6 +152,7 @@ import {
 	type NarratorSurfaceReadBudget,
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
+import { broadcastSettledToolCalls, settledToolCallColumns } from "./settled-tool-broadcast";
 import { isRuntimeToolNameAllowed } from "./subagent-tools";
 import {
 	isGitControlRelativePath,
@@ -6465,6 +6466,22 @@ export async function loadSubagentDecision(
 	}
 }
 
+/** The run is gone, so no tool_result follows; `permission_resolved` alone carries no verdict. */
+async function failAbortedPermission(narratorId: string, toolCallId: string): Promise<void> {
+	const message = "Narrator aborted";
+	const failed = await db
+		.update(narratorToolCalls)
+		.set({
+			status: "fail",
+			errorMessage: message,
+			permissionDecidedBy: "aborted",
+			permissionDecidedAt: new Date().toISOString(),
+		})
+		.where(eq(narratorToolCalls.id, toolCallId))
+		.returning(settledToolCallColumns);
+	broadcastSettledToolCalls(narratorId, failed, { status: "fail", output: message });
+}
+
 export async function handlePermission(
 	narratorId: string,
 	signal: AbortSignal,
@@ -7771,15 +7788,7 @@ export async function handlePermission(
 			toolUseId,
 			...routingIdentity,
 		});
-		await db
-			.update(narratorToolCalls)
-			.set({
-				status: "fail",
-				errorMessage: "Narrator aborted",
-				permissionDecidedBy: "aborted",
-				permissionDecidedAt: new Date().toISOString(),
-			})
-			.where(eq(narratorToolCalls.id, toolCallId));
+		await failAbortedPermission(narratorId, toolCallId);
 		return { behavior: "deny", message: "Narrator aborted" };
 	}
 
@@ -7812,15 +7821,7 @@ export async function handlePermission(
 				toolUseId,
 				...routingIdentity,
 			});
-			await db
-				.update(narratorToolCalls)
-				.set({
-					status: "fail",
-					errorMessage: "Narrator aborted",
-					permissionDecidedBy: "aborted",
-					permissionDecidedAt: new Date().toISOString(),
-				})
-				.where(eq(narratorToolCalls.id, toolCallId));
+			await failAbortedPermission(narratorId, toolCallId);
 			await mirrorPermissionStatusToTarget(narratorId, broadcastTargetId, "working");
 			resolve({ behavior: "deny", message: "Narrator aborted" });
 		};

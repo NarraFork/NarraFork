@@ -38,6 +38,8 @@ function fixture(file = false) {
 	if (directory) directories.push(directory);
 	const db = new Database(directory ? join(directory, "fixture.db") : ":memory:");
 	connections.push(db);
+	// A worker opening or closing its own connection to the file briefly locks it.
+	db.run("PRAGMA busy_timeout = 1000");
 	db.run("PRAGMA journal_mode = WAL");
 	db.run(modelHistoryFixtureSql);
 	db.run(renderModelHistoryRevisionSql("sqlite"));
