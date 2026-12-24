@@ -811,6 +811,44 @@ for (const director of [false, true]) {
 	);
 }
 
+browserTest(
+	"Canvas: a CSS-hidden floating workspace view defers edits without losing its mounted state",
+	async () => {
+		await withFixture(async (page) => {
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.enableCanvasProbe());
+			const a = await idFor(page, "terminal");
+			const b = await idFor(page, "browser");
+			const marker = (id: string, revision: number) =>
+				`[data-panel="${id}"] [data-canvas-revision="${revision}"]`;
+			await page.click('[data-open="grid-terminal"]');
+			await page.waitForSelector(marker(a, 1));
+			await page.click('[data-open="grid-browser"]');
+			await page.waitForSelector(marker(b, 1));
+			expect(
+				await page.$eval(
+					marker(a, 1),
+					(node) =>
+						getComputedStyle(node).visibility === "hidden" &&
+						node.getBoundingClientRect().width > 0,
+				),
+			).toBe(true);
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.editCanvas());
+			await page.waitForSelector(marker(b, 2));
+			expect(
+				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.canvasBuilds),
+			).toBe(3);
+			expect(await page.$(marker(a, 1))).not.toBeNull();
+			await page.click('[data-open="grid-terminal"]');
+			await page.waitForSelector(marker(a, 2));
+			expect(
+				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.canvasBuilds),
+			).toBe(4);
+			expect(panelState(await state(page), a)).toMatchObject({ mounts: 1, cleanups: 0 });
+		});
+	},
+	30_000,
+);
+
 for (const director of [false, true]) {
 	for (const action of ["pin", "close"] as const) {
 		browserTest(

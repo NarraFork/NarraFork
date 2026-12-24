@@ -30,6 +30,7 @@ import { notifications } from "@mantine/notifications";
 import { isSubagentModelInheritance } from "@shared/model-inheritance";
 import { formatTokensPerSecond } from "@shared/pretext-layout/turn-usage";
 import type { SubagentModelPools } from "@shared/subagent-model-policy";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconChevronDown,
 	IconChevronRight,
@@ -1009,7 +1010,7 @@ function NarratorDetailsContent({
 						<Group justify="flex-end" gap={4}>
 							{enabledTools.map((tool) => (
 								<Badge key={tool} variant="outline" size="sm">
-									{tool}
+									{toolDisplayName(tool)}
 								</Badge>
 							))}
 						</Group>
@@ -2128,7 +2129,7 @@ function NarratorDetailsContent({
 									{pendingPermissions.map((permission) => (
 										<Group key={permission.id} gap={6} justify="flex-end">
 											<Badge color="yellow" variant="light">
-												{permission.toolName}
+												{toolDisplayName(permission.toolName)}
 											</Badge>
 											<Badge variant="outline">{permission.id.slice(0, 8)}</Badge>
 										</Group>

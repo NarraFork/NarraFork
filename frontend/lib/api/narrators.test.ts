@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ComposerDocument } from "@shared/composer-document";
+import { sessionAttentionCursor, sessionQuestionCursor } from "@shared/human-attention";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { ApiError } from "./client";
 import { api } from "./index";
@@ -24,6 +25,88 @@ describe("narrators API", () => {
 		} else {
 			Object.defineProperty(g, "localStorage", { value: originalLocalStorage, configurable: true });
 		}
+	});
+
+	test("a decision request always ends, so it cannot hold its item's lock forever", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const signals: unknown[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (_url: string, init?: RequestInit) => {
+				signals.push(init?.signal);
+				return Response.json({ ok: true });
+			},
+		});
+		await api.answerAsyncQuestion("n", "q", { answers: {} });
+		await api.supplementAsyncQuestion("n", "q", { text: "more" });
+		await api.dismissAsyncQuestion("n", "q");
+		await api.ignoreAsyncQuestion("n", "q");
+		await api.approvePermission("p");
+		await api.denyPermission("p");
+		await api.deferPermissionQuestion("p");
+		await api.reflectQuestion("p");
+		await api.reflectPlan("p");
+		expect(signals).toHaveLength(9);
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+	});
+
+	test("session attention rejects questions-only cursors before fetch; cursor-only calls still work", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const requests: string[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string) => {
+				requests.push(url);
+				return Response.json({ items: [], nextCursor: null });
+			},
+		});
+		const narratorId = "owner";
+		const legacy = sessionQuestionCursor(narratorId);
+		await expect(api.getHumanAttention({ narratorId, cursor: legacy })).rejects.toThrow();
+		expect(requests).toHaveLength(0);
+		await api.getHumanAttention({ narratorId });
+		await api.getHumanAttention({ cursor: legacy });
+		expect(requests).toEqual([
+			`/api/narrators/human-attention?cursor=${sessionAttentionCursor(narratorId)}`,
+			`/api/narrators/human-attention?cursor=${legacy}`,
+		]);
+	});
+
+	test("question row lookup sends each ledger id once, forwards cancellation and never falls back to a page", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const requests: { url: URL; signal?: AbortSignal | null }[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string, init: RequestInit) => {
+				requests.push({ url: new URL(url, "https://example.test"), signal: init.signal });
+				return Response.json({ items: [], nextCursor: null, openCount: 0 });
+			},
+		});
+		const toolCallIds = Array.from({ length: 32 }, (_, i) => `call-${i}`);
+		const { signal } = new AbortController();
+		await api.getAsyncQuestions("owner", { filter: "all", limit: 32, toolCallIds }, signal);
+		for (const ids of [[], [...toolCallIds, "overflow"]]) {
+			await expect(api.getAsyncQuestions("owner", { toolCallIds: ids })).rejects.toThrow(
+				RangeError,
+			);
+		}
+		expect(requests).toHaveLength(1);
+		const { url } = requests[0];
+		expect(requests[0].signal).toBe(signal);
+		expect(url.pathname).toBe("/api/narrators/owner/questions");
+		expect(url.searchParams.getAll("toolCallIds")).toEqual(toolCallIds);
+		expect(url.searchParams.get("filter")).toBe("all");
+		expect(url.searchParams.get("limit")).toBe("32");
+		expect(url.searchParams.has("cursor")).toBe(false);
 	});
 
 	test.each([false, true])(

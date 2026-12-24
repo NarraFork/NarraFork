@@ -80,10 +80,7 @@ export const FILE_MUTATING_TOOLS = new Set([
 function isFileMutation(toolName: string, input: unknown): boolean {
 	return (
 		FILE_MUTATING_TOOLS.has(toolName) &&
-		!(
-			toolName === GEN_UI_TOOL_NAME &&
-			isGenUiReadAction((input as Record<string, unknown> | null)?.action)
-		)
+		!(toolName === GEN_UI_TOOL_NAME && isGenUiReadAction(input))
 	);
 }
 

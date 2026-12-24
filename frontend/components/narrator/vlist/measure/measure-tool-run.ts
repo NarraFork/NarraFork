@@ -68,6 +68,7 @@
  * reasoning / measure-system-simple templates.
  */
 
+import { ACTIVITY_VISIBLE_SUFFIX } from "@shared/history-display";
 import {
 	BARE_ROW_CHEVRON,
 	BARE_ROW_CONTENT,
@@ -101,11 +102,8 @@ import { SPACING, typographyMetrics } from "../pretext-fonts";
 // `@shared/pretext-layout/row-metrics` directly, so this edge is the only one
 // between the two modules.
 import {
-	badgeRowHeight,
 	CARD_BORDER as SUBAGENT_CARD_BORDER,
 	CARD_PADDING as SUBAGENT_CARD_PADDING,
-	DESC_LEFT,
-	DESC_MARGIN_TOP,
 	type MeasuredSubagent,
 	measureSubagentCard,
 	type SubagentCardData,
@@ -244,7 +242,7 @@ export const TRACE_BODY_BORDER_LEFT = 2;
 /** Generic default (reasoning-style). */
 export const TRACE_DEFAULT_MAX_VISIBLE = 5;
 /** ActivityTrace rows visible before the fold. */
-export const ACTIVITY_MAX_VISIBLE = 10;
+export const ACTIVITY_MAX_VISIBLE = ACTIVITY_VISIBLE_SUFFIX;
 /** ReasoningStepsTrace step titles visible before the fold. */
 export const REASONING_STEPS_MAX_VISIBLE = 5;
 
@@ -899,22 +897,20 @@ export function measureCollapsibleTrace(
 		// `border + padding` inside the block. Pure restatement of the card chrome —
 		// the morph controller animates the outgoing summary row toward this rect.
 		//
-		// Per KIND: a tool card's successor of the folded summary row is its header
-		// line (`Read · file.ts`); a subagent card's is its DESCRIPTION line — the
-		// badge row above it carries chips, not the title text the row showed.
+		// Both tools and agents keep their title on the first line.
 		let drillHeader: MeasuredTraceRow["drillHeader"] = null;
 		if (cardMeasured != null) {
 			if (cardKind === "subagent-card") {
-				const border =
-					(cardMeasured as MeasuredSubagent).borderHeight > 0 ? SUBAGENT_CARD_BORDER : 0;
-				drillHeader = {
-					// Badge row + description gap, at the reader's typography — the same
-					// numbers `measureSubagentCard` reserves for the header stack.
-					top: border + SUBAGENT_CARD_PADDING + badgeRowHeight() + DESC_MARGIN_TOP,
-					left: border + SUBAGENT_CARD_PADDING + DESC_LEFT,
-					width: Math.max(1, contentWidth - 2 * (border + SUBAGENT_CARD_PADDING) - DESC_LEFT),
-					height: typographyMetrics().line.xs,
-				};
+				const { borderHeight, headerHeight } = cardMeasured as MeasuredSubagent;
+				const border = borderHeight > 0 ? SUBAGENT_CARD_BORDER : 0;
+				drillHeader = !headerHeight
+					? null
+					: {
+							top: border + SUBAGENT_CARD_PADDING,
+							left: border + SUBAGENT_CARD_PADDING,
+							width: Math.max(1, contentWidth - 2 * (border + SUBAGENT_CARD_PADDING)),
+							height: headerHeight - SUBAGENT_CARD_PADDING * 2,
+						};
 			} else {
 				const drillBorder = (cardMeasured as MeasuredToolCall).hasBorder ? CARD_BORDER : 0;
 				drillHeader = {

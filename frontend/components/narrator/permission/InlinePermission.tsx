@@ -10,7 +10,6 @@
  */
 
 import { usePermissionFilePreview } from "@frontend/hooks/useNarrator";
-import { readSession, removeSession, writeSession } from "@frontend/lib/session-store";
 import type { PendingPermission } from "@frontend/types/narrator";
 import {
 	Badge,
@@ -32,9 +31,11 @@ import { DiffView } from "../diff/DiffView";
 import { MESSAGE_SELECTION_IGNORE_ATTR } from "../message/MessageSelectionCtx";
 import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuestionBanner";
 import type { AttentionDecisionEvents } from "../question/GlobalQuestionInbox";
+import type { QuestionResponse } from "../question/question-receipt";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { type PermButton, PermButtonBar } from "./PermButtonBar";
-import { usePermissionTextareaStyle } from "./permission-textarea-typography";
+import { usePermissionDecision, usePermissionDraft } from "./permission-draft";
+import { usePermissionTextareaStyle, usePlanFeedbackRows } from "./permission-textarea-typography";
 import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
 
 const noop = () => {};
@@ -135,64 +136,7 @@ function StructSedChangePreview({ permission }: { permission: PendingPermission 
 	);
 }
 
-// --- Permission draft persistence ---
-
-/**
- * Ceiling for one stored permission draft (feedback + edited plan).
- *
- * Was 256k envelope / 120k per field. These drafts are keyed by PERMISSION ID, an
- * id space that grows with every prompt the user never decided, so a generous
- * per-entry ceiling multiplied straight into `sessionStorage` pressure. An edited
- * plan is the larger of the two fields and still fits comfortably here; anything
- * past it is kept in component state and simply not mirrored.
- */
-const PERMISSION_DRAFT_STORAGE_MAX_CHARS = 32_000;
-const PERMISSION_DRAFT_FIELD_MAX_CHARS = 24_000;
-
-interface StoredPermissionDraft {
-	feedback: string;
-	editedPlan: string | null;
-}
-
-function readStoredPermissionDraft(draftId: string): StoredPermissionDraft | null {
-	try {
-		const raw = readSession("permission-draft", draftId);
-		if (!raw) return null;
-		const parsed = JSON.parse(raw) as { feedback?: unknown; editedPlan?: unknown };
-		const feedback =
-			typeof parsed.feedback === "string" &&
-			parsed.feedback.length <= PERMISSION_DRAFT_FIELD_MAX_CHARS
-				? parsed.feedback
-				: "";
-		const editedPlan =
-			typeof parsed.editedPlan === "string" &&
-			parsed.editedPlan.length <= PERMISSION_DRAFT_FIELD_MAX_CHARS
-				? parsed.editedPlan
-				: null;
-		return { feedback, editedPlan };
-	} catch {
-		return null;
-	}
-}
-
-function canPersistPermissionDraft(feedback: string, editedPlan: string | null): boolean {
-	if (feedback.length > PERMISSION_DRAFT_FIELD_MAX_CHARS) return false;
-	if (editedPlan && editedPlan.length > PERMISSION_DRAFT_FIELD_MAX_CHARS) return false;
-	return JSON.stringify({ feedback, editedPlan }).length <= PERMISSION_DRAFT_STORAGE_MAX_CHARS;
-}
-
-export function InlinePermission({
-	permission,
-	readOnly,
-	onDecision,
-	onQuestionSubmit,
-	onQuestionReflect,
-	onQuestionDeny,
-	onQuestionDefer,
-	onPlanReflect,
-	onPlanPreviewChange,
-	attention,
-}: {
+interface InlinePermissionProps {
 	permission: PendingPermission;
 	readOnly?: boolean;
 	attention?: AttentionDecisionEvents;
@@ -202,19 +146,50 @@ export function InlinePermission({
 		feedbackText?: string,
 		compactAfter?: boolean,
 		updatedPlan?: string,
-	) => void;
-	onQuestionSubmit?: (requestId: string, answers: Record<string, string>) => void;
-	onQuestionReflect?: (requestId: string) => Promise<void> | void;
-	onQuestionDeny?: (requestId: string) => void;
+	) => Promise<{ ok: boolean }> | void;
+	onQuestionSubmit?: (
+		requestId: string,
+		answers: Record<string, string>,
+	) => Promise<QuestionResponse>;
+	onQuestionReflect?: (requestId: string) => Promise<QuestionResponse>;
+	onQuestionDeny?: (requestId: string) => Promise<QuestionResponse>;
 	/** Release the blocked loop and move the question to the async inbox. */
-	onQuestionDefer?: (requestId: string) => Promise<void> | void;
+	onQuestionDefer?: (requestId: string) => Promise<QuestionResponse>;
 	/**
 	 * Run one plan reflection for this waiting plan approval. Only offered where the backend
 	 * still holds a reflection runner for the request (`planReflectionAvailable`).
 	 */
-	onPlanReflect?: (requestId: string) => Promise<void> | void;
-	onPlanPreviewChange?: (requestId: string, previewPlan: string | null) => void;
-}) {
+	onPlanReflect?: (requestId: string) => Promise<{ ok: boolean } | void> | void;
+}
+
+export function InlinePermission(props: InlinePermissionProps) {
+	if (props.attention) return <PermissionEditor {...props} draft={props.attention.draft} />;
+	return <TranscriptPermission {...props} />;
+}
+
+function TranscriptPermission(props: InlinePermissionProps) {
+	const { permission } = props;
+	const draft = usePermissionDraft({
+		source: "permission",
+		narratorId: permission.ownerNarratorId ?? permission.subagentNarratorId ?? "",
+		requestId: permission.id,
+		toolCallId: permission.id,
+	});
+	return <PermissionEditor key={draft.key} {...props} draft={draft} />;
+}
+
+function PermissionEditor({
+	permission,
+	readOnly,
+	onDecision,
+	onQuestionSubmit,
+	onQuestionReflect,
+	onQuestionDeny,
+	onQuestionDefer,
+	onPlanReflect,
+	attention,
+	draft,
+}: InlinePermissionProps & { draft: ReturnType<typeof usePermissionDraft> }) {
 	const { t } = useTranslation("narrator");
 	const { t: tc } = useTranslation("common");
 	const permissionCapability = useNarratorPermissionsCapability();
@@ -238,39 +213,11 @@ export function InlinePermission({
 	const isActivePermission = permission.id === activePermissionId;
 	// In the transcript both textareas paint the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
-	const draftKey = permission.id;
-	const storedDraftRef = useRef<StoredPermissionDraft | null | undefined>(undefined);
-	const getStoredDraft = () => {
-		if (storedDraftRef.current === undefined) {
-			storedDraftRef.current = readStoredPermissionDraft(draftKey) ?? null;
-		}
-		return storedDraftRef.current;
-	};
-	const [feedback, setFeedback] = useState(() => getStoredDraft()?.feedback ?? "");
-	const [editing, setEditing] = useState(() => {
-		const storedDraft = getStoredDraft();
-		if (storedDraft?.editedPlan != null) {
-			const pt =
-				permission.toolName === "ExitPlanMode" && typeof permission.inputJson?.plan === "string"
-					? permission.inputJson.plan
-					: null;
-			return storedDraft.editedPlan !== pt;
-		}
-		return false;
-	});
-	const [editedPlan, setEditedPlan] = useState<string | null>(
-		() => getStoredDraft()?.editedPlan ?? null,
-	);
-
-	// Persist draft to sessionStorage
-	useEffect(() => {
-		const hasContent = feedback || editedPlan !== null;
-		if (hasContent && canPersistPermissionDraft(feedback, editedPlan)) {
-			writeSession("permission-draft", draftKey, JSON.stringify({ feedback, editedPlan }));
-		} else {
-			removeSession("permission-draft", draftKey);
-		}
-	}, [draftKey, feedback, editedPlan]);
+	const feedbackRows = usePlanFeedbackRows();
+	const planDialog = permission.toolName === "ExitPlanMode" && feedbackRows !== undefined;
+	const editButton = useRef<HTMLButtonElement>(null);
+	const form = usePermissionDecision(draft, effectiveReadOnly, attention);
+	const { feedback, editedPlan } = form.version;
 
 	// Notify parent when feedback presence changes so the Enter hint can auto-switch
 	// Only the active (earliest) permission should drive the global Enter key behavior.
@@ -284,8 +231,10 @@ export function InlinePermission({
 	}, [effectiveReadOnly, isActivePermission, registerActions, setButtonCount]);
 
 	// Feedback confirmation dialog state (must be before early returns)
-	const [feedbackConfirmOpen, setFeedbackConfirmOpen] = useState(false);
-	const [pendingCompactAfter, setPendingCompactAfter] = useState<boolean | undefined>();
+	const [confirmation, setConfirmation] = useState<{
+		version: typeof form.version;
+		compactAfter?: boolean;
+	} | null>(null);
 
 	// ExitPlanMode plan content is rendered by the tool card itself. The permission
 	// area only exposes approval controls and an explicit edit mode.
@@ -294,16 +243,17 @@ export function InlinePermission({
 			? permission.inputJson.plan
 			: null;
 	const isExitPlan = permission.toolName === "ExitPlanMode";
-	const planEdited = editedPlan !== null && editedPlan !== planText;
-	const previewPlan =
-		isExitPlan && planText && (editing || planEdited) ? (editedPlan ?? planText) : null;
-
-	useEffect(() => {
-		onPlanPreviewChange?.(permission.id, previewPlan);
-	}, [onPlanPreviewChange, permission.id, previewPlan]);
-	useEffect(() => {
-		return () => onPlanPreviewChange?.(permission.id, null);
-	}, [onPlanPreviewChange, permission.id]);
+	const planEdited = isExitPlan && editedPlan !== null && editedPlan !== planText;
+	// The inbox previews the shared draft; the transcript still shows the original plan.
+	// An incoming edit must not open a dialog or offer an unreviewed version to Enter.
+	const [manualEditing, setEditing] = useState(!planDialog && planEdited && !!attention);
+	const [reviewedPlan, setReviewedPlan] = useState<string | null>(null);
+	const needsReview = !attention && planEdited && editedPlan !== reviewedPlan;
+	const editing = manualEditing || (!planDialog && needsReview);
+	const inlineEditing = editing && !planDialog;
+	// A second editor can both change the plan and start a decision while the portal is open.
+	if (confirmation && (confirmation.version !== form.version || form.busy || effectiveReadOnly))
+		setConfirmation(null);
 
 	// AskUserQuestion: render the full question form inline
 	const askQuestions =
@@ -313,78 +263,81 @@ export function InlinePermission({
 	// An outline session's plan (outline P2 PR 8): its own approval, against the diff from the
 	// previous version, with the three choices.
 	if (isOutlinePlanApproval(permission)) {
-		return (
-			<OutlinePlanApproval
-				permission={permission}
-				readOnly={effectiveReadOnly}
-				attention={attention}
-			/>
-		);
+		return <OutlinePlanApproval permission={permission} readOnly={effectiveReadOnly} form={form} />;
 	}
 	if (permission.toolName === "AskUserQuestion" && askQuestions.length > 0) {
 		return (
 			<Box mt="xs" {...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}>
 				<AskUserQuestionBanner
 					requestId={permission.id}
+					narratorId={permission.ownerNarratorId ?? permission.subagentNarratorId ?? undefined}
 					questions={askQuestions}
 					readOnly={effectiveReadOnly || !permissionInputSupported}
 					reflectionDeadline={permission.reflectionDeadline}
-					onSubmit={(reqId, answers) => onQuestionSubmit?.(reqId, answers)}
-					onReflect={(reqId) => onQuestionReflect?.(reqId)}
-					onDeny={(reqId) => onQuestionDeny?.(reqId)}
-					{...(onQuestionDefer ? { onDefer: (reqId: string) => onQuestionDefer(reqId) } : {})}
+					onSubmit={onQuestionSubmit}
+					onReflect={onQuestionReflect}
+					onDeny={onQuestionDeny}
+					onDefer={onQuestionDefer}
 				/>
 			</Box>
 		);
 	}
 
 	const localizedDecisionReason = permission.decisionReason ?? null;
+	const hasPlanFeedback = isExitPlan && !!feedback.trim();
+	// Only an editable transcript plan with a live runner reserved a reflection slot.
+	const reflectSlot = planDialog && !!onPlanReflect && permission.planReflectionAvailable === true;
 
+	const allow = (compactAfter?: boolean) => {
+		setConfirmation(null);
+		if (!onDecision || editing || needsReview || (planEdited && !permissionInputSupported)) return;
+		form.run("allow", () =>
+			onDecision(
+				permission.id,
+				"allow",
+				feedback || undefined,
+				compactAfter,
+				planEdited ? (editedPlan ?? undefined) : undefined,
+			),
+		);
+	};
 	const handleAllow = (compactAfter?: boolean) => {
-		// If ExitPlanMode and user has feedback text, show confirmation dialog
-		if (isExitPlan && feedback.trim()) {
-			setPendingCompactAfter(compactAfter);
-			setFeedbackConfirmOpen(true);
-			return;
-		}
-		removeSession("permission-draft", draftKey);
-		onDecision?.(
-			permission.id,
-			"allow",
-			feedback || undefined,
-			compactAfter,
-			planEdited ? (editedPlan ?? undefined) : undefined,
-		);
+		if (!form.canRun() || editing || needsReview) return;
+		if (hasPlanFeedback) {
+			setConfirmation({ version: form.version, compactAfter });
+		} else allow(compactAfter);
+	};
+	const deny = () => {
+		setConfirmation(null);
+		if (onDecision)
+			form.run("deny", () => onDecision(permission.id, "deny", feedback || undefined));
 	};
 
-	const handleConfirmExecute = () => {
-		setFeedbackConfirmOpen(false);
-		removeSession("permission-draft", draftKey);
-		onDecision?.(
-			permission.id,
-			"allow",
-			feedback || undefined,
-			pendingCompactAfter,
-			planEdited ? (editedPlan ?? undefined) : undefined,
-		);
+	const closePlanEditor = (unreviewed: boolean) => {
+		setEditing(false);
+		// Enter follows the enabled buttons: Edit is first until Execute and Accept & Reset
+		// are restored. Escape closes the portal without certifying the shared revision.
+		if (planDialog && isActivePermission && focusIndex !== null) setFocusIndex(unreviewed ? 0 : 2);
 	};
-
-	const handleConfirmRevise = () => {
-		setFeedbackConfirmOpen(false);
-		removeSession("permission-draft", draftKey);
-		onDecision?.(permission.id, "deny", feedback || undefined);
+	const finishPlanEdit = () => {
+		if (!form.canRun()) return;
+		setReviewedPlan(editedPlan);
+		closePlanEditor(false);
 	};
-
-	const handleStartEdit = () => {
-		if (planText && editedPlan === null) {
-			setEditedPlan(planText);
-		}
-		setEditing(true);
+	const handleResetEdit = () => {
+		if (!form.canRun()) return;
+		form.write({ editedPlan: null });
+		setReviewedPlan(null);
+		closePlanEditor(false);
 	};
 
 	// Regular permission: feedback textarea + Allow/Deny buttons
 	return (
-		<Box mt="xs" {...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}>
+		<Box
+			mt="xs"
+			className={planDialog ? "nf-type-scope" : undefined}
+			{...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}
+		>
 			{/* ExitPlanMode is a plan-approval gate, not a filesystem/command action:
 			    its routed "target" is just the plan file the platform already read.
 			    Showing device/cwd/lexical/canonical paths there is noise, and the
@@ -440,20 +393,69 @@ export function InlinePermission({
 					</Paper>
 				)}
 			{permission.toolName === "StructSed" && <StructSedChangePreview permission={permission} />}
-			{planEdited && !editing && (
-				<Badge size="xs" color="indigo" variant="light" mb={4}>
+			{planEdited && !editing && !planDialog && (
+				<Badge
+					size="xs"
+					color="indigo"
+					variant="light"
+					mb={4}
+					style={{ display: "flex", width: "fit-content" }}
+				>
 					{t("planEdited")}
 				</Badge>
 			)}
-			{planText && editing && (
+			{planDialog && planText && (
+				<Modal
+					opened={editing}
+					onClose={() => closePlanEditor(needsReview)}
+					title={t("planEdit")}
+					size="xl"
+					centered
+					returnFocus={false}
+					onExitTransitionEnd={() => editButton.current?.focus({ preventScroll: true })}
+				>
+					<Textarea
+						data-testid="plan-editor"
+						data-autofocus
+						aria-label={t("planEdit")}
+						value={editedPlan ?? planText}
+						onChange={(e) => form.write({ editedPlan: e.currentTarget.value })}
+						disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						styles={{
+							input: {
+								...textareaStyle,
+								fontFamily: "monospace",
+								height: "min(55dvh, 36rem)",
+							},
+						}}
+					/>
+					<Group mt="sm" justify="flex-end">
+						<Button
+							variant="subtle"
+							color="gray"
+							onClick={handleResetEdit}
+							disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						>
+							{t("planEditReset")}
+						</Button>
+						<Button
+							onClick={finishPlanEdit}
+							disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
+						>
+							{t("planEditDone")}
+						</Button>
+					</Group>
+				</Modal>
+			)}
+			{planText && inlineEditing && (
 				<Textarea
 					mb="xs"
 					value={editedPlan ?? planText}
-					onChange={(e) => setEditedPlan(e.currentTarget.value)}
+					onChange={(e) => form.write({ editedPlan: e.currentTarget.value })}
 					autosize
 					minRows={8}
 					maxRows={30}
-					disabled={effectiveReadOnly || !permissionInputSupported}
+					disabled={effectiveReadOnly || !permissionInputSupported || form.busy}
 					styles={{
 						input: {
 							fontFamily: "monospace",
@@ -472,7 +474,9 @@ export function InlinePermission({
 						permission.toolName === "RemoveWorktree" ||
 						(permission.toolName === "Team" && permission.inputJson?.action === "cleanup")
 							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
-							: undefined
+							: planDialog
+								? { overflowWrap: "anywhere" }
+								: undefined
 					}
 				>
 					{localizedDecisionReason}
@@ -483,35 +487,42 @@ export function InlinePermission({
 				placeholder={t("feedbackPlaceholder")}
 				data-testid="permission-feedback"
 				value={feedback}
-				onChange={(e) => setFeedback(e.currentTarget.value)}
+				onChange={(e) => form.write({ feedback: e.currentTarget.value })}
 				onKeyDown={(e) => {
 					// In a decision round only an explicit action may decide and advance the card.
 					if (attention) return;
 					// Enter in feedback textarea → deny with feedback
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && feedback.trim()) {
 						e.preventDefault();
-						removeSession("permission-draft", draftKey);
-						onDecision?.(permission.id, "deny", feedback);
+						deny();
 					}
 				}}
-				autosize
+				autosize={feedbackRows === undefined}
+				rows={feedbackRows}
 				minRows={1}
 				maxRows={3}
 				mb="xs"
-				disabled={effectiveReadOnly}
+				disabled={effectiveReadOnly || form.busy}
 				styles={textareaStyle ? { input: textareaStyle } : undefined}
 			/>
+			{attention && form.failed && !effectiveReadOnly && (
+				<Text role="alert" c="red" size="sm">
+					{t("humanAttentionDecisionError")}
+				</Text>
+			)}
 			{effectiveReadOnly ? (
 				<Text size="xs" c="dimmed">
 					{t("permissionActionsUnavailable")}
 				</Text>
 			) : (
 				<PermButtonBar
+					disabled={form.busy || (planDialog && editing)}
+					title={form.switching ? t("permissionWorkspaceSwitching") : undefined}
 					focusIndex={isActivePermission ? focusIndex : null}
 					setFocusIndex={isActivePermission ? setFocusIndex : undefined}
 					buttons={(() => {
 						const btns: PermButton[] = [];
-						if (!editing) {
+						if (!inlineEditing) {
 							btns.push({
 								label: isExitPlan
 									? t("planExecute")
@@ -519,12 +530,14 @@ export function InlinePermission({
 										? t("permissionRuleRequest.approve")
 										: tc("allow"),
 								color: "green",
+								disabled: needsReview,
 								onClick: () => handleAllow(),
 							});
 						}
-						if (!editing && isExitPlan) {
+						if (!inlineEditing && isExitPlan) {
 							btns.push({
 								label: t("acceptAndResetContext"),
+								disabled: needsReview,
 								color: "teal",
 								variant: "light",
 								onClick: () => handleAllow(true),
@@ -532,24 +545,28 @@ export function InlinePermission({
 						}
 						if (isExitPlan && planText && permissionInputSupported) {
 							btns.push({
-								label: editing ? t("planEditDone") : t("planEdit"),
+								ref: editButton,
+								planAction: planDialog ? "edit" : undefined,
+								planLabel: planDialog ? t("planEdit") : undefined,
+								label: inlineEditing
+									? t("planEditDone")
+									: planDialog && planEdited && !reflectSlot
+										? t("planEdited")
+										: t("planEdit"),
 								color: "indigo",
 								variant: "light",
 								onClick: () => {
-									if (editing) setEditing(false);
-									else handleStartEdit();
+									if (inlineEditing) finishPlanEdit();
+									else if (form.canRun()) setEditing(true);
 								},
 							});
 						}
-						if ((planEdited || editing) && permissionInputSupported) {
+						if (!planDialog && (planEdited || editing) && permissionInputSupported) {
 							btns.push({
 								label: t("planEditReset"),
 								color: "gray",
 								variant: "subtle",
-								onClick: () => {
-									setEditedPlan(null);
-									setEditing(false);
-								},
+								onClick: handleResetEdit,
 							});
 						}
 						if (
@@ -565,25 +582,29 @@ export function InlinePermission({
 								label: t("planReflect"),
 								color: "indigo",
 								variant: "light",
-								onClick: () => {
-									void onPlanReflect(permission.id);
-								},
+								onClick: () => form.run(null, () => onPlanReflect(permission.id)),
+							});
+						} else if (reflectSlot) {
+							// The runner would review the original. Replace its action with the draft
+							// status, keeping Deny in place even when reflection had a row to itself.
+							btns.push({
+								label: t("planReflect"),
+								status: planEdited ? t("planEdited") : null,
+								disabled: true,
 							});
 						}
-						if (!editing) {
+						if (!inlineEditing) {
 							btns.push({
-								label:
-									isExitPlan && feedback.trim()
-										? t("planRevise")
-										: permission.toolName === "RequestPermissionRule"
-											? t("permissionRuleRequest.deny")
-											: tc("deny"),
+								label: hasPlanFeedback
+									? t("planRevise")
+									: permission.toolName === "RequestPermissionRule"
+										? t("permissionRuleRequest.deny")
+										: tc("deny"),
+								planAction: planDialog ? "deny" : undefined,
+								planLabel: planDialog ? [tc("deny"), t("planRevise")] : undefined,
 								color: "red",
 								variant: "light",
-								onClick: () => {
-									removeSession("permission-draft", draftKey);
-									onDecision?.(permission.id, "deny", feedback || undefined);
-								},
+								onClick: deny,
 							});
 						}
 						return btns;
@@ -592,10 +613,10 @@ export function InlinePermission({
 					registerActions={isActivePermission ? registerActions : noop}
 				/>
 			)}
-			{isExitPlan && (
+			{confirmation && (
 				<Modal
-					opened={feedbackConfirmOpen}
-					onClose={() => setFeedbackConfirmOpen(false)}
+					opened
+					onClose={() => setConfirmation(null)}
 					title={t("planFeedbackConfirmTitle")}
 					centered
 					size="sm"
@@ -604,10 +625,10 @@ export function InlinePermission({
 						{t("planFeedbackConfirmMessage")}
 					</Text>
 					<Group justify="flex-end" gap="sm">
-						<Button variant="light" color="red" onClick={handleConfirmRevise}>
+						<Button variant="light" color="red" onClick={deny}>
 							{t("planRevise")}
 						</Button>
-						<Button color="green" onClick={handleConfirmExecute}>
+						<Button color="green" onClick={() => allow(confirmation.compactAfter)}>
 							{t("planExecuteWithoutRevision")}
 						</Button>
 					</Group>

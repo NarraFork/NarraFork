@@ -46,7 +46,7 @@ keywords:
   - 规则申请
   - /routines/tool-permissions
 status: draft
-verified_at: 8ad6c010291793118dcda9fcd413dd4aabbeb56b
+verified_at: cbacf01892cc0ca0680ee2013faedf964ff7b7f8
 ---
 # 规则与执行策略
 
@@ -65,7 +65,7 @@ verified_at: 8ad6c010291793118dcda9fcd413dd4aabbeb56b
 - 规则申请的读写分工（`permission-rule-request-service.ts`）：工具绑定、叙述者身份、已存申请行先经 Worker 预检（`readBinding`、`loadIdentity`，`worker-required`）；落规则的 `consumeBoundPermissionRuleRequest` 在提交事务里重查绑定（`assertBinding(identity, tx)`）、申请未过期且决定来源与工具调用行一致、用 `resolveNarratorRuntimePolicyNow(..., tx)` 重判能力上限、`loadIdentityInTransaction` 重算修订号。预检时的 `PermissionRuleRequestError` 推迟到事务里，以便识别并发的同一消费已提交。`recordPermissionRuleRequestDecision` / `completePermissionRuleRequestReflection` 的读与改在同一事务里；`recoverPermissionRuleRequests`、`listPermissionRuleRequests` 是 async，在 Worker 上按主键/游标分页。
 - 策略变化后重算待批请求：`execution-policy/events.ts` 把受影响的叙述者合并到微任务里，交给 `registerExecutionPolicyPendingReprocessor` 登记的重算器处理挂起中的请求；单个叙述者重算失败只记日志，不影响其他。
 - 规则申请：`RequestPermissionRule` 只能为本叙述者新增一条启用的规则（scope 固定 narrator，四种 ruleType，必须给 reason），不能改删规则、不能选全部设备、不能覆盖继承的 deny、受保护路径、灾难性命令、评审与 OAuth 上限。
-- 申请的批准：默认需人工批准；仅当管理员启用 `permissionRuleAutoApprove` 且处于 `bypassPermissions` 时可经严格反思自动通过；请求 TTL 300 秒（`permission-rule-request-service.ts:PERMISSION_RULE_REQUEST_TTL_MS`）。请求和结果的形状在 `shared/permission-rule-request.ts` 与 `lib/validators/permission-rule-requests.ts`。
+- 申请的批准：处于 `bypassPermissions`，且该叙述者的危险反思已开启（全局档位叠加 `dangerReflectionOverride` 后不是 off）或管理员启用了 `permissionRuleAutoApprove` 时，由专门的严格反思审批，不等人；其余情况需人工批准。登记、执行前复核和提交都用 `permission-rule-request-service.ts:strictReflectionDecides` 判断，结果计入 `contextRevision`，审批期间改变审批方就作废；在已开启的档位之间切换不影响。反思否决、失败或超时都返回拒绝，Agent 继续，不转人工；请求 TTL 300 秒（`permission-rule-request-service.ts:PERMISSION_RULE_REQUEST_TTL_MS`）。请求和结果的形状在 `shared/permission-rule-request.ts` 与 `lib/validators/permission-rule-requests.ts`。
 - 子代理撤权：申请准备阶段保留执行策略已有的有界来源链，登记后、展示前再检查能力。自身或上级收紧时，人工待批和严格反思都走该申请的取消路径，按调用和尝试号终结申请、清理暂停并返回拒绝，不伪造人工决定，也不由普通审批重算重新启动计时。权限模式、能力设置或有效规则变化时及批准前，比较原提案的 `contextRevision` 和当前上下文，失效则取消，未变则保留原审批和倒计时。
 - 预置规则：`lib/robot-diagnostic-policy.ts` 是只读命令/目录白名单预置（`ExecutionPolicyPreset = "robotDiagnostic"`，由 OAuth 客户端策略 `allowRobotDiagnosticPreset` 打开）；只收只读形式、按 token 前缀匹配，不含 `sudo`，目录规则只授 `readOnly`。`engine.ts` 里按 `ExecutionPolicyPreset` 取出预置规则集（目前只有 `robotDiagnostic`）。
 - 前端：规则管理页 `routes/routines/tool-permissions.tsx`（`/routines/tool-permissions`，i18n 命名空间 `routines`）；规则编辑与设备目录选择在 `components/permissions/`（`PermissionRuleEditor`、`RuleTargetSelector`、`RemoteDirectoryBrowser` 等）。

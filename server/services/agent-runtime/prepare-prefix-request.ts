@@ -1,4 +1,5 @@
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
+import { toolDisplayName } from "@shared/tool-display-name";
 import type { ModelHistoryPreparation } from "../../lib/model-history-preparation";
 import { getToolMessageWithParams, type Locale } from "../../lib/prompt-i18n";
 import {
@@ -136,10 +137,12 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 				noticeText: (kind, toolName) =>
 					kind === "tool_loaded"
 						? getToolMessageWithParams("toolLoaded", locale, {
-								toolName,
+								toolName: toolDisplayName(toolName),
 								toolDescription: optionalToolDescription(toolName, locale),
 							})
-						: getToolMessageWithParams("toolUnloaded", locale, { toolName }),
+						: getToolMessageWithParams("toolUnloaded", locale, {
+								toolName: toolDisplayName(toolName),
+							}),
 			});
 			signal?.throwIfAborted();
 			if (reconciled.changed) sourceMessages = await readHistory();

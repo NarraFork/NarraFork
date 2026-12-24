@@ -33,17 +33,28 @@ describe("isModelNetworkError", () => {
 });
 
 describe("resolveModelTestTarget", () => {
-	test("prefers the concrete runtime member over an aggregation reference", () => {
+	test("prefers the concrete runtime source and preserves its full upstream ID", () => {
 		expect(
-			resolveModelTestTarget("__agg__:balanced", {
-				provider: "openai",
-				model: "gpt-5.4",
+			resolveModelTestTarget("auto:gpt-5.4", {
+				provider: "gateway",
+				model: "openai:gpt-5.4",
 			}),
-		).toBe("openai:gpt-5.4");
+		).toBe("gateway:openai:gpt-5.4");
+	});
+
+	test("does not probe a retired reference or guess a provider for unresolved routes", () => {
+		for (const value of [
+			"__agg__:balanced",
+			"__agg__:balanced:p:channel:model",
+			"__unavailable__:balanced",
+			"__default__",
+			"auto:gpt-5.4",
+		]) {
+			expect(resolveModelTestTarget(value, null)).toBe("");
+		}
 	});
 
 	test("falls back to the selected model when runtime metadata is absent or invalid", () => {
-		expect(resolveModelTestTarget("__agg__:balanced", null)).toBe("__agg__:balanced");
 		expect(
 			resolveModelTestTarget(" anthropic:claude-sonnet-4.6 ", { provider: "", model: "x" }),
 		).toBe("anthropic:claude-sonnet-4.6");

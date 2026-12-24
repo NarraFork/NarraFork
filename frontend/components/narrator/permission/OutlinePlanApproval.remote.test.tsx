@@ -20,7 +20,7 @@ mock.module("@frontend/lib/business-transport", () => ({
 		},
 	},
 }));
-const { OutlinePlanApproval } = await import("../../outline/plan/OutlinePlanApproval");
+const { InlinePermission } = await import("./InlinePermission");
 const instance = createInstance();
 await instance.init({
 	lng: "en",
@@ -178,7 +178,7 @@ async function render(readOnly = false) {
 							},
 						}}
 					>
-						<OutlinePlanApproval permission={permission} readOnly={readOnly} />
+						<InlinePermission permission={permission} readOnly={readOnly} />
 					</MantineProvider>
 				</I18nextProvider>
 			</QueryClientProvider>,

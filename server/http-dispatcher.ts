@@ -21,6 +21,7 @@ import {
 	requiresDatabaseReaders,
 } from "./lib/db-reader-readiness";
 import { AppError, catalogError } from "./lib/errors";
+import { httpEntryLabel, runMainThreadEntry } from "./lib/main-thread/entries";
 import { validateAccessTokenById } from "./lib/oauth-provider";
 import { trustedRemoteRequestContext } from "./lib/remote-request-context";
 import { settings } from "./lib/settings";
@@ -395,7 +396,12 @@ export function createServerRequestDispatcher(options: {
 			}
 			return app.fetch(limited, bindings);
 		};
-		const execution = lifecycle.run(requestId, req, execute, !!trustedRemoteRequestContext(req));
+		// Main-thread profiler: the request is an entry; app.ts names it by its route once matched.
+		const execution = runMainThreadEntry(
+			"http",
+			() => httpEntryLabel(req.method, url.pathname),
+			() => lifecycle.run(requestId, req, execute, !!trustedRemoteRequestContext(req)),
+		);
 		// WS admission runs outside Hono. Resolve known reader failures here so Bun does
 		// not report an unhandled fetch rejection with the token-bearing request URL.
 		return url.pathname.startsWith("/ws")

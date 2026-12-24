@@ -56,6 +56,116 @@ function message(id: string, seq: number, parent: string | null = null, holder =
 	);
 }
 
+test("one upward request crosses a folded trace and commits the contiguous older window", async () => {
+	const { installCanvasStub } =
+		await import("@frontend/components/narrator/vlist/measure/test-canvas-stub");
+	const { PretextLayoutCoordinator } =
+		await import("@frontend/components/narrator/vlist/pretext-layout-coordinator");
+	const { businessTransport } = await import("@frontend/lib/business-transport");
+	const { bareRowMetrics } = await import("@shared/pretext-layout/row-metrics");
+	const restoreCanvas = installCanvasStub();
+	const co = new PretextLayoutCoordinator();
+	const requests: URLSearchParams[] = [];
+	spyOn(businessTransport, "request").mockImplementation(async (url, init) => {
+		requests.push(new URL(url, "http://localhost").searchParams);
+		return app.request(url, init);
+	});
+	try {
+		sqlite.transaction(() => {
+			for (let i = 0; i < 320; i++) {
+				message(`m-${i}`, i * 2);
+				if (i >= 120 && i < 220)
+					sqlite.run("UPDATE narrator_messages SET content_json=? WHERE id=?", [
+						JSON.stringify([
+							{ type: "tool_use", name: "Read", id: `read-${i}`, input: { file_path: "file.ts" } },
+						]),
+						`m-${i}`,
+					]);
+			}
+		})();
+		const options = { contentWidth: 360, widthBucket: "360", viewportHeight: 720, lod: 2 as const };
+		await co.load("holder", options);
+		expect(requests).toHaveLength(1);
+		expect(requests[0].has("visibleRows")).toBe(false);
+		const before = co.getSnapshot().index!.totalHeight;
+		const view = () => ({ scrollTop: 300, pinnedToBottom: false, viewportHeight: 600 });
+		expect(await co.loadOlder(options, view)).toBe(200);
+		expect(requests).toHaveLength(2);
+		expect(Object.fromEntries(requests[1])).toMatchObject({
+			beforeSeq: "440",
+			historyLod: "2",
+			visibleRows: String(Math.ceil(1800 / bareRowMetrics().height)),
+		});
+		const next = co.getSnapshot();
+		expect(next.index!.totalHeight - before).toBeGreaterThan(1800);
+		expect(next.input?.messages.map((row) => row.seq)).toEqual(
+			Array.from({ length: 300 }, (_, i) => (i + 20) * 2),
+		);
+		expect(next.input?.hasPrev).toBe(true);
+		expect(await co.loadOlder(options, view)).toBe(20);
+		expect(requests[2].get("beforeSeq")).toBe("40");
+		expect(co.getSnapshot().input?.hasPrev).toBe(false);
+	} finally {
+		co.cancel();
+		restoreCanvas();
+	}
+});
+
+test("only a bounded compact beforeSeq request can extend the normal 100-ref page", async () => {
+	for (const query of [
+		"historyLod=2&visibleRows=20",
+		"beforeSeq=4&historyLod=2",
+		"beforeSeq=4&historyLod=3&visibleRows=1",
+		"beforeSeq=4&historyLod=1&visibleRows=513",
+		"beforeSeq=4&historyLod=1&visibleRows=20&afterSeq=-1",
+	]) {
+		expect((await app.request(`${path}?${query}`)).status).toBe(400);
+	}
+	sqlite.transaction(() => {
+		for (let i = 0; i < 520; i++) message(`m-${i}`, i);
+	})();
+	const query = `${path}?beforeSeq=520&limit=999`;
+	const get = async (extra: string) => {
+		const response = await app.request(query + extra);
+		expect(response.status).toBe(200);
+		return (await response.json()) as PretextDocumentPageResult;
+	};
+	expect((await get("")).minSeq).toBe(420);
+	expect((await get("&historyLod=2&visibleRows=100")).minSeq).toBe(420);
+	// L1 treats intermediate assistant text as a single round, not 500 replies.
+	expect(await get("&historyLod=1&visibleRows=100")).toMatchObject({
+		minSeq: 20,
+		maxSeq: 519,
+		hasPrev: true,
+	});
+});
+
+test("byte-limited compact windows resume at the admitted suffix, even across sparse seqs", async () => {
+	const body = JSON.stringify([{ type: "reasoning", text: "x".repeat(140 * 1024) }]);
+	sqlite.transaction(() => {
+		for (let i = 0; i < 30; i++) {
+			message(`large-${i}`, i * 3);
+			sqlite.run("UPDATE narrator_messages SET content_json=? WHERE id=?", [body, `large-${i}`]);
+		}
+	})();
+	const read = async (beforeSeq: number) => {
+		const response = await app.request(
+			`${path}?beforeSeq=${beforeSeq}&historyLod=2&visibleRows=100`,
+		);
+		expect(response.status).toBe(200);
+		return decodeBlockPage((await response.json()) as PretextDocumentPageResult);
+	};
+	const first = await read(90);
+	expect(first.hasPrev).toBe(true);
+	// One 512 KiB projection fits only three; 2 MiB must stop the walk before eight full batches.
+	expect(first.messages.length).toBeGreaterThan(3);
+	expect(first.messages.length).toBeLessThan(24);
+	const next = await read(first.minSeq!);
+	const rows = [...next.messages, ...first.messages];
+	expect(rows.map((row) => row.seq)).toEqual(
+		Array.from({ length: rows.length }, (_, i) => (30 - rows.length + i) * 3),
+	);
+});
 test("empty and sparse fixed windows follow document visibility, not authorship or contiguous seq", async () => {
 	expect(await manifest("holder", start)).toEqual({
 		kind: "narrator-window",

@@ -36,6 +36,13 @@ mock.module("../../lib/narrator-ws-manager", () => ({
 	narratorWSManager: {
 		connect() {},
 		disconnect() {},
+		subscribe() {
+			return {};
+		},
+		unsubscribe() {},
+		onConnectionChange() {
+			return () => {};
+		},
 		addListener() {
 			return {};
 		},

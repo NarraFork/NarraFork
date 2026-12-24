@@ -16,6 +16,8 @@ export interface SubagentToolActivity {
 }
 
 export interface SubagentToolActivityHints {
+	/** An Agent call's session title; calls from before it was required used `description`. */
+	title?: unknown;
 	description?: unknown;
 	filePath?: unknown;
 	path?: unknown;
@@ -108,7 +110,7 @@ export function summarizeSubagentToolCall(
 		case "Task":
 			return joinParts(
 				asCompactText(hints.subagentType, 24) || undefined,
-				description || undefined,
+				asCompactText(hints.title) || description || undefined,
 			);
 		case "Await":
 			return joinParts(asCompactText(hints.awaitType, 16) || "agent", target || undefined);
@@ -183,6 +185,7 @@ export async function getRecentSubagentToolActivity(
 			permissionStartedAt: narratorToolCalls.permissionStartedAt,
 			executionStartedAt: narratorToolCalls.executionStartedAt,
 			completedAt: narratorToolCalls.completedAt,
+			title: boundedJsonText("$.title"),
 			description: boundedJsonText("$.description"),
 			filePath: boundedJsonText("$.file_path"),
 			path: boundedJsonText("$.path"),

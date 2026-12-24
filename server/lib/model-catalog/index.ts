@@ -2,7 +2,8 @@
  * Model metadata at runtime: the public catalog, gateway-discovered metadata and the
  * user's overrides, resolved into one card per model value.
  *
- * State lives in three small files under `~/.narrafork/model-catalog/`:
+ * State lives under `~/.narrafork/model-catalog/`:
+ *   - `library.json`  local model ownership and per-source recommendation snapshots;
  *   - `catalog.json`  the downloaded catalog in use (absent = the bundled one);
  *   - `pending.json`  a downloaded catalog waiting to be applied (auto update off);
  *   - `overrides.json` the user's corrections, model-wide and per provider entry.
@@ -10,12 +11,21 @@
  * settings file lock, and an edit validates only the override it changes.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { type ModelCard, type RawMetadata, validateRawMetadata } from "@shared/model-catalog/card";
 import {
 	isEmptyOverride,
+	mergeOverride,
 	type ModelOverride,
 	normalizeOverride,
 	OverrideValidationError,
@@ -23,14 +33,18 @@ import {
 } from "@shared/model-catalog/override";
 import { type ModelProfile, modelProfile } from "@shared/model-catalog/profile";
 import {
+	captureCatalogBaseline,
 	type CatalogIdentity,
 	type CatalogQuery,
 	identifyModel,
+	type ModelBaseline,
 	resolveModelCard,
+	resolveSavedModelCard,
 } from "@shared/model-catalog/resolve";
 import type { CatalogStatus } from "@shared/model-catalog/schema/api";
 import type { RawCatalog } from "@shared/model-catalog/schema/catalog";
 import { parseModelId } from "@shared/model-id";
+import { parseModelSelection } from "@shared/model-selection";
 import { bareModelForEffort, resolveRouteReasoning } from "@shared/reasoning-effort-support";
 import { TOKENDANCE_PREFIX } from "@shared/tokendance";
 import { getCachedCommandCodeModels } from "../commandcode-models";
@@ -48,6 +62,19 @@ import {
 	WINDOW_BINDING_PREFIX,
 } from "./legacy-v1";
 import {
+	exportLibrary,
+	importLibrary,
+	type Inventory,
+	libraryInventory,
+	libraryModel,
+	libraryRevision,
+	librarySnapshot,
+	previousLibrary,
+	publishLibrary,
+	rewriteLibrary,
+} from "./model-library";
+import {
+	bundledCatalogError,
 	CATALOG_ARCHIVE_BASE,
 	CATALOG_REVISION_URL,
 	catalogFromArchive,
@@ -89,13 +116,19 @@ const statusPath = resolve(directory, "status.json");
 const overridesPath = resolve(directory, "overrides.json");
 
 function writeJSON(path: string, value: unknown): void {
+	const json = JSON.stringify(value);
+	if (Buffer.byteLength(json) > MAX_CATALOG_BYTES)
+		throw new Error("Model catalog file exceeds size limit");
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+	writeFileSync(tmp, json, { mode: 0o600 });
 	renameSync(tmp, path);
 }
 function readJSON(path: string): unknown {
-	return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+	if (!existsSync(path)) return undefined;
+	if (statSync(path).size > MAX_CATALOG_BYTES)
+		throw new Error("Model catalog file exceeds size limit");
+	return JSON.parse(readFileSync(path, "utf8"));
 }
 
 // ---------------------------------------------------------------------------
@@ -114,7 +147,8 @@ function loadCatalog(path: string): RawCatalog | undefined {
 		const value = readJSON(path);
 		return value === undefined ? undefined : decodeCatalog(value);
 	} catch (error) {
-		lastError = `Stored catalog rejected; using the built-in one: ${sanitizeCatalogErrorText(error)}`;
+		const label = path === pendingPath ? "Pending" : "Stored";
+		lastError = `${label} catalog rejected: ${sanitizeCatalogErrorText(error)}`;
 		return undefined;
 	}
 }
@@ -125,7 +159,8 @@ try {
 		{ lastCheckedAt?: string; lastError?: string; etag?: string } | undefined;
 	lastCheckedAt = status?.lastCheckedAt;
 	lastError ??= status?.lastError;
-	etag = status?.etag;
+	// An ETag alone cannot restore a missing download when the built-in seed also failed.
+	etag = active === bundled && bundledCatalogError && !pending ? undefined : status?.etag;
 } catch {
 	/* A broken status file only costs one unconditional check. */
 }
@@ -224,10 +259,89 @@ export function replaceModelOverridesForTests(input: {
 }
 
 export function getModelOverridesRevision(): number {
-	return overrides.revision;
+	return (requestSnapshots.getStore()?.overrides ?? overrides).revision;
 }
 export function getModelOverride(scope: OverrideScope, key: string): ModelOverride | undefined {
-	return (scope === "model" ? overrides.models : overrides.connections).get(key.trim());
+	const state = requestSnapshots.getStore()?.overrides ?? overrides;
+	return (scope === "model" ? state.models : state.connections).get(key.trim());
+}
+
+/** Remember both model files, so a multi-file edit that fails part-way can be put back. */
+export function modelDataCheckpoint(): () => void {
+	const saved = overrides;
+	const library = libraryInventory();
+	return () => {
+		if (overrides !== saved) commitOverrides(saved);
+		if (libraryInventory() !== library) publishLibrary(library);
+	};
+}
+
+/** `from`'s model-wide parameters keep applying under a source or a new model's id. */
+export interface CarriedOverride {
+	from: string;
+	scope: OverrideScope;
+	key: string;
+}
+interface AppliedOverride extends Pick<CarriedOverride, "scope" | "key"> {
+	before?: ModelOverride;
+	after: ModelOverride;
+}
+/** Valid for one library revision, like the single library edit that can be undone. */
+let carriedByLastEdit: { revision: string; applied: AppliedOverride[] } | undefined;
+
+const editableOverrides = () => ({
+	model: new Map(overrides.models),
+	connection: new Map(overrides.connections),
+});
+
+/** Publish a change of model ownership together with the parameters it would otherwise drop. */
+export function publishModelLibrary(
+	next: Inventory,
+	carried: readonly CarriedOverride[],
+	remember = false,
+): void {
+	const maps = editableOverrides();
+	const applied: AppliedOverride[] = [];
+	for (const { from, scope, key } of carried) {
+		const wide = overrides.models.get(from);
+		if (!wide) continue;
+		const before = maps[scope].get(key);
+		const after = mergeOverride(wide, before);
+		maps[scope].set(key, after);
+		applied.push({ scope, key, before, after });
+	}
+	const restore = modelDataCheckpoint();
+	try {
+		if (applied.length) commitOverrides({ models: maps.model, connections: maps.connection });
+		publishLibrary(next, remember);
+	} catch (error) {
+		restore();
+		throw error;
+	}
+	carriedByLastEdit = remember ? { revision: libraryRevision(), applied } : undefined;
+}
+
+/** Undo the last ownership edit and the parameters it carried, unless those were edited since. */
+export function undoModelLibrary(): void {
+	const previous = previousLibrary();
+	if (!previous) return;
+	const maps = editableOverrides();
+	let changed = false;
+	if (carriedByLastEdit?.revision === libraryRevision())
+		for (const { scope, key, before, after } of carriedByLastEdit.applied) {
+			if (maps[scope].get(key) !== after) continue;
+			if (before) maps[scope].set(key, before);
+			else maps[scope].delete(key);
+			changed = true;
+		}
+	const restore = modelDataCheckpoint();
+	try {
+		if (changed) commitOverrides({ models: maps.model, connections: maps.connection });
+		publishLibrary(previous);
+	} catch (error) {
+		restore();
+		throw error;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +444,17 @@ export function importModelCatalogSettings(
 	const value = stored as Record<string, unknown>;
 	const ref = settingsRef;
 	settingsRef = providers ?? ref;
+	// Parameters do not depend on the library: an unusable one must not drop them.
+	try {
+		importLibrary(value.library);
+	} catch (error) {
+		logger.error(
+			"Model library could not be imported; model parameters are imported on their own",
+			{
+				error: sanitizeCatalogErrorText(error),
+			},
+		);
+	}
 	try {
 		if (value.local) importLegacyLocal(value);
 		if (value.overrides && typeof value.overrides === "object") {
@@ -439,6 +564,7 @@ export function keepModelCatalogSettings(next: NarraForkSettings): void {
 export function exportModelCatalogSettings(): Record<string, unknown> {
 	return {
 		autoUpdate: autoUpdate(),
+		library: exportLibrary(),
 		overrides: {
 			models: Object.fromEntries(overrides.models),
 			connections: Object.fromEntries(overrides.connections),
@@ -457,22 +583,37 @@ export function rewriteConnectionOverrides(
 	options: { dryRun?: boolean } = {},
 ): boolean {
 	const next = new Map<string, ModelOverride>();
+	// Check the union: even a lone old override must not attach to another saved source.
 	const origins = new Map<string, string>();
+	const checkedTarget = (model: string) => {
+		const target = rename(model);
+		if (target === null) return null;
+		const origin = origins.get(target);
+		if (origin !== undefined && origin !== model)
+			throw new Error(
+				`Provider model overrides for "${origin}" and "${model}" would both become "${target}"`,
+			);
+		origins.set(target, model);
+		return target;
+	};
 	let changed = false;
 	for (const [model, override] of overrides.connections) {
-		const target = rename(model);
+		const target = checkedTarget(model);
 		if (target !== model) changed = true;
-		if (target === null) continue;
-		const existing = next.get(target);
-		if (existing && JSON.stringify(existing) !== JSON.stringify(override))
-			throw new Error(
-				`Provider model overrides for "${origins.get(target)}" and "${model}" would both become "${target}"`,
-			);
-		next.set(target, override);
-		origins.set(target, model);
+		if (target !== null) next.set(target, override);
 	}
-	if (changed && !options.dryRun) commitOverrides({ models: overrides.models, connections: next });
-	return changed;
+	const libraryChanged = rewriteLibrary(checkedTarget, { dryRun: true });
+	if (!options.dryRun) {
+		const restore = modelDataCheckpoint();
+		try {
+			if (libraryChanged) rewriteLibrary(rename, options);
+			if (changed) commitOverrides({ models: overrides.models, connections: next });
+		} catch (error) {
+			restore();
+			throw error;
+		}
+	}
+	return changed || libraryChanged;
 }
 
 // ---------------------------------------------------------------------------
@@ -577,11 +718,22 @@ export function queryForModel(model: string): {
 
 interface Snapshot {
 	catalog: RawCatalog;
+	library: ReturnType<typeof librarySnapshot>;
 	overrides: OverrideState;
-	cards: Map<string, ModelCard>;
+	cards: Map<string, { card: ModelCard; lookup: ReturnType<typeof queryForModel> }>;
 }
 const requestSnapshots = new AsyncLocalStorage<Snapshot>();
-const current = (): Snapshot => ({ catalog: active, overrides, cards: new Map() });
+const current = (): Snapshot => ({
+	catalog: active,
+	library: librarySnapshot(),
+	overrides,
+	cards: new Map(),
+});
+const currentLibrary = () => requestSnapshots.getStore()?.library ?? librarySnapshot();
+
+export function getModelEditorRevision(): string {
+	return `${currentLibrary().revision}:${getModelOverridesRevision()}`;
+}
 
 const rejectedDiscoveries = new Set<string>();
 function checkedDiscovery(query: CatalogQuery, discovered?: RawMetadata): RawMetadata | undefined {
@@ -601,6 +753,26 @@ function checkedDiscovery(query: CatalogQuery, discovered?: RawMetadata): RawMet
 	}
 }
 
+/** Capture only initial recommendations, never effective cards containing local edits. */
+export function captureModelBaseline(model: string): ModelBaseline {
+	const { query, discovered, gatewayEffortLevels } = queryForModel(model);
+	return captureCatalogBaseline(
+		active,
+		query,
+		checkedDiscovery(query, discovered),
+		gatewayEffortLevels,
+	);
+}
+
+/**
+ * Resolved cards by library (or catalog before admission) and overrides object. New
+ * immutable generations invalidate the corresponding cached resolutions. Every narrator
+ * detail read and every model summary resolves its card again, and resolution merges
+ * every metadata layer: without this the same card was rebuilt on each request.
+ */
+const resolvedCards = new WeakMap<object, WeakMap<object, Map<string, ModelCard>>>();
+const RESOLVED_CARD_LIMIT = 2048;
+
 /**
  * Resolve a card for a catalog query. `model` is the full model value the query came
  * from: that provider entry's own override applies by that name. `own: false` leaves
@@ -610,41 +782,69 @@ export function resolveEffectiveModelCard(
 	query: CatalogQuery,
 	discovered?: RawMetadata,
 	model?: string,
-	options: { own?: boolean } = {},
+	options: { own?: boolean; automatic?: boolean } = {},
 ): ModelCard {
 	const snapshot = requestSnapshots.getStore() ?? current();
 	const connection = model?.trim();
-	return resolveModelCard({
-		catalog: snapshot.catalog,
-		query,
-		discovered: checkedDiscovery(query, discovered),
-		modelOverrides: snapshot.overrides.models,
-		connectionOverride:
-			connection && options.own !== false
-				? snapshot.overrides.connections.get(connection)
-				: undefined,
-		connection,
-		overridesRevision: snapshot.overrides.revision,
-	});
-}
-
-/** One resolution per model and request snapshot. Callers must not mutate the result. */
-function effectiveCard(
-	model: string,
-	own = true,
-	lookup?: ReturnType<typeof queryForModel>,
-): ModelCard {
-	const snapshot = requestSnapshots.getStore();
-	const cached = own ? snapshot?.cards.get(model) : undefined;
+	const automatic = options.automatic === true;
+	const own = !automatic && options.own !== false;
+	const checked = checkedDiscovery(query, discovered);
+	const source = connection ? snapshot.library.identity(connection) : undefined;
+	// Only an unqualified model query can be a generic lookup. A new binding that
+	// resembles a local id still needs its own channel-specific catalog match.
+	const generic =
+		!query.providerKey && !connection?.includes(":")
+			? snapshot.library.model(query.upstreamModelId)
+			: undefined;
+	const generation = source || generic ? snapshot.library : snapshot.catalog;
+	let byOverrides = resolvedCards.get(generation);
+	if (!byOverrides) resolvedCards.set(generation, (byOverrides = new WeakMap()));
+	let cards = byOverrides.get(snapshot.overrides);
+	if (!cards) byOverrides.set(snapshot.overrides, (cards = new Map()));
+	const key = JSON.stringify([automatic, own, connection ?? null, query, checked ?? null]);
+	const cached = cards.get(key);
 	if (cached) return cached;
-	const { query, discovered } = lookup ?? queryForModel(model);
-	const card = resolveEffectiveModelCard(query, discovered, model, { own });
-	if (own) snapshot?.cards.set(model, card);
+	const layers = {
+		discovered: checked,
+		modelOverrides: automatic ? undefined : snapshot.overrides.models,
+		connectionOverride:
+			connection && own ? snapshot.overrides.connections.get(connection) : undefined,
+		connection,
+		overridesRevision: automatic ? 0 : snapshot.overrides.revision,
+	};
+	const identity =
+		source ??
+		(generic && {
+			modelId: generic.id,
+			matchedVia: "exact" as const,
+			baseline: { catalogVersion: generic.baseline.catalogVersion, model: generic.baseline.model },
+		});
+	const card = identity
+		? resolveSavedModelCard({ ...layers, identity })
+		: resolveModelCard({ ...layers, catalog: snapshot.catalog, query });
+	if (cards.size >= RESOLVED_CARD_LIMIT) cards.clear();
+	cards.set(key, card);
 	return card;
 }
 
+/** One resolution per model and request snapshot. Callers must not mutate the result. */
+function effectiveCard(model: string, options: { own?: boolean; automatic?: boolean } = {}) {
+	const value = model.trim();
+	const snapshot = requestSnapshots.getStore();
+	const cached = snapshot?.cards.get(value);
+	// Editing must not replace the request's memoized, fully resolved card.
+	const effective = !options.automatic && options.own !== false;
+	if (cached && effective) return cached;
+	const lookup = cached?.lookup ?? queryForModel(value);
+	const card = resolveEffectiveModelCard(lookup.query, lookup.discovered, value, options);
+	const result = { card, lookup };
+	if (effective) snapshot?.cards.set(value, result);
+	return result;
+}
+
 export function getEffectiveModelCard(model: string): ModelCard & { resolvedQuery: CatalogQuery } {
-	return { ...structuredClone(effectiveCard(model)), resolvedQuery: queryForModel(model).query };
+	const { card, lookup } = effectiveCard(model);
+	return { ...structuredClone(card), resolvedQuery: { ...lookup.query } };
 }
 
 /** Typed runtime reads for a full model value (`provider:model`); `card` is read-only. */
@@ -652,17 +852,13 @@ export function getEffectiveModelProfile(
 	model: string,
 	options: { own?: boolean; codex?: boolean; automatic?: boolean } = {},
 ): ModelProfile & { card: Readonly<ModelCard> } {
-	const lookup = queryForModel(model);
-	// Editing must not replace the request's memoized, fully resolved card.
-	const card = options.automatic
-		? resolveModelCard({
-				catalog: requestSnapshots.getStore()?.catalog ?? active,
-				query: lookup.query,
-				discovered: checkedDiscovery(lookup.query, lookup.discovered),
-			})
-		: effectiveCard(model, options.own ?? true, lookup);
+	const { card, lookup } = effectiveCard(model, options);
 	const profile = modelProfile(card);
-	const { query, gatewayEffortLevels } = lookup;
+	const { query, discovered } = lookup;
+	const gatewayEffortLevels =
+		lookup.gatewayEffortLevels !== undefined || (discovered && Object.keys(discovered).length)
+			? lookup.gatewayEffortLevels
+			: currentLibrary().identity(model.trim())?.baseline.gatewayEffortLevels;
 	profile.reasoning = resolveRouteReasoning(profile.reasoning, card, {
 		codexModel: options.codex
 			? bareModelForEffort(
@@ -677,9 +873,8 @@ export function getEffectiveModelProfile(
 /** Generic model defaults for the editor, before channel, discovery or local changes. */
 export function getPresetModelProfile(modelId: string): ModelProfile {
 	return modelProfile(
-		resolveModelCard({
-			catalog: requestSnapshots.getStore()?.catalog ?? active,
-			query: { upstreamModelId: modelId },
+		resolveEffectiveModelCard({ upstreamModelId: modelId }, undefined, undefined, {
+			automatic: true,
 		}),
 	);
 }
@@ -700,25 +895,35 @@ export function getCatalogModelIdsForProvider(providerKey: string): string[] {
 	];
 }
 
-/**
- * The catalog model id an `auto:<id>` names, by exact id or alias; null when the catalog
- * does not know it. Suffix and prefix matches are too loose to name a model on purpose.
- */
+/** Saved ids and redirects win. A historical catalog alias can itself name a redirected
+ * model; suffix/prefix matches are too loose to select a model on purpose. */
 export function canonicalCatalogModelId(id: string): string | null {
-	const identity = identifyModel(active, { upstreamModelId: id.trim() });
-	return identity.modelId && (identity.matchedVia === "exact" || identity.matchedVia === "alias")
-		? identity.modelId
+	const key = id.trim();
+	const library = currentLibrary();
+	const local = library.model(key);
+	if (local) return local.id;
+	const identity = identifyModel(requestSnapshots.getStore()?.catalog ?? active, {
+		upstreamModelId: key,
+	});
+	return identity.modelId && !identity.weak
+		? (library.model(identity.modelId)?.id ?? identity.modelId)
 		: null;
 }
 
-/** The catalog family of a model id (`gpt`, `claude`, …), when the catalog records one. */
+function modelDetails(id: string) {
+	return (
+		currentLibrary().model(id) ??
+		(requestSnapshots.getStore()?.catalog ?? active).models.find((entry) => entry.id === id)
+	);
+}
+
 export function catalogModelFamily(modelId: string): string | undefined {
-	const family = active.models.find((entry) => entry.id === modelId)?.family;
+	const family = modelDetails(modelId)?.family;
 	return typeof family === "string" && family ? family : undefined;
 }
 
 export function catalogModelName(modelId: string): string | undefined {
-	return active.models.find((entry) => entry.id === modelId)?.name;
+	return modelDetails(modelId)?.name;
 }
 
 /** A worker loads/validates its own catalog; never transfer the complete catalog over IPC. */
@@ -734,7 +939,7 @@ export function getModelOptionsCatalogSource(): {
 	};
 }
 
-/** Freeze catalog and overrides for the duration of one request. */
+/** Freeze library ownership, recommendations, catalog and overrides for one request. */
 export function withModelMetadataSnapshot<T>(work: () => T): T {
 	if (requestSnapshots.getStore()) return work();
 	return requestSnapshots.run(current(), work);
@@ -768,7 +973,7 @@ export function withModelMetadataSnapshotIterator<T, R = unknown, N = unknown>(
 // ---------------------------------------------------------------------------
 
 /**
- * Set or clear (`null`) one override. A model-wide override needs a catalog model id;
+ * Set or clear (`null`) one override. A model-wide override needs a current model id;
  * a provider-entry override needs a `provider:model` value. Only this override is
  * validated, against what it would inherit.
  */
@@ -781,10 +986,20 @@ export function setModelOverride(
 	if (scope !== "model" && scope !== "connection")
 		throw new OverrideValidationError("scope", "Unknown override scope");
 	if (!target) throw new OverrideValidationError("key", "Missing model");
-	if (scope === "model" && !active.models.some((entry) => entry.id === target))
-		throw new OverrideValidationError("key", `"${target}" is not a catalog model`);
-	if (scope === "connection" && !target.includes(":"))
-		throw new OverrideValidationError("key", "Expected a provider:model value");
+	if (scope === "model") {
+		const model = libraryModel(target);
+		if (model ? model.id !== target : !active.models.some((entry) => entry.id === target))
+			throw new OverrideValidationError(
+				"key",
+				`"${target}" is not a catalog model or current local model`,
+			);
+	}
+	if (scope === "connection") {
+		const legacyAutoProvider =
+			target.startsWith("auto:") && providerConfigs().some((p) => p.prefix === "auto");
+		if (target.length > 1024 || parseModelSelection(target, { legacyAutoProvider })?.kind !== "pin")
+			throw new OverrideValidationError("key", "Expected a provider:model value");
+	}
 	const override = input === null ? undefined : normalizeOverride(input);
 	const level = override?.defaultReasoningLevel;
 	// Inherited tiers can change independently. A budget/price edit must not rewrite
@@ -854,14 +1069,16 @@ function countChanges(next: RawCatalog): { added: number; changed: number } {
 let pendingChanges: { added: number; changed: number } | undefined;
 export function getModelCatalogStatus(): CatalogStatus {
 	if (pending && !pendingChanges) pendingChanges = countChanges(pending);
+	const unavailable = active === bundled && bundledCatalogError;
+	const error = lastError ?? unavailable;
 	return {
-		version: shortVersion(active),
+		version: unavailable ? active.sourceVersion : shortVersion(active),
 		publishedAt: active.publishedAt,
 		source: active === bundled ? "builtin" : "downloaded",
 		models: active.models.length,
 		autoUpdate: autoUpdate(),
 		...(lastCheckedAt ? { lastCheckedAt } : {}),
-		...(lastError ? { lastError } : {}),
+		...(error ? { lastError: error } : {}),
 		...(pending && pendingChanges
 			? {
 					pending: {
@@ -975,6 +1192,7 @@ export function applyModelCatalogUpdate(): CatalogStatus {
 }
 
 export function restoreBuiltinModelCatalog(): CatalogStatus {
+	if (bundledCatalogError) throw new Error(bundledCatalogError);
 	activate(bundled);
 	etag = undefined;
 	saveStatus();

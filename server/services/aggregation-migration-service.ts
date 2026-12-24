@@ -1,46 +1,60 @@
 /**
- * Move every `__agg__:<id>` model value to `auto:<model>` or `<prefix>:<model>`
- * (docs/PROVIDER-SOURCING-DESIGN.md §11; rules in shared/aggregation-migration.ts).
- *
- * Runs once at startup, in the background. Covered: the model fields of settings.agent and
- * search channels, `narrators.model` / `pending_model_restore`, `scheduled_tasks.model` and
- * `hooks.model`. The aggregations themselves stay in settings (read-only in the UI) so a
- * value that could not move — its aggregation was deleted — keeps resolving as before.
- *
- * Rows are scanned in id-ordered batches that yield to the event loop. The plan is written to
- * a journal before anything changes; table rows are updated in one transaction that checks
- * each row still holds the value it was planned from, then settings are saved. If either
- * step fails the rows are put back. A journal left by a crash is replayed or undone on the
- * next start, depending on whether settings were already saved.
+ * Retire legacy aggregations before session recovery. Persist only a bounded report of
+ * choices and definitions, never a settings snapshot, prompts, or complete trait payloads.
+ * Rows are compare-and-set in small transactions. Settings (including the definitions)
+ * go last: a crash leaves all inputs needed to rerun the remaining work on the next boot.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
+import { isAggregationValue } from "@shared/aggregation-migration";
+import { UNAVAILABLE_MODEL_PREFIX } from "@shared/model-selection";
 import {
-	AGGREGATION_VALUE_PREFIX,
-	type AggregationForMigration,
-	type AggregationMigration,
-	migrateAggregationValue,
-} from "@shared/aggregation-migration";
-import { and, eq, gt, like } from "drizzle-orm";
-import type { SQLiteColumn, SQLiteTable } from "drizzle-orm/sqlite-core";
-import { hooks, narrators, scheduledTasks } from "../db/schema";
+	isSubagentReasoningEffort,
+	MAX_SUBAGENT_FIXED_EFFORTS_PER_POOL,
+	MAX_SUBAGENT_MODEL_REFERENCE_LENGTH,
+	SUBAGENT_POOL_TYPES,
+} from "@shared/subagent-model-policy";
+import { and, eq, gt, sql } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { z } from "zod";
+import { hooks, narrators, projects, scheduledTasks, userPreferences } from "../db/schema";
+import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { identifyModelValue } from "../lib/model-catalog";
 import {
+	getSettingsRevision,
 	narraforkDir,
 	type NarraForkSettings,
-	parseModelId,
 	saveSettings,
 	settings,
 } from "../lib/settings";
+import {
+	AggregationRetirement,
+	MAX_COMMANDS_LENGTH,
+	MAX_TRAITS_LENGTH,
+} from "./aggregation-retirement";
 import { allRows, applyUpdates, type PlannedUpdate, selectFrom } from "./migration-db";
 
-const JOURNAL_VERSION = 1;
 const JOURNAL_PATH = `${narraforkDir}/aggregation-migration.json`;
-const SCAN_BATCH_SIZE = 250;
+const BATCH_SIZE = 128;
+const MAX_PLAN_BYTES = 16 * 1024 * 1024;
 const MAX_CHANGED_ROWS = 50_000;
+const TABLES = {
+	narrators,
+	scheduled_tasks: scheduledTasks,
+	hooks,
+	projects,
+	user_preferences: userPreferences,
+};
 
-type TableName = "narrators" | "scheduled_tasks" | "hooks";
-type ColumnName = "model" | "pending_model_restore";
+type TableName = keyof typeof TABLES;
+/** Database column to schema property. */
+const COLUMNS = {
+	model: "model",
+	pending_model_restore: "pendingModelRestore",
+	traits: "traits",
+	commands: "commands",
+	chapter_settings: "chapterSettings",
+} as const;
+type ColumnName = keyof typeof COLUMNS;
 
 export interface AggregationRowChange {
 	table: TableName;
@@ -52,314 +66,267 @@ export interface AggregationRowChange {
 
 export interface AggregationMigrationPlan {
 	rows: AggregationRowChange[];
-	/** Settings with every movable aggregation value replaced; null when nothing changes. */
 	settings: NarraForkSettings | null;
-	/** Values whose aggregation no longer exists; left as they are. */
 	unresolved: number;
+	report: AggregationRetirement;
+	revision: number;
 }
 
-interface Journal {
-	version: typeof JOURNAL_VERSION;
-	rows: AggregationRowChange[];
-}
-
-interface ColumnTarget {
-	table: TableName;
-	column: ColumnName;
-	source: SQLiteTable;
-	id: SQLiteColumn;
-	value: SQLiteColumn;
-	/** The Drizzle property that `value` maps to, for `.set()`. */
-	property: "model" | "pendingModelRestore";
-}
-
-const TARGETS: readonly ColumnTarget[] = [
-	{
-		table: "narrators",
-		column: "model",
-		source: narrators,
-		id: narrators.id,
-		value: narrators.model,
-		property: "model",
-	},
-	{
-		table: "narrators",
-		column: "pending_model_restore",
-		source: narrators,
-		id: narrators.id,
-		value: narrators.pendingModelRestore,
-		property: "pendingModelRestore",
-	},
-	{
-		table: "scheduled_tasks",
-		column: "model",
-		source: scheduledTasks,
-		id: scheduledTasks.id,
-		value: scheduledTasks.model,
-		property: "model",
-	},
-	{
-		table: "hooks",
-		column: "model",
-		source: hooks,
-		id: hooks.id,
-		value: hooks.model,
-		property: "model",
-	},
-];
-
-function migrator(config: NarraForkSettings): (value: string) => AggregationMigration {
-	const aggregations = new Map<string, AggregationForMigration>(
-		(config.agent.modelAggregations ?? []).map((aggregation) => [aggregation.id, aggregation]),
-	);
-	const disabled = new Set(config.agent.disabledProviders ?? []);
-	for (const provider of [...(config.customApiProviders ?? []), ...(config.nugProviders ?? [])]) {
-		if (provider.disabled && provider.prefix) disabled.add(provider.prefix);
-	}
-	const identify = (member: string) => {
-		const identity = identifyModelValue(member);
-		const strong = identity.matchedVia === "exact" || identity.matchedVia === "alias";
-		const prefix = parseModelId(member).provider;
-		return {
-			...(strong && identity.modelId ? { strongModelId: identity.modelId } : {}),
-			...(prefix && disabled.has(prefix) ? { disabled: true } : {}),
-		};
-	};
-	return (value) => migrateAggregationValue(value, aggregations, identify);
-}
-
-/** The settings with every movable aggregation value replaced, and how many could not move. */
-function migrateSettings(
-	config: NarraForkSettings,
-	migrate: (value: string) => AggregationMigration,
-): { next: NarraForkSettings | null; unresolved: number } {
+function migrateSettings(config: NarraForkSettings, migration: AggregationRetirement) {
 	const next = structuredClone(config);
 	const agent = next.agent;
-	let changed = false;
-	let unresolved = 0;
-	const move = (value: string | undefined): string | undefined => {
-		if (!value) return value;
-		const result = migrate(value);
-		if (result.kind === "missing") unresolved++;
-		if (result.kind === "unchanged" || result.kind === "missing") return value;
-		changed = true;
-		return result.value;
-	};
-	const moveAll = (values: readonly string[]): string[] => {
-		const seen = new Set<string>();
-		return values.flatMap((value) => {
-			const moved = move(value) ?? value;
-			if (seen.has(moved)) return [];
-			seen.add(moved);
-			return [moved];
-		});
-	};
-
-	agent.defaultModel = move(agent.defaultModel) ?? agent.defaultModel;
-	agent.summaryModel = move(agent.summaryModel) ?? agent.summaryModel;
-	agent.translationModel = move(agent.translationModel) ?? agent.translationModel;
-	agent.promptOptimizeModel = move(agent.promptOptimizeModel) ?? agent.promptOptimizeModel;
-	for (const key of Object.keys(agent.subagentModels) as Array<keyof typeof agent.subagentModels>) {
-		const value = agent.subagentModels[key];
-		if (value) agent.subagentModels[key] = move(value) ?? value;
+	const defined = "modelAggregations" in agent;
+	if ("modelAggregations" in agent) delete agent.modelAggregations;
+	for (const key of [
+		"defaultModel",
+		"summaryModel",
+		"translationModel",
+		"promptOptimizeModel",
+	] as const) {
+		if (agent[key]) agent[key] = migration.choice(`agent.${key}`, agent[key]);
 	}
-	for (const key of Object.keys(agent.subagentAllowedModels) as Array<
-		keyof typeof agent.subagentAllowedModels
-	>) {
+	for (const [key, value] of Object.entries(agent.subagentModels)) {
+		if (value)
+			agent.subagentModels[key as keyof typeof agent.subagentModels] = migration.choice(
+				`agent.subagentModels.${key}`,
+				value,
+			);
+	}
+	for (const key of SUBAGENT_POOL_TYPES) {
 		const pool = agent.subagentAllowedModels[key];
-		if (pool) agent.subagentAllowedModels[key] = moveAll(pool);
-	}
-	const efforts = agent.subagentModelReasoningEfforts;
-	if (efforts) {
-		for (const key of Object.keys(efforts) as Array<keyof typeof efforts>) {
-			const pool = efforts[key];
-			if (!pool) continue;
-			// A fixed tier stays with the entry it was set on; the first one wins on collision.
-			const movedPool: typeof pool = {};
-			for (const [model, effort] of Object.entries(pool)) {
-				const moved = move(model) ?? model;
-				if (!(moved in movedPool)) movedPool[moved] = effort;
+		if (pool?.some(isAggregationValue)) {
+			agent.subagentAllowedModels[key] = [
+				...new Set(
+					pool.flatMap((value) => migration.pool(`agent.subagentAllowedModels.${key}`, value)),
+				),
+			];
+		}
+		const efforts = agent.subagentModelReasoningEfforts;
+		const old = efforts?.[key];
+		if (!efforts || !old || !Object.keys(old).some(isAggregationValue)) continue;
+		// Explicit entries have priority, independent of insertion order. An expired grant
+		// must not change a different model's tier or turn a nonempty pool into 'allow all'.
+		const migrated = new Map(Object.entries(old).filter(([name]) => !isAggregationValue(name)));
+		const field = `agent.subagentModelReasoningEfforts.${key}`;
+		for (const [before, effort] of Object.entries(old)) {
+			if (!isAggregationValue(before)) continue;
+			for (const model of migration.pool(field, before, effort)) {
+				const conflict = migrated.has(model) && migrated.get(model) !== effort;
+				if (
+					conflict ||
+					!isSubagentReasoningEffort(effort) ||
+					model.startsWith(UNAVAILABLE_MODEL_PREFIX) ||
+					model.length > MAX_SUBAGENT_MODEL_REFERENCE_LENGTH ||
+					(!migrated.has(model) && migrated.size >= MAX_SUBAGENT_FIXED_EFFORTS_PER_POOL)
+				) {
+					migration.record({
+						field,
+						before,
+						after: null,
+						reason: conflict ? `effort-conflict:${model}` : "unavailable-effort",
+						...(isSubagentReasoningEffort(effort) && { effort }),
+					});
+					continue;
+				}
+				migrated.set(model, effort);
 			}
-			efforts[key] = movedPool;
+		}
+		efforts[key] = Object.fromEntries(migrated);
+	}
+	for (const [index, channel] of (next.search?.channels ?? []).entries()) {
+		if (channel.model)
+			channel.model = migration.choice(`search.channels.${index}.model`, channel.model);
+	}
+	// A virtual group never owned a provider protocol or a custom source. Do not
+	// silently apply its metadata to an unrelated real source, or list a dead choice.
+	const retain = (field: string, value: string) => {
+		if (!isAggregationValue(value)) return true;
+		migration.record({ field, before: value, after: null, reason: "retired-metadata" });
+		return false;
+	};
+	agent.hiddenModels = agent.hiddenModels.filter((value) => retain("agent.hiddenModels", value));
+	agent.customModels = agent.customModels.filter(({ value }) =>
+		retain("agent.customModels", value),
+	);
+	for (const key of ["modelProtocols", "modelProtocolOverrides"] as const) {
+		for (const model of Object.keys(agent[key] ?? {})) {
+			if (!retain(`agent.${key}`, model)) delete agent[key]?.[model];
 		}
 	}
-	if (next.search?.channels) {
-		next.search.channels = next.search.channels.map((channel) =>
-			channel.model ? { ...channel, model: move(channel.model) } : channel,
-		);
-	}
-	return { next: changed ? next : null, unresolved };
+	return defined || migration.changed ? next : null;
 }
 
 export async function planAggregationMigration(
 	config: NarraForkSettings = settings,
+	reservedRenames?: ReadonlyMap<string, string>,
 ): Promise<AggregationMigrationPlan> {
-	const migrate = migrator(config);
-	const { next, unresolved: settingsUnresolved } = migrateSettings(config, migrate);
+	const revision = getSettingsRevision();
+	const report = new AggregationRetirement(
+		"modelAggregations" in config.agent ? config.agent.modelAggregations : undefined,
+		reservedRenames,
+	);
+	const next = migrateSettings(config, report);
 	const rows: AggregationRowChange[] = [];
-	let unresolved = settingsUnresolved;
-	// LIKE narrows the scan; `_` is a LIKE wildcard, so the prefix check below is the real test.
-	const matchesPrefix = (column: SQLiteColumn) => like(column, `${AGGREGATION_VALUE_PREFIX}%`);
-	for (const target of TARGETS) {
-		let lastId: string | null = null;
+	let bytes = 0;
+	const readCommands = (column: SQLiteColumn) =>
+		sql`case when ${column} like ${reservedRenames?.size ? "%modelOverride%" : '%"__agg__%'} then substr(${column}, 1, ${MAX_COMMANDS_LENGTH + 1}) end`;
+	// Filter inside each indexed page, not in WHERE: a LIKE over a sparse unindexed
+	// column could scan the entire table in a single synchronous SQLite call.
+	for (const table of Object.keys(TABLES) as TableName[]) {
+		const source = TABLES[table];
+		const columns = {
+			id: source.id,
+			...("model" in source && { model: sql`substr(${source.model}, 1, 2049)` }),
+			...("pendingModelRestore" in source && {
+				pending_model_restore: sql`substr(${source.pendingModelRestore}, 1, 2049)`,
+			}),
+			...("traits" in source && {
+				traits: sql`case when ${source.traits} like '%custom-subagent-models:%' then substr(${source.traits}, 1, ${MAX_TRAITS_LENGTH + 1}) end`,
+			}),
+			...("commands" in source && { commands: readCommands(source.commands) }),
+			...("chapterSettings" in source && {
+				chapter_settings: readCommands(source.chapterSettings),
+			}),
+		};
+		let lastId: string | undefined;
 		for (;;) {
-			const batch: Array<{ id: string; value: string | null }> = await allRows(
-				selectFrom(target.source, { id: target.id, value: target.value })
-					.where(
-						lastId
-							? and(matchesPrefix(target.value), gt(target.id, lastId))
-							: matchesPrefix(target.value),
-					)
-					.orderBy(target.id)
-					.limit(SCAN_BATCH_SIZE),
-			);
-			if (batch.length === 0) break;
+			const batch: Array<{ id: string } & Partial<Record<ColumnName, string | null>>> =
+				await allRows(
+					selectFrom(source, columns)
+						.where(lastId !== undefined ? gt(source.id, lastId) : undefined)
+						.orderBy(source.id)
+						.limit(BATCH_SIZE),
+				);
 			for (const row of batch) {
-				if (!row.value?.startsWith(AGGREGATION_VALUE_PREFIX)) continue;
-				const result = migrate(row.value);
-				if (result.kind === "missing") unresolved++;
-				if (result.kind === "unchanged" || result.kind === "missing") continue;
-				rows.push({
-					table: target.table,
-					column: target.column,
-					id: row.id,
-					before: row.value,
-					after: result.value,
-				});
-				if (rows.length > MAX_CHANGED_ROWS) {
-					throw new Error(`Aggregation migration exceeded ${MAX_CHANGED_ROWS} rows`);
+				for (const column of Object.keys(COLUMNS) as ColumnName[]) {
+					const before = row[column];
+					if (!before) continue;
+					const field = `${table}.${row.id}.${column}`;
+					let after: string;
+					if (column === "traits") after = report.traits(field, before);
+					else if (column === "commands" || column === "chapter_settings")
+						after = report.commands(field, before);
+					else {
+						if (!reservedRenames?.size && !isAggregationValue(before)) continue;
+						if (before.length > 2048) throw new Error(`Oversized legacy model at ${field}`);
+						after = report.choice(field, before);
+					}
+					if (after === before) continue;
+					bytes += Buffer.byteLength(before) + Buffer.byteLength(after) + Buffer.byteLength(row.id);
+					if (rows.length >= MAX_CHANGED_ROWS || bytes > MAX_PLAN_BYTES)
+						throw new Error("Aggregation migration plan exceeds 50,000 changes or 16 MiB");
+					rows.push({ table, column, id: row.id, before, after });
 				}
 			}
-			lastId = batch.at(-1)?.id ?? null;
-			if (batch.length < SCAN_BATCH_SIZE) break;
+			if (batch.length < BATCH_SIZE) break;
+			lastId = batch.at(-1)!.id;
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
 	}
-	return { rows, settings: next, unresolved };
+	return { rows, settings: next, unresolved: report.unresolved, report, revision };
 }
 
-function targetOf(row: AggregationRowChange): ColumnTarget {
-	const target = TARGETS.find((t) => t.table === row.table && t.column === row.column);
-	if (!target) throw new Error(`Unknown aggregation migration target ${row.table}.${row.column}`);
-	return target;
+function update(row: AggregationRowChange): PlannedUpdate {
+	const table = TABLES[row.table];
+	const property = COLUMNS[row.column];
+	const fields: Partial<Record<typeof property, SQLiteColumn>> = table;
+	const column = fields[property];
+	if (!column) throw new Error(`Invalid aggregation target ${row.table}.${row.column}`);
+	// Compare raw text for JSON columns: normalization of whitespace would defeat CAS.
+	return {
+		table,
+		set: { [property]: sql`${row.after}` },
+		where: and(eq(table.id, row.id), sql`${column} = ${row.before}`),
+	};
 }
 
-/** Set each row to `after` (or back to `before`); a row someone changed since is skipped. */
-async function applyRows(
-	rows: readonly AggregationRowChange[],
-	direction: "after" | "before",
-): Promise<number> {
-	const updates: PlannedUpdate[] = rows.map((row) => {
-		const target = targetOf(row);
-		const from = direction === "after" ? row.before : row.after;
-		const to = direction === "after" ? row.after : row.before;
-		return {
-			table: target.source,
-			set: { [target.property]: to },
-			where: and(eq(target.id, row.id), eq(target.value, from)),
-		};
-	});
-	return applyUpdates(updates);
-}
-
-function writeJournal(rows: AggregationRowChange[]): void {
-	mkdirSync(narraforkDir, { recursive: true });
-	const temp = `${JOURNAL_PATH}.${process.pid}.${Date.now()}.tmp`;
-	try {
-		writeFileSync(temp, JSON.stringify({ version: JOURNAL_VERSION, rows } satisfies Journal), {
-			mode: 0o600,
-		});
-		renameSync(temp, JOURNAL_PATH);
-	} catch (error) {
-		rmSync(temp, { force: true });
-		throw error;
+async function applyRows(rows: readonly AggregationRowChange[]): Promise<number> {
+	let applied = 0;
+	for (let start = 0; start < rows.length; start += BATCH_SIZE) {
+		if (start) await new Promise<void>((resolve) => setImmediate(resolve));
+		applied += await applyUpdates(rows.slice(start, start + BATCH_SIZE).map(update));
 	}
+	return applied;
 }
 
-/** Apply a plan: rows, then settings; on failure the rows are put back. */
 export async function commitAggregationMigration(plan: AggregationMigrationPlan): Promise<number> {
-	if (plan.rows.length === 0) {
-		if (plan.settings) saveSettings(plan.settings);
-		return 0;
+	const checkRevision = () => {
+		if (getSettingsRevision() !== plan.revision)
+			throw new Error("Settings changed during aggregation migration; retry with the new settings");
+	};
+	checkRevision();
+	if (plan.settings && !plan.settings.agent) throw new Error("Invalid migration settings");
+	const file = plan.report.backup("startup");
+	const applied = await applyRows(plan.rows);
+	if (plan.settings) {
+		checkRevision();
+		saveSettings(plan.settings);
 	}
-	writeJournal(plan.rows);
-	try {
-		const applied = await applyRows(plan.rows, "after");
-		if (plan.settings) saveSettings(plan.settings);
-		rmSync(JOURNAL_PATH, { force: true });
-		return applied;
-	} catch (error) {
-		try {
-			await applyRows(plan.rows, "before");
-			rmSync(JOURNAL_PATH, { force: true });
-		} catch (rollbackError) {
-			logger.error("Aggregation migration rollback failed; journal retained", {
-				error: String(error),
-				rollbackError: String(rollbackError),
-				journalPath: JOURNAL_PATH,
-			});
-		}
-		throw error;
-	}
+	if (file)
+		logger.info("Retired legacy model aggregations", {
+			file,
+			applied,
+			skipped: plan.rows.length - applied,
+			unresolved: plan.unresolved,
+		});
+	return applied;
 }
 
-/**
- * A journal left by a crash: if settings no longer hold aggregation values the save went
- * through, so the rows are finished; otherwise they are put back and the migration reruns.
- */
+/** v1 could pick an arbitrary first model. Undo only matching writes, then re-plan safely. */
 async function recoverJournal(): Promise<void> {
 	if (!existsSync(JOURNAL_PATH)) return;
-	const journal = JSON.parse(readFileSync(JOURNAL_PATH, "utf8")) as Partial<Journal>;
-	if (journal.version !== JOURNAL_VERSION || !Array.isArray(journal.rows)) {
-		throw new Error("Invalid aggregation migration journal");
-	}
-	const saved = migrateSettings(settings, migrator(settings)).next === null;
-	await applyRows(journal.rows, saved ? "after" : "before");
-	rmSync(JOURNAL_PATH, { force: true });
-	logger.info("Recovered interrupted aggregation migration", {
-		direction: saved ? "after" : "before",
-		rows: journal.rows.length,
-	});
-}
-
-/**
- * A provider still prefixed `auto` (its rename failed, or came back with an import) makes every
- * `auto:` value a plain provider value. Writing `auto:<model>` then would pin that provider,
- * and its later rename would freeze the value as `auto-N:<model>`.
- */
-function reservedAutoPrefixInUse(config: NarraForkSettings): boolean {
-	return [...(config.customApiProviders ?? []), ...(config.nugProviders ?? [])].some(
-		(provider) => provider.prefix === "auto",
+	if (statSync(JOURNAL_PATH).size > MAX_PLAN_BYTES)
+		throw new Error("Oversized aggregation migration journal");
+	const journal = z
+		.object({
+			version: z.literal(1),
+			rows: z
+				.array(
+					z
+						.object({
+							table: z.enum(["narrators", "scheduled_tasks", "hooks"]),
+							column: z.enum(["model", "pending_model_restore"]),
+							id: z.string().min(1).max(256),
+							before: z.string().max(2048).refine(isAggregationValue),
+							after: z.string().min(1).max(2048),
+						})
+						.refine((row) => row.column === "model" || row.table === "narrators"),
+				)
+				.max(MAX_CHANGED_ROWS),
+		})
+		.safeParse(JSON.parse(readFileSync(JOURNAL_PATH, "utf8")));
+	if (!journal.success)
+		throw new Error(
+			`Invalid aggregation migration journal at ${JOURNAL_PATH}; inspect before retrying`,
+		);
+	await applyRows(
+		journal.data.rows.map((row) => ({ ...row, before: row.after, after: row.before })),
 	);
+	const backup = `${JOURNAL_PATH}.${generateId()}.recovered`;
+	renameSync(JOURNAL_PATH, backup);
+	logger.warn("Recovered interrupted legacy model migration; rechecking choices", { backup });
 }
 
-/** Startup entry: recover, plan, apply. Never throws; a failure is logged and retried next start. */
-export async function migrateAggregationsOnStartup(): Promise<void> {
-	if (reservedAutoPrefixInUse(settings)) {
-		logger.warn("Model aggregation migration postponed: a provider is still prefixed `auto`");
+export async function migrateAggregationsOnStartup(
+	reservedRenames?: ReadonlyMap<string, string>,
+): Promise<void> {
+	if (
+		[...(settings.customApiProviders ?? []), ...(settings.nugProviders ?? [])].some(
+			(provider) => provider.prefix === "auto",
+		)
+	) {
+		logger.warn(
+			"Model aggregation migration postponed: rename the provider still prefixed `auto` and restart",
+		);
 		return;
 	}
 	try {
 		await recoverJournal();
-		const plan = await planAggregationMigration();
-		if (!plan.settings && plan.rows.length === 0) {
-			if (plan.unresolved > 0) {
-				logger.warn("Model values name aggregations that no longer exist; left unchanged", {
-					count: plan.unresolved,
-				});
-			}
-			return;
-		}
-		const applied = await commitAggregationMigration(plan);
-		logger.info("Migrated model aggregation values to auto:/provider values", {
-			settingsChanged: !!plan.settings,
-			rows: applied,
-			skippedRows: plan.rows.length - applied,
-			unresolved: plan.unresolved,
-		});
+		await commitAggregationMigration(await planAggregationMigration(settings, reservedRenames));
 	} catch (error) {
-		logger.error("Model aggregation migration failed; will retry on next start", {
-			error: String(error),
-		});
+		logger.error(
+			"Legacy model migration incomplete; unmigrated choices are unavailable. Check disk and settings; restart to retry",
+			{ error: String(error) },
+		);
 	}
 }

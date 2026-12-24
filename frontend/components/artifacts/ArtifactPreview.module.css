@@ -1,0 +1,37 @@
+.page {
+	height: 100vh;
+	height: 100dvh;
+	display: flex;
+	flex-direction: column;
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+		env(safe-area-inset-left);
+}
+
+.preview {
+	height: 75vh;
+	height: 75dvh;
+	display: flex;
+	flex-direction: column;
+}
+
+.frame {
+	flex: 1;
+	min-height: 0;
+	width: 100%;
+	border: 0;
+}
+
+.media {
+	max-width: 100%;
+	max-height: 55vh;
+	max-height: 55dvh;
+	object-fit: contain;
+}
+
+.file {
+	overflow-wrap: anywhere;
+}
+
+.text {
+	white-space: pre-wrap;
+}

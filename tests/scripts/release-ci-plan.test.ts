@@ -827,6 +827,25 @@ describe("CI release plan trust boundary", () => {
 		state.ancestor = false;
 		await expect(revalidateCiReleasePlan(plan, options(state))).rejects.toThrow("ancestor");
 	});
+	test("a stable patch must be declared in the tagged changelog and survive revalidation", async () => {
+		const state = fixture();
+		state.pkg.version = "1.2.1";
+		state.changelog.version = "1.2.1";
+		Object.assign(state.changelog, { channel: "stable" });
+		const opts = {
+			...options(state),
+			tag: "v1.2.1",
+			run: (args: string[]) => state.run(args.map((arg) => arg.replaceAll("v1.2.1", "v1.2.0"))),
+		};
+		const plan = await createCiReleasePlan(opts);
+		expect(plan.channel).toBe("stable");
+		expect(plan.changelog.channel).toBe("stable");
+		expect(() => validateCiReleasePlan({ ...plan, channel: "beta" })).toThrow("version/channel");
+		await revalidateCiReleasePlan(plan, opts);
+		Reflect.deleteProperty(state.changelog, "channel");
+		await expect(revalidateCiReleasePlan(plan, opts)).rejects.toThrow("changelog changed");
+		expect((await createCiReleasePlan(opts)).channel).toBe("beta");
+	});
 	test("plan rejects extra fields and provenance/version mutation", async () => {
 		const plan = await createCiReleasePlan(options(fixture()));
 		for (const patch of [

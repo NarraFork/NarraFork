@@ -58,6 +58,7 @@ it("a late live question respects an explicit fold and shares the open detail fr
 			},
 		}),
 		effectiveOpened: false,
+		questionFrameHeight: 200,
 	};
 	const root = render(
 		<renderMod.RenderToolCall
@@ -74,7 +75,12 @@ it("a late live question respects an explicit fold and shares the open detail fr
 		/>,
 	);
 	expect(opened.querySelectorAll('form[data-question="q1"]').length).toBe(1);
-	expect(opened.textContent).toContain(unique);
+	expect(opened.textContent).not.toContain(unique);
+	// The replay is a fallback, not a duplicate of the live question.
+	const replay = render(
+		<renderMod.RenderToolCall measured={{ ...measured, effectiveOpened: true }} />,
+	);
+	expect(replay.textContent).toContain(unique);
 	const settled = render(<renderMod.RenderToolCall measured={measured} />);
 	expect(settled.querySelectorAll("form").length).toBe(0);
 });

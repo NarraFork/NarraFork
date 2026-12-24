@@ -1,6 +1,8 @@
-import { parseAutoModelValue } from "@shared/auto-model";
-import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import { parseModelId } from "@shared/model-id";
+import type { SubagentModelInheritance } from "@shared/model-inheritance";
+import type { RoutingReason } from "@shared/model-routing";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
+import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
 import { getCustomApiCachedQuota } from "./custom-api-quota-cache";
 import {
@@ -13,8 +15,8 @@ import {
 	canonicalCatalogModelId,
 	catalogModelName,
 	getEffectiveModelProfile,
+	getModelEditorRevision,
 	getModelOptionsCatalogSource,
-	getModelOverridesRevision,
 	withModelMetadataSnapshot,
 } from "./model-catalog";
 import { codexFastModeTiers } from "./model-fast-mode";
@@ -22,14 +24,12 @@ import { resolveNugModelMeta } from "./nug-model-cache";
 import { isOpencodeCustomApiProvider, peekOpencodeUsageGeneration } from "./opencode-usage-cache";
 import { providerBalanceCache } from "./provider-balance-cache";
 import {
-	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
 	getBuiltinCodexModels,
 	getSettingsRevision,
-	parseAggModelValue,
 	resolveModelProtocol,
 	settings,
 } from "./settings";
+import { configuredModelSelection, parseRuntimeModelSelection } from "./settings/provider";
 import { getTokenDanceRuntimeConfig } from "./tokendance-runtime";
 
 export interface RuntimeObservation {
@@ -39,25 +39,13 @@ export interface RuntimeObservation {
 	concreteValue?: string;
 	resolvedAt: number;
 	settingsRevision?: number;
+	routeReason?: RoutingReason;
 }
 
 /** Unwrap configuration references only. Never invoke the execution routing resolver. */
-function configuredSelection(value: string, seen = new Set<string>()): string | null {
-	if (!value || seen.has(value) || seen.size >= 8) return null;
-	seen.add(value);
-	if (value === FOLLOW_DEFAULT_MODEL) return configuredSelection(settings.agent.defaultModel, seen);
-	if (value === FOLLOW_SUMMARY_MODEL) return configuredSelection(settings.agent.summaryModel, seen);
-	if (value === FOLLOW_PARENT_MODEL) return null;
-	const aggregation = parseAggModelValue(value);
-	if (aggregation)
-		return aggregation.pinnedModel ? configuredSelection(aggregation.pinnedModel, seen) : null;
-	const colon = value.indexOf(":");
-	return colon > 0 && colon < value.length - 1 ? value : null;
-}
-
 export function configuredConcreteModel(value: string): string | null {
-	const configured = configuredSelection(value);
-	return parseAutoModelValue(configured) ? null : configured;
+	const selection = configuredModelSelection(value);
+	return selection?.kind === "pin" ? formatModelSelection(selection) : null;
 }
 
 export function runtimeProvider(prefix: string): RuntimeModelSummary["provider"] {
@@ -139,26 +127,20 @@ export function buildRuntimeModelSummary(input: {
 		// about future routing. Unrelated settings revisions must not erase that observation.
 		const observation = input.observation?.requestedModel === selection ? input.observation : null;
 		const observedValue = observation?.concreteValue;
-		const configured = configuredSelection(
+		const target = configuredModelSelection(
 			selection === FOLLOW_PARENT_MODEL ? (inheritance?.model ?? selection) : selection,
 		);
-		const autoModelId = parseAutoModelValue(configured);
-		const concreteValue =
-			observedValue && configuredConcreteModel(observedValue) === observedValue
-				? observedValue
-				: autoModelId
-					? null
-					: configured;
-		const colon = concreteValue?.indexOf(":") ?? -1;
-		const provider = concreteValue && colon > 0 ? concreteValue.slice(0, colon) : null;
-		const bareModel = concreteValue && colon > 0 ? concreteValue.slice(colon + 1) : null;
-		const aggregation = parseAggModelValue(selection);
-		const selectionLabel = aggregation
-			? (settings.agent.modelAggregations?.find((entry) => entry.id === aggregation.aggId)?.name ??
-				selection)
-			: selection.startsWith("auto:")
-				? (catalogModelName(selection.slice(5)) ?? selection.slice(5))
-				: selection;
+		const configured = target && target.kind !== "legacy" ? formatModelSelection(target) : null;
+		const autoModelId = target?.kind === "auto" ? target.modelId : null;
+		const observed = parseRuntimeModelSelection(observedValue);
+		const concrete = observed?.kind === "pin" ? observed : target?.kind === "pin" ? target : null;
+		const concreteValue = concrete && formatModelSelection(concrete);
+		const provider = concrete?.provider ?? null;
+		const bareModel = concrete?.model ?? null;
+		// A follow reference retains its wire value but can show the target's local name.
+		const selectionLabel = autoModelId
+			? (catalogModelName(autoModelId) ?? (configured === selection ? autoModelId : selection))
+			: selection;
 		const summary: RuntimeModelSummary = {
 			selection: { value: selection, label: selectionLabel },
 			state:
@@ -171,10 +153,21 @@ export function buildRuntimeModelSummary(input: {
 			settingsRevision: getSettingsRevision(),
 			resolvedProvider: provider,
 			resolvedBareModel: bareModel,
-			revision: `${getSettingsRevision()}:${getModelOptionsCatalogSource().version}:${getModelOverridesRevision()}:${observation?.resolvedAt ?? 0}`,
+			revision: `${getSettingsRevision()}:${getModelOptionsCatalogSource().version}:${getModelEditorRevision()}:${observation?.resolvedAt ?? 0}`,
 			reasoning: {},
 		};
-		if (summary.state === "observed" && observation) summary.observedAt = observation.resolvedAt;
+		if (summary.state === "observed" && observation) {
+			summary.observedAt = observation.resolvedAt;
+			// A previous observation need not carry a decision. Never replay today's rules to
+			// explain it, even when the same provider would happen to be selected again.
+			if (
+				observation.routeReason &&
+				observation.provider === provider &&
+				(observation.model === bareModel || observation.model === concreteValue)
+			) {
+				summary.routeReason = observation.routeReason;
+			}
+		}
 		if (provider) summary.provider = runtimeProvider(provider);
 		if (concreteValue) {
 			let gateway: ReturnType<typeof resolveNugModelMeta> | undefined;
@@ -185,6 +178,10 @@ export function buildRuntimeModelSummary(input: {
 				} catch {
 					/* Unknown gateway channel: keep the concrete source without guessing capabilities. */
 				}
+				// NUG bindings carry channel:upstream even while discovery is cold. This
+				// identifies the channel, not its protocol (multiple channels can share one).
+				const channel = gateway?.channel ?? parseModelId(bareModel ?? undefined).provider;
+				if (channel && channel.length <= 128) summary.channel = channel;
 			}
 			const protocol = provider ? resolveModelProtocol(provider, concreteValue) : undefined;
 			const connectionIsCodex = settings.openaiProviders?.some(
@@ -209,9 +206,11 @@ export function buildRuntimeModelSummary(input: {
 								: gateway?.channelType;
 			const profile = getEffectiveModelProfile(concreteValue, { codex });
 			if (codex) summary.fastModeTiers = codexFastModeTiers(profile.card.metadata);
-			if (selection === concreteValue)
+			if (configured === concreteValue)
 				summary.selection.label =
-					catalogModelName(profile.card.modelId ?? bareModel ?? "") ?? bareModel ?? selection;
+					catalogModelName(profile.card.modelId ?? bareModel ?? "") ??
+					(selection === concreteValue ? bareModel : null) ??
+					selection;
 			summary.reasoning = profile.reasoning;
 			summary.effortLevels = profile.reasoning.levels;
 			summary.capabilities = {
@@ -247,8 +246,15 @@ export function buildRuntimeModelSummary(input: {
 				);
 			return value;
 		});
-		if (new TextEncoder().encode(serialized).byteLength > MODEL_RUNTIME_MAX_BYTES)
+		const encoder = new TextEncoder();
+		const bytes = encoder.encode(serialized).byteLength;
+		if (bytes > MODEL_RUNTIME_MAX_BYTES)
 			throw new ValidationError("Model summary exceeds byte budget; use the model detail endpoint");
+		// A long follow target must not push an otherwise valid summary over its byte limit.
+		if (configured && configured !== selection && configured.length <= 1024) {
+			const extra = encoder.encode(`,"target":${JSON.stringify(configured)}`).byteLength;
+			if (bytes + extra <= MODEL_RUNTIME_MAX_BYTES) summary.selection.target = configured;
+		}
 		return summary;
 	});
 }

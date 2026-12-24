@@ -189,11 +189,15 @@ export interface VListRenderLabels {
 	};
 	subagent: {
 		recentCalls: string;
+		noCalls: string;
 		openSession: string;
 		prompt: string;
 		pendingTitle: string;
 		waitingBadge: string;
-		backgroundBadge: string;
+		starting: string;
+		result: string;
+		emptyDetail: string;
+		statuses: Record<string, string>;
 		launchStarted: string;
 		launchFailed: string;
 		/** The row naming the outline task the agent was sent with (P2 PR 9b): `{title}`. */
@@ -986,13 +990,25 @@ export function useVListLabels(): VListLabels {
 			},
 			subagent: {
 				recentCalls: t("subagentRecentCalls"),
+				noCalls: t("subagentNoCalls"),
 				openSession: t("openFullSubagentSession"),
 				prompt: t("subagentPrompt"),
 				pendingTitle: t("subagentWaitingPermissionTitle"),
-				// `waitingBadge` is declared by RenderSubagent but never painted; it is
-				// filled from the same title so the bundle stays type-complete.
-				waitingBadge: t("subagentWaitingPermissionTitle"),
-				backgroundBadge: t("backgroundBadge"),
+				waitingBadge: t("subagentNestedAwaiting"),
+				starting: t("subagentStarting"),
+				result: t("subagentResult"),
+				emptyDetail: t("subagentEmptyDetail"),
+				statuses: {
+					running: t("backgroundTasks.statusRunning"),
+					continued: t("backgroundTasks.statusContinued"),
+					child_running: t("subagentHelpersRunning"),
+					taken_over: t("subagentTakenOver"),
+					paused: t("backgroundTasks.statusPaused"),
+					completed: t("backgroundTasks.statusCompleted"),
+					failed: t("backgroundTasks.statusFailed"),
+					cancelled: t("backgroundTasks.statusCancelled"),
+					timeout: t("backgroundTasks.statusTimeout"),
+				},
 				launchStarted: t("subagentLaunchStarted"),
 				launchFailed: t("subagentLaunchFailed"),
 				delegatedTask: t("subagentDelegatedTask", { title: "{title}" }),

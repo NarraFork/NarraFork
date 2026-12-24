@@ -60,7 +60,7 @@ export function KnowledgeReviewNotices({ onOpen }: { onOpen: () => void }) {
 
 	return (
 		<Stack gap={4} data-testid="knowledge-review-notices">
-			<Text size="xs" fw={600} c="dimmed">
+			<Text size="xs" fw={600}>
 				{t("reviewNoticeSection")}
 			</Text>
 			{inboxCount > 0 ? (
@@ -75,9 +75,7 @@ export function KnowledgeReviewNotices({ onOpen }: { onOpen: () => void }) {
 					<Text size="sm" fw={600}>
 						{inboxLabel}
 					</Text>
-					<Text size="xs" c="dimmed">
-						{t("reviewNoticeOpenCenter")}
-					</Text>
+					<Text size="xs">{t("reviewNoticeOpenCenter")}</Text>
 				</UnstyledButton>
 			) : null}
 			{reviewerRows.map((row) => (
@@ -91,7 +89,7 @@ export function KnowledgeReviewNotices({ onOpen }: { onOpen: () => void }) {
 					<Text size="sm" fw={600} lineClamp={1}>
 						{t("reviewNoticeAwaiting")}
 					</Text>
-					<Text size="xs" c="dimmed">
+					<Text size="xs">
 						{t(`submissionStatus_${row.status}`)} · {formatLocaleDateTime(row.createdAt)}
 					</Text>
 				</UnstyledButton>
@@ -112,13 +110,11 @@ export function KnowledgeReviewNotices({ onOpen }: { onOpen: () => void }) {
 							{t(`reviewNoticeOutcome_${row.status}`)}
 						</Text>
 						{finding ? (
-							<Text size="xs" c="dimmed" lineClamp={2}>
+							<Text size="xs" lineClamp={2}>
 								[{t(`severity_${finding.severity}`)}] {finding.message}
 							</Text>
 						) : (
-							<Text size="xs" c="dimmed">
-								{formatLocaleDateTime(row.reviewedAt ?? row.createdAt)}
-							</Text>
+							<Text size="xs">{formatLocaleDateTime(row.reviewedAt ?? row.createdAt)}</Text>
 						)}
 					</UnstyledButton>
 				);

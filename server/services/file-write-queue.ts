@@ -1,6 +1,8 @@
 import type { FileHistoryTarget } from "@shared/file-change-protocol";
 import { targetPathSemantics } from "../lib/agent/execution/path-semantics";
 import { hotSafe } from "../lib/hot-safe";
+import { logger } from "../lib/logger";
+import { hintCanvasFileWrite } from "./gen-ui/preview-updates";
 
 export const FILE_WRITE_QUEUE_LIMITS = Object.freeze({
 	waitTimeoutMs: 30_000,
@@ -152,5 +154,16 @@ export function withFileWrite<T>(
 	body: () => T | Promise<T>,
 	options?: FileWriteOptions,
 ): Promise<T> {
-	return fileWrites.run(target, body, options);
+	return fileWrites.run(target, body, options).then((result) => {
+		// Never turn a completed write into a failure if the preview hint cannot be sent.
+		try {
+			hintCanvasFileWrite(target);
+		} catch (error) {
+			logger.warn("Failed to notify canvas previews after write", {
+				deviceId: target.deviceId,
+				error: String(error),
+			});
+		}
+		return result;
+	});
 }

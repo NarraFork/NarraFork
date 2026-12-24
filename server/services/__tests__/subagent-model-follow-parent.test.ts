@@ -95,8 +95,10 @@ if (process.env[CHILD_ENV] !== "1") {
 		),
 	);
 	const { settings, FOLLOW_DEFAULT_MODEL } = await import("../../lib/settings");
-	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } =
+	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls, users } =
 		await import("../../db/schema");
+	const { Hono } = await import("hono");
+	const { narratorRoutes } = await import("../../routes/narrators");
 	const { narratorService } = await import("../narrator-service");
 	const { runSubagent } = await import("../subagent-runner");
 	const session = await import("../narrator-session");
@@ -776,6 +778,94 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(rows).toHaveLength(1);
 			expect(rows[0]?.status).toBe("archived");
 			expect(configs).toHaveLength(0);
+		});
+	});
+
+	describe("a subagent on another provider than its parent", () => {
+		const OTHER = "other:claude-sonnet-4-20250514";
+		const ADMIN = "model-pick-admin";
+		beforeEach(async () => {
+			const provider = settings.anthropicProviders?.[0];
+			if (!provider) throw new Error("Missing test provider");
+			settings.anthropicProviders?.push({ ...provider, id: "isolated-other", prefix: "other" });
+			await db.insert(users).values({
+				id: ADMIN,
+				username: ADMIN,
+				passwordHash: "x",
+				role: "admin",
+				createdAt: new Date().toISOString(),
+			});
+		});
+
+		/** The request the model picker sends. */
+		async function pickModel(narratorId: string, model: string) {
+			const app = new Hono();
+			app.use("*", async (c, next) => {
+				c.set("user", { sub: ADMIN, role: "admin", iat: 0, exp: 2_147_483_647 });
+				await next();
+			});
+			app.route("/narrators", narratorRoutes);
+			const response = await app.request(`/narrators/${narratorId}/model`, {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ model }),
+			});
+			expect(response.status, await response.clone().text()).toBe(200);
+		}
+
+		for (const tail of ["text", "tool results"] as const) {
+			test(`Continue after a stop that ended on ${tail} keeps the model`, async () => {
+				const child = await create(OTHER);
+				if (tail === "text") {
+					await db.insert(narratorMessages).values({
+						id: "stopped-answer",
+						narratorId: child.id,
+						role: "assistant",
+						contentJson: [{ type: "text", text: "partial answer" }],
+						createdAt: new Date().toISOString(),
+					});
+					await db.insert(narratorMessageRefs).values({
+						id: "stopped-answer-ref",
+						narratorId: child.id,
+						messageId: "stopped-answer",
+						seq: 1,
+					});
+				} else {
+					const call = await agentCall(child.id);
+					await db
+						.update(narratorToolCalls)
+						.set({ status: "fail", completedAt: new Date().toISOString() })
+						.where(eq(narratorToolCalls.id, call.binding.toolCallId));
+				}
+				await db
+					.update(narrators)
+					.set({ lastStopReason: "user_interrupt" })
+					.where(eq(narrators.id, child.id));
+				await drive(child.id, "resume");
+				expect(configs.at(-1)?.model).toBe(OTHER);
+				expect((await narratorService.getById(child.id)).model).toBe(OTHER);
+			});
+		}
+
+		test("a model picked by hand stays through later runs until the parent is followed again", async () => {
+			const child = await create();
+			await pickModel(child.id, OTHER);
+			for (const entry of ["continue", "resume", "continue"] as const) {
+				await drive(child.id, entry);
+				expect(configs.at(-1)?.model).toBe(OTHER);
+				expect((await narratorService.getById(child.id)).model).toBe(OTHER);
+			}
+			await pickModel(child.id, FOLLOW_PARENT_MODEL);
+			await narratorService.updateModel(PARENT, B);
+			await drive(child.id);
+			expect(configs.at(-1)?.model).toBe(B);
+		});
+
+		test("a model nobody picked by hand is still chosen again for a new message", async () => {
+			const child = await create(OTHER);
+			await drive(child.id);
+			expect(configs.at(-1)?.model).toBe(A);
+			expect((await narratorService.getById(child.id)).model).toBe(FOLLOW_PARENT_MODEL);
 		});
 	});
 }

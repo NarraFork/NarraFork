@@ -54,6 +54,7 @@ const SUMMARY_KEYS = [
 	"query",
 	"url",
 	"mode",
+	"title",
 	"description",
 	"prompt",
 	"message",

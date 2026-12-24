@@ -1,4 +1,4 @@
-import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { FOLLOW_PARENT_MODEL, parseModelSelection } from "@shared/model-selection";
 import { and, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessages } from "../db/schema";
@@ -78,7 +78,7 @@ async function narratorWindow(narratorId: string, signal: AbortSignal, deadlineA
 	) {
 		return getModelContextWindow(recent.model, recent.provider);
 	}
-	// Display lookups must not advance a balanced pool's round-robin cursor.
+	// Read the current reference without dispatching a request or changing its binding.
 	const model =
 		narrator.model === FOLLOW_PARENT_MODEL
 			? (
@@ -89,7 +89,14 @@ async function narratorWindow(narratorId: string, signal: AbortSignal, deadlineA
 				).selection.model
 			: narrator.model || FOLLOW_DEFAULT_MODEL;
 	if (model === FOLLOW_SUMMARY_MODEL) return getSummaryModelContextWindowDetail().contextWindow;
-	return getModelContextWindow(model, resolveProvider(model));
+	const selection = parseModelSelection(model);
+	const provider =
+		selection?.kind === "pin"
+			? selection.provider
+			: selection?.kind === "legacy"
+				? resolveProvider(model)
+				: "";
+	return getModelContextWindow(model, provider);
 }
 
 /** Display only. Apply the viewer's measured token/character ratio to the live

@@ -228,6 +228,19 @@ describe("CommandsEditor", () => {
 		]);
 	});
 
+	test("a retired model is named as unavailable, not shown as its stored value", async () => {
+		await renderEditor({
+			commands: [
+				{ ...alpha, modelOverride: { model: "__unavailable__:old", mode: "temporary" } },
+				{ ...beta, modelOverride: { model: "pa:model", mode: "temporary" } },
+			],
+			onChange: () => {},
+		});
+		expect(container.textContent).toContain(testI18n.t("commandModelUnavailable"));
+		expect(container.textContent).not.toContain("__unavailable__");
+		expect(container.textContent).toContain("pa:model");
+	});
+
 	test("deleting an earlier row keeps the open editor pointed at its own command", async () => {
 		const onChange = mock((_cmds: CommandDef[]) => {});
 		await renderEditor({ commands: [alpha, beta, gamma], onChange });

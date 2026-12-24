@@ -126,6 +126,50 @@ describe("GenUI request definition", () => {
 	});
 });
 
+describe("Canvas request answer", () => {
+	const definition = {
+		version: 1,
+		title: "Compare",
+		context: "",
+		canvas: { narratorId: "main", toolUseId: "show", toolCallId: "call" },
+	} as const;
+	test("a changing form takes nonempty, bounded plain data without accepting reserved keys or truncating", () => {
+		answer(
+			definition,
+			{ option: null, count: 2.5, colors: [1, "x", false, null], notes: "a".repeat(2000) },
+			"",
+		);
+		for (const fields of [
+			{},
+			{ prototype: true },
+			{ __nf: 1 },
+			{ constructor: 1 },
+			{ "bad field": true },
+			{ toString: "x" },
+			JSON.parse('{"__proto__":1}'),
+			{ n: Infinity },
+			{ n: NaN },
+			{ nested: { value: true } },
+			{ nested: [[]] },
+			{ sparse: Array(1) },
+			{ list: Array(201).fill("x") },
+			{ long: "a".repeat(2001) },
+			{ oversized: Array(3).fill("字".repeat(2000)) },
+			Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`f${i}`, i])),
+		])
+			expect(() => answer(definition, fields, "")).toThrow(GenUiRequestValidationError);
+		expect(() => answer(definition, { n: 1 }, "x".repeat(2001))).toThrow(
+			GenUiRequestValidationError,
+		);
+		expect(() => answer({ ...definition, ...form() }, { n: 1 }, "")).toThrow(
+			GenUiRequestValidationError,
+		);
+		expect(() =>
+			validate({ ...form(), canvas: definition.canvas } as GenUiRequestDefinition),
+		).toThrow(GenUiRequestValidationError);
+	});
+});
+
 describe("GenUI request answer", () => {
 	const definition = form(`<Stack gap="sm">
 		<Title order={3}>Preferences</Title><Text>Note: {$note}</Text>${control}

@@ -1,13 +1,4 @@
-/**
- * RenderSubagent.badges.test.tsx — the header badge row of the vlist subagent card.
- *
- * The chunked SubagentCard draws four header badges (agentType, background, model,
- * reasoning effort). The vlist copy carried only the first three, so a virtual-list
- * card silently dropped the thinking-effort badge that the chunked card showed for
- * the same subagent. These tests pin the full row on the render path, and the
- * adapter/registry suites pin the data that feeds it.
- */
-
+/** Model and effort belong to the expanded metadata row, never the compact header. */
 import { beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
@@ -45,7 +36,7 @@ function renderCard(badges: {
 	followParentLabel?: string;
 	modelInheritance?: SubagentModelInheritance;
 }): Element {
-	const measured = measureSubagentCard({ ...DATA, ...badges }, WIDTH, 5, {});
+	const measured = measureSubagentCard({ ...DATA, ...badges }, WIDTH, 5, { opened: true });
 	return parse(
 		renderToStaticMarkup(
 			<MantineProvider>
@@ -133,9 +124,9 @@ describe("RenderSubagent — header badges", () => {
 			{ ...DATA, model: "sonnet", reasoningEffort: "high" },
 			WIDTH,
 			5,
-			{},
+			{ opened: true },
 		);
-		const without = measureSubagentCard({ ...DATA, model: "sonnet" }, WIDTH, 5, {});
+		const without = measureSubagentCard({ ...DATA, model: "sonnet" }, WIDTH, 5, { opened: true });
 		expect(withBadge.height).toBe(without.height);
 	});
 });

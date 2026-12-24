@@ -17,7 +17,8 @@ const { narratorRoutes } = await import("../../routes/narrators");
 const { getNarratorPanelState } = await import("../narrator-panel-state");
 const { shouldAutoAllowSendWithinScope } = await import("../narrator-permission");
 const { narratorSurfaceReadOptions } = await import("../narrator-surface-reads");
-const { ignoreAsyncQuestion } = await import("../narrator-question-service");
+const { ignoreAsyncQuestion, listQuestionSummariesByToolCalls } =
+	await import("../narrator-question-service");
 const app = new Hono();
 app.use("*", async (c, next) => {
 	c.set("user", { sub: "owner", role: "admin", iat: 0, exp: 9999999999 });
@@ -361,6 +362,8 @@ describe("narrator metadata observation fences", () => {
 });
 
 describe("required narrator surface reads", () => {
+	const readVisibleQuestions = () =>
+		listQuestionSummariesByToolCalls({ narratorId: "n1", toolCallIds: ["call-1"], canAct: false });
 	for (const code of [
 		"DB_READ_FAILED",
 		"DB_READ_TASK_TIMEOUT",
@@ -373,6 +376,7 @@ describe("required narrator surface reads", () => {
 			spyOn(pool, "runReadTask").mockRejectedValue(error);
 			const main = spyOn(sqlite, "prepare");
 			await expect(getNarratorPanelState("n1", "viewer")).rejects.toBe(error);
+			await expect(readVisibleQuestions()).rejects.toBe(error);
 			await expect(shouldAutoAllowSendWithinScope("n1", caller, { id: "target" })).rejects.toBe(
 				error,
 			);
@@ -393,6 +397,7 @@ describe("required narrator surface reads", () => {
 		const main = spyOn(sqlite, "prepare");
 		try {
 			process.env.NARRAFORK_DB_WORKER = "off";
+			await expect(readVisibleQuestions()).rejects.toMatchObject({ code: "DB_READ_UNAVAILABLE" });
 			await expect(getNarratorPanelState("n1", "viewer")).rejects.toMatchObject({
 				code: "DB_READ_UNAVAILABLE",
 			});

@@ -354,12 +354,19 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 		if (
 			position === "transcript" &&
 			value.role === "user" &&
+			typeof value.originLabel === "string" &&
+			value.originLabel.startsWith("canvas:")
+		)
+			result = { ...value, originLabel: "canvas" };
+		if (
+			position === "transcript" &&
+			value.role === "user" &&
 			(markedReceipts.has(value) || (typeof value.id === "string" && legacyReceipts.has(value.id)))
 		) {
 			// The whole turn belongs to the form, including native modelText, legacy
 			// sibling text and denormalized fallbacks. Keep projecting child messages.
 			result = {
-				...value,
+				...result,
 				contentJson: [
 					{ type: "text", text: GEN_UI_PUBLIC_SUMMARY, publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE },
 				],
@@ -431,6 +438,7 @@ export function projectPublicNarratorEvent<T extends { type: string }>(
 	event: T,
 ): T | null {
 	try {
+		if (event.type === "canvas_changed" || event.type === "canvas_request_changed") return null;
 		const value = event as Record<string, unknown>;
 		if (
 			event.type === "leaked_tool_call_notice" &&

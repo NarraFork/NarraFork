@@ -19,7 +19,7 @@ keywords:
   - modelProtocols
   - tutorial
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 ---
 # 模型提供商
 
@@ -38,7 +38,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 多密钥连接包 `PooledProvider`，单密钥直连（判定分支见 [凭证池与存储](../credentials.md)）。
 - 引用模型却解析不出提供商时是不可重试的注册表错误，与瞬时上游失败区分，见适配器节点。
 - 适配器族与委托关系：`AnthropicProvider`、`OpenAIProvider`、`GeminiProvider`/`GeminiInteractionsProvider`、`CodexProvider`、`NugProvider`（委托 Anthropic/OpenAI）、`TokenDanceProvider`（按所选协议委托）、CommandCode（按模型选 Anthropic 或 OpenAI 适配器）。
-- `ChatParams` 携带 `turnId` / `rootTurnId` / `codexLineage` / `codexSessionId`：循环提供 turn 值，orchestrator 从内部 traits 恢复 Codex 血缘与根 turn，子代理根 session/cache 位于 `codexLineage.sessionId`；缓存前缀重放用 `codexSessionId` 独立于父 session。只有 Codex 模式把这些字段投影到线上身份，普通 Responses 仍独立使用通用 `promptCacheKey`；提供商来源注册与模型解析不变。
+- `ChatParams` 携带 `turnId` / `rootTurnId` / `codexLineage` / `codexSessionId`：循环提供 turn 值，orchestrator 从内部 traits 恢复 Codex 血缘与根 turn，子代理根 session/cache 位于 `codexLineage.sessionId`；缓存前缀重放以 `side` 身份复用源请求的缓存路由，保持独立的 body session、线程和 turn。只有 Codex 模式把这些字段投影到线上身份，普通 Responses 仍独立使用通用 `promptCacheKey`；提供商来源注册与模型解析不变。
 - `ChatParams.compactContinuation` 是带摘要且当前输入为空时的可选续接文本。仅 [Anthropic 适配器](adapters.md) 在清理后没有对话消息时使用它，不重复发送摘要。
 - `provider.ts:ChatParams.dangerReflection` 是宿主专用参数，只含请求号和语言，不从消息内容推导。仅 Responses 协议（含 Codex）用它声明本轮危险反思状态。
 - 就绪状态的共享投影在 `shared/provider-readiness.ts`，设置页据此显示状态。

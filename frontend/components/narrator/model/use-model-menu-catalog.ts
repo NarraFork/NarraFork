@@ -1,11 +1,10 @@
 import { useAllModels } from "../../../hooks/useModels";
-import type { ModelAggregation, ModelOption } from "../../../lib/constants";
+import type { ModelOption } from "../../../lib/constants";
 import { useModelMenuProviderBadges } from "./use-model-menu-provider-badges";
 import { useModelMenuRefreshProps } from "./use-model-menu-refresh-props";
 
 export interface ModelMenuCatalogFallback {
 	allModels: ModelOption[];
-	aggregations: ModelAggregation[];
 	providerLabels: Record<string, string>;
 	refreshProps?: Partial<ReturnType<typeof useModelMenuRefreshProps>>;
 }
@@ -28,7 +27,8 @@ export function useModelMenuCatalog(opened: boolean, fallback?: ModelMenuCatalog
 	return {
 		loaded,
 		allModels: useFallback ? fallback.allModels : catalog.visibleWithDefault,
-		aggregations: useFallback ? fallback.aggregations : catalog.aggregations,
+		library: catalog.library,
+		aliases: catalog.aliases,
 		providerLabels: useFallback ? fallback.providerLabels : catalog.providerLabels,
 		refreshProps: useFallback && fallback.refreshProps ? fallback.refreshProps : refreshProps,
 		providerBadges,

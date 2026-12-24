@@ -1,3 +1,4 @@
+import { toolCommandId } from "@shared/tool-display-name";
 import { z } from "zod/v4";
 import { logger } from "../../logger";
 import { searchToolDocuments } from "../tool-search-index";
@@ -30,7 +31,10 @@ export const toolSearchTool: ToolDefinition = {
 			await import("../../../services/tool-loading-service");
 		const candidates = await getToolSearchCandidates(context.narratorId, context.userId, context);
 		const documents = candidates.flatMap((group) => {
-			const exactGroup = [group.id, group.id.replace(/^mcp-server:/, "")];
+			const exactGroup = [
+				group.id,
+				group.marker ? group.id.replace(/^mcp-server:/, "") : toolCommandId(group.id),
+			];
 			if (!group.searchTexts)
 				return [{ id: group.id, text: group.description, exactNames: exactGroup }];
 			return [
@@ -49,6 +53,7 @@ export const toolSearchTool: ToolDefinition = {
 		for (const hit of hits) {
 			const group = candidates.find((candidate) => candidate.id === hit.id);
 			if (!group) continue;
+			const groupName = (group.marker ? group.id : toolCommandId(group.id)).slice(0, 256);
 			try {
 				const status = await changeLoadedToolGroup(
 					context.narratorId,
@@ -60,14 +65,14 @@ export const toolSearchTool: ToolDefinition = {
 				const denied = status.startsWith("denied");
 				if (status === "loaded_new_epoch") rebuiltPrefix = true;
 				results.push({
-					group: group.id.slice(0, 256),
+					group: groupName,
 					status: denied ? "denied" : status === "loaded_new_epoch" ? "loaded" : status,
 				});
 			} catch (error) {
 				// Cancellation and the execution deadline are control flow, not per-hit failures.
 				context.signal.throwIfAborted();
 				results.push({
-					group: group.id.slice(0, 256),
+					group: groupName,
 					status: "error",
 					error: String(error).slice(0, 256),
 				});

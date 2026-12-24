@@ -16,6 +16,7 @@ import classes from "./BackgroundTasksDrawer.module.css";
 
 export const output = "Build output remains selectable and copyable.\nSecond output line.";
 export const command = `bun run build --filter frontend --output-directory /workspace/${"long-path-segment/".repeat(12)}`;
+export const commandDescription = "Build the frontend bundle";
 export const unbrokenCommand = `./${"unbroken-command".repeat(40)}`;
 
 declare global {
@@ -222,8 +223,9 @@ export async function start(
 			(scenario === "watch"
 				? watchScenarioTasks()
 				: [
-						task("command", {}),
-						task("unbroken", { command: unbrokenCommand }),
+						task("command", { title: commandDescription }),
+						// No description: the server stores the command's own first 80 characters.
+						task("unbroken", { command: unbrokenCommand, title: unbrokenCommand.slice(0, 80) }),
 						task("agent", {
 							type: "agent",
 							command: null,
@@ -313,10 +315,12 @@ export function snapshot() {
 		documentScrollWidth: document.documentElement.scrollWidth,
 		rows: [...surface.querySelectorAll<HTMLElement>(selectors.header)].map((header) => {
 			const identity = header.querySelector<HTMLElement>(`.${classes.identity}`);
+			const status = header.querySelector<HTMLElement>(`.${classes.status}`);
 			const actions = header.querySelector<HTMLElement>(`.${classes.actions}`);
 			const summary = header.querySelector<HTMLElement>(selectors.summary);
 			const row = header.parentElement;
-			if (!row || !identity || !actions || !summary) throw new Error("Incomplete task header");
+			if (!row || !identity || !status || !actions || !summary)
+				throw new Error("Incomplete task header");
 			const rect = summary.getBoundingClientRect();
 			return {
 				text: summary.textContent,
@@ -330,7 +334,12 @@ export function snapshot() {
 				summarySize: getComputedStyle(summary).fontSize,
 				separator: getComputedStyle(row).borderTopWidth,
 				identityTop: identity.getBoundingClientRect().top,
+				identityRight: identity.getBoundingClientRect().right,
+				statusTop: status.getBoundingClientRect().top,
+				statusLeft: status.getBoundingClientRect().left,
 				actionsTop: actions.getBoundingClientRect().top,
+				actionsRight: actions.getBoundingClientRect().right,
+				headerRight: header.getBoundingClientRect().right,
 				icons: [...identity.querySelectorAll("svg")].map((icon) => ({
 					width: icon.getBoundingClientRect().width,
 					expected: Number(icon.getAttribute("width")),

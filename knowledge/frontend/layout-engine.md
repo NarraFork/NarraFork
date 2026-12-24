@@ -82,7 +82,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
 ---
 # 前端排版引擎
 
@@ -94,10 +94,14 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - 清单与索引（`index.ts`）：`itemKey` 重复抛错；条目可带 `gapAfter` 覆盖统一的 `itemGap`，最后一项后的间距总被丢弃；索引提供按偏移二分、按 `itemKey`、按源 seq、按源消息 id 的查找；`captureAnchor`/`restoreAnchor` 在布局重建（例如 LOD 切换）后把锚点恢复到屏幕上的同一位置，贴底时记为 `bottom` 锚点；`checksumPretextLayoutItems` 是 FNV 校验和。`vlist-virtualization.ts` 与 `layout-pipeline.ts:computePretextVListLayout` 是纯管线：段 → 适配 → 逐条测量 → 布局 → 可见窗口。
 - 辅助内容（`auxiliary-content.ts`）：压缩模式下把后台通知、任务提醒、代理消息等系统注入，以及宿主的上下文更新行（`context_update`，会显示「当前任务」提醒的除外，`task-notice.ts:hasContextUpdateTaskNotice`），投影成 `auxiliary-content` 条目（L3+）或活动轨迹行（L1/L2），两处同一个键（`auxiliaryContentKey`）。
 - 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主可直接交来一个 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点。团队模式及历史页的定高 `historyFallback` 行使用此路径。
+- `buildSubagentCardData` 在参数生成期间只用 `template`（兼容 `subagent_type`）和 `title`（旧调用为 `description`）作为卡头，工具名和正文摘要仅在封口后兜底。启动回执、真实会话 ID 和历史结论分开；仅有派单时提示词查看器读取 `input.task`，普通任务正文不再重复放进徽章行；有独立提示词时读 `input.prompt`，保留不同的派单任务标题。大纲地址和迟到信息仍保留。`output.main` 的展开偏好独立于整卡。`groupToolItemsForLod` 与前端 `isKeptToolItem` 在紧凑模式也保留 Agent，避免工具变为终态后换成另一种高度的轨迹行；通信工具仍走原有路径。
+- `streamingPrompt` 只标记正在生成启动参数的 Agent/Task，显示字段由当前写入的 `prompt` 或 `task` 决定，而非 `isActive`。执行、待批、启动回执与子会话活动都不是输入流。截断的原始投影用 `reservePromptCap` 保留独立预算，完整的静态输入按正文折行测量。
+- 活动轨迹默认保留末尾 10 行。适配、测量和服务端低 LOD 上翻估算共享 `shared/history-display.ts:ACTIVITY_VISIBLE_SUFFIX`；服务端估算只决定取多少条，不参与前端排版。
 - `segment-adapter.ts:restoredActivityFold` 在 L1/L2 暖恢复时，按推理分步后的真实输出行确定折叠前缀。`visibleSuffix` 表示这个前缀自身仍展示几行（可以是 0），其后的独立行已占用其余可见名额。预选与实际适配共用 `foldsActivityByDefault`。折叠切口落在跨块推理时，`parseReasoningSegments` 提供原文步骤起点，按逻辑分组中起点所在的可见块记录原始步数和可见名额，纯续写块不占名额。切片直接消费已分好的步骤，不能再把后续块当新推理解析；整段译文只交给末步。`layout-pipeline.ts` 将原始步骤范围传入高低档适配器，`reasoningBodyAlias` 将拆分后各步的全文开关指向同一原始偏好，新增的开头续写段独立处理。预选只从末尾数到可见行上限，不生成工具详情；实际适配时待审批行仍强制可见。
 - `segment-adapter.ts:appendCardSpecs` 分开处理卡片测量和绘制。`publishedFrames` 冻结首次测量的 `inRun/isLast`，跨批次也不改旧行几何；`cardRun` 只记录当前视觉关系（`joined` 接下张、`last` 在共享框末尾），不进入测量缓存。被裁成单张的无框卡仍由列表画外框。
 - GenUI 的内联卡片携带 `stateKey`（工具使用 ID）和可见行 `toolCallId`，文件引用则在 `file` 上携带二者。`tool-detail.ts` 把已结束的等待表单投影成 `formEnded` 静态提示，不再携带可执行的源码和文件引用。展开预览是列表外的面板，不引入新条目种类；原行仍按 `contentPx` 或 88px 测量。
-- `request` 与旧等待表单不同，流式输入不可操作，终态只传宿主 `requestId` 及 `stateKey/toolCallId`，不将工具入参中的源码交给普通聊天渲染器；表单按可见行重新鉴权读取。`PretextExactMessageList` 只保留当前会话已结束或暂不可用的请求 ID，`closedGenUiRequests` 走原测量链路：已结束按 88px 紧凑卡，回退重开恢复声明尺寸。状态来自受保护详情，不按 DOM 量高，不缓存填写内容。普通异步问卷仍由 `vlist-permission-bridge.tsx` 渲染，问卷状态不进入布局输入。
+- 只有显式 `kit_build` 回执可投影独立的组件包确认卡（`GEN_UI_KIT_CARD_HEIGHT` 为 128px，说明可换行，按钮另起一行）。`tool-detail.ts` 忽略旧画布附带的 `genUiKit.request`；有效的 `create`、无展示标记的旧文件回执以及 `show` 的 `link` / `panel` 只占 28px 标题，文件历史不可用时再加 26px。`genUiInline.kit` 仍决定内联卡使用哪种运行时。
+- `request` 与旧等待表单不同，流式输入不可操作，终态只传宿主 `requestId` 及 `stateKey/toolCallId`，不将工具入参中的源码交给普通聊天渲染器；表单按可见行重新鉴权读取。`PretextExactMessageList` 只保留当前会话已结束或暂不可用的请求 ID，`closedGenUiRequests` 走原测量链路：已结束按 88px 紧凑卡，回退重开恢复声明尺寸。状态来自受保护详情，不按 DOM 量高，不缓存填写内容。普通问卷由 `vlist-permission-bridge.tsx` 按工具行身份挂载；待答题用 `layoutTranscriptQuestion` 按卡内宽度和字距预排版，历史答复按 `ask` 正文计高。后台批查不参与行高计算；只有同页确认成功的操作才收紧为回执。
 - 压缩和工具分组对待答 `request` 使用 `isPreferOpenTool`，不是从工具的 success 状态推断已经回答。GenUI 的纯技术详情按需展开；合法表单即使输入被截断也不为原始载荷额外预留内容区。
 - 排版是测量输入而不是样式：`typography.ts` 里字号、字距、行高、段距四个旋钮有范围（`TYPOGRAPHY_RANGE`：字号 70–180、字距 -5–25、行高 60–185、段距 50–250，单位百分比），改值会递增 `getTypographyRevision()`，该代际进入准备缓存键、布局版本和文档版本；`pretext-fonts.ts` 的 `export const` 只是 100% 基线，测量代码必须在测量时读 `typographyMetrics()`。该范围同时被服务端校验器 `server/lib/validators/settings.ts` 复用，所以改范围就是改接口契约。字体串必须与实际 CSS 一致（`SANS_FAMILY` 写死了 UI 字体栈，因为 canvas 不解析 CSS 变量）。
 - 缓存：`prepared-markdown-cache.ts` 键含数学运行时修订、字体代际、排版代际和源码范围标志；单条文本超过 256 KiB 不进缓存，总量超过 4 MiB 整体清空；字体代际变化清空全部（宽度已烘焙进去）。`reasoning-segments-cache.ts` 给增长中的推理文本做增量解析。
@@ -106,7 +110,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - `math`、`katex`、`latex` 围栏也要被首屏预扫描识别。浏览器在静态页有界等待公式运行时和常用字体；冷态先展示的公式沿用首个槽位，运行时就绪仅在框内补绘，过宽或过高可滚动，不用 DOM 改写行高。测量缓存区分冷态槽与可精确测量的公式。
 - 服务端也在用的部分：`diff-core.ts`（`MAX_DIFF_LINES`=500、`MAX_DIFF_INPUT_CHARS`=240000、从 `bounded-diff.ts` 重导出的 `MAX_WORD_DIFF_CHARS`=4000，`countDiffLineStats` 由[服务端差异 Worker](../platform/workers.md)用于文件工具行数统计）、`text-document.ts`（`TEXT_DOCUMENT_PAGE_CHARS`=8 KiB、`TEXT_DOCUMENT_PACKET_BYTES`=64 KiB，流式工具输入的引用与区间）、`tool-io-projection.ts`（`TOOL_IO_BUDGETS`：叶子 8 KiB、`plan` 类 Markdown 32 KiB、总量 256 KiB、深度 8、数组与对象键各 200；没有字段需要截断时返回原引用）、`reasoning-segments.ts`、`reflection.ts`、`parse-unified-diff.ts`。
 - `segment-adapter.ts:toolDiffStatsFields` 为独立卡片和折叠行读取统计；流式输入不显示。Write、Edit、StructSed 的 `+N -N` 只取结果元数据里成对的有限非负 `linesAdded`、`linesRemoved`（`tool-detail.ts:resolveFileDiffStats`）。旧记录缺值、Worker 未能测量时都省略，不能从输入重算：即使 Edit 入参完整，也不含实际匹配文本和替换次数。详情的差异预览与头部统计相互独立。
-- 工具详情补全时保留首次展示投影的几何约束（含嵌入轨迹的卡片），完整数据只更新对应内容和查看器；不能因完整文本实际较短而收缩已提交的截断外框。
+- 工具详情补全时一般保留首次投影的几何约束（含嵌入轨迹的卡片）。`ExitPlanMode` 的正文只看 `plan` 字段是否被截断；其他字段截断不再增加第二个占位。读者首次按当前会话及精确工具身份请求全文后，`measureToolDetail` 用完整计划的有界测量结果替换临时视口，短计划收紧、长计划仍在正文内滚动；Markdown 上限 400px，树盒子上限 720px。后续被动补载尊重已提交高度，审批区另算，不回读 DOM 改高。
 - `protocol.ts` 定义了布局清单分块传输的消息类型与上限（每块 512 条、总计 50000 条、每块 512 KiB），但在 `server/`、`frontend/` 里没有找到使用它的代码，只能视为预留（未核实）。
 
 ## 从哪读起

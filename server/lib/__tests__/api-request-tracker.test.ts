@@ -31,6 +31,18 @@ describe("serializeDiagnostics", () => {
 		expect(serializeDiagnostics({ diagnostics: null })).toBeNull();
 	});
 
+	test("route metadata admits only the frozen selection, dispatch time and known reason", () => {
+		const route = {
+			startedAt: "2026-12-20T10:00:00.100Z",
+			selection: "auto:example",
+			routeReason: "sticky" as const,
+		};
+		const supplied = { ...route, prompt: "private content", credentialId: "private key" };
+		const json = serializeDiagnostics({}, supplied);
+		expect(JSON.parse(json ?? "{}").modelRoute).toEqual(route);
+		expect(serializeDiagnostics({}, { ...route, startedAt: "invalid" })).toBeNull();
+	});
+
 	test("serializes normalized diagnostics", () => {
 		const out = serializeDiagnostics({
 			diagnostics: {

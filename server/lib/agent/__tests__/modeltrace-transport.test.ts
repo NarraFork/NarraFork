@@ -152,7 +152,7 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 		thread_id: "probe-local-socket",
 	});
 	expect(diagnostic?.extraHeaders).toMatchObject({
-		"session-id": "probe-local-socket",
+		"session-id": "parent-wire-session",
 		"thread-id": "probe-local-socket",
 	});
 	expect(diagnostic?.resetSessionBeforeRequest).toBe(true);

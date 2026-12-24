@@ -436,11 +436,10 @@ describe("measureToolDetail — ask replay", () => {
 		expect(all.height).toBe(capped.height);
 	});
 
-	it("an entirely empty question still occupies one placeholder row", async () => {
-		const m = await mod();
+	it("does not leave a phantom row when the question is already the header", async () => {
 		const d = await measureAsk([{ header: "", omitHeader: true, options: [] }]);
-		expect(m.XS_LINE_HEIGHT_BASELINE).toBe(17);
-		expect(d.height).toBe(await liveXs());
+		expect(d.height).toBe(0);
+		expect(d.blocks).toHaveLength(0);
 	});
 
 	it("measures as a SECTION body (the denied-question shape)", async () => {

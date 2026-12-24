@@ -142,15 +142,12 @@ export function AskInPassingPendingCard({
 		>
 			<Group gap={6} mb={4}>
 				<IconMessageQuestion size={14} color="var(--mantine-color-indigo-5)" />
-				<Text size="xs" c="dimmed">
-					{t("askInPassing_hint")}
-				</Text>
+				<Text size="xs">{t("askInPassing_hint")}</Text>
 			</Group>
 			<Group gap="xs" wrap="nowrap">
 				<TextInput
 					ref={inputRef}
 					flex={1}
-					size="sm"
 					placeholder={t("askInPassing_placeholder")}
 					value={value}
 					onChange={(e) => setValue(e.currentTarget.value)}
@@ -168,16 +165,10 @@ export function AskInPassingPendingCard({
 					}}
 					disabled={isBusy}
 				/>
-				<Button
-					size="sm"
-					variant="filled"
-					onClick={handleSubmit}
-					loading={resolveMutation.isPending}
-					disabled={!value.trim()}
-				>
+				<Button onClick={handleSubmit} loading={resolveMutation.isPending} disabled={!value.trim()}>
 					{t("askInPassing_confirm")}
 				</Button>
-				<Button size="sm" variant="subtle" onClick={handleCancel} disabled={isBusy}>
+				<Button variant="default" onClick={handleCancel} disabled={isBusy}>
 					{t("askInPassing_cancel")}
 				</Button>
 			</Group>
@@ -227,9 +218,7 @@ export function AskInPassingResolvedCard({
 			<Group gap={6} wrap="nowrap">
 				<IconMessageQuestion size={14} color="var(--mantine-color-indigo-5)" />
 				<Stack gap={0} flex={1}>
-					<Text size="xs" c="dimmed">
-						{t("askInPassing_resolvedLabel")}
-					</Text>
+					<Text size="xs">{t("askInPassing_resolvedLabel")}</Text>
 					<Text size="sm" lineClamp={2} fw={500}>
 						{truncatedQuestion}
 					</Text>

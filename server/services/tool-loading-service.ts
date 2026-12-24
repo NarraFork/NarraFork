@@ -1,5 +1,6 @@
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import { resolveEffectiveToolRoutineMode, type RoutineModeConfig } from "@shared/routine-modes";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, users } from "../db/schema";
@@ -353,7 +354,7 @@ export async function buildToolCatalogHint(input: {
 			return `- ${group.toolNames.join(", ")}`;
 		}
 		const description = localizedGroupDescription(group, input.locale).replace(/\s+/g, " ").trim();
-		return `- ${group.toolNames.join(", ")} — ${description}`;
+		return `- ${group.toolNames.map(toolDisplayName).join(", ")} — ${description}`;
 	});
 	const header =
 		input.locale === "zh-CN"
@@ -576,10 +577,12 @@ export async function changeLoadedToolGroup(
 				...(rebaseline ? { rebaseline: true as const } : {}),
 				text: loaded
 					? getToolMessageWithParams("toolLoaded", noticeLocale, {
-							toolName: group.id,
+							toolName: toolDisplayName(group.id),
 							toolDescription: localizedGroupDescription(group, noticeLocale).slice(0, 2048),
 						})
-					: getToolMessageWithParams("toolUnloaded", noticeLocale, { toolName: group.id }),
+					: getToolMessageWithParams("toolUnloaded", noticeLocale, {
+							toolName: toolDisplayName(group.id),
+						}),
 			};
 			context?.signal.throwIfAborted();
 			context?.assertFinalExecutionPermission?.();

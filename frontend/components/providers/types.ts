@@ -102,8 +102,8 @@ export interface AnthropicProviderState {
 /**
  * Ensure a model value has a "provider:" prefix.
  *
- * Values starting with `__` are settings sentinels (`__default__`, `__summary__`,
- * `__agg__:…`), not model IDs. Prefixing one turns "follow the default model"
+ * Follow references (`__default__`, `__summary__`) are settings sentinels,
+ * not model IDs. Prefixing one turns "follow the default model"
  * into a provider-qualified string that no model list contains, so every Select
  * that only offers the bare sentinel renders it as an empty field.
  */

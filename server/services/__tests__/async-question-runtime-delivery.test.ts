@@ -567,6 +567,34 @@ describe("async question receipt runtime adoption", () => {
 		expect(await drainAndPersistPendingInjections(running)).toContain(text);
 		expect(running._runPersonActed).toBe(true);
 	});
+	test("only the answering person's own reply to a question counts as their input; a receipt nobody is named on withdraws it", async () => {
+		db.insert(users)
+			.values({ id: "reviewer", username: "reviewer", passwordHash: "fixture", createdAt: time })
+			.run();
+		const question = await seedQuestion();
+		const { answerAsyncQuestion } = await import("../narrator-question-service");
+		const answer = await answerAsyncQuestion(question.id, {
+			answers: { choice: "Memory" },
+			userId: "reviewer",
+		});
+		expect(answer.ok).toBe(true);
+		const running = { ...active(), _personalInputUserId: "owner" };
+		await drainAndPersistPendingInjections(running);
+		expect(running._personalInputUserId).toBe("reviewer");
+		const later = persistAnswer("later", "receipt with no recorded answerer", 9);
+		await scheduleQuestionAnswerDelivery(narratorId, "later", later, undefined);
+		await drainAndPersistPendingInjections(running);
+		expect(running._personalInputUserId).toBeUndefined();
+	});
+	test("a submitted GenUI form is an agent-made page, not the person's own input", async () => {
+		await seedGenUiDecision("answered");
+		expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(1);
+		const running = { ...active(), _personalInputUserId: "reviewer" };
+		expect((await drainInjectionsIntoHistory(running, "en")).text).toContain(
+			"Stored form answered",
+		);
+		expect(running._personalInputUserId).toBeUndefined();
+	});
 	test("receipt landing between the pre-pass drain and history read is not supplied twice", async () => {
 		const text = persistAnswer();
 		await scheduleQuestionAnswerDelivery(narratorId, "answer", text, undefined);

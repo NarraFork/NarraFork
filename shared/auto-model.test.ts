@@ -46,6 +46,11 @@ describe("auto candidates", () => {
 		]);
 	});
 
+	test("different channels and opaque multi-colon upstream IDs remain distinct", () => {
+		const a = input("gateway:devin:alpha:v1", "alpha", "exact");
+		const b = input("gateway:kiro:alpha:v1", "alpha", "alias");
+		expect(autoCandidates("alpha", [a, b, a])).toEqual([a, b]);
+	});
 	test("an exact id beats an alias from the same provider, then the lowest id wins", () => {
 		const viaAlias = autoCandidates("gpt-5.5", [
 			input("p:gpt-5-5", "gpt-5.5", "alias"),

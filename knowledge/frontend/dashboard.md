@@ -26,14 +26,14 @@ keywords:
   - getDashboardSummary
   - dashboard 命名空间
 status: draft
-verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
+verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
 ---
 # 首页
 
 `frontend/routes/index.tsx` 的 `DashboardPage` 只做装配：标题（`dashboard:heading`）、`DashboardComposer`、`DashboardSessions`。输入即开始：不需要先建会话。
 
 ## 关键规则
-- 输入框 `DashboardComposer.tsx` 复用叙述者的 `NarratorComposer`，但以“草稿模式”运行：草稿、输入历史、暂存附件都存在本机，键是 `DASHBOARD_COMPOSER_KEY = "dashboard-composer"`，不对应任何叙述者。目录、设备、模型、思考强度、权限模式、是否从计划模式开始存在 `localStorage["narrafork_dashboard_composer"]`，读写失败（隐私模式）时只是不记忆。
+- 输入框 `DashboardComposer.tsx` 复用叙述者的 `NarratorComposer`，但以“草稿模式”运行：草稿、输入历史、暂存附件都存在本机，键是 `DASHBOARD_COMPOSER_KEY = "dashboard-composer"`，不对应任何叙述者。目录、设备、模型、思考强度、权限模式、是否从计划模式开始存在 `localStorage["narrafork_dashboard_composer"]`，读写失败（隐私模式）时只是不记忆。记住的模型若已退役（`parseModelSelection` 解析不了），按跟随默认处理。
 - 闪电按钮和会话状态栏共用 `useFastModeControl`。首页从当前模型摘要取 `fastModeTiers`，未建会话时只在草稿里记本次选择。默认跟随用户偏好，不写覆盖；选了快速、极速或关闭，则在创建时带 `fastModeOverride`，首条消息即生效。改档会放弃失败首发的待重试会话；切换模型或发送成功后恢复跟随。
 - 发送顺序：`send` 先 `createNarrator.mutateAsync(...)` 建会话（只带显式选择的字段：有 `chosenCwd` 才带 `cwd`，选了远程设备才带 `deviceId`，思考强度只在显式覆盖时带，权限模式与计划模式只在对应菜单值已知时带），再 `api.sendNarratorMessage` 发首条消息，成功后清草稿与附件、`addRecentTab`、导航到 `/narrators/$narratorId`。建会话成功但发送失败时会话保存在 `pendingSessionRef`，下次发送复用而不重建；任何创建期选项（目录、设备、模型等）一改就清掉它。
 - 阻断条件：`directoryRequired`（选了远程设备但目录为空，或未选目录且 `useProjectDirStatus().needsChoice`）时发送改为打开目录选择器；`deviceUnavailable`（所选远程设备已不在线，且设备列表已成功取回）时直接不发，不允许退回到本机。远程访问构建（`REMOTE_BUILD`）不查设备列表。
@@ -51,7 +51,7 @@ verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 - `frontend/components/dashboard/DashboardComposer.tsx`：建会话并发送。
 
 ## 改它时
-- 首页 `data-dashboard` 由 `AuthenticatedAppLayout` 按 `/` 设置，`styles/tokens.css` 仅在默认暗色下调整画布和 `.nf-session-card` 的层次；不要把首页配色直接写进共享 `SessionCard`，项目页也使用它。
+- 首页 `data-dashboard` 由 `AuthenticatedAppLayout` 按 `/` 设置，`styles/tokens.css` 让首页 `.nf-session-card` 使用共享面板色 `--mantine-color-default`，文字与画布跟随当前主题。不要把首页配色直接写进共享 `SessionCard`，项目页也使用它。
 - 文案在 `frontend/locales/{en,zh-CN}/dashboard.json`，路径 `/` 的命名空间集合在 `lib/i18n.ts:getNamespacesForPath`（`common`、`nav`、`dashboard`），加新键要两种语言同改，否则 `bun run i18n:check` 失败。
 - 改分组规则只动 `buildDashboardSessions`，由 `dashboard-sessions.test.ts` 覆盖；新增活动事件类型要同时加进 `ACTIVITY_EVENT_TYPES`（订阅过滤用它）与 `applyActivityEvent`，`dashboard-activity.test.ts` 覆盖。
 - 动 `DashboardComposer` 的建会话参数：`DashboardComposer.execution-device.test.tsx`（执行设备）与 `.media.test.tsx`（媒体附件）会拦；它与叙述者页共用 `composer/`、`interaction/` 下的 hooks，改那边会连带影响首页（见[输入框与交互](narrator-ui/composer.md)）。

@@ -1,19 +1,12 @@
-/**
- * RenderSubagent.session.test.tsx — the vlist subagent card's in-card routes to
- * the child session.
- *
- * The chunked SubagentCard exposes TWO in-card affordances (SubagentCard.tsx):
- * the "open full session" button in the recent-calls header, and every recent
- * activity row (an UnstyledButton). The vlist copy drew the rows as inert divs
- * and its header button was never wired, so a virtual-list card could only be
- * reached through the right-click menu. These tests pin both back.
- */
+/** A delegation keeps navigation and approval reachable in its one-line header. */
 
 import { beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
+import type { BackgroundTaskListItem } from "@shared/background-task-list";
 import type { CommunicationBubbleData } from "@shared/pretext-layout/segment-adapter";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AgentLifecycleProvider } from "../../background/useAgentLifecycle";
 import { measureCommunicationBubble } from "../measure/measure-communication-bubble";
 import { measureSubagentCard, type SubagentCardData } from "../measure/measure-subagent";
 import { installCanvasStub } from "../measure/test-canvas-stub";
@@ -42,7 +35,7 @@ const WIDTH = 600;
 const RECENT_NAMES = ["Read", "Grep", "Bash"];
 
 it.each([false, true])(
-	"reserves separate scrolling regions for updates and a live form (inRun=%s)",
+	"keeps a live approval entry without a scrolling card (inRun=%s)",
 	(inRun) => {
 		const data = { agentType: "explore", description: "Inspect", isTerminal: true };
 		const opts = { inRun, hasPendingPermission: true };
@@ -53,9 +46,10 @@ it.each([false, true])(
 			1,
 			opts,
 		);
-		expect(measured.effectiveExpanded).toBe(true);
+		expect(measured.effectiveExpanded).toBe(false);
 		expect(measured.height).toBe(first.height);
-		expect(measured.contentHeight).toBeGreaterThan(measured.viewportHeight);
+		expect(measured.height).toBe(measureSubagentCard(data, WIDTH, 1, { inRun }).height);
+		expect(measured.contentHeight).toBe(measured.viewportHeight);
 		const root = parse(
 			renderToStaticMarkup(
 				<MantineProvider>
@@ -74,16 +68,147 @@ it.each([false, true])(
 			),
 		);
 		const viewport = root.querySelector<HTMLElement>("[data-vlist-subagent-viewport]");
-		const permission = root.querySelector<HTMLElement>("[data-vlist-subagent-permission]");
+		const entry = viewport?.querySelector<HTMLButtonElement>("[data-subagent-approval]");
 		expect(viewport?.style.height).toBe(`${measured.viewportHeight}px`);
-		expect(viewport?.style.overflow).toBe("auto");
-		expect(viewport?.textContent).toContain("Open full session");
-		expect(viewport?.textContent).toContain("Bash");
-		expect(permission?.style.height).toBe(`${measured.permissionFormHeight}px`);
-		expect(permission?.style.overflow).toBe("auto");
-		expect(permission?.textContent).toBe("Allow");
+		expect(viewport?.style.overflow).not.toBe("auto");
+		expect(viewport?.querySelector("[data-subagent-session]")?.getAttribute("aria-label")).toBe(
+			"Open full session",
+		);
+		expect(viewport?.textContent).not.toContain("Bash");
+		expect(entry?.getAttribute("aria-haspopup")).toBe("dialog");
+		expect(entry?.disabled).toBe(false);
+		expect(entry?.textContent).toBe("Awaiting approval");
 	},
 );
+
+describe("delegation lifecycle", () => {
+	const child = {
+		id: "child",
+		type: "agent",
+		toolUseId: null,
+		subagentNarratorId: "child",
+		startedAt: "2026-01-01T00:00:00Z",
+		completedAt: "2026-01-01T00:00:23Z",
+		status: "completed",
+		effectiveStatus: "completed",
+		output: "Reviewed successfully",
+	} as BackgroundTaskListItem;
+	function paint(
+		task?: BackgroundTaskListItem,
+		overrides: Partial<SubagentCardData> = {},
+		opened = true,
+	) {
+		const data: SubagentCardData = {
+			agentType: "explore",
+			description: "Inspect",
+			toolUseId: "launch",
+			sessionId: "child",
+			launchStatus: "started",
+			isTerminal: true,
+			hasRecentCallsButton: true,
+			timing: { durationMs: 8000 },
+			recentCallCount: 3,
+			...overrides,
+		};
+		const measured = measureSubagentCard(data, WIDTH, 5, { opened });
+		return parse(
+			renderToStaticMarkup(
+				<MantineProvider>
+					<AgentLifecycleProvider tasks={task ? [task] : []}>
+						<RenderSubagent
+							measured={measured}
+							{...data}
+							status="success"
+							recentCallNames={RECENT_NAMES}
+							model="test-model"
+							reasoningEffort="high"
+							isBackground
+							onOpenSession={() => {}}
+						/>
+					</AgentLifecycleProvider>
+				</MantineProvider>,
+			),
+		);
+	}
+	it("never confuses a receipt or missing page with completion and never shows RPC duration", () => {
+		for (const node of [
+			paint(),
+			paint({ ...child, subagentNarratorId: "other" }),
+			paint(undefined, { launchStatus: undefined }),
+		]) {
+			expect(node.querySelector("[data-subagent-state]")?.textContent).toBe("Started");
+			expect(node.querySelector("[data-nf-tool-timing]")).toBeNull();
+			expect(node.textContent).not.toContain("Reviewed successfully");
+		}
+	});
+	it("keeps the launch state in the header and the user's prompt in place when activity arrives", () => {
+		const idle = paint(undefined, { recentCallCount: 0 });
+		expect(idle.querySelector("[data-subagent-preview]")?.textContent).toBe("No tool calls yet");
+		expect(idle.textContent?.split("Started")).toHaveLength(2);
+		const promptBody = {
+			kind: "capped",
+			id: "input.prompt",
+			source: "input.prompt",
+			format: "text",
+			cap: "code",
+			text: "Review the files",
+			live: false,
+			followTarget: { kind: "end" },
+		} as SubagentCardData["promptBody"];
+		const reading = { promptOpen: true, promptBody };
+		const heights = [
+			paint(undefined, { ...reading, recentCallCount: 0 }),
+			paint({ ...child, effectiveStatus: "continued" }, reading),
+			paint(child, reading),
+		].map((root) => {
+			expect(root.querySelector("[data-subagent-summary]")).toBeNull();
+			expect(root.querySelector('[data-subagent-detail="prompt"]')?.textContent).toContain(
+				"Review the files",
+			);
+			expect(root.textContent).not.toContain("Reviewed successfully");
+			return root.querySelector<HTMLElement>("[data-vlist-subagent-viewport]")!.style.height;
+		});
+		expect(new Set(heights).size).toBe(1);
+	});
+	it("replaces the same slots with a terminal preview and a child duration, not tool time", () => {
+		const active = paint({ ...child, effectiveStatus: "continued" });
+		const completed = paint(child);
+		const failed = paint({
+			...child,
+			status: "failed",
+			effectiveStatus: "failed",
+			output: "Access denied",
+		});
+		expect(active.querySelectorAll('[data-testid="subagent-activity"]')).toHaveLength(3);
+		expect(active.textContent).not.toContain("Reviewed successfully");
+		expect(active.querySelector("[data-nf-tool-timing]")).toBeNull();
+		expect(completed.querySelector('[data-testid="subagent-activity"]')).toBeNull();
+		expect(completed.querySelector("[data-subagent-preview]")?.textContent).toBe(
+			"Reviewed successfully",
+		);
+		expect(completed.querySelector("[data-nf-tool-timing]")?.textContent).toBe("23s");
+		expect(failed.querySelector("[data-subagent-preview]")?.textContent).toBe("Access denied");
+		expect(failed.querySelector("[data-subagent-state]")?.textContent).toBe("Failed");
+		expect(
+			paint({ ...child, completedAt: null }).querySelector("[data-nf-tool-timing]"),
+		).toBeNull();
+		expect(
+			paint(child, { launchStatus: "failed" }).querySelector("[data-subagent-state]")?.textContent,
+		).toBe("Launch failed");
+		const height = (node: Element) =>
+			node.querySelector<HTMLElement>("[data-vlist-subagent-viewport]")?.style.height;
+		expect(height(completed)).toBe(height(active));
+		expect(height(failed)).toBe(height(active));
+	});
+	it("keeps child approvals and session navigation accessible while folded", () => {
+		const node = paint(undefined, { recentCallTimings: [{ status: "pending" }] }, false);
+		expect(node.querySelector("[data-subagent-child-approval]:not(:disabled)")).not.toBeNull();
+		expect(node.querySelector("[data-subagent-session]")).not.toBeNull();
+		expect(node.querySelector("[data-subagent-meta]")).toBeNull();
+		expect(node.querySelector("[data-subagent-summary]")).toBeNull();
+		expect(node.textContent).not.toMatch(/test-model|high|Background|Bash/);
+	});
+});
 
 function renderCard(opts: { onOpenSession?: () => void; hasButton?: boolean }): Element {
 	const measured = measureSubagentCard(
@@ -96,7 +221,7 @@ function renderCard(opts: { onOpenSession?: () => void; hasButton?: boolean }): 
 		},
 		WIDTH,
 		5,
-		{},
+		{ opened: true },
 	);
 	return parse(
 		renderToStaticMarkup(
@@ -144,6 +269,7 @@ it.each([
 		if (!spec) throw new Error("missing launch card");
 		const data = spec.data as SubagentCardData;
 		expect(data.resultBody).toBeUndefined();
+		expect(data.sessionId).toBe("real-child");
 		const measured = measureSubagentCard(data, WIDTH, 5);
 		const root = parse(
 			renderToStaticMarkup(
@@ -152,7 +278,12 @@ it.each([
 				</MantineProvider>,
 			),
 		);
-		expect(root.textContent).toContain("Open full session");
+		expect(root.querySelector("[data-subagent-session]")?.getAttribute("aria-label")).toBe(
+			"Open full session",
+		);
+		expect(root.querySelector("[data-subagent-toggle]")?.getAttribute("aria-expanded")).toBe(
+			"false",
+		);
 		expect(root.querySelector("[data-subagent-launch-status=started]")?.textContent).toBe(
 			"Started",
 		);
@@ -218,7 +349,7 @@ it.each([
 		).toBe(launch);
 		if (launch) {
 			expect(root.textContent).toContain("Launch failed");
-			expect(root.textContent).not.toContain("Open full session");
+			expect(root.querySelector("[data-subagent-session]")).toBeNull();
 		} else {
 			expect(
 				root.querySelector(
@@ -268,7 +399,7 @@ it("hides background protocol output without a notice row", () => {
 });
 
 const activityRows = (root: Element) =>
-	Array.from(root.querySelectorAll('[data-testid="subagent-activity"]'));
+	Array.from(root.querySelectorAll("[data-subagent-activity-open]"));
 
 function actualToolSpec(toolName: "Agent" | "Send", streaming: boolean, message = "hello") {
 	const field = toolName === "Send" ? "message" : "prompt";
@@ -278,6 +409,7 @@ function actualToolSpec(toolName: "Agent" | "Send", streaming: boolean, message 
 				_streamingFieldName: field,
 				_streamingFieldValue: message,
 				description: "inspect",
+				template: "explore",
 			}
 		: { [field]: message, description: "inspect" };
 	const item: AdapterToolItem = {
@@ -294,6 +426,7 @@ function actualToolSpec(toolName: "Agent" | "Send", streaming: boolean, message 
 	const specs = adaptSegments([{ kind: "tool-run", items: [item], sourceMessages: [] }], {
 		lod: 5,
 		isPromptOpen: () => true,
+		isTextExpanded: (_key, part) => part === "output.main",
 	});
 	expect(specs).toHaveLength(1);
 	const spec = specs[0];
@@ -313,6 +446,7 @@ function actualSubagent(streaming: boolean) {
 			<RenderSubagent
 				measured={measured}
 				description={data.description}
+				agentType={data.agentType}
 				isActive
 				viewTargets={targets}
 				viewControls={{
@@ -332,10 +466,29 @@ function actualSubagent(streaming: boolean) {
 }
 
 describe("RenderSubagent — canonical prompt and result wiring", () => {
-	it("Agent uses its real source and forwards the right target to its viewport", () => {
-		const { measured, root, seen } = actualSubagent(true);
+	it("shows a read-only identity above literal creation text, without execution UI", () => {
+		const { data, measured, root, seen } = actualSubagent(true);
+		expect(data.promptBody?.source).toBe("input.prompt");
+		expect(data.promptBody?.live).toBe(true);
+		expect(measured.streamingPrompt?.lines).toEqual(["hello"]);
+		const header = root.querySelector("[data-subagent-streaming-header]");
+		expect(header?.textContent).toBe("exploreinspect");
+		expect(header?.nextElementSibling?.hasAttribute("data-subagent-streaming-prompt")).toBe(true);
+		expect(root.querySelector("[data-subagent-streaming-prompt]")?.textContent).toBe("hello");
+		expect(root.querySelector("[data-vlist-subagent-viewport]")?.textContent).toBe(
+			"exploreinspecthello",
+		);
+		expect(
+			root.querySelector(
+				"[data-content-scrollport],button,[data-subagent-summary],[data-subagent-state],[data-nf-tool-timing],[data-subagent-meta]",
+			),
+		).toBeNull();
+		expect(seen).toHaveLength(0);
+	});
+	it("once the reader opens both details, preserves the two source viewers and controls", () => {
+		const { measured, root, seen } = actualSubagent(false);
 		expect(measured.promptMeasured?.model.source).toBe("input.prompt");
-		expect(measured.promptMeasured?.model.live).toBe(true);
+		expect(measured.promptMeasured?.model.live).toBe(false);
 		expect(seen.some((target) => target.slot === "input.prompt")).toBe(true);
 		const ports = [...root.querySelectorAll("[data-content-scrollport]")];
 		expect(ports).toHaveLength(2);
@@ -412,10 +565,10 @@ describe("RenderSubagent — recent-call rows open the child session", () => {
 
 	it("still draws the header open-session button (measure gate)", () => {
 		const withButton = renderCard({ onOpenSession: () => {} });
-		expect(withButton.textContent ?? "").toContain("Open full session");
-		// The measure layer decides whether the button row exists at all; without it
-		// the header must not claim the taller compact-xs row.
+		expect(withButton.querySelector("[data-subagent-session]")?.getAttribute("aria-label")).toBe(
+			"Open full session",
+		);
 		const withoutButton = renderCard({ onOpenSession: () => {}, hasButton: false });
-		expect(withoutButton.textContent ?? "").not.toContain("Open full session");
+		expect(withoutButton.querySelector("[data-subagent-session]")).toBeNull();
 	});
 });

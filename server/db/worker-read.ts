@@ -5,7 +5,7 @@
  * Once dispatched, failures propagate and never re-execute the query on the main connection.
  */
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import { is, type SQLWrapper } from "drizzle-orm";
+import { fillPlaceholders, is, sql as drizzleSql, type SQLWrapper } from "drizzle-orm";
 import { SQLiteSelectBase } from "drizzle-orm/sqlite-core";
 import { SQLiteRelationalQuery } from "drizzle-orm/sqlite-core/query-builders/query";
 import { bindReadDatabase } from "../lib/db-worker/database-identity";
@@ -22,6 +22,7 @@ import {
 import { DbReadError, readAborted } from "../lib/db-worker/errors";
 import {
 	runReadTask,
+	runScanReadTask,
 	runShortReadTask,
 	runTrackedPooledStreamTask,
 	WorkersUnavailableError,
@@ -80,6 +81,12 @@ export interface ReadQueryOptions {
 	 * queue. Only for indexed point lookups on a hot path; `maxRows` defaults to 1.
 	 */
 	shortRead?: boolean;
+	/**
+	 * Run on the single scan reader instead of the ordinary read queue. For statistics that read
+	 * most of a table: several at once would otherwise hold every ordinary reader and time out the
+	 * reads narrators wait on. Identical concurrent statements share one execution.
+	 */
+	scan?: boolean;
 	executionPolicy?: "compatible" | "worker-required";
 	/** Static diagnostic label only; never include bound values or other user content. */
 	diagnosticSource?: string;
@@ -181,60 +188,127 @@ export async function readQuery<T>(
 			return await query;
 		}
 		if (!adapter?.client) throw new DbReadError("DB_READ_UNSUPPORTED", "Unsupported database read");
-		const identity = bindReadDatabase(adapter.client);
 		const compiled = timeReadFanoutSync(observation, "compileSync", () => adapter.compile());
-		recordReadFanoutSql(observation, compiled.sql);
-		const extended = compiled.params.some(
-			(value) =>
-				typeof value === "boolean" || typeof value === "bigint" || value instanceof Uint8Array,
+		return await runCompiledRead<T>(
+			adapter as CompiledReadAdapter,
+			compiled,
+			options,
+			execution,
+			observation,
 		);
-		const params = validateReadRequest(compiled.sql, compiled.params, options, () => {
-			const params = extended
-				? {
-						kind: "selectValues" as const,
-						sql: compiled.sql,
-						params: encodeReadBinds(compiled.params as ReadBind[]),
-						maxRows: options.maxRows ?? (options.shortRead ? 1 : SELECT_ROWS_MAX_ROWS),
-					}
-				: {
-						kind: "selectRows" as const,
-						sql: compiled.sql,
-						params: compiled.params as Array<string | number | null>,
-						maxRows: options.maxRows ?? (options.shortRead ? 1 : SELECT_ROWS_MAX_ROWS),
-					};
-			validateSelectRows({
-				...params,
-				kind: "selectRows",
-				params: extended ? [] : (compiled.params as Array<string | number | null>),
-			});
-			return params;
-		});
-		const result =
-			options.shortRead && params.kind === "selectRows"
-				? await runShortReadTask(identity.path, params, execution)
-				: await runReadTask<SelectRowsResult>(identity.path, params, execution);
-		if (!result.rows.length)
-			return timeReadFanoutSync(observation, "mapSync", () => adapter.map([])) as T;
-		const mapped: unknown[] = [];
-		for (let offset = 0; offset < result.rows.length; offset += 128) {
-			if (options.signal?.aborted) throw readAborted();
-			const batch = timeReadFanoutSync(observation, "mapSync", () =>
-				adapter.map(result.rows.slice(offset, offset + 128)),
-			);
-			if (!Array.isArray(batch)) return batch as T;
-			mapped.push(...batch);
-			if (offset + 128 < result.rows.length)
-				await new Promise<void>((resolve) => setTimeout(resolve, 0));
-		}
-		return mapped as T;
 	});
 }
+
+/** The worker dispatch and row mapping of {@link readQuery}, for SQL already compiled. */
+type CompiledReadAdapter = NonNullable<ReturnType<typeof adaptReadQuery>> & { client: Database };
+async function runCompiledRead<T>(
+	adapter: CompiledReadAdapter,
+	compiled: { sql: string; params: unknown[] },
+	options: ReadQueryOptions,
+	execution: ReturnType<typeof taskOptions>,
+	observation: ReadFanoutSpan | undefined,
+): Promise<T> {
+	const identity = bindReadDatabase(adapter.client);
+	recordReadFanoutSql(observation, compiled.sql);
+	const extended = compiled.params.some(
+		(value) =>
+			typeof value === "boolean" || typeof value === "bigint" || value instanceof Uint8Array,
+	);
+	const params = validateReadRequest(compiled.sql, compiled.params, options, () => {
+		const params = extended
+			? {
+					kind: "selectValues" as const,
+					sql: compiled.sql,
+					params: encodeReadBinds(compiled.params as ReadBind[]),
+					maxRows: options.maxRows ?? (options.shortRead ? 1 : SELECT_ROWS_MAX_ROWS),
+				}
+			: {
+					kind: "selectRows" as const,
+					sql: compiled.sql,
+					params: compiled.params as Array<string | number | null>,
+					maxRows: options.maxRows ?? (options.shortRead ? 1 : SELECT_ROWS_MAX_ROWS),
+				};
+		validateSelectRows({
+			...params,
+			kind: "selectRows",
+			params: extended ? [] : (compiled.params as Array<string | number | null>),
+		});
+		return params;
+	});
+	const result = options.scan
+		? await runScanReadTask<SelectRowsResult>(identity.path, params, {
+				...execution,
+				dedupeKey: JSON.stringify([params.sql, params.params, params.maxRows]),
+			})
+		: options.shortRead && params.kind === "selectRows"
+			? await runShortReadTask(identity.path, params, execution)
+			: await runReadTask<SelectRowsResult>(identity.path, params, execution);
+	if (!result.rows.length)
+		return timeReadFanoutSync(observation, "mapSync", () => adapter.map([])) as T;
+	const mapped: unknown[] = [];
+	for (let offset = 0; offset < result.rows.length; offset += 128) {
+		if (options.signal?.aborted) throw readAborted();
+		const batch = timeReadFanoutSync(observation, "mapSync", () =>
+			adapter.map(result.rows.slice(offset, offset + 128)),
+		);
+		if (!Array.isArray(batch)) return batch as T;
+		mapped.push(...batch);
+		if (offset + 128 < result.rows.length)
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+	}
+	return mapped as T;
+}
+
 export async function readQueryFirst<T>(
 	query: PromiseLike<T[]> & { toSQL(): { sql: string; params: unknown[] } },
 	options: ReadQueryOptions = {},
 ): Promise<T | undefined> {
 	return (await readQuery(query, options))[0];
 }
+type ReadableQuery<T> = PromiseLike<T> & { toSQL(): { sql: string; params: unknown[] } };
+
+/**
+ * {@link readQuery} for a query shape a hot path runs over and over with different values.
+ * `build` gets `value(name)`: the first call builds the query with `sql.placeholder`s and
+ * compiles it once; later calls only fill in the values. Compiling a Drizzle relational
+ * query costs about as much as a small read, and the narrator access gate compiled one on
+ * every `/api/narrators/:id/*` request. PostgreSQL and inline SQLite reads (memory or
+ * in-transaction) build the query with the real values and go through {@link readQuery}.
+ */
+export function readQueryTemplate<T>(
+	build: (value: <X>(name: string) => X) => ReadableQuery<T>,
+): (values: Record<string, unknown>, options?: ReadQueryOptions) => Promise<T> {
+	// Per connection: building the placeholder query and finding its client is cheap;
+	// compiling it is what the template saves. A new connection compiles its own.
+	const templates = new WeakMap<
+		Database,
+		{ adapter: CompiledReadAdapter; compiled: { sql: string; params: unknown[] } }
+	>();
+	const withValues = (values: Record<string, unknown>) =>
+		build(<X>(name: string) => values[name] as X);
+	return (values, options = {}) => {
+		const query = build(<X>(name: string) => drizzleSql.placeholder(name) as X);
+		const adapter = isPostgresQuery(query) ? undefined : adaptReadQuery(query);
+		const client = adapter?.client;
+		if (!client || inlineReason(client)) return readQuery(withValues(values), options);
+		let template = templates.get(client);
+		if (!template) {
+			template = { adapter: adapter as CompiledReadAdapter, compiled: adapter.compile() };
+			templates.set(client, template);
+		}
+		const ready = template;
+		return observeBridge(options, async (options) => {
+			const observation = fanoutSpan(options);
+			const execution = taskOptions(options);
+			const compiled = {
+				sql: ready.compiled.sql,
+				params: fillPlaceholders(ready.compiled.params, values),
+			};
+			return await runCompiledRead<T>(ready.adapter, compiled, options, execution, observation);
+		});
+	};
+}
+
 export async function readNativeValues(
 	client: Database,
 	sql: string,

@@ -5,12 +5,10 @@ import type {
 	OptionsFilter,
 } from "@mantine/core";
 import {
-	AGG_MODEL_PREFIX,
 	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_PARENT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
-	isAutoModelOptionValue,
-} from "./constants";
+	parseModelSelection,
+} from "@shared/model-selection";
 
 /**
  * One matching rule for every model picker.
@@ -26,20 +24,11 @@ import {
 /**
  * Provider prefix of a concrete `provider:model` value.
  *
- * Returns null for empty values and meta sentinels (aggregations, follow-*),
- * which have no single provider.
+ * A role, unqualified model or automatic selection has no single provider.
  */
 export function modelProviderPrefix(value: string | null | undefined): string | null {
-	if (!value || value.startsWith(AGG_MODEL_PREFIX) || isAutoModelOptionValue(value)) return null;
-	if (
-		value === FOLLOW_DEFAULT_MODEL ||
-		value === FOLLOW_SUMMARY_MODEL ||
-		value === FOLLOW_PARENT_MODEL
-	) {
-		return null;
-	}
-	const idx = value.indexOf(":");
-	return idx > 0 ? value.slice(0, idx) : null;
+	const selection = parseModelSelection(value);
+	return selection?.kind === "pin" ? selection.provider : null;
 }
 
 /** The fields of a model option that a search may match. */
@@ -55,6 +44,7 @@ export interface ModelSearchOption {
 	rateMultiplier?: number;
 	/** Auto rows also match the concrete services that can serve the model. */
 	autoSources?: readonly { value: string; provider: string }[];
+	manualSources?: readonly string[];
 }
 
 export interface ModelSearchContext {
@@ -114,6 +104,10 @@ export function modelSearchText(option: ModelSearchOption, ctx: ModelSearchConte
 		...(option.autoSources ?? []).flatMap((source) => [
 			source.value,
 			providerLabel(labels, source.provider) ?? source.provider,
+		]),
+		...(option.manualSources ?? []).flatMap((value) => [
+			value,
+			providerLabel(labels, modelProviderPrefix(value)),
 		]),
 	];
 	const target = roleTargetValue(option.value, ctx);

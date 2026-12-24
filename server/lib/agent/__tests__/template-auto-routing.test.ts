@@ -236,6 +236,23 @@ describe("template auto routing", () => {
 		}
 	});
 
+	test("only plans whose reset the loop waits for report when they recover", () => {
+		for (const [entry, waits] of [
+			[customSources[0]!, true],
+			[customSources[1]!, true],
+			[customSources[3]!, false],
+		] as const) {
+			const key = entry.add();
+			remember(key.id, entry.identity(key), fullWindow(now + 180_000));
+			expect(autoSourceFacts(entry.prefix, now)).toEqual({
+				available: false,
+				subscription: waits,
+				...(waits && { recoversAt: now + 180_000 }),
+			});
+			expect(autoSourceFacts(entry.prefix, now + 180_001)).not.toHaveProperty("recoversAt");
+		}
+	});
+
 	test("429 keeps a source available; previews skip rate-limited keys and expose the earliest hard recovery", () => {
 		const entry = customSources[3]!;
 		const first = entry.add("first");

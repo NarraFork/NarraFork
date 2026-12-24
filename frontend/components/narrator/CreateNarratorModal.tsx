@@ -39,7 +39,7 @@ import {
 	IconStarFilled,
 	IconX,
 } from "@tabler/icons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -55,9 +55,9 @@ import {
 	useGitIdentities,
 } from "../../hooks/useGitIdentities";
 import { useGitIdentityVisibility } from "../../hooks/useGitIdentityVisibility";
-import { useAllModels } from "../../hooks/useModels";
 import { useCreateNarrator } from "../../hooks/useNarrator";
 import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
+import { useRuntimeSettings } from "../../hooks/useRuntimeSettings";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import { api } from "../../lib/api";
 import { FOLLOW_DEFAULT_MODEL } from "../../lib/constants";
@@ -71,15 +71,13 @@ import {
 } from "./composer/create-narrator-plan-mode-prefill";
 import { useTeamStartEligibility } from "./create-narrator-team";
 import { followIdentityKind } from "./details/git-identity-follow-label";
+import { ModelPickerMenu } from "./model/ModelPickerMenu";
 import { ProjectPromptModal } from "./ProjectPromptModal";
 
 // "Start as a team": loaded only when chosen, so the session path never pulls in the router.
 const CreateTeamFromDirectory = lazy(() =>
 	import("./CreateTeamFromDirectory").then((m) => ({ default: m.CreateTeamFromDirectory })),
 );
-
-const MODEL_SELECT_OPTION_LIMIT = 100;
-const CREATE_NARRATOR_SETTINGS_QUERY_GC_TIME_MS = 60_000;
 
 /** `undefined` and the local sentinel both mean this server. */
 function requestedCreationDevice(deviceId: string | undefined): string {
@@ -226,18 +224,13 @@ export function CreateNarratorModalBody({
 	sourceProjectCanWrite,
 	gitIdentityFolderId,
 	onTeamCreated,
-}: CreateNarratorModalProps) {
+	onModelDialogChange,
+}: CreateNarratorModalProps & { onModelDialogChange?: (opened: boolean) => void }) {
 	const { t } = useTranslation("narrators");
 	const { t: tc } = useTranslation("common");
 	const createNarrator = useCreateNarrator();
 	const queryClient = useQueryClient();
-	const { groupedModels, modelOptionsFilter } = useAllModels(opened);
-	const { data: settings } = useQuery({
-		queryKey: ["settings"],
-		queryFn: api.getSettings,
-		enabled: opened,
-		gcTime: CREATE_NARRATOR_SETTINGS_QUERY_GC_TIME_MS,
-	});
+	const { data: settings } = useRuntimeSettings(opened);
 	// Only a default that EXISTS is prefilled: the server no longer creates it, so an unset
 	// or deleted one would just fail the create.
 	const { usablePath, needsChoice } = useProjectDirStatus();
@@ -855,23 +848,12 @@ export function CreateNarratorModalBody({
 
 	const optionsSection = (
 		<>
-			<Select
+			<ModelPickerMenu
 				label={t("model")}
 				description={t("modelHint")}
-				data={groupedModels}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
 				value={selectedModel || FOLLOW_DEFAULT_MODEL}
-				onChange={(v) => setSelectedModel(v ?? "")}
-				maxDropdownHeight={320}
-				comboboxProps={{
-					withinPortal: true,
-					position: "bottom-start",
-					// 该 Select 位于 Mantine Modal 内,沿用 Mantine 自管层级体系
-					// (略高于 Popover 默认 300),不使用全局 Z token,避免破坏 Modal 内叠放。
-					zIndex: 320,
-				}}
+				onChange={setSelectedModel}
+				onDialogChange={onModelDialogChange}
 			/>
 
 			{gitIdentityVisibility.createModal && (
@@ -1078,9 +1060,11 @@ export function CreateNarratorModalBody({
 export function CreateNarratorModal(props: CreateNarratorModalProps) {
 	const { t } = useTranslation("narrators");
 	const isWide = useMediaQuery("(min-width: 62em)") ?? false;
+	const [modelDialog, setModelDialog] = useState(false);
 	return (
 		<Modal
 			opened={props.opened}
+			closeOnEscape={!modelDialog}
 			onClose={props.onClose}
 			title={t("newNarratorModal")}
 			size={isWide ? 880 : "md"}
@@ -1093,7 +1077,7 @@ export function CreateNarratorModal(props: CreateNarratorModalProps) {
 				},
 			}}
 		>
-			<CreateNarratorModalBody {...props} />
+			<CreateNarratorModalBody {...props} onModelDialogChange={setModelDialog} />
 		</Modal>
 	);
 }

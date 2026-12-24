@@ -5,6 +5,7 @@ export const QUESTION_ANSWER_MAX_BYTES = 16 * 1024;
 export const QUESTION_RECEIPT_MAX_BYTES = 80 * 1024;
 export const QUESTION_NOTE_MAX_BYTES = 2 * 1024;
 export const QUESTION_HINT_MAX_BYTES = 4 * 1024;
+export const QUESTION_TOOL_CALL_BATCH_LIMIT = 32;
 export type QuestionFilter = "open" | "pending" | "history" | "all";
 export interface QuestionResolution {
 	answerMessageId: string;

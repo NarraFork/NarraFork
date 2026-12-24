@@ -7,6 +7,10 @@ const requestClaim = {
 	submissionId: z.string().regex(/^[A-Za-z0-9_-]{8,80}$/),
 	revision: z.number().int().positive(),
 	assignmentVersion: z.number().int().positive(),
+	contentVersion: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
 };
 export const genUiRequestSubmissionSchema: z.ZodType<GenUiRequestSubmission> = z.discriminatedUnion(
 	"status",

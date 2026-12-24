@@ -75,6 +75,7 @@ import {
 	watchTargetKey,
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
+import { bashTaskCommandLine, bashTaskDescription } from "./bash-task-summary";
 import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
 import {
 	MessageTaskCaption,
@@ -275,15 +276,18 @@ export function useBackgroundTasksButton(
 	runningCount: number;
 	workCount: number;
 	serviceCount: number;
+	tasks: readonly BackgroundTaskListItem[] | undefined;
+	tasksPartial: boolean;
 } {
 	const subagentsCapability = useNarratorSubagentsCapability();
 	const supported = enabled && subagentsCapability.supported && subagentsCapability.background;
-	const { activeCount, activeWorkCount, activeServiceCount } = useBackgroundTaskList(
-		narratorId,
-		supported,
-	);
+	const { activeCount, activeWorkCount, activeServiceCount, tasks, hasNextPage, activeTruncated } =
+		useBackgroundTaskList(narratorId, supported);
 	return {
 		supported,
+		// Disabled observers can still see cached pages. Never expose them to cards.
+		tasks: supported ? tasks : undefined,
+		tasksPartial: hasNextPage || activeTruncated,
 		runningCount: activeCount,
 		workCount: activeWorkCount,
 		serviceCount: activeServiceCount,
@@ -673,6 +677,9 @@ export function BackgroundTasksPanel({
 				? (messageTaskGroups.byAgent.get(task.subagentNarratorId) ?? [])
 				: [];
 		const messageTasksExpanded = expandedMessageTaskRows.has(task.id);
+		const commandLine =
+			task.kind === "bash" && task.command ? bashTaskCommandLine(task.command) : null;
+		const bashDescription = task.kind === "bash" ? bashTaskDescription(task) : null;
 		const [Icon, kindLabel] = ROW_KIND[task.kind === "bash" ? task.backgroundKind : task.kind];
 		return (
 			<Box key={task.id} data-background-task={task.id} p="xs">
@@ -695,13 +702,20 @@ export function BackgroundTasksPanel({
 						<Icon size={14} />
 						<Text size="xs">{t(kindLabel)}</Text>
 					</Group>
-					{task.kind === "bash" && task.command && (task.toolUseId || !task.title) ? (
-						<code className={classes.summary}>{task.command}</code>
+					{commandLine && !bashDescription ? (
+						<code className={`${classes.summary} ${classes.commandLine}`} data-bash-command-line>
+							{commandLine}
+						</code>
 					) : (
 						<Text size="sm" fw="var(--mantine-font-weight-medium)" className={classes.summary}>
-							{task.label}
+							{bashDescription ?? task.label}
 						</Text>
 					)}
+					<Group gap={4} className={classes.status}>
+						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
+							{statusLabel(task.status, task.activeChildTaskCount, t)}
+						</Badge>
+					</Group>
 					<Group gap={4} justify="flex-end" className={classes.actions}>
 						{canInspect && (
 							<Tooltip label={t("toolCallInspector.inspect")}>
@@ -733,9 +747,6 @@ export function BackgroundTasksPanel({
 								</ActionIcon>
 							</Tooltip>
 						)}
-						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
-							{statusLabel(task.status, task.activeChildTaskCount, t)}
-						</Badge>
 						{task.canCancelActiveWork && (
 							<ActionIcon
 								size="xs"
@@ -758,6 +769,22 @@ export function BackgroundTasksPanel({
 						)}
 					</Group>
 				</Box>
+				{/* Same place and type as a subagent row's tool lines. Expanding the row
+					    shows the whole command, so the one-line version steps aside. */}
+				{commandLine && bashDescription && !expanded && (
+					<Text
+						size="xs"
+						c="dimmed"
+						ff="monospace"
+						mt={4}
+						className={classes.commandLine}
+						style={{ cursor: "pointer" }}
+						onClick={() => handleToggleExpanded(task.id)}
+						data-bash-command-line
+					>
+						{commandLine}
+					</Text>
+				)}
 				{recentTools.length > 0 && (
 					<Stack gap={2} mt={4} data-agent-recent-tools>
 						{recentTools.map((tool) => (

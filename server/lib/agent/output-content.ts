@@ -25,6 +25,8 @@ interface Lane {
 	publishedRevision: number;
 	sealedReasoningLength?: number;
 	completed: boolean;
+	/** Was made the active lane at least once. */
+	shown?: boolean;
 }
 
 function mergeMetadata(
@@ -138,11 +140,17 @@ export class OutputContentAccumulator {
 		return lane;
 	}
 
-	/** A previous lane must become real before the next lane becomes visible. */
+	/**
+	 * A previous lane must become real before the next lane becomes visible. Only the
+	 * first time: a stream that alternates two lanes delta by delta (reasoning and text
+	 * in one chunk) would otherwise rewrite the whole message once per delta.
+	 */
 	*begin(kind: ContentKind, hint: ContentLane = {}): Generator<AgentEvent> {
 		const lane = this.resolve(kind, hint);
+		const firstShown = !lane.shown;
+		lane.shown = true;
 		if (this.active && this.active !== lane) {
-			yield* this.publish(this.active);
+			if (firstShown) yield* this.publish(this.active);
 			if (this.active.nativeId == null && this.active.nativeIndex == null) {
 				this.anonymous.delete(this.active.kind);
 			}
@@ -300,6 +308,22 @@ export class OutputContentAccumulator {
 		this.observeExternal(id, outputIndex);
 		this.active = undefined;
 		// No native id means a later text→tool→text run is a NEW content block.
+		this.anonymous.clear();
+	}
+
+	/**
+	 * A tool argument chunk. The tool's first chunk checkpoints like {@link beforeExternal};
+	 * later chunks of the same tool do not, so text streamed between its argument chunks
+	 * is not rewritten once per chunk. It is written at the next boundary, before the
+	 * complete tool ({@link beforeExternal}) or at the end.
+	 */
+	*beforeExternalChunk(id: string, outputIndex?: number): Generator<AgentEvent> {
+		if (!this.externalOrder.has(id)) {
+			yield* this.beforeExternal(id, outputIndex);
+			return;
+		}
+		this.observeExternal(id, outputIndex);
+		this.active = undefined;
 		this.anonymous.clear();
 	}
 

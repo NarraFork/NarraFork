@@ -70,7 +70,7 @@ keywords:
   - pendingApprovalCount
   - project_id
 status: draft
-verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
+verified_at: cebe7f9c41dee5642a2524033006b8e0d9293759
 ---
 # 最近标签页
 
@@ -135,7 +135,7 @@ verified_at: 7f2a441a4befccebbbfcccae1ac36a47328447e0
 - `shared/recent-tabs.ts`、`shared/recent-tab-layout.ts`：前后端共用的类型、上限与文件夹排布。
 
 ## 改它时
-- 最近项、文件夹和拖动浮层共用 `nf-nav-recent` 与上下 6px 内边距；活动项用中性背景和加粗标题，彩色图标仍只表示状态。可选的目录行用 `xs` 默认文字色并保持左截断。
+- 最近项、文件夹和拖动浮层共用 `nf-nav-recent` 与上下 6px 内边距；活动项用中性背景和加粗标题，彩色图标仍只表示状态。可选目录和协调者标签用 `xs`、`c="dimmed"`；目录保持左截断。选中项通过 `nav-collapsed.css` 将次要色略向标题色混合，避免选中底色降低可读性。
 - 改上限或分页常量：`shared/recent-tabs.ts`（`RECENT_TABS_STORAGE_LIMIT`、`PAGE_SIZE`、`LIVE_LIMIT`、`WS_BATCH_SIZE`、`LEGACY_LIMIT`）前后端共用，`server/services/recent-tabs-service.ts` 里还有撤销的 `UNDO_TTL_MS`/`UNDO_MAX_ENTRIES`；对应测试 `recent-tab-folders.test.ts`、`recent-tab-archive-placement.test.ts`、`frontend/hooks/useRecentTabs.test.ts`。
 - 加一种写操作：必须经 `mutate` 进用户级锁，并产出 delta 广播；路由加在 `server/routes/user-preferences.ts` 的 `/recent-tabs` 族；前端 `useRecentTabs.ts` 的乐观更新要与服务端结果一致，版本冲突走 409。
 - 改文件夹/置顶排布规则：只改 `shared/recent-tab-layout.ts`（服务端 `regroupFolders` 与客户端共用），不要在前端另写一份。

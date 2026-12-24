@@ -88,7 +88,6 @@ describe("Anthropic effective context window respects explicit configuration", (
 	beforeEach(() => {
 		snapshot = cloneSettingsSnapshot();
 		settings.anthropicProviders = [anthropicConfig()];
-		settings.agent.modelAggregations = [];
 		resetCatalog();
 	});
 
@@ -171,7 +170,6 @@ describe("resolveModelContextWindow reports where the value came from", () => {
 		settings.openaiProviders = [];
 		settings.geminiProviders = [];
 		settings.nugProviders = [];
-		settings.agent.modelAggregations = [];
 		resetCatalog();
 	});
 
@@ -248,7 +246,6 @@ describe("NUG anthropic delegate keeps the channel segment in the lookup key", (
 		snapshot = cloneSettingsSnapshot();
 		settings.nugProviders = [nugConfig];
 		settings.anthropicProviders = [anthropicConfig()];
-		settings.agent.modelAggregations = [];
 		resetCatalog();
 		setNugCachedModels(nugConfig.id, [
 			{
