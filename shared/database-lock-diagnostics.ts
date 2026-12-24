@@ -1,5 +1,5 @@
 /**
- * What Settings > Storage shows and copies about SQLite write-lock contention
+ * What Settings > Storage shows and copies about SQLite lock contention
  * (`GET /api/storage/database/lock-diagnostics`, `server/services/database-lock-diagnostics.ts`).
  *
  * It is meant to be pasted into a bug report, so it holds internal operation names, timings,
@@ -14,6 +14,13 @@ export interface DatabaseLockVerdict {
 	readonly inProcessWriters: readonly string[];
 	readonly processes?: readonly { readonly pid: number; readonly command: string }[];
 }
+
+export type DatabaseOtherProcesses =
+	| {
+			readonly status: "found";
+			readonly processes: readonly { readonly pid: number; readonly command: string }[];
+	  }
+	| { readonly status: "not_supported" | "unavailable" };
 
 export interface DatabaseLockGiveUp {
 	/** Epoch ms. */
@@ -46,6 +53,16 @@ export interface DatabaseLockDiagnostics {
 	/** The main SQLite connection's lock waits: the first attempt, and every retry after it. Null
 	 *  on PostgreSQL, which has no such connection. */
 	readonly busyTimeoutMs: { readonly firstAttempt: number; readonly retryAttempt: number } | null;
+	/**
+	 * The journal mode the main connection reports (`wal` when healthy), or the SQLite code when even
+	 * that could not be read. In any other mode writes and reads lock each other out. Null on
+	 * PostgreSQL.
+	 */
+	readonly journalMode: string | null;
+	/** Size of the write-ahead log, null when there is none. */
+	readonly walBytes: number | null;
+	/** Other programs with the database open when this was read (Linux and macOS, from `lsof`). */
+	readonly otherProcesses: DatabaseOtherProcesses | null;
 	/** The write-lock probe's running or latest verdict, null when it never ran. */
 	readonly probe: Record<string, unknown> | null;
 	/** Retry loops that ran out of time since the server started, newest first (at most 20). */

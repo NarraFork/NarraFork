@@ -2,6 +2,7 @@
 import { cpus } from "node:os";
 import type { Worker } from "node:worker_threads";
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../compiled-worker";
+import { recordDbLockError, runAtDbSite } from "../db-busy";
 import { hotOnce, hotSafe, hotTimerClear } from "../hot-safe";
 import { logger } from "../logger";
 import {
@@ -686,14 +687,19 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 			} catch {
 				/* diagnostics cannot prevent settlement */
 			}
-			active.finish(
+			const failure =
 				message.code?.startsWith("DB_READ_") || message.statusCode !== undefined
 					? errorFromWorkerFailure(message)
 					: Object.assign(
 							new DbReadTaskExecutionError(message.message || "database worker query failed"),
 							{ code: message.code },
-						),
+						);
+			// Counted for the lock diagnostics. A read never meets an ordinary write lock (WAL), so a
+			// lock error here means the whole file was locked, a WAL recovery ran, or it is not WAL.
+			runAtDbSite(request.poolDiagnostic.source ?? request.params.kind, () =>
+				recordDbLockError(failure, { source: "read" }),
 			);
+			active.finish(failure);
 		}
 	};
 	private fail(phase: WorkerFailurePhase, error: unknown): void {

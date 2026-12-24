@@ -2153,6 +2153,8 @@
 	"storageLockHolderPrograms": "写锁被另一个程序占用约 {{seconds}} 秒。当时打开着数据库的程序：{{programs}}。",
 	"storageLockHolderOutside": "写锁被 NarraFork 以外的程序占用约 {{seconds}} 秒。",
 	"storageLockHolderInProcess": "写锁被 NarraFork 自己的后台任务（{{writers}}）占用约 {{seconds}} 秒。",
+	"storageLockNotWal": "数据库没有处在正常的 WAL 模式（现在是 {{mode}}），读和写会互相锁住。常见原因是数据目录放在网络盘或同步盘上。",
+	"storageLockOpenNow": "现在还有这些程序打开着数据库：{{programs}}。",
 	"storageLockCopy": "复制诊断信息",
 	"storageLockCopied": "已复制",
 	"storageLockRefresh": "刷新",

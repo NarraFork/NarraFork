@@ -2153,6 +2153,8 @@
 	"storageLockHolderPrograms": "The write lock was held for about {{seconds}} s by another program. Programs that had the database open: {{programs}}.",
 	"storageLockHolderOutside": "The write lock was held for about {{seconds}} s by a program outside NarraFork.",
 	"storageLockHolderInProcess": "The write lock was held for about {{seconds}} s by NarraFork's own background task ({{writers}}).",
+	"storageLockNotWal": "The database is not in its normal WAL mode (now: {{mode}}), so reads and writes lock each other out. A data folder on a network or synced drive is the usual cause.",
+	"storageLockOpenNow": "Other programs that have the database open now: {{programs}}.",
 	"storageLockCopy": "Copy diagnostics",
 	"storageLockCopied": "Copied",
 	"storageLockRefresh": "Refresh",

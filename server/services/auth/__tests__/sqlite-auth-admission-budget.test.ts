@@ -46,3 +46,18 @@ test("Worker unavailability propagates without retry or main-thread execution", 
 	await expect(authRead(query)).rejects.toBe(failure);
 	expect(read).toHaveBeenCalledTimes(1);
 });
+
+test("a short lock on the database file is waited out; a longer one ends within the budget", async () => {
+	const locked = Object.assign(new Error("database read worker query failed"), {
+		code: "SQLITE_BUSY",
+	});
+	read.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked).mockResolvedValueOnce([1]);
+	expect(await authRead<number>(query)).toEqual([1]);
+	expect(read).toHaveBeenCalledTimes(3);
+	read.mockReset();
+	read.mockRejectedValue(locked);
+	const started = performance.now();
+	await expect(authRead(query, { deadlineAt: Date.now() + 350 })).rejects.toBe(locked);
+	expect(performance.now() - started).toBeLessThan(1_000);
+	expect(read.mock.calls.length).toBeGreaterThan(1);
+});

@@ -520,6 +520,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/write-lock-probe.ts": ["driver", "pragma"],
 	"server/db/write-lock-probe-runtime.ts": ["driver"],
 	"server/db/retry-attempt-wait.ts": ["pragma"],
+	"server/services/database-lock-diagnostics.ts": ["driver", "handle", "pragma"],
 	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/offline-connection.ts": ["connectionModule"],

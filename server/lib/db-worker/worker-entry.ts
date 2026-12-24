@@ -86,14 +86,16 @@ function getConnection(identity: string, dbPath: string = identity): Database {
 	const db = sqlDiagnostics.instrument(
 		instrumentSqliteConnection(new Database(dbPath, { readonly: true })),
 	);
+	// First: `cache_size` below reads the schema, and a pragma that failed on a locked file used to
+	// skip the ones after it, leaving a cached connection that never waits for a lock again.
+	// Fail fast instead of parking this thread inside SQLite's busy handler.
+	db.run("PRAGMA busy_timeout = 250");
 	db.run("PRAGMA query_only = ON");
 	// Match the main connection's read tuning. No write pragmas: this handle is read-only.
 	try {
 		db.run("PRAGMA cache_size = -16000");
 		db.run("PRAGMA temp_store = MEMORY");
 		db.run("PRAGMA mmap_size = 268435456");
-		// Fail fast instead of parking this thread inside SQLite's busy handler.
-		db.run("PRAGMA busy_timeout = 250");
 	} catch {
 		// Tuning is best-effort; a working connection matters more.
 	}

@@ -45,7 +45,7 @@ import { customSubagentRoutes } from "./routes/custom-subagents";
 import { dashboardRoutes } from "./routes/dashboard";
 import { dependencyRoutes } from "./routes/dependencies";
 import { deviceRoutes } from "./routes/devices";
-import { diagnosticsRoutes } from "./routes/diagnostics";
+import { databaseLockDiagnosticsRoutes, diagnosticsRoutes } from "./routes/diagnostics";
 import { editorDocumentRoutes } from "./routes/editor-documents";
 import executionLogRoutes from "./routes/execution-log";
 import { executorBootstrapRoutes } from "./routes/executor-bootstrap";
@@ -483,6 +483,11 @@ app.route("/api/storage/export/download", exportTicketDownloadRoutes);
 // reached. Only that one path is public — the rest of /api/fs stays behind the gate.
 app.route("/api/fs", fsPublicDownloadRoutes);
 
+// Read-only, in-memory diagnostics. Each route authenticates itself as an administrator; mounted
+// before the gate below because they must still open while the database that gate reads is locked.
+app.route("/api/diagnostics", diagnosticsRoutes);
+app.route("/api/storage/database", databaseLockDiagnosticsRoutes);
+
 // All ordinary routes below require a first-party session. OAuth access tokens
 // must opt into an explicitly mounted external route and can never fall through
 // to the internal UI/API surface.
@@ -544,7 +549,6 @@ app.route("/api/settings/tls", tlsRoutes);
 app.route("/api/learning", learningRoutes);
 app.route("/api/tutorial", tutorialRoutes);
 app.route("/api/admin", adminRoutes);
-app.route("/api/diagnostics", diagnosticsRoutes);
 app.route("/api/search", searchRoutes);
 app.route("/api/session-interchange", sessionInterchangeRoutes);
 app.route("/api/mcp", mcpRoutes);

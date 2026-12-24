@@ -52,7 +52,7 @@ verified_at: f125c3982564202a4da39f1b16b4e482eed85d51
 - 转录只留弱引用（`trackLoopTranscript`），诊断不会让结束的运行多活。
 
 ## 接口与界面
-- `POST /api/diagnostics/memory`，正文 `{"gc": false, "detail": false}`，仅管理员，`no-store`。同时只测一份，再来的回 409 `MEMORY_REPORT_BUSY`。`gc: true` 先记一份总账，在主线程做一次完整回收，等 1.5 秒让分配器归还，再测；只回收主线程的堆，不碰 Worker。
+- `POST /api/diagnostics/memory`，正文 `{"gc": false, "detail": false}`，仅管理员（`requireDiagnosticsAdmin`，数据库锁住时也能用），`no-store`。同时只测一份，再来的回 409 `MEMORY_REPORT_BUSY`。`gc: true` 先记一份总账，在主线程做一次完整回收，等 1.5 秒让分配器归还，再测；只回收主线程的堆，不碰 Worker。
 - `detail: true`：各列表不截断（对象类型、分配器档位、占用者、会话），每个占用者多一份 `largest`（最大的 50 项）。`hotSafe` 固定的对象按字段名拆开，Map 和 Set 按元素拆开；缓存的键可能是路径或令牌，所以名字记 `null`，只有字段名和叙述者 ID 会写出来。
 - agent 用 `NarraForkAdmin` 的 `memory_report`（可带 `gc`）：总是 `detail`，完整 JSON 经 `truncate.ts:persistOutput` 写进工具输出临时目录（读它不用审批，7 天后清理），返回 MiB 为单位的摘要和文件路径。它是读动作，审批规则见[管理工具](../agent/tools/admin.md)。
 - 开销（Bun 1.5 实测）：`heapStats()` 每百万个堆对象约停主线程 40 ms；完整回收在 100 MB、280 万个对象的堆上约 70 ms；读 smaps 约 2 ms；读 `smaps_rollup` 约 1 ms。

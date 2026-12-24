@@ -50,6 +50,7 @@ export function DatabaseLockDiagnosticsCard() {
 	const data: DatabaseLockDiagnostics | undefined = query.data;
 	const latest = data?.recentGiveUps[0];
 	const latestHolder = holderText(latest?.lockHolder);
+	const others = data?.otherProcesses?.status === "found" ? data.otherProcesses.processes : [];
 
 	// Copies what the card shows, with no request first: a clipboard write after a network
 	// round trip has lost the click that allows it (Safari). Refresh reads the server again.
@@ -94,6 +95,18 @@ export function DatabaseLockDiagnosticsCard() {
 				{latestHolder && (
 					<Text size="sm" c="orange">
 						{latestHolder}
+					</Text>
+				)}
+				{data?.journalMode && data.journalMode !== "wal" && (
+					<Text size="sm" c="orange">
+						{t("storageLockNotWal", { mode: data.journalMode })}
+					</Text>
+				)}
+				{others.length > 0 && (
+					<Text size="sm">
+						{t("storageLockOpenNow", {
+							programs: others.map((p) => `${p.command} (pid ${p.pid})`).join(", "),
+						})}
 					</Text>
 				)}
 				<Group gap="xs">

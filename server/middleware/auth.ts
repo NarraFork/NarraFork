@@ -10,6 +10,7 @@ import { logger } from "../lib/logger";
 import { isManagerTokenAuthorized, readManagerToken } from "../lib/manager-token";
 import { validateAccessToken } from "../lib/oauth-provider";
 import { authSessionStore } from "../services/auth/store";
+import { rememberedAdmin, rememberSessionCheck, sessionCheckGeneration } from "./remembered-admins";
 
 /** OAuth grant metadata attached to requests authenticated by an access token. */
 export interface OAuthAuthContext {
@@ -112,12 +113,25 @@ function hasErrorName(err: unknown, name: string): boolean {
 	return (err as { name?: unknown } | null)?.name === name;
 }
 
+/** The database answered that this session is unknown, revoked or expired. */
+function isSessionVerdict(err: unknown): boolean {
+	return (
+		hasErrorName(err, "SessionTokenRevoked") ||
+		hasErrorName(err, "SessionTokenExpired") ||
+		(err instanceof AppError && err.statusCode === 401)
+	);
+}
+
 /**
  * Authenticate once per request and return the explicit session/oauth principal.
  * Subsequent auth middleware in the same Hono chain reuses `c.get("auth")`
  * instead of re-verifying or replacing context state.
  */
-async function authenticateRequest(c: Context, forceFresh = false): Promise<AuthPrincipal> {
+async function authenticateRequest(
+	c: Context,
+	forceFresh = false,
+	read: { deadlineAt?: number } = {},
+): Promise<AuthPrincipal> {
 	const existing = getStoredAuthPrincipal(c);
 	if (existing && !forceFresh) return existing;
 
@@ -129,9 +143,12 @@ async function authenticateRequest(c: Context, forceFresh = false): Promise<Auth
 	const token = header.slice(7);
 	if (isOpaqueSessionToken(token)) {
 		let payload: SessionPayload;
+		const generation = sessionCheckGeneration();
 		try {
-			payload = await verifyToken(token, { signal: c.req.raw.signal });
+			payload = await verifyToken(token, { ...read, signal: c.req.raw.signal });
+			rememberSessionCheck(token, payload, generation);
 		} catch (err) {
+			if (isSessionVerdict(err)) rememberSessionCheck(token, null, generation);
 			// Error names rather than `instanceof`, to survive duplicated module instances.
 			if (hasErrorName(err, "SessionTokenRevoked")) throw catalogError("SESSION_REVOKED");
 			if (hasErrorName(err, "SessionTokenExpired")) throw catalogError("TOKEN_EXPIRED");
@@ -269,6 +286,49 @@ export async function assertAdmin(c: Context): Promise<void> {
 }
 
 export async function requireAdmin(c: Context, next: Next) {
+	await assertAdmin(c);
+	await next();
+}
+
+/** With a remembered session in hand, the live check gets this long before that one is used. */
+export const DIAGNOSTICS_AUTH_READ_BUDGET_MS = 3_000;
+
+/** The session check gave no answer: anything but a decision about the session itself. */
+function isStorageFailure(error: unknown): boolean {
+	const status = (error as { statusCode?: unknown } | null)?.statusCode;
+	return typeof status !== "number" || status >= 500;
+}
+
+/**
+ * `requireSessionAuth` + `requireAdmin` for the read-only, in-memory diagnostics, which must open
+ * while the database is locked: when the live session check itself fails (and only then), an
+ * administrator session this process verified within the hour stands in. See
+ * `remembered-admins.ts` for its limits. Never use it for a route that reads user content or
+ * changes anything. Mount such routes before the global session gate (`app.ts`), which has no
+ * such fallback.
+ */
+export async function requireDiagnosticsAdmin(c: Context, next: Next) {
+	const header = c.req.header("Authorization");
+	const token = header?.startsWith("Bearer ") ? header.slice(7) : "";
+	const known = isOpaqueSessionToken(token) && rememberedAdmin(token) !== undefined;
+	try {
+		const principal = await authenticateRequest(
+			c,
+			false,
+			known ? { deadlineAt: Date.now() + DIAGNOSTICS_AUTH_READ_BUDGET_MS } : {},
+		);
+		if (principal.type !== "session") throw catalogError("SESSION_REQUIRED");
+	} catch (error) {
+		// Looked up again: a logout may have landed while the read was failing.
+		const user = known && isStorageFailure(error) ? rememberedAdmin(token) : undefined;
+		if (!user) throw error;
+		logger.warn("Diagnostics opened with a remembered administrator session", {
+			reason: "database_unreadable",
+			userId: user.sub,
+			code: (error as { code?: unknown } | null)?.code ?? null,
+		});
+		setAuthPrincipal(c, { type: "session", user });
+	}
 	await assertAdmin(c);
 	await next();
 }
