@@ -34,6 +34,7 @@ anchors:
   - executor/cmd/narrafork-executor/reexec.go
   - executor/cmd/narrafork-executor/detach*.go
   - executor/internal/handlers/proc_windows.go
+  - executor/internal/handlers/proc_windows_test.go
   - executor/internal/transport/listen.go
   - executor/cmd/narrafork-executor/reexec_test.go
   - shared/executor-protocol/executor.ts
@@ -65,7 +66,7 @@ keywords:
   - handoff
   - NARRAFORK_EXECUTOR_HANDOFF
 status: draft
-verified_at: 448adb44c6917a96056800ac7af514274eb7ecc3
+verified_at: 6dea7166d698d4e79989ffd3419d537eb724ddd5
 ---
 # 本地执行器
 
@@ -78,7 +79,7 @@ verified_at: 448adb44c6917a96056800ac7af514274eb7ecc3
 - `LocalExecutorSupervisor.ensure()`：先拨号等 1.5 秒，以前的 NarraFork 拉起的执行器还活着就复用；连不上时**只有** socket 探测结果是不存在或被拒（ENOENT / ECONNREFUSED）才拉起新的，有东西应答却认证不过、或探测报别的错，都报不可用，不再拉第二个（`probeLocalExecutorSocket`）。并发调用共用一次尝试。
 - 拉起：`--listen unix:<sock> --token-file <token> --device local --state-dir <state> --cwd <home>`，`detached`（setsid）、输出进日志、`unref`，比 NarraFork 活得久。setsid 离不开 cgroup，而停止或重启 systemd 服务会杀掉整个 cgroup，所以拉起前看 `/proc/self/cgroup`（`systemd-scope.ts:systemdUnitOf`；有 `name=systemd` 行取它，否则取 `0::`；路径上最内层的单元是 `.service` 才算，所以委派服务自己的子组（`DelegateSubgroup=`，`…/narrafork.service/app`）仍算这个服务；登录会话、终端窗口的 `.scope` 和 `user@<uid>.service` 本身不算）：在用户单元里（路径经过 `user@<uid>.service`），先读 `systemd-run --version`，再用同一组参数跑一次 `systemd-run --user --scope --quiet --collect … -- true` 试探（各 5 秒）；254 起 systemd-run 能展开命令里的 `${VAR}`，所以这些版本加 `--expand-environment=no`，执行器路径和参数原样传（数据目录里可能有 `$`），更早的版本不认这个参数、也不展开，不加，能用就把执行器命令接在 `systemd-run --user --scope … --` 后面启动（`launchPrefix`），它进同一用户管理器下自己的临时 scope，systemd-run exec 成执行器，pid 不变；试探失败或没有 systemd-run 就照旧启动并警告一次。在系统单元里移不出去（用户管理器可能不在，移出系统 cgroup 需要特权），照旧启动，日志提示一次改 `KillMode=process` 或改用用户单元。非 Linux、不在服务里都不处理；结论每个进程只算一次。等 socket 应答再拨号，上线后子进程仍在才写 `process.json`（找到 socket 被占而退出的那个不记）。NarraFork 从不停止它。
 - Windows（`platform === "win32"`）：没有 Unix socket 可用，执行器用 `--listen 127.0.0.1:0 --listen-file <dir>/listen.json` 监听一个自己挑的回环端口，监听后把 `{address, pid}` 原子写进 `listen.json`（`transport/listen.go:writeListenFile`，正常退出时若文件还是自己写的就删掉）；只有加到状态目录锁之后才监听，所以拿不到锁就退出的第二个执行器不会改写它。NarraFork 侧 `resolveUrl` 读它得到拨号地址（`readListenRecord` 只认 `127.0.0.1`/`[::1]` 加端口、正整数 pid，别的都当没有）；探测（`probeLocalExecutorListenFile`）在没有记录、记录里的进程已不在（端口可能已被别人占了）、连接被拒时都算"不存在"，可以拉起。复用时先按记录拨号，没有记录就直接探测、拉起；拉起后等探测应答，再重新读地址拨号，一直读不到就报不可用（不拨旧地址）。别的本机用户能连上这个端口，但过不了 HMAC 握手。
-- Windows 上的拉起经执行器自己的 `detach` 子命令（`cmd/narrafork-executor/detach*.go`）：`<executor> detach --log <log> -- <参数>` 用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动自身（无控制台、自己的进程组、离开 NarraFork 所在的 Job，NarraFork 所在 Job 带 kill-on-close 时也不跟着被杀），输出追加进日志、输入为 NUL，打印 `{"pid","breakaway"}` 后立即退出；所在 Job 不允许脱离（`ERROR_ACCESS_DENIED`）就不脱离地启动，`breakaway: false`，NarraFork 记一条警告（执行器会随那个 Job 结束）。执行器因此没有自己的控制台，它的处理器起的子进程（git、rg 等）都经 `internal/handlers/proc_windows.go:configureProcAttr` 带 `CREATE_NO_WINDOW` 启动；不带的话 Windows 给每个控制台子进程新建一个控制台，2026-12 在 CI 上量到 Windows x64 起一个 git 要约 480 毫秒，读一次 Git 状态 1.7 秒，带上后降到约 150 毫秒。supervisor 等 launcher 退出（15 秒超时）取 pid，`hasExited` 用 `process.kill(pid, 0)` 判断。原地升级（`executor.reexec`）Windows 不支持，改为并行接替（见下）；对方连 `executor.drain.v1` 也没有（之前版本的执行器）时 `upgradeIfStale` 报 unsupported，程序保持到执行器退出，在那之前新 NarraFork 要的特性它没有时，`localExecutorEndpointWithin` 返回 null，工作走原路径。
+- Windows 上的拉起经执行器自己的 `detach` 子命令（`cmd/narrafork-executor/detach*.go`）：`<executor> detach --log <log> -- <参数>` 用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动自身（无控制台、自己的进程组、离开 NarraFork 所在的 Job，NarraFork 所在 Job 带 kill-on-close 时也不跟着被杀），输出追加进日志、输入为 NUL，打印 `{"pid","breakaway"}` 后立即退出；所在 Job 不允许脱离（`ERROR_ACCESS_DENIED`）就不脱离地启动，`breakaway: false`，NarraFork 记一条警告（执行器会随那个 Job 结束）。执行器因此没有自己的控制台，它的处理器起的子进程（git、rg 等）和 `killProcessGroup` 清理进程树用的 `taskkill /T /F /PID` 都经 `internal/handlers/proc_windows.go:configureProcAttr` 带 `CREATE_NO_WINDOW` 启动；不带的话 Windows 给每个控制台子进程新建一个控制台，2026-12 在 CI 上量到 Windows x64 起一个 git 要约 480 毫秒，读一次 Git 状态 1.7 秒，带上后降到约 150 毫秒。supervisor 等 launcher 退出（15 秒超时）取 pid，`hasExited` 用 `process.kill(pid, 0)` 判断。原地升级（`executor.reexec`）Windows 不支持，改为并行接替（见下）；对方连 `executor.drain.v1` 也没有（之前版本的执行器）时 `upgradeIfStale` 报 unsupported，程序保持到执行器退出，在那之前新 NarraFork 要的特性它没有时，`localExecutorEndpointWithin` 返回 null，工作走原路径。
 - 各平台一样启用（没有按平台的开关）：Windows 上本地终端开在执行器的 ConPTY 会话里、后台命令跑在它的 exec 会话里（Git Bash、PowerShell；只剩 cmd.exe 可用时仍直接启动），命令行与环境和直连路径相同（NarraFork 算好 argv 与完整环境，见[执行后端](../agent/execution.md)）。NarraFork 退出时按 Job 结束子进程（`windows-child-job.ts:terminateWindowsChildren`），脱离了 Job 的执行器不在其中；没能脱离时它随 NarraFork 的 Job 一起结束，下次再拉起。
 - 掉线 3 秒仍未回来就重新 `ensure()`；10 分钟内最多拉起 3 次，超过报不可用并指向日志。`stop()` 只停止本侧的重连和看护，执行器照跑。
 - 让位（`executor.drain`，特性 `executor.drain.v1`，所有平台上有持久会话的执行器都声明，`cmd/narrafork-executor/main.go`、`internal/session/manager.go:Drain`）：执行器从此拒绝新会话（`session.open` 对新 ID 返回 `ErrDraining`，已持有的 ID 照旧回 `ErrExists`），继续服务已持有的会话，回复持有的会话 ID；所有会话都被释放或退出后过了 `ExitedTTL`（排空期间每分钟清一次）就结束进程，不丢任何还能读到的输出。用于 Windows 上让新程序的执行器接手新工作（Windows 不能原地 exec，见并行接替）。
