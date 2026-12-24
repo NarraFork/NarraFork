@@ -780,10 +780,11 @@ export function getSummary(
 			return action || "Browser";
 		}
 		case "computerUse": {
-			const action = extractField(input, "action");
+			const steps = (input as { steps?: unknown } | null | undefined)?.steps;
+			const count = Array.isArray(steps) ? ` ×${steps.length}` : "";
+			const action = `${extractField(input, "action") || "ComputerUse"}${count}`;
 			const app = extractField(input, "app");
-			if (app) return short(`${action || "ComputerUse"}: ${app}`, 60);
-			return action || "ComputerUse";
+			return app ? short(`${action}: ${app}`, 60) : action;
 		}
 		case "knowledge":
 			return knowledgeSummary(toolName, input, metadata);
