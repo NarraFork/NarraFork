@@ -2069,6 +2069,42 @@ describe("classifyToolDetail — computerUse", () => {
 			"output.main",
 		]);
 	});
+	it("lists the steps of run_steps and marks how far it got", () => {
+		const rows = (metadata?: Record<string, unknown>) => {
+			const d = classifyToolDetail({
+				previewId: "classifier-fixture",
+				toolName: "ComputerUse",
+				category: "computerUse",
+				status: metadata ? "fail" : "running",
+				inputJson: {
+					action: "run_steps",
+					app: "Notepad",
+					steps: [
+						{ action: "click", element_index: "5" },
+						{ action: "press_key", key: "ctrl+a" },
+						{ action: "type_text", text: "hello" },
+						{ action: "drag", from_x: 1, from_y: 2, to_x: 3, to_y: 0 },
+					],
+				},
+				outputJson: metadata ? "Step 2 of 4 (press_key) did not succeed" : undefined,
+				metadata: metadata ?? null,
+			});
+			const header = asSections(d).sections.find((part) => part.key === "meta.computerUse")?.body;
+			return header?.kind === "meta-rows" ? header.rows.slice(1).map((row) => row.text) : [];
+		};
+		expect(rows()).toEqual([
+			"1. click #5",
+			"2. press_key ctrl+a",
+			'3. type_text "hello"',
+			"4. drag (1, 2) → (3, 0)",
+		]);
+		expect(rows({ stepsDone: 1 }).map((text) => text.slice(0, 4))).toEqual([
+			"✓ 1.",
+			"✗ 2.",
+			"– 3.",
+			"– 4.",
+		]);
+	});
 	it("returns error on a failed action with no output", () => {
 		const d = bodyOfKind(
 			classifyToolDetail({
