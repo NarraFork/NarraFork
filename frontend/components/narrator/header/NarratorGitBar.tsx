@@ -5,6 +5,7 @@ import {
 	useGitWorkspace,
 } from "@frontend/hooks/useGit";
 import { useWorkspaceContext } from "@frontend/hooks/useWorkspaceContext";
+import { gitWorkspaceDenialMessage } from "@frontend/lib/git-workspace-denial";
 import { ActionIcon, Badge, Group, Skeleton, Text, Tooltip } from "@mantine/core";
 import { IconFolder, IconGitBranch, IconRefresh } from "@tabler/icons-react";
 import { useEffect } from "react";
@@ -51,7 +52,12 @@ export function NarratorGitBar({
 		if (status.data) workspace.rememberCounts?.(status.data);
 	}, [status.data, workspace.rememberCounts]);
 	const counts = status.data ?? workspace.displayCounts;
-	const canOpen = !!target;
+	const denialMessage =
+		authorizationState === "denied"
+			? gitWorkspaceDenialMessage(t, workspace.accessDenial)
+			: undefined;
+	// The panel is the only place with room to explain a refusal and lead to the blocking rule.
+	const canOpen = !!target || !!denialMessage;
 	const WorkspaceIcon = workspaceState === "not_git" ? IconFolder : IconGitBranch;
 	return (
 		<Group
@@ -88,23 +94,27 @@ export function NarratorGitBar({
 				{workspace.isPending && !workspace.data ? (
 					<Skeleton height={12} width={140} radius="sm" />
 				) : (
-					<Text
-						size="xs"
-						c="dimmed"
-						ff="monospace"
-						truncate
-						title={
-							executionContext ? `${executionContext.deviceId}: ${executionContext.cwd}` : undefined
-						}
-					>
-						{workspaceState === "not_git"
-							? executionContext?.cwd
-							: workspaceState === "ready"
-								? status.data?.branch || workspace.data?.branch || t("workspace.ready")
-								: t(
-										`workspace.${authorizationLabel ?? (workspace.isError ? "error" : (workspaceState ?? "error"))}`,
-									)}
-					</Text>
+					<Tooltip label={denialMessage} disabled={!denialMessage} multiline w={340}>
+						<Text
+							size="xs"
+							c="dimmed"
+							ff="monospace"
+							truncate
+							title={
+								executionContext
+									? `${executionContext.deviceId}: ${executionContext.cwd}`
+									: undefined
+							}
+						>
+							{workspaceState === "not_git"
+								? executionContext?.cwd
+								: workspaceState === "ready"
+									? status.data?.branch || workspace.data?.branch || t("workspace.ready")
+									: t(
+											`workspace.${authorizationLabel ?? (workspace.isError ? "error" : (workspaceState ?? "error"))}`,
+										)}
+						</Text>
+					</Tooltip>
 				)}
 			</Group>
 			{counts && (
@@ -122,7 +132,8 @@ export function NarratorGitBar({
 					</Badge>
 				</Tooltip>
 			)}
-			{authorizationState === "refresh_required" && (
+			{/* A denial stays retryable: a project, global or parent rule changes without an event. */}
+			{(authorizationState === "refresh_required" || authorizationState === "denied") && (
 				<ActionIcon
 					size="xs"
 					variant="subtle"

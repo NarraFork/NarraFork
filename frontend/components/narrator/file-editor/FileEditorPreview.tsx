@@ -1,6 +1,6 @@
 import { Box, Center, Loader, Text } from "@mantine/core";
 import { localFileDirectory } from "@shared/markdown-file-path";
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import type { FileViewerMode } from "../file-viewer/file-viewer-modes";
@@ -9,6 +9,8 @@ import {
 	isStructuredParseError,
 	parseStructured,
 } from "../file-viewer/structured-parse";
+import { MarkdownLineGutter } from "./MarkdownLineGutter";
+import classes from "./MarkdownLineGutter.module.css";
 
 const MarkdownContent = lazy(() =>
 	import("../markdown/MarkdownContent").then((m) => ({ default: m.MarkdownContent })),
@@ -28,6 +30,7 @@ export function FileEditorPreview({
 	deviceId,
 	narratorId,
 	withSourceLines,
+	onSourceLineClick,
 }: {
 	text: string;
 	mode: Exclude<FileViewerMode, "raw">;
@@ -36,8 +39,10 @@ export function FileEditorPreview({
 	narratorId?: string;
 	/** Stamp `data-line` anchors: split scroll sync, line jumps and mode-switch positions. */
 	withSourceLines?: boolean;
+	onSourceLineClick?: (line: number) => void;
 }) {
 	const { t } = useTranslation("narrator");
+	const bodyRef = useRef<HTMLDivElement>(null);
 	const tooLarge = text.length > MAX_EDITOR_PREVIEW_CHARS;
 	const format = mode === "node" ? detectStructuredFormat(filePath) : null;
 	const parsed = useMemo(
@@ -72,7 +77,14 @@ export function FileEditorPreview({
 			>
 				{mode === "preview" ? (
 					<Box p="xs">
-						<MarkdownContent text={text} sourceLines={withSourceLines} />
+						<div className={onSourceLineClick ? classes.numbered : undefined}>
+							<div ref={bodyRef} style={{ display: "flow-root" }}>
+								<MarkdownContent text={text} sourceLines={withSourceLines} />
+							</div>
+							{onSourceLineClick && (
+								<MarkdownLineGutter bodyRef={bodyRef} onJump={onSourceLineClick} />
+							)}
+						</div>
 					</Box>
 				) : parsed && !isStructuredParseError(parsed) ? (
 					<>

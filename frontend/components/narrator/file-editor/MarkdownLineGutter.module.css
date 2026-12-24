@@ -1,0 +1,55 @@
+.numbered {
+	position: relative;
+	--line-gutter-width: 2.75rem;
+	padding-left: calc(var(--line-gutter-width) + var(--mantine-spacing-xs));
+}
+
+.gutter {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--line-gutter-width);
+	border-right: 1px solid var(--mantine-color-default-border);
+	user-select: none;
+	z-index: 1;
+}
+
+.gutter button {
+	position: absolute;
+	left: 0;
+	width: 100%;
+	padding: 0 6px 0 0;
+	border: none;
+	border-radius: var(--mantine-radius-sm);
+	text-align: right;
+	font: 12px/1 var(--mantine-font-family-monospace);
+	color: var(--mantine-color-dimmed);
+	background: transparent;
+	cursor: pointer;
+	user-select: none;
+}
+
+.gutter button::before {
+	content: attr(data-source-line);
+}
+
+.gutter button:is(:hover, :focus-visible) {
+	color: var(--mantine-primary-color-light-color);
+	background: var(--mantine-primary-color-light);
+	z-index: 1;
+}
+
+.gutter button:is(:hover, :focus-visible)::after {
+	content: attr(data-range);
+	position: absolute;
+	left: calc(100% + 4px);
+	top: 50%;
+	transform: translateY(-50%);
+	white-space: nowrap;
+	pointer-events: none;
+	padding: 5px 8px;
+	border-radius: var(--mantine-radius-sm);
+	font-family: var(--mantine-font-family);
+	color: var(--mantine-color-body);
+	background: var(--mantine-color-text);
+	box-shadow: var(--mantine-shadow-sm);
+}

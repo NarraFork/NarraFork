@@ -603,7 +603,8 @@ export function ChatRoomView({
 				</Group>
 			) : null}
 
-			<Box style={{ flex: 1, minHeight: 0 }}>
+			{/* Positioned: the list overlays its paging indicator on this box. */}
+			<Box data-chat-message-area style={{ flex: 1, minHeight: 0, position: "relative" }}>
 				{roomId ? (
 					<ChatMessageList
 						roomId={roomId}

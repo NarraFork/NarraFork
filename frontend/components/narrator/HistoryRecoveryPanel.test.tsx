@@ -11,7 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { api } from "../../lib/api";
-import { HistoryRecoveryPanel } from "./HistoryRecoveryPanel";
+import { HistoryRecoveryPanel, HistorySyncNotice } from "./HistoryRecoveryPanel";
 
 const i18n = i18next.createInstance();
 await i18n.init({
@@ -22,8 +22,9 @@ await i18n.init({
 				"historyRecovery.title": "History unavailable",
 				"historyRecovery.description": "Reload to read the current history.",
 				"historyRecovery.retryLoad": "Retry loading history",
+				historyRecoveryRetrying: "Syncing messages…",
 			},
-			common: {},
+			common: { retry: "Retry" },
 		},
 	},
 	react: { useSuspense: false },
@@ -93,4 +94,60 @@ describe("HistoryRecoveryPanel", () => {
 		expect(getHistoryRecovery).not.toHaveBeenCalled();
 		expect(deleteMessage).not.toHaveBeenCalled();
 	});
+});
+
+test("quick retries stay silent; a sustained retry shows one floating action until recovery", async () => {
+	let retries = 0;
+	const render = (retrying: boolean) =>
+		act(async () => {
+			root.render(
+				<I18nextProvider i18n={i18n}>
+					<MantineProvider>
+						{retrying && <HistorySyncNotice onRetry={() => retries++} />}
+					</MantineProvider>
+				</I18nextProvider>,
+			);
+		});
+	const status = () => container.querySelector<HTMLElement>('[role="status"]');
+	const timers = new Map<number, () => void>();
+	const schedule = globalThis.setTimeout;
+	const clear = globalThis.clearTimeout;
+	let next = -1;
+	const setSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+		callback: () => void,
+		delay: number,
+		...args: unknown[]
+	) => {
+		if (delay !== 1_500) return schedule(callback, delay, ...args);
+		timers.set(--next, callback);
+		return next;
+	}) as typeof setTimeout);
+	const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((id: number) => {
+		if (!timers.delete(id)) clear(id);
+	}) as typeof clearTimeout);
+	try {
+		await render(true);
+		expect(status()).toBeNull();
+		await render(false);
+		expect(timers.size).toBe(0);
+		await render(true);
+		const [show] = timers.values();
+		await render(true);
+		expect([...timers.values()]).toEqual([show]);
+		await act(async () => show());
+		const notice = status();
+		expect(notice?.style.position).toBe("absolute");
+		expect(notice?.textContent).toContain("Syncing messages…");
+		const button = notice?.querySelector("button");
+		expect(button?.textContent).toBe("Retry");
+		await act(async () => button?.click());
+		expect(retries).toBe(1);
+		await render(true);
+		expect(status()).toBe(notice);
+		await render(false);
+		expect(status()).toBeNull();
+	} finally {
+		setSpy.mockRestore();
+		clearSpy.mockRestore();
+	}
 });

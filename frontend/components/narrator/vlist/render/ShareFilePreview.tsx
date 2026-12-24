@@ -12,6 +12,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { getShikiLang } from "../../../../lib/shiki-lang";
 import { useImageViewer } from "../../../common/image-viewer-context";
+import { NumberedText } from "../../content/NumberedText";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
 import {
 	formatShareJson,
@@ -269,9 +270,16 @@ function SharePreviewBody({
 						{shown}
 					</Markdown>
 				) : (
-					<Suspense fallback={<pre style={{ whiteSpace: "pre-wrap" }}>{shown}</pre>}>
+					<Suspense
+						fallback={
+							<pre style={{ whiteSpace: "pre-wrap" }}>
+								<NumberedText text={shown} />
+							</pre>
+						}
+					>
 						<HighlightedCode
 							code={shown}
+							lineNumbers
 							lang={preview.textFormat === "json" ? "json" : getShikiLang(preview.filename)}
 						/>
 					</Suspense>
