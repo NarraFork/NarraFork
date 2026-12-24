@@ -99,6 +99,12 @@ export interface VListRowInteractionProps {
 	 */
 	onViewOriginal?: () => void;
 	/**
+	 * Bookmark the round this message starts (the round rail's bookmark). Present only on
+	 * a round's first message.
+	 */
+	onToggleRoundFavorite?: () => void;
+	roundFavorited?: boolean;
+	/**
 	 * Open this row's MAIN body in the shell's fullscreen viewer.
 	 *
 	 * A single item on purpose: a row can host several readable bodies (a tool card
@@ -140,6 +146,8 @@ export function VListRowInteraction({
 	toolMeta,
 	toolActions,
 	onViewOriginal,
+	onToggleRoundFavorite,
+	roundFavorited,
 	onOpenFullscreen,
 	inspectContent,
 	selected,
@@ -285,6 +293,8 @@ export function VListRowInteraction({
 					toolMeta={toolMeta}
 					toolActions={toolActions}
 					onViewOriginal={onViewOriginal}
+					onToggleRoundFavorite={onToggleRoundFavorite}
+					roundFavorited={roundFavorited}
 					onOpenFullscreen={onOpenFullscreen}
 					inspectContent={inspectContent}
 					fileLinkTarget={fileLinkTarget}

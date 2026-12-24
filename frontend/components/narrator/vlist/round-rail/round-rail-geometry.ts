@@ -84,43 +84,20 @@ export function nearestTickIndex(tickCenters: readonly number[], y: number): num
 
 /**
  * 把距卡顶 `anchorOffset` 的位置对准 `anchorY`，再夹进可见范围。
- * 鼠标传原话首行中心的偏移；触屏上下都放不下时仍按整卡居中。
+ * 鼠标悬停和触屏拖动都传原话首行中心的偏移，所以两边落点一样。
  */
 export function pickerCardTop(
 	anchorY: number,
 	cardHeight: number,
 	minTop: number,
 	maxBottom: number,
-	anchorOffset = cardHeight / 2,
+	anchorOffset: number,
 ): number {
 	return clamp(anchorY - anchorOffset, minTop, maxBottom - cardHeight);
 }
 
-/** 触屏拖动时，摘要卡和手指之间留的空（px）。 */
-export const SCRUB_CARD_GAP_PX = 28;
 /** 触屏拖动时，手指往右离开轨道超过这么远松手 = 取消（不跳转）。 */
 export const SCRUB_CANCEL_DISTANCE_PX = 64;
-
-/**
- * 触屏拖动时摘要卡的顶边（视口坐标）。
- *
- * 和鼠标悬停不同，手指按在轨道上时拇指会挡住手指下方和右下方，卡片居中对准
- * 横条正好被手盖住。所以先放在手指**上方**；上方放不下才放下方；两边都放不下
- * （卡片比半屏还高）才退回居中夹边。
- */
-export function scrubCardTop(
-	anchorY: number,
-	cardHeight: number,
-	gap: number,
-	minTop: number,
-	maxBottom: number,
-): number {
-	const above = anchorY - gap - cardHeight;
-	if (above >= minTop) return above;
-	const below = anchorY + gap;
-	if (below + cardHeight <= maxBottom) return below;
-	return pickerCardTop(anchorY, cardHeight, minTop, maxBottom);
-}
 
 /**
  * 触屏拖动时手指是否越过了轨道窗口的上 / 下边：-1 往前翻、1 往后翻、0 在窗口里。
@@ -137,20 +114,6 @@ export function scrubEdgeDirection(y: number, top: number, bottom: number): -1 |
 export function scrubEdgeIntervalMs(distancePx: number): number {
 	const distance = Number.isFinite(distancePx) ? Math.max(0, distancePx) : 0;
 	return Math.round(clamp(140 - distance * 2, 40, 140));
-}
-
-/** 按下到松开的位移上限：之内都算「没动」。 */
-export const SCRUB_TAP_SLOP_PX = 8;
-/** 按下到松开的时长上限：之内且没动 = 轻点（不是按住看预览）。 */
-export const SCRUB_TAP_MAX_MS = 300;
-
-/**
- * 这次触屏按下是不是一次轻点：手指几乎没动、很快抬起。轻点保留原来的「点开列表」，
- * 列表里有收藏开关，触屏用户只能从那里收藏 / 取消收藏某一轮。
- */
-export function isScrubTap(dx: number, dy: number, elapsedMs: number): boolean {
-	if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(elapsedMs)) return false;
-	return Math.hypot(dx, dy) <= SCRUB_TAP_SLOP_PX && elapsedMs >= 0 && elapsedMs <= SCRUB_TAP_MAX_MS;
 }
 
 /** 松手时手指已往右拖离轨道足够远 → 取消这次跳转。 */

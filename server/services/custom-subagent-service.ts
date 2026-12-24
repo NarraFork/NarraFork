@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import matter from "gray-matter";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
+import { parseFrontmatter, stringifyFrontmatter } from "../lib/frontmatter";
 import { logger } from "../lib/logger";
 import type { RuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { narraforkDir } from "../lib/settings";
@@ -68,7 +68,7 @@ function parseSubagentFile(
 	dirName: string,
 ): CustomSubagentDef | null {
 	try {
-		const { data, content } = matter(raw);
+		const { data, content } = parseFrontmatter(raw);
 
 		const name = typeof data.name === "string" ? data.name.trim() : dirName;
 		const description = typeof data.description === "string" ? data.description.trim() : "";
@@ -193,7 +193,7 @@ function buildSubagentMd(def: Omit<CustomSubagentDef, "location">): string {
 	if (def.defaultModel) {
 		fm.defaultModel = def.defaultModel;
 	}
-	return matter.stringify(`\n${def.prompt}\n`, fm);
+	return stringifyFrontmatter(`\n${def.prompt}\n`, fm);
 }
 
 export async function create(

@@ -460,6 +460,8 @@ export function sameRowInteraction(a: RowInteraction, b: RowInteraction): boolea
 		) &&
 		// Presence only: the callback closes over `messageId`, already compared above.
 		!!a.onViewOriginal === !!b.onViewOriginal &&
+		// Undefined → the row is not a round's first message and offers no bookmark item.
+		a.roundFavorited === b.roundFavorited &&
 		// The inspector's content is derived from the spec; a different injection body
 		// must not inherit a neighbour's "what the model saw" text.
 		sameInspectContent(a.inspectContent, b.inspectContent) &&
@@ -552,6 +554,9 @@ export interface RowInteraction {
 	 * carries `editedAt`; the modal itself is a single shell-level instance.
 	 */
 	onViewOriginal?: () => void;
+	/** Bookmark state of the round this message starts; absent on every other row. */
+	roundFavorited?: boolean;
+	onToggleRoundFavorite?: () => void;
 	/**
 	 * Verbatim model-facing content for the "what the model saw" inspector, carried
 	 * by injection-bubble rows (which speak FOR somebody). Read off `spec.data`'s

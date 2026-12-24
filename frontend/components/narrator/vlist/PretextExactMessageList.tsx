@@ -101,6 +101,7 @@ import {
 	getSummary,
 	subagentRecentCallSummary,
 } from "../tool-call/tool-display";
+import { isRoundHeadMessage } from "../trace/render-units";
 import { recentRunSegmentMessageIds } from "../trace/run-segments";
 import { useNarratorAsyncQuestionSlots } from "../useNarratorAsyncQuestionSlots";
 import {
@@ -5660,6 +5661,14 @@ export const PretextExactMessageList = memo(
 						toolMeta,
 						toolActions,
 						...(editedMeta ? { onViewOriginal: () => setOriginalModalMessageId(messageId) } : {}),
+						// The rail's bookmark sits on its hover card, which touch cannot reach: a
+						// round's first message offers the same toggle in its row menu.
+						...(roundIndexEnabled && !queued && msg && isRoundHeadMessage(msg)
+							? {
+									roundFavorited: roundFavorites.has(messageId),
+									onToggleRoundFavorite: () => toggleRoundFavorite(messageId),
+								}
+							: {}),
 						...(inspectContent ? { inspectContent } : {}),
 						// Message-level selection (chat): outline + modifier-click toggle.
 						...(onToggleMessageSelect
@@ -5691,6 +5700,9 @@ export const PretextExactMessageList = memo(
 				openEditor,
 				messageSelectedIds,
 				onToggleMessageSelect,
+				roundIndexEnabled,
+				roundFavorites,
+				toggleRoundFavorite,
 			]);
 
 			// System cards (compact markers included) carry no `-b{n}` suffix in their spec
@@ -6055,7 +6067,6 @@ export const PretextExactMessageList = memo(
 										favorites={roundFavorites}
 										onToggleFavorite={toggleRoundFavorite}
 										labels={roundRailLabels}
-										tapToOpen={isMobileViewport}
 										compactions={roundCompactions}
 										hasMore={roundsHasMore}
 										onLoadOlder={loadOlderRounds}

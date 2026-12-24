@@ -200,6 +200,8 @@ interface RenderOpts {
 	/** Message-level menu actions (default: id only, no items). */
 	actions?: import("../message/MessageContextMenuCtx").MessageContextMenuActions;
 	onViewOriginal?: () => void;
+	onToggleRoundFavorite?: () => void;
+	roundFavorited?: boolean;
 	onOpenFullscreen?: () => void;
 }
 
@@ -247,6 +249,8 @@ async function renderRow(opts: RenderOpts = {}) {
 								toolMeta={opts.toolMeta}
 								toolActions={toolActions}
 								onViewOriginal={opts.onViewOriginal}
+								onToggleRoundFavorite={opts.onToggleRoundFavorite}
+								roundFavorited={opts.roundFavorited}
 								onOpenFullscreen={opts.onOpenFullscreen}
 							>
 								<div>row body</div>
@@ -617,6 +621,24 @@ describe("VListRowInteraction — view original item", () => {
 	test("hides view-original when the message was never edited", async () => {
 		await renderRow();
 		expect(menuLabels()).not.toContain("viewOriginal");
+	});
+});
+
+describe("VListRowInteraction — round bookmark item", () => {
+	test("toggles the bookmark from the row menu, with a label that follows its state", async () => {
+		let toggled = 0;
+		await renderRow({ onToggleRoundFavorite: () => toggled++, roundFavorited: false });
+		expect(menuLabels()).toContain("roundRailFavorite");
+		clickMenuItem("roundRailFavorite");
+		expect(toggled).toBe(1);
+		expect(closeSwipeMock).toHaveBeenCalled();
+		await renderRow({ onToggleRoundFavorite: () => toggled++, roundFavorited: true });
+		expect(menuLabels()).toContain("roundRailUnfavorite");
+	});
+
+	test("hides the bookmark on rows that do not start a round", async () => {
+		await renderRow();
+		expect(menuLabels()).not.toContain("roundRailFavorite");
 	});
 });
 
