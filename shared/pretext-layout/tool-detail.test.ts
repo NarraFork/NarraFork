@@ -2069,7 +2069,7 @@ describe("classifyToolDetail — computerUse", () => {
 			"output.main",
 		]);
 	});
-	it("lists the steps of run_steps and marks how far it got", () => {
+	it("lists the steps of run_steps and colours how far it got", () => {
 		const rows = (metadata?: Record<string, unknown>) => {
 			const d = classifyToolDetail({
 				previewId: "classifier-fixture",
@@ -2090,19 +2090,22 @@ describe("classifyToolDetail — computerUse", () => {
 				metadata: metadata ?? null,
 			});
 			const header = asSections(d).sections.find((part) => part.key === "meta.computerUse")?.body;
-			return header?.kind === "meta-rows" ? header.rows.slice(1).map((row) => row.text) : [];
+			return header?.kind === "meta-rows"
+				? header.rows.slice(1).flatMap((row) => row.badges ?? [])
+				: [];
 		};
-		expect(rows()).toEqual([
+		expect(rows().map((badge) => badge.label)).toEqual([
 			"1. click #5",
 			"2. press_key ctrl+a",
 			'3. type_text "hello"',
 			"4. drag (1, 2) → (3, 0)",
 		]);
-		expect(rows({ stepsDone: 1 }).map((text) => text.slice(0, 4))).toEqual([
-			"✓ 1.",
-			"✗ 2.",
-			"– 3.",
-			"– 4.",
+		expect(rows().map((badge) => badge.color)).toEqual(["gray", "gray", "gray", "gray"]);
+		expect(rows({ stepsDone: 1 }).map((badge) => badge.color)).toEqual([
+			"teal",
+			"red",
+			"gray",
+			"gray",
 		]);
 	});
 	it("returns error on a failed action with no output", () => {

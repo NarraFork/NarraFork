@@ -86,7 +86,7 @@ verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
   - 非错误结果的截图写成 share（`createdBy: "computer-use"`，有效期 24 小时，链接不用登录就能打开，所以比 Browser 截图的一周短），metadata 带 `screenshotPreview`、`previewUrl`、PNG 的 `width`/`height`、`app`。share 失败只记 warn。
 - 每次转发动作都写一条服务器日志（会话、执行人、动作、应用，不含输入的文字）。
 - 它不在任何委派模板的工具表、`READ_ONLY_OPTIONAL_TOOLS`、`DELEGATION_OPTIONAL_TOOLS`、`PARALLEL_SAFE_TOOL_NAMES` 里：普通子代理默认没有这个工具，继承全部能力或自定义工具表点名它的可以用。最终执行闸门在只读上限下拒绝操作（`read-only capability ceiling`），上限收紧时撤销待决的操作（`reprocessPendingAgentPermissions`）。
-- 前端分类 `computerUse`（青色、`IconDeviceDesktop`，摘要 `action: app`，多步时是 `run_steps ×N: app`）；详情（`shared/pretext-layout/tool-detail.ts:classifyComputerUse`）是 `meta.computerUse` 徽章、多步调用的步骤列表（按 `metadata.stepsDone` 标出做完、失败和没做的）、`output.main` 文本和有预览时的 `output.media` 截图。
+- 前端分类 `computerUse`（青色、`IconDeviceDesktop`，摘要 `action: app`，多步时是 `run_steps ×N: app`）；详情（`shared/pretext-layout/tool-detail.ts:classifyComputerUse`）是 `meta.computerUse` 徽章、多步调用每步一个徽章（按 `metadata.stepsDone` 着色：做完、失败、没做）、`output.main` 文本和有预览时的 `output.media` 截图。
 
 ## 与 Browser 的区别
 - Browser 驱动 NarraFork 自己的 puppeteer 浏览器、按 `session_id` 多会话；ComputerUse 驱动宿主机上已登录的真实桌面应用，每叙述者一个进程、没有会话 ID。

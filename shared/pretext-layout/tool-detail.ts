@@ -3750,21 +3750,18 @@ function computerUseStepText(step: Record<string, unknown>): string {
 		.join(" ");
 }
 
-/** The steps of a `run_steps` call, marked with how far it got once it has a result. */
+/** The steps of a `run_steps` call, coloured by how far it got once it has a result. */
 function computerUseStepRows(
 	inputJson: unknown,
 	metadata: Record<string, unknown> | null,
-): ToolMetaRow[] {
+): Array<ToolMetaRow | null> {
 	const steps = asObject(inputJson)?.steps;
 	if (!Array.isArray(steps)) return [];
 	const done = typeof metadata?.stepsDone === "number" ? metadata.stepsDone : undefined;
 	return steps.map((step, i) => {
-		const mark = done === undefined ? "" : i < done ? "✓ " : i === done ? "✗ " : "– ";
-		return {
-			text: `${mark}${i + 1}. ${computerUseStepText(asObject(step) ?? {})}`,
-			mono: true,
-			dimmed: done === undefined || i !== done,
-		};
+		const color = done === undefined || i > done ? "gray" : i < done ? "teal" : "red";
+		const label = `${i + 1}. ${computerUseStepText(asObject(step) ?? {})}`;
+		return badgeRow([{ label, color, verbatim: true, clip: true }]);
 	});
 }
 
