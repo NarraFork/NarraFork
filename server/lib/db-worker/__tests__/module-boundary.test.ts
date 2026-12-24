@@ -41,6 +41,8 @@ const FORBIDDEN_SYMBOLS = [
 const APPROVED_WORKER_MODULES = new Set([
 	"server/lib/sql-trace.ts",
 	"server/lib/tool-output-sql.ts",
+	// Import-free retention predicates shared with the history write path.
+	"server/lib/canvas-question-sql.ts",
 	"server/services/benchmark-read.ts",
 	"server/services/agent-runtime/publication-reader.ts",
 	"server/lib/runtime-target.ts",

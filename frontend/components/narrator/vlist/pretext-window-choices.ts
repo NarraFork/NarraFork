@@ -18,6 +18,7 @@ import {
 	restoredReasoningSteps,
 } from "./segment-adapter";
 import { chipKeyOf, TEAM_TOOL_NAME } from "./team-conversation-transform";
+import { settledQuestionRows } from "./vlist-question-receipts";
 import { isSpecTasksToolCall } from "./vlist-spec-tasks-pin";
 
 /** A batch is a group of blocks FIRST displayed together, not a transport page.
@@ -46,6 +47,8 @@ interface WindowChoices {
 	recent: Set<string>;
 	finished: Set<string>;
 	frames: Map<string, PublishedCardFrame>;
+	/** First published outcome, not the latest inbox state. Missing means open. */
+	settledRows: Map<string, string>;
 }
 
 // A coordinator's material cache is invalidated on every non-streaming build.
@@ -96,6 +99,8 @@ function captureWindow(
 	// recency classification, allocate block maps or serialize bodies per token.
 	if (defaults && sameWindow(messages, defaults)) return defaults;
 	const recent = options.recentMessageIds ?? options.resolveRecentMessageIds?.(messages);
+	// Only inspect persisted receipts when the window changes, never per token.
+	const settled = settledQuestionRows(messages, narratorId);
 	const next: WindowChoices = {
 		narratorId,
 		lod,
@@ -105,6 +110,7 @@ function captureWindow(
 		recent: new Set([STREAMING_MESSAGE_ID]),
 		finished: new Set(),
 		frames: defaults?.frames ?? new Map(),
+		settledRows: new Map(),
 	};
 	let lastRoundHead = -1;
 	// A warm snapshot may have a missing block *within* an envelope too.
@@ -116,6 +122,15 @@ function captureWindow(
 		if (defaults?.blocks.has(msg.id) ? defaults.recent.has(msg.id) : !recent || recent.has(msg.id))
 			next.recent.add(msg.id);
 		const old = previous?.blocks.get(msg.id);
+		// An answer appended after the question was displayed must not shrink it.
+		// A fresh row can use an answer already present in the same history batch.
+		for (const call of msg.toolCalls ?? []) {
+			if (call.toolName !== "AskUserQuestion" || !call.id) continue;
+			const status = defaults?.blocks.has(msg.id)
+				? defaults.settledRows.get(call.id)
+				: settled.get(call.id);
+			if (status) next.settledRows.set(call.id, status);
+		}
 		const choices: BlockChoice[] = [];
 		next.blocks.set(msg.id, choices);
 		let moved: Map<string, BlockChoice[]> | undefined;
@@ -189,6 +204,7 @@ export function prepareWindowChoices(
 		!!options.isolateRestoredRows && (!previous || previous.narratorId !== next.narratorId);
 	return {
 		frames: next.frames.size ? next.frames : undefined,
+		settledRows: next.settledRows,
 		recent: next.recent,
 		finished: next.finished,
 		restoring,

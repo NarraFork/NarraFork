@@ -895,9 +895,15 @@ describe("subagent file changes survive live updates", () => {
 			let messages = seed();
 			const height = (summary: SubagentActivitySummary) =>
 				measureSubagentCard(
-					{ agentType: "general", description: "child", fileChanges: summary.fileChanges },
+					{
+						agentType: "general",
+						description: "child",
+						fileChangesExpanded: true,
+						fileChanges: summary.fileChanges,
+					},
 					600,
 					5,
+					{ opened: true },
 				).fileChangesHeight;
 			const initialHeight = height(read(messages));
 			expect(initialHeight).toBeGreaterThan(0);

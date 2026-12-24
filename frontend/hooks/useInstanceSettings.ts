@@ -4,6 +4,12 @@ import { DEFAULT_COMPACT_RETRY_LIMIT, normalizeCompactRetryLimit } from "@shared
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
 import { type CustomDangerRule, normalizeCustomDangerRule } from "@shared/custom-danger-rules";
 import {
+	FOLLOW_SUMMARY_MODEL,
+	formatModelSelection,
+	parseModelSelection,
+	UNAVAILABLE_MODEL_PREFIX,
+} from "@shared/model-selection";
+import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
 	type RecordingSettings,
@@ -25,7 +31,6 @@ import type {
 	DirectoryWhitelistRuleInput,
 } from "../lib/api/types";
 import { normalizeRuleTargetSelector } from "../lib/api/types";
-import { FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL } from "../lib/constants";
 import { DEFAULT_GITHUB_REPOSITORY, type UpdateSource } from "../lib/update-source";
 import { normalizeUrlProtocol } from "../lib/url";
 import { PROJECT_DIR_STATUS_QUERY_KEY } from "./useProjectDirStatus";
@@ -171,29 +176,71 @@ export function readRequestRecordingSettings(
 	};
 }
 
-/** Meta references a model field may hold instead of a model ID. */
-const META_MODEL_REFERENCES = new Set([FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL]);
-
-/**
- * Normalize one stored model reference into settings-form state.
- *
- * `fallback` follows `??` semantics: only an absent value uses it, an explicit
- * empty string stays empty (the server reads both differently).
- *
- * The legacy prefix strip heals settings written by builds that pushed every
- * stored value through `ensurePrefix`, turning a `__default__` summary model
- * into `openai:__default__`. The Select only offers the bare sentinel, so a
- * prefixed one renders the role as empty — and the next save would persist the
- * broken value all over again.
- */
+/** Keep empty and unavailable selections distinct from an absent field. Only bare legacy
+ * model names need a provider prefix; the shared decoder also heals prefixed sentinels. */
 export function normalizeSettingsModelRef(value: string | null | undefined, fallback = ""): string {
 	const stored = (value ?? fallback).trim();
-	const separator = stored.indexOf(":");
-	// "provider:__default__" is the same instruction as "__default__"; the model
-	// list has no such entry, only the sentinel.
-	const model = separator > 0 ? stored.slice(separator + 1) : "";
-	if (META_MODEL_REFERENCES.has(model)) return model;
-	return ensurePrefix(stored);
+	const selection = parseModelSelection(stored);
+	if (!selection) return stored;
+	return selection.kind === "legacy" ? ensurePrefix(stored) : formatModelSelection(selection);
+}
+
+/** Only submit edits. Nested fields replace the whole map, so preserve a migrated
+ * restriction in its original slot, never drop it or accept it as a new selection. */
+function modelSettingsPatch(state: InstanceSettingsState, saved: InstanceSettingsState) {
+	const patch: Record<string, unknown> = {};
+	for (const key of [
+		"defaultModel",
+		"summaryModel",
+		"translationModel",
+		"promptOptimizeModel",
+	] as const) {
+		if (state[key] === saved[key]) continue;
+		if (state[key] && !parseModelSelection(state[key])) return null;
+		patch[key] = state[key];
+	}
+	const subagentModels = (s: InstanceSettingsState) => ({
+		explore: s.subagentExploreModel,
+		plan: s.subagentPlanModel,
+		search: s.subagentSearchModel,
+		review: s.subagentReviewModel,
+	});
+	const roles = subagentModels(state);
+	const previous = subagentModels(saved);
+	if (JSON.stringify(roles) !== JSON.stringify(previous)) {
+		for (const key of Object.keys(roles) as (keyof typeof roles)[]) {
+			const value = roles[key];
+			if (!value || parseModelSelection(value)) continue;
+			if (!value.startsWith(UNAVAILABLE_MODEL_PREFIX) || value !== previous[key]) return null;
+		}
+		patch.subagentModels = roles;
+	}
+	const pools = state.subagentAllowedModels;
+	if (JSON.stringify(pools) !== JSON.stringify(saved.subagentAllowedModels)) {
+		for (const key of Object.keys(pools) as (keyof typeof pools)[]) {
+			for (const value of pools[key] ?? []) {
+				if (parseModelSelection(value)) continue;
+				if (
+					!value.startsWith(UNAVAILABLE_MODEL_PREFIX) ||
+					!saved.subagentAllowedModels[key]?.includes(value)
+				)
+					return null;
+			}
+		}
+		patch.subagentAllowedModels = pools;
+	}
+	const efforts = state.subagentModelReasoningEfforts;
+	if (JSON.stringify(efforts) !== JSON.stringify(saved.subagentModelReasoningEfforts)) {
+		for (const levels of Object.values(efforts)) {
+			if (Object.keys(levels).some((value) => !parseModelSelection(value))) return null;
+		}
+		patch.subagentModelReasoningEfforts = efforts;
+	}
+	if (JSON.stringify(state.hiddenModels) !== JSON.stringify(saved.hiddenModels)) {
+		if (state.hiddenModels.some((value) => !parseModelSelection(value))) return null;
+		patch.hiddenModels = state.hiddenModels;
+	}
+	return patch;
 }
 
 /** The subset of `agent` settings the form holds as model references. */
@@ -541,6 +588,11 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 	};
 
 	const submit = (dangerReflectionRules?: CustomDangerRule[]) => {
+		const changedModelFields = modelSettingsPatch(state, serverSnapshot.current);
+		if (!changedModelFields) {
+			notifications.show({ message: t("modelSettingsUnavailable"), color: "red" });
+			return;
+		}
 		const normalizedUpdateServerUrl = normalizeUrlProtocol(state.updateServerUrl) ?? "";
 		const normalizedState = {
 			...state,
@@ -573,28 +625,10 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					iconColor: state.brandIconColor === DEFAULT_BRAND_ICON_COLOR ? "" : state.brandIconColor,
 				},
 				agent: {
-					defaultModel: state.defaultModel,
-					...(JSON.stringify(state.hiddenModels) !==
-					JSON.stringify(serverSnapshot.current.hiddenModels)
-						? { hiddenModels: state.hiddenModels }
-						: {}),
+					...changedModelFields,
 					defaultPermissionMode: state.permissionMode,
-					summaryModel: state.summaryModel,
-					translationModel: state.translationModel,
-					promptOptimizeModel: state.promptOptimizeModel,
 					promptOptimizeContextMaxMessages: state.promptOptimizeContextMaxMessages,
 					maxTurns: state.maxTurns,
-					subagentModels: {
-						explore: state.subagentExploreModel,
-						plan: state.subagentPlanModel,
-						search: state.subagentSearchModel,
-						review: state.subagentReviewModel,
-					},
-					subagentAllowedModels: state.subagentAllowedModels,
-					...(JSON.stringify(state.subagentModelReasoningEfforts) !==
-					JSON.stringify(serverSnapshot.current.subagentModelReasoningEfforts)
-						? { subagentModelReasoningEfforts: state.subagentModelReasoningEfforts }
-						: {}),
 					legacyEncoding: state.legacyEncoding,
 					freshShellEnv: state.freshShellEnv,
 					translateReasoning: state.translateReasoning,

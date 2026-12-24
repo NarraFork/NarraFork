@@ -54,7 +54,7 @@ describe("backend build profiles", () => {
 			"",
 		]) {
 			expect(profile(version).name).toBe("release");
-			expect(profile(version).compileArgs).toEqual(["--minify"]);
+			expect(profile(version).compileArgs).toEqual(["--minify", "--keep-names"]);
 		}
 	});
 
@@ -64,7 +64,10 @@ describe("backend build profiles", () => {
 				expect(profile("1.2.3-alpha.1", { [key]: value }).name).toBe("diagnostic");
 			}
 			for (const value of ["1", "true", " TRUE ", "yes", "enabled"]) {
-				expect(profile("1.2.3-alpha.1", { [key]: value }).compileArgs).toEqual(["--minify"]);
+				expect(profile("1.2.3-alpha.1", { [key]: value }).compileArgs).toEqual([
+					"--minify",
+					"--keep-names",
+				]);
 			}
 		}
 		expect(profile("1.2.3-alpha.1", { CI: "false", GITHUB_ACTIONS: "1" }).name).toBe("release");

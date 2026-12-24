@@ -11,6 +11,10 @@ import {
 } from "@server/db/schema";
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import type { ToolCallBinding } from "@server/lib/agent/types";
+import {
+	normalizeDangerReflectionLevel,
+	resolveDangerReflectionLevel,
+} from "@server/lib/boolean-override";
 import { AppError, ValidationError } from "@server/lib/errors";
 import { generateId } from "@server/lib/id";
 import { isPlanModeTrait } from "@server/lib/narrator-utils";
@@ -136,6 +140,7 @@ function hash(value: unknown): string {
 const contextColumns = {
 	id: narrators.id,
 	permissionMode: narrators.permissionMode,
+	dangerReflectionOverride: narrators.dangerReflectionOverride,
 	relaxedPlan: narrators.relaxedPlan,
 	cwd: narrators.cwd,
 	workspaceRevision: narrators.workspaceRevision,
@@ -177,6 +182,36 @@ async function loadIdentity(narratorId: string) {
 function loadIdentityInTransaction(narratorId: string, tx: Pick<typeof db, "select">) {
 	return validateIdentity(identityQuery(narratorId, tx).get());
 }
+type RuleRequestNarrator = ReturnType<typeof validateIdentity>;
+/**
+ * Whether the dedicated strict reflection, not a person, decides this narrator's requests:
+ * only in "allow all", when danger reflection is on for the narrator or an administrator
+ * extended it to sessions where it is off.
+ */
+function strictReflectionDecides(narrator: RuleRequestNarrator): boolean {
+	if (narrator.permissionMode !== "bypassPermissions") return false;
+	const { agent } = settings;
+	if (agent.permissionRuleAutoApprove) return true;
+	const globalLevel = normalizeDangerReflectionLevel(
+		agent.dangerReflectionLevel,
+		agent.dangerReflectionEnabled,
+	);
+	return resolveDangerReflectionLevel(narrator.dangerReflectionOverride, globalLevel) !== "off";
+}
+function contextRevision(
+	{ dangerReflectionOverride, ...narrator }: RuleRequestNarrator,
+	context: ExecutionTargetContext,
+	policy: Parameters<typeof executionPolicyRevision>[0],
+): string {
+	return hash({
+		narrator,
+		// Who decides is part of the context; moving between two enabled levels is not.
+		strictReflectionDecides: strictReflectionDecides({ ...narrator, dangerReflectionOverride }),
+		target: executionTargetContextKey(context),
+		policy: executionPolicyRevision(policy),
+		settingsRevision: getSettingsRevision(),
+	});
+}
 /** The same bounded comparison at approval, invalidation, and final commit. The target
  * is the execution identity frozen for the proposal, not a new device selection. */
 export function permissionRuleContextRevisionNow(
@@ -184,12 +219,11 @@ export function permissionRuleContextRevisionNow(
 	context: ExecutionTargetContext,
 	store: Pick<typeof db, "select"> = db,
 ): string {
-	return hash({
-		narrator: loadIdentityInTransaction(narratorId, store),
-		target: executionTargetContextKey(context),
-		policy: executionPolicyRevision(executionPolicyRepository.loadNow(narratorId, store)),
-		settingsRevision: getSettingsRevision(),
-	});
+	return contextRevision(
+		loadIdentityInTransaction(narratorId, store),
+		context,
+		executionPolicyRepository.loadNow(narratorId, store),
+	);
 }
 async function liveRevision(
 	identity: PermissionRuleRequestIdentity,
@@ -205,12 +239,7 @@ async function liveRevision(
 	return {
 		narrator,
 		inheritedNarratorIds: policy.inheritedNarratorIds ?? [identity.narratorId],
-		revision: hash({
-			narrator,
-			target: executionTargetContextKey(current),
-			policy: executionPolicyRevision(policy),
-			settingsRevision: getSettingsRevision(),
-		}),
+		revision: contextRevision(narrator, current, policy),
 	};
 }
 function bindingQuery(identity: PermissionRuleRequestIdentity, store: Pick<typeof db, "select">) {
@@ -298,9 +327,7 @@ export async function preparePermissionRuleRequest(
 	const state = await liveRevision(identity, context);
 	const proposalHash = hash({ narratorId: identity.narratorId, input, rule });
 	const requestId = `${identity.binding.toolCallId}:${identity.binding.attempt}`;
-	const automatic =
-		state.narrator.permissionMode === "bypassPermissions" &&
-		settings.agent.permissionRuleAutoApprove === true;
+	const automatic = strictReflectionDecides(state.narrator);
 	const now = new Date().toISOString();
 	db.insert(permissionRuleRequests)
 		.values({
@@ -729,9 +756,7 @@ export async function validatePermissionRuleRequestApproval(
 	if (
 		row.contextRevision !== live.revision ||
 		row.deviceId !== context.target.deviceId ||
-		(row.approvalSource === "reflection" &&
-			(live.narrator.permissionMode !== "bypassPermissions" ||
-				!settings.agent.permissionRuleAutoApprove))
+		(row.approvalSource === "reflection" && !strictReflectionDecides(live.narrator))
 	)
 		throw new PermissionRuleRequestError(
 			"Authorization, mode, directory, device or policy changed while waiting",

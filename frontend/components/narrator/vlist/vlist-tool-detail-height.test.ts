@@ -1,6 +1,9 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { applyPlanTreeAction, DEFAULT_PLAN_TREE_VIEW } from "@shared/outline-plan-tree";
+import type { VListItem } from "@shared/pretext-layout/layout-pipeline";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { withCommittedToolFrames } from "./committed-tool-frame";
 import type { MeasuredCommunicationBubble } from "./measure/measure-communication-bubble";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { type MeasuredToolCall, resolveDetailCap } from "./measure/measure-tool-call";
@@ -41,6 +44,7 @@ function measure(
 	category: string,
 	ctx: Partial<AdapterContext> = {},
 	nested = false,
+	previous?: VListItem,
 ) {
 	const options: AdapterContext = {
 		lod: nested ? 2 : 5,
@@ -49,12 +53,18 @@ function measure(
 		isRowExpanded: () => true,
 		isExpanded: () => true,
 		isPromptOpen: () => true,
+		isTextExpanded: (_key, part) => part === "output.main",
 		...ctx,
 	};
 	const spec = nested
 		? adaptActivityUnit([item], `trace-${item.tc.toolUseId}`, options)
 		: adaptSegment({ kind: "tool-run", items: [item], sourceMessages: [] }, options)[0];
-	const measured = measureElementCached(
+	const measureRow = previous
+		? withCommittedToolFrames(measureElementCached, (key) =>
+				previous.spec.key === key ? previous : undefined,
+			)
+		: measureElementCached;
+	const measured = measureRow(
 		spec.kind,
 		spec.data,
 		600,
@@ -65,11 +75,146 @@ function measure(
 	);
 	const card = nested ? (measured as MeasuredCollapsibleTrace).rows[0]?.cardMeasured : measured;
 	if (!card) throw new Error(`missing ${item.tc.toolName} card`);
-	return { card, height: measured.height };
+	return { card, height: measured.height, row: { spec, measured, contentWidth: 600 } };
 }
 
+it("does not resize a terminal question as the REST arguments replace WS counters", () => {
+	const ask = (input: unknown) => call("AskUserQuestion", input);
+	const preview = measure(ask({ _streamingChars: 54 }), "ask");
+	const full = ask({
+		async: true,
+		context: "Background",
+		questions: [{ header: "A", description: "Long prompt. ".repeat(300), options: [] }],
+	});
+	const fresh = measure(full, "ask");
+	expect(fresh.height).toBeGreaterThan(420);
+	const shared = measure(full, "ask", { questionReplayOnly: true });
+	expect((shared.card as MeasuredToolCall).questionFrameHeight).toBeUndefined();
+	expect((shared.card as MeasuredToolCall).detail?.height).toBeGreaterThan(420);
+	const hydrated = measure(full, "ask", {}, false, preview.row);
+	expect(hydrated.height).toBe(preview.height);
+	expect(
+		(hydrated.card as MeasuredToolCall).questionLayout?.questions[0].description?.text,
+	).toContain("Long prompt.");
+	expect(measure(full, "ask", {}, false, hydrated.row).height).toBe(preview.height);
+	const compact = measure(
+		full,
+		"ask",
+		{ resolveQuestionStatus: () => "answered" },
+		false,
+		hydrated.row,
+	);
+	expect(compact.height).toBeLessThan(preview.height);
+	const retry = measure(
+		{ ...full, tc: { ...full.tc, id: "other" } },
+		"ask",
+		{},
+		false,
+		preview.row,
+	);
+	expect(retry.height).toBe(fresh.height);
+});
+
+it("does not reserve an async editor for known historical or withdrawal-only questions", () => {
+	for (const input of [
+		{ questions: [{ header: "Only title", options: [] }] },
+		{ async: true, questions: [{ header: "City?", options: [] }], answers: { "City?": "Paris" } },
+		{ withdraw: ["q"] },
+	]) {
+		const { card } = measure(call("AskUserQuestion", input), "ask");
+		const question = card as MeasuredToolCall;
+		expect(question.questionFrameHeight).toBeUndefined();
+		expect(question.height).toBe(question.collapsedHeight + (question.detail?.height ?? 0));
+	}
+});
 for (const nested of [false, true]) {
 	describe(nested ? "drilled-in tool detail" : "standalone tool detail", () => {
+		function failedPlan(
+			input: unknown,
+			opts: {
+				previous?: VListItem;
+				full?: unknown;
+				denial?: string;
+				view?: typeof DEFAULT_PLAN_TREE_VIEW;
+			} = {},
+		) {
+			const item = call("ExitPlanMode", input);
+			const failed = {
+				...item,
+				tc: { ...item.tc, status: "fail", permissionDenyMessage: opts.denial },
+			};
+			const result = measure(
+				failed,
+				"plan",
+				{ resolveFullToolInput: () => opts.full, planTreeView: () => opts.view },
+				nested,
+				opts.previous,
+			);
+			return { ...result, detail: (result.card as MeasuredToolCall).detail };
+		}
+
+		it("refits a requested plan once, not when reconnect adds the denial to a cached plan", () => {
+			const prefix = { plan: cut("# Short") };
+			const full = { plan: "# Short plan\n\nCheck the import." };
+			const initial = failedPlan(prefix);
+			expect(initial.detail?.sections[0].bodyHeight).toBe(400);
+			const loaded = failedPlan(prefix, { previous: initial.row, full });
+			expect(loaded.height).toBeLessThan(initial.height);
+			const denial = "Check permissions before continuing.";
+			for (const reload of [
+				failedPlan(prefix, { previous: loaded.row, full, denial }),
+				failedPlan(full, { previous: loaded.row, denial }),
+			]) {
+				expect(reload.height).toBe(loaded.height);
+				expect(reload.detail?.scrollable).toBe(true);
+				expect(reload.detail?.sections[0].measuredBody.model).toMatchObject({
+					kind: "error",
+					text: denial,
+				});
+				expect(reload.detail?.sections[1].measuredBody.sourceText).toBe(full.plan);
+			}
+		});
+
+		it("keeps a prefix viewport for a passive full frame or a clipped sibling's substitution", () => {
+			const prefix = { plan: cut("# Plan") };
+			const full = { plan: "# Plan\n\nA short step." };
+			const initial = failedPlan(prefix);
+			expect(failedPlan(full, { previous: initial.row }).height).toBe(initial.height);
+			const sibling = failedPlan({ ...full, note: cut("note") }, { previous: initial.row, full });
+			expect(sibling.height).toBe(initial.height);
+			const stillCut = failedPlan(prefix, { previous: initial.row, denial: "Review again" });
+			expect(stillCut.height).toBe(initial.height);
+			expect(failedPlan(prefix, { previous: stillCut.row, full }).height).toBeLessThan(
+				initial.height,
+			);
+		});
+
+		it("replaces an omitted plan with its tree and honors later reader folds", () => {
+			const input = { _omitted: cut("") };
+			const full = {
+				mode: "outline",
+				plan: "- [ ] Test\n  - [ ] Step\n    - [ ] Task\n" + "      - Details\n".repeat(40),
+			};
+			const initial = failedPlan(input);
+			expect(initial.detail?.disclosureTop).toBeDefined();
+			const tree = failedPlan(input, { previous: initial.row, full });
+			expect(tree.height).toBe(failedPlan(full).height);
+			expect(tree.height).not.toBe(initial.height);
+			expect(tree.detail?.sections[0].measuredBody.kind).toBe("plan-tree");
+			const view = applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" });
+			const open = failedPlan(input, { previous: tree.row, full, view });
+			expect(open.height).toBeGreaterThan(tree.height);
+			expect(open.detail?.sections[0].measuredBody.appliedCap).toBe(720);
+			const reload = failedPlan(input, {
+				previous: open.row,
+				full,
+				view: applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" }),
+				denial: "Another detail",
+			});
+			expect(reload.height).toBe(open.height);
+			expect(failedPlan(input, { previous: reload.row, full }).height).toBe(tree.height);
+		});
+
 		it("offers an explicit disclosure for a specialized card with no viewer yet", () => {
 			const item = call("GenUI", nested ? { _omitted: cut("") } : cut(""));
 			const before = measure(item, "generic", {}, nested);
@@ -185,7 +330,18 @@ for (const nested of [false, true]) {
 				{ resolveFullToolInput: () => ({ task: "Review" }) },
 				nested,
 			);
-			expect((taskOnly.card as MeasuredSubagent).promptMeasured).toBeNull();
+			expect((taskOnly.card as MeasuredSubagent).promptMeasured?.model).toMatchObject({
+				source: "input.task",
+				text: "Review",
+			});
+			const noInstructions = measure(
+				item,
+				"agent",
+				{ resolveFullToolInput: () => ({ update: "reviewer" }) },
+				nested,
+			);
+			expect((noInstructions.card as MeasuredSubagent).promptMeasured).toBeNull();
+			expect(noInstructions.height).toBe(before.height);
 			expect(taskOnly.height).toBe(before.height);
 		});
 
@@ -251,7 +407,7 @@ for (const nested of [false, true]) {
 			expect(card.nestedRowCount).toBe(1);
 			expect(card.fileChangeRowCount).toBe(1);
 			expect(card.resultMeasured?.sourceText).toContain("Long conclusion");
-			expect(card.contentHeight).toBeGreaterThan(card.viewportHeight);
+			expect(card.contentHeight).toBe(card.viewportHeight);
 			expect(after.height).toBe(before.height);
 		});
 
@@ -314,7 +470,7 @@ for (const nested of [false, true]) {
 	});
 }
 
-it("uses the same plan box across windows and keeps the next committed row stationary", () => {
+it("an explicitly loaded short plan fits its contents and moves the following row by exactly the reclaimed height", () => {
 	const plan = "# Short plan\n\nKeep this exact ending.";
 	const options = {
 		layoutRevision: "v1",
@@ -359,18 +515,83 @@ it("uses the same plan box across windows and keeps the next committed row stati
 		const index = before.items.findIndex((item) => item.spec.kind === "tool-call");
 		expect(index).toBeGreaterThanOrEqual(0);
 		expect(after.items.length).toBeGreaterThan(index + 1);
-		expect(after.index.itemStarts).toEqual(before.index.itemStarts);
-		expect(after.index.itemEnds).toEqual(before.index.itemEnds);
+		const initial = before.items[index].measured as MeasuredToolCall;
+		expect(initial.detail?.sections.at(-1)?.bodyHeight).toBe(resolveDetailCap("plan"));
+		expect(after.index.itemStarts[index]).toBe(before.index.itemStarts[index]);
 		const card = after.items[index].measured as MeasuredToolCall;
 		heights.add(card.height);
 		const body = card.detail?.sections.at(-1)?.measuredBody;
-		expect(body?.height).toBe(resolveDetailCap("plan", viewportHeight));
+		expect(body?.height).toBeLessThan(resolveDetailCap("plan"));
+		expect(card.height).toBeLessThan(initial.height);
+		expect(before.index.itemStarts[index + 1] - after.index.itemStarts[index + 1]).toBe(
+			initial.height - card.height,
+		);
+		expect(after.index.itemStarts[index + 1] - after.index.itemEnds[index]).toBe(
+			before.index.itemStarts[index + 1] - before.index.itemEnds[index],
+		);
 		expect(body?.sourceText).toBe(plan);
 		expect(body?.textTruncated).toBeUndefined();
 	}
 	expect(heights.size).toBe(1);
 });
 
+it("folds a committed outline with a clipped sibling without carrying its old viewport", () => {
+	const plan =
+		"- [ ] Root\n  - [ ] Phase\n    - [ ] Step\n      - Detail one\n      - Detail two\n      - Detail three";
+	const input = { mode: "outline", plan, note: cut("note") };
+	const item = call("ExitPlanMode", input);
+	const expanded = applyPlanTreeAction(DEFAULT_PLAN_TREE_VIEW, { kind: "all" });
+	function frame(open: boolean, prior?: VListItem) {
+		const [spec] = adaptSegment(
+			{ kind: "tool-run", items: [item], sourceMessages: [] },
+			{
+				lod: 5,
+				viewportHeight,
+				resolveToolCategory: () => "plan",
+				isExpanded: () => true,
+				planTreeView: () => (open ? expanded : DEFAULT_PLAN_TREE_VIEW),
+			},
+		);
+		const measure = withCommittedToolFrames(measureElementCached, () => prior);
+		const measured = measure(
+			spec.kind,
+			spec.data,
+			600,
+			5,
+			spec.opts,
+			spec.key,
+			"same-window",
+		) as MeasuredToolCall;
+		expect(measured.detail?.sections[0]?.measuredBody.model.kind).toBe("plan-tree");
+		expect(measured.detail?.retained).toBeUndefined();
+		expect(measured.detail?.scrollable).toBeUndefined();
+		expect(spec.data).toMatchObject({
+			truncatedLeafCount: 1,
+			toolDetailRef: { messageId: "m", toolCallId: "row-ExitPlanMode" },
+		});
+		return { spec, measured, contentWidth: 600 };
+	}
+	const initial = frame(false);
+	const opened = frame(true, initial);
+	expect(opened.measured.height).toBeGreaterThan(initial.measured.height);
+	expect(frame(false, opened).measured.height).toBe(initial.measured.height);
+});
+
+it("a clipped sibling or tool receipt never reserves another viewport for a complete plan", () => {
+	const plan = "# Plan\n\nShort.";
+	const full = measure(call("ExitPlanMode", { plan }), "plan");
+	for (const item of [
+		call("ExitPlanMode", { plan, note: cut("note") }),
+		call("ExitPlanMode", { plan }, { _metadata: { debug: cut("debug") } }),
+	]) {
+		const { card, height } = measure(item, "plan");
+		expect(height).toBe(full.height);
+		expect((card as MeasuredToolCall).detail?.disclosureTop).toBeUndefined();
+		expect(
+			(card as MeasuredToolCall).detail?.sections[0]?.measuredBody.textTruncated,
+		).toBeUndefined();
+	}
+});
 it("keeps a missing message field addressable without presenting an empty preview as complete", () => {
 	const item = call("Send", { id: "peer", _omitted: cut("") });
 	const before = measure(item, "send");

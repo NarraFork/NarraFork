@@ -810,9 +810,9 @@ async function start(
 }
 
 describe("delegated permission rule revocation", () => {
-	const autoApprove = settings.agent.permissionRuleAutoApprove;
+	const { permissionRuleAutoApprove, dangerReflectionLevel } = settings.agent;
 	afterEach(() => {
-		settings.agent.permissionRuleAutoApprove = autoApprove;
+		Object.assign(settings.agent, { permissionRuleAutoApprove, dangerReflectionLevel });
 	});
 	async function customDelegate(parentId: string, depth: 1 | 2) {
 		const identity = await seed(depth === 2 ? "bypassPermissions" : "default");
@@ -835,6 +835,7 @@ describe("delegated permission rule revocation", () => {
 	}
 	async function setup(automatic: boolean) {
 		settings.agent.permissionRuleAutoApprove = automatic;
+		settings.agent.dangerReflectionLevel = "off";
 		const root = await seed();
 		const source = await customDelegate(root.narratorId, 1);
 		const child = await customDelegate(source.narratorId, 2);
@@ -2192,9 +2193,59 @@ describe("attempt-bound permission requests", () => {
 				).ruleId,
 			).toBe(saved.ruleId);
 		});
-	test("bypass with opt-in disabled still requires a human and refuses proxy/auto", async () => {
+	for (const [level, override, automatic] of [
+		["standard", "inherit", true],
+		["light", "inherit", true],
+		["off", "on", true],
+		["off", "strict", true],
+		["off", "inherit", false],
+		["standard", "off", false],
+	] as const)
+		test(`bypass with opt-in disabled, global ${level} and session ${override} reflection ${automatic ? "goes to strict reflection" : "asks a human"}`, async () => {
+			settings.agent.permissionRuleAutoApprove = false;
+			settings.agent.dangerReflectionLevel = level;
+			const identity = await seed("bypassPermissions");
+			await db
+				.update(schema.narrators)
+				.set({ dangerReflectionOverride: override })
+				.where(eq(schema.narrators.id, identity.narratorId));
+			const prepared = await service.preparePermissionRuleRequest(
+				identity,
+				proposal,
+				identity.context,
+			);
+			expect(prepared.automatic).toBe(automatic);
+		});
+	test("danger reflection on applies an approved rule without waiting for a human", async () => {
+		settings.agent.permissionRuleAutoApprove = false;
+		settings.agent.dangerReflectionLevel = "standard";
+		const identity = await seed("bypassPermissions");
+		const waiting = mock(() => {});
+		const pause = await start(identity, proposal, { onAwaitingUserDecision: waiting });
+		if (pause.behavior !== "dangerReflection") throw new Error("not reflection");
+		expect(pause.reflectionLevel).toBe("strict");
+		expect(pendingPermissions.size).toBe(0);
+		await permission.confirmDangerReflection(pause.requestId, "Needed for this task");
+		expect(
+			await permission.completePermissionRuleRequestReflection(pause.requestId, {
+				completedNormally: true,
+				validToolDecision: true,
+			}),
+		).toBe(true);
+		expect((await pause.decision).behavior).toBe("allow");
+		const applied = await service.consumePermissionRuleRequest(
+			identity,
+			pause.input,
+			identity.context,
+		);
+		expect(applied).toMatchObject({ status: "applied", approvalSource: "reflection" });
+		expect(waiting).not.toHaveBeenCalled();
+		expect(count()).toBe(1);
+	});
+	test("bypass with opt-in and danger reflection disabled still requires a human and refuses proxy/auto", async () => {
 		const identity = await seed("bypassPermissions");
 		settings.agent.permissionRuleAutoApprove = false;
+		settings.agent.dangerReflectionLevel = "off";
 		const running = start(identity, proposal);
 		await waitForManual(identity.binding.toolCallId);
 		expect(
@@ -2211,8 +2262,9 @@ describe("attempt-bound permission requests", () => {
 		expect((await running).behavior).toBe("deny");
 		expect(count()).toBe(0);
 	});
-	test("non-bypass with opt-in enabled remains manual", async () => {
+	test("non-bypass with opt-in and danger reflection enabled remains manual", async () => {
 		settings.agent.permissionRuleAutoApprove = true;
+		settings.agent.dangerReflectionLevel = "strict";
 		const identity = await seed();
 		const running = start(identity, proposal);
 		await waitForManual(identity.binding.toolCallId);
@@ -2408,10 +2460,14 @@ describe("attempt-bound permission requests", () => {
 		"workspaceRevision",
 		"defaultDeviceId",
 		"setting",
+		"reflectionLevel",
+		"reflectionOverride",
 	] as const)
 		test(`waiting ${change} drift fails closed`, async () => {
 			const identity = await seed("bypassPermissions");
-			settings.agent.permissionRuleAutoApprove = true;
+			const byReflection = change === "reflectionLevel" || change === "reflectionOverride";
+			settings.agent.permissionRuleAutoApprove = !byReflection;
+			settings.agent.dangerReflectionLevel = byReflection ? "standard" : "off";
 			const prepared = await service.preparePermissionRuleRequest(
 				identity,
 				proposal,
@@ -2429,6 +2485,7 @@ describe("attempt-bound permission requests", () => {
 				validToolDecision: true,
 			});
 			if (change === "setting") settings.agent.permissionRuleAutoApprove = false;
+			else if (change === "reflectionLevel") settings.agent.dangerReflectionLevel = "off";
 			else
 				await db
 					.update(schema.narrators)
@@ -2439,7 +2496,9 @@ describe("attempt-bound permission requests", () => {
 								? { cwd: "/var" }
 								: change === "workspaceRevision"
 									? { workspaceRevision: 1 }
-									: { defaultDeviceId: "another" },
+									: change === "reflectionOverride"
+										? { dangerReflectionOverride: "off" }
+										: { defaultDeviceId: "another" },
 					)
 					.where(eq(schema.narrators.id, identity.narratorId));
 			expect(

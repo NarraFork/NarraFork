@@ -5,6 +5,7 @@ import type {
 import type { ResolvedBranding } from "@shared/branding";
 import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
 import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
+import type { MainThreadDiagnostics } from "@shared/main-thread-diagnostics";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
 import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment";
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
@@ -1678,6 +1679,21 @@ export const miscApi = {
 		}),
 	getDatabaseLockDiagnostics: (signal?: AbortSignal) =>
 		request<DatabaseLockDiagnostics>("/storage/database/lock-diagnostics", { signal }),
+	getMainThreadDiagnostics: (signal?: AbortSignal) =>
+		request<MainThreadDiagnostics>("/diagnostics/main-thread", { signal }),
+	resetMainThreadDiagnostics: () =>
+		request<{ ok: true }>("/diagnostics/main-thread", { method: "DELETE" }),
+	/** One stall's samples as a .cpuprofile, for Chrome DevTools or speedscope. */
+	downloadMainThreadStallProfile: async (id: string) => {
+		const res = await authorizedFetch(
+			`${apiBase()}/diagnostics/main-thread/stalls/${encodeURIComponent(id)}/profile`,
+		);
+		if (!res.ok) {
+			const error = await readFetchError(res, "Download failed");
+			throw new ApiError(error.message, res.status, error.data);
+		}
+		return { blob: await res.blob(), fileName: `main-thread-stall-${id}.cpuprofile` };
+	},
 	getStorageHistoryJobs: (signal?: AbortSignal) =>
 		request<{ jobs: StorageHistoryJobs }>("/storage/database/history/jobs", { signal }),
 	previewStorageHistory: (

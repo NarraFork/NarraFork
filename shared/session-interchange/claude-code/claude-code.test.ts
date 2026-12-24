@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { InterchangeSession } from "../model";
+import { claudeCodeToolToNarraFork, narraForkToolToClaudeCode } from "../tool-mapping";
 import { parseClaudeCodeFile, parseClaudeCodeSession } from "./parse";
 import {
 	claudeCodeSessionIdFromFileName,
@@ -448,6 +449,21 @@ describe("parseClaudeCodeSession subagents", () => {
 		const call = session.messages[1];
 		const use = call?.role === "assistant" ? call.blocks[0] : undefined;
 		expect(use).toMatchObject({ type: "tool_use", name: "Agent", subagentRef: "a0123" });
+	});
+
+	test("a session's name is `title` here and `description` in Claude Code", () => {
+		const input = { description: "Look", prompt: "find it" };
+		for (const name of ["Agent", "Task"]) {
+			const imported = claudeCodeToolToNarraFork({ name, input });
+			expect(imported).toMatchObject({
+				name: "Agent",
+				input: { title: "Look", prompt: "find it" },
+			});
+			expect(imported.input).not.toHaveProperty("description");
+			expect(narraForkToolToClaudeCode(imported)).toEqual({ name, input });
+		}
+		// A call stored before `title` was required keeps its description.
+		expect(narraForkToolToClaudeCode({ name: "Agent", input })).toEqual({ name: "Agent", input });
 	});
 
 	test("reports a sidechain with no parent call", () => {

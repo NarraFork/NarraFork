@@ -1,0 +1,8 @@
+.grant {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.date {
+	white-space: nowrap;
+}

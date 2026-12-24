@@ -17,11 +17,18 @@ export function createRuntimeProjectionInvalidator(qc: QueryClient, generation: 
 	const active = () => !disposed && getAuthSnapshot().generation === generation;
 	const settingsKey = runtimeSettingsQueryKey(generation);
 	const filters = (settings: boolean, models: boolean): QueryFilters[] => [
-		...(settings ? [{ queryKey: settingsKey, exact: true }] : []),
+		...(settings
+			? [{ queryKey: settingsKey, exact: true }, { queryKey: ["model-routing-grant", generation] }]
+			: []),
 		...(models
 			? [
 					{ queryKey: ["model-catalog", "runtime", generation] },
 					{ queryKey: ["model-catalog", "options", generation] },
+					{ queryKey: ["model-catalog", "source-preview", generation] },
+					// A routing edit can originate from another tab or the ModelRouting tool.
+					// Expire snapshots, not unsaved editor drafts; closed pickers stay disabled.
+					{ queryKey: ["settings", "auto-models"] },
+					{ queryKey: ["routing-overrides", generation] },
 				]
 			: []),
 	];

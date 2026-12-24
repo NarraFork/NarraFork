@@ -36,7 +36,7 @@ keywords:
   - agent.defaultNarratorWriteAudience
   - terminalAccessAllowed
 status: draft
-verified_at: 189a9d3b88e668efc0f78116ea9b650e586d13eb
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 访问控制
 
@@ -74,6 +74,8 @@ verified_at: 189a9d3b88e668efc0f78116ea9b650e586d13eb
 - `server/services/terminal-access.ts:terminalAccessAllowed`：终端访问判断。
 - `server/routes/narrators.ts`（`/:id/access`、`/visibility`、`/write-audience`、`/grants`、`/transfer-owner`）与 `routes/projects.ts`（`/:id/access`、`/visibility`、`/transfer-owner`）：共享设置的 HTTP 入口。
 - `server/routes/admin.ts`：删除用户时调 `purgeNarratorGrantsForUser` 清掉其叙述者授权。
+
+- 转让所有权的条件更新也要求会话未删除。[产物](../collaboration/sharing.md)管理权跟随根会话，物理清理前固化最后所有者，空值不回退到创建者。普通分享授权不能换取可操作会话或挂载可交互画布。
 
 ## 改它时
 - 加一种授权范围或能力：改 `acl/acl-scope.ts`/`acl-core.ts` 的枚举，审计类型进 `acl/acl-audit.ts:ACL_EVENT_TYPES`；`acl_grants`/`acl_events` 是表，改结构走 schema 与迁移；这两张表目前不在 `db/snapshot-protocol.ts:SNAPSHOT_TABLES` 里（导入导出不带授权）。

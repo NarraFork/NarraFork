@@ -574,6 +574,38 @@ test.each([
 	},
 );
 
+test("a command queued before its model was retired reports the reason and lets the next input run", async () => {
+	const narratorId = "mailbox-retired-override";
+	seedNarrator(narratorId);
+	try {
+		const active = await ensureNarrator(narratorId, "en");
+		await enqueueBufferedMessage(
+			narratorId,
+			"retired override",
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{ modelOverride: { model: "__agg__:old", mode: "temporary" } },
+		);
+		await resumeNextBufferedMessage(active, "en");
+		const row = db.select().from(narrators).where(eq(narrators.id, narratorId)).get();
+		expect(row).toMatchObject({ status: "idle", model: "openai:test-model" });
+		expect(row?.errorMessage).toContain("retired model selection");
+		expect(providerCalls).toEqual([]);
+		await acceptUserMessage(narratorId, "next message");
+		await waitForIdle(narratorId);
+		expect(providerCalls).toEqual(["next message"]);
+	} finally {
+		closeNarrator(narratorId);
+	}
+});
+
 test("interrupting bash runs only after the old execution finalizes and does not call the model", async () => {
 	const narratorId = "mailbox-interrupt-bash";
 	seedNarrator(narratorId);

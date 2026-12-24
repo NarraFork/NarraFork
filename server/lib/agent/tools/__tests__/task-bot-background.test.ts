@@ -23,7 +23,10 @@ test("bots and ordinary narrators launch the same independent task with no impli
 				},
 				requestPermission: async () => ({ behavior: "allow" }),
 			};
-			const result = await agentTool.execute({ task: "Check the release note" }, ctx);
+			const result = await agentTool.execute(
+				{ title: "Release note", task: "Check the release note" },
+				ctx,
+			);
 			expect(result.output).toBe("session link");
 			const launch = runner.mock.calls.at(-1)?.[0];
 			expect(launch).toMatchObject({

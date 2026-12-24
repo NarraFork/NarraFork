@@ -262,7 +262,11 @@ function streamingChunkInput(chunk: TopLevelStreamingChunk): Record<string, unkn
 		return copyStreamingEditInput(chunk._input, ranges);
 	}
 	return {
-		_streamingChars: chunk.inputCharsTotal,
+		// An eager execution or a reconnect can seal the Agent input before the
+		// formal arguments arrive. Keep the preview, but retire its writing marker.
+		...(chunk._started && (chunk.toolName === "Agent" || chunk.toolName === "Task")
+			? {}
+			: { _streamingChars: chunk.inputCharsTotal }),
 		...(chunk.extractedFilePath ? { _streamingFilePath: chunk.extractedFilePath } : {}),
 		...(chunk.contentCharsReceived != null
 			? { _streamingContentChars: chunk.contentCharsReceived }

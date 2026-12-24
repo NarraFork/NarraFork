@@ -32,7 +32,7 @@ keywords:
   - /api/auth/logout
   - manager-token
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # 会话令牌
 

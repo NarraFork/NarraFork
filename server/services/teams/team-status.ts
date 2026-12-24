@@ -148,7 +148,15 @@ export interface StatusPeople {
 	audience?: TeamStatusAudience;
 }
 
-const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "description"] as const;
+const SUMMARY_KEYS = [
+	"command",
+	"file_path",
+	"path",
+	"url",
+	"pattern",
+	"title",
+	"description",
+] as const;
 
 function approvalSummary(input: Record<string, unknown> | undefined): string {
 	for (const key of SUMMARY_KEYS) {

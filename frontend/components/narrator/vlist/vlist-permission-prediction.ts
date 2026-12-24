@@ -25,18 +25,20 @@
  * pretext as painted instead, so a card is predicted as well at phone width as at any other:
  * the feedback box's placeholder, since an empty autosize box is as tall as its placeholder,
  * which wraps in a narrow card at a large font size (outline P2 PR 8b review round 1; every
- * card since D49 review round 1, when the box's text began to follow that size); and an
- * outline plan's decision labels.
+ * card since D49 review round 1, when the box's text began to follow that size); and the
+ * plan approvals' decision labels and reasons. In a measured plan the placeholder's row count
+ * stays fixed, with longer drafts scrolling in the field and the editor in a modal.
  *
- * Pure: no DOM, no React.
+ * Pure: no DOM measurement or component state.
  */
 
-import { measureLineStats, measureNaturalWidth } from "@chenglou/pretext";
+import { measureLineStats } from "@chenglou/pretext";
+import { coerceAskQuestionShape } from "@shared/ask-user-question-shape";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { getPreparedTextWithSegments } from "@shared/pretext-layout/prepared-markdown-cache";
-import { FONT_WEIGHT, SANS_FAMILY, typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
-import { letterSpacingPxFor } from "@shared/pretext-layout/typography";
+import { typographyMetrics } from "@shared/pretext-layout/pretext-fonts";
 import type { PendingPermission } from "../narrator-panel-types";
+import { type PlanButtonLabel, planButtonWidth } from "../permission/plan-form-layout";
 import type { InlinePermissionData } from "./measure/measure-permission";
 
 /**
@@ -86,21 +88,21 @@ export function estimateLines(text: string, width: number): number {
 }
 const MAX_SCAN = 4_000;
 
-/** Mantine `Button size="sm"`: 18px side padding plus a 1px border, on each side. */
-const SM_BUTTON_CHROME = (18 + 1) * 2;
 /** PermButtonBar's `Group gap="sm"`. */
 const BUTTON_GAP = 12;
-/** The keyboard default's "⏎" hint (an xs span, 4px margin): one button carries it. */
-const FOCUS_HINT_ALLOWANCE = 16;
-/**
- * Semibold advance per em, for the estimate: latin ≈ 0.6em; a wide character, and the "…" the
- * labels end with, ≈ 1em (measured in Chromium: the sm chrome is a constant 38px at every scale).
- */
-const LATIN_EM = 0.6;
-const ELLIPSIS = 0x2026;
 
 /** The outline plan's decisions, in the bar's order, when the caller passes no labels. */
 export const OUTLINE_PLAN_BUTTON_LABELS = ["Execute as draft", "Lock and execute…", "Return"];
+
+/** A file plan's controls, in the reader's language. The last action changes with feedback. */
+const PLAIN_PLAN_BUTTON_LABELS = {
+	execute: "Execute Plan",
+	compact: "Accept & Reset Context",
+	edit: "Edit Plan",
+	reflect: "Reflect on Plan",
+	deny: "Deny",
+	revise: "Revise Plan",
+};
 
 /** A plain approval's feedback placeholder, when the caller passes none (en). */
 export const FEEDBACK_PLACEHOLDER = "Feedback to model (optional)";
@@ -109,62 +111,23 @@ export const FEEDBACK_PLACEHOLDER = "Feedback to model (optional)";
 export const OUTLINE_PLAN_FEEDBACK_PLACEHOLDER =
 	"Feedback for the agent (sent when you return the plan)";
 
-/** The "⏎" hint's left margin (`ml={4}`). */
-const FOCUS_HINT_MARGIN = 4;
-
-/**
- * One line of `text` in `font`, measured by pretext (canvas), or null where text cannot be
- * measured (no canvas: the char-count estimate stands in).
- */
-function measuredWidth(text: string, font: string, letterSpacing: number): number | null {
-	try {
-		return measureNaturalWidth(
-			getPreparedTextWithSegments(text, font, undefined, letterSpacing || undefined),
-		);
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Rows a `PermButtonBar` wraps to at `width`: each button's label at the sm size (semibold, as
- * Mantine's Button paints it) plus its chrome, flowed left to right with the group's gap. The
- * labels are measured as painted (outline P2 PR 8b review round 1: a 0.6em-per-letter estimate
- * put a whole extra row on the English bar at 130%); without a canvas, estimated by character.
- * The first button carries the focus hint.
- */
+/** Flow the same explicit widths as PermButtonBar. Its Enter hint sits in the padding. */
 export function estimateButtonRows(
-	labels: readonly string[],
+	labels: readonly PlanButtonLabel[],
 	width: number,
 	fontSize: number,
 ): number {
 	let rows = 1;
 	let used = 0;
-	const font = `${FONT_WEIGHT.medium} ${fontSize}px ${SANS_FAMILY}`;
-	const spacing = letterSpacingPxFor(fontSize);
-	const xs = typographyMetrics();
-	const hint = measuredWidth("⏎", xs.font.xs, xs.letterSpacing.xs);
-	const hintWidth = hint === null ? FOCUS_HINT_ALLOWANCE : Math.ceil(hint) + FOCUS_HINT_MARGIN;
-	labels.forEach((label, i) => {
-		const measured = measuredWidth(label, font, spacing);
-		let text: number;
-		if (measured !== null) text = Math.ceil(measured);
-		else {
-			let em = 0;
-			for (let c = 0; c < label.length; c++) {
-				const code = label.charCodeAt(c);
-				em += isWide(code) || code === ELLIPSIS ? 1 : LATIN_EM;
-			}
-			text = Math.ceil(em * fontSize);
-		}
-		const button = Math.min(width, text + SM_BUTTON_CHROME + (i === 0 ? hintWidth : 0));
+	for (const [index, label] of labels.entries()) {
+		const button = Math.min(width, planButtonWidth(label, fontSize, index === 0));
 		if (used > 0 && used + BUTTON_GAP + button > width) {
 			rows += 1;
 			used = button;
 		} else {
 			used += (used > 0 ? BUTTON_GAP : 0) + button;
 		}
-	});
+	}
 	return rows;
 }
 
@@ -196,7 +159,30 @@ export function estimatePlaceholderRows(placeholder: string, width: number): num
 	return Math.min(3, Math.max(1, lines));
 }
 
+/** Plan reasons are normal wrapping xs text. Estimate only for a very long reason or no canvas. */
+function planReasonLines(reason: string, width: number): number {
+	if (!reason) return 0;
+	if (reason.length > MAX_SCAN) return estimateLines(reason, width);
+	const metrics = typographyMetrics();
+	try {
+		return measureLineStats(
+			getPreparedTextWithSegments(
+				reason,
+				metrics.font.xs,
+				undefined,
+				metrics.letterSpacing.xs || undefined,
+			),
+			Math.max(1, width),
+		).lineCount;
+	} catch {
+		return estimateLines(reason, width);
+	}
+}
+
 export interface PermissionPredictionContext {
+	questionDefer?: boolean;
+	questionReflect?: boolean;
+	questionPlaceholder?: string;
 	/** The card's inner width (px) — what the form wraps against. */
 	innerWidth: number;
 	/** Whether the reader may decide here (else the form shows a read-only note). */
@@ -206,6 +192,10 @@ export interface PermissionPredictionContext {
 	 * bar's wrap at phone width); {@link OUTLINE_PLAN_BUTTON_LABELS} when absent.
 	 */
 	planButtonLabels?: readonly string[];
+	/** The plan-file approval's localized actions, distinct from the outline's three choices. */
+	plainPlanButtonLabels?: typeof PLAIN_PLAN_BUTTON_LABELS;
+	/** A live runner alone is not enough when this host has no reflection handler. */
+	hasPlanReflectHandler?: boolean;
 	/**
 	 * The outline plan's feedback placeholder as the reader sees it (it decides the empty box's
 	 * rows); {@link OUTLINE_PLAN_FEEDBACK_PLACEHOLDER} when absent.
@@ -219,14 +209,33 @@ export interface PermissionPredictionContext {
 }
 
 /**
- * The initial layout of an approval. The question banner uses a fixed viewport
- * rather than estimating its editable answers from the initial question list.
+ * Keep the normalized question payload until the final card width is known.
+ * No draft or query result participates in first-frame geometry.
  */
 export function predictInlinePermission(
 	permission: PendingPermission,
 	ctx: PermissionPredictionContext,
 ): InlinePermissionData {
-	if (permission.toolName === "AskUserQuestion") return { readOnly: !ctx.canDecide };
+	if (permission.toolName === "AskUserQuestion") {
+		const questions = coerceAskQuestionShape(permission.inputJson?.questions);
+		if (questions.length)
+			return {
+				readOnly: !ctx.canDecide,
+				questions: questions.map(({ header, description, options, multiSelect }) => ({
+					header,
+					description,
+					multiSelect,
+					options: options.map(({ header, description, preview }) => ({
+						header,
+						description: preview ? [description, preview].filter(Boolean).join("\n") : description,
+					})),
+				})),
+				questionDefer: !!ctx.questionDefer,
+				questionReflect: ctx.questionReflect !== false,
+				questionPlaceholder: ctx.questionPlaceholder,
+				hasCountdown: typeof permission.reflectionDeadline === "number",
+			};
+	}
 	// An outline session's plan (outline P2 PR 8): summary lines, the feedback box and the
 	// buttons, which wrap at phone width (review round 1 U1).
 	const plan =
@@ -251,7 +260,31 @@ export function predictInlinePermission(
 				: 1,
 		};
 	}
-	const isExitPlanMode = permission.toolName === "ExitPlanMode";
+	if (permission.toolName === "ExitPlanMode") {
+		const labels = ctx.plainPlanButtonLabels ?? PLAIN_PLAN_BUTTON_LABELS;
+		const body = permission.inputJson?.plan;
+		const buttons: PlanButtonLabel[] = [labels.execute, labels.compact];
+		// Reserve the writable footprint even before the platform capabilities arrive.
+		if (typeof body === "string" && body) buttons.push(labels.edit);
+		if (permission.planReflectionAvailable === true && ctx.hasPlanReflectHandler !== false) {
+			buttons.push(labels.reflect);
+		}
+		buttons.push([labels.deny, labels.revise]);
+		const reason = permission.decisionReason ?? "";
+		return {
+			readOnly: !ctx.canDecide,
+			isExitPlanMode: true,
+			hasDecisionReason: !!reason,
+			decisionReasonLines: planReasonLines(reason, ctx.innerWidth),
+			feedbackRows: estimatePlaceholderRows(
+				ctx.feedbackPlaceholder ?? FEEDBACK_PLACEHOLDER,
+				ctx.innerWidth,
+			),
+			buttonRows: ctx.canDecide
+				? estimateButtonRows(buttons, ctx.innerWidth, typographyMetrics().size.sm)
+				: 1,
+		};
+	}
 	const target = permission.executionTarget ?? permission.executionTargets?.[0];
 	const deviceId = target?.deviceId ?? permission.executionDeviceId;
 	const cwd = target?.cwd ?? permission.executionCwd ?? null;
@@ -265,10 +298,10 @@ export function predictInlinePermission(
 	const reason = permission.decisionReason ?? "";
 	return {
 		readOnly: !ctx.canDecide,
-		hasExecutionTarget: !!deviceId && !isExitPlanMode,
+		hasExecutionTarget: !!deviceId,
 		executionCwdLines: labelled(cwd),
 		executionPathLines: labelled(lexicalPath) + labelled(canonicalPath),
-		isExitPlanMode,
+		isExitPlanMode: false,
 		// A structural edit's diff preview is fetched after the form mounts; its loading
 		// row is what the first frame paints.
 		hasPreviewLoading:

@@ -19,6 +19,7 @@ import { Badge, Box, Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
+	IconChecklist,
 	IconFileText,
 	IconFlask,
 	IconFolder,
@@ -48,6 +49,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../../hooks/useNarrator";
+import { useNarratorUiScope, useNarratorUiSummary } from "../../../hooks/useNarratorUiSummary";
 import { addSubagentRecentTab, shouldAddSubagentRecentTab } from "../../../hooks/useRecentTabs";
 import { useNarratorCurrentTask } from "../../../hooks/useTaskBoard";
 import { useUserPreferences } from "../../../hooks/useUserPreferences";
@@ -70,12 +72,16 @@ import {
 import {
 	DockviewNarratorPanelVisibilityProvider,
 	useDockviewPanelVisible,
+	useNarratorPanelVisible,
 } from "../narrator-panel-visibility";
+import { attentionPanelId } from "../panels/attention";
 import {
+	type AttentionPanelParams,
 	filePanelBaseName,
 	type FilePanelParams,
 	filePanelResourceId,
 	type KnowledgePanelParams,
+	type MessageHighlight,
 	type NarratorBoundPanelParams,
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
@@ -85,6 +91,8 @@ import {
 import { usePanelCompact, usePanelGeometryReady, usePanelHeaderDrag } from "../panels/shared";
 import { fitTeamAttentionHeight, fitWidePanelHeight } from "../panels/tool-placement";
 import { ToolPanelHeader } from "../panels/ToolPanelHeader";
+import { useSessionAttentionCursor } from "../question/session-attention-queue";
+import { ParentAttentionDock } from "../question/useSessionAttentionDock";
 import { toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 import type { NarratorDockPanelType } from "./dock-panel-types";
 import { FocusChatSlot } from "./FocusChatHost";
@@ -154,6 +162,9 @@ const TeamActivityPanelContent = lazy(() =>
 const TeamItemPanelContent = lazy(() =>
 	loadTeamPanels().then((m) => ({ default: m.TeamItemPanelContent })),
 );
+const SessionAttentionPanel = lazyWithRetry(() =>
+	import("../question/SessionAttentionPanel").then((m) => ({ default: m.SessionAttentionPanel })),
+);
 const LazyUiPreviewDockPanel = lazy(() =>
 	import("../../gen-ui/PreviewWindow").then((m) => ({ default: m.UiPreviewDockPanel })),
 );
@@ -196,6 +207,84 @@ export function UiPreviewDockPanel(props: IDockviewPanelProps<UiPreviewPanelPara
 		<LazyPanelBoundary>
 			<LazyUiPreviewDockPanel {...props} />
 		</LazyPanelBoundary>
+	);
+}
+
+/** A restored tab identifies the session, never the viewer or a pending decision. */
+export function AttentionDockPanel(props: IDockviewPanelProps<AttentionPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const title = t("attentionBar.panelTitle");
+	const { hostNarratorId, narratorId } = props.params;
+	const dock = useNarratorDockContext();
+	const { generation, userId } = useNarratorUiScope();
+	// A same-group tab switch unmounts the bar before this tab's ACL recheck finishes.
+	// Keep only the scoped ID cursor for the tab's lifetime, not a hidden list or editor.
+	useSessionAttentionCursor(narratorId);
+	// A hidden browser tab pauses its reads (`SessionAttentionPanel`) but keeps the open form.
+	const selected = useDockviewPanelVisible(props.api);
+	const visible = useNarratorPanelVisible() && selected;
+	const show =
+		visible &&
+		dock?.narratorId === hostNarratorId &&
+		props.api.id === attentionPanelId(hostNarratorId, narratorId);
+	useLayoutEffect(() => {
+		if (title !== props.api.title) props.api.setTitle(title);
+	}, [title, props.api]);
+	return (
+		<ToolPanelShell
+			props={props}
+			subjectId={props.api.id}
+			title={title}
+			icon={<IconChecklist size={16} color="var(--mantine-color-dimmed)" />}
+		>
+			{show && userId && (
+				<LazyPanelBoundary>
+					<AuthorizedAttentionPanel
+						key={`${generation}:${props.api.id}`}
+						narratorId={narratorId}
+						panelId={props.api.id}
+					/>
+				</LazyPanelBoundary>
+			)}
+		</ToolPanelShell>
+	);
+}
+
+function AuthorizedAttentionPanel({
+	narratorId,
+	panelId,
+}: {
+	narratorId: string;
+	panelId: string;
+}) {
+	const { t } = useTranslation("narrator");
+	const visibility = useNarratorDockContext()?.attention?.visibility;
+	const { data, isFetchedAfterMount, isError, refetch, isFetching } =
+		useNarratorUiSummary(narratorId);
+	// Do not trust a fresh-looking prior observer's cached ACL when a hidden tab comes back.
+	useEffect(() => {
+		void refetch({ cancelRefetch: false });
+	}, [refetch]);
+	const writable = isFetchedAfterMount && !isError && data?.canWrite && !data.teamProjectReadOnly;
+	useLayoutEffect(() => {
+		if (writable) return visibility?.show(panelId);
+	}, [writable, visibility, panelId]);
+	if (writable) return <SessionAttentionPanel narratorId={narratorId} />;
+	if (!isFetchedAfterMount && !isError)
+		return (
+			<Center h="100%">
+				<Loader size="sm" />
+			</Center>
+		);
+	return (
+		<Stack p="md" align="center">
+			<Text size="sm" c="dimmed" role="status">
+				{t(isError ? "humanAttentionLoadError" : "humanAttentionReadOnly")}
+			</Text>
+			<Button size="xs" variant="light" loading={isFetching} onClick={() => void refetch()}>
+				{t("humanAttentionRetry")}
+			</Button>
+		</Stack>
 	);
 }
 
@@ -286,27 +375,29 @@ function ChatDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<FocusChatSlot compact={compact} onHeaderPointerDown={onHeaderPointerDown}>
-				{geometryReady && (
-					<LazyPanelBoundary>
-						<NarratorPanel
-							key={narratorId}
-							narratorId={narratorId}
-							compact={compact}
-							onHeaderPointerDown={onHeaderPointerDown}
-							onViewSubagentSession={dock?.openSubagentPanel}
-							highlightMessageId={dock?.highlightMessageId}
-							onBack={dock?.onBack ?? undefined}
-							onMinimize={dock?.onMinimize ?? undefined}
-						/>
-					</LazyPanelBoundary>
-				)}
-			</FocusChatSlot>
+			<DockviewNarratorPanelVisibilityProvider api={props.api}>
+				<FocusChatSlot compact={compact} onHeaderPointerDown={onHeaderPointerDown}>
+					{geometryReady && (
+						<LazyPanelBoundary>
+							<NarratorPanel
+								key={narratorId}
+								narratorId={narratorId}
+								compact={compact}
+								onHeaderPointerDown={onHeaderPointerDown}
+								onViewSubagentSession={dock?.openSubagentPanel}
+								highlightMessageId={dock?.highlightMessageId}
+								onBack={dock?.onBack ?? undefined}
+								onMinimize={dock?.onMinimize ?? undefined}
+							/>
+						</LazyPanelBoundary>
+					)}
+				</FocusChatSlot>
+			</DockviewNarratorPanelVisibilityProvider>
 		</Box>
 	);
 }
 
-export interface SubagentSessionPanelContentProps {
+export interface SubagentSessionPanelContentProps extends MessageHighlight {
 	subagentNarratorId: string;
 	compact: boolean;
 	onClose: () => void;
@@ -317,15 +408,6 @@ export interface SubagentSessionPanelContentProps {
 	onTitleChange?: (title: string) => void;
 	/** Host navigation only; the child must not inherit parent state publishers. */
 	onOpenFilePanel?: FilePanelOpener;
-	/**
-	 * Scroll to and flash this message on mount — set when the panel was opened from
-	 * a row that points at one specific thing this child said.
-	 *
-	 * Paired with `highlightRequestId` so a repeat click on an already-open panel
-	 * jumps again without remounting the session or discarding its loaded history.
-	 */
-	highlightMessageId?: string;
-	highlightRequestId?: string;
 }
 
 /** Full child-narrator session rendered inside a secondary dock panel. */
@@ -339,6 +421,7 @@ export function SubagentSessionPanelContent({
 	onTitleChange,
 	onOpenFilePanel,
 	highlightMessageId,
+	highlightToolCallId,
 	highlightRequestId,
 }: SubagentSessionPanelContentProps) {
 	const navigate = useNavigate();
@@ -395,26 +478,30 @@ export function SubagentSessionPanelContent({
 		userPrefsLoading,
 	]);
 
+	const attention = useNarratorDockContext()?.attention;
 	return (
 		<PreviewDockBridge>
-			<NarratorDockContext.Provider value={null}>
-				<FilePanelNavigationProvider value={onOpenFilePanel}>
-					<LazyPanelBoundary>
-						<NarratorPanel
-							key={subagentNarratorId}
-							highlightRequestId={highlightRequestId}
-							narratorId={subagentNarratorId}
-							narrator={narrator}
-							compact={compact}
-							onClose={onClose}
-							onHeaderPointerDown={onHeaderPointerDown}
-							onOpenStandalonePage={openStandalone}
-							onViewSubagentSession={onViewSubagentSession}
-							highlightMessageId={highlightMessageId}
-						/>
-					</LazyPanelBoundary>
-				</FilePanelNavigationProvider>
-			</NarratorDockContext.Provider>
+			<ParentAttentionDock.Provider value={attention}>
+				<NarratorDockContext.Provider value={null}>
+					<FilePanelNavigationProvider value={onOpenFilePanel}>
+						<LazyPanelBoundary>
+							<NarratorPanel
+								key={subagentNarratorId}
+								highlightRequestId={highlightRequestId}
+								narratorId={subagentNarratorId}
+								narrator={narrator}
+								compact={compact}
+								onClose={onClose}
+								onHeaderPointerDown={onHeaderPointerDown}
+								onOpenStandalonePage={openStandalone}
+								onViewSubagentSession={onViewSubagentSession}
+								highlightMessageId={highlightMessageId}
+								highlightToolCallId={highlightToolCallId}
+							/>
+						</LazyPanelBoundary>
+					</FilePanelNavigationProvider>
+				</NarratorDockContext.Provider>
+			</ParentAttentionDock.Provider>
 		</PreviewDockBridge>
 	);
 }
@@ -448,17 +535,20 @@ export function SubagentDockPanel(props: IDockviewPanelProps<SubagentPanelParams
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<SubagentSessionPanelContent
-				subagentNarratorId={props.params.subagentNarratorId}
-				compact={compact}
-				onClose={close}
-				onHeaderPointerDown={onHeaderPointerDown}
-				onViewSubagentSession={hostDock?.openSubagentPanel}
-				onOpenFilePanel={openFilePanel}
-				onTitleChange={handleTitleChange}
-				highlightMessageId={props.params.highlightMessageId}
-				highlightRequestId={props.params.highlightRequestId}
-			/>
+			<DockviewNarratorPanelVisibilityProvider api={props.api}>
+				<SubagentSessionPanelContent
+					subagentNarratorId={props.params.subagentNarratorId}
+					compact={compact}
+					onClose={close}
+					onHeaderPointerDown={onHeaderPointerDown}
+					onViewSubagentSession={hostDock?.openSubagentPanel}
+					onOpenFilePanel={openFilePanel}
+					onTitleChange={handleTitleChange}
+					highlightMessageId={props.params.highlightMessageId}
+					highlightToolCallId={props.params.highlightToolCallId}
+					highlightRequestId={props.params.highlightRequestId}
+				/>
+			</DockviewNarratorPanelVisibilityProvider>
 		</Box>
 	);
 }
@@ -1474,6 +1564,7 @@ export const narratorDockComponents: Record<
 	filetree: FileTreeDockPanel,
 	file: FileDockPanel,
 	"ui-preview": UiPreviewDockPanel,
+	attention: AttentionDockPanel,
 	knowledge: KnowledgeDockPanel,
 	outline: OutlineDockPanel,
 	"team-attention": TeamAttentionDockPanel,

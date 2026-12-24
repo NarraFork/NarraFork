@@ -31,6 +31,16 @@ test("workspace serialization drops navigation but preserves membership and devi
 	const layout = {
 		panels: {
 			chat: { params: { panelType: "narrator", narratorId: "n" } },
+			child: {
+				params: {
+					panelType: "subagent",
+					hostNarratorId: "n",
+					subagentNarratorId: "child",
+					highlightMessageId: "m",
+					highlightToolCallId: "second",
+					highlightRequestId: "h2",
+				},
+			},
 			file: {
 				params: {
 					panelType: "file",
@@ -47,6 +57,11 @@ test("workspace serialization drops navigation but preserves membership and devi
 	const api = { toJSON: () => layout } as unknown as DockviewApi;
 	const saved = JSON.parse(serializeWorkspaceLayout(api, DEFAULT_DIRECTOR_STATE));
 	expect(saved.layout.panels.chat.params.narratorId).toBe("n");
+	expect(saved.layout.panels.child.params).toEqual({
+		panelType: "subagent",
+		hostNarratorId: "n",
+		subagentNarratorId: "child",
+	});
 	expect(saved.layout.panels.file.params).toEqual({
 		panelType: "file",
 		hostNarratorId: "n",

@@ -62,6 +62,18 @@ describe("pending question projects", () => {
 		expect(search("COLOR").flatMap((project) => project.items)).toEqual([visible, hidden]);
 	});
 
+	it("keeps the project filter distinct from the status and hides unscoped owners", () => {
+		const readOnly = question("r", { canAct: false, blocking: true });
+		const input = question("i");
+		const unscoped = question("u", { projectId: null, projectName: null });
+		const rows = [readOnly, input, unscoped];
+		expect(attentionProjects(rows, "all", "", "Other", "p1")[0].items).toEqual([input, readOnly]);
+		expect(attentionProjects(rows, "readOnly", "", "Other", "p1")[0].items).toEqual([readOnly]);
+		expect(attentionProjects(rows, "questions", "", "Other", "p1")[0].items).toEqual([input]);
+		expect(attentionProjects(rows, "questions", "", "Other", "")[0].items).toEqual([unscoped]);
+		expect(attentionProjects(rows, "waiting", "", "Other")).toEqual([]);
+	});
+
 	it("uses the last copy across pages, then orders by blocking, oldest first and id", () => {
 		const a = question("a", { blocking: true, createdAt: "2026-03-01T00:00:00.000Z" });
 		const b = question("b", { createdAt: "2026-02-01T00:00:00.000Z" });

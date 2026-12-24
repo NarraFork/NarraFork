@@ -101,7 +101,6 @@ function configure(
 			...structuredClone(saved.agent),
 			customModels: [],
 			hiddenModels: [],
-			modelAggregations: [],
 			disabledProviders,
 			defaultModel: "",
 			summaryModel: "",
@@ -230,6 +229,52 @@ test("NUG cold fallback preserves channel-qualified defaults and its own global 
 	]);
 });
 
+test("live NUG reports replace stale discovered pricing, but an empty report preserves it", async () => {
+	const { libraryInventory, publishLibrary } = await import("./model-catalog/model-library");
+	const { setNugCachedModels, deleteNugCachedModels } = await import("./nug-model-cache");
+	const old = libraryInventory();
+	const modelId = "local-nug";
+	const value = "gateway:kiro:unlisted";
+	const baseline = {
+		catalogVersion: "former",
+		model: {
+			id: "former",
+			metadata: { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 },
+		},
+		discovered: { input_cost_per_token: 0.000003 },
+	};
+	try {
+		saveSettings({
+			...settings,
+			nugProviders: [
+				{
+					id: "gateway",
+					prefix: "gateway",
+					name: "Gateway",
+					apiKey: "fixture-key",
+					baseUrl: "https://gateway.invalid",
+					defaultModel: "kiro:unlisted",
+				},
+			],
+		});
+		publishLibrary({
+			models: new Map([[modelId, { id: modelId, name: "Local", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId, automatic: true, matchedVia: "exact", baseline }],
+			]),
+		});
+		const instance = client();
+		const q = { ...query, sourceModelId: modelId };
+		setNugCachedModels("gateway", [{ id: "kiro:unlisted" }]);
+		expect((await instance.query(q)).items[0]).toMatchObject({ value, referencePrice: 5 });
+		setNugCachedModels("gateway", [{ id: "kiro:unlisted", contextWindow: 10000 }]);
+		expect((await instance.query(q)).items[0]).toMatchObject({ value, referencePrice: 3 });
+	} finally {
+		deleteNugCachedModels("gateway");
+		publishLibrary(old);
+	}
+});
+
 test("nonempty discovery does not promote known-delisted defaults or pins", async () => {
 	configure([provider()], { defaultModel: "relay:delisted", summaryModel: "relay:also-delisted" });
 	cache.set("relay", ["discovered"]);
@@ -270,20 +315,41 @@ test("credentialless Codex is excluded including explicit custom models and pins
 	expect((await client().query({ ...query, q: "codex" })).items).toEqual([]);
 });
 
-test("aggregation Codex pins cannot bypass the credential gate", async () => {
-	saveSettings({
-		...settings,
-		agent: {
-			...settings.agent,
-			modelAggregations: [
-				{ id: "pinned", name: "Pinned group", models: ["codex:manual"], routingMode: "priority" },
-			],
-		},
-	});
-	const page = await client().query({ ...query, aggregationId: "pinned" });
-	expect(page.items).toHaveLength(1);
-	expect(page.items[0]?.value).toBe("__agg__:pinned:codex:manual");
-	expect(page.items[0]?.available).toBe(false);
+test("retired references never become concrete options, even in stale provider defaults or custom pins", async () => {
+	configure([provider("relay", { defaultModel: "__agg__:old:codex:manual" })]);
+	settings.agent.customModels = [
+		{ value: "__agg__:old:codex:manual", label: "Old", provider: "codex" },
+		{ value: "__unavailable__:retired", label: "Unavailable", provider: "codex" },
+	];
+	expect((await client().query({ ...query, scope: "all" })).items).toEqual([]);
+});
+
+test("a saved Codex binding survives catalog removal without bypassing credentials or automatic exclusions", async () => {
+	const { libraryInventory, publishLibrary } = await import("./model-catalog/model-library");
+	const old = libraryInventory();
+	const modelId = "removed-codex";
+	const value = "codex:removed-upstream";
+	const baseline = { catalogVersion: "old" };
+	const instance = client();
+	try {
+		publishLibrary({
+			models: new Map([[modelId, { id: modelId, name: "Local Codex", baseline }]]),
+			sources: new Map([
+				[value, { value, modelId, automatic: false, matchedVia: "exact", baseline }],
+			]),
+		});
+		const q = { ...query, q: "removed-upstream" };
+		expect((await instance.query(q)).items).toEqual([]);
+		codex.setDisabled("a", false);
+		expect((await instance.query(q)).items).toEqual([
+			{ value, provider: "codex", label: "Local Codex", modelId, automatic: false },
+		]);
+		expect(
+			(await instance.query({ ...query, sourceModelId: modelId, preview: {} })).decision,
+		).toEqual({ value: null, reason: "unavailable" });
+	} finally {
+		publishLibrary(old);
+	}
 });
 
 test("real quota exhaustion and recovery preserve configured readiness and the same client index", async () => {

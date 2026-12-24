@@ -73,11 +73,15 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 			deps.authorize(narratorId, userId, workspace.deviceId, path, signal);
 		return { workspace, backend, authorize };
 	};
+	const currentRequestId = async (narratorId: string) => {
+		const workspace = await deps.workspace(narratorId);
+		return getKitRequest(narratorId, workspaceKey(workspace))?.id;
+	};
 	return {
 		async overview(narratorId: string, userId: string, signal: AbortSignal): Promise<KitOverview> {
 			const { workspace, backend, authorize } = await open(narratorId, userId);
 			const { status } = await readKit(backend, workspace, authorize, bounded(signal));
-			return { status, request: getKitRequest(narratorId, workspaceKey(workspace)) };
+			return { status, request: getKitRequest(narratorId, workspaceKey(workspace), "reader") };
 		},
 		async bundle(narratorId: string, userId: string, signal: AbortSignal): Promise<GenUiKitBundle> {
 			const { workspace, backend, authorize } = await open(narratorId, userId);
@@ -85,32 +89,38 @@ export function createKitService(overrides: Partial<KitServiceDependencies> = {}
 		},
 		/** The user's confirmation: the one thing that lets `kit_build` run. */
 		async approve(narratorId: string, userId: string, requestId: string): Promise<KitOverview> {
-			const approved = approveKitRequest(narratorId, requestId);
-			if (!approved) throw uiError("This kit request is no longer open", 404);
-			// Only the transition notifies: a double click must not queue two builds.
-			if (approved.newlyApproved) {
-				const update = approved.request.kind === "update";
-				await deps.notifyApproved(
+			// A rendered confirmation can outlive a device or workspace switch.
+			if ((await currentRequestId(narratorId)) !== requestId)
+				throw uiError("This kit request is no longer open", 404);
+			const approved = approveKitRequest(narratorId, requestId, (request) => {
+				const update = request.kind === "update";
+				return deps.notifyApproved(
 					narratorId,
 					userId,
 					[
-						`[GenUI] The user approved ${update ? "updating" : "building"} this workspace's component kit.`,
+						`[Canvas] The user approved ${update ? "updating" : "building"} this workspace's component kit.`,
 						"Finish the step you are on, then:",
 						update
 							? "1. Check .narrafork/gen_ui/kit/kit.json (and setup.tsx) against the project's current component library and correct them."
-							: '1. If .narrafork/gen_ui/kit/kit.json does not exist yet, inspect the project\'s component library and write it (call GenUI {action:"kit_status"} for the format).',
-						'2. Call GenUI {action:"kit_build"}.',
+							: '1. If .narrafork/gen_ui/kit/kit.json does not exist yet, inspect the project\'s component library and write it (use {action:"kit_status"} for the format).',
+						'2. Use {action:"kit_build"} to build the Canvas component kit.',
 						"3. If the build fails, fix the manifest or setup file and build again; this approval stays valid until a build succeeds.",
 					].join("\n"),
 				);
-			}
+			});
+			if (!approved) throw uiError("This kit request is no longer open", 404);
+			await approved.notification;
 			return {
 				status: (await this.overview(narratorId, userId, AbortSignal.timeout(20_000))).status,
 				request: approved.request,
 			};
 		},
 		async dismiss(narratorId: string, requestId: string): Promise<{ dismissed: boolean }> {
-			return { dismissed: dismissKitRequest(narratorId, requestId) };
+			return {
+				dismissed:
+					(await currentRequestId(narratorId)) === requestId &&
+					dismissKitRequest(narratorId, requestId),
+			};
 		},
 	};
 }

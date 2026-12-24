@@ -11,6 +11,7 @@ import type { NarratorServerMessage } from "../websocket/narrator-ws-types";
 import type { ApiRequestDiagnostics } from "./agent/types";
 import type { PublicCodexQuotaOverview } from "./codex-manager";
 import { logger } from "./logger";
+import { runMainThreadEntry } from "./main-thread/entries";
 
 // === Event type definitions ===
 
@@ -582,7 +583,13 @@ class NarraForkEventBus {
 			const listeners = this.emitter.rawListeners(eventName);
 			for (const listener of listeners) {
 				try {
-					const result = (listener as (e: NarraForkEvent) => void | Promise<void>)(event);
+					const handle = listener as (e: NarraForkEvent) => void | Promise<void>;
+					// Main-thread profiler: each listener call is an entry nested in the emitter's.
+					const result = runMainThreadEntry(
+						"event",
+						() => `${event.type} → ${handle.name || "anonymous"}`,
+						() => handle(event),
+					);
 					// If a listener returns a Promise, catch its errors to prevent
 					// unhandled rejections (without changing emit's sync semantics)
 					if (result && typeof (result as Promise<void>).catch === "function") {

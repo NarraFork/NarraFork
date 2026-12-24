@@ -145,6 +145,8 @@ test("reduced child frames reach the parent adapter, cached measure and rendered
 			segmentMessages(messages as TreeMessage[]) as unknown as AdapterSegment[],
 			{
 				lod: 5,
+				// Exercise the activity surface the reader explicitly opened.
+				isExpanded: () => true,
 				resolveSubagentRecentSummary: (name, summary) =>
 					subagentRecentCallSummary(name, normalizeSubagentToolInputSummary(summary)),
 				resolveToolCategory: () => "search",

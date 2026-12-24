@@ -157,12 +157,7 @@
 }
 
 :root[data-mantine-color-scheme="light"] {
-	/*
-	 * Color-scheme only. Do not retint `--mantine-color-body` / `dimmed` here: with no
-	 * saved palette the light scheme must stay on Mantine's own values (`body` #fff,
-	 * `dimmed` gray-6). A chosen preset writes those variables from `palette-apply.ts`,
-	 * on a selector that loses to OLED.
-	 */
+	/* The provider owns the default neutrals; the user palette replaces them by scheme. */
 	color-scheme: light;
 }
 
@@ -193,7 +188,7 @@
 	--nf-line-strong: var(--mantine-color-border-strong);
 
 	--nf-text: var(--mantine-color-text);
-	--nf-text-secondary: var(--nf-paper-700);
+	--nf-text-secondary: var(--mantine-color-neutral-7);
 	--nf-text-muted: var(--mantine-color-dimmed);
 
 	--nf-action: var(--nf-action-fill-light);
@@ -215,8 +210,6 @@
 :root[data-mantine-color-scheme="dark"] {
 	color-scheme: dark;
 
-	--nf-text-secondary: var(--nf-ink-200);
-
 	--nf-action: var(--nf-action-fill-dark);
 	--nf-action-hover: var(--nf-action-fill-hover-dark);
 	--nf-action-label: var(--nf-action-text-dark);
@@ -233,30 +226,10 @@
 	--nf-diff-hunk-line: var(--nf-diff-hunk-line-dark);
 }
 
-/* Default dark dashboard only. An explicit neutral palette injects #nf-palette in
- * <head>; respect it, OLED, wallpaper and plugin themes without duplicating state.
- * Keep these tones local: the softer decorative line isn't a control border. */
-:root[data-mantine-color-scheme="dark"]:not(
-		[data-oled="true"],
-		[data-nf-bg="on"],
-		[data-plugin-theme],
-		:has(> head > #nf-palette)
-	)
-	.nf-app-shell-main[data-dashboard] {
-	--nf-dashboard-canvas: #202124;
-	--nf-dashboard-panel: #2e3035;
-	--nf-dashboard-line: #4e525b;
-	--nf-dashboard-text: #e2e4e9;
-	--nf-dashboard-meta: #b3b8c2;
-
-	background-color: var(--nf-dashboard-canvas);
-	color: var(--nf-dashboard-text);
-
-	& .nf-session-card {
-		background-color: var(--nf-dashboard-panel);
-		border-color: var(--nf-dashboard-line);
-		--mantine-color-dimmed: var(--nf-dashboard-meta);
-	}
+/* Card normally paints the page surface. Group dashboard sessions on the panel
+ * surface, including when it is tinted by a palette or translucent over wallpaper. */
+.nf-app-shell-main[data-dashboard] .nf-session-card {
+	background-color: var(--mantine-color-default);
 }
 
 @media (prefers-reduced-motion: reduce) {

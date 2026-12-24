@@ -53,6 +53,7 @@ const asset = z.object({ id, name: filename, size: id }).strict();
 const changelogSchema = z
 	.object({
 		version,
+		channel: z.literal("stable").optional(),
 		date: z
 			.string()
 			.regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -271,7 +272,7 @@ export function validateCiReleasePlan(value: unknown): CiReleasePlan {
 	if (
 		validateCiReleaseTag(plan.tag) !== plan.version ||
 		plan.changelog.version !== plan.version ||
-		plan.channel !== releaseChannel(plan.version)
+		plan.channel !== releaseChannel(plan.version, plan.changelog)
 	)
 		throw new Error("Release plan version/channel mismatch");
 	if (plan.remotePeer) {
@@ -692,7 +693,7 @@ export async function createCiReleasePlan(
 		commit,
 		...dispatch,
 		bunVersion,
-		channel: releaseChannel(releaseVersion),
+		channel: releaseChannel(releaseVersion, changelog),
 		changelog,
 		baselines: [],
 		...(componentEvidence === undefined ? {} : { componentEvidence }),

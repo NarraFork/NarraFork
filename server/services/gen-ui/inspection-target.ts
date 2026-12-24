@@ -27,7 +27,7 @@ export function inspectionTarget(
 	toolCallId: string,
 ) {
 	if (tool.id !== toolCallId || tool.toolName !== GEN_UI_TOOL_NAME || tool.status !== "success")
-		throw uiError("Inspection requires a completed, visible GenUI render or show call", 404);
+		throw uiError("Inspection requires a completed, visible Canvas render or show call", 404);
 	const input = object(tool.inputJson);
 	const metadata = object(object(tool.outputJson)._metadata);
 	if (input.action === "show") {
@@ -37,7 +37,7 @@ export function inspectionTarget(
 			reference.toolUseId !== toolUseId ||
 			(reference.toolCallId !== tool.id && reference.toolCallId !== tool.executionOriginToolCallId)
 		)
-			throw uiError("The selected tool result is not a GenUI file reference", 404);
+			throw uiError("The selected tool result is not a Canvas file reference", 404);
 		return { mode: "app" as const, reference: { ...reference, toolCallId: tool.id } };
 	}
 	if (
@@ -49,7 +49,7 @@ export function inspectionTarget(
 		!tool.executionDeviceId ||
 		!tool.executionCwd
 	)
-		throw uiError("The selected tool result is not a bound GenUI render", 404);
+		throw uiError("The selected tool result is not a bound Canvas render", 404);
 	return {
 		mode: "markup" as const,
 		source: input.source,

@@ -258,6 +258,15 @@ afterAll(() => {
 });
 
 describe("injectUserBubbleHeader — painted content", () => {
+	test("canvas actions visibly retain both the user and delivery channel", () => {
+		const text = renderHeader(
+			userExtra({ origin: "user", originLabel: "canvas:v1:design:palette" }),
+		);
+		expect(text).toContain("alice");
+		expect(text).toContain("origin.source.canvas");
+		expect(text).not.toContain("v1:design");
+		expect(currentContainer?.querySelector('[aria-label="origin.canvasDetails"]')).not.toBeNull();
+	});
 	test("renders the creator username and the avatar initials", () => {
 		const text = renderHeader(userExtra());
 		expect(text).toContain("alice");

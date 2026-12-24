@@ -345,6 +345,16 @@ function fakeGitHub(fixtures: Fixture[]) {
 }
 
 describe("local update index producer", () => {
+	test("a patch with an explicit stable changelog enters the stable index immediately", async () => {
+		const f = await fixture("1.2.1", true, {
+			version: "1.2.1",
+			channel: "stable",
+			en: "Fix",
+			"zh-CN": "修复",
+		});
+		expect(f.release.prerelease).toBe(false);
+		expect((await fixture("1.2.1")).release.prerelease).toBe(true);
+	});
 	test("streams real binary/patch hashes, uses canonical names and external content-addressed notes", async () => {
 		const f = await fixture("1.2.0", true);
 		expect(f.release.files[0].sha256).toBe(createHash("sha256").update(f.bytes).digest("hex"));

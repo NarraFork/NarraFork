@@ -1,17 +1,33 @@
 /**
- * The service an `auto:<model>` session last got a reply from, since its last compact
+ * The source an `auto:<model>` session last got a reply from, since its last compact
  * (docs/PROVIDER-SOURCING-DESIGN.md §4.3).
  *
  * The channel lock lives in the messages themselves: every assistant row records the provider
- * that produced it. A session activated again (after a restart or an idle eviction) resolves
- * with that provider as the sticky source, so it keeps the source whose cache it has. Before
+ * and model that produced it. A session activated again (after a restart or an idle eviction)
+ * resolves with that binding as the sticky source, so it keeps the source whose cache it has;
+ * a row without a model, or a binding no longer offered, still keeps to its provider. Before
  * the first reply of an epoch, and right after a compact, there is nothing to keep and routing
  * picks afresh.
  */
+import type { RoutingDecision } from "@shared/model-routing";
 import { and, desc, eq, gt, isNotNull } from "drizzle-orm";
 import { db as defaultDb } from "../db";
 import { narratorMessageRefs, narratorMessages } from "../db/schema";
+import { resolveEffectiveModel } from "../lib/settings";
+import { servedBinding } from "./narrator-refs/port";
 import { getNarratorMessageRefsPort } from "./narrator-refs/store";
+
+/** Keep the decision that produced the value, never a later re-run of the strategy. */
+export function resolveSessionModel(
+	modelRef: string,
+	stickyProvider?: string,
+): { modelRef: string; model: string; autoRoute?: RoutingDecision } {
+	let autoRoute: RoutingDecision | undefined;
+	const model = resolveEffectiveModel(modelRef, stickyProvider, (decision) => {
+		autoRoute = decision;
+	});
+	return { modelRef, model, ...(autoRoute && { autoRoute }) };
+}
 
 /** Two bounded projection reads. Read failures must not silently discard the channel lock. */
 export async function lastServedProvider(
@@ -31,7 +47,7 @@ export async function lastServedProvider(
 		.limit(1)
 		.all()[0];
 	const row = db
-		.select({ provider: narratorMessages.provider })
+		.select({ provider: narratorMessages.provider, model: narratorMessages.model })
 		.from(narratorMessageRefs)
 		.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
 		.where(
@@ -47,5 +63,5 @@ export async function lastServedProvider(
 		.orderBy(desc(narratorMessageRefs.seq))
 		.limit(1)
 		.all()[0];
-	return row?.provider ?? undefined;
+	return servedBinding(row);
 }

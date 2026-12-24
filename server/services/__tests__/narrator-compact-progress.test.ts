@@ -220,10 +220,11 @@ describe("compact metadata lookup failure cleanup", () => {
 		// catalog boundary for this one value; the settings and compact paths stay real.
 		const realProfile = catalog.getEffectiveModelProfile;
 		spyOn(catalog, "getEffectiveModelProfile").mockImplementation((model, options) => {
-			if (model === "anthropic:") throw new Error("catalog lookup failed: upstreamModelId");
+			if (model === "anthropic:catalog-failure-fixture")
+				throw new Error("catalog lookup failed: upstreamModelId");
 			return realProfile(model, options);
 		});
-		settings.agent.summaryModel = "anthropic:";
+		settings.agent.summaryModel = "anthropic:catalog-failure-fixture";
 	});
 
 	afterEach(() => {
@@ -258,7 +259,9 @@ describe("compact metadata lookup failure cleanup", () => {
 	}
 
 	test("history and failed-marker retry both settle a catalog lookup throw", async () => {
-		expect(() => getSummaryModelContextWindowDetail("anthropic:")).toThrow("upstreamModelId");
+		expect(() => getSummaryModelContextWindowDetail("anthropic:catalog-failure-fixture")).toThrow(
+			"upstreamModelId",
+		);
 		const generate = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
 			summary: "Retained history summary",
 		});
@@ -269,7 +272,12 @@ describe("compact metadata lookup failure cleanup", () => {
 		expect(generate).not.toHaveBeenCalled();
 
 		broadcasts = [];
-		const invalidRetry = await retryFailedCompact(narratorId, "en", markerId, "anthropic:");
+		const invalidRetry = await retryFailedCompact(
+			narratorId,
+			"en",
+			markerId,
+			"anthropic:catalog-failure-fixture",
+		);
 		expect(await captureWorkerRejectionThrower(invalidRetry.promise)).toThrow("upstreamModelId");
 		await assertSettledFailure(false);
 		expect(generate).not.toHaveBeenCalled();

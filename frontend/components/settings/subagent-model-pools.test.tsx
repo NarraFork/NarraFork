@@ -34,6 +34,7 @@ import narratorEn from "../../locales/en/narrator.json";
 import settingsEn from "../../locales/en/settings.json";
 import narratorZh from "../../locales/zh-CN/narrator.json";
 import settingsZh from "../../locales/zh-CN/settings.json";
+import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
 import {
 	SubagentModelPoolEditor,
 	useSubagentModelPoolDraft,
@@ -270,7 +271,7 @@ const stored: SubagentModelPools = {
 	explore: [{ model: "p:visible", purpose: "existing purpose" }],
 	plan: [],
 	search: [{ model: "p:hidden", purpose: "hidden search", reasoningEffort: "high" }],
-	review: [{ model: "aggregation:review", reasoningEffort: "max" }],
+	review: [{ model: "auto:review", reasoningEffort: "max" }],
 	custom: [{ model: "summary", purpose: "custom purpose", reasoningEffort: "none" }],
 };
 
@@ -555,7 +556,6 @@ function GlobalEditor({
 				models={catalog}
 				providerLabels={{ p: "Cloud", q: "Gateway" }}
 				catalogStatus={<div>Catalog status</div>}
-				legacyAggregations={<div>Legacy aggregations</div>}
 			>
 				<div>Model list</div>
 			</ModelsSection>
@@ -572,27 +572,23 @@ function installSettings(
 		defaultModel?: string;
 		summaryModel?: string;
 		subagentModels?: Record<string, string>;
+		subagentAllowedModels?: Record<string, string[]>;
 	} = {},
 ) {
 	const writes: {
-		agent: {
-			defaultModel: string;
-			summaryModel: string;
-			subagentModels: Record<string, string>;
-			subagentModelReasoningEfforts?: SubagentModelReasoningEfforts;
-		};
+		agent: typeof roles & { subagentModelReasoningEfforts?: SubagentModelReasoningEfforts };
 	}[] = [];
 	const server = {
 		agent: {
 			defaultModel: "p:visible",
 			summaryModel: "p:visible",
-			...roles,
 			subagentAllowedModels: {
 				explore: ["p:visible"],
 				general: [],
 				plan: [],
 				review: ["p:visible"],
 			},
+			...roles,
 			...(efforts === undefined ? {} : { subagentModelReasoningEfforts: efforts }),
 		},
 	};
@@ -647,7 +643,9 @@ test("the models route protects instance drafts when leaving for providers", asy
 		return (
 			<InstanceSettingsProvider value={settings}>
 				<RouterContextProvider router={router}>
-					<Page />
+					<ConfirmDialogProvider>
+						<Page />
+					</ConfirmDialogProvider>
 				</RouterContextProvider>
 			</InstanceSettingsProvider>
 		);
@@ -708,7 +706,7 @@ describe("model settings roles", () => {
 			explore: "p:visible",
 			plan: "q:opaque",
 			search: "auto:example",
-			review: "__agg__:legacy:p:visible",
+			review: "q:channel:review",
 		};
 		const writes = installSettings(undefined, { subagentModels, summaryModel: "" });
 		await render(<GlobalEditor catalog={catalog} />);
@@ -736,13 +734,75 @@ describe("model settings roles", () => {
 		expect(fieldByLabel(settingsEn.subagentReviewModel).value).toBe(subagentModels.review);
 		expect(latestSettings?.isDirty).toBe(false);
 		await openSettingsPanel(settingsEn.modelSettingsMigration);
-		expect(container.textContent).toContain("Legacy aggregations");
+		expect(container.textContent).toContain(settingsEn.brokenModelMigrationEntry);
 		await openSettingsPanel(settingsEn.modelSettingsMaintenance);
 		expect(container.textContent).toContain("Catalog status");
 		await act(async () => latestSettings?.setMaxTurns(500));
 		await saveGlobal();
-		expect(writes[0].agent.subagentModels).toEqual(subagentModels);
-		expect(writes[0].agent.summaryModel).toBe("");
+		expect(writes[0].agent).not.toHaveProperty("subagentModels");
+		expect(writes[0].agent).not.toHaveProperty("summaryModel");
+		expect(latestSettings?.subagentReviewModel).toBe(subagentModels.review);
+		expect(latestSettings?.summaryModel).toBe("");
+		await act(async () => latestSettings?.setSubagentSearchModel("q:other"));
+		await saveGlobal();
+		expect(writes[1].agent.subagentModels).toEqual({ ...subagentModels, search: "q:other" });
+	});
+
+	test("unavailable roles and restrictions stay visible without being resubmitted or cleared", async () => {
+		const unavailable = "__unavailable__:retired";
+		const writes = installSettings(undefined, {
+			defaultModel: unavailable,
+			summaryModel: "__agg__:old:provider:model",
+			subagentAllowedModels: { explore: [unavailable] },
+		});
+		await render(<GlobalEditor catalog={catalog} />);
+		expect(container.textContent).toContain(settingsEn.modelSettingsUnavailable);
+		expect(fieldByLabel(settingsEn.defaultModel).value).toBe(settingsEn.modelFlow.unavailable);
+		expect(fieldByLabel(settingsEn.summaryModel).value).toBe(settingsEn.modelFlow.unavailable);
+		await openSettingsPanel(settingsEn.subagentAllowedModels);
+		expect(container.textContent).toContain(settingsEn.modelSettingsPoolUnavailable);
+		expect(latestSettings?.subagentAllowedModels.explore).toEqual([unavailable]);
+		await act(async () => latestSettings?.setMaxTurns(501));
+		await saveGlobal();
+		expect(writes[0].agent).not.toHaveProperty("subagentAllowedModels");
+		expect(writes[0].agent).not.toHaveProperty("defaultModel");
+		expect(writes[0].agent).not.toHaveProperty("summaryModel");
+		expect(writes[0].agent).not.toHaveProperty("modelAggregations");
+		await act(async () => latestSettings?.setDefaultModel("q:manual"));
+		await saveGlobal();
+		expect(writes[1].agent.defaultModel).toBe("q:manual");
+		expect(latestSettings?.subagentAllowedModels.explore).toEqual([unavailable]);
+	});
+
+	test("a stale draft cannot save a retired selection or replay it via a different pool", async () => {
+		const writes = installSettings(undefined, {
+			subagentAllowedModels: { explore: ["__agg__:old"] },
+		});
+		await render(<GlobalEditor catalog={catalog} />);
+		await act(async () => latestSettings?.setDefaultModel("__agg__:old:provider:model"));
+		await saveGlobal();
+		expect(writes).toHaveLength(0);
+		expect(latestSettings?.isDirty).toBe(true);
+		await act(async () => {
+			latestSettings?.setDefaultModel("q:manual");
+			latestSettings?.setSubagentAllowedModels({
+				explore: ["__agg__:old"],
+				plan: ["q:manual"],
+				general: [],
+			});
+		});
+		await saveGlobal();
+		expect(writes).toHaveLength(0);
+		await act(async () =>
+			latestSettings?.setSubagentAllowedModels({
+				explore: ["p:visible"],
+				plan: ["q:manual"],
+				general: [],
+			}),
+		);
+		await saveGlobal();
+		expect(writes[0].agent.subagentAllowedModels?.explore).toEqual(["p:visible"]);
+		expect(writes[0].agent.defaultModel).toBe("q:manual");
 	});
 
 	test("search finds sources under one model, preserves standalone choices and updates follow labels from the draft", async () => {
@@ -750,9 +810,9 @@ describe("model settings roles", () => {
 		await render(<GlobalEditor catalog={catalog} />);
 		await click(fieldByLabel(settingsEn.defaultModel));
 		const defaults = poolOptions(settingsEn.defaultModel);
-		expect(defaults).toHaveLength(3);
+		expect(defaults).toHaveLength(2);
 		expect(defaults.join(" ")).toContain("Manual only");
-		expect(defaults.join(" ")).toContain("Legacy");
+		expect(defaults.join(" ")).not.toContain("Legacy");
 		expect(defaults.join(" ")).not.toContain("Follow");
 		await searchPool(settingsEn.defaultModel, "gateway opaque");
 		expect(poolOptions(settingsEn.defaultModel)).toHaveLength(1);
@@ -772,7 +832,8 @@ describe("model settings roles", () => {
 		expect(writes).toHaveLength(0);
 		await saveGlobal();
 		expect(writes[0].agent.defaultModel).toBe("q:manual");
-		expect(writes[0].agent.summaryModel).toBe("__default__");
+		expect(writes[0].agent).not.toHaveProperty("summaryModel");
+		expect(latestSettings?.summaryModel).toBe("__default__");
 	});
 
 	test("the picker follows hidden drafts without silently changing pinned values", async () => {
@@ -808,7 +869,8 @@ describe("model settings roles", () => {
 		expect(writes).toHaveLength(0);
 		await saveGlobal();
 		expect(writes[0].agent.defaultModel).toBe("q:opaque");
-		expect(writes[0].agent.summaryModel).toBe("auto:example");
+		expect(writes[0].agent).not.toHaveProperty("summaryModel");
+		expect(latestSettings?.summaryModel).toBe("auto:example");
 	});
 });
 

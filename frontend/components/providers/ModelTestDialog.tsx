@@ -30,7 +30,7 @@ interface ModelTestDialogProps {
 	onClose: () => void;
 	/** Concrete model reference sent to the diagnostic endpoint. */
 	modelValue: string;
-	/** Original narrator selection (for example an aggregation reference). */
+	/** Original narrator selection, which may use automatic source selection. */
 	selectedModelValue?: string;
 	sourceError?: string;
 }
@@ -344,7 +344,7 @@ export function ModelTestDialog({
 				{selectedDisplayModel !== modelValue && (
 					<Group gap="xs">
 						<Text size="sm" c="dimmed">
-							{t("modelTestResolvedMember")}:
+							{t("modelTestResolvedSource")}:
 						</Text>
 						<Code>{modelValue}</Code>
 					</Group>
@@ -424,7 +424,7 @@ export function ModelTestDialog({
 									<strong>{t("modelTestDiagnosticId")}:</strong> {diagnostics.id}
 								</Text>
 								<Text size="xs">
-									<strong>{t("modelTestResolvedMember")}:</strong> {diagnostics.resolvedProvider} /{" "}
+									<strong>{t("modelTestResolvedSource")}:</strong> {diagnostics.resolvedProvider} /{" "}
 									{diagnostics.resolvedModel}
 								</Text>
 								<Text size="xs">

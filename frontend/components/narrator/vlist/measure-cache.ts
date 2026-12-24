@@ -381,10 +381,9 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 	// Completeness changes the request gate even when the measured prefix and
 	// viewport are identical. The nested trace path keys it via `|tdn:`.
 	if (typeof d.truncatedLeafCount === "number") rev += `|tp:${d.truncatedLeafCount}`;
-	// The live permission form's reserve on a STANDALONE card (the drilled-in card's
-	// copy is keyed by `traceRevision`). Height-affecting, and it is the only component
-	// that moves when the form's painted height is reported.
-	rev += permissionFormRevision(d.permissionForm);
+	// Live questions are absent from the read-only replay. Include their immutable
+	// text even if the tool status and request id did not change.
+	rev += permissionFormRevision(d.permissionForm, textSignature);
 	// Grouped cards measure their children as standalone tools. Include the
 	// wrapping sources, not just the presence of a permission form.
 	if (Array.isArray(d.toolCalls)) {
@@ -392,7 +391,7 @@ function dataRevision(data: unknown, textSignature: TextSignature): string | und
 		for (const child of d.toolCalls) {
 			if (!child || typeof child !== "object") continue;
 			rev += `|child:${child.status ?? ""}`;
-			rev += permissionFormRevision(child.permissionForm);
+			rev += permissionFormRevision(child.permissionForm, textSignature);
 			rev += detailTextRevision(child.detail, textSignature);
 			rev += reflectionRevision(child.reflection, textSignature);
 		}
@@ -533,10 +532,10 @@ function diffStatsRevision(value: unknown): string {
 /**
  * Revision of a card's live permission-form reserve (`ToolCallData.permissionForm`).
  *
- * O(1): the painted height is one number; the prediction is a flat record of a dozen
- * primitive region flags/counts, so its keys are read directly rather than stringified.
+ * Most predictions are flat. The blocking question adds its bounded prompt
+ * and option signatures, using the same exact-text validation as the replay.
  */
-function permissionFormRevision(value: unknown): string {
+function permissionFormRevision(value: unknown, textSignature: TextSignature): string {
 	if (value == null || typeof value !== "object") return "";
 	const form = value as { prediction?: unknown; height?: unknown };
 	let rev = "|pf";
@@ -544,6 +543,8 @@ function permissionFormRevision(value: unknown): string {
 	const prediction = form.prediction;
 	if (prediction != null && typeof prediction === "object") {
 		const p = prediction as Record<string, unknown>;
+		if (Array.isArray(p.questions))
+			rev += leafTextRevision({ questions: p.questions }, textSignature);
 		for (const key of PERMISSION_PREDICTION_KEYS) {
 			const v = p[key];
 			if (v === undefined) continue;
@@ -556,6 +557,10 @@ function permissionFormRevision(value: unknown): string {
 /** Every height-bearing field of `InlinePermissionData`, in a fixed order. */
 const PERMISSION_PREDICTION_KEYS = [
 	"readOnly",
+	"questionDefer",
+	"questionReflect",
+	"questionPlaceholder",
+	"hasCountdown",
 	"hasExecutionTarget",
 	"executionCwdLines",
 	"executionPathLines",
@@ -699,9 +704,7 @@ function traceRevision(d: Record<string, unknown>, textSignature: TextSignature)
 			if (card.contentRole === "auxiliary") {
 				rev += `|auxcard:${textSignature(String(card.toolName ?? ""))}:${textSignature(String(card.summary ?? ""))}:${String(card.category ?? "")}:${String(card.sourceStatus ?? "")}`;
 			}
-			// The live form's reserve: appears/disappears with the request and grows
-			// with the painted height, while status and key can stay put.
-			rev += permissionFormRevision(card.permissionForm);
+			rev += permissionFormRevision(card.permissionForm, textSignature);
 			// A drilled-in card paints its deadline from the cached measured payload.
 			// `timeout_updated` changes only this field, so its trace must re-key even
 			// though the nested card's height is unchanged.
@@ -709,12 +712,8 @@ function traceRevision(d: Record<string, unknown>, textSignature: TextSignature)
 			if (typeof card.truncatedLeafCount === "number") rev += `|tdn:${card.truncatedLeafCount}`;
 			rev += detailTextRevision(card.detail, textSignature);
 			rev += reflectionRevision(card.reflection, textSignature);
-			// A drilled-in SUBAGENT card is measured with `measureSubagentCard`, so it
-			// has the SAME live-patch exposure the standalone card has: the activity /
-			// conclusion patches grow it while spec.key, messageVersion and opts all
-			// stay put (see `subagentRevision`), and the prompt fold is per-card state
-			// the trace's own `opts` never carries. Gated on `agentType` inside, so an
-			// ordinary tool card's payload contributes nothing.
+			// A drilled delegation has the same paint-only updates and reader-owned
+			// details as a standalone card; neither changes the trace's own options.
 			rev += subagentRevision(card, textSignature);
 		}
 	}
@@ -724,20 +723,9 @@ function traceRevision(d: Record<string, unknown>, textSignature: TextSignature)
 /**
  * Revision of a SubagentCard payload.
  *
- * A subagent card's inner content can grow on the LIVE PATCH channel without
- * its outer frame moving: `spec.key` stays `tool-<toolUseId>`,
- * `applyLivePatch` deliberately keeps `messageVersion` fixed, and the activity /
- * conclusion patches never touch `opts`. Two concrete regressions this closes:
- *
- * - `patchSubagentActivity` writes only `_subagentActivity`, which the adapter
- *   turns into `recentCallCount`. The recent-calls block is pure arithmetic on
- *   that count (measure-subagent's `recentRowCount`), so a card that was measured
- *   with zero calls served a height with the whole block missing — the rows were
- *   then clipped away entirely because the renderer draws `recentCallsHeight`.
- * - A historical full-output load updates `outputJson`, which the adapter turns into
- *   `resultText` / `resultPreview`. On a card that is ALREADY `success` with no
- *   error the status does not move, so nothing else in the key changes while the
- *   result preview line (collapsed) or the capped result body (expanded) appears.
+ * Activity and result patches may leave messageVersion and spec.key untouched.
+ * Include the bounded painting inputs so a fixed card still repaints, including
+ * when it is drilled into from a trace. Panel lifecycle is React context only.
  *
  * Gated on `agentType` — required on SubagentCardData and absent from every other
  * element's data — so no other kind pays for the walk.
@@ -749,7 +737,15 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 	if (typeof d.agentType !== "string") return "";
 	let rev = `|ga:${d.agentType}`;
 	if (d.launchStatus) rev += `|launch:${d.launchStatus}`;
-	// Recent calls: the ROW COUNT is what drives the block height (capped at 3).
+	if (typeof d.preferenceKey === "string") rev += `|pref:${textSignature(d.preferenceKey)}`;
+	if (typeof d.sessionId === "string") rev += `|session:${d.sessionId}`;
+	if (d.isAgentUpdate) rev += "|update";
+	if (d.resultOpen) rev += "|result-open";
+	if (d.streamingPrompt) rev += "|writing-prompt";
+	if (d.reservePromptCap) rev += "|gpfix:1";
+	if (typeof d.committedPromptBlockHeight === "number")
+		rev += `|gph:${d.committedPromptBlockHeight}`;
+	// Recent calls share three fixed slots.
 	if (typeof d.recentCallCount === "number") rev += `|gn:${d.recentCallCount}`;
 	if (Array.isArray(d.recentCallNames)) {
 		rev += `|gk:${Math.min(3, d.recentCallNames.length)}`;
@@ -783,17 +779,13 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 		}
 	}
 	if (d.hasRecentCallsButton === true) rev += "|gb:1";
-	// Badge labels ride the card's fixed badge row today, so they are height-neutral
-	// — keyed anyway because the identity patch writes them ALONE (nothing else in
-	// the key would move), which makes them free insurance if that row ever wraps.
+	// Model and effort can arrive as an independent identity patch.
 	if (typeof d.model === "string") rev += `|go:${d.model}`;
 	const inh = d.modelInheritance as { source?: string; model?: string } | undefined;
 	if (inh?.source) rev += `|gi:${inh.source}:${inh.model ?? ""}`;
 	if (typeof d.reasoningEffort === "string") rev += `|ge:${d.reasoningEffort}`;
 	if (d.isBackground === true) rev += "|gg:1";
-	// The outline task the agent was sent with (P2 PR 9b): the task row is height-bearing by its
-	// presence, and its title, link and the late badge are painted from the cached payload. The
-	// conclusion patch can bring all three alone (the note arrives with the result).
+	// The outline title, link and late badge can all arrive with the result.
 	const delegation = d.delegation as
 		{ title?: unknown; address?: unknown; late?: unknown } | undefined;
 	if (delegation && typeof delegation === "object") {
@@ -801,29 +793,20 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 		rev += `|gta:${typeof delegation.address === "string" ? delegation.address : ""}`;
 		rev += `|gtl:${typeof delegation.late === "string" ? delegation.late : ""}`;
 	}
-	// Measured bodies: the description wraps when expanded, the prompt and result
-	// are measured up to their caps.
+	// Text still has to repaint even though the header no longer wraps.
 	if (typeof d.description === "string") rev += `|gd:${textSignature(d.description)}`;
 	if (d.promptBody && typeof d.promptBody === "object")
 		rev += leafTextRevision(d.promptBody as Record<string, unknown>, textSignature);
 	if (d.promptOpen === true) rev += "|gq:1";
 	// The availability bit flips on hydration; the cap reservations do not.
 	if (d.promptTruncated === true) rev += "|gt:1";
-	if (d.reservePromptCap === true) rev += "|gpfix:1";
-	if (d.reserveResultCap === true) rev += "|grfix:1";
 	if (d.resultBody && typeof d.resultBody === "object")
 		rev += leafTextRevision(d.resultBody as Record<string, unknown>, textSignature);
 	if (typeof d.resultPreview === "string") rev += `|gv:${textSignature(d.resultPreview)}`;
-	// File changes. HEIGHT-AFFECTING (unlike the tool card's `diffStats`): this is a
-	// row list, so the count decides the block's height, and the expand flag changes
-	// how many rows are drawn. The per-row content is keyed too because the rows are
-	// painted from the cached payload — a corrected figure or a reordered list would
-	// otherwise keep drawing the previous numbers.
+	// A corrected figure or reordered file list must repaint in the same budget.
 	rev += subagentFileChangesRevision(d.fileChanges);
 	if (d.fileChangesExpanded === true) rev += "|gfx:1";
-	// Nested helpers: the row COUNT (and the overflow row) decide height; each row's
-	// status, awaiting mark and title are painted from the cached payload, and the live
-	// `subagent_nested_changed` patch writes them alone. Bounded: at most 5 short rows.
+	// Nested helper status and labels arrive independently of the launch call.
 	if (Array.isArray(d.nestedAgents)) {
 		rev += `|gnr:${d.nestedAgents.length}:${typeof d.nestedTotal === "number" ? d.nestedTotal : 0}`;
 		for (const agent of d.nestedAgents as Array<Record<string, unknown>>) {
@@ -831,8 +814,7 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 			if (typeof agent.title === "string") rev += `:${textSignature(agent.title)}`;
 		}
 	}
-	// Permission blocks force expansion and add their own bodies; presence + count
-	// is enough because the bodies themselves are keyed by the permission measure.
+	// Approval controls live outside the fixed row.
 	if (d.selfPermission != null) rev += "|gf:1";
 	if (Array.isArray(d.pendingPermissions)) rev += `|gz:${d.pendingPermissions.length}`;
 	return rev;
@@ -841,7 +823,7 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 /**
  * Cache-key fragment for a subagent card's file-change list.
  *
- * The row COUNT is height-bearing; the tallies and per-row figures are painted from
+ * The tallies and per-row figures are painted from
  * the cached payload and so need keying for the same reason `recentCallSummaries`
  * does. Bounded work: the list is already capped by the server's aggregate limit, and
  * each row contributes a short path plus two integers.
@@ -1173,10 +1155,13 @@ function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignatu
 	// unanswered card's cached height and the answer row is clipped away.
 	if (Array.isArray(d.questions)) {
 		rev += `|aq:${d.questions.length}`;
+		if (typeof d.context === "string") rev += `|ax:${textSignature(d.context)}`;
 		for (const question of d.questions as unknown[]) {
 			if (question == null || typeof question !== "object") continue;
 			const q = question as Record<string, unknown>;
 			if (typeof q.header === "string") rev += `|ah:${textSignature(q.header)}`;
+			if (typeof q.description === "string") rev += `|aqd:${textSignature(q.description)}`;
+			if (q.multiSelect === true) rev += "|aqm:1";
 			if (q.omitHeader === true) rev += "|ao:1";
 			if (typeof q.answer === "string") rev += `|aa:${textSignature(q.answer)}`;
 			if (typeof q.customAnswer === "string") rev += `|ac:${textSignature(q.customAnswer)}`;
@@ -1229,8 +1214,8 @@ function digestOpts(opts: Record<string, unknown>): string {
 	let result = "";
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
-		// Plans, including drilled-in ones, now use the same fixed cap as other
-		// scroll boxes. Viewport-only changes must not churn the geometry family.
+		// Plans use document-independent caps, including inside a trace.
+		// Viewport-only changes must not churn the geometry family.
 		if (!k || k === "viewportHeight") continue;
 		const v = opts[k];
 		if (v === undefined) continue;

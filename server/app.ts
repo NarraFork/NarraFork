@@ -15,6 +15,11 @@ import { stallTimeBetween, trackInFlight } from "./lib/event-loop-monitor";
 import { gitAvailable, recheckGit } from "./lib/git-status";
 import { generateId } from "./lib/id";
 import { logger } from "./lib/logger";
+import {
+	describeCurrentMainThreadEntry,
+	httpEntryLabel,
+	isMainThreadEntryTimingEnabled,
+} from "./lib/main-thread/entries";
 import { narratorPrincipalOf } from "./lib/narrator-access";
 import { getRuntimeEnvironment } from "./lib/platform";
 import { readFanoutHttpMiddleware } from "./lib/read-fanout-diagnostics";
@@ -26,6 +31,7 @@ import { APP_VERSION, GIT_COMMIT } from "./lib/version";
 import { requireSessionAuth } from "./middleware/auth";
 import { adminRoutes } from "./routes/admin";
 import { anthropicRoutes } from "./routes/anthropic";
+import { artifactRoutes, publicArtifactRoutes } from "./routes/artifacts";
 import { authRoutes } from "./routes/auth";
 import { benchmarkRoutes } from "./routes/benchmarks";
 import brandingRoutes from "./routes/branding";
@@ -304,19 +310,26 @@ app.use("/api/*", async (c, next) => {
 	// SQL tracing (NF_SQL_TRACE): every statement this request runs is attributed to this span.
 	// The label is refined to the matched route pattern once routing has happened.
 	const sqlSpan = startSqlTraceSpan("http", c.req.method, { path: c.req.path });
+	// Main-thread profiler: work this request starts is charged to the narrator it is about.
+	if (isMainThreadEntryTimingEnabled()) {
+		const narratorId = c.req.path.match(/^\/api\/narrators\/([A-Za-z0-9_-]+)/)?.[1];
+		if (narratorId) describeCurrentMainThreadEntry({ narratorId });
+	}
 	try {
 		await runInSqlTraceSpan(sqlSpan, next);
 	} finally {
-		if (sqlSpan) {
+		const routeLabel = () => {
 			// The handler is the last concrete-method route; `ALL` entries are middleware.
 			const handler = matchedRoutes(c).findLast((route) => route.method !== "ALL");
 			// Unmatched paths fall back to the raw path with id-like segments collapsed, so 404s
 			// and wildcard routes do not create one label per resource id.
-			sqlSpan.label = `${c.req.method} ${
-				handler && !handler.path.endsWith("*")
-					? handler.path
-					: c.req.path.replace(/\/(?=[^/]*\d)[A-Za-z0-9_-]{8,}(?=\/|$)/g, "/:id")
-			}`;
+			return handler && !handler.path.endsWith("*")
+				? `${c.req.method} ${handler.path}`
+				: httpEntryLabel(c.req.method, c.req.path);
+		};
+		if (isMainThreadEntryTimingEnabled()) describeCurrentMainThreadEntry({ label: routeLabel() });
+		if (sqlSpan) {
+			sqlSpan.label = routeLabel();
 			sqlSpan.end({ status: c.res.status, ...stallTimeBetween(startedAt, performance.now()) });
 			try {
 				c.res.headers.append("Server-Timing", sqlSpan.serverTiming());
@@ -443,6 +456,7 @@ app.route("/api/external/v1", externalV1Routes);
 
 // Anonymous sharing is a closed, Share-token-only prefix, never a login bypass.
 app.route("/api/public/narrator-shares", publicNarratorShareRoutes);
+app.route("/api/public/artifacts", publicArtifactRoutes);
 
 // Claimed by the `narrafork://` protocol client, which has no session: the one-time token is the
 // credential (see lib/reveal-protocol.ts).
@@ -474,6 +488,7 @@ app.route("/api/fs", fsPublicDownloadRoutes);
 // to the internal UI/API surface.
 app.use("/api/*", requireSessionAuth);
 app.route("/api/remote-access", remoteAccessRoutes);
+app.route("/api/artifacts", artifactRoutes);
 
 // When git is not installed, only block routes that are known to execute git.
 // Most settings, account, AI provider, standalone narrator, search, upload, and

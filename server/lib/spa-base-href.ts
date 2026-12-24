@@ -195,14 +195,11 @@ export function injectSpaBaseHref(html: string, requestPath: string): string {
  * policy existed: `Disallow` stops future crawls but never de-indexes, while
  * `noindex` on the live response eventually does.
  *
- * That includes public narrator shares: readable by anyone holding the link, but
- * still a private instance's conversation. They already carried this header before
- * the policy became app-wide, and they are the only pages that also drop caching
- * and the referrer — everything else sits behind authentication.
+ * Public narrator and artifact shares can be opened without login. Drop caching and
+ * the referrer on their document responses as well.
  */
 export function spaIndexHeaders(requestPath: string): Record<string, string> {
-	const publicShare =
-		requestPath === "/shared/narrators" || requestPath.startsWith("/shared/narrators/");
+	const publicShare = /^\/shared\/(?:narrators|artifacts)(?:\/|$)/.test(requestPath);
 	return {
 		"Content-Type": "text/html; charset=utf-8",
 		"Cache-Control": publicShare ? "no-store" : "no-cache",

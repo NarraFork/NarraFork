@@ -288,7 +288,7 @@ function fakeGitHub(options: GitHubReleaseOptions) {
 			if (isReleaseCreate(args)) {
 				const tag = `v${options.version}`;
 				const repository = options.repository ?? DEFAULT_GITHUB_REPOSITORY;
-				const prerelease = releaseChannel(options.version) === "beta";
+				const prerelease = releaseChannel(options.version, options.changelog) === "beta";
 				const body = githubReleaseBody(options.changelog, {
 					repository,
 					version: options.version,
@@ -940,6 +940,22 @@ describe("GitHub release assets and lifecycle", () => {
 		expect(gh.calls.some(isReleaseCreate)).toBe(false);
 	});
 
+	test("publishes a stable patch directly as Latest, never as a prerelease", async () => {
+		const { options } = fixture("1.2.1");
+		options.changelog = { version: options.version, channel: "stable", en: "Fix", "zh-CN": "修复" };
+		const gh = fakeGitHub(options);
+		await publishGitHubRelease({ ...options, run: gh.run });
+		expect(gh.release?.prerelease).toBe(false);
+		expect(gh.calls.find((args) => args[1] === "edit")).toContain("--latest=true");
+	});
+
+	test("rejects cross-version, unknown and suffixed stable declarations", () => {
+		expect(() => releaseChannel("1.2.1", { version: "1.2.2", channel: "stable" })).toThrow();
+		expect(() => releaseChannel("1.2.1", { version: "1.2.1", channel: "stabel" })).toThrow();
+		expect(() =>
+			releaseChannel("1.2.1-rc.1", { version: "1.2.1-rc.1", channel: "stable" }),
+		).toThrow();
+	});
 	test("checks annotated tags and marks non-x.y.0 as prerelease", async () => {
 		const { options } = fixture("1.2.1");
 		const gh = fakeGitHub(options);

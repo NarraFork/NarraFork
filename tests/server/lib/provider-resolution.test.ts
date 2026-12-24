@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getProvider, resolveProviderAndModel } from "../../../server/lib/agent/provider";
 import { __setCodexManagerForTests, CodexManager } from "../../../server/lib/codex-manager";
-import { AppError } from "../../../server/lib/errors";
+import { AppError, ValidationError } from "../../../server/lib/errors";
 import {
 	bindModelCatalogSettings,
 	getCatalogModelIdsForProvider,
@@ -14,11 +14,14 @@ import {
 import { deleteNugCachedModels, setNugCachedModels } from "../../../server/lib/nug-model-cache";
 import { isProviderUnavailableError } from "../../../server/lib/provider-availability-error";
 import {
+	AutoModelUnavailableError,
 	expandAllowedPoolForDisplay,
 	getBuiltinCodexModels,
 	getContextThresholds,
 	getModelContextWindow,
+	getSummaryModelContextWindowDetail,
 	LARGE_CONTEXT_BOUNDARY,
+	registerAutoSourceProbe,
 	resolveAllowedModelCandidate,
 	resolveEffectiveModel,
 	resolveProvider,
@@ -106,6 +109,22 @@ function addAnthropicProvider(prefix: string): void {
 			defaultModel: "claude-sonnet-4-20250514",
 		},
 	];
+}
+
+const autoOpus = "auto:claude-opus-4-6";
+const directOpus = "anthropic:claude-opus-4-6";
+const relayOpus = "relay:claude-opus-4.6";
+
+function configureOpusSources(): void {
+	settings.anthropicProviders = ["anthropic", "relay"].map((prefix) => ({
+		id: `${prefix}-id`,
+		name: prefix,
+		prefix,
+		apiKey: "fixture-key",
+		baseUrl: `https://${prefix}.invalid/v1`,
+		defaultModel: "claude-opus-4-6",
+	}));
+	settings.agent.customModels = [directOpus, relayOpus].map((value) => ({ value, label: value }));
 }
 
 describe("resolveProvider fallback order", () => {
@@ -260,22 +279,20 @@ describe("resolveProviderAndModel behavior", () => {
 		expect(resolved.model).not.toContain("__default__");
 	});
 
-	test("follow-default 支持聚合默认模型并解析到成员模型", () => {
-		addOpenaiProvider("deepseek");
-		settings.agent.modelAggregations = [
-			{
-				id: "aggtest",
-				name: "Test Aggregation",
-				models: ["deepseek:gpt-4o"],
-				routingMode: "priority",
-			},
-		];
-		settings.agent.defaultModel = "__agg__:aggtest";
-
-		const resolved = resolveProviderAndModel("__default__");
-
-		expect(resolved.provider).toBe("deepseek");
-		expect(resolved.model).toBe("deepseek:gpt-4o");
+	test("跟随自动默认模型会沿用上次来源，但不会绕过仅手动限制", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = autoOpus;
+		expect(resolveProviderAndModel("__default__", "relay")).toMatchObject({
+			provider: "relay",
+			model: relayOpus,
+		});
+		settings.agent.autoExcludedProviders = ["relay"];
+		expect(resolveProviderAndModel("__default__", "relay")).toMatchObject({
+			provider: "anthropic",
+			model: directOpus,
+		});
+		expect(resolveProviderAndModel(relayOpus).model).toBe(relayOpus);
+		expect(settings.agent.defaultModel).toBe(autoOpus);
 	});
 
 	// 这里刻意不做硬 fallback：回退会命名一个用户从未配置的 provider，
@@ -333,19 +350,31 @@ describe("resolveProviderAndModel behavior", () => {
 		expect(() => resolveEffectiveModel("__summary__")).toThrow(/No default model is configured/);
 	});
 
-	test("空聚合的 defaultModel 报错而非回退到硬编码模型", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "empty-agg",
-				name: "Empty Aggregation",
-				models: [],
-				routingMode: "priority",
-			},
-		];
-		settings.agent.defaultModel = "__agg__:empty-agg";
-
-		expect(() => resolveEffectiveModel("__default__")).toThrow(/No default model is configured/);
+	test("默认模型没有自动候选时报出该模型不可用，不改用其他模型", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = autoOpus;
+		settings.agent.hiddenModels = [directOpus];
+		settings.agent.disabledProviders = ["relay"];
+		expect(() => resolveProviderAndModel("__default__")).toThrow(AutoModelUnavailableError);
+		settings.agent.defaultModel = "anthropic:claude-haiku-4-5";
+		expect(() => resolveProviderAndModel(autoOpus)).toThrow(AutoModelUnavailableError);
 	});
+
+	test.each(["__agg__:gone", `__agg__:old:${relayOpus}`, "__unavailable__:mixed"])(
+		"拒绝退役引用 %s，不经默认、摘要或允许池恢复调用",
+		(value) => {
+			configureOpusSources();
+			settings.agent.defaultModel = directOpus;
+			settings.agent.summaryModel = value;
+			expect(() => resolveEffectiveModel(value)).toThrow(ValidationError);
+			expect(() => resolveEffectiveModel("__summary__")).toThrow(ValidationError);
+			expect(resolveAllowedModelCandidate(value, [])).toBeNull();
+			expect(resolveAllowedModelCandidate(relayOpus, [value])).toBeNull();
+			expect(expandAllowedPoolForDisplay([value, directOpus])).toEqual([directOpus]);
+			settings.agent.defaultModel = value;
+			expect(() => resolveEffectiveModel("__default__")).toThrow(ValidationError);
+		},
+	);
 
 	test("未配置 defaultModel 时上下文窗口查询回落到默认档位而不是编造模型", () => {
 		// 这是纯元数据查询（上下文窗口/能力），不能抛错；但也绝不能替换成一个
@@ -355,36 +384,35 @@ describe("resolveProviderAndModel behavior", () => {
 		expect(() => getModelContextWindow("__default__", "")).not.toThrow();
 	});
 
-	test("allowed pool 匹配 follow-default 不推进 balanced 聚合轮询", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "balanced-default-match",
-				name: "Balanced Default Match",
-				models: ["deepseek:model-a", "deepseek:model-b"],
-				routingMode: "balanced",
-			},
-		];
-		settings.agent.defaultModel = "__agg__:balanced-default-match";
-
-		expect(resolveAllowedModelCandidate("__default__", ["__default__"])).toBe("__default__");
-		expect(resolveEffectiveModel("__default__")).toBe("deepseek:model-a");
+	test("允许池匹配与展示保留跟随引用，不提前探测或选定来源", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = autoOpus;
+		const probes: string[] = [];
+		registerAutoSourceProbe((provider) => {
+			probes.push(provider);
+			return { available: provider === "relay", subscription: false };
+		});
+		try {
+			expect(resolveAllowedModelCandidate("__default__", ["__default__"])).toBe("__default__");
+			expect(expandAllowedPoolForDisplay(["__default__"])).toEqual([
+				`default (currently ${directOpus}, ${relayOpus})`,
+			]);
+			expect(probes).toEqual([]);
+			expect(resolveEffectiveModel("__default__")).toBe(relayOpus);
+			expect(probes).toEqual(["anthropic", "relay"]);
+		} finally {
+			registerAutoSourceProbe(null);
+		}
 	});
 
-	test("allowed pool 可将 follow-default 聚合限制到具体成员且不推进轮询", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "balanced-default-concrete",
-				name: "Balanced Default Concrete",
-				models: ["deepseek:model-a", "deepseek:model-b"],
-				routingMode: "balanced",
-			},
-		];
-		settings.agent.defaultModel = "__agg__:balanced-default-concrete";
-
-		expect(resolveAllowedModelCandidate("__default__", ["deepseek:model-b"])).toBe(
-			"deepseek:model-b",
-		);
-		expect(resolveEffectiveModel("__default__")).toBe("deepseek:model-a");
+	test("允许池可将自动默认模型限制到具体来源，但不能纳入已排除的来源", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = autoOpus;
+		expect(resolveAllowedModelCandidate("__default__", [relayOpus])).toBe(relayOpus);
+		expect(resolveEffectiveModel("__default__")).toBe(directOpus);
+		settings.agent.autoExcludedProviders = ["relay"];
+		expect(resolveAllowedModelCandidate("__default__", [relayOpus])).toBeNull();
+		expect(resolveAllowedModelCandidate(relayOpus, [relayOpus])).toBe(relayOpus);
 	});
 });
 
@@ -394,7 +422,6 @@ describe("follow-summary sentinel (__summary__)", () => {
 	beforeEach(() => {
 		snapshot = cloneSettingsSnapshot();
 		resetProviders();
-		settings.agent.modelAggregations = [];
 		__setCodexManagerForTests(undefined);
 	});
 	afterEach(() => {
@@ -430,17 +457,18 @@ describe("follow-summary sentinel (__summary__)", () => {
 		expect(resolveEffectiveModel("__summary__")).toBe("deepseek:default-z");
 	});
 
-	test("摘要模型支持聚合并解析到成员模型", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "sumagg",
-				name: "Summary Agg",
-				models: ["deepseek:m-a", "deepseek:m-b"],
-				routingMode: "balanced",
-			},
-		];
-		settings.agent.summaryModel = "__agg__:sumagg";
-		expect(resolveEffectiveModel("__summary__")).toBe("deepseek:m-a");
+	test("摘要跟随自动模型：无候选才回退到默认，来源恢复后重新选路", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = "anthropic:claude-haiku-4-5";
+		settings.agent.summaryModel = autoOpus;
+		expect(resolveEffectiveModel("__summary__", "relay")).toBe(relayOpus);
+		settings.agent.disabledProviders = ["relay"];
+		expect(resolveEffectiveModel("__summary__", "relay")).toBe(directOpus);
+		settings.agent.autoExcludedProviders = ["anthropic"];
+		expect(resolveEffectiveModel("__summary__")).toBe("anthropic:claude-haiku-4-5");
+		expect(() => resolveEffectiveModel(autoOpus)).toThrow(AutoModelUnavailableError);
+		settings.agent.disabledProviders = [];
+		expect(resolveEffectiveModel("__summary__")).toBe(relayOpus);
 	});
 
 	test("allowed pool 含 __summary__ 时显式摘要目标模型可匹配", () => {
@@ -477,7 +505,6 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 	beforeEach(() => {
 		snapshot = cloneSettingsSnapshot();
 		resetProviders();
-		settings.agent.modelAggregations = [];
 		settings.agent.contextThresholds = undefined;
 		// The unified catalog recognizes custom prefixes through configured providers.
 		// Keep channel identity in the NUG cache, but omit its window to test builtin fallback.
@@ -548,45 +575,48 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 		expect(getModelContextWindow("antigravity:claude-opus-4-6-thinking", "nug")).toBe(1_000_000);
 	});
 
-	test("聚合值(provider/model 被拆分)解析到成员模型的上下文窗口", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "agg1m",
-				name: "1M Agg",
-				models: ["anthropic:claude-sonnet-4.6"],
-				routingMode: "priority",
-			},
-		];
-		// 模拟前端把 "__agg__:agg1m" 拆成 provider="__agg__", model="agg1m"
-		expect(getModelContextWindow("agg1m", "__agg__")).toBe(1_000_000);
-		// 也支持未拆分的完整聚合值
-		expect(getModelContextWindow("__agg__:agg1m", "")).toBe(1_000_000);
+	test("拆分和完整的 auto 引用都读取实际来源的窗口", () => {
+		configureOpusSources();
+		setOwnWindow(relayOpus, 123_000);
+		settings.agent.autoExcludedProviders = ["anthropic"];
+		expect(getModelContextWindow("claude-opus-4-6", "auto")).toBe(123_000);
+		expect(getModelContextWindow(autoOpus, "")).toBe(123_000);
 	});
 
-	test("聚合值不再静默回退到默认上下文长度", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "aggbig",
-				name: "Big Agg",
-				models: ["anthropic:claude-sonnet-4.6"],
-				routingMode: "priority",
-			},
-		];
-		// 修复前：provider="__agg__"、model="aggbig" 匹配不到 → 回落默认值
-		expect(getModelContextWindow("aggbig", "__agg__")).not.toBe(272_000);
+	test("摘要窗口和生成使用相同的回退规则，不将默认窗口借给显式自动选择", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = "deepseek:deepseek-chat";
+		settings.agent.summaryModel = autoOpus;
+		setOwnWindow(settings.agent.defaultModel, 123_000);
+		settings.agent.hiddenModels = [directOpus, relayOpus];
+		expect(getSummaryModelContextWindowDetail()).toEqual({
+			contextWindow: 123_000,
+			source: "user",
+		});
+		expect(getSummaryModelContextWindowDetail(autoOpus).source).toBe("fallback");
 	});
 
-	test("pinned 聚合值解析到被钉住的成员", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "aggpin",
-				name: "Pinned Agg",
-				models: ["anthropic:claude-sonnet-4.6", "deepseek:deepseek-chat"],
-				routingMode: "priority",
-			},
-		];
-		setOwnWindow("deepseek:deepseek-chat", 123_000);
-		expect(getModelContextWindow("aggpin:deepseek:deepseek-chat", "__agg__")).toBe(123_000);
+	test("同一 NUG 的两个手动渠道保留完整绑定，窗口互不覆盖", () => {
+		const model = "claude-opus-4-6";
+		const channels = ["antigravity", "devin"];
+		setNugCachedModels(
+			"nug-id",
+			channels.map((channel) => ({
+				id: `${channel}:${model}`,
+				model,
+				channel,
+				channelType: "anthropic",
+			})),
+		);
+		settings.agent.autoExcludedProviders = ["nug"];
+		const first = `nug:antigravity:${model}`;
+		const second = `nug:devin:${model}`;
+		setOwnWindow(first, 200_000);
+		setOwnWindow(second, 750_000);
+		expect(resolveProviderAndModel(first)).toMatchObject({ provider: "nug", model: first });
+		expect(resolveProviderAndModel(second)).toMatchObject({ provider: "nug", model: second });
+		expect(getModelContextWindow(`antigravity:${model}`, "nug")).toBe(200_000);
+		expect(getModelContextWindow(second, "nug")).toBe(750_000);
 	});
 
 	test("follow-default 哨兵解析到默认模型的上下文窗口", () => {
@@ -594,57 +624,40 @@ describe("getModelContextWindow / getContextThresholds 解析元模型引用", (
 		expect(getModelContextWindow("__default__", "")).toBe(1_000_000);
 	});
 
-	test("聚合大上下文模型选中 large 档阈值", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "agglarge",
-				name: "Large Agg",
-				models: ["anthropic:claude-sonnet-4.6"],
-				routingMode: "priority",
-			},
-		];
+	test("自动路由切换来源后，压缩阈值跟随来源窗口档位", () => {
+		configureOpusSources();
+		setOwnWindow(relayOpus, 200_000);
 		settings.agent.contextThresholds = {
 			standard: { compactStart: 90 },
 			large: { compactStart: 85 },
 		};
-		// 成员是 1M 模型，应越过 LARGE_CONTEXT_BOUNDARY 落 large 档
 		expect(LARGE_CONTEXT_BOUNDARY).toBe(600_000);
-		expect(getContextThresholds("agglarge", "__agg__")).toEqual({
-			compactStart: 85,
-		});
+		expect(getContextThresholds(autoOpus, "")).toEqual({ compactStart: 85 });
+		settings.agent.disabledProviders = ["anthropic"];
+		expect(getContextThresholds(autoOpus, "")).toEqual({ compactStart: 90 });
 	});
 
-	test("解析聚合上下文窗口不推进 balanced 轮询", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "aggbal",
-				name: "Balanced Agg",
-				models: ["anthropic:claude-sonnet-4.6", "deepseek:deepseek-chat"],
-				routingMode: "balanced",
-			},
-		];
-		// 多次查询窗口应保持稳定(取第一个成员)，且不影响后续 resolveEffectiveModel 轮询
-		expect(getModelContextWindow("aggbal", "__agg__")).toBe(1_000_000);
-		expect(getModelContextWindow("aggbal", "__agg__")).toBe(1_000_000);
-		expect(resolveEffectiveModel("__agg__:aggbal")).toBe("anthropic:claude-sonnet-4.6");
+	test("反复读取窗口不把自动默认选择固定到预览来源", () => {
+		configureOpusSources();
+		settings.agent.defaultModel = autoOpus;
+		setOwnWindow(relayOpus, 200_000);
+		expect(getModelContextWindow("__default__", "")).toBe(1_000_000);
+		expect(getModelContextWindow("__default__", "")).toBe(1_000_000);
+		expect(settings.agent.defaultModel).toBe(autoOpus);
+		expect(resolveEffectiveModel("__default__", "relay")).toBe(relayOpus);
 	});
 
-	test("具体模型不受影响", () => {
-		const concrete = (): Array<number | null> => [
-			getModelContextWindow("claude-sonnet-4.6", "anthropic"),
-			getModelContextWindow("deepseek-chat", "deepseek"),
-		];
-		settings.agent.modelAggregations = [];
-		const before = concrete();
-		settings.agent.modelAggregations = [
-			{
-				id: "aggconcrete",
-				name: "Concrete Agg",
-				models: ["deepseek:deepseek-chat", "anthropic:claude-sonnet-4.6"],
-				routingMode: "priority",
-			},
-		];
-		expect(concrete()).toEqual(before);
+	test("来源优先级影响自动选择，但不改写固定来源的窗口", () => {
+		configureOpusSources();
+		setOwnWindow(relayOpus, 200_000);
+		expect(getModelContextWindow(autoOpus, "")).toBe(1_000_000);
+		settings.agent.modelRouting = {
+			revision: "prefer-relay",
+			overrides: { "claude-opus-4-6": { mode: "ordered", sources: [relayOpus, directOpus] } },
+		};
+		expect(getModelContextWindow(autoOpus, "")).toBe(200_000);
+		expect(getModelContextWindow(directOpus, "anthropic")).toBe(1_000_000);
+		expect(getModelContextWindow(relayOpus, "relay")).toBe(200_000);
 	});
 
 	test("1M 是默认值而非地板：显式配置的更小窗口优先", () => {

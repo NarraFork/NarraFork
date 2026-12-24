@@ -18,6 +18,7 @@ export type SupportedLanguage = Locale;
 export const namespaces = [
 	"common",
 	"errors",
+	"artifacts",
 	"containers",
 	"dashboard",
 	"git",
@@ -107,6 +108,7 @@ const PUBLIC_PATH_NAMESPACES = new Map<string, Namespace[]>([
 export function getNamespacesForPath(pathname: string): Namespace[] {
 	const path = normalizePathname(pathname);
 	if (path.startsWith("/shared/narrators/")) return ["common", "errors", "publicShare"];
+	if (path.startsWith("/shared/artifacts/")) return ["common", "errors", "artifacts"];
 
 	// Private windows share auth/theme, not the navigation's translation bundles.
 	if (path === "/windows" || path.startsWith("/windows/")) {
@@ -143,6 +145,7 @@ export function getNamespacesForPath(pathname: string): Namespace[] {
 function getRouteNamespaces(path: string): Namespace[] {
 	if (path === "/changelog") return ["common", "nav", "settings"];
 	if (path === "/") return ["common", "nav", "dashboard"];
+	if (path === "/artifacts") return ["artifacts"];
 	if (path === "/projects") return ["common", "nav", "projects"];
 	if (path.startsWith("/projects/")) {
 		return ["common", "nav", "projects", "narrator", "settings", "terminal", "git", "chat"];

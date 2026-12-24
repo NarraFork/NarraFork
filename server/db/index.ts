@@ -44,6 +44,7 @@ import { acquireInstanceLock, releaseInstanceLock } from "../lib/instance-lock";
 import { logger } from "../lib/logger";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { settings } from "../lib/settings";
+import { instrumentConnectionsForObserver } from "../lib/sql-trace";
 import type { DatabaseMaintenancePort } from "./backend/maintenance-port";
 import { createSqliteLifecycle, type SqliteLifecycle } from "./backend/sqlite-lifecycle";
 import { createSqliteMaintenance } from "./backend/sqlite-maintenance";
@@ -137,6 +138,9 @@ if (databaseConfig.backend === "postgres") {
 				`is SQLite; the URL is ignored. Set NF_DATABASE_BACKEND=postgres to opt in.`,
 		);
 	}
+	// The main-thread profiler charges statements to the request or run that issued them; its
+	// timing wrapper can only be installed as a connection opens.
+	if (settings.diagnostics?.mainThreadProfiler?.enabled) instrumentConnectionsForObserver();
 	const lifecycle = createSqliteLifecycle({
 		applyDataBackfills: applySqliteDataBackfills,
 		// WAL checkpoints run on a background thread instead of inside ordinary commits
@@ -235,8 +239,8 @@ export function markDatabaseCleanShutdown(): boolean {
  *
  * Used on the degraded graceful-shutdown path (a teardown step timed out or failed, or requests
  * never drained). We still stop the periodic upkeep timer and release the lock so an
- * update-handoff replacement can start, but we deliberately leave the clean marker unset so the
- * next startup verifies rather than trusting a shutdown we could not prove was consistent.
+ * update-handoff replacement can start, but we deliberately leave the clean marker unset: it must
+ * not claim a shutdown we could not prove was consistent. The next startup scans nothing for it.
  */
 export function releaseDatabaseInstanceLockOnly(): void {
 	if (sqliteLifecycle) {

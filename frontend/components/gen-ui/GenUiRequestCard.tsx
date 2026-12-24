@@ -3,20 +3,25 @@ import { ActionIcon, Box, Button, Center, Group, Loader, Menu, Stack, Text } fro
 import type { GenUiRequestDetail } from "@shared/gen-ui-request";
 import { GEN_UI_INLINE_HEIGHTS, readGenUiInlineSize } from "@shared/gen-ui-tool-policy";
 import { IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { useNarratorPanelVisible } from "../narrator/narrator-panel-visibility";
+import { CanvasRequestButton } from "../narrator/question/CanvasRequestButton";
+import { useSessionAttentionPresentation } from "../narrator/question/session-attention-context";
 import { InlineRender } from "./InlineRender";
-import { previewDraftKey, type PreviewTarget } from "./preview-target";
+import type { PreviewTarget } from "./preview-target";
 import { usePreview } from "./PreviewHost";
 import { PreviewWindowButton } from "./PreviewWindowButton";
-import { readRequestAnswer, type RequestIdentity } from "./request-client";
+import { readRequestAnswer } from "./request-client";
 import { type RequestCallbacks, useRequestState } from "./request-state";
+import { readUiState, type RequestTarget, subscribeUiState } from "./shared-state";
 
-export interface GenUiRequestCardProps extends RequestIdentity, RequestCallbacks {
-	toolUseId?: string;
+export interface GenUiRequestCardProps extends RequestTarget, RequestCallbacks {
 	height?: number;
 	/** A WS update removed the inbox item before the POST returned. Hide its contents now. */
 	pendingOnly?: boolean;
+	/** A retired task may show only the authorized terminal receipt and this page's draft. */
+	outcomeOnly?: boolean;
 	/** Already inside a PreviewSurface with its own window controls and zoom. */
 	standalone?: boolean;
 }
@@ -41,7 +46,7 @@ function RequestPreviewButtons({ detail }: { detail: GenUiRequestDetail }) {
 			{preview.open && (
 				<ActionIcon
 					size="sm"
-					variant="subtle"
+					variant="default"
 					aria-label={t("genUi.expand")}
 					title={t("genUi.expand")}
 					onClick={preview.open}
@@ -60,6 +65,8 @@ export function GenUiRequestCard(props: GenUiRequestCardProps) {
 	const { t } = useTranslation("narrator");
 	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
 	const [generation] = useState(auth.generation);
+	const visible = useNarratorPanelVisible();
+	if (!visible) return null;
 	const { narratorId, requestId, toolCallId, toolUseId } = props;
 	const unavailable =
 		!auth.hasToken ||
@@ -70,7 +77,13 @@ export function GenUiRequestCard(props: GenUiRequestCardProps) {
 		(toolUseId !== undefined && !toolUseId);
 	if (unavailable || !auth.userId)
 		return (
-			<Center h={props.height ?? (props.standalone ? "100%" : GEN_UI_INLINE_HEIGHTS.md)}>
+			<Center
+				h={
+					props.outcomeOnly
+						? undefined
+						: (props.height ?? (props.standalone ? "100%" : GEN_UI_INLINE_HEIGHTS.md))
+				}
+			>
 				{unavailable ? (
 					<Text role="alert" size="xs" p="xs">
 						{t("genUi.request.unavailable")}
@@ -82,7 +95,14 @@ export function GenUiRequestCard(props: GenUiRequestCardProps) {
 		);
 	return (
 		<AuthorizedRequest
-			key={JSON.stringify([narratorId, requestId, toolCallId, toolUseId])}
+			key={JSON.stringify([
+				narratorId,
+				requestId,
+				toolCallId,
+				toolUseId,
+				props.assignmentVersion,
+				props.outcomeOnly,
+			])}
 			{...props}
 			auth={auth}
 		/>
@@ -92,37 +112,98 @@ export function GenUiRequestCard(props: GenUiRequestCardProps) {
 function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: AuthSnapshot }) {
 	const { t } = useTranslation("narrator");
 	const [owner] = useState(auth);
-	const { detail, busy, answeredElsewhere, error, reload, submit } = useRequestState(
-		props,
+	const presentation = useSessionAttentionPresentation();
+	const { detail, draftKey, busy, answeredElsewhere, error, reload, submit } = useRequestState(
+		{ ...props, onUncertain: props.onUncertain ?? presentation?.onUncertain },
 		owner === auth ? owner : null,
 	);
-	if (owner !== auth || props.pendingOnly) return null;
+	const hidden = owner !== auth || props.pendingOnly;
+	const markEditing = presentation?.markEditing;
+	useLayoutEffect(() => {
+		// DOM input events don't bubble out of the sandbox. Pin the queue on the first
+		// real edit in any view, without a React update on every subsequent keystroke.
+		if (hidden || !markEditing || !draftKey || !detail?.source) return;
+		if (readUiState(draftKey)) {
+			markEditing();
+			return;
+		}
+		const unsubscribe = subscribeUiState(draftKey, () => {
+			unsubscribe();
+			markEditing();
+		});
+		return unsubscribe;
+	}, [hidden, markEditing, draftKey, detail?.source]);
+	if (hidden) return null;
 	const height =
-		props.height ??
-		(props.standalone ? "100%" : GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(detail?.size)]);
+		props.outcomeOnly && !detail
+			? undefined
+			: (props.height ??
+				(props.standalone
+					? "100%"
+					: presentation?.surface === "bar"
+						? "clamp(160px, var(--attention-height, 35dvh), 300px)"
+						: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(detail?.size)]));
 	if (!detail && !error)
 		return (
 			<Center h={height}>
 				<Loader size="xs" />
 			</Center>
 		);
-	if (detail && detail.status !== "open")
+	if (detail && detail.status !== "open") {
+		// The protected GET still authorized this receipt. Offer the reader's own local
+		// text, not another window's answer or the private definition of a closed form.
+		const draft = draftKey && readUiState(draftKey);
+		const text =
+			draft &&
+			Object.values(draft)
+				.filter((value) => typeof value === "string" && value.trim())
+				.join("\n");
 		return (
-			<Text size="sm" p="xs" role="status">
-				{t(
-					answeredElsewhere ? "genUi.request.answeredElsewhere" : `genUi.request.${detail.status}`,
+			<Box p="xs" mah={height} style={{ overflowY: "auto", overflowWrap: "anywhere" }}>
+				<Text size="sm" role="status">
+					{t(
+						answeredElsewhere
+							? "genUi.request.answeredElsewhere"
+							: `genUi.request.${detail.status}`,
+					)}
+				</Text>
+				{text && (
+					<details>
+						<Text component="summary" size="xs" style={{ cursor: "pointer", display: "list-item" }}>
+							{t("questionDraftRetained")}
+						</Text>
+						<Text size="sm" style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>
+							{text}
+						</Text>
+					</details>
 				)}
-			</Text>
+			</Box>
 		);
-	const draftKey =
-		detail &&
-		JSON.stringify([
-			"request",
-			previewDraftKey(detail),
-			detail.requestId,
-			detail.revision,
-			detail.assignmentVersion,
-		]);
+	}
+	// Canvas owns the interaction. Never mount a second form or a local skip/submit action.
+	if (detail?.canvas)
+		return (
+			<Stack gap="xs" p="xs" align="flex-start" miw={0}>
+				<Text
+					size="sm"
+					fw="var(--mantine-font-weight-bold)"
+					maw="100%"
+					truncate
+					title={detail.title}
+				>
+					{detail.title}
+				</Text>
+				<CanvasRequestButton
+					canvas={detail.canvas}
+					conversationId={detail.narratorId}
+					requestId={detail.requestId}
+					assignmentVersion={detail.assignmentVersion}
+					label={detail.title}
+					primary
+				/>
+			</Stack>
+		);
+	const verify = error === "unconfirmed";
 	return (
 		<Stack
 			gap={0}
@@ -141,13 +222,13 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 				{detail && (
 					<Box style={{ minHeight: 28, overflowY: "auto", overflowWrap: "anywhere" }}>
 						<Group gap={4} wrap="nowrap" style={{ float: "right", marginLeft: 4 }}>
-							{!props.standalone && <RequestPreviewButtons detail={detail} />}
+							{!props.standalone && !presentation && <RequestPreviewButtons detail={detail} />}
 							<Menu position="bottom-end">
 								<Menu.Target>
 									<ActionIcon
 										data-request-actions
 										aria-label={t("moreActions")}
-										variant="subtle"
+										variant="default"
 										size="sm"
 										color="gray"
 										disabled={busy}
@@ -177,18 +258,26 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 					</Box>
 				)}
 				{detail && (
-					<Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+					<Text size="xs" style={{ flexShrink: 0 }}>
 						{t("genUi.request.visible")}
 					</Text>
 				)}
 				{error && (
 					<Group gap="xs">
 						<Text role="alert" c="red" size="xs">
-							{t(error === "formFailed" ? "genUi.formFailed" : `genUi.request.${error}`)}
+							{t(
+								verify
+									? "questionResultUnknown"
+									: error === "formFailed"
+										? "genUi.formFailed"
+										: `genUi.request.${error}`,
+							)}
 						</Text>
-						{(error === "unavailable" || error === "loadFailed") && (
-							<Button size="compact-xs" variant="light" onClick={reload}>
-								{t("genUi.request.retry")}
+						{(verify ||
+							error === "loadFailed" ||
+							(error === "unavailable" && !props.outcomeOnly)) && (
+							<Button type="button" size="compact-xs" variant="default" onClick={reload}>
+								{t(verify ? "questionCheckResult" : "genUi.request.retry")}
 							</Button>
 						)}
 					</Group>

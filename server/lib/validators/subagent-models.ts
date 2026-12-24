@@ -1,3 +1,4 @@
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	isSubagentReasoningEffort,
 	MAX_SUBAGENT_FIXED_EFFORTS_PER_POOL,
@@ -28,16 +29,25 @@ export function validateSubagentModelReasoningEffortsInput(
 ): SubagentModelReasoningEfforts {
 	const parsed = subagentModelReasoningEffortsSchema.safeParse(input);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	for (const pool of Object.values(parsed.data)) {
+		if (Object.keys(pool).some((model) => !parseModelSelection(model))) {
+			throw new ValidationError("Invalid model selection in subagent reasoning efforts");
+		}
+	}
 	return parsed.data;
 }
 
-/** Validate only new metadata; leave legacy model/purpose normalization unchanged. */
+/** Validate writes before legacy pool normalization; do not silently drop invalid entries. */
 export function validateSubagentModelRestrictionInput(input: unknown): void {
 	const rawPools = input && typeof input === "object" && "pools" in input ? input.pools : input;
 	if (!rawPools || typeof rawPools !== "object" || Array.isArray(rawPools)) return;
 	for (const [pool, entries] of Object.entries(rawPools)) {
 		if (!Array.isArray(entries)) continue;
 		for (const entry of entries) {
+			const model = typeof entry === "string" ? entry : entry?.model;
+			if (typeof model === "string" && model.trim() && !parseModelSelection(model)) {
+				throw new ValidationError(`Invalid model selection in subagent pool "${pool}"`);
+			}
 			if (
 				entry &&
 				typeof entry === "object" &&

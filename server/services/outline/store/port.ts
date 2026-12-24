@@ -242,6 +242,65 @@ export interface OutlinePendingRow {
  */
 export type OutlinePendingHead = Omit<OutlinePendingRow, "opsJson" | "subtreeJson">;
 
+export interface OutlineAttentionRead {
+	signal?: AbortSignal;
+	deadlineAt: number;
+}
+
+export interface OutlineQuestionRoute {
+	groupBlockId: string;
+	spaceId: string;
+	pageId: string;
+	blockId: string;
+	askerNarratorId: string | null;
+	createdAt: string;
+}
+
+export type OutlineQuestionRouteQuery = {
+	userId: string;
+	limit: number;
+	nestDepth: number;
+} & (
+	| { narratorId: string; after?: { createdAt: string; id: string } }
+	| { groupBlockId: string }
+	| { blockIds: string[] }
+);
+
+export interface OutlineQuestionLink {
+	id: string;
+	spaceId: string;
+	parentId: string | null;
+	pageId: string;
+	isQuestion: boolean | number;
+	open: boolean | number | null;
+	toUserId: string | null;
+	askerNarratorId: string | null;
+	createdAt: string | null;
+	groupId?: string;
+	overflow?: boolean | number;
+}
+
+export type OutlineLinkQuery =
+	| { ids: string[] }
+	| {
+			branches: Array<{ groupId: string; spaceId: string; parents: string[]; remaining: number }>;
+			scan: number;
+	  };
+
+/** The inbox needs neither the change nor its per-block version and edit arrays. */
+export type OutlinePendingInboxRow = Pick<
+	OutlinePendingHead,
+	| "id"
+	| "spaceId"
+	| "pageId"
+	| "rootBlockId"
+	| "opCount"
+	| "requesterSession"
+	| "deciderJson"
+	| "createdAt"
+	| "summary"
+>;
+
 /** A decision on a pending change: written only while it is open and at `expectRev`. */
 export interface OutlinePendingDecision {
 	id: string;
@@ -875,7 +934,15 @@ export interface OutlineStore extends WritePortIdentity, OutlineReadPort, Outlin
 	 * Open pending changes a person decides as their locker (`decider_user_id`; heads), oldest
 	 * first, at most `limit`: their inbox.
 	 */
-	listOpenPendingForDecider(userId: string, limit: number): Promise<OutlinePendingHead[]>;
+	listOpenPendingForDecider(
+		userId: string,
+		limit: number,
+		selection?: { read: OutlineAttentionRead } & (
+			| { narratorId: string; after?: { createdAt: string; id: string } }
+			| { pendingId: string }
+			| { all: true }
+		),
+	): Promise<OutlinePendingInboxRow[]>;
 	/** Open pending changes (heads) on any of the given lock roots (the open-root index), at most `limit`. */
 	listOpenPendingByRoots(rootIds: readonly string[], limit: number): Promise<OutlinePendingHead[]>;
 	/** How many open pending changes a page has, counting at most `limit`. */
@@ -948,9 +1015,28 @@ export interface OutlineStore extends WritePortIdentity, OutlineReadPort, Outlin
 	 */
 	listOpenQuestionBlocksOnPage(spaceId: string, pageId: string, limit: number): Promise<string[]>;
 	/** Open questions put to a person, oldest first, at most `limit`. */
-	listOpenQuestionsForUser(userId: string, limit: number): Promise<OutlineQuestionRow[]>;
+	listOpenQuestionsForUser(
+		userId: string,
+		limit: number,
+		read?: OutlineAttentionRead,
+	): Promise<OutlineQuestionRow[]>;
+	/** Live ancestry of a bounded global window, or open routes by session cursor or group ID.
+	 * Ordered by (createdAt, groupBlockId, blockId) for a stable session merge. */
+	listQuestionRoutes(
+		by: OutlineQuestionRouteQuery,
+		read: OutlineAttentionRead,
+	): Promise<OutlineQuestionRoute[]>;
 	/** Open questions a session asked, oldest first, at most `limit`. */
-	listOpenQuestionsByAsker(narratorId: string, limit: number): Promise<OutlineQuestionRow[]>;
+	listOpenQuestionsByAsker(
+		narratorId: string,
+		limit: number,
+		read?: OutlineAttentionRead,
+	): Promise<OutlineQuestionRow[]>;
+	/** Routing and tree edges only. Read ids together, or one bounded level of many groups. */
+	listQuestionLinks(
+		by: OutlineLinkQuery,
+		read: OutlineAttentionRead,
+	): Promise<OutlineQuestionLink[]>;
 	/** Answered questions whose asker was not told yet, oldest answer first, at most `limit`. */
 	listUndeliveredAnswers(limit: number): Promise<OutlineQuestionRow[]>;
 	/**

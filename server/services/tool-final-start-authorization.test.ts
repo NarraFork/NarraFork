@@ -15,6 +15,7 @@ import { localBackend } from "../lib/agent/execution/registry";
 import { executeTool } from "../lib/agent/tool-executor";
 import { toolRegistry } from "../lib/agent/tool-registry";
 import { bashTool } from "../lib/agent/tools/bash";
+import { modelRoutingTool } from "../lib/agent/tools/model-routing";
 import { readTool } from "../lib/agent/tools/read";
 import { webFetchTool } from "../lib/agent/tools/web-fetch";
 import { writeTool } from "../lib/agent/tools/write";
@@ -22,6 +23,7 @@ import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/ty
 import { generateId } from "../lib/id";
 import { withRuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
+import { settingsUpdateLock } from "../lib/settings/write-lock";
 import { updateAgentCapabilities } from "./agent-capabilities";
 import { compileDelegationPolicy } from "./agent-runtime/policy";
 import { executionPolicyEngine } from "./execution-policy/engine";
@@ -47,6 +49,7 @@ toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
 toolRegistry.register(readTool);
 toolRegistry.register(webFetchTool);
+toolRegistry.register(modelRoutingTool);
 let cwd: string, owner: string, parentId: string;
 let actorIds: string[] = [],
 	messageIds: string[] = [],
@@ -111,7 +114,7 @@ async function actor(kind: "primary" | "subagent") {
 }
 async function fixture(
 	kind: "primary" | "subagent" | { narratorId: string },
-	toolName: "Write" | "Bash" | "Read" | "WebFetch",
+	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "ModelRouting",
 	explicitGuard = true,
 ) {
 	const id = typeof kind === "string" ? await actor(kind) : kind.narratorId,
@@ -124,6 +127,12 @@ async function fixture(
 		Read: { file_path: output, offset: 1, limit: 1 },
 		Bash: { command: "printf spawned > effect.txt", timeout: 2000 },
 		WebFetch: { url: "https://example.invalid", mode: "readability" },
+		ModelRouting: {
+			action: "set",
+			scope: "global",
+			rule: { mode: "smart", factors: [] },
+			revision: "initial",
+		},
 	}[toolName];
 	const tu: AgentToolUse = { name: toolName, toolUseId, input };
 	messageIds.push(messageId);
@@ -158,6 +167,7 @@ async function fixture(
 		provider: "test",
 		cwd,
 		userId: owner,
+		getPersonalInputUserId: () => owner,
 		signal: new AbortController().signal,
 		requireToolCallBinding: true,
 		permissionHandler: (name, args, useId, options) =>
@@ -191,6 +201,151 @@ async function missing(path: string) {
 		return true;
 	}
 }
+
+describe("ModelRouting personal approval", () => {
+	let original: typeof settings;
+	beforeEach(async () => {
+		original = structuredClone(settings);
+		delete settings.agent.modelRouting;
+		delete settings.agent.modelRoutingGrants;
+		await db.update(users).set({ role: "admin" }).where(eq(users.id, owner));
+	});
+	afterEach(() => saveSettings(original));
+
+	function grant(userId = owner) {
+		settings.agent.modelRoutingGrants = [{ userId, grantId: generateId() }];
+	}
+
+	async function decision(callId: string) {
+		return db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, callId),
+			columns: { permissionDecidedBy: true, permissionDecisionReason: true },
+		});
+	}
+
+	test("the interactive administrator's grant applies only to their own request", async () => {
+		const f = await fixture("primary", "ModelRouting");
+		grant();
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError, result.output).toBeFalsy();
+		expect(settings.agent.modelRouting?.defaultRule?.factors).toEqual([]);
+		const row = await decision(f.callId);
+		expect(row?.permissionDecidedBy).toBe("auto");
+		expect(row?.permissionDecisionReason).toContain("preapproved");
+		expect(result.output).not.toContain(owner);
+	});
+
+	test.each([
+		["another administrator's grant", false],
+		["a grant in a run the administrator's own input does not drive", true],
+	])("%s does not suppress the one-time prompt", async (_name, agentDriven) => {
+		const f = await fixture("primary", "ModelRouting");
+		grant(agentDriven ? owner : generateId());
+		if (agentDriven) f.config.getPersonalInputUserId = () => undefined;
+		const waiting = Promise.withResolvers<void>();
+		const check = f.config.permissionHandler;
+		f.config.permissionHandler = (name, args, useId, options) =>
+			check(name, args, useId, {
+				...options,
+				onAwaitingUserDecision() {
+					options?.onAwaitingUserDecision?.();
+					waiting.resolve();
+				},
+			});
+		const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		try {
+			await Promise.race([
+				waiting.promise,
+				running.then(() => {
+					throw new Error("Expected an approval prompt");
+				}),
+			]);
+			expect((await decision(f.callId))?.permissionDecisionReason).toContain("this call only");
+			delete settings.agent.modelRoutingGrants;
+			expect(await resolvePermission(f.callId, "allow", { userId: owner })).toBe(true);
+			const result = await running;
+			expect(result.isError, result.output).toBeFalsy();
+			expect((await decision(f.callId))?.permissionDecidedBy).toBe("user");
+			expect(settings.agent.modelRouting?.defaultRule?.factors).toEqual([]);
+		} finally {
+			if (pendingPermissions.has(f.callId)) await resolvePermission(f.callId, "deny");
+			await running;
+		}
+	});
+
+	test("external API cannot spend a person's approval even in bypass mode", async () => {
+		const f = await fixture("primary", "ModelRouting");
+		grant();
+		const result = await handlePermission(
+			f.id,
+			f.config.signal,
+			f.tu.name,
+			f.tu.input,
+			f.tu.toolUseId,
+			cwd,
+			"en",
+			undefined,
+			{ toolCallBinding: f.binding, modelRoutingActorId: owner },
+			undefined,
+			{ permissionMode: "bypassPermissions", allowKnowledgeWrite: true },
+		);
+		expect(result.behavior).toBe("deny");
+	});
+
+	for (const revoke of [
+		"disable",
+		"disable and enable",
+		"role change",
+		"read-only",
+		"tool unload",
+	] as const) {
+		test(`waiting on the settings lock cannot outlive ${revoke}`, async () => {
+			const f = await fixture("primary", "ModelRouting");
+			grant();
+			const tools = new Set(["ModelRouting"]);
+			f.config.toolLoading = { managed: tools, current: tools, base: tools, loaded: [] };
+			let loaded = true;
+			f.config.isToolLoaded = () => loaded;
+			const queued = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const held = settingsUpdateLock.acquire("settings", () => release.promise);
+			const acquire = settingsUpdateLock.acquire.bind(settingsUpdateLock);
+			const spy = spyOn(settingsUpdateLock, "acquire").mockImplementation((key, run) => {
+				const result = acquire(key, run);
+				if (key === "settings") queued.resolve();
+				return result;
+			});
+			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			try {
+				await Promise.race([
+					queued.promise,
+					running.then((result) => {
+						throw new Error(`Did not reach the settings lock: ${result.output}`);
+					}),
+				]);
+				if (revoke === "tool unload") loaded = false;
+				else if (revoke === "role change")
+					await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+				else if (revoke === "read-only")
+					await db
+						.update(narrators)
+						.set({ permissionMode: "readOnly" })
+						.where(eq(narrators.id, parentId));
+				else {
+					delete settings.agent.modelRoutingGrants;
+					if (revoke === "disable and enable") grant();
+				}
+			} finally {
+				spy.mockRestore();
+				release.resolve();
+				await held;
+			}
+			const result = await running;
+			expect(result.isError).toBe(true);
+			expect(settings.agent.modelRouting).toBeUndefined();
+		});
+	}
+});
 
 // A routed tool revalidates the target after collecting the first snapshot, before compilation.
 // Inject the concurrent change at that exact await, not with a timing-dependent interval.

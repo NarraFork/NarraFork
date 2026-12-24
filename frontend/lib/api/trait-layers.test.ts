@@ -78,7 +78,7 @@ describe("request paths", () => {
 			plan: [],
 			search: [{ model: "summary", reasoningEffort: "none" as const }],
 			review: [{ model: "p:r", purpose: "review" }],
-			custom: [{ model: "aggregation:custom", reasoningEffort: "max" as const }],
+			custom: [{ model: "auto:custom", reasoningEffort: "max" as const }],
 		};
 		const bodies: unknown[] = [];
 		globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {

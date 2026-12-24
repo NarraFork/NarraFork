@@ -1,5 +1,5 @@
 /**
- * Theme colour picker: neutral surface presets, a custom hue, and the accent ramp.
+ * Theme colour picker: neutral surface presets, a custom background, and the accent ramp.
  *
  * The swatches are rendered from `resolvePalette` itself rather than from hand-picked
  * preview colours, so what a swatch shows is exactly what the app will paint — including
@@ -8,6 +8,7 @@
 
 import { usePaletteChoice } from "@frontend/hooks/usePaletteChoice";
 import { usePluginThemePref } from "@frontend/hooks/usePluginThemes";
+import { useSharedComputedColorScheme } from "@frontend/hooks/useSharedComputedColorScheme";
 import {
 	ACCENT_PRESETS,
 	type AccentPresetId,
@@ -61,11 +62,12 @@ function NeutralSwatch({
 	onSelect: () => void;
 }) {
 	const preview = useMemo(() => resolvePalette({ ...choice, neutral: preset }), [choice, preset]);
-	const canvas = preview.ink["ink-950"];
-	const pane = preview.ink["ink-900"];
-	const rule = preview.ink["ink-700"];
-	const text = preview.ink["ink-100"];
-	const muted = preview.ink["ink-300"];
+	const dark = useSharedComputedColorScheme("light") === "dark";
+	const canvas = dark ? preview.ink["ink-950"] : preview.paper["paper-50"];
+	const pane = dark ? preview.ink["ink-900"] : preview.paper["paper-0"];
+	const rule = dark ? preview.ink["ink-700"] : preview.paper["paper-300"];
+	const text = dark ? preview.ink["ink-100"] : preview.paper["paper-900"];
+	const muted = dark ? preview.ink["ink-300"] : preview.paper["paper-600"];
 
 	return (
 		<UnstyledButton
@@ -220,7 +222,13 @@ export function ThemeColorCard() {
 					size="xs"
 					variant="default"
 					disabled={disabled}
-					onClick={() => setChoice({ ...DEFAULT_PALETTE, accent: choice.accent })}
+					onClick={() =>
+						setChoice({
+							...choice,
+							neutral: "default",
+							neutralCustom: DEFAULT_PALETTE.neutralCustom,
+						})
+					}
 				>
 					{t("paletteReset")}
 				</Button>

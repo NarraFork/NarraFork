@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { PendingPermission } from "../narrator-panel-types";
+import type { AsyncQuestionSlot, PendingPermission } from "../narrator-panel-types";
 import {
 	decidePermissionSlot,
 	findPendingForKey,
@@ -18,7 +18,21 @@ const perm = (overrides: Partial<PendingPermission>): PendingPermission => ({
 });
 
 describe("async question hosts", () => {
-	const slot = { id: "q1", questions: [], onSubmit() {}, onDismiss() {} };
+	const slot = {
+		question: {
+			id: "q1",
+			narratorId: "n1",
+			toolCallId: "ask",
+			toolUseId: "ask-use",
+			questions: [],
+			status: "open",
+			origin: "agent_async",
+			answerMessageId: null,
+			decidedBy: null,
+			decidedAt: null,
+			createdAt: "2026-01-01T00:00:00Z",
+		},
+	} satisfies AsyncQuestionSlot;
 	const questions = new Map([["ask", slot]]);
 	it("moves the same form and draft to the active Await without duplicating it", () => {
 		const result = resolveAsyncQuestionHosts(
@@ -47,6 +61,17 @@ describe("async question hosts", () => {
 				new Set(["wait"]),
 			) ?? []),
 		]).toEqual([["ask", slot]]);
+	});
+	it("leaves a terminal receipt on the original Ask even if Await is still running", () => {
+		for (const status of ["answered", "dismissed", "withdrawn"] as const) {
+			const closed = { question: { ...slot.question, status } };
+			const result = resolveAsyncQuestionHosts(
+				new Map([["ask", closed]]),
+				new Map([["wait", { awaitQuestionId: "q1" }]]),
+				new Set(["wait"]),
+			);
+			expect([...(result ?? [])]).toEqual([["ask", closed]]);
+		}
 	});
 	it("only hosts one form on the newest still-running wait, ignores other question ids", () => {
 		const result = resolveAsyncQuestionHosts(

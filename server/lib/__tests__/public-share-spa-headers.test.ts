@@ -6,7 +6,12 @@ const NOINDEX = "noindex, nofollow, noarchive";
 
 describe("SPA document response headers", () => {
 	test("refuses indexing on public shares, and drops caches and referrers", () => {
-		for (const path of ["/shared/narrators", "/shared/narrators/a", "/shared/narrators/invalid/"]) {
+		for (const path of [
+			"/shared/narrators",
+			"/shared/narrators/a",
+			"/shared/narrators/invalid/",
+			"/shared/artifacts/a",
+		]) {
 			expect(spaIndexHeaders(path)).toEqual({
 				"Content-Type": "text/html; charset=utf-8",
 				"Cache-Control": "no-store",

@@ -52,9 +52,7 @@ export function useNarratorModelTest(narratorId: string, enabled = true): Narrat
 
 	const narratorModel = typeof narrator?.model === "string" ? narrator.model.trim() : "";
 	const selectedModelValue = narratorModel || defaultModelValue || "";
-	// Prefer the concrete member the failed turn dispatched to, exactly as the
-	// deleted chunked action did — "which provider served this turn" has one answer,
-	// and probing the aggregation instead would test a different thing than failed.
+	// Probe the source that served this turn, not a fresh automatic routing prediction.
 	const modelValue = summary
 		? (summary.concreteValue ?? "")
 		: resolveModelTestTarget(selectedModelValue, narrator?.runtimeModel);

@@ -17,19 +17,32 @@ export interface MessageJumpOptions {
 	 * message renders as several rows; this picks the row that contains it.
 	 */
 	needle?: string;
+	/** Exact ledger row within the authorized message; never fall back to a namesake. */
+	toolCallId?: string;
+}
+
+/** Both the inline bar and the dock use this exact message/list contract. */
+export function messageJumpTarget(messageId: string, options?: MessageJumpOptions) {
+	return {
+		domIds: options?.toolCallId ? [] : [`msg-${messageId}`],
+		targetIds: [messageId],
+		highlightId: messageId,
+		toolCallId: options?.toolCallId,
+		needle: options?.needle,
+	};
 }
 
 /** A dock bridge that scrolls to and highlights a message in the chat panel. */
 export type ScrollToMessageFn = (messageId: string, options?: MessageJumpOptions) => void;
 
 export interface MessageListHandle {
-	scrollToMessageTarget: (args: {
-		domIds: string[];
-		targetIds: string[];
-		highlightId?: string;
-		/** Text the target row should show; picks among the message's rows. */
-		needle?: string;
-	}) => Promise<boolean>;
+	scrollToMessageTarget: (
+		args: MessageJumpOptions & {
+			domIds: string[];
+			targetIds: string[];
+			highlightId?: string;
+		},
+	) => Promise<boolean>;
 	scrollToBottom: (instant?: boolean) => void;
 	refreshStructure: (mode?: "diff" | "full") => void;
 	detachFromBottom: () => void;

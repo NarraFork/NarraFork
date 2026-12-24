@@ -283,6 +283,23 @@ afterAll(async () => {
 });
 
 describe("saving a device-targeted task", () => {
+	test("rejects retired model references at creation and update without rewriting a channel pin", async () => {
+		const owner = await makeUser();
+		const model = "gateway:channel:upstream";
+		const task = await createTask(owner, { model });
+		expect(task.model).toBe(model);
+		for (const old of ["__agg__:group", `__agg__:group:${model}`, "__unavailable__:group"]) {
+			await expect(createTask(owner, { model: old })).rejects.toThrow(/model selection/);
+			await expect(scheduledTaskService.update(task.id, { model: old })).rejects.toThrow(
+				/model selection/,
+			);
+		}
+		const stored = await db.query.scheduledTasks.findFirst({
+			where: eq(scheduledTasksTable.id, task.id),
+		});
+		expect(stored?.model).toBe(model);
+	});
+
 	test("refuses a device the creator cannot see", async () => {
 		const owner = await makeUser();
 		await expect(createTask(owner, { deviceId: "ghost-box", cwd: "C:\\work" })).rejects.toThrow(
