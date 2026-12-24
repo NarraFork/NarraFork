@@ -10339,54 +10339,6 @@ function abortActiveReflectionSuggestions(
 	return changed ? next : undefined;
 }
 
-async function logNarratorIntegrityDiagnostics(): Promise<void> {
-	try {
-		const fullForkEmptyRefs = await readNativeRows(
-			sqlite,
-			`SELECT n.id, n.parent_narrator_id AS parentNarratorId,
-					(SELECT count(*) FROM narrator_message_refs pr WHERE pr.narrator_id = n.parent_narrator_id) AS parentRefCount
-				 FROM narrators n
-				 WHERE n.inherit_mode = 'full'
-				   AND n.parent_narrator_id IS NOT NULL
-				   AND NOT EXISTS (SELECT 1 FROM narrator_message_refs r WHERE r.narrator_id = n.id)
-				   AND EXISTS (SELECT 1 FROM narrator_message_refs pr WHERE pr.narrator_id = n.parent_narrator_id)
-				 LIMIT 20`,
-			[],
-			sessionReadOptions(undefined, 20),
-		);
-		if (fullForkEmptyRefs.length > 0) {
-			logger.warn("Narrator integrity diagnostic: full forks with empty local refs", {
-				count: fullForkEmptyRefs.length,
-				samples: fullForkEmptyRefs,
-			});
-		}
-
-		const missingForkRefs = await readNativeRows(
-			sqlite,
-			`SELECT n.id, n.parent_narrator_id AS parentNarratorId, n.fork_message_id AS forkMessageId, n.inherit_mode AS inheritMode
-				 FROM narrators n
-				 WHERE n.fork_message_id IS NOT NULL
-				   AND n.parent_narrator_id IS NOT NULL
-				   AND NOT EXISTS (
-				     SELECT 1 FROM narrator_message_refs r
-				     WHERE r.narrator_id = n.parent_narrator_id
-				       AND r.message_id = n.fork_message_id
-				   )
-				 LIMIT 20`,
-			[],
-			sessionReadOptions(undefined, 20),
-		);
-		if (missingForkRefs.length > 0) {
-			logger.warn("Narrator integrity diagnostic: fork messages missing from parent refs", {
-				count: missingForkRefs.length,
-				samples: missingForkRefs,
-			});
-		}
-	} catch (err) {
-		logger.warn("Narrator integrity diagnostics failed", { error: String(err) });
-	}
-}
-
 export interface NarratorStartupProtectionSets {
 	toolCallIds?: ReadonlySet<string>;
 	narratorIds?: ReadonlySet<string>;
@@ -10675,8 +10627,6 @@ export async function recoverOnStartup(
 			count: clearedTransient,
 		});
 	}
-
-	await logNarratorIntegrityDiagnostics();
 
 	await recoverStaleToolCallsOnStartup(protection, now);
 

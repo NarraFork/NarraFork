@@ -1585,7 +1585,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - compact 成功或实际模型切换换代；首次初始化单独处理，不保留 cold/registry/工具布局换代旁路。
   - 绕过 `/load` 的工具变化仍沿既有工具事件发布；动态部分变化发布 `context_update`，先写入再投影。
   - 复用已有 snapshot/块存储与 worker，不新增通用前缀哈希链或每请求全量核对。
-- **双写校验。** 启动时审计最近 50 个块格式信封（`auditRecentEnvelopes`）。有差异就记日志并重新同步。
+- **双写校验（已移除）。** 双写阶段启动时审计最近 50 个块格式信封（`auditRecentEnvelopes`）。单份存储成为默认后，几乎没有信封还留着投影，凑不够 50 个，这条查询就在主线程上倒着读完整张消息表，而读者早已只读行，查出差异也没人能处理。启动不再做任何数据库检查。
 
 ### P2 切换读取与回填
 
@@ -1770,7 +1770,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
 - **读取与同步**：
   - `blocksCurrentSql` / `blocksCurrent` 把只存行的信封视为行当前，排队时也一样。账本变化入队期间，读者与无正文的同步都读行，不需要让队列区分写入来源。
   - `writeBlockStates` 对只存行的信封不推迟到队列。
-  - 审计、回填 verify、`resyncFromColumn` 与图片扫描的列分支都跳过只存行的信封。
+  - 回填 verify、`resyncFromColumn` 与图片扫描的列分支都跳过只存行的信封。
 - **读开关**：只要存在只存行的信封，`blockReadsEnabled()` 就保持为真，读开关不会把读者带到空列上。原先自己判断读开关的读者也改走同一规则：模型历史源、消息页、导出、External API 推理读取、revert 选择与提交。
 - **作业**（`narrator-block-backfill.ts`）：与 convert / verify 共用游标表，CHECK 扩为四个作业。由管理员在存储页启动，一次只跑一个；行初始为暂停；重启后已启动的作业继续。
   - `clear`：要求开关生效，且 convert、verify 已完成。
@@ -1796,7 +1796,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - `rowsOnlyWrites` 生效（因此 PG 不受影响）；
   - `projectionVerdict`（`block-backfill-query.ts`，`clear` 作业的 worker 也用它）：数组正文、不是保留期栅栏（`keepsProjection`）、块组装结果与列完全一致；
   - 写入用同一条 `DROP_PROJECTION_SQL`（`body_format = 2 AND body_rows_only = 0`，推进 `state_revision`，契约 v3 下不 bump、不入队）。`clear` 作业在其后追加 revision 与队列条件；同步自己在事务内，两个 revision 不会在读取与写入之间移动，调用方随后把它移出队列。
-  - 不满足的（组装不一致、栅栏）保留投影，留给 `clear` 作业记诊断。
+  - 不满足的（组装不一致、栅栏）保留投影；`clear` 作业以后走到它时记诊断。
   - 主线程预算：内联校验要把块读回并把两份正文各序列化一次，每个同步轮次（同一段同步代码，`setTimeout(0)` 后补满）最多校验 `INLINE_VERIFY_BYTES`（256 KiB，按列长度计）。超出预算的信封保留投影，交给 `clear` 作业（`narrator-block-backfill.ts:deferProjectionClear`）：作业已完成则置为未完成、游标退到该信封之前并重新运行，由 db-worker 校验，主线程只按 revision 与队列条件应用；交接时正在读取的切片可能已把该信封当作排队中跳过，所以交接还记下回退点（`clearRewind`），该切片应用时游标不越过它、也不标记完成。作业被暂停或被阻塞时不动，下次启动时照常处理。
 - **compact 标记只留存根**：`rowsOnlyColumn` 决定只存行信封的列：一般为 `'[]'`；首元素为 `compact` 的标记写 `[{type, status, attempts: [{status: 最后一次 attempt 的 status}]}]`，正好是 `compact_pending` 生成列读取的三个路径（`$[0].type`、`$[0].status`、`$[0].attempts[#-1].status`），空 attempts、非对象 attempt、缺 status 等情形都与完整投影求值相同（有测试逐一比对）。
   - 不改 schema：生成列、部分索引 `idx_messages_compact_pending`、启动恢复与 fork 排除照旧只读列；恢复与 finalize 本来就经正文层从行读标记。
@@ -1805,7 +1805,7 @@ Kimi 的 `kimi_system_tools` 是已存在的另一种原生追加方式，字段
   - `keepsProjection` 只剩保留期栅栏（迟到写入要在不读大正文的情况下检查它）。
   - `clear` 作业也把旧的 compact 标记换成存根（worker 返回 `column`，旧 worker 不返回时按 `'[]'`，而旧 worker 本就跳过 compact 标记）。
   - 若将来想让列完全为 `'[]'`，需要迁移：把 `compact_pending` 改为普通列（或改为读 compact 块的 `state`），在 compact 生命周期写入点维护，并回填现有行；本轮不改 schema。
-- **`clear` 自动运行**：`startBlockBackfill` 在 convert/verify/reindex 都完成且开关生效时自动启动 `clear`（每次启动一遍），不再需要管理员触发。上面的队列清空覆盖了两次启动之间新产生的队列建行信封。
+- **`clear` 自动运行**：`startBlockBackfill` 在 convert/verify/reindex 都完成且开关生效时自动启动未完成的 `clear`，不再需要管理员触发。跑完后不再每次启动重扫：谁留下投影谁把作业重新打开（`narrator-block-sync.ts:oweProjectionClear`，与那次写入同一事务），来源有开关关闭期间的写入、`convert` 转换出的信封、`restore` 写回的信封；上面的队列清空覆盖了其余队列建行的信封。找候选信封没有索引可用，所以 worker 每条语句只查 1000 个 rowid，一片用完时间预算就停，游标记住查到哪里，大库不会因单条语句超时而每次从头再来。
 - **仍会写完整投影的**：PG、开关关闭时、保留期栅栏、组装不一致的信封。会话导入（session interchange）写的是旧格式（`body_format = 1`），由下次启动的 convert 转换、`clear` 清空。
 - **测试**：`narrator-rows-only.test.ts`（队列复制、列外改写、排队的 compact 标记、栅栏、开关关闭、存根与完整投影的 `compact_pending` 逐形状比对、只存行标记的启动恢复）；`narrator-projection-jobs.test.ts`（`clear` 把 compact 标记换成存根）。
 

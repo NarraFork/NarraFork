@@ -2610,8 +2610,8 @@ const safeShutdown = () => {
 // directly and deliver NO signal, so none of these handlers run. A Windows-native
 // SetConsoleCtrlHandler (via bun:ffi JSCallback) could catch console-close more reliably, but
 // it cannot catch TerminateProcess either, adds FFI-callback risk at a fragile exit point, and
-// the codebase has no JSCallback precedent — so we intentionally do not use it. The startup
-// fallback (quick_check + conditional FTS rebuild) is what protects the unclean cases.
+// the codebase has no JSCallback precedent — so we intentionally do not use it. An unclean exit
+// costs nothing at the next start: SQLite replays its WAL, and startup scans no table for damage.
 shutdownState.onSignal = safeShutdown;
 if (hotOnce("narrafork.mainShutdown.signals")) {
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {

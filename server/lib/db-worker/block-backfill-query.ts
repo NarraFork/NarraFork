@@ -202,41 +202,95 @@ interface EnvelopeSource {
 
 type Candidate = { rowid: number; bytes: number };
 
-/** Rowids and sizes of the next candidates; bodies are read one at a time within the budget. */
-function candidates(db: Database, params: BlockSliceLimits, bodyFormat: 1 | 2): Candidate[] {
-	return db
+/** Rowids one statement of `projectionCandidates` covers. */
+const SEARCH_ROWIDS = 1_000;
+
+/** What a slice may visit: the candidates found, and how far the search for them went. */
+interface Found {
+	rows: Candidate[];
+	/** The last rowid searched; the next slice goes on after it. */
+	searchedTo: number;
+	/** Nothing is left past `searchedTo`. */
+	done: boolean;
+}
+
+function indexed(rows: Candidate[], params: BlockSliceLimits): Found {
+	return {
+		rows,
+		searchedTo: rows.at(-1)?.rowid ?? params.afterRowid,
+		done: rows.length < params.maxEnvelopes,
+	};
+}
+
+/**
+ * Rowids and sizes of the next legacy envelopes; bodies are read one at a time within the
+ * budget. A literal format, so they come from `idx_messages_legacy_body`.
+ */
+function legacyCandidates(db: Database, params: BlockSliceLimits): Found {
+	const rows = db
 		.query(
-			// A literal format, so convert's candidates come from idx_messages_legacy_body.
-			// Verify compares rows with the column, which a rows-only envelope (P3b) has none of.
 			`SELECT rowid, coalesce(length(CAST(content_json AS BLOB)), 0) AS bytes
-			 FROM narrator_messages WHERE rowid > ? AND body_format = ${bodyFormat === 1 ? 1 : 2}
-				${bodyFormat === 1 ? "" : "AND body_rows_only = 0"}
-			 ORDER BY rowid LIMIT ?`,
+			 FROM narrator_messages WHERE rowid > ? AND body_format = 1 ORDER BY rowid LIMIT ?`,
 		)
 		.all(params.afterRowid, params.maxEnvelopes) as Candidate[];
+	return indexed(rows, params);
+}
+
+/**
+ * The next block-format envelopes that keep a projection: verify and clear compare rows with
+ * the column, which a rows-only envelope (P3b) has none of. No index holds them and they are
+ * usually rare, so one statement looking for `maxEnvelopes` of them would read the whole table
+ * and be killed at the worker's timeout on a large one, every time from the same cursor. The
+ * search goes a range of rowids at a time and stops at the slice's budget; the job's cursor
+ * keeps what it covered.
+ */
+function projectionCandidates(db: Database, params: BlockSliceLimits): Found {
+	const started = performance.now();
+	const end =
+		(db.query("SELECT max(rowid) AS n FROM narrator_messages").get() as { n: number | null }).n ??
+		0;
+	const range = db.query(
+		`SELECT rowid, coalesce(length(CAST(content_json AS BLOB)), 0) AS bytes
+		 FROM narrator_messages
+		 WHERE rowid > ? AND rowid <= ? AND body_format = 2 AND body_rows_only = 0
+		 ORDER BY rowid LIMIT ?`,
+	);
+	const rows: Candidate[] = [];
+	let searchedTo = params.afterRowid;
+	while (searchedTo < end) {
+		const to = Math.min(end, searchedTo + SEARCH_ROWIDS);
+		rows.push(...(range.all(searchedTo, to, params.maxEnvelopes - rows.length) as Candidate[]));
+		const last = rows.at(-1);
+		if (last && rows.length >= params.maxEnvelopes)
+			return { rows, searchedTo: last.rowid, done: false };
+		searchedTo = to;
+		if (performance.now() - started > params.budgetMs) break;
+	}
+	return { rows, searchedTo, done: searchedTo >= end };
 }
 
 /** The next rows-only envelopes (through `idx_messages_rows_only`), sized by their body. */
-function rowsOnlyCandidates(db: Database, params: BlockSliceLimits): Candidate[] {
-	return db
+function rowsOnlyCandidates(db: Database, params: BlockSliceLimits): Found {
+	const rows = db
 		.query(
 			`SELECT rowid, body_bytes AS bytes FROM narrator_messages
 			 WHERE body_rows_only = 1 AND rowid > ? ORDER BY rowid LIMIT ?`,
 		)
 		.all(params.afterRowid, params.maxEnvelopes) as Candidate[];
+	return indexed(rows, params);
 }
 
 /** Walk candidates within the slice's byte and time budget; at least one is always taken. */
 function withinBudget<T>(
 	params: BlockSliceLimits,
-	rows: Candidate[],
+	found: Found,
 	visit: (rowid: number) => T,
 ): { results: T[]; lastRowid: number; done: boolean } {
 	const started = performance.now();
 	const results: T[] = [];
 	let lastRowid = params.afterRowid;
 	let bytes = 0;
-	for (const row of rows) {
+	for (const row of found.rows) {
 		if (
 			results.length > 0 &&
 			(bytes + row.bytes > params.maxSourceBytes || performance.now() - started > params.budgetMs)
@@ -246,7 +300,7 @@ function withinBudget<T>(
 		bytes += row.bytes;
 		lastRowid = row.rowid;
 	}
-	return { results, lastRowid, done: rows.length < params.maxEnvelopes };
+	return { results, lastRowid: found.searchedTo, done: found.done };
 }
 
 function envelopeAt(db: Database, rowid: number): EnvelopeSource {
@@ -333,7 +387,7 @@ export function runBlockBackfillSlice(
 	db: Database,
 	params: BlockBackfillSliceParams,
 ): BlockBackfillSliceResult {
-	const { results, lastRowid, done } = withinBudget(params, candidates(db, params, 1), (rowid) =>
+	const { results, lastRowid, done } = withinBudget(params, legacyCandidates(db, params), (rowid) =>
 		planBackfill(db, rowid),
 	);
 	return { envelopes: results, lastRowid, done };
@@ -369,8 +423,10 @@ export function runBlockVerifySlice(
 	db: Database,
 	params: BlockVerifySliceParams,
 ): BlockVerifySliceResult {
-	const { results, lastRowid, done } = withinBudget(params, candidates(db, params, 2), (rowid) =>
-		rowsMatch(db, rowid),
+	const { results, lastRowid, done } = withinBudget(
+		params,
+		projectionCandidates(db, params),
+		(rowid) => rowsMatch(db, rowid),
 	);
 	return {
 		mismatched: results.filter((result) => !result.matches).map((result) => result.id),
@@ -468,7 +524,7 @@ export function runBlockProjectionSlice(
 ): BlockProjectionSliceResult {
 	const { results, lastRowid, done } =
 		params.job === "clear"
-			? withinBudget(params, candidates(db, params, 2), (rowid) => clearable(db, rowid))
+			? withinBudget(params, projectionCandidates(db, params), (rowid) => clearable(db, rowid))
 			: withinBudget(params, rowsOnlyCandidates(db, params), (rowid) => restorable(db, rowid));
 	return {
 		envelopes: results.flatMap((result) => (result.envelope ? [result.envelope] : [])),

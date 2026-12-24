@@ -39,6 +39,7 @@ anchors:
   - server/lib/__tests__/server-restart.test.ts
   - server/lib/__tests__/windows-replacement-process.test.ts
   - server/services/__tests__/restart-recovery-service.test.ts
+  - server/services/__tests__/startup-database-scan.test.ts
   - server/services/__tests__/update-recovery-service.test.ts
 keywords:
   - narrafork.lock
@@ -75,6 +76,7 @@ verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 - 正常关闭标记：`finishCleanly` 把 SQLite `application_id` 写成 `NFRC` 标记，下次启动 `consumeCleanShutdownState` 读出后立即清零。`abandonWithoutCleanMarker` 只释放锁。非正常关闭本身不再触发完整性扫描或全文索引重建。
 - SQLite 完整性检查只由管理员在[存储设置](../data/storage.md)手动发起。旧 `NARRAFORK_DB_INTEGRITY_CHECK` 和 `NARRAFORK_DB_FULL_INTEGRITY_CHECK` 不再触发扫描。`startDatabaseIntegrityCheck` 在只读子进程执行 quick/full，不设扫描时限；并发请求复用当前任务。按任务 ID 取消，停服时关闭准入并等子进程真实退出。输出每路限 256 KiB；超限、运行失败或取消不作健康判定，也不写损坏标记。`withDbRetry` 遇 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 记错误日志提示备份与手动检查，不调度扫描。
 - 只读扫描持有快照期间 WAL 可能持续增长。启动检查前及运行中每 2 秒异步检查数据库卷的可用空间，不按扫描耗时中止。无法确认空间或达到预留阈值（取 `warningFreeMb`、`blockFreeMb + reserveMb`、`criticalFreeMb` 的最大值）则不启动或终止并回收子进程，结果为 `unavailable`。修复标记不可读时提示手动完整检查，不推断库已损坏。
+- 启动（正常或非正常关闭后都一样）不做任何数据库检查，也不整张遍历会随使用增长的表：查出问题那时没人能处理，却要让服务等到扫完。启动只收尾上个进程没做完的事，靠队列和只含未完成行的部分索引找到它们（`narrator-block-sync.ts:recoverBlockStorage`、`narrator-session.ts:recoverOnStartup`）。`startup-database-scan.test.ts` 对启动发出的每条语句（含读 Worker 的）看查询计划，整表扫描或检查类语句会让它失败。
 - 仅 FTS 损坏写 `fts-repair.json`，下次启动定向重建；库损坏写 `db-integrity-state.json`，普通启动保留标记并告警。备份后仅显式以 `NARRAFORK_DB_REPAIR=1` 冷启动且标记为 `pending` 才运行 `runPendingRepair`：先记一次尝试，WAL checkpoint 加完整校验，不行则 `sqlite3 .recover`。最多两次，耗尽转 `manual`；快速检查通过不清除完整检查发现的损坏。
 - 普通重启：收到信号时 `prepareSignalRestartRecovery` 把仍在 `working/waiting` 的叙述者写入 `restart-recovery.json`（≤1000 目标、≤256KB，原子换名）；下次启动 `prepareOrdinaryRestartRecovery` 读它并按工具状态落成续接记录：已开始执行或有文件变更操作的工具直接标失败并说明结果未知、不重试（`restartToolDisposition`），待审批的保留为待审批。带 `--no-auto-resume` 时只保护事实，用户点“继续”才恢复（`manuallyResumeRestartRecovery`）。
 - 更新后恢复：`update-recovery-service.ts` 读取 `updates/planned-update-recovery.json`；`classifyRecoveryManifestOwnership` 判定清单仅为证据、本进程不是接班进程或交接标记不匹配时就丢弃清单，避免每次启动重放。恢复项带 5 分钟租约、30 秒续租；非幂等的延迟工具/待审批工具租约过期后标为「执行结果未知」，不重跑。
@@ -92,6 +94,7 @@ verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 
 ## 改它时
 - 新增关闭原因：要决定它是否应保留检查点进程（`shutdown-activity.ts:preservesRecoveryOnShutdown`）、是否允许跑关闭后钩子（`canRunCleanShutdownHooks` 要求结果 `clean` 且原因一致）；`shutdown-activity.test.ts` 钉着这些规则。
+- 往启动流程加数据库读写：不加检查；要找的行得有索引，否则移出启动。`startup-database-scan.test.ts` 失败时改代码，不要为检查类语句放行。
 - 改实例锁判定：`tests/server/lib/instance-lock.test.ts`；原则是只有确证存活且同一进程才拒绝，其余当陈旧锁清掉。
 - 改普通重启或更新后的恢复记录：`restart-recovery-service.test.ts`、`update-recovery-service.test.ts`；不变量：已开始执行或有文件变更的工具标记为结果未知、不自动重跑；两条路径共用同一套续接队列。
 - 改更新交接或替换进程：`restart-handoff.test.ts`、`replacement-lifecycle.test.ts`、`replacement-launch.test.ts`、`windows-replacement-process.test.ts`；`server/index.ts` 必须在加载 `./main` 之前完成交接。

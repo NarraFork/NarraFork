@@ -49,7 +49,6 @@ import {
 import {
 	assembleContent,
 	type BlockDraft,
-	inAssembledOrder,
 	isStateOnlyChange,
 	type MatchableBlock,
 	matchBlocks,
@@ -123,9 +122,29 @@ export function storedProjection(
 ): { contentJson: unknown; bodyRowsOnly: 0 | 1 } {
 	const rowsOnly =
 		bodyFormat === 2 && Array.isArray(content) && !keepsProjection(content) && rowsOnlyWrites();
-	if (!rowsOnly) return { contentJson: content, bodyRowsOnly: 0 };
+	if (!rowsOnly) {
+		if (bodyFormat === 2 && !rowsOnlyWrites()) oweProjectionClear();
+		return { contentJson: content, bodyRowsOnly: 0 };
+	}
 	noteRowsOnlyEnvelopes(true);
 	return { contentJson: rowsOnlyColumn(content), bodyRowsOnly: 1 };
+}
+
+/**
+ * An envelope past `afterRowid` was left with a projection the clear job would drop (written
+ * while `rowsOnlyWrites` is off, converted from the legacy format, or restored): a finished
+ * job is unfinished again from there, inside the caller's transaction. The job row is the only
+ * record of it. Startup runs the job when that says so and never searches for such envelopes.
+ */
+export function oweProjectionClear(afterRowid = 0): void {
+	if (database.activeDatabaseBackend !== "sqlite" || !hasBlockSchema()) return;
+	database.sqlite
+		.prepare(
+			`UPDATE narrator_block_backfill SET complete = 0, cursor = min(cursor, ?1),
+				processed = CASE WHEN complete THEN 0 ELSE processed END, updated_at = ?2
+			 WHERE job = 'clear' AND (complete = 1 OR cursor > ?1)`,
+		)
+		.run(afterRowid, new Date().toISOString());
 }
 
 /**
@@ -506,8 +525,8 @@ export function reindexEnvelope(messageId: string): void {
 
 /**
  * Rebuild an envelope's rows from what `content_json` stores, for a check that found them
- * differing from it (the dual-write audit and the backfill's verify): the column is the
- * reference they are checked against.
+ * differing from it (the backfill's verify and clear jobs): the column is the reference
+ * they are checked against.
  */
 export function resyncFromColumn(messageId: string, stored?: unknown): void {
 	if (!hasBlockSchema()) return;
@@ -612,6 +631,11 @@ export function stopBlockSyncSweep(): void {
  * Startup: nothing streams yet, so items an earlier process left `open` were interrupted
  * (§5.3), and the steps it cut off get the flat text their checkpoints left to a seal that
  * never came (P3f); then drain what it left queued, and keep draining from here on.
+ *
+ * Only what the previous process left unfinished, found through the queue and the partial
+ * index of open items. Stored bodies are not checked here: nobody can act on a finding at
+ * startup, and the check would hold the server up for as long as the table is large
+ * (`startup-database-scan.test.ts`).
  */
 export function recoverBlockStorage(): number {
 	if (!hasBlockSchema()) return 0;
@@ -625,50 +649,9 @@ export function recoverBlockStorage(): number {
 		)
 		.run(new Date().toISOString()).changes;
 	drainQueue(SWEEP_BUDGET_MS);
-	auditRecentEnvelopes();
 	startSweep();
 	recoverBlockIndex();
 	return interrupted;
-}
-
-const AUDIT_ENVELOPES = 50;
-
-/**
- * Dual-write check (P1 exit criterion): the newest block-format envelopes that keep a
- * projection (not rows-only) must assemble from their rows to exactly what they store. A
- * mismatch is logged and re-synced.
- * Returns the ids that differed.
- */
-export function auditRecentEnvelopes(limit = AUDIT_ENVELOPES): string[] {
-	if (!hasBlockSchema()) return [];
-	const rows = database.sqlite
-		.prepare(
-			`SELECT id, content_json AS contentJson FROM narrator_messages
-			 WHERE body_format = 2 AND body_rows_only = 0 ORDER BY rowid DESC LIMIT ?`,
-		)
-		.all(limit) as Array<{ id: string; contentJson: string | null }>;
-	const differing = rows.flatMap((row) => {
-		const stored = parse(row.contentJson);
-		if (!Array.isArray(stored)) return [];
-		const blocks = database.sqlite
-			.prepare("SELECT payload, state FROM narrator_blocks WHERE message_id = ? ORDER BY ordinal")
-			.all(row.id) as Array<{ payload: string; state: string | null }>;
-		const assembled = assembleContent(
-			blocks.map((block) => ({ payload: parse(block.payload), state: parse(block.state) })),
-		);
-		return JSON.stringify(assembled) === JSON.stringify(inAssembledOrder(stored))
-			? []
-			: [{ id: row.id, stored }];
-	});
-	if (differing.length) {
-		const messageIds = differing.map((envelope) => envelope.id);
-		logger.warn("Block rows differed from their envelope; re-synced", { messageIds });
-		database.sqlite.transaction(() => {
-			for (const { id, stored } of differing) resyncFromColumn(id, stored);
-		})();
-		return messageIds;
-	}
-	return [];
 }
 
 // === Sync ===
@@ -1373,7 +1356,10 @@ export function onDeferredProjectionClear(handler: (messageId: string) => void):
  * projection, for the clear job.
  */
 function dropSyncedProjection(messageId: string, json: string): void {
-	if (!rowsOnlyWrites()) return;
+	if (!rowsOnlyWrites()) {
+		oweProjectionClear();
+		return;
+	}
 	if (!takeInlineVerify(json.length)) {
 		deferProjectionClear?.(messageId);
 		return;
