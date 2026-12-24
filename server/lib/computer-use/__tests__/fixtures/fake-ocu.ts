@@ -39,6 +39,7 @@ function fail(text: string) {
 }
 
 const form = ["window Form", "button Add", "button Remove", "edit Name", "button Send", "slider"];
+const FORM_NAMES = new Set(["Form", "Form title"]);
 let typed = "";
 
 function formState() {
@@ -88,7 +89,7 @@ server.registerTool(
 		logCall(window_id === undefined ? "get_app_state" : `get_app_state@${window_id}`);
 		if (app === "Closing" && seenApps.has(app) && !REAL_INPUT) return fail("windowNotFound");
 		seenApps.add(app);
-		if (app === "Form") return formState();
+		if (FORM_NAMES.has(app)) return formState();
 		return {
 			content: [
 				{ type: "text", text: `pid=${process.pid} app=${app}\n[0] button "OK"` },
@@ -107,7 +108,7 @@ server.registerTool(
 	async ({ app, element_index }) => {
 		logCall("click");
 		await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_OCU_CLICK_MS ?? 0)));
-		if (app === "Form") {
+		if (FORM_NAMES.has(app)) {
 			const element = form[Number(element_index)];
 			logCall(`clicked ${element}`);
 			if (element === "button Add") form.splice(1, 0, "text Added");

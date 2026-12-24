@@ -500,6 +500,9 @@ describe("ComputerUse steps", () => {
 		const outcome = await callComputerUseSteps("n1", "Other", [click(1)]);
 		expect(outcome).toMatchObject({ done: 0 });
 		expect(outcome.failure).toContain("get_app_state");
+		// Read under another name since, so these indexes may be from either tree.
+		await callComputerUseTool("n1", "get_app_state", { app: "Form title" });
+		expect((await run([click(1)])).failure).toContain("get_app_state");
 		await closeComputerUseSession("n1");
 		expect((await run([click(1)])).failure).toContain("get_app_state");
 		expect(await acted()).toEqual([]);

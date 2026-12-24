@@ -107,6 +107,8 @@ interface ComputerUseSession {
 interface ObservedApp {
 	/** Set when the app was last read through one; OCU acts on that window until the next read. */
 	windowId?: number;
+	/** From the result's first line; the same app can be asked for by name, title or pid. */
+	pid?: string;
 	tree: ElementTree;
 }
 
@@ -605,9 +607,15 @@ function rememberObserved(
 	if (typeof args.app !== "string" || name === "list_windows" || result.isError === true) return;
 	const app = args.app.toLowerCase();
 	const windowId = name === "get_app_state" ? args.window_id : session.observed.get(app)?.windowId;
+	const text = resultText(result);
+	const pid = /^App=.* \(pid (\d+)\)/m.exec(text)?.[1];
+	// Under its other names the app now has a numbering the model has moved on from.
+	for (const [alias, other] of session.observed)
+		if (pid !== undefined && other.pid === pid) session.observed.delete(alias);
 	session.observed.set(app, {
 		...(typeof windowId === "number" ? { windowId } : {}),
-		tree: parseElementTree(resultText(result)),
+		...(pid === undefined ? {} : { pid }),
+		tree: parseElementTree(text),
 	});
 }
 
