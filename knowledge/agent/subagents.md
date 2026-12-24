@@ -84,7 +84,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: db8734e85db096befbb6223c25c7997446cc80c4
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 子代理
 
@@ -96,7 +96,7 @@ verified_at: db8734e85db096befbb6223c25c7997446cc80c4
 - `GET/PATCH /api/narrators/:id/agent-capabilities` 通过会话读写 ACL，返回本地选择、锁、实际可用能力及只读状态。用户可逐项锁定或解除，代理请求碰锁则整批拒绝。`agent-capabilities.ts` 在 traits 锁下只替换本地委派声明；老会话只接管完全匹配的已知模板，不明限制及其他声明不能被覆盖；旧自定义会话加独立限制层，单独锁定不改工具集。后续模型请求重读，收紧时按策略来源链重判受影响的待批，执行前再校验。
 - 嵌套深度：`MAX_DELEGATION_DEPTH = 2`——主叙述者为 0 层，其子代理 1 层，再下一层 helper 为 2 层，2 层的子代理不能启动或控制其他代理。创建时给能力上限打深度戳（`withDelegationDepth`，深度达上限时同时去掉 spawn/await 能力和对应工具）；兜底校验不信任戳，`delegation-depth.ts:delegationDepthOf` 沿 `parent_narrator_id` 向上数 `subagent` 类型的层数，环或过深的链直接报错。
 - ForkNarrator 是另一条递归通道：fork 链最多 8 层祖先（`FORK_NARRATOR_MAX_DEPTH`），沿父链遍历有步数上限，每步在读 Worker 上查一行（`worker-required`，30s 超时）（`fork-narrator-depth.ts:narratorForkDepth`）。
-- 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，frontmatter 加 markdown 正文；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
+- 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，YAML 文件头加 markdown 正文（读写走 `lib/frontmatter.ts`，其他格式的文件头会被跳过并记日志）；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
 - Agent 工具参数：创建时必填 `title`（会话标题，由派活的模型起；漏填或只有空白时不创建，报错提示补上再调，且在审批之前就退回（`validateBeforePermission`）。更新、归档、恢复不带它。schema 不能按操作标必填，所以由校验把关，说明写在字段描述和 `task.txt` 里）；可选 `template`、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由标题生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
 - `description` 已退役，传了就报错并指向 `title`。旧调用的记录不改写：显示标题的地方（工具卡、子代理活动、时间线、执行日志、回忆、外部 API、网关）都先读 `title`，没有再读 `description`。
 - 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机：协调者的会话在远程设备上时，工人以服务器（`local`）为默认设备、在该 worktree 里运行；会话不许在服务器执行（`allowLocalExecution` 为 false）时，`Agent` 拒绝建立或进入工作项。审批同样按设备目录比较，见[审批流程](../security/tool-permissions/flow.md)。

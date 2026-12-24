@@ -22,8 +22,8 @@
 
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import matter from "gray-matter";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
+import { parseFrontmatter, stringifyFrontmatter } from "../lib/frontmatter";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { narraforkDir } from "../lib/settings";
@@ -88,13 +88,13 @@ function normalizeInput(input: PromptLibraryInput): PromptLibraryInput {
 
 /** Parse one file. A malformed file is skipped by the caller rather than fatal. */
 function parseFile(id: string, raw: string): PromptLibraryEntry | null {
-	let parsed: matter.GrayMatterFile<string>;
+	let parsed: ReturnType<typeof parseFrontmatter>;
 	try {
-		parsed = matter(raw);
+		parsed = parseFrontmatter(raw);
 	} catch {
 		return null;
 	}
-	const data = parsed.data as Record<string, unknown>;
+	const { data } = parsed;
 	const name = typeof data.name === "string" ? data.name.trim() : "";
 	if (!name) return null;
 	const createdAt = typeof data.createdAt === "string" ? data.createdAt : "";
@@ -110,9 +110,9 @@ function parseFile(id: string, raw: string): PromptLibraryEntry | null {
 }
 
 function serialize(entry: PromptLibraryEntry): string {
-	// gray-matter escapes the values itself, so a name containing a colon or quote cannot
-	// break the frontmatter block.
-	return matter.stringify(entry.content, {
+	// The YAML writer escapes the values, so a name containing a colon or quote cannot break
+	// the frontmatter block.
+	return stringifyFrontmatter(entry.content, {
 		name: entry.name,
 		description: entry.description,
 		createdAt: entry.createdAt,
