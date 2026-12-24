@@ -337,6 +337,8 @@ export class ApiRequestDumpCollector {
 	finish(result?: { error?: string; status?: string }): void {
 		this.record((recording) => recording.finish(result));
 		this.recordingFinished = true;
+		// Closures over the request can outlive it, for one the session's replay anchor.
+		this.lastRequestBodyText = undefined;
 	}
 
 	beginResponseAttempt(request: RecordingAttemptRequest, recordBody = true): void {

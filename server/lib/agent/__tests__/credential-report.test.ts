@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { reportCredentialId } from "../credential-report";
+import { credentialRequestStart, reportCredentialId } from "../credential-report";
 import type { ChatParams, ProviderAdapter } from "../provider";
 
 class FakeAdapter implements ProviderAdapter {
@@ -71,4 +71,23 @@ describe("reportCredentialId", () => {
 		}
 		expect(inner.seen.at(-1)).toBeUndefined();
 	});
+});
+
+test("the kept validator does not hold the request that produced it", async () => {
+	const kept: ((() => boolean) | undefined)[] = [];
+	const isCurrent = () => true;
+	const start = () => {
+		const request = { body: "x".repeat(1024) };
+		credentialRequestStart((info) => {
+			if (request.body) kept.push(info?.validateCredential);
+		}, isCurrent)?.();
+		return new WeakRef(request);
+	};
+	const requests = Array.from({ length: 50 }, start);
+	await Bun.sleep(0);
+	Bun.gc(true);
+	// A stale stack slot can keep the last one or two alive.
+	expect(requests.filter((request) => request.deref()).length).toBeLessThan(5);
+	expect(kept.every((validate) => validate?.())).toBe(true);
+	expect(kept).toHaveLength(50);
 });
