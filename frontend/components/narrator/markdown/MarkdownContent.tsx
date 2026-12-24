@@ -10,6 +10,7 @@ import {
 	stripEmphasisSentinel,
 } from "@shared/markdown-emphasis-compat";
 import { reactChildrenToHeadingText, slugifyHeading } from "@shared/pretext-layout/markdown-anchor";
+import type { Element as HastElement, Root as HastRoot } from "hast";
 import {
 	Children,
 	Component,
@@ -161,6 +162,39 @@ function useMathPlugins(enabled: boolean): MathPlugins | null {
 	return enabled ? plugins : null;
 }
 
+// KaTeX replaces the whole pre/code pair. Preserve the original block range on
+// a parent only in file previews; inline math belongs to its surrounding paragraph.
+function rehypeMathSourceLines() {
+	function wrap(parent: HastRoot | HastElement) {
+		for (const [index, node] of parent.children.entries()) {
+			if (node.type !== "element") continue;
+			if (node.tagName !== "pre") {
+				wrap(node);
+				continue;
+			}
+			const code = node.children[0];
+			if (code?.type !== "element" || code.tagName !== "code") continue;
+			const classes = code.properties.className;
+			if (!Array.isArray(classes) || !classes.includes("language-math") || !node.position) continue;
+			parent.children[index] = {
+				type: "element",
+				tagName: "div",
+				properties: sourceLineAttributes(node.position),
+				children: [node],
+			};
+		}
+	}
+	return wrap;
+}
+
+function sourceLineAttributes(position?: HastElement["position"]) {
+	return position
+		? {
+				"data-line": String(position.start.line - 1),
+				"data-line-end": String(position.end.line - 1),
+			}
+		: {};
+}
 /** Detect box-drawing / ASCII-art diagram characters that should never be word-wrapped */
 const DIAGRAM_PATTERN =
 	/[─━│┃┄┅┆┇┈┉┊┋┌┍┎┏┐┑┒┓└┘├┤┬┴┼╋╔╗╚╝╠╣╦╩╬║═╒╓╕╖╘╙╛╜╞╟╡╢╤╥╧╨╪╫]|[┌┐└┘├┤┬┴┼│─]|[╭╮╯╰]|[+\-|]{3,}.*[+\-|]{3,}/;
@@ -182,11 +216,8 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	 * can interpolate real line numbers instead of guessing from total heights.
 	 * Off for chat bodies — they mount hundreds of trees with no use for it.
 	 */
-	// react-markdown hast node shape
-	const sourceLineAttr = (node: any): { "data-line"?: string } => {
-		const line = sourceLines ? node?.position?.start?.line : undefined;
-		return typeof line === "number" ? { "data-line": String(line - 1) } : {};
-	};
+	const sourceLineAttr = (node?: HastElement) =>
+		sourceLineAttributes(sourceLines ? node?.position : undefined);
 
 	// react-markdown node structure
 	function headingComponent({ children, node }: any) {
@@ -241,7 +272,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 		li({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
-				<MarkdownContentListItem className={className} dataLine={sourceLine["data-line"]}>
+				<MarkdownContentListItem className={className} {...sourceLine}>
 					{at(children)}
 				</MarkdownContentListItem>
 			);
@@ -281,7 +312,13 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				// Mermaid fenced blocks render as diagrams (checked before the ASCII
 				// diagram heuristic, since mermaid sources can contain arrow glyphs).
 				if (lang === "mermaid") {
-					return <MermaidOrCode code={text} />;
+					return sourceLines ? (
+						<div {...sourceLine}>
+							<MermaidOrCode code={text} />
+						</div>
+					) : (
+						<MermaidOrCode code={text} />
+					);
 				}
 				const isDiagram = DIAGRAM_PATTERN.test(text);
 				if (isDiagram) {
@@ -302,7 +339,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 					);
 				}
 				return (
-					<MarkdownCodeBlock language={lang ?? "text"} dataLine={sourceLine["data-line"]}>
+					<MarkdownCodeBlock language={lang ?? "text"} {...sourceLine}>
 						{children}
 					</MarkdownCodeBlock>
 				);
@@ -357,7 +394,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				return <>{children}</>;
 			}
 			return (
-				<MarkdownCodeBlock language="text" dataLine={sourceLine["data-line"]}>
+				<MarkdownCodeBlock language="text" {...sourceLine}>
 					{text}
 				</MarkdownCodeBlock>
 			);
@@ -771,7 +808,8 @@ export const MarkdownContent = memo(function MarkdownContent({
 	streaming,
 	sourceLines,
 }: MarkdownContentProps) {
-	const trimmed = text.trim();
+	// File anchors refer to the original buffer: trimming drops leading blank lines and indentation.
+	const trimmed = sourceLines ? text : text.trim();
 
 	const canAnimateStreaming = !!streaming && trimmed.length <= STREAMING_ANIM_MAX_CHARS;
 	const advancedAnim =
@@ -816,8 +854,11 @@ export const MarkdownContent = memo(function MarkdownContent({
 		return plugins;
 	}, [mathPlugins]);
 	const rehypePlugins = useMemo<PluggableList>(() => {
-		return mathPlugins ? [mathPlugins.rehypeKatex] : [];
-	}, [mathPlugins]);
+		if (!mathPlugins) return [];
+		return sourceLines
+			? [rehypeMathSourceLines, mathPlugins.rehypeKatex]
+			: [mathPlugins.rehypeKatex];
+	}, [mathPlugins, sourceLines]);
 
 	// Rewrite `\(...\)` / `\[...\]` to `$...$` / `$$...$$` so remark-math can
 	// parse formulas emitted by models that use backslash-delimited LaTeX.

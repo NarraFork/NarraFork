@@ -219,7 +219,6 @@ export class PretextLayoutCoordinator {
 	/** Seq projection version, separate from the layout cache's messageVersion. */
 	private structureVersion: number | undefined;
 	private recovery?: HistoryRecovery;
-	private historyRetrying = false;
 	private pendingBarrierCheck?: ReturnType<typeof setTimeout>;
 	private recoveryView?: () => PrependView;
 	private awaitingHistoryBarrier = false;
@@ -358,7 +357,7 @@ export class PretextLayoutCoordinator {
 		}
 		this.narratorId = narratorId;
 		this.loadOptions = loadOptions;
-		this.current = { ...this.current, status: "loading", error: undefined };
+		this.current = { ...this.current, status: "loading", error: undefined, historyRetrying: false };
 		this.emit();
 		const controller = new AbortController();
 		const entry: NonNullable<PretextLayoutCoordinator["pendingLoad"]> = {
@@ -1213,11 +1212,16 @@ export class PretextLayoutCoordinator {
 		this.emit();
 	}
 
+	private setHistoryRetrying(retrying: boolean) {
+		if (this.current.historyRetrying === retrying) return;
+		this.current = { ...this.current, historyRetrying: retrying };
+		this.emit();
+	}
+
 	private stopRecovery() {
 		clearTimeout(this.pendingBarrierCheck);
 		this.recovery?.stop();
 		this.recovery = undefined;
-		this.historyRetrying = false;
 		this.recoveryView = undefined;
 		this.recoveryNeedsRounds = false;
 		this.awaitingHistoryBarrier = false;
@@ -1253,6 +1257,8 @@ export class PretextLayoutCoordinator {
 		}
 		if (!this.input || !this.lastBuildOptions) return Promise.resolve(false);
 		if (phase === "begin") {
+			// Replace the reader, not the visible sync state. A new subscription
+			// isn't proof of recovery; only a complete post-barrier read is.
 			this.stopRecovery();
 			this.awaitingHistoryBarrier = true;
 			// REST can still validate a warm cache when an intermediary blocks
@@ -1270,9 +1276,7 @@ export class PretextLayoutCoordinator {
 					.catch(() => false)
 					.then(() => {
 						if (owner !== this.recovery || !this.awaitingHistoryBarrier) return;
-						this.historyRetrying = true;
-						this.current = { ...this.current, historyRetrying: true };
-						this.emit();
+						this.setHistoryRetrying(true);
 						if (owner === this.recovery)
 							this.pendingBarrierCheck = setTimeout(verifyWhileWaiting, 15_000);
 					});
@@ -1293,7 +1297,7 @@ export class PretextLayoutCoordinator {
 		if (phase === "check" && this.awaitingHistoryBarrier) {
 			// Manual retry may refresh the visible rows while the socket is down.
 			// It must not release the subscription barrier or cancel its timer.
-			return this.historyRetrying
+			return this.current.historyRetrying
 				? this.refreshCurrentWindow(getView).catch(() => false)
 				: Promise.resolve(false);
 		}
@@ -1322,11 +1326,7 @@ export class PretextLayoutCoordinator {
 							this.loadOptions.onRecoveredRounds?.(id, this.input?.rounds);
 						}
 					}
-					this.historyRetrying = !complete;
-					if (this.current.historyRetrying !== this.historyRetrying) {
-						this.current = { ...this.current, historyRetrying: this.historyRetrying };
-						this.emit();
-					}
+					this.setHistoryRetrying(!complete);
 				},
 			);
 			this.recovery = owner;
@@ -1811,6 +1811,7 @@ export class PretextLayoutCoordinator {
 			...this.current,
 			status: this.input ? "ready" : "idle",
 			loadingOlder: false,
+			historyRetrying: false,
 		};
 		this.emit();
 	}
@@ -1916,6 +1917,8 @@ export class PretextLayoutCoordinator {
 		if (!Number.isFinite(buildOptions.contentWidth) || buildOptions.contentWidth <= 0) return false;
 		const cached = peekCachedPretextDocument(narratorId);
 		if (!cached) return false;
+		this.stopRecovery();
+		this.current = { ...this.current, historyRetrying: false };
 		this.advanceGeneration();
 		const generation = this.generation;
 		this.pendingLoad = null;
@@ -2136,7 +2139,7 @@ export class PretextLayoutCoordinator {
 			}
 			this.current = {
 				status,
-				historyRetrying: this.historyRetrying,
+				historyRetrying: this.current.historyRetrying ?? false,
 				input,
 				streamingMessage: this.streamingMessage,
 				manifest: built.manifest,
@@ -2220,6 +2223,7 @@ export class PretextLayoutCoordinator {
 			}
 			this.current = {
 				status: "ready",
+				historyRetrying: this.current.historyRetrying ?? false,
 				input,
 				streamingMessage: this.streamingMessage,
 				manifest: built.manifest,

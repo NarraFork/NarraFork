@@ -1,8 +1,11 @@
-import { Alert, Box, Button, Group, Loader, Stack } from "@mantine/core";
+import { Alert, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
+import type { GitWorkspaceDenial } from "@shared/git-workspace";
 import { IconRefresh } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { Link } from "@tanstack/react-router";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useAuth";
 import {
 	type GitTarget,
 	gitWorkspaceTarget,
@@ -12,18 +15,98 @@ import {
 } from "../../hooks/useGit";
 import { describeApiError } from "../../lib/api-error";
 import { gitTargetKey } from "../../lib/api/git";
+import { gitWorkspaceDenialMessage } from "../../lib/git-workspace-denial";
 import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
+import { PathRulesPopover } from "../narrator/interaction/PathRulesPopover";
 import { GitBranchBar } from "./GitBranchBar";
 import { GitChangesTab } from "./GitChangesTab";
 import { GitCommitGraph } from "./GitCommitGraph";
 
 /** Every narrator host resolves its own workspace capability. */
 export function GitPanel({ narratorId }: { narratorId?: string }) {
-	if (narratorId) return <NarratorGitPanel narratorId={narratorId} />;
+	// Undefined until first asked for. The dialog lives here, not beside the refusal that opens
+	// it: Git recovers as soon as the blocking rule changes, while its editor is still in use.
+	const [rulesOpened, setRulesOpened] = useState<boolean>();
+	if (!narratorId) return null;
+	return (
+		<>
+			<NarratorGitPanel narratorId={narratorId} onOpenRules={() => setRulesOpened(true)} />
+			{rulesOpened !== undefined && (
+				<PathRulesDialog
+					narratorId={narratorId}
+					opened={rulesOpened}
+					onClose={() => setRulesOpened(false)}
+				/>
+			)}
+		</>
+	);
+}
+
+function PathRulesDialog({
+	narratorId,
+	...controlled
+}: {
+	narratorId: string;
+	opened: boolean;
+	onClose: () => void;
+}) {
+	const { t } = useTranslation("narrator");
+	return <PathRulesPopover narratorId={narratorId} t={t} controlled={controlled} />;
+}
+
+/** The way to the place where the blocking rule can be changed, when this reader can get there. */
+function DenialAction({
+	denial,
+	onOpenRules,
+}: {
+	denial: GitWorkspaceDenial;
+	onOpenRules: () => void;
+}) {
+	const { t } = useTranslation("git");
+	const { data: user } = useCurrentUser();
+	const link = { textDecoration: "none", alignSelf: "flex-start" };
+	if (denial.source === "narrator")
+		return (
+			<Button
+				size="compact-xs"
+				variant="light"
+				style={{ alignSelf: "flex-start" }}
+				onClick={onOpenRules}
+			>
+				{t("workspace.openRules")}
+			</Button>
+		);
+	if (denial.source === "project" && denial.projectId)
+		return (
+			<Link
+				to="/projects/$projectId/settings"
+				params={{ projectId: denial.projectId }}
+				style={link}
+			>
+				<Button component="span" size="compact-xs" variant="light">
+					{t("workspace.openProjectSettings")}
+				</Button>
+			</Link>
+		);
+	// The page itself redirects everyone but an administrator.
+	if (denial.source === "global" && user?.role === "admin")
+		return (
+			<Link to="/settings/agent" style={link}>
+				<Button component="span" size="compact-xs" variant="light">
+					{t("workspace.openGlobalSettings")}
+				</Button>
+			</Link>
+		);
 	return null;
 }
 
-function NarratorGitPanel({ narratorId }: { narratorId: string }) {
+function NarratorGitPanel({
+	narratorId,
+	onOpenRules,
+}: {
+	narratorId: string;
+	onOpenRules: () => void;
+}) {
 	const { t } = useTranslation(["git", "errors"]);
 	const qc = useQueryClient();
 	const workspaceQuery = useGitWorkspace(narratorId);
@@ -49,6 +132,8 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 	const state = subscriptionTarget ? subscriptions.getState(subscriptionTarget) : "waiting";
 	const suspended = !!subscriptionTarget && !subscriptions.canRead(subscriptionTarget);
 	const described = describeApiError(workspaceQuery.error, t);
+	const accessDenied = workspaceQuery.accessDenied || state === "denied";
+	const denialMessage = gitWorkspaceDenialMessage(t, workspaceQuery.accessDenial);
 
 	// A refusal withholds `data` and may drop the query entirely; explain it rather than spin or
 	// render nothing. No workspace facts are shown, only the refusal and a retry.
@@ -77,7 +162,7 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 						color="yellow"
 						title={t(
 							`workspace.${
-								workspaceQuery.accessDenied || state === "denied"
+								accessDenied
 									? "access_denied"
 									: suspended
 										? state === "refresh_required"
@@ -91,13 +176,24 @@ function NarratorGitPanel({ narratorId }: { narratorId: string }) {
 							}`,
 						)}
 					>
-						{workspaceQuery.accessDenied || suspended
-							? null
-							: workspaceQuery.error
-								? described.status === 503 && !described.localized
-									? t("workspace.refresh_required")
-									: described.message
-								: workspace?.reason}
+						{accessDenied ? (
+							denialMessage ? (
+								<Stack gap="xs">
+									<Text size="sm">{denialMessage}</Text>
+									{workspaceQuery.accessDenial && (
+										<DenialAction denial={workspaceQuery.accessDenial} onOpenRules={onOpenRules} />
+									)}
+								</Stack>
+							) : null
+						) : suspended ? null : workspaceQuery.error ? (
+							described.status === 503 && !described.localized ? (
+								t("workspace.refresh_required")
+							) : (
+								described.message
+							)
+						) : (
+							workspace?.reason
+						)}
 					</Alert>
 				</Stack>
 			) : (

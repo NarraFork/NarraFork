@@ -96,11 +96,17 @@ async function render(
 	maxHighlightChars?: number,
 	scheme: "dark" | "light" = "dark",
 	lang = "typescript",
+	lineNumbers = false,
 ) {
 	await act(async () => {
 		root.render(
 			<MantineProvider forceColorScheme={scheme}>
-				<HighlightedCode code={code} lang={lang} maxHighlightChars={maxHighlightChars} />
+				<HighlightedCode
+					lineNumbers={lineNumbers}
+					code={code}
+					lang={lang}
+					maxHighlightChars={maxHighlightChars}
+				/>
 			</MantineProvider>,
 		);
 	});
@@ -109,6 +115,29 @@ async function render(
 const SOURCE = 'const value = "中文"; // comment\n'.repeat(900);
 
 describe("file-panel highlighting budget", () => {
+	test("only file previews number source lines, without adding numbers to copied text", async () => {
+		const text = "one\n\nlong source line that may wrap\nlast\n";
+		await render(text, undefined, "dark", "text");
+		expect(container.querySelector("[data-lines]")).toBeNull();
+		await render(text.replaceAll("\n", "\r\n"), undefined, "dark", "text", true);
+		expect(container.querySelector("pre")?.textContent).toBe(text);
+		const numbers = [...container.querySelectorAll("[data-lines]")].map((el) =>
+			el.getAttribute("data-lines"),
+		);
+		expect(numbers.join("\n")).toBe("1\n2\n3\n4\n5");
+		await render(text, undefined, "dark", "typescript", true);
+		expect(container.querySelector(".shiki code")?.textContent).toBe(text);
+		expect(container.querySelectorAll(".shiki .line")).toHaveLength(5);
+	});
+
+	test("dense blank pages batch line markers and keep the final empty line", async () => {
+		const text = "\n".repeat(10000);
+		await render(text, undefined, "dark", "text", true);
+		const groups = container.querySelectorAll("[data-lines]");
+		expect(groups.length).toBeLessThan(100);
+		expect(groups[groups.length - 1]?.getAttribute("data-lines")?.endsWith("\n10001")).toBe(true);
+		expect(container.querySelector("pre")?.textContent).toBe(text);
+	});
 	test("a 20k+ file is highlighted with its entire content, without changing chat defaults", async () => {
 		expect(SOURCE.length).toBeGreaterThan(20_000);
 		await render(SOURCE);

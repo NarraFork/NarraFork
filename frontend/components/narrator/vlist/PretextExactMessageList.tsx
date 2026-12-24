@@ -80,7 +80,7 @@ import {
 	resolveOlderHistoryAutoLoad,
 	resolveOlderHistoryAutoLoadEnabled,
 } from "../history/older-history-auto-load";
-import { HistoryRecoveryPanel } from "../HistoryRecoveryPanel";
+import { HistoryRecoveryPanel, HistorySyncNotice } from "../HistoryRecoveryPanel";
 import { useRenderInteractive, useRenderLod } from "../lod/RenderLodCtx";
 import { MermaidViewMemory, MermaidViewMemoryContext } from "../markdown/mermaid-view-state";
 import { resolveEditorInitialText } from "../message/message-edit-text";
@@ -4915,12 +4915,20 @@ export const PretextExactMessageList = memo(
 					loadedTopNarratorRef.current = null;
 					olderHistoryIntentAtRef.current = Date.now();
 				};
+				// At the scroll limit (a jump can land there with newer pages still unloaded) a
+				// downward gesture moves nothing, so no scroll frame would ask for the next page.
+				const loadNewerAtScrollLimit = () => {
+					const distance = getDistanceFromBottom(node);
+					if (distance <= BOTTOM_DISTANCE_EPSILON) maybeAutoLoadNewer(distance, true);
+				};
 				const onWheel = (event: WheelEvent) => {
 					const dir = resolveWheelLodStep(event, lodAltGesture);
 					if (dir === null) {
 						if (event.deltaY < 0) {
 							detachFromBottom();
 							markUpwardIntent();
+						} else if (event.deltaY > 0) {
+							loadNewerAtScrollLimit();
 						}
 						return;
 					}
@@ -4945,6 +4953,8 @@ export const PretextExactMessageList = memo(
 						if (y - lastTouchY > 0) {
 							detachFromBottom();
 							markUpwardIntent();
+						} else if (y < lastTouchY) {
+							loadNewerAtScrollLimit();
 						}
 						lastTouchY = y;
 						return;
@@ -4976,7 +4986,7 @@ export const PretextExactMessageList = memo(
 					node.removeEventListener("touchmove", onTouchMove);
 					node.removeEventListener("touchend", onTouchEnd);
 				};
-			}, [detachFromBottom, lodAltGesture]);
+			}, [detachFromBottom, lodAltGesture, maybeAutoLoadNewer]);
 
 			const scrollToMessageTarget = useCallback(
 				async ({
@@ -5946,7 +5956,16 @@ export const PretextExactMessageList = memo(
 			}
 			const windowRowElements = useVListWindowRows(narratorId, windowRowProjections);
 
-			return (
+			// Automatic paging must not add an empty footer to the scroll range.
+			// A short detached window cannot trigger a downward scroll, so keep a
+			// manual way forward there even when auto-loading is enabled.
+			const showNewerButton =
+				hasNext &&
+				(!autoLoadEnabled ||
+					(exactLayout && Math.round(exactLayout.totalHeight) <= viewportHeight));
+			const retryingHistory =
+				nativeHistory && revisionSubscriptionId && pretextDocument.historyRetrying;
+			const messageViewport = (
 				<div
 					ref={assignViewport}
 					onScroll={onScroll}
@@ -6170,7 +6189,7 @@ export const PretextExactMessageList = memo(
 								{!pretextDocument.error ? <NarratorMessageListSkeleton /> : null}
 							</div>
 						)}
-						{hasNext ? (
+						{showNewerButton ? (
 							<div
 								data-pretext-exact-newer-footer
 								style={{
@@ -6183,19 +6202,15 @@ export const PretextExactMessageList = memo(
 									justifyContent: "center",
 								}}
 							>
-								{loadingNewer ? (
-									<Loader size="xs" />
-								) : !autoLoadEnabled ? (
-									<ManualOlderHistoryLoad
-										autoLoadEnabled={false}
-										hasOlder={hasNext}
-										loading={loadingNewer}
-										label={t("loadNewerMessages")}
-										onLoad={loadNewerManually}
-									/>
-								) : null}
+								<ManualOlderHistoryLoad
+									autoLoadEnabled={false}
+									hasOlder={hasNext}
+									loading={loadingNewer}
+									label={t("loadNewerMessages")}
+									onLoad={loadNewerManually}
+								/>
 							</div>
-						) : tailFooter ? (
+						) : !hasNext && tailFooter ? (
 							<div
 								ref={footerNodeRef}
 								style={{
@@ -6208,51 +6223,6 @@ export const PretextExactMessageList = memo(
 							</div>
 						) : null}
 					</div>
-					{nativeHistory && pretextDocument.historyRetrying ? (
-						<Box
-							style={{
-								position: "sticky",
-								bottom: 8,
-								height: 0,
-								display: "flex",
-								justifyContent: "center",
-								alignItems: "end",
-								zIndex: 2,
-							}}
-						>
-							<Group gap="xs" bg="var(--mantine-color-body)" p="xs" role="status">
-								<Text size="sm">{t("historyRecoveryRetrying")}</Text>
-								<Anchor
-									component="button"
-									type="button"
-									size="sm"
-									onClick={() => pretextDocument.historyRecovery("check")}
-								>
-									{tCommon("retry")}
-								</Anchor>
-							</Group>
-						</Box>
-					) : null}
-					{/* Auto-load spinner: a non-flow overlay pinned to the viewport top so it
-			    never participates in layout height (zero shift while paging). */}
-					{autoLoadEnabled && loadingOlder ? (
-						<Box
-							data-pretext-exact-older-spinner
-							style={{
-								position: "sticky",
-								top: 0,
-								left: 0,
-								width: "100%",
-								height: 0,
-								display: "flex",
-								justifyContent: "center",
-								pointerEvents: "none",
-								zIndex: 2,
-							}}
-						>
-							<Loader size="xs" mt={4} />
-						</Box>
-					) : null}
 					{/* Original-content reveal for an edited message. ONE instance for the whole
 			    list (rows only supply the open callback), mounted lazily and only while
 			    open, so a scrolling list pays nothing for it. */}
@@ -6301,6 +6271,33 @@ export const PretextExactMessageList = memo(
 						/>
 					) : null}
 				</div>
+			);
+			return (
+				<>
+					{messageViewport}
+					{!retryingHistory &&
+					autoLoadEnabled &&
+					(loadingOlder || (loadingNewer && !showNewerButton)) ? (
+						<Box
+							style={{
+								position: "absolute",
+								top: 4,
+								left: "50%",
+								transform: "translateX(-50%)",
+								pointerEvents: "none",
+								zIndex: 2,
+							}}
+						>
+							<Loader size="xs" />
+						</Box>
+					) : null}
+					{retryingHistory ? (
+						<HistorySyncNotice
+							key={`${pretextDocument.historyScope}:${revisionSubscriptionId}`}
+							onRetry={() => pretextDocument.historyRecovery("check")}
+						/>
+					) : null}
+				</>
 			);
 		},
 	),

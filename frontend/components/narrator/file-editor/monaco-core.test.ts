@@ -71,6 +71,8 @@ describe("Monaco browser boundary and profile", () => {
 		expect(options.stopRenderingLineAfter).toBe(MONACO_LONG_LINE_LIMIT);
 		expect(options.maxTokenizationLineLength).toBe(MONACO_LONG_LINE_LIMIT);
 		expect(options.wordWrap).toBe("on");
+		expect(options.lineNumbers).toBe("on");
+		expect(monacoEditorOptions(true, false, true).lineNumbers).toBe("on");
 		expect(options.wordBasedSuggestions).toBe("off");
 		expect(options["semanticHighlighting.enabled"]).toBe(false);
 		expect(monacoEditorOptions(true, true, true).wordWrap).toBe("off");

@@ -8,7 +8,7 @@ import { narrators, projects, scheduledTaskRuns, scheduledTasks, users } from ".
 import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
-import { nextCronRun } from "../lib/cron";
+import { cronParseError, nextCronRun } from "../lib/cron";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -479,9 +479,27 @@ export const scheduledTaskService = {
 		const at = new Date();
 		for (const task of tasks) {
 			const next = nextCronRun(task.cronExpr, task.timezone, at);
+			// An expression that no longer parses would leave the task enabled but never due.
+			// Record why, so the task list shows a failure instead of a schedule that went quiet.
+			const cronError = next === null ? cronParseError(task.cronExpr, task.timezone) : null;
+			if (cronError !== null) {
+				logger.warn("Scheduled task has an invalid cron expression and will not run", {
+					taskId: task.id,
+					cronExpr: task.cronExpr,
+					timezone: task.timezone,
+					error: cronError,
+				});
+			}
 			await db
 				.update(scheduledTasks)
-				.set({ nextRunAt: next, updatedAt: now() })
+				.set({
+					nextRunAt: next,
+					...(cronError !== null && {
+						lastStatus: "failed" as const,
+						lastError: `Invalid cron expression: ${cronError}`,
+					}),
+					updatedAt: now(),
+				})
 				.where(eq(scheduledTasks.id, task.id));
 		}
 		if (tasks.length > 0) {

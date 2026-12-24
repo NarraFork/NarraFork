@@ -13,6 +13,7 @@ import { type CSSProperties, lazy, Suspense, useMemo } from "react";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import { DiffContent } from "../diff/DiffContent";
 import { MarkdownContent } from "../markdown/MarkdownContent";
+import { NumberedText } from "./NumberedText";
 import { TokenFlowText } from "./TokenLines";
 
 const HighlightedCode = lazy(() =>
@@ -33,6 +34,7 @@ export interface ContentBodyProps {
 	contentWidth?: number;
 	streaming?: boolean;
 	maxHighlightChars?: number;
+	lineNumbers?: boolean;
 	fileReferenceContext?: FileReferenceContext | null;
 	style?: CSSProperties;
 }
@@ -73,6 +75,7 @@ export function ContentBody({
 	contentWidth,
 	streaming,
 	maxHighlightChars,
+	lineNumbers,
 	fileReferenceContext,
 	style,
 }: ContentBodyProps) {
@@ -114,7 +117,7 @@ export function ContentBody({
 	};
 	const plain = (
 		<Code block style={paintStyle}>
-			{text}
+			{lineNumbers ? <NumberedText text={text} /> : text}
 		</Code>
 	);
 	// A report body is coloured by its own tokenizer, not a language grammar. Kept in sync
@@ -134,6 +137,7 @@ export function ContentBody({
 				lang={lang}
 				style={paintStyle}
 				maxHighlightChars={maxHighlightChars}
+				lineNumbers={lineNumbers}
 			/>
 		</Suspense>
 	) : (

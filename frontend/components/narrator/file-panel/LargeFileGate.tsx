@@ -18,6 +18,7 @@ import { copyTextToClipboard } from "../../../lib/clipboard";
 import { formatLocaleNumber } from "../../../lib/intl-format";
 import { canRevealFromBrowser } from "../../../lib/local-origin";
 import { fileRevealDirectory } from "../../../lib/reveal-directory";
+import { NumberedText } from "../content/NumberedText";
 import { useEditorRecoveryHost } from "../file-editor/EditorRecoveryBoundary";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 
@@ -429,7 +430,7 @@ function LargeFilePages({
 						overflowWrap: "anywhere",
 					}}
 				>
-					{page.content}
+					<NumberedText text={page.content} />
 				</pre>
 			)}
 		</Stack>

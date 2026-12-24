@@ -96,7 +96,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: db8734e85db096befbb6223c25c7997446cc80c4
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 消息列表
 
@@ -155,7 +155,8 @@ verified_at: db8734e85db096befbb6223c25c7997446cc80c4
   - 旧服务端忽略清单参数返回 v2 页时复用同一定位结果，按版本固定的分页路径重读，不再查询已删除的首行 ID。若脱尾窗口末行已删除，保留原窗口并按阅读锚点缩窗重试，附近无可见行才回到尾页。单条位置 404 不代表撤权，展示页自身的 404 仍清空文档。
   - 脱尾窗口末行发起的顺带提问（`ask_in_passing`）若不能凭相邻结构版本直接插入，HTTP 和 WS 共用的 `upsertMessage` 在延后结构更新前记下卡片 ID（最多 8 个）。按真实位置把核验区间延伸到卡片，不按回执中的旧 `seq` 拼接；窗口超限时围绕卡片缩窗并确认卡片存在。普通刷新不扩展原上界。
 - 清单与正文分页共用 100 页、32 MiB 和最长 10 秒预算。`HistoryRecovery` 同一窗口只跑一次在途重验；期间收到持久化追加就安排下一次核对，不把未经核对的尾行塞进分组和暖缓存。提交前 `mergeRecoveryPatches` 按消息、工具、账本 ID 与执行尝试合并读取期间的实时更新：保留同次调用的完成结果或最新流式输出与进度，不让旧输出覆盖新尝试或已完成的 REST 行。
-- 临时失败或无法确认完整窗口时保留已显示的历史，提示 `historyRecoveryRetrying`，自动退避重试并允许手动重试。
+- 临时失败或无法确认完整窗口时保留已显示的历史，自动退避重试。`HistorySyncNotice` 在持续重试 1.5 秒后才出现，位于当前消息区右上角、与滚动视口平级，不占滚动高度，只有「重试」接收指针。重订和翻页不清除重试状态；订阅确认后完整核对成功才收起。切换会话、暂停或失权时撤下提示。
+- 自动分页的加载指示器不占用滚动高度。历史窗口还有后页时，可滚动的自动模式不预留空白页脚；手动模式和不足一屏、无法向下滚动的窗口都提供加载后页按钮。跳转可能停在滚动上限而后页还没加载，此时再往下滚不会产生滚动事件，所以滚轮和触屏的向下手势在上限处直接请求后页。
 - `subscribe_denied` 或原生历史页、清单返回 401/403/404 时，`denyCachedWindow` 撤下内容、使文档与尾页缓存失效，并停止重试。没有私有文档时同步撤下超大消息详情、工具检查器与全文查看器。
 - 自定义 `VListDataSource` 不接原生私有清单，仍可提供 `refreshWindow/finalizeRefreshWindow/refreshFailurePolicy:retain/onWindowChange`：聊天用自己的 ACK+固定 seq 恢复，临时错误保留旧历史并报错，不能静默退化成新 tail。
 - 宿主 finalizer 在最后一次异步 `prepareKatex` 与 current 检查后同步执行，再复查 current 并捕获最新锚点提交，finalizer 与 commit 之间无 await；用于聊天叠加读中到达的删除屏障，不能改成早于异步准备的旧投影（`pretext-layout-coordinator.ts:refreshCurrentWindow`）。
@@ -188,6 +189,8 @@ verified_at: db8734e85db096befbb6223c25c7997446cc80c4
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
 - Canvas 链接：普通 Markdown 和预排版路径都保留 `nf-canvas://open`。`classifyToolDetail` 只从受信结果的 `genUi` / `genUiInline` 提取 `canvasId`，文件 `render` 成功后改用真实引用，写时复制仍选择可见行。只在已登录、有交互宿主的会话中调用 `useOpenCanvas`，公开转录和远程精简构建不开放会话能力。`create` 文件回执与 `show` 的 `panel`、`link` 模式都使用紧凑标题，只有文件历史不可用时才为警告另加一行，挂载历史行不触发自动打开。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
+- `MarkdownContent` 在文件视图开启 `sourceLines` 时保留原始缩进和开头空行，从语法树取 `data-line` 和 `data-line-end`（从 0 开始，含末行），用于滚动同步和源码行号。`rehypeMathSourceLines` 在 KaTeX 替换独立公式或 math 围栏前把源码范围保留在外层，行内公式沿用段落锚点。普通聊天不生成这些属性。
+- 文件源码的 `lineNumbers` 是显式开关：`ContentViewer` 的内嵌和全屏视图都传给 `ContentBody`，共享文件的源码视图也启用。普通聊天代码、渲染后的 Markdown 和差异视图不变。`content/NumberedText.tsx` 为纯文本生成行号，Shiki 直接复用 `.line`；两者都用 CSS 生成左栏，不改复制内容。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 
 ## 从哪读起

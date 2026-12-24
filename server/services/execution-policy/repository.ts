@@ -187,7 +187,10 @@ function materializeExecutionPolicy(
 	);
 	// Verify instance signatures in-process; the read Worker does not have the secret.
 	narratorRules.directoryBlacklist = blacklistDirs.map((row) => {
-		const normalized = normalizeDirectoryBlacklistRule(row, "narrator");
+		const normalized = {
+			...normalizeDirectoryBlacklistRule(row, "narrator"),
+			ownerId: row.narratorId,
+		};
 		return isSignedReviewBoundaryRow(row)
 			? markTrustedReviewBoundary({ ...normalized, enabled: true })
 			: normalized;
@@ -202,7 +205,16 @@ function materializeExecutionPolicy(
 		settingsRevision: getSettingsRevision(),
 		...mergeExecutionPolicyRuleSets(
 			normalizeExecutionPolicyRuleSet(settings.agent, "global"),
-			...projectRuleSets.map((rules) => normalizeExecutionPolicyRuleSet(rules, "project")),
+			...projectRuleSets.map((rules, index) => {
+				const normalized = normalizeExecutionPolicyRuleSet(rules, "project");
+				return {
+					...normalized,
+					directoryBlacklist: normalized.directoryBlacklist.map((rule) => ({
+						...rule,
+						ownerId: projectIds[index],
+					})),
+				};
+			}),
 			narratorRules,
 		),
 	};

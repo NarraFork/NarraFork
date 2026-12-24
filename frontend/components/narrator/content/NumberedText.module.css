@@ -1,0 +1,48 @@
+/* Plain text and Shiki share the same gutter; only physical source lines get a marker. */
+.source,
+.highlighted pre > code {
+	--gutter: 4ch;
+	display: block;
+	position: relative;
+	counter-reset: source-line;
+	box-sizing: content-box;
+	min-width: 8ch;
+	padding-left: calc(var(--gutter) + 1ch);
+	background-image: linear-gradient(var(--mantine-color-default-border) 0 0);
+	background-size: 1px 100%;
+	background-position: var(--gutter) 0;
+	background-repeat: no-repeat;
+}
+
+.source[data-wide],
+.highlighted pre > code:has(> :nth-child(1000)) {
+	--gutter: 8ch;
+}
+
+/* Reserve a line box for the last row even if the source ends with a newline. */
+.source::after,
+.highlighted pre > code > :global(.line):last-child:empty::after {
+	content: "";
+	display: inline-block;
+	height: 1lh;
+	vertical-align: top;
+}
+
+.source > span::before,
+.highlighted pre > code > :global(.line)::before {
+	position: absolute;
+	left: 0;
+	width: calc(var(--gutter) - 1ch);
+	white-space: pre;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+	color: var(--mantine-color-dimmed);
+	pointer-events: none;
+	user-select: none;
+	content: attr(data-lines) / "";
+}
+
+.highlighted pre > code > :global(.line)::before {
+	counter-increment: source-line;
+	content: counter(source-line) / "";
+}
