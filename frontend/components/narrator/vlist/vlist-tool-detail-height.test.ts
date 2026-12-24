@@ -603,24 +603,36 @@ it("keeps a missing message field addressable without presenting an empty previe
 	expect(after.height).toBe(before.height);
 });
 
-it("does not let an expanded Send's hydrated diagram or disappearing footer resize the bubble", () => {
+it("grows an expanded Send to its hydrated text, and keeps a collapsed one still", () => {
 	const item = call("Send", { id: "peer", message: cut("prefix") });
-	const ctx = { isTextExpanded: () => true };
 	const message = [
 		"prefix",
 		"```mermaid\ngraph TD; A-->B;\n```",
 		"long answer\n\n".repeat(45),
 	].join("\n\n");
-	const before = measure(item, "send", ctx);
-	const after = measure(item, "send", {
-		...ctx,
-		resolveFullToolInput: () => ({ id: "peer", message }),
-	});
-	const body = after.card as MeasuredCommunicationBubble;
-	expect(body.form).toBe("communication");
-	expect(body.isTruncated).toBe(false);
-	expect(body.textPreview?.sourceText).toBe(message);
-	expect(body.frame.contentHeight).toBeGreaterThan(body.bodyHeight);
-	expect(hostsUnpredictableBlock("communication-bubble", body)).toBe(false);
-	expect(after.height).toBe(before.height);
+	for (const expanded of [false, true]) {
+		const ctx = { isTextExpanded: () => expanded };
+		const before = measure(item, "send", ctx);
+		const after = measure(item, "send", {
+			...ctx,
+			resolveFullToolInput: () => ({ id: "peer", message }),
+		});
+		const body = after.card as MeasuredCommunicationBubble;
+		expect(body.form).toBe("communication");
+		expect(body.isTruncated).toBe(false);
+		expect(body.textPreview?.sourceText).toBe(message);
+		expect(hostsUnpredictableBlock("communication-bubble", body)).toBe(false);
+		if (!expanded) {
+			expect(after.height).toBe(before.height);
+			continue;
+		}
+		// The reader asked for the whole message: all of it is in the frame, and only the
+		// body grew (the vanished footer kept its slot).
+		const button = body.textPreview?.buttonHeight ?? 0;
+		expect(body.bodyHeight).toBe(body.frame.contentHeight + button);
+		expect(after.height - before.height).toBe(
+			body.bodyHeight - (before.card as MeasuredCommunicationBubble).bodyHeight,
+		);
+		expect(after.height).toBeGreaterThan(before.height);
+	}
 });
