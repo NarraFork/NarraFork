@@ -37,13 +37,13 @@ export async function inspectGenUi(
 	env: KitToolEnvironment,
 	overrides: Partial<InspectionDependencies> = {},
 ): Promise<ToolResult> {
-	if (active >= 2) return { output: "GenUI inspection is busy; retry shortly", isError: true };
+	if (active >= 2) return { output: "Canvas inspection is busy; retry shortly", isError: true };
 	active++;
 	const started = Date.now();
 	const controller = new AbortController();
 	const signal = AbortSignal.any([env.ctx.signal, controller.signal]);
 	const timer = setTimeout(
-		() => controller.abort(uiError("GenUI inspection exceeded 30 seconds", 408)),
+		() => controller.abort(uiError("Canvas inspection exceeded 30 seconds", 408)),
 		30_000,
 	);
 	const deps = { ...defaults, ...overrides };
@@ -68,7 +68,7 @@ export async function inspectGenUi(
 				// Until dual-target execution grants exist, remote source inspection fails closed.
 				if (env.backend.deviceId !== "local" || env.workspace.deviceId !== "local")
 					throw uiError(
-						"GenUI inspect currently requires a server-local workspace; remote workspace approval does not authorize server-side browser execution",
+						"Canvas inspection currently requires a server-local workspace; remote workspace approval does not authorize server-side browser execution",
 						403,
 					);
 				const row = await deps.tool(env.ctx.narratorId, input.toolUseId, input.toolCallId);
@@ -197,7 +197,7 @@ export async function inspectGenUi(
 		]);
 	} catch (error) {
 		return {
-			output: `GenUI inspection failed during ${stage}: ${error instanceof Error ? error.message.slice(0, 2000) : "Unknown failure"}.`,
+			output: `Canvas inspection failed during ${stage}: ${error instanceof Error ? error.message.slice(0, 2000) : "Unknown failure"}.`,
 			isError: true,
 		};
 	} finally {
@@ -206,6 +206,6 @@ export async function inspectGenUi(
 		controller.abort();
 		active--;
 		if (Date.now() - started >= 1000)
-			logger.warn("Slow GenUI inspection", { elapsedMs: Date.now() - started, stage });
+			logger.warn("Slow Canvas inspection", { elapsedMs: Date.now() - started, stage });
 	}
 }

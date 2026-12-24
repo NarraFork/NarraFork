@@ -1,3 +1,4 @@
+import type { AsyncQuestion, PendingPermission } from "@frontend/types/narrator";
 import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import {
 	IconEye,
@@ -9,7 +10,7 @@ import {
 import { createElement } from "react";
 import type { ApiEntity, BaseContentBlock, ToolCallRecord, TreeMessage } from "../../lib/api";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "../../lib/responsive";
-import type { Question } from "./question/ask-user-question-utils";
+import type { QuestionResponse } from "./question/question-receipt";
 
 // Inject highlight blink animation
 if (typeof document !== "undefined") {
@@ -54,37 +55,14 @@ export type NarratorMsg = TreeMessage;
 export type ContentBlock = BaseContentBlock;
 export type ToolCallRow = ToolCallRecord;
 
-import type { PendingPermission } from "@frontend/types/narrator";
-
 export type { PendingPermission } from "@frontend/types/narrator";
 
-/**
- * Everything needed to mount an answer form for ONE open asynchronous question.
- *
- * A prepared slot rather than the raw record: the mounting layer (the vlist bridge)
- * must not know how an answer is submitted, and the owner of the mutations
- * (NarratorPanel) already does. This also keeps the banner's required `Question` shape
- * conversion in one place.
- */
-export interface AsyncQuestionSlot {
-	id: string;
-	question?: import("@frontend/types/narrator").AsyncQuestion;
+export type AsyncQuestionSlot = {
+	question: AsyncQuestion;
 	readOnly?: boolean;
+	/** The original Ask keeps a summary while a live Await hosts the form. */
 	summaryOnly?: boolean;
-	/** Local draft identity; distinct from the async API record id. */
-	draftId?: string;
-	questions: Question[];
-	busy?: boolean;
-	denyLabel?: string;
-	/** The agent is blocked on this question via `Await` — render it as urgent. */
-	awaited?: boolean;
-	/** Copy for the awaited notice, resolved by the owner (the bridge has no i18n). */
-	awaitedLabel?: string;
-	onSubmit: (questionId: string, answers: Record<string, string>) => unknown;
-	onDismiss: (questionId: string) => void;
-	/** Close without notifying the narrator; absent where the question is not ignorable. */
-	onIgnore?: (questionId: string) => void;
-}
+};
 
 export interface PermissionCallbacks {
 	pendingPermission: PendingPermission | null;
@@ -96,24 +74,21 @@ export interface PermissionCallbacks {
 		feedbackText?: string,
 		compactAfter?: boolean,
 		updatedPlan?: string,
-	) => void;
-	onQuestionSubmit: (requestId: string, answers: Record<string, string>) => void;
-	onQuestionReflect: (requestId: string) => Promise<void> | void;
-	onQuestionDeny: (requestId: string) => void;
+	) => Promise<{ ok: boolean }> | void;
+	onQuestionSubmit: (
+		requestId: string,
+		answers: Record<string, string>,
+	) => Promise<QuestionResponse>;
+	onQuestionReflect: (requestId: string) => Promise<QuestionResponse>;
+	onQuestionDeny: (requestId: string) => Promise<QuestionResponse>;
 	/** Run one plan reflection for a plan that is already waiting for approval. */
-	onPlanReflect?: (requestId: string) => Promise<void> | void;
+	onPlanReflect?: (requestId: string) => Promise<{ ok: boolean } | void> | void;
 	/** Release the blocked loop and move the question to the async inbox. */
-	onQuestionDefer?: (requestId: string) => Promise<void> | void;
-	/**
-	 * Open ASYNCHRONOUS questions, keyed by the tool_use id that asked them.
-	 *
-	 * Carried alongside the pending permissions rather than as a separate prop because
-	 * consumers need both to decide what a row's interaction area hosts, and a second
-	 * channel would let the two arrive out of step. It stays a DISTINCT field, though:
-	 * everything that means "the session is blocked" reads `pendingPermissions`, and an
-	 * async question must never register there.
-	 */
-	asyncQuestions?: ReadonlyMap<string, AsyncQuestionSlot>;
+	onQuestionDefer?: (requestId: string) => Promise<QuestionResponse>;
+	/** Only an active, private transcript may look up its mounted questions. */
+	asyncQuestionsEnabled?: boolean;
+	/** A panel may further restrict, never grant, the question's own write capability. */
+	asyncQuestionsReadOnly?: boolean;
 }
 
 export interface NarratorPanelSnapshot {
@@ -162,6 +137,8 @@ export interface NarratorPanelProps {
 	narratorId: string;
 	narrator?: NarratorPanelSnapshot;
 	highlightMessageId?: string;
+	/** Exact ledger occurrence within highlightMessageId. */
+	highlightToolCallId?: string;
 	/** Re-arm a message jump without remounting the session. */
 	highlightRequestId?: string;
 	/** Text that picks which row of a multi-row message the jump lands on. */

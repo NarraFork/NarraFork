@@ -707,6 +707,28 @@ describe("background task list row size", () => {
 			canCancelActiveWork: false,
 		});
 	});
+
+	test("an independent session that runs again is timed from its current turn", async () => {
+		await seedParent();
+		const createdAt = "2026-04-01T00:00:00.000Z";
+		const turnStartedAt = "2026-04-02T00:00:00.000Z";
+		const session = {
+			type: "subagent",
+			variant: "subagent:general",
+			parentNarratorId: PARENT,
+			createdAt,
+			updatedAt: turnStartedAt,
+		} as const;
+		await seedNarrators({ ...session, id: "rerun", status: "working", turnStartedAt });
+		await seedNarrators({ ...session, id: "unstarted", status: "idle" });
+		const page = await backgroundTaskService.listPageByParent(PARENT, { limit: 10 });
+		expect(page.tasks.find((t) => t.id === "rerun")).toMatchObject({
+			effectiveStatus: "running",
+			startedAt: turnStartedAt,
+			createdAt,
+		});
+		expect(page.tasks.find((t) => t.id === "unstarted")?.startedAt).toBe(createdAt);
+	});
 });
 
 describe("background task active count", () => {

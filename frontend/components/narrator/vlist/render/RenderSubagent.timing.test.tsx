@@ -65,7 +65,7 @@ function renderCard(
 		isTerminal: !isActive,
 		...data,
 	};
-	const measured = measureSubagentCard(full, WIDTH, 5, { isActive });
+	const measured = measureSubagentCard(full, WIDTH, 5, { isActive, opened: true });
 	return parse(
 		renderToStaticMarkup(
 			<MantineProvider>
@@ -94,6 +94,16 @@ const ariaLabels = (root: Element) =>
 describe("RenderSubagent — header timing", () => {
 	it("paints the card's own duration with an accessible start label", () => {
 		const root = renderCard({
+			resultBody: {
+				kind: "capped",
+				id: "old-result",
+				source: "output.main",
+				text: "Done",
+				format: "markdown",
+				live: false,
+				cap: "agent-result",
+				followTarget: { kind: "end" },
+			},
 			timing: {
 				createdAt: 1_000,
 				executionStartedAt: 2_000,
@@ -148,7 +158,13 @@ describe("RenderSubagent — recent-call row timing", () => {
 		const root = renderCard({ recentCallCount: NAMES.length }, { recentCallNames: NAMES });
 		const rows = activityRows(root);
 		expect(rows).toHaveLength(3);
-		for (const row of rows) expect(row.querySelector("[aria-label]")).toBeNull();
+		for (const row of rows) {
+			expect(row.querySelector("[data-subagent-activity-open]")?.hasAttribute("aria-label")).toBe(
+				true,
+			);
+			expect(row.querySelector("[data-nf-tool-timing]")).toBeNull();
+			expect(row.querySelectorAll("button")).toHaveLength(1);
+		}
 	});
 
 	it("drops the extra timings the measure layer clipped away", () => {

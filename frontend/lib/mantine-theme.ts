@@ -8,7 +8,59 @@
  * identical to the host instead of drifting against a hand-copied set of tokens.
  */
 
-import { createTheme } from "@mantine/core";
+import {
+	createTheme,
+	type CSSVariablesResolver,
+	DEFAULT_THEME,
+	luminance,
+	type MantineColorsTuple,
+	V9_DEFAULT_COLORS,
+} from "@mantine/core";
+import { basePalette, hexToOklch } from "./palette-presets";
+
+// Use the 0.9.20 swatches as reference points for tints and on-dark glyphs.
+// Keep the v10 solid shades (6–9) and its contrast decisions for filled controls.
+function calibratedRamp(name: string): MantineColorsTuple {
+	return DEFAULT_THEME.colors[name].map((color, i) => {
+		if (i >= 6) return color;
+		const { L, C, H } = hexToOklch(V9_DEFAULT_COLORS[name][i]);
+		return `oklch(${L.toFixed(4)} ${C.toFixed(4)} ${H.toFixed(2)})`;
+	}) as unknown as MantineColorsTuple;
+}
+
+const tints = Object.fromEntries(
+	Object.keys(V9_DEFAULT_COLORS)
+		.filter((name) => name !== "monochrome" && !(name in basePalette))
+		.map((name) => [name, calibratedRamp(name)]),
+);
+
+/**
+ * Add only the soft tints to Mantine's native resolver. Tool rows, ThemeIcon and
+ * badges all consume these same variables. Use translucent colour over the actual
+ * surface, not an opaque blend against the page (which also flattens nested rows).
+ */
+export const mantineVariables: CSSVariablesResolver = (theme) => {
+	const light: Record<`--${string}`, string> = {};
+	const dark: Record<`--${string}`, string> = {};
+	for (const [name, ramp] of Object.entries(theme.colors)) {
+		if (name === "monochrome" || name === "dark") continue;
+		const prefix = `--mantine-color-${name}` as const;
+		const tint = (percent: number) =>
+			`color-mix(in srgb, var(${prefix}-6) ${percent}%, transparent)`;
+		light[`${prefix}-light`] = tint(10);
+		light[`${prefix}-light-hover`] = tint(12);
+		dark[`${prefix}-light`] = tint(15);
+		dark[`${prefix}-light-hover`] = tint(20);
+		dark[`${prefix}-light-color`] = `var(${prefix}-3)`;
+		// 0.9.20 used step 6 even for yellow on white. Keep its hue but limit
+		// luminance for a readable foreground on the 10% tint. In OKLab, mixing
+		// with black scales linear luminance by the cube of the colour fraction.
+		const weight = 100 * Math.min(1, Math.cbrt(0.15 / luminance(ramp[6])));
+		light[`${prefix}-light-color`] =
+			`color-mix(in oklab, var(${prefix}-6) calc(${weight.toFixed(2)}% * var(--nf-paper-tone, 1)), var(--mantine-color-black))`;
+	}
+	return { variables: {}, light, dark };
+};
 
 export const mantineTheme = createTheme({
 	primaryColor: "indigo",
@@ -25,6 +77,8 @@ export const mantineTheme = createTheme({
 		'ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
 	fontFamilyMonospace: 'ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", monospace',
 	colors: {
+		...basePalette,
+		...tints,
 		/*
 		 * Blue-toned neutral for "the system is waiting on itself" states — e.g. a
 		 * narrator parked until an unavailable model recovers. Orange/yellow is

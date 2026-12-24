@@ -1,6 +1,10 @@
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import type { AgentInboxBlockedReason, PendingAgentMessageSummary } from "@shared/agent-inbox";
-import { formatOriginLabel, type MessageOriginOptions } from "@shared/message-origin";
+import {
+	formatCanvasOriginLabel,
+	formatOriginLabel,
+	type MessageOriginOptions,
+} from "@shared/message-origin";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -35,6 +39,8 @@ import { MAILBOX_LIMITS } from "./limits";
 import { createMailboxStore, mailboxDedupeKey } from "./mailbox";
 import {
 	assertOpenMessageTask,
+	inboxClaim,
+	inboxClaimIdentity,
 	isAwaitedTerminalConsumption,
 	isPassiveTaskNotice,
 } from "./mailbox-shared";
@@ -126,11 +132,7 @@ export function assertInboxClaimOwner(claim: MailboxClaim): void {
 	if (getExecutionOwner(claim.narratorId)?.epoch !== claim.epoch)
 		throw new Error("Stale mailbox execution owner");
 }
-export function inboxClaim(row: RuntimeMailboxRow): MailboxClaim {
-	if (row.state !== "claimed" || !row.claimToken || !row.claimEpoch)
-		throw new Error("Mailbox row has no live claim");
-	return { id: row.id, narratorId: row.narratorId, token: row.claimToken, epoch: row.claimEpoch };
-}
+export { inboxClaim };
 export function inboxConsumption(
 	row: RuntimeMailboxRow,
 ): import("../agent-message-delivery").MailboxDeliveryConsumption {
@@ -869,7 +871,7 @@ export async function releaseInboxClaim(row: RuntimeMailboxRow, error: unknown):
 	if (port) {
 		const current = await port.mailbox.getByDelivery(deliveryId);
 		if (current?.state === "claimed" && current.claimToken === row.claimToken)
-			await port.mailbox.failClaim(inboxClaim(row), String(error));
+			await port.mailbox.failClaim(inboxClaimIdentity(row), String(error));
 		return;
 	}
 	runAtomicWrite(db, "inbox.releaseClaim", (tx) => {
@@ -880,7 +882,7 @@ export async function releaseInboxClaim(row: RuntimeMailboxRow, error: unknown):
 			current.claimToken === row.claimToken &&
 			current.claimEpoch === row.claimEpoch
 		)
-			runtimeInbox.failClaim(inboxClaim(row), String(error));
+			runtimeInbox.failClaim(inboxClaimIdentity(row), String(error));
 	});
 }
 
@@ -1368,6 +1370,14 @@ export async function persistClaimedUserInput(input: {
 	parentToolUseId?: string | null;
 	composerDocument?: import("@shared/composer-document").ComposerDocument;
 }): Promise<ClaimedUserInputMessage> {
+	// The claim carries the admitted source even after a restart or a later show.
+	// Never infer it from current publication state, body text, or a caller label.
+	if (input.claim.canvasOrigin) {
+		input = {
+			...input,
+			origin: { origin: "user", originLabel: formatCanvasOriginLabel(input.claim.canvasOrigin) },
+		};
+	}
 	const toClaimedUserInputMessage = (message: {
 		id: string;
 		narratorId: string;

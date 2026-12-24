@@ -188,6 +188,8 @@ export function buildFinalToolStartAuthorization(
 		const actorBefore = actorId
 			? actorAuthorizationSnapshot(config.narratorId, actorId, removal)
 			: undefined;
+		if (context.toolUse.name === "ModelRouting" && !actorBefore?.isAdmin)
+			throw new Error("ModelRouting is restricted to administrators.");
 		if (actorId && actorBefore) {
 			const principal = { userId: actorId, isAdmin: actorBefore.isAdmin };
 			await loadNarratorForAccess(config.narratorId, principal, "write");
@@ -249,6 +251,7 @@ export function buildFinalToolStartAuthorization(
 		const ceiling = JSON.stringify(runtimePolicy);
 		return {
 			worktreeRemovalAuthorization: policyFence.worktreeRemovalAuthorization,
+			genUiPreviewOnly: policyFence.genUiPreviewOnly,
 			runtimePolicy,
 			assertStillCurrent() {
 				config.signal.throwIfAborted();

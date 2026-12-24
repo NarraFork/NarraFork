@@ -45,7 +45,7 @@ async function readKey(path: string): Promise<Buffer> {
 	for (let attempt = 0; ; attempt++) {
 		const key = await readFile(path);
 		if (key.length === KEY_BYTES) return key;
-		if (attempt >= 5) throw new Error("GenUI kit signing key is corrupt");
+		if (attempt >= 5) throw new Error("Canvas kit signing key is corrupt");
 		await Bun.sleep(20);
 	}
 }

@@ -29,7 +29,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: 198598cb38c9d8059aa88467a9fbd92824e6d3c7
 ---
 # 一次工具调用
 
@@ -39,9 +39,9 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 1. 参数流：provider 流式给出 tool_use，`loop.ts` 产出 `tool_use_chunk`；`narrator-event-handler.ts:processEvent` 在 `block_complete` 的 tool 块上经 `writeAttemptItem` 先落一行 `narrator_tool_calls`（初始状态），并广播。见 [消息存储](../narrator/messages/index.md)。
 2. 分组：同一轮的调用经 `groupToolExecutions` 分成并行组与串行屏障；参数流已成形的调用可由 `selectStreamingToolExecutions` 提前启动（`shouldEagerExecuteTool`）。见 [Agent Loop](../agent/loop.md)。
 3. 反思前置：`loop.ts:executeToolAfterReflections` 在进入执行器前处理 ExitPlanMode 的计划反思；反思确认则带 `preGrantedPermission` 直接执行，要人工则走普通审批。计划走到人工审批卡时，`loop.ts` 还为这次等待注册一个按需反思运行器（卡片的「计划反思」按钮经 `POST /api/narrators/permissions/:requestId/reflect-plan` 触发，开关设为 on 时自动触发），结论 confirm 则直接批准、revise 则把反馈退回模型、无法决策则保留审批卡。见 [Agent Loop](../agent/loop.md)。
-4. 准入与查表：`tool-executor.ts:executeTool` 先做更新准入（`preAdmitToolExecution`），再 `toolRegistry.get(name)`；不存在、MCP 工具被禁用或未加载、可选工具未加载，都直接返回错误结果（"Tool is not loaded in this session…"），不进入权限。见 [工具体系](../agent/tools/index.md)。
+4. 准入与查表：`tool-executor.ts:executeTool` 先做更新准入（`preAdmitToolExecution`），再 `toolRegistry.get(name)`；不存在、MCP 工具被禁用或未加载、可选工具未加载，都直接返回错误结果（"Tool is not loaded in this session…"），不进入权限。声明了 `validateBeforePermission` 的工具（目前只有 `Agent`）在这里先校验一次参数，不合法就退回，不让人批准一个跑不起来的调用；别的工具不能提前校验，因为审批那一步会修正或改写输入（`AskUserQuestion`、计划文件路径）。见 [工具体系](../agent/tools/index.md)。
 5. 冻结执行目标：需要路由的工具在审批**前**解析并持久化 `ToolExecutionTarget`（设备、cwd、规范路径）；审批后返回的输入必须与冻结的目标一致，否则报错。见 [执行后端](../agent/execution.md)。
-6. 权限判定：`config.permissionHandler` → `narrator-permission.ts:handlePermission`，内部 `resolvePermissionDecision` 给出 allow / deny / ask / fatal。见 [工具调用审批](../security/tool-permissions/index.md)。
+6. 权限判定：`config.permissionHandler` → `narrator-permission.ts:handlePermission`，内部 `resolvePermissionDecision` 给出 allow / deny / ask / fatal。见 [工具调用审批](../security/tool-permissions/index.md)。[ModelRouting](../agent/tools/admin.md) 的写动作在这一层判定本人预授权或逐次审批，不能在工具体内重复弹窗；执行前与写入时还会复核。
 7. 分支，allow：直接到步骤 10。
 8. 分支，deny / fatal：执行器返回拒绝文本作为 tool_result（`isError`），跳到步骤 11。
 9. 分支，ask：`handlePermission` 登记到 `pendingPermissions`，广播 `permission_request`，Promise 挂起；前端渲染审批卡片，用户经 `POST /api/narrators/permissions/:requestId/approve|deny`（`routes/narrators.ts`）或 WebSocket 决定入口，两者都调 `resolvePermissionOrDangerReflection` 解除挂起，再广播 `permission_resolved`。挂起期间执行器释放更新准入（`onAwaitingUserDecision`）。若命中危险反思，则先走反思，仅 `DangerConfirm` / `DangerCancel` 可用。

@@ -96,6 +96,7 @@ function inputHint(path: string) {
 }
 
 const SUMMARY_HINT_COLUMNS = {
+	agentTitle: inputHint("$.title"),
 	description: inputHint("$.description"),
 	filePath: inputHint("$.file_path"),
 	path: inputHint("$.path"),
@@ -119,6 +120,7 @@ type SummaryHintRow = { [K in keyof typeof SUMMARY_HINT_COLUMNS]: string | null 
 
 function buildSummary(toolName: string, row: SummaryHintRow): string | null {
 	const summary = summarizeSubagentToolCall(toolName, {
+		title: row.agentTitle,
 		description: row.description,
 		filePath: row.filePath ?? row.resolvedFilePath,
 		path: row.path,

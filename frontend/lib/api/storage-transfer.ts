@@ -47,6 +47,11 @@ export interface ImportResult {
 	sessionsSkipped: number;
 	/** 被唯一约束挡住、连同其消息一起跳过的会话数。 */
 	sessionsRejected: number;
+	/** Absent on older servers. Invalid artifacts are included in the skipped count. */
+	artifactsInserted?: number;
+	artifactsSkipped?: number;
+	artifactsInvalid?: number;
+	artifactIssues?: { id: string | null; reason: string }[];
 	providersAdded: number;
 	providersRenamed: number;
 	/** Provider keys restored from the sealed file; absent from older servers. */

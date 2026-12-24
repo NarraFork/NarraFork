@@ -44,7 +44,7 @@ keywords:
   - MAX_NARRATOR_DRAFT_CHARS
   - getNarratorNavigationSummary
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 会话外观与状态
 

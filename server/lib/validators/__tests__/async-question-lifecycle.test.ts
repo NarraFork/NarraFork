@@ -19,6 +19,29 @@ describe("async question lifecycle inputs", () => {
 		});
 	});
 
+	test("exact row lookups are one bounded batch, never legacy status pages", () => {
+		const toolCallIds = Array.from({ length: 32 }, (_, i) => `tool-${i}`);
+		expect(asyncQuestionListQuerySchema.parse({ toolCallIds, filter: "all", limit: "32" })).toEqual(
+			{
+				toolCallIds,
+				filter: "all",
+				limit: 32,
+			},
+		);
+		for (const invalid of [
+			{ toolCallIds: [] },
+			{ toolCallIds: [""] },
+			{ toolCallIds: ["a".repeat(129)] },
+			{ toolCallIds: [...toolCallIds, "extra"] },
+			{ toolCallIds, status: "answered" },
+			{ toolCallIds, filter: "pending" },
+			{ toolCallIds, cursor: "next" },
+			{ toolCallIds, limit: 31 },
+		]) {
+			expect(asyncQuestionListQuerySchema.safeParse(invalid).success).toBe(false);
+		}
+	});
+
 	test("bounds list and detail pagination", () => {
 		for (const schema of [asyncQuestionListQuerySchema, asyncQuestionDetailQuerySchema]) {
 			expect(schema.safeParse({ limit: 33 }).success).toBe(false);

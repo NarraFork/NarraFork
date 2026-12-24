@@ -873,6 +873,102 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			expect(h.text()).toContain(TEXT);
 		});
 	});
+	it.each(["prompt", "task"])(
+		"Agent %s gains only the parsed title and type until its input is sealed",
+		async (field) => {
+			await withStream(async (h) => {
+				const tool = { toolName: "Agent", toolUseId: "agent1" };
+				const header = () => document.querySelector("[data-subagent-streaming-header]");
+				const body = () => document.querySelector("[data-subagent-streaming-prompt]");
+				const short = async (extractedFields: Record<string, string>, inputCharsTotal: number) => {
+					await h.frame({ type: "tool_use_chunk", ...tool, extractedFields, inputCharsTotal });
+					await h.raf();
+				};
+				if (field === "prompt") {
+					await short({ title: "Review auth" }, 10);
+					expect(header()?.textContent).toBe("Review auth");
+					expect(body()).toBeNull();
+					await short({ template: "explore" }, 20);
+					expect(header()?.textContent).toBe("exploreReview auth");
+					expect(body()).toBeNull();
+				}
+				const chunk = async (delta: string, start = false) => {
+					await h.frame({
+						type: "tool_use_chunk",
+						...tool,
+						inputCharsTotal: start ? 30 : 500,
+						streamingField: { name: field, delta, startsField: start },
+					});
+					await h.raf();
+					return h.coordinator
+						.getSnapshot()
+						.items?.find((item) => item.spec.kind === "subagent-card");
+				};
+				const first = await chunk("**literal**\n", true);
+				expect(first?.spec.opts?.streamingContent).toBe(true);
+				const cardText = () =>
+					document.querySelector("[data-vlist-subagent-viewport]")?.textContent;
+				if (field === "task") {
+					expect(header()).toBeNull();
+					expect(cardText()).toBe("**literal**\n");
+					await short({ template: "explore" }, 40);
+					expect(header()?.textContent).toBe("explore");
+					expect(body()?.textContent).toBe("**literal**\n");
+					await short({ title: "Review auth" }, 60);
+				}
+				expect(header()?.textContent).toBe("exploreReview auth");
+				expect(cardText()).toBe("exploreReview auth**literal**\n");
+				const more = "  检查代码\n\n".repeat(10) + "DONE";
+				const next = await chunk(more);
+				expect(body()?.textContent).toBe("**literal**\n" + more);
+				expect(cardText()).toBe("exploreReview auth**literal**\n" + more);
+				expect(next!.measured.height).toBeGreaterThan(200);
+				expect(next?.spec.key).toBe(first?.spec.key);
+				// Eager execution sometimes beats tool_started. No more argument growth
+				// is possible at that point, even if the store still has only the last chunk.
+				if (field === "task") {
+					await h.frame({
+						type: "tool_executing",
+						toolUseId: tool.toolUseId,
+						executionStartedAt: Date.now(),
+					});
+					await h.raf();
+					expect(document.querySelector("[data-subagent-streaming-prompt]")).toBeNull();
+					expect(cardText()).toContain("Review auth");
+				}
+				await h.frame({
+					type: "tool_started",
+					...tool,
+					input: {
+						title: "Review auth",
+						template: "explore",
+						[field]: "**literal**\n" + more,
+					},
+				});
+				await h.raf();
+				expect(h.text()).toContain("Review auth");
+				expect(header()).toBeNull();
+				expect(body()).toBeNull();
+				expect(
+					document.querySelector("[data-subagent-toggle]")?.getAttribute("aria-expanded"),
+				).toBe("false");
+				expect(h.text()).not.toContain("DONE");
+				const settled = h.coordinator.getSnapshot().items![0]!;
+				expect(first).toBeDefined();
+				expect(settled.spec.key).toBe(first!.spec.key);
+				expect(settled.spec.opts?.streamingContent).toBeUndefined();
+				expect(settled.measured.height).toBeLessThan(next!.measured.height);
+				await h.frame({
+					type: "tool_executing",
+					toolUseId: "agent1",
+					executionStartedAt: Date.now(),
+				});
+				const afterLate = await chunk("STALE");
+				expect(h.text()).not.toContain("STALE");
+				expect(afterLate?.measured.height).toBe(settled.measured.height);
+			});
+		},
+	);
 	it("a short new block survives after all older content handed off", async () => {
 		await withStream(async (h) => {
 			const r = content("reasoning", "r1", REASON);

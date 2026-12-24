@@ -139,6 +139,67 @@ describe("PretextLayoutCoordinator", () => {
 		expect(older).toBe(2);
 	});
 
+	it("uses a persisted receipt on first paint but never shrinks a committed question for a late answer", async () => {
+		const options = { ...buildOptions, resolveToolCategory: () => "ask" };
+		const call = {
+			id: "ask-row",
+			toolUseId: "ask",
+			toolName: "AskUserQuestion",
+			status: "success",
+			inputJson: {
+				async: true,
+				questions: [{ header: "Choose", options: [{ header: "A" }, { header: "B" }] }],
+			},
+			outputJson: "Submitted (id: q)",
+		};
+		const ask = rowWithElements({ ...message(0, ""), toolCalls: [call] }, [
+			{
+				type: "tool_use",
+				name: call.toolName,
+				tcId: call.id,
+				id: call.toolUseId,
+				status: call.status,
+				inputJson: call.inputJson,
+				outputJson: call.outputJson,
+			},
+		]) as unknown as TreeMessage;
+		const next = message(1, "Next");
+		const answer = rowWithElements({ ...message(2, "Answered"), role: "user" }, [
+			{
+				type: "text",
+				text: "Answered",
+				body: { kind: "asyncQuestionAnswers", questionId: "q", outcome: "answered", items: [] },
+			},
+		]) as unknown as TreeMessage;
+		const load = async (messages: TreeMessage[]) => {
+			const coordinator = new PretextLayoutCoordinator();
+			await coordinator.load("n1", options, {
+				fetchPage: async () => ({ ...page(), messages, maxSeq: messages.length - 1 }),
+			});
+			return coordinator;
+		};
+		const geometry = (c: PretextLayoutCoordinator) => {
+			const { items, index } = c.getSnapshot();
+			const i = items!.findIndex((item) => item.spec.key === "tool-ask");
+			expect(i).toBeGreaterThanOrEqual(0);
+			return { height: items![i].measured.height, next: index!.itemStart(i + 1) };
+		};
+		const live = await load([ask, next]);
+		const initial = geometry(live);
+		expect(
+			live.applyCatchUp([answer], () => ({
+				scrollTop: 0,
+				viewportHeight: 720,
+				pinnedToBottom: false,
+			})),
+		).toBe(true);
+		expect(geometry(live)).toEqual(initial);
+		live.rebuild(options);
+		expect(geometry(live)).toEqual(initial);
+		const historical = geometry(await load([ask, next, answer]));
+		expect(historical.height).toBeLessThan(initial.height);
+		expect(historical.next).toBeLessThan(initial.next);
+	});
 	for (const lod of [1, 2, 3, 4, 5] as const) {
 		it(`checks every committed prefix frame, not scroll correction, at L${lod}`, async () => {
 			const { measureCache } = await import("./measure-cache");
@@ -221,16 +282,88 @@ describe("PretextLayoutCoordinator", () => {
 				...options,
 				viewportHeight: 750,
 				pinLatestSpecTasks: false,
-				resolveQuestionStatus: () => "answered",
+				resolveQuestionStatus: (_, pk) => (pk === "other-call" ? "answered" : "open"),
 			});
 			measureCache.clear();
 			coordinator.rebuild(options);
 			unsubscribe();
 			expect(frames).toHaveLength(5);
 			for (const frame of frames) expect(frame).toEqual(first);
+			const at = first.findIndex((item) => item.key === "tool-tool-2");
+			expect(at).toBeGreaterThanOrEqual(0);
+			const next = first[at + 1];
+			const decided = coordinator.rebuild(
+				{
+					...options,
+					resolveQuestionStatus: (_, pk) => (pk === "call-2" ? "answered" : undefined),
+				},
+				{ kind: "item", itemKey: next.key, offsetWithinItem: 3, fallbackIndex: at + 1 },
+				100,
+			);
+			const after = geometry();
+			expect(after.map((item) => item.key)).toEqual(first.map((item) => item.key));
+			expect(after[at].height).toBeLessThan(first[at].height / 2);
+			expect(after.filter((item, i) => item.height !== first[i].height)).toEqual([after[at]]);
+			expect(decided.scrollTop).toBe(after[at + 1].start + 3);
+			coordinator.rebuild(options);
+			expect(geometry()).toEqual(first);
 		});
 	}
 
+	it.each([1, 5] as const)(
+		"L%i keeps an already opened Agent prompt stable across projection changes",
+		async (lod) => {
+			const build = { ...buildOptions, lod, isExpanded: () => true, isPromptOpen: () => true };
+			const tool = (prompt: unknown, status = "running") =>
+				rowWithElements({ ...message(0, ""), bodyRevision: 7 }, [
+					{
+						type: "tool_use",
+						id: "ag",
+						tcId: "pk-ag",
+						executionAttempt: 1,
+						name: "Agent",
+						status,
+						inputJson: { description: "Inspect", prompt },
+					},
+				]) as TreeMessage;
+			const full = "A fixed instruction";
+			const cut = { _truncated: true, preview: "A fixed", fullLength: full.length };
+			const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: false });
+			for (const [initial, incoming] of [
+				[full, cut],
+				[cut, full],
+			]) {
+				const coordinator = new PretextLayoutCoordinator();
+				await coordinator.load(`agent-${lod}`, build, {
+					fetchPage: async () => ({ ...page(), messages: [tool(initial), message(1, "next")] }),
+				});
+				const geometry = () => {
+					const { index, items } = coordinator.getSnapshot();
+					expect(items?.[0]?.spec.kind).toBe("subagent-card");
+					return [index!.itemEnd(0), index!.itemStart(1)];
+				};
+				const before = geometry();
+				expect(coordinator.upsertMessage(tool(incoming, "success"), view)).toBe(true);
+				expect(geometry()).toEqual(before);
+				const measured = coordinator.getSnapshot().items![0]!
+					.measured as import("./measure/measure-subagent").MeasuredSubagent;
+				expect(measured.promptMeasured?.model.text).toBe(
+					typeof incoming === "string" ? full : cut.preview,
+				);
+				coordinator.rebuild(build);
+				expect(geometry()).toEqual(before);
+				coordinator.rebuild({ ...build, isPromptOpen: () => false });
+				const closed = coordinator.getSnapshot().items![0]!
+					.measured as import("./measure/measure-subagent").MeasuredSubagent;
+				expect(closed.recentCallsHeight).toBeGreaterThan(0);
+				expect(closed.promptBlockHeight).toBe(0);
+				expect(geometry()[0]).toBeCloseTo(
+					before[0] - measured.promptBlockHeight + closed.recentCallsHeight,
+					5,
+				);
+			}
+		},
+	);
 	for (const lod of [2, 5] as const) {
 		it(`keeps the same terminal tool viewport across bounded REST and WS packets at L${lod}`, async () => {
 			const { projectToolIO } = await import("@shared/pretext-layout/tool-io-projection");

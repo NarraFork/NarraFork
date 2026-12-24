@@ -23,6 +23,8 @@ import {
 } from "@server/db/schema";
 import { NotFoundError, ValidationError } from "@server/lib/errors";
 import {
+	getGitIdentityNarratorChain,
+	getNarratorFolderIdForUser,
 	invalidateFolderGitIdentityPickCache,
 	invalidateGitIdentityCache,
 	invalidateNarratorGitIdentityPickCache,
@@ -372,6 +374,34 @@ export async function getFolderGitIdentityPick(
 		)
 		.limit(1);
 	return row[0]?.identityId ?? null;
+}
+
+/** The pick of the sidebar folder this narrator sits in for this user, or null for none. */
+export async function getNarratorFolderGitIdentityPick(
+	userId: string,
+	narratorId: string,
+): Promise<string | null> {
+	const folderId = await getNarratorFolderIdForUser(narratorId, userId);
+	return folderId ? getFolderGitIdentityPick(userId, folderId).catch(() => null) : null;
+}
+
+/**
+ * The identity a subagent takes from the sessions above it: this user's pick on the nearest
+ * one, or that session's folder's. Null when none of them has one, and for any session that
+ * is not a subagent.
+ */
+export async function getParentGitIdentityPick(
+	userId: string,
+	narratorId: string,
+): Promise<string | null> {
+	const [, ...parentIds] = await getGitIdentityNarratorChain(narratorId);
+	for (const parentId of parentIds) {
+		const pick =
+			(await getNarratorGitIdentityPick(userId, parentId)) ??
+			(await getNarratorFolderGitIdentityPick(userId, parentId));
+		if (pick) return pick;
+	}
+	return null;
 }
 
 /**

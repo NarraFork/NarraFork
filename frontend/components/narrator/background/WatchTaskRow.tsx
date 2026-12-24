@@ -258,6 +258,11 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 						</Code>
 					)}
 				</Group>
+				<Group gap={4} className={classes.status}>
+					<Badge size="sm" variant="dot" color={OUTCOME_COLOR[outcome]}>
+						{outcomeLabel(outcome, t)}
+					</Badge>
+				</Group>
 				<Group gap={4} justify="flex-end" className={classes.actions}>
 					{openAgent && (
 						<Tooltip label={t("backgroundTasks.openAgent")}>
@@ -274,9 +279,6 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 							</ActionIcon>
 						</Tooltip>
 					)}
-					<Badge size="sm" variant="dot" color={OUTCOME_COLOR[outcome]}>
-						{outcomeLabel(outcome, t)}
-					</Badge>
 					{task.canCancelActiveWork && (
 						<ActionIcon
 							size="xs"

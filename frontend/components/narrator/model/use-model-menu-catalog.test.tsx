@@ -35,7 +35,7 @@ beforeEach(() => {
 		return {
 			settingsData: settingsLoaded ? { agent: {} } : undefined,
 			visibleWithDefault: catalogRows,
-			aggregations: [{ id: "g", name: "G", routingMode: "priority", models: ["a:one"] }],
+			library: { revision: "v1", models: [], canUndo: false },
 			providerLabels: { a: "Provider A" },
 			nugProviderIdByPrefix: {},
 			defaultModelValue: "a:one",
@@ -73,9 +73,7 @@ function renderCatalog(opened: boolean, withFallback = true) {
 	function Probe() {
 		result = useModelMenuCatalog(
 			opened,
-			withFallback
-				? { allModels: fallbackRows, aggregations: [], providerLabels: { a: "Summary A" } }
-				: undefined,
+			withFallback ? { allModels: fallbackRows, providerLabels: { a: "Summary A" } } : undefined,
 		);
 		return null;
 	}
@@ -95,7 +93,7 @@ describe("useModelMenuCatalog", () => {
 		const catalog = renderCatalog(true);
 		expect(enabledCalls).toEqual([true]);
 		expect(catalog.allModels.map((m) => m.value)).toContain("auto:gpt-5");
-		expect(catalog.aggregations).toHaveLength(1);
+		expect(catalog.library?.revision).toBe("v1");
 		expect(catalog.providerLabels).toEqual({ a: "Provider A" });
 		expect(catalog.providerBadges?.a?.text).toBe("50%");
 		expect(badgeCalls[0]).toEqual({ settings: { agent: {} }, enabled: true });
@@ -112,53 +110,70 @@ describe("useModelMenuCatalog", () => {
 
 describe("ModelPickerMenu trigger", () => {
 	test.each([
-		["any:gpt-6.1-sol", "GPT 6.1 Sol", "any:gpt-6.1-sol", "any:GPT 6.1 Sol"],
-		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol"],
-		["a:one", "Runtime name", "a:one", "a:One"],
-		["auto:gpt-5", "Runtime name", "auto:gpt-5", "gpt-5"],
-		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol"],
-		["__agg__:g:a:one", "G", "__agg__:g", "\u26A1 G"],
+		["any:gpt-6.1-sol", "GPT 6.1 Sol", "GPT 6.1 Sol", "any"],
+		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "gpt-6.1-sol", "any"],
+		["a:one", "Runtime name", "One", "Provider A"],
+		["auto:gpt-5", "Runtime name", "gpt-5", "Expected: Preview A"],
+		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol", "Expected: Preview A"],
+		["a:channel:model", "Custom name", "Custom name", "Provider A"],
 		[
 			"__default__",
 			"__default__",
-			"__default__",
-			narratorLocale.followDefault.replace("{{model}}", "a:one"),
+			narratorLocale.followDefault.replace("{{model}}", "One"),
+			"Provider A",
 		],
-		["__parent__", "__parent__", "__parent__", narratorLocale.followParent],
-		["__summary__", "__summary__", "__summary__", narratorLocale.modelGroupSummary],
-	])("restores the selected option for %s", async (value, label, triggerValue, expected) => {
-		const translations = i18next.createInstance();
-		await translations.init({
-			lng: "en",
-			resources: { en: { narrator: narratorLocale } },
-			react: { useSuspense: false },
-		});
-		const runtime = spyOn(runtimeModels, "useRuntimeModel").mockReturnValue({
-			data: { selection: { value, label } },
-		} as ReturnType<typeof runtimeModels.useRuntimeModel>);
-		const settings = spyOn(models, "useModelRuntimeSettings").mockReturnValue({
-			defaultModelValue: "a:one",
-			settingsData: { revision: 1 },
-		} as ReturnType<typeof models.useModelRuntimeSettings>);
-		restore.push(
-			() => runtime.mockRestore(),
-			() => settings.mockRestore(),
-		);
-		const html = renderToString(
-			<MantineProvider env="test">
-				<I18nextProvider i18n={translations}>
-					<ModelPickerMenu value={value} onChange={() => {}} />
-				</I18nextProvider>
-			</MantineProvider>,
-		);
-		const { document } = parseHTML(html);
-		const options = document.querySelectorAll("select option");
-		expect(options).toHaveLength(1);
-		expect(options[0].getAttribute("value")).toBe(triggerValue);
-		expect(options[0].textContent).toBe(expected);
-		expect(enabledCalls).toEqual([false]);
-		expect(badgeCalls.map((call) => call.enabled)).toEqual([false]);
-	});
+		["__parent__", "__parent__", narratorLocale.followParent, undefined],
+		[
+			"__summary__",
+			"__summary__",
+			`${narratorLocale.modelGroupSummary} · gpt-5`,
+			"Expected: Preview A",
+		],
+	] as const)(
+		"retains %s and displays the model separately from its source",
+		async (value, label, name, source) => {
+			const translations = i18next.createInstance();
+			await translations.init({
+				lng: "en",
+				resources: { en: { narrator: narratorLocale } },
+				react: { useSuspense: false },
+			});
+			const runtime = spyOn(runtimeModels, "useRuntimeModel").mockReturnValue({
+				data: { selection: { value, label } },
+			} as ReturnType<typeof runtimeModels.useRuntimeModel>);
+			const settings = spyOn(models, "useModelRuntimeSettings").mockReturnValue({
+				defaultModelValue: "a:one",
+				summaryModelValue: "auto:gpt-5",
+				settingsData: { revision: 1 },
+			} as ReturnType<typeof models.useModelRuntimeSettings>);
+			const preview = spyOn(runtimeModels, "useAutoSourcePreview").mockReturnValue({
+				data: { value: "a:one", provider: "a", name: "Preview A", reason: "only" },
+			} as ReturnType<typeof runtimeModels.useAutoSourcePreview>);
+			restore.push(
+				() => runtime.mockRestore(),
+				() => preview.mockRestore(),
+				() => settings.mockRestore(),
+			);
+			const html = renderToString(
+				<MantineProvider env="test">
+					<I18nextProvider i18n={translations}>
+						<ModelPickerMenu value={value} onChange={() => {}} />
+					</I18nextProvider>
+				</MantineProvider>,
+			);
+			const { document } = parseHTML(html);
+			const trigger = document.querySelectorAll("button[data-draft-model]");
+			expect(trigger).toHaveLength(1);
+			expect(trigger[0].getAttribute("data-draft-model")).toBe(value);
+			expect(trigger[0].querySelector("[data-draft-name]")?.textContent).toBe(name);
+			expect(trigger[0].querySelector("[data-draft-source]")?.textContent).toBe(source);
+			const target = value === "__summary__" ? "auto:gpt-5" : value;
+			const auto = target.startsWith("auto:");
+			expect(preview).toHaveBeenCalledWith(auto ? target : undefined, auto);
+			expect(enabledCalls).toEqual([false]);
+			expect(badgeCalls.map((call) => call.enabled)).toEqual([false]);
+		},
+	);
 });
 
 describe("SetGlobalModelModal catalog reads", () => {

@@ -1405,6 +1405,11 @@ export async function deleteTokenDanceConnection(): Promise<void> {
 					if (isReference(agent.subagentModels[key])) agent.subagentModels[key] = "";
 				}
 			}
+			for (const pool of Object.values(agent.subagentModelReasoningEfforts ?? {})) {
+				for (const model of Object.keys(pool)) {
+					if (isReference(model)) delete pool[model];
+				}
+			}
 			if (agent.subagentAllowedModels) {
 				for (const key of Object.keys(
 					agent.subagentAllowedModels,
@@ -1414,13 +1419,6 @@ export async function deleteTokenDanceConnection(): Promise<void> {
 						agent.subagentAllowedModels[key] = values.filter((value) => !isReference(value));
 				}
 			}
-			if (agent.modelAggregations)
-				agent.modelAggregations = agent.modelAggregations
-					.map((aggregation) => ({
-						...aggregation,
-						models: aggregation.models.filter((value) => !isReference(value)),
-					}))
-					.filter((aggregation) => aggregation.models.length > 0);
 		}
 		saveSettings(latest);
 		invalidateRequests();

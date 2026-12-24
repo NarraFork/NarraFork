@@ -37,15 +37,18 @@ export interface MappedToolCall {
 
 // ── Claude Code ⇄ NarraFork ─────────────────────────────────────────────────
 
-/** Claude Code tool call → NarraFork. Only the subagent tool needs a rename. */
+/** Claude Code tool call → NarraFork. Only the subagent tool and its session name differ. */
 export function claudeCodeToolToNarraFork(call: MappedToolCall): MappedToolCall {
-	if (call.name === "Task") {
-		return {
-			name: NARRAFORK_AGENT_TOOL,
-			input: { ...call.input, [ORIGINAL_TOOL_NAME_KEY]: "Task" },
-		};
-	}
-	return call;
+	if (!isClaudeCodeAgentTool(call.name)) return call;
+	const { description, ...input } = call.input;
+	return {
+		name: NARRAFORK_AGENT_TOOL,
+		input: {
+			...(description === undefined ? {} : { title: description }),
+			...input,
+			...(call.name === "Task" ? { [ORIGINAL_TOOL_NAME_KEY]: "Task" } : {}),
+		},
+	};
 }
 
 /**
@@ -54,8 +57,12 @@ export function claudeCodeToolToNarraFork(call: MappedToolCall): MappedToolCall 
  */
 export function narraForkToolToClaudeCode(call: MappedToolCall): MappedToolCall {
 	const { [ORIGINAL_TOOL_NAME_KEY]: original, ...input } = call.input;
-	if (original === "Task" && call.name === NARRAFORK_AGENT_TOOL) return { name: "Task", input };
-	return { name: call.name, input };
+	if (call.name !== NARRAFORK_AGENT_TOOL) return { name: call.name, input };
+	const { title, ...rest } = input;
+	return {
+		name: original === "Task" ? "Task" : call.name,
+		input: title === undefined ? rest : { ...rest, description: title },
+	};
 }
 
 // ── Codex ⇄ NarraFork ───────────────────────────────────────────────────────
@@ -107,7 +114,7 @@ export function codexToolToNarraFork(call: {
 				name: NARRAFORK_AGENT_TOOL,
 				input: {
 					prompt,
-					...(stringArg(call.input.task_name) ? { description: call.input.task_name } : {}),
+					...(stringArg(call.input.task_name) ? { title: call.input.task_name } : {}),
 					...(stringArg(call.input.agent_type) ? { subagent_type: call.input.agent_type } : {}),
 					...tag,
 				},
@@ -154,12 +161,14 @@ export function narraForkToolToCodex(call: MappedToolCall): CodexToolCall {
 		};
 	}
 	if (call.name === NARRAFORK_AGENT_TOOL) {
+		// Calls from before `title` was required named the session in `description`.
+		const title = input.title ?? input.description;
 		return {
 			kind: "function",
 			name: CODEX_SPAWN_AGENT_TOOL,
 			arguments: JSON.stringify({
 				message: typeof input.prompt === "string" ? input.prompt : "",
-				...(typeof input.description === "string" ? { task_name: input.description } : {}),
+				...(typeof title === "string" ? { task_name: title } : {}),
 				...(typeof input.subagent_type === "string" ? { agent_type: input.subagent_type } : {}),
 			}),
 		};

@@ -311,6 +311,11 @@ export function QueuedMessageRow({
 			<Text size="xs" c="dimmed" truncate title={msg.creator?.username} style={{ minWidth: 0 }}>
 				{msg.creator?.username ?? t("queuedSenderUnknown")}
 			</Text>
+			{msg.originLabel === "canvas" && (
+				<Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
+					{t("origin.source.canvas")}
+				</Text>
+			)}
 		</Group>
 	);
 	const [retryError, setRetryError] = useState<string | null>(null);

@@ -1,13 +1,17 @@
 import { subscribeHostPresentation } from "@frontend/components/plugins/host-presentation";
-import { api } from "@frontend/lib/api";
-import { getAuthSnapshot } from "@frontend/lib/api/client";
-import { Alert, Box, Group, Loader, Text } from "@mantine/core";
+import { ApiError, getAuthSnapshot } from "@frontend/lib/api/client";
+import { SubmissionOutcomeUnknown } from "@frontend/lib/narrator-submission";
+import { Alert, Group, Loader, Stack, Text } from "@mantine/core";
+import { isCanvasNarratorId, isCanvasRef } from "@shared/canvas";
 import { parseUiMarkup } from "@shared/gen-ui-markup";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { readSubmittedForm, submittedText, useFormDelivery } from "./form-delivery";
+import { sendCanvasMessage } from "./canvas-actions";
+import { submittedText, useFormDelivery } from "./form-delivery";
 import { loadUiRuntime, type UiRuntime } from "./kit-client";
 import { createPreviewShell, readPreviewTheme } from "./preview-shell";
+import { useCanvasView } from "./preview-target";
 import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
 import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
 import { readUiState, subscribeUiState, writeUiState } from "./shared-state";
@@ -29,6 +33,8 @@ export function InlineRender({
 	runtime: recorded,
 	formToolUseId,
 	toolCallId,
+	toolUseId,
+	canvasId,
 	stateKey,
 	onSubmitted,
 	onRequestSubmit,
@@ -43,8 +49,10 @@ export function InlineRender({
 	runtime?: "builtin" | "project";
 	/** A `wait: true` call is holding open for this UI: submit() answers it. */
 	formToolUseId?: string;
-	/** The exact tool-call row that owns the waiting form. */
+	/** Only a published markup receipt, never iframe data or a provisional draft key, can send chat. */
 	toolCallId?: string;
+	toolUseId?: string;
+	canvasId?: string;
 	/** Identifies the card: frames with the same key share what the reader entered. */
 	stateKey?: string;
 	/** The answer reached the waiting call: the card has nothing left to ask. */
@@ -58,7 +66,22 @@ export function InlineRender({
 	const [error, setError] = useState<string | null>(null);
 	const [generation] = useState(() => getAuthSnapshot().generation);
 	const [action, setAction] = useState<PreviewAction | null>(null);
-	const [sendFailed, setSendFailed] = useState(false);
+	const [sendError, setSendError] = useState<
+		"sendUnavailable" | "sendTooLong" | "sendFailed" | "sendUnknown" | "sendExpired"
+	>();
+	const { conversationId = narratorId, targetNarratorId = conversationId } = useCanvasView();
+	const publication = useMemo(() => {
+		const ref = { narratorId, toolUseId, toolCallId, canvasId };
+		return !live &&
+			!request &&
+			formToolUseId === undefined &&
+			canvasId &&
+			isCanvasRef(ref) &&
+			isCanvasNarratorId(targetNarratorId)
+			? ref
+			: null;
+	}, [narratorId, toolUseId, toolCallId, canvasId, live, request, formToolUseId, targetNarratorId]);
+	const sending = useRef<AbortSignal | null>(null);
 	const [navigated, setNavigated] = useState(false);
 	const loads = useRef(0);
 	const frame = useRef<HTMLIFrameElement>(null);
@@ -124,28 +147,50 @@ export function InlineRender({
 		loads.current = 0;
 		setNavigated(false);
 	}, [srcDoc]);
-	// never retarget a confirmation when the call stops waiting or is replaced.
+	// Neither a delayed confirmation nor a late error may follow a retargeted view.
 	useLayoutEffect(() => {
 		confirming.current = false;
+		sending.current = null;
+		lastSent.current = 0;
 		setAction(null);
-	}, [srcDoc, narratorId, formToolUseId, toolCallId, stateKey]);
+		setSendError(undefined);
+	}, [
+		srcDoc,
+		publication,
+		conversationId,
+		targetNarratorId,
+		live,
+		formToolUseId,
+		toolCallId,
+		stateKey,
+	]);
 
 	const send = useCallback(
 		(text: string): boolean => {
 			// A new account's token can be visible before its storage event arrives.
-			if (getAuthSnapshot().generation !== generation) return false;
+			if (!publication || getAuthSnapshot().generation !== generation) return false;
 			// One click is one message; a double click or a held key is not two.
-			if (Date.now() - lastSent.current < 1000) return false;
+			if (sending.current || Date.now() - lastSent.current < 1000) return false;
 			lastSent.current = Date.now();
-			setSendFailed(false);
-			void api.sendNarratorMessage(narratorId, text.slice(0, 2000)).catch(() => {
-				// The UI the reader was using stays; only the failed send is reported.
-				lastSent.current = 0;
-				setSendFailed(true);
-			});
+			setSendError(undefined);
+			const signal = AbortSignal.timeout(45_000);
+			sending.current = signal;
+			void sendCanvasMessage(publication, targetNarratorId, text, signal)
+				.catch((error) => {
+					if (sending.current !== signal || getAuthSnapshot().generation !== generation) return;
+					lastSent.current = 0;
+					if (error instanceof SubmissionOutcomeUnknown)
+						setSendError(error.reason === "expired" ? "sendExpired" : "sendUnknown");
+					else if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status))
+						setSendError("sendUnavailable");
+					else setSendError("sendFailed");
+				})
+				.finally(() => {
+					if (sending.current === signal) sending.current = null;
+				});
 			return true;
 		},
-		[generation, narratorId],
+		[generation, publication, targetNarratorId],
 	);
 
 	const post = useCallback(() => {
@@ -237,12 +282,14 @@ export function InlineRender({
 				if (!current.kit && data.action === "submit") onRequestSubmit(data);
 				return;
 			}
-			// Streaming arguments may not yet include wait:true. Do not route a premature
-			// submission to chat while its destination is unknown.
-			if (data.action === "submit" && latest.current.live) return;
-			if (data.action === "submit" && formToolUseId !== undefined) {
-				setSendFailed(false);
-				const answer = prepareForm(data);
+			const reply = data.action === "submit" || data.action === "sendPrompt";
+			// The wait flag can arrive after the button. Never infer a chat action from a stream.
+			if (reply && latest.current.live) return setSendError("sendUnavailable");
+			if (reply && formToolUseId !== undefined) {
+				setSendError(undefined);
+				const answer = prepareForm(
+					data.action === "submit" ? data : { value: data.value, message: data.value, fields: {} },
+				);
 				if (!answer) return;
 				// A project kit can post messages of its own. Confirm the actual form
 				// values, and never turn the confirmation into a chat prompt.
@@ -261,13 +308,21 @@ export function InlineRender({
 				setAction({ kind: "link", text: url });
 				return;
 			}
-			if (data.action !== "sendPrompt" && data.action !== "submit") return;
-			const form = data.action === "submit" ? readSubmittedForm(data) : null;
-			const text = form ? submittedText(form) : data.value.trim();
+			if (!reply) return;
+			if (!publication) return setSendError("sendUnavailable");
+			// The bridge keeps one extra character so an overlong original is detectable.
+			const message = data.action === "submit" ? data.message : data.value;
+			if (typeof message !== "string") return setSendError("sendFailed");
+			if (message.length > REQUEST_FIELD_LIMITS.text) return setSendError("sendTooLong");
+			const text =
+				data.action === "submit" ? submittedText({ message, fields: data.fields }) : message.trim();
+			if (text === null) return setSendError("sendFailed");
 			if (!text) return;
-			if (current.kit) {
+			if (text.length > REQUEST_FIELD_LIMITS.text) return setSendError("sendTooLong");
+			if (current.kit || narratorId !== conversationId || targetNarratorId !== conversationId) {
 				confirming.current = true;
-				setAction({ kind: "prompt", text: text.slice(0, 2000) });
+				setSendError(undefined);
+				setAction({ kind: "prompt", text });
 			} else send(text);
 		};
 		window.addEventListener("message", onMessage);
@@ -277,6 +332,10 @@ export function InlineRender({
 		navigated,
 		onReady,
 		send,
+		publication,
+		narratorId,
+		conversationId,
+		targetNarratorId,
 		stateKey,
 		formToolUseId,
 		prepareForm,
@@ -285,10 +344,10 @@ export function InlineRender({
 	]);
 
 	useEffect(() => {
-		if (!sendFailed) return;
-		const timer = setTimeout(() => setSendFailed(false), 6000);
+		if (!sendError) return;
+		const timer = setTimeout(() => setSendError(undefined), 6000);
 		return () => clearTimeout(timer);
-	}, [sendFailed]);
+	}, [sendError]);
 
 	if (navigated)
 		return (
@@ -310,13 +369,11 @@ export function InlineRender({
 		return (
 			<Group gap="xs" style={{ height }} align="center" justify="center">
 				<Loader size="xs" />
-				<Text size="xs" c="dimmed">
-					{t("genUi.loading")}
-				</Text>
+				<Text size="xs">{t("genUi.loading")}</Text>
 			</Group>
 		);
 	return (
-		<Box style={{ height, display: "flex", flexDirection: "column", minHeight: 0 }}>
+		<Stack gap={0} mih={0} h={typeof height === "number" ? `${height}px` : height}>
 			<PreviewViewport>
 				<iframe
 					ref={frame}
@@ -330,16 +387,29 @@ export function InlineRender({
 					style={previewFrameStyle}
 				/>
 			</PreviewViewport>
+			{action?.kind === "prompt" && (
+				<Text size="xs" px="xs" pt="xs" style={{ overflowWrap: "anywhere" }}>
+					{t("genUi.promptTarget")}{" "}
+					<bdi dir="ltr" data-preview-recipient>
+						{targetNarratorId}
+					</bdi>
+				</Text>
+			)}
+			{!action && sendError && (
+				<Text role="alert" size="xs" c="red" px="xs" style={{ maxHeight: "40%", overflow: "auto" }}>
+					{t(`genUi.${sendError}`)}
+				</Text>
+			)}
 			<PreviewActionBar
 				action={action}
 				formFailed={formFailed}
-				sendFailed={sendFailed}
+				sendFailed={false}
 				onSend={send}
 				onDone={() => {
 					confirming.current = false;
 					setAction(null);
 				}}
 			/>
-		</Box>
+		</Stack>
 	);
 }

@@ -28,6 +28,8 @@ type BudgetWindow = Window & { switchBudgetTransport: BrowserTransportTimeline }
 const executablePath =
 	process.env.NF_TEST_CHROMIUM_PATH ??
 	"/home/fulcrum/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome";
+/** The status bar's model menu button at this suite's desktop width. */
+const modelTrigger = '[data-model-trigger="desktop"]';
 const pathOf = (request: { path: string }) => request.path.split("?")[0];
 const globalProjection = (request: { path: string }) =>
 	["/api/settings/runtime", "/api/user-preferences/ui", "/api/model-catalog/runtime"].includes(
@@ -476,7 +478,7 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 			(response) => new URL(response.url()).pathname === "/api/settings",
 			{ timeout: 20_000 },
 		);
-		await page.click('select:has(option[value="budget:fixture-0000"])');
+		await page.click(modelTrigger);
 		const catalog = await catalogResponse;
 		expect(catalog.status()).toBe(200);
 		await page.waitForNetworkIdle({ idleTime: 200 });
@@ -488,7 +490,7 @@ test("real Chromium full SPA cold A → sidebar B → warm A has bounded request
 		expect(menuRequests.filter((row) => /\/model-catalog\/options$/.test(pathOf(row)))).toEqual([]);
 		await page.keyboard.press("Escape");
 		const beforeReopen = fixture.requests.length;
-		await page.click('select:has(option[value="budget:fixture-0000"])');
+		await page.click(modelTrigger);
 		await page.waitForNetworkIdle({ idleTime: 200 });
 		expect(
 			fixture.requests

@@ -7,6 +7,7 @@ anchors:
   - server/services/narrator-persistence.ts
   - server/services/narrator-refs-backfill.ts
   - server/services/narrator-session.ts
+  - server/services/narrator-session-state.ts#resetActiveUpstreamSession
   - server/services/agent-runtime/orchestrator.ts
   - server/services/agent-runtime/model-history-query.ts
   - server/services/compact-queue-drain.ts
@@ -28,7 +29,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 一次上下文压缩
 
@@ -47,11 +48,11 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
    - 原生[消息列表](../frontend/narrator-ui/message-list.md)按当前窗口的可见引用清单恢复，不只取旧尾之后的消息。
    - 旧式 WS 追赶检测到锚点之下插入的新行时发 `full_reload`（`narrator-messages.ts:hasRowInsertedBelowAnchor`）。
 6. 生成摘要，两条路：
-   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 复用主模型请求，追加一条含尾部增量、边界与压缩指令的普通用户消息（按 `lastMessageId` 取增量，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。空闲会话按锚点提供商解析当前模型，避免 balanced 再轮询。手动与自动压缩都校验模型、凭证和 `contextSummary`，不要求提供商额外声明能力。独立传输会话不继承父 turn 或 lineage，保留原缓存键。
+   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 复用主模型请求，追加一条含尾部增量、边界与压缩指令的普通用户消息（按 `lastMessageId` 取增量，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。空闲会话按锚点提供商解析当前模型。手动与自动压缩都校验模型、凭证和 `contextSummary`，不要求提供商额外声明能力。独立传输会话不继承父 turn 或 lineage，保留原缓存键。
    - 带边界时，边界之前的尾部消息进 `<recent_messages_after_cached_prefix>` 被总结，边界及之后进 `<kept_verbatim_after_compaction>` 并要求不重复总结（与 `getMessagesBefore` 一致：边界消息本身保留）；边界不在历史里或前缀已越过边界则回退。
    - 已知用量和窗口时，扣除锚点输入、后缀及 512 token 余量；剩余不足 2048 时回退，否则按剩余、16384 和原输出限制三者最小值请求。缺少估算时仍尝试发送；超长错误、校验错误、不可重试错误立即回退，可重试错误最多 `PRIMARY_COMPACT_MAX_ATTEMPTS`（2）次，预算独立，不占 `compactMaxRetries`；停滞直接中止本次请求以便回退。用户换模则放弃主模型路径。
    - 回退或未启用：`narratorContext.generateCompactSummary` 用摘要模型（`settings.agent.summaryModel` 或调用方指定）读"上次压缩以来"的模型历史。两条路的流式输出都由 watchdog 监控；超时或停滞判失败。
-   - 两条路在摘要请求前都保存会话用量基准。`captureCompactBasis` 配对同一纯文本请求的实测输入 token 和字符数；主模型路径还可返回摘要正文 token，不把思考算入摘要。压缩后按会话当前模型的窗口计算百分比，不沿用请求快照中的旧窗口。未固定的模型池按可用候选查代表窗口，不推进均衡轮询。
+   - 两条路在摘要请求前都保存会话用量基准。`captureCompactBasis` 配对同一纯文本请求的实测输入 token 和字符数；主模型路径还可返回摘要正文 token，不把思考算入摘要。压缩后按会话当前模型的窗口计算百分比，不沿用请求快照中的旧窗口。自动模型的窗口估算不等于一次实际发出的请求。
 7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，经 `writeNarratorContextBlobsSync` 把摘要写进侧表 `narrator_context_blobs`（见[表结构](../data/schema.md)），清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
    - 压缩后占用按[上下文构成](../narrator/context.md)的实时数字统计重算：常驻系统提示、工具定义、新摘要及保留历史（包括后台压缩期间新增的消息）。不能拿仍在运行的旧请求的冻结分段或摘要请求自己的占用百分比当结果。区段压缩同样在隐藏原文、写入区段摘要后测量。
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
@@ -59,7 +60,7 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。
    - `orchestrator.ts` 的 `compact-restart` 只续接未完成的 pass，不补写用户输入。若压缩后只剩系统提示中的摘要，`agentLoop` 提供本地化的 `compactContinuation`，由 [Anthropic 适配器](../agent/providers/adapters.md) 在投影为空时补一条仅用于请求的 user 续接，不改变持久历史。
 11. 排队消息：压缩期间用户输入只入队；每次压缩退出（成功、失败、取消、超时）都调 `drainQueuedMessagesAfterCompact` 重查队列并唤醒，见 [一轮对话](turn.md) 的排队分支。
-12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。压缩、计划压缩、撤回/回退、清除上下文都经 `resetActiveUpstreamSession`，它统一遗忘缓存前缀锚点。
+12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。压缩、计划压缩、撤回/回退、清除上下文都经 `resetActiveUpstreamSession`，它统一遗忘缓存前缀锚点和[实际请求来源](../agent/model-catalog/catalog.md)，对活动会话还会清除上次提供商、作废旧请求的迟到观测，下一次 auto 重新选源。
 
 ## 清除上下文与懒继承历史
 

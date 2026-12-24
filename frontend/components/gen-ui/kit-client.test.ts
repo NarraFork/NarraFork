@@ -1,17 +1,28 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { setToken } from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
+import type { GenUiKitRequest } from "@shared/gen-ui-kit";
+import type { HumanAttentionItem } from "@shared/human-attention";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import {
+	isSessionKitAttention,
+	SessionKitAttention,
+} from "../narrator/question/SessionKitAttention";
 import { useFormDelivery } from "./form-delivery";
 import {
 	answerGenUiForm,
 	approveKitRequest,
 	forgetKitOverview,
 	loadKitOverview,
+	loadKitRequest,
 	loadUiRuntime,
 	resetUiRuntimeCachesForTest,
 } from "./kit-client";
+import { KitNoticeBar } from "./KitNoticeBar";
+import { setupGenUiDom } from "./test-dom";
 
 const originalFetch = globalThis.fetch;
 const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -440,7 +451,256 @@ describe("which runtime a card renders with", () => {
 	});
 });
 
+describe("kit confirmation in the session queue", () => {
+	const request: GenUiKitRequest = {
+		id: "req-1",
+		kind: "update",
+		state: "pending",
+		reason: "stale",
+		createdAt: "2026-01-01T00:00:00.000Z",
+	};
+	const item: HumanAttentionItem = {
+		id: `kit:${request.id}`,
+		kind: "permission",
+		source: "permission",
+		requestId: request.id,
+		toolName: "GenUI",
+		toolCallId: "row",
+		narratorId: "n1",
+		narratorTitle: null,
+		parentNarratorId: null,
+		rootNarratorId: null,
+		createdAt: request.createdAt,
+		blocking: false,
+		canAct: true,
+		summary: "",
+	};
+	const overview = (current: GenUiKitRequest | null) =>
+		Response.json({ status: { state: "stale", components: [] }, request: current });
+	const buttons = () => [...document.querySelectorAll("button")];
+	let dom: ReturnType<typeof setupGenUiDom>;
+	let client: QueryClient;
+	let changes: (boolean | "saved")[];
+	let calls: { url: string; body?: unknown }[];
+	let post: () => Response | Promise<Response>;
+	let current: GenUiKitRequest | null;
+	beforeEach(() => {
+		client = new QueryClient();
+		changes = [];
+		calls = [];
+		current = request;
+		post = () => Response.json({ dismissed: true });
+		dom = setupGenUiDom("viewer", (url, init) => {
+			calls.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+			return init.method === "POST" ? post() : overview(current);
+		});
+	});
+	afterEach(async () => {
+		await dom.dispose();
+		client.clear();
+	});
+	const show = async (row: HumanAttentionItem = item, companion = false) =>
+		act(async () =>
+			dom.render(
+				createElement(
+					QueryClientProvider,
+					{ client },
+					createElement(SessionKitAttention, {
+						item: row,
+						onDecided: () => changes.push("saved"),
+						onBusyChange: (busy) => changes.push(busy),
+					}),
+					companion &&
+						createElement(KitNoticeBar, {
+							narratorId: item.narratorId,
+							notice: { state: "unbuilt", request: { ...request, kind: "build" } },
+						}),
+				),
+			),
+		);
+	test("only an actionable kit row reads the authoritative prompt, never a bundle", async () => {
+		expect(isSessionKitAttention({ ...item, id: "permission:req-1" })).toBe(false);
+		expect(isSessionKitAttention(item)).toBe(true);
+		for (const bad of [
+			{ canAct: false },
+			{ id: "kit:wrong" },
+			{ toolName: "AskUserQuestion" },
+			{ id: "permission:req-1" },
+		])
+			await show({ ...item, ...bad });
+		expect(calls).toEqual([]);
+		await show();
+		expect(calls.map((call) => call.url)).toEqual(["/api/narrators/n1/gen-ui/kit"]);
+		expect(document.body.textContent).toContain("genUi.kit.updatePrompt");
+		await act(async () => buttons()[1]?.click());
+		expect(calls.at(-1)).toEqual({
+			url: "/api/narrators/n1/gen-ui/kit/dismiss",
+			body: { requestId: request.id },
+		});
+		expect(changes).toEqual([true, "saved", false]);
+		expect(buttons()).toHaveLength(0);
+	});
+	test("hidden panels do not load kit details, and a new projection rechecks a stale workspace", async () => {
+		Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+		await show();
+		expect(calls).toEqual([]);
+		current = null;
+		expect(await loadKitRequest("n1", request.id, signal())).toBeNull();
+		current = request;
+		await act(async () => {
+			Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+			document.dispatchEvent(new window.Event("visibilitychange"));
+		});
+		expect(calls).toHaveLength(2);
+		expect(buttons()).toHaveLength(2);
+	});
+	test("inline and queue share a lock, read, and approval receipt", async () => {
+		const gate = Promise.withResolvers<Response>();
+		post = () => gate.promise;
+		await show(item, true);
+		expect(buttons()).toHaveLength(4);
+		await act(async () => {
+			const [approve, , , decline] = buttons();
+			approve?.click();
+			decline?.click();
+		});
+		expect(calls.map((call) => call.url)).toEqual([
+			"/api/narrators/n1/gen-ui/kit",
+			"/api/narrators/n1/gen-ui/kit/approve",
+		]);
+		expect(changes).toEqual([true]);
+		await act(async () => gate.resolve(overview({ ...request, state: "approved" })));
+		expect(buttons()).toHaveLength(0);
+		expect(changes).toEqual([true, "saved", false]);
+		expect(document.querySelectorAll('[role="status"]')).toHaveLength(2);
+	});
+	test("a queue unmount during approval keeps its lock until the original receipt", async () => {
+		const gate = Promise.withResolvers<Response>();
+		post = () => gate.promise;
+		await show();
+		await act(async () => buttons()[0]?.click());
+		await act(async () => dom.render(null));
+		expect(changes).toEqual([true]);
+		await act(async () => gate.resolve(overview({ ...request, state: "approved" })));
+		expect(changes).toEqual([true, "saved", false]);
+		expect(calls.filter((c) => c.body)).toHaveLength(1);
+	});
+	test("an unconfirmed response only offers a GET, and a remote decision never reports local success", async () => {
+		post = () => overview(null);
+		await show(item, true);
+		await act(async () => buttons()[0]?.click());
+		expect(changes).toEqual([true, false]);
+		expect(document.querySelectorAll('[role="alert"]')).toHaveLength(2);
+		await act(async () => buttons()[0]?.click());
+		expect(buttons()).toHaveLength(4);
+		current = null;
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		expect(buttons()).toHaveLength(0);
+		expect(calls.filter((c) => c.body)).toHaveLength(1);
+		expect(changes).toEqual([true, false]);
+	});
+	test("a reader without edit access sees a plain note, no error or retry, until access changes", async () => {
+		let denied = true;
+		await dom.dispose();
+		dom = setupGenUiDom("viewer", (url) => {
+			calls.push({ url });
+			return denied ? Response.json({ error: "Forbidden" }, { status: 403 }) : overview(current);
+		});
+		await show(item);
+		expect(document.body.textContent).toContain("genUi.kit.denied");
+		expect(document.querySelector('[role="alert"]')).toBeNull();
+		expect(buttons()).toHaveLength(0);
+		const frame = (type: string) =>
+			act(async () => narratorWSManager.dispatchLocalFrame({ type, narratorId: "n1" }));
+		await frame("human_attention_changed");
+		expect(calls).toHaveLength(1);
+		denied = false;
+		await frame("narrator_access_changed");
+		expect(buttons()).toHaveLength(2);
+	});
+	test("workspace switches and account changes cannot reuse the pending controls", async () => {
+		await show();
+		current = { ...request, id: "another-workspace" };
+		const switched = () =>
+			act(async () =>
+				narratorWSManager.dispatchLocalFrame({
+					type: "workspace_context_changed",
+					narratorId: "n1",
+				}),
+			);
+		await switched();
+		expect(buttons()).toHaveLength(0);
+		current = request;
+		await switched();
+		expect(buttons()).toHaveLength(2);
+		const previous = buttons()[0];
+		await act(async () => {
+			setToken("another-token");
+			previous?.click();
+		});
+		expect(buttons()).toHaveLength(0);
+		expect(calls.filter((c) => c.body)).toHaveLength(0);
+		expect(changes).toEqual([]);
+	});
+});
+
 describe("kit overview", () => {
+	test("a new kit_build rechecks a cached preview, batching cards and matching only the live ID", async () => {
+		expect((await loadKitOverview("n1", signal())).request).toBeNull();
+		const request: GenUiKitRequest = {
+			id: "new",
+			kind: "build",
+			state: "pending",
+			reason: "unbuilt",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		server.overview = () =>
+			Response.json({ status: { state: "unbuilt", components: [] }, request });
+		const read = (id: string) => loadKitRequest("n1", id, signal());
+		const old = Array.from({ length: 20 }, (_, i) => read(`old-${i}`));
+		expect(await Promise.all([read("new"), read("new")])).toEqual([request, request]);
+		expect(await Promise.all(old)).toEqual(Array(20).fill(null));
+		expect(await read("new")).toEqual(request);
+		expect(await read("old-3")).toBeNull();
+		expect((await loadKitOverview("n1", signal())).request).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(2);
+		request.id = "next";
+		expect(await read("next")).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(3);
+	});
+
+	test("a slow preview lookup cannot hide a new request or overwrite its result", async () => {
+		const gate = Promise.withResolvers<Response>();
+		server.overview = () => gate.promise;
+		const preview = loadKitOverview("n1", signal());
+		const request: GenUiKitRequest = {
+			id: "fresh",
+			kind: "update",
+			state: "approved",
+			reason: "stale",
+			createdAt: "2026-01-01T00:00:00.000Z",
+		};
+		server.overview = () => Response.json({ status: { state: "stale", components: [] }, request });
+		expect(await loadKitRequest("n1", request.id, signal())).toEqual(request);
+		gate.resolve(kitOverview());
+		expect((await preview).request).toBeNull();
+		expect((await loadKitOverview("n1", signal())).request).toEqual(request);
+		expect(count("/gen-ui/kit")).toBe(2);
+	});
+
+	test("cancelled or signed-out cards do not start a batched refresh", async () => {
+		const controller = new AbortController();
+		const cancelled = loadKitRequest("n1", "req", controller.signal);
+		controller.abort(new Error("unmounted"));
+		await expect(cancelled).rejects.toThrow("unmounted");
+		const stale = loadKitRequest("n1", "req", signal());
+		setToken("another-account");
+		await expect(stale).rejects.toThrow("Session changed");
+		expect(requests).toHaveLength(0);
+	});
+
 	test("is shared briefly and refreshed after the user acts on a request", async () => {
 		await loadKitOverview("n1", signal());
 		await loadKitOverview("n1", signal());

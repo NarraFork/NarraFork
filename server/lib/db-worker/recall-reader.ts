@@ -55,6 +55,7 @@ const RECALL_QUERY_INPUT_KEYS = [
 	"path",
 	"url",
 	"question_header",
+	"title",
 	"description",
 ] as const;
 
@@ -71,6 +72,7 @@ const TOOL_SUMMARY_KEYS = [
 	"query",
 	"url",
 	"mode",
+	"title",
 	"description",
 	"prompt",
 	"message",
@@ -879,9 +881,10 @@ export function* recallToolCallListQueries(
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.path') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.url') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.questions[0].header') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
+				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.title') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 				"lower(coalesce(substr(CASE WHEN json_valid(tc.input_json) THEN json_extract(tc.input_json, '$.description') END, 1, 512), '')) LIKE ? ESCAPE '\\'",
 			);
-			params.push(like, like, like, like, like, like, like, like);
+			params.push(like, like, like, like, like, like, like, like, like);
 			where.push(`(${qTerms.join(" OR ")})`);
 		} else {
 			// Whole-text LIKE only prefilters: JSON keys match it too, so rows that only match
@@ -1232,7 +1235,7 @@ export function getToolCallSummary(toolName: string, input: unknown): string {
 		return mode ? `${mode}: ${short}` : short;
 	}
 	if (toolName === "Agent" || toolName === "Send")
-		return extractStr(input, "description", "prompt", "message").slice(0, 60) || toolName;
+		return extractStr(input, "title", "description", "prompt", "message").slice(0, 60) || toolName;
 	if (toolName === "Terminal") return extractStr(input, "action") || "Terminal";
 	if (toolName === "ShareFile") {
 		const path = extractStr(input, "path");

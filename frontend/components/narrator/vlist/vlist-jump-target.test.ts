@@ -11,6 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { buildPretextLayoutIndex } from "@shared/pretext-layout/index";
 import {
+	findToolJumpRow,
 	jumpTargetItemIndex,
 	jumpTargetMessageId,
 	jumpTargetScrollTop,
@@ -18,6 +19,31 @@ import {
 	pickJumpRow,
 	resolveJumpTargetSeq,
 } from "./vlist-jump-target";
+import type { VListItem } from "./vlist-pipeline";
+
+it("resolves only the authorized message and ledger occurrence, including a collapsed trace", () => {
+	const host = (messageId: string, toolCallId: string) => ({
+		toolUseId: "same",
+		toolDetailRef: { messageId, toolCallId },
+	});
+	const rows = [
+		{ spec: { key: "tool-same", kind: "tool-call", data: host("first", "a") } },
+		{ spec: { key: "tool-same#dup1", kind: "tool-call", data: host("second", "b") } },
+		{
+			spec: {
+				key: "activity",
+				kind: "activity-trace",
+				data: { items: [{ key: "tool-same#2", identity: host("third", "c") }] },
+			},
+		},
+	] as unknown as VListItem[];
+	expect(findToolJumpRow(rows, "second", "b")).toEqual({ key: "tool-same#dup1" });
+	expect(findToolJumpRow(rows, "second", "a")).toBeNull();
+	expect(findToolJumpRow(rows, "third", "c")).toEqual({
+		key: "activity",
+		trace: { traceKey: "activity", rowKey: "tool-same#2", rowIndex: 0, rowCount: 1 },
+	});
+});
 
 // Minimal DOM surface: these tests need identity/scope, not browser layout. An
 // array entry stands for several matches of one selector, in document order.
@@ -179,22 +205,25 @@ describe("dock message jump wiring", () => {
 		);
 		expect(child).toContain("key={subagentNarratorId}");
 		expect(child).toContain("highlightRequestId={highlightRequestId}");
+		expect(child).toContain("highlightToolCallId={highlightToolCallId}");
 		// assert source text, not interpolation
 		expect(child).not.toContain("`${subagentNarratorId}:${highlightRequestId}`");
 		const panel = await Bun.file(new URL("../NarratorPanel.tsx", import.meta.url)).text();
 		expect(panel).toContain("highlightRequestId={highlightRequestId}");
+		expect(panel).toContain("highlightToolCallId={highlightToolCallId}");
 		const list = await Bun.file(new URL("./PretextExactMessageList.tsx", import.meta.url)).text();
 		// The key and the dependency list are asserted whitespace-insensitively: biome
 		// reflows them across lines once they outgrow the column budget, and the invariant is
 		// what the jump effect tracks, not how it is wrapped. The needle (global search's
-		// matched term) is part of both, so a new needle re-runs the jump.
+		// matched term) and ledger id both disambiguate rows of the same message.
 		const flat = list.replace(/\s+/g, " ");
 		expect(flat).toContain(
-			"JSON.stringify([ narratorId, highlightMessageId, highlightRequestId, highlightNeedle, ])",
+			"JSON.stringify([ narratorId, highlightMessageId, highlightToolCallId, highlightRequestId, highlightNeedle, ])",
 		);
 		expect(flat).toContain(
-			"documentReady, highlightMessageId, highlightRequestId, highlightNeedle, narratorId, scrollToMessageTarget",
+			"documentReady, highlightMessageId, highlightToolCallId, highlightRequestId, highlightNeedle, narratorId, scrollToMessageTarget",
 		);
+		expect(flat).toContain("highlightId: highlightMessageId, toolCallId: highlightToolCallId,");
 	});
 });
 

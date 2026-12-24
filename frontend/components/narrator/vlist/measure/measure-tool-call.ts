@@ -92,6 +92,7 @@ import {
 } from "@shared/pretext-layout/tool-detail";
 import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { sharePreviewHeight } from "@shared/share-preview";
+import { resolveToolRowStatusMark } from "@shared/tool-row-status";
 
 export type {
 	DetailCapKind,
@@ -165,6 +166,7 @@ import {
 	HEADER_FONT,
 	HEADER_LINE_HEIGHT_BASELINE,
 	type InlinePermissionData,
+	layoutTranscriptQuestion,
 	type MeasuredInlinePermission,
 	measureInlinePermission,
 	OPTION_DESC_FONT,
@@ -769,6 +771,8 @@ export function earliestToolStartMs(timing: ToolTimingStamps): number | null {
 }
 
 export interface MeasureToolCallOpts {
+	/** A confirmed asynchronous decision has a compact, read-only receipt. */
+	questionReceipt?: "answered" | "dismissed" | "withdrawn";
 	/** Presentation default, separate from a reader's explicit opened preference. */
 	defaultOpened?: boolean;
 	/** Legacy layout input; viewport height no longer changes the detail cap. */
@@ -787,6 +791,9 @@ export interface MeasureToolCallOpts {
 	 * integration layer supplies `data.permissionForm` for the scroll viewport.
 	 */
 	hasPendingPermission?: boolean;
+	/** Stable input flag, never inferred from a late inbox page. */
+	asyncQuestion?: boolean;
+	committedQuestionHeight?: number;
 	/**
 	 * True when the card is the pinned latest spec://tasks.json call (injected by
 	 * the adapter from the shell's resolver). Forces the card expanded at every
@@ -821,6 +828,8 @@ export interface MeasuredToolBody<T extends ToolSectionBody = ToolSectionBody> {
 	frame: ElementFrame;
 	contentWidth: number;
 	appliedCap: number | null;
+	/** Literal prose (Agent instructions) uses the same typography for wrapping and paint. */
+	prose?: { font: string; lineHeight: number; letterSpacing: number };
 	markdown?: boolean;
 	sourceText?: string;
 	bodyIsPrefix?: boolean;
@@ -890,8 +899,11 @@ export interface MeasuredToolCall extends MeasuredElement {
 	 * zero-DOM `permission` copy for it.
 	 */
 	permissionFormHeight: number;
+	questionLayout?: ReturnType<typeof layoutTranscriptQuestion>;
+	planFeedbackRows?: number;
 	/** Shared by the static replay and its late async/Outline question content. */
 	questionFrameHeight?: number;
+	questionReceipt?: MeasureToolCallOpts["questionReceipt"];
 	/**
 	 * Measured reflection notice (present when a gate is running/resolved), else
 	 * null. Takes the permission area's place, exactly like the chunked card.
@@ -1052,11 +1064,8 @@ export function resolvePermissionFormReserve(
 		return form.height;
 	}
 	const predicted = measureInlinePermission(form.prediction, innerWidth, lod);
-	const minimum = form.prediction.hasPreviewLoading
-		? 320
-		: form.prediction.isExitPlanMode
-			? 216
-			: 144;
+	if (form.prediction.isExitPlanMode) return predicted.topMargin + predicted.height;
+	const minimum = form.prediction.hasPreviewLoading ? 320 : 144;
 	return Math.min(420, Math.max(minimum, predicted.topMargin + predicted.height));
 }
 
@@ -1125,8 +1134,8 @@ export function resolveDetailCap(cap: DetailCapKind, _viewportHeight?: number): 
  * Number of body lines a cap can actually reveal, +1 so a measurement can prove
  * "this overflows" without measuring any further.
  */
-export function cappedUsefulLines(cap: number): number {
-	return Math.ceil(cap / detailContentLineHeight()) + 1;
+export function cappedUsefulLines(cap: number, lineHeight = detailContentLineHeight()): number {
+	return Math.ceil(cap / lineHeight) + 1;
 }
 
 /**
@@ -1289,16 +1298,25 @@ function monoAdvance(font: string, count: number): number {
  * vertical padding. Early-returns `cap` as soon as the measured prefix proves
  * the content overflows, so huge bodies never pay for a full measurement.
  */
-export function measureCappedContentHeight(text: string, cap: number, availableWidth: number) {
+export function measureCappedContentHeight(
+	text: string,
+	cap: number,
+	availableWidth: number,
+	prose?: MeasuredToolBody["prose"],
+) {
 	const wrapWidth = Math.max(1, availableWidth - DETAIL_BOX_CHROME_X);
-	const maxUsefulLines = cappedUsefulLines(cap);
+	const lineHeight = prose?.lineHeight ?? detailContentLineHeight();
+	const maxUsefulLines = cappedUsefulLines(cap, lineHeight);
 	const prefix = cappedMeasurePrefix(text, maxUsefulLines, wrapWidth);
-	const prepared = prepareWithSegments(prefix, detailBodyFont(), { whiteSpace: "pre-wrap" });
+	const prepared = prepareWithSegments(prefix, prose?.font ?? detailBodyFont(), {
+		whiteSpace: "pre-wrap",
+		letterSpacing: prose?.letterSpacing ?? 0,
+	});
 	const { lineCount } = measureLineStats(prepared, wrapWidth);
 	const lines = Math.max(1, lineCount);
 	// Overflowing the cap: the exact line count no longer matters.
 	if (lines >= maxUsefulLines) return cap;
-	return Math.min(lines * detailContentLineHeight() + DETAIL_BOX_CHROME_Y, cap);
+	return Math.min(lines * lineHeight + DETAIL_BOX_CHROME_Y, cap);
 }
 
 /**
@@ -1462,12 +1480,12 @@ function cappedBodyHeight(
 	return Math.min(content, cap);
 }
 
-function finishRegion(
-	model: ToolSectionBody,
+function finishRegion<T extends ToolSectionBody>(
+	model: T,
 	blocks: PreparedBlock[],
 	innerWidth: number,
 	appliedCap: number | null,
-): MeasuredToolBody {
+): MeasuredToolBody<T> {
 	const frame = accumulateFrame(blocks, innerWidth, RESOLVER);
 	return {
 		model,
@@ -1480,6 +1498,26 @@ function finishRegion(
 	};
 }
 
+export function promptTypography() {
+	const { font, line, letterSpacing } = typographyMetrics();
+	return { font: font.body, lineHeight: line.body, letterSpacing: letterSpacing.body };
+}
+/** A parsed Agent prompt has stopped growing. Unlike a tool output it needs
+ * no blanket broadcast-size reserve. Only truncated or already-open views
+ * carry a fixed height; keep the actual model and its fetch flag untouched. */
+export function measurePromptBody(
+	model: ToolCappedDetail,
+	width: number,
+	committedHeight?: number,
+): MeasuredToolBody<ToolCappedDetail> {
+	const cap = resolveDetailCap(model.cap);
+	const prose = promptTypography();
+	const height =
+		committedHeight ??
+		(model.textTruncated ? cap : measureCappedContentHeight(model.text ?? "", cap, width, prose));
+	const block = makeFixed(height, "detail-body", 0, { cap, capped: height });
+	return { ...finishRegion(model, [block], width, cap), prose };
+}
 /**
  * Blocks for one meta row: an optional wrapped text line, plus reserved fixed
  * rows for its badges and action buttons. Zero DOM — the badge/button rows are
@@ -1734,17 +1772,34 @@ function clampedLineCount(text: string, font: string, width: number): number {
 	return Math.max(1, lineCount);
 }
 
+/** Only the plan's own prefix matters, not a truncated sibling or receipt. */
+export function hasCompletePlan(detail: ProjectedToolDetail): boolean {
+	return (
+		!detail.deferred &&
+		detail.sections.some(
+			({ key, body }) =>
+				key === "input.plan" &&
+				(body.kind === "plan-tree" ||
+					(body.kind === "capped" && body.cap === "plan" && !body.textTruncated)),
+		)
+	);
+}
+
 /** Place independently measured bodies; labels/gaps belong only to this level. */
 export function measureToolDetail(
 	detail: ProjectedToolDetail,
 	innerWidth: number,
 	viewportHeight?: number,
 ): MeasuredToolDetail {
-	// Match by semantic key, not array offset. A fetched payload can change a
-	// specialized classifier's section list (a Markdown prefix can become a tree).
-	const projection = detail.projection
-		? measureToolDetail(detail.projection, innerWidth, viewportHeight)
-		: undefined;
+	// A complete plan lays out its own Markdown or tree, not the prefix's cap.
+	// Only withCommittedToolFrames knows whether this was the first explicit
+	// substitution: a cached plan on reconnect also carries the projection.
+	const resolvedPlan = detail.projection && hasCompletePlan(detail);
+	const committed = detail.committedHeight;
+	const projection =
+		detail.projection && !resolvedPlan
+			? measureToolDetail(detail.projection, innerWidth, viewportHeight)
+			: undefined;
 	const reserved =
 		projection &&
 		new Set(
@@ -1755,16 +1810,18 @@ export function measureToolDetail(
 	const sections: MeasuredToolDetailSection[] = [];
 	let y = DETAIL_TOP_MARGIN;
 	for (const part of detail.sections) {
-		if (sections.length > 0) y += SECTION_GAP;
-		const top = y;
-		if (part.label !== undefined) y += typographyMetrics().line.xs + SECTION_LABEL_MARGIN_BOTTOM;
-		const bodyTop = y;
 		const measuredBody = measureToolBody(
 			part.body,
 			innerWidth,
 			viewportHeight,
 			reserved?.has(part.key),
 		);
+		// A single unanswered, free-form question may be entirely in the tool header.
+		if (measuredBody.kind === "ask" && measuredBody.blocks.length === 0) continue;
+		if (sections.length > 0) y += SECTION_GAP;
+		const top = y;
+		if (part.label !== undefined) y += typographyMetrics().line.xs + SECTION_LABEL_MARGIN_BOTTOM;
+		const bodyTop = y;
 		y += measuredBody.height;
 		sections.push({
 			key: part.key,
@@ -1781,13 +1838,13 @@ export function measureToolDetail(
 	const disclosureTop = detail.deferred ? y + (sections.length > 0 ? SECTION_GAP : 0) : undefined;
 	const contentHeight =
 		disclosureTop !== undefined ? disclosureTop + DETAIL_CAPS.code : sections.length > 0 ? y : 0;
-	const height = detail.committedHeight ?? projection?.height ?? contentHeight;
+	const height = committed ?? projection?.height ?? contentHeight;
 	return {
 		kind: "sections",
 		height,
 		...(disclosureTop !== undefined ? { disclosureTop } : {}),
 		...(contentHeight > height ? { scrollable: true } : {}),
-		...(detail.committedHeight !== undefined ? { retained: true } : {}),
+		...(committed !== undefined ? { retained: true } : {}),
 		contentWidth: innerWidth,
 		sections,
 	};
@@ -1814,8 +1871,8 @@ export function measureToolBody(
 ): MeasuredToolBody {
 	switch (detail.kind) {
 		case "gen-ui":
-			// Inline UI reserves the height its declared size maps to; the file card and
-			// the kit prompt are three fixed text rows. Neither is ever measured.
+			// Previews, file receipts and build prompts declare their fixed heights.
+			// Static summaries and closed forms use the compact fallback.
 			return finishRegion(
 				detail,
 				[makeFixed(detail.contentPx ?? 88, "gen-ui", 0)],
@@ -1998,16 +2055,6 @@ export function measureToolBody(
 				// carries the region's own leading gap instead.
 				blocks.push(...askQuestionBlocks(question, i === 0 ? 0 : ALERT_STACK_GAP));
 			});
-			// A question with no header, no options and no answer would otherwise
-			// produce a zero-height region; keep one placeholder row.
-			if (blocks.length === 0) {
-				return finishRegion(
-					detail,
-					[makeFixed(typographyMetrics().line.xs, "detail-ask-empty", 0)],
-					innerWidth,
-					null,
-				);
-			}
 			return finishRegion(detail, blocks, innerWidth, null);
 		}
 
@@ -2172,6 +2219,8 @@ export function measureToolCall(
 	let permission: MeasuredInlinePermission | null = null;
 	let reflection: MeasuredReflectionNotice | null = null;
 	let permissionFormHeight = 0;
+	let questionLayout: MeasuredToolCall["questionLayout"];
+	let planFeedbackRows: number | undefined;
 	let questionFrameHeight: number | undefined;
 	let innerContentH = headerH;
 
@@ -2193,18 +2242,55 @@ export function measureToolCall(
 			const height = DETAIL_CAPS.code;
 			detail = { ...detail, height, scrollable: detail.scrollable || detail.height > height };
 		}
-		// Decide the *viewport*, not the fetched contents, from this call alone. A
-		// zero-option question may have a tiny or absent replay but still needs room
-		// for an answer. An active Await(question) can also take over the live slot.
+		// Only external forms whose content is not part of the call need a late slot.
+		// The ordinary AskUserQuestion replay already has exact section geometry.
 		if (
 			!isStreaming &&
 			!data.reflection &&
 			!data.permissionForm &&
 			!hasPending &&
-			(data.toolName === "AskUserQuestion" ||
+			((data.toolName === "AskUserQuestion" && opts.asyncQuestion === true) ||
 				(preferOpen && (data.toolName === "Ask" || data.toolName === "Await")))
 		) {
-			questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
+			const ask = (data.detail?.projection ?? data.detail)?.sections[0]?.body;
+			const mark = resolveToolRowStatusMark(data.status);
+			// Answered, refused or stopped in place: no form will ever mount, so the replay (or
+			// the error) keeps its own height.
+			const settled =
+				data.toolName === "AskUserQuestion" &&
+				(mark === "failed" ||
+					mark === "cancelled" ||
+					(ask?.kind === "ask" &&
+						ask.questions.some((q) => q.answer !== undefined || q.customAnswer !== undefined)));
+			if (opts.questionReceipt) {
+				questionFrameHeight = Math.max(30, typographyMetrics().line.xsBase + 6);
+			} else if (settled) {
+				questionFrameHeight = undefined;
+			} else if (data.toolName === "AskUserQuestion" && ask?.kind === "ask") {
+				// The submitted questions and context are known before the async lookup.
+				// A late authoritative copy must never drive a second measure pass.
+				questionLayout = layoutTranscriptQuestion({ questions: ask.questions }, innerWidth, {
+					context: ask.context,
+				});
+				questionFrameHeight = questionLayout?.height ?? 420;
+			} else {
+				questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
+			}
+			if (questionFrameHeight && opts.committedQuestionHeight !== undefined)
+				questionFrameHeight = opts.committedQuestionHeight;
+		}
+		if (
+			!questionFrameHeight &&
+			opts.committedQuestionHeight !== undefined &&
+			detail &&
+			detail.height !== opts.committedQuestionHeight
+		) {
+			detail = {
+				...detail,
+				height: opts.committedQuestionHeight,
+				retained: true,
+				scrollable: detail.height > opts.committedQuestionHeight,
+			};
 		}
 		innerContentH +=
 			questionFrameHeight ?? detail?.height ?? (communication ? DETAIL_CAPS.code : 0);
@@ -2222,12 +2308,14 @@ export function measureToolCall(
 			reflection = measureReflectionNotice(data.reflection, innerWidth);
 			innerContentH += reflection.topMargin + reflection.height;
 		} else if (data.permissionForm && !isStreaming) {
-			// The editable question banner is not an InlinePermission copy; it has
-			// its own fixed viewport, independent of answer length and draft restore.
+			const { prediction } = data.permissionForm;
+			if (data.toolName === "AskUserQuestion")
+				questionLayout = layoutTranscriptQuestion(prediction, innerWidth);
+			if (data.toolName === "ExitPlanMode" && prediction.isExitPlanMode)
+				planFeedbackRows = prediction.feedbackRows ?? 1;
 			permissionFormHeight =
-				data.toolName === "AskUserQuestion"
-					? 320
-					: resolvePermissionFormReserve(data.permissionForm, innerWidth, lod);
+				questionLayout?.height ??
+				resolvePermissionFormReserve(data.permissionForm, innerWidth, lod);
 			innerContentH += permissionFormHeight;
 		} else if (hasPending && !isStreaming) {
 			// Streaming cards render only StreamingInputDetail — no permission UI.
@@ -2262,7 +2350,10 @@ export function measureToolCall(
 		permission,
 		permissionTop,
 		permissionFormHeight,
+		questionLayout,
+		planFeedbackRows,
 		questionFrameHeight,
+		questionReceipt: opts.questionReceipt,
 		reflection,
 		reflectionTop,
 		category: data.category,

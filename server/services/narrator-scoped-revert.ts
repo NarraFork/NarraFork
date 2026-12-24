@@ -13,6 +13,7 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import type { NarratorPrincipal } from "./narrator-acl";
 import { messageVersionOf } from "./narrator-runtime-counters";
 import {
@@ -389,6 +390,7 @@ async function revertNarratorScoped(
 					for (const id of new Set(outcome.historyResult?.refreshedNarratorIds ?? []))
 						if (!reset.has(id)) broadcastToNarrator(id, { type: "full_reload", narratorId: id });
 				}
+				if (outcome.historyResult?.canvasRequestsChanged) notifyHumanAttentionChanged();
 				if (outcome.historyResult?.affectedQuestionIds?.length) {
 					const { notifyQuestionHistoryChanged } = await import("./narrator-question-service");
 					await notifyQuestionHistoryChanged(narratorId, outcome.historyResult.affectedQuestionIds);

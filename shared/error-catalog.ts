@@ -223,6 +223,12 @@ export const ERROR_CATALOG = {
 		code: "SPEC_OUTLINE_SESSION",
 		en: "/goal adds a task to the session itself. Send it in the main session, not to a subagent.",
 	},
+	/** A slash command whose model override was retired and still needs a new choice. */
+	COMMAND_MODEL_UNAVAILABLE: {
+		status: 400,
+		code: "VALIDATION_ERROR",
+		en: "/{command} uses a model that is no longer available, so the message was not sent. Edit the command, choose its model again, then resend.",
+	},
 
 	// --- git -------------------------------------------------------------------
 	GIT_AUTH_REQUIRED: {

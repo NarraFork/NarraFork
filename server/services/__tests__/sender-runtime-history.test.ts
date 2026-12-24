@@ -107,6 +107,23 @@ function storageSnapshot() {
 	});
 }
 
+test("canvas channel is replayed exactly once for live and recovered history without changing the body", async () => {
+	const text = "Apply palette";
+	await narratorPersistence.persistUserMessage("primary", text, undefined, null, "alice", {
+		origin: "user",
+		originLabel: "canvas:v1:designer:palette",
+	});
+	const expected = `<sender kind="human" id="alice" name="Alice" origin="canvas" canvasId="palette" sourceNarratorId="designer" />\n${text}`;
+	for (const currentInput of [text, ""]) {
+		const prepared = await buildRuntimeHistory({ ...options(), currentInput });
+		expect(prepared.currentInputText).toBe(expected);
+		expect(prepared.currentText).toBe("");
+		expect(textOf(prepared.history).split(expected)).toHaveLength(2);
+		expect(prepared.sourceMessages[0]?.contentText).toBe(text);
+		expect(prepared.sourceMessages[0]?.contentJson).toEqual([{ type: "text", text }]);
+	}
+});
+
 function expectNoAccountSecrets(value: unknown) {
 	const encoded = JSON.stringify(value);
 	for (const secret of [

@@ -6,6 +6,7 @@ import { parseHTML } from "linkedom";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { NarratorPanelProps } from "../narrator-panel-types";
+import { useNarratorPanelVisible } from "../narrator-panel-visibility";
 import { FocusChatHost } from "./FocusChatHost";
 import { NarratorDockProvider } from "./NarratorDockContext";
 
@@ -16,7 +17,7 @@ function PanelProbe(value: NarratorPanelProps) {
 	useEffect(() => {
 		mounts++;
 	}, []);
-	return <textarea data-panel defaultValue="draft" />;
+	return <textarea data-panel data-visible={useNarratorPanelVisible()} defaultValue="draft" />;
 }
 mock.module("../NarratorPanel", () => ({ NarratorPanel: PanelProbe }));
 const { narratorDockComponents } = await import("./panels");
@@ -69,13 +70,15 @@ afterEach(async () => {
 
 const back = () => {};
 const minimize = () => {};
-async function render(external: boolean, mobile = false) {
+async function render(external: boolean, mobile = false, visible = true) {
 	const adapter = (
 		<Adapter
 			{...({
 				params: { panelType: "chat", narratorId: "stale-serialized-id" },
 				api: {
 					id: "ndock-chat",
+					isVisible: visible,
+					onDidVisibilityChange: () => ({ dispose() {} }),
 					title: "Chat",
 					setTitle(title: string) {
 						titles.push(title);
@@ -123,6 +126,20 @@ test("real dock adapter outside focus host retains its lazy Panel and page callb
 	expect(typeof props.onHeaderPointerDown).toBe("function");
 	expect(typeof props.onViewSubagentSession).toBe("function");
 	expect(titles).toContain("Live narrator");
+});
+
+test("the portal follows its tab without unmounting the chat or discarding its draft", async () => {
+	await render(true);
+	const editor = host.querySelector("textarea")!;
+	editor.value = "keep me";
+	expect(editor.dataset.visible).toBe("true");
+	await render(true, false, false);
+	expect(editor.dataset.visible).toBe("false");
+	await render(true);
+	expect(editor.dataset.visible).toBe("true");
+	expect(host.querySelector("textarea")).toBe(editor);
+	expect(editor.value).toBe("keep me");
+	expect(mounts).toBe(1);
 });
 
 test("real dock adapter under focus host registers only a slot across desktop/mobile transitions", async () => {

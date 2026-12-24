@@ -1,4 +1,8 @@
-import { useDockviewPanelVisible } from "@frontend/components/narrator/narrator-panel-visibility";
+import {
+	NarratorPanelVisibilityProvider,
+	useDockviewPanelVisible,
+	useNarratorPanelVisible,
+} from "@frontend/components/narrator/narrator-panel-visibility";
 import {
 	uiPreviewPanelId,
 	type UiPreviewPanelParams,
@@ -8,7 +12,9 @@ import { ToolPanelHeader } from "@frontend/components/narrator/panels/ToolPanelH
 import { normalizeUiPreviewPanelParams } from "@frontend/components/narrator/panels/ui-preview";
 import { api } from "@frontend/lib/api";
 import { type AuthSnapshot, getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { Button, Center, Loader, Stack, Text } from "@mantine/core";
+import { isCanvasRef } from "@shared/canvas";
 import { readGenUiFileReference } from "@shared/gen-ui-files";
 import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-public";
@@ -24,16 +30,46 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import type { PreviewWindowDescriptor } from "../window/panel-window";
+import { type PreviewWindowDescriptor, previewWindowSchema } from "../window/panel-window";
+import { resolveCanvasSource, resolveCanvasView } from "./canvas-navigation";
 import {
+	type CanvasView,
 	previewFileTitle,
 	type PreviewIdentity,
 	previewIdentity,
 	type PreviewTarget,
 } from "./preview-target";
 import { PreviewSurface } from "./PreviewSurface";
+import { canvasReceipt } from "./useAutoOpenCanvas";
 
-type PreviewResult = PreviewTarget | "unavailable" | "formEnded";
+type PreviewError = "unavailable" | "formEnded" | "viewUnavailable";
+type PreviewResult = PreviewTarget | PreviewError;
+
+/** Tool detail proves access to the row, not a relationship with another session.
+ * Deep links, detached windows and restored layouts all pass this same boundary. */
+async function authorizeView(
+	{
+		canvasId,
+		narratorId,
+		toolUseId,
+		toolCallId,
+		conversationId = narratorId,
+		targetNarratorId,
+	}: PreviewIdentity & CanvasView,
+	signal: AbortSignal,
+): Promise<boolean> {
+	if (
+		!canvasId &&
+		conversationId === narratorId &&
+		(!targetNarratorId || targetNarratorId === narratorId)
+	)
+		return true;
+	await resolveCanvasView(
+		{ canvasId, narratorId, toolUseId, toolCallId, conversationId, targetNarratorId },
+		signal,
+	);
+	return true;
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" && !Array.isArray(value)
@@ -43,7 +79,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 /** Only the private tool-detail response supplies content. It is a ledger row, not a chat card. */
 function resolvePreview(
-	{ narratorId, toolUseId, toolCallId }: PreviewIdentity,
+	{ canvasId, narratorId, toolUseId, toolCallId }: PreviewIdentity,
 	value: unknown,
 	fallbackTitle: string,
 ): PreviewResult {
@@ -102,9 +138,16 @@ function resolvePreview(
 		body.formToolUseId !== (waiting ? toolUseId : undefined)
 	)
 		return "unavailable";
-	const identity = { narratorId, toolUseId, toolCallId, formToolUseId: body.formToolUseId };
+	const identity = {
+		canvasId,
+		narratorId,
+		toolUseId,
+		toolCallId,
+		formToolUseId: body.formToolUseId,
+	};
 	if (input.action === "request") {
 		if (
+			canvasId ||
 			row.status !== "success" ||
 			row.narratorId !== narratorId ||
 			row.executionOriginToolCallId ||
@@ -114,7 +157,9 @@ function resolvePreview(
 		return { ...identity, kind: "request", requestId: body.requestId, title: fallbackTitle };
 	}
 	if (body.text !== undefined) {
+		const storedId = record(metadata?.genUiInline)?.canvasId;
 		if (
+			(canvasId && storedId !== undefined && canvasId !== storedId) ||
 			input.action !== "render" ||
 			input.path !== undefined ||
 			input.source !== body.text ||
@@ -144,7 +189,9 @@ function resolvePreview(
 			(stored.toolCallId !== toolCallId && stored.toolCallId !== row.executionOriginToolCallId)
 		)
 			return "unavailable";
-		file = { ...stored, toolCallId };
+		if (canvasId && stored.canvasId !== undefined && stored.canvasId !== canvasId)
+			return "unavailable";
+		file = { ...stored, toolCallId, ...(canvasId ? { canvasId } : {}) };
 	}
 	return {
 		...identity,
@@ -159,17 +206,23 @@ const closeWindow = () => window.close();
 /** A restored dock layout supplies identity, not the authorization or contents of a card. */
 export function UiPreviewDockPanel(props: IDockviewPanelProps<UiPreviewPanelParams>) {
 	const { api: panel } = props;
-	const visible = useDockviewPanelVisible(panel);
+	const panelVisible = useDockviewPanelVisible(panel);
+	const visible = useNarratorPanelVisible() && panelVisible;
 	const descriptor = normalizeUiPreviewPanelParams(props.params);
 	const drag = usePanelHeaderDrag(props, "__ui-preview__", "tool");
 	const close = useCallback(() => panel.close(), [panel]);
-	return <PreviewById descriptor={descriptor} dock={{ panel, visible, drag, close }} />;
+	return (
+		<NarratorPanelVisibilityProvider value={visible}>
+			<PreviewById descriptor={descriptor} dock={{ panel, visible, drag, close }} />
+		</NarratorPanelVisibilityProvider>
+	);
 }
 
 type PreviewDock = {
-	panel: IDockviewPanelProps<UiPreviewPanelParams>["api"];
+	/** Drawers have close controls but no drag handle or panel API. */
+	panel?: IDockviewPanelProps<UiPreviewPanelParams>["api"];
 	visible: boolean;
-	drag: PointerEventHandler;
+	drag?: PointerEventHandler;
 	close: () => void;
 };
 
@@ -180,7 +233,7 @@ function PreviewStatus({
 	retry,
 }: {
 	dock?: PreviewDock;
-	error?: "unavailable" | "formEnded" | null;
+	error?: PreviewError | null;
 	retry?: () => void;
 }) {
 	const { t } = useTranslation("narrator");
@@ -191,28 +244,30 @@ function PreviewStatus({
 	}, [panel, title]);
 	if (dock && !dock.visible) return null;
 	const refresh =
-		error === "unavailable" && retry ? (
-			<Button size="compact-xs" variant="subtle" onClick={retry}>
+		error && error !== "formEnded" && retry ? (
+			<Button size="compact-xs" variant="default" onClick={retry}>
 				{t("genUi.reload")}
 			</Button>
 		) : null;
 	return (
 		<Stack h="100%" gap={0}>
-			{dock && (
+			{dock?.drag ? (
 				<ToolPanelHeader
 					title={title}
 					actions={refresh}
 					onPointerDown={dock.drag}
 					onClose={dock.close}
 				/>
-			)}
+			) : dock ? (
+				<Button variant="default" onClick={dock.close}>
+					{t("genUi.closePreview")}
+				</Button>
+			) : null}
 			<Center flex={1}>
 				{error ? (
 					<Stack align="center" gap="xs">
-						<Text role="alert">
-							{t(error === "formEnded" ? "genUi.formEnded" : "genUi.unavailable")}
-						</Text>
-						{!dock && refresh}
+						<Text role="alert">{t(`genUi.${error}`)}</Text>
+						{!dock?.drag && refresh}
 					</Stack>
 				) : (
 					<Loader size="sm" />
@@ -222,8 +277,19 @@ function PreviewStatus({
 	);
 }
 
-export function PreviewWindow({ descriptor }: { descriptor: PreviewWindowDescriptor }) {
-	return <PreviewById descriptor={descriptor} />;
+export function PreviewWindow({
+	descriptor,
+	onClose,
+}: {
+	descriptor: PreviewWindowDescriptor;
+	onClose?: () => void;
+}) {
+	return (
+		<PreviewById
+			descriptor={descriptor}
+			dock={onClose ? { visible: true, close: onClose } : undefined}
+		/>
+	);
 }
 
 function PreviewById({
@@ -236,6 +302,9 @@ function PreviewById({
 	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
 	const [owner, setOwner] = useState(auth);
 	const [attempt, setAttempt] = useState(0);
+	const retry = useCallback(() => setAttempt((current) => current + 1), []);
+	// Zoom belongs to this panel, not to the authorization for a particular source row.
+	const zoom = useState<number>();
 	// Only the initial /auth/me confirmation may replace the original snapshot. A different
 	// user or token invalidates the whole panel, even when hidden or navigating to another row.
 	const revoked =
@@ -252,11 +321,22 @@ function PreviewById({
 		"hostNarratorId" in descriptor ? uiPreviewPanelId(descriptor) : previewIdentity(descriptor);
 	return (
 		<AuthorizedPreview
-			key={`${identity}:${attempt}`}
+			key={JSON.stringify([
+				identity,
+				descriptor.narratorId,
+				descriptor.toolUseId,
+				descriptor.toolCallId,
+				descriptor.conversationId ?? descriptor.narratorId,
+				descriptor.targetNarratorId,
+				descriptor.requestId,
+				descriptor.assignmentVersion,
+				attempt,
+			])}
 			descriptor={descriptor}
 			dock={dock}
 			owner={owner}
-			retry={() => setAttempt((current) => current + 1)}
+			retry={retry}
+			zoom={zoom}
 		/>
 	);
 }
@@ -266,18 +346,28 @@ function AuthorizedPreview({
 	owner,
 	dock,
 	retry,
+	zoom,
 }: {
 	descriptor: PreviewWindowDescriptor;
 	dock?: PreviewDock;
 	owner: AuthSnapshot;
 	retry: () => void;
+	zoom: [number | undefined, (next: number) => void];
 }) {
 	const { t } = useTranslation("narrator");
 	const [result, setResult] = useState<PreviewResult | null>(null);
-	const { narratorId, toolUseId, toolCallId } = descriptor;
+	const {
+		canvasId,
+		narratorId,
+		toolUseId,
+		toolCallId,
+		conversationId = narratorId,
+		targetNarratorId,
+		requestId,
+		assignmentVersion,
+	} = descriptor;
 	const fallbackTitle = t("genUi.title");
-	// Dockview hides the mounted tab. Only gate the initial read, not the iframe or form
-	// subscriptions: a reopened tab must retain even app state that has never been persisted.
+	// Only gate the first read. Loaded hidden tabs retain input and permission subscriptions.
 	const canRead = !dock || dock.visible || result !== null;
 	const title = typeof result === "object" && result?.title;
 	const panel = dock?.panel;
@@ -288,24 +378,108 @@ function AuthorizedPreview({
 		if (!canRead || getAuthSnapshot() !== owner) return;
 		const controller = new AbortController();
 		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
-		void api
-			.getToolCallDetail(narratorId, toolUseId, { toolCallId }, signal)
-			.then((row: unknown) => {
-				signal.throwIfAborted();
-				if (getAuthSnapshot() === owner)
-					setResult(resolvePreview({ narratorId, toolUseId, toolCallId }, row, fallbackTitle));
-			})
-			.catch(() => {
-				if (!controller.signal.aborted && getAuthSnapshot() === owner) setResult("unavailable");
+		const sessions = new Set([conversationId, targetNarratorId].filter((id): id is string => !!id));
+		let activeCall = toolCallId;
+		const listener = narratorWSManager.addListener(
+			{
+				narratorIds: "*",
+				types: [
+					"subscribe_denied",
+					"narrator_access_changed",
+					"permission_policy_changed",
+					"project_access_changed",
+					"tool_completed",
+				],
+			},
+			(frame) => {
+				if (
+					controller.signal.aborted ||
+					(frame.narratorId && !sessions.has(String(frame.narratorId)))
+				)
+					return;
+				if (frame.type === "tool_completed") {
+					// Detached windows and cross-chat views may have no mounted source host.
+					if (
+						!canvasId ||
+						frame.toolCallId === activeCall ||
+						canvasReceipt(frame)?.source.canvasId !== canvasId
+					)
+						return;
+				}
+				controller.abort();
+				if (frame.type === "subscribe_denied") setResult("viewUnavailable");
+				else retry();
+			},
+		);
+		let subscription: ReturnType<typeof narratorWSManager.subscribe> | undefined;
+		const load = async (): Promise<PreviewResult> => {
+			// Serialized sources can be superseded. Resolve again with this reader's login,
+			// then check the conversation and target before fetching any private content.
+			const source = canvasId
+				? await resolveCanvasSource(canvasId, signal)
+				: { narratorId, toolUseId, toolCallId };
+			signal.throwIfAborted();
+			if (
+				!isCanvasRef(source) ||
+				!previewWindowSchema.safeParse({ ...source, panelType: "ui-preview" }).success ||
+				getAuthSnapshot() !== owner
+			)
+				return "unavailable";
+			activeCall = source.toolCallId;
+			sessions.add(source.narratorId);
+			subscription = narratorWSManager.subscribe([...sessions], { kind: "list" });
+			const permitted = await authorizeView(
+				{ ...source, conversationId, targetNarratorId },
+				signal,
+			).catch(() => false);
+			if (!permitted || getAuthSnapshot() !== owner) return "viewUnavailable";
+			signal.throwIfAborted();
+			const row = await api.getToolCallDetail(
+				source.narratorId,
+				source.toolUseId,
+				{ toolCallId: source.toolCallId },
+				signal,
+			);
+			signal.throwIfAborted();
+			const preview = resolvePreview(source, row, fallbackTitle);
+			if (requestId && typeof preview !== "string" && preview.kind !== "file") return "unavailable";
+			return preview;
+		};
+		void load()
+			.catch(() => "unavailable" as const)
+			.then((value) => {
+				if (!controller.signal.aborted && getAuthSnapshot() === owner) setResult(value);
 			});
-		return () => controller.abort();
-	}, [canRead, owner, narratorId, toolUseId, toolCallId, fallbackTitle]);
+		return () => {
+			controller.abort();
+			narratorWSManager.removeListener(listener);
+			if (subscription) narratorWSManager.unsubscribe(subscription);
+		};
+	}, [
+		canRead,
+		owner,
+		canvasId,
+		narratorId,
+		toolUseId,
+		toolCallId,
+		conversationId,
+		targetNarratorId,
+		requestId,
+		fallbackTitle,
+		retry,
+	]);
 
 	if (!result || typeof result === "string")
 		return <PreviewStatus dock={dock} error={result} retry={retry} />;
 	return (
 		<PreviewSurface
-			target={result}
+			target={{
+				...result,
+				conversationId,
+				targetNarratorId,
+				...(requestId ? { requestId, assignmentVersion } : {}),
+			}}
+			zoom={zoom}
 			standalone={!dock}
 			onHeaderPointerDown={dock?.drag}
 			onClose={dock?.close ?? closeWindow}

@@ -74,7 +74,8 @@ export type NarratorTrait =
 	| "scheduled"
 	| "imported"
 	| "bot"
-	| "team";
+	| "team"
+	| "model-picked";
 
 /** Trait marking a narrator whose history was imported from Claude Code or Codex. */
 export const IMPORTED_TRAIT = "imported";
@@ -86,6 +87,13 @@ export const IMPORTED_TRAIT = "imported";
  * monitor) is a view, not a change of kind.
  */
 export const BOT_TRAIT = "bot";
+
+/**
+ * Trait marking a subagent whose stored model a person chose by hand. Later runs keep that
+ * model even when the parent moves to another provider. `narratorService.updateModel` writes it
+ * together with the model; a switch by an agent or picking "follow parent" clears it.
+ */
+export const MODEL_PICKED_TRAIT = "model-picked";
 
 /** Whether the given traits mark this narrator as a bot. */
 export function isBotNarrator(raw: unknown): boolean {

@@ -371,12 +371,87 @@ describe("automatic single-copy upgrade", () => {
 		backfill.startProjectionJob("restore", read);
 		await settled();
 		expect(column(inputId).r).toBe(0);
-		expect(backfill.blockBackfillStatus().clear?.complete).toBe(true);
+		// What it wrote back is the clear job's to drop again.
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: false, cursor: 0 });
 		settings.narratorBlocks = getDefaults().narratorBlocks;
 		backfill.startBlockBackfill(inline, read);
 		await startupSettled();
 		expect(column(inputId)).toEqual({ c: "[]", r: 1 });
 		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: true, processed: 3 });
+	});
+
+	test("a completed clear reads nothing at the next startup", async () => {
+		await cleared();
+		const finished = backfill.blockBackfillStatus().clear;
+		settings.narratorBlocks = getDefaults().narratorBlocks;
+		let reads = 0;
+		backfill.startBlockBackfill(inline, async (params) => {
+			reads++;
+			return read(params);
+		});
+		await startupSettled();
+		expect(reads).toBe(0);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({
+			complete: true,
+			cursor: finished?.cursor,
+			processed: finished?.processed,
+		});
+	});
+
+	test("projections written while compactJson was off are cleared at the next startup with it on", async () => {
+		const { inputId } = await cleared();
+		settings.narratorBlocks.compactJson = false;
+		const later = await narratorStore.appendInput("n1", "written while off");
+		expect(column(later.id).r).toBe(0);
+		expect(backfill.blockBackfillStatus().clear).toMatchObject({ complete: false, cursor: 0 });
+		settings.narratorBlocks = getDefaults().narratorBlocks;
+		backfill.startBlockBackfill(inline, read);
+		await startupSettled();
+		for (const id of [inputId, later.id]) expect(column(id)).toEqual({ c: "[]", r: 1 });
+		expect(backfill.blockBackfillStatus().clear?.complete).toBe(true);
+	});
+
+	test("envelopes converted after clear finished are cleared from the first of them on", async () => {
+		await cleared();
+		const { cursor } = backfill.blockBackfillStatus().clear as { cursor: number };
+		settings.narratorBlocks.write = false;
+		const legacy = await narratorStore.appendInput("n1", "imported in the legacy format");
+		settings.narratorBlocks = getDefaults().narratorBlocks;
+		const from: number[] = [];
+		backfill.startBlockBackfill(inline, async (params) => {
+			from.push(params.afterRowid);
+			return read(params);
+		});
+		await startupSettled();
+		expect(from).toEqual([cursor]);
+		expect(column(legacy.id)).toEqual({ c: "[]", r: 1 });
+	});
+
+	test("a slice's search for projections stops at its budget and goes on from there", async () => {
+		await cleared();
+		const insert = sqlite.prepare(
+			`INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at,
+				body_format, body_rows_only) VALUES (?, 'n1', 'user', '[]', ?, 2, 1)`,
+		);
+		sqlite.transaction(() => {
+			for (let index = 0; index < 2_500; index++) insert.run(`cleared-${index}`, NOW);
+		})();
+		const end = (
+			sqlite.prepare("SELECT max(rowid) AS n FROM narrator_messages").get() as { n: number }
+		).n;
+		const slice = (afterRowid: number) =>
+			runBlockProjectionSlice(sqlite, {
+				kind: "blockProjectionSlice",
+				job: "clear",
+				afterRowid,
+				maxEnvelopes: 100,
+				maxSourceBytes: 1024,
+				budgetMs: -1,
+			});
+		expect(slice(0)).toMatchObject({ envelopes: [], lastRowid: 1_000, done: false });
+		expect(slice(1_000)).toMatchObject({ envelopes: [], lastRowid: 2_000, done: false });
+		expect(slice(2_000)).toMatchObject({ envelopes: [], lastRowid: end, done: true });
+		expect(slice(end)).toMatchObject({ envelopes: [], lastRowid: end, done: true });
 	});
 
 	test("undecodable legacy content retains its original projection during automatic upgrade", async () => {
@@ -864,6 +939,7 @@ function legacyProjectionHarness(normal = false) {
 		blockBackfillStatus: () => ({ projectionRunning: projection.running, ...jobs }),
 		startBlockBackfill: resume,
 		stopBlockIndexBackgroundJobs: async () => {},
+		stopBlockIndexRewrite: async () => {},
 		logger: { warn: mock(() => {}) },
 		AppError: Error,
 	};

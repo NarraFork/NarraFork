@@ -3223,6 +3223,7 @@ class BackgroundTaskService {
 						>`substr(${narrators.backgroundResult}, 1, ${LIST_OUTPUT_PREVIEW_CHARS + 1})`,
 				backgroundResultChars: sql<number>`coalesce(length(${narrators.backgroundResult}), 0)`,
 				backgroundCompletedAt: narrators.backgroundCompletedAt,
+				turnStartedAt: narrators.turnStartedAt,
 				status: narrators.status,
 				createdAt: narrators.createdAt,
 				title: narrators.title,
@@ -3285,7 +3286,9 @@ class BackgroundTaskService {
 					// nothing was lost at write time, only at preview time.
 					outputTruncated: false,
 					outputPreviewTruncated: preview.truncated,
-					startedAt: row.createdAt,
+					// An independent session keeps running as this same row: its clock is the
+					// current (or last) turn, not the age of the session.
+					startedAt: row.turnStartedAt ?? row.createdAt,
 					completedAt: row.backgroundCompletedAt,
 					createdAt: row.createdAt,
 					legacy: true,

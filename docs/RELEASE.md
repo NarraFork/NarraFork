@@ -33,7 +33,7 @@
 - 上传前读取并验证原 `dist/`；只上传 `--platform` 选定的平台及其 patch 对（未指定则要求全部平台）。过滤后的聚合 checksum 只在独占临时 staging 生成，**不修改原构建产物**；上传使用校验后的 staging 快照。完整二进制最大 4 GiB、patch 最大 512 MiB、文本最大 1 MiB（binary/patch sidecar 各 64 KiB），哈希流式计算；每次发布最多 64 对 patch、200 个资产，目录扫描最多 4096 项。单次 `gh` 调用超时 5 分钟、stdout/stderr 各最多 1 MiB。
 - GitHub 的主程序 `v<version>` tag 必须已推送且与本地 source commit 一致（支持 annotated tag），脚本不自动 push 主 tag。声明 remote-peer 的真实本地发布会自动委托同一主 Release CI，编译/原生 smoke 和 peer 发布由 CI 完成；不把本机 dist 当成多平台原生证据。缺远端主 tag 时明确失败，操作者按原流程推送主 tag 后重试即可，**不需要单独推送或发布 peer tag**。未声明 peer 的旧版和本地预览保留既有构建路径。
 - 发布顺序为 **create draft → upload → 验证完整资产集合及 hash → 最后 publish**。失败保留 draft；重试可复用完全一致的已有资产，绝不 `--clobber`。已公开版本只有 tag/commit、通道、双语 changelog 和全部必需资产一致时才视作成功，不能替换或补传公开版本。tag 查询未找到时，通过认证后的 Release 列表寻找 draft，再按 ID 读取；最多扫描 10 页、每页 100 条，无法完整排除既有 draft 时安全失败，不盲目创建。
-- 版本严格匹配 `x.y.0` 时为 stable，其他版本为 beta；beta 映射为 GitHub prerelease，不标记 latest。双语 changelog 写入 Release body。
+- 默认 `x.y.0` 为 stable，其余为 beta。要把纯数字补丁版本直接发为正式版，在打标签前给对应 `changelogs/v<version>.json` 添加 `"channel": "stable"`，并确认中英文说明一致。发布计划、补丁基线、GitHub Latest 和更新索引均使用该声明。未声明的补丁仍是 GitHub prerelease，不标记 latest；已公开的 Beta 应使用 `promote`。
 - 普通发布的 `--dry-run` 不进行任何 GitHub 调用；仍构建并验证本地产物和有界索引记录，不 commit/tag/upload/publish。可加 `--upload-only --dry-run` 只验证已有构建。`--index-only` 是独立的只读在线修复预览：读取已公开 Release，不依赖本地 dist，不 build/upload/publish；只有额外指定 `--publish-index` 才更新元数据分支，不能与 `--dry-run` 同用。
 
 ### Windows 管理器更新交接

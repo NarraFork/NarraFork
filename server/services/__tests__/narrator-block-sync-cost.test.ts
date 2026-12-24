@@ -122,8 +122,9 @@ async function parallelTools(count: number, narratorId = "n1") {
 		const toolCallId = await narratorStore.writeStepItem(step.id, narratorId, {
 			type: "tool_use",
 			id: toolUseId,
-			name: "Read",
-			input: { file_path: `/orchard/tree-${i}.md` },
+			// Bash: a Read's result is not indexed (`blockIndexText`).
+			name: "Bash",
+			input: { command: `cat /orchard/tree-${i}.md` },
 			outputIndex: i + 1,
 		});
 		calls.push({ toolUseId, toolCallId });

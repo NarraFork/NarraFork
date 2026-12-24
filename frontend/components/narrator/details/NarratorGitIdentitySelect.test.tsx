@@ -117,6 +117,12 @@ describe("session details Git identity", () => {
 		expect(container.querySelector('option[value="work"]')?.hasAttribute("selected")).toBe(true);
 	});
 
+	it("says a subagent follows its parent session, not the default", async () => {
+		const { container } = await mount({ identities, selectedId: null, parentSelectedId: "work" });
+		expect(container.textContent).toContain("Follow the parent session (Work)");
+		expect(container.textContent).not.toContain("Follow default identity");
+	});
+
 	it("saves an explicit choice for the current session", async () => {
 		const { change, set } = await mount({ identities, selectedId: null });
 		await change("work");

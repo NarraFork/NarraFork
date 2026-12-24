@@ -5,9 +5,16 @@ import {
 	type EffectiveSubagentModelPolicy,
 	resolveSubagentModelSelectionFromPolicy,
 } from "../../lib/narrator-custom-traits";
+import { resolveKnownUnavailableNugModel } from "../../lib/nug-model-availability";
 import { deleteNugCachedModels, setNugCachedModels } from "../../lib/nug-model-cache";
-import { resolveAggregation, settings } from "../../lib/settings";
-import type { ModelAggregation, NUGProviderConfig } from "../../lib/settings/types";
+import {
+	AutoModelUnavailableError,
+	registerAutoSourceProbe,
+	resolveEffectiveModel,
+	settings,
+} from "../../lib/settings";
+import { listConcreteModelsForReference } from "../../lib/settings/provider";
+import type { NUGProviderConfig } from "../../lib/settings/types";
 import { startSubagentModelUnavailableNotification } from "../agent-runtime/subagent-model-unavailable-notify";
 import {
 	type ActiveNarrator,
@@ -37,7 +44,7 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 	let origCustomModels: typeof settings.agent.customModels;
 	let origHiddenModels: typeof settings.agent.hiddenModels;
 	let origAutoExcluded: typeof settings.agent.autoExcludedProviders;
-	let origAggregations: ModelAggregation[] | undefined;
+	let origDefaultModel: string;
 	let origDisabledProviders: string[] | undefined;
 	const activeIds: string[] = [];
 
@@ -47,7 +54,7 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 		origCustomModels = settings.agent.customModels;
 		origHiddenModels = settings.agent.hiddenModels;
 		origAutoExcluded = settings.agent.autoExcludedProviders;
-		origAggregations = settings.agent.modelAggregations;
+		origDefaultModel = settings.agent.defaultModel;
 		origDisabledProviders = settings.agent.disabledProviders;
 
 		settings.nugProviders = [makeNugConfig()];
@@ -72,7 +79,7 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 		settings.agent.customModels = origCustomModels;
 		settings.agent.hiddenModels = origHiddenModels;
 		settings.agent.autoExcludedProviders = origAutoExcluded;
-		settings.agent.modelAggregations = origAggregations;
+		settings.agent.defaultModel = origDefaultModel;
 		settings.agent.disabledProviders = origDisabledProviders;
 	});
 
@@ -180,7 +187,6 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 
 	test("resolveSubagentModelInheritance skips unavailable typePreference for default-following parent", async () => {
 		const origSubagentModels = settings.agent.subagentModels;
-		const origDefaultModel = settings.agent.defaultModel;
 		const { narratorService } = await import("../narrator-service");
 		const { resolveSubagentModelInheritance } = await import("../subagent-model");
 		const parent = await narratorService.create({
@@ -206,34 +212,56 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 			expect(result.selection.model).toBe("__default__");
 		} finally {
 			settings.agent.subagentModels = origSubagentModels;
-			settings.agent.defaultModel = origDefaultModel;
 		}
 	});
 
-	test("resolveAggregation skips cached-unavailable NUG models in priority and balanced modes", () => {
-		const priorityId = `agg-prio-${crypto.randomUUID()}`;
-		const balancedId = `agg-bal-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{
-				id: priorityId,
-				name: "Prio",
-				models: [`${NUG_PREFIX}:devin:claude-opus-4-6`, `${NUG_PREFIX}:kiro:claude-opus-4-6`],
-				routingMode: "priority",
-			},
-			{
-				id: balancedId,
-				name: "Bal",
-				models: [`${NUG_PREFIX}:devin:claude-opus-4-6`, `${NUG_PREFIX}:kiro:claude-sonnet-4-6`],
-				routingMode: "balanced",
-			},
-		];
-
-		expect(resolveAggregation(priorityId)).toBe(`${NUG_PREFIX}:kiro:claude-opus-4-6`);
-		expect(resolveAggregation(balancedId, NUG_PREFIX)).toBe(`${NUG_PREFIX}:kiro:claude-sonnet-4-6`);
-		expect(resolveAggregation(balancedId)).toBe(`${NUG_PREFIX}:kiro:claude-sonnet-4-6`);
+	test("auto avoids an unavailable NUG channel while an explicit pin fails preflight", () => {
+		const auto = "auto:claude-opus-4-6";
+		const unavailable = `${NUG_PREFIX}:devin:claude-opus-4-6`;
+		const available = `${NUG_PREFIX}:kiro:claude-opus-4-6`;
+		settings.agent.customModels = [unavailable, available].map((value) => ({
+			value,
+			label: value,
+			provider: NUG_PREFIX,
+		}));
+		const policy: EffectiveSubagentModelPolicy = {
+			source: "settings",
+			poolKey: "general",
+			models: [{ model: auto }],
+			isExplicitEmpty: false,
+		};
+		registerAutoSourceProbe((provider, value) => ({
+			available: !resolveKnownUnavailableNugModel(value, provider),
+			subscription: false,
+		}));
+		try {
+			const channels = listConcreteModelsForReference(auto);
+			expect(channels).toContain(unavailable);
+			expect(channels).toContain(available);
+			expect(resolveEffectiveModel(auto, NUG_PREFIX)).toBe(available);
+			const pinned = selectSubagentModel({ policy, explicitModel: unavailable });
+			expect(pinned?.storedModel).toBe(unavailable);
+			const effective = resolveEffectiveModel(pinned?.storedModel);
+			expect(effective).toBe(unavailable);
+			expect(() => assertSubagentModelAvailable(effective, policy)).toThrow(ValidationError);
+		} finally {
+			registerAutoSourceProbe(null);
+		}
 	});
 
-	test("selectSubagentModel preserves auto:<model> when pool contains auto:<model>", () => {
+	test("invalid references and an unsourced auto choice never resolve to a working default", () => {
+		settings.agent.defaultModel = `${NUG_PREFIX}:kiro:claude-opus-4-6`;
+		for (const model of [
+			"__agg__:old",
+			`__agg__:old:${settings.agent.defaultModel}`,
+			"__unavailable__:old",
+		]) {
+			expect(() => resolveEffectiveModel(model)).toThrow(ValidationError);
+		}
+		expect(() => resolveEffectiveModel("auto:no-such-model")).toThrow(AutoModelUnavailableError);
+	});
+
+	function configureAutoProviders() {
 		settings.customApiProviders = ["provA", "provB"].map((prefix) => ({
 			id: prefix,
 			name: prefix,
@@ -248,7 +276,38 @@ describe("subagent unavailable model avoidance & auto routing", () => {
 			label: provider,
 			provider,
 		}));
+	}
 
+	test("createSubagent stores auto and resolves a different source on a later run", async () => {
+		const { narratorService } = await import("../narrator-service");
+		const { resolveSubagentModelForRun } = await import("../subagent-model");
+		configureAutoProviders();
+		settings.agent.disabledProviders = [NUG_PREFIX, "provB"];
+		const model = "auto:claude-opus-4-6";
+		const parent = await narratorService.create({
+			title: "Pinned parent",
+			cwd: process.cwd(),
+			model: "provA:claude-opus-4-6",
+		});
+		const child = await narratorService.createSubagent({
+			parentNarratorId: parent.id,
+			subagentType: "general",
+			title: "Auto child",
+			cwd: process.cwd(),
+			model,
+		});
+		const stored = await narratorService.getById(child.id);
+		expect(stored.model).toBe(model);
+		expect((await resolveSubagentModelForRun(stored)).model).toBe("provA:claude-opus-4-6");
+		settings.agent.disabledProviders = [NUG_PREFIX, "provA"];
+		expect(await resolveSubagentModelForRun(stored)).toMatchObject({
+			modelRef: model,
+			model: "provB:claude-opus-4-6",
+		});
+	});
+
+	test("selectSubagentModel preserves auto:<model> when pool contains auto:<model>", () => {
+		configureAutoProviders();
 		const parentId = `parent-auto-${crypto.randomUUID()}`;
 		activeIds.push(parentId);
 		activeNarrators.set(parentId, { provider: "provB" } as ActiveNarrator);

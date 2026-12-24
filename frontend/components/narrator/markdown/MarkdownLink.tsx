@@ -1,8 +1,13 @@
 import {
+	canvasBrowserHref,
+	CanvasHostContext,
+} from "@frontend/components/gen-ui/canvas-navigation";
+import {
 	handleMarkdownAnchorClick,
 	markdownLinkTargetProps,
 } from "@frontend/lib/markdown-anchor-scroll";
 import { isAgentReference, parseAgentReference } from "@shared/agent-reference";
+import { parseCanvasHref } from "@shared/canvas";
 import {
 	fileLinkLineSuffix,
 	filePathFromHref,
@@ -11,7 +16,7 @@ import {
 	isLocalFileHref,
 	localFileHref,
 } from "@shared/markdown-file-path";
-import type { ComponentPropsWithoutRef } from "react";
+import { type ComponentPropsWithoutRef, useContext } from "react";
 import { isOutlineReferenceHref } from "../../../lib/outline-href";
 import { useOutlineLinkProps } from "../../../lib/outline-opener";
 import { useFileReferenceScope } from "../composer/FileReferenceScope";
@@ -43,6 +48,28 @@ export function MarkdownLink({
 	// an ordinary link, and a tool card's reference (which only an outline host can open) is
 	// plain text. Checked before files because `/outline/…` also reads as an absolute path.
 	const outlineLink = useOutlineLinkProps(href);
+	const canvas = useContext(CanvasHostContext);
+	if (href?.startsWith("nf-canvas:")) {
+		const link = parseCanvasHref(href);
+		if (!canvas || !link) return <span style={style}>{children}</span>;
+		return (
+			<a
+				data-canvas-link=""
+				href={canvasBrowserHref(canvas.narratorId, link)}
+				className={linkClassName ?? className}
+				style={style}
+				title={title}
+				onClick={(event) => {
+					if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+					event.preventDefault();
+					event.stopPropagation();
+					canvas.open(link);
+				}}
+			>
+				{children}
+			</a>
+		);
+	}
 	const agentId = parseAgentReference(href);
 	if (agentId) {
 		return (

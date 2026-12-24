@@ -333,6 +333,40 @@ describe("current-file UI previews", () => {
 			"revoked",
 		);
 	});
+	test("two readers share only the compilation and cancelling one leaves the other authorized", async () => {
+		const f = await fixture();
+		const inputs = Promise.withResolvers<null>();
+		const started = Promise.withResolvers<AbortSignal>();
+		const result = Promise.withResolvers<{ js: string; css: string }>();
+		let reads = 0;
+		let builds = 0;
+		let checks = 0;
+		f.deps.authorize = async (_n, user, _device, path) => {
+			if (user === "second") checks++;
+			return path;
+		};
+		f.deps.kit = () => {
+			if (++reads === 2) inputs.resolve(null);
+			return inputs.promise;
+		};
+		f.deps.compile = (_files, signal) => {
+			builds++;
+			started.resolve(signal);
+			return result.promise;
+		};
+		const controller = new AbortController();
+		const first = buildGenUiPreview("n", "first", f.reference, controller.signal, f.deps);
+		const second = buildGenUiPreview("n", "second", f.reference, signal(), f.deps);
+		const worker = await started.promise;
+		const before = checks;
+		controller.abort();
+		await expect(first).rejects.toThrow();
+		expect(worker.aborted).toBe(false);
+		result.resolve({ js: "new", css: "" });
+		expect((await second).js).toBe("new");
+		expect(builds).toBe(1);
+		expect(checks).toBeGreaterThan(before);
+	});
 	test("bounds concurrent requests and cancellation frees both slots", async () => {
 		const f = await fixture();
 		let entered = 0;
@@ -348,7 +382,11 @@ describe("current-file UI previews", () => {
 		const one = new AbortController(),
 			two = new AbortController();
 		const a = buildGenUiPreview("n", "actor", f.reference, one.signal, f.deps);
-		const b = buildGenUiPreview("n", "actor", f.reference, two.signal, f.deps);
+		// A different kit must run its own worker job even when the files are identical.
+		const b = buildGenUiPreview("n", "actor", f.reference, two.signal, {
+			...f.deps,
+			kit: async () => ({ hash: "second-kit", components: [] }),
+		});
 		const outcomes = Promise.allSettled([a, b]);
 		await bothReady;
 		await expect(buildGenUiPreview("n", "actor", f.reference, signal(), f.deps)).rejects.toThrow(

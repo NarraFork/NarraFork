@@ -113,9 +113,8 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		tool: {
 			toolName: "GenUI",
 			descriptionEn:
-				"GenUI — draw UI in the conversation as it is generated, composed from the project's own component kit (or built-in components), and preview workspace UI files",
-			descriptionZh:
-				"GenUI — 在对话中边生成边绘制界面，使用项目自己的组件包（或内置组件）组合，并可预览工作区 UI 文件",
+				"Create a Canvas for interactive prototypes, charts, or forms. Ask for a decision separately when you need one.",
+			descriptionZh: "创建画布，展示交互原型、图表或表单。需要用户做决定时，再单独提问。",
 		},
 	},
 	{
@@ -179,6 +178,19 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 			toolName: "NarraForkAdmin",
 			descriptionEn: "Admin settings management — get and modify all NarraFork settings",
 			descriptionZh: "管理员设置管理 — 获取和修改所有 NarraFork 设置",
+		},
+	},
+	{
+		id: "model_routing",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "ModelRouting",
+			descriptionEn:
+				"Model routing (admin only) — inspect this session’s provider history, explain the current provider, preview or change automatic source priority, reset or undo global and per-model rules",
+			descriptionZh:
+				"模型路由（仅管理员）— 查询本会话模型来源和选路历史，解释本次为什么选了这个供应商，预览、设置、重置或撤销全局和单个模型的自动选路优先级（订阅、价格、沿用当前来源）",
 		},
 	},
 	{

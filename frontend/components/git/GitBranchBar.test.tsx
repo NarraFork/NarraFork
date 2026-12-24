@@ -309,7 +309,7 @@ describe("GitBranchBar", () => {
 		Object.assign(api, originals);
 	});
 
-	test("shows the current branch and keeps the name in the remaining space", async () => {
+	test("shows the current branch in a button as wide as its name", async () => {
 		const name = "fix/dashboard-unrestricted-branch-name";
 		api.getGitBranches = async () =>
 			listing([branch(name, { upstream: `origin/${name}` })], { branch: name });
@@ -320,10 +320,14 @@ describe("GitBranchBar", () => {
 		const text = container.querySelector<HTMLElement>(`[title="${name}"]`);
 		expect(text?.textContent).toBe(name);
 		const group = text?.parentElement;
-		expect(group?.style.flex).toBe("1");
 		expect(group?.style.minWidth).toBe("0");
 		expect(group?.style.maxWidth || "").toBe("");
 		expect(text?.style.flexShrink).toBe("1");
+		// It shrinks for a long name but never grows: the copy button follows the name
+		// (measured in `git-branch-bar.browser.test.ts`).
+		const button = buttonByLabel(container, gitLocale["branches.open"]);
+		expect(button.style.flex).toBe("0 1 auto");
+		expect(button.style.minWidth).toBe("0");
 		// The compact bar keeps the branch identity but not the HEAD hash.
 		expect(container.textContent).not.toContain("abc1234");
 	});

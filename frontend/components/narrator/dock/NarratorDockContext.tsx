@@ -46,12 +46,14 @@ import {
 } from "../../plugins/PluginUiSurfaceContext";
 import type { ScrollToMessageFn } from "../message/message-list-handle";
 import type { NarratorDetailsPanelExternalProps } from "../narrator-panel-types";
+import { attentionPanel, AttentionVisibility } from "../panels/attention";
 import { focusMessagePanel } from "../panels/focus-message-panel";
 import {
 	type FileOpenOptions,
 	type FilePanelParams,
 	type KnowledgeEntryScope,
 	type KnowledgePanelParams,
+	messageHighlight,
 	nextHighlightRequestId,
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
@@ -65,7 +67,7 @@ import {
 	type TeamPanelPlacementKind,
 	WIDE_TOOL_PANEL_TYPES,
 } from "../panels/tool-placement";
-import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
+import { normalizeUiPreviewPanelParams, updateUiPreviewView } from "../panels/ui-preview";
 import {
 	dockPanelId,
 	fileDockPanelId,
@@ -194,15 +196,24 @@ export interface NarratorDockContextValue {
 	 * no secondary area of its own, so when its source node is collapsed there is
 	 * nowhere to put the session. Absence means "disable the control".
 	 */
-	openSubagentPanel?: (subagentNarratorId: string, messageId?: string) => void;
+	openSubagentPanel?: (subagentNarratorId: string, messageId?: string, toolCallId?: string) => void;
 	/**
 	 * Open (or focus) a read-only file viewer for an absolute path. Multi-instance:
 	 * one panel per path, keyed by a hash of the path (see `fileDockPanelId`).
 	 */
 	openFilePanel?: (filePath: string, fileName?: string, options?: FileOpenOptions) => void;
+	/** Workspace overlays may own focus independently of the hidden Dockview grid. */
+	ownsCanvasFocus?: () => boolean;
+	focusCanvasConversation?: () => void;
+	/** The authenticated editor publishes visibility, not just tab membership or focus. */
+	attention?: {
+		hostNarratorId: string;
+		open: (narratorId: string) => void;
+		visibility: AttentionVisibility;
+	};
 	/** Source may be a child; the dock, not the caller, supplies the owning host. */
 	openUiPreviewPanel?: (
-		identity: Pick<UiPreviewPanelParams, "narratorId" | "toolUseId" | "toolCallId">,
+		identity: Omit<UiPreviewPanelParams, "panelType" | "hostNarratorId">,
 	) => boolean;
 	/** Selection metadata only; never copy an unsaved buffer into a saved-file reference. */
 	fileReferenceSelection?: FileReferenceEditorSelection | null;
@@ -403,7 +414,7 @@ export function NarratorDockProvider({
 	);
 
 	const openSubagentPanel = useCallback(
-		(subagentNarratorId: string, messageId?: string) => {
+		(subagentNarratorId: string, messageId?: string, toolCallId?: string) => {
 			const api = apiRef.current;
 			if (!api || !subagentNarratorId) return;
 			// Communication bubbles can point back to the host, not only to children.
@@ -411,28 +422,23 @@ export function NarratorDockProvider({
 			if (subagentNarratorId === narratorId) {
 				const primary = api.getPanel(dockPanelId("chat"));
 				if (primary) {
-					focusMessagePanel(api, primary, messageId, (id) =>
-						bridgesRef.current.scrollToMessage?.(id),
-					);
+					focusMessagePanel(api, primary, messageId, (id) => {
+						if (toolCallId) bridgesRef.current.scrollToMessage?.(id, { toolCallId });
+						else bridgesRef.current.scrollToMessage?.(id);
+					});
 				}
 				return;
 			}
 			const id = subagentDockPanelId(subagentNarratorId);
+			const params: SubagentPanelParams = {
+				panelType: "subagent",
+				subagentNarratorId,
+				...messageHighlight(messageId, toolCallId),
+			};
 			const existing = api.getPanel(id);
 			if (existing) {
 				existing.api.setActive();
-				// An already-open panel is focused, and re-asked to jump. The nonce is what
-				// makes a SECOND click on the same row work: the panel's jump is latched per
-				// (narrator, target) so it fires once, and without a changing token the reader
-				// who scrolled away would click a live-looking control and see nothing.
-				if (messageId) {
-					existing.api.updateParameters({
-						panelType: "subagent",
-						subagentNarratorId,
-						highlightMessageId: messageId,
-						highlightRequestId: nextHighlightRequestId(),
-					} satisfies SubagentPanelParams);
-				}
+				if (messageId) existing.api.updateParameters(params);
 				return;
 			}
 
@@ -441,16 +447,6 @@ export function NarratorDockProvider({
 				return params?.panelType !== "chat" && !WIDE_TOOL_PANEL_TYPES.has(params?.panelType ?? "");
 			});
 			const chatPanel = api.getPanel(dockPanelId("chat"));
-			const params: NarratorDockPanelParams = {
-				panelType: "subagent",
-				subagentNarratorId,
-				// Carried as a PARAMETER rather than pushed through the `scrollToMessage`
-				// bridge because the panel does not exist yet at click time — there is nothing
-				// registered to call. The panel consumes it on mount.
-				...(messageId
-					? { highlightMessageId: messageId, highlightRequestId: nextHighlightRequestId() }
-					: {}),
-			};
 			const placement = resolveToolPlacement({
 				hasSecondaryGroup: !!existingSecondary?.group,
 				hasChatPanel: !!chatPanel,
@@ -655,6 +651,22 @@ export function NarratorDockProvider({
 		[],
 	);
 
+	const attention = useMemo(
+		() => ({
+			hostNarratorId: narratorId,
+			visibility: new AttentionVisibility(),
+			open(sessionId: string) {
+				const api = apiRef.current;
+				const request = attentionPanel(narratorId, sessionId);
+				if (!api || !request) return;
+				const existing = api.getPanel(request.id);
+				if (existing) existing.api.setActive();
+				else addSecondaryPanel(api, request, request.params);
+			},
+		}),
+		[narratorId],
+	);
+
 	const openUiPreviewPanel = useCallback<
 		NonNullable<NarratorDockContextValue["openUiPreviewPanel"]>
 	>(
@@ -669,8 +681,10 @@ export function NarratorDockProvider({
 			if (!params) return false;
 			const id = uiPreviewPanelId(params);
 			const existing = api.getPanel(id);
-			if (existing) existing.api.setActive();
-			else
+			if (existing) {
+				updateUiPreviewView(existing, params);
+				existing.api.setActive();
+			} else
 				addSecondaryPanel(
 					api,
 					{
@@ -884,6 +898,7 @@ export function NarratorDockProvider({
 			openToolPanel,
 			openSubagentPanel,
 			openFilePanel,
+			attention,
 			openUiPreviewPanel,
 			openKnowledgePanel,
 			openTeamItemPanel,
@@ -909,6 +924,7 @@ export function NarratorDockProvider({
 		openToolPanel,
 		openSubagentPanel,
 		openFilePanel,
+		attention,
 		openUiPreviewPanel,
 		openKnowledgePanel,
 		openTeamItemPanel,

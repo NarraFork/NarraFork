@@ -251,7 +251,7 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 							input: {
 								subagent_type: "history-reviewer",
 								prompt: "Review the saved history.",
-								description: "Review history",
+								title: "Review history",
 							},
 						},
 					],

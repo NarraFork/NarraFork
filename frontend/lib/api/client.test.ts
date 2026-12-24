@@ -7,6 +7,7 @@ import {
 	clearToken,
 	clearTokenOnSessionFailure,
 	confirmAuthUser,
+	decisionLoginScope,
 	endSession,
 	getAuthSnapshot,
 	getErrorMessage,
@@ -131,6 +132,20 @@ test("auth snapshots are stable, credential-free and never reuse a generation", 
 	}
 });
 
+test("decision drafts have a non-credential login scope that rotates even for the same user", () => {
+	const storage = installMapLocalStorage();
+	const first = opaqueToken("draft-first");
+	confirmAuthUser(setToken(first), "owner");
+	const scope = decisionLoginScope(getAuthSnapshot());
+	expect(scope).not.toContain(first);
+	expect(storage.get("narrafork_decision_login")).toBe(scope);
+	setToken(first);
+	expect(decisionLoginScope(getAuthSnapshot())).toBe(scope);
+	clearToken();
+	expect(storage.has("narrafork_decision_login")).toBe(false);
+	confirmAuthUser(setToken(opaqueToken("draft-renewed")), "owner");
+	expect(decisionLoginScope(getAuthSnapshot())).not.toBe(scope);
+});
 describe("getErrorMessage", () => {
 	test("prefers fallback reason over generic error code", () => {
 		expect(

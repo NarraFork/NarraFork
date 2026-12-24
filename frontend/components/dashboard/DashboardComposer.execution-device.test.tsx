@@ -23,7 +23,12 @@ let devices: Array<{ id: string; name: string; online: boolean; defaultCwd?: str
 /** Props the device-aware directory modal received on its last render. */
 let modalProps: Record<string, unknown> | null = null;
 /** The create payload fields these tests assert on; the composer submits more. */
-type CreatePayload = { deviceId?: string | null; cwd?: string | null; fastModeOverride?: string };
+type CreatePayload = {
+	model?: string;
+	deviceId?: string | null;
+	cwd?: string | null;
+	fastModeOverride?: string;
+};
 const create = mock(async (_payload: CreatePayload) => ({
 	id: "new-session",
 	title: "New",
@@ -323,6 +328,22 @@ test("a single-machine instance shows no device selector and creates locally", a
 	expect(payload.deviceId).toBeUndefined();
 	expect(container.querySelector('[aria-label="fast_mode"]')).toBeNull();
 	expect(payload.fastModeOverride).toBeUndefined();
+});
+
+test("a remembered model that was retired falls back to following the default", async () => {
+	for (const [remembered, sent] of [
+		["__agg__:old", "__default__"],
+		["__unavailable__:old", "__default__"],
+		["pa:model", "pa:model"],
+	]) {
+		create.mockClear();
+		stored.set(COMPOSER_PREFS_KEY, JSON.stringify({ model: remembered }));
+		act(() => root.unmount());
+		root = createRoot(container);
+		render();
+		await send();
+		expect(create.mock.calls[0][0].model ?? "__default__").toBe(sent);
+	}
 });
 
 test("Auto drafts inherit the default, then pin Ultra Fast before the first send", async () => {

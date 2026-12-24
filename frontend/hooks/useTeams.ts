@@ -323,7 +323,7 @@ export function useDecideApproval(teamId: string) {
 			requestId: string;
 			decision: "allow" | "deny";
 			answers?: Record<string, string>;
-		}) =>
+		}): Promise<{ ok: boolean }> =>
 			decision === "allow"
 				? api.approvePermission(requestId, answers ? { answers } : undefined)
 				: api.denyPermission(requestId),

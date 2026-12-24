@@ -18,6 +18,7 @@ export function apiBase(): string {
 	return apiUrl();
 }
 const TOKEN_KEY = "narrafork_token";
+const DECISION_LOGIN_KEY = "narrafork_decision_login";
 const MAX_RESPONSE_TEXT_PREVIEW_CHARS = 120_000;
 
 export class ApiError extends Error {
@@ -56,7 +57,30 @@ let observedToken: string | null | undefined;
 let notifiedGeneration = 0;
 let storageWindow: Window | undefined;
 
-function advanceAuthGeneration(token: string | null): void {
+// A page-local generation restarts on reload. Use a separate non-secret label
+// for persisted decision drafts, never a credential or a substring of one.
+let decisionLogin = "";
+function loginId(renew: boolean) {
+	const fresh =
+		typeof globalThis.crypto?.getRandomValues === "function"
+			? Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-")
+			: `${Date.now()}-${Math.random()}`;
+	try {
+		const stored = !renew && localStorage.getItem(DECISION_LOGIN_KEY);
+		if (stored && /^[0-9.-]{10,64}$/.test(stored)) return stored;
+		localStorage.setItem(DECISION_LOGIN_KEY, fresh);
+	} catch {
+		// Storage may be unavailable; a fresh in-memory scope is still isolated.
+	}
+	return fresh;
+}
+
+export function decisionLoginScope(auth: AuthSnapshot): string {
+	return auth === authSnapshot && decisionLogin ? decisionLogin : `volatile:${auth.generation}`;
+}
+
+function advanceAuthGeneration(token: string | null, renewed = false): void {
+	decisionLogin = token ? loginId(renewed) : "";
 	authSnapshot = Object.freeze({
 		generation: authSnapshot.generation + 1,
 		hasToken: !!token,
@@ -64,12 +88,12 @@ function advanceAuthGeneration(token: string | null): void {
 	});
 }
 
-function observeToken(token: string | null): void {
+function observeToken(token: string | null, renewed = false): void {
 	if (observedToken === token) return;
 	const initialized = observedToken !== undefined;
 	observedToken = token;
 	if (initialized) clearCurrentUserCache();
-	if (initialized || token) advanceAuthGeneration(token);
+	if (initialized || token) advanceAuthGeneration(token, renewed);
 	if (!initialized) notifiedGeneration = authSnapshot.generation;
 }
 
@@ -187,7 +211,7 @@ export function setToken(token: string): number {
 	// the current value, and the bridge would otherwise send a redundant message.
 	observeToken(localStorage.getItem(TOKEN_KEY) || null);
 	localStorage.setItem(TOKEN_KEY, token);
-	observeToken(token || null);
+	observeToken(token || null, true);
 	const generation = authSnapshot.generation;
 	publishTokenChange(token || null);
 	return generation;
@@ -197,6 +221,7 @@ export function clearToken(): void {
 	clearCurrentUserCache();
 	observeToken(localStorage.getItem(TOKEN_KEY) || null);
 	localStorage.removeItem(TOKEN_KEY);
+	localStorage.removeItem(DECISION_LOGIN_KEY);
 	observeToken(null);
 	publishTokenChange(null);
 }

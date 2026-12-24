@@ -1,3 +1,4 @@
+import { artifactsApi } from "./artifacts";
 import { authApi } from "./auth";
 import { chatApi } from "./chat";
 import { apiBase } from "./client";
@@ -56,6 +57,7 @@ export function getUploadedImageUrl(
 }
 
 export const api = {
+	...artifactsApi,
 	...authApi,
 	...projectsApi,
 	...containersApi,
