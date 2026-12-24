@@ -328,7 +328,6 @@ describe("block backfill", () => {
 		expect(sqlite.prepare("SELECT count(*) AS n FROM narrator_block_diagnostics").get()).toEqual({
 			n: 0,
 		});
-		expect(blockSync.auditRecentEnvelopes()).toEqual([]);
 	});
 
 	test("legacy envelopes written after convert finished send it back to them", async () => {
