@@ -292,7 +292,7 @@ export function LargeFileLocationActions({
 						});
 					}}
 				>
-					{t("largeFile.revealInExplorer")}
+					{t(platform === "macos" ? "largeFile.revealInFinder" : "largeFile.revealInExplorer")}
 				</Button>
 			)}
 		</Group>

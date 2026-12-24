@@ -318,6 +318,7 @@
 		"pathCopied": "File path copied",
 		"copyPathFailed": "Could not copy the file path",
 		"revealInExplorer": "Show in File Manager",
+		"revealInFinder": "Reveal in Finder",
 		"revealFailed": "Could not open the file manager"
 	},
 	"audioAttachment": "Audio attachment",

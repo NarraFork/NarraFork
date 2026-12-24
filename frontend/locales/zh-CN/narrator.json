@@ -317,6 +317,7 @@
 		"pathCopied": "已复制文件路径",
 		"copyPathFailed": "无法复制文件路径",
 		"revealInExplorer": "在资源管理器中查看",
+		"revealInFinder": "在 Finder 中显示",
 		"revealFailed": "无法打开资源管理器"
 	},
 	"audioAttachment": "音频附件",

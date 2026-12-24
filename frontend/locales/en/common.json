@@ -74,6 +74,7 @@
 		"gitIdentityFollowDefaultPlain": "Follow the default identity",
 		"gitIdentityFollowFolder": "Follow the folder ({{name}})",
 		"revealInExplorer": "Show in File Manager",
+		"revealInFinder": "Reveal in Finder",
 		"revealFailed": "Could not open the file manager",
 		"openInWindow": "Open in window",
 		"all": "Close all (keep main narrators)",

@@ -225,9 +225,9 @@ function windowItem() {
 	);
 }
 
-function revealItem() {
+function revealItem(label = commonLocale.dockTabs.revealInExplorer) {
 	return Array.from(document.querySelectorAll("[role=menuitem]")).find(
-		(item) => item.textContent?.trim() === commonLocale.dockTabs.revealInExplorer,
+		(item) => item.textContent?.trim() === label,
 	);
 }
 
@@ -318,6 +318,15 @@ describe("file tab context menu", () => {
 			revealItem()?.dispatchEvent(new Event("click", { bubbles: true }));
 		});
 		expect(revealSpy).toHaveBeenCalledWith("C:/工作目录");
+		expect(revealItem()).toBeUndefined();
+	});
+
+	it("uses Finder wording on macOS", async () => {
+		await mountTab({
+			platform: "macos",
+			params: { panelType: "file", filePath: "/Users/me/工作目录/file name.ts" },
+		});
+		expect(revealItem(commonLocale.dockTabs.revealInFinder)).toBeDefined();
 		expect(revealItem()).toBeUndefined();
 	});
 

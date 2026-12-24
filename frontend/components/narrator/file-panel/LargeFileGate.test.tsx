@@ -308,6 +308,14 @@ test("the size prompt copies the path and reveals local files only when access i
 	}
 });
 
+test("uses Finder wording for local large files on macOS", async () => {
+	client.setQueryData(["health"], { platform: "macos" });
+	client.setQueryData(preferencesKey(), { treatAsLocalAccess: true });
+	await render({ filePath: "/Users/me/large.txt" });
+	expect(host.textContent).toContain("Reveal in Finder");
+	expect(host.textContent).not.toContain("Show in File Manager");
+});
+
 test("over 1 GiB prompt still offers the file path", async () => {
 	info.mockResolvedValue({
 		target: { deviceId: "local", path: "/huge.bin" },

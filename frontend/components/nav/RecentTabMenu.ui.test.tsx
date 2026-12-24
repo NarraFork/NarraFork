@@ -151,6 +151,7 @@ beforeEach(() => {
 		notificationTimers.set(timer, callback);
 	});
 	client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	client.setQueryData(["health"], { platform: "windows" });
 	confirmAuthUser(getAuthSnapshot().generation, fixtureUser);
 	client.setQueryData(["auth", "me"], { id: fixtureUser });
 	client.setQueryData(preferencesKey(), {});
@@ -397,6 +398,27 @@ describe("touch access to the details a row no longer shows", () => {
 	test("the mouse menu has no details header (the hover card covers it)", async () => {
 		await render(<TabContextMenu {...menuProps({ detailsTab: null })} />);
 		expect(container?.ownerDocument.querySelector("[data-recent-tab-details]")).toBeNull();
+	});
+
+	test.each([
+		["macos", navEn.revealInFinder],
+		["windows", navEn.revealInExplorer],
+	] as const)("uses the correct file manager label on %s", async (platform, label) => {
+		client.setQueryData(["health"], { platform });
+		await render(
+			<TabContextMenu
+				{...menuProps({
+					canReveal: true,
+					t: (key) =>
+						key === "revealInFinder"
+							? navEn.revealInFinder
+							: key === "revealInExplorer"
+								? navEn.revealInExplorer
+								: key,
+				})}
+			/>,
+		);
+		expect(container?.textContent).toContain(label);
 	});
 
 	test("the clear button is always shown on touch", async () => {

@@ -152,7 +152,11 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 											});
 										}}
 									>
-										{t("dockTabs.revealInExplorer")}
+										{t(
+											platform === "macos"
+												? "dockTabs.revealInFinder"
+												: "dockTabs.revealInExplorer",
+										)}
 									</Menu.Item>
 									<Menu.Divider />
 								</>
