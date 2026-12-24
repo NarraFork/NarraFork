@@ -8,6 +8,7 @@ anchors:
   - server/services/scheduled-task-cleanup.ts
   - server/services/__tests__/scheduled-recall.test.ts
   - server/services/__tests__/scheduled-recall-provenance.test.ts
+  - server/services/__tests__/scheduled-task-startup-recovery.test.ts
   - server/services/execution-device-target.ts
   - server/routes/scheduled-tasks.ts
   - server/db/schema.ts
@@ -36,7 +37,7 @@ keywords:
   - 执行设备
   - 定时
 status: draft
-verified_at: 567af687c
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 定时任务
 
@@ -46,7 +47,8 @@ verified_at: 567af687c
 - 存储：cron（5 或 6 段）、可选 IANA 时区（空则服务器本地时间）、`prompt`/`systemPrompt`/`model`、`permissionMode`（默认 `bypassPermissions`）、`runContext`（`standalone | project`）、`deviceId`（空 = 本服务器）、`narratorMode`（`new | reuse`）、`cleanupPolicy`（默认 `{mode:"none"}`）、`lastStatus`（`success | failed | skipped`）（`schema.ts:scheduledTasks`）。
 - 调度器每 30s 轮询一次到期任务（`enabled` 且 `nextRunAt <= now`），并发触发各任务；上一轮未结束、已停止或关机围栏生效时跳过本轮（`scheduled-task-scheduler.ts:tick`）。`stopScheduledTaskScheduler` 是 async：等启动恢复和进行中的 tick 结束。
 - 任务读取（`get`、`list`、`listRuns`、`principalForTask`、`launchNarrator` 查项目）走读 Worker（`readQuery`，`worker-required`，不回退主线程）；`listDue` 按 id keyset 分页（每页 100），`recoverOnStartup` 每页 200（`collectKeysetRows`）。
-- 启动时只重新计算下次触发时间，不补跑错过的任务（`recoverOnStartup`）。
+- 启动时只重新计算下次触发时间，不补跑错过的任务（`recoverOnStartup`）。表达式解析不了的启用任务会记成 `failed` 并写明原因，不会一声不响地停跑。
+- 解析用 croner 11。10 版接受上限越界但步进没落到越界值的范围（`0 1-24/2 * * *`），11 版会拒绝；`cron.ts:clampSteppedRanges` 在解析前把上限收到字段最大值，触发时间不变，库里的表达式保持原样。
 - `runTask` 按任务 id 加锁；自动运行先在一条写里认领：`UPDATE ... SET nextRunAt=下次 WHERE enabled=1 AND next_run_at<=now`，没认领到行（期间被禁用或改了计划）就直接返回、不记运行（`runTask`）。
 - 手动运行不认领、不改 `nextRunAt`；运行结束写结果时也不再写 `nextRunAt`，运行中做的编辑不会被覆盖（`runTask`）。
 - `update` 只在 cron、时区或 `enabled` 变了时才写 `nextRunAt`，否则不写，避免拿 Worker 读到的旧值盖掉运行的认领（`update`）。
