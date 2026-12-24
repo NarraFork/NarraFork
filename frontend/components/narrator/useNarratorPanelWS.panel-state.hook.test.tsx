@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import { clearToken, confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
 import type {
 	NarratorPanelStateOptions,
@@ -25,7 +25,7 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
 import { quotaSnapshotsReadKey } from "../../hooks/useQuotaSnapshots";
 import { runtimeSettingsQueryKey } from "../../hooks/useRuntimeSettings";
 import { useNugQuota } from "./model/use-nug-quota";
-import { type UseNarratorPanelWSReturn, useNarratorPanelWS } from "./useNarratorPanelWS";
+import { useNarratorPanelWS, type UseNarratorPanelWSReturn } from "./useNarratorPanelWS";
 import { findPendingForKey } from "./vlist/vlist-permission-match";
 
 let quotaProviderId: string | null = null;
@@ -691,41 +691,43 @@ describe("scoped unified NUG snapshots with the real panel", () => {
 		expect(other.reads).toBe(0);
 		expect(qc.getQueryState(other.key)?.isInvalidated).toBe(false);
 	});
-	test.each([
-		"narrator",
-		"provider",
-		"runtime generation",
-		"A→B→A",
-	])("%s changes reset payment state and retire queued quota/payment listeners", async (change) => {
-		identify();
-		const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));
-		restores.push(() => cached.mockRestore());
-		await render();
-		await waitForQuota(() => remaining() === 3);
-		await event({ type: "payment_required", providerId: "nug-current", balance: 0 });
-		expect(current.paymentRequired?.providerId).toBe("nug-current");
-		const old = [...listeners.values()];
-		const oldNarrator = narratorId;
-		if (change === "narrator") narratorId = "n2";
-		else if (change === "provider") nugProvider = { id: "nug-other", generation: 7 };
-		else if (change === "runtime generation") nugProvider = { id: "nug-current", generation: 8 };
-		else
+	test.each(["narrator", "provider", "runtime generation", "A→B→A"])(
+		"%s changes reset payment state and retire queued quota/payment listeners",
+		async (change) => {
+			identify();
+			const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));
+			restores.push(() => cached.mockRestore());
+			await render();
+			await waitForQuota(() => remaining() === 3);
+			await event({ type: "payment_required", providerId: "nug-current", balance: 0 });
+			expect(current.paymentRequired?.providerId).toBe("nug-current");
+			const old = [...listeners.values()];
+			const oldNarrator = narratorId;
+			if (change === "narrator") narratorId = "n2";
+			else if (change === "provider") nugProvider = { id: "nug-other", generation: 7 };
+			else if (change === "runtime generation") nugProvider = { id: "nug-current", generation: 8 };
+			else
+				await act(async () => {
+					setToken("other-token");
+					bindUser("quota-token");
+				});
+			await render();
+			expect(current.paymentRequired).toBeNull();
+			const reads = cached.mock.calls.length;
 			await act(async () => {
-				setToken("other-token");
-				bindUser("quota-token");
+				for (const listener of old) {
+					listener({ narratorId: oldNarrator, type: "quota_balance", quotaBalance: "old" });
+					listener({
+						narratorId: oldNarrator,
+						type: "payment_required",
+						providerId: "nug-current",
+					});
+				}
 			});
-		await render();
-		expect(current.paymentRequired).toBeNull();
-		const reads = cached.mock.calls.length;
-		await act(async () => {
-			for (const listener of old) {
-				listener({ narratorId: oldNarrator, type: "quota_balance", quotaBalance: "old" });
-				listener({ narratorId: oldNarrator, type: "payment_required", providerId: "nug-current" });
-			}
-		});
-		expect(cached).toHaveBeenCalledTimes(reads);
-		expect(current.paymentRequired).toBeNull();
-	});
+			expect(cached).toHaveBeenCalledTimes(reads);
+			expect(current.paymentRequired).toBeNull();
+		},
+	);
 	test("ordinary quota values preserve an armed payment state and do not replace its listener", async () => {
 		identify();
 		const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));
@@ -1032,6 +1034,68 @@ describe("event-driven panel control plane", () => {
 });
 
 describe("mounted panel and real WS hook reconciliation", () => {
+	test("online approval keeps edits and the exact gate until the protected HTTP receipt", async () => {
+		const plan = { id: "plan", toolName: "ExitPlanMode", inputJson: { plan: "Draft" } };
+		const removal = { id: "removal", toolName: "RemoveWorktree", inputJson: { path: "worktree" } };
+		panelSpy.mockResolvedValue(page([plan, removal]));
+		const receipt = deferred<{ ok: boolean }>();
+		const approve = spyOn(api, "approvePermission")
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ ok: false })
+			.mockReturnValueOnce(receipt.promise);
+		const deny = spyOn(api, "denyPermission").mockResolvedValue({ ok: true });
+		const show = spyOn(notifications, "show").mockReturnValue("test");
+		for (const spy of [approve, deny, show]) restores.push(() => spy.mockRestore());
+		connected = true;
+		await render();
+		const submit = () =>
+			current.renderPermCb.onPermissionDecision(plan.id, "allow", "Note", true, "Edited");
+		expect(await submit()).toEqual({ ok: false });
+		expect(await submit()).toEqual({ ok: false });
+		expect(show).toHaveBeenCalledTimes(2);
+		const pending = submit();
+		expect(current.pendingPermissions).toEqual([plan, removal]);
+		expect(approve).toHaveBeenCalledTimes(3);
+		expect(approve).toHaveBeenCalledWith(plan.id, {
+			feedbackText: "Note",
+			compactAfter: true,
+			updatedPlan: "Edited",
+		});
+		await act(async () => {
+			receipt.resolve({ ok: true });
+			expect(await pending).toEqual({ ok: true });
+		});
+		expect(current.pendingPermissions).toEqual([removal]);
+		await act(async () => {
+			await current.renderPermCb.onPermissionDecision(removal.id, "deny", "Not this path");
+		});
+		expect(deny).toHaveBeenCalledWith(removal.id, { feedbackText: "Not this path" });
+		expect(current.pendingPermissions).toEqual([]);
+	});
+
+	test("ordinary questions return the HTTP receipt and stay pending until it acknowledges success", async () => {
+		const question = { id: "question", toolName: "AskUserQuestion", inputJson: {} };
+		panelSpy.mockResolvedValue(page([question]));
+		const answers = { Color: "Blue" };
+		const approve = spyOn(api, "approvePermission")
+			.mockRejectedValueOnce(new ApiError("invalid answer", 422))
+			.mockResolvedValueOnce({ ok: false })
+			.mockResolvedValueOnce({ ok: true });
+		restores.push(() => approve.mockRestore());
+		connected = true;
+		await render();
+		const submit = () => current.renderPermCb.onQuestionSubmit(question.id, answers);
+		await expect(submit()).rejects.toMatchObject({ status: 422 });
+		expect(await submit()).toEqual({ ok: false });
+		expect(current.pendingPermissions).toEqual([question]);
+		await act(async () => {
+			expect(await submit()).toEqual({ ok: true });
+		});
+		expect(current.pendingPermissions).toEqual([]);
+		expect(approve).toHaveBeenCalledTimes(3);
+		expect(approve).toHaveBeenCalledWith(question.id, { answers });
+	});
+
 	test("mounting on an already connected socket starts one initial mount-scoped read", async () => {
 		connected = true;
 		panelSpy.mockResolvedValue(page(permissions(1)));
@@ -1215,9 +1279,23 @@ describe("plan reflection handover with the real WS hook", () => {
 				await event({ type: "permission_request", request: permission });
 				await event(stopped); // A late/repeated handover must not recreate a synthetic gate.
 				expect(current.pendingPermissions).toEqual([...unrelated, permission]);
-				expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toEqual(
+				// The adapter exposes the durable ledger PK, not the synthetic gate id.
+				const host = { toolDetailRef: { toolCallId: "durable-plan-call" } };
+				expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions, host)).toEqual(
 					permission,
 				);
+				expect(
+					findPendingForKey("tool-plan-tool-use", current.pendingPermissions, {
+						toolDetailRef: { toolCallId: stopped.requestId },
+					}),
+				).toBeNull();
+				if (child) {
+					expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toBeNull();
+				} else {
+					expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toEqual(
+						permission,
+					);
+				}
 				await event({ type: "plan_reflection_resolved", requestId: stopped.requestId });
 				expect(current.pendingPermissions).toEqual([...unrelated, permission]);
 				await event({ type: "permission_resolved", requestId: permission.id, decision: "allow" });

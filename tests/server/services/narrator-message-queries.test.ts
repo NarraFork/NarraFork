@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { decodeBlockFrame } from "@frontend/lib/block-protocol";
+import { segmentMessages } from "@frontend/components/narrator/message/message-segments";
+import type { NarratorMsg } from "@frontend/components/narrator/narrator-panel-types";
+import { decodeBlockFrame, decodeBlockPage } from "@frontend/lib/block-protocol";
 import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import {
 	buildSubagentSummarySqlExpr,
@@ -18,11 +20,17 @@ import {
 	narratorWhitelistDirs,
 	projects,
 } from "../../../server/db/schema";
+import { measureMessageCharacters } from "../../../server/lib/context-characters";
 import { logger } from "../../../server/lib/logger";
-import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import {
+	captureWorkerRejection,
+	captureWorkerRejectionThrower,
+	getNarratorWorkerTestDb,
+} from "../../../server/services/__tests__/narrator-worker-fixture";
 import { readNarratorContextBlobSync } from "../../../server/services/narrator-context-blobs";
 import { messageVersionOf as runtimeMessageVersionOf } from "../../../server/services/narrator-runtime-counters";
 import { cleanDb } from "../../setup";
+import { insertToolCalls } from "../../tool-output";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -35,12 +43,10 @@ mock.module("../../../server/db", () => ({ db, sqlite }));
 const { narratorService } = await import("../../../server/services/narrator-service");
 await import("../../../server/services/narrator-messages");
 const { narratorContext } = await import("../../../server/services/narrator-context");
-const { recoverStaleCompactingMessages } = await import(
-	"../../../server/services/narrator-persistence"
-);
-const { cancelCompact, compactLocks, retryFailedCompact, runCustomCompact } = await import(
-	"../../../server/services/narrator-compact"
-);
+const { recoverStaleCompactingMessages } =
+	await import("../../../server/services/narrator-persistence");
+const { cancelCompact, compactLocks, retryFailedCompact, runCustomCompact } =
+	await import("../../../server/services/narrator-compact");
 const { getNarratorConnections } = await import("../../../server/websocket/narrator-ws");
 const bodies = await import("../../../server/services/narrator-body-writes");
 const originalGenerateCompactSummary = narratorContext.generateCompactSummary.bind(narratorContext);
@@ -91,6 +97,11 @@ function insertMessage(params: {
 			narratorId,
 			role: params.role ?? "assistant",
 			contentJson: params.contentJson,
+			contextCharsJson: measureMessageCharacters(
+				params.role ?? "assistant",
+				params.contentJson,
+				params.contentText,
+			),
 			contentText: params.contentText ?? null,
 			parentToolUseId: params.parentToolUseId ?? null,
 			createdAt: ts(),
@@ -168,21 +179,19 @@ function insertToolCall(params: {
 	narratorId?: string;
 }) {
 	const narratorId = params.narratorId ?? "n1";
-	db.insert(narratorToolCalls)
-		.values({
-			id: `tc-${params.toolUseId}`,
-			narratorId,
-			messageId: params.messageId,
-			toolUseId: params.toolUseId,
-			toolName: params.toolName,
-			// These fixtures represent newly recorded calls, not legacy origin evidence.
-			executionIdentityVersion: 1,
-			status: params.status ?? "success",
-			inputJson: params.inputJson,
-			legacyOutputJson: params.outputJson,
-			createdAt: ts(),
-		})
-		.run();
+	insertToolCalls(db, {
+		id: `tc-${params.toolUseId}`,
+		narratorId,
+		messageId: params.messageId,
+		toolUseId: params.toolUseId,
+		toolName: params.toolName,
+		// These fixtures represent newly recorded calls, not legacy origin evidence.
+		executionIdentityVersion: 1,
+		status: params.status ?? "success",
+		inputJson: params.inputJson,
+		outputJson: params.outputJson,
+		createdAt: ts(),
+	});
 }
 
 function insertSubagentNarrator(params: {
@@ -488,7 +497,7 @@ describe("narratorService message query regressions", () => {
 		expect(emergency).toBeNull();
 	});
 
-	it("getPretextDocumentPage 构建树、截断大输出并过滤 ExitPlan→plan compact 包装消息", async () => {
+	it("getPretextDocumentPage 保留 ExitPlan 的分页身份，组合展示时才与 plan compact 合并", async () => {
 		seedBase();
 
 		insertMessage({
@@ -536,8 +545,23 @@ describe("narratorService message query regressions", () => {
 		const result = await narratorService.getPretextDocumentPage("n1", { limit: 20 });
 		expect(result.hasPrev).toBe(false);
 		expect(result.hasNext).toBe(false);
-		expect(result.messages.map((m: { id: string }) => m.id)).toEqual(["m-plan", "m-read"]);
-		expect(result.messages.map((m: { seq?: number }) => m.seq)).toEqual([1, 2]);
+		// Transport must keep the same canonical ids and seq whether the plan
+		// marker shares this page or the budget puts it on the next one.
+		expect(result.messages.map((m) => m.id)).toEqual(["m-exit", "m-plan", "m-read"]);
+		expect(result.messages.map((m) => m.seq)).toEqual([0, 1, 2]);
+		expect(result).toMatchObject({ minSeq: 0, maxSeq: 2 });
+		const split = await narratorService.getPretextDocumentPage("n1", { beforeSeq: 1, limit: 1 });
+		expect(split.messages).toEqual([result.messages[0]]);
+		expect(split).toMatchObject({ minSeq: 0, maxSeq: 0, hasNext: true, hasPrev: false });
+
+		// Check the original visible result through the actual v2 display path.
+		const { toBlockPage } = await import("../../../server/services/narrator-block-page");
+		const rows = decodeBlockPage(toBlockPage(result)).messages as unknown as NarratorMsg[];
+		const visible = segmentMessages(rows).flatMap((segment) =>
+			segment.kind === "message" ? [segment.msg] : segment.sourceMessages,
+		);
+		expect(visible.map((row) => row.id)).toEqual(["m-plan", "m-read"]);
+		expect(visible.map((row) => row.seq)).toEqual([1, 2]);
 
 		const readMsg = result.messages.find((m: { id: string }) => m.id === "m-read");
 		expect(readMsg?.children?.map((c: { id: string }) => c.id)).toEqual(["c-read"]);
@@ -1256,38 +1280,39 @@ describe("narratorService message query regressions", () => {
 		}
 	});
 
-	it.each([
-		999, 1000,
-	])("logs startup recovery at the appropriate level for %i ms", async (durationMs) => {
-		seedBase();
-		const info = spyOn(logger, "info").mockImplementation(() => {});
-		const warn = spyOn(logger, "warn").mockImplementation(() => {});
-		const clock = spyOn(performance, "now")
-			.mockReturnValueOnce(100)
-			.mockReturnValueOnce(200)
-			.mockReturnValue(100 + durationMs);
-		try {
-			expect(await recoverStaleCompactingMessages()).toEqual({ preserved: 0, deleted: 0 });
-			const expected = durationMs >= 1000 ? warn : info;
-			const unexpected = durationMs >= 1000 ? info : warn;
-			expect(expected).toHaveBeenCalledWith(expect.any(String), {
-				batches: 0,
-				candidates: 0,
-				skipped: 0,
-				failed: 0,
-				preserved: 0,
-				deleted: 0,
-				selectionMs: 100,
-				recoveryMs: 0,
-				durationMs,
-			});
-			expect(unexpected).not.toHaveBeenCalled();
-		} finally {
-			clock.mockRestore();
-			warn.mockRestore();
-			info.mockRestore();
-		}
-	});
+	it.each([999, 1000])(
+		"logs startup recovery at the appropriate level for %i ms",
+		async (durationMs) => {
+			seedBase();
+			const info = spyOn(logger, "info").mockImplementation(() => {});
+			const warn = spyOn(logger, "warn").mockImplementation(() => {});
+			const clock = spyOn(performance, "now")
+				.mockReturnValueOnce(100)
+				.mockReturnValueOnce(200)
+				.mockReturnValue(100 + durationMs);
+			try {
+				expect(await recoverStaleCompactingMessages()).toEqual({ preserved: 0, deleted: 0 });
+				const expected = durationMs >= 1000 ? warn : info;
+				const unexpected = durationMs >= 1000 ? info : warn;
+				expect(expected).toHaveBeenCalledWith(expect.any(String), {
+					batches: 0,
+					candidates: 0,
+					skipped: 0,
+					failed: 0,
+					preserved: 0,
+					deleted: 0,
+					selectionMs: 100,
+					recoveryMs: 0,
+					durationMs,
+				});
+				expect(unexpected).not.toHaveBeenCalled();
+			} finally {
+				clock.mockRestore();
+				warn.mockRestore();
+				info.mockRestore();
+			}
+		},
+	);
 
 	it("advances past failed and concurrently completed rows without revisiting them or chasing new rows", async () => {
 		seedBase();
@@ -1555,7 +1580,8 @@ describe("narratorService message query regressions", () => {
 		const { promise } = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 		await started;
 		expect(cancelCompact("n1")).toBe(true);
-		await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+		// Settle Worker reads outside Bun's nested .rejects/.resolves event loop.
+		expect(await captureWorkerRejection(promise)).toMatchObject({ name: "AbortError" });
 
 		const detail = await narratorService.getCompactSummary("n1", marker.id);
 		expect(detail).toMatchObject({
@@ -1646,7 +1672,9 @@ describe("narratorService message query regressions", () => {
 
 	it("retry preparation failure releases its compact lock reservation", async () => {
 		seedBase();
-		await expect(retryFailedCompact("n1", "en", "missing-marker")).rejects.toMatchObject({
+		expect(
+			await captureWorkerRejection(retryFailedCompact("n1", "en", "missing-marker")),
+		).toMatchObject({
 			statusCode: 404,
 		});
 		expect(compactLocks.has("n1")).toBe(false);
@@ -1660,7 +1688,9 @@ describe("narratorService message query regressions", () => {
 			promise: Promise.resolve({ kind: "history", compacted: false, mode: "blocking" }),
 		});
 		try {
-			await expect(retryFailedCompact("n1", "en", "failed-marker")).rejects.toMatchObject({
+			expect(
+				await captureWorkerRejection(retryFailedCompact("n1", "en", "failed-marker")),
+			).toMatchObject({
 				statusCode: 409,
 				code: "COMPACT_IN_PROGRESS",
 			});
@@ -1756,7 +1786,7 @@ describe("narratorService message query regressions", () => {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result).toMatchObject({ oldMessageId: marker.id, replacedMessageId: marker.id });
 			expect(result.message.id).not.toBe(marker.id);
-			await expect(result.promise).resolves.toBe(true);
+			expect(await result.promise).toBe(true);
 
 			const historyEvents = capture.sent.filter((event) =>
 				["messages_deleted", "message_updated", "compact_done", "compact_failed"].includes(
@@ -1821,7 +1851,7 @@ describe("narratorService message query regressions", () => {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result.message.id).toBe(marker.id);
 			expect(result.replacedMessageId).toBeUndefined();
-			await expect(result.promise).resolves.toBe(true);
+			expect(await result.promise).toBe(true);
 
 			expect(capture.sent.some((event) => event.type === "messages_deleted")).toBe(false);
 			const updatedIds = capture.sent
@@ -1847,7 +1877,7 @@ describe("narratorService message query regressions", () => {
 		try {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result.message.id).not.toBe(marker.id);
-			await expect(result.promise).rejects.toThrow("retry summary failed");
+			expect(await captureWorkerRejectionThrower(result.promise)).toThrow("retry summary failed");
 			const failed = capture.sent.find((event) => event.type === "compact_failed");
 			expect(failed).toMatchObject({
 				messageId: result.message.id,
@@ -1964,7 +1994,9 @@ describe("narratorService message query regressions", () => {
 			});
 			expect(marker).toBeDefined();
 			if (!marker) throw new Error("Expected compact marker");
-			await expect(narratorService.deleteCompactMessage("n1", marker.id)).rejects.toMatchObject({
+			expect(
+				await captureWorkerRejection(narratorService.deleteCompactMessage("n1", marker.id)),
+			).toMatchObject({
 				statusCode: 409,
 			});
 			expect(
@@ -1973,7 +2005,7 @@ describe("narratorService message query regressions", () => {
 
 			expect(cancelCompact("n1")).toBe(true);
 			resolveSummary({ summary: "late summary", contextPercent: 4 });
-			await expect(compactPromise).rejects.toMatchObject({ name: "AbortError" });
+			expect(await captureWorkerRejection(compactPromise)).toMatchObject({ name: "AbortError" });
 			expect(
 				await db.query.narratorMessages.findFirst({ where: eq(narratorMessages.id, marker.id) }),
 			).toBeUndefined();
@@ -2062,7 +2094,7 @@ describe("narratorService message query regressions", () => {
 		resolveSummary({ summary: "must not apply", contextPercent: 9 });
 
 		try {
-			await expect(compactPromise).rejects.toBeTruthy();
+			expect(await captureWorkerRejection(compactPromise)).toBeTruthy();
 		} finally {
 			connections.delete(fakeWs);
 		}
@@ -2161,7 +2193,7 @@ describe("narratorService message query regressions", () => {
 		resolveSummary({ summary: "must not apply", contextPercent: 9 });
 
 		try {
-			await expect(compactPromise).rejects.toBeTruthy();
+			expect(await captureWorkerRejection(compactPromise)).toBeTruthy();
 		} finally {
 			connections.delete(fakeWs);
 		}

@@ -30,7 +30,6 @@ import {
 	detectFileEncoding,
 	encodeFileBytesAs,
 } from "../lib/agent/tools/encoding-core";
-
 import {
 	type EditorOperationMetadata,
 	editorOperationMetadataSchema,

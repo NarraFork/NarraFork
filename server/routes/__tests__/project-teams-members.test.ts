@@ -47,18 +47,15 @@ const { eventBus } = await import("../../lib/event-bus");
 const { narratorService } = await import("../../services/narrator-service");
 const { pendingPermissions } = await import("../../services/narrator-session-state");
 const { handleNarratorWS } = await import("../../websocket/narrator-ws");
-const { asyncQuestionAnswerSchema, permissionDecisionSchema } = await import(
-	"../../lib/validators"
-);
+const { asyncQuestionAnswerSchema, permissionDecisionSchema } =
+	await import("../../lib/validators");
 const { outlinePlanDecisionSchema } = await import("../../lib/validators/outline");
 const outlinePlanMode = await import("../../services/outline-plan-mode");
-const { createAsyncQuestion, setQuestionServiceSeam } = await import(
-	"../../services/narrator-question-service"
-);
+const { createAsyncQuestion, setQuestionServiceSeam } =
+	await import("../../services/narrator-question-service");
 const { resolvePermissionOrDangerReflection } = await import("../../services/narrator-permission");
-const { notificationFanoutTesting, setRecordNotifications } = await import(
-	"../../services/notification-fanout"
-);
+const { notificationFanoutTesting, setRecordNotifications } =
+	await import("../../services/notification-fanout");
 
 const OWNER = "members-owner";
 const MEMBER = "members-member"; // project write: a member through the project write audience
@@ -106,7 +103,7 @@ async function call(
 	userId: string,
 	path: string,
 	init: { method?: string; body?: unknown } = {},
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const { method = "GET", body } = init;
 	const response = await appAs(userId).request(`http://localhost${path}`, {
@@ -932,7 +929,7 @@ describe("IM gateway and team sessions (M1)", () => {
 	async function imSetup(chatId: string) {
 		const { gateway } = await import("../../gateway/gateway");
 		const sent: string[] = [];
-		// biome-ignore lint/suspicious/noExplicitAny: driving the gateway's private paths
+		// driving the gateway's private paths
 		const im = gateway as any;
 		im.adapters.set("telegram", {
 			send: async (_chatId: string, text: string) => {
@@ -1159,7 +1156,7 @@ describe("IM gateway and team sessions (M1)", () => {
 
 	test("broadcasts that send nothing never look up team-ness (stream deltas, unmapped sessions)", async () => {
 		const { gateway } = await import("../../gateway/gateway");
-		// biome-ignore lint/suspicious/noExplicitAny: driving the gateway's private paths
+		// driving the gateway's private paths
 		const im = gateway as any;
 		im.subscribeToEvents();
 		const membership = await import("../../services/teams/team-membership");

@@ -6,8 +6,8 @@
  * Every SQLite-specific thing in the codebase is a place the second dialect will have to
  * diverge. The problem is that these dependencies are INVISIBLE to every other check in the
  * pipeline: `PRAGMA busy_timeout`, `json_extract(...)`, `narrator_messages_fts MATCH ?` and
- * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. tsgo type-checks them
- * (they are opaque template text), Biome formats them, and the tests pass — because the tests
+ * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. They pass type checking
+ * (they are opaque template text), Bun fmt formats them, and the tests pass — because the tests
  * run against SQLite. So a new `json_each(...)` added six months into the migration lands with
  * no signal at all, and the divergence surface silently grows while everyone believes it is
  * being tracked.
@@ -426,6 +426,18 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"emergency `wal_checkpoint(PASSIVE)` subprocess for when the checkpointer thread is down",
 	],
 	[
+		"server/db/write-lock-probe.ts",
+		"samples the SQLite write lock (`busy_timeout` 0, `BEGIN IMMEDIATE`/`ROLLBACK`) after a lock error to report who held it; a server-managed engine reports lock waits its own way",
+	],
+	[
+		"server/db/write-lock-probe-runtime.ts",
+		"wires the SQLite write-lock probe to the main connection and the lock-error notices",
+	],
+	[
+		"server/db/retry-attempt-wait.ts",
+		"shortens the main SQLite connection's `busy_timeout` for lock-retry attempts after the first; a server-managed engine has no synchronous lock wait on the JS thread",
+	],
+	[
 		"server/db/wal-checkpoint-loop.ts",
 		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
 	],
@@ -505,6 +517,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
 	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
+	"server/db/write-lock-probe.ts": ["driver", "pragma"],
+	"server/db/write-lock-probe-runtime.ts": ["driver"],
+	"server/db/retry-attempt-wait.ts": ["pragma"],
 	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
 	"server/db/offline-connection.ts": ["connectionModule"],
@@ -522,6 +537,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		// way `narrator-service.ts` does for forked transcripts, rather than round-tripping
 		// every user row through JS during startup.
 		"blobFn",
+		// The batched move of legacy tool results before the column drop pages the ledger by rowid.
+		"rowid",
 	],
 	"server/db/schema.ts": ["drizzleDialect", "json1"],
 	// Recall dispatches through the search/read ports; dialect-specific access stays there.
@@ -594,13 +611,26 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
 	// 目录查询用来确认独立的前缀快照文件里有这张表。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog"],
+	// The import verifier orders binary identifiers in TEMP and writes an independent
+	// allowlist of verified rowids so it never sorts or duplicates the payload bytes.
+	"server/db/snapshot-builder-worker.ts": [
+		"driver",
+		"pragma",
+		"collate",
+		"vacuum",
+		"sqliteCatalog",
+		"json1",
+		"rowid",
+	],
+	"server/db/snapshot-protocol.ts": ["json1", "collate"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
 	"server/lib/db-worker/compact-summary-query.ts": ["driver"],
 	"server/services/agent-runtime/publication-outbox.ts": ["nativeClient", "rowid"],
 	"server/services/agent-runtime/publication.ts": ["json1", "nativeClient"],
 	"server/services/agent-runtime/publication-reader.ts": ["driver"],
+	// A bounded legacy request probe and a write fence around historical canvas lookups.
+	"server/services/artifacts-retention.ts": ["indexHint", "sessionFn"],
 	// The injected occupancy source currently uses the SQLite builder; the maintained
 	// graph is backend-neutral, so this is not a permanently SQLite-only module.
 	"server/services/background-occupancy-store.ts": ["drizzleDialect"],
@@ -610,7 +640,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// `pragma` and `errorCode` left this file for `backend/sqlite-maintenance.ts`. `vacuum` stays
 	// because the admin operation is still exposed from here (through the port), and the chain-
 	// end test below depends on that remaining true.
-	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum"],
+	"server/services/database-cleanup-service.ts": ["handle", "connectionModule", "vacuum", "rowid"],
 	"server/lib/db-worker/storage-cleanup-context-query.ts": ["driver"],
 	"server/lib/db-worker/file-revert-selection-body-query.ts": ["driver"],
 	"server/services/execution-log-service.ts": ["json1"],
@@ -644,6 +674,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/git-staging-kernel.ts": ["json1"],
 	"server/services/git-staging-worker.ts": ["driver", "pragma"],
 	"server/services/integration-authority-service.ts": ["errorCode", "handle"],
+	"server/services/narrator-history-detail.ts": ["indexHint", "json1"],
 	"server/services/narrator-messages.ts": ["handle", "glob", "indexHint", "drizzleDialect"],
 	"server/services/narrator-panel-state.ts": ["json1"],
 	// The dashboard's grouped approval count aliases the tool-call table as getPendingPermissions
@@ -707,11 +738,14 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Readers that assemble block-format bodies from their rows (SQLite-only, like block
 	// storage): exports, the session interchange, and the body length they measure in SQL.
 	"server/lib/narrator-body-length.ts": ["json1"],
-	"server/services/narrator-export.ts": ["handle"],
+	"server/services/narrator-export.ts": ["handle", "json1"],
+	"server/services/gen-ui/receipt.ts": ["json1"],
+	"server/services/gen-ui/input-request.ts": ["json1"],
+	"server/services/public-narrator-share-gen-ui.ts": ["json1"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
 	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
-	"server/services/narrator-purge.ts": ["handle", "rowid"],
+	"server/services/narrator-purge.ts": ["handle", "rowid", "indexHint"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
@@ -771,20 +805,32 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"fts5",
 		"errorCode",
 	],
+	// Extract only the dispatch snapshot; PostgreSQL validates and projects the same JSON key.
+	"server/services/model-routing-history.ts": ["json1"],
 	"server/services/narrator-timeline.ts": ["json1"],
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
 	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
 	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
-	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
-	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
 	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
 	// (SQLite-only; PostgreSQL moves them in its migration).
 	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
-	// One-time sharded rowid walk that moves legacy tool results to their side table
-	// (SQLite-only; PostgreSQL copies them in the migration that drops the column).
-	"server/services/tool-outputs-backfill.ts": ["driver", "handle", "rowid"],
+	// One-time sharded rowid walk that stores old execution targets in the compact form
+	// (SQLite-only; PostgreSQL rows keep their full values).
+	"server/services/execution-plan-compaction.ts": ["driver", "handle", "rowid"],
+	// The block index rewrite: FTS5 `deletemerge`/`merge` commands and their total_changes() check,
+	// on the rewrite worker's own connection.
+	"server/services/block-index-rewrite-core.ts": [
+		"driver",
+		"fts5",
+		"sessionFn",
+		"rowid",
+		"errorCode",
+	],
+	"server/services/block-index-rewrite-worker.ts": ["driver", "connectionModule", "pragma"],
+	// Starts the rewrite worker on the database file; reads its progress on the main connection.
+	"server/services/block-index-rewrite.ts": ["handle", "connectionModule"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
@@ -811,6 +857,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"rowid",
 		"indexHint",
 	],
+	"server/services/human-attention-service.ts": ["json1"],
 	"server/services/narrator-question-service.ts": ["rowid", "json1"],
 	"server/services/tool-input-stream-source.ts": ["handle"],
 	"server/lib/db-worker/tool-detail-query.ts": ["driver"],
@@ -1043,7 +1090,7 @@ describe("SQLite dialect inventory guard", () => {
 			throw new Error(
 				"Unregistered SQLite-only dependencies found in production code.\n\n" +
 					"Phase 0 of the dual-database work tracks this surface deliberately: nothing else in " +
-					"the pipeline can see it, because SQL inside `sql``` templates is opaque to tsgo and " +
+					"the pipeline can see it, because SQL templates are opaque to the type checker and " +
 					"the tests run on SQLite.\n\n" +
 					"Either use a portable construct, or add the capability to DIALECT_INVENTORY in " +
 					"server/db/sqlite-dialect-inventory.guard.test.ts (and to SQLITE_ONLY_MODULES if the " +
@@ -1234,7 +1281,7 @@ describe("SQLite dialect inventory guard", () => {
 		);
 		// The placeholder below is fixture text on purpose: real call sites interpolate a column
 		// into a `sql``` template, and the scan must still see `json_valid(` through it.
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`AND json_valid(${col})`")).toContain("json1");
 		expect(detect("sql`WHERE json_extract(content_json, '$[0].type') = 'compact'`")).toContain(
 			"json1",
@@ -1348,7 +1395,7 @@ describe("SQLite dialect inventory guard", () => {
 		const detect = (source: string) => scanSource(source).map((f) => f.capability.id);
 
 		// In-SQL id generation for bulk INSERT…SELECT (fork, refs backfill).
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`SELECT lower(hex(randomblob(16))), ${id}`")).toContain("blobFn");
 		expect(detect('q("SELECT zeroblob(32)");')).toContain("blobFn");
 		expect(detect("const randomBlobSize = 16;")).toEqual([]);
@@ -1366,7 +1413,7 @@ describe("SQLite dialect inventory guard", () => {
 		expect(detect("const n = changes();")).toEqual([]);
 		expect(detect("const n = state.changes();")).toEqual([]);
 
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("`WHERE ${column} COLLATE BINARY = ?`")).toContain("collate");
 		expect(detect('q("ORDER BY name COLLATE NOCASE");')).toContain("collate");
 		expect(detect("const collated = collateResults(rows);")).toEqual([]);
@@ -1375,9 +1422,9 @@ describe("SQLite dialect inventory guard", () => {
 	it("self-check: detects GLOB without matching GLOBAL identifiers", () => {
 		const detect = (source: string) => scanSource(source).map((f) => f.capability.id);
 
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`${narrators.variant} GLOB 'subagent:*'`")).toContain("glob");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("`CASE WHEN ${column} NOT GLOB '*[^a-zA-Z_0-9]*' THEN ${column} END`")).toContain(
 			"glob",
 		);

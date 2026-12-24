@@ -53,7 +53,9 @@ import { writeEnvelopeBody } from "./narrator-body-writes";
 // through a cycle, and narrator-service binds persistence methods at load. Without this, a module
 // that imports narrator-purge first (data-portability) loads them out of order.
 import "./narrator-service";
+import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { deleteRecipientMessageRefs } from "./narrator-persistence";
+import { withdrawCanvasRequestsInTransaction } from "./narrator-question-history";
 import { materializeChildrenOf } from "./narrator-refs-backfill";
 import { removeUploadDirectoryWithoutMedia } from "./storage-service";
 
@@ -96,6 +98,7 @@ const BULK_CHILDREN: readonly { table: string; column: string; action: "delete" 
 	{ table: "knowledge_injection_events", column: "narrator_id", action: "delete" },
 	{ table: "file_attributions", column: "narrator_id", action: "null" },
 	{ table: "file_change_operations", column: "narrator_id", action: "null" },
+	{ table: "artifacts", column: "narrator_id", action: "null" },
 ];
 
 const runner = hotSafe("narrator-purge:runner", () => ({
@@ -263,6 +266,33 @@ async function purgeNarrator(
 	// the refs go next, and the self-FK would abort the final delete.
 	await materializeChildrenOf(narratorId, { maxPages: MATERIALIZE_PAGES });
 
+	// The tombstone permanently closes display access. Page the indexed success ledger
+	// before deleting refs or transferring shared tools; a restart can safely repeat it.
+	let cursor = 0;
+	for (;;) {
+		const page = await shard(() =>
+			database.db.transaction((tx) => {
+				const calls = database.sqlite
+					.query<{ id: string; rowid: number; tool_name: string }, [string, number, number]>(
+						`SELECT id,rowid,tool_name FROM narrator_tool_calls INDEXED BY idx_toolcalls_status
+				 WHERE narrator_id=? AND status='success' AND rowid>? ORDER BY rowid LIMIT ?`,
+					)
+					.all(narratorId, cursor, SHARD_ROWS);
+				const shows = new Set(
+					calls.filter((row) => row.tool_name === "GenUI").map((row) => row.id),
+				);
+				return {
+					more: calls.length === SHARD_ROWS,
+					cursor: calls.at(-1)?.rowid ?? cursor,
+					changed: withdrawCanvasRequestsInTransaction(tx, shows),
+				};
+			}),
+		);
+		if (page.changed) notifyHumanAttentionChanged();
+		if (!page.more) break;
+		cursor = page.cursor;
+	}
+
 	// The session's own place in histories. A message it owns that other sessions still read is
 	// then exactly one with a ref left.
 	while ((await shard(() => database.db.transaction((tx) => deleteOwnRefs(tx, narratorId)))).more);
@@ -294,6 +324,8 @@ async function purgeNarrator(
 			).more
 		);
 	}
+
+	while ((await shard(() => database.db.transaction(() => detachArtifactRoots(narratorId)))).more);
 
 	const removed = await shard(() =>
 		database.db.transaction((tx) => ({ more: false, removed: deleteNarratorRow(tx, narratorId) })),
@@ -348,6 +380,19 @@ function clearRows(table: string, column: string, narratorId: string): { more: b
 			`UPDATE ${table} SET ${column} = NULL WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${column} = ? LIMIT ?)`,
 		)
 		.run(narratorId, SHARD_ROWS).changes;
+	return { more: changes === SHARD_ROWS };
+}
+
+/** The root, not the initial creator or source subagent, owns attached deliveries.
+ * Freeze even a NULL owner in the same write that removes the authoritative reference. */
+function detachArtifactRoots(narratorId: string): { more: boolean } {
+	const { changes } = database.sqlite
+		.query(
+			`UPDATE artifacts SET root_id = NULL,
+				owner_user_id = (SELECT owner_user_id FROM narrators WHERE id = ?1)
+			 WHERE rowid IN (SELECT rowid FROM artifacts WHERE root_id = ?1 LIMIT ?2)`,
+		)
+		.run(narratorId, SHARD_ROWS);
 	return { more: changes === SHARD_ROWS };
 }
 
@@ -471,6 +516,8 @@ function deleteNarratorRow(tx: Tx, narratorId: string): boolean {
 				OR EXISTS (SELECT 1 FROM narrator_messages WHERE narrator_id = ?1)
 				OR EXISTS (SELECT 1 FROM narrator_message_refs WHERE narrator_id = ?1)
 				OR EXISTS (SELECT 1 FROM narrator_tool_calls WHERE narrator_id = ?1)
+				OR EXISTS (SELECT 1 FROM artifacts WHERE narrator_id = ?1)
+				OR EXISTS (SELECT 1 FROM artifacts WHERE root_id = ?1)
 				OR NOT EXISTS (SELECT 1 FROM narrators WHERE id = ?1 AND deleted_at IS NOT NULL)
 			 AS found`,
 		)

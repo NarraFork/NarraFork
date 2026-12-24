@@ -11,6 +11,8 @@ import {
 	MODEL_HISTORY_V5_SQLITE_TRIGGERS,
 	MODEL_HISTORY_V6_SQLITE_TRIGGERS,
 	MODEL_HISTORY_V7_SQLITE_TRIGGERS,
+	MODEL_HISTORY_V8_SQLITE_TRIGGERS,
+	MODEL_HISTORY_V9_SQLITE_TRIGGERS,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
 import { generateSqliteMigrations } from "../../generate-sqlite-migrations";
 import {
@@ -22,6 +24,8 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
+	MODEL_HISTORY_REVISION_CONTRACT_V8,
+	MODEL_HISTORY_REVISION_CONTRACT_V9,
 	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
@@ -36,6 +40,7 @@ import {
 	modelHistoryStateSnapshot,
 	modelHistorySummarySnapshot,
 	modelHistoryTombstoneSnapshot,
+	modelHistoryToolOutputOnlySnapshot,
 	modelHistoryToolOutputSnapshot,
 } from "./model-history-migration-fixture";
 
@@ -111,27 +116,30 @@ function writeSchema(
 		| "runtime"
 		| "runtimeOnly"
 		| "toolOutputs"
+		| "toolOutputsOnly"
 		| "rebuild",
 ) {
 	const snapshots = modelHistorySnapshots();
 	const snapshot =
-		stage === "toolOutputs" || stage === "rebuild"
-			? modelHistoryToolOutputSnapshot()
-			: stage === "runtimeOnly"
-				? modelHistoryRuntimeOnlySnapshot()
-				: stage === "runtime"
-					? modelHistoryRuntimeSnapshot()
-					: stage === "summary"
-						? modelHistorySummarySnapshot()
-						: stage === "tombstone"
-							? modelHistoryTombstoneSnapshot()
-							: stage === "state"
-								? modelHistoryStateSnapshot()
-								: stage === "blocks"
-									? modelHistoryBlockSnapshot()
-									: stage === "revisions"
-										? snapshots.after
-										: snapshots.before;
+		stage === "toolOutputsOnly"
+			? modelHistoryToolOutputOnlySnapshot()
+			: stage === "toolOutputs" || stage === "rebuild"
+				? modelHistoryToolOutputSnapshot()
+				: stage === "runtimeOnly"
+					? modelHistoryRuntimeOnlySnapshot()
+					: stage === "runtime"
+						? modelHistoryRuntimeSnapshot()
+						: stage === "summary"
+							? modelHistorySummarySnapshot()
+							: stage === "tombstone"
+								? modelHistoryTombstoneSnapshot()
+								: stage === "state"
+									? modelHistoryStateSnapshot()
+									: stage === "blocks"
+										? modelHistoryBlockSnapshot()
+										: stage === "revisions"
+											? snapshots.after
+											: snapshots.before;
 	// SQLite cannot alter a default in place, so Kit rebuilds the trigger table `narrators`.
 	if (stage === "rebuild")
 		snapshot.tables.narrators.columns.title = {
@@ -222,12 +230,44 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	expect(toolOutputs).not.toContain("TRIGGER");
 	await generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8"], { root });
 	const triggersOnly = readFileSync(join(folder, "0010_model_tool_outputs_v8.sql"), "utf8");
-	expect(triggersOnly).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT));
+	expect(triggersOnly).toBe(
+		modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V8),
+	);
 	// A second trigger-only run would install v8 twice, so it is refused.
 	await expect(
 		generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8_again"], {
 			root,
 		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT_V8}`);
+	// Dropping the legacy result column: the copy and the v8 drops in front, v9 at the end.
+	writeSchema(root, "sqlite", "toolOutputsOnly");
+	await generateSqliteMigrations(["--name", "model_tool_outputs_only"], { root });
+	const toolOutputsOnly = readFileSync(join(folder, "0011_model_tool_outputs_only.sql"), "utf8");
+	// Every superseded contract's triggers (a hash hole can replay v6 or v7) go before the copy.
+	const toolOutputsHead = toolOutputsOnly.slice(
+		0,
+		toolOutputsOnly.indexOf("INSERT INTO `narrator_tool_outputs`"),
+	);
+	expect(toolOutputsHead.startsWith("DROP TRIGGER IF EXISTS model_history_v1_")).toBe(true);
+	for (const version of [6, 7, 8])
+		expect(toolOutputsHead).toContain(
+			`DROP TRIGGER IF EXISTS model_history_v${version}_tool_update;`,
+		);
+	expect(toolOutputsOnly).toContain("INSERT INTO `narrator_tool_outputs`");
+	expect(toolOutputsOnly).toContain("ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`;");
+	expect(
+		toolOutputsOnly.endsWith(
+			modelHistoryTriggerSuffix("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V9),
+		),
+	).toBe(true);
+	// The current contract reads v9's schema, so it follows in a trigger-only migration, once.
+	await generateSqliteMigrations(["--triggers-only", "--name", "model_current"], { root });
+	const currentTriggersOnly = readFileSync(join(folder, "0012_model_current.sql"), "utf8");
+	expect(currentTriggersOnly).toBe(
+		modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT),
+	);
+	await expect(
+		generateSqliteMigrations(["--triggers-only", "--name", "model_current_again"], { root }),
 	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
 	const db = new Database(":memory:");
 	try {
@@ -282,9 +322,26 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 		db.exec(toolOutputs);
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V7 }]);
 		db.exec(triggersOnly);
-		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers()).toEqual([...MODEL_HISTORY_V8_SQLITE_TRIGGERS].sort());
 		expect(triggers().every((name) => name.startsWith("model_history_v8_"))).toBe(true);
+		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V8 }]);
+		// A result still on the ledger moves to its side row; then v9 replaces v8.
+		db.exec(
+			`INSERT INTO narrator_tool_calls (id, message_id, narrator_id, tool_use_id, output_json)
+			 VALUES ('tool', 'message', 'both', 'use', '"result"')`,
+		);
+		db.exec(toolOutputsOnly);
+		expect(triggers()).toEqual([...MODEL_HISTORY_V9_SQLITE_TRIGGERS].sort());
+		expect(triggers().every((name) => name.startsWith("model_history_v9_"))).toBe(true);
+		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V9 }]);
+		// And the trigger-only migration replaces v9 with the current contract.
+		db.exec(currentTriggersOnly);
+		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers().every((name) => name.startsWith("model_history_v10_"))).toBe(true);
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+		expect(db.query("SELECT tool_call_id, output_json FROM narrator_tool_outputs").all()).toEqual([
+			{ tool_call_id: "tool", output_json: '"result"' },
+		]);
 		expect(
 			db
 				.query(
@@ -292,7 +349,8 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 				)
 				.all(),
 		).toEqual([
-			{ narrator_id: "both", model_history_revision: 9 },
+			// The tool row counts once; the migration's copy runs with no trigger in place.
+			{ narrator_id: "both", model_history_revision: 10 },
 			{ narrator_id: "legacy", model_history_revision: 4 },
 		]);
 		expect(
@@ -318,6 +376,10 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	);
 	expect(readFileSync(join(folder, "0009_model_tool_outputs.sql"), "utf8")).toBe(toolOutputs);
 	expect(readFileSync(join(folder, "0010_model_tool_outputs_v8.sql"), "utf8")).toBe(triggersOnly);
+	expect(readFileSync(join(folder, "0011_model_tool_outputs_only.sql"), "utf8")).toBe(
+		toolOutputsOnly,
+	);
+	expect(readFileSync(join(folder, "0012_model_current.sql"), "utf8")).toBe(currentTriggersOnly);
 }, 60_000);
 
 test("real SQLite Kit wraps a rebuild of an installed contract's table in its versioned reinstall", async () => {
@@ -367,11 +429,11 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 		for (const migration of migrations.slice(0, 10)) clean.exec(migration);
 		expect(catalog(db)).toEqual(catalog(clean));
 		expect(catalog(db).map((row) => (row as { name: string }).name)).toEqual(
-			[...MODEL_HISTORY_SQLITE_TRIGGERS].sort(),
+			[...MODEL_HISTORY_V8_SQLITE_TRIGGERS].sort(),
 		);
 		expect(
 			db.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
-		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V8 }]);
 	} finally {
 		clean.close();
 		db.close();
@@ -496,7 +558,7 @@ test("real PG Kit through the official wrapper binds fields and trigger function
 	const triggersOnly = readPgMetadata(folder);
 	expect(
 		readFileSync(join(folder, `${triggersOnly.journal.entries.at(-1)?.tag}.sql`), "utf8"),
-	).toBe(modelHistoryContractOnlySql("postgres", MODEL_HISTORY_REVISION_CONTRACT));
+	).toBe(modelHistoryContractOnlySql("postgres", MODEL_HISTORY_REVISION_CONTRACT_V8));
 	expect(triggersOnly.journal.entries).toHaveLength(11);
 	expect(triggersOnly.snapshot.prevId).toBe(toolOutputs.snapshot.id);
 	// A second trigger-only run would install v8 twice, so it is refused and publishes nothing.
@@ -504,8 +566,40 @@ test("real PG Kit through the official wrapper binds fields and trigger function
 		executePostgresMigrations("generate", ["--triggers-only", "--name", "model_v8_again"], {
 			root,
 		}),
-	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT_V8}`);
 	expect(readPgMetadata(folder).journal.entries).toHaveLength(11);
+	// Dropping the legacy result column: the copy and the v8 drops in front, v9 at the end.
+	writeSchema(root, "postgres", "toolOutputsOnly");
+	await executePostgresMigrations("generate", ["--name", "model_tool_outputs_only"], { root });
+	const toolOutputsOnly = readPgMetadata(folder);
+	const toolOutputsOnlySql = readFileSync(
+		join(folder, `${toolOutputsOnly.journal.entries.at(-1)?.tag}.sql`),
+		"utf8",
+	);
+	expect(toolOutputsOnlySql.startsWith("DROP TRIGGER IF EXISTS model_history_v8_")).toBe(true);
+	expect(toolOutputsOnlySql).toContain('INSERT INTO "narrator_tool_outputs"');
+	expect(toolOutputsOnlySql).toContain('DROP COLUMN "output_json"');
+	expect(
+		toolOutputsOnlySql.endsWith(
+			modelHistoryTriggerSuffix("postgres", MODEL_HISTORY_REVISION_CONTRACT_V9),
+		),
+	).toBe(true);
+	expect(toolOutputsOnly.journal.entries).toHaveLength(12);
+	expect(toolOutputsOnly.snapshot.prevId).toBe(triggersOnly.snapshot.id);
+	// The current contract follows in a trigger-only migration, once.
+	await executePostgresMigrations("generate", ["--triggers-only", "--name", "model_current"], {
+		root,
+	});
+	const current = readPgMetadata(folder);
+	expect(readFileSync(join(folder, `${current.journal.entries.at(-1)?.tag}.sql`), "utf8")).toBe(
+		modelHistoryContractOnlySql("postgres", MODEL_HISTORY_REVISION_CONTRACT),
+	);
+	expect(current.journal.entries).toHaveLength(13);
+	await expect(
+		executePostgresMigrations("generate", ["--triggers-only", "--name", "model_current_again"], {
+			root,
+		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
 	expect(await executePostgresMigrations("generate", [], { root })).toMatchObject({
 		changed: false,
 	});

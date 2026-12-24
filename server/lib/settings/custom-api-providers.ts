@@ -1,9 +1,12 @@
+import { rewriteLegacyDefinitions, rewriteLegacyPin } from "@shared/aggregation-migration";
 import {
 	SUBAGENT_POOL_TYPES,
 	type SubagentModelReasoningEfforts,
 } from "@shared/subagent-model-policy";
 import { ValidationError } from "../errors";
+import { generateId } from "../id";
 import { rewriteConnectionOverrides } from "../model-catalog";
+import { modelRoutingSettingsSchema } from "../validators/model-routing";
 import type {
 	AnthropicProviderConfig,
 	CustomApiProtocol,
@@ -419,17 +422,10 @@ export function getProviderPrefixChanges(
 }
 
 export function rewriteModelReference(value: string, prefixMap: Map<string, string>): string {
-	for (const [from, to] of prefixMap) {
-		if (value.startsWith(`${from}:`)) return `${to}:${value.slice(from.length + 1)}`;
-		if (value.startsWith("__agg__:")) {
-			const marker = `:${from}:`;
-			const markerIndex = value.indexOf(marker);
-			if (markerIndex >= 0) {
-				return `${value.slice(0, markerIndex)}:${to}:${value.slice(markerIndex + marker.length)}`;
-			}
-		}
-	}
-	return value;
+	const colon = value.indexOf(":");
+	if (colon < 1) return value;
+	const next = prefixMap.get(value.slice(0, colon));
+	return next ? `${next}${value.slice(colon)}` : rewriteLegacyPin(value, prefixMap);
 }
 
 function rewriteModelReferenceArray(values: string[], prefixMap: Map<string, string>): string[] {
@@ -437,8 +433,10 @@ function rewriteModelReferenceArray(values: string[], prefixMap: Map<string, str
 }
 
 /**
- * Atomically migrate every persisted agent-level model reference when a provider's
- * user-facing prefix changes while its stable provider id remains the same.
+ * Migrate every agent-level model reference in this settings document when a provider's
+ * user-facing prefix changes while its stable provider id remains the same. The model library
+ * and per-source overrides live in their own files: they are only checked for collisions here
+ * and move together with the save (`commitProviderPrefixMigration`).
  */
 export function migrateProviderPrefixReferences(
 	settings: NarraForkSettings,
@@ -449,11 +447,10 @@ export function migrateProviderPrefixReferences(
 	);
 	if (prefixMap.size === 0) return false;
 
-	// Provider entries' own model overrides move with the prefix. Checked on a scratch
-	// document first so a collision rejects the migration before anything is rewritten.
 	const renameConnection = (model: string) => rewriteModelReference(model, prefixMap);
+	let connectionsMove: boolean;
 	try {
-		rewriteConnectionOverrides(renameConnection, { dryRun: true });
+		connectionsMove = rewriteConnectionOverrides(renameConnection, { dryRun: true });
 	} catch (error) {
 		throw new ValidationError(
 			`Provider prefix migration would overwrite model overrides: ${
@@ -462,6 +459,29 @@ export function migrateProviderPrefixReferences(
 		);
 	}
 
+	// Both old and new protocol preferences use concrete bindings. Validate across both
+	// maps before moving either, otherwise a renamed source can silently inherit a stale key.
+	const protocolOwners = new Map<string, string>();
+	const migratedProtocols: Pick<
+		NarraForkSettings["agent"],
+		"modelProtocols" | "modelProtocolOverrides"
+	> = {};
+	for (const key of ["modelProtocols", "modelProtocolOverrides"] as const) {
+		const stored = settings.agent[key];
+		if (!stored) continue;
+		migratedProtocols[key] = Object.fromEntries(
+			Object.entries(stored).map(([source, protocol]) => {
+				const target = renameConnection(source);
+				const owner = protocolOwners.get(target);
+				if (owner && owner !== source)
+					throw new ValidationError(
+						`Provider prefix migration would overwrite model protocol for "${target}"`,
+					);
+				protocolOwners.set(target, source);
+				return [target, protocol];
+			}),
+		);
+	}
 	const migratedCustomModels: typeof settings.agent.customModels = [];
 	const customModelSources = new Map<string, { source: string; serialized: string }>();
 	for (const model of settings.agent.customModels ?? []) {
@@ -514,15 +534,40 @@ export function migrateProviderPrefixReferences(
 		}
 	}
 
+	// Migrate ordered bindings and the single undo entry together. Two old bindings must not silently become one.
+	const routing = settings.agent.modelRouting;
+	let migratedRouting = routing;
+	if (routing) {
+		const copy = structuredClone(routing);
+		const rules = [...Object.values(copy.overrides), copy.undo?.rule];
+		let changed = false;
+		for (const rule of rules) {
+			if (rule?.mode !== "ordered") continue;
+			rule.sources = rule.sources.map((value) => {
+				const target = renameConnection(value);
+				if (value !== target) changed = true;
+				return target;
+			});
+		}
+		if (changed) {
+			copy.revision = generateId();
+			if (!modelRoutingSettingsSchema.safeParse(copy).success)
+				throw new ValidationError(
+					"Provider rename conflicts with a saved routing order. Review the model's sources first.",
+				);
+			migratedRouting = copy;
+		}
+	}
 	const before = JSON.stringify({
 		defaultModel: settings.agent.defaultModel,
+		modelProtocols: settings.agent.modelProtocols,
+		modelProtocolOverrides: settings.agent.modelProtocolOverrides,
 		summaryModel: settings.agent.summaryModel,
 		translationModel: settings.agent.translationModel,
 		promptOptimizeModel: settings.agent.promptOptimizeModel,
 		subagentModels: settings.agent.subagentModels,
 		subagentAllowedModels: settings.agent.subagentAllowedModels,
 		subagentModelReasoningEfforts: settings.agent.subagentModelReasoningEfforts,
-		modelAggregations: settings.agent.modelAggregations,
 		hiddenModels: settings.agent.hiddenModels,
 		customModels: settings.agent.customModels,
 		providerOrder: settings.agent.providerOrder,
@@ -531,7 +576,8 @@ export function migrateProviderPrefixReferences(
 		searchChannels: settings.search?.channels,
 	});
 
-	const connectionsMoved = rewriteConnectionOverrides(renameConnection);
+	Object.assign(settings.agent, migratedProtocols);
+	if (migratedRouting !== routing) settings.agent.modelRouting = migratedRouting;
 	settings.agent.defaultModel = rewriteModelReference(settings.agent.defaultModel, prefixMap);
 	settings.agent.summaryModel = rewriteModelReference(settings.agent.summaryModel, prefixMap);
 	settings.agent.translationModel = rewriteModelReference(
@@ -556,10 +602,7 @@ export function migrateProviderPrefixReferences(
 			settings.agent.subagentAllowedModels[key] = rewriteModelReferenceArray(values, prefixMap);
 		}
 	}
-	settings.agent.modelAggregations = settings.agent.modelAggregations?.map((aggregation) => ({
-		...aggregation,
-		models: rewriteModelReferenceArray(aggregation.models, prefixMap),
-	}));
+	const pendingMigrationMoved = rewriteLegacyDefinitions(settings.agent, renameConnection);
 	settings.agent.hiddenModels = rewriteModelReferenceArray(
 		settings.agent.hiddenModels ?? [],
 		prefixMap,
@@ -586,13 +629,14 @@ export function migrateProviderPrefixReferences(
 
 	const after = JSON.stringify({
 		defaultModel: settings.agent.defaultModel,
+		modelProtocols: settings.agent.modelProtocols,
+		modelProtocolOverrides: settings.agent.modelProtocolOverrides,
 		summaryModel: settings.agent.summaryModel,
 		translationModel: settings.agent.translationModel,
 		promptOptimizeModel: settings.agent.promptOptimizeModel,
 		subagentModels: settings.agent.subagentModels,
 		subagentAllowedModels: settings.agent.subagentAllowedModels,
 		subagentModelReasoningEfforts: settings.agent.subagentModelReasoningEfforts,
-		modelAggregations: settings.agent.modelAggregations,
 		hiddenModels: settings.agent.hiddenModels,
 		customModels: settings.agent.customModels,
 		providerOrder: settings.agent.providerOrder,
@@ -600,7 +644,9 @@ export function migrateProviderPrefixReferences(
 		autoExcludedProviders: settings.agent.autoExcludedProviders,
 		searchChannels: settings.search?.channels,
 	});
-	return connectionsMoved || before !== after;
+	return (
+		connectionsMove || pendingMigrationMoved || migratedRouting !== routing || before !== after
+	);
 }
 
 export function normalizeCustomApiProviderSettings(settings: NarraForkSettings): boolean {

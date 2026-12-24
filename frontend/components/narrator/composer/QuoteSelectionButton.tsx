@@ -10,15 +10,15 @@ import {
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import classes from "./QuoteSelectionButton.module.css";
 import {
 	type QuoteButtonBox,
 	type QuoteButtonPlacement,
-	type QuoteButtonSelection,
 	quoteButtonPosition,
+	type QuoteButtonSelection,
 } from "./quote-button-position";
 import { NARRATOR_PANEL_SELECTOR } from "./quote-selection";
 import type { QuoteCandidate } from "./use-quote-candidate";
+import classes from "./QuoteSelectionButton.module.css";
 
 export interface QuoteSelectionButtonProps {
 	candidate: QuoteCandidate | null;

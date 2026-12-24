@@ -16,9 +16,8 @@ afterAll(() => {
 	(globalThis as { document?: unknown }).document = previous;
 });
 
-const { applyTypographyCssVars, ensureTypographyCssVars, TYPE_ROLE_STYLE } = await import(
-	"./typography-css-vars"
-);
+const { applyTypographyCssVars, ensureTypographyCssVars, TYPE_ROLE_STYLE } =
+	await import("./typography-css-vars");
 
 const root = () => document.documentElement as unknown as HTMLElement;
 const read = (name: string) => root().style.getPropertyValue(name);

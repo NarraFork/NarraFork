@@ -85,10 +85,13 @@ export interface SafeSpawnOptions {
 	 * Set to 0 to keep no output, or Infinity to explicitly allow unbounded capture.
 	 */
 	maxOutputBytes?: number;
-	/** Opt-in raw stdout streaming: retain no stdout and stop at the byte budget.
-	 * Return false to finish intentionally (distinct from timeout/cancellation).
+	/** Opt-in raw stdout streaming. Return false to stop, or a promise for backpressure.
+	 * Consumers should honor the caller's signal; a timeout/abort also releases a pending read.
 	 */
-	stdoutStream?: { maxBytes: number; onChunk: (chunk: Uint8Array) => boolean | undefined };
+	stdoutStream?: {
+		maxBytes: number;
+		onChunk: (chunk: Uint8Array) => boolean | void | Promise<boolean | void>;
+	};
 	/** Independent stderr capture budget; defaults to maxOutputBytes. */
 	maxStderrBytes?: number;
 	/**
@@ -168,6 +171,13 @@ export async function killWindowsProcessTree(pid: number): Promise<void> {
 	}
 }
 
+/** Force-kill `pid` and everything it started, on any platform. Best effort, never rejects. */
+export function killProcessTree(pid: number): Promise<void> {
+	return process.platform === "win32"
+		? killWindowsProcessTree(pid)
+		: killUnixProcessTree(pid, "SIGKILL");
+}
+
 /**
  * Spawn a process and safely drain both stdout and stderr before awaiting exit.
  *
@@ -203,6 +213,7 @@ export async function safeSpawn(opts: SafeSpawnOptions): Promise<SafeSpawnResult
 	}
 
 	let killed = false;
+	const streamStop = opts.stdoutStream ? new AbortController() : undefined;
 	let terminationReason: SafeSpawnResult["terminationReason"];
 	let hardTimer: ReturnType<typeof setTimeout> | undefined;
 	let watchdogTimer: ReturnType<typeof setInterval> | undefined;
@@ -220,6 +231,7 @@ export async function safeSpawn(opts: SafeSpawnOptions): Promise<SafeSpawnResult
 		if (killed) return;
 		killed = true;
 		terminationReason = reason;
+		streamStop?.abort();
 		if (opts.killProcessTree && process.platform !== "win32" && proc.pid) {
 			treeKill = killUnixProcessTree(proc.pid).then(killRoot);
 			return;
@@ -310,6 +322,7 @@ export async function safeSpawn(opts: SafeSpawnOptions): Promise<SafeSpawnResult
 						proc.stdout as ReadableStream<Uint8Array>,
 						opts.stdoutStream,
 						kill,
+						streamStop?.signal,
 						(bytes) => {
 							currentOutputLength += bytes;
 						},
@@ -345,11 +358,27 @@ export async function safeSpawn(opts: SafeSpawnOptions): Promise<SafeSpawnResult
 	}
 }
 
+/** Only one chunk is in flight. Detach the abort handler after each chunk instead of
+ * accumulating one Promise.race handler per read on a process-wide cancellation promise. */
+async function waitForConsumer(result: Promise<boolean | void>, stopped?: AbortSignal) {
+	if (!stopped) return result;
+	const wait = Promise.withResolvers<boolean | void>();
+	const interrupt = () => wait.resolve(false);
+	stopped.addEventListener("abort", interrupt, { once: true });
+	if (stopped.aborted) interrupt();
+	result.then(wait.resolve, wait.reject);
+	try {
+		return await wait.promise;
+	} finally {
+		stopped.removeEventListener("abort", interrupt);
+	}
+}
 /** Consume raw stdout without retaining it; intentional stops kill and close the pipe. */
 async function consumeStdout(
 	stream: ReadableStream<Uint8Array>,
 	options: NonNullable<SafeSpawnOptions["stdoutStream"]>,
 	stop: (reason: SafeSpawnResult["terminationReason"]) => void,
+	stopped: AbortSignal | undefined,
 	track: (bytes: number) => void,
 ): Promise<{ text: string; truncated: boolean }> {
 	const reader = stream.getReader();
@@ -362,7 +391,17 @@ async function consumeStdout(
 			track(value.byteLength);
 			const chunk = value.subarray(0, Math.max(0, options.maxBytes - bytes));
 			bytes += chunk.byteLength;
-			if (chunk.byteLength && options.onChunk(chunk) === false) {
+			if (stopped?.aborted) {
+				truncated = true;
+				break;
+			}
+			const consumed = chunk.byteLength ? options.onChunk(chunk) : undefined;
+			if (
+				consumed === false ||
+				(consumed &&
+					typeof consumed !== "boolean" &&
+					(await waitForConsumer(consumed, stopped)) === false)
+			) {
 				stop("consumer");
 				truncated = true;
 				break;

@@ -22,26 +22,26 @@ import { authorizedFetch, clearTokenOnSessionFailure, getUploadedImageUrl } from
 import { useFullscreenEscape } from "../../../lib/fullscreen-escape";
 import { Z } from "../../../lib/z-index";
 import { useImageViewer } from "../../common/image-viewer-context";
-import { ComposerTextAttachmentPreview } from "../composer/ComposerTextAttachmentPreview";
 import { withImagePasteText } from "../composer/composer-image-paste";
 import { composerOptimizeTarget } from "../composer/composer-optimize-target";
 import type { ComposerQuote } from "../composer/composer-quotes";
+import { ComposerTextAttachmentPreview } from "../composer/ComposerTextAttachmentPreview";
 import { useFileReferenceScope } from "../composer/FileReferenceScope";
+import { MAX_IMAGE_CLIPBOARD_BLOB_BYTES } from "../composer/image-clipboard";
 import {
 	InlineComposerEditor,
 	type InlineComposerEditorHandle,
 } from "../composer/InlineComposerEditor";
-import { MAX_IMAGE_CLIPBOARD_BLOB_BYTES } from "../composer/image-clipboard";
-import { QuoteDetailModal } from "../composer/QuoteDetailModal";
 import { revealComposerQuote, revealQuotedFile } from "../composer/quote-jump";
+import { QuoteDetailModal } from "../composer/QuoteDetailModal";
 import { TextareaOptimizeControls } from "../composer/TextareaOptimizeControls";
 import { useNarratorDockContext } from "../dock/NarratorDockContext";
 import {
 	bindComposerEditFiles,
 	type ComposerEditDetail,
+	composerEditDetailAttachments,
 	type ComposerEditSession,
 	type ComposerEditSnapshot,
-	composerEditDetailAttachments,
 	type ExistingComposerAttachment,
 	MAX_QUEUED_IMAGES,
 	MAX_QUEUED_TEXT_FILES,
@@ -149,7 +149,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 		},
 	});
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Only an explicit retry may reseed an editor; broadcasts must not overwrite its draft.
+	// Only an explicit retry may reseed an editor; broadcasts must not overwrite its draft.
 	useEffect(() => {
 		mounted.current = true;
 		const controller = new AbortController();
@@ -346,7 +346,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 								!isTextFile(file.name)
 									? "unsupportedFileType"
 									: file.size >
-											(REMOTE_BUILD
+										  (REMOTE_BUILD
 												? Math.min(MAX_TEXT_FILE_SIZE, 7 * 1024 * 1024)
 												: MAX_TEXT_FILE_SIZE)
 										? "textFileTooLarge"

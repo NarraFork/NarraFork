@@ -1,167 +1,77 @@
-import { Alert, Box, Button, Checkbox, Group, Loader, Stack, Text } from "@mantine/core";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Alert, Anchor, Button, Paper, Stack, Text } from "@mantine/core";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../../lib/api";
-import type { HistoryRecoveryCandidate } from "../../lib/api/types";
 
-function formatBytes(bytes: number): string {
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-	return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+// Let the first two automatic retries (250 ms, 500 ms) finish without flashing a notice.
+const SYNC_NOTICE_DELAY_MS = 1_500;
+
+/** Mounted once per ongoing retry, beside the scrollport rather than inside its content. */
+export function HistorySyncNotice({ onRetry }: { onRetry: () => void }) {
+	const { t } = useTranslation("narrator");
+	const [visible, setVisible] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setVisible(true), SYNC_NOTICE_DELAY_MS);
+		return () => clearTimeout(timer);
+	}, []);
+	if (!visible) return null;
+	return (
+		<Paper
+			role="status"
+			withBorder
+			radius="xl"
+			shadow="xs"
+			px="xs"
+			style={{
+				position: "absolute",
+				top: 6,
+				right: 24,
+				zIndex: 2,
+				display: "flex",
+				alignItems: "center",
+				gap: 8,
+				maxWidth: "calc(100% - 32px)",
+				pointerEvents: "none",
+			}}
+		>
+			<Text size="xs" truncate>
+				{t("historyRecoveryRetrying")}
+			</Text>
+			<Anchor
+				component="button"
+				type="button"
+				size="xs"
+				py={4}
+				style={{ pointerEvents: "auto", flexShrink: 0 }}
+				onClick={onRetry}
+			>
+				{t("common:retry")}
+			</Anchor>
+		</Paper>
+	);
 }
 
-function isAggregateUnavailable(error: unknown): boolean {
-	if (!error || typeof error !== "object") return false;
-	const data = (error as { data?: { code?: unknown } }).data;
-	return data?.code === "HISTORY_AGGREGATE_UNAVAILABLE";
-}
-
-/**
- * Recovery card shown when the timeline cannot paginate because one message
- * exceeded the history-aggregation budget. Lists oversized messages and offers
- * "delete this message and after" via the ordinary message-delete API — never
- * through the aggregate path that is already failing.
- */
+/** A failed read is not evidence that any individual message should be deleted. */
 export function HistoryRecoveryPanel({
-	narratorId,
 	loadError,
 	onRecovered,
 }: {
-	narratorId: string;
 	loadError: unknown;
 	onRecovered: () => void;
 }) {
 	const { t } = useTranslation("narrator");
-	const [selectedId, setSelectedId] = useState<string | null>(null);
-	const showRecovery = isAggregateUnavailable(loadError);
-
-	const recovery = useQuery({
-		queryKey: ["narrators", narratorId, "history-recovery"],
-		queryFn: ({ signal }) => api.getHistoryRecovery(narratorId, signal),
-		// Only when the timeline is actually blocked by the aggregate budget.
-		enabled: showRecovery,
-		retry: false,
-	});
-
-	const remove = useMutation({
-		mutationFn: (messageId: string) => api.deleteMessage(narratorId, messageId),
-		onSuccess: () => {
-			setSelectedId(null);
-			void recovery.refetch();
-			onRecovered();
-		},
-	});
-
-	const candidates = recovery.data?.candidates ?? [];
-	if (!showRecovery) return null;
-
+	if (
+		(loadError as { data?: { code?: string } } | null)?.data?.code !==
+		"HISTORY_AGGREGATE_UNAVAILABLE"
+	)
+		return null;
 	return (
 		<Alert color="yellow" title={t("historyRecovery.title")}>
-			<Stack gap="sm">
+			<Stack gap="sm" align="start">
 				<Text size="sm">{t("historyRecovery.description")}</Text>
-				{recovery.isPending ? (
-					<Loader size="sm" />
-				) : recovery.isError ? (
-					<Text size="sm" c="red">
-						{t("historyRecovery.scanFailed")}
-					</Text>
-				) : candidates.length === 0 ? (
-					<Text size="sm" c="dimmed">
-						{t("historyRecovery.noCandidates")}
-					</Text>
-				) : (
-					<Stack gap="xs">
-						{candidates.map((candidate) => (
-							<CandidateRow
-								key={candidate.messageId}
-								candidate={candidate}
-								selected={selectedId === candidate.messageId}
-								onSelect={() =>
-									setSelectedId(selectedId === candidate.messageId ? null : candidate.messageId)
-								}
-								t={t}
-							/>
-						))}
-					</Stack>
-				)}
-				<Text size="xs" c="dimmed">
-					{t("historyRecovery.historyOnly")}
-				</Text>
-				<Group>
-					<Button
-						color="red"
-						size="xs"
-						disabled={!selectedId || remove.isPending}
-						loading={remove.isPending}
-						onClick={() => {
-							if (selectedId) remove.mutate(selectedId);
-						}}
-					>
-						{t("historyRecovery.delete")}
-					</Button>
-					<Button
-						variant="default"
-						size="xs"
-						onClick={() => {
-							void recovery.refetch();
-							onRecovered();
-						}}
-					>
-						{t("historyRecovery.retryLoad")}
-					</Button>
-				</Group>
-				{remove.isError ? (
-					<Text size="sm" c="red">
-						{t("historyRecovery.deleteFailed")}
-					</Text>
-				) : null}
+				<Button variant="default" size="xs" onClick={onRecovered}>
+					{t("historyRecovery.retryLoad")}
+				</Button>
 			</Stack>
 		</Alert>
-	);
-}
-
-function CandidateRow({
-	candidate,
-	selected,
-	onSelect,
-	t,
-}: {
-	candidate: HistoryRecoveryCandidate;
-	selected: boolean;
-	onSelect: () => void;
-	t: (key: string, params?: Record<string, unknown>) => string;
-}) {
-	return (
-		<Box
-			p="xs"
-			style={{
-				border: `1px solid ${selected ? "var(--mantine-primary-color-filled)" : "var(--mantine-color-default-border)"}`,
-				borderRadius: 6,
-			}}
-		>
-			<Checkbox
-				checked={selected}
-				onChange={onSelect}
-				label={
-					<Stack gap={2}>
-						<Text size="sm" fw={500}>
-							{t("historyRecovery.candidateTitle", {
-								seq: candidate.seq,
-								role: candidate.role,
-								toolCount: candidate.toolCount,
-								size: formatBytes(candidate.byteSize),
-							})}
-							{candidate.latest ? ` · ${t("historyRecovery.latest")}` : ""}
-						</Text>
-						{candidate.preview ? (
-							<Text size="xs" c="dimmed" lineClamp={2}>
-								{candidate.preview}
-							</Text>
-						) : null}
-					</Stack>
-				}
-			/>
-		</Box>
 	);
 }

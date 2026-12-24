@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { FileChangeExecutionBinding, FileChangeIdentity } from "@shared/file-change-protocol";
 import {
 	createFileChangeIdentity,
-	type FileChangeScopeIdentity,
 	fileChangeExecutionBindingMatches,
 	fileChangeIdentityKey,
 	fileChangePhysicalIdentityKey,
+	type FileChangeScopeIdentity,
 	isOutsideFileChangeWorkspace,
 } from "./file-change-identity";
 

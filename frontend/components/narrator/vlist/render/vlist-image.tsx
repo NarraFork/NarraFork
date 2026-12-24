@@ -32,10 +32,10 @@ import { isRemoteInlineImage } from "@frontend/lib/remote-resource-policy";
 import { resolveRemoteRequestRule } from "@shared/remote-access/request-policy";
 import { useCallback, useEffect, useState } from "react";
 import { useImageViewer } from "../../../common/image-viewer-context";
-import composerStyles from "../../composer/InlineComposerEditor.module.css";
 import { imageCaption } from "../../composer/image-caption";
 import { MAX_INLINE_IMAGE_SOURCE_CHARS } from "../../composer/image-clipboard";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
+import composerStyles from "../../composer/InlineComposerEditor.module.css";
 
 /** Cap a preview blob so a runaway file never balloons memory (25 MB). */
 const MAX_PREVIEW_BLOB_BYTES = 25 * 1024 * 1024;
@@ -440,7 +440,7 @@ export function VListImage({
 			}
 		>
 			{usable ? (
-				// biome-ignore lint/a11y/useKeyWithClickEvents: opens the shared fullscreen viewer (keys handled there)
+				// opens the shared fullscreen viewer (keys handled there)
 				<img
 					src={src}
 					alt={filename}

@@ -12,10 +12,10 @@ import { z } from "zod";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import { integrationAuthorities, integrationCapabilityGrants } from "../db/schema";
 import {
-	type ReadQueryOptions,
 	readDomainTask,
 	readQuery,
 	readQueryFirst,
+	type ReadQueryOptions,
 } from "../db/worker-read";
 import { WorkersUnavailableError } from "../lib/db-worker/pool";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
@@ -621,21 +621,17 @@ export class IntegrationAuthorityService {
 				stored.state === "active" && stored.expiresAt !== null && stored.expiresAt <= now
 					? { ...stored, state: "expired" as const }
 					: stored;
-			const grants = snapshot.grants.map(
-				(row): IntegrationCapabilityGrant => ({
-					...row,
-					constraintsJson:
-						row.constraintsJson === null
-							? null
-							: inspectBoundedJson(
-									integrationCapabilityGrants.constraintsJson.mapFromDriverValue(
-										row.constraintsJson,
-									),
-									MAX_CONSTRAINTS_BYTES,
-									"grant constraints",
-								),
-				}),
-			);
+			const grants = snapshot.grants.map((row): IntegrationCapabilityGrant => ({
+				...row,
+				constraintsJson:
+					row.constraintsJson === null
+						? null
+						: inspectBoundedJson(
+								integrationCapabilityGrants.constraintsJson.mapFromDriverValue(row.constraintsJson),
+								MAX_CONSTRAINTS_BYTES,
+								"grant constraints",
+							),
+			}));
 			return { authority, grants: grants.filter(isDescribableGrant) };
 		}
 		const storedAuthority = await readQueryFirst(

@@ -4,6 +4,12 @@ import { DEFAULT_COMPACT_RETRY_LIMIT, normalizeCompactRetryLimit } from "@shared
 import { cloneDefaultContextThresholds } from "@shared/context-thresholds";
 import { type CustomDangerRule, normalizeCustomDangerRule } from "@shared/custom-danger-rules";
 import {
+	FOLLOW_SUMMARY_MODEL,
+	formatModelSelection,
+	parseModelSelection,
+	UNAVAILABLE_MODEL_PREFIX,
+} from "@shared/model-selection";
+import {
 	DEFAULT_RECORDING_REQUEST_BYTES,
 	DEFAULT_RECORDING_RESPONSE_BYTES,
 	type RecordingSettings,
@@ -25,7 +31,6 @@ import type {
 	DirectoryWhitelistRuleInput,
 } from "../lib/api/types";
 import { normalizeRuleTargetSelector } from "../lib/api/types";
-import { FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL } from "../lib/constants";
 import { DEFAULT_GITHUB_REPOSITORY, type UpdateSource } from "../lib/update-source";
 import { normalizeUrlProtocol } from "../lib/url";
 import { PROJECT_DIR_STATUS_QUERY_KEY } from "./useProjectDirStatus";
@@ -61,6 +66,7 @@ export interface InstanceSettingsState {
 	brandIconColor: string;
 	// Agent / Models
 	defaultModel: string;
+	hiddenModels: string[];
 	permissionMode: string;
 	summaryModel: string;
 	translationModel: string;
@@ -86,6 +92,8 @@ export interface InstanceSettingsState {
 	defaultRelaxedPlan: boolean;
 	planModeAllowInlinePlan: boolean;
 	permissionRuleAutoApprove: boolean;
+	computerUseEnabled: boolean;
+	computerUseBinaryPath: string;
 	planReflectionAutoApprove: boolean;
 	planReflectionAllowAutoCompact: boolean;
 	questionReflectionEnabled: boolean;
@@ -145,6 +153,7 @@ export interface UseInstanceSettingsReturn extends InstanceSettingsState, Setter
 	initialized: boolean;
 	settings: ReturnType<typeof api.getSettings> extends Promise<infer T> ? T : unknown;
 	save: () => void;
+	discard: () => void;
 	highlight: boolean;
 }
 
@@ -169,29 +178,71 @@ export function readRequestRecordingSettings(
 	};
 }
 
-/** Meta references a model field may hold instead of a model ID. */
-const META_MODEL_REFERENCES = new Set([FOLLOW_DEFAULT_MODEL, FOLLOW_SUMMARY_MODEL]);
-
-/**
- * Normalize one stored model reference into settings-form state.
- *
- * `fallback` follows `??` semantics: only an absent value uses it, an explicit
- * empty string stays empty (the server reads both differently).
- *
- * The legacy prefix strip heals settings written by builds that pushed every
- * stored value through `ensurePrefix`, turning a `__default__` summary model
- * into `openai:__default__`. The Select only offers the bare sentinel, so a
- * prefixed one renders the role as empty — and the next save would persist the
- * broken value all over again.
- */
+/** Keep empty and unavailable selections distinct from an absent field. Only bare legacy
+ * model names need a provider prefix; the shared decoder also heals prefixed sentinels. */
 export function normalizeSettingsModelRef(value: string | null | undefined, fallback = ""): string {
 	const stored = (value ?? fallback).trim();
-	const separator = stored.indexOf(":");
-	// "provider:__default__" is the same instruction as "__default__"; the model
-	// list has no such entry, only the sentinel.
-	const model = separator > 0 ? stored.slice(separator + 1) : "";
-	if (META_MODEL_REFERENCES.has(model)) return model;
-	return ensurePrefix(stored);
+	const selection = parseModelSelection(stored);
+	if (!selection) return stored;
+	return selection.kind === "legacy" ? ensurePrefix(stored) : formatModelSelection(selection);
+}
+
+/** Only submit edits. Nested fields replace the whole map, so preserve a migrated
+ * restriction in its original slot, never drop it or accept it as a new selection. */
+function modelSettingsPatch(state: InstanceSettingsState, saved: InstanceSettingsState) {
+	const patch: Record<string, unknown> = {};
+	for (const key of [
+		"defaultModel",
+		"summaryModel",
+		"translationModel",
+		"promptOptimizeModel",
+	] as const) {
+		if (state[key] === saved[key]) continue;
+		if (state[key] && !parseModelSelection(state[key])) return null;
+		patch[key] = state[key];
+	}
+	const subagentModels = (s: InstanceSettingsState) => ({
+		explore: s.subagentExploreModel,
+		plan: s.subagentPlanModel,
+		search: s.subagentSearchModel,
+		review: s.subagentReviewModel,
+	});
+	const roles = subagentModels(state);
+	const previous = subagentModels(saved);
+	if (JSON.stringify(roles) !== JSON.stringify(previous)) {
+		for (const key of Object.keys(roles) as (keyof typeof roles)[]) {
+			const value = roles[key];
+			if (!value || parseModelSelection(value)) continue;
+			if (!value.startsWith(UNAVAILABLE_MODEL_PREFIX) || value !== previous[key]) return null;
+		}
+		patch.subagentModels = roles;
+	}
+	const pools = state.subagentAllowedModels;
+	if (JSON.stringify(pools) !== JSON.stringify(saved.subagentAllowedModels)) {
+		for (const key of Object.keys(pools) as (keyof typeof pools)[]) {
+			for (const value of pools[key] ?? []) {
+				if (parseModelSelection(value)) continue;
+				if (
+					!value.startsWith(UNAVAILABLE_MODEL_PREFIX) ||
+					!saved.subagentAllowedModels[key]?.includes(value)
+				)
+					return null;
+			}
+		}
+		patch.subagentAllowedModels = pools;
+	}
+	const efforts = state.subagentModelReasoningEfforts;
+	if (JSON.stringify(efforts) !== JSON.stringify(saved.subagentModelReasoningEfforts)) {
+		for (const levels of Object.values(efforts)) {
+			if (Object.keys(levels).some((value) => !parseModelSelection(value))) return null;
+		}
+		patch.subagentModelReasoningEfforts = efforts;
+	}
+	if (JSON.stringify(state.hiddenModels) !== JSON.stringify(saved.hiddenModels)) {
+		if (state.hiddenModels.some((value) => !parseModelSelection(value))) return null;
+		patch.hiddenModels = state.hiddenModels;
+	}
+	return patch;
 }
 
 /** The subset of `agent` settings the form holds as model references. */
@@ -292,6 +343,7 @@ function makeDefaults(): InstanceSettingsState {
 		// fallback, so an unconfigured instance never displays a model the user
 		// never selected as if it were active.
 		defaultModel: "",
+		hiddenModels: [],
 		permissionMode: "bypassPermissions",
 		summaryModel: "",
 		translationModel: "__summary__",
@@ -314,6 +366,8 @@ function makeDefaults(): InstanceSettingsState {
 		defaultRelaxedPlan: false,
 		planModeAllowInlinePlan: true,
 		permissionRuleAutoApprove: false,
+		computerUseEnabled: false,
+		computerUseBinaryPath: "",
 		planReflectionAutoApprove: false,
 		planReflectionAllowAutoCompact: false,
 		questionReflectionEnabled: false,
@@ -361,6 +415,8 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 			// Use setQueryData to synchronously update the cache instead of
 			// invalidateQueries which triggers cascading refetches.
 			qc.setQueryData(["settings"], data);
+			void qc.invalidateQueries({ queryKey: ["admin", "settings"] });
+			void qc.invalidateQueries({ queryKey: ["settings-runtime"] });
 			void qc.invalidateQueries({ queryKey: PROJECT_DIR_STATUS_QUERY_KEY });
 			// Drop stale recommendations and cancel in-flight checks, not prepared binaries/status.
 			void qc.resetQueries({ queryKey: ["update-check"] });
@@ -396,6 +452,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				brandName: settings.branding?.name ?? "",
 				brandIconColor: settings.branding?.iconColor ?? DEFAULT_BRAND_ICON_COLOR,
 				...readInstanceModelRefs(settings.agent),
+				hiddenModels: settings.agent?.hiddenModels ?? [],
 				permissionMode: settings.agent?.defaultPermissionMode ?? "default",
 				defaultNarratorVisibility: settings.agent?.defaultNarratorVisibility ?? "auto",
 				defaultNarratorWriteAudience: settings.agent?.defaultNarratorWriteAudience ?? "auto",
@@ -417,6 +474,8 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				defaultRelaxedPlan: settings.agent?.defaultRelaxedPlan ?? false,
 				planModeAllowInlinePlan: settings.agent?.planModeAllowInlinePlan ?? true,
 				permissionRuleAutoApprove: settings.agent?.permissionRuleAutoApprove ?? false,
+				computerUseEnabled: settings.agent?.computerUse?.enabled ?? false,
+				computerUseBinaryPath: settings.agent?.computerUse?.binaryPath ?? "",
 				planReflectionAutoApprove: settings.agent?.planReflectionAutoApprove ?? false,
 				planReflectionAllowAutoCompact: settings.agent?.planReflectionAllowAutoCompact ?? false,
 				questionReflectionEnabled: settings.agent?.questionReflectionEnabled ?? false,
@@ -469,6 +528,30 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 		}
 	}, [settings, initialized]);
 
+	// The provider page shares this layout, but has its own save operation. Refresh model
+	// references it may have migrated and visibility it may have edited, never a pending draft.
+	useEffect(() => {
+		if (!initialized || !settings?.agent) return;
+		const fromServer = {
+			...readInstanceModelRefs(settings.agent),
+			hiddenModels: settings.agent.hiddenModels ?? [],
+		};
+		const base = serverSnapshot.current;
+		const changed = (Object.keys(fromServer) as Array<keyof typeof fromServer>).filter(
+			(key) => JSON.stringify(fromServer[key]) !== JSON.stringify(base[key]),
+		);
+		if (!changed.length) return;
+		serverSnapshot.current = { ...base, ...fromServer };
+		setState((previous) => {
+			const next = { ...previous };
+			for (const key of changed) {
+				if (JSON.stringify(previous[key]) === JSON.stringify(base[key]))
+					Object.assign(next, { [key]: fromServer[key] });
+			}
+			return next;
+		});
+	}, [initialized, settings]);
+
 	const isDirty = useMemo(() => {
 		if (!initialized) return false;
 		const s = serverSnapshot.current;
@@ -511,6 +594,11 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 	};
 
 	const submit = (dangerReflectionRules?: CustomDangerRule[]) => {
+		const changedModelFields = modelSettingsPatch(state, serverSnapshot.current);
+		if (!changedModelFields) {
+			notifications.show({ message: t("modelSettingsUnavailable"), color: "red" });
+			return;
+		}
 		const normalizedUpdateServerUrl = normalizeUrlProtocol(state.updateServerUrl) ?? "";
 		const normalizedState = {
 			...state,
@@ -543,24 +631,10 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					iconColor: state.brandIconColor === DEFAULT_BRAND_ICON_COLOR ? "" : state.brandIconColor,
 				},
 				agent: {
-					defaultModel: state.defaultModel,
+					...changedModelFields,
 					defaultPermissionMode: state.permissionMode,
-					summaryModel: state.summaryModel,
-					translationModel: state.translationModel,
-					promptOptimizeModel: state.promptOptimizeModel,
 					promptOptimizeContextMaxMessages: state.promptOptimizeContextMaxMessages,
 					maxTurns: state.maxTurns,
-					subagentModels: {
-						explore: state.subagentExploreModel,
-						plan: state.subagentPlanModel,
-						search: state.subagentSearchModel,
-						review: state.subagentReviewModel,
-					},
-					subagentAllowedModels: state.subagentAllowedModels,
-					...(JSON.stringify(state.subagentModelReasoningEfforts) !==
-					JSON.stringify(serverSnapshot.current.subagentModelReasoningEfforts)
-						? { subagentModelReasoningEfforts: state.subagentModelReasoningEfforts }
-						: {}),
 					legacyEncoding: state.legacyEncoding,
 					freshShellEnv: state.freshShellEnv,
 					translateReasoning: state.translateReasoning,
@@ -570,6 +644,14 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					defaultRelaxedPlan: state.defaultRelaxedPlan,
 					planModeAllowInlinePlan: state.planModeAllowInlinePlan,
 					permissionRuleAutoApprove: state.permissionRuleAutoApprove,
+					// The switch can also be turned on from a conversation while this page is open:
+					// send only what was changed here.
+					computerUse: {
+						...(state.computerUseEnabled !== serverSnapshot.current.computerUseEnabled && {
+							enabled: state.computerUseEnabled,
+						}),
+						binaryPath: state.computerUseBinaryPath.trim(),
+					},
 					planReflectionAutoApprove: state.planReflectionAutoApprove,
 					planReflectionAllowAutoCompact: state.planReflectionAllowAutoCompact,
 					questionReflectionEnabled: state.questionReflectionEnabled,
@@ -586,13 +668,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					// Sending undefined instead would be omitted by JSON.stringify and
 					// the previous value would survive the patch merge.
 					defaultReasoningEffort: state.agentDefaultReasoningEffort as
-						| "none"
-						| "low"
-						| "medium"
-						| "high"
-						| "xhigh"
-						| "max"
-						| "",
+						"none" | "low" | "medium" | "high" | "xhigh" | "max" | "",
 					// Blank patterns are dropped so an empty row left in the editor
 					// cannot become a rule that matches every model.
 					reasoningEffortBlocklist: state.reasoningEffortBlocklist.filter((r) => r.pattern.trim()),
@@ -686,6 +762,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 		initialized,
 		settings,
 		save,
+		discard: () => setState(serverSnapshot.current),
 		highlight,
 	} as unknown as UseInstanceSettingsReturn;
 }
@@ -695,6 +772,11 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 const InstanceSettingsContext = createContext<UseInstanceSettingsReturn | null>(null);
 
 export const InstanceSettingsProvider = InstanceSettingsContext.Provider;
+
+/** The standalone provider manager may not be inside the settings layout. */
+export function useOptionalInstanceSettings() {
+	return useContext(InstanceSettingsContext);
+}
 
 /**
  * Consume the shared instance settings from the nearest Provider.

@@ -1,17 +1,18 @@
 /**
  * Grammar store tests.
  *
- * Every download goes through an injected `fetch`, so the suite never touches the
- * network. The digest checks are the point of the file: we are fetching executable
- * WebAssembly from a third-party CDN, and "install whatever arrived" is the failure
- * mode these tests exist to prevent.
+ * Offline by default. Opt in to an end-to-end check against both the pinned
+ * manifest and the real engine with NARRAFORK_TEST_GRAMMAR_DOWNLOADS=1.
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { dependencies } from "../../../../../package.json";
 import {
-	GRAMMAR_MANIFEST,
 	getGrammarEntry,
+	GRAMMAR_MANIFEST,
+	GRAMMAR_PACKAGE_VERSION,
 	isKnownGrammarLanguage,
 	languageIdForExtension,
 } from "../grammar-manifest";
@@ -24,6 +25,7 @@ import {
 	readInstalledGrammar,
 	removeGrammar,
 } from "../grammar-store";
+import { STRUCTURAL_GRAMMAR_LIMIT } from "../worker-protocol";
 import { ensureGrammarFixture } from "./grammar-fixture";
 
 /** A language whose real bytes we never need, used purely for digest assertions. */
@@ -53,7 +55,7 @@ function stubFetch(bytes: Uint8Array, status = 200): typeof fetch {
 
 function restoreCache(): void {
 	if (realBytes) {
-		mkdirSync(cachePath.replace(/[/\\][^/\\]+$/, ""), { recursive: true });
+		mkdirSync(dirname(cachePath), { recursive: true });
 		writeFileSync(cachePath, realBytes);
 	} else if (existsSync(cachePath)) {
 		rmSync(cachePath, { force: true });
@@ -66,10 +68,20 @@ beforeEach(() => {
 });
 
 describe("manifest", () => {
+	// ABI alone does not cover the Emscripten linking format. CI has no downloaded
+	// grammars, and the embedded Bash parser can work while every download fails.
+	test("engine and grammar package are a parse-tested pair", () => {
+		expect(
+			[dependencies["web-tree-sitter"], GRAMMAR_PACKAGE_VERSION],
+			"Run grammar-store.test.ts with NARRAFORK_TEST_GRAMMAR_DOWNLOADS=1 before updating this pair",
+		).toEqual(["0.27.2", "2.0.5"]);
+	});
+
 	test("every entry has a full sha256 and a positive size", () => {
 		for (const item of GRAMMAR_MANIFEST) {
 			expect(item.sha256).toMatch(/^[0-9a-f]{64}$/);
 			expect(item.bytes).toBeGreaterThan(0);
+			expect(item.bytes).toBeLessThanOrEqual(STRUCTURAL_GRAMMAR_LIMIT);
 			expect(item.extensions.length).toBeGreaterThan(0);
 			for (const ext of item.extensions) expect(ext.startsWith(".")).toBe(true);
 		}
@@ -97,7 +109,37 @@ describe("manifest", () => {
 	});
 });
 
+if (process.env.NARRAFORK_TEST_GRAMMAR_DOWNLOADS === "1") {
+	for (const grammar of GRAMMAR_MANIFEST) {
+		if (grammar.builtin) continue;
+		test(`download, verify and parse ${grammar.id} in the worker`, async () => {
+			const result = await downloadGrammar(grammar.id, { useCache: false });
+			expect(result.ok, result.error).toBe(true);
+			expect((await readInstalledGrammar(grammar.id))?.byteLength).toBe(grammar.bytes);
+		}, 150_000);
+	}
+}
+
 describe("download verification", () => {
+	test("an outdated installation is flagged and survives failure of both current mirrors", async () => {
+		const previous = new Uint8Array(235_957); // Go in tree-sitter-wasms@0.1.13
+		mkdirSync(dirname(cachePath), { recursive: true });
+		writeFileSync(cachePath, previous);
+		const status = (await listGrammarStatus()).find((item) => item.id === LANG);
+		expect(status).toMatchObject({ installed: true, digestMismatch: true });
+		const urls: string[] = [];
+		const result = await downloadGrammar(LANG, {
+			fetchImpl: (async (url: string) => {
+				urls.push(url);
+				return new Response(null, { status: 404 });
+			}) as unknown as typeof fetch,
+		});
+		const path = `tree-sitter-wasm@${GRAMMAR_PACKAGE_VERSION}/out/go/tree-sitter-go.wasm`;
+		expect(urls).toEqual([`https://unpkg.com/${path}`, `https://cdn.jsdelivr.net/npm/${path}`]);
+		expect(result.ok).toBe(false);
+		expect(await Bun.file(cachePath).bytes()).toEqual(previous);
+	});
+
 	test("rejects bytes whose digest does not match the manifest", async () => {
 		const wrong = new Uint8Array(entry.bytes).fill(7);
 		rmSync(cachePath, { force: true });

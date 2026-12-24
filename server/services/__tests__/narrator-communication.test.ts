@@ -308,35 +308,38 @@ describe("communication forest and admission", () => {
 });
 
 describe("authorized real-schema topology projection", () => {
-	test.each([
-		"a",
-		"b",
-	])("archived endpoint %s stays manageable but cannot reconnect", async (archived) => {
-		seed("a");
-		seed("b");
-		await core.mutateCommunication("a", actor, { kind: "connect", targetNarratorId: "b" });
-		db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, archived)).run();
-		const graph = await core.getCommunicationTopology({ kind: "narrator", narratorId: "a" }, actor);
-		for (const id of ["a", "b"]) {
-			expect(graph.nodes.find((entry) => entry.id === id)).toMatchObject({
-				canManage: true,
-				canConnect: id !== archived,
+	test.each(["a", "b"])(
+		"archived endpoint %s stays manageable but cannot reconnect",
+		async (archived) => {
+			seed("a");
+			seed("b");
+			await core.mutateCommunication("a", actor, { kind: "connect", targetNarratorId: "b" });
+			db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, archived)).run();
+			const graph = await core.getCommunicationTopology(
+				{ kind: "narrator", narratorId: "a" },
+				actor,
+			);
+			for (const id of ["a", "b"]) {
+				expect(graph.nodes.find((entry) => entry.id === id)).toMatchObject({
+					canManage: true,
+					canConnect: id !== archived,
+				});
+			}
+			expect(graph.peers).toHaveLength(1);
+			expect(
+				await core.mutateCommunication("a", actor, {
+					kind: "disconnect",
+					peerId: graph.peers[0].id,
+				}),
+			).toEqual({ changed: true });
+			await expect(
+				core.mutateCommunication("a", actor, { kind: "connect", targetNarratorId: "b" }),
+			).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+			expect(sqlite.query("SELECT count(*) AS n FROM narrator_communication_peers").get()).toEqual({
+				n: 0,
 			});
-		}
-		expect(graph.peers).toHaveLength(1);
-		expect(
-			await core.mutateCommunication("a", actor, {
-				kind: "disconnect",
-				peerId: graph.peers[0].id,
-			}),
-		).toEqual({ changed: true });
-		await expect(
-			core.mutateCommunication("a", actor, { kind: "connect", targetNarratorId: "b" }),
-		).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-		expect(sqlite.query("SELECT count(*) AS n FROM narrator_communication_peers").get()).toEqual({
-			n: 0,
-		});
-	});
+		},
+	);
 	test("hidden root and parent identities are replaced by a visible representative", async () => {
 		seed("secret", null, { ownerUserId: "other", visibility: "private" });
 		seed("visible", "secret", { type: "primary", ownerUserId: "writer", aclRootNarratorId: null });
@@ -437,5 +440,26 @@ describe("authorized real-schema topology projection", () => {
 		const targets = await core.listCommunicationTargets("root");
 		expect(targets.find((n) => n.id === "grand")?.aliases).toEqual(["grand-helper"]);
 		expect(JSON.stringify(targets)).not.toContain("private-extra");
+	});
+	test("target reads look narrators up by id instead of scanning them", async () => {
+		tree();
+		for (let i = 0; i < 40; i++) seed(`unrelated-${i}`);
+		const plans: string[] = [];
+		const { createCommunicationTargetReader } = await import("../narrator-communication/reader");
+		const read = createCommunicationTargetReader(async (text, params) => {
+			const bound = params as never[];
+			if (text.includes("targets(id)"))
+				for (const row of sqlite.query(`EXPLAIN QUERY PLAN ${text}`).all(...bound) as {
+					detail: string;
+				}[])
+					plans.push(row.detail);
+			return sqlite.query(text).all(...bound) as Record<string, unknown>[];
+		});
+		const targets = await read("grand", { selector: { name: "sibling", activeAliasIds: [] } });
+		expect(targets.map((target) => target.id)).toEqual(["sibling"]);
+		expect(plans.length).toBeGreaterThan(0);
+		// A join against the targets CTE made SQLite scan every narrator and build an
+		// automatic index on the CTE for each prompt build.
+		expect(plans.filter((detail) => /AUTOMATIC|^SCAN n\b/.test(detail))).toEqual([]);
 	});
 });

@@ -18,8 +18,10 @@
  */
 
 import { assetUrl } from "@frontend/lib/base-path";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { normalizeOutlinePanelState, type OutlinePanelState } from "@frontend/lib/outline-panel";
 import { teamSessionHref } from "@frontend/lib/team-session-link";
+import { isCanvasId, isCanvasNarratorId } from "@shared/canvas";
 import { z } from "zod";
 import type { NarratorToolPanelType } from "../narrator/dock/dock-panel-types";
 import { isNarratorToolPanelType } from "../narrator/dock/dock-panel-types";
@@ -37,8 +39,8 @@ import {
 import {
 	HOST_SURFACE_VALUES,
 	jsonByteLength,
-	type PluginDockPanelParams,
 	parsePluginDockPanelParams,
+	type PluginDockPanelParams,
 } from "../plugins/protocol";
 
 export type PluginPanelWindowDescriptor = PluginDockPanelParams & {
@@ -52,6 +54,47 @@ const contextIdSchema = z
 	.min(1)
 	.max(128)
 	.regex(/^[A-Za-z0-9._:-]+$/);
+
+// A provider ID can contain '/' (the API encodes it as a single component). Never
+// accept empty, dot, backslash or percent-encoded traversal segments from a link.
+const safeSegment = (part: string) => part !== "" && part !== "." && part !== "..";
+const previewToolId = (limit: number) =>
+	z
+		.string()
+		.refine(
+			(id) =>
+				id.length <= limit &&
+				/^[A-Za-z0-9._:+|=~/-]+$/.test(id) &&
+				id.split("/").every(safeSegment),
+		);
+// A link may have only an artifact ID. A supplied row is always a complete, bounded
+// triple, never a partial selector that could widen the tool-detail lookup.
+const canvasId = z.string().refine(isCanvasId);
+const conversation = z.string().refine(isCanvasNarratorId);
+export const previewNarratorId = contextIdSchema.refine(safeSegment);
+const previewIdentitySchema = z.object({
+	panelType: z.literal("ui-preview"),
+	canvasId: canvasId.optional(),
+	narratorId: previewNarratorId,
+	toolUseId: previewToolId(200),
+	toolCallId: previewToolId(128), // The tool-detail selector has the tighter limit.
+	conversationId: conversation.optional(),
+	targetNarratorId: conversation.optional(),
+	requestId: canvasId.optional(),
+	assignmentVersion: z.number().int().positive().optional(),
+});
+export const previewWindowSchema = previewIdentitySchema
+	.or(
+		previewIdentitySchema.extend({
+			canvasId,
+			narratorId: z.undefined().optional(),
+			toolUseId: z.undefined().optional(),
+			toolCallId: z.undefined().optional(),
+		}),
+	)
+	.refine((view) => (view.requestId === undefined) === (view.assignmentVersion === undefined));
+export type PreviewWindowDescriptor = z.infer<typeof previewWindowSchema>;
+
 const pluginWindowHostContextSchema = z
 	.object({
 		// Shared with the panel-binding schema so a surface added there cannot be
@@ -71,6 +114,7 @@ const pluginWindowHostContextSchema = z
  * narrator-bound and the workspace config-bound shapes.
  */
 export type PanelWindowDescriptor =
+	| PreviewWindowDescriptor
 	| { panelType: "chat"; narratorId: string }
 	| { panelType: "terminal"; narratorId: string }
 	| { panelType: "terminal"; terminalConfig: TerminalLeafConfig }
@@ -170,6 +214,11 @@ function normalizeDescriptor(value: unknown): PanelWindowDescriptor | null {
 	}
 
 	switch (panelType) {
+		case "ui-preview": {
+			if (REMOTE_BUILD) return null;
+			const parsed = previewWindowSchema.safeParse(value);
+			return parsed.success ? parsed.data : null;
+		}
 		case "subagent": {
 			const subagentNarratorId = str(value.subagentNarratorId);
 			if (!subagentNarratorId) return null;
@@ -350,7 +399,12 @@ export const PANEL_WINDOW_FEATURES = "popup,width=1280,height=800";
 export function openPanelInWindow(rawParams: unknown): boolean {
 	const descriptor = normalizePanelWindowDescriptor(rawParams);
 	if (!descriptor) return false;
-	window.open(buildPanelWindowBrowserHref(descriptor), "_blank", PANEL_WINDOW_FEATURES);
+	// Do not give a separate preview the opener's sessionStorage (including app drafts).
+	const features =
+		descriptor.panelType === "ui-preview"
+			? `${PANEL_WINDOW_FEATURES},noopener,noreferrer`
+			: PANEL_WINDOW_FEATURES;
+	window.open(buildPanelWindowBrowserHref(descriptor), "_blank", features);
 	return true;
 }
 

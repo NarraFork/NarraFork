@@ -20,6 +20,7 @@ import { generateSqliteMigrations } from "../../generate-sqlite-migrations";
 import {
 	generatedModelHistoryTriggerSuffix,
 	MODEL_HISTORY_REVISION_CONTRACT,
+	MODEL_HISTORY_REVISION_CONTRACT_V8,
 	modelHistoryContractOnlySql,
 	modelHistoryRendererFingerprint,
 } from "../generated-model-history-triggers";
@@ -490,40 +491,40 @@ async function contender(root: string, mode: "fast" | "recover" = "fast") {
 		maxOutputBytes: 4096,
 	});
 }
-test.each([
-	false,
-	true,
-])("two real Bun producers exclude the loser before emitting, including root alias=%s", async (alias) => {
-	const root = fixture();
-	let secondRoot = root;
-	if (alias) {
-		secondRoot = join(root, "alias");
-		symlinkSync(root, secondRoot, process.platform === "win32" ? "junction" : "dir");
-	}
-	const first = pausedWorker(root, "producer");
-	await first.ready();
-	const baseline = readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8");
-	const provenance = readFileSync(join(root, "drizzle/meta/_generation_pending.json"), "utf8");
-	const loser = await contender(secondRoot);
-	expect(loser.exitCode).toBe(23);
-	expect(loser.stderr).toContain("lock exists");
-	expect(readFileSync(join(root, "producer-runs"), "utf8")).toBe("producer\n");
-	expect(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8")).toBe(baseline);
-	expect(readFileSync(join(root, "drizzle/meta/_generation_pending.json"), "utf8")).toBe(
-		provenance,
-	);
-	expect(existsSync(join(root, "drizzle/0189_fixture.sql"))).toBe(false);
-	first.resume();
-	expect(await first.child.exited).toBe(0);
-	expect(await first.stdout).toContain("SUCCESS");
-	expect(await first.stderr).toBe("");
-	const final = raw(root);
-	expect(final).toContain("SELECT id, renamed FROM resources");
-	const journal = JSON.parse(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8"));
-	expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual([187, 188, 189]);
-	expect(readFileSync(join(root, "producer-runs"), "utf8")).toBe("producer\n");
-	expect(raw(root)).toBe(final); // the rejected process has exited, so cannot overwrite later
-});
+test.each([false, true])(
+	"two real Bun producers exclude the loser before emitting, including root alias=%s",
+	async (alias) => {
+		const root = fixture();
+		let secondRoot = root;
+		if (alias) {
+			secondRoot = join(root, "alias");
+			symlinkSync(root, secondRoot, process.platform === "win32" ? "junction" : "dir");
+		}
+		const first = pausedWorker(root, "producer");
+		await first.ready();
+		const baseline = readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8");
+		const provenance = readFileSync(join(root, "drizzle/meta/_generation_pending.json"), "utf8");
+		const loser = await contender(secondRoot);
+		expect(loser.exitCode).toBe(23);
+		expect(loser.stderr).toContain("lock exists");
+		expect(readFileSync(join(root, "producer-runs"), "utf8")).toBe("producer\n");
+		expect(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8")).toBe(baseline);
+		expect(readFileSync(join(root, "drizzle/meta/_generation_pending.json"), "utf8")).toBe(
+			provenance,
+		);
+		expect(existsSync(join(root, "drizzle/0189_fixture.sql"))).toBe(false);
+		first.resume();
+		expect(await first.child.exited).toBe(0);
+		expect(await first.stdout).toContain("SUCCESS");
+		expect(await first.stderr).toBe("");
+		const final = raw(root);
+		expect(final).toContain("SELECT id, renamed FROM resources");
+		const journal = JSON.parse(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8"));
+		expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual([187, 188, 189]);
+		expect(readFileSync(join(root, "producer-runs"), "utf8")).toBe("producer\n");
+		expect(raw(root)).toBe(final); // the rejected process has exited, so cannot overwrite later
+	},
+);
 test("abrupt producer death leaves a conservative lock and uncaptured artifacts cannot be adopted", async () => {
 	const root = fixture();
 	const first = pausedWorker(root, "crash");
@@ -595,62 +596,63 @@ test("valid receipt-less no-changes history verifies its complete index snapshot
 	expect(readFileSync(join(root, "drizzle/0188_fixture.sql"), "utf8")).toBe(original);
 	expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(false);
 });
-test.each([
-	false,
-	true,
-])("no-changes history rejects semantic drift even with matching old receipt=%s", async (withReceipt) => {
-	for (const dimension of ["FK", "default", "notNull"]) {
-		const root = fixture();
-		const source = generated.replace(
-			"id,renamed,added) SELECT id,renamed,added",
-			"id,renamed) SELECT id,renamed",
-		);
-		emit(root, source);
-		const state = structuredClone(next);
-		if (dimension === "FK") {
-			state.tables.resources.foreignKeys = {
-				owner: {
-					columnsFrom: ["renamed"],
-					tableTo: "users",
-					columnsTo: ["id"],
-					onDelete: "restrict",
-					onUpdate: "no action",
-				},
-			};
-			state.tables.users = {
-				columns: { id: { name: "id", type: "text", primaryKey: true } },
-				foreignKeys: {},
-			};
-			for (const idx of [187, 188]) {
-				const path = join(root, `drizzle/meta/0${idx}_snapshot.json`);
-				const before = JSON.parse(readFileSync(path, "utf8"));
-				before.tables.users = state.tables.users;
-				writeFileSync(path, JSON.stringify(before));
-			}
-		} else if (dimension === "default") state.tables.resources.columns.added.default = "'expected'";
-		else state.tables.resources.columns.added.notNull = true;
-		const snapshotPath = join(root, "drizzle/meta/0189_snapshot.json");
-		writeFileSync(snapshotPath, JSON.stringify(state));
-		if (withReceipt) {
-			const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-			writeFileSync(
-				join(root, "drizzle/meta/_generation_validated.json"),
-				JSON.stringify({
-					tag: "0189_fixture",
-					sqlDigest: digest(source),
-					snapshotDigest: digest(readFileSync(snapshotPath, "utf8")),
-					journalDigest: digest(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8")),
-				}),
+test.each([false, true])(
+	"no-changes history rejects semantic drift even with matching old receipt=%s",
+	async (withReceipt) => {
+		for (const dimension of ["FK", "default", "notNull"]) {
+			const root = fixture();
+			const source = generated.replace(
+				"id,renamed,added) SELECT id,renamed,added",
+				"id,renamed) SELECT id,renamed",
 			);
+			emit(root, source);
+			const state = structuredClone(next);
+			if (dimension === "FK") {
+				state.tables.resources.foreignKeys = {
+					owner: {
+						columnsFrom: ["renamed"],
+						tableTo: "users",
+						columnsTo: ["id"],
+						onDelete: "restrict",
+						onUpdate: "no action",
+					},
+				};
+				state.tables.users = {
+					columns: { id: { name: "id", type: "text", primaryKey: true } },
+					foreignKeys: {},
+				};
+				for (const idx of [187, 188]) {
+					const path = join(root, `drizzle/meta/0${idx}_snapshot.json`);
+					const before = JSON.parse(readFileSync(path, "utf8"));
+					before.tables.users = state.tables.users;
+					writeFileSync(path, JSON.stringify(before));
+				}
+			} else if (dimension === "default")
+				state.tables.resources.columns.added.default = "'expected'";
+			else state.tables.resources.columns.added.notNull = true;
+			const snapshotPath = join(root, "drizzle/meta/0189_snapshot.json");
+			writeFileSync(snapshotPath, JSON.stringify(state));
+			if (withReceipt) {
+				const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+				writeFileSync(
+					join(root, "drizzle/meta/_generation_validated.json"),
+					JSON.stringify({
+						tag: "0189_fixture",
+						sqlDigest: digest(source),
+						snapshotDigest: digest(readFileSync(snapshotPath, "utf8")),
+						journalDigest: digest(readFileSync(join(root, "drizzle/meta/_journal.json"), "utf8")),
+					}),
+				);
+			}
+			await expect(
+				generateSqliteMigrations([], { root, runGenerate: async () => ok }),
+			).rejects.toThrow("Target DDL differs");
+			expect(raw(root)).toBe(source);
+			expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(true);
+			expect(existsSync(join(root, "drizzle/meta/_generation.lock"))).toBe(false);
 		}
-		await expect(
-			generateSqliteMigrations([], { root, runGenerate: async () => ok }),
-		).rejects.toThrow("Target DDL differs");
-		expect(raw(root)).toBe(source);
-		expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(true);
-		expect(existsSync(join(root, "drizzle/meta/_generation.lock"))).toBe(false);
-	}
-});
+	},
+);
 test("a gracefully failed started batch releases only its lock and legitimately resumes generation", async () => {
 	const root = fixture();
 	let runs = 0;
@@ -691,7 +693,7 @@ test("generator constructor errors release the lock without writing pending stat
 	expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(false);
 });
 
-test("--triggers-only fills Drizzle's empty custom file with the current contract and nothing else", async () => {
+test("--triggers-only fills Drizzle's empty custom file with the v8 contract and nothing else", async () => {
 	await expect(generateSqliteMigrations(["--triggers-only"], { root: fixture() })).rejects.toThrow(
 		"needs --name",
 	);
@@ -720,7 +722,7 @@ test("--triggers-only fills Drizzle's empty custom file with the current contrac
 				root,
 				runGenerate: custom(root, schema, source),
 			}),
-		).rejects.toThrow("installs only the current model-history contract");
+		).rejects.toThrow("installs only the model-history contract its schema reads");
 		expect(raw(root)).toBe(source);
 	}
 	// Never a second installer of the contract an earlier migration already installs: replaying
@@ -730,11 +732,11 @@ test("--triggers-only fills Drizzle's empty custom file with the current contrac
 		const runGenerate = custom(root, v8, placeholder);
 		writeFileSync(
 			join(root, "drizzle/0188_fixture.sql"),
-			modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT),
+			modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V8),
 		);
 		await expect(
 			generateSqliteMigrations(["--triggers-only", "--name", "v8"], { root, runGenerate }),
-		).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
+		).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT_V8}`);
 		// Refused before Drizzle runs: no new file and nothing pending.
 		expect(existsSync(join(root, "drizzle/0189_fixture.sql"))).toBe(false);
 		expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(false);
@@ -744,12 +746,12 @@ test("--triggers-only fills Drizzle's empty custom file with the current contrac
 		root,
 		runGenerate: custom(root, v8, placeholder),
 	});
-	expect(raw(root)).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT));
+	expect(raw(root)).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V8));
 	const receipt = JSON.parse(
 		readFileSync(join(root, "drizzle/meta/_generation_validated.json"), "utf8"),
 	);
 	expect(receipt.sqlDigest).toBe(digest(raw(root)));
 	// A later no-change run validates it read-only.
 	await generateSqliteMigrations([], { root, runGenerate: async () => ok });
-	expect(raw(root)).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT));
+	expect(raw(root)).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V8));
 });

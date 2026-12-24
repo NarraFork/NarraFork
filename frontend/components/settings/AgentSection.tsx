@@ -56,9 +56,9 @@ import type {
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
 import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
+// dynamic prefs type
 type AnyPrefs = any;
-// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+// mutation hook type
 type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface AgentSectionProps {
@@ -92,6 +92,10 @@ export interface AgentSectionProps {
 	setPlanModeAllowInlinePlan: (v: boolean) => void;
 	permissionRuleAutoApprove: boolean;
 	setPermissionRuleAutoApprove: (v: boolean) => void;
+	computerUseEnabled: boolean;
+	setComputerUseEnabled: (v: boolean) => void;
+	computerUseBinaryPath: string;
+	setComputerUseBinaryPath: (v: string) => void;
 	isAdmin?: boolean;
 	planReflectionAutoApprove: boolean;
 	setPlanReflectionAutoApprove: (v: boolean) => void;
@@ -470,6 +474,22 @@ export function AgentSection(props: AgentSectionProps) {
 				checked={props.dangerSkipReadOnlyConfirmations}
 				onChange={(e) => props.setDangerSkipReadOnlyConfirmations(e.currentTarget.checked)}
 			/>
+			<Switch
+				label={t("computerUseEnabled")}
+				description={t("computerUseEnabledDesc")}
+				checked={props.computerUseEnabled}
+				disabled={!props.isAdmin}
+				onChange={(e) => props.setComputerUseEnabled(e.currentTarget.checked)}
+			/>
+			{props.computerUseEnabled && (
+				<TextInput
+					label={t("computerUseBinaryPath")}
+					description={t("computerUseBinaryPathDesc")}
+					value={props.computerUseBinaryPath}
+					disabled={!props.isAdmin}
+					onChange={(e) => props.setComputerUseBinaryPath(e.currentTarget.value)}
+				/>
+			)}
 			<Group>
 				<Button
 					variant="light"

@@ -1,9 +1,6 @@
 /**
- * An Agent call sent with an outline task (outline P2 PR 9b): its card names the task under the
- * description and marks a late result, through the real segment → adapter → measure → render
- * chain. The task row is one fixed line (height by its presence only), the late badge rides the
- * fixed badge row (height-neutral); the title links the task where an outline panel can open it
- * and is plain text elsewhere; both are keyed in the measure cache.
+ * The optional linked task shares an expanded metadata line. The late marker remains
+ * available on a folded delegation. Both must repaint without changing height.
  */
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { resetAppBaseForTest } from "@frontend/lib/base-path";
@@ -18,10 +15,9 @@ import narratorZh from "../../../../locales/zh-CN/narrator.json";
 import { ImageViewerProvider } from "../../../common/ImageViewerProvider";
 import { segmentMessages } from "../../message/message-segments";
 import type { NarratorMsg } from "../../narrator-panel-types";
-import { DELEGATION_ROW_MARGIN_TOP, measureSubagentCard } from "../measure/measure-subagent";
-import { installCanvasStub } from "../measure/test-canvas-stub";
 import { extractDataRevision } from "../measure-cache";
-import { typographyMetrics } from "../pretext-fonts";
+import { measureSubagentCard } from "../measure/measure-subagent";
+import { installCanvasStub } from "../measure/test-canvas-stub";
 import { VLIST_REGISTRY } from "../registry";
 import { renderElement, resolveRenderExtra } from "../render-registry";
 import { type AdapterContext, type AdapterSegment, adaptSegments } from "../segment-adapter";
@@ -29,7 +25,7 @@ import { type AdapterContext, type AdapterSegment, adaptSegments } from "../segm
 const disposeCanvasStub = installCanvasStub();
 afterAll(() => disposeCanvasStub());
 
-const CTX: AdapterContext = { lod: 5 };
+const CTX: AdapterContext = { lod: 5, isExpanded: () => true };
 const opener = { open: () => true };
 
 function mountAt(mountUrl: string): void {
@@ -180,12 +176,28 @@ describe("the task row", () => {
 		expect(byId(root, "subagent-task")?.textContent).toBe("Task: Fix the refresh race");
 	});
 
-	it("running in the foreground: what the call wrote, linked only when it is an address", () => {
+	it("avoids repeating a plain task already used as the title, but keeps an address linked", () => {
 		const bare = render(agentMessage({ task: "Fix the refresh race" }, null), {
 			withOpener: true,
 		});
-		expect(byId(bare, "subagent-task")?.textContent).toBe("Task: Fix the refresh race");
+		expect(byId(bare, "subagent-task")).toBeNull();
+		expect(bare.querySelector("[data-subagent-toggle]")?.textContent).toContain(
+			"Fix the refresh race",
+		);
+		expect(bare.textContent?.split("Fix the refresh race")).toHaveLength(2);
 		expect(byId(bare, "subagent-task-link")).toBeNull();
+		const text = "A long instruction. ".repeat(100);
+		const assignment = render(agentMessage({ task: text, description: "Inspect" }, null), {
+			withOpener: true,
+		});
+		expect(byId(assignment, "subagent-task")).toBeNull();
+		expect(byId(assignment, "subagent-prompt-toggle")?.textContent).toBe("Prompt");
+		expect(assignment.textContent).not.toContain("A long instruction.");
+		const separate = render(
+			agentMessage({ task: "Review the report", prompt: "Use the attached files." }, null),
+			{ withOpener: true },
+		);
+		expect(byId(separate, "subagent-task")?.textContent).toBe("Task: Review the report");
 		const address = render(agentMessage({ task: "Kx81mPqa/Ab3dEf9Q" }, null), {
 			withOpener: true,
 		});
@@ -201,18 +213,16 @@ describe("the task row", () => {
 		expect((spec.data as Record<string, unknown>).delegation).toBeUndefined();
 	});
 
-	it("adds exactly one line to the header, folded or open", () => {
+	it("keeps task title, link and late status in existing slots", () => {
 		const base = { agentType: "general", description: "Fix it", isTerminal: true };
 		const delegation = { title: "Fix the refresh race", address: "a/b", late: null };
 		for (const opened of [false, true]) {
 			const without = measureSubagentCard(base, 600, 5, { opened });
 			const withRow = measureSubagentCard({ ...base, delegation }, 600, 5, { opened });
-			expect(withRow.delegationRowHeight).toBe(
-				DELEGATION_ROW_MARGIN_TOP + typographyMetrics().line.xs,
-			);
-			expect(withRow.headerHeight - without.headerHeight).toBe(withRow.delegationRowHeight);
-			expect(withRow.height - without.height).toBe(withRow.delegationRowHeight);
-			expect(without.delegationRowHeight).toBe(0);
+			expect(withRow.headerHeight).toBe(without.headerHeight);
+			expect(withRow.contentHeight).toBe(without.contentHeight);
+			expect(withRow.metadataHeight).toBe(without.metadataHeight);
+			expect(withRow.height).toBe(without.height);
 		}
 		// The late badge rides the badge row: no height of its own.
 		const late = measureSubagentCard(

@@ -9,6 +9,8 @@
 import type { IDockviewPanel } from "dockview-react";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import {
+	type AttentionPanelParams,
+	dockPanelId as sharedDockPanelId,
 	type FilePanelParams,
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,
@@ -18,9 +20,9 @@ import {
 	type PanelKind,
 	type ResourcePanelKind,
 	type SubagentPanelParams,
-	dockPanelId as sharedDockPanelId,
 	type TeamItemPanelParams,
 	type TeamPanelParams,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import { type ToolEditReference, toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 
@@ -35,6 +37,8 @@ export type NarratorDockPanelParams =
 	| NarratorBoundPanelParams
 	| SubagentPanelParams
 	| FilePanelParams
+	| UiPreviewPanelParams
+	| AttentionPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamPanelParams
@@ -49,7 +53,6 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	spec: PANEL_COMPONENT.spec,
 	git: PANEL_COMPONENT.git,
 	browser: PANEL_COMPONENT.browser,
-	drawio: PANEL_COMPONENT.drawio,
 	tasks: PANEL_COMPONENT.tasks,
 	search: PANEL_COMPONENT.search,
 	userchat: PANEL_COMPONENT.userchat,
@@ -59,6 +62,8 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	filetree: PANEL_COMPONENT.filetree,
 	subagent: PANEL_COMPONENT.subagent,
 	file: PANEL_COMPONENT.file,
+	"ui-preview": PANEL_COMPONENT["ui-preview"],
+	attention: PANEL_COMPONENT.attention,
 	knowledge: PANEL_COMPONENT.knowledge,
 	outline: PANEL_COMPONENT.outline,
 	"team-attention": PANEL_COMPONENT["team-attention"],
@@ -71,7 +76,10 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 
 /** Stable dockview panel id for a singleton panel type within one narrator surface. */
 export function dockPanelId(
-	type: Exclude<NarratorDockPanelType, "subagent" | "file" | "knowledge" | "outline" | "team-item">,
+	type: Exclude<
+		NarratorDockPanelType,
+		"subagent" | "file" | "ui-preview" | "attention" | "knowledge" | "outline" | "team-item"
+	>,
 ): string {
 	return sharedDockPanelId(type);
 }
@@ -210,7 +218,6 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	spec: PANEL_DEFAULT_TITLE.spec,
 	git: PANEL_DEFAULT_TITLE.git,
 	browser: PANEL_DEFAULT_TITLE.browser,
-	drawio: PANEL_DEFAULT_TITLE.drawio,
 	tasks: PANEL_DEFAULT_TITLE.tasks,
 	search: PANEL_DEFAULT_TITLE.search,
 	userchat: PANEL_DEFAULT_TITLE.userchat,
@@ -220,6 +227,8 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	filetree: PANEL_DEFAULT_TITLE.filetree,
 	subagent: PANEL_DEFAULT_TITLE.subagent,
 	file: PANEL_DEFAULT_TITLE.file,
+	"ui-preview": PANEL_DEFAULT_TITLE["ui-preview"],
+	attention: PANEL_DEFAULT_TITLE.attention,
 	knowledge: PANEL_DEFAULT_TITLE.knowledge,
 	outline: PANEL_DEFAULT_TITLE.outline,
 	"team-attention": PANEL_DEFAULT_TITLE["team-attention"],
@@ -236,7 +245,6 @@ const NARRATOR_TOOL_PANEL_TYPES: ReadonlySet<string> = new Set([
 	"spec",
 	"git",
 	"browser",
-	"drawio",
 	"tasks",
 	"search",
 	"userchat",

@@ -18,6 +18,9 @@
  */
 
 import type { Direction, SerializedDockview } from "dockview-react";
+import { attentionPanel } from "./attention";
+import { PANEL_DEFAULT_TITLE, uiPreviewPanelId } from "./panel-kind";
+import { normalizeUiPreviewPanelParams } from "./ui-preview";
 
 /**
  * Remove narrator/chapter identity from every panel's serialized params.
@@ -33,8 +36,8 @@ import type { Direction, SerializedDockview } from "dockview-react";
  * or the panel would come back pointing at nothing.
  *
  * One-shot REQUESTS are removed for the opposite reason: a subagent panel's
- * `highlightMessageId` / `highlightRequestId` record that the reader just clicked a
- * row pointing at one message. That is true at click time only. Persisting it would
+ * highlight ids record that the reader just clicked a message or one of its tools.
+ * That is true at click time only. Persisting it would
  * make every later restore of the layout re-run a jump from a previous visit, yanking
  * the reader away from wherever they had actually left the session.
  *
@@ -50,12 +53,58 @@ export function stripIdentityFromLayout(layout: SerializedDockview): SerializedD
 	if (panels) {
 		for (const panel of Object.values(panels)) {
 			if (panel?.params) {
-				delete panel.params.narratorId;
+				// For a preview or attention panel, the source session is resource identity.
+				if (panel.params.panelType !== "ui-preview" && panel.params.panelType !== "attention")
+					delete panel.params.narratorId;
 				delete panel.params.chapterId;
 			}
 		}
 	}
 	return clone;
+}
+
+/** Shared layouts may outlive their viewer. Only persist/revive validated resource identities. */
+export function sanitizeSessionResourceLayout(
+	layout: SerializedDockview,
+	hostNarratorId?: string,
+): SerializedDockview | null {
+	let panels: SerializedDockview["panels"] | undefined;
+	const dropped = new Set<string>();
+	for (const [id, panel] of Object.entries(layout.panels ?? {})) {
+		let resource;
+		if (panel?.params?.panelType === "attention" || panel?.contentComponent === "attention") {
+			if (panel.params?.panelType === "attention" && panel.contentComponent === "attention") {
+				resource = attentionPanel(panel.params.hostNarratorId, panel.params.narratorId);
+			}
+		} else if (
+			panel?.params?.panelType === "ui-preview" ||
+			panel?.contentComponent === "ui-preview"
+		) {
+			const params = normalizeUiPreviewPanelParams(panel.params);
+			if (params) resource = { id: uiPreviewPanelId(params), params };
+		} else continue;
+		if (
+			!resource ||
+			resource.id !== id ||
+			(hostNarratorId !== undefined && resource.params.hostNarratorId !== hostNarratorId)
+		) {
+			dropped.add(id);
+			continue;
+		}
+		const { params } = resource;
+		panels ??= { ...layout.panels };
+		panels[id] = {
+			id,
+			contentComponent: params.panelType,
+			title: PANEL_DEFAULT_TITLE[params.panelType],
+			params,
+			...(panel.tabComponent === "workspace-resource" ? { tabComponent: panel.tabComponent } : {}),
+			...(panel.renderer === "always" ? { renderer: panel.renderer } : {}),
+			...(panel.pinned === true ? { pinned: true } : {}),
+		};
+	}
+	const safe = panels ? { ...layout, panels } : layout;
+	return dropped.size ? pruneDockviewLayout(safe, dropped, { allowEmptyGrid: true }) : safe;
 }
 
 /**
@@ -66,13 +115,16 @@ export function stripIdentityFromLayout(layout: SerializedDockview): SerializedD
  * it has read its place.
  */
 export function stripNavigationFromLayout(layout: SerializedDockview): SerializedDockview {
-	const clone = structuredClone(layout);
+	const safe = sanitizeSessionResourceLayout(layout);
+	if (!safe) throw new Error("Cannot remove invalid resource panels from the dock layout");
+	const clone = structuredClone(safe);
 	const panels = (
 		clone as { panels?: Record<string, { params?: Record<string, unknown>; title?: string }> }
 	).panels;
 	for (const panel of Object.values(panels ?? {})) {
 		if (!panel?.params) continue;
 		delete panel.params.highlightMessageId;
+		delete panel.params.highlightToolCallId;
 		delete panel.params.highlightRequestId;
 		if (panel.params.panelType === "file") delete panel.params.selection;
 		// A team work item opened from a card's 要求修改 asks for the text once, not on every restore.
@@ -100,27 +152,27 @@ export function isRestorableLayout(layout: SerializedDockview | undefined | null
 	return !!panels && Object.keys(panels).length > 0;
 }
 
-/** Recognize only the retired tool, never unrelated file viewers. */
-export function isRetiredFilemodPanel(value: unknown): boolean {
+/** Older layouts may name the component in only one of these fields. */
+export function isUnknownPanel(value: unknown, components: ReadonlySet<string>): boolean {
 	if (!value || typeof value !== "object") return false;
 	const panel = value as {
 		component?: unknown;
 		contentComponent?: unknown;
 		params?: Record<string, unknown>;
 	};
-	return (
-		panel.component === "filemod" ||
-		panel.contentComponent === "filemod" ||
-		panel.params?.panelType === "filemod" ||
-		(panel.params?.panelType === "narrator-tool" && panel.params.toolType === "filemod")
+	return [panel.component, panel.contentComponent, panel.params?.panelType].some(
+		(name) => typeof name === "string" && !components.has(name),
 	);
 }
 
 /** Upgrade old layouts without resetting the arrangement of surviving panels. */
-export function removeRetiredFilemodPanels(layout: SerializedDockview): SerializedDockview | null {
+export function removeUnknownPanels(
+	layout: SerializedDockview,
+	components: ReadonlySet<string>,
+): SerializedDockview | null {
 	const dropped = new Set(
 		Object.entries(layout.panels ?? {})
-			.filter(([, panel]) => isRetiredFilemodPanel(panel))
+			.filter(([, panel]) => isUnknownPanel(panel, components))
 			.map(([id]) => id),
 	);
 	if (dropped.size === 0) return isRestorableLayout(layout) ? layout : null;

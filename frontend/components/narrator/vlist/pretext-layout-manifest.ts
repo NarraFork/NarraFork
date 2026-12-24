@@ -4,6 +4,7 @@ import type {
 	PretextLayoutMetrics,
 } from "@shared/pretext-layout";
 import { buildPretextEngineLayout, type PretextEngineSource } from "@shared/pretext-layout/engine";
+import { TRACE_OUTER_PADDING_Y } from "./measure/measure-tool-run";
 import type { RenderLod } from "./prepared-block";
 import type { AdapterRenderUnit, ElementSpec } from "./segment-adapter";
 import { isConnectedCardBoundary } from "./vlist-exact-layout";
@@ -30,9 +31,9 @@ export interface BuildPretextLayoutManifestOptions extends Omit<ComputeLayoutOpt
 	 * Gap (px) between top-level render units (messages / tool-runs / dividers).
 	 * When set and larger than the base `gap`, the boundary AFTER a unit's last
 	 * item is widened to this value via the item's `gapAfter`, keeping intra-unit
-	 * content blocks at the tight base `gap`. Connected action cards always have
-	 * zero gap, including across unit boundaries. Omitted (or equal to `gap`) →
-	 * other boundaries use the uniform base gap.
+	 * content blocks at the tight base `gap`. Connected action cards and adjacent
+	 * activity fragments have no gap. Trace padding is applied at the outside
+	 * of the visual run independently of this option.
 	 */
 	segmentGap?: number;
 }
@@ -44,16 +45,22 @@ export interface BuiltPretextLayoutManifest {
 	items: readonly VListItem[];
 }
 
-/** Same visual run boundary as the decorative frame, even across render units. */
-function inRunGapAfter(items: readonly VListItem[], index: number): number | undefined {
-	return isConnectedCardBoundary(items[index], items[index + 1]) ? 0 : undefined;
+/** Publication batches isolate immutable trace frames, not visual paragraphs.
+ * Keep both sides of the padding outside the row so an arriving neighbour
+ * never has to resize a previously committed frame. */
+function isActivity(item: VListItem | undefined) {
+	return item?.spec.kind === "activity-trace";
 }
 
-function metricsFrom(options: BuildPretextLayoutManifestOptions): PretextLayoutMetrics {
+function metricsFrom(
+	options: BuildPretextLayoutManifestOptions,
+	items: readonly VListItem[],
+): PretextLayoutMetrics {
 	return {
-		topPadding: options.topPadding ?? 0,
+		topPadding: (options.topPadding ?? 0) + (isActivity(items[0]) ? TRACE_OUTER_PADDING_Y : 0),
 		itemGap: options.gap ?? 4,
-		bottomPadding: options.bottomPadding ?? 0,
+		bottomPadding:
+			(options.bottomPadding ?? 0) + (isActivity(items.at(-1)) ? TRACE_OUTER_PADDING_Y : 0),
 	};
 }
 
@@ -62,9 +69,9 @@ export function buildPretextLayoutManifest(
 ): BuiltPretextLayoutManifest {
 	const computed = computeVListLayout(options.renderUnits, options);
 
-	// Deduplicate item keys: provider retries can produce identical tool_use IDs
-	// across adjacent assistant messages, leading to duplicate spec.key values.
-	// We disambiguate in-place so both sources[].itemKey and item.spec.key stay in sync.
+	// A coordinator assigns retry ordinals before adaptation and measurement
+	// (pretext-window-choices). This fallback is for standalone manifests or
+	// residual collisions. Keep sources[].itemKey and item.spec.key in sync.
 	//
 	// `unitId` is suffixed with the SAME index, because it is the cross-level morph
 	// identity (`unitId ?? key`, see vlist-lod-morph.ts) and the low-LOD side already
@@ -100,11 +107,12 @@ export function buildPretextLayoutManifest(
 		if (!item) throw new Error(`pretext produced an empty layout item at index ${index}`);
 		const source = options.resolveSource(item.spec, index, item);
 		const nextItem = computed.items[index + 1];
-		// A visual card run wins over a logical segment boundary: native search /
-		// generation split tool segments, but their cards share the same surface.
-		const gapAfter =
-			inRunGapAfter(computed.items, index) ??
-			(widenBoundaries && nextItem?.spec.unitStart === true ? segmentGap : undefined);
+		let gapAfter = widenBoundaries && nextItem?.spec.unitStart === true ? segmentGap : undefined;
+		if (isConnectedCardBoundary(item, nextItem) || (isActivity(item) && isActivity(nextItem))) {
+			gapAfter = 0;
+		} else if (nextItem && (isActivity(item) || isActivity(nextItem))) {
+			gapAfter = (gapAfter ?? baseGap) + TRACE_OUTER_PADDING_Y;
+		}
 		return {
 			...source,
 			itemKey: item.spec.key,
@@ -126,7 +134,7 @@ export function buildPretextLayoutManifest(
 			widthBucket: options.widthBucket,
 			contentWidth: options.contentWidth,
 			viewportHeight: options.viewportHeight ?? 0,
-			metrics: metricsFrom(options),
+			metrics: metricsFrom(options, computed.items),
 		},
 	);
 	if (built.manifest.items.length !== computed.items.length)

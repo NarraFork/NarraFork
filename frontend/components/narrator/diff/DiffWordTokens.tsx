@@ -69,7 +69,7 @@ export function DiffWordTokens({
 		return (
 			<>
 				{wordChanges.map((chunk, i) => (
-					// biome-ignore lint/suspicious/noArrayIndexKey: word chunks have no stable id
+					// word chunks have no stable id
 					<span key={i} style={tintFor(chunk, styles)}>
 						{chunk.value}
 					</span>
@@ -81,11 +81,11 @@ export function DiffWordTokens({
 	return (
 		<>
 			{sliced.map((entry, i) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: word chunks have no stable id
+				// word chunks have no stable id
 				<span key={i} style={tintFor(entry.chunk, styles)}>
 					{entry.tokens.map((token, j) => (
 						<span
-							// biome-ignore lint/suspicious/noArrayIndexKey: tokens are a stable ordered list
+							// tokens are a stable ordered list
 							key={j}
 							style={token.color ? { color: token.color } : undefined}
 						>

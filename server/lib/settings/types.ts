@@ -7,6 +7,7 @@ import type { PathFlavor, RuleTargetSelector } from "@server/services/execution-
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
 import type { ExecutorRouteSettings } from "@shared/executor-routes";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
+import type { ModelRoutingSettings } from "@shared/model-routing";
 import type { NoProxyRule } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
 import type { SpeechSettings } from "@shared/speech";
@@ -35,10 +36,7 @@ export type DangerReflectionLevel = "off" | "light" | "standard" | "strict";
 export type AutoContinuationMode = "always" | "blockStop" | "protectedOnly" | "off";
 
 export type CustomApiProtocol =
-	| "anthropic-messages"
-	| "openai-responses"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"anthropic-messages" | "openai-responses" | "completions-compatible" | "gemini-compatible";
 
 /**
  * Legacy protocol values accepted from persisted settings and older clients.
@@ -47,10 +45,7 @@ export type CustomApiProtocol =
  *   anthropic-official / anthropic-compatible → anthropic-messages
  */
 export type LegacyCustomApiProtocol =
-	| "codex-native"
-	| "responses-compatible"
-	| "anthropic-official"
-	| "anthropic-compatible";
+	"codex-native" | "responses-compatible" | "anthropic-official" | "anthropic-compatible";
 
 export interface CustomApiProviderConfig {
 	/** Unique short ID shared across protocol switches. */
@@ -387,17 +382,6 @@ export interface SearchSettings {
 	maxOutputChars?: number;
 }
 
-export interface ModelAggregation {
-	/** Unique short ID (8 chars, nanoid). */
-	id: string;
-	/** Display name, e.g. "Claude Opus 4.6". */
-	name: string;
-	/** Member model values (provider:modelId format), ordered by priority. */
-	models: string[];
-	/** Routing mode when auto is selected: "priority" uses first available, "balanced" round-robins. */
-	routingMode: "priority" | "balanced";
-}
-
 /** Per-tool permission behavior override for an MCP server. */
 export interface McpToolPermission {
 	/** Tool name as reported by the MCP server (original name, NOT the mcp__prefix__name format). */
@@ -641,6 +625,11 @@ export interface NarraForkSettings {
 	tokendance?: TokenDanceSettings;
 	/** Tool-triggered local filesystem safety; absent older settings use safe defaults. */
 	diskSafety?: DiskSafetySettings;
+	/** Opt-in diagnostics; everything here is off when absent. */
+	diagnostics?: {
+		/** Who blocks the main thread (services/main-thread-profiler.ts). */
+		mainThreadProfiler?: { enabled?: boolean; stallThresholdMs?: number };
+	};
 	/** Instance-wide, monotonic setup completion; absent until legacy preferences are migrated. */
 	setupWizardCompleted?: boolean;
 	/**
@@ -877,7 +866,7 @@ export interface NarraForkSettings {
 		planReflectionAllowAutoCompact: boolean;
 		/** Let AskUserQuestion auto-answer with reflection after a timeout in bypass-permissions mode. */
 		questionReflectionEnabled: boolean;
-		/** Human-admin opt-in; strict bound reflection is required even when danger reflection is off. */
+		/** Human-admin opt-in: strict bound reflection also decides rule requests when danger reflection is off. */
 		permissionRuleAutoApprove: boolean;
 		/** Timeout in milliseconds before AskUserQuestion auto-answer reflection runs. */
 		questionReflectionTimeoutMs: number;
@@ -992,11 +981,6 @@ export interface NarraForkSettings {
 		/** Default system prompt — used as base prompt for all narrators when their own systemPrompt is null. */
 		defaultSystemPrompt?: string;
 		/**
-		 * Model aggregations — group models from different providers under a single virtual entry.
-		 * Users can select an aggregation and route to a specific provider or use auto mode.
-		 */
-		modelAggregations?: ModelAggregation[];
-		/**
 		 * Ordered list of provider prefixes controlling display & merge order.
 		 * Providers not listed are appended at the end in their default order.
 		 */
@@ -1011,8 +995,19 @@ export interface NarraForkSettings {
 		 * name them (`<prefix>:<model>`); use it for relays whose same-named models may differ.
 		 */
 		autoExcludedProviders?: string[];
+		/** Auto source policy, managed via the dedicated revision-checked routing API. */
+		modelRouting?: ModelRoutingSettings;
+		/** Optional per-admin write authority for ModelRouting only; not part of general settings updates. */
+		modelRoutingGrants?: Array<{ userId: string; grantId: string }>;
 		/** Browser proxy override for new sessions. Absent/"default" = global policy. */
 		browserProxy?: ProxyOverride;
+		/** ComputerUse tool (open-computer-use on the NarraFork host). */
+		computerUse?: {
+			/** Administrator switch for the whole tool; absent = off. */
+			enabled?: boolean;
+			/** Absolute path of the open-computer-use executable; empty/absent = discover it. */
+			binaryPath?: string;
+		};
 		/** Explicit pre-approval for Notification.send; never overrides read-only mode. */
 		notificationPolicy?: { allowSend?: boolean };
 		/** WebFetch permission policy. */
@@ -1065,6 +1060,8 @@ export interface NarraForkSettings {
 		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
 		 */
 		treeSnapshotsEnabled: boolean;
+		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */
+		worktreeDisposableFiles?: Record<string, string[]>;
 		/**
 		 * Local terminals and background commands run in sessions of the local
 		 * executor (they outlive NarraFork restarts and executor upgrades) when it is

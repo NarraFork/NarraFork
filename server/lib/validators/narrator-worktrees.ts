@@ -62,15 +62,22 @@ export const worktreeRemovalPlanSchema = z
 		path: worktreePath,
 	})
 	.strict();
+export const worktreeRemovalReconcileSchema = worktreeRemovalPlanSchema.extend({
+	expectedRevision: z.number().int().nonnegative(),
+});
+const planDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const worktreeRemovalRequestSchema = z
 	.object({
 		expectedRevision: z.number().int().nonnegative(),
 		workspaceKey,
 		path: worktreePath,
 		force: z.boolean().optional(),
+		planDigest: planDigest.optional(),
+		acknowledgeIgnored: z.boolean().optional(),
 		confirmedLoss: z
 			.object({
 				head: z.string().max(128).nullable(),
+				digest: planDigest.optional(),
 				dirtyFileCount: z.number().int().nonnegative().max(1_000_000_000),
 				unreachableCommits: z.number().int().nonnegative().max(1_000_000_000_000),
 			})

@@ -1,165 +1,209 @@
+import { LeftTruncatedPathText } from "@frontend/components/common/TruncatedPath";
+import { filePanelBaseName } from "@frontend/components/narrator/panels/panel-kind";
 import { subscribeHostPresentation } from "@frontend/components/plugins/host-presentation";
 import { useGenUI } from "@frontend/hooks/useGenUI";
-import { api } from "@frontend/lib/api";
-import { Alert, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
+import { useMobileDrawerHistory } from "@frontend/hooks/useMobileDrawerHistory";
+import { getAuthSnapshot } from "@frontend/lib/api/client";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
+import {
+	SAFE_AREA_DEFAULT_DRAWER_HEADER_STYLE,
+	SAFE_AREA_DRAWER_BODY_STYLE,
+	safeAreaDrawerBodyHeight,
+} from "@frontend/lib/safe-area";
+import { Alert, Center, Drawer, Group, Input, Loader, Stack, Text } from "@mantine/core";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
-import { useEffect, useRef, useState } from "react";
+import {
+	lazy,
+	type Ref,
+	Suspense,
+	useCallback,
+	useImperativeHandle,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { type CanvasAction, useCanvasActions } from "./canvas-actions";
+import { useFormDelivery } from "./form-delivery";
 import type { PreviewBundle } from "./preview-loader";
-import { createPreviewShell, readPreviewTheme } from "./preview-shell";
-import { readAppState, writeAppState } from "./preview-state";
+import { createIsolatedAppShell, readPreviewTheme } from "./preview-shell";
+import { trackCanvasPanel } from "./preview-updates";
+import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
+import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
 
-/** This component's entire lifetime is the open modal's lifetime. */
-export function FilePreview({
-	narratorId,
-	file,
-	formToolUseId,
-	onSubmitted,
-	stateKey,
-}: {
+interface FilePreviewProps {
 	narratorId: string;
 	file: GenUiFileReference;
+	reloadRef: Ref<() => void>;
+	onLimited: (limited: boolean) => void;
+	height?: number;
 	formToolUseId?: string;
 	onSubmitted?: () => void;
 	stateKey?: string;
+}
+
+type Actions = ReturnType<typeof useCanvasActions>;
+const FilePanelContent = REMOTE_BUILD
+	? null
+	: lazy(() =>
+			import("@frontend/components/narrator/file-panel/FilePanelContent").then((module) => ({
+				default: module.FilePanelContent,
+			})),
+		);
+
+/** The ordinary file viewer keeps its router, query and file-authority contexts in this drawer. */
+function CanvasFileDrawer({
+	narratorId,
+	viewer,
+}: {
+	narratorId: string;
+	viewer: Actions["viewer"];
 }) {
-	const { t } = useTranslation("narrator");
-	const { bundle, error, reload } = useGenUI(narratorId, file);
+	const target = viewer.internalFileViewerTarget;
+	const [opened, setOpened] = useState(true);
+	const close = () => {
+		if (!viewer.canExitFileEditor()) return false;
+		setOpened(false);
+		return true;
+	};
+	useMobileDrawerHistory(opened, close, viewer.canExitFileEditor);
+	if (!target || !FilePanelContent) return null;
 	return (
-		<Stack gap="sm">
-			<Group justify="space-between">
-				<Text size="xs" c="dimmed">
-					{t("genUi.currentFiles")}
-				</Text>
-				<Button size="compact-sm" variant="light" onClick={reload}>
-					{t("genUi.reload")}
-				</Button>
-			</Group>
+		<Drawer
+			opened={opened}
+			onClose={close}
+			onExitTransitionEnd={() => viewer.setInternalFileViewerPath(null)}
+			position="right"
+			size="min(100%, 48rem)"
+			title={
+				<LeftTruncatedPathText
+					path={filePanelBaseName(target.path)}
+					fw="var(--mantine-font-weight-bold)"
+				/>
+			}
+			styles={{
+				header: SAFE_AREA_DEFAULT_DRAWER_HEADER_STYLE,
+				title: { minWidth: 0, flex: 1 },
+				body: {
+					height: safeAreaDrawerBodyHeight(60),
+					padding: 0,
+					display: "flex",
+					flexDirection: "column",
+					...SAFE_AREA_DRAWER_BODY_STYLE,
+				},
+			}}
+		>
+			<Suspense
+				fallback={
+					<Center h="100%">
+						<Loader size="sm" />
+					</Center>
+				}
+			>
+				<FilePanelContent
+					filePath={target.path}
+					narratorId={narratorId}
+					deviceId={target.deviceId}
+					referenceOrigin
+					selection={target.selection}
+					navigationRequestId={target.highlightRequestId}
+					onOpenFileTarget={viewer.handleOpenReferencedFile}
+					onDirtyChange={viewer.onFileEditorDirtyChange}
+				/>
+			</Suspense>
+		</Drawer>
+	);
+}
+
+export function FilePreview(props: FilePreviewProps) {
+	const { t } = useTranslation("narrator");
+	const view = useRef<HTMLDivElement>(null);
+	const { bundle, error, reload, revision } = useGenUI(props.narratorId, props.file, view);
+	const actions = useCanvasActions(
+		props.narratorId,
+		bundle?.canvasId && !props.file.canvasId
+			? { ...props.file, canvasId: bundle.canvasId }
+			: props.file,
+		props.file.previewOnly ? undefined : bundle?.sourceHash,
+		props.stateKey,
+		props.formToolUseId,
+	);
+	const { status, viewer } = actions;
+	useImperativeHandle(props.reloadRef, () => reload, [reload]);
+	useLayoutEffect(() => {
+		if (props.height === undefined && !props.formToolUseId)
+			return trackCanvasPanel(props.narratorId, props.file);
+	}, [props.narratorId, props.file, props.height, props.formToolUseId]);
+	return (
+		<Stack
+			ref={view}
+			gap={0}
+			h={props.height === undefined ? undefined : `${props.height}px`}
+			flex={props.height === undefined ? 1 : undefined}
+			mih={0}
+			miw={0}
+		>
 			{error ? (
-				<Alert color="red" title={t("genUi.loadFailed")}>
+				<Alert
+					variant="default"
+					color="red"
+					title={t("genUi.loadFailed")}
+					style={{ overflow: "auto" }}
+				>
 					<Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
 						{error}
 					</Text>
 				</Alert>
 			) : bundle ? (
-				<>
-					<Text size="xs" c="dimmed">
-						{t("genUi.untrustedPreview")}
-					</Text>
-					<PreviewFrame
-						narratorId={narratorId}
-						bundle={bundle}
-						title={file.title}
-						failureMessage={t("genUi.renderFailed")}
-						height="65dvh"
-						formToolUseId={formToolUseId}
-						onSubmitted={onSubmitted}
-						stateKey={stateKey}
-					/>
-				</>
+				<PreviewFrame
+					key={JSON.stringify([revision, actions.decision.key, props.formToolUseId])}
+					{...props}
+					actions={actions}
+					bundle={bundle}
+				/>
 			) : (
-				<Group>
-					<Loader size="sm" />
-					<Text size="sm">{t("genUi.loading")}</Text>
+				<Group gap="xs" justify="center" flex={1}>
+					<Loader size="xs" />
+					<Text size="xs">{t("genUi.loading")}</Text>
 				</Group>
+			)}
+			{bundle?.publicationPending && (
+				<Text role="status" size="xs" px="sm" py={4}>
+					{t("genUi.publicationPending")}
+				</Text>
+			)}
+			{status &&
+				(status === "sending" ||
+				status === "sent" ||
+				status === "filled" ||
+				status === "request.answered" ? (
+					<Text role="status" aria-live="polite" size="xs" px="sm" py="xs">
+						{t(`genUi.${status}`)}
+					</Text>
+				) : (
+					<Input.Error role="alert" px="sm" py="xs">
+						{t(`genUi.${status}`)}
+					</Input.Error>
+				))}
+			{viewer.internalFileViewerTarget && (
+				<CanvasFileDrawer narratorId={props.narratorId} viewer={viewer} />
 			)}
 		</Stack>
 	);
 }
 
-/**
- * The app run in place in its chat card. Built from the files as they are on disk, like
- * the expanded preview; a failure takes the frame's place and the card offers a retry.
- */
-export function AppFrame({
-	narratorId,
-	file,
-	height,
-	formToolUseId,
-	onSubmitted,
-	stateKey,
-}: {
-	narratorId: string;
-	file: GenUiFileReference;
-	height: number;
-	formToolUseId?: string;
-	onSubmitted?: () => void;
-	stateKey?: string;
-}) {
-	const { t } = useTranslation("narrator");
-	const { bundle, error, reload } = useGenUI(narratorId, file);
-	if (error)
-		return (
-			<Alert color="red" p="xs" style={{ height, overflow: "auto" }}>
-				<Text size="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-					{t("genUi.loadFailed")}
-					{"\n"}
-					{error}
-				</Text>
-				<Button size="compact-xs" variant="light" mt={4} onClick={reload}>
-					{t("genUi.reload")}
-				</Button>
-			</Alert>
-		);
-	if (!bundle)
-		return (
-			<Group gap="xs" style={{ height }} align="center" justify="center">
-				<Loader size="xs" />
-				<Text size="xs" c="dimmed">
-					{t("genUi.loading")}
-				</Text>
-			</Group>
-		);
-	return (
-		<PreviewFrame
-			narratorId={narratorId}
-			bundle={bundle}
-			title={file.title}
-			failureMessage={t("genUi.renderFailed")}
-			height={height}
-			formToolUseId={formToolUseId}
-			onSubmitted={onSubmitted}
-			stateKey={stateKey}
-		/>
-	);
-}
-
-function httpUrl(value: string): string | null {
-	try {
-		const url = new URL(value);
-		return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-	} catch {
-		return null;
-	}
-}
-
 function PreviewFrame({
+	onLimited,
 	narratorId,
+	file: { title, toolCallId, previewOnly },
 	bundle,
-	title,
-	failureMessage,
-	height,
 	formToolUseId,
 	onSubmitted,
 	stateKey,
-}: {
-	narratorId: string;
-	bundle: PreviewBundle;
-	title: string;
-	failureMessage: string;
-	height: number | string;
-	/** Set while a render({path}) call waits for this app's submit as its tool result. */
-	formToolUseId?: string;
-	/** The answer reached the waiting call: the card has nothing left to ask. */
-	onSubmitted?: () => void;
-	/** Tool call this app belongs to; keys the draft it persists across frame rebuilds. */
-	stateKey?: string;
-}) {
-	const { t } = useTranslation("narrator");
-	// An app is code the agent wrote, running in the reader's session: nothing it sends
-	// reaches the conversation, and no link opens, until the reader has seen it and said so.
-	const [request, setRequest] = useState<{ kind: "prompt" | "link"; text: string } | null>(null);
-	const [sendFailed, setSendFailed] = useState(false);
+	actions: { dispatch, busy, decision, owner, conversationId, targetNarratorId, messageRoute },
+}: FilePreviewProps & { bundle: PreviewBundle; actions: Actions }) {
+	const { t, i18n } = useTranslation("narrator");
+	const [request, setRequest] = useState<(PreviewAction & { recipient?: string }) | null>(null);
 	const pending = useRef(false);
 	const frame = useRef<HTMLIFrameElement>(null);
 	const loads = useRef(0);
@@ -167,194 +211,182 @@ function PreviewFrame({
 	const [navigated, setNavigated] = useState(false);
 	// Theme changes update only tokens/provider state, never recreate the user's open UI.
 	const [srcDoc] = useState(() =>
-		createPreviewShell(bundle, readPreviewTheme(), failureMessage, {
+		createIsolatedAppShell(bundle, readPreviewTheme(), t("genUi.renderFailed"), {
 			kit: bundle.kitRuntime,
-			// 应用上次交出来的草稿；它在挂载时就能读到，晚一步注入就来不及了。
-			restored: stateKey ? readAppState(stateKey) : null,
+			interactive: !previewOnly,
+			locale: i18n.resolvedLanguage,
+			restored: decision.restore(),
 		}),
 	);
-	const sendTheme = () =>
+	const { prepareForm, formFailed, submitting } = useFormDelivery({
+		narratorId,
+		formToolUseId,
+		toolCallId,
+		stateKey,
+		documentKey: navigated ? null : srcDoc,
+		onSubmitted,
+	});
+	// A delayed legacy confirmation must never follow a retargeted view.
+	useLayoutEffect(() => {
+		pending.current = false;
+		setRequest(null);
+	}, [narratorId, formToolUseId, toolCallId, stateKey, conversationId, targetNarratorId]);
+	const sendTheme = useCallback(() => {
 		frame.current?.contentWindow?.postMessage(
 			{ type: "narrafork:preview-theme", theme: readPreviewTheme() },
 			"*",
 		);
-	useEffect(() => {
+	}, []);
+	// Keep both the pending theme update and the navigation probe across view changes.
+	useLayoutEffect(() => {
 		if (navigated) return;
-		const update = () =>
-			frame.current?.contentWindow?.postMessage(
-				{ type: "narrafork:preview-theme", theme: readPreviewTheme() },
-				"*",
-			);
+		onLimited(false);
+		const unsubscribe = subscribeHostPresentation(sendTheme);
+		return () => {
+			clearTimeout(loadProbe.current);
+			unsubscribe();
+		};
+	}, [navigated, sendTheme, onLimited]);
+	useLayoutEffect(() => {
+		if (navigated) return;
 		const onNavigation = (event: MessageEvent) => {
-			if (event.source !== frame.current?.contentWindow) return;
+			if (event.source !== frame.current?.contentWindow || owner !== getAuthSnapshot()) return;
 			if (event.data?.type === "narrafork:preview-left") setNavigated(true);
-			const data = event.data as {
-				type?: unknown;
-				action?: unknown;
-				value?: unknown;
-				fields?: unknown;
-				message?: unknown;
-			} | null;
+			if (event.data?.type === "narrafork:preview-limited") onLimited(true);
+			const data = event.data as (CanvasAction & { type?: unknown }) | null;
+			// The relay forwards trusted actions only from its private port. Legacy
+			// postMessage requests and external links still require host confirmation.
+			const direct = data?.type === "narrafork:canvas-action";
 			if (
-				data?.type === "narrafork:ui-action" &&
-				typeof data.value === "string" &&
-				!pending.current
+				!previewOnly &&
+				(direct || data?.type === "narrafork:ui-action") &&
+				!pending.current &&
+				!submitting.current &&
+				!busy.current
 			) {
-				const text = data.value.trim().slice(0, 2000);
+				const reply = data.action === "submit" || data.action === "sendPrompt";
+				if (reply && formToolUseId !== undefined) {
+					// Both bridges answer the original wait, even if a button names a chat target.
+					const answer = prepareForm(
+						data.action === "submit"
+							? data
+							: {
+									value: data.value,
+									message: data.value,
+									fields: {},
+								},
+					);
+					if (!answer) return;
+					pending.current = true;
+					setRequest({ kind: "form", ...answer });
+					return;
+				}
+				if (direct && data.action !== "openLink" && data.action !== "sendPrompt") {
+					void dispatch(data);
+					return;
+				}
+				if (typeof data.value !== "string") return;
+				const text = data.value.trim();
 				if (!text) return;
 				if (data.action === "openLink") {
-					const url = httpUrl(text);
+					const url = httpUrl(text.slice(0, direct ? 4096 : 2000));
 					if (!url) return;
 					pending.current = true;
 					setRequest({ kind: "link", text: url });
-				} else if (data.action === "sendPrompt" || data.action === "submit") {
-					pending.current = true;
-					// A render({path}) call waits for exactly this submit, so it becomes the
-					// tool result. Only a call that already ended falls back to a chat message.
-					if (
-						data.action === "submit" &&
-						formToolUseId &&
-						data.fields &&
-						typeof data.fields === "object"
-					) {
-						// An app loads slower than markup, so the call may not be waiting yet:
-						// retry briefly before falling back to an ordinary chat message.
-						const deliver = async (tries: number): Promise<void> => {
-							const client = await import("./kit-client");
-							const delivered = await client.answerGenUiForm(narratorId, formToolUseId, {
-								status: "submitted",
-								message: typeof data.message === "string" ? data.message : text,
-								fields: data.fields as Record<string, unknown>,
-							});
-							if (delivered === "answered") {
-								pending.current = false;
-								onSubmitted?.();
-								return;
-							}
-							if (tries > 0) {
-								await new Promise((resume) => setTimeout(resume, 1000));
-								return deliver(tries - 1);
-							}
-							setRequest({ kind: "prompt", text });
-						};
-						void deliver(5).catch(() => {
-							pending.current = false;
-						});
+				} else if (reply) {
+					// Legacy actions have no target override. Never let frame text supply the
+					// destination shown by the host, or re-resolve it after confirmation.
+					const route = messageRoute(text, direct ? data.targetNarratorId : undefined);
+					if (!route) return;
+					if (direct && route.direct) {
+						void dispatch(data);
 						return;
 					}
-					setRequest({ kind: "prompt", text });
+					pending.current = true;
+					setRequest({ kind: "prompt", text, recipient: route.target });
 				}
 			}
 			if (data?.type === "narrafork:ui-persist") {
 				const values = (data as { values?: unknown }).values;
-				if (stateKey && values && typeof values === "object" && !Array.isArray(values))
-					writeAppState(stateKey, values as Record<string, unknown>);
+				if (values && typeof values === "object" && !Array.isArray(values))
+					decision.persist(values as Record<string, unknown>);
 				return;
 			}
 			if (event.data?.type === "narrafork:preview-present" && event.data.id === loads.current)
 				clearTimeout(loadProbe.current);
 		};
 		window.addEventListener("message", onNavigation);
-		const unsubscribe = subscribeHostPresentation(update);
-		return () => {
-			clearTimeout(loadProbe.current);
-			window.removeEventListener("message", onNavigation);
-			unsubscribe();
-		};
-	}, [navigated, formToolUseId, narratorId, onSubmitted, stateKey]);
-	const done = () => {
-		pending.current = false;
-		setRequest(null);
-	};
+		return () => window.removeEventListener("message", onNavigation);
+	}, [
+		navigated,
+		previewOnly,
+		formToolUseId,
+		prepareForm,
+		submitting,
+		decision,
+		owner,
+		onLimited,
+		busy,
+		dispatch,
+		messageRoute,
+	]);
 	const send = (text: string) => {
-		done();
-		setSendFailed(false);
-		void api.sendNarratorMessage(narratorId, text).catch(() => setSendFailed(true));
-	};
-	if (navigated) return <Alert color="orange">{t("genUi.navigationStopped")}</Alert>;
-	const bar = {
-		position: "absolute",
-		insetInline: 0,
-		bottom: 0,
-		minHeight: 34,
-		background: "var(--mantine-color-body)",
-		borderTop: "1px solid var(--mantine-color-default-border)",
-	} as const;
-	const barText = {
-		flex: 1,
-		minWidth: 0,
-		maxHeight: 96,
-		overflow: "auto",
-		whiteSpace: "pre-wrap",
-		overflowWrap: "anywhere",
-	} as const;
-	return (
-		<Box style={{ position: "relative", height }}>
-			{frameElement()}
-			{request?.kind === "link" ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar}>
-					<Text size="xs" style={barText} title={request.text}>
-						{t("genUi.linkConfirm", { url: request.text })}
-					</Text>
-					<Button
-						size="compact-xs"
-						component="a"
-						href={request.text}
-						target="_blank"
-						rel="noopener noreferrer"
-						onClick={done}
-					>
-						{t("genUi.linkOpen")}
-					</Button>
-					<Button size="compact-xs" variant="subtle" onClick={done}>
-						{t("genUi.cancel")}
-					</Button>
-				</Group>
-			) : request ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar}>
-					<Text size="xs" style={barText} title={request.text}>
-						{t("genUi.promptConfirm", { text: request.text })}
-					</Text>
-					<Button size="compact-xs" onClick={() => send(request.text)}>
-						{t("genUi.promptSend")}
-					</Button>
-					<Button size="compact-xs" variant="subtle" onClick={done}>
-						{t("genUi.cancel")}
-					</Button>
-				</Group>
-			) : sendFailed ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar} role="alert">
-					<Text size="xs" c="red" truncate style={{ flex: 1, minWidth: 0 }}>
-						{t("genUi.sendFailed")}
-					</Text>
-				</Group>
-			) : null}
-		</Box>
-	);
-	function frameElement() {
-		return (
-			<iframe
-				ref={frame}
-				title={title}
-				sandbox="allow-scripts"
-				referrerPolicy="no-referrer"
-				srcDoc={srcDoc}
-				onLoad={() => {
-					// Best-effort teardown, NOT a network firewall: navigation has already happened.
-					if (++loads.current > 1) setNavigated(true);
-					else {
-						// Immediate navigation can replace srcdoc before its first load. Probe only
-						// for best-effort teardown, not authentication or proof of zero external IO.
-						loadProbe.current = setTimeout(() => setNavigated(true), 1000);
-						frame.current?.contentWindow?.postMessage(
-							{ type: "narrafork:preview-check", id: loads.current },
-							"*",
-						);
-						sendTheme();
-					}
-				}}
-				style={{ width: "100%", height: "100%", border: 0, display: "block" }}
-			/>
+		if (getAuthSnapshot() !== owner || busy.current || !request?.recipient) return false;
+		void dispatch(
+			{ action: "sendPrompt", value: text, targetNarratorId: request.recipient },
+			request.recipient,
 		);
-	}
+		return true;
+	};
+	if (navigated)
+		return (
+			<Alert variant="default" color="yellow">
+				{t("genUi.navigationStopped")}
+			</Alert>
+		);
+	return (
+		<>
+			<PreviewViewport>
+				<iframe
+					ref={frame}
+					title={title}
+					sandbox="allow-scripts"
+					referrerPolicy="no-referrer"
+					srcDoc={srcDoc}
+					onLoad={() => {
+						// The outer frame is a fixed relay. Its navigation is always unexpected.
+						if (++loads.current > 1) setNavigated(true);
+						else {
+							// Check that the nested app booted as well, not just the relay.
+							loadProbe.current = setTimeout(() => setNavigated(true), 1000);
+							frame.current?.contentWindow?.postMessage(
+								{ type: "narrafork:preview-check", id: loads.current },
+								"*",
+							);
+							sendTheme();
+						}
+					}}
+					style={previewFrameStyle}
+				/>
+			</PreviewViewport>
+			{request?.recipient && (
+				<Text size="xs" px="xs" pt="xs" style={{ overflowWrap: "anywhere" }}>
+					{t("genUi.promptTarget")}{" "}
+					<bdi dir="ltr" data-preview-recipient>
+						{request.recipient}
+					</bdi>
+				</Text>
+			)}
+			<PreviewActionBar
+				action={request}
+				formFailed={formFailed}
+				sendFailed={false}
+				onSend={send}
+				onDone={() => {
+					pending.current = false;
+					setRequest(null);
+				}}
+			/>
+		</>
+	);
 }

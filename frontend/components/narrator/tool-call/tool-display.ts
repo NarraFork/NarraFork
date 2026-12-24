@@ -54,6 +54,7 @@ export type ToolCategory =
 	| "recall"
 	| "skill"
 	| "browser"
+	| "computerUse"
 	| "knowledge"
 	| "outline"
 	| "schedule"
@@ -127,12 +128,8 @@ const RECALL_TOOLS = new Set(["Recall"]);
 const SCHEDULE_TOOLS = new Set(["ScheduledTask"]);
 const SKILL_TOOLS = new Set(["Skill"]);
 const BROWSER_TOOLS = new Set(["Browser"]);
-/**
- * The draw.io canvas tool shares the browser card's shape (an action verb plus a
- * small subject), so it reuses that category rather than introducing a new one
- * that would need its own colour, icon and layout measurement.
- */
-const DRAWIO_TOOLS = new Set(["Drawio"]);
+/** Desktop control on the NarraFork host: its input is app/element, not URL/selector. */
+const COMPUTER_USE_TOOLS = new Set(["ComputerUse"]);
 /**
  * ContextAsk reads another subagent's persisted context through the summary
  * model. Its input (`id` + `questions[]`) overlaps with neither Send's message
@@ -180,7 +177,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 	if (SCHEDULE_TOOLS.has(name)) return "schedule";
 	if (SKILL_TOOLS.has(name)) return "skill";
 	if (BROWSER_TOOLS.has(name)) return "browser";
-	if (DRAWIO_TOOLS.has(name)) return "browser";
+	if (COMPUTER_USE_TOOLS.has(name)) return "computerUse";
 	if (KNOWLEDGE_TOOLS.has(name)) return "knowledge";
 	if (OUTLINE_TOOLS.has(name)) return "outline";
 	if (CONTEXT_ASK_TOOLS.has(name)) return "contextAsk";
@@ -190,6 +187,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 			"ListWorktrees",
 			"CreateWorktree",
 			"AttachWorktree",
+			"RemoveWorktree",
 			"GetWorktreeOperation",
 			"SwitchWorkingDirectory",
 			"SwitchDevice",
@@ -238,6 +236,7 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		case "webSearch":
 		case "webFetch":
 		case "browser":
+		case "computerUse":
 			return "teal";
 		case "tasks":
 			return "teal";
@@ -250,12 +249,12 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		// does, and the glyph disambiguates.
 		case "transfer":
 			return "blue";
+		// Same indigo: these fetch information from another session / auxiliary model
+		// rather than mutating files or talking to the user. Send/ask's blue stays
+		// with the communication pair.
 		case "taskOutput":
 		case "await":
 		case "watch":
-		// Same indigo: both fetch information from another session / auxiliary model
-		// rather than mutating files or talking to the user. Send/ask's blue stays
-		// with the communication pair.
 		case "contextAsk":
 			return "indigo";
 		case "agent":
@@ -330,14 +329,15 @@ import {
 import { readLeafText } from "@shared/pretext-layout/tool-io-projection";
 import {
 	hasSubagentToolInputSummary,
-	type SubagentToolInputSummary,
 	subagentSummaryToPartialInput,
+	type SubagentToolInputSummary,
 } from "@shared/subagent-tool-summary";
 import {
 	TEAM_TOOL_ITEM_ACTIONS,
 	teamToolActionKey,
 	teamToolLabelKey,
 } from "@shared/team-tool-actions";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { agentTargetDisplay, formatAgentIdForDisplay } from "./agent-id-display";
 
 /**
@@ -517,12 +517,12 @@ export function getSummary(
 		(input as Record<string, unknown>)._streamingChars != null
 	) {
 		const fields = (input as Record<string, unknown>)._streamingFields as
-			| Record<string, string>
-			| undefined;
+			Record<string, string> | undefined;
 		const filePath = (input as Record<string, unknown>)._streamingFilePath as string | undefined;
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {
-			const parts = [fields.subagent_type, fields.description].filter(Boolean);
+			if (fields.update) return `update: ${short(fields.update, 80)}`;
+			const parts = [fields.template || fields.subagent_type, fields.title].filter(Boolean);
 			if (parts.length > 0) return parts.join(": ");
 		}
 		if (toolName === "Edit") {
@@ -549,8 +549,11 @@ export function getSummary(
 			const id = extractField(metadata, "targetLabel") || extractField(input, "id");
 			return short([type, id].filter(Boolean).join(": ") || toolName, 80);
 		}
-		case "workspace":
-			return short(workspaceSummary(toolName, input, labels), 80);
+		case "workspace": {
+			const summary = workspaceSummary(toolName, input, labels);
+			// Keep the exact removal target in the header tooltip even when the row elides it.
+			return toolName === "RemoveWorktree" ? summary : short(summary, 80);
+		}
 		case "read": {
 			const fp = getFilePath(input);
 			if (!fp) return "";
@@ -636,9 +639,12 @@ export function getSummary(
 			return taskId ? `Check ${taskId}` : "Check task output";
 		}
 		case "agent": {
+			const update = extractField(input, "update");
+			if (update) return `update: ${short(update, 80)}`;
 			const parts = [
-				extractField(input, "subagent_type"),
-				extractField(input, "description"),
+				extractField(input, "template") || extractField(input, "subagent_type"),
+				// Calls from before `title` was required named the session in `description`.
+				extractField(input, "title", "description") || short(extractField(input, "task") || "", 80),
 			].filter(Boolean);
 			return parts.length > 0 ? parts.join(": ") : toolName;
 		}
@@ -771,15 +777,13 @@ export function getSummary(
 			const selector = extractField(input, "selector");
 			if (url) return `${action || "Browser"}: ${short(url, 45)}`;
 			if (selector) return `${action || "Browser"}: ${short(selector, 40)}`;
-			// Drawio shares this category but names a canvas, not a URL/selector.
-			if (DRAWIO_TOOLS.has(toolName)) {
-				const title = extractField(input, "title");
-				const canvas = extractField(input, "session_id");
-				if (title) return `${action}: ${short(title, 45)}`;
-				if (canvas) return `${action}: ${short(canvas, 20)}`;
-				return action;
-			}
 			return action || "Browser";
+		}
+		case "computerUse": {
+			const action = extractField(input, "action");
+			const app = extractField(input, "app");
+			if (app) return short(`${action || "ComputerUse"}: ${app}`, 60);
+			return action || "ComputerUse";
 		}
 		case "knowledge":
 			return knowledgeSummary(toolName, input, metadata);
@@ -902,7 +906,7 @@ export const TRACE_ROW_TITLE_MAX_CHARS = 80;
 /** `Tool · summary` for a compact row, truncated to {@link TRACE_ROW_TITLE_MAX_CHARS}. */
 export function traceRowTitle(toolName: string, summary: string | null | undefined): string {
 	// `Task` is the wire name; every surface shows the friendlier "Agent".
-	const name = toolName === "Task" ? "Agent" : toolName;
+	const name = toolDisplayName(toolName);
 	const text = summary ? `${name} · ${summary}` : name;
 	return text.length > TRACE_ROW_TITLE_MAX_CHARS
 		? `${text.slice(0, TRACE_ROW_TITLE_MAX_CHARS - 3)}…`

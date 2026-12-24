@@ -21,12 +21,12 @@ import { WebviewPanel } from "../browser/WebviewPanel";
 import { NarratorDockContext } from "../dock/NarratorDockContext";
 import { OutlineDockPanel } from "../dock/OutlineDockPanel";
 import {
+	AttentionDockPanel,
 	BrowserDockPanel as BrowserToolAdapter,
 	CommunicationDockPanel as CommunicationToolAdapter,
 	DetailsDockPanel as DetailsToolAdapter,
-	DrawioDockPanel as DrawioToolAdapter,
-	FileTreeDockPanel as FileTreeToolAdapter,
 	FileDockPanel as FileViewerAdapter,
+	FileTreeDockPanel as FileTreeToolAdapter,
 	GitDockPanel as GitToolAdapter,
 	KnowledgeDockPanel as KnowledgePanelAdapter,
 	SearchDockPanel as SearchToolAdapter,
@@ -36,11 +36,15 @@ import {
 	TerminalDockPanel as TerminalToolAdapter,
 	TimelineDockPanel as TimelineToolAdapter,
 	ToolPanelShell,
+	UiPreviewDockPanel,
 	UserChatDockPanel as UserChatToolAdapter,
 } from "../dock/panels";
 import { useFilePanelSourceOpener } from "../file-panel/file-panel-navigation";
+import {
+	DockviewNarratorPanelVisibilityProvider,
+	NarratorPanelVisibilityProvider,
+} from "../narrator-panel-visibility";
 import { NarratorPanel } from "../NarratorPanel";
-import { DockviewNarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
 import type {
 	FilePanelParams,
 	KnowledgePanelParams,
@@ -63,7 +67,6 @@ import {
 	type WorkspaceOutlinePanelParams,
 	type WorkspacePanelParams,
 } from "./panel-types";
-import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 import {
 	useWorkspaceDirectorActive,
 	useWorkspaceId,
@@ -72,6 +75,7 @@ import {
 	workspaceResourceOwner,
 } from "./workspace-dock";
 import { useOutlineMemberActions, usePersistOutlineMember } from "./workspace-outline";
+import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 
 export type {
 	NarratorPanelParams,
@@ -93,7 +97,7 @@ const WorkspaceTerminalPanel = lazy(() =>
 
 /** Narrator cell adapter. Child sessions use the shared temporary resource window. */
 function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
-	const { narratorId } = props.params;
+	const { narratorId, highlightMessageId, highlightToolCallId, highlightRequestId } = props.params;
 	const { ref: compactRef, compact } = usePanelCompact();
 	const { ref, geometryReady } = usePanelGeometryReady(compactRef);
 	const directorActive = useWorkspaceDirectorActive();
@@ -103,7 +107,7 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 		narratorId,
 	);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 	const dockValue = useWorkspaceNarratorDockValue(narratorId, props.api.id);
 	const outlineOpener = useWorkspaceOutlineOpener(narratorId, props.api.id);
@@ -113,6 +117,17 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 		if (title && title !== props.api.title) props.api.setTitle(title);
 	}, [narratorTitle, props.api]);
 
+	// The next entry into Director unmounts this chat; its next mount is not another click.
+	useLayoutEffect(() => {
+		if (directorActive && highlightRequestId) {
+			props.api.updateParameters({
+				highlightMessageId: undefined,
+				highlightToolCallId: undefined,
+				highlightRequestId: undefined,
+			});
+		}
+	}, [directorActive, highlightRequestId, props.api]);
+
 	const content = (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
 			{geometryReady && !directorActive && (
@@ -120,6 +135,9 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 					<NarratorPanel
 						key={narratorId}
 						narratorId={narratorId}
+						highlightMessageId={highlightMessageId}
+						highlightToolCallId={highlightToolCallId}
+						highlightRequestId={highlightRequestId}
 						compact={compact}
 						onClose={close}
 						onHeaderPointerDown={onHeaderPointerDown}
@@ -139,8 +157,14 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 }
 
 function SubagentDockPanel(props: IDockviewPanelProps<SubagentPanelParams>) {
-	const { hostNarratorId, subagentNarratorId, highlightMessageId, highlightRequestId } =
-		props.params;
+	const {
+		hostNarratorId,
+		subagentNarratorId,
+		highlightMessageId,
+		highlightToolCallId,
+		highlightRequestId,
+	} = props.params;
+	const director = useWorkspaceDirectorActive();
 	const { ref, compact } = usePanelCompact();
 	const dockValue = useWorkspaceNarratorDockValue(hostNarratorId, props.api.id);
 	const outlineOpener = useWorkspaceOutlineOpener(hostNarratorId, props.api.id);
@@ -160,19 +184,26 @@ function SubagentDockPanel(props: IDockviewPanelProps<SubagentPanelParams>) {
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<OutlineOpenerProvider value={outlineOpener}>
-				<SubagentSessionPanelContent
-					subagentNarratorId={subagentNarratorId}
-					compact={compact}
-					onClose={close}
-					onHeaderPointerDown={onHeaderPointerDown}
-					onViewSubagentSession={dockValue?.openSubagentPanel}
-					onOpenFilePanel={openFilePanel}
-					onTitleChange={handleTitleChange}
-					highlightMessageId={highlightMessageId}
-					highlightRequestId={highlightRequestId}
-				/>
-			</OutlineOpenerProvider>
+			<NarratorDockContext.Provider value={dockValue}>
+				<OutlineOpenerProvider value={outlineOpener}>
+					<NarratorPanelVisibilityProvider
+						value={!director || props.api.location.type === "floating"}
+					>
+						<SubagentSessionPanelContent
+							subagentNarratorId={subagentNarratorId}
+							compact={compact}
+							onClose={close}
+							onHeaderPointerDown={onHeaderPointerDown}
+							onViewSubagentSession={dockValue?.openSubagentPanel}
+							onOpenFilePanel={openFilePanel}
+							onTitleChange={handleTitleChange}
+							highlightMessageId={highlightMessageId}
+							highlightToolCallId={highlightToolCallId}
+							highlightRequestId={highlightRequestId}
+						/>
+					</NarratorPanelVisibilityProvider>
+				</OutlineOpenerProvider>
+			</NarratorDockContext.Provider>
 		</Box>
 	);
 }
@@ -228,9 +259,6 @@ function NarratorToolDockPanel(props: IDockviewPanelProps<NarratorToolPanelParam
 			break;
 		case "browser":
 			inner = <BrowserToolAdapter {...toolProps} />;
-			break;
-		case "drawio":
-			inner = <DrawioToolAdapter {...toolProps} />;
 			break;
 		case "tasks":
 			inner = <TasksToolAdapter {...toolProps} />;
@@ -407,6 +435,27 @@ function WorkspaceOutlineDockPanel(props: IDockviewPanelProps<WorkspaceOutlinePa
 	return <WorkspaceOutlineResourcePanel {...props} />;
 }
 
+function WorkspaceAttentionPanel(props: Parameters<typeof AttentionDockPanel>[0]) {
+	const dockValue = useWorkspaceNarratorDockValue(props.params.hostNarratorId, props.api.id);
+	const director = useWorkspaceDirectorActive();
+	return (
+		<NarratorDockContext.Provider value={dockValue}>
+			<NarratorPanelVisibilityProvider value={!director || props.api.location.type === "floating"}>
+				<AttentionDockPanel {...props} />
+			</NarratorPanelVisibilityProvider>
+		</NarratorDockContext.Provider>
+	);
+}
+
+function WorkspaceUiPreviewPanel(props: Parameters<typeof UiPreviewDockPanel>[0]) {
+	const dockValue = useWorkspaceNarratorDockValue(props.params.hostNarratorId, props.api.id);
+	return (
+		<NarratorDockContext.Provider value={dockValue}>
+			<UiPreviewDockPanel {...props} />
+		</NarratorDockContext.Provider>
+	);
+}
+
 function WorkspaceOutlineResourcePanel(props: IDockviewPanelProps<WorkspaceOutlinePanelParams>) {
 	const host = (props.params as { hostNarratorId: string }).hostNarratorId;
 	const dockValue = useWorkspaceNarratorDockValue(host, props.api.id);
@@ -484,7 +533,9 @@ export const workspacePanelComponents = {
 	[PANEL_COMPONENT.subagent]: withResourceFrame(SubagentDockPanel),
 	[PANEL_COMPONENT.file]: withResourceFrame(WorkspaceFileDockPanel),
 	[PANEL_COMPONENT.knowledge]: withResourceFrame(WorkspaceKnowledgeDockPanel),
+	[PANEL_COMPONENT.uiPreview]: withResourceFrame(WorkspaceUiPreviewPanel),
+	[PANEL_COMPONENT.attention]: withResourceFrame(WorkspaceAttentionPanel),
 	[PANEL_COMPONENT.outline]: withResourceFrame(WorkspaceOutlineDockPanel),
 	[PANEL_COMPONENT.plugin]: withResourceFrame(WorkspacePluginDockPanel),
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 } satisfies Record<string, React.FunctionComponent<IDockviewPanelProps<any>>>;

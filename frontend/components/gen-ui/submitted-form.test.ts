@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readSubmittedForm, submittedText } from "./InlineRender";
+import { readSubmittedForm, submittedText } from "./form-delivery";
 
 describe("what a submit sends", () => {
 	test("the confirmed text is built from the values that are sent, not from the frame", () => {
@@ -27,11 +27,35 @@ describe("what a submit sends", () => {
 		expect(JSON.stringify(form?.fields).length).toBeLessThanOrEqual(32 * 1024);
 		expect(form?.fields).not.toHaveProperty("bad name");
 		expect(form?.fields.nested).toBe('{"deep":1}');
-		expect(submittedText(form as NonNullable<typeof form>).length).toBeLessThanOrEqual(2000);
+	});
+
+	test("ordinary chat can detect over-budget labels and values without losing the last field", () => {
+		const first = "a".repeat(1000);
+		const last = "b".repeat(1000);
+		const text = submittedText({ message: "Choice", fields: { first, last } });
+		expect(text).toBe(`Choice\nfirst: ${first}\nlast: ${last}`);
+		expect(text?.length).toBeGreaterThan(2000);
+		expect(submittedText({ message: " Vote ", fields: {} })).toBe("Vote");
+		expect(
+			submittedText({ message: "Vote", fields: { notes: Array(20).fill(first.repeat(2)) } }),
+		).toBeNull();
 	});
 
 	test("a submit without a form object is not a form", () => {
 		expect(readSubmittedForm({ message: "x", fields: [] })).toBeNull();
 		expect(readSubmittedForm({ fields: {} })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: new Map() })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: null })).toBeNull();
+	});
+
+	test("rejects non-JSON fields and oversized lists without losing the frame", () => {
+		const fields: Record<string, unknown> = {};
+		fields.cycle = fields;
+		expect(readSubmittedForm({ message: "x", fields })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: { bigint: 1n } })).toBeNull();
+		const list = Array(200).fill("x".repeat(100));
+		expect(
+			readSubmittedForm({ message: "x", fields: { a: list, b: list, c: list, d: list } }),
+		).toBeNull();
 	});
 });

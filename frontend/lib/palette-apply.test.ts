@@ -25,7 +25,10 @@ describe("palette application", () => {
 	test("slate is opt-in and does not override OLED dark slots", () => {
 		const css = buildPaletteCss({ ...DEFAULT_PALETTE, neutral: "slate" });
 		expect(css).toContain("#111113");
-		expect(css).toContain("--mantine-color-dark-7: #111113;");
+		expect(css).toContain("--mantine-color-dark-8: #111113;");
+		expect(css).toContain("--mantine-color-dark-7: #212225;");
+		expect(css).toContain("--mantine-color-surface-page: #f0f0f3;");
+		expect(css).toContain("--mantine-color-surface-panel: #fcfcfd;");
 		expect(css).toContain(':root[data-mantine-color-scheme="dark"]:not([data-oled="true"])');
 		expect(css).not.toContain("--mantine-color-indigo-");
 		expect(accentRampOverride({ ...DEFAULT_PALETTE, neutral: "slate" }, null)).toBeNull();

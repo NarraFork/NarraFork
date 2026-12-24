@@ -1,3 +1,9 @@
+import {
+	AGENT_CAPABILITY_KEYS,
+	type AgentCapabilityChanges,
+	type AgentCapabilityKey,
+	type AgentCapabilityMode,
+} from "@shared/agent-capabilities";
 import { REASONING_EFFORT_VALUES } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort, SUBAGENT_POOL_TYPES } from "@shared/subagent-model-policy";
 import { z } from "zod/v4";
@@ -9,10 +15,11 @@ import { LOCAL_DEVICE_ID } from "../execution/backend";
 import { localPathSemantics } from "../execution/path-semantics";
 import { resolveRemoteSubagentDirectory } from "../execution/subagent-directory";
 import { getToolBackend } from "../execution/tool-backend";
+import { zodToJsonSchema } from "../tool-registry";
 import type { AgentConfig, ToolContext, ToolDefinition, ToolResult } from "../types";
 import { looseNumber, normalizeNumber } from "./number-param";
 
-const PROMPT_DESCRIPTION = "Initial message for the new session. Required if task is omitted.";
+const PROMPT_DESCRIPTION = "Initial message. Only required when launching without a task.";
 const TIMEOUT_DESCRIPTION =
 	"Execution timeout in milliseconds (default: 5 hours). Use 0 for no wall-clock limit.";
 
@@ -26,14 +33,18 @@ const TASK_DESCRIPTION =
 	"Task text to assign to the new session. Its recipient reports completion explicitly with Send; a final chat reply does not complete it. This is not an outline address.";
 
 const ISOLATION_DESCRIPTION =
-	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base, or from base, and its own worktree) and starts the agent there (default subagent_type "worker"). ' +
+	'Team coordinators only: "worktree" creates a team work item (its own branch from the team\'s base, or from base, and its own worktree) and starts the agent there. ' +
 	"When that run ends with no commit and no uncommitted change, the worktree is removed and the item cancelled; otherwise the item stays in progress. Not combinable with workdir.";
 
 const BASE_DESCRIPTION =
 	"With isolation \"worktree\": the branch the work item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base.";
 
 const TITLE_DESCRIPTION =
-	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";
+	"Required when starting a session: a short, specific name for its work (3–7 words), shown to people wherever the session appears. " +
+	"With isolation \"worktree\" it is also the work item's title and names its branch; a title without English words leaves the branch to alias's English words. Omit with update, archive and unarchive.";
+
+const MISSING_TITLE =
+	'Agent needs a title for the new session; nothing was started. Call it again with the same arguments plus title, a short name for the work, e.g. title: "Review login diff".';
 
 // Use text import so the bundler inlines the file content at build time
 import baseDescription from "./task.txt" with { type: "text" };
@@ -56,7 +67,8 @@ function filterSubagentModels(models: string[]): string[] {
 }
 
 const MODEL_PARAM_BASE =
-	"Override the model for this subagent. Without an explicit model, a configured allowed model pool selects its first available entry and pins the child independently. Without a pool, a selected per-type/custom model preference pins the child; otherwise it follows the parent narrator's current model, including later switches when resumed or before the next model request. Explicit models must also be allowed by the pool. " +
+	"Override the model for this subagent. Without a template, model selection uses worker for a new or queued team work item and general otherwise. If no worker pool is configured, general applies. " +
+	"Without an explicit model, a configured allowed model pool selects its first available entry and pins the child independently. Without a pool, a template's model preference pins the child; otherwise it follows the parent narrator's current model, including later switches when resumed or before the next model request. Explicit models must also be allowed by the pool. " +
 	"`<provider>:<model>` pins that provider; `auto:<model>` lets NarraFork choose any available provider that serves the model and automatically fail over if a provider becomes unavailable — prefer `auto:<model>` when available unless you specifically need to pin a provider.";
 
 /** Dynamic prompt context only; never used to construct tool definitions. */
@@ -102,33 +114,92 @@ export function buildSubagentModelContext(
 
 	// At least one type is restricted: describe the allowed pool per type instead of
 	// dumping every visible model (which would be misleading).
-	let note = `${MODEL_PARAM_BASE}\n\nNote: Subagent model selection is restricted per type. Allowed models — ${restrictedParts.join("; ")}. Models outside the pool for a given type will be ignored.`;
+	let note = `${MODEL_PARAM_BASE}\n\nModel pools by template. Allowed models — ${restrictedParts.join("; ")}. Models outside the matching pool will be ignored.`;
 	if (unrestrictedTypes.length > 0) {
 		note += ` For ${unrestrictedTypes.join(", ")} (not restricted), any available model may be used: ${getAvailableModelsList()}.`;
 	}
 	return note;
 }
 
+const deniedTools = {
+	Agent: "delegate",
+	Browser: "browser",
+	Terminal: "terminal",
+	Write: "write",
+} as const satisfies Record<string, AgentCapabilityKey>;
+
+const capabilityMode = z
+	.union([z.boolean(), z.enum(["inherit"])])
+	.transform((value): AgentCapabilityMode =>
+		value === "inherit" ? value : value ? "allow" : "deny",
+	)
+	.optional();
+const capabilitiesSchema = z.strictObject({
+	write: capabilityMode.describe("Write access. Set false for read-only work."),
+	terminal: capabilityMode.describe("Interactive Terminal access. Requires write access."),
+	browser: capabilityMode.describe("Browser access. Read-only agents can only inspect pages."),
+	delegate: capabilityMode.describe(
+		"Allow this child to start its own agents within the depth limit.",
+	),
+} satisfies Record<AgentCapabilityKey, typeof capabilityMode>);
+
+const RETIRED_PARAMETERS = {
+	stop: 'Agent no longer accepts stop. Use Stop({ type: "agent", id }) instead.',
+	description:
+		"Agent no longer accepts description; nothing was started. Call it again without description, with the new session's name in title.",
+};
+
 function buildParameters() {
 	return z.preprocess(
 		(input, ctx) => {
-			// Point callers of the retired stop spelling to its replacement.
-			if (input && typeof input === "object" && Object.hasOwn(input, "stop")) {
-				ctx.addIssue({
-					code: "custom",
-					path: ["stop"],
-					message: 'Agent no longer accepts stop. Use Stop({ type: "agent", id }) instead.',
-				});
+			// Point callers of a retired parameter to its replacement.
+			if (input && typeof input === "object") {
+				for (const [key, message] of Object.entries(RETIRED_PARAMETERS)) {
+					if (Object.hasOwn(input, key)) ctx.addIssue({ code: "custom", path: [key], message });
+				}
 			}
 			return input;
 		},
 		z.strictObject({
-			description: z.string().optional().describe("A short (3–5 word) title for the new session"),
-			subagent_type: z
+			title: z.string().trim().max(200).optional().describe(TITLE_DESCRIPTION),
+			template: z
 				.string()
+				.trim()
+				.min(1)
 				.optional()
 				.describe(
-					'The type of specialized agent to use for this task. Built-in types: "explore" (read-only codebase exploration), "plan" (architecture planning, only in plan mode), "general" (full write access), "worker" (general plus Terminal, Browser and its own helper agents, which cannot launch further agents). You can also use any custom subagent type name defined by the user.',
+					"Optional custom template name or legacy preset. Omit for normal launches to inherit capabilities.",
+				),
+			subagent_type: z
+				.string()
+				.trim()
+				.min(1)
+				.optional()
+				.describe("Deprecated alias for template. Do not combine with template."),
+			update: z
+				.string()
+				.trim()
+				.min(1)
+				.optional()
+				.describe(
+					"Change a direct child's capabilities by ID or alias. Use only with capabilities, readOnly or deny; does not launch a session.",
+				),
+			capabilities: capabilitiesSchema
+				.optional()
+				.describe(
+					'On launch or update: true allows, false denies, and "inherit" follows the parent. Omit unchanged capabilities. User locks and parent restrictions still apply.',
+				),
+			readOnly: z
+				.boolean()
+				.optional()
+				.describe("Set true to deny writes or false to allow them within the parent's limits."),
+			deny: z
+				.array(z.enum(Object.keys(deniedTools) as (keyof typeof deniedTools)[]))
+				.min(1)
+				.max(AGENT_CAPABILITY_KEYS.length)
+				.optional()
+				.describe(
+					"Deny capabilities by tool name: Agent disables delegation, Write makes the session read-only.",
 				),
 			timeout: looseNumber(TIMEOUT_DESCRIPTION),
 			model: z.string().optional().describe(MODEL_PARAM_BASE),
@@ -145,14 +216,13 @@ function buildParameters() {
 			prompt: z.string().optional().describe(PROMPT_DESCRIPTION),
 			task: z.string().optional().describe(TASK_DESCRIPTION),
 			isolation: z.enum(["worktree"]).optional().describe(ISOLATION_DESCRIPTION),
-			title: z.string().max(200).optional().describe(TITLE_DESCRIPTION),
 			base: z.string().min(1).max(200).optional().describe(BASE_DESCRIPTION),
 			alias: z
 				.string()
 				.optional()
 				.describe(
 					'A short human-readable alias for the new session (e.g. "run-tests", "build-frontend"). ' +
-						"Must be unique within the current session. If omitted, an alias is auto-generated from the description. " +
+						"Must be unique within the current session. If omitted, an alias is auto-generated from the title. " +
 						"Use this alias with Send to address the session later.",
 				),
 
@@ -175,84 +245,62 @@ function buildParameters() {
 	);
 }
 
-function buildRawJsonSchema(): Record<string, unknown> {
-	return {
-		type: "object" as const,
-		properties: {
-			description: {
-				description: "A short (3–5 word) title for the new session",
-				type: "string",
-			},
-			subagent_type: {
-				description:
-					'The type of specialized agent to use for this task. Built-in types: "explore", "plan", "search", "general", "worker". Custom types are also supported.',
-				type: "string",
-			},
-			timeout: {
-				description: TIMEOUT_DESCRIPTION,
-				type: "number",
-			},
-			model: {
-				description: MODEL_PARAM_BASE,
-				type: "string",
-			},
-			reasoning_effort: {
-				description: REASONING_EFFORT_DESCRIPTION,
-				type: "string",
-				enum: REASONING_EFFORT_VALUES,
-			},
-			workdir: {
-				description:
-					"Working directory for the subagent. Defaults to the parent narrator's cwd. When set to a different directory, user approval is required before the subagent is created, and the subagent's permission checks will be scoped to this directory.",
-				type: "string",
-			},
-			alias: {
-				description:
-					'A short human-readable alias for the new session (e.g. "run-tests", "build-frontend"). ' +
-					"Must be unique within the current session. If omitted, an alias is auto-generated from the description. " +
-					"Use this alias with Send to address the session later.",
-				type: "string",
-			},
-
-			archive: {
-				description:
-					"Archive a subagent by its ID or alias. When provided, no new agent is launched. " +
-					"Running work is stopped first. Archived subagents are excluded from TeamStatus " +
-					"broadcast (@all members) and will not be woken by broadcasts; direct Send to them is also rejected.",
-				type: "string",
-			},
-			unarchive: {
-				description:
-					"Restore an archived subagent by its ID or alias so it can receive messages and " +
-					"broadcasts again. When provided, no new agent is launched.",
-				type: "string",
-			},
-			prompt: {
-				description: PROMPT_DESCRIPTION,
-				type: "string",
-			},
-			task: {
-				description: TASK_DESCRIPTION,
-				type: "string",
-			},
-			isolation: {
-				description: ISOLATION_DESCRIPTION,
-				type: "string",
-				enum: ["worktree"],
-			},
-			title: {
-				description: TITLE_DESCRIPTION,
-				type: "string",
-			},
-			base: {
-				description: BASE_DESCRIPTION,
-				type: "string",
-			},
-		},
-		required: [] as string[],
-		additionalProperties: false,
+// Keep the provider schema flat, but dispatch only one validated operation. Anything
+// outside the control and capability fields is a launch parameter, including future fields.
+const parameters = buildParameters().transform((input, ctx) => {
+	const { archive, unarchive, update, capabilities, readOnly, deny, ...launch } = input;
+	const invalid = (message: string) => {
+		ctx.addIssue({ code: "custom", message });
+		return z.NEVER;
 	};
-}
+	if (update && (archive !== undefined || unarchive !== undefined || Object.keys(launch).length)) {
+		return invalid("Agent update only accepts capabilities, readOnly or deny alongside update.");
+	}
+	if (archive || unarchive) {
+		if (archive && unarchive) return invalid("Agent archive and unarchive are mutually exclusive.");
+		if (capabilities || readOnly !== undefined || deny || Object.keys(launch).length) {
+			return invalid(
+				"Agent archive and unarchive cannot be combined with launch or capability fields.",
+			);
+		}
+		if (archive) return { action: "archive" as const, archive };
+		if (unarchive) return { action: "unarchive" as const, unarchive };
+	}
+	if (launch.template && launch.subagent_type) {
+		return invalid("Agent template and subagent_type are mutually exclusive. Use template only.");
+	}
+
+	const changes: AgentCapabilityChanges = capabilities ?? {};
+	if (readOnly !== undefined) {
+		const write = readOnly ? "deny" : "allow";
+		if (changes.write && changes.write !== write)
+			return invalid("readOnly conflicts with capabilities.write.");
+		changes.write = write;
+	}
+	for (const tool of deny ?? []) {
+		const key = deniedTools[tool];
+		if (changes[key] && changes[key] !== "deny") {
+			return invalid(`deny includes ${tool} but ${key} is not set to false.`);
+		}
+		changes[key] = "deny";
+	}
+	const hasChanges = AGENT_CAPABILITY_KEYS.some((key) => changes[key] !== undefined);
+	if (!hasChanges && (update || capabilities)) {
+		return invalid("Specify at least one capability using capabilities, readOnly or deny.");
+	}
+	if (update) return { action: "update" as const, update, capabilities: changes };
+	const { title } = launch;
+	if (!title) {
+		ctx.addIssue({ code: "custom", path: ["title"], message: MISSING_TITLE });
+		return z.NEVER;
+	}
+	return {
+		...launch,
+		title,
+		action: "launch" as const,
+		capabilities: hasChanges ? changes : undefined,
+	};
+});
 
 /**
  * Resolve an Agent archive/unarchive selector to a narrator id.
@@ -269,30 +317,37 @@ async function resolveArchiveTargetId(
 	return resolveAgentLifecycleTarget(callerNarratorId, selector, action);
 }
 
-const parameters = buildParameters();
-
 export const agentTool: ToolDefinition = {
 	name: "Agent",
-	description: `${baseDescription}\nTo cancel a running agent, use Stop({ type: "agent", id }). Agent only launches, archives, or unarchives agents; it does not accept stop. Consult the current model and tool-availability context for available models, search tools and runtime restrictions.`,
+	description: `${baseDescription}\nTo cancel a running agent, use Stop({ type: "agent", id }). Agent does not accept stop. Consult the current model and tool-availability context for available models, search tools and runtime restrictions.`,
 	parameters,
-	rawJsonSchema: buildRawJsonSchema(),
+	rawJsonSchema: { required: [], ...zodToJsonSchema(parameters) },
+	validateBeforePermission: true,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parameters.safeParse(args);
 		if (!parsed.success) return { output: parsed.error.issues[0].message, isError: true };
 		const raw = parsed.data;
 
-		// Lifecycle commands are mutually exclusive with each other and with launch.
-		const lifecycleModes = [raw.archive, raw.unarchive].filter(Boolean);
-		if (lifecycleModes.length > 1) {
-			return {
-				output:
-					"Agent tool error: archive and unarchive are mutually exclusive — provide only one.",
-				isError: true,
-			};
+		if (raw.action === "update") {
+			try {
+				const { updateChildCapabilities } = await import("@server/services/agent-capabilities");
+				const updated = await updateChildCapabilities({
+					callerNarratorId: ctx.narratorId,
+					userId: ctx.userId ?? null,
+					target: raw.update,
+					capabilities: raw.capabilities,
+				});
+				return { output: JSON.stringify(updated) };
+			} catch (err) {
+				return {
+					output: `Agent update error: ${err instanceof Error ? err.message : String(err)}`,
+					isError: true,
+				};
+			}
 		}
 
 		// --- Archive mode: retire a subagent so broadcasts stop waking it ---
-		if (raw.archive) {
+		if (raw.action === "archive") {
 			try {
 				const targetId = await resolveArchiveTargetId(ctx.narratorId, raw.archive, "archive");
 				const { narratorService } = await import("@server/services/narrator-service");
@@ -353,7 +408,7 @@ export const agentTool: ToolDefinition = {
 		}
 
 		// --- Unarchive mode: restore an archived subagent ---
-		if (raw.unarchive) {
+		if (raw.action === "unarchive") {
 			try {
 				const targetId = await resolveArchiveTargetId(ctx.narratorId, raw.unarchive, "unarchive");
 				const { narratorService } = await import("@server/services/narrator-service");
@@ -412,14 +467,14 @@ export const agentTool: ToolDefinition = {
 };
 
 async function launchSession(
-	raw: z.output<typeof parameters>,
+	raw: Extract<z.output<typeof parameters>, { action: "launch" }>,
 	ctx: ToolContext,
 ): Promise<ToolResult> {
-	const { subagent_type, model, reasoning_effort, workdir, alias } = raw;
+	const { title, model, reasoning_effort, workdir, alias } = raw;
+	const template = raw.template ?? raw.subagent_type;
 	const prompt = raw.prompt?.trim() || undefined;
 	const task = raw.task?.trim() || undefined;
 	if (!prompt && !task) return { output: "Provide task text or an initial prompt.", isError: true };
-	let { description } = raw;
 	const timeout = normalizeNumber(raw.timeout, { min: 0, max: Number.MAX_SAFE_INTEGER });
 
 	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd.
@@ -457,7 +512,6 @@ async function launchSession(
 		teamId: string;
 		id: string;
 		branch: string | null;
-		created: boolean;
 		/** A new item's start: base, commit and its time. */
 		startedFrom?: string;
 	} | null = null;
@@ -495,23 +549,16 @@ async function launchSession(
 					isError: true,
 				};
 			if (serverWorkerRefused) return serverWorkerRefused;
-			const title = (raw.title || description || "").trim();
-			if (!title)
-				return {
-					output: 'Agent error: isolation "worktree" needs a title (or description).',
-					isError: true,
-				};
 			try {
 				const items = await import("@server/services/teams/work-items");
-				const { narratorWorktreePrincipalForTool } = await import(
-					"@server/services/narrator-worktree-runtime"
-				);
+				const { narratorWorktreePrincipalForTool } =
+					await import("@server/services/narrator-worktree-runtime");
 				const { TEAM_ISOLATED_WORK_KIND } = await import("@shared/project-teams");
 				const item = await items.createWorkItem({
 					coordinatorId: ctx.narratorId,
 					title,
 					// A title with no ASCII words (a Chinese title) cannot name the branch.
-					branchHint: items.workBranchSlug(title) ? undefined : description,
+					branchHint: items.workBranchSlug(title) ? undefined : alias,
 					kind: TEAM_ISOLATED_WORK_KIND,
 					base: raw.base,
 					actor: { kind: "agent", id: ctx.narratorId },
@@ -521,12 +568,10 @@ async function launchSession(
 				const path = items.worktreePathOf(item);
 				if (!path) throw new Error("the work item's worktree is not recorded");
 				resolvedWorkdir = path;
-				description ||= title;
 				workItem = {
 					teamId,
 					id: item.id,
 					branch: item.branchName,
-					created: true,
 					startedFrom: `${item.start.from} at ${item.start.commit.slice(0, 12)}${
 						item.start.committedAt ? ` (committed ${item.start.committedAt})` : ""
 					}${
@@ -542,9 +587,8 @@ async function launchSession(
 				};
 			}
 		} else if (teamId) {
-			const { workItemAtWorktree, worktreePathOf } = await import(
-				"@server/services/teams/work-items"
-			);
+			const { workItemAtWorktree, worktreePathOf } =
+				await import("@server/services/teams/work-items");
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
 			const item = await workItemAtWorktree(teamId, localWorkdir);
 			if (item && !item.workerNarratorId) {
@@ -552,7 +596,7 @@ async function launchSession(
 				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.
 				resolvedWorkdir = worktreePathOf(item) ?? resolvedWorkdir;
-				workItem = { teamId, id: item.id, branch: item.branchName, created: false };
+				workItem = { teamId, id: item.id, branch: item.branchName };
 			}
 		}
 	}
@@ -588,9 +632,12 @@ async function launchSession(
 			...(ctx.rootTurnId ? { rootTurnId: ctx.rootTurnId } : {}),
 			toolUseId,
 			toolCallBinding,
-			subagentType: subagent_type || (workItem?.created ? "worker" : "general"),
+			// Both new and queued items use the worker pool, not the worker capability preset.
+			subagentType: template ?? (workItem ? "worker" : "general"),
+			inheritCapabilities: template === undefined,
+			capabilities: raw.capabilities,
 			prompt,
-			title: description || undefined,
+			title,
 			cwd: resolvedWorkdir,
 			// A remote session records the directory the subagent runs in: the device's for an
 			// ordinary call, and this server's for a team work item, whose worktree lives here.
@@ -621,7 +668,7 @@ async function launchSession(
 			task,
 			appendix: briefing,
 			timeoutMs: timeout,
-			alias: alias || description || undefined,
+			alias: alias || title,
 			// The subagent acts on behalf of whoever triggered this parent turn:
 			// knowledge ACL and fast-mode "inherit" both resolve against them.
 			userId: ctx.userId ?? null,

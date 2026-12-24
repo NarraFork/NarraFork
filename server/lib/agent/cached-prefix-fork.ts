@@ -4,6 +4,7 @@ import { hotSafe } from "../hot-safe";
 import { generateId } from "../id";
 import { logger } from "../logger";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
+import { attemptedToolCall } from "./stream-completion";
 
 const INCOMPLETE_FORK_STOP_REASONS = new Set([
 	"max_tokens",
@@ -20,6 +21,8 @@ export type CachedPrefixAnchorParams = Pick<
 	| "promptCacheKey"
 	| "stickySessionKey"
 	| "content"
+	| "compactContinuation"
+	| "additionalMessages"
 	| "model"
 	| "cwd"
 	| "history"
@@ -37,10 +40,8 @@ export type CachedPrefixAnchorParams = Pick<
 /**
  * Frozen snapshot of a narrator's latest primary-model upstream request.
  *
- * Shared by every cached primary-model fork consumer (ModelTrace, ContextBrief,
- * primary-model Compaction, and in-turn Reflection): replaying this exact prefix
- * with an appended `diagnosticFork.suffix` over an isolated `transportSessionKey`
- * hits the provider's prompt cache without mutating the parent conversation.
+ * ModelTrace, ContextBrief and compaction share the same replay path. A new user
+ * turn follows the frozen input, on a separate session with the source cache key.
  */
 export interface CachedPrefixForkAnchor {
 	adapter: ProviderAdapter;
@@ -133,12 +134,12 @@ export interface CachedPrefixForkResult {
 	contextPercent?: number;
 	stopReason?: string;
 	invalidState?: ParsedStreamEvent["invalidState"];
-	attemptedToolCall?: boolean;
 }
 
 // Retain only recent requests, not another copy of each conversation's large payload.
-// Keeps the existing hotSafe key so hot reloads preserve active anchors.
-const anchors = hotSafe("modeltrace.requests", () => new Map<string, CachedPrefixForkAnchor>());
+// Old adapters retained across hot reloads don't serialize additional user turns.
+Reflect.deleteProperty(globalThis, Symbol.for("modeltrace.requests"));
+const anchors = hotSafe("agent.prefix-replay", () => new Map<string, CachedPrefixForkAnchor>());
 const MAX_ANCHORS = 64;
 
 export function rememberCachedPrefixAnchor(
@@ -172,6 +173,8 @@ export function rememberCachedPrefixAnchor(
 			...(params.promptCacheKey ? { promptCacheKey: params.promptCacheKey } : {}),
 			stickySessionKey: params.stickySessionKey,
 			content: params.content,
+			compactContinuation: params.compactContinuation,
+			additionalMessages: params.additionalMessages?.slice(),
 			model: params.model,
 			cwd: params.cwd,
 			// Protocol turns are append-only. Copy the arrays so subsequent turns don't
@@ -228,12 +231,9 @@ export function forgetCachedPrefixAnchor(narratorId: string): void {
 }
 
 export function assertCachedPrefixCredential(anchor: CachedPrefixForkAnchor): void {
-	if (
-		anchor.adapter.isDiagnosticConnectionCurrent?.() === false ||
-		anchor.validateCredential?.() === false
-	) {
+	if (anchor.adapter.isConnectionCurrent?.() === false || anchor.validateCredential?.() === false) {
 		throw new ValidationError(
-			"The parent diagnostic connection or credential changed; send a message and try again",
+			"The parent connection or credential changed; send a message and try again",
 		);
 	}
 }
@@ -259,7 +259,7 @@ export function hasCachedPrefixAnchorFields(anchor: CachedPrefixForkAnchor): boo
 /**
  * Whether an anchor can be forked now for a consumer that also reads the conversation
  * persisted after it (compaction, ContextBrief, Reflection). Rejects anchors that lack
- * the history fields, whose provider cannot fork, whose connection or credential moved,
+ * the history fields, whose connection or credential moved,
  * or that no longer match the narrator's current model or compaction summary.
  */
 export function isCachedPrefixAnchorUsable(
@@ -273,9 +273,6 @@ export function isCachedPrefixAnchorUsable(
 	if (expect && Object.hasOwn(expect, "contextSummary")) {
 		if (anchor.contextSummary === undefined) return false;
 		if (anchor.contextSummary !== normalizeContextSummary(expect.contextSummary)) return false;
-	}
-	if (!anchor.adapter.supportsDiagnosticFork?.(anchor.params.model, anchor.credentialId)) {
-		return false;
 	}
 	try {
 		assertCachedPrefixCredential(anchor);
@@ -317,9 +314,6 @@ export function requireCachedPrefixAnchor(narratorId: string): CachedPrefixForkA
 	if (!anchor?.params.conversationId) {
 		throw new ValidationError("No recent upstream request to fork; send a message and try again");
 	}
-	if (!anchor.adapter.supportsDiagnosticFork?.(anchor.params.model, anchor.credentialId)) {
-		throw new ValidationError("This provider cannot safely fork the diagnostic request prefix");
-	}
 	assertCachedPrefixCredential(anchor);
 	return anchor;
 }
@@ -334,9 +328,11 @@ export function buildCachedPrefixForkParams(
 	if (
 		!transportSessionKey ||
 		transportSessionKey === source.stickySessionKey ||
-		transportSessionKey === source.conversationId
+		transportSessionKey === source.conversationId ||
+		transportSessionKey === source.promptCacheKey ||
+		transportSessionKey === anchor.codexPromptCacheKey
 	) {
-		throw new ValidationError("A diagnostic fork requires an independent transport session");
+		throw new ValidationError("A prefix replay requires an independent transport session");
 	}
 	return {
 		...source,
@@ -347,10 +343,11 @@ export function buildCachedPrefixForkParams(
 		images: source.images?.slice(),
 		media: source.media?.slice(),
 		metadata: source.metadata ? { ...source.metadata } : undefined,
-		diagnostic: true,
-		diagnosticFork: {
-			suffix: prompt,
-			codexPromptCacheKey: anchor.codexPromptCacheKey,
+		additionalMessages: [...(source.additionalMessages ?? []), { role: "user", content: prompt }],
+		textOnly: true,
+		conversationId: transportSessionKey,
+		promptCacheKey: source.promptCacheKey ?? source.conversationId,
+		replay: {
 			credentialId: anchor.credentialId,
 			validateCredential: () => {
 				assertCachedPrefixCredential(anchor);
@@ -358,13 +355,15 @@ export function buildCachedPrefixForkParams(
 			},
 		},
 		transportSessionKey,
-		// Borrow only the parent's cache prefix: the diagnostic's session/thread stay its own.
-		codexSessionId: transportSessionKey,
-		// A cached-prefix diagnostic is a new auxiliary turn, not an in-turn reflection.
-		// Keep its borrowed cache/prefix, but never reuse the parent's turn or lineage.
+		// Codex routes the cache by both session-id and prompt_cache_key. A fresh side
+		// thread shares that route, not the source's body session, turn or subagent lineage.
+		codexLineage: {
+			kind: "side",
+			sessionId: anchor.codexPromptCacheKey,
+			forkedFromThreadId: source.conversationId,
+		},
 		turnId: transportSessionKey,
 		rootTurnId: transportSessionKey,
-		codexLineage: undefined,
 		resetUpstreamSession: true,
 		signal,
 		...(onRequestStart ? { onRequestStart } : {}),
@@ -373,10 +372,6 @@ export function buildCachedPrefixForkParams(
 
 /**
  * Execute a single-turn text fork against the narrator's cached primary-model prefix.
- *
- * Uses `diagnostic: true` + `diagnosticFork` so upstream-hosted tools cannot run and
- * the parent's upstream session state is never mutated, while preserving the exact
- * prompt-cache prefix and credential affinity.
  */
 export async function runCachedPrefixFork(
 	options: CachedPrefixForkOptions,
@@ -408,7 +403,6 @@ export async function runCachedPrefixFork(
 	let metering: ParsedStreamEvent["metering"];
 	let stopReason: string | undefined;
 	let invalidState: ParsedStreamEvent["invalidState"];
-	let attemptedToolCall = false;
 	const { ProviderInvalidStateError } = await import("./error-handling");
 	let apiRequestTracker: typeof import("../api-request-tracker") | null = null;
 	let apiRequestHandle: ApiRequestHandle | null = null;
@@ -440,8 +434,10 @@ export async function runCachedPrefixFork(
 			if (event.metering) metering = event.metering;
 			if (event.stopReason) stopReason = event.stopReason;
 			if (event.invalidState) invalidState = event.invalidState;
-			if ((event.toolUses && event.toolUses.length > 0) || event.toolUseChunk) {
-				attemptedToolCall = true;
+			if (attemptedToolCall(event)) {
+				throw new ValidationError(
+					"Text-only replay attempted a tool call instead of answering directly",
+				);
 			}
 
 			if (event.invalidState) {
@@ -472,10 +468,6 @@ export async function runCachedPrefixFork(
 			}
 		}
 		signal.throwIfAborted();
-		const normalizedStopReason = stopReason?.trim().toLowerCase();
-		if (normalizedStopReason === "tool_use" || normalizedStopReason === "tool_calls") {
-			attemptedToolCall = true;
-		}
 		if (incompleteStopReason) {
 			throw new ProviderInvalidStateError(
 				incompleteStopReason,
@@ -492,7 +484,6 @@ export async function runCachedPrefixFork(
 			contextPercent,
 			stopReason,
 			invalidState,
-			attemptedToolCall,
 		};
 	} catch (error) {
 		errorMessage = error instanceof Error ? error.message : String(error);

@@ -23,8 +23,8 @@ import { typographyPreferencePatch } from "../../lib/typography-preferences";
 import { LanguageSwitcher } from "../LanguageSwitcher";
 import { BackgroundCard } from "../settings/BackgroundCard";
 import { ThemeColorCard } from "../settings/ThemeColorCard";
-import { ThemeSwitcher } from "../ThemeSwitcher";
 import { TERMINAL_THEMES } from "../terminal/terminal-theme";
+import { ThemeSwitcher } from "../ThemeSwitcher";
 import {
 	AppearanceCustomSyncSwitch,
 	AppearancePreferenceRow,
@@ -32,9 +32,9 @@ import {
 	AppearanceSwitch as Switch,
 } from "./AppearanceSyncControl";
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
+// dynamic prefs type
 type AnyPrefs = any;
-// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+// mutation hook type
 type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface AppearanceSectionProps {
@@ -153,6 +153,7 @@ export function AppearanceSection({
 	const [bottomSpacingResize, setBottomSpacingResize] = useLocalPref(
 		"narrafork_narrator_bottom_spacing_resize",
 	);
+	const [selectionButtons, setSelectionButtons] = useLocalPref("narrafork_selection_buttons");
 	const [localFontSize, setLocalFontSize] = useState<number | null>(null);
 	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 	const [localBlurInMs, setLocalBlurInMs] = useState<number | null>(null);
@@ -344,6 +345,13 @@ export function AppearanceSection({
 				description={t("lodAltGestureDesc")}
 				checked={lodAltGesture}
 				onChange={(e) => setLodAltGesture(e.currentTarget.checked)}
+			/>
+			<Switch
+				preferenceKey="narrafork_selection_buttons"
+				label={t("selectionButtons")}
+				description={t("selectionButtonsDesc")}
+				checked={selectionButtons}
+				onChange={(e) => setSelectionButtons(e.currentTarget.checked)}
 			/>
 			<Select
 				preferenceKey="compactAuxiliaryContent"

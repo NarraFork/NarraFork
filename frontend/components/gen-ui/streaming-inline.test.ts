@@ -39,7 +39,7 @@ interface Body {
 	revision?: string;
 }
 
-function row(mod: Mod, store: Store) {
+function row(mod: Mod, store: Store, expanded?: boolean) {
 	const message = mod.buildStreamingMsg({
 		streamingBlocks: [{ type: "text", text: "Here are the plans" }] as never,
 		toolChunksMsg: mod.buildTopLevelStreamingChunksMsg(mod.streamingToolChunks(store), "n1", null),
@@ -63,6 +63,7 @@ function row(mod: Mod, store: Store) {
 			resolveToolCategory: () => "generic",
 			resolveToolColor: () => "gray",
 			resolveToolSummary: () => "ui",
+			isExpanded: () => expanded,
 		} as never,
 	);
 	const item = built.items.find((entry) => entry.spec.kind === "tool-call");
@@ -144,7 +145,7 @@ describe("render streams into the chat", () => {
 		expect(row(mod, store).body?.contentPx).toBe(240);
 	});
 
-	test("the finished call keeps the same row: only `live` clears, then the result's kit notice lands", async () => {
+	test("a completed render keeps its row and drops legacy kit prompts", async () => {
 		const mod = await load();
 		const store = mod.createStreamingToolStore();
 		mod.applyStreamingToolChunk(store, {
@@ -181,17 +182,12 @@ describe("render streams into the chat", () => {
 			},
 		} as never);
 		const done = row(mod, store);
-		expect(done.body?.kit).toEqual({
-			state: "builtin",
-			request: { id: "req-42", kind: "build", state: "pending" },
-		});
-		// The notice arrives with no change to the markup. What the row paints from must
-		// carry it, or the user is never shown the confirmation.
-		expect(done.painted).toContain("req-42");
+		expect(done.body?.kit).toBeUndefined();
+		expect(done.painted).not.toContain("req-42");
 		expect(done.height).toBe(streaming.height);
 	});
 
-	test("a failed render shows its error text, not an empty frame", async () => {
+	test("a failed render marks the row and reveals the diagnostic only on expansion", async () => {
 		const mod = await load();
 		const store = mod.createStreamingToolStore();
 		mod.applyStreamingToolStarted(store, {
@@ -207,7 +203,10 @@ describe("render streams into the chat", () => {
 		} as never);
 		const failed = row(mod, store);
 		expect(failed.body?.kind).not.toBe("gen-ui");
-		expect(failed.painted).toContain("Unknown tags");
+		expect(JSON.parse(failed.painted)).toMatchObject({ status: "error", effectiveOpened: false });
+		expect(failed.painted).not.toContain("Unknown tags");
+		const expanded = row(mod, store, true);
+		expect(expanded.painted).toContain("Nothing was rendered. Unknown tags: <Nope>.");
 	});
 
 	test("a kit build waiting for confirmation is a card to act on, not output text", async () => {
@@ -230,7 +229,10 @@ describe("render streams into the chat", () => {
 			},
 		} as never);
 		const waiting = row(mod, store);
-		expect(waiting.body).toMatchObject({ kind: "gen-ui", kit: { state: "unbuilt" } });
+		expect(waiting.body).toMatchObject({
+			kind: "gen-ui",
+			kit: { state: "unbuilt", request: { id: "req-7", state: "pending" } },
+		});
 		expect(waiting.body?.text).toBeUndefined();
 		expect(waiting.sections).toBe(1);
 	});

@@ -65,15 +65,15 @@ import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { withPgRetry } from "../../db/pg-retry";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	deviceTransferTasks,
 	narratorBufferedMessages as mailbox,
+	narratorMessageRefs as refs,
 	narratorMessages as messages,
 	narrators,
 	narratorToolCalls,
 	narratorToolContinuations,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outbox,
-	narratorMessageRefs as refs,
 } from "../../db/postgres-schema";
 import type { backgroundTasks as sqliteBackgroundTasks } from "../../db/schema";
 import { ValidationError } from "../../lib/errors";
@@ -85,8 +85,8 @@ import type { RefMessageInput } from "../narrator-refs/port";
 import {
 	lockPgNarratorRefs,
 	markPgNarratorSeqFloorHealed,
-	type PgPersistedMessageRef,
 	persistPgMessageWithRef,
+	type PgPersistedMessageRef,
 } from "../narrator-refs/postgres-store";
 import { assertRecoveryFields, assertRecoveryRunAdmission } from "../recovery-observation";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
@@ -106,21 +106,21 @@ import {
 	type LegacyPublicationProof,
 	type LegacyPublicationSource,
 	type LegacyRuntimeAdmission,
+	publicationDedupeKey,
 	type PublicationEvent,
+	publicationEventFromDedupeKey,
 	type PublicationIntent,
 	type PublicationRun,
 	PublicationStateError,
-	publicationDedupeKey,
-	publicationEventFromDedupeKey,
 	type RunPublicationStatus,
 } from "./publication-outbox";
 import {
 	AGENT_RESULT_JSON_MAX_BYTES,
 	AGENT_RESULT_OUTPUT_CHARS,
+	agentSourceResultRef,
 	type AgentTerminalResult,
 	type AgentTerminalResultReadOptions,
 	type AwaitedTerminalConsumeOptions,
-	agentSourceResultRef,
 	decodeAgentTerminalSnapshot,
 	decodeRunAssistantProjection,
 	parseRunSourceBoundary,
@@ -1553,7 +1553,6 @@ export function createPostgresRuntimePublication(
 					const updated = await tx
 						.update(narratorToolCalls)
 						.set({
-							legacyOutputJson: null,
 							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,

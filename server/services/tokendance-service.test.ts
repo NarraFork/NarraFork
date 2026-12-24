@@ -15,7 +15,7 @@ import { quotaStore, STREAM_QUOTA_SOURCE } from "../lib/sourcing/quota-store";
 const fakeSettings = {
 	server: { allowedOrigins: ["https://ui.example"] },
 	tokendance: { apiKey: "", disabled: false, generation: 0 },
-	agent: { hiddenModels: [], modelAggregations: [] },
+	agent: { hiddenModels: [] },
 } as unknown as NarraForkSettings;
 let saves = 0;
 mock.module("../lib/settings", () => ({
@@ -51,10 +51,7 @@ beforeEach(async () => {
 	Date.now = originalNow;
 	await service.deleteTokenDanceConnection();
 	saves = 0;
-	fakeSettings.agent = {
-		hiddenModels: [],
-		modelAggregations: [],
-	} as unknown as NarraForkSettings["agent"];
+	fakeSettings.agent = { hiddenModels: [] } as unknown as NarraForkSettings["agent"];
 });
 afterAll(() => {
 	globalThis.fetch = originalFetch;
@@ -88,6 +85,11 @@ function connectBilling() {
 		generation: (fakeSettings.tokendance?.generation ?? 0) + 1,
 	};
 	return fakeSettings.tokendance.generation;
+}
+function paymentLifetime(seconds: number) {
+	// test.each collects cases before the mocked response is built. Sample both times together.
+	const createdAt = Math.floor(Date.now() / 1000);
+	return { created_at: createdAt, expired_at: createdAt + seconds };
 }
 function paymentFixture(overrides: Record<string, unknown> = {}) {
 	const seconds = Math.floor(Date.now() / 1000);
@@ -358,118 +360,118 @@ describe("TokenDance billing", () => {
 		expect(quotaStore.peek(manual.id)).toBeUndefined();
 	});
 
-	test.each([
-		"create",
-		"status",
-		"final-status",
-	] as const)("paid via %s returns while balance is pending and ignores its late disconnected result", async (source) => {
-		const generation = connectBilling();
-		const now = Date.now();
-		Date.now = () => now;
-		const owner = `nonblocking-${generation}`;
-		const input = { amount: 10, generation, requestId: "h".repeat(43) };
-		const fixture = paymentFixture();
-		if (source !== "create") {
+	test.each(["create", "status", "final-status"] as const)(
+		"paid via %s returns while balance is pending and ignores its late disconnected result",
+		async (source) => {
+			const generation = connectBilling();
+			const now = Date.now();
+			Date.now = () => now;
+			const owner = `nonblocking-${generation}`;
+			const input = { amount: 10, generation, requestId: "h".repeat(43) };
+			const fixture = paymentFixture();
+			if (source !== "create") {
+				fetchMock(() => json(fixture));
+				await createPayment(owner, input);
+				Date.now = () =>
+					source === "final-status" ? fixture.session.expired_at * 1000 : now + 3001;
+			}
+			let finish!: (value: Response) => void;
+			fetchMock((url) =>
+				url.endsWith("/user/balance")
+					? new Promise((resolve) => {
+							finish = resolve;
+						})
+					: json({ session: { ...fixture.session, status: "paid" } }),
+			);
+			let timeout: ReturnType<typeof setTimeout> | undefined;
+			try {
+				const payment =
+					source === "create"
+						? createPayment(owner, input)
+						: service.getTokenDancePaymentSession(owner, "pay-1");
+				const result = await Promise.race([
+					payment,
+					new Promise<never>((_, reject) => {
+						timeout = setTimeout(() => reject(new Error("paid response blocked on balance")), 100);
+					}),
+				]);
+				expect(result.status).toBe("paid");
+				expect(service.getTokenDanceBalance()).toMatchObject({ loading: true, balance: null });
+				const oldBalance = service.refreshTokenDanceBalance().catch((error: unknown) => error);
+				await service.deleteTokenDanceConnection();
+				connectBilling();
+				fetchMock(() => json({ balance: { credits: 99, credits_used: 0, balance: 99 } }));
+				await service.refreshTokenDanceBalance();
+				finish(json({ balance: { credits: 1, credits_used: 0, balance: 1 } }));
+				expect(await oldBalance).toBeInstanceOf(Error);
+				expect(service.getTokenDanceBalance()).toMatchObject({ balance: 99, hasError: false });
+			} finally {
+				clearTimeout(timeout);
+				finish?.(json({ balance: { credits: 0, credits_used: 0, balance: 0 } }));
+				await service.deleteTokenDanceConnection();
+			}
+		},
+	);
+	test.each(["paid", "pending"] as const)(
+		"full 24-hour order retains final %s query after creation TTL and has bounded grace",
+		async (status) => {
+			const generation = connectBilling();
+			const now = Math.floor(Date.now() / 1000) * 1000;
+			Date.now = () => now;
+			const seconds = now / 1000;
+			const fixture = paymentFixture({ created_at: seconds, expired_at: seconds + 86400 });
 			fetchMock(() => json(fixture));
-			await createPayment(owner, input);
-			Date.now = () => (source === "final-status" ? fixture.session.expired_at * 1000 : now + 3001);
-		}
-		let finish!: (value: Response) => void;
-		fetchMock((url) =>
-			url.endsWith("/user/balance")
-				? new Promise((resolve) => {
-						finish = resolve;
-					})
-				: json({ session: { ...fixture.session, status: "paid" } }),
-		);
-		let timeout: ReturnType<typeof setTimeout> | undefined;
-		try {
-			const payment =
+			const owner = `full-day-${generation}`;
+			const input = { amount: 10, generation, requestId: "v".repeat(43) };
+			const session = await createPayment(owner, input);
+			expect(session.expiresAt - session.createdAt).toBe(86400000);
+			Date.now = () => session.expiresAt + 1000;
+			fetchMock((url) =>
+				url.endsWith("/user/balance")
+					? json({ balance: { credits: 10, credits_used: 0, balance: 10 } })
+					: json({ session: { ...fixture.session, status, paid_at: seconds + 86400 } }),
+			);
+			const result = await service.getTokenDancePaymentSession(owner, session.id);
+			expect(result.status).toBe(status === "paid" ? "paid" : "expired");
+			expect(await createPayment(owner, input)).toEqual(result);
+			await service.getTokenDancePaymentSession(owner, session.id);
+			expect(globalThis.fetch).toHaveBeenCalledTimes(status === "paid" ? 2 : 1);
+			Date.now = () => session.expiresAt + 10 * 60_000;
+			await expect(service.getTokenDancePaymentSession(owner, session.id)).rejects.toHaveProperty(
+				"statusCode",
+				404,
+			);
+			if (status === "paid") await service.refreshTokenDanceBalance();
+		},
+	);
+	test.each(["create", "status"] as const)(
+		"paid via %s survives rejected balance refresh",
+		async (source) => {
+			const generation = connectBilling();
+			const now = Date.now();
+			const owner = `rejected-balance-${generation}`;
+			const input = { amount: 10, generation, requestId: "a".repeat(43) };
+			const fixture = paymentFixture();
+			if (source === "status") {
+				fetchMock(() => json(fixture));
+				await createPayment(owner, input);
+				Date.now = () => now + 3001;
+			}
+			fetchMock((url) =>
+				url.endsWith("/user/balance")
+					? Promise.reject(new Error("balance network failure"))
+					: json({ session: { ...fixture.session, status: "paid" } }),
+			);
+			const result =
 				source === "create"
-					? createPayment(owner, input)
-					: service.getTokenDancePaymentSession(owner, "pay-1");
-			const result = await Promise.race([
-				payment,
-				new Promise<never>((_, reject) => {
-					timeout = setTimeout(() => reject(new Error("paid response blocked on balance")), 100);
-				}),
-			]);
+					? await createPayment(owner, input)
+					: await service.getTokenDancePaymentSession(owner, "pay-1");
 			expect(result.status).toBe("paid");
-			expect(service.getTokenDanceBalance()).toMatchObject({ loading: true, balance: null });
-			const oldBalance = service.refreshTokenDanceBalance().catch((error: unknown) => error);
-			await service.deleteTokenDanceConnection();
-			connectBilling();
-			fetchMock(() => json({ balance: { credits: 99, credits_used: 0, balance: 99 } }));
-			await service.refreshTokenDanceBalance();
-			finish(json({ balance: { credits: 1, credits_used: 0, balance: 1 } }));
-			expect(await oldBalance).toBeInstanceOf(Error);
-			expect(service.getTokenDanceBalance()).toMatchObject({ balance: 99, hasError: false });
-		} finally {
-			clearTimeout(timeout);
-			finish?.(json({ balance: { credits: 0, credits_used: 0, balance: 0 } }));
-			await service.deleteTokenDanceConnection();
-		}
-	});
-	test.each([
-		"paid",
-		"pending",
-	] as const)("full 24-hour order retains final %s query after creation TTL and has bounded grace", async (status) => {
-		const generation = connectBilling();
-		const now = Math.floor(Date.now() / 1000) * 1000;
-		Date.now = () => now;
-		const seconds = now / 1000;
-		const fixture = paymentFixture({ created_at: seconds, expired_at: seconds + 86400 });
-		fetchMock(() => json(fixture));
-		const owner = `full-day-${generation}`;
-		const input = { amount: 10, generation, requestId: "v".repeat(43) };
-		const session = await createPayment(owner, input);
-		expect(session.expiresAt - session.createdAt).toBe(86400000);
-		Date.now = () => session.expiresAt + 1000;
-		fetchMock((url) =>
-			url.endsWith("/user/balance")
-				? json({ balance: { credits: 10, credits_used: 0, balance: 10 } })
-				: json({ session: { ...fixture.session, status, paid_at: seconds + 86400 } }),
-		);
-		const result = await service.getTokenDancePaymentSession(owner, session.id);
-		expect(result.status).toBe(status === "paid" ? "paid" : "expired");
-		expect(await createPayment(owner, input)).toEqual(result);
-		await service.getTokenDancePaymentSession(owner, session.id);
-		expect(globalThis.fetch).toHaveBeenCalledTimes(status === "paid" ? 2 : 1);
-		Date.now = () => session.expiresAt + 10 * 60_000;
-		await expect(service.getTokenDancePaymentSession(owner, session.id)).rejects.toHaveProperty(
-			"statusCode",
-			404,
-		);
-		if (status === "paid") await service.refreshTokenDanceBalance();
-	});
-	test.each([
-		"create",
-		"status",
-	] as const)("paid via %s survives rejected balance refresh", async (source) => {
-		const generation = connectBilling();
-		const now = Date.now();
-		const owner = `rejected-balance-${generation}`;
-		const input = { amount: 10, generation, requestId: "a".repeat(43) };
-		const fixture = paymentFixture();
-		if (source === "status") {
-			fetchMock(() => json(fixture));
-			await createPayment(owner, input);
-			Date.now = () => now + 3001;
-		}
-		fetchMock((url) =>
-			url.endsWith("/user/balance")
-				? Promise.reject(new Error("balance network failure"))
-				: json({ session: { ...fixture.session, status: "paid" } }),
-		);
-		const result =
-			source === "create"
-				? await createPayment(owner, input)
-				: await service.getTokenDancePaymentSession(owner, "pay-1");
-		expect(result.status).toBe("paid");
-		await expect(service.refreshTokenDanceBalance()).rejects.toThrow("TokenDance");
-		expect(service.getTokenDanceBalance()).toMatchObject({ hasError: true, loading: false });
-		expect((await service.getTokenDancePaymentSession(owner, "pay-1")).status).toBe("paid");
-	});
+			await expect(service.refreshTokenDanceBalance()).rejects.toThrow("TokenDance");
+			expect(service.getTokenDanceBalance()).toMatchObject({ hasError: true, loading: false });
+			expect((await service.getTokenDancePaymentSession(owner, "pay-1")).status).toBe("paid");
+		},
+	);
 	test("uncertain creates keep their original 24-hour deduplication TTL", async () => {
 		const generation = connectBilling();
 		const now = Date.now();
@@ -557,52 +559,51 @@ describe("TokenDance billing", () => {
 		await service.setTokenDanceDisabled(true);
 		expect(service.getTokenDanceConnection().billingInstance).toBe(marker);
 	});
-	test.each([
-		"paid",
-		"pending",
-		"failed-request",
-	] as const)("one final expiry query handles %s without replay", async (result) => {
-		const generation = connectBilling();
-		const now = Date.now();
-		const fixture = paymentFixture();
-		fetchMock(() => json(fixture));
-		const owner = `final-${generation}`;
-		await createPayment(owner, { amount: 10, generation, requestId: "q".repeat(43) });
-		Date.now = () => now + 601000;
-		fetchMock((url) => {
-			if (url.endsWith("/user/balance"))
-				return json({ balance: { credits: 20, credits_used: 0, balance: 20 } });
-			if (result === "failed-request") return json({ error: "billing-secret-key" }, 502);
-			return json({
-				session: {
-					...fixture.session,
-					status: result,
-					...(result === "paid" ? { paid_at: Math.floor(now / 1000) + 10 } : {}),
-				},
+	test.each(["paid", "pending", "failed-request"] as const)(
+		"one final expiry query handles %s without replay",
+		async (result) => {
+			const generation = connectBilling();
+			const now = Date.now();
+			const fixture = paymentFixture();
+			fetchMock(() => json(fixture));
+			const owner = `final-${generation}`;
+			await createPayment(owner, { amount: 10, generation, requestId: "q".repeat(43) });
+			Date.now = () => now + 601000;
+			fetchMock((url) => {
+				if (url.endsWith("/user/balance"))
+					return json({ balance: { credits: 20, credits_used: 0, balance: 20 } });
+				if (result === "failed-request") return json({ error: "billing-secret-key" }, 502);
+				return json({
+					session: {
+						...fixture.session,
+						status: result,
+						...(result === "paid" ? { paid_at: Math.floor(now / 1000) + 10 } : {}),
+					},
+				});
 			});
-		});
-		if (result === "failed-request") {
-			for (let i = 0; i < 2; i++)
-				await expect(service.getTokenDancePaymentSession(owner, "pay-1")).rejects.toHaveProperty(
-					"code",
-					"TOKENDANCE_PAYMENT_EXPIRED_UNCONFIRMED",
-				);
-			expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-		} else {
-			const [one, two] = await Promise.all([
-				service.getTokenDancePaymentSession(owner, "pay-1"),
-				service.getTokenDancePaymentSession(owner, "pay-1"),
-			]);
-			expect(one.status).toBe(result === "paid" ? "paid" : "expired");
-			expect(two).toEqual(one);
-			await service.getTokenDancePaymentSession(owner, "pay-1");
-			expect(globalThis.fetch).toHaveBeenCalledTimes(result === "paid" ? 2 : 1);
-			if (result === "paid") {
-				await service.refreshTokenDanceBalance();
-				expect(service.getTokenDanceBalance().balance).toBe(20);
+			if (result === "failed-request") {
+				for (let i = 0; i < 2; i++)
+					await expect(service.getTokenDancePaymentSession(owner, "pay-1")).rejects.toHaveProperty(
+						"code",
+						"TOKENDANCE_PAYMENT_EXPIRED_UNCONFIRMED",
+					);
+				expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+			} else {
+				const [one, two] = await Promise.all([
+					service.getTokenDancePaymentSession(owner, "pay-1"),
+					service.getTokenDancePaymentSession(owner, "pay-1"),
+				]);
+				expect(one.status).toBe(result === "paid" ? "paid" : "expired");
+				expect(two).toEqual(one);
+				await service.getTokenDancePaymentSession(owner, "pay-1");
+				expect(globalThis.fetch).toHaveBeenCalledTimes(result === "paid" ? 2 : 1);
+				if (result === "paid") {
+					await service.refreshTokenDanceBalance();
+					expect(service.getTokenDanceBalance().balance).toBe(20);
+				}
 			}
-		}
-	});
+		},
+	);
 	test("pending orders never schedule automatic polling", async () => {
 		const generation = connectBilling();
 		const delays: number[] = [];
@@ -627,90 +628,89 @@ describe("TokenDance billing", () => {
 			timer.mockRestore();
 		}
 	});
-	test.each([
-		"create",
-		"status",
-	] as const)("paid via %s invalidates an earlier in-flight balance request without stale overwrite", async (source) => {
-		const generation = connectBilling();
-		const now = Date.now();
-		// Freeze before the order is created. The status poll waits 3000ms from
-		// polledAt, so a jump measured from an earlier real timestamp can miss it.
-		Date.now = () => now;
-		let finish!: (value: Response) => void;
-		let balanceCalls = 0;
-		let paid = source === "create";
-		fetchMock((url) => {
-			if (url.endsWith("/user/balance")) {
-				balanceCalls++;
-				if (balanceCalls === 1)
-					return new Promise((resolve) => {
-						finish = resolve;
-					});
-				return json({ balance: { credits: 100, credits_used: 1, balance: 99 } });
-			}
-			return json(paymentFixture({ status: paid ? "paid" : "pending" }));
-		});
-		const stale = service.refreshTokenDanceBalance().catch((error: unknown) => error);
-		await createPayment("fresh-balance-owner", {
-			amount: 10,
-			generation,
-			requestId: "s".repeat(43),
-		});
-		if (source === "status") {
-			paid = true;
-			Date.now = () => now + 3001;
-			await service.getTokenDancePaymentSession("fresh-balance-owner", "pay-1");
-		}
-		expect(balanceCalls).toBe(2);
-		await service.refreshTokenDanceBalance();
-		expect(service.getTokenDanceBalance()).toMatchObject({ balance: 99, hasError: false });
-		finish(json({ balance: { credits: 1, credits_used: 1, balance: 0 } }));
-		expect(await stale).toBeInstanceOf(Error);
-		expect(service.getTokenDanceBalance()).toMatchObject({
-			balance: 99,
-			hasError: false,
-			updatedAt: expect.any(Number),
-		});
-		expect(Date.now()).toBeGreaterThanOrEqual(now);
-	});
-	test.each([
-		"balance",
-		"payment_create",
-		"payment_status",
-	] as const)("slow %s logs only fixed operation, duration and generation", async (operation) => {
-		const generation = connectBilling();
-		const input = { amount: 10, generation, requestId: "w".repeat(43) };
-		if (operation === "payment_status") {
-			fetchMock(() => json(paymentFixture()));
-			await createPayment(`slow-${generation}`, input);
-			// Start after creation: sampling before it races the 3s polling throttle.
+	test.each(["create", "status"] as const)(
+		"paid via %s invalidates an earlier in-flight balance request without stale overwrite",
+		async (source) => {
+			const generation = connectBilling();
 			const now = Date.now();
-			Date.now = () => now + 3001;
-		}
-		let clock = 0;
-		const timing = spyOn(performance, "now").mockImplementation(() => clock);
-		const warnings: unknown[][] = [];
-		const warn = spyOn(console, "warn").mockImplementation((...args) => {
-			warnings.push(args);
-		});
-		try {
-			fetchMock(() => {
-				clock = 2500;
-				return json({ error: "billing-secret-key" }, 500);
+			// Freeze before the order is created. The status poll waits 3000ms from
+			// polledAt, so a jump measured from an earlier real timestamp can miss it.
+			Date.now = () => now;
+			let finish!: (value: Response) => void;
+			let balanceCalls = 0;
+			let paid = source === "create";
+			fetchMock((url) => {
+				if (url.endsWith("/user/balance")) {
+					balanceCalls++;
+					if (balanceCalls === 1)
+						return new Promise((resolve) => {
+							finish = resolve;
+						});
+					return json({ balance: { credits: 100, credits_used: 1, balance: 99 } });
+				}
+				return json(paymentFixture({ status: paid ? "paid" : "pending" }));
 			});
-			if (operation === "balance")
-				await expect(service.refreshTokenDanceBalance()).rejects.toThrow("TokenDance");
-			else if (operation === "payment_create")
-				await expect(createPayment(`slow-${generation}`, input)).rejects.toThrow("TokenDance");
-			else await service.getTokenDancePaymentSession(`slow-${generation}`, "pay-1");
-			expect(warnings).toEqual([
-				["[TokenDance] Slow billing operation", { operation, elapsedMs: 2500, generation }],
-			]);
-		} finally {
-			timing.mockRestore();
-			warn.mockRestore();
-		}
-	});
+			const stale = service.refreshTokenDanceBalance().catch((error: unknown) => error);
+			await createPayment("fresh-balance-owner", {
+				amount: 10,
+				generation,
+				requestId: "s".repeat(43),
+			});
+			if (source === "status") {
+				paid = true;
+				Date.now = () => now + 3001;
+				await service.getTokenDancePaymentSession("fresh-balance-owner", "pay-1");
+			}
+			expect(balanceCalls).toBe(2);
+			await service.refreshTokenDanceBalance();
+			expect(service.getTokenDanceBalance()).toMatchObject({ balance: 99, hasError: false });
+			finish(json({ balance: { credits: 1, credits_used: 1, balance: 0 } }));
+			expect(await stale).toBeInstanceOf(Error);
+			expect(service.getTokenDanceBalance()).toMatchObject({
+				balance: 99,
+				hasError: false,
+				updatedAt: expect.any(Number),
+			});
+			expect(Date.now()).toBeGreaterThanOrEqual(now);
+		},
+	);
+	test.each(["balance", "payment_create", "payment_status"] as const)(
+		"slow %s logs only fixed operation, duration and generation",
+		async (operation) => {
+			const generation = connectBilling();
+			const input = { amount: 10, generation, requestId: "w".repeat(43) };
+			if (operation === "payment_status") {
+				fetchMock(() => json(paymentFixture()));
+				await createPayment(`slow-${generation}`, input);
+				// Start after creation: sampling before it races the 3s polling throttle.
+				const now = Date.now();
+				Date.now = () => now + 3001;
+			}
+			let clock = 0;
+			const timing = spyOn(performance, "now").mockImplementation(() => clock);
+			const warnings: unknown[][] = [];
+			const warn = spyOn(console, "warn").mockImplementation((...args) => {
+				warnings.push(args);
+			});
+			try {
+				fetchMock(() => {
+					clock = 2500;
+					return json({ error: "billing-secret-key" }, 500);
+				});
+				if (operation === "balance")
+					await expect(service.refreshTokenDanceBalance()).rejects.toThrow("TokenDance");
+				else if (operation === "payment_create")
+					await expect(createPayment(`slow-${generation}`, input)).rejects.toThrow("TokenDance");
+				else await service.getTokenDancePaymentSession(`slow-${generation}`, "pay-1");
+				expect(warnings).toEqual([
+					["[TokenDance] Slow billing operation", { operation, elapsedMs: 2500, generation }],
+				]);
+			} finally {
+				timing.mockRestore();
+				warn.mockRestore();
+			}
+		},
+	);
 	test("slow cancellation still logs timing without credentials or error content", async () => {
 		connectBilling();
 		let clock = 0;
@@ -735,8 +735,8 @@ describe("TokenDance billing", () => {
 	});
 	test("24-hour session lifetime boundary is allowed without automatic background work", async () => {
 		const generation = connectBilling();
-		const seconds = Math.floor(Date.now() / 1000);
-		fetchMock(() => json(paymentFixture({ expired_at: seconds + 86399 })));
+		const times = paymentLifetime(86400);
+		fetchMock(() => json(paymentFixture(times)));
 		const session = await createPayment("day-boundary-owner", {
 			amount: 10,
 			generation,
@@ -918,7 +918,7 @@ describe("TokenDance billing", () => {
 		{ status: "unknown" },
 		{ status: "paid", paid_at: 1 },
 		{ expired_at: Number.MAX_SAFE_INTEGER },
-		{ expired_at: Math.floor(Date.now() / 1000) + 86401 },
+		paymentLifetime(86401),
 	])("rejects unsafe or inconsistent payment fields (%j)", async (overrides) => {
 		const generation = connectBilling();
 		fetchMock(() => json(paymentFixture(overrides)));
@@ -968,24 +968,24 @@ describe("TokenDance billing", () => {
 		expect(globalThis.fetch).toHaveBeenCalledTimes(4);
 		expect(service.getTokenDanceConnection().recoveryAction).toBeUndefined();
 	});
-	test.each([
-		"reauthorize_api_key",
-		"api_key_quota",
-	] as const)("paid preserves unrelated recovery %s", async (action) => {
-		const generation = connectBilling();
-		service.setTokenDanceRecoveryAction(action, generation);
-		fetchMock((url) =>
-			url.endsWith("/user/balance")
-				? json({ balance: { credits: 1, credits_used: 0, balance: 1 } })
-				: json(paymentFixture({ status: "paid" })),
-		);
-		await createPayment(`recovery-${generation}`, {
-			amount: 10,
-			generation,
-			requestId: "r".repeat(43),
-		});
-		expect(service.getTokenDanceConnection().recoveryAction).toBe(action);
-	});
+	test.each(["reauthorize_api_key", "api_key_quota"] as const)(
+		"paid preserves unrelated recovery %s",
+		async (action) => {
+			const generation = connectBilling();
+			service.setTokenDanceRecoveryAction(action, generation);
+			fetchMock((url) =>
+				url.endsWith("/user/balance")
+					? json({ balance: { credits: 1, credits_used: 0, balance: 1 } })
+					: json(paymentFixture({ status: "paid" })),
+			);
+			await createPayment(`recovery-${generation}`, {
+				amount: 10,
+				generation,
+				requestId: "r".repeat(43),
+			});
+			expect(service.getTokenDanceConnection().recoveryAction).toBe(action);
+		},
+	);
 	test("late create is cancelled on disconnect and never becomes an accessible order", async () => {
 		const generation = connectBilling();
 		let finish!: (value: Response) => void;
@@ -1070,88 +1070,87 @@ describe("TokenDance billing", () => {
 });
 
 describe("TokenDance backend", () => {
-	test.each([
-		false,
-		true,
-	])("reauthorizing A to B reuses existing secrets and preserves manual identity (manual=B: %s)", async (manualMatchesNewLogin) => {
-		const { keyCooldown, reportKeyFault, selectProviderKey, usableProviderKeys } = await import(
-			"../lib/agent/pooled-provider"
-		);
-		const { ApiError } = await import("../lib/agent/types");
-		const store = getProviderKeyStore();
-		const oldSecret = "still-valid-oauth-user-A";
-		const newSecret = "still-valid-oauth-user-B";
-		let returnedSecret = oldSecret;
-		const auth: string[] = [];
-		fetchMock((url, init) => {
-			if (url.endsWith("/auth/keys")) return json({ key: returnedSecret });
-			auth.push(new Headers(init?.headers).get("Authorization") ?? "");
-			return url.endsWith("/models") ? json({ data: [] }) : json(paymentFixture());
-		});
-		const firstFlow = start();
-		await service.completeTokenDanceOAuth(firstFlow.owner, firstFlow.flowId, "first-code");
-		const original = selectProviderKey(TOKENDANCE_KEY_OWNER, "reauthorization-existing-session");
-		if (!original) throw new Error("missing original login");
-		const originalIdentity = { id: original.id, priority: original.priority };
-		expect(original.apiKey).toBe(oldSecret);
-		const manual = store.add(TOKENDANCE_KEY_OWNER, {
-			apiKey: manualMatchesNewLogin ? newSecret : "independent-manual-user-key",
-			label: "Keep this manual credential",
-			network: { extraHeaders: { "X-Manual-Network": "preserved" } },
-		});
-		const manualBefore = structuredClone(manual);
-		const exhausted = {
-			fetchedAt: Date.now(),
-			scope: "wallet" as const,
-			windows: [],
-			balances: [{ unit: "CNY", remaining: 0, total: 10 }],
-		};
-		quotaStore.set(original.id, oldSecret, exhausted);
-		quotaStore.set(original.id, oldSecret, exhausted, false, STREAM_QUOTA_SOURCE);
-		reportKeyFault(original, new ApiError(402, "old account allowance exhausted"));
-		expect(keyCooldown(original.id)).toBeDefined();
-		returnedSecret = newSecret;
-		const secondFlow = start();
-		await service.completeTokenDanceOAuth(secondFlow.owner, secondFlow.flowId, "second-code");
-		expect(keyCooldown(original.id)).toBeUndefined();
-		expect(quotaStore.peek(original.id)).toBeUndefined();
-		expect(quotaStore.peek(original.id, STREAM_QUOTA_SOURCE)).toBeUndefined();
-		const expectedIdentity = manualMatchesNewLogin
-			? { id: manualBefore.id, priority: manualBefore.priority }
-			: originalIdentity;
-		for (const session of ["reauthorization-existing-session", "reauthorization-new-session"]) {
-			expect(selectProviderKey(TOKENDANCE_KEY_OWNER, session)).toMatchObject({
-				...expectedIdentity,
-				apiKey: newSecret,
-				account: tokenDanceLoginAccount(newSecret),
+	test.each([false, true])(
+		"reauthorizing A to B reuses existing secrets and preserves manual identity (manual=B: %s)",
+		async (manualMatchesNewLogin) => {
+			const { keyCooldown, reportKeyFault, selectProviderKey, usableProviderKeys } =
+				await import("../lib/agent/pooled-provider");
+			const { ApiError } = await import("../lib/agent/types");
+			const store = getProviderKeyStore();
+			const oldSecret = "still-valid-oauth-user-A";
+			const newSecret = "still-valid-oauth-user-B";
+			let returnedSecret = oldSecret;
+			const auth: string[] = [];
+			fetchMock((url, init) => {
+				if (url.endsWith("/auth/keys")) return json({ key: returnedSecret });
+				auth.push(new Headers(init?.headers).get("Authorization") ?? "");
+				return url.endsWith("/models") ? json({ data: [] }) : json(paymentFixture());
 			});
-		}
-		expect(usableProviderKeys(TOKENDANCE_KEY_OWNER).some((key) => key.apiKey === oldSecret)).toBe(
-			false,
-		);
-		expect(store.get(manual.id)).toEqual({
-			...manualBefore,
-			...(manualMatchesNewLogin ? { account: tokenDanceLoginAccount(newSecret) } : {}),
-		});
-		if (manualMatchesNewLogin) {
-			expect(store.get(original.id)).toMatchObject({ apiKey: oldSecret, disabled: true });
-			expect(store.get(original.id)?.account).toBeUndefined();
-		}
-		expect(store.list(TOKENDANCE_KEY_OWNER)).toHaveLength(2);
-		expect(store.list(TOKENDANCE_KEY_OWNER).filter((key) => key.apiKey === newSecret)).toHaveLength(
-			1,
-		);
-		expect(
-			usableProviderKeys(TOKENDANCE_KEY_OWNER).filter((key) => key.apiKey === newSecret),
-		).toHaveLength(1);
-		const generation = service.getTokenDanceConnection().generation;
-		await createPayment(`reauthorization-${manual.id}`, {
-			amount: 10,
-			generation,
-			requestId: "v".repeat(43),
-		});
-		expect(auth).toEqual([`Bearer ${oldSecret}`, `Bearer ${newSecret}`, `Bearer ${newSecret}`]);
-	});
+			const firstFlow = start();
+			await service.completeTokenDanceOAuth(firstFlow.owner, firstFlow.flowId, "first-code");
+			const original = selectProviderKey(TOKENDANCE_KEY_OWNER, "reauthorization-existing-session");
+			if (!original) throw new Error("missing original login");
+			const originalIdentity = { id: original.id, priority: original.priority };
+			expect(original.apiKey).toBe(oldSecret);
+			const manual = store.add(TOKENDANCE_KEY_OWNER, {
+				apiKey: manualMatchesNewLogin ? newSecret : "independent-manual-user-key",
+				label: "Keep this manual credential",
+				network: { extraHeaders: { "X-Manual-Network": "preserved" } },
+			});
+			const manualBefore = structuredClone(manual);
+			const exhausted = {
+				fetchedAt: Date.now(),
+				scope: "wallet" as const,
+				windows: [],
+				balances: [{ unit: "CNY", remaining: 0, total: 10 }],
+			};
+			quotaStore.set(original.id, oldSecret, exhausted);
+			quotaStore.set(original.id, oldSecret, exhausted, false, STREAM_QUOTA_SOURCE);
+			reportKeyFault(original, new ApiError(402, "old account allowance exhausted"));
+			expect(keyCooldown(original.id)).toBeDefined();
+			returnedSecret = newSecret;
+			const secondFlow = start();
+			await service.completeTokenDanceOAuth(secondFlow.owner, secondFlow.flowId, "second-code");
+			expect(keyCooldown(original.id)).toBeUndefined();
+			expect(quotaStore.peek(original.id)).toBeUndefined();
+			expect(quotaStore.peek(original.id, STREAM_QUOTA_SOURCE)).toBeUndefined();
+			const expectedIdentity = manualMatchesNewLogin
+				? { id: manualBefore.id, priority: manualBefore.priority }
+				: originalIdentity;
+			for (const session of ["reauthorization-existing-session", "reauthorization-new-session"]) {
+				expect(selectProviderKey(TOKENDANCE_KEY_OWNER, session)).toMatchObject({
+					...expectedIdentity,
+					apiKey: newSecret,
+					account: tokenDanceLoginAccount(newSecret),
+				});
+			}
+			expect(usableProviderKeys(TOKENDANCE_KEY_OWNER).some((key) => key.apiKey === oldSecret)).toBe(
+				false,
+			);
+			expect(store.get(manual.id)).toEqual({
+				...manualBefore,
+				...(manualMatchesNewLogin ? { account: tokenDanceLoginAccount(newSecret) } : {}),
+			});
+			if (manualMatchesNewLogin) {
+				expect(store.get(original.id)).toMatchObject({ apiKey: oldSecret, disabled: true });
+				expect(store.get(original.id)?.account).toBeUndefined();
+			}
+			expect(store.list(TOKENDANCE_KEY_OWNER)).toHaveLength(2);
+			expect(
+				store.list(TOKENDANCE_KEY_OWNER).filter((key) => key.apiKey === newSecret),
+			).toHaveLength(1);
+			expect(
+				usableProviderKeys(TOKENDANCE_KEY_OWNER).filter((key) => key.apiKey === newSecret),
+			).toHaveLength(1);
+			const generation = service.getTokenDanceConnection().generation;
+			await createPayment(`reauthorization-${manual.id}`, {
+				amount: 10,
+				generation,
+				requestId: "v".repeat(43),
+			});
+			expect(auth).toEqual([`Bearer ${oldSecret}`, `Bearer ${newSecret}`, `Bearer ${newSecret}`]);
+		},
+	);
 	test("OAuth preserves a manual first key and binds portal operations to the returned login", async () => {
 		const store = getProviderKeyStore();
 		const manual = store.add(TOKENDANCE_KEY_OWNER, { apiKey: "manual-other-user" });
@@ -1271,43 +1270,45 @@ describe("TokenDance backend", () => {
 			"future-new-model",
 		]);
 	});
-	test.each([
-		"top_up_balance",
-		"reauthorize_api_key",
-		"api_key_quota",
-	] as const)("refresh preserves %s even when its error body never finishes", async (action) => {
-		fakeSettings.tokendance = { apiKey: "secret-refresh-key", disabled: false, generation: 100 };
-		bindLogin("secret-refresh-key");
-		let cancelled = false;
-		fetchMock(
-			() =>
-				new Response(
-					new ReadableStream({
-						cancel() {
-							cancelled = true;
+	test.each(["top_up_balance", "reauthorize_api_key", "api_key_quota"] as const)(
+		"refresh preserves %s even when its error body never finishes",
+		async (action) => {
+			fakeSettings.tokendance = { apiKey: "secret-refresh-key", disabled: false, generation: 100 };
+			bindLogin("secret-refresh-key");
+			let cancelled = false;
+			fetchMock(
+				() =>
+					new Response(
+						new ReadableStream({
+							cancel() {
+								cancelled = true;
+							},
+						}),
+						{
+							status: 429,
+							headers: { "TokenDance-Recovery-Action": action, "Content-Length": "999999999" },
 						},
-					}),
-					{
-						status: 429,
-						headers: { "TokenDance-Recovery-Action": action, "Content-Length": "999999999" },
-					},
-				),
-		);
-		try {
-			await service.refreshTokenDanceModels();
-			throw new Error("Expected recovery error");
-		} catch (error) {
-			expect(error).toHaveProperty("extra.recoveryAction", action);
-		}
-		expect(service.getTokenDanceConnection().recoveryAction).toBe(action);
-		expect(cancelled).toBe(true);
-	});
+					),
+			);
+			try {
+				await service.refreshTokenDanceModels();
+				throw new Error("Expected recovery error");
+			} catch (error) {
+				expect(error).toHaveProperty("extra.recoveryAction", action);
+			}
+			expect(service.getTokenDanceConnection().recoveryAction).toBe(action);
+			expect(cancelled).toBe(true);
+		},
+	);
 	test("public DTO omits key and ordinary settings explicitly override spread", () => {
 		fakeSettings.tokendance = { apiKey: "secret-never-return", disabled: false, generation: 100 };
 		expect(JSON.stringify(service.getTokenDanceConnection())).not.toContain("secret-never-return");
 		const source = readFileSync(new URL("../routes/settings.ts", import.meta.url), "utf8");
 		expect(source).toContain("tokendance: getTokenDanceConnection()");
-		expect(source).toContain('new Set(["codex", "tokendance", "auto"])');
+		const reserved = source.match(/const RESERVED_PREFIXES = new Set\(\[([^\]]+)\]/)?.[1];
+		for (const prefix of ["codex", "tokendance", "auto", "__agg__", "__unavailable__"]) {
+			expect(reserved).toContain(JSON.stringify(prefix));
+		}
 	});
 	test.each([
 		"not-a-url",
@@ -1544,16 +1545,14 @@ describe("TokenDance backend", () => {
 		fakeSettings.tokendance = { apiKey: "key-private", disabled: false, generation: 600 };
 		fakeSettings.agent.defaultModel = "tokendance:chat";
 		fakeSettings.agent.hiddenModels = ["tokendance:chat", "other:chat"];
-		fakeSettings.agent.modelAggregations = [
-			{ id: "x", name: "X", routingMode: "priority", models: ["tokendance:chat"] },
-		];
+		fakeSettings.agent.summaryModel = "auto:gpt-5.4";
 		const controller = new AbortController();
 		service.registerTokenDanceRequest(controller, 600);
 		await service.deleteTokenDanceConnection();
 		expect(controller.signal.aborted).toBe(true);
 		expect(fakeSettings.agent.defaultModel).toBe("");
 		expect(fakeSettings.agent.hiddenModels).toEqual(["other:chat"]);
-		expect(fakeSettings.agent.modelAggregations).toEqual([]);
+		expect(fakeSettings.agent.summaryModel).toBe("auto:gpt-5.4");
 	});
 	test("delete clears only known model references and preserves unrelated prefix-like strings", async () => {
 		fakeSettings.tokendance = { apiKey: "key-private", disabled: false, generation: 700 };
@@ -1576,23 +1575,22 @@ describe("TokenDance backend", () => {
 			],
 			subagentModels: { explore: "tokendance:chat", plan: "other:chat" },
 			subagentAllowedModels: {
-				explore: ["tokendance:chat", "other:chat"],
+				explore: ["tokendance:vendor:gpt-5.4", "auto:gpt-5.4", "other:vendor:gpt-5.4"],
 				plan: [],
 				general: [],
 				search: [],
 				review: [],
 			},
+			subagentModelReasoningEfforts: {
+				explore: {
+					"tokendance:vendor:gpt-5.4": "high",
+					"auto:gpt-5.4": "medium",
+					"other:vendor:gpt-5.4": "low",
+				},
+			},
 			hiddenModels: ["tokendance:chat", "other:chat"],
 			providerOrder: ["tokendance", "other"],
 			disabledProviders: ["tokendance", "other"],
-			modelAggregations: [
-				{
-					id: "mixed",
-					name: "tokendance: label",
-					routingMode: "priority",
-					models: ["tokendance:chat", "other:chat"],
-				},
-			],
 		} as unknown as NarraForkSettings["agent"];
 		const unrelated = structuredClone({
 			prompt: fakeSettings.agent.defaultSystemPrompt,
@@ -1629,12 +1627,16 @@ describe("TokenDance backend", () => {
 			{ modelKey: "other:chat", notes: "tokendance: keep this note" },
 		]);
 		expect(fakeSettings.agent.subagentModels).toEqual({ explore: "", plan: "other:chat" });
-		expect(fakeSettings.agent.subagentAllowedModels.explore).toEqual(["other:chat"]);
+		expect(fakeSettings.agent.subagentAllowedModels.explore).toEqual([
+			"auto:gpt-5.4",
+			"other:vendor:gpt-5.4",
+		]);
+		expect(fakeSettings.agent.subagentModelReasoningEfforts?.explore).toEqual({
+			"auto:gpt-5.4": "medium",
+			"other:vendor:gpt-5.4": "low",
+		});
 		expect(fakeSettings.agent.providerOrder).toEqual(["other"]);
 		expect(fakeSettings.agent.disabledProviders).toEqual(["other"]);
-		expect(fakeSettings.agent.modelAggregations).toEqual([
-			{ id: "mixed", name: "tokendance: label", routingMode: "priority", models: ["other:chat"] },
-		]);
 	});
 	test("persisted catalog survives runtime cache invalidation and disabled refresh", async () => {
 		const catalog = [

@@ -30,7 +30,7 @@ const FALLBACK_NAME = "download";
  *
  * Matching control characters is the whole point here, hence the suppression.
  */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control chars is the intent
+// matching control chars is the intent
 const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f"'\\/:*?<>|;,]/g;
 
 /** Negated printable ASCII range, so control characters are excluded by construction. */

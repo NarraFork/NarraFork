@@ -9,7 +9,6 @@
 import { describe, expect, it } from "bun:test";
 import {
 	isScrubCancelled,
-	isScrubTap,
 	nearestTickIndex,
 	pickerCardTop,
 	RAIL_BOTTOM_GAP_PX,
@@ -20,10 +19,6 @@ import {
 	railWindowStart,
 	resolveActiveRoundIndex,
 	SCRUB_CANCEL_DISTANCE_PX,
-	SCRUB_CARD_GAP_PX,
-	SCRUB_TAP_MAX_MS,
-	SCRUB_TAP_SLOP_PX,
-	scrubCardTop,
 	scrubEdgeDirection,
 	scrubEdgeIntervalMs,
 	TICK_HEIGHT_PX,
@@ -116,37 +111,22 @@ describe("nearestTickIndex", () => {
 describe("pickerCardTop", () => {
 	const H = 60;
 
-	it("中线对准横条", () => {
-		expect(pickerCardTop(300, H, 0, 900)).toBe(270);
+	it("指针对准原话首行，卡片变高不挪动，底部空间不足才上移", () => {
+		expect(pickerCardTop(300, H, 0, 900, 18)).toBe(282);
+		expect(pickerCardTop(300, 220, 0, 900, 18)).toBe(282);
+		expect(pickerCardTop(750, 220, 0, 900, 18)).toBe(680);
 	});
 
 	it("到顶部边缘时夹住", () => {
-		expect(pickerCardTop(10, H, 40, 900)).toBe(40);
+		expect(pickerCardTop(10, H, 40, 900, 18)).toBe(40);
 	});
 
 	it("到底部边缘时夹住", () => {
-		expect(pickerCardTop(880, H, 0, 900)).toBe(900 - H);
+		expect(pickerCardTop(880, H, 0, 900, 18)).toBe(900 - H);
 	});
 
 	it("空间比卡片还矮 → 顶到 minTop（不产生负高度）", () => {
-		expect(pickerCardTop(50, H, 100, 120)).toBe(100);
-	});
-});
-
-describe("scrubCardTop（触屏拖动时卡片避开手指）", () => {
-	const H = 120;
-	const GAP = SCRUB_CARD_GAP_PX;
-
-	it("上方放得下 → 卡片底边在手指上方留出间隙", () => {
-		expect(scrubCardTop(500, H, GAP, 8, 900)).toBe(500 - GAP - H);
-	});
-
-	it("上方放不下 → 放到手指下方", () => {
-		expect(scrubCardTop(100, H, GAP, 8, 900)).toBe(100 + GAP);
-	});
-
-	it("上下都放不下 → 退回居中夹边", () => {
-		expect(scrubCardTop(150, 260, GAP, 8, 300)).toBe(pickerCardTop(150, 260, 8, 300));
+		expect(pickerCardTop(50, H, 100, 120, 18)).toBe(100);
 	});
 });
 
@@ -194,23 +174,5 @@ describe("resolveActiveRoundIndex", () => {
 	it("空轮次表 / 没有位置 → -1", () => {
 		expect(resolveActiveRoundIndex([], 10)).toBe(-1);
 		expect(resolveActiveRoundIndex(rounds, undefined)).toBe(-1);
-	});
-});
-
-describe("isScrubTap", () => {
-	it("几乎没动、很快抬起 → 轻点", () => {
-		expect(isScrubTap(0, 0, 0)).toBe(true);
-		expect(isScrubTap(3, -4, SCRUB_TAP_MAX_MS)).toBe(true);
-	});
-
-	it("动过轻点范围或按得久 → 不是轻点（是拖动 / 按住看预览）", () => {
-		expect(isScrubTap(0, SCRUB_TAP_SLOP_PX + 1, 50)).toBe(false);
-		expect(isScrubTap(0, 0, SCRUB_TAP_MAX_MS + 1)).toBe(false);
-	});
-
-	it("坐标或时间不可用 → 不算轻点", () => {
-		expect(isScrubTap(Number.NaN, 0, 10)).toBe(false);
-		expect(isScrubTap(0, 0, Number.NaN)).toBe(false);
-		expect(isScrubTap(0, 0, -1)).toBe(false);
 	});
 });

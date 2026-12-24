@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { wavBytes, wavFile, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -109,18 +110,16 @@ async function fixture(cow: boolean) {
 	);
 	const toolMessage = addMessage(source, 1, [{ type: "text", text: "Read" }], "assistant");
 	const toolCallId = generateId();
-	db.insert(narratorToolCalls)
-		.values({
-			id: toolCallId,
-			narratorId: source,
-			messageId: toolMessage,
-			toolName: "Read",
-			toolUseId: generateId(),
-			status: "success",
-			createdAt: now,
-			legacyOutputJson: { _text: "media file", _media: [mediaRefToContentBlock(toolMedia)] },
-		})
-		.run();
+	insertToolCalls(db, {
+		id: toolCallId,
+		narratorId: source,
+		messageId: toolMessage,
+		toolName: "Read",
+		toolUseId: generateId(),
+		status: "success",
+		createdAt: now,
+		outputJson: { _text: "media file", _media: [mediaRefToContentBlock(toolMedia)] },
+	});
 	const fork = await narratorService.forkNarrator(source, null, {
 		inheritMode: "full",
 	});
@@ -499,22 +498,20 @@ test("tool rows are paged before following a later message page", async () => {
 	const media = await saveUploadedMedia(source, wavFile());
 	const id = addMessage(context, 0, [], "assistant");
 	for (let index = 0; index < 65; index++)
-		db.insert(narratorToolCalls)
-			.values({
-				id: `tool-${String(index).padStart(3, "0")}`,
-				narratorId: context,
-				messageId: id,
-				toolName: "Read",
-				toolUseId: generateId(),
-				status: "success",
-				createdAt: now,
-				// Decoys mention the id, so they pass the SQL prefilter and fill a tool page.
-				legacyOutputJson:
-					index === 64
-						? { _media: [mediaRefToContentBlock(media)] }
-						: { _text: `mentions ${media.mediaId}` },
-			})
-			.run();
+		insertToolCalls(db, {
+			id: `tool-${String(index).padStart(3, "0")}`,
+			narratorId: context,
+			messageId: id,
+			toolName: "Read",
+			toolUseId: generateId(),
+			status: "success",
+			createdAt: now,
+			// Decoys mention the id, so they pass the SQL prefilter and fill a tool page.
+			outputJson:
+				index === 64
+					? { _media: [mediaRefToContentBlock(media)] }
+					: { _text: `mentions ${media.mediaId}` },
+		});
 	// The later reference sits past the first lookup window.
 	for (let seq = 1; seq < 300; seq++) addMessage(context, seq, []);
 	const laterMedia = await saveUploadedMedia(source, wavFile("later.wav"));
@@ -529,22 +526,20 @@ test("revoking a ref during tool pagination prevents stale authorization", async
 	const media = await saveUploadedMedia(source, wavFile());
 	const messageId = addMessage(context, 0, [], "assistant");
 	for (let index = 0; index < 65; index++) {
-		db.insert(narratorToolCalls)
-			.values({
-				id: `revoked-tool-${String(index).padStart(3, "0")}`,
-				narratorId: context,
-				messageId,
-				toolName: "Read",
-				toolUseId: generateId(),
-				status: "success",
-				createdAt: now,
-				// Decoys mention the id so the lookup pages (and yields) through tool rows.
-				legacyOutputJson:
-					index === 64
-						? { _media: [mediaRefToContentBlock(media)] }
-						: { _text: `mentions ${media.mediaId}` },
-			})
-			.run();
+		insertToolCalls(db, {
+			id: `revoked-tool-${String(index).padStart(3, "0")}`,
+			narratorId: context,
+			messageId,
+			toolName: "Read",
+			toolUseId: generateId(),
+			status: "success",
+			createdAt: now,
+			// Decoys mention the id so the lookup pages (and yields) through tool rows.
+			outputJson:
+				index === 64
+					? { _media: [mediaRefToContentBlock(media)] }
+					: { _text: `mentions ${media.mediaId}` },
+		});
 	}
 	const pending = narratorReferencesMedia(context, source, media.mediaId);
 	setTimeout(
@@ -562,18 +557,16 @@ test("authorizes exact references in oversized tool outputs shared by a fork", a
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId: context, messageId: id, seq: 0 })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: generateId(),
-			narratorId: source,
-			messageId: id,
-			toolName: "Read",
-			toolUseId: generateId(),
-			status: "success",
-			createdAt: now,
-			legacyOutputJson: { _text: "x".repeat(129 * 1024), _media: [mediaRefToContentBlock(media)] },
-		})
-		.run();
+	insertToolCalls(db, {
+		id: generateId(),
+		narratorId: source,
+		messageId: id,
+		toolName: "Read",
+		toolUseId: generateId(),
+		status: "success",
+		createdAt: now,
+		outputJson: { _text: "x".repeat(129 * 1024), _media: [mediaRefToContentBlock(media)] },
+	});
 	expect(await narratorReferencesMedia(context, source, media.mediaId)).toBe(true);
 	expect(await narratorReferencesMedia(context, context, media.mediaId)).toBe(false);
 	expect(await narratorReferencesMedia(context, source, `${media.mediaId}-wrong`)).toBe(false);

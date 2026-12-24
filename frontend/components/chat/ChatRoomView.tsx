@@ -50,8 +50,6 @@ import { ApiError } from "../../lib/api/client";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { useEditorPanelVisible } from "../narrator/narrator-panel-visibility";
-import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
-import { ChatMessageList } from "./ChatMessageList";
 import {
 	clearChatComposerDraft,
 	getChatDraftStorageId,
@@ -62,6 +60,8 @@ import {
 import { buildForwardText } from "./chat-forward-text";
 import { CHAT_HEADER_HEIGHT } from "./chat-header";
 import { CHAT_ATTACHMENTS_PER_MESSAGE_MAX, CHAT_MESSAGE_MAX_CHARS } from "./chat-limits";
+import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
+import { ChatMessageList } from "./ChatMessageList";
 
 /**
  * Mirror of `CHAT_ATTACHMENTS_UNAVAILABLE_CODE` (server/lib/chat-attachments.ts).
@@ -91,6 +91,8 @@ export interface ChatRoomViewProps {
 	narratorId?: string;
 	/** Room title shown above the history (peer name, or the narrator's title). */
 	title?: string;
+	/** Navigation before the title when this room occupies the whole page. */
+	leading?: React.ReactNode;
 	/** Optional extra controls in the header (e.g. the dock's close button). */
 	headerActions?: React.ReactNode;
 	/**
@@ -117,6 +119,7 @@ export function ChatRoomView({
 	onForwardToNarrator,
 	narratorId,
 	title,
+	leading,
 	headerActions,
 	readOnlyReason: providedReadOnlyReason,
 	renderComposer,
@@ -570,7 +573,7 @@ export function ChatRoomView({
 
 	return (
 		<Box style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0 }}>
-			{title || headerActions ? (
+			{leading || title || headerActions ? (
 				<Group
 					gap="xs"
 					px="md"
@@ -585,6 +588,7 @@ export function ChatRoomView({
 						borderBottom: "1px solid var(--mantine-color-default-border)",
 					}}
 				>
+					{leading}
 					{/* The title gives way first beside the WCO window buttons (lib/wco-titlebar.ts). */}
 					<Text
 						size="sm"
@@ -599,7 +603,8 @@ export function ChatRoomView({
 				</Group>
 			) : null}
 
-			<Box style={{ flex: 1, minHeight: 0 }}>
+			{/* Positioned: the list overlays its paging indicator on this box. */}
+			<Box data-chat-message-area style={{ flex: 1, minHeight: 0, position: "relative" }}>
 				{roomId ? (
 					<ChatMessageList
 						roomId={roomId}

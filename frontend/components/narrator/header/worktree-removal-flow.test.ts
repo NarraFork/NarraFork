@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { ApiError } from "@frontend/lib/api";
 import type {
 	WorktreeRemovalPlan,
+	WorktreeRemovalReconcileRequest,
+	WorktreeRemovalReconcileResult,
 	WorktreeRemovalRequest,
 	WorktreeRemovalResult,
 } from "@shared/narrator-worktrees";
@@ -23,6 +26,7 @@ const result = (outcome: WorktreeRemovalResult["outcome"]): WorktreeRemovalResul
 
 const plan = (patch: Partial<WorktreeRemovalPlan> = {}): WorktreeRemovalPlan => ({
 	status: "ready",
+	digest: "a".repeat(64),
 	expectedRevision: 7,
 	worktree: {
 		path: "/repo/.worktrees/feature",
@@ -57,51 +61,44 @@ const plan = (patch: Partial<WorktreeRemovalPlan> = {}): WorktreeRemovalPlan => 
 	...patch,
 });
 
-interface Harness {
-	flow: WorktreeRemovalFlow;
-	states: () => number;
-	removals: () => WorktreeRemovalRequest[];
-	archived: () => string[];
-}
-
 function harness(options: {
-	plans: WorktreeRemovalPlan[];
+	plans: (WorktreeRemovalPlan | Error | Promise<WorktreeRemovalPlan>)[];
 	failRemoval?: unknown;
-	planFromError?: (error: unknown) => WorktreeRemovalPlan | undefined;
+	removalResult?: WorktreeRemovalResult;
+	reconciliation?: WorktreeRemovalReconcileResult | Error;
 	archiveError?: unknown;
-}): Harness {
-	const states: unknown[] = [];
+}) {
 	const removals: WorktreeRemovalRequest[] = [];
+	const checks: WorktreeRemovalReconcileRequest[] = [];
 	const archived: string[] = [];
 	let index = 0;
 	const flow = new WorktreeRemovalFlow(
 		{
 			plan: async () => {
-				const next = options.plans[Math.min(index, options.plans.length - 1)];
-				index += 1;
+				const next = options.plans[Math.min(index++, options.plans.length - 1)];
 				if (!next) throw new Error("no plan");
+				if (next instanceof Error) throw next;
 				return next;
 			},
 			remove: async (input) => {
 				removals.push(input);
 				if (options.failRemoval) throw options.failRemoval;
-				return result("removed");
+				return options.removalResult ?? result("removed");
+			},
+			reconcile: async (input) => {
+				checks.push(input);
+				if (options.reconciliation instanceof Error) throw options.reconciliation;
+				return options.reconciliation ?? { outcome: "restored" };
 			},
 			archive: async (id) => {
 				if (options.archiveError) throw options.archiveError;
 				archived.push(id);
 			},
-			...(options.planFromError ? { planFromError: options.planFromError } : {}),
 		},
-		(state) => states.push(state),
-		() => ({ workspaceKey: "workspace", path: "/repo/.worktrees/feature" }),
+		() => {},
+		{ workspaceKey: "workspace", path: "/repo/.worktrees/feature" },
 	);
-	return {
-		flow,
-		states: () => states.length,
-		removals: () => removals,
-		archived: () => archived,
-	};
+	return { flow, reads: () => index, checks, removals: () => removals, archived: () => archived };
 }
 
 describe("worktree removal flow", () => {
@@ -126,10 +123,15 @@ describe("worktree removal flow", () => {
 				expectedRevision: 7,
 				force: true,
 				// The confirmation carries exactly the loss the plan showed.
-				confirmedLoss: { head: "a".repeat(40), dirtyFileCount: 2, unreachableCommits: 1 },
+				confirmedLoss: {
+					head: "a".repeat(40),
+					dirtyFileCount: 2,
+					unreachableCommits: 1,
+					digest: dirty.digest,
+				},
+				planDigest: dirty.digest,
 				path: plan().worktree.path,
 				workspaceKey: "workspace",
-				acknowledgeUnregistered: undefined,
 			},
 		]);
 		expect(flow.state.step).toBe("done");
@@ -191,8 +193,7 @@ describe("worktree removal flow", () => {
 		});
 		const { flow } = harness({
 			plans: [plan()],
-			failRemoval: new Error("Worktree removal is blocked"),
-			planFromError: () => fresh,
+			failRemoval: new ApiError("Worktree removal is blocked", 409, { details: { plan: fresh } }),
 		});
 		await flow.load();
 		const submitted = await flow.submit();
@@ -200,6 +201,117 @@ describe("worktree removal flow", () => {
 		expect(flow.state.plan).toBe(fresh);
 		expect(flow.state.error).toBe("Worktree removal is blocked");
 		expect(flow.state.busy).toBe(false);
+	});
+
+	test("same counts with a different digest require fresh ticks, including hidden files", async () => {
+		const seen = plan({ confirmations: ["force", "acknowledgeUnregistered", "ignored"] });
+		const changed = { ...seen, digest: "b".repeat(64) };
+		const { flow, removals } = harness({ plans: [seen, { ...seen }, changed] });
+		await flow.load();
+		for (const item of seen.confirmations) flow.toggle(item, true);
+		await flow.load();
+		expect(flow.canSubmit).toBe(true);
+		await flow.load();
+		expect(flow.state.confirmed).toEqual([]);
+		flow.toggle("acknowledgeUnregistered", true);
+		flow.toggle("force", true);
+		await flow.submit();
+		expect(removals()).toHaveLength(0);
+		flow.toggle("ignored", true);
+		await flow.submit();
+		expect(removals()[0]).toMatchObject({
+			acknowledgeIgnored: true,
+			acknowledgeUnregistered: true,
+			planDigest: changed.digest,
+			confirmedLoss: { digest: changed.digest },
+		});
+	});
+
+	test("a failed submit goes directly to preflight, retains the failure, and never replays", async () => {
+		const wait = Promise.withResolvers<WorktreeRemovalPlan>();
+		const effects = { ...result("failed").effects, closedTerminals: 2 };
+		const { flow, reads, removals } = harness({
+			plans: [plan({ confirmations: ["ignored"] }), wait.promise],
+			failRemoval: new ApiError("Git rejected removal", 409, {
+				code: "WORKTREE_REMOVAL_FAILED",
+				details: { plan: plan(), effects },
+			}),
+		});
+		await flow.load();
+		flow.toggle("ignored", true);
+		const submitted = flow.submit();
+		await Promise.resolve();
+		expect(reads()).toBe(2);
+		expect(flow.state).toMatchObject({ step: "plan", busy: true, confirmed: [], effects });
+		expect(flow.state.plan).toBeUndefined();
+		await flow.submit();
+		await flow.load();
+		wait.resolve(plan({ confirmations: ["ignored"] }));
+		await submitted;
+		expect(flow.state).toMatchObject({
+			step: "idle",
+			busy: false,
+			error: "Git rejected removal",
+			errorCode: "WORKTREE_REMOVAL_FAILED",
+			effects,
+		});
+		expect(flow.canSubmit).toBe(false);
+		expect(reads()).toBe(2);
+		expect(removals()).toHaveLength(1);
+	});
+
+	test("a failed response followed by a failed refresh cannot use the old ready plan", async () => {
+		const { flow, removals } = harness({
+			plans: [plan(), new Error("preflight unavailable"), plan({ digest: undefined }), plan()],
+			removalResult: {
+				...result("failed"),
+				error: { code: "FAILED", message: "original refusal" },
+			},
+		});
+		await flow.load();
+		expect(await flow.submit()).toBeUndefined();
+		expect(flow.state).toMatchObject({
+			step: "idle",
+			busy: false,
+			error: "original refusal",
+			refreshError: { error: "preflight unavailable" },
+		});
+		expect(flow.state.plan).toBeUndefined();
+		await flow.submit();
+		await flow.load();
+		await flow.submit();
+		expect(removals()).toHaveLength(1);
+		await flow.load();
+		expect(flow.canSubmit).toBe(true);
+	});
+
+	test("a failed manual refresh discards the last plan and confirmations", async () => {
+		const { flow } = harness({ plans: [plan({ confirmations: ["force"] }), new Error("offline")] });
+		await flow.load();
+		flow.toggle("force", true);
+		await flow.load();
+		expect(flow.state.error).toBe("offline");
+		expect(flow.state.confirmed).toEqual([]);
+		expect(flow.state.plan).toBeUndefined();
+		expect(flow.canSubmit).toBe(false);
+	});
+
+	test("explicit reconciliation never deletes; a finalized retirement cannot be resubmitted", async () => {
+		const { flow, reads, checks, removals } = harness({
+			plans: [plan({ recovery: "pending", status: "blocked" })],
+			reconciliation: { outcome: "finalized" },
+		});
+		await flow.load();
+		expect(checks).toHaveLength(0);
+		await flow.reconcile();
+		expect(checks).toEqual([
+			{ workspaceKey: "workspace", path: plan().worktree.path, expectedRevision: 7 },
+		]);
+		expect(flow.state).toMatchObject({ step: "done", busy: false, reconciled: "finalized" });
+		await flow.submit();
+		await flow.load();
+		expect(reads()).toBe(1);
+		expect(removals()).toHaveLength(0);
 	});
 
 	test("an archive failure keeps the plan and reports the reason", async () => {

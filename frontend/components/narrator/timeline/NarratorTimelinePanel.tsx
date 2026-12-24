@@ -40,6 +40,7 @@ import {
 	type TurnTimelineResponse,
 } from "@shared/narrator-timeline";
 import { formatTokensPerSecond, outputTokensPerSecond } from "@shared/pretext-layout/turn-usage";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconChevronLeft,
 	IconChevronRight,
@@ -53,8 +54,8 @@ import {
 import type { TFunction } from "i18next";
 import {
 	type CSSProperties,
-	type MouseEvent,
 	memo,
+	type MouseEvent,
 	useEffect,
 	useMemo,
 	useRef,
@@ -156,7 +157,7 @@ function segmentTitle(
 	const item = segment.itemIds[0] ? items[segment.itemIds[0]] : undefined;
 	if (!item) return head;
 	if (item.kind === "tool")
-		return `${head} · ${item.toolName}${item.summary ? `: ${item.summary}` : ""}`;
+		return `${head} · ${toolDisplayName(item.toolName)}${item.summary ? `: ${item.summary}` : ""}`;
 	return item.model ? `${head} · ${item.model}` : head;
 }
 
@@ -389,7 +390,7 @@ export function NarratorTimelinePanel({
 	}, [selection]);
 
 	// Switching turns resets the zoom (fit) and the selection.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset keyed on the turn id
+	// reset keyed on the turn id
 	useEffect(() => {
 		setPxPerSec(null);
 		setSelection(null);
@@ -805,7 +806,7 @@ function ItemDetail({
 		<Paper withBorder p={6} radius="sm">
 			<Group justify="space-between" wrap="nowrap">
 				<Text size="xs" fw={600}>
-					{item.toolName}
+					{toolDisplayName(item.toolName)}
 				</Text>
 				{item.childNarratorId && onOpenSubagent && (
 					<Button

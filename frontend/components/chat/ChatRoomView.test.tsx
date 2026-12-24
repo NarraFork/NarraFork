@@ -13,7 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { chatKeys } from "../../hooks/useChat";
 import { api } from "../../lib/api";
-import { type ChatMessage, chatApi } from "../../lib/api/chat";
+import { chatApi, type ChatMessage } from "../../lib/api/chat";
 
 let currentListProps: {
 	suspended?: boolean;
@@ -237,4 +237,11 @@ test("the header joins a WCO title bar only when the page asks (/messages, not a
 	expect(header()?.hasAttribute("data-nf-titlebar-candidate")).toBe(false);
 	await render("room", false, { title: "Room", titlebarCandidate: true });
 	expect(header()?.hasAttribute("data-nf-titlebar-candidate")).toBe(true);
+});
+
+test("the message area is positioned, so the list's paging indicator stays inside it", async () => {
+	await render("room");
+	const area = container.querySelector<HTMLElement>("[data-chat-message-area]");
+	expect(area?.querySelector("button")?.textContent).toBe("Select message");
+	expect(area?.style.position).toBe("relative");
 });

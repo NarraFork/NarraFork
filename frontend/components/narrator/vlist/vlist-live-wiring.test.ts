@@ -753,9 +753,8 @@ describe("live event → patch field mapping", () => {
 	it("live tail receipt survives the explicit streaming field projection and reaches adapter", async () => {
 		const { applyStreamingToolStarted, applyStreamingSendDelivery, createStreamingToolStore } =
 			await import("./streaming-tool-chunks");
-		const { buildTopLevelStreamingChunksMsg, topLevelStreamingChunkToToolFields } = await import(
-			"../narrator-message-helpers"
-		);
+		const { buildTopLevelStreamingChunksMsg, topLevelStreamingChunkToToolFields } =
+			await import("../narrator-message-helpers");
 		const { resolveAllToolCallsFromMsg } = await import("../message/message-segments");
 		const { adaptSegment } = await import("./segment-adapter");
 		const store = createStreamingToolStore();
@@ -816,6 +815,7 @@ describe("live event → patch field mapping", () => {
 	it("consumption after Send success enriches only matching receipts and stays monotonic", async () => {
 		const { sendDeliveryResolvedPatch, toolCompletedPatch } = await import("./vlist-live-events");
 		const doc = toolDoc("tu-1", "running");
+		doc[0].toolCalls[0].id = "row";
 		Object.assign(block(doc), { name: "Send", tcId: "row", executionAttempt: 1 });
 		const toolCallBinding = { toolCallId: "row", attempt: 1 };
 		const target = { id: "child", deliveryMessageId: "receipt", title: "Worker" };
@@ -950,6 +950,7 @@ describe("live event → patch field mapping", () => {
 		};
 		for (const hasReceipt of [false, true]) {
 			const doc = toolDoc("send", "running");
+			doc[0].toolCalls[0].id = "row";
 			Object.assign(block(doc), {
 				name: "Send",
 				tcId: "row",
@@ -1095,9 +1096,8 @@ describe("live event → patch field mapping", () => {
 
 	it("count-only target resolution survives partial fanout and every projection", async () => {
 		const { sendDeliveryResolvedPatch } = await import("./vlist-live-events");
-		const { applyStreamingSendDelivery, createStreamingToolStore } = await import(
-			"./streaming-tool-chunks"
-		);
+		const { applyStreamingSendDelivery, createStreamingToolStore } =
+			await import("./streaming-tool-chunks");
 		const { buildTopLevelStreamingChunksMsg } = await import("../narrator-message-helpers");
 		const { resolveAllToolCallsFromMsg } = await import("../message/message-segments");
 		const event = {
@@ -1203,7 +1203,13 @@ describe("live event → patch field mapping", () => {
 			toolUseId: "tu-1",
 			targets: [{ id: "child", deliveryMessageId: "reserved" }],
 		});
-		const result = patch([...old, ...live]);
+		expect(patch([...old, ...live]).changed).toBe(false);
+		Object.assign(live[0].toolCalls[0], { id: "current", executionAttempt: 2 });
+		const result = sendDeliveryResolvedPatch({
+			toolUseId: "tu-1",
+			targets: [{ id: "child", deliveryMessageId: "reserved" }],
+			toolCallBinding: { toolCallId: "current", attempt: 2 },
+		})([...old, ...live]);
 		expect(block(result.messages)._sendDeliveryTargets).toBeUndefined();
 		expect(messageBody(result.messages[1])?.[0]).toHaveProperty("_sendDeliveryTargets");
 		expect(patch(old).changed).toBe(false);

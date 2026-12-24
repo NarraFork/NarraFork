@@ -7,6 +7,7 @@ import {
 	type StorageHistoryCandidate,
 	type StorageRetentionTarget,
 } from "@shared/storage-retention";
+import { retainedCanvasMessageSql, retainedCanvasToolSql } from "../canvas-question-sql";
 import { toolOutputSql } from "../tool-output-sql";
 
 export interface StorageHistoryBucket {
@@ -65,7 +66,7 @@ function selection(target: StorageRetentionTarget) {
 				length(CAST(coalesce(${toolOutputSql("t")}, '') AS BLOB))`,
 			eligible: `t.is_file_history_checkpoint = 0 AND t.status IN ('success', 'fail')
 				AND (t.input_json IS NOT NULL OR ${toolOutputSql("t")} IS NOT NULL)
-				AND NOT ${clearedToolOutputSql("t")}`,
+				AND NOT ${clearedToolOutputSql("t")} AND NOT ${retainedCanvasToolSql("t")}`,
 		};
 	}
 	return {
@@ -88,7 +89,8 @@ function selection(target: StorageRetentionTarget) {
 				WHERE b.message_id = m.id AND b.ordinal = 0
 				AND CASE WHEN json_valid(b.payload)
 					THEN json_extract(b.payload, '$.raw[0].historyClearVersion') = 1 ELSE 0 END)
-			AND (m.body_bytes > 0 OR m.content_json NOT IN ('[]', '', 'null'))`,
+			AND (m.body_bytes > 0 OR m.content_json NOT IN ('[]', '', 'null'))
+			AND NOT ${retainedCanvasMessageSql("m")}`,
 	};
 }
 
@@ -103,19 +105,23 @@ export function runStorageHistoryRead(
 		// Align buckets with the selected local midnight. Subsequent date changes reuse
 		// the whole histogram rather than rescanning an unindexed partial UTC day.
 		const rows = db
-			.query(`SELECT strftime('%Y-%m-%d', ${s.alias}.created_at, ?) AS day, ${fields}
+			.query(
+				`SELECT strftime('%Y-%m-%d', ${s.alias}.created_at, ?) AS day, ${fields}
 				FROM ${s.from} WHERE ${s.eligible}
-				GROUP BY day ORDER BY day LIMIT ${MAX_BUCKETS + 1}`)
+				GROUP BY day ORDER BY day LIMIT ${MAX_BUCKETS + 1}`,
+			)
 			.all(`-${offset / 1000} seconds`) as StorageHistoryBucket[];
 		if (rows.length > MAX_BUCKETS) throw new Error("History date statistics exceeded their budget");
 		return rows;
 	}
 	const limit = Math.max(1, Math.min(STORAGE_HISTORY_CANDIDATE_LIMIT, params.limit));
 	return db
-		.query(`SELECT ${s.alias}.rowid AS rowid, ${s.alias}.id AS id,
+		.query(
+			`SELECT ${s.alias}.rowid AS rowid, ${s.alias}.id AS id,
 			${s.message} AS messageId, ${s.revision} AS revision, (${s.bytes}) AS approxBytes
 			FROM ${s.from} WHERE ${s.eligible} AND ${s.alias}.rowid > ?
-			AND ${s.alias}.created_at < ? ORDER BY ${s.alias}.rowid LIMIT ?`)
+			AND ${s.alias}.created_at < ? ORDER BY ${s.alias}.rowid LIMIT ?`,
+		)
 		.all(params.afterRowid, params.cutoffAt, limit) as StorageHistoryCandidate[];
 }
 
@@ -129,7 +135,8 @@ export function runStorageHistoryBody(
 
 function loadHistoryHolders(db: Database, messageId: string): string[] | null {
 	const rows = db
-		.query(`WITH RECURSIVE holders(id, seq) AS (
+		.query(
+			`WITH RECURSIVE holders(id, seq) AS (
 		SELECT narrator_id, seq FROM narrator_message_refs WHERE message_id = ?
 		UNION SELECT n.id, h.seq FROM narrators n JOIN holders h ON n.refs_inherited_from = h.id
 		WHERE n.refs_backfill_cursor IS NOT NULL AND h.seq < n.refs_backfill_cursor
@@ -137,7 +144,8 @@ function loadHistoryHolders(db: Database, messageId: string): string[] | null {
 		SELECT id FROM holders UNION SELECT narrator_id FROM narrator_messages WHERE id = ?
 		UNION SELECT n.parent_narrator_id FROM narrators n JOIN affected a ON n.id = a.id
 		WHERE n.parent_narrator_id IS NOT NULL
-	) SELECT id FROM affected LIMIT 513`)
+	) SELECT id FROM affected LIMIT 513`,
+		)
 		.all(messageId, messageId) as Array<{ id: string }>;
 	return rows.length > 512 ? null : rows.map((row) => row.id);
 }
@@ -157,8 +165,10 @@ function historyProtectionBlocked(db: Database, params: StorageHistoryBodyParams
 		return true;
 	if (
 		db
-			.query(`SELECT 1 FROM narrator_tool_calls WHERE message_id = ?
-		AND status IN ('initializing', 'pending', 'running') LIMIT 1`)
+			.query(
+				`SELECT 1 FROM narrator_tool_calls WHERE message_id = ?
+		AND status IN ('initializing', 'pending', 'running') LIMIT 1`,
+			)
 			.get(params.messageId)
 	)
 		return true;
@@ -167,8 +177,10 @@ function historyProtectionBlocked(db: Database, params: StorageHistoryBodyParams
 	if (
 		ids.length &&
 		db
-			.query(`SELECT 1 FROM narrator_tool_continuations c
-		WHERE c.narrator_id IN (${ids.map(() => "?").join(",")}) AND ${unfinished} LIMIT 1`)
+			.query(
+				`SELECT 1 FROM narrator_tool_continuations c
+		WHERE c.narrator_id IN (${ids.map(() => "?").join(",")}) AND ${unfinished} LIMIT 1`,
+			)
 			.get(...ids)
 	)
 		return true;
@@ -176,9 +188,11 @@ function historyProtectionBlocked(db: Database, params: StorageHistoryBodyParams
 	// CROSS JOIN fixes SQLite's loop order; an unindexed result_message_id must not
 	// make this probe walk the million-row tool payload table for every message.
 	return !!db
-		.query(`SELECT 1 FROM narrator_tool_continuations c
+		.query(
+			`SELECT 1 FROM narrator_tool_continuations c
 		CROSS JOIN narrator_tool_calls t WHERE t.id = c.tool_call_id
-		AND ${unfinished} AND t.result_message_id = ? LIMIT 1`)
+		AND ${unfinished} AND t.result_message_id = ? LIMIT 1`,
+		)
 		.get(params.messageId);
 }
 function readStorageHistoryBody(
@@ -188,13 +202,15 @@ function readStorageHistoryBody(
 	const maxBytes = Math.max(1, Math.min(4 * 1024 * 1024, params.maxBytes));
 	const maxBlocks = Math.max(1, Math.min(1024, params.maxBlocks));
 	const meta = db
-		.query(`SELECT body_revision AS revision, body_format AS format, body_rows_only AS rowsOnly,
+		.query(
+			`SELECT body_revision AS revision, body_format AS format, body_rows_only AS rowsOnly,
 			length(CAST(content_json AS BLOB)) AS jsonBytes,
 			coalesce(length(CAST(original_content_json AS BLOB)), 0) AS originalBytes,
 			coalesce(length(CAST(content_text AS BLOB)), 0) AS textBytes,
 			EXISTS(SELECT 1 FROM narrator_blocks b WHERE b.message_id = m.id) AS hasBlocks,
 			EXISTS(SELECT 1 FROM narrator_block_sync_queue q WHERE q.message_id = m.id) AS queued
-			FROM narrator_messages m WHERE id = ?`)
+			FROM narrator_messages m WHERE id = ?`,
+		)
 		.get(params.messageId) as {
 		revision: number;
 		format: number;
@@ -235,14 +251,18 @@ function readStorageHistoryBody(
 	let blocks: StorageHistoryBodyResult["blocks"] = [];
 	if (meta.rowsOnly || (meta.format === 2 && meta.hasBlocks && !meta.queued)) {
 		const size = db
-			.query(`SELECT count(*) AS count,
+			.query(
+				`SELECT count(*) AS count,
 				coalesce(sum(length(CAST(payload AS BLOB)) + length(CAST(coalesce(state, '') AS BLOB))), 0) AS bytes
-				FROM narrator_blocks WHERE message_id = ?`)
+				FROM narrator_blocks WHERE message_id = ?`,
+			)
 			.get(params.messageId) as { count: number; bytes: number };
 		if (size.count > maxBlocks || size.bytes > bodyBudget) return null;
 		const rows = db
-			.query(`SELECT id, revision, payload, state FROM narrator_blocks
-				WHERE message_id = ? ORDER BY ordinal LIMIT ?`)
+			.query(
+				`SELECT id, revision, payload, state FROM narrator_blocks
+				WHERE message_id = ? ORDER BY ordinal LIMIT ?`,
+			)
 			.all(params.messageId, maxBlocks) as Array<{
 			id: string;
 			revision: number;

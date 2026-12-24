@@ -23,6 +23,7 @@ import {
 	EXTERNAL_TOOL_PAYLOAD_LEAF_BUDGET,
 	EXTERNAL_TOOL_PAYLOAD_TOTAL_BUDGET,
 	type ExternalMessageDetail,
+	externalMessageDetailAtLeast,
 	type ExternalMessageNode,
 	type ExternalMessageReasoning,
 	type ExternalMessageReasoningStep,
@@ -32,7 +33,6 @@ import {
 	type ExternalMessageTools,
 	type ExternalMessageUsage,
 	type ExternalToolCallDetail,
-	externalMessageDetailAtLeast,
 } from "@shared/external/message-detail";
 import { parseReasoningSegments } from "@shared/pretext-layout/reasoning-segments";
 import { hasTruncatedLeaf, projectToolIO } from "@shared/pretext-layout/tool-io-projection";
@@ -59,6 +59,7 @@ const TARGET_KEY_PRIORITY: readonly (keyof SubagentToolInputSummary)[] = [
 	"pattern",
 	"url",
 	"query",
+	"title",
 	"description",
 	"subagent_type",
 	"type",
@@ -309,7 +310,7 @@ export function projectExternalSubagents(
 		return {
 			toolUseId: row.toolUseId,
 			type: summary?.subagent_type ?? summary?.type ?? null,
-			title: row.subagentTitle ?? summary?.description ?? null,
+			title: row.subagentTitle ?? summary?.title ?? summary?.description ?? null,
 			status: row.status,
 			recentCallCount: row.subagentRecentCallCount ?? 0,
 		};

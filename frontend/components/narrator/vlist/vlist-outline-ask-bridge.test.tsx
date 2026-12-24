@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { OutlineQuestionsForm } from "@frontend/components/outline/OutlineQuestions";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { pruneHeightOverrides } from "./vlist-height-overrides";
 import { useOutlineAskSlots } from "./vlist-outline-ask-bridge";
 import type { VListItem } from "./vlist-pipeline";
 import type { VListToolMeta } from "./vlist-tool-meta";
@@ -62,13 +61,21 @@ describe("Outline Ask private form bridge", () => {
 		});
 	});
 
-	it("unmounts on collapse and removes the dynamic height in that same render", () => {
-		const expanded = slots([item("first")], true);
-		const heights = new Map([["tool-first", 620]]);
-		expect(pruneHeightOverrides(heights, new Set(expanded.keys()))).toBeNull();
-		const collapsed = slots([item("first", false)], true);
-		expect(collapsed.size).toBe(0);
-		expect(pruneHeightOverrides(heights, new Set(collapsed.keys()))?.size).toBe(0);
+	it("a reused provider id never mounts the current Ask on an older card", () => {
+		const prior = item("same");
+		const current = item("same#dup1");
+		Object.assign(prior.spec.data as object, { toolDetailRef: { toolCallId: "old" } });
+		Object.assign(current.spec.data as object, { toolDetailRef: { toolCallId: "new" } });
+		tools.set("same", { ...tools.get("second"), toolCallId: "new", ambiguous: true });
+		try {
+			expect([...slots([prior, current], true).keys()]).toEqual(["tool-same#dup1"]);
+		} finally {
+			tools.delete("same");
+		}
+	});
+
+	it("unmounts the private query on collapse and mounts it again on reopen", () => {
+		expect(slots([item("first", false)], true).size).toBe(0);
 		expect(slots([item("first")], true).size).toBe(1);
 	});
 });

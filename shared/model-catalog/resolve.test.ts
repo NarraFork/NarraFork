@@ -3,12 +3,18 @@ import { modelCardView } from "./card";
 import bundledCatalog from "./dist/catalog.json";
 import {
 	normalizeOverride,
-	OverrideValidationError,
 	overrideToRaw,
+	OverrideValidationError,
 	rawToOverride,
 } from "./override";
 import { modelProfile } from "./profile";
-import { identifyModel, resolveModelCard } from "./resolve";
+import {
+	captureCatalogBaseline,
+	identifyModel,
+	parseModelBaseline,
+	resolveModelCard,
+	resolveSavedModelCard,
+} from "./resolve";
 import type { RawCatalog } from "./schema/catalog";
 
 const catalog = bundledCatalog as RawCatalog;
@@ -97,6 +103,98 @@ describe("identity", () => {
 	});
 });
 
+describe("saved recommendations", () => {
+	test("a weak variant borrows only permitted fields even after explicit assignment", () => {
+		const fixture: RawCatalog = {
+			...catalog,
+			models: [{ id: "example", metadata: { max_input_tokens: 50000, input_cost_per_token: 1 } }],
+			variants: [
+				{
+					id: "example@relay",
+					modelId: "example",
+					providerKey: "relay",
+					upstreamModelIds: ["example"],
+					matches: { prefixes: ["example-"], fields: ["limits", "reasoning.levels"] },
+					status: "unverified",
+					metadata: {
+						max_input_tokens: 40000,
+						reasoning_effort_levels: ["high"],
+						supports_vision: true,
+					},
+				},
+			],
+		};
+		const query = { providerKey: "relay", upstreamModelId: "example-fast" };
+		const captured = captureCatalogBaseline(fixture, query);
+		expect(captured.model?.metadata).toEqual({ max_input_tokens: 50000 });
+		expect(captured.variant?.metadata).toEqual({
+			max_input_tokens: 40000,
+			reasoning_effort_levels: ["high"],
+		});
+		fixture.variants[0]!.metadata.max_input_tokens = 500;
+		const identity = {
+			modelId: "user-model",
+			matchedVia: "exact" as const,
+			baseline: parseModelBaseline(JSON.parse(JSON.stringify(captured))),
+		};
+		const card = resolveSavedModelCard({
+			identity,
+			modelOverrides: new Map([["user-model", { contextWindow: 90000 }]]),
+		});
+		expect(card.metadata.max_input_tokens).toBe(40000);
+		expect(card.provenance.max_input_tokens).toMatchObject({
+			id: "example@relay",
+			layer: "preset-variant",
+			legacy: true,
+		});
+		expect(card.provenance.working_context_tokens).toMatchObject({
+			id: "user-model",
+			layer: "local-model",
+		});
+		expect(modelProfile(card).contextWindow).toBe(90000);
+		expect(modelProfile(card).referencePricing).toBeUndefined();
+	});
+
+	test("only model fields persist; current, absent, empty and invalid discovery stay distinct", () => {
+		const baseline = captureCatalogBaseline(
+			catalog,
+			{ upstreamModelId: "opaque-local" },
+			{
+				context_window: 20000,
+				max_output_tokens: 4000,
+				request: { body: "private" },
+				service_tiers: [{ id: "priority", headers: "private" }],
+				reasoning_effort_levels: [],
+			},
+			[],
+		);
+		expect(JSON.stringify(baseline)).not.toContain("private");
+		expect(baseline.gatewayEffortLevels).toEqual([]);
+		const identity = { modelId: "local", matchedVia: "exact" as const, baseline };
+		expect(resolveSavedModelCard({ identity, discovered: {} }).metadata).toEqual({
+			context_window: 20000,
+			max_output_tokens: 4000,
+			service_tiers: ["priority"],
+			reasoning_effort_levels: [],
+		});
+		expect(
+			resolveSavedModelCard({
+				identity,
+				discovered: { max_output_tokens: 80000, reasoning_effort_levels: null },
+			}).metadata,
+		).toEqual({ max_output_tokens: 80000, reasoning_effort_levels: null });
+		expect(() => parseModelBaseline({ ...baseline, discovered: { api_key: "private" } })).toThrow(
+			"operational",
+		);
+		expect(() =>
+			parseModelBaseline({ ...baseline, model: { id: "m", metadata: { max_input_tokens: -1 } } }),
+		).toThrow("positive");
+		expect(() => parseModelBaseline({ ...baseline, gatewayEffortLevels: [null] })).toThrow(
+			"effort",
+		);
+	});
+});
+
 describe("layers", () => {
 	const query = { upstreamModelId: "claude-opus-4-6" };
 
@@ -146,6 +244,47 @@ describe("layers", () => {
 });
 
 describe("overrides", () => {
+	test("off is independent of the intensity ladder, including empty and legacy ladders", () => {
+		for (const reasoningLevels of [[], ["low", "high"], ["none", "high"]]) {
+			const override = normalizeOverride({
+				reasoningLevels,
+				canDisableReasoning: true,
+				defaultReasoningLevel: "none",
+			});
+			expect(rawToOverride(overrideToRaw(override))).toEqual(override);
+			expect(
+				profile({ query: { upstreamModelId: "opaque" }, connectionOverride: override }).reasoning
+					.defaultLevel,
+			).toBe("none");
+		}
+		expect(() =>
+			normalizeOverride({ canDisableReasoning: false, defaultReasoningLevel: "none" }),
+		).toThrow(OverrideValidationError);
+		expect(
+			profile({
+				query: { upstreamModelId: "deepseek-v4-pro" },
+				modelOverrides: new Map([
+					["deepseek-v4-pro", { defaultReasoningLevel: "none", canDisableReasoning: true }],
+				]),
+				connectionOverride: { canDisableReasoning: false },
+			}).reasoning.defaultLevel,
+		).toBe("low");
+	});
+
+	test("an inherited local preference follows the new ladder without rewriting the model override", () => {
+		const model = "deepseek-v4-pro";
+		const modelOverrides = new Map([[model, { defaultReasoningLevel: "low" as const }]]);
+		const card = resolveModelCard({
+			catalog,
+			query: { upstreamModelId: model },
+			modelOverrides,
+			connectionOverride: { reasoningLevels: ["high", "max"], canDisableReasoning: true },
+		});
+		expect(modelProfile(card).reasoning.defaultLevel).toBe("high");
+		expect(card.provenance.default_reasoning_effort?.layer).toBe("local-model");
+		expect(modelOverrides.get(model)?.defaultReasoningLevel).toBe("low");
+	});
+
 	test("rejects bad values with the field that caused them", () => {
 		const reject = (input: unknown) => {
 			try {

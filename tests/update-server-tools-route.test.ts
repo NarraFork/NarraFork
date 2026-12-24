@@ -173,16 +173,16 @@ test("isSafeToolFilename accepts release artifact names and rejects path syntax"
 	expect(isSafeToolFilename("a".repeat(256))).toBe(false);
 });
 
-test("local storage refuses paths that escape the base directory", () => {
+test("local storage refuses paths that escape the base directory", async () => {
 	const base = mkdtempSync(join(tmpdir(), "nf-update-storage-"));
 	const outside = join(base, "..", `escape-${process.pid}.txt`);
 	try {
 		writeFileSync(outside, "untouched");
 		const storage = new LocalStorage(join(base, "data"));
-		expect(storage.getFileSize(`../escape-${process.pid}.txt`)).rejects.toThrow(
+		await expect(storage.getFileSize(`../escape-${process.pid}.txt`)).rejects.toThrow(
 			UnsafeStoragePathError,
 		);
-		expect(storage.saveFile("../escaped.txt", Buffer.from("x"))).rejects.toThrow(
+		await expect(storage.saveFile("../escaped.txt", Buffer.from("x"))).rejects.toThrow(
 			UnsafeStoragePathError,
 		);
 		expect(readFileSync(outside, "utf8")).toBe("untouched");

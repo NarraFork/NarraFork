@@ -14,7 +14,7 @@ import {
 	startStartupStatus,
 } from "../index";
 import { startupPageHtml } from "../page";
-import { isLocalViewer, type StartupProblem, snapshotForViewer } from "../protocol";
+import { isLocalViewer, snapshotForViewer, type StartupProblem } from "../protocol";
 import { StartupError, toStartupProblem } from "../startup-error";
 
 const problem: StartupProblem = {

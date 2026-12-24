@@ -20,9 +20,9 @@ import {
 	getSetupAssistantStartMessage,
 	getSetupAssistantTitle,
 	resolveSetupAuthorization,
+	selectActionableDependencies,
 	SETUP_AUTHORIZATION_VALUES,
 	type SetupBriefingDependency,
-	selectActionableDependencies,
 } from "../setup-assistant";
 
 function dep(overrides: Partial<SetupBriefingDependency> = {}): SetupBriefingDependency {

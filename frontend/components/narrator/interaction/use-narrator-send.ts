@@ -6,8 +6,10 @@ import {
 	composerDocumentText,
 	parseComposerDocument,
 } from "@shared/composer-document";
+import { normalizeFastModeOverride } from "@shared/fast-mode";
 import type { FileReference } from "@shared/file-reference";
 import type { SavedRecording } from "@shared/request-recording";
+import { toolDisplayName } from "@shared/tool-display-name";
 import type { TFunction } from "i18next";
 import type React from "react";
 import {
@@ -23,8 +25,8 @@ import { api, type BufferMessageSummary, isAbortError } from "../../../lib/api";
 import { getToken } from "../../../lib/api/client";
 import {
 	NarratorSubmissionReconciler,
-	SubmissionOutcomeUnknown,
 	submissionFingerprint,
+	SubmissionOutcomeUnknown,
 } from "../../../lib/narrator-submission";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { hasSendableComposerContent } from "../composer/composer-send-gate";
@@ -34,11 +36,11 @@ import {
 	retainInterruptedDraftAttachments,
 } from "../composer/draft-image-attachments";
 import { editFileReferenceInput, trimFileReferenceInput } from "../composer/file-reference-input";
-import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	persistNarratorInputDraft,
 	readNarratorInputDraft,
 } from "../composer/narrator-draft-storage";
+import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import type { QueueMode } from "../composer/SendOptionsSplitButton";
 import { revokeContentBlockPreviewUrls } from "../narrator-message-helpers";
 import type { ContentBlock } from "../narrator-panel-types";
@@ -446,21 +448,23 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	const startModelTrace = useCallback(
 		async (command: string) => {
 			const args = command.trim().toLowerCase().split(/\s+/).slice(1);
-			const flags = new Set(
-				args.map((flag) => (flag === "-f" ? "--fork" : flag === "-c" ? "--calibrate" : flag)),
-			);
+			const aliases = new Map([
+				["-f", "--fork"],
+				["-c", "--calibrate"],
+				["-s", "--single"],
+			]);
+			const flags = new Set(args.map((flag) => aliases.get(flag) ?? flag));
 			if (
 				flags.size !== args.length ||
-				[...flags].some((flag) => flag !== "--fork" && flag !== "--calibrate")
+				(flags.has("--single") && flags.has("--calibrate")) ||
+				[...flags].some((flag) => !["--fork", "--calibrate", "--single"].includes(flag))
 			) {
 				throw new Error(t("modelTraceUsage"));
 			}
-			const result = flags.size
-				? await api.startModelTrace(narratorId, {
-						fork: flags.has("--fork"),
-						calibrate: flags.has("--calibrate"),
-					})
-				: await api.startModelTrace(narratorId);
+			const result = await api.startModelTrace(narratorId, {
+				fork: flags.has("--fork"),
+				calibrate: !flags.has("--single"),
+			});
 			if (!isCurrentSendScope()) return;
 			if (onModelTraceStarted) onModelTraceStarted(result.id);
 			else navigateToNarrator(result.id);
@@ -660,7 +664,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 			if (!isCurrentSendScope()) return;
 			// Handle /load tool response — not a real message, just a tool load confirmation
 			if (result?.loaded) {
-				const toolName = result.toolName ?? "tool";
+				const toolName = toolDisplayName(result.toolName ?? "tool");
 				notifications.show({
 					title: result.alreadyLoaded ? t("toolAlreadyLoaded") : t("toolLoaded"),
 					message: toolName,
@@ -1012,7 +1016,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 					permissionMode: fetchedNarrator?.permissionMode ?? narrator?.permissionMode ?? undefined,
 					reasoningEffort:
 						fetchedNarrator?.reasoningEffort ?? narrator?.reasoningEffort ?? undefined,
-					fastModeOverride: normalizeBooleanOverride(
+					fastModeOverride: normalizeFastModeOverride(
 						fetchedNarrator?.fastModeOverride ?? narrator?.fastModeOverride,
 					),
 					relaxedPlan: fetchedNarrator?.relaxedPlan ?? narrator?.relaxedPlan ?? undefined,
@@ -1227,7 +1231,7 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	 * `onForwardToNarrator` prop. An explicit empty attachment snapshot and the
 	 * preserve-draft flag keep both hosts independent of the operator's draft.
 	 */
-	// biome-ignore lint/correctness/useExhaustiveDependencies: stable refs from hook
+	// stable refs from hook
 	const forwardTextToNarrator = useCallback(
 		(text: string) => {
 			if (!isCurrentSendScope() || blockWhileIngesting()) return;

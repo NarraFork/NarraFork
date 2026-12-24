@@ -136,6 +136,7 @@ function adapt(row: NarratorMsg): ElementSpec {
 	const specs = adaptRenderUnits(units, {
 		lod: 5,
 		isExpanded: () => true,
+		isTextExpanded: (_key, part) => part === "output.main",
 		resolveToolCategory: (name) =>
 			name === "ExitPlanMode" ? "plan" : name === "Agent" ? "agent" : "send",
 	});

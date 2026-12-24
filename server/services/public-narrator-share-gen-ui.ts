@@ -1,8 +1,15 @@
-import { isGenUiToolName, publicGenUiSummary } from "@shared/gen-ui-public";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+	GEN_UI_PUBLIC_SUMMARY,
+	GEN_UI_PUBLIC_SUMMARY_CODE,
+	isGenUiToolName,
+	publicGenUiSummary,
+} from "@shared/gen-ui-public";
+import { isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
-import { narratorToolCalls } from "../db/schema";
+import { narratorMessages, narratorToolCalls } from "../db/schema";
 import { AppError } from "../lib/errors";
+import { archivedGenUiReceiptSql, genUiReceiptBody, genUiReceiptSql } from "./gen-ui/receipt";
 
 export interface PublicToolIdentity {
 	toolUseId: string;
@@ -162,11 +169,27 @@ const CONTAINERS = [
 	"block",
 ] as const;
 
+type Position = "transcript" | "content" | "data";
+
+// Nested tool/user JSON cannot opt into message or reasoning projection with
+// a lookalike role, type or contentJson key.
+function childPosition(position: Position, value: Record<string, unknown>, key: string): Position {
+	if (position !== "transcript" || value.type === "tool_use" || value.type === "tool_result")
+		return "data";
+	return key === "contentJson" ? "content" : "transcript";
+}
+
 /** Batch immutable PK identities: a normal 100-message page must not issue N+1 queries. */
-function payloadToolRows(payload: unknown) {
+function payloadIdentities(payload: unknown) {
 	const ids = new Set<string>();
+	const markedReceipts = new WeakSet<object>();
+	const candidates = new Set<string>();
+	const unmarked = new Map<
+		string,
+		{ messageId: string; body: { questionId: string; createdAt?: string } }
+	>();
 	let visited = 0;
-	const collect = (value: unknown, depth: number) => {
+	const collect = (value: unknown, depth: number, position: Position) => {
 		if (++visited > MAX_PROJECTION_NODES || depth > MAX_PROJECTION_DEPTH)
 			throw new AppError(
 				"Public transcript projection limit",
@@ -180,20 +203,49 @@ function payloadToolRows(payload: unknown) {
 					503,
 					"PUBLIC_SHARE_PROJECTION_LIMIT",
 				);
-			for (const entry of value) collect(entry, depth + 1);
+			for (const entry of value) collect(entry, depth + 1, position);
 			return;
 		}
 		if (!object(value)) return;
 		const identity = identityFor(value);
 		if (identity?.toolCallId && !isGenUiToolName(identity.toolName)) ids.add(identity.toolCallId);
 		for (const key of CONTAINERS) {
-			if (object(value[key]) || Array.isArray(value[key])) collect(value[key], depth + 1);
+			if (object(value[key]) || Array.isArray(value[key]))
+				collect(value[key], depth + 1, childPosition(position, value, key));
 		}
+		if (position !== "transcript" || value.role !== "user") return;
+		// A pre-marker or edited receipt can look exactly like ordinary prose.
+		// Only an indexed message link distinguishes it; never guess from text.
+		const blocks = Array.isArray(value.contentJson) ? value.contentJson : [];
+		if (isHistoryProtectedContent(blocks)) return;
+		for (const block of blocks) {
+			const body = genUiReceiptBody(block);
+			if (body?.origin === "input_request") {
+				markedReceipts.add(value);
+				return;
+			}
+			if (
+				typeof value.id === "string" &&
+				body?.questionId &&
+				/^[\w-]{1,128}$/.test(body.questionId)
+			) {
+				const createdAt =
+					typeof body.createdAt === "string" && body.createdAt.length <= 64
+						? body.createdAt
+						: undefined;
+				unmarked.set(value.id, {
+					messageId: value.id,
+					body: { questionId: body.questionId, createdAt },
+				});
+			}
+		}
+		if (typeof value.id === "string" && (blocks.length || value.contentText))
+			candidates.add(value.id);
 	};
-	collect(payload, 0);
-	const result = new Map<string, { toolUseId: string; toolName: string }>();
+	collect(payload, 0, "transcript");
+	const toolRows = new Map<string, { toolUseId: string; toolName: string }>();
 	const keys = [...ids];
-	if (keys.length > MAX_IDENTITIES)
+	if (keys.length + candidates.size > MAX_IDENTITIES)
 		throw new AppError("Public transcript identity limit", 503, "PUBLIC_SHARE_PROJECTION_LIMIT");
 	for (let start = 0; start < keys.length; start += 128) {
 		const batch = keys.slice(start, start + 128);
@@ -207,14 +259,32 @@ function payloadToolRows(payload: unknown) {
 			.where(inArray(narratorToolCalls.id, batch))
 			.limit(batch.length)
 			.all())
-			result.set(row.id, row);
+			toolRows.set(row.id, row);
 	}
-	return result;
+	const legacyReceipts = new Set<string>();
+	const messageIds = [...candidates];
+	for (let start = 0; start < messageIds.length; start += 128) {
+		const batch = messageIds.slice(start, start + 128);
+		// Bind only direct legacy injection ids, never their bodies or answer text.
+		const legacy = batch.map((id) => unmarked.get(id)).filter(Boolean);
+		const archived = legacy.length
+			? sql`EXISTS (SELECT 1 FROM json_each(${JSON.stringify(legacy)}) el
+			WHERE json_extract(el.value, '$.messageId') = narrator_messages.id AND ${sql.raw(archivedGenUiReceiptSql)})`
+			: undefined;
+		for (const row of db
+			.select({ id: narratorMessages.id })
+			.from(narratorMessages)
+			.where(and(inArray(narratorMessages.id, batch), or(genUiReceiptSql, archived)))
+			.limit(batch.length)
+			.all())
+			legacyReceipts.add(row.id);
+	}
+	return { toolRows, markedReceipts, legacyReceipts };
 }
 
 /** Covers history trees, enriched blocks, persisted tool rows, snapshots and catch-up. */
 export function projectPublicNarratorPayload<T>(narratorId: string, payload: T): T {
-	const toolRows = payloadToolRows(payload);
+	const { toolRows, markedReceipts, legacyReceipts } = payloadIdentities(payload);
 	let visited = 0;
 	let reads = 0;
 	let redactedTools = 0;
@@ -246,7 +316,7 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 		value: unknown,
 		depth: number,
 		scope: string,
-		position: "transcript" | "content" | "data" = "transcript",
+		position: Position = "transcript",
 	): unknown => {
 		if (++visited > MAX_PROJECTION_NODES || depth > MAX_PROJECTION_DEPTH)
 			throw new AppError(
@@ -282,6 +352,30 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 		}
 		let result = value;
 		if (
+			position === "transcript" &&
+			value.role === "user" &&
+			typeof value.originLabel === "string" &&
+			value.originLabel.startsWith("canvas:")
+		)
+			result = { ...value, originLabel: "canvas" };
+		if (
+			position === "transcript" &&
+			value.role === "user" &&
+			(markedReceipts.has(value) || (typeof value.id === "string" && legacyReceipts.has(value.id)))
+		) {
+			// The whole turn belongs to the form, including native modelText, legacy
+			// sibling text and denormalized fallbacks. Keep projecting child messages.
+			result = {
+				...result,
+				contentJson: [
+					{ type: "text", text: GEN_UI_PUBLIC_SUMMARY, publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE },
+				],
+				contentText: null,
+			};
+			for (const key of ["content", "modelText", "originalContentJson", "composerDocument"])
+				if (key in result) result[key] = null;
+		}
+		if (
 			position === "content" &&
 			(value.type === "reasoning" || value.type === "thinking") &&
 			Object.hasOwn(value, "providerMetadata")
@@ -316,18 +410,10 @@ export function projectPublicNarratorPayload<T>(narratorId: string, payload: T):
 			}
 		}
 		for (const key of CONTAINERS) {
-			if (!object(value[key]) && !Array.isArray(value[key])) continue;
-			// Only message-body elements are reasoning blocks. Nested tool/user JSON
-			// cannot opt into this projection with a lookalike type or contentJson key.
-			const childPosition =
-				position !== "transcript" || value.type === "tool_use" || value.type === "tool_result"
-					? "data"
-					: key === "contentJson"
-						? "content"
-						: "transcript";
+			if (!object(result[key]) && !Array.isArray(result[key])) continue;
 			const previousRedactedTools = redactedTools;
-			const next = visit(value[key], depth + 1, localScope, childPosition);
-			if (next !== value[key]) {
+			const next = visit(result[key], depth + 1, localScope, childPosition(position, value, key));
+			if (next !== result[key]) {
 				if (result === value) result = { ...value };
 				result[key] = next;
 				// A denormalized full-text fallback can contain the original tool result
@@ -352,6 +438,7 @@ export function projectPublicNarratorEvent<T extends { type: string }>(
 	event: T,
 ): T | null {
 	try {
+		if (event.type === "canvas_changed" || event.type === "canvas_request_changed") return null;
 		const value = event as Record<string, unknown>;
 		if (
 			event.type === "leaked_tool_call_notice" &&

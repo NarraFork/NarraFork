@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import {
 	attachFileHistoryBudgetDiagnostic,
 	attachFileHistoryCatalogDiagnostic,
-	FileHistoryNamespaceDiagnostics,
 	fileHistoryCatalogDiagnostic,
+	FileHistoryNamespaceDiagnostics,
 } from "./file-change-history-diagnostics";
 
 const currentKey = "b".repeat(64);
@@ -66,32 +66,29 @@ describe("file history namespace diagnostics", () => {
 		expect(JSON.stringify(error)).toBe("{}");
 	});
 
-	test.each([
-		NaN,
-		Infinity,
-		-1,
-		0.5,
-		Number.MAX_SAFE_INTEGER + 1,
-	])("invalid row values including generation %s cannot enter diagnostic fields", (generation) => {
-		const error = attachFileHistoryCatalogDiagnostic(new Error(), {
-			stage: "budget_read",
-			reason: "key_mismatch",
-			currentKey: "/private/current",
-			row: {
-				namespaceKey: "/private/stored",
-				status: "sensitive".repeat(1000),
-				updatedAt: "SQL secret".repeat(1000),
-				generation,
-			},
-		});
-		expect(fileHistoryCatalogDiagnostic(error)).toEqual({
-			errorCode: "namespace_mismatch",
-			errorName: "FileChangeBlobCatalogError",
-			catalogStage: "budget_read",
-			reason: "key_mismatch",
-			keysEqual: false,
-		});
-	});
+	test.each([NaN, Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
+		"invalid row values including generation %s cannot enter diagnostic fields",
+		(generation) => {
+			const error = attachFileHistoryCatalogDiagnostic(new Error(), {
+				stage: "budget_read",
+				reason: "key_mismatch",
+				currentKey: "/private/current",
+				row: {
+					namespaceKey: "/private/stored",
+					status: "sensitive".repeat(1000),
+					updatedAt: "SQL secret".repeat(1000),
+					generation,
+				},
+			});
+			expect(fileHistoryCatalogDiagnostic(error)).toEqual({
+				errorCode: "namespace_mismatch",
+				errorName: "FileChangeBlobCatalogError",
+				catalogStage: "budget_read",
+				reason: "key_mismatch",
+				keysEqual: false,
+			});
+		},
+	);
 
 	test("diagnostic formatting failures do not replace or modify the original error", () => {
 		const error = new Error("original failure");

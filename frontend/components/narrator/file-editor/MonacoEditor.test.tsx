@@ -4,7 +4,11 @@ import { parseHTML } from "linkedom";
 import type { editor, IPosition, IRange } from "monaco-editor/editor/editor.api";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { appearanceStore } from "../../../lib/appearance-preference-store";
 import { EDITOR_HIDE_DELAY_MS } from "../narrator-panel-visibility";
+import * as languages from "./monaco-languages";
+import * as loader from "./monaco-loader";
+import * as scroll from "./monaco-scroll";
 import {
 	type MonacoDocumentStatus,
 	MonacoEditor,
@@ -12,9 +16,6 @@ import {
 	type MonacoEditorProps,
 } from "./MonacoEditor";
 import * as searchPanel from "./MonacoSearchPanel";
-import * as languages from "./monaco-languages";
-import * as loader from "./monaco-loader";
-import * as scroll from "./monaco-scroll";
 
 class Signal<T> {
 	listeners = new Set<(event: T) => void>();
@@ -72,6 +73,7 @@ class Model {
 class View {
 	model: Model | null = null;
 	disposed = false;
+	glyphMargin = false;
 	selection: IRange = { startLineNumber: 1, endLineNumber: 1, startColumn: 1, endColumn: 1 };
 	cursor = new Signal<editor.ICursorSelectionChangedEvent>();
 	focusEvent = new Signal<void>();
@@ -257,6 +259,7 @@ beforeEach(() => {
 				expect(options.model).toBeNull();
 				creationOrder.push("editor");
 				const view = new View();
+				view.glyphMargin = !!options.glyphMargin;
 				views.push(view);
 				return view;
 			},
@@ -467,39 +470,44 @@ test.each([
 		expected: ["#123456", "#abcdef", "#12345678"],
 	},
 	{
+		name: "Mantine 10 OKLCH",
+		scheme: "dark" as const,
+		values: ["oklch(0.2 0 0)", "oklch(0.83 0 0)", "oklch(0.65 0 0)"],
+		expected: ["#161616", "#c7c7c7", "#8f8f8f"],
+	},
+	{
 		name: "invalid CSS fallback",
 		scheme: "dark" as const,
 		values: ["invalid", "var(--missing)", ""],
 		expected: ["#242424", "#c9c9c9", "#828282"],
 	},
-])("normalizes $name theme colours before creating the editor", async ({
-	scheme,
-	values,
-	expected,
-}) => {
-	const names = ["--mantine-color-body", "--mantine-color-text", "--mantine-color-dimmed"];
-	themeColors = Object.fromEntries(names.map((name, index) => [name, values[index]]));
-	const theme = spyOn(api.editor, "defineTheme");
-	const onError = mock((_error: Error) => {});
-	try {
-		await render({ onError }, scheme);
-		expect(handle?.getModel()).toBeTruthy();
-		expect(onError).not.toHaveBeenCalled();
-		expect(theme.mock.calls.at(-1)?.[1].colors).toMatchObject({
-			"editor.background": expected[0],
-			"editor.foreground": expected[1],
-			"editorLineNumber.foreground": expected[2],
-			"editorGutter.background": expected[0],
-			"editorCursor.foreground": expected[1],
-		});
-		const model = handle?.getModel();
-		await render({ onError }, scheme === "light" ? "dark" : "light");
-		expect(handle?.getModel()).toBe(model);
-		expect(onError).not.toHaveBeenCalled();
-	} finally {
-		theme.mockRestore();
-	}
-});
+])(
+	"normalizes $name theme colours before creating the editor",
+	async ({ scheme, values, expected }) => {
+		const names = ["--mantine-color-body", "--mantine-color-text", "--mantine-color-dimmed"];
+		themeColors = Object.fromEntries(names.map((name, index) => [name, values[index]]));
+		const theme = spyOn(api.editor, "defineTheme");
+		const onError = mock((_error: Error) => {});
+		try {
+			await render({ onError }, scheme);
+			expect(handle?.getModel()).toBeTruthy();
+			expect(onError).not.toHaveBeenCalled();
+			expect(theme.mock.calls.at(-1)?.[1].colors).toMatchObject({
+				"editor.background": expected[0],
+				"editor.foreground": expected[1],
+				"editorLineNumber.foreground": expected[2],
+				"editorGutter.background": expected[0],
+				"editorCursor.foreground": expected[1],
+			});
+			const model = handle?.getModel();
+			await render({ onError }, scheme === "light" ? "dark" : "light");
+			expect(handle?.getModel()).toBe(model);
+			expect(onError).not.toHaveBeenCalled();
+		} finally {
+			theme.mockRestore();
+		}
+	},
+);
 
 test("long-line display protection toggles without replacing text, cursor or history", async () => {
 	const text = `${"x".repeat(20_000)}😀END`;
@@ -534,31 +542,31 @@ test("long-line display protection toggles without replacing text, cursor or his
 	expect(toggle()).toBeNull();
 });
 
-test.each([
-	false,
-	true,
-])("native long-line expansion synchronizes protection (readOnly=%s)", async (readOnly) => {
-	const text = "x".repeat(20_000);
-	await render({ initialValue: text, readOnly });
-	const view = views[0];
-	const toggle = () => host.querySelector<HTMLButtonElement>("[data-monaco-long-line-toggle]");
-	// The native longLinesHelper changes editor options, not React state.
-	await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
-	await render({ initialValue: text, readOnly, lineWrapping: true });
-	expect(view.stopRenderingLineAfter).toBe(-1);
-	await act(async () => toggle()?.click());
-	expect(view.stopRenderingLineAfter).toBe(10_000);
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
-	await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
-	expect(models[0].text).toBe(text);
-	expect(models[0].setValue).not.toHaveBeenCalled();
-	await render({ documentKey: "another-file", initialValue: text, readOnly });
-	expect(view.configuration.listeners.size).toBe(0);
-	expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
-	expect(views[1].stopRenderingLineAfter).toBe(10_000);
-});
+test.each([false, true])(
+	"native long-line expansion synchronizes protection (readOnly=%s)",
+	async (readOnly) => {
+		const text = "x".repeat(20_000);
+		await render({ initialValue: text, readOnly });
+		const view = views[0];
+		const toggle = () => host.querySelector<HTMLButtonElement>("[data-monaco-long-line-toggle]");
+		// The native longLinesHelper changes editor options, not React state.
+		await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+		await render({ initialValue: text, readOnly, lineWrapping: true });
+		expect(view.stopRenderingLineAfter).toBe(-1);
+		await act(async () => toggle()?.click());
+		expect(view.stopRenderingLineAfter).toBe(10_000);
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
+		await act(async () => view.updateOptions({ stopRenderingLineAfter: -1 }));
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("true");
+		expect(models[0].text).toBe(text);
+		expect(models[0].setValue).not.toHaveBeenCalled();
+		await render({ documentKey: "another-file", initialValue: text, readOnly });
+		expect(view.configuration.listeners.size).toBe(0);
+		expect(toggle()?.getAttribute("aria-pressed")).toBe("false");
+		expect(views[1].stopRenderingLineAfter).toBe(10_000);
+	},
+);
 
 for (const [label, cryptoValue] of [
 	["randomUUID unavailable", {}],
@@ -830,6 +838,40 @@ test("selection quote clears for absent callback, owner change, reload and unmou
 	expect(view.widgets.size).toBe(0);
 	detached?.dispatchEvent(new Event("click"));
 	expect(quote).not.toHaveBeenCalled();
+});
+
+test("the selection buttons switch hides the gutter quote live and reserves no margin", async () => {
+	const quote = mock((_selection: unknown) => {});
+	const setButtons = (enabled: boolean) =>
+		act(async () => appearanceStore.set("narrafork_selection_buttons", enabled));
+	const selected = { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 2 };
+	const select = (view: View) => {
+		view.selection = selected;
+		view.cursor.emit({ selection: selected, reason: 3 } as editor.ICursorSelectionChangedEvent);
+	};
+	try {
+		await render({ onQuoteSelection: quote });
+		expect(views[0].glyphMargin).toBe(true);
+		select(views[0]);
+		expect(views[0].widgets.size).toBe(1);
+		const detached = [...views[0].widgets][0].getDomNode().querySelector("button");
+		await setButtons(false);
+		expect(views[0].widgets.size).toBe(0);
+		detached?.dispatchEvent(new Event("click"));
+		expect(quote).not.toHaveBeenCalled();
+		await setButtons(true);
+		expect(views[0].widgets.size).toBe(1);
+
+		await setButtons(false);
+		await render({ onQuoteSelection: quote, documentKey: "other" });
+		expect(views[1].glyphMargin).toBe(false);
+		select(views[1]);
+		expect(views[1].widgets.size).toBe(0);
+		// Selection reporting (used by `#selection`) does not depend on the button.
+		expect(selectionChange).toHaveBeenLastCalledWith(selected, true);
+	} finally {
+		await setButtons(true);
+	}
 });
 
 test("shortcuts use latest callbacks and readonly blocks toolbar history commands", async () => {

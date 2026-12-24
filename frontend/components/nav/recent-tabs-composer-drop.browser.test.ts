@@ -126,7 +126,7 @@ beforeAll(async () => {
 			if (path.startsWith("/api/")) return Response.json([]);
 			if (path === "/") {
 				return new Response(
-					`<!doctype html><html><head>
+					`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 					${styles.map((style) => `<link rel="stylesheet" href="${style}">`).join("")}
 					<style>html,body{height:100%;margin:0}body{display:grid;grid-template-columns:200px minmax(0,1fr)}</style>
 					</head><body><div id="sidebar"></div><div id="root"></div>
@@ -155,11 +155,15 @@ afterAll(async () => {
 	}
 });
 
-async function open(section: "#divider" | "" = "") {
+async function open(section: "#divider" | "#touch" | "" = "") {
 	if (!browser || !server) throw new Error("Drop fixture unavailable");
 	const page = await browser.newPage();
 	page.setDefaultTimeout(5000);
-	await page.setViewport({ width: 1000, height: 700 });
+	await page.setViewport(
+		section === "#touch"
+			? { width: 390, height: 800, isMobile: true, hasTouch: true }
+			: { width: 1000, height: 700 },
+	);
 	const captured: string[] = [];
 	const targets: Array<string | null> = [];
 	errors.set(page, captured);
@@ -262,6 +266,63 @@ async function close(page: Page) {
 	await page.close();
 	expect(errors.get(page)).toEqual([]);
 }
+
+async function touchRow(page: Page, key: string) {
+	const row = await page.waitForSelector(`[data-tab-sort-id="${key}"]`, { visible: true });
+	const box = await row?.boundingBox();
+	if (!box) throw new Error(`Missing touch row ${key}`);
+	return { x: box.x + box.width / 2, y: box.y + box.height / 2, top: box.y };
+}
+
+test("a long press keeps its drop point through compatibility mouse events", async () => {
+	const page = await open("#touch");
+	try {
+		const { x, y } = await touchRow(page, "narrator:recent-session");
+		const target = await touchRow(page, "subagent:legacy-child");
+		const finger = await page.touchscreen.touchStart(x, y);
+		await page.waitForFunction(
+			() => (window as unknown as FixtureWindow).fixture.snapshot().drag?.id === "recent-session",
+		);
+		// Emulate the buttonless move and mouse release around a long-press context menu.
+		await page.mouse.click(x, y, { button: "right" });
+		const dropY = Math.round(target.top) + 3;
+		await finger.move(x, dropY);
+		await page.mouse.move(x, y);
+		// Give the missed-release watchdog a turn before lifting the finger.
+		await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+		expect((await snapshot(page)).drag?.y).toBe(dropY);
+		await finger.end();
+		const state = await snapshot(page);
+		expect(state.drag).toBeNull();
+		expect(state.moves).toEqual([
+			{
+				key: "narrator:recent-session",
+				target: expect.objectContaining({ beforeKey: "subagent:legacy-child" }),
+			},
+		]);
+		expect(state.fallbacks).toEqual([]);
+	} finally {
+		await close(page);
+	}
+}, 15000);
+
+test("a tap navigates and an immediate vertical swipe scrolls without sorting", async () => {
+	const page = await open("#touch");
+	try {
+		const { x, y } = await touchRow(page, "subagent:legacy-child");
+		await page.touchscreen.tap(x, y);
+		expect((await snapshot(page)).fallbacks).toEqual(["navigate"]);
+		const finger = await page.touchscreen.touchStart(x, y);
+		await finger.move(x, y - 65);
+		await finger.end();
+		await page.waitForFunction(() => (document.querySelector("#sidebar nav")?.scrollTop ?? 0) > 0);
+		const state = await snapshot(page);
+		expect(state.moves).toEqual([]);
+		expect(state.fallbacks).toEqual(["navigate"]);
+	} finally {
+		await close(page);
+	}
+}, 15000);
 
 test("Tab reaches clear from new session and Shift+Tab returns without hovering", async () => {
 	const page = await open("#divider");

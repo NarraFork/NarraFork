@@ -20,15 +20,16 @@ import { PendingAgentMessagesPanel } from "./interaction/PendingAgentMessagesPan
 import { QueuedMessagesPanel } from "./interaction/QueuedMessagesPanel";
 import { UploadProgressBar } from "./interaction/UploadProgressBar";
 import {
-	type UseQueuedMessageActionsOptions,
 	useQueuedMessageActions,
+	type UseQueuedMessageActionsOptions,
 } from "./interaction/use-queued-message-actions";
 import {
-	type UseStatusBarPropsOptions,
 	useStatusBarProps,
+	type UseStatusBarPropsOptions,
 } from "./interaction/use-status-bar-props";
 import { useNarratorPanelCompact } from "./panels/compact-context";
 import { PermissionRulePolicySync } from "./permission/PermissionRuleResultNotice";
+import { SessionQuestionInbox } from "./question/SessionQuestionInbox";
 
 /**
  * Context shared by several of the interaction area's sub-regions (status bar,
@@ -50,6 +51,9 @@ export interface NarratorInteractionAreaProps {
 	// ── Shared context, passed once (see NarratorInteractionCommon). ──
 	common: NarratorInteractionCommon;
 	pendingPermissions?: readonly PendingPermission[];
+	/** Hidden dock panels do not subscribe to a separate actionable-question page. */
+	showSessionQuestions: boolean;
+	onLocateQuestion?: (messageId: string, toolCallId: string) => void;
 	/** Model traces expose read-only sampling/retry controls, never the composer. */
 	onModelTraceReturn?: () => void;
 	/**
@@ -193,7 +197,12 @@ function ModelTraceInteraction({
 	return (
 		<Box
 			p="xs"
-			style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}
+			style={{
+				display: "grid",
+				gap: "var(--mantine-spacing-xs)",
+				flexShrink: 0,
+				borderTop: "1px solid var(--mantine-color-default-border)",
+			}}
 		>
 			{sampling && (
 				<Group gap="xs" justify="center" role="status">
@@ -367,6 +376,13 @@ function NarratorEditableInteractionArea(props: NarratorInteractionAreaProps) {
 				handleCancelAllQueued={handleCancelAllQueued}
 			/>
 
+			{props.showSessionQuestions && !props.common.isWorkspacePreview && !props.readOnly && (
+				<SessionQuestionInbox
+					narratorId={props.common.narratorId}
+					mobile={props.common.isMobileViewport}
+					onLocate={props.onLocateQuestion}
+				/>
+			)}
 			{/* Git workspace strip — clicking it opens the Git view. */}
 			{props.onOpenGitPanel && (
 				<Box style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>

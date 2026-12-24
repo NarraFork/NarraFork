@@ -64,6 +64,25 @@ it("does not treat a legacy child output count as the Agent launch result", () =
 	);
 });
 
+it("names an Agent call by its title, and an older call by its description", () => {
+	expect(getSummary("Agent", { title: "Survey auth flow", task: "Read every route" })).toBe(
+		"Survey auth flow",
+	);
+	expect(getSummary("Agent", { description: "Survey auth flow", task: "Read every route" })).toBe(
+		"Survey auth flow",
+	);
+	expect(
+		getSummary("Agent", { _streamingChars: 40, _streamingFields: { title: "Survey auth flow" } }),
+	).toBe("Survey auth flow");
+});
+
+it("shows the template or target of a capability update", () => {
+	expect(getSummary("Agent", { template: "frontend", task: "Check layout" })).toBe(
+		"frontend: Check layout",
+	);
+	expect(getSummary("Agent", { update: "frontend", readOnly: true })).toBe("update: frontend");
+});
+
 it("ignores old child counters on an Await header", () => {
 	expect(getSummary("Await", { type: "agent", id: "worker-1" }, { _streamingOutput: "512" })).toBe(
 		"agent: worker-1",

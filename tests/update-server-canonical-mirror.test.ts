@@ -21,10 +21,10 @@ import {
 import {
 	MIRROR_MAIN_TRANSFER_TIMEOUT_MS,
 	type MirrorAssetDescriptor,
+	mirrorAssetsForTarget,
 	type MirrorSnapshot,
 	type MirrorSnapshotV1,
 	type MirrorSnapshotV2,
-	mirrorAssetsForTarget,
 	parseMirrorAvailability,
 } from "../shared/independent-update-mirror";
 import { mergeUpdateIndex, type UpdateIndexRelease } from "../shared/update-index";

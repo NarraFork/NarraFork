@@ -23,8 +23,8 @@ import { describe, expect, it } from "bun:test";
 import {
 	rawSideCarToMarkdown,
 	type SideCarBody,
-	type SideCarLabels,
 	sideCarBodyToMarkdown,
+	type SideCarLabels,
 	verbatimOutputToMarkdown,
 } from "../sidecar-body";
 

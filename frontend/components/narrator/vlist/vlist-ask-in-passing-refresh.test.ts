@@ -57,18 +57,28 @@ test("refresh rejects a version drift instead of mixing pages", async () => {
 	expect(reads).toBe(2);
 });
 
-test("refresh stops at five pages and never publishes a partial window", async () => {
-	let reads = 0;
-	const result = await refreshPretextDocumentWindow("n", previous, {
-		locateMessage: async () => ({ seq: 1 }),
-		fetchPage: async () => {
-			reads++;
-			return page([row(reads === 1 ? "source" : `m${reads}`, reads)], 9, true);
-		},
+for (const count of [100, 101]) {
+	test(`refresh commits ${count} short pages only if the whole window fits in 100 reads`, async () => {
+		let reads = 0;
+		const result = await refreshPretextDocumentWindow("n", previous, {
+			locateMessage: async () => ({ seq: 1 }),
+			fetchPage: async (_id, options) => {
+				expect(options.afterSeq).toBe(reads === 0 ? 0 : 2 * reads - 1);
+				expect(options.messageVersion).toBe(reads === 0 ? undefined : 9);
+				reads++;
+				const id = reads === 1 ? "source" : reads === count ? "tail" : `m${reads}`;
+				return page([row(id, 2 * reads - 1)], 9, reads < count);
+			},
+		});
+		expect(reads).toBe(100);
+		if (count === 100) {
+			expect(result?.messages).toHaveLength(100);
+			expect(result?.messages.at(-1)?.id).toBe("tail");
+			expect(result?.newestLoadedSeq).toBe(199);
+		} else expect(result).toBeUndefined();
+		expect(previous.messages.map((message) => message.id)).toEqual(["source", "tail"]);
 	});
-	expect(reads).toBe(5);
-	expect(result).toBeUndefined();
-});
+}
 
 for (const count of [501, 3500]) {
 	test(`refresh supports a ${count}-row historical window without losing its tail`, async () => {

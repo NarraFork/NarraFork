@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
+import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
 import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { projectToolIO, TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { installCanvasStub } from "./measure/test-canvas-stub";
@@ -66,51 +68,53 @@ describe("communication bubbles", () => {
 			.data as import("@shared/pretext-layout/segment-adapter").CommunicationBubbleData;
 	}
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s retains old completed communication bodies despite fold overrides", (lod) => {
-		const spec = bubble(
-			{ id: "worker", message: "**visible markdown**" },
-			{},
-			{
-				lod,
-				recentMessageIds: new Set(),
-				isExpanded: () => false,
-			},
-		);
-		expect(spec.kind).toBe("communication-bubble");
-		expect(spec.key).toBe("tool-send-1");
-		expect(spec.unitId).toBe(spec.key);
-		expect(spec.opts).toMatchObject({ opened: true, forceExpanded: true, inRun: false });
-		expect(spec.data).toMatchObject({
-			message: "**visible markdown**",
-			messageBody: { format: "markdown" },
-			toolDetailRef: { toolCallId: "row-send", messageId: "message-send", executionAttempt: 2 },
-		});
-	});
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s retains old completed communication bodies despite fold overrides",
+		(lod) => {
+			const spec = bubble(
+				{ id: "worker", message: "**visible markdown**" },
+				{},
+				{
+					lod,
+					recentMessageIds: new Set(),
+					isExpanded: () => false,
+				},
+			);
+			expect(spec.kind).toBe("communication-bubble");
+			expect(spec.key).toBe("tool-send-1");
+			expect(spec.unitId).toBe(spec.key);
+			expect(spec.opts).toMatchObject({ opened: true, forceExpanded: true, inRun: false });
+			expect(spec.data).toMatchObject({
+				message: "**visible markdown**",
+				messageBody: { format: "markdown" },
+				toolDetailRef: { toolCallId: "row-send", messageId: "message-send", executionAttempt: 2 },
+			});
+		},
+	);
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s retains approval controls before switching to the communication bubble", (lod) => {
-		for (const toolName of ["Send", "TeamStatus"]) {
-			const input = { action: "send", message: "approve this" };
-			const pending = bubble(
-				input,
-				{ toolName, status: "pending" },
-				{ lod, resolveHasPendingPermission: () => true },
-			);
-			expect(pending.kind).toBe("tool-call");
-			expect(pending.opts?.hasPendingPermission).toBe(true);
-			expect(pending.opts?.collapsesByLod).toBe(false);
-			const approved = bubble(
-				input,
-				{ toolName, status: "success" },
-				{ lod, resolveHasPendingPermission: () => false },
-			);
-			expect(approved.kind).toBe("communication-bubble");
-			expect(approved.key).toBe(pending.key);
-		}
-	});
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s retains approval controls before switching to the communication bubble",
+		(lod) => {
+			for (const toolName of ["Send", "TeamStatus"]) {
+				const input = { action: "send", message: "approve this" };
+				const pending = bubble(
+					input,
+					{ toolName, status: "pending" },
+					{ lod, resolveHasPendingPermission: () => true },
+				);
+				expect(pending.kind).toBe("tool-call");
+				expect(pending.opts?.hasPendingPermission).toBe(true);
+				expect(pending.opts?.collapsesByLod).toBe(false);
+				const approved = bubble(
+					input,
+					{ toolName, status: "success" },
+					{ lod, resolveHasPendingPermission: () => false },
+				);
+				expect(approved.kind).toBe("communication-bubble");
+				expect(approved.key).toBe(pending.key);
+			}
+		},
+	);
 
 	it("carries exact receipt ids in running and persisted recipients without matching text", () => {
 		const live = [{ id: "child", label: "worker", deliveryMessageId: "receipt-live" }];
@@ -455,66 +459,66 @@ describe("communication bubbles", () => {
 });
 
 describe("exact detail refs remain independent of LOD/display identity", () => {
-	it.each([
-		"Bash",
-		"Agent",
-	])("preserves %s refs on standalone and drilled-in cards", async (toolName) => {
-		const { adaptActivityUnit } = await import("./segment-adapter");
-		const truncated = { _truncated: true, preview: "head", fullLength: 9000 };
-		const items = [1, 2].map((index) => ({
-			kind: "tool" as const,
-			blockIndex: 0,
-			isSubagent: toolName === "Agent",
-			msg: rowWithElements(
-				{
-					id: `message-${index}`,
-					role: "assistant",
+	it.each(["Bash", "Agent"])(
+		"preserves %s refs on standalone and drilled-in cards",
+		async (toolName) => {
+			const { adaptActivityUnit } = await import("./segment-adapter");
+			const truncated = { _truncated: true, preview: "head", fullLength: 9000 };
+			const items = [1, 2].map((index) => ({
+				kind: "tool" as const,
+				blockIndex: 0,
+				isSubagent: toolName === "Agent",
+				msg: rowWithElements(
+					{
+						id: `message-${index}`,
+						role: "assistant",
+					},
+					[{ type: "tool_use", id: "reused-sdk-id", executionAttempt: index }],
+				),
+				tc: {
+					id: `row-${index}`,
+					toolUseId: "reused-sdk-id",
+					toolName,
+					status: "success",
+					inputJson: toolName === "Agent" ? { prompt: truncated } : { command: truncated },
+					outputJson: truncated,
 				},
-				[{ type: "tool_use", id: "reused-sdk-id", executionAttempt: index }],
-			),
-			tc: {
-				id: `row-${index}`,
-				toolUseId: "reused-sdk-id",
-				toolName,
-				status: "success",
-				inputJson: toolName === "Agent" ? { prompt: truncated } : { command: truncated },
-				outputJson: truncated,
-			},
-		}));
-		const refs = items.map((item, index) => ({
-			toolCallId: item.tc.id,
-			messageId: item.msg.id,
-			executionAttempt: index + 1,
-		}));
-		const received: unknown[] = [];
-		const ctx: AdapterContext = {
-			lod: 5,
-			isRowExpanded: () => true,
-			isPromptOpen: () => true,
-			resolveFullToolInput: (_id, ref) => {
-				received.push(ref);
-				return undefined;
-			},
-			resolveFullToolOutput: (_id, ref) => {
-				received.push(ref);
-				return undefined;
-			},
-		};
-		const cards = adaptSegment({ kind: "tool-run", items, sourceMessages: [] }, ctx);
-		expect(cards.map((card) => (card.data as { toolDetailRef?: unknown }).toolDetailRef)).toEqual(
-			refs,
-		);
-		const trace = adaptActivityUnit(items, "activity", { ...ctx, lod: 2 });
-		const rows = (trace.data as { items: { card?: { toolDetailRef?: unknown } }[] }).items;
-		expect(rows.map((row) => row.card?.toolDetailRef)).toEqual(refs);
-		for (const ref of received) expect<unknown[]>(refs).toContainEqual(ref);
-		expect(received.length).toBeGreaterThanOrEqual(8);
-	});
+			}));
+			const refs = items.map((item, index) => ({
+				toolCallId: item.tc.id,
+				messageId: item.msg.id,
+				executionAttempt: index + 1,
+			}));
+			const received: unknown[] = [];
+			const ctx: AdapterContext = {
+				lod: 5,
+				isRowExpanded: () => true,
+				isPromptOpen: () => true,
+				resolveFullToolInput: (_id, ref) => {
+					received.push(ref);
+					return undefined;
+				},
+				resolveFullToolOutput: (_id, ref) => {
+					received.push(ref);
+					return undefined;
+				},
+			};
+			const cards = adaptSegment({ kind: "tool-run", items, sourceMessages: [] }, ctx);
+			expect(cards.map((card) => (card.data as { toolDetailRef?: unknown }).toolDetailRef)).toEqual(
+				refs,
+			);
+			const trace = adaptActivityUnit(items, "activity", { ...ctx, lod: 2 });
+			const rows = (trace.data as { items: { card?: { toolDetailRef?: unknown } }[] }).items;
+			expect(rows.map((row) => row.card?.toolDetailRef)).toEqual(refs);
+			for (const ref of received) expect<unknown[]>(refs).toContainEqual(ref);
+			expect(received.length).toBeGreaterThanOrEqual(8);
+		},
+	);
 });
 
 describe("subagent canonical body adaptation", () => {
 	function data(
-		toolName: "Agent" | "Send",
+		toolName: "Agent" | "Task" | "Send",
 		inputJson: Record<string, unknown>,
 		status = "running",
 		metadata?: unknown,
@@ -534,48 +538,101 @@ describe("subagent canonical body adaptation", () => {
 			?.data as import("./measure/measure-subagent").SubagentCardData;
 	}
 
-	it.each([
-		"Agent",
-	] as const)("%s current prompt wins and settles independently of child activity", (toolName) => {
-		const field = "prompt";
-		const streaming = data(toolName, {
-			[field]: "formal",
-			_streamingChars: 4,
-			_streamingFields: { [field]: "settled" },
-			_streamingFieldName: field,
-			_streamingFieldValue: "live",
-		});
-		const switched = data(toolName, {
-			_streamingChars: 4,
-			_streamingFields: { [field]: "live" },
-			_streamingFieldName: "description",
-			_streamingFieldValue: "late title",
-		});
-		const executing = data(toolName, { [field]: "live" });
-		const completed = data(
-			toolName,
-			{
-				[field]: "live",
+	it.each(["Agent"] as const)(
+		"%s current prompt wins and settles independently of child activity",
+		(toolName) => {
+			const field = "prompt";
+			const streaming = data(toolName, {
+				[field]: "formal",
 				_streamingChars: 4,
+				_streamingFields: { [field]: "settled" },
 				_streamingFieldName: field,
 				_streamingFieldValue: "live",
-			},
-			"success",
-		);
-		expect(streaming.promptBody?.source).toBe(`input.${field}`);
-		expect(streaming.promptBody?.text).toBe("live");
-		expect(streaming.promptBody?.format).toBe("text");
-		expect([streaming, switched, executing, completed].map((d) => d.promptBody?.live)).toEqual([
-			true,
-			false,
-			false,
-			false,
-		]);
-		expect(
-			new Set([streaming, switched, executing, completed].map((d) => d.promptBody?.id)).size,
-		).toBe(1);
-	});
+			});
+			const switched = data(toolName, {
+				_streamingChars: 4,
+				_streamingFields: { [field]: "live" },
+				_streamingFieldName: "description",
+				_streamingFieldValue: "late title",
+			});
+			const executing = data(toolName, { [field]: "live" });
+			const completed = data(
+				toolName,
+				{
+					[field]: "live",
+					_streamingChars: 4,
+					_streamingFieldName: field,
+					_streamingFieldValue: "live",
+				},
+				"success",
+			);
+			expect(streaming.promptBody?.source).toBe(`input.${field}`);
+			expect(streaming.promptBody?.text).toBe("live");
+			expect(streaming.promptBody?.format).toBe("text");
+			expect([streaming, switched, executing, completed].map((d) => d.promptBody?.live)).toEqual([
+				true,
+				false,
+				false,
+				false,
+			]);
+			expect(
+				new Set([streaming, switched, executing, completed].map((d) => d.promptBody?.id)).size,
+			).toBe(1);
+		},
+	);
 
+	it.each(["Agent", "Task"] as const)(
+		"%s does not invent a streaming badge or duplicate the prompt as a title",
+		(toolName) => {
+			const base = {
+				_streamingChars: 12,
+				_streamingFieldName: "prompt",
+				_streamingFieldValue: "literal text",
+			};
+			const partial = (fields: Record<string, string>) =>
+				data(toolName, { ...base, _streamingFields: fields });
+			expect(partial({})).toMatchObject({ agentType: "", description: "", streamingPrompt: true });
+			expect(partial({ subagent_type: "review", description: "  " })).toMatchObject({
+				agentType: "review",
+				description: "",
+			});
+			// `title` names the session; calls from before it was required used `description`.
+			for (const name of [
+				{ title: "Review the fix" },
+				{ description: "Review the fix" },
+				{ title: "Review the fix", description: "old" },
+			] as Record<string, string>[])
+				expect(partial(name)).toMatchObject({ agentType: "", description: "Review the fix" });
+			expect(
+				partial({ template: "explore", subagent_type: "old", title: "Inspect" }),
+			).toMatchObject({ agentType: "explore", description: "Inspect" });
+			expect(data(toolName, { prompt: "literal text" })).toMatchObject({
+				agentType: toolName,
+				description: "literal text",
+			});
+		},
+	);
+	it("follows the current instruction field and keeps protocol fields out of the stream", () => {
+		const input = {
+			_streamingChars: 50,
+			_streamingFields: { prompt: "context" },
+			_streamingFieldName: "task",
+			_streamingFieldValue: "current task",
+		};
+		const card = data("Agent", input);
+		expect(card.streamingPrompt).toBe(true);
+		expect(card.promptBody).toMatchObject({
+			source: "input.task",
+			text: "current task",
+			live: true,
+		});
+		expect(data("Agent", { ...input, _streamingFieldName: "description" }).promptBody?.text).toBe(
+			"context",
+		);
+		for (const status of ["success", "fail", "failed", "timeout", "denied", "cancelled", "pending"])
+			expect(data("Agent", input, status).streamingPrompt).toBeUndefined();
+		expect(data("Agent", { ...input, update: "helper" }).streamingPrompt).toBeUndefined();
+	});
 	it("keeps an explicit empty prompt and forwards its source range", async () => {
 		const { createSourceText } = await import("@shared/pretext-layout/source-text");
 		const range = createSourceText("", { epoch: "input-epoch", originKnown: false }).range;
@@ -589,21 +646,22 @@ describe("subagent canonical body adaptation", () => {
 		expect(card.promptBody?.text).toBe("");
 		expect(card.promptBody?.range).toEqual(range);
 		const { measureSubagentCard } = await import("./measure/measure-subagent");
-		const measured = measureSubagentCard(card, 500, 5);
-		expect(measured.promptMeasured?.model).toBe(card.promptBody);
-		expect(measured.promptBlockHeight).toBeGreaterThan(0);
+		const measured = measureSubagentCard(card, 500, 5, { opened: true });
+		expect(measured.streamingPrompt?.lines).toEqual([]);
+		expect(measured.promptMeasured).toBeNull();
+		expect(measured.height).toBe(0);
 	});
 
-	it.each([
-		"running",
-		"success",
-	])("does not promote child stream data to a %s launch tool's output", (status) => {
-		const agent = data("Agent", { prompt: "finished input" }, status, {
-			_streamingOutput: "child reply",
-		});
-		expect(agent.promptBody?.live).toBe(false);
-		expect(agent.resultBody).toBeUndefined();
-	});
+	it.each(["running", "success"])(
+		"does not promote child stream data to a %s launch tool's output",
+		(status) => {
+			const agent = data("Agent", { prompt: "finished input" }, status, {
+				_streamingOutput: "child reply",
+			});
+			expect(agent.promptBody?.live).toBe(false);
+			expect(agent.resultBody).toBeUndefined();
+		},
+	);
 });
 
 describe("classifyContentBlock", () => {
@@ -1212,7 +1270,7 @@ describe("adaptSegment — assistant message", () => {
 		expect((expanded[0]!.opts as { expanded: boolean }).expanded).toBe(true);
 	});
 
-	it("passes the reasoning show-original choice via opts (height-affecting)", () => {
+	it("passes the reasoning show-original choice via opts (inner frame only)", () => {
 		// The flip changes which language is measured, so it has to be resolved
 		// during adaptation — not applied at paint time over a stale height.
 		const seg: AdapterSegment = {
@@ -1288,13 +1346,13 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 	const sysData = (
 		contentJson: Array<{ type: string; [key: string]: unknown }>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const spec = adaptSegment(
 			{ kind: "message", msg: rowWithElements({ id: "s", role: "system" }, contentJson) },
 			ctx,
 		)[0]!;
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const data = spec.data as any;
 		return spec.kind === "injection-bubble" ? data.payload.data : data;
 	};
@@ -1404,7 +1462,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(spec.kind).toBe("injection-bubble");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const payload = (spec.data as any).payload;
 		expect(payload.kind).toBe("spec-task");
 		expect(payload.data).toEqual({ text: "Wire the flag", protected: true, blocked: false });
@@ -1425,7 +1483,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(spec.kind).toBe("injection-bubble");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const payload = (spec.data as any).payload;
 		expect(payload.kind).toBe("spec-task");
 		expect(payload.data).toEqual({ text: "Blocked task", protected: false, blocked: true });
@@ -1470,7 +1528,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(failed.kind).toBe("system-text");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const fdata = failed.data as any;
 		expect(fdata.kind).toBe("segment_compact_failed");
 		expect(fdata.text).toBe("oom");
@@ -1507,7 +1565,7 @@ describe("adaptSegment — compact / segment_compact indicator text (status-synt
 			ctx,
 		)[0]!;
 
-	// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+	// test reads dynamic data shape
 	const dataOf = (spec: { data: unknown }) => spec.data as any;
 
 	const COMPACT_LABELS = {
@@ -1818,12 +1876,12 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 	const subagentData = (
 		tc: Record<string, unknown>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const seg: AdapterSegment = {
 			kind: "tool-run",
 			sourceMessages: [],
-			// biome-ignore lint/suspicious/noExplicitAny: structural tc mirror for the test
+			// structural tc mirror for the test
 			items: [{ blockIndex: 0, isSubagent: true, tc: tc as any }],
 		};
 		const spec = adaptSegment(seg, ctx)[0]!;
@@ -1846,6 +1904,33 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		expect(data.isBackground).toBe(true);
 		expect(data.agentType).toBe("explore");
 		expect(data.description).toBe("look at flaky test");
+	});
+
+	it("labels template and update calls even when no description or prompt was supplied", () => {
+		const launch = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { template: "frontend", task: "Investigate the failure" },
+		});
+		expect(launch.agentType).toBe("frontend");
+		expect(launch.description).toBe("Investigate the failure");
+		const titled = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { title: "Fix login", template: "frontend", task: "Investigate the failure" },
+		});
+		expect(titled.description).toBe("Fix login");
+		expect(launch.promptBody).toMatchObject({
+			source: "input.task",
+			text: "Investigate the failure",
+		});
+		const update = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { update: "frontend", readOnly: true },
+		});
+		expect(update.description).toBe("update: frontend");
+		expect(update.isAgentUpdate).toBe(true);
 	});
 
 	it("derives description from prompt when no explicit description", () => {
@@ -2617,6 +2702,36 @@ describe("folded tool rows — drill-down payload", () => {
 		expect(closed.promptOpen).toBeUndefined();
 	});
 
+	it("binds all three drilled Agent disclosures to the retried standalone card", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const items = [0, 1].map((index) => ({
+			kind: "tool" as const,
+			msg: msgWith([], `msg${index}`),
+			blockIndex: 0,
+			tc: agentTc(),
+			isSubagent: true,
+			dedupeSuffix: index,
+		}));
+		const second = "tool-tu-a#dup1";
+		const spec = adaptActivityUnit(items, "act-1", {
+			lod: 2,
+			isRowExpanded: () => true,
+			isPromptOpen: (key) => key === second,
+			isFileChangesOpen: (key) => key === second,
+			isTextExpanded: (key, body) => key === second && body === "output.main",
+		});
+		const [first, retry] = activityRows(spec);
+		expect(first?.card).toMatchObject({ preferenceKey: "tool-tu-a" });
+		for (const flag of ["promptOpen", "fileChangesExpanded", "resultOpen"])
+			expect(first?.card).not.toHaveProperty(flag);
+		expect(retry?.card).toMatchObject({
+			preferenceKey: second,
+			promptOpen: true,
+			fileChangesExpanded: true,
+			resultOpen: true,
+		});
+	});
+
 	/**
 	 * A provider retry puts the same tool-use id in two persisted messages, and the
 	 * second row is suffixed (`tool-tu-1#1`) so the two cannot overlap. That suffixed
@@ -2741,87 +2856,90 @@ describe("structured reasoning model gate", () => {
 		undefined,
 	] as const;
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s gates short titles and the long-single shortcut for live and historical messages", async (lod) => {
-		const { adaptActivityUnit } = await import("./segment-adapter");
-		const { parseReasoningSegments } = await import("@shared/pretext-layout/reasoning-segments");
-		for (const model of models) {
-			for (const id of ["__streaming__", "gate-history"]) {
-				for (const text of [
-					"**Plan**\n\nbody\n\n**Check**\n\nnext",
-					`**Plan**\n\n${"body ".repeat(40_000)}`,
-				]) {
-					const block = { type: "reasoning", text };
-					const msg = rowWithElements({ id, role: "assistant", model }, [block]);
-					let parses = 0;
-					const ctx: AdapterContext = {
-						lod,
-						resolveReasoningSegments: (source) => {
-							parses++;
-							return parseReasoningSegments(source);
-						},
-					};
-					const isGpt = model === "gpt-5.6" || model === "nug:openai:GPT-5.6";
-					if (lod <= 2) {
-						const spec = adaptActivityUnit(
-							[{ kind: "reasoning", msg, blockIndex: 0, block }],
-							`gate-${model}-${id}`,
-							ctx,
-						);
-						const rows = (spec.data as { items: { bodyText?: string; title: string }[] }).items;
-						expect(rows).toHaveLength(isGpt && text.length < 100 ? 2 : 1);
-						if (!isGpt && id !== "__streaming__") expect(rows[0]?.bodyText).toBe(text);
-					} else {
-						const [spec] = adaptSegment({ kind: "message", msg }, ctx);
-						expect(spec!.kind).toBe(isGpt ? "reasoning-steps" : "reasoning");
-						if (!isGpt) expect((spec!.data as { text: string }).text).toBe(text);
-						else
-							expect((spec!.data as { steps: { title: string }[] }).steps[0]?.title).toBe("Plan");
-						if (text.length > 100) expect(parses).toBe(0);
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s gates short titles and the long-single shortcut for live and historical messages",
+		async (lod) => {
+			const { adaptActivityUnit } = await import("./segment-adapter");
+			const { parseReasoningSegments } = await import("@shared/pretext-layout/reasoning-segments");
+			for (const model of models) {
+				for (const id of ["__streaming__", "gate-history"]) {
+					for (const text of [
+						"**Plan**\n\nbody\n\n**Check**\n\nnext",
+						`**Plan**\n\n${"body ".repeat(40_000)}`,
+					]) {
+						const block = { type: "reasoning", text };
+						const msg = rowWithElements({ id, role: "assistant", model }, [block]);
+						let parses = 0;
+						const ctx: AdapterContext = {
+							lod,
+							resolveReasoningSegments: (source) => {
+								parses++;
+								return parseReasoningSegments(source);
+							},
+						};
+						const isGpt = model === "gpt-5.6" || model === "nug:openai:GPT-5.6";
+						if (lod <= 2) {
+							const spec = adaptActivityUnit(
+								[{ kind: "reasoning", msg, blockIndex: 0, block }],
+								`gate-${model}-${id}`,
+								ctx,
+							);
+							const rows = (spec.data as { items: { bodyText?: string; title: string }[] }).items;
+							expect(rows).toHaveLength(isGpt && text.length < 100 ? 2 : 1);
+							if (!isGpt && id !== "__streaming__") expect(rows[0]?.bodyText).toBe(text);
+						} else {
+							const [spec] = adaptSegment({ kind: "message", msg }, ctx);
+							expect(spec!.kind).toBe(isGpt ? "reasoning-steps" : "reasoning");
+							if (!isGpt) expect((spec!.data as { text: string }).text).toBe(text);
+							else
+								expect((spec!.data as { steps: { title: string }[] }).steps[0]?.title).toBe("Plan");
+							if (text.length > 100) expect(parses).toBe(0);
+						}
+						if (!isGpt) expect(parses).toBe(0);
 					}
-					if (!isGpt) expect(parses).toBe(0);
 				}
 			}
-		}
-	});
+		},
+	);
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s uses each message's model in mixed live/history sessions", async (lod) => {
-		const { groupRenderUnits } = await import("../trace/render-units");
-		const text = "**Plan**\n\nbody\n\n**Check**\n\nnext";
-		for (const liveModel of ["gpt-5.6", "claude-sonnet-4.6", undefined]) {
-			const messages = ["gpt-5.6", "claude-sonnet-4.6", undefined, liveModel].map((model, index) =>
-				rowWithElements(
-					{
-						id: index === 3 ? "__streaming__" : `mixed-${index}`,
-						role: "assistant",
-						model,
-						toolCalls: [],
-					},
-					[{ type: "reasoning", text }],
-				),
-			);
-			const units = groupRenderUnits(segmentMessages(messages as never), lod <= 2);
-			const specs = adaptRenderUnits(units as never, { lod });
-			if (lod <= 2) {
-				const rows = specs.flatMap(
-					(spec) => (spec.data as { items?: { bodyText?: string }[] }).items ?? [],
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s uses each message's model in mixed live/history sessions",
+		async (lod) => {
+			const { groupRenderUnits } = await import("../trace/render-units");
+			const text = "**Plan**\n\nbody\n\n**Check**\n\nnext";
+			for (const liveModel of ["gpt-5.6", "claude-sonnet-4.6", undefined]) {
+				const messages = ["gpt-5.6", "claude-sonnet-4.6", undefined, liveModel].map(
+					(model, index) =>
+						rowWithElements(
+							{
+								id: index === 3 ? "__streaming__" : `mixed-${index}`,
+								role: "assistant",
+								model,
+								toolCalls: [],
+							},
+							[{ type: "reasoning", text }],
+						),
 				);
-				expect(rows).toHaveLength(liveModel === "gpt-5.6" ? 6 : 5);
-				expect(rows[2]?.bodyText).toBe(text);
-				expect(rows[3]?.bodyText).toBe(text);
-			} else {
-				expect(specs.map((spec) => spec.kind)).toEqual([
-					"reasoning-steps",
-					"reasoning",
-					"reasoning",
-					liveModel === "gpt-5.6" ? "reasoning-steps" : "reasoning",
-				]);
+				const units = groupRenderUnits(segmentMessages(messages as never), lod <= 2);
+				const specs = adaptRenderUnits(units as never, { lod });
+				if (lod <= 2) {
+					const rows = specs.flatMap(
+						(spec) => (spec.data as { items?: { bodyText?: string }[] }).items ?? [],
+					);
+					expect(rows).toHaveLength(liveModel === "gpt-5.6" ? 6 : 5);
+					expect(rows[2]?.bodyText).toBe(text);
+					expect(rows[3]?.bodyText).toBe(text);
+				} else {
+					expect(specs.map((spec) => spec.kind)).toEqual([
+						"reasoning-steps",
+						"reasoning",
+						"reasoning",
+						liveModel === "gpt-5.6" ? "reasoning-steps" : "reasoning",
+					]);
+				}
 			}
-		}
-	});
+		},
+	);
 });
 
 describe("LOD matrix adapter semantics", () => {
@@ -2878,7 +2996,7 @@ describe("LOD matrix adapter semantics", () => {
 		expect((specs[1]!.opts as { isRecent: boolean }).isRecent).toBe(true);
 	});
 
-	it("preserves full-run geometry and sole-subagent default expansion", () => {
+	it("preserves full-run geometry without auto-opening a lone agent", () => {
 		const messages = [
 			rowWithElements({ id: "tool-msg", role: "assistant" }, []),
 			rowWithElements({ id: "agent-msg", role: "assistant" }, []),
@@ -2911,7 +3029,7 @@ describe("LOD matrix adapter semantics", () => {
 			true,
 		);
 		expect((specs[1]?.opts as { isLast: boolean }).isLast).toBe(true);
-		expect((specs[1]?.opts as { opened: boolean }).opened).toBe(true);
+		expect(specs[1]?.opts?.opened).toBeUndefined();
 	});
 
 	it("maps _streamingChars to a streaming active tool card", () => {
@@ -3190,6 +3308,30 @@ describe("adaptSegment — pending plan fallback", () => {
 		// fallback the card would classify to a null (blank) detail.
 		expect(planDetail(planSeg({ allowedPrompts: [] }), PLAN_CTX)).toBeNull();
 		expect(planDetail(planSeg({ allowedPrompts: [] }), withPendingPlan)?.text).toBe(PLAN);
+	});
+
+	it("never puts a pending plan or form on a historical or mismatched ledger row", () => {
+		const ctx: AdapterContext = {
+			...PLAN_CTX,
+			resolveHasPendingPermission: (_, pk) => pk === "request",
+			resolvePendingPlan: (_, pk) => (pk === "request" ? PLAN : undefined),
+			resolvePermissionFormPrediction: (_, pk) => pk,
+		};
+		for (const [id, status, active] of [
+			["old", "pending", false],
+			["request", "success", false],
+			["request", "pending", true],
+		] as const) {
+			const seg = planSeg({});
+			if (seg.kind !== "tool-run") throw new Error("expected tool-run");
+			Object.assign(seg.items[0].tc, { id, status });
+			const spec = adaptSegment(seg, ctx)[0];
+			expect(Boolean(spec.opts?.hasPendingPermission)).toBe(active);
+			expect(planDetail(seg, ctx)?.text).toBe(active ? PLAN : undefined);
+			expect(
+				(spec.data as { permissionForm?: { prediction?: unknown } }).permissionForm?.prediction,
+			).toBe(active ? "request" : undefined);
+		}
 	});
 
 	it("never overrides a plan the tool call already carries", () => {
@@ -3652,9 +3794,8 @@ describe("Edit source continuity when a projected input is completed", () => {
 	});
 
 	it("verified CRLF head completion keeps both paused source lines, not row zero", async () => {
-		const { getDiffRowAnchor, resolveDiffSourcePoint, projectDiffDocument } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { getDiffRowAnchor, resolveDiffSourcePoint, projectDiffDocument } =
+			await import("@shared/pretext-layout/diff-core");
 		const prefix = "first\r\nsecond\r\nkeep reading here\r\npartial";
 		const input = { old_string: preview(prefix), new_string: preview(prefix) };
 		const before = editBody(input);
@@ -3701,9 +3842,8 @@ describe("Edit source continuity when a projected input is completed", () => {
 	});
 
 	it("an inconsistent known prefix changes epoch without guessing a repeated suffix", async () => {
-		const { getDiffRowAnchor, resolveDiffSourcePoint } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { getDiffRowAnchor, resolveDiffSourcePoint } =
+			await import("@shared/pretext-layout/diff-core");
 		const prefix = "first\nsecond\nthird";
 		const input = { old_string: preview(prefix), new_string: preview(prefix) };
 		const before = editBody(input);
@@ -3721,9 +3861,8 @@ describe("Edit source continuity when a projected input is completed", () => {
 
 	it("unknown-origin tail completion still uses the verified coordinate remap", async () => {
 		const { createSourceText } = await import("@shared/pretext-layout/source-text");
-		const { getDiffRowAnchor, resolveDiffSourcePoint } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { getDiffRowAnchor, resolveDiffSourcePoint } =
+			await import("@shared/pretext-layout/diff-core");
 		const tail = "tail zero\ntail one\ntail two";
 		const range = createSourceText(tail, { epoch: "unknown-tail", originKnown: false }).range;
 		const input = {
@@ -3754,9 +3893,8 @@ describe("Edit source continuity when a projected input is completed", () => {
 
 	it("an existing 16k known tail range keeps its epoch and absolute source line", async () => {
 		const { createSourceText } = await import("@shared/pretext-layout/source-text");
-		const { getDiffRowAnchor, resolveDiffSourcePoint } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { getDiffRowAnchor, resolveDiffSourcePoint } =
+			await import("@shared/pretext-layout/diff-core");
 		const full = Array.from({ length: 2500 }, (_, i) => `source ${i}`).join("\n");
 		const tail = createSourceText(full, {
 			epoch: "retained-stream",
@@ -3959,9 +4097,7 @@ describe("adaptSegment — tool-call header summary", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // `+N -N` line counts on a tool card / folded row.
 //
-// The adapter is where the figure is RESOLVED (metadata vs. a local Edit diff) and
-// where the streaming suppression lives. Both matter: a figure derived mid-stream
-// races upward and settles on a different number, which reads as a bug.
+// Only settled tool metadata can supply this figure, never the input diff.
 // ─────────────────────────────────────────────────────────────────────────────
 describe("adaptSegment — tool-call `+N -N` line counts", () => {
 	const FILE_CTX: AdapterContext = { lod: 5, resolveToolCategory: () => "file" };
@@ -3970,7 +4106,7 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		toolName: string,
 		inputJson: unknown,
 		over: Record<string, unknown> = {},
-	): AdapterSegment {
+	): Extract<AdapterSegment, { kind: "tool-run" }> {
 		return {
 			kind: "tool-run",
 			sourceMessages: [],
@@ -4000,13 +4136,57 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		expect(statsOf(seg)).toEqual({ added: 240, removed: 0 });
 	});
 
-	it("falls back to a local diff for a complete Edit input", () => {
-		const seg = fileSeg("Edit", {
-			file_path: "/a.ts",
-			old_string: "a\nb\nc",
-			new_string: "a\nB\nc",
+	it("keeps missing counts unknown on cards and folded rows after output projection", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const edit = { file_path: "/a.ts", old_string: "one", new_string: "two", replace_all: true };
+		const applied = { diskOutcome: "applied", startLine: 1 };
+		const long = "x".repeat(TOOL_IO_BUDGETS.leaf + 1);
+		for (const [name, input, metadata] of [
+			["Edit", edit, { ...applied, historyStatus: "disabled" }],
+			["Edit", edit, { ...applied, fileChangeEvidence: { grade: "legacy_unverified" } }],
+			["Edit", { ...edit, file_path: "spec://a.ts" }, { specPath: "a.ts", startLine: 1 }],
+			["Edit", { ...edit, old_string: "" }, applied],
+			["Edit", { ...edit, replace_all: false }, undefined],
+			["Edit", { ...edit, new_string: long }, undefined],
+			["Edit", { ...edit, old_string: long }, undefined],
+			["Write", { file_path: "/a.ts", content: "one\ntwo" }, applied],
+			["StructSed", { command: "delete", address: "1,2" }, applied],
+		] as const) {
+			const options = { leafBudget: TOOL_IO_BUDGETS.broadcastLeaf };
+			const outputJson = projectToolIO(encodeToolOutput(long, { metadata }), options);
+			const seg = fileSeg(name, projectToolIO(input, options), { outputJson });
+			const card = adaptSegment(seg, FILE_CTX)[0]!;
+			expect(card.data).toMatchObject({ toolName: name });
+			expect(card.data).not.toHaveProperty("diffStats");
+			const trace = adaptActivityUnit([{ kind: "tool", ...seg.items[0]! }], "act", {
+				...FILE_CTX,
+				lod: 2,
+			});
+			const [row] = (trace.data as { items: unknown[] }).items;
+			expect(row).toMatchObject({ toolName: name });
+			expect(row).not.toHaveProperty("diffStats");
+		}
+	});
+
+	it("preserves a measured replace_all count when the projected text is truncated", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const metadata = { linesAdded: 2, linesRemoved: 2 };
+		const outputJson = projectToolIO(encodeToolOutput("x".repeat(9_000), { metadata }), {
+			leafBudget: TOOL_IO_BUDGETS.leaf,
 		});
-		expect(statsOf(seg)).toEqual({ added: 1, removed: 1 });
+		expect(outputJson).toMatchObject({ _text: { _truncated: true }, _metadata: metadata });
+		const seg = fileSeg(
+			"Edit",
+			{ old_string: "one", new_string: "two", replace_all: true },
+			{ outputJson },
+		);
+		const expected = { added: 2, removed: 2 };
+		expect(statsOf(seg)).toEqual(expected);
+		const trace = adaptActivityUnit([{ kind: "tool", ...seg.items[0]! }], "act", {
+			...FILE_CTX,
+			lod: 2,
+		});
+		expect((trace.data as { items: unknown[] }).items[0]).toMatchObject({ diffStats: expected });
 	});
 
 	it("omits the field for a Write with no metadata (no baseline to diff against)", () => {
@@ -4020,11 +4200,8 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		expect(statsOf(fileSeg("Bash", { command: "ls" }), bashCtx)).toBeUndefined();
 	});
 
-	/**
-	 * While the input streams, `old_string`/`new_string` are still arriving, so any
-	 * figure would change with every chunk. It appears once the call settles.
-	 */
-	it("suppresses the figure while the input is still streaming", () => {
+	it("suppresses explicit metadata until the streaming input settles", () => {
+		const _metadata = { linesAdded: 2, linesRemoved: 3 };
 		// Streaming-ness is carried by the `_streamingChars` MARKER, not by the status:
 		// a partially-arrived input has it, and the persisted payload that replaces it
 		// does not. So the marker is what must gate the figure.
@@ -4034,16 +4211,11 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 			new_string: "a\nB\nc",
 			_streamingChars: 42,
 		};
-		expect(statsOf(fileSeg("Edit", partial, { status: "streaming" }))).toBeUndefined();
-		// Even a marker on an otherwise-terminal row suppresses it: the input is still
-		// the in-flight one, so its counts are provisional.
-		expect(statsOf(fileSeg("Edit", partial, { status: "success" }))).toBeUndefined();
-		// The settled payload — same edit, marker gone — does carry the figure.
+		expect(statsOf(fileSeg("Edit", partial, { status: "streaming", _metadata }))).toBeUndefined();
+		// Even on a terminal row the marker suppresses the figure until the input settles.
+		expect(statsOf(fileSeg("Edit", partial, { _metadata }))).toBeUndefined();
 		const { _streamingChars: _drop, ...settled } = partial;
-		expect(statsOf(fileSeg("Edit", settled, { status: "success" }))).toEqual({
-			added: 1,
-			removed: 1,
-		});
+		expect(statsOf(fileSeg("Edit", settled, { _metadata }))).toEqual({ added: 2, removed: 3 });
 	});
 });
 
@@ -4251,7 +4423,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 	 * This used to be withheld: the fold parsed each block alone while L3+ parsed the
 	 * concatenation, so `s2` need not have been the same step on both sides. The fold
 	 * now reconstructs the run (blocks of one run share `stableKeyBase`) and parses
-	 * `reasoningRunDisplayText`, the same string L3+ parses — so the steps agree by
+	 * `canonicalReasoningRunText`, the same string L3+ parses — so the steps agree by
 	 * construction and withholding the identity would only cost an animation.
 	 *
 	 * Interleaved runs were the largest remaining morph gap, so this is the case that
@@ -4268,17 +4440,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		expect(expanded).toEqual(folded);
 	});
 
-	/**
-	 * A TRANSLATED run must be parsed from its translation on both sides.
-	 *
-	 * L3+ has always displayed (and parsed) `translatedText ?? text`. The fold read the
-	 * raw original, and translation can change the step structure — this fixture's
-	 * 2-step original translates to 3 steps — so `s1` addressed a different step on each
-	 * side. That is a MIS-pair rather than a missed one: it morphs a step into an
-	 * unrelated step, which looks deliberate. Nothing surfaced it, since both sides
-	 * emitted a plausible-looking id.
-	 */
-	it("parses a translated run from the same text on both sides", async () => {
+	it("keeps the original steps on both sides when translation invents a third step", async () => {
 		const translated = twoStepMessage("real-msg", [
 			{
 				type: "reasoning",
@@ -4293,8 +4455,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		]);
 		const folded = await stepUnitIdsAt(2, translated);
 		const expanded = await stepUnitIdsAt(3, translated);
-		// Three steps, because the TRANSLATION has three — not the original's two.
-		expect(expanded).toHaveLength(3);
+		expect(expanded).toEqual(["reason-real-msg-b0-s0", "reason-real-msg-b0-s1"]);
 		expect(folded).toEqual(expanded);
 	});
 
@@ -4313,11 +4474,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		);
 		const folded = await stepUnitIdsAt(2, partial);
 		const expanded = await stepUnitIdsAt(3, partial);
-		expect(folded).toEqual([
-			"reason-real-msg-b0-s0",
-			"reason-real-msg-b0-s1",
-			"reason-real-msg-b0-s2",
-		]);
+		expect(folded).toEqual(["reason-real-msg-b0-s0", "reason-real-msg-b0-s1"]);
 		expect(expanded).toEqual(folded);
 	});
 
@@ -4345,9 +4502,8 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 	});
 
 	it("keeps the identity height-neutral at both levels", async () => {
-		const { measureActivityTrace, measureReasoningStepsTrace } = await import(
-			"./measure/measure-tool-run"
-		);
+		const { measureActivityTrace, measureReasoningStepsTrace } =
+			await import("./measure/measure-tool-run");
 		const steps = [
 			{ title: "第一步", body: "分析正文。", key: "seg0" },
 			{ title: "第二步", body: "继续分析。", key: "seg1" },
@@ -4445,43 +4601,44 @@ describe("mixed action-card display runs from real message segments", () => {
 		return adaptSegments(segmentMessages(messages) as unknown as AdapterSegment[], ctx);
 	}
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s joins visible tools, subagent and native cards across assistant boundaries", (lod) => {
-		const messages = [
-			msg("mixed-a", [{ ...tool("read"), status: "running" }, search]),
-			msg("mixed-b", [generated, tool("agent", "Agent"), { ...tool("last"), status: "running" }]),
-		];
-		// Active tools stay full cards even at low LOD; no fabricated ElementSpecs.
-		const ctx: AdapterContext = { lod, recentMessageIds: new Set(messages.map((m) => m.id)) };
-		const specs = adapt(messages, ctx);
-		expect(specs.map((s) => s.kind)).toEqual([
-			"tool-call",
-			"web-search",
-			"media",
-			"subagent-card",
-			"tool-call",
-		]);
-		expect(specs.map((s) => [s.opts?.inRun, s.opts?.isLast])).toEqual([
-			[true, false],
-			[true, false],
-			[true, false],
-			[true, false],
-			[true, true],
-		]);
-		for (const spec of specs.filter((s) => s.kind === "tool-call")) {
-			expect(spec.data).toMatchObject({ inRun: spec.opts?.inRun, isLast: spec.opts?.isLast });
-		}
-		expect(
-			adaptRenderUnits(
-				(segmentMessages(messages) as unknown as AdapterSegment[]).map((seg) => ({
-					kind: "segment",
-					seg,
-				})),
-				ctx,
-			),
-		).toEqual(specs);
-	});
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s joins visible tools, subagent and native cards across assistant boundaries",
+		(lod) => {
+			const messages = [
+				msg("mixed-a", [{ ...tool("read"), status: "running" }, search]),
+				msg("mixed-b", [generated, tool("agent", "Agent"), { ...tool("last"), status: "running" }]),
+			];
+			// Active tools stay full cards even at low LOD; no fabricated ElementSpecs.
+			const ctx: AdapterContext = { lod, recentMessageIds: new Set(messages.map((m) => m.id)) };
+			const specs = adapt(messages, ctx);
+			expect(specs.map((s) => s.kind)).toEqual([
+				"tool-call",
+				"web-search",
+				"media",
+				"subagent-card",
+				"tool-call",
+			]);
+			expect(specs.map((s) => [s.opts?.inRun, s.opts?.isLast])).toEqual([
+				[true, false],
+				[true, false],
+				[true, false],
+				[true, false],
+				[true, true],
+			]);
+			for (const spec of specs.filter((s) => s.kind === "tool-call")) {
+				expect(spec.data).toMatchObject({ inRun: spec.opts?.inRun, isLast: spec.opts?.isLast });
+			}
+			expect(
+				adaptRenderUnits(
+					(segmentMessages(messages) as unknown as AdapterSegment[]).map((seg) => ({
+						kind: "segment",
+						seg,
+					})),
+					ctx,
+				),
+			).toEqual(specs);
+		},
+	);
 
 	it.each([
 		["text", [{ type: "text", text: "answer" }], "assistant"],
@@ -4764,37 +4921,38 @@ describe("adaptSegment — a concluded review", () => {
 			originalBytes: 90000,
 			sourceResultRef: "message:answer",
 		};
-		it.each([
-			1, 5,
-		] as const)("keeps snapshot identity and fixed single-line geometry at L%s", (lod) => {
-			const specs = adaptSegment(
-				{
-					kind: "message",
-					msg: rowWithElements(
-						{
-							id: "publication-result:run",
-							role: "disp",
-						},
-						[{ type: "text", text: "large result".repeat(1000), publicationResult }],
-					),
-				},
-				{ lod },
-			);
-			expect(specs).toHaveLength(1);
-			expect(specs[0]).toMatchObject({
-				kind: "system-simple",
-				key: "publication-result:run-blk[publication-result:run:0]",
-				data: {
-					kind: "publication_result",
-					text: "",
-					messageId: "publication-result:run",
-					publicationResult,
-				},
-			});
-			const measured = VLIST_REGISTRY[specs[0].kind].measure(specs[0].data, 320, lod);
-			// py 4×2 + one xs line (20 at the default setting: 120% of the Mantine 17).
-			expect(measured.height).toBe(28);
-		});
+		it.each([1, 5] as const)(
+			"keeps snapshot identity and fixed single-line geometry at L%s",
+			(lod) => {
+				const specs = adaptSegment(
+					{
+						kind: "message",
+						msg: rowWithElements(
+							{
+								id: "publication-result:run",
+								role: "disp",
+							},
+							[{ type: "text", text: "large result".repeat(1000), publicationResult }],
+						),
+					},
+					{ lod },
+				);
+				expect(specs).toHaveLength(1);
+				expect(specs[0]).toMatchObject({
+					kind: "system-simple",
+					key: "publication-result:run-blk[publication-result:run:0]",
+					data: {
+						kind: "publication_result",
+						text: "",
+						messageId: "publication-result:run",
+						publicationResult,
+					},
+				});
+				const measured = VLIST_REGISTRY[specs[0].kind].measure(specs[0].data, 320, lod);
+				// py 4×2 + one xs line (20 at the default setting: 120% of the Mantine 17).
+				expect(measured.height).toBe(28);
+			},
+		);
 		it.each(["sys", "system", "assistant"])("does not collapse %s messages", (role) => {
 			const specs = adaptSegment(
 				{
@@ -4859,7 +5017,7 @@ describe("adaptSegment — a concluded review", () => {
 	const cardData = (
 		block: Record<string, unknown>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const specs = conclusionRow(
 			[

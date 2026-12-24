@@ -1,22 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
-	buildAggModelValue,
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_PARENT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
-	type ModelAggregation,
 	type ModelOption,
 } from "../../../lib/constants";
+import { previewModelSource } from "../../../lib/model-routing";
 import {
 	applyModelMenuMaxHeight,
-	autoChoiceReason,
 	canAssignGlobalModelRole,
 	centerModelMenuSelection,
 	familyLabel,
 	formatReferencePrice,
 	groupModelOptions,
 	MODEL_MENU_POSITIONING,
+	modelMenuOptions,
+	modelMenuRuntime,
 	modelMenuSelection,
+	modelMenuSourceLabel,
 	modelMenuTriggerLabel,
 	modelProviderPrefix,
 	orderModelGroupEntries,
@@ -24,58 +25,97 @@ import {
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
 
-const aggregations: ModelAggregation[] = [
-	{ id: "group", name: "Group", models: ["a:model", "b:model:variant"], routingMode: "priority" },
-];
-
 describe("model menu selection", () => {
-	test.each([
-		null,
-		undefined,
-		"",
-		FOLLOW_DEFAULT_MODEL,
-	])("normalizes default selection %s", (value) => {
-		expect(modelMenuSelection(value, aggregations).targetValue).toBe(FOLLOW_DEFAULT_MODEL);
-	});
-	test("keeps ordinary and summary model values", () => {
-		for (const value of ["a:model", "__summary__", FOLLOW_PARENT_MODEL, "removed:model"]) {
-			expect(modelMenuSelection(value, aggregations).targetValue).toBe(value);
+	test.each([null, undefined, "", FOLLOW_DEFAULT_MODEL])(
+		"normalizes default selection %s",
+		(value) => {
+			expect(modelMenuSelection(value)).toBe(FOLLOW_DEFAULT_MODEL);
+		},
+	);
+	test("follows only explicit automatic aliases, preserving bindings, roles and missing models", () => {
+		const aliases = new Map([["auto:old", "auto:target"]]);
+		expect(modelMenuSelection("auto:old", aliases)).toBe("auto:target");
+		for (const value of [
+			"a:channel:old",
+			"__summary__",
+			FOLLOW_PARENT_MODEL,
+			"removed:model",
+			"auto:missing",
+		]) {
+			expect(modelMenuSelection(value, aliases)).toBe(value);
 		}
 	});
-	test("resolves automatic aggregation and exposes members", () => {
-		const selection = modelMenuSelection(buildAggModelValue("group"), aggregations);
-		expect(selection.targetValue).toBe("__agg__:group");
-		expect(selection.members).toEqual(aggregations[0].models);
+});
+
+describe("model menu runtime source", () => {
+	const selection = { value: "auto:one", label: "One" };
+	const concrete = "p:one";
+	test("only observations of this selection represent actual usage", () => {
+		const runtime = {
+			selection,
+			state: "observed" as const,
+			concreteValue: concrete,
+			routeReason: "subscription" as const,
+		};
+		expect(modelMenuRuntime(selection.value, runtime)).toEqual({
+			concrete,
+			observedModel: concrete,
+			observedReason: "subscription",
+		});
+		expect(modelMenuRuntime(selection.value, { ...runtime, state: "configured" })).toEqual({
+			concrete,
+		});
+		expect(modelMenuRuntime("auto:two", runtime)).toEqual({});
+		expect(modelMenuRuntime(selection.value, { ...runtime, state: "not-observed" })).toEqual({});
+		expect(modelMenuRuntime(selection.value, { ...runtime, concreteValue: null })).toEqual({});
+		expect(
+			modelMenuRuntime(selection.value, { ...runtime, concreteValue: selection.value }),
+		).toEqual({});
 	});
-	test("preserves pinned member including embedded colons", () => {
-		const value = buildAggModelValue("group", "b:model:variant");
-		expect(modelMenuSelection(value, aggregations).targetValue).toBe(value);
-	});
-	test("falls back to aggregation for missing members or configuration", () => {
-		expect(modelMenuSelection("__agg__:group:missing:model", aggregations).targetValue).toBe(
-			"__agg__:group",
-		);
-		expect(modelMenuSelection("__agg__:group:a:model", []).targetValue).toBe("__agg__:group");
+	test("a configured pin can be edited without claiming a previous request", () => {
+		expect(
+			modelMenuRuntime(null, {
+				selection: { value: FOLLOW_DEFAULT_MODEL, label: "Default" },
+				state: "configured",
+				concreteValue: concrete,
+			}),
+		).toEqual({ concrete });
+		expect(modelMenuRuntime(concrete)).toEqual({});
 	});
 });
 
 describe("model menu trigger labels", () => {
+	test("same-provider pins keep gateway channels even with a shared or renamed label", () => {
+		const rows = ["kiro", "devin"].map((channel) => ({
+			value: `nug2:${channel}:opus`,
+			label: "Opus",
+			channel,
+		}));
+		expect(modelMenuSourceLabel("nug2", rows[0].value, rows)).toBe("nug2 · kiro");
+		expect(modelMenuSourceLabel("nug2", rows[1].value, rows)).toBe("nug2 · devin");
+		expect(
+			modelMenuSourceLabel("nug2", rows[0].value, [], {
+				concreteValue: rows[0].value,
+				channel: "kiro",
+			}),
+		).toBe("nug2 · kiro");
+		expect(modelMenuSourceLabel("relay", "relay:opaque:model", [])).toBe("relay");
+	});
 	test.each([
-		["any:gpt-6.1-sol", "GPT 6.1 Sol", "any:GPT 6.1 Sol"],
-		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "any:gpt-6.1-sol"],
-		["a:model:variant", "Model: Variant", "a:Model: Variant"],
+		["any:gpt-6.1-sol", "GPT 6.1 Sol", "GPT 6.1 Sol"],
+		["any:gpt-6.1-sol", "any:gpt-6.1-sol", "gpt-6.1-sol"],
+		["a:model:variant", "Model: Variant", "Model: Variant"],
+		["a:model:variant", "a:Renamed", "a:Renamed"],
+		["a:channel:model", "a:channel:model", "channel:model"],
 		["auto:gpt-6.1-sol", "GPT 6.1 Sol", "GPT 6.1 Sol"],
 		["auto:gpt-6.1-sol", "auto:gpt-6.1-sol", "gpt-6.1-sol"],
-		["__agg__:group", "Group", "\u26A1 Group"],
-		["__agg__:group:any:gpt-6.1-sol", "Group", "\u26A1 Group"],
-		["__agg__:group:any:gpt-6.1-sol", "__agg__:group:any:gpt-6.1-sol", "\u26A1 group"],
 		["model", "Friendly model", "Friendly model"],
 	])("formats %s using %s", (value, label, expected) => {
 		expect(modelMenuTriggerLabel(value, label)).toBe(expected);
 	});
 
-	test("keeps the raw value when no runtime or catalog label is available", () => {
-		expect(modelMenuTriggerLabel("any:gpt-6.1-sol")).toBe("any:gpt-6.1-sol");
+	test("keeps the model id separate from its source even without a catalog", () => {
+		expect(modelMenuTriggerLabel("any:gpt-6.1-sol")).toBe("gpt-6.1-sol");
 	});
 });
 
@@ -101,24 +141,16 @@ describe("model menu group ordering", () => {
 		]);
 	});
 
-	test("pins aggregations after summary even when its label would sort last", () => {
-		const labelOfAggLast = (provider: string) =>
-			provider === "__agg__" ? "Zzz Aggregations" : labelOf(provider);
+	test("pins automatic families ahead of providers", () => {
 		const entries = [
-			["zeta", 1],
-			["__agg__", 2],
+			["a", 1],
+			["__auto__:z", 2],
 			["__summary__", 3],
-			["a", 4],
-			["__default__", 5],
 		] as const;
-		// "Zzz Aggregations" sorts after every provider label below. Pinning is
-		// what keeps the group next to Summary.
-		expect(orderModelGroupEntries(entries, labelOfAggLast).map(([provider]) => provider)).toEqual([
-			"__default__",
+		expect(orderModelGroupEntries(entries, labelOf).map(([provider]) => provider)).toEqual([
 			"__summary__",
-			"__agg__",
+			"__auto__:z",
 			"a",
-			"zeta",
 		]);
 	});
 
@@ -172,8 +204,7 @@ describe("model provider prefix for role rows", () => {
 		expect(modelProviderPrefix(FOLLOW_DEFAULT_MODEL)).toBeNull();
 		expect(modelProviderPrefix(FOLLOW_SUMMARY_MODEL)).toBeNull();
 		expect(modelProviderPrefix(FOLLOW_PARENT_MODEL)).toBeNull();
-		expect(modelProviderPrefix(buildAggModelValue("group"))).toBeNull();
-		expect(modelProviderPrefix(buildAggModelValue("group", "a:model"))).toBeNull();
+		expect(modelProviderPrefix("auto:group")).toBeNull();
 	});
 });
 
@@ -186,9 +217,10 @@ describe("global model role assignment", () => {
 		expect(canAssignGlobalModelRole(FOLLOW_SUMMARY_MODEL)).toBe(false);
 		expect(canAssignGlobalModelRole(FOLLOW_PARENT_MODEL)).toBe(false);
 	});
-	test("allows concrete models and aggregation roots", () => {
+	test("allows only real concrete or automatic model references", () => {
 		expect(canAssignGlobalModelRole("xiaomi:mimo-x-pro-preview")).toBe(true);
-		expect(canAssignGlobalModelRole(buildAggModelValue("group"))).toBe(true);
+		expect(canAssignGlobalModelRole("auto:group")).toBe(true);
+		expect(canAssignGlobalModelRole("__unavailable__:retired")).toBe(false);
 	});
 });
 
@@ -242,19 +274,24 @@ describe("keyboard focus below sticky header", () => {
 	});
 });
 
-test("both statusbar variants wire aggregation controls inside the model dropdown", async () => {
-	// The model dropdown lives in the interaction status bar (both desktop and
-	// mobile variants), not NarratorPanel.
+test("both statusbar variants use the shared picker and quick editors", async () => {
 	const statusBar = await Bun.file(
 		new URL("../interaction/NarratorInteractionStatusBar.tsx", import.meta.url),
 	).text();
-	expect(statusBar).not.toContain("AggProviderSwitcher");
-	expect(statusBar.match(/data-model-menu-scroll/g)).toHaveLength(2);
-	expect(
-		statusBar.match(
-			/<ModelMenuItems\s+opened=\{menuOpen(?:Desktop|Mobile)\}\s+aggregations=\{menuCatalog\.aggregations\}/g,
-		),
-	).toHaveLength(2);
+	const dialogs = await Bun.file(new URL("./ModelMenuDialog.tsx", import.meta.url)).text();
+	expect(statusBar.match(/\{editEfforts\}/g)).toHaveLength(2);
+	expect(statusBar).toContain('renderModelPicker("desktop")');
+	expect(statusBar).toContain('renderModelPicker("mobile")');
+	expect(statusBar).toMatch(/modelMenuRuntime\(\s*narrator\.model,\s*model\.summary,?\s*\)/);
+	expect(statusBar).toContain('!REMOTE_BUILD && currentUser?.role === "admin"');
+	expect(statusBar).toMatch(/showDetails\(\s*effortTarget,\s*"reasoningLevels"/);
+	expect(statusBar).toContain("<ModelMenuDialog");
+	expect(dialogs).toContain("<ModelParametersModal");
+	expect(dialogs).toContain("observedModel={observedModel}");
+	expect(statusBar).toContain("onUseModel={selectModel}");
+	expect(statusBar).toMatch(/<ModelMenuItems\s+\{\.\.\.modelActions\}\s+opened=\{opened\}/);
+	expect(statusBar).toMatch(/<ModelQuickActions\s+\{\.\.\.modelActions\}\s+model=\{currentModel\}/);
+	expect(statusBar).toContain("useModelMenuCatalog(!!openMenu,");
 });
 
 describe("model menu viewport fitting", () => {
@@ -323,25 +360,29 @@ describe("grouping by vendor and by service", () => {
 		{ value: "relay:private-x", label: "Private", provider: "relay" },
 	];
 
-	test("auto rows group by vendor; every service keeps all of its models", () => {
+	test("auto rows group by vendor; only uncovered models have standalone rows", () => {
 		const groups = groupModelOptions(options);
-		expect([...groups.keys()]).toEqual([
-			"__default__",
-			"__auto__:gpt",
-			"__auto__:",
-			"codex",
-			"relay",
-		]);
-		expect(groups.get("relay")?.map((m) => m.value)).toEqual([
-			"relay:gpt-5.5",
-			"relay:new-model",
-			"relay:private-x",
-		]);
+		expect([...groups.keys()]).toEqual(["__default__", "__auto__:gpt", "__auto__:", "relay"]);
+		expect(groups.get("relay")?.map((m) => m.value)).toEqual(["relay:private-x"]);
 	});
 
-	test("a service whose every model is listed by auto still has its group", () => {
+	test("a family groups independent variants without merging them into a logical model", () => {
+		const pin = { value: "relay:variant", label: "GPT-5.5", family: "gpt", provider: "relay" };
+		const groups = groupModelOptions([...options, pin]);
+		expect(groups.get("__auto__:gpt")?.map((item) => item.value)).toEqual([
+			"auto:gpt-5.5",
+			pin.value,
+		]);
+		expect(groups.get("relay")?.map((item) => item.value)).toEqual(["relay:private-x"]);
+	});
+
+	test("a service fully covered by auto stays reachable without a duplicate header", () => {
 		const groups = groupModelOptions(options);
-		expect(groups.get("codex")?.map((m) => m.value)).toEqual(["codex:gpt-5.5"]);
+		expect(groups.has("codex")).toBe(false);
+		expect(groups.get("__auto__:gpt")?.[0].autoSources?.map((s) => s.value)).toEqual([
+			"codex:gpt-5.5",
+			"relay:gpt-5.5",
+		]);
 	});
 
 	test("vendor groups take the auto slot, by label, with other models last", () => {
@@ -375,40 +416,43 @@ describe("auto source rows", () => {
 		expect(formatReferencePrice(30)).toBe("$30");
 	});
 
-	test("the reason follows routing order: unavailable, subscription, then price", () => {
-		const t = (key: string, options?: Record<string, unknown>) =>
-			`${key}:${String(options?.provider)}`;
-		const labels = { codex: "Codex" };
-		const source = (
-			provider: string,
-			available: boolean,
-			subscription: boolean,
-			referencePrice?: number,
-		) => ({ provider, available, subscription, referencePrice });
-		expect(autoChoiceReason([], labels, t)).toBeNull();
+	test("previews use the configured rule and reconcile unavailable concrete bindings", () => {
+		const source = (provider: string, subscription = false, referencePrice?: number) => ({
+			provider,
+			value: `${provider}:model`,
+			available: true,
+			subscription,
+			referencePrice,
+		});
+		const model: ModelOption = {
+			value: "auto:model",
+			label: "Model",
+			provider: "__auto__",
+			autoSources: [source("other", false, 9), source("relay", false, 3), source("codex", true)],
+			manualSources: ["manual:model"],
+		};
+		expect(previewModelSource(model)).toEqual({ value: "codex:model", reason: "subscription" });
+		expect(previewModelSource(model, "relay")).toEqual({ value: "relay:model", reason: "sticky" });
+		expect(previewModelSource(model, "manual").value).toBe("codex:model");
+		const offline = (provider: string) => ({
+			value: `${provider}:model`,
+			label: provider,
+			provider,
+			available: false,
+		});
+		const options = modelMenuOptions([model, offline("codex")]);
+		expect(previewModelSource(options.get(model.value)!, "codex")).toEqual({
+			value: "relay:model",
+			reason: "price",
+		});
 		expect(
-			autoChoiceReason([source("codex", true, true), source("relay", true, false, 3)], labels, t),
-		).toBe("autoReasonSubscription:Codex");
-		// Cheapest only when compared on price with another priced source.
-		expect(
-			autoChoiceReason(
-				[source("relay", true, false, 3), source("other", true, false, 9)],
-				labels,
-				t,
+			previewModelSource(
+				{ ...model, routingRule: { mode: "ordered", sources: ["other:model"] } },
+				"relay",
 			),
-		).toBe("autoReasonCheapest:relay");
-		expect(autoChoiceReason([source("relay", true, false, 3)], labels, t)).toBe(
-			"autoReasonFirst:relay",
-		);
-		expect(autoChoiceReason([source("relay", true, false)], labels, t)).toBe(
-			"autoReasonFirst:relay",
-		);
-		// The first available one is chosen, even if listed after an unavailable one.
-		expect(
-			autoChoiceReason([source("codex", false, true), source("relay", true, false)], labels, t),
-		).toBe("autoReasonFirst:relay");
-		expect(autoChoiceReason([source("codex", false, true)], labels, t)).toBe(
-			"autoReasonNoneAvailable:Codex",
-		);
+		).toEqual({ value: "other:model", reason: "order" });
+		const blocked = modelMenuOptions([model, offline("codex"), offline("relay"), offline("other")]);
+		expect(blocked.get(model.value)?.available).toBe(false);
+		expect(previewModelSource(blocked.get(model.value)!).reason).toBe("unavailable");
 	});
 });

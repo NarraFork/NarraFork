@@ -29,16 +29,16 @@ import { generateId } from "../../../../server/lib/id";
 import { settings } from "../../../../server/lib/settings";
 import { outlineRoutes } from "../../../../server/routes/outline";
 import { pendingPermissions } from "../../../../server/services/narrator-session-state";
-import { findPlanningRoot } from "../../../../server/services/outline/plans";
-import { ensureSessionSpace } from "../../../../server/services/outline/spaces";
-import { outlineStore } from "../../../../server/services/outline/store";
-import { writeOutline } from "../../../../server/services/outline/write";
 import {
 	decideOutlinePlanRequest,
 	enterOutlinePlanMode,
 	resolveOutlineExitPlanInput,
 	reviewOutlinePlan,
 } from "../../../../server/services/outline-plan-mode";
+import { findPlanningRoot } from "../../../../server/services/outline/plans";
+import { ensureSessionSpace } from "../../../../server/services/outline/spaces";
+import { outlineStore } from "../../../../server/services/outline/store";
+import { writeOutline } from "../../../../server/services/outline/write";
 import {
 	handleOutlinePageMessage,
 	type OutlinePageSocket,
@@ -310,15 +310,18 @@ async function openPage(viewport: { width: number; height: number }) {
 	const errors: string[] = [];
 	page.on("pageerror", (error) => errors.push(String(error)));
 	await page.goto(server.url.origin);
-	await page.evaluate((token) => localStorage.setItem("narrafork_token", token), owner);
 	await page.waitForFunction(() => (window as unknown as FixtureWindow).fixture?.ready());
+	await page.evaluate(
+		(userId) => (window as unknown as FixtureWindow).fixture.login(userId),
+		owner,
+	);
 	return { page, errors };
 }
 
 async function openCard(
 	permission: Record<string, unknown>,
 	viewport = { width: 1000, height: 800 },
-	options: { keyboard?: boolean } = {},
+	options: { keyboard?: boolean; measured?: boolean } = {},
 ): Promise<{ page: Page; errors: string[] }> {
 	const { page, errors } = await openPage(viewport);
 	await page.evaluate(
@@ -327,6 +330,10 @@ async function openCard(
 		options,
 	);
 	await page.waitForSelector("[data-testid=outline-plan-approval]", { timeout: 15_000 });
+	// The real card starts compact before it knows the width of its host panel.
+	if (options.measured && viewport.width >= 720) {
+		await page.waitForSelector("[data-testid=outline-plan-summary-row]:not([data-narrow])");
+	}
 	return { page, errors };
 }
 
@@ -369,7 +376,9 @@ async function waitFor<T>(
 
 test("the card's summary and diff; an edit by the person shows live; a change by someone else is a 409, then approved", async () => {
 	const plan = await waitingPlan();
-	const { page, errors } = await openCard(plan.permission);
+	const { page, errors } = await openCard(plan.permission, undefined, { measured: true });
+	const height = () => page.$eval("[data-testid=outline-plan-approval]", (el) => el.clientHeight);
+	const initialHeight = await height();
 	expect(await call(page, (f) => f.text("[data-testid=outline-plan-summary]"))).toBe(
 		"Version 1 · a new plan of 4 blocks",
 	);
@@ -405,6 +414,7 @@ test("the card's summary and diff; an edit by the person shows live; a change by
 		(f.text("[data-testid=outline-plan-error]") ?? "").includes("changed since you looked"),
 	);
 	expect(plan.outcome()).toBeNull();
+	expect(await height()).toBe(initialHeight);
 	await until(page, "the colleague's change in the diff", (f) =>
 		f.entries().some((e) => e.includes("Step B, by Bob")),
 	);
@@ -468,7 +478,10 @@ test("with feedback typed, Enter returns the plan (review round 1 S5)", async ()
 
 test("Enter on a control of the card is the control's: View changes opens the diff, the shortcut does not decide (review round 1 B1)", async () => {
 	const plan = await waitingPlan();
-	const { page, errors } = await openCard(plan.permission, undefined, { keyboard: true });
+	const { page, errors } = await openCard(plan.permission, undefined, {
+		keyboard: true,
+		measured: true,
+	});
 	await until(page, "the keyboard default", (f) => f.enterTarget() === "Execute as draft");
 	await page.focus("[data-testid=outline-plan-view-changes]");
 	await page.keyboard.press("Enter");
@@ -482,6 +495,7 @@ test("Enter on a control of the card is the control's: View changes opens the di
 		(f) => f.count("[data-testid=outline-plan-diff-entry]") === 0,
 	);
 	expect(plan.outcome()).toBeNull();
+	await page.waitForSelector("[data-testid=outline-plan-view-changes]:focus");
 	// Where nothing else owns Enter (the page itself), the shortcut still decides.
 	await call(page, (f) => f.blur());
 	await page.keyboard.press("Enter");
@@ -525,6 +539,45 @@ async function openForm(permission: Record<string, unknown>) {
 
 const focusedLabel = (page: Page) => call(page, (f) => f.focusedLabel());
 const decided = (page: Page) => call(page, (f) => f.decisions());
+
+test("the measured file plan editor returns both keyboard focus and Enter to Edit", async () => {
+	const { page, errors } = await openPage({ width: 360, height: 740 });
+	await call(page, (f) =>
+		f.open(
+			{ id: "edit-plan", toolName: "ExitPlanMode", inputJson: { plan: "Original plan" } },
+			{ keyboard: true, measured: true },
+		),
+	);
+	await until(page, "the keyboard default", (f) => f.enterTarget() === "Execute Plan");
+	await page.focus("[data-testid=permission-feedback]");
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("ArrowRight");
+	await until(page, "focus on Edit", (f) => f.focusedLabel() === "Edit Plan");
+	await page.keyboard.press("Enter");
+	await page.waitForSelector("[data-testid=plan-editor]:focus");
+	await call(page, (f) => f.type("[data-testid=plan-editor]", "A revised plan"));
+	await page.keyboard.press("Escape");
+	await until(
+		page,
+		"focus back on Edited",
+		(f) => f.focusedLabel() === "Edited" && f.enterTarget() === "Edited",
+	);
+	await page.keyboard.press("Enter");
+	await page.waitForSelector("[data-testid=plan-editor]:focus");
+	expect(
+		await page.$eval("[data-testid=plan-editor]", (el) => (el as HTMLTextAreaElement).value),
+	).toBe("A revised plan");
+	await call(page, (f) => f.clickButton("Reset", "[role=dialog]"));
+	await until(
+		page,
+		"focus after Reset",
+		(f) => f.focusedLabel() === "Edit Plan" && f.enterTarget() === "Edit Plan",
+	);
+	expect(await decided(page)).toEqual([]);
+	expect(errors).toEqual([]);
+	await page.close();
+});
 
 test("feedback typed, Tab, Enter: the plain form denies with it; the focus lands on Deny (review round 2 B1)", async () => {
 	const { page, errors } = await openForm(BASH);

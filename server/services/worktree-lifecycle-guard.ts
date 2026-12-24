@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { readQueryFirst } from "@server/db/worker-read";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
 import { AppError } from "../lib/errors";
 import { hotSafe } from "../lib/hot-safe";
@@ -32,6 +32,14 @@ export interface LifecycleTarget {
 	 * requests' receipts, registry rows and any narrator cwd, still protects.
 	 */
 	retiringCreateRequestId?: string;
+	/** Host-only, built after matching the canonical checkout against a complete Git list. */
+	retirement?: {
+		linkedCheckout: boolean;
+		operationId?: string;
+		/** Only the early pass can account for the owner row and sessions it will move. */
+		owner?: { id: string; repositoryKey: string; state: string };
+		moving?: ReadonlyArray<{ id: string; revision: number; path: string }>;
+	};
 }
 export interface ResourceClaim extends LifecycleTarget {
 	kind: "registry" | "narrator" | "receipt";
@@ -179,6 +187,7 @@ export async function withWorkspaceAdmission<T>(
 }
 
 export interface LifecycleGuardPorts {
+	pendingConflict?(target: LifecycleTarget): Promise<boolean>;
 	readClaims(
 		deadline: number,
 		signal?: AbortSignal,
@@ -275,6 +284,15 @@ async function probeGitRoot(
 const productionPorts: LifecycleGuardPorts & {
 	canonicalAdmissionPath(path: string): Promise<string>;
 } = {
+	async pendingConflict(target) {
+		const fixture = fixturePorts.getStore();
+		if (fixture) return fixture.pendingConflict?.(target) ?? false;
+		const { hasPendingRetirementConflict } = await import("./narrator-worktree-retirement-guard");
+		return hasPendingRetirementConflict({
+			...target,
+			retiringOperationId: target.retirement?.operationId,
+		});
+	},
 	readClaims: (deadline, signal, targets) => {
 		const fixture = fixturePorts.getStore();
 		return fixture
@@ -507,6 +525,10 @@ export function createLifecycleGuard(ports: LifecycleGuardPorts) {
 					};
 				}),
 			);
+			for (const target of normalized) {
+				if (await ports.pendingConflict?.(target))
+					return { status: "protected", complete: true, claims: [] };
+			}
 			const inventory = await ports.readClaims(deadline, signal, normalized);
 			if (!inventory.complete) return unavailable();
 			let bytes = Buffer.byteLength(JSON.stringify(normalized));
@@ -587,6 +609,41 @@ export function createLifecycleGuard(ports: LifecycleGuardPorts) {
 							(await ports.canonicalPath(recorded.destination).catch(() => null)) === target.path
 						)
 							continue;
+					}
+					const retirement = target.retirement;
+					if (retirement && target.path && canonical.path && !shadowPhysical) {
+						const owner = retirement.owner;
+						if (
+							claim.kind === "registry" &&
+							owner &&
+							owner.id === claim.id &&
+							owner.repositoryKey === claim.repositoryKey &&
+							owner.state === claim.state &&
+							target.path === canonical.path
+						)
+							continue;
+						if (claim.kind === "narrator" && !claim.shadowKey) {
+							// The parent directory survives a targeted linked checkout removal. The
+							// general (shadow/legacy) overlap rule remains deliberately symmetric.
+							if (
+								retirement.linkedCheckout &&
+								!localPathSemantics.contains(target.path, canonical.path) &&
+								localPathSemantics.contains(canonical.path, target.path) &&
+								!target.repositoryKey &&
+								!target.scopeProjectId
+							)
+								continue;
+							if (
+								localPathSemantics.contains(target.path, canonical.path) &&
+								retirement.moving?.some(
+									(item) =>
+										item.id === claim.id &&
+										item.revision === claim.revision &&
+										identityKey(item.path) === canonical.path,
+								)
+							)
+								continue;
+						}
 					}
 					// A repository-root cwd is not an owner of every linked worktree stored
 					// beneath it. This exception needs positive distinct Git-root evidence,
@@ -791,7 +848,9 @@ export async function withProjectRetirement<T>(
 			"project delete",
 			async () => {
 				const { db } = await import("../db");
-				const { narratorWorktreeResources } = await import("../db/schema");
+				// Both sides of the transactional hand-off must be read from a single snapshot.
+				const { narratorWorktreeResources, narratorWorktreeRetirements } =
+					await import("../db/schema");
 				const scopedResource = await readQueryFirst(
 					db
 						.select({
@@ -803,6 +862,18 @@ export async function withProjectRetirement<T>(
 						})
 						.from(narratorWorktreeResources)
 						.where(eq(narratorWorktreeResources.scopeProjectId, projectId))
+						.unionAll(
+							db
+								.select({
+									id: narratorWorktreeRetirements.operationId,
+									path: narratorWorktreeRetirements.worktreePath,
+									deviceId: narratorWorktreeRetirements.deviceId,
+									state: sql<"unknown">`'unknown'`,
+									scopeProjectId: narratorWorktreeRetirements.scopeProjectId,
+								})
+								.from(narratorWorktreeRetirements)
+								.where(eq(narratorWorktreeRetirements.scopeProjectId, projectId)),
+						)
 						.limit(1),
 					{
 						executionPolicy: "worker-required",

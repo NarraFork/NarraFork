@@ -71,8 +71,10 @@ import {
 	recordAutomaticRepairAttempt,
 	shouldAttemptAutomaticRepair,
 } from "../integrity-state";
+import { installRetryAttemptWait, uninstallRetryAttemptWait } from "../retry-attempt-wait";
 import { runMigrations } from "../run-migrations";
 import { startWalCheckpointer, stopWalCheckpointerNow } from "../wal-checkpointer";
+import { startWriteLockProbe, stopWriteLockProbe } from "../write-lock-probe-runtime";
 import { SQLITE_BACKEND_ID } from "./backend-ids";
 import { type CapabilityResult, notApplicable, supported, supportedVoid } from "./capability";
 import type {
@@ -351,7 +353,11 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		// Backstop for paths that cannot await (exit handler, the sync shutdown tail). The graceful
 		// shutdown already awaited the thread's exit before this runs. Also gives the main connection
 		// its autocheckpoint back, so it is never left with no checkpointer at all.
-		if (options.backgroundCheckpoints) stopWalCheckpointerNow();
+		if (options.backgroundCheckpoints) {
+			stopWriteLockProbe();
+			uninstallRetryAttemptWait();
+			stopWalCheckpointerNow();
+		}
 	}
 
 	function finishCleanly(): CapabilityResult<void> {
@@ -408,6 +414,12 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 			// Idempotent across --hot reloads: the running thread stays, and the PRAGMA is re-applied to
 			// whichever connection start() opened this time.
 			startWalCheckpointer({ dbPath: getDbPath(), connection: () => state.sqlite });
+			// After a lock error, log how long the lock stayed held and whether a writer in this
+			// process was busy meanwhile (db/write-lock-probe.ts). Server only, like the checkpointer.
+			startWriteLockProbe(() => state.sqlite, getDbPath());
+			// Retries after the first wait for the lock asynchronously, not on a frozen thread
+			// (db/retry-attempt-wait.ts).
+			installRetryAttemptWait(() => state.sqlite);
 		}
 		return plan;
 	}

@@ -14,27 +14,16 @@
  * by the chat panel), so they can live as dockview siblings of chat.
  */
 
-import {
-	ActionIcon,
-	Badge,
-	Box,
-	Button,
-	Center,
-	Group,
-	Loader,
-	Stack,
-	Text,
-	Tooltip,
-} from "@mantine/core";
+import { REMOTE_BUILD } from "@frontend/lib/build-target";
+import { Badge, Box, Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
-	IconChartDots,
+	IconChecklist,
 	IconFileText,
 	IconFlask,
 	IconFolder,
 	IconGitBranch,
-	IconHierarchy,
 	IconInfoCircle,
 	IconMessages,
 	IconNotebook,
@@ -45,7 +34,6 @@ import {
 	IconTextSize,
 	IconTimeline,
 	IconWorldWww,
-	IconX,
 } from "@tabler/icons-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { IDockviewPanelHeaderProps, IDockviewPanelProps } from "dockview-react";
@@ -61,12 +49,14 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../../hooks/useNarrator";
+import { useNarratorUiScope, useNarratorUiSummary } from "../../../hooks/useNarratorUiSummary";
 import { addSubagentRecentTab, shouldAddSubagentRecentTab } from "../../../hooks/useRecentTabs";
 import { useNarratorCurrentTask } from "../../../hooks/useTaskBoard";
 import { useUserPreferences } from "../../../hooks/useUserPreferences";
 import { NARRATOR_STATUS_COLORS } from "../../../lib/constants";
 import { lazyWithRetry } from "../../../lib/lazy-with-retry";
 import { useRecentTabsScope } from "../../../lib/recent-tabs-owner";
+import { PreviewDockBridge } from "../../gen-ui/PreviewHost";
 import type { PluginDockPanelProps } from "../../plugins/types";
 import {
 	teamWaitingCount,
@@ -82,20 +72,27 @@ import {
 import {
 	DockviewNarratorPanelVisibilityProvider,
 	useDockviewPanelVisible,
+	useNarratorPanelVisible,
 } from "../narrator-panel-visibility";
-import { usePanelHeaderControls } from "../panels/panel-header-controls";
+import { attentionPanelId } from "../panels/attention";
 import {
-	type FilePanelParams,
+	type AttentionPanelParams,
 	filePanelBaseName,
+	type FilePanelParams,
 	filePanelResourceId,
 	type KnowledgePanelParams,
+	type MessageHighlight,
 	type NarratorBoundPanelParams,
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
 	type TeamPanelParams,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import { usePanelCompact, usePanelGeometryReady, usePanelHeaderDrag } from "../panels/shared";
 import { fitTeamAttentionHeight, fitWidePanelHeight } from "../panels/tool-placement";
+import { ToolPanelHeader } from "../panels/ToolPanelHeader";
+import { useSessionAttentionCursor } from "../question/session-attention-queue";
+import { ParentAttentionDock } from "../question/useSessionAttentionDock";
 import { toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 import type { NarratorDockPanelType } from "./dock-panel-types";
 import { FocusChatSlot } from "./FocusChatHost";
@@ -116,11 +113,6 @@ const BackgroundTasksPanel = lazy(() =>
 );
 const BrowserPanel = lazy(() =>
 	import("../browser/BrowserPanel").then((m) => ({ default: m.BrowserPanel })),
-);
-// Deliberately lazy: the panel mounts a same-origin iframe whose editor bundle is tens of
-// megabytes, so it must never join the first-screen graph.
-const DrawioPanel = lazy(() =>
-	import("../drawio/DrawioPanel").then((m) => ({ default: m.DrawioPanel })),
 );
 const SpecPanel = lazy(() => import("../spec/SpecPanel").then((m) => ({ default: m.SpecPanel })));
 const AppearancePanel = lazy(() =>
@@ -170,6 +162,12 @@ const TeamActivityPanelContent = lazy(() =>
 const TeamItemPanelContent = lazy(() =>
 	loadTeamPanels().then((m) => ({ default: m.TeamItemPanelContent })),
 );
+const SessionAttentionPanel = lazyWithRetry(() =>
+	import("../question/SessionAttentionPanel").then((m) => ({ default: m.SessionAttentionPanel })),
+);
+const LazyUiPreviewDockPanel = lazy(() =>
+	import("../../gen-ui/PreviewWindow").then((m) => ({ default: m.UiPreviewDockPanel })),
+);
 const LazyPluginDockPanel = lazy(() =>
 	import("../../plugins/PluginDockPanel").then((m) => ({ default: m.PluginDockPanel })),
 );
@@ -201,69 +199,92 @@ function PluginDockPanel(props: PluginDockPanelProps) {
 	);
 }
 
-/**
- * Shared header bar for tool panels — the SINGLE title bar for a docked panel.
- * Layout: [grip icon] [title …flex…] [actions] [× close].
- *
- * Panels render chromeless (no own title bar) inside the dock; their small
- * header controls (badges, save/reload) are hoisted here via `actions` so every
- * docked panel shares one uniform header. Full toolbars (terminal tabs, spec
- * file tabs) stay as the panel's content top row, not here.
- */
-export function ToolPanelHeader({
-	title,
-	icon,
-	actions,
-	onPointerDown,
-	onClose,
-}: {
-	title: string;
-	icon?: React.ReactNode;
-	actions?: React.ReactNode;
-	onPointerDown: (e: React.PointerEvent) => void;
-	onClose: () => void;
-}) {
-	const controls = usePanelHeaderControls();
+export { ToolPanelHeader };
+
+export function UiPreviewDockPanel(props: IDockviewPanelProps<UiPreviewPanelParams>) {
+	if (REMOTE_BUILD) return null;
 	return (
-		<Group
-			gap="xs"
-			px="md"
-			py="xs"
-			wrap="nowrap"
-			className="nf-panel-header"
-			onPointerDown={(e) => {
-				// Don't start a drag when the pointer lands on an interactive
-				// element (e.g. the close button), so its click is not swallowed.
-				const el = e.target as HTMLElement;
-				if (el.closest("button, a, input, select, textarea, [role='button']")) return;
-				onPointerDown(e);
-			}}
-			style={{
-				flexShrink: 0,
-				borderBottom: "1px solid var(--mantine-color-default-border)",
-				cursor: "grab",
-			}}
+		<LazyPanelBoundary>
+			<LazyUiPreviewDockPanel {...props} />
+		</LazyPanelBoundary>
+	);
+}
+
+/** A restored tab identifies the session, never the viewer or a pending decision. */
+export function AttentionDockPanel(props: IDockviewPanelProps<AttentionPanelParams>) {
+	const { t } = useTranslation("narrator");
+	const title = t("attentionBar.panelTitle");
+	const { hostNarratorId, narratorId } = props.params;
+	const dock = useNarratorDockContext();
+	const { generation, userId } = useNarratorUiScope();
+	// A same-group tab switch unmounts the bar before this tab's ACL recheck finishes.
+	// Keep only the scoped ID cursor for the tab's lifetime, not a hidden list or editor.
+	useSessionAttentionCursor(narratorId);
+	// A hidden browser tab pauses its reads (`SessionAttentionPanel`) but keeps the open form.
+	const selected = useDockviewPanelVisible(props.api);
+	const visible = useNarratorPanelVisible() && selected;
+	const show =
+		visible &&
+		dock?.narratorId === hostNarratorId &&
+		props.api.id === attentionPanelId(hostNarratorId, narratorId);
+	useLayoutEffect(() => {
+		if (title !== props.api.title) props.api.setTitle(title);
+	}, [title, props.api]);
+	return (
+		<ToolPanelShell
+			props={props}
+			subjectId={props.api.id}
+			title={title}
+			icon={<IconChecklist size={16} color="var(--mantine-color-dimmed)" />}
 		>
-			{icon ? <Box style={{ display: "flex", flexShrink: 0 }}>{icon}</Box> : null}
-			<Text size="sm" fw={600} truncate style={{ flex: 1 }}>
-				{title}
+			{show && userId && (
+				<LazyPanelBoundary>
+					<AuthorizedAttentionPanel
+						key={`${generation}:${props.api.id}`}
+						narratorId={narratorId}
+						panelId={props.api.id}
+					/>
+				</LazyPanelBoundary>
+			)}
+		</ToolPanelShell>
+	);
+}
+
+function AuthorizedAttentionPanel({
+	narratorId,
+	panelId,
+}: {
+	narratorId: string;
+	panelId: string;
+}) {
+	const { t } = useTranslation("narrator");
+	const visibility = useNarratorDockContext()?.attention?.visibility;
+	const { data, isFetchedAfterMount, isError, refetch, isFetching } =
+		useNarratorUiSummary(narratorId);
+	// Do not trust a fresh-looking prior observer's cached ACL when a hidden tab comes back.
+	useEffect(() => {
+		void refetch({ cancelRefetch: false });
+	}, [refetch]);
+	const writable = isFetchedAfterMount && !isError && data?.canWrite && !data.teamProjectReadOnly;
+	useLayoutEffect(() => {
+		if (writable) return visibility?.show(panelId);
+	}, [writable, visibility, panelId]);
+	if (writable) return <SessionAttentionPanel narratorId={narratorId} />;
+	if (!isFetchedAfterMount && !isError)
+		return (
+			<Center h="100%">
+				<Loader size="sm" />
+			</Center>
+		);
+	return (
+		<Stack p="md" align="center">
+			<Text size="sm" c="dimmed" role="status">
+				{t(isError ? "humanAttentionLoadError" : "humanAttentionReadOnly")}
 			</Text>
-			{/* `nodrag` on the interactive parts, matching the pointerdown guard above but
-			    for React Flow: when this header is a detached canvas node's dragHandle,
-			    RF's drag filter is purely class-based and would otherwise start a node
-			    drag from a button, since the button is a descendant of the handle. */}
-			{actions ? (
-				<Group className="nodrag" gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-					{actions}
-				</Group>
-			) : null}
-			{controls?.pinAction}
-			<Tooltip label="Close" withinPortal>
-				<ActionIcon className="nodrag" size="sm" variant="subtle" color="gray" onClick={onClose}>
-					<IconX size={16} />
-				</ActionIcon>
-			</Tooltip>
-		</Group>
+			<Button size="xs" variant="light" loading={isFetching} onClick={() => void refetch()}>
+				{t("humanAttentionRetry")}
+			</Button>
+		</Stack>
 	);
 }
 
@@ -284,7 +305,7 @@ export function ToolPanelShell({
 	actions?: React.ReactNode;
 	// Params-agnostic on purpose: the shell only touches `api` (drag + close), and
 	// secondary panels carry different param shapes (narrator-bound, file, …).
-	// biome-ignore lint/suspicious/noExplicitAny: shell is params-agnostic
+	// shell is params-agnostic
 	props: IDockviewPanelProps<any>;
 	subjectId: string;
 	/**
@@ -344,7 +365,7 @@ function ChatDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
 	const { ref, geometryReady } = usePanelGeometryReady(compactRef);
 	const onHeaderPointerDown = usePanelHeaderDrag(props, narratorId);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 
 	useLayoutEffect(() => {
@@ -354,27 +375,29 @@ function ChatDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<FocusChatSlot compact={compact} onHeaderPointerDown={onHeaderPointerDown}>
-				{geometryReady && (
-					<LazyPanelBoundary>
-						<NarratorPanel
-							key={narratorId}
-							narratorId={narratorId}
-							compact={compact}
-							onHeaderPointerDown={onHeaderPointerDown}
-							onViewSubagentSession={dock?.openSubagentPanel}
-							highlightMessageId={dock?.highlightMessageId}
-							onBack={dock?.onBack ?? undefined}
-							onMinimize={dock?.onMinimize ?? undefined}
-						/>
-					</LazyPanelBoundary>
-				)}
-			</FocusChatSlot>
+			<DockviewNarratorPanelVisibilityProvider api={props.api}>
+				<FocusChatSlot compact={compact} onHeaderPointerDown={onHeaderPointerDown}>
+					{geometryReady && (
+						<LazyPanelBoundary>
+							<NarratorPanel
+								key={narratorId}
+								narratorId={narratorId}
+								compact={compact}
+								onHeaderPointerDown={onHeaderPointerDown}
+								onViewSubagentSession={dock?.openSubagentPanel}
+								highlightMessageId={dock?.highlightMessageId}
+								onBack={dock?.onBack ?? undefined}
+								onMinimize={dock?.onMinimize ?? undefined}
+							/>
+						</LazyPanelBoundary>
+					)}
+				</FocusChatSlot>
+			</DockviewNarratorPanelVisibilityProvider>
 		</Box>
 	);
 }
 
-export interface SubagentSessionPanelContentProps {
+export interface SubagentSessionPanelContentProps extends MessageHighlight {
 	subagentNarratorId: string;
 	compact: boolean;
 	onClose: () => void;
@@ -385,15 +408,6 @@ export interface SubagentSessionPanelContentProps {
 	onTitleChange?: (title: string) => void;
 	/** Host navigation only; the child must not inherit parent state publishers. */
 	onOpenFilePanel?: FilePanelOpener;
-	/**
-	 * Scroll to and flash this message on mount — set when the panel was opened from
-	 * a row that points at one specific thing this child said.
-	 *
-	 * Paired with `highlightRequestId` so a repeat click on an already-open panel
-	 * jumps again without remounting the session or discarding its loaded history.
-	 */
-	highlightMessageId?: string;
-	highlightRequestId?: string;
 }
 
 /** Full child-narrator session rendered inside a secondary dock panel. */
@@ -407,13 +421,14 @@ export function SubagentSessionPanelContent({
 	onTitleChange,
 	onOpenFilePanel,
 	highlightMessageId,
+	highlightToolCallId,
 	highlightRequestId,
 }: SubagentSessionPanelContentProps) {
 	const navigate = useNavigate();
 	const { data: narrator } = useNarrator(subagentNarratorId);
 	const recentTabsScope = useRecentTabsScope();
 	const { data: userPrefs, isLoading: userPrefsLoading } = useUserPreferences();
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const narratorData = narrator as any;
 	const title = (narratorData?.title as string | undefined)?.trim() || "Subagent";
 	const traits = Array.isArray(narratorData?.traits) ? (narratorData.traits as string[]) : [];
@@ -463,25 +478,31 @@ export function SubagentSessionPanelContent({
 		userPrefsLoading,
 	]);
 
+	const attention = useNarratorDockContext()?.attention;
 	return (
-		<NarratorDockContext.Provider value={null}>
-			<FilePanelNavigationProvider value={onOpenFilePanel}>
-				<LazyPanelBoundary>
-					<NarratorPanel
-						key={subagentNarratorId}
-						highlightRequestId={highlightRequestId}
-						narratorId={subagentNarratorId}
-						narrator={narrator}
-						compact={compact}
-						onClose={onClose}
-						onHeaderPointerDown={onHeaderPointerDown}
-						onOpenStandalonePage={openStandalone}
-						onViewSubagentSession={onViewSubagentSession}
-						highlightMessageId={highlightMessageId}
-					/>
-				</LazyPanelBoundary>
-			</FilePanelNavigationProvider>
-		</NarratorDockContext.Provider>
+		<PreviewDockBridge>
+			<ParentAttentionDock.Provider value={attention}>
+				<NarratorDockContext.Provider value={null}>
+					<FilePanelNavigationProvider value={onOpenFilePanel}>
+						<LazyPanelBoundary>
+							<NarratorPanel
+								key={subagentNarratorId}
+								highlightRequestId={highlightRequestId}
+								narratorId={subagentNarratorId}
+								narrator={narrator}
+								compact={compact}
+								onClose={onClose}
+								onHeaderPointerDown={onHeaderPointerDown}
+								onOpenStandalonePage={openStandalone}
+								onViewSubagentSession={onViewSubagentSession}
+								highlightMessageId={highlightMessageId}
+								highlightToolCallId={highlightToolCallId}
+							/>
+						</LazyPanelBoundary>
+					</FilePanelNavigationProvider>
+				</NarratorDockContext.Provider>
+			</ParentAttentionDock.Provider>
+		</PreviewDockBridge>
 	);
 }
 
@@ -514,17 +535,20 @@ export function SubagentDockPanel(props: IDockviewPanelProps<SubagentPanelParams
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<SubagentSessionPanelContent
-				subagentNarratorId={props.params.subagentNarratorId}
-				compact={compact}
-				onClose={close}
-				onHeaderPointerDown={onHeaderPointerDown}
-				onViewSubagentSession={hostDock?.openSubagentPanel}
-				onOpenFilePanel={openFilePanel}
-				onTitleChange={handleTitleChange}
-				highlightMessageId={props.params.highlightMessageId}
-				highlightRequestId={props.params.highlightRequestId}
-			/>
+			<DockviewNarratorPanelVisibilityProvider api={props.api}>
+				<SubagentSessionPanelContent
+					subagentNarratorId={props.params.subagentNarratorId}
+					compact={compact}
+					onClose={close}
+					onHeaderPointerDown={onHeaderPointerDown}
+					onViewSubagentSession={hostDock?.openSubagentPanel}
+					onOpenFilePanel={openFilePanel}
+					onTitleChange={handleTitleChange}
+					highlightMessageId={props.params.highlightMessageId}
+					highlightToolCallId={props.params.highlightToolCallId}
+					highlightRequestId={props.params.highlightRequestId}
+				/>
+			</DockviewNarratorPanelVisibilityProvider>
 		</Box>
 	);
 }
@@ -593,7 +617,7 @@ export function DetailsDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 
 	// Status badge is a small control → hoisted into the shell header. The
 	// narrator comes from the published details props (same source the panel uses).
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const status = (detailsProps?.narrator as any)?.status as string | undefined;
 	const statusLabel = status
 		? ((): string => {
@@ -760,66 +784,6 @@ export function BrowserDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 					narratorId={narratorId}
 					sessionCount={dock?.browserInfo.sessionCount}
 					visualChange={dock?.browserInfo.visualChange}
-					chromeless
-				/>
-			</LazyPanelBoundary>
-		</ToolPanelShell>
-	);
-}
-
-export function DrawioDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
-	const { t } = useTranslation("narrator");
-	const dock = useNarratorDockContext();
-	// Live context is the source of truth (see ChatDockPanel note).
-	const narratorId = dock?.narratorId ?? props.params.narratorId;
-
-	useLayoutEffect(() => {
-		const title = t("drawio.title");
-		if (title && title !== props.api.title) {
-			props.api.setTitle(title);
-		}
-	}, [t, props.api]);
-
-	// The canvas a panel shows is per-panel, not global: two tabs may sit on two
-	// different diagrams, so the subject id comes from this panel's own params.
-	const [sessionId, setSessionId] = useState<string | null>(props.params.drawioSessionId ?? null);
-	useEffect(() => {
-		setSessionId(props.params.drawioSessionId ?? null);
-	}, [props.params.drawioSessionId]);
-
-	const handleSelectSession = useCallback(
-		(nextSessionId: string) => {
-			setSessionId(nextSessionId);
-			props.api.updateParameters({ drawioSessionId: nextSessionId });
-		},
-		[props.api],
-	);
-
-	const handleSessionClosed = useCallback(
-		(closedId: string) => {
-			setSessionId((current) => {
-				if (current !== closedId) return current;
-				props.api.updateParameters({ drawioSessionId: undefined });
-				return null;
-			});
-		},
-		[props.api],
-	);
-
-	return (
-		<ToolPanelShell
-			title={t("drawio.title")}
-			icon={<IconChartDots size={16} color="var(--mantine-color-grape-5)" />}
-			props={props}
-			subjectId={sessionId ?? "__drawio__"}
-			detachKind="drawio"
-		>
-			<LazyPanelBoundary>
-				<DrawioPanel
-					narratorId={narratorId}
-					sessionId={sessionId}
-					onSelectSession={handleSelectSession}
-					onSessionClosed={handleSessionClosed}
 					chromeless
 				/>
 			</LazyPanelBoundary>
@@ -1581,7 +1545,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 /** Component registry passed to <DockviewSurface components={...} />. */
 export const narratorDockComponents: Record<
 	NarratorDockPanelType,
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 	React.FunctionComponent<IDockviewPanelProps<any>>
 > = {
 	chat: ChatDockPanel,
@@ -1590,7 +1554,6 @@ export const narratorDockComponents: Record<
 	spec: SpecDockPanel,
 	git: GitDockPanel,
 	browser: BrowserDockPanel,
-	drawio: DrawioDockPanel,
 	tasks: TasksDockPanel,
 	search: SearchDockPanel,
 	userchat: UserChatDockPanel,
@@ -1600,6 +1563,8 @@ export const narratorDockComponents: Record<
 	subagent: SubagentDockPanel,
 	filetree: FileTreeDockPanel,
 	file: FileDockPanel,
+	"ui-preview": UiPreviewDockPanel,
+	attention: AttentionDockPanel,
 	knowledge: KnowledgeDockPanel,
 	outline: OutlineDockPanel,
 	"team-attention": TeamAttentionDockPanel,

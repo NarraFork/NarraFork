@@ -14,8 +14,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import type { RecentTab } from "../../hooks/recent-tabs-utils";
 import {
-	type RecentTabsInfiniteData,
 	recentTabsFlatQueryKey,
+	type RecentTabsInfiniteData,
 	recentTabsSectionQueryKey,
 } from "../../hooks/useRecentTabs";
 import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
@@ -286,31 +286,31 @@ function notificationObservers() {
 	return { plays, alerts };
 }
 
-test.each([
-	"status_change",
-	"status_notification",
-])("state-only rev2 then late %s rev1 notifies once without rolling cache or favicon back", async (type) => {
-	const { plays, alerts } = notificationObservers();
-	await mount([tab("a")]);
-	await act(async () => {
-		onListEvent(statusFrame(2, { type: "substatus_change", substatus: ["unread", "rev2"] }));
-		frame?.(0);
-	});
-	expect(cachedTab("a")).toMatchObject({ status: "idle", substatus: ["unread", "rev2"] });
-	expect(plays).not.toHaveBeenCalled();
-	expect(browserNotifications).toBe(0);
-	expect(alerts).toHaveBeenCalledTimes(1);
-	const before = client.getQueryData(workKey);
-	await act(async () => {
-		onListEvent(statusFrame(1, { type, substatus: ["unread", "rev1"] }));
-		onListEvent(statusFrame(1, { type, substatus: ["unread", "rev1"] }));
-	});
-	expect(plays).toHaveBeenCalledTimes(1);
-	expect(browserNotifications).toBe(1);
-	expect(alerts).toHaveBeenCalledTimes(1);
-	expect(client.getQueryData(workKey)).toBe(before);
-	expect(cachedTab("a")).toMatchObject({ substatus: ["unread", "rev2"] });
-});
+test.each(["status_change", "status_notification"])(
+	"state-only rev2 then late %s rev1 notifies once without rolling cache or favicon back",
+	async (type) => {
+		const { plays, alerts } = notificationObservers();
+		await mount([tab("a")]);
+		await act(async () => {
+			onListEvent(statusFrame(2, { type: "substatus_change", substatus: ["unread", "rev2"] }));
+			frame?.(0);
+		});
+		expect(cachedTab("a")).toMatchObject({ status: "idle", substatus: ["unread", "rev2"] });
+		expect(plays).not.toHaveBeenCalled();
+		expect(browserNotifications).toBe(0);
+		expect(alerts).toHaveBeenCalledTimes(1);
+		const before = client.getQueryData(workKey);
+		await act(async () => {
+			onListEvent(statusFrame(1, { type, substatus: ["unread", "rev1"] }));
+			onListEvent(statusFrame(1, { type, substatus: ["unread", "rev1"] }));
+		});
+		expect(plays).toHaveBeenCalledTimes(1);
+		expect(browserNotifications).toBe(1);
+		expect(alerts).toHaveBeenCalledTimes(1);
+		expect(client.getQueryData(workKey)).toBe(before);
+		expect(cachedTab("a")).toMatchObject({ substatus: ["unread", "rev2"] });
+	},
+);
 
 test("late notification uses the original done's background-work flag, not newer state-only hints", async () => {
 	const { plays } = notificationObservers();

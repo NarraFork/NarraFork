@@ -1,4 +1,5 @@
 import { MAX_COMPOSER_QUOTE_CHARS, parseComposerDocument } from "@shared/composer-document";
+import { FAST_MODE_OVERRIDE_VALUES } from "@shared/fast-mode";
 import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
 import {
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -12,7 +13,11 @@ import {
 	MIN_HANDLE_LENGTH,
 } from "@shared/narrator-handle";
 import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
-import { QUESTION_ANSWER_MAX_BYTES, questionBytes } from "@shared/question-protocol";
+import {
+	QUESTION_ANSWER_MAX_BYTES,
+	QUESTION_TOOL_CALL_BATCH_LIMIT,
+	questionBytes,
+} from "@shared/question-protocol";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -109,7 +114,7 @@ export const createNarratorSchema = z.object({
 	reasoningEffort: reasoningEffortSchema.nullable().optional(),
 	/** @deprecated Use fastModeOverride. Kept so older clients keep working. */
 	fastMode: z.boolean().optional(),
-	fastModeOverride: booleanOverrideSchema.optional(),
+	fastModeOverride: z.enum(FAST_MODE_OVERRIDE_VALUES).optional(),
 	relaxedPlan: z.boolean().optional(),
 	planReflectionAutoApproveOverride: booleanOverrideSchema.optional(),
 	dangerReflectionOverride: dangerReflectionOverrideSchema.optional(),
@@ -428,12 +433,33 @@ export const humanAttentionListQuerySchema = z.object({
 		.default(HUMAN_ATTENTION_DEFAULT_PAGE_SIZE),
 });
 
-export const asyncQuestionListQuerySchema = z.object({
-	status: z.enum(["open", "answered", "dismissed", "withdrawn"]).optional(),
-	filter: z.enum(["all", "open", "pending", "history"]).optional(),
-	cursor: z.string().min(1).max(2048).optional(),
-	limit: z.coerce.number().int().min(1).max(32).optional(),
-});
+export const asyncQuestionListQuerySchema = z
+	.object({
+		status: z.enum(["open", "answered", "dismissed", "withdrawn"]).optional(),
+		filter: z.enum(["all", "open", "pending", "history"]).optional(),
+		cursor: z.string().min(1).max(2048).optional(),
+		limit: z.coerce.number().int().min(1).max(32).optional(),
+		toolCallIds: z
+			.array(
+				z
+					.string()
+					.min(1)
+					.max(128)
+					.regex(/^[A-Za-z0-9_-]+$/),
+			)
+			.min(1)
+			.max(QUESTION_TOOL_CALL_BATCH_LIMIT)
+			.optional(),
+	})
+	.refine(
+		({ toolCallIds, filter, status, cursor, limit }) =>
+			!toolCallIds ||
+			(!status &&
+				!cursor &&
+				(!filter || filter === "all") &&
+				(!limit || toolCallIds.length <= limit)),
+		"Tool call lookup must fit one unfiltered question summary page",
+	);
 
 export const asyncQuestionDetailQuerySchema = z.object({
 	cursor: z
@@ -642,6 +668,12 @@ export const askInPassingStartSchema = z.object({
 	sourceMessageId: z.string().min(1),
 	sourceMessageUuid: z.string().min(1).optional(),
 });
+
+export const updateNarratorFastModeSchema = createNarratorSchema
+	.pick({ fastMode: true, fastModeOverride: true })
+	.refine((data) => data.fastModeOverride !== undefined || data.fastMode !== undefined, {
+		message: "Provide fastModeOverride or fastMode",
+	});
 
 export const updateNarratorModelSchema = z.object({
 	model: z.union([z.literal("__default__"), z.string().min(1).max(200)]),

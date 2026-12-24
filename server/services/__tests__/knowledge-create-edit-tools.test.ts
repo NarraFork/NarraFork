@@ -125,31 +125,31 @@ describe("KnowledgeCreate", () => {
 		expect(res.output).toBe("KnowledgeCreate was denied by the user.");
 	});
 
-	test.each([
-		false,
-		true,
-	])("preserves a reflection denial without writing (direct:%s)", async (direct) => {
-		const title = `Reflection denied ${direct} ${TAG}`;
-		const reason = "Confirm the proposed body before publishing.";
-		const res = await knowledgeCreateTool.execute(
-			{ title, collectionId, content: "must not be written", direct },
-			ctxFor(ownerId, async () => ({ behavior: "deny", message: reason })),
-		);
-		expect(res.isError).toBe(true);
-		expect(res.output).toBe(reason);
-		expect(
-			await db.query.knowledgeEntries.findFirst({
-				where: (entry, { eq }) => eq(entry.title, title),
-				columns: { id: true },
-			}),
-		).toBeUndefined();
-		expect(
-			await db.query.knowledgeDrafts.findFirst({
-				where: (draft, { eq }) => eq(draft.title, title),
-				columns: { id: true },
-			}),
-		).toBeUndefined();
-	});
+	test.each([false, true])(
+		"preserves a reflection denial without writing (direct:%s)",
+		async (direct) => {
+			const title = `Reflection denied ${direct} ${TAG}`;
+			const reason = "Confirm the proposed body before publishing.";
+			const res = await knowledgeCreateTool.execute(
+				{ title, collectionId, content: "must not be written", direct },
+				ctxFor(ownerId, async () => ({ behavior: "deny", message: reason })),
+			);
+			expect(res.isError).toBe(true);
+			expect(res.output).toBe(reason);
+			expect(
+				await db.query.knowledgeEntries.findFirst({
+					where: (entry, { eq }) => eq(entry.title, title),
+					columns: { id: true },
+				}),
+			).toBeUndefined();
+			expect(
+				await db.query.knowledgeDrafts.findFirst({
+					where: (draft, { eq }) => eq(draft.title, title),
+					columns: { id: true },
+				}),
+			).toBeUndefined();
+		},
+	);
 
 	test("passes the complete create payload and tool-use identity to approval", async () => {
 		const input = {

@@ -1,8 +1,9 @@
+import type { ModelRouteSnapshot } from "@server/lib/model-route-snapshot";
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
-	ApiRequestDiagnosticSource,
 	ApiRequestDiagnostics,
+	ApiRequestDiagnosticSource,
 	KnowledgeInjectionRecord,
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
@@ -68,8 +69,7 @@ export interface ReflectionLoopContext {
 }
 
 export type DangerTextDecision =
-	| { action: "confirm"; reflection: string }
-	| { action: "cancel"; reason: string };
+	{ action: "confirm"; reflection: string } | { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -111,9 +111,22 @@ export interface ToolFinalStartAuthorizationContext extends ToolExecutionLifecyc
 	approvedPermission: AllowPermissionResult;
 }
 
+export interface WorktreeRemovalAuthorization {
+	readonly mode: "auto" | "user";
+	readonly digest: string;
+	readonly path: string;
+	/** Verify the original item version before the Team port takes ownership of that fence. */
+	readonly assertTeamTarget?: () => void;
+}
+
 /** Async policy preparation followed by a synchronous fence at the actual call boundary. */
 export interface ToolFinalStartAuthorizationTicket {
+	/** The admitted call's ceiling, which may have changed since the model request. */
+	readonly runtimePolicy?: RuntimePolicy;
+	/** A GenUI display was admitted as a preview, not a delivery. */
+	readonly genUiPreviewOnly?: true;
 	assertStillCurrent: () => void;
+	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
 
 export interface ToolContext {
@@ -124,6 +137,8 @@ export interface ToolContext {
 	recheckAuthorization?: () => Promise<void>;
 	/** Trusted synchronous policy fence; invoke after awaits, immediately before a deferred side effect. */
 	assertFinalExecutionPermission?: () => void;
+	/** Granted only at the final start gate; not an input or a serialized approval. */
+	worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 	narratorId: string;
 	cwd: string;
 	signal: AbortSignal;
@@ -156,8 +171,10 @@ export interface ToolContext {
 	skillScopeKey?: string;
 	/** Skills blocked by narrator custom traits. `all` blocks every skill. */
 	blockedSkills?: { all: boolean; names: string[] } | null;
-	/** Server-resolved capability ceiling, copied from AgentConfig, never tool input. */
+	/** Server-resolved ceiling from final authorization or AgentConfig, never tool input. */
 	runtimePolicy?: RuntimePolicy;
+	/** Final permission decision for a display; never accepted from tool input. */
+	genUiPreviewOnly?: true;
 	/** Copied from `AgentConfig.bot`: a bot's own loop stays free for the conversation. */
 	bot?: boolean;
 	/** Parent narrator ID — set for subagents, used for Team file-change tracking */
@@ -319,6 +336,10 @@ export type ToolExecutionRouting =
 	  };
 
 export interface PermissionHandlerOptions {
+	/** Authenticated interactive principal of a worktree tool, supplied only by the executor. */
+	worktreeActorId?: string;
+	/** Interactive ModelRouting actor, supplied by the executor, never by tool input. */
+	modelRoutingActorId?: string;
 	/** Per-call preparation cancellation; prefer this over the whole-run signal. */
 	signal?: AbortSignal;
 	/** Exact execution row; never resolve a different row by provider toolUseId. */
@@ -383,6 +404,11 @@ export interface ToolDefinition {
 	 * the rejected input, only for choosing fixed text (e.g. what replaced a retired action).
 	 */
 	formatValidationError?: (error: z.ZodError, input?: unknown) => string;
+	/**
+	 * Refuse invalid arguments before asking for permission, so nobody approves a call that cannot
+	 * run. Only for tools whose permission step never repairs or rewrites their input.
+	 */
+	validateBeforePermission?: boolean;
 	/** Pre-built JSON Schema to send to providers, bypassing zodToJsonSchema conversion.
 	 *  Used by MCP tools to preserve the original inputSchema without lossy Zod round-tripping. */
 	rawJsonSchema?: Record<string, unknown>;
@@ -850,6 +876,7 @@ export type AgentEvent =
 	| {
 			type: "api_request_start";
 			requestId: string;
+			modelRoute?: ModelRouteSnapshot;
 			userId?: string | null;
 			provider: string;
 			model: string;
@@ -1159,6 +1186,8 @@ export interface AgentConfig {
 	userId?: string | null;
 	/** Scheduled origin captured by the host run binding, not by model input. */
 	scheduledTaskId?: string;
+	/** Live: whose own app input the run is acting on (`ActiveNarrator._personalInputUserId`). */
+	getPersonalInputUserId?: () => string | undefined;
 	/** Evaluated after the model request's exact answer receipts have been adopted. */
 	isCrossRecallRestricted?: () => boolean;
 	/** Project this narrator belongs to — scopes knowledge injection to this project + global. */
@@ -1341,8 +1370,13 @@ export interface AgentConfig {
 	 * `{ reprepare }` also prevents dispatch of this prepared request: the loop rebuilds
 	 * it from current history (`rebuildRequestHistory`) on a fresh upstream session and
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
-	// biome-ignore lint/suspicious/noConfusingVoidType: Existing admission hooks return Promise<void>, not Promise<undefined>.
+	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
+	/** Observe a main-model dispatch. Only a verified match returns metadata for request history. */
+	onProviderRequestStart?: (request: {
+		provider: string;
+		model: string;
+	}) => Omit<ModelRouteSnapshot, "startedAt"> | void;
 	/**
 	 * Called before each non-first turn in the agent loop.
 	 * If it returns a rebuilt history, the loop replaces its history and transcript —
@@ -1388,9 +1422,7 @@ export interface AgentConfig {
 	 * Called once per turn, after tool results are settled.
 	 */
 	getAfterToolsInjections?: () =>
-		| Promise<string | AgentAfterToolsInput>
-		| string
-		| AgentAfterToolsInput;
+		Promise<string | AgentAfterToolsInput> | string | AgentAfterToolsInput;
 	/** Exact source history adopted at the provider-input boundary, never during preparation. */
 	onModelInputConsumed?: (
 		sourceHistory: unknown[],
@@ -1452,9 +1484,7 @@ export interface AgentConfig {
 	 * resolution; synchronous callers remain supported. Never aborts in-flight work.
 	 */
 	getRuntimeSettingsOverride?: () =>
-		| RuntimeSettingsOverride
-		| null
-		| Promise<RuntimeSettingsOverride | null>;
+		RuntimeSettingsOverride | null | Promise<RuntimeSettingsOverride | null>;
 	/**
 	 * Legacy model-only override hook. Prefer getRuntimeSettingsOverride for new callers.
 	 * Returns the new model string (e.g. "nug:claude-opus-4.6") or null to keep current.

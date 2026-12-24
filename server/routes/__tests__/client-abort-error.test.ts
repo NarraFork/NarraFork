@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { type AppEnv, app } from "../../app";
+import { app, type AppEnv } from "../../app";
 import { db } from "../../db";
 import { authSessions, users } from "../../db/schema";
 import { toErrorPayload } from "../../lib/app-error-response";

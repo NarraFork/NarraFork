@@ -24,7 +24,6 @@ import { IconArrowLeft, IconDownload, IconSearch } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../lib/api";
-import classes from "./AddProviderPage.module.css";
 import {
 	hasDetectedLocalSources,
 	LOCAL_IMPORT_SOURCE_LABELS,
@@ -48,6 +47,7 @@ import {
 	searchProviderPresets,
 	useProviderPresets,
 } from "./provider-catalog";
+import classes from "./AddProviderPage.module.css";
 
 const PROTOCOL_KEYS: Record<AddProviderType, string> = {
 	"anthropic-messages": "addProviderAnthropicMessages",
@@ -198,7 +198,7 @@ export function AddProviderPage({
 	// else DeepSeek. A restored draft or a choice the user already made wins.
 	const autoSelectedRef = useRef(false);
 	const detecting = !!importContext?.detecting;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once when detection and the catalog settle
+	// runs once when detection and the catalog settle
 	useEffect(() => {
 		if (autoSelectedRef.current || detecting) return;
 		if (restoredRef.current || tokenDance?.restoredAddPage || locallyEditedRef.current) {
@@ -602,7 +602,7 @@ export function AddProviderPage({
 										loading={submitting}
 										disabled={submitting || !activePreset || !isValidProviderDraft(draft)}
 									>
-										{t("addProviderContinue")}
+										{t("providerFlowSaveAndView")}
 									</Button>
 								</Group>
 							</Stack>

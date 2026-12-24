@@ -7,13 +7,20 @@ import {
 	emptyAskInPassingSessions,
 } from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
+import { canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
 	type FileReference,
-	type FileReferenceSnapshot,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 } from "@shared/file-reference";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	OLDER_HISTORY_MAX_VISIBLE_ROWS,
+	type OlderHistoryTarget,
+} from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
@@ -44,8 +51,8 @@ import {
 	notInArray,
 	or,
 	type SQL,
-	type SQLWrapper,
 	sql,
+	type SQLWrapper,
 } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -128,12 +135,12 @@ import {
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
+import { fastModeOverrideFromLegacyInput } from "../lib/fast-mode";
 import {
 	parseFileReferenceInput,
 	replaceFileReferenceSnapshots,
 } from "../lib/file-reference-input";
 import { checkWriteBoundary } from "../lib/fs-write-boundary";
-import { getNarratorFolderIdForUser } from "../lib/git-identity";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
@@ -205,6 +212,8 @@ import {
 	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
+import { parseRuntimeModelSelection } from "../lib/settings/provider";
+import { expandStoredExecutionTargets } from "../lib/tool-execution-plan-storage";
 import {
 	deleteAvatarImage,
 	deleteUploadedImage,
@@ -260,6 +269,7 @@ import {
 	updateBufferedMessageModeSchema,
 	updateBufferedMessageSchema,
 	updateNarratorDraftSchema,
+	updateNarratorFastModeSchema,
 	updateNarratorHandleSchema,
 	updateNarratorModelSchema,
 	updateNarratorTitleSchema,
@@ -267,6 +277,7 @@ import {
 	updateWhitelistCmdSchema,
 	updateWhitelistDirSchema,
 } from "../lib/validators";
+import { agentCapabilityPatchSchema } from "../lib/validators/agent-capabilities";
 import {
 	applyRevertPlanSchema,
 	blockIdsSchema,
@@ -323,8 +334,8 @@ import {
 	resolveCommand,
 } from "../services/command-service";
 import {
-	type LiveCompactStreamEvent,
 	liveCompactProgress,
+	type LiveCompactStreamEvent,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
 import { readContextUpdateDetail } from "../services/context-update-detail";
@@ -355,9 +366,11 @@ import {
 	getToolCallFileIdentityStrict,
 	rebuildDeviceFileState,
 } from "../services/file-state-rebuild";
+import { assertCanvasAccess } from "../services/gen-ui/input-request";
 import {
-	getFolderGitIdentityPick,
+	getNarratorFolderGitIdentityPick,
 	getNarratorGitIdentityPick,
+	getParentGitIdentityPick,
 	listUserGitIdentities,
 	setNarratorGitIdentityPick,
 } from "../services/git-identities";
@@ -390,6 +403,7 @@ import { insertEnvelope, writeEnvelopeBody } from "../services/narrator-body-wri
 import {
 	beginBufferedMessageEdit,
 	canEditBufferedMessage,
+	type CanvasMessageAdmission,
 	deleteBufferedTextFile,
 	persistAdditionalBufferedTextFiles,
 	readUserSubmission,
@@ -401,9 +415,9 @@ import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
 import {
 	type LegacyNarratorBlobKey,
+	narratorContextBlobExtras,
 	type NarratorContextBlobs,
 	type NarratorRecord,
-	narratorContextBlobExtras,
 } from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
@@ -421,6 +435,7 @@ import {
 } from "../services/narrator-export";
 import { resolveNarratorFastMode } from "../services/narrator-fast-mode";
 import { getNarratorGitSummary } from "../services/narrator-git-summary";
+import { readHistoryDetail } from "../services/narrator-history-detail";
 import {
 	countNarratorMessageRefs,
 	countNarratorMessageRefsBatch,
@@ -432,6 +447,7 @@ import {
 	disarmQuestionReflection,
 	getQuestionReflectionDeadline,
 	isPendingPlanReflectionAvailable,
+	recheckPendingRuleRequests,
 	reflectPendingAskUserQuestion,
 	reflectPendingExitPlanMode,
 	resolveDecisionNarratorId,
@@ -450,14 +466,15 @@ import {
 	listAllOpenAsyncQuestionsForPrincipal,
 	listAsyncQuestions,
 	listQuestionSummaries,
+	listQuestionSummariesByToolCalls,
 	supplementAsyncQuestion,
 } from "../services/narrator-question-service";
-import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
-import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import {
 	requireSqliteLazyRefsBackfill,
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
+import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
+import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import { listNarratorRounds } from "../services/narrator-rounds";
 import { bumpMessageVersionSync, messageCountOf } from "../services/narrator-runtime-counters";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
@@ -490,6 +507,7 @@ import {
 	interruptAndWaitForIdle,
 	interruptNarrator,
 	isCompactInProgress,
+	isComputerUseSwitchRequest,
 	isLoopRunning,
 	isNarratorActive,
 	isRefusedOutlineGoal,
@@ -562,9 +580,9 @@ import { buildSessionDownload, writeSessionExport } from "../services/session-in
 import { skillService } from "../services/skill-service";
 import {
 	DEFAULT_REVERT_SCOPE,
+	resolveNarratorCwd,
 	type RevertResult,
 	type RevertScope,
-	resolveNarratorCwd,
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "../services/snapshot-revert";
@@ -598,7 +616,6 @@ import {
 	getNarratorPresenceBatch,
 } from "../websocket/narrator-ws";
 import { registerNarratorCommunicationRoutes } from "./narrator-communication";
-import { narratorDrawioRoutes } from "./narrator-drawio";
 import { fileReferenceRoutes } from "./narrator-file-references";
 import { narratorManualResourceRoutes } from "./narrator-manual-resources";
 import { narratorWorkspaceContextRoutes } from "./narrator-workspace-context";
@@ -1939,8 +1956,7 @@ narratorRoutes.get("/", async (c) => {
 	// Batch fetch active background task counts (subagents + bash + transfers).
 	// Lazy import matches the other background-task routes in this file.
 	let backgroundTaskCounts:
-		| Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts>
-		| undefined;
+		Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts> | undefined;
 	try {
 		const { backgroundTaskService } = await import("../services/background-task-service");
 		backgroundTaskCounts = await backgroundTaskService.countActiveKindsByParentBatch(narratorIds);
@@ -2116,7 +2132,7 @@ narratorRoutes.post("/", async (c) => {
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
 	// fastMode is intentionally NOT resolved here: the narrator stores the
-	// tri-state override and "inherit" is resolved against the user's
+	// session override and "inherit" is resolved against the user's
 	// fastModeDefault on every turn, so changing that default also affects
 	// narrators created before the change.
 	const { deviceProjectId: requestedDeviceProjectId, ...parsedInput } = parsed.data;
@@ -2430,7 +2446,7 @@ narratorRoutes.get("/:id", async (c) => {
 		resolveNarratorFastMode(id, { signal: c.req.raw.signal }),
 	]);
 	const runtimeModel = getNarratorRuntimeModel(id, narrator.model?.trim() || FOLLOW_DEFAULT_MODEL);
-	// Policy decision only (no routing, so balanced aggregations do not advance).
+	// Policy decision only: do not predict or perform a dispatch on a read path.
 	// A resolution failure just leaves the plain "follow parent" label.
 	const modelInheritance =
 		narrator.model === FOLLOW_PARENT_MODEL
@@ -2753,9 +2769,8 @@ narratorRoutes.post("/:id/optimize-prompt", async (c) => {
 	// Load context if requested
 	let contextText = "";
 	if (withContext) {
-		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } = await import(
-			"../lib/prompts/prompt-optimize-context"
-		);
+		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } =
+			await import("../lib/prompts/prompt-optimize-context");
 		const maxMessages = getMaxContextMessages();
 		const contextMessages = await loadRecentMessages(narratorId, messageId, maxMessages);
 		contextText = formatMessagesAsContext(contextMessages);
@@ -2835,9 +2850,8 @@ async function updateNarratorTraits(
 	// edit here would appear to relax a restriction that the project/user layer
 	// enforces. The narrator's own row keeps only what was written above.
 	const narratorRow = await narratorService.getById(id, undefined, { signal });
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"../services/trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("../services/trait-layer-service");
 	const effective = await resolveEffectiveTraits({
 		narratorTraits: traits,
 		projectId: await resolveNarratorProjectId(narratorRow),
@@ -2855,6 +2869,19 @@ async function updateNarratorTraits(
 	});
 	return traits;
 }
+
+narratorRoutes.get("/:id/agent-capabilities", async (c) => {
+	const { getAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await getAgentCapabilities(c.req.param("id"), c.get("user").sub));
+});
+
+narratorRoutes.patch("/:id/agent-capabilities", bodyLimit({ maxSize: 4096 }), async (c) => {
+	const parsed = agentCapabilityPatchSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
+	const patch = parsed.data;
+	const { updateAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await updateAgentCapabilities(c.req.param("id"), c.get("user").sub, patch));
+});
 
 narratorRoutes.get("/:id/custom-traits", async (c) => {
 	const id = c.req.param("id");
@@ -2988,6 +3015,20 @@ narratorRoutes.delete("/:id/custom-traits/blocked-skills", async (c) => {
 narratorRoutes.post("/:id/messages", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // throws NotFoundError if missing
+	// A canvas link selects a destination, never an authorization grant. Strip all
+	// navigation data and recheck the locator in the eventual mailbox transaction.
+	const userId = c.get("user").sub;
+	const canvasLink = c.req.header("X-NarraFork-Canvas");
+	let canvasAdmission: CanvasMessageAdmission | undefined;
+	if (canvasLink !== undefined) {
+		const link = parseCanvasHref(canvasLink);
+		if (!link || link.targetNarratorId !== id)
+			throw new ValidationError("Invalid canvas destination");
+		if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+			throw new ValidationError("Canvas actions require a JSON text message");
+		canvasAdmission = { canvas: canvasLocator(link), signal: c.req.raw.signal };
+		await assertCanvasAccess({ narratorId: id, userId, ...canvasAdmission });
+	}
 
 	const {
 		message,
@@ -3004,21 +3045,43 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		submissionAttachments,
 		replayedSubmission,
 	} = await parseMessageRequest(c, id, (submissionId) =>
-		readUserSubmission(id, c.get("user").sub, submissionId),
+		readUserSubmission(id, userId, submissionId),
 	);
 	if (replayedSubmission) return c.json({ buffered: true, ...replayedSubmission }, 202);
 	const submission =
 		clientSubmissionId && fingerprint
-			? { clientSubmissionId, fingerprint, attachments: submissionAttachments }
+			? {
+					clientSubmissionId,
+					// Bind replays to this action, not just the text. The locator is only
+					// a dedupe coordinate; attribution comes from the admission transaction.
+					fingerprint: canvasAdmission
+						? submissionFingerprint({ fingerprint, canvas: canvasAdmission.canvas })
+						: fingerprint,
+					attachments: submissionAttachments,
+				}
 			: undefined;
 	// Explicit mode wins over legacy booleans; omission retains existing callers.
 	const interrupt = queueMode ? queueMode === "interrupt" : requestedInterrupt;
 	const priority = queueMode ? queueMode !== "turn" : requestedPriority || interrupt;
-	const userId = c.get("user").sub;
 	// Only a successfully persisted message/queue owns these uploads. In particular,
 	// a rejected reference must not strand images saved by multipart parsing.
 	let uploadsAccepted = false;
 	try {
+		if (canvasAdmission) {
+			if (message.trimStart().startsWith("/"))
+				throw new ValidationError("Canvas actions send messages, not slash commands");
+			if (
+				message.length > REQUEST_FIELD_LIMITS.text ||
+				requestedPriority ||
+				requestedInterrupt ||
+				priority ||
+				fileReferences?.length ||
+				requestedComposerDocument
+			)
+				throw new ValidationError(
+					`Canvas actions only send plain text up to ${REQUEST_FIELD_LIMITS.text} characters`,
+				);
+		}
 		// Reconcile before command expansion, file snapshots, interruption or peer checks.
 		if (submission) {
 			const previous = await readUserSubmission(id, userId, submission.clientSubmissionId);
@@ -3028,7 +3091,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			}
 		}
 		// Only a new interaction revives an archived session; a receipt replay does not.
-		if (narrator.status === "archived") await unarchiveAsCaller(c, id);
+		if (!canvasAdmission && narrator.status === "archived") await unarchiveAsCaller(c, id);
 		const mixedDocument = requestedComposerDocument?.paragraphs.some((paragraph) =>
 			paragraph.children.some((node) => node.type !== "text" && node.type !== "break"),
 		);
@@ -3057,7 +3120,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		let specGoalOutline = false;
 		let specGoalObjective = "";
 		const cmdResult =
-			queuedNewCommand || mixedDocument
+			canvasAdmission || queuedNewCommand || mixedDocument
 				? ({ resolved: false } as Awaited<ReturnType<typeof resolveCommand>>)
 				: await resolveCommand(message, id, userId);
 		if (
@@ -3200,13 +3263,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					projectMailboxUserMessage,
 					readBufferedMessageDeliveryReceipt,
 				} = await import("../services/narrator-buffer");
-				const { isNarratorRuntimeBusy, withNarratorStartAdmission } = await import(
-					"../services/narrator-session-state"
-				);
+				const { isNarratorRuntimeBusy, withNarratorStartAdmission } =
+					await import("../services/narrator-session-state");
 				const { getExecutionOwner } = await import("../services/agent-runtime/ownership");
-				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } = await import(
-					"../services/agent-runtime/inbox"
-				);
+				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } =
+					await import("../services/agent-runtime/inbox");
 				const result = await withNarratorStartAdmission(id, async () => {
 					// Recheck under admission: an idle HTTP snapshot does not own execution.
 					if (getExecutionOwner(id) || isNarratorRuntimeBusy(id) || isCompactInProgress(id))
@@ -3283,6 +3344,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 						locale,
 						replyInUserLanguage,
 						userId,
+						{ personalInputUserId: userId },
 					).catch((error) => {
 						logger.warn("Accepted goal continuation deferred", {
 							narratorId: id,
@@ -3393,8 +3455,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		);
 
 		// Extract model override from resolved command (if any)
-		const modelOverride =
-			cmdResult.resolved && "command" in cmdResult ? cmdResult.command.modelOverride : undefined;
+		const command = cmdResult.resolved && "command" in cmdResult ? cmdResult.command : undefined;
+		const modelOverride = command?.modelOverride;
+		// Refuse before admission: the message is not saved, so the client keeps the draft.
+		if (command && modelOverride?.model && !parseRuntimeModelSelection(modelOverride.model))
+			throw catalogError("COMMAND_MODEL_UNAVAILABLE", { command: command.name });
 
 		// Busy = DB status says running OR a loop is actually running in memory. The
 		// in-memory check is authoritative: it catches the case where the DB status
@@ -3421,7 +3486,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 				systemPrompt: narrator.systemPrompt ?? undefined,
 				permissionMode: narrator.permissionMode ?? undefined,
 				reasoningEffort: narrator.reasoningEffort ?? undefined,
-				fastModeOverride: normalizeBooleanOverride(narrator.fastModeOverride),
+				fastModeOverride: narrator.fastModeOverride,
 				relaxedPlan: narrator.relaxedPlan ?? undefined,
 				planReflectionAutoApproveOverride: normalizeBooleanOverride(
 					narrator.planReflectionAutoApproveOverride,
@@ -3491,6 +3556,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// The service atomically enqueues and claims this message, or leaves it queued
 		// behind an existing owner/backlog. HTTP status observations never decide admission.
 		const result = await acceptUserMessage(id, finalMessage, {
+			canvasAdmission,
 			submission,
 			humanReplyContext: { locale, replyInUserLanguage },
 			images,
@@ -3508,7 +3574,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			interrupt,
 			queueMode,
 			queueOnly: queueBehindCompaction,
-			executionIntent: modelOverride?.model ? { modelOverride } : undefined,
+			executionIntent: canvasAdmission
+				? { literal: true }
+				: modelOverride?.model
+					? { modelOverride }
+					: undefined,
 		});
 		uploadsAccepted = !result.buffered || !result.duplicate;
 
@@ -3748,8 +3818,7 @@ async function editAndRegenerateResponse(c: Context, id: string, messageId: stri
 	let skipRevert: boolean | undefined;
 	let legacyRollback: boolean | undefined;
 	let revertPlan:
-		| import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan
-		| undefined;
+		import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan | undefined;
 	let scope: RevertScope | undefined;
 	// undefined => keep all existing images (legacy); array => keep only these ids.
 	let keepImageIds: string[] | undefined;
@@ -4348,6 +4417,7 @@ narratorRoutes.patch("/:id/buffer/:mid", async (c) => {
 		const savedFiles = [...keptSavedFiles, ...createdSavedFiles];
 		c.req.raw.signal.throwIfAborted();
 		const ok = await updateBufferedMessage(id, mid, text, {
+			editedBy: c.get("user")?.sub,
 			signal: c.req.raw.signal,
 			images: [...keptImages, ...newImages],
 			media: [...keptMedia, ...createdMedia],
@@ -4388,9 +4458,8 @@ async function applyPendingBufferModeControl(
 	mid: string,
 	mode: import("@shared/buffer-queue-mode").BufferQueueMode,
 ): Promise<boolean> {
-	const { applyBufferedQueueModeControl: applyControl } = await import(
-		"../services/narrator-session"
-	);
+	const { applyBufferedQueueModeControl: applyControl } =
+		await import("../services/narrator-session");
 	// Always consult async authority: PostgreSQL must not fall into SQLite probes.
 	// Resolve imports first so there is no async gap between authority and signaling.
 	const remaining = await getBufferedMessagesAsync(id);
@@ -4563,9 +4632,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 	if (narrator.status === "archived") throw new ValidationError("Narrator is archived");
-	const { wakeInboxIfEligible, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { wakeInboxIfEligible, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	const locale = await getUserLanguage(c.get("user").sub);
 	const resumed = await wakeInboxIfEligible(id, locale, {
 		resumeStopped: ["error", "user_interrupt"],
@@ -4577,9 +4645,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 narratorRoutes.delete("/:id/inbox/agent-messages/:mid", async (c) => {
 	const id = c.req.param("id");
 	const mid = c.req.param("mid");
-	const { discardPendingAgentMessage, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { discardPendingAgentMessage, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	if (!(await discardPendingAgentMessage(id, mid, "Discarded by user")))
 		throw new NotFoundError("Queued agent message", mid);
 	notifyAgentInboxChanged(id);
@@ -4621,6 +4688,32 @@ narratorRoutes.delete("/:id/buffer", async (c) => {
 // batches only; they are never scrollbar units and carry no height estimates.
 narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
+	if (c.req.query("manifest") !== undefined) {
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const query = c.req.query();
+		if (
+			query.manifest !== "1" ||
+			Object.keys(query).some(
+				(key) => !["manifest", "afterSeq", "throughSeq", "limit"].includes(key),
+			)
+		)
+			throw new ValidationError("Invalid history window parameters");
+		const integer = (value: string) => {
+			if (!/^(?:-1|0|[1-9]\d{0,15})$/.test(value) || !Number.isSafeInteger(Number(value)))
+				throw new ValidationError("Invalid history window cursor or limit");
+			return Number(value);
+		};
+		const manifest = await narratorService.getPretextWindowManifest(id, {
+			afterSeq: integer(query.afterSeq ?? "-1"),
+			throughSeq: query.throughSeq == null ? undefined : integer(query.throughSeq),
+			limit: query.limit == null ? undefined : integer(query.limit),
+			signal: c.req.raw.signal,
+		});
+		await requireNarratorGateAccess(c, id, "read");
+		c.req.raw.signal.throwIfAborted();
+		c.header("Cache-Control", "no-store");
+		return c.json(manifest);
+	}
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
 	const aroundSeqRaw = c.req.query("aroundSeq");
@@ -4632,15 +4725,30 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const requestedLimit = limitRaw != null ? Number.parseInt(limitRaw, 10) : undefined;
 	const expectedMessageVersion =
 		messageVersionRaw != null ? Number.parseInt(messageVersionRaw, 10) : undefined;
-	const limit =
-		requestedLimit != null && !Number.isNaN(requestedLimit)
-			? Math.min(Math.max(requestedLimit, 1), 100)
-			: 100;
+	const lod = c.req.query("historyLod");
+	const visibleRows = c.req.query("visibleRows");
+	let olderTarget: OlderHistoryTarget | undefined;
+	if (lod != null || visibleRows != null) {
+		if (
+			beforeSeqRaw == null ||
+			!/^\d+$/.test(beforeSeqRaw) ||
+			!Number.isSafeInteger(beforeSeq) ||
+			afterSeqRaw != null ||
+			aroundSeqRaw != null ||
+			(lod !== "1" && lod !== "2") ||
+			!visibleRows ||
+			!/^[1-9]\d{0,2}$/.test(visibleRows) ||
+			Number(visibleRows) > OLDER_HISTORY_MAX_VISIBLE_ROWS
+		)
+			throw new ValidationError("Invalid older history viewport target");
+		olderTarget = { lod: lod === "1" ? 1 : 2, visibleRows: Number(visibleRows) };
+	}
 	const result = await narratorService.getPretextDocumentPage(id, {
 		afterSeq: afterSeq != null && !Number.isNaN(afterSeq) ? afterSeq : undefined,
 		beforeSeq: beforeSeq != null && !Number.isNaN(beforeSeq) ? beforeSeq : undefined,
 		aroundSeq: aroundSeq != null && !Number.isNaN(aroundSeq) ? aroundSeq : undefined,
-		limit,
+		limit: Number.isFinite(requestedLimit) ? requestedLimit : undefined,
+		olderTarget,
 		signal: c.req.raw.signal,
 		messageVersion:
 			expectedMessageVersion != null && !Number.isNaN(expectedMessageVersion)
@@ -4701,6 +4809,24 @@ narratorRoutes.get("/:id/history-recovery", async (c) => {
 	const id = c.req.param("id");
 	const recovery = await narratorService.getHistoryRecovery(id);
 	return c.json(recovery);
+});
+
+// Private display fallback only. The holder's read gate and visible ref must
+// still match after the asynchronous read, including when it shares a fork row.
+narratorRoutes.get("/:id/history-detail/:messageId", async (c) => {
+	const id = c.req.param("id");
+	getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+	const page = await readHistoryDetail(
+		id,
+		c.req.param("messageId"),
+		c.req.query(),
+		c.req.raw.signal,
+		() => requireNarratorGateAccess(c, id, "read"),
+	);
+	const body = JSON.stringify(page);
+	if (Buffer.byteLength(body) > HISTORY_DETAIL_MAX_BYTES)
+		throw new AppError("History detail exceeds its byte budget", 413, "HISTORY_DETAIL_TOO_LARGE");
+	return c.body(body, 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
 });
 
 // Full-text search within this narrator's own conversation history.
@@ -5859,16 +5985,14 @@ narratorRoutes.patch("/:id/default-device", async (c) => {
 narratorRoutes.get("/:id/git-identity", async (c) => {
 	const userId = c.get("user").sub;
 	const narratorId = c.req.param("id");
-	const [identities, selectedId, folderId] = await Promise.all([
+	// 会话自己没有 pick 时先跟它所在的侧栏文件夹，子代理再跟父会话：UI 要说清跟的是哪一条身份。
+	const [identities, selectedId, folderSelectedId, parentSelectedId] = await Promise.all([
 		listUserGitIdentities(userId),
 		getNarratorGitIdentityPick(userId, narratorId),
-		getNarratorFolderIdForUser(narratorId, userId),
+		getNarratorFolderGitIdentityPick(userId, narratorId),
+		getParentGitIdentityPick(userId, narratorId),
 	]);
-	// 会话自己没有 pick 时会跟随它所在的侧栏文件夹：UI 要说清跟的是哪一条身份。
-	const folderSelectedId = folderId
-		? await getFolderGitIdentityPick(userId, folderId).catch(() => null)
-		: null;
-	return c.json({ identities, selectedId, folderSelectedId });
+	return c.json({ identities, selectedId, folderSelectedId, parentSelectedId });
 });
 
 narratorRoutes.put("/:id/git-identity", async (c) => {
@@ -5898,7 +6022,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 		);
 	}
 	const model = normalizeAutoModelValueForSave(parsed.data.model);
-	await narratorService.updateModel(id, model);
+	await narratorService.updateModel(id, model, { pickedByUser: true });
 	await updateNarratorModel(id, model);
 	return c.json({ ok: true });
 });
@@ -5935,6 +6059,8 @@ narratorRoutes.patch("/:id/permission-mode", async (c) => {
 			});
 		}
 		reprocessAllPendingPermissions(id);
+	} else {
+		recheckPendingRuleRequests(id);
 	}
 
 	return c.json({ ok: true });
@@ -6164,22 +6290,15 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	return c.json({ ok: true });
 });
 
-// Update fast mode (tri-state override; a legacy boolean is still accepted)
+// Update fast mode (a legacy boolean is still accepted)
 narratorRoutes.patch("/:id/fast-mode", async (c) => {
 	const id = c.req.param("id");
-	const body = (await c.req.json()) as unknown;
-	if (!body || typeof body !== "object" || Array.isArray(body)) {
-		throw new ValidationError("Request body must be an object");
-	}
-	const input = body as { fastModeOverride?: unknown; fastMode?: unknown };
-	let override: BooleanOverride;
-	if (Object.hasOwn(input, "fastModeOverride")) {
-		override = parseBooleanOverride(input.fastModeOverride, "fastModeOverride");
-	} else if (typeof input.fastMode === "boolean") {
-		override = input.fastMode ? "on" : "off";
-	} else {
-		throw new ValidationError("fastModeOverride must be one of: inherit, on, off");
-	}
+	const parsed = updateNarratorFastModeSchema.safeParse(await c.req.json());
+	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	const override = fastModeOverrideFromLegacyInput(
+		parsed.data.fastModeOverride,
+		parsed.data.fastMode,
+	);
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
 	await narratorService.updateFastModeOverride(id, override);
 	const fastMode = await resolveNarratorFastMode(id, { signal: c.req.raw.signal });
@@ -6372,11 +6491,9 @@ narratorRoutes.patch("/:id/handle", async (c) => {
 
 narratorRoutes.route("/", narratorWorkspaceContextRoutes);
 narratorRoutes.route("/", narratorManualResourceRoutes);
-narratorRoutes.route("/", narratorDrawioRoutes);
 narratorRoutes.get("/:id/permission-rule-requests", async (c) => {
-	const { listPermissionRuleRequests } = await import(
-		"../services/permission-rule-request-service"
-	);
+	const { listPermissionRuleRequests } =
+		await import("../services/permission-rule-request-service");
 	return c.json(await listPermissionRuleRequests(c.req.param("id"), c.req.query()));
 });
 
@@ -7165,13 +7282,34 @@ narratorRoutes.get("/:id/permissions", async (c) => {
  */
 narratorRoutes.get("/:id/questions", async (c) => {
 	const id = c.req.param("id");
-	const parsed = asyncQuestionListQuerySchema.safeParse(c.req.query());
+	const parsed = asyncQuestionListQuerySchema.safeParse({
+		...c.req.query(),
+		toolCallIds: c.req.queries("toolCallIds"),
+	});
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 	c.header("Cache-Control", "no-store");
+	if (parsed.data.toolCallIds) {
+		const owner =
+			getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const principal = narratorPrincipalOf(c);
+		const budget = narratorSurfaceReadOptions({ signal: c.req.raw.signal });
+		const canAct =
+			(await canWriteNarrator(owner, principal, budget)) &&
+			(await canDriveTeamCoordinator(id, principal));
+		return c.json(
+			await listQuestionSummariesByToolCalls({
+				...budget,
+				narratorId: id,
+				toolCallIds: parsed.data.toolCallIds,
+				canAct,
+			}),
+		);
+	}
 	if (parsed.data.filter || !parsed.data.status) {
 		return c.json(
 			await listQuestionSummaries({
 				signal: c.req.raw.signal,
+				questionnaireOnly: true,
 				narratorId: id,
 				filter: parsed.data.filter ?? "all",
 				cursor: parsed.data.cursor,
@@ -7186,7 +7324,10 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		cursor: parsed.data.cursor,
 		limit: parsed.data.limit,
 	});
-	const openCount = await countOpenAsyncQuestions(id, { signal: c.req.raw.signal });
+	const openCount = await countOpenAsyncQuestions(id, {
+		signal: c.req.raw.signal,
+		questionnaireOnly: true,
+	});
 	return c.json({ items, nextCursor, openCount });
 });
 
@@ -7204,7 +7345,8 @@ narratorRoutes.get("/:id/questions/:questionId", async (c) => {
 	if (detail.tooLarge) {
 		return c.json({ error: "Question detail exceeds the byte limit", tooLarge: true }, 413);
 	}
-	if (!detail.record) return c.json({ error: "Question not found" }, 404);
+	if (!detail.record || detail.record.origin === "input_request")
+		return c.json({ error: "Question not found" }, 404);
 	const narrator = await readQueryFirst(
 		db.query.narrators.findMany({
 			limit: 1,
@@ -7422,6 +7564,8 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
+	if (isComputerUseSwitchRequest(requestId))
+		return c.json({ error: "An administrator must turn desktop control on with its switch" }, 409);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
 		assertStillAllowed,
 		answers: parsed.success ? parsed.data.answers : undefined,
@@ -8161,15 +8305,16 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 	} catch (error) {
 		return c.json(fileHistoryConflictBody(error), 409);
 	}
+	const storedTargets = expandStoredExecutionTargets(toolCall.executionTargetsJson, toolCall);
 	const executionPlan =
-		toolCall.executionTargetsJson &&
-		typeof toolCall.executionTargetsJson === "object" &&
-		!Array.isArray(toolCall.executionTargetsJson) &&
-		Array.isArray((toolCall.executionTargetsJson as { endpoints?: unknown }).endpoints)
-			? toolCall.executionTargetsJson
+		storedTargets &&
+		typeof storedTargets === "object" &&
+		!Array.isArray(storedTargets) &&
+		Array.isArray((storedTargets as { endpoints?: unknown }).endpoints)
+			? storedTargets
 			: null;
-	const executionTargets = Array.isArray(toolCall.executionTargetsJson)
-		? toolCall.executionTargetsJson
+	const executionTargets = Array.isArray(storedTargets)
+		? storedTargets
 		: executionPlan
 			? (executionPlan as { endpoints: Array<{ target?: unknown }> }).endpoints.map(
 					(endpoint) => endpoint.target,
@@ -8371,9 +8516,8 @@ narratorRoutes.get("/:id/background-tasks/:taskId/output/tail", async (c) => {
 	const narratorId = c.req.param("id");
 	const taskId = c.req.param("taskId");
 	const requestedChars = Number.parseInt(c.req.query("chars") ?? "", 10);
-	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } = await import(
-		"../services/background-task-service"
-	);
+	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } =
+		await import("../services/background-task-service");
 	const task = await backgroundTaskService.getById(taskId);
 	if (!task) {
 		return c.json({ error: "Task not found" }, 404);

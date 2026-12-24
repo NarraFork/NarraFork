@@ -131,6 +131,11 @@ const TAIL_SEGMENTS = 64;
 const CANONICAL_ROOTS_CACHED = 2048;
 
 let projectsCache: { at: number; list: Promise<ExclusiveProject[]> } | null = null;
+let exclusivePathRevision = 0;
+/** Also invalidate deletion fences that previously touched no exclusive paths. */
+export function exclusivePathPolicyRevision(): number {
+	return exclusivePathRevision;
+}
 /** The last list read successfully: used when a refresh fails. */
 let lastProjects: ExclusiveProject[] | null = null;
 const canonicalRoots = new Map<string, string>();
@@ -138,6 +143,7 @@ const canonicalRoots = new Map<string, string>();
 /** Drop the cached list of projects with exclusive paths (a project's settings changed). */
 export function invalidateExclusivePathProjects(): void {
 	projectsCache = null;
+	exclusivePathRevision++;
 }
 
 /** Forget even the last list read (tests: a first read that fails has nothing to fall back on). */
@@ -165,7 +171,7 @@ async function canonicalRoot(path: string): Promise<string> {
  * directory's paths, yet its exclusive paths still apply in its own worktrees (its teams' work
  * item worktrees and the worktrees scoped to it).
  */
-async function readExclusiveProjects(): Promise<ExclusiveProject[]> {
+async function readExclusiveProjects(retirement = false): Promise<ExclusiveProject[]> {
 	// Only rows whose settings mention the key are parsed (the rest never hold exclusive paths).
 	const rows = db
 		.select({
@@ -176,8 +182,10 @@ async function readExclusiveProjects(): Promise<ExclusiveProject[]> {
 		})
 		.from(projects)
 		.where(like(projects.chapterSettings, "%exclusivePaths%"))
-		.limit(PROJECTS_SCAN)
+		.limit(retirement ? PROJECTS_SCAN + 1 : PROJECTS_SCAN)
 		.all();
+	if (retirement && rows.length > PROJECTS_SCAN)
+		throw new Error("Project scan budget exceeded for removal lock checks");
 	const list: ExclusiveProject[] = [];
 	for (const row of rows) {
 		const globs = exclusivePathsOf(row.settings);
@@ -229,8 +237,8 @@ export async function exclusivePathsMayApply(): Promise<boolean> {
 	return list === null || list.length > 0;
 }
 
-/** The local worktrees of a project: those scoped to it and those of its open team items. */
-function worktreeRootsOf(projectId: string): string[] {
+/** Normal writes use open items. A cleanup also touches the finished item's whole checkout. */
+function worktreeRootsOf(projectId: string, retirement: boolean): string[] {
 	const scoped = db
 		.select({ path: narratorWorktreeResources.worktreePath })
 		.from(narratorWorktreeResources)
@@ -240,7 +248,7 @@ function worktreeRootsOf(projectId: string): string[] {
 				eq(narratorWorktreeResources.deviceId, "local"),
 			),
 		)
-		.limit(WORKTREES_SCAN)
+		.limit(retirement ? WORKTREES_SCAN + 1 : WORKTREES_SCAN)
 		.all();
 	const team = db
 		.select({ path: narratorWorktreeResources.worktreePath })
@@ -252,12 +260,16 @@ function worktreeRootsOf(projectId: string): string[] {
 		.where(
 			and(
 				eq(teamWorkItems.projectId, projectId),
-				notInArray(teamWorkItems.state, [...TEAM_WORK_ITEM_FINISHED_STATES]),
+				retirement
+					? undefined
+					: notInArray(teamWorkItems.state, [...TEAM_WORK_ITEM_FINISHED_STATES]),
 				eq(narratorWorktreeResources.deviceId, "local"),
 			),
 		)
-		.limit(WORKTREES_SCAN)
+		.limit(retirement ? WORKTREES_SCAN + 1 : WORKTREES_SCAN)
 		.all();
+	if (retirement && (scoped.length > WORKTREES_SCAN || team.length > WORKTREES_SCAN))
+		throw new Error("Worktree root budget exceeded for removal lock checks");
 	return [...new Set([...scoped, ...team].map((row) => row.path))];
 }
 
@@ -328,9 +340,19 @@ export async function loadTeamPathLockGuard(input: {
 	narratorId: string;
 	targets: readonly PathLockWriteTarget[];
 	locale: Locale;
+	/** A worktree deletion also touches finished items; never rely on a stale fallback. */
+	retirement?: boolean;
 }): Promise<TeamPathLockGuard | null> {
 	if (activeDatabaseBackend !== "sqlite" || input.targets.length === 0) return null;
-	const list = await exclusiveProjectsOrLast();
+	const list = input.retirement
+		? await readExclusiveProjects(true).catch((error) => {
+				logger.warn("Cannot verify exclusive paths for worktree removal", {
+					narratorId: input.narratorId,
+					error: String(error),
+				});
+				return null;
+			})
+		: await exclusiveProjectsOrLast();
 	// Never read, not even once: which paths are exclusive is unknown, so no write is let through.
 	if (list === null) return unavailableGuard(input, input.targets[0]?.path ?? "", null);
 	if (list.length === 0) return null;
@@ -380,7 +402,7 @@ export async function loadTeamPathLockGuard(input: {
 			? list.map((project) => project.projectId)
 			: [...reachable.keys()];
 		for (const projectId of worktreeProjects)
-			for (const path of worktreeRootsOf(projectId))
+			for (const path of worktreeRootsOf(projectId, input.retirement === true))
 				roots.push({ root: await canonicalWorktreeRoot(path), projectId });
 		const hits: GuardHit[] = [];
 		for (const target of keys) {
@@ -523,9 +545,8 @@ export function teamPathLockGuardCurrent(guard: TeamPathLockGuard | null | undef
 /** Whether Send from `source` reaches `target` (the same check Send makes). */
 async function sendReaches(source: string, target: string): Promise<boolean> {
 	try {
-		const { assertCommunicationSendAuthorizedTx } = await import(
-			"../narrator-communication/access"
-		);
+		const { assertCommunicationSendAuthorizedTx } =
+			await import("../narrator-communication/access");
 		assertCommunicationSendAuthorizedTx(db, source, target);
 		return true;
 	} catch {

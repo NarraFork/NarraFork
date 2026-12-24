@@ -28,9 +28,8 @@ const { backgroundTaskService } = await import("../background-task-service");
 const { narratorService } = await import("../narrator-service");
 const workerRead = await import("../../db/worker-read");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
-const { runtimePublication, flushRuntimePublications } = await import(
-	"../agent-runtime/publication"
-);
+const { runtimePublication, flushRuntimePublications } =
+	await import("../agent-runtime/publication");
 const { wakeInboxIfEligible } = await import("../agent-runtime/inbox");
 
 runtimePublication.stop();

@@ -5,14 +5,7 @@
  */
 
 export type GitCommitFileStatus =
-	| "added"
-	| "modified"
-	| "deleted"
-	| "renamed"
-	| "copied"
-	| "typechange"
-	| "unmerged"
-	| "unknown";
+	"added" | "modified" | "deleted" | "renamed" | "copied" | "typechange" | "unmerged" | "unknown";
 
 export interface GitCommitFile {
 	path: string;

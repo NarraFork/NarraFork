@@ -27,10 +27,10 @@ import { FileChangeBlobStore, FileChangeBlobStoreError } from "./file-change-blo
 import { FileChangeEvidenceService } from "./file-change-evidence";
 import {
 	createFileChangeIdentity,
-	type FileChangeScopeIdentity,
 	fileChangeIdentityKey,
+	type FileChangeScopeIdentity,
 } from "./file-change-identity";
-import { type ToolPreviewReadSnapshot, toolEditPreviewColumns } from "./tool-edit-preview-reader";
+import { toolEditPreviewColumns, type ToolPreviewReadSnapshot } from "./tool-edit-preview-reader";
 import { snapshotPathIdentity } from "./tree-snapshot-paths";
 import { worktreeTreeSnapshot } from "./worktree-tree-snapshot";
 

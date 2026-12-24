@@ -1,10 +1,12 @@
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { memo } from "react";
 import { createRoot } from "react-dom/client";
 import type { ListenerOptions, MessageCallback } from "../../../lib/narrator-ws-manager";
+import { AgentLifecycleProvider, useAgentLifecycle } from "./useAgentLifecycle";
 import {
-	type BackgroundTaskListResult,
 	backgroundTaskListQueryKey,
+	type BackgroundTaskListResult,
 	useBackgroundTaskList,
 } from "./useBackgroundTaskList";
 
@@ -41,9 +43,31 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false 
 const root = createRoot(document.getElementById("root") as HTMLElement);
 let result: BackgroundTaskListResult;
 let narratorId: string;
+let listRenders = 0;
+function AgentCard({ sessionId }: { sessionId: string }) {
+	const lifecycle = useAgentLifecycle("tool", sessionId);
+	return <span data-card={sessionId}>{lifecycle?.status ?? "unknown"}</span>;
+}
+const MessageList = memo(function MessageList() {
+	listRenders++;
+	return (
+		<>
+			<AgentCard sessionId="child" />
+			<AgentCard sessionId="older-child" />
+		</>
+	);
+});
 function Observer() {
 	result = useBackgroundTaskList(narratorId, true);
-	return <div data-loaded={!result.isLoading}>{result.tasks.length}</div>;
+	return (
+		<AgentLifecycleProvider
+			tasks={result.tasks}
+			partial={result.hasNextPage || result.activeTruncated}
+		>
+			<div data-loaded={!result.isLoading}>{result.tasks.length}</div>
+			<MessageList />
+		</AgentLifecycleProvider>
+	);
 }
 
 export function start(id: string) {
@@ -75,6 +99,8 @@ export function snapshot() {
 		backgroundTaskListQueryKey(narratorId),
 	);
 	return {
+		listRenders,
+		cardStatuses: Array.from(document.querySelectorAll("[data-card]"), (card) => card.textContent),
 		tasks: result?.tasks ?? [],
 		activeCount: result?.activeCount,
 		activeWorkCount: result?.activeWorkCount,

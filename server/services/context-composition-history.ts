@@ -1,6 +1,8 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { type ContextSegment, safeCharacters } from "@shared/context-composition";
 import type { SQL } from "bun";
+import { readNativeRows } from "../db/worker-read";
+import type { ReadBind } from "../lib/db-worker/protocol";
 import { isTopLevelMessage, type OwnTurnPlacement } from "../lib/runtime-source";
 import { readContextSegments } from "./context-composition-projection";
 
@@ -41,6 +43,29 @@ export function sqliteContextQuery(database: Database): ContextQuery {
 		},
 	};
 	return query;
+}
+
+/**
+ * Reads in a database worker, writes on the main connection. For viewer reads such as
+ * the context composition endpoint, whose history walk ran its SQL on the server's
+ * main thread while the page polled it. A worker that cannot take the read fails it:
+ * it never runs on the main connection instead. `signal` cancels a queued or running read.
+ */
+export function workerReadContextQuery(database: Database, signal?: AbortSignal): ContextQuery {
+	const main = sqliteContextQuery(database);
+	const rows = <T>(sql: string, bindings: readonly SQLQueryBindings[]) =>
+		readNativeRows<T>(database, sql, bindings as readonly ReadBind[], {
+			timeoutMs: 30_000,
+			...(signal ? { signal } : {}),
+		});
+	return {
+		...main,
+		async get<T>(sql: string, bindings: readonly SQLQueryBindings[]) {
+			const [row] = await rows<T>(sql, bindings);
+			return row ?? null;
+		},
+		all: rows,
+	};
 }
 
 const NUMERIC_FIELDS = new Set([
@@ -136,6 +161,8 @@ export interface ContextHistoryEntry {
 export type TopLevelPlacement = { topLevelToolUseId: OwnTurnPlacement };
 type Options = TopLevelPlacement & {
 	check: () => void;
+	/** Optional compact-only check of empty projections, at most one batch of IDs. */
+	checkEmptyStats?: (messageIds: string[]) => Promise<void>;
 	messageIds?: readonly string[];
 	afterSeq?: number;
 };
@@ -286,12 +313,12 @@ async function* streamMessageTools(
 async function projectRow(
 	query: ContextQuery,
 	row: HistoryRow,
+	metadata: ContextSegment[],
 	tools: Map<string, NumericTool> | undefined,
 	fallback: boolean,
 	slice: ReturnType<typeof timeSlice>,
 	check: () => void,
 ): Promise<ContextSegment[]> {
-	const metadata = readContextSegments(row.stats);
 	const segments: ContextSegment[] = [];
 	if (row.role === "system") {
 		for (const segment of metadata) {
@@ -408,16 +435,34 @@ export async function* readContextHistoryEntries(
 		const active = rows.filter(
 			(row) => row.seq > boundary && visible(row, placement) && row.role !== "system",
 		);
+		const emptyStats: string[] = [];
 		const tools = await readBatchTools(query, active, slice, check);
 		for (const row of rows) {
-			const segments =
-				row.seq > boundary && visible(row, placement)
-					? await projectRow(query, row, tools?.get(row.id), tools === null, slice, check)
-					: [];
+			let segments: ContextSegment[] = [];
+			if (row.seq > boundary && visible(row, placement)) {
+				const metadata = readContextSegments(row.stats);
+				// The index gives unmeasured imports and truly empty messages the same projection.
+				if (
+					options.checkEmptyStats &&
+					!metadata.length &&
+					(row.role === "user" || row.role === "assistant")
+				)
+					emptyStats.push(row.id);
+				segments = await projectRow(
+					query,
+					row,
+					metadata,
+					tools?.get(row.id),
+					tools === null,
+					slice,
+					check,
+				);
+			}
 			yield { messageId: row.id, seq: row.seq, segments };
 			const pending = slice();
 			if (pending) await pending;
 		}
+		if (emptyStats.length) await options.checkEmptyStats?.(emptyStats);
 		if (rows.length) seq = rows[rows.length - 1].seq;
 		targetOffset += CONTEXT_COMPOSITION_LIMITS.batch;
 	}

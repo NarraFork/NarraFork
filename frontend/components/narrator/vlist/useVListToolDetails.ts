@@ -9,14 +9,12 @@
  *
  * This hook is that fetch, shaped for a pure-adapter pipeline:
  *
- *   1. The shell reports which VISIBLE rows are expanded and truncated.
+ *   1. The shell reports truncated bodies the reader explicitly requested.
  *   2. Each such tool use is fetched once (bounded concurrency, React Query cache).
  *   3. The resolved payloads land in a Map exposed through two resolvers whose
  *      identity changes ONLY when the settled set changes.
- *   4. Those resolvers feed `resolveFullToolInput` / `resolveFullToolOutput`, so the
- *      adapter re-classifies with the real body and the measure cache — which keys
- *      on body length — re-measures the taller card instead of serving a stale
- *      height.
+ *   4. The adapter re-classifies the complete body for paint while retaining the
+ *      page projection for the outer geometry.
  *
  * Fetching is deliberately demand-driven: a narrator can hold thousands of
  * truncated tool calls, and pre-fetching them would defeat the truncation.
@@ -24,8 +22,8 @@
 
 import {
 	narratorsApi,
-	type ToolCallDetailRef,
 	toolCallDetailQueryKey,
+	type ToolCallDetailRef,
 } from "@frontend/lib/api/narrators";
 import type { AdapterContext } from "@shared/pretext-layout/segment-adapter";
 import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
@@ -192,7 +190,7 @@ export function mergeToolDetailPayloads(
 }
 
 /**
- * Fetch visible + expanded + truncated calls by their exact persisted identity.
+ * Fetch explicitly requested truncated calls by their exact persisted identity.
  * A missing ref remains a legacy request; never borrow a body from a richer ref.
  *
  * `fetchDetail` overrides the transport (the public share page calls its own

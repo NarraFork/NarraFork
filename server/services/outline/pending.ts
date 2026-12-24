@@ -40,15 +40,18 @@ import {
 	OUTLINE_LIMITS,
 	OUTLINE_PENDING_LIMITS,
 	type OutlinePendingDeciderJson,
+	outlinePendingLabel,
 	type OutlineTaskActorRef,
 	type OutlineTaskLockJson,
-	outlinePendingLabel,
 } from "./model";
 import { opBase, PENDING_WITHDRAW, pendingOps } from "./pending-hold";
 import { outlineStore } from "./store";
+import { checkAttentionRead } from "./store/attention-read";
 import {
+	type OutlineAttentionRead,
 	type OutlineBlockMeta,
 	type OutlinePendingHead,
+	type OutlinePendingInboxRow,
 	OutlinePendingMovedError,
 	type OutlinePendingRow,
 	type OutlineSpaceRow,
@@ -1018,8 +1021,8 @@ export async function findCompletionsAwaitingConfirmation(
  * tree is no longer locked. One indexed read of the roots per space.
  */
 export async function currentDeciders(
-	rows: readonly OutlinePendingHead[],
-	options: { store?: OutlineStore } = {},
+	rows: readonly OutlinePendingInboxRow[],
+	options: { store?: OutlineStore; read?: OutlineAttentionRead } = {},
 ): Promise<Map<string, OutlinePendingDeciderJson>> {
 	const store = options.store ?? outlineStore;
 	const bySpace = new Map<string, Set<string>>();
@@ -1031,6 +1034,7 @@ export async function currentDeciders(
 	}
 	const locks = new Map<string, OutlineTaskLockJson>();
 	for (const [spaceId, ids] of bySpace) {
+		checkAttentionRead(options.read);
 		for (const meta of await store.getBlockMetas(spaceId, { ids: [...ids] }))
 			if (!meta.deleted && meta.taskJson?.lock) locks.set(meta.id, meta.taskJson.lock);
 	}
@@ -1048,9 +1052,9 @@ export async function currentDeciders(
 }
 
 /** The rows with who decides them now ({@link currentDeciders}) as their decider. */
-export async function withCurrentDeciders<Row extends OutlinePendingHead>(
+export async function withCurrentDeciders<Row extends OutlinePendingInboxRow>(
 	rows: readonly Row[],
-	options: { store?: OutlineStore } = {},
+	options: { store?: OutlineStore; read?: OutlineAttentionRead } = {},
 ): Promise<Row[]> {
 	const deciders = await currentDeciders(rows, options);
 	return rows.map((row) => ({ ...row, deciderJson: deciders.get(row.id) ?? row.deciderJson }));

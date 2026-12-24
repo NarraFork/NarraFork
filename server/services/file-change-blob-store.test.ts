@@ -188,16 +188,13 @@ describe("FileChangeBlobStore bytes and bounds", () => {
 		expect(await temporaryNames()).toEqual([]);
 	});
 
-	test.each([
-		-1,
-		0.5,
-		Number.NaN,
-		Number.POSITIVE_INFINITY,
-		Number.MAX_SAFE_INTEGER + 1,
-	])("rejects invalid expectedSize %s before IO", async (expectedSize) => {
-		await expectCode(store.putStream(fromChunks(), { expectedSize }), "invalid_input");
-		expect(await exists(root)).toBe(false);
-	});
+	test.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+		"rejects invalid expectedSize %s before IO",
+		async (expectedSize) => {
+			await expectCode(store.putStream(fromChunks(), { expectedSize }), "invalid_input");
+			expect(await exists(root)).toBe(false);
+		},
+	);
 
 	test("rejects missing expectedSize and non-byte values", async () => {
 		await expectCode(
@@ -215,15 +212,16 @@ describe("FileChangeBlobStore bytes and bounds", () => {
 		expect(await temporaryNames()).toEqual([]);
 	});
 
-	test.each([
-		0, 2, 4,
-	])("requires exact expectedSize, not just an upper bound (%s)", async (expectedSize) => {
-		const bytes = new Uint8Array([1, 2, 3]);
-		await expectCode(store.putStream(fromChunks(bytes), { expectedSize }), "size_mismatch");
-		await expectCode(store.putBytes(bytes, { expectedSize }), "size_mismatch");
-		expect(await exists(pathFor(refFor(bytes)))).toBe(false);
-		expect(await temporaryNames()).toEqual([]);
-	});
+	test.each([0, 2, 4])(
+		"requires exact expectedSize, not just an upper bound (%s)",
+		async (expectedSize) => {
+			const bytes = new Uint8Array([1, 2, 3]);
+			await expectCode(store.putStream(fromChunks(bytes), { expectedSize }), "size_mismatch");
+			await expectCode(store.putBytes(bytes, { expectedSize }), "size_mismatch");
+			expect(await exists(pathFor(refFor(bytes)))).toBe(false);
+			expect(await temporaryNames()).toEqual([]);
+		},
+	);
 
 	test("checks expectedDigest before publication", async () => {
 		const bytes = Buffer.from("expected bytes");
@@ -333,22 +331,22 @@ describe("FileChangeBlobStore publication and filesystem safety", () => {
 		expect(await temporaryNames()).toEqual([]);
 	});
 
-	test.each([
-		"same-sized corruption",
-		"wrong-sized corruption",
-	])("never overwrites %s at an existing hash", async (kind) => {
-		const bytes = Buffer.from("correct");
-		const ref = refFor(bytes);
-		const corrupt = Buffer.from(kind === "same-sized corruption" ? "corrupt" : "short");
-		await installObject(ref, corrupt);
-		const inode = (await stat(pathFor(ref), { bigint: true })).ino;
-		const code = corrupt.length === ref.sizeBytes ? "hash_mismatch" : "size_mismatch";
-		await expectCode(store.putBytes(bytes, { expectedSize: bytes.length }), code);
-		await expectCode(store.openReadStream(ref), code);
-		expect(await readFile(pathFor(ref))).toEqual(corrupt);
-		expect((await stat(pathFor(ref), { bigint: true })).ino).toBe(inode);
-		expect(await temporaryNames()).toEqual([]);
-	});
+	test.each(["same-sized corruption", "wrong-sized corruption"])(
+		"never overwrites %s at an existing hash",
+		async (kind) => {
+			const bytes = Buffer.from("correct");
+			const ref = refFor(bytes);
+			const corrupt = Buffer.from(kind === "same-sized corruption" ? "corrupt" : "short");
+			await installObject(ref, corrupt);
+			const inode = (await stat(pathFor(ref), { bigint: true })).ino;
+			const code = corrupt.length === ref.sizeBytes ? "hash_mismatch" : "size_mismatch";
+			await expectCode(store.putBytes(bytes, { expectedSize: bytes.length }), code);
+			await expectCode(store.openReadStream(ref), code);
+			expect(await readFile(pathFor(ref))).toEqual(corrupt);
+			expect((await stat(pathFor(ref), { bigint: true })).ino).toBe(inode);
+			expect(await temporaryNames()).toEqual([]);
+		},
+	);
 
 	test("rejects directories at a blob path without deleting them", async () => {
 		const bytes = Buffer.from("directory collision");
@@ -374,32 +372,30 @@ describe("FileChangeBlobStore publication and filesystem safety", () => {
 		expect(await temporaryNames()).toEqual([]);
 	});
 
-	test.each([
-		"root",
-		"ancestor",
-		"temporary",
-		"shard",
-	])("rejects a symlink in the %s directory", async (kind) => {
-		const bytes = Buffer.from("must remain private");
-		const ref = refFor(bytes);
-		const outside = join(sandbox, "outside");
-		await mkdir(outside, { mode: 0o700 });
-		if (kind === "root") await symlink(outside, root, "dir");
-		else if (kind === "ancestor") {
-			const ancestor = join(sandbox, "alias");
-			await symlink(outside, ancestor, "dir");
-			store = new FileChangeBlobStore({ root: join(ancestor, "blobs"), minimumFreeBytes: 0 });
-		} else {
-			await mkdir(join(root, "sha256"), { recursive: true, mode: 0o700 });
-			await symlink(
-				outside,
-				kind === "temporary" ? join(root, ".tmp") : dirname(pathFor(ref)),
-				"dir",
-			);
-		}
-		await expectCode(store.putBytes(bytes, { expectedSize: bytes.length }), "invalid_path");
-		expect(await readdir(outside)).toEqual([]);
-	});
+	test.each(["root", "ancestor", "temporary", "shard"])(
+		"rejects a symlink in the %s directory",
+		async (kind) => {
+			const bytes = Buffer.from("must remain private");
+			const ref = refFor(bytes);
+			const outside = join(sandbox, "outside");
+			await mkdir(outside, { mode: 0o700 });
+			if (kind === "root") await symlink(outside, root, "dir");
+			else if (kind === "ancestor") {
+				const ancestor = join(sandbox, "alias");
+				await symlink(outside, ancestor, "dir");
+				store = new FileChangeBlobStore({ root: join(ancestor, "blobs"), minimumFreeBytes: 0 });
+			} else {
+				await mkdir(join(root, "sha256"), { recursive: true, mode: 0o700 });
+				await symlink(
+					outside,
+					kind === "temporary" ? join(root, ".tmp") : dirname(pathFor(ref)),
+					"dir",
+				);
+			}
+			await expectCode(store.putBytes(bytes, { expectedSize: bytes.length }), "invalid_path");
+			expect(await readdir(outside)).toEqual([]);
+		},
+	);
 
 	test("rechecks directories on subsequent calls instead of trusting a cached initialization", async () => {
 		const bytes = Buffer.from("already initialized");
@@ -541,36 +537,36 @@ describe("FileChangeBlobStore failure cleanup, cancellation and accounting", () 
 		expect(await store.readBytes(previousRef)).toEqual(new Uint8Array(previous));
 	});
 
-	test.each([
-		"ENOSPC",
-		"EDQUOT",
-	])("handles real filesystem write rejection %s and releases its lease", async (code) => {
-		const probe = await open(join(sandbox, "prototype-probe"), "w", 0o600);
-		const write = spyOn(Object.getPrototypeOf(probe), "write").mockRejectedValueOnce(
-			Object.assign(new Error("write failed"), { code }),
-		);
-		const releases: FileChangeBlobRelease[] = [];
-		const guarded = new FileChangeBlobStore({
-			root,
-			minimumFreeBytes: 0,
-			admission: {
-				reserve: () => ({
-					release: (result) => {
-						releases.push(result);
-					},
-				}),
-			},
-		});
-		try {
-			await expectCode(guarded.putBytes(new Uint8Array([1]), { expectedSize: 1 }), "disk_full");
-			expect(write).toHaveBeenCalledTimes(1);
-		} finally {
-			write.mockRestore();
-			await probe.close();
-		}
-		expect(await temporaryNames()).toEqual([]);
-		expect(releases).toEqual([{ ref: null, published: false }]);
-	});
+	test.each(["ENOSPC", "EDQUOT"])(
+		"handles real filesystem write rejection %s and releases its lease",
+		async (code) => {
+			const probe = await open(join(sandbox, "prototype-probe"), "w", 0o600);
+			const write = spyOn(Object.getPrototypeOf(probe), "write").mockRejectedValueOnce(
+				Object.assign(new Error("write failed"), { code }),
+			);
+			const releases: FileChangeBlobRelease[] = [];
+			const guarded = new FileChangeBlobStore({
+				root,
+				minimumFreeBytes: 0,
+				admission: {
+					reserve: () => ({
+						release: (result) => {
+							releases.push(result);
+						},
+					}),
+				},
+			});
+			try {
+				await expectCode(guarded.putBytes(new Uint8Array([1]), { expectedSize: 1 }), "disk_full");
+				expect(write).toHaveBeenCalledTimes(1);
+			} finally {
+				write.mockRestore();
+				await probe.close();
+			}
+			expect(await temporaryNames()).toEqual([]);
+			expect(releases).toEqual([{ ref: null, published: false }]);
+		},
+	);
 
 	test("retries partial writes without dropping or duplicating bytes", async () => {
 		const probe = await open(join(sandbox, "prototype-probe"), "w", 0o600);
@@ -607,21 +603,23 @@ describe("FileChangeBlobStore failure cleanup, cancellation and accounting", () 
 		expect(await store.readBytes(ref)).toEqual(new Uint8Array(bytes));
 	});
 
-	test.each([
-		"stat",
-		"sync",
-	] as const)("cleans its temp when the first file %s fails", async (method) => {
-		const probe = await open(join(sandbox, "prototype-probe"), "w", 0o600);
-		const failure = Object.assign(new Error(`${method} failed`), { code: "EIO" });
-		const call = spyOn(Object.getPrototypeOf(probe), method).mockRejectedValueOnce(failure);
-		try {
-			await expect(store.putBytes(new Uint8Array([1]), { expectedSize: 1 })).rejects.toBe(failure);
-		} finally {
-			call.mockRestore();
-			await probe.close();
-		}
-		expect(await temporaryNames()).toEqual([]);
-	});
+	test.each(["stat", "sync"] as const)(
+		"cleans its temp when the first file %s fails",
+		async (method) => {
+			const probe = await open(join(sandbox, "prototype-probe"), "w", 0o600);
+			const failure = Object.assign(new Error(`${method} failed`), { code: "EIO" });
+			const call = spyOn(Object.getPrototypeOf(probe), method).mockRejectedValueOnce(failure);
+			try {
+				await expect(store.putBytes(new Uint8Array([1]), { expectedSize: 1 })).rejects.toBe(
+					failure,
+				);
+			} finally {
+				call.mockRestore();
+				await probe.close();
+			}
+			expect(await temporaryNames()).toEqual([]);
+		},
+	);
 
 	test("never unlinks a replacement placed at its former temporary name", async () => {
 		let replacedPath = "";
@@ -917,17 +915,14 @@ describe("FileChangeBlobStore failure cleanup, cancellation and accounting", () 
 		expect(await temporaryNames()).toEqual([]);
 	});
 
-	test.each([
-		0,
-		-1,
-		Number.POSITIVE_INFINITY,
-		0.1,
-		2_147_483_648,
-	])("rejects invalid timeout %s before IO", async (timeoutMs) => {
-		await expectCode(
-			store.putBytes(new Uint8Array(), { expectedSize: 0, timeoutMs }),
-			"invalid_input",
-		);
-		expect(await exists(root)).toBe(false);
-	});
+	test.each([0, -1, Number.POSITIVE_INFINITY, 0.1, 2_147_483_648])(
+		"rejects invalid timeout %s before IO",
+		async (timeoutMs) => {
+			await expectCode(
+				store.putBytes(new Uint8Array(), { expectedSize: 0, timeoutMs }),
+				"invalid_input",
+			);
+			expect(await exists(root)).toBe(false);
+		},
+	);
 });

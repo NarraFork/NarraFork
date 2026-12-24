@@ -224,93 +224,93 @@ describe("historical Write regeneration", () => {
 		);
 	});
 
-	test.each([
-		"length-mismatch",
-		"pending-tail",
-	])("handoff entry fences old historical publication even with %s", async (mode) => {
-		const directory = await mkdtemp(join(tmpdir(), "nf-source-entry-fence-test-"));
-		let canonical = "old historical bytes";
-		let releaseOld!: () => void;
-		const oldWorkerGate = new Promise<void>((resolve) => {
-			releaseOld = resolve;
-		});
-		let began!: () => void;
-		const started = new Promise<void>((resolve) => {
-			began = resolve;
-		});
-		let first = true;
-		const service = new ToolInputStreamSourceService({
-			directory,
-			loadHistoricalIdentity: async () => identity,
-			streamHistorical: async (_row, sink) => {
-				const captured = canonical;
-				await sink(captured, 0);
-				if (first) {
-					first = false;
-					began();
-					await oldWorkerGate;
-				}
-			},
-		});
-		const refs: string[] = [];
-		resources.push({ directory, service, refs });
-		const oldRequest = service
-			.ensureWriteDocumentSource("reader-with-ref", identity.toolUseId, reference)
-			.then(
-				() => ({ code: "UNEXPECTED_STALE_PUBLICATION" }),
-				(error: { code: string }) => error,
-			);
-		await started;
-		canonical = "new complete canonical bytes\r\n\ud800";
-		const live = service.create(
-			{ narratorId: identity.narratorId, toolUseId: identity.toolUseId, field: "content" },
-			"corrected-live-source",
-		);
-		refs.push(live.id);
-		await service.append(live.id, canonical, 0, true);
-		let releaseTail!: () => void;
-		if (mode === "pending-tail") {
-			// Controlled equivalent of an admitted async spill write that has not finished yet.
-			const state = (
-				service as unknown as { sources: Map<string, { tail: Promise<void> }> }
-			).sources.get(live.id);
-			if (!state) throw new Error("missing live source");
-			state.tail = new Promise<void>((resolve) => {
-				releaseTail = resolve;
+	test.each(["length-mismatch", "pending-tail"])(
+		"handoff entry fences old historical publication even with %s",
+		async (mode) => {
+			const directory = await mkdtemp(join(tmpdir(), "nf-source-entry-fence-test-"));
+			let canonical = "old historical bytes";
+			let releaseOld!: () => void;
+			const oldWorkerGate = new Promise<void>((resolve) => {
+				releaseOld = resolve;
 			});
-		}
-		let finished = false;
-		const handoff = service
-			.handoff(live.id, reference, canonical.length + (mode === "length-mismatch" ? 1 : 0), false)
-			.then(
-				() => {
-					finished = true;
-					return { code: "SUCCESS" };
+			let began!: () => void;
+			const started = new Promise<void>((resolve) => {
+				began = resolve;
+			});
+			let first = true;
+			const service = new ToolInputStreamSourceService({
+				directory,
+				loadHistoricalIdentity: async () => identity,
+				streamHistorical: async (_row, sink) => {
+					const captured = canonical;
+					await sink(captured, 0);
+					if (first) {
+						first = false;
+						began();
+						await oldWorkerGate;
+					}
 				},
-				(error: { code: string }) => {
-					finished = true;
-					return error;
-				},
+			});
+			const refs: string[] = [];
+			resources.push({ directory, service, refs });
+			const oldRequest = service
+				.ensureWriteDocumentSource("reader-with-ref", identity.toolUseId, reference)
+				.then(
+					() => ({ code: "UNEXPECTED_STALE_PUBLICATION" }),
+					(error: { code: string }) => error,
+				);
+			await started;
+			canonical = "new complete canonical bytes\r\n\ud800";
+			const live = service.create(
+				{ narratorId: identity.narratorId, toolUseId: identity.toolUseId, field: "content" },
+				"corrected-live-source",
 			);
-		// Let the OLD extractor finish while handoff is still pending or has already failed validation.
-		releaseOld();
-		expect(await oldRequest).toMatchObject({ code: "TEXT_DOCUMENT_HISTORY_CHANGED" });
-		if (mode === "pending-tail") {
-			expect(finished).toBe(false);
-			releaseTail();
-			expect((await handoff).code).toBe("SUCCESS");
-		} else expect((await handoff).code).toBe("TEXT_DOCUMENT_HANDOFF_MISMATCH");
-		await new Promise((resolve) => setImmediate(resolve));
-		const rebuilt = await service.ensureWriteDocumentSource(
-			"reader-with-ref",
-			identity.toolUseId,
-			reference,
-		);
-		refs.push(rebuilt.id);
-		expect((await service.getTextDocumentRange("reader-with-ref", rebuilt.id)).text).toBe(
-			canonical,
-		);
-	});
+			refs.push(live.id);
+			await service.append(live.id, canonical, 0, true);
+			let releaseTail!: () => void;
+			if (mode === "pending-tail") {
+				// Controlled equivalent of an admitted async spill write that has not finished yet.
+				const state = (
+					service as unknown as { sources: Map<string, { tail: Promise<void> }> }
+				).sources.get(live.id);
+				if (!state) throw new Error("missing live source");
+				state.tail = new Promise<void>((resolve) => {
+					releaseTail = resolve;
+				});
+			}
+			let finished = false;
+			const handoff = service
+				.handoff(live.id, reference, canonical.length + (mode === "length-mismatch" ? 1 : 0), false)
+				.then(
+					() => {
+						finished = true;
+						return { code: "SUCCESS" };
+					},
+					(error: { code: string }) => {
+						finished = true;
+						return error;
+					},
+				);
+			// Let the OLD extractor finish while handoff is still pending or has already failed validation.
+			releaseOld();
+			expect(await oldRequest).toMatchObject({ code: "TEXT_DOCUMENT_HISTORY_CHANGED" });
+			if (mode === "pending-tail") {
+				expect(finished).toBe(false);
+				releaseTail();
+				expect((await handoff).code).toBe("SUCCESS");
+			} else expect((await handoff).code).toBe("TEXT_DOCUMENT_HANDOFF_MISMATCH");
+			await new Promise((resolve) => setImmediate(resolve));
+			const rebuilt = await service.ensureWriteDocumentSource(
+				"reader-with-ref",
+				identity.toolUseId,
+				reference,
+			);
+			refs.push(rebuilt.id);
+			expect((await service.getTextDocumentRange("reader-with-ref", rebuilt.id)).text).toBe(
+				canonical,
+			);
+		},
+	);
 
 	test("expired ref is regenerable by exact persisted identity, not permanently missing", async () => {
 		const { service, refs, workers } = await fixture("complete old historical body\r\n\udfff");

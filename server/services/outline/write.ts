@@ -163,8 +163,8 @@ import {
 	type ExtractedLink,
 	linkKey,
 	TAG_LINK_KINDS,
-	TASK_LINK_KINDS,
 	tagLinks,
+	TASK_LINK_KINDS,
 } from "./links";
 import { withOutlineLiveBarrier } from "./live-barrier";
 import { type OutlineBlockCreation, planBlockBy, sameLocker, taskChangeHeld } from "./locks";
@@ -180,13 +180,13 @@ import {
 	type OutlineActorKind,
 	type OutlineAskJson,
 	type OutlineCommitKind,
+	outlineLeaseEnd,
 	type OutlineLinkKind,
 	type OutlinePendingDeciderJson,
 	type OutlineTaskActorRef,
 	type OutlineTaskJson,
 	type OutlineTaskLockJson,
 	type OutlineTaskPlanJson,
-	outlineLeaseEnd,
 } from "./model";
 import {
 	buildPendingPut,
@@ -1069,8 +1069,7 @@ interface WorkingBlock {
 
 /** Who a commit's claims go to; see TASK CLAIMS in the header. */
 type OutlineClaimer =
-	| { narratorId: string; userId?: undefined }
-	| { userId: string; narratorId?: undefined };
+	{ narratorId: string; userId?: undefined } | { userId: string; narratorId?: undefined };
 
 /**
  * The writer, as claims know it: the session for an agent (or a system write made for a session),
@@ -2397,7 +2396,7 @@ class OutlinePlanner {
 				heldNew.set(s.blockId, heldRoot.get(i) as WorkingBlock);
 		};
 		for (const i of heldRoot.keys()) noteNew(i);
-		for (let changed = true; changed; ) {
+		for (let changed = true; changed;) {
 			changed = false;
 			for (const [i, op] of this.input.ops.entries()) {
 				if (this.held.has(i) || heldRoot.has(i)) continue;
@@ -3466,9 +3465,8 @@ class OutlinePlanner {
 		const rows = new Map(
 			(await this.store.getTaskClaims(moved.map((b) => b.id))).map((r) => [r.taskBlockId, r]),
 		);
-		const { assigneeNamesSession, assigneeNamesUser, resolveAgentAssignee } = await import(
-			"./assignee"
-		);
+		const { assigneeNamesSession, assigneeNamesUser, resolveAgentAssignee } =
+			await import("./assignee");
 		for (const block of moved) {
 			const assignee = block.taskJson?.assignee as string;
 			// An `@agent:` name no session has is a label, as it always was: nobody takes over.

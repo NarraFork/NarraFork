@@ -8,8 +8,8 @@
 import fs, { type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import {
-	type CommandCodeCredential,
 	commandCodeAuthPath,
+	type CommandCodeCredential,
 	resolveCommandCodeToken,
 } from "./commandcode-manager";
 import {
@@ -19,7 +19,11 @@ import {
 } from "./commandcode-protocol";
 import { readResponseJsonLimited } from "./commandcode-usage";
 import { logger } from "./logger";
-import { captureModelOptionsArray, optionInput } from "./model-options-contract";
+import {
+	captureModelOptionsArray,
+	notifyModelListPublished,
+	optionInput,
+} from "./model-options-contract";
 import { getProviderKeyStore } from "./provider-keys";
 import { settings, subscribeSettingsChanges } from "./settings";
 import type { SourceGroupView } from "./sourcing/source-groups";
@@ -279,6 +283,7 @@ async function fetchCommandCodeModels(
 		if (gen !== generation) return;
 		publicationGeneration++;
 		cache = { models, fetchedAt: Date.now(), token, base, source, negative: false };
+		notifyModelListPublished();
 	} catch {
 		if (gen !== generation) return;
 		rememberFailure(token, base, previous, source);

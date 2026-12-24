@@ -110,7 +110,7 @@ export function bindComposerDocumentReferences(
 		})),
 	};
 }
-// biome-ignore lint/suspicious/noExplicitAny: persisted content blocks are dynamic JSON
+// persisted content blocks are dynamic JSON
 export function validatePersistedComposerDocument(value: unknown, blocks: readonly any[]) {
 	const document = parseOptionalComposerDocument(value);
 	if (!document) return undefined;

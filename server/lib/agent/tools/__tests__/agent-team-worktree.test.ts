@@ -132,19 +132,67 @@ beforeEach(async () => {
 				.run();
 			return { path };
 		},
-		planRemoval: async ({ path }) =>
-			({
-				status: "ready",
-				expectedRevision: 1,
-				worktree: { path, head: null, dirtyFileCount: 0, unreachableCommits: 0 },
-				blockers: [],
-				confirmations: [],
-			}) as never,
-		removeWorktree: async ({ path }) => {
+		planRemoval: async ({ path }) => ({
+			status: "ready",
+			digest: "b".repeat(64),
+			expectedRevision: 1,
+			worktree: {
+				path,
+				head: await git(["rev-parse", "HEAD"], path),
+				branch: await git(["symbolic-ref", "HEAD"], path),
+				detached: false,
+				locked: false,
+				prunable: false,
+				mode: "remove",
+				pruneSiblings: 0,
+				present: true,
+				registered: true,
+				registrationId:
+					db
+						.select()
+						.from(narratorWorktreeResources)
+						.where(eq(narratorWorktreeResources.worktreePath, path))
+						.get()?.id ?? null,
+				state: "ready",
+				dirty: false,
+				dirtyFileCount: 0,
+				dirtyExact: true,
+				unreachableCommits: 0,
+				ownedByRequester: true,
+				ignoredCount: 0,
+				hiddenCount: 0,
+			},
+			dependents: [],
+			inventory: {
+				backgroundTasks: 0,
+				browserSessions: 0,
+				terminals: 0,
+				containers: 0,
+				volumeSnapshots: 0,
+				treeSnapshots: 0,
+			},
+			blockers: [],
+			confirmations: [],
+			relocateTo: null,
+		}),
+		removeWorktree: async ({ path, authority }) => {
+			authority.assertCurrent(false);
 			await git(["worktree", "remove", "--", path]);
-			db.delete(narratorWorktreeResources)
-				.where(eq(narratorWorktreeResources.worktreePath, path))
-				.run();
+			db.transaction((tx) => {
+				tx.delete(narratorWorktreeResources)
+					.where(eq(narratorWorktreeResources.worktreePath, path))
+					.run();
+				authority.assertCurrent(true);
+				if (authority.kind === "settle" && authority.itemId) {
+					const item = tx
+						.select()
+						.from(teamWorkItems)
+						.where(eq(teamWorkItems.id, authority.itemId))
+						.get();
+					if (!item) throw new Error("Missing isolated item");
+					items.finishIsolatedWorkItemRetirement(tx, item, path);
+				}
+			});
 			return {
 				outcome: "removed",
 				worktree: null,
@@ -213,6 +261,7 @@ describe("Agent with a team work item", () => {
 		expect(runCalls[0]).toMatchObject({
 			cwd: path,
 			subagentType: "worker",
+			inheritCapabilities: true,
 			title: "Try the parser",
 		});
 		expect(result.output).toContain(`Team work item ${item.id}`);
@@ -221,12 +270,12 @@ describe("Agent with a team work item", () => {
 		expect(path && existsSync(path)).toBe(true);
 	});
 
-	test("a title without English words names the branch from the description or branchHint", async () => {
+	test("a title without English words names the branch from the alias or branchHint", async () => {
 		const result = await agentTool.execute(
 			{
 				isolation: "worktree",
 				title: "补充登录页单元测试",
-				description: "Login page tests",
+				alias: "login-page-tests",
 				prompt: "do it",
 			},
 			ctx(),
@@ -252,19 +301,29 @@ describe("Agent with a team work item", () => {
 		expect(plain.item.branch).toMatch(/^team\/work-[a-f0-9]{8}$/);
 	});
 
-	test("a workdir that is a queued item's worktree attaches the subagent to it", async () => {
-		const queued = await items.createWorkItem({
-			coordinatorId: LEAD,
-			title: "Later",
-			actor: { kind: "agent", id: LEAD },
-			principal: { userId: "p3a-user", isAdmin: false },
-			signal: new AbortController().signal,
-		});
-		const path = items.worktreePathOf(queued) ?? "";
-		await agentTool.execute({ workdir: path, prompt: "go", subagent_type: "worker" }, ctx());
-		expect(runCalls[0]?.cwd).toBe(path);
-		expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
-	});
+	test.each([
+		{ args: {}, pool: "worker", inherit: true },
+		{ args: { template: "general" }, pool: "general", inherit: false },
+	])(
+		"a queued item's workdir selects the worker pool unless given a template (%j)",
+		async ({ args, pool, inherit }) => {
+			const { teamTool } = await import("../team");
+			const { item } = JSON.parse(
+				(await teamTool.execute({ action: "work.create", title: "Later" }, ctx())).output,
+			);
+			const result = await agentTool.execute(
+				{ title: "Work", workdir: item.worktree, task: "go", ...args },
+				ctx(),
+			);
+			expect(result.isError).toBeFalsy();
+			expect(runCalls[0]).toMatchObject({
+				cwd: item.worktree,
+				subagentType: pool,
+				inheritCapabilities: inherit,
+			});
+			expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
+		},
+	);
 
 	test("D: a queued item whose dependency has not merged still starts (a reminder, not a gate)", async () => {
 		const { teamTool } = await import("../team");
@@ -284,7 +343,7 @@ describe("Agent with a team work item", () => {
 		expect(second.nextAction).toContain("Nothing stops you from starting it earlier");
 
 		const started = await agentTool.execute(
-			{ workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -338,7 +397,7 @@ describe("Agent with a team work item", () => {
 		// Started through the alias (its dependency not merged: a reminder only), the worker runs
 		// in the worktree as recorded.
 		const started = await agentTool.execute(
-			{ workdir: alias, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: alias, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -401,7 +460,7 @@ describe("an Agent start that fails after its subagent exists", () => {
 		});
 		failAfterCreate = true;
 		const failed = await agentTool.execute(
-			{ workdir: items.worktreePathOf(queued) ?? "", prompt: "p" },
+			{ title: "Work", workdir: items.worktreePathOf(queued) ?? "", prompt: "p" },
 			ctx(),
 		);
 		expect(failed.isError).toBe(true);
@@ -440,7 +499,10 @@ describe("an Agent start whose worker attach is refused", () => {
 			rival();
 			beforeCreated = () =>
 				items.attachWorker(LEAD, item.id, "p3a-rival", { kind: "agent", id: LEAD });
-			const refused = await agentTool.execute({ workdir: path, prompt: "go" }, ctx());
+			const refused = await agentTool.execute(
+				{ title: "Work", workdir: path, prompt: "go" },
+				ctx(),
+			);
 			expect(refused.isError).toBe(true);
 			expect(refused.output).toContain("already has a worker");
 			expect(archived).toEqual([`p3a-worker-${runCalls.length}`]);
@@ -474,7 +536,7 @@ describe("an Agent start whose worker attach is refused", () => {
 				actor: { kind: "agent", id: LEAD },
 			});
 		const started = await agentTool.execute(
-			{ workdir: items.worktreePathOf(second) ?? "", prompt: "go" },
+			{ title: "Work", workdir: items.worktreePathOf(second) ?? "", prompt: "go" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -486,6 +548,55 @@ describe("an Agent start whose worker attach is refused", () => {
 });
 
 describe("Team tool", () => {
+	test("cleanup trusts only the execution ticket, not a model-supplied path or loss", async () => {
+		const { teamTool } = await import("../team");
+		const item = await items.createWorkItem({
+			coordinatorId: LEAD,
+			title: "Cleanup authority",
+			actor: { kind: "agent", id: LEAD },
+			principal: { userId: "p3a-user", isAdmin: false },
+			signal: new AbortController().signal,
+		});
+		items.cancelWorkItem({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			actor: { kind: "agent", id: LEAD },
+		});
+		const path = items.worktreePathOf(item) ?? "";
+		const digest = "b".repeat(64);
+		const args = { action: "cleanup", item: item.id, path: source };
+		const ticket = { mode: "auto" as const, path, digest };
+		const denied = await teamTool.execute({ ...args, worktreeRemovalAuthorization: ticket }, ctx());
+		expect(JSON.parse(denied.output).error.code).toBe("WORKTREE_REMOVAL_PERMISSION_REQUIRED");
+		const context = {
+			...ctx(),
+			worktreeRemovalAuthorization: ticket,
+			assertFinalExecutionPermission: () => {},
+		};
+		const loss = { head: item.headSha, dirtyFileCount: 1, unreachableCommits: 0 };
+		const legacy = await teamTool.execute({ ...args, force: true, confirmedLoss: loss }, context);
+		expect(JSON.parse(legacy.output).error.code).toBe("INVALID_ARGUMENT");
+		const forced = await teamTool.execute(
+			{ ...args, force: true, confirmedLoss: { ...loss, digest } },
+			context,
+		);
+		expect(JSON.parse(forced.output).error.code).toBe("WORKTREE_REMOVAL_PERMISSION_REQUIRED");
+		const mismatched = await teamTool.execute(args, {
+			...context,
+			worktreeRemovalAuthorization: { ...ticket, path: source },
+		});
+		expect(JSON.parse(mismatched.output).error.code).toBe("TEAM_WORK_ITEM_CHANGED");
+		expect(existsSync(path)).toBe(true);
+		const approved = await teamTool.execute(args, context);
+		expect(JSON.parse(approved.output)).toMatchObject({
+			outcome: "removed",
+			authorization: "auto",
+			path,
+			branchKept: true,
+		});
+		expect(existsSync(source)).toBe(true);
+		expect(existsSync(path)).toBe(false);
+	});
 	test("coordinators only; a blocker review points back to the worker with Send", async () => {
 		const { teamTool } = await import("../team");
 		const refused = await teamTool.execute({ action: "work.list" }, ctx("p3a-other"));
@@ -646,8 +757,7 @@ describe("P3a: a work item's own base", () => {
 	};
 	const row = (id: string) =>
 		db.select().from(teamWorkItems).where(eq(teamWorkItems.id, id)).get() as
-			| typeof teamWorkItems.$inferSelect
-			| undefined;
+			typeof teamWorkItems.$inferSelect | undefined;
 	const events = (id: string) =>
 		db
 			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
@@ -706,7 +816,7 @@ describe("P3a: a work item's own base", () => {
 		expect(isolated.isError).toBe(true);
 		expect(isolated.output).toContain("is not a branch");
 		expect(db.select().from(teamWorkItems).all()).toHaveLength(0);
-		const without = await agentTool.execute({ base: "main", prompt: "p" }, ctx());
+		const without = await agentTool.execute({ title: "Base", base: "main", prompt: "p" }, ctx());
 		expect(without.isError).toBe(true);
 		expect(without.output).toContain('isolation "worktree"');
 	});
@@ -888,9 +998,8 @@ describe("P3a: a work item's own base", () => {
 
 		// The schema item merges into main: the note tells the coordinator to move API's base.
 		const notes: string[] = [];
-		const { setUnblockDeliveryForTests } = await import(
-			"@server/services/teams/work-item-dependencies"
-		);
+		const { setUnblockDeliveryForTests } =
+			await import("@server/services/teams/work-item-dependencies");
 		setUnblockDeliveryForTests(async (input) => {
 			notes.push(input.text);
 			return true;
@@ -1084,7 +1193,7 @@ describe("P3a: a work item's own base", () => {
 
 		// Started (with a worker): its base still moves, and stacking adds the dependency.
 		await agentTool.execute(
-			{ workdir: second.body.item.worktree, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: second.body.item.worktree, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		const stacked = await team({
@@ -1348,9 +1457,8 @@ describe("P6b: the worker's start briefing", () => {
 	});
 
 	test("bounded: at most ten items and 2 KB, the rest counted", async () => {
-		const { BRIEFING_ITEMS_MAX, BRIEFING_MAX_BYTES } = await import(
-			"@server/services/teams/team-work-briefing"
-		);
+		const { BRIEFING_ITEMS_MAX, BRIEFING_MAX_BYTES } =
+			await import("@server/services/teams/team-work-briefing");
 		for (let i = 0; i < 14; i++)
 			storedItem(
 				LEAD,

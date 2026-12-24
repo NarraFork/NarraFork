@@ -33,9 +33,8 @@ mock.module("../../websocket/narrator-ws", () => ({
 const { workspaceRoutes } = await import("../workspaces");
 const { WORKSPACE_TREE_MAX_BYTES } = await import("../../lib/validators/workspaces");
 const { buildAppErrorResponse } = await import("../../lib/app-error-response");
-const { clearRecentTabs, listPage, removeRecentTab } = await import(
-	"../../services/recent-tabs-service"
-);
+const { clearRecentTabs, listPage, removeRecentTab } =
+	await import("../../services/recent-tabs-service");
 const NOW = "2026-07-19T00:00:00.000Z";
 const app = new Hono();
 app.use("*", async (c, next) => {

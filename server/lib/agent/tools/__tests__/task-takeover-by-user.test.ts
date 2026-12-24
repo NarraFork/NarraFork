@@ -6,7 +6,9 @@ test("the Agent declaration rejects every retired launch mode, even when false",
 	for (const key of ["takeover_by_user", "run_in_background", "background"]) {
 		expect(schema.properties).not.toHaveProperty(key);
 		for (const value of [false, true]) {
-			expect(agentTool.parameters.safeParse({ task: "inspect", [key]: value }).success).toBe(false);
+			const args = { title: "Inspect", task: "inspect" };
+			expect(agentTool.parameters.safeParse(args).success).toBe(true);
+			expect(agentTool.parameters.safeParse({ ...args, [key]: value }).success).toBe(false);
 		}
 	}
 });

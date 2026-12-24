@@ -12,12 +12,12 @@ import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerSuffix,
 	MODEL_HISTORY_REVISION_CONTRACT,
-	modelHistoryContractInstalled,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
 	modelHistoryRendererFingerprint,
+	modelHistoryTriggerOnlyConflict,
 } from "./lib/generated-model-history-triggers";
-import { prependNarratorCounterRetirement } from "./lib/narrator-counter-retirement";
+import { prependMigrationBackfills } from "./lib/migration-backfills";
 import { acquireSqliteGenerationLock } from "./lib/sqlite-generation-lock";
 
 interface Entry {
@@ -187,12 +187,12 @@ async function generateLocked(
 			baselineSql.push(source);
 		}
 		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
-		if (
-			isTriggerOnly(args) &&
-			modelHistoryContractInstalled(baselineSql, MODEL_HISTORY_REVISION_CONTRACT)
-		)
+		const installed = isTriggerOnly(args)
+			? modelHistoryTriggerOnlyConflict(baselineSql)
+			: undefined;
+		if (installed)
 			throw new Error(
-				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+				`An earlier migration already installs ${installed}; a trigger-only migration would install it twice`,
 			);
 		pending = {
 			version: 1,
@@ -255,21 +255,22 @@ async function generateLocked(
 	};
 	let current = journalOf(readBounded(journalPath, 1024 * 1024));
 	if (pending.phase === "started" && JSON.stringify(current) === JSON.stringify(pending.baseline)) {
-		const result = await (options.runGenerate
-			? options.runGenerate(root, kitArgs(args))
-			: safeSpawn({
-					cmd: [
-						"bunx",
-						"drizzle-kit",
-						"generate",
-						"--config",
-						resolve(root, "drizzle.config.ts"),
-						...kitArgs(args),
-					],
-					cwd: root,
-					timeout: 60_000,
-					maxOutputBytes: 256 * 1024,
-				})
+		const result = await (
+			options.runGenerate
+				? options.runGenerate(root, kitArgs(args))
+				: safeSpawn({
+						cmd: [
+							"bunx",
+							"drizzle-kit",
+							"generate",
+							"--config",
+							resolve(root, "drizzle.config.ts"),
+							...kitArgs(args),
+						],
+						cwd: root,
+						timeout: 60_000,
+						maxOutputBytes: 256 * 1024,
+					})
 		).catch((cause) => {
 			captureChildArtifacts();
 			throw cause;
@@ -323,16 +324,16 @@ async function generateLocked(
 		const resumed = pending.phase === "validated" && original === sql;
 		if (!sql || (original !== DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER && !resumed))
 			throw new Error(
-				"A trigger-only migration installs only the current model-history contract, once its schema is in place",
+				"A trigger-only migration installs only the model-history contract its schema reads, once its schema is in place",
 			);
 		source = sql;
 	}
 	const triggerSuffix = generatedModelHistoryTriggerSuffix(before, after, "sqlite");
 	// A contract's first install appends its triggers; a rebuild of a table the installed
-	// contract's triggers live on or name is wrapped in its versioned reinstall. Dropping the
-	// narrators counter columns starts with their narrator_runtime backfill.
+	// contract's triggers live on or name is wrapped in its versioned reinstall. Data fixes
+	// required before a drop or new constraint precede both.
 	const finalized = (options.finalize ?? finalizeResourceMigration)(
-		prependNarratorCounterRetirement(
+		prependMigrationBackfills(
 			appendModelHistoryReinstall(
 				appendGeneratedModelHistoryTriggers(source, triggerSuffix),
 				before,

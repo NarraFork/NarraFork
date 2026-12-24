@@ -1135,9 +1135,7 @@ export async function readNarratorWriteGrants(
  *   - `all`: every space of the kind with an owner left (sessions only admins read).
  */
 export type OutlineSpaceCandidates =
-	| { kind: "reader"; userId: string }
-	| { kind: "open" }
-	| { kind: "all" };
+	{ kind: "reader"; userId: string } | { kind: "open" } | { kind: "all" };
 
 /** A project every signed-in user can read: the rule of `projectOpenToEveryone`. */
 function openProjectText(projectAlias: string): string {

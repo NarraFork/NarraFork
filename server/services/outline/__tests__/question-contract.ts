@@ -18,7 +18,7 @@ import { revertCommit } from "../revert";
 import type { OutlineSpaceRow } from "../store/port";
 import { deriveOutlineTaskWaits } from "../tasks";
 import { type OutlineOp, type OutlineWriteResult, writeOutline } from "../write";
-import { type ContractCase, checkSpaceInvariants, type OutlineContractContext } from "./contract";
+import { checkSpaceInvariants, type ContractCase, type OutlineContractContext } from "./contract";
 
 const NOW = "2026-11-03T00:00:00.000Z";
 
@@ -371,6 +371,22 @@ export const OUTLINE_QUESTION_CONTRACT: ContractCase[] = [
 			expect(byGroup.get(top as string)?.questionIds).toEqual([top]);
 			expect(byGroup.get(s.fact)?.questionIds).toEqual([onFact]);
 			expect(groups).toHaveLength(3);
+			for (const group of groups) {
+				const card = await listQuestionGroupsForUser(s.person, {
+					store: ctx.store,
+					groupBlockId: group.groupBlockId,
+				});
+				expect(card.groups).toEqual([group]);
+			}
+			const session = { narratorId: s.narratorId, limit: 1 };
+			const first = await listQuestionGroupsForUser(s.person, { store: ctx.store, session });
+			expect(first.groups).toEqual(groups.slice(0, 1));
+			expect(first.boundary).toBeDefined();
+			const next = await listQuestionGroupsForUser(s.person, {
+				store: ctx.store,
+				session: { ...session, after: first.boundary },
+			});
+			expect(next.groups).toEqual(groups.slice(1, 2));
 			const others = await listQuestionGroupsForUser(s.other, { store: ctx.store });
 			expect(others.groups.map((g) => [g.groupBlockId, g.questionIds])).toEqual([[s.task, [q3]]]);
 

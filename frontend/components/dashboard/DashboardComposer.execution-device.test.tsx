@@ -23,7 +23,12 @@ let devices: Array<{ id: string; name: string; online: boolean; defaultCwd?: str
 /** Props the device-aware directory modal received on its last render. */
 let modalProps: Record<string, unknown> | null = null;
 /** The create payload fields these tests assert on; the composer submits more. */
-type CreatePayload = { deviceId?: string | null; cwd?: string | null };
+type CreatePayload = {
+	model?: string;
+	deviceId?: string | null;
+	cwd?: string | null;
+	fastModeOverride?: string;
+};
 const create = mock(async (_payload: CreatePayload) => ({
 	id: "new-session",
 	title: "New",
@@ -37,7 +42,29 @@ const clearText = mock(() => {});
 let sendRequested: (() => void) | null = null;
 
 mock.module("@mantine/core", () => ({
-	ActionIcon: box,
+	ActionIcon: ({
+		onClick,
+		"aria-label": label,
+		"aria-pressed": pressed,
+	}: React.ComponentProps<"button">) => (
+		<button type="button" onClick={onClick} aria-label={label} aria-pressed={pressed} />
+	),
+	Popover: Object.assign(box, { Target: box, Dropdown: box }),
+	Stack: box,
+	Switch: () => null,
+	SegmentedControl: ({
+		data,
+		onChange,
+	}: {
+		data: { value: string }[];
+		onChange: (value: string) => void;
+	}) => (
+		<div>
+			{data.map(({ value }) => (
+				<button type="button" key={value} data-speed={value} onClick={() => onChange(value)} />
+			))}
+		</div>
+	),
 	Box: box,
 	Button: ({
 		children,
@@ -91,6 +118,10 @@ mock.module("../../hooks/useRuntimeSettings", () => ({
 mock.module("@tanstack/react-router", () => ({ useNavigate: () => mock(() => {}) }));
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 mock.module("../../hooks/useAuth", () => ({ useCurrentUser: () => ({ data: { id: "user" } }) }));
+mock.module("../../hooks/useUserPreferences", () => ({
+	useUserPreferences: () => ({ data: { fastModeDefault: true } }),
+	useUpdateUserPreferences: () => ({ mutate: mock(() => {}) }),
+}));
 mock.module("../../hooks/useNarrator", () => ({
 	useCreateNarrator: () => ({ mutateAsync: create, isPending: false }),
 }));
@@ -178,7 +209,12 @@ mock.module("../narrator/model/ReasoningEffortPickerMenu", () => ({
 	ReasoningEffortPickerMenu: () => null,
 }));
 mock.module("../narrator/model/use-draft-reasoning-effort", () => ({
-	useDraftReasoningEffort: () => ({ supported: false, options: [], defaultEffort: undefined }),
+	useDraftReasoningEffort: (model: string) => ({
+		supported: false,
+		options: [],
+		defaultEffort: undefined,
+		fastModeTiers: model === "auto:gpt-6.2-sol" ? ["priority", "ultrafast"] : [],
+	}),
 }));
 mock.module("../narrator/composer/NarratorComposer", () => ({
 	NarratorComposer: ({
@@ -290,8 +326,54 @@ test("a single-machine instance shows no device selector and creates locally", a
 	expect(create).toHaveBeenCalledTimes(1);
 	const payload = create.mock.calls[0][0];
 	expect(payload.deviceId).toBeUndefined();
+	expect(container.querySelector('[aria-label="fast_mode"]')).toBeNull();
+	expect(payload.fastModeOverride).toBeUndefined();
 });
 
+test("a remembered model that was retired falls back to following the default", async () => {
+	for (const [remembered, sent] of [
+		["__agg__:old", "__default__"],
+		["__unavailable__:old", "__default__"],
+		["pa:model", "pa:model"],
+	]) {
+		create.mockClear();
+		stored.set(COMPOSER_PREFS_KEY, JSON.stringify({ model: remembered }));
+		act(() => root.unmount());
+		root = createRoot(container);
+		render();
+		await send();
+		expect(create.mock.calls[0][0].model ?? "__default__").toBe(sent);
+	}
+});
+
+test("Auto drafts inherit the default, then pin Ultra Fast before the first send", async () => {
+	stored.set(COMPOSER_PREFS_KEY, JSON.stringify({ model: "auto:gpt-6.2-sol" }));
+	render();
+	const toggle = container.querySelector<HTMLButtonElement>('[aria-label="fast_mode"]');
+	expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+	act(() => toggle?.click());
+	expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+	act(() => container.querySelector<HTMLButtonElement>('[data-speed="ultrafast"]')?.click());
+	expect(create).not.toHaveBeenCalled();
+	await send();
+	expect(create.mock.calls[0][0]).toMatchObject({
+		model: "auto:gpt-6.2-sol",
+		fastModeOverride: "ultrafast",
+	});
+	expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+
+test("changing draft speed after a failed first send invalidates the pending session", async () => {
+	stored.set(COMPOSER_PREFS_KEY, JSON.stringify({ model: "auto:gpt-6.2-sol" }));
+	render();
+	sendMessage.mockRejectedValueOnce(new Error("offline"));
+	await send();
+	expect(create.mock.calls[0][0].fastModeOverride).toBeUndefined();
+	act(() => container.querySelector<HTMLButtonElement>('[aria-label="fast_mode"]')?.click());
+	await send();
+	expect(create).toHaveBeenCalledTimes(2);
+	expect(create.mock.calls[1][0].fastModeOverride).toBe("off");
+});
 test("picking a remote device prefills its directory and submits device plus path", async () => {
 	devices = [{ id: "win-box", name: "windows box", online: true, defaultCwd: "C:\\work" }];
 	render();

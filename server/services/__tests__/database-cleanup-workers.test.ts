@@ -40,9 +40,11 @@ const savedWorkerSetting = process.env.NARRAFORK_DB_WORKER;
 
 function seedNarrator(id: string, status = "archived", parentId: string | null = null): void {
 	sqlite
-		.prepare(`INSERT INTO narrators
+		.prepare(
+			`INSERT INTO narrators
 		(id, parent_narrator_id, title, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		)
 		.run(id, parentId, id, status, old, old);
 }
 
@@ -81,8 +83,11 @@ beforeEach(async () => {
 		CREATE TABLE narrator_message_refs (narrator_id TEXT, message_id TEXT);
 		CREATE TABLE narrator_tool_calls (
 			id TEXT PRIMARY KEY, narrator_id TEXT, input_json TEXT, output_json TEXT,
-			created_at TEXT, is_file_history_checkpoint INTEGER DEFAULT 0
+			created_at TEXT, is_file_history_checkpoint INTEGER DEFAULT 0, tool_name TEXT DEFAULT 'Bash'
 		);
+		CREATE TABLE narrator_questions (id TEXT PRIMARY KEY, tool_call_id TEXT, canvas_id TEXT,
+			canvas_tool_call_id TEXT, status TEXT, origin TEXT);
+		CREATE TABLE artifacts (id TEXT PRIMARY KEY, tool_call_id TEXT);
 		CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 		CREATE TABLE api_requests (id TEXT PRIMARY KEY, narrator_id TEXT, raw_dump_json TEXT);
 	`);
@@ -98,6 +103,25 @@ afterEach(async () => {
 afterAll(() => {
 	mock.module("../../db", () => realDbModule);
 	for (const path of homes.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+describe("tool payload cleanup read workers", () => {
+	for (const failure of [
+		new Error("spawn failed"),
+		new Error("worker crashed"),
+		new Error("worker timed out"),
+		new pool.WorkersUnavailableError("disabled"),
+	]) {
+		test(`rejects rather than scanning on the main thread: ${failure.message}`, async () => {
+			const main = forbidMainThreadPayloadReads();
+			spyOn(pool, "runReadTask").mockRejectedValue(failure);
+			const error = await databaseCleanupService
+				.previewCleanup("toolCallPayloads")
+				.catch((error: unknown) => error);
+			expect(error).toBe(failure);
+			expect(main).not.toHaveBeenCalled();
+		});
+	}
 });
 
 describe("session cleanup read workers", () => {
@@ -144,7 +168,7 @@ describe("session cleanup read workers", () => {
 		seedNarrator("survivor", "running");
 		sqlite.exec(`INSERT INTO narrator_messages VALUES ('owned', 'root', 'hello'), ('shared', 'root', 'shared');
 			INSERT INTO narrator_message_refs VALUES ('root', 'owned'), ('root', 'shared'), ('survivor', 'shared');
-			INSERT INTO narrator_tool_calls VALUES ('tc', 'child', '{}', 'output', '${old}', 0)`);
+			INSERT INTO narrator_tool_calls VALUES ('tc', 'child', '{}', 'output', '${old}', 0, 'Bash')`);
 		const raw = "x".repeat(256 * 1024);
 		sqlite.prepare("INSERT INTO api_requests VALUES ('request', 'root', ?)").run(raw);
 		forbidMainThreadPayloadReads();

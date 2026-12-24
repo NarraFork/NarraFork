@@ -21,13 +21,13 @@ import {
 	isDefaultPlanTreeView,
 	isPlanTreeAllExpanded,
 	PLAN_TREE_CLAMP_LINES,
+	planTextClamps,
 	type PlanTree,
 	type PlanTreeAction,
 	type PlanTreeLine,
 	type PlanTreePreview,
 	type PlanTreeRow,
 	type PlanTreeView,
-	planTextClamps,
 	visiblePlanRows,
 } from "@shared/outline-plan-tree";
 import { IconFoldDown, IconFoldUp } from "@tabler/icons-react";
@@ -35,8 +35,8 @@ import type React from "react";
 import { Fragment, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ownKeys, plainClick, spokenLabel } from "../fold-controls";
-import { OutlineStatusIcon } from "../OutlineStatusIcon";
 import { FOLD_ICONS } from "../outline-icons";
+import { OutlineStatusIcon } from "../OutlineStatusIcon";
 
 const INDENT_PX = 16;
 const MAX_INDENT_DEPTH = 6;
@@ -60,7 +60,7 @@ function LineText({ line }: { line: PlanTreeLine }) {
 		<>
 			{line.runs.map((run, i) => (
 				<span
-					// biome-ignore lint/suspicious/noArrayIndexKey: a static list of runs
+					// a static list of runs
 					key={i}
 					style={{
 						fontWeight: run.strong ? 700 : undefined,
@@ -250,7 +250,7 @@ function PlanRow({
 			: t("outlinePlan.tree.subtreeExpand");
 	const textBody = node.lines.map((line, i) => (
 		<Fragment
-			// biome-ignore lint/suspicious/noArrayIndexKey: a static list of lines
+			// a static list of lines
 			key={i}
 		>
 			{i > 0 ? "\n" : null}

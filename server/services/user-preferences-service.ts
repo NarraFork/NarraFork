@@ -13,9 +13,9 @@ import { getNarratorIdsWithDraft } from "./narrator-draft-service";
 /** Migrate legacy tab types (e.g. "session" → "narrator"). */
 export function migrateTabTypes(tabs: Record<string, unknown>[]): void {
 	for (const t of tabs) {
-		// biome-ignore lint/suspicious/noExplicitAny: legacy data migration
+		// legacy data migration
 		if ((t as any).type === "session") {
-			// biome-ignore lint/suspicious/noExplicitAny: legacy data migration
+			// legacy data migration
 			(t as any).type = "narrator";
 		}
 	}

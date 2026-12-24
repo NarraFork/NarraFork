@@ -1,6 +1,12 @@
-import type { ContextCategory, ContextSegment } from "@shared/context-composition";
+import type {
+	ContextCategory,
+	ContextSegment,
+	ContextToolCharacters,
+} from "@shared/context-composition";
 import {
 	type ContextInputCharacters,
+	createContextToolBudget,
+	isContextToolName,
 	MAX_INPUT_COMPOSITION_SEGMENTS,
 	readInputCompositionSegments,
 } from "@shared/context-usage";
@@ -54,6 +60,17 @@ function object(value: unknown): ObjectValue {
 	return value && typeof value === "object" ? (value as ObjectValue) : {};
 }
 
+function definitionName(value: unknown): unknown {
+	const tool = object(value);
+	const name = tool.name ?? object(tool.function).name ?? object(tool.definition).name;
+	if (name !== undefined) return name;
+	if (tool.googleSearch || tool.google_search) return "google_search";
+	if (tool.url_context) return "url_context";
+	// Some native tools have only a type, not a function name.
+	if (tool.type !== "function" && tool.type !== "tool_definition" && tool.type !== "tool_reference")
+		return tool.type;
+}
+
 /** Counts the complete logical request, never a WS delta or serialized transport frame.
  * Protocol fields are selected here; user JSON (schema/args/results) is NOT filtered.
  * No request-sized copy/stringification is made. Failure is an unknown, not a partial count.
@@ -84,6 +101,7 @@ async function measureInputCharacters(
 	let totalChars = 0;
 	let systemChars = 0;
 	let toolsChars = 0;
+	let hasMedia = false;
 	const ancestors = new Set<object>();
 	const fail: (reason: CountFailure) => never = (reason) => {
 		diagnostic.reason = reason;
@@ -107,6 +125,21 @@ async function measureInputCharacters(
 	let compositionSegments: ContextSegment[] | undefined = budget.includeComposition
 		? []
 		: undefined;
+	const reserveTool = createContextToolBudget();
+	const segmentTools = new Map<string, ContextToolCharacters>();
+	const pendingCalls = new Map<string, string>();
+	const attribute = (name: unknown, length: number) => {
+		const segment = compositionSegments?.at(-1);
+		if (!segment || !length || !isContextToolName(name)) return;
+		const row = segmentTools.get(name);
+		if (row) row.chars += length;
+		else if (reserveTool(name)) {
+			const entry = { name, chars: length };
+			segmentTools.set(name, entry);
+			segment.tools ??= [];
+			segment.tools.push(entry);
+		}
+	};
 	const add = (length: number, category: ContextCategory) => {
 		totalChars += length;
 		if (totalChars > maxChars) fail("character_budget");
@@ -115,13 +148,17 @@ async function measureInputCharacters(
 		if (!length || !compositionSegments) return;
 		const previous = compositionSegments.at(-1);
 		if (previous?.category === category) previous.chars += length;
-		else if (compositionSegments.length < MAX_INPUT_COMPOSITION_SEGMENTS)
+		else if (compositionSegments.length < MAX_INPUT_COMPOSITION_SEGMENTS) {
+			segmentTools.clear();
 			compositionSegments.push({ category, chars: length });
-		else compositionSegments = undefined;
+		} else compositionSegments = undefined;
 	};
-	const text = (value: unknown, category: ContextCategory) => {
+	const text = (value: unknown, category: ContextCategory, toolName?: string) => {
 		check();
-		if (typeof value === "string") add(value.length, category);
+		if (typeof value !== "string") return;
+		add(value.length, category);
+		if (toolName && (category === "toolResult" || category === "toolCall"))
+			attribute(toolName, value.length);
 	};
 	// JSON string length without allocating the escaped string. UTF-16, matching JSON.stringify.
 	const quotedLength = async (value: string): Promise<number> => {
@@ -144,7 +181,12 @@ async function measureInputCharacters(
 		}
 		return length;
 	};
-	const json = async (value: unknown, category: ContextCategory, depth = 0): Promise<void> => {
+	const json = async (
+		value: unknown,
+		category: ContextCategory,
+		depth = 0,
+		declarations = false,
+	): Promise<void> => {
 		await tick();
 		if (depth > 128) fail("depth_budget");
 		if (typeof value === "string") {
@@ -166,7 +208,10 @@ async function measureInputCharacters(
 		if (Array.isArray(value)) {
 			for (const item of value) {
 				if (count++) add(1, category);
+				const before = totalChars;
 				await json(item ?? null, category, depth + 1);
+				// Only members of a protocol declaration list are tools, never arrays inside schemas.
+				if (declarations) attribute(definitionName(item), totalChars - before);
 			}
 		} else {
 			for (const key in value) {
@@ -176,20 +221,68 @@ async function measureInputCharacters(
 				if (item === undefined) continue;
 				if (count++) add(1, category);
 				add((await quotedLength(key)) + 1, category);
-				await json(item, category, depth + 1);
+				await json(
+					item,
+					category,
+					depth + 1,
+					category === "toolDefinition" && depth === 0 && key === "functionDeclarations",
+				);
 			}
 		}
 		ancestors.delete(value);
 	};
-	const content = async (value: unknown, category: ContextCategory, depth = 0): Promise<void> => {
+	// Reuse the count from the existing bounded traversal. Shared list punctuation and
+	// wrapper fields have no single owner; leave them in the category's remainder.
+	const definition = async (value: unknown) => {
+		const before = totalChars;
+		const list = Array.isArray(value);
+		await json(value, "toolDefinition", 0, list);
+		if (!list && !Array.isArray(object(value).functionDeclarations)) {
+			attribute(definitionName(value), totalChars - before);
+		}
+	};
+	const toolCall = async (value: unknown, name: unknown, id?: unknown) => {
+		const before = totalChars;
+		await json(value, "toolCall");
+		attribute(name, totalChars - before);
+		if (
+			compositionSegments &&
+			typeof id === "string" &&
+			id.length > 0 &&
+			id.length <= 512 &&
+			pendingCalls.size < MAX_INPUT_COMPOSITION_SEGMENTS &&
+			isContextToolName(name)
+		) {
+			pendingCalls.set(id, name);
+		}
+	};
+	const resultName = (id: unknown, explicit?: unknown) => {
+		let linked: string | undefined;
+		if (typeof id === "string" && id.length <= 512) {
+			linked = pendingCalls.get(id);
+			pendingCalls.delete(id);
+		}
+		return isContextToolName(explicit) ? explicit : linked;
+	};
+	const resultJson = async (value: unknown, name?: string) => {
+		const before = totalChars;
+		await json(value, "toolResult");
+		attribute(name, totalChars - before);
+	};
+	const content = async (
+		value: unknown,
+		category: ContextCategory,
+		depth = 0,
+		owner?: string,
+	): Promise<void> => {
 		await tick();
 		if (depth > 128) fail("depth_budget");
 		if (typeof value === "string") {
-			text(value, category);
+			text(value, category, owner);
 			return;
 		}
 		if (Array.isArray(value)) {
-			for (const part of value) await content(part, category, depth + 1);
+			for (const part of value) await content(part, category, depth + 1, owner);
 			return;
 		}
 		if (value === undefined || value === null) return;
@@ -198,8 +291,10 @@ async function measureInputCharacters(
 		if (category !== "system") {
 			if (part.role === "user") category = "user";
 			else if (part.role === "assistant" || part.role === "model") category = "assistant";
-			else if (part.role === "tool" || part.role === "function") category = "toolResult";
-			else if (part.role) category = "other";
+			else if (part.role === "tool" || part.role === "function") {
+				category = "toolResult";
+				owner = resultName(part.tool_call_id, part.name);
+			} else if (part.role) category = "other";
 			if (
 				part.type === "reasoning" ||
 				part.type === "thinking" ||
@@ -217,14 +312,14 @@ async function measureInputCharacters(
 			case "output_text":
 			case "summary_text":
 			case "reasoning_text":
-				text(part.text, category);
+				text(part.text, category, owner);
 				return;
 			case "thinking":
 				text(part.thinking, category);
 				return;
 			case "reasoning":
 				await content(part.summary, category, depth + 1);
-				await content(part.content, category, depth + 1);
+				await content(part.content, category, depth + 1, owner);
 				return;
 			case "web_search_call": {
 				const action = object(part.action);
@@ -232,33 +327,47 @@ async function measureInputCharacters(
 				for (const field of ["type", "query", "queries", "url", "pattern"]) {
 					if (action[field] !== undefined) selected[field] = action[field];
 				}
-				await json(selected, "toolCall");
+				await toolCall(selected, "web_search");
 				return;
 			}
 			case "image_generation_call":
-				text(part.revised_prompt, "toolCall");
+				hasMedia ||= Object.hasOwn(part, "result");
+				text(part.revised_prompt, "toolCall", "image_generation");
 				return;
 			case "refusal":
-				text(part.refusal, category);
+				text(part.refusal, category, owner);
 				return;
 			case "image":
 			case "input_image":
 			case "image_url":
+			case "audio":
+			case "input_audio":
+			case "video":
+			case "input_video":
+			case "video_url":
+				hasMedia = true;
+				return;
 			case "redacted_thinking":
 				return;
 			case "tool_use":
-				await json({ name: part.name, input: part.input }, "toolCall");
+				await toolCall({ name: part.name, input: part.input }, part.name, part.id);
 				return;
 			case "function_call":
-				await json({ name: part.name, arguments: part.arguments }, "toolCall");
+				await toolCall(
+					{ name: part.name, arguments: part.arguments },
+					part.name,
+					part.call_id ?? part.id,
+				);
 				return;
-			case "function_call_output":
+			case "function_call_output": {
+				const name = resultName(part.call_id);
 				if (part.output && typeof part.output === "object" && !Array.isArray(part.output)) {
-					await json(part.output, "toolResult");
-				} else await content(part.output, "toolResult", depth + 1);
+					await resultJson(part.output, name);
+				} else await content(part.output, "toolResult", depth + 1, name);
 				return;
+			}
 			case "tool_result":
-				await content(part.content, "toolResult", depth + 1);
+				await content(part.content, "toolResult", depth + 1, resultName(part.tool_use_id));
 				return;
 			case "user_input":
 				await content(part.content, "user", depth + 1);
@@ -272,29 +381,31 @@ async function measureInputCharacters(
 			// Tools declared mid-conversation (see tool-loading.ts) are tool definitions too.
 			case "tool_addition":
 			case "tool_removal":
-				await json(part.tool, "toolDefinition");
+				await definition(part.tool);
 				return;
 			case "additional_tools":
-				await json(part.tools, "toolDefinition");
+				await definition(part.tools);
 				return;
-			case "function_result":
+			case "function_result": {
+				const name = resultName(part.call_id, part.name);
 				if (typeof part.result === "string" || Array.isArray(part.result)) {
-					await content(part.result, "toolResult", depth + 1);
-				} else await json(part.result, "toolResult");
+					await content(part.result, "toolResult", depth + 1, name);
+				} else await resultJson(part.result, name);
 				return;
+			}
 		}
 		if (part.role || part.type === "message") {
 			// Role describes history, not fixed runtime ownership. The caller selects the prefix.
-			await content(part.content, category, depth + 1);
-			await content(part.parts, category, depth + 1);
+			await content(part.content, category, depth + 1, owner);
+			await content(part.parts, category, depth + 1, owner);
 			// Kimi declares mid-conversation tools on a `system` message (see tool-loading.ts).
-			if (part.tools !== undefined) await json(part.tools, "toolDefinition");
+			if (part.tools !== undefined) await definition(part.tools);
 			if (part.tool_calls) {
 				if (!Array.isArray(part.tool_calls)) fail("unsupported_input");
 				for (const call of part.tool_calls) {
 					await tick();
 					const fn = object(object(call).function);
-					await json({ name: fn.name, arguments: fn.arguments }, "toolCall");
+					await toolCall({ name: fn.name, arguments: fn.arguments }, fn.name, object(call).id);
 				}
 			}
 			text(part.reasoning_content, "reasoning");
@@ -315,18 +426,20 @@ async function measureInputCharacters(
 			].some((field) => Object.hasOwn(part, field))
 		)
 			fail("unsupported_input");
-		text(part.text, category);
-		if (part.functionCall) await json(part.functionCall, "toolCall");
+		hasMedia ||= Object.hasOwn(part, "inlineData") || Object.hasOwn(part, "fileData");
+		text(part.text, category, owner);
+		if (part.functionCall) {
+			const fn = object(part.functionCall);
+			await toolCall(part.functionCall, fn.name, fn.id);
+		}
 		if (part.functionResponse) {
 			const response = object(part.functionResponse);
+			const name = resultName(response.id, response.name);
 			// response is arbitrary user JSON; only sibling native parts are multimodal protocol.
-			await json(
-				{ name: response.name, id: response.id, response: response.response },
-				"toolResult",
-			);
-			await content(response.parts, "toolResult", depth + 1);
+			await resultJson({ name: response.name, id: response.id, response: response.response }, name);
+			await content(response.parts, "toolResult", depth + 1, name);
 		}
-		if (part.parts) await content(part.parts, category, depth + 1);
+		if (part.parts) await content(part.parts, category, depth + 1, owner);
 	};
 	try {
 		check();
@@ -438,7 +551,7 @@ async function measureInputCharacters(
 					)
 						fail("unsupported_input");
 				}
-				await json(selected, "toolDefinition");
+				await definition(selected);
 			}
 		}
 		check();
@@ -450,6 +563,7 @@ async function measureInputCharacters(
 			totalChars,
 			systemChars,
 			toolsChars,
+			...(hasMedia ? { hasMedia } : {}),
 			// Explicit null marks final-wire classification unavailable, not legacy provenance.
 			...(budget.includeComposition ? { compositionSegments: completeSegments } : {}),
 		};

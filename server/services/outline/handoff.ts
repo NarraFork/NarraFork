@@ -257,14 +257,12 @@ export function handoffOps(content: OutlineHandoffContent): OutlineOp[] {
 				plain(text.tail(title, handoffTime(content.at), content.reason, bare)),
 			]),
 		},
-		...lines.map(
-			(line): OutlineOp => ({
-				op: "insert",
-				parent: { id },
-				position: { last: true },
-				content: line,
-			}),
-		),
+		...lines.map((line): OutlineOp => ({
+			op: "insert",
+			parent: { id },
+			position: { last: true },
+			content: line,
+		})),
 	];
 }
 

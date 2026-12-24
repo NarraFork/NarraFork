@@ -4,11 +4,13 @@ import type {
 	PendingPermission,
 } from "@frontend/types/narrator";
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
+import type { AgentCapabilityPatch, AgentCapabilityView } from "@shared/agent-capabilities";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type {
 	FileChangeEvidenceUncertaintyWarning,
 	FileChangeRevertAction,
@@ -16,10 +18,17 @@ import type {
 } from "@shared/file-change-protocol";
 import type { FileReference } from "@shared/file-reference";
 import type { GitWorkspaceSummary } from "@shared/git-workspace";
-import type { HumanAttentionPage } from "@shared/human-attention";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	type HistoryDetailPage,
+	type HistoryFallback,
+	type OlderHistoryTarget,
+} from "@shared/history-display";
+import { type HumanAttentionPage, sessionAttentionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
+import type { NarratorWindowManifest } from "@shared/narrator-window";
 import type { ContextUpdateDetail } from "@shared/prefix-context";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
@@ -27,6 +36,7 @@ import {
 	type TextDocumentRange,
 	type TextDocumentRef,
 } from "@shared/pretext-layout/text-document";
+import { QUESTION_TOOL_CALL_BATCH_LIMIT } from "@shared/question-protocol";
 import type { RequestRecordingDetail, SavedRecording } from "@shared/request-recording";
 import type { SubagentModelPools, SubagentModelUse } from "@shared/subagent-model-policy";
 import type { ToolEditPreview } from "@shared/tool-edit-preview";
@@ -37,8 +47,8 @@ import { narratorLoadingMetrics } from "../narrator-loading-metrics";
 import { createSharedInflight, type SharedReadOptions } from "../shared-inflight";
 import type { GitIdentity } from "./auth";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	getAuthSnapshot,
 	getToken,
@@ -147,6 +157,7 @@ export type FastModeSource = "user-default" | "override" | "primary" | "unavaila
 
 export interface FastModeResolution {
 	effectiveFastMode: boolean;
+	effectiveFastModeTier: FastModeTier | null;
 	fastModeSource: FastModeSource;
 	fastModeSourceNarratorId: string | null;
 }
@@ -849,6 +860,12 @@ async function stageLargeAttachments(
 	}
 }
 
+/** A decision locks its item on every surface, so a stalled request must end (then it is checked). */
+const DECISION_TIMEOUT_MS = 30_000;
+/** "Answer for me" responds only after a model has. */
+const REFLECTION_TIMEOUT_MS = 10 * 60_000;
+const decisionTimeout = (ms = DECISION_TIMEOUT_MS) => AbortSignal.timeout(ms);
+
 export const narratorsApi = {
 	getRequestRecordingDetail: (narratorId: string, requestId: string, signal?: AbortSignal) =>
 		request<RequestRecordingDetail>(
@@ -1110,7 +1127,7 @@ export const narratorsApi = {
 		permissionMode?: string;
 		startInPlanMode?: boolean;
 		reasoningEffort?: string | null;
-		fastModeOverride?: "inherit" | "on" | "off";
+		fastModeOverride?: FastModeOverride;
 		relaxedPlan?: boolean;
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
@@ -1226,6 +1243,7 @@ export const narratorsApi = {
 		opts?: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			olderTarget?: OlderHistoryTarget;
 			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
@@ -1237,6 +1255,10 @@ export const narratorsApi = {
 		const params = new URLSearchParams();
 		if (opts?.afterSeq != null) params.set("afterSeq", String(opts.afterSeq));
 		if (opts?.beforeSeq != null) params.set("beforeSeq", String(opts.beforeSeq));
+		if (opts?.olderTarget) {
+			params.set("historyLod", String(opts.olderTarget.lod));
+			params.set("visibleRows", String(opts.olderTarget.visibleRows));
+		}
 		if (opts?.aroundSeq != null) params.set("aroundSeq", String(opts.aroundSeq));
 		if (opts?.limit != null) params.set("limit", String(opts.limit));
 		if (opts?.messageVersion != null) params.set("messageVersion", String(opts.messageVersion));
@@ -1247,12 +1269,65 @@ export const narratorsApi = {
 			onResponseBytes: opts?.onResponseBytes,
 		}).then(decodeBlockPage);
 	},
+	// The same private surface and ACL as the document. An old server ignores
+	// manifest=1 and returns a v2 page; never mistake that response for an empty list.
+	getPretextWindowManifest: async (
+		id: string,
+		opts: {
+			afterSeq: number;
+			throughSeq?: number;
+			limit: number;
+			signal: AbortSignal;
+			maxResponseBytes: number;
+			onResponseBytes: (bytes: number) => void;
+		},
+	): Promise<NarratorWindowManifest | null> => {
+		const params = new URLSearchParams({
+			manifest: "1",
+			afterSeq: String(opts.afterSeq),
+			limit: String(opts.limit),
+		});
+		if (opts.throughSeq != null) params.set("throughSeq", String(opts.throughSeq));
+		const result = await request<NarratorWindowManifest | { protocol: 2 }>(
+			`/narrators/${id}/pretext-document?${params}`,
+			{
+				signal: opts.signal,
+				maxResponseBytes: opts.maxResponseBytes,
+				onResponseBytes: opts.onResponseBytes,
+			},
+		);
+		if ("protocol" in result) {
+			if (result.protocol === 2) return null;
+			throw new Error("Unrecognized narrator history protocol");
+		}
+		return result;
+	},
 	// Resolve a message id to its top-level seq coordinate (jump-to-message).
 	getMessageLocation: (id: string, messageId: string, signal?: AbortSignal) =>
 		request<MessageLocationResult>(
 			`/narrators/${id}/message-location/${encodeURIComponent(messageId)}`,
 			{ signal },
 		),
+	getHistoryDetail: (
+		narratorId: string,
+		messageId: string,
+		opts: Pick<HistoryFallback, "bodyRevision" | "stateRevision"> & {
+			offset?: number;
+			afterToolId?: string;
+			signal?: AbortSignal;
+		},
+	) => {
+		const params = new URLSearchParams({
+			bodyRevision: String(opts.bodyRevision),
+			stateRevision: String(opts.stateRevision),
+		});
+		if (opts.offset != null) params.set("offset", String(opts.offset));
+		if (opts.afterToolId != null) params.set("afterToolId", opts.afterToolId);
+		return request<HistoryDetailPage>(
+			`/narrators/${encodeURIComponent(narratorId)}/history-detail/${encodeURIComponent(messageId)}?${params}`,
+			{ signal: opts.signal, maxResponseBytes: HISTORY_DETAIL_MAX_BYTES },
+		);
+	},
 	// Bounded oversized-message scan used when the timeline cannot paginate.
 	getHistoryRecovery: (id: string, signal?: AbortSignal) =>
 		request<HistoryRecoveryResult>(`/narrators/${id}/history-recovery`, { signal }),
@@ -1597,9 +1672,16 @@ export const narratorsApi = {
 			method: "PUT",
 			body: JSON.stringify({ orderedIds }),
 		}),
-	getHumanAttention: (params?: { cursor?: string; limit?: number }, signal?: AbortSignal) => {
+	getHumanAttention: async (
+		params?: { narratorId?: string; cursor?: string; limit?: number },
+		signal?: AbortSignal,
+	) => {
 		const query = new URLSearchParams();
-		if (params?.cursor) query.set("cursor", params.cursor);
+		const cursor =
+			params?.narratorId === undefined
+				? params?.cursor
+				: sessionAttentionCursor(params.narratorId, params.cursor);
+		if (cursor) query.set("cursor", cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
 		return request<HumanAttentionPage>(`/narrators/human-attention${suffix}`, { signal });
@@ -1610,17 +1692,7 @@ export const narratorsApi = {
 		}),
 	getPendingPermissions: (id: string, signal?: AbortSignal) =>
 		request<PendingPermission[]>(`/narrators/${id}/permissions`, { signal }),
-	// Async AskUserQuestion inbox — separate from permissions because nothing is
-	// suspended waiting for these (see the AsyncQuestion type).
-	//
-	// The GLOBAL variant answers "is anything waiting on me anywhere", which the
-	// per-narrator one structurally cannot.
-	getAllAsyncQuestions: () =>
-		request<{
-			items: (AsyncQuestion & { narratorTitle: string | null })[];
-			openCount: number;
-			awaitedCount: number;
-		}>("/narrators/questions/all"),
+	// Session question summaries. The notification center uses the paginated attention list.
 	getAsyncQuestions: (
 		id: string,
 		params?: {
@@ -1628,19 +1700,35 @@ export const narratorsApi = {
 			filter?: "all" | "open" | "pending" | "history";
 			cursor?: string;
 			limit?: number;
+			/** Exact visible ledger rows; never paginate the conversation to find them. */
+			toolCallIds?: readonly string[];
 		},
+		signal?: AbortSignal,
 	) => {
 		const query = new URLSearchParams();
 		if (params?.status) query.set("status", params.status);
 		if (params?.filter) query.set("filter", params.filter);
 		if (params?.cursor) query.set("cursor", params.cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
+		if (params?.toolCallIds !== undefined) {
+			const ids = params.toolCallIds;
+			if (!ids.length || ids.length > QUESTION_TOOL_CALL_BATCH_LIMIT)
+				return Promise.reject(new RangeError("Invalid question tool call batch size"));
+			for (const toolCallId of ids) query.append("toolCallIds", toolCallId);
+		}
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
-		return request<{ items: AsyncQuestion[]; nextCursor: string | null; openCount: number }>(
-			`/narrators/${id}/questions${suffix}`,
-		);
+		return request<{
+			items: (AsyncQuestion & { canAct?: boolean })[];
+			nextCursor: string | null;
+			openCount: number;
+		}>(`/narrators/${id}/questions${suffix}`, { signal });
 	},
-	getAsyncQuestionDetail: (narratorId: string, questionId: string, cursor?: string) =>
+	getAsyncQuestionDetail: (
+		narratorId: string,
+		questionId: string,
+		cursor?: string,
+		signal?: AbortSignal,
+	) =>
 		request<{
 			question: AsyncQuestion;
 			supplements: {
@@ -1655,6 +1743,7 @@ export const narratorsApi = {
 			canAct?: boolean;
 		}>(
 			`/narrators/${narratorId}/questions/${questionId}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+			{ signal },
 		),
 	getGlobalQuestionPage: (filter: "open" | "pending" | "history", cursor?: string) => {
 		const query = new URLSearchParams({ filter, limit: "30" });
@@ -1677,6 +1766,7 @@ export const narratorsApi = {
 			{
 				method: "POST",
 				body: JSON.stringify(payload),
+				signal: decisionTimeout(),
 			},
 		),
 	answerAsyncQuestion: (
@@ -1689,26 +1779,28 @@ export const narratorsApi = {
 	) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/answer`,
-			{ method: "POST", body: JSON.stringify(payload) },
+			{ method: "POST", body: JSON.stringify(payload), signal: decisionTimeout() },
 		),
 	dismissAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/dismiss`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	ignoreAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/ignore`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	approvePermission: (requestId: string, payload?: PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/approve`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			...(payload ? { body: JSON.stringify(payload) } : {}),
 		}),
 	denyPermission: (requestId: string, messageOrPayload?: string | PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/deny`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			body: JSON.stringify(
 				typeof messageOrPayload === "string"
 					? { message: messageOrPayload }
@@ -1718,12 +1810,16 @@ export const narratorsApi = {
 	// "Answer later": release the loop without deciding, moving the question to the
 	// async inbox. Not a deny — the question is accepted, just postponed.
 	deferPermissionQuestion: (requestId: string) =>
-		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, { method: "POST" }),
+		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, {
+			method: "POST",
+			signal: decisionTimeout(),
+		}),
 	reflectQuestion: (requestId: string) =>
 		request<{ ok: boolean; answers: Record<string, string> }>(
 			`/narrators/permissions/${requestId}/reflect-question`,
 			{
 				method: "POST",
+				signal: decisionTimeout(REFLECTION_TIMEOUT_MS),
 			},
 		),
 	/**
@@ -1734,6 +1830,7 @@ export const narratorsApi = {
 	reflectPlan: (requestId: string) =>
 		request<{ ok: boolean; started: boolean }>(`/narrators/permissions/${requestId}/reflect-plan`, {
 			method: "POST",
+			signal: decisionTimeout(),
 		}),
 	disarmQuestionReflection: (requestId: string) =>
 		request<{ ok: boolean; disarmed: boolean }>(
@@ -1805,6 +1902,15 @@ export const narratorsApi = {
 	undoBrokenModelMigration: () =>
 		request<{ restored: number; skipped: number }>("/narrators/broken-models/undo", {
 			method: "POST",
+		}),
+	getAgentCapabilities: (id: string, signal?: AbortSignal) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			signal,
+		}),
+	updateAgentCapabilities: (id: string, patch: AgentCapabilityPatch) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			method: "PATCH",
+			body: JSON.stringify(patch),
 		}),
 	getCustomTraits: (id: string) => request<NarratorCustomTraits>(`/narrators/${id}/custom-traits`),
 	updateSubagentModelRestriction: (id: string, pools: SubagentModelPools) =>
@@ -1879,6 +1985,8 @@ export const narratorsApi = {
 			selectedId: string | null;
 			/** 会话没有自己的 pick 时跟随的侧栏文件夹身份；没有文件夹或未设置时为 null。 */
 			folderSelectedId?: string | null;
+			/** 子代理跟随的父会话身份（父会话自己的选择或其文件夹的）；不是子代理或都没设时为 null。 */
+			parentSelectedId?: string | null;
 		}>(`/narrators/${id}/git-identity`),
 	setNarratorGitIdentity: (id: string, identityId: string | null) =>
 		request<{ ok: boolean }>(`/narrators/${id}/git-identity`, {
@@ -1994,11 +2102,11 @@ export const narratorsApi = {
 			method: "PATCH",
 			body: JSON.stringify({ reasoningEffort }),
 		}),
-	updateNarratorFastMode: (id: string, fastModeOverride: "inherit" | "on" | "off") =>
+	updateNarratorFastMode: (id: string, fastModeOverride: FastModeOverride) =>
 		request<
 			FastModeResolution & {
 				ok: boolean;
-				fastModeOverride: "inherit" | "on" | "off";
+				fastModeOverride: FastModeOverride;
 				/** Compatibility response: the effective value, unlike the detail mirror. */
 				fastMode: boolean;
 			}

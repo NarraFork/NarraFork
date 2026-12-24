@@ -125,4 +125,13 @@ describe("sanitizeSvg — linear on hostile input", () => {
 			expect(performance.now() - start).toBeLessThan(2_000);
 		}
 	});
+
+	it("handles deeply nested elements quickly", () => {
+		const svg = `<svg xmlns="http://www.w3.org/2000/svg">${"<g>".repeat(300_000)}</svg>`;
+		const start = performance.now();
+		const out = sanitizeSvg(svg);
+		expect(performance.now() - start).toBeLessThan(500);
+		expect(out).toStartWith("<svg");
+		expect(out).toEndWith("</svg>");
+	});
 });

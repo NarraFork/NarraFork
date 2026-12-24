@@ -6,6 +6,7 @@
  * the imported history builds a provider request without dangling tool calls.
  */
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
 import type { InterchangeSession } from "@shared/session-interchange/model";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db";
@@ -27,6 +28,10 @@ import * as inbox from "../agent-runtime/inbox";
 import { compileDelegationPolicy, withDelegationDepth } from "../agent-runtime/policy";
 import { getCommunicationTopology } from "../narrator-communication/reader";
 import { mutateCommunication } from "../narrator-communication/service";
+import {
+	getLiveContextCharacters,
+	getNarratorContextComposition,
+} from "../narrator-context-composition";
 import { narratorService } from "../narrator-service";
 import { readSpecFile, writeSpecFile } from "../spec-vfs-service";
 import { toolCallRowColumns } from "../tool-call-output";
@@ -196,6 +201,82 @@ async function expectSendByTitleSlug(callerNarratorId: string, slug: string, rec
 }
 
 describe("importInterchangeSession", () => {
+	test("external GenUI calls and their results become plain text, including in children", async () => {
+		const timestamp = "2026-01-01T00:00:00.000Z";
+		const form = {
+			type: "tool_use" as const,
+			id: "ui",
+			name: "GenUI",
+			input: { action: "request", source: "private-form-source" },
+		};
+		const receipt = {
+			role: "tool_result" as const,
+			timestamp,
+			toolUseId: form.id,
+			output: "private-request-receipt",
+			isError: false,
+		};
+		const result = await importInterchangeSession(
+			session({
+				messages: [
+					{ role: "user", timestamp, blocks: [{ type: "text", text: "GenUI user text" }] },
+					{
+						role: "assistant",
+						timestamp,
+						blocks: [
+							form,
+							{ type: "text", text: "ordinary prose" },
+							{ type: "tool_use", id: "agent", name: "Agent", input: { prompt: "review" } },
+						],
+					},
+					receipt,
+					{ ...receipt, toolUseId: "agent", output: "reviewed" },
+				],
+				subagents: [
+					{
+						ref: "child",
+						parentToolUseId: "agent",
+						messages: [
+							// An out-of-order result and a duplicate id must not make a UI receipt public.
+							receipt,
+							{
+								role: "assistant",
+								timestamp,
+								blocks: [
+									{ ...form, name: "Read", input: {} },
+									{ ...form, input: { action: "render", source: "private-child-source" } },
+									{ ...form, id: "unpaired" },
+									{ ...form, id: "alias", name: "Other", input: { _originalToolName: "GenUI" } },
+								],
+							},
+							receipt,
+						],
+					},
+				],
+			}),
+			{ ownerUserId: USER, source: { format: "codex" } },
+		);
+		const childId = result.subagentIds[0] ?? "";
+		const refs = await refsOf(result.narratorId);
+		const placeholder = { type: "text", text: GEN_UI_PUBLIC_SUMMARY };
+		expect(refs[0]?.contentJson).toEqual([{ type: "text", text: "GenUI user text" }]);
+		expect(refs[1]?.contentJson).toEqual([
+			placeholder,
+			{ type: "text", text: "ordinary prose" },
+			expect.objectContaining({ type: "tool_use", name: "Agent" }),
+		]);
+		expect((await refsOf(childId))[0]?.contentJson).toEqual(Array(4).fill(placeholder));
+		for (const id of [result.narratorId, childId]) {
+			const calls = await db
+				.select(toolCallRowColumns)
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.narratorId, id));
+			expect(calls.map((call) => call.outputJson)).toEqual(id === childId ? [] : ["reviewed"]);
+			const history = await narratorService.getModelHistorySinceLastCompact(id);
+			expect(JSON.stringify(history)).not.toContain("private-");
+		}
+	});
+
 	test("creates a standalone narrator with ordered messages, tool calls and images", async () => {
 		const result = await importInterchangeSession(session(), {
 			ownerUserId: USER,
@@ -222,7 +303,7 @@ describe("importInterchangeSession", () => {
 		expect(assistant[0]?.providerMetadata).toEqual({ anthropic: { signature: "SIG" } });
 
 		const calls = await db
-			.select({ ...toolCallRowColumns, legacyOutputJson: narratorToolCalls.legacyOutputJson })
+			.select(toolCallRowColumns)
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, result.narratorId));
 		const byName = new Map(calls.map((c) => [c.toolName, c]));
@@ -230,7 +311,6 @@ describe("importInterchangeSession", () => {
 		expect(byName.get("Bash")).toMatchObject({
 			status: "success",
 			outputJson: "a.txt",
-			legacyOutputJson: null,
 			executionAttempt: 0,
 			executionIdentityVersion: 0,
 		});
@@ -241,6 +321,16 @@ describe("importInterchangeSession", () => {
 			.map((b) => b.id);
 		expect(blockIds).toEqual([byName.get("Bash")?.toolUseId, byName.get("Read")?.toolUseId]);
 		for (const id of blockIds) expect(id).toMatch(/^toolu_nfimp_[A-Za-z0-9_-]+$/);
+
+		// The numeric projection counts tool bodies once, but not the image or signature.
+		const { totals } = await getNarratorContextComposition(result.narratorId);
+		expect(totals.filter(({ chars }) => chars > 0)).toEqual([
+			{ category: "user", chars: "look at this".length },
+			{ category: "assistant", chars: "checking".length + "done".length },
+			{ category: "reasoning", chars: "thinking".length },
+			{ category: "toolCall", chars: '{"command":"ls"}'.length + '{"file_path":"x"}'.length },
+			{ category: "toolResult", chars: '"a.txt"'.length + '"ENOENT"'.length },
+		]);
 	});
 
 	test("the imported history builds a provider request with every call answered", async () => {
@@ -336,6 +426,10 @@ describe("importInterchangeSession", () => {
 		expect(refs[2]?.isCompact).toBe(1);
 		const narrator = await narratorService.getById(result.narratorId);
 		expect(narrator.contextSummary).toBe("SUMMARY OF EARLIER WORK");
+		expect(await getLiveContextCharacters(result.narratorId)).toMatchObject({
+			summaryChars: "SUMMARY OF EARLIER WORK".length,
+			historyChars: "new question".length + "new answer".length,
+		});
 
 		const history = await narratorService.getModelHistorySinceLastCompact(result.narratorId);
 		const text = JSON.stringify(history);

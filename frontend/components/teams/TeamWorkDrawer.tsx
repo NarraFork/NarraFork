@@ -55,8 +55,6 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActivityLine } from "./TeamActivity";
-import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	changeRequestText,
 	diffLineKind,
@@ -68,6 +66,8 @@ import {
 	showsStat,
 } from "./team-page-model";
 import { ATTENTION_BG, ATTENTION_TEXT, DiffCount, MONO, StatusDot, TABULAR } from "./team-page-ui";
+import { ActivityLine } from "./TeamActivity";
+import { MergeRequestButton } from "./TeamMergeRequest";
 
 const DIFF_COLOR = {
 	add: {
@@ -173,7 +173,7 @@ function FileDiff({
 						const kind = diffLineKind(line);
 						return (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: the lines of one diff, in order
+								// the lines of one diff, in order
 								key={index}
 								data-line-kind={kind}
 								style={{
@@ -751,7 +751,7 @@ export function TeamWorkItemView({
 	const { t } = useTranslation("projects");
 	const detail = useTeamWorkItem(projectId, teamId, itemId, enabled);
 	const [revising, setRevising] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new request reopens the text
+	// a new request reopens the text
 	useEffect(() => {
 		setRevising(!!startRevising && !!itemId);
 	}, [itemId, startRevising, revisingRequestId]);

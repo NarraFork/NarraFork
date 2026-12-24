@@ -616,17 +616,18 @@ async function detailOf(id: string): Promise<OutlineDigestDetailResponse> {
 const ROW = '[data-attention-id="outline:d:digest"]';
 const REPORT = "[data-testid=outline-report]";
 
+async function openDigestCard(page: Page) {
+	await until(page, "digest in the project details", has, `${ROW} [data-attention-jump]`);
+	await call(page, (f, s) => f.click(s as never), `${ROW} [data-attention-jump]`);
+	await until(page, "digest card", has, `[data-attention-round] ${ROW}`);
+}
+
 describe("the inbox's digest row", () => {
 	test("the latest unread report in short, the other one, the confirmations since, and undo", async () => {
 		const expected = await detailOf(d2Id);
 		const { page, errors } = await open("/");
-		await until(page, "the digest row", has, ROW);
+		await openDigestCard(page);
 		expect(await call(page, (f, s) => f.textOf(s as never), ROW)).toContain("2 report(s) to read");
-		await call(
-			page,
-			(f, s) => f.click(s as never),
-			`${ROW} [data-testid=outline-attention-review]`,
-		);
 		await until(page, "the report in short", has, `${REPORT}[data-compact=true]`);
 		expect(
 			await call(page, (f, s) => f.attrs(s as never, "data-report-id" as never), REPORT),
@@ -764,21 +765,23 @@ describe("the inbox's digest row", () => {
 		const { page, errors } = await open("/");
 		// The first import and lazyWithRetry's retry both fail; the next one loads.
 		await call(page, (f) => f.failDigestRowImports(2));
-		await until(page, "the digest row", has, ROW);
-		await call(
-			page,
-			(f, s) => f.click(s as never),
-			`${ROW} [data-testid=outline-attention-review]`,
-		);
+		await openDigestCard(page);
 		await until(page, "the failure in the row", has, `${ROW} [data-testid=outline-digest-failed]`);
 		expect(await call(page, (f) => f.rowImportAttempts())).toBe(2);
-		// The rest of the drawer is still there.
-		expect(
-			await call(page, (f, s) => f.exists(s as never), "[data-attention-kind=outline_decision]"),
-		).toBe(true);
+		// Failure is isolated to this card: returning to the other items still works.
+		expect(await call(page, (f, s) => f.exists(s as never), "[data-attention-round] button")).toBe(
+			true,
+		);
 		await call(page, (f, s) => f.click(s as never), "[data-testid=outline-digest-retry]");
 		await until(page, "the row's view", has, `${ROW} [data-testid=outline-digest]`);
 		expect(await call(page, (f) => f.rowImportAttempts())).toBe(3);
+		await page.keyboard.press("Escape");
+		await until(
+			page,
+			"other decisions still accessible",
+			has,
+			'[data-attention-jump^="outline:q:"]',
+		);
 		expect(errors).toEqual([]);
 		await page.close();
 	}, 60_000);
@@ -786,12 +789,7 @@ describe("the inbox's digest row", () => {
 	test("at 360 px, in Chinese and dark: no horizontal scroll", async () => {
 		for (const scheme of ["light", "dark"] as const) {
 			const { page, errors } = await open("/", { lang: "zh-CN", width: 360, scheme });
-			await until(page, "the digest row", has, ROW);
-			await call(
-				page,
-				(f, s) => f.click(s as never),
-				`${ROW} [data-testid=outline-attention-review]`,
-			);
+			await openDigestCard(page);
 			await until(page, "the report in short", has, `${REPORT}[data-compact=true]`);
 			expect(await call(page, (f, s) => f.textOf(s as never), REPORT)).toContain("代你做的");
 			await expectNoSideScroll(page, ".mantine-Drawer-content");
@@ -800,12 +798,7 @@ describe("the inbox's digest row", () => {
 			await page.close();
 		}
 		const { page } = await open("/", { scheme: "dark" });
-		await until(page, "the digest row", has, ROW);
-		await call(
-			page,
-			(f, s) => f.click(s as never),
-			`${ROW} [data-testid=outline-attention-review]`,
-		);
+		await openDigestCard(page);
 		await until(page, "the report in short", has, `${REPORT}[data-compact=true]`);
 		await shot(page, "drawer-dark-desktop");
 		await page.close();
@@ -1410,12 +1403,7 @@ describe("the reports page", () => {
 describe("Got it", () => {
 	test("marks every unread report and the confirmations read: the row goes", async () => {
 		const { page, errors } = await open("/");
-		await until(page, "the digest row", has, ROW);
-		await call(
-			page,
-			(f, s) => f.click(s as never),
-			`${ROW} [data-testid=outline-attention-review]`,
-		);
+		await openDigestCard(page);
 		await until(page, "the row's view", has, "[data-testid=outline-digest-seen]");
 		await call(page, (f, s) => f.click(s as never), "[data-testid=outline-digest-seen]");
 		await until(page, "the row to go", (f, s) => !f.exists(s as never), ROW);

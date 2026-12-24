@@ -22,18 +22,19 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { type CompactMessageDetail, isCompactRetryableDetail } from "@shared/compact-message";
+import { parseModelSelection } from "@shared/model-selection";
 import { IconArrowsMinimize, IconChevronDown } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAllModels } from "../../../hooks/useModels";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import type { CompactRetryModel, RetryFailedCompactResponse } from "../../../lib/api/narrators";
 import { consumeCompactLiveStream } from "../../../lib/compact-live-stream";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { MarkdownContent } from "../markdown/MarkdownContent";
-import { ModelMenuItems } from "../model/ModelMenuItems";
 import { MODEL_MENU_POSITIONING } from "../model/model-menu-selection";
+import { ModelMenuItems } from "../model/ModelMenuItems";
 
 export const COMPACTING_MARKER_ATTR = "data-compacting-marker";
 export const COMPACT_DETAIL_QUERY_GC_TIME_MS = 30_000;
@@ -750,7 +751,11 @@ export function CompactSummaryModal({
 	const retryModel =
 		compactDetail?.model ?? compactDetail?.attempts.at(-1)?.model ?? summaryModelValue;
 	const selectedModelValue = compactDetail?.pendingModel ?? retryModel;
-	const selectedRetryModel = visibleModels.find((model) => model.value === selectedModelValue);
+	// Old attempts remain readable, but can't become a new selection or a settings write.
+	const canReuseModel = !!parseModelSelection(selectedModelValue);
+	const selectedRetryModel = canReuseModel
+		? visibleModels.find((model) => model.value === selectedModelValue)
+		: undefined;
 	const retryModelLabel = selectedRetryModel
 		? selectedRetryModel.provider
 			? `${providerLabels?.[selectedRetryModel.provider] ?? selectedRetryModel.provider} · ${selectedRetryModel.label}`
@@ -758,7 +763,7 @@ export function CompactSummaryModal({
 		: (selectedModelValue ?? t("compactRetryModel"));
 
 	const handleSaveSummaryModel = async () => {
-		if (!selectedModelValue) return;
+		if (!canReuseModel) return;
 		setSavingSummaryModel(true);
 		try {
 			await api.updateRuntimeSettings({ agent: { summaryModel: selectedModelValue } });
@@ -1181,7 +1186,6 @@ export function CompactSummaryModal({
 									opened={retryModelMenuOpened}
 									onChange={setRetryModelMenuOpened}
 									position="bottom-start"
-									width={280}
 									withinPortal
 									{...MODEL_MENU_POSITIONING}
 									zIndex={1100}
@@ -1224,7 +1228,7 @@ export function CompactSummaryModal({
 									size="xs"
 									variant="subtle"
 									loading={savingSummaryModel}
-									disabled={!selectedModelValue}
+									disabled={!canReuseModel}
 									onClick={() => void handleSaveSummaryModel()}
 								>
 									{t("saveSummaryModel")}

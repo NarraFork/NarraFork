@@ -226,8 +226,7 @@ export interface SpecTasksWriteHooks {
 }
 
 export type SpecFileWriteResult =
-	| { ok: true }
-	| { ok: false; protectedMutations: SpecProtectedMutation[] };
+	{ ok: true } | { ok: false; protectedMutations: SpecProtectedMutation[] };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Operation inputs

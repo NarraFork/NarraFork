@@ -6,7 +6,7 @@ import {
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, authorizedFetch, readFetchError } from "../lib/api";
+import { api, ApiError, authorizedFetch, readFetchError } from "../lib/api";
 import {
 	sameUpdateSource,
 	settingsSourceIdentity,
@@ -318,7 +318,7 @@ export function useUpdateCheck(intervalMs = 60 * 60_000) {
 	const updateAvailable = !dismissed && !checkFailed && data?.updateAvailable === true;
 
 	// Auto-reset dismissed flag when version changes
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-run when latestVersion changes
+	// intentionally re-run when latestVersion changes
 	useEffect(() => {
 		setDismissed(false);
 	}, [data?.latestVersion, data?.source, data?.repository, data?.settingsKey]);

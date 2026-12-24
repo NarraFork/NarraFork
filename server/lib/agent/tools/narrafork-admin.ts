@@ -101,6 +101,8 @@ export function maskSettingsSecrets(value: unknown, key = ""): unknown {
 	if (value && typeof value === "object") {
 		const out: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			// Personal grants contain other administrators' identities and approval receipts.
+			if (key === "agent" && k === "modelRoutingGrants") continue;
 			out[k] = maskSettingsSecrets(v, k);
 		}
 		return out;
@@ -243,30 +245,41 @@ function annotateSettings(
 // Tool definition
 // ---------------------------------------------------------------------------
 
-export function isPermissionRuleAutoApproveMutation(
+function mutatesAgentField(
+	field: "permissionRuleAutoApprove" | "computerUse" | "modelRouting" | "modelRoutingGrants",
 	action: string,
 	path?: string,
 	value?: Record<string, unknown>,
 ): boolean {
+	const targets = (key: string, root: string) => key === root || key.startsWith(`${root}.`);
+	const root = `agent.${field}`;
 	if (action === "reset_setting") {
-		return !path || path === "agent" || path === "agent.permissionRuleAutoApprove";
+		return !path || path === "agent" || targets(path, root);
 	}
 	if (action !== "update_settings" || !value) return false;
-	if (Object.hasOwn(value, "agent.permissionRuleAutoApprove")) return true;
+	if (Object.keys(value).some((key) => targets(key, root))) return true;
 	if (!Object.hasOwn(value, "agent")) return false;
 	const agent = value.agent;
 	return (
 		!agent ||
 		typeof agent !== "object" ||
 		Array.isArray(agent) ||
-		Object.hasOwn(agent, "permissionRuleAutoApprove")
+		Object.keys(agent).some((key) => targets(key, field))
 	);
+}
+
+export function isPermissionRuleAutoApproveMutation(
+	action: string,
+	path?: string,
+	value?: Record<string, unknown>,
+): boolean {
+	return mutatesAgentField("permissionRuleAutoApprove", action, path, value);
 }
 
 export const narraforkAdminTool: ToolDefinition = {
 	name: "NarraForkAdmin",
 	description:
-		"Manage NarraFork server settings (admin only). " +
+		"Manage NarraFork server settings (admin only). Use ModelRouting instead for automatic model source priorities. " +
 		"Actions: get_settings (all settings with docs), " +
 		"get_setting (single key by dot-path), " +
 		"update_settings (partial merge, requires approval), " +
@@ -304,6 +317,31 @@ export const narraforkAdminTool: ToolDefinition = {
 			return {
 				output:
 					"permissionRuleAutoApprove can only be changed by a human administrator in settings.",
+				isError: true,
+			};
+		}
+		// The switch for the host desktop, and the program it starts: an agent may not turn on (or
+		// repoint) its own access.
+		if (mutatesAgentField("computerUse", action, path, value)) {
+			return {
+				output:
+					"ComputerUse settings (agent.computerUse) can only be changed by a human administrator in " +
+					"Settings > AI Agent > Safety guards, or on the switch that a ComputerUse call shows in " +
+					"the conversation while desktop control is off.",
+				isError: true,
+			};
+		}
+		if (mutatesAgentField("modelRoutingGrants", action, path, value)) {
+			return {
+				output:
+					"Only an administrator can change their own ModelRouting approval preference in Settings.",
+				isError: true,
+			};
+		}
+		// Route changes need source validation, revision checks and an undo target.
+		if (mutatesAgentField("modelRouting", action, path, value)) {
+			return {
+				output: "Use ModelRouting to preview, set or reset model source priorities.",
 				isError: true,
 			};
 		}

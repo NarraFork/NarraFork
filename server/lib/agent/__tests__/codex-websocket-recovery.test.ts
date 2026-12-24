@@ -11,13 +11,14 @@
  * Each server below speaks the subset of the protocol the transport reads:
  * `response.created` → optional content → `response.completed`.
  */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { RecordingFrame, RecordingRequest, RequestRecording } from "@shared/request-recording";
 import type { ServerWebSocket } from "bun";
+import NodeWebSocket from "ws";
 import {
+	clearCodexResponsesWebSocketSessions,
 	type CodexResponsesRequestBody,
 	CodexWebSocketRetryableError,
-	clearCodexResponsesWebSocketSessions,
 	streamCodexResponsesWebSocket,
 } from "../codex-websocket";
 import { diagnosticsFromError } from "../error-diagnostics";
@@ -522,8 +523,7 @@ function turnStateFrame(turnState = "sticky-1"): string {
 
 function requestTurnState(server: TestServer, requestIndex: number): unknown {
 	const metadata = server.requests[requestIndex]?.body.client_metadata as
-		| Record<string, unknown>
-		| undefined;
+		Record<string, unknown> | undefined;
 	return metadata?.["x-codex-turn-state"];
 }
 
@@ -660,24 +660,27 @@ test.each([
 	["close", 503, true],
 	["message", 400, false],
 	["close", 400, false],
-] as const)("preserves string error text and structured retry classification (%s, %i)", async (delivery, status, retryable) => {
-	// No retry keywords in the message: classification must use the supplied status.
-	const message = "backend rejected this request";
-	const frame = JSON.stringify({ type: "error", status, error: message });
-	const server = startServer(({ send, close }) => {
-		if (delivery === "message") send(frame);
-		else close(1011, frame);
-	});
-	activeServer = server;
+] as const)(
+	"preserves string error text and structured retry classification (%s, %i)",
+	async (delivery, status, retryable) => {
+		// No retry keywords in the message: classification must use the supplied status.
+		const message = "backend rejected this request";
+		const frame = JSON.stringify({ type: "error", status, error: message });
+		const server = startServer(({ send, close }) => {
+			if (delivery === "message") send(frame);
+			else close(1011, frame);
+		});
+		activeServer = server;
 
-	// No requestDump collector: correct errors cannot depend on dump being enabled.
-	const result = await runChat(createChatProvider(server));
-	expect(result.error).toBeInstanceOf(ProviderInvalidStateError);
-	expect(result.error).toMatchObject({ message, status, code: "api_error" });
-	expect(diagnosticsFromError(result.error)).toMatchObject({ message, statusCode: status });
-	expect(isRetryableError(result.error)).toBe(retryable);
-	expect(server.requests).toHaveLength(1);
-});
+		// No requestDump collector: correct errors cannot depend on dump being enabled.
+		const result = await runChat(createChatProvider(server));
+		expect(result.error).toBeInstanceOf(ProviderInvalidStateError);
+		expect(result.error).toMatchObject({ message, status, code: "api_error" });
+		expect(diagnosticsFromError(result.error)).toMatchObject({ message, statusCode: status });
+		expect(isRetryableError(result.error)).toBe(retryable);
+		expect(server.requests).toHaveLength(1);
+	},
+);
 
 test("preserves detail, code and nested statusCode on a typed WS error", async () => {
 	const server = startServer(({ send }) => {
@@ -703,34 +706,34 @@ test("preserves detail, code and nested statusCode on a typed WS error", async (
 	});
 });
 
-test.each([
-	false,
-	true,
-])("surfaces errors inside completed frames instead of an empty response (usage=%s)", async (withUsage) => {
-	const server = startServer(({ send }) => {
-		send(
-			JSON.stringify({
-				type: "response.completed",
-				response: {
-					id: "failed-response",
-					status: "failed",
-					error: { message: "upstream rejected", code: "server_error", statusCode: 503 },
-					...(withUsage ? { usage: { input_tokens: 4, output_tokens: 0 } } : {}),
-				},
-			}),
-		);
-	});
-	activeServer = server;
-	const result = await runChat(createChatProvider(server));
-	expect(result.error).toBeUndefined();
-	expect(result.events.find((event) => event.invalidState)?.invalidState).toMatchObject({
-		message: "upstream rejected",
-		reason: "server_error",
-		diagnostics: { message: "upstream rejected", code: "server_error", statusCode: 503 },
-	});
-	expect(result.events.filter((event) => event.usage)).toHaveLength(withUsage ? 1 : 0);
-	expect(server.requests).toHaveLength(1);
-});
+test.each([false, true])(
+	"surfaces errors inside completed frames instead of an empty response (usage=%s)",
+	async (withUsage) => {
+		const server = startServer(({ send }) => {
+			send(
+				JSON.stringify({
+					type: "response.completed",
+					response: {
+						id: "failed-response",
+						status: "failed",
+						error: { message: "upstream rejected", code: "server_error", statusCode: 503 },
+						...(withUsage ? { usage: { input_tokens: 4, output_tokens: 0 } } : {}),
+					},
+				}),
+			);
+		});
+		activeServer = server;
+		const result = await runChat(createChatProvider(server));
+		expect(result.error).toBeUndefined();
+		expect(result.events.find((event) => event.invalidState)?.invalidState).toMatchObject({
+			message: "upstream rejected",
+			reason: "server_error",
+			diagnostics: { message: "upstream rejected", code: "server_error", statusCode: 503 },
+		});
+		expect(result.events.filter((event) => event.usage)).toHaveLength(withUsage ? 1 : 0);
+		expect(server.requests).toHaveLength(1);
+	},
+);
 
 test("empty error sentinels on metadata and completed frames do not fail a healthy turn", async () => {
 	const server = startServer(({ send }) => {
@@ -776,6 +779,119 @@ test("an explicit policy refusal outranks an incomplete output-limit reason", as
 		message: "blocked",
 	});
 	expect(server.requests).toHaveLength(1);
+});
+
+const rejectedTier = JSON.stringify({
+	type: "error",
+	status: 400,
+	error: { message: "Unsupported parameter: service_tier" },
+});
+
+function speedRequest(): CodexResponsesRequestBody {
+	return {
+		model: "gpt-6.2-sol",
+		stream: true,
+		input: [userMessage("hello")] as CodexResponsesRequestBody["input"],
+		service_tier: "ultrafast",
+	};
+}
+
+test("a rejected speed retries on a fresh socket with a standard hint and signature", async () => {
+	const server = startServer(({ requestIndex, send }) => {
+		if (requestIndex === 0) return send(rejectedTier);
+		for (const frame of completedFrames(`speed-${requestIndex}`, "ok")) send(frame);
+	});
+	activeServer = server;
+	// Exercise the official-domain header policy, but connect only to our local fixture.
+	const target = server.baseUrl.replace("http:", "ws:");
+	const native = NodeWebSocket;
+	mock.module("ws", () => ({
+		default: class extends native {
+			constructor(_url: string | URL, options?: NodeWebSocket.ClientOptions) {
+				super(target, options);
+			}
+		},
+	}));
+	try {
+		const official = { ...server, baseUrl: "https://chatgpt.com/backend-api/codex" };
+		const request = speedRequest();
+		expect(collectText(await runStream(official, { request }))).toBe("ok");
+		expect(request.service_tier).toBe("ultrafast");
+		expect(server.requests.map(({ body }) => body.service_tier)).toEqual(["ultrafast", undefined]);
+		expect(server.handshakes.map((h) => h.get("x-codex-routing-hint"))).toEqual([
+			"model=gpt-6.2-sol;tier=ultrafast",
+			"model=gpt-6.2-sol",
+		]);
+		expect(server.requests[1].body.input).toEqual(request.input);
+		expect(server.requests[1].body.previous_response_id).toBeUndefined();
+		const next = speedRequest();
+		delete next.service_tier;
+		next.input.push(userMessage("follow up") as (typeof next.input)[number]);
+		await runStream(official, { request: next });
+		expect(server.requests[2].body.previous_response_id).toBe("speed-1");
+		expect(server.connectionCount()).toBe(2);
+	} finally {
+		mock.module("ws", () => ({ default: native }));
+	}
+});
+
+function clippedTierError(status: number, param: string, message = "not supported") {
+	const text = JSON.stringify({
+		type: "error",
+		status,
+		error: { code: "unsupported_parameter", param, message: message.repeat(10) },
+	});
+	return text.slice(0, 123);
+}
+
+test("a 123-byte close with an explicit 400 service_tier rejection retries without the tier", async () => {
+	const reason = clippedTierError(400, "service_tier");
+	expect(Buffer.byteLength(reason)).toBe(123);
+	expect(() => JSON.parse(reason)).toThrow();
+	activeServer = startServer(({ requestIndex, close, send }) => {
+		if (requestIndex === 0) return close(1011, reason);
+		for (const frame of completedFrames("standard", "ok")) send(frame);
+	});
+	expect(collectText(await runStream(activeServer, { request: speedRequest() }))).toBe("ok");
+	expect(activeServer.requests.map(({ body }) => body.service_tier)).toEqual([
+		"ultrafast",
+		undefined,
+	]);
+});
+
+test.each([clippedTierError(403, "service_tier"), clippedTierError(400, "service_tier_extra")])(
+	"an unrelated truncated close does not strip the tier: %s",
+	async (reason) => {
+		activeServer = startServer(({ close }) => close(1011, reason));
+		const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+		expect(error).toBeInstanceOf(Error);
+		expect(activeServer.requests).toHaveLength(1);
+	},
+);
+
+test("a policy verdict in a truncated close takes precedence over tier recovery", async () => {
+	const reason = clippedTierError(400, "service_tier", "cyber_policy");
+	activeServer = startServer(({ close }) => close(1008, reason));
+	const events = await runStream(activeServer, { request: speedRequest() });
+	expect(events[0]?.invalidState?.reason).toBe("cyber_policy");
+	expect(activeServer.requests).toHaveLength(1);
+});
+
+test("a second service tier rejection on close does not replay again", async () => {
+	activeServer = startServer(({ close }) => close(1011, rejectedTier));
+	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+	expect(error).toBeInstanceOf(ProviderInvalidStateError);
+	expect(activeServer.requests).toHaveLength(2);
+});
+
+test("never resend a service tier rejection after visible output", async () => {
+	activeServer = startServer(({ send }) => {
+		send(JSON.stringify({ type: "response.output_text.delta", delta: "partial", output_index: 0 }));
+		send(rejectedTier);
+	});
+	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+	expect(error).toBeInstanceOf(ProviderInvalidStateError);
+	expect(activeServer.requests).toHaveLength(1);
 });
 
 test("reconnects and completes the turn when upstream reports its connection limit", async () => {
@@ -1002,61 +1118,60 @@ const recoverableErrors = [
 ];
 
 for (const { code, frame } of recoverableErrors) {
-	test.each([
-		"error frame",
-		"close reason",
-		"truncated close reason",
-	])(`preserves sticky routing across two chat calls after resumable ${code} (%s)`, async (delivery) => {
-		const server = startServer(({ requestIndex, send, close }) => {
-			if (requestIndex === 0) {
-				send(turnStateFrame());
-				send(JSON.stringify({ type: "response.created", response: { id: "resp-partial" } }));
-				send(JSON.stringify({ type: "response.output_text.delta", delta: "partial" }));
-				if (delivery === "error frame") send(frame);
-				else if (delivery === "close reason") close(1011, JSON.stringify({ error: { code } }));
-				else close(1011, frame.slice(0, 123));
-				return;
+	test.each(["error frame", "close reason", "truncated close reason"])(
+		`preserves sticky routing across two chat calls after resumable ${code} (%s)`,
+		async (delivery) => {
+			const server = startServer(({ requestIndex, send, close }) => {
+				if (requestIndex === 0) {
+					send(turnStateFrame());
+					send(JSON.stringify({ type: "response.created", response: { id: "resp-partial" } }));
+					send(JSON.stringify({ type: "response.output_text.delta", delta: "partial" }));
+					if (delivery === "error frame") send(frame);
+					else if (delivery === "close reason") close(1011, JSON.stringify({ error: { code } }));
+					else close(1011, frame.slice(0, 123));
+					return;
+				}
+				for (const completed of completedFrames("resp-resumed", "continued")) send(completed);
+			});
+			activeServer = server;
+			const provider = createChatProvider(server);
+
+			const first = await runChat(provider);
+			expect(collectText(first.events)).toBe("partial");
+			expect(first.error).toBeInstanceOf(CodexWebSocketRetryableError);
+			expect(first.error).toMatchObject({ code, retryable: true, resumable: true });
+			// The first generator has fully unwound through catch/finally. No replay
+			// occurred inside it: continuation belongs to the NEXT chat invocation.
+			expect(server.requests).toHaveLength(1);
+			expect(server.connectionCount()).toBe(1);
+
+			const history = [
+				userMessage("hello"),
+				{ role: "assistant", content: [{ type: "output_text", text: "partial" }] },
+			];
+			const second = await runChat(provider, { history, content: "continue" });
+			expect(second.error).toBeUndefined();
+			expect(collectText(second.events)).toBe("continued");
+			expect(server.requests).toHaveLength(2);
+			expect(server.connectionCount()).toBe(2);
+			expect(server.requests[1]?.connectionIndex).toBe(1);
+			expect(server.requests[1]?.body.previous_response_id).toBeUndefined();
+			expect(server.requests[1]?.body.input).toEqual([
+				defaultDeveloperPrefix,
+				...history,
+				userMessage("continue"),
+			]);
+			expect(requestTurnState(server, 0)).toBeUndefined();
+			expect(requestTurnState(server, 1)).toBe("sticky-1");
+			// WS routing state rides response.create.client_metadata, NOT handshake
+			// headers (docs/codex-websocket.md). Conversation identity stays stable.
+			for (const headers of server.handshakes) {
+				expect(headers.get("authorization")).toBe("Bearer sk-local-test-only");
+				expect(headers.get("session-id")).toBe("conv-chat-recovery");
+				expect(headers.get("x-codex-turn-state")).toBeNull();
 			}
-			for (const completed of completedFrames("resp-resumed", "continued")) send(completed);
-		});
-		activeServer = server;
-		const provider = createChatProvider(server);
-
-		const first = await runChat(provider);
-		expect(collectText(first.events)).toBe("partial");
-		expect(first.error).toBeInstanceOf(CodexWebSocketRetryableError);
-		expect(first.error).toMatchObject({ code, retryable: true, resumable: true });
-		// The first generator has fully unwound through catch/finally. No replay
-		// occurred inside it: continuation belongs to the NEXT chat invocation.
-		expect(server.requests).toHaveLength(1);
-		expect(server.connectionCount()).toBe(1);
-
-		const history = [
-			userMessage("hello"),
-			{ role: "assistant", content: [{ type: "output_text", text: "partial" }] },
-		];
-		const second = await runChat(provider, { history, content: "continue" });
-		expect(second.error).toBeUndefined();
-		expect(collectText(second.events)).toBe("continued");
-		expect(server.requests).toHaveLength(2);
-		expect(server.connectionCount()).toBe(2);
-		expect(server.requests[1]?.connectionIndex).toBe(1);
-		expect(server.requests[1]?.body.previous_response_id).toBeUndefined();
-		expect(server.requests[1]?.body.input).toEqual([
-			defaultDeveloperPrefix,
-			...history,
-			userMessage("continue"),
-		]);
-		expect(requestTurnState(server, 0)).toBeUndefined();
-		expect(requestTurnState(server, 1)).toBe("sticky-1");
-		// WS routing state rides response.create.client_metadata, NOT handshake
-		// headers (docs/codex-websocket.md). Conversation identity stays stable.
-		for (const headers of server.handshakes) {
-			expect(headers.get("authorization")).toBe("Bearer sk-local-test-only");
-			expect(headers.get("session-id")).toBe("conv-chat-recovery");
-			expect(headers.get("x-codex-turn-state")).toBeNull();
-		}
-	});
+		},
+	);
 
 	test(`preserves the latest sticky token across chat calls after exhausted ${code} retries`, async () => {
 		const server = startServer(({ requestIndex, send }) => {
@@ -1132,42 +1247,42 @@ for (const { code, frame } of recoverableErrors) {
 	});
 }
 
-test.each([
-	"error frame",
-	"close reason",
-])("ordinary errors still clear sticky state before the next chat (%s)", async (delivery) => {
-	const failure = JSON.stringify({
-		type: "error",
-		status: 400,
-		error: { code: "invalid_request_error", message: "bad request" },
-	});
-	const server = startServer(({ requestIndex, send, close }) => {
-		if (requestIndex === 0) {
-			send(turnStateFrame());
-			send(JSON.stringify({ type: "response.output_text.delta", delta: "partial" }));
-			if (delivery === "error frame") send(failure);
-			else close(1011, failure);
-			return;
-		}
-		for (const completed of completedFrames("resp-after-error", "fresh")) send(completed);
-	});
-	activeServer = server;
-	const provider = createChatProvider(server);
+test.each(["error frame", "close reason"])(
+	"ordinary errors still clear sticky state before the next chat (%s)",
+	async (delivery) => {
+		const failure = JSON.stringify({
+			type: "error",
+			status: 400,
+			error: { code: "invalid_request_error", message: "bad request" },
+		});
+		const server = startServer(({ requestIndex, send, close }) => {
+			if (requestIndex === 0) {
+				send(turnStateFrame());
+				send(JSON.stringify({ type: "response.output_text.delta", delta: "partial" }));
+				if (delivery === "error frame") send(failure);
+				else close(1011, failure);
+				return;
+			}
+			for (const completed of completedFrames("resp-after-error", "fresh")) send(completed);
+		});
+		activeServer = server;
+		const provider = createChatProvider(server);
 
-	const first = await runChat(provider);
-	expect(collectText(first.events)).toBe("partial");
-	expect(first.error).toBeInstanceOf(Error);
-	expect(first.error).not.toBeInstanceOf(CodexWebSocketRetryableError);
-	expect((first.error as Error).message).toContain("bad request");
+		const first = await runChat(provider);
+		expect(collectText(first.events)).toBe("partial");
+		expect(first.error).toBeInstanceOf(Error);
+		expect(first.error).not.toBeInstanceOf(CodexWebSocketRetryableError);
+		expect((first.error as Error).message).toContain("bad request");
 
-	const second = await runChat(provider);
-	expect(second.error).toBeUndefined();
-	expect(collectText(second.events)).toBe("fresh");
-	expect(server.requests).toHaveLength(2);
-	expect(server.requests[1]?.connectionIndex).toBe(1);
-	expect(server.requests[1]?.body.previous_response_id).toBeUndefined();
-	expect(requestTurnState(server, 1)).toBeUndefined();
-});
+		const second = await runChat(provider);
+		expect(second.error).toBeUndefined();
+		expect(collectText(second.events)).toBe("fresh");
+		expect(server.requests).toHaveLength(2);
+		expect(server.requests[1]?.connectionIndex).toBe(1);
+		expect(server.requests[1]?.body.previous_response_id).toBeUndefined();
+		expect(requestTurnState(server, 1)).toBeUndefined();
+	},
+);
 
 test("normal abort still clears sticky state before the next chat", async () => {
 	const server = startServer(({ requestIndex, send }) => {
@@ -1276,103 +1391,108 @@ test.each([
 	["response.completed", "cyber_policy"],
 	["response.incomplete", "content_filter"],
 	["response.incomplete", "max_output_tokens"],
-])("discards the chain when the consumer immediately breaks on invalidState (%s: %s)", async (delivery, reason) => {
-	const server = startServer(({ requestIndex, send, close }) => {
-		if (requestIndex === 1) {
-			if (delivery === "error frame") {
-				send(CYBER_POLICY_FRAME);
-			} else if (delivery === "close reason") {
-				// Keep this valid JSON within the RFC 6455 close-reason limit so it
-				// exercises the structured close branch, not the truncated fallback.
-				close(1008, JSON.stringify({ error: { code: reason, message: "blocked" } }));
-			} else if (delivery === "truncated close reason") {
-				const truncated = CYBER_POLICY_FRAME.slice(0, 123);
-				expect(() => JSON.parse(truncated)).toThrow();
-				close(1008, truncated);
-			} else {
-				send(
-					JSON.stringify({
-						type: delivery,
-						response: {
-							id: "resp-rejected",
-							...(delivery !== "response.incomplete"
-								? { status: "failed", error: { code: reason, message: "blocked" } }
-								: { incomplete_details: { reason } }),
-						},
-					}),
-				);
-			}
-			return;
-		}
-		if (requestIndex === 0) send(turnStateFrame());
-		for (const frame of completedFrames(`resp-${requestIndex}`, "ok")) send(frame);
-	});
-	activeServer = server;
-	const provider = createChatProvider(server);
-	const { default: WebSocket } = await import("ws");
-	// Inspect the real client's state, not a delayed server-side close callback.
-	let sendingClient: InstanceType<typeof WebSocket> | undefined;
-	const originalSend = WebSocket.prototype.send;
-	const sendSpy = spyOn(WebSocket.prototype, "send").mockImplementation(function (
-		this: InstanceType<typeof WebSocket>,
-		...args
-	) {
-		sendingClient = this;
-		Reflect.apply(originalSend, this, args);
-	});
-	let clientClosedAtInvalidState = false;
-	try {
-		const first = await runChat(provider);
-		expect(first.error).toBeUndefined();
-		expect(collectText(first.events)).toBe("ok");
-
-		const rejected = await runChat(
-			provider,
-			{ history: [userMessage("hello")], content: "blocked" },
-			(event) => {
-				if (event.invalidState) {
-					clientClosedAtInvalidState = sendingClient?.readyState === WebSocket.CLOSED;
-					// The real agent loop returns here. Draining the generator would
-					// execute cleanup AFTER yield and hide the leaked socket/chain.
-					return "break";
+])(
+	"discards the chain when the consumer immediately breaks on invalidState (%s: %s)",
+	async (delivery, reason) => {
+		const server = startServer(({ requestIndex, send, close }) => {
+			if (requestIndex === 1) {
+				if (delivery === "error frame") {
+					send(CYBER_POLICY_FRAME);
+				} else if (delivery === "close reason") {
+					// Keep this valid JSON within the RFC 6455 close-reason limit so it
+					// exercises the structured close branch, not the truncated fallback.
+					close(1008, JSON.stringify({ error: { code: reason, message: "blocked" } }));
+				} else if (delivery === "truncated close reason") {
+					const truncated = CYBER_POLICY_FRAME.slice(0, 123);
+					expect(() => JSON.parse(truncated)).toThrow();
+					close(1008, truncated);
+				} else {
+					send(
+						JSON.stringify({
+							type: delivery,
+							response: {
+								id: "resp-rejected",
+								...(delivery !== "response.incomplete"
+									? { status: "failed", error: { code: reason, message: "blocked" } }
+									: { incomplete_details: { reason } }),
+							},
+						}),
+					);
 				}
-			},
-		);
-		expect(rejected.error).toBeUndefined();
-		expect(rejected.events.filter((event) => event.invalidState)).toHaveLength(1);
-		expect(rejected.events.find((event) => event.invalidState)?.invalidState?.reason).toBe(reason);
-		// No replay, reconnect, or fallback within the rejected chat. Its request
-		// really continued a successful response; there is stale state to discard.
-		expect(server.requests).toHaveLength(2);
-		expect(server.connectionCount()).toBe(1);
-		expect(server.requests[1]?.connectionIndex).toBe(0);
-		expect(server.requests[1]?.body.previous_response_id).toBe("resp-0");
-		expect(server.requests[1]?.body.input).toEqual([userMessage("blocked")]);
+				return;
+			}
+			if (requestIndex === 0) send(turnStateFrame());
+			for (const frame of completedFrames(`resp-${requestIndex}`, "ok")) send(frame);
+		});
+		activeServer = server;
+		const provider = createChatProvider(server);
+		const { default: WebSocket } = await import("ws");
+		// Inspect the real client's state, not a delayed server-side close callback.
+		let sendingClient: InstanceType<typeof WebSocket> | undefined;
+		const originalSend = WebSocket.prototype.send;
+		const sendSpy = spyOn(WebSocket.prototype, "send").mockImplementation(function (
+			this: InstanceType<typeof WebSocket>,
+			...args
+		) {
+			sendingClient = this;
+			Reflect.apply(originalSend, this, args);
+		});
+		let clientClosedAtInvalidState = false;
+		try {
+			const first = await runChat(provider);
+			expect(first.error).toBeUndefined();
+			expect(collectText(first.events)).toBe("ok");
 
-		const history = [userMessage("hello"), userMessage("blocked")];
-		const next = await runChat(provider, { history, content: "next" });
-		expect(next.error).toBeUndefined();
-		expect(collectText(next.events)).toBe("ok");
-		expect(server.requests).toHaveLength(3);
-		expect(server.requests[2]?.body.previous_response_id).toBeUndefined();
-		expect(server.requests[2]?.body.input).toEqual([
-			defaultDeveloperPrefix,
-			...history,
-			userMessage("next"),
-		]);
-		expect(server.requests[2]?.connectionIndex).toBe(1);
-		expect(server.connectionCount()).toBe(2);
-		expect(clientClosedAtInvalidState).toBe(true);
-		// Only the connection-scoped response chain is discarded. Sticky routing
-		// and the credential identity retain their existing semantics.
-		expect(requestTurnState(server, 2)).toBe("sticky-1");
-		for (const headers of server.handshakes) {
-			expect(headers.get("authorization")).toBe("Bearer sk-local-test-only");
+			const rejected = await runChat(
+				provider,
+				{ history: [userMessage("hello")], content: "blocked" },
+				(event) => {
+					if (event.invalidState) {
+						clientClosedAtInvalidState = sendingClient?.readyState === WebSocket.CLOSED;
+						// The real agent loop returns here. Draining the generator would
+						// execute cleanup AFTER yield and hide the leaked socket/chain.
+						return "break";
+					}
+				},
+			);
+			expect(rejected.error).toBeUndefined();
+			expect(rejected.events.filter((event) => event.invalidState)).toHaveLength(1);
+			expect(rejected.events.find((event) => event.invalidState)?.invalidState?.reason).toBe(
+				reason,
+			);
+			// No replay, reconnect, or fallback within the rejected chat. Its request
+			// really continued a successful response; there is stale state to discard.
+			expect(server.requests).toHaveLength(2);
+			expect(server.connectionCount()).toBe(1);
+			expect(server.requests[1]?.connectionIndex).toBe(0);
+			expect(server.requests[1]?.body.previous_response_id).toBe("resp-0");
+			expect(server.requests[1]?.body.input).toEqual([userMessage("blocked")]);
+
+			const history = [userMessage("hello"), userMessage("blocked")];
+			const next = await runChat(provider, { history, content: "next" });
+			expect(next.error).toBeUndefined();
+			expect(collectText(next.events)).toBe("ok");
+			expect(server.requests).toHaveLength(3);
+			expect(server.requests[2]?.body.previous_response_id).toBeUndefined();
+			expect(server.requests[2]?.body.input).toEqual([
+				defaultDeveloperPrefix,
+				...history,
+				userMessage("next"),
+			]);
+			expect(server.requests[2]?.connectionIndex).toBe(1);
+			expect(server.connectionCount()).toBe(2);
+			expect(clientClosedAtInvalidState).toBe(true);
+			// Only the connection-scoped response chain is discarded. Sticky routing
+			// and the credential identity retain their existing semantics.
+			expect(requestTurnState(server, 2)).toBe("sticky-1");
+			for (const headers of server.handshakes) {
+				expect(headers.get("authorization")).toBe("Bearer sk-local-test-only");
+			}
+		} finally {
+			sendSpy.mockRestore();
 		}
-	} finally {
-		sendSpy.mockRestore();
-	}
-});
+	},
+);
 
 test("a nested request on a busy session runs on an ephemeral socket without touching the parent chain", async () => {
 	// Reflection gates run a nested request under the SAME sticky key while the

@@ -33,7 +33,7 @@ anchors:
   - server/services/postgres-file-change-blob-catalog.ts
   - server/services/postgres-file-change-evidence-store.ts
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 38b560cefd57dc6defb5fc23c1866f27bcc6ba19
 ---
 # 文件变更证据
 

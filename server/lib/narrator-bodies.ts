@@ -151,9 +151,9 @@ export function bodySql(alias: string, fromBlocks: boolean): string {
  * smaller; a limit on the body itself uses `storedBodyBytesSql`, which is exact.
  */
 export function bodyBytesSql(alias: string, fromBlocks: boolean): string {
-	const json = `length(CAST(${alias}.content_json AS BLOB))`;
+	const json = `octet_length(${alias}.content_json)`;
 	if (!fromBlocks) return json;
-	return `CASE WHEN ${alias}.body_format = 2 AND ${alias}.body_bytes > 0
+	return `CASE WHEN ${alias}.body_bytes > 0 AND ${blocksCurrentSql(alias)}
 		THEN ${alias}.body_bytes ELSE ${json} END`;
 }
 
@@ -206,6 +206,19 @@ export function boundedBodyText(
 
 const ID_BATCH = 500;
 
+/** Small per-block identity captured alongside the body in the worker snapshot. */
+export interface DisplayBlockLayout {
+	id: string;
+	ordinal: number;
+	kind: string;
+	subtype: string | null;
+	phase: string;
+	revision: number;
+	wireId: string | null;
+	attemptId: string | null;
+	length: number;
+	hasOriginal: number;
+}
 /**
  * Each envelope's block rows, assembled into the array they store, by message id.
  * `charge` sees each stored payload and state before it is parsed, for readers that
@@ -215,23 +228,41 @@ export function blockBodies(
 	db: Database,
 	messageIds: readonly string[],
 	charge?: (stored: string) => void,
+	onLayout?: (messageId: string, layout: DisplayBlockLayout) => void,
 ): Map<string, unknown[]> {
 	const rows = new Map<string, Array<{ payload: unknown; state: unknown }>>();
+	const layoutFields = onLayout
+		? `, id, ordinal, kind, subtype, phase, revision, wire_id AS wireId,
+			attempt_id AS attemptId, original_payload IS NOT NULL AS hasOriginal`
+		: "";
 	for (let start = 0; start < messageIds.length; start += ID_BATCH) {
 		const ids = messageIds.slice(start, start + ID_BATCH);
 		const batch = db
 			.query(
-				`SELECT message_id AS messageId, payload, state FROM narrator_blocks
+				`SELECT message_id AS messageId, payload, state${layoutFields} FROM narrator_blocks
 				 WHERE message_id IN (${ids.map(() => "?").join(",")}) ORDER BY message_id, ordinal`,
 			)
-			.all(...ids) as Array<{ messageId: string; payload: string; state: string | null }>;
+			.iterate(...ids) as Iterable<
+			{ messageId: string; payload: string; state: string | null } & Omit<
+				DisplayBlockLayout,
+				"length"
+			>
+		>;
 		for (const row of batch) {
 			if (charge) {
 				charge(row.payload);
 				if (row.state !== null) charge(row.state);
 			}
 			const list = rows.get(row.messageId) ?? [];
-			list.push({ payload: parseStored(row.payload), state: parseStored(row.state) });
+			const payload = parseStored(row.payload);
+			if (onLayout) {
+				const { messageId, payload: _payload, state: _state, ...layout } = row;
+				onLayout(messageId, {
+					...layout,
+					length: isRecord(payload) && Array.isArray(payload.raw) ? payload.raw.length : -1,
+				});
+			}
+			list.push({ payload, state: parseStored(row.state) });
 			rows.set(row.messageId, list);
 		}
 	}

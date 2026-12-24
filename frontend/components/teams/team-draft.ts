@@ -23,8 +23,7 @@ export interface TeamDraftErrors {
 }
 
 export type TeamDraftCheck =
-	| { ok: true; payload: CreateTeamPayload }
-	| { ok: false; errors: TeamDraftErrors };
+	{ ok: true; payload: CreateTeamPayload } | { ok: false; errors: TeamDraftErrors };
 
 /** The route body for a draft, or the fields the route would refuse. */
 export function checkTeamDraft(draft: TeamDraftInput): TeamDraftCheck {

@@ -14,14 +14,18 @@ import { ERROR_CATALOG } from "@shared/error-catalog";
 import { installImmediateTransactionDefault } from "../../db/immediate-transactions";
 import {
 	DB_LOCK_LOG_INTERVAL_MS,
+	dbBundleFramesFromStack,
 	DbBusyError,
 	dbBusyErrorFrom,
 	dbCallSiteFromStack,
 	getDbLockErrorStats,
 	recordDbLockError,
 	resetDbLockErrorStatsForTests,
+	runAtDbSite,
 	runInDbRetryScope,
+	setDbLockContentionListener,
 } from "../db-busy";
+import { withDbRetry } from "../db-resilience";
 import { sqliteLockCode, UNCODED_LOCK_ERROR } from "../db-worker/failure";
 import { logger } from "../logger";
 
@@ -50,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
 	warn.mockRestore();
 	resetDbLockErrorStatsForTests();
+	setDbLockContentionListener(undefined);
 });
 
 describe("sqliteLockCode", () => {
@@ -102,6 +107,46 @@ describe("DbBusyError", () => {
 		expect(error.operation).toBe("db_operation");
 		expect(error.cause).toBe(cause);
 		expect(Object.keys(error)).not.toContain("cause");
+	});
+
+	test("the probe's verdict picks the wording; the behaviour code stays DB_BUSY", () => {
+		const held = (lockHolder: ConstructorParameters<typeof DbBusyError>[0]) =>
+			new DbBusyError(lockHolder);
+		const programs = held({
+			lockHolder: {
+				holder: "outside_this_process",
+				heldMs: 31_400,
+				inProcessWriters: [],
+				processes: [
+					{ pid: 11, command: "rsync" },
+					{ pid: 12, command: "narrafork" },
+				],
+			},
+		});
+		expect(programs).toMatchObject({
+			code: "DB_BUSY",
+			statusCode: 503,
+			messageCode: "DB_BUSY_HELD_BY_PROGRAMS",
+			messageParams: { seconds: 31, programs: "rsync (pid 11), narrafork (pid 12)" },
+		});
+		expect(programs.message).toContain("about 31 s");
+		expect(
+			held({
+				lockHolder: { holder: "outside_this_process", heldMs: 1_240, inProcessWriters: [] },
+			}),
+		).toMatchObject({ messageCode: "DB_BUSY_HELD_OUTSIDE", messageParams: { seconds: 1.2 } });
+		expect(
+			held({
+				lockHolder: {
+					holder: "in_process_writer",
+					heldMs: 9_000,
+					inProcessWriters: ["token-recalculation"],
+				},
+			}),
+		).toMatchObject({
+			messageCode: "DB_BUSY_HELD_IN_PROCESS",
+			messageParams: { seconds: 9, writers: "token-recalculation" },
+		});
 	});
 
 	test("dbBusyErrorFrom passes a DbBusyError through and wraps only lock errors", () => {
@@ -202,5 +247,87 @@ describe("recordDbLockError", () => {
 			other.close();
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+/** A compiled binary's stack: minified, no source paths, one bundle file. */
+const BUNDLE_STACK = [
+	"SQLiteError: database is locked",
+	"    at run (native)",
+	"    at a (/$bunfs/root/narrafork:12:3456)",
+	"    at b (B:/~BUN/root/narrafork.exe:12:7890)",
+	"    at c (/home/someone/private/thing.js:1:1)",
+	"    at d (/$bunfs/root/narrafork:13:5)",
+].join("\n");
+
+describe("call sites in release builds", () => {
+	test("bundle frames keep only the bundle's name and position", () => {
+		expect(dbBundleFramesFromStack(BUNDLE_STACK)).toEqual([
+			"narrafork:12:3456",
+			"narrafork.exe:12:7890",
+			"narrafork:13:5",
+		]);
+		expect(dbBundleFramesFromStack(STACK)).toEqual([]);
+		expect(dbBundleFramesFromStack(undefined)).toEqual([]);
+	});
+
+	test("a stack from a binary logs bundle frames; a named site replaces the stack's", () => {
+		// From source the caller's own frame still names a site; a binary would log `unknown`.
+		recordDbLockError(busy("SQLITE_BUSY", BUNDLE_STACK), { source: "transaction", now: 1 });
+		expect(warn.mock.calls[0][1]).toMatchObject({
+			frames: ["narrafork:12:3456", "narrafork.exe:12:7890", "narrafork:13:5"],
+		});
+		expect(JSON.stringify(warn.mock.calls)).not.toContain("someone");
+
+		runAtDbSite("narrator-block-sync:sweep", () =>
+			recordDbLockError(busy("SQLITE_BUSY", BUNDLE_STACK), { source: "transaction", now: 2 }),
+		);
+		expect(warn.mock.calls[1][1]).toMatchObject({ site: "narrator-block-sync:sweep" });
+		expect(warn.mock.calls[1][1]).not.toHaveProperty("frames");
+		expect(getDbLockErrorStats().map(({ site }) => site)).toEqual([
+			expect.stringMatching(/^server\/lib\/__tests__\/db-busy\.test\.ts:\d+$/),
+			"narrator-block-sync:sweep",
+		]);
+	});
+});
+
+describe("lock contention notices", () => {
+	test("an outside-retry lock error tells the listener its site, every time", () => {
+		const seen: string[] = [];
+		setDbLockContentionListener((operation) => seen.push(operation));
+		recordDbLockError(busy("SQLITE_BUSY", STACK), { source: "transaction", now: 1 });
+		recordDbLockError(busy("SQLITE_BUSY", STACK), { source: "transaction", now: 2 });
+		recordDbLockError(busy("SQLITE_BUSY", BUNDLE_STACK), { source: "http", now: 3 });
+		runAtDbSite("narrator-block-sync:sweep", () =>
+			recordDbLockError(busy(), { source: "transaction", now: 4 }),
+		);
+		recordDbLockError(busy("SQLITE_CONSTRAINT"), { source: "transaction", now: 5 });
+		expect(seen).toEqual([
+			"server/services/narrator-service.ts:812",
+			"server/services/narrator-service.ts:812",
+			expect.stringMatching(/^server\/lib\/__tests__\/db-busy\.test\.ts:\d+$/),
+			"narrator-block-sync:sweep",
+		]);
+	});
+
+	test("withDbRetry tells the listener of each failed attempt, and survives a bad one", async () => {
+		const seen: string[] = [];
+		setDbLockContentionListener((operation) => {
+			seen.push(operation);
+			throw new Error("listener broke");
+		});
+		let attempts = 0;
+		const result = await withDbRetry(
+			async () => {
+				if (++attempts < 3) throw busy();
+				return "ok";
+			},
+			{
+				label: "updateToolCallResult",
+				clock: { now: () => 0, sleep: async () => {}, random: () => 0 },
+			},
+		);
+		expect(result).toBe("ok");
+		expect(seen).toEqual(["updateToolCallResult", "updateToolCallResult"]);
 	});
 });

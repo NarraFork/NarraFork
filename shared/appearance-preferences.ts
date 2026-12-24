@@ -48,6 +48,7 @@ export const APPEARANCE_PREFERENCES = {
 		"narrafork_narrator_bottom_spacing_resize",
 	),
 	narrafork_lod_alt_gesture: local(true, "narrafork_lod_alt_gesture"),
+	narrafork_selection_buttons: local(true, "narrafork_selection_buttons"),
 	// Retired: the round-folding switch was removed with its feature. The entry stays so an
 	// account that synced it still validates (`isAccountAppearanceValues` rejects the WHOLE
 	// stored object on one unknown key, which would drop every other synced preference).

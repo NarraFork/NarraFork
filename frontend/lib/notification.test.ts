@@ -107,7 +107,7 @@ describe("triggerNotification dedup", () => {
 		updateAsyncQuestionAttention("n1", "q1", true, "Title", prefs);
 		updateAsyncQuestionAttention("n1", "q1", true, "Title", prefs);
 		expect(constructed).toBe(1);
-		expect(decodeURIComponent(favicon.href)).toContain("#fab005");
+		expect(decodeURIComponent(favicon.href)).toContain("#fdb500");
 		updateAsyncQuestionAttention("n1", "q1", false);
 		expect(favicon.href.startsWith("data:image/svg+xml")).toBe(false);
 		updateAsyncQuestionAttention("n1", "q1", true, "Title", prefs);
@@ -119,7 +119,7 @@ describe("triggerNotification dedup", () => {
 		triggerNotification("n1", "Title", "waiting", prefs, "turn-1");
 		updateAsyncQuestionAttention("n1", "q1", true, "Title", prefs);
 		updateAsyncQuestionAttention("n1", "q1", false);
-		expect(decodeURIComponent(favicon.href)).toContain("#fab005");
+		expect(decodeURIComponent(favicon.href)).toContain("#fdb500");
 		triggerNotification("n1", "Title", "waiting", prefs, "turn-1");
 		expect(constructed).toBe(2);
 	});
@@ -129,15 +129,15 @@ describe("triggerNotification dedup", () => {
 		updateAsyncQuestionAttention("n1", "q1", true);
 		updateAsyncQuestionAttention("n1", "q2", true);
 		updateAsyncQuestionAttention("n1", "q1", false);
-		expect(decodeURIComponent(favicon.href)).toContain("#fab005");
+		expect(decodeURIComponent(favicon.href)).toContain("#fdb500");
 		updateAsyncQuestionAttention("n1", "q2", false);
-		expect(decodeURIComponent(favicon.href)).toContain("#40c057");
+		expect(decodeURIComponent(favicon.href)).toContain("#00873d");
 	});
 
 	test("question favicon cleanup does not depend on notification preferences", () => {
 		updateAsyncQuestionAttention("n1", "q1", true, "Title", { ...prefs, notifyOnWaiting: false });
 		expect(constructed).toBe(0);
-		expect(decodeURIComponent(favicon.href)).toContain("#fab005");
+		expect(decodeURIComponent(favicon.href)).toContain("#fdb500");
 		updateAsyncQuestionAttention("n1", "q1", false);
 		expect(favicon.href.startsWith("data:image/svg+xml")).toBe(false);
 	});

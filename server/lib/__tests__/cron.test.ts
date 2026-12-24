@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isValidCron, nextCronRun } from "../cron";
+import { cronParseError, isValidCron, nextCronRun } from "../cron";
 
 describe("isValidCron", () => {
 	test("accepts common valid expressions", () => {
@@ -48,4 +48,33 @@ describe("nextCronRun", () => {
 		const next = nextCronRun("0 9 * * *", "Asia/Shanghai", from);
 		expect(next).toBe("2026-01-01T01:00:00.000Z");
 	});
+});
+
+describe("stepped ranges saved under croner 10", () => {
+	const from = new Date("2026-01-01T22:30:00Z");
+
+	test.each([
+		["0 1-24/2 * * *", "0 1-23/2 * * *"],
+		["*/10 0-24/5 * * *", "*/10 0-23/5 * * *"],
+		["0-60/7 * * * *", "0-59/7 * * * *"],
+		["0-60/7 * * * * *", "0-59/7 * * * * *"],
+		["0 9 1-32/2 * *", "0 9 1-31/2 * *"],
+		["0 9 * * 1-8/2", "0 9 * * 1-7/2"],
+		["0 8,1-24/12 * * *", "0 8,1-23/12 * * *"],
+	])("%s still runs, at the same times as %s", (saved, bounded) => {
+		expect(isValidCron(saved)).toBe(true);
+		expect(nextCronRun(saved, "UTC", from)).toBe(nextCronRun(bounded, "UTC", from));
+	});
+
+	test("a range that steps past the maximum stays invalid", () => {
+		for (const expr of ["0 0-24/2 * * *", "0-60/5 * * * *", "0 24-30/2 * * *"])
+			expect(isValidCron(expr)).toBe(false);
+	});
+});
+
+test("cronParseError separates an unusable expression from one that has no run left", () => {
+	expect(cronParseError("garbage")).toContain("CronPattern");
+	expect(cronParseError("0 9 * * *", "Not/AZone")).not.toBeNull();
+	expect(cronParseError("0 0 30 2 *")).toBeNull();
+	expect(cronParseError("0 1-24/2 * * *")).toBeNull();
 });

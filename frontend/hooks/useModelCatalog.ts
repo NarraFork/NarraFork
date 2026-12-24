@@ -1,3 +1,4 @@
+import { parseAutoModelValue } from "@shared/auto-model";
 import type { ModelDescription } from "@shared/model-catalog/schema/api";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import {
@@ -9,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getAuthSnapshot, subscribeAuth } from "../lib/api/client";
-import { type ModelCatalogOptionsInput, modelCatalogApi } from "../lib/api/model-catalog";
+import { modelCatalogApi, type ModelCatalogOptionsInput } from "../lib/api/model-catalog";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 
 export const modelCatalogKeys = {
@@ -23,7 +24,6 @@ export const modelCatalogKeys = {
 			input.scope ?? "all",
 			input.q ?? "",
 			input.sourceModelId ?? "",
-			input.aggregationId ?? "",
 			input.cursor ?? "",
 			input.limit ?? 40,
 		] as const,
@@ -127,6 +127,35 @@ export function useModelOptions(input: ModelCatalogOptionsInput, opened: boolean
 	});
 }
 
+/** An unobserved auto trigger needs just one projected provider. Do not read settings,
+ * warm the entire picker, or populate concreteValue/usage/parameter state from it. */
+export function useAutoSourcePreview(
+	value: string | null | undefined,
+	enabled: boolean,
+	narratorId?: string,
+) {
+	const { generation, hasToken } = useSyncExternalStore(
+		subscribeAuth,
+		getAuthSnapshot,
+		getAuthSnapshot,
+	);
+	const modelId = parseAutoModelValue(value);
+	return useQuery({
+		queryKey: ["model-catalog", "source-preview", generation, narratorId ?? null, modelId],
+		enabled: enabled && !!modelId && hasToken,
+		queryFn: async ({ signal }) => {
+			if (!modelId || generation !== getAuthSnapshot().generation)
+				throw new DOMException("Session changed", "AbortError");
+			const data = await modelCatalogApi.sourcePreview(modelId, narratorId, { signal });
+			if (generation !== getAuthSnapshot().generation)
+				throw new DOMException("Session changed", "AbortError");
+			return data;
+		},
+		retry: false,
+		staleTime: 30000,
+		gcTime: 60000,
+	});
+}
 /** Prefer the already-authorized narrator DTO; never fetch its default placeholder. */
 export function useRuntimeModel({
 	model,
@@ -300,10 +329,18 @@ function describe(model: string) {
 }
 
 /** One provider entry's effective fields, their origins and its overrides. */
-export function useModelDescription(model: string | undefined, enabled = true) {
+export function useModelDescription(model: string | undefined, enabled = true, editor = false) {
 	return useQuery({
-		queryKey: modelCatalogKeys.model(model ?? ""),
-		queryFn: () => describe(model as string),
+		queryKey: editor
+			? [...modelCatalogKeys.model(model ?? ""), "editor"]
+			: modelCatalogKeys.model(model ?? ""),
+		queryFn: async () => {
+			if (!model) throw new Error("Missing model");
+			if (!editor) return describe(model);
+			const info = (await modelCatalogApi.describe([model], true)).models[0];
+			if (!info) throw new Error(`No metadata for ${model}`);
+			return info;
+		},
 		enabled: enabled && !!model,
 		staleTime: 30_000,
 	});

@@ -26,6 +26,7 @@ import {
 	postgresContextQuery,
 	readContextHistoryEntries,
 	sqliteContextQuery,
+	workerReadContextQuery,
 	yieldContextReader,
 } from "./context-composition-history";
 import { readContextSegments } from "./context-composition-projection";
@@ -77,13 +78,23 @@ function compositionOf(
 
 /** Dependency injection keeps tests on disposable SQLite schemas. */
 export function createContextCharacterService(database: Database) {
-	return createContextCharacterServiceFromQuery(sqliteContextQuery(database));
+	return createContextCharacterServiceFromQuery(sqliteContextQuery(database), (signal) =>
+		workerReadContextQuery(database, signal),
+	);
 }
 
-export function createContextCharacterServiceFromQuery(query: ContextQuery) {
+/**
+ * `viewerQueryFor` serves the viewer's reads ({@link get}, {@link liveCharacters}), with
+ * the caller's cancellation; the run path keeps `query`, since it pins what the provider
+ * request was built from.
+ */
+export function createContextCharacterServiceFromQuery(
+	query: ContextQuery,
+	viewerQueryFor: (signal?: AbortSignal) => ContextQuery = () => query,
+) {
 	const usageBlob = narratorContextBlobSelectSql(["contextUsageSnapshotJson"]);
-	const metadata = async (id: string) => {
-		const row = await query.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
+	const metadata = async (id: string, source: ContextQuery = query) => {
+		const row = await source.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
 			`SELECT n.runtime_registration_json AS "registration", n.context_system_chars AS "systemChars",
 			 n.context_summary_chars AS "summaryChars", n.context_tools_chars AS "toolsChars",
 			 ${usageBlob.columns} FROM narrators n ${usageBlob.join} WHERE n.id = ?`,
@@ -98,10 +109,13 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 		id: string,
 		placement: OwnTurnPlacement,
 		signal?: AbortSignal,
+		checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+		source: ContextQuery = query,
 	): Promise<{ segments: ContextSegment[]; truncated: boolean }> {
 		const segments: ContextSegment[] = [];
-		for await (const entry of readContextHistoryEntries(query, id, {
+		for await (const entry of readContextHistoryEntries(source, id, {
 			topLevelToolUseId: placement,
+			checkEmptyStats,
 			check: () => {
 				if (signal?.aborted) throw new DOMException("Context composition cancelled", "AbortError");
 			},
@@ -330,9 +344,61 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 				preparing.delete(id);
 			}
 		},
+		/** Capture numbers only, before finalize clears the request's usage snapshot. */
+		async compactBasis(id: string) {
+			const meta = await metadata(id);
+			if (!meta) throw new NotFoundError("Narrator", id);
+			// A newly frozen request may not have usage yet. Never pair its character
+			// count with the previous request's tokens.
+			const held = unwritten.get(id);
+			const stored = parseContextSnapshot(meta.usage);
+			const request = held?.source === "usage" ? held : stored;
+			const input = held?.inputCharacters ?? stored?.inputCharacters;
+			return {
+				// Media costs are included in prompt tokens but not in text length.
+				tokensPerChar:
+					request?.source === "usage" &&
+					request.occupiedTokens &&
+					request.inputCharacters &&
+					!request.inputCharacters.hasMedia
+						? request.occupiedTokens / request.inputCharacters.totalChars
+						: undefined,
+				// The request's system count includes the OLD summary. Runtime columns
+				// already separate it; keep only the fixed part for older/missing columns.
+				systemChars: input ? Math.max(0, input.systemChars - meta.summaryChars) : 0,
+				toolsChars: input?.toolsChars ?? 0,
+			};
+		},
+		/** The viewer's live projection, never the pin of a still-running pre-compact request. */
+		async liveCharacters(
+			id: string,
+			signal?: AbortSignal,
+			checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+		) {
+			signal?.throwIfAborted();
+			const viewerQuery = viewerQueryFor(signal);
+			const meta = await metadata(id, viewerQuery);
+			if (!meta) throw new NotFoundError("Narrator", id);
+			const history = await historySegments(
+				id,
+				placementOf(meta),
+				signal,
+				checkEmptyStats,
+				viewerQuery,
+			);
+			signal?.throwIfAborted();
+			if (history.truncated) return null;
+			return {
+				systemChars: safeCharacters(meta.systemChars),
+				toolsChars: safeCharacters(meta.toolsChars),
+				summaryChars: safeCharacters(meta.summaryChars),
+				historyChars: history.segments.reduce((total, segment) => total + segment.chars, 0),
+			};
+		},
 		async get(id: string, signal?: AbortSignal): Promise<ContextComposition> {
 			signal?.throwIfAborted();
-			const meta = await metadata(id);
+			const viewerQuery = viewerQueryFor(signal);
+			const meta = await metadata(id, viewerQuery);
 			if (!meta) throw new NotFoundError("Narrator", id);
 			// A held snapshot is newer than the column; read it as the column would hold it.
 			const held = unwritten.get(id);
@@ -341,7 +407,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			);
 			const pinned = usage?.composition;
 			if (pinned) {
-				const row = await query.get<{ json: string }>(
+				const row = await viewerQuery.get<{ json: string }>(
 					`SELECT segments_json AS "json" FROM narrator_context_pins WHERE generation = ? AND narrator_id = ?`,
 					[pinned.generation, id],
 				);
@@ -357,7 +423,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 					};
 				}
 			}
-			const history = await historySegments(id, placementOf(meta), signal);
+			const history = await historySegments(id, placementOf(meta), signal, undefined, viewerQuery);
 			const segments = liveSegments(meta, history.segments);
 			const totals = groupContextSegments(segments);
 			return {
@@ -466,6 +532,24 @@ export async function storeContextRuntimeCharacters(
 	values: { systemChars?: number; toolsChars?: number },
 ): Promise<void> {
 	await (await currentService()).storeRuntime(narratorId, values);
+}
+
+export async function captureCompactBasis(narratorId: string) {
+	try {
+		return await (await currentService()).compactBasis(narratorId);
+	} catch (error) {
+		// Calibration is optional: a failed read must not prevent the summary request.
+		logger.warn("Failed to read pre-compact usage", { narratorId, error: String(error) });
+		return null;
+	}
+}
+
+export async function getLiveContextCharacters(
+	narratorId: string,
+	signal?: AbortSignal,
+	checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+) {
+	return (await currentService()).liveCharacters(narratorId, signal, checkEmptyStats);
 }
 
 export async function getNarratorContextComposition(

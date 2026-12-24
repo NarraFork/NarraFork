@@ -682,16 +682,15 @@ describe("worker SQLite SQL diagnostics", () => {
 		}
 	}, 5000);
 
-	test.each([
-		"post-failure",
-		"quota",
-	] as const)("shared continuity marks the host unknown while the next native SQL is held (%s)", async (mode) => {
-		const dir = mkdtempSync(join(tmpdir(), "nf-sql-continuity-worker-"));
-		directories.push(dir);
-		const path = join(dir, "worker.ts");
-		writeFileSync(
-			path,
-			`
+	test.each(["post-failure", "quota"] as const)(
+		"shared continuity marks the host unknown while the next native SQL is held (%s)",
+		async (mode) => {
+			const dir = mkdtempSync(join(tmpdir(), "nf-sql-continuity-worker-"));
+			directories.push(dir);
+			const path = join(dir, "worker.ts");
+			writeFileSync(
+				path,
+				`
 			import { Database } from "bun:sqlite";
 			import { parentPort } from "node:worker_threads";
 			import { createWorkerSqlDiagnostics } from ${JSON.stringify(new URL("../sql-diagnostics.ts", import.meta.url).href)};
@@ -724,66 +723,68 @@ describe("worker SQLite SQL diagnostics", () => {
 				parentPort.postMessage({ type: "done" }); db.close(); parentPort.close();
 			});
 		`,
-		);
-		const first = createSqlDiagnosticConfig(config);
-		const second = createSqlDiagnosticConfig(config);
-		expect(first.continuity).not.toBe(second.continuity);
-		const firstState = createHostSqlDiagnosticState(first, false);
-		const secondState = createHostSqlDiagnosticState(second, false);
-		const shared = new SharedArrayBuffer(4);
-		const gate = new Int32Array(shared);
-		const worker = new Worker(path);
-		const events: SqlDiagnosticEvent[] = [];
-		let settled = false;
-		const result = new Promise<void>((resolve, reject) => {
-			worker.on("error", reject);
-			worker.on("message", (message) => {
-				if (isSqlDiagnosticEvent(message)) {
-					events.push(message);
-					acceptSqlDiagnosticEvent(
-						message.requestId === "dbr-gap-1" ? firstState : secondState,
-						message,
-						Date.now(),
-					);
-				}
-				if (message.type === "done") {
-					settled = true;
-					resolve();
-				}
-			});
-		});
-		worker.postMessage({ first, second, shared, mode });
-		try {
-			const deadline = Date.now() + 3000;
-			while (
-				(Atomics.load(gate, 0) === 0 || events.length < (mode === "quota" ? 128 : 1)) &&
-				Date.now() < deadline
-			)
-				await Bun.sleep(1);
-			expect(Atomics.load(gate, 0)).toBe(1);
-			expect(settled).toBe(false);
-			const snapshot = sqlDiagnosticSnapshot(
-				mode === "post-failure" ? firstState : secondState,
-				Date.now(),
 			);
-			expect(snapshot).toMatchObject({
-				state: "unknown",
-				reason: mode === "post-failure" ? "post-failed" : "rate-limit",
+			const first = createSqlDiagnosticConfig(config);
+			const second = createSqlDiagnosticConfig(config);
+			expect(first.continuity).not.toBe(second.continuity);
+			const firstState = createHostSqlDiagnosticState(first, false);
+			const secondState = createHostSqlDiagnosticState(second, false);
+			const shared = new SharedArrayBuffer(4);
+			const gate = new Int32Array(shared);
+			const worker = new Worker(path);
+			const events: SqlDiagnosticEvent[] = [];
+			let settled = false;
+			const result = new Promise<void>((resolve, reject) => {
+				worker.on("error", reject);
+				worker.on("message", (message) => {
+					if (isSqlDiagnosticEvent(message)) {
+						events.push(message);
+						acceptSqlDiagnosticEvent(
+							message.requestId === "dbr-gap-1" ? firstState : secondState,
+							message,
+							Date.now(),
+						);
+					}
+					if (message.type === "done") {
+						settled = true;
+						resolve();
+					}
+				});
 			});
-			expect(snapshot.current).toBeUndefined();
-			if (mode === "quota") {
-				expect(events).toHaveLength(128);
-				expect(events.filter((event) => event.requestId === "dbr-gap-2")).toHaveLength(0);
-			} else expect(events).toHaveLength(1);
-			Atomics.store(gate, 0, 2);
-			Atomics.notify(gate, 0);
-			await result;
-		} finally {
-			Atomics.store(gate, 0, 2);
-			Atomics.notify(gate, 0);
-			await worker.terminate();
-		}
-	}, 8000);
+			worker.postMessage({ first, second, shared, mode });
+			try {
+				const deadline = Date.now() + 3000;
+				while (
+					(Atomics.load(gate, 0) === 0 || events.length < (mode === "quota" ? 128 : 1)) &&
+					Date.now() < deadline
+				)
+					await Bun.sleep(1);
+				expect(Atomics.load(gate, 0)).toBe(1);
+				expect(settled).toBe(false);
+				const snapshot = sqlDiagnosticSnapshot(
+					mode === "post-failure" ? firstState : secondState,
+					Date.now(),
+				);
+				expect(snapshot).toMatchObject({
+					state: "unknown",
+					reason: mode === "post-failure" ? "post-failed" : "rate-limit",
+				});
+				expect(snapshot.current).toBeUndefined();
+				if (mode === "quota") {
+					expect(events).toHaveLength(128);
+					expect(events.filter((event) => event.requestId === "dbr-gap-2")).toHaveLength(0);
+				} else expect(events).toHaveLength(1);
+				Atomics.store(gate, 0, 2);
+				Atomics.notify(gate, 0);
+				await result;
+			} finally {
+				Atomics.store(gate, 0, 2);
+				Atomics.notify(gate, 0);
+				await worker.terminate();
+			}
+		},
+		8000,
+	);
 
 	test("missing or malformed shared continuity is explicitly unknown", () => {
 		for (const continuity of [

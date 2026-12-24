@@ -1177,3 +1177,58 @@ describe("quoting helpers", () => {
 		expect(powershellSingleQuote("it's")).toBe("'it''s'");
 	});
 });
+
+describe("compressed executor download", () => {
+	unixTest("curl with zlib asks for gzip and writes the unpacked program", async () => {
+		const program = new Uint8Array(64 * 1024).map((_, i) => (i * 31) % 251);
+		const encodings: string[] = [];
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch(request) {
+				const accept = request.headers.get("accept-encoding") ?? "";
+				encodings.push(accept);
+				return accept.includes("gzip")
+					? new Response(Bun.gzipSync(program), { headers: { "Content-Encoding": "gzip" } })
+					: new Response(program);
+			},
+		});
+		try {
+			const { script } = buildExecutorInstallScript(input({ serverBaseUrl: "http://127.0.0.1" }));
+			const start = script.indexOf("if command -v curl >/dev/null 2>&1; then\n  NF_CURL");
+			expect(start).toBeGreaterThanOrEqual(0);
+			const block = script
+				.slice(start, script.indexOf("\nfi\n", start) + 4)
+				.replace(/'http:\/\/127\.0\.0\.1\/api\/executor\/download\/[^']*'/, `'${server.url}x'`);
+			const harness = [
+				"set -eu",
+				"TMP_BINARY=$(mktemp)",
+				block,
+				'cat "$TMP_BINARY"',
+				'rm -f "$TMP_BINARY"',
+			].join("\n");
+			// Async: this process serves the download while the script runs.
+			const child = Bun.spawn(["sh", "-c", harness], {
+				env: { ...process.env, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const stdout = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+			expect(await child.exited).toBe(0);
+			expect(stdout).toEqual(program);
+			const curlHasZlib = Bun.spawnSync(["sh", "-c", "curl -V | grep -q libz"]).exitCode === 0;
+			expect(encodings.some((value) => value.includes("gzip"))).toBe(curlHasZlib);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("the enrollment request is never asked to be compressed", () => {
+		const { script } = buildExecutorInstallScript(input({ tokenDelivery: "enroll" }));
+		for (const line of script
+			.split("\n")
+			.filter((l) => l.includes("$TMP_ENROLL") && l.includes("curl ")))
+			expect(line).not.toContain("NF_CURL_COMPRESSED");
+		expect(script).toContain("curl -fsSL $NF_CURL_COMPRESSED ");
+	});
+});

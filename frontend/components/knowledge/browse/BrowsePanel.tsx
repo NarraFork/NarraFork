@@ -59,11 +59,11 @@ export function BrowsePanel({ search }: { search: KnowledgeBrowseSearch }) {
 		const next = search.tag ?? "";
 		setTagInput((prev) => (prev.trim() === next ? prev : next));
 	}, [search.tag]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only the debounced text drives the URL
+	// only the debounced text drives the URL
 	useEffect(() => {
 		if (qDebounced !== (search.q ?? "")) setSearch({ q: qDebounced || undefined });
 	}, [qDebounced]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only the debounced text drives the URL
+	// only the debounced text drives the URL
 	useEffect(() => {
 		if (tagDebounced !== (search.tag ?? "")) setSearch({ tag: tagDebounced || undefined });
 	}, [tagDebounced]);

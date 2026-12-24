@@ -5,9 +5,9 @@ import { DISPLAY_PAGE_LIMITS } from "../../lib/db-worker/display-page-protocol";
 import { modelHistoryManifest, queryModelHistoryDelta } from "./model-history-delta";
 import { modelHistoryFixtureSql } from "./model-history-fixture";
 import {
+	measureModelJsonShape,
 	ModelHistoryBudget,
 	ModelJsonBudgetError,
-	measureModelJsonShape,
 } from "./model-history-json";
 import { assembleBlockBodies, queryModelHistory, sqliteHistoryQuery } from "./model-history-query";
 import { freezeModelHistorySource } from "./model-history-source";
@@ -161,34 +161,34 @@ describe("model queries remain bounded and cancellable without a time cutoff", (
 			db.close();
 		}
 	});
-	test.each([
-		"cold",
-		"delta",
-	] as const)("%s read stops when cancelled during a query", async (mode) => {
-		const db = queryFixture();
-		try {
-			const base = sqliteHistoryQuery(db);
-			const source = await queryModelHistory(base, { narratorId: "owner" });
-			const controller = new AbortController();
-			const cancelled = new Error("cancel during model query");
-			let queries = 0;
-			const query = async <T>(statement: string, parameters?: unknown[]): Promise<T[]> => {
-				queries++;
-				const rows = await base<T>(statement, parameters);
-				controller.abort(cancelled);
-				return rows;
-			};
-			const options = { narratorId: "owner", signal: controller.signal };
-			const pending =
-				mode === "cold"
-					? queryModelHistory(query, options)
-					: queryModelHistoryDelta(query, options, modelHistoryManifest(source), async () => {});
-			await expect(pending).rejects.toBe(cancelled);
-			expect(queries).toBe(1);
-		} finally {
-			db.close();
-		}
-	});
+	test.each(["cold", "delta"] as const)(
+		"%s read stops when cancelled during a query",
+		async (mode) => {
+			const db = queryFixture();
+			try {
+				const base = sqliteHistoryQuery(db);
+				const source = await queryModelHistory(base, { narratorId: "owner" });
+				const controller = new AbortController();
+				const cancelled = new Error("cancel during model query");
+				let queries = 0;
+				const query = async <T>(statement: string, parameters?: unknown[]): Promise<T[]> => {
+					queries++;
+					const rows = await base<T>(statement, parameters);
+					controller.abort(cancelled);
+					return rows;
+				};
+				const options = { narratorId: "owner", signal: controller.signal };
+				const pending =
+					mode === "cold"
+						? queryModelHistory(query, options)
+						: queryModelHistoryDelta(query, options, modelHistoryManifest(source), async () => {});
+				await expect(pending).rejects.toBe(cancelled);
+				expect(queries).toBe(1);
+			} finally {
+				db.close();
+			}
+		},
+	);
 });
 
 describe("display pages retain their own deadline and error classification", () => {
@@ -345,12 +345,16 @@ describe("cold metadata and stored-byte accounting", () => {
 		try {
 			const output = JSON.stringify("x".repeat(100_000));
 			const insert = db.query(
-				"INSERT INTO narrator_tool_calls (id,message_id,tool_use_id,tool_name,input_json,output_json,status) VALUES (?,'m',?,'Fixture','{}',?,'completed')",
+				"INSERT INTO narrator_tool_calls (id,message_id,tool_use_id,tool_name,input_json,status) VALUES (?,'m',?,'Fixture','{}','completed')",
+			);
+			const insertOutput = db.query(
+				"INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES (?,?)",
 			);
 			db.transaction(() => {
 				for (let index = 0; index < 200; index++) {
 					const id = `tool-${String(index).padStart(3, "0")}`;
-					insert.run(id, id, output);
+					insert.run(id, id);
+					insertOutput.run(id, output);
 				}
 			})();
 			const base = sqliteHistoryQuery(db);
@@ -390,12 +394,13 @@ describe("cold metadata and stored-byte accounting", () => {
 			db.query("UPDATE narrator_messages SET content_json=NULL,content_text=? WHERE id='m'").run(
 				text,
 			);
-			db.query(
-				"INSERT INTO narrator_tool_calls (id,message_id,input_json,output_json) VALUES ('a','m',?,?)",
-			).run(input, JSON.stringify(""));
-			db.run(
-				"INSERT INTO narrator_tool_calls (id,message_id,input_json,output_json) VALUES ('b','m',NULL,NULL)",
+			db.query("INSERT INTO narrator_tool_calls (id,message_id,input_json) VALUES ('a','m',?)").run(
+				input,
 			);
+			db.query("INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('a',?)").run(
+				JSON.stringify(""),
+			);
+			db.run("INSERT INTO narrator_tool_calls (id,message_id,input_json) VALUES ('b','m',NULL)");
 			const source = await queryModelHistory(sqliteHistoryQuery(db), { narratorId: "owner" });
 			const expected = Buffer.byteLength(text) + Buffer.byteLength(input) + 2;
 			expect(source.messages[0].rawBytes).toBe(Buffer.byteLength(text));

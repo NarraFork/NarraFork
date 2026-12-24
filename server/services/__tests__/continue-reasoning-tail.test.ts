@@ -22,6 +22,7 @@
 
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../../db/schema";
 
@@ -41,9 +42,8 @@ for (const statement of [
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
-const { resolveContinuationTail, hasTrailingInjectionRow, resolveRetryTarget } = await import(
-	"../narrator-session"
-);
+const { resolveContinuationTail, hasTrailingInjectionRow, resolveRetryTarget } =
+	await import("../narrator-session");
 const { narratorMessageQueries } = await import("../narrator-messages");
 
 const NOW = "2026-08-20T09:00:00.000Z";
@@ -357,14 +357,14 @@ describe("deleteDanglingReasoningMessage", () => {
 			role: "assistant",
 			contentJson: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }],
 		});
-		await db.insert(narratorToolCalls).values({
+		insertToolCalls(db, {
 			id: "tc1",
 			narratorId: "n1",
 			messageId: "a1",
 			toolUseId: "tu1",
 			toolName: "Bash",
 			inputJson: { command: "ls" },
-			legacyOutputJson: { stdout: "ok" },
+			outputJson: { stdout: "ok" },
 			status: "success",
 			createdAt: NOW,
 		});

@@ -169,6 +169,32 @@ describe("SQL-derived physical column order", () => {
 		expect(order.get("t")).toEqual(["id", "insert_seq"]);
 	});
 
+	test("0107 admits only the reviewed orphan-owner UPDATE, not arbitrary EXISTS calls", () => {
+		const [backfill] = readBounded(
+			join(import.meta.dir, "../../drizzle-postgres/0107_artifact_owner_kit.sql"),
+			1024 * 1024,
+		).split("--> statement-breakpoint");
+		const tables = { artifacts: ["owner_user_id"], users: ["id"] };
+		const ddl = "CREATE TABLE users(id text); CREATE TABLE artifacts(owner_user_id text);";
+		expect(good([ddl, backfill], tables).get("artifacts")).toEqual(["owner_user_id"]);
+		for (const changed of [
+			backfill.replace("FROM users", "FROM other_users"),
+			backfill.replace("FROM users WHERE users.id", "FROM users AS u WHERE u.id"),
+			backfill.replace("SELECT 1", "SELECT mutate()"),
+			backfill.replace("NOT EXISTS", "NOT public.exists"),
+			backfill.replace("NOT EXISTS", 'NOT "exists"'),
+			"SELECT exists(1);",
+		]) {
+			expect(changed).not.toBe(backfill);
+			expect(run([ddl, changed], tables).problems.join("\n")).toContain(
+				"Unsupported potentially dynamic SQL function",
+			);
+		}
+		expect(
+			run([ddl, backfill, "EXECUTE dynamic_statement;"], tables).problems.join("\n"),
+		).toContain("Unsupported SQL statement");
+	});
+
 	test("unquoted identifiers fold to lower case; quoted names retain case", () => {
 		const order = good('CREATE TABLE PUBLIC.Mixed (UPPER text,"ExactCase" text);', {
 			mixed: ["upper", "ExactCase"],

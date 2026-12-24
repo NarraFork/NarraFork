@@ -692,30 +692,30 @@ describe("hash-based migration self-heal", () => {
 		return folder;
 	}
 
-	test.each([
-		"CRLF to LF",
-		"LF to CRLF",
-	] as const)("recognizes migration ledger line endings: %s (Windows checkout)", async (direction) => {
-		// Each direction replays the complete real history on a fresh DB. Keeping
-		// them independent gives each real migration its normal test budget rather
-		// than charging two cold, growing-history replays to one five-second case.
-		const folder = crlfMigrationsFolder();
-		try {
-			sqlite = new Database(":memory:");
-			if (direction === "CRLF to LF") applyPendingMigrationsByHash(sqlite, folder);
-			else await runMigrations(sqlite);
-			const before = hashCount(sqlite);
-			expect(before).toBe(readMigrationFiles({ migrationsFolder: folder }).length);
+	test.each(["CRLF to LF", "LF to CRLF"] as const)(
+		"recognizes migration ledger line endings: %s (Windows checkout)",
+		async (direction) => {
+			// Each direction replays the complete real history on a fresh DB. Keeping
+			// them independent gives each real migration its normal test budget rather
+			// than charging two cold, growing-history replays to one five-second case.
+			const folder = crlfMigrationsFolder();
+			try {
+				sqlite = new Database(":memory:");
+				if (direction === "CRLF to LF") applyPendingMigrationsByHash(sqlite, folder);
+				else await runMigrations(sqlite);
+				const before = hashCount(sqlite);
+				expect(before).toBe(readMigrationFiles({ migrationsFolder: folder }).length);
 
-			// A differently-ended build must recognize the ledger, not replay its
-			// model-history contract inserts or stamp a second copy of each hash.
-			if (direction === "CRLF to LF") await runMigrations(sqlite);
-			else applyPendingMigrationsByHash(sqlite, folder);
-			expect(hashCount(sqlite)).toBe(before);
-		} finally {
-			rmSync(folder, { recursive: true, force: true });
-		}
-	});
+				// A differently-ended build must recognize the ledger, not replay its
+				// model-history contract inserts or stamp a second copy of each hash.
+				if (direction === "CRLF to LF") await runMigrations(sqlite);
+				else applyPendingMigrationsByHash(sqlite, folder);
+				expect(hashCount(sqlite)).toBe(before);
+			} finally {
+				rmSync(folder, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test("recreates a missing table after the watermark was polluted (the real incident)", async () => {
 		sqlite = await migratedDatabase();
@@ -907,6 +907,81 @@ describe("destructive migration statement-level error tolerance", () => {
 	function stampedHashes(database: Database): number {
 		return rowCount(database, "__drizzle_migrations");
 	}
+
+	test("canvas identity migration preserves published versions, fixed shares and legacy questions", () => {
+		sqlite = new Database(":memory:");
+		sqlite.exec(`PRAGMA foreign_keys=ON;
+			CREATE TABLE narrators (id text primary key);
+			CREATE TABLE users (id text primary key);
+			CREATE TABLE narrator_questions (id text primary key, status text);`);
+		const migrate = (tag: string) =>
+			applyPendingMigrationsByHash(
+				sqlite as Database,
+				migrationsFolderWith(
+					tag,
+					readFileSync(join(import.meta.dir, "../../drizzle", `${tag}.sql`), "utf8"),
+				),
+			);
+		migrate("0288_canvas_artifacts");
+		sqlite.exec(`INSERT INTO artifacts (id,resource_key,owner_user_id,creator_id,title,description,usage,format,revision,source_hash,created_at,updated_at) VALUES ('resource','key','owner','creator','title','','long_term','canvas','latest','hash','t','t');
+			INSERT INTO artifact_shares (id,artifact_id,token_hash,created_by,revision,created_at) VALUES ('fixed','resource','token','owner','pinned','t');
+			INSERT INTO artifact_chunks VALUES ('resource','pinned','content',0,'bytes','t');
+			INSERT INTO narrator_questions VALUES ('q0','open','old-display');`);
+		migrate("0289_canvas_resource_identity");
+		expect(sqlite.query("pragma foreign_keys").get()).toEqual({ foreign_keys: 1 });
+		expect(sqlite.query("pragma foreign_key_check").all()).toEqual([]);
+		expect(
+			sqlite
+				.query(
+					`select a.id, a.revision, a.owner_user_id, c.data from artifacts a join artifact_shares s on s.artifact_id=a.id join artifact_chunks c on c.artifact_id=s.artifact_id and c.revision=s.revision where s.id='fixed'`,
+				)
+				.get(),
+		).toEqual({ id: "resource", revision: "latest", owner_user_id: "owner", data: "bytes" });
+		expect(
+			sqlite
+				.query("select canvas_id, canvas_tool_call_id from narrator_questions where id='q0'")
+				.get(),
+		).toEqual({ canvas_id: null, canvas_tool_call_id: "old-display" });
+		sqlite.exec(`INSERT INTO users VALUES ('survivor');
+			INSERT INTO artifacts (id,resource_key,owner_user_id,creator_id,title,description,usage,format,revision,created_at,updated_at) VALUES
+			('attached','another','survivor','creator','title','','temporary','canvas','live','t','t'),
+			('unowned','third',NULL,'creator','title','','temporary','canvas','live','t','t');
+			INSERT INTO artifact_shares (id,artifact_id,recipient_id,created_by,created_at) VALUES ('internal','resource','survivor','owner','t');
+			INSERT INTO artifact_shares (id,artifact_id,token_hash,created_by,created_at) VALUES ('public','attached','public-token','survivor','t');`);
+		migrate("0290_artifact_owner_kit");
+		expect(sqlite.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+		expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
+		expect(
+			sqlite.query("SELECT id, owner_user_id, kit_hash FROM artifacts ORDER BY id").all(),
+		).toEqual([
+			{ id: "attached", owner_user_id: "survivor", kit_hash: null },
+			{ id: "resource", owner_user_id: null, kit_hash: null },
+			{ id: "unowned", owner_user_id: null, kit_hash: null },
+		]);
+		expect(rowCount(sqlite, "artifact_shares")).toBe(3);
+		expect(sqlite.query("SELECT data FROM artifact_chunks WHERE revision='pinned'").get()).toEqual({
+			data: "bytes",
+		});
+		sqlite.run("DELETE FROM users WHERE id='survivor'");
+		expect(sqlite.query("SELECT owner_user_id FROM artifacts WHERE id='attached'").get()).toEqual({
+			owner_user_id: null,
+		});
+		expect(sqlite.query("SELECT id, revision FROM artifact_shares ORDER BY id").all()).toEqual([
+			{ id: "fixed", revision: "pinned" },
+			{ id: "public", revision: null },
+		]);
+		expect(() => sqlite?.run("UPDATE artifacts SET owner_user_id='deleted'")).toThrow(
+			"FOREIGN KEY",
+		);
+		sqlite.run("update narrator_questions set canvas_id='resource' where id='q0'");
+		const add = sqlite.prepare(
+			"insert into narrator_questions values ('q1', 'open', 'new-display', 'resource')",
+		);
+		expect(() => add.run()).toThrow("UNIQUE constraint failed");
+		sqlite.run("update narrator_questions set status='answered' where id='q0'");
+		add.run();
+		expect(rowCount(sqlite, "narrator_questions")).toBe(2);
+	});
 
 	test("aborts a table rebuild when a non-DROP statement hits a missing table", () => {
 		sqlite = new Database(":memory:");
@@ -2044,7 +2119,26 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 			columnNames(db, table)
 				.map((column) => `"${column}"`)
 				.join(", ");
-		const toolProjection = projection("narrator_tool_calls");
+		// A call's result, wherever the schema at hand keeps it: the ledger column before it
+		// moved, the side table after the upgrade that drops the column.
+		const toolColumns = columnNames(db, "narrator_tool_calls").filter(
+			(column) => column !== "output_json",
+		);
+		const toolProjection = () => {
+			const legacy = columnNames(db, "narrator_tool_calls").includes("output_json");
+			const side = db
+				.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='narrator_tool_outputs'")
+				.get();
+			const sideResult =
+				"(SELECT o.output_json FROM narrator_tool_outputs o WHERE o.tool_call_id = narrator_tool_calls.id)";
+			const result =
+				legacy && side
+					? `COALESCE(${sideResult}, output_json)`
+					: legacy
+						? "output_json"
+						: sideResult;
+			return [...toolColumns.map((column) => `"${column}"`), `${result} AS output_json`].join(", ");
+		};
 		const messageProjection = projection("narrator_messages");
 		const stableHistory = () => ({
 			narrators: sqlite
@@ -2053,7 +2147,9 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 			messages: sqlite
 				?.prepare(`SELECT ${messageProjection} FROM narrator_messages ORDER BY id`)
 				.all(),
-			tools: sqlite?.prepare(`SELECT ${toolProjection} FROM narrator_tool_calls ORDER BY id`).all(),
+			tools: sqlite
+				?.prepare(`SELECT ${toolProjection()} FROM narrator_tool_calls ORDER BY id`)
+				.all(),
 			refs: sqlite?.prepare("SELECT * FROM narrator_message_refs ORDER BY id").all(),
 		});
 		const historyBefore = stableHistory();

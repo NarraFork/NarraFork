@@ -1,4 +1,4 @@
-// biome-ignore-all lint/suspicious/noControlCharactersInRegex: JSON escaping requires these control-byte ranges.
+// JSON escaping requires these control-byte ranges.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -43,9 +43,9 @@ import { createFileChangeIdentity, type FileChangeScopeIdentity } from "./file-c
 import {
 	type FileChangeLocalIo,
 	fileChangeLocalIo,
+	localDirectoryIdentity,
 	type LocalFileObservation,
 	LocalFileValidationError,
-	localDirectoryIdentity,
 } from "./file-change-local-io";
 import {
 	assertLocalWriteFootprint,
@@ -612,7 +612,7 @@ export class LocalFileChangeRuntime {
 		};
 		const { ctx, backend } = request;
 		if (request.toolName === "GenUI" && !request.exclusiveCreate)
-			throw new Error("GenUI file changes require exclusive creation");
+			throw new Error("Canvas file changes require exclusive creation");
 		const frozen = ctx.toolCallBinding ? this.validateCall(request) : undefined;
 		if (!frozen && (request.toolName === "StructSed" || request.toolName === "GenUI"))
 			throw new Error(`${request.toolName} requires a recorded tool call to write`);
@@ -1673,7 +1673,7 @@ function* requestJsonParts(input: Readonly<Record<string, FileToolScalar>>): Gen
 			continue;
 		}
 		yield '"';
-		for (let offset = 0; offset < value.length; ) {
+		for (let offset = 0; offset < value.length;) {
 			let end = Math.min(value.length, offset + units);
 			if (
 				end < value.length &&

@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
+import { z } from "zod/v4";
 import { settings } from "../../../settings";
 import { delegationRegistration } from "../../../validators/runtime-registration";
+import { sanitizeGeminiSchema } from "../../gemini-tool-schema";
+import { resolveToolJsonSchema } from "../../tool-registry";
+import { flattenTopLevelUnion } from "../../tool-schema-compat";
 import type { ToolContext, ToolUpdateExecutionLease } from "../../types";
 
 const runCalls: Array<Record<string, unknown>> = [];
@@ -53,6 +57,7 @@ describe("Agent task tool", () => {
 			properties: Record<string, { description: string }>;
 		};
 		const context = buildSubagentModelContext();
+		expect(context).not.toContain("general when omitted");
 		expect(context).toContain("p:review [fixed reasoning_effort=high]");
 		expect(context).toContain("p:search [fixed reasoning_effort=none]");
 		expect(context).not.toContain("p:legacy [fixed");
@@ -61,8 +66,12 @@ describe("Agent task tool", () => {
 		// pool tier. The id may still appear in the unrestricted-types dump below.
 		expect(schema.properties.model.description).not.toContain("p:not-in-pool [fixed");
 		expect(schema.properties.reasoning_effort.description).toContain("overrides this parameter");
-		expect(agentTool.parameters.safeParse({ reasoning_effort: "none" }).success).toBe(true);
-		expect(agentTool.parameters.safeParse({ reasoning_effort: "invalid" }).success).toBe(false);
+		expect(agentTool.parameters.safeParse({ title: "x", reasoning_effort: "none" }).success).toBe(
+			true,
+		);
+		expect(
+			agentTool.parameters.safeParse({ title: "x", reasoning_effort: "invalid" }).success,
+		).toBe(false);
 	});
 
 	test("custom effective pool description takes precedence over global metadata", () => {
@@ -75,6 +84,7 @@ describe("Agent task tool", () => {
 		const custom = "explore: p:custom [fixed reasoning_effort=medium]";
 		const context = buildSubagentModelContext({ subagentModelRestrictionDescription: custom });
 		expect(context).toContain(custom);
+		expect(context).toContain("worker for a new or queued team work item and general otherwise");
 		expect(context).not.toContain("p:global");
 	});
 
@@ -101,7 +111,7 @@ describe("Agent task tool", () => {
 		const result = await agentTool.execute(
 			{
 				prompt: "inspect the lease path",
-				description: "inspect lease",
+				title: "Inspect lease",
 				subagent_type: "general",
 			},
 			ctx,
@@ -111,6 +121,11 @@ describe("Agent task tool", () => {
 		expect(runCalls).toHaveLength(1);
 		expect(runCalls[0]).toMatchObject({
 			parentNarratorId: "parent-narrator",
+			title: "Inspect lease",
+			// Without an alias of its own the session is addressed by its title.
+			alias: "Inspect lease",
+			subagentType: "general",
+			inheritCapabilities: false,
 			parentTurnId: "parent-turn",
 			rootTurnId: "root-turn",
 			toolUseId: "agent-tool-use",
@@ -142,7 +157,10 @@ describe("Agent task tool", () => {
 			requestPermission: async () => ({ behavior: "allow" }),
 		};
 
-		await agentTool.execute({ prompt: "check preference plumbing", subagent_type: "general" }, ctx);
+		await agentTool.execute(
+			{ title: "Check plumbing", prompt: "check preference plumbing", subagent_type: "general" },
+			ctx,
+		);
 
 		expect(runCalls[0]).toMatchObject({ userId: "user-42" });
 	});
@@ -169,6 +187,7 @@ describe("Agent task tool", () => {
 
 		const result = await agentTool.execute(
 			{
+				title: "Inspect empty params",
 				prompt: "inspect with empty optional params",
 				subagent_type: "general",
 				task: "",
@@ -205,7 +224,7 @@ describe("Agent task tool", () => {
 		};
 
 		const result = await agentTool.execute(
-			{ prompt: "check the tag", description: "inspect lease", subagent_type: "general" },
+			{ prompt: "check the tag", title: "inspect lease", subagent_type: "general" },
 			ctx,
 		);
 
@@ -246,7 +265,7 @@ describe("Agent task tool", () => {
 		};
 
 		const result = await agentTool.execute(
-			{ prompt: "work on the device", description: "remote child", subagent_type: "general" },
+			{ prompt: "work on the device", title: "remote child", subagent_type: "general" },
 			ctx,
 		);
 
@@ -314,7 +333,7 @@ describe("Agent task tool", () => {
 				},
 				requestPermission: async () => ({ behavior: "allow" }),
 			});
-			const input = { prompt: "do the item", description: "worker", workdir: worktree };
+			const input = { prompt: "do the item", title: "worker", workdir: worktree };
 
 			const result = await agentTool.execute(input, ctx("agent-team-worker"));
 			expect(result.isError).toBeFalsy();
@@ -354,12 +373,220 @@ describe("Agent task tool", () => {
 		};
 
 		await agentTool.execute(
-			{ prompt: "work here", description: "local child", subagent_type: "general" },
+			{ prompt: "work here", title: "local child", subagent_type: "general" },
 			ctx,
 		);
 
 		expect(runCalls[0]).toMatchObject({ cwd: "/worktree" });
 		expect(runCalls[0]).not.toHaveProperty("device");
+	});
+});
+
+describe("Agent capability changes", () => {
+	const ctx: ToolContext = {
+		narratorId: "delegator",
+		userId: "user-42",
+		cwd: "/worktree",
+		signal: new AbortController().signal,
+		locale: "en",
+		requestPermission: async () => ({ behavior: "allow" }),
+	};
+	const withLease: ToolContext = {
+		...ctx,
+		currentToolUseId: "agent-capabilities",
+		toolCallBinding: { toolCallId: "agent-row", attempt: 1 },
+		updateExecutionLease: {
+			kind: "ordinary",
+			setNarratorId: () => {},
+			transfer: () => true,
+			release: () => {},
+		},
+	};
+
+	test("provider schemas accept ordinary launches, templates and in-place updates", () => {
+		const raw = resolveToolJsonSchema(agentTool);
+		// Bun's asymmetric matchers can mutate the object; the provider reads the original below.
+		expect(structuredClone(raw)).toMatchObject({
+			required: [],
+			properties: {
+				title: { type: "string", description: expect.stringContaining("Required when starting") },
+				template: { type: "string", description: expect.stringContaining("inherit") },
+				subagent_type: { description: expect.stringContaining("Deprecated") },
+				update: { type: "string", description: expect.stringContaining("direct child") },
+				readOnly: { type: "boolean" },
+				deny: { items: { enum: ["Agent", "Browser", "Terminal", "Write"] } },
+				capabilities: { type: "object", additionalProperties: false },
+			},
+		});
+		for (const schema of [raw, flattenTopLevelUnion(raw), sanitizeGeminiSchema(raw)]) {
+			const validator = z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]);
+			for (const input of [
+				{ title: "Go", task: "go" },
+				{
+					title: "Look",
+					task: "look",
+					template: "my-template",
+					readOnly: true,
+					deny: ["Agent", "Browser"],
+				},
+				{ title: "Look", prompt: "look", subagent_type: "explore" },
+				{
+					update: "frontend",
+					capabilities: { write: true, terminal: false, browser: "inherit", delegate: false },
+				},
+			]) {
+				expect(validator.parse(input)).toEqual(input);
+			}
+			expect(validator.safeParse({ update: "a", capabilities: { write: "allow" } }).success).toBe(
+				false,
+			);
+		}
+	});
+
+	test("creation combines compatible shortcuts and uses the template as the model pool key", async () => {
+		for (const template of [undefined, "explore", "my-template"]) {
+			const result = await agentTool.execute(
+				{
+					title: "Look around",
+					task: "look around",
+					...(template ? { template } : {}),
+					readOnly: true,
+					deny: ["Agent", "Browser"],
+					capabilities: { write: false, terminal: "inherit" },
+				},
+				withLease,
+			);
+			expect(result.isError).toBeFalsy();
+			expect(runCalls.at(-1)).toMatchObject({
+				subagentType: template ?? "general",
+				inheritCapabilities: !template,
+				capabilities: { write: "deny", terminal: "inherit", delegate: "deny", browser: "deny" },
+			});
+		}
+	});
+
+	test("an update only patches the selected child, without a launch lease or session", async () => {
+		const service = await import("@server/services/agent-capabilities");
+		const response = {
+			id: "child-id",
+			readOnly: false,
+			capabilities: {
+				write: "allow",
+				terminal: "deny",
+				browser: "inherit",
+				delegate: "deny",
+			} as const,
+			locked: [],
+			effective: { write: false, terminal: false, browser: true, delegate: false },
+		};
+		const update = spyOn(service, "updateChildCapabilities").mockResolvedValue(response);
+		const launches = runCalls.length;
+		try {
+			const result = await agentTool.execute(
+				{
+					update: " frontend ",
+					capabilities: { write: true, terminal: false, browser: "inherit", delegate: false },
+				},
+				ctx,
+			);
+			expect(update).toHaveBeenCalledWith({
+				callerNarratorId: ctx.narratorId,
+				userId: ctx.userId,
+				target: "frontend",
+				capabilities: response.capabilities,
+			});
+			expect(JSON.parse(result.output)).toEqual(response);
+			expect(result.metadata?.subagentLaunch).toBeUndefined();
+			await agentTool.execute({ update: "child-id", readOnly: false, deny: ["Terminal"] }, ctx);
+			expect(update.mock.calls.at(-1)?.[0].capabilities).toEqual({
+				write: "allow",
+				terminal: "deny",
+			});
+			update.mockRejectedValueOnce(new Error("The user has locked the write capability."));
+			const denied = await agentTool.execute({ update: "child-id", deny: ["Write"] }, ctx);
+			expect(update.mock.calls.at(-1)?.[0].capabilities).toEqual({ write: "deny" });
+			expect(denied.isError).toBe(true);
+			expect(denied.output).toContain("locked");
+			expect(runCalls).toHaveLength(launches);
+		} finally {
+			update.mockRestore();
+		}
+	});
+
+	test("a new session needs a title, and the error says how to retry", async () => {
+		const launches = runCalls.length;
+		for (const title of [undefined, "", "  "]) {
+			const result = await agentTool.execute({ task: "go", title }, withLease);
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("needs a title");
+			expect(result.output).toContain("nothing was started");
+		}
+		expect(runCalls).toHaveLength(launches);
+
+		const result = await agentTool.execute(
+			{ task: "go", title: " 核对登录改动 ", alias: "login-check" },
+			withLease,
+		);
+		expect(result.isError).toBeFalsy();
+		expect(runCalls.at(-1)).toMatchObject({ title: "核对登录改动", alias: "login-check" });
+	});
+
+	test("the retired description points to title without launching", async () => {
+		const schema = agentTool.rawJsonSchema as { properties: Record<string, unknown> };
+		expect(schema.properties).not.toHaveProperty("description");
+		const launches = runCalls.length;
+		for (const args of [
+			{ task: "go", description: "Old name" },
+			{ task: "go", description: "Old name", title: "New name" },
+		]) {
+			const result = await agentTool.execute(args, withLease);
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("in title");
+		}
+		expect(runCalls).toHaveLength(launches);
+	});
+
+	test("rejects invalid, contradictory or mixed commands before dispatch", async () => {
+		const launches = runCalls.length;
+		for (const args of [
+			{ update: "a" },
+			{ update: "a", capabilities: {} },
+			{ update: "a", deny: [] },
+			{ update: "  ", task: "not a launch", readOnly: true },
+			{ update: "a", capabilities: { write: "false" } },
+			{ update: "a", capabilities: { delegate: "allow" } },
+			{ update: "a", capabilities: { write: true, extra: false } },
+			{ update: "a", deny: ["Bash"] },
+			{ update: "a", readOnly: "false" },
+			{ update: "a", readOnly: false, deny: ["Write"] },
+			{ update: "a", readOnly: true, capabilities: { write: true } },
+			{ title: "x", task: "x", deny: ["Agent"], capabilities: { delegate: true } },
+			{ title: "x", task: "x", deny: ["Browser"], capabilities: { browser: "inherit" } },
+			{ title: "x", task: "x", template: " " },
+			{ title: "x", task: "x", template: "plan", subagent_type: "explore" },
+			{ archive: "a", readOnly: false },
+			{ unarchive: "a", deny: ["Browser"] },
+			{ archive: "a", task: "x" },
+			...[
+				"archive",
+				"unarchive",
+				"task",
+				"prompt",
+				"template",
+				"subagent_type",
+				"model",
+				"workdir",
+				"alias",
+				"title",
+				"base",
+			].map((key) => ({ update: "a", readOnly: true, [key]: "x" })),
+		]) {
+			expect(agentTool.parameters.safeParse(args).success).toBe(false);
+			const result = await agentTool.execute(args, withLease);
+			expect(result.isError).toBe(true);
+			expect(result.metadata?.subagentLaunch).toBeUndefined();
+		}
+		expect(runCalls).toHaveLength(launches);
 	});
 });
 

@@ -26,15 +26,22 @@ beforeEach(() => {
 	seq INTEGER, is_compact INTEGER DEFAULT 0, segment_compact_id TEXT);
 	CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY, tool_use_id TEXT, tool_name TEXT,
 	status TEXT, duration_ms INTEGER, error_message TEXT, created_at TEXT, narrator_id TEXT,
-	input_json TEXT, output_json TEXT, permission_decided_by TEXT, permission_decided_at TEXT);
+	input_json TEXT, permission_decided_by TEXT, permission_decided_at TEXT);
 	CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 	CREATE TABLE narrator_questions(id TEXT PRIMARY KEY, narrator_id TEXT, tool_call_id TEXT UNIQUE,
 	tool_use_id TEXT, questions_json TEXT, answers_json TEXT, answer_message_id TEXT,
 	decided_by TEXT, decided_at TEXT, status TEXT, origin TEXT, resolution_json TEXT);
 	INSERT INTO narrators(id, title) VALUES('owner','原会话'),('other','另一会话');
 	INSERT INTO narrator_tool_calls VALUES('ledger','use','Read','success',123,NULL,'2026-07-01',
-	'owner','{"path":"中文🌿.txt"}','{"_text":"你好🌿🌈abc"}',NULL,NULL);`);
+	'owner','{"path":"中文🌿.txt"}',NULL,NULL);
+	INSERT INTO narrator_tool_outputs VALUES('ledger','{"_text":"你好🌿🌈abc"}');`);
 });
+/** Sets the call's stored result (its side row); null leaves it with none. */
+function setOutput(text: string | null) {
+	database.exec("DELETE FROM narrator_tool_outputs");
+	if (text !== null)
+		database.query("INSERT INTO narrator_tool_outputs VALUES('ledger', ?)").run(text);
+}
 afterEach(() => database.close());
 function pages(result: ToolResult | null): Record<string, RecallTextPage> {
 	expect(result).not.toBeNull();
@@ -48,8 +55,10 @@ function question() {
 }
 function setAsk(decidedBy: string) {
 	database
-		.query(`UPDATE narrator_tool_calls SET tool_name='AskUserQuestion',
-	input_json=?, permission_decided_by=?, permission_decided_at='2026-07-02'`)
+		.query(
+			`UPDATE narrator_tool_calls SET tool_name='AskUserQuestion',
+	input_json=?, permission_decided_by=?, permission_decided_at='2026-07-02'`,
+		)
 		.run(
 			JSON.stringify({
 				questions: [{ question: "原问题🌿？", options: [] }],
@@ -62,7 +71,13 @@ function setAsk(decidedBy: string) {
 test("stored input and output can be reconstructed exactly with Unicode code-point pages", () => {
 	for (const part of ["input", "output"] as const) {
 		const stored = (
-			database.query(`SELECT ${part}_json AS text FROM narrator_tool_calls`).get() as {
+			database
+				.query(
+					part === "input"
+						? "SELECT input_json AS text FROM narrator_tool_calls"
+						: "SELECT output_json AS text FROM narrator_tool_outputs",
+				)
+				.get() as {
 				text: string;
 			}
 		).text;
@@ -101,7 +116,7 @@ test("stored input and output can be reconstructed exactly with Unicode code-poi
 
 test("long Chinese and emoji output is bounded per page and reconstructs without loss", () => {
 	const stored = JSON.stringify({ _text: "中文🌿🌈\n".repeat(10000) });
-	database.query("UPDATE narrator_tool_calls SET output_json=?").run(stored);
+	setOutput(stored);
 	const chunks: string[] = [];
 	let offset = 0;
 	for (;;) {
@@ -124,7 +139,7 @@ test("part both has independent pages; missing fields and beyond-end offsets hav
 		hasMore: false,
 		nextOffset: null,
 	});
-	database.exec("UPDATE narrator_tool_calls SET output_json=NULL");
+	setOutput(null);
 	expect(pages(read({ part: "output" })).output).toEqual({
 		text: "",
 		offset: 0,
@@ -136,7 +151,7 @@ test("part both has independent pages; missing fields and beyond-end offsets hav
 
 test("invalid JSON and primitive JSON remain exact text, not a fabricated parsed object", () => {
 	for (const text of ["broken raw🌿", "false", "0", '"hello🌿"']) {
-		database.query("UPDATE narrator_tool_calls SET output_json=?").run(text);
+		setOutput(text);
 		expect(pages(read({ part: "output", maxChars: 100 })).output.text).toBe(text);
 	}
 });
@@ -168,8 +183,10 @@ test("synchronous Ask preserves original questions, answers and exact user/auto 
 test("async question joins ledger id, returns saved answers and never mistakes resolve.note for an answer", () => {
 	setAsk("auto");
 	database
-		.query(`INSERT INTO narrator_questions VALUES('question','owner','ledger','use',?,?,
-	'answer-message','user','2026-07-03','answered','agent_async',?)`)
+		.query(
+			`INSERT INTO narrator_questions VALUES('question','owner','ledger','use',?,?,
+	'answer-message','user','2026-07-03','answered','agent_async',?)`,
+		)
 		.run(
 			JSON.stringify([{ question: "异步原问题" }]),
 			JSON.stringify({ 异步原问题: "用户真实答案" }),
@@ -187,11 +204,13 @@ test("async question joins ledger id, returns saved answers and never mistakes r
 	expect(JSON.parse((evidence.answers as RecallTextPage).text)).toEqual({
 		异步原问题: "用户真实答案",
 	});
+	expect(read()?.output).toContain("status: answered; origin: agent_async");
 	expect(read()?.output).not.toContain("代理解释不是用户答案");
 	// A stale input.answers must never be used when an async ledger row is still unanswered.
 	database.exec(
 		"UPDATE narrator_questions SET answers_json=NULL, decided_by=NULL, decided_at=NULL, answer_message_id=NULL, status='open'",
 	);
+	expect(read()?.output).toContain("status: open; origin: agent_async");
 	expect(question()).toMatchObject({
 		answers: null,
 		decidedBy: null,
@@ -229,8 +248,10 @@ test("long asynchronous saved answers resume via part input even after short inp
 test("question evidence pages are bounded and a foreign narrator question is not joined", () => {
 	setAsk("auto");
 	database
-		.query(`INSERT INTO narrator_questions VALUES('foreign','other','ledger','use',?,NULL,
-	NULL,NULL,NULL,'open','agent_async',NULL)`)
+		.query(
+			`INSERT INTO narrator_questions VALUES('foreign','other','ledger','use',?,NULL,
+	NULL,NULL,NULL,'open','agent_async',NULL)`,
+		)
 		.run(JSON.stringify([{ question: "foreign" }]));
 	const evidence = read({ maxChars: 3 })?.metadata?.question as Record<string, unknown>;
 	expect(evidence.id).toBeNull();
@@ -240,7 +261,7 @@ test("question evidence pages are bounded and a foreign narrator question is not
 
 test("source and serialized-result budgets fail with explicit DbReadError after scope", () => {
 	database
-		.query("UPDATE narrator_tool_calls SET output_json=CAST(zeroblob(?) AS TEXT)")
+		.query("UPDATE narrator_tool_outputs SET output_json=CAST(zeroblob(?) AS TEXT)")
 		.run(40 * 1024 * 1024);
 	expect(read({ narratorId: "other" })).toBeNull();
 	expect(() => read()).toThrow(DbReadError);
@@ -249,9 +270,8 @@ test("source and serialized-result budgets fail with explicit DbReadError after 
 	} catch (error) {
 		expect(error).toMatchObject({ code: "DB_READ_BUDGET" });
 	}
-	database
-		.query("UPDATE narrator_tool_calls SET output_json=NULL, error_message=?")
-		.run("x".repeat(300 * 1024));
+	setOutput(null);
+	database.query("UPDATE narrator_tool_calls SET error_message=?").run("x".repeat(300 * 1024));
 	expect(() => read()).toThrow("result exceeds its byte budget");
 });
 

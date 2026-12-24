@@ -1,22 +1,32 @@
 import type { MenuProps } from "@mantine/core";
+import type { RuntimeModelSummary } from "@shared/model-runtime";
+import { FOLLOW_DEFAULT_MODEL, parseModelSelection } from "@shared/model-selection";
+import type { ModelOption } from "../../../lib/constants";
+import { groupSelectableModels } from "../../../lib/model-groups";
 import {
-	buildAggModelValue,
-	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_PARENT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
-	type ModelAggregation,
-	type ModelOption,
-	parseAggModelValue,
-} from "../../../lib/constants";
+	createModelQueryMatcher,
+	modelProviderPrefix,
+	modelSearchText,
+} from "../../../lib/model-search";
 
-/**
- * Provider prefix of a concrete `provider:model` value, for the small secondary
- * line under the Default/Summary rows. Those rows sit under a role header
- * ("Default" / "Summary") rather than a provider group, so the model name alone
- * does not say who serves it. Lives with the shared model search rules, which
- * match those rows by the same prefix.
- */
-export { modelProviderPrefix } from "../../../lib/model-search";
+export { modelProviderPrefix };
+
+/** A configured pin is editable before the first turn, but it isn't usage history. */
+export function modelMenuRuntime(
+	currentModel: string | null | undefined,
+	summary?: Pick<RuntimeModelSummary, "selection" | "state" | "concreteValue" | "routeReason">,
+): {
+	concrete?: string;
+	observedModel?: string;
+	observedReason?: RuntimeModelSummary["routeReason"];
+} {
+	if (!summary || summary.selection.value !== (currentModel?.trim() || FOLLOW_DEFAULT_MODEL))
+		return {};
+	const concrete = summary.concreteValue;
+	if (summary.state === "not-observed" || !concrete || !modelProviderPrefix(concrete)) return {};
+	if (summary.state !== "observed") return { concrete };
+	return { concrete, observedModel: concrete, observedReason: summary.routeReason };
+}
 
 /**
  * Whether a model-menu entry may be written into the instance-wide default or
@@ -24,62 +34,44 @@ export { modelProviderPrefix } from "../../../lib/model-search";
  * as the default model (or "follow summary" as either slot) creates a circular
  * definition the resolver cannot break. "Follow parent" is subagent-only and
  * has no meaning in an instance-wide slot.
- *
- * Concretely selectable models and aggregation roots are allowed; indented
- * aggregation members are not menu entries with their own roles — selecting one
- * pins that member on the narrator session instead.
  */
 export function canAssignGlobalModelRole(value: string | null | undefined): boolean {
-	if (!value) return false;
-	return (
-		value !== FOLLOW_DEFAULT_MODEL &&
-		value !== FOLLOW_SUMMARY_MODEL &&
-		value !== FOLLOW_PARENT_MODEL
-	);
+	const selection = parseModelSelection(value);
+	return !!selection && selection.kind !== "follow";
 }
 
-/** Preserve the compact trigger's provider prefix and aggregation marker without a catalog read. */
+/** The trigger renders the source separately. Strip just its prefix, not a gateway channel. */
 export function modelMenuTriggerLabel(value: string, label = value): string {
-	const aggregation = parseAggModelValue(value);
-	if (aggregation) return `\u26A1 ${label === value ? aggregation.aggId : label}`;
-	if (value.startsWith("auto:")) return label === value ? value.slice(5) : label;
 	const colon = value.indexOf(":");
-	if (colon < 1) return label;
-	const prefix = value.slice(0, colon + 1);
-	return label.startsWith(prefix) ? label : `${prefix}${label}`;
+	return colon > 0 && label === value ? value.slice(colon + 1) : label;
 }
 
+/** Distinguish bindings even when a gateway serves the same model on two channels.
+ * A closed trigger may have only a runtime summary, not a loaded directory. */
+export function modelMenuSourceLabel(
+	name: string,
+	value: string | null | undefined,
+	rows: readonly ModelOption[],
+	summary?: Pick<RuntimeModelSummary, "concreteValue" | "channel">,
+): string {
+	if (!value) return name;
+	const channel =
+		rows.find((row) => row.value === value)?.channel ??
+		(summary?.concreteValue === value ? summary.channel : undefined);
+	return channel && channel !== name ? `${name} · ${channel}` : name;
+}
+
+/** Resolve a previous automatic ID for display only. Never rewrite the stored draft. */
 export function modelMenuSelection(
 	currentModel: string | null | undefined,
-	aggregations: ModelAggregation[],
+	aliases?: ReadonlyMap<string, string>,
 ) {
-	const value = currentModel || FOLLOW_DEFAULT_MODEL;
-	const parsed = parseAggModelValue(value);
-	const aggregation = parsed ? aggregations.find((item) => item.id === parsed.aggId) : undefined;
-	const members = aggregation?.models ?? [];
-	const baseValue = parsed ? buildAggModelValue(parsed.aggId) : value;
-	return {
-		value,
-		baseValue,
-		members,
-		// A removed pinned member still leaves its aggregation visible.
-		targetValue: parsed?.pinnedModel && !members.includes(parsed.pinnedModel) ? baseValue : value,
-	};
+	const value = currentModel?.trim() || FOLLOW_DEFAULT_MODEL;
+	return aliases?.get(value) ?? value;
 }
 
-/**
- * Role groups that stay pinned above the provider groups, in this exact order.
- * Default and Summary are the current selection; Auto (`auto:<model>`) and
- * Aggregations are virtual catalogs rather than providers. All four titles are
- * translated, so leaving any of them in the alphabetical pass would move that
- * group when the UI language changes.
- */
-const FIXED_MODEL_GROUP_ORDER: readonly string[] = [
-	"__default__",
-	"__summary__",
-	"__auto__",
-	"__agg__",
-];
+/** Role groups stay pinned above the provider groups independent of UI language. */
+const FIXED_MODEL_GROUP_ORDER: readonly string[] = ["__default__", "__summary__", "__auto__"];
 
 /** Group key prefix for auto models of one vendor family (`__auto__:claude`). */
 export const AUTO_FAMILY_GROUP_PREFIX = "__auto__:";
@@ -163,6 +155,7 @@ export function applyModelMenuMaxHeight(floating: HTMLElement, availableHeight: 
  * even though the other side of the trigger is free.
  */
 export const MODEL_MENU_POSITIONING = {
+	width: "min(362px, calc(100vw - 16px))",
 	preventPositionChangeWhenVisible: false,
 	middlewares: {
 		flip: true,
@@ -174,7 +167,7 @@ export const MODEL_MENU_POSITIONING = {
 			},
 		},
 	},
-} satisfies Pick<MenuProps, "preventPositionChangeWhenVisible" | "middlewares">;
+} satisfies Pick<MenuProps, "width" | "preventPositionChangeWhenVisible" | "middlewares">;
 
 /**
  * Touch devices open the virtual keyboard on focus, which on Android happens even
@@ -237,59 +230,140 @@ export function formatReferencePrice(perMillion: number | undefined): string | n
 	return `$${perMillion.toFixed(digits)}`;
 }
 
-/**
- * Why "auto" uses its current source, in the order routing ranks them: unavailable sources go
- * last, subscriptions come first, then the lowest reference price.
- */
-export function autoChoiceReason(
-	sources: ReadonlyArray<{
-		provider: string;
-		available: boolean;
-		subscription: boolean;
-		referencePrice?: number;
-	}>,
-	providerLabels: Record<string, string>,
-	t: (key: string, options?: Record<string, unknown>) => string,
-): string | null {
-	const choice = sources.find((source) => source.available) ?? sources[0];
-	if (!choice) return null;
-	const provider = providerLabels[choice.provider] ?? choice.provider;
-	if (!choice.available) return t("autoReasonNoneAvailable", { provider });
-	if (choice.subscription) return t("autoReasonSubscription", { provider });
-	// "Cheapest" only when it was compared on price with another pay-per-use source.
-	const priced = sources.filter(
-		(source) => source.available && !source.subscription && source.referencePrice !== undefined,
-	);
-	return t(
-		choice.referencePrice !== undefined && priced.length > 1
-			? "autoReasonCheapest"
-			: "autoReasonFirst",
-		{ provider },
-	);
+/** Both views share one availability check. The concrete and automatic catalogs can
+ * refresh independently; neither a stale route nor a manual-only pin revives an auto row. */
+export function modelMenuOptions(options: ModelOption[]) {
+	const byValue = new Map<string, ModelOption>();
+	for (const model of options) {
+		if (parseModelSelection(model.value)) byValue.set(model.value, model);
+	}
+	for (const model of byValue.values()) {
+		if (!model.autoSources) continue;
+		const sources = model.autoSources.map((source) => {
+			const item = byValue.get(source.value);
+			// `inputLimited` only sorts a source last for automatic routing; it can still serve.
+			const available = source.available && item?.available !== false && !item?.catalogMissing;
+			if (!item || !available) {
+				byValue.set(source.value, {
+					...(item ?? { value: source.value, provider: source.provider, label: model.label }),
+					available,
+				});
+			}
+			return available === source.available ? source : { ...source, available };
+		});
+		if (
+			sources.some((source, i) => source !== model.autoSources?.[i]) ||
+			!sources.some((source) => source.available)
+		) {
+			byValue.set(model.value, {
+				...model,
+				autoSources: sources,
+				available: model.available !== false && sources.some((source) => source.available),
+			});
+		}
+	}
+	return byValue;
 }
 
-/**
- * Group the picker's options: auto models by vendor family, everything else by service.
- *
- * Every service keeps all of its models, including those an auto row also lists as a
- * source. The two never share one list: the model view shows only auto rows (through
- * ModelSourceBrowser) and the provider view shows only service groups, so dropping a
- * covered model from its service would remove it from the provider view altogether, and
- * a service whose every model is in the catalog would vanish from the picker.
- */
+const normalizeSearch = (value: string) => value.trim().toLowerCase().replace(/\s+/gu, " ");
+
+/** Provider intent is exact, unlike the normal substring filter. The index links a pin
+ * only to its own logical name, not to the names of the model's other providers. */
+export function createModelMenuSearch(
+	byValue: ReadonlyMap<string, ModelOption>,
+	labels: Record<string, string>,
+) {
+	const providers = new Set<string>();
+	const concreteIds = new Set<string>();
+	const modelNames = new Set<string>();
+	const index = new Map<string, string>();
+	const bindings = new Map<string, ModelOption>();
+	for (const model of byValue.values()) {
+		const prefix = modelProviderPrefix(model.value);
+		if (prefix) {
+			providers.add(prefix);
+			concreteIds.add(normalizeSearch(model.value));
+		}
+		if (model.family) modelNames.add(normalizeSearch(model.family));
+		if (!model.autoSources) continue;
+		const id = normalizeSearch(model.value.slice("auto:".length));
+		modelNames.add(id);
+		modelNames.add(normalizeSearch(model.label));
+		for (const word of id.split(/[-_./:]+/u)) modelNames.add(word);
+		for (const source of model.autoSources) bindings.set(source.value, model);
+		for (const value of model.manualSources ?? []) bindings.set(value, model);
+	}
+	for (const model of byValue.values()) {
+		const parts = [modelSearchText(model, { providerLabels: labels })];
+		const parent = bindings.get(model.value);
+		if (parent) parts.push(parent.label, parent.family ?? "", parent.value.slice("auto:".length));
+		if (model.autoSources) {
+			parts.push(labels[`${AUTO_FAMILY_GROUP_PREFIX}${model.family ?? ""}`] ?? "");
+			for (const key of [
+				...model.autoSources.map((source) => source.value),
+				...(model.manualSources ?? []),
+			]) {
+				const source = byValue.get(key);
+				if (source) parts.push(modelSearchText(source, { providerLabels: labels }));
+			}
+		}
+		index.set(model.value, normalizeSearch(parts.join(" ")));
+	}
+	const aliases = [...providers].flatMap((prefix) =>
+		[prefix, labels[prefix]]
+			.filter(Boolean)
+			.map((name) => ({ prefix, name: normalizeSearch(name) })),
+	);
+	return (filter: string) => {
+		const query = normalizeSearch(filter);
+		const words = ` ${query} `;
+		// A whole qualified value wins over a longer variant with the same prefix.
+		const exact = concreteIds.has(query);
+		const precise = exact && byValue.has(filter.trim());
+		const qualified = [...providers].filter((prefix) =>
+			words.includes(` ${normalizeSearch(prefix)}:`),
+		);
+		// A model family can also be a provider name. Require 'prefix:' to disambiguate it.
+		const mentioned = aliases.filter(
+			({ name }) => !modelNames.has(name) && words.includes(` ${name} `),
+		);
+		const longest = mentioned.reduce((n, item) => Math.max(n, item.name.length), 0);
+		const names = mentioned.filter(({ name }) => name.length === longest);
+		const prefixes = names.filter(({ prefix, name }) => name === normalizeSearch(prefix));
+		const scoped = new Set(
+			qualified.length
+				? qualified
+				: (prefixes.length ? prefixes : names).map(({ prefix }) => prefix),
+		);
+		const matches = createModelQueryMatcher(query);
+		return {
+			concrete: scoped.size > 0,
+			matches(model: ModelOption) {
+				if (exact)
+					return precise ? model.value === filter.trim() : normalizeSearch(model.value) === query;
+				if (!canAssignGlobalModelRole(model.value)) return false;
+				if (scoped.size && !scoped.has(modelProviderPrefix(model.value) ?? "")) return false;
+				return (
+					matches(index.get(model.value) ?? "") ||
+					(!model.autoSources &&
+						!!model.manualSources?.some((value) => matches(index.get(value) ?? "")))
+				);
+			},
+		};
+	};
+}
+
+/** Auto sources stay reachable from their logical model, never twice in the list. */
 export function groupModelOptions(options: readonly ModelOption[]): Map<string, ModelOption[]> {
 	const groups = new Map<string, ModelOption[]>();
-	const push = (key: string, option: ModelOption) => {
+	for (const option of groupSelectableModels(options)) {
+		const key =
+			option.autoSources || (option.family && modelProviderPrefix(option.value))
+				? `${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`
+				: (option.provider ?? "unknown");
 		const list = groups.get(key);
 		if (list) list.push(option);
 		else groups.set(key, [option]);
-	};
-	for (const option of options) {
-		if (option.autoSources) {
-			push(`${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`, option);
-			continue;
-		}
-		push(option.provider ?? "unknown", option);
 	}
 	return groups;
 }

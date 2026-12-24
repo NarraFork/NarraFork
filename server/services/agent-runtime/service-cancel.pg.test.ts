@@ -5,12 +5,12 @@ import { withPostgres } from "../../../tests/db/pg-test-harness";
 import { createPostgresClient } from "../../db/postgres-client";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	deviceTransferTasks,
 	narratorBufferedMessages as mailbox,
 	narrators,
-	runtimePublicationOutbox as outbox,
 	remoteDevices,
+	runtimeAwaitedTerminalConsumptions as consumptions,
+	runtimePublicationOutbox as outbox,
 } from "../../db/postgres-schema";
 import { createPostgresRuntimePublication } from "./postgres-runtime-publication";
 import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";

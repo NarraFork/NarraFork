@@ -298,6 +298,16 @@
 	opacity: 0.9;
 }
 
+/* Text the browser counts for caret offsets, never seen: see ComposerAtomView. */
+.hiddenLabel {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
 .missing {
 	color: var(--mantine-color-orange-text);
 	font-weight: bold;

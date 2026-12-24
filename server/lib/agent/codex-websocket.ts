@@ -18,7 +18,7 @@ import {
 	ORIGINATOR_CODEX,
 	stripResponsesLiteHeader,
 } from "../user-agent";
-import { deriveCodexWindowId } from "./codex-request";
+import { applyCodexRoutingHint, deriveCodexWindowId } from "./codex-request";
 import { parseErrorDiagnostics, parseUpstreamErrorEnvelope } from "./error-diagnostics";
 import { ProviderInvalidStateError } from "./error-handling";
 import { parseGatewayDataEvent } from "./gateway-events";
@@ -32,6 +32,7 @@ import {
 import type { ParsedStreamEvent } from "./provider";
 import { type ApiRequestDumpCollector, sanitizeHeaders } from "./request-dump";
 import { createRequestBodyEncoder } from "./request-json";
+import { parseUnsupportedParameter } from "./unsupported-parameter-fallback";
 
 const RESPONSES_WS_BETA_HEADER = "responses_websockets=2026-02-06";
 const TURN_STATE_HEADER = "x-codex-turn-state";
@@ -118,6 +119,7 @@ export interface CodexWrappedErrorEvent {
 	status_code?: number;
 	error?: {
 		code?: string;
+		param?: string;
 		message?: string;
 		type?: string;
 		plan_type?: string;
@@ -200,7 +202,7 @@ export interface StreamCodexResponsesWebSocketOptions {
 	resetSessionBeforeRequest?: boolean;
 	/** Use a private socket without admitting or evicting entries in the shared cache. */
 	ephemeralSession?: boolean;
-	/** A diagnostics credential can be revoked while the request is being built. */
+	/** The pinned credential can be revoked while the request is being built. */
 	validateBeforeDispatch?: () => void;
 	turnMetadata?: string;
 	/** Override the User-Agent handshake header. Defaults to the narrafork UA. */
@@ -552,12 +554,12 @@ async function getLatestNarratorMessageCreatedAt(narratorId?: string): Promise<s
 export function shouldTreatCodexStreamEventAsYielded(event: ParsedStreamEvent): boolean {
 	return Boolean(
 		(typeof event.text === "string" && event.text.length > 0) ||
-			(typeof event.reasoning === "string" && event.reasoning.length > 0) ||
-			(event.toolUses?.length ?? 0) > 0 ||
-			event.toolUseChunk != null ||
-			event.webSearch?.final === true ||
-			event.imageGeneration?.final === true ||
-			typeof event.imageGeneration?.partialImageB64 === "string",
+		(typeof event.reasoning === "string" && event.reasoning.length > 0) ||
+		(event.toolUses?.length ?? 0) > 0 ||
+		event.toolUseChunk != null ||
+		event.webSearch?.final === true ||
+		event.imageGeneration?.final === true ||
+		typeof event.imageGeneration?.partialImageB64 === "string",
 	);
 }
 
@@ -700,6 +702,7 @@ export function buildHandshakeHeaders(
 	// replaces that key rather than adding a second differently-cased one that the
 	// handshake would send alongside it.
 	mergeExtraHeaders(headers, options.extraHeaders, "User-Agent");
+	if (isOfficialChatGPTDomain(options.baseUrl)) applyCodexRoutingHint(headers, options.request);
 	// The explicit turn blob belongs to the same identity as response.create's
 	// client_metadata. Reapply it after extras so a differently-cased or stale
 	// extraHeader cannot split the body/header pair. Other managed ids are already
@@ -822,6 +825,23 @@ export function findCodexRecoverableCloseCode(
  */
 export function findCodexPolicyViolationCloseCode(text: string): string | null {
 	return text.includes(CYBER_POLICY_VIOLATION_CODE) ? CYBER_POLICY_VIOLATION_CODE : null;
+}
+
+/** A 123-byte close may cut the prose short. Only trust complete, explicit error fields. */
+function truncatedTierRejection(reason: string): CodexWrappedErrorEvent | null {
+	if (!reason.trimStart().startsWith("{") || findCodexPolicyViolationCloseCode(reason)) return null;
+	if (!/[{,]\s*"status(?:_code)?"\s*:\s*400\s*[,}]/.test(reason)) return null;
+	const explicitFields =
+		/[{,]\s*"code"\s*:\s*"unsupported_parameter"/.test(reason) &&
+		/[{,]\s*"param"\s*:\s*"service_tier"/.test(reason);
+	const explicitMessage =
+		/[{,]\s*"message"\s*:\s*"Unsupported parameter:?\s*service_tier(?=[\s".,])/.test(reason);
+	if (!explicitFields && !explicitMessage) return null;
+	// Keep a repeat rejection on the error path, not the generic disconnect retry path.
+	return {
+		status: 400,
+		error: { code: "unsupported_parameter", param: "service_tier", message: reason },
+	};
 }
 
 export function parseCodexWrappedError(text: string): CodexWrappedErrorEvent | null {
@@ -1349,7 +1369,10 @@ export async function* streamCodexResponsesWebSocket(
 	session.busy = true;
 	// The provider's built request stays read-only during dispatch. Own the root and
 	// input array; stable JSON signatures, not caller objects, survive in the session.
-	const request = { ...options.request, input: options.request.input.slice() };
+	const request: CodexResponsesRequestBody = {
+		...options.request,
+		input: options.request.input.slice(),
+	};
 	let connection: ReusableWebSocketConnection | null = null;
 	let completed = false;
 	let responseId = "";
@@ -1369,17 +1392,19 @@ export async function* streamCodexResponsesWebSocket(
 			await resetSession(session, false);
 		}
 		const encodeRequest = createRequestBodyEncoder();
-		const requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
+		let requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
 		let reconnectCount = 0;
 		let connectionLimitReconnects = 0;
 		let previousResponseRetries = 0;
 		let hasYieldedEvents = false;
-		const handshakeHeaders = buildHandshakeHeaders(options);
-		// The upgrade is immutable for the socket's lifetime. Turn metadata belongs in
-		// each response.create body, where later turns can replace it without reusing a
-		// stale handshake value. Keep buildHandshakeHeaders' explicit helper behavior,
-		// but never put this per-turn field on the production transport's upgrade.
-		removeHandshakeHeader(handshakeHeaders, TURN_METADATA_HEADER);
+		const prepareHandshake = () => {
+			const headers = buildHandshakeHeaders({ ...options, request });
+			// The upgrade is immutable. Turn metadata belongs in each response.create,
+			// including after a change to the body or its routing hint.
+			removeHandshakeHeader(headers, TURN_METADATA_HEADER);
+			return headers;
+		};
+		let handshakeHeaders = prepareHandshake();
 		let requestReported = false;
 		const beginAttempt = () =>
 			options.requestDump?.beginResponseAttempt({
@@ -1638,6 +1663,35 @@ export async function* streamCodexResponsesWebSocket(
 			if (frame.type === "error") {
 				throw frame.error;
 			}
+			const wrappedError =
+				frame.type === "close"
+					? (parseCodexWrappedError(frame.reason) ?? truncatedTierRejection(frame.reason))
+					: parseCodexWrappedError(frame.text);
+			if (
+				wrappedError &&
+				(wrappedError.status ?? wrappedError.status_code) === 400 &&
+				request.service_tier &&
+				!hasYieldedEvents &&
+				!options.signal.aborted &&
+				!wrappedPolicyViolationCode(wrappedError) &&
+				(parseUnsupportedParameter(wrappedError.error?.message) === "service_tier" ||
+					(wrappedError.error?.code === "unsupported_parameter" &&
+						wrappedError.error.param === "service_tier"))
+			) {
+				// One request-local retry: a different account may accept this tier. A fresh
+				// connection must carry the standard-speed hint and a full, re-signed input.
+				logger.warn("Codex WebSocket rejected service_tier; retrying without it", {
+					model: options.model,
+					tier: request.service_tier,
+					narratorId: options.narratorId,
+				});
+				delete request.service_tier;
+				requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
+				handshakeHeaders = prepareHandshake();
+				if (await reconnectAndResend()) continue;
+				yield { silentDisconnect: true };
+				return;
+			}
 			if (frame.type === "close") {
 				if (options.signal.aborted) {
 					await resetSession(session, false);
@@ -1645,7 +1699,7 @@ export async function* streamCodexResponsesWebSocket(
 					return;
 				}
 
-				const closeWrappedError = parseCodexWrappedError(frame.reason);
+				const closeWrappedError = wrappedError;
 				if (closeWrappedError) {
 					const status = closeWrappedError.status ?? closeWrappedError.status_code;
 					const errorCode = closeWrappedError.error?.code ?? closeWrappedError.error?.type;
@@ -1806,7 +1860,6 @@ export async function* streamCodexResponsesWebSocket(
 				return;
 			}
 
-			const wrappedError = parseCodexWrappedError(frame.text);
 			if (wrappedError) {
 				const status = wrappedError.status ?? wrappedError.status_code;
 				const error = formatWrappedError(wrappedError);

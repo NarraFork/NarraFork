@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { cleanDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import {
 	fileChangeExecutionSegments,
 	fileChangeOperations,
@@ -76,9 +77,8 @@ const { agentLoop } = await import("../../lib/agent/loop");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { processEvent } = await import("../narrator-event-handler");
 const { executeAgentLoop } = await import("../narrator-executor");
-const { handlePermission, resolvePermission, reprocessAllPendingPermissions } = await import(
-	"../narrator-permission"
-);
+const { handlePermission, resolvePermission, reprocessAllPendingPermissions } =
+	await import("../narrator-permission");
 const { pendingPermissions } = await import("../narrator-session-state");
 const { latestToolCallAttempts, narratorMessageQueries } = await import("../narrator-messages");
 const originalWrite = toolRegistry.get("Write");
@@ -500,13 +500,13 @@ describe("真实工具行执行绑定", () => {
 			.update(narratorToolCalls)
 			.set({
 				status: "fail",
-				legacyOutputJson: "denied",
 				permissionDecidedBy: "user",
 				permissionDecidedAt: now,
 				permissionDenyMessage: "no",
 				executionStartedAt: now,
 			})
 			.where(eq(narratorToolCalls.id, source.toolCallId));
+		setStoredToolOutput(sqlite, source.toolCallId, JSON.stringify("denied"));
 		await db
 			.insert(narratorMessageRefs)
 			.values({ id: "fork-ref", narratorId: "fork", messageId: "shared", seq: 1 });
@@ -951,7 +951,7 @@ describe("真实工具行执行绑定", () => {
 		const input = {
 			prompt: "verify origin",
 			subagent_type: "general",
-			description: "origin child",
+			title: "origin child",
 		};
 		await db.insert(fileChangeExecutionSegments).values({
 			id: "agent-source-segment",

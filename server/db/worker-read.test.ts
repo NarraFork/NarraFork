@@ -18,6 +18,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { integer as pgInteger, pgTable } from "drizzle-orm/pg-core";
 import { drizzle as drizzlePg } from "drizzle-orm/pg-proxy";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { SQLiteRelationalQuery } from "drizzle-orm/sqlite-core/query-builders/query";
 import { DOMAIN_READ_STREAM_CHUNK_BYTES } from "../lib/db-worker/domain-protocol";
 import { DbReadError } from "../lib/db-worker/errors";
 import {
@@ -45,6 +46,7 @@ import {
 	readNativeValues,
 	readQuery,
 	readQueryFirst,
+	readQueryTemplate,
 	readSelectDigestBatch,
 } from "./worker-read";
 import { adaptReadQuery } from "./worker-read-adapter";
@@ -196,46 +198,45 @@ describe("registered domain streaming", () => {
 		expect(getDbWorkerPoolStats().tracked).toBe(1);
 	});
 
-	test.each([
-		"cancel",
-		"consumer",
-		"timeout",
-	])("%s releases a stream without reading on the caller connection", async (failure) => {
-		const controller = new AbortController();
-		const gate = Promise.withResolvers<void>();
-		const query = spyOn(sqlite, "query");
-		let frames = 0;
-		try {
-			const error = await consumeReadDomainTask(
-				sqlite,
-				"composerDocument",
-				input,
-				() => {
-					frames++;
-					if (failure === "consumer") throw new Error("injected consumer failure");
-					if (failure === "cancel") controller.abort();
-					return gate.promise;
-				},
-				{ signal: controller.signal, timeoutMs: failure === "timeout" ? 1_000 : 10_000 },
-			).then(
-				() => null,
-				(error: unknown) => error,
-			);
-			expect(error).toMatchObject({
-				code:
-					failure === "cancel"
-						? "DB_READ_ABORTED"
-						: failure === "consumer"
-							? "DB_READ_CONSUMER_FAILED"
-							: "DB_READ_TASK_TIMEOUT",
-			});
-			expect(frames).toBe(1);
-			expect(query).not.toHaveBeenCalled();
-		} finally {
-			gate.resolve();
-			query.mockRestore();
-		}
-	});
+	test.each(["cancel", "consumer", "timeout"])(
+		"%s releases a stream without reading on the caller connection",
+		async (failure) => {
+			const controller = new AbortController();
+			const gate = Promise.withResolvers<void>();
+			const query = spyOn(sqlite, "query");
+			let frames = 0;
+			try {
+				const error = await consumeReadDomainTask(
+					sqlite,
+					"composerDocument",
+					input,
+					() => {
+						frames++;
+						if (failure === "consumer") throw new Error("injected consumer failure");
+						if (failure === "cancel") controller.abort();
+						return gate.promise;
+					},
+					{ signal: controller.signal, timeoutMs: failure === "timeout" ? 1_000 : 10_000 },
+				).then(
+					() => null,
+					(error: unknown) => error,
+				);
+				expect(error).toMatchObject({
+					code:
+						failure === "cancel"
+							? "DB_READ_ABORTED"
+							: failure === "consumer"
+								? "DB_READ_CONSUMER_FAILED"
+								: "DB_READ_TASK_TIMEOUT",
+				});
+				expect(frames).toBe(1);
+				expect(query).not.toHaveBeenCalled();
+			} finally {
+				gate.resolve();
+				query.mockRestore();
+			}
+		},
+	);
 
 	test("rejects terminal counts that do not match the ACKed frames", async () => {
 		useWorkerFixture(
@@ -286,6 +287,31 @@ describe("strict and extended read bridge", () => {
 			).toBeUndefined();
 		} finally {
 			prepare.mockRestore();
+		}
+	});
+	test("a query template compiles once per connection and fills its values on each read", async () => {
+		const relational = drizzle(sqlite, { schema: { owners, items } });
+		const byOwner = readQueryTemplate((value) =>
+			relational.query.items.findMany({
+				where: eq(items.ownerId, value<string>("ownerId")),
+				columns: { id: true },
+			}),
+		);
+		const compiles = spyOn(
+			SQLiteRelationalQuery.prototype as unknown as { _prepare(): unknown },
+			"_prepare",
+		);
+		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {
+			throw new Error("main connection prepared SQL");
+		});
+		try {
+			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
+			expect(await byOwner({ ownerId: "missing" }, strict)).toEqual([]);
+			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
+			expect(compiles).toHaveBeenCalledTimes(1);
+		} finally {
+			prepare.mockRestore();
+			compiles.mockRestore();
 		}
 	});
 	test("raw/native, wrapper and first queries execute off the owning connection", async () => {
@@ -398,7 +424,7 @@ describe("strict and extended read bridge", () => {
 		let executed = false;
 		const unsupported = {
 			toSQL: () => ({ sql: "SELECT 1", params: [] }),
-			// biome-ignore lint/suspicious/noThenProperty: intentional execution-detecting query thenable
+			// intentional execution-detecting query thenable
 			then: () => {
 				executed = true;
 				return Promise.resolve([]);
@@ -640,14 +666,14 @@ describe("readQuery", () => {
 		expect(getDbWorkerPoolStats().queued).toBe(0);
 	});
 
-	test.each([
-		false,
-		true,
-	])("creation failure never executes inline (shortRead=%s)", async (shortRead) => {
-		setDbWorkerSpecifiersForTest([pathToFileURL(join(home, "missing-worker.ts")).href]);
-		await rejectsOffThread({ shortRead });
-		expect(getDbWorkerPoolStats().workers).toBe(0);
-	});
+	test.each([false, true])(
+		"creation failure never executes inline (shortRead=%s)",
+		async (shortRead) => {
+			setDbWorkerSpecifiersForTest([pathToFileURL(join(home, "missing-worker.ts")).href]);
+			await rejectsOffThread({ shortRead });
+			expect(getDbWorkerPoolStats().workers).toBe(0);
+		},
+	);
 
 	test("ORM bridge forwards auth scheduling and the original absolute deadline", async () => {
 		await expect(
@@ -705,17 +731,17 @@ describe("readQuery", () => {
 		expect(getDbWorkerPoolStats().workers).toBe(0);
 	});
 
-	test.each([
-		false,
-		true,
-	])("Worker exit never executes inline (shortRead=%s)", async (shortRead) => {
-		useWorkerFixture(
-			"exits",
-			'self.onmessage = () => process.exit(3); postMessage({ type: "ready" });',
-		);
-		await rejectsOffThread({ shortRead });
-		expect(getDbWorkerPoolStats().busy).toBe(0);
-	});
+	test.each([false, true])(
+		"Worker exit never executes inline (shortRead=%s)",
+		async (shortRead) => {
+			useWorkerFixture(
+				"exits",
+				'self.onmessage = () => process.exit(3); postMessage({ type: "ready" });',
+			);
+			await rejectsOffThread({ shortRead });
+			expect(getDbWorkerPoolStats().busy).toBe(0);
+		},
+	);
 
 	test.each([false, true])("timeout never executes inline (shortRead=%s)", async (shortRead) => {
 		useWorkerFixture("hangs", 'self.onmessage = () => {}; postMessage({ type: "ready" });');

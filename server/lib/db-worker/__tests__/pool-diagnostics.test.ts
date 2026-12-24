@@ -15,11 +15,11 @@ import {
 	getDbReadSchedulingPressure,
 	getDbWorkerAvailability,
 	getDbWorkerPoolStats,
-	type RunReadTaskOptions,
 	resetDbWorkerPoolForTest,
 	resumeDbWorkerPool,
 	runEphemeralReadTask,
 	runReadTask,
+	type RunReadTaskOptions,
 	setDbWorkerSpecifiersForTest,
 	shutdownDbWorkerPool,
 } from "../pool";
@@ -30,7 +30,6 @@ import {
 	warnReadPoolTaskTimeout,
 	warnReadQueueFull,
 } from "../read-diagnostics";
-
 import type { SqlDiagnosticEvent } from "../sql-diagnostics";
 
 type PostedTask = Extract<DbWorkerInbound, { type: "task" }>;
@@ -409,181 +408,182 @@ describe("main read reservations and deadlines", () => {
 			add.mockRestore();
 		}
 	});
-	test.each([
-		"connected",
-		"cleanup-error",
-	])("late legacy factory %s only touches its sealed lifecycle", async (mode) => {
-		type FixtureOwner = {
-			exited: Promise<unknown>;
-			close(): Promise<void>;
-			readonly closed: boolean;
-			databaseIds: Set<string>;
-		};
-		type LegacyState = {
-			runtimeVersion: number;
-			upgrade?: Promise<void>;
-			pool?: WorkerPool<void, void>;
-			owners: Set<FixtureOwner>;
-			requests: Map<string, unknown>;
-		};
-		const savedRoot = Reflect.get(globalThis, Symbol.for("narrafork.dbWorkerPool"));
-		const entered = Promise.withResolvers<void>();
-		const connection = Promise.withResolvers<PoolWorker<void, void> & FixtureOwner>();
-		const native = new ControlledWorker();
-		native.deferExit = true;
-		const exited = new Promise<number>((resolve) => native.once("exit", resolve));
-		const handle = new WorkerHandle(native as unknown as NodeWorker, exited, () =>
-			native.terminate(),
-		);
-		const reader: PoolWorker<void, void> & FixtureOwner = {
-			exited: handle.exited,
-			databaseIds: new Set(),
-			get closed() {
-				return handle.closed;
-			},
-			async close() {
-				await handle.close();
-			},
-			async run() {
-				throw new Error("cancelled legacy factory dispatched");
-			},
-		};
-		// The archived v2 proof exercises the full original module. These closures retain its
-		// state guard and the two createReader -> trackOwner continuations as a permanent regression.
-		const legacyState = (): LegacyState => {
-			const value = hotSafe<LegacyState>("narrafork.dbWorkerPool", () => legacy);
-			if (value.runtimeVersion !== 2) {
-				value.runtimeVersion = 2;
-				value.pool = undefined;
-				value.requests = new Map();
-				value.owners = new Set();
-			}
-			return value;
-		};
-		const legacyTrackOwner = (owner: FixtureOwner) => {
-			const value = legacyState();
-			value.owners.add(owner);
-			void owner.exited.then(
-				() => value.owners.delete(owner),
-				() => {},
+	test.each(["connected", "cleanup-error"])(
+		"late legacy factory %s only touches its sealed lifecycle",
+		async (mode) => {
+			type FixtureOwner = {
+				exited: Promise<unknown>;
+				close(): Promise<void>;
+				readonly closed: boolean;
+				databaseIds: Set<string>;
+			};
+			type LegacyState = {
+				runtimeVersion: number;
+				upgrade?: Promise<void>;
+				pool?: WorkerPool<void, void>;
+				owners: Set<FixtureOwner>;
+				requests: Map<string, unknown>;
+			};
+			const savedRoot = Reflect.get(globalThis, Symbol.for("narrafork.dbWorkerPool"));
+			const entered = Promise.withResolvers<void>();
+			const connection = Promise.withResolvers<PoolWorker<void, void> & FixtureOwner>();
+			const native = new ControlledWorker();
+			native.deferExit = true;
+			const exited = new Promise<number>((resolve) => native.once("exit", resolve));
+			const handle = new WorkerHandle(native as unknown as NodeWorker, exited, () =>
+				native.terminate(),
 			);
-		};
-		const legacyPool = new WorkerPool<void, void>({
-			concurrency: 1,
-			create: async (context) => {
-				await legacyState().upgrade;
-				context.signal.throwIfAborted();
-				entered.resolve();
-				try {
-					const owner = await connection.promise;
-					legacyTrackOwner(owner);
-					return owner;
-				} catch (error) {
-					if (error instanceof WorkerCleanupError)
-						legacyTrackOwner({
-							databaseIds: new Set(),
-							exited: error.handle.exited,
-							closed: true,
-							async close() {
-								await error.handle.exited;
-							},
-						});
-					throw error;
+			const reader: PoolWorker<void, void> & FixtureOwner = {
+				exited: handle.exited,
+				databaseIds: new Set(),
+				get closed() {
+					return handle.closed;
+				},
+				async close() {
+					await handle.close();
+				},
+				async run() {
+					throw new Error("cancelled legacy factory dispatched");
+				},
+			};
+			// The archived v2 proof exercises the full original module. These closures retain its
+			// state guard and the two createReader -> trackOwner continuations as a permanent regression.
+			const legacyState = (): LegacyState => {
+				const value = hotSafe<LegacyState>("narrafork.dbWorkerPool", () => legacy);
+				if (value.runtimeVersion !== 2) {
+					value.runtimeVersion = 2;
+					value.pool = undefined;
+					value.requests = new Map();
+					value.owners = new Set();
 				}
-			},
-		});
-		const legacy = {
-			runtimeVersion: 2,
-			pool: legacyPool,
-			owners: new Set<FixtureOwner>(),
-			requests: new Map<string, unknown>(),
-			inFlight: new Map(),
-			requestCounter: 1,
-			spawnFailures: 0,
-			failureReason: null,
-			testSpecifiers: [join(directory, "legacy-fixture.ts")],
-			paused: false,
-			permanent: false,
-		};
-		Reflect.set(globalThis, Symbol.for("narrafork.dbWorkerPool"), legacy);
-		const oldResult = failureOf(legacyPool.run(undefined));
-		results.push(oldResult);
-		try {
-			await entered.promise;
-			const oldRequests = legacy.requests;
-			if (mode === "connected") connection.resolve(reader);
-			else
-				connection.reject(
-					new WorkerCleanupError(handle, new Error("controlled startup cleanup failure")),
+				return value;
+			};
+			const legacyTrackOwner = (owner: FixtureOwner) => {
+				const value = legacyState();
+				value.owners.add(owner);
+				void owner.exited.then(
+					() => value.owners.delete(owner),
+					() => {},
 				);
-			getDbWorkerPoolStats();
-			const replacement = Reflect.get(legacy, "replacement");
-			await flushUntil(() => legacy.owners.size === 1);
-			expect(legacy.runtimeVersion).toBe(2);
-			expect(legacy.requests).toBe(oldRequests);
-			expect(replacement.runtimeVersion).toBe(4);
-			expect(replacement.owners.size).toBe(0);
-			expect(replacement.pool).toBeUndefined();
-			expect(spawn).not.toHaveBeenCalled();
-			expect(await start().result).toMatchObject({ reason: "pool_upgrading" });
-			native.confirmExit();
-			await oldResult;
-			await replacement.upgrade;
-			const admitted = start();
-			await flushUntil(() => Boolean(workers[1]?.current));
-			workers[1].finish();
-			expect(await admitted.result).toEqual({ columns: ["value"], rows: [[42]] });
-		} finally {
-			native.confirmExit();
-			await oldResult;
-			await legacyPool.close().catch(() => {});
-			await shutdownDbWorkerPool();
-			Reflect.set(globalThis, Symbol.for("narrafork.dbWorkerPool"), savedRoot);
-		}
-	});
-	test.each([
-		1, 2, 3,
-	])("runtimeVersion %i upgrade waits for the previous owner's real exit", async (version) => {
-		const first = start();
-		await flushUntil(() => Boolean(workers[0]?.current));
-		workers[0].finish();
-		await first.result;
-		const previousOwner = workers[0];
-		previousOwner.deferExit = true;
-		const state = currentPoolState();
-		state.runtimeVersion = version;
-		const reloaded = (await import(
-			`../pool.ts?reservation-upgrade=${version}-${now}`
-		)) as typeof import("../pool");
-		const next = failureOf(reloaded.runReadTask(databasePath, select()));
-		results.push(next);
-		try {
-			await flushUntil(() => previousOwner.terminated);
-			expect(spawn).toHaveBeenCalledTimes(1);
-			expect(state.runtimeVersion).toBe(version);
-			expect(state.replacement.runtimeVersion).toBe(4);
-			expect(state.replacement.pool).toBeUndefined();
-			const retiredBarrier = state.upgrade;
-			state.upgrade = undefined;
-			state.closing = undefined;
-			expect(state.upgrade).toBe(retiredBarrier);
-			expect(state.closing).toBe(retiredBarrier);
-			expect(await retiredBarrier.catch((error: unknown) => error)).toMatchObject({
-				reason: "pool_runtime_replaced",
+			};
+			const legacyPool = new WorkerPool<void, void>({
+				concurrency: 1,
+				create: async (context) => {
+					await legacyState().upgrade;
+					context.signal.throwIfAborted();
+					entered.resolve();
+					try {
+						const owner = await connection.promise;
+						legacyTrackOwner(owner);
+						return owner;
+					} catch (error) {
+						if (error instanceof WorkerCleanupError)
+							legacyTrackOwner({
+								databaseIds: new Set(),
+								exited: error.handle.exited,
+								closed: true,
+								async close() {
+									await error.handle.exited;
+								},
+							});
+						throw error;
+					}
+				},
 			});
-			expect(state.paused).toBe(true);
-			expect(state.permanent).toBe(true);
-			expect(await next).toMatchObject({ reason: "pool_upgrading" });
-			previousOwner.confirmExit();
-			await state.replacement.upgrade;
-			const admitted = reloaded.runReadTask(databasePath, select());
-			await flushUntil(() => Boolean(workers[1]?.current));
-			workers[1].finish();
-			expect(await admitted).toEqual({ columns: ["value"], rows: [[42]] });
-		} finally {
-			previousOwner.confirmExit();
-		}
-	});
+			const legacy = {
+				runtimeVersion: 2,
+				pool: legacyPool,
+				owners: new Set<FixtureOwner>(),
+				requests: new Map<string, unknown>(),
+				inFlight: new Map(),
+				requestCounter: 1,
+				spawnFailures: 0,
+				failureReason: null,
+				testSpecifiers: [join(directory, "legacy-fixture.ts")],
+				paused: false,
+				permanent: false,
+			};
+			Reflect.set(globalThis, Symbol.for("narrafork.dbWorkerPool"), legacy);
+			const oldResult = failureOf(legacyPool.run(undefined));
+			results.push(oldResult);
+			try {
+				await entered.promise;
+				const oldRequests = legacy.requests;
+				if (mode === "connected") connection.resolve(reader);
+				else
+					connection.reject(
+						new WorkerCleanupError(handle, new Error("controlled startup cleanup failure")),
+					);
+				getDbWorkerPoolStats();
+				const replacement = Reflect.get(legacy, "replacement");
+				await flushUntil(() => legacy.owners.size === 1);
+				expect(legacy.runtimeVersion).toBe(2);
+				expect(legacy.requests).toBe(oldRequests);
+				expect(replacement.runtimeVersion).toBe(4);
+				expect(replacement.owners.size).toBe(0);
+				expect(replacement.pool).toBeUndefined();
+				expect(spawn).not.toHaveBeenCalled();
+				expect(await start().result).toMatchObject({ reason: "pool_upgrading" });
+				native.confirmExit();
+				await oldResult;
+				await replacement.upgrade;
+				const admitted = start();
+				await flushUntil(() => Boolean(workers[1]?.current));
+				workers[1].finish();
+				expect(await admitted.result).toEqual({ columns: ["value"], rows: [[42]] });
+			} finally {
+				native.confirmExit();
+				await oldResult;
+				await legacyPool.close().catch(() => {});
+				await shutdownDbWorkerPool();
+				Reflect.set(globalThis, Symbol.for("narrafork.dbWorkerPool"), savedRoot);
+			}
+		},
+	);
+	test.each([1, 2, 3])(
+		"runtimeVersion %i upgrade waits for the previous owner's real exit",
+		async (version) => {
+			const first = start();
+			await flushUntil(() => Boolean(workers[0]?.current));
+			workers[0].finish();
+			await first.result;
+			const previousOwner = workers[0];
+			previousOwner.deferExit = true;
+			const state = currentPoolState();
+			state.runtimeVersion = version;
+			const reloaded = (await import(
+				`../pool.ts?reservation-upgrade=${version}-${now}`
+			)) as typeof import("../pool");
+			const next = failureOf(reloaded.runReadTask(databasePath, select()));
+			results.push(next);
+			try {
+				await flushUntil(() => previousOwner.terminated);
+				expect(spawn).toHaveBeenCalledTimes(1);
+				expect(state.runtimeVersion).toBe(version);
+				expect(state.replacement.runtimeVersion).toBe(4);
+				expect(state.replacement.pool).toBeUndefined();
+				const retiredBarrier = state.upgrade;
+				state.upgrade = undefined;
+				state.closing = undefined;
+				expect(state.upgrade).toBe(retiredBarrier);
+				expect(state.closing).toBe(retiredBarrier);
+				expect(await retiredBarrier.catch((error: unknown) => error)).toMatchObject({
+					reason: "pool_runtime_replaced",
+				});
+				expect(state.paused).toBe(true);
+				expect(state.permanent).toBe(true);
+				expect(await next).toMatchObject({ reason: "pool_upgrading" });
+				previousOwner.confirmExit();
+				await state.replacement.upgrade;
+				const admitted = reloaded.runReadTask(databasePath, select());
+				await flushUntil(() => Boolean(workers[1]?.current));
+				workers[1].finish();
+				expect(await admitted).toEqual({ columns: ["value"], rows: [[42]] });
+			} finally {
+				previousOwner.confirmExit();
+			}
+		},
+	);
 	test("an existing maintenance pause stays closed until explicit current-generation recovery", async () => {
 		const first = start();
 		await flushUntil(() => Boolean(workers[0]?.current));
@@ -639,36 +639,37 @@ describe("main read reservations and deadlines", () => {
 			state.replacement.upgrade = undefined;
 		}
 	});
-	test.each([
-		64, 128,
-	])("Q=%i enforces normal and global count boundaries independently", async (maxQueued) => {
-		const previous = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
-		try {
-			process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
-			process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(maxQueued);
-			await fillActive(1);
-			start(select(), { schedulingHint: "auth-session" });
-			await flushUntil(() => getDbWorkerPoolStats().busy === 2);
-			await fillQueue((maxQueued * 3) / 4);
-			expect(await start().result).toMatchObject({
-				code: "DB_READ_TASK_OVERLOADED",
-				reason: "normal-count",
-			});
-			for (let i = 0; i < maxQueued / 4; i++) start(select(), { schedulingHint: "auth-session" });
-			await flushUntil(() => getDbWorkerPoolStats().queued === maxQueued);
-			expect(await start(select(), { schedulingHint: "auth-session" }).result).toMatchObject({
-				code: "DB_READ_TASK_OVERLOADED",
-				reason: "total-count",
-			});
-			expect(getDbWorkerPoolStats().main).toMatchObject({
-				maxQueued,
-				queuedByClass: { normal: (maxQueued * 3) / 4, short: maxQueued / 4 },
-			});
-		} finally {
-			if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
-			else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previous;
-		}
-	});
+	test.each([64, 128])(
+		"Q=%i enforces normal and global count boundaries independently",
+		async (maxQueued) => {
+			const previous = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+			try {
+				process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+				process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(maxQueued);
+				await fillActive(1);
+				start(select(), { schedulingHint: "auth-session" });
+				await flushUntil(() => getDbWorkerPoolStats().busy === 2);
+				await fillQueue((maxQueued * 3) / 4);
+				expect(await start().result).toMatchObject({
+					code: "DB_READ_TASK_OVERLOADED",
+					reason: "normal-count",
+				});
+				for (let i = 0; i < maxQueued / 4; i++) start(select(), { schedulingHint: "auth-session" });
+				await flushUntil(() => getDbWorkerPoolStats().queued === maxQueued);
+				expect(await start(select(), { schedulingHint: "auth-session" }).result).toMatchObject({
+					code: "DB_READ_TASK_OVERLOADED",
+					reason: "total-count",
+				});
+				expect(getDbWorkerPoolStats().main).toMatchObject({
+					maxQueued,
+					queuedByClass: { normal: (maxQueued * 3) / 4, short: maxQueued / 4 },
+				});
+			} finally {
+				if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+				else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previous;
+			}
+		},
+	);
 	test("normal 6 MiB and total 8 MiB waiting bytes are independent inclusive limits", async () => {
 		process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
 		await fillActive(1);
@@ -742,29 +743,30 @@ describe("main read reservations and deadlines", () => {
 			else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previous;
 		}
 	});
-	test.each([
-		0, 1,
-	])("Q=%i preserves immediate execution and short waiting reservation", async (maxQueued) => {
-		const previous = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
-		try {
-			process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
-			process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(maxQueued);
-			await fillActive(1);
-			expect(await start().result).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
-			start(select(), { schedulingHint: "auth-session" });
-			await flushUntil(() => getDbWorkerPoolStats().busy === 2);
-			const waiting = start(select(), { schedulingHint: "auth-session" });
-			if (maxQueued === 0)
-				expect(await waiting.result).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
-			else {
-				await flushUntil(() => getDbWorkerPoolStats().queued === 1);
-				expect(getDbWorkerPoolStats().queuedByClass).toEqual({ normal: 0, short: 1 });
+	test.each([0, 1])(
+		"Q=%i preserves immediate execution and short waiting reservation",
+		async (maxQueued) => {
+			const previous = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+			try {
+				process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+				process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(maxQueued);
+				await fillActive(1);
+				expect(await start().result).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
+				start(select(), { schedulingHint: "auth-session" });
+				await flushUntil(() => getDbWorkerPoolStats().busy === 2);
+				const waiting = start(select(), { schedulingHint: "auth-session" });
+				if (maxQueued === 0)
+					expect(await waiting.result).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
+				else {
+					await flushUntil(() => getDbWorkerPoolStats().queued === 1);
+					expect(getDbWorkerPoolStats().queuedByClass).toEqual({ normal: 0, short: 1 });
+				}
+			} finally {
+				if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+				else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previous;
 			}
-		} finally {
-			if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
-			else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previous;
-		}
-	});
+		},
+	);
 	test("disabled compatibility reads retain a single worker and their own 32-entry queue", async () => {
 		const previous = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
 		try {

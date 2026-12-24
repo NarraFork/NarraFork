@@ -62,10 +62,10 @@
 
 ## Codex 会话树、turn 身份与缓存归属
 
-- 内置 Codex 与 NUG `channelType:"codex"` 共用 `codex-request.ts` 的身份模型。`conversationId` 是当前线程；根 session 由诊断用的显式 `codexSessionId`、`codex-lineage.sessionId`、显式 `promptCacheKey`、当前 conversation 依次决定。HTTP、内置 WebSocket、NUG 的 body 与 headers 都由同一份 identity 派生，保留字段不会被 operator `extraHeaders` 改成与 body 不一致的值；`originator` 也读取最终 fingerprint，且与 User-Agent 一样按大小写不敏感合并为唯一 header。
+- 内置 Codex 与 NUG `channelType:"codex"` 共用 `codex-request.ts` 的身份模型。`conversationId` 是当前线程；根 session 由显式 `codexSessionId`、`codex-lineage.sessionId`、显式 `promptCacheKey`、当前 conversation 依次决定。HTTP、内置 WebSocket、NUG 的 body 与 headers 都由同一份 identity 派生，保留字段不会被 operator `extraHeaders` 改成与 body 不一致的值；`originator` 也读取最终 fingerprint，且与 User-Agent 一样按大小写不敏感合并为唯一 header。
 - 子代理共享根 `session-id` 与 `prompt_cache_key`，保留自己的 `thread-id`，发送 `x-openai-subagent: collab_spawn`、`x-codex-parent-thread-id` 和已知的父/根 turn。根 session 存在 Codex 专属 `codex-lineage.sessionId`，**不写通用 `prompt-cache-key` trait**，因此切到普通 Responses/Completions provider 时不会把 Codex 根键带过去；运行时也会忽略旧子代理遗留的通用根键，不需要数据库迁移。初次凭证 seed 取直接父 narrator，后续 `stickySessionKey` 仍是子 narrator。
 - 临时顺便提问复用宿主 `session-id` 与缓存键，body `client_metadata.session_id` 保留自己的会话，`thread-id` 独立；turn metadata 标 `thread_source:"tui_side_chat"` 和直接 `forked_from_thread_id`。通用缓存键只属于这种确实重放父前缀的 full-prefix side，并记录源在当前 provider 下实际使用的键；若源是子代理，Codex 根键另存 `codex-lineage.sessionId`，普通 Responses/Completions 仍用源的子线程键。Codex body 的缓存键只从同一 identity 读取，不再有第二个 override。普通 fork 与旁问 promote 清除借来的 cache/lineage。
-- cached-prefix diagnosticFork 是独立辅助 turn：`codexSessionId`、thread 与 turn 都取独立 transport key，只有 `prompt_cache_key` 借用父会话。恢复已持久化工具时，`executePersistedToolAfterReflections` 在 reflection/Agent 委派前生成新的 `turnId`，并保留已有根 turn；主会话根默认为这个新 turn。
+- 缓存前缀重放是独立辅助 turn：各协议将 `additionalMessages` 按序投影到当前输入之后，`replay` 固定源凭证，`textOnly` 限制工具执行。Codex 通过 `onRequestStart.projectedTools` 记录实际声明并原样重放，使用 `tool_choice: "none"` 禁止执行。与旁问一样，重放使用新的 side 线程：`session-id` 与 `prompt_cache_key` 一起复用源请求的路由，`client_metadata.session_id`、thread、turn 和连接保持独立。NUG Codex 上仅保留 `prompt_cache_key` 而换掉 `session-id` 会丢失长前缀命中。恢复已持久化工具时，`executePersistedToolAfterReflections` 在 reflection/Agent 委派前生成新的 `turnId`，并保留已有根 turn；主会话根默认为这个新 turn。
 - 每次 `agentLoop` 只生成一个 `turnId`，重试和 in-turn reflection 复用。reflection 不新建 turn、不标 subagent；busy reflection 使用独立 WS 仅是本地 response-chain 隔离，不改变线上身份。
 - HTTP 同轮工具续写与重试可复用该轮首个 `x-codex-turn-state`；令牌不进入序列化请求参数，切换轮次、凭证、线程或上游端点时隔离，独立诊断请求不借用它。WS 复用连接也不跨轮继承令牌。
 - 压缩重放单独保存 Codex 的有效缓存键，不覆盖普通 Responses 的通用键。旧旁问缺少 lineage 时按旁问标记保留自身 body session，不把借来的缓存键当作父线程。

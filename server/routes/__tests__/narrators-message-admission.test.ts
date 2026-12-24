@@ -1,7 +1,10 @@
 import { describe, expect, mock, test } from "bun:test";
+import { canvasHref, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import type { ComposerDocument } from "@shared/composer-document";
 import { type FileReference, fileReferenceMessageForDisplay } from "@shared/file-reference";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { MAX_MEDIA_ATTACHMENTS } from "@shared/media-attachments";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -62,11 +65,12 @@ function fixture(
 		buffered?: boolean;
 		subagent?: boolean;
 		compact?: boolean;
-		modelOverride?: boolean;
+		modelOverride?: boolean | string;
 		expandedCommand?: boolean;
 		control?: "bash" | "load" | "unload" | "block" | "unblock" | "save";
 		reject?: boolean;
 		languageReadError?: Error;
+		canvasError?: Error;
 		replyInUserLanguage?: boolean;
 		canonicalPrefix?: string;
 		lookupSubmission?: (
@@ -121,7 +125,14 @@ function fixture(
 		partial: true,
 	}));
 	const routes = new Hono();
+	const assertCanvasAccess = mock(async (_actor: unknown) => {
+		if (options.canvasError) throw options.canvasError;
+	});
 	const bindings = {
+		assertCanvasAccess,
+		parseCanvasHref,
+		canvasLocator,
+		REQUEST_FIELD_LIMITS,
 		saveRequestRecording: saveRecording,
 		narratorRoutes: routes,
 		ValidationError,
@@ -204,7 +215,16 @@ function fixture(
 								expandedPrompt: "expanded",
 								rawCommand: message,
 								bashCommand: "pwd",
-								command: { modelOverride: { model: "replacement", mode: "temporary" } },
+								command: {
+									name: "custom",
+									modelOverride: {
+										model:
+											typeof options.modelOverride === "string"
+												? options.modelOverride
+												: "replacement",
+										mode: "temporary",
+									},
+								},
 							}
 						: options.expandedCommand
 							? {
@@ -248,6 +268,7 @@ function fixture(
 		isRefusedOutlineGoal: async (_id: string, text: string) =>
 			options.taskBackend === "outline" && !!options.subagent && text.startsWith("/goal"),
 		catalogError,
+		parseRuntimeModelSelection: parseModelSelection,
 	};
 	new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
 	const app = new Hono();
@@ -276,6 +297,13 @@ function fixture(
 		broadcast,
 		receipt: (submissionId = "snapshot") =>
 			app.request(`http://localhost/narrators/session/submissions/${submissionId}`),
+		assertCanvasAccess,
+		postCanvas: (href: string, body: Record<string, unknown> = {}) =>
+			app.request("http://localhost/narrators/session/messages", {
+				method: "POST",
+				headers: { "content-type": "application/json", "X-NarraFork-Canvas": href },
+				body: JSON.stringify({ message: "change the palette", ...body }),
+			}),
 		post: (body: FormData | Record<string, unknown>, signal?: AbortSignal) =>
 			app.request("http://localhost/narrators/session/messages", {
 				method: "POST",
@@ -286,6 +314,104 @@ function fixture(
 			}),
 	};
 }
+
+test("a forged or redirected canvas link is rejected before message admission", async () => {
+	const f = fixture();
+	const canvas = {
+		narratorId: "designer",
+		toolCallId: "row",
+		toolUseId: "show",
+		targetNarratorId: "another",
+	};
+	for (const href of ["not-a-link", canvasHref(canvas), `${canvasHref(canvas)}&target=session`]) {
+		expect((await f.postCanvas(href)).status).toBe(400);
+	}
+	expect(f.accept).not.toHaveBeenCalled();
+});
+
+test("only the canvas locator, not a decision or target hint, reaches ordinary admission", async () => {
+	for (const canvas of [
+		{ canvasId: "palette" },
+		{ narratorId: "designer", toolCallId: "row", toolUseId: "show" },
+	]) {
+		const f = fixture({ buffered: true, control: "save" });
+		const link = canvasHref({
+			...canvas,
+			targetNarratorId: "session",
+			requestId: "question",
+			assignmentVersion: 2,
+		});
+		expect((await f.postCanvas(link)).status).toBe(202);
+		const signal = f.readMessageLanguagePreferences.mock.calls[0][1];
+		expect(f.assertCanvasAccess.mock.calls).toEqual([
+			[{ narratorId: "session", userId: "owner", canvas, signal }],
+		]);
+		expect(f.accept.mock.calls[0]?.[2]?.canvasAdmission).toEqual({ canvas, signal });
+		expect(f.saveRecording).not.toHaveBeenCalled();
+	}
+});
+
+test("receipt replay binds to the canvas locator, never body-supplied attribution or view options", async () => {
+	const f = fixture({ buffered: true });
+	const body = { message: "Apply palette", clientSubmissionId: "palette-confirm" };
+	const canvas = { canvasId: "palette", targetNarratorId: "session" };
+	expect((await f.postCanvas(canvasHref(canvas), body)).status).toBe(202);
+	const admitted = f.accept.mock.calls[0][2];
+	expect(admitted.executionIntent).toEqual({ literal: true });
+	const { fingerprint } = admitted.submission as { fingerprint: string };
+	const replay = fixture({
+		lookupSubmission: async () => ({
+			id: "existing",
+			bufferedAt: "then",
+			metadataJson: JSON.stringify({ submissionFingerprint: fingerprint }),
+		}),
+	});
+	expect(
+		(
+			await replay.postCanvas(
+				canvasHref({ ...canvas, requestId: "other", assignmentVersion: 3 }),
+				body,
+			)
+		).status,
+	).toBe(202);
+	expect((await replay.postCanvas(canvasHref({ ...canvas, canvasId: "other" }), body)).status).toBe(
+		409,
+	);
+	expect((await replay.post(body)).status).toBe(409);
+	expect(replay.accept).not.toHaveBeenCalled();
+	const plain = fixture();
+	expect(
+		(
+			await plain.post({
+				message: body.message,
+				origin: "canvas",
+				originLabel: "canvas:v1:design:palette",
+				canvasAdmission: { canvas },
+			})
+		).status,
+	).toBe(201);
+	expect(plain.accept.mock.calls[0][2].canvasAdmission).toBeUndefined();
+	expect(plain.accept.mock.calls[0][2].origin).toBeUndefined();
+});
+
+test("canvas preflight must succeed asynchronously; controls and oversized messages never enter admission", async () => {
+	const link = canvasHref({ canvasId: "palette", targetNarratorId: "session" });
+	const denied = fixture({
+		canvasError: new AppError("Access revoked", 404, "UI_REFERENCE_NOT_FOUND"),
+	});
+	expect((await denied.postCanvas(link)).status).toBe(404);
+	expect(denied.accept).not.toHaveBeenCalled();
+	const f = fixture();
+	for (const body of [
+		{ message: "  /new ignore" },
+		{ message: "a".repeat(REQUEST_FIELD_LIMITS.text + 1) },
+		{ priority: true },
+		{ interrupt: true },
+		{ queueMode: "tool" },
+	])
+		expect((await f.postCanvas(link, body)).status).toBe(400);
+	expect(f.accept).not.toHaveBeenCalled();
+});
 
 test("message language uses the caller and passes the request signal before message admission", async () => {
 	const f = fixture({ replyInUserLanguage: false });
@@ -311,24 +437,24 @@ test("language admission failure returns 503 without accepting the message or re
 	expect(f.deletedImages).toEqual(["saved-image"]);
 });
 
-test.each([
-	false,
-	true,
-])("subagent expanded commands discard obsolete text-only layout (busy=%s)", async (busy) => {
-	const f = fixture({ subagent: true, busy, buffered: busy, expandedCommand: true });
-	const document = {
-		version: 1,
-		paragraphs: [{ children: [{ type: "text", text: "/skill explain" }] }],
-		assets: [],
-	};
-	const response = await f.post({ message: "/skill explain", composerDocument: document });
-	expect(response.status).toBe(busy ? 202 : 201);
-	// Every session takes the one admission; the expanded text replaces the layout.
-	const [, prompt, input] = f.accept.mock.calls[0] ?? [];
-	expect(input?.composerDocument).toBeUndefined();
-	expect(prompt).toBe("expanded skill instructions");
-	expect(input?.commandText).toBe("/skill explain");
-});
+test.each([false, true])(
+	"subagent expanded commands discard obsolete text-only layout (busy=%s)",
+	async (busy) => {
+		const f = fixture({ subagent: true, busy, buffered: busy, expandedCommand: true });
+		const document = {
+			version: 1,
+			paragraphs: [{ children: [{ type: "text", text: "/skill explain" }] }],
+			assets: [],
+		};
+		const response = await f.post({ message: "/skill explain", composerDocument: document });
+		expect(response.status).toBe(busy ? 202 : 201);
+		// Every session takes the one admission; the expanded text replaces the layout.
+		const [, prompt, input] = f.accept.mock.calls[0] ?? [];
+		expect(input?.composerDocument).toBeUndefined();
+		expect(prompt).toBe("expanded skill instructions");
+		expect(input?.commandText).toBe("/skill explain");
+	},
+);
 
 function multipart(interrupt?: string) {
 	const body = new FormData();
@@ -340,28 +466,34 @@ function multipart(interrupt?: string) {
 }
 
 describe("save_dump immediate HTTP control", () => {
-	test.each([
-		false,
-		true,
-	])("save does not admit or interrupt a model turn (subagent=%s)", async (subagent) => {
-		const f = fixture({ control: "save", busy: true, status: "working", subagent, compact: true });
-		const response = await f.post({
-			message: "/save_dump",
-			interrupt: true,
-			queueMode: "interrupt",
-		});
-		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual({
-			id: "saved-recording",
-			narratorId: "session",
-			partial: true,
-		});
-		expect(f.saveRecording).toHaveBeenCalledWith("session");
-		expect(f.accept).not.toHaveBeenCalled();
-		expect(f.legacySend).not.toHaveBeenCalled();
-		expect(f.legacyPush).not.toHaveBeenCalled();
-		expect(f.broadcast).not.toHaveBeenCalled();
-	});
+	test.each([false, true])(
+		"save does not admit or interrupt a model turn (subagent=%s)",
+		async (subagent) => {
+			const f = fixture({
+				control: "save",
+				busy: true,
+				status: "working",
+				subagent,
+				compact: true,
+			});
+			const response = await f.post({
+				message: "/save_dump",
+				interrupt: true,
+				queueMode: "interrupt",
+			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				id: "saved-recording",
+				narratorId: "session",
+				partial: true,
+			});
+			expect(f.saveRecording).toHaveBeenCalledWith("session");
+			expect(f.accept).not.toHaveBeenCalled();
+			expect(f.legacySend).not.toHaveBeenCalled();
+			expect(f.legacyPush).not.toHaveBeenCalled();
+			expect(f.broadcast).not.toHaveBeenCalled();
+		},
+	);
 	test("save cleans up unused multipart uploads", async () => {
 		const f = fixture({ control: "save", busy: true, status: "working" });
 		const body = multipart("true");
@@ -434,7 +566,7 @@ describe("primary HTTP message admission", () => {
 		const body = new FormData();
 		body.set("message", "");
 		body.set("composerDocument", JSON.stringify(document));
-		body.append("textFiles", zip);
+		body.append("textFiles", new File([zip], zip.name, { type: "application/zip" }));
 		expect((await f.post(body)).status).toBe(202);
 		const admission = f.accept.mock.calls[0]?.[2] as {
 			composerDocument: ComposerDocument;
@@ -481,20 +613,19 @@ describe("primary HTTP message admission", () => {
 			),
 		).not.toThrow();
 	});
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("explicit JSON mode %s overrides legacy flags", async (queueMode) => {
-		const f = fixture({ buffered: true });
-		expect(
-			(await f.post({ message: "hello", queueMode, priority: true, interrupt: true })).status,
-		).toBe(202);
-		const admission = f.accept.mock.calls[0]?.[2];
-		expect(admission?.queueMode).toBe(queueMode);
-		expect(admission?.priority).toBe(queueMode !== "turn");
-		expect(admission?.interrupt).toBe(queueMode === "interrupt");
-	});
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"explicit JSON mode %s overrides legacy flags",
+		async (queueMode) => {
+			const f = fixture({ buffered: true });
+			expect(
+				(await f.post({ message: "hello", queueMode, priority: true, interrupt: true })).status,
+			).toBe(202);
+			const admission = f.accept.mock.calls[0]?.[2];
+			expect(admission?.queueMode).toBe(queueMode);
+			expect(admission?.priority).toBe(queueMode !== "turn");
+			expect(admission?.interrupt).toBe(queueMode === "interrupt");
+		},
+	);
 	test("multipart explicit turn survives parsing and disables urgent flags", async () => {
 		const f = fixture({ buffered: true });
 		const body = multipart("true");
@@ -512,20 +643,19 @@ describe("primary HTTP message admission", () => {
 		expect((await f.post(body)).status).toBe(400);
 		expect(f.accept).not.toHaveBeenCalled();
 	});
-	test.each([
-		true,
-		false,
-		undefined,
-	])("JSON preserves interrupt=%s and implies priority only when true", async (interrupt) => {
-		const f = fixture({ buffered: true });
-		const response = await f.post({ message: "hello", interrupt });
-		expect(response.status).toBe(202);
-		const admission = f.accept.mock.calls[0]?.[2];
-		expect(admission?.interrupt).toBe(interrupt);
-		expect(!!admission?.priority).toBe(interrupt === true);
-		expect(f.legacySend).not.toHaveBeenCalled();
-		expect(f.legacyPush).not.toHaveBeenCalled();
-	});
+	test.each([true, false, undefined])(
+		"JSON preserves interrupt=%s and implies priority only when true",
+		async (interrupt) => {
+			const f = fixture({ buffered: true });
+			const response = await f.post({ message: "hello", interrupt });
+			expect(response.status).toBe(202);
+			const admission = f.accept.mock.calls[0]?.[2];
+			expect(admission?.interrupt).toBe(interrupt);
+			expect(!!admission?.priority).toBe(interrupt === true);
+			expect(f.legacySend).not.toHaveBeenCalled();
+			expect(f.legacyPush).not.toHaveBeenCalled();
+		},
+	);
 
 	test("JSON rejects a string interrupt instead of coercing it", async () => {
 		const f = fixture();
@@ -533,76 +663,74 @@ describe("primary HTTP message admission", () => {
 		expect(f.accept).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"true",
-		"false",
-		undefined,
-	])("multipart parses interrupt=%s without dropping attachments", async (interrupt) => {
-		const f = fixture({ buffered: true });
-		const response = await f.post(multipart(interrupt));
-		expect(response.status).toBe(202);
-		expect(await response.json()).toEqual({
-			buffered: true,
-			id: "queued-message",
-			bufferedAt: "now",
-		});
-		const admission = f.accept.mock.calls[0]?.[2];
-		expect(!!admission?.interrupt).toBe(interrupt === "true");
-		expect(!!admission?.priority).toBe(interrupt === "true");
-		expect(admission?.images).toEqual([{ imageId: "saved-image", mediaType: "image/png" }]);
-		expect((admission?.textFiles as File[])[0]?.name).toBe("note.txt");
-		expect(f.deletedImages).toEqual([]);
-	});
+	test.each(["true", "false", undefined])(
+		"multipart parses interrupt=%s without dropping attachments",
+		async (interrupt) => {
+			const f = fixture({ buffered: true });
+			const response = await f.post(multipart(interrupt));
+			expect(response.status).toBe(202);
+			expect(await response.json()).toEqual({
+				buffered: true,
+				id: "queued-message",
+				bufferedAt: "now",
+			});
+			const admission = f.accept.mock.calls[0]?.[2];
+			expect(!!admission?.interrupt).toBe(interrupt === "true");
+			expect(!!admission?.priority).toBe(interrupt === "true");
+			expect(admission?.images).toEqual([{ imageId: "saved-image", mediaType: "image/png" }]);
+			expect((admission?.textFiles as File[])[0]?.name).toBe("note.txt");
+			expect(f.deletedImages).toEqual([]);
+		},
+	);
 
-	test.each([
-		"idle",
-		"working",
-		"waiting",
-	] as const)("%s status may accept behind a backlog with 202, never a busy error", async (status) => {
-		const f = fixture({ status, buffered: true });
-		expect((await f.post(multipart())).status).toBe(202);
-		expect(f.accept).toHaveBeenCalledTimes(1);
-		expect(f.deletedImages).toEqual([]);
-		expect(f.broadcast).not.toHaveBeenCalled();
-	});
+	test.each(["idle", "working", "waiting"] as const)(
+		"%s status may accept behind a backlog with 202, never a busy error",
+		async (status) => {
+			const f = fixture({ status, buffered: true });
+			expect((await f.post(multipart())).status).toBe(202);
+			expect(f.accept).toHaveBeenCalledTimes(1);
+			expect(f.deletedImages).toEqual([]);
+			expect(f.broadcast).not.toHaveBeenCalled();
+		},
+	);
 
-	test.each([
-		"idle",
-		"working",
-	] as const)("%s status can return a direct 201 and retain images", async (status) => {
-		const f = fixture({ status });
-		const response = await f.post(multipart());
-		expect(response.status).toBe(201);
-		expect(await response.json()).toMatchObject({ id: "user-message", contentText: "hello" });
-		expect(f.deletedImages).toEqual([]);
-		expect(f.accept.mock.calls[0]?.[2]).toMatchObject({
-			userId: "owner",
-			locale: "zh-CN",
-			replyInUserLanguage: true,
-			creator: { id: "owner", username: "Alice", avatarColor: "blue", avatarImageId: null },
-		});
-	});
+	test.each(["idle", "working"] as const)(
+		"%s status can return a direct 201 and retain images",
+		async (status) => {
+			const f = fixture({ status });
+			const response = await f.post(multipart());
+			expect(response.status).toBe(201);
+			expect(await response.json()).toMatchObject({ id: "user-message", contentText: "hello" });
+			expect(f.deletedImages).toEqual([]);
+			expect(f.accept.mock.calls[0]?.[2]).toMatchObject({
+				userId: "owner",
+				locale: "zh-CN",
+				replyInUserLanguage: true,
+				creator: { id: "owner", username: "Alice", avatarColor: "blue", avatarImageId: null },
+			});
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("file references reach admission but only display metadata reaches HTTP (buffered=%s)", async (buffered) => {
-		const f = fixture({ buffered });
-		const reference = {
-			id: "ref",
-			deviceId: "local",
-			path: "/workspace/file.ts",
-			label: "file.ts",
-		};
-		const response = await f.post({ message: "hello", fileReferences: [reference] });
-		expect(response.status).toBe(buffered ? 202 : 201);
-		expect(f.accept.mock.calls[0]?.[2].fileReferences).toEqual([
-			expect.objectContaining({ reference, snapshotText: "private snapshot bytes" }),
-		]);
-		const payload = await response.json();
-		expect(JSON.stringify(payload)).not.toContain("private snapshot bytes");
-		if (!buffered) expect(payload.contentJson[0]).toEqual({ type: "file_reference", reference });
-	});
+	test.each([false, true])(
+		"file references reach admission but only display metadata reaches HTTP (buffered=%s)",
+		async (buffered) => {
+			const f = fixture({ buffered });
+			const reference = {
+				id: "ref",
+				deviceId: "local",
+				path: "/workspace/file.ts",
+				label: "file.ts",
+			};
+			const response = await f.post({ message: "hello", fileReferences: [reference] });
+			expect(response.status).toBe(buffered ? 202 : 201);
+			expect(f.accept.mock.calls[0]?.[2].fileReferences).toEqual([
+				expect.objectContaining({ reference, snapshotText: "private snapshot bytes" }),
+			]);
+			const payload = await response.json();
+			expect(JSON.stringify(payload)).not.toContain("private snapshot bytes");
+			if (!buffered) expect(payload.contentJson[0]).toEqual({ type: "file_reference", reference });
+		},
+	);
 
 	test("rejected admission still cleans uploads", async () => {
 		const f = fixture({ reject: true });
@@ -668,23 +796,23 @@ describe("primary HTTP message admission", () => {
 		expect(f.accept.mock.calls[0]?.[2].commandText).toBe("/goal do work");
 	});
 
-	test.each([
-		false,
-		true,
-	])("/goal to an outline subagent is refused before anything is persisted (busy=%s)", async (busy) => {
-		const f = fixture({
-			status: busy ? "working" : "idle",
-			busy,
-			buffered: busy,
-			subagent: true,
-			taskBackend: "outline",
-		});
-		const response = await f.post({ message: "/goal do work" });
-		expect(response.status).toBe(409);
-		expect(((await response.json()) as { error: string }).error).toContain("/goal");
-		expect(f.accept).not.toHaveBeenCalled();
-		expect(f.broadcast).not.toHaveBeenCalled();
-	});
+	test.each([false, true])(
+		"/goal to an outline subagent is refused before anything is persisted (busy=%s)",
+		async (busy) => {
+			const f = fixture({
+				status: busy ? "working" : "idle",
+				busy,
+				buffered: busy,
+				subagent: true,
+				taskBackend: "outline",
+			});
+			const response = await f.post({ message: "/goal do work" });
+			expect(response.status).toBe(409);
+			expect(((await response.json()) as { error: string }).error).toContain("/goal");
+			expect(f.accept).not.toHaveBeenCalled();
+			expect(f.broadcast).not.toHaveBeenCalled();
+		},
+	);
 
 	test.each([false, true])("model override travels with admission (busy=%s)", async (busy) => {
 		const f = fixture({
@@ -707,6 +835,22 @@ describe("primary HTTP message admission", () => {
 		]);
 	});
 
+	test.each(["__agg__:old", "__unavailable__:old"])(
+		"a command whose model was retired (%s) is refused by name before admission",
+		async (modelOverride) => {
+			for (const busy of [false, true]) {
+				const f = fixture({ busy, status: busy ? "working" : "idle", modelOverride });
+				const response = await f.post({ message: "/custom" });
+				expect(response.status).toBe(400);
+				expect(await response.json()).toMatchObject({
+					messageCode: "COMMAND_MODEL_UNAVAILABLE",
+					messageParams: { command: "custom" },
+				});
+				expect(f.accept).not.toHaveBeenCalled();
+			}
+		},
+	);
+
 	test("loop-less runtime owner with stale idle status does not receive a model override", async () => {
 		const f = fixture({ runtimeBusy: true, buffered: true, modelOverride: true });
 		expect((await f.post({ message: "/custom" })).status).toBe(202);
@@ -722,22 +866,19 @@ describe("primary HTTP message admission", () => {
 		expect(f.updateModel).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"bash",
-		"load",
-		"unload",
-		"block",
-		"unblock",
-	] as const)("interrupting %s control is admitted instead of directly executing", async (control) => {
-		const f = fixture({ control, busy: true, status: "working", buffered: true });
-		const response = await f.post({ message: `/${control} pwd`, interrupt: true });
-		expect(response.status).toBe(202);
-		expect(f.accept.mock.calls[0]?.[2]).toMatchObject({
-			interrupt: true,
-			executionIntent: { controlCommand: true },
-			userId: "owner",
-		});
-	});
+	test.each(["bash", "load", "unload", "block", "unblock"] as const)(
+		"interrupting %s control is admitted instead of directly executing",
+		async (control) => {
+			const f = fixture({ control, busy: true, status: "working", buffered: true });
+			const response = await f.post({ message: `/${control} pwd`, interrupt: true });
+			expect(response.status).toBe(202);
+			expect(f.accept.mock.calls[0]?.[2]).toMatchObject({
+				interrupt: true,
+				executionIntent: { controlCommand: true },
+				userId: "owner",
+			});
+		},
+	);
 });
 
 // A delegated session is sent to through the same admission as any session: the same
@@ -745,28 +886,28 @@ describe("primary HTTP message admission", () => {
 // and delivered now (response is the persisted user message); 202 = it was accepted
 // into the session's mailbox and will be consumed by the running/next run.
 describe("subagent HTTP compatibility", () => {
-	test.each([
-		false,
-		true,
-	])("busy session queues and schedules interrupt intent identically (subagent=%s)", async (subagent) => {
-		const f = fixture({ subagent, status: "working", busy: true, buffered: true });
-		const response = await f.post(multipart("true"));
-		expect(response.status).toBe(202);
-		expect(await response.json()).toEqual({
-			buffered: true,
-			id: "queued-message",
-			bufferedAt: "now",
-		});
-		expect(f.accept).toHaveBeenCalledTimes(1);
-		// Interrupt intent reaches admission for every session; admission cancels the
-		// current activity and handles this input next, inside the same run.
-		expect(f.accept.mock.calls[0]?.[2]).toMatchObject({ interrupt: true, priority: true });
-		expect(f.accept.mock.calls[0]?.[2].queueOnly).toBe(false);
-		expect(f.legacySend).not.toHaveBeenCalled();
-		expect(f.legacyPush).not.toHaveBeenCalled();
-		// The mailbox owns the uploads now.
-		expect(f.deletedImages).toEqual([]);
-	});
+	test.each([false, true])(
+		"busy session queues and schedules interrupt intent identically (subagent=%s)",
+		async (subagent) => {
+			const f = fixture({ subagent, status: "working", busy: true, buffered: true });
+			const response = await f.post(multipart("true"));
+			expect(response.status).toBe(202);
+			expect(await response.json()).toEqual({
+				buffered: true,
+				id: "queued-message",
+				bufferedAt: "now",
+			});
+			expect(f.accept).toHaveBeenCalledTimes(1);
+			// Interrupt intent reaches admission for every session; admission cancels the
+			// current activity and handles this input next, inside the same run.
+			expect(f.accept.mock.calls[0]?.[2]).toMatchObject({ interrupt: true, priority: true });
+			expect(f.accept.mock.calls[0]?.[2].queueOnly).toBe(false);
+			expect(f.legacySend).not.toHaveBeenCalled();
+			expect(f.legacyPush).not.toHaveBeenCalled();
+			// The mailbox owns the uploads now.
+			expect(f.deletedImages).toEqual([]);
+		},
+	);
 
 	test("explicit subagent priority is still passed through", async () => {
 		const f = fixture({ subagent: true, status: "working", busy: true, buffered: true });
@@ -869,44 +1010,44 @@ describe("client submission replay", () => {
 		expect(f.accept).toHaveBeenCalledTimes(1);
 		expect(f.deletedImages).toEqual([]);
 	});
-	test.each([
-		"different-bytes",
-		"different-channel",
-	] as const)("same attachment metadata with %s conflicts before new admission", async (change) => {
-		let fingerprint: string | undefined;
-		const f = fixture({
-			buffered: true,
-			lookupSubmission: async () =>
-				fingerprint
-					? {
-							id: "old",
-							bufferedAt: "then",
-							metadataJson: JSON.stringify({ submissionFingerprint: fingerprint }),
-							dedupeExpiresAt: new Date(Date.now() + 100_000).toISOString(),
-						}
-					: undefined,
-		});
-		const first = new FormData();
-		first.set("message", "hello");
-		first.set("clientSubmissionId", "attachment-identity");
-		first.append("images", new File(["bytes-a"], "same.png", { type: "image/png" }));
-		expect((await f.post(first)).status).toBe(202);
-		fingerprint = (f.accept.mock.calls[0]?.[2].submission as { fingerprint: string }).fingerprint;
-		const replay = new FormData();
-		replay.set("message", "hello");
-		replay.set("clientSubmissionId", "attachment-identity");
-		replay.append(
-			change === "different-channel" ? "textFiles" : "images",
-			new File([change === "different-bytes" ? "bytes-b" : "bytes-a"], "same.png", {
-				type: "image/png",
-			}),
-		);
-		const response = await f.post(replay);
-		expect(response.status).toBe(409);
-		expect(await response.json()).toMatchObject({ code: "SUBMISSION_CONFLICT" });
-		expect(f.accept).toHaveBeenCalledTimes(1);
-		expect(f.deletedImages).toEqual([]);
-	});
+	test.each(["different-bytes", "different-channel"] as const)(
+		"same attachment metadata with %s conflicts before new admission",
+		async (change) => {
+			let fingerprint: string | undefined;
+			const f = fixture({
+				buffered: true,
+				lookupSubmission: async () =>
+					fingerprint
+						? {
+								id: "old",
+								bufferedAt: "then",
+								metadataJson: JSON.stringify({ submissionFingerprint: fingerprint }),
+								dedupeExpiresAt: new Date(Date.now() + 100_000).toISOString(),
+							}
+						: undefined,
+			});
+			const first = new FormData();
+			first.set("message", "hello");
+			first.set("clientSubmissionId", "attachment-identity");
+			first.append("images", new File(["bytes-a"], "same.png", { type: "image/png" }));
+			expect((await f.post(first)).status).toBe(202);
+			fingerprint = (f.accept.mock.calls[0]?.[2].submission as { fingerprint: string }).fingerprint;
+			const replay = new FormData();
+			replay.set("message", "hello");
+			replay.set("clientSubmissionId", "attachment-identity");
+			replay.append(
+				change === "different-channel" ? "textFiles" : "images",
+				new File([change === "different-bytes" ? "bytes-b" : "bytes-a"], "same.png", {
+					type: "image/png",
+				}),
+			);
+			const response = await f.post(replay);
+			expect(response.status).toBe(409);
+			expect(await response.json()).toMatchObject({ code: "SUBMISSION_CONFLICT" });
+			expect(f.accept).toHaveBeenCalledTimes(1);
+			expect(f.deletedImages).toEqual([]);
+		},
+	);
 	test("a consumed stage retries using its own immutable receipt digest instead of missing upload bytes", async () => {
 		const content = {
 			channel: "textFiles",

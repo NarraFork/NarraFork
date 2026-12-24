@@ -44,8 +44,8 @@ import {
 	rowLine,
 	WORK_GROUPS,
 	type WorkGroup,
-	type WorkRow,
 	workGroups,
+	type WorkRow,
 } from "./team-page-model";
 import { ATTENTION_BG, ATTENTION_TEXT, DiffCount, MONO, StatusDot, TABULAR } from "./team-page-ui";
 

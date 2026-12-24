@@ -234,90 +234,91 @@ test("pre-baseline load events retain their snapshots after registry replacement
 	expect(rows[0]?.contentJson).toEqual(firstRows[0]?.contentJson);
 });
 
-test.each([
-	"base",
-	"addition",
-] as const)("same-epoch reload keeps the first %s definition in persisted and recovered declarations", async (origin) => {
-	const id = await fixture();
-	const group = (await getToolSearchCandidates(id)).find((candidate) => candidate.id === NAMES[0]);
-	if (!group) throw new Error("Missing candidate");
-	const { snapshotToolDefinitions, toolLoadingEpochOf } = await import("../narrator-epochs");
-	const { deriveToolLoadingState, projectToolLoadingHistory, selectRequestTools } = await import(
-		"../../lib/agent/tool-loading"
-	);
-	const strategy = origin === "base" ? "replace_tools" : "custom_injection";
-	if (origin === "addition") await openPrefixEpoch(id, strategy);
-	expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
-	if (origin === "base") await openPrefixEpoch(id, strategy, [NAMES[0]]);
-	const firstRows = await notices(id);
-	const firstRef = (firstRows[0]?.contentJson as { definitionSnapshotRef?: string }[])[0]
-		?.definitionSnapshotRef;
-	if (!firstRef) throw new Error("Missing first snapshot");
-	const beforeHistory = await narratorService.getModelHistorySinceLastCompact(id);
-	const beforeEpoch = await toolLoadingEpochOf(id, beforeHistory);
-	const beforeState = deriveToolLoadingState(
-		beforeHistory,
-		new Set(NAMES),
-		[NAMES[0]],
-		beforeEpoch,
-		[],
-	);
-	const beforeDeclarations = snapshotToolDefinitions(
-		selectRequestTools([], beforeState, strategy).tools,
-	);
-	const beforeProjection = projectToolLoadingHistory(
-		beforeHistory,
-		beforeState,
-		strategy,
-		() => null,
-	);
-	const tool = toolRegistry.get(NAMES[0]);
-	if (!tool) throw new Error("Missing tool");
-	toolRegistry.register({
-		...tool,
-		description: "Updated incompatible calendar definition",
-		rawJsonSchema: {
-			type: "object",
-			properties: { month: { type: "integer" } },
-			required: ["month"],
-		},
-	});
-	expect(await changeLoadedToolGroup(id, group, false)).toBe("unloaded");
-	expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
-	const loadRows = await notices(id);
-	const reloadedRef = (loadRows[1]?.contentJson as { definitionSnapshotRef?: string }[])[0]
-		?.definitionSnapshotRef;
-	expect(reloadedRef).toBe(firstRef);
+test.each(["base", "addition"] as const)(
+	"same-epoch reload keeps the first %s definition in persisted and recovered declarations",
+	async (origin) => {
+		const id = await fixture();
+		const group = (await getToolSearchCandidates(id)).find(
+			(candidate) => candidate.id === NAMES[0],
+		);
+		if (!group) throw new Error("Missing candidate");
+		const { snapshotToolDefinitions, toolLoadingEpochOf } = await import("../narrator-epochs");
+		const { deriveToolLoadingState, projectToolLoadingHistory, selectRequestTools } =
+			await import("../../lib/agent/tool-loading");
+		const strategy = origin === "base" ? "replace_tools" : "custom_injection";
+		if (origin === "addition") await openPrefixEpoch(id, strategy);
+		expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
+		if (origin === "base") await openPrefixEpoch(id, strategy, [NAMES[0]]);
+		const firstRows = await notices(id);
+		const firstRef = (firstRows[0]?.contentJson as { definitionSnapshotRef?: string }[])[0]
+			?.definitionSnapshotRef;
+		if (!firstRef) throw new Error("Missing first snapshot");
+		const beforeHistory = await narratorService.getModelHistorySinceLastCompact(id);
+		const beforeEpoch = await toolLoadingEpochOf(id, beforeHistory);
+		const beforeState = deriveToolLoadingState(
+			beforeHistory,
+			new Set(NAMES),
+			[NAMES[0]],
+			beforeEpoch,
+			[],
+		);
+		const beforeDeclarations = snapshotToolDefinitions(
+			selectRequestTools([], beforeState, strategy).tools,
+		);
+		const beforeProjection = projectToolLoadingHistory(
+			beforeHistory,
+			beforeState,
+			strategy,
+			() => null,
+		);
+		const tool = toolRegistry.get(NAMES[0]);
+		if (!tool) throw new Error("Missing tool");
+		toolRegistry.register({
+			...tool,
+			description: "Updated incompatible calendar definition",
+			rawJsonSchema: {
+				type: "object",
+				properties: { month: { type: "integer" } },
+				required: ["month"],
+			},
+		});
+		expect(await changeLoadedToolGroup(id, group, false)).toBe("unloaded");
+		expect(await changeLoadedToolGroup(id, group, true)).toBe("loaded");
+		const loadRows = await notices(id);
+		const reloadedRef = (loadRows[1]?.contentJson as { definitionSnapshotRef?: string }[])[0]
+			?.definitionSnapshotRef;
+		expect(reloadedRef).toBe(firstRef);
 
-	// Recovery has no live definition to fall back to and must still use the original wire declaration.
-	toolRegistry.unregister(NAMES[0]);
-	const recoveredHistory = await narratorService.getModelHistorySinceLastCompact(id);
-	const recoveredEpoch = await toolLoadingEpochOf(id, recoveredHistory);
-	const recoveredState = deriveToolLoadingState(
-		recoveredHistory,
-		new Set(NAMES),
-		[NAMES[0]],
-		recoveredEpoch,
-		[],
-	);
-	expect(snapshotToolDefinitions(selectRequestTools([], recoveredState, strategy).tools)).toEqual(
-		beforeDeclarations,
-	);
-	expect(recoveredEpoch?.definitionSnapshots).toEqual(beforeEpoch?.definitionSnapshots);
-	const recoveredProjection = projectToolLoadingHistory(
-		recoveredHistory,
-		recoveredState,
-		strategy,
-		() => null,
-	);
-	for (const row of beforeProjection) {
-		expect(recoveredProjection.find((candidate) => candidate.id === row.id)).toEqual(row);
-	}
-	expect(JSON.stringify(recoveredProjection)).not.toContain(
-		"Updated incompatible calendar definition",
-	);
-	if (origin === "addition") expect(JSON.stringify(recoveredProjection)).toContain("timezone");
-});
+		// Recovery has no live definition to fall back to and must still use the original wire declaration.
+		toolRegistry.unregister(NAMES[0]);
+		const recoveredHistory = await narratorService.getModelHistorySinceLastCompact(id);
+		const recoveredEpoch = await toolLoadingEpochOf(id, recoveredHistory);
+		const recoveredState = deriveToolLoadingState(
+			recoveredHistory,
+			new Set(NAMES),
+			[NAMES[0]],
+			recoveredEpoch,
+			[],
+		);
+		expect(snapshotToolDefinitions(selectRequestTools([], recoveredState, strategy).tools)).toEqual(
+			beforeDeclarations,
+		);
+		expect(recoveredEpoch?.definitionSnapshots).toEqual(beforeEpoch?.definitionSnapshots);
+		const recoveredProjection = projectToolLoadingHistory(
+			recoveredHistory,
+			recoveredState,
+			strategy,
+			() => null,
+		);
+		for (const row of beforeProjection) {
+			expect(recoveredProjection.find((candidate) => candidate.id === row.id)).toEqual(row);
+		}
+		expect(JSON.stringify(recoveredProjection)).not.toContain(
+			"Updated incompatible calendar definition",
+		);
+		if (origin === "addition") expect(JSON.stringify(recoveredProjection)).toContain("timezone");
+	},
+);
 
 test("snapshot persistence failure cannot publish a load or change enabled tools", async () => {
 	const id = await fixture();
@@ -700,6 +701,68 @@ test("failed notice transaction leaves persisted load state unchanged", async ()
 	}
 });
 
+test("only administrators can discover or load ModelRouting", async () => {
+	const id = await fixture();
+	const adminId = generateId();
+	await db.insert(users).values({
+		id: adminId,
+		username: `model-routing-admin-${generateId(6)}`,
+		passwordHash: "test",
+		role: "admin",
+		createdAt: new Date().toISOString(),
+	});
+	const candidates = (userId?: string) =>
+		getToolSearchCandidates(id, userId).then((groups) =>
+			groups.find((g) => g.id === "model_routing"),
+		);
+	expect(await candidates()).toBeUndefined();
+	expect((await candidates(adminId))?.toolNames).toEqual(["ModelRouting"]);
+	const command = {
+		resolved: true as const,
+		loadTool: "ModelRouting",
+		rawCommand: "/load ModelRouting",
+	};
+	expect((await handleLoadToolCommand(id, command, "en")).loaded).toBe(false);
+	const loaded = await toolSearchTool.execute(
+		{ query: "模型来源 自动选路 优先级", limit: 1 },
+		{ ...context(id), userId: adminId },
+	);
+	expect(JSON.parse(loaded.output).results).toEqual([{ group: "model_routing", status: "loaded" }]);
+	await db.update(users).set({ role: "user" }).where(eq(users.id, adminId));
+	expect(await candidates(adminId)).toBeUndefined();
+});
+
+test("ComputerUse loads only for administrators, also while its switch is off", async () => {
+	const id = await fixture();
+	const savedComputerUse = settings.agent.computerUse;
+	const adminId = generateId();
+	await db.insert(users).values({
+		id: adminId,
+		username: `computer-use-admin-${generateId(6)}`,
+		passwordHash: "test",
+		role: "admin",
+		createdAt: new Date().toISOString(),
+	});
+	const command = {
+		resolved: true as const,
+		loadTool: "ComputerUse",
+		rawCommand: "/load ComputerUse",
+	};
+	const shown = async () =>
+		(await db.select().from(narratorMessages).where(eq(narratorMessages.narratorId, id)))
+			.map((row) => row.contentText ?? "")
+			.join("\n");
+	try {
+		// The agent can only show the switch if it can load the tool.
+		settings.agent.computerUse = undefined;
+		expect((await handleLoadToolCommand(id, command, "en")).loaded).toBe(false);
+		expect(await shown()).toContain("Only administrators");
+		expect((await handleLoadToolCommand(id, command, "en", adminId)).loaded).toBe(true);
+	} finally {
+		settings.agent.computerUse = savedComputerUse;
+	}
+});
+
 test("manual /load displays the service-side admin denial instead of a success", async () => {
 	const id = await fixture();
 	const command = {
@@ -879,6 +942,22 @@ test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt
 	expect(await buildToolCatalogHint({ narratorId: id, locale: "en" })).toBe(hint);
 	const zh = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
 	expect(zh).toContain("可选工具目录");
+});
+
+test("Canvas discovery loads only the original permitted routine", async () => {
+	const id = await fixture();
+	settings.routines = { ...settings.routines, toolModes: { gen_ui: "auto" } };
+	const hint = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
+	expect(hint).toContain("- Canvas — 创建画布");
+	expect(hint).not.toContain("GenUI");
+	const result = await toolSearchTool.execute({ query: "Canvas", limit: 1 }, context(id));
+	expect(JSON.parse(result.output).results).toEqual([{ group: "canvas", status: "loaded" }]);
+	const [notice] = await notices(id);
+	expect(notice?.contentText).toContain("Canvas");
+	expect(notice?.contentJson).toMatchObject([{ toolName: "gen_ui", toolNames: ["GenUI"] }]);
+	expect(
+		(await db.query.narrators.findFirst({ where: eq(narrators.id, id) }))?.enabledTools,
+	).toEqual(["GenUI"]);
 });
 
 test("remote device tools stay out of discovery and loading without an online remote device", async () => {

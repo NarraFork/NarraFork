@@ -51,7 +51,6 @@ import {
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AskUserQuestionBanner, coerceQuestions } from "../narrator/question/AskUserQuestionBanner";
-import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	type AttentionEntry,
 	type AttentionSource,
@@ -67,6 +66,7 @@ import {
 	MONO,
 	TABULAR,
 } from "./team-page-ui";
+import { MergeRequestButton } from "./TeamMergeRequest";
 
 const MarkdownContent = lazy(() =>
 	import("../narrator/markdown/MarkdownContent").then((module) => ({
@@ -236,20 +236,20 @@ function useDecision(
 ) {
 	const { t } = useTranslation("projects");
 	const decide = useDecideApproval(teamId);
-	const [sent, setSent] = useState(false);
-	const [failed, setFailed] = useState(false);
+	const sent = decide.data?.ok === true;
+	const failed = decide.isError || decide.data?.ok === false;
 	const send = (decision: "allow" | "deny", answers?: Record<string, string>) =>
 		decide.mutate(
 			{ requestId: approval.id, decision, answers },
 			{
-				onSuccess: () => {
-					setSent(true);
-					setFailed(false);
-					onDecided?.();
+				onSuccess: (response) => {
+					if (response?.ok === true) onDecided?.();
 				},
-				onError: () => setFailed(true),
 			},
 		);
+	// The full form owns its lock, draft and success notification until the POST settles.
+	const submitQuestion = (requestId: string, answers: Record<string, string>) =>
+		decide.mutateAsync({ requestId, decision: "allow", answers });
 	const note = sent ? (
 		<Text size="xs" c="dimmed">
 			{t("teams.page.attention.decided")}
@@ -259,7 +259,14 @@ function useDecision(
 			{t("teams.page.attention.failed")}
 		</Text>
 	) : null;
-	return { send, sent, pending: decide.isPending, variables: decide.variables, note };
+	return {
+		send,
+		submitQuestion,
+		sent,
+		pending: decide.isPending,
+		variables: decide.variables,
+		note,
+	};
 }
 
 function ToolCard({
@@ -338,7 +345,8 @@ function QuestionCard({
 	const form = entry.approval.answerForm;
 	const inline = form && fitsInPlace(form) ? form : null;
 	const detail = useApprovalDetail(actions.teamId, entry.approval.id, formOpen);
-	const questions = coerceQuestions(detail.data?.permission?.inputJson?.questions);
+	const { item, permission } = detail.data ?? {};
+	const questions = coerceQuestions(permission?.inputJson?.questions);
 	const answer = (text: string) => {
 		if (!form || !text.trim()) return;
 		decision.send("allow", { [form.header]: text.trim() });
@@ -369,7 +377,7 @@ function QuestionCard({
 			{inline.options.map((option, index) =>
 				inline.optionDescriptions[index] ? (
 					<Text
-						// biome-ignore lint/suspicious/noArrayIndexKey: the options of one question, in order
+						// the options of one question, in order
 						key={index}
 						size="xs"
 						c="dimmed"
@@ -461,7 +469,16 @@ function QuestionCard({
 			</Button>
 		);
 	const unavailable =
-		detail.isError || detail.data?.tooLarge || (detail.data && questions.length === 0);
+		detail.isError ||
+		detail.data?.tooLarge ||
+		(detail.data &&
+			(!item?.canAct ||
+				item.source !== "permission" ||
+				item.narratorId !== entry.approval.agent.id ||
+				item.requestId !== entry.approval.id ||
+				permission?.id !== item.requestId ||
+				permission.toolName !== "AskUserQuestion" ||
+				questions.length === 0));
 	return (
 		<>
 			<CardFrame
@@ -518,15 +535,19 @@ function QuestionCard({
 						)}
 					</Stack>
 				)}
-				{formOpen && !unavailable && questions.length > 0 && (
+				{formOpen && item && !unavailable && (
 					<AskUserQuestionBanner
-						requestId={entry.approval.id}
-						draftId={entry.approval.id}
+						narratorId={item.narratorId}
+						requestId={item.requestId}
+						draftId={item.toolCallId}
+						assignmentVersion={item.assignmentVersion}
 						questions={questions}
 						busy={decision.pending}
-						onSubmit={(_id, answers) => {
+						onSubmit={decision.submitQuestion}
+						onSettled={(result) => {
+							if (result !== "success") return;
 							setFormOpen(false);
-							decision.send("allow", answers);
+							actions.onDecided?.(entry);
 						}}
 					/>
 				)}

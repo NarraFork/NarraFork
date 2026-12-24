@@ -15,6 +15,7 @@ import * as database from "../db";
 import { getDbPath } from "../db/connection";
 import { removeBlockIndexText } from "../db/fts";
 import { narratorMessages } from "../db/schema";
+import { retainedCanvasMessageSql, retainedCanvasToolSql } from "../lib/canvas-question-sql";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
 import { runEphemeralReadTask, runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
 import type { StorageHistoryBodyParams, StorageHistoryBodyResult } from "../lib/db-worker/protocol";
@@ -63,8 +64,10 @@ function blocked(ids: string[]): boolean {
 	for (const id of ids) {
 		if (
 			sqlite
-				.query(`SELECT 1 FROM narrators WHERE id = ? AND
-			(status IN ('working', 'waiting') OR instr(substatus, 'compacting') > 0)`)
+				.query(
+					`SELECT 1 FROM narrators WHERE id = ? AND
+			(status IN ('working', 'waiting') OR instr(substatus, 'compacting') > 0)`,
+				)
 				.get(id)
 		)
 			return true;
@@ -143,8 +146,10 @@ export async function clearStorageHistoryCandidate(input: {
 	if (
 		target === "toolCallPayloads" &&
 		database.sqlite
-			.query(`SELECT 1 FROM narrator_tool_calls
-		WHERE id = ? AND ${CLEARED_TOOL_OUTPUT_SQL}`)
+			.query(
+				`SELECT 1 FROM narrator_tool_calls
+		WHERE id = ? AND ${CLEARED_TOOL_OUTPUT_SQL}`,
+			)
 			.get(candidate.id)
 	)
 		return UNCHANGED;
@@ -210,12 +215,22 @@ export async function clearStorageHistoryCandidate(input: {
 							rowsOnly: number;
 						},
 						[string]
-					>(`SELECT body_revision AS revision, created_at AS createdAt, role,
-				body_format AS format, body_rows_only AS rowsOnly FROM narrator_messages WHERE id = ?`)
+					>(
+						`SELECT body_revision AS revision, created_at AS createdAt, role,
+				body_format AS format, body_rows_only AS rowsOnly FROM narrator_messages WHERE id = ?`,
+					)
 					.get(messageId);
 				if (!message || message.revision !== body.revision) return RETAINED;
 				if (target === "messageHistory") {
 					if (message.revision !== candidate.revision || message.createdAt >= cutoffAt)
+						return RETAINED;
+					if (
+						database.sqlite
+							.query(
+								`SELECT 1 FROM narrator_messages m WHERE m.id=? AND ${retainedCanvasMessageSql("m")}`,
+							)
+							.get(messageId)
+					)
 						return RETAINED;
 					if (isHistoryClearedContent(body.content)) return UNCHANGED;
 					const first = record(body.content[0]);
@@ -295,9 +310,11 @@ export async function clearStorageHistoryCandidate(input: {
 								checkpoint: number;
 							},
 							[string, string]
-						>(`SELECT model_revision AS revision, created_at AS createdAt,
+						>(
+							`SELECT model_revision AS revision, created_at AS createdAt,
 					tool_use_id AS toolUseId, tool_name AS toolName, execution_attempt AS attempt, status, is_file_history_checkpoint AS checkpoint
-					FROM narrator_tool_calls WHERE id = ? AND message_id = ?`)
+					FROM narrator_tool_calls t WHERE id = ? AND message_id = ? AND NOT ${retainedCanvasToolSql("t")}`,
+						)
 						.get(candidate.id, messageId);
 					if (
 						!call ||
@@ -308,9 +325,11 @@ export async function clearStorageHistoryCandidate(input: {
 					)
 						return RETAINED;
 					const adopted = database.sqlite
-						.query<{ id: string }, [string, string]>(`SELECT id FROM narrator_tool_calls
+						.query<{ id: string }, [string, string]>(
+							`SELECT id FROM narrator_tool_calls
 					WHERE message_id = ? AND tool_use_id = ? AND is_internal = 0
-					ORDER BY execution_attempt DESC, created_at DESC, id DESC LIMIT 1`)
+					ORDER BY execution_attempt DESC, created_at DESC, id DESC LIMIT 1`,
+						)
 						.get(messageId, call.toolUseId);
 					if (
 						adopted?.id === candidate.id &&
@@ -322,19 +341,22 @@ export async function clearStorageHistoryCandidate(input: {
 					if (input.canClear?.() === false) return RETAINED;
 					clearedAttempt = call.attempt;
 					const output = clearedToolOutput(clearedAt);
-					// The cleared marker is the call's result now: it goes where results live,
-					// and the ledger column is left empty.
+					// The cleared marker is the call's result now: it goes where results live.
 					database.sqlite
-						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = NULL,
-					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
+						.query(
+							`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END,
+					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`,
+						)
 						.run(
 							retainsStorageReplayInput(call.toolName) ? 1 : 0,
 							output._text.length,
 							candidate.id,
 						);
 					database.sqlite
-						.query(`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)
-					ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`)
+						.query(
+							`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)
+					ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`,
+						)
 						.run(candidate.id, JSON.stringify(output));
 					if (adopted?.id === candidate.id && !isHistoryClearedContent(body.content)) {
 						const content = body.content.map((raw) => clearToolElement(raw, call.toolUseId));
@@ -372,9 +394,11 @@ export async function clearStorageHistoryCandidate(input: {
 								continue;
 							const encoded = JSON.stringify({ raw });
 							database.sqlite
-								.query(`UPDATE narrator_blocks SET payload = ?, state = NULL,
+								.query(
+									`UPDATE narrator_blocks SET payload = ?, state = NULL,
 							provider_meta = NULL, original_payload = NULL, model_chars = 0, byte_size = ?,
-							revision = revision + 1, ledger_revision = ? WHERE id = ? AND revision = ?`)
+							revision = revision + 1, ledger_revision = ? WHERE id = ? AND revision = ?`,
+								)
 								.run(
 									encoded,
 									Buffer.byteLength(encoded),
@@ -392,9 +416,11 @@ export async function clearStorageHistoryCandidate(input: {
 						}
 						// A content-column hash is intentionally unknown until ordinary sync catches up.
 						database.sqlite
-							.query(`UPDATE narrator_messages SET blocks_content_hash = NULL,
+							.query(
+								`UPDATE narrator_messages SET blocks_content_hash = NULL,
 						body_bytes = (SELECT coalesce(sum(byte_size), 0) FROM narrator_blocks WHERE message_id = ?)
-						WHERE id = ?`)
+						WHERE id = ?`,
+							)
 							.run(messageId, messageId);
 					}
 					// We have updated the adopted columns ourselves, so no queued stale ledger

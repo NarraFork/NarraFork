@@ -8,9 +8,8 @@
  * legacy columns, so the frequent counter/status UPDATEs on `narrators` stop rewriting them.
  *
  * WHY A BACKGROUND JOB AND NOT THE MIGRATION
- * Same reasons as `tool-output-cleared-backfill.ts`: the SQLite migrations are generated and
- * have no custom-SQL step, and one statement over the whole table would hold the write lock for
- * as long as it takes to copy every prompt. So: windows of `SHARD_ROWS` narrator rowids, each
+ * The SQLite migrations are generated and have no custom-SQL step, and one statement over the
+ * whole table would hold the write lock for as long as it takes to copy every prompt. So: windows of `SHARD_ROWS` narrator rowids, each
  * one short transaction, a small time budget per tick, and a durable cursor in
  * `maintenance_jobs` so a restart resumes where it stopped. Narrators created after the split
  * never write the legacy columns, so the walk stops at the highest rowid it saw when it started.

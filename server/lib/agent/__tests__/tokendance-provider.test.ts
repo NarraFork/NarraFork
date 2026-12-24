@@ -17,6 +17,7 @@ import {
 	type TokenDanceCatalogModel,
 } from "@shared/tokendance";
 import { z } from "zod/v4";
+import { ValidationError } from "../../errors";
 import { registerTokenDanceRuntime } from "../../tokendance-runtime";
 import type { ChatParams } from "../provider";
 import type { TokenDanceProvider as ProviderType } from "../tokendance-provider";
@@ -263,6 +264,100 @@ describe("credential-isolated TokenDance providers", () => {
 		});
 	}
 
+	test("stored credentials validate the live catalog, including an empty refresh", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider(apiKey, {
+			apiKey,
+			generation: 1,
+			disabled: false,
+			models,
+		});
+		let calls = 0;
+		setFetch(async () => {
+			calls++;
+			return new Response("data: [DONE]\n\n");
+		});
+		let validateCredential: (() => boolean) | undefined;
+		for await (const _ of provider.chat({
+			...params(),
+			onRequestStart: (info) => {
+				validateCredential = info?.validateCredential;
+			},
+		})) {
+		}
+		expect(validateCredential?.()).toBe(true);
+		const replay = { ...params(), textOnly: true, replay: { validateCredential } };
+		catalog("openai:responses");
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		models = [];
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		expect(calls).toBe(1);
+	});
+
+	test("Chat Completions replay distinguishes a truncated stream from a real finish", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider();
+		const text = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+		const chat = async (end: string) => {
+			setFetch(
+				async () => new Response(text + end, { headers: { "content-type": "text/event-stream" } }),
+			);
+			return Array.fromAsync(provider.chat({ ...params(), textOnly: true, replay: {} }));
+		};
+		expect(
+			(await chat('data: {"choices":[],"usage":{"prompt_tokens":8}}\n\n')).at(-1)?.silentDisconnect,
+		).toBe(true);
+		expect(
+			(await chat('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}')).at(-1)?.stopReason,
+		).toBe("stop");
+		expect((await chat("data: [DONE]\n\n")).at(-1)?.stopReason).toBe("stop");
+	});
+	test("a replay keeps the original scoped cache and rechecks the captured protocol and generation", async () => {
+		catalog("openai:chat-completions");
+		const provider = new TokenDanceProvider();
+		const bodies: string[] = [];
+		setFetch(async (_input, init) => {
+			bodies.push(String(init?.body));
+			return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+		});
+		let validateCredential: (() => boolean) | undefined;
+		for await (const _ of provider.chat({
+			...params(),
+			onRequestStart: (info) => {
+				validateCredential = info?.validateCredential;
+			},
+		})) {
+		}
+		const replay: ChatParams = {
+			...params(),
+			conversationId: "independent",
+			transportSessionKey: "independent",
+			promptCacheKey: params().conversationId,
+			additionalMessages: [{ role: "user", content: "replay question" }],
+			textOnly: true,
+			replay: { validateCredential },
+		};
+		models.push({ ...models[0], id: "other", supported_protocols: ["anthropic:messages"] });
+		provider.prepareForModel("tokendance:other");
+		expect(validateCredential?.()).toBe(true);
+		for await (const _ of provider.chat(replay)) {
+		}
+		expect(provider.getActiveReasoningSource()).toBe("tokendance:anthropic-messages");
+		expect(JSON.parse(bodies[1]).prompt_cache_key).toBe(JSON.parse(bodies[0]).prompt_cache_key);
+		expect(JSON.parse(bodies[1]).messages.at(-1)).toEqual(replay.additionalMessages?.[0]);
+		catalog("openai:responses");
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		catalog("openai:chat-completions");
+		expect(validateCredential?.()).toBe(true);
+		config = { apiKey, generation: 2, disabled: false };
+		expect(validateCredential?.()).toBe(false);
+		await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+		expect(bodies).toHaveLength(2);
+	});
+
 	test("explicit credential keeps its identity while image preferences update live", async () => {
 		catalog("openai:chat-completions");
 		const selected = "fixed-nonfirst-credential";
@@ -433,7 +528,7 @@ describe("strict TokenDance protocol mapping", () => {
 		config.disabled = true;
 		expect(settingsProvider.getVisibleModels()).not.toContain("tokendance:opaque-model");
 	});
-	test("default, aggregation and original colon-containing model ID remain intact", () => {
+	test("fixed and default selections preserve the entire colon-containing model ID", () => {
 		models = [
 			{
 				id: "vendor:opaque/id",
@@ -442,25 +537,26 @@ describe("strict TokenDance protocol mapping", () => {
 				supported_protocols: ["openai:responses"],
 			},
 		];
-		const previousDefault = settings.agent.defaultModel;
-		const previousAggregations = settings.agent.modelAggregations;
-		try {
-			settings.agent.defaultModel = "tokendance:vendor:opaque/id";
-			settings.agent.modelAggregations = [
-				{
-					id: "td-test",
-					name: "test",
-					models: [settings.agent.defaultModel],
-					routingMode: "priority",
-				},
-			];
-			expect(resolve("__default__").model).toBe("tokendance:vendor:opaque/id");
-			expect(resolve("__agg__:td-test").model).toBe("tokendance:vendor:opaque/id");
-			expect(settingsProvider.usesStatefulModel("tokendance", "vendor:opaque/id")).toBe(true);
-			expect(settingsProvider.getModelContextWindow("vendor:opaque/id", "tokendance")).toBe(456789);
-		} finally {
-			settings.agent.defaultModel = previousDefault;
-			settings.agent.modelAggregations = previousAggregations;
+		const binding = "tokendance:vendor:opaque/id";
+		settings.agent.defaultModel = binding;
+		for (const selection of [binding, "__default__"]) {
+			const resolved = resolve(selection);
+			expect(resolved.adapter).toBeInstanceOf(TokenDanceProvider);
+			expect(resolved.model).toBe(binding);
+		}
+		expect(settingsProvider.usesStatefulModel("tokendance", "vendor:opaque/id")).toBe(true);
+		expect(settingsProvider.getModelContextWindow("vendor:opaque/id", "tokendance")).toBe(456789);
+	});
+	test("retired or unavailable selections cannot call a pinned member or the configured default", () => {
+		catalog("openai:responses");
+		settings.agent.defaultModel = "tokendance:opaque-model";
+		expect(resolve("__default__").adapter).toBeInstanceOf(TokenDanceProvider);
+		for (const value of [
+			"__agg__:td-test",
+			"__agg__:td-test:tokendance:opaque-model",
+			"__unavailable__:td-test",
+		]) {
+			expect(() => resolve(value)).toThrow(ValidationError);
 		}
 	});
 	test("disconnected singleton does not hijack existing legacy prefix", () => {

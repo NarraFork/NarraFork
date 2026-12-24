@@ -63,10 +63,15 @@ import { OutlineConflictError, OutlineWriteError } from "./errors";
 import { isOutlineEnabled } from "./feature";
 import { OUTLINE_LIMITS, type OutlineAskAnswerJson, type OutlineAskJson } from "./model";
 import { outlineStore } from "./store";
+import { checkAttentionRead } from "./store/attention-read";
 import {
 	chunked,
+	type OutlineAttentionRead,
 	type OutlineBlockMeta,
 	type OutlineBlockRow,
+	type OutlineQuestionLink,
+	type OutlineQuestionRoute,
+	type OutlineQuestionRouteQuery,
 	type OutlineQuestionRow,
 	type OutlineSpaceRow,
 	type OutlineStore,
@@ -137,7 +142,7 @@ export class OutlineQuestionError extends AppError {
 				: questionCode === "OUTLINE_QUESTION_NOT_YOURS"
 					? 403
 					: questionCode === "OUTLINE_QUESTION_DECIDED" ||
-							questionCode === "OUTLINE_QUESTION_CHANGED"
+						  questionCode === "OUTLINE_QUESTION_CHANGED"
 						? 409
 						: 400,
 			questionCode,
@@ -1750,85 +1755,211 @@ export interface OutlineQuestionGroup {
  */
 export async function listQuestionGroupsForUser(
 	userId: string,
-	options: { store?: OutlineStore } = {},
-): Promise<{ groups: OutlineQuestionGroup[]; truncated: boolean }> {
+	options: {
+		store?: OutlineStore;
+		read?: OutlineAttentionRead;
+		groupBlockId?: string;
+		session?: {
+			narratorId: string;
+			limit: number;
+			after?: { createdAt: string; id: string };
+		};
+	} = {},
+): Promise<{
+	groups: OutlineQuestionGroup[];
+	truncated: boolean;
+	boundary?: { createdAt: string; id: string };
+}> {
 	const store = options.store ?? outlineStore;
-	const rows = await store.listOpenQuestionsForUser(userId, OUTLINE_QUESTION_LIMITS.inboxScan + 1);
-	const truncated = rows.length > OUTLINE_QUESTION_LIMITS.inboxScan;
-	const taken = rows.slice(0, OUTLINE_QUESTION_LIMITS.inboxScan);
-	const bySpace = new Map<string, OutlineQuestionRow[]>();
-	for (const row of taken) bySpace.set(row.spaceId, [...(bySpace.get(row.spaceId) ?? []), row]);
-	const groups = new Map<string, OutlineQuestionGroup>();
-	for (const [spaceId, list] of bySpace) {
-		const metas = new Map(
-			(await store.getBlockMetas(spaceId, { ids: list.map((r) => r.blockId) })).map((m) => [
-				m.id,
-				m,
-			]),
-		);
-		// Their parents, and up through questions under questions (review N2), level by level.
-		let frontier = [...metas.values()];
-		for (
-			let depth = 0;
-			depth <= OUTLINE_QUESTION_LIMITS.nestDepth && frontier.length > 0;
-			depth++
-		) {
-			const up = [
-				...new Set(
-					frontier.flatMap((m) =>
-						(depth === 0 || m.askJson) && m.parentId !== null && !metas.has(m.parentId)
-							? [m.parentId]
-							: [],
-					),
-				),
-			];
-			frontier = up.length > 0 ? await store.getBlockMetas(spaceId, { ids: up }) : [];
-			for (const meta of frontier) metas.set(meta.id, meta);
-		}
-		for (const row of list) {
-			const meta = metas.get(row.blockId);
-			if (!meta || meta.deleted) continue;
-			// A question under questions goes with the topmost one's group: the block that one is
-			// under, or itself at the top of a page.
-			let top = meta;
-			for (let depth = 0; depth < OUTLINE_QUESTION_LIMITS.nestDepth; depth++) {
-				const parent = top.parentId === null ? undefined : metas.get(top.parentId);
-				if (!parent?.askJson) break;
-				top = parent;
-			}
-			const key = top.parentId ?? top.id;
-			const group = groups.get(key) ?? {
-				groupBlockId: key,
-				spaceId,
-				pageId: meta.pageId,
-				title: "",
-				questionIds: [],
-				askers: [],
-				createdAt: row.createdAt,
-			};
-			group.questionIds.push(row.blockId);
-			if (row.askerNarratorId && !group.askers.includes(row.askerNarratorId))
-				group.askers.push(row.askerNarratorId);
-			if (row.createdAt < group.createdAt) group.createdAt = row.createdAt;
-			groups.set(key, group);
-		}
+	const session = options.session;
+	const read = options.read ?? { deadlineAt: Date.now() + 2_000 };
+	const limit = session
+		? OUTLINE_QUESTION_LIMITS.openPerSession
+		: OUTLINE_QUESTION_LIMITS.inboxScan;
+	const scope = { userId, limit: limit + 1, nestDepth: OUTLINE_QUESTION_LIMITS.nestDepth };
+	let selection: OutlineQuestionRouteQuery;
+	let truncated = false;
+	if (session) {
+		selection = { ...scope, narratorId: session.narratorId, after: session.after };
+	} else if (options.groupBlockId !== undefined) {
+		selection = { ...scope, groupBlockId: options.groupBlockId };
+	} else {
+		// Limit the global inbox before looking up any ancestors. A single card and a
+		// session are independent keysets: neither is restricted to this global window.
+		const rows = await store.listOpenQuestionsForUser(userId, limit + 1, read);
+		if (!rows.length) return { groups: [], truncated: false };
+		truncated = rows.length > limit;
+		selection = { ...scope, blockIds: rows.slice(0, limit).map((row) => row.blockId) };
 	}
-	// Titles from bounded prefixes, never whole bodies (review S10).
-	const heads = await store.getContentHeads([...groups.keys()], OUTLINE_PAGE_HEAD_CHARS);
-	for (const group of groups.values())
-		group.title = blockTitle(heads.get(group.groupBlockId) ?? "").slice(0, 240);
+	const rows = await store.listQuestionRoutes(selection, read);
+	checkAttentionRead(read);
+	truncated ||= rows.length > limit;
+	const taken = rows.slice(0, limit);
+	const groups = groupRoutes(taken);
+	if (!session) return { groups: await titleGroups(store, groups), truncated };
+	// Reverting an answer can put a session over Ask's admission limit. The complete
+	// prefix ends at the last checked group or the last raw route, even if rejected.
+	const last =
+		groups.length > session.limit
+			? groups[session.limit - 1]
+			: truncated
+				? taken.at(-1)
+				: undefined;
+	const ids = groups.slice(0, session.limit).map((group) => group.groupBlockId);
+	const verified = await verifiedQuestionGroups(store, ids, userId, read, session.narratorId);
+	const { after } = session;
 	return {
-		groups: [...groups.values()].sort((a, b) =>
-			a.createdAt !== b.createdAt
-				? a.createdAt < b.createdAt
-					? -1
-					: 1
-				: a.groupBlockId < b.groupBlockId
-					? -1
-					: 1,
+		// A later question can point back to an earlier group. Only its oldest route
+		// owns the card; the verified group includes every open question for this user.
+		groups: verified.filter(
+			(g) =>
+				!after ||
+				g.createdAt > after.createdAt ||
+				(g.createdAt === after.createdAt && `outline:q:${g.groupBlockId}` > after.id),
 		),
 		truncated,
+		boundary: last && { createdAt: last.createdAt, id: `outline:q:${last.groupBlockId}` },
 	};
+}
+
+function groupRoutes(routes: OutlineQuestionRoute[]) {
+	const groups = new Map<string, OutlineQuestionGroup>();
+	for (const row of routes) {
+		const key = row.groupBlockId;
+		const group = groups.get(key) ?? {
+			groupBlockId: key,
+			spaceId: row.spaceId,
+			pageId: row.pageId,
+			title: "",
+			questionIds: [],
+			askers: [],
+			createdAt: row.createdAt,
+		};
+		group.questionIds.push(row.blockId);
+		if (row.askerNarratorId && !group.askers.includes(row.askerNarratorId))
+			group.askers.push(row.askerNarratorId);
+		groups.set(key, group);
+	}
+	// Routes are ordered by creation time, group, then question. First occurrence wins.
+	return [...groups.values()];
+}
+
+async function titleGroups(store: OutlineStore, groups: OutlineQuestionGroup[]) {
+	if (!groups.length) return [];
+	const heads = await store.getContentHeads(
+		groups.map((g) => g.groupBlockId),
+		OUTLINE_PAGE_HEAD_CHARS,
+	);
+	for (const group of groups)
+		group.title = blockTitle(heads.get(group.groupBlockId) ?? "").slice(0, 240);
+	return groups;
+}
+
+/** Reconstruct the answerable part of each group by identity, batched by tree level. An open
+ * group must be complete and, in a session, every question for this user must be theirs. */
+async function verifiedQuestionGroups(
+	store: OutlineStore,
+	ids: string[],
+	userId: string,
+	read: OutlineAttentionRead,
+	narratorId: string,
+): Promise<OutlineQuestionGroup[]> {
+	if (!ids.length) return [];
+	const roots = await store.listQuestionLinks({ ids }, read);
+	const wide: OutlineQuestionLink[] = [];
+	const active = new Map<
+		string,
+		{ root: OutlineQuestionLink; questions: OutlineQuestionLink[]; parents: string[] }
+	>();
+	for (const root of roots) {
+		// A question can itself be the group only at the top of a page.
+		if (root.isQuestion && root.parentId !== null) continue;
+		active.set(root.id, { root, questions: root.isQuestion ? [root] : [], parents: [root.id] });
+	}
+	for (let depth = 0; depth <= OUTLINE_QUESTION_LIMITS.nestDepth; depth++) {
+		const branches = [...active.values()]
+			.filter((entry) => entry.parents.length)
+			.map(({ root, parents, questions }) => ({
+				groupId: root.id,
+				spaceId: root.spaceId,
+				parents,
+				remaining: OUTLINE_QUESTION_LIMITS.group - questions.length,
+			}));
+		if (!branches.length) break;
+		const children = await store.listQuestionLinks(
+			{ branches, scan: OUTLINE_QUESTION_LIMITS.childScan },
+			read,
+		);
+		for (const entry of active.values()) entry.parents = [];
+		for (const child of children) {
+			const entry = child.groupId && active.get(child.groupId);
+			if (!entry) continue;
+			if (child.overflow || depth === OUTLINE_QUESTION_LIMITS.nestDepth) {
+				active.delete(entry.root.id);
+				continue;
+			}
+			if (entry.questions.length >= OUTLINE_QUESTION_LIMITS.group) {
+				active.delete(entry.root.id);
+				wide.push(entry.root);
+				continue;
+			}
+			entry.questions.push(child);
+			entry.parents.push(child.id);
+		}
+	}
+	checkAttentionRead(read);
+	const groups: OutlineQuestionGroup[] = [];
+	for (const { root, questions } of active.values()) {
+		const mine = questions.filter((q) => q.open && q.toUserId === userId);
+		if (mine.some((q) => q.askerNarratorId !== narratorId)) continue;
+		mine.sort((a, b) =>
+			a.createdAt === b.createdAt
+				? a.id < b.id
+					? -1
+					: 1
+				: (a.createdAt ?? "") < (b.createdAt ?? "")
+					? -1
+					: 1,
+		);
+		const createdAt = mine[0]?.createdAt;
+		if (!createdAt) continue;
+		groups.push({
+			groupBlockId: root.id,
+			spaceId: root.spaceId,
+			pageId: root.pageId,
+			createdAt,
+			title: "",
+			questionIds: mine.map((q) => q.id),
+			askers: [...new Set(mine.flatMap((q) => (q.askerNarratorId ? [q.askerNarratorId] : [])))],
+		});
+	}
+	// Too many questions to read them all, most of them long answered. What must hold is that
+	// every question still open for this user is this session's, and those have an index.
+	for (const root of wide) {
+		const limit = OUTLINE_QUESTION_LIMITS.group;
+		const open = await store.listQuestionRoutes(
+			{
+				userId,
+				groupBlockId: root.id,
+				limit: limit + 1,
+				nestDepth: OUTLINE_QUESTION_LIMITS.nestDepth,
+			},
+			read,
+		);
+		const [first] = open;
+		if (!first || open.length > limit || open.some((q) => q.askerNarratorId !== narratorId))
+			continue;
+		groups.push({
+			groupBlockId: root.id,
+			spaceId: root.spaceId,
+			pageId: root.pageId,
+			createdAt: first.createdAt,
+			title: "",
+			questionIds: open.map((q) => q.blockId),
+			askers: [narratorId],
+		});
+	}
+	return titleGroups(store, groups);
 }
 
 /**
@@ -1881,17 +2012,28 @@ export async function readQuestionsUnder(
 		}
 		if (depth === OUTLINE_QUESTION_LIMITS.nestDepth - 1 && level.length > 0) truncated = true;
 	}
-	// Each question followed by those under it (depth first), at most `limit`.
-	const chosen: string[] = [];
-	const take = (meta: OutlineBlockMeta) => {
-		if (chosen.length >= limit) {
-			truncated = true;
-			return;
-		}
-		chosen.push(meta.id);
-		for (const child of items.get(meta.id) ?? []) take(child);
+	// Each question followed by those under it (depth first), at most `limit`. Past it, open
+	// ones are kept first (the viewer's before others'), each with the questions it is under:
+	// answered history must not push out what is still waiting.
+	const ordered: { meta: OutlineBlockMeta; above: string[] }[] = [];
+	const walk = (meta: OutlineBlockMeta, above: string[]) => {
+		ordered.push({ meta, above });
+		for (const child of items.get(meta.id) ?? []) walk(child, [...above, meta.id]);
 	};
-	for (const q of firstLevel) take(q);
+	for (const q of firstLevel) walk(q, []);
+	const kept = new Set<string>();
+	const rank = ({ askJson }: OutlineBlockMeta) => {
+		if (!askJson || questionState(askJson) !== "open") return 2;
+		return askJson.to.kind === "human" && askJson.to.id === viewer.userId ? 0 : 1;
+	};
+	for (const wanted of [0, 1, 2])
+		for (const { meta, above } of ordered) {
+			if (kept.has(meta.id) || rank(meta) !== wanted) continue;
+			const added = [...above.filter((id) => !kept.has(id)), meta.id];
+			if (kept.size + added.length <= limit) for (const id of added) kept.add(id);
+		}
+	truncated ||= kept.size < ordered.length;
+	const chosen = ordered.flatMap(({ meta }) => (kept.has(meta.id) ? [meta.id] : []));
 	const loaded = await blocksById(store, chosen);
 	const questions = chosen.flatMap((id) => {
 		const block = loaded.get(id);

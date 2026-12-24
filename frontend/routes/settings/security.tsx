@@ -37,8 +37,8 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CopyButton } from "../../components/common/CopyButton";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
+import { CopyButton } from "../../components/common/CopyButton";
 import {
 	useDeletePasskey,
 	useIdentities,
@@ -55,6 +55,7 @@ import {
 } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import {
+	isCompleteTotp,
 	isPasskeySupported,
 	isUserCancelledWebAuthn,
 	type MfaStatus,
@@ -125,7 +126,7 @@ function MfaRequireCard({ status }: { status?: MfaStatus }) {
 				color: "green",
 				message: next ? t("mfaEnabledSuccess") : t("mfaDisabledSuccess"),
 			});
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			notifications.show({ color: "red", message: e?.message || t("mfaToggleFailed") });
 		}
@@ -233,27 +234,27 @@ function EnrollModal({ status, onClose }: { status?: MfaStatus; onClose: () => v
 		try {
 			const data = await setup.mutateAsync();
 			setSetupData(data);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			setError(e?.message || t("totpSetupFailed"));
 		}
 	};
 
 	// Start enrollment once, on mount.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: run exactly once on mount
+	// run exactly once on mount
 	useEffect(() => {
 		void startSetup();
 	}, []);
 
 	const handleActivate = async (codeOverride?: string) => {
 		setError("");
-		const value = (codeOverride ?? code).trim();
-		if (!value) return;
+		const value = codeOverride ?? code;
+		if (!isCompleteTotp(value)) return;
 		try {
 			const res = await activate.mutateAsync(value);
 			setBackupCodes(res.backupCodes);
 			setStep(2);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			setError(e?.message || t("totpCodeInvalid"));
 			setCode("");
@@ -354,7 +355,7 @@ function EnrollModal({ status, onClose }: { status?: MfaStatus; onClose: () => v
 						<Button
 							onClick={() => handleActivate()}
 							loading={activate.isPending}
-							disabled={code.trim().length !== 6}
+							disabled={!isCompleteTotp(code)}
 						>
 							{t("totpActivate")}
 						</Button>
@@ -432,7 +433,7 @@ function DisableButton() {
 			setOpened(false);
 			setCode("");
 			setPassword("");
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			setError(e?.message || t("totpDisableFailed"));
 		}

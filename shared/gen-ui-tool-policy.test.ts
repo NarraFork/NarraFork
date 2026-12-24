@@ -7,19 +7,22 @@ import {
 } from "./gen-ui-tool-policy";
 
 describe("GenUI file tool permission classification", () => {
-	test("show, render and kit_status are read-only; everything else is mutating", () => {
+	test("show, render, request and kit_status write nothing to the workspace", () => {
 		expect(GEN_UI_ACTIONS).toEqual([
 			"create",
 			"show",
 			"render",
+			"request",
+			"artifact",
 			"inspect",
 			"kit_status",
 			"kit_build",
 		]);
-		for (const action of ["show", "render", "kit_status"])
+		for (const action of ["show", "render", "request", "kit_status"])
 			expect(isGenUiReadAction(action)).toBe(true);
 		for (const action of [
 			"create",
+			"artifact",
 			// Executes generated code in a server-side browser; not an exempt read.
 			"inspect",
 			// Runs the project's bundler and rewrites the bundle previews load.
@@ -38,6 +41,24 @@ describe("GenUI file tool permission classification", () => {
 			"future",
 		])
 			expect(isGenUiReadAction(action)).toBe(false);
+	});
+
+	test("only a complete read-only artifact handoff is a read", () => {
+		const grant = { artifactId: "one", handoffId: "grant" };
+		expect(isGenUiReadAction({ action: "artifact", ...grant, path: "report.txt", offset: 0 })).toBe(
+			true,
+		);
+		for (const action of ["show", "render"]) {
+			expect(isGenUiReadAction({ action })).toBe(true);
+			expect(isGenUiReadAction({ action, ...grant })).toBe(false);
+		}
+		for (const args of [
+			{ artifactId: "one" },
+			{ handoffId: "grant" },
+			{ ...grant, writeBack: true },
+			{ ...grant, title: "update" },
+		])
+			expect(isGenUiReadAction({ action: "artifact", ...args })).toBe(false);
 	});
 
 	test("inline size falls back to the default instead of an unmeasured height", () => {

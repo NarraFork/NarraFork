@@ -4,7 +4,6 @@ import { IconCheck, IconDotsVertical } from "@tabler/icons-react";
 import { type ComponentProps, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useModelOptions } from "../../../hooks/useModelCatalog";
-import type { ModelCatalogOption } from "../../../lib/api/model-catalog";
 import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_PARENT_MODEL,
@@ -14,8 +13,9 @@ import {
 import { followDefaultLabel } from "../../../lib/follow-model-label";
 import type { ModelMenuItems } from "./ModelMenuItems";
 
-export interface PaginatedModelMenuItemsProps
-	extends Partial<ComponentProps<typeof ModelMenuItems>> {
+export interface PaginatedModelMenuItemsProps extends Partial<
+	ComponentProps<typeof ModelMenuItems>
+> {
 	opened?: boolean;
 	currentModel: string | null | undefined;
 	onSelect: (value: string) => void;
@@ -48,11 +48,11 @@ export function PaginatedModelMenuItems({
 }: PaginatedModelMenuItemsProps) {
 	const { t } = useTranslation("narrator");
 	const { t: tc } = useTranslation("common");
+	const { t: ts } = useTranslation("settings");
 	const [input, setInput] = useState("");
 	const [q, setQ] = useState("");
 	const [cursor, setCursor] = useState<string>();
 	const [sourceModelId, setSourceModelId] = useState<string>();
-	const [aggregationId, setAggregationId] = useState<string>();
 	const [actions, setActions] = useState<string>();
 	const composing = useRef(false);
 	const [composition, setComposition] = useState(false);
@@ -68,7 +68,6 @@ export function PaginatedModelMenuItems({
 		if (opened) return;
 		setCursor(undefined);
 		setSourceModelId(undefined);
-		setAggregationId(undefined);
 		setActions(undefined);
 	}, [opened]);
 	const pendingSearch = input !== q || composition;
@@ -77,29 +76,13 @@ export function PaginatedModelMenuItems({
 			q,
 			cursor,
 			sourceModelId,
-			aggregationId,
 			limit: 40,
-			scope: sourceModelId || aggregationId ? "concrete" : "all",
+			scope: sourceModelId ? "concrete" : "all",
 		},
 		opened && !pendingSearch,
 	);
 	const rows = pendingSearch ? [] : (query.data?.items ?? []);
 	const select = (value: string) => onSelect(value);
-	const canShowDetails = (row: ModelCatalogOption) => {
-		if (!onShowPrice) return false;
-		if (!aggregationId) return row.provider !== "__agg__" && !row.aggregationId;
-		// Nested references have no proven provider identity. Never guess a member's
-		// routing destination for a card lookup or a protocol override write.
-		const concrete = row.concreteValue;
-		return (
-			!!concrete &&
-			concrete.includes(":") &&
-			!concrete.startsWith("__") &&
-			!concrete.startsWith("auto:")
-		);
-	};
-	const details = (row: ModelCatalogOption) =>
-		onShowPrice?.({ ...row, value: row.concreteValue ?? row.value });
 	return (
 		<Stack gap={4} miw={280} maw={480}>
 			{label && <Menu.Label>{label}</Menu.Label>}
@@ -122,7 +105,7 @@ export function PaginatedModelMenuItems({
 					if (composing.current || event.nativeEvent.isComposing) event.stopPropagation();
 				}}
 			/>
-			{!sourceModelId && !aggregationId && !q && (
+			{!sourceModelId && !q && (
 				<>
 					<Menu.Item
 						leftSection={
@@ -152,13 +135,12 @@ export function PaginatedModelMenuItems({
 					<Menu.Divider />
 				</>
 			)}
-			{(sourceModelId || aggregationId) && (
+			{sourceModelId && (
 				<Button
 					size="xs"
 					variant="subtle"
 					onClick={() => {
 						setSourceModelId(undefined);
-						setAggregationId(undefined);
 						setCursor(undefined);
 						setActions(undefined);
 					}}
@@ -172,15 +154,19 @@ export function PaginatedModelMenuItems({
 						<Menu.Item
 							style={{ flex: 1, minWidth: 0 }}
 							leftSection={currentModel === row.value ? <IconCheck size={14} /> : undefined}
-							disabled={!!aggregationId && row.available === false}
+
 							onClick={() => select(row.value)}
 						>
 							<Text size="sm" truncate>
 								{row.label}
 							</Text>
 							{row.provider && (
-								<Text size="xs" c="dimmed" truncate>
-									{row.provider}
+								<Text size="xs" c="dimmed" truncate title={row.value}>
+									{row.automatic === false
+										? ts("routing.manualOnly", { source: row.value })
+										: row.automatic
+											? row.value
+											: row.provider}
 								</Text>
 							)}
 						</Menu.Item>
@@ -190,7 +176,6 @@ export function PaginatedModelMenuItems({
 								size="compact-xs"
 								onClick={() => {
 									setSourceModelId(row.modelId);
-									setAggregationId(undefined);
 									setActions(undefined);
 									setCursor(undefined);
 									setInput("");
@@ -200,23 +185,7 @@ export function PaginatedModelMenuItems({
 								{row.sourceCount}
 							</Button>
 						)}
-						{row.memberCount != null && row.aggregationId && (
-							<Button
-								variant="subtle"
-								size="compact-xs"
-								onClick={() => {
-									setAggregationId(row.aggregationId);
-									setSourceModelId(undefined);
-									setActions(undefined);
-									setCursor(undefined);
-									setInput("");
-									setQ("");
-								}}
-							>
-								{row.memberCount}
-							</Button>
-						)}
-						{(canShowDetails(row) || onSetAsDefaultModel || onSetAsSummaryModel) && (
+						{(onShowPrice || onSetAsDefaultModel || onSetAsSummaryModel) && (
 							<ActionIcon
 								variant="subtle"
 								aria-label={t("modelActions")}
@@ -228,8 +197,8 @@ export function PaginatedModelMenuItems({
 					</Group>
 					{actions === row.value && (
 						<Group gap={4} pl="sm">
-							{canShowDetails(row) && (
-								<Button size="compact-xs" variant="subtle" onClick={() => details(row)}>
+							{onShowPrice && (
+								<Button size="compact-xs" variant="subtle" onClick={() => onShowPrice(row)}>
 									{t("modelTooltip")}
 								</Button>
 							)}
@@ -237,7 +206,7 @@ export function PaginatedModelMenuItems({
 								<Button
 									size="compact-xs"
 									variant="subtle"
-									disabled={!!aggregationId && row.available === false}
+
 									onClick={() => onSetAsDefaultModel(row.value)}
 								>
 									{t("setAsDefaultModel")}
@@ -247,7 +216,7 @@ export function PaginatedModelMenuItems({
 								<Button
 									size="compact-xs"
 									variant="subtle"
-									disabled={!!aggregationId && row.available === false}
+
 									onClick={() => onSetAsSummaryModel(row.value)}
 								>
 									{t("setAsSummaryModel")}

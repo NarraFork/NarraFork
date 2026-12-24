@@ -194,14 +194,11 @@ function sandbox(options: {
 		stopTableRetentionMaintenance: async () => {
 			trace.push("tableRetention.stop");
 		},
-		stopToolOutputClearedBackfill: async () => {
-			trace.push("toolOutputCleared.stop");
-		},
 		stopNarratorContextBlobsBackfill: async () => {
 			trace.push("narratorContextBlobs.stop");
 		},
-		stopToolOutputsBackfill: async () => {
-			trace.push("toolOutputs.stop");
+		stopExecutionPlanCompaction: async () => {
+			trace.push("executionPlanCompaction.stop");
 		},
 		stopNotificationBackgroundWork: (input: { deadlineAt: number }) => {
 			trace.push("notificationBackground.stop");
@@ -247,6 +244,9 @@ function sandbox(options: {
 		getNarratorRunShutdownSnapshot: () => ({ stopped: true, pending: 0, failed: 0 }),
 		stopVNetUdpRendezvous: settled,
 		pluginManager: { shutdown: options.onPluginShutdown },
+		stopModelLibrary: () => {
+			trace.push("modelLibrary.stop");
+		},
 		stopCommandCodeModelCatalog: () => {
 			trace.push("commandCode.models.stop");
 		},
@@ -264,6 +264,7 @@ function sandbox(options: {
 			},
 			persistBrowserSessionsForUpdate: settled,
 			closeBrowser: settled,
+			closeAllComputerUseSessions: settled,
 			clearCodexResponsesWebSocketSessions: settled,
 			closeEditTextWorkers: settled,
 			closeEditorDocumentService: settled,
@@ -272,6 +273,8 @@ function sandbox(options: {
 			closeGenUiCompilerWorkers: settled,
 			closeGitCurrentBaselineWorkers: settled,
 			closeGitLineStatsWorkers: settled,
+			closeGitStagingWorkers: settled,
+			closeDiffWorkers: settled,
 			closeImageGenerationResponseWorkers: settled,
 			closeLocalGlobWorkers: settled,
 			closeMemoryDiagnosticWorkers: settled,
@@ -283,6 +286,7 @@ function sandbox(options: {
 			closeRevertBodyWorkers: settled,
 			closeRevertRewriteWorkers: settled,
 			closeSharePreviewHtmlWorkers: settled,
+			closeArtifactCodecWorkers: settled,
 			closeStructuralWorkers: settled,
 			closeSnapshotBuilds: settled,
 			closeTokenRecalculationWorkers: settled,

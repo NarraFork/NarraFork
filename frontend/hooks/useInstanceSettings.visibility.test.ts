@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { DEFAULTS, deepMerge } from "@server/lib/settings";
+import { deepMerge, DEFAULTS } from "@server/lib/settings";
 import { normalizeLegacySettingsPatch, updateSettingsSchema } from "@server/routes/settings";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
@@ -148,6 +148,23 @@ describe("permission rule auto-approval settings wiring", () => {
 		expect(control).toContain("disabled={!props.isAdmin}");
 		expect(control).toContain("props.setPermissionRuleAutoApprove(e.currentTarget.checked)");
 		expect(control).not.toContain("setDangerReflectionLevel");
+	});
+});
+
+describe("ComputerUse switch wiring", () => {
+	test("defaults off, is an administrator control, and saves the switch with its path", () => {
+		expect(hook).toContain("computerUseEnabled: false");
+		expect(hook).toContain("computerUseEnabled: settings.agent?.computerUse?.enabled ?? false");
+		expect(hook).toContain("enabled: state.computerUseEnabled");
+		expect(hook).toContain("binaryPath: state.computerUseBinaryPath.trim()");
+		expect(page).toContain("computerUseEnabled={is.computerUseEnabled}");
+		expect(page).toContain("setComputerUseEnabled={is.setComputerUseEnabled}");
+		const control = section.slice(
+			section.indexOf('label={t("computerUseEnabled")}'),
+			section.indexOf('label={t("computerUseBinaryPath")}'),
+		);
+		expect(control).toContain("disabled={!props.isAdmin}");
+		expect(control).toContain("props.setComputerUseEnabled(e.currentTarget.checked)");
 	});
 });
 

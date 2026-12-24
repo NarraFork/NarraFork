@@ -20,7 +20,7 @@ mock.module("@frontend/lib/business-transport", () => ({
 		},
 	},
 }));
-const { OutlinePlanApproval } = await import("../../outline/plan/OutlinePlanApproval");
+const { InlinePermission } = await import("./InlinePermission");
 const instance = createInstance();
 await instance.init({
 	lng: "en",
@@ -178,7 +178,7 @@ async function render(readOnly = false) {
 							},
 						}}
 					>
-						<OutlinePlanApproval permission={permission} readOnly={readOnly} />
+						<InlinePermission permission={permission} readOnly={readOnly} />
 					</MantineProvider>
 				</I18nextProvider>
 			</QueryClientProvider>,
@@ -211,17 +211,17 @@ function expectDecision(action: "draft" | "lock" | "return") {
 	});
 }
 
-test.each([
-	"draft",
-	"return",
-] as const)("remote %s approval retains seenSeq and never reads outline data", async (action) => {
-	await render();
-	expectNoOutlineEntrypoints();
-	expect(requests).toHaveLength(0);
-	await click(en.outlinePlan[action]);
-	expectDecision(action);
-	expectNoOutlineEntrypoints();
-});
+test.each(["draft", "return"] as const)(
+	"remote %s approval retains seenSeq and never reads outline data",
+	async (action) => {
+		await render();
+		expectNoOutlineEntrypoints();
+		expect(requests).toHaveLength(0);
+		await click(en.outlinePlan[action]);
+		expectDecision(action);
+		expectNoOutlineEntrypoints();
+	},
+);
 test("opening and confirming a remote lock preserves approval without delegate discovery", async () => {
 	await render();
 	await click(en.outlinePlan.lock);

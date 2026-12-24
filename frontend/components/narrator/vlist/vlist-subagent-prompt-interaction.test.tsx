@@ -81,7 +81,12 @@ beforeAll(() => {
 
 /** Adapt one Agent tool call to its subagent-card spec, at the given prompt state. */
 function adaptSubagent(
-	opts: { promptOpen?: boolean; expanded?: boolean; inputJson?: Record<string, unknown> } = {},
+	opts: {
+		promptOpen?: boolean;
+		expanded?: boolean;
+		inputJson?: Record<string, unknown>;
+		fullInput?: Record<string, unknown>;
+	} = {},
 ) {
 	// An explicit `description` matters: without one the adapter derives it FROM the
 	// prompt, so the prompt text would appear in the header too and a "is the prompt
@@ -98,7 +103,7 @@ function adaptSubagent(
 			{
 				blockIndex: 0,
 				isSubagent: true,
-				// biome-ignore lint/suspicious/noExplicitAny: structural tool-call mirror
+				// structural tool-call mirror
 				tc: { toolUseId: "tu-agent", toolName: "Agent", status: "success", inputJson } as any,
 			},
 		],
@@ -109,6 +114,7 @@ function adaptSubagent(
 		// inside the LazyCollapse body), so default to opened unless a case says else.
 		isExpanded: () => opts.expanded ?? true,
 		isPromptOpen: () => opts.promptOpen === true,
+		resolveFullToolInput: () => opts.fullInput,
 	})[0];
 	if (!spec) throw new Error("no spec produced");
 	expect(spec.kind).toBe("subagent-card");
@@ -191,17 +197,21 @@ describe("promptOpen is its own interaction channel", () => {
 describe("adapter → measure: the prompt body is reserved only when opened", () => {
 	it("measures NO prompt body while the prompt is folded", () => {
 		const measured = measureSpec(adaptSubagent({ promptOpen: false }));
-		// The toggle ROW is always there (the affordance), the body is not.
-		expect(measured.promptBlockHeight).toBeGreaterThan(0);
+		expect(measured.hasPrompt).toBe(true);
+		expect(measured.promptBlockHeight).toBe(0);
 		expect(measured.promptMeasured).toBeNull();
 	});
 
-	it("measures the prompt body once the reader opened it, growing the card", () => {
+	it("replaces the overview with the prompt instead of leaving a gap above it", () => {
 		const folded = measureSpec(adaptSubagent({ promptOpen: false }));
 		const opened = measureSpec(adaptSubagent({ promptOpen: true }));
 		expect(opened.promptMeasured).not.toBeNull();
 		expect(opened.promptBlockHeight).toBeGreaterThan(folded.promptBlockHeight);
-		expect(opened.height).toBeGreaterThan(folded.height);
+		expect(opened.recentCallsHeight).toBe(0);
+		expect(opened.height).toBeCloseTo(
+			folded.height - folded.recentCallsHeight + opened.promptBlockHeight,
+			5,
+		);
 	});
 
 	it("carries the owning toolUseId so the shell can bind the on-demand fetch", () => {
@@ -228,9 +238,19 @@ describe("truncated prompts: on-demand, and height-stable", () => {
 
 	it("reserves the FULL cap while truncated, so the fetched body cannot resize the row", () => {
 		const truncated = measureSpec(adaptSubagent({ promptOpen: true, inputJson: truncatedInput }));
-		const complete = measureSpec(adaptSubagent({ promptOpen: true }));
-		// Same preview text, but the truncated one reserves the whole scrollable cap.
-		expect(truncated.promptBlockHeight).toBeGreaterThan(complete.promptBlockHeight);
+		const complete = measureSpec(
+			adaptSubagent({
+				promptOpen: true,
+				inputJson: truncatedInput,
+				fullInput: { description: DESCRIPTION, prompt: PROMPT + " full text" },
+			}),
+		);
+		expect(complete.promptMeasured?.model.text).toBe(PROMPT + " full text");
+		expect(complete.promptTruncated).toBe(false);
+		const known = measureSpec(adaptSubagent({ promptOpen: true }));
+		expect(known.height).toBeLessThan(complete.height);
+		expect(truncated.promptBlockHeight).toBe(complete.promptBlockHeight);
+		expect(truncated.height).toBe(complete.height);
 		expect(truncated.promptTruncated).toBe(true);
 	});
 
@@ -271,6 +291,11 @@ describe("render → DOM: clicking the prompt row actually toggles it", () => {
 		const spec = adaptSubagent({ promptOpen: true });
 		const card = renderCard(spec, measureSpec(spec));
 		expect(card.container.textContent).toContain("Investigate the failing auth test");
+		const meta = card.container.querySelector("[data-subagent-meta]");
+		expect(meta?.firstElementChild).toBe(findPromptToggle(card.container));
+		expect(meta?.nextElementSibling?.getAttribute("data-subagent-detail")).toBe("prompt");
+		expect(card.container.querySelector("[data-subagent-summary]")).toBeNull();
+		expect(findPromptToggle(card.container).textContent).toBe("Prompt");
 		card.unmount();
 	});
 

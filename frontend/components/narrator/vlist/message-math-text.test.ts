@@ -79,6 +79,20 @@ describe("collectMathCandidateTexts", () => {
 		expect(texts).toContain("answer $y$");
 	});
 
+	it("scans only bounded Markdown tool fields, including projected leaves", () => {
+		const row = streamingRow("answer");
+		row.toolCalls = [
+			{ toolUseId: "a", toolName: "Bash", inputJson: { command: "$PATH $USER" } },
+			{
+				toolUseId: "b",
+				toolName: "Send",
+				inputJson: { message: { _truncated: true, preview: "$x$", fullLength: 99 } },
+			},
+			{ toolUseId: "c", toolName: "ExitPlanMode", inputJson: { plan: "```math\nx\n```" } },
+		];
+		expect(collectMathCandidateTexts([row])).toEqual(["answer", "$x$", "```math\nx\n```"]);
+	});
+
 	it("skips null entries so a cleared streaming row is harmless", () => {
 		expect(collectMathCandidateTexts([null, undefined])).toEqual([]);
 	});
@@ -109,6 +123,17 @@ describe("collectNewMathCandidateTexts — completeness", () => {
 		collectNewMathCandidateTexts([streamingRow("推导 \\(a+b\\")], cursor);
 		const closed = collectNewMathCandidateTexts([streamingRow("推导 \\(a+b\\)")], cursor);
 		expect(closed).toEqual(["推导 \\(a+b\\)"]);
+	});
+
+	it("forwards a math fence even when its language spans multiple deltas", () => {
+		for (const lang of ["math", "LaTeX", "katex"]) {
+			const cursor = createMathScanCursor();
+			const prefix = "start\n~~~   ";
+			collectNewMathCandidateTexts([streamingRow(prefix)], cursor);
+			collectNewMathCandidateTexts([streamingRow(prefix + lang.slice(0, -1))], cursor);
+			const text = `${prefix}${lang}\nx^2`;
+			expect(collectNewMathCandidateTexts([streamingRow(text)], cursor)).toEqual([text]);
+		}
 	});
 
 	it("re-forwards a REWRITTEN body rather than trusting the tail", () => {

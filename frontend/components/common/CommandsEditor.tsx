@@ -12,6 +12,7 @@ import {
 	Textarea,
 	TextInput,
 } from "@mantine/core";
+import { parseModelSelection } from "@shared/model-selection";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { Fragment, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -229,7 +230,7 @@ export function CommandsEditor({ commands, onChange, ns = "settings" }: Commands
 							{t("commandParamsLabel")}
 						</Text>
 						{(draft.params ?? []).map((param, pi) => (
-							// biome-ignore lint/suspicious/noArrayIndexKey: params are reordered by index
+							// params are reordered by index
 							<Group key={pi} gap={4} wrap="nowrap" align="flex-end">
 								<TextInput
 									placeholder={t("commandParamNamePlaceholder")}
@@ -434,13 +435,22 @@ export function CommandsEditor({ commands, onChange, ns = "settings" }: Commands
 									<Badge
 										size="xs"
 										variant="light"
-										color={cmd.modelOverride.mode === "temporary" ? "teal" : "orange"}
+										color={
+											!parseModelSelection(cmd.modelOverride.model)
+												? "red"
+												: cmd.modelOverride.mode === "temporary"
+													? "teal"
+													: "orange"
+										}
 										mt={4}
 									>
 										{cmd.modelOverride.mode === "temporary"
 											? t("commandModelTemporary")
 											: t("commandModelPermanent")}
-										: {cmd.modelOverride.model}
+										:{" "}
+										{parseModelSelection(cmd.modelOverride.model)
+											? cmd.modelOverride.model
+											: t("commandModelUnavailable")}
 									</Badge>
 								)}
 							</div>

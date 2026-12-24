@@ -129,9 +129,8 @@ describe("mind-map node typography", () => {
 	});
 
 	it("counts letter spacing once per grapheme, the last one included, as CSS does", async () => {
-		const { measureRichInlineStats, prepareRichInline } = await import(
-			"@chenglou/pretext/rich-inline"
-		);
+		const { measureRichInlineStats, prepareRichInline } =
+			await import("@chenglou/pretext/rich-inline");
 		const text = "letter spacing 字距";
 		setTypography({ letterSpacingPercent: 10 });
 		const font = `${mapType().px}px ${MAP_FONT_FAMILY}`;
@@ -170,9 +169,8 @@ describe("mind-map node typography", () => {
 	});
 
 	it("adds nothing to a word kept with its CJK closing punctuation, at any letter spacing", async () => {
-		const { measureRichInlineStats, prepareRichInline } = await import(
-			"@chenglou/pretext/rich-inline"
-		);
+		const { measureRichInlineStats, prepareRichInline } =
+			await import("@chenglou/pretext/rich-inline");
 		// Short enough for one line: the node is exactly as wide as the text, with no extra
 		// spaced grapheme (a zero-width joiner before `；` was counted as one).
 		const text = "接 aborted；继续 abc）好";
@@ -189,9 +187,8 @@ describe("mind-map node typography", () => {
 	});
 
 	it("moves a chip right after punctuation to the next line whole, as the browser does", async () => {
-		const { measureRichInlineStats, prepareRichInline } = await import(
-			"@chenglou/pretext/rich-inline"
-		);
+		const { measureRichInlineStats, prepareRichInline } =
+			await import("@chenglou/pretext/rich-inline");
 		// The stub gives every character 0.6 em: 8.4 px in the 14 px body, 7.2 px in 12 px code.
 		// 28 characters (235.2 px) leave room for `cod` but not `code` on the first line.
 		const before = `${"中".repeat(27)}：`;
@@ -213,9 +210,8 @@ describe("mind-map node typography", () => {
 	});
 
 	it("leaves the punctuation after a chip wider than a line in the text", async () => {
-		const { measureRichInlineStats, prepareRichInline } = await import(
-			"@chenglou/pretext/rich-inline"
-		);
+		const { measureRichInlineStats, prepareRichInline } =
+			await import("@chenglou/pretext/rich-inline");
 		// A chip with no space that is wider than a line wraps anywhere in the browser: its
 		// punctuation is not a width reserved on every line it spans (that cost a line here).
 		const chip = "a".repeat(63);

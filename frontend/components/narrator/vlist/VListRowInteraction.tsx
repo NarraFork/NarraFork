@@ -55,10 +55,10 @@ import {
 	shouldIgnoreMessageBlockSelection,
 	useMessageSelection,
 } from "../message/MessageSelectionCtx";
-import { VListRowInteractionControls } from "./VListRowInteractionControls";
 import { useDeferredInteractionMount } from "./vlist-interaction-admission-context";
 import type { VListRowToolActions } from "./vlist-row-actions";
 import type { VListToolMeta } from "./vlist-tool-meta";
+import { VListRowInteractionControls } from "./VListRowInteractionControls";
 
 const SWIPE_REVEAL_WIDTH = 180;
 
@@ -98,6 +98,12 @@ export interface VListRowInteractionProps {
 	 * instance, so a scrolling list never mounts one per row.
 	 */
 	onViewOriginal?: () => void;
+	/**
+	 * Bookmark the round this message starts (the round rail's bookmark). Present only on
+	 * a round's first message.
+	 */
+	onToggleRoundFavorite?: () => void;
+	roundFavorited?: boolean;
 	/**
 	 * Open this row's MAIN body in the shell's fullscreen viewer.
 	 *
@@ -140,6 +146,8 @@ export function VListRowInteraction({
 	toolMeta,
 	toolActions,
 	onViewOriginal,
+	onToggleRoundFavorite,
+	roundFavorited,
 	onOpenFullscreen,
 	inspectContent,
 	selected,
@@ -285,6 +293,8 @@ export function VListRowInteraction({
 					toolMeta={toolMeta}
 					toolActions={toolActions}
 					onViewOriginal={onViewOriginal}
+					onToggleRoundFavorite={onToggleRoundFavorite}
+					roundFavorited={roundFavorited}
 					onOpenFullscreen={onOpenFullscreen}
 					inspectContent={inspectContent}
 					fileLinkTarget={fileLinkTarget}

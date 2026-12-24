@@ -24,8 +24,8 @@ import { narratorWSManager } from "../../lib/narrator-ws-manager";
 import outlineEn from "../../locales/en/outline.json";
 import type { LiveTransport } from "./editor/live-client";
 import { overrideLiveTransportForTests } from "./editor/transport";
-import { OutlineSurface } from "./OutlineSurface";
 import type { OutlineTarget } from "./outline-nav";
+import { OutlineSurface } from "./OutlineSurface";
 
 const instance = i18next.createInstance();
 await instance

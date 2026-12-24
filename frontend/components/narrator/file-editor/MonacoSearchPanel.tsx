@@ -188,7 +188,7 @@ export function MonacoSearchPanel({
 		});
 	};
 	// Debounce user input only; Monaco changes never expand the model on this thread.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: search reads current render state; page/busy updates must not start another job.
+	// search reads current render state; page/busy updates must not start another job.
 	useEffect(() => {
 		cancel();
 		lastMatch.current = null;

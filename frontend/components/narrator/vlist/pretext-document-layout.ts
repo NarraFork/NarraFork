@@ -1,7 +1,7 @@
 import {
-	type MessageBodySource,
 	mapRowElements,
 	messageBody,
+	type MessageBodySource,
 } from "@shared/narrator-blocks/message-blocks";
 import type { PlanTreeView } from "@shared/outline-plan-tree";
 import type { PretextLayoutIndex, PretextLayoutManifest } from "@shared/pretext-layout";
@@ -18,15 +18,21 @@ import { isHistoryClearedElement } from "@shared/storage-retention";
 import { type MessageSegmentationCache, segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { groupRenderUnits, type RenderUnit } from "../trace/render-units";
+import type { HistoryFallbackData } from "./measure/measure-system-simple";
 import type { RenderLod } from "./prepared-block";
 import { buildPretextLayoutManifest } from "./pretext-layout-manifest";
+import { prepareWindowChoices } from "./pretext-window-choices";
 import { measureElementCached } from "./registry";
-import type {
-	AdapterActivityInput,
-	AdapterMessage,
-	AdapterRenderUnit,
-	AdapterSegment,
-	ElementSpec,
+import {
+	type AdapterActivityInput,
+	type AdapterMessage,
+	type AdapterRenderUnit,
+	type AdapterSegment,
+	type AdapterToolItem,
+	type ElementSpec,
+	restoredActivityFold,
+	restoredReasoningSteps,
+	toolItemKey,
 } from "./segment-adapter";
 import {
 	applyTeamConversationMode,
@@ -35,12 +41,17 @@ import {
 	type TeamConversationLayoutOptions,
 } from "./team-conversation-transform";
 import type { VListItem } from "./vlist-pipeline";
+import { settledQuestionRows } from "./vlist-question-receipts";
 import { findLatestSpecTasksToolUseIdInMessages } from "./vlist-spec-tasks-pin";
 
 export interface BuildPretextDocumentLayoutOptions {
 	compactAuxiliaryContent?: boolean;
 	/** Transient document-owned caches/providers, not part of the persisted snapshot. */
 	segmentationCache?: MessageSegmentationCache;
+	/** Do not coalesce unverified cached neighbours into a permanent trace. */
+	isolateRestoredRows?: boolean;
+	/** Actual coordinator scope, not the storage owner of a shared fork prefix. */
+	layoutNarratorId?: string;
 	measure?: MeasureElement;
 	layoutRevision: string;
 	documentRevision: string | number;
@@ -96,7 +107,12 @@ export interface BuildPretextDocumentLayoutOptions {
 	/** Whether an error card may offer the model probe (shares that measured row). */
 	canOfferModelTest?: (errorText: string) => boolean;
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
-	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	questionReplayOnly?: boolean;
+	resolveQuestionStatus?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
 	/** Painted height of that form once it has mounted (see AdapterContext). */
@@ -207,14 +223,15 @@ function sourceMessagesForUnit(unit: RenderUnit): SourceMessage[] {
  * `projectStreamingDocument` retires reasoning a committed block supersedes), and the
  * manifest de-duplicates any residual collision with `#dupN` like every other key.
  *
- * Exported so `buildSourceResolver` registers the SAME string — two derivations of one
- * key are how the resolver and the manifest would silently drift apart.
+ * A restored partial fold can instead anchor on the reasoning run that owns
+ * the visible steps. An earlier hidden block may be separated during repair.
  */
 export function activityUnitKey(
 	unit: Pick<Extract<RenderUnit, { kind: "activity" }>, "items" | "sourceMessages">,
 	unitIndex: number,
+	occurrence?: (messageId: string, index: number) => number | undefined,
+	first = unit.items[0],
 ): string {
-	const first = unit.items[0];
 	if (first?.kind === "auxiliary" && first.msg) {
 		return `activity-a:${auxiliaryContentKey(first.msg, first.blockIndex ?? 0)}`;
 	}
@@ -237,7 +254,8 @@ export function activityUnitKey(
 		// such a unit on the `__streaming__`-bearing key, which the measure cache already
 		// knows not to cache.
 		if (typeof blockId === "string" && blockId.length > 0 && !blockId.startsWith("streaming:")) {
-			return `activity-r:${blockId}`;
+			const suffix = occurrence?.(first.msg.id, first.blockIndex);
+			return suffix ? `activity-r:${blockId}#${suffix}` : `activity-r:${blockId}`;
 		}
 		const messageId = first.msg?.id;
 		if (messageId) return `activity-r:${messageId}-b${first.blockIndex}`;
@@ -306,6 +324,7 @@ export function createLongestPrefixLookup<T>(registry: ReadonlyMap<string, T>): 
 
 function buildSourceResolver(
 	renderUnits: readonly RenderUnit[],
+	groupedUnits: readonly AdapterRenderUnit[],
 	messages: readonly SourceMessage[],
 	compactAuxiliaryContent = false,
 	extraSources?: ReadonlyMap<string, readonly SourceMessage[]>,
@@ -320,18 +339,19 @@ function buildSourceResolver(
 			}
 		}
 	}
-	const all = renderUnits.flatMap((unit, unitIndex) => {
+	for (const unit of groupedUnits) {
+		if (unit.kind === "activity") exact.set(unit.key, unit.sourceMessages as SourceMessage[]);
+	}
+	const all = renderUnits.flatMap((unit) => {
 		const sources = sourceMessagesForUnit(unit);
-		if (unit.kind === "activity") {
-			exact.set(activityUnitKey(unit, unitIndex), sources);
-		}
 		if (unit.kind === "segment" && unit.seg.kind === "message" && unit.seg.msg.id)
 			exact.set(unit.seg.msg.id, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "tool-run") {
 			for (const item of unit.seg.items) {
 				if (!item.tc.toolUseId) continue;
-				const toolKey = `tool-${item.tc.toolUseId}`;
-				exact.set(toolKey, sources);
+				const toolKey = toolItemKey(item as unknown as AdapterToolItem);
+				// One card has one owner, not every message in a visual run.
+				exact.set(toolKey, [item.msg as SourceMessage]);
 				exact.set(`toolrun-count-${toolKey}`, sources);
 			}
 		}
@@ -414,6 +434,108 @@ function resolveMorphGroupIdFromSteps(
 	return undefined;
 }
 
+/** A cached interval may be missing a row anywhere. Its visible blocks
+ * must remain independently addressable, but a collapsed prefix occupies
+ * one control, not one control per cached block. Decide once on restore;
+ * later appends and checkpoints must not slide the cut over published rows. */
+function planRestoredFolds(
+	units: readonly RenderUnit[],
+	choices: NonNullable<ReturnType<typeof prepareWindowChoices>>,
+	options: BuildPretextDocumentLayoutOptions,
+) {
+	const context = {
+		...options,
+		recentMessageIds: choices.recent,
+		reasoningStepRange: choices.restoredSteps,
+	};
+	for (const unit of units) {
+		if (unit.kind !== "activity" || unit.items.length < 2) continue;
+		choices.captureReasoningRuns(unit.items);
+		if (options.lod > 2) continue;
+		const fold = restoredActivityFold(
+			unit.items as unknown as AdapterActivityInput[],
+			context,
+			unit.roundFold,
+		);
+		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix);
+	}
+}
+
+/** A recovered card can separate two visible steps. Give their source blocks
+ * distinct frames before the first paint, without parsing continuation prose
+ * as another step or changing the canonical cross-LOD step indices. */
+function appendRestoredStepFrames(
+	out: AdapterRenderUnit[],
+	unit: Extract<RenderUnit, { kind: "activity" }>,
+	index: number,
+	choices: NonNullable<ReturnType<typeof prepareWindowChoices>>,
+	start: number,
+	slots: number[],
+) {
+	const inputs = unit.items as unknown as AdapterActivityInput[];
+	const run = inputs
+		.slice(start)
+		.filter(
+			(item): item is Extract<AdapterActivityInput, { kind: "reasoning" }> =>
+				item.kind === "reasoning",
+		);
+	const { steps, owners, translatedRunText } = restoredReasoningSteps(
+		run.flatMap((item) => (item.block ? [item.block] : [])),
+	);
+	if (!steps.length) return false;
+	const first = run[0];
+	const source = unit.items[start];
+	const original = choices.restoredSteps(source.msg.id, source.blockIndex);
+	if (!original) return false;
+	const emit = (
+		key: string,
+		offset: number,
+		end: number,
+		visibleSuffix: number,
+		prefix: boolean,
+	) => {
+		const head = {
+			...first,
+			restoredSteps: {
+				rows: steps.slice(offset, end),
+				offset,
+				lastBlockIndex: unit.items[unit.items.length - 1].blockIndex,
+				stepCount: steps.length,
+				startsWithProse: steps[0].title == null,
+				translatedRunText: end === steps.length ? translatedRunText : null,
+			},
+		};
+		out.push({
+			kind: "activity",
+			key,
+			items: prefix ? [...inputs.slice(0, start), head] : [head],
+			sourceMessages: (prefix ? unit.sourceMessages : [source.msg]) as unknown as AdapterMessage[],
+			visibleSuffix,
+		});
+	};
+	let offset = 0;
+	for (let i = 0; i < slots.length; i++) {
+		if (i && !slots[i]) continue;
+		let next = i + 1;
+		while (next < slots.length && !slots[next]) next++;
+		let end = offset;
+		while (end < steps.length && owners[end] < next) end++;
+		if (end === offset) continue;
+		const owner = unit.items[start + i];
+		const anchor = i === 0 && !slots[i] ? unit.items[0] : owner;
+		const key = activityUnitKey(unit, index, choices.occurrence, anchor);
+		// A leading continuation, previously part of the left step's body,
+		// becomes a new standalone row. It must not take the old frame's
+		// expansion key or add a toggle/height to that frame.
+		if (!i && !start && slots[i] && owners[original.count] === 0 && steps[0].title == null) {
+			emit(`activity-continuation:${key}`, 0, 1, 1, false);
+			offset = 1;
+		}
+		if (end > offset) emit(key, offset, end, slots[i], offset === 0);
+		offset = end;
+	}
+	return true;
+}
 export function buildPretextDocumentLayout(
 	messages: readonly NarratorMsg[],
 	options: BuildPretextDocumentLayoutOptions,
@@ -423,23 +545,24 @@ export function buildPretextDocumentLayout(
 		? messages.map((message) => historyDisplayRow(message, historyLabel))
 		: messages;
 	const sourceMessages = displayMessages as readonly SourceMessage[];
-	const segments = segmentMessages(displayMessages as NarratorMsg[], {
+	const choices = prepareWindowChoices(displayMessages, options);
+	const prepareSegments = (segmentOptions: Parameters<typeof segmentMessages>[1]) => {
+		const segments = segmentMessages(displayMessages as NarratorMsg[], segmentOptions);
+		choices?.applyToolChoices(segments);
+		return segments;
+	};
+	const segmentOptions = {
 		cache: options.segmentationCache,
 		compactAuxiliaryContent: options.compactAuxiliaryContent,
-	});
-	// The pinned tasks card: one id, derived HERE — once per build, over the SAME
-	// message list being laid out (persisted window + live streaming row). It drives
-	// both fold gates below and the adapter's per-card forceExpanded flag, so the
-	// three decisions can never pin two different cards.
-	//
-	// Deliberately not a caller-supplied option. The shell tracks its own copy for
-	// the task-board spinner, but that one is scanned over a different list, so the
-	// two can disagree; deriving locally means the pin is always consistent with the
-	// document it belongs to and can never go stale.
-	const latestSpecTasksToolUseId =
-		options.pinLatestSpecTasks === false
+		layoutBatch: choices?.layoutBatch,
+	};
+	// A standalone build has no per-occurrence snapshot; preserve its current-id resolver.
+	const pinById =
+		choices || options.pinLatestSpecTasks === false
 			? null
 			: findLatestSpecTasksToolUseIdInMessages(messages as NarratorMsg[]);
+	const settledRows =
+		choices?.settledRows ?? settledQuestionRows(messages, options.layoutNarratorId);
 	// The pinned card must not fold into an activity unit at L1/L2 (its task board
 	// would vanish into a trace row). The keep set is expressed in TOOL-USE ids, so
 	// only THAT call leaves the fold: keeping the whole segment out — as this once
@@ -449,26 +572,54 @@ export function buildPretextDocumentLayout(
 	const groupingOptions = {
 		compactAuxiliaryContent: options.compactAuxiliaryContent,
 		resolveQuestionStatus: options.resolveQuestionStatus,
-		keepToolUseIds:
-			latestSpecTasksToolUseId != null ? new Set([latestSpecTasksToolUseId]) : undefined,
+		keepToolUseIds: pinById != null ? new Set([pinById]) : undefined,
+		finishedMessageIds: choices?.finished,
+		toolsProjected: choices !== undefined,
 	};
 	// L1 additionally folds each finished round's process into one unit, leaving the
 	// round's opening message and final reply on screen (see `planRoundFold`).
-	const renderUnits = groupRenderUnits(segments, options.lod <= 2, {
-		...groupingOptions,
-		foldFinishedRounds: options.lod === 1,
-	});
-	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) =>
-		unit.kind === "activity"
-			? {
-					kind: "activity",
-					key: activityUnitKey(unit, index),
-					items: unit.items as unknown as AdapterActivityInput[],
-					sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
-					...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
-				}
-			: { kind: "segment", seg: unit.seg as unknown as AdapterSegment },
-	);
+	const foldOptions = { ...groupingOptions, foldFinishedRounds: options.lod === 1 };
+	if (choices?.restoring) {
+		// Capture the same visible runs as a cold open for step identity
+		// at every LOD, and for the low-LOD fold controls.
+		const logical = prepareSegments({ ...segmentOptions, layoutBatch: () => 0 });
+		planRestoredFolds(groupRenderUnits(logical, true, foldOptions), choices, options);
+	}
+	const segments = prepareSegments(segmentOptions);
+	const renderUnits = groupRenderUnits(segments, options.lod <= 2, foldOptions);
+	const groupedUnits: AdapterRenderUnit[] = [];
+	for (const [index, unit] of renderUnits.entries()) {
+		if (unit.kind === "segment") {
+			groupedUnits.push({ kind: "segment", seg: unit.seg as unknown as AdapterSegment });
+			continue;
+		}
+		const last = unit.items[unit.items.length - 1];
+		const visibleSuffix = choices?.visibleSuffix(last.msg.id, last.blockIndex);
+		if (
+			choices &&
+			visibleSuffix != null &&
+			last.kind === "reasoning" &&
+			choices.restoredSteps(last.msg.id, last.blockIndex) != null
+		) {
+			const start = unit.items.length - 1 - (last.stableKeyOffset ?? 0);
+			const slots = unit.items
+				.slice(start)
+				.map((item) => choices.visibleSuffix(item.msg.id, item.blockIndex) ?? 0);
+			if (
+				slots.some(Boolean) &&
+				appendRestoredStepFrames(groupedUnits, unit, index, choices, start, slots)
+			)
+				continue;
+		}
+		groupedUnits.push({
+			kind: "activity",
+			key: activityUnitKey(unit, index, choices?.occurrence, visibleSuffix ? last : unit.items[0]),
+			items: unit.items as unknown as AdapterActivityInput[],
+			sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
+			...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
+			visibleSuffix,
+		});
+	}
 	// Team page only (opt-in): chips and dividers. The default build skips this entirely.
 	const team = options.teamConversation
 		? applyTeamConversationMode(groupedUnits, options.teamConversation, {
@@ -478,6 +629,41 @@ export function buildPretextDocumentLayout(
 			})
 		: null;
 	const adapterUnits = team ? team.units : groupedUnits;
+	// Keep the real role and timestamp through round grouping and team-event placement.
+	// Only then turn an empty envelope into a fixed, top-level element. The message-id
+	// prefix keeps the exact source/seq; no block token means no copy/edit menu.
+	for (let index = 0; index < adapterUnits.length; index++) {
+		const unit = adapterUnits[index];
+		if (unit.kind !== "segment") continue;
+		// The batch fence protects fold membership. Individual bordered cards
+		// already freeze their chrome in publishedFrames, so let the first
+		// paint join adjacent cards just as it would on a cold open.
+		if (choices?.restoring && unit.seg.layoutBatch !== -1)
+			unit.seg = { ...unit.seg, layoutBatch: 0 };
+		if (choices?.frames && unit.seg.layoutBatch !== -1) unit.publishedFrames = choices.frames;
+		if (unit.seg.kind !== "message") continue;
+		const msg = unit.seg.msg as NarratorMsg;
+		if (!msg.historyFallback) continue;
+		const data: HistoryFallbackData = {
+			...msg.historyFallback,
+			kind: "history_fallback",
+			messageId: msg.id,
+			role: msg.role,
+		};
+		adapterUnits[index] = {
+			kind: "element",
+			spec: {
+				kind: "system-simple",
+				key: `${msg.id}-history-fallback`,
+				data,
+				// The measured fixed block carries the detail address. A new revision
+				// must refresh it without changing the anchor or the row's geometry.
+				opts: {
+					historyRevision: `${data.bodyRevision}:${data.stateRevision}:${data.reason}:${data.role}`,
+				},
+			},
+		};
+	}
 	/**
 	 * Which activity group each morphable identity belongs to — computed at EVERY level.
 	 *
@@ -503,7 +689,7 @@ export function buildPretextDocumentLayout(
 			// A group of one has nothing to co-admit, and labelling it would only make the
 			// element judged on a box identical to its own.
 			if (unit.items.length < 2) continue;
-			const groupId = `mg-${unit.sourceMessages[0]?.id ?? "unknown"}-${index}`;
+			const groupId = `mg-${activityUnitKey(unit, index, choices?.occurrence)}`;
 			for (const item of unit.items) {
 				// Only the L1 round fold carries text rows, and it is never scanned here.
 				if (item.kind === "text") continue;
@@ -539,11 +725,13 @@ export function buildPretextDocumentLayout(
 	}
 	const resolveSource = buildSourceResolver(
 		renderUnits,
+		groupedUnits,
 		sourceMessages,
 		options.compactAuxiliaryContent,
 		team?.sources as ReadonlyMap<string, readonly SourceMessage[]> | undefined,
 	);
 	const recentMessageIds =
+		choices?.recent ??
 		options.recentMessageIds ??
 		options.resolveRecentMessageIds?.(messages as readonly NarratorMsg[]);
 	// The label revision joins the document revision so the measurement cache (and
@@ -570,9 +758,12 @@ export function buildPretextDocumentLayout(
 		measure,
 		documentRevision,
 		recentMessageIds,
-		// Frozen per build: the fold gates above already consumed this same id,
-		// so the adapter's per-card flag always agrees with the grouping.
-		resolveLatestSpecTasksToolUseId: () => latestSpecTasksToolUseId,
+		resolveLatestSpecTasksToolUseId: () => pinById,
+		// Only the local reader's confirmed decision may override the first published outcome.
+		resolveQuestionStatus: (toolUseId, toolCallId) =>
+			options.resolveQuestionStatus?.(toolUseId, toolCallId) ??
+			(toolCallId ? settledRows.get(toolCallId) : undefined),
+		reasoningStepRange: choices?.restoredSteps,
 		renderUnits: adapterUnits,
 		resolveSource,
 	});
@@ -591,5 +782,6 @@ export function buildPretextDocumentLayout(
 			if (groupId) item.spec.morphGroupId = groupId;
 		}
 	}
+	choices?.commit(built);
 	return { ...built, renderUnits: adapterUnits };
 }

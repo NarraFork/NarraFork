@@ -31,6 +31,18 @@ describe("serializeDiagnostics", () => {
 		expect(serializeDiagnostics({ diagnostics: null })).toBeNull();
 	});
 
+	test("route metadata admits only the frozen selection, dispatch time and known reason", () => {
+		const route = {
+			startedAt: "2026-12-20T10:00:00.100Z",
+			selection: "auto:example",
+			routeReason: "sticky" as const,
+		};
+		const supplied = { ...route, prompt: "private content", credentialId: "private key" };
+		const json = serializeDiagnostics({}, supplied);
+		expect(JSON.parse(json ?? "{}").modelRoute).toEqual(route);
+		expect(serializeDiagnostics({}, { ...route, startedAt: "invalid" })).toBeNull();
+	});
+
 	test("serializes normalized diagnostics", () => {
 		const out = serializeDiagnostics({
 			diagnostics: {
@@ -176,129 +188,129 @@ describe("request occupancy snapshot persistence", () => {
 });
 
 describe("request user attribution", () => {
-	test.each([
-		undefined,
-		"ModelTrace canceled",
-		"Invalid diagnostic answer",
-	])("ModelTrace %s remains queryable with operator, child and cache attribution exactly once", async (errorMessage) => {
-		const childId = "modeltrace-child";
-		const userId = "modeltrace-operator";
-		const now = new Date().toISOString();
-		db.insert(narrators).values({ id: childId, createdAt: now, updatedAt: now }).run();
-		const handle = startApiRequest({
-			kind: "modeltrace",
-			userId,
-			narratorId: childId,
-			provider: "nug",
-			model: "frozen-model",
-		});
-		const options = {
-			usage: buildUsageDataFromSnapshot({
-				inputTokens: 100,
-				completionTokens: 20,
-				cachedInputTokens: 800,
-				cacheCreationInputTokens: 50,
-				cacheCreation5mTokens: 10,
-				cacheCreation1hTokens: 40,
-				reasoningTokens: 5,
-			}),
-			credentialId: "modeltrace-credential",
-			ttftMs: 12,
-			durationMs: 80,
-			meterUsage: 1.5,
-			meterUnit: "credit",
-			errorMessage,
-		};
-		await finishApiRequest(handle, options);
-		await finishApiRequest(handle, options);
-		expect(db.select().from(apiRequests).where(eq(apiRequests.narratorId, childId)).all()).toEqual([
-			expect.objectContaining({
+	test.each([undefined, "ModelTrace canceled", "Invalid diagnostic answer"])(
+		"ModelTrace %s remains queryable with operator, child and cache attribution exactly once",
+		async (errorMessage) => {
+			const childId = "modeltrace-child";
+			const userId = "modeltrace-operator";
+			const now = new Date().toISOString();
+			db.insert(narrators).values({ id: childId, createdAt: now, updatedAt: now }).run();
+			const handle = startApiRequest({
 				kind: "modeltrace",
 				userId,
 				narratorId: childId,
 				provider: "nug",
 				model: "frozen-model",
-				inputTokens: 100,
-				outputTokens: 20,
-				cachedInputTokens: 800,
-				cacheCreationInputTokens: 50,
-				cacheCreation5mTokens: 10,
-				cacheCreation1hTokens: 40,
-				reasoningTokens: 5,
-				errorMessage: errorMessage ?? null,
+			});
+			const options = {
+				usage: buildUsageDataFromSnapshot({
+					inputTokens: 100,
+					completionTokens: 20,
+					cachedInputTokens: 800,
+					cacheCreationInputTokens: 50,
+					cacheCreation5mTokens: 10,
+					cacheCreation1hTokens: 40,
+					reasoningTokens: 5,
+				}),
+				credentialId: "modeltrace-credential",
 				ttftMs: 12,
 				durationMs: 80,
 				meterUsage: 1.5,
 				meterUnit: "credit",
-			}),
-		]);
-		expect(
-			db.select().from(userUsageTotals).where(eq(userUsageTotals.userId, userId)).get(),
-		).toMatchObject({
-			requestCount: 1,
-			inputTokens: 100,
-			cachedInputTokens: 800,
-			cacheCreationTokens: 50,
-		});
-		expect(
-			db
-				.select()
-				.from(credentialUsageTotals)
-				.where(eq(credentialUsageTotals.credentialId, "modeltrace-credential"))
-				.get(),
-		).toMatchObject({
-			requestCount: 1,
-			inputTokens: 100,
-			cachedInputTokens: 800,
-			cacheCreationTokens: 50,
-		});
-	});
+				errorMessage,
+			};
+			await finishApiRequest(handle, options);
+			await finishApiRequest(handle, options);
+			expect(
+				db.select().from(apiRequests).where(eq(apiRequests.narratorId, childId)).all(),
+			).toEqual([
+				expect.objectContaining({
+					kind: "modeltrace",
+					userId,
+					narratorId: childId,
+					provider: "nug",
+					model: "frozen-model",
+					inputTokens: 100,
+					outputTokens: 20,
+					cachedInputTokens: 800,
+					cacheCreationInputTokens: 50,
+					cacheCreation5mTokens: 10,
+					cacheCreation1hTokens: 40,
+					reasoningTokens: 5,
+					errorMessage: errorMessage ?? null,
+					ttftMs: 12,
+					durationMs: 80,
+					meterUsage: 1.5,
+					meterUnit: "credit",
+				}),
+			]);
+			expect(
+				db.select().from(userUsageTotals).where(eq(userUsageTotals.userId, userId)).get(),
+			).toMatchObject({
+				requestCount: 1,
+				inputTokens: 100,
+				cachedInputTokens: 800,
+				cacheCreationTokens: 50,
+			});
+			expect(
+				db
+					.select()
+					.from(credentialUsageTotals)
+					.where(eq(credentialUsageTotals.credentialId, "modeltrace-credential"))
+					.get(),
+			).toMatchObject({
+				requestCount: 1,
+				inputTokens: 100,
+				cachedInputTokens: 800,
+				cacheCreationTokens: 50,
+			});
+		},
+	);
 
-	test.each([
-		"openai",
-		"codex",
-		"gemini",
-		"nug",
-		"anthropic",
-	])("%s preserves normalized buckets in request, user and credential totals exactly once", async (provider) => {
-		const userId = `normalized-${provider}`;
-		const credentialId = `normalized-credential-${provider}`;
-		const handle = startApiRequest({ provider, model: "unknown", userId, credentialId });
-		const usage = {
-			inputTokens: 200,
-			outputTokens: 100,
-			cachedInputTokens: 800,
-			cacheCreationInputTokens: 50,
-		};
-		await finishApiRequest(handle, { usage });
-		await finishApiRequest(handle, { usage });
-		expect(db.select().from(apiRequests).where(eq(apiRequests.id, handle.id)).get()).toMatchObject({
-			...usage,
-			tokenAccountingVersion: TOKEN_ACCOUNTING_VERSION,
-		});
-		expect(
-			db.select().from(userUsageTotals).where(eq(userUsageTotals.userId, userId)).get(),
-		).toMatchObject({
-			requestCount: 1,
-			inputTokens: 200,
-			outputTokens: 100,
-			cachedInputTokens: 800,
-			cacheCreationTokens: 50,
-		});
-		expect(
-			db
-				.select()
-				.from(credentialUsageTotals)
-				.where(eq(credentialUsageTotals.credentialId, credentialId))
-				.get(),
-		).toMatchObject({
-			requestCount: 1,
-			inputTokens: 200,
-			outputTokens: 100,
-			cachedInputTokens: 800,
-			cacheCreationTokens: 50,
-		});
-	});
+	test.each(["openai", "codex", "gemini", "nug", "anthropic"])(
+		"%s preserves normalized buckets in request, user and credential totals exactly once",
+		async (provider) => {
+			const userId = `normalized-${provider}`;
+			const credentialId = `normalized-credential-${provider}`;
+			const handle = startApiRequest({ provider, model: "unknown", userId, credentialId });
+			const usage = {
+				inputTokens: 200,
+				outputTokens: 100,
+				cachedInputTokens: 800,
+				cacheCreationInputTokens: 50,
+			};
+			await finishApiRequest(handle, { usage });
+			await finishApiRequest(handle, { usage });
+			expect(
+				db.select().from(apiRequests).where(eq(apiRequests.id, handle.id)).get(),
+			).toMatchObject({
+				...usage,
+				tokenAccountingVersion: TOKEN_ACCOUNTING_VERSION,
+			});
+			expect(
+				db.select().from(userUsageTotals).where(eq(userUsageTotals.userId, userId)).get(),
+			).toMatchObject({
+				requestCount: 1,
+				inputTokens: 200,
+				outputTokens: 100,
+				cachedInputTokens: 800,
+				cacheCreationTokens: 50,
+			});
+			expect(
+				db
+					.select()
+					.from(credentialUsageTotals)
+					.where(eq(credentialUsageTotals.credentialId, credentialId))
+					.get(),
+			).toMatchObject({
+				requestCount: 1,
+				inputTokens: 200,
+				outputTokens: 100,
+				cachedInputTokens: 800,
+				cacheCreationTokens: 50,
+			});
+		},
+	);
 	test("an API connection without a reported credential is attributed to the connection", async () => {
 		const saved = settings.anthropicProviders;
 		settings.anthropicProviders = [

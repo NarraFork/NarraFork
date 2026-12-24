@@ -1,15 +1,16 @@
+import { mantineColorToHex } from "@frontend/lib/palette-presets";
 import { Box, Button, Group, Text, useComputedColorScheme } from "@mantine/core";
 import type { FileSelection } from "@shared/file-reference";
 import type { editor } from "monaco-editor/editor/editor.api";
 import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useLocalPref } from "../../../hooks/useLocalPref";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
 import { createEditorLocalId } from "./editor-local-id";
 
 let liveViews = 0;
 export const getEditorViewDiagnostics = () => ({ views: liveViews });
 
-import { MonacoSearchPanel } from "./MonacoSearchPanel";
 import {
 	loadMonacoLanguage,
 	type MonacoLanguageStatus,
@@ -17,14 +18,14 @@ import {
 } from "./monaco-languages";
 import { loadMonaco, type MonacoAPI } from "./monaco-loader";
 import {
-	MonacoNavigationHighlight,
 	monacoFileSelection,
 	monacoFileSelectionRange,
+	MonacoNavigationHighlight,
 } from "./monaco-navigation";
 import {
 	MONACO_LONG_LINE_LIMIT,
-	MonacoLongLineTracker,
 	monacoEditorOptions,
+	MonacoLongLineTracker,
 } from "./monaco-profile";
 import {
 	installMonacoScrollBoundary,
@@ -32,6 +33,7 @@ import {
 	revealMonacoPosition,
 } from "./monaco-scroll";
 import { MonacoSelectionQuote } from "./monaco-selection-quote";
+import { MonacoSearchPanel } from "./MonacoSearchPanel";
 
 export interface MonacoEditorHandle {
 	getEditor(): editor.IStandaloneCodeEditor | null;
@@ -97,6 +99,7 @@ function updateTheme(api: MonacoAPI, host: HTMLElement, dark: boolean): void {
 		const value = style?.getPropertyValue(variable).trim() || fallback;
 		// Monaco also feeds editor foreground/background into its token colour map,
 		// which accepts six/eight hex digits, but rejects valid CSS shorthand like #000.
+		if (value.startsWith("oklch(")) return mantineColorToHex(value);
 		if (/^#[\da-f]{3,4}$/i.test(value))
 			return `#${[...value.slice(1)].map((digit) => digit + digit).join("")}`;
 		return /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value) ? value : fallback;
@@ -129,6 +132,9 @@ export function MonacoEditor(props: MonacoEditorProps) {
 	const { t } = useTranslation("narrator");
 	const quoteLabel = useRef(t("quote.add"));
 	quoteLabel.current = t("quote.add");
+	const [selectionButtons] = useLocalPref("narrafork_selection_buttons");
+	const quoteEnabled = useRef(selectionButtons);
+	quoteEnabled.current = selectionButtons;
 	const [longLineDocumentKey, setLongLineDocumentKey] = useState<string | null>(null);
 	const [fullLongLineDocumentKey, setFullLongLineDocumentKey] = useState<string | null>(null);
 	const fullLongLines = fullLongLineDocumentKey === documentKey;
@@ -193,7 +199,7 @@ export function MonacoEditor(props: MonacoEditorProps) {
 			let renderingFull = fullLongLinesRef.current;
 			const view = api.editor.create(host, {
 				...monacoEditorOptions(!!initial.readOnly, !!initial.lineWrapping, false),
-				glyphMargin: !!initial.onQuoteSelection,
+				glyphMargin: quoteEnabled.current && !!initial.onQuoteSelection,
 				stopRenderingLineAfter: renderingFull ? -1 : MONACO_LONG_LINE_LIMIT,
 				theme: "narrafork",
 				ariaLabel: initial.filePath,
@@ -228,7 +234,7 @@ export function MonacoEditor(props: MonacoEditorProps) {
 			const quoteSelection = new MonacoSelectionQuote(api, view, model, host.ownerDocument, () => ({
 				owner: latest.current.filePath,
 				label: quoteLabel.current,
-				onQuoteSelection: latest.current.onQuoteSelection,
+				onQuoteSelection: quoteEnabled.current ? latest.current.onQuoteSelection : undefined,
 				disabledReason: latest.current.quoteSelectionDisabledReason,
 			}));
 			let loadedValue = initial.initialValue;

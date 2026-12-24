@@ -37,7 +37,6 @@ const CARD = readFileSync(join(DIR, "render", "RenderSystemText.tsx"), "utf8");
 const ACTIONS = readFileSync(join(DIR, "vlist-error-actions.tsx"), "utf8");
 const MODAL = readFileSync(join(DIR, "..", "permission", "RetryRuleModal.tsx"), "utf8");
 const LABELS = readFileSync(join(DIR, "useVListLabels.ts"), "utf8");
-const MEASURE = readFileSync(join(DIR, "measure", "measure-system-text.ts"), "utf8");
 const ADAPTER = readFileSync(
 	join(DIR, "..", "..", "..", "..", "shared", "pretext-layout", "segment-adapter.ts"),
 	"utf8",
@@ -163,12 +162,11 @@ describe("error notice actions — shell wiring", () => {
 		expect(ADAPTER).toContain('sysLabel(ctx, "disableImageGen")');
 	});
 
-	it("decides the fix button during ADAPTATION so its row is measured", () => {
-		// The button sits below the message and makes the card taller. Deciding it at
-		// paint time would draw it outside the row's reserved box.
+	it("forwards per-error eligibility to the adapter for the labelled toolbar actions", () => {
 		expect(ADAPTER).toContain("ctx.canOfferProviderFix?.(errorText) === true");
-		expect(MEASURE).toContain('kind !== "error" || !data.buttons?.length');
+		expect(ADAPTER).toContain("ctx.canOfferModelTest?.(errorText) === true");
 		expect(SHELL).toContain("canOfferProviderFix: errorNotice.canOfferProviderFix");
+		expect(SHELL).toContain("canOfferModelTest: errorNotice.canOfferModelTest");
 	});
 
 	it("offers the fix only for the rows whose own error matches", () => {

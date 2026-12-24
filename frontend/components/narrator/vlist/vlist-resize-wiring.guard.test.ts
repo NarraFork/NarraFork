@@ -166,8 +166,9 @@ describe("production resize handler wiring", () => {
 		const effect = resizeEffect(shell());
 		expect(effect).toMatch(/const\s+node\s*=\s*viewportNode\s*;/);
 		expect(effect).not.toMatch(/const\s+node\s*=\s*viewportRef\.current\s*;/);
+		expect(effect).toMatch(/userPrefsReady\s*&&\s*panelVisible\s*&&/);
 		expect(effect).toMatch(
-			/\[\s*viewportNode,\s*centeredColumn,\s*panelVisible,\s*hasCustomDataSource,\s*readViewportView,\s*writeScrollTop,\s*morphScrollOrigin,?\s*\]/,
+			/\[\s*viewportNode,\s*centeredColumn,\s*userPrefsReady,\s*panelVisible,\s*hasCustomDataSource,\s*readViewportView,\s*writeScrollTop,\s*morphScrollOrigin,?\s*\]/,
 		);
 	});
 
@@ -187,85 +188,34 @@ describe("production resize handler wiring", () => {
 	});
 });
 
-describe("production permission height reporting during frozen resize", () => {
-	function permissionReporterHarness() {
-		type Entry = { requestId: string; height: number; width: number };
-		let published = new Map<string, Entry>();
-		let writes = 0;
-		let refreshes = 0;
-		const state = {
-			pendingRequestIdByToolUseIdRef: { current: new Map([["tool", "request"]]) },
-			rowWidthsRef: { current: new Map([["row", 700]]) },
-			resizeFormHeightsRef: { current: new Map<string, Entry>() },
-			resizeDirtyKeysRef: { current: new Set<string>() },
-			resizeControllerRef: {
-				current: {
-					isPending: () => true,
-					refresh: () => {
-						refreshes++;
-					},
-				},
-			},
-			setPermissionFormHeights: (update: (prev: Map<string, Entry>) => Map<string, Entry>) => {
-				published = update(published);
-				writes++;
-			},
-		};
-		const callback = region(shell(), "const reportPermissionFormHeight = useCallback(");
-		const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`
-			const useCallback = (callback: unknown) => callback;
-			const { ${Object.keys(state).join(", ")} } = state;
-			${callback};
-			return reportPermissionFormHeight;
-		`);
-		const report = new Function("state", code)(state) as (
-			toolUseId: string,
-			height: number,
-			width: number,
-			rowKey: string,
-		) => void;
-		return {
-			state,
-			report,
-			get published() {
-				return published;
-			},
-			get writes() {
-				return writes;
-			},
-			get refreshes() {
-				return refreshes;
-			},
-		};
-	}
-
-	it("publishes changed form content at committed row width even while resize is pending", () => {
-		const h = permissionReporterHarness();
-		h.report("tool", 300.4, 700, "row");
-		expect(h.published.get("tool")).toEqual({ requestId: "request", height: 300, width: 700 });
-		h.report("tool", 340.4, 700, "row");
-		expect(h.published.get("tool")?.height).toBe(340);
-		expect(h.writes).toBe(2);
-		expect(h.refreshes).toBe(0);
-		expect(h.state.resizeDirtyKeysRef.current.size).toBe(0);
-	});
-
-	it("still rejects stale widths, missing requests and duplicate or invalid height reports", () => {
-		const h = permissionReporterHarness();
-		for (const height of [0, -1, Number.NaN, Number.POSITIVE_INFINITY])
-			h.report("tool", height, 700, "row");
-		h.report("missing-tool", 300, 700, "row");
-		h.report("tool", 300, 640, "row");
-		h.report("tool", 300, 700, "missing-row");
-		expect(h.writes).toBe(0);
-		h.report("tool", 300, 700, "row");
-		h.report("tool", 301, 700, "row");
-		expect(h.writes).toBe(1);
-		h.state.pendingRequestIdByToolUseIdRef.current.set("tool", "replacement");
-		h.report("tool", 300, 700, "row");
-		expect(h.writes).toBe(2);
-		expect(h.published.get("tool")?.requestId).toBe("replacement");
-	});
+it("resizes form viewports by prediction only; late DOM readings cannot enter the layout", () => {
+	// The whole shell: a DOM reading may not hide in the prediction hook next door either.
+	for (const reading of [
+		"reportPermissionFormHeight",
+		"resolvePermissionFormHeight",
+		"resizeFormHeightsRef",
+	])
+		expect(shellSource()).not.toContain(reading);
+	const source = shell();
+	// getResizeInputs → the latest `predict` of usePermissionPredictions → predictInlinePermission.
+	const resize = region(source, "const getResizeInputs = useCallback(");
+	expect(resize).toMatch(
+		/predictPermissionRef\.current\(\s*perm,\s*toolCardInnerWidth\(width, false\),?\s*\)/,
+	);
+	expect(source).toContain("predictPermissionRef.current = predictPermission;");
+	expect(source).toMatch(
+		/const \{[^}]*\bpredict: predictPermission\b[^}]*\} = usePermissionPredictions\(/,
+	);
+	const hook = shellModule("usePermissionPredictions.ts");
+	expect(hook).toMatch(
+		/import\s*\{[^}]*\bpredictInlinePermission\b[^}]*\}\s*from\s*"\.\/vlist-permission-prediction"/,
+	);
+	const predict = region(hook, "const predict = useMemo(");
+	expect(region(predict, "predictInlinePermission(")).toContain("innerWidth: width,");
+	expect(hook).toMatch(/return \{[^}]*\bpredict\b[^}]*\};/);
+	expect(hook).not.toMatch(
+		/getBoundingClientRect|getComputedStyle|ResizeObserver|(?:offset|client|scroll)Height/,
+	);
 });
 
 /**

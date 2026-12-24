@@ -40,10 +40,6 @@ import { isOpenClick, useOutlineOpener, wantsNewPanel } from "../../../lib/outli
 import { SessionTaskBoard } from "../../outline/task-board/TaskBoardViews";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { NarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
-import { SpecFileTabStrip, type SpecTabChip } from "./SpecFileTabStrip";
-import { SpecImportBanner } from "./SpecImportBanner";
-import { SpecLossNotice } from "./SpecLossFindings";
-import { SpecTaskBoard } from "./SpecTaskBoard";
 import type { SpecEditorMode } from "./spec-editor-mode";
 import { registerSpecFileSelector } from "./spec-file-reveal";
 import {
@@ -53,6 +49,10 @@ import {
 	type SpecTabGroup,
 	toggleSpecTabPin,
 } from "./spec-tab-order";
+import { SpecFileTabStrip, type SpecTabChip } from "./SpecFileTabStrip";
+import { SpecImportBanner } from "./SpecImportBanner";
+import { SpecLossNotice } from "./SpecLossFindings";
+import { SpecTaskBoard } from "./SpecTaskBoard";
 import { useSpecTabLayout } from "./useSpecTabLayout";
 
 const SpecDocumentEditor = lazy(() =>

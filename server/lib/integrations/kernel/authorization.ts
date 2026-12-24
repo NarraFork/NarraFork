@@ -1,15 +1,15 @@
 import { credentialRefKey, principalRefKey } from "@shared/integrations/principals";
 import type { ResourceRelationResult } from "@shared/integrations/resources";
-import { type CapabilityCatalog, canonicalCapabilityCatalog } from "./catalog";
+import { canonicalCapabilityCatalog, type CapabilityCatalog } from "./catalog";
 import { constraintsAllow } from "./limits";
 import { matchAnyScope, matchAnyScopeToResource, scopeContainsResource } from "./scope";
 import {
 	type AuthorizationDecision,
 	type AuthorizationDenialCode,
+	authorizationEvaluationDataSchema,
 	type AuthorizationEvaluationInput,
 	type AuthorizationGrant,
 	type AuthorizationStage,
-	authorizationEvaluationDataSchema,
 } from "./types";
 
 function deny(stage: AuthorizationStage, code: AuthorizationDenialCode): AuthorizationDecision {

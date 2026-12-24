@@ -18,7 +18,7 @@ import { renderToString } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import * as viewport from "../../../hooks/useMobileViewport";
 import * as apiModule from "../../../lib/api";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import * as fileDownload from "../../../lib/file-download";
@@ -50,14 +50,14 @@ import { WorkspaceDockStore } from "../workspace/workspace-dock";
 import { editorDocumentRegistry } from "./editor-document-registry";
 import * as snapshots from "./editor-worker-client";
 import * as workingCopies from "./editor-working-copy";
-import { FileEditorContent, type FileEditorContentProps } from "./FileEditorContent";
 import { mountedTestModels, TestEditorModel, TestMonacoEditor } from "./file-editor-test-model";
+import { FileEditorContent, type FileEditorContentProps } from "./FileEditorContent";
+import * as monacoScroll from "./monaco-scroll";
 // Only the Monaco browser boundary/worker transport and I/O are mocked. The real
 // component, session controller, dock ownership and preview renderer run below.
 // Real Monaco tokenization/navigation/IME/search are covered by the Chromium fixture.
 import * as monacoComponent from "./MonacoEditor";
 import * as searchComponent from "./MonacoSearchPanel";
-import * as monacoScroll from "./monaco-scroll";
 
 const { installCanvasStub } = await import("../vlist/measure/test-canvas-stub");
 
@@ -132,6 +132,7 @@ beforeEach(async () => {
 			disconnect() {}
 		},
 		Event: window.Event,
+		CustomEvent: window.CustomEvent,
 		getSelection: () => null,
 		requestAnimationFrame: () => 1,
 		cancelAnimationFrame: () => {},
@@ -1725,6 +1726,380 @@ test("explicit reload resets model only once and installs new hash without reset
 	setValue.mockRestore();
 });
 
+function installReadingStorage() {
+	const store = new Map<string, string>();
+	originalGlobals.set(
+		"sessionStorage",
+		Object.getOwnPropertyDescriptor(globalThis, "sessionStorage"),
+	);
+	Object.defineProperty(globalThis, "sessionStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		},
+	});
+	return store;
+}
+
+function previewViewport(height: number) {
+	const el = host.querySelector<HTMLElement>(
+		"[data-file-editor-preview], [data-file-viewer-viewport]",
+	);
+	if (!el) throw new Error("Missing preview");
+	Object.defineProperties(el, {
+		clientHeight: { value: 200, configurable: true },
+		scrollHeight: { value: height, configurable: true },
+	});
+	return el;
+}
+
+test("returning to a narrator restores its own preview after lazy layout, including a return to top", async () => {
+	const store = installReadingStorage();
+	const props = { filePath: "/work/notes.md", selection: undefined };
+	read.mockResolvedValue("# Private file contents\n");
+	await mount(props);
+	await switchFileMode("preview");
+	const first = previewViewport(1200);
+	first.scrollTop = 450;
+	first.dispatchEvent(new Event("scroll"));
+	expect(store.size).toBe(0);
+	await act(async () => root?.render(null));
+	expect(store.size).toBe(1);
+	expect([...store.values()][0]).not.toContain("Private file contents");
+
+	await mount({ ...props, narratorId: "other" });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await switchFileMode("preview");
+	const second = previewViewport(1200);
+	second.scrollTop = 110;
+	second.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+
+	await mount(props);
+	const restored = previewViewport(2200);
+	restored.dispatchEvent(new Event("load"));
+	expect(restored.scrollTop).toBe(900);
+	restored.scrollTop = 0;
+	restored.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	await mount(props);
+	const top = previewViewport(1200);
+	top.dispatchEvent(new Event("load"));
+	expect(top.scrollTop ?? 0).toBe(0);
+});
+
+test("wrap from an explicit source link preserves the preceding preview mode and fraction", async () => {
+	installReadingStorage();
+	const props = { filePath: "/work/link.md", selection: undefined };
+	await mount(props);
+	await switchFileMode("preview");
+	const preview = previewViewport(1200);
+	preview.scrollTop = 375;
+	preview.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	const linked = await mount({ ...props, selection, navigationRequestId: "line-link" });
+	expect(linked.navigation).toEqual(selection);
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	const reopened = await mount(props);
+	expect(reopened.props.lineWrapping).toBe(true);
+	const restored = previewViewport(2200);
+	restored.dispatchEvent(new Event("load"));
+	expect(restored.scrollTop).toBe(750);
+});
+test("word wrap persists on a new file without scrolling or overriding explicit navigation", async () => {
+	const store = installReadingStorage();
+	const setScrollTop = mock((_top: number) => {});
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, { getScrollTop: () => 0, setScrollTop });
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	const model = await mount({ selection: undefined });
+	expect(model.props.lineWrapping).toBe(false);
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	const [saved] = JSON.parse([...store.values()][0]);
+	expect(saved.wrap).toBe(true);
+	expect(saved.mode).toBeUndefined();
+	expect(saved.offset).toBeUndefined();
+	const reopened = await mount({ selection: undefined });
+	expect(reopened.props.lineWrapping).toBe(true);
+	await act(async () => root?.render(null));
+	setScrollTop.mockClear();
+	const linked = await mount({ selection, navigationRequestId: "target" });
+	expect(setScrollTop).not.toHaveBeenCalled();
+	expect(linked.props.lineWrapping).toBe(true);
+	expect(linked.navigation).toEqual(selection);
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	expect((await mount({ selection: undefined })).props.lineWrapping).toBe(false);
+});
+test("wrapped source restores the visible line and column after layout, unless a link takes priority", async () => {
+	installReadingStorage();
+	let top = 3005;
+	// Only the next fully visible row is returned for the clipped top row at 3000.
+	let rowTop = 3020;
+	let width = 600;
+	let layout = () => {};
+	let scroll = (_event: { scrollTopChanged: boolean; scrollTop: number }) => {};
+	const setTop = mock((value: number) => {
+		top = value;
+	});
+	const positionTop = mock((_line: number, _column: number) => rowTop);
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, {
+				getLayoutInfo: () => ({ width, height: 500 }),
+				onDidLayoutChange(fn: typeof layout) {
+					layout = fn;
+					return { dispose() {} };
+				},
+				onDidScrollChange(fn: typeof scroll) {
+					scroll = fn;
+					return { dispose() {} };
+				},
+				getVisibleRanges: () => [{ startLineNumber: 100, startColumn: 41 }],
+				validatePosition: (p: { lineNumber: number; column: number }) => p,
+				getTopForPosition: positionTop,
+				getScrollTop: () => top,
+				setScrollTop: setTop,
+			});
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	await mount({ selection: undefined });
+	await click(iconButton("text-wrap"));
+	scroll({ scrollTopChanged: true, scrollTop: top });
+	await act(async () => root?.render(null));
+	width = 0;
+	top = 0;
+	rowTop = 2420;
+	positionTop.mockClear();
+	const restored = await mount({ selection: undefined });
+	expect(restored.props.lineWrapping).toBe(true);
+	expect(setTop).not.toHaveBeenCalled();
+	width = 900;
+	layout();
+	expect(positionTop).toHaveBeenCalledWith(100, 41);
+	expect(setTop).toHaveBeenCalledWith(2405);
+	// A transient stale row must not invalidate the whole saved position.
+	scroll({ scrollTopChanged: true, scrollTop: rowTop + 40 });
+	await act(async () => root?.render(null));
+	setTop.mockClear();
+	await mount({ selection: undefined });
+	expect(setTop).toHaveBeenCalledWith(rowTop);
+	await act(async () => root?.render(null));
+	setTop.mockClear();
+	width = 0;
+	await mount({ selection: undefined });
+	await mount({ selection, navigationRequestId: "link" });
+	width = 900;
+	layout();
+	expect(setTop).not.toHaveBeenCalled();
+});
+test("source position survives view disposal and storage failures don't block opening a file", async () => {
+	const store = installReadingStorage();
+	const setScrollTop = mock((_top: number) => {});
+	type Scroll = (event: { scrollTopChanged: boolean; scrollTop: number }) => void;
+	const listeners = new Set<Scroll>();
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, {
+				setScrollTop,
+				onDidScrollChange(listener: Scroll) {
+					listeners.add(listener);
+					return { dispose: () => listeners.delete(listener) };
+				},
+			});
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	await mount({ selection: undefined });
+	for (const listener of listeners) listener({ scrollTopChanged: true, scrollTop: 325 });
+	await act(async () => root?.render(null));
+	expect(listeners.size).toBe(0);
+	await mount({ selection: undefined });
+	expect(setScrollTop).toHaveBeenCalledWith(325);
+	await act(async () => root?.render(null));
+	for (const key of store.keys()) store.set(key, "not valid JSON");
+	setScrollTop.mockClear();
+	await mount({ selection: undefined });
+	expect(setScrollTop).not.toHaveBeenCalled();
+	Object.defineProperty(globalThis, "sessionStorage", {
+		configurable: true,
+		get() {
+			throw new Error("blocked");
+		},
+	});
+	for (const listener of listeners) listener({ scrollTopChanged: true, scrollTop: 400 });
+	await act(async () => root?.render(null));
+	await mount({ selection: undefined });
+	expect(setScrollTop).not.toHaveBeenCalled();
+});
+
+test("read-only document preview restores after content arrives, but not after the user scrolls", async () => {
+	installReadingStorage();
+	const fetch = spyOn(apiModule, "authorizedFetch").mockImplementation(async () =>
+		Response.json({ ok: true, result: { markdown: "# Report", truncated: false } }),
+	);
+	restores.push(() => fetch.mockRestore());
+	const open = async () => {
+		await act(async () =>
+			root?.render(
+				<I18nextProvider i18n={i18n}>
+					<MantineProvider env="test">
+						<FileViewerContent narratorId="reader" filePath="/work/report.docx" />
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		const viewport = previewViewport(1200);
+		expect(viewport.textContent).toContain("Report");
+		return viewport;
+	};
+	const first = await open();
+	first.scrollTop = 410;
+	first.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	const second = await open();
+	second.dispatchEvent(new Event("load"));
+	expect(second.scrollTop).toBe(410);
+	second.scrollTop = 230;
+	second.dispatchEvent(new Event("scroll"));
+	second.dispatchEvent(new Event("load"));
+	expect(second.scrollTop).toBe(230);
+});
+
+test("preview resume does not override another file or a new line reference", async () => {
+	installReadingStorage();
+	const filePath = "/work/notes.md";
+	await mount({ filePath, selection: undefined });
+	await switchFileMode("preview");
+	const el = previewViewport(1200);
+	el.scrollTop = 700;
+	el.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	await mount({ filePath: "/work/other.md", selection: undefined });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await act(async () => root?.render(null));
+	const model = await mount({ filePath, selection, navigationRequestId: "explicit" });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	expect(model.navigation).toEqual(selection);
+});
+
+function installMarkdownGutterEnvironment() {
+	const store = new Map<string, string>();
+	originalGlobals.set("localStorage", Object.getOwnPropertyDescriptor(globalThis, "localStorage"));
+	Object.defineProperty(globalThis, "localStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		},
+	});
+	// Linkedom has no scroll geometry. The anchor collector reads the preview body's offset.
+	const prototype = window.HTMLElement.prototype;
+	const scrollTop = Object.getOwnPropertyDescriptor(prototype, "scrollTop");
+	Object.defineProperty(prototype, "scrollTop", { value: 0, configurable: true, writable: true });
+	restores.push(() => {
+		if (scrollTop) Object.defineProperty(prototype, "scrollTop", scrollTop);
+		else Reflect.deleteProperty(prototype, "scrollTop");
+	});
+}
+
+async function enableGutter() {
+	const toggle = host.querySelector<HTMLInputElement>('input[role="switch"]');
+	if (!toggle) throw new Error("Missing source-line switch");
+	await act(async () => {
+		toggle.checked = true;
+		toggle.dispatchEvent(new Event("click", { bubbles: true }));
+	});
+}
+
+test("reordered GFM footnotes keep their own gutter jump and later headings", async () => {
+	installMarkdownGutterEnvironment();
+	read.mockResolvedValue("Reference[^note]\n\n[^note]: Footnote\n\n# After");
+	const model = await mount({ filePath: "/work/notes.md", selection: undefined });
+	const setPosition = mock(() => {});
+	Object.assign(model, { setPosition, revealLineInCenter: mock(() => {}) });
+	await switchFileMode("preview");
+	await enableGutter();
+	const buttons = [...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")];
+	expect(buttons.map((b) => b.dataset.sourceLine)).toEqual(["1", "5", "3"]);
+	await click(buttons[2]);
+	expect(setPosition).toHaveBeenCalledWith({ lineNumber: 3, column: 1 }, "markdown-gutter");
+});
+
+test("KaTeX display and fenced math retain their whole source ranges, inline math shares its paragraph", async () => {
+	installMarkdownGutterEnvironment();
+	read.mockResolvedValue("Inline $z$\n\n$$\nx^2\n$$\n\n```math\ny^2\n```\n");
+	await mount({ filePath: "/work/equations.md", selection: undefined });
+	await switchFileMode("preview");
+	await act(async () => {
+		await Promise.all([
+			import("remark-math"),
+			import("rehype-katex"),
+			import("katex/dist/katex.min.css"),
+		]);
+	});
+	expect(host.querySelectorAll(".katex-display")).toHaveLength(2);
+	await enableGutter();
+	expect(
+		[...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")].map((b) => b.dataset.range),
+	).toEqual(["Line 1", "Lines 3–5", "Lines 7–9"]);
+});
+
+test("Markdown gutter preserves leading blanks, reports block ranges and jumps to the source", async () => {
+	installMarkdownGutterEnvironment();
+	const props = { filePath: "/work/lines.md", selection: undefined };
+	read.mockResolvedValue(
+		"\n\n# Heading\n\nfirst\nsecond\n\n| A |\n|---|\n| B |\n\n> quote\n\n- list\n\n```js\nlet n = 0;\n```\n",
+	);
+	const model = await mount(props);
+	const setPosition = mock(() => {});
+	const reveal = mock(() => {});
+	Object.assign(model, { setPosition, revealLineInCenter: reveal });
+	await switchFileMode("preview");
+	const lines = () => [...host.querySelectorAll<HTMLButtonElement>("[data-source-line]")];
+	expect(lines()).toHaveLength(0);
+	await enableGutter();
+	expect(lines().map((button) => button.dataset.sourceLine)).toEqual([
+		"3",
+		"5",
+		"8",
+		"12",
+		"14",
+		"16",
+	]);
+	expect(lines()[1].dataset.range).toBe("Lines 5–6");
+	expect(lines()[2].dataset.range).toBe("Lines 8–10");
+	expect(lines()[5].dataset.range).toBe("Lines 16–18");
+	expect(lines().every((button) => !button.textContent)).toBe(true);
+	await click(lines()[2]);
+	expect(setPosition).toHaveBeenCalledWith({ lineNumber: 8, column: 1 }, "markdown-gutter");
+	expect(reveal).toHaveBeenCalledWith(8);
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await act(async () => root?.render(null));
+	await mount(props);
+	await switchFileMode("preview");
+	expect(lines()).toHaveLength(6);
+	await act(async () => root?.render(null));
+	const mobile = spyOn(viewport, "useMobileViewport").mockReturnValue(true);
+	restores.push(() => mobile.mockRestore());
+	await mount(props);
+	await switchFileMode("preview");
+	expect(lines()).toHaveLength(0);
+});
 test("reload from disk keeps markdown preview mode and re-renders the new content", async () => {
 	const model = await mount({ filePath: "/work/a.md", selection: undefined });
 	await switchFileMode("preview");
@@ -2253,6 +2628,23 @@ test("line references keep the rendered preview and new navigation reuses the sa
 	expect(create).toHaveBeenCalledTimes(1);
 });
 
+test("Find from preview persists the actual source offset without a scroll, and leaves split alone", async () => {
+	const store = installReadingStorage();
+	const props = { filePath: "/work/find.md", selection: undefined };
+	const model = await mount(props);
+	Object.assign(model, { getScrollTop: () => 84 });
+	await switchFileMode("preview");
+	await click(iconButton("search"));
+	window.dispatchEvent(new Event("pagehide"));
+	expect(JSON.parse([...store.values()][0])[0]).toMatchObject({ mode: "raw", offset: 84 });
+	await switchFileMode("split");
+	await click(iconButton("search"));
+	expect(
+		host.querySelector("[data-file-editor-preview]")?.getAttribute("data-file-editor-preview"),
+	).toBe("split");
+	window.dispatchEvent(new Event("pagehide"));
+	expect(JSON.parse([...store.values()][0])[0].mode).toBe("split");
+});
 test("search from preview returns to source without replacing draft", async () => {
 	const model = await mount({ filePath: "/work/a.md", selection: undefined });
 	await edit(model, "# draft");
@@ -2405,27 +2797,26 @@ for (const large of [false, true]) {
 	}
 }
 
-test.each([
-	"complete",
-	"disabled",
-	undefined,
-] as const)("saved %s history avoids a fabricated history warning", async (historyStatus) => {
-	const show = spyOn(notifications, "show").mockReturnValue("unused");
-	restores.push(() => show.mockRestore());
-	commit.mockImplementation(async () => ({
-		status: "saved",
-		historyStatus,
-		operationId: "op",
-		hash: "saved",
-		snapshotRevision: uploadedRevision,
-		bytes: 5,
-	}));
-	const model = await mount();
-	await edit(model, "saved");
-	await click(iconButton("device-floppy"));
-	expectClean("saved");
-	expect(show).not.toHaveBeenCalled();
-});
+test.each(["complete", "disabled", undefined] as const)(
+	"saved %s history avoids a fabricated history warning",
+	async (historyStatus) => {
+		const show = spyOn(notifications, "show").mockReturnValue("unused");
+		restores.push(() => show.mockRestore());
+		commit.mockImplementation(async () => ({
+			status: "saved",
+			historyStatus,
+			operationId: "op",
+			hash: "saved",
+			snapshotRevision: uploadedRevision,
+			bytes: 5,
+		}));
+		const model = await mount();
+		await edit(model, "saved");
+		await click(iconButton("device-floppy"));
+		expectClean("saved");
+		expect(show).not.toHaveBeenCalled();
+	},
+);
 
 test("input immediately followed by two save shortcuts captures newest version once", async () => {
 	const model = await mount();

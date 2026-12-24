@@ -93,7 +93,7 @@ export function createPrefixToolSnapshots(ports: ToolSnapshotPorts) {
 		}
 		if (!isPrefixToolsManifest(manifest)) throw new Error("Prefix tool manifest is malformed");
 		const result: ToolDefinitionSnapshot[] = [];
-		for (let offset = 0; offset < manifest.definitions.length; ) {
+		for (let offset = 0; offset < manifest.definitions.length;) {
 			ports.check();
 			if (!needed()) throw new Error("Prefix tool snapshot read cancelled");
 			const ready = ports.peek(manifest.definitions[offset]) as ToolDefinitionSnapshot | undefined;

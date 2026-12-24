@@ -5,7 +5,7 @@ import { formatModelTestDiagnosticReport } from "./ModelTestDialog";
 function diagnostics(): ModelTestDiagnostics {
 	return {
 		id: "diag1234",
-		model: "agg:demo:auto",
+		model: "demo:gpt-test",
 		resolvedProvider: "demo",
 		resolvedModel: "demo:gpt-test",
 		createdAt: "2026-04-26T00:00:00.000Z",
@@ -58,7 +58,7 @@ describe("formatModelTestDiagnosticReport", () => {
 	test("includes the structured error chain and request attempts", () => {
 		const report = formatModelTestDiagnosticReport({
 			model: "demo:gpt-test",
-			selectedModel: "__agg__:balanced",
+			selectedModel: "auto:gpt-test",
 			sourceError: "Narrator hit ECONNRESET",
 			error: "Network request failed",
 			diagnostics: diagnostics(),
@@ -67,7 +67,7 @@ describe("formatModelTestDiagnosticReport", () => {
 		const parsed = JSON.parse(report) as Record<string, unknown>;
 
 		expect(report).toContain("diag1234");
-		expect(parsed.selectedModel).toBe("__agg__:balanced");
+		expect(parsed.selectedModel).toBe("auto:gpt-test");
 		expect(parsed.testModel).toBe("demo:gpt-test");
 		expect(report).toContain("Narrator hit ECONNRESET");
 		expect(report).toContain('"enabled": true');

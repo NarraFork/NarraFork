@@ -206,11 +206,10 @@ export function findFoldedTextJumpRow(
 	return best.find((hit) => hit !== null) ?? null;
 }
 
-/** Open the trace, its earlier range when needed, the row, and the row's full body. */
-export function openFoldedTextJumpRow(
+/** Expand only the requested trace path, including rows outside its default suffix. */
+export function openTraceJumpRow(
 	state: VListInteractionState,
 	target: FoldedTextJumpRow,
-	spec: JumpSpecLike["spec"] | undefined,
 ): VListInteractionState {
 	let next = setVListExpanded(state, target.traceKey, true);
 	if (
@@ -228,6 +227,16 @@ export function openFoldedTextJumpRow(
 		rows.set(target.traceKey, open);
 		next = { ...next, expandedTraceRows: rows };
 	}
+	return next;
+}
+
+/** Open the trace, its earlier range when needed, the row, and the row's full body. */
+export function openFoldedTextJumpRow(
+	state: VListInteractionState,
+	target: FoldedTextJumpRow,
+	spec: JumpSpecLike["spec"] | undefined,
+): VListInteractionState {
+	let next = openTraceJumpRow(state, target);
 	const preference = resolveTextExpansionPreference(
 		spec ?? { key: target.traceKey },
 		target.rowKey,

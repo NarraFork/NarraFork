@@ -8,7 +8,7 @@
 
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { MAX_IMPORT_BYTES, MAX_IMPORT_LABEL } from "@shared/storage-transfer";
-import { ApiError, apiBase, getAuthSnapshot, getToken, readFetchError } from "./client";
+import { apiBase, ApiError, getAuthSnapshot, getToken, readFetchError } from "./client";
 
 /** 鉴权头（与其他 API 模块一致：Bearer + localStorage 令牌）。 */
 function authHeaders(): Record<string, string> {
@@ -47,6 +47,11 @@ export interface ImportResult {
 	sessionsSkipped: number;
 	/** 被唯一约束挡住、连同其消息一起跳过的会话数。 */
 	sessionsRejected: number;
+	/** Absent on older servers. Invalid artifacts are included in the skipped count. */
+	artifactsInserted?: number;
+	artifactsSkipped?: number;
+	artifactsInvalid?: number;
+	artifactIssues?: { id: string | null; reason: string }[];
 	providersAdded: number;
 	providersRenamed: number;
 	/** Provider keys restored from the sealed file; absent from older servers. */

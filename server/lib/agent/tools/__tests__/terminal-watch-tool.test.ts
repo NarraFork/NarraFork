@@ -16,6 +16,8 @@ let attached = true;
 let bufferAvailable = true;
 /** What the fake shell prints after echoing a written chunk. */
 let respond: (input: string) => string = () => "";
+/** Whether the fake shell echoes written input. */
+let echo = true;
 let afterObservation: (() => Promise<void>) | undefined;
 const fixtureTerminalIds = new Set<string>();
 const fixtureBuffers = new Set<BufferManager>();
@@ -45,7 +47,7 @@ mock.module("@server/services/terminal-service", () => ({
 			return { data, cols: source.cols, rows: source.rows };
 		},
 		write: (_id: string, input: string) => {
-			emit(input.replace(/\n/g, "\r\n"));
+			if (echo) emit(input.replace(/\n/g, "\r\n"));
 			const reply = respond(input);
 			if (reply) emit(reply);
 		},
@@ -86,6 +88,7 @@ beforeEach(() => {
 	fixtureBuffers.add(buffer);
 	buffer.append("user@host:~$ ");
 	respond = () => "";
+	echo = true;
 	attached = true;
 	bufferAvailable = true;
 	afterObservation = undefined;
@@ -312,6 +315,31 @@ describe("Terminal tool watches", () => {
 		emit("[release-and-quick] total 625.114s\r\nuser@host:~$ ");
 		await runWatch({ pattern: "[release-and-quick] total" });
 		expect((await waitForWatchStatus())?.status).toBe("completed");
+	});
+
+	test("write settles on the live buffer without serialising it on every poll", async () => {
+		respond = () => "built in 3s\r\nuser@host:~$ ";
+		const { terminalService } = await import("@server/services/terminal-service");
+		const snapshots = spyOn(terminalService, "getScrollback");
+		try {
+			const result = await run({ action: "write", input: "make\n" });
+			expect(result.output).toContain("built in 3s");
+			// Before the write, once to confirm the quiet window, and the reply: none per poll.
+			expect(snapshots).toHaveBeenCalledTimes(3);
+		} finally {
+			snapshots.mockRestore();
+		}
+	});
+
+	test("write keeps waiting when the first output only changes terminal state", async () => {
+		echo = false;
+		// Hide the cursor at once, print the result well after the quiet window.
+		respond = () => {
+			setTimeout(() => emit("result after a pause\r\nuser@host:~$ "), 300);
+			return "\u001b[?25l";
+		};
+		const result = await run({ action: "write", input: "query\n" });
+		expect(result.output).toContain("result after a pause");
 	});
 
 	test("watch catches completion appended after a write response", async () => {
@@ -553,18 +581,21 @@ describe("Terminal tool watches", () => {
 	test.each([
 		["current paragraph", `${"x".repeat(70)} READY old`],
 		["observed tail paragraph", `first\r\n${"x".repeat(70)} READY old\x1b[1A`],
-	])("an active watch survives narrowing its %s without matching history", async (_label, oldText) => {
-		emit(oldText);
-		await run({ action: "read" });
-		await runWatch({ pattern: "READY" });
-		await buffer.resize(40, 24);
-		notifyTerminalOutput(TERMINAL);
-		await Bun.sleep(150);
-		expect((await watchRows())[0]?.status).toBe("running");
-		expect(activeWatchIds(TERMINAL)).toHaveLength(1);
-		emit("\r\nREADY after narrowing\r\n");
-		expect((await waitForWatchStatus())?.status).toBe("completed");
-	});
+	])(
+		"an active watch survives narrowing its %s without matching history",
+		async (_label, oldText) => {
+			emit(oldText);
+			await run({ action: "read" });
+			await runWatch({ pattern: "READY" });
+			await buffer.resize(40, 24);
+			notifyTerminalOutput(TERMINAL);
+			await Bun.sleep(150);
+			expect((await watchRows())[0]?.status).toBe("running");
+			expect(activeWatchIds(TERMINAL)).toHaveLength(1);
+			emit("\r\nREADY after narrowing\r\n");
+			expect((await waitForWatchStatus())?.status).toBe("completed");
+		},
+	);
 
 	test("an active watch survives a horizontal layout ABA without matching history", async () => {
 		emit(`first\r\n${"x".repeat(70)} READY old\x1b[1A`);
@@ -600,21 +631,22 @@ describe("Terminal tool watches", () => {
 		}
 	});
 
-	test.each([
-		160, 40,
-	])("last_observation retains unread READY across resize to %s columns", async (cols) => {
-		emit("\r\x1b[2Kworking");
-		await run({ action: "read" });
-		emit(`\r\x1b[2K${"x".repeat(60)} READY unread`);
-		await buffer.resize(cols, 24);
-		if (cols === 40) expect(await buffer.getContents()).not.toContain("READY");
-		const result = await runWatch({ pattern: "READY" });
-		expect(result.isError).toBeFalsy();
-		expect(result.output).toContain("since the last successful read/write snapshot");
-		const done = await waitForWatchStatus();
-		expect(done?.status).toBe("completed");
-		expect(done?.output).toContain("READY unread");
-	});
+	test.each([160, 40])(
+		"last_observation retains unread READY across resize to %s columns",
+		async (cols) => {
+			emit("\r\x1b[2Kworking");
+			await run({ action: "read" });
+			emit(`\r\x1b[2K${"x".repeat(60)} READY unread`);
+			await buffer.resize(cols, 24);
+			if (cols === 40) expect(await buffer.getContents()).not.toContain("READY");
+			const result = await runWatch({ pattern: "READY" });
+			expect(result.isError).toBeFalsy();
+			expect(result.output).toContain("since the last successful read/write snapshot");
+			const done = await waitForWatchStatus();
+			expect(done?.status).toBe("completed");
+			expect(done?.output).toContain("READY unread");
+		},
+	);
 
 	test("output and resize during asynchronous watch registration still complete the watch", async () => {
 		await run({ action: "read" });
@@ -859,51 +891,51 @@ describe("Terminal tool watches", () => {
 		expect(done?.output).not.toContain("last output before exit");
 	});
 
-	test.each([
-		"exit",
-		"deadline",
-	] as const)("a lifecycle watch observes %s in a real alternate screen without a text cursor", async (boundary) => {
-		await run({ action: "read" });
-		emit("\x1b[?1049hfull screen");
-		await buffer.getContents();
-		expect(await buffer.markReadCursor()).toBeUndefined();
-		const mark = spyOn(buffer, "markReadCursor").mockImplementation(() => {
-			throw new Error("lifecycle watch must not mark text");
-		});
-		const clone = spyOn(buffer, "cloneReadCursor").mockImplementation(() => {
-			throw new Error("lifecycle watch must not clone text");
-		});
-		const read = spyOn(buffer, "readCursor").mockImplementation(() => {
-			throw new Error("lifecycle watch must not read text");
-		});
-		const markerRead = spyOn(buffer, "readFromMarker").mockImplementation(() => {
-			throw new Error("lifecycle watch must not read text markers");
-		});
-		try {
-			const result = await runWatch({ timeout: 1_000 });
-			expect(result.isError).toBeFalsy();
-			expect(result.output).not.toContain("Matching scope:");
-			emit("\r\nmore full-screen output");
-			if (boundary === "exit") {
-				await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited");
-				eventBus.emit({ type: "terminal:exited", terminalId: TERMINAL, narratorId: NARRATOR });
+	test.each(["exit", "deadline"] as const)(
+		"a lifecycle watch observes %s in a real alternate screen without a text cursor",
+		async (boundary) => {
+			await run({ action: "read" });
+			emit("\x1b[?1049hfull screen");
+			await buffer.getContents();
+			expect(await buffer.markReadCursor()).toBeUndefined();
+			const mark = spyOn(buffer, "markReadCursor").mockImplementation(() => {
+				throw new Error("lifecycle watch must not mark text");
+			});
+			const clone = spyOn(buffer, "cloneReadCursor").mockImplementation(() => {
+				throw new Error("lifecycle watch must not clone text");
+			});
+			const read = spyOn(buffer, "readCursor").mockImplementation(() => {
+				throw new Error("lifecycle watch must not read text");
+			});
+			const markerRead = spyOn(buffer, "readFromMarker").mockImplementation(() => {
+				throw new Error("lifecycle watch must not read text markers");
+			});
+			try {
+				const result = await runWatch({ timeout: 1_000 });
+				expect(result.isError).toBeFalsy();
+				expect(result.output).not.toContain("Matching scope:");
+				emit("\r\nmore full-screen output");
+				if (boundary === "exit") {
+					await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited");
+					eventBus.emit({ type: "terminal:exited", terminalId: TERMINAL, narratorId: NARRATOR });
+				}
+				const done = await waitForWatchStatus();
+				expect(done?.status).toBe("completed");
+				expect(done?.output).toContain(
+					boundary === "exit" ? "the terminal exited" : "observation reached its deadline",
+				);
+				expect(mark).not.toHaveBeenCalled();
+				expect(clone).not.toHaveBeenCalled();
+				expect(read).not.toHaveBeenCalled();
+				expect(markerRead).not.toHaveBeenCalled();
+			} finally {
+				mark.mockRestore();
+				clone.mockRestore();
+				read.mockRestore();
+				markerRead.mockRestore();
 			}
-			const done = await waitForWatchStatus();
-			expect(done?.status).toBe("completed");
-			expect(done?.output).toContain(
-				boundary === "exit" ? "the terminal exited" : "observation reached its deadline",
-			);
-			expect(mark).not.toHaveBeenCalled();
-			expect(clone).not.toHaveBeenCalled();
-			expect(read).not.toHaveBeenCalled();
-			expect(markerRead).not.toHaveBeenCalled();
-		} finally {
-			mark.mockRestore();
-			clone.mockRestore();
-			read.mockRestore();
-			markerRead.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("a lifecycle deadline works while no live normal buffer is exposed", async () => {
 		bufferAvailable = false;
@@ -989,131 +1021,131 @@ describe("Terminal tool watches", () => {
 		}
 	});
 
-	test.each([
-		undefined,
-		"READY",
-	])("abort during reattachment creates no %s terminal observation", async (pattern) => {
-		const controller = new AbortController();
-		attached = false;
-		const { terminalService } = await import("@server/services/terminal-service");
-		const reattach = spyOn(terminalService, "reattach").mockImplementationOnce(async () => {
-			attached = true;
+	test.each([undefined, "READY"])(
+		"abort during reattachment creates no %s terminal observation",
+		async (pattern) => {
+			const controller = new AbortController();
+			attached = false;
+			const { terminalService } = await import("@server/services/terminal-service");
+			const reattach = spyOn(terminalService, "reattach").mockImplementationOnce(async () => {
+				attached = true;
+				controller.abort();
+				return true;
+			});
+			try {
+				const result = await runWatch({ pattern }, controller.signal);
+				expect(result.isError).toBe(true);
+				expect(result.output).toContain("aborted");
+				expect(await watchRows()).toEqual([]);
+				expect(activeWatchIds(TERMINAL)).toEqual([]);
+			} finally {
+				reattach.mockRestore();
+			}
+		},
+	);
+
+	test.each([undefined, "READY"])(
+		"abort during durable registration cancels the %s observation before source publication",
+		async (pattern) => {
+			const controller = new AbortController();
+			const create = backgroundTaskService.createBashTask.bind(backgroundTaskService);
+			const registration = spyOn(backgroundTaskService, "createBashTask").mockImplementationOnce(
+				async (input) => {
+					const task = await create(input);
+					controller.abort();
+					emit("READY arrived during registration\r\n");
+					await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited or was closed");
+					return task;
+				},
+			);
+			const read = spyOn(buffer, "readCursor");
+			const disposed = spyOn(buffer, "dispose");
+			try {
+				const result = await runWatch({ pattern }, controller.signal);
+				expect(result.isError).toBe(true);
+				expect(result.output).toContain("aborted");
+				const rows = await watchRows();
+				expect(rows).toHaveLength(1);
+				expect(rows[0]?.status).toBe("cancelled");
+				expect(activeWatchIds(TERMINAL)).toEqual([]);
+				expect(read).not.toHaveBeenCalled();
+				expect(disposed).not.toHaveBeenCalled();
+				expect(
+					(await db.query.terminals.findFirst({ where: eq(terminals.id, TERMINAL) }))?.status,
+				).toBe("running");
+				emit("the original terminal remains usable\r\n");
+				expect(await buffer.getContents()).toContain("remains usable");
+				eventBus.emit({ type: "terminal:exited", terminalId: TERMINAL, narratorId: NARRATOR });
+				expect((await watchRows())[0]?.status).toBe("cancelled");
+			} finally {
+				registration.mockRestore();
+				read.mockRestore();
+				disposed.mockRestore();
+			}
+		},
+	);
+
+	test.each([undefined, "READY"])(
+		"failed cancellation persistence during %s registration leaves a failed receipt, not an unobserved running task",
+		async (pattern) => {
+			const controller = new AbortController();
+			const create = backgroundTaskService.createBashTask.bind(backgroundTaskService);
+			const registration = spyOn(backgroundTaskService, "createBashTask").mockImplementationOnce(
+				async (input) => {
+					const task = await create(input);
+					controller.abort();
+					emit("READY during interrupted registration\r\n");
+					await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited or was closed");
+					return task;
+				},
+			);
+			const cancellation = spyOn(backgroundTaskService, "markCancelled").mockRejectedValueOnce(
+				new Error("registration cancellation persistence fault"),
+			);
+			const read = spyOn(buffer, "readCursor");
+			const disposed = spyOn(buffer, "dispose");
+			try {
+				const result = await runWatch({ pattern }, controller.signal);
+				expect(result.isError).toBe(true);
+				const rows = await watchRows();
+				expect(rows).toHaveLength(1);
+				expect(rows[0]?.status).toBe("failed");
+				expect(rows[0]?.output).toMatch(/registration.*interrupt/i);
+				expect(rows[0]?.output).toContain("cancellation could not be saved");
+				expect(rows[0]?.output).toContain("No target was stopped.");
+				expect(cancellation).toHaveBeenCalledTimes(1);
+				expect(activeWatchIds(TERMINAL)).toEqual([]);
+				expect(read).not.toHaveBeenCalled();
+				expect(disposed).not.toHaveBeenCalled();
+				expect(
+					(await db.query.terminals.findFirst({ where: eq(terminals.id, TERMINAL) }))?.status,
+				).toBe("running");
+				emit("the target remains usable after cancellation persistence fails\r\n");
+				expect(await buffer.getContents()).toContain("target remains usable");
+			} finally {
+				registration.mockRestore();
+				cancellation.mockRestore();
+				read.mockRestore();
+				disposed.mockRestore();
+			}
+		},
+	);
+
+	test.each([undefined, "READY"])(
+		"a registered %s observation outlives the registering tool's signal",
+		async (pattern) => {
+			const controller = new AbortController();
+			const result = await runWatch({ pattern }, controller.signal);
+			expect(result.isError).toBeFalsy();
 			controller.abort();
-			return true;
-		});
-		try {
-			const result = await runWatch({ pattern }, controller.signal);
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("aborted");
-			expect(await watchRows()).toEqual([]);
-			expect(activeWatchIds(TERMINAL)).toEqual([]);
-		} finally {
-			reattach.mockRestore();
-		}
-	});
-
-	test.each([
-		undefined,
-		"READY",
-	])("abort during durable registration cancels the %s observation before source publication", async (pattern) => {
-		const controller = new AbortController();
-		const create = backgroundTaskService.createBashTask.bind(backgroundTaskService);
-		const registration = spyOn(backgroundTaskService, "createBashTask").mockImplementationOnce(
-			async (input) => {
-				const task = await create(input);
-				controller.abort();
-				emit("READY arrived during registration\r\n");
-				await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited or was closed");
-				return task;
-			},
-		);
-		const read = spyOn(buffer, "readCursor");
-		const disposed = spyOn(buffer, "dispose");
-		try {
-			const result = await runWatch({ pattern }, controller.signal);
-			expect(result.isError).toBe(true);
-			expect(result.output).toContain("aborted");
-			const rows = await watchRows();
-			expect(rows).toHaveLength(1);
-			expect(rows[0]?.status).toBe("cancelled");
-			expect(activeWatchIds(TERMINAL)).toEqual([]);
-			expect(read).not.toHaveBeenCalled();
-			expect(disposed).not.toHaveBeenCalled();
-			expect(
-				(await db.query.terminals.findFirst({ where: eq(terminals.id, TERMINAL) }))?.status,
-			).toBe("running");
-			emit("the original terminal remains usable\r\n");
-			expect(await buffer.getContents()).toContain("remains usable");
-			eventBus.emit({ type: "terminal:exited", terminalId: TERMINAL, narratorId: NARRATOR });
-			expect((await watchRows())[0]?.status).toBe("cancelled");
-		} finally {
-			registration.mockRestore();
-			read.mockRestore();
-			disposed.mockRestore();
-		}
-	});
-
-	test.each([
-		undefined,
-		"READY",
-	])("failed cancellation persistence during %s registration leaves a failed receipt, not an unobserved running task", async (pattern) => {
-		const controller = new AbortController();
-		const create = backgroundTaskService.createBashTask.bind(backgroundTaskService);
-		const registration = spyOn(backgroundTaskService, "createBashTask").mockImplementationOnce(
-			async (input) => {
-				const task = await create(input);
-				controller.abort();
-				emit("READY during interrupted registration\r\n");
-				await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited or was closed");
-				return task;
-			},
-		);
-		const cancellation = spyOn(backgroundTaskService, "markCancelled").mockRejectedValueOnce(
-			new Error("registration cancellation persistence fault"),
-		);
-		const read = spyOn(buffer, "readCursor");
-		const disposed = spyOn(buffer, "dispose");
-		try {
-			const result = await runWatch({ pattern }, controller.signal);
-			expect(result.isError).toBe(true);
-			const rows = await watchRows();
-			expect(rows).toHaveLength(1);
-			expect(rows[0]?.status).toBe("failed");
-			expect(rows[0]?.output).toMatch(/registration.*interrupt/i);
-			expect(rows[0]?.output).toContain("cancellation could not be saved");
-			expect(rows[0]?.output).toContain("No target was stopped.");
-			expect(cancellation).toHaveBeenCalledTimes(1);
-			expect(activeWatchIds(TERMINAL)).toEqual([]);
-			expect(read).not.toHaveBeenCalled();
-			expect(disposed).not.toHaveBeenCalled();
-			expect(
-				(await db.query.terminals.findFirst({ where: eq(terminals.id, TERMINAL) }))?.status,
-			).toBe("running");
-			emit("the target remains usable after cancellation persistence fails\r\n");
-			expect(await buffer.getContents()).toContain("target remains usable");
-		} finally {
-			registration.mockRestore();
-			cancellation.mockRestore();
-			read.mockRestore();
-			disposed.mockRestore();
-		}
-	});
-
-	test.each([
-		undefined,
-		"READY",
-	])("a registered %s observation outlives the registering tool's signal", async (pattern) => {
-		const controller = new AbortController();
-		const result = await runWatch({ pattern }, controller.signal);
-		expect(result.isError).toBeFalsy();
-		controller.abort();
-		expect((await watchRows())[0]?.status).toBe("running");
-		if (pattern) emit("READY after the registering tool ended\r\n");
-		else await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited");
-		const done = await waitForWatchStatus();
-		expect(done?.status).toBe("completed");
-		expect(done?.output).toContain(pattern ? "READY after" : "the terminal exited");
-	});
+			expect((await watchRows())[0]?.status).toBe("running");
+			if (pattern) emit("READY after the registering tool ended\r\n");
+			else await endWatchesForBuffer(TERMINAL, buffer, "the terminal exited");
+			const done = await waitForWatchStatus();
+			expect(done?.status).toBe("completed");
+			expect(done?.output).toContain(pattern ? "READY after" : "the terminal exited");
+		},
+	);
 
 	test("an already exited terminal requires no lifecycle task", async () => {
 		await db.update(terminals).set({ status: "exited" }).where(eq(terminals.id, TERMINAL));

@@ -10,11 +10,14 @@ import type { SubagentActivityToolCall } from "../../services/narrator-messages"
 export interface SubagentActivityParams {
 	kind: "subagentActivity";
 	narratorIds: string[];
+	/** Rows per narrator; {@link SUBAGENT_ACTIVITY_LIMIT} when omitted. */
+	limit?: number;
 }
 
 export type SubagentActivityRows = Array<[string, SubagentActivityToolCall[]]>;
 
 export const SUBAGENT_ACTIVITY_LIMIT = 3;
+const MAX_ACTIVITY_LIMIT = 20;
 const MAX_OWNERS = 500;
 const MAX_RESULT_BYTES = 16 * 1024 * 1024;
 
@@ -72,11 +75,13 @@ export function projectActivityRow(row: ActivityRow): SubagentActivityToolCall {
 
 export function readSubagentActivity(
 	sqlite: Database,
-	{ narratorIds }: SubagentActivityParams,
+	{ narratorIds, limit = SUBAGENT_ACTIVITY_LIMIT }: SubagentActivityParams,
 	signal: AbortSignal,
 ): SubagentActivityRows {
 	if (narratorIds.length > MAX_OWNERS) throw new Error("Subagent activity owner budget exceeded");
-	const query = sqlite.query<ActivityRow, [string]>(`
+	if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_ACTIVITY_LIMIT)
+		throw new Error("Subagent activity row limit is out of range");
+	const query = sqlite.query<ActivityRow, [string, number]>(`
 		SELECT id AS toolCallId, tool_use_id AS toolUseId, tool_name AS toolName, status,
 			execution_attempt AS executionAttempt,
 			created_at AS createdAt, stream_started_at AS streamStartedAt,
@@ -88,7 +93,7 @@ export function readSubagentActivity(
 			AND EXISTS (SELECT 1 FROM narrator_message_refs r
 				WHERE r.narrator_id = narrator_tool_calls.narrator_id
 				AND r.message_id = narrator_tool_calls.message_id)
-		ORDER BY created_at DESC, id DESC LIMIT ${SUBAGENT_ACTIVITY_LIMIT}`);
+		ORDER BY created_at DESC, id DESC LIMIT ?`);
 	return sqlite.transaction(() => {
 		const activity: SubagentActivityRows = [];
 		let bytes = 2;
@@ -96,7 +101,7 @@ export function readSubagentActivity(
 			signal.throwIfAborted();
 			const item = [
 				id,
-				query.all(id).reverse().map(projectActivityRow),
+				query.all(id, limit).reverse().map(projectActivityRow),
 			] as SubagentActivityRows[number];
 			bytes += 1 + Buffer.byteLength(JSON.stringify(item));
 			if (bytes > MAX_RESULT_BYTES) throw new Error("Subagent activity result budget exceeded");

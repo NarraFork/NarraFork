@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { bundledLanguagesAlias, bundledLanguagesInfo } from "shiki";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, resolveConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 import { frontendBuildDirectory } from "../scripts/lib/build-profile";
 import { resolveBuildGitHubRepository } from "../scripts/lib/build-repository";
@@ -144,7 +144,7 @@ function shikiLanguageAliases(required = true): Plugin {
  * process: editing `shared/**` leaves the browser importing the PREVIOUS version.
  * The failure is silent and misleading — a newly added export shows up as
  * "does not provide an export named 'X'" even though the file on disk has it, and
- * disk-based checks (`bun test`, `tsgo`) all pass because they never consult the
+ * disk-based checks (tests, type checking) pass because they never consult the
  * dev server's graph. Adding the directory to the watcher makes an edit under
  * `shared/` invalidate the module the same way an in-root edit does.
  */
@@ -431,6 +431,37 @@ function webManifestAsset(appName: string, shortName: string): Plugin {
 	} satisfies Plugin;
 }
 
+/** Only flat public files are inputs. Don't mount or bundle leftover generated trees. */
+function publicRootAssets(): Plugin {
+	const directory = resolve(__dirname, "public");
+	const files = readdirSync(directory, { withFileTypes: true })
+		.filter((entry) => entry.isFile())
+		.map((entry) => entry.name);
+	return {
+		name: "narrafork-public-root-assets",
+		async config(_config, { command }) {
+			if (command !== "serve") return;
+			// Vite replaces (rather than extends) fs.deny. Resolve the installed defaults
+			// without loading this config again, and also cover direct /public/ and /@fs/ URLs.
+			const defaults = await resolveConfig({ configFile: false, envDir: false }, "serve");
+			const deny = [...defaults.server.fs.deny, "**/frontend/public/*/**"];
+			return { server: { fs: { deny } } };
+		},
+		configureServer(server) {
+			const urls = new Set(files.map((name) => `/${name}`));
+			server.middlewares.use((req, _res, next) => {
+				if (req.url && urls.has(req.url.split("?", 1)[0])) req.url = `/public${req.url}`;
+				next();
+			});
+		},
+		generateBundle() {
+			for (const fileName of files) {
+				this.emitFile({ type: "asset", fileName, source: readFileSync(join(directory, fileName)) });
+			}
+		},
+	};
+}
+
 function shikiRuntimeAssets(): Plugin {
 	const packageRoots = {
 		langs: resolve(__dirname, "..", "node_modules/@shikijs/langs/dist"),
@@ -498,6 +529,8 @@ export default defineConfig(({ mode, command }) => {
 
 	return {
 		root: resolve(__dirname),
+		// Keep Vite's public asset URL handling for HTML in builds, but not its recursive dev mount.
+		publicDir: isServe ? false : "public",
 		/*
 		 * Emit RELATIVE asset references (`./assets/…`) instead of rooted ones.
 		 *
@@ -541,6 +574,7 @@ export default defineConfig(({ mode, command }) => {
 			shikiLanguageAliases(),
 			shikiRuntimeAssets(),
 			pluginUiRuntimeAssets(),
+			publicRootAssets(),
 			webManifestAsset(appName, shortName),
 			TanStackRouterVite({
 				target: "react",
@@ -643,6 +677,7 @@ export default defineConfig(({ mode, command }) => {
 			target: ["es2020", "safari14"],
 			outDir: frontendOutDir,
 			emptyOutDir: true,
+			copyPublicDir: false,
 			rolldownOptions: {
 				output: {
 					// Keep the app shell at medium granularity while leaving heavy route-only

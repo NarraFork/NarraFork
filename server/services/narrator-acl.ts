@@ -44,10 +44,15 @@
  */
 
 import { type NarratorWriteAudience, widestWriteAudienceFor } from "@shared/narrator-access";
-import { and, asc, eq, gt, inArray, or, type SQLWrapper, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import { aclGrants, narrators, projects } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import {
+	readQuery,
+	readQueryFirst,
+	type ReadQueryOptions,
+	readQueryTemplate,
+} from "../db/worker-read";
 import { NotFoundError } from "../lib/errors";
 import type { AclPrincipal, GrantRow } from "./acl/acl-core";
 import { applyGrant, resolveCaps } from "./acl/acl-core";
@@ -780,6 +785,23 @@ export async function assertNarratorAccess(
 	throw new NotFoundError("Narrator", row.id);
 }
 
+// Compiled once: these run on every narrator request (the router gate and the
+// handlers' access checks), and compiling the relational query cost as much as the read.
+const readNarratorRecord = readQueryTemplate((value) =>
+	db.query.narrators.findMany({
+		...narratorRecordQueryOptions(),
+		limit: 1,
+		where: eq(narrators.id, value<string>("narratorId")),
+	}),
+);
+const readNarratorGate = readQueryTemplate((value) =>
+	db.query.narrators.findMany({
+		limit: 1,
+		columns: NARRATOR_GATE_COLUMNS,
+		where: eq(narrators.id, value<string>("narratorId")),
+	}),
+);
+
 /** Load a narrator by id and assert access, or throw NotFoundError. */
 export async function loadNarratorForAccess(
 	narratorId: string,
@@ -788,12 +810,8 @@ export async function loadNarratorForAccess(
 	readOptions?: ReadQueryOptions,
 ) {
 	readOptions?.signal?.throwIfAborted();
-	const row = await readQueryFirst(
-		db.query.narrators.findMany({
-			...narratorRecordQueryOptions(),
-			limit: 1,
-			where: eq(narrators.id, narratorId),
-		}),
+	const [row] = await readNarratorRecord(
+		{ narratorId },
 		{ timeoutMs: 30_000, ...readOptions, executionPolicy: "worker-required", maxRows: 1 },
 	);
 	if (!row) throw new NotFoundError("Narrator", narratorId);
@@ -823,12 +841,8 @@ export async function loadNarratorGateForAccess(
 	readOptions?: ReadQueryOptions,
 ) {
 	readOptions?.signal?.throwIfAborted();
-	const row = await readQueryFirst(
-		db.query.narrators.findMany({
-			limit: 1,
-			columns: NARRATOR_GATE_COLUMNS,
-			where: eq(narrators.id, narratorId),
-		}),
+	const [row] = await readNarratorGate(
+		{ narratorId },
 		{ timeoutMs: 30_000, ...readOptions, executionPolicy: "worker-required", maxRows: 1 },
 	);
 	if (!row) throw new NotFoundError("Narrator", narratorId);

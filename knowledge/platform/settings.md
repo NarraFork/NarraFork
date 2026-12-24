@@ -22,6 +22,15 @@ anchors:
   - frontend/hooks/useUserPreferences.ts
   - frontend/hooks/useUserPreferencesChangeSync.ts
   - frontend/lib/api/settings.ts
+  - frontend/lib/api/model-routing.ts
+  - frontend/components/settings/ModelRoutingGrant.tsx
+  - frontend/components/settings/ModelsSection.tsx#RoutingControls
+  - frontend/components/narrator/model/ModelRoutingEditor.test.tsx
+  - shared/model-routing.ts
+  - server/lib/validators/model-routing.ts
+  - server/services/model-routing.ts
+  - server/routes/model-catalog.ts
+  - server/routes/model-routing.test.ts
   - frontend/routes/admin/index.tsx
   - frontend/routes/admin/runtime.tsx
   - frontend/routes/settings.tsx
@@ -40,6 +49,7 @@ anchors:
   - server/routes/data-directory-security.ts
   - shared/data-directory-security.ts
   - server/routes/settings.ts
+  - server/routes/model-runtime.test.ts
   - server/lib/__tests__/settings-docs.test.ts
   - server/lib/__tests__/settings-file-lock.test.ts
   - server/lib/__tests__/settings-manager-fields.test.ts
@@ -68,8 +78,20 @@ keywords:
   - autoReissue
   - installationId
   - UPDATE_SOURCE_CHANGED
+  - modelProtocolChange
+  - MODEL_PROTOCOL_CHANGED
+  - modelProtocolOverrides
+  - agent.modelRouting
+  - /api/model-catalog/routing
+  - ROUTING_REVISION_CONFLICT
+  - ROUTING_NO_UNDO
+  - ROUTING_UNDO_WRONG_MODEL
+  - agent.modelRoutingGrants
+  - /api/model-catalog/routing/grant
+  - ROUTING_GRANT_CONFLICT
+  - 允许 Agent 修改选源规则
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: 567af687c
 ---
 # 设置与数据目录
 
@@ -84,11 +106,27 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 加载：`DEFAULTS`（`settings/defaults.ts`）与文件内容 `deepMerge`；文件不存在则以默认值创建（权限 0600，目录 0700，win32 除外）。允许 JSONC（注释、尾逗号），下次保存会改写为纯 JSON（`parseSettingsText`）。加载中包含大量旧键迁移与废弃键清理（`stripObsoleteSettingsKeys`）。
 - 保存 `saveSettings`：先校验保留策略（`storageRetention`、`tableRetention`，非法即抛错不落盘）等并规范化，再在 `withSettingsFileLock`（`settings.lock` 目录锁，等待 2 秒、15 秒视为陈旧）内「写临时文件再 rename」；保存时保留管理器面板单独改过的字段（`preserveExternalManagerFields`）。写完后把新值原地覆盖到单例上并递增 `getSettingsRevision()`、通知 `subscribeSettingsChanges` 的监听者。
 - 实例设置与用户偏好是两套：`settings` 是整个实例共享的状态，只有管理员能 `PATCH /api/settings`（`settingsUpdateLock` 串行化，先 `updateSettingsSchema` 校验，`expectedUpdateSettingsKey` 与当前更新源不符返回 409 `UPDATE_SOURCE_CHANGED`）；`GET /api/settings` 对管理员与普通用户返回不同视图（`buildSettingsResponse(settings, { admin })`）。每个用户自己的偏好在 `user_preferences` 表，经 `/api/user-preferences`（`routes/user-preferences.ts`，校验在 `validators/settings.ts:updateUserPreferencesSchema`），前端 `useUserPreferences` 读写，`user_preferences:changed` 事件 → WS `user_preferences_changed` → `useUserPreferencesChangeSync` 让各标签页失效重取。
+- [模型详情](../agent/model-catalog/catalog.md)通过管理员 `PATCH /api/settings` 传 `modelProtocolChange: { model, protocol, expected }`，不能同时提交整张协议表。锁内按 `provider:model` 取 `agent.modelProtocolOverrides` 优先、`agent.modelProtocols` 次之的当前值，与 `expected` 不符返回 409 `MODEL_PROTOCOL_CHANGED`。
+  - 指定协议须在 `switchableModelProtocols` 内；保存到 `agent.modelProtocols`，移除同键旧覆盖，不改其他模型。
+  - `protocol: null` 同时清掉两张表的该键，避免露出旧值；`modelProtocolChange` 本身不落盘。权限、冲突、可切换集合与清除行为见 `server/routes/model-runtime.test.ts`。
+- 实例级 `agent.modelRouting` 加载和保存时都过 `modelRoutingSettingsSchema`；未配置时以 `initial` 修订读内置规则。通用 `buildSettingsResponse` 移除整个字段，规则和撤销记录不随 `GET /api/settings` 下发。选路不由实例草稿写入，入口是 `frontend/lib/api/model-routing.ts` 和[管理工具](../agent/tools/admin.md)共用的服务。
+  - `/api/model-catalog/routing` 全部要求管理员；GET 返回默认规则、例外 ID、修订和可撤销目标，可按不含 `auto:` 的 `modelId` 取具体规则、候选与预测。POST `/preview` 只试算，不落盘。非 GET 请求体上限 256 KiB。
+  - PUT 只替换单个范围的规则，`null` 清除；全局只收智能排序。写模型例外须有自动候选，手动顺序只接受其中不重复的完整来源；已下架例外仍可删除。单模型编辑最多 256 个自动来源，配置最多 500 条例外，序列化长度不超过 262144。
+  - PUT 和 POST `/undo` 在 `settingsUpdateLock` 内比对选路自己的 `revision`，不匹配报 409 `ROUTING_REVISION_CONFLICT`；基于最新设置保存，无关字段不回滚。实际修改只留该目标的前值，重复保存同一规则不换版；撤销消耗这一条记录，缺失或模型不符报 409。
+  - `useRuntimeProjectionSync` 收到设置变更也使 `auto-models`、`routing-overrides`、`source-preview` 和当前身份的 `model-routing-grant` 快照失效，不覆盖打开的[策略编辑器](../agent/model-catalog/sourcing.md)草稿。管理权限、并发、撤销和前缀迁移见 `server/routes/model-routing.test.ts`。
+- 管理员个人选源写入授权默认关闭，独立于共享规则和实例草稿。`GET/PUT /api/model-catalog/routing/grant` 只作用于登录管理员本人，返回 `enabled`，不能传目标用户。`agent.modelRoutingGrants` 最多存 1024 个互异用户的 `{userId,grantId}`，通用设置响应不返回名单。
+  - `changeModelRoutingGrant` 在设置锁内核对 `expected` 与当前开关，不符报 409 `ROUTING_GRANT_CONFLICT`。每次从关到开生成新 `grantId`；撤销删本人记录，不撤销已保存的选源规则。它只免除符合条件的[本人主会话逐次审批](../security/tool-permissions/flow.md)，不授予管理员身份或其他工具权限。
+  - `ModelsSection` 仅给身份匹配的管理员挂载 `ModelRoutingGrant`。开启须明确确认，关闭立即提交；按认证代际和用户隔离读写，身份变化取消在途写入，失败重读而不重放授权（`ModelRoutingEditor.test.tsx`）。
+- 通用设置接口不再返回 `agent.modelAggregations`，PATCH 明确拒绝此字段。`saveSettings` 对已无旧定义和引用的配置拒绝重新引入旧聚合；旧文档在[启动迁移](../data/migrations.md)前仍允许为保留前缀恢复而保存。已退役选择不能当作实际提供商。
+- `useInstanceSettings` 的实例草稿与供应商表单分开保存。服务端模型引用或 `hiddenModels` 更新时重设基线，只同步本地未改的字段；模型用途、显隐、子代理绑定、允许池与强度各自对比保存基线，仅发送变更字段；嵌套映射有变化时仍整组提交。不因无关设置保存而回写已退役的旧选择或清空不可用的池。放弃草稿恢复整个实例快照。
 - 会话 UI 用 `GET /api/settings/runtime`：`settings/runtime.ts:buildRuntimeSettings` 从配置与只读运行时事实直接白名单构造（模型标识、reasoning/反思/压缩/提醒参数、outline、requestEvidence、revision），响应上限 8 KiB，不调用完整 `buildSettingsResponse`，不带 providers、prompt、密钥/头部、完整模型目录或额度图。管理员额外得到小型更新源与 `updateSettingsKey`；`PATCH /api/settings?view=runtime` 保持原管理员写入与冲突前置条件，只改变返回视图。
-- runtime 的 `summaryModelAvailable` 是纯只读三态：缓存配置可证为 true/false，未观察的 auto/未固定聚合/插件等返回 null，不调用执行 resolver 或以候选首项推导就绪；只有明确 false 才强制摘要模型设置。设置/插件等变化通过小型 revision 标记失效，未知不伪装成失败（`settings/runtime-readiness.ts`）。
+- `settings/runtime-readiness.ts:runtimeModelReadiness` 只读缓存配置，不调用执行 resolver。`configuredModelSelection` 展开摘要与默认引用，解析不了的值不可用。只有明确 `false` 才强制摘要模型设置。
+  - 已识别的 `auto:` 目标、旧裸模型名以及无法从配置断言就绪的插件等返回 `null`，不以候选首项推导就绪；未知 auto ID 返回 `false`。
+  - 固定来源按前缀、禁用状态与凭据配置检查。实际请求的引用与仅用于窗口估算的取值见[模型目录](../agent/model-catalog/catalog.md)。
 - `/api/user-preferences` 读偏好行走读 Worker（`prefsRead`：`worker-required`、带请求 signal、`maxRows: 1`，不回退主线程）；所有写合并 JSON 列的路由（完整 PATCH、`graph-viewports`、`plugin-overlays`、Spec 布局等）都持 `userPreferencesLock`，锁内读到的值不会被别的写覆盖（`routes/user-preferences.ts`）。
 - 用户 UI 偏好用 `GET/PATCH /api/user-preferences/ui`（本地兼容 `?view=ui`）：路由最先分支，SQL 显式选 UI 列，不读取整行或 legacy tabs/enrichTabs；白名单包含外观/语言/输入队列/长文本粘贴转附件阈值（`composerPasteAttachmentChars`，范围取自 `shared/composer-paste.ts`）/通知开关/导航与工具栏，排除命令正文、网关、webhook/secret、全会话 Spec 布局与日报。实际合并 DTO 写前校验，读写响应预算 64 KiB；完整编辑接口保留。
-- 前端 `useUserPreferences` 使用独立 `[user-preferences, ui, userId, authGeneration]` 与 30 秒 stale；完整编辑页用 `useUserPreferencesDetail/useUpdateUserPreferencesDetail`，瘦 DTO 不写进完整缓存，未载入字段不靠默认值保存。认证代际变化取消并移除旧偏好/身份查询；账户偏好事件使 UI/detail/当前 Spec 布局一起失效。runtime 用独立 `[settings-runtime, authGeneration]`（30 秒 stale/60 秒 GC），更新成功只写该瘦缓存；鉴权外壳的 `useRuntimeProjectionSync` 接 settings/catalog 标记与重连失效，换认证取消旧读并移除旧 runtime/options，关闭菜单不因失效发 GET。缓存键及单飞身份只包含非秘密代际，不序列化原始凭据。
+- 前端 `useUserPreferences` 使用独立 `[user-preferences, ui, userId, authGeneration]` 与 30 秒 stale；完整编辑页用 `useUserPreferencesDetail/useUpdateUserPreferencesDetail`，瘦 DTO 不写进完整缓存，未载入字段不靠默认值保存。认证代际变化取消并移除旧偏好/身份查询；账户偏好事件使 UI/detail/当前 Spec 布局一起失效。runtime 用独立 `[settings-runtime, authGeneration]`（30 秒 stale/60 秒 GC），更新成功只写该瘦缓存；鉴权外壳的 `useRuntimeProjectionSync` 接 settings/catalog 标记与重连失效，换认证取消旧读并移除旧 runtime/options，关闭菜单不因失效读取完整目录；当前触发器的单模型预览可独立刷新。缓存键及单飞身份只包含非秘密代际，不序列化原始凭据。
+- `useUserPreferences` 提供 `appearanceReady` 作为当前身份的有效外观数据就绪信号。历史首次布局还要等排版和语言实际应用，超时策略见[通用组件与主题](../frontend/components-theme.md)。
 - WS 首连仅给已登录非公开分享发送 `settings_runtime_changed {revision,initial:true}`；`useRuntimeProjectionSync` 把 initial revision 当待核对下界，无数据/HTTP 在途时先等该 GET 完成，同版不强制第二 GET，落后才补读。普通 settings/catalog 标记合并 burst，一批取消旧初读，读中变更补尾读；旧 token 的 runtime/settings/options 不参与失效。真实 reconnect 调 `resetEpoch` 清最高 revision/initial 下界与待刷标记，并用 epoch fence 退休旧队列和在途后续动作；新进程 revision 可从 100 降至 0 后继续接受 1，不能沿用旧高水位压掉新配置（`useModelCatalog.runtime.test.tsx`）。
 - 单会话 Spec 布局 `GET /api/user-preferences/spec-tab-layout?narratorId=` 在 SQL `json_extract` 只取该 key，PATCH 在用户锁内用 `json_set` 原位合并，不把历史大 map 带到 JS；路径用 JSON 编码保留 id 的字面含义。前端缓存按认证代际/user/narrator 隔离，保持串行保存最新布局；更多见[会话外框](../frontend/narrator-ui/session-chrome.md)。
 - 设置向导是否完成存在 `settings.setupWizardCompleted`；首次读取时若为空，从 `user_preferences.setup_wizard_completed` 迁移并写回，之后不再扫库（`routes/user-preferences.ts:instanceSetupWizardCompleted`）。向导步骤 `WIZARD_STEPS = provider → basic → deps → network → complete`（`frontend/components/settings/SetupWizard.tsx`）。
@@ -101,6 +139,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 会话级三态覆盖（inherit/on/off）存在 `narrators` 行上，由 `provider.ts` 的 `resolve*` 合并实例默认值；例如 `compactUsePrimaryModelOverride` 经 `resolveCompactUsePrimaryModel` 覆盖 `agent.compactUsePrimaryModel`（也在 runtime 白名单里），经 `PATCH /api/narrators/:id/reflection-overrides` 修改，从父会话派生（分叉、子代理提取为主会话）时沿用来源会话的值。
 - 热重载：`reloadSettings` 全有或全无——文件无效时保留运行中配置并记错误；`reloadSettingsIfChanged` 用上次读写的文本比较，跳过自己刚写的内容。
 - 只有服务主线程写 settings.json：Worker 线程里文件缺失不创建、加载迁移不回写，`saveSettings` 直接抛错；每小时的模型目录检查 `startModelCatalogDailyCheck` 也只在主线程启动（`node:worker_threads` 的 `isMainThread`，测试 `__tests__/worker-thread.test.ts`）。Worker 入口本就不该加载设置模块（见 [Worker 隔离](workers.md)），这是兜底。
+- `diagnostics.mainThreadProfiler`（`enabled`、`stallThresholdMs`）缺省即关闭：`main.ts` 启动时和每次设置变更时把它交给 `mainThreadProfiler.configure`；设置 > 服务器的 `MainThreadProfilerCard` 直接 PATCH 这两个键，不经 `useInstanceSettings` 草稿（[主线程阻塞分析](main-thread-profiler.md)）。
 - 设置模块加载时把实时的 `settings.diskSafety` 绑给 `disk-safety.ts:bindDiskSafetySettings`；`disk-safety.ts` 自己不 import 设置，Worker 绑定父线程传来的副本。
 - 密钥文件是否加密跟随 `secrets.encrypt`，变更时重写（`settings/index.ts` 监听器）。
 
@@ -110,6 +149,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - `server/lib/settings/types.ts`：`NarraForkSettings` 类型。
 - `server/lib/narrafork-home.ts`：数据目录解析。
 
+- 运维配置 `workspace.worktreeDisposableFiles` 仅从服务端设置文件读取（不开放 API 修改），默认无豁免。按 Git `repositoryKey` 指定最多 1024 个确切的 Git 相对文件名组成的数组，例如 `dist/report.js`；不接受通配或目录授权。它只影响工作树删除时的忽略项确认，`.env`、数据库、附件等敏感项仍不能自动丢弃。
 ## 改它时
 - 改轻投影：`frontend/lib/api/settings.test.ts`、`tests/server/routes/user-preferences.test.ts` 与 `useUserPreferencesChangeSync.test.tsx` 覆盖预算、源头白名单、单 Spec JSON 点读/原位写、身份切换与 UI/detail 分离；不得用瘦缓存默认值回写未加载字段。runtime/model 的三态/不路由测试见[模型目录](../agent/model-catalog/catalog.md)。
 - 新增设置项：`settings/types.ts`（类型）、`settings/defaults.ts`（默认值 + `SETTING_DOCS` 文档，`settings-docs.test.ts` 要求每个可编辑叶子都有文档，缺了会失败）、`routes/settings.ts` 的 `updateSettingsSchema`（管理员可写才加）、`useInstanceSettings` 与对应设置页；废弃旧键放进 `stripObsoleteSettingsKeys`。

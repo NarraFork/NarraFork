@@ -262,9 +262,8 @@ async function runWorker(input: WorkerInput): Promise<WorkerReport> {
 	const { localBackend } = await import("@server/lib/agent/execution/local-backend");
 	const { writeTool } = await import("@server/lib/agent/tools/write");
 	const { createFileChangeLocalIo } = await import("@server/services/file-change-local-io");
-	const { LocalFileChangeRuntime, withLocalFileChangeRuntime } = await import(
-		"@server/services/file-change-runtime"
-	);
+	const { LocalFileChangeRuntime, withLocalFileChangeRuntime } =
+		await import("@server/services/file-change-runtime");
 	const { FILE_CHANGE_EVIDENCE_VERSION } = await import("@shared/file-change-protocol");
 	const evidenceVersion = Number(FILE_CHANGE_EVIDENCE_VERSION);
 	const helper = new URL(

@@ -9,7 +9,7 @@ import { IconNews } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { useOutlineReportList } from "../../../hooks/useOutlineReports";
 import { OutlineHrefLink } from "../outline-nav";
-import { DIGEST_TODAY, dayEntries, reportPath } from "./digest-model";
+import { dayEntries, DIGEST_TODAY, reportPath } from "./digest-model";
 import { useDigestDayLabel } from "./report-format";
 
 export function OutlineReportEntry() {

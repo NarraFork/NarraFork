@@ -3,11 +3,12 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { narrators } from "../db/schema";
 import { logger } from "../lib/logger";
+import { modelDataCheckpoint, rewriteConnectionOverrides } from "../lib/model-catalog";
 import {
 	getProviderPrefixChanges,
 	migrateProviderPrefixReferences,
-	type NarraForkSettings,
 	narraforkDir,
+	type NarraForkSettings,
 	normalizeCustomApiProviderSettings,
 	type ProviderPrefixChange,
 	rewriteModelReference,
@@ -165,19 +166,33 @@ async function applyNarratorChanges(
 	}
 }
 
+/** Rename the model library and per-source overrides with the settings that name the prefix.
+ * Nothing may run in between: discovery would admit the old bindings again as new ones. */
+function saveRenamedSettings(next: NarraForkSettings, changes: ProviderPrefixChange[]): void {
+	const prefixMap = new Map(changes.map(({ from, to }) => [from, to]));
+	const restore = modelDataCheckpoint();
+	try {
+		rewriteConnectionOverrides((model) => rewriteModelReference(model, prefixMap));
+		saveSettings(next);
+	} catch (error) {
+		restore();
+		throw error;
+	}
+}
+
 export async function commitProviderPrefixMigration(
 	previousSettings: NarraForkSettings,
 	nextSettings: NarraForkSettings,
 	plan: ProviderPrefixMigrationPlan,
 ): Promise<ProviderPrefixNarratorChange[]> {
-	if (plan.changes.length === 0 || plan.narrators.length === 0) {
+	if (plan.changes.length === 0) {
 		saveSettings(nextSettings);
 		return [];
 	}
 	writeJournal(plan);
 	try {
 		await applyNarratorChanges(plan.narrators, "after");
-		saveSettings(nextSettings);
+		saveRenamedSettings(nextSettings, plan.changes);
 		rmSync(JOURNAL_PATH, { force: true });
 		return plan.narrators;
 	} catch (error) {
@@ -291,6 +306,17 @@ export async function recoverProviderPrefixMigrationOnStartup(): Promise<void> {
 	}
 }
 
+/** The model files are written just before the settings. Stopped in between, they already carry
+ * the new prefix, which shows as nothing left to rename forward. */
+function revertModelData(changes: ProviderPrefixChange[]): void {
+	const forward = new Map(changes.map(({ from, to }) => [from, to]));
+	const back = new Map(changes.map(({ from, to }) => [to, from]));
+	if (
+		!rewriteConnectionOverrides((model) => rewriteModelReference(model, forward), { dryRun: true })
+	)
+		rewriteConnectionOverrides((model) => rewriteModelReference(model, back));
+}
+
 async function recoverJournal(): Promise<void> {
 	const journal = parseJournal(JSON.parse(readFileSync(JOURNAL_PATH, "utf8")));
 	const usesAfter = journal.changes.every(
@@ -303,6 +329,7 @@ async function recoverJournal(): Promise<void> {
 		await applyNarratorChanges(journal.narrators, "after");
 	} else if (usesBefore) {
 		await applyNarratorChanges(journal.narrators, "before");
+		revertModelData(journal.changes);
 	} else {
 		throw new Error("Provider prefix migration journal does not match current settings");
 	}

@@ -11,7 +11,7 @@ import {
 } from "../../search/native";
 import { executeSearch } from "../../search/router";
 import { customSearchChannelId } from "../../search/settings";
-import { settings } from "../../settings";
+import { resolveDefaultReasoningEffort, settings } from "../../settings";
 import { AnthropicProvider, getAnthropicEffectiveContextWindow } from "../anthropic-provider";
 import { CodexProvider } from "../codex-provider";
 import { GeminiInteractionsProvider } from "../gemini-interactions-provider";
@@ -197,24 +197,93 @@ describe("metadata policy", () => {
 });
 
 describe("actual provider request bodies", () => {
-	test.each([
-		"gpt-6.2-sol",
-		"gpt-6.2-astra",
-	])("Codex %s fallback preserves high tiers, maps ultra and rejects implicit none", async (id) => {
-		const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
-		for (const [reasoningEffort, expected] of [
-			["xhigh", "xhigh"],
-			["max", "max"],
-			["ultra", "xhigh"],
-			["none", "low"],
+	test("switching sources re-evaluates the local default and clamps explicit intent independently", async () => {
+		const alternate = "openai:opaque";
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: {
+				[model]: { reasoningLevels: ["low", "high"], defaultReasoningLevel: "low" },
+				[alternate]: { reasoningLevels: ["medium", "max"], defaultReasoningLevel: "max" },
+			},
+		});
+		const provider = new OpenAIProvider({ ...config, apiMode: "responses" });
+		for (const [value, expectedDefault, expectedOverride] of [
+			[model, "low", "high"],
+			[alternate, "max", "medium"],
 		] as const) {
-			const body = await captureChat(provider, {
-				model: `${config.prefix}:${id}`,
-				reasoningEffort: reasoningEffort as ChatParams["reasoningEffort"],
-			});
-			expect(body.reasoning.effort).toBe(expected);
+			const reasoningEffort = resolveDefaultReasoningEffort(undefined, value);
+			expect(
+				(await captureChat(provider, { model: value, reasoningEffort })).reasoning.effort,
+			).toBe(expectedDefault);
+			expect(
+				(await captureChat(provider, { model: value, reasoningEffort: "medium" })).reasoning.effort,
+			).toBe(expectedOverride);
 		}
 	});
+
+	test("empty local choices suppress effort on every transport even when the session requested off", async () => {
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: { [model]: { reasoningLevels: [], canDisableReasoning: false } },
+		});
+		for (const provider of [
+			new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false }),
+			new OpenAIProvider({ ...config, apiMode: "responses" }),
+			new OpenAIProvider({ ...config, apiMode: "completions" }),
+			new AnthropicProvider(config),
+			new GeminiProvider(config),
+			new GeminiInteractionsProvider(config),
+		]) {
+			const body = await captureChat(provider, { reasoningEffort: "none" });
+			expect(body.reasoning).toBeUndefined();
+			expect(body.reasoning_effort).toBeUndefined();
+			expect(body.thinking).toBeUndefined();
+			expect(body.output_config?.effort).toBeUndefined();
+			expect(body.generationConfig?.thinkingConfig).toBeUndefined();
+			expect(body.generation_config?.thinking_level).toBeUndefined();
+		}
+	});
+
+	test("a discovered default is not a user preference on a Codex request", async () => {
+		const original = settings.agent.defaultReasoningEffort;
+		try {
+			settings.agent.defaultReasoningEffort = "high";
+			const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+			expect((await captureChat(provider)).reasoning.effort).toBe("high");
+		} finally {
+			settings.agent.defaultReasoningEffort = original;
+		}
+	});
+
+	test("an off-only local default disables thinking without inventing an enabled tier", async () => {
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: {
+				[model]: { reasoningLevels: [], canDisableReasoning: true, defaultReasoningLevel: "none" },
+			},
+		});
+		const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+		expect((await captureChat(provider)).reasoning.effort).toBe("none");
+		expect(
+			(await captureChat(provider, { reasoningEffort: "high" })).reasoning?.effort,
+		).toBeUndefined();
+	});
+
+	test.each(["gpt-6.2-sol", "gpt-6.2-astra"])(
+		"Codex %s fallback preserves high tiers, maps ultra and rejects implicit none",
+		async (id) => {
+			const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+			for (const [reasoningEffort, expected] of [
+				["xhigh", "xhigh"],
+				["max", "max"],
+				["ultra", "xhigh"],
+				["none", "low"],
+			] as const) {
+				const body = await captureChat(provider, {
+					model: `${config.prefix}:${id}`,
+					reasoningEffort: reasoningEffort as ChatParams["reasoningEffort"],
+				});
+				expect(body.reasoning.effort).toBe(expected);
+			}
+		},
+	);
 
 	test("GPT-6.2 Codex gateway request follows declared tiers and none independently", async () => {
 		const provider = new NugProvider(config);
@@ -343,25 +412,23 @@ describe("actual provider request bodies", () => {
 		);
 		expect(body.reasoning?.effort).toBeUndefined();
 	});
-	test.each([
-		{ reasoningLevels: ["low", "high", "max"] },
-		{ reasoningLevels: [] },
-	])("local intensity tiers %j do not remove an independent request off switch", async ({
-		reasoningLevels,
-	}) => {
-		setMetadata({ supports_reasoning: true, can_disable_reasoning: true });
-		restoreOverrides = replaceModelOverridesForTests({
-			connections: { [model]: { reasoningLevels } },
-		});
-		const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
-		expect((await captureChat(provider, { reasoningEffort: "none" })).reasoning.effort).toBe(
-			"none",
-		);
-		if (reasoningLevels.length === 0)
-			expect(
-				(await captureChat(provider, { reasoningEffort: "max" })).reasoning?.effort,
-			).toBeUndefined();
-	});
+	test.each([{ reasoningLevels: ["low", "high", "max"] }, { reasoningLevels: [] }])(
+		"local intensity tiers %j do not remove an independent request off switch",
+		async ({ reasoningLevels }) => {
+			setMetadata({ supports_reasoning: true, can_disable_reasoning: true });
+			restoreOverrides = replaceModelOverridesForTests({
+				connections: { [model]: { reasoningLevels } },
+			});
+			const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+			expect((await captureChat(provider, { reasoningEffort: "none" })).reasoning.effort).toBe(
+				"none",
+			);
+			if (reasoningLevels.length === 0)
+				expect(
+					(await captureChat(provider, { reasoningEffort: "max" })).reasoning?.effort,
+				).toBeUndefined();
+		},
+	);
 	test("fixed-but-disableable reasoning preserves an explicit disable", async () => {
 		setMetadata({ supports_reasoning: true, reasoning_mode: "fixed", can_disable_reasoning: true });
 		const body = await captureChat(
@@ -433,39 +500,38 @@ describe("actual provider request bodies", () => {
 		expect(requests).toHaveLength(0);
 	});
 	for (const channelType of ["openai", "responses", "anthropic"]) {
-		test.each([
-			"low",
-			"xhigh",
-			"none",
-		] as const)(`NUG ${channelType} DeepSeek honors gateway tiers for %s`, async (effort) => {
-			const nugConfig = { ...config, id: "deepseek-nug", prefix: "deepseek-nug" };
-			settings.nugProviders = [...(savedNug ?? []), nugConfig];
-			setNugCachedModels(nugConfig.id, [
-				{
-					id: "channel:deepseek-v4-pro",
-					channel: "channel",
-					channelType,
-					model: "deepseek-v4-pro",
-					effortLevels: ["none", "low", "medium", "high", "max"],
-				},
-			]);
-			const body = await captureChat(new NugProvider(nugConfig), {
-				model: "deepseek-nug:channel:deepseek-v4-pro",
-				reasoningEffort: effort,
-			});
-			const expected = effort === "xhigh" ? "max" : effort;
-			if (channelType === "responses") {
-				expect(body.reasoning.effort).toBe(expected);
-			} else if (effort === "none") {
-				expect(body.thinking).toEqual({ type: "disabled" });
-				expect(body.output_config).toBeUndefined();
-				expect(body.reasoning_effort).toBeUndefined();
-			} else if (channelType === "anthropic") {
-				expect(body.output_config).toEqual({ effort: expected });
-			} else {
-				expect(body.reasoning_effort).toBe(expected);
-			}
-		});
+		test.each(["low", "xhigh", "none"] as const)(
+			`NUG ${channelType} DeepSeek honors gateway tiers for %s`,
+			async (effort) => {
+				const nugConfig = { ...config, id: "deepseek-nug", prefix: "deepseek-nug" };
+				settings.nugProviders = [...(savedNug ?? []), nugConfig];
+				setNugCachedModels(nugConfig.id, [
+					{
+						id: "channel:deepseek-v4-pro",
+						channel: "channel",
+						channelType,
+						model: "deepseek-v4-pro",
+						effortLevels: ["none", "low", "medium", "high", "max"],
+					},
+				]);
+				const body = await captureChat(new NugProvider(nugConfig), {
+					model: "deepseek-nug:channel:deepseek-v4-pro",
+					reasoningEffort: effort,
+				});
+				const expected = effort === "xhigh" ? "max" : effort;
+				if (channelType === "responses") {
+					expect(body.reasoning.effort).toBe(expected);
+				} else if (effort === "none") {
+					expect(body.thinking).toEqual({ type: "disabled" });
+					expect(body.output_config).toBeUndefined();
+					expect(body.reasoning_effort).toBeUndefined();
+				} else if (channelType === "anthropic") {
+					expect(body.output_config).toEqual({ effort: expected });
+				} else {
+					expect(body.reasoning_effort).toBe(expected);
+				}
+			},
+		);
 	}
 	for (const channelType of ["openai", "responses", "codex", "anthropic"]) {
 		test(`NUG ${channelType} model reporting no thinking tiers sends no effort`, async () => {

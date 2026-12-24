@@ -1,4 +1,5 @@
 /** Subsequent entries use the normal session path, even for a child with a historical Agent result. */
+
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelInputText, rowsAsHistory } from "../../../tests/fixtures/model-input";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
 import {
 	backgroundTasks,
 	narratorMessageRefs,
@@ -141,21 +143,19 @@ function seed(shape: (typeof shapes)[number] = shapes[0]) {
 	db.insert(narratorMessageRefs)
 		.values({ id: "origin-ref", narratorId: PARENT, messageId: "origin-message", seq: 1 })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: ORIGIN_ROW,
-			narratorId: PARENT,
-			messageId: "origin-message",
-			toolUseId: ORIGIN,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "FIRST RESULT",
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			createdAt: NOW,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: ORIGIN_ROW,
+		narratorId: PARENT,
+		messageId: "origin-message",
+		toolUseId: ORIGIN,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "FIRST RESULT",
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		createdAt: NOW,
+	});
 	message("task", "user", "the task", ORIGIN);
 	message("first-reply", "assistant", "first answer", ORIGIN);
 }
@@ -210,20 +210,23 @@ function message(
  * Script the model boundary only: the real orchestrator runs (holds, boundaries,
  * placement); each pass records what it gives the model and returns a reply.
  */
-function scriptPasses() {
-	return spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
+function scriptPasses(signalAt = 1) {
+	// Real request preparation can still be running on the snapshot worker. Signal entry
+	// at the model boundary instead of guessing its timing with a polling loop.
+	const entered = Promise.withResolvers<void>();
+	spyOn(executor, "executeAgentLoop").mockImplementation(async (options) => {
 		passes.push(modelInputText(options));
+		if (passes.length === signalAt) entered.resolve();
 		const step = script.shift();
 		const outcome = step ? await step() : { finalText: "done" };
 		if (!outcome.hasError)
 			message(`reply-${passes.length}`, "assistant", outcome.finalText, ORIGIN);
 		return { finalText: outcome.finalText, hasError: !!outcome.hasError, shouldUpdateTitle: false };
 	});
+	return entered.promise;
 }
 
-const toolOutput = () =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-		?.legacyOutputJson;
+const toolOutput = () => storedToolOutput(sqlite, ORIGIN_ROW);
 
 /** The parent's Send: a receipted tool call of the parent session. */
 function sendCall() {
@@ -253,19 +256,21 @@ function sendCall() {
 
 const task = () => db.select().from(backgroundTasks).where(eq(backgroundTasks.id, CHILD)).get();
 
-async function settle(condition: () => boolean) {
-	for (let i = 0; i < 200 && !condition(); i++) await new Promise((r) => setTimeout(r, 5));
-	expect(condition()).toBe(true);
+async function expectSingleCompletedPass(entered: Promise<void>) {
+	await entered;
+	await getRunControl(CHILD)?.terminal;
+	expect(passes).toHaveLength(1);
+	expect(getExecutionOwner(CHILD)).toBeUndefined();
 }
 
 for (const shape of shapes) {
 	describe(`follow-up of a ${shape.name}`, () => {
 		test("a follow-up is a new local run, never a background task or parent result", async () => {
 			seed(shape);
-			scriptPasses();
+			const entered = scriptPasses();
 			script = [async () => ({ finalText: "second answer" })];
 			await session.acceptUserMessage(CHILD, "follow up", { locale: "en", userId: null });
-			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
+			await expectSingleCompletedPass(entered);
 			expect(task()).toBeUndefined();
 			// The call's result was delivered by the first run and is never rewritten.
 			expect(toolOutput()).toBe("FIRST RESULT");
@@ -289,7 +294,7 @@ for (const shape of shapes) {
 			seed(shape);
 			await seedSendContact(shape);
 			const gate = Promise.withResolvers<void>();
-			scriptPasses();
+			const entered = scriptPasses();
 			script = [
 				async () => {
 					await gate.promise;
@@ -306,10 +311,11 @@ for (const shape of shapes) {
 			);
 			await enqueueInboxAgent(delivery, delivery.text, { createdBy: null, userId: null });
 			expect(await wakeInboxIfEligible(CHILD)).toBe(true);
-			await settle(() => passes.length === 1);
+			await entered;
 			const run = getRunControl(CHILD);
-			if (!run) throw new Error("The Send did not start the target session");
 			try {
+				expect(passes).toHaveLength(1);
+				if (!run) throw new Error("The Send did not start the target session");
 				expect(run.logicalRunId).toBeTruthy();
 				expect(task()).toBeUndefined();
 				expect(await controlRun(CHILD, { kind: "stop" })).toBe(true);
@@ -349,10 +355,10 @@ for (const shape of shapes) {
 			writeFileSync(path, "kept file bytes\n");
 			// The last turn failed: only its user input remains at the tail.
 			db.delete(narratorMessageRefs).where(eq(narratorMessageRefs.messageId, "first-reply")).run();
-			scriptPasses();
+			const entered = scriptPasses();
 			const truncation = spyOn(narratorService, "deleteMessagesAfter");
 			expect((await session.retryLastMessage(CHILD)).ok).toBe(true);
-			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
+			await expectSingleCompletedPass(entered);
 			expect(passes[0]).toContain("the task");
 			// Plain retry is not consent to roll back files.
 			expect(truncation.mock.calls.at(-1)?.[2]).toMatchObject({ skipRevert: true });
@@ -370,7 +376,7 @@ for (const shape of shapes) {
 					createdAt: NOW,
 				})
 				.run();
-			scriptPasses();
+			const entered = scriptPasses();
 			const revertPlan = {
 				planId: "confirmed-edit-plan",
 				planHash: "a".repeat(64),
@@ -404,7 +410,7 @@ for (const shape of shapes) {
 				principal: { userId: "edit-actor", isAdmin: true },
 				revertPlan,
 			});
-			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
+			await expectSingleCompletedPass(entered);
 			expect(start).toHaveBeenCalledTimes(1);
 			expect(start.mock.calls[0][0]).toMatchObject({ narratorId: CHILD, principal: "edit-actor" });
 			expect(passes[0]).toContain("confirmed edited task");
@@ -452,13 +458,13 @@ for (const shape of shapes) {
 
 		test("an edit regenerates through the same session path and keeps the user's revert choice", async () => {
 			seed(shape);
-			scriptPasses();
+			const entered = scriptPasses();
 			const truncation = spyOn(narratorService, "deleteMessagesAfter");
 			const result = await session.editAndRegenerate(CHILD, "task", "edited task", "en", false, {
 				revertFiles: false,
 			});
 			expect(result.ok).toBe(true);
-			await settle(() => passes.length === 1 && !getExecutionOwner(CHILD));
+			await expectSingleCompletedPass(entered);
 			expect(passes[0]).toContain("edited task");
 			for (const call of truncation.mock.calls) expect(call[2]).toMatchObject({ skipRevert: true });
 		});
@@ -495,7 +501,7 @@ describe("a revert reserves the session against every entry", () => {
 	test("an executing run keeps the session busy for a non-interrupting revert", async () => {
 		seed();
 		const gate = Promise.withResolvers<void>();
-		scriptPasses();
+		const entered = scriptPasses();
 		script = [
 			async () => {
 				await gate.promise;
@@ -503,22 +509,26 @@ describe("a revert reserves the session against every entry", () => {
 			},
 		];
 		const handle = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "go" });
-		await settle(() => passes.length === 1);
-		await expect(
-			session.acquireNarratorRevertAdmission(CHILD, {
-				signal: new AbortController().signal,
-				interrupt: false,
-			}),
-		).rejects.toMatchObject({ code: "NARRATOR_REVERT_BUSY" });
-		gate.resolve();
-		await handle.terminal;
+		try {
+			await entered;
+			expect(passes).toHaveLength(1);
+			await expect(
+				session.acquireNarratorRevertAdmission(CHILD, {
+					signal: new AbortController().signal,
+					interrupt: false,
+				}),
+			).rejects.toMatchObject({ code: "NARRATOR_REVERT_BUSY" });
+		} finally {
+			gate.resolve();
+			await handle.terminal;
+		}
 	});
 });
 
 test("a late abort of the prior run cannot cancel its successor", async () => {
 	seed();
 	const gate = Promise.withResolvers<void>();
-	scriptPasses();
+	const secondEntered = scriptPasses(2);
 	script = [
 		async () => ({ finalText: "turn one" }),
 		async () => {
@@ -532,7 +542,8 @@ test("a late abort of the prior run cannot cancel its successor", async () => {
 	const oldRun = await first.completion;
 	const second = await startNarratorRun({ narratorId: CHILD, locale: "en", text: "next" });
 	try {
-		await settle(() => passes.length === 2);
+		await secondEntered;
+		expect(passes).toHaveLength(2);
 		stale.abort("late abort of prior run");
 		expect(getRunControl(CHILD)?.cancel.signal.aborted).toBe(false);
 	} finally {

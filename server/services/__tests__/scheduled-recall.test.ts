@@ -2,6 +2,7 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { historyStrings, modelInputText, rowsAsHistory } from "../../../tests/fixtures/model-input";
 import { testEnvironment } from "../../../tests/preload";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	aclGrants,
@@ -77,14 +78,14 @@ async function setup() {
 		messageId: "scheduled-recall-message",
 		seq: 1,
 	});
-	await db.insert(narratorToolCalls).values({
+	await insertToolCalls(db, {
 		id: "scheduled-saved-tool-row",
 		narratorId: source,
 		messageId: "scheduled-recall-message",
 		toolUseId: "scheduled-saved-tool",
 		toolName: "Read",
 		status: "success",
-		legacyOutputJson: { output: "evidence contents" },
+		outputJson: { output: "evidence contents" },
 		createdAt: stamp,
 	});
 }
@@ -250,7 +251,7 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 							input: {
 								subagent_type: "history-reviewer",
 								prompt: "Review the saved history.",
-								description: "Review history",
+								title: "Review history",
 							},
 						},
 					],

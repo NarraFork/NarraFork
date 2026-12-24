@@ -68,10 +68,7 @@ export type DatabaseRepairOutcome =
 	| {
 			readonly kind: "skipped";
 			readonly reason:
-				| "not_requested"
-				| "hot_reload"
-				| "budget_spent"
-				| "attempt_counter_unwritable";
+				"not_requested" | "hot_reload" | "budget_spent" | "attempt_counter_unwritable";
 	  }
 	/** The database was repaired before the first query. */
 	| { readonly kind: "repaired"; readonly via: string }

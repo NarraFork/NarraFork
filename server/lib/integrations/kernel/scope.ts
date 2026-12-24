@@ -1,9 +1,9 @@
 import {
+	resolveResourceContainment,
 	type ResourceRef,
 	type ResourceRelationResolver,
 	type ResourceRelationResult,
 	type ResourceScope,
-	resolveResourceContainment,
 } from "@shared/integrations/resources";
 
 export interface ScopeMatchResult {

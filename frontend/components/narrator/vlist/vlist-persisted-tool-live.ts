@@ -25,10 +25,14 @@
  */
 
 import type { TreeMessage } from "@frontend/lib/api";
-import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { useCallback, useEffect, useRef } from "react";
 import type { PersistedToolLiveUpdate } from "./useVListStreamingMessage";
 import { isTerminalToolStatus, type LivePatch, patchToolLiveOutput } from "./vlist-live-patch";
+import {
+	matchingToolOccurrences,
+	occurrenceStatus,
+	type ToolBinding,
+} from "./vlist-tool-occurrence";
 
 /**
  * The last live body applied to a still-running tool, pinned to the occurrence it
@@ -36,62 +40,38 @@ import { isTerminalToolStatus, type LivePatch, patchToolLiveOutput } from "./vli
  * swaps in fresh page rows that never carry live fields; a quiet tool sends no
  * further frame, so without this its committed card would go blank again.
  */
-export interface RetainedLive {
+export interface RetainedLive extends ToolBinding {
 	output?: string;
 	progress?: PersistedToolLiveUpdate["progress"];
 	rowId?: string;
 	executionAttempt?: number;
 }
 
-interface ToolRowView {
-	id?: unknown;
-	/** Tool-call id copied onto the enriched block (page-shaped rows drop `toolCalls`). */
-	tcId?: unknown;
-	status?: unknown;
-	executionAttempt?: unknown;
-	_streamingOutput?: unknown;
-	_structuredProgress?: unknown;
-}
-
-/**
- * Newest loaded occurrence of `toolUseId`. Lifecycle and live fields are read from
- * the enriched `tool_use` block first (the side the adapter reads, same rule as
- * `newestToolStatus`), the occurrence identity from the `toolCalls` row.
- */
-export function newestToolRow(
+/** Re-read the same ledger/block after a reload. An unrelated newer row is not its owner. */
+function liveToolRow(
 	messages: readonly TreeMessage[],
 	toolUseId: string,
-): ToolRowView | null {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i];
-		if (!message) continue;
-		const blocks = messageBody(message) as readonly (ToolRowView & { type?: unknown })[];
-		let block: ToolRowView | undefined;
-		for (let b = blocks.length - 1; b >= 0 && !block; b--) {
-			const candidate = blocks[b];
-			if (candidate?.type === "tool_use" && candidate.id === toolUseId) block = candidate;
-		}
-		const rows = Array.isArray(message.toolCalls) ? message.toolCalls : [];
-		let row: ToolRowView | undefined;
-		for (let r = rows.length - 1; r >= 0 && !row; r--) {
-			const candidate = rows[r] as (ToolRowView & { toolUseId?: unknown }) | undefined;
-			if (candidate?.toolUseId === toolUseId) row = candidate;
-		}
-		if (!block && !row) continue;
-		const live = block ?? row;
-		// Exact-history pages strip the `toolCalls` relation after enrichment copied the
-		// tool-call id onto the block as `tcId`; read it there so a WS-shaped card and
-		// its page-shaped replacement resolve to the same occurrence.
-		const id = row?.id ?? block?.tcId;
-		return {
-			...(id !== undefined ? { id } : {}),
-			executionAttempt: row?.executionAttempt ?? block?.executionAttempt,
-			status: block?.status ?? row?.status,
-			_streamingOutput: live?._streamingOutput,
-			_structuredProgress: live?._structuredProgress,
-		};
-	}
-	return null;
+	binding: ToolBinding & { rowId?: string },
+) {
+	const targets = matchingToolOccurrences(messages, toolUseId, {
+		...binding,
+		toolCallId: binding.toolCallId ?? binding.rowId,
+	});
+	if (targets.length !== 1) return null;
+	const target = targets[0];
+	const live = (target.element ?? target.call) as {
+		_streamingOutput?: unknown;
+		_structuredProgress?: unknown;
+	};
+	return {
+		id: target.toolCallId,
+		messageId: target.messageId,
+		blockId: target.blockId,
+		executionAttempt: target.executionAttempt,
+		status: occurrenceStatus(target),
+		_streamingOutput: live._streamingOutput,
+		_structuredProgress: live._structuredProgress,
+	};
 }
 
 /**
@@ -103,16 +83,13 @@ export function pruneRetainedLive(
 	retained: Map<string, RetainedLive>,
 ): void {
 	for (const [toolUseId, live] of retained) {
-		const row = newestToolRow(messages, toolUseId);
-		if (!row) continue;
-		// Only a KNOWN mismatch is a different occurrence: a side that lacks the field
-		// (older payload shape) says nothing either way.
-		const sameRow = live.rowId === undefined || row.id === undefined || row.id === live.rowId;
-		const sameAttempt =
-			live.executionAttempt === undefined ||
-			row.executionAttempt === undefined ||
-			row.executionAttempt === live.executionAttempt;
-		if (isTerminalToolStatus(row.status) || !sameRow || !sameAttempt) retained.delete(toolUseId);
+		const row = liveToolRow(messages, toolUseId, live);
+		if (
+			row
+				? isTerminalToolStatus(row.status)
+				: matchingToolOccurrences(messages, toolUseId).length > 0
+		)
+			retained.delete(toolUseId);
 	}
 }
 
@@ -126,7 +103,7 @@ export function retainedLivePatch(retained: ReadonlyMap<string, RetainedLive>): 
 		let current = messages;
 		let changed = false;
 		for (const [toolUseId, live] of retained) {
-			const row = newestToolRow(current, toolUseId);
+			const row = liveToolRow(current, toolUseId, live);
 			if (!row) continue;
 			const missing =
 				(live.output !== undefined && row._streamingOutput !== live.output) ||
@@ -175,30 +152,38 @@ export class PersistedToolLiveCoalescer {
 	) {}
 
 	push(update: PersistedToolLiveUpdate): void {
-		let state = this.pending.get(update.toolUseId);
+		const { output, progress, ...binding } = update;
+		const key = JSON.stringify([
+			binding.toolUseId,
+			binding.messageId,
+			binding.blockId,
+			binding.toolCallId,
+			binding.executionAttempt,
+		]);
+		let state = this.pending.get(key);
 		if (!state) {
 			this.pruneIdle();
 			state = { lastAppliedAt: Number.NEGATIVE_INFINITY, timer: null };
-			this.pending.set(update.toolUseId, state);
+			this.pending.set(key, state);
 		}
-		if (update.output !== undefined) state.output = update.output;
-		if (update.progress !== undefined) state.progress = update.progress;
+		if (output !== undefined) state.output = output;
+		if (progress !== undefined) state.progress = progress;
 		if (state.timer) return;
 		const wait = state.lastAppliedAt + this.intervalMs - this.host.now();
 		if (wait <= 0) {
-			this.flushTool(update.toolUseId);
+			this.flushTool(key, binding);
 			return;
 		}
-		state.timer = this.host.setTimer(() => this.flushTool(update.toolUseId), wait);
+		state.timer = this.host.setTimer(() => this.flushTool(key, binding), wait);
 	}
 
-	private flushTool(toolUseId: string): void {
-		const state = this.pending.get(toolUseId);
+	private flushTool(key: string, binding: ToolBinding & { toolUseId: string }): void {
+		const state = this.pending.get(key);
 		if (!state) return;
 		state.timer = null;
 		if (state.output === undefined && state.progress === undefined) return;
 		const update: PersistedToolLiveUpdate = {
-			toolUseId,
+			...binding,
 			...(state.output !== undefined ? { output: state.output } : {}),
 			...(state.progress !== undefined ? { progress: state.progress } : {}),
 		};
@@ -245,7 +230,7 @@ export function usePersistedToolLive(
 	messagesRef.current = committedMessages;
 	const retainedRef = useRef(new Map<string, RetainedLive>());
 	const coalescerRef = useRef<PersistedToolLiveCoalescer | null>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a narrator switch must start a fresh coalescer
+	// a narrator switch must start a fresh coalescer
 	useEffect(() => {
 		const retained = new Map<string, RetainedLive>();
 		retainedRef.current = retained;
@@ -255,11 +240,19 @@ export function usePersistedToolLive(
 					patchToolLiveOutput(messages, update.toolUseId, update),
 				);
 				if (!applied) return;
-				const row = newestToolRow(messagesRef.current ?? [], update.toolUseId);
+				const row = liveToolRow(messagesRef.current ?? [], update.toolUseId, update);
+				if (!row) return;
 				const previous = retained.get(update.toolUseId);
-				const sameOccurrence = previous && (row?.id === undefined || previous.rowId === row.id);
+				const sameOccurrence =
+					previous &&
+					previous.rowId === row.id &&
+					previous.messageId === row.messageId &&
+					previous.blockId === row.blockId &&
+					previous.executionAttempt === row.executionAttempt;
 				retained.set(update.toolUseId, {
 					...(sameOccurrence ? previous : {}),
+					messageId: row.messageId,
+					blockId: row.blockId,
 					...(update.output !== undefined ? { output: update.output } : {}),
 					...(update.progress !== undefined ? { progress: update.progress } : {}),
 					...(typeof row?.id === "string" ? { rowId: row.id } : {}),

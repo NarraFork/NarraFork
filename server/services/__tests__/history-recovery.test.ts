@@ -104,7 +104,7 @@ describe("history-recovery scan", () => {
 		expect(result.candidates[1]?.latest).toBe(false);
 	});
 
-	test("deleting the oversized message restores timeline access", async () => {
+	test("an oversized tail keeps its real identity and the older timeline accessible without deletion", async () => {
 		insertMessage({
 			seq: 1,
 			role: "user",
@@ -118,13 +118,114 @@ describe("history-recovery scan", () => {
 			contentJson: JSON.stringify([{ type: "text", text: "boom" }]),
 			toolCount: 501,
 		});
-		await expect(
-			narratorService.getPretextDocumentPage(NARRATOR_ID, { limit: 10 }),
-		).rejects.toMatchObject({ code: "HISTORY_AGGREGATE_UNAVAILABLE" });
+		const tail = await narratorService.getPretextDocumentPage(NARRATOR_ID, { limit: 10 });
+		expect(tail).toMatchObject({ minSeq: 2, maxSeq: 2, hasNext: false, hasPrev: true });
+		expect(tail.messages).toHaveLength(1);
+		expect(tail.messages[0]).toMatchObject({
+			id: oversized,
+			seq: 2,
+			role: "assistant",
+			contentJson: [],
+			toolCalls: [],
+			historyFallback: { reason: "budget" },
+		});
+		const older = await narratorService.getPretextDocumentPage(NARRATOR_ID, { beforeSeq: 2 });
+		expect(older.messages[0].contentJson[0].text).toBe("hi");
+		expect((await narratorService.getHistoryRecovery(NARRATOR_ID)).candidates[0].toolCount).toBe(
+			501,
+		);
+		// Manual management remains available, but neither read mutates the source.
 		await narratorService.deleteMessage(NARRATOR_ID, oversized, { skipRevert: true });
 		const page = await narratorService.getPretextDocumentPage(NARRATOR_ID, { limit: 10 });
 		expect(page.messages.length).toBeGreaterThan(0);
 		const after = await narratorService.getHistoryRecovery(NARRATOR_ID);
 		expect(after.candidates).toEqual([]);
+	});
+	test("a bodyless system injection is not reclassified as a user turn", async () => {
+		const id = insertMessage({
+			seq: 1,
+			role: "user",
+			contentJson: JSON.stringify(Array(16_385).fill(0)),
+		});
+		sqlite.run("UPDATE narrator_messages SET origin='system' WHERE id = ?", [id]);
+		const page = await narratorService.getPretextDocumentPage(NARRATOR_ID);
+		expect(page.messages[0]).toMatchObject({
+			id,
+			role: "user",
+			origin: "system",
+			historyFallback: { reason: "budget" },
+		});
+	});
+
+	test("a byte-limited window is contiguous in either direction and around every target", async () => {
+		const ids = Array.from({ length: 9 }, (_, index) =>
+			insertMessage({
+				seq: index + 1,
+				role: "assistant",
+				contentJson: JSON.stringify([{ type: "text", text: String(index).repeat(90_000) }]),
+			}),
+		);
+		const read = (args: {
+			beforeSeq?: number;
+			afterSeq?: number;
+			aroundSeq?: number;
+			limit?: number;
+		}) => narratorService.getPretextDocumentPage(NARRATOR_ID, args);
+		for (const forward of [true, false]) {
+			let cursor = forward ? 0 : ids.length + 1;
+			const seen: string[] = [];
+			for (let i = 0; i < ids.length; i++) {
+				const page = await read(forward ? { afterSeq: cursor } : { beforeSeq: cursor });
+				const batch = page.messages.map((m) => m.id);
+				expect(batch.length).toBeGreaterThan(0);
+				expect(batch.length).toBeLessThan(ids.length);
+				if (page.minSeq === null || page.maxSeq === null) throw new Error("missing page bounds");
+				expect(batch).toEqual(ids.slice(page.minSeq - 1, page.maxSeq));
+				if (forward) seen.push(...batch);
+				else seen.unshift(...batch);
+				cursor = forward ? page.maxSeq : page.minSeq;
+				if (!(forward ? page.hasNext : page.hasPrev)) break;
+			}
+			expect(seen).toEqual(ids);
+		}
+		for (let index = 0; index < ids.length; index++) {
+			const page = await read({ aroundSeq: index + 1 });
+			const single = await read({ aroundSeq: index + 1, limit: 1 });
+			expect(page.messages.find((row) => row.id === ids[index])).toEqual(single.messages[0]);
+			expect(page.hasPrev).toBe(page.minSeq !== 1);
+			expect(page.hasNext).toBe(page.maxSeq !== ids.length);
+		}
+	});
+
+	test("ambiguous duplicate tool elements cannot multiply a ledger result after admission", async () => {
+		const block = { type: "tool_use", name: "Bash", id: "tu-1-0" };
+		const id = insertMessage({
+			seq: 1,
+			role: "assistant",
+			contentJson: JSON.stringify([block, block]),
+			toolCount: 1,
+		});
+		const page = await narratorService.getPretextDocumentPage(NARRATOR_ID);
+		expect(page.messages[0]).toMatchObject({
+			id,
+			historyFallback: { reason: "invalid" },
+			contentJson: [],
+		});
+	});
+
+	test("a single wide JSON container does not hide either neighbour", async () => {
+		insertMessage({ seq: 1, role: "user", contentJson: "[]" });
+		const target = insertMessage({
+			seq: 2,
+			role: "assistant",
+			contentJson: JSON.stringify(Array(16_385).fill(0)),
+		});
+		const last = insertMessage({ seq: 3, role: "user", contentJson: "[]" });
+		const page = await narratorService.getPretextDocumentPage(NARRATOR_ID, { aroundSeq: 2 });
+		expect(page).toMatchObject({ minSeq: 2, maxSeq: 2, hasPrev: true, hasNext: true });
+		expect(page.messages[0]).toMatchObject({ id: target, historyFallback: { reason: "budget" } });
+		const tail = await narratorService.getPretextDocumentPage(NARRATOR_ID);
+		expect(tail.messages.map((row) => row.id)).toEqual([last]);
+		expect(tail.messages[0].historyFallback).toBeUndefined();
 	});
 });

@@ -35,9 +35,9 @@ import {
 	useQuotaSnapshots,
 	useRefreshQuotaSnapshots,
 } from "../../hooks/useQuotaSnapshots";
+import { describeApiError } from "../../lib/api-error";
 import { ApiError } from "../../lib/api/client";
 import { type ProviderKeyInfo, providerKeysApi } from "../../lib/api/provider-keys";
-import { describeApiError } from "../../lib/api-error";
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
 

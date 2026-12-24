@@ -12,8 +12,8 @@ import {
 	finishReadFanoutSpan,
 	isReadFanoutScopeExcluded,
 	postReadFanoutTask,
-	type ReadFanoutSpan,
 	readFanoutNow,
+	type ReadFanoutSpan,
 	receiveReadFanoutTask,
 	recordReadFanoutSql,
 	recordReadFanoutTiming,
@@ -63,9 +63,9 @@ import {
 	isTaskKind,
 	logReadSqlDiagnostic,
 	type ReadPoolTaskDiagnostics,
-	type ReadTaskDiagnostics,
 	readPoolTaskLabels,
 	readPoolTaskSnapshot,
+	type ReadTaskDiagnostics,
 	warnReadBudgetExceeded,
 	warnReadPoolFailure,
 	warnReadPoolTaskTimeout,
@@ -108,6 +108,8 @@ const QUEUE_DIAGNOSTIC_LIMIT = 32;
 const SHORT_READ_TIMEOUT_MS = 5_000;
 const SHORT_READ_MAX_QUEUE = 8;
 const SHORT_READ_MAX_QUEUE_BYTES = 2 * 1024 * 1024;
+const SCAN_READ_MAX_QUEUE = 64;
+const SCAN_READ_MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 
 export class DbReadTaskOverloadedError extends Error {
 	readonly code = "DB_READ_TASK_OVERLOADED";
@@ -185,7 +187,7 @@ interface SharedRead {
 	promise: Promise<unknown>;
 	subscribers: Set<{ progress?: RunReadTaskOptions["onProgress"] }>;
 }
-type ReadPoolProfile = "pool" | "ephemeral" | "shortReads";
+type ReadPoolProfile = "pool" | "ephemeral" | "shortReads" | "scans";
 /** Resource bookkeeping only; WorkerPool alone owns scheduling and capacity. */
 interface ReaderOwner {
 	databaseIds: Set<string>;
@@ -204,6 +206,7 @@ interface PoolState {
 	pool?: WorkerPool<ReadRequest, unknown>;
 	ephemeral?: WorkerPool<ReadRequest, unknown>;
 	shortReads?: WorkerPool<ReadRequest, unknown>;
+	scans?: WorkerPool<ReadRequest, unknown>;
 	inFlight: Map<string, SharedRead>;
 	requests: Map<string, OwnedRead>;
 	owners: Set<ReaderOwner>;
@@ -837,18 +840,20 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 }
 function runtime(profile: ReadPoolProfile): WorkerPool<ReadRequest, unknown> {
 	const s = state();
-	const short = profile === "shortReads";
+	const isolated =
+		profile === "shortReads"
+			? { maxQueued: SHORT_READ_MAX_QUEUE, maxQueuedBytes: SHORT_READ_MAX_QUEUE_BYTES }
+			: profile === "scans"
+				? { maxQueued: SCAN_READ_MAX_QUEUE, maxQueuedBytes: SCAN_READ_MAX_QUEUE_BYTES }
+				: undefined;
 	if (profile === "pool") s.config ??= readSchedulingConfig(getConfiguredConcurrency());
 	const config = profile === "pool" ? s.config : undefined;
 	s[profile] ??= new WorkerPool({
-		// Short reads and the one-shot emergency scan each have their own bounded slot.
+		// Short reads, whole-table scans and the one-shot emergency scan each have their own
+		// bounded slot.
 		concurrency: config?.concurrency ?? 1,
-		maxQueued: short
-			? SHORT_READ_MAX_QUEUE
-			: (config?.maxQueued ?? COMPATIBLE_EPHEMERAL_MAX_QUEUED),
-		maxQueuedBytes: short
-			? SHORT_READ_MAX_QUEUE_BYTES
-			: (config?.maxQueuedBytes ?? DB_READ_QUEUE_MAX_BYTES),
+		maxQueued: isolated?.maxQueued ?? config?.maxQueued ?? COMPATIBLE_EPHEMERAL_MAX_QUEUED,
+		maxQueuedBytes: isolated?.maxQueuedBytes ?? config?.maxQueuedBytes ?? DB_READ_QUEUE_MAX_BYTES,
 		...(config
 			? {
 					maxQueuedPerKey: config.maxQueuedPerScope,
@@ -862,7 +867,7 @@ function runtime(profile: ReadPoolProfile): WorkerPool<ReadRequest, unknown> {
 					},
 				}
 			: {}),
-		timeoutMs: short ? SHORT_READ_TIMEOUT_MS : DEFAULT_TASK_TIMEOUT_MS,
+		timeoutMs: profile === "shortReads" ? SHORT_READ_TIMEOUT_MS : DEFAULT_TASK_TIMEOUT_MS,
 		reuse: profile !== "ephemeral",
 		create: (context) => createReader(context, profile),
 		onTaskComplete(timing) {
@@ -1107,6 +1112,18 @@ export function runShortReadTask(
 		undefined,
 		"shortReads",
 	);
+}
+/**
+ * One reader of its own for aggregates that read most of a table (usage statistics). They run
+ * one after another and never hold an ordinary reader, so narrator reads do not wait for them;
+ * identical statements requested at the same time share one execution.
+ */
+export function runScanReadTask<T>(
+	dbPath: string,
+	params: DbReadTaskParams,
+	options: RunReadTaskOptions = {},
+): Promise<T> {
+	return runReadTaskInternal<T>(dbPath, params, options, false, false, undefined, "scans");
 }
 /** Bounded one-shot isolation may bypass a disabled reusable pool, never maintenance/exit. */
 export function runEphemeralReadTask<T>(
@@ -1527,11 +1544,13 @@ export function shutdownDbWorkerPool(
 	const pool = s.pool;
 	const ephemeral = s.ephemeral;
 	const shortReads = s.shortReads;
+	const scans = s.scans;
 	const closing = Promise.all([
 		s.upgrade,
 		pool?.close(reason),
 		ephemeral?.close(reason),
 		shortReads?.close(reason),
+		scans?.close(reason),
 	]).then(async () => {
 		await Promise.all([...s.owners].map((owner) => owner.close()));
 		if (s.pool === pool) {
@@ -1540,6 +1559,7 @@ export function shutdownDbWorkerPool(
 		}
 		if (s.ephemeral === ephemeral) s.ephemeral = undefined;
 		if (s.shortReads === shortReads) s.shortReads = undefined;
+		if (s.scans === scans) s.scans = undefined;
 		s.inFlight.clear();
 		s.closing = undefined;
 	});
@@ -1652,8 +1672,7 @@ export function getDbReadSchedulingPressure(): {
 			reason === null &&
 			Boolean(
 				queued > 0 ||
-					(shared &&
-						(normalHeld >= normalCapacity || shared.retiring > 0 || shared.quarantined > 0)),
+				(shared && (normalHeld >= normalCapacity || shared.retiring > 0 || shared.quarantined > 0)),
 			),
 	};
 }
@@ -1668,6 +1687,7 @@ export function getDbWorkerPoolStats() {
 		busy: [...s.requests.values()].filter(
 			({ request }) =>
 				request.profile !== "shortReads" &&
+				request.profile !== "scans" &&
 				(request.phase.phase === "running" || request.phase.phase === "dispatching"),
 		).length,
 		queued: (stats?.queued ?? 0) + (ephemeral?.queued ?? 0),
@@ -1681,6 +1701,7 @@ export function getDbWorkerPoolStats() {
 		main: stats ?? null,
 		ephemeral: ephemeral ?? null,
 		shortReads: s.shortReads?.stats ?? null,
+		scans: s.scans?.stats ?? null,
 		activeByClass: stats?.activeByClass ?? { normal: 0, short: 0 },
 		queuedByClass: stats?.queuedByClass ?? { normal: 0, short: 0 },
 		queuedBytesByClass: stats?.queuedBytesByClass ?? { normal: 0, short: 0 },

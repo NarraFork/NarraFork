@@ -5,7 +5,7 @@ import type { RemotePeerReleasePlan } from "./remote-peer-release-prepare";
 /** Compatibility default only; live CI derives identity from validated GITHUB_REPOSITORY. */
 export const CI_RELEASE_REPOSITORY = OFFICIAL_GITHUB_REPOSITORY;
 export const CI_RELEASE_WORKFLOW = ".github/workflows/release.yml";
-export const CI_RELEASE_BUN = "1.4.5";
+export const CI_RELEASE_BUN = "1.5.0";
 export const CI_RELEASE_TARGETS = [
 	{
 		target: "linux-x64",
@@ -60,14 +60,15 @@ export const CI_RELEASE_TARGETS = [
 		target: "darwin-arm64",
 		platform: "darwin-arm64",
 		suffix: "macos-arm64",
-		buildRunner: "macos-15",
-		smokeRunner: "macos-15",
+		buildRunner: "macos-26",
+		smokeRunner: "macos-26",
 	},
 ] as const;
 export type CiReleaseTarget = (typeof CI_RELEASE_TARGETS)[number]["target"];
 
 export interface CiReleaseChangelog {
 	version: string;
+	channel?: "stable";
 	date: string;
 	en: string;
 	"zh-CN": string;

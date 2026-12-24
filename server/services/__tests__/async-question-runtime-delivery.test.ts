@@ -5,10 +5,13 @@ import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
+	narratorQuestionEvents,
 	narratorQuestions,
 	narrators,
 	narratorToolCalls,
+	users,
 } from "../../db/schema";
+import type { AgentConfig } from "../../lib/agent/types";
 import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import type { ActiveNarrator } from "../narrator-session-state";
 import { drainRuntimeTestWork, expectRuntimeTestFailure } from "./agent-runtime-test-database";
@@ -21,12 +24,15 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const {
 	scheduleQuestionAnswerDelivery,
+	retryDeferredQuestionAnswerDeliveries,
 	drainInjectionsIntoHistory,
 	drainAndPersistPendingInjections,
 	isQuestionAnswerWakeEligible,
 	isQuestionAnswerDeliveryReady,
 	interruptNarrator,
 	consumeQuestionAnswerModelReceipts,
+	questionAnswersMatchRecallScope,
+	buildContextManagementHooks,
 } = await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const { MAILBOX_LIMITS } = await import("../agent-runtime/limits");
@@ -40,6 +46,7 @@ async function captureQuestionRequests(
 	groups: number[] | ((turn: number) => number),
 	receipts: { id: string; text: string }[] = [],
 	currentText = receipts.map(({ text }) => text).join("\n"),
+	hooks: Pick<AgentConfig, "rebuildRequestHistory" | "beforeQuestionModelInput"> = {},
 ) {
 	const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 	const { agentLoop } = await import("../../lib/agent/loop");
@@ -55,8 +62,9 @@ async function captureQuestionRequests(
 		formatTools: (tools: unknown) => tools,
 		// The loop's own rows, through the real first projection stage, in a minimal wire shape.
 		buildHistory: async (rows: import("../../lib/agent/provider").DbMessage[]) => {
-			const { turns } = await projectHistory(rows, { strict: false });
+			const { turns, replayedInjectionMessageIds } = await projectHistory(rows, { strict: false });
 			return {
+				replayedInjectionMessageIds,
 				history: turns.map((turn) =>
 					turn.kind === "input"
 						? {
@@ -127,6 +135,7 @@ async function captureQuestionRequests(
 				locale: "en",
 				signal: running.abortController.signal,
 				permissionHandler: async () => ({ behavior: "allow" }),
+				...hooks,
 				getQuestionModelReceipts: () => [
 					...receipts,
 					...(running._questionAnswerModelReceipts?.values() ?? []),
@@ -257,15 +266,13 @@ function persistAnswer(
 		.run();
 	return text;
 }
-async function seedQuestion() {
+async function seedQuestionTool(toolName: "GenUI" | "AskUserQuestion", input: object) {
 	db.insert(narratorMessages)
 		.values({
 			id: "ask",
 			narratorId,
 			role: "assistant",
-			contentJson: [
-				{ type: "tool_use", id: "question-tool", name: "AskUserQuestion", input: { async: true } },
-			],
+			contentJson: [{ type: "tool_use", id: "question-tool", name: toolName, input }],
 			createdAt: time,
 		})
 		.run();
@@ -281,12 +288,16 @@ async function seedQuestion() {
 			messageId: "ask",
 			narratorId,
 			toolUseId: "question-tool",
-			toolName: "AskUserQuestion",
-			inputJson: { async: true },
+			toolName,
+			inputJson: input,
 			status: "success",
 			createdAt: time,
 		})
 		.run();
+}
+
+async function seedQuestion() {
+	await seedQuestionTool("AskUserQuestion", { async: true });
 	const { createAsyncQuestion } = await import("../narrator-question-service");
 	return (
 		await createAsyncQuestion({
@@ -304,6 +315,55 @@ async function seedQuestion() {
 			executionPrincipal: { version: 1, userId: null },
 		})
 	).record;
+}
+
+async function seedGenUiRequest() {
+	const definition = {
+		version: 1,
+		title: "Cache",
+		context: "Choose a cache",
+		source:
+			'<Stack><TextInput bind="choice" defaultValue="Redis" /><Button onClick={submit()}>Save</Button></Stack>',
+	};
+	await seedQuestionTool("GenUI", { action: "request", ...definition });
+	return {
+		id: "request",
+		narratorId,
+		toolCallId: "question-call",
+		toolUseId: "question-tool",
+		origin: "input_request",
+		questionsJson: definition,
+		executionPrincipalJson: { version: 1, userId: "owner" },
+		assignedUserId: "reviewer",
+		assignmentVersion: 3,
+		createdAt: time,
+	} as const;
+}
+
+async function seedGenUiDecision(status: "answered" | "dismissed") {
+	const request = await seedGenUiRequest();
+	persistAnswer("answer", `Stored form ${status}`, 2);
+	writeRuntimeCountersSync(db, narratorId, [exactly("next_seq", 2)]);
+	db.insert(narratorQuestions)
+		.values({
+			...request,
+			submissionId: "winner",
+			status,
+			answersJson: status === "answered" ? { fields: { choice: "Redis" }, message: "" } : null,
+			answerMessageId: "answer",
+			decidedBy: "reviewer",
+			decidedAt: time,
+		})
+		.run();
+	db.insert(narratorQuestionEvents)
+		.values({
+			questionId: "request",
+			messageId: "answer",
+			kind: status === "answered" ? "answer" : "dismissal",
+			createdAt: time,
+		})
+		.run();
+	return request.questionsJson;
 }
 
 beforeEach(async () => {
@@ -411,6 +471,65 @@ describe("async question receipt runtime adoption", () => {
 		);
 		expect(row?.text).toContain("完整回答见消息 answer");
 	});
+	test("a running loop checks the source and adopts the full GenUI answer when a rebuild replaces its short notice", async () => {
+		const request = await seedGenUiRequest();
+		const userId = request.assignedUserId;
+		db.insert(users)
+			.values({ id: userId, username: userId, passwordHash: "unused", createdAt: time })
+			.run();
+		db.update(narrators).set({ ownerUserId: userId }).where(eq(narrators.id, narratorId)).run();
+		db.insert(narratorQuestions)
+			.values({ ...request, status: "open" })
+			.run();
+		const running = {
+			...active(),
+			alive: true,
+			_loopRunning: true,
+			abortController: new AbortController(),
+			_questionAnswerModelReceipts: new Map(),
+		};
+		activeNarrators.set(narratorId, running);
+		backgroundOccupancyStore.setRuntimeLive(narratorId, true);
+		const { submitGenUiRequest } = await import("../gen-ui/input-request");
+		const choice = `${"缓存".repeat(850)}请保留完整回答`;
+		const { answerMessageId } = await submitGenUiRequest({
+			narratorId,
+			userId,
+			requestId: request.id,
+			submission: {
+				status: "submitted",
+				submissionId: "long-answer",
+				assignmentVersion: request.assignmentVersion,
+				revision: 1,
+				message: "",
+				fields: { choice },
+			},
+		});
+		const { rebuildRequestHistory } = buildContextManagementHooks({
+			narratorId,
+			locale: "en",
+			getModel: () => "model",
+			getProvider: () => "questionruntime",
+			questionReceipts: running._questionAnswerModelReceipts,
+		});
+		const checked: string[][] = [];
+		const evidence = await captureQuestionRequests(running, request.id, [1], [], "", {
+			rebuildRequestHistory,
+			beforeQuestionModelInput: async (ids) => {
+				checked.push([...ids]);
+				if (!ids.size) return;
+				expect(await questionAnswersMatchRecallScope(narratorId, ids, "owner")).toBe(true);
+				expect(await questionAnswersMatchRecallScope(narratorId, ids, userId)).toBe(false);
+			},
+		});
+		expect(evidence.injected[0]?.text).toContain(`完整回答见消息 ${answerMessageId}`);
+		const text = providerUserText(evidence.requests[1]);
+		expect(text.split(choice)).toHaveLength(2);
+		expect(text).not.toContain("完整回答见消息");
+		expect(checked).toEqual([[], [answerMessageId]]);
+		expect(evidence.adopted).toEqual(checked);
+		await waitForAnswerAdoption(answerMessageId);
+	});
 	test("safe tool boundary supplies the receipt once, preserving human origin", async () => {
 		const text = persistAnswer();
 		await scheduleQuestionAnswerDelivery(narratorId, "answer", text, undefined);
@@ -447,6 +566,34 @@ describe("async question receipt runtime adoption", () => {
 		const running = active();
 		expect(await drainAndPersistPendingInjections(running)).toContain(text);
 		expect(running._runPersonActed).toBe(true);
+	});
+	test("only the answering person's own reply to a question counts as their input; a receipt nobody is named on withdraws it", async () => {
+		db.insert(users)
+			.values({ id: "reviewer", username: "reviewer", passwordHash: "fixture", createdAt: time })
+			.run();
+		const question = await seedQuestion();
+		const { answerAsyncQuestion } = await import("../narrator-question-service");
+		const answer = await answerAsyncQuestion(question.id, {
+			answers: { choice: "Memory" },
+			userId: "reviewer",
+		});
+		expect(answer.ok).toBe(true);
+		const running = { ...active(), _personalInputUserId: "owner" };
+		await drainAndPersistPendingInjections(running);
+		expect(running._personalInputUserId).toBe("reviewer");
+		const later = persistAnswer("later", "receipt with no recorded answerer", 9);
+		await scheduleQuestionAnswerDelivery(narratorId, "later", later, undefined);
+		await drainAndPersistPendingInjections(running);
+		expect(running._personalInputUserId).toBeUndefined();
+	});
+	test("a submitted GenUI form is an agent-made page, not the person's own input", async () => {
+		await seedGenUiDecision("answered");
+		expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(1);
+		const running = { ...active(), _personalInputUserId: "reviewer" };
+		expect((await drainInjectionsIntoHistory(running, "en")).text).toContain(
+			"Stored form answered",
+		);
+		expect(running._personalInputUserId).toBeUndefined();
 	});
 	test("receipt landing between the pre-pass drain and history read is not supplied twice", async () => {
 		const text = persistAnswer();
@@ -502,7 +649,52 @@ describe("async question receipt runtime adoption", () => {
 			.get();
 		expect(restored?.status).toBe("open");
 		expect(restored?.answerMessageId).toBeNull();
+		expect(restored?.assignmentVersion).toBe(1);
 		expect(isQuestionAnswerDeliveryReady(narratorId, answer.record.answerMessageId)).toBe(false);
+	});
+	test.each(["answered", "dismissed"] as const)(
+		"retries a saved %s GenUI receipt once and invalidates its submission on rewind",
+		async (status) => {
+			const definition = await seedGenUiDecision(status);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(1);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
+			const first = await drainInjectionsIntoHistory(active(), "en");
+			expect(first.text).toContain(`Stored form ${status}`);
+			expect(first.parts).toEqual([{ text: first.text, messageId: "answer" }]);
+			expect((await drainInjectionsIntoHistory(active(), "en")).parts).toEqual([]);
+			const { narratorMessageQueries } = await import("../narrator-messages");
+			await narratorMessageQueries.deleteMessage(narratorId, "answer", { skipRevert: true });
+			expect(db.select().from(narratorQuestions).get()).toMatchObject({
+				status: "open",
+				questionsJson: definition,
+				assignedUserId: "reviewer",
+				assignmentVersion: 4,
+				submissionId: null,
+				answerMessageId: null,
+				answersJson: null,
+				decidedAt: null,
+				decidedBy: null,
+			});
+			expect(db.select().from(narratorQuestionEvents).all()).toEqual([]);
+			expect(isQuestionAnswerDeliveryReady(narratorId, "answer")).toBe(false);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
+		},
+	);
+	test("removing both the GenUI request and its reply withdraws rather than reopens it", async () => {
+		await seedGenUiDecision("answered");
+		const { reconcileQuestionHistoryInTransaction } = await import("../narrator-question-history");
+		db.transaction((tx) =>
+			reconcileQuestionHistoryInTransaction(tx, narratorId, {
+				deletedToolBlocks: [{ messageId: "ask", toolUseId: "question-tool" }],
+				deletedMessageIds: ["answer"],
+			}),
+		);
+		expect(db.select().from(narratorQuestions).get()).toMatchObject({
+			status: "withdrawn",
+			assignmentVersion: 3,
+			submissionId: null,
+			answerMessageId: null,
+		});
 	});
 	test("unlinking the original shared request withdraws it while a fork retains its background row", async () => {
 		const question = await seedQuestion();
@@ -645,9 +837,8 @@ describe("async question receipt runtime adoption", () => {
 		} as ActiveNarrator;
 		activeNarrators.set(narratorId, running);
 		backgroundOccupancyStore.setRuntimeLive(narratorId, true);
-		const { answerAsyncQuestion, retryQuestionAnswerDelivery } = await import(
-			"../narrator-question-service"
-		);
+		const { answerAsyncQuestion, retryQuestionAnswerDelivery } =
+			await import("../narrator-question-service");
 		const answer = await answerAsyncQuestion(question.id, {
 			answers: { choice: "UNIQUE_MODEL_ANSWER" },
 		});

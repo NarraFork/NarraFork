@@ -19,18 +19,13 @@ import {
 	UI_MARKUP_LIMITS,
 	visitElements,
 } from "@shared/gen-ui-markup";
+import { GEN_UI_KIT_GUIDANCE } from "@shared/gen-ui-tool-policy";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { builtinComponentNames } from "./compiler";
 import { type AuthorizeFile, uiError, workspaceKey } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
-import { buildKit, type KitBuildOptions, type KitSnapshot, readKit } from "./kit";
-import {
-	consumeKitApproval,
-	getKitRequest,
-	hasKitApproval,
-	requestKitBuild,
-	suggestKitBuild,
-} from "./kit-requests";
+import { buildKit, type KitBuildOptions, readKit } from "./kit";
+import { consumeKitApproval, getKitRequest, hasKitApproval, requestKitBuild } from "./kit-requests";
 
 export type KitToolInput =
 	| {
@@ -63,11 +58,11 @@ export const KIT_AUTHORING_GUIDE = `To make previews use THIS project's componen
    - "root" is the directory holding the project's vite.config, relative to the workspace root.
    - List small reusable widgets (buttons, cards, inputs, layout primitives), not whole pages.
 2. If components need providers or global CSS, write ${GEN_UI_KIT_DIRECTORY}/setup.tsx default-exporting a component ({ children }) that mirrors what the app's entry file wraps around the app.
-3. Call GenUI {action:"kit_build"}. A build needs the user's confirmation, which they give in the chat UI.`;
+3. Use {action:"kit_build"}. A build needs the user's confirmation, which they give in the chat UI.`;
 
 const BUILD_PENDING =
 	"The component kit build is waiting for the user's confirmation, shown to them in the chat. Carry on with other work; you will be told when it is approved. Do not call kit_build again before then.";
-const PREBUILT_REFUSED = `Nothing was built or recorded. A prebuilt bundle cannot be registered as the component kit: NarraFork runs the project's Vite build itself and signs the result. Call GenUI {action:"kit_build"} without skip_build; the user's approval still stands.`;
+const PREBUILT_REFUSED = `Nothing was built or recorded. A prebuilt bundle cannot be registered as the component kit: NarraFork runs the project's Vite build itself and signs the result. Use {action:"kit_build"} without skip_build; the user's approval still stands.`;
 
 function authorizer(env: KitToolEnvironment): AuthorizeFile {
 	return async (path) => {
@@ -81,55 +76,6 @@ function notice(status: GenUiKitStatus, request: GenUiKitRequest | null): GenUiK
 		state: status.state,
 		...(request ? { request: { id: request.id, kind: request.kind, state: request.state } } : {}),
 	};
-}
-
-interface KitPrompt {
-	/** Goes on this result's card: a new prompt, or an approval the agent should act on. */
-	shown: GenUiKitRequest | null;
-	/** The workspace's open request, shown or not: what the agent is told about. */
-	open: GenUiKitRequest | null;
-}
-
-/**
- * Whether to put a "build your kit?" prompt in front of the user. Passive and at most
- * once: a prompt already in the conversation is not repeated under every later result, a
- * workspace the user declined is not asked again, and one with no package.json is not a
- * frontend project worth asking about.
- */
-async function suggest(env: KitToolEnvironment, snapshot: KitSnapshot): Promise<KitPrompt> {
-	const key = workspaceKey(env.workspace);
-	const narratorId = env.ctx.narratorId;
-	const { state, reason } = snapshot.status;
-	let created: GenUiKitRequest | null = null;
-	if (state === "stale") {
-		created = suggestKitBuild(narratorId, key, "update", reason ?? "The kit is out of date");
-	} else if (state === "unbuilt") {
-		created = suggestKitBuild(narratorId, key, "build", "kit.json has not been built yet");
-	} else if (
-		state === "builtin" &&
-		(await env.backend.fileExists(
-			env.backend.paths.resolve(snapshot.location.root, "package.json"),
-		))
-	) {
-		created = suggestKitBuild(
-			narratorId,
-			key,
-			"build",
-			"This workspace has no component kit; previews use the built-in components",
-		);
-	}
-	const open = getKitRequest(narratorId, key);
-	return { shown: created ?? (open?.state === "approved" ? open : null), open };
-}
-
-/** Kit notice for a result that is not itself about the kit. Never fails its caller. */
-export async function kitNoticeFor(env: KitToolEnvironment): Promise<GenUiKitNotice | undefined> {
-	try {
-		const snapshot = await readKit(env.backend, env.workspace, authorizer(env), env.ctx.signal);
-		return notice(snapshot.status, (await suggest(env, snapshot)).shown);
-	} catch {
-		return undefined;
-	}
 }
 
 /** Edit distance, bounded: names this far apart are not a typo of each other anyway. */
@@ -179,18 +125,6 @@ function unknownTagLines(unknown: string[], available: readonly string[]): strin
 		.join("\n");
 }
 
-/**
- * What the agent is told about the kit prompt on a render. The user is asked once per
- * workspace, so the agent hears about it once too: repeating it under every render reads as
- * "every render bothers the user" and makes agents avoid re-rendering to fix mistakes.
- */
-function describeRenderRequest(prompt: KitPrompt): string {
-	if (prompt.shown?.state === "approved") return describeRequest(prompt.shown).trim();
-	if (prompt.shown)
-		return "The user has just been asked, once, whether to build a component kit for this workspace. Do not build until they confirm; you will be told if they do. Rendering again does not ask them again.";
-	return "";
-}
-
 function describeRequest(request: GenUiKitRequest | null): string {
 	if (!request) return "";
 	return request.state === "approved"
@@ -228,7 +162,6 @@ async function render(
 			output: `Nothing was rendered: none of these tags exist.\n${unknownTagLines(unknown, available)}\nThe ${project ? "project" : "built-in Mantine"} kit provides: ${available.slice(0, 200).join(", ")}. Plain HTML tags (div, span, p, h1-h6, ul, li, table, img, a…) are also allowed.`,
 		};
 	}
-	const prompt = await suggest(env, snapshot);
 	const state = collectUiState(parsed.nodes);
 	const unbound = state.read.filter((name) => !state.bound.includes(name)).slice(0, 8);
 	const problems = parsed.diagnostics
@@ -237,7 +170,6 @@ async function render(
 	const metadata = {
 		genUiInline: { version: 1, kit: project ? "project" : "builtin" },
 		genUiInspection: { workspaceKey: workspaceKey(env.workspace) },
-		genUiKit: notice(snapshot.status, prompt.shown),
 	};
 	const notes = [
 		...(unknown.length
@@ -251,13 +183,11 @@ async function render(
 				]
 			: []),
 		...(problems.length ? [`Parts of the markup were ignored:\n${problems.join("\n")}`] : []),
-		...(snapshot.status.state === "stale"
-			? ["The kit is out of date; this used the last built bundle."]
+		...(snapshot.status.state === "stale" || snapshot.status.state === "invalid"
+			? [
+					`Project kit is ${snapshot.status.state}; used ${project ? "the last built bundle" : "built-in components"}.`,
+				]
 			: []),
-		...(snapshot.status.state === "invalid"
-			? [`kit.json is invalid (${snapshot.status.reason}); fix it before the next build.`]
-			: []),
-		describeRenderRequest(prompt),
 		`Inspect: ${JSON.stringify({ action: "inspect", toolUseId: env.ctx.currentToolUseId, toolCallId: env.ctx.toolCallBinding?.toolCallId })}`,
 	];
 	if (input.wait) return waitForForm(input, env, state.actions, notes, metadata);
@@ -285,28 +215,30 @@ async function waitForForm(
 	metadata: ToolResult["metadata"],
 ): Promise<ToolResult> {
 	const toolUseId = env.ctx.currentToolUseId;
-	const refusal = !actions.includes("submit")
-		? "Nothing was shown: wait: true needs a submit() control and this UI has none. Add a button with onClick={submit()} and render again."
-		: !toolUseId
-			? "This call cannot wait for a form; render it without wait."
-			: (() => {
-					try {
-						assertRuntimeCanAskQuestion(runtimePolicyForContext(env.ctx));
-						return null;
-					} catch {
-						return "Nothing was shown: nobody can answer a form in this session, so wait: true is unavailable. Render without wait, or carry on with sensible defaults.";
-					}
-				})();
-	if (refusal || !toolUseId)
-		return {
-			output: [refusal ?? "", ...notes].filter(Boolean).join("\n"),
-			isError: true,
-			title: input.title,
-			metadata,
-		};
+	const toolCallId = env.ctx.toolCallBinding?.toolCallId;
+	const refuse = (reason: string): ToolResult => ({
+		output: [reason, ...notes].filter(Boolean).join("\n"),
+		isError: true,
+		title: input.title,
+		metadata,
+	});
+	if (!actions.includes("submit"))
+		return refuse(
+			"Nothing was shown: wait: true needs a submit() control and this UI has none. Add a button with onClick={submit()} and render again.",
+		);
+	if (!toolUseId || !toolCallId?.trim())
+		return refuse("This call cannot wait for a form; render it without wait.");
+	try {
+		assertRuntimeCanAskQuestion(runtimePolicyForContext(env.ctx));
+	} catch {
+		return refuse(
+			"Nothing was shown: nobody can answer a form in this session, so wait: true is unavailable. Render without wait, or carry on with sensible defaults.",
+		);
+	}
 	const outcome = await waitForGenUiForm({
 		narratorId: env.ctx.narratorId,
 		toolUseId,
+		toolCallId,
 		signal: env.ctx.signal,
 	});
 	const answer = describeGenUiFormOutcome(outcome);
@@ -318,12 +250,14 @@ async function waitForForm(
 	};
 }
 
+export const FILE_APP_GUIDANCE =
+	"File apps run offline, including with a project kit. Bundle assets and data locally; do not rely on live requests or remote images, styles or fonts.";
 async function status(env: KitToolEnvironment): Promise<ToolResult> {
 	const snapshot = await readKit(env.backend, env.workspace, authorizer(env), env.ctx.signal);
 	await env.check();
 	const request = getKitRequest(env.ctx.narratorId, workspaceKey(env.workspace));
 	const { state, reason, builtAt } = snapshot.status;
-	const lines: string[] = [];
+	const lines: string[] = [GEN_UI_KIT_GUIDANCE];
 	if (state === "builtin") {
 		lines.push(
 			"No project component kit. UI renders with the built-in components: every export of @mantine/core (Stack, Group, Card, Text, Title, Button, Badge, Table, Tabs, Accordion, TextInput, Select, Checkbox, Slider, SegmentedControl, Progress, Alert…). You do not need a kit to render.",
@@ -336,10 +270,10 @@ async function status(env: KitToolEnvironment): Promise<ToolResult> {
 		if (snapshot.manifest) lines.push(describeGenUiKitCatalog(snapshot.manifest));
 		if (state !== "ready") lines.push(KIT_AUTHORING_GUIDE);
 	}
-	lines.push(describeRequest(request).trim());
+	lines.push(FILE_APP_GUIDANCE, describeRequest(request).trim());
 	return {
 		output: lines.filter(Boolean).join("\n\n"),
-		metadata: { genUiKit: notice(snapshot.status, request) },
+		metadata: { genUiKit: notice(snapshot.status, null) },
 	};
 }
 
@@ -350,14 +284,30 @@ async function build(
 	const key = workspaceKey(env.workspace);
 	const before = await readKit(env.backend, env.workspace, authorizer(env), env.ctx.signal);
 	await env.check();
+	// A speculative call without a usable manifest should not ask the user to run Vite.
+	if (!before.manifest) {
+		const reason = before.status.reason ?? "kit.json is missing";
+		// An approved build is still wanted: say what to fix, not that there is nothing to build.
+		if (hasKitApproval(env.ctx.narratorId, key))
+			return {
+				isError: true,
+				output: `Nothing was built: ${reason}. Fix kit.json and call kit_build again; the user's approval still stands. Use kit_status for the manifest format.`,
+				metadata: {
+					genUiKit: notice(before.status, getKitRequest(env.ctx.narratorId, key)),
+				},
+			};
+		return {
+			isError: true,
+			output: `No build requested: ${reason}. ${GEN_UI_KIT_GUIDANCE} Use kit_status for the manifest format.`,
+		};
+	}
 	if (!hasKitApproval(env.ctx.narratorId, key)) {
-		// The agent asked for it explicitly, so a previously declined prompt is re-opened.
 		const request = requestKitBuild(
 			env.ctx.narratorId,
 			key,
 			before.status.hash ? "update" : "build",
-			"The agent wants to build the project's component kit",
-			true,
+			"Use the project's components for the requested prototype",
+			{ toolCallId: env.ctx.toolCallBinding?.toolCallId, toolUseId: env.ctx.currentToolUseId },
 		);
 		return {
 			output: BUILD_PENDING,
@@ -396,7 +346,7 @@ async function build(
 	}
 	consumeKitApproval(env.ctx.narratorId, key);
 	return {
-		output: `Built the component kit: ${result.status.components.length} components. Inline UI and previews in this workspace now use the project's components.\n\n${describeGenUiKitCatalog(result.manifest)}`,
+		output: `Built the component kit: ${result.status.components.length} components. Inline UI and previews in this workspace now use the project's components. ${FILE_APP_GUIDANCE}\n\n${describeGenUiKitCatalog(result.manifest)}`,
 		metadata: { genUiKit: notice(result.status, null) },
 	};
 }

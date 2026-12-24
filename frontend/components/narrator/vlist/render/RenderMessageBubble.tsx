@@ -212,8 +212,7 @@ function CommandBubble({
 	openAttachmentLabel?: string;
 }) {
 	const bodyBlock = measured.blocks.find((block) => block.kind === "code") as
-		| PreparedCodeBlock
-		| undefined;
+		PreparedCodeBlock | undefined;
 	const lines = useMemo(() => {
 		if (!bodyBlock || !measured.expanded) return [];
 		return layoutWithLines(bodyBlock.prepared, measured.contentWidth, bodyBlock.lineHeight).lines;
@@ -263,7 +262,7 @@ function CommandBubble({
 					if (!frame) return null;
 					return (
 						<UserAttachmentView
-							// biome-ignore lint/suspicious/noArrayIndexKey: immutable message attachment order
+							// immutable message attachment order
 							key={`${block.tag}-${index}`}
 							block={block}
 							top={contentTop + frame.top}
@@ -305,7 +304,7 @@ function CommandBubble({
 						{measured.expanded ? (
 							lines.map((line, i) => (
 								<div
-									// biome-ignore lint/suspicious/noArrayIndexKey: expansion lines are a stable ordered list
+									// expansion lines are a stable ordered list
 									key={i}
 									style={{
 										position: "absolute",
@@ -486,7 +485,7 @@ function UserBubble({
 					if (block.tag === "user-quote-chips") {
 						return (
 							<UserQuoteChips
-								// biome-ignore lint/suspicious/noArrayIndexKey: chip rows sit before or after the body
+								// chip rows sit before or after the body
 								key={`user-quote-chips-${index}`}
 								block={block}
 								top={top}
@@ -509,7 +508,7 @@ function UserBubble({
 					}
 					return (
 						<UserAttachmentView
-							// biome-ignore lint/suspicious/noArrayIndexKey: attachment blocks are a stable ordered list (message body order)
+							// attachment blocks are a stable ordered list (message body order)
 							key={index}
 							block={block}
 							top={top}
@@ -531,7 +530,7 @@ function UserBubble({
 					>
 						{lines.map((line, i) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: body lines are a stable ordered list
+								// body lines are a stable ordered list
 								key={i}
 								style={{
 									position: "absolute",
@@ -600,7 +599,7 @@ function UserQuoteChips({
 				const preview = quote.text.length > 600 ? `${quote.text.slice(0, 600)}…` : quote.text;
 				return (
 					<Tooltip
-						// biome-ignore lint/suspicious/noArrayIndexKey: chip order is the stored quote order
+						// chip order is the stored quote order
 						key={index}
 						label={
 							<span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{preview}</span>
@@ -807,7 +806,7 @@ function UserInlineFlow({
 		>
 			{lines.map(({ fragments, top: rowTop, height }, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{ position: "absolute", top: rowTop, left: 0, height }}
 				>
@@ -822,7 +821,7 @@ function UserInlineFlow({
 						const margin = image ? COMPOSER_IMAGE_MARGIN : atom ? USER_INLINE_CHIP_MARGIN : 0;
 						return (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={index}
 								style={{
 									position: "absolute",

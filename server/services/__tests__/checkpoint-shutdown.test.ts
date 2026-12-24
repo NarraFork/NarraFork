@@ -27,17 +27,15 @@ const executor = await import("../narrator-executor");
 const session = await import("../narrator-session");
 const runs = await import("../agent-runtime/run");
 const { getExecutionOwner, getRunControl } = await import("../agent-runtime/ownership");
-const { CheckpointStop, freezeCheckpointStopAdmission, isCheckpointStop } = await import(
-	"../agent-runtime/checkpoint-stop"
-);
+const { CheckpointStop, freezeCheckpointStopAdmission, isCheckpointStop } =
+	await import("../agent-runtime/checkpoint-stop");
 const { executeTool } = await import("../../lib/agent/tool-executor");
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
 const { requestPermissionRuleTool } = await import("../../lib/agent/tools/request-permission-rule");
 const { checkpointPreparedUpdateFence } = await import("../update-service");
 const { getPlannedUpdateStartupProtection } = await import("../update-recovery-service");
-const { activeNarrators, claimNarratorRuntime, hasNarratorRuntimeClaim } = await import(
-	"../narrator-session-state"
-);
+const { activeNarrators, claimNarratorRuntime, hasNarratorRuntimeClaim } =
+	await import("../narrator-session-state");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { settings } = await import("../../lib/settings");
 const provider = await import("../../lib/agent/provider");
@@ -504,143 +502,150 @@ test("a completed creator turn is not needed to checkpoint a remaining session",
 	}
 });
 
-test.each([
-	false,
-	true,
-])("checkpoint drains the Agent receipt before its preparing child unwinds (preparation failure=%s)", async (failPreparation) => {
-	const parentId = ids[1];
-	const { agentTool } = await import("../../lib/agent/tools/task");
-	const previous = toolRegistry.get("Agent");
-	toolRegistry.register(agentTool);
-	const preparingChild = Promise.withResolvers<string>();
-	const releasePreparation = Promise.withResolvers<void>();
-	const writingReceipt = Promise.withResolvers<void>();
-	const releaseWrite = Promise.withResolvers<void>();
-	const parentParked = Promise.withResolvers<void>();
-	const ensure = session.ensureNarrator;
-	spyOn(session, "ensureNarrator").mockImplementation(async (...args) => {
-		if (args[0] !== parentId) {
-			spawnedIds.add(args[0]);
-			preparingChild.resolve(args[0]);
-			await releasePreparation.promise;
-			if (failPreparation) throw new Error("Preparation interrupted by restart");
-		}
-		return ensure(...args);
-	});
-	const { narratorStore } = await import("../narrator-store");
-	const settle = narratorStore.settleTool;
-	spyOn(narratorStore, "settleTool").mockImplementation(async (...args) => {
-		if (args[0] === "slow-agent-receipt") {
-			writingReceipt.resolve();
-			await releaseWrite.promise;
-		}
-		return settle(...args);
-	});
-	const begin = coordinator.beginNarratorResponseActivity;
-	spyOn(coordinator, "beginNarratorResponseActivity").mockImplementation((id, signal, options) => {
-		const gate = begin(id, signal, options);
-		if (id === parentId && coordinator.getUpdateCoordinationStatus().scheduled)
-			parentParked.resolve();
-		return gate;
-	});
-	let parentCalls = 0;
-	let childCalls = 0;
-	providerScript = async function* (params) {
-		params.onRequestStart?.();
-		if (params.stickySessionKey !== parentId) childCalls++;
-		if (params.stickySessionKey === parentId && ++parentCalls === 1) {
-			yield {
-				toolUses: [
-					{
-						toolUseId: "slow-agent-receipt",
-						name: "Agent",
-						input: { prompt: "Independent child", description: "Slow child" },
-					},
-				],
-			};
-		} else yield { text: "done" };
-	};
-	db.update(narrators)
-		.set({ status: "working", permissionMode: "bypassPermissions", ownerUserId: "checkpoint-user" })
-		.where(eq(narrators.id, parentId))
-		.run();
-	let child: ReturnType<typeof getRunControl>;
-	try {
-		const parent = await runs.startNarratorRun({
-			narratorId: parentId,
-			active: active(parentId),
-			locale: "en",
-			text: "Start a child",
-			principal: "checkpoint-user",
+test.each([false, true])(
+	"checkpoint drains the Agent receipt before its preparing child unwinds (preparation failure=%s)",
+	async (failPreparation) => {
+		const parentId = ids[1];
+		const { agentTool } = await import("../../lib/agent/tools/task");
+		const previous = toolRegistry.get("Agent");
+		toolRegistry.register(agentTool);
+		const preparingChild = Promise.withResolvers<string>();
+		const releasePreparation = Promise.withResolvers<void>();
+		const writingReceipt = Promise.withResolvers<void>();
+		const releaseWrite = Promise.withResolvers<void>();
+		const parentParked = Promise.withResolvers<void>();
+		const ensure = session.ensureNarrator;
+		spyOn(session, "ensureNarrator").mockImplementation(async (...args) => {
+			if (args[0] !== parentId) {
+				spawnedIds.add(args[0]);
+				preparingChild.resolve(args[0]);
+				await releasePreparation.promise;
+				if (failPreparation) throw new Error("Preparation interrupted by restart");
+			}
+			return ensure(...args);
 		});
-		const [childId] = await Promise.all([preparingChild.promise, writingReceipt.promise]);
-		child = getRunControl(childId);
-		expect(child).toBeDefined();
-		const childRunId = db
-			.select({ id: narrators.logicalRunId })
-			.from(narrators)
-			.where(eq(narrators.id, childId))
-			.get()?.id;
-		expect(childRunId).toBeTruthy();
-		const readReceipt = () =>
-			db
-				.select({ status: narratorToolCalls.status, output: toolOutputJson })
-				.from(narratorToolCalls)
-				.where(
-					and(
-						eq(narratorToolCalls.narratorId, parentId),
-						eq(narratorToolCalls.toolUseId, "slow-agent-receipt"),
-					),
-				)
-				.get();
-		expect(readReceipt()?.status).toBe("running");
-		coordinator.scheduleUpdate(undefined, "system_shutdown");
-		expect(coordinator.getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(1);
-		const drainEntered = Promise.withResolvers<void>();
-		const drain = coordinator.waitForOrdinaryToolDrain;
-		spyOn(coordinator, "waitForOrdinaryToolDrain").mockImplementation(() => {
-			const waiting = drain();
-			drainEntered.resolve();
-			return waiting;
+		const { narratorStore } = await import("../narrator-store");
+		const settle = narratorStore.settleTool;
+		spyOn(narratorStore, "settleTool").mockImplementation(async (...args) => {
+			if (args[0] === "slow-agent-receipt") {
+				writingReceipt.resolve();
+				await releaseWrite.promise;
+			}
+			return settle(...args);
 		});
-		const checkpoint = publishCheckpoint();
-		expect(
-			await Promise.race([
-				drainEntered.promise.then(() => "draining"),
-				checkpoint.then(() => "published"),
-			]),
-		).toBe("draining");
-		expect(readReceipt()?.status).toBe("running");
-		releaseWrite.resolve();
-		const snapshot = await checkpoint;
-		expect(readReceipt()?.status).toBe("success");
-		expect(JSON.stringify(readReceipt()?.output)).toContain(`nf-agent://open?id=${childId}`);
-		expect(snapshot.narrators).toContainEqual(
-			expect.objectContaining({ narratorId: childId, logicalRunId: childRunId }),
+		const begin = coordinator.beginNarratorResponseActivity;
+		spyOn(coordinator, "beginNarratorResponseActivity").mockImplementation(
+			(id, signal, options) => {
+				const gate = begin(id, signal, options);
+				if (id === parentId && coordinator.getUpdateCoordinationStatus().scheduled)
+					parentParked.resolve();
+				return gate;
+			},
 		);
-		expect(getExecutionOwner(childId)).toBeDefined();
-		expect(coordinator.getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
-		await parentParked.promise;
-		expect(coordinator.stopCheckpointedNarratorRuns()).toBe(1);
-		await expect(parent.completion).rejects.toMatchObject({ identity: { narratorId: parentId } });
-		// Opening the delayed constructor after the single stop sweep must not start a
-		// model or strand this already-checkpointed owner behind the closed restart gate.
-		releasePreparation.resolve();
-		await runs.drainNarratorRunCompletions({ deadlineAt: Date.now() + 2_000 });
-		await expect(child?.terminal).rejects.toMatchObject({
-			identity: { narratorId: childId, logicalRunId: childRunId },
-		});
-		expect(childCalls).toBe(0);
-		expect(readReceipt()?.status).toBe("success");
-	} finally {
-		releaseWrite.resolve();
-		coordinator.resetUpdateCoordinationForTests();
-		releasePreparation.resolve();
-		await child?.terminal.catch(() => {});
-		toolRegistry.unregister("Agent");
-		if (previous) toolRegistry.register(previous);
-	}
-}, 15_000);
+		let parentCalls = 0;
+		let childCalls = 0;
+		providerScript = async function* (params) {
+			params.onRequestStart?.();
+			if (params.stickySessionKey !== parentId) childCalls++;
+			if (params.stickySessionKey === parentId && ++parentCalls === 1) {
+				yield {
+					toolUses: [
+						{
+							toolUseId: "slow-agent-receipt",
+							name: "Agent",
+							input: { prompt: "Independent child", title: "Slow child" },
+						},
+					],
+				};
+			} else yield { text: "done" };
+		};
+		db.update(narrators)
+			.set({
+				status: "working",
+				permissionMode: "bypassPermissions",
+				ownerUserId: "checkpoint-user",
+			})
+			.where(eq(narrators.id, parentId))
+			.run();
+		let child: ReturnType<typeof getRunControl>;
+		try {
+			const parent = await runs.startNarratorRun({
+				narratorId: parentId,
+				active: active(parentId),
+				locale: "en",
+				text: "Start a child",
+				principal: "checkpoint-user",
+			});
+			const [childId] = await Promise.all([preparingChild.promise, writingReceipt.promise]);
+			child = getRunControl(childId);
+			expect(child).toBeDefined();
+			const childRunId = db
+				.select({ id: narrators.logicalRunId })
+				.from(narrators)
+				.where(eq(narrators.id, childId))
+				.get()?.id;
+			expect(childRunId).toBeTruthy();
+			const readReceipt = () =>
+				db
+					.select({ status: narratorToolCalls.status, output: toolOutputJson })
+					.from(narratorToolCalls)
+					.where(
+						and(
+							eq(narratorToolCalls.narratorId, parentId),
+							eq(narratorToolCalls.toolUseId, "slow-agent-receipt"),
+						),
+					)
+					.get();
+			expect(readReceipt()?.status).toBe("running");
+			coordinator.scheduleUpdate(undefined, "system_shutdown");
+			expect(coordinator.getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(1);
+			const drainEntered = Promise.withResolvers<void>();
+			const drain = coordinator.waitForOrdinaryToolDrain;
+			spyOn(coordinator, "waitForOrdinaryToolDrain").mockImplementation(() => {
+				const waiting = drain();
+				drainEntered.resolve();
+				return waiting;
+			});
+			const checkpoint = publishCheckpoint();
+			expect(
+				await Promise.race([
+					drainEntered.promise.then(() => "draining"),
+					checkpoint.then(() => "published"),
+				]),
+			).toBe("draining");
+			expect(readReceipt()?.status).toBe("running");
+			releaseWrite.resolve();
+			const snapshot = await checkpoint;
+			expect(readReceipt()?.status).toBe("success");
+			expect(JSON.stringify(readReceipt()?.output)).toContain(`nf-agent://open?id=${childId}`);
+			expect(snapshot.narrators).toContainEqual(
+				expect.objectContaining({ narratorId: childId, logicalRunId: childRunId }),
+			);
+			expect(getExecutionOwner(childId)).toBeDefined();
+			expect(coordinator.getUpdateCoordinationStatus().pendingOrdinaryExecutionCount).toBe(0);
+			await parentParked.promise;
+			expect(coordinator.stopCheckpointedNarratorRuns()).toBe(1);
+			await expect(parent.completion).rejects.toMatchObject({ identity: { narratorId: parentId } });
+			// Opening the delayed constructor after the single stop sweep must not start a
+			// model or strand this already-checkpointed owner behind the closed restart gate.
+			releasePreparation.resolve();
+			await runs.drainNarratorRunCompletions({ deadlineAt: Date.now() + 2_000 });
+			await expect(child?.terminal).rejects.toMatchObject({
+				identity: { narratorId: childId, logicalRunId: childRunId },
+			});
+			expect(childCalls).toBe(0);
+			expect(readReceipt()?.status).toBe("success");
+		} finally {
+			releaseWrite.resolve();
+			coordinator.resetUpdateCoordinationForTests();
+			releasePreparation.resolve();
+			await child?.terminal.catch(() => {});
+			toolRegistry.unregister("Agent");
+			if (previous) toolRegistry.register(previous);
+		}
+	},
+	15_000,
+);
 
 for (const failPersistence of [false, true]) {
 	test(`Agent receipt stays final while the parent drains its own tools, persistenceFailure=${failPersistence}`, async () => {
@@ -695,7 +700,7 @@ for (const failPersistence of [false, true]) {
 							name: "Agent",
 							input: {
 								prompt: "Run independently",
-								description: "Checkpoint child",
+								title: "Checkpoint child",
 								subagent_type: "general",
 							},
 						},

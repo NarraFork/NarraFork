@@ -1,9 +1,11 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../db";
 import { narrators, users } from "../db/schema";
 import { buildAppErrorResponse } from "../lib/app-error-response";
+import { modelOptionsClient } from "../lib/model-options";
+import { ModelOptionsError } from "../lib/model-options-contract";
 import { settings } from "../lib/settings";
 import {
 	clearNarratorRuntimeModel,
@@ -48,6 +50,59 @@ function app(userId: string, role: "user" | "admin" = "user") {
 	return router;
 }
 
+test("a cold automatic preview requires narrator access, returns one projection and never fabricates usage", async () => {
+	const q = `/api/model-catalog/source-preview?modelId=claude-opus-4.6&narratorId=${encodeURIComponent(narratorId)}`;
+	const query = spyOn(modelOptionsClient, "query").mockResolvedValue({
+		revision: "preview",
+		items: [],
+		nextCursor: null,
+		hasMore: false,
+		decision: { value: "preview-provider:claude-opus-4-6", reason: "subscription" },
+	});
+	try {
+		expect((await app("not-owner").request(q)).status).toBe(404);
+		expect(query).not.toHaveBeenCalled();
+		const response = await app(owner).request(q);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			provider: "preview-provider",
+			value: "preview-provider:claude-opus-4-6",
+			reason: "subscription",
+		});
+		expect(query.mock.calls[0]?.[0]).toMatchObject({
+			sourceModelId: "claude-opus-4-6",
+			limit: 1,
+			preview: {},
+		});
+		query.mockResolvedValueOnce({
+			revision: "preview",
+			items: [],
+			nextCursor: null,
+			hasMore: false,
+			decision: { value: "offline:model", reason: "unavailable" },
+		});
+		expect(await (await app(owner).request(q)).json()).toEqual({
+			value: null,
+			provider: null,
+			reason: "unavailable",
+		});
+		query.mockRejectedValueOnce(new ModelOptionsError("MODEL_OPTIONS_UNAVAILABLE", "unavailable"));
+		expect((await app(owner).request(q)).status).toBe(503);
+		expect(
+			(await app(owner).request("/api/model-catalog/source-preview?modelId=" + "x".repeat(257)))
+				.status,
+		).toBe(400);
+		const summary = await (
+			await app(owner).request(
+				`/api/model-catalog/runtime?narratorId=${encodeURIComponent(narratorId)}`,
+			)
+		).json();
+		expect(summary.state).toBe("not-observed");
+		expect(summary.concreteValue).toBeNull();
+	} finally {
+		query.mockRestore();
+	}
+});
 test("runtime route bound to narrator always reauthorizes even with an explicit model", async () => {
 	recordNarratorRuntimeModel(
 		narratorId,
@@ -67,6 +122,41 @@ test("runtime route bound to narrator always reauthorizes even with an explicit 
 		"/api/model-catalog/runtime?model=auto%3Aclaude-sonnet-4-5",
 	);
 	expect((await draft.json()).state).toBe("not-observed");
+});
+
+test("protocol edits update one binding under the admin lock and never resurrect a shadowed value", async () => {
+	const model = "CommandCode:channel:demo";
+	const patch = (
+		expected: string | null,
+		protocol: string | null,
+		role: "user" | "admin" = "admin",
+	) =>
+		app(owner, role).request("/api/settings?view=runtime", {
+			method: "PATCH",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ modelProtocolChange: { model, expected, protocol } }),
+		});
+	const old = structuredClone(settings.agent);
+	try {
+		settings.agent.modelProtocols = { [model]: "openai-responses", "a:keep": "gemini-compatible" };
+		settings.agent.modelProtocolOverrides = {
+			[model]: "anthropic-messages",
+			"b:keep": "completions-compatible",
+		};
+		expect((await patch("anthropic-messages", null, "user")).status).toBe(403);
+		db.update(users).set({ role: "admin" }).where(eq(users.id, owner)).run();
+		expect((await patch(null, "openai-responses")).status).toBe(409);
+		expect((await patch("anthropic-messages", "gemini-compatible")).status).toBe(400);
+		expect((await patch("anthropic-messages", "completions-compatible")).status).toBe(200);
+		expect(settings.agent.modelProtocols?.[model]).toBe("completions-compatible");
+		expect(settings.agent.modelProtocolOverrides?.[model]).toBeUndefined();
+		expect((await patch("completions-compatible", null)).status).toBe(200);
+		expect(settings.agent.modelProtocols).toEqual({ "a:keep": "gemini-compatible" });
+		expect(settings.agent.modelProtocolOverrides).toEqual({ "b:keep": "completions-compatible" });
+	} finally {
+		settings.agent = old;
+		db.update(users).set({ role: "user" }).where(eq(users.id, owner)).run();
+	}
 });
 
 test("runtime settings HTTP stays small with huge prompts/providers; metadata endpoint does not guess auto", async () => {

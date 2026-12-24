@@ -5,7 +5,7 @@ import {
 	useGitPushBranch,
 	useGitStatus,
 } from "@frontend/hooks/useGit";
-import { type GitTarget, gitCanWrite } from "@frontend/lib/api/git";
+import { gitCanWrite, type GitTarget } from "@frontend/lib/api/git";
 import { ActionIcon, Badge, Box, Group, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import {
 	IconCheck,
@@ -18,8 +18,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
-import { GitBranchModal } from "./GitBranchModal";
 import { publishBranchName } from "./git-branch-list";
+import { GitBranchModal } from "./GitBranchModal";
 
 /** Detached HEADs are identified by the commit, so the short form is enough. */
 const SHORT_SHA_LENGTH = 7;
@@ -147,10 +147,13 @@ export function GitBranchBar({
 				<UnstyledButton
 					aria-label={t("branches.open")}
 					onClick={() => setOpened(true)}
-					style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
+					// As wide as the name, so the copy button sits right after it. Growing
+					// here would split the free width with the spacer below and leave the
+					// copy button in the middle of the bar.
+					style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
 				>
-					{/* The name owns the remaining width; the glyphs never shrink. */}
-					<Group gap={4} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+					{/* A long name truncates; the glyphs never shrink. */}
+					<Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
 						<IconGitBranch size={14} style={{ flexShrink: 0 }} />
 						<Text
 							size="xs"

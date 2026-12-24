@@ -178,9 +178,8 @@ mock.module("../services/git-management-service", () => ({
 		invalidations++;
 	},
 }));
-const { handleGitWorkspaceMessage, releaseGitWorkspaceSubscriptions } = await import(
-	"./git-workspace-ws"
-);
+const { handleGitWorkspaceMessage, releaseGitWorkspaceSubscriptions } =
+	await import("./git-workspace-ws");
 const frames: {
 	type: string;
 	subscriptionId?: string;
@@ -629,6 +628,14 @@ for (const [name, error, kind, code] of [
 		expect(authorizations).toBe(2);
 	});
 }
+
+test("a live refusal carries the named cause its subscriber may see", async () => {
+	const denial = { code: "directory_rule", rulePath: "/repo/secret", source: "narrator" };
+	await handleGitWorkspaceMessage(ws, message);
+	failure = new AppError("denied", 403, "GIT_WORKSPACE_ACCESS_DENIED", undefined, { denial });
+	await required(notify)(["refs"]);
+	expect(frames.at(-1)).toMatchObject({ type: "git_workspace_error", kind: "denied", denial });
+});
 
 for (const error of [
 	new DOMException("cancelled", "AbortError"),

@@ -40,13 +40,14 @@ import {
 import { GitStatusPageError } from "./git-status-page-protocol";
 import { localGitStatusScopesOverlap } from "./git-status-query";
 import type { GitWorkspaceTarget } from "./git-workspace";
+import { localExecutorGitBackend } from "./local-executor-git";
 import { getRemoteGitStatusQueryKey } from "./remote-git-service";
 import {
 	CHANGE_SOURCE_SAFETY_POLL_MS,
 	hasTrackedFilesUnderWatcherExcludes,
+	workspaceChangeSource,
 	type WorkspaceChangeSourceLike,
 	type WorkspaceChangeSubscription,
-	workspaceChangeSource,
 } from "./workspace-change-source";
 
 export const WATCH_INTERVAL_MS = 3000;
@@ -142,7 +143,10 @@ async function probeGitWatchFacts(
 	if (!backend || !root) throw new Error("Workspace unavailable");
 	const fingerprints: WatchSample["fingerprints"] = {};
 	const uncertain = new Set<GitWorkspaceCategory>();
-	if (backend.kind === "remote") {
+	// A local tree routed to the local executor is watched the way a device's is.
+	const executor = backend.kind === "remote" ? backend : await localExecutorGitBackend();
+	if (executor) {
+		const backend = executor;
 		if (!backend.gitWorkspace) throw new Error("Git workspace RPC unavailable");
 		if (backend.supportsGitWorkspaceWatch) {
 			const sample = await backend.gitWorkspace(

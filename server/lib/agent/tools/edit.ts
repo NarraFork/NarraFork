@@ -31,12 +31,8 @@ import {
 	looksBinary,
 	normalizeLineEndings,
 } from "./encoding";
-import {
-	countOccurrences,
-	lineStatsMetadata,
-	replacementLineStats,
-	wholeFileLineStats,
-} from "./file-diff-stats";
+import { countOccurrences, lineStatsMetadata } from "./file-diff-stats";
+import { requestFileLineStats } from "./file-diff-stats-worker";
 import { consumeTaskReflectionGrant } from "./task-reflection";
 import { trackFileChange, withOverlapHint } from "./track-file-change";
 
@@ -564,8 +560,17 @@ export const editTool: ToolDefinition = {
 				// file would report every line as new.
 				const diffStats =
 					old_string === ""
-						? wholeFileLineStats(current === null ? null : content, result.content)
-						: replacementLineStats(result.matchedText, normalizedNew, result.occurrences);
+						? await requestFileLineStats(
+								current === null ? null : content,
+								result.content,
+								ctx.signal,
+							)
+						: await requestFileLineStats(
+								result.matchedText,
+								normalizedNew,
+								ctx.signal,
+								result.occurrences,
+							);
 				let tasks: unknown;
 				if (file_path === "spec://tasks.json") {
 					try {
@@ -616,7 +621,7 @@ export const editTool: ToolDefinition = {
 				toolName: "Edit",
 				filePath: file_path,
 				input: { old_string, new_string, replace_all: replace_all ?? false },
-				construct(before) {
+				async construct(before) {
 					if (old_string === new_string)
 						throw new LocalFileValidationError(
 							"No changes to apply: old_string and new_string are identical.",
@@ -648,8 +653,17 @@ export const editTool: ToolDefinition = {
 						before.bytes !== null && looksBinary(before.bytes)
 							? null
 							: old_string === ""
-								? wholeFileLineStats(before.bytes === null ? null : content, result.content)
-								: replacementLineStats(result.matchedText, normalizedNew, result.occurrences);
+								? await requestFileLineStats(
+										before.bytes === null ? null : content,
+										result.content,
+										ctx.signal,
+									)
+								: await requestFileLineStats(
+										result.matchedText,
+										normalizedNew,
+										ctx.signal,
+										result.occurrences,
+									);
 					return {
 						nextBytes: encodeFileBytes(applyLineEnding(result.content, ending), decoded.encoding),
 						lineStats: stats,
@@ -725,6 +739,7 @@ export const editTool: ToolDefinition = {
 					const decoded = existingBytes
 						? decodeFileBytes(existingBytes)
 						: { text: "", encoding: "utf-8" };
+					const existingIsBinary = existingBytes !== null && looksBinary(existingBytes);
 					const snapshot =
 						backend.kind === "local"
 							? "disabled"
@@ -736,7 +751,7 @@ export const editTool: ToolDefinition = {
 										async () => ({
 											content: existingBytes ? decoded.text : null,
 											encoding: decoded.encoding,
-											isBinary: existingBytes ? looksBinary(existingBytes) : false,
+											isBinary: existingIsBinary,
 										}),
 										"best-effort",
 									),
@@ -766,10 +781,13 @@ export const editTool: ToolDefinition = {
 						//
 						// Computed before the attribution call so ONE value feeds both the result
 						// metadata and the persisted row (see write.ts for the full rationale).
-						const overwriteStats = wholeFileLineStats(
-							existingBytes ? normalizeLineEndings(decoded.text) : null,
-							normalizeLineEndings(new_string),
-						);
+						const overwriteStats = existingIsBinary
+							? null
+							: await requestFileLineStats(
+									existingBytes ? decoded.text : null,
+									new_string,
+									ctx.signal,
+								);
 						return {
 							output: `Created/overwritten ${file_path}`,
 							title: file_path,
@@ -807,14 +825,15 @@ export const editTool: ToolDefinition = {
 						{ expectedResolvedPath: queuePath, signal: ctx.signal },
 					);
 					// Diffed against the text actually matched (not the model's `old_string`) and
-					// scaled by the replacement count — see `ReplaceResult.matchedText` /
-					// `replacementLineStats`. Computed once, then shared by the result metadata
-					// and the attribution row.
-					const editStats = replacementLineStats(
-						result.matchedText,
-						normalizedNew,
-						result.occurrences,
-					);
+					// scaled by the replacement count. Share the result with the attribution row.
+					const editStats = existingIsBinary
+						? null
+						: await requestFileLineStats(
+								result.matchedText,
+								normalizedNew,
+								ctx.signal,
+								result.occurrences,
+							);
 					const oldLines = normalizedOld.split("\n").length;
 					const newLines = normalizedNew.split("\n").length;
 					return {

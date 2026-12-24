@@ -466,7 +466,7 @@
 				"disband": "Disband…",
 				"archived": "Team archived",
 				"archiveFailed": "Could not archive the team.",
-				"held": "{{count}} finished items still hold their worktree, so the team cannot be disbanded yet: ask the coordinator to clean them up (you approve each cleanup), or archive the team."
+				"held": "{{count}} finished items still hold their worktree, so the team cannot be disbanded yet: ask the coordinator to clean them up (you’ll be asked to confirm any loss), or archive the team."
 			},
 			"start": {
 				"title": "Tell the coordinator what this team should get done",

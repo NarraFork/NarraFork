@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { buildPretextLayoutIndex, type PretextLayoutManifest } from "@shared/pretext-layout";
 import { NarratorWSManager } from "../../../lib/narrator-ws-manager";
+import { resolveOlderHistoryAutoLoadEnabled } from "../history/older-history-auto-load";
 import { shellModule, shellSource } from "./guard-source";
 import { sliceBracketedRegion } from "./source-slice";
 import {
@@ -84,6 +85,94 @@ function shellEffectHarness(marker: string) {
 }
 
 describe("PretextExactMessageList", () => {
+	it("gates first layout, not paging, and reserves the manual header before hasPrev is known", () => {
+		const source = shellModule("PretextExactMessageList.tsx");
+		const start = source.indexOf("const autoLoadEnabled = resolveOlderHistoryAutoLoadEnabled(");
+		const end = source.indexOf("const resolveRecentMessageIds =", start);
+		const options = sliceBracketedRegion(source, "usePretextDocument(narratorId, {");
+		const layout = options?.match(/layoutReady:\s*([^,]+),/)?.[1];
+		const padding = options?.match(/topPadding:\s*([^,]+),/)?.[1];
+		const button = source.match(/const showManualOlderLoad = ([^;]+);/)?.[1];
+		if (start < 0 || end < start || !layout || !padding || !button)
+			throw new Error("Missing layout inputs");
+		const evaluate = new Function(
+			"resolveOlderHistoryAutoLoadEnabled",
+			"userPrefsReady",
+			"userPrefs",
+			"hasPrev",
+			`const viewportNode = {}, layoutGeometryNode = viewportNode, panelVisible = true;
+			 const PAGE_PADDING = 16, OLDER_HEADER_HEIGHT = 40;
+			 ${source.slice(start, end)}
+			 return { ready: ${layout}, top: ${padding}, button: ${button} };`,
+		).bind(null, resolveOlderHistoryAutoLoadEnabled);
+		const manual = { autoLoadOlderMessages: false };
+		expect(evaluate(false, manual, false).ready).toBe(false);
+		expect(evaluate(true, manual, false)).toEqual({ ready: true, top: 56, button: false });
+		expect(evaluate(true, manual, true)).toEqual({ ready: true, top: 56, button: true });
+		expect(evaluate(true, undefined, true)).toEqual({ ready: true, top: 16, button: false });
+	});
+	it("never reserves an empty footer for automatic paging or puts recovery inside the scrollport", () => {
+		const source = shellModule("PretextExactMessageList.tsx");
+		const gate = source.match(/const showNewerButton =\s*([^;]+);/)?.[1];
+		if (!gate) throw new Error("Missing newer history button gate");
+		const show = new Function(
+			"hasNext",
+			"autoLoadEnabled",
+			"exactLayout",
+			"viewportHeight",
+			`return ${gate};`,
+		);
+		expect(show(true, true, { totalHeight: 1200 }, 600)).toBe(false);
+		expect(show(true, true, { totalHeight: 600 }, 600)).toBe(true);
+		expect(show(true, false, { totalHeight: 1200 }, 600)).toBe(true);
+		expect(show(false, false, { totalHeight: 500 }, 600)).toBe(false);
+		expect(source).toMatch(/\{showNewerButton \? \(\s*<div\s+data-pretext-exact-newer-footer/);
+		const viewport = sliceBracketedRegion(source, "const messageViewport = (");
+		expect(viewport).toContain("data-pretext-exact-message-list");
+		expect(viewport).not.toContain("<HistorySyncNotice");
+		expect(source.indexOf("<HistorySyncNotice")).toBeGreaterThan(
+			source.indexOf("{messageViewport}"),
+		);
+	});
+	it("a downward gesture at the scroll limit asks for the next page, since no scroll event will", () => {
+		const run = shellEffectHarness("const dir = resolveWheelLodStep(event, lodAltGesture);");
+		const handlers = new Map<string, (event: unknown) => void>();
+		const node = {
+			addEventListener: (type: string, handler: (event: unknown) => void) =>
+				handlers.set(type, handler),
+			removeEventListener() {},
+		};
+		let distance = 0;
+		let requests = 0;
+		run({
+			viewportRef: { current: node },
+			createLodStepThrottle: () => ({ tryStep: () => false }),
+			loadedTopNarratorRef: {},
+			olderHistoryIntentAtRef: {},
+			detachFromBottom() {},
+			lodAltGesture: true,
+			resolveWheelLodStep: () => null,
+			getDistanceFromBottom: () => distance,
+			BOTTOM_DISTANCE_EPSILON: 1,
+			maybeAutoLoadNewer: (_distance: number, scrolledDown: boolean) => {
+				if (scrolledDown) requests += 1;
+			},
+		});
+		const touch = (type: string, clientY: number) =>
+			handlers.get(type)?.({ touches: [{ clientY }] });
+		handlers.get("wheel")?.({ deltaY: -10 });
+		touch("touchstart", 100);
+		touch("touchmove", 120);
+		expect(requests).toBe(0);
+		handlers.get("wheel")?.({ deltaY: 10 });
+		touch("touchmove", 90);
+		expect(requests).toBe(2);
+		// Away from the limit the resulting scroll frame decides.
+		distance = 40;
+		handlers.get("wheel")?.({ deltaY: 10 });
+		touch("touchmove", 60);
+		expect(requests).toBe(2);
+	});
 	it("suspension tears down the external subscription and resume installs exactly one owner", () => {
 		const run = shellEffectHarness("return externalSubscribeMessages(stableExternalHandlers);");
 		let owners = 0;
@@ -352,7 +441,7 @@ describe("PretextExactMessageList", () => {
 		const catchUpDelta = resolveExactCatchUpRevisionDelta({
 			initialSync: false,
 			topLevelCount: 2,
-			applied: true,
+			appliedCount: 2,
 			orphanChildrenCount: 0,
 			subagentActivitiesCount: 0,
 		});
@@ -366,6 +455,42 @@ describe("PretextExactMessageList", () => {
 		// for an already-applied catch-up message.
 		messageRevision += 1;
 		expect(shouldReloadExactDocument(messageRevision, appliedRevision, true, true)).toBe(true);
+	});
+
+	it("never marks a partially applied or orphaned catch-up as synced, even on initial subscribe", () => {
+		for (const initialSync of [true, false]) {
+			for (const [topLevelCount, appliedCount, orphanChildrenCount] of [
+				[2, 1, 0],
+				[2, 0, 0],
+				[1, 1, 1],
+				[0, 0, 1],
+			]) {
+				const delta = resolveExactCatchUpRevisionDelta({
+					initialSync,
+					topLevelCount,
+					appliedCount,
+					orphanChildrenCount,
+					subagentActivitiesCount: 0,
+				});
+				expect(delta).toEqual({ messageRevisionDelta: 1, appliedRevisionDelta: 0 });
+				expect(
+					shouldReloadExactDocument(
+						delta.messageRevisionDelta,
+						delta.appliedRevisionDelta,
+						true,
+						false,
+					),
+				).toBe(false);
+				expect(
+					shouldReloadExactDocument(
+						delta.messageRevisionDelta,
+						delta.appliedRevisionDelta,
+						true,
+						true,
+					),
+				).toBe(true);
+			}
+		}
 	});
 
 	it("forces a fresh document load once per explicit reload token", () => {

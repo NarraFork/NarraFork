@@ -6,7 +6,7 @@ import { hotSafe } from "../lib/hot-safe";
 export const DEFAULT_CPU_PROFILE_DURATION_MS = 15_000;
 export const MAX_CPU_PROFILE_DURATION_MS = 30_000;
 
-function startupInspectorInUse(): boolean {
+function startupInspectorInUseFromArgs(): boolean {
 	if (process.env.BUN_INSPECT_CONNECT_TO) return true;
 	const envOptions = (process.env.BUN_OPTIONS ?? "").split(/\s+/);
 	// Bun's inspector.url() does not report listeners started by its CLI.
@@ -27,7 +27,18 @@ function shuttingDown() {
 	return new AppError("CPU profiling is shutting down", 503, "CPU_PROFILER_SHUTDOWN");
 }
 
-function post<T>(session: Session, method: string, params: object = {}): Promise<T> {
+const startupInspectorInUse = startupInspectorInUseFromArgs();
+
+/** A debugger or CLI sampling owns the inspector: never connect a session of our own. */
+export function inspectorInUse(): boolean {
+	return startupInspectorInUse || !!url();
+}
+
+export function postToInspector<T>(
+	session: Session,
+	method: string,
+	params: object = {},
+): Promise<T> {
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(unavailable()), 2_000);
 		try {
@@ -43,11 +54,30 @@ function post<T>(session: Session, method: string, params: object = {}): Promise
 	});
 }
 
+/** Records a window of the given length; set while the main-thread profiler samples. */
+export type ContinuousCapture = (
+	durationMs: number,
+	signal: AbortSignal,
+) => Promise<Profiler.Profile>;
+
 export class CpuProfiler {
 	private active?: { controller: AbortController; completion: Promise<Profiler.Profile> };
 	private probe?: Session;
 	private closing = false;
-	private readonly startupInspectorInUse = startupInspectorInUse();
+	private continuous?: ContinuousCapture;
+
+	/**
+	 * While the main-thread profiler keeps the sampler running, a capture is cut from its stream:
+	 * Bun has one sampler per thread, so a second recording would fail as "already running".
+	 */
+	setContinuousCapture(capture: ContinuousCapture | undefined): void {
+		this.continuous = capture;
+	}
+
+	/** A capture is being recorded, so the sampler belongs to it until it ends. */
+	get busy(): boolean {
+		return !!this.active;
+	}
 
 	async capture(
 		durationMs = DEFAULT_CPU_PROFILE_DURATION_MS,
@@ -62,11 +92,14 @@ export class CpuProfiler {
 		}
 		if (this.closing) throw shuttingDown();
 		if (this.active) throw busy();
+		const continuous = this.continuous;
 		// Never connect to the inspector when CLI sampling or a debugger may own it.
-		if (this.startupInspectorInUse || url()) throw unavailable();
+		if (!continuous && inspectorInUse()) throw unavailable();
 		const controller = new AbortController();
 		const captureSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-		const completion = this.record(durationMs, captureSignal);
+		const completion = continuous
+			? continuous(durationMs, captureSignal)
+			: this.record(durationMs, captureSignal);
 		this.active = { controller, completion };
 		try {
 			return await completion;
@@ -92,9 +125,9 @@ export class CpuProfiler {
 				this.probe = session;
 			}
 			const session = this.probe;
-			await post(session, "Profiler.enable");
+			await postToInspector(session, "Profiler.enable");
 			try {
-				await post(session, "Profiler.setSamplingInterval", { interval: 10_000 });
+				await postToInspector(session, "Profiler.setSamplingInterval", { interval: 10_000 });
 			} catch (error) {
 				// Bun 1.4.3 shares the sampler between sessions. Even disconnecting
 				// a probe would stop foreign sampling, so reuse this one probe on retries.
@@ -105,13 +138,13 @@ export class CpuProfiler {
 			}
 			signal.throwIfAborted();
 			try {
-				await post(session, "Profiler.start");
+				await postToInspector(session, "Profiler.start");
 				this.probe = undefined;
 				let result: Profiler.StopReturnType;
 				try {
 					await delay(durationMs, undefined, { signal });
 				} finally {
-					result = await post<Profiler.StopReturnType>(session, "Profiler.stop");
+					result = await postToInspector<Profiler.StopReturnType>(session, "Profiler.stop");
 				}
 				signal.throwIfAborted();
 				if (!result.profile?.nodes?.length) throw unavailable();

@@ -8,11 +8,12 @@ import { narrators, projects, scheduledTaskRuns, scheduledTasks, users } from ".
 import { readQuery } from "../db/worker-read";
 import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import { AsyncMutex } from "../lib/async-mutex";
-import { nextCronRun } from "../lib/cron";
+import { cronParseError, nextCronRun } from "../lib/cron";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getHome } from "../lib/platform";
+import { normalizeAutoModelValueForSave } from "../lib/settings";
 import {
 	isSameDeviceDirectory,
 	resolveCreationDevice,
@@ -282,7 +283,7 @@ export const scheduledTaskService = {
 			timezone: input.timezone ?? null,
 			prompt: input.prompt,
 			systemPrompt: input.systemPrompt ?? null,
-			model: input.model ?? null,
+			model: normalizeAutoModelValueForSave(input.model) ?? null,
 			permissionMode: input.permissionMode ?? "bypassPermissions",
 			locale: input.locale ?? DEFAULT_LOCALE,
 			runContext,
@@ -381,7 +382,10 @@ export const scheduledTaskService = {
 			...(input.timezone !== undefined && { timezone: input.timezone }),
 			...(input.prompt !== undefined && { prompt: input.prompt }),
 			...(input.systemPrompt !== undefined && { systemPrompt: input.systemPrompt }),
-			...(input.model !== undefined && { model: input.model }),
+			...(input.model !== undefined &&
+				input.model !== existing.model && {
+					model: normalizeAutoModelValueForSave(input.model),
+				}),
 			...(input.permissionMode !== undefined && { permissionMode: input.permissionMode }),
 			...(input.locale !== undefined && { locale: input.locale }),
 			...((input.runContext !== undefined || existing.runContext !== runContext) && { runContext }),
@@ -475,9 +479,27 @@ export const scheduledTaskService = {
 		const at = new Date();
 		for (const task of tasks) {
 			const next = nextCronRun(task.cronExpr, task.timezone, at);
+			// An expression that no longer parses would leave the task enabled but never due.
+			// Record why, so the task list shows a failure instead of a schedule that went quiet.
+			const cronError = next === null ? cronParseError(task.cronExpr, task.timezone) : null;
+			if (cronError !== null) {
+				logger.warn("Scheduled task has an invalid cron expression and will not run", {
+					taskId: task.id,
+					cronExpr: task.cronExpr,
+					timezone: task.timezone,
+					error: cronError,
+				});
+			}
 			await db
 				.update(scheduledTasks)
-				.set({ nextRunAt: next, updatedAt: now() })
+				.set({
+					nextRunAt: next,
+					...(cronError !== null && {
+						lastStatus: "failed" as const,
+						lastError: `Invalid cron expression: ${cronError}`,
+					}),
+					updatedAt: now(),
+				})
 				.where(eq(scheduledTasks.id, task.id));
 		}
 		if (tasks.length > 0) {

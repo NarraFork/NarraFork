@@ -691,7 +691,6 @@ async function finalizeInterruptedRecoveryParent(
 				.set({
 					status: "fail",
 					errorMessage,
-					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(output),
 					completedAt: new Date().toISOString(),
@@ -1657,9 +1656,8 @@ export async function restoreNarratorsAfterPlannedUpdate(
 		}
 	};
 	if (humanReplyContext) {
-		const { isNarratorRuntimeBusy, withNarratorStartAdmission } = await import(
-			"./narrator-session-state"
-		);
+		const { isNarratorRuntimeBusy, withNarratorStartAdmission } =
+			await import("./narrator-session-state");
 		const { getExecutionOwner } = await import("./agent-runtime/ownership");
 		await withNarratorStartAdmission(humanReplyContext.narratorId, async () => {
 			if (

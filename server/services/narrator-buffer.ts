@@ -12,11 +12,12 @@ import {
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import {
-	type BufferQueueMode,
 	bufferedModePatch,
+	type BufferQueueMode,
 	ordinaryBufferReorder,
 	resolveBufferQueueMode,
 } from "@shared/buffer-queue-mode";
+import type { CanvasLocator } from "@shared/canvas";
 import type { ComposerDocument } from "@shared/composer-document";
 import type { FileReference, FileReferenceSnapshot } from "@shared/file-reference";
 import type { MediaRef } from "@shared/media-attachments";
@@ -43,7 +44,7 @@ import { getNarraforkPath } from "../lib/narrafork-home";
 import type { ImageRef } from "../lib/uploads";
 import { MAILBOX_LIMITS } from "./agent-runtime/limits";
 import { boundedError, createMailboxStore, mailboxDedupeKey } from "./agent-runtime/mailbox";
-import { scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
+import { inboxClaim, scheduledTaskIdFromMailboxSourceKey } from "./agent-runtime/mailbox-shared";
 import type { MailboxClaim, MailboxRow } from "./agent-runtime/mailbox-types";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import {
@@ -149,9 +150,7 @@ function copyMediaRef(item: MediaRef, fallbackNarratorId?: string): MediaRef {
 
 type StagingAwareMailbox = RuntimeQueuePort["mailbox"] & RuntimeMailboxStagingLookup;
 type StagingResolution =
-	| { kind: "owned"; row: RuntimeMailboxRow }
-	| { kind: "absent" }
-	| { kind: "unknown" };
+	{ kind: "owned"; row: RuntimeMailboxRow } | { kind: "absent" } | { kind: "unknown" };
 
 /** The bound PostgreSQL queue port, or undefined on SQLite. Throws on explicit-PG-unbound. */
 function pgQueue(): RuntimeQueuePort | undefined {
@@ -533,11 +532,14 @@ function ensureStagingDirectory(id: string): string {
 	return dir;
 }
 interface StagingMetadata {
+	canvasOrigin?: MailboxClaim["canvasOrigin"];
 	independentNewNarratorId?: string;
 	independentNewCompleted?: boolean;
 	submissionFingerprint?: string;
 	submissionAttachments?: UserSubmission["attachments"];
 	humanReplyContext?: import("@shared/reply-context").ReplyContext;
+	/** Last editor of the queued text; null when the edit did not say who. */
+	editedBy?: string | null;
 	composerDocumentPath?: string;
 	queueMode?: BufferQueueMode;
 	executionIntent?: BufferedMessage["executionIntent"];
@@ -786,6 +788,22 @@ export function mailboxStartsHumanTurn(
 	);
 }
 
+/**
+ * The signed-in user who personally sent this input from the app, or undefined when it came any
+ * other way: an IM gateway, a plugin, the scheduler, an agent-made canvas, or a queued message
+ * someone else edited. `humanReplyContext` is written only by the trusted human entries;
+ * `createdBy` alone proves nothing (a gateway message carries the bound account).
+ */
+export function mailboxPersonalInputUserId(
+	row: Pick<RuntimeMailboxRow, "kind" | "createdBy" | "metadataJson">,
+): string | undefined {
+	if (row.kind !== "user_input" || !row.createdBy || mailboxScheduledTaskId(row)) return;
+	const metadata = json<StagingMetadata>(row.metadataJson, {});
+	if (!metadata.humanReplyContext || metadata.canvasOrigin) return;
+	if (metadata.editedBy !== undefined && metadata.editedBy !== row.createdBy) return;
+	return row.createdBy;
+}
+
 export function mailboxScheduledTaskId(row: Pick<RuntimeMailboxRow, "metadataJson">) {
 	const value = json<StagingMetadata>(row.metadataJson, {}).executionIntent?.scheduledTaskId;
 	return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : undefined;
@@ -833,6 +851,7 @@ export function projectMailboxUserMessage(row: RuntimeMailboxRow): BufferedMessa
 	const payload = json<{ path: string } | null>(row.payloadRefJson, null);
 	const metadata = json<StagingMetadata>(row.metadataJson, {});
 	return {
+		originLabel: metadata.canvasOrigin?.origin,
 		_independentNewNarratorId: metadata.independentNewNarratorId,
 		_independentNewCompleted: metadata.independentNewCompleted,
 		executionIntent: metadata.executionIntent,
@@ -879,14 +898,7 @@ export function projectMailboxUserMessage(row: RuntimeMailboxRow): BufferedMessa
 		creator: json<BufferCreator | null>(row.creatorJson, null),
 		priority: row.priority,
 		...(row.state === "claimed" && row.claimToken && row.claimEpoch
-			? {
-					_mailboxClaim: {
-						id: row.id,
-						narratorId: row.narratorId,
-						token: row.claimToken,
-						epoch: row.claimEpoch,
-					},
-				}
+			? { _mailboxClaim: inboxClaim(row) }
 			: {}),
 	};
 }
@@ -1102,6 +1114,12 @@ export async function readUserSubmission(
 	};
 }
 
+/** Only for the write barrier. Never persist a request signal or a stale ACL verdict. */
+export interface CanvasMessageAdmission {
+	canvas: CanvasLocator;
+	signal?: AbortSignal;
+}
+
 export async function enqueueBufferedMessage(
 	narratorId: string,
 	text: string,
@@ -1120,6 +1138,7 @@ export async function enqueueBufferedMessage(
 	media?: MediaRef[],
 	humanReplyContext?: import("@shared/reply-context").ReplyContext,
 	submission?: UserSubmission,
+	canvasAdmission?: CanvasMessageAdmission,
 ): Promise<{ ok: boolean; bufferedAt: string; id: string; full?: boolean; duplicate?: boolean }> {
 	humanReplyContext = humanReplyContext ? { ...humanReplyContext } : undefined;
 	composerDocument = parseOptionalComposerDocument(composerDocument);
@@ -1130,7 +1149,7 @@ export async function enqueueBufferedMessage(
 	);
 	validateComposerAssets(composerDocument, images ?? [], textFiles ?? [], media ?? []);
 	const targetNarratorIds = communicationReferenceTargets(composerDocument);
-	if ((submission || targetNarratorIds.length) && !createdBy)
+	if ((submission || targetNarratorIds.length || canvasAdmission) && !createdBy)
 		throw new AppError("User submission requires an authenticated principal", 403, "FORBIDDEN");
 	if (submission && createdBy) {
 		const previous = await readUserSubmission(narratorId, createdBy, submission.clientSubmissionId);
@@ -1214,6 +1233,15 @@ export async function enqueueBufferedMessage(
 			);
 			fileReferencesJson = null;
 		}
+		// Staging, start admission and HTTP preflight all yield. Authorize the exact
+		// actor and recipient again *inside* the write, not just before beginning it.
+		const canvas =
+			canvasAdmission && createdBy
+				? {
+						actor: { ...canvasAdmission, userId: createdBy, narratorId },
+						access: await import("./gen-ui/input-request"),
+					}
+				: undefined;
 		port = pgQueue();
 		const input = {
 			narratorId,
@@ -1242,8 +1270,12 @@ export async function enqueueBufferedMessage(
 					frontOrder,
 					communication,
 					submission,
+					assertCanvasAccess: canvas
+						? (tx) => canvas.access.assertCanvasAccessPg(canvas.actor, tx)
+						: undefined,
 				})
 			: db.transaction((tx) => {
+					const canvasOrigin = canvas?.access.assertCanvasAccessTx(canvas.actor, tx);
 					const rows = tx
 						.select({ id: mailbox.id, seq: mailbox.seq, priority: mailbox.priority })
 						.from(mailbox)
@@ -1270,6 +1302,7 @@ export async function enqueueBufferedMessage(
 					const accepted = store.enqueue(
 						{
 							...input,
+							...(canvasOrigin ? { metadata: { ...input.metadata, canvasOrigin } } : {}),
 							priority: position === "front",
 							seq,
 						},
@@ -1367,6 +1400,8 @@ export async function enqueueBufferedMessage(
 	}
 }
 export interface BufferedMessageAttachmentUpdate {
+	/** The signed-in user making this edit. */
+	editedBy?: string;
 	signal?: AbortSignal;
 	composerDocument?: ComposerDocument;
 	images?: ImageRef[];
@@ -1471,6 +1506,7 @@ async function updateBufferedMessageUnlocked(
 				: freezeFileReferenceSnapshots(opts.fileReferences),
 	};
 	const metadata = json<StagingMetadata>(row.metadataJson, {});
+	metadata.editedBy = opts.editedBy ?? null;
 	const stagingId = metadata.stagingId ?? row.id;
 	const prepared: string[] = [];
 	const superseded: string[] = [];
@@ -1674,17 +1710,15 @@ export async function takeBufferedMessageForIndependentCommand(
 		)
 			return projectMailboxUserMessage(row);
 		const claim = options.claimed;
-		if (
-			!(
-				row.state === "queued" ||
-				(row.state === "failed" && options.retry === true) ||
-				(row.state === "claimed" &&
-					claim?.id === row.id &&
-					claim.narratorId === narratorId &&
-					claim.token === row.claimToken &&
-					claim.epoch === row.claimEpoch)
-			)
-		)
+		if (!(
+			row.state === "queued" ||
+			(row.state === "failed" && options.retry === true) ||
+			(row.state === "claimed" &&
+				claim?.id === row.id &&
+				claim.narratorId === narratorId &&
+				claim.token === row.claimToken &&
+				claim.epoch === row.claimEpoch)
+		))
 			return undefined;
 		const message = projectMailboxUserMessage(row);
 		if (!accepts(message)) return undefined;
@@ -2293,6 +2327,7 @@ export interface BufferedTextFileSummary {
 	size: number;
 }
 export interface BufferMessageSummary {
+	originLabel?: "canvas";
 	/** A reserved independent command can only be retried or removed. */
 	retryOnly?: boolean;
 	hasComposerDocument?: boolean;
@@ -2328,9 +2363,11 @@ export function toBufferSummary(
 		| "fileReferences"
 		| "hasComposerDocument"
 		| "_independentNewNarratorId"
+		| "originLabel"
 	>[],
 ): BufferMessageSummary[] {
 	return msgs.map((m) => ({
+		...(m.originLabel === "canvas" ? { originLabel: m.originLabel } : {}),
 		...(m._independentNewNarratorId ? { retryOnly: true } : {}),
 		hasComposerDocument: m.hasComposerDocument || undefined,
 		id: m.id,

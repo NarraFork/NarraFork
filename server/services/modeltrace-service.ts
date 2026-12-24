@@ -10,6 +10,7 @@ import {
 } from "@server/lib/agent/modeltrace-request";
 import { OutputContentAccumulator } from "@server/lib/agent/output-content";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "@server/lib/agent/provider";
+import { attemptedToolCall } from "@server/lib/agent/stream-completion";
 import type { AgentEvent } from "@server/lib/agent/types";
 import { finishApiRequest, startApiRequest } from "@server/lib/api-request-tracker";
 import { withDbRetry } from "@server/lib/db-resilience";
@@ -59,7 +60,9 @@ type CalibrationRecord = {
 type RoundRecord = { plan: ProbePlan; expiresAt: number; calibration?: CalibrationRecord };
 const RECORD_TTL_MS = 30 * 60_000;
 const MAX_RECORDS = 64;
-const records = hotSafe("modeltrace.roundRecords", () => new Map<string, RoundRecord>());
+// A pre-migration plan holds an old adapter that cannot serialize additionalMessages.
+Reflect.deleteProperty(globalThis, Symbol.for("modeltrace.roundRecords"));
+const records = hotSafe("modeltrace.roundRecords.v2", () => new Map<string, RoundRecord>());
 
 function rememberRound(id: string, plan: ProbePlan) {
 	const now = Date.now();
@@ -92,7 +95,6 @@ const ATTEMPT_TIMEOUT_MS = 240_000;
 const ROUND_TIMEOUT_MS = 17 * 60_000;
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 const MAX_PROGRESS_TEXT = 120;
-const PROGRESS_TEXT_STEP = 24;
 const PROGRESS_INTERVAL_MS = 150;
 
 /** Substatus of a diagnostic child the user stopped; it stays retryable like a failure. */
@@ -150,7 +152,7 @@ function probeParams(plan: ProbePlan, signal: AbortSignal, prompt: string): Chat
 	// parent's cache/affinity keys. Never pass parent callbacks or abort signal.
 	const sessionKey = randomUUID();
 	if (plan.fork) return buildModelTraceProbeParams(plan.fork.anchor, sessionKey, signal, prompt);
-	if (plan.adapter.isDiagnosticConnectionCurrent?.() === false)
+	if (plan.adapter.isConnectionCurrent?.() === false)
 		throw new ValidationError("ModelTrace target connection changed; start a new diagnostic");
 	return {
 		conversationId: sessionKey,
@@ -162,7 +164,7 @@ function probeParams(plan: ProbePlan, signal: AbortSignal, prompt: string): Chat
 		history: [],
 		tools: [],
 		toolResults: [],
-		diagnostic: true,
+		textOnly: true,
 		signal,
 	};
 }
@@ -313,7 +315,7 @@ async function runSample(
 	roundSignal: AbortSignal,
 	locale: string,
 	userId: string,
-	onText?: (preview: string) => void,
+	onText?: (chunk: string, numberCount: number) => void,
 ) {
 	const controller = new AbortController();
 	const signal = AbortSignal.any([roundSignal, controller.signal]);
@@ -329,7 +331,6 @@ async function runSample(
 	});
 	const startedAt = request.startTime;
 	let text = "";
-	let previewLength = 0;
 	const countNumbers = createNumberCounter();
 	let usage: ParsedStreamEvent["usage"];
 	let cacheReadTokens: number | null = null;
@@ -439,21 +440,13 @@ async function runSample(
 					}
 					// A rerouted model may list numbers without end; stop well before the
 					// character cap once the answer cannot be a ~300-number sample.
-					if (countNumbers(event.text) > MODELTRACE_MAX_NUMBERS) {
+					const numberCount = countNumbers(event.text);
+					if (numberCount > MODELTRACE_MAX_NUMBERS) {
 						throw new PermanentSampleError("ModelTrace failed: answer has more than 1,000 numbers");
 					}
 					text += event.text;
 					if (handler) pendingText += event.text;
-					if (
-						onText &&
-						previewLength < MAX_PROGRESS_TEXT &&
-						(previewLength === 0 ||
-							text.length - previewLength >= PROGRESS_TEXT_STEP ||
-							text.length >= MAX_PROGRESS_TEXT)
-					) {
-						previewLength = Math.min(text.length, MAX_PROGRESS_TEXT);
-						onText(text.slice(0, previewLength));
-					}
+					onText?.(event.text, numberCount);
 				}
 				syncUsage();
 				if (pendingText && (lastFlushAt === undefined || Date.now() - lastFlushAt >= 40)) {
@@ -461,14 +454,9 @@ async function runSample(
 					await flushText();
 					transport = true;
 				}
-				if (
-					event.toolUseChunk ||
-					event.toolUses?.length ||
-					event.webSearch ||
-					event.imageGeneration
-				) {
+				if (attemptedToolCall(event)) {
 					throw new PermanentSampleError(
-						"ModelTrace failed: the model attempted a tool call; no tools were executed",
+						"ModelTrace failed: the model attempted a tool call instead of answering directly",
 					);
 				}
 				if (event.invalidState) {
@@ -629,19 +617,33 @@ type Round = {
 	previousSlots?: CalibrationRecord["slots"];
 };
 
+function finishedProgress(
+	slot: CompletedSlot,
+	state: "complete" | "failed",
+): ModelTraceSampleProgress {
+	return {
+		state,
+		attempt: slot.attempt,
+		numberCount: createNumberCounter()(slot.sample.text),
+		text: slot.sample.text.slice(-MAX_PROGRESS_TEXT),
+	};
+}
+
 async function runSlot(round: Round, challenge: Challenge, index: number) {
 	const { id, plan, controller, locale, userId, progress } = round;
 	const { signal } = controller;
 	let attempt = 0;
-	let text: string | undefined;
+	let text = "";
+	let numberCount = 0;
 	const update = (state: ModelTraceSampleProgress["state"]) => {
-		progress?.update(index, { state, attempt: attempt || undefined, text });
+		progress?.update(index, { state, attempt: attempt || undefined, numberCount, text });
 	};
 	try {
 		for (;;) {
 			signal.throwIfAborted();
 			attempt++;
-			text = undefined;
+			text = "";
+			numberCount = 0;
 			update("running");
 			const result = await runSample(
 				id,
@@ -651,12 +653,13 @@ async function runSlot(round: Round, challenge: Challenge, index: number) {
 				locale,
 				userId,
 				progress &&
-					((preview) => {
-						text = preview;
+					((chunk, count) => {
+						// Only retain the live tail here. The card publisher coalesces updates every 150 ms.
+						text = (text + chunk).slice(-MAX_PROGRESS_TEXT);
+						numberCount = count;
 						update("running");
 					}),
 			);
-			if (progress) text = result.sample.text.slice(0, MAX_PROGRESS_TEXT) || undefined;
 			// Visible cache observations belong to this round, even for samples scoring rejects.
 			round.cacheReadTokens[index] = result.cacheReadTokens;
 			// One ledger entry per attempted request, including partial usage from failed tries.
@@ -721,11 +724,7 @@ async function runRound(round: Round) {
 					for (const [inputIndex, { slot, index }] of completed.entries()) {
 						if (accepted.has(inputIndex)) continue;
 						slots[index] = undefined;
-						progress?.update(index, {
-							state: "failed",
-							attempt: slot.attempt,
-							text: slot.sample.text.slice(0, MAX_PROGRESS_TEXT),
-						});
+						progress?.update(index, finishedProgress(slot, "failed"));
 					}
 				}
 			} else {
@@ -852,15 +851,8 @@ async function launchProbe(
 		await narratorPersistence.updateStatus(id, "working", { setTurnStart: true, substatus: [] });
 		let progress: Round["progress"];
 		if (plan.calibrate) {
-			const states = slots.map(
-				(slot): ModelTraceSampleProgress =>
-					slot
-						? {
-								state: "complete",
-								attempt: slot.attempt,
-								text: slot.sample.text.slice(0, MAX_PROGRESS_TEXT),
-							}
-						: { state: "pending" },
+			const states = slots.map((slot): ModelTraceSampleProgress =>
+				slot ? finishedProgress(slot, "complete") : { state: "pending", numberCount: 0 },
 			);
 			const card = await report(id, {
 				type: "modeltrace_result",
@@ -1028,7 +1020,7 @@ export async function calibrateModelTrace(
 		if (!ref || currentRecord(childId) !== record) throw expired();
 		if (
 			child.model !== record.plan.model ||
-			record.plan.adapter.isDiagnosticConnectionCurrent?.() === false ||
+			record.plan.adapter.isConnectionCurrent?.() === false ||
 			record.plan.fork?.anchor.validateCredential?.() === false
 		) {
 			throw new ValidationError("ModelTrace calibration target changed; start a new diagnostic");

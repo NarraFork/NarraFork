@@ -23,6 +23,7 @@ import { createInstance } from "i18next";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { api } from "../../../lib/api";
+import { confirmAuthUser, getAuthSnapshot } from "../../../lib/api/client";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,
@@ -35,8 +36,8 @@ import narratorZh from "../../../locales/zh-CN/narrator.json";
 import navZh from "../../../locales/zh-CN/nav.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
 import { NotificationCenterDrawer } from "../../notifications/NotificationCenterDrawer";
-import { setOutlineDigestRowImporterForTests } from "../OutlineDigestRow";
 import { OutlineNavProvider } from "../outline-nav";
+import { setOutlineDigestRowImporterForTests } from "../OutlineDigestRow";
 import { OutlineDigestPage } from "./OutlineDigestPage";
 import { OutlineReportEntry } from "./OutlineReportEntry";
 
@@ -70,6 +71,7 @@ export async function mount(options: {
 	userId: string;
 }): Promise<void> {
 	root?.unmount();
+	confirmAuthUser(getAuthSnapshot().generation, options.userId);
 	const i18n = createInstance();
 	await i18n.init({
 		lng: options.lang,

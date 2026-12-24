@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { FILE_CHANGE_LIMITS, type FileChangeState } from "@shared/file-change-protocol";
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
+import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	fileChangeEffects,
@@ -77,31 +78,29 @@ function tool(
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId, messageId, seq: ++seq })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id,
-			messageId,
-			narratorId,
-			toolUseId,
-			toolName: "Edit",
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			runtimeGeneration: 1,
-			executionDeviceId: deviceId,
-			executionCwd: "/repo",
-			executionPathFlavor: "posix",
-			resolvedFilePath: "/repo/preview.ts",
-			canonicalFilePath: "/repo/preview.ts",
-			inputJson: {
-				file_path: "/repo/preview.ts",
-				old_string: "INPUT_OLD_IS_NOT_EVIDENCE",
-				new_string: "INPUT_NEW_IS_NOT_EVIDENCE",
-			},
-			legacyOutputJson: { _metadata: { startLine: 3, endLine: 4, newEndLine: 5 } },
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		messageId,
+		narratorId,
+		toolUseId,
+		toolName: "Edit",
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		runtimeGeneration: 1,
+		executionDeviceId: deviceId,
+		executionCwd: "/repo",
+		executionPathFlavor: "posix",
+		resolvedFilePath: "/repo/preview.ts",
+		canonicalFilePath: "/repo/preview.ts",
+		inputJson: {
+			file_path: "/repo/preview.ts",
+			old_string: "INPUT_OLD_IS_NOT_EVIDENCE",
+			new_string: "INPUT_NEW_IS_NOT_EVIDENCE",
+		},
+		outputJson: { _metadata: { startLine: 3, endLine: 4, newEndLine: 5 } },
+		createdAt: now,
+	});
 	return { id, messageId, narratorId, toolUseId };
 }
 
@@ -684,11 +683,11 @@ describe("preview authorization and exact attempt binding", () => {
 		const owner = narrator();
 		const call = tool(owner.id);
 		evidence(call, absent, absent);
-		sqlite.run("UPDATE narrator_tool_calls SET input_json = ?, output_json = ? WHERE id = ?", [
+		sqlite.run("UPDATE narrator_tool_calls SET input_json = ? WHERE id = ?", [
 			"BROKEN".repeat(200_000),
-			"INVALID".repeat(200_000),
 			call.id,
 		]);
+		setStoredToolOutput(sqlite, call.id, "INVALID".repeat(200_000));
 		const queries: string[] = [];
 		const prepare = sqlite.prepare.bind(sqlite);
 		spyOn(sqlite, "prepare").mockImplementation((...args: Parameters<typeof sqlite.prepare>) => {

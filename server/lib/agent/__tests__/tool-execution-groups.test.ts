@@ -22,6 +22,7 @@ describe("tool execution grouping", () => {
 			"ListWorktrees",
 			"CreateWorktree",
 			"AttachWorktree",
+			"RemoveWorktree",
 			"GetWorktreeOperation",
 		]) {
 			const item = tool(name, { parallel: true });

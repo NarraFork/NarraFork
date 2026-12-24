@@ -20,9 +20,8 @@ await import("../narrator-service");
 const { settings } = await import("../../lib/settings");
 const blockSync = await import("../narrator-block-sync");
 const backfill = await import("../narrator-block-backfill");
-const { runBlockBackfillSlice, runBlockVerifySlice, runBlockReindexSlice } = await import(
-	"../../lib/db-worker/block-backfill-query"
-);
+const { runBlockBackfillSlice, runBlockVerifySlice, runBlockReindexSlice } =
+	await import("../../lib/db-worker/block-backfill-query");
 
 /** Legacy envelopes, as the partial index holds them. */
 const legacyIndexed = () =>

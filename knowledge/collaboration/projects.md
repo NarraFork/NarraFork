@@ -45,7 +45,7 @@ keywords:
   - X-Next-Cursor
   - 章节
 status: draft
-verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
+verified_at: ed238d1ff007203909d7e75108412a1942efddd2
 ---
 # 项目
 
@@ -103,7 +103,7 @@ verified_at: 395bdcf149e0b710901039d31256e6a7166bbcb6
 - `resolve-directory` 不得另写路径→项目的推导：只调 `resolveProjectForDirectory`；`create: false` 必须不写库（新建会话弹窗每次换目录都会问）。
 - 读不到的项目必须继续回与非 git 目录逐字节相同的响应：不要加字段、状态或不同的错误码来区分两者。
 - 列表接口形状是契约（裸数组、`updatedAt` 降序、无参返回全部），改成分页信封会破坏现有调用方。
-- 项目页加东西：`frontend/components/project/project-page.test.tsx` 把 Mantine、React Query、i18n 都换成了桩，页面各块（等你处理、团队卡片、会话）也换成了桩；新引入的组件要么不依赖真实的 i18n 初始化，要么在那里 mock 掉（固定到侧栏按钮就是 mock 的）。各块自己的渲染在 `project-components.test.tsx`。
+- 项目页加东西：`frontend/components/project/project-page.test.tsx` 把 Mantine、React Query、i18n 都换成了桩，页面各块（等你处理、团队卡片、会话）也换成了桩；新引入的组件要么不依赖真实的 i18n 初始化，要么在那里 mock 掉（固定到侧栏按钮就是 mock 的）。各块自己的渲染在 `project-components.test.tsx`。它和 `ProjectSettingsPanel.test.tsx` 都在没有 RouterProvider 的环境里渲染，路由桩用 `useRouter: () => null` 表示该状态。
 
 ## 相关
 - [项目页、项目列表与项目设置页](project-pages.md)

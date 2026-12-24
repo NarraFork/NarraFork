@@ -13,31 +13,33 @@ keywords:
   - noteCachedPrefixAnchorUsage
   - forgetCachedPrefixAnchor
   - runCachedPrefixFork
-  - diagnosticFork
+  - additionalMessages
+  - projectedTools
+  - textOnly
   - lastMessageId
   - 缓存前缀
   - 主模型压缩
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 ---
 # 缓存前缀分叉
 
-`loop.ts` 每次主模型请求开始时，把冻结的请求参数、适配器、提供商与凭证记成一个「锚点」；之后用 `diagnosticFork` 把同一前缀加一段后缀，经独立的 `transportSessionKey` 重放，命中提示缓存，又不改动父会话的上游状态。目前的使用方是 [ModelTrace](modeltrace.md) 的 `--fork`、[主模型压缩](../flows/compaction.md)和 ContextBrief 的 primary_cached 模式（`context-ask-service.ts`，见[上下文与压缩](../narrator/context.md)）。
+`loop.ts` 在主模型请求开始时记住实际请求、适配器、提供商与凭证。公共层把新指令作为普通 `user` 文本追加到 `additionalMessages`，排在原请求的历史、工具结果、当前文本与媒体之后。适配器只负责按协议序列化，网关透传，不要求提供商声明分叉能力。使用方有 [ModelTrace](modeltrace.md) 的 `--fork`、[主模型压缩](../flows/compaction.md)和 ContextBrief 的 primary_cached 模式（见[上下文与压缩](../narrator/context.md)）。
 
 ## 关键规则
-- 存储：`hotSafe("modeltrace.requests")`，每个叙述者一条，最多 64 条（沿用旧键，热重载保留锚点）；反思循环的请求不记录。
+- 存储：`hotSafe("agent.prefix-replay")`，每个叙述者一条，最多 64 条；不复用旧适配器留下的快照，反思循环的请求不记录。
 - 锚点额外字段（`rememberCachedPrefixAnchor` 的 `source` 参数，来自 `LoopTranscript.lastHostRow()` 与 `config.contextSummary`）：
   - `lastMessageId`：前缀投影自的最后一条持久化消息；`null` 表示前缀里没有持久化消息，`undefined` 只出现在旧锚点上。
   - `lastMessageSeq`：仅供参考；压缩标记插在边界处会顺延后面的 seq，所以不拿它比对。
-  - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。
+  - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。锚点的 `params` 还保留 `compactContinuation`，使 Anthropic 重放只剩摘要的前缀时，仍在缓存断点和 `additionalMessages` 之前补同一条续接消息。
   - `promptTokens` / `contextWindow`：用量到达后由 `noteCachedPrefixAnchorUsage` 补上，锚点已被替换则忽略。
-- 锚点保留请求的 `promptCacheKey`（顺便提问借用宿主会话的缓存键时才有，见[分叉与前缀快照](../narrator/fork.md)），重放时沿用同一个键。
-- `diagnosticFork` 是独立的辅助 turn，不是父请求的 in-turn reflection：`buildCachedPrefixForkParams` 把 `codexSessionId`、`turnId`、`rootTurnId` 都置为本次 `transportSessionKey`，并清除 `codexLineage`。Codex 的 header `session-id` / `thread-id` 与 body `client_metadata.session_id` / `thread_id` 因而都是诊断自己的传输 id，只有 `prompt_cache_key` 沿用父请求的有效缓存键。Codex 优先使用锚点另存的 `codexPromptCacheKey`，普通 Responses 仍用 `promptCacheKey ?? conversationId`；父会话的凭证亲和字段仍保留，用独立传输会话重放借来的缓存前缀。
+- `buildCachedPrefixForkParams` 用独立 `transportSessionKey` 设置 `conversationId`、`turnId` 和 `rootTurnId`。通用 `promptCacheKey` 保留父请求显式键或原会话 ID。Codex 新建 `side` 血缘，直接来源是父线程，`session-id` 与 `prompt_cache_key` 共同沿用父请求的缓存路由（子代理取根 session），不继承父 turn、子代理标记或连接。仅复用 body 缓存键而更换请求头会让 NUG Codex 丢失长前缀命中。`replay` 固定凭证并校验，凭证变化时阻止发送，不切换账号。
+- `textOnly` 要求只返回文本，不运行工具。Codex 在 `onRequestStart` 用 `projectedTools` 保存含原生工具的实际声明，重放不重新注入，使用 `tool_choice: "none"`；网关拒绝该限制时不能删除它再重试。若仍收到工具、搜索或生图调用，拒绝部分文本，不作为摘要或简报。缓存键相同不代表命中，实际缓存读取以上游用量为准。
 - 可用性 `isCachedPrefixAnchorUsable(anchor, expect)`：必须有上述必需字段（`hasCachedPrefixAnchorFields`）、凭证仍有效；`expect.model` / `provider` 严格相等；`expect` 带了 `contextSummary` 键（即使为 null）时，锚点摘要必须一致。
 - 取尾部 `selectMessagesAfterCachedPrefix(anchor, history)`：按 `lastMessageId` 定位，不按时间或 seq；id 为 null 返回整段历史，找不到或缺字段返回 null（调用方回退）。
 - 失效：上游会话重置统一走 `narrator-session-state.ts:resetActiveUpstreamSession`，它先 `forgetCachedPrefixAnchor`（叙述者不活跃也执行）；消息编辑/删除、压缩摘要编辑等写入点也各自遗忘。
 - ContextBrief 自己按目标当前模型/提供商/摘要组 `expect` 调 `isCachedPrefixAnchorUsable`，以 `selectMessagesAfterCachedPrefix` 取尾部，把锚点传给 `runCachedPrefixFork`（`narratorId` 填调用方，用于计费）。
-- ModelTrace 仍用 `requireCachedPrefixAnchor`，只要求凭证未变，旧锚点照常可用，行为不受新字段影响。
+- ModelTrace 仍用 `requireCachedPrefixAnchor`，要求有源会话且连接和凭证仍有效，不要求持久化历史位置。
 
 ## 从哪读起
 - `cached-prefix-fork.ts`：类型、存储、`buildCachedPrefixForkParams`、`runCachedPrefixFork`（记 `api_requests`）、`tryCachedPrefixFork`。

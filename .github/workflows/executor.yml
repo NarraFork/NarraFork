@@ -30,10 +30,15 @@ on:
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
       - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/__tests__/git-workspace-consistency.*"
+      - "server/services/git-management-service.ts"
+      - "server/services/local-executor-git.ts"
+      - "server/services/remote-git-service.ts"
       - "server/services/executor-backend.ts"
       - "server/services/remote-session-exec.ts"
       - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
+      - "server/lib/device-rpc-not-sent.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
       - "frontend/lib/device-config.ts"
@@ -69,10 +74,15 @@ on:
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
       - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/__tests__/git-workspace-consistency.*"
+      - "server/services/git-management-service.ts"
+      - "server/services/local-executor-git.ts"
+      - "server/services/remote-git-service.ts"
       - "server/services/executor-backend.ts"
       - "server/services/remote-session-exec.ts"
       - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
+      - "server/lib/device-rpc-not-sent.ts"
       - "server/routes/executor-bootstrap.ts"
       - "frontend/components/settings/ExecutorInstallModal.tsx"
       - "frontend/lib/device-config.ts"
@@ -142,7 +152,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Verify executor release pipeline
         run: bun scripts/release-executor.ts --dry-run
@@ -171,6 +181,11 @@ jobs:
       # the same cases against the in-process LocalBackend.
       - name: Run the backend consistency cases against the local executor
         run: bun test ./server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
+
+      # The shared git.workspace cases against the local executor, with a status
+      # latency comparison against the in-process service printed in the log.
+      - name: Run the git.workspace consistency cases against the local executor
+        run: bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
 
       - name: Upload executor binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -223,7 +238,7 @@ jobs:
       - name: Set up Bun for native Host persistence tests
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install native Host test dependencies
         working-directory: .
         run: bun install --frozen-lockfile
@@ -248,6 +263,18 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: .
         run: bun test ./server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
+      - name: Run the git.workspace consistency cases against the local executor
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
+      # The test home lives under the temporary directory, and macOS's default one is
+      # too long for the executor's socket path (sun_path); /tmp keeps it short.
+      - name: Run the git.workspace consistency cases against the local executor (macOS)
+        if: runner.os == 'macOS'
+        working-directory: .
+        env:
+          TMPDIR: /tmp
+        run: bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
       # This explicit remote peer is separate from the fresh Host, which forbids helper bootstrap.
       - name: Build controlled remote editor fixture
         working-directory: .
@@ -265,7 +292,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -277,22 +304,25 @@ jobs:
         run: bun install --cwd vscode-extension --frozen-lockfile
 
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
 
-      - name: Check changed integration files
-        run: >-
-          bunx @biomejs/biome check
-          server/db/schema.ts
-          server/services/device-transfer-service.ts
-          server/services/__tests__/device-transfer-tasks.test.ts
-          server/services/terminal-service.ts
-          server/terminal/runtime-remote.ts
-          server/terminal/runtime-remote.test.ts
-          server/routes/devices.ts
-          frontend/lib/api/devices.ts
-          frontend/routes/settings/devices.tsx
-          frontend/locales/en/settings.json
-          frontend/locales/zh-CN/settings.json
+      - name: Check integration files
+        run: |
+          files=(
+            server/db/schema.ts
+            server/services/device-transfer-service.ts
+            server/services/__tests__/device-transfer-tasks.test.ts
+            server/services/terminal-service.ts
+            server/terminal/runtime-remote.ts
+            server/terminal/runtime-remote.test.ts
+            server/routes/devices.ts
+            frontend/lib/api/devices.ts
+            frontend/routes/settings/devices.tsx
+            frontend/locales/en/settings.json
+            frontend/locales/zh-CN/settings.json
+          )
+          bun lint --quiet "${files[@]}"
+          bun fmt --check "${files[@]}"
 
       - name: Run remote execution integration tests
         run: >-

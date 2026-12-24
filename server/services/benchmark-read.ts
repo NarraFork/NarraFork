@@ -216,7 +216,7 @@ export function runBenchmarkRead(db: Database, input: BenchmarkReadParams, signa
 				if (encodedBytes > BENCHMARK_MAX_RESPONSE_BYTES)
 					throw new BenchmarkBudgetError("Benchmark response exceeds its byte budget");
 				const bytes = Buffer.from(text);
-				for (let offset = 0; offset < size; ) {
+				for (let offset = 0; offset < size;) {
 					check();
 					const written = writeSync(
 						fd,

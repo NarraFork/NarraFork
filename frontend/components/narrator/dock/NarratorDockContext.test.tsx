@@ -4,6 +4,8 @@ import { parseHTML } from "linkedom";
 import { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { usePluginUiSurface } from "../../plugins/PluginUiSurfaceContext";
+import { normalizePanelWindowDescriptor } from "../../window/panel-window";
+import { uiPreviewPanelId, type UiPreviewPanelParams } from "../panels/panel-kind";
 import { dockPanelId } from "./dock-panel-types";
 import {
 	type NarratorDockContextValue,
@@ -151,6 +153,93 @@ describe("dock open tool types", () => {
 		expect(dock).toBe(current);
 		expect(renders).toEqual([2, 2]);
 	});
+});
+
+test("GenUI validates row identities, uses the live host and opens one tab per row", async () => {
+	const open = dock.openUiPreviewPanel;
+	if (!open) throw new Error("Missing preview opener");
+	const identity = { narratorId: "child", toolUseId: "provider/id:a", toolCallId: "b" };
+	dock.apiRef.current = null;
+	expect(open(identity)).toBe(false);
+
+	type Panel = {
+		id: string;
+		params: UiPreviewPanelParams;
+		group: { id: string };
+		api: { setActive(): void; updateParameters(params: UiPreviewPanelParams): void };
+	};
+	const chat = { id: dockPanelId("chat"), params: { panelType: "chat" } };
+	const previews: Panel[] = [];
+	let active: string | undefined;
+	dock.apiRef.current = {
+		width: 1200,
+		get panels() {
+			return [chat, ...previews];
+		},
+		getPanel: (id: string) => (id === chat.id ? chat : previews.find((p) => p.id === id)),
+		addPanel: (p: Panel) =>
+			previews.push({
+				...p,
+				group: { id: "secondary" },
+				api: {
+					setActive() {
+						active = p.id;
+					},
+					updateParameters(next) {
+						Object.assign(p.params, next);
+					},
+				},
+			}),
+	} as unknown as DockviewApi;
+	expect(open({ ...identity, toolUseId: "bad/../id" })).toBe(false);
+	expect(open({ ...identity, toolCallId: "" })).toBe(false);
+	const request = { ...identity, hostNarratorId: "spoofed", source: "private" };
+	expect(open(request)).toBe(true);
+	const params = { panelType: "ui-preview" as const, hostNarratorId: "narrator", ...identity };
+	const id = uiPreviewPanelId(params);
+	expect(previews[0]).toMatchObject({
+		id,
+		title: "Canvas",
+		component: "ui-preview",
+		initialWidth: 400,
+		position: { referencePanel: chat.id, direction: "right" },
+	});
+	expect(previews[0].params).toEqual(params);
+	expect(normalizePanelWindowDescriptor(previews[0].params)).toEqual({
+		panelType: "ui-preview",
+		...identity,
+	});
+	// Moving a delimiter between provider id and visible call id must not collapse rows.
+	expect(open({ ...identity, toolUseId: "provider/id", toolCallId: "a:b" })).toBe(true);
+	expect(previews[1]).toMatchObject({ position: { referenceGroup: previews[0].group } });
+	expect(open(identity)).toBe(true);
+	expect(active).toBe(id);
+	const view = { conversationId: "narrator", targetNarratorId: "agent" };
+	expect(open({ ...identity, ...view })).toBe(true);
+	expect(previews[0].params).toMatchObject(view);
+	expect(open(identity)).toBe(true);
+	expect(previews[0].params.targetNarratorId).toBeUndefined();
+	expect(previews[0].params.conversationId).toBeUndefined();
+	expect(previews).toHaveLength(2);
+	const canvasId = "stable";
+	const assignment = { requestId: "question", assignmentVersion: 3 };
+	expect(open({ ...identity, canvasId, ...view, ...assignment })).toBe(true);
+	const stable = previews[2];
+	expect(stable.params).toMatchObject({ canvasId, ...view, ...assignment });
+	const next = { canvasId, narratorId: "new", toolUseId: "other", toolCallId: "other-call" };
+	expect(open(next)).toBe(true);
+	expect(previews).toHaveLength(3);
+	expect(active).toBe(stable.id);
+	expect(stable.params).toMatchObject(next);
+	for (const key of [
+		"requestId",
+		"assignmentVersion",
+		"targetNarratorId",
+		"conversationId",
+	] as const)
+		expect(stable.params[key]).toBeUndefined();
+	await act(async () => dock.refreshOpenToolTypes());
+	expect(dock.openToolTypes.size).toBe(0);
 });
 
 describe("dock tool panel toggle", () => {

@@ -150,7 +150,21 @@ export function upsertSubagentToolCallHeader(
 	if (header.inputSummary !== undefined)
 		header = { ...header, inputSummary: normalizeSubagentToolInputSummary(header.inputSummary) };
 	const latest = [...(activity?.latestToolCalls ?? [])];
-	const existingIndex = latest.findIndex((item) => sameSubagentToolCall(item, header));
+	const exact = header.toolCallId
+		? latest.findIndex(
+				(item) => item.toolCallId === header.toolCallId && item.toolUseId === header.toolUseId,
+			)
+		: -1;
+	const existingIndex =
+		exact >= 0 ? exact : latest.findIndex((item) => sameSubagentToolCall(item, header));
+	// A reduced header without a PK cannot choose between two reused ids.
+	if (
+		activity &&
+		exact < 0 &&
+		existingIndex >= 0 &&
+		latest.some((item, index) => index !== existingIndex && sameSubagentToolCall(item, header))
+	)
+		return activity;
 	const existing = latest[existingIndex];
 	if (
 		activity &&
@@ -357,10 +371,9 @@ export function updateSubagentActivityInMessages(
  * (`running` over a live-patched `success`). That regression is exactly how a
  * finished call keeps its spinner until the next structural reload.
  */
-function mergeToolFields<T extends { inputJson?: unknown; outputJson?: unknown; status?: unknown }>(
-	existing: T,
-	fields: Record<string, unknown>,
-): T & Record<string, unknown> {
+export function mergeToolFields<
+	T extends { inputJson?: unknown; outputJson?: unknown; status?: unknown },
+>(existing: T, fields: Record<string, unknown>): T & Record<string, unknown> {
 	const lifecycle = mergeToolLifecycleRecord(existing, fields);
 	const merged = { ...existing, ...fields, ...lifecycle } as T & Record<string, unknown>;
 	const incomingInput = fields.inputJson;
@@ -545,7 +558,7 @@ export function mergeFieldsIntoNewestToolOccurrence(
 	return { messages, changed: false };
 }
 
-function getLatestReflectionSuggestionId(
+export function getLatestReflectionSuggestionId(
 	candidates: unknown[],
 	reflectionType: string,
 ): string | undefined {

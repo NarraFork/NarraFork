@@ -12,15 +12,16 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { getShikiLang } from "../../../../lib/shiki-lang";
 import { useImageViewer } from "../../../common/image-viewer-context";
+import { NumberedText } from "../../content/NumberedText";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
 import {
 	formatShareJson,
 	readShareHtml,
 	readShareText,
 	releaseShareMedia,
-	type SharePreviewError,
 	shareDownloadUrl,
 	shareErrorForStatus,
+	type SharePreviewError,
 	sharePreviewUrl,
 } from "./share-preview-client";
 
@@ -170,7 +171,7 @@ function SharePreviewBody({
 		);
 	else if (preview.kind === "image" && url)
 		content = (
-			// biome-ignore lint/a11y/useKeyWithClickEvents: shared image viewer provides keyboard controls
+			// shared image viewer provides keyboard controls
 			<img
 				src={url}
 				alt={preview.filename}
@@ -188,7 +189,7 @@ function SharePreviewBody({
 		);
 	else if (preview.kind === "video" && url)
 		content = (
-			// biome-ignore lint/a11y/useMediaCaption: arbitrary shared files do not necessarily have caption tracks
+			// arbitrary shared files do not necessarily have caption tracks
 			<video
 				ref={setMediaRef}
 				src={url}
@@ -202,7 +203,7 @@ function SharePreviewBody({
 		);
 	else if (preview.kind === "audio" && url)
 		content = (
-			// biome-ignore lint/a11y/useMediaCaption: arbitrary shared audio has no caption tracks
+			// arbitrary shared audio has no caption tracks
 			<audio
 				ref={setMediaRef}
 				src={url}
@@ -269,9 +270,16 @@ function SharePreviewBody({
 						{shown}
 					</Markdown>
 				) : (
-					<Suspense fallback={<pre style={{ whiteSpace: "pre-wrap" }}>{shown}</pre>}>
+					<Suspense
+						fallback={
+							<pre style={{ whiteSpace: "pre-wrap" }}>
+								<NumberedText text={shown} />
+							</pre>
+						}
+					>
 						<HighlightedCode
 							code={shown}
+							lineNumbers
 							lang={preview.textFormat === "json" ? "json" : getShikiLang(preview.filename)}
 						/>
 					</Suspense>

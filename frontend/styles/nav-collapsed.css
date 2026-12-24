@@ -24,6 +24,20 @@
 	scrollbar-gutter: stable;
 }
 
+/* Page links use Mantine's rail; recent items have their own status icon. */
+.nf-nav-recent[data-active] {
+	--nl-bg: var(--mantine-color-selected);
+	--nl-hover: var(--mantine-color-hover-strong);
+	--nl-color: var(--mantine-color-bright);
+	/* A selected surface is closer to mid-gray. Lift the subtitle just enough
+	 * for it to remain readable, without giving it the title's bright colour. */
+	--mantine-color-dimmed: color-mix(in srgb, var(--nf-text-muted) 78%, var(--nl-color));
+}
+
+[data-active] .nf-nav-title {
+	font-weight: var(--mantine-font-weight-medium);
+}
+
 .nf-nav-hover-panel {
 	--nf-nav-open-ease: cubic-bezier(0.2, 0, 0, 1);
 	--nf-nav-open-duration: 220ms;
@@ -48,13 +62,13 @@
  * Anything left unclipped, `nf-nav-expanded-only`, is hidden instead.
  */
 .nf-nav-hover-panel
-:is(
-	.mantine-NavLink-root,
-	[data-folder-unit],
-	[data-recent-tab-pin-divider],
-	.nf-nav-status-row,
-	.nf-nav-bottom-bar
-) {
+	:is(
+		.mantine-NavLink-root,
+		[data-folder-unit],
+		[data-recent-tab-pin-divider],
+		.nf-nav-status-row,
+		.nf-nav-bottom-bar
+	) {
 	clip-path: inset(0 0 0 0 round var(--mantine-radius-sm));
 	transition: clip-path var(--nf-nav-open-duration) var(--nf-nav-open-ease);
 }
@@ -131,6 +145,16 @@
 	transform: translateX(-12px) scale(var(--nf-nav-brand-scale, 1));
 }
 
+/*
+ * A name too long for the brand row (NavTopSection caps the brand so the workspace button
+ * and the bell keep their room) truncates, it and its attribution line each on one line.
+ */
+.nf-nav-brand > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.nf-nav-hover-panel {
 		--nf-nav-open-duration: 0ms;
@@ -158,7 +182,7 @@
  */
 @media (min-width: 48em) {
 	.nf-mobile-only {
-		/* biome-ignore lint/complexity/noImportantStyles: the elements set an inline display, this must win on desktop */
+		/* the elements set an inline display, this must win on desktop */
 		display: none !important;
 	}
 }

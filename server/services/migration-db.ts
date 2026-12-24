@@ -25,24 +25,27 @@ export function setMigrationPgHandle(handle: BunSQLDatabase): void {
 }
 
 /** A SELECT builder on the active backend (PostgreSQL's handle, not the SQLite proxy). */
-export function selectFrom<T extends SQLiteTable>(table: T, columns: Record<string, SQLiteColumn>) {
+export function selectFrom<T extends SQLiteTable>(
+	table: T,
+	columns: Record<string, SQLiteColumn | SQL>,
+) {
 	if (isPg()) {
 		if (!pgHandle) throw new Error("PostgreSQL runtime is not ready");
-		// biome-ignore lint/suspicious/noExplicitAny: PG builder's column map is looser here
+		// PG builder's column map is looser here
 		return (pgHandle.select(columns as any) as any).from(table);
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: SQLite builder's column map is looser here
+	// SQLite builder's column map is looser here
 	return (db.select(columns) as any).from(table);
 }
 
 /** One SELECT builder → its rows. */
-// biome-ignore lint/suspicious/noExplicitAny: driver-specific builder, awaited or .all()
+// driver-specific builder, awaited or .all()
 export async function allRows<T>(builder: any): Promise<T[]> {
 	return isPg() ? await builder : builder.all();
 }
 
 /** One SELECT builder → its first row, or undefined. */
-// biome-ignore lint/suspicious/noExplicitAny: driver-specific builder, awaited or .get()
+// driver-specific builder, awaited or .get()
 export async function firstRow<T>(builder: any): Promise<T | undefined> {
 	return isPg() ? (await builder)[0] : builder.get();
 }
@@ -66,7 +69,7 @@ function idColumn(table: SQLiteTable): SQLiteColumn {
  * forbids an `async` arrow passed straight to `.transaction()`; a non-async arrow delegating
  * to a named async section on a `BunSQLDatabase` receiver is the accepted shape.
  */
-// biome-ignore lint/suspicious/noExplicitAny: PostgreSQL transaction handle
+// PostgreSQL transaction handle
 async function applyPgUpdates(tx: any, updates: readonly PlannedUpdate[]): Promise<number> {
 	let applied = 0;
 	for (const update of updates) {

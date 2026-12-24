@@ -906,7 +906,7 @@ export class PrototypeTransport {
 					if (done) break;
 					total += value.byteLength;
 					if (total > state.txLimit) throw new Error("request_body_exceeded");
-					for (let offset = 0; offset < value.byteLength; ) {
+					for (let offset = 0; offset < value.byteLength;) {
 						await this.waitCredit(state);
 						const count = Math.min(
 							value.byteLength - offset,

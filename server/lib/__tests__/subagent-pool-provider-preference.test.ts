@@ -3,28 +3,41 @@ import {
 	type EffectiveSubagentModelPolicy,
 	resolveSubagentModelSelectionFromPolicy,
 } from "../narrator-custom-traits";
-import { resolveAggregation, settings } from "../settings";
+import { settings } from "../settings";
 import { listConcreteModelsForReference } from "../settings/provider";
-import type { ModelAggregation } from "../settings/types";
 
 function pool(models: EffectiveSubagentModelPolicy["models"]): EffectiveSubagentModelPolicy {
 	return { source: "settings", poolKey: "general", models, isExplicitEmpty: false };
 }
 
 describe("subagent pool default prefers the parent's provider", () => {
-	let originalAggregations: ModelAggregation[] | undefined;
-	let originalDisabledProviders: string[] | undefined;
-	let originalDefaultModel: string;
+	const autoEntry = { model: "auto:claude-opus-4-6", reasoningEffort: "high" as const };
+	const originalProviders = settings.customApiProviders;
+	const originalModels = settings.agent.customModels;
+	const originalDisabledProviders = settings.agent.disabledProviders;
+	const originalDefaultModel = settings.agent.defaultModel;
 
 	beforeEach(() => {
-		originalAggregations = settings.agent.modelAggregations;
-		originalDisabledProviders = settings.agent.disabledProviders;
-		originalDefaultModel = settings.agent.defaultModel;
 		settings.agent.disabledProviders = [];
+		settings.customApiProviders = ["provB", "provA"].map((prefix) => ({
+			id: prefix,
+			name: prefix,
+			prefix,
+			apiKey: "",
+			baseUrl: "https://example.invalid/v1",
+			defaultModel: "claude-opus-4-6",
+			protocol: "completions-compatible",
+		}));
+		settings.agent.customModels = settings.customApiProviders.map(({ prefix }) => ({
+			value: `${prefix}:claude-opus-4-6`,
+			label: prefix,
+			provider: prefix,
+		}));
 	});
 
 	afterEach(() => {
-		settings.agent.modelAggregations = originalAggregations;
+		settings.customApiProviders = originalProviders;
+		settings.agent.customModels = originalModels;
 		settings.agent.disabledProviders = originalDisabledProviders;
 		settings.agent.defaultModel = originalDefaultModel;
 	});
@@ -53,24 +66,22 @@ describe("subagent pool default prefers the parent's provider", () => {
 		expect(resolveSubagentModelSelectionFromPolicy({ policy, candidates: [] })).toEqual(expected);
 	});
 
-	test("resolves an aggregation entry to its same-provider member and keeps entry metadata", () => {
-		const aggId = `pref-agg-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id: aggId, name: "Mixed", models: ["provB:x", "provA:y"], routingMode: "balanced" },
-		];
-		const aggEntry = { model: `__agg__:${aggId}`, reasoningEffort: "high" as const };
-		const policy = pool([{ model: "provB:m1" }, aggEntry]);
-
-		expect(listConcreteModelsForReference(`__agg__:${aggId}`)).toEqual(["provB:x", "provA:y"]);
-		expect(
-			resolveSubagentModelSelectionFromPolicy({
-				policy,
-				candidates: [],
-				preferredProvider: "provA",
-			}),
-		).toEqual({ model: "provA:y", poolEntry: aggEntry });
-		// Matching never advanced balanced routing: the first route is still member 0.
-		expect(resolveAggregation(aggId)).toBe("provB:x");
+	test("a preferred auto entry keeps failover; explicit pins keep its effort", () => {
+		const policy = pool([{ model: "provB:m1" }, autoEntry]);
+		const input = { policy, candidates: [], preferredProvider: "provA" };
+		expect(listConcreteModelsForReference(autoEntry.model)).toEqual([
+			"provB:claude-opus-4-6",
+			"provA:claude-opus-4-6",
+		]);
+		expect(resolveSubagentModelSelectionFromPolicy(input)).toEqual({
+			model: autoEntry.model,
+			poolEntry: autoEntry,
+		});
+		const explicitModel = "provB:claude-opus-4-6";
+		expect(resolveSubagentModelSelectionFromPolicy({ ...input, explicitModel })).toEqual({
+			model: explicitModel,
+			poolEntry: autoEntry,
+		});
 	});
 
 	test("expands the follow-default sentinel through the configured default", () => {
@@ -85,24 +96,20 @@ describe("subagent pool default prefers the parent's provider", () => {
 		).toEqual({ model: "provA:default-model", poolEntry: entry });
 	});
 
-	test("a legacy aggregation never pins a disabled preferred provider", () => {
-		const aggId = `disabled-pref-${crypto.randomUUID()}`;
-		settings.agent.modelAggregations = [
-			{ id: aggId, name: "Mixed", models: ["provA:y", "provB:x"], routingMode: "balanced" },
-		];
+	test("a disabled preferred provider cannot promote or pin an auto entry", () => {
 		settings.agent.disabledProviders = ["provA"];
-		const entry = { model: `__agg__:${aggId}`, reasoningEffort: "high" as const };
-		expect(listConcreteModelsForReference(entry.model)).toEqual(["provB:x"]);
-		expect(
-			resolveSubagentModelSelectionFromPolicy({
-				policy: pool([entry]),
-				candidates: ["provA:other"],
-				preferredProvider: "provA",
-			}),
-		).toEqual({ model: entry.model, poolEntry: entry });
-		expect(resolveAggregation(aggId)).toBe("provB:x");
+		const first = { model: "provB:m1" };
+		const policy = pool([first, autoEntry]);
+		const input = { policy, candidates: [], preferredProvider: "provA" };
+		expect(listConcreteModelsForReference(autoEntry.model)).toEqual(["provB:claude-opus-4-6"]);
+		expect(resolveSubagentModelSelectionFromPolicy(input)).toEqual({
+			model: first.model,
+			poolEntry: first,
+		});
+		const explicitModel = "provA:claude-opus-4-6";
+		expect(resolveSubagentModelSelectionFromPolicy({ ...input, explicitModel })).toBeUndefined();
 		settings.agent.disabledProviders = ["provA", "provB"];
-		expect(listConcreteModelsForReference(entry.model)).toEqual([]);
+		expect(listConcreteModelsForReference(autoEntry.model)).toEqual([]);
 	});
 
 	test("explicit models and candidate hits ignore the provider preference", () => {

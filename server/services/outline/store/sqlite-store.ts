@@ -14,6 +14,7 @@
  * `errno`) and cross the port as `WriteConflictError`.
  */
 import { WriteConflictError } from "@server/db/backend/write-port";
+import { readQuery } from "@server/db/worker-read";
 import {
 	and,
 	asc,
@@ -58,14 +59,16 @@ import type {
 	OutlinePendingStatus,
 	OutlineSpaceKind,
 } from "../model";
+import { attentionReadOptions, readQuestionLinks, readQuestionRoutes } from "./attention-read";
 import {
 	chunked,
 	claimsAsExpected,
 	expectedClaimIds,
 	expectedPendingRevs,
 	inIdOrder,
-	type NarratorStateRow,
 	narratorSessions,
+	type NarratorStateRow,
+	oldestClaimsFirst,
 	OUTLINE_BATCH_SPACES,
 	OUTLINE_RENEW_LIMIT,
 	type OutlineBlockMeta,
@@ -91,7 +94,6 @@ import {
 	type OutlineTaskSeenRow,
 	type OutlineVersionRow,
 	type OutlineViewStateRow,
-	oldestClaimsFirst,
 	pendingAsExpected,
 	writesAsExpected,
 } from "./port";
@@ -1081,15 +1083,42 @@ export const sqliteOutlineStore: OutlineStore = {
 			.map(toPendingHead);
 	},
 
-	async listOpenPendingForDecider(userId, limit) {
-		return db
-			.select(pendingHeadColumns)
+	async listOpenPendingForDecider(userId, limit, selection) {
+		const session = selection && "narratorId" in selection ? selection : undefined;
+		const after = session?.after;
+		const query = db
+			.select({
+				id: outlinePending.id,
+				spaceId: outlinePending.spaceId,
+				pageId: outlinePending.pageId,
+				rootBlockId: outlinePending.rootBlockId,
+				opCount: outlinePending.opCount,
+				requesterSession: outlinePending.requesterSession,
+				deciderJson: outlinePending.deciderJson,
+				createdAt: outlinePending.createdAt,
+				summary: outlinePending.summary,
+			})
 			.from(outlinePending)
-			.where(and(eq(outlinePending.deciderUserId, userId), sql`"status" = 'open'`))
+			.where(
+				and(
+					eq(outlinePending.deciderUserId, userId),
+					sql`"status" = 'open'`,
+					session && eq(outlinePending.requesterSession, session.narratorId),
+					selection && "pendingId" in selection
+						? eq(outlinePending.id, selection.pendingId)
+						: undefined,
+					after &&
+						sql`(${outlinePending.createdAt}, 'outline:p:' || ${outlinePending.id}) > (${after.createdAt}, ${after.id})`,
+				),
+			)
 			.orderBy(asc(outlinePending.createdAt), asc(outlinePending.id))
-			.limit(limit)
-			.all()
-			.map(toPendingHead);
+			.limit(limit);
+		// The open decider/proposer indexes don't cover time order. Never sort that set on
+		// the server thread or fall back to it if the read pool is unavailable.
+		return readQuery(
+			query,
+			attentionReadOptions(selection?.read ?? { deadlineAt: Date.now() + 2_000 }, limit),
+		);
 	},
 
 	async listOpenPendingByRoots(rootIds, limit) {
@@ -1340,27 +1369,30 @@ export const sqliteOutlineStore: OutlineStore = {
 			.map((row) => row.id);
 	},
 
-	async listOpenQuestionsForUser(userId, limit) {
-		return db
+	listQuestionRoutes: (by, read) => readQuestionRoutes(db, by, read),
+
+	async listOpenQuestionsForUser(userId, limit, read = { deadlineAt: Date.now() + 2_000 }) {
+		const query = db
 			.select()
 			.from(outlineQuestions)
 			.where(and(eq(outlineQuestions.toUserId, userId), sql`"state" = 'open'`))
 			.orderBy(asc(outlineQuestions.createdAt), asc(outlineQuestions.blockId))
-			.limit(limit)
-			.all()
-			.map(toQuestion);
+			.limit(limit);
+		return (await readQuery(query, attentionReadOptions(read, limit))).map(toQuestion);
 	},
 
-	async listOpenQuestionsByAsker(narratorId, limit) {
-		return db
+	async listOpenQuestionsByAsker(narratorId, limit, read) {
+		const query = db
 			.select()
 			.from(outlineQuestions)
 			.where(and(eq(outlineQuestions.askerNarratorId, narratorId), sql`"state" = 'open'`))
 			.orderBy(asc(outlineQuestions.createdAt), asc(outlineQuestions.blockId))
-			.limit(limit)
-			.all()
-			.map(toQuestion);
+			.limit(limit);
+		const rows = read ? await readQuery(query, attentionReadOptions(read, limit)) : query.all();
+		return rows.map(toQuestion);
 	},
+
+	listQuestionLinks: (by, read) => readQuestionLinks(db, by, read),
 
 	async listUndeliveredAnswers(limit) {
 		return db

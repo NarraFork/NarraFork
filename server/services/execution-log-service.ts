@@ -21,8 +21,8 @@ import { toolRegistry } from "@server/lib/agent/tool-registry";
 import { DbReadError } from "@server/lib/db-worker/errors";
 import { SELECT_ROWS_MAX_ROWS } from "@server/lib/db-worker/protocol";
 import {
-	type ExecutionLogCursor,
 	encodeExecutionLogCursor,
+	type ExecutionLogCursor,
 } from "@server/lib/execution-log-cursor";
 import {
 	redactExecutionLogPayload,
@@ -239,6 +239,7 @@ const LIST_COLUMNS = {
 
 /** The bounded input fields the summary is built from. */
 const SUMMARY_HINT_COLUMNS = {
+	agentTitle: boundedJsonText("$.title"),
 	description: boundedJsonText("$.description"),
 	filePath: boundedJsonText("$.file_path"),
 	path: boundedJsonText("$.path"),
@@ -273,6 +274,7 @@ type SummaryHintRow = { [K in keyof typeof SUMMARY_HINT_COLUMNS]: string | null 
 function buildSummary(toolName: string, row: SummaryHintRow): string | null {
 	const summary =
 		summarizeSubagentToolCall(toolName, {
+			title: row.agentTitle,
 			description: row.description,
 			filePath: row.filePath,
 			path: row.path,
@@ -653,6 +655,7 @@ export class ExecutionLogService {
 				sql`${narratorToolCalls.executionCwd} LIKE ${like} ESCAPE '\\'`,
 				// The same bounded summary fields the list already displays, so what the
 				// user searches matches what they can see.
+				sql`${SUMMARY_HINT_COLUMNS.agentTitle} LIKE ${like} ESCAPE '\\'`,
 				sql`${SUMMARY_HINT_COLUMNS.description} LIKE ${like} ESCAPE '\\'`,
 				sql`${SUMMARY_HINT_COLUMNS.filePath} LIKE ${like} ESCAPE '\\'`,
 				sql`${SUMMARY_HINT_COLUMNS.path} LIKE ${like} ESCAPE '\\'`,

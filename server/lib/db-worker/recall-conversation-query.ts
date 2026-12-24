@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import type { RecallConversationOptions, RecallPagination } from "../recall-contract";
 import {
-	type RecallConversationSnapshot as CoreSnapshot,
 	readRecallConversation as readCore,
+	type RecallConversationSnapshot as CoreSnapshot,
 } from "./recall-reader";
 
 /** Compatibility adapter for the legacy read-task envelope. New callers use the domain port. */

@@ -57,6 +57,7 @@ const {
 	isSameReasoningBlock,
 	processEvent,
 } = await import("../narrator-event-handler");
+const { DbBusyError } = await import("../../lib/db-busy");
 
 type EventHandlerContext = import("../narrator-event-handler").EventHandlerContext;
 
@@ -755,6 +756,7 @@ describe("request occupancy is independent from billing and historical usage", (
 					requestId: snapshot.requestId,
 					provider: "anthropic",
 					model: "claude-sonnet-4-20250514",
+					modelRoute: { startedAt: now, selection: "auto:claude-sonnet-4", routeReason: "price" },
 				},
 				ctx,
 			);
@@ -790,6 +792,11 @@ describe("request occupancy is independent from billing and historical usage", (
 			expect(readNarratorContextBlobSync(db, id)?.contextUsageSnapshotJson).toEqual(snapshot);
 			const request = db.select().from(apiRequests).where(eq(apiRequests.narratorId, id)).get();
 			expect(request?.inputTokens).toBe(510800);
+			expect(JSON.parse(request?.diagnosticsJson ?? "{}").modelRoute).toEqual({
+				startedAt: now,
+				selection: "auto:claude-sonnet-4",
+				routeReason: "price",
+			});
 			expect(request?.contextUsageSnapshotJson).toEqual(snapshot);
 			expect(request?.decodeMs).toBe(400);
 			expect(broadcastMessages.at(-1)).toMatchObject({
@@ -1555,129 +1562,128 @@ describe("工具展示事件与执行快照解耦", () => {
 });
 
 describe("native image generation persistence", () => {
-	test.each([
-		"failed",
-		"cancelled",
-		"incomplete",
-	])("persists %s with errors and partial previews", async (status) => {
-		const id = `image-terminal-${status}`;
-		const now = new Date().toISOString();
-		await db.insert(narrators).values({ id, createdAt: now, updatedAt: now });
-		let partialId: string | undefined;
-		const ctx: EventHandlerContext = {
-			...makeMainContext(),
-			narratorId: id,
-			broadcastTargetId: id,
-			getPartialMessageId: () => partialId,
-			setPartialMessageId: (value) => {
-				partialId = value;
-			},
-		};
-		try {
-			await processEvent(
-				{
-					type: "image_generation",
-					id: "ig",
-					status: "generating",
-					partialSavedPath: "/tmp/preview.png",
-					partialImageIndex: 1,
+	test.each(["failed", "cancelled", "incomplete"])(
+		"persists %s with errors and partial previews",
+		async (status) => {
+			const id = `image-terminal-${status}`;
+			const now = new Date().toISOString();
+			await db.insert(narrators).values({ id, createdAt: now, updatedAt: now });
+			let partialId: string | undefined;
+			const ctx: EventHandlerContext = {
+				...makeMainContext(),
+				narratorId: id,
+				broadcastTargetId: id,
+				getPartialMessageId: () => partialId,
+				setPartialMessageId: (value) => {
+					partialId = value;
 				},
-				ctx,
-			);
-			await processEvent(
-				{
-					type: "block_complete",
-					block: {
+			};
+			try {
+				await processEvent(
+					{
 						type: "image_generation",
 						id: "ig",
+						status: "generating",
+						partialSavedPath: "/tmp/preview.png",
+						partialImageIndex: 1,
+					},
+					ctx,
+				);
+				await processEvent(
+					{
+						type: "block_complete",
+						block: {
+							type: "image_generation",
+							id: "ig",
+							status,
+							error: "image provider rejected",
+							errorCode: "content_filter",
+							partialImageIndex: 1,
+						},
+					},
+					ctx,
+				);
+				if (!partialId) throw new Error("missing persisted image message");
+				const content = readTestMessageContent(sqlite, partialId);
+				expect(content).toEqual([
+					expect.objectContaining({
+						type: "image_generation",
 						status,
 						error: "image provider rejected",
 						errorCode: "content_filter",
-						partialImageIndex: 1,
-					},
-				},
-				ctx,
-			);
-			if (!partialId) throw new Error("missing persisted image message");
-			const content = readTestMessageContent(sqlite, partialId);
-			expect(content).toEqual([
-				expect.objectContaining({
-					type: "image_generation",
-					status,
-					error: "image provider rejected",
-					errorCode: "content_filter",
-					partialSavedPath: "/tmp/preview.png",
-				}),
-			]);
-			expect(getStreamingSnapshot(id)?.streamingBlocks).toEqual([
-				expect.objectContaining({
-					status,
-					partialSavedPath: "/tmp/preview.png",
-					error: "image provider rejected",
-				}),
-			]);
-			expect(broadcastMessages).toContainEqual(
-				expect.objectContaining({
-					type: "image_generation",
-					narratorId: id,
-					status,
-					errorCode: "content_filter",
-					partialSavedPath: "/tmp/preview.png",
-				}),
-			);
-		} finally {
-			await cleanupFileContextNarrator(id);
-		}
-	});
-
-	test.each([
-		"completed",
-		"incomplete",
-	])("stores image bytes for %s without losing a partial-only artifact", async (status) => {
-		const id = `image-artifact-${status}`;
-		const now = new Date().toISOString();
-		await db.insert(narrators).values({ id, createdAt: now, updatedAt: now });
-		let partialId: string | undefined;
-		const ctx: EventHandlerContext = {
-			...makeMainContext(),
-			narratorId: id,
-			broadcastTargetId: id,
-			conversationId: id,
-			getPartialMessageId: () => partialId,
-			setPartialMessageId: (value) => {
-				partialId = value;
-			},
-		};
-		const png =
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-		try {
-			await processEvent(
-				{
-					type: "block_complete",
-					block: {
-						type: "image_generation",
-						id: "ig_artifact",
+						partialSavedPath: "/tmp/preview.png",
+					}),
+				]);
+				expect(getStreamingSnapshot(id)?.streamingBlocks).toEqual([
+					expect.objectContaining({
 						status,
-						...(status === "completed"
-							? { result: png }
-							: { partialImageB64: png, partialImageIndex: 0 }),
-					},
+						partialSavedPath: "/tmp/preview.png",
+						error: "image provider rejected",
+					}),
+				]);
+				expect(broadcastMessages).toContainEqual(
+					expect.objectContaining({
+						type: "image_generation",
+						narratorId: id,
+						status,
+						errorCode: "content_filter",
+						partialSavedPath: "/tmp/preview.png",
+					}),
+				);
+			} finally {
+				await cleanupFileContextNarrator(id);
+			}
+		},
+	);
+
+	test.each(["completed", "incomplete"])(
+		"stores image bytes for %s without losing a partial-only artifact",
+		async (status) => {
+			const id = `image-artifact-${status}`;
+			const now = new Date().toISOString();
+			await db.insert(narrators).values({ id, createdAt: now, updatedAt: now });
+			let partialId: string | undefined;
+			const ctx: EventHandlerContext = {
+				...makeMainContext(),
+				narratorId: id,
+				broadcastTargetId: id,
+				conversationId: id,
+				getPartialMessageId: () => partialId,
+				setPartialMessageId: (value) => {
+					partialId = value;
 				},
-				ctx,
-			);
-			if (!partialId) throw new Error("missing persisted image message");
-			const content = readTestMessageContent(sqlite, partialId) as Array<Record<string, unknown>>;
-			expect(content).toHaveLength(1);
-			expect(content[0]).toMatchObject({ type: "image_generation", status, width: 1, height: 1 });
-			const path = content[0][status === "completed" ? "savedPath" : "partialSavedPath"];
-			expect(typeof path).toBe("string");
-			expect(await Bun.file(String(path)).exists()).toBe(true);
-			expect(content[0].result).toBeUndefined();
-			expect(content[0].partialImageB64).toBeUndefined();
-		} finally {
-			await cleanupFileContextNarrator(id);
-		}
-	});
+			};
+			const png =
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+			try {
+				await processEvent(
+					{
+						type: "block_complete",
+						block: {
+							type: "image_generation",
+							id: "ig_artifact",
+							status,
+							...(status === "completed"
+								? { result: png }
+								: { partialImageB64: png, partialImageIndex: 0 }),
+						},
+					},
+					ctx,
+				);
+				if (!partialId) throw new Error("missing persisted image message");
+				const content = readTestMessageContent(sqlite, partialId) as Array<Record<string, unknown>>;
+				expect(content).toHaveLength(1);
+				expect(content[0]).toMatchObject({ type: "image_generation", status, width: 1, height: 1 });
+				const path = content[0][status === "completed" ? "savedPath" : "partialSavedPath"];
+				expect(typeof path).toBe("string");
+				expect(await Bun.file(String(path)).exists()).toBe(true);
+				expect(content[0].result).toBeUndefined();
+				expect(content[0].partialImageB64).toBeUndefined();
+			} finally {
+				await cleanupFileContextNarrator(id);
+			}
+		},
+	);
 
 	test("completed lifecycle alone remains active instead of looking like a generated image", async () => {
 		const ctx = makeMainContext();
@@ -2545,92 +2551,133 @@ describe("narrator event handler persistence", () => {
 		expect(discards).toEqual(["tool-row-atomic-failure"]);
 		expect(ctx.preparedPlanModeToolCalls.size).toBe(0);
 	});
-});
 
-test.each([
-	false,
-	true,
-])("discarded restart reasoning preserves fork (created after COW=%s)", async (lateFork) => {
-	const owner = `restart-owner-${Date.now()}`;
-	const fork = `${owner}-fork`;
-	const now = new Date().toISOString();
-	await db.insert(narrators).values([
-		{ id: owner, createdAt: now, updatedAt: now },
-		{ id: fork, createdAt: now, updatedAt: now },
-	]);
-	let partialId: string | undefined;
-	const ctx: EventHandlerContext = {
-		...makeMainContext(),
-		narratorId: owner,
-		broadcastTargetId: owner,
-		conversationId: owner,
-		provider: "test",
-		model: "test",
-		getPartialMessageId: () => partialId,
-		setPartialMessageId: (id) => {
-			partialId = id;
-		},
-	};
-	try {
-		await processEvent(
-			{ type: "block_complete", block: { type: "text", text: "historical prefix" } },
-			ctx,
-		);
-		await processEvent(
-			{ type: "api_request_start", requestId: "restart-attempt", provider: "test", model: "test" },
-			ctx,
-		);
-		await processEvent(
+	test("EnterPlanMode 提交已用完锁重试预算时不再整体重来", async () => {
+		const ctx = makeSubagentContext();
+		ctx.preparedPlanModeToolCalls = new Map([["atomic-busy", "tool-row-atomic-busy"]]);
+		let attempts = 0;
+		const discards: string[] = [];
+
+		const error = await processEvent(
 			{
-				type: "block_complete",
-				block: { type: "reasoning", text: "current thought", completed: true },
+				type: "tool_result",
+				toolUseId: "atomic-busy",
+				toolName: "EnterPlanMode",
+				output: "entered",
+				isError: false,
 			},
 			ctx,
-		);
-		if (!partialId) throw new Error("Missing persisted partial");
-		const sharedId = partialId;
-		const createFork = () =>
-			db.insert(narratorMessageRefs).values({
-				id: `${fork}-ref`,
-				narratorId: fork,
-				messageId: sharedId,
-				seq: 1,
-			});
-		const { narratorPersistence } = await import("../narrator-persistence");
-		const originalCOW = narratorPersistence.copyOnWriteMessage.bind(narratorPersistence);
-		let forkCreated = false;
-		const cowSpy = lateFork
-			? spyOn(narratorPersistence, "copyOnWriteMessage").mockImplementation(async (...args) => {
-					const result = await originalCOW(...args);
-					if (!forkCreated) {
-						forkCreated = true;
-						await createFork();
-					}
-					return result;
-				})
-			: undefined;
-		try {
-			if (!lateFork) await createFork();
-			await processEvent({ type: "attempt_discarded", requestId: "restart-attempt" }, ctx);
-		} finally {
-			cowSpy?.mockRestore();
-		}
-		const current = readTestMessageContent(sqlite, partialId);
-		const snapshot = readTestMessageContent(sqlite, sharedId);
-		expect(current).toEqual([{ type: "text", text: "historical prefix" }]);
-		expect(JSON.stringify(snapshot)).toContain("current thought");
-		expect(partialId).not.toBe(sharedId);
-		expect(
-			broadcastMessages.some((message) => (message as { type: string }).type === "streaming_reset"),
-		).toBe(true);
-		expect(
-			broadcastMessages.some((message) => (message as { type: string }).type === "message_updated"),
-		).toBe(true);
-	} finally {
-		await cleanupFileContextNarrator(fork);
-		await cleanupFileContextNarrator(owner);
-	}
+			{
+				onEnterPlanMode: async () => {
+					attempts += 1;
+					throw new DbBusyError({ operation: "commitPreparedEnterPlanModeResult" });
+				},
+				onEnterPlanModeFailed: async (toolCallId) => {
+					discards.push(toolCallId);
+				},
+			},
+		).catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(CriticalEventPersistenceError);
+		expect((error as { messageCode?: string }).messageCode).toBe("DB_BUSY");
+		expect(attempts).toBe(1);
+		expect(discards).toEqual(["tool-row-atomic-busy"]);
+	});
 });
+
+test.each([false, true])(
+	"discarded restart reasoning preserves fork (created after COW=%s)",
+	async (lateFork) => {
+		const owner = `restart-owner-${Date.now()}`;
+		const fork = `${owner}-fork`;
+		const now = new Date().toISOString();
+		await db.insert(narrators).values([
+			{ id: owner, createdAt: now, updatedAt: now },
+			{ id: fork, createdAt: now, updatedAt: now },
+		]);
+		let partialId: string | undefined;
+		const ctx: EventHandlerContext = {
+			...makeMainContext(),
+			narratorId: owner,
+			broadcastTargetId: owner,
+			conversationId: owner,
+			provider: "test",
+			model: "test",
+			getPartialMessageId: () => partialId,
+			setPartialMessageId: (id) => {
+				partialId = id;
+			},
+		};
+		try {
+			await processEvent(
+				{ type: "block_complete", block: { type: "text", text: "historical prefix" } },
+				ctx,
+			);
+			await processEvent(
+				{
+					type: "api_request_start",
+					requestId: "restart-attempt",
+					provider: "test",
+					model: "test",
+				},
+				ctx,
+			);
+			await processEvent(
+				{
+					type: "block_complete",
+					block: { type: "reasoning", text: "current thought", completed: true },
+				},
+				ctx,
+			);
+			if (!partialId) throw new Error("Missing persisted partial");
+			const sharedId = partialId;
+			const createFork = () =>
+				db.insert(narratorMessageRefs).values({
+					id: `${fork}-ref`,
+					narratorId: fork,
+					messageId: sharedId,
+					seq: 1,
+				});
+			const { narratorPersistence } = await import("../narrator-persistence");
+			const originalCOW = narratorPersistence.copyOnWriteMessage.bind(narratorPersistence);
+			let forkCreated = false;
+			const cowSpy = lateFork
+				? spyOn(narratorPersistence, "copyOnWriteMessage").mockImplementation(async (...args) => {
+						const result = await originalCOW(...args);
+						if (!forkCreated) {
+							forkCreated = true;
+							await createFork();
+						}
+						return result;
+					})
+				: undefined;
+			try {
+				if (!lateFork) await createFork();
+				await processEvent({ type: "attempt_discarded", requestId: "restart-attempt" }, ctx);
+			} finally {
+				cowSpy?.mockRestore();
+			}
+			const current = readTestMessageContent(sqlite, partialId);
+			const snapshot = readTestMessageContent(sqlite, sharedId);
+			expect(current).toEqual([{ type: "text", text: "historical prefix" }]);
+			expect(JSON.stringify(snapshot)).toContain("current thought");
+			expect(partialId).not.toBe(sharedId);
+			expect(
+				broadcastMessages.some(
+					(message) => (message as { type: string }).type === "streaming_reset",
+				),
+			).toBe(true);
+			expect(
+				broadcastMessages.some(
+					(message) => (message as { type: string }).type === "message_updated",
+				),
+			).toBe(true);
+		} finally {
+			await cleanupFileContextNarrator(fork);
+			await cleanupFileContextNarrator(owner);
+		}
+	},
+);
 
 /**
  * Reasoning translation lands asynchronously, and an attempt can be discarded and
@@ -3138,5 +3185,27 @@ describe("output-rule retry step retirement", () => {
 			clearStreamingSnapshot(id);
 			await cleanupFileContextNarrator(id);
 		}
+	});
+});
+
+describe("a persistence failure on a held lock", () => {
+	test("keeps the wording that names who held the lock, with its params", async () => {
+		const { DbBusyError } = await import("../../lib/db-busy");
+		const { serializeCatalogErrorMessage } = await import("@shared/error-catalog");
+		const busy = new DbBusyError({
+			operation: "appendPersistedMessage",
+			lockHolder: { holder: "outside_this_process", heldMs: 30_000, inProcessWriters: [] },
+		});
+		const error = new CriticalEventPersistenceError("Persisting assistant_message failed", {
+			cause: busy,
+		});
+		expect(error.messageCode).toBe("DB_BUSY_HELD_OUTSIDE");
+		expect(error.messageParams).toEqual({ seconds: 30 });
+		expect(error.message).toBe(`Persisting assistant_message failed: ${busy.message}`);
+		expect(JSON.parse(serializeCatalogErrorMessage(error))).toMatchObject({
+			type: "catalog_error",
+			messageCode: "DB_BUSY_HELD_OUTSIDE",
+			messageParams: { seconds: 30 },
+		});
 	});
 });

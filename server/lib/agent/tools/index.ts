@@ -3,9 +3,9 @@ import type { ToolDefinition } from "../types";
 import { askUserQuestionTool } from "./ask-user-question";
 import { bashTool } from "./bash";
 import { browserTool } from "./browser";
+import { computerUseTool } from "./computer-use";
 import { contextBriefTool } from "./context-ask";
 import { dangerCancelTool, dangerConfirmTool } from "./danger-reflection";
-import { drawioTool } from "./drawio";
 import { editTool } from "./edit";
 import { evalTool } from "./eval";
 import {
@@ -26,6 +26,7 @@ import { knowledgeCreateTool, knowledgeEditTool } from "./knowledge-edit";
 import { knowledgeReviewTool } from "./knowledge-review";
 import { learningGuideTool } from "./learning-guide";
 import { mcpAdminTool } from "./mcp-admin";
+import { modelRoutingTool } from "./model-routing";
 import { narraforkAdminTool } from "./narrafork-admin";
 import { notificationTool } from "./notification";
 import { askTool, outlineEditTool, outlineReadTool, outlineSearchTool } from "./outline";
@@ -73,10 +74,11 @@ const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"Notification",
 	"Recall",
 	"Browser",
-	"Drawio",
+	"ComputerUse",
 	"ForkNarrator",
 	"ScheduledTask",
 	"NarraForkAdmin",
+	"ModelRouting",
 	"PackList",
 	"PackActivate",
 	"PackDeactivate",
@@ -118,10 +120,11 @@ function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
 		["Notification", notificationTool],
 		["Recall", recallTool],
 		["Browser", browserTool],
-		["Drawio", drawioTool],
+		["ComputerUse", computerUseTool],
 		["ForkNarrator", forkNarratorTool],
 		["ScheduledTask", scheduledTaskTool],
 		["NarraForkAdmin", narraforkAdminTool],
+		["ModelRouting", modelRoutingTool],
 		["PackList", packListTool],
 		["PackActivate", packActivateTool],
 		["PackDeactivate", packDeactivateTool],

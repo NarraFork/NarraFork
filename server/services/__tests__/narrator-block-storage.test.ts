@@ -40,9 +40,8 @@ const blockSync = await import("../narrator-block-sync");
 const turns = await import("../narrator-turns");
 const epochs = await import("../narrator-epochs");
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
-const { clearModelHistorySourceCacheForTest } = await import(
-	"../agent-runtime/model-history-source"
-);
+const { clearModelHistorySourceCacheForTest } =
+	await import("../agent-runtime/model-history-source");
 
 const NOW = "2026-10-01T00:00:00.000Z";
 
@@ -238,17 +237,6 @@ describe("block storage dual-write", () => {
 		blockSync.flushChangedEnvelopes();
 		expect(queued()).toBe(0);
 		expect(assembled(input.id)).toEqual([{ type: "text", text: "after" }]);
-	});
-
-	test("the dual-write audit finds and repairs rows that differ from their envelope", async () => {
-		const input = await narratorStore.appendInput("n1", "audited");
-		expect(blockSync.auditRecentEnvelopes()).toEqual([]);
-		sqlite.run("UPDATE narrator_blocks SET payload = ? WHERE message_id = ?", [
-			JSON.stringify({ raw: [{ type: "text", text: "tampered" }] }),
-			input.id,
-		]);
-		expect(blockSync.auditRecentEnvelopes()).toEqual([input.id]);
-		expect(assembled(input.id)).toEqual(content(input.id));
 	});
 
 	test("a legacy-format envelope keeps no rows and queues nothing", () => {
@@ -461,9 +449,8 @@ describe("epoch reconcile", () => {
 		const { toolRegistry } = await import("../../lib/agent/tool-registry");
 		const { buildContextManagementHooks } = await import("../narrator-session");
 		const runtimeHistory = await import("../agent-runtime/history");
-		const { deriveToolLoadingState, selectRequestTools } = await import(
-			"../../lib/agent/tool-loading"
-		);
+		const { deriveToolLoadingState, selectRequestTools } =
+			await import("../../lib/agent/tool-loading");
 		const realReconcile = epochs.reconcileEpoch;
 		const reconcileSpy = spyOn(epochs, "reconcileEpoch").mockImplementation((input) =>
 			realReconcile({ ...input, resolveTarget: target("request-test") }),

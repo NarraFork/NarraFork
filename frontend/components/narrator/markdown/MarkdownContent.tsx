@@ -2,6 +2,7 @@ import { MarkdownContentListItem } from "@frontend/components/common/MarkdownLis
 import { MD_HEADING_SLUG_ATTR } from "@frontend/lib/markdown-anchor-scroll";
 import { Code, Divider, Table, Text } from "@mantine/core";
 import { parseAgentReference } from "@shared/agent-reference";
+import { CANVAS_LINK_PREFIX, parseCanvasHref } from "@shared/canvas";
 import { isDocumentAssetUrl } from "@shared/document-file-extensions";
 import {
 	prepareMarkdownEmphasis,
@@ -9,6 +10,7 @@ import {
 	stripEmphasisSentinel,
 } from "@shared/markdown-emphasis-compat";
 import { reactChildrenToHeadingText, slugifyHeading } from "@shared/pretext-layout/markdown-anchor";
+import type { Element as HastElement, Root as HastRoot } from "hast";
 import {
 	Children,
 	Component,
@@ -27,11 +29,6 @@ import Markdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
 import { hasUnclosedFence, splitStableAndTail } from "../streaming/streaming-markdown-split";
-import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
-import classes from "./MarkdownContent.module.css";
-import { MarkdownImage } from "./MarkdownImage";
-import { MarkdownLink } from "./MarkdownLink";
-import { MermaidDiagram } from "./MermaidDiagram";
 import {
 	hasMarkdownMath,
 	hasUnclosedMath,
@@ -39,7 +36,12 @@ import {
 	isSafeForFlowtokenTail,
 	normalizeMathDelimiters,
 } from "./markdown-detection";
+import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
+import { MarkdownImage } from "./MarkdownImage";
+import { MarkdownLink } from "./MarkdownLink";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { remarkLocalFileLinks } from "./remark-local-file-links";
+import classes from "./MarkdownContent.module.css";
 
 export { MD_PATTERN } from "./markdown-detection";
 
@@ -160,11 +162,44 @@ function useMathPlugins(enabled: boolean): MathPlugins | null {
 	return enabled ? plugins : null;
 }
 
+// KaTeX replaces the whole pre/code pair. Preserve the original block range on
+// a parent only in file previews; inline math belongs to its surrounding paragraph.
+function rehypeMathSourceLines() {
+	function wrap(parent: HastRoot | HastElement) {
+		for (const [index, node] of parent.children.entries()) {
+			if (node.type !== "element") continue;
+			if (node.tagName !== "pre") {
+				wrap(node);
+				continue;
+			}
+			const code = node.children[0];
+			if (code?.type !== "element" || code.tagName !== "code") continue;
+			const classes = code.properties.className;
+			if (!Array.isArray(classes) || !classes.includes("language-math") || !node.position) continue;
+			parent.children[index] = {
+				type: "element",
+				tagName: "div",
+				properties: sourceLineAttributes(node.position),
+				children: [node],
+			};
+		}
+	}
+	return wrap;
+}
+
+function sourceLineAttributes(position?: HastElement["position"]) {
+	return position
+		? {
+				"data-line": String(position.start.line - 1),
+				"data-line-end": String(position.end.line - 1),
+			}
+		: {};
+}
 /** Detect box-drawing / ASCII-art diagram characters that should never be word-wrapped */
 const DIAGRAM_PATTERN =
 	/[─━│┃┄┅┆┇┈┉┊┋┌┍┎┏┐┑┒┓└┘├┤┬┴┼╋╔╗╚╝╠╣╦╩╬║═╒╓╕╖╘╙╛╜╞╟╡╢╤╥╧╨╪╫]|[┌┐└┘├┤┬┴┼│─]|[╭╮╯╰]|[+\-|]{3,}.*[+\-|]{3,}/;
 
-// biome-ignore lint/suspicious/noExplicitAny: flowtoken animateText signature
+// flowtoken animateText signature
 type AnimateTextFn = (children: any) => any;
 
 /**
@@ -181,13 +216,10 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	 * can interpolate real line numbers instead of guessing from total heights.
 	 * Off for chat bodies — they mount hundreds of trees with no use for it.
 	 */
-	// biome-ignore lint/suspicious/noExplicitAny: react-markdown hast node shape
-	const sourceLineAttr = (node: any): { "data-line"?: string } => {
-		const line = sourceLines ? node?.position?.start?.line : undefined;
-		return typeof line === "number" ? { "data-line": String(line - 1) } : {};
-	};
+	const sourceLineAttr = (node?: HastElement) =>
+		sourceLineAttributes(sourceLines ? node?.position : undefined);
 
-	// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+	// react-markdown node structure
 	function headingComponent({ children, node }: any) {
 		const tag = (node?.tagName ?? "h3") as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
 		const Tag = tag;
@@ -213,7 +245,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	}
 
 	return {
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		p({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			const text = extractText(children);
@@ -236,11 +268,11 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 		ol({ children }) {
 			return <ol>{children}</ol>;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		li({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
-				<MarkdownContentListItem className={className} dataLine={sourceLine["data-line"]}>
+				<MarkdownContentListItem className={className} {...sourceLine}>
 					{at(children)}
 				</MarkdownContentListItem>
 			);
@@ -260,7 +292,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				</MarkdownLink>
 			);
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		blockquote({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
@@ -270,7 +302,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 			);
 		},
 		// Code blocks: no text animation — code content should not be split/animated
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		code({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			const lang = className?.replace("language-", "");
@@ -280,7 +312,13 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				// Mermaid fenced blocks render as diagrams (checked before the ASCII
 				// diagram heuristic, since mermaid sources can contain arrow glyphs).
 				if (lang === "mermaid") {
-					return <MermaidOrCode code={text} />;
+					return sourceLines ? (
+						<div {...sourceLine}>
+							<MermaidOrCode code={text} />
+						</div>
+					) : (
+						<MermaidOrCode code={text} />
+					);
 				}
 				const isDiagram = DIAGRAM_PATTERN.test(text);
 				if (isDiagram) {
@@ -301,14 +339,14 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 					);
 				}
 				return (
-					<MarkdownCodeBlock language={lang ?? "text"} dataLine={sourceLine["data-line"]}>
+					<MarkdownCodeBlock language={lang ?? "text"} {...sourceLine}>
 						{children}
 					</MarkdownCodeBlock>
 				);
 			}
 			return <code className={classes.mdCode}>{children}</code>;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		pre({ children, node }: any) {
 			// For fenced code blocks without a language tag, react-markdown renders
 			// <pre><code>...</code></pre> where the inner <code> has no className.
@@ -349,24 +387,24 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 			const firstChild = Array.isArray(children) ? children[0] : children;
 			const childClassName =
 				firstChild && typeof firstChild === "object" && "props" in firstChild
-					? // biome-ignore lint/suspicious/noExplicitAny: react-markdown child element
+					? // react-markdown child element
 						((firstChild as any).props?.className as string | undefined)
 					: undefined;
 			if (typeof childClassName === "string" && childClassName.startsWith("language-")) {
 				return <>{children}</>;
 			}
 			return (
-				<MarkdownCodeBlock language="text" dataLine={sourceLine["data-line"]}>
+				<MarkdownCodeBlock language="text" {...sourceLine}>
 					{text}
 				</MarkdownCodeBlock>
 			);
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		hr({ node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return <Divider {...sourceLine} my={4} />;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		table({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
@@ -539,7 +577,9 @@ const animatedComponents = createMdComponents(animateText);
  * emptied the `src` of pictures embedded in a document preview — the image then rendered as its
  * alt text with no request made and nothing in the UI explaining why.
  */
-function markdownUrlTransform(url: string): string {
+function markdownUrlTransform(url: string, key: string): string {
+	// Only MarkdownLink can resolve this private reference. Never allow it in image sources.
+	if (key === "href" && url.startsWith(CANVAS_LINK_PREFIX) && parseCanvasHref(url)) return url;
 	return isDocumentAssetUrl(url) ? url : defaultUrlTransform(url);
 }
 
@@ -572,7 +612,7 @@ function AnimatedMarkdownTree({
  */
 const supportsLookbehind = (() => {
 	try {
-		// biome-ignore lint/complexity/useRegexLiterals: must use constructor so unsupported syntax is caught at runtime
+		// must use constructor so unsupported syntax is caught at runtime
 		new RegExp("(?<=a)b");
 		return true;
 	} catch {
@@ -768,7 +808,8 @@ export const MarkdownContent = memo(function MarkdownContent({
 	streaming,
 	sourceLines,
 }: MarkdownContentProps) {
-	const trimmed = text.trim();
+	// File anchors refer to the original buffer: trimming drops leading blank lines and indentation.
+	const trimmed = sourceLines ? text : text.trim();
 
 	const canAnimateStreaming = !!streaming && trimmed.length <= STREAMING_ANIM_MAX_CHARS;
 	const advancedAnim =
@@ -813,8 +854,11 @@ export const MarkdownContent = memo(function MarkdownContent({
 		return plugins;
 	}, [mathPlugins]);
 	const rehypePlugins = useMemo<PluggableList>(() => {
-		return mathPlugins ? [mathPlugins.rehypeKatex] : [];
-	}, [mathPlugins]);
+		if (!mathPlugins) return [];
+		return sourceLines
+			? [rehypeMathSourceLines, mathPlugins.rehypeKatex]
+			: [mathPlugins.rehypeKatex];
+	}, [mathPlugins, sourceLines]);
 
 	// Rewrite `\(...\)` / `\[...\]` to `$...$` / `$$...$$` so remark-math can
 	// parse formulas emitted by models that use backslash-delimited LaTeX.

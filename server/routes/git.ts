@@ -328,11 +328,11 @@ function createGitRoutes() {
 			throw error;
 		}
 	});
-	const access = (c: Context<GitEnv>) => {
+	const access = async (c: Context<GitEnv>) => {
 		const target = c.get("gitTarget");
 		const path = target.workspace.rootPath;
 		if (!path) throw new ValidationError("Git workspace root is unavailable");
-		return { target, path, git: gitManagementService(target, c.req.raw.signal) };
+		return { target, path, git: await gitManagementService(target, c.req.raw.signal) };
 	};
 	const summary = (c: Context<GitEnv>) =>
 		getGitWorkspaceStatus(
@@ -394,7 +394,7 @@ function createGitRoutes() {
 		),
 	);
 	routes.get(`${prefix}/modifications`, async (c) => {
-		const { target, path, git } = access(c);
+		const { target, path, git } = await access(c);
 		const parsed = gitModificationsQuerySchema.safeParse(c.req.query());
 		if (!parsed.success) throw zodValidationError(parsed.error);
 		const query = parsed.data;
@@ -516,7 +516,7 @@ function createGitRoutes() {
 	});
 	for (const operation of ["stage", "unstage", "discard"] as const) {
 		routes.post(`${prefix}/${operation}`, async (c) => {
-			const { target, path, git } = access(c);
+			const { target, path, git } = await access(c);
 			const schema =
 				operation === "stage"
 					? gitStageSchema
@@ -567,7 +567,7 @@ function createGitRoutes() {
 		});
 	}
 	routes.post(`${prefix}/commit`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const { message } = gitCommitSchema.parse(await c.req.json());
 		const sha = await git.commit(path, message, await resolveUserGitIdentityEnv(c.get("user").sub));
 		changed(c);
@@ -581,17 +581,17 @@ function createGitRoutes() {
 		return c.json({ commitSha: sha, status });
 	});
 	routes.get(`${prefix}/diff`, async (c) => {
-		const { target, path, git } = access(c);
+		const { target, path, git } = await access(c);
 		const { file, staged } = gitDiffQuerySchema.parse(c.req.query());
 		await validateGitFileTargets(target, [file]);
 		return c.json(await git.getFileDiff(path, file, staged));
 	});
 	routes.get(`${prefix}/stash/list`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		return c.json(await git.stashList(path));
 	});
 	routes.post(`${prefix}/stash`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const body = gitStashSchema.parse(await c.req.json());
 		let hasConflicts = false;
 		if (body.action === "push")
@@ -602,17 +602,17 @@ function createGitRoutes() {
 		return c.json({ hasConflicts, status: await summary(c) });
 	});
 	routes.get(`${prefix}/log`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		return c.json(await git.getLog(path, gitLogQuerySchema.parse(c.req.query())));
 	});
 	// Commit preview: read-only, so a read-only workspace may use it too.
 	routes.get(`${prefix}/commits/:sha`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const sha = gitCommitShaSchema.parse(c.req.param("sha"));
 		return c.json(await git.getCommitDetail(path, sha));
 	});
 	routes.get(`${prefix}/commits/:sha/diff`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const sha = gitCommitShaSchema.parse(c.req.param("sha"));
 		const { file, oldPath } = gitCommitDiffQuerySchema.parse(c.req.query());
 		// Lexical only: a historical path may no longer exist in the working tree.
@@ -620,7 +620,7 @@ function createGitRoutes() {
 		return c.json(await git.getCommitPatch(path, sha, file, oldPath));
 	});
 	routes.post(`${prefix}/reset`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const { target: ref, mode } = gitResetSchema.parse(await c.req.json());
 		if (mode === "hard") await git.resetHard(path, ref);
 		else await git.resetSoft(path, ref);
@@ -629,11 +629,11 @@ function createGitRoutes() {
 	});
 	// === Branch management ===
 	routes.get(`${prefix}/branches`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		return c.json(await git.getBranches(path));
 	});
 	routes.post(`${prefix}/checkout`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		// safeParse + zodValidationError: a bare `.parse()` rejection is not an
 		// AppError, so it would surface as a 500 rather than a 400.
 		const parsed = gitCheckoutSchema.safeParse(await c.req.json());
@@ -643,7 +643,7 @@ function createGitRoutes() {
 		return c.json({ status: await summary(c) });
 	});
 	routes.post(`${prefix}/push`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const parsed = gitPushSchema.safeParse(await c.req.json());
 		if (!parsed.success) throw zodValidationError(parsed.error);
 		// Never `--force`: a non-fast-forward comes back as git's own refusal text.
@@ -652,7 +652,7 @@ function createGitRoutes() {
 		return c.json({ status: await summary(c) });
 	});
 	routes.post(`${prefix}/fetch`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const parsed = gitFetchSchema.safeParse(await c.req.json());
 		if (!parsed.success) throw zodValidationError(parsed.error);
 		await git.fetch(path, parsed.data);
@@ -660,7 +660,7 @@ function createGitRoutes() {
 		return c.json({ status: await summary(c) });
 	});
 	routes.post(`${prefix}/ai-commit-message`, async (c) => {
-		const { path, git } = access(c);
+		const { path, git } = await access(c);
 		const diff = await git.getFullDiff(path);
 		if (!diff.trim()) return c.json({ message: "" });
 		return c.json({ message: await generateCommitMessage(diff, c.req.raw.signal) });

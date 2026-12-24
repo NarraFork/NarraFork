@@ -1,6 +1,9 @@
 import { ActionIcon, Box, Button, Group, Select, Text, Tooltip } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { composerDocumentText, parseComposerDocument } from "@shared/composer-document";
+import { type FastModeOverride, type FastModeTier, resolveFastModeTier } from "@shared/fast-mode";
+import { parseModelSelection } from "@shared/model-selection";
 import {
 	IconAdjustmentsHorizontal,
 	IconDevices,
@@ -11,6 +14,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
+import { useMobileViewport } from "../../hooks/useMobileViewport";
 import { useCreateNarrator } from "../../hooks/useNarrator";
 import {
 	useNarratorPermissionsCapability,
@@ -19,6 +23,7 @@ import {
 import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
 import { addRecentTab } from "../../hooks/useRecentTabs";
 import { useRuntimeSettings } from "../../hooks/useRuntimeSettings";
+import { useUpdateUserPreferences, useUserPreferences } from "../../hooks/useUserPreferences";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import { api, isAbortError } from "../../lib/api";
 import { getAuthSnapshot } from "../../lib/api/client";
@@ -29,24 +34,25 @@ import {
 	takeDashboardComposerFocusRequest,
 } from "../../lib/dashboard-composer-focus";
 import { getRecentTabsScope, type RecentTabsScope } from "../../lib/recent-tabs-owner";
-import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
-import {
-	CreateNarratorLazyModal,
-	preloadCreateNarratorModal,
-} from "../narrator/CreateNarratorLazyModal";
-import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
+import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { hasSendableComposerContent } from "../narrator/composer/composer-send-gate";
 import { trimFileReferenceInput } from "../narrator/composer/file-reference-input";
 import {
 	NarratorComposer,
 	type NarratorComposerHandle,
 } from "../narrator/composer/NarratorComposer";
+import {
+	CreateNarratorLazyModal,
+	preloadCreateNarratorModal,
+} from "../narrator/CreateNarratorLazyModal";
+import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { DropOverlay } from "../narrator/interaction/DropOverlay";
 import { PermissionModePickerMenu } from "../narrator/interaction/PermissionModePickerMenu";
 import { UploadProgressBar } from "../narrator/interaction/UploadProgressBar";
 import { useComposerAttachments } from "../narrator/interaction/use-composer-attachments";
 import { useComposerFileIngest } from "../narrator/interaction/use-composer-file-ingest";
+import { useFastModeControl } from "../narrator/interaction/use-fast-mode-control";
 import { displayReasoningEffort } from "../narrator/interaction/use-model-selection";
 import {
 	type NarratorSendingState,
@@ -96,6 +102,39 @@ function writePrefs(prefs: ComposerPrefs) {
 	}
 }
 
+/** A draft has no narrator to PATCH. Only the preference switch writes before creation. */
+function DraftFastModeControl({
+	tiers,
+	override,
+	onChange,
+}: {
+	tiers: readonly FastModeTier[];
+	override: FastModeOverride;
+	onChange: (override: FastModeOverride) => void;
+}) {
+	const { t } = useTranslation("narrator");
+	const { data: prefs } = useUserPreferences();
+	const updateUserPrefs = useUpdateUserPreferences();
+	const mobile = useMobileViewport();
+	const coarse = useMediaQuery("(hover: none), (pointer: coarse)");
+	const fastModeDefault = prefs?.fastModeDefault ?? false;
+	const tier = resolveFastModeTier(override, fastModeDefault);
+	const { renderFastModeControl } = useFastModeControl({
+		fastModeTiers: tiers,
+		narratorFastModeOverride: override,
+		effectiveFastMode: tier !== null,
+		effectiveFastModeTier: tier,
+		fastModeSource: override === "inherit" ? "user-default" : "override",
+		isSubagent: false,
+		fastModeDefault,
+		fastModeUsesTapSettings: mobile || !!coarse,
+		onOverrideChange: onChange,
+		updateUserPrefs,
+		t,
+	});
+	return renderFastModeControl("top-end");
+}
+
 /**
  * The dashboard's entry point: the narrator composer (slash commands, skills,
  * pasted images and files, input history) without a session behind it. Sending
@@ -119,7 +158,11 @@ export function DashboardComposer() {
 	// `local` = this server. A remote id makes `cwd` a path on THAT machine, so the local
 	// picker (favorites, drives, mkdir) does not apply there.
 	const [chosenDeviceId, setChosenDeviceId] = useState<string>(prefs.deviceId || LOCAL_DEVICE);
-	const [model, setModel] = useState(prefs.model || FOLLOW_DEFAULT_MODEL);
+	// A remembered choice can be retired since (an old aggregation): the server refuses it.
+	const [model, setModel] = useState(
+		prefs.model && parseModelSelection(prefs.model) ? prefs.model : FOLLOW_DEFAULT_MODEL,
+	);
+	const [fastModeOverride, setFastModeOverride] = useState<FastModeOverride>("inherit");
 	// Same "null = follow the instance default" rule for the create-time session
 	// options, so an untouched composer behaves exactly like a session created
 	// without them (the server then applies its own defaults).
@@ -284,6 +327,7 @@ export function DashboardComposer() {
 	const selectModel = (value: string) => {
 		pendingSessionRef.current = null;
 		setModel(value);
+		setFastModeOverride("inherit");
 		savePrefs({ model: value });
 	};
 	const selectReasoningEffort = (value: string) => {
@@ -408,6 +452,7 @@ export function DashboardComposer() {
 					// instance defaults when the field is absent (a null reasoningEffort is
 					// exactly "follow the global default", re-clamped per model per turn).
 					...(reasoningEffortOverride ? { reasoningEffort: reasoningEffortOverride } : {}),
+					...(fastModeOverride !== "inherit" ? { fastModeOverride } : {}),
 					// Sent when the menu's value is known, so what it shows is what the
 					// session gets; that value is the instance default until the user
 					// touches it. Before settings land, omitting lets the server decide
@@ -448,6 +493,7 @@ export function DashboardComposer() {
 			composer.clearTextAndDraft();
 			clearAttachedFilesAndDraft();
 			pendingSessionRef.current = null;
+			setFastModeOverride("inherit");
 			openSession(session, recentTabsScope);
 		} catch (error) {
 			if (isAbortError(error)) {
@@ -593,6 +639,16 @@ export function DashboardComposer() {
 							onFollowDefault={reasoningEffortOverride ? followDefaultReasoningEffort : undefined}
 						/>
 					</Box>
+				)}
+				{!!draftReasoning.fastModeTiers?.length && (
+					<DraftFastModeControl
+						tiers={draftReasoning.fastModeTiers}
+						override={fastModeOverride}
+						onChange={(value) => {
+							pendingSessionRef.current = null;
+							setFastModeOverride(value);
+						}}
+					/>
 				)}
 				<Box style={{ minWidth: 0 }}>
 					<PermissionModePickerMenu

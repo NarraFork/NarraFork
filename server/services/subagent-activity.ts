@@ -1,7 +1,7 @@
 import { desc, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQuery } from "../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../db/worker-read";
 
 const RECENT_ACTIVITY_LIMIT = 3;
 const MAX_ACTIVITY_ROWS = 5;
@@ -16,6 +16,8 @@ export interface SubagentToolActivity {
 }
 
 export interface SubagentToolActivityHints {
+	/** An Agent call's session title; calls from before it was required used `description`. */
+	title?: unknown;
 	description?: unknown;
 	filePath?: unknown;
 	path?: unknown;
@@ -108,7 +110,7 @@ export function summarizeSubagentToolCall(
 		case "Task":
 			return joinParts(
 				asCompactText(hints.subagentType, 24) || undefined,
-				description || undefined,
+				asCompactText(hints.title) || description || undefined,
 			);
 		case "Await":
 			return joinParts(asCompactText(hints.awaitType, 16) || "agent", target || undefined);
@@ -121,6 +123,8 @@ export function summarizeSubagentToolCall(
 			return asCompactText(hints.skillName, 48) || undefined;
 		case "Browser":
 			return joinParts(action || undefined, url || undefined);
+		case "ComputerUse":
+			return action || undefined;
 		case "KnowledgeSearch":
 		case "OutlineSearch":
 			return query || undefined;
@@ -183,6 +187,7 @@ export async function getRecentSubagentToolActivity(
 			permissionStartedAt: narratorToolCalls.permissionStartedAt,
 			executionStartedAt: narratorToolCalls.executionStartedAt,
 			completedAt: narratorToolCalls.completedAt,
+			title: boundedJsonText("$.title"),
 			description: boundedJsonText("$.description"),
 			filePath: boundedJsonText("$.file_path"),
 			path: boundedJsonText("$.path"),

@@ -177,26 +177,34 @@ test("data-line-only preview updates refresh cached mapping, debounce and cancel
 		// only these attributes, not childList or ResizeObserver.
 		rows[0].setAttribute("data-line", "5");
 		rows[1].setAttribute("data-line", "6");
+		rows[1].setAttribute("data-line-end", "7");
 		expect(refreshes).toBe(0);
 		await new Promise((resolve) => setTimeout(resolve, 130));
 		expect(refreshes).toBe(1);
 		expect(cached.map((anchor) => anchor.line)).toEqual([5, 6, 8]);
+		expect(cached[1].endLine).toBe(7);
 		expect(scrollTopForLine(cached, 2)).toBe(8);
 		expect(lineForScrollTop(cached, 60, 8)).toBe(6);
 		await new Promise((resolve) => setTimeout(resolve, 130));
 		expect(refreshes).toBe(1); // no style/scroll feedback loop
+		// Editing the last line of a block can change just its range, not its start.
+		rows[1].setAttribute("data-line-end", "6");
+		await new Promise((resolve) => setTimeout(resolve, 130));
+		expect(cached[1].endLine).toBe(6);
+		expect(cached[0].endLine).toBeUndefined();
+		expect(refreshes).toBe(2);
 		// Explicit preview commits refresh the model-dependent sentinel even
 		// without a DOM mutation, and use the same coalescing path.
 		observer.schedule();
 		observer.schedule();
 		await new Promise((resolve) => setTimeout(resolve, 130));
-		expect(refreshes).toBe(2);
+		expect(refreshes).toBe(3);
 		observer.schedule();
 		observer.dispose();
 		observer.schedule(); // stale commit callback after unmount is harmless
 		rows[0].setAttribute("data-line", "7");
 		await new Promise((resolve) => setTimeout(resolve, 130));
-		expect(refreshes).toBe(2);
+		expect(refreshes).toBe(3);
 	} finally {
 		observer.dispose();
 		for (const [key, descriptor] of originals) {

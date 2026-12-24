@@ -25,8 +25,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { clearPretextDocumentCache, peekCachedPretextDocument } from "./pretext-document-cache";
 import {
-	type PretextDocumentFetchPage,
 	preloadPretextDocumentTail,
+	type PretextDocumentFetchPage,
 } from "./pretext-document-loader";
 import type { PretextDocumentView, UsePretextDocumentResult } from "./usePretextDocument";
 import { usePretextDocument } from "./usePretextDocument";
@@ -269,6 +269,31 @@ describe("pretext document restore across a narrator switch", () => {
 			"appended",
 		]);
 		expect(latest().messageVersion).toBe(1);
+	});
+
+	test("warm revalidation keeps the previous window until every short page arrives", async () => {
+		const seqs = [0, 1, 2, 3, 4, 5, 6];
+		nextPage = () => page(seqs, 3);
+		const first = await mount("n1");
+		unmount(first);
+		await settle();
+		fetchQueries = [];
+		nextPage = () => {
+			const seq = (fetchQueries.at(-1)?.afterSeq ?? -2) + 1;
+			if (seq === 5) openGate(); // Hold the seventh request after six short pages.
+			return { ...page([seq], 4), hasPrev: seq > 0, hasNext: seq < 6 };
+		};
+		await mount("n1");
+		expect(locateCalls).toEqual(["m-0"]);
+		expect(fetchQueries.map((query) => query.afterSeq)).toEqual([-1, 0, 1, 2, 3, 4, 5]);
+		expect(fetchQueries.slice(1).every((query) => query.messageVersion === 4)).toBe(true);
+		expect(latest().messageVersion).toBe(3);
+		expect(latest().messages.map((entry) => entry.seq)).toEqual(seqs);
+		gate?.release();
+		await settle();
+		expect(latest().messageVersion).toBe(4);
+		expect(latest().messages.map((entry) => entry.seq)).toEqual(seqs);
+		expect(fetchQueries).toHaveLength(7);
 	});
 
 	test("a deleted stable head falls back to precisely one canonical tail", async () => {

@@ -29,9 +29,8 @@ const {
 	recordNotifications,
 	syncChatNotificationReads,
 } = service;
-const { notificationListQuerySchema, notificationMarkReadSchema } = await import(
-	"../../lib/validators/notifications"
-);
+const { notificationListQuerySchema, notificationMarkReadSchema } =
+	await import("../../lib/validators/notifications");
 let now = Date.now();
 const alice = "alice";
 const bob = "bob";

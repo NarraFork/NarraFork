@@ -7,13 +7,14 @@ import { gitWorkspaceTarget, useGitCommitDetail, useGitWorkspace } from "../../h
 import { useNarrator } from "../../hooks/useNarrator";
 import { useWorkspaceContext } from "../../hooks/useWorkspaceContext";
 import type { ApiError } from "../../lib/api";
-import { type GitTarget, gitBasePath, gitTargetKey } from "../../lib/api/git";
 import { describeApiError } from "../../lib/api-error";
+import { gitBasePath, type GitTarget, gitTargetKey } from "../../lib/api/git";
 import {
 	buildCommitPreviewHref,
 	type CommitPreviewPageMode,
 	type CommitPreviewSearch,
 } from "../../lib/git-commit-preview-navigation";
+import { gitWorkspaceDenialMessage, gitWorkspaceDenialOf } from "../../lib/git-workspace-denial";
 import { GitCommitPreview } from "./GitCommitPreview";
 
 type Props = {
@@ -77,7 +78,8 @@ function PreviewFailure({ error, retry }: { error: unknown; retry: () => void })
 	let message = t("workspace.error");
 	if (unsupported) message = t("commitPreview.unsupported");
 	else if (failure?.status === 401 || failure?.status === 403)
-		message = t("workspace.access_denied");
+		message =
+			gitWorkspaceDenialMessage(t, gitWorkspaceDenialOf(error)) ?? t("workspace.access_denied");
 	else if (failure?.status === 404)
 		message = t("commitPreview.page.notFound", {
 			defaultValue: "The commit or its workspace no longer exists, or is not accessible.",
@@ -171,24 +173,26 @@ function NarratorWorkspacePreview({
 	if (workspace.isError && !workspace.accessDenied)
 		return <PreviewFailure error={workspace.error} retry={() => void refetch()} />;
 	if (mismatch) return <PreviewFailure error={{ status: 409 }} retry={() => void refetch()} />;
+	const refused = workspace.accessDenied || workspace.authorizationState === "denied";
 	if (!target || workspace.accessDenied)
 		return (
 			<Alert color="yellow" role="alert">
 				<Stack gap="sm">
-					{t(
-						`workspace.${
-							workspace.accessDenied || workspace.authorizationState === "denied"
-								? "access_denied"
-								: workspace.authorizationState === "paused" ||
-										workspace.authorizationState === "workspace_changed"
-									? "recovering"
-									: workspace.authorizationState === "refresh_required"
-										? "refresh_required"
-										: !workspace.data && workspace.authorizationState === "waiting"
-											? "loading"
-											: (workspace.data?.state ?? "error")
-						}`,
-					)}
+					{(refused && gitWorkspaceDenialMessage(t, workspace.accessDenial)) ||
+						t(
+							`workspace.${
+								refused
+									? "access_denied"
+									: workspace.authorizationState === "paused" ||
+										  workspace.authorizationState === "workspace_changed"
+										? "recovering"
+										: workspace.authorizationState === "refresh_required"
+											? "refresh_required"
+											: !workspace.data && workspace.authorizationState === "waiting"
+												? "loading"
+												: (workspace.data?.state ?? "error")
+							}`,
+						)}
 					<Button variant="light" size="xs" onClick={workspace.refreshAuthorization}>
 						{t("workspace.retry")}
 					</Button>

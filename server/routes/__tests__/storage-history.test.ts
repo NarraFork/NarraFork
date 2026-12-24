@@ -125,9 +125,8 @@ describe("legacy tool-preview forwarding", () => {
 		test(`uses worker-backed history statistics for retention ${olderThanDays ?? "default"}`, async () => {
 			const { storageRoutes } = await import("../storage");
 			const { getStorageHistoryService } = await import("../../services/storage-history-runtime");
-			const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } = await import(
-				"../../services/database-cleanup-service"
-			);
+			const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } =
+				await import("../../services/database-cleanup-service");
 			const legacy = spyOn(databaseCleanupService, "previewCleanup").mockImplementation(() => {
 				throw new Error("Legacy main-thread aggregation must not run");
 			});

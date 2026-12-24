@@ -1,10 +1,10 @@
 import {
 	applyCommunicationTopologyDelta,
+	COMMUNICATION_LIMITS as limits,
 	type CommunicationScope,
+	communicationScopeKey,
 	type CommunicationServerMessage,
 	type CommunicationTopology,
-	communicationScopeKey,
-	COMMUNICATION_LIMITS as limits,
 } from "@shared/narrator-communication";
 import type { ListenerHandle, ListenerOptions, MessageCallback } from "./narrator-ws-manager";
 import { observePageLifecycle, type PageLifecycleTarget } from "./page-lifecycle";

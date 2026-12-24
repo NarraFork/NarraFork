@@ -6,7 +6,12 @@
  * window can be spelled four ways or that prices are stored per token. Each override is
  * validated on its own when saved; nothing about it is re-checked on a request.
  */
-import { decimalValue } from "./card";
+import {
+	clampReasoningEffort,
+	localReasoningEffort,
+	REASONING_EFFORT_VALUES,
+} from "../reasoning-effort";
+import { allowsReasoningDefault, decimalValue } from "./card";
 import type { Modality } from "./profile";
 import type { RawMetadata } from "./schema/catalog";
 
@@ -118,19 +123,22 @@ export function normalizeOverride(input: unknown): ModelOverride {
 	if (has("nativeSearch")) out.nativeSearch = bool("nativeSearch", source.nativeSearch);
 	if (has("reasoningLevels"))
 		out.reasoningLevels = list("reasoningLevels", source.reasoningLevels, isLevel);
+	if (has("canDisableReasoning"))
+		out.canDisableReasoning = bool("canDisableReasoning", source.canDisableReasoning);
 	if (has("defaultReasoningLevel")) {
 		const level = source.defaultReasoningLevel;
 		if (!isLevel(level))
 			throw new OverrideValidationError("defaultReasoningLevel", "Unsupported reasoning level");
-		if (out.reasoningLevels && !out.reasoningLevels.includes(level))
+		// A missing switch is inherited; only the save path can validate that case.
+		if (level === "none" && out.canDisableReasoning === false)
+			throw new OverrideValidationError("defaultReasoningLevel", "Reasoning cannot be turned off");
+		if (level !== "none" && out.reasoningLevels && !out.reasoningLevels.includes(level))
 			throw new OverrideValidationError(
 				"defaultReasoningLevel",
 				`Default reasoning level "${level}" is not one of the listed levels`,
 			);
 		out.defaultReasoningLevel = level;
 	}
-	if (has("canDisableReasoning"))
-		out.canDisableReasoning = bool("canDisableReasoning", source.canDisableReasoning);
 	if (has("toolLoadingModes"))
 		out.toolLoadingModes = list(
 			"toolLoadingModes",
@@ -163,6 +171,35 @@ export function isEmptyOverride(override: ModelOverride | undefined): boolean {
 	return !override || Object.keys(override).length === 0;
 }
 
+/**
+ * One override that resolves like `wide` (model-wide) with `own` (this source) on top, for a
+ * source that leaves the model whose parameters it inherited.
+ */
+export function mergeOverride(wide: ModelOverride, own: ModelOverride = {}): ModelOverride {
+	const merged: ModelOverride = { ...wide, ...own };
+	const prices = { ...wide.prices, ...own.prices };
+	if (Object.keys(prices).length) merged.prices = prices;
+	// Listing "none" is itself a switch (see overrideToRaw), so the later layer decides it.
+	for (const layer of [own, wide]) {
+		const canDisable =
+			layer.canDisableReasoning ?? (layer.reasoningLevels?.includes("none") || undefined);
+		if (canDisable === undefined) continue;
+		merged.canDisableReasoning = canDisable;
+		break;
+	}
+	if (!allowsReasoningDefault(overrideToRaw(merged))) {
+		// Same clamp a card applies when the source's levels exclude the model-wide default.
+		const desired = localReasoningEffort(merged.defaultReasoningLevel, "local-model");
+		const tiers = REASONING_EFFORT_VALUES.filter(
+			(tier) => tier !== "none" && (merged.reasoningLevels as string[] | undefined)?.includes(tier),
+		);
+		if (desired && tiers.length)
+			merged.defaultReasoningLevel = clampReasoningEffort(desired, tiers) as ReasoningLevel;
+		else delete merged.defaultReasoningLevel;
+	}
+	return normalizeOverride(merged);
+}
+
 /** The raw catalog keys an override stands for; merged as the highest layers. */
 export function overrideToRaw(override: ModelOverride): RawMetadata {
 	const raw: RawMetadata = {};
@@ -183,6 +220,7 @@ export function overrideToRaw(override: ModelOverride): RawMetadata {
 		raw.default_reasoning_effort = override.defaultReasoningLevel;
 	if (override.canDisableReasoning !== undefined)
 		raw.can_disable_reasoning = override.canDisableReasoning;
+	else if (override.reasoningLevels?.includes("none")) raw.can_disable_reasoning = true;
 	if (override.toolLoadingModes) raw.tool_loading_modes = [...override.toolLoadingModes];
 	for (const field of PRICE_FIELDS) {
 		const value = override.prices?.[field];
@@ -237,8 +275,7 @@ export function rawToOverride(raw: RawMetadata): ModelOverride {
 			/* skip a field that would not validate on its own */
 		}
 	}
-	if (result.defaultReasoningLevel && result.reasoningLevels)
-		if (!result.reasoningLevels.includes(result.defaultReasoningLevel))
-			delete result.defaultReasoningLevel;
+	if (result.defaultReasoningLevel && !allowsReasoningDefault(raw))
+		delete result.defaultReasoningLevel;
 	return result;
 }

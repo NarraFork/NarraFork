@@ -155,6 +155,21 @@ describe("authenticated fast-mode invalidation", () => {
 		expect(detail).toHaveBeenCalledTimes(2);
 		expect(preferences).toHaveBeenCalledTimes(1);
 	});
+	test("a connection or fast-mode hint refreshes both preference views, not the tab pages", async () => {
+		const ui = watch(userPreferencesQueryKey("ui"));
+		const detail = watch(userPreferencesQueryKey("detail"));
+		const projects = watch(["user-preferences", "recent-tabs", "u", 1, 0, "projects"]);
+		const work = watch(["user-preferences", "recent-tabs", "u", 1, 0, "work"]);
+		await mount();
+		connection(true, false);
+		await flushHints();
+		narratorWSManager.dispatchLocalFrame({ type: "fast_mode_changed", refreshPreferences: true });
+		await flushHints();
+		expect(ui).toHaveBeenCalledTimes(2);
+		expect(detail).toHaveBeenCalledTimes(2);
+		expect(projects).not.toHaveBeenCalled();
+		expect(work).not.toHaveBeenCalled();
+	});
 	test("first connection and reconnect repair missed detail and preference changes; disconnect alone does not read", async () => {
 		const detail = watch(["narrators", "child"]);
 		const preferences = watch(userPreferencesQueryKey("ui"));

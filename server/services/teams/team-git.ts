@@ -32,12 +32,12 @@ import {
 	ensureConfigOverridesHonored,
 	ensureNoUnguardedLazyFetch,
 	GIT_NO_EXEC_CONFIG,
-	type GitConfiguredPrograms,
 	gitConfigEnv,
+	type GitConfiguredPrograms,
 	noExternalDiffArgs,
 	noTransportEnv,
-	PROGRAM_CONFIG_QUERY,
 	parseProgramConfig,
+	PROGRAM_CONFIG_QUERY,
 	TRUE_HISTORY_ENV,
 	untrustedProgramOverrides,
 } from "../../lib/git-exec-hardening";
@@ -788,6 +788,24 @@ export async function configuredHooksDir(worktree: string): Promise<string | nul
 	if (result.exitCode !== 0 || result.truncated || !value)
 		throw new GitError("git config could not read core.hooksPath");
 	return isAbsolute(value) ? resolve(value) : resolve(worktree, value);
+}
+
+/**
+ * The branch checked out in the worktree at `cwd` (`refs/heads/<b>` read as `<b>`), or null when
+ * HEAD is detached or names no local branch. Read with every configured program disabled.
+ */
+export async function checkedOutBranch(cwd: string): Promise<string | null> {
+	const config = [
+		...GIT_NO_EXEC_CONFIG,
+		...untrustedProgramOverrides(await configuredPrograms(cwd)),
+	];
+	const head = await spawnGit(cwd, ["symbolic-ref", "--quiet", "HEAD"], config, 4096);
+	// Exit 1 with nothing on stderr: detached.
+	if (head.exitCode === 1 && !head.stderr.trim()) return null;
+	if (head.exitCode !== 0 || head.truncated)
+		throw new GitError("git symbolic-ref could not read HEAD");
+	const ref = head.stdout.trim();
+	return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
 }
 
 /** One branch a base picker offers: `main`, or `origin/main`. */

@@ -9,8 +9,8 @@ import { act, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { useNarratorWS } from "../../../hooks/useNarratorWS";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
-import { installCanvasStub } from "./measure/test-canvas-stub";
 import { measureCache } from "./measure-cache";
+import { installCanvasStub } from "./measure/test-canvas-stub";
 import { PretextLayoutCoordinator } from "./pretext-layout-coordinator";
 import { renderElement, resolveRenderExtra } from "./render-registry";
 import { useVListStreamingMessage } from "./useVListStreamingMessage";
@@ -816,6 +816,33 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			expect(h.live()).toBeNull();
 		});
 	});
+	it("keeps the live tool across a namesake commit and ignores an old completion", async () => {
+		await withStream(async (h) => {
+			await h.frame({
+				type: "tool_started",
+				toolUseId: "reused",
+				toolCallId: "new",
+				toolName: "Bash",
+				input: { command: "new" },
+			});
+			await h.raf();
+			await h.commit([{ ...tool("reused"), tcId: "old", status: "success" }]);
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.id).toBe("new");
+			await h.frame({
+				type: "tool_completed",
+				toolUseId: "reused",
+				toolCallId: "old",
+				output: "wrong",
+				status: "success",
+			});
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.status).toBe("initializing");
+			await h.commit([{ ...tool("reused"), tcId: "new", status: "running" }]);
+			await h.raf();
+			expect(h.live()).toBeNull();
+		});
+	});
 	it("retiring the last tool never retires unrelated reasoning and text", async () => {
 		await withStream(async (h) => {
 			await h.delta(content("reasoning", "r1", REASON));
@@ -846,6 +873,102 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			expect(h.text()).toContain(TEXT);
 		});
 	});
+	it.each(["prompt", "task"])(
+		"Agent %s gains only the parsed title and type until its input is sealed",
+		async (field) => {
+			await withStream(async (h) => {
+				const tool = { toolName: "Agent", toolUseId: "agent1" };
+				const header = () => document.querySelector("[data-subagent-streaming-header]");
+				const body = () => document.querySelector("[data-subagent-streaming-prompt]");
+				const short = async (extractedFields: Record<string, string>, inputCharsTotal: number) => {
+					await h.frame({ type: "tool_use_chunk", ...tool, extractedFields, inputCharsTotal });
+					await h.raf();
+				};
+				if (field === "prompt") {
+					await short({ title: "Review auth" }, 10);
+					expect(header()?.textContent).toBe("Review auth");
+					expect(body()).toBeNull();
+					await short({ template: "explore" }, 20);
+					expect(header()?.textContent).toBe("exploreReview auth");
+					expect(body()).toBeNull();
+				}
+				const chunk = async (delta: string, start = false) => {
+					await h.frame({
+						type: "tool_use_chunk",
+						...tool,
+						inputCharsTotal: start ? 30 : 500,
+						streamingField: { name: field, delta, startsField: start },
+					});
+					await h.raf();
+					return h.coordinator
+						.getSnapshot()
+						.items?.find((item) => item.spec.kind === "subagent-card");
+				};
+				const first = await chunk("**literal**\n", true);
+				expect(first?.spec.opts?.streamingContent).toBe(true);
+				const cardText = () =>
+					document.querySelector("[data-vlist-subagent-viewport]")?.textContent;
+				if (field === "task") {
+					expect(header()).toBeNull();
+					expect(cardText()).toBe("**literal**\n");
+					await short({ template: "explore" }, 40);
+					expect(header()?.textContent).toBe("explore");
+					expect(body()?.textContent).toBe("**literal**\n");
+					await short({ title: "Review auth" }, 60);
+				}
+				expect(header()?.textContent).toBe("exploreReview auth");
+				expect(cardText()).toBe("exploreReview auth**literal**\n");
+				const more = "  检查代码\n\n".repeat(10) + "DONE";
+				const next = await chunk(more);
+				expect(body()?.textContent).toBe("**literal**\n" + more);
+				expect(cardText()).toBe("exploreReview auth**literal**\n" + more);
+				expect(next!.measured.height).toBeGreaterThan(200);
+				expect(next?.spec.key).toBe(first?.spec.key);
+				// Eager execution sometimes beats tool_started. No more argument growth
+				// is possible at that point, even if the store still has only the last chunk.
+				if (field === "task") {
+					await h.frame({
+						type: "tool_executing",
+						toolUseId: tool.toolUseId,
+						executionStartedAt: Date.now(),
+					});
+					await h.raf();
+					expect(document.querySelector("[data-subagent-streaming-prompt]")).toBeNull();
+					expect(cardText()).toContain("Review auth");
+				}
+				await h.frame({
+					type: "tool_started",
+					...tool,
+					input: {
+						title: "Review auth",
+						template: "explore",
+						[field]: "**literal**\n" + more,
+					},
+				});
+				await h.raf();
+				expect(h.text()).toContain("Review auth");
+				expect(header()).toBeNull();
+				expect(body()).toBeNull();
+				expect(
+					document.querySelector("[data-subagent-toggle]")?.getAttribute("aria-expanded"),
+				).toBe("false");
+				expect(h.text()).not.toContain("DONE");
+				const settled = h.coordinator.getSnapshot().items![0]!;
+				expect(first).toBeDefined();
+				expect(settled.spec.key).toBe(first!.spec.key);
+				expect(settled.spec.opts?.streamingContent).toBeUndefined();
+				expect(settled.measured.height).toBeLessThan(next!.measured.height);
+				await h.frame({
+					type: "tool_executing",
+					toolUseId: "agent1",
+					executionStartedAt: Date.now(),
+				});
+				const afterLate = await chunk("STALE");
+				expect(h.text()).not.toContain("STALE");
+				expect(afterLate?.measured.height).toBe(settled.measured.height);
+			});
+		},
+	);
 	it("a short new block survives after all older content handed off", async () => {
 		await withStream(async (h) => {
 			const r = content("reasoning", "r1", REASON);
@@ -1196,6 +1319,73 @@ describe("hidden reasoning waiting shimmer through WS / coordinator / DOM", () =
 	});
 });
 describe("streaming Write source ownership", () => {
+	for (const snapshot of [false, true]) {
+		it(`seals a finished Write from a late ${snapshot ? "snapshot" : "tool_started"} without inline content`, async () => {
+			await withStream(async (h) => {
+				const toolUseId = `late-write-${snapshot}`;
+				const tool = { toolUseId, toolName: "Write", toolCallId: "write-pk", executionAttempt: 2 };
+				const document = {
+					id: toolUseId,
+					epoch: "epoch",
+					revision: 1,
+					length: 4,
+					complete: false,
+					originKnown: true,
+					source: {
+						narratorId: "handoff-n",
+						toolUseId,
+						field: "content",
+						toolCallId: tool.toolCallId,
+						executionAttempt: 2,
+					},
+				};
+				await h.frame({
+					type: "tool_use_chunk",
+					...tool,
+					inputCharsTotal: 4,
+					streamingField: { name: "content", delta: "a\r\nb" },
+					inputDocument: { ref: document, offset: 0 },
+				});
+				await h.frame({ type: "tool_completed", ...tool, status: "success", output: "saved" });
+				await h.frame({
+					type: "tool_completed",
+					...tool,
+					executionAttempt: 1,
+					status: "fail",
+					updatedInput: { content: "old!" },
+				});
+				await h.frame({
+					type: "tool_started",
+					...tool,
+					executionAttempt: 1,
+					input: { content: "old!" },
+				});
+				await h.raf();
+				expect(await textDocumentStore.readAll(document.id)).toBe("a\r\nb");
+				const started = {
+					...tool,
+					input: { file_path: "a.ts" },
+					inputDocument: { ref: { ...document, revision: 2, complete: true }, offset: 4 },
+				};
+				await h.frame(
+					snapshot
+						? {
+								type: "streaming_snapshot",
+								streamingBlocks: [],
+								toolChunks: [{ ...started, started: true, inputCharsTotal: 4 }],
+							}
+						: { type: "tool_started", ...started },
+				);
+				await h.raf();
+				expect(h.live()?.toolCalls[0]).toMatchObject({
+					status: "success",
+					outputJson: "saved",
+					inputJson: { file_path: "a.ts", textDocument: started.inputDocument.ref },
+				});
+				expect(await textDocumentStore.readAll(document.id)).toBe("a\r\nb");
+			});
+		});
+	}
 	it("retires a complete local Write on reset without switching narrators", async () => {
 		await withStream(async (h) => {
 			const body = `FIRST${"source-row\n".repeat(5000)}LAST`;

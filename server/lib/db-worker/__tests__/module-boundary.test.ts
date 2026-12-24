@@ -41,6 +41,8 @@ const FORBIDDEN_SYMBOLS = [
 const APPROVED_WORKER_MODULES = new Set([
 	"server/lib/sql-trace.ts",
 	"server/lib/tool-output-sql.ts",
+	// Import-free retention predicates shared with the history write path.
+	"server/lib/canvas-question-sql.ts",
 	"server/services/benchmark-read.ts",
 	"server/services/agent-runtime/publication-reader.ts",
 	"server/lib/runtime-target.ts",
@@ -59,6 +61,8 @@ const APPROVED_WORKER_MODULES = new Set([
 	"server/lib/narrafork-home.ts",
 	"server/services/benchmark-limits.ts",
 	"server/lib/tool-execution-target-projection.ts",
+	// Import-free: how execution targets are stored, expanded by the projection above.
+	"server/lib/tool-execution-plan-storage.ts",
 	"shared/narrator-blocks/retention.ts",
 	"server/lib/agent/file-reference-projection.ts",
 	"shared/composer-document.ts",

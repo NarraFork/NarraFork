@@ -20,9 +20,8 @@ await import("../narrator-service");
 const buffer = await import("../narrator-buffer");
 const session = await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
-const { bumpParentNarratorMessageVersion, narratorPersistence: persistence } = await import(
-	"../narrator-persistence"
-);
+const { bumpParentNarratorMessageVersion, narratorPersistence: persistence } =
+	await import("../narrator-persistence");
 const { interjectSpecEditAsUserMessage } = await import("../spec-edit-interject");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const now = "2026-11-23T00:00:00.000Z";
@@ -360,47 +359,43 @@ test("pre-prompt guidance cancellation rejects a removed Worker observation befo
 	expect(active._guidanceAbortController.signal.aborted).toBe(true);
 });
 
-test.each([
-	"status",
-	"compare",
-	"replace",
-	"add",
-	"remove",
-	"permission",
-] as const)("persistence %s rejects a changed Worker observation in its write transaction", async (kind) => {
-	db.update(narrators)
-		.set({ substatus: '["remove"]', permissionMode: "default" })
-		.where(eq(narrators.id, "actor"))
-		.run();
-	const gate = gateRead('"narrators"');
-	const work =
-		kind === "status"
-			? persistence.updateStatus("actor", "working")
-			: kind === "compare"
-				? persistence.compareAndSetStatus("actor", "idle", "working")
-				: kind === "replace"
-					? persistence.updateSubstatus("actor", ["replacement"])
-					: kind === "add"
-						? persistence.addSubstatus("actor", "added")
-						: kind === "remove"
-							? persistence.removeSubstatus("actor", "remove")
-							: persistence.updateRelaxedPlan("actor", true);
-	const outcome = captureWorkerRejection(work);
-	try {
-		await gate.entered;
+test.each(["status", "compare", "replace", "add", "remove", "permission"] as const)(
+	"persistence %s rejects a changed Worker observation in its write transaction",
+	async (kind) => {
 		db.update(narrators)
-			.set({ substatus: '["concurrent"]', permissionMode: "readOnly" })
+			.set({ substatus: '["remove"]', permissionMode: "default" })
 			.where(eq(narrators.id, "actor"))
 			.run();
-	} finally {
-		gate.release();
-	}
-	expect(await outcome).toMatchObject({ statusCode: 409, code: "RUNTIME_READ_CONFLICT" });
-	expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.substatus).toBe(
-		'["concurrent"]',
-	);
-	gate.restore();
-});
+		const gate = gateRead('"narrators"');
+		const work =
+			kind === "status"
+				? persistence.updateStatus("actor", "working")
+				: kind === "compare"
+					? persistence.compareAndSetStatus("actor", "idle", "working")
+					: kind === "replace"
+						? persistence.updateSubstatus("actor", ["replacement"])
+						: kind === "add"
+							? persistence.addSubstatus("actor", "added")
+							: kind === "remove"
+								? persistence.removeSubstatus("actor", "remove")
+								: persistence.updateRelaxedPlan("actor", true);
+		const outcome = captureWorkerRejection(work);
+		try {
+			await gate.entered;
+			db.update(narrators)
+				.set({ substatus: '["concurrent"]', permissionMode: "readOnly" })
+				.where(eq(narrators.id, "actor"))
+				.run();
+		} finally {
+			gate.release();
+		}
+		expect(await outcome).toMatchObject({ statusCode: 409, code: "RUNTIME_READ_CONFLICT" });
+		expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.substatus).toBe(
+			'["concurrent"]',
+		);
+		gate.restore();
+	},
+);
 
 test("a substatus write is one UPDATE conditional on the substatus the Worker read", async () => {
 	db.update(narrators).set({ substatus: '["remove"]' }).where(eq(narrators.id, "actor")).run();

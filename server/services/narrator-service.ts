@@ -1,20 +1,23 @@
+import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
+import { type FastModeOverride, normalizeFastModeOverride } from "@shared/fast-mode";
 import {
 	type MediaContentBlock,
 	type MediaRef,
 	mediaRefToContentBlock,
 } from "@shared/media-attachments";
 import type { MessageOriginOptions } from "@shared/message-origin";
-import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { FOLLOW_PARENT_MODEL, formatModelSelection } from "@shared/model-selection";
 import { foldHandle } from "@shared/narrator-handle";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	inferWorkspacePathFlavor,
 	isAbsoluteForFlavor,
 	normalizeWorkspacePathFlavor,
 	parseWorkspaceDirectoryMap,
+	withDeviceDirectory,
 	type WorkspaceDirectoryMap,
 	type WorkspacePathFlavor,
-	withDeviceDirectory,
 } from "@shared/workspace-directories";
 import {
 	and,
@@ -63,11 +66,10 @@ import {
 import { SETUP_KIND_PRELOAD_TOOLS, SETUP_KIND_TRAIT } from "../lib/agent/tools/setup-kind";
 import { narratorHandleLock, narratorTraitsLock } from "../lib/async-mutex";
 import { buildAttachedFilesHint } from "../lib/attached-files";
-import {
-	type AutoContinuationOverride,
-	type BooleanOverride,
-	type DangerReflectionOverride,
-	normalizeBooleanOverride,
+import type {
+	AutoContinuationOverride,
+	BooleanOverride,
+	DangerReflectionOverride,
 } from "../lib/boolean-override";
 import {
 	measureMessageCharacters,
@@ -99,6 +101,7 @@ import {
 	codexLineageFromTraits,
 	isSubagentVariant,
 	KNOWLEDGE_KIND_TRAIT,
+	MODEL_PICKED_TRAIT,
 	type NarratorTrait,
 	parseTraits,
 	promptCacheKeyFromTraits,
@@ -128,7 +131,8 @@ import {
 	type RuntimeSourceRow,
 	teamMembersWhere,
 } from "../lib/runtime-source";
-import { FOLLOW_DEFAULT_MODEL, resolveEffectiveModel, settings } from "../lib/settings";
+import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
+import { requireModelSelection } from "../lib/settings/provider";
 import { escapeLikeNeedle } from "../lib/sql-like";
 import {
 	type ImageRef,
@@ -143,11 +147,12 @@ import { agentMessageDeliveryBody } from "./agent-message-delivery";
 import { type AgentMessageSender, buildAgentMessageOrigin } from "./agent-message-origin";
 import {
 	BOT_RUNTIME_CEILING,
-	delegationPreloadTools,
+	DELEGATION_OPTIONAL_TOOLS,
+	editDelegationPolicy,
 	isRuntimeToolAllowed,
 	MAX_DELEGATION_DEPTH,
-	type RuntimePolicy,
 	resolveRuntimePolicy,
+	type RuntimePolicy,
 	withDelegationDepth,
 } from "./agent-runtime/policy";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
@@ -164,7 +169,7 @@ import type {
 	UnloadToolResult,
 } from "./command-service";
 import { getAvailableOptionalToolIds } from "./command-service";
-import { canonicalTemplateName, compileDelegationCeiling } from "./custom-subagent-service";
+import { compileDelegationCeiling } from "./custom-subagent-service";
 import { integrationResourceBindingService } from "./integration-resource-binding-service";
 import { assertNarratorAccess, type NarratorAccessNeed } from "./narrator-acl";
 import { newEnvelopeColumns } from "./narrator-block-sync";
@@ -179,10 +184,10 @@ import {
 	insertNarratorContextBlobsSync,
 	NARRATOR_CONTEXT_BLOB_FIELDS,
 	NARRATOR_COUNTER_FIELDS,
-	type NarratorContextBlobPatch,
-	type NarratorRecord,
 	narratorContextBlobExtras,
+	type NarratorContextBlobPatch,
 	narratorExtrasFor,
+	type NarratorRecord,
 	narratorRecordFromRow,
 	narratorRecordQueryOptions,
 	readNarratorContextBlobsSync,
@@ -463,8 +468,8 @@ export interface CreateNarratorInput {
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** @deprecated Legacy boolean; coerced into `fastModeOverride` ("on"/"off"). */
 	fastMode?: boolean;
-	/** Tri-state priority-tier override. "inherit" follows the user's fastModeDefault. */
-	fastModeOverride?: BooleanOverride;
+	/** Explicit speed selection. "inherit" follows the user's fastModeDefault. */
+	fastModeOverride?: FastModeOverride;
 	relaxedPlan?: boolean;
 	planReflectionAutoApproveOverride?: BooleanOverride;
 	dangerReflectionOverride?: DangerReflectionOverride;
@@ -547,6 +552,7 @@ interface CreateSubagentInput {
 	systemPrompt?: string;
 	/** Compiled template ceiling; compiled from `subagentType` when omitted. */
 	runtimePolicy?: RuntimePolicyTrait;
+	capabilities?: AgentCapabilityChanges;
 	defaultDeviceId?: string | null;
 	/**
 	 * Per-device directories for a subagent of a remote session. Without them the child's
@@ -575,18 +581,11 @@ function nestedCeiling(
 }
 
 /**
- * The optional tools a subagent starts with loaded (a worker's Terminal and Browser, a
- * reviewer's Browser), written to `enabledTools` the way a knowledge steward's tools are.
- * Only what both its own ceiling and its delegator's allow: a helper never starts with a
- * tool its parent could not use.
+ * Select optional tools by the resulting delegation rather than by a template name.
  */
-function subagentPreloadTools(
-	subagentType: string,
-	ceiling: RuntimePolicyTrait,
-	delegator: RuntimePolicy,
-): string[] {
+function subagentPreloadTools(ceiling: RuntimePolicyTrait, delegator: RuntimePolicy): string[] {
 	const own = resolveRuntimePolicy([ceiling]);
-	return delegationPreloadTools(canonicalTemplateName(subagentType)).filter(
+	return DELEGATION_OPTIONAL_TOOLS.filter(
 		(name) => isRuntimeToolAllowed(own, name) && isRuntimeToolAllowed(delegator, name),
 	);
 }
@@ -612,9 +611,8 @@ async function resolveLayeredTraitsFor(
 ): Promise<string[]> {
 	// No narrator-only fallback: these traits gate tool loading and skills, and a
 	// failed upper-layer or policy-source read must not drop their restrictions.
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"./trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("./trait-layer-service");
 	const resolved = await resolveEffectiveTraits({
 		narratorTraits: narrator.traits,
 		projectId: await resolveNarratorProjectId(narrator),
@@ -644,12 +642,13 @@ export async function handleLoadToolCommand(
 		return { toolName: toolId, loaded: false, alreadyLoaded: false };
 	}
 	const toolNames = cmdResult.loadTools ?? [cmdResult.loadTool];
-	const displayToolName = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const groupId = cmdResult.loadToolId ?? cmdResult.loadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -672,7 +671,7 @@ export async function handleLoadToolCommand(
 						? `⛔ 工具当前不可加载：${displayToolName}`
 						: `⛔ Tool is not available for loading: ${displayToolName}`;
 		await narratorService.persistDisplayMessage(narratorId, infoText);
-		return { toolName: displayToolName, loaded: false, alreadyLoaded: false };
+		return { toolName: groupId, loaded: false, alreadyLoaded: false };
 	}
 	const alreadyLoaded = status === "already_loaded";
 	let infoText = alreadyLoaded
@@ -700,7 +699,7 @@ export async function handleLoadToolCommand(
 	}
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, loaded: true, alreadyLoaded };
+	return { toolName: groupId, loaded: true, alreadyLoaded };
 }
 
 /**
@@ -724,12 +723,13 @@ export async function handleUnloadToolCommand(
 	}
 
 	const toolNames = cmdResult.unloadTools ?? [cmdResult.unloadTool];
-	const displayToolName = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const groupId = cmdResult.unloadToolId ?? cmdResult.unloadTool;
+	const displayToolName = toolDisplayName(groupId);
 	const { changeLoadedToolGroup } = await import("./tool-loading-service");
 	const status = await changeLoadedToolGroup(
 		narratorId,
 		{
-			id: displayToolName,
+			id: groupId,
 			toolNames,
 			description: displayToolName,
 		},
@@ -753,7 +753,7 @@ export async function handleUnloadToolCommand(
 				: `🔧 Tool unloaded: ${displayToolName}`;
 	await narratorService.persistDisplayMessage(narratorId, infoText);
 
-	return { toolName: displayToolName, unloaded: !notLoaded && !unknownTool, notLoaded };
+	return { toolName: groupId, unloaded: !notLoaded && !unknownTool, notLoaded };
 }
 
 /**
@@ -879,9 +879,8 @@ export async function handleBlockSkillCommand(
 	cmdResult: BlockSkillResult,
 	locale: Locale = "en",
 ): Promise<{ skillName: string; blocked: boolean }> {
-	const { resolveSkillContextForNarrator, loadSkillSummariesForContext } = await import(
-		"./skill-service"
-	);
+	const { resolveSkillContextForNarrator, loadSkillSummariesForContext } =
+		await import("./skill-service");
 	// Normalize the requested name to the canonical skill name when it exists.
 	let skillName = cmdResult.blockSkill;
 	try {
@@ -1399,6 +1398,7 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 		"background",
 		BOT_TRAIT,
 		TEAM_TRAIT,
+		MODEL_PICKED_TRAIT,
 	]);
 	const traits = [
 		"standalone",
@@ -1646,10 +1646,12 @@ export async function prepareNarratorCreation(
 		input.kind !== "bot" && (input.startInPlanMode ?? settings.agent.defaultStartInPlanMode);
 	const previousPermissionMode = startInPlanMode ? resolvedPermMode : null;
 	const planFileId = startInPlanMode ? generateWordSlug() : null;
-	if (input.model === FOLLOW_PARENT_MODEL) {
+	const storedModel = formatModelSelection(
+		requireModelSelection(input.model?.trim() || FOLLOW_DEFAULT_MODEL),
+	);
+	if (storedModel === FOLLOW_PARENT_MODEL) {
 		throw new ValidationError("Only subagents can follow a parent model");
 	}
-	const storedModel = input.model ?? FOLLOW_DEFAULT_MODEL;
 	// Do not固化 the global default: store null unless an explicit effort was
 	// passed. A null reasoningEffort means "follow the global default", which
 	// is resolved (and clamped per-model) at request time.
@@ -2015,9 +2017,8 @@ export const narratorService = {
 			// Creation backstop for nesting: the level comes from the parent chain as well as
 			// from the parent's stamped ceiling, so neither a lost stamp nor a loosened layer
 			// lets a subagent at the deepest level create a third one.
-			const { delegationDepthOf, DELEGATION_DEPTH_LIMIT_MESSAGE } = await import(
-				"./delegation-depth"
-			);
+			const { delegationDepthOf, DELEGATION_DEPTH_LIMIT_MESSAGE } =
+				await import("./delegation-depth");
 			const { resolveNarratorRuntimePolicy } = await import("./trait-layer-service");
 			const parentPolicy = await resolveNarratorRuntimePolicy(parent.id);
 			const parentDepth = Math.max(
@@ -2104,22 +2105,17 @@ export const narratorService = {
 				basePermMode = parentRelaxed ? (parent.permissionMode ?? "default") : "readOnly";
 			}
 			const resolvedPermMode = basePermMode as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 			const resolvedRelaxedPlan = resolveInitialRelaxedPlan({
 				permissionMode: resolvedPermMode,
 				explicit: parent.relaxedPlan ?? undefined,
 				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
 			});
 
-			// Preserve inheritance instead of freezing the parent's current model at creation.
-			const storedModel =
-				!input.model || input.model === FOLLOW_PARENT_MODEL
-					? FOLLOW_PARENT_MODEL
-					: resolveEffectiveModel(input.model);
+			// Store the pool-authorized reference, never the provider chosen during preflight.
+			const storedModel = formatModelSelection(
+				requireModelSelection(input.model?.trim() || FOLLOW_PARENT_MODEL),
+			);
 			// A following child stores no tier of its own: it reads the parent's override
 			// live at run time (subagentRunReasoningEffort), so a later parent change
 			// reaches it. Copying it here would freeze a snapshot that then outranks the
@@ -2132,12 +2128,14 @@ export const narratorService = {
 			// The template is compiled into an ordinary ceiling trait; the parent's own
 			// restrictions are not copied but followed live through the registered
 			// policy source, so a later tightening of the parent reaches the child.
+			const preset =
+				input.runtimePolicy ??
+				(await compileDelegationCeiling(input.subagentType, {
+					outlineSession: parent.taskBackend === "outline",
+				}));
 			const runtimePolicy = nestedCeiling(
 				withDelegationDepth(
-					input.runtimePolicy ??
-						(await compileDelegationCeiling(input.subagentType, {
-							outlineSession: parent.taskBackend === "outline",
-						})),
+					editDelegationPolicy(preset, { capabilities: input.capabilities }),
 					parentDepth + 1,
 				),
 				parentDepth > 0 ? parentPolicy : null,
@@ -2163,7 +2161,7 @@ export const narratorService = {
 				withRuntimePolicyTrait(["standalone"], runtimePolicy),
 				lineage,
 			);
-			const preloadTools = subagentPreloadTools(input.subagentType, runtimePolicy, parentPolicy);
+			const preloadTools = subagentPreloadTools(runtimePolicy, parentPolicy);
 			// The delegator is the policy/model source and the controller; the model pool
 			// the child follows the source within is fixed now, from the template.
 			const runtimeRegistration = {
@@ -3066,13 +3064,11 @@ export const narratorService = {
 
 			const now = new Date().toISOString();
 			const id = generateId();
-			const storedModel = parent.model ?? FOLLOW_DEFAULT_MODEL;
+			const storedModel = formatModelSelection(
+				requireModelSelection(parent.model || FOLLOW_DEFAULT_MODEL),
+			);
 			const resolvedPermMode = (parent.permissionMode ?? "default") as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 
 			const executionContext = await resolveForkExecutionContext(parent);
 			const inheritedTraits = await forkTraits(parent);
@@ -3148,7 +3144,7 @@ export const narratorService = {
 								contextToolsChars: parent.contextToolsChars,
 								permissionMode: resolvedPermMode,
 								reasoningEffort: parent.reasoningEffort ?? null,
-								fastModeOverride: normalizeBooleanOverride(parent.fastModeOverride),
+								fastModeOverride: normalizeFastModeOverride(parent.fastModeOverride),
 								fastMode: legacyFastModeMirror(parent.fastModeOverride),
 								relaxedPlan: resolveInitialRelaxedPlan({
 									permissionMode: resolvedPermMode,
@@ -3274,11 +3270,7 @@ export const narratorService = {
 			const id = generateId();
 
 			const resolvedPermMode = (parent.permissionMode ?? "default") as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 
 			let contextSummary: string | null = null;
 			let apiConversationId: string | null = null;
@@ -3317,7 +3309,9 @@ export const narratorService = {
 				inheritMode === "fresh" ? null : (opts?.forkMessageId ?? forkMessageUuid);
 			let pendingCompactIds: string[] = [];
 
-			const storedModel = opts?.model ?? parent.model ?? FOLLOW_DEFAULT_MODEL;
+			const storedModel = formatModelSelection(
+				requireModelSelection(opts?.model?.trim() || parent.model || FOLLOW_DEFAULT_MODEL),
+			);
 			// Inherit the parent's explicit override if any; otherwise store null
 			// (follow the global default). Never固化 the resolved default here.
 			const resolvedReasoningEffort = parent.reasoningEffort ?? null;
@@ -3397,7 +3391,7 @@ export const narratorService = {
 								model: storedModel,
 								permissionMode: resolvedPermMode,
 								reasoningEffort: resolvedReasoningEffort,
-								fastModeOverride: normalizeBooleanOverride(parent.fastModeOverride),
+								fastModeOverride: normalizeFastModeOverride(parent.fastModeOverride),
 								fastMode: legacyFastModeMirror(parent.fastModeOverride),
 								relaxedPlan: resolveInitialRelaxedPlan({
 									permissionMode: resolvedPermMode,
@@ -3935,6 +3929,8 @@ export const narratorService = {
 	ownTurnPlacement: narratorMessageQueries.ownTurnPlacement.bind(narratorMessageQueries),
 	getPretextDocumentPage:
 		narratorMessageQueries.getPretextDocumentPage.bind(narratorMessageQueries),
+	getPretextWindowManifest:
+		narratorMessageQueries.getPretextWindowManifest.bind(narratorMessageQueries),
 	getMessageVersion: narratorMessageQueries.getMessageVersion.bind(narratorMessageQueries),
 	getMessageLocation: narratorMessageQueries.getMessageLocation.bind(narratorMessageQueries),
 	getMessagesAfter: narratorMessageQueries.getMessagesAfter.bind(narratorMessageQueries),

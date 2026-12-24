@@ -27,7 +27,15 @@ import { chmodSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { eq } from "drizzle-orm";
 import { users as pgUsers } from "../../db/postgres-schema";
-import { narratorBufferedMessages, narrators, users } from "../../db/schema";
+import {
+	narratorBufferedMessages,
+	narratorMessageRefs,
+	narratorMessages,
+	narrators,
+	narratorToolCalls,
+	narratorToolOutputs,
+	users,
+} from "../../db/schema";
 import { logger } from "../../lib/logger";
 import { MAILBOX_LIMITS } from "../agent-runtime/limits";
 import { createMailboxStore } from "../agent-runtime/mailbox";
@@ -113,6 +121,98 @@ describe("queued user identity", () => {
 	db.insert(users)
 		.values({ ...author, passwordHash: "private-hash", createdAt: new Date().toISOString() })
 		.run();
+
+	test("canvas access revoked at SQLite transaction entry prevents even busy admission", async () => {
+		const { assertCanvasAccess } = await import("../gen-ui/input-request");
+		const { acceptUserMessage } = await import("../narrator-session");
+		const now = new Date().toISOString();
+		const narratorId = "canvas-target";
+		const canvas = { narratorId: "canvas-source", toolCallId: "canvas-row", toolUseId: "show" };
+		const session = { ownerUserId: author.id, createdAt: now, updatedAt: now };
+		db.insert(narrators)
+			.values({ ...session, id: narratorId })
+			.run();
+		db.insert(narrators)
+			.values({
+				...session,
+				id: canvas.narratorId,
+				type: "subagent",
+				parentNarratorId: narratorId,
+				aclRootNarratorId: narratorId,
+			})
+			.run();
+		const origin = { narratorId: canvas.narratorId, messageId: "canvas-msg" };
+		db.insert(narratorMessages)
+			.values({
+				id: origin.messageId,
+				narratorId: origin.narratorId,
+				role: "assistant",
+				contentJson: [],
+				createdAt: now,
+			})
+			.run();
+		db.insert(narratorMessageRefs)
+			.values({ ...origin, id: "canvas-ref", seq: 1 })
+			.run();
+		const directory = "/project/.narrafork/gen_ui/palette";
+		db.insert(narratorToolCalls)
+			.values({
+				...origin,
+				id: canvas.toolCallId,
+				toolUseId: canvas.toolUseId,
+				toolName: "GenUI",
+				status: "success",
+				executionIdentityVersion: 1,
+				executionAttempt: 1,
+				inputJson: { action: "show", path: directory },
+				createdAt: now,
+				completedAt: now,
+			})
+			.run();
+		db.insert(narratorToolOutputs)
+			.values({
+				toolCallId: canvas.toolCallId,
+				outputJson: {
+					_metadata: {
+						genUi: {
+							version: 1,
+							toolUseId: canvas.toolUseId,
+							toolCallId: canvas.toolCallId,
+							workspaceKey: "fixture",
+							deviceId: "local",
+							cwd: "/project",
+							directory,
+							entry: "App.tsx",
+							title: "Palette",
+						},
+						genUiShow: { version: 1, size: "md", shownAt: now },
+					},
+				},
+			})
+			.run();
+		await assertCanvasAccess({ narratorId, userId: author.id, canvas });
+		registerLiveLoop(narratorId);
+		const transaction = db.transaction.bind(db);
+		const revoke = spyOn(db, "transaction").mockImplementationOnce((work, config) => {
+			db.update(narratorToolCalls)
+				.set({ outputCleared: true })
+				.where(eq(narratorToolCalls.id, canvas.toolCallId))
+				.run();
+			return transaction(work, config);
+		});
+		try {
+			const attempt = acceptUserMessage(narratorId, "From the canvas", {
+				userId: author.id,
+				creator: author,
+				canvasAdmission: { canvas },
+			});
+			await expect(attempt).rejects.toMatchObject({ statusCode: 404 });
+			expect(revoke).toHaveBeenCalled();
+			expect(await readPersistedTexts(narratorId)).toEqual([]);
+		} finally {
+			revoke.mockRestore();
+		}
+	});
 
 	test("explicit primary snapshot survives canonical profile changes", async () => {
 		const snapshot = { ...author, username: "snapshot-name", avatarColor: "pink" };
@@ -672,33 +772,33 @@ describe("takeBufferedMessageForIndependentCommand", () => {
 		});
 	});
 
-	test.each([
-		"token",
-		"epoch",
-	] as const)("claim conversion CAS rejects concurrent %s replacement", async (key) => {
-		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new claim race");
-		const claim = { id: selected.id, narratorId: NARRATOR_ID, token: "token", epoch: "epoch" };
-		db.update(narratorBufferedMessages)
-			.set({ state: "claimed", claimToken: claim.token, claimEpoch: claim.epoch })
-			.where(eq(narratorBufferedMessages.id, selected.id))
-			.run();
-		await expect(
-			takeBufferedMessageForIndependentCommand(
-				NARRATOR_ID,
-				selected.id,
-				() => {
-					db.update(narratorBufferedMessages)
-						.set(key === "token" ? { claimToken: "next" } : { claimEpoch: "next" })
-						.where(eq(narratorBufferedMessages.id, selected.id))
-						.run();
-					return true;
-				},
-				{ claimed: claim },
-			),
-		).rejects.toBeInstanceOf(RuntimeReadConflictError);
-		expect(readRow(selected.id)?.state).toBe("claimed");
-		expect(readRow(selected.id)?.text).toBe("/new claim race");
-	});
+	test.each(["token", "epoch"] as const)(
+		"claim conversion CAS rejects concurrent %s replacement",
+		async (key) => {
+			const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new claim race");
+			const claim = { id: selected.id, narratorId: NARRATOR_ID, token: "token", epoch: "epoch" };
+			db.update(narratorBufferedMessages)
+				.set({ state: "claimed", claimToken: claim.token, claimEpoch: claim.epoch })
+				.where(eq(narratorBufferedMessages.id, selected.id))
+				.run();
+			await expect(
+				takeBufferedMessageForIndependentCommand(
+					NARRATOR_ID,
+					selected.id,
+					() => {
+						db.update(narratorBufferedMessages)
+							.set(key === "token" ? { claimToken: "next" } : { claimEpoch: "next" })
+							.where(eq(narratorBufferedMessages.id, selected.id))
+							.run();
+						return true;
+					},
+					{ claimed: claim },
+				),
+			).rejects.toBeInstanceOf(RuntimeReadConflictError);
+			expect(readRow(selected.id)?.state).toBe("claimed");
+			expect(readRow(selected.id)?.text).toBe("/new claim race");
+		},
+	);
 
 	test("dispatch protects only its own row while source urgent/edit/claim remain live", async () => {
 		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new protected");
@@ -775,32 +875,31 @@ describe("takeBufferedMessageForIndependentCommand", () => {
 		expect(readRow(selected.id)?.state).toBe("cancelled");
 	});
 
-	test.each([
-		"revision",
-		"state",
-		"metadata",
-	] as const)("rejects a stale SQLite observation after a concurrent %s change", async (change) => {
-		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new stale");
-		const accepts = mock(() => {
-			db.update(narratorBufferedMessages)
-				.set(
-					change === "revision"
-						? { contentRevision: 7 }
-						: change === "state"
-							? { state: "claimed" }
-							: { metadataJson: JSON.stringify({ executionIntent: { literal: true } }) },
-				)
-				.where(eq(narratorBufferedMessages.id, selected.id))
-				.run();
-			return true;
-		});
-		await expect(
-			takeBufferedMessageForIndependentCommand(NARRATOR_ID, selected.id, accepts),
-		).rejects.toBeInstanceOf(RuntimeReadConflictError);
-		expect(accepts).toHaveBeenCalledTimes(1);
-		expect(readRow(selected.id)?.state).toBe(change === "state" ? "claimed" : "queued");
-		expect(readRow(selected.id)?.text).toBe("/new stale");
-	});
+	test.each(["revision", "state", "metadata"] as const)(
+		"rejects a stale SQLite observation after a concurrent %s change",
+		async (change) => {
+			const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new stale");
+			const accepts = mock(() => {
+				db.update(narratorBufferedMessages)
+					.set(
+						change === "revision"
+							? { contentRevision: 7 }
+							: change === "state"
+								? { state: "claimed" }
+								: { metadataJson: JSON.stringify({ executionIntent: { literal: true } }) },
+					)
+					.where(eq(narratorBufferedMessages.id, selected.id))
+					.run();
+				return true;
+			});
+			await expect(
+				takeBufferedMessageForIndependentCommand(NARRATOR_ID, selected.id, accepts),
+			).rejects.toBeInstanceOf(RuntimeReadConflictError);
+			expect(accepts).toHaveBeenCalledTimes(1);
+			expect(readRow(selected.id)?.state).toBe(change === "state" ? "claimed" : "queued");
+			expect(readRow(selected.id)?.text).toBe("/new stale");
+		},
+	);
 
 	test("retains staged payload on callback failure and cleans only after durable target acceptance", async () => {
 		const text = `/new ${"large body ".repeat(Math.ceil(MAILBOX_LIMITS.inlineBytes / 10))}`;
@@ -1011,80 +1110,86 @@ describe("takeBufferedMessageForIndependentCommand", () => {
 		expect(readRow(selected.id)).toEqual(receipt);
 	});
 
-	test.each([
-		"confirmed",
-		"uncommitted",
-		"unknown",
-	] as const)("PG ambiguous completion is recovered only by its durable receipt (%s)", async (outcome) => {
-		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new PG commit receipt");
-		const fixtureRow = readRow(selected.id);
-		if (!fixtureRow) throw new Error("Expected source fixture");
-		const row = {
-			...fixtureRow,
-			id: "pg-ambiguous-source",
-			state: "failed",
-			metadataJson: JSON.stringify({ independentNewNarratorId: "pg-receipt-target" }),
-		};
-		let confirming = false;
-		let readFails = outcome === "unknown";
-		const failure = new Error("PG response lost after final write");
-		const getById = mock(async () => {
-			if (confirming && readFails) throw new Error("PG confirmation unavailable");
-			return row;
-		});
-		const completeIndependentUserCommand = mock(async () => {
-			confirming = true;
-			if (outcome !== "uncommitted") {
-				row.state = "cancelled";
-				row.text = "";
-				row.metadataJson = JSON.stringify({
-					independentNewNarratorId: "pg-receipt-target",
-					independentNewCompleted: true,
-					stagingId: row.id,
-				});
-			}
-			throw failure;
-		});
-		bindRuntimeQueue({
-			backend: "postgres",
-			queue: {
-				mailbox: { getById, completeIndependentUserCommand },
-			} as unknown as PostgresRuntimeQueue,
-		});
-		const dispatch = mock(async () => "pg-receipt-target");
-		try {
-			const result = runIndependentBufferedCommand(
-				NARRATOR_ID,
-				row.id,
-				"pg-receipt-target",
-				dispatch,
-			);
-			if (outcome === "confirmed") expect(await result).toBe("pg-receipt-target");
-			else expect(await captureWorkerRejection(result)).toBe(failure);
-			expect(row.state).toBe(outcome === "uncommitted" ? "failed" : "cancelled");
-			readFails = false;
-			if (outcome !== "uncommitted") {
-				const accepts = mock(() => false);
-				for (const retry of [false, true]) {
-					expect(
-						await takeBufferedMessageForIndependentCommand(NARRATOR_ID, row.id, accepts, { retry }),
-					).toMatchObject({
-						_independentNewCompleted: true,
-						_independentNewNarratorId: "pg-receipt-target",
+	test.each(["confirmed", "uncommitted", "unknown"] as const)(
+		"PG ambiguous completion is recovered only by its durable receipt (%s)",
+		async (outcome) => {
+			const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new PG commit receipt");
+			const fixtureRow = readRow(selected.id);
+			if (!fixtureRow) throw new Error("Expected source fixture");
+			const row = {
+				...fixtureRow,
+				id: "pg-ambiguous-source",
+				state: "failed",
+				metadataJson: JSON.stringify({ independentNewNarratorId: "pg-receipt-target" }),
+			};
+			let confirming = false;
+			let readFails = outcome === "unknown";
+			const failure = new Error("PG response lost after final write");
+			const getById = mock(async () => {
+				if (confirming && readFails) throw new Error("PG confirmation unavailable");
+				return row;
+			});
+			const completeIndependentUserCommand = mock(async () => {
+				confirming = true;
+				if (outcome !== "uncommitted") {
+					row.state = "cancelled";
+					row.text = "";
+					row.metadataJson = JSON.stringify({
+						independentNewNarratorId: "pg-receipt-target",
+						independentNewCompleted: true,
+						stagingId: row.id,
 					});
-					expect(
-						await runIndependentBufferedCommand(NARRATOR_ID, row.id, "pg-receipt-target", dispatch),
-					).toBe("pg-receipt-target");
 				}
-				expect(accepts).not.toHaveBeenCalled();
+				throw failure;
+			});
+			bindRuntimeQueue({
+				backend: "postgres",
+				queue: {
+					mailbox: { getById, completeIndependentUserCommand },
+				} as unknown as PostgresRuntimeQueue,
+			});
+			const dispatch = mock(async () => "pg-receipt-target");
+			try {
+				const result = runIndependentBufferedCommand(
+					NARRATOR_ID,
+					row.id,
+					"pg-receipt-target",
+					dispatch,
+				);
+				if (outcome === "confirmed") expect(await result).toBe("pg-receipt-target");
+				else expect(await captureWorkerRejection(result)).toBe(failure);
+				expect(row.state).toBe(outcome === "uncommitted" ? "failed" : "cancelled");
+				readFails = false;
+				if (outcome !== "uncommitted") {
+					const accepts = mock(() => false);
+					for (const retry of [false, true]) {
+						expect(
+							await takeBufferedMessageForIndependentCommand(NARRATOR_ID, row.id, accepts, {
+								retry,
+							}),
+						).toMatchObject({
+							_independentNewCompleted: true,
+							_independentNewNarratorId: "pg-receipt-target",
+						});
+						expect(
+							await runIndependentBufferedCommand(
+								NARRATOR_ID,
+								row.id,
+								"pg-receipt-target",
+								dispatch,
+							),
+						).toBe("pg-receipt-target");
+					}
+					expect(accepts).not.toHaveBeenCalled();
+				}
+				expect(dispatch).toHaveBeenCalledTimes(1);
+				expect(completeIndependentUserCommand).toHaveBeenCalledTimes(1);
+			} finally {
+				bindRuntimeQueue(undefined);
 			}
-			expect(dispatch).toHaveBeenCalledTimes(1);
-			expect(completeIndependentUserCommand).toHaveBeenCalledTimes(1);
-		} finally {
-			bindRuntimeQueue(undefined);
-		}
-		expect(readRow(selected.id)).toEqual(fixtureRow);
-	});
+			expect(readRow(selected.id)).toEqual(fixtureRow);
+		},
+	);
 
 	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 		"real staging cleanup EACCES cannot turn accepted dispatch into failure or requeue",
@@ -1144,152 +1249,152 @@ describe("takeBufferedMessageForIndependentCommand", () => {
 		},
 	);
 
-	test.each([
-		true,
-		false,
-	])("PG dispatch completes/fails exclusively through the bound queue (success=%s)", async (success) => {
-		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new pg dispatch");
-		const original = readRow(selected.id);
-		if (!original) throw new Error("Expected fixture row");
-		const row = {
-			...original,
-			id: "pg-dispatch-source",
-			state: "failed",
-			contentRevision: 9,
-			metadataJson: JSON.stringify({ independentNewNarratorId: "pg-target" }),
-		};
-		const failure = new Error("PG target failed");
-		const getById = mock(async () => row);
-		const expectedMetadata = row.metadataJson;
-		const completeIndependentUserCommand = mock(async () => {
-			row.state = "cancelled";
-			row.text = "";
-			row.metadataJson = JSON.stringify({
-				independentNewNarratorId: "pg-target",
-				independentNewCompleted: true,
-				stagingId: row.id,
+	test.each([true, false])(
+		"PG dispatch completes/fails exclusively through the bound queue (success=%s)",
+		async (success) => {
+			const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new pg dispatch");
+			const original = readRow(selected.id);
+			if (!original) throw new Error("Expected fixture row");
+			const row = {
+				...original,
+				id: "pg-dispatch-source",
+				state: "failed",
+				contentRevision: 9,
+				metadataJson: JSON.stringify({ independentNewNarratorId: "pg-target" }),
+			};
+			const failure = new Error("PG target failed");
+			const getById = mock(async () => row);
+			const expectedMetadata = row.metadataJson;
+			const completeIndependentUserCommand = mock(async () => {
+				row.state = "cancelled";
+				row.text = "";
+				row.metadataJson = JSON.stringify({
+					independentNewNarratorId: "pg-target",
+					independentNewCompleted: true,
+					stagingId: row.id,
+				});
+				return true;
 			});
-			return true;
-		});
-		const holdIndependentUserCommand = mock(async () => true);
-		bindRuntimeQueue({
-			backend: "postgres",
-			queue: {
-				mailbox: { getById, completeIndependentUserCommand, holdIndependentUserCommand },
-			} as unknown as PostgresRuntimeQueue,
-		});
-		const forbiddenSqlite = new Proxy(
-			{},
-			{
-				get() {
-					throw new Error("Forbidden SQLite access during PG dispatch");
-				},
-			},
-		);
-		mock.module("../../db", () => ({
-			...realDbModule,
-			db: forbiddenSqlite,
-			sqlite: forbiddenSqlite,
-		}));
-		try {
-			const dispatch = runIndependentBufferedCommand(
-				NARRATOR_ID,
-				row.id,
-				"pg-target",
-				async (current) => {
-					expect(current.text).toBe("/new pg dispatch");
-					expect(current._independentNewNarratorId).toBe("pg-target");
-					if (!success) throw failure;
-					return "pg-target";
+			const holdIndependentUserCommand = mock(async () => true);
+			bindRuntimeQueue({
+				backend: "postgres",
+				queue: {
+					mailbox: { getById, completeIndependentUserCommand, holdIndependentUserCommand },
+				} as unknown as PostgresRuntimeQueue,
+			});
+			const forbiddenSqlite = new Proxy(
+				{},
+				{
+					get() {
+						throw new Error("Forbidden SQLite access during PG dispatch");
+					},
 				},
 			);
-			if (success) {
-				expect(await dispatch).toBe("pg-target");
-				expect(completeIndependentUserCommand).toHaveBeenCalledWith(
+			mock.module("../../db", () => ({
+				...realDbModule,
+				db: forbiddenSqlite,
+				sqlite: forbiddenSqlite,
+			}));
+			try {
+				const dispatch = runIndependentBufferedCommand(
 					NARRATOR_ID,
 					row.id,
 					"pg-target",
-					{ revision: 9, metadataJson: expectedMetadata },
-					"Dispatched independent /new command",
+					async (current) => {
+						expect(current.text).toBe("/new pg dispatch");
+						expect(current._independentNewNarratorId).toBe("pg-target");
+						if (!success) throw failure;
+						return "pg-target";
+					},
 				);
-				expect(holdIndependentUserCommand).not.toHaveBeenCalled();
-			} else {
-				expect(await captureWorkerRejection(dispatch)).toBe(failure);
-				expect(completeIndependentUserCommand).not.toHaveBeenCalled();
+				if (success) {
+					expect(await dispatch).toBe("pg-target");
+					expect(completeIndependentUserCommand).toHaveBeenCalledWith(
+						NARRATOR_ID,
+						row.id,
+						"pg-target",
+						{ revision: 9, metadataJson: expectedMetadata },
+						"Dispatched independent /new command",
+					);
+					expect(holdIndependentUserCommand).not.toHaveBeenCalled();
+				} else {
+					expect(await captureWorkerRejection(dispatch)).toBe(failure);
+					expect(completeIndependentUserCommand).not.toHaveBeenCalled();
+					expect(holdIndependentUserCommand).toHaveBeenCalledWith(
+						NARRATOR_ID,
+						row.id,
+						"pg-target",
+						{ state: "failed", revision: 9, metadataJson: row.metadataJson },
+						expect.stringContaining("PG target failed"),
+					);
+				}
+			} finally {
+				bindRuntimeQueue(undefined);
+				mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
+			}
+			expect(readRow(selected.id)).toEqual(original);
+		},
+	);
+
+	test.each([true, false])(
+		"PG uses named independent hold authority and observed revision without SQLite (hold=%s)",
+		async (cancelled) => {
+			const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new pg authority");
+			const fixtureRow = readRow(selected.id);
+			if (!fixtureRow) throw new Error("Expected fixture mailbox row");
+			const row = {
+				...fixtureRow,
+				id: "pg-independent-row",
+				deliveryId: "pg-independent-delivery",
+				contentRevision: 7,
+			};
+			const getById = mock(async (id: string) => {
+				expect(id).toBe(row.id);
+				return row;
+			});
+			const holdIndependentUserCommand = mock(async () => cancelled);
+			bindRuntimeQueue({
+				backend: "postgres",
+				queue: {
+					mailbox: { getById, holdIndependentUserCommand },
+				} as unknown as PostgresRuntimeQueue,
+			});
+			const forbiddenSqlite = new Proxy(
+				{},
+				{
+					get() {
+						throw new Error("Forbidden SQLite access during independent PG command");
+					},
+				},
+			);
+			mock.module("../../db", () => ({
+				...realDbModule,
+				db: forbiddenSqlite,
+				sqlite: forbiddenSqlite,
+			}));
+			try {
+				const result = takeBufferedMessageForIndependentCommand(NARRATOR_ID, row.id, () => true);
+				if (cancelled) {
+					expect(await result).toMatchObject({ id: row.id, text: "/new pg authority" });
+				} else {
+					await expect(result).rejects.toBeInstanceOf(RuntimeReadConflictError);
+				}
+				expect(getById).toHaveBeenCalledTimes(1);
+				expect(holdIndependentUserCommand).toHaveBeenCalledTimes(1);
 				expect(holdIndependentUserCommand).toHaveBeenCalledWith(
 					NARRATOR_ID,
 					row.id,
-					"pg-target",
-					{ state: "failed", revision: 9, metadataJson: row.metadataJson },
-					expect.stringContaining("PG target failed"),
+					expect.any(String),
+					{ state: "queued", revision: 7, metadataJson: row.metadataJson, claim: undefined },
+					"Independent /new dispatch incomplete; explicitly retry to finish",
 				);
+			} finally {
+				bindRuntimeQueue(undefined);
+				mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 			}
-		} finally {
-			bindRuntimeQueue(undefined);
-			mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
-		}
-		expect(readRow(selected.id)).toEqual(original);
-	});
-
-	test.each([
-		true,
-		false,
-	])("PG uses named independent hold authority and observed revision without SQLite (hold=%s)", async (cancelled) => {
-		const selected = await enqueueBufferedMessage(NARRATOR_ID, "/new pg authority");
-		const fixtureRow = readRow(selected.id);
-		if (!fixtureRow) throw new Error("Expected fixture mailbox row");
-		const row = {
-			...fixtureRow,
-			id: "pg-independent-row",
-			deliveryId: "pg-independent-delivery",
-			contentRevision: 7,
-		};
-		const getById = mock(async (id: string) => {
-			expect(id).toBe(row.id);
-			return row;
-		});
-		const holdIndependentUserCommand = mock(async () => cancelled);
-		bindRuntimeQueue({
-			backend: "postgres",
-			queue: {
-				mailbox: { getById, holdIndependentUserCommand },
-			} as unknown as PostgresRuntimeQueue,
-		});
-		const forbiddenSqlite = new Proxy(
-			{},
-			{
-				get() {
-					throw new Error("Forbidden SQLite access during independent PG command");
-				},
-			},
-		);
-		mock.module("../../db", () => ({
-			...realDbModule,
-			db: forbiddenSqlite,
-			sqlite: forbiddenSqlite,
-		}));
-		try {
-			const result = takeBufferedMessageForIndependentCommand(NARRATOR_ID, row.id, () => true);
-			if (cancelled) {
-				expect(await result).toMatchObject({ id: row.id, text: "/new pg authority" });
-			} else {
-				await expect(result).rejects.toBeInstanceOf(RuntimeReadConflictError);
-			}
-			expect(getById).toHaveBeenCalledTimes(1);
-			expect(holdIndependentUserCommand).toHaveBeenCalledTimes(1);
-			expect(holdIndependentUserCommand).toHaveBeenCalledWith(
-				NARRATOR_ID,
-				row.id,
-				expect.any(String),
-				{ state: "queued", revision: 7, metadataJson: row.metadataJson, claim: undefined },
-				"Independent /new dispatch incomplete; explicitly retry to finish",
-			);
-		} finally {
-			bindRuntimeQueue(undefined);
-			mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
-		}
-		expect(readRow(selected.id)).toEqual(fixtureRow);
-	});
+			expect(readRow(selected.id)).toEqual(fixtureRow);
+		},
+	);
 });
 
 describe("pushBufferedMessage — loop-less runtime owners can hold a queue", () => {

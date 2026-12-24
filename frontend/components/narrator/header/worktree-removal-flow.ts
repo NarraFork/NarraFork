@@ -3,66 +3,63 @@ import type {
 	WorktreeDependent,
 	WorktreeRemovalBlocker,
 	WorktreeRemovalConfirmation,
+	WorktreeRemovalEffects,
 	WorktreeRemovalPlan,
+	WorktreeRemovalPlanRequest,
+	WorktreeRemovalReconcileRequest,
+	WorktreeRemovalReconcileResult,
 	WorktreeRemovalRequest,
 	WorktreeRemovalResult,
 } from "@shared/narrator-worktrees";
 
-export type WorktreeRemovalStep = "idle" | "plan" | "remove" | "done";
-export interface WorktreeRemovalFlowState {
+export type WorktreeRemovalStep = "idle" | "plan" | "remove" | "reconcile" | "archive" | "done";
+interface Failure {
+	error: string;
+	errorCode?: string;
+	effects?: WorktreeRemovalEffects;
+}
+export interface WorktreeRemovalFlowState extends Partial<Failure> {
 	step: WorktreeRemovalStep;
 	busy: boolean;
 	plan?: WorktreeRemovalPlan;
 	/** Confirmations the user actually ticked; never inferred from the plan alone. */
 	confirmed: WorktreeRemovalConfirmation[];
-	error?: string;
-	/**
-	 * Stable server code behind `error`, when the failure carried one.
-	 *
-	 * The dialog translates this instead of printing the server's English sentence; a
-	 * refusal such as WORKTREE_REMOVAL_DEPENDENT_NOT_ARCHIVED is actionable and the
-	 * catalogue already has a sentence for it.
-	 */
-	errorCode?: string;
+	/** A failed refresh must not replace the original operation's error. */
+	refreshError?: Failure;
+	reconciled?: WorktreeRemovalReconcileResult["outcome"];
 	result?: WorktreeRemovalResult;
 }
 export interface WorktreeRemovalFlowPorts {
-	plan: (input: { workspaceKey: string; path: string }) => Promise<WorktreeRemovalPlan>;
+	plan: (input: WorktreeRemovalPlanRequest) => Promise<WorktreeRemovalPlan>;
 	remove: (input: WorktreeRemovalRequest) => Promise<WorktreeRemovalResult>;
-	/** Archive one blocking conversation, then re-read the plan. */
+	reconcile: (input: WorktreeRemovalReconcileRequest) => Promise<WorktreeRemovalReconcileResult>;
 	archive: (narratorId: string) => Promise<void>;
-	/** A 409 carries the fresh plan, so a refused removal becomes an actionable view. */
-	planFromError?: (error: unknown) => WorktreeRemovalPlan | undefined;
 }
 
-/**
- * Plan → confirm → remove.
- *
- * The server owns every judgement (what is blocked, what must be confirmed); this class
- * only refuses to submit while that judgement is unmet or stale. Keeping it free of React
- * and HTTP is what lets the gating rules be tested directly.
- */
+/** One flow per open dialog and target. Only the server decides what needs confirmation. */
 export class WorktreeRemovalFlow {
 	state: WorktreeRemovalFlowState = { step: "idle", busy: false, confirmed: [] };
 	constructor(
 		private ports: WorktreeRemovalFlowPorts,
 		private changed: (state: WorktreeRemovalFlowState) => void,
-		private scope: () => { workspaceKey: string; path: string } | null,
+		private scope: WorktreeRemovalPlanRequest,
 	) {}
 	private update(patch: Partial<WorktreeRemovalFlowState>) {
 		this.state = { ...this.state, ...patch };
 		this.changed(this.state);
 	}
-	/** Confirmations the plan demands but the user has not given yet. */
 	get outstanding(): WorktreeRemovalConfirmation[] {
-		const required = requiredConfirmations(this.state.plan);
-		return required.filter((item) => !this.state.confirmed.includes(item));
+		return requiredConfirmations(this.state.plan).filter(
+			(item) => !this.state.confirmed.includes(item),
+		);
 	}
 	get canSubmit(): boolean {
+		const { step, plan } = this.state;
 		return (
-			!this.state.busy &&
-			this.state.step !== "done" &&
-			this.state.plan?.status === "ready" &&
+			step === "idle" &&
+			plan?.status === "ready" &&
+			!!plan.digest &&
+			!plan.recovery &&
 			this.outstanding.length === 0
 		);
 	}
@@ -74,112 +71,164 @@ export class WorktreeRemovalFlow {
 		);
 	}
 	async load(): Promise<void> {
-		const scope = this.scope();
-		if (!scope || this.state.busy) return;
-		this.update({ busy: true, step: "plan", error: undefined, errorCode: undefined });
+		if (this.state.step !== "idle") return;
+		await this.readPlan();
+	}
+	/** Transition straight from the previous action into preflight: no clickable stale frame. */
+	private async readPlan(failure?: Failure, reconciled?: WorktreeRemovalFlowState["reconciled"]) {
+		const { plan: previous, confirmed, step } = this.state;
+		this.update({
+			step: "plan",
+			busy: true,
+			plan: undefined,
+			confirmed: [],
+			error: failure?.error,
+			errorCode: failure?.errorCode,
+			effects: failure?.effects,
+			refreshError: undefined,
+			reconciled,
+		});
 		try {
-			const plan = await this.ports.plan(scope);
+			const plan = await this.ports.plan(this.scope);
+			// Only a manual refresh of the same signed facts may preserve a tick.
+			const unchanged =
+				step === "idle" &&
+				plan.digest &&
+				plan.digest === previous?.digest &&
+				plan.expectedRevision === previous.expectedRevision;
 			this.update({
+				step: "idle",
+				busy: false,
 				plan,
-				// A confirmation only survives if the fresh plan still asks for it.
-				confirmed: this.state.confirmed.filter((item) =>
-					requiredConfirmations(plan).includes(item),
-				),
+				confirmed: unchanged
+					? confirmed.filter((item) => requiredConfirmations(plan).includes(item))
+					: [],
 			});
 		} catch (error) {
-			this.update({ error: messageOf(error), errorCode: codeOf(error) });
-		} finally {
-			this.update({ busy: false, step: this.state.step === "done" ? "done" : "idle" });
+			const reason = failureOf(error);
+			this.update({ step: "idle", busy: false, ...(failure ? { refreshError: reason } : reason) });
 		}
 	}
 	toggle(kind: WorktreeRemovalConfirmation, value: boolean): void {
-		if (!requiredConfirmations(this.state.plan).includes(kind)) return;
+		if (this.state.step !== "idle" || !requiredConfirmations(this.state.plan).includes(kind))
+			return;
 		const confirmed = value
 			? [...new Set([...this.state.confirmed, kind])]
 			: this.state.confirmed.filter((item) => item !== kind);
 		this.update({ confirmed });
 	}
-	/** Archive a blocker, then refresh: the user asked for the obstruction to go away. */
 	async archiveDependent(narratorId: string): Promise<void> {
-		if (this.state.busy) return;
-		this.update({ busy: true, error: undefined, errorCode: undefined });
-		let archived = false;
+		if (this.state.step !== "idle" || !this.state.plan) return;
+		this.update({ busy: true, step: "archive", error: undefined, errorCode: undefined });
 		try {
 			await this.ports.archive(narratorId);
-			archived = true;
 		} catch (error) {
-			// A failed archive must not be reported as a fresh plan: it would erase the reason.
-			this.update({ error: messageOf(error), errorCode: codeOf(error) });
-		} finally {
-			this.update({ busy: false });
+			this.update({ step: "idle", busy: false, ...failureOf(error) });
+			return;
 		}
-		if (archived) await this.load();
+		await this.readPlan();
+	}
+	/** Reconciliation never retries deletion, even if the restored checkout is ready. */
+	async reconcile(): Promise<WorktreeRemovalReconcileResult | undefined> {
+		const plan = this.state.plan;
+		if (this.state.step !== "idle" || !plan?.recovery) return;
+		this.update({ step: "reconcile", busy: true, confirmed: [], reconciled: undefined });
+		try {
+			const result = await this.ports.reconcile({
+				workspaceKey: this.scope.workspaceKey,
+				path: plan.worktree.path,
+				expectedRevision: plan.expectedRevision,
+			});
+			if (result.outcome === "finalized") {
+				this.update({
+					step: "done",
+					busy: false,
+					plan: undefined,
+					reconciled: result.outcome,
+					error: undefined,
+					errorCode: undefined,
+				});
+			} else {
+				await this.readPlan(undefined, result.outcome);
+			}
+			return result;
+		} catch (error) {
+			await this.readPlan(failureOf(error));
+		}
 	}
 	async submit(): Promise<WorktreeRemovalResult | undefined> {
-		const plan = this.state.plan;
-		if (!plan || !this.canSubmit) return undefined;
-		this.update({ busy: true, step: "remove", error: undefined, errorCode: undefined });
+		const { plan, confirmed } = this.state;
+		if (!plan || !this.canSubmit) return;
+		this.update({
+			busy: true,
+			step: "remove",
+			error: undefined,
+			errorCode: undefined,
+			effects: undefined,
+			reconciled: undefined,
+		});
 		try {
 			const result = await this.ports.remove({
-				// The revision the plan was taken under; the server refuses a stale one.
 				expectedRevision: plan.expectedRevision,
-				workspaceKey: this.scope()?.workspaceKey ?? "",
+				workspaceKey: this.scope.workspaceKey,
 				path: plan.worktree.path,
-				...(this.state.confirmed.includes("force")
+				planDigest: plan.digest,
+				...(confirmed.includes("force")
 					? {
 							force: true,
-							// Exactly what the person saw; the server refuses if reality moved on.
 							confirmedLoss: {
 								head: plan.worktree.head,
 								dirtyFileCount: plan.worktree.dirtyFileCount,
-								unreachableCommits: plan.worktree.unreachableCommits ?? 0,
+								unreachableCommits: plan.worktree.unreachableCommits,
+								digest: plan.digest,
 							},
 						}
 					: {}),
-				acknowledgeUnregistered: this.state.confirmed.includes("acknowledgeUnregistered")
-					? true
-					: undefined,
+				...(confirmed.includes("ignored") ? { acknowledgeIgnored: true } : {}),
+				...(confirmed.includes("acknowledgeUnregistered") ? { acknowledgeUnregistered: true } : {}),
 			});
-			this.update({ result, step: "done" });
+			if (result.outcome === "failed") {
+				await this.readPlan({
+					error: result.error?.message ?? "WORKTREE_REMOVAL_FAILED",
+					errorCode: result.error?.code ?? "WORKTREE_REMOVAL_FAILED",
+					effects: result.effects,
+				});
+				return;
+			}
+			this.update({ result, step: "done", busy: false });
 			return result;
 		} catch (error) {
-			// The server refuses when reality moved on; adopt the plan it sent instead of
-			// guessing what changed.
-			const fresh = this.ports.planFromError?.(error);
-			this.update({
-				error: messageOf(error),
-				errorCode: codeOf(error),
-				...(fresh ? { plan: fresh, confirmed: [] } : {}),
-			});
-			if (!fresh) await this.load();
-			return undefined;
-		} finally {
-			this.update({ busy: false });
+			const failure = failureOf(error);
+			// A 409 may include a new preflight. A plan preceding partial side effects is stale.
+			const fresh =
+				error instanceof ApiError && error.status === 409
+					? (error.data?.details as { plan?: WorktreeRemovalPlan } | undefined)?.plan
+					: undefined;
+			if (!failure.effects && fresh?.worktree?.path === plan.worktree.path) {
+				this.update({ ...failure, step: "idle", busy: false, plan: fresh, confirmed: [] });
+			} else {
+				await this.readPlan(failure);
+			}
 		}
 	}
 }
 
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+export function failureOf(error: unknown): Failure {
+	const data = error instanceof ApiError ? error.data : undefined;
+	return {
+		error: error instanceof Error ? error.message : String(error),
+		errorCode: typeof data?.code === "string" ? data.code : undefined,
+		effects: (data?.details as { effects?: WorktreeRemovalEffects } | undefined)?.effects,
+	};
 }
 
-/** The server's stable code, when the response carried one. */
-function codeOf(error: unknown): string | undefined {
-	if (!(error instanceof ApiError)) return undefined;
-	const code = error.data?.code;
-	return typeof code === "string" && code ? code : undefined;
-}
-
-/**
- * Confirmations to ask the person for. `rows` mode deletes nothing on disk, so it never
- * asks to force a loss, even if an older server listed one.
- */
+/** Retiring rows cannot discard checkout contents, even on an older server. */
 export function requiredConfirmations(
 	plan: WorktreeRemovalPlan | undefined,
 ): WorktreeRemovalConfirmation[] {
 	const confirmations = plan?.confirmations ?? [];
 	return plan?.worktree.mode === "rows"
-		? confirmations.filter((item) => item !== "force")
+		? confirmations.filter((item) => item === "acknowledgeUnregistered")
 		: confirmations;
 }
 

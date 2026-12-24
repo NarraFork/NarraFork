@@ -8,37 +8,30 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const project = resolve(import.meta.dir, "../..");
 
-test("a main entry outside server/ misses the first $bunfs layout and loads the next one", async () => {
+test("a main entry outside server/ loads its embedded worker on the first attempt", async () => {
 	const artifacts = await mkdtemp(join(tmpdir(), "nf-compiled-worker-"));
 	const probe = join(project, `.compiled-worker-probe-${crypto.randomUUID()}.ts`);
-	const binary = join(artifacts, "probe");
+	const binary = join(artifacts, process.platform === "win32" ? "probe.exe" : "probe");
 	try {
 		await writeFile(
 			probe,
-			`import { compiledWorkerSpecifiers, connectCompiledWorker } from "./server/lib/compiled-worker";
+			`import { once } from "node:events";
+import { compiledWorkerSpecifiers, connectCompiledWorker } from "./server/lib/compiled-worker";
 const specifiers = compiledWorkerSpecifiers(
 	"services/git-untracked-line-worker.ts",
 	"./server/services/git-untracked-line-worker.ts",
 	import.meta.url,
 );
-const attempts = [];
-for (const specifier of specifiers) {
-	try {
-		const started = await connectCompiledWorker([specifier], { timeoutMs: 3000 });
-		started.worker.postMessage({ action: "read", cwd: process.cwd(), paths: [], remainingBytes: 0, deadlineAt: Date.now() + 3000 });
-		const message = await new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error("no reply")), 3000);
-			started.worker.once("message", (value) => { clearTimeout(timer); resolve(value); });
-			started.worker.once("error", (error) => { clearTimeout(timer); reject(error); });
-		});
-		await started.worker.terminate();
-		attempts.push({ ok: true, specifier: started.specifier, message });
-		break;
-	} catch (error) {
-		attempts.push({ ok: false, specifier, message: error instanceof Error ? error.message : String(error) });
-	}
+// Give the cold connection only the first entry so a fallback cannot hide a miss.
+const started = await connectCompiledWorker([specifiers[0]], { timeoutMs: 3000 });
+try {
+	const reply = once(started.worker, "message", { signal: AbortSignal.timeout(3000) });
+	started.worker.postMessage({ action: "read", cwd: process.cwd(), paths: [], remainingBytes: 0, deadlineAt: Date.now() + 3000 });
+	const [message] = await reply;
+	console.log(JSON.stringify({ specifiers, message }));
+} finally {
+	await started.handle.close();
 }
-console.log(JSON.stringify({ specifiers, attempts }));
 `,
 		);
 		await exec(
@@ -61,24 +54,12 @@ console.log(JSON.stringify({ specifiers, attempts }));
 			timeout: 20_000,
 			maxBuffer: 1024 * 1024,
 		});
-		const result = JSON.parse(stdout.trim()) as {
-			specifiers: string[];
-			attempts: Array<{
-				ok: boolean;
-				specifier: string;
-				message: string | { value?: { complete?: boolean } };
-			}>;
-		};
-		expect(result.specifiers[0]).toContain("/services/git-untracked-line-worker.js");
-		expect(result.attempts[0]?.ok).toBe(false);
-		expect(String(result.attempts[0]?.message)).toContain(
-			"Cannot find module '/$bunfs/root/services/git-untracked-line-worker.js'",
-		);
-		expect(result.attempts[1]?.ok).toBe(true);
-		expect(result.attempts[1]?.specifier).toContain(
-			"/server/services/git-untracked-line-worker.js",
-		);
-		expect(result.attempts[1]?.message).toMatchObject({ value: { complete: true, files: [] } });
+		const result = JSON.parse(stdout.trim()) as { specifiers: string[]; message: unknown };
+		expect(result.specifiers).toHaveLength(3);
+		expect(result.specifiers[0]).toContain("/root/server/services/git-untracked-line-worker.js");
+		expect(result.specifiers[1]).toContain("/root/services/git-untracked-line-worker.js");
+		expect(result.specifiers[2]).toContain("/root/git-untracked-line-worker.js");
+		expect(result.message).toMatchObject({ value: { complete: true, files: [] } });
 	} finally {
 		await rm(probe, { force: true });
 		await rm(artifacts, { recursive: true, force: true });

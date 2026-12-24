@@ -26,8 +26,8 @@ import {
 	getPostgresRuntimeQueue,
 	LegacySourceChangedError,
 	probeRuntimeQueueSchema,
-	RuntimeQueueSchemaPendingError,
 	requirePostgresRuntimeQueue,
+	RuntimeQueueSchemaPendingError,
 	setPostgresRuntimeQueue,
 } from "./postgres-runtime-queue";
 
@@ -40,7 +40,7 @@ function pgError(sqlstate: string, message = `pg ${sqlstate}`): Error {
 function fakeSelect(rows: unknown[]) {
 	const chain: Record<string, unknown> = {};
 	for (const method of ["from", "where", "limit", "orderBy", "for"]) chain[method] = () => chain;
-	// biome-ignore lint/suspicious/noThenProperty: intentional thenable — it stands in for drizzle's awaited query builder
+	// intentional thenable — it stands in for drizzle's awaited query builder
 	chain.then = (
 		onFulfilled?: (value: unknown[]) => unknown,
 		onRejected?: (reason: unknown) => unknown,
@@ -736,6 +736,78 @@ describe("postgres runtime queue: producer-half admission/read surface (P2)", ()
 		}
 	});
 
+	test("a canvas must remain authorized inside each user admission attempt", async () => {
+		const snapshots: unknown[] = [];
+		const checks: unknown[] = [];
+		const revoked = new Error("canvas no longer available");
+		const store = createPostgresRuntimeQueue({
+			transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+				const tx = { select: () => fakeSelect([]) };
+				snapshots.push(tx);
+				return work(tx);
+			},
+		} as unknown as BunSQLDatabase);
+		const failure = await captureInvoke(() =>
+			store.mailbox.admitUserBuffered(
+				{ kind: "user_input", narratorId: "n1", text: "hi", projectedByteSize: 2 },
+				{
+					position: "back",
+					frontOrder: "fifo",
+					assertCanvasAccess: async (tx) => {
+						checks.push(tx);
+						if (checks.length === 1) throw pgError("40001");
+						throw revoked;
+					},
+				},
+			),
+		);
+		expect(failure).toBe(revoked);
+		expect(snapshots).toHaveLength(2);
+		expect(checks[0]).toBe(snapshots[0]);
+		expect(checks[1]).toBe(snapshots[1]);
+	});
+
+	test("a serializable retry persists only the source authorized by the winning attempt", async () => {
+		let attempt = 0;
+		const queue = createPostgresRuntimeQueue({
+			transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+				attempt++;
+				const result = await work({
+					select: () => fakeSelect([]),
+					update: () => ({ set: () => ({ where: () => ({ returning: () => [{ seq: 1 }] }) }) }),
+					insert: () => ({ values: (row: unknown) => ({ returning: () => [row] }) }),
+				});
+				if (attempt === 1) throw pgError("40001");
+				return result;
+			},
+		} as unknown as BunSQLDatabase);
+		const result = await queue.mailbox.admitUserBuffered(
+			{
+				kind: "user_input",
+				narratorId: "n1",
+				text: "hi",
+				projectedByteSize: 2,
+				createdBy: "author",
+				metadata: { queueMode: "turn" },
+			},
+			{
+				position: "back",
+				frontOrder: "fifo",
+				assertCanvasAccess: async () => ({
+					origin: "canvas" as const,
+					canvasId: "palette",
+					sourceNarratorId: `designer-${attempt}`,
+				}),
+			},
+		);
+		if (result.status !== "accepted") throw new Error("Expected accepted canvas message");
+		expect(result.delivery.createdBy).toBe("author");
+		expect(JSON.parse(result.delivery.metadataJson ?? "{}")).toEqual({
+			queueMode: "turn",
+			canvasOrigin: { origin: "canvas", canvasId: "palette", sourceNarratorId: "designer-2" },
+		});
+	});
+
 	test("admitUserBuffered shares the enqueue conflict vocabulary (23505 → duplicate)", async () => {
 		const attempts = { count: 0 };
 		const existing = { id: "m-existing", deliveryId: "dv-1" };
@@ -903,7 +975,7 @@ describe("postgres runtime queue: composition-root binding (the P2 consumption p
 			readMigrationState: () => Promise.resolve([]),
 			closed: false,
 			close: () => Promise.resolve(),
-			// biome-ignore lint/suspicious/noExplicitAny: stub runtime matches postgres-composition.test.ts
+			// stub runtime matches postgres-composition.test.ts
 		} as any);
 
 		const bound = getPostgresRuntimeQueue();

@@ -194,6 +194,40 @@ describe("expanded unknown trace body correction", () => {
 		}
 	});
 
+	it("keeps a translated reasoning diagram inside its source height without a new observer", async () => {
+		const { RenderToolRun } = await import("./RenderToolRun");
+		const { measureReasoningStepsTrace } = await import("../measure/measure-tool-run");
+		const steps = (translatedRunText?: string) =>
+			measureReasoningStepsTrace(
+				[{ title: "Step", key: "step", body: "```mermaid\n\n```", translatedRunText }],
+				400,
+				{ expandedIndices: [0], textExpandedKeys: ["step"] },
+			);
+		const source = steps();
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		const root = createRoot(host);
+		observers.length = 0;
+		try {
+			for (const value of [source, steps("Translated")]) {
+				await act(async () => {
+					root.render(
+						<MantineProvider>
+							<RenderToolRun measured={value} />
+						</MantineProvider>,
+					);
+				});
+				const block = host.querySelector('[data-nf-trace-block="step"]');
+				expect(px(block, "height")).toBeCloseTo(source.rows[0]?.blockHeight ?? 0);
+				expect((block?.lastElementChild as HTMLElement).style.overflow).toBe("auto");
+				expect(mdObservers()).toHaveLength(0);
+			}
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
+		}
+	});
+
 	it("keeps ordinary/preview traces hook-free and never observes their geometry", async () => {
 		const { RenderToolRun } = await import("./RenderToolRun");
 		for (const value of [await measured(false), await measured(true, false)]) {

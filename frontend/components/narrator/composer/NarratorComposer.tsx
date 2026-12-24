@@ -30,6 +30,7 @@ import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../../hooks/useAuth";
 import { useDraftComposerCommands, useNarratorCommands } from "../../../hooks/useCommands";
 import { useInputHistory, writeInputHistoryEntries } from "../../../hooks/useInputHistory";
+import { useLocalPref } from "../../../hooks/useLocalPref";
 import { useNarratorMentionCandidates } from "../../../hooks/useNarratorMentionCandidates";
 import { usePromptOptimize } from "../../../hooks/usePromptOptimize";
 import { useUserPreferences } from "../../../hooks/useUserPreferences";
@@ -57,7 +58,6 @@ import type { AttachmentInsertionBookmark } from "../interaction/use-composer-fi
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { CommandParamHelper } from "./CommandParamHelper";
 import { type CommandItem, CommandPopover } from "./CommandPopover";
-import { ComposerTextAttachmentPreview } from "./ComposerTextAttachmentPreview";
 import {
 	composerAssetsFromFiles,
 	composerInputFromDocument,
@@ -73,9 +73,8 @@ import {
 	joinQuotedComposerInput,
 	MAX_COMPOSER_QUOTES,
 } from "./composer-quotes";
+import { ComposerTextAttachmentPreview } from "./ComposerTextAttachmentPreview";
 import { getComposerAssetId } from "./draft-image-attachments";
-import { FileReferencePopover } from "./FileReferencePopover";
-import { useFileReferenceScope } from "./FileReferenceScope";
 import {
 	copyFileReferences,
 	editFileReferenceInput,
@@ -87,13 +86,14 @@ import {
 	rememberFileReference,
 	sameFileReferenceInput,
 } from "./file-reference-input";
+import { FileReferencePopover } from "./FileReferencePopover";
+import { useFileReferenceScope } from "./FileReferenceScope";
 import {
 	InlineComposerEditor,
 	type InlineComposerEditorHandle,
 	type InlineComposerTextContext,
 } from "./InlineComposerEditor";
 import { getMentionQuery, type MentionCandidate, MentionPopover } from "./MentionPopover";
-import classes from "./NarratorComposer.module.css";
 import {
 	canHydrateNarratorDraftFromMeta,
 	cleanupLegacyNarratorInputStorage,
@@ -106,11 +106,12 @@ import {
 	readNarratorInputDraft,
 	resolveHydratedNarratorDraft,
 } from "./narrator-draft-storage";
+import { revealComposerQuote, revealQuotedFile } from "./quote-jump";
 import { QuoteDetailModal } from "./QuoteDetailModal";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
-import { revealComposerQuote, revealQuotedFile } from "./quote-jump";
 import { TextareaOptimizeControls } from "./TextareaOptimizeControls";
 import { type QuoteCandidate, useQuoteCandidate } from "./use-quote-candidate";
+import classes from "./NarratorComposer.module.css";
 
 const INPUT_DRAFT_SYNC_DEBOUNCE_MS = 800;
 const EMPTY_FILES: File[] = [];
@@ -318,7 +319,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const currentUserId = currentUser?.id ? String(currentUser.id) : null;
 		const token = useSyncExternalStore(onTokenChange, getToken, () => null);
 		// Standalone composers get the same isolation, without borrowing any panel's read.
-		// biome-ignore lint/correctness/useExhaustiveDependencies: identity changes retire the scope.
+		// identity changes retire the scope.
 		const ownReadScope = useMemo(
 			() => createNarratorPanelReadScope(),
 			[token, currentUserId, narratorId],
@@ -1959,9 +1960,11 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 
 		// === Selection quotes ======================================================
 		const acceptQuoteRef = useRef<(candidate: QuoteCandidate) => void>(() => {});
+		const [selectionButtons] = useLocalPref("narrafork_selection_buttons");
 		const quoteCandidate = useQuoteCandidate({
 			textareaRef,
 			element: editorElement,
+			enabled: selectionButtons,
 			onShortcut: (candidate) => acceptQuoteRef.current(candidate),
 		});
 		const acceptQuote = useCallback(
@@ -2017,6 +2020,10 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		// Focusing the question already collapsed the source selection; reselecting the
 		// same text offers the toolbar again.
 		const cancelAsk = useCallback(() => setAskCandidate(null), []);
+		// Switched off elsewhere (another tab or pane) while a question is open here.
+		useEffect(() => {
+			if (!selectionButtons) setAskCandidate(null);
+		}, [selectionButtons]);
 		const submitAsk = useCallback(
 			async (question: string) => {
 				const candidate = askCandidate;
@@ -2042,7 +2049,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			},
 			[askCandidate, onAskSelection, t],
 		);
-		const toolbarCandidate = askCandidate ?? quoteCandidate.candidate;
+		const toolbarCandidate = selectionButtons ? (askCandidate ?? quoteCandidate.candidate) : null;
 
 		useEffect(() => {
 			if (appendInputRef) {

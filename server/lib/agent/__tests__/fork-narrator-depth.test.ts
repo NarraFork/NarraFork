@@ -19,9 +19,8 @@ afterAll(async () => {
 	await fixture.close();
 });
 
-const { resolveForkDepth, exceedsForkDepthLimit, FORK_NARRATOR_MAX_DEPTH } = await import(
-	"../fork-narrator-depth"
-);
+const { resolveForkDepth, exceedsForkDepthLimit, FORK_NARRATOR_MAX_DEPTH } =
+	await import("../fork-narrator-depth");
 
 const BASE_TIME = new Date("2025-01-01T00:00:00.000Z").getTime();
 let tsOffset = 0;

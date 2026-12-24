@@ -91,34 +91,30 @@ test("runtime rebind keeps stable resource, generation belongs to each new subsc
 			first.generation !== f.frames[2].generation,
 	).toBe(true);
 });
-test.each([
-	"acl",
-	"root",
-	"user",
-	"oauth",
-	"device",
-	"cwd",
-])("%s mutation fences a queued authorization, rechecks, and never publishes late", async () => {
-	const f = fixture();
-	let resolve!: (value: string) => void;
-	f.authorize.mockImplementationOnce(
-		() =>
-			new Promise((yes) => {
-				resolve = yes;
-			}),
-	);
-	const stop = f.pool.subscribe(f.options);
-	f.revoke();
-	f.pool.hint("n");
-	resolve("runtime1");
-	await flush();
-	stop();
-	expect(f.frames).toEqual([
-		{ type: "editor_file_error", subscriptionId: "opaque", code: "access_denied" },
-	]);
-	expect(JSON.stringify(f.frames)).not.toContain("/private/path");
-	expect(f.pool.diagnostics.references).toBe(0);
-});
+test.each(["acl", "root", "user", "oauth", "device", "cwd"])(
+	"%s mutation fences a queued authorization, rechecks, and never publishes late",
+	async () => {
+		const f = fixture();
+		let resolve!: (value: string) => void;
+		f.authorize.mockImplementationOnce(
+			() =>
+				new Promise((yes) => {
+					resolve = yes;
+				}),
+		);
+		const stop = f.pool.subscribe(f.options);
+		f.revoke();
+		f.pool.hint("n");
+		resolve("runtime1");
+		await flush();
+		stop();
+		expect(f.frames).toEqual([
+			{ type: "editor_file_error", subscriptionId: "opaque", code: "access_denied" },
+		]);
+		expect(JSON.stringify(f.frames)).not.toContain("/private/path");
+		expect(f.pool.diagnostics.references).toBe(0);
+	},
+);
 test("unsubscribe/disconnect while final authorization awaits drops ACK and pending work", async () => {
 	for (const disconnect of [false, true]) {
 		const f = fixture();

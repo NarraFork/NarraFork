@@ -1,3 +1,5 @@
+import { buildFoldTree, foldSubtreeControl, type FoldTree } from "@shared/outline-fold";
+import type { LiveTaskChar } from "@shared/outline-live-protocol";
 /**
  * The mind map (design §6.10, D29): the same editing surface drawn as a tree growing rightward or
  * downward. Ported from the outline prototype (`prototypes/outline-editor/src/mindmap/`).
@@ -28,8 +30,6 @@ import {
 	layoutTree,
 	planVisible,
 } from "@shared/outline/layout";
-import { buildFoldTree, type FoldTree, foldSubtreeControl } from "@shared/outline-fold";
-import type { LiveTaskChar } from "@shared/outline-live-protocol";
 import { getTypographyRevision, onTypographyChange } from "@shared/pretext-layout/typography";
 import type { Command } from "prosemirror-state";
 import { ensureTypographyCssVars } from "../../../lib/typography-css-vars";
@@ -40,8 +40,8 @@ import {
 	chromeText,
 	createGutter,
 	type Gutter,
-	type MentionResolver,
 	mentionLabel,
+	type MentionResolver,
 	renderBody,
 	TASK_NEXT,
 } from "../editor/chrome";
@@ -49,8 +49,8 @@ import {
 	addChild,
 	addSiblingAfter,
 	caretIn,
-	type DropWhere,
 	deleteBlock,
+	type DropWhere,
 	moveBlock,
 	moveBlockTo,
 	outdent,
@@ -68,8 +68,8 @@ import {
 	type LabelOf,
 	MAP_FONT_FAMILY,
 	MAP_MONO_FAMILY,
-	MAX_MEASURE_BODY_CHARS,
 	mapType,
+	MAX_MEASURE_BODY_CHARS,
 	measureKey,
 	NODE,
 	nodeSize,

@@ -1,15 +1,10 @@
-Create an independent subagent session for work that benefits from its own context. Agent returns the new session's link and alias, not its eventual answer. Work on something else or end your turn; the session's final reply stays there.
+Use `Agent({ title: "Review login diff", task: "…" })` to create an independent session. `title` is required for every new session: name the specific work in a few words, in the language of the conversation, because people see it in place of the task text. No type or explicit permissions are needed: the child inherits your delegable capabilities by default. Agent returns the new session's link and alias, not its eventual answer. Work on something else or end your turn; the session's final reply stays there.
 
 Use `task` for a self-contained assignment in plain text. When the recipient finishes, it explicitly sends a receipt using `Send({ resolve: sourceMessageId, message: "result" })`. Use `prompt` for a plain initial message (or extra context with a task); it does not create a task. Neither form reads or assigns an Outline node. Follow up using Send; use ContextBrief to inspect existing context asynchronously without waking the session.
 
-Choose a type:
-- explore: read-only codebase exploration across many files. Ask for specific findings and paths, not file dumps.
-- plan: read-only architecture planning; only use in plan mode.
-- search: focused read-only web research with a clear purpose; no local files.
-- general (default): coding and independent research with write access, no helper agents.
-- worker: coding with Terminal, Browser and one level of helper agents. Its helpers cannot create more agents and inherit its limits.
-- review: read-only follow-up review; can inspect Git and view browser pages but not edit files, click, type or run scripts in a page.
-- Custom types use the user's named template and its tool permissions.
+Set limits only when needed. For example, `Agent({ title: "Review login diff", task: "…", readOnly: true })` or `Agent({ title: "Implement login", task: "…", deny: ["Agent", "Browser"] })`. A `template` is optional: use a named custom template or a preset (explore, plan, search, review, general, worker) for a specific role. Use plan only in plan mode.
+
+Change a direct child's capabilities without starting a new session: `Agent({ update: "frontend", capabilities: { write: true, terminal: false, browser: "inherit", delegate: false } })`. Omitted capabilities stay unchanged. Use Send separately to give it new work. Neither creation nor update can override a user lock, your own limits, approvals or the delegation depth limit.
 
 Do small lookups yourself. For substantial independent work, give each session its goal, limits, relevant files and what counts as done. Start unrelated assignments concurrently. A permission denial still applies: never delegate to bypass it. Send new facts, changed requirements and questions the recipient must act on, not status checks.
 

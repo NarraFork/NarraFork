@@ -642,42 +642,42 @@ describe("terminal watch", () => {
 		}
 	});
 
-	test.each([
-		"completed",
-		"timeout",
-	] as const)("retries a rolled-back %s publication without losing or duplicating the notice", async (status) => {
-		const method = "markCompleted";
-		const publish = backgroundTaskService.markCompleted.bind(backgroundTaskService);
-		let attempts = 0;
-		const published = spyOn(backgroundTaskService, method).mockImplementation(async (...args) => {
-			attempts++;
-			if (attempts !== 1) return publish(...args);
-			sqlite.exec(
-				"CREATE TRIGGER watch_publication_fault BEFORE UPDATE ON runtime_publication_outbox WHEN NEW.state = 'pending' BEGIN SELECT RAISE(ABORT, 'watch publication fault'); END;",
-			);
-			try {
-				return await publish(...args);
-			} finally {
-				sqlite.exec("DROP TRIGGER watch_publication_fault");
-			}
-		});
-		const buffer = newBuffer();
-		output(buffer, "$ ");
-		const id = await start(buffer, "READY", { kind: "offset", offset: 2 }, 300);
-		output(buffer, status === "completed" ? "READY\r\n" : "still working\r\n");
-		const done = await waitForStatus(id);
-		expect(done?.status).toBe("completed");
-		if (status === "timeout") {
-			expect(done?.output).toMatch(/timed out|deadline/i);
-			expect(done?.output).toMatch(/still (?:be )?running/);
-		} else expect(done?.output).toContain('"READY" appeared');
-		expect(published).toHaveBeenCalledTimes(2);
-		const delivered = await notices();
-		expect(delivered).toHaveLength(1);
-		expect((await notices()).map((notice) => notice?.kind)).toEqual(["bg_bash"]);
-		expect(wakes).toEqual([PARENT]);
-		expect(activeWatchIds(TERMINAL)).toEqual([]);
-	});
+	test.each(["completed", "timeout"] as const)(
+		"retries a rolled-back %s publication without losing or duplicating the notice",
+		async (status) => {
+			const method = "markCompleted";
+			const publish = backgroundTaskService.markCompleted.bind(backgroundTaskService);
+			let attempts = 0;
+			const published = spyOn(backgroundTaskService, method).mockImplementation(async (...args) => {
+				attempts++;
+				if (attempts !== 1) return publish(...args);
+				sqlite.exec(
+					"CREATE TRIGGER watch_publication_fault BEFORE UPDATE ON runtime_publication_outbox WHEN NEW.state = 'pending' BEGIN SELECT RAISE(ABORT, 'watch publication fault'); END;",
+				);
+				try {
+					return await publish(...args);
+				} finally {
+					sqlite.exec("DROP TRIGGER watch_publication_fault");
+				}
+			});
+			const buffer = newBuffer();
+			output(buffer, "$ ");
+			const id = await start(buffer, "READY", { kind: "offset", offset: 2 }, 300);
+			output(buffer, status === "completed" ? "READY\r\n" : "still working\r\n");
+			const done = await waitForStatus(id);
+			expect(done?.status).toBe("completed");
+			if (status === "timeout") {
+				expect(done?.output).toMatch(/timed out|deadline/i);
+				expect(done?.output).toMatch(/still (?:be )?running/);
+			} else expect(done?.output).toContain('"READY" appeared');
+			expect(published).toHaveBeenCalledTimes(2);
+			const delivered = await notices();
+			expect(delivered).toHaveLength(1);
+			expect((await notices()).map((notice) => notice?.kind)).toEqual(["bg_bash"]);
+			expect(wakes).toEqual([PARENT]);
+			expect(activeWatchIds(TERMINAL)).toEqual([]);
+		},
+	);
 
 	test("Stop during a publication retry cancels it without a late completion", async () => {
 		const published = spyOn(backgroundTaskService, "markCompleted").mockRejectedValue(
@@ -917,30 +917,36 @@ describe("terminal watch", () => {
 	test.each([
 		["literal", "x".repeat(MAX_WATCH_PATTERN_CHARS + 1)],
 		["CRLF", `READY${"\r\n".repeat(MAX_WATCH_PATTERN_CHARS / 2)}`],
-	])("oversized %s service patterns reject before normalization and release both markers", async (_label, pattern) => {
-		const buffer = newBuffer();
-		output(buffer, "first row\r\nlast observed row\x1b[1A");
-		const point = await buffer.markReadCursor();
-		if (!point) throw new Error("missing point");
-		expect(point.observedEndMarker).not.toBe(point.marker);
-		const result = await startTerminalWatch({
-			narratorId: PARENT,
-			terminalId: TERMINAL,
-			terminalName: "T",
-			pattern,
-			timeoutMs: 1000,
-			buffer,
-			marker: point.marker,
-			observedEndMarker: point.observedEndMarker,
-			disposeMarkers: point.dispose,
-			start: { kind: "offset", offset: point.offset, textBefore: point.textBefore },
-		});
-		expect(result).toMatchObject({ status: "error", message: expect.stringContaining("exceeds") });
-		expect(point.marker.isDisposed).toBe(true);
-		expect(point.observedEndMarker?.isDisposed).toBe(true);
-		expect(buffer.cloneReadCursor(point)).toBeUndefined();
-		expect(db.select().from(backgroundTasks).all()).toEqual([]);
-	});
+	])(
+		"oversized %s service patterns reject before normalization and release both markers",
+		async (_label, pattern) => {
+			const buffer = newBuffer();
+			output(buffer, "first row\r\nlast observed row\x1b[1A");
+			const point = await buffer.markReadCursor();
+			if (!point) throw new Error("missing point");
+			expect(point.observedEndMarker).not.toBe(point.marker);
+			const result = await startTerminalWatch({
+				narratorId: PARENT,
+				terminalId: TERMINAL,
+				terminalName: "T",
+				pattern,
+				timeoutMs: 1000,
+				buffer,
+				marker: point.marker,
+				observedEndMarker: point.observedEndMarker,
+				disposeMarkers: point.dispose,
+				start: { kind: "offset", offset: point.offset, textBefore: point.textBefore },
+			});
+			expect(result).toMatchObject({
+				status: "error",
+				message: expect.stringContaining("exceeds"),
+			});
+			expect(point.marker.isDisposed).toBe(true);
+			expect(point.observedEndMarker?.isDisposed).toBe(true);
+			expect(buffer.cloneReadCursor(point)).toBeUndefined();
+			expect(db.select().from(backgroundTasks).all()).toEqual([]);
+		},
+	);
 
 	test("restart recovery reports a leftover watch as ended", async () => {
 		const buffer = newBuffer();

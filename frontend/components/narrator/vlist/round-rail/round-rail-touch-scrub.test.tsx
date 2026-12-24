@@ -6,12 +6,13 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { NARRATOR_ROW_GUTTER_PX } from "@frontend/lib/narrator-content-column";
 import type { NarratorRound } from "@shared/narrator-rounds";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { RoundRail } from "./RoundRail";
 import { TICK_HEIGHT_PX, TICK_PITCH_PX } from "./round-rail-geometry";
+import { RoundRail } from "./RoundRail";
 
 function round(seq: number): NarratorRound {
 	return {
@@ -27,7 +28,7 @@ function round(seq: number): NarratorRound {
 /** 轨道视口在屏幕上的位置（与真实布局同构：视口上下各留一个间隙）。 */
 const VIEWPORT_TOP = 100;
 const GAP = TICK_PITCH_PX - TICK_HEIGHT_PX;
-const RAIL_RIGHT = 26;
+const RAIL_RIGHT = NARRATOR_ROW_GUTTER_PX;
 
 type Rect = {
 	top: number;
@@ -153,7 +154,6 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 					activeIndex={0}
 					onJumpToRound={(r) => jumped.push(r.messageId)}
 					favorites={new Set()}
-					tapToOpen
 				/>,
 			);
 		});
@@ -174,7 +174,7 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		expect(card()).toBeNull();
 		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBeNull();
 
-		// 浏览器在 pointerup 之后补发的 click：即便 tapToOpen 也不弹列表、不再跳。
+		// 浏览器在 pointerup 之后补发的 click：不弹列表、不再跳。
 		act(() => {
 			railButton().dispatchEvent(
 				Object.assign(new dom.window.Event("click", { bubbles: true }), {
@@ -220,10 +220,9 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		act(() => root.unmount());
 	});
 
-	it("轻点（没动、很快抬起）不跳，补发的 click 照旧点开列表，触屏能在列表里收藏", () => {
-		const { dom, container, root, railButton, tickY, pointer } = setup();
+	it("轻点直接跳到点的那一轮，不弹列表", () => {
+		const { dom, container, root, railButton, tickY, pointer, card } = setup();
 		const jumped: string[] = [];
-		const toggled: string[] = [];
 		act(() => {
 			root.render(
 				<RoundRail
@@ -231,17 +230,17 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 					activeIndex={0}
 					onJumpToRound={(r) => jumped.push(r.messageId)}
 					favorites={new Set()}
-					onToggleFavorite={(id) => toggled.push(id)}
-					tapToOpen
 				/>,
 			);
 		});
 
 		pointer("pointerdown", tickY(2));
 		pointer("pointerup", tickY(2) + 2, { clientX: 12 });
-		expect(jumped).toEqual([]);
+		expect(jumped).toEqual(["m3"]);
+		expect(card()).toBeNull();
 		expect(railButton().getAttribute("data-round-rail-scrubbing")).toBeNull();
 
+		// 浏览器补发的 click 不能再跳一次，也不弹列表。
 		act(() => {
 			railButton().dispatchEvent(
 				Object.assign(new dom.window.Event("click", { bubbles: true }), {
@@ -250,21 +249,13 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 				}),
 			);
 		});
-		expect(container.querySelector("[role='listbox']")).not.toBeNull();
-		expect(jumped).toEqual([]);
-
-		const favorite = container.querySelector<HTMLButtonElement>("button[aria-pressed]");
-		expect(favorite).not.toBeNull();
-		act(() => {
-			favorite?.dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true }));
-		});
-		expect(toggled.length).toBe(1);
-		expect(jumped).toEqual([]);
+		expect(container.querySelector("[role='listbox']")).toBeNull();
+		expect(jumped).toEqual(["m3"]);
 
 		act(() => root.unmount());
 	});
 
-	it("拖开再拖回原处松手：仍按拖动处理，跳到手指下那一轮", () => {
+	it("拖开再拖回原处松手：跳到手指下那一轮", () => {
 		const { root, tickY, pointer } = setup();
 		const jumped: string[] = [];
 		act(() => {
@@ -274,7 +265,6 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 					activeIndex={0}
 					onJumpToRound={(r) => jumped.push(r.messageId)}
 					favorites={new Set()}
-					tapToOpen
 				/>,
 			);
 		});
@@ -283,72 +273,6 @@ describe("RoundRail 触屏拖动（DOM）", () => {
 		pointer("pointermove", tickY(2));
 		pointer("pointerup", tickY(2));
 		expect(jumped).toEqual(["m3"]);
-		act(() => root.unmount());
-	});
-
-	it("拖得很短但预览已换轮：按拖动处理，松手跳转，不弹列表", () => {
-		const { dom, container, root, railButton, tickY, pointer } = setup();
-		const jumped: string[] = [];
-		act(() => {
-			root.render(
-				<RoundRail
-					rounds={[1, 2, 3, 4, 5].map(round)}
-					activeIndex={0}
-					onJumpToRound={(r) => jumped.push(r.messageId)}
-					favorites={new Set()}
-					tapToOpen
-				/>,
-			);
-		});
-		// 节距 10px：往下 6px 已越过中线，预览换到下一轮，但位移仍在轻点范围内。
-		pointer("pointerdown", tickY(2));
-		pointer("pointermove", tickY(2) + 6);
-		pointer("pointerup", tickY(2) + 6);
-		expect(jumped).toEqual(["m4"]);
-		act(() => {
-			railButton().dispatchEvent(
-				Object.assign(new dom.window.Event("click", { bubbles: true }), {
-					detail: 1,
-					clientY: tickY(3),
-				}),
-			);
-		});
-		expect(container.querySelector("[role='listbox']")).toBeNull();
-		act(() => root.unmount());
-	});
-
-	it("按在轨道下沿留白里静止轻点：翻不动页时仍是轻点，click 照旧弹列表", async () => {
-		const { dom, container, root, railButton, tickY, pointer } = setup();
-		const jumped: string[] = [];
-		act(() => {
-			root.render(
-				<RoundRail
-					rounds={[1, 2, 3, 4, 5].map(round)}
-					activeIndex={0}
-					onJumpToRound={(r) => jumped.push(r.messageId)}
-					favorites={new Set()}
-					tapToOpen
-				/>,
-			);
-		});
-		// 最后一根横条下方：越过视口下沿 4px（落在按钮的内边距里），5 轮全在窗口内、翻不动。
-		const belowEdge = tickY(4) + TICK_HEIGHT_PX / 2 + GAP + 4;
-		pointer("pointerdown", belowEdge);
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 150));
-		});
-		pointer("pointerup", belowEdge);
-		expect(jumped).toEqual([]);
-		act(() => {
-			railButton().dispatchEvent(
-				Object.assign(new dom.window.Event("click", { bubbles: true }), {
-					detail: 1,
-					clientY: belowEdge,
-				}),
-			);
-		});
-		expect(container.querySelector("[role='listbox']")).not.toBeNull();
-		expect(jumped).toEqual([]);
 		act(() => root.unmount());
 	});
 

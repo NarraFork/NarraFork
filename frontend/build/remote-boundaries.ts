@@ -8,6 +8,12 @@ export const REMOTE_MODULE_REPLACEMENTS: Readonly<Record<string, string>> = {
 	"components/plugins/PluginContributionPicker.tsx": "remote/plugin-boundary.tsx",
 	"components/plugins/PluginUiSurfaceContext.tsx": "remote/plugin-boundary.tsx",
 	"components/gen-ui/GenUICard.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/GenUiRequestCard.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/KitNoticeBar.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/shared-state.ts": "remote/unsupported-hooks.ts",
+	"components/gen-ui/PreviewHost.tsx": "remote/plugin-boundary.tsx",
+	"components/gen-ui/canvas-navigation.ts": "remote/plugin-boundary.tsx",
+	"components/gen-ui/PreviewWindow.tsx": "remote/plugin-boundary.tsx",
 	"hooks/usePluginContributions.ts": "remote/unsupported-hooks.ts",
 	"hooks/usePromptOptimize.ts": "remote/unsupported-hooks.ts",
 	"components/narrator/dock/NarratorDockContext.tsx": "components/narrator/remote-ui-contexts.tsx",
@@ -93,11 +99,14 @@ export function remoteModuleBoundaries(frontendRoot: string, emitGraph = true): 
 				"/frontend/components/plugins/registry.ts",
 				...Object.keys(REMOTE_MODULE_REPLACEMENTS).map((path) => `/frontend/${path}`),
 			];
-			const leaked = modules.filter(
-				(id) =>
-					prohibited.some((path) => id.replace(/\\/g, "/").endsWith(path)) ||
-					id.replace(/\\/g, "/").includes("/node_modules/monaco-editor/"),
-			);
+			const leaked = modules.filter((id) => {
+				const path = id.replace(/\\/g, "/");
+				return (
+					prohibited.some((suffix) => path.endsWith(suffix)) ||
+					path.includes("/frontend/components/gen-ui/") ||
+					path.includes("/node_modules/monaco-editor/")
+				);
+			});
 			if (leaked.length) this.error(`Remote build imported native startup: ${leaked.join(", ")}`);
 			if (!emitGraph) return;
 			this.emitFile({

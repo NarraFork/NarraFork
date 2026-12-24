@@ -13,16 +13,16 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import {
 	classifyToolDetail,
-	type ToolCappedDetail,
 	toolBodyId,
+	type ToolCappedDetail,
 } from "@shared/pretext-layout/tool-detail";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MeasuredSubagent } from "../measure/measure-subagent";
 import type { MeasuredToolCall } from "../measure/measure-tool-call";
 import {
-	type MeasuredTraceRow,
 	measureActivityTrace,
+	type MeasuredTraceRow,
 	TRACE_ROW_HEIGHT,
 } from "../measure/measure-tool-run";
 import { installCanvasStub } from "../measure/test-canvas-stub";
@@ -199,7 +199,6 @@ describe("RenderToolRun — a subagent row drills into the agent card", () => {
 	};
 	const SUBAGENT_CARD = {
 		promptBody,
-		resultBody,
 		agentType: "explore",
 		description: "trace the vlist path",
 		prompt: "look at the fold",
@@ -212,7 +211,6 @@ describe("RenderToolRun — a subagent row drills into the agent card", () => {
 		recentCallSummaries: ["loop.ts", "cardKind"],
 		recentCallCategories: ["read", "search"],
 		hasRecentCallsButton: true,
-		resultText: "found the dispatch site",
 	};
 
 	const subagentRow = () => [
@@ -255,7 +253,7 @@ describe("RenderToolRun — a subagent row drills into the agent card", () => {
 		expect(root.textContent).toContain("trace the vlist path");
 		// Recent calls read as trace rows (`Tool · summary`), the subagent card's
 		// signature region — a tool card has no such thing.
-		expect(root.textContent).toContain("Recent calls");
+		expect(root.querySelector('[aria-label="Recent calls"]')).not.toBeNull();
 		// Bold name, no separator glyph: the gap is a flat margin, so the text is
 		// contiguous — see RenderSubagent.traceparity.test.tsx.
 		expect(root.textContent).toContain("Readloop.ts");
@@ -263,6 +261,19 @@ describe("RenderToolRun — a subagent row drills into the agent card", () => {
 		expect(root.textContent).toContain("Prompt");
 		expect(root.textContent).not.toContain("look at the fold");
 		expect(root.querySelectorAll('[data-testid="subagent-activity"]').length).toBe(2);
+	});
+	it("replaces the same three slots with a conclusion when present", () => {
+		const items = subagentRow().map((it) => ({
+			...it,
+			card: { ...it.card, resultBody, resultText: resultBody.text },
+		}));
+		const measured = measureActivityTrace(items, WIDTH, { expandedIndices: [0] }, {}, 2);
+		const root = render(<RenderToolRun measured={measured} rowCard={dispatchingRowCard} />);
+		expect(measured.height).toBe(
+			measureActivityTrace(subagentRow(), WIDTH, { expandedIndices: [0] }, {}, 2).height,
+		);
+		expect(root.querySelector('[data-testid="subagent-activity"]')).toBeNull();
+		expect(root.querySelector('[data-testid="subagent-result-toggle"]')).not.toBeNull();
 	});
 
 	it("occupies exactly the height the measure layer reserved for the card", () => {

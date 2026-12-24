@@ -110,9 +110,8 @@ describe("canonical body measurement", () => {
 	});
 
 	it("small diff probing includes both gutters and exact local padding", async () => {
-		const { createDiffDocument, diffDocumentLineNoWidth, readDiffRowContent } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { createDiffDocument, diffDocumentLineNoWidth, readDiffRowContent } =
+			await import("@shared/pretext-layout/diff-core");
 		const m = await mod();
 		const document = createDiffDocument({
 			oldText: "one long line with spaces",
@@ -437,11 +436,10 @@ describe("measureToolDetail — ask replay", () => {
 		expect(all.height).toBe(capped.height);
 	});
 
-	it("an entirely empty question still occupies one placeholder row", async () => {
-		const m = await mod();
+	it("does not leave a phantom row when the question is already the header", async () => {
 		const d = await measureAsk([{ header: "", omitHeader: true, options: [] }]);
-		expect(m.XS_LINE_HEIGHT_BASELINE).toBe(17);
-		expect(d.height).toBe(await liveXs());
+		expect(d.height).toBe(0);
+		expect(d.blocks).toHaveLength(0);
 	});
 
 	it("measures as a SECTION body (the denied-question shape)", async () => {
@@ -569,7 +567,7 @@ describe("measureToolDetail — sections", () => {
 		expect(d.sections?.[0]?.measuredBody.markdown).toBe(true);
 	});
 
-	it("forwards the viewport height so a nested plan body uses the 0.85× cap", async () => {
+	it("keeps a nested plan at the same cap across viewport changes", async () => {
 		const m = await mod();
 		const planSection: Section[] = [
 			{
@@ -586,9 +584,8 @@ describe("measureToolDetail — sections", () => {
 		];
 		const tall = await measureSections(planSection, WIDTH, 1000);
 		const short = await measureSections(planSection, WIDTH, 400);
-		expect(tall.height).toBeGreaterThan(short.height);
-		expect(short.sections?.[0]?.measuredBody.appliedCap).toBe(Math.round(400 * 0.85));
-		void m;
+		expect(tall.height).toBe(short.height);
+		expect(short.sections?.[0]?.measuredBody.appliedCap).toBe(m.DETAIL_CAPS.plan);
 	});
 
 	it("an empty section list has no phantom body", async () => {

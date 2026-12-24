@@ -26,6 +26,7 @@ import {
 	Checkbox,
 	Group,
 	Modal,
+	Popover,
 	Select,
 	Stack,
 	Text,
@@ -48,13 +49,17 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../../hooks/useNarrator";
 import { useOutlinePlanDiff } from "../../../hooks/useOutline";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { outlineTargetHref } from "../../../lib/outline-href";
 import { useOutlineOpener } from "../../../lib/outline-opener";
 import type { PendingPermission } from "../../../types/narrator";
 import { MESSAGE_SELECTION_IGNORE_ATTR } from "../../narrator/message/MessageSelectionCtx";
 import { type PermButton, PermButtonBar } from "../../narrator/permission/PermButtonBar";
-import { usePermissionTextareaStyle } from "../../narrator/permission/permission-textarea-typography";
+import type { usePermissionDecision } from "../../narrator/permission/permission-draft";
+import {
+	usePermissionTextareaStyle,
+	usePlanFeedbackRows,
+} from "../../narrator/permission/permission-textarea-typography";
 import { PermEnterHintCtx } from "../../narrator/tool-call/tool-call-contexts";
 import { OutlinePlanDiffModal } from "./OutlinePlanDiffModal";
 
@@ -93,9 +98,11 @@ function useDelegateOptions(narratorId: string, enabled: boolean) {
 export function OutlinePlanApproval({
 	permission,
 	readOnly,
+	form,
 }: {
 	permission: PendingPermission;
 	readOnly: boolean;
+	form: ReturnType<typeof usePermissionDecision>;
 }) {
 	const { t } = useTranslation("narrator");
 	const submission = useMemo(
@@ -113,14 +120,15 @@ export function OutlinePlanApproval({
 	const isActive = permission.id === activePermissionId;
 	// In the transcript the feedback box paints the rows its height model counts (D49).
 	const textareaStyle = usePermissionTextareaStyle();
-	const [feedback, setFeedback] = useState("");
+	const feedbackRows = usePlanFeedbackRows();
+	const { feedback } = form.version;
 	const [diffOpen, setDiffOpen] = useState(false);
 	const [lockOpen, setLockOpen] = useState(false);
 	const [delegate, setDelegate] = useState<string | null>(null);
 	// "Reset the context" is chosen in a dialog and goes with that dialog's decision only
 	// (review round 1 N10): closing either dialog forgets it.
 	const [compact, setCompact] = useState(false);
-	const [busy, setBusy] = useState(false);
+	const { busy } = form;
 	const [error, setError] = useState<string | null>(null);
 	const opener = useOutlineOpener();
 	const narratorId = permission.ownerNarratorId ?? "";
@@ -152,8 +160,10 @@ export function OutlinePlanApproval({
 		},
 		[sizeRef],
 	);
+	// A narrow transcript panel can live in a wide window. Start with the compact summary
+	// there so the full strings never create a first-frame horizontal scrollbar.
 	const [narrow, setNarrow] = useState(
-		() => typeof window !== "undefined" && window.innerWidth < 520,
+		() => feedbackRows !== undefined || (typeof window !== "undefined" && window.innerWidth < 520),
 	);
 	useLayoutEffect(() => {
 		const node = summaryNode.current;
@@ -176,38 +186,43 @@ export function OutlinePlanApproval({
 		setCompact(false);
 	};
 
-	const decide = async (action: "return" | "draft" | "lock", withCompact = false) => {
-		if (busy) return;
-		setBusy(true);
-		setError(null);
-		try {
-			await api.decideOutlinePlan(permission.id, {
-				action,
-				...(feedback.trim() ? { feedback: feedback.trim() } : {}),
-				...(action === "lock" ? { delegate } : {}),
-				seenSeq,
-				...(action !== "return" && withCompact ? { compactAfter: true } : {}),
-			});
-			closeLock();
-			closeDiff();
-		} catch (err) {
-			if (
-				err instanceof ApiError &&
-				err.status === 409 &&
-				err.data?.code === "OUTLINE_PLAN_CHANGED"
-			) {
-				setError(t("outlinePlan.changed"));
-				closeLock();
-				if (!REMOTE_BUILD) {
-					setDiffOpen(true);
-					void diff.refetch();
+	const decide = (action: "return" | "draft" | "lock", withCompact = false) => {
+		form.run(action === "return" ? "deny" : "allow", async () => {
+			setError(null);
+			try {
+				const result = await api.decideOutlinePlan(permission.id, {
+					action,
+					...(feedback.trim() ? { feedback: feedback.trim() } : {}),
+					...(action === "lock" ? { delegate } : {}),
+					seenSeq,
+					...(action !== "return" && withCompact ? { compactAfter: true } : {}),
+				});
+				if (result?.ok !== true) {
+					setError(t("outlinePlan.failed"));
+					return;
 				}
-			} else {
-				setError(`${t("outlinePlan.failed")}: ${err instanceof Error ? err.message : String(err)}`);
+				closeLock();
+				closeDiff();
+				return result;
+			} catch (err) {
+				if (
+					err instanceof ApiError &&
+					err.status === 409 &&
+					err.data?.code === "OUTLINE_PLAN_CHANGED"
+				) {
+					setError(t("outlinePlan.changed"));
+					closeLock();
+					if (!REMOTE_BUILD) {
+						setDiffOpen(true);
+						void diff.refetch();
+					}
+				} else {
+					setError(
+						`${t("outlinePlan.failed")}: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
 			}
-		} finally {
-			setBusy(false);
-		}
+		});
 	};
 
 	const openBlock = (blockId: string) => {
@@ -292,11 +307,17 @@ export function OutlinePlanApproval({
 	);
 
 	return (
-		<Box mt="xs" {...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }} data-testid="outline-plan-approval">
+		<Box
+			mt="xs"
+			className={feedbackRows !== undefined ? "nf-type-scope" : undefined}
+			{...{ [MESSAGE_SELECTION_IGNORE_ATTR]: "" }}
+			data-testid="outline-plan-approval"
+		>
 			{/* One xs line: the review's count, the summary (cut to fit) and the two read-only
 			    views, for readers too. Nothing in it is taller than the xs line. */}
 			<Group
 				ref={summaryRef}
+				h={feedbackRows !== undefined ? "var(--nf-type-xs-line)" : undefined}
 				gap={8}
 				mb={4}
 				wrap="nowrap"
@@ -320,16 +341,44 @@ export function OutlinePlanApproval({
 						</Text>
 					</Tooltip>
 				)}
-				<Text
-					size="xs"
-					c="dimmed"
-					truncate="end"
-					title={fullSummary}
-					style={{ flex: 1, minWidth: 0 }}
-					data-testid="outline-plan-summary"
-				>
-					{narrow ? shortSummary : fullSummary}
-				</Text>
+				{/* In a measured card a failed decision must not push the retry buttons out of
+				    reach. The summary slot opens both full texts, also by keyboard or touch. */}
+				{error && feedbackRows !== undefined ? (
+					<Popover width="min(24rem, calc(100vw - 2rem))" withinPortal>
+						<Popover.Target>
+							<Anchor
+								component="button"
+								type="button"
+								size="xs"
+								c="orange"
+								truncate="end"
+								style={{ flex: 1, minWidth: 0, textAlign: "start" }}
+								data-testid="outline-plan-error"
+							>
+								<span role="alert">{error}</span>
+							</Anchor>
+						</Popover.Target>
+						<Popover.Dropdown
+							style={{ overflowWrap: "anywhere", maxHeight: "50dvh", overflowY: "auto" }}
+						>
+							<Text size="xs" c="orange">
+								{error}
+							</Text>
+							<Text size="xs">{fullSummary}</Text>
+						</Popover.Dropdown>
+					</Popover>
+				) : (
+					<Text
+						size="xs"
+						c="dimmed"
+						truncate="end"
+						title={fullSummary}
+						style={{ flex: 1, minWidth: 0 }}
+						data-testid="outline-plan-summary"
+					>
+						{narrow ? shortSummary : fullSummary}
+					</Text>
+				)}
 				{!REMOTE_BUILD &&
 					(narrow ? (
 						<>
@@ -386,7 +435,7 @@ export function OutlinePlanApproval({
 					{t("outlinePlan.agentSummary", { summary: submission.summary })}
 				</Text>
 			)}
-			{error && (
+			{error && feedbackRows === undefined && (
 				<Alert color="orange" variant="light" p={6} mb={4} data-testid="outline-plan-error">
 					<Text size="xs">{error}</Text>
 				</Alert>
@@ -395,12 +444,13 @@ export function OutlinePlanApproval({
 				size="xs"
 				placeholder={t("outlinePlan.feedbackPlaceholder")}
 				value={feedback}
-				onChange={(e) => setFeedback(e.currentTarget.value)}
-				autosize
+				onChange={(e) => form.write({ feedback: e.currentTarget.value })}
+				autosize={feedbackRows === undefined}
+				rows={feedbackRows}
 				minRows={1}
 				maxRows={3}
 				mb="xs"
-				disabled={readOnly}
+				disabled={readOnly || busy}
 				styles={textareaStyle ? { input: textareaStyle } : undefined}
 				data-testid="outline-plan-feedback"
 			/>
@@ -413,6 +463,8 @@ export function OutlinePlanApproval({
 					focusIndex={isActive ? focusIndex : null}
 					setFocusIndex={isActive ? setFocusIndex : undefined}
 					buttons={buttons}
+					disabled={busy}
+					title={form.switching ? t("permissionWorkspaceSwitching") : undefined}
 					setButtonCount={isActive ? setButtonCount : noop}
 					registerActions={isActive ? registerActions : noop}
 				/>

@@ -11,11 +11,11 @@ import { createFileChangeIdentity, fileChangeIdentityKey } from "./file-change-i
 import type { NarratorAclRow, NarratorPrincipal } from "./narrator-acl";
 import {
 	closeRevertBodyWorkers,
+	readCommittedRevertSelectionBody,
+	resetRevertBodyWorkersForTests,
 	REVERT_SELECTION_LIMITS,
 	REVERT_SELECTION_PAGE_ITEMS,
 	RevertSelectionService,
-	readCommittedRevertSelectionBody,
-	resetRevertBodyWorkersForTests,
 } from "./revert-selection-service";
 
 // Independent in-memory schema; importing the service never imports application DB/runtime.
@@ -393,22 +393,21 @@ describe("authorized stable source selection", () => {
 		);
 		await rejected(collect({ kind: "messages", messageIds: ["missing"] }), "NOT_FOUND");
 	});
-	test.each([
-		null,
-		-1,
-		1.5,
-	])("invalid lazy cursor %s rejects even point selection", async (cursor) => {
-		const id = message(100);
-		sqlite
-			.query(
-				"UPDATE narrators SET refs_inherited_from='other',refs_backfill_cursor=? WHERE id='root'",
-			)
-			.run(cursor);
-		await rejected(
-			collect({ kind: "messages", messageIds: [id] }),
-			"INHERITED_REFS_UNMATERIALIZED",
-		);
-	});
+	test.each([null, -1, 1.5])(
+		"invalid lazy cursor %s rejects even point selection",
+		async (cursor) => {
+			const id = message(100);
+			sqlite
+				.query(
+					"UPDATE narrators SET refs_inherited_from='other',refs_backfill_cursor=? WHERE id='root'",
+				)
+				.run(cursor);
+			await rejected(
+				collect({ kind: "messages", messageIds: [id] }),
+				"INHERITED_REFS_UNMATERIALIZED",
+			);
+		},
+	);
 	test("a new unpreserved lazy child rejects without materializing or changing the selection", async () => {
 		const id = message(10);
 		sqlite
@@ -1745,22 +1744,25 @@ describe("bounded metadata collection and drift", () => {
 			"shared ref addition",
 			"INSERT INTO narrator_message_refs SELECT 'late-shared','other',id,1,NULL FROM narrator_messages WHERE narrator_id='root' LIMIT 1",
 		],
-	])("direct unversioned %s changes after collection still refuse the preview", async (_name, mutation) => {
-		const t = tool(1, "Read");
-		sqlite.query("INSERT INTO api_requests VALUES('selected-request',?)").run(t.messageId);
-		let authorizations = 0;
-		service = new RevertSelectionService(
-			{ $client: sqlite },
-			{
-				authorize: async (...args) => {
-					await authorize(...args);
-					if (++authorizations === 2) sqlite.exec(mutation);
+	])(
+		"direct unversioned %s changes after collection still refuse the preview",
+		async (_name, mutation) => {
+			const t = tool(1, "Read");
+			sqlite.query("INSERT INTO api_requests VALUES('selected-request',?)").run(t.messageId);
+			let authorizations = 0;
+			service = new RevertSelectionService(
+				{ $client: sqlite },
+				{
+					authorize: async (...args) => {
+						await authorize(...args);
+						if (++authorizations === 2) sqlite.exec(mutation);
+					},
+					onSlow: () => {},
 				},
-				onSlow: () => {},
-			},
-		);
-		await rejected(collect(), "STALE");
-	});
+			);
+			await rejected(collect(), "STALE");
+		},
+	);
 
 	test("same-length body changes during the final digest are checked against the raw commitment", async () => {
 		const selected = message(0, [{ type: "text", text: "old" }]);
@@ -1784,77 +1786,74 @@ describe("bounded metadata collection and drift", () => {
 		await rejected(collect(), "STALE");
 	});
 
-	test.each([
-		"body",
-		"same-length body",
-		"ref",
-		"tool",
-		"suffix",
-	])("the final ACL callback cannot hide selected %s drift behind a new global version", async (kind) => {
-		const selected = tool(1, "Read");
-		const oldBody =
-			sqlite
-				.query<{ body: string }, [string]>(
-					"SELECT content_json AS body FROM narrator_messages WHERE id=?",
-				)
-				.get(selected.messageId)?.body ?? "";
-		let calls = 0;
-		service = new RevertSelectionService(
-			{ $client: sqlite },
-			{
-				authorize: async (...args) => {
-					await authorize(...args);
-					if (++calls !== 3) return;
-					if (kind === "body")
+	test.each(["body", "same-length body", "ref", "tool", "suffix"])(
+		"the final ACL callback cannot hide selected %s drift behind a new global version",
+		async (kind) => {
+			const selected = tool(1, "Read");
+			const oldBody =
+				sqlite
+					.query<{ body: string }, [string]>(
+						"SELECT content_json AS body FROM narrator_messages WHERE id=?",
+					)
+					.get(selected.messageId)?.body ?? "";
+			let calls = 0;
+			service = new RevertSelectionService(
+				{ $client: sqlite },
+				{
+					authorize: async (...args) => {
+						await authorize(...args);
+						if (++calls !== 3) return;
+						if (kind === "body")
+							sqlite
+								.query("UPDATE narrator_messages SET content_json='[]' WHERE id=?")
+								.run(selected.messageId);
+						if (kind === "same-length body")
+							sqlite
+								.query("UPDATE narrator_messages SET content_json=? WHERE id=?")
+								.run(oldBody.replace("Read", "Glob"), selected.messageId);
+						if (kind === "ref")
+							sqlite
+								.query("UPDATE narrator_message_refs SET seq=9 WHERE message_id=?")
+								.run(selected.messageId);
+						if (kind === "tool")
+							sqlite
+								.query("UPDATE narrator_tool_calls SET execution_attempt=2 WHERE id=?")
+								.run(selected.id);
+						if (kind === "suffix") message(9);
 						sqlite
-							.query("UPDATE narrator_messages SET content_json='[]' WHERE id=?")
-							.run(selected.messageId);
-					if (kind === "same-length body")
-						sqlite
-							.query("UPDATE narrator_messages SET content_json=? WHERE id=?")
-							.run(oldBody.replace("Read", "Glob"), selected.messageId);
-					if (kind === "ref")
-						sqlite
-							.query("UPDATE narrator_message_refs SET seq=9 WHERE message_id=?")
-							.run(selected.messageId);
-					if (kind === "tool")
-						sqlite
-							.query("UPDATE narrator_tool_calls SET execution_attempt=2 WHERE id=?")
-							.run(selected.id);
-					if (kind === "suffix") message(9);
-					sqlite
-						.query(
-							"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='root'",
-						)
-						.run();
+							.query(
+								"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='root'",
+							)
+							.run();
+					},
 				},
-			},
-		);
-		await rejected(collect(), "STALE");
-		expect(calls).toBe(3);
-	});
-	test.each([
-		"association",
-		"tool",
-	])("final empty-source batches reject a late selected %s insertion", async (kind) => {
-		const selected = message(1);
-		const boundary = service as unknown as { verifySourcesSync(state: unknown): void };
-		const original = boundary.verifySourcesSync;
-		const verify = spyOn(boundary, "verifySourcesSync").mockImplementation(function (
-			this: unknown,
-			state,
-		) {
-			if (kind === "association")
-				sqlite.query("INSERT INTO api_requests VALUES('late-association',?)").run(selected);
-			else tool(1, "Read", { messageId: selected });
-			return Reflect.apply(original, this, [state]);
-		});
-		try {
+			);
 			await rejected(collect(), "STALE");
-		} finally {
-			verify.mockRestore();
-		}
-	});
+			expect(calls).toBe(3);
+		},
+	);
+	test.each(["association", "tool"])(
+		"final empty-source batches reject a late selected %s insertion",
+		async (kind) => {
+			const selected = message(1);
+			const boundary = service as unknown as { verifySourcesSync(state: unknown): void };
+			const original = boundary.verifySourcesSync;
+			const verify = spyOn(boundary, "verifySourcesSync").mockImplementation(function (
+				this: unknown,
+				state,
+			) {
+				if (kind === "association")
+					sqlite.query("INSERT INTO api_requests VALUES('late-association',?)").run(selected);
+				else tool(1, "Read", { messageId: selected });
+				return Reflect.apply(original, this, [state]);
+			});
+			try {
+				await rejected(collect(), "STALE");
+			} finally {
+				verify.mockRestore();
+			}
+		},
+	);
 	test("final empty-source batches keep fixed source, SQL-byte and binding budgets", async () => {
 		for (let i = 0; i < 70; i++) message(i);
 		expect((await collect()).evidenceComplete).toBe(true);
@@ -2009,8 +2008,11 @@ describe("bounded metadata collection and drift", () => {
 	test("metadata is deterministic, no raw text/input/output returned, and database is not changed", async () => {
 		const t = tool(1, "Read");
 		sqlite
+			.query("UPDATE narrator_tool_calls SET input_json='private command input' WHERE id=?")
+			.run(t.id);
+		sqlite
 			.query(
-				"UPDATE narrator_tool_calls SET input_json='private command input',output_json='private raw output' WHERE id=?",
+				"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, 'private raw output') ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
 			)
 			.run(t.id);
 		const before = sqlite.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n;

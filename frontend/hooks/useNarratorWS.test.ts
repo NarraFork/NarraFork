@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
 import { createStreamingEditOrigin } from "@shared/streaming-edit-origin";
 import { parseHTML } from "linkedom";
-import { createElement, type ReactNode } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 import {
@@ -111,7 +111,255 @@ describe("coercePermissionRoutingFields", () => {
 	});
 });
 
+describe("useNarratorWS window recovery", () => {
+	test("keeps the current scope, forwards streaming and translation, and never acknowledges legacy history", async () => {
+		const { window } = parseHTML("<!doctype html><html><body></body></html>");
+		const globals = { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true };
+		const originals = new Map(
+			Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+		);
+		for (const [key, value] of Object.entries(globals)) {
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		const id = "window-recovery";
+		const manager = narratorWSManager as unknown as {
+			ws: { readyState: number; send(payload: string): void } | null;
+			catchUpCursors: Map<string, CatchUpCursor>;
+			_dispatchImmediate(data: Record<string, unknown>): void;
+		};
+		const previous = manager.ws;
+		const requests: string[] = [];
+		const sent: Record<string, unknown>[] = [];
+		const events: string[] = [];
+		manager.ws = {
+			readyState: 1,
+			send(raw) {
+				const frame = JSON.parse(raw);
+				sent.push(frame);
+				if (frame.type === "subscribe") requests.push(frame.requestId);
+			},
+		};
+		const receive = (type: string, frame?: Record<string, unknown>) =>
+			manager._dispatchImmediate({ narratorId: id, type, ...frame });
+		let checkDuringRender = false;
+		function Harness({ scope, label }: { scope: string; label: string }) {
+			useNarratorWS(
+				id,
+				{
+					onHistoryRecovery: (phase) => events.push(`${label}:${phase}:${requests.length}`),
+					onStreamingSnapshot: (snapshot) => events.push(`${label}:${snapshot.model}`),
+					onSubscribeDenied: () => events.push(`${label}:denied`),
+					onMessage: () => events.push(`${label}:live`),
+					onCatchUp: () => {
+						events.push("legacy catch-up");
+						return false;
+					},
+					onSyncOk: () => events.push("legacy sync"),
+					onFullReload: () => events.push("legacy reload"),
+				},
+				undefined,
+				{ callbackScope: scope },
+			);
+			useNarratorWS(id, {
+				onReasoningTranslationPatch: (patch) => events.push(patch.part.translatedText),
+				onStreamingSnapshot: () => events.push("auxiliary snapshot"),
+			});
+			if (checkDuringRender) {
+				checkDuringRender = false;
+				narratorWSManager.checkSync(id);
+			}
+			return null;
+		}
+		const root = createRoot(document.createElement("div"));
+		const render = (scope: string, label: string) =>
+			act(async () => root.render(createElement(Harness, { scope, label })));
+		try {
+			narratorWSManager.updateMessageVersion(id, 90);
+			await render("first", "mount");
+			expect(events).toEqual(["mount:begin:0"]);
+			await render("first", "latest");
+			expect(requests).toHaveLength(2);
+			const [documentRequest, observerRequest] = requests;
+			receive("streaming_snapshot", { subscriptionRequestId: observerRequest, incomplete: true });
+			expect(events).toEqual(["mount:begin:0"]);
+			receive("streaming_snapshot", { subscriptionRequestId: observerRequest });
+			receive("catch_up", { subscriptionRequestId: documentRequest, messageVersion: 200 });
+			receive("sync_ok", { subscriptionRequestId: documentRequest, version: 200 });
+			receive("full_reload");
+			narratorWSManager.checkSync(id);
+			expect(narratorWSManager.getMessageVersion(id)).toBe(90);
+			receive("streaming_snapshot", { subscriptionRequestId: documentRequest, model: "model" });
+			receive("reasoning_translation_patch", {
+				ownerNarratorId: id,
+				messageId: "m",
+				blockId: "b",
+				elementId: "e",
+				blockRevision: 1,
+				stateRevision: 2,
+				translationGeneration: "g",
+				part: { id: "p", generation: "g", start: 0, end: 1, sourceText: "A", translatedText: "甲" },
+			});
+			receive("message", { message: { id: "streamed" } });
+			receive("user_message", { message: { id: "optimistic" } });
+			expect(manager.catchUpCursors.has(id)).toBeFalse();
+			receive("full_reload");
+			receive("full_reload");
+			expect(events).toEqual([
+				"mount:begin:0",
+				"auxiliary snapshot",
+				"latest:ready:2",
+				"latest:model",
+				"甲",
+				"latest:live",
+				"latest:ready:2",
+				"latest:ready:2",
+			]);
+			events.length = 0;
+			checkDuringRender = true;
+			await render("second", "new");
+			receive("streaming_snapshot", { subscriptionRequestId: documentRequest });
+			receive("subscribe_denied", { subscriptionRequestId: requests[2] });
+			receive("streaming_snapshot", { subscriptionRequestId: requests[2] });
+			narratorWSManager.checkSync(id);
+			expect(events).toEqual(["new:begin:2", "new:denied"]);
+			expect(requests).toHaveLength(3);
+			for (const frame of sent) {
+				expect(frame.type).not.toBe("sync_check");
+				expect(frame).not.toHaveProperty("version");
+				expect(frame).not.toHaveProperty("catchUpCursor");
+			}
+		} finally {
+			await act(async () => root.unmount());
+			manager.ws = previous;
+			narratorWSManager.clearCatchUpState(id);
+			for (const [key, descriptor] of originals) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else delete (globalThis as Record<string, unknown>)[key];
+			}
+		}
+	});
+});
+
 describe("useNarratorWS initial catch-up cursor ownership", () => {
+	test("only a fully applied document batch can publish a coordinate; a failed batch requests one reload", async () => {
+		const { window } = parseHTML("<!doctype html><html><body></body></html>");
+		const globals = { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true };
+		const originals = new Map(
+			Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+		);
+		for (const [key, value] of Object.entries(globals)) {
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		const id = "document-reconnect";
+		const cursors = (narratorWSManager as unknown as { catchUpCursors: Map<string, CatchUpCursor> })
+			.catchUpCursors;
+		const applied: string[][] = [];
+		let reloads = 0;
+		let observed = 0;
+		function Harness({ tail }: { tail?: string }) {
+			useNarratorWS(
+				tail ? id : undefined,
+				{
+					onCatchUp: (_, rows) => {
+						applied.push(rows.map((row) => row.id));
+						return rows.some((row) => row.id === "declined") ? "reload" : false;
+					},
+					onFullReload: () => {
+						reloads++;
+					},
+				},
+				tail ? { cursor: { parentLastMessageId: tail }, messageVersion: 3 } : undefined,
+			);
+			// Mounted AFTER the document. Its callback must still run, but it may not
+			// commit the same handle's rejected coordinate or confirm a later sync_ok.
+			useNarratorWS(id, {
+				onCatchUp: () => {
+					observed++;
+					return undefined;
+				},
+			});
+			return null;
+		}
+		const root = createRoot(document.createElement("div"));
+		const render = (tail?: string) =>
+			act(async () => root.render(createElement(Harness, { tail })));
+		const send = (frame: Record<string, unknown>) =>
+			narratorWSManager.dispatchLocalFrame({ narratorId: id, ...frame });
+		const batch = {
+			type: "catch_up",
+			orphanChildren: [],
+			subagentActivities: [],
+			messageVersion: 4,
+			cursor: {
+				parentLastMessageId: "m4",
+				childAnchors: [{ parentToolUseId: "child", lastMessageId: "child-reply" }],
+			},
+			topLevel: [
+				{ id: "m4", narratorId: "fork-origin", seq: 4, blocks: [] },
+				{ id: "reply", parentMessageId: "m4", blocks: [] },
+			],
+		};
+		try {
+			await render("m3");
+			send(batch);
+			expect(observed).toBe(1);
+			expect(applied).toEqual([["m4", "reply"]]);
+			expect(cursors.get(id)).toEqual(batch.cursor);
+			send({ type: "sync_ok", version: 5 });
+			expect(narratorWSManager.getMessageVersion(id)).toBe(5);
+			expect(cursors.get(id)).toEqual(batch.cursor);
+			send(batch); // A late, older frame cannot reapply an old projection.
+			expect(applied).toHaveLength(1);
+			send({
+				...batch,
+				messageVersion: 6,
+				cursor: { parentLastMessageId: "declined" },
+				topLevel: [
+					{ id: "partial", seq: 5, blocks: [] },
+					{ id: "declined", seq: 6, blocks: [] },
+				],
+			});
+			expect(applied).toHaveLength(2);
+			await render("partial");
+			send({ ...batch, messageVersion: 7 });
+			send({ type: "sync_ok", version: 8 });
+			send({ type: "full_reload" });
+			expect(reloads).toBe(1);
+			expect(applied).toHaveLength(2);
+			expect(cursors.has(id)).toBe(false);
+			expect(narratorWSManager.getMessageVersion(id)).toBeUndefined();
+			expect(narratorWSManager.isMessageReconcilePending(id)).toBe(false);
+			for (const malformed of [
+				{ ...batch, cursor: undefined },
+				{ ...batch, cursor: { parentLastMessageId: "reply" } },
+				{ ...batch, messageVersion: undefined },
+				{ ...batch, topLevel: [{ id: "m4", blocks: [] }] },
+				{ type: "sync_ok", version: -1 },
+			]) {
+				await render(); // REST loading tears down the document handle, not the observer.
+				await render("m3");
+				const before = reloads;
+				send(malformed);
+				expect(reloads).toBe(before + 1);
+				expect(applied).toHaveLength(2);
+				expect(cursors.has(id)).toBe(false);
+				expect(narratorWSManager.getMessageVersion(id)).toBeUndefined();
+			}
+			await render();
+			await render("m3");
+			send(batch);
+			expect(narratorWSManager.getMessageVersion(id)).toBe(4);
+			expect(cursors.get(id)).toEqual(batch.cursor);
+		} finally {
+			await act(async () => root.unmount());
+			narratorWSManager.clearCatchUpState(id);
+			for (const [key, descriptor] of originals) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else delete (globalThis as Record<string, unknown>)[key];
+			}
+		}
+	});
+
 	test("does not reuse another narrator's cursor and does not resubscribe for a late seed", async () => {
 		const domKeys = [
 			"window",

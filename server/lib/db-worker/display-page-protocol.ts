@@ -1,3 +1,5 @@
+import type { DisplayBlockLayout } from "../narrator-bodies";
+
 /** Display transport only. No ORM, driver or application bootstrap imports. */
 export const DISPLAY_PAGE_LIMITS = {
 	maxInputIds: 500,
@@ -29,6 +31,10 @@ export interface DisplayPageMessagesParams {
 	/** Already authorized by the caller, not a narrator or a SQL expression from HTTP. */
 	messageIds: string[];
 	ioBudget: number;
+	/** Timeline and catch-up use the same deterministic, bounded per-tool projection. */
+	boundedHistory?: boolean;
+	/** Only a top-level timeline window may return fewer canonical ids. Index in messageIds. */
+	historyAnchor?: number;
 	/** Caller may LOWER the admission ceiling (inline aggregation uses 4MiB). */
 	maxRawBytes?: number;
 	/** Absolute: queueing/startup and execution spend the same budget. */
@@ -67,6 +73,8 @@ export interface NarratorDisplayMessage extends Record<string, unknown> {
 	parentToolUseId: string | null;
 	role: string;
 	contentJson: unknown;
+	/** Already-read native block identities. Consumed by the block protocol, never sent as an envelope field. */
+	displayLayout?: DisplayBlockLayout[];
 	createdAt: string;
 	toolCalls: NarratorDisplayToolCall[];
 	creator: NarratorDisplayCreator | null;
@@ -108,6 +116,12 @@ export function validateDisplayPageRequest(
 	if (
 		!Array.isArray(input.messageIds) ||
 		input.messageIds.length > limits.maxInputIds ||
+		(input.boundedHistory !== undefined && typeof input.boundedHistory !== "boolean") ||
+		(input.historyAnchor !== undefined &&
+			(!input.boundedHistory ||
+				!Number.isInteger(input.historyAnchor) ||
+				input.historyAnchor < 0 ||
+				input.historyAnchor >= input.messageIds.length)) ||
 		!Number.isInteger(input.ioBudget) ||
 		input.ioBudget < 1 ||
 		input.ioBudget > limits.maxIoBudget ||

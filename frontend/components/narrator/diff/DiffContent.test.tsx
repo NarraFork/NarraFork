@@ -410,38 +410,39 @@ describe("DiffContent declared geometry", () => {
 		expect(frames.size).toBe(0);
 	});
 
-	test.each([
-		0, 900,
-	])("DOM width %i and an obsolete width hint cannot override the layout", async (width) => {
-		const doc = createDiffDocument({ oldText: "", newText: "x".repeat(130) });
-		viewportWidth = width;
-		canvasWidth = width;
-		root.render(
-			<Fixture
-				doc={doc}
-				live={false}
-				wrap
-				layoutWidth={220}
-				contentWidth={999}
-				contentPadding={6}
-			/>,
-		);
-		await settle();
-		expect(visualText()).toEqual(expectedVisualText(doc, 208));
-		root.render(
-			<Fixture
-				doc={doc}
-				live={false}
-				wrap
-				layoutWidth={260}
-				contentWidth={999}
-				contentPadding={6}
-			/>,
-		);
-		await settle();
-		expect(visualText()).toEqual(expectedVisualText(doc, 248));
-		expect(scroller().dataset.contentGeometry).toBe("layout");
-	});
+	test.each([0, 900])(
+		"DOM width %i and an obsolete width hint cannot override the layout",
+		async (width) => {
+			const doc = createDiffDocument({ oldText: "", newText: "x".repeat(130) });
+			viewportWidth = width;
+			canvasWidth = width;
+			root.render(
+				<Fixture
+					doc={doc}
+					live={false}
+					wrap
+					layoutWidth={220}
+					contentWidth={999}
+					contentPadding={6}
+				/>,
+			);
+			await settle();
+			expect(visualText()).toEqual(expectedVisualText(doc, 208));
+			root.render(
+				<Fixture
+					doc={doc}
+					live={false}
+					wrap
+					layoutWidth={260}
+					contentWidth={999}
+					contentPadding={6}
+				/>,
+			);
+			await settle();
+			expect(visualText()).toEqual(expectedVisualText(doc, 248));
+			expect(scroller().dataset.contentGeometry).toBe("layout");
+		},
+	);
 
 	test("unwrapped intrinsic content cannot resize its viewport model", async () => {
 		const doc = createDiffDocument({ oldText: "", newText: "x" });

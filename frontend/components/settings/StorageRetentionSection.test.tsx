@@ -9,6 +9,7 @@ import {
 } from "@frontend/lib/api";
 import { MantineProvider } from "@mantine/core";
 import type { DatabaseIntegrityState } from "@shared/database-integrity";
+import type { DatabaseLockDiagnostics } from "@shared/database-lock-diagnostics";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type i18n as I18nInstance } from "i18next";
 import { parseHTML } from "linkedom";
@@ -19,10 +20,11 @@ import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
 import { BlockBackfillCard } from "./BlockBackfillCard";
 import { DatabaseIntegrityCard } from "./DatabaseIntegrityCard";
+import { DatabaseLockDiagnosticsCard } from "./DatabaseLockDiagnosticsCard";
 import {
 	STORAGE_HISTORY_QUERY_KEY,
-	StorageRetentionSection,
 	storageHistoryCutoff,
+	StorageRetentionSection,
 } from "./StorageRetentionSection";
 
 let root: Root;
@@ -261,23 +263,23 @@ function clearButton(target: StorageRetentionTarget = "toolCallPayloads") {
 	return result;
 }
 
-test.each([
-	"en",
-	"zh-CN",
-])("renders two equal keep-all areas without requiring a scan in %s", async (language) => {
-	await i18n.changeLanguage(language);
-	await render();
-	const labels = language === "en" ? en : zh;
-	expect(document.querySelectorAll("[data-retention-target]")).toHaveLength(2);
-	for (const target of ["toolCallPayloads", "messageHistory"] as const) {
-		expect(row(target).textContent).toContain(labels[`storageRetentionTarget_${target}`]);
-		expect(row(target).textContent).toContain(labels.storageRetentionAll);
-		expect(row(target).querySelector('input[type="checkbox"]')).toBeNull();
-		expect(button(target, labels.storageRetentionManual).disabled).toBe(false);
-	}
-	expect(save).not.toHaveBeenCalled();
-	expect(scan).not.toHaveBeenCalled();
-});
+test.each(["en", "zh-CN"])(
+	"renders two equal keep-all areas without requiring a scan in %s",
+	async (language) => {
+		await i18n.changeLanguage(language);
+		await render();
+		const labels = language === "en" ? en : zh;
+		expect(document.querySelectorAll("[data-retention-target]")).toHaveLength(2);
+		for (const target of ["toolCallPayloads", "messageHistory"] as const) {
+			expect(row(target).textContent).toContain(labels[`storageRetentionTarget_${target}`]);
+			expect(row(target).textContent).toContain(labels.storageRetentionAll);
+			expect(row(target).querySelector('input[type="checkbox"]')).toBeNull();
+			expect(button(target, labels.storageRetentionManual).disabled).toBe(false);
+		}
+		expect(save).not.toHaveBeenCalled();
+		expect(scan).not.toHaveBeenCalled();
+	},
+);
 
 test("saves only relevant fields of the changed target; automatic switches remain independent", async () => {
 	await render();
@@ -376,41 +378,44 @@ test("keep-all disables only its own automation and opening custom never saves a
 	expect(server.storageRetention.messageHistory).toEqual({ retentionDays: 365, autoCleanup: true });
 });
 
-test.each([
-	"blur",
-	"enter",
-] as const)("editing an existing custom rule keeps intermediate digits local until %s", async (via) => {
-	server.storageRetention.toolCallPayloads = { retentionDays: 470, autoCleanup: true };
-	server.storageRetention.messageHistory = { retentionDays: 365, autoCleanup: true };
-	await render();
-	const input = row("toolCallPayloads").querySelector<HTMLInputElement>(
-		'input:not([type="checkbox"])',
-	);
-	if (!input) throw new Error("Missing saved custom days field");
-	expect(input.value).toBe("470");
-	await type(input, "4");
-	await flush(270);
-	expect(save).not.toHaveBeenCalled();
-	expect(server.storageRetention.toolCallPayloads).toEqual({
-		retentionDays: 470,
-		autoCleanup: true,
-	});
-	await type(input, "400");
-	await flush(270);
-	expect(save).not.toHaveBeenCalled();
-	await commitDays(input, via);
-	expect(save).toHaveBeenCalledTimes(1);
-	expect(save.mock.calls[0][0]).toEqual({
-		storageRetention: { toolCallPayloads: { retentionDays: 400 } },
-	});
-	expect(server.storageRetention.toolCallPayloads).toEqual({
-		retentionDays: 400,
-		autoCleanup: true,
-	});
-	expect(server.storageRetention.messageHistory).toEqual({ retentionDays: 365, autoCleanup: true });
-	await commitDays(input, via);
-	expect(save).toHaveBeenCalledTimes(1);
-});
+test.each(["blur", "enter"] as const)(
+	"editing an existing custom rule keeps intermediate digits local until %s",
+	async (via) => {
+		server.storageRetention.toolCallPayloads = { retentionDays: 470, autoCleanup: true };
+		server.storageRetention.messageHistory = { retentionDays: 365, autoCleanup: true };
+		await render();
+		const input = row("toolCallPayloads").querySelector<HTMLInputElement>(
+			'input:not([type="checkbox"])',
+		);
+		if (!input) throw new Error("Missing saved custom days field");
+		expect(input.value).toBe("470");
+		await type(input, "4");
+		await flush(270);
+		expect(save).not.toHaveBeenCalled();
+		expect(server.storageRetention.toolCallPayloads).toEqual({
+			retentionDays: 470,
+			autoCleanup: true,
+		});
+		await type(input, "400");
+		await flush(270);
+		expect(save).not.toHaveBeenCalled();
+		await commitDays(input, via);
+		expect(save).toHaveBeenCalledTimes(1);
+		expect(save.mock.calls[0][0]).toEqual({
+			storageRetention: { toolCallPayloads: { retentionDays: 400 } },
+		});
+		expect(server.storageRetention.toolCallPayloads).toEqual({
+			retentionDays: 400,
+			autoCleanup: true,
+		});
+		expect(server.storageRetention.messageHistory).toEqual({
+			retentionDays: 365,
+			autoCleanup: true,
+		});
+		await commitDays(input, via);
+		expect(save).toHaveBeenCalledTimes(1);
+	},
+);
 
 test("manual cleanup previews the local-day boundary and starts that exact cutoff without saving rules or confirming twice", async () => {
 	await render();
@@ -587,86 +592,86 @@ test("blocks empty previews and starts no second request while cleanup is being 
 	await flush();
 });
 
-test.each([
-	"completed",
-	"failed",
-] as const)("refreshes statistics after discovering a %s job on reentry", async (status) => {
-	jobs.messageHistory = {
-		...job("messageHistory"),
-		status,
-		finishedAt: "2026-01-02T00:01:00.000Z",
-	};
-	await render();
-	expect(settled).toHaveBeenCalledTimes(1);
-	await act(async () => client.setQueryData(STORAGE_HISTORY_QUERY_KEY, { jobs: { ...jobs } }));
-	await flush();
-	expect(settled).toHaveBeenCalledTimes(1);
-	expect(cancel).not.toHaveBeenCalled();
-});
-
-test.each([
-	"en",
-	"zh-CN",
-])("automatic optimization has only brief progress and disappears when complete in %s", async (language) => {
-	await i18n.changeLanguage(language);
-	const labels = language === "en" ? en : zh;
-	const status = {
-		available: true,
-		convert: null,
-		verify: null,
-		reindex: null,
-		clear: { cursor: 20, complete: false, paused: false, processed: 20, updatedAt: "2026-01-01" },
-		restore: null,
-		blocked: { clear: null, restore: null },
-		rowsOnly: true,
-		projectionRunning: true,
-		maxRowid: 100,
-		diagnostics: 0,
-		running: false,
-	};
-	const backfill = spyOn(api, "getBlockBackfillStatus").mockResolvedValue({ status });
-	const projection = spyOn(api, "runBlockProjectionAction");
-	try {
-		await render(<BlockBackfillCard />);
-		expect(document.body.textContent).toContain(labels.storageBlocksOptimizing);
-		expect(document.querySelector("[data-storage-blocks] button")).toBeNull();
-		expect(document.body.textContent).not.toContain(labels.storageBlocksNeedsCompactJson);
-		await act(async () =>
-			client.setQueryData(["storage", "block-backfill"], {
-				...status,
-				projectionRunning: false,
-				clear: { ...status.clear, complete: true },
-			}),
-		);
+test.each(["completed", "failed"] as const)(
+	"refreshes statistics after discovering a %s job on reentry",
+	async (status) => {
+		jobs.messageHistory = {
+			...job("messageHistory"),
+			status,
+			finishedAt: "2026-01-02T00:01:00.000Z",
+		};
+		await render();
+		expect(settled).toHaveBeenCalledTimes(1);
+		await act(async () => client.setQueryData(STORAGE_HISTORY_QUERY_KEY, { jobs: { ...jobs } }));
 		await flush();
-		expect(document.querySelector("[data-storage-blocks]")).toBeNull();
-		expect(projection).not.toHaveBeenCalled();
-	} finally {
-		backfill.mockRestore();
-		projection.mockRestore();
-	}
-});
+		expect(settled).toHaveBeenCalledTimes(1);
+		expect(cancel).not.toHaveBeenCalled();
+	},
+);
 
-test.each([
-	"en",
-	"zh-CN",
-])("terminal results briefly account for retained candidates in %s", async (language) => {
-	await i18n.changeLanguage(language);
-	jobs.toolCallPayloads = { ...job(), status: "completed", cleared: 0, retained: 42 };
-	await render();
-	expect(row("toolCallPayloads").textContent).toContain(
-		language === "en" ? "Done · 0 cleared · 42 retained" : "已完成 · 清理 0 项 · 保留 42 项",
-	);
-	jobs = {
-		...jobs,
-		toolCallPayloads: { ...jobs.toolCallPayloads, retained: 0 } as StorageHistoryJob,
-	};
-	await act(async () => client.setQueryData(STORAGE_HISTORY_QUERY_KEY, { jobs }));
-	await flush();
-	expect(row("toolCallPayloads").textContent).not.toContain(
-		language === "en" ? "retained" : "保留 0 项",
-	);
-});
+test.each(["en", "zh-CN"])(
+	"automatic optimization has only brief progress and disappears when complete in %s",
+	async (language) => {
+		await i18n.changeLanguage(language);
+		const labels = language === "en" ? en : zh;
+		const status = {
+			available: true,
+			convert: null,
+			verify: null,
+			reindex: null,
+			clear: { cursor: 20, complete: false, paused: false, processed: 20, updatedAt: "2026-01-01" },
+			restore: null,
+			blocked: { clear: null, restore: null },
+			rowsOnly: true,
+			projectionRunning: true,
+			maxRowid: 100,
+			diagnostics: 0,
+			running: false,
+		};
+		const backfill = spyOn(api, "getBlockBackfillStatus").mockResolvedValue({ status });
+		const projection = spyOn(api, "runBlockProjectionAction");
+		try {
+			await render(<BlockBackfillCard />);
+			expect(document.body.textContent).toContain(labels.storageBlocksOptimizing);
+			expect(document.querySelector("[data-storage-blocks] button")).toBeNull();
+			expect(document.body.textContent).not.toContain(labels.storageBlocksNeedsCompactJson);
+			await act(async () =>
+				client.setQueryData(["storage", "block-backfill"], {
+					...status,
+					projectionRunning: false,
+					clear: { ...status.clear, complete: true },
+				}),
+			);
+			await flush();
+			expect(document.querySelector("[data-storage-blocks]")).toBeNull();
+			expect(projection).not.toHaveBeenCalled();
+		} finally {
+			backfill.mockRestore();
+			projection.mockRestore();
+		}
+	},
+);
+
+test.each(["en", "zh-CN"])(
+	"terminal results briefly account for retained candidates in %s",
+	async (language) => {
+		await i18n.changeLanguage(language);
+		jobs.toolCallPayloads = { ...job(), status: "completed", cleared: 0, retained: 42 };
+		await render();
+		expect(row("toolCallPayloads").textContent).toContain(
+			language === "en" ? "Done · 0 cleared · 42 retained" : "已完成 · 清理 0 项 · 保留 42 项",
+		);
+		jobs = {
+			...jobs,
+			toolCallPayloads: { ...jobs.toolCallPayloads, retained: 0 } as StorageHistoryJob,
+		};
+		await act(async () => client.setQueryData(STORAGE_HISTORY_QUERY_KEY, { jobs }));
+		await flush();
+		expect(row("toolCallPayloads").textContent).not.toContain(
+			language === "en" ? "retained" : "保留 0 项",
+		);
+	},
+);
 
 describe("manual SQLite integrity check", () => {
 	let state: DatabaseIntegrityState;
@@ -793,46 +798,115 @@ describe("manual SQLite integrity check", () => {
 		expect(run).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"fts",
-		"database",
-		"manual",
-	] as const)("shows the %s recovery instruction and diagnostics in both languages", async (repair) => {
-		state = { ...state, status: "corrupt", repair, details: "page 17" };
-		await render(<DatabaseIntegrityCard />);
-		for (const [language, labels] of [
-			["en", en],
-			["zh-CN", zh],
-		] as const) {
-			await act(async () => {
-				await i18n.changeLanguage(language);
-			});
-			expect(document.body.textContent).toContain(labels.storageIntegrityStatus_corrupt);
-			expect(document.body.textContent).toContain(labels[`storageIntegrityRepair_${repair}`]);
-			expect(document.body.textContent).toContain("page 17");
-			expect(document.body.textContent?.includes("NARRAFORK_DB_REPAIR=1")).toBe(
-				repair === "database",
-			);
-		}
-		expect(run).not.toHaveBeenCalled();
-	});
+	test.each(["fts", "database", "manual"] as const)(
+		"shows the %s recovery instruction and diagnostics in both languages",
+		async (repair) => {
+			state = { ...state, status: "corrupt", repair, details: "page 17" };
+			await render(<DatabaseIntegrityCard />);
+			for (const [language, labels] of [
+				["en", en],
+				["zh-CN", zh],
+			] as const) {
+				await act(async () => {
+					await i18n.changeLanguage(language);
+				});
+				expect(document.body.textContent).toContain(labels.storageIntegrityStatus_corrupt);
+				expect(document.body.textContent).toContain(labels[`storageIntegrityRepair_${repair}`]);
+				expect(document.body.textContent).toContain("page 17");
+				expect(document.body.textContent?.includes("NARRAFORK_DB_REPAIR=1")).toBe(
+					repair === "database",
+				);
+			}
+			expect(run).not.toHaveBeenCalled();
+		},
+	);
 
-	test.each([
-		"ok",
-		"unsupported",
-		"unavailable",
-	] as const)("handles %s without launching any jobs", async (result) => {
-		state = { ...state, status: result };
-		await render(<DatabaseIntegrityCard />);
-		expect(document.body.textContent).toContain(en[`storageIntegrityStatus_${result}`]);
-		expect(document.querySelector("button") === null).toBe(result === "unsupported");
-		expect(pollingInterval()).toBe(false);
-		expect(run).not.toHaveBeenCalled();
-	});
+	test.each(["ok", "unsupported", "unavailable"] as const)(
+		"handles %s without launching any jobs",
+		async (result) => {
+			state = { ...state, status: result };
+			await render(<DatabaseIntegrityCard />);
+			expect(document.body.textContent).toContain(en[`storageIntegrityStatus_${result}`]);
+			expect(document.querySelector("button") === null).toBe(result === "unsupported");
+			expect(pollingInterval()).toBe(false);
+			expect(run).not.toHaveBeenCalled();
+		},
+	);
 });
 
 test("validates calendar dates and preserves local midnight", () => {
 	expect(storageHistoryCutoff("2026-02-30")).toBeNull();
 	expect(storageHistoryCutoff("not-a-date")).toBeNull();
 	expect(storageHistoryCutoff("2026-02-15")).toBe(new Date(2026, 1, 15).toISOString());
+});
+
+describe("database lock diagnostics", () => {
+	const diagnostics: DatabaseLockDiagnostics = {
+		generatedAt: 2_000,
+		appVersion: "0.9.21",
+		platform: "linux",
+		arch: "x64",
+		pid: 10,
+		backend: "sqlite",
+		busyTimeoutMs: { firstAttempt: 250, retryAttempt: 20 },
+		probe: { state: "reported", holder: "outside_this_process" },
+		recentGiveUps: [
+			{
+				at: 1_000,
+				operation: "updateMessageUsage",
+				attempts: 33,
+				elapsedMs: 30_000,
+				budgetMs: 30_000,
+				code: "SQLITE_BUSY",
+				lockHolder: {
+					holder: "outside_this_process",
+					heldMs: 30_000,
+					inProcessWriters: [],
+					processes: [{ pid: 77, command: "rsync" }],
+				},
+			},
+		],
+		lockErrorsOutsideRetry: [],
+	};
+	let load: ReturnType<typeof spyOn<typeof api, "getDatabaseLockDiagnostics">>;
+	const writeText = mock(async (_text: string) => {});
+	let clipboard: PropertyDescriptor | undefined;
+
+	beforeEach(() => {
+		load = spyOn(api, "getDatabaseLockDiagnostics").mockImplementation(async () => diagnostics);
+		writeText.mockClear();
+		clipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+		Object.defineProperty(globalThis.navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+	});
+
+	afterEach(() => {
+		load.mockRestore();
+		if (clipboard) Object.defineProperty(globalThis.navigator, "clipboard", clipboard);
+		else Reflect.deleteProperty(globalThis.navigator, "clipboard");
+	});
+
+	test("names who held the lock last and copies what the card shows, with no request first", async () => {
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).toContain(en.storageLockTitle);
+		expect(document.body.textContent).toContain("rsync (pid 77)");
+		const button = [...document.querySelectorAll("button")].find(
+			(e) => e.textContent === en.storageLockCopy,
+		);
+		if (!button) throw new Error("Missing copy button");
+		await click(button);
+		await flush();
+		// A request before the write would lose the click Safari requires for the clipboard.
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(JSON.parse(writeText.mock.calls[0]?.[0] ?? "null")).toEqual(diagnostics);
+		expect(document.body.textContent).toContain(en.storageLockCopied);
+	});
+
+	test("says so when nothing gave up", async () => {
+		load.mockImplementation(async () => ({ ...diagnostics, recentGiveUps: [] }));
+		await render(<DatabaseLockDiagnosticsCard />);
+		expect(document.body.textContent).toContain(en.storageLockNoGiveUps);
+	});
 });

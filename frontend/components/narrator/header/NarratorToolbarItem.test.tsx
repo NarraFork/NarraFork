@@ -17,17 +17,17 @@ import {
 } from "../../plugins/PluginUiSurfaceContext";
 import { clearPluginUiContributions } from "../../plugins/registry";
 import {
-	type BuildMobileToolbarActionsOptions,
 	buildMobileToolbarActions,
+	type BuildMobileToolbarActionsOptions,
 } from "../interaction/mobile-toolbar-actions";
 import { PathRulesPopover } from "../interaction/PathRulesPopover";
+import { NARRATOR_TOOLBAR_ITEMS } from "./narrator-toolbar-items";
 import { resolveNarratorStatusToolbarOverflow } from "./NarratorStatusToolbar";
 import {
 	buildBottomToolbarActions,
 	NarratorToolbarItem,
 	type NarratorToolbarItemProps,
 } from "./NarratorToolbarItem";
-import { NARRATOR_TOOLBAR_ITEMS } from "./narrator-toolbar-items";
 
 afterEach(() => clearPluginUiContributions());
 

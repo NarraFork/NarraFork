@@ -17,13 +17,23 @@ import type { GitLineStats } from "@shared/git-line-stats";
 import type { GitWorkspace } from "@shared/git-workspace";
 import { eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
-import { narrators, projects, remoteDevices, userGitIdentities, users } from "../db/schema";
+import {
+	narratorBlacklistDirs,
+	narrators,
+	narratorWhitelistDirs,
+	narratorWorktreeResources,
+	projects,
+	remoteDevices,
+	userGitIdentities,
+	users,
+} from "../db/schema";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import { windowsPathSemantics } from "../lib/agent/execution/path-semantics";
 import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { getHome } from "../lib/platform";
+import { settings } from "../lib/settings";
 import { safeSpawn } from "../lib/spawn";
 import { narratorGitRoutes } from "../routes/git";
 import { compileExecutionPolicy } from "./execution-policy/compiler";
@@ -38,6 +48,7 @@ import { gitWorkspaceIdentity, probeLocalGitWorkspace } from "./git-workspace";
 import {
 	authorizeGitDestinationForPrincipal,
 	authorizeGitTargetForPrincipal,
+	authorizeGitWorktreeRemovalForPrincipal,
 	gitPathPolicyAllows,
 } from "./git-workspace-access";
 import { GitAccessScan } from "./git-workspace-access-scan";
@@ -45,6 +56,7 @@ import type { NarratorPrincipal } from "./narrator-acl";
 import { getNarratorGitSummary } from "./narrator-git-summary";
 import { type ActiveNarrator, activeNarrators } from "./narrator-session-state";
 import { FileWorktreeJournal } from "./narrator-worktree-journal";
+import { worktreeResourceId } from "./narrator-worktree-resource-store";
 import { narratorWorktreeService } from "./narrator-worktree-runtime";
 import { NarratorWorktreeService } from "./narrator-worktree-service";
 import { cacheLocalWorkspaceContext, workspaceContextService } from "./workspace-context-service";
@@ -103,6 +115,7 @@ function app(user = owner) {
 				JSON.stringify({
 					error: error.message,
 					code: error instanceof AppError ? error.code : "TEST_ERROR",
+					...(error instanceof AppError && error.details ? { details: error.details } : {}),
 				}),
 				{
 					status: error instanceof AppError ? error.statusCode : 500,
@@ -381,6 +394,274 @@ describe("missing checkout durable worktree listing", () => {
 				signal(),
 			),
 		).rejects.toThrow();
+	});
+});
+
+describe("single-worktree retirement authorization", () => {
+	const signal = () => new AbortController().signal;
+	const actor = () => ({ userId: owner, isAdmin: false });
+	const authorize = (path: string, id = narratorId) =>
+		authorizeGitWorktreeRemovalForPrincipal(actor(), id, path, signal());
+	async function grant(
+		path: string,
+		accessLevel: "full" | "readWrite" | "readOnly" = "full",
+		id = narratorId,
+	) {
+		await db.insert(narratorWhitelistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path,
+			targetKind: "host",
+			accessLevel,
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+	}
+
+	for (const scope of ["exact", "managed"] as const) {
+		test(`${scope} full grant admits only one registered retirement, not general Git`, async () => {
+			const managed = join(repo, ".worktrees");
+			const path = join(managed, "task");
+			await git(repo, "worktree", "add", "-b", "task", path);
+			const workspaceKey = gitWorkspaceIdentity(localBackend, repo);
+			const repositoryKey = gitWorkspaceIdentity(localBackend, join(repo, ".git"));
+			const request = { workspaceKey, path };
+			await grant(scope === "exact" ? path : managed);
+			const target = await authorize(path);
+			expect(target.removalOnlyPath).toBe(path);
+			expect(target.authorizeFilePaths).toBeUndefined();
+			expect(target.workspace).toMatchObject({ workspaceKey, repositoryKey, state: "ready" });
+			for (const need of ["read", "write"] as const) {
+				const denied = await authorizeGitTargetForPrincipal(
+					actor(),
+					{ narratorId },
+					need,
+					signal(),
+				).catch((error) => error);
+				expect(denied).toMatchObject({ statusCode: 403 });
+			}
+			const creation = await authorizeGitDestinationForPrincipal(
+				actor(),
+				narratorId,
+				path,
+				"write",
+				signal(),
+			).catch((error) => error);
+			expect(creation).toMatchObject({ statusCode: 403 });
+			const unregistered = await narratorWorktreeService
+				.planRemoval(actor(), narratorId, request, signal())
+				.catch((error) => error);
+			expect(unregistered).toMatchObject({
+				statusCode: 403,
+				code: "WORKTREE_REMOVAL_UNKNOWN_PATH",
+			});
+			await db.insert(narratorWorktreeResources).values({
+				id: worktreeResourceId("local", path),
+				ownerNarratorId: narratorId,
+				deviceId: "local",
+				repositoryKey,
+				worktreePath: path,
+				state: "ready",
+				createRequestId: generateId(),
+				scopeKind: "standalone",
+				scopeOwnerUserId: owner,
+			});
+			const plan = await narratorWorktreeService.planRemoval(
+				actor(),
+				narratorId,
+				request,
+				signal(),
+			);
+			expect(plan.worktree).toMatchObject({
+				path,
+				registered: true,
+				state: "ready",
+				mode: "remove",
+			});
+			const reconciled = await narratorWorktreeService.reconcileRemoval(
+				actor(),
+				narratorId,
+				{ ...request, expectedRevision: plan.expectedRevision },
+				signal(),
+			);
+			expect(reconciled.outcome).toBe("unchanged");
+			const stale = await narratorWorktreeService
+				.remove(
+					actor(),
+					narratorId,
+					{ ...request, expectedRevision: plan.expectedRevision + 1 },
+					signal(),
+				)
+				.catch((error) => error);
+			expect(stale).toMatchObject({ code: "WORKTREE_REMOVAL_STALE" });
+			expect(await git(path, "branch", "--show-current")).toBe("task");
+		});
+	}
+
+	for (const phase of ["prepared", "dispatching", "git_removed"] as const) {
+		test(`an exact grant reconciles its recorded ${phase} operation without a live owner`, async () => {
+			const { sqlite } = await import("../db");
+			const { maintainProtectionIndex } = await import("./resource-protection-index");
+			const { durableRetirement } = await import("./narrator-worktree-retirement-store");
+			const path = join(repo, ".worktrees", "recover");
+			await git(repo, "worktree", "add", "-b", "recover", path);
+			await grant(path);
+			const id = worktreeResourceId("local", path);
+			await db.insert(narratorWorktreeResources).values({
+				id,
+				ownerNarratorId: narratorId,
+				deviceId: "local",
+				repositoryKey: gitWorkspaceIdentity(localBackend, join(repo, ".git")),
+				worktreePath: path,
+				state: "ready",
+				createRequestId: generateId(),
+				scopeKind: "standalone",
+				scopeOwnerUserId: owner,
+			});
+			for (let i = 0; i < 3; i++) await maintainProtectionIndex(performance.now() + 5000);
+			const target = { workspaceKey: gitWorkspaceIdentity(localBackend, repo), path };
+			const plan = await narratorWorktreeService.planRemoval(actor(), narratorId, target, signal());
+			expect(plan.blockers).toEqual([]);
+			const request = { ...target, expectedRevision: plan.expectedRevision };
+			// Preserve the journal as a process interruption would. The temporary triggers
+			// live only in this test's isolated DB, never in a production migration.
+			const stopAt =
+				phase === "git_removed"
+					? ""
+					: `CREATE TEMP TRIGGER stop_dispatch BEFORE UPDATE OF phase ON narrator_worktree_retirements WHEN NEW.phase='dispatching' BEGIN SELECT RAISE(ABORT,'stopped before Git'); END;`;
+			sqlite.exec(
+				`${stopAt} CREATE TEMP TRIGGER stop_cleanup BEFORE DELETE ON narrator_worktree_retirements BEGIN SELECT RAISE(ABORT,'stopped before cleanup'); END;`,
+			);
+			try {
+				const failure = await narratorWorktreeService
+					.remove(actor(), narratorId, { ...request, planDigest: plan.digest }, signal())
+					.catch((error: unknown) => error);
+				expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_REQUIRED" });
+			} finally {
+				sqlite.exec(
+					"DROP TRIGGER IF EXISTS temp.stop_cleanup; DROP TRIGGER IF EXISTS temp.stop_dispatch;",
+				);
+			}
+			const saved = await durableRetirement.pendingRetirement(path);
+			if (!saved) throw new Error("expected interrupted retirement");
+			expect(saved.registration?.id).toBe(id);
+			if (phase === "dispatching") await durableRetirement.markDispatching(saved.operationId);
+			expect((await durableRetirement.pendingRetirement(path))?.phase).toBe(phase);
+			expect(
+				await narratorWorktreeService
+					.planRemoval(actor(), narratorId, target, signal())
+					.catch((error: unknown) => error),
+			).toMatchObject({ code: "WORKTREE_REMOVAL_UNKNOWN_PATH" });
+			const note = join(path, "untracked.txt");
+			if (phase !== "git_removed") await writeFile(note, "after interruption");
+			const recover = () =>
+				narratorWorktreeService.reconcileRemoval(actor(), narratorId, request, signal());
+			if (phase === "prepared") {
+				// An edit is harmless to restoration, but a replaced checkout is not.
+				await git(path, "switch", "-c", "replacement");
+				expect(await recover().catch((error: unknown) => error)).toMatchObject({
+					code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+				});
+				await git(path, "switch", "recover");
+			}
+			if (phase === "dispatching") {
+				expect(await recover().catch((error: unknown) => error)).toMatchObject({
+					code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+				});
+				expect((await durableRetirement.pendingRetirement(path))?.phase).toBe(phase);
+				await rm(note);
+			}
+			expect(await recover()).toEqual({
+				outcome: phase === "git_removed" ? "finalized" : "restored",
+			});
+			expect(await durableRetirement.pendingRetirement(path)).toBeNull();
+			if (phase === "prepared") expect(await readFile(note, "utf8")).toBe("after interruption");
+			const row = await db
+				.select({ state: narratorWorktreeResources.state })
+				.from(narratorWorktreeResources)
+				.where(eq(narratorWorktreeResources.id, id))
+				.get();
+			expect(row?.state).toBe(phase === "git_removed" ? undefined : "ready");
+			expect(await git(repo, "rev-parse", "recover")).toBe(plan.worktree.head ?? "");
+		}, 15000);
+	}
+	test("only an exact full grant or an immediate child of the main .worktrees directory qualifies", async () => {
+		const managed = join(repo, ".worktrees");
+		const path = join(managed, "task");
+		for (const [rule, destination, level] of [
+			[path, path, "readOnly"],
+			[path, path, "readWrite"],
+			[path, join(managed, "other"), "full"],
+			[join(path, "child"), path, "full"],
+			[managed, join(path, "child"), "full"],
+			[managed, managed, "full"],
+			[join(repo, "projects"), join(repo, "projects", "task"), "full"],
+			[join(repo, ".git", "task"), join(repo, ".git", "task"), "full"],
+		] as const) {
+			const id = await newNarrator(repo);
+			await grant(rule, level, id);
+			expect(await authorize(destination, id).catch((error) => error)).toMatchObject({
+				statusCode: 403,
+			});
+		}
+	});
+
+	test("retains blacklist and related project checks even from a checkout subdirectory", async () => {
+		const cwd = join(repo, "src");
+		await mkdir(cwd);
+		const id = await newNarrator(cwd);
+		const path = join(repo, ".worktrees", "task");
+		await grant(path, "full", id);
+		expect((await authorize(path, id)).removalOnlyPath).toBe(path);
+		const ordinary = await authorizeGitTargetForPrincipal(
+			actor(),
+			{ narratorId: id },
+			"write",
+			signal(),
+		);
+		expect(ordinary.workspace.state).toBe("access_denied");
+		const projectId = await project(path);
+		scanProjectIds.push(projectId);
+		await db.update(projects).set({ ownerUserId: null }).where(eq(projects.id, projectId));
+		expect(await authorize(path, id).catch((error) => error)).toMatchObject({ statusCode: 403 });
+		await db.update(projects).set({ ownerUserId: owner }).where(eq(projects.id, projectId));
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: join(path, "protected"),
+			denyLevel: "denyWrite",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		expect(await authorize(path, id).catch((error) => error)).toMatchObject({ statusCode: 403 });
+	});
+
+	test("does not override session ACL, OAuth provenance, canonical path or protected directories", async () => {
+		const path = join(repo, ".worktrees", "task");
+		await grant(path);
+		const stranger = { userId: generateId(), isAdmin: false };
+		const denied = await authorizeGitWorktreeRemovalForPrincipal(
+			stranger,
+			narratorId,
+			path,
+			signal(),
+		).catch((error) => error);
+		expect([403, 404]).toContain(denied.statusCode);
+		await db
+			.update(narrators)
+			.set({ oauthPolicySnapshotJson: {} })
+			.where(eq(narrators.id, narratorId));
+		expect(await authorize(path).catch((error) => error)).toMatchObject({
+			code: "OAUTH_RUNTIME_FORBIDDEN",
+		});
+		const ordinary = await newNarrator(repo);
+		expect((await authorize(path, ordinary)).removalOnlyPath).toBeUndefined();
+		await symlink(root, join(repo, "alias"));
+		for (const unsafe of [join(repo, "alias", "task"), join(getHome(), ".ssh", "task")]) {
+			expect(await authorize(unsafe, ordinary).catch((error) => error)).toMatchObject({
+				statusCode: 403,
+			});
+		}
 	});
 });
 
@@ -670,6 +951,125 @@ describe("Git workspace discovery", () => {
 		await git(root, "init", "--bare", bare);
 		expect((await probeLocalGitWorkspace(bare)).state).toBe("unsupported");
 	});
+	test("a denyAll directory rule inside the worktree names itself in the refusal", async () => {
+		const rulePath = join(repo, "app", "web", "src", "main", "resources");
+		await mkdir(rulePath, { recursive: true });
+		const id = await newNarrator(repo);
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: rulePath,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		const refused = await request("workspace", undefined, id);
+		expect(refused.status).toBe(403);
+		expect((await refused.json()).details).toEqual({
+			denial: { code: "directory_rule", rulePath, source: "narrator" },
+		});
+		// A reader who may not see the working tree's path learns the reason without it.
+		await db.update(narrators).set({ visibility: "public" }).where(eq(narrators.id, id));
+		const denied = await getNarratorGitSummary(
+			id,
+			0,
+			{ userId: generateId(), isAdmin: false },
+			new AbortController().signal,
+		);
+		expect(denied?.workspace.state).toBe("access_denied");
+		expect(denied?.workspace.denial).toEqual({ code: "directory_rule" });
+	});
+	test("a denyAll rule on a parent of the working tree is named too", async () => {
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId,
+			path: root,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(narratorId);
+		expect((await (await request("workspace")).json()).details).toEqual({
+			denial: { code: "directory_rule", rulePath: root, source: "narrator" },
+		});
+	});
+	test("a rule beside the session directory but inside its repository names itself on every Git read", async () => {
+		const rulePath = join(repo, "secret");
+		await mkdir(rulePath);
+		await mkdir(join(repo, "sub"));
+		const id = await newNarrator(join(repo, "sub"));
+		await db.insert(narratorBlacklistDirs).values({
+			id: generateId(),
+			narratorId: id,
+			path: rulePath,
+			denyLevel: "denyAll",
+			createdAt: now(),
+		});
+		executionPolicyEngine.invalidate(id);
+		const denial = { code: "directory_rule", rulePath, source: "narrator" };
+		expect(await workspace(id)).toMatchObject({ state: "access_denied", rootPath: null, denial });
+		const status = await request("status", undefined, id);
+		expect(status.status).toBe(403);
+		expect((await status.json()).details).toEqual({ denial });
+	});
+	test.each(["parent", "project", "global"] as const)(
+		"a %s rule says where it is set, to the owner and an administrator only",
+		async (source) => {
+			const rulePath = join(repo, "secret");
+			await mkdir(rulePath);
+			const rule = { path: rulePath, denyLevel: "denyAll" as const };
+			const previous = settings.agent.blacklistDirs;
+			let projectId: string | undefined;
+			let id = narratorId;
+			try {
+				if (source === "parent") {
+					await db
+						.insert(narratorBlacklistDirs)
+						.values({ ...rule, id: generateId(), narratorId, createdAt: now() });
+					id = await newNarrator(repo, { policySourceNarratorId: narratorId });
+				} else if (source === "project") {
+					projectId = await project(repo);
+					scanProjectIds.push(projectId);
+					await db
+						.update(projects)
+						.set({ chapterSettings: { blacklistDirs: [rule] } })
+						.where(eq(projects.id, projectId));
+					await db
+						.update(narrators)
+						.set({ contextProjectId: projectId })
+						.where(eq(narrators.id, id));
+				} else settings.agent.blacklistDirs = [rule];
+				executionPolicyEngine.invalidate(id);
+				const denial = {
+					code: "directory_rule",
+					rulePath,
+					source,
+					...(projectId ? { projectId } : {}),
+				};
+				expect((await (await request("workspace", undefined, id)).json()).details).toEqual({
+					denial,
+				});
+				await db.update(narrators).set({ visibility: "public" }).where(eq(narrators.id, id));
+				if (projectId)
+					await db.update(projects).set({ visibility: "public" }).where(eq(projects.id, projectId));
+				const seenBy = async (isAdmin: boolean) =>
+					(
+						await getNarratorGitSummary(
+							id,
+							0,
+							{ userId: generateId(), isAdmin },
+							new AbortController().signal,
+						)
+					)?.workspace.denial;
+				expect(await seenBy(true)).toMatchObject(denial);
+				expect(await seenBy(false)).toEqual({ code: "directory_rule" });
+			} finally {
+				settings.agent.blacklistDirs = previous;
+				executionPolicyEngine.invalidate(id);
+				if (projectId)
+					await db.update(narrators).set({ contextProjectId: null }).where(eq(narrators.id, id));
+			}
+		},
+	);
 });
 
 describe("Git workspace project scan pagination", () => {
@@ -995,64 +1395,64 @@ describe("authenticated Git management", () => {
 		expect((await summary())?.branch).toBeNull();
 		expect(probes).toBe(2);
 	});
-	test.each([
-		null,
-		"/remote/device-default",
-	])("a remote device with default cwd %s probes its recorded directory", async (defaultCwd) => {
-		const deviceId = generateId();
-		await db.insert(remoteDevices).values({
-			id: deviceId,
-			name: "Remote",
-			slug: deviceId,
-			tokenHash: deviceId,
-			tokenPrefix: "fixture",
-			createdBy: owner,
-			scope: "global",
-			ownerScope: "private",
-			createdAt: now(),
-			updatedAt: now(),
-		});
-		await db
-			.update(narrators)
-			.set({
-				defaultDeviceId: deviceId,
-				workspaceDirectories: {
-					[deviceId]: { cwd: "/remote/session", pathFlavor: "posix" },
-				},
-			})
-			.where(eq(narrators.id, narratorId));
-		const probed: string[] = [];
-		const backend = {
-			...localBackend,
-			deviceId,
-			kind: "remote",
-			paths: localBackend.paths,
-			pathFlavor: localBackend.pathFlavor,
-			runtimeGeneration: 1,
-			defaultCwd,
-			supportsGitWorkspace: true,
-			async gitWorkspace(input: { cwd: string; operation: string }) {
-				probed.push(input.cwd);
-				return {
-					state: "ready",
-					rootPath: "/remote/session",
-					repositoryPath: "/remote/session/.git",
-					branch: "remote-main",
-				};
-			},
-			resolvePathIdentity: async (path: string) => ({
-				lexicalPath: path,
-				canonicalPath: path,
-				exists: true,
+	test.each([null, "/remote/device-default"])(
+		"a remote device with default cwd %s probes its recorded directory",
+		async (defaultCwd) => {
+			const deviceId = generateId();
+			await db.insert(remoteDevices).values({
+				id: deviceId,
+				name: "Remote",
+				slug: deviceId,
+				tokenHash: deviceId,
+				tokenPrefix: "fixture",
+				createdBy: owner,
+				scope: "global",
+				ownerScope: "private",
+				createdAt: now(),
+				updatedAt: now(),
+			});
+			await db
+				.update(narrators)
+				.set({
+					defaultDeviceId: deviceId,
+					workspaceDirectories: {
+						[deviceId]: { cwd: "/remote/session", pathFlavor: "posix" },
+					},
+				})
+				.where(eq(narrators.id, narratorId));
+			const probed: string[] = [];
+			const backend = {
+				...localBackend,
+				deviceId,
+				kind: "remote",
+				paths: localBackend.paths,
+				pathFlavor: localBackend.pathFlavor,
 				runtimeGeneration: 1,
-			}),
-		} as unknown as ExecutionBackend;
-		setExecutorBackendResolver(() => backend);
-		const ws = await workspace();
-		expect(ws.state).toBe("ready");
-		expect(ws.cwd).toBe("/remote/session");
-		expect(probed).toEqual(["/remote/session"]);
-	});
+				defaultCwd,
+				supportsGitWorkspace: true,
+				async gitWorkspace(input: { cwd: string; operation: string }) {
+					probed.push(input.cwd);
+					return {
+						state: "ready",
+						rootPath: "/remote/session",
+						repositoryPath: "/remote/session/.git",
+						branch: "remote-main",
+					};
+				},
+				resolvePathIdentity: async (path: string) => ({
+					lexicalPath: path,
+					canonicalPath: path,
+					exists: true,
+					runtimeGeneration: 1,
+				}),
+			} as unknown as ExecutionBackend;
+			setExecutorBackendResolver(() => backend);
+			const ws = await workspace();
+			expect(ws.state).toBe("ready");
+			expect(ws.cwd).toBe("/remote/session");
+			expect(probed).toEqual(["/remote/session"]);
+		},
+	);
 });
 
 describe("branch management routes", () => {
@@ -1794,18 +2194,21 @@ describe("Narrator first-paint Git summary", () => {
 	test.each([
 		new AppError("Temporary access scan failure", 503, "GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE"),
 		new Error("Temporary discovery failure"),
-	])("temporary summary failure returns no seed and permits an authoritative retry: %s", async (error) => {
-		const compile = spyOn(executionPolicyEngine, "compile").mockRejectedValueOnce(error);
-		try {
-			expect(await summary()).toBeNull();
-			const recovered = await workspace();
-			expect(recovered.state).toBe("ready");
-			expect(recovered.capabilities.read).toBe(true);
-			expect((await summary())?.branch).toBe("main");
-		} finally {
-			compile.mockRestore();
-		}
-	});
+	])(
+		"temporary summary failure returns no seed and permits an authoritative retry: %s",
+		async (error) => {
+			const compile = spyOn(executionPolicyEngine, "compile").mockRejectedValueOnce(error);
+			try {
+				expect(await summary()).toBeNull();
+				const recovered = await workspace();
+				expect(recovered.state).toBe("ready");
+				expect(recovered.capabilities.read).toBe(true);
+				expect((await summary())?.branch).toBe("main");
+			} finally {
+				compile.mockRestore();
+			}
+		},
+	);
 
 	test("a genuinely unsupported worktree remains an explicit summary state", async () => {
 		const bare = join(root, "bare-summary");

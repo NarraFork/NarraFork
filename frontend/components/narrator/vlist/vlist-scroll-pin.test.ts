@@ -244,39 +244,81 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 	};
 }
 
-describe("loaded-history scroll-to-top action", () => {
-	it("keeps a suspended queued scroll frame and older-history admission inert", async () => {
+describe("read from the start during streaming", () => {
+	it("lands before the next scroll frame and ignores late tail corrections until re-pinned", async () => {
 		const harness = await loadedTopHarness();
-		const before = harness.readState();
-		const originalTop = harness.bindings.scrollTopRef.current;
-		harness.bindings.suspendedRef.current = true;
-		harness.readerScrollTo(0);
-		expect(harness.bindings.scrollTopRef.current).toBe(originalTop);
-		expect(harness.readState()).toEqual(before);
-		expect(harness.events).toEqual([]);
-		let olderLoads = 0;
-		const maybeAutoLoadOlder = shellScrollCallback<(top: number, atBottom: boolean) => void>(
-			harness.source,
-			"maybeAutoLoadOlder",
+		const { source, bindings, node } = harness;
+		const readFromStart = shellScrollCallback<(scroller: typeof node, top: number) => boolean>(
+			source,
+			"readFromStart",
 			{
-				suspendedRef: harness.bindings.suspendedRef,
+				...bindings,
+				detachFromBottom: shellScrollCallback<() => void>(source, "detachFromBottom", bindings),
 				olderHistoryIntentAtRef: harness.olderHistoryIntentAtRef,
-				autoLoadEnabledRef: { current: true },
-				hasPrevRef: { current: true },
-				loadingOlderRef: { current: false },
-				loadOlderRef: { current: () => olderLoads++ },
-				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
-				Date: { now: () => 10_001 },
 			},
 		);
-		maybeAutoLoadOlder(0, false);
-		expect(olderLoads).toBe(0);
-		expect(harness.olderHistoryIntentAtRef.current).toBe(10_000);
-		harness.bindings.suspendedRef.current = false;
-		maybeAutoLoadOlder(0, false);
-		expect(olderLoads).toBe(1);
+		// An inner scroller owns its own navigation, not the list's pin.
+		expect(readFromStart({ ...node }, 872)).toBe(false);
+		expect(harness.events).toEqual([]);
+		expect(readFromStart(node, 872)).toBe(true);
+		expect(harness.readState()).toMatchObject({ stateTop: 872, following: false });
+		expect(harness.readCurrentView()).toMatchObject({ scrollTop: 872, pinnedToBottom: false });
+		node.scrollHeight += 80;
+		const bottom = node.scrollHeight - node.clientHeight;
+		harness.correction(bottom, "bottom", true);
+		harness.correction(bottom, "bottom");
+		expect(node.scrollTop).toBe(872);
+		expect(harness.readState().following).toBe(false);
+
+		bindings.suppressScrollStateRef.current = false;
+		harness.readerScrollTo(bottom);
+		expect(harness.readCurrentView().pinnedToBottom).toBe(true);
 	});
+});
+
+describe("loaded-history scroll-to-top action", () => {
+	it.each([
+		{ nativeHistory: true, triggerPx: 1500 },
+		{ nativeHistory: false, triggerPx: 400 },
+	])(
+		"respects suspension and the $triggerPx px older page threshold (native: $nativeHistory)",
+		async ({ nativeHistory, triggerPx }) => {
+			const harness = await loadedTopHarness();
+			const before = harness.readState();
+			const originalTop = harness.bindings.scrollTopRef.current;
+			harness.bindings.suspendedRef.current = true;
+			harness.readerScrollTo(0);
+			expect(harness.bindings.scrollTopRef.current).toBe(originalTop);
+			expect(harness.readState()).toEqual(before);
+			expect(harness.events).toEqual([]);
+			let olderLoads = 0;
+			const maybeAutoLoadOlder = shellScrollCallback<(top: number, atBottom: boolean) => void>(
+				harness.source,
+				"maybeAutoLoadOlder",
+				{
+					suspendedRef: harness.bindings.suspendedRef,
+					olderHistoryIntentAtRef: harness.olderHistoryIntentAtRef,
+					autoLoadEnabledRef: { current: true },
+					hasPrevRef: { current: true },
+					loadingOlderRef: { current: false },
+					loadOlderRef: { current: () => olderLoads++ },
+					resolveOlderHistoryAutoLoad,
+					viewportHeightRef: { current: 600 },
+					nativeHistory,
+					PAGE_EDGE_TRIGGER_PX: 400,
+					Date: { now: () => 10_001 },
+				},
+			);
+			maybeAutoLoadOlder(0, false);
+			expect(olderLoads).toBe(0);
+			expect(harness.olderHistoryIntentAtRef.current).toBe(10_000);
+			harness.bindings.suspendedRef.current = false;
+			maybeAutoLoadOlder(triggerPx + 1, false);
+			expect(olderLoads).toBe(0);
+			maybeAutoLoadOlder(triggerPx, false);
+			expect(olderLoads).toBe(1);
+		},
+	);
 
 	it("keeps first-screen fill paused until the surface resumes", async () => {
 		const harness = await loadedTopHarness(1);
@@ -345,7 +387,8 @@ describe("loaded-history scroll-to-top action", () => {
 				loadingOlderRef: { current: false },
 				loadOlderRef: { current: () => olderLoads++ },
 				resolveOlderHistoryAutoLoad,
-				OLDER_LOAD_TRIGGER_PX: 400,
+				viewportHeightRef: { current: 600 },
+				nativeHistory: true,
 				Date: { now: () => 10_001 },
 			},
 		);
@@ -554,12 +597,10 @@ describe("loaded-history scroll-to-top action", () => {
 	});
 
 	it("honors a real LOD focus correction after returning to top without scrolling first", async () => {
-		const { captureCoordinatorAnchor, PretextLayoutCoordinator } = await import(
-			"./pretext-layout-coordinator"
-		);
-		const { createLodFocusPoint, createLodStepThrottle, resolveLodFocusOffset } = await import(
-			"./vlist-lod-gesture"
-		);
+		const { captureCoordinatorAnchor, PretextLayoutCoordinator } =
+			await import("./pretext-layout-coordinator");
+		const { createLodFocusPoint, createLodStepThrottle, resolveLodFocusOffset } =
+			await import("./vlist-lod-gesture");
 		for (const origin of ["gesture", "toolbar"]) {
 			const narratorId = `loaded-top-lod-${origin}`;
 			const harness = await loadedTopHarness(40, narratorId);
@@ -784,6 +825,9 @@ describe("loaded-history scroll-to-top action", () => {
 			initialRevisionSyncRef: { current: false },
 			setMessageRevision: () => {},
 			setClosingRows: () => {},
+			setClosedGenUiRequests: () => {},
+			setQuestionReceipts: () => {},
+			jumpTokenRef: harness.bindings.jumpTokenRef,
 			unknownHeightReporterCacheRef: { current: new Map() },
 			togglesCacheRef: { current: new Map() },
 			reflectionTakeOverCacheRef: { current: new Map() },
@@ -1094,9 +1138,8 @@ describe("keyboard viewport resize preserves the existing bottom pin", () => {
 	});
 
 	it("keeps a keyboard-adjusted upward position pinned, then honors the next real upward scroll", async () => {
-		const { isBottomLostToContentGrowth, isBottomLostToViewportResize } = await import(
-			"./vlist-exact-scroll"
-		);
+		const { isBottomLostToContentGrowth, isBottomLostToViewportResize } =
+			await import("./vlist-exact-scroll");
 		// The focus/keyboard transition moved scrollTop upward: the old predicate
 		// alone would permanently release the pin before the geometry effect ran.
 		const staysPinned = (
@@ -1213,9 +1256,8 @@ describe("queued bottom snap", () => {
 				? "leaves the reader's scroll position alone after detaching"
 				: "snaps to the latest bottom while still pinned",
 			async () => {
-				const { createPinnedBottomFrame, getScrollBottomTarget } = await import(
-					"./vlist-exact-scroll"
-				);
+				const { createPinnedBottomFrame, getScrollBottomTarget } =
+					await import("./vlist-exact-scroll");
 				const pinned = { current: true };
 				const viewport = { scrollTop: 700, scrollHeight: 1000, clientHeight: 300 };
 				const queued = createPinnedBottomFrame(pinned, () => {
@@ -1369,9 +1411,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	}
 
 	it("restores a position sitting in the gap BETWEEN two items without jumping", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const before = await layoutIndex(8);
 		const after = await layoutIndex(9); // a message landed / the row grew
 		// Items are at 16, 48, 80 … with a 12px gap, so 40 sits in a gap.
@@ -1382,9 +1423,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("still restores a position INSIDE an item exactly (unchanged behaviour)", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const before = await layoutIndex(8);
 		const after = await layoutIndex(9);
 		for (const scrollTop of [16, 20, 48, 60, 80]) {
@@ -1394,9 +1434,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("keeps honouring an explicit focus point (LOD zoom)", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const index = await layoutIndex(8);
 		// The content under the cursor must stay put, not jump to the viewport top.
 		const anchor = capturePretextLayoutAnchor(index, 16, 600, false, { focusOffset: 84 });
@@ -1405,9 +1444,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("pins to the bottom by distance when the reader is at the bottom", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		// Enough items that the content actually overflows the viewport, otherwise
 		// there is no scroll range and every position is trivially 0.
 		const viewportHeight = 300;

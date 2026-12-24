@@ -1047,28 +1047,32 @@ describe("trace row drill-down — subagent card", () => {
 		expect(collapsed.rows[0]?.blockHeight).toBeCloseTo(TRACE_ROW_HEIGHT, 5);
 	});
 
-	it("points the header morph at the DESCRIPTION line, not the badge row", async () => {
-		// The folded row showed `Agent · description`; the line that takes its place in
-		// the card is the description, since the badge row above it carries chips rather
-		// than that text. Pure arithmetic over the subagent card's own chrome.
+	it("targets the single delegation header in the drill transition", async () => {
 		const { measureActivityTrace } = await liveToolRun();
-		const { badgeRowHeight, CARD_BORDER, CARD_PADDING, DESC_LEFT, DESC_MARGIN_TOP } = await import(
-			"./measure-subagent"
-		);
-		const { typographyMetrics } = await import("../pretext-fonts");
-		const XS_LINE_HEIGHT = typographyMetrics().line.xs;
-		const r = measureActivityTrace(subRow(), 600, { expandedIndices: [0] }, {}, 2);
-		const drill = r.rows[0]?.drillHeader;
-		expect(drill).not.toBeNull();
-		expect(drill?.top).toBeCloseTo(
-			CARD_BORDER + CARD_PADDING + badgeRowHeight() + DESC_MARGIN_TOP,
-			5,
-		);
-		expect(drill?.left).toBeCloseTo(CARD_BORDER + CARD_PADDING + DESC_LEFT, 5);
-		expect(drill?.height).toBeCloseTo(XS_LINE_HEIGHT, 5);
-		expect(drill?.width).toBeCloseTo(600 - 2 * (CARD_BORDER + CARD_PADDING) - DESC_LEFT, 5);
+		const { CARD_BORDER, CARD_PADDING } = await import("./measure-subagent");
+		const row = measureActivityTrace(subRow(), 600, { expandedIndices: [0] }, {}, 2).rows[0];
+		const inset = CARD_BORDER + CARD_PADDING;
+		expect(row?.drillHeader).toEqual({
+			top: inset,
+			left: inset,
+			width: 600 - 2 * inset,
+			height: (row?.cardMeasured as MeasuredSubagent).headerHeight - 2 * CARD_PADDING,
+		});
 	});
 
+	it("only targets the creation header once an identity field exists", async () => {
+		const { measureActivityTrace } = await liveToolRun();
+		const target = (description: string) =>
+			measureActivityTrace(
+				subRow(drillSubagentCard({ agentType: "", description, streamingPrompt: true })),
+				600,
+				{ expandedIndices: [0] },
+				{},
+				2,
+			).rows[0]?.drillHeader;
+		expect(target("")).toBeNull();
+		expect(target("Inspect")?.height).toBeGreaterThan(0);
+	});
 	it("an absent cardKind still means the TOOL card (every old producer)", async () => {
 		const { measureActivityTrace } = await liveToolRun();
 		const r = measureActivityTrace(

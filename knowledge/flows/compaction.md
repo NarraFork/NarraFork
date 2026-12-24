@@ -7,6 +7,7 @@ anchors:
   - server/services/narrator-persistence.ts
   - server/services/narrator-refs-backfill.ts
   - server/services/narrator-session.ts
+  - server/services/narrator-session-state.ts#resetActiveUpstreamSession
   - server/services/agent-runtime/orchestrator.ts
   - server/services/agent-runtime/model-history-query.ts
   - server/services/compact-queue-drain.ts
@@ -28,7 +29,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 一次上下文压缩
 
@@ -43,18 +44,23 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 2. 前一次压缩的结果还没被循环应用时（`hasPendingHistoryCompact` 或 `isCompactDone`），用量触发被跳过，避免对即将缩小的上下文再压一次。
 3. 选边界：`narratorService.getCompactBoundaryMessage(narratorId, getAutoCompactKeepPairs())` 找出保留最近若干对消息之外的压缩边界（保留对数限制在 1–25）；找不到边界就不压缩。手动压缩可带 `beforeMessageId`。
 4. 加锁：`compactLocks` 每个叙述者一把；已有压缩时 blocking 请求等待它并把后台升级为 blocking，`triggerMidTurnCompact` 直接跳过。见 [上下文与压缩](../narrator/context.md)。
-5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。标记落在历史中间（边界处，后续 `seq` 顺延）；当时断线的客户端收不到这条广播，重连追赶检测到锚点之下的新行后让它整体重载（`narrator-messages.ts:hasRowInsertedBelowAnchor`）。
+5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。标记落在历史中间（边界处，后续 `seq` 顺延）。若断线错过广播：
+   - 原生[消息列表](../frontend/narrator-ui/message-list.md)按当前窗口的可见引用清单恢复，不只取旧尾之后的消息。
+   - 旧式 WS 追赶检测到锚点之下插入的新行时发 `full_reload`（`narrator-messages.ts:hasRowInsertedBelowAnchor`）。
 6. 生成摘要，两条路：
-   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 重放主模型最近一次请求的缓存前缀，后缀只放前缀之后的消息（按锚点 `lastMessageId` 取，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。锚点须由当前 model/provider、基于当前 `contextSummary` 生成，手动和自动压缩都适用。该 diagnostic fork 是独立辅助 turn：`codexSessionId`、`turnId`、`rootTurnId` 都重置为它的 `transportSessionKey`，不带源会话的 `codexLineage`。Codex 的 header/body session/thread 都是诊断自身，只有 `prompt_cache_key` 保留父请求的缓存键。
+   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 复用主模型请求，追加一条含尾部增量、边界与压缩指令的普通用户消息（按 `lastMessageId` 取增量，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。空闲会话按锚点提供商解析当前模型。手动与自动压缩都校验模型、凭证和 `contextSummary`，不要求提供商额外声明能力。独立传输会话不继承父 turn 或 lineage，保留原缓存键。
    - 带边界时，边界之前的尾部消息进 `<recent_messages_after_cached_prefix>` 被总结，边界及之后进 `<kept_verbatim_after_compaction>` 并要求不重复总结（与 `getMessagesBefore` 一致：边界消息本身保留）；边界不在历史里或前缀已越过边界则回退。
-   - 发送前用锚点 promptTokens + 后缀估算 + 输出预留（min(16384, 窗口/4)）判断是否超窗口，超出或缺用量即回退；超长错误、校验错误、不可重试错误立即回退，可重试错误最多 `PRIMARY_COMPACT_MAX_ATTEMPTS`（2）次，预算独立，不占 `compactMaxRetries`；停滞直接中止本次请求以便回退。用户换模则放弃主模型路径。
+   - 已知用量和窗口时，扣除锚点输入、后缀及 512 token 余量；剩余不足 2048 时回退，否则按剩余、16384 和原输出限制三者最小值请求。缺少估算时仍尝试发送；超长错误、校验错误、不可重试错误立即回退，可重试错误最多 `PRIMARY_COMPACT_MAX_ATTEMPTS`（2）次，预算独立，不占 `compactMaxRetries`；停滞直接中止本次请求以便回退。用户换模则放弃主模型路径。
    - 回退或未启用：`narratorContext.generateCompactSummary` 用摘要模型（`settings.agent.summaryModel` 或调用方指定）读"上次压缩以来"的模型历史。两条路的流式输出都由 watchdog 监控；超时或停滞判失败。
+   - 两条路在摘要请求前都保存会话用量基准。`captureCompactBasis` 配对同一纯文本请求的实测输入 token 和字符数；主模型路径还可返回摘要正文 token，不把思考算入摘要。压缩后按会话当前模型的窗口计算百分比，不沿用请求快照中的旧窗口。自动模型的窗口估算不等于一次实际发出的请求。
 7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，经 `writeNarratorContextBlobsSync` 把摘要写进侧表 `narrator_context_blobs`（见[表结构](../data/schema.md)），清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
+   - 压缩后占用按[上下文构成](../narrator/context.md)的实时数字统计重算：常驻系统提示、工具定义、新摘要及保留历史（包括后台压缩期间新增的消息）。不能拿仍在运行的旧请求的冻结分段或摘要请求自己的占用百分比当结果。区段压缩同样在隐藏原文、写入区段摘要后测量。
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
 9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。
+   - `orchestrator.ts` 的 `compact-restart` 只续接未完成的 pass，不补写用户输入。若压缩后只剩系统提示中的摘要，`agentLoop` 提供本地化的 `compactContinuation`，由 [Anthropic 适配器](../agent/providers/adapters.md) 在投影为空时补一条仅用于请求的 user 续接，不改变持久历史。
 11. 排队消息：压缩期间用户输入只入队；每次压缩退出（成功、失败、取消、超时）都调 `drainQueuedMessagesAfterCompact` 重查队列并唤醒，见 [一轮对话](turn.md) 的排队分支。
-12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。压缩、计划压缩、撤回/回退、清除上下文都经 `resetActiveUpstreamSession`，它统一遗忘缓存前缀锚点。
+12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。压缩、计划压缩、撤回/回退、清除上下文都经 `resetActiveUpstreamSession`，它统一遗忘缓存前缀锚点和[实际请求来源](../agent/model-catalog/catalog.md)，对活动会话还会清除上次提供商、作废旧请求的迟到观测，下一次 auto 重新选源。
 
 ## 清除上下文与懒继承历史
 
@@ -65,6 +71,7 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ## 改它时
 - 改触发条件：阈值在 `provider.ts:getContextThresholds`，三个自动触发点（轮内、轮后、错误恢复）各有自己的判断，别只改其一；跳过逻辑（步骤 2）同时防止重复压缩。
 - 改"压缩点之后读什么"：`model-history-query.ts` 的游标与 `narrator-messages.ts` 的 `lastCompactRow` 系列查询、消息分页要保持同一语义（压缩点 = `isCompact = 1` 的最大 seq）。
+- 展示合并不改变模型压缩语义：`ExitPlanMode` 与对应的 plan compact 可在首次同批展示时合并，不能因为后续翻页或补拉收到标记而撤掉已展示的工具卡。
 - 新增一种压缩：参照 `runSegmentCompact` / `runPlanCompact`，要同时处理锁、标记状态、watchdog、退出时排空队列、分叉对摘要的继承（[分叉](../narrator/fork.md)）。
 - 改主模型压缩：回退条件都在 `narrator-context.ts:generatePrimaryModelCompactSummary`（返回 null 即回退），预算与停滞处理在 `narrator-compact.ts:generateLiveCompactSummary`；测试 `narrator-compact-primary-model.test.ts`、`narrator-compact-primary-model-flow.test.ts`。
 - 改标记的状态或字段：`persistCompactingMessage` / `finalizeCompactingMessage`、前端压缩标记组件、撤回与编辑路由、数据导出兼容一起看。

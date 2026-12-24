@@ -1,7 +1,9 @@
+import { CANVAS_APP_RUNTIME } from "@shared/gen-ui-canvas-runtime";
 import {
 	UI_ACTION_PROPS,
 	UI_FORBIDDEN_PROPS,
 	UI_INTRINSIC_TAGS,
+	UI_STATE_NAME,
 	UI_TAG_PROPS,
 } from "@shared/gen-ui-markup";
 
@@ -27,8 +29,14 @@ export interface PreviewShellOptions {
 	mode?: "app" | "markup";
 	/** `runtimeJs` is a project component kit (`globalThis.__nfKit`), not the built-in runtime. */
 	kit?: boolean;
+	/** Frozen input request: only a trusted click on a built-in submit control can answer. */
+	request?: boolean;
 	/** Offline inspection, including project kits; host actions are disabled. */
 	inspection?: boolean;
+	/** Public artifacts keep local UI state but no conversation controls, actions or drafts. */
+	interactive?: boolean;
+	/** Language for the built-in Canvas forms, not the app's own content. */
+	locale?: string;
 	/**
 	 * 应用上次自己 persist 的值。展开视图、切会话后重新挂载时从宿主回灌，
 	 * 让任意 React 组件的草稿不至于随 iframe 重建而消失。
@@ -59,6 +67,67 @@ const BUILTIN_CSP =
 const KIT_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: http:; connect-src *; img-src * data: blob:; font-src * data:; media-src * data: blob:; frame-src 'none'; child-src 'none'; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
+/** The app can navigate its own document even with connect-src 'none'. Put the
+ * navigation policy in a separate opaque parent, before installing any app code.
+ * Only this fixed bridge, never a workspace file, executes in the outer frame.
+ * Both frames occupy the same viewport. The child inherits the offline policy
+ * even when using a project kit. Only the bootstrap's private port carries direct
+ * actions. Legacy ui-action messages are proposals and still require confirmation. */
+export function createIsolatedAppShell(
+	source: PreviewShellSource,
+	theme: PreviewTheme,
+	failureMessage: string,
+	options: Omit<PreviewShellOptions, "request">,
+): string {
+	const app = createPreviewShell(source, theme, failureMessage, options);
+	return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${BUILTIN_CSP}">
+<meta name="referrer" content="no-referrer">
+<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0;overflow:hidden}</style>
+</head><body><script>
+(() => {
+  const app = document.createElement("iframe");
+  app.sandbox = "allow-scripts";
+  app.referrerPolicy = "no-referrer";
+  app.title = "Canvas";
+  const markup = ${options.mode === "markup"};
+  const interactive = ${options.interactive !== false && !options.inspection};
+  let loaded = false;
+  let actions;
+  const stop = () => {
+    actions?.close();
+    app.remove();
+    parent.postMessage({type:"narrafork:preview-left"}, "*");
+  };
+  addEventListener("securitypolicyviolation", event => {
+    if (event.effectiveDirective === "frame-src") stop();
+  });
+  app.onload = () => { if (loaded) stop(); loaded = true; };
+  addEventListener("message", event => {
+    const type = event.data?.type;
+    if (!app.contentWindow) return;
+    if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme" || (markup && type === "narrafork:ui-tree"))) {
+      app.contentWindow.postMessage(event.data, "*");
+    } else if (event.source === app.contentWindow) {
+      // The bootstrap transfers its port before running any kit or app code. Ignore
+      // later handshakes and never relay canvas-action from the public message bus.
+      if (interactive && !markup && !actions && type === "narrafork:canvas-port" && event.ports.length === 1) {
+        actions = event.ports[0];
+        actions.onmessage = ({data}) => {
+          if (app.contentWindow) parent.postMessage({...data, type:"narrafork:canvas-action"}, "*");
+        };
+      } else if (["narrafork:preview-limited", "narrafork:preview-present", "narrafork:preview-left"].includes(type)
+        || (interactive && (type === "narrafork:ui-action" || type === "narrafork:ui-persist"))) {
+        parent.postMessage(event.data, "*");
+      }
+    }
+  });
+  app.srcdoc = ${scriptJson(app)};
+  document.body.append(app);
+  document.currentScript.remove();
+})();
+</script></body></html>`;
+}
 /**
  * The host fetches the runtime without credentials. The opaque frame has no host DOM
  * access or token; its only channel to the host is `postMessage`, carrying theme updates
@@ -73,7 +142,14 @@ export function createPreviewShell(
 ): string {
 	const kit = options.kit === true;
 	const mode = options.mode ?? "app";
+	if (options.request && (kit || mode !== "markup"))
+		throw new Error("Input requests require built-in markup");
+	const interactive = options.interactive !== false && !options.inspection;
 	const config = scriptJson({
+		request: options.request === true,
+		interactive,
+		locale: options.locale,
+		hideActions: options.interactive === false,
 		runtimeJs: source.runtimeJs,
 		runtimeCss: source.runtimeCss,
 		js: source.js ?? "",
@@ -87,18 +163,109 @@ export function createPreviewShell(
 		actionProps: UI_ACTION_PROPS,
 		tagProps: UI_TAG_PROPS,
 		forbiddenProps: UI_FORBIDDEN_PROPS,
-		restored: options.restored ?? null,
+		restored: interactive ? (options.restored ?? null) : null,
 	});
 	const base = kit
 		? ":root{color-scheme:light}body{background:#fff;color:#1a1a1a;font-family:system-ui,sans-serif}"
 		: "body{background:var(--mantine-color-body);color:var(--mantine-color-text);font-family:var(--mantine-font-family,system-ui)}";
 	return `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${kit && !options.inspection ? KIT_CSP : BUILTIN_CSP}">
+<meta http-equiv="Content-Security-Policy" content="${kit && interactive ? KIT_CSP : BUILTIN_CSP}">
 <meta name="referrer" content="no-referrer">
-<style>html,body,#root{min-height:100%;margin:0}${base}#root{padding:${mode === "markup" ? 12 : 16}px;box-sizing:border-box}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
+<style>html,body,#root{min-height:100%;margin:0}${base}#root{${mode === "markup" ? "padding:12px" : "height:100dvh"};box-sizing:border-box}#root:empty{min-height:0;height:auto}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
 </head><body><div id="root"></div><pre id="failure" role="alert" hidden></pre><script>
 (() => {
+  "use strict";
   const config = ${config};
+  // This must run before *any* workspace code (including a project kit). The app
+  // can post arbitrary window messages, but never sees the sending port. Bind
+  // browser primitives now: an app may replace prototypes or shadow window.event.
+  const directAction = (() => {
+    if (config.mode !== "app" || !config.interactive) return () => false;
+    const {port1, port2} = new MessageChannel();
+    const send = port1.postMessage.bind(port1);
+    parent.postMessage({type:"narrafork:canvas-port"}, "*", [port2]);
+    const currentEvent = Object.getOwnPropertyDescriptor(window, "event")?.get?.bind(window);
+    const closest = Function.call.bind(Element.prototype.closest);
+    const matches = Function.call.bind(Element.prototype.matches);
+    const nativeTarget = Function.call.bind(Object.getOwnPropertyDescriptor(Event.prototype, "target").get);
+    const nativeKey = Function.call.bind(Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, "key").get);
+    // Do not turn an edit, checkbox toggle or disabled control inside a clickable
+    // container into a button press. A genuine click cannot attest to the app's label.
+    const nonActions = 'select, textarea, label, input:not([type=button], [type=submit]), ' +
+      '[contenteditable], [aria-disabled=true], :disabled';
+    const controls = 'button, input, a[href], [role=button], ' + nonActions;
+    const control = event => {
+      const target = nativeTarget(event);
+      const el = target instanceof Element && closest(target, controls);
+      return el && !matches(el, nonActions) ? el : null;
+    };
+    // label.click() can generate a *trusted* forwarded click on a button. Require
+    // the physical input on that same control, not just click.isTrusted or a recent
+    // user activation elsewhere. An intervening synthetic click disarms it too.
+    let pressed, pointer, space, armed, click;
+    const reset = () => { pressed = pointer = space = armed = click = null; };
+    window.addEventListener("blur", reset);
+    window.addEventListener("pointercancel", reset, true);
+    window.addEventListener("pointerdown", event => {
+      reset();
+      pressed = event.isTrusted && event.button === 0 && control(event);
+      pointer = event.pointerId;
+    }, true);
+    window.addEventListener("pointerup", event => {
+      armed = event.isTrusted && pressed && event.pointerId === pointer &&
+        event.button === 0 && control(event) === pressed ? pressed : null;
+      pressed = null;
+    }, true);
+    window.addEventListener("keydown", event => {
+      reset();
+      if (!event.isTrusted || event.repeat) return;
+      if (nativeKey(event) === "Enter") armed = control(event);
+      if (nativeKey(event) === " ") space = control(event);
+    }, true);
+    window.addEventListener("keyup", event => {
+      armed = event.isTrusted && space && nativeKey(event) === " " && control(event) === space ? space : null;
+      space = null;
+    }, true);
+    window.addEventListener("click", event => {
+      click = event.isTrusted && armed && control(event) === armed ? event : null;
+      pressed = space = armed = null;
+    }, true);
+    // Chrome keeps window.event live through a microtask checkpoint after each
+    // listener returns. Scope authorization to the synchronous listener call, not
+    // the checkpoint. React delegates clicks via addEventListener (also on portals).
+    // Preserve native registration/removal identity, options, this and handleEvent.
+    const proto = EventTarget.prototype;
+    const add = Function.call.bind(proto.addEventListener);
+    const remove = Function.call.bind(proto.removeEventListener);
+    const call = Reflect.apply;
+    const wrappers = new WeakMap();
+    const get = wrappers.get.bind(wrappers);
+    const set = wrappers.set.bind(wrappers);
+    let executing;
+    proto.addEventListener = function(type, listener, options) {
+      if (type !== "click" || !listener || (typeof listener !== "function" && typeof listener !== "object"))
+        return add(this, type, listener, options);
+      if (!get(listener)) set(listener, function(event) {
+        const previous = executing;
+        executing = event;
+        try {
+          return typeof listener === "function" ? call(listener, this, [event]) : listener.handleEvent(event);
+        } finally { executing = previous; }
+      });
+      return add(this, type, get(listener), options);
+    };
+    proto.removeEventListener = function(type, listener, options) {
+      return remove(this, type, type === "click" ? get(listener) ?? listener : listener, options);
+    };
+    return data => {
+      // The same native click must still be dispatching. No gesture grace period,
+      // nested synthetic events, redispatch, or second action for the same click.
+      if (!click?.isTrusted || executing !== click || currentEvent?.() !== click) return false;
+      click = null;
+      send(data);
+      return true;
+    };
+  })();
   // Only a teardown hint. Browsers allow self-navigation even with connect-src 'none'.
   window.addEventListener("pagehide", () => parent.postMessage({type:"narrafork:preview-left"}, "*"), {once:true});
   window.addEventListener("message", event => {
@@ -146,7 +313,12 @@ export function createPreviewShell(
     failure.hidden = false;
     failure.textContent = config.failureMessage + (error && error.message ? "\\n" + String(error.message).slice(0, 2000) : "");
   };
+  let limited = false;
   window.addEventListener("securitypolicyviolation", event => {
+    if (!limited && config.mode === "app" && !config.inspection && /^https?:/.test(event.blockedURI)) {
+      limited = true;
+      parent.postMessage({type: "narrafork:preview-limited"}, "*");
+    }
     diagnose("csp", "Blocked " + event.effectiveDirective + ": " + String(event.blockedURI).slice(0, 1000), "warning");
   });
   // A React commit plus two animation frames, not root.render() returning. The host
@@ -177,20 +349,9 @@ export function createPreviewShell(
     const tokens = style(config.kit ? "" : config.theme.tokenCss);
     if (!config.kit) document.documentElement.dataset.mantineColorScheme = config.theme.colorScheme;
     script(config.runtimeJs);
-    // The app's way to reach the conversation. Filled in once the actions exist below;
-    // the host asks the reader to confirm everything an app sends.
-    const bridge = {};
-    if (config.mode === "app") globalThis.genUI = Object.freeze({
-      sendPrompt: (text) => bridge.sendPrompt?.(text),
-      submit: (values, message) => bridge.submit?.(values, message),
-      openLink: (url) => bridge.openLink?.(url),
-      // 应用自己决定存什么：重新挂载时从 restored 读回，其余由宿主保管。
-      persist: (values) => bridge.persist?.(values),
-      restored: config.restored ?? null,
-    });
-    if (config.mode === "app") script(config.js);
-    // Drop the bootstrap's duplicate source strings once the browser has parsed them.
-    config.runtimeJs = config.runtimeCss = config.js = config.css = "";
+    // Legacy actions stay on the confirmation path, separate from the direct port.
+    const bridge = {restored: config.restored};
+    config.runtimeJs = config.runtimeCss = config.css = "";
     const kit = config.kit ? globalThis.__nfKit : null;
     const builtin = config.kit ? null : globalThis.__nfPluginRuntime;
     if (!kit && !builtin) throw new Error("UI runtime is unavailable");
@@ -222,7 +383,6 @@ export function createPreviewShell(
       updateTheme = setScheme;
       return h(builtin.MantineCore.MantineProvider, {
         theme: builtin.theme,
-        cssVariablesResolver: builtin.MantineCore.v8CssVariablesResolver,
         forceColorScheme: scheme,
         colorSchemeManager: { get: () => scheme, set: () => {}, subscribe: () => {}, unsubscribe: () => {}, clear: () => {} }
       }, props.children);
@@ -234,13 +394,21 @@ export function createPreviewShell(
     let lastGesture = -Infinity;
     for (const type of ["pointerdown", "keydown", "click"])
       document.addEventListener(type, event => { if (event.isTrusted) lastGesture = performance.now(); }, true);
+    // One extra character/item makes an overlong request detectable by the host instead
+    // of turning an answer the reader never submitted into a valid, truncated one.
+    const fieldLimit = config.request ? 2001 : 2000;
+    const listLimit = config.request ? 201 : 200;
     const act = (action, value, form) => {
-      if (config.inspection || performance.now() - lastGesture > 1000) return;
-      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, 2000)} : {})}, "*");
+      if (!config.interactive || performance.now() - lastGesture > 1000) return;
+      if (config.request && action !== "submit") return;
+      // Keep an overflow sentinel for markup messages too. The host must reject, not send a prefix.
+      const markupMessage = config.mode === "markup" && !config.request;
+      const limit = markupMessage && action === "sendPrompt" ? 2001 : 2000;
+      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, limit), ...(form ? {fields: form.fields, message: form.message.slice(0, markupMessage ? 2001 : fieldLimit)} : {})}, "*");
     };
     // Named state: what a bind="x" control holds, read by $x and by the actions. It lives
     // for the frame, so a newer tree posted while the UI streams keeps what was typed.
-    const stateName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+    const stateName = ${UI_STATE_NAME};
     const state = new Map();
     const touched = new Set();
     let rerender = () => {};
@@ -248,8 +416,8 @@ export function createPreviewShell(
       : typeof value === "object" ? JSON.stringify(value) : String(value);
     // Only plain data leaves the frame: what controls hold is strings, numbers, booleans,
     // arrays of those, or null.
-    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, 200).map((item) => Array.isArray(item) ? shown(item).slice(0, 2000) : plain(item))
-      : typeof value === "string" ? value.slice(0, 2000) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, 2000);
+    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, listLimit).map((item) => Array.isArray(item) ? shown(item).slice(0, fieldLimit) : plain(item))
+      : typeof value === "string" ? value.slice(0, fieldLimit) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, fieldLimit);
     const fill = (text) => text.replace(/\\{([A-Za-z_][A-Za-z0-9_]{0,63})\\}/g, (match, name) => state.has(name) ? shown(state.get(name)) : match);
     const perform = (action, value) => {
       if (action === "sendPrompt") return act(action, fill(value));
@@ -272,7 +440,7 @@ export function createPreviewShell(
     bridge.sendPrompt = (text) => act("sendPrompt", String(text ?? ""));
     // 值只进宿主，不进对话：这里没有 ask 确认，因为它不是应用在说话。
     bridge.persist = (values) => {
-      if (!values || typeof values !== "object" || Array.isArray(values)) return;
+      if (!config.interactive || !values || typeof values !== "object" || Array.isArray(values)) return;
       parent.postMessage({type: "narrafork:ui-persist", values}, "*");
     };
     bridge.openLink = (url) => act("openLink", String(url ?? ""));
@@ -285,6 +453,7 @@ export function createPreviewShell(
     // What the reader has set goes to the host, which hands it to another frame of the same
     // card (the expanded view, or the card drawn again after scrolling away).
     const share = () => {
+      if (!config.interactive) return;
       const values = {};
       for (const name of touched) if (state.has(name)) values[name] = plain(state.get(name));
       parent.postMessage({type: "narrafork:ui-state", values}, "*");
@@ -397,6 +566,12 @@ export function createPreviewShell(
         if ("$ref" in value) return typeof value.$ref === "string" && state.has(value.$ref) && !actionProps.has(name) ? state.get(value.$ref) : undefined;
         if ("$action" in value) {
           if (!actionProps.has(name) || !["sendPrompt", "openLink", "submit"].includes(value.$action) || typeof value.value !== "string") return undefined;
+          if (config.request) {
+            if (name !== "onClick" || value.$action !== "submit") return undefined;
+            return event => {
+              if (event?.isTrusted && event.type === "click") perform("submit", value.value);
+            };
+          }
           return () => perform(value.$action, value.value);
         }
         const out = {};
@@ -414,10 +589,11 @@ export function createPreviewShell(
       if (node.$node === "text") return typeof node.text === "string" ? node.text : null;
       if (node.$node === "ref") return typeof node.name === "string" ? shown(state.get(node.name)) : null;
       if (node.$node !== "el" || typeof node.name !== "string") return null;
+      const given = node.props && typeof node.props === "object" && !Array.isArray(node.props) ? node.props : {};
+      if (config.hideActions && Object.values(given).some(value => value?.$action)) return null;
       const type = resolve(node.name);
       if (type === null) return placeholder(key, "<" + node.name.slice(0, 80) + ">");
       const props = {};
-      const given = node.props && typeof node.props === "object" && !Array.isArray(node.props) ? node.props : {};
       const bind = typeof given.bind === "string" && stateName.test(given.bind) ? given.bind : implicit.get(node) ?? null;
       for (const name of Object.keys(given)) {
         if (name === "ref" || name === "key" || name === "__proto__" || name === "bind") continue;
@@ -459,7 +635,9 @@ export function createPreviewShell(
     // Building the element happens inside the boundary, so a tree this frame cannot
     // turn into elements costs that tree and not the root every later tree needs.
     function NodeView(props) { return renderNode(props.node); }
-    let setTree;
+    // Public markup can arrive on iframe load, before React's first commit.
+    let firstTree = {nodes: [], revision: 0};
+    let setTree = nodes => { firstTree = {nodes, revision: 1}; };
     function AppCommitted() {
       React.useEffect(() => {
         parent.postMessage({type: "narrafork:ui-ready"}, "*");
@@ -468,7 +646,7 @@ export function createPreviewShell(
       return null;
     }
     function Markup() {
-      const [tree, set] = React.useState({nodes: [], revision: 0});
+      const [tree, set] = React.useState(firstTree);
       const [, setVersion] = React.useState(0);
       setTree = (nodes) => set(previous => ({nodes, revision: previous.revision + 1}));
       rerender = () => setVersion((version) => version + 1);
@@ -480,6 +658,10 @@ export function createPreviewShell(
     }
     const root = ReactDOMClient.createRoot(document.getElementById("root"));
     if (config.mode === "app") {
+      globalThis.genUI = Object.freeze(bridge);
+      ${mode === "app" ? CANVAS_APP_RUNTIME : ""}
+      script(config.js);
+      config.js = "";
       const App = globalThis.__nfGenUiApp;
       if (!App) throw new Error("UI runtime or default App export is unavailable");
       root.render(h(Boundary, null, h(Setup, null, h(App), h(AppCommitted))));

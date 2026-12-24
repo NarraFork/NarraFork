@@ -6,12 +6,7 @@ import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
 const MAX_TIMEOUT_MS = 30_000;
 
 export type FileChangeMergeFailure =
-	| "invalid_input"
-	| "budget_exceeded"
-	| "cancelled"
-	| "timeout"
-	| "merge_conflict"
-	| "merge_failed";
+	"invalid_input" | "budget_exceeded" | "cancelled" | "timeout" | "merge_conflict" | "merge_failed";
 
 export class FileChangeMergeError extends Error {
 	constructor(readonly reason: FileChangeMergeFailure) {

@@ -32,8 +32,8 @@ import { integrationAuthorityService } from "./integration-authority-service";
 import { integrationResourceBindingService } from "./integration-resource-binding-service";
 import {
 	handlePermission,
-	type RuntimePermissionConstraint,
 	recheckFinalToolExecutionPermission,
+	type RuntimePermissionConstraint,
 } from "./narrator-permission";
 import * as subagents from "./narrator-subagent";
 import { assertOAuthNarratorRuntimeActive } from "./oauth-narrator-runtime-policy";

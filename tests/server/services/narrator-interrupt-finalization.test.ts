@@ -11,6 +11,7 @@ import {
 	toolCallRowQueryOptions,
 } from "../../../server/services/tool-call-output";
 import { cleanDb, getTestDb } from "../../setup";
+import { insertToolCalls } from "../../tool-output";
 
 // Replay the complete production migration chain, including import-time runtime outbox tables.
 const { db, sqlite } = getTestDb();
@@ -19,9 +20,8 @@ const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../../server/db")) };
 mock.module("../../../server/db", () => ({ ...realDbModule, db, sqlite }));
 
-const { finalizeOrCleanupPartialMessage, markInterruptedToolCallsForMessage } = await import(
-	"../../../server/services/narrator-session"
-);
+const { finalizeOrCleanupPartialMessage, markInterruptedToolCallsForMessage } =
+	await import("../../../server/services/narrator-session");
 
 const now = new Date("2026-01-01T00:00:00.000Z").toISOString();
 
@@ -60,19 +60,17 @@ function seedToolCall(params: {
 	inputJson?: unknown;
 	outputJson?: unknown;
 }) {
-	db.insert(narratorToolCalls)
-		.values({
-			id: params.id,
-			narratorId: "n1",
-			messageId: params.messageId,
-			toolUseId: params.toolUseId,
-			toolName: params.toolName ?? "Read",
-			status: params.status,
-			inputJson: params.inputJson ?? { file_path: "a.ts" },
-			legacyOutputJson: params.outputJson ?? null,
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: params.id,
+		narratorId: "n1",
+		messageId: params.messageId,
+		toolUseId: params.toolUseId,
+		toolName: params.toolName ?? "Read",
+		status: params.status,
+		inputJson: params.inputJson ?? { file_path: "a.ts" },
+		outputJson: params.outputJson ?? null,
+		createdAt: now,
+	});
 }
 
 afterEach(() => {

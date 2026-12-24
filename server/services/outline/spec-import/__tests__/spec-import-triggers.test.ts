@@ -211,9 +211,8 @@ describe("the idle job", () => {
 		// Written before tasks.json was validated.
 		await writeNote(id, "notes.md", "n\n");
 		const { db } = await import("../../../../db");
-		const { specFileRevisions, specNamespaceFiles, specNamespaces } = await import(
-			"../../../../db/schema"
-		);
+		const { specFileRevisions, specNamespaceFiles, specNamespaces } =
+			await import("../../../../db/schema");
 		const { eq } = await import("drizzle-orm");
 		const ns = await db.query.specNamespaces.findFirst({
 			where: eq(specNamespaces.narratorId, id),

@@ -12,7 +12,7 @@ import { IconDots } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useGitLog, useGitReset } from "../../hooks/useGit";
-import { type GitTarget, gitBasePath, gitCanWrite, gitTargetKey } from "../../lib/api/git";
+import { gitBasePath, gitCanWrite, type GitTarget, gitTargetKey } from "../../lib/api/git";
 import { formatRelativeTime } from "../../lib/format";
 import { buildCommitPreviewBrowserHref } from "../../lib/git-commit-preview-navigation";
 import { useConfirmDialog } from "../common/confirm-dialog-context";

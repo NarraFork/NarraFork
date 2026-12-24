@@ -1,31 +1,35 @@
 import { createHash } from "node:crypto";
-import type { AutoRouteSignals } from "@shared/auto-route-strategy";
+import { type AutoRouteSignals, inputLimitedValues } from "@shared/auto-route-strategy";
 import { parseModelId } from "@shared/model-id";
+import { routingRule } from "@shared/model-routing";
+import { parseModelSelection } from "@shared/model-selection";
 import { pluginProviderRegistry } from "../services/plugin-provider-registry";
 import { autoSourceFacts } from "./agent/auto-route-signals";
 import { getCodexManager } from "./codex-manager";
 import {
-	type ConnectedWorker,
 	compiledWorkerSpecifiers,
 	connectCompiledWorker,
+	type ConnectedWorker,
 } from "./compiled-worker";
 import {
 	getModelOptionsCatalogSource,
 	getModelOverride,
 	getModelOverridesRevision,
 } from "./model-catalog";
+import { librarySnapshot } from "./model-catalog/model-library";
 import {
 	captureModelOptionsArray,
 	captureTemplateModelOptions,
 	type ModelOptionInput,
-	type ModelOptionSourceCandidate,
+	modelOptionPrice,
 	type ModelOptionsCapture,
 	ModelOptionsError,
+	type ModelOptionSourceCandidate,
 	type ModelOptionsPage,
 	type ModelOptionsQuery,
-	modelOptionPrice,
-	OPTIONS_BUDGET,
 	optionInput,
+	optionRoutingMetadata,
+	OPTIONS_BUDGET,
 } from "./model-options-contract";
 import { getSettingsRevision, settings } from "./settings";
 import { listSourceGroups } from "./sourcing/source-groups";
@@ -35,6 +39,8 @@ import { TaskQueue, TaskQueueError } from "./worker-runtime/queue";
 export interface ModelOptionsSnapshot {
 	revision: string;
 	catalog: ReturnType<typeof getModelOptionsCatalogSource>;
+	library: ReturnType<typeof librarySnapshot>;
+	legacyAutoProvider?: boolean;
 	captures: ModelOptionsCapture[];
 	hidden: string[];
 	excluded: string[];
@@ -53,6 +59,7 @@ function boundedStrings(values: string[]): void {
 /** Called only by an actual options request. Capturing does not list/map a provider's models. */
 export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 	const catalog = getModelOptionsCatalogSource();
+	const library = librarySnapshot();
 	if (
 		(settings.customApiProviders?.length ?? 0) +
 			(settings.nugProviders?.length ?? 0) +
@@ -71,11 +78,13 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 	const codexConfigured = getCodexManager().hasConfiguredCredentials;
 	if (!codexConfigured) disabled.add("codex");
 	const fallbackConfig = new Map<string, { defaultModel?: string }>();
+	let legacyAutoProvider = false;
 	for (const [providers, requireBaseUrl] of [
 		[settings.customApiProviders ?? [], false],
 		[settings.nugProviders ?? [], true],
 	] as const) {
 		for (const provider of providers) {
+			if (provider.prefix === "auto") legacyAutoProvider = true;
 			if (
 				!provider.prefix?.trim() ||
 				provider.disabled ||
@@ -106,7 +115,16 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		)
 			continue;
 		prefixes.add(group.prefix);
-		if (group.templateId === "codex") codex = true;
+		if (group.templateId === "codex") {
+			codex = true;
+			// Codex has no discovery endpoint. Keep admitted bindings even if a later
+			// catalog drops a variant; the Worker seeds only remaining catalog entries.
+			captures.push(
+				captureModelOptionsArray(library.providers.get(group.prefix), (value) =>
+					optionInput(group, parseModelId(value).model),
+				),
+			);
+		}
 		const capture =
 			group.templateId === "plugin"
 				? pluginProviderRegistry.captureModelOptions(group)
@@ -118,12 +136,8 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		const models: string[] = [];
 		const add = (model: string | undefined) => {
 			const raw = model?.trim();
-			if (
-				!raw ||
-				["__default__", "__summary__", "__parent__"].includes(raw) ||
-				raw.startsWith("__agg__:")
-			)
-				return;
+			const selection = parseModelSelection(raw, { legacyAutoProvider });
+			if (!raw || (selection?.kind !== "pin" && selection?.kind !== "legacy")) return;
 			const upstream = raw.startsWith(`${group.prefix}:`)
 				? raw.slice(group.prefix.length + 1)
 				: raw;
@@ -155,18 +169,14 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 	captures.push({
 		...customCapture,
 		readSlice: (offset, limit) =>
-			customCapture.readSlice(offset, limit).filter((row) => !disabled.has(row.provider)),
+			customCapture
+				.readSlice(offset, limit)
+				.filter(
+					(row) =>
+						!disabled.has(row.provider) &&
+						parseModelSelection(row.value, { legacyAutoProvider })?.kind === "pin",
+				),
 	});
-	captures.push(
-		captureModelOptionsArray(settings.agent.modelAggregations, (row) => ({
-			value: `__agg__:${row.id}`,
-			label: row.name,
-			provider: "__agg__",
-			upstreamModelId: row.id,
-			auto: false,
-			aggregationMembers: row.models,
-		})),
-	);
 	// First-wins worker deduplication must prefer explicit/discovered declarations.
 	captures.push(...fallbackCaptures);
 	const hidden = settings.agent.hiddenModels ?? [];
@@ -180,16 +190,40 @@ export function captureModelOptionsSnapshot(): ModelOptionsSnapshot {
 		getSettingsRevision(),
 		pluginProviderRegistry.revision,
 		catalog.version,
+		library.revision,
 		codexConfigured,
 		...captures.map((capture) => `${capture.generation}:${capture.count}`),
 	].join("|");
 	return {
 		revision: createHash("sha256").update(signature).digest("hex"),
 		catalog,
+		library,
+		legacyAutoProvider,
 		captures,
 		hidden,
 		excluded,
 		codex,
+	};
+}
+
+/** One lookup per row, only after the Worker ACKs the previous bounded slice. */
+function projectBinding(
+	input: ModelOptionInput,
+	library: ModelOptionsSnapshot["library"],
+): ModelOptionInput {
+	const saved = library.identity(input.value);
+	if (!saved) return input;
+	const { modelId, name, matchedVia, baseline } = saved;
+	return {
+		...input,
+		library: { modelId, name, matchedVia },
+		...(!saved.automatic && { auto: false }),
+		...optionRoutingMetadata(
+			input,
+			input.discovered ? undefined : baseline.discovered,
+			baseline.variant?.metadata,
+			baseline.model?.metadata,
+		),
 	};
 }
 interface Job {
@@ -306,6 +340,7 @@ export class ModelOptionsClient {
 						type: "begin",
 						revision: snapshot.revision,
 						catalog: snapshot.catalog,
+						legacyAutoProvider: snapshot.legacyAutoProvider,
 					},
 					buildDeadline,
 					signal,
@@ -349,43 +384,27 @@ export class ModelOptionsClient {
 							signal,
 						);
 				}
-				if (snapshot.codex)
-					await this.rpc(
-						{ type: "seed-codex", revision: snapshot.revision },
-						buildDeadline,
-						signal,
-					);
 				let inputRows = 0;
 				for (const capture of snapshot.captures) {
 					for (let offset = 0; offset < capture.count; offset += OPTIONS_BUDGET.batchRows) {
 						const rows = capture.readSlice(offset, OPTIONS_BUDGET.batchRows);
 						let batch: ModelOptionInput[] = [];
 						let bytes = 2;
-						for (const row of rows) {
-							if (
-								row.aggregationMembers !== undefined &&
-								(row.aggregationMembers.length > 20 ||
-									row.aggregationMembers.some(
-										(member) => typeof member !== "string" || !member || member.length > 1024,
-									))
-							)
-								throw new ModelOptionsError(
-									"MODEL_OPTIONS_INPUT_LIMIT",
-									"Aggregation members exceed budget",
-								);
+						for (const input of rows) {
 							if (
 								[
-									row.value,
-									row.label,
-									row.provider,
-									row.upstreamModelId,
-									row.providerKey ?? "",
+									input.value,
+									input.label,
+									input.provider,
+									input.upstreamModelId,
+									input.providerKey ?? "",
 								].some((value) => typeof value !== "string" || value.length > 1024)
 							)
 								throw new ModelOptionsError(
 									"MODEL_OPTIONS_INPUT_LIMIT",
 									"Model option field exceeds budget",
 								);
+							const row = projectBinding(input, snapshot.library);
 							const size = Buffer.byteLength(JSON.stringify(row)) + 1;
 							inputBytes += size;
 							inputRows++;
@@ -414,6 +433,12 @@ export class ModelOptionsClient {
 							);
 					}
 				}
+				if (snapshot.codex)
+					await this.rpc(
+						{ type: "seed-codex", revision: snapshot.revision },
+						buildDeadline,
+						signal,
+					);
 				if (this.deps.capture().revision !== snapshot.revision)
 					throw new ModelOptionsError(
 						"MODEL_OPTIONS_SOURCE_CHANGED",
@@ -428,40 +453,58 @@ export class ModelOptionsClient {
 			);
 			let facts: AutoRouteSignals[] | undefined;
 			const priceRevision = getModelOverridesRevision();
-			if (job.query.sourceModelId) {
+			const sourceModelId = job.query.sourceModelId
+				? (snapshot.library.model(job.query.sourceModelId)?.id ?? job.query.sourceModelId)
+				: undefined;
+			if (sourceModelId) {
 				const candidates = (await this.rpc(
-					{ type: "sources", revision: snapshot.revision, sourceModelId: job.query.sourceModelId },
+					{ type: "sources", revision: snapshot.revision, sourceModelId },
 					queryDeadline,
 					signal,
 				)) as ModelOptionSourceCandidate[];
 				if (candidates.length > 256)
 					throw new ModelOptionsError("MODEL_OPTIONS_SOURCE_LIMIT", "Auto sources exceed budget");
 				const now = Date.now();
-				facts = candidates.map(({ value, provider, modelId, inputPrice, outputPrice }) => {
-					if (Date.now() >= queryDeadline)
-						throw new ModelOptionsError(
-							"MODEL_OPTIONS_TIMEOUT",
-							"Model options worker deadline exceeded",
+				const declared = new Map<string, readonly string[]>();
+				facts = candidates.map(
+					({ value, provider, modelId, inputPrice, outputPrice, inputModalities }) => {
+						if (Date.now() >= queryDeadline)
+							throw new ModelOptionsError(
+								"MODEL_OPTIONS_TIMEOUT",
+								"Model options worker deadline exceeded",
+							);
+						const model = modelId ? getModelOverride("model", modelId) : undefined;
+						const connection = getModelOverride("connection", value);
+						const kinds = connection?.inputModalities ?? model?.inputModalities ?? inputModalities;
+						if (kinds) declared.set(value, kinds);
+						const modelPrices = model?.prices;
+						const connectionPrices = connection?.prices;
+						const input = modelOptionPrice(
+							connectionPrices?.input ?? modelPrices?.input ?? inputPrice,
 						);
-					const modelPrices = modelId ? getModelOverride("model", modelId)?.prices : undefined;
-					const connectionPrices = getModelOverride("connection", value)?.prices;
-					const input = modelOptionPrice(
-						connectionPrices?.input ?? modelPrices?.input ?? inputPrice,
-					);
-					const output = modelOptionPrice(
-						connectionPrices?.output ?? modelPrices?.output ?? outputPrice,
-					);
-					const referencePrice =
-						typeof input === "number" && typeof output === "number" ? input + output : undefined;
-					return {
-						value,
-						...autoSourceFacts(provider, now, value),
-						...(referencePrice !== undefined && { referencePrice }),
-					};
-				});
+						const output = modelOptionPrice(
+							connectionPrices?.output ?? modelPrices?.output ?? outputPrice,
+						);
+						const referencePrice =
+							typeof input === "number" && typeof output === "number" ? input + output : undefined;
+						return {
+							value,
+							...autoSourceFacts(provider, now, value),
+							...(referencePrice !== undefined && { referencePrice }),
+						};
+					},
+				);
+				const limited = inputLimitedValues(declared);
+				for (const fact of facts) if (limited.has(fact.value)) fact.inputLimited = true;
 			}
 			const page = (await this.rpc(
-				{ type: "query", revision: snapshot.revision, query: job.query, facts },
+				{
+					type: "query",
+					revision: snapshot.revision,
+					query: { ...job.query, sourceModelId },
+					facts,
+					rule: sourceModelId ? routingRule(settings.agent.modelRouting, sourceModelId) : undefined,
+				},
 				queryDeadline,
 				signal,
 			)) as ModelOptionsPage;

@@ -39,7 +39,7 @@ import {
 	IconStarFilled,
 	IconX,
 } from "@tabler/icons-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -55,15 +55,15 @@ import {
 	useGitIdentities,
 } from "../../hooks/useGitIdentities";
 import { useGitIdentityVisibility } from "../../hooks/useGitIdentityVisibility";
-import { useAllModels } from "../../hooks/useModels";
 import { useCreateNarrator } from "../../hooks/useNarrator";
 import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
+import { useRuntimeSettings } from "../../hooks/useRuntimeSettings";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import { api } from "../../lib/api";
 import { FOLLOW_DEFAULT_MODEL } from "../../lib/constants";
+import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../common/DirectoryPicker";
-import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { resolveCwdPrefill } from "./composer/create-narrator-cwd-prefill";
 import {
 	resolveStartInPlanModePrefill,
@@ -71,15 +71,13 @@ import {
 } from "./composer/create-narrator-plan-mode-prefill";
 import { useTeamStartEligibility } from "./create-narrator-team";
 import { followIdentityKind } from "./details/git-identity-follow-label";
+import { ModelPickerMenu } from "./model/ModelPickerMenu";
 import { ProjectPromptModal } from "./ProjectPromptModal";
 
 // "Start as a team": loaded only when chosen, so the session path never pulls in the router.
 const CreateTeamFromDirectory = lazy(() =>
 	import("./CreateTeamFromDirectory").then((m) => ({ default: m.CreateTeamFromDirectory })),
 );
-
-const MODEL_SELECT_OPTION_LIMIT = 100;
-const CREATE_NARRATOR_SETTINGS_QUERY_GC_TIME_MS = 60_000;
 
 /** `undefined` and the local sentinel both mean this server. */
 function requestedCreationDevice(deviceId: string | undefined): string {
@@ -100,6 +98,8 @@ export interface CreateNarratorModalProps {
 	opened: boolean;
 	onClose: () => void;
 	onCreated?: (narrator: CreateNarratorResult) => void;
+	/** Preselect a model when opening from model details, without changing the global default. */
+	initialModel?: string;
 	/** Pre-fill the working directory (e.g. "new narrator in this directory" entry points). */
 	initialCwd?: string;
 	/**
@@ -137,7 +137,7 @@ function FavoriteItemContent({
 	fav,
 	isActive,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 }) {
@@ -169,7 +169,7 @@ function SortableFavoriteItem({
 	onSelect,
 	onRemove,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 	onSelect: () => void;
@@ -216,6 +216,7 @@ export function CreateNarratorModalBody({
 	opened,
 	onClose,
 	onCreated,
+	initialModel,
 	initialCwd,
 	initialDeviceId,
 	contextProjectId,
@@ -223,18 +224,13 @@ export function CreateNarratorModalBody({
 	sourceProjectCanWrite,
 	gitIdentityFolderId,
 	onTeamCreated,
-}: CreateNarratorModalProps) {
+	onModelDialogChange,
+}: CreateNarratorModalProps & { onModelDialogChange?: (opened: boolean) => void }) {
 	const { t } = useTranslation("narrators");
 	const { t: tc } = useTranslation("common");
 	const createNarrator = useCreateNarrator();
 	const queryClient = useQueryClient();
-	const { groupedModels, modelOptionsFilter } = useAllModels(opened);
-	const { data: settings } = useQuery({
-		queryKey: ["settings"],
-		queryFn: api.getSettings,
-		enabled: opened,
-		gcTime: CREATE_NARRATOR_SETTINGS_QUERY_GC_TIME_MS,
-	});
+	const { data: settings } = useRuntimeSettings(opened);
 	// Only a default that EXISTS is prefilled: the server no longer creates it, so an unset
 	// or deleted one would just fail the create.
 	const { usablePath, needsChoice } = useProjectDirStatus();
@@ -291,7 +287,10 @@ export function CreateNarratorModalBody({
 		}
 	}
 	const executionDeviceError = deviceError();
-	const [selectedModel, setSelectedModel] = useState("");
+	const [selectedModel, setSelectedModel] = useState(initialModel ?? "");
+	useEffect(() => {
+		if (opened) setSelectedModel(initialModel ?? "");
+	}, [opened, initialModel]);
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
 	// settings default cannot rewrite it; `planModePrefilledForOpenRef` stops the
@@ -463,9 +462,9 @@ export function CreateNarratorModalBody({
 
 	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const activeFav = activeId ? favorites?.find((f: any) => f.id === activeId) : null;
 	const favoriteToggle = cwd ? (
 		isFavorited ? (
@@ -488,15 +487,15 @@ export function CreateNarratorModalBody({
 			setActiveId(null);
 			const { active, over } = event;
 			if (!over || active.id === over.id || !favorites) return;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const oldIndex = favorites.findIndex((f: any) => f.id === active.id);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const newIndex = favorites.findIndex((f: any) => f.id === over.id);
 			if (oldIndex === -1 || newIndex === -1) return;
 			const newOrder = [...favorites];
 			const [moved] = newOrder.splice(oldIndex, 1);
 			newOrder.splice(newIndex, 0, moved);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			reorderFavorites.mutate(newOrder.map((f: any) => f.id));
 		},
 		[favorites, reorderFavorites],
@@ -570,7 +569,7 @@ export function CreateNarratorModalBody({
 						: {}),
 			},
 			{
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				onSuccess: (data: any) => {
 					// 身份绑定是第二个请求：创建本身已经成功，写失败只提示、不回滚也不阻塞进入会话。
 					// 开关关掉后不再提交隐藏的选择；成功后作废详情面板的查询，避免 30 秒内显示旧值。
@@ -648,11 +647,11 @@ export function CreateNarratorModalBody({
 			onDragCancel={handleDragCancel}
 		>
 			<SortableContext
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+				// dynamic favorite directory shape
 				items={favorites.map((f: any) => f.id)}
 				strategy={verticalListSortingStrategy}
 			>
-				{/* biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure */}
+				{/* dynamic JSON structure */}
 				{favorites.map((fav: any) => (
 					<SortableFavoriteItem
 						key={fav.id}
@@ -849,23 +848,12 @@ export function CreateNarratorModalBody({
 
 	const optionsSection = (
 		<>
-			<Select
+			<ModelPickerMenu
 				label={t("model")}
 				description={t("modelHint")}
-				data={groupedModels}
-				searchable
-				filter={modelOptionsFilter}
-				limit={MODEL_SELECT_OPTION_LIMIT}
 				value={selectedModel || FOLLOW_DEFAULT_MODEL}
-				onChange={(v) => setSelectedModel(v ?? "")}
-				maxDropdownHeight={320}
-				comboboxProps={{
-					withinPortal: true,
-					position: "bottom-start",
-					// 该 Select 位于 Mantine Modal 内,沿用 Mantine 自管层级体系
-					// (略高于 Popover 默认 300),不使用全局 Z token,避免破坏 Modal 内叠放。
-					zIndex: 320,
-				}}
+				onChange={setSelectedModel}
+				onDialogChange={onModelDialogChange}
 			/>
 
 			{gitIdentityVisibility.createModal && (
@@ -1072,9 +1060,11 @@ export function CreateNarratorModalBody({
 export function CreateNarratorModal(props: CreateNarratorModalProps) {
 	const { t } = useTranslation("narrators");
 	const isWide = useMediaQuery("(min-width: 62em)") ?? false;
+	const [modelDialog, setModelDialog] = useState(false);
 	return (
 		<Modal
 			opened={props.opened}
+			closeOnEscape={!modelDialog}
 			onClose={props.onClose}
 			title={t("newNarratorModal")}
 			size={isWide ? 880 : "md"}
@@ -1087,7 +1077,7 @@ export function CreateNarratorModal(props: CreateNarratorModalProps) {
 				},
 			}}
 		>
-			<CreateNarratorModalBody {...props} />
+			<CreateNarratorModalBody {...props} onModelDialogChange={setModelDialog} />
 		</Modal>
 	);
 }

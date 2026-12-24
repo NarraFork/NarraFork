@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ComposerDocument } from "@shared/composer-document";
+import { sessionAttentionCursor, sessionQuestionCursor } from "@shared/human-attention";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { ApiError } from "./client";
 import { api } from "./index";
@@ -26,84 +27,166 @@ describe("narrators API", () => {
 		}
 	});
 
-	test.each([
-		false,
-		true,
-	])("submission identity and authored document cross JSON/multipart transport (%s)", async (multipart) => {
+	test("a decision request always ends, so it cannot hold its item's lock forever", async () => {
 		Object.defineProperty(g, "localStorage", {
 			configurable: true,
 			value: { getItem: () => null },
 		});
-		const requests: RequestInit[] = [];
+		const signals: unknown[] = [];
 		Object.defineProperty(g, "fetch", {
 			configurable: true,
-			value: async (_url: unknown, init: RequestInit) => {
-				requests.push(init);
-				return Response.json({ id: "accepted" });
+			value: async (_url: string, init?: RequestInit) => {
+				signals.push(init?.signal);
+				return Response.json({ ok: true });
 			},
 		});
-		const document: ComposerDocument = {
-			version: 1,
-			assets: [],
-			paragraphs: [
-				{
-					children: [
-						{
-							type: "narratorReference",
-							id: "atom",
-							narratorId: "stable-target",
-							label: "A title",
-						},
-					],
-				},
-			],
-		};
-		const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-		class TestXHR {
-			status = 200;
-			statusText = "OK";
-			responseText = '{"id":"accepted"}';
-			onload: (() => void) | null = null;
-			open() {}
-			setRequestHeader() {}
-			getAllResponseHeaders() {
-				return "Content-Type: application/json";
-			}
-			send(body: FormData) {
-				requests.push({ body });
-				queueMicrotask(() => this.onload?.());
-			}
-		}
-		Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: TestXHR });
-		try {
-			await api.sendNarratorMessage(
-				"source",
-				"[@A title](nf-agent://open?id=stable-target)",
-				undefined,
-				multipart ? [new File(["note"], "notes.txt")] : undefined,
-				false,
-				undefined,
-				undefined,
-				[],
-				false,
-				"turn",
-				{ composerDocument: document, clientSubmissionId: "submission-id" },
-			);
-			const body = requests[0].body;
-			const data =
-				body instanceof FormData
-					? {
-							clientSubmissionId: body.get("clientSubmissionId"),
-							composerDocument: JSON.parse(String(body.get("composerDocument"))),
-						}
-					: JSON.parse(String(body));
-			expect(data.clientSubmissionId).toBe("submission-id");
-			expect(data.composerDocument).toEqual(document);
-		} finally {
-			if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
-			else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-		}
+		await api.answerAsyncQuestion("n", "q", { answers: {} });
+		await api.supplementAsyncQuestion("n", "q", { text: "more" });
+		await api.dismissAsyncQuestion("n", "q");
+		await api.ignoreAsyncQuestion("n", "q");
+		await api.approvePermission("p");
+		await api.denyPermission("p");
+		await api.deferPermissionQuestion("p");
+		await api.reflectQuestion("p");
+		await api.reflectPlan("p");
+		expect(signals).toHaveLength(9);
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
 	});
+
+	test("session attention rejects questions-only cursors before fetch; cursor-only calls still work", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const requests: string[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string) => {
+				requests.push(url);
+				return Response.json({ items: [], nextCursor: null });
+			},
+		});
+		const narratorId = "owner";
+		const legacy = sessionQuestionCursor(narratorId);
+		await expect(api.getHumanAttention({ narratorId, cursor: legacy })).rejects.toThrow();
+		expect(requests).toHaveLength(0);
+		await api.getHumanAttention({ narratorId });
+		await api.getHumanAttention({ cursor: legacy });
+		expect(requests).toEqual([
+			`/api/narrators/human-attention?cursor=${sessionAttentionCursor(narratorId)}`,
+			`/api/narrators/human-attention?cursor=${legacy}`,
+		]);
+	});
+
+	test("question row lookup sends each ledger id once, forwards cancellation and never falls back to a page", async () => {
+		Object.defineProperty(g, "localStorage", {
+			configurable: true,
+			value: { getItem: () => null },
+		});
+		const requests: { url: URL; signal?: AbortSignal | null }[] = [];
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string, init: RequestInit) => {
+				requests.push({ url: new URL(url, "https://example.test"), signal: init.signal });
+				return Response.json({ items: [], nextCursor: null, openCount: 0 });
+			},
+		});
+		const toolCallIds = Array.from({ length: 32 }, (_, i) => `call-${i}`);
+		const { signal } = new AbortController();
+		await api.getAsyncQuestions("owner", { filter: "all", limit: 32, toolCallIds }, signal);
+		for (const ids of [[], [...toolCallIds, "overflow"]]) {
+			await expect(api.getAsyncQuestions("owner", { toolCallIds: ids })).rejects.toThrow(
+				RangeError,
+			);
+		}
+		expect(requests).toHaveLength(1);
+		const { url } = requests[0];
+		expect(requests[0].signal).toBe(signal);
+		expect(url.pathname).toBe("/api/narrators/owner/questions");
+		expect(url.searchParams.getAll("toolCallIds")).toEqual(toolCallIds);
+		expect(url.searchParams.get("filter")).toBe("all");
+		expect(url.searchParams.get("limit")).toBe("32");
+		expect(url.searchParams.has("cursor")).toBe(false);
+	});
+
+	test.each([false, true])(
+		"submission identity and authored document cross JSON/multipart transport (%s)",
+		async (multipart) => {
+			Object.defineProperty(g, "localStorage", {
+				configurable: true,
+				value: { getItem: () => null },
+			});
+			const requests: RequestInit[] = [];
+			Object.defineProperty(g, "fetch", {
+				configurable: true,
+				value: async (_url: unknown, init: RequestInit) => {
+					requests.push(init);
+					return Response.json({ id: "accepted" });
+				},
+			});
+			const document: ComposerDocument = {
+				version: 1,
+				assets: [],
+				paragraphs: [
+					{
+						children: [
+							{
+								type: "narratorReference",
+								id: "atom",
+								narratorId: "stable-target",
+								label: "A title",
+							},
+						],
+					},
+				],
+			};
+			const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+			class TestXHR {
+				status = 200;
+				statusText = "OK";
+				responseText = '{"id":"accepted"}';
+				onload: (() => void) | null = null;
+				open() {}
+				setRequestHeader() {}
+				getAllResponseHeaders() {
+					return "Content-Type: application/json";
+				}
+				send(body: FormData) {
+					requests.push({ body });
+					queueMicrotask(() => this.onload?.());
+				}
+			}
+			Object.defineProperty(globalThis, "XMLHttpRequest", { configurable: true, value: TestXHR });
+			try {
+				await api.sendNarratorMessage(
+					"source",
+					"[@A title](nf-agent://open?id=stable-target)",
+					undefined,
+					multipart ? [new File(["note"], "notes.txt")] : undefined,
+					false,
+					undefined,
+					undefined,
+					[],
+					false,
+					"turn",
+					{ composerDocument: document, clientSubmissionId: "submission-id" },
+				);
+				const body = requests[0].body;
+				const data =
+					body instanceof FormData
+						? {
+								clientSubmissionId: body.get("clientSubmissionId"),
+								composerDocument: JSON.parse(String(body.get("composerDocument"))),
+							}
+						: JSON.parse(String(body));
+				expect(data.clientSubmissionId).toBe("submission-id");
+				expect(data.composerDocument).toEqual(document);
+			} finally {
+				if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
+				else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+			}
+		},
+	);
 
 	test("buffer summaries preserve retry-only capability without internal target metadata", async () => {
 		Object.defineProperty(g, "localStorage", {
@@ -180,28 +263,28 @@ describe("narrators API", () => {
 		expect(calls[0].init.method ?? "GET").toBe("GET");
 	});
 
-	test.each([
-		undefined,
-		{ fork: true, calibrate: true },
-	])("modeltrace posts once with options %j", async (options) => {
-		Object.defineProperty(g, "localStorage", {
-			value: { getItem: () => null },
-			configurable: true,
-		});
-		const requests: Array<{ url: string; init: RequestInit }> = [];
-		Object.defineProperty(g, "fetch", {
-			configurable: true,
-			value: async (url: unknown, init: RequestInit) => {
-				requests.push({ url: String(url), init });
-				return Response.json({ id: "trace-child" });
-			},
-		});
-		expect(await api.startModelTrace("n/a", options)).toEqual({ id: "trace-child" });
-		expect(requests).toHaveLength(1);
-		expect(requests[0].url).toBe("/api/narrators/n%2Fa/modeltrace");
-		expect(requests[0].init.method).toBe("POST");
-		expect(requests[0].init.body).toBe(options ? JSON.stringify(options) : undefined);
-	});
+	test.each([undefined, { fork: true, calibrate: true }])(
+		"modeltrace posts once with options %j",
+		async (options) => {
+			Object.defineProperty(g, "localStorage", {
+				value: { getItem: () => null },
+				configurable: true,
+			});
+			const requests: Array<{ url: string; init: RequestInit }> = [];
+			Object.defineProperty(g, "fetch", {
+				configurable: true,
+				value: async (url: unknown, init: RequestInit) => {
+					requests.push({ url: String(url), init });
+					return Response.json({ id: "trace-child" });
+				},
+			});
+			expect(await api.startModelTrace("n/a", options)).toEqual({ id: "trace-child" });
+			expect(requests).toHaveLength(1);
+			expect(requests[0].url).toBe("/api/narrators/n%2Fa/modeltrace");
+			expect(requests[0].init.method).toBe("POST");
+			expect(requests[0].init.body).toBe(options ? JSON.stringify(options) : undefined);
+		},
+	);
 
 	test("modeltrace retry posts to the encoded child endpoint without a body", async () => {
 		Object.defineProperty(g, "localStorage", {
@@ -272,51 +355,9 @@ describe("narrators API", () => {
 		}
 	});
 
-	test.each([
-		false,
-		true,
-	])("edit transports the reviewed plan with actual content and uploads (%s)", async (multipart) => {
-		Object.defineProperty(g, "localStorage", {
-			value: { getItem: () => null },
-			configurable: true,
-		});
-		const requests: RequestInit[] = [];
-		Object.defineProperty(g, "fetch", {
-			configurable: true,
-			value: async (_url: unknown, init: RequestInit) => {
-				requests.push(init);
-				return Response.json({ ok: true });
-			},
-		});
-		const revertPlan = {
-			planId: "reviewed-plan",
-			planHash: "a".repeat(64),
-			action: "edit_and_regenerate" as const,
-		};
-		await api.editAndRegenerate("n", "m", "  actual new prompt  ", {
-			skipRevert: false,
-			revertPlan,
-			newTextFiles: multipart ? [new File(["attachment"], "notes.txt")] : undefined,
-		});
-		const body = requests[0].body;
-		const parsed =
-			body instanceof FormData
-				? { content: body.get("content"), revertPlan: JSON.parse(String(body.get("revertPlan"))) }
-				: JSON.parse(String(body));
-		expect(parsed.content).toBe("  actual new prompt  ");
-		expect(parsed.revertPlan).toEqual(revertPlan);
-	});
-
-	describe("composer document transport", () => {
-		const doc: ComposerDocument = {
-			version: 1,
-			assets: [],
-			paragraphs: [{ children: [{ type: "text", text: "hello" }] }],
-		};
-		test.each([
-			false,
-			true,
-		])("send/queue/history edit preserve optional layout in JSON and multipart (%s)", async (multipart) => {
+	test.each([false, true])(
+		"edit transports the reviewed plan with actual content and uploads (%s)",
+		async (multipart) => {
 			Object.defineProperty(g, "localStorage", {
 				value: { getItem: () => null },
 				configurable: true,
@@ -329,65 +370,109 @@ describe("narrators API", () => {
 					return Response.json({ ok: true });
 				},
 			});
-			const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-			class TestXHR {
-				status = 200;
-				statusText = "OK";
-				responseText = '{"ok":true}';
-				onload: (() => void) | null = null;
-				open() {}
-				setRequestHeader() {}
-				getAllResponseHeaders() {
-					return "Content-Type: application/json";
-				}
-				send(body: FormData) {
-					requests.push({ body });
-					queueMicrotask(() => this.onload?.());
-				}
-			}
-			Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
-			try {
-				for (const composerDocument of [undefined, doc]) {
-					const uploads = multipart
-						? [new File(["x"], "a.txt", { type: "text/plain" })]
-						: undefined;
-					await api.sendNarratorMessage(
-						"n",
-						"hello",
-						undefined,
-						uploads,
-						undefined,
-						undefined,
-						undefined,
-						[],
-						undefined,
-						"turn",
-						{ composerDocument },
-					);
-					await api.updateBufferedMessage("n", "q", "hello", {
-						newTextFiles: uploads,
-						composerDocument,
-					});
-					await api.editAndRegenerate("n", "m", "hello", {
-						newTextFiles: uploads,
-						composerDocument,
-					});
-					for (const request of requests.splice(0)) {
-						const body = request.body;
-						if (body instanceof FormData) {
-							expect(body.has("composerDocument")).toBe(composerDocument !== undefined);
-							if (composerDocument)
-								expect(JSON.parse(String(body.get("composerDocument")))).toEqual(composerDocument);
-						} else {
-							expect(JSON.parse(String(body)).composerDocument).toEqual(composerDocument);
-						}
+			const revertPlan = {
+				planId: "reviewed-plan",
+				planHash: "a".repeat(64),
+				action: "edit_and_regenerate" as const,
+			};
+			await api.editAndRegenerate("n", "m", "  actual new prompt  ", {
+				skipRevert: false,
+				revertPlan,
+				newTextFiles: multipart ? [new File(["attachment"], "notes.txt")] : undefined,
+			});
+			const body = requests[0].body;
+			const parsed =
+				body instanceof FormData
+					? { content: body.get("content"), revertPlan: JSON.parse(String(body.get("revertPlan"))) }
+					: JSON.parse(String(body));
+			expect(parsed.content).toBe("  actual new prompt  ");
+			expect(parsed.revertPlan).toEqual(revertPlan);
+		},
+	);
+
+	describe("composer document transport", () => {
+		const doc: ComposerDocument = {
+			version: 1,
+			assets: [],
+			paragraphs: [{ children: [{ type: "text", text: "hello" }] }],
+		};
+		test.each([false, true])(
+			"send/queue/history edit preserve optional layout in JSON and multipart (%s)",
+			async (multipart) => {
+				Object.defineProperty(g, "localStorage", {
+					value: { getItem: () => null },
+					configurable: true,
+				});
+				const requests: RequestInit[] = [];
+				Object.defineProperty(g, "fetch", {
+					configurable: true,
+					value: async (_url: unknown, init: RequestInit) => {
+						requests.push(init);
+						return Response.json({ ok: true });
+					},
+				});
+				const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+				class TestXHR {
+					status = 200;
+					statusText = "OK";
+					responseText = '{"ok":true}';
+					onload: (() => void) | null = null;
+					open() {}
+					setRequestHeader() {}
+					getAllResponseHeaders() {
+						return "Content-Type: application/json";
+					}
+					send(body: FormData) {
+						requests.push({ body });
+						queueMicrotask(() => this.onload?.());
 					}
 				}
-			} finally {
-				if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
-				else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-			}
-		});
+				Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+				try {
+					for (const composerDocument of [undefined, doc]) {
+						const uploads = multipart
+							? [new File(["x"], "a.txt", { type: "text/plain" })]
+							: undefined;
+						await api.sendNarratorMessage(
+							"n",
+							"hello",
+							undefined,
+							uploads,
+							undefined,
+							undefined,
+							undefined,
+							[],
+							undefined,
+							"turn",
+							{ composerDocument },
+						);
+						await api.updateBufferedMessage("n", "q", "hello", {
+							newTextFiles: uploads,
+							composerDocument,
+						});
+						await api.editAndRegenerate("n", "m", "hello", {
+							newTextFiles: uploads,
+							composerDocument,
+						});
+						for (const request of requests.splice(0)) {
+							const body = request.body;
+							if (body instanceof FormData) {
+								expect(body.has("composerDocument")).toBe(composerDocument !== undefined);
+								if (composerDocument)
+									expect(JSON.parse(String(body.get("composerDocument")))).toEqual(
+										composerDocument,
+									);
+							} else {
+								expect(JSON.parse(String(body)).composerDocument).toEqual(composerDocument);
+							}
+						}
+					}
+				} finally {
+					if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
+					else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+				}
+			},
+		);
 		test("drafts and lazy detail endpoints carry the same document and cancellation", async () => {
 			Object.defineProperty(g, "localStorage", {
 				value: { getItem: () => null },
@@ -677,6 +762,50 @@ describe("narrators API", () => {
 		expect((await api.getPretextDocumentPage("n", { maxResponseBytes: 32 })).messages).toEqual([]);
 	});
 
+	test("manifest keeps zero boundaries, enforces its byte allowance, and detects v2-only peers", async () => {
+		Object.defineProperty(g, "localStorage", {
+			value: { getItem: () => null },
+			configurable: true,
+		});
+		const urls: string[] = [];
+		const header = {
+			kind: "narrator-window" as const,
+			rows: [],
+			throughSeq: 0,
+			messageVersion: 2,
+			hasNext: false,
+		};
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string) => {
+				urls.push(url);
+				return Response.json(
+					urls.length === 2 ? { protocol: 2, messages: [], blocks: [] } : header,
+				);
+			},
+		});
+		let bytes = 0;
+		const opts = {
+			afterSeq: -1,
+			throughSeq: 0,
+			limit: 10,
+			maxResponseBytes: 1024,
+			onResponseBytes: (n: number) => {
+				bytes = n;
+			},
+			signal: new AbortController().signal,
+		};
+		expect(await api.getPretextWindowManifest("n", opts)).toEqual(header);
+		expect(urls[0]).toContain(
+			"/narrators/n/pretext-document?manifest=1&afterSeq=-1&limit=10&throughSeq=0",
+		);
+		expect(bytes).toBeGreaterThan(0);
+		expect(await api.getPretextWindowManifest("n", opts)).toBeNull();
+		await expect(
+			api.getPretextWindowManifest("n", { ...opts, maxResponseBytes: 8 }),
+		).rejects.toMatchObject({ status: 413 });
+	});
+
 	test("ask acknowledgements keep their fields and decode the message's blocks", async () => {
 		Object.defineProperty(g, "localStorage", {
 			value: { getItem: () => null },
@@ -859,83 +988,82 @@ describe("narrators API", () => {
 		]);
 	});
 
-	test.each([
-		undefined,
-		0,
-		7,
-	])("buffer edit lease transports optional expected revision %s and original token", async (expectedRevision) => {
-		Object.defineProperty(g, "localStorage", {
-			value: { getItem: () => null },
-			configurable: true,
-		});
-		const requests: Array<{ url: string; init: RequestInit }> = [];
-		const lease = {
-			ok: true as const,
-			token: "client-token",
-			expiresAt: 123_456,
-			leaseMs: 120_000,
-			contentRevision: 0,
-		};
-		Object.defineProperty(g, "fetch", {
-			configurable: true,
-			value: async (url: unknown, init: RequestInit) => {
-				requests.push({ url: String(url), init });
-				return Response.json(init.method === "DELETE" ? { ok: true } : lease);
-			},
-		});
-		expect(
-			await api.beginBufferedMessageEdit("n/a?", "m/b#", "client-token", expectedRevision),
-		).toEqual(lease);
-		expect(await api.renewBufferedMessageEdit("n/a?", "m/b#", "client-token")).toEqual(lease);
-		expect(await api.releaseBufferedMessageEdit("n/a?", "m/b#", "client-token")).toEqual({
-			ok: true,
-		});
-		expect(requests.map(({ url }) => url)).toEqual(
-			Array(3).fill("/api/narrators/n%2Fa%3F/buffer/m%2Fb%23/edit"),
-		);
-		expect(requests.map(({ init }) => init.method)).toEqual(["POST", "PATCH", "DELETE"]);
-		expect(JSON.parse(String(requests[0].init.body))).toEqual({
-			token: "client-token",
-			...(expectedRevision !== undefined ? { expectedRevision } : {}),
-		});
-		expect(JSON.parse(String(requests[1].init.body))).toEqual({ token: "client-token" });
-		expect(new Headers(requests[2].init.headers).get("X-Buffer-Edit-Token")).toBe("client-token");
-		expect(requests[2].init.keepalive).toBe(true);
-	});
+	test.each([undefined, 0, 7])(
+		"buffer edit lease transports optional expected revision %s and original token",
+		async (expectedRevision) => {
+			Object.defineProperty(g, "localStorage", {
+				value: { getItem: () => null },
+				configurable: true,
+			});
+			const requests: Array<{ url: string; init: RequestInit }> = [];
+			const lease = {
+				ok: true as const,
+				token: "client-token",
+				expiresAt: 123_456,
+				leaseMs: 120_000,
+				contentRevision: 0,
+			};
+			Object.defineProperty(g, "fetch", {
+				configurable: true,
+				value: async (url: unknown, init: RequestInit) => {
+					requests.push({ url: String(url), init });
+					return Response.json(init.method === "DELETE" ? { ok: true } : lease);
+				},
+			});
+			expect(
+				await api.beginBufferedMessageEdit("n/a?", "m/b#", "client-token", expectedRevision),
+			).toEqual(lease);
+			expect(await api.renewBufferedMessageEdit("n/a?", "m/b#", "client-token")).toEqual(lease);
+			expect(await api.releaseBufferedMessageEdit("n/a?", "m/b#", "client-token")).toEqual({
+				ok: true,
+			});
+			expect(requests.map(({ url }) => url)).toEqual(
+				Array(3).fill("/api/narrators/n%2Fa%3F/buffer/m%2Fb%23/edit"),
+			);
+			expect(requests.map(({ init }) => init.method)).toEqual(["POST", "PATCH", "DELETE"]);
+			expect(JSON.parse(String(requests[0].init.body))).toEqual({
+				token: "client-token",
+				...(expectedRevision !== undefined ? { expectedRevision } : {}),
+			});
+			expect(JSON.parse(String(requests[1].init.body))).toEqual({ token: "client-token" });
+			expect(new Headers(requests[2].init.headers).get("X-Buffer-Edit-Token")).toBe("client-token");
+			expect(requests[2].init.keepalive).toBe(true);
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("buffer save forwards edit token for JSON and binary uploads (multipart=%s)", async (multipart) => {
-		Object.defineProperty(g, "localStorage", {
-			value: { getItem: () => null },
-			configurable: true,
-		});
-		let saved: RequestInit | undefined;
-		Object.defineProperty(g, "fetch", {
-			configurable: true,
-			value: async (_url: unknown, init: RequestInit) => {
-				saved = init;
-				return Response.json({ ok: true });
-			},
-		});
-		const image = new File(["png"], "image.png", { type: "image/png" });
-		await api.updateBufferedMessage(
-			"n",
-			"m",
-			"draft",
-			{ newImages: multipart ? [image] : [] },
-			"edit-token",
-		);
-		expect(saved?.method).toBe("PATCH");
-		expect(new Headers(saved?.headers).get("X-Buffer-Edit-Token")).toBe("edit-token");
-		if (multipart) {
-			expect(saved?.body).toBeInstanceOf(FormData);
-			expect(new Headers(saved?.headers).has("Content-Type")).toBe(false);
-		} else {
-			expect(JSON.parse(String(saved?.body)).text).toBe("draft");
-		}
-	});
+	test.each([false, true])(
+		"buffer save forwards edit token for JSON and binary uploads (multipart=%s)",
+		async (multipart) => {
+			Object.defineProperty(g, "localStorage", {
+				value: { getItem: () => null },
+				configurable: true,
+			});
+			let saved: RequestInit | undefined;
+			Object.defineProperty(g, "fetch", {
+				configurable: true,
+				value: async (_url: unknown, init: RequestInit) => {
+					saved = init;
+					return Response.json({ ok: true });
+				},
+			});
+			const image = new File(["png"], "image.png", { type: "image/png" });
+			await api.updateBufferedMessage(
+				"n",
+				"m",
+				"draft",
+				{ newImages: multipart ? [image] : [] },
+				"edit-token",
+			);
+			expect(saved?.method).toBe("PATCH");
+			expect(new Headers(saved?.headers).get("X-Buffer-Edit-Token")).toBe("edit-token");
+			if (multipart) {
+				expect(saved?.body).toBeInstanceOf(FormData);
+				expect(new Headers(saved?.headers).has("Content-Type")).toBe(false);
+			} else {
+				expect(JSON.parse(String(saved?.body)).text).toBe("draft");
+			}
+		},
+	);
 
 	test("keeps the edit draft unless the request explicitly succeeds", () => {
 		expect(shouldClearEditDraft(true)).toBe(true);
@@ -1135,246 +1263,252 @@ describe("narrators API", () => {
 	});
 
 	describe("native media request fields", () => {
-		test.each([
-			"audio/wav",
-			"video/mp4",
-		])("media-only %s send/edit/queue use binary multipart and preserve explicit keep lists", async (mediaType) => {
-			Object.defineProperty(g, "localStorage", {
-				value: { getItem: () => null },
-				configurable: true,
-			});
-			const requests: RequestInit[] = [];
-			Object.defineProperty(g, "fetch", {
-				configurable: true,
-				value: async (_url: unknown, init: RequestInit) => {
-					requests.push(init);
-					return Response.json({ ok: true });
-				},
-			});
-			const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-			class MediaXHR {
-				status = 200;
-				statusText = "OK";
-				responseText = '{"ok":true}';
-				onload: (() => void) | null = null;
-				open() {}
-				setRequestHeader() {}
-				getAllResponseHeaders() {
-					return "Content-Type: application/json";
-				}
-				send(body: FormData) {
-					requests.push({ method: "POST", body });
-					queueMicrotask(() => this.onload?.());
-				}
-			}
-			Object.defineProperty(globalThis, "XMLHttpRequest", { value: MediaXHR, configurable: true });
-			try {
-				const file = new File(
-					[new Uint8Array([0, 255, 128])],
-					mediaType === "audio/wav" ? "voice.wav" : "clip.mp4",
-					{ type: mediaType },
-				);
-				await api.sendNarratorMessage(
-					"n",
-					"",
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					[file],
-				);
-				for (const keepMediaIds of [undefined, [], ["kept-media"]]) {
-					await api.editAndRegenerate("n", "m", "", { keepMediaIds, newMedia: [file] });
-					await api.updateBufferedMessage("n", "q", "", { keepMediaIds, newMedia: [file] });
-					for (const request of requests.splice(0)) {
-						expect(request.body).toBeInstanceOf(FormData);
-						const form = request.body as FormData;
-						expect(form.getAll("media")).toHaveLength(1);
-						expect(form.getAll("images")).toEqual([]);
-						expect(form.getAll("textFiles")).toEqual([]);
-						expect(new Uint8Array(await (form.get("media") as File).arrayBuffer())).toEqual(
-							new Uint8Array([0, 255, 128]),
-						);
-						if (!form.has("message")) {
-							expect(form.has("keepMediaIds")).toBe(keepMediaIds !== undefined);
-							if (keepMediaIds !== undefined)
-								expect(JSON.parse(String(form.get("keepMediaIds")))).toEqual(keepMediaIds);
-						}
+		test.each(["audio/wav", "video/mp4"])(
+			"media-only %s send/edit/queue use binary multipart and preserve explicit keep lists",
+			async (mediaType) => {
+				Object.defineProperty(g, "localStorage", {
+					value: { getItem: () => null },
+					configurable: true,
+				});
+				const requests: RequestInit[] = [];
+				Object.defineProperty(g, "fetch", {
+					configurable: true,
+					value: async (_url: unknown, init: RequestInit) => {
+						requests.push(init);
+						return Response.json({ ok: true });
+					},
+				});
+				const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+				class MediaXHR {
+					status = 200;
+					statusText = "OK";
+					responseText = '{"ok":true}';
+					onload: (() => void) | null = null;
+					open() {}
+					setRequestHeader() {}
+					getAllResponseHeaders() {
+						return "Content-Type: application/json";
+					}
+					send(body: FormData) {
+						requests.push({ method: "POST", body });
+						queueMicrotask(() => this.onload?.());
 					}
 				}
-				await api.editAndRegenerate("n", "m", "text only", { keepMediaIds: [] });
-				await api.updateBufferedMessage("n", "q", "text only", { keepMediaIds: [] });
-				for (const request of requests)
-					expect(JSON.parse(String(request.body)).keepMediaIds).toEqual([]);
-			} finally {
-				if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
-				else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-			}
-		});
+				Object.defineProperty(globalThis, "XMLHttpRequest", {
+					value: MediaXHR,
+					configurable: true,
+				});
+				try {
+					const file = new File(
+						[new Uint8Array([0, 255, 128])],
+						mediaType === "audio/wav" ? "voice.wav" : "clip.mp4",
+						{ type: mediaType },
+					);
+					await api.sendNarratorMessage(
+						"n",
+						"",
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						[file],
+					);
+					for (const keepMediaIds of [undefined, [], ["kept-media"]]) {
+						await api.editAndRegenerate("n", "m", "", { keepMediaIds, newMedia: [file] });
+						await api.updateBufferedMessage("n", "q", "", { keepMediaIds, newMedia: [file] });
+						for (const request of requests.splice(0)) {
+							expect(request.body).toBeInstanceOf(FormData);
+							const form = request.body as FormData;
+							expect(form.getAll("media")).toHaveLength(1);
+							expect(form.getAll("images")).toEqual([]);
+							expect(form.getAll("textFiles")).toEqual([]);
+							expect(new Uint8Array(await (form.get("media") as File).arrayBuffer())).toEqual(
+								new Uint8Array([0, 255, 128]),
+							);
+							if (!form.has("message")) {
+								expect(form.has("keepMediaIds")).toBe(keepMediaIds !== undefined);
+								if (keepMediaIds !== undefined)
+									expect(JSON.parse(String(form.get("keepMediaIds")))).toEqual(keepMediaIds);
+							}
+						}
+					}
+					await api.editAndRegenerate("n", "m", "text only", { keepMediaIds: [] });
+					await api.updateBufferedMessage("n", "q", "text only", { keepMediaIds: [] });
+					for (const request of requests)
+						expect(JSON.parse(String(request.body)).keepMediaIds).toEqual([]);
+				} finally {
+					if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
+					else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+				}
+			},
+		);
 	});
 
 	describe("interrupt-and-insert request fields", () => {
-		test.each([
-			false,
-			true,
-		])("one prioritized message request (multipart=%s)", async (multipart) => {
-			Object.defineProperty(g, "localStorage", {
-				value: { getItem: () => null },
-				configurable: true,
-			});
-			const requests: { url: string; method?: string; body?: BodyInit | null }[] = [];
-			Object.defineProperty(g, "fetch", {
-				value: async (url: string, init: RequestInit) => {
-					requests.push({ url, method: init.method, body: init.body });
-					return Response.json({ buffered: true, id: "replacement" }, { status: 202 });
-				},
-				configurable: true,
-			});
-			const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-			class TestXHR {
-				status = 202;
-				statusText = "Accepted";
-				responseText = '{"buffered":true,"id":"replacement"}';
-				onload: (() => void) | null = null;
-				url = "";
-				method = "";
-				open(method: string, url: string) {
-					this.method = method;
-					this.url = url;
-				}
-				setRequestHeader() {}
-				getAllResponseHeaders() {
-					return "Content-Type: application/json";
-				}
-				send(body: FormData) {
-					requests.push({ url: this.url, method: this.method, body });
-					queueMicrotask(() => this.onload?.());
-				}
-			}
-			Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
-			try {
-				for (const interrupt of [undefined, false, true]) {
-					requests.length = 0;
-					const images = multipart
-						? [new File(["image"], "a.png", { type: "image/png" })]
-						: undefined;
-					const textFiles = multipart ? [new File(["text"], "a.txt")] : undefined;
-					const refs = [{ id: "ref", deviceId: "remote", path: "/work/a.ts", label: "a.ts" }];
-					expect(
-						await api.sendNarratorMessage(
-							"n",
-							"replace",
-							images,
-							textFiles,
-							false,
-							undefined,
-							undefined,
-							refs,
-							interrupt,
-						),
-					).toEqual({ buffered: true, id: "replacement" });
-					expect(requests).toHaveLength(1);
-					expect(requests[0]).toMatchObject({ url: "/api/narrators/n/messages", method: "POST" });
-					if (multipart) {
-						const form = requests[0].body as FormData;
-						expect(form.get("interrupt")).toBe(interrupt ? "true" : null);
-						expect(form.get("priority")).toBe(interrupt ? "true" : null);
-						expect(form.get("message")).toBe("replace");
-						expect(form.getAll("images")).toHaveLength(1);
-						expect(form.getAll("textFiles")).toHaveLength(1);
-						expect(JSON.parse(String(form.get("fileReferences")))).toEqual(refs);
-					} else {
-						expect(JSON.parse(String(requests[0].body))).toEqual({
-							message: "replace",
-							fileReferences: refs,
-							...(interrupt ? { interrupt: true, priority: true } : {}),
-						});
+		test.each([false, true])(
+			"one prioritized message request (multipart=%s)",
+			async (multipart) => {
+				Object.defineProperty(g, "localStorage", {
+					value: { getItem: () => null },
+					configurable: true,
+				});
+				const requests: { url: string; method?: string; body?: BodyInit | null }[] = [];
+				Object.defineProperty(g, "fetch", {
+					value: async (url: string, init: RequestInit) => {
+						requests.push({ url, method: init.method, body: init.body });
+						return Response.json({ buffered: true, id: "replacement" }, { status: 202 });
+					},
+					configurable: true,
+				});
+				const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+				class TestXHR {
+					status = 202;
+					statusText = "Accepted";
+					responseText = '{"buffered":true,"id":"replacement"}';
+					onload: (() => void) | null = null;
+					url = "";
+					method = "";
+					open(method: string, url: string) {
+						this.method = method;
+						this.url = url;
+					}
+					setRequestHeader() {}
+					getAllResponseHeaders() {
+						return "Content-Type: application/json";
+					}
+					send(body: FormData) {
+						requests.push({ url: this.url, method: this.method, body });
+						queueMicrotask(() => this.onload?.());
 					}
 				}
-			} finally {
-				if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
-				else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-			}
-		});
+				Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+				try {
+					for (const interrupt of [undefined, false, true]) {
+						requests.length = 0;
+						const images = multipart
+							? [new File(["image"], "a.png", { type: "image/png" })]
+							: undefined;
+						const textFiles = multipart ? [new File(["text"], "a.txt")] : undefined;
+						const refs = [{ id: "ref", deviceId: "remote", path: "/work/a.ts", label: "a.ts" }];
+						expect(
+							await api.sendNarratorMessage(
+								"n",
+								"replace",
+								images,
+								textFiles,
+								false,
+								undefined,
+								undefined,
+								refs,
+								interrupt,
+							),
+						).toEqual({ buffered: true, id: "replacement" });
+						expect(requests).toHaveLength(1);
+						expect(requests[0]).toMatchObject({ url: "/api/narrators/n/messages", method: "POST" });
+						if (multipart) {
+							const form = requests[0].body as FormData;
+							expect(form.get("interrupt")).toBe(interrupt ? "true" : null);
+							expect(form.get("priority")).toBe(interrupt ? "true" : null);
+							expect(form.get("message")).toBe("replace");
+							expect(form.getAll("images")).toHaveLength(1);
+							expect(form.getAll("textFiles")).toHaveLength(1);
+							expect(JSON.parse(String(form.get("fileReferences")))).toEqual(refs);
+						} else {
+							expect(JSON.parse(String(requests[0].body))).toEqual({
+								message: "replace",
+								fileReferences: refs,
+								...(interrupt ? { interrupt: true, priority: true } : {}),
+							});
+						}
+					}
+				} finally {
+					if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
+					else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+				}
+			},
+		);
 	});
 
 	describe("file reference request fields", () => {
 		const reference = { id: "ref-1", deviceId: "RemoteCaseID", path: "/work/a.ts", label: "a.ts" };
 
-		test.each([
-			false,
-			true,
-		])("send/edit/queue agree on omitted, empty and populated refs (multipart=%s)", async (multipart) => {
-			Object.defineProperty(g, "localStorage", {
-				value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-				configurable: true,
-			});
-			const requests: RequestInit[] = [];
-			Object.defineProperty(g, "fetch", {
-				value: async (_url: unknown, init: RequestInit) => {
-					requests.push(init);
-					return Response.json({ ok: true });
-				},
-				configurable: true,
-			});
-			const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
-			class TestXHR {
-				status = 200;
-				statusText = "OK";
-				responseText = '{"ok":true}';
-				onload: (() => void) | null = null;
-				open() {}
-				setRequestHeader() {}
-				getAllResponseHeaders() {
-					return "Content-Type: application/json";
-				}
-				send(body: FormData) {
-					requests.push({ method: "POST", body });
-					queueMicrotask(() => this.onload?.());
-				}
-			}
-			Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
-			try {
-				for (const fileReferences of [undefined, [], [reference]]) {
-					const uploads = multipart
-						? [new File(["x"], "a.txt", { type: "text/plain" })]
-						: undefined;
-					await api.sendNarratorMessage(
-						"n",
-						"",
-						undefined,
-						uploads,
-						true,
-						undefined,
-						undefined,
-						fileReferences,
-					);
-					await api.editAndRegenerate("n", "m", "", { newTextFiles: uploads, fileReferences });
-					await api.updateBufferedMessage("n", "q", "", { newTextFiles: uploads, fileReferences });
-					for (const request of requests.splice(0)) {
-						if (multipart) {
-							expect(request.body).toBeInstanceOf(FormData);
-							const form = request.body as FormData;
-							expect(form.has("fileReferences")).toBe(fileReferences !== undefined);
-							if (fileReferences !== undefined)
-								expect(JSON.parse(String(form.get("fileReferences")))).toEqual(fileReferences);
-						} else {
-							const body = JSON.parse(String(request.body));
-							expect("fileReferences" in body).toBe(fileReferences !== undefined);
-							expect(body.fileReferences).toEqual(fileReferences);
-						}
+		test.each([false, true])(
+			"send/edit/queue agree on omitted, empty and populated refs (multipart=%s)",
+			async (multipart) => {
+				Object.defineProperty(g, "localStorage", {
+					value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+					configurable: true,
+				});
+				const requests: RequestInit[] = [];
+				Object.defineProperty(g, "fetch", {
+					value: async (_url: unknown, init: RequestInit) => {
+						requests.push(init);
+						return Response.json({ ok: true });
+					},
+					configurable: true,
+				});
+				const originalXHR = Object.getOwnPropertyDescriptor(globalThis, "XMLHttpRequest");
+				class TestXHR {
+					status = 200;
+					statusText = "OK";
+					responseText = '{"ok":true}';
+					onload: (() => void) | null = null;
+					open() {}
+					setRequestHeader() {}
+					getAllResponseHeaders() {
+						return "Content-Type: application/json";
+					}
+					send(body: FormData) {
+						requests.push({ method: "POST", body });
+						queueMicrotask(() => this.onload?.());
 					}
 				}
-			} finally {
-				if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
-				else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-			}
-		});
+				Object.defineProperty(globalThis, "XMLHttpRequest", { value: TestXHR, configurable: true });
+				try {
+					for (const fileReferences of [undefined, [], [reference]]) {
+						const uploads = multipart
+							? [new File(["x"], "a.txt", { type: "text/plain" })]
+							: undefined;
+						await api.sendNarratorMessage(
+							"n",
+							"",
+							undefined,
+							uploads,
+							true,
+							undefined,
+							undefined,
+							fileReferences,
+						);
+						await api.editAndRegenerate("n", "m", "", { newTextFiles: uploads, fileReferences });
+						await api.updateBufferedMessage("n", "q", "", {
+							newTextFiles: uploads,
+							fileReferences,
+						});
+						for (const request of requests.splice(0)) {
+							if (multipart) {
+								expect(request.body).toBeInstanceOf(FormData);
+								const form = request.body as FormData;
+								expect(form.has("fileReferences")).toBe(fileReferences !== undefined);
+								if (fileReferences !== undefined)
+									expect(JSON.parse(String(form.get("fileReferences")))).toEqual(fileReferences);
+							} else {
+								const body = JSON.parse(String(request.body));
+								expect("fileReferences" in body).toBe(fileReferences !== undefined);
+								expect(body.fileReferences).toEqual(fileReferences);
+							}
+						}
+					}
+				} finally {
+					if (originalXHR) Object.defineProperty(globalThis, "XMLHttpRequest", originalXHR);
+					else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
+				}
+			},
+		);
 
 		test("reference-only drafts share the text sync request", async () => {
 			Object.defineProperty(g, "localStorage", {

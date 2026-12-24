@@ -3,8 +3,8 @@ import { AppError } from "@server/lib/errors";
 import {
 	GEN_UI_DIRECTORY,
 	GEN_UI_ENTRY,
-	type GenUiFileReference,
 	GEN_UI_FILE_LIMITS as LIMITS,
+	type GenUiFileReference,
 } from "@shared/gen-ui-files";
 import type { WorkspaceContext } from "@shared/workspace-context";
 
@@ -85,6 +85,9 @@ export function assertReferenceWorkspace(
 			409,
 		);
 }
+/** Only an in-flight render carries this fence. The persisted v1 parser never accepts it. */
+export type PreviewReference = GenUiFileReference & { liveRevision?: number };
+
 export interface SourceFile {
 	path: string;
 	bytes: Uint8Array;

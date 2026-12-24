@@ -36,7 +36,7 @@ const globals = {
 	window,
 	document: window.document,
 	Document: window.Document,
-	navigator: { userAgent: "Desktop" },
+	navigator: { ...window.navigator, userAgent: "Desktop" },
 	HTMLElement: window.HTMLElement,
 	HTMLInputElement: window.HTMLInputElement,
 	Element: window.Element,
@@ -294,8 +294,6 @@ async function renderSection(
 								onChanged={async () => {}}
 								onDeleted={() => {}}
 								hiddenModels={new Set()}
-								modelProtocols={{}}
-								onModelProtocolChange={() => {}}
 								onToggleHidden={() => {}}
 							/>
 						</ConfirmDialogContext.Provider>
@@ -309,6 +307,12 @@ async function renderSection(
 async function inputAmount(value: string) {
 	const input = container.querySelector("input");
 	if (!input) throw new Error("Missing amount input");
+	// NumberInput repositions the caret as it formats the value. linkedom has no selection API.
+	input.setSelectionRange = (start, end) => {
+		input.selectionStart = start;
+		input.selectionEnd = end;
+	};
+	input.setSelectionRange(value.length, value.length);
 	await act(async () => {
 		input.dispatchEvent(new window.Event("focusin", { bubbles: true }));
 		const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -354,44 +358,44 @@ async function recovery(action = "top_up_balance") {
 	await settle();
 }
 describe("TokenDance recharge behavior", () => {
-	it.each([
-		"replace",
-		"add",
-	] as const)("an unmarked connection requires an explicit %s choice before OAuth", async (mode) => {
-		const choices: Array<TokenDanceLoginChoice | undefined> = [];
-		await renderSection({
-			connection: { ...connection, unboundKeys: [{ id: "old-slot", label: "Old login" }] },
-			onLogin: async (choice) => {
-				choices.push(choice);
-			},
-		});
-		expect(button(settings.tokendance.reauthorize).disabled).toBe(true);
-		const select = container.querySelector(
-			`input[placeholder="${settings.tokendance.loginChoicePlaceholder}"]`,
-		);
-		if (!select) throw new Error("Missing login slot choice");
-		await act(async () => {
-			select.dispatchEvent(new window.Event("click", { bubbles: true }));
-		});
-		await settle();
-		const label =
-			mode === "add"
-				? settings.tokendance.loginKeepKeys
-				: settings.tokendance.loginReplaceKey.replace("{{key}}", "Old login");
-		const option = [...document.querySelectorAll('[role="option"]')].find(
-			(entry) => entry.textContent === label,
-		);
-		if (!option) throw new Error(`Missing option ${label}: ${document.body.textContent}`);
-		await act(async () => {
-			option.dispatchEvent(new window.Event("click", { bubbles: true }));
-		});
-		await settle();
-		expect(button(settings.tokendance.reauthorize).disabled).toBe(false);
-		await act(async () => {
-			button(settings.tokendance.reauthorize).click();
-		});
-		expect(choices).toEqual([mode === "replace" ? { mode, credentialId: "old-slot" } : { mode }]);
-	});
+	it.each(["replace", "add"] as const)(
+		"an unmarked connection requires an explicit %s choice before OAuth",
+		async (mode) => {
+			const choices: Array<TokenDanceLoginChoice | undefined> = [];
+			await renderSection({
+				connection: { ...connection, unboundKeys: [{ id: "old-slot", label: "Old login" }] },
+				onLogin: async (choice) => {
+					choices.push(choice);
+				},
+			});
+			expect(button(settings.tokendance.reauthorize).disabled).toBe(true);
+			const select = container.querySelector(
+				`input[placeholder="${settings.tokendance.loginChoicePlaceholder}"]`,
+			);
+			if (!select) throw new Error("Missing login slot choice");
+			await act(async () => {
+				select.dispatchEvent(new window.Event("click", { bubbles: true }));
+			});
+			await settle();
+			const label =
+				mode === "add"
+					? settings.tokendance.loginKeepKeys
+					: settings.tokendance.loginReplaceKey.replace("{{key}}", "Old login");
+			const option = [...document.querySelectorAll('[role="option"]')].find(
+				(entry) => entry.textContent === label,
+			);
+			if (!option) throw new Error(`Missing option ${label}: ${document.body.textContent}`);
+			await act(async () => {
+				option.dispatchEvent(new window.Event("click", { bubbles: true }));
+			});
+			await settle();
+			expect(button(settings.tokendance.reauthorize).disabled).toBe(false);
+			await act(async () => {
+				button(settings.tokendance.reauthorize).click();
+			});
+			expect(choices).toEqual([mode === "replace" ? { mode, credentialId: "old-slot" } : { mode }]);
+		},
+	);
 	it("a single ready TokenDance key exposes its working network editor", async () => {
 		getKeys.mockResolvedValue({
 			keys: [
@@ -419,16 +423,16 @@ describe("TokenDance recharge behavior", () => {
 		);
 	});
 
-	it.each([
-		undefined,
-		"invalid",
-	])("missing or malformed billing marker %s never creates an order", async (billingInstance) => {
-		getConnection.mockResolvedValue({ ...connection, billingInstance });
-		await render();
-		expect(container.textContent).toContain(errors.tokendanceRechargeBackendNotReady);
-		expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
-		expect(create).not.toHaveBeenCalled();
-	});
+	it.each([undefined, "invalid"])(
+		"missing or malformed billing marker %s never creates an order",
+		async (billingInstance) => {
+			getConnection.mockResolvedValue({ ...connection, billingInstance });
+			await render();
+			expect(container.textContent).toContain(errors.tokendanceRechargeBackendNotReady);
+			expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
+			expect(create).not.toHaveBeenCalled();
+		},
+	);
 	it("opening waits for a fresh connection and sends its marker rather than a cached one", async () => {
 		qc.setQueryData(["tokendance", "connection", "admin"], connection);
 		let resolve!: (value: TokenDancePublicConnection) => void;
@@ -453,29 +457,32 @@ describe("TokenDance recharge behavior", () => {
 	it.each([
 		{ ...connection, generation: 5 },
 		{ ...connection, generation: 6, disabled: true },
-	])("ignores outdated connection cache until the opening's fresh read completes (%j)", async (cached) => {
-		qc.setQueryData(["settings"], { tokendance: connection });
-		qc.setQueryData(["tokendance", "connection", "admin"], cached);
-		let resolve!: (value: TokenDancePublicConnection) => void;
-		getConnection.mockImplementation(
-			() =>
-				new Promise((done) => {
-					resolve = done;
-				}),
-		);
-		await render();
-		expect(closed).toBe(0);
-		expect(create).not.toHaveBeenCalled();
-		expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
-		await act(async () => {
-			resolve(connection);
-		});
-		await settle();
-		expect(closed).toBe(0);
-		await confirm();
-		expect(create).toHaveBeenCalledTimes(1);
-		expect(create.mock.calls[0][0].generation).toBe(connection.generation);
-	});
+	])(
+		"ignores outdated connection cache until the opening's fresh read completes (%j)",
+		async (cached) => {
+			qc.setQueryData(["settings"], { tokendance: connection });
+			qc.setQueryData(["tokendance", "connection", "admin"], cached);
+			let resolve!: (value: TokenDancePublicConnection) => void;
+			getConnection.mockImplementation(
+				() =>
+					new Promise((done) => {
+						resolve = done;
+					}),
+			);
+			await render();
+			expect(closed).toBe(0);
+			expect(create).not.toHaveBeenCalled();
+			expect(container.textContent).not.toContain(errors.tokendanceRechargeConfirm);
+			await act(async () => {
+				resolve(connection);
+			});
+			await settle();
+			expect(closed).toBe(0);
+			await confirm();
+			expect(create).toHaveBeenCalledTimes(1);
+			expect(create.mock.calls[0][0].generation).toBe(connection.generation);
+		},
+	);
 	it("closes when the fresh opening read confirms that the connection is disabled", async () => {
 		qc.setQueryData(["tokendance", "connection", "admin"], connection);
 		getConnection.mockResolvedValue({ ...connection, disabled: true });
@@ -552,44 +559,41 @@ describe("TokenDance recharge behavior", () => {
 		expect(closed).toBe(1);
 		expect(paid).toBe(1);
 	});
-	it.each([
-		"rejected",
-		"hasError",
-	] as const)("balance refresh %s keeps confirmed payment successful", async (failure) => {
-		if (failure === "rejected") refresh.mockRejectedValue(new Error("PRIVATE BALANCE ERROR"));
-		else refresh.mockResolvedValue(snapshots({ hasError: true }));
-		create.mockResolvedValue({ session: session("paid") });
-		await render();
-		await confirm();
-		expect(container.textContent).toContain(errors.tokendancePayment_paid);
-		expect(container.textContent).toContain(errors.tokendanceRechargeBalanceDelayed);
-		expect(container.textContent).not.toContain(errors.tokendanceRechargeFailed);
-		expect(container.textContent).not.toContain("PRIVATE");
-		expect(container.textContent).not.toContain(errors.tokendanceRechargeNotice);
-		expect(button(errors.tokendanceRechargeDone)).toBeTruthy();
-		expect(create).toHaveBeenCalledTimes(1);
-		expect(refresh).toHaveBeenCalledTimes(1);
-		expect(paid).toBe(1);
-	});
-	it.each([
-		"failed",
-		"closed",
-		"refunded",
-		"expired",
-		"pending",
-	] as const)("final expiry status %s never credits and does not repoll", async (status) => {
-		create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
-		poll.mockResolvedValue({ session: session(status) });
-		await render();
-		await confirm();
-		expect(poll).toHaveBeenCalledTimes(1);
-		expect(refresh).not.toHaveBeenCalled();
-		expect(paid).toBe(0);
-		expect(container.textContent).toContain(
-			errors[`tokendancePayment_${status === "pending" ? "expired" : status}`],
-		);
-		expect([...timers.values()].some((timer) => timer.delay === 3000)).toBe(false);
-	});
+	it.each(["rejected", "hasError"] as const)(
+		"balance refresh %s keeps confirmed payment successful",
+		async (failure) => {
+			if (failure === "rejected") refresh.mockRejectedValue(new Error("PRIVATE BALANCE ERROR"));
+			else refresh.mockResolvedValue(snapshots({ hasError: true }));
+			create.mockResolvedValue({ session: session("paid") });
+			await render();
+			await confirm();
+			expect(container.textContent).toContain(errors.tokendancePayment_paid);
+			expect(container.textContent).toContain(errors.tokendanceRechargeBalanceDelayed);
+			expect(container.textContent).not.toContain(errors.tokendanceRechargeFailed);
+			expect(container.textContent).not.toContain("PRIVATE");
+			expect(container.textContent).not.toContain(errors.tokendanceRechargeNotice);
+			expect(button(errors.tokendanceRechargeDone)).toBeTruthy();
+			expect(create).toHaveBeenCalledTimes(1);
+			expect(refresh).toHaveBeenCalledTimes(1);
+			expect(paid).toBe(1);
+		},
+	);
+	it.each(["failed", "closed", "refunded", "expired", "pending"] as const)(
+		"final expiry status %s never credits and does not repoll",
+		async (status) => {
+			create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
+			poll.mockResolvedValue({ session: session(status) });
+			await render();
+			await confirm();
+			expect(poll).toHaveBeenCalledTimes(1);
+			expect(refresh).not.toHaveBeenCalled();
+			expect(paid).toBe(0);
+			expect(container.textContent).toContain(
+				errors[`tokendancePayment_${status === "pending" ? "expired" : status}`],
+			);
+			expect([...timers.values()].some((timer) => timer.delay === 3000)).toBe(false);
+		},
+	);
 	it("final query failure offers safe verification advice rather than blind recharge", async () => {
 		create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
 		poll.mockRejectedValue(new Error("PRIVATE final status failure"));
@@ -649,42 +653,41 @@ describe("TokenDance recharge behavior", () => {
 		expect(refresh).not.toHaveBeenCalled();
 		expect(paid).toBe(0);
 	});
-	it.each([
-		"actor",
-		"generation",
-		"billing",
-	] as const)("%s changes abort an in-flight final check", async (change) => {
-		let resolve!: (value: { session: TokenDancePaymentSession }) => void;
-		create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
-		poll.mockImplementation(
-			() =>
-				new Promise((done) => {
-					resolve = done;
-				}),
-		);
-		await render();
-		await confirm();
-		const signal = poll.mock.calls[0][1]?.signal;
-		await act(async () => {
-			if (change === "actor") qc.setQueryData(["auth", "me"], { id: "other", role: "admin" });
-			else
-				qc.setQueryData(["tokendance", "connection", "admin"], {
-					...connection,
-					...(change === "generation"
-						? { generation: 8 }
-						: { billingInstance: "fedcba9876543210fedcba9876543210" }),
-				});
-		});
-		await settle();
-		expect(signal?.aborted).toBe(true);
-		await act(async () => {
-			resolve({ session: session("paid") });
-		});
-		await settle();
-		expect(refresh).not.toHaveBeenCalled();
-		expect(paid).toBe(0);
-		expect(create).toHaveBeenCalledTimes(1);
-	});
+	it.each(["actor", "generation", "billing"] as const)(
+		"%s changes abort an in-flight final check",
+		async (change) => {
+			let resolve!: (value: { session: TokenDancePaymentSession }) => void;
+			create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
+			poll.mockImplementation(
+				() =>
+					new Promise((done) => {
+						resolve = done;
+					}),
+			);
+			await render();
+			await confirm();
+			const signal = poll.mock.calls[0][1]?.signal;
+			await act(async () => {
+				if (change === "actor") qc.setQueryData(["auth", "me"], { id: "other", role: "admin" });
+				else
+					qc.setQueryData(["tokendance", "connection", "admin"], {
+						...connection,
+						...(change === "generation"
+							? { generation: 8 }
+							: { billingInstance: "fedcba9876543210fedcba9876543210" }),
+					});
+			});
+			await settle();
+			expect(signal?.aborted).toBe(true);
+			await act(async () => {
+				resolve({ session: session("paid") });
+			});
+			await settle();
+			expect(refresh).not.toHaveBeenCalled();
+			expect(paid).toBe(0);
+			expect(create).toHaveBeenCalledTimes(1);
+		},
+	);
 	it("expiry and normal-poll callbacks racing at the exact deadline make one final query", async () => {
 		create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() + 10000 } });
 		await render();
@@ -1035,20 +1038,18 @@ describe("TokenDance recharge behavior", () => {
 		expect(qc.getQueryData<typeof balance>(quotaSnapshotsReadKey())).toEqual(balance);
 		expect([...timers.values()].some((timer) => timer.delay === 3000)).toBe(false);
 	});
-	it.each([
-		"failed",
-		"closed",
-		"refunded",
-		"expired",
-	] as const)("stops on %s without crediting", async (status) => {
-		poll.mockResolvedValue({ session: session(status) });
-		await render();
-		await confirm();
-		await tick(3000);
-		expect(refresh).not.toHaveBeenCalled();
-		expect(paid).toBe(0);
-		expect([...timers.values()].some((timer) => timer.delay === 3000)).toBe(false);
-	});
+	it.each(["failed", "closed", "refunded", "expired"] as const)(
+		"stops on %s without crediting",
+		async (status) => {
+			poll.mockResolvedValue({ session: session(status) });
+			await render();
+			await confirm();
+			await tick(3000);
+			expect(refresh).not.toHaveBeenCalled();
+			expect(paid).toBe(0);
+			expect([...timers.values()].some((timer) => timer.delay === 3000)).toBe(false);
+		},
+	);
 	it("performs one final check for already expired pending orders", async () => {
 		create.mockResolvedValue({ session: { ...session(), expiresAt: Date.now() - 1 } });
 		await render();

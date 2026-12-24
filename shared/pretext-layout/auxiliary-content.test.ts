@@ -6,7 +6,7 @@ import {
 	auxiliaryContentViews,
 	buildAuxiliaryContentData,
 } from "./auxiliary-content";
-import { type AdapterMessage, adaptActivityUnit, adaptSegment } from "./segment-adapter";
+import { adaptActivityUnit, type AdapterMessage, adaptSegment } from "./segment-adapter";
 
 function message(
 	blocks: { type: string; [key: string]: unknown }[],
@@ -323,7 +323,7 @@ describe("auxiliary content projection", () => {
 				{ kind: "tool-run", items: [ask], sourceMessages: [msg] },
 				{ lod: 3, compactAuxiliaryContent: true, resolveQuestionStatus: () => questionStatus },
 			);
-			expect(spec.opts?.preferOpen).toBe(questionStatus !== "answered");
+			expect(spec.opts?.preferOpen).toBe(true);
 		}
 	});
 

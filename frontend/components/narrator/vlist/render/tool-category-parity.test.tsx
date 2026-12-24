@@ -9,7 +9,7 @@
  * got `undefined`, and Mantine's colour parser threw ("Failed to parse color"),
  * taking the whole narrator view down with the root error boundary.
  *
- * The compile-time check below fails `tsgo` the moment the two unions drift; the
+ * The compile-time check below fails the moment the two unions drift; the
  * runtime cases cover the tables, the chip a ScheduledTask card actually paints,
  * and the gray fallback that keeps an unknown category from throwing.
  */
@@ -20,11 +20,11 @@ import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-	type ToolCategory as ClassifierCategory,
 	getCategory,
 	getCategoryColor,
+	type ToolCategory as ClassifierCategory,
 } from "../../tool-call/tool-display";
-import type { ToolCategory as MeasureCategory, ToolCallData } from "../measure/measure-tool-call";
+import type { ToolCallData, ToolCategory as MeasureCategory } from "../measure/measure-tool-call";
 import { installCanvasStub } from "../measure/test-canvas-stub";
 import { categoryIcon } from "./category-icons";
 import { CATEGORY_COLOR, categoryColor, RenderToolCall } from "./RenderToolCall";
@@ -44,7 +44,7 @@ beforeAll(async () => {
 /**
  * Every category the CLASSIFIER can emit, enumerated independently of the vlist
  * tables (iterating `Object.keys(CATEGORY_COLOR)` would skip exactly the missing key).
- * `satisfies Record<…>` makes tsgo reject this list if a category is added or removed.
+ * `satisfies Record<…>` rejects this list if a category is added or removed.
  */
 const CLASSIFIER_CATEGORIES = Object.keys({
 	read: 1,
@@ -71,6 +71,7 @@ const CLASSIFIER_CATEGORIES = Object.keys({
 	recall: 1,
 	skill: 1,
 	browser: 1,
+	computerUse: 1,
 	knowledge: 1,
 	outline: 1,
 	schedule: 1,

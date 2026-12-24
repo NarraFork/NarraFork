@@ -201,15 +201,17 @@ export function useVListLivePatches(
 			enqueue((messages) => {
 				const result = patch(messages);
 				forgetPendingCompletion(key);
+				const retainedChars = (chars ?? 0) + key.length;
 				if (
 					!result.changed &&
+					!result.ambiguous &&
 					chars != null &&
 					chars <= MAX_SUBAGENT_RESULT_TEXT_CHARS &&
 					pendingCompletionsRef.current.size < 128 &&
-					pendingCompletionCharsRef.current + chars <= 512_000
+					pendingCompletionCharsRef.current + retainedChars <= 512_000
 				) {
-					pendingCompletionsRef.current.set(key, { patch, chars });
-					pendingCompletionCharsRef.current += chars;
+					pendingCompletionsRef.current.set(key, { patch, chars: retainedChars });
+					pendingCompletionCharsRef.current += retainedChars;
 				}
 				// Rich/oversized misses use the existing structural reconciliation;
 				// never truncate a final result just to retain it here.
@@ -222,10 +224,11 @@ export function useVListLivePatches(
 	/** Replay completions that missed while their tool_use was still unloaded. */
 	const replayPendingCompletions = useCallback(() => {
 		if (pendingCompletionsRef.current.size === 0) return;
-		for (const [toolUseId, entry] of pendingCompletionsRef.current) {
+		for (const [key, entry] of pendingCompletionsRef.current) {
 			enqueue((messages) => {
+				if (pendingCompletionsRef.current.get(key) !== entry) return { messages, changed: false };
 				const result = entry.patch(messages);
-				if (result.changed) forgetPendingCompletion(toolUseId);
+				if (result.changed || result.ambiguous) forgetPendingCompletion(key);
 				return result;
 			});
 		}
@@ -238,7 +241,7 @@ export function useVListLivePatches(
 	// Drop anything still queued on unmount / narrator switch: those patches target
 	// a document this hook no longer owns. narratorId/enabled are cleanup TRIGGERS
 	// (not values the effect reads), so they must stay in the dependency list.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset triggers
+	// intentional reset triggers
 	useEffect(() => {
 		return () => {
 			pendingCompletionsRef.current.clear();
@@ -400,7 +403,9 @@ export function useVListLivePatches(
 				enqueue(
 					toolStartedPatch({
 						toolUseId,
-						...(meta?.blockId ? { blockId: meta.blockId } : {}),
+						blockId: meta?.blockId,
+						toolCallId: meta?.toolCallId,
+						executionAttempt: meta?.executionAttempt,
 						...(streamStartedAt != null ? { streamStartedAt } : {}),
 						...(streamCompletedAt != null ? { streamCompletedAt } : {}),
 						...(input ? { input } : {}),
@@ -428,15 +433,22 @@ export function useVListLivePatches(
 						continue;
 					}
 					if (!chunk.started) continue;
+					const binding = {
+						toolCallId: chunk.toolCallId,
+						executionAttempt: chunk.executionAttempt,
+						blockId:
+							"blockId" in chunk && typeof chunk.blockId === "string" ? chunk.blockId : undefined,
+					};
 					enqueue(
 						toolStartedPatch({
+							...binding,
 							toolUseId: chunk.toolUseId,
 							input: chunk.input as Record<string, unknown> | undefined,
 							streamStartedAt: chunk.streamStartedAt,
 							streamingEditOrigin: chunk.streamingEditOrigin,
 						}),
 					);
-					if (chunk.executing) enqueue(toolExecutingPatch(chunk.toolUseId));
+					if (chunk.executing) enqueue(toolExecutingPatch(chunk.toolUseId, binding));
 				}
 			},
 			onToolCompleted: (
@@ -467,10 +479,12 @@ export function useVListLivePatches(
 					return;
 				}
 				enqueueCompletion(
-					toolUseId,
+					JSON.stringify([toolUseId, meta?.blockId, meta?.toolCallId, meta?.executionAttempt]),
 					toolCompletedPatch({
 						toolUseId,
-						...(meta?.blockId ? { blockId: meta.blockId } : {}),
+						blockId: meta?.blockId,
+						toolCallId: meta?.toolCallId,
+						executionAttempt: meta?.executionAttempt,
 						status,
 						output,
 						...(durationMs != null ? { durationMs } : {}),
@@ -514,8 +528,8 @@ export function useVListLivePatches(
 				// The patch walks loaded children too; parent pages must receive child receipts.
 				enqueue(sendDeliveryResolvedPatch({ toolUseId, targets, toolCallBinding, targetCount }));
 			},
-			onAwaitAgentResolved: (toolUseId, subagentNarratorId, _parentToolUseId, subagentTitle) => {
-				if (!toolUseId || !subagentNarratorId) return;
+			onAwaitAgentResolved: (toolUseId, subagentNarratorId, parentToolUseId, subagentTitle) => {
+				if (!toolUseId || !subagentNarratorId || parentToolUseId) return;
 				enqueue(awaitAgentResolvedPatch({ toolUseId, subagentNarratorId, subagentTitle }));
 			},
 
@@ -528,20 +542,22 @@ export function useVListLivePatches(
 
 			// Execution began (permission granted). The persisted half of the same signal
 			// `useVListStreamingMessage` folds into the live store.
-			onToolExecuting: (toolUseId) => {
-				if (!toolUseId) return;
+			onToolExecuting: (toolUseId, _startedAt, parentToolUseId) => {
+				if (!toolUseId || parentToolUseId) return;
 				enqueue(toolExecutingPatch(toolUseId));
 			},
 
 			// ── Permissions (persisted status half; the live form is separate) ──
 			onPermissionRequest: (request) => {
-				if (request.toolUseId) enqueue(permissionRequestedPatch(request.toolUseId));
+				if (request.toolUseId && !request.parentToolUseId)
+					enqueue(permissionRequestedPatch(request.toolUseId, request.id));
 			},
-			onPermissionResolved: (_requestId, toolUseId, updatedInput, decision, feedbackText) => {
+			onPermissionResolved: (requestId, toolUseId, updatedInput, decision, feedbackText) => {
 				if (!toolUseId) return;
 				enqueue(
 					permissionResolvedPatch({
 						toolUseId,
+						requestId,
 						...(decision ? { decision } : {}),
 						...(updatedInput ? { updatedInput } : {}),
 						...(feedbackText !== undefined ? { feedbackText } : {}),
@@ -640,6 +656,8 @@ export function useVListLivePatches(
 				// Unloaded parents have no message id to correlate; deletion invalidates
 				// this short compensation window rather than resurrecting removed tools.
 				childActivityRef.current.clear();
+				pendingCompletionsRef.current.clear();
+				pendingCompletionCharsRef.current = 0;
 			},
 		},
 		undefined,

@@ -1,126 +1,69 @@
-import { ActionIcon, Badge, Divider, Group, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { IconEye, IconEyeOff, IconPlayerPlay, IconPlus, IconTrash } from "@tabler/icons-react";
-import React, { useCallback, useState } from "react";
+import { Button, Group, TextInput } from "@mantine/core";
+import { IconPlus } from "@tabler/icons-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { modelValue } from "../../lib/constants";
-import { ContextWindowField } from "./ContextWindowField";
-
-export interface CustomModelEntry {
-	value: string;
-	label: string;
-	provider?: string;
-}
+import type { CustomModelEntry } from "./providers-reducer";
 
 interface InlineCustomModelsProps {
-	/** The provider prefix (e.g. "openai", "anthropic", "codex") */
 	prefix: string;
-	/** All custom models (component filters by prefix internally) */
-	customModels: CustomModelEntry[];
-	onCustomModelsChange: (models: CustomModelEntry[]) => void;
-	hiddenModels: Set<string>;
-	onToggleHidden: (modelVal: string) => void;
-	onTestModel?: (model: string) => void;
+	/** Includes discovered, hidden and manually added models, before filtering or truncation. */
+	existing: ReadonlyMap<string, unknown>;
+	onAdd: (model: CustomModelEntry) => void;
 }
 
-export const InlineCustomModels = React.memo(function InlineCustomModels({
-	prefix,
-	customModels,
-	onCustomModelsChange,
-	hiddenModels,
-	onToggleHidden,
-	onTestModel,
-}: InlineCustomModelsProps) {
+export function InlineCustomModels({ prefix, existing, onAdd }: InlineCustomModelsProps) {
 	const { t } = useTranslation("settings");
-	const [newModelValue, setNewModelValue] = useState("");
-	const [newModelLabel, setNewModelLabel] = useState("");
-
-	const myModels = customModels.filter((m) => m.value.startsWith(`${prefix}:`));
-
-	const handleAdd = useCallback(() => {
-		const v = newModelValue.trim();
-		const l = newModelLabel.trim();
-		if (!v || !l) return;
-		const fullValue = modelValue(prefix, v);
-		if (customModels.some((m) => m.value === fullValue)) return;
-		onCustomModelsChange([...customModels, { value: fullValue, label: l, provider: prefix }]);
-		setNewModelValue("");
-		setNewModelLabel("");
-	}, [newModelValue, newModelLabel, prefix, customModels, onCustomModelsChange]);
-
-	const handleRemove = useCallback(
-		(value: string) => {
-			onCustomModelsChange(customModels.filter((m) => m.value !== value));
-		},
-		[customModels, onCustomModelsChange],
-	);
+	const [id, setId] = useState("");
+	const [name, setName] = useState("");
+	const upstream = id.trim();
+	const value = modelValue(prefix, upstream);
+	const error = /\s/.test(upstream)
+		? t("providerFlowInvalidId")
+		: upstream && existing.has(value)
+			? t("providerFlowDuplicate")
+			: undefined;
 
 	return (
-		<Stack gap="xs">
-			<Divider
-				label={
-					<Group gap={4}>
-						<Text size="xs" fw={500}>
-							{t("inlineCustomModelsTitle")}
-						</Text>
-						{myModels.length > 0 && (
-							<Badge size="xs" variant="light" color="gray">
-								{myModels.length}
-							</Badge>
-						)}
-					</Group>
-				}
-				labelPosition="left"
-			/>
-			{myModels.map((m) => {
-				const isHidden = hiddenModels.has(m.value);
-				return (
-					<Group key={m.value} gap="xs" wrap="wrap" style={isHidden ? { opacity: 0.5 } : undefined}>
-						<TextInput value={m.value} disabled style={{ flex: 1, minWidth: 120 }} />
-						<TextInput value={m.label} disabled style={{ flex: 1, minWidth: 120 }} />
-						<ContextWindowField modelValue={m.value} />
-						<ActionIcon
-							variant="subtle"
-							color={isHidden ? "gray" : "blue"}
-							onClick={() => onToggleHidden(m.value)}
-						>
-							{isHidden ? <IconEyeOff size={16} /> : <IconEye size={16} />}
-						</ActionIcon>
-						{onTestModel && (
-							<Tooltip label={t("modelTestBtn")}>
-								<ActionIcon variant="subtle" color="teal" onClick={() => onTestModel(m.value)}>
-									<IconPlayerPlay size={16} />
-								</ActionIcon>
-							</Tooltip>
-						)}
-						<ActionIcon color="red" variant="subtle" onClick={() => handleRemove(m.value)}>
-							<IconTrash size={14} />
-						</ActionIcon>
-					</Group>
-				);
-			})}
-			<Group gap="xs" wrap="wrap">
+		<form
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (!upstream || error) return;
+				onAdd({ value, label: name.trim() || upstream, provider: prefix });
+				setId("");
+				setName("");
+			}}
+		>
+			<Group gap="xs" align="flex-start">
 				<TextInput
-					placeholder={t("modelValuePlaceholder")}
-					value={newModelValue}
-					onChange={(e) => setNewModelValue(e.currentTarget.value)}
-					style={{ flex: 1, minWidth: 120 }}
 					size="xs"
+					aria-label={t("providerFlowUpstreamId")}
+					placeholder={t("providerFlowUpstreamId")}
+					value={id}
+					onChange={(event) => setId(event.currentTarget.value)}
+					autoCapitalize="none"
+					spellCheck={false}
+					error={error}
+					style={{ flex: "2 1 10rem" }}
 				/>
 				<TextInput
-					placeholder={t("modelLabelPlaceholder")}
-					value={newModelLabel}
-					onChange={(e) => setNewModelLabel(e.currentTarget.value)}
-					style={{ flex: 1, minWidth: 120 }}
 					size="xs"
+					aria-label={t("providerFlowOptionalName")}
+					placeholder={t("providerFlowOptionalName")}
+					value={name}
+					onChange={(event) => setName(event.currentTarget.value)}
+					style={{ flex: "1 1 8rem" }}
 				/>
-				<ActionIcon
+				<Button
+					type="submit"
+					size="xs"
 					variant="light"
-					onClick={handleAdd}
-					disabled={!newModelValue.trim() || !newModelLabel.trim()}
+					leftSection={<IconPlus size={14} />}
+					disabled={!upstream || !!error}
 				>
-					<IconPlus size={14} />
-				</ActionIcon>
+					{t("providerFlowAddModel")}
+				</Button>
 			</Group>
-		</Stack>
+		</form>
 	);
-});
+}

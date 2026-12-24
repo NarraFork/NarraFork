@@ -13,7 +13,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { useNugQuota } from "../components/narrator/model/use-nug-quota";
 import { confirmAuthUser, getAuthSnapshot, setToken } from "../lib/api/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
-import { modelCatalogKeys, useModelOptions, useRuntimeModel } from "./useModelCatalog";
+import {
+	modelCatalogKeys,
+	useAutoSourcePreview,
+	useModelOptions,
+	useRuntimeModel,
+} from "./useModelCatalog";
 import {
 	invalidateQuotaSnapshotRead,
 	quotaSnapshotsOptions,
@@ -49,6 +54,8 @@ let cursor: string | undefined;
 let q: string;
 let runtime: ReturnType<typeof useRuntimeModel>;
 let options: ReturnType<typeof useModelOptions>;
+let previewTarget: string | undefined;
+let preview: ReturnType<typeof useAutoSourcePreview>;
 let calls: string[];
 let signals: Array<AbortSignal | null | undefined>;
 let answer: ((value: Response) => void) | undefined;
@@ -104,6 +111,7 @@ function Harness() {
 	currentNugQuota = useNugQuota(nugModel, nugProviders, nugEnabled);
 	runtime = useRuntimeModel({ model, narratorId: "session", summary: narratorSummary, revision });
 	options = useModelOptions({ q, cursor }, opened);
+	preview = useAutoSourcePreview(previewTarget, true, "session");
 	return null;
 }
 async function flush() {
@@ -140,6 +148,7 @@ beforeEach(() => {
 	const { window } = parseHTML("<!doctype html><html><body></body></html>");
 	const values = new Map<string, string>();
 	model = undefined;
+	previewTarget = undefined;
 	narratorSummary = undefined;
 	revision = undefined;
 	serverSummary = summary;
@@ -175,6 +184,10 @@ beforeEach(() => {
 				return new Promise<Response>((resolve) => {
 					answer = resolve;
 				});
+			if (String(url).includes("/source-preview?"))
+				return Promise.resolve(
+					Response.json({ value: "demo:x", provider: "demo", reason: "only" }),
+				);
 			return Promise.resolve(
 				Response.json(
 					String(url).includes("/options")
@@ -538,52 +551,80 @@ test("quota invalidation cannot touch another auth or provider generation after 
 	await invalidateQuotaSnapshotRead(qc, nugScope(2), nextAuthGeneration);
 	expect(qc.getQueryState(otherActor)?.isInvalidated).toBe(true);
 });
-test.each([
-	200, 409,
-])("a late scoped quota HTTP %s after A→B→A cannot populate data or invalidate runtime projections", async (status) => {
-	await render();
-	const oldGeneration = getAuthSnapshot().generation;
-	const oldKey = quotaSnapshotsReadKey(nugScope(), oldGeneration);
-	const oldSettings = runtimeSettingsQueryOptions(oldGeneration).queryKey;
-	qc.setQueryData(oldSettings, settingsProjection);
-	let finish!: (response: Response) => void;
-	let sentSignal: AbortSignal | null | undefined;
-	globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-		sentSignal = init?.signal;
-		return new Promise<Response>((resolve) => {
-			finish = resolve;
+test.each([200, 409])(
+	"a late scoped quota HTTP %s after A→B→A cannot populate data or invalidate runtime projections",
+	async (status) => {
+		await render();
+		const oldGeneration = getAuthSnapshot().generation;
+		const oldKey = quotaSnapshotsReadKey(nugScope(), oldGeneration);
+		const oldSettings = runtimeSettingsQueryOptions(oldGeneration).queryKey;
+		qc.setQueryData(oldSettings, settingsProjection);
+		let finish!: (response: Response) => void;
+		let sentSignal: AbortSignal | null | undefined;
+		globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+			sentSignal = init?.signal;
+			return new Promise<Response>((resolve) => {
+				finish = resolve;
+			});
+		}) as unknown as typeof fetch;
+		// No observer cancellation: exercise the generation guard on the real HTTP path.
+		const pending = qc
+			.fetchQuery(quotaSnapshotsOptions(true, qc, nugScope()))
+			.catch((error: unknown) => error);
+		await flush();
+		await act(async () => {
+			setToken("actor-two");
+			setToken("actor-one");
 		});
-	}) as unknown as typeof fetch;
-	// No observer cancellation: exercise the generation guard on the real HTTP path.
-	const pending = qc
-		.fetchQuery(quotaSnapshotsOptions(true, qc, nugScope()))
-		.catch((error: unknown) => error);
-	await flush();
+		const currentSettings = runtimeSettingsQueryOptions().queryKey;
+		const currentRuntime = modelCatalogKeys.runtime(getAuthSnapshot().generation, "auto:x");
+		await act(async () => {
+			qc.setQueryData(currentSettings, settingsProjection);
+			qc.setQueryData(currentRuntime, summary);
+		});
+		expect(sentSignal?.aborted).toBe(false);
+		await act(async () => {
+			finish(
+				Response.json(
+					status === 200 ? nugResult(99) : { error: "stale", code: "MODEL_RUNTIME_STALE" },
+					{ status },
+				),
+			);
+			await pending;
+		});
+		await flush();
+		expect(qc.getQueryData(oldKey)).toBeUndefined();
+		expect(currentNugQuota).toBeNull();
+		for (const key of [oldSettings, currentSettings, currentRuntime])
+			expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+	},
+);
+test("closed automatic triggers share a bounded preview without fetching a full catalog or assigning a source", async () => {
+	await render();
+	previewTarget = "fixed:x";
+	await render();
+	expect(calls).toEqual([]);
+	previewTarget = "auto:x";
+	await render();
+	expect(calls).toEqual(["/api/model-catalog/source-preview?modelId=x&narratorId=session"]);
+	expect(preview.data?.provider).toBe("demo");
+	expect(runtime.data).toBeUndefined();
+	await render();
+	expect(calls.length).toBe(1);
+	delay = true;
+	previewTarget = "auto:y";
+	await render();
+	expect(preview.data).toBeUndefined();
+	const pending = answer!;
+	const signal = signals.at(-1);
 	await act(async () => {
 		setToken("actor-two");
-		setToken("actor-one");
-	});
-	const currentSettings = runtimeSettingsQueryOptions().queryKey;
-	const currentRuntime = modelCatalogKeys.runtime(getAuthSnapshot().generation, "auto:x");
-	await act(async () => {
-		qc.setQueryData(currentSettings, settingsProjection);
-		qc.setQueryData(currentRuntime, summary);
-	});
-	expect(sentSignal?.aborted).toBe(false);
-	await act(async () => {
-		finish(
-			Response.json(
-				status === 200 ? nugResult(99) : { error: "stale", code: "MODEL_RUNTIME_STALE" },
-				{ status },
-			),
-		);
-		await pending;
 	});
 	await flush();
-	expect(qc.getQueryData(oldKey)).toBeUndefined();
-	expect(currentNugQuota).toBeNull();
-	for (const key of [oldSettings, currentSettings, currentRuntime])
-		expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+	expect(signal?.aborted).toBe(true);
+	pending(Response.json({ value: "stale:y", provider: "stale", reason: "only" }));
+	await flush();
+	expect(preview.data).toBeUndefined();
 });
 test("an unloaded narrator and closed menu cause no model requests", async () => {
 	await render();
@@ -704,7 +745,6 @@ test("changing identity hides and aborts the old options response", async () => 
 		authGeneration,
 		"all",
 		"x",
-		"",
 		"",
 		"",
 		40,

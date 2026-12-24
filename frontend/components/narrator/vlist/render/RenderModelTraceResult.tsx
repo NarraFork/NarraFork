@@ -5,8 +5,8 @@ import type { ModelTraceResultBlock } from "@shared/modeltrace-result";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	MODELTRACE_LAYOUT as C,
 	hasIncompleteCalibration,
+	MODELTRACE_LAYOUT as C,
 	modelTraceRowHeight,
 } from "../measure/measure-modeltrace-result";
 import type { MeasuredElement, PreparedFixedBlock } from "../prepared-block";
@@ -80,7 +80,6 @@ export function RenderModelTraceResult({
 	const block = measured.blocks[0] as PreparedFixedBlock | undefined;
 	if (!block || block.kind !== "fixed") return null;
 	const data = block.data as unknown as ModelTraceResultBlock;
-	const footnote = data.decision === "partial" ? t("modelTracePartial") : t("modelTraceFootnote");
 	const fallbackMessage = data.progressOnly
 		? t("modelTraceSampling")
 		: data.decision === "not_model"
@@ -118,62 +117,51 @@ export function RenderModelTraceResult({
 		>
 			<Stack gap={C.gap} style={{ minWidth: 0 }}>
 				{data.results.length > 0 ? (
-					<>
-						<Stack gap={C.gap}>
-							{data.results.map((row, index) => {
-								const winner = index === 0;
-								const lineHeight = winner ? C.winnerName : C.name;
-								const name = row.displayName || row.model;
-								const percentage = row.probability === null ? null : row.probability * 100;
-								return (
-									<Stack key={row.model} gap={C.barGap} h={modelTraceRowHeight(winner)}>
-										<Group gap={8} wrap="nowrap" h={lineHeight}>
+					<Stack gap={C.gap}>
+						{data.results.map((row, index) => {
+							const winner = index === 0;
+							const lineHeight = winner ? C.winnerName : C.name;
+							const name = row.displayName || row.model;
+							const percentage = row.probability === null ? null : row.probability * 100;
+							return (
+								<Stack key={row.model} gap={C.barGap} h={modelTraceRowHeight(winner)}>
+									<Group gap={8} wrap="nowrap" h={lineHeight}>
+										<Text
+											fz={winner ? 17 : 12}
+											fw={winner ? 700 : 400}
+											lh={`${lineHeight}px`}
+											c={winner ? "var(--mantine-primary-color-light-color)" : undefined}
+											style={{ flex: 1, minWidth: 0 }}
+											truncate
+											title={name}
+										>
+											{name}
+										</Text>
+										{percentage !== null && (
 											<Text
 												fz={winner ? 17 : 12}
-												fw={winner ? 700 : 400}
+												fw={winner ? 700 : 500}
+												title={data.decision === "partial" ? t("modelTracePartial") : undefined}
 												lh={`${lineHeight}px`}
-												c={winner ? "var(--mantine-primary-color-light-color)" : undefined}
-												style={{ flex: 1, minWidth: 0 }}
-												truncate
-												title={name}
+												style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
 											>
-												{name}
+												{percentage.toFixed(1)}%
 											</Text>
-											{percentage !== null && (
-												<Text
-													fz={winner ? 17 : 12}
-													fw={winner ? 700 : 500}
-													lh={`${lineHeight}px`}
-													style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
-												>
-													{percentage.toFixed(1)}%
-												</Text>
-											)}
-										</Group>
-										{percentage !== null && (
-											<Progress
-												value={percentage}
-												size={winner ? C.winnerBar : C.bar}
-												aria-label={name}
-												color={winner ? undefined : "gray"}
-											/>
 										)}
-									</Stack>
-								);
-							})}
-						</Stack>
-						<Text
-							fz={11}
-							lh={`${C.footnote}px`}
-							h={C.footnote}
-							c="dimmed"
-							title={footnote}
-							truncate
-						>
-							{footnote}
-						</Text>
-					</>
-				) : (
+									</Group>
+									{percentage !== null && (
+										<Progress
+											value={percentage}
+											size={winner ? C.winnerBar : C.bar}
+											aria-label={name}
+											color={winner ? undefined : "gray"}
+										/>
+									)}
+								</Stack>
+							);
+						})}
+					</Stack>
+				) : !data.sampleProgress?.length ? (
 					<Text
 						fz={12}
 						lh={`${C.name}px`}
@@ -184,28 +172,48 @@ export function RenderModelTraceResult({
 					>
 						{emptyMessage}
 					</Text>
+				) : (
+					data.sampleProgress.map((slot, index) => {
+						const label = t("modelTraceSampleSlot", { slot: index + 1 });
+						const attempt = slot.attempt && t("modelTraceSampleAttempt", { attempt: slot.attempt });
+						const state = slot.state !== "running" && t(`modelTraceSampleState.${slot.state}`);
+						const heading = [label, attempt, state].filter(Boolean).join(" · ");
+						return (
+							<Box key={index + 1} data-modeltrace-sample-state={slot.state}>
+								<Group h={C.sampleLine} gap="xs" wrap="nowrap" justify="space-between">
+									<Text
+										fz={12}
+										c={slot.state === "failed" ? "red" : undefined}
+										truncate
+										title={heading}
+									>
+										{heading}
+									</Text>
+									{slot.numberCount !== undefined && (
+										<Text
+											fz={12}
+											c="dimmed"
+											style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
+										>
+											{t("modelTraceNumberCount", { count: slot.numberCount })}
+										</Text>
+									)}
+								</Group>
+								{/* Like folded reasoning, clip the old end without reversing the numbers. */}
+								<Text
+									fz={12}
+									ff="monospace"
+									h={C.sampleLine}
+									lh={`${C.sampleLine}px`}
+									c="dimmed"
+									style={{ direction: "rtl", overflow: "hidden", whiteSpace: "nowrap" }}
+								>
+									<span style={{ direction: "ltr", unicodeBidi: "isolate" }}>{slot.text}</span>
+								</Text>
+							</Box>
+						);
+					})
 				)}
-				{data.sampleProgress?.map((slot, index) => {
-					const state = t(`modelTraceSampleState.${slot.state}`);
-					const label = t("modelTraceSampleSlot", { slot: index + 1, state });
-					const attempt = slot.attempt && t("modelTraceSampleAttempt", { attempt: slot.attempt });
-					const description = [label, attempt, slot.text].filter(Boolean).join(" · ");
-					return (
-						<Text
-							// biome-ignore lint/suspicious/noArrayIndexKey: fixed protocol slots never reorder
-							key={index + 1}
-							data-modeltrace-sample-state={slot.state}
-							fz={11}
-							lh={`${C.footnote}px`}
-							h={C.footnote}
-							c={slot.state === "failed" ? "red" : "dimmed"}
-							truncate
-							title={description}
-						>
-							{description}
-						</Text>
-					);
-				})}
 				{notes.map(
 					(note) =>
 						note && (

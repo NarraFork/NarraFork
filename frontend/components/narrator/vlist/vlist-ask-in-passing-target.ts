@@ -17,7 +17,7 @@
  * chunked card.
  */
 
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 import type { VListElementKind } from "@shared/pretext-layout/element-kinds";
 
 /** Which sub-card a row is: an open question form, or a link to its answer. */

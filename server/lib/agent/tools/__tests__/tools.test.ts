@@ -18,8 +18,8 @@ import {
 import {
 	BlockAnchorReplacer,
 	ContextAwareReplacer,
-	EscapeNormalizedReplacer,
 	editTool,
+	EscapeNormalizedReplacer,
 	IndentationFlexibleReplacer,
 	LineTrimmedReplacer,
 	MultiOccurrenceReplacer,
@@ -1265,14 +1265,16 @@ describe("Agent tool rawJsonSchema", () => {
 		expect(props.timeout?.type).toBe("number");
 		expect(props.timeout?.description).toContain("no wall-clock limit");
 		expect(
-			agentTool.parameters.safeParse({ prompt: "inspect", timeout: 2_147_483_648 }).success,
+			agentTool.parameters.safeParse({ title: "x", prompt: "inspect", timeout: 2_147_483_648 })
+				.success,
 		).toBe(true);
 		// Lenient numeric handling: out-of-range/negative timeouts no longer fail
 		// validation — they are clamped at execution time (negative → 0 = no limit).
-		expect(agentTool.parameters.safeParse({ prompt: "inspect", timeout: -1 }).success).toBe(true);
-		expect(agentTool.parameters.safeParse({ prompt: "inspect", timeout: "3000" }).success).toBe(
-			true,
-		);
+		for (const timeout of [-1, "3000"]) {
+			expect(
+				agentTool.parameters.safeParse({ title: "x", prompt: "inspect", timeout }).success,
+			).toBe(true);
+		}
 	});
 
 	test("model description preserves selection rules without dynamic candidates", () => {

@@ -22,8 +22,8 @@ import {
 } from "./editor-document-service";
 import {
 	createEditorFileAtomicIo,
-	type EditorReceiptQuery,
 	editorOperationNamespace,
+	type EditorReceiptQuery,
 	editorWriterResourceKey,
 } from "./editor-file-atomic-io";
 import { ExecutorBackend } from "./executor-backend";

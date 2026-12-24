@@ -1,11 +1,19 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
-import { narratorMessages, narrators, narratorToolCalls } from "../../db/schema";
+import { narratorMessages, narrators } from "../../db/schema";
 import * as pool from "../../lib/db-worker/pool";
 import { generateId } from "../../lib/id";
 import { getRecentSubagentToolActivity, summarizeSubagentToolCall } from "../subagent-activity";
 
 describe("summarizeSubagentToolCall", () => {
+	test("names an Agent call by its title, and an older call by its description", () => {
+		expect(summarizeSubagentToolCall("Agent", { title: "Run tests" })).toBe("Run tests");
+		expect(
+			summarizeSubagentToolCall("Agent", { subagentType: "explore", description: "Run tests" }),
+		).toBe("explore: Run tests");
+	});
+
 	test("shows the ContextAsk target without exposing questions or answers", () => {
 		expect(
 			summarizeSubagentToolCall("ContextAsk", {
@@ -31,19 +39,17 @@ test("Await's recent activity reads a bounded, narrow projection in an ordinary 
 			})
 			.run();
 		for (let i = 0; i < 8; i++) {
-			tx.insert(narratorToolCalls)
-				.values({
-					id: generateId(),
-					narratorId,
-					messageId,
-					toolUseId: generateId(),
-					toolName: "Read",
-					status: "success",
-					createdAt: `2026-08-01T00:00:0${i}.000Z`,
-					inputJson: { file_path: `/repo/${i}.txt`, message: "not selected" },
-					legacyOutputJson: { text: "not selected" },
-				})
-				.run();
+			insertToolCalls(tx, {
+				id: generateId(),
+				narratorId,
+				messageId,
+				toolUseId: generateId(),
+				toolName: "Read",
+				status: "success",
+				createdAt: `2026-08-01T00:00:0${i}.000Z`,
+				inputJson: { file_path: `/repo/${i}.txt`, message: "not selected" },
+				outputJson: { text: "not selected" },
+			});
 		}
 	});
 	const worker = spyOn(pool, "runReadTask");
@@ -72,14 +78,17 @@ test.each([
 	new pool.DbReadTaskExecutionError("activity query failed"),
 	new pool.DbReadTaskTimeoutError("activity query timed out"),
 	new pool.WorkersUnavailableError("disabled"),
-])("Await's recent activity reports Worker error %s without running the query locally", async (error) => {
-	const worker = spyOn(pool, "runReadTask").mockRejectedValue(error);
-	const prepare = spyOn(sqlite, "prepare");
-	try {
-		await expect(getRecentSubagentToolActivity(generateId())).rejects.toBe(error);
-		expect(prepare).not.toHaveBeenCalled();
-	} finally {
-		prepare.mockRestore();
-		worker.mockRestore();
-	}
-});
+])(
+	"Await's recent activity reports Worker error %s without running the query locally",
+	async (error) => {
+		const worker = spyOn(pool, "runReadTask").mockRejectedValue(error);
+		const prepare = spyOn(sqlite, "prepare");
+		try {
+			await expect(getRecentSubagentToolActivity(generateId())).rejects.toBe(error);
+			expect(prepare).not.toHaveBeenCalled();
+		} finally {
+			prepare.mockRestore();
+			worker.mockRestore();
+		}
+	},
+);

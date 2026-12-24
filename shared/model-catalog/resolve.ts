@@ -5,12 +5,23 @@
  *
  *   catalog (model, then provider variant)  <  discovered (gateway / listing)  <  user override
  *
- * The user override itself has two scopes: model-wide (by catalog model id, applied only
- * when the model value matched that entry by id or alias) and one provider entry
+ * The user override itself has two scopes: model-wide (by saved local owner, or a
+ * strong catalog identity before admission) and one provider entry
  * (by the full `provider:model` value). Resolution never throws on a request path:
  * conflicting values are reconciled and reported, not rejected.
  */
-import { isRawPriceField, type ModelCard, modelCardView } from "./card";
+import {
+	clampReasoningEffort,
+	localReasoningEffort,
+	REASONING_EFFORT_VALUES,
+} from "../reasoning-effort";
+import {
+	allowsReasoningDefault,
+	isRawPriceField,
+	type ModelCard,
+	modelCardView,
+	recommendationMetadata,
+} from "./card";
 import { type ModelOverride, overrideToRaw } from "./override";
 import type {
 	FieldSource,
@@ -35,6 +46,53 @@ export interface CatalogIdentity {
 	/** A prefix/suffix match only borrows the field groups its entry allows. */
 	weak: boolean;
 	entry?: RawModel | RawVariant;
+}
+
+interface PresetLayer {
+	id: string;
+	metadata: RawMetadata;
+	legacy?: boolean;
+}
+
+/** The recommendation captured once on admission. No credentials, matching rules, or
+ * user preferences. Only the model layer is used for the generic editor baseline. */
+export interface ModelBaseline {
+	catalogVersion: string;
+	model?: PresetLayer;
+	variant?: PresetLayer;
+	discovered?: RawMetadata;
+	gatewayEffortLevels?: string[];
+}
+
+/** Library files and imported backups cross the same boundary as first admission. */
+export function parseModelBaseline(value: unknown): ModelBaseline {
+	const text = (field: unknown): field is string =>
+		typeof field === "string" && !!field.trim() && field.length <= 1024;
+	const input = value as Partial<ModelBaseline> | undefined;
+	if (!text(input?.catalogVersion)) throw new Error("Invalid model baseline catalog version");
+	const baseline: ModelBaseline = { catalogVersion: input.catalogVersion };
+	for (const key of ["model", "variant"] as const) {
+		const layer = input[key];
+		if (layer === undefined) continue;
+		if (!text(layer?.id) || (layer.legacy !== undefined && typeof layer.legacy !== "boolean"))
+			throw new Error(`Invalid model baseline ${key}`);
+		baseline[key] = {
+			id: layer.id,
+			metadata: recommendationMetadata(layer.metadata),
+			...(layer.legacy && { legacy: true }),
+		};
+	}
+	if (input.discovered !== undefined) {
+		const discovered = recommendationMetadata(input.discovered);
+		if (Object.keys(discovered).length) baseline.discovered = discovered;
+	}
+	const levels = input.gatewayEffortLevels;
+	if (levels !== undefined) {
+		if (!Array.isArray(levels) || levels.length > 64 || !levels.every(text))
+			throw new Error("Invalid model baseline effort levels");
+		baseline.gatewayEffortLevels = [...levels];
+	}
+	return baseline;
 }
 
 /** Group names from the catalog's `matches.fields` vocabulary mapped onto raw keys. */
@@ -163,7 +221,7 @@ function indexCatalog(catalog: RawCatalog) {
 		(providerKey !== undefined ? match(scopes.get(providerKey), id) : undefined) ??
 		match(scopes.get(""), id);
 
-	return (query: CatalogQuery): CatalogIdentity => {
+	const identify = (query: CatalogQuery): CatalogIdentity => {
 		const id = query.upstreamModelId.trim();
 		// Routers often publish `vendor/model`; the catalog names the model alone.
 		const found =
@@ -183,17 +241,69 @@ function indexCatalog(catalog: RawCatalog) {
 			entry,
 		};
 	};
+	return { identify, models };
 }
 
 const indexes = new WeakMap<RawCatalog, ReturnType<typeof indexCatalog>>();
-/** Identity lookup for one immutable catalog; the index is built once per catalog. */
-export function identifyModel(catalog: RawCatalog, query: CatalogQuery): CatalogIdentity {
+function catalogIndex(catalog: RawCatalog) {
 	let index = indexes.get(catalog);
 	if (!index) {
 		index = indexCatalog(catalog);
 		indexes.set(catalog, index);
 	}
-	return index(query);
+	return index;
+}
+
+/** Identity lookup for one immutable catalog; the index is built once per catalog. */
+export function identifyModel(catalog: RawCatalog, query: CatalogQuery): CatalogIdentity {
+	return catalogIndex(catalog).identify(query);
+}
+
+/** Resolve the catalog layers once, filtering weak matches before they can become
+ * independent local models. A later move must never turn a weak match into full metadata. */
+function presetLayers(catalog: RawCatalog, identity: CatalogIdentity): ModelBaseline {
+	const filters = identity.entry?.matches?.fields;
+	const borrowable = (path: string) =>
+		filters
+			? filters.some((filter) => fieldAllowed(path, filter))
+			: identity.matchedVia !== "prefix" || !isRawPriceField(path);
+	function filterFields(raw: RawMetadata, prefix = ""): RawMetadata {
+		const result: RawMetadata = {};
+		for (const [key, item] of Object.entries(raw)) {
+			const path = prefix ? `${prefix}.${key}` : key;
+			if (item && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length) {
+				const child = filterFields(item, path);
+				if (Object.keys(child).length) result[key] = child;
+			} else if (borrowable(path)) result[key] = item;
+		}
+		return result;
+	}
+	const layer = (entry: Entry): PresetLayer => ({
+		id: entry.id,
+		metadata: identity.weak ? filterFields(entry.metadata) : entry.metadata,
+		...((entry.status === "unverified" || entry.status === "legacy-unverified") && {
+			legacy: true,
+		}),
+	});
+	const model = identity.modelId && catalogIndex(catalog).models.get(identity.modelId);
+	return {
+		catalogVersion: catalog.catalogVersion,
+		...(model && { model: layer(model) }),
+		...(identity.variantId && identity.entry && { variant: layer(identity.entry) }),
+	};
+}
+
+export function captureCatalogBaseline(
+	catalog: RawCatalog,
+	query: CatalogQuery,
+	discovered?: RawMetadata,
+	gatewayEffortLevels?: string[],
+): ModelBaseline {
+	return parseModelBaseline({
+		...presetLayers(catalog, identifyModel(catalog, query)),
+		discovered,
+		gatewayEffortLevels,
+	});
 }
 
 /** The one cross-field rule a card must keep: the output fits in a declared total. */
@@ -210,7 +320,7 @@ export interface ResolveInput {
 	query: CatalogQuery;
 	/** Metadata a gateway or provider listing reported; caller-validated. */
 	discovered?: RawMetadata;
-	/** Model-wide user override, by catalog model id. */
+	/** Model-wide user override, by current model id. */
 	modelOverrides?: ReadonlyMap<string, ModelOverride>;
 	/** This provider entry's own override, by full model value. */
 	connectionOverride?: ModelOverride;
@@ -220,22 +330,36 @@ export interface ResolveInput {
 	overridesRevision?: number;
 }
 
+type CardLayers = Omit<ResolveInput, "catalog" | "query">;
+
 export function resolveModelCard(input: ResolveInput): ModelCard {
-	const { catalog } = input;
-	const identity = identifyModel(catalog, input.query);
+	const identity = identifyModel(input.catalog, input.query);
+	return resolveLayers(input, identity, presetLayers(input.catalog, identity));
+}
+
+/** A saved binding's owner is explicit, including for catalog-unknown or moved sources.
+ * Its captured recommendation, not today's catalog or its new siblings, describes the route. */
+export function resolveSavedModelCard(
+	input: CardLayers & {
+		identity: { modelId: string; matchedVia: "exact" | "alias"; baseline: ModelBaseline };
+	},
+): ModelCard {
+	const { identity } = input;
+	return resolveLayers(input, identity, identity.baseline);
+}
+
+function resolveLayers(
+	input: CardLayers,
+	identity: Pick<CatalogIdentity, "modelId" | "matchedVia"> & { weak?: boolean },
+	baseline: ModelBaseline,
+): ModelCard {
 	const metadata: RawMetadata = {};
 	const provenance: Record<string, FieldSource> = {};
 	const clearSources = (path: string) => {
 		for (const key of Object.keys(provenance))
 			if (key === path || key.startsWith(`${path}.`)) delete provenance[key];
 	};
-	const filters = identity.weak ? identity.entry?.matches?.fields : undefined;
-	const borrowable = (path: string) =>
-		!identity.weak ||
-		(filters
-			? filters.some((filter) => fieldAllowed(path, filter))
-			: identity.matchedVia !== "prefix" || !isRawPriceField(path));
-	const merge = (value: RawMetadata | undefined, source: FieldSource, restrict = false) => {
+	const merge = (value: RawMetadata | undefined, source: FieldSource) => {
 		if (!value) return;
 		const walk = (target: RawMetadata, data: RawMetadata, prefix: string) => {
 			for (const [key, item] of Object.entries(data)) {
@@ -251,7 +375,6 @@ export function resolveModelCard(input: ResolveInput): ModelCard {
 					}
 					continue;
 				}
-				if (restrict && !borrowable(path)) continue;
 				clearSources(path);
 				target[key] = structuredClone(item);
 				provenance[path] = { ...source };
@@ -259,26 +382,25 @@ export function resolveModelCard(input: ResolveInput): ModelCard {
 		};
 		walk(metadata, value, "");
 	};
-	const presetSource = (entry: Entry, layer: FieldSource["layer"]): FieldSource => ({
+	const { model, variant, catalogVersion } = baseline;
+	const presetSource = (entry: PresetLayer, layer: FieldSource["layer"]): FieldSource => ({
 		layer,
 		id: entry.id,
-		catalogVersion: catalog.catalogVersion,
-		...(entry.status === "unverified" || entry.status === "legacy-unverified"
-			? { legacy: true }
-			: {}),
+		catalogVersion,
+		...(entry.legacy && { legacy: true }),
 	});
-	const model = identity.modelId
-		? catalog.models.find((entry) => entry.id === identity.modelId)
-		: undefined;
-	const variant = identity.variantId
-		? catalog.variants.find((entry) => entry.id === identity.variantId)
-		: undefined;
-	if (model) merge(model.metadata, presetSource(model, "preset-model"), true);
-	if (variant) merge(variant.metadata, presetSource(variant, "preset-variant"), true);
+	if (model) merge(model.metadata, presetSource(model, "preset-model"));
+	if (variant) merge(variant.metadata, presetSource(variant, "preset-variant"));
+	// A live report replaces, rather than patches, the captured one. In particular an
+	// old gateway limit must not suppress a newly reported, higher output cap.
+	const discovered =
+		input.discovered && Object.keys(input.discovered).length
+			? input.discovered
+			: baseline.discovered;
 	// A gateway that contradicts the catalog (an output cap above its total) is ignored as
 	// a whole: half of a contradictory report is not more trustworthy than the other half.
-	if (input.discovered && !outputExceedsTotal({ ...metadata, ...input.discovered }))
-		merge(input.discovered, { layer: "discovered" });
+	if (discovered && !outputExceedsTotal({ ...metadata, ...discovered }))
+		merge(discovered, { layer: "discovered" });
 	// A model-wide decision is about that model; a weak match is only a look-alike.
 	const wide = identity.modelId && !identity.weak && input.modelOverrides?.get(identity.modelId);
 	if (wide)
@@ -291,21 +413,31 @@ export function resolveModelCard(input: ResolveInput): ModelCard {
 		});
 	// The user's output cap above a declared total is clamped to it rather than rejected.
 	if (outputExceedsTotal(metadata)) metadata.max_output_tokens = metadata.context_window as number;
-	// A default level the effective level list no longer offers cannot be sent; drop it.
-	if (
-		typeof metadata.default_reasoning_effort === "string" &&
-		Array.isArray(metadata.reasoning_effort_levels) &&
-		!metadata.reasoning_effort_levels.includes(metadata.default_reasoning_effort)
-	) {
-		delete metadata.default_reasoning_effort;
-		delete provenance.default_reasoning_effort;
+	// A narrower source may exclude a model-wide preference. Clamp that local intent
+	// on this card only; don't turn off reasoning or fall through to the global tier.
+	if (!allowsReasoningDefault(metadata)) {
+		const level = metadata.default_reasoning_effort;
+		const desired = localReasoningEffort(
+			typeof level === "string" ? level : undefined,
+			provenance.default_reasoning_effort?.layer,
+		);
+		const levels = metadata.reasoning_effort_levels;
+		const allowed = Array.isArray(levels)
+			? REASONING_EFFORT_VALUES.filter((tier) => tier !== "none" && levels.includes(tier))
+			: [];
+		if (desired && allowed.length)
+			metadata.default_reasoning_effort = clampReasoningEffort(desired, allowed);
+		else {
+			delete metadata.default_reasoning_effort;
+			delete provenance.default_reasoning_effort;
+		}
 	}
 	const card = {
 		schemaVersion: 2,
-		catalogVersion: catalog.catalogVersion,
+		catalogVersion,
 		localRevision: input.overridesRevision ?? 0,
 		...(identity.modelId ? { modelId: identity.modelId } : {}),
-		...(identity.variantId ? { variantId: identity.variantId } : {}),
+		...(variant && { variantId: variant.id }),
 		matchedVia: identity.matchedVia,
 		metadata,
 		provenance,

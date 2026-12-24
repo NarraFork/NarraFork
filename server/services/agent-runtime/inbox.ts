@@ -1,6 +1,10 @@
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import type { AgentInboxBlockedReason, PendingAgentMessageSummary } from "@shared/agent-inbox";
-import { formatOriginLabel, type MessageOriginOptions } from "@shared/message-origin";
+import {
+	formatCanvasOriginLabel,
+	formatOriginLabel,
+	type MessageOriginOptions,
+} from "@shared/message-origin";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -17,6 +21,7 @@ import {
 } from "../../lib/agent/sender-projection";
 import type { ToolCallBinding } from "../../lib/agent/types";
 import { validatePersistedComposerDocument } from "../../lib/composer-document";
+import { withRunDbRetry } from "../../lib/db-resilience";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { AppError } from "../../lib/errors";
 import { hotSafe } from "../../lib/hot-safe";
@@ -34,6 +39,8 @@ import { MAILBOX_LIMITS } from "./limits";
 import { createMailboxStore, mailboxDedupeKey } from "./mailbox";
 import {
 	assertOpenMessageTask,
+	inboxClaim,
+	inboxClaimIdentity,
 	isAwaitedTerminalConsumption,
 	isPassiveTaskNotice,
 } from "./mailbox-shared";
@@ -47,8 +54,8 @@ import {
 import type { RuntimeReadOptions } from "./read-options";
 import {
 	getRuntimeQueuePort,
-	type RuntimeMailboxRow,
 	requireRuntimeQueuePort,
+	type RuntimeMailboxRow,
 } from "./runtime-queue-port";
 import { runAtomicWrite } from "./runtime-write";
 
@@ -125,11 +132,7 @@ export function assertInboxClaimOwner(claim: MailboxClaim): void {
 	if (getExecutionOwner(claim.narratorId)?.epoch !== claim.epoch)
 		throw new Error("Stale mailbox execution owner");
 }
-export function inboxClaim(row: RuntimeMailboxRow): MailboxClaim {
-	if (row.state !== "claimed" || !row.claimToken || !row.claimEpoch)
-		throw new Error("Mailbox row has no live claim");
-	return { id: row.id, narratorId: row.narratorId, token: row.claimToken, epoch: row.claimEpoch };
-}
+export { inboxClaim };
 export function inboxConsumption(
 	row: RuntimeMailboxRow,
 ): import("../agent-message-delivery").MailboxDeliveryConsumption {
@@ -787,8 +790,13 @@ export async function claimInboxHead(
 		const eligible = (row: InboxEligibleHead) =>
 			!(row.kind === "user_input" && isBufferConsumptionHeld(narratorId)) && accepts(row);
 		const port = getRuntimeQueuePort();
-		if (port) return port.mailbox.claimEligibleHead(narratorId, claimOwner, eligible);
-		return runtimeInbox.claimEligibleHead(narratorId, claimOwner, eligible);
+		// One atomic claim section, retried as a unit: an attempt that lost the lock claimed
+		// nothing, and the run waits on this claim for its next input.
+		return withRunDbRetry("claimInboxHead", () =>
+			port
+				? port.mailbox.claimEligibleHead(narratorId, claimOwner, eligible)
+				: runtimeInbox.claimEligibleHead(narratorId, claimOwner, eligible),
+		);
 	});
 }
 /**
@@ -863,7 +871,7 @@ export async function releaseInboxClaim(row: RuntimeMailboxRow, error: unknown):
 	if (port) {
 		const current = await port.mailbox.getByDelivery(deliveryId);
 		if (current?.state === "claimed" && current.claimToken === row.claimToken)
-			await port.mailbox.failClaim(inboxClaim(row), String(error));
+			await port.mailbox.failClaim(inboxClaimIdentity(row), String(error));
 		return;
 	}
 	runAtomicWrite(db, "inbox.releaseClaim", (tx) => {
@@ -874,7 +882,7 @@ export async function releaseInboxClaim(row: RuntimeMailboxRow, error: unknown):
 			current.claimToken === row.claimToken &&
 			current.claimEpoch === row.claimEpoch
 		)
-			runtimeInbox.failClaim(inboxClaim(row), String(error));
+			runtimeInbox.failClaim(inboxClaimIdentity(row), String(error));
 	});
 }
 
@@ -1206,7 +1214,7 @@ export interface MaterializedInboxUserMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1244,7 +1252,7 @@ export async function materializeClaimedInboxUserMessage(input: {
 	/** contentText — the effective model-facing text. */
 	text: string;
 	/** contentJson — the reader-facing blocks exactly as persisted. */
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;
@@ -1329,7 +1337,7 @@ export interface ClaimedUserInputMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1354,7 +1362,7 @@ export async function persistClaimedUserInput(input: {
 	reservedMessageId?: string | null;
 	narratorId: string;
 	text: string;
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;
@@ -1362,6 +1370,14 @@ export async function persistClaimedUserInput(input: {
 	parentToolUseId?: string | null;
 	composerDocument?: import("@shared/composer-document").ComposerDocument;
 }): Promise<ClaimedUserInputMessage> {
+	// The claim carries the admitted source even after a restart or a later show.
+	// Never infer it from current publication state, body text, or a caller label.
+	if (input.claim.canvasOrigin) {
+		input = {
+			...input,
+			origin: { origin: "user", originLabel: formatCanvasOriginLabel(input.claim.canvasOrigin) },
+		};
+	}
 	const toClaimedUserInputMessage = (message: {
 		id: string;
 		narratorId: string;
@@ -1634,9 +1650,8 @@ export function wakeInboxIfEligible(
 		if (isBufferConsumptionHeld(narratorId) && !(await peekInbox(narratorId, readOptions())))
 			return false;
 		if (getExecutionOwner(narratorId)) return false;
-		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } = await import(
-			"../narrator-session-state"
-		);
+		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } =
+			await import("../narrator-session-state");
 		if (!canProbe()) return false;
 		if (
 			isNarratorRuntimeBusy(narratorId) ||
@@ -1688,9 +1703,8 @@ export function wakeInboxIfEligible(
 			if (started) return true;
 		}
 		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
-		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(
-			"../narrator-session"
-		);
+		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } =
+			await import("../narrator-session");
 		if (!canProbe()) return false;
 		const first = await peekInbox(narratorId, readOptions());
 		if (!canProbe()) return false;

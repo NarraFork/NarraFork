@@ -67,10 +67,18 @@ async function fixture(createRoom = true) {
 
 function writeIsolationSnapshot() {
 	return {
-		users: db.select({ count: sql<number>`count(*)` }).from(users).get()?.count,
-		members: db.select({ count: sql<number>`count(*)` }).from(chatRoomMembers).get()?.count,
-		narratorMessages: db.select({ count: sql<number>`count(*)` }).from(narratorMessages).get()
-			?.count,
+		users: db
+			.select({ count: sql<number>`count(*)` })
+			.from(users)
+			.get()?.count,
+		members: db
+			.select({ count: sql<number>`count(*)` })
+			.from(chatRoomMembers)
+			.get()?.count,
+		narratorMessages: db
+			.select({ count: sql<number>`count(*)` })
+			.from(narratorMessages)
+			.get()?.count,
 	};
 }
 

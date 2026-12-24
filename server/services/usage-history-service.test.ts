@@ -396,11 +396,11 @@ describe("cache hit rate eligibility", () => {
 			const compiled: ReturnType<PgDialect["sqlToQuery"]>[] = [];
 			// Compile the actual generated query through the PG dialect, then execute only
 			// against the isolated in-memory SQLite fixture (no PostgreSQL connection).
-			const aggregate = spyOn(
+			const reads = spyOn(
 				inspected as unknown as {
-					aggregate(query: SQLWrapper & PromiseLike<unknown[]>): Promise<unknown[]>;
+					read(query: SQLWrapper & PromiseLike<unknown[]>): Promise<unknown[]>;
 				},
-				"aggregate",
+				"read",
 			).mockImplementation(async (query) => {
 				compiled.push(dialect.sqlToQuery(query.getSQL()));
 				return await query;
@@ -439,7 +439,7 @@ describe("cache hit rate eligibility", () => {
 					);
 				}
 			} finally {
-				aggregate.mockRestore();
+				reads.mockRestore();
 			}
 		});
 	}
@@ -729,6 +729,94 @@ describe("UsageHistoryService user attribution", () => {
 });
 
 describe("UsageHistoryService production worker", () => {
+	/** A file database with the real schema, so reads go through the worker pool. */
+	async function withFileDb(
+		run: (service: UsageHistoryService, fileDb: Database) => Promise<void>,
+	): Promise<void> {
+		const directory = await mkdtemp(join(tmpdir(), "usage-history-worker-"));
+		const path = join(directory, "usage.db");
+		await writeFile(path, sqlite.serialize());
+		const fileDb = new Database(path);
+		try {
+			await run(new UsageHistoryService(drizzle({ client: fileDb }) as typeof db), fileDb);
+		} finally {
+			fileDb.close();
+			await shutdownDbWorkerPool();
+			await rm(directory, { recursive: true, force: true });
+		}
+	}
+
+	test("the list and one record are read on a worker, never on the main thread", async () => {
+		seedUsers();
+		await withFileDb(async (workerService, fileDb) => {
+			const query = spyOn(fileDb, "query");
+			const prepare = spyOn(fileDb, "prepare");
+			try {
+				const page = await workerService.listUsageHistoryCursor({}, 2);
+				expect(page).toEqual(await service.listUsageHistoryCursor({}, 2));
+				expect(page.records).toHaveLength(2);
+				// One page off the index is an ordinary read; a filter may walk the whole history.
+				expect(getDbWorkerPoolStats()).toMatchObject({ workers: 1, scans: null });
+				const filtered = { model: "no-such-model" };
+				expect((await workerService.listUsageHistoryCursor(filtered)).records).toEqual([]);
+				expect((await workerService.listUsageHistory(filtered)).records).toEqual([]);
+				expect(getDbWorkerPoolStats()).toMatchObject({ scans: { workers: 1 } });
+				expect(await workerService.getUsageRecord("alice-1")).toEqual(
+					await service.getUsageRecord("alice-1"),
+				);
+				expect(query).not.toHaveBeenCalled();
+				expect(prepare).not.toHaveBeenCalled();
+			} finally {
+				query.mockRestore();
+				prepare.mockRestore();
+			}
+		});
+	});
+
+	test.each([
+		{},
+		{ userId: "alice-id" },
+		{ userId: "__unattributed__" },
+		{ provider: "codex" },
+		{ kind: "narrator" },
+		{ credentialId: "credential" },
+		{ model: "gpt" },
+		{ projectId: "project" },
+		dateFilters,
+	])("statistics filtered by %o read only their covering index", async (filters) => {
+		const inspected = new UsageHistoryService(db);
+		const plans: string[] = [];
+		const reads = spyOn(
+			inspected as unknown as {
+				read(
+					query: { toSQL(): { sql: string; params: string[] } } & PromiseLike<unknown[]>,
+				): Promise<unknown[]>;
+			},
+			"read",
+		).mockImplementation(async (query) => {
+			const { sql: text, params } = query.toSQL();
+			const steps = sqlite.query(`EXPLAIN QUERY PLAN ${text}`).all(...params) as {
+				detail: string;
+			}[];
+			plans.push(...steps.map((step) => step.detail).filter((d) => d.includes("api_requests")));
+			return await query;
+		});
+		try {
+			await inspected.getUsageStats(filters);
+			await inspected.getUsageTimeSeries(filters);
+			for (const dimension of ["provider", "model", "kind", "user"] as const) {
+				await inspected.getUsageBreakdown(filters, { dimension, metric: "cacheHitRate" });
+				await inspected.getUsageTimeSeriesStacked(filters, { dimension, metric: "tokens" });
+			}
+			expect(plans).toHaveLength(19);
+			for (const plan of plans)
+				expect(plan).toMatch(/COVERING INDEX idx_api_requests_usage|INDEX idx_api_requests_failed/);
+			expect(plans.filter((plan) => plan.includes("idx_api_requests_failed"))).toHaveLength(1);
+		} finally {
+			reads.mockRestore();
+		}
+	});
+
 	test("runs all aggregates against the worker DB with the same field mapping", async () => {
 		seedUsers();
 		sqlite.run("UPDATE api_requests SET cached_input_tokens = 100 WHERE id = 'alice-1'");
@@ -789,7 +877,8 @@ describe("UsageHistoryService production worker", () => {
 			// Clear only the injected main-thread fixture: subsequent totals must still come from disk.
 			cleanDb(sqlite);
 			expect((await workerService.getUsageStats(filters)).totalRequests).toBe(2);
-			expect(getDbWorkerPoolStats().workers).toBeGreaterThan(0);
+			// None of it held an ordinary reader, the ones narrators wait on.
+			expect(getDbWorkerPoolStats()).toMatchObject({ workers: 0, scans: { workers: 1 } });
 			fileDb.close();
 		} finally {
 			await shutdownDbWorkerPool();
@@ -797,49 +886,49 @@ describe("UsageHistoryService production worker", () => {
 		}
 	});
 
-	test.each([
-		false,
-		true,
-	])("fails closed without inline scans when workers are disabled (sink throws: %s)", async (sinkThrows) => {
-		seedUsers();
-		const directory = await mkdtemp(join(tmpdir(), "usage-history-worker-"));
-		const fileDb = new Database(join(directory, "usage.db"));
-		const original = process.env.NARRAFORK_DB_WORKER;
-		process.env.NARRAFORK_DB_WORKER = "off";
-		const warn = spyOn(logger, "warn").mockImplementation(() => {
-			if (sinkThrows) throw new Error("logging sink failed");
-		});
-		const query = spyOn(fileDb, "query");
-		const prepare = spyOn(fileDb, "prepare");
-		try {
-			await expect(
-				new UsageHistoryService(drizzle({ client: fileDb }) as typeof db).getUsageStats({}),
-			).rejects.toMatchObject({
-				message: "Usage statistics are temporarily unavailable",
-				statusCode: 503,
-				code: "USAGE_QUERY_UNAVAILABLE",
+	test.each([false, true])(
+		"fails closed without inline scans when workers are disabled (sink throws: %s)",
+		async (sinkThrows) => {
+			seedUsers();
+			const directory = await mkdtemp(join(tmpdir(), "usage-history-worker-"));
+			const fileDb = new Database(join(directory, "usage.db"));
+			const original = process.env.NARRAFORK_DB_WORKER;
+			process.env.NARRAFORK_DB_WORKER = "off";
+			const warn = spyOn(logger, "warn").mockImplementation(() => {
+				if (sinkThrows) throw new Error("logging sink failed");
 			});
-			expect(warn).toHaveBeenCalledWith("Usage history aggregation worker failed", {
-				entry: "usage-history-aggregation",
-				phase: "read",
-				errorType: "WorkersUnavailableError",
-				code: undefined,
-			});
-			expect(JSON.stringify(warn.mock.calls)).not.toContain("disabled_by_env");
-			expect(query).not.toHaveBeenCalled();
-			expect(prepare).not.toHaveBeenCalled();
-			expect(getDbWorkerPoolStats()).toMatchObject({ busy: 0, queued: 0, inFlight: 0 });
-		} finally {
-			prepare.mockRestore();
-			query.mockRestore();
-			warn.mockRestore();
-			fileDb.close();
-			await rm(directory, { recursive: true, force: true });
-			if (original === undefined) delete process.env.NARRAFORK_DB_WORKER;
-			else process.env.NARRAFORK_DB_WORKER = original;
-			await resetDbWorkerPoolForTest();
-		}
-	});
+			const query = spyOn(fileDb, "query");
+			const prepare = spyOn(fileDb, "prepare");
+			try {
+				await expect(
+					new UsageHistoryService(drizzle({ client: fileDb }) as typeof db).getUsageStats({}),
+				).rejects.toMatchObject({
+					message: "Usage statistics are temporarily unavailable",
+					statusCode: 503,
+					code: "USAGE_QUERY_UNAVAILABLE",
+				});
+				expect(warn).toHaveBeenCalledWith("Usage history aggregation worker failed", {
+					entry: "usage-history-aggregation",
+					phase: "read",
+					errorType: "WorkersUnavailableError",
+					code: undefined,
+				});
+				expect(JSON.stringify(warn.mock.calls)).not.toContain("disabled_by_env");
+				expect(query).not.toHaveBeenCalled();
+				expect(prepare).not.toHaveBeenCalled();
+				expect(getDbWorkerPoolStats()).toMatchObject({ busy: 0, queued: 0, inFlight: 0 });
+			} finally {
+				prepare.mockRestore();
+				query.mockRestore();
+				warn.mockRestore();
+				fileDb.close();
+				await rm(directory, { recursive: true, force: true });
+				if (original === undefined) delete process.env.NARRAFORK_DB_WORKER;
+				else process.env.NARRAFORK_DB_WORKER = original;
+				await resetDbWorkerPoolForTest();
+			}
+		},
+	);
 
 	for (const sinkThrows of [false, true]) {
 		test.each([
@@ -857,80 +946,82 @@ describe("UsageHistoryService production worker", () => {
 				errorType: "WorkerError",
 				safeCode: undefined,
 			},
-		])(`worker diagnostics project $label canaries to scalars (sink throws: ${sinkThrows})`, async ({
-			name,
-			code,
-			errorType,
-			safeCode,
-		}) => {
-			const fault = Object.assign(
-				new TypeError(
-					`postgres://alice:private@host/db token=secret ${"USAGE_PRIVATE_BODY_SECRET".repeat(1024)}`,
-				),
-				{
-					name,
-					code,
-					filename: "/home/private/USAGE_PRIVATE_PATH_SECRET.sqlite",
-					stack:
-						"USAGE_PRIVATE_BODY_SECRET\n at USAGE_PRIVATE_STACK_SECRET (/home/private/USAGE_PRIVATE_PATH_SECRET.ts:12:34)",
-					diagnostic: { contentJson: "USAGE_PRIVATE_BODY_SECRET" },
-				},
-			);
-			const read = spyOn(workerRead, "readQuery").mockRejectedValueOnce(fault);
-			const warn = spyOn(logger, "warn").mockImplementation(() => {
-				if (sinkThrows) throw new Error("logging sink failed");
-			});
-			const clock = spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(1501);
-			const controller = new AbortController();
-			try {
-				await expect(
-					service.getUsageStats(dateFilters, { signal: controller.signal }),
-				).rejects.toMatchObject({
-					message: "Usage statistics are temporarily unavailable",
-					statusCode: 503,
-					code: "USAGE_QUERY_UNAVAILABLE",
+		])(
+			`worker diagnostics project $label canaries to scalars (sink throws: ${sinkThrows})`,
+			async ({ name, code, errorType, safeCode }) => {
+				const fault = Object.assign(
+					new TypeError(
+						`postgres://alice:private@host/db token=secret ${"USAGE_PRIVATE_BODY_SECRET".repeat(1024)}`,
+					),
+					{
+						name,
+						code,
+						filename: "/home/private/USAGE_PRIVATE_PATH_SECRET.sqlite",
+						stack:
+							"USAGE_PRIVATE_BODY_SECRET\n at USAGE_PRIVATE_STACK_SECRET (/home/private/USAGE_PRIVATE_PATH_SECRET.ts:12:34)",
+						diagnostic: { contentJson: "USAGE_PRIVATE_BODY_SECRET" },
+					},
+				);
+				const read = spyOn(workerRead, "readQuery").mockRejectedValueOnce(fault);
+				const warn = spyOn(logger, "warn").mockImplementation(() => {
+					if (sinkThrows) throw new Error("logging sink failed");
 				});
-				expect(read).toHaveBeenCalledTimes(1);
-				expect(read.mock.calls[0][1]).toEqual({ maxRows: 1, signal: controller.signal });
-				expect(warn.mock.calls).toEqual([
-					[
-						"Usage history aggregation worker failed",
-						{
-							entry: "usage-history-aggregation",
-							phase: "read",
-							errorType,
-							code: safeCode,
-						},
-					],
-					[
-						"Slow usage history aggregation",
-						{
-							entry: "usage-history-aggregation",
-							phase: "read",
-							durationMs: 1501,
-						},
-					],
-				]);
-				const serialized = JSON.stringify(warn.mock.calls);
-				expect(serialized.length).toBeLessThan(1024);
-				for (const secret of [
-					"USAGE_PRIVATE_BODY_SECRET",
-					"USAGE_PRIVATE_PATH_SECRET",
-					"USAGE_PRIVATE_STACK_SECRET",
-					"USAGE_PRIVATE_NAME_SECRET",
-					"SQLITE_USAGE_PRIVATE_SECRET",
-					"alice:private",
-					"token=secret",
-					import.meta.dir,
-				])
-					expect(serialized).not.toContain(secret);
-				expect(getDbWorkerPoolStats()).toMatchObject({ busy: 0, queued: 0, inFlight: 0 });
-			} finally {
-				clock.mockRestore();
-				warn.mockRestore();
-				read.mockRestore();
-			}
-		});
+				const clock = spyOn(Date, "now").mockReturnValueOnce(0).mockReturnValue(1501);
+				const controller = new AbortController();
+				try {
+					await expect(
+						service.getUsageStats(dateFilters, { signal: controller.signal }),
+					).rejects.toMatchObject({
+						message: "Usage statistics are temporarily unavailable",
+						statusCode: 503,
+						code: "USAGE_QUERY_UNAVAILABLE",
+					});
+					expect(read).toHaveBeenCalledTimes(1);
+					expect(read.mock.calls[0][1]).toEqual({
+						maxRows: 1,
+						scan: true,
+						signal: controller.signal,
+					});
+					expect(warn.mock.calls).toEqual([
+						[
+							"Usage history aggregation worker failed",
+							{
+								entry: "usage-history-aggregation",
+								phase: "read",
+								errorType,
+								code: safeCode,
+							},
+						],
+						[
+							"Slow usage history aggregation",
+							{
+								entry: "usage-history-aggregation",
+								phase: "read",
+								durationMs: 1501,
+							},
+						],
+					]);
+					const serialized = JSON.stringify(warn.mock.calls);
+					expect(serialized.length).toBeLessThan(1024);
+					for (const secret of [
+						"USAGE_PRIVATE_BODY_SECRET",
+						"USAGE_PRIVATE_PATH_SECRET",
+						"USAGE_PRIVATE_STACK_SECRET",
+						"USAGE_PRIVATE_NAME_SECRET",
+						"SQLITE_USAGE_PRIVATE_SECRET",
+						"alice:private",
+						"token=secret",
+						import.meta.dir,
+					])
+						expect(serialized).not.toContain(secret);
+					expect(getDbWorkerPoolStats()).toMatchObject({ busy: 0, queued: 0, inFlight: 0 });
+				} finally {
+					clock.mockRestore();
+					warn.mockRestore();
+					read.mockRestore();
+				}
+			},
+		);
 	}
 
 	test("a throwing slow-log sink cannot replace a successful aggregation result", async () => {

@@ -20,7 +20,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { quotaSnapshotsKey } from "../../../hooks/useQuotaSnapshots";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { getAuthSnapshot, subscribeAuth } from "../../../lib/api/client";
 import { createQrDataUrl } from "../../../lib/qr";
 import type { PaymentRequiredInfo } from "../useNarratorPanelWS";

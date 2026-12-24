@@ -278,32 +278,24 @@ describe("optional fixed subagent reasoning effort", () => {
 		}
 	});
 
-	test("pinned aggregate members retain metadata without authorizing other members", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "pinned-effort",
-				name: "pool",
-				models: ["deepseek:a", "deepseek:b"],
-				routingMode: "balanced",
-			},
-		];
-		const pinned = "__agg__:pinned-effort:deepseek:b";
+	test("pinned sources retain metadata without authorizing other channels of that provider", () => {
+		const pinned = "gateway:kiro:claude-opus-4-6";
 		const p = policy([{ model: pinned, reasoningEffort: "max" }]);
 		expect(
 			resolveSubagentModelSelectionFromPolicy({
 				policy: p,
-				explicitModel: "deepseek:b",
+				explicitModel: pinned,
 				candidates: [],
 			}),
-		).toEqual({ model: "deepseek:b", poolEntry: p.models[0] });
+		).toEqual({ model: pinned, poolEntry: p.models[0] });
 		expect(
 			resolveSubagentModelSelectionFromPolicy({
 				policy: p,
-				explicitModel: "deepseek:a",
+				explicitModel: "gateway:devin:claude-opus-4-6",
 				candidates: [],
 			}),
 		).toBeUndefined();
-		expect(resolveEffectiveModel("__agg__:pinned-effort")).toBe("deepseek:a");
+		expect(resolveEffectiveModel(pinned)).toBe(pinned);
 	});
 
 	test("overlapping semantic references use the original first matching pool entry", () => {
@@ -322,51 +314,43 @@ describe("optional fixed subagent reasoning effort", () => {
 		).toEqual({ model: "deepseek:a", poolEntry: p.models[0] });
 	});
 
-	test("aggregate metadata matching does not advance balanced routing", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "fixed-effort-balanced",
-				name: "pool",
-				models: ["deepseek:a", "deepseek:b"],
-				routingMode: "balanced",
-			},
-		];
-		const aggregate = "__agg__:fixed-effort-balanced";
-		const p = policy([{ model: aggregate, reasoningEffort: "high" }]);
-		for (let i = 0; i < 3; i++) {
-			expect(
-				resolveSubagentModelSelectionFromPolicy({
-					policy: p,
-					explicitModel: "deepseek:b",
-					candidates: [],
-				}),
-			).toMatchObject({
-				model: "deepseek:b",
-				poolEntry: { model: aggregate, reasoningEffort: "high" },
-			});
+	test("a pool with only retired or unavailable entries cannot become unrestricted", () => {
+		for (const model of ["__agg__:retired", "__unavailable__:unresolved"]) {
+			const p = policy([{ model, reasoningEffort: "high" }]);
+			for (const explicitModel of [undefined, model, "deepseek:b"]) {
+				expect(
+					resolveSubagentModelSelectionFromPolicy({
+						policy: p,
+						explicitModel,
+						candidates: ["deepseek:b"],
+					}),
+				).toBeUndefined();
+			}
 		}
-		expect(resolveEffectiveModel(aggregate)).toBe("deepseek:a");
 	});
 
-	test("an exact entry owns effort ahead of an overlapping aggregate without changing selection", () => {
-		settings.agent.modelAggregations = [
-			{
-				id: "fixed-effort-overlap",
-				name: "pool",
-				models: ["deepseek:a", "deepseek:b"],
-				routingMode: "priority",
-			},
-		];
-		const p = policy([
-			{ model: "__agg__:fixed-effort-overlap", reasoningEffort: "low" },
-			{ model: "deepseek:b", reasoningEffort: "high" },
-		]);
-		const input = { policy: p, explicitModel: "deepseek:b", candidates: [] };
-		expect(resolveSubagentModelSelectionFromPolicy(input)).toEqual({
-			model: "deepseek:b",
+	test("an exact pin owns effort ahead of an overlapping auto entry", () => {
+		useDescriptionModelFixture();
+		const pinned = "trait-description:claude-opus-4-6";
+		settings.agent.customModels.push({
+			value: pinned,
+			label: pinned,
+			provider: "trait-description",
+		});
+		const automatic = { model: "auto:claude-opus-4-6", reasoningEffort: "low" as const };
+		const input = { explicitModel: pinned, candidates: [] };
+		expect(
+			resolveSubagentModelSelectionFromPolicy({ ...input, policy: policy([automatic]) }),
+		).toEqual({
+			model: pinned,
+			poolEntry: automatic,
+		});
+		const p = policy([automatic, { model: pinned, reasoningEffort: "high" }]);
+		expect(resolveSubagentModelSelectionFromPolicy({ ...input, policy: p })).toEqual({
+			model: pinned,
 			poolEntry: p.models[1],
 		});
-		expect(resolveSubagentModelFromPolicy(input)).toBe("deepseek:b");
+		expect(resolveSubagentModelFromPolicy({ ...input, policy: p })).toBe(pinned);
 	});
 
 	test("matching a sentinel keeps legacy concrete selection even with a later exact entry", () => {
@@ -402,29 +386,28 @@ describe("optional fixed subagent reasoning effort", () => {
 		expect(description).not.toContain("trait-description:b [fixed");
 	});
 
-	test.each([
-		"unlisted",
-		"hidden",
-		"disabled",
-	] as const)("descriptions exclude %s models without leaking fixed effort or purpose", (state) => {
-		useDescriptionModelFixture();
-		const model = state === "unlisted" ? "trait-description:missing" : "trait-description:a";
-		if (state === "hidden") settings.agent.hiddenModels = [model];
-		if (state === "disabled") {
-			const provider = settings.openaiProviders?.[0];
-			if (!provider) throw new Error("Missing description provider fixture");
-			provider.disabled = true;
-		}
-		expect(getSubagentVisibleModels()).not.toContain(model);
-		const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
-			version: 1,
-			pools: { review: [{ model, reasoningEffort: "high", purpose: "audit" }] },
-		});
-		const description = formatSubagentModelRestrictionDescription(traits);
-		expect(description).toContain("review: (no models allowed)");
-		expect(description).not.toContain("fixed reasoning_effort");
-		expect(description).not.toContain("audit");
-	});
+	test.each(["unlisted", "hidden", "disabled"] as const)(
+		"descriptions exclude %s models without leaking fixed effort or purpose",
+		(state) => {
+			useDescriptionModelFixture();
+			const model = state === "unlisted" ? "trait-description:missing" : "trait-description:a";
+			if (state === "hidden") settings.agent.hiddenModels = [model];
+			if (state === "disabled") {
+				const provider = settings.openaiProviders?.[0];
+				if (!provider) throw new Error("Missing description provider fixture");
+				provider.disabled = true;
+			}
+			expect(getSubagentVisibleModels()).not.toContain(model);
+			const traits = upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, {
+				version: 1,
+				pools: { review: [{ model, reasoningEffort: "high", purpose: "audit" }] },
+			});
+			const description = formatSubagentModelRestrictionDescription(traits);
+			expect(description).toContain("review: (no models allowed)");
+			expect(description).not.toContain("fixed reasoning_effort");
+			expect(description).not.toContain("audit");
+		},
+	);
 });
 
 describe("narrator blocked-skills trait", () => {

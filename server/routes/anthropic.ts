@@ -236,7 +236,7 @@ export async function fetchAnthropicModels(
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
 			const proxy = resolveProxyForUrl(candidateUrl, config.proxy);
-			// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+			// Bun-specific `proxy` extension on RequestInit
 			const resp = await fetch(candidateUrl, { headers, ...(proxy ? { proxy } : {}) } as any);
 			if (resp.ok) {
 				response = resp;

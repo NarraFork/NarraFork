@@ -321,7 +321,7 @@ Source SHA-256: dcf382b0efb2735ac2a64e0e0a3c98b99d95e059979965aee4f6bddf553a7b7f
 
 === Source 17 ===
 Module: github.com/coder/websocket
-Version: v1.8.16
+Version: v1.8.17
 Upstream: https://github.com/coder/websocket
 Source file: LICENSE.txt
 License / notice: ISC
@@ -365,7 +365,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 === Source 19 ===
 Module: github.com/pion/webrtc/v4
-Version: v4.2.29
+Version: v4.2.30
 Upstream: https://github.com/pion/webrtc
 Source file: LICENSE
 License / notice: MIT
@@ -459,7 +459,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 25 ===
 Module: github.com/pion/ice/v4
-Version: v4.4.9
+Version: v4.4.10
 Upstream: https://github.com/pion/ice
 Source file: LICENSE
 License / notice: MIT
@@ -468,7 +468,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 26 ===
 Module: github.com/pion/interceptor
-Version: v0.1.51
+Version: v0.1.53
 Upstream: https://github.com/pion/interceptor
 Source file: LICENSE
 License / notice: MIT
@@ -541,7 +541,7 @@ SOFTWARE.
 
 === Source 29 ===
 Module: github.com/pion/rtcp
-Version: v1.2.20
+Version: v1.2.21
 Upstream: https://github.com/pion/rtcp
 Source file: LICENSE
 License / notice: MIT
@@ -570,7 +570,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 === Source 31 ===
 Module: github.com/pion/sctp
-Version: v1.12.1
+Version: v1.12.3
 Upstream: https://github.com/pion/sctp
 Source file: LICENSE
 License / notice: MIT
@@ -619,7 +619,7 @@ Source SHA-256: a432957d21745499063512eb345d76bac3fbdeeeba8c8480e0001c9d5755b2b0
 
 === Source 36 ===
 Module: github.com/pion/transport/v5
-Version: v5.1.5
+Version: v5.1.7
 Upstream: https://github.com/pion/transport
 Source file: LICENSE
 License / notice: MIT AND BSD-3-Clause
@@ -628,7 +628,7 @@ Verbatim text: see Source 19 (byte-identical original, including attribution).
 
 === Source 37 ===
 Module: github.com/pion/transport/v5
-Version: v5.1.5
+Version: v5.1.7
 Upstream: https://github.com/pion/transport
 Source file: utils/xor/xor_generic.go:1-4 (verbatim source notice)
 License / notice: BSD-3-Clause; full Go license reproduced in the Go standard-library section
@@ -643,7 +643,7 @@ Source SHA-256: 4f6e5aeb3c8aa598c5e6cfe8a4bee06ab1b7f866a419acaa452f9555a104eefc
 
 === Source 38 ===
 Module: github.com/pion/turn/v5
-Version: v5.1.3
+Version: v5.1.4
 Upstream: https://github.com/pion/turn
 Source file: LICENSE
 License / notice: MIT
@@ -705,7 +705,7 @@ Source SHA-256: d9a162759d7edf6b1e8c40b592853f2f6242b42533efae5d3cc3d9125fc582ca
 
 === Source 41 ===
 Module: golang.org/x/crypto
-Version: v0.52.0
+Version: v0.61.0
 Upstream: https://github.com/golang/crypto
 Source file: LICENSE
 License / notice: BSD-3-Clause
@@ -714,7 +714,7 @@ Verbatim text: see Source 1 (byte-identical original, including attribution).
 
 === Source 42 ===
 Module: golang.org/x/crypto
-Version: v0.52.0
+Version: v0.61.0
 Upstream: https://github.com/golang/crypto
 Source file: PATENTS
 License / notice: BSD-3-Clause
@@ -723,7 +723,7 @@ Verbatim text: see Source 2 (byte-identical original, including attribution).
 
 === Source 43 ===
 Module: golang.org/x/net
-Version: v0.55.0
+Version: v0.65.0
 Upstream: https://github.com/golang/net
 Source file: LICENSE
 License / notice: BSD-3-Clause
@@ -732,7 +732,7 @@ Verbatim text: see Source 1 (byte-identical original, including attribution).
 
 === Source 44 ===
 Module: golang.org/x/net
-Version: v0.55.0
+Version: v0.65.0
 Upstream: https://github.com/golang/net
 Source file: PATENTS
 License / notice: BSD-3-Clause

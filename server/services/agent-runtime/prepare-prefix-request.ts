@@ -1,4 +1,5 @@
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
+import { toolDisplayName } from "@shared/tool-display-name";
 import type { ModelHistoryPreparation } from "../../lib/model-history-preparation";
 import { getToolMessageWithParams, type Locale } from "../../lib/prompt-i18n";
 import {
@@ -10,8 +11,8 @@ import {
 	optionalToolDescription,
 	PrefixContextChangedError,
 	type ReconciledEpoch,
-	type ReconcileEpochInput,
 	reconcileEpoch,
+	type ReconcileEpochInput,
 } from "../narrator-epochs";
 import { narratorService } from "../narrator-service";
 import type { RuntimeHistoryOptions } from "./history";
@@ -50,8 +51,9 @@ export interface PreparePrefixRequestOptions<
 	) => Promise<Prompt>;
 }
 
-export interface PreparedPrefixRequest<Prompt extends RequestPrefixPrompt = RequestPrefixPrompt>
-	extends RequestModelIdentity {
+export interface PreparedPrefixRequest<
+	Prompt extends RequestPrefixPrompt = RequestPrefixPrompt,
+> extends RequestModelIdentity {
 	/** Exact builder result used for reconciliation, including caller-owned summary metadata. */
 	prompt?: Prompt;
 	reconciled?: ReconciledEpoch;
@@ -135,10 +137,12 @@ export async function preparePrefixRequest<Prompt extends RequestPrefixPrompt>(
 				noticeText: (kind, toolName) =>
 					kind === "tool_loaded"
 						? getToolMessageWithParams("toolLoaded", locale, {
-								toolName,
+								toolName: toolDisplayName(toolName),
 								toolDescription: optionalToolDescription(toolName, locale),
 							})
-						: getToolMessageWithParams("toolUnloaded", locale, { toolName }),
+						: getToolMessageWithParams("toolUnloaded", locale, {
+								toolName: toolDisplayName(toolName),
+							}),
 			});
 			signal?.throwIfAborted();
 			if (reconciled.changed) sourceMessages = await readHistory();

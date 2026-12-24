@@ -3,7 +3,7 @@ import { MantineProvider } from "@mantine/core";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import en from "../../../locales/en/outline.json";
@@ -60,12 +60,6 @@ const noop = () => {};
 function Fixture({ enabled, width }: { enabled: boolean; width: number }) {
 	const [opened, setOpened] = useState<boolean | undefined>();
 	const [visible, setVisible] = useState(true);
-	const [override, setOverride] = useState<number>();
-	const report = useCallback(
-		(height: number) =>
-			setOverride((old) => (old !== undefined && Math.abs(old - height) <= 1 ? old : height)),
-		[],
-	);
 	const items = useMemo(
 		() =>
 			adaptSegments(segments, {
@@ -83,8 +77,9 @@ function Fixture({ enabled, width }: { enabled: boolean; width: number }) {
 	const slots = useOutlineAskSlots({ renderItems: items, tools, enabled });
 	const item = items[0];
 	if (!item) throw new Error("Ask card missing");
-	const slot = slots.get(item.spec.key);
-	const height = slot ? (override ?? item.measured.height) : item.measured.height;
+	// The exact list reserves this row before its private Outline query resolves.
+	// The form scrolls inside that box and cannot publish a post-paint override.
+	const { height } = item.measured;
 	const onToggle = () => setOpened((previous) => previous === false);
 	const props: ExactRowProps = {
 		item,
@@ -107,8 +102,7 @@ function Fixture({ enabled, width }: { enabled: boolean; width: number }) {
 			onPlanTree: noop,
 		},
 		renderLabels: {} as ExactRowProps["renderLabels"],
-		outlineAskSlot: slot,
-		onUnknownHeight: slot ? report : undefined,
+		outlineAskSlot: slots.get(item.spec.key),
 	};
 	return (
 		<>

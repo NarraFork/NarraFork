@@ -192,7 +192,7 @@ export function outlineTaskFinishedInjection(
 export function shareOutNames(counts: readonly number[], limit: number): number[] {
 	const named = counts.map(() => 0);
 	let left = limit;
-	for (let progress = true; left > 0 && progress; ) {
+	for (let progress = true; left > 0 && progress;) {
 		progress = false;
 		for (let i = 0; i < counts.length && left > 0; i++) {
 			if ((named[i] as number) >= (counts[i] as number)) continue;

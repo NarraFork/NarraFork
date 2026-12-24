@@ -25,9 +25,8 @@ const { buildAppErrorResponse } = await import("../../../../server/lib/app-error
 const { generateId } = await import("../../../../server/lib/id");
 const { settings } = await import("../../../../server/lib/settings");
 const { outlineRoutes } = await import("../../../../server/routes/outline");
-const { ensureSessionSpace, ensureProjectSpace } = await import(
-	"../../../../server/services/outline/spaces"
-);
+const { ensureSessionSpace, ensureProjectSpace } =
+	await import("../../../../server/services/outline/spaces");
 const { outlineStore } = await import("../../../../server/services/outline/store");
 const { OUTLINE_TASKS_PAGE_ALIAS } = await import("../../../../server/services/outline/model");
 const { writeOutline } = await import("../../../../server/services/outline/write");

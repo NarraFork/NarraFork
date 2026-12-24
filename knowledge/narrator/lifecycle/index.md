@@ -13,7 +13,7 @@ keywords:
   - 会话生命周期
   - ActiveNarrator
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: e172e541789f2cf90631a05a27a11d030e499fff
 ---
 # 会话生命周期
 

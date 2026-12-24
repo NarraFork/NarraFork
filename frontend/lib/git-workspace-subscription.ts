@@ -1,12 +1,14 @@
 import type { GitStatusPageCacheState } from "@shared/git-status-page";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { GitStagingFilesPage, GitStagingSummary } from "../../shared/git-staging-lists";
+import type { GitWorkspaceDenial } from "../../shared/git-workspace";
 import type {
 	GitStagingObservationState,
 	GitWorkspaceSnapshot,
 	GitWorkspaceView,
 } from "../../shared/git-workspace-events";
-import { type GitTarget, type GitWorkspace, gitTargetKey } from "./api/git";
+import { type GitTarget, gitTargetKey, type GitWorkspace } from "./api/git";
+import { gitWorkspaceDenialOf, readGitWorkspaceDenial } from "./git-workspace-denial";
 import type { ListenerHandle, ListenerOptions, MessageCallback } from "./narrator-ws-manager";
 import { observePageLifecycle, type PageLifecycleTarget } from "./page-lifecycle";
 
@@ -50,12 +52,7 @@ export const gitSnapshotKey = (key: string | undefined, view: GitWorkspaceView) 
 ];
 
 export type GitAuthorizationState =
-	| "waiting"
-	| "authorized"
-	| "paused"
-	| "refresh_required"
-	| "denied"
-	| "workspace_changed";
+	"waiting" | "authorized" | "paused" | "refresh_required" | "denied" | "workspace_changed";
 
 interface Entry {
 	target: GitTarget;
@@ -69,6 +66,8 @@ interface Entry {
 	authorizationEpoch: number;
 	errorCode?: string;
 	readError?: Error;
+	/** The named cause of the latest refusal; meaningful only while access is denied. */
+	denial?: GitWorkspaceDenial;
 	workspaceReprobed?: boolean;
 	writeConfirmed?: boolean;
 	confirmedCanWrite?: boolean;
@@ -650,6 +649,9 @@ export class GitWorkspaceSubscriptions {
 	isDenied(target: GitTarget) {
 		return this.getState(target) === "denied";
 	}
+	getDenial(target: GitTarget): GitWorkspaceDenial | undefined {
+		return this.entries.get(authorizationKey(target))?.denial;
+	}
 	private suspend(
 		entry: Entry,
 		state: GitAuthorizationState,
@@ -681,10 +683,10 @@ export class GitWorkspaceSubscriptions {
 			if (retry) this.refresh(entry.target);
 		}
 	}
-	revokeNarrator(narratorId: string, denied: boolean) {
+	revokeNarrator(narratorId: string, denied: boolean, denial?: GitWorkspaceDenial) {
 		for (const entry of this.entries.values()) {
 			if (entry.target.narratorId !== narratorId) continue;
-			if (denied) this.reject(entry.target);
+			if (denied) this.reject(entry.target, undefined, denial);
 			else this.unavailable(entry.target, true);
 		}
 	}
@@ -694,10 +696,11 @@ export class GitWorkspaceSubscriptions {
 		entry.id = "";
 	}
 	/** HTTP read denials and push denials revoke the same cached workspace facts. */
-	reject(target: GitTarget, error?: Error) {
+	reject(target: GitTarget, error?: Error, denial = gitWorkspaceDenialOf(error)) {
 		const entry = this.entries.get(authorizationKey(target));
 		if (!entry || this.isDenied(target)) return;
 		if (error) entry.readError = error;
+		entry.denial = denial;
 		this.suspend(entry, "denied", true);
 		this.retireTransport(entry);
 		this.onRejected?.(target, true);
@@ -956,6 +959,14 @@ export class GitWorkspaceSubscriptions {
 		} else this.subscribeEntry(entry);
 		return true;
 	}
+	/** Ask again for a narrator's refused workspaces; false when none is on the socket. */
+	refreshDenied(narratorId: string): boolean {
+		let asked = false;
+		for (const entry of this.entries.values())
+			if (entry.target.narratorId === narratorId && entry.state === "denied")
+				asked = this.refresh(entry.target) || asked;
+		return asked;
+	}
 	retry(target: GitTarget) {
 		const entry = this.entries.get(authorizationKey(target));
 		if (entry && entry.state !== "waiting" && !entry.acknowledged) this.refresh(target);
@@ -1092,6 +1103,7 @@ export class GitWorkspaceSubscriptions {
 			this.suspend(entry, state, denied || data.code === "GIT_WORKSPACE_UNAVAILABLE");
 			if (denied) this.retireTransport(entry);
 			entry.errorCode = typeof data.code === "string" ? data.code : undefined;
+			if (denied) entry.denial = readGitWorkspaceDenial(data.denial);
 			if (denied || data.code === "GIT_WORKSPACE_UNAVAILABLE") this.onRejected?.(target, denied);
 			if (changed && !alreadyChanged) this.onWorkspaceChanged?.(target);
 			this.notify();
@@ -1117,6 +1129,7 @@ export class GitWorkspaceSubscriptions {
 			this.trustedPrincipal = entry.principal;
 			entry.state = "authorized";
 			entry.readError = undefined;
+			entry.denial = undefined;
 			entry.workspaceReprobed = false;
 			entry.errorCode = undefined;
 			entry.version = data.version as number;

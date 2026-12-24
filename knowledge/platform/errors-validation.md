@@ -32,7 +32,7 @@ keywords:
   - 错误码
   - 错误本地化
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 567af687c
 ---
 # 错误与校验
 
@@ -44,7 +44,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 - `ForbiddenError`、`RateLimitError` 只在使用默认文案时才附带 catalog 的 `messageCode`；调用方自带文案则不本地化，避免用泛化文案覆盖具体原因（`errors.ts` 对应构造函数）。
 - 线上格式：`{ error, code, details?, messageCode?, messageParams? }`；`error` 始终是英文渲染文本（`server/lib/app-error-response.ts:toErrorPayload`）。
 - 全局处理器 `app.onError`：先识别磁盘满（转 `DiskSpaceError`）、`AppError`、`RateLimitError`（带 `Retry-After` 和 `retryAfterSeconds`）、数据库读取暂不可用（503 + `Retry-After`）；客户端中断的 `AbortError` 返回 499；其余记日志并返回通用 `INTERNAL_ERROR` 500，不暴露内部信息（`server/app.ts:app.onError`、`buildAppErrorResponse`）。
-- 写锁冲突：`buildAppErrorResponse` 在 `RateLimitError` 之后、读不可用和一般 `AppError` 之前用 `dbBusyErrorFrom` 判定——`withDbRetry` 用尽预算抛的 `DbBusyError`，或沿 `cause` 链能认出锁 code 的原始错误（含 Drizzle 的 `Failed query:` 包装）——一律回 503、`Retry-After: 2`（`DB_BUSY_RETRY_AFTER_SECONDS`），载荷是 `DB_BUSY` 目录条目，不带驱动文本或语句。`app.onError` 先为这类错误记一条 `Request failed on database lock contention`（请求字段加 operation、attempts、elapsedMs、code）；原始锁错误还会记进未重试锁错误计数（见[主线程性能规则](main-thread.md)）。非锁的 `SQLITE_*` code 仍走 500 `INTERNAL_ERROR`（`app-error-response.test.ts`）。
+- 写锁冲突：`buildAppErrorResponse` 在 `RateLimitError` 之后、读不可用和一般 `AppError` 之前用 `dbBusyErrorFrom` 判定——`withDbRetry` 用尽预算抛的 `DbBusyError`，或沿 `cause` 链能认出锁 code 的原始错误（含 Drizzle 的 `Failed query:` 包装）——一律回 503、`Retry-After: 2`（`DB_BUSY_RETRY_AFTER_SECONDS`），载荷是 `DB_BUSY` 目录条目（重试放弃时探针知道谁占锁，`messageCode` 换成 `DB_BUSY_HELD_*` 并带秒数和占用者，`code` 仍是 `DB_BUSY`），不带驱动文本或语句。`app.onError` 先为这类错误记一条 `Request failed on database lock contention`（请求字段加 operation、attempts、elapsedMs、code）；原始锁错误还会记进未重试锁错误计数（见[主线程性能规则](main-thread.md)）。非锁的 `SQLITE_*` code 仍走 500 `INTERNAL_ERROR`（`app-error-response.test.ts`）。
 - 校验失败用 `zodValidationError(parsed.error)` 抛出：frame 本地化为 `VALIDATION_FAILED`，字段明细保持 Zod 原文（`errors.ts:zodValidationError`；路由示例 `server/routes/auth.ts`）。`formatZodError` 只拼 `path: message`。
 - Zod schema 按资源拆在 `server/lib/validators/*.ts`（如 `auth.ts`、`narrators.ts`、`projects.ts`），`validators/index.ts` 是桶式再导出；路由处理器内 `safeParse`。
 - 前端也要按同一规则校验的字段，schema 放在 `shared/`，校验器从那里再导出，不复制正则：例如 `gitBranchName`（`validators/common.ts` 转出）与团队名称/基线分支/说明（`shared/project-team-draft.ts`）。

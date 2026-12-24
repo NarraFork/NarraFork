@@ -9,7 +9,7 @@ import {
 	type EditorRawEncoding,
 	type EditorRawMetadata,
 } from "../../shared/editor-document";
-import { EditorStreamCodec, editorRawEncoding } from "../../shared/editor-stream-codec";
+import { editorRawEncoding, EditorStreamCodec } from "../../shared/editor-stream-codec";
 import { rejectEditorSymlinks } from "./editor-source-path";
 
 export type StreamWorkerRequest =

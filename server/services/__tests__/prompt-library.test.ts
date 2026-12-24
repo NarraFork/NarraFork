@@ -56,6 +56,19 @@ describe("prompt library", () => {
 		expect(fetched.content).toBe(content);
 	});
 
+	test("a body that itself opens with a header block is stored verbatim", async () => {
+		const content = "---\nname: Not the title\nextra: 1\n---\n\nWrite docs in this shape.\n";
+		const created = await mod.promptLibrary.create({
+			name: "Template",
+			description: "Shows a header",
+			content,
+		});
+		const fetched = await mod.promptLibrary.get(created.id);
+		expect(fetched.content).toBe(content);
+		expect(fetched.name).toBe("Template");
+		expect(fetched.description).toBe("Shows a header");
+	});
+
 	test("names are unique case-insensitively", async () => {
 		await mod.promptLibrary.create({ name: "Reviewer", content: "a" });
 		await expect(mod.promptLibrary.create({ name: "  reviewer  ", content: "b" })).rejects.toThrow(

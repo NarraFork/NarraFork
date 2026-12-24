@@ -18,22 +18,43 @@
  */
 import { getTypographyRevision, onTypographyChange } from "@shared/pretext-layout/typography";
 import {
-	type CSSProperties,
 	createContext,
+	type CSSProperties,
 	type ReactNode,
 	useContext,
 	useSyncExternalStore,
 } from "react";
 import { ensureTypographyCssVars, TYPE_ROLE_STYLE } from "../../../lib/typography-css-vars";
+import { PlanFeedbackRows } from "./plan-form-layout";
+export { usePlanFeedbackRows } from "./plan-form-layout";
 
 // The textareas paint with the reader's typography variables.
 ensureTypographyCssVars();
 
 const InTranscript = createContext(false);
 
-/** Marks a permission form as mounted in the transcript (see the module note). */
-export function TranscriptPermissionTypography({ children }: { children: ReactNode }) {
-	return <InTranscript.Provider value={true}>{children}</InTranscript.Provider>;
+/** A dialog opened from a live inline card is still inside its React context. */
+export function OutsideTranscriptTypography({ children }: { children: ReactNode }) {
+	return <InTranscript.Provider value={false}>{children}</InTranscript.Provider>;
+}
+
+/** The measured card supplies the rows; its inner permission bridge only marks the typography. */
+export function TranscriptPermissionTypography({
+	children,
+	planFeedbackRows,
+}: {
+	children: ReactNode;
+	planFeedbackRows?: number;
+}) {
+	return (
+		<InTranscript.Provider value={true}>
+			{planFeedbackRows === undefined ? (
+				children
+			) : (
+				<PlanFeedbackRows.Provider value={planFeedbackRows}>{children}</PlanFeedbackRows.Provider>
+			)}
+		</InTranscript.Provider>
+	);
 }
 
 const TRANSCRIPT_TEXTAREA_INPUT: CSSProperties = { ...TYPE_ROLE_STYLE.textarea, minHeight: 0 };

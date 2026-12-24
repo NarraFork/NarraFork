@@ -288,17 +288,15 @@ describe("C1/C2 reference plugin lifecycle acceptance", () => {
 			);
 			const stored = sqlite
 				.query(
-					`SELECT input_json, ${toolOutputSql()} AS output_json, output_json AS legacy_output_json, status FROM narrator_tool_calls WHERE id = ?`,
+					`SELECT input_json, ${toolOutputSql()} AS output_json, status FROM narrator_tool_calls WHERE id = ?`,
 				)
 				.get(toolCallId) as {
 				input_json: string;
 				output_json: string;
-				legacy_output_json: string | null;
 				status: string;
 			};
 			expect(JSON.parse(stored.input_json)).toEqual(input);
 			expect(JSON.parse(stored.output_json)).toBe(result.output);
-			expect(stored.legacy_output_json).toBeNull();
 			expect(stored.status).toBe("success");
 			expect(outputBytes).toBeGreaterThan(PLUGIN_TOOL_OUTPUT_MAX_BYTES * 0.98);
 			expect(outputBytes).toBeLessThan(PLUGIN_TOOL_OUTPUT_MAX_BYTES);

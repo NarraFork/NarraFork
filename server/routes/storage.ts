@@ -6,8 +6,8 @@ import { z } from "zod/v4";
 import { AppError } from "../lib/errors";
 import { requireAdmin } from "../middleware/auth";
 import {
-	DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
 	databaseCleanupService,
+	DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
 } from "../services/database-cleanup-service";
 import {
 	blockBackfillStatus,
@@ -294,6 +294,20 @@ export function createDatabaseIntegrityRoutes(backend?: "sqlite" | "postgres") {
 }
 
 storageRoutes.route("/database/integrity", createDatabaseIntegrityRoutes());
+
+/**
+ * GET /api/storage/database/lock-diagnostics — What the server knows about write-lock contention
+ * since it started: the write-lock probe's verdict, retry loops that gave up, and lock errors no
+ * retry handled. For pasting into a bug report (admin only).
+ */
+storageRoutes.get("/database/lock-diagnostics", requireAdmin, async (c) => {
+	const [{ activeDatabaseBackend }, { databaseLockDiagnostics }] = await Promise.all([
+		import("../db"),
+		import("../services/database-lock-diagnostics"),
+	]);
+	c.header("Cache-Control", "private, no-store");
+	return c.json(databaseLockDiagnostics(activeDatabaseBackend));
+});
 
 /**
  * POST /api/storage/database/vacuum — Run SQLite VACUUM to release reusable free pages.

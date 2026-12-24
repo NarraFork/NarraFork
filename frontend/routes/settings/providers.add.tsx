@@ -20,7 +20,7 @@ function AddProviderRoutePage() {
 	const close = (providerId?: string) =>
 		void navigate({
 			to: "/settings/providers",
-			search: providerId ? { provider: providerId } : {},
+			search: providerId ? { provider: providerId, section: "models" } : {},
 			replace: true,
 		});
 	return (

@@ -30,9 +30,8 @@ const { db, sqlite } = await import("../../db");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { settings, usesStatefulModel } = await import("../../lib/settings");
 const { runAgentLoopUnlocked } = await import("../agent-runtime/orchestrator");
-const { tryClaimExecution, getExecutionOwner, setRunControl } = await import(
-	"../agent-runtime/ownership"
-);
+const { tryClaimExecution, getExecutionOwner, setRunControl } =
+	await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { narratorService } = await import("../narrator-service");
@@ -1182,8 +1181,10 @@ describe("independent session transient-retry recovery", () => {
 		const owner = tryClaimExecution(id, "run");
 		if (!owner) throw new Error("Missing retry-recovered owner");
 		let calls = 0;
-		spyOn(executor, "executeAgentLoop").mockImplementation(async () => {
+		spyOn(executor, "executeAgentLoop").mockImplementation(async ({ config }) => {
 			calls++;
+			// The real loop reports each dispatched request; that is what tells viewers the model.
+			config.onProviderRequestStart?.({ provider: prefix, model: config.model ?? model });
 			return calls === 1
 				? {
 						finalText: "",
@@ -1217,7 +1218,10 @@ describe("independent session transient-retry recovery", () => {
 			}),
 		);
 		expect(broadcast.mock.calls.filter(([target]) => target === "retry-parent")).toEqual([]);
-		expect(broadcast.mock.calls.some(([target]) => target === id)).toBe(true);
+		expect(broadcast.mock.calls).toContainEqual([
+			id,
+			{ type: "runtime_model_changed", narratorId: id },
+		]);
 	});
 });
 

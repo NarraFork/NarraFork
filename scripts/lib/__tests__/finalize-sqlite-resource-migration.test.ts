@@ -7,6 +7,8 @@ import {
 	MODEL_HISTORY_SQLITE_TRIGGERS,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV7,
+	renderModelHistoryRevisionSqlV8,
+	renderModelHistoryRevisionSqlV9,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
 import { modelHistoryRevisionSql } from "../../../server/services/narrator-runtime-counters";
 import {
@@ -23,12 +25,11 @@ import {
 	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 } from "../generated-model-history-triggers";
+import { migrationBackfillPrefix, prependMigrationBackfills } from "../migration-backfills";
 import {
-	narratorCounterRetirementPrefix,
 	narratorCounterRetirementSql,
 	narratorRetirementStatements,
 	narratorRevisionRetirementStatements,
-	prependNarratorCounterRetirement,
 } from "../narrator-counter-retirement";
 import {
 	modelHistoryBlockSnapshot,
@@ -38,6 +39,7 @@ import {
 	modelHistoryStateSnapshot,
 	modelHistorySummarySnapshot,
 	modelHistoryTombstoneSnapshot,
+	modelHistoryToolOutputOnlySnapshot,
 	modelHistoryToolOutputSnapshot,
 	revisionMigrationSql,
 } from "./model-history-migration-fixture";
@@ -120,7 +122,7 @@ function fixtureDDL(snapshot: ResourceMigrationSnapshot): string {
 /** A current-contract (v8) database whose narrators still carry a chapter FK, and Drizzle's
  * raw rebuild batch. */
 function narratorRebuildFixture() {
-	const after = modelHistoryToolOutputSnapshot();
+	const after = modelHistoryToolOutputOnlySnapshot();
 	const before = structuredClone(after);
 	before.tables.chapters = {
 		columns: { id: { name: "id", type: "text", primaryKey: true } },
@@ -181,7 +183,7 @@ const historyRows = (db: Database) => ({
 test("a rebuild of a current-contract trigger table is a canonical versioned reinstall", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v8 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("current fixture must offer a reinstall");
 	expect(() => finalizeResourceMigration(raw, before, after)).toThrow("versioned reinstall");
 	const wrapped = appendModelHistoryReinstall(raw, before, after);
 	expect(wrapped.startsWith(reinstall.prefix)).toBe(true);
@@ -240,7 +242,7 @@ test("a rebuild of a current-contract trigger table is a canonical versioned rei
 test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while triggers name the table", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v8 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("current fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -259,7 +261,7 @@ test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while t
 test("model-history reinstall wrappers fail closed unless byte-exact and needed", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v8 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("current fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -298,7 +300,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 			after,
 		),
 	).toThrow("versioned reinstall");
-	// Only the current (v8) contract, and v7, v6, v5, v4 and v3 until a database moves on, is
+	// Only the current (v10) contract, and v8, v7, v6, v5, v4 and v3 until a database moves on, is
 	// reinstalled:
 	// v1 and v2 databases keep refusing rebuilds.
 	const { after: v1 } = modelHistorySnapshots();
@@ -308,12 +310,14 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 	const v5 = modelHistorySummarySnapshot();
 	const v6 = modelHistoryRuntimeSnapshot();
 	const v7 = modelHistoryRuntimeOnlySnapshot();
+	const v8 = modelHistoryToolOutputSnapshot();
 	expect(modelHistoryReinstall(v3, v3, "sqlite")?.contract).toBe("model-history-v3");
 	expect(modelHistoryReinstall(v4, v4, "sqlite")?.contract).toBe("model-history-v4");
 	expect(modelHistoryReinstall(v5, v5, "sqlite")?.contract).toBe("model-history-v5");
 	expect(modelHistoryReinstall(v6, v6, "sqlite")?.contract).toBe("model-history-v6");
 	expect(modelHistoryReinstall(v7, v7, "sqlite")?.contract).toBe("model-history-v7");
-	expect(reinstall.contract).toBe("model-history-v8");
+	expect(modelHistoryReinstall(v8, v8, "sqlite")?.contract).toBe("model-history-v8");
+	expect(reinstall.contract).toBe("model-history-v10");
 	expect(modelHistoryReinstall(after, after, "postgres")).toBeUndefined();
 	for (const older of [v1, v2]) {
 		expect(modelHistoryReinstall(older, older, "sqlite")).toBeUndefined();
@@ -651,25 +655,28 @@ test.each([
 		(source: string) =>
 			source.replace("scope_kind text", "scope_kind text check (scope_kind is null)"),
 	],
-] as const)("CREATE target semantics reject %s in generation and receipt-less validation", (_label, alter) => {
-	const valid = finalizeResourceMigration(sql, before, after);
-	const damaged = alter(valid);
-	const db = new Database(":memory:");
-	try {
-		db.exec(
-			"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
-		);
-		// All negative artifacts are syntactically executable SQLite DDL, not text-only probes.
-		db.exec(damaged);
-		expect(db.query("PRAGMA table_xinfo(resources)").all().length).toBe(4);
-		expect(() => finalizeResourceMigration(damaged, before, after)).toThrow("Target DDL differs");
-		expect(() => assertResourceMigrationValidated(damaged, before, after)).toThrow(
-			"Target DDL differs",
-		);
-	} finally {
-		db.close();
-	}
-});
+] as const)(
+	"CREATE target semantics reject %s in generation and receipt-less validation",
+	(_label, alter) => {
+		const valid = finalizeResourceMigration(sql, before, after);
+		const damaged = alter(valid);
+		const db = new Database(":memory:");
+		try {
+			db.exec(
+				"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+			);
+			// All negative artifacts are syntactically executable SQLite DDL, not text-only probes.
+			db.exec(damaged);
+			expect(db.query("PRAGMA table_xinfo(resources)").all().length).toBe(4);
+			expect(() => finalizeResourceMigration(damaged, before, after)).toThrow("Target DDL differs");
+			expect(() => assertResourceMigrationValidated(damaged, before, after)).toThrow(
+				"Target DDL differs",
+			);
+		} finally {
+			db.close();
+		}
+	},
+);
 test("snapshot PK, unique, CHECK and partial/composite indices are verified in real SQLite", () => {
 	const next = structuredClone(after);
 	next.tables.resources.uniqueConstraints = { unique: { columns: ["owner", "scope_kind"] } };
@@ -777,53 +784,52 @@ test("rebuild repairs a quoted constant term only with exact snapshot expression
 	).toThrow();
 });
 
-test.each([
-	"1",
-	"(1)",
-	"(( 1 ))",
-])("single constant index %s validates exactly and enforces partial uniqueness", (term) => {
-	const next = structuredClone(before);
-	next.tables.resources.indexes = {
-		singleton: { name: "singleton", columns: [term], isUnique: true, where: "owner is not null" },
-	};
-	const source = `CREATE UNIQUE INDEX singleton ON resources ((${term})) WHERE owner is not null;`;
-	const valid = finalizeResourceMigration(source, before, next);
-	expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
-	expect(finalizeResourceMigration(valid, before, next)).toBe(valid);
-	// Existing expression indexes must also survive unrelated subsequent migrations.
-	expect(() => finalizeResourceMigration("", next, next)).not.toThrow();
-	const db = new Database(":memory:");
-	try {
-		db.exec("CREATE TABLE resources(id text primary key, owner text);");
-		db.exec(valid);
-		db.exec("INSERT INTO resources VALUES('a', NULL), ('b', NULL), ('c', 'owner');");
-		expect(() => db.exec("INSERT INTO resources VALUES('d', 'another');")).toThrow("UNIQUE");
-	} finally {
-		db.close();
-	}
-	for (const damaged of [
-		source.replace(`((${term}))`, "(owner)"),
-		source.replace("CREATE UNIQUE INDEX", "CREATE INDEX"),
-		source.replace("owner is not null", "owner is null"),
-		"",
-	])
-		expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
-	for (const expression of [
-		"2",
-		"1 + 0",
-		"true",
-		"'1'",
-		'"1"',
-		"abs(1)",
-		"lower(owner)",
-		"1, owner",
-		"1 DESC",
-	]) {
-		const damaged = source.replace(`((${term}))`, `(${expression})`);
-		expect(() => finalizeResourceMigration(damaged, before, next)).toThrow();
-		expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow();
-	}
-});
+test.each(["1", "(1)", "(( 1 ))"])(
+	"single constant index %s validates exactly and enforces partial uniqueness",
+	(term) => {
+		const next = structuredClone(before);
+		next.tables.resources.indexes = {
+			singleton: { name: "singleton", columns: [term], isUnique: true, where: "owner is not null" },
+		};
+		const source = `CREATE UNIQUE INDEX singleton ON resources ((${term})) WHERE owner is not null;`;
+		const valid = finalizeResourceMigration(source, before, next);
+		expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
+		expect(finalizeResourceMigration(valid, before, next)).toBe(valid);
+		// Existing expression indexes must also survive unrelated subsequent migrations.
+		expect(() => finalizeResourceMigration("", next, next)).not.toThrow();
+		const db = new Database(":memory:");
+		try {
+			db.exec("CREATE TABLE resources(id text primary key, owner text);");
+			db.exec(valid);
+			db.exec("INSERT INTO resources VALUES('a', NULL), ('b', NULL), ('c', 'owner');");
+			expect(() => db.exec("INSERT INTO resources VALUES('d', 'another');")).toThrow("UNIQUE");
+		} finally {
+			db.close();
+		}
+		for (const damaged of [
+			source.replace(`((${term}))`, "(owner)"),
+			source.replace("CREATE UNIQUE INDEX", "CREATE INDEX"),
+			source.replace("owner is not null", "owner is null"),
+			"",
+		])
+			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
+		for (const expression of [
+			"2",
+			"1 + 0",
+			"true",
+			"'1'",
+			'"1"',
+			"abs(1)",
+			"lower(owner)",
+			"1, owner",
+			"1 DESC",
+		]) {
+			const damaged = source.replace(`((${term}))`, `(${expression})`);
+			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow();
+			expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow();
+		}
+	},
+);
 
 test("unknown snapshot index expressions and multi-term constant indexes fail closed", () => {
 	for (const columns of [["2"], ["1 + 0"], ["true"], ["lower(owner)"], ["1", "owner"]]) {
@@ -875,58 +881,60 @@ test("composite primary key order is semantic; unsupported expressions/constrain
 		),
 	).toThrow("Unsupported schema DDL");
 });
-test.each([
-	"virtual",
-	"stored",
-] as const)("generated %s columns verify expression/mode and recompute in real SQLite", (mode) => {
-	const next = structuredClone(after);
-	next.tables.resources.columns.new_owner.generated = { as: "lower(owner)", type: mode };
-	const generated = `GENERATED ALWAYS AS (lower(owner)) ${mode}`;
-	const source = sql.replace("new_owner text,", `new_owner text ${generated},`);
-	const valid = finalizeResourceMigration(source, before, next);
-	expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
-	// SQLite permits the AS shorthand too: table_xinfo, not a GENERATED keyword,
-	// determines whether a column is derived.
-	expect(() =>
-		assertResourceMigrationValidated(valid.replace("GENERATED ALWAYS AS", "AS"), before, next),
-	).not.toThrow();
-	const sqlite = new Database(":memory:");
-	try {
-		sqlite.exec(
-			"CREATE TABLE users(id text primary key); INSERT INTO users VALUES ('mixed'),('changed'); CREATE TABLE resources(id text primary key, owner text); INSERT INTO resources VALUES ('fixture','Mixed');",
-		);
-		sqlite.exec(valid);
-		expect(sqlite.query("PRAGMA table_xinfo(resources)").all()).toContainEqual(
-			expect.objectContaining({ name: "new_owner", hidden: mode === "virtual" ? 2 : 3 }),
-		);
-		expect(sqlite.query("SELECT new_owner FROM resources").get()).toEqual({ new_owner: "mixed" });
-		sqlite.exec("UPDATE resources SET owner='Changed';");
-		expect(sqlite.prepare("SELECT new_owner FROM resources").get()).toEqual({
-			new_owner: "changed",
-		});
-	} finally {
-		sqlite.close();
-	}
-	for (const damaged of [
-		valid.replace(` ${generated}`, ""),
-		valid.replace("lower(owner)", "upper(owner)"),
-		valid.replace(` ${mode},`, ` ${mode === "virtual" ? "stored" : "virtual"},`),
-	]) {
+test.each(["virtual", "stored"] as const)(
+	"generated %s columns verify expression/mode and recompute in real SQLite",
+	(mode) => {
+		const next = structuredClone(after);
+		next.tables.resources.columns.new_owner.generated = { as: "lower(owner)", type: mode };
+		const generated = `GENERATED ALWAYS AS (lower(owner)) ${mode}`;
+		const source = sql.replace("new_owner text,", `new_owner text ${generated},`);
+		const valid = finalizeResourceMigration(source, before, next);
+		expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
+		// SQLite permits the AS shorthand too: table_xinfo, not a GENERATED keyword,
+		// determines whether a column is derived.
+		expect(() =>
+			assertResourceMigrationValidated(valid.replace("GENERATED ALWAYS AS", "AS"), before, next),
+		).not.toThrow();
 		const sqlite = new Database(":memory:");
 		try {
 			sqlite.exec(
-				"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+				"CREATE TABLE users(id text primary key); INSERT INTO users VALUES ('mixed'),('changed'); CREATE TABLE resources(id text primary key, owner text); INSERT INTO resources VALUES ('fixture','Mixed');",
 			);
-			sqlite.exec(damaged);
-			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
-			expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow(
-				"Target DDL differs",
+			sqlite.exec(valid);
+			expect(sqlite.query("PRAGMA table_xinfo(resources)").all()).toContainEqual(
+				expect.objectContaining({ name: "new_owner", hidden: mode === "virtual" ? 2 : 3 }),
 			);
+			expect(sqlite.query("SELECT new_owner FROM resources").get()).toEqual({ new_owner: "mixed" });
+			sqlite.exec("UPDATE resources SET owner='Changed';");
+			expect(sqlite.prepare("SELECT new_owner FROM resources").get()).toEqual({
+				new_owner: "changed",
+			});
 		} finally {
 			sqlite.close();
 		}
-	}
-});
+		for (const damaged of [
+			valid.replace(` ${generated}`, ""),
+			valid.replace("lower(owner)", "upper(owner)"),
+			valid.replace(` ${mode},`, ` ${mode === "virtual" ? "stored" : "virtual"},`),
+		]) {
+			const sqlite = new Database(":memory:");
+			try {
+				sqlite.exec(
+					"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+				);
+				sqlite.exec(damaged);
+				expect(() => finalizeResourceMigration(damaged, before, next)).toThrow(
+					"Target DDL differs",
+				);
+				expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow(
+					"Target DDL differs",
+				);
+			} finally {
+				sqlite.close();
+			}
+		}
+	},
+);
 test("rebuild never inserts an existing generated source column into a generated target", () => {
 	const previous = structuredClone(before),
 		next = structuredClone(after);
@@ -982,9 +990,16 @@ test("every real reinstall migration is the canonical wrapper around a trigger-t
 	// version that was (0218 reinstalls v3; the current contract may be newer).
 	const marker = /^DROP TRIGGER IF EXISTS model_history_v\d+_/;
 	// A trigger-only install opens the same way; it rebuilds nothing and has its own test.
+	// So does a column retirement that drops the triggers naming the column; it has its own test.
 	const reinstalls = journal.entries.filter((entry) => {
 		const sql = read(`drizzle/${entry.tag}.sql`);
 		if (!marker.test(sql)) return false;
+		const retirement = migrationBackfillPrefix(
+			snapshot(entry.idx - 1),
+			snapshot(entry.idx),
+			"sqlite",
+		);
+		if (retirement && sql.startsWith(retirement)) return false;
 		const only = modelHistoryContractOnlyContract(
 			snapshot(entry.idx - 1),
 			snapshot(entry.idx),
@@ -1016,6 +1031,22 @@ test("PG maps exact UTC text defaults and byte rather than character budgets", (
 	);
 });
 
+test("both owner FK migrations clear orphaned IDs before enforcing the constraint", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const before = JSON.parse(read("drizzle/meta/0289_snapshot.json"));
+	const after = JSON.parse(read("drizzle/meta/0290_snapshot.json"));
+	const sql = read("drizzle/0290_artifact_owner_kit.sql");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
+	expect(prefix).toContain("UPDATE artifacts SET owner_user_id = NULL");
+	expect(sql.startsWith(prefix)).toBe(true);
+	expect(read("drizzle-postgres/0107_artifact_owner_kit.sql").startsWith(prefix)).toBe(true);
+	expect(migrationBackfillPrefix(after, after, "sqlite")).toBe("");
+	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
+	expect(() => finalizeResourceMigration(sql.slice(prefix.length), before, after)).toThrow(
+		"orphaned owners",
+	);
+});
+
 test("dropping the narrators counters needs the exact narrator_runtime backfill in front", () => {
 	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
 	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
@@ -1032,19 +1063,19 @@ test("dropping the narrators counters needs the exact narrator_runtime backfill 
 	const before = snapshot(target.idx - 1);
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
-	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
 	expect(prefix).not.toBe("");
 	expect(sql.startsWith(prefix)).toBe(true);
 	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
 	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
-	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
 
 	// Drizzle's bare DROP would lose every legacy counter: refused, then repaired by the generator.
 	const bare = sql.slice(prefix.length);
 	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
 		"requires the narrator_runtime backfill first",
 	);
-	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
 	// A reworded backfill is not the canonical one.
 	const reworded = sql.replace("COALESCE(`message_count`, 0)", "`message_count`");
 	expect(() => finalizeResourceMigration(reworded, before, after)).toThrow();
@@ -1083,7 +1114,7 @@ test("the PostgreSQL counter retirement opens with the backfill", () => {
 			"public.narrator_runtime": { columns },
 		},
 	};
-	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+	expect(sql.startsWith(migrationBackfillPrefix(before, after, "postgres"))).toBe(true);
 });
 
 test("dropping narrators.model_history_revision needs the backfill and the v6 trigger drops in front", () => {
@@ -1104,20 +1135,20 @@ test("dropping narrators.model_history_revision needs the backfill and the v6 tr
 	const before = snapshot(target.idx - 1);
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
-	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
 	expect(prefix.startsWith("INSERT INTO `narrator_runtime`")).toBe(true);
 	expect(prefix).toContain("DROP TRIGGER IF EXISTS model_history_v6_narrator;");
 	expect(sql.startsWith(prefix)).toBe(true);
 	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
 	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
-	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
 
 	// The bare drop is refused, then repaired by the generator.
 	const bare = sql.slice(prefix.length);
 	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
 		"requires the narrator_runtime backfill first",
 	);
-	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
 	// A backfill that would overwrite the current side row is not the canonical one.
 	const overwrite = sql.replace(
 		"ON CONFLICT (`narrator_id`) DO NOTHING;",
@@ -1171,7 +1202,7 @@ test("the PostgreSQL revision retirement opens with the backfill alone", () => {
 	const statements = narratorRetirementStatements(before, after, "postgres");
 	expect(statements).toHaveLength(1);
 	expect(statements[0]?.startsWith('INSERT INTO "narrator_runtime"')).toBe(true);
-	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+	expect(sql.startsWith(migrationBackfillPrefix(before, after, "postgres"))).toBe(true);
 	// Retiring the counters and the revision in one migration is refused.
 	const counters = { next_seq: {}, message_version: {}, message_count: {} };
 	expect(() =>
@@ -1216,6 +1247,35 @@ test("a trigger-only migration is the current contract's SQL alone, over unchang
 	expect(() => finalizeResourceMigration(only, v7, schema)).toThrow();
 });
 
+test("over the v9 schema a trigger-only migration installs the current contract in v9's place", () => {
+	const schema = modelHistoryToolOutputOnlySnapshot();
+	const contract = modelHistoryContractOnlyContract(schema, schema, "sqlite");
+	expect(contract).toBe("model-history-v10");
+	const only = modelHistoryContractOnlySql("sqlite", contract as string);
+	expect(finalizeResourceMigration(only, schema, schema)).toBe(only);
+	expect(appendModelHistoryReinstall(only, schema, schema)).toBe(only);
+	// The published v9 install is not a trigger-only migration.
+	expect(() =>
+		finalizeResourceMigration(
+			modelHistoryContractOnlySql("sqlite", "model-history-v9"),
+			schema,
+			schema,
+		),
+	).toThrow();
+	const migrated = new Database(":memory:");
+	const clean = new Database(":memory:");
+	try {
+		for (const db of [migrated, clean]) db.exec(fixtureDDL(schema));
+		migrated.exec(renderModelHistoryRevisionSqlV9("sqlite"));
+		migrated.exec(only);
+		clean.exec(renderModelHistoryRevisionSql("sqlite"));
+		expect(triggerCatalog(migrated)).toEqual(triggerCatalog(clean));
+	} finally {
+		migrated.close();
+		clean.close();
+	}
+});
+
 test("the real trigger-only migration replaces v7 with a clean v8 install", () => {
 	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
 	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
@@ -1240,13 +1300,95 @@ test("the real trigger-only migration replaces v7 with a clean v8 install", () =
 		for (const db of [migrated, clean]) db.exec(fixtureDDL(fixture));
 		migrated.exec(renderModelHistoryRevisionSqlV7("sqlite"));
 		migrated.exec(sql);
-		clean.exec(renderModelHistoryRevisionSql("sqlite"));
+		clean.exec(renderModelHistoryRevisionSqlV8("sqlite"));
 		expect(triggerCatalog(migrated)).toEqual(triggerCatalog(clean));
 		expect(
 			migrated.query("SELECT installed_version FROM model_history_revision_contracts").get(),
 		).toEqual({
 			installed_version: "model-history-v8",
 		});
+	} finally {
+		migrated.close();
+		clean.close();
+	}
+});
+
+test("dropping narrator_tool_calls.output_json needs the side copy and every superseded trigger drop in front", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
+		entries: { idx: number; tag: string }[];
+	};
+	const snapshot = (idx: number) =>
+		JSON.parse(
+			read(`drizzle/meta/${String(idx).padStart(4, "0")}_snapshot.json`),
+		) as ResourceMigrationSnapshot;
+	const target = journal.entries.find((entry) =>
+		/ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`/.test(
+			read(`drizzle/${entry.tag}.sql`),
+		),
+	);
+	if (!target) throw new Error("No legacy tool result retirement in the journal");
+	const before = snapshot(target.idx - 1);
+	const after = snapshot(target.idx);
+	const sql = read(`drizzle/${target.tag}.sql`);
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
+	// Every superseded contract's triggers go first: a hash hole can replay v6 or v7 on a v8
+	// database in the same batch, and their triggers name the column too.
+	expect(prefix.startsWith("DROP TRIGGER IF EXISTS model_history_v1_")).toBe(true);
+	const head = prefix.slice(0, prefix.indexOf("INSERT INTO `narrator_tool_outputs`"));
+	for (const version of [6, 7, 8])
+		expect(head).toContain(`DROP TRIGGER IF EXISTS model_history_v${version}_tool_update;`);
+	expect(prefix).toContain("INSERT INTO `narrator_tool_outputs`");
+	expect(prefix).toContain("ON CONFLICT (`tool_call_id`) DO NOTHING;");
+	expect(prefix).toContain("SET output_cleared = TRUE");
+	expect(sql.startsWith(prefix)).toBe(true);
+	expect(sql.endsWith(generatedModelHistoryTriggerSuffix(before, after, "sqlite"))).toBe(true);
+	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
+	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
+
+	// The bare drop is refused, then repaired by the generator.
+	const bare = sql.slice(prefix.length);
+	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
+		"requires the narrator_tool_outputs copy first",
+	);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
+	// A copy that would overwrite the side row (the current result) is not the canonical one.
+	const overwrite = sql.replace(
+		"ON CONFLICT (`tool_call_id`) DO NOTHING;",
+		"ON CONFLICT (`tool_call_id`) DO UPDATE SET `output_json` = excluded.`output_json`;",
+	);
+	expect(() => finalizeResourceMigration(overwrite, before, after)).toThrow();
+
+	// The drop runs on a v8 database: the v8 triggers go first, the copy lands, v9 replaces them.
+	const fixtureBefore = modelHistoryToolOutputSnapshot();
+	const fixtureAfter = modelHistoryToolOutputOnlySnapshot();
+	const retirement = migrationBackfillPrefix(fixtureBefore, fixtureAfter, "sqlite");
+	const migrated = new Database(":memory:");
+	const clean = new Database(":memory:");
+	try {
+		migrated.exec(fixtureDDL(fixtureBefore));
+		migrated.exec(renderModelHistoryRevisionSqlV8("sqlite"));
+		migrated.exec(`INSERT INTO narrators(id, title) VALUES ('n', 'a');
+			INSERT INTO narrator_messages(id, narrator_id, content_json, body_format) VALUES ('m', 'n', '[]', 1);
+			INSERT INTO narrator_tool_calls(id, message_id, narrator_id, tool_use_id, status, output_json) VALUES ('legacy', 'm', 'n', 'u1', 'success', '"old"'), ('moved', 'm', 'n', 'u2', 'success', '"stale"');
+			INSERT INTO narrator_tool_outputs(tool_call_id, output_json) VALUES ('moved', '"current"');`);
+		migrated.exec(retirement);
+		migrated.exec("ALTER TABLE narrator_tool_calls DROP COLUMN output_json");
+		migrated.exec(renderModelHistoryRevisionSqlV9("sqlite"));
+		expect(
+			migrated
+				.query(
+					"SELECT tool_call_id AS id, output_json AS output FROM narrator_tool_outputs ORDER BY id",
+				)
+				.all(),
+		).toEqual([
+			{ id: "legacy", output: '"old"' },
+			{ id: "moved", output: '"current"' },
+		]);
+		clean.exec(fixtureDDL(fixtureAfter));
+		clean.exec(renderModelHistoryRevisionSqlV9("sqlite"));
+		expect(triggerCatalog(migrated)).toEqual(triggerCatalog(clean));
 	} finally {
 		migrated.close();
 		clean.close();

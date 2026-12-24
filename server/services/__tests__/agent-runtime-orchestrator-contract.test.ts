@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { modelInputText } from "../../../tests/fixtures/model-input";
 import { wavBytes, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
@@ -54,9 +55,8 @@ const provider = await import("../../lib/agent/provider");
 const executor = await import("../narrator-executor");
 const orchestrator = await import("../agent-runtime/orchestrator");
 const { isGitCommandToolResult, runAgentLoopUnlocked } = orchestrator;
-const { tryClaimExecution, getExecutionOwner, getRunControl, setRunControl } = await import(
-	"../agent-runtime/ownership"
-);
+const { tryClaimExecution, getExecutionOwner, getRunControl, setRunControl } =
+	await import("../agent-runtime/ownership");
 type RunControl = import("../agent-runtime/ownership").RunControl;
 const { controlRun, startNarratorRun } = await import("../agent-runtime/run");
 const { activeNarrators } = await import("../narrator-session-state");
@@ -597,9 +597,8 @@ describe("tool Git status refresh", () => {
 			headSha: "fixture-head",
 			branch: "feature",
 		};
-		const { coordinateGitStatusQuery, getLocalGitStatusQueryKey } = await import(
-			"../git-status-query"
-		);
+		const { coordinateGitStatusQuery, getLocalGitStatusQueryKey } =
+			await import("../git-status-query");
 		const query = mock(async () => summary);
 		spyOn(gitService, "getStatusSummary").mockImplementation((path, options) =>
 			coordinateGitStatusQuery(getLocalGitStatusQueryKey(path), query, options),
@@ -678,9 +677,8 @@ describe("outline task leases", () => {
 	test("a run keeps its session's leases alive from its start through its tool boundaries, and settles its claims at its end", async () => {
 		const tasks = await import("../outline/tasks");
 		const release = await import("../outline/release");
-		const { outlineLeaseKeepersOf, outlineRunEndsSettled } = await import(
-			"../outline/lease-keeper"
-		);
+		const { outlineLeaseKeepersOf, outlineRunEndsSettled } =
+			await import("../outline/lease-keeper");
 		const renew = spyOn(tasks, "renewOutlineTaskLeases").mockResolvedValue(0);
 		const settled = spyOn(release, "settleOutlineTaskClaimsAtRunEnd").mockResolvedValue({
 			kept: 0,
@@ -744,9 +742,8 @@ describe("outline task leases", () => {
 			} = {},
 		) {
 			const release = await import("../outline/release");
-			const { outlineRunEndsSettled, resetOutlinePersonRunEndsForTests } = await import(
-				"../outline/lease-keeper"
-			);
+			const { outlineRunEndsSettled, resetOutlinePersonRunEndsForTests } =
+				await import("../outline/lease-keeper");
 			resetOutlinePersonRunEndsForTests();
 			const settled = spyOn(release, "settleOutlineTaskClaimsAtRunEnd").mockResolvedValue({
 				kept: 0,
@@ -1004,9 +1001,8 @@ describe("a session the Dynamic Spec import moved (outline P2 PR 12b2)", () => {
 	/** One run of the primary session; what its pass's config says about a spec:// call. */
 	async function onePass(moved: boolean) {
 		const { invalidateTaskBackend } = await import("../task-source/backend");
-		const { resetSpecImportStateCache, writeSpecImportState } = await import(
-			"../outline/spec-import/state"
-		);
+		const { resetSpecImportStateCache, writeSpecImportState } =
+			await import("../outline/spec-import/state");
 		const { getOutlineSpecRejection } = await import("../../lib/agent/tool-executor");
 		const enabled = settings.outline.enabled;
 		const mode = settings.outline.specImport;
@@ -1234,9 +1230,8 @@ describe("native media input transitions follow the unified run control", () => 
 		});
 	for (const initialMessage of ["", "independent task"]) {
 		test(`promoted /new ${initialMessage || "(empty)"} creates independently while the source request stays in flight`, async () => {
-			const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
-				"../narrator-buffer"
-			);
+			const { enqueueBufferedMessage, getBufferedMessagesAsync } =
+				await import("../narrator-buffer");
 			const { prepareIndependentQueuedNewCommand } = await import("../narrator-session");
 			const { withNarratorStartAdmission } = await import("../narrator-session-state");
 			const source = active("contract-primary");
@@ -2131,9 +2126,8 @@ describe("real shared orchestrator profile contract", () => {
 
 		for (const naturallyDone of [true, false]) {
 			test(`${profile.kind}: late compact ${naturallyDone ? "does not restart natural completion" : "replays interrupted history exactly once"}`, async () => {
-				const { markActiveHistoryCompactPending, hasPendingHistoryCompact } = await import(
-					"../narrator-session-state"
-				);
+				const { markActiveHistoryCompactPending, hasPendingHistoryCompact } =
+					await import("../narrator-session-state");
 				const h = fixture(profile, [
 					async (options) => {
 						expect(markActiveHistoryCompactPending(options.config.narratorId, 2)).toBe(true);
@@ -2197,20 +2191,18 @@ describe("real shared orchestrator profile contract", () => {
 					db.insert(narratorMessageRefs)
 						.values({ id: "replay-ref", narratorId, messageId: "replay-message", seq: 1 })
 						.run();
-					db.insert(narratorToolCalls)
-						.values({
-							id: "replay-tool",
-							narratorId,
-							messageId: "replay-message",
-							toolUseId: "read-replay",
-							toolName: "Read",
-							status: "success",
-							executionIdentityVersion: 1,
-							executionAttempt: 2,
-							legacyOutputJson: "persisted replay output",
-							createdAt: now,
-						})
-						.run();
+					insertToolCalls(db, {
+						id: "replay-tool",
+						narratorId,
+						messageId: "replay-message",
+						toolUseId: "read-replay",
+						toolName: "Read",
+						status: "success",
+						executionIdentityVersion: 1,
+						executionAttempt: 2,
+						outputJson: "persisted replay output",
+						createdAt: now,
+					});
 					return {
 						...finished,
 						completedNaturally: false,
@@ -2461,6 +2453,63 @@ describe("real shared orchestrator profile contract", () => {
 		expect(h.calls[0].config.toolFilter?.(read)).toBe(true);
 		expect(h.calls[0].config.toolFilter?.(write)).toBe(false);
 	});
+
+	test.each(["replace_tools", "custom_injection"] as const)(
+		"%s: the same pass gains and loses delegated tools without /load",
+		async (strategy) => {
+			const setTools = (write: boolean) => {
+				const traits = withRuntimePolicyTrait([], {
+					version: 1,
+					delegationDepth: 1,
+					tools: write ? ["Read", "Write", "Agent", "Terminal", "Browser"] : ["Read"],
+					deny: write ? [] : ["spawnAgent"],
+					readOnly: !write,
+					readOnlyGitShell: !write,
+				});
+				db.update(narrators).set({ traits }).where(eq(narrators.id, "contract-child")).run();
+			};
+			setTools(false);
+			const h = fixture(profiles[1], [
+				async ({ config }) => {
+					if (!config.rebuildRequestHistory) throw new Error("Missing prefix refresh");
+					const names = ["Agent", "Terminal", "Browser", "Write"];
+					expect(config.toolLoading?.strategy).toBe(strategy);
+					for (const name of names) expect(config.toolLoading?.current.has(name)).toBe(false);
+					setTools(true);
+					const granted = await config.rebuildRequestHistory();
+					expect(config.reviewReadOnlyBash).toBe(false);
+					expect(config.runtimePolicy?.capabilities.spawnAgent).toBe(true);
+					for (const name of names) {
+						expect(granted.toolLoading?.current.has(name)).toBe(true);
+						expect(
+							strategy === "replace_tools"
+								? granted.toolLoading?.baseToolNames
+								: granted.toolLoading?.loaded,
+						).toContain(name);
+					}
+					setTools(false);
+					const narrowed = await config.rebuildRequestHistory();
+					expect(config.reviewReadOnlyBash).toBe(true);
+					expect(config.runtimePolicy?.capabilities.spawnAgent).toBe(false);
+					// Revocation updates availability, not already published schemas.
+					expect(narrowed.toolLoading?.epochMarkerId).toBe(granted.toolLoading?.epochMarkerId);
+					for (const name of names) {
+						expect(narrowed.toolLoading?.current.has(name)).toBe(false);
+						expect(narrowed.toolCandidates?.some((tool) => tool.name === name)).toBe(false);
+					}
+					return finished;
+				},
+			]);
+			if (strategy === "custom_injection")
+				adapter.toolLoadingTarget = () => ({ protocol: "completions-compatible" });
+			try {
+				expect((await h.run()).hasError).toBe(false);
+				expect(h.calls).toHaveLength(1);
+			} finally {
+				delete adapter.toolLoadingTarget;
+			}
+		},
+	);
 
 	test("explicit capability ceiling does not hide auto or resident MCP tools", async () => {
 		const { toolRegistry } = await import("../../lib/agent/tool-registry");

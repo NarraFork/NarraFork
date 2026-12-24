@@ -51,13 +51,13 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Check SQLite migration assets
         run: bun scripts/check-sqlite-migration-assets.ts
       - name: Check formatting and lint
-        run: bunx @biomejs/biome check .
+        run: bun run check
       - name: Check design tokens
         run: bun run check:tokens
       - name: Check translations
@@ -84,23 +84,28 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
-      # The embedded draw.io editor is a whitelisted subset of the pinned war
-      # (vendor/drawio/version.json). Keyed by that file's content so bumping the pin
-      # always misses the cache instead of reusing a tree extracted from another war.
-      # Gated on vendor/drawio/version.json so verifying historical pre-drawio tags still passes.
-      - name: Restore draw.io editor assets
-        if: ${{ hashFiles('vendor/drawio/version.json') != '' }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: frontend/public/drawio
-          key: drawio-${{ hashFiles('vendor/drawio/version.json') }}-${{ hashFiles('vendor/drawio/files.txt') }}
-      # Must run before the frontend build: Vite copies frontend/public into dist/frontend.
-      - name: Extract draw.io editor assets
-        if: ${{ hashFiles('vendor/drawio/version.json') != '' }}
-        run: bun run prepare:drawio
+      # Historical release targets may require pinned assets in the shared Vite artifact.
+      - name: Prepare declared release frontend assets
+        if: ${{ inputs.checkout-ref != '' }}
+        run: |
+          bun --eval '
+            import { execFileSync } from "node:child_process";
+            import { lstatSync } from "node:fs";
+            const { scripts = {} } = await Bun.file("package.json").json();
+            for (const [key, command] of Object.entries(scripts)) {
+              const name = /^prepare:([a-z0-9_-]+)$/.exec(key)?.[1];
+              if (!name) continue;
+              const script = `scripts/prepare-${name}-assets.ts`;
+              if (command !== `bun ${script}`) continue;
+              const pin = `vendor/${name}/version.json`;
+              if (!lstatSync(pin, { throwIfNoEntry: false })?.isFile()) continue;
+              if (!lstatSync(script).isFile()) throw new Error(`Expected a regular file: ${script}`);
+              execFileSync(process.execPath, [script], { stdio: "inherit", timeout: 300_000 });
+            }
+          '
       # Vite generates the route tree; a clean checkout must build before typecheck.
       - name: Build frontend
         run: bun run build
@@ -108,14 +113,11 @@ jobs:
         run: |
           test -f dist/frontend/index.html
           test -f frontend/routeTree.gen.ts
-          if [ -f vendor/drawio/version.json ]; then
-            test -f dist/frontend/drawio/index.html
-          fi
       # Root tests import the extension's type-only API; its vscode types live here.
       - name: Install VS Code extension type dependencies
         run: bun install --cwd vscode-extension --frozen-lockfile
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
       # Historical target checkouts without a declaration must never execute a newer script.
       - name: Build declared remote frontend
         if: ${{ hashFiles('shared/remote-access/frontend-capability.json') != '' }}
@@ -174,7 +176,7 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Download frontend build

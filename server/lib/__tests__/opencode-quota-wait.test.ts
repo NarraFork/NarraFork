@@ -271,54 +271,55 @@ describe("resolveOpencodeQuotaTarget / resolveProviderQuotaWait", () => {
 	test.each([
 		["capacity", CAPACITY_MESSAGE, "capacity"],
 		["rate_limit", "Too many requests", "rateLimit"],
-	] as const)("%s honors the 30-second Retry-After without fetching usage", async (waitKind, message, bucket) => {
-		usageBody = {
-			usage: {
-				rolling: { status: "ok", percent: 2 },
-				weekly: { status: "ok", percent: 3 },
-				monthly: { status: "ok", percent: 4 },
-			},
-		};
-		const healthy = await refreshOpencodeUsage("ocg");
-		expect([healthy?.rolling?.status, healthy?.weekly?.status, healthy?.monthly?.status]).toEqual([
-			"ok",
-			"ok",
-			"ok",
-		]);
-		usageCalls = 0;
-		const decision = await resolveProviderQuotaWait(
-			"ocg",
-			message,
-			bare({
-				statusCode: 429,
-				reason: "server_error",
-				responseHeaders: { "retry-after": "30", "retry-after-ms": "30000" },
-			}),
-			NOW,
-		);
-		expect(decision).toMatchObject({
-			kind: "wait",
-			wait: {
-				waitKind,
-				bucket,
-				resetAt: NOW + 30_000,
-				resumeAt: NOW + 35_000,
-			},
-		});
-		expect(usageCalls).toBe(0);
-		const far = await resolveProviderQuotaWait(
-			"ocg",
-			message,
-			bare({
-				statusCode: 429,
-				responseHeaders: { "retry-after": String(OPENCODE_QUOTA_MAX_WAIT_MS / 1000 + 1) },
-			}),
-			NOW,
-		);
-		expect(far).toMatchObject({ kind: "refuse", refusal: { waitKind, bucket } });
-		expect(far).not.toHaveProperty("wait");
-		expect(usageCalls).toBe(0);
-	});
+	] as const)(
+		"%s honors the 30-second Retry-After without fetching usage",
+		async (waitKind, message, bucket) => {
+			usageBody = {
+				usage: {
+					rolling: { status: "ok", percent: 2 },
+					weekly: { status: "ok", percent: 3 },
+					monthly: { status: "ok", percent: 4 },
+				},
+			};
+			const healthy = await refreshOpencodeUsage("ocg");
+			expect([healthy?.rolling?.status, healthy?.weekly?.status, healthy?.monthly?.status]).toEqual(
+				["ok", "ok", "ok"],
+			);
+			usageCalls = 0;
+			const decision = await resolveProviderQuotaWait(
+				"ocg",
+				message,
+				bare({
+					statusCode: 429,
+					reason: "server_error",
+					responseHeaders: { "retry-after": "30", "retry-after-ms": "30000" },
+				}),
+				NOW,
+			);
+			expect(decision).toMatchObject({
+				kind: "wait",
+				wait: {
+					waitKind,
+					bucket,
+					resetAt: NOW + 30_000,
+					resumeAt: NOW + 35_000,
+				},
+			});
+			expect(usageCalls).toBe(0);
+			const far = await resolveProviderQuotaWait(
+				"ocg",
+				message,
+				bare({
+					statusCode: 429,
+					responseHeaders: { "retry-after": String(OPENCODE_QUOTA_MAX_WAIT_MS / 1000 + 1) },
+				}),
+				NOW,
+			);
+			expect(far).toMatchObject({ kind: "refuse", refusal: { waitKind, bucket } });
+			expect(far).not.toHaveProperty("wait");
+			expect(usageCalls).toBe(0);
+		},
+	);
 
 	test("capacity with short or absent hints stays in transient retry without fetching usage", async () => {
 		for (const responseHeaders of [undefined, { "retry-after": "5" }]) {

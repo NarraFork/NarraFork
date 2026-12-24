@@ -1,11 +1,11 @@
-import { isAutoModelValue } from "@shared/auto-model";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
+import type { RoutingDecision } from "@shared/model-routing";
 import type { ReasoningEffort } from "@shared/reasoning-effort";
 import { isSubagentReasoningEffort } from "@shared/subagent-model-policy";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { ValidationError } from "../lib/errors";
 import { hotSafe } from "../lib/hot-safe";
 import {
@@ -25,17 +25,18 @@ import {
 import {
 	expandAllowedPoolForDisplay,
 	FOLLOW_DEFAULT_MODEL,
-	FOLLOW_SUMMARY_MODEL,
-	getAggregation,
 	getSubagentVisibleModels,
-	parseAggModelValue,
 	parseModelId,
-	resolveAggregation,
-	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
-import { listConcreteModelsForReference } from "../lib/settings/provider";
+import {
+	configuredModelSelection,
+	listConcreteModelsForReference,
+	orderedAutoModelCandidates,
+	parseRuntimeModelSelection,
+} from "../lib/settings/provider";
+import { resolveSessionModel } from "./auto-sticky-source";
 import { activeNarrators, getNarratorRuntimeModel } from "./narrator-session-state";
 import { resolveEffectiveTraits, resolveNarratorProjectId } from "./trait-layer-service";
 
@@ -52,8 +53,9 @@ export type SourceModelRef = RuntimeSourceRow & {
 export interface SubagentRunModel {
 	/** Parent reference has been unwrapped and checked against the allowed pool. */
 	modelRef: string;
-	/** Resolve routing once for this run, including provider/history construction. */
+	/** Initial routing for provider/history construction, after pool authorization. */
 	model: string;
+	autoRoute?: RoutingDecision;
 	/** Fixed tier from the selected pool entry; outranks the child's own override. */
 	reasoningEffort?: ReasoningEffort;
 	/**
@@ -79,9 +81,8 @@ export function resolveSubagentTypePreference(
 /**
  * Provider the parent narrator is (or would be) using, for preferring same-provider
  * pool entries. Reads in-memory session state and settings only: no DB query and
- * no aggregation round-robin advance. Order: live session provider → runtime
- * record matching the stored model → derivation from the stored model.
- * Returns undefined when it cannot be determined (e.g. balanced aggregation).
+ * no dispatch. Order: live session provider → runtime record matching the stored
+ * model → derivation from the stored model, when it has a known provider.
  */
 export function resolveParentNarratorProvider(
 	parentId: string | null | undefined,
@@ -96,46 +97,19 @@ export function resolveParentNarratorProvider(
 		const runtimeProvider = getNarratorRuntimeModel(parentId, storedModel)?.provider;
 		if (runtimeProvider) return runtimeProvider;
 	}
-	return deriveProviderFromModelReference(resolvedParentModel?.trim() || storedModel, new Set());
+	const selection = configuredModelSelection(resolvedParentModel?.trim() || storedModel);
+	if (!selection) return undefined;
+	if (selection.kind === "pin") return selection.provider;
+	if (selection.kind === "auto")
+		return parseModelId(orderedAutoModelCandidates(selection.modelId)[0]).provider;
+	return resolveProvider(selection.model);
 }
 
-/** True for the bare sentinel and for an accidental `provider:<sentinel>` value. */
-function isSentinelReference(model: string, sentinel: string): boolean {
-	if (model === sentinel) return true;
-	const parsed = parseModelId(model);
-	return !!parsed.provider && parsed.model === sentinel;
-}
-
-function deriveProviderFromModelReference(model: string, seen: Set<string>): string | undefined {
-	const ref = model.trim();
-	if (!ref || ref === FOLLOW_PARENT_MODEL || seen.has(ref)) return undefined;
-	seen.add(ref);
-	// Meta references must be recognized before parseModelId, which would read
-	// `__agg__` (or a sentinel's prefix) as a provider.
-	if (isSentinelReference(ref, FOLLOW_DEFAULT_MODEL)) {
-		const configured = settings.agent.defaultModel?.trim();
-		return configured ? deriveProviderFromModelReference(configured, seen) : undefined;
-	}
-	if (isSentinelReference(ref, FOLLOW_SUMMARY_MODEL)) {
-		const configured = settings.agent.summaryModel?.trim() || FOLLOW_DEFAULT_MODEL;
-		return deriveProviderFromModelReference(configured, seen);
-	}
-	const agg = parseAggModelValue(ref);
-	if (agg) {
-		if (agg.pinnedModel) return deriveProviderFromModelReference(agg.pinnedModel, seen);
-		const config = getAggregation(agg.aggId);
-		// Balanced routing has no stable member without a runtime record.
-		if (!config || config.routingMode === "balanced") return undefined;
-		// Priority mode returns the first enabled member and keeps no routing state.
-		const first = resolveAggregation(agg.aggId);
-		return first ? deriveProviderFromModelReference(first, seen) : undefined;
-	}
-	return resolveProvider(ref);
-}
-
-/** A concrete provider:model ID — not empty, not `__default__`, not `__parent__`. */
-function hasConcreteModelId(model: string | null | undefined): boolean {
-	return Boolean(model) && model !== FOLLOW_DEFAULT_MODEL && model !== FOLLOW_PARENT_MODEL;
+/** Only an absent/default parent permits substituting a type preference. */
+function followsDefault(model: string | null | undefined): boolean {
+	if (!model?.trim()) return true;
+	const selection = parseRuntimeModelSelection(model);
+	return selection?.kind === "follow" && selection.target === "default";
 }
 
 export interface SubagentModelChoice {
@@ -222,7 +196,7 @@ export function selectSubagentModel(input: {
 			const runtime = getNarratorRuntimeModel(input.parentId, parentModel);
 			parentModel = activeModel || (runtime ? `${runtime.provider}:${runtime.model}` : parentModel);
 		}
-		if (!explicitModel && isAutoModelValue(parentModel)) {
+		if (!explicitModel && parseRuntimeModelSelection(parentModel)?.kind === "auto") {
 			const exactAutoEntry = policy.models.find((entry) => entry.model === parentModel);
 			if (exactAutoEntry && !isModelReferenceKnownUnavailable(exactAutoEntry.model)) {
 				return {
@@ -257,6 +231,7 @@ export function selectSubagentModel(input: {
 		return selection ? { storedModel: selection.model, selection } : undefined;
 	}
 	if (explicitModel) {
+		if (!parseRuntimeModelSelection(explicitModel)) return undefined;
 		return { storedModel: explicitModel, selection: { model: explicitModel } };
 	}
 	if (input.typePreference && !isModelReferenceKnownUnavailable(input.typePreference)) {
@@ -268,8 +243,7 @@ export function selectSubagentModel(input: {
 /**
  * Pool policy decision for a `__parent__` (follow-source) row, WITHOUT resolving routing.
  *
- * Kept separate from `resolveSubagentModelForRun` because `resolveEffectiveModel`
- * advances balanced aggregation round-robin; display paths must not do that.
+ * Display paths may inspect the choice, but must not report an inferred source as observed.
  *
  * Order is source → first pool entry reaching the source's provider → first pool
  * entry. The global default is deliberately not a
@@ -339,7 +313,7 @@ export async function resolveSubagentModelInheritance(
 	// global default. A configured preference for the pool is the right source instead.
 	const typePref = poolKey ? resolveSubagentTypePreference(poolKey) : undefined;
 	if (
-		!hasConcreteModelId(sourceStoredModel) &&
+		followsDefault(sourceStoredModel) &&
 		typePref &&
 		!isModelReferenceKnownUnavailable(typePref)
 	) {
@@ -446,8 +420,7 @@ export async function resolveSubagentModelForRun(
 	options: Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs"> = {},
 ): Promise<SubagentRunModel> {
 	if (narrator.model !== FOLLOW_PARENT_MODEL) {
-		const modelRef = narrator.model || FOLLOW_DEFAULT_MODEL;
-		return { modelRef, model: resolveEffectiveModel(modelRef, stickyProvider) };
+		return resolveSessionModel(narrator.model || FOLLOW_DEFAULT_MODEL, stickyProvider);
 	}
 	const { selection, inheritance } = await resolveSubagentModelInheritance(
 		narrator,
@@ -457,8 +430,7 @@ export async function resolveSubagentModelForRun(
 	);
 	if (narrator.id) recordInheritance(narrator.id, inheritance);
 	return {
-		modelRef: selection.model,
-		model: resolveEffectiveModel(selection.model, stickyProvider),
+		...resolveSessionModel(selection.model, stickyProvider),
 		...(selection.poolEntry?.reasoningEffort && {
 			reasoningEffort: selection.poolEntry.reasoningEffort,
 		}),

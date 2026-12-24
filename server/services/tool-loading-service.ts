@@ -1,5 +1,6 @@
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
-import { type RoutineModeConfig, resolveEffectiveToolRoutineMode } from "@shared/routine-modes";
+import { resolveEffectiveToolRoutineMode, type RoutineModeConfig } from "@shared/routine-modes";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, users } from "../db/schema";
@@ -353,7 +354,7 @@ export async function buildToolCatalogHint(input: {
 			return `- ${group.toolNames.join(", ")}`;
 		}
 		const description = localizedGroupDescription(group, input.locale).replace(/\s+/g, " ").trim();
-		return `- ${group.toolNames.join(", ")} — ${description}`;
+		return `- ${group.toolNames.map(toolDisplayName).join(", ")} — ${description}`;
 	});
 	const header =
 		input.locale === "zh-CN"
@@ -576,10 +577,12 @@ export async function changeLoadedToolGroup(
 				...(rebaseline ? { rebaseline: true as const } : {}),
 				text: loaded
 					? getToolMessageWithParams("toolLoaded", noticeLocale, {
-							toolName: group.id,
+							toolName: toolDisplayName(group.id),
 							toolDescription: localizedGroupDescription(group, noticeLocale).slice(0, 2048),
 						})
-					: getToolMessageWithParams("toolUnloaded", noticeLocale, { toolName: group.id }),
+					: getToolMessageWithParams("toolUnloaded", noticeLocale, {
+							toolName: toolDisplayName(group.id),
+						}),
 			};
 			context?.signal.throwIfAborted();
 			context?.assertFinalExecutionPermission?.();
@@ -642,17 +645,15 @@ export async function requestToolDeclarationRebaseline(
 	return serializeToolChanges(narratorId, async () => {
 		const tool = toolRegistry.get(toolName);
 		if (!tool) return false;
-		const { optionalToolDescription, snapshotToolDefinitions, toolLoadingEpochOf } = await import(
-			"./narrator-epochs"
-		);
+		const { optionalToolDescription, snapshotToolDefinitions, toolLoadingEpochOf } =
+			await import("./narrator-epochs");
 		const { narratorService } = await import("./narrator-service");
 		const history = await narratorService.getModelHistorySinceLastCompact(narratorId);
 		const epoch = await toolLoadingEpochOf(narratorId, history);
 		if (classifyToolAdditions(epoch, [toolName]).blocked.length === 0) return false;
 		if (rebaselineRequests(history, epoch?.markerId).has(toolName)) return false;
-		const { putPrefixToolDefinitions, withPrefixSnapshotPublication } = await import(
-			"./narrator-prefix-snapshots"
-		);
+		const { putPrefixToolDefinitions, withPrefixSnapshotPublication } =
+			await import("./narrator-prefix-snapshots");
 		const definitionSnapshotRef = await putPrefixToolDefinitions(snapshotToolDefinitions([tool]));
 		const noticeLocale: Locale = locale === "zh-CN" ? "zh-CN" : "en";
 		const block = {

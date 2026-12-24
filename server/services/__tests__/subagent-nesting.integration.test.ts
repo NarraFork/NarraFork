@@ -731,9 +731,8 @@ describe("review round 1", () => {
 	});
 
 	test("every built-in directory is moved aside; a symlink is left alone; a failed write moves nothing", async () => {
-		const { mkdir, readFile, rm, stat, symlink, writeFile, lstat } = await import(
-			"node:fs/promises"
-		);
+		const { mkdir, readFile, rm, stat, symlink, writeFile, lstat } =
+			await import("node:fs/promises");
 		const { join } = await import("node:path");
 		const { narraforkDir } = await import("../../lib/settings");
 		const service = await import("../custom-subagent-service");

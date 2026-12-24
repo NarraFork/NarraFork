@@ -25,7 +25,7 @@ import {
 } from "@tanstack/react-query";
 import { type ComponentType, createElement, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import type {
 	RecentTabFolderPatch,
 	RecentTabMoveTarget,
@@ -36,8 +36,8 @@ import { queryClient as globalQC } from "../lib/query-client";
 import {
 	getRecentTabsScope,
 	isRecentTabsScopeCurrent,
-	type RecentTabsScope,
 	recentTabsFlatQueryKey,
+	type RecentTabsScope,
 	recentTabsScopeKey,
 	recentTabsSectionQueryKey,
 	requireRecentTabsScope,
@@ -152,9 +152,7 @@ export type RecentTabsDeltaBatchState = Map<
 >;
 
 export type RecentTabsDeltaCollectionResult =
-	| { status: "pending" }
-	| { status: "gap" }
-	| { status: "complete"; delta: RecentTabsDelta };
+	{ status: "pending" } | { status: "gap" } | { status: "complete"; delta: RecentTabsDelta };
 
 export function collectRecentTabsDeltaFrame(
 	state: RecentTabsDeltaBatchState,
@@ -1141,7 +1139,7 @@ export function useRecentTabs() {
 	// Every mounted `useRecentTabs()` maintains the flat compatibility array, and each
 	// one memoizes its own copy — so writing unconditionally meant N cache writes per
 	// change for a value that had not changed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: page updates trigger sync, but read the latest cache to avoid overwriting intervening WS deltas.
+	// page updates trigger sync, but read the latest cache to avoid overwriting intervening WS deltas.
 	useEffect(() => {
 		if (isRecentTabsScopeCurrent(scope)) syncCompatibilityCache(qc, scope);
 	}, [qc, scope, tabs]);

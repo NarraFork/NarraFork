@@ -1,6 +1,6 @@
 import { getTableColumns } from "drizzle-orm";
 import { sqlite } from "../db";
-import { narratorToolCalls } from "../db/schema";
+import { narratorToolCalls, narratorToolOutputs } from "../db/schema";
 import { readDomainTaskText } from "../db/worker-read";
 import { WorkersUnavailableError } from "../lib/db-worker/pool";
 import { isCurrentToolDetail } from "../lib/db-worker/tool-detail-query";
@@ -28,14 +28,22 @@ export function toolDetailSelectionRequired(): AppError {
 	);
 }
 
-// The ledger's `legacyOutputJson` is read as the effective result (`outputJson`): the worker
-// projects `output_json` from narrator_tool_outputs first, the ledger column second.
-const columns = Object.entries(getTableColumns(narratorToolCalls)).map(([key, column]) => ({
-	key: key === "legacyOutputJson" ? "outputJson" : key,
-	name: column.name,
-	type: column.dataType,
-	virtual: Boolean(column.generated),
-}));
+// The ledger's columns plus its result, `output_json`, which the worker projects from
+// narrator_tool_outputs (`toolOutputSql`).
+const columns = [
+	...Object.entries(getTableColumns(narratorToolCalls)).map(([key, column]) => ({
+		key,
+		name: column.name,
+		type: column.dataType,
+		virtual: Boolean(column.generated),
+	})),
+	{
+		key: "outputJson",
+		name: "output_json",
+		type: narratorToolOutputs.outputJson.dataType,
+		virtual: false,
+	},
+];
 
 export async function readCommittedToolDetail(
 	narratorId: string,

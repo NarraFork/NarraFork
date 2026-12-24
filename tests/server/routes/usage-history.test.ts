@@ -118,7 +118,9 @@ describe("usage history user filters and authorization", () => {
 	});
 	test("passes userId through both list modes", async () => {
 		await app.request("/?pagination=cursor&userId=alice-id");
-		expect(listUsageHistoryCursor).toHaveBeenCalledWith({ userId: "alice-id" }, 50, undefined);
+		expect(listUsageHistoryCursor).toHaveBeenCalledWith({ userId: "alice-id" }, 50, undefined, {
+			signal: expect.any(AbortSignal),
+		});
 		await app.request("/?userId=__unattributed__");
 		expect(listUsageHistory).toHaveBeenCalledWith(
 			{ userId: "__unattributed__" },
@@ -355,26 +357,26 @@ describe("token recalculation routes", () => {
 		expect(recalculationService.start).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		false,
-		true,
-	])("enforces the 1024-byte boundary with Content-Length=%s", async (contentLength) => {
-		const { guarded, recalculationService } = fixture();
-		for (const size of [1024, 1025]) {
-			recalculationService.start.mockClear();
-			const headers = new Headers({ "Content-Type": "application/json" });
-			if (contentLength) headers.set("Content-Length", String(size));
-			const response = await guarded.request("/token-recalculation", {
-				method: "POST",
-				headers,
-				// Whitespace is valid JSON padding, so rejection can only be the body limit.
-				body: `{${" ".repeat(size - 2)}}`,
-			});
-			expect(response.status).toBe(size === 1024 ? 202 : 413);
-			if (size === 1024) expect(recalculationService.start).toHaveBeenCalledWith({});
-			else expect(recalculationService.start).not.toHaveBeenCalled();
-		}
-	});
+	test.each([false, true])(
+		"enforces the 1024-byte boundary with Content-Length=%s",
+		async (contentLength) => {
+			const { guarded, recalculationService } = fixture();
+			for (const size of [1024, 1025]) {
+				recalculationService.start.mockClear();
+				const headers = new Headers({ "Content-Type": "application/json" });
+				if (contentLength) headers.set("Content-Length", String(size));
+				const response = await guarded.request("/token-recalculation", {
+					method: "POST",
+					headers,
+					// Whitespace is valid JSON padding, so rejection can only be the body limit.
+					body: `{${" ".repeat(size - 2)}}`,
+				});
+				expect(response.status).toBe(size === 1024 ? 202 : 413);
+				if (size === 1024) expect(recalculationService.start).toHaveBeenCalledWith({});
+				else expect(recalculationService.start).not.toHaveBeenCalled();
+			}
+		},
+	);
 });
 
 describe("usage history pagination route", () => {
@@ -418,7 +420,9 @@ describe("usage history pagination route", () => {
 			nextCursor: "next-cursor",
 			limit: 2,
 		});
-		expect(listUsageHistoryCursor).toHaveBeenCalledWith({}, 2, undefined);
+		expect(listUsageHistoryCursor).toHaveBeenCalledWith({}, 2, undefined, {
+			signal: expect.any(AbortSignal),
+		});
 	});
 
 	test("keeps the legacy page response shape", async () => {

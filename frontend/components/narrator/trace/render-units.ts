@@ -119,10 +119,7 @@ export interface ActivityTextInput {
 }
 
 export type ActivityInput =
-	| ActivityReasoningInput
-	| ActivityToolInput
-	| ActivityAuxiliaryInput
-	| ActivityTextInput;
+	ActivityReasoningInput | ActivityToolInput | ActivityAuxiliaryInput | ActivityTextInput;
 
 /**
  * Marks an activity unit as the L1 fold of one FINISHED round: everything between
@@ -203,7 +200,7 @@ export function groupToolRunItemsForLod(
 		const item = items[index];
 		if (
 			shouldShowCommunicationBubble(item.tc, opts?.compactAuxiliaryContent === true) ||
-			(item.isSubagent && !opts?.compactAuxiliaryContent) ||
+			(item.isSubagent && (!opts?.compactAuxiliaryContent || !isCommunicationTool(item.tc))) ||
 			isActiveToolItem(item) ||
 			isPreferOpenTool(item.tc, {
 				...opts,
@@ -338,9 +335,9 @@ function isKeptToolItem(
 	compactAuxiliaryContent = false,
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined,
 ): boolean {
+	// A launch receipt must not replace a live delegation card with a trace row.
 	const subagentKept =
-		item.isSubagent &&
-		(!compactAuxiliaryContent || (!isCommunicationTool(item.tc) && isActiveToolItem(item)));
+		item.isSubagent && (!compactAuxiliaryContent || !isCommunicationTool(item.tc));
 	if (
 		subagentKept ||
 		shouldShowCommunicationBubble(item.tc, compactAuxiliaryContent) ||
@@ -351,7 +348,10 @@ function isKeptToolItem(
 	)
 		return true;
 	const toolUseId = item.tc.toolUseId;
-	return !!toolUseId && keepToolUseIds != null && keepToolUseIds.has(toolUseId);
+	return (
+		item.pinnedSpecTasks === true ||
+		(!!toolUseId && keepToolUseIds != null && keepToolUseIds.has(toolUseId))
+	);
 }
 
 type ToolRunActivityPart = {
@@ -451,6 +451,7 @@ function toolItemsFromToolRunSegment(
 		msg: it.msg,
 		blockIndex: it.blockIndex,
 		tc: it.tc,
+		...(it.dedupeSuffix ? { dedupeSuffix: it.dedupeSuffix } : {}),
 		// Drill-down shape depends on it: the vlist adapter renders a subagent row's
 		// card with the subagent-card measure/render pair, and it can only know the
 		// row is one if the flag survives the fold.
@@ -488,7 +489,8 @@ function messagePartsForRoundFold(
 	seg: Extract<RenderSegment, { kind: "message" }>,
 	compactAuxiliaryContent: boolean | undefined,
 ): MessageActivityPart[] | null {
-	if (isRoundHeadMessage(seg.msg)) return null;
+	// An envelope is neither foldable process text nor evidence of a final reply.
+	if (seg.msg.historyFallback || isRoundHeadMessage(seg.msg)) return null;
 	const parts = splitMessageSegmentForActivity(seg, compactAuxiliaryContent);
 	if (parts) return parts;
 	if (seg.msg.role !== "assistant") return null;
@@ -587,43 +589,51 @@ export function groupRenderUnits(
 		 * message and its final reply on screen. See `planRoundFold`.
 		 */
 		foldFinishedRounds?: boolean;
+		/** When present, only messages from rounds finished at first publication fold. */
+		finishedMessageIds?: ReadonlySet<string>;
+		/** Coordinator already reconciled live tools by ledger/block occurrence. */
+		toolsProjected?: boolean;
 	},
 ): RenderUnit[] {
 	// Communication bubbles keep their shape across streaming hand-off at EVERY LOD.
 	// Retire only synthetic twins; persisted retries remain distinct occurrences.
-	const persistedCommunicationIds = new Set<string>();
-	for (const seg of segments) {
-		if (seg.kind !== "tool-run") continue;
-		for (const item of seg.items) {
-			if (
-				item.msg?.id !== STREAMING_MESSAGE_ID &&
-				item.tc.toolUseId &&
-				isCommunicationTool(item.tc)
-			) {
-				persistedCommunicationIds.add(item.tc.toolUseId);
+	// A projected live retry can share its provider id with an unrelated
+	// historical call. Never second-guess exact ownership with a bare id.
+	if (!opts?.toolsProjected) {
+		const persistedCommunicationIds = new Set<string>();
+		for (const seg of segments) {
+			if (seg.kind !== "tool-run") continue;
+			for (const item of seg.items) {
+				if (
+					item.msg?.id !== STREAMING_MESSAGE_ID &&
+					item.tc.toolUseId &&
+					isCommunicationTool(item.tc)
+				) {
+					persistedCommunicationIds.add(item.tc.toolUseId);
+				}
 			}
 		}
-	}
-	if (persistedCommunicationIds.size > 0) {
-		segments = segments.flatMap<RenderSegment>((seg) => {
-			if (seg.kind !== "tool-run") return [seg];
-			const items = seg.items.filter(
-				(item) =>
-					item.msg?.id !== STREAMING_MESSAGE_ID ||
-					!item.tc.toolUseId ||
-					!persistedCommunicationIds.has(item.tc.toolUseId),
-			);
-			if (items.length === seg.items.length) return [seg];
-			return items.length === 0
-				? []
-				: [
-						{
-							...seg,
-							items,
-							sourceMessages: sourceMessagesForPart({ kind: "keep", items }, seg.sourceMessages),
-						},
-					];
-		});
+		if (persistedCommunicationIds.size > 0) {
+			segments = segments.flatMap<RenderSegment>((seg) => {
+				if (seg.kind !== "tool-run") return [seg];
+				const items = seg.items.filter(
+					(item) =>
+						item.msg?.id !== STREAMING_MESSAGE_ID ||
+						!item.tc.toolUseId ||
+						!persistedCommunicationIds.has(item.tc.toolUseId),
+				);
+				if (items.length === seg.items.length) return [seg];
+				return items.length === 0
+					? []
+					: [
+							{
+								...seg,
+								items,
+								sourceMessages: sourceMessagesForPart({ kind: "keep", items }, seg.sourceMessages),
+							},
+						];
+			});
+		}
 	}
 	if (!enabled) return segments.map((seg) => ({ kind: "segment", seg }));
 
@@ -635,7 +645,9 @@ export function groupRenderUnits(
 	// DIFFERENT traces. Rows in separate traces are not React siblings, so that case
 	// does not overlap — it lists the same call twice, which is quieter and worse.
 	// A document-wide set settles it wherever the boundary happens to fall.
-	const persistedToolUseIds = collectPersistedFoldToolUseIds(segments);
+	const persistedToolUseIds = opts?.toolsProjected
+		? undefined
+		: collectPersistedFoldToolUseIds(segments);
 	const roundPlan = opts?.foldFinishedRounds
 		? planRoundFold(segments, opts.compactAuxiliaryContent)
 		: null;
@@ -648,6 +660,8 @@ export function groupRenderUnits(
 	let pendingSegments: RenderSegment[] = [];
 	/** Reasoning runs absorbed into the CURRENT unit, for `stableKeyBase`. */
 	let pendingReasoningRuns = 0;
+	const pendingToolCounts = new Map<string, number>();
+	const pendingOwners = new Set<NarratorMsg>();
 
 	const flush = () => {
 		if (pending.length === 0) {
@@ -665,6 +679,8 @@ export function groupRenderUnits(
 		pendingMessages = [];
 		pendingSegments = [];
 		pendingReasoningRuns = 0;
+		pendingToolCounts.clear();
+		pendingOwners.clear();
 		pendingRoundFold = undefined;
 	};
 	/**
@@ -694,41 +710,39 @@ export function groupRenderUnits(
 				const incomingIsSynthetic = item.msg?.id === STREAMING_MESSAGE_ID;
 				// A synthetic copy whose tool is ALREADY persisted anywhere in the document
 				// is redundant, wherever the two landed relative to a unit boundary.
-				if (incomingIsSynthetic && persistedToolUseIds.has(toolUseId)) continue;
-				const twinIndex = pending.findIndex(
-					(candidate) =>
-						candidate.kind === "tool" &&
-						candidate.tc.toolUseId === toolUseId &&
-						// Only the cross-kind pair collapses; persisted+persisted is a retry.
-						(candidate.msg?.id === STREAMING_MESSAGE_ID) !== incomingIsSynthetic,
-				);
-				if (twinIndex >= 0) {
-					// Replace in place when the newcomer is the persisted one, so the row keeps
-					// its position and its DOM node across the hand-off.
-					if (!incomingIsSynthetic) pending[twinIndex] = item;
+				if (incomingIsSynthetic && persistedToolUseIds?.has(toolUseId)) continue;
+				// The document-wide persisted set above already handles synthetic
+				// twins in either order. Never recount the whole pending trace per
+				// item, or renumber the window's previously assigned occurrences.
+				if (seg.layoutBatch !== undefined) {
+					pending.push(item);
 					continue;
 				}
-				// A second PERSISTED copy of the same id (a retry) gets a suffix so its row
-				// is distinct instead of overlapping.
-				const sameIdCount = pending.reduce(
-					(count, candidate) =>
-						candidate.kind === "tool" && candidate.tc.toolUseId === toolUseId ? count + 1 : count,
-					0,
-				);
-				pending.push(sameIdCount > 0 ? { ...item, dedupeSuffix: sameIdCount } : item);
+				const count = pendingToolCounts.get(toolUseId) ?? 0;
+				pendingToolCounts.set(toolUseId, count + 1);
+				pending.push(count > 0 ? { ...item, dedupeSuffix: count } : item);
 				continue;
 			}
 			pending.push(item);
 		}
 		pendingSegments.push(seg);
 		for (const m of msgs) {
-			if (!pendingMessages.includes(m)) pendingMessages.push(m);
+			if (!pendingOwners.has(m)) {
+				pendingOwners.add(m);
+				pendingMessages.push(m);
+			}
 		}
 	};
 
 	for (const [segIndex, seg] of segments.entries()) {
+		if (seg.layoutBatch !== segments[segIndex - 1]?.layoutBatch) flush();
 		const round = roundPlan?.roundOf[segIndex] ?? 0;
-		const foldingRound = roundPlan?.isFinished(round) === true;
+		const owner = seg.kind === "message" ? seg.msg : seg.sourceMessages[0];
+		const foldingRound =
+			roundPlan !== null &&
+			(opts?.finishedMessageIds && owner
+				? opts.finishedMessageIds.has(owner.id)
+				: roundPlan.isFinished(round));
 		if (foldingRound) {
 			// Units never span two rounds: a round head is a boundary anyway, but a
 			// window that starts mid-round must not merge into the next round either.

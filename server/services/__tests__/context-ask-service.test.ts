@@ -3,14 +3,14 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../../db";
 import { aclGrants, narrators, users } from "../../db/schema";
-import { settings } from "../../lib/settings";
-import { AGG_MODEL_PREFIX, resolveAggregation } from "../../lib/settings/provider";
+import type { ChatParams } from "../../lib/agent/provider";
+import { resolveEffectiveModel, settings } from "../../lib/settings";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
 	CONTEXT_ASK_MAX_OUTPUT_CHARS,
-	ContextBriefTimeoutError,
 	contextAskService,
+	ContextBriefTimeoutError,
 } from "../context-ask-service";
 import type { ContextAskHistorySnapshot } from "../narrator-messages";
 import { narratorService } from "../narrator-service";
@@ -295,7 +295,7 @@ describe("contextAskService", () => {
 		expect(deltaHandlerReceived).toBeUndefined();
 	});
 
-	test("reuses target primary model prompt cache via diagnosticFork with trailing freshness delta", async () => {
+	test("replays the target primary model prefix with a trailing user message for fresh context", async () => {
 		narratorService.getById = mock(async () => makeTarget("Compact v1"));
 		narratorService.getContextAskHistorySnapshot = mock(async () =>
 			makeSnapshot([
@@ -303,11 +303,10 @@ describe("contextAskService", () => {
 				makeMessage(2, "Fresh assistant reply after last request"),
 			]),
 		);
-		const capturedParams: Array<Record<string, unknown>> = [];
+		const capturedParams: ChatParams[] = [];
 		const fakeAdapter = {
-			supportsDiagnosticFork: () => true,
-			isDiagnosticConnectionCurrent: () => true,
-			async *chat(params: Record<string, unknown>) {
+			isConnectionCurrent: () => true,
+			async *chat(params: ChatParams) {
 				capturedParams.push(params);
 				yield { text: "Primary cached " };
 				yield { text: "brief answer." };
@@ -324,6 +323,7 @@ describe("contextAskService", () => {
 			lastMessageSeq: 1,
 			params: {
 				conversationId: "conv-child-1",
+				promptCacheKey: "original-cache-key",
 				stickySessionKey: "child-1",
 				content: "prev user",
 				model: "claude-sonnet-4-6",
@@ -351,15 +351,21 @@ describe("contextAskService", () => {
 		expect(summaryGenerateMock).not.toHaveBeenCalled();
 		expect(capturedParams).toHaveLength(1);
 		const params = capturedParams[0];
-		expect(params.diagnostic).toBe(true);
+		expect(params.textOnly).toBe(true);
 		expect(params.resetUpstreamSession).toBe(true);
-		expect(params.transportSessionKey).not.toBe("child-1");
-		expect(params.transportSessionKey).not.toBe("conv-child-1");
+		expect(params.transportSessionKey).toStartWith("context-brief:child-1:");
+		expect(params.transportSessionKey).toBe(params.conversationId);
+		expect(params.promptCacheKey).toBe("original-cache-key");
+		expect(params.stickySessionKey).toBe("child-1");
+		expect(params.replay?.credentialId).toBe("cred-1");
+		expect(params.content).toBe("prev user");
 		// Preserves original tools array for prompt-cache prefix compatibility.
 		expect(params.tools).toEqual([{ name: "Read", description: "Read file", inputSchema: {} }]);
 		// Bounds maxOutputTokens below the 64k summary default.
 		expect(params.maxOutputTokens).toBe(8_192);
-		const suffix = (params.diagnosticFork as { suffix: string }).suffix;
+		expect(params.additionalMessages).toHaveLength(1);
+		expect(params.additionalMessages?.at(-1)?.role).toBe("user");
+		const suffix = params.additionalMessages?.at(-1)?.content ?? "";
 		expect(suffix).toContain("Do NOT call any tools");
 		expect(suffix).toContain("Fresh assistant reply after last request");
 		// Only the messages persisted after the anchor's last message are appended.
@@ -378,8 +384,7 @@ describe("contextAskService", () => {
 		});
 		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
-				supportsDiagnosticFork: () => true,
-				isDiagnosticConnectionCurrent: () => true,
+				isConnectionCurrent: () => true,
 				chat: chatSpy,
 			} as never,
 			provider: "anthropic",
@@ -431,10 +436,9 @@ describe("contextAskService", () => {
 		);
 		const capturedSuffixes: string[] = [];
 		const fakeAdapter = {
-			supportsDiagnosticFork: () => true,
-			isDiagnosticConnectionCurrent: () => true,
-			async *chat(params: { diagnosticFork?: { suffix: string } }) {
-				capturedSuffixes.push(params.diagnosticFork?.suffix ?? "");
+			isConnectionCurrent: () => true,
+			async *chat(params: ChatParams) {
+				capturedSuffixes.push(params.additionalMessages?.at(-1)?.content ?? "");
 				yield { text: "All deltas seen." };
 			},
 		};
@@ -514,8 +518,7 @@ describe("contextAskService", () => {
 		});
 		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
-				supportsDiagnosticFork: () => true,
-				isDiagnosticConnectionCurrent: () => true,
+				isConnectionCurrent: () => true,
 				chat,
 			} as never,
 			provider: "anthropic",
@@ -567,8 +570,7 @@ describe("contextAskService", () => {
 
 		const makeIncompleteAnchor = (chat: () => AsyncGenerator<Record<string, unknown>>) => ({
 			adapter: {
-				supportsDiagnosticFork: () => true,
-				isDiagnosticConnectionCurrent: () => true,
+				isConnectionCurrent: () => true,
 				chat,
 			} as never,
 			provider: "anthropic",
@@ -658,8 +660,7 @@ describe("contextAskService", () => {
 		});
 		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
-				supportsDiagnosticFork: () => true,
-				isDiagnosticConnectionCurrent: () => true,
+				isConnectionCurrent: () => true,
 				chat: hangingChat,
 			} as never,
 			provider: "anthropic",
@@ -730,6 +731,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 	const callerUser = `brief-caller-user-${suffix}`;
 	const otherUser = `brief-other-user-${suffix}`;
 	const callerId = `brief-caller-${suffix}`;
+	const callerModel = "claude-sonnet-4-6";
 	const ownedTargetId = `brief-owned-${suffix}`;
 	const inheritingSubagentId = `brief-inherit-${suffix}`;
 	const foreignTargetId = `brief-foreign-${suffix}`;
@@ -750,7 +752,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 			{
 				id: callerId,
 				title: "Caller",
-				model: "claude-sonnet-4-6",
+				model: callerModel,
 				ownerUserId: callerUser,
 				createdAt: now,
 				updatedAt: now,
@@ -810,8 +812,7 @@ describe("ContextBrief primary_cached replay authorization", () => {
 	) {
 		contextAskService._getCachedPrefixAnchor = mock(() => ({
 			adapter: {
-				supportsDiagnosticFork: () => true,
-				isDiagnosticConnectionCurrent: () => true,
+				isConnectionCurrent: () => true,
 				chat,
 			} as never,
 			provider: overrides.provider ?? "anthropic",
@@ -917,23 +918,13 @@ describe("ContextBrief primary_cached replay authorization", () => {
 		expect(chat).toHaveBeenCalledTimes(2);
 	});
 
-	test("pins balanced aggregation resolution to the anchor provider without advancing round-robin", async () => {
-		const aggId = "ctx-brief-balanced-sticky";
-		const prevAggs = settings.agent.modelAggregations;
-		const prevCallerModel = "anthropic:claude-sonnet-4-6";
-		settings.agent.modelAggregations = [
-			...(prevAggs ?? []),
-			{
-				id: aggId,
-				name: "Balanced test",
-				models: ["anthropic:claude-sonnet-4-6", "openai:gpt-5.4"],
-				routingMode: "balanced",
-			},
-		];
-		await db
-			.update(narrators)
-			.set({ model: `${AGG_MODEL_PREFIX}${aggId}` })
-			.where(eq(narrators.id, callerId));
+	test("replays an inherited auto source only while it remains eligible", async () => {
+		const selection = "auto:gpt-5.4";
+		const first = "codex:gpt-5.4";
+		const cached = "openai:gpt-5.4";
+		settings.agent.customModels = [first, cached].map((value) => ({ value, label: value }));
+		expect(resolveEffectiveModel(selection)).toBe(first);
+		await db.update(narrators).set({ model: selection }).where(eq(narrators.id, callerId));
 		try {
 			contextAskService._canReplayTargetPrefix = originalCanReplayTargetPrefix;
 			narratorService.getById = originalGetById;
@@ -941,26 +932,30 @@ describe("ContextBrief primary_cached replay authorization", () => {
 				makeSnapshot([makeMessage(1, "cached"), makeMessage(2, "delta")]),
 			);
 			const chat = mock(async function* () {
-				yield { text: "Sticky balanced primary brief." };
+				yield { text: "Sticky primary brief." };
 			});
-			// Anchor lives on the second member ("openai") while the round-robin cursor is at index 0 ("anthropic").
-			installAnchor(chat, { provider: "openai", model: "openai:gpt-5.4" });
+			installAnchor(chat, { provider: "openai", model: cached });
 			contextAskService._generate = mock(async () => ({ text: "summary" }));
 
-			const result = await contextAskService.ask({
+			const request = {
 				callerNarratorId: callerId,
 				targetNarratorId: inheritingSubagentId,
 				userId: callerUser,
-				mode: "primary_cached",
-			});
+				mode: "primary_cached" as const,
+			};
+			const result = await contextAskService.ask(request);
 			expect(result.executionMode).toBe("primary_cached");
-			expect(result.answer).toBe("Sticky balanced primary brief.");
+			expect(result.answer).toBe("Sticky primary brief.");
+
+			// A cached prefix cannot override a change to manual-only eligibility.
+			settings.agent.autoExcludedProviders = ["openai"];
+			await expect(contextAskService.ask(request)).rejects.toThrow(
+				"Primary cached ContextBrief is unavailable",
+			);
 			expect(chat).toHaveBeenCalledTimes(1);
-			// The balanced round-robin cursor must still point to the first slot.
-			expect(resolveAggregation(aggId)).toBe("anthropic:claude-sonnet-4-6");
+			expect(contextAskService._generate).not.toHaveBeenCalled();
 		} finally {
-			settings.agent.modelAggregations = prevAggs;
-			await db.update(narrators).set({ model: prevCallerModel }).where(eq(narrators.id, callerId));
+			await db.update(narrators).set({ model: callerModel }).where(eq(narrators.id, callerId));
 		}
 	});
 });

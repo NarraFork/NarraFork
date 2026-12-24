@@ -32,6 +32,7 @@ import enNarrator from "../../locales/en/narrator.json";
 import en from "../../locales/en/projects.json";
 import zhNarrator from "../../locales/zh-CN/narrator.json";
 import zh from "../../locales/zh-CN/projects.json";
+import { attentionEntries, teamPageMode } from "./team-page-model";
 import { ActivityLine, TeamActivity } from "./TeamActivity";
 import { TeamAttention } from "./TeamAttention";
 import { TeamBaseBranchField } from "./TeamBaseBranchField";
@@ -39,7 +40,6 @@ import { TeamMembersPanel } from "./TeamMembers";
 import { TeamReadOnlyStart, TeamStart } from "./TeamStart";
 import { DependencySections, ReviewFindings, TeamWorkItemView } from "./TeamWorkDrawer";
 import { TeamWorkList } from "./TeamWorkList";
-import { attentionEntries, teamPageMode } from "./team-page-model";
 
 const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 const pinScope = { userId: "team-test-user", authGeneration: 1, accessGeneration: 0 };

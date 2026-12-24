@@ -3,10 +3,12 @@
 package protocol
 
 const (
-	FeatureExecutorReexecV1 = "executor.reexec.v1"
-	FeatureExecutorDrainV1  = "executor.drain.v1"
-	MethodExecutorReexec    = "executor.reexec"
-	MethodExecutorDrain     = "executor.drain"
+	FeatureExecutorReexecV1   = "executor.reexec.v1"
+	FeatureExecutorDrainV1    = "executor.drain.v1"
+	FeatureExecutorProxyEnvV1 = "executor.proxy-env.v1"
+	MethodExecutorReexec      = "executor.reexec"
+	MethodExecutorDrain       = "executor.drain"
+	MethodExecutorProxyEnv    = "executor.proxyEnv"
 )
 
 // ExecutorReexecParams: Replaces the executor's program in place. The reply comes before the exec; the connection then closes and the new program listens on the same socket.
@@ -21,4 +23,10 @@ type ExecutorReexecParams struct {
 type ExecutorDrainResult struct {
 	// Ids of the sessions the executor still holds, running or exited and not yet released. It exits once this would be empty.
 	Sessions []string `json:"sessions"`
+}
+
+// ExecutorProxyEnvParams: Replaces the proxy variables the executor and the processes it starts from now on inherit. Idempotent.
+type ExecutorProxyEnvParams struct {
+	// Proxy variables to set in the executor's environment (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY, either case). Any of those not given, or given empty, is unset; other names are refused.
+	Vars map[string]string `json:"vars"`
 }

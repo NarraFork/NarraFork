@@ -19,9 +19,8 @@ const { db, sqlite } = fixture;
 await fixture.ready;
 mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
 const { backgroundTaskService: tasks } = await import("../background-task-service");
-const { runtimePublication: publisher, createRuntimePublicationService } = await import(
-	"../agent-runtime/publication"
-);
+const { runtimePublication: publisher, createRuntimePublicationService } =
+	await import("../agent-runtime/publication");
 publisher.stop(); // Tests explicitly step the production worker; no clock races.
 tasks.setBroadcastFnForTests(() => {});
 const mailbox = createMailboxStore(db);
@@ -181,21 +180,20 @@ describe("real Bash task producers use publication outbox", () => {
 		expect(db.select().from(narratorMessages).all()).toHaveLength(0);
 	});
 
-	test.each([
-		"failed",
-		"timeout",
-		"cancelled",
-	] as const)("actual %s producer retains distinct event identity", async (status) => {
-		await startBash(status);
-		if (status === "failed") await tasks.markFailed(status, "failure");
-		if (status === "timeout") await tasks.markTimedOut(status, "deadline");
-		if (status === "cancelled") await tasks.markCancelled(status);
-		await publisher.flushRecipient("parent");
-		expect(JSON.parse(pending()[0].metadataJson ?? "{}").eventKind).toBe(
-			status === "timeout" ? "timed_out" : status,
-		);
-		expect(await tasks.markCompleted(status, "late success")).toBe(false);
-	});
+	test.each(["failed", "timeout", "cancelled"] as const)(
+		"actual %s producer retains distinct event identity",
+		async (status) => {
+			await startBash(status);
+			if (status === "failed") await tasks.markFailed(status, "failure");
+			if (status === "timeout") await tasks.markTimedOut(status, "deadline");
+			if (status === "cancelled") await tasks.markCancelled(status);
+			await publisher.flushRecipient("parent");
+			expect(JSON.parse(pending()[0].metadataJson ?? "{}").eventKind).toBe(
+				status === "timeout" ? "timed_out" : status,
+			);
+			expect(await tasks.markCompleted(status, "late success")).toBe(false);
+		},
+	);
 
 	test("collapsed process scheduling recovers committed intents using a fresh worker without new tasks", async () => {
 		await startBash("recovered");

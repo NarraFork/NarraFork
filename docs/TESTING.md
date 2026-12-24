@@ -13,9 +13,28 @@
 - `bunfig.toml` 不支持 `isolate` 键，只能通过 CLI 传入；`--parallel` 隐含 `--isolate`，不要与 `--no-isolate` 并用。
 - 隔离不是万能：它救不了"文件路径写错"这类问题（见下方"源码文本守卫"）。
 
+## 按文件清单复跑（Bun 1.5）
+
+少量已知文件直接用 `bun test --isolate ./tests/preload-isolation.test.ts`。要让开发者或 Agent 复用同一批测试，或清单太长放不进命令行时，把路径逐行写进 UTF-8 文本文件，例如：
+
+```text
+tests/preload-isolation.test.ts
+frontend/components/narrator/scroll/ContentScrollbars.test.tsx
+```
+
+在仓库根执行 `bun scripts/test-files.ts "清单路径.txt"`。清单本身可放在仓库外，最大 512 KiB。每行相对于仓库根，支持 LF、CRLF、`/` 和 `\`，路径带空格也不加引号。只列 `frontend/`、`scripts/`、`server/`、`shared/`、`tests/` 下实际存在的 `*.test.ts` 或 `*.test.tsx`；不要写目录、通配符、注释或符号链接。
+
+**不要用旧版 Bun 直接跑 `--files-from`**：1.4.3 会忽略该参数并发现全部测试。1.5.0 原生 `bun test --isolate --files-from=...` 接受目录和普通源码，混入缺失文件时仍可能通过。脚本先检查 Bun 版本并校验整份清单，忽略空行、去重；版本低于 1.5.0、空清单或无效条目均以 2 退出，不运行任何测试。通过后才把独立临时副本交给上述原生命令，结束时清理副本并返回 Bun 的退出码。它不替代 CI 的全量发现与分片。
+
+### DOM 环境
+
+保留默认的 `--environment=node`：`tests/preload.ts` 负责隔离 HOME、数据库和设置，不安装 DOM。现有 linkedom 测试自行创建窗口、安装和还原全局对象。Bun 不支持 `--environment=linkedom`，`jsdom` 与 `happy-dom` 需要另装对应包，不能代替已有夹具。检查真实布局、滚动或输入时仍用 `*.browser.test.ts(x)` 和 Chromium（配置 `NF_TEST_CHROMIUM_PATH`）。
+
 ## 复用的 Worker 与 `expect(promise).rejects`
 
-`await expect(promise).rejects/resolves` 在 bun test 里由嵌套事件循环等待。若 `promise` 要等一个**已经在运行**的 Worker（池里复用的线程、之前收过消息的线程）回消息，这个嵌套等待收不到那条消息，测试会一直挂到超时（或等到某个计时器把循环唤醒，于是拿到的是超时错误而不是 Worker 的错误）。新建的 Worker 不受影响，所以同样的写法在一次性 Worker 下能过，改成复用后才挂。
+Bun 1.5 的 `.rejects` / `.resolves` 匹配器返回 Promise。测试中要 `await expect(promise).rejects.toThrow(...)` 或返回整个断言，让测试等待断言完成，尤其不要在断言完成前清理夹具。
+
+旧版 Bun 用嵌套事件循环等待匹配器，遇到已运行的 Worker（池里复用的线程、之前收过消息的线程）可能收不到回复，导致超时或拿到计时器的错误。已有的 Worker 测试保留先等待操作、再同步断言的写法。
 
 诊断特征：复用池的错误路径测试在 5 秒超时、之后的测试连锁失败（spy 没还原、池被 `afterEach` 关闭）。等待复用 Worker 的失败时改用普通 `await`：
 
@@ -30,7 +49,7 @@ expect(failed).toMatchObject({ code: "..." });
 
 代价是**这些路径对 TypeScript 和打包器完全不可见**——它们只是字符串。移动或重命名文件时：
 
-- `bun run build` 和 `bunx tsgo --noEmit` 都会通过，因为业务 import 已修好；
+- `bun run build` 和 `bun run typecheck` 都会通过，因为业务 import 已修好；
 - 而守卫测试在文件顶层 `readFileSync` 直接抛 ENOENT，**整个测试文件挂掉**。
 
 后果不对称：这类守卫的唯一职责就是"防止某个不变量被悄悄改掉"，它自己失效等于保险丝被拔掉，且过程无声。`--isolate` 对此无效。
@@ -69,9 +88,9 @@ bun server/index.ts --no-auto-resume
 
 `.github/workflows/ci.yml` 在所有 PR、main 更新和手动运行时执行，不做路径过滤。固定 Bun 版本与根目录 `packageManager` 一致，依赖安装使用 `--frozen-lockfile`。
 
-- **Static checks**：SQLite 迁移资产检查、全仓 Biome、i18n 检查。
+- **Static checks**：SQLite 迁移资产检查、全仓 Bun lint 和格式检查、设计令牌检查、i18n 检查。
 - **Build and typecheck**：先构建前端（Vite 自动生成 `routeTree.gen.ts`），再运行 TypeScript。根目录测试导入 VS Code 扩展的类型接口，因此还需按 `vscode-extension/bun.lock` 安装该子项目的类型依赖。
-- **Tests (1/4…4/4)**：下载构建产物，验证测试 preload 的数据隔离，再使用 Bun 原生 `--shard=1/4` 至 `4/4` 执行完整测试集，每片均带 `--isolate` 和固定的 `--parallel=2`。Bun 按 `.github/test-timings.json` 中的历史文件耗时均衡分片、优先调度慢文件；它只是调度提示，不是文件清单，新增或缺少提示的测试仍由 Bun 自动发现。`scripts/run-ci-tests.ts` 有界校验后将提示独占复制到 `artifacts/ci-test-timings.json`，`--update-timings` 仅更新该片的 artifact；不写回仓库基线（基线要手动刷新：`bun scripts/refresh-test-timings.ts [--run <id>…]` 把每次 CI 运行四个分片的 `ci-test-results-N` 耗时 artifact 合并，再按文件对各次运行取平均写成新的 `.github/test-timings.json`，默认取推送到 main 的最近三次成功 CI（只认 push，避免选中 fork 上名为 main 的 PR 分支；单次运行遇到慢 runner 时整片耗时会偏高一半以上，所以不只取一次）；缺提示的新文件不参与均衡，积累多了分片就会失衡），不执行自建文件过滤，也不使用共享同文件状态的 `--concurrent`/`--no-isolate`。runner 原样转交白名单内 native 参数（仍兼容旧五参数），将 stdout/stderr 接到独占常规日志文件、由父进程有界分块转发，保留针对 Bun 1.4.2 隔离上下文 stdio sink 回收时误操作 `spawnSync` 私有 poll 的规避（当前固定 Bun 1.4.5，不假定升级已修复该缺陷）；不重试、不筛选测试、不改变单例时限，整片 watchdog 为 30 分钟、总日志预算 64MiB，取消和超限均失败。矩阵 `fail-fast: false`，保留各片失败、原始日志、唯一命名的 JUnit 和耗时报告，不设置 `continue-on-error`。正常结束时生成报告，失败也尝试上传；预检失败或超时可能没有报告，仍不能算通过。
+- **Tests (1/4…4/4)**：下载构建产物，验证测试 preload 的数据隔离，再使用 Bun 原生 `--shard=1/4` 至 `4/4` 执行完整测试集，每片均带 `--isolate` 和固定的 `--parallel=2`。Bun 按 `.github/test-timings.json` 中的历史文件耗时均衡分片、优先调度慢文件；它只是调度提示，不是文件清单，新增或缺少提示的测试仍由 Bun 自动发现。`scripts/run-ci-tests.ts` 有界校验后将提示独占复制到 `artifacts/ci-test-timings.json`，`--update-timings` 仅更新该片的 artifact；不写回仓库基线（基线要手动刷新：`bun scripts/refresh-test-timings.ts [--run <id>…]` 把每次 CI 运行四个分片的 `ci-test-results-N` 耗时 artifact 合并，再按文件对各次运行取平均写成新的 `.github/test-timings.json`，默认取推送到 main 的最近三次成功 CI（只认 push，避免选中 fork 上名为 main 的 PR 分支；单次运行遇到慢 runner 时整片耗时会偏高一半以上，所以不只取一次）；缺提示的新文件不参与均衡，积累多了分片就会失衡），不执行自建文件过滤，也不使用共享同文件状态的 `--concurrent`/`--no-isolate`。runner 原样转交白名单内 native 参数（仍兼容旧五参数），将 stdout/stderr 接到独占常规日志文件、由父进程有界分块转发，保留针对 Bun 1.4.2 隔离上下文 stdio sink 回收时误操作 `spawnSync` 私有 poll 的规避（当前固定 Bun 1.5.0，不假定升级已修复该缺陷）；不重试、不筛选测试、不改变单例时限，整片 watchdog 为 30 分钟、总日志预算 64MiB，取消和超限均失败。矩阵 `fail-fast: false`，保留各片失败、原始日志、唯一命名的 JUnit 和耗时报告，不设置 `continue-on-error`。正常结束时生成报告，失败也尝试上传；预检失败或超时可能没有报告，仍不能算通过。
 - **CI Gate**：只有以上任务全部成功才成功；失败、取消或跳过都不能变成通过。启用合并保护时选择该检查；仅增加 workflow 不会自动修改仓库保护规则。
 
 ### SQLite 历史资产
@@ -159,9 +178,9 @@ taskset -c 0-3 bun test --isolate --only-failures --shard=3/4 --parallel=2 \
 
 ### 从干净检出验证
 
-依次执行冻结安装、资产检查、Biome、i18n、前端构建、扩展子项目冻结安装、`bunx tsgo --noEmit`、测试 preload 守卫和全仓隔离测试。不要从个人工作区复制 `node_modules`、`dist`、`routeTree.gen.ts`、迁移软链接或设置文件补齐缺失项。
+依次执行冻结安装、资产检查、`bun run check`、i18n、前端构建、扩展子项目冻结安装、`bun run typecheck`、测试 preload 守卫和全仓隔离测试。不要从个人工作区复制 `node_modules`、`dist`、`routeTree.gen.ts`、迁移软链接或设置文件补齐缺失项。
 
-在绝对路径包含 `.worktrees` 的本地 worktree 中，Biome 的 `!**/.worktrees` 排除可能使根目录检查处理 0 文件，不能把它当作通过。本地验证可使用临时配置，仅移除该路径排除并关闭 VCS 忽略，保留全部代码检查规则和其余排除；必须核对实际处理文件数大于零。正式 CI 的普通 checkout 使用原配置。
+`bun run check` 执行 `bun lint --quiet .` 和 `bun fmt --check .`，不依赖 Git 历史。全仓格式化用 `bun run format`，只修改指定文件用 `bun fmt <文件>`。直接跑涉及发布流程的测试子集前，和 CI 一样先创建 `.narrafork` 临时目录。单独运行内置类型检查时用 `bun check --no-script`，避免命中同名项目脚本。
 
 如果在工作区内建立临时干净检出，先完成外层全仓测试，副本存在期间只从副本根目录运行测试，清理本次创建的副本后再运行外层测试，避免递归发现重复测试。存量检查/测试失败必须记录并修复，不能靠自动重试、缩小扫描范围或跳过断言把门禁染绿。
 

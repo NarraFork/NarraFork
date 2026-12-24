@@ -63,6 +63,7 @@ import { inspectApplicationDataDirectory } from "./lib/data-directory-security";
 import { resolveAdvertisedAppUrl } from "./lib/dev-app-url";
 import { startEventLoopMonitor } from "./lib/event-loop-monitor";
 import { hotOnce, hotSafe } from "./lib/hot-safe";
+import { publicListenerTransport } from "./lib/http-listener-protocol";
 import { rebindHttpListener } from "./lib/http-listener-rebind";
 import { logger } from "./lib/logger";
 import {
@@ -79,7 +80,7 @@ import { listenWithLanFallback, resolveListenHost } from "./lib/net/listen-host"
 import { warmWindowsSystemProxy } from "./lib/net/windows-system-proxy";
 import { startNugRelayOwner, stopAllNugRelayClients } from "./lib/nug-relay/manager";
 import { openFrontendOnce } from "./lib/open-frontend";
-import { IS_WINDOWS, initWslFlag } from "./lib/platform";
+import { initWslFlag, IS_WINDOWS } from "./lib/platform";
 import { runPostShutdownHooks } from "./lib/post-shutdown-hooks";
 import { isProviderUnavailableError } from "./lib/provider-availability-error";
 import { IS_LOCAL_RUNTIME, isCompiledRuntime } from "./lib/runtime-target";
@@ -89,7 +90,12 @@ import {
 	registerRuntimeAddressGetter,
 	registerServerRestart,
 } from "./lib/server-restart";
-import { reloadSettings, reloadSettingsIfChanged, settings } from "./lib/settings";
+import {
+	reloadSettings,
+	reloadSettingsIfChanged,
+	settings,
+	subscribeSettingsChanges,
+} from "./lib/settings";
 import { startServerAddressWatcher } from "./lib/settings-address-watcher";
 import { startSettingsFileWatcher } from "./lib/settings-file-watcher";
 import {
@@ -188,10 +194,16 @@ import { migrateAggregationsOnStartup } from "./services/aggregation-migration-s
 import { initChatNotify } from "./services/chat-notify";
 import { initDeviceConnectionService } from "./services/device-connection-service";
 import { initDeviceTransferService } from "./services/device-transfer-service";
+import {
+	startExecutionPlanCompaction,
+	stopExecutionPlanCompaction,
+} from "./services/execution-plan-compaction";
 import { backfillIntegrationResourceBindingsOnStartup } from "./services/integration-resource-binding-service";
 import { initKnowledgeNotify } from "./services/knowledge-notify";
 import { materializeLegacyDelegations } from "./services/legacy-delegation-materializer";
+import { mainThreadProfiler } from "./services/main-thread-profiler";
 import { setMigrationPgHandle } from "./services/migration-db";
+import { startModelLibrary } from "./services/model-library";
 import {
 	startNarratorContextBlobsBackfill,
 	stopNarratorContextBlobsBackfill,
@@ -218,14 +230,6 @@ import {
 	stopTableRetentionMaintenance,
 } from "./services/table-retention-maintenance";
 import { terminalService } from "./services/terminal-service";
-import {
-	startToolOutputClearedBackfill,
-	stopToolOutputClearedBackfill,
-} from "./services/tool-output-cleared-backfill";
-import {
-	startToolOutputsBackfill,
-	stopToolOutputsBackfill,
-} from "./services/tool-outputs-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -279,9 +283,15 @@ const stopCommandCodeModelCatalog = await startCommandCodeModelCatalog();
 // `auto` is reserved for auto:<model>; an older provider using it is renamed. A failure is
 // logged and leaves it working as an ordinary prefix, so startup never depends on it.
 // Runs on both backends (services/migration-db.ts picks the active handle).
-await migrateReservedAutoPrefixOnStartup().catch((error) => {
+const reservedRenames = await migrateReservedAutoPrefixOnStartup().catch((error) => {
 	logger.error("Could not rename the provider prefixed `auto`", { error: String(error) });
+	return [];
 });
+
+// Both databases must retire legacy choices after prefix recovery but before requests,
+// unattended work or continuation recovery can read them.
+await migrateAggregationsOnStartup(new Map(reservedRenames.map(({ from, to }) => [from, to])));
+const stopModelLibrary = startModelLibrary();
 
 // When the PostgreSQL backend is active, inject every PG-capable store from the single
 // composition seam — one runtime, one client, all-or-nothing. `./db` has already finished
@@ -311,6 +321,11 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
+// Who blocked the main thread: off unless Settings > Server switches it on.
+const applyMainThreadProfilerSettings = () =>
+	void mainThreadProfiler.configure(settings.diagnostics?.mainThreadProfiler);
+applyMainThreadProfilerSettings();
+subscribeSettingsChanges(applyMainThreadProfilerSettings);
 // Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
 void warmWindowsSystemProxy();
 
@@ -802,15 +817,7 @@ function startServer(
 	tlsCfg: typeof settings.server.tls,
 	allowHostFallback = false,
 ) {
-	const tls =
-		tlsCfg?.enabled && tlsCfg.certFile && tlsCfg.keyFile
-			? {
-					cert: Bun.file(tlsCfg.certFile),
-					key: Bun.file(tlsCfg.keyFile),
-					...(tlsCfg.passphrase && { passphrase: tlsCfg.passphrase }),
-					...(tlsCfg.caFile && { ca: Bun.file(tlsCfg.caFile) }),
-				}
-			: undefined;
+	const { tls, http2 } = publicListenerTransport(tlsCfg, process.env.NARRAFORK_EXPERIMENTAL_HTTP2);
 
 	const group = startManagerListenerGroup({
 		bindPublic: () => {
@@ -824,6 +831,7 @@ function startServer(
 					// 流式附件上传（≤ 1 GiB）在暂存层按实际字节自行限流。
 					maxRequestBodySize: MAX_IMPORT_BYTES,
 					tls,
+					http2,
 					fetch: fetchRequest,
 					websocket: wsHandlers,
 				}),
@@ -1450,9 +1458,8 @@ async function initializeDatabaseStartup(): Promise<void> {
 	 */
 	async function reportBrokenModelNarrators(recoveryError: string): Promise<void> {
 		try {
-			const { scanBrokenModelNarrators } = await import(
-				"./services/broken-model-migration-service"
-			);
+			const { scanBrokenModelNarrators } =
+				await import("./services/broken-model-migration-service");
 			const scan = await scanBrokenModelNarrators();
 			if (scan.totalBroken === 0 && scan.totalSuspect === 0) return;
 
@@ -1648,22 +1655,15 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// history, rows of deleted narrators): small sharded deletes on an interval. SQLite only:
 		// it reads and writes through the SQLite handle. Not once shutdown has begun.
 		if (httpLifecycle.accepting) startTableRetentionMaintenance();
-		// One-time background walk that flags tool outputs cleared before `output_cleared`
-		// existed; sharded, resumable, SQLite only. A no-op once its cursor is complete.
-		if (httpLifecycle.accepting) startToolOutputClearedBackfill();
 		// One-time background walk that moves narrator prompts/context snapshots from the legacy
 		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
 		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
-		// One-time background walk that moves tool results from the legacy
-		// `narrator_tool_calls.output_json` into `narrator_tool_outputs`; sharded by rows and
-		// bytes, resumable, SQLite only.
-		if (httpLifecycle.accepting) startToolOutputsBackfill();
+		// One-time background walk that stores old tool calls' execution targets in the compact
+		// form (the primary target as a marker the flat columns expand); sharded, resumable,
+		// SQLite only.
+		if (httpLifecycle.accepting) startExecutionPlanCompaction();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
-		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
-		// SQLite only, like the provider prefix migration: it rewrites narrator rows through the
-		// SQLite handle. On PostgreSQL the aggregation values keep resolving as before.
-		void migrateAggregationsOnStartup();
 	}
 	await narratorRecovery;
 }
@@ -2101,9 +2101,8 @@ async function performGracefulShutdown(
 		const fanoutStop = stopNotificationFanout();
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
 		const tableRetentionStop = stopTableRetentionMaintenance();
-		const toolOutputClearedStop = stopToolOutputClearedBackfill();
 		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
-		const toolOutputsStop = stopToolOutputsBackfill();
+		const executionPlanCompactionStop = stopExecutionPlanCompaction();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2122,9 +2121,8 @@ async function performGracefulShutdown(
 			fanoutStop,
 			notificationMaintenanceStop,
 			tableRetentionStop,
-			toolOutputClearedStop,
 			narratorContextBlobsStop,
-			toolOutputsStop,
+			executionPlanCompactionStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});
@@ -2247,9 +2245,14 @@ async function performGracefulShutdown(
 			),
 		);
 		await step("pluginManager.shutdown", () => pluginManager.shutdown(), 125_000);
+		stopModelLibrary();
 		await step("commandCode.models.stop", stopCommandCodeModelCatalog);
 		unregisterExternalProviderResolver();
 		await step("mcpManager.shutdown", () => mcpManager.shutdown());
+		// open-computer-use children are not MCP-manager servers; close them on their own.
+		await step("computerUse.close", () =>
+			import("./lib/computer-use/session").then((owner) => owner.closeAllComputerUseSessions()),
+		);
 		// Checkpoint-backed update/system shutdown: persist active browser sessions and flip the
 		// pool into preserve-on-close mode so browserPool.close disconnects (keeps Chrome alive)
 		// for recovery. A normal shutdown skips this and closes the browser as usual.
@@ -2303,7 +2306,9 @@ async function performGracefulShutdown(
 					owner.closeRevertRewriteWorkers(),
 				),
 				import("./lib/share-preview-html").then((owner) => owner.closeSharePreviewHtmlWorkers()),
+				import("./services/artifacts-codec").then((owner) => owner.closeArtifactCodecWorkers()),
 				import("./lib/agent/request-json").then((owner) => owner.closeRequestJsonWorkers()),
+				import("./lib/diff-worker/client").then((owner) => owner.closeDiffWorkers()),
 				import("./lib/agent/structural/worker-client").then((owner) =>
 					owner.closeStructuralWorkers(),
 				),
@@ -2328,6 +2333,9 @@ async function performGracefulShutdown(
 						owner.closeGitCurrentBaselineWorkers(),
 					),
 					import("./services/git-line-stats").then((owner) => owner.closeGitLineStatsWorkers()),
+					import("./services/git-staging-lists-service").then((owner) =>
+						owner.closeGitStagingWorkers(),
+					),
 				]);
 				const failures = results.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : [],
@@ -2606,8 +2614,8 @@ const safeShutdown = () => {
 // directly and deliver NO signal, so none of these handlers run. A Windows-native
 // SetConsoleCtrlHandler (via bun:ffi JSCallback) could catch console-close more reliably, but
 // it cannot catch TerminateProcess either, adds FFI-callback risk at a fragile exit point, and
-// the codebase has no JSCallback precedent — so we intentionally do not use it. The startup
-// fallback (quick_check + conditional FTS rebuild) is what protects the unclean cases.
+// the codebase has no JSCallback precedent — so we intentionally do not use it. An unclean exit
+// costs nothing at the next start: SQLite replays its WAL, and startup scans no table for damage.
 shutdownState.onSignal = safeShutdown;
 if (hotOnce("narrafork.mainShutdown.signals")) {
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {

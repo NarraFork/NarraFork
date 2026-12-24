@@ -7,6 +7,8 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { cleanDb, getFileTestDb } from "../../../tests/setup";
 import {
+	artifactChunks,
+	artifacts,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
@@ -44,9 +46,8 @@ const { narratorPersistence } = await import("../narrator-persistence");
 const { handlePermission, resolvePermission } = await import("../narrator-permission");
 const { pendingPermissions } = await import("../narrator-session-state");
 const { buildFinalToolStartAuthorization } = await import("../tool-final-start-authorization");
-const { resolveNarratorCapabilities, resetTraitLayerCaches } = await import(
-	"../trait-layer-service"
-);
+const { resolveNarratorCapabilities, resetTraitLayerCaches } =
+	await import("../trait-layer-service");
 const { executionPolicyEngine } = await import("../execution-policy/engine");
 const { createExecutionTargetContext } = await import("../execution-policy/target-context");
 const { permissionRuleService } = await import("../permission-rule-service");
@@ -198,6 +199,36 @@ describe("S4 read-only capability is stronger than bypassPermissions", () => {
 		expect(uiSpy).not.toHaveBeenCalled();
 		expect(writeSpy).not.toHaveBeenCalled();
 		expect(await missing(join(cwd, ".narrafork", "gen_ui"))).toBe(true);
+	});
+	const restrictions: Partial<typeof narrators.$inferInsert>[] = [
+		{ permissionMode: "readOnly" },
+		{ traits: ["plan"], relaxedPlan: false },
+		{ traits: ["plan"], relaxedPlan: true },
+		{ traits: withRuntimePolicyTrait([], { version: 1, readOnly: true }) },
+	];
+	test.each(restrictions)(
+		"GenUI previews without storing a snapshot under %o",
+		async (restriction) => {
+			const f = await fixture(root, "GenUI", { action: "render", source: "<div>Preview</div>" });
+			// The earlier pass is not authority: read the actual policy at final admission.
+			f.config.permissionMode = "bypassPermissions";
+			await db.update(narrators).set(restriction).where(eq(narrators.id, root));
+			const result = await f.execute();
+			expect(result.isError).not.toBe(true);
+			expect(result.output).toContain("Private preview only");
+			expect(result.output).not.toContain("nf-canvas://");
+			expect(db.select().from(artifacts).get()).toBeUndefined();
+			expect(db.select().from(artifactChunks).get()).toBeUndefined();
+		},
+	);
+	test("ordinary GenUI displays still publish a snapshot and return its permanent ID", async () => {
+		const f = await fixture(root, "GenUI", { action: "render", source: "<div>Saved</div>" });
+		const result = await f.execute();
+		expect(result.isError).not.toBe(true);
+		const saved = db.select().from(artifacts).where(eq(artifacts.toolCallId, f.toolCallId)).get();
+		expect(saved).toBeDefined();
+		expect(result.output).toContain(`nf-canvas://open?id=${saved!.id}`);
+		expect(db.select().from(artifactChunks).get()?.artifactId).toBe(saved!.id);
 	});
 	test("positive control creates UI files when no read-only ceiling applies", async () => {
 		const result = await (

@@ -13,9 +13,8 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 const { eventBus } = await import("../../lib/event-bus");
 const { backgroundTaskService } = await import("../background-task-service");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
 const { awaitTool, listRunningAwaits } = await import("../../lib/agent/tools/await");
 const parent = "await-receipt-parent";
 const taskId = "await-receipt-bash";
@@ -175,3 +174,17 @@ for (const outcome of ["failed", "timeout", "cancelled"] as const) {
 		});
 	});
 }
+
+test("bash text wait finds a match split across output chunks", async () => {
+	await db
+		.update(backgroundTasks)
+		.set({ status: "running", output: null })
+		.where(eq(backgroundTasks.id, taskId));
+	const subscribed = waitForSubscription("background_task:output");
+	const waiting = backgroundTaskService.waitForText(taskId, "needle", 1000);
+	await subscribed;
+	// Each chunk is searched with the end of the previous one, not the whole buffer again.
+	for (const chunk of ["x".repeat(4096), "hay nee", "dle tail"])
+		eventBus.emit({ type: "background_task:output", taskId, parentNarratorId: parent, chunk });
+	expect((await waiting).status).toBe("found");
+});

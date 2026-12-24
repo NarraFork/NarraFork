@@ -66,6 +66,7 @@ const BUILTIN_TOOLS: ToolMeta[] = [
 	{ name: "Notification", descKey: "tpToolDescNotification", category: "optional" },
 	{ name: "Terminal", descKey: "tpToolDescTerminal", category: "optional" },
 	{ name: "Browser", descKey: "tpToolDescBrowser", category: "optional" },
+	{ name: "ComputerUse", descKey: "tpToolDescComputerUse", category: "optional" },
 	{ name: "Recall", descKey: "tpToolDescRecall", category: "optional" },
 	{ name: "ScheduledTask", descKey: "tpToolDescScheduledTask", category: "optional" },
 ];
@@ -183,7 +184,7 @@ function ToolPermissionsPage() {
 	const qc = useQueryClient();
 
 	// Settings
-	// biome-ignore lint/suspicious/noExplicitAny: settings response shape varies
+	// settings response shape varies
 	const { data: settings } = useQuery<any>({
 		queryKey: ["settings"],
 		queryFn: api.getSettings,
@@ -296,10 +297,10 @@ function ToolPermissionsPage() {
 	const selectedMcpTool = useMemo(() => {
 		if (!selectedTool?.startsWith("mcp:")) return null;
 		const [, serverName, toolName] = selectedTool.split(":", 3);
-		// biome-ignore lint/suspicious/noExplicitAny: MCP server response shape
+		// MCP server response shape
 		const server = mcpServers?.find((s: any) => s.name === serverName);
 		if (!server) return null;
-		// biome-ignore lint/suspicious/noExplicitAny: MCP tool shape
+		// MCP tool shape
 		const tool = server.tools?.find((t: any) => t.name === toolName);
 		return tool ? { ...tool, serverName } : null;
 	}, [selectedTool, mcpServers]);
@@ -578,7 +579,7 @@ function ToolPermissionsPage() {
 						{t("tpMcpToolsDesc")}
 					</Text>
 					<Stack gap={6}>
-						{/* biome-ignore lint/suspicious/noExplicitAny: MCP server response shape */}
+						{/* MCP server response shape */}
 						{mcpServers.map((server: any) => (
 							<Paper key={server.id} withBorder p="xs">
 								<Text size="xs" fw={600} c="dimmed" mb={4}>
@@ -590,7 +591,7 @@ function ToolPermissionsPage() {
 									</Text>
 								)}
 								<Stack gap={4}>
-									{/* biome-ignore lint/suspicious/noExplicitAny: MCP tool shape */}
+									{/* MCP tool shape */}
 									{server.tools?.map((tool: any) => (
 										<Paper
 											key={tool.name}
@@ -725,7 +726,7 @@ function PatternListEditor({
 
 			<Stack gap={6}>
 				{items.map((item, i) => (
-					// biome-ignore lint/suspicious/noArrayIndexKey: dynamic list without stable IDs
+					// dynamic list without stable IDs
 					<Group key={i} gap="xs" wrap="nowrap">
 						<TextInput
 							placeholder={patternPlaceholder}

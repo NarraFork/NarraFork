@@ -25,11 +25,7 @@ export interface ReferencePricingSnapshot {
 // === API error and bounded diagnostics ===
 
 export type ApiRequestDiagnosticSource =
-	| "gateway"
-	| "channel"
-	| "provider"
-	| "transport"
-	| "parser";
+	"gateway" | "channel" | "provider" | "transport" | "parser";
 
 export interface ApiRequestDiagnostics {
 	/** Present only for the first-party TokenDance connection, never inferred from model names. */
@@ -39,6 +35,7 @@ export interface ApiRequestDiagnostics {
 	phase?: string;
 	statusCode?: number;
 	code?: string | number;
+	category?: string;
 	reason?: string;
 	errorType?: string;
 	message?: string;

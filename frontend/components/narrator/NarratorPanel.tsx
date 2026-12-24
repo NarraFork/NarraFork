@@ -1,3 +1,4 @@
+import { PreviewHost } from "@frontend/components/gen-ui/PreviewHost";
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
@@ -44,12 +45,22 @@ import {
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { resolveSwipeAnchorOffScreen } from "../../hooks/scroll-parent";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useFirstScreenActivity } from "../../hooks/useFirstScreenActivity";
 import { useGitWorkspace } from "../../hooks/useGit";
+import { HistoryAppearanceContext } from "../../hooks/useHistoryAppearance";
 import { useLocalPref } from "../../hooks/useLocalPref";
 import { useLodIndicatorTrigger } from "../../hooks/useLodIndicatorTrigger";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
@@ -97,10 +108,10 @@ import {
 	workspaceDirectoryRequiredDeviceId,
 	workspaceFileTarget,
 } from "../../hooks/useWorkspaceContext";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
+import { describeApiError } from "../../lib/api-error";
 import type { RevertActionConfirmOptions } from "../../lib/api/narrators";
 import type { SpecTaskItem } from "../../lib/api/spec";
-import { describeApiError } from "../../lib/api-error";
 import { statusRegistry } from "../../lib/constants";
 import { collectElementTextPreview, compactWhitespacePreview } from "../../lib/dom-text";
 import {
@@ -142,6 +153,7 @@ import {
 	BackgroundTasksDrawerHost,
 	useBackgroundTasksButton,
 } from "./background/BackgroundTasksDrawer";
+import { AgentLifecycleProvider } from "./background/useAgentLifecycle";
 import { COMPACTING_MARKER_ATTR, CompactSummaryModalCtx } from "./compact/compact-summary-modal";
 import { useCompactSummaryModal } from "./compact/use-compact-summary-modal";
 import type { FileReferenceScopeValue } from "./composer/FileReferenceScope";
@@ -155,9 +167,15 @@ import {
 } from "./context-management/types";
 import { useNarratorDockContext } from "./dock/NarratorDockContext";
 import { DeviceDirectoryDialog } from "./header/DeviceDirectoryDialog";
-import { HeaderToolbar } from "./header/HeaderToolbar";
 import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
 import { HEADER_LEADING_GAP_PX, headerTitleLayoutWidth } from "./header/header-title-width";
+import { HeaderToolbar } from "./header/HeaderToolbar";
+import {
+	getNarratorStatusBarDisplay,
+	planNarratorWorkIndicator,
+} from "./header/narrator-status-bar";
+import type { NarratorToolbarBadgeCounts } from "./header/narrator-toolbar-badges";
+import type { NarratorToolbarHost } from "./header/narrator-toolbar-items";
 import { NarratorHeaderLayout } from "./header/NarratorHeaderLayout";
 import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
 import {
@@ -168,23 +186,17 @@ import {
 	useNarratorTeamBadge,
 } from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
-import {
-	getNarratorStatusBarDisplay,
-	planNarratorWorkIndicator,
-} from "./header/narrator-status-bar";
-import type { NarratorToolbarBadgeCounts } from "./header/narrator-toolbar-badges";
-import type { NarratorToolbarHost } from "./header/narrator-toolbar-items";
 import { useHeaderToolbar } from "./header/use-header-toolbar";
 import { DropOverlay } from "./interaction/DropOverlay";
 import { isFastModeSubagent } from "./interaction/fast-mode-state";
 import { buildMobileToolbarActions } from "./interaction/mobile-toolbar-actions";
 import { returnFromModelTrace } from "./interaction/model-trace-return";
-import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import {
 	normalizeBooleanOverride,
 	normalizeDangerReflectionLevel,
 	normalizeDangerReflectionOverride,
 } from "./interaction/reflection-types";
+import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import { useAskSelectionInPassing } from "./interaction/use-ask-selection-in-passing";
 import { useComposerAttachments } from "./interaction/use-composer-attachments";
 import { useComposerFileIngest } from "./interaction/use-composer-file-ingest";
@@ -198,12 +210,16 @@ import { runtimeSummaryToResolvedModel } from "./interaction/use-resolved-model"
 import { useSubagentSessionOpener } from "./interaction/use-subagent-session-opener";
 import { LodSwitchToast } from "./lod/LodSwitchToast";
 import { type RenderLod, RenderLodCtx } from "./lod/RenderLodCtx";
-import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 import { AgentReferenceOpenerContext } from "./markdown/AgentReferenceLink";
 import { inputBlockIdOf } from "./message/block-target";
 import { EditingMessageCtx, type EditingMessageState } from "./message/EditingMessageCtx";
+import {
+	messageJumpTarget,
+	type MessageListHandle,
+	type MessageListTailMeta,
+} from "./message/message-list-handle";
 import { BLOCK_ID_ATTR, MessageSelectionCtx } from "./message/MessageSelectionCtx";
-import type { MessageListHandle, MessageListTailMeta } from "./message/message-list-handle";
+import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 // TEMPORARY: streaming harness activity flag (see ./mock/README-REMOVAL.md).
 // Store-only import — the panel component itself is lazy-loaded by the dock.
 import { useMockStreamActive } from "./mock/mock-stream-store";
@@ -211,11 +227,11 @@ import { NugRechargeDialog } from "./model/NugRechargeDialog";
 import { useModelMenuRefreshProps } from "./model/use-model-menu-refresh-props";
 import { useNarratorQuota } from "./model/use-narrator-quota";
 import { useNugQuota } from "./model/use-nug-quota";
+import type { NarratorPanelProps } from "./narrator-panel-types";
+import { useNarratorPanelVisible } from "./narrator-panel-visibility";
 import { NarratorInteractionArea } from "./NarratorInteractionArea";
 import { NarratorMessageListSkeleton } from "./NarratorMessageListSkeleton";
 import { NarratorPanelSkeleton } from "./NarratorPanelSkeleton";
-import type { NarratorPanelProps } from "./narrator-panel-types";
-import { useNarratorPanelVisible } from "./narrator-panel-visibility";
 import { OutlineDrawerHost } from "./OutlineDrawerHost";
 import {
 	createResponsiveNarratorPanel,
@@ -232,9 +248,9 @@ import { filePanelBaseName } from "./panels/panel-kind";
 import { preloadPendingPanelTail } from "./preload-panel-tail";
 import { compactProgressLabel } from "./progress-label";
 import { RemoteUnsupported } from "./RemoteUnsupported";
-import { SwipeAnchorOverlay } from "./scroll/SwipeAnchorOverlay";
 import { resolveSelectionOverlayBlockId } from "./scroll/selection-anchor-overlay";
-import { type SwipeAnchorInfo, setGlobalOnSwipeAnchorInfo } from "./scroll/swipeState";
+import { SwipeAnchorOverlay } from "./scroll/SwipeAnchorOverlay";
+import { setGlobalOnSwipeAnchorInfo, type SwipeAnchorInfo } from "./scroll/swipeState";
 import { useMessageSelection } from "./selection/use-message-selection";
 import { revealSpecFile } from "./spec/spec-file-reveal";
 import {
@@ -242,11 +258,14 @@ import {
 	LatestTodosToolUseIdCtx,
 	PermEnterHintCtx,
 } from "./tool-call/tool-call-contexts";
-import { useNarratorAsyncQuestionSlots } from "./useNarratorAsyncQuestionSlots";
 import { useNarratorPanelWS } from "./useNarratorPanelWS";
 import { useWorkspaceDock } from "./workspace/workspace-dock";
 
 /* ── Shared menu-item renderers (desktop NativeSelect + mobile ActionIcon share these) ── */
+
+const AgentCapabilitiesModal = REMOTE_BUILD
+	? RemoteUnsupported
+	: lazy(() => import("./header/AgentCapabilitiesModal"));
 
 const SaveDumpModal = REMOTE_BUILD
 	? RemoteUnsupported
@@ -299,6 +318,7 @@ function NarratorPanelBody({
 	narratorId,
 	narrator: narratorProp,
 	highlightMessageId,
+	highlightToolCallId,
 	highlightRequestId,
 	highlightNeedle,
 	appendInputRef,
@@ -324,8 +344,12 @@ function NarratorPanelBody({
 	const router = useRouter();
 	const fileDrawerVisible = useNarratorPanelVisible();
 	const { data: fetchedNarrator } = useNarrator(narratorId);
-	const preloadStateRef = useRef({ narratorId, detailReady: !!fetchedNarrator });
-	preloadStateRef.current = { narratorId, detailReady: !!fetchedNarrator };
+	// Even a cached detail cannot start the list's canonical adoption until its
+	// appearance is applied. Keep the bounded tail transport parallel meanwhile.
+	const appearanceReady = useContext(HistoryAppearanceContext).ready;
+	const preloadState = { narratorId, detailReady: !!fetchedNarrator && appearanceReady };
+	const preloadStateRef = useRef(preloadState);
+	preloadStateRef.current = preloadState;
 	const narrator = narratorProp ?? fetchedNarrator;
 	const isModelTrace = Array.isArray(narrator?.traits) && narrator.traits.includes("modeltrace");
 	const handleModelTraceReturn = useCallback(() => {
@@ -351,7 +375,7 @@ function NarratorPanelBody({
 	const workspaceId = pluginSurface?.hostContext.workspaceId;
 	// Effective sidebar callbacks: prefer explicit props, else route through dock.
 	const effOnDetailsPropsChange = onDetailsPropsChange ?? dock?.setDetailsProps;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const projectId = ((narrator as any)?.contextProjectId as string | null | undefined) ?? undefined;
 	const createNarratorMutation = useCreateNarrator();
 	const isWorkspacePreview = workspacePreview === true;
@@ -374,7 +398,7 @@ function NarratorPanelBody({
 	const [chunkTailMeta, setMessageListTailMeta] = useState<MessageListTailMeta>({
 		lastRealMessage: null,
 	});
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset on narratorId change
+	// intentional reset on narratorId change
 	useEffect(() => {
 		setMessageListTailMeta({ lastRealMessage: null });
 	}, [narratorId]);
@@ -430,7 +454,6 @@ function NarratorPanelBody({
 		() => (resolvedModelOption ? [resolvedModelOption] : []),
 		[resolvedModelOption],
 	);
-	const aggregations = useMemo(() => [], []);
 	const providerLabels = useMemo(
 		() =>
 			modelSummary?.provider ? { [modelSummary.provider.prefix]: modelSummary.provider.name } : {},
@@ -704,9 +727,9 @@ function NarratorPanelBody({
 	)?.snapshot;
 	const tokenDanceRechargeEnabled = Boolean(
 		!REMOTE_BUILD &&
-			currentRuntimeProvider?.quotaKind === "tokendance" &&
-			typeof currentRuntimeProvider.generation === "number" &&
-			currentUser?.role === "admin",
+		currentRuntimeProvider?.quotaKind === "tokendance" &&
+		typeof currentRuntimeProvider.generation === "number" &&
+		currentUser?.role === "admin",
 	);
 	const tokenDanceRemaining = currentQuotaEntries[0]?.snapshot?.balances[0]?.remaining;
 	const tokenDanceBalanceKnown =
@@ -1112,7 +1135,7 @@ function NarratorPanelBody({
 
 	// Parse persisted substatus from narrator data to seed the WS hook's reducer
 	const narratorSubstatus = useMemo(() => {
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const raw = (narrator as any)?.substatus;
 		if (!raw) return [];
 		if (Array.isArray(raw)) return raw as string[];
@@ -1122,7 +1145,7 @@ function NarratorPanelBody({
 		} catch {
 			return [];
 		}
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 	}, [(narrator as any)?.substatus]);
 
 	const wsState = useNarratorPanelWS({
@@ -1292,6 +1315,8 @@ function NarratorPanelBody({
 		[narratorId, handleCompactError, setCompactSummaryModalTarget],
 	);
 
+	const [capabilitiesTarget, setCapabilitiesTarget] = useState<string | null>(null);
+	const showAgentCapabilities = !REMOTE_BUILD && !isWorkspacePreview && isSubagent;
 	const [archiveConfirmOpened, { open: openArchiveConfirm, close: closeArchiveConfirm }] =
 		useDisclosure(false);
 	const [internalDetailsOpened, { toggle: toggleInternalDetails, close: closeInternalDetails }] =
@@ -1406,6 +1431,8 @@ function NarratorPanelBody({
 		runningCount: tasksRunningCount,
 		workCount: tasksWorkCount,
 		serviceCount: tasksServiceCount,
+		tasks: backgroundTasks,
+		tasksPartial,
 	} = useBackgroundTasksButton(narratorId, tasksButtonEnabled && firstScreenActivity);
 	// Open state and toggling for the tasks entry now live in the registry-driven
 	// header (`toolbarEntryActive` / `activateToolbarEntry`), which also handles the
@@ -1466,8 +1493,7 @@ function NarratorPanelBody({
 			// instance (each addPanel gets a fresh panelInstanceId).
 			const existingPlugin = api.panels.find((panel) => {
 				const params = panel.params as
-					| { panelType?: string; pluginId?: string; contributionId?: string }
-					| undefined;
+					{ panelType?: string; pluginId?: string; contributionId?: string } | undefined;
 				return (
 					params?.panelType === "plugin" &&
 					params.pluginId === pick.pluginId &&
@@ -1492,25 +1518,12 @@ function NarratorPanelBody({
 		[dockApiRef, pluginSurface, narratorId, projectId, workspaceDock],
 	);
 
-	// ── Asynchronous questions (AskUserQuestion with `async: true`) ──────────
-	//
-	// Kept entirely apart from `renderPermCb.pendingPermissions`: nothing is suspended
-	// waiting for these, so they must not reach the composer send gate, the Enter-key
-	// binding or the attention notifications, all of which read that list to mean "the
-	// session is blocked on the user".
-	//
-	// This per-narrator query feeds the INLINE forms on the tool cards. The inbox button
-	// above the composer reads the cross-session query instead (it has to be able to say
-	// "2 waiting elsewhere"), and both are kept in step by invalidating the narrator
-	// and global inbox queries on every decision.
-	const asyncQuestionSlots = useNarratorAsyncQuestionSlots(
-		narratorId,
-		firstScreenActivity || substatus.includes("waiting"),
-		isWorkspacePreview,
-	);
+	// Private transcript readers can inspect receipts even when they cannot answer.
+	const asyncQuestionsEnabled = firstScreenActivity && fileDrawerVisible && !isWorkspacePreview;
+	const asyncQuestionsReadOnly = canOpenTerminals !== true || teamProjectReadOnly;
 	const permCbWithAsyncQuestions = useMemo(
-		() => ({ ...renderPermCb, asyncQuestions: asyncQuestionSlots }),
-		[renderPermCb, asyncQuestionSlots],
+		() => ({ ...renderPermCb, asyncQuestionsEnabled, asyncQuestionsReadOnly }),
+		[renderPermCb, asyncQuestionsEnabled, asyncQuestionsReadOnly],
 	);
 
 	const isWorking = narrator?.status === "working";
@@ -2184,18 +2197,8 @@ function NarratorPanelBody({
 	 * off" as "revealed" would mark the jump done and never retry. Callers that only fire and
 	 * forget can `void` it.
 	 */
-	const scrollToMessageTarget = useCallback(
-		async ({
-			domIds,
-			targetIds,
-			highlightId,
-			needle,
-		}: {
-			domIds: string[];
-			targetIds: string[];
-			highlightId?: string;
-			needle?: string;
-		}): Promise<boolean> => {
+	const scrollToMessageTarget = useCallback<MessageListHandle["scrollToMessageTarget"]>(
+		async (target) => {
 			// The virtual list owns the whole jump (reveal, flash, and paging upward into
 			// not-yet-loaded history). Short-circuiting on a mounted DOM node here would
 			// hand it only the easy case AND paint no highlight: the flash is written to
@@ -2203,7 +2206,7 @@ function NarratorPanelBody({
 			// `highlightedId` state.
 			const handle = chunkListRef.current;
 			if (!handle) return false;
-			return await handle.scrollToMessageTarget({ domIds, targetIds, highlightId, needle });
+			return await handle.scrollToMessageTarget(target);
 		},
 		[],
 	);
@@ -2216,12 +2219,7 @@ function NarratorPanelBody({
 		return registerScrollToMessage((messageId, options) => {
 			// The dock callback is synchronous; the list reports an unreachable target to the
 			// user itself, so there is nothing for the search panel to do with the result.
-			void scrollToMessageTarget({
-				domIds: [`msg-${messageId}`],
-				targetIds: [messageId],
-				highlightId: messageId,
-				needle: options?.needle,
-			});
+			void scrollToMessageTarget(messageJumpTarget(messageId, options));
 		});
 	}, [registerScrollToMessage, scrollToMessageTarget]);
 
@@ -2604,7 +2602,6 @@ function NarratorPanelBody({
 			backgroundWork: tasksWorkCount,
 			backgroundServices: tasksServiceCount,
 			browserSessions: wsState.browserSessionCount,
-			drawioSessions: wsState.drawioSessionCount,
 			userChatUnread,
 			terminals: activeTerminalCount,
 		}),
@@ -2613,7 +2610,6 @@ function NarratorPanelBody({
 			tasksWorkCount,
 			tasksServiceCount,
 			wsState.browserSessionCount,
-			wsState.drawioSessionCount,
 			userChatUnread,
 			activeTerminalCount,
 		],
@@ -3116,6 +3112,9 @@ function NarratorPanelBody({
 								{!isWorkspacePreview && (
 									<HeaderToolbar
 										onOpenSavedRecordings={() => setSaveDumpOpened(true)}
+										onOpenAgentCapabilities={
+											showAgentCapabilities ? () => setCapabilitiesTarget(narratorId) : undefined
+										}
 										narratorId={narratorId}
 										controller={toolbarController}
 										inlineControls={toolbarInlineControls}
@@ -3181,6 +3180,15 @@ function NarratorPanelBody({
 						</Stack>
 					</Modal>
 
+					{showAgentCapabilities && capabilitiesTarget === narratorId && (
+						<Suspense fallback={null}>
+							<AgentCapabilitiesModal
+								narratorId={narratorId}
+								canWrite={canOpenTerminals === true && !teamProjectReadOnly}
+								onClose={() => setCapabilitiesTarget(null)}
+							/>
+						</Suspense>
+					)}
 					{saveDumpOpened && (
 						<Suspense fallback={null}>
 							<SaveDumpModal
@@ -3315,6 +3323,7 @@ function NarratorPanelBody({
 															permCb={permCbWithAsyncQuestions}
 															enableOutlineAsk={!isWorkspacePreview}
 															highlightMessageId={highlightMessageId}
+															highlightToolCallId={highlightToolCallId}
 															highlightRequestId={highlightRequestId}
 															highlightNeedle={highlightNeedle}
 														/>
@@ -3455,6 +3464,10 @@ function NarratorPanelBody({
 							canOpenTerminals !== false && teamProjectReadOnly ? "teamProject" : undefined
 						}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
+						showSessionQuestions={fileDrawerVisible && firstScreenActivity}
+						onLocateQuestion={(messageId, toolCallId) => {
+							void scrollToMessageTarget(messageJumpTarget(messageId, { toolCallId }));
+						}}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}
 						attachedTextFiles={attachedTextFiles}
@@ -3544,7 +3557,6 @@ function NarratorPanelBody({
 							model: {
 								summary: modelSummary ?? undefined,
 								allModels,
-								aggregations,
 								providerLabels,
 								settingsData: undefined,
 								defaultModelValue,
@@ -3606,6 +3618,7 @@ function NarratorPanelBody({
 							updateSettingsMutation,
 							narratorFastModeOverride: narrator.fastModeOverride,
 							effectiveFastMode: narrator.effectiveFastMode,
+							effectiveFastModeTier: narrator.effectiveFastModeTier,
 							fastModeSource: narrator.fastModeSource,
 							isSubagent,
 							fastModeDefault,
@@ -3855,7 +3868,13 @@ function NarratorPanelBody({
 	);
 	return (
 		<AgentReferenceOpenerContext.Provider value={handleVlistViewSubagentSession}>
-			<OutlineOpenerProvider value={outlineOpener}>{body}</OutlineOpenerProvider>
+			<OutlineOpenerProvider value={outlineOpener}>
+				<PreviewHost narratorId={narratorId} enabled={!isWorkspacePreview}>
+					<AgentLifecycleProvider tasks={backgroundTasks} partial={tasksPartial}>
+						{body}
+					</AgentLifecycleProvider>
+				</PreviewHost>
+			</OutlineOpenerProvider>
 		</AgentReferenceOpenerContext.Provider>
 	);
 }

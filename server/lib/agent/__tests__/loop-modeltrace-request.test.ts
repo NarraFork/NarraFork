@@ -7,6 +7,7 @@ const id = "modeltrace-loop-test";
 let outbound: ChatParams | undefined;
 let startsRequest = true;
 let reportsUsage = false;
+let projectedTools: unknown[] | undefined;
 const adapter: ProviderAdapter = {
 	formatTools: (tools) => tools,
 	buildHistory: async (rows) => ({
@@ -15,7 +16,7 @@ const adapter: ProviderAdapter = {
 	injectSystemPrompt: (history, text) => history.unshift({ system: text }),
 	async *chat(params) {
 		outbound = params;
-		if (startsRequest) params.onRequestStart?.();
+		if (startsRequest) params.onRequestStart?.({ projectedTools });
 		if (reportsUsage) yield { usage: { promptTokens: 4321, contextWindow: 200_000 } };
 		yield { text: "finished", stopReason: "stop" };
 	},
@@ -34,6 +35,7 @@ afterEach(() => {
 	outbound = undefined;
 	startsRequest = true;
 	reportsUsage = false;
+	projectedTools = undefined;
 });
 afterAll(() => {
 	mock.module("../provider", () => realProvider);
@@ -84,6 +86,16 @@ test("captures the actual post-injection provider prefix, before later answer tu
 	expect(snapshot?.params).not.toHaveProperty("onRequestStart");
 });
 
+test("freezes the final wire tool declarations including provider-added tools", async () => {
+	projectedTools = [{ type: "web_search" }, { type: "image_generation" }];
+	for await (const _event of agentLoop(config(), "parent question", { rows: [] })) {
+		// Drain a turn whose provider supplies its final declarations.
+	}
+	const snapshot = getModelTraceRequest(id);
+	expect(snapshot?.params.tools).toEqual(projectedTools);
+	expect(snapshot?.params.tools).not.toBe(projectedTools);
+	expect(outbound?.tools).not.toEqual(projectedTools);
+});
 test("does not capture local preparation that never starts an upstream request", async () => {
 	startsRequest = false;
 	for await (const _event of agentLoop(config(), "parent question", { rows: [] })) {

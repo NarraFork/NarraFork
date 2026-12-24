@@ -27,8 +27,10 @@ keywords:
   - 节点视图
   - tree-patch
   - editor-draft-store
+  - 引用按钮
+  - narrafork_selection_buttons
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 3f26d1826f48ed439956d4a19a4236386a1a15dd
 ---
 # 文件面板
 
@@ -42,6 +44,9 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - 三者都是 `lazy()` 懒加载；面板从未可见过不渲染内容（`displayed` ref）。远程设备不回退到本地读取。
 - 大文件闸门（`LargeFileGate.tsx:filePanelLoadPolicy`）：>`MAX_FILE_PANEL_BYTES`（1GiB，`shared/file-reference.ts`）`blocked`；>1MiB（`FILE_PANEL_AUTO_LOAD_BYTES`）`confirm`；否则 `auto`。分页读取单页 `FILE_PANEL_PAGE_BYTES`=256KiB。
 - 查看器（`file-viewer/`）三种模式 `preview | node | raw`；markdown 才有 preview，json/toml/ini 才有 node，yaml 不做 node 视图（`structured-parse.ts`：任何不完全理解的结构整体解析失败，回落 raw；节点数与深度有上限）。`FileViewerContent` 经 `/api/fs/preview` 流式读取并按字符数封顶；`FilePreviewModal` 文本上限 `MAX_FILE_PREVIEW_TEXT_CHARS`=120000，图片/PDF blob 上限 25MiB。
+- 文本与代码的左侧行号：Monaco 源码使用原生行号；只读文本和分页视图使用[内容渲染器](message-list.md)的行号。软换行不增加编号，分页查看的行号每页从 1 开始，不表示全文件位置。
+- Markdown 渲染和并列视图的「源码行号」只标内容块起始行。`MarkdownLineGutter.tsx` 复用 `editor-scroll-sync.ts` 的 DOM 测量和布局监听，按视觉顺序去重（脚注移到末尾时仍可跳转，只有滚动插值要求源码顺序单调），在正文外定位按钮，悬停显示源码范围，点击切回源码并在 Monaco 就绪后聚焦该行。`narrafork_markdown_source_lines` 在 localStorage 中分别保存 desktop/mobile 开关，缺省均关闭。
+- 阅读位置（`file-panel/file-reading-position.ts`）：按会话、设备和文件路径区分，滚动时只更新内存，隐藏、卸载或 `pagehide` 时写入当前标签页的 `sessionStorage`（最近 100 条，不含正文）。编辑器重新挂载时优先恢复该文件的模式；从预览打开查找也记住源码模式，并列模式不切换。源码在 Monaco 布局就绪后按首个完整可见行、列及有符号偏移恢复，负偏移保留顶部被裁切的行；折行开关按文件独立保存，无需滚动，在行链接临时打开的源码中切换折行不会覆盖原预览模式和位置，旧缓存兼容像素位置，Markdown、节点、分屏预览和只读文档按可滚动范围的比例恢复。懒加载时等容器可滚动再定位，明确指定的行号优先于缓存。浏览器原生 PDF 框架内的滚动不由面板控制。
 - 文件树（`file-tree/`）按目录层级懒加载（`/api/fs/browse`），每个已加载目录一条缓存（`tree-store.ts`）；`.git` 目录被过滤（`omitGitDirectory`，其他点文件保留）；重新校验并发 3（`REVALIDATE_CONCURRENCY`）。
 - 文件变更事件转为目录补丁（`tree-patch.ts:computeTreePatch`）：
   - 普通变更：只让**父目录**失效，且仅限已加载目录；未加载的不抓取。
@@ -50,6 +55,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - 失效不是驱逐：旧行保留并标 `stale`，新列表到达再替换。
 - 文件树剪贴板只有一格、页面级（`file-clipboard.ts`）：复制/剪切只记意图，粘贴时才调服务端；右键菜单项按前置条件出现（引用到输入框需要 `FileReferenceScope`；“在文件管理器中显示”仅限服务器本机浏览器）。
 - 编辑器（`file-editor/`）全部重活在 Worker 里：`editor-worker-client.ts`、`editor-save-client.ts`（保存编码 Worker 同时最多 2 个，`editorSaveDiagnostics().limit`）、`monaco.worker.ts`。`monaco-worker-policy.ts` 只支持 Monaco 0.56.0，把 Monaco 的同步主线程回退 `_createFallbackLocalWorker` 替换成直接抛错，并给握手 15s、请求 30s、挂起请求 256 的预算；版本不符直接拒绝运行。
+- 选区引用按钮：`monaco-selection-quote.ts:MonacoSelectionQuote` 在有选区且所在面板能收引用（`onQuoteSelection`）时，于行号旁放一个引用按钮。偏好 `narrafork_selection_buttons`（与[划词悬浮条](composer.md)共用）关闭时，打开着的编辑器立即移除按钮，之后新建的编辑器也不预留 `glyphMargin`。选区仍经 `onSelectionChange` 上报，输入框里的 `#selection` 不受影响。
 - 容量上限（`shared/editor-document.ts`）：文件 20MiB、文档 20Mi 字符、传输分块 64KiB、上传分块 256KiB、单次 IO 超时 30s。超限以 `EDITOR_TEXT_LIMIT` 等错误明确失败。
 - 保存状态机（`save-state.ts`，纯函数）：
   - 冲突（磁盘内容已变）：保留用户缓冲区不替换，展示对方版本；冲突不阻止再次保存，保存针对新的 hash。
@@ -64,6 +70,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - `file-tree/useFileTree.ts`、`tree-store.ts`、`tree-patch.ts`。
 
 ## 改它时
+- 文件树、压缩包和结构化数据预览走 Mantine 10 的 `Tree store={...}`，自定义行通过 `RenderTreeNodePayload.store` 操作展开。编辑器主题将 Mantine OKLCH 色转成 Monaco 所需的十六进制值。
 - 编辑器/Monaco 相关改动遵守 Worker 隔离：不得给 Worker 失败加主线程回退；`monaco-worker-policy.test.ts`、`editor-worker-client.test.ts`、`editor-worker-pool.test.ts` 覆盖故障路径。
 - 升级 Monaco 版本必须同步 `MONACO_WORKER_POLICY_VERSION` 与私有 API 适配，否则编辑器拒绝启动。
 - 改 `shared/editor-document.ts` 限额要同步服务端编辑会话路由（未核实具体路径）。

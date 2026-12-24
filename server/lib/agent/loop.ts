@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
 import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
@@ -82,6 +83,7 @@ import {
 	getPaymentRequiredErrorInfo,
 	isContextWindowExceededError,
 	isModelUnavailableError,
+	isPermanentBadRequest,
 	isResumableError,
 	isRetryableError,
 	matchOutputRetryRule,
@@ -114,6 +116,7 @@ import {
 } from "./recovery-gate";
 import { ApiRequestDumpCollector } from "./request-dump";
 import { detectShell } from "./shell";
+import { isToolCallStopReason } from "./stream-completion";
 import {
 	describeFirstTokenTimeout,
 	describeStreamIdleTimeout,
@@ -148,7 +151,7 @@ import {
 import { canonicalizeToolName, isBashToolName, isValidToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
 import { DANGER_REFLECTION_TOOLS } from "./tools/danger-reflection";
-import { replace as applyEditReplacement, findReplaceMatch } from "./tools/edit";
+import { findReplaceMatch, replace as applyEditReplacement } from "./tools/edit";
 import { readFileText } from "./tools/encoding";
 import {
 	broadcastPlanReflectionProgress,
@@ -230,8 +233,16 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	Glob: { short: ["pattern", "path"], large: [] },
 	Read: { short: ["file_path", "offset", "limit"], large: [] },
 	Agent: {
-		short: ["description", "subagent_type", "model", "reasoning_effort"],
-		large: ["prompt"],
+		short: [
+			"title",
+			"template",
+			"subagent_type",
+			"update",
+			"readOnly",
+			"model",
+			"reasoning_effort",
+		],
+		large: ["prompt", "task"],
 	},
 	Task: { short: ["description", "subagent_type", "model", "reasoning_effort"], large: ["prompt"] },
 	Watch: { short: ["type", "id", "pattern", "timeout", "start_at"], large: [] },
@@ -640,8 +651,6 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExitPlanMode",
 ]);
 
-const RELAXED_PLAN_READ_ONLY_SUBAGENTS = new Set(["explore", "plan"]);
-
 /**
  * Is this tool use the model WRITING ITS PLAN, rather than starting implementation?
  *
@@ -705,11 +714,7 @@ export async function shouldInjectRelaxedPlanToolReminder(
 	if (isTaskStateMaintenanceToolUse(tu)) return false;
 	if (isPlanAuthoringToolUse(tu, config)) return false;
 
-	if (tu.name === "Agent" || tu.name === "Task") {
-		const subagentType =
-			typeof tu.input.subagent_type === "string" ? tu.input.subagent_type : undefined;
-		return !subagentType || !RELAXED_PLAN_READ_ONLY_SUBAGENTS.has(subagentType);
-	}
+	if (tu.name === "Agent" || tu.name === "Task") return !isReadOnlyAgentLaunch(tu.input);
 
 	if (isBashToolName(tu.name)) {
 		const command = typeof tu.input.command === "string" ? tu.input.command : "";
@@ -1724,9 +1729,8 @@ async function runDangerReflectionLoop(
 	isCurrentDangerPause: () => boolean,
 ): Promise<ReflectionLoopObservation> {
 	const locale = (parentConfig.locale as Locale) ?? "en";
-	const { broadcastDangerReflectionProgress } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { broadcastDangerReflectionProgress } =
+		await import("@server/services/narrator-permission");
 	return runReflectionLoop({
 		parentConfig,
 		rows,
@@ -1977,9 +1981,8 @@ export async function resolveExitPlanModeReflection(
 	recoveryGate?: PersistedRecoveryGate,
 ): Promise<ExitPlanReflectionGateResult> {
 	const locale = (config.locale as Locale) ?? "en";
-	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } =
+		await import("@server/services/narrator-permission");
 	const planReadPolicy = await loadPlanFileReadPolicy(config.narratorId);
 	// The ExitPlanMode call: an outline plan's review is written for it and handed on by it.
 	const toolCallId =
@@ -3541,9 +3544,9 @@ async function* agentLoopInMetadataSnapshot(
 			// its own wording (review round 1 N4). A plan-file cycle keeps the file's (S7).
 			const outlineView =
 				config.taskBackend === "outline"
-					? await (await import("@server/services/outline-plan-mode")).outlinePlanPromptRoot(
-							config.narratorId,
-						)
+					? await (
+							await import("@server/services/outline-plan-mode")
+						).outlinePlanPromptRoot(config.narratorId)
 					: null;
 			queueLoopInjection({
 				source: "relaxed_plan",
@@ -4364,15 +4367,18 @@ async function* agentLoopInMetadataSnapshot(
 			const orderedAssistantContent = (historyTools: readonly AgentToolUse[]): ContentBlock[] =>
 				outputContent.orderedContent([
 					...historyTools.map((tool): ContentBlock => ({ type: "tool_use", ...tool })),
-					...(collectCompletedWebSearches(webSearchAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "web_search", ...block }),
-					),
-					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "image_generation", ...block }),
-					),
-					...redactedThinkingBlocks.map(
-						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
-					),
+					...(collectCompletedWebSearches(webSearchAccum) ?? []).map((block): ContentBlock => ({
+						type: "web_search",
+						...block,
+					})),
+					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map((block): ContentBlock => ({
+						type: "image_generation",
+						...block,
+					})),
+					...redactedThinkingBlocks.map((block): ContentBlock => ({
+						type: "redacted_thinking",
+						...block,
+					})),
 				]);
 			// Gates on this step's calls read the step as it stands when they start.
 			openStep = {
@@ -4552,7 +4558,15 @@ async function* agentLoopInMetadataSnapshot(
 				  }
 				| undefined;
 			let requestContextPercent: number | undefined;
+			/**
+			 * Gateway-reported occupancy. The gateway measures against its own idea of the
+			 * window, which need not be the window configured here, so it is only a
+			 * fallback: measured prompt tokens win, and it is emitted at request end when
+			 * nothing was measured (an early emission would already trigger compaction).
+			 */
 			let upstreamContextPercent: number | undefined;
+			/** Set once the provider reports a positive prompt size for this attempt. */
+			let requestMeasuredOccupancy = false;
 			let requestRawContextWindow: number | undefined;
 			/** This attempt's cached-prefix anchor, annotated with the usage it reports. */
 			let requestCachedPrefixAnchor: CachedPrefixForkAnchor | undefined;
@@ -4616,11 +4630,12 @@ async function* agentLoopInMetadataSnapshot(
 			const issuePaymentContext = () => requestPaymentContext?.();
 			let requestFinished = false;
 			let requestStartPending = false;
+			let modelRoute: Extract<AgentEvent, { type: "api_request_start" }>["modelRoute"];
 			let startFirstTokenTimerForAttempt: (() => void) | undefined;
 
 			const markRequestStarted = (info?: {
 				credentialId?: string;
-				validateDiagnosticCredential?: () => boolean;
+				validateCredential?: () => boolean;
 			}) => {
 				if (info?.credentialId) {
 					credentialId = info.credentialId;
@@ -4640,6 +4655,28 @@ async function* agentLoopInMetadataSnapshot(
 				requestStartPending = true;
 				requestStartTime = Date.now();
 				startFirstTokenTimerForAttempt?.();
+				// api_request_start is flushed lazily. Capture the dispatched route now, before
+				// a live selection update or compact can replace the request's settings.
+				if (!config.reflectionLoop && config.onProviderRequestStart) {
+					try {
+						const observed = config.onProviderRequestStart({
+							provider: effectiveProvider,
+							model: effectiveModel,
+						});
+						if (observed) {
+							modelRoute = {
+								startedAt: new Date(requestStartTime).toISOString(),
+								selection: observed.selection,
+								routeReason: observed.routeReason,
+							};
+						}
+					} catch (error) {
+						logger.warn("Failed to observe the dispatched model", {
+							narratorId: config.narratorId,
+							error: String(error),
+						});
+					}
+				}
 			};
 
 			function* flushRequestStart(): Generator<AgentEvent> {
@@ -4652,6 +4689,7 @@ async function* agentLoopInMetadataSnapshot(
 					provider: effectiveProvider,
 					model: effectiveModel,
 					credentialId,
+					...(modelRoute && { modelRoute }),
 					referencePricingSnapshot: captureReferencePricingSnapshot(effectiveModel),
 				};
 			}
@@ -4815,6 +4853,25 @@ async function* agentLoopInMetadataSnapshot(
 				// attach bounded diagnostics, before automatic errors-only saving fires.
 				requestDump?.finish({ error: errorMessage, status: errorMessage ? "error" : "completed" });
 				if (activeRequestDump === requestDump) activeRequestDump = undefined;
+				if (!contextSnapshot && upstreamContextPercent !== undefined) {
+					const window =
+						requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
+					const occupied = getEstimatedUpstreamPromptTokens();
+					yield {
+						type: "context_usage",
+						percentage: upstreamContextPercent,
+						source: "upstream",
+						snapshot: snapshotContext(
+							"upstream",
+							upstreamContextPercent,
+							window ?? null,
+							occupied ?? null,
+						),
+						promptTokens: occupied,
+						contextWindow: window ?? undefined,
+						isEstimated: true,
+					};
+				}
 				if (!contextSnapshot) {
 					const window = getModelContextWindow(effectiveModel, effectiveProvider);
 					if (window && inputCharacters) {
@@ -5032,7 +5089,11 @@ async function* agentLoopInMetadataSnapshot(
 			 * but they must be checked rather than assumed, because when they do bite the cost
 			 * is duplicated work the user can see.
 			 */
-			const canReplayMalformedRequest = (): boolean =>
+			const canReplayMalformedRequest = (error: unknown): boolean =>
+				// This special replay precedes ordinary classification. It is only
+				// for opaque rejections, never a known bad input or a partial stream.
+				!isPermanentBadRequest(error, "malformedReplay") &&
+				!isResumableError(error) &&
 				malformedRetryCount < MAX_MALFORMED_REPLAYS &&
 				!config.signal.aborted &&
 				// Same rule the ordinary retry budget applies (see `getMaxChatRetries`): a
@@ -5341,6 +5402,7 @@ async function* agentLoopInMetadataSnapshot(
 				requestStarted = false;
 				requestFinished = false;
 				requestStartPending = false;
+				modelRoute = undefined;
 				requestTtftMs = undefined;
 				requestFirstContentAt = undefined;
 				requestUsage = undefined;
@@ -5348,6 +5410,7 @@ async function* agentLoopInMetadataSnapshot(
 				inputComposition = null;
 				contextSnapshot = undefined;
 				upstreamContextPercent = undefined;
+				requestMeasuredOccupancy = false;
 				requestRawContextWindow = undefined;
 				requestContextPercent = undefined;
 				requestMeterUsage = undefined;
@@ -5638,6 +5701,14 @@ async function* agentLoopInMetadataSnapshot(
 						rootTurnId,
 						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,
+						...(requestContextSummary &&
+							!requestContent && {
+								compactContinuation: sideCarBodyWithText(
+									"continue_prompt",
+									{ kind: "notice" },
+									locale,
+								).content,
+							}),
 						model: effectiveModel,
 						cwd: config.cwd,
 						history: questionInput.history,
@@ -5658,10 +5729,12 @@ async function* agentLoopInMetadataSnapshot(
 								requestCachedPrefixAnchor = rememberCachedPrefixAnchor(
 									config.narratorId,
 									provider,
-									requestParams,
+									info?.projectedTools
+										? { ...requestParams, tools: info.projectedTools }
+										: requestParams,
 									effectiveProvider,
 									info?.credentialId,
-									info?.validateDiagnosticCredential,
+									info?.validateCredential,
 									{
 										lastMessageId: requestHostRow?.id ?? null,
 										...(requestHostRow?.seq !== undefined
@@ -5921,7 +5994,7 @@ async function* agentLoopInMetadataSnapshot(
 						// the first tool card is shown (not just before eager execution).
 						if (parsed.toolUseChunk?.toolUseId) {
 							const chunk = parsed.toolUseChunk;
-							yield* outputContent.beforeExternal(chunk.toolUseId, chunk.outputIndex);
+							yield* outputContent.beforeExternalChunk(chunk.toolUseId, chunk.outputIndex);
 							chunk.outputIndex ??= outputContent.observeExternal(chunk.toolUseId);
 						}
 						for (const tool of parsed.toolUses ?? []) {
@@ -6272,26 +6345,10 @@ async function* agentLoopInMetadataSnapshot(
 							Number.isFinite(parsed.contextUsagePercentage)
 						) {
 							receivedUsage = true;
-							// Upstream occupancy is independent of measured/billed token counts.
-							const ctxWin =
-								requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
+							// Held until request end (see upstreamContextPercent): a gateway
+							// percentage is against the gateway's window, not the configured one.
 							upstreamContextPercent = Math.min(Math.max(parsed.contextUsagePercentage, 0), 100);
-							requestContextPercent = upstreamContextPercent;
-							const estimatedPromptTokens = getEstimatedUpstreamPromptTokens();
-							yield {
-								type: "context_usage",
-								percentage: upstreamContextPercent,
-								source: "upstream",
-								snapshot: snapshotContext(
-									"upstream",
-									upstreamContextPercent,
-									ctxWin ?? null,
-									estimatedPromptTokens ?? null,
-								),
-								promptTokens: estimatedPromptTokens,
-								contextWindow: ctxWin ?? undefined,
-								isEstimated: true,
-							};
+							if (!requestMeasuredOccupancy) requestContextPercent = upstreamContextPercent;
 						}
 						if (parsed.metering) {
 							requestMeterUsage = parsed.metering.usage;
@@ -6371,6 +6428,7 @@ async function* agentLoopInMetadataSnapshot(
 							};
 							const contextWindow =
 								parsed.usage.contextWindow ??
+								requestRawContextWindow ??
 								getModelContextWindow(effectiveModel, effectiveProvider);
 							if (requestCachedPrefixAnchor) {
 								noteCachedPrefixAnchorUsage(config.narratorId, requestCachedPrefixAnchor, {
@@ -6383,13 +6441,15 @@ async function* agentLoopInMetadataSnapshot(
 							// { input_tokens: 0, output_tokens: 0 } in message_start and
 							// defer real usage to message_delta. Emitting 0% context usage
 							// causes the UI to briefly flash "0%" before showing the real value.
+							// Measured prompt tokens against the configured window are the
+							// occupancy; they replace any gateway percentage for this request.
 							if (
 								contextWindow &&
 								parsed.usage.promptTokens != null &&
-								parsed.usage.promptTokens > 0 &&
-								upstreamContextPercent === undefined
+								parsed.usage.promptTokens > 0
 							) {
 								const percentage = (parsed.usage.promptTokens / contextWindow) * 100;
+								requestMeasuredOccupancy = true;
 								requestContextPercent = Math.min(percentage, 100);
 								yield {
 									type: "context_usage",
@@ -6407,35 +6467,12 @@ async function* agentLoopInMetadataSnapshot(
 								};
 							}
 						}
-						if (
-							upstreamContextPercent !== undefined &&
-							requestRawContextWindow &&
-							(contextSnapshot as ContextUsageSnapshot | undefined)?.contextWindow !==
-								requestRawContextWindow
-						) {
-							const occupied = getEstimatedUpstreamPromptTokens();
-							const snapshot = snapshotContext(
-								"upstream",
-								upstreamContextPercent,
-								requestRawContextWindow,
-								occupied ?? null,
-							);
-							yield {
-								type: "context_usage",
-								percentage: upstreamContextPercent,
-								source: "upstream",
-								snapshot,
-								promptTokens: occupied,
-								contextWindow: requestRawContextWindow,
-								isEstimated: true,
-							};
-						}
 						if (parsed.webSearch) {
 							const ws = parsed.webSearch;
 							if (!webSearchAccum.has(ws.id)) {
 								webSearchAccum.set(ws.id, { emitted: false, outputIndex: ws.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = webSearchAccum.get(ws.id)!;
 							// Update query info when available (from output_item.done)
 							if (ws.query) acc.query = ws.query;
@@ -6472,7 +6509,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!imageGenAccum.has(ig.id)) {
 								imageGenAccum.set(ig.id, { emitted: false, outputIndex: ig.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = imageGenAccum.get(ig.id)!;
 							// A late lifecycle/duplicate snapshot must not reopen a settled call.
 							if (!acc.emitted) {
@@ -6567,13 +6604,12 @@ async function* agentLoopInMetadataSnapshot(
 							// Opaque upstream "malformed request body" rejection delivered as a stream
 							// error event (NUG relays the upstream ValidationException this way). Capture
 							// the exact request before any classification path consumes the error.
-							if (
-								isMalformedRequestBodyError({ reason, message, diagnostics: requestDiagnostics })
-							) {
+							const malformed = isMalformedRequestBodyError(parsed.invalidState);
+							if (malformed) {
 								captureMalformedRequest();
 								// Almost always an upstream hiccup that clears on its own, so replay the
 								// identical request a couple of times before surfacing a hard failure.
-								if (canReplayMalformedRequest()) {
+								if (canReplayMalformedRequest(parsed.invalidState)) {
 									if ((yield* runMalformedReplay(message)) === "aborted") return;
 									continue chatRetryLoop;
 								}
@@ -6729,7 +6765,9 @@ async function* agentLoopInMetadataSnapshot(
 								yield { type: "resumable_error", message, diagnostics: requestDiagnostics };
 								return;
 							}
-							if (classification.retryable) {
+							// A veto or exhausted malformed replay must not fall through to
+							// the independent (possibly unlimited) custom retry budget.
+							if (!malformed && classification.retryable) {
 								// A completed tool call must never be replayed away: the replay resets
 								// `toolUses`/`settledResults`, so the model would ask for the same tool
 								// again while the result it already produced is lost.
@@ -7078,13 +7116,14 @@ async function* agentLoopInMetadataSnapshot(
 					}
 					// Opaque upstream "malformed request body" rejection: capture the exact
 					// request before any retry/classification path can discard it.
-					if (isMalformedRequestBodyError(err)) {
+					const malformed = isMalformedRequestBodyError(err);
+					if (malformed) {
 						captureMalformedRequest();
 						// Same reasoning as the stream-event path: replay a bounded number of times,
 						// since this rejection is overwhelmingly an upstream hiccup. Placed before the
 						// payment/availability checks because those cannot apply to this error, and
 						// before the generic retry classification, which marks it non-retryable.
-						if (canReplayMalformedRequest()) {
+						if (canReplayMalformedRequest(err)) {
 							if ((yield* runMalformedReplay(msg)) === "aborted") return;
 							continue;
 						}
@@ -7229,7 +7268,7 @@ async function* agentLoopInMetadataSnapshot(
 					}
 					// Detect transient/retryable API errors (e.g. MODEL_TEMPORARILY_UNAVAILABLE,
 					// throttling, 429/529 overloaded)
-					if (isRetryableError(err)) {
+					if (!malformed && isRetryableError(err)) {
 						// A transient fault can land AFTER the model already produced complete
 						// tool calls (a 429/529 on the tail of the stream, a mid-turn socket
 						// reset). Replaying then destroys those calls and their results while
@@ -7801,14 +7840,15 @@ async function* agentLoopInMetadataSnapshot(
 						return;
 					}
 
-					// Explicit upstream occupancy wins, including zero. Otherwise prefer
-					// positive measured usage, then the caller's last known occupancy.
+					// Measured usage wins; otherwise an explicit gateway occupancy, including
+					// zero; otherwise the caller's last known occupancy.
 					const callerContextUsagePercentage = config.getContextUsagePercentage?.();
-					const contextUsagePercentage =
-						upstreamContextPercent ??
-						(requestContextPercent != null && requestContextPercent > 0
-							? requestContextPercent
-							: (callerContextUsagePercentage ?? requestContextPercent));
+					const contextUsagePercentage = requestMeasuredOccupancy
+						? requestContextPercent
+						: (upstreamContextPercent ??
+							(requestContextPercent != null && requestContextPercent > 0
+								? requestContextPercent
+								: (callerContextUsagePercentage ?? requestContextPercent)));
 					let compactReplacement: AgentHistoryReplacement | null = null;
 					if (
 						!reasoningOnlyCompactAttempted &&
@@ -8174,8 +8214,7 @@ async function* agentLoopInMetadataSnapshot(
 				imageGenAccum.size === 0 &&
 				(!stopReason ||
 					QUIET_STOP_REASONS.has(stopReason) ||
-					(toolUses.length === 1 &&
-						/^(tool_use|tool_calls|function_call|requires_action)$/.test(stopReason)));
+					(toolUses.length === 1 && isToolCallStopReason(stopReason)));
 			// Yield the complete assistant message on every successful turn. Event consumers
 			// rely on this to finalize persistence, broadcast the message, run hooks, and update titles.
 			yield {

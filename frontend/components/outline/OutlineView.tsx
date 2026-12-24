@@ -7,6 +7,7 @@
 import { Box } from "@mantine/core";
 import type { OutlineSpaceDetail } from "@shared/outline-api";
 import type { ReactNode } from "react";
+import { type OutlineLinkRenderer, OutlineNavProvider, type OutlineTarget } from "./outline-nav";
 import { OutlineGate } from "./OutlineGate";
 import { OutlineHome } from "./OutlineHome";
 import { OutlineSpaceHome } from "./OutlineSpaceHome";
@@ -15,7 +16,6 @@ import {
 	type OutlineSurfaceHistory,
 	type OutlineSurfaceLoaded,
 } from "./OutlineSurface";
-import { type OutlineLinkRenderer, OutlineNavProvider, type OutlineTarget } from "./outline-nav";
 
 export interface OutlineViewProps {
 	target: OutlineTarget;

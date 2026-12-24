@@ -26,7 +26,7 @@ interface LicenseSelection {
 /**
  * Selections keyed by exact package name.
  *
- * Names are matched literally; a scoped family like `@biomejs/*` is listed per
+ * Names are matched literally; each member of a scoped family is listed per
  * package rather than by pattern, so a new member of the family surfaces as an
  * unresolved disjunction instead of inheriting a decision nobody reviewed.
  */
@@ -50,39 +50,6 @@ const SELECTIONS: Readonly<Record<string, LicenseSelection>> = {
 	},
 	"expand-template": { selected: "MIT", reason: "MIT chosen over WTFPL." },
 	rc: { selected: "MIT", reason: "MIT chosen among BSD-2-Clause / MIT / Apache-2.0." },
-	"@biomejs/biome": { selected: "MIT", reason: "MIT chosen over Apache-2.0. Development-only." },
-	"@biomejs/cli-linux-x64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-linux-x64-musl": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-linux-arm64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-linux-arm64-musl": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-darwin-arm64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-darwin-x64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-win32-x64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
-	"@biomejs/cli-win32-arm64": {
-		selected: "MIT",
-		reason: "MIT chosen over Apache-2.0. Development-only.",
-	},
 };
 
 /**

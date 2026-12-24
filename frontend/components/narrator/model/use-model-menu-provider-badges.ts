@@ -6,8 +6,6 @@ import {
 	useCommandCodeCliQuota,
 	useQuotaSnapshots,
 } from "../../../hooks/useQuotaSnapshots";
-import { useQuotaNow } from "./QuotaPanelIndicator";
-import type { QuotaBarSpec } from "./QuotaWindowBars";
 import {
 	formatQuotaBadgeText,
 	formatQuotaSummaryLines,
@@ -17,6 +15,8 @@ import {
 	worstQuotaLevel,
 } from "./quota-panel-view";
 import { quotaSnapshotText, quotaSnapshotView } from "./quota-snapshot-view";
+import { useQuotaNow } from "./QuotaPanelIndicator";
+import type { QuotaBarSpec } from "./QuotaWindowBars";
 
 /** Provider-neutral model-picker glyphs. Neither type describes an upstream payload. */
 export interface ProviderQuotaBadge {

@@ -1049,7 +1049,8 @@ test("the read-only tree: one marker per row, body-size headings, the report lin
 			expect(
 				await call(
 					page,
-					(f, id: string) => f.contrastOnPage(`[data-block-id="${id}"] > a:last-child`),
+					(f, id: string) =>
+						f.contrastOnPage(document.querySelector(`[data-block-id="${id}"] > a:last-child`)),
 					tidy.task,
 				),
 				`${scheme} focus handle`,

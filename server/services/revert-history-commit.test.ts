@@ -6,10 +6,12 @@ import { Worker } from "node:worker_threads";
 import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-change-protocol";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
+import { openSchemaCopyAt, openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
+import { insertToolCalls, setStoredToolOutput } from "../../tests/tool-output";
 import { sqlite as isolatedTemplate } from "../db";
 import * as schema from "../db/schema";
 import { measureMessageCharacters } from "../lib/context-characters";
+import { toolOutputSql } from "../lib/tool-output-sql";
 import { createMailboxStore } from "./agent-runtime/mailbox";
 import type { RuntimeDb } from "./agent-runtime/mailbox-types";
 import { createFileChangeIdentity, fileChangeIdentityKey } from "./file-change-identity";
@@ -19,14 +21,14 @@ import { messageVersionSql, plus, runtimeCounterUpsertText } from "./narrator-ru
 import {
 	closeRevertRewriteWorkers,
 	type PreparedRevertHistory,
-	REWRITE_WORKER,
-	RevertHistoryCommitService,
 	resetRevertRewriteWorkersForTests,
+	RevertHistoryCommitService,
+	REWRITE_WORKER,
 } from "./revert-history-commit";
 import {
 	closeRevertBodyWorkers,
-	RevertSelectionService,
 	resetRevertBodyWorkersForTests,
+	RevertSelectionService,
 } from "./revert-selection-service";
 import { loadSendTargetDetails } from "./send-delivery-resolution";
 
@@ -53,17 +55,8 @@ function query<T>(text: string, ...params: SQLQueryBindings[]) {
 function scalar(text: string, ...params: SQLQueryBindings[]) {
 	return query<{ n: number }>(text, ...params)[0].n;
 }
-function seedSchema(client: Database, options: { schemaAlreadyCopied?: boolean } = {}) {
+function configureSchemaCopy(client: Database) {
 	client.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0;");
-	if (!options.schemaAlreadyCopied) {
-		const definitions = isolatedTemplate
-			.query<{ sql: string }, []>(
-				"SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT GLOB '*_fts*' ORDER BY type DESC LIMIT 2048",
-			)
-			.all();
-		expect(definitions.length).toBeLessThan(2048);
-		for (const row of definitions) client.exec(row.sql);
-	}
 	// Pending schema changes are exercised without generating/running a migration.
 	const columns = new Set(
 		client
@@ -93,11 +86,9 @@ beforeEach(async () => {
 	await resetRevertRewriteWorkersForTests();
 	expect(process.env.NARRAFORK_TEST).toBe("1");
 	expect(process.env.HOME).not.toBe(process.env.NARRAFORK_ORIGINAL_HOME);
-	// Byte copy of the same schema, built once per process (see tests/sqlite-schema-image.ts);
-	// replaying ~550 DDL statements per case dominated this file's runtime.
 	sqlite = openSchemaCopyInMemory(isolatedTemplate);
 	connections = [sqlite];
-	seedSchema(sqlite, { schemaAlreadyCopied: true });
+	configureSchemaCopy(sqlite);
 	db = database(sqlite);
 	serial = 0;
 	authorized = [];
@@ -204,25 +195,23 @@ function tool(
 	extra: Partial<typeof schema.narratorToolCalls.$inferInsert> = {},
 ) {
 	const id = `tool-${serial++}`;
-	db.insert(schema.narratorToolCalls)
-		.values({
-			id,
-			messageId,
-			narratorId: "root",
-			toolUseId,
-			toolName,
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			executionDeviceId: "local",
-			executionPathFlavor: "posix",
-			runtimeGeneration: 1,
-			inputJson: { file_path: "/repo/x" },
-			legacyOutputJson: { ok: true },
-			createdAt: time,
-			...extra,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		messageId,
+		narratorId: "root",
+		toolUseId,
+		toolName,
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		executionDeviceId: "local",
+		executionPathFlavor: "posix",
+		runtimeGeneration: 1,
+		inputJson: { file_path: "/repo/x" },
+		outputJson: { ok: true },
+		createdAt: time,
+		...extra,
+	});
 	return id;
 }
 function withTools(seq = 1, names = ["a", "b"], narratorId = "root") {
@@ -617,71 +606,74 @@ describe("pooled rewrite worker lifecycle", () => {
 		"error",
 		"messageerror",
 		"close",
-	] as const)("%s awaits actual rewrite exit without fallback, replay or COW mutation", async (mode) => {
-		const target = withTools();
-		ref(target.messageId, "fork", 1);
-		const originalBody = body(target.messageId);
-		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
-		const controller = new AbortController();
-		const threads = new Set<Worker>();
-		const exited = new Set<Worker>();
-		let business = 0;
-		const original = Worker.prototype.postMessage;
-		const post = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-			this: Worker,
-			...args: Parameters<Worker["postMessage"]>
-		) {
-			const request = args[0];
-			// The body pool is already warm. Only rewrite startup/business is intercepted.
-			if (request?.action === "ping" || request?.message?.id) {
-				if (!threads.has(this)) {
-					threads.add(this);
-					this.once("exit", () => exited.add(this));
+	] as const)(
+		"%s awaits actual rewrite exit without fallback, replay or COW mutation",
+		async (mode) => {
+			const target = withTools();
+			ref(target.messageId, "fork", 1);
+			const originalBody = body(target.messageId);
+			const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
+			const controller = new AbortController();
+			const threads = new Set<Worker>();
+			const exited = new Set<Worker>();
+			let business = 0;
+			const original = Worker.prototype.postMessage;
+			const post = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+				this: Worker,
+				...args: Parameters<Worker["postMessage"]>
+			) {
+				const request = args[0];
+				// The body pool is already warm. Only rewrite startup/business is intercepted.
+				if (request?.action === "ping" || request?.message?.id) {
+					if (!threads.has(this)) {
+						threads.add(this);
+						this.once("exit", () => exited.add(this));
+					}
+					if (request.action === "ping") {
+						if (mode === "startup-error") throw Error("injected startup failure");
+						if (mode === "startup-timeout") return;
+						return Reflect.apply(original, this, args);
+					}
+					business++;
+					if (mode === "cancel") controller.abort(Error("injected cancellation"));
+					if (mode === "error" || mode === "messageerror")
+						this.emit(mode, Error("injected runtime failure"));
+					if (mode === "close") void closeRevertRewriteWorkers();
+					return;
 				}
-				if (request.action === "ping") {
-					if (mode === "startup-error") throw Error("injected startup failure");
-					if (mode === "startup-timeout") return;
-					return Reflect.apply(original, this, args);
+				return Reflect.apply(original, this, args);
+			});
+			try {
+				const history = new RevertHistoryCommitService(db, { authorize, timeoutMs: 220 });
+				const error = await history
+					.prepare({ principal, fixedSelection, signal: controller.signal })
+					.then(
+						() => undefined,
+						(error: unknown) => error,
+					);
+				expect(error).toBeDefined();
+				expect(threads.size).toBe(1);
+				expect(exited.size).toBe(1);
+				expect(business).toBe(mode.startsWith("startup") ? 0 : 1);
+				expect(body(target.messageId)).toBe(originalBody);
+				expect(count("narrator_messages")).toBe(1);
+				expect(version()).toBe(7);
+				if (mode === "close") {
+					await closeRevertRewriteWorkers();
+					const closedError = await service.prepare({ principal, fixedSelection }).then(
+						() => undefined,
+						(error: unknown) => error,
+					);
+					expect(closedError).toMatchObject({ code: "REVERT_HISTORY_BODY_INVALID" });
+					expect(business).toBe(1);
 				}
-				business++;
-				if (mode === "cancel") controller.abort(Error("injected cancellation"));
-				if (mode === "error" || mode === "messageerror")
-					this.emit(mode, Error("injected runtime failure"));
-				if (mode === "close") void closeRevertRewriteWorkers();
-				return;
+			} finally {
+				post.mockRestore();
 			}
-			return Reflect.apply(original, this, args);
-		});
-		try {
-			const history = new RevertHistoryCommitService(db, { authorize, timeoutMs: 220 });
-			const error = await history
-				.prepare({ principal, fixedSelection, signal: controller.signal })
-				.then(
-					() => undefined,
-					(error: unknown) => error,
-				);
-			expect(error).toBeDefined();
-			expect(threads.size).toBe(1);
-			expect(exited.size).toBe(1);
-			expect(business).toBe(mode.startsWith("startup") ? 0 : 1);
-			expect(body(target.messageId)).toBe(originalBody);
-			expect(count("narrator_messages")).toBe(1);
-			expect(version()).toBe(7);
-			if (mode === "close") {
-				await closeRevertRewriteWorkers();
-				const closedError = await service.prepare({ principal, fixedSelection }).then(
-					() => undefined,
-					(error: unknown) => error,
-				);
-				expect(closedError).toMatchObject({ code: "REVERT_HISTORY_BODY_INVALID" });
-				expect(business).toBe(1);
-			}
-		} finally {
-			post.mockRestore();
-		}
-		if (mode !== "close")
-			expect(await service.prepare({ principal, fixedSelection })).toBeDefined();
-	});
+			if (mode !== "close")
+				expect(await service.prepare({ principal, fixedSelection })).toBeDefined();
+		},
+	);
 	test("healthy rewrite commitment rejection does not retire its thread", async () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
@@ -940,15 +932,15 @@ describe("fixed selector history application", () => {
 		const op = operation(kept);
 		sqlite
 			.query(
-				"UPDATE narrator_tool_calls SET execution_origin_tool_call_id=?, input_json=?, output_json=?, owned_paths_json=? WHERE id=?",
+				"UPDATE narrator_tool_calls SET execution_origin_tool_call_id=?, input_json=?, owned_paths_json=? WHERE id=?",
 			)
 			.run(
 				"earliest-execution-pk",
 				'{ "large":9007199254740993,"escaped":"\\u0061" }',
-				'{ "result":-0 }',
 				'[ "x" ]',
 				kept,
 			);
+		setStoredToolOutput(sqlite, kept, '{ "result":-0 }');
 		sqlite
 			.query("UPDATE file_change_operations SET source_id=?,tool_call_id=? WHERE id=?")
 			.run("earliest-execution-pk", "earliest-execution-pk", op);
@@ -996,7 +988,7 @@ describe("fixed selector history application", () => {
 			owned_paths_json: string;
 			started_at: string;
 		}>(
-			"SELECT id,narrator_id,execution_origin_tool_call_id,file_change_operation_id,input_json,output_json,owned_paths_json,started_at FROM narrator_tool_calls WHERE message_id=?",
+			`SELECT id,narrator_id,execution_origin_tool_call_id,file_change_operation_id,input_json,${toolOutputSql()} AS output_json,owned_paths_json,started_at FROM narrator_tool_calls WHERE message_id=?`,
 			clonedId,
 		);
 		expect(calls).toHaveLength(1);
@@ -1028,15 +1020,12 @@ describe("fixed selector history application", () => {
 		expect(next.evidenceComplete).toBe(true);
 	});
 
-	test("a COW copy carries a result moved to narrator_tool_outputs; a side row added after preparation is stale", async () => {
+	test("a COW copy carries the result in narrator_tool_outputs; a side row changed after preparation is stale", async () => {
 		const target = withTools(1, ["a", "keep"]);
 		ref(target.messageId, "fork", 1, { isCompact: 1 });
 		ref(target.messageId, "other", 1);
 		const [removed, kept] = target.tools;
-		sqlite.query("UPDATE narrator_tool_calls SET output_json=NULL WHERE id=?").run(kept);
-		sqlite
-			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
-			.run(kept, '{"moved":true}');
+		setStoredToolOutput(sqlite, kept, '{"moved":true}');
 		const token = await prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork");
 		const result = apply(token);
 		const clonedId = result.replacements[0].messageId;
@@ -1058,9 +1047,7 @@ describe("fixed selector history application", () => {
 		ref(next.messageId, "fork", 2, { isCompact: 1 });
 		ref(next.messageId, "other", 2);
 		const stale = await prepare({ kind: "tool_calls", toolCallIds: [next.tools[0]] }, "fork");
-		sqlite
-			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
-			.run(next.tools[1], '{"late":true}');
+		setStoredToolOutput(sqlite, next.tools[1], '{"late":true}');
 		let error: unknown;
 		try {
 			apply(stale);
@@ -1506,10 +1493,7 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 				sqlite
 					.query("UPDATE narrator_message_refs SET is_compact=1 WHERE message_id=?")
 					.run(target.messageId);
-			if (kind === "tool")
-				sqlite
-					.query("UPDATE narrator_tool_calls SET output_json='{}' WHERE id=?")
-					.run(target.tools[0]);
+			if (kind === "tool") setStoredToolOutput(sqlite, target.tools[0], "{}");
 			if (kind === "association") question(target.tools[0]);
 			if (kind === "shared") ref(target.messageId, "other", 1);
 			if (kind === "unrelated")
@@ -1577,34 +1561,34 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		expect(count("narrator_tool_calls")).toBe(2);
 		expect(version()).toBe(8);
 	});
-	test.each([
-		"plan-to-prepare",
-		"prepare-to-apply",
-	])("%s rejects a new rollback suffix member even without a version bump", async (phase) => {
-		const boundary = message(1, [
-			{ type: "text", text: "keep" },
-			{ type: "text", text: "remove" },
-		]);
-		message(2);
-		const fixedSelection = await select({
-			kind: "after_block",
-			messageId: boundary,
-			keepThroughBlockIndex: 0,
-		});
-		const token =
-			phase === "prepare-to-apply"
-				? await service.prepare({ principal, fixedSelection })
-				: undefined;
-		const later = message(3);
-		if (token) expect(() => apply(token)).toThrow("Selected history changed");
-		else {
-			const error = await service.prepare({ principal, fixedSelection }).catch((error) => error);
-			expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
-		}
-		expect(body(boundary)).toBeDefined();
-		expect(body(later)).toBeDefined();
-		expect(version()).toBe(7);
-	});
+	test.each(["plan-to-prepare", "prepare-to-apply"])(
+		"%s rejects a new rollback suffix member even without a version bump",
+		async (phase) => {
+			const boundary = message(1, [
+				{ type: "text", text: "keep" },
+				{ type: "text", text: "remove" },
+			]);
+			message(2);
+			const fixedSelection = await select({
+				kind: "after_block",
+				messageId: boundary,
+				keepThroughBlockIndex: 0,
+			});
+			const token =
+				phase === "prepare-to-apply"
+					? await service.prepare({ principal, fixedSelection })
+					: undefined;
+			const later = message(3);
+			if (token) expect(() => apply(token)).toThrow("Selected history changed");
+			else {
+				const error = await service.prepare({ principal, fixedSelection }).catch((error) => error);
+				expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
+			}
+			expect(body(boundary)).toBeDefined();
+			expect(body(later)).toBeDefined();
+			expect(version()).toBe(7);
+		},
+	);
 	test("ACL changes after preparation reject before any history mutation", async () => {
 		withTools();
 		const token = await prepare();
@@ -1661,9 +1645,10 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 	});
 	test("external metadata-only writes preserve selected message versions", async () => {
 		const filename = join(process.env.HOME as string, `history-${Date.now()}.sqlite`);
-		const fileDb = new Database(filename);
+		// Use the same schema image as the in-memory fixture, not a disk commit per DDL.
+		const fileDb = openSchemaCopyAt(isolatedTemplate, filename);
 		connections.push(fileDb);
-		seedSchema(fileDb);
+		configureSchemaCopy(fileDb);
 		fileDb.exec("PRAGMA journal_mode=WAL");
 		fileDb
 			.query(
@@ -3010,9 +2995,12 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		test(`full COW rows count ${column}, not just contentJson`, async () => {
 			const target = withTools();
 			ref(target.messageId, "fork", 1);
-			sqlite
-				.query(`UPDATE narrator_tool_calls SET ${column}=? WHERE id=?`)
-				.run("x".repeat(FILE_CHANGE_LIMITS.historyCowBytes + 1), target.tools[1]);
+			const value = "x".repeat(FILE_CHANGE_LIMITS.historyCowBytes + 1);
+			if (column === "output_json") setStoredToolOutput(sqlite, target.tools[1], value);
+			else
+				sqlite
+					.query(`UPDATE narrator_tool_calls SET ${column}=? WHERE id=?`)
+					.run(value, target.tools[1]);
 			await expect(
 				prepare({ kind: "tool_calls", toolCallIds: [target.tools[0]] }, "fork"),
 			).rejects.toMatchObject({ statusCode: 409 });
@@ -3031,8 +3019,9 @@ describe("bounded preparation and synchronous atomic commit", () => {
 	test("full delete does not SELECT or JSON-parse huge tool input/output", async () => {
 		const target = withTools();
 		sqlite
-			.query("UPDATE narrator_tool_calls SET input_json=?,output_json=? WHERE id=?")
-			.run("x".repeat(5 * 1024 * 1024), "y".repeat(5 * 1024 * 1024), target.tools[0]);
+			.query("UPDATE narrator_tool_calls SET input_json=? WHERE id=?")
+			.run("x".repeat(5 * 1024 * 1024), target.tools[0]);
+		setStoredToolOutput(sqlite, target.tools[0], "y".repeat(5 * 1024 * 1024));
 		const selected: string[] = [];
 		const realQuery = sqlite.query.bind(sqlite);
 		const trace = spyOn(sqlite, "query").mockImplementation(((text: string) => {
@@ -3097,9 +3086,7 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		const removed = tool(id, "remove");
 		const kept = tool(id, "keep");
 		ref(id, "fork", 1);
-		sqlite
-			.query("UPDATE narrator_tool_calls SET output_json=? WHERE id=?")
-			.run("y".repeat(2 * 1024 * 1024 + 100), kept);
+		setStoredToolOutput(sqlite, kept, "y".repeat(2 * 1024 * 1024 + 100));
 		await expect(
 			prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork"),
 		).rejects.toMatchObject({ code: "REVERT_HISTORY_BUDGET_EXCEEDED" });

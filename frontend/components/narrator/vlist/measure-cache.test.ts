@@ -127,72 +127,75 @@ describe("text preview cache keys", () => {
 });
 
 describe("mixed action-card append cache locality", () => {
-	it.each([
-		"tool",
-		"search",
-		"generation",
-		"subagent",
-	])("append after a %s tail invalidates only that tail and the new card", async (tail) => {
-		const { segmentMessages } = await import("../message/message-segments");
-		const { adaptSegments } = await import("./segment-adapter");
-		const { measureCache } = await import("./measure-cache");
-		const { measureElementCached } = await import("./registry");
-		const tool = (id: string, name = "Read") => ({
-			type: "tool_use",
-			id,
-			name,
-			status: "success",
-			inputJson: { file_path: "a.ts", prompt: "inspect" },
-		});
-		const search = { type: "web_search", query: "layout", status: "completed" };
-		const generation = { type: "image_generation", status: "completed", width: 320, height: 160 };
-		const tails = { tool: tool("tail"), search, generation, subagent: tool("tail-agent", "Agent") };
-		function msg(id: string, contentJson: Record<string, unknown>[]) {
-			return rowWithElements(
-				{
-					id,
-					role: "assistant",
-					toolCalls: [],
-					parentToolUseId: null,
-				},
-				contentJson,
-			) as unknown as import("../narrator-panel-types").NarratorMsg;
-		}
-		const messages = [
-			msg("stable", [tool("read"), search, generation, tool("agent", "Agent")]),
-			msg("tail", [tails[tail as keyof typeof tails]]),
-		];
-		const adapt = (source: typeof messages) =>
-			adaptSegments(
-				segmentMessages(source) as unknown as import("./segment-adapter").AdapterSegment[],
-				{ lod: 5 },
-			);
-		const measure = (spec: import("./segment-adapter").ElementSpec) =>
-			measureElementCached(spec.kind, spec.data, 860, 5, spec.opts, spec.key, "stable-document");
-		measureCache.clear();
-		try {
-			const before = adapt(messages);
-			const measuredBefore = before.map(measure);
-			expect(measureCache.misses).toBe(5);
-			const after = adapt([...messages, msg("appended", [tool("new-tool")])]);
-			const measuredAfter = after.map(measure);
-			expect(measureCache.hits).toBe(4);
-			expect(measureCache.misses).toBe(7);
-			for (let i = 0; i < 4; i++) {
-				expect(after[i]).toEqual(before[i]);
-				expect(measuredAfter[i]).toBe(measuredBefore[i]);
+	it.each(["tool", "search", "generation", "subagent"])(
+		"append after a %s tail invalidates only that tail and the new card",
+		async (tail) => {
+			const { segmentMessages } = await import("../message/message-segments");
+			const { adaptSegments } = await import("./segment-adapter");
+			const { measureCache } = await import("./measure-cache");
+			const { measureElementCached } = await import("./registry");
+			const tool = (id: string, name = "Read") => ({
+				type: "tool_use",
+				id,
+				name,
+				status: "success",
+				inputJson: { file_path: "a.ts", prompt: "inspect" },
+			});
+			const search = { type: "web_search", query: "layout", status: "completed" };
+			const generation = { type: "image_generation", status: "completed", width: 320, height: 160 };
+			const tails = {
+				tool: tool("tail"),
+				search,
+				generation,
+				subagent: tool("tail-agent", "Agent"),
+			};
+			function msg(id: string, contentJson: Record<string, unknown>[]) {
+				return rowWithElements(
+					{
+						id,
+						role: "assistant",
+						toolCalls: [],
+						parentToolUseId: null,
+					},
+					contentJson,
+				) as unknown as import("../narrator-panel-types").NarratorMsg;
 			}
-			expect(before[4]?.opts).toMatchObject({ inRun: true, isLast: true });
-			expect(after[4]?.opts).toMatchObject({ inRun: true, isLast: false });
-			expect(measuredAfter[4]).not.toBe(measuredBefore[4]);
-			expect(after[5]?.opts).toMatchObject({ inRun: true, isLast: true });
-			expect(after.map(measure)).toEqual(measuredAfter);
-			expect(measureCache.misses).toBe(7);
-			expect(measureCache.hits).toBe(10);
-		} finally {
+			const messages = [
+				msg("stable", [tool("read"), search, generation, tool("agent", "Agent")]),
+				msg("tail", [tails[tail as keyof typeof tails]]),
+			];
+			const adapt = (source: typeof messages) =>
+				adaptSegments(
+					segmentMessages(source) as unknown as import("./segment-adapter").AdapterSegment[],
+					{ lod: 5 },
+				);
+			const measure = (spec: import("./segment-adapter").ElementSpec) =>
+				measureElementCached(spec.kind, spec.data, 860, 5, spec.opts, spec.key, "stable-document");
 			measureCache.clear();
-		}
-	});
+			try {
+				const before = adapt(messages);
+				const measuredBefore = before.map(measure);
+				expect(measureCache.misses).toBe(5);
+				const after = adapt([...messages, msg("appended", [tool("new-tool")])]);
+				const measuredAfter = after.map(measure);
+				expect(measureCache.hits).toBe(4);
+				expect(measureCache.misses).toBe(7);
+				for (let i = 0; i < 4; i++) {
+					expect(after[i]).toEqual(before[i]);
+					expect(measuredAfter[i]).toBe(measuredBefore[i]);
+				}
+				expect(before[4]?.opts).toMatchObject({ inRun: true, isLast: true });
+				expect(after[4]?.opts).toMatchObject({ inRun: true, isLast: false });
+				expect(measuredAfter[4]).not.toBe(measuredBefore[4]);
+				expect(after[5]?.opts).toMatchObject({ inRun: true, isLast: true });
+				expect(after.map(measure)).toEqual(measuredAfter);
+				expect(measureCache.misses).toBe(7);
+				expect(measureCache.hits).toBe(10);
+			} finally {
+				measureCache.clear();
+			}
+		},
+	);
 });
 
 describe("chat grouped-header cached measurements", () => {
@@ -734,6 +737,28 @@ describe("bounded immutable text signatures", () => {
 		}
 	});
 
+	it("never indexes growing oversized text in the production key and charges exact guards to the budget", async () => {
+		const { captureMeasureRevision, MeasureCache } = await import("./measure-cache");
+		const data = { text: "x".repeat(1_000_000) };
+		const sampling = spyOn(String.prototype, "charCodeAt");
+		try {
+			for (let i = 0; i < 128; i++) {
+				data.text += "x";
+				captureMeasureRevision(data);
+			}
+			expect(sampling.mock.calls.length).toBe(0);
+		} finally {
+			sampling.mockRestore();
+		}
+		const cache = new MeasureCache(100, 100);
+		cache.set("one", { height: 10 } as never, "family", ["first"]);
+		expect(cache.get("one", ["other"])).toBeUndefined();
+		expect(cache.get("one", ["first"])?.height).toBe(10);
+		cache.set("large", { height: 10 } as never, "family", captureMeasureRevision(data).texts);
+		expect(cache.size).toBe(0);
+		expect(cache.retainedSourceChars).toBe(0);
+	});
+
 	it("admits the maximum short length but bypasses the first oversized key", async () => {
 		const { MeasureCache, TEXT_SIGNATURE_MAX_TEXT_CHARS } = await import("./measure-cache");
 		const cache = new MeasureCache(10);
@@ -1014,7 +1039,7 @@ describe("extractDataRevision", () => {
 	it("returns undefined for data without height-affecting mutable fields", async () => {
 		const { extractDataRevision } = await import("./measure-cache");
 		expect(extractDataRevision(null)).toBeUndefined();
-		expect(extractDataRevision("plain string")).toBeUndefined();
+		expect(extractDataRevision("plain string")).not.toBe(extractDataRevision("other string"));
 		expect(extractDataRevision({ toolName: "Read" })).toBeUndefined();
 	});
 
@@ -1242,6 +1267,36 @@ describe("extractDataRevision", () => {
 		);
 	});
 
+	it("invalidates question line breaks and action rows for standalone, grouped and drilled-in forms", async () => {
+		const { extractDataRevision } = await import("./measure-cache");
+		const variants = [
+			{},
+			{ questionReflect: true },
+			{ questionDefer: true },
+			{ questionPlaceholder: "Write a longer answer" },
+			{ hasCountdown: true },
+			{ questions: [{ header: "Pick", description: "Longer", options: [] }] },
+			{ questions: [{ header: "Pick", multiSelect: true, options: [] }] },
+			{ questions: [{ header: "Pick", options: [{ header: "A", description: "Preview" }] }] },
+		];
+		for (const wrap of [
+			(card: unknown) => card,
+			(card: unknown) => ({ toolCalls: [card] }),
+			(card: unknown) => ({ items: [{ key: "q", card }] }),
+		]) {
+			const keys = variants.map((overrides) =>
+				extractDataRevision(
+					wrap({
+						toolName: "AskUserQuestion",
+						permissionForm: {
+							prediction: { questions: [{ header: "Pick", options: [] }], ...overrides },
+						},
+					}),
+				),
+			);
+			expect(new Set(keys).size).toBe(variants.length);
+		}
+	});
 	it("tracks an ask replay gaining its answer", async () => {
 		const { extractDataRevision } = await import("./measure-cache");
 		// The card keeps its spec.key while the question is answered, so without a
@@ -1266,6 +1321,16 @@ describe("extractDataRevision", () => {
 			answer: "Answer: Alpha",
 		});
 		expect(extractDataRevision(unanswered)).not.toBe(extractDataRevision(answered));
+		// The background sizes the live form's frame, and can stream in after the questions.
+		const [section] = unanswered.detail.sections;
+		const withContext = {
+			...unanswered,
+			detail: {
+				kind: "sections",
+				sections: [{ ...section, body: { ...section.body, context: "Why it matters" } }],
+			},
+		};
+		expect(extractDataRevision(withContext)).not.toBe(extractDataRevision(unanswered));
 
 		// Option / question count and description text all move the revision.
 		const oneOption = askDetail({ header: "Pick", options: [{ header: "Alpha" }] });
@@ -1518,15 +1583,8 @@ describe("extractDataRevision", () => {
 			);
 		});
 
-		/**
-		 * A drilled-in SUBAGENT card carries the standalone card's whole live-patch
-		 * exposure INSIDE the fold: `patchSubagentActivity` grows its recent-calls block
-		 * and launch metadata arrives with the receipt, both without moving
-		 * spec.key, messageVersion or opts. Keyed by folding `subagentRevision` over the
-		 * row's card — without it the fold would serve the height it had when the child
-		 * had made no calls yet, and the rows would be clipped away (the exact failure
-		 * the standalone card's `|gn:` component exists to prevent).
-		 */
+		// A drilled card must repaint activity, session identity and disclosures even
+		// when the owning trace has the same key, message version and fold options.
 		const agentCard = (over: Record<string, unknown> = {}) => ({
 			agentType: "explore",
 			description: "trace the vlist path",
@@ -1546,6 +1604,20 @@ describe("extractDataRevision", () => {
 			expect(after).toContain("gn:2");
 		});
 
+		it("re-keys both card forms for changed child identity or explicit detail choices", async () => {
+			const { extractDataRevision } = await import("./measure-cache");
+			const versions = [
+				{ sessionId: "a" },
+				{ sessionId: "b" },
+				{ sessionId: "a", isAgentUpdate: true },
+				{ sessionId: "a", resultOpen: true },
+				{ sessionId: "a", fileChangesExpanded: true },
+			].map(agentCard);
+			expect(new Set(versions.map((card) => extractDataRevision(card))).size).toBe(versions.length);
+			expect(new Set(versions.map((card) => extractDataRevision(traceWith(card)))).size).toBe(
+				versions.length,
+			);
+		});
 		it("a launch receipt re-keys a folded historical Agent card even at the same tool status", async () => {
 			const { extractDataRevision } = await import("./measure-cache");
 			expect(extractDataRevision(traceWith(agentCard({ launchStatus: "started" })))).not.toBe(
@@ -1761,6 +1833,113 @@ describe("measureElementCached (integration)", () => {
 	beforeEach(async () => {
 		const { measureCache } = await import("./measure-cache");
 		measureCache.clear();
+	});
+
+	it.each([1024, 4096])(
+		"rejects same-length sampled collisions in a %i-unit mutable system row",
+		async (size) => {
+			const { measureCache } = await import("./measure-cache");
+			const { measureElement, measureElementCached } = await import("./registry");
+			const data = { kind: "info", text: "x".repeat(size) };
+			// The previous 512 samples all land on even offsets; keep the tail identical too.
+			const changed = "x\n".repeat(size / 2 - 1) + "xx";
+			expect(measureCache.signatureForText(changed)).toBe(measureCache.signatureForText(data.text));
+			const run = () => measureElementCached("system-text", data, 640, 5, undefined, "same", 1);
+			const old = run();
+			data.text = changed;
+			const fresh = measureElement("system-text", data, 640, 5);
+			const next = run();
+			expect(next.height).toBeGreaterThan(old.height);
+			expect(next).toEqual(fresh);
+			expect(run()).toBe(next);
+			expect(measureCache.misses).toBe(2);
+			expect(measureCache.hits).toBe(1);
+			expect(measureCache.size).toBe(1);
+		},
+	);
+
+	it("checks raw markdown and nested detail source, even with unchanged revision and height", async () => {
+		const { measureElement, measureElementCached } = await import("./registry");
+		const first = "x".repeat(4096);
+		const second = "x\n\nxxxxx".repeat(512);
+		const markdown = (text: string) =>
+			measureElementCached("markdown", text, 640, 5, undefined, "md", 7);
+		const old = markdown(first);
+		const next = markdown(second);
+		expect(next.height).not.toBe(old.height);
+		expect(next.height).toBe(measureElement("markdown", second, 640, 5).height);
+		const body = bodyFixture("input.prompt", first);
+		const data = {
+			toolName: "Read",
+			category: "read",
+			status: "success",
+			summary: "fixture",
+			detail: { kind: "sections", sections: [{ key: "input.prompt", body }] },
+		};
+		const run = () => measureElementCached("tool-call", data, 640, 5, { opened: true }, "tool", 7);
+		const capped = run();
+		body.text = second;
+		const updated = run();
+		expect(updated.height).toBe(capped.height);
+		expect(updated).not.toBe(capped);
+		expect(run()).toBe(updated);
+	});
+
+	it("rechecks wrapped structured lines, task text and grouped tool bodies", async () => {
+		const { measureElement, measureElementCached } = await import("./registry");
+		const plain = "x".repeat(1024);
+		const changed = "x\n".repeat(511) + "xx";
+		const bodies = [
+			(text: string) => ({ kind: "structured", bodyLines: [text] }),
+			(text: string) => ({
+				kind: "structured",
+				bodyLines: [],
+				entries: [{ title: "entry", meta: text }],
+			}),
+			(text: string) => ({ kind: "spec-tasks", tasks: [{ text }] }),
+		];
+		for (const [i, body] of bodies.entries()) {
+			const data = (text: string) => ({
+				toolCalls: [
+					{
+						toolName: "Read",
+						category: "read",
+						status: "success",
+						summary: "fixture",
+						detail: { kind: "sections", sections: [{ key: "output.main", body: body(text) }] },
+					},
+				],
+			});
+			const opts = { expanded: true };
+			const run = (text: string) =>
+				measureElementCached("tool-call-group", data(text), 640, 5, opts, `group-${i}`, 1);
+			const old = run(plain);
+			const current = run(changed);
+			expect(current).not.toBe(old);
+			expect(current.height).toBe(
+				measureElement("tool-call-group", data(changed), 640, 5, opts).height,
+			);
+			expect(run(changed)).toBe(current);
+		}
+	});
+
+	it("keeps a single warm plan measurement across viewport bucket changes", async () => {
+		const { measureElement, measureElementCached } = await import("./registry");
+		const { bucketViewportHeight } = await import("./vlist-width-settle");
+		const body = { ...bodyFixture("output.main", "# plan"), cap: "plan", textTruncated: true };
+		const data = {
+			toolName: "ExitPlanMode",
+			category: "plan",
+			status: "success",
+			summary: "fixture",
+			detail: { kind: "sections", sections: [{ key: "output.main", body }] },
+		};
+		const first = measureElementCached("tool-call", data, 640, 5, { opened: true }, "plan", 1);
+		for (const height of [749, 750, 749, 1000]) {
+			const opts = { opened: true, viewportHeight: bucketViewportHeight(height) };
+			expect(measureElementCached("tool-call", data, 640, 5, opts, "plan", 1)).toBe(first);
+			expect(measureElement("tool-call", data, 640, 5, opts).height).toBe(first.height);
+		}
 	});
 
 	it("same inputs produce identical height on second call (cache hit)", async () => {

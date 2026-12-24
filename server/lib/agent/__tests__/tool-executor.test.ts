@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { db } from "../../../db";
-import { narratorMessages, narrators, narratorToolCalls, users } from "../../../db/schema";
+import {
+	narratorMessages,
+	narratorQuestions,
+	narrators,
+	narratorToolCalls,
+	users,
+} from "../../../db/schema";
 import {
 	compileDelegationPolicy,
 	resolveRuntimePolicy,
@@ -65,6 +71,8 @@ import { browserTool } from "../tools/browser";
 import { dangerCancelTool, dangerConfirmTool } from "../tools/danger-reflection";
 import { EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME } from "../tools/exit-plan-reflection";
 import { knowledgeCreateTool } from "../tools/knowledge-edit";
+import { questionTool } from "../tools/question";
+import { agentTool } from "../tools/task";
 import { teamTool } from "../tools/team";
 import {
 	type AgentConfig,
@@ -152,6 +160,163 @@ function stubAdmissionPersistence(records: Array<Record<string, unknown>>): void
 		return input as never;
 	}) as typeof toolContinuationService.upsert;
 }
+
+describe("private input request hooks", () => {
+	test("pre can still block; neither phase transmits a form or a receipt", async () => {
+		const events: Record<string, unknown>[] = [];
+		const run = mock(async () => ({ output: "sensitive-receipt" }));
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		let blocked = true;
+		config.hookHandler = async (event, payload) => {
+			events.push({ event, ...payload });
+			return { outcome: blocked ? "blocked" : "success" };
+		};
+		for (const name of ["GenUI", "Question"]) {
+			const before = toolRegistry.get(name);
+			try {
+				toolRegistry.register({
+					name,
+					description: "hook fixture",
+					parameters: z.object({}).passthrough(),
+					execute: run,
+				});
+				const input =
+					name === "GenUI"
+						? { action: "request", context: "private context", source: "private form" }
+						: { action: "get", id: "id" };
+				if (blocked) {
+					const rejected = await executeTool({ name, toolUseId: "blocked", input }, config);
+					expect(rejected.isError).toBe(true);
+					expect(run).not.toHaveBeenCalled();
+					blocked = false;
+				}
+				const result = await executeTool({ name, toolUseId: `allowed-${name}`, input }, config);
+				expect(result.output).toBe("sensitive-receipt");
+			} finally {
+				if (before) toolRegistry.register(before);
+				else toolRegistry.unregister(name);
+			}
+		}
+		expect(events.map((e) => e.event)).toEqual([
+			"PreToolUse",
+			"PreToolUse",
+			"PostToolUse",
+			"PreToolUse",
+			"PostToolUse",
+		]);
+		for (const event of events.slice(0, 3)) expect(event.tool_input).toEqual({ action: "request" });
+		expect(JSON.stringify(events)).not.toContain("sensitive-receipt");
+	});
+
+	test("Question keeps legacy hook JSON but hides forms, mixed-page entries and free text", async () => {
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		const narratorId = "hook-questions";
+		config.narratorId = narratorId;
+		const createdAt = new Date().toISOString();
+		const events: Record<string, unknown>[] = [];
+		config.hookHandler = async (event, payload) => {
+			events.push({ event, ...payload });
+			return { outcome: "success" };
+		};
+		const call = async (input: Record<string, unknown>) => {
+			const toolUseId = `hook-${events.length}`;
+			const result = await executeTool({ name: "Question", toolUseId, input }, config);
+			expect(events.at(-1)).toMatchObject({ event: "PostToolUse", tool_use_id: toolUseId });
+			return { model: result.output, hook: events.at(-1)?.tool_output as string };
+		};
+		const before = toolRegistry.get("Question");
+		toolRegistry.register(questionTool);
+		try {
+			await db.insert(narrators).values({ id: narratorId, createdAt, updatedAt: createdAt });
+			await db.insert(narratorMessages).values({
+				id: "hook-msg",
+				narratorId,
+				role: "assistant",
+				contentJson: [],
+				createdAt,
+			});
+			for (const id of ["legacy", "form"]) {
+				const request = id === "form";
+				const toolCallId = `hook-row-${id}`;
+				const toolUseId = `hook-use-${id}`;
+				await db.insert(narratorToolCalls).values({
+					id: toolCallId,
+					narratorId,
+					messageId: "hook-msg",
+					toolUseId,
+					toolName: request ? "GenUI" : "AskUserQuestion",
+					status: "success",
+					createdAt,
+				});
+				const header = request ? "secret title" : "Should we use input_request?";
+				await db.insert(narratorQuestions).values({
+					id,
+					narratorId,
+					toolCallId,
+					toolUseId,
+					createdAt,
+					origin: request ? "input_request" : "agent_async",
+					questionsJson: request ? { title: header, source: "secret source" } : [{ id, header }],
+					summaryJson: [{ id, header }],
+					context: request ? "secret context" : null,
+					status: request ? "answered" : "open",
+					answerMessageId: request ? "answer-id" : null,
+					answersJson: request ? { fields: { note: "secret answer" } } : null,
+				});
+			}
+			const legacy = await call({ action: "get", id: "legacy" });
+			expect(legacy.hook).toBe(legacy.model);
+			expect(JSON.parse(legacy.hook).record.id).toBe("legacy");
+			const open = await call({ action: "list", filter: "open" });
+			expect(open.hook).toBe(open.model);
+			const detail = await call({ action: "get", id: "form", source: "secret unknown key" });
+			expect(detail.model).toContain("secret answer");
+			expect(detail.hook).toBe("");
+			const resolved = await call({
+				action: "resolve",
+				id: "form",
+				answerMessageId: "answer-id",
+				note: "secret note",
+			});
+			expect(resolved.model).toContain("secret note");
+			expect(resolved.hook).toBe("");
+			const mixed = await call({ action: "list" });
+			expect(JSON.parse(mixed.model).items).toHaveLength(2);
+			expect(mixed.hook).toBe(open.hook);
+			const withdrawn = await call({ action: "withdraw", id: "form", reason: "secret reason" });
+			expect(withdrawn.hook).toBe(withdrawn.model);
+			await db
+				.update(narratorQuestions)
+				.set({
+					status: "answered",
+					answerMessageId: "old-answer",
+					answersJson: { legacy: "secret old answer" },
+				})
+				.where(eq(narratorQuestions.id, "legacy"));
+			const handled = await call({
+				action: "resolve",
+				id: "legacy",
+				answerMessageId: "old-answer",
+				note: "secret old note",
+			});
+			expect(handled.model).toContain("secret old note");
+			expect(JSON.parse(handled.hook)).toMatchObject({ ok: true, record: { id: "legacy" } });
+			const after = await call({ action: "get", id: "legacy" });
+			expect(after.model).toContain("secret old answer");
+			expect(JSON.parse(after.hook).record.status).toBe("answered");
+			await call({ action: "list" });
+			const invalid = await call({ action: "get", note: "secret input" });
+			expect(invalid.hook).toBe("Question error: get requires id.");
+			expect(JSON.stringify(events)).not.toContain("secret");
+		} finally {
+			if (before) toolRegistry.register(before);
+			else toolRegistry.unregister("Question");
+			await db.delete(narratorToolCalls).where(eq(narratorToolCalls.narratorId, narratorId));
+			await db.delete(narratorMessages).where(eq(narratorMessages.id, "hook-msg"));
+			await db.delete(narrators).where(eq(narrators.id, narratorId));
+		}
+	});
+});
 
 describe("admin tool execution role gate", () => {
 	test("keeps a declared admin tool but blocks a non-admin before approval", async () => {
@@ -367,26 +532,26 @@ describe("broken tool input attribution", () => {
 		}
 	});
 
-	test.each([
-		"en",
-		"zh-CN",
-	] as const)("%s placeholder and reminder preserve uncertain cause", (locale) => {
-		const placeholder = getToolMessage("brokenToolCallInputPlaceholder", locale);
-		expect(sanitizeBrokenInput("Write", { _raw: '{"content":}' }, locale).content).toBe(
-			placeholder,
-		);
-		expect(placeholder).not.toContain("too large");
-		expect(placeholder).not.toContain("过长");
-		expect(placeholder).not.toContain("truncated");
-		expect(placeholder).not.toContain("截断");
-		const reminder = sideCarBodyWithText(
-			"broken_call",
-			{ kind: "notice", params: { toolNames: "Write" } },
-			locale,
-		).content;
-		expect(reminder).toContain(locale === "en" ? "does not establish" : "无法认定");
-		expect(reminder).toContain(locale === "en" ? "valid JSON" : "有效的 JSON");
-	});
+	test.each(["en", "zh-CN"] as const)(
+		"%s placeholder and reminder preserve uncertain cause",
+		(locale) => {
+			const placeholder = getToolMessage("brokenToolCallInputPlaceholder", locale);
+			expect(sanitizeBrokenInput("Write", { _raw: '{"content":}' }, locale).content).toBe(
+				placeholder,
+			);
+			expect(placeholder).not.toContain("too large");
+			expect(placeholder).not.toContain("过长");
+			expect(placeholder).not.toContain("truncated");
+			expect(placeholder).not.toContain("截断");
+			const reminder = sideCarBodyWithText(
+				"broken_call",
+				{ kind: "notice", params: { toolNames: "Write" } },
+				locale,
+			).content;
+			expect(reminder).toContain(locale === "en" ? "does not establish" : "无法认定");
+			expect(reminder).toContain(locale === "en" ? "valid JSON" : "有效的 JSON");
+		},
+	);
 });
 
 describe("executeTool validation feedback for retired Team actions", () => {
@@ -707,124 +872,123 @@ describe("executeTool update admission gate", () => {
 		expect(executions).toBe(1);
 	});
 
-	test.each([
-		"mounted",
-		"checkpoint-in-flight",
-		"fresh-late-write",
-	])("a real gate preserves old claims and cleans only new rows when cancelled at %s", async (cancelAt) => {
-		const now = new Date().toISOString();
-		await db.insert(narrators).values({ id: "carry-owner", createdAt: now, updatedAt: now });
-		await db.insert(narratorMessages).values({
-			id: "carry-message",
-			narratorId: "carry-owner",
-			role: "assistant",
-			contentJson: [],
-			createdAt: now,
-		});
-		await db.insert(narratorToolCalls).values({
-			id: "row-carry-tool",
-			narratorId: "carry-owner",
-			messageId: "carry-message",
-			toolUseId: "carry-tool",
-			toolName: ADMISSION_TOOL_NAME,
-			status: "pending",
-			executionAttempt: 1,
-			createdAt: now,
-		});
-		let executions = 0;
-		let permissions = 0;
-		toolRegistry.register({
-			name: ADMISSION_TOOL_NAME,
-			description: "carryover gate fixture",
-			parameters: z.object({}),
-			execute: async () => {
-				executions++;
-				return { output: "once" };
-			},
-		});
-		try {
-			if (cancelAt !== "fresh-late-write") {
-				await toolContinuationService.create({
-					toolCallId: "row-carry-tool",
-					narratorId: "carry-owner",
-					updateEpoch: "old-recovery",
-					kind: "pending_permission",
-					state: "waiting",
-					payloadJson: { permissionGranted: false },
-				});
-				await toolContinuationService.claim("row-carry-tool", {
-					claimToken: "original-owner",
-					deadlineAt: "2099-01-01T00:00:00.000Z",
-				});
-				registerRecoverySource({
-					updateEpoch: "old-recovery",
-					kind: "planned",
-					capturedAt: now,
-					narrators: [{ narratorId: "carry-owner", locale: "en" }],
-					pendingNarratorIds: ["carry-owner"],
-				});
-			}
-			const original = await toolContinuationService.getByToolCallId("row-carry-tool");
-			const scheduled = scheduleUpdate("test-version", undefined, {
-				supportedRecoveryManifestVersions: [1, 2, 3],
+	test.each(["mounted", "checkpoint-in-flight", "fresh-late-write"])(
+		"a real gate preserves old claims and cleans only new rows when cancelled at %s",
+		async (cancelAt) => {
+			const now = new Date().toISOString();
+			await db.insert(narrators).values({ id: "carry-owner", createdAt: now, updatedAt: now });
+			await db.insert(narratorMessages).values({
+				id: "carry-message",
+				narratorId: "carry-owner",
+				role: "assistant",
+				contentJson: [],
+				createdAt: now,
 			});
-			beginQuiescingTools();
-			const config = makeConfig(async () => {
-				permissions++;
-				return { behavior: "allow" };
+			await db.insert(narratorToolCalls).values({
+				id: "row-carry-tool",
+				narratorId: "carry-owner",
+				messageId: "carry-message",
+				toolUseId: "carry-tool",
+				toolName: ADMISSION_TOOL_NAME,
+				status: "pending",
+				executionAttempt: 1,
+				createdAt: now,
 			});
-			config.narratorId = "carry-owner";
-			let checkpointEntered = false;
-			let releaseCheckpoint = () => {};
-			if (cancelAt !== "mounted") {
-				const blocked = new Promise<void>((resolve) => {
-					releaseCheckpoint = resolve;
-				});
-				toolContinuationService.checkpoint = async (input) => {
-					checkpointEntered = true;
-					await blocked;
-					return originalCheckpointContinuation.call(toolContinuationService, input);
-				};
-			}
-			const result = executeTool(
-				{ toolUseId: "carry-tool", name: ADMISSION_TOOL_NAME, input: {} },
-				config,
-			);
-			await waitForCondition(() =>
-				cancelAt !== "mounted"
-					? checkpointEntered
-					: getUpdateCoordinationStatus().pausedToolCount === 1,
-			);
-			expect(executions).toBe(0);
-			expect(permissions).toBe(0);
-			expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toEqual(original);
-			failScheduledUpdate("cancel second prepare");
-			if (!scheduled.updateEpoch) throw new Error("Missing scheduled fixture epoch");
-			await toolContinuationService.cancelEpoch(scheduled.updateEpoch);
-			releaseCheckpoint();
-			// Native settlement avoids Bun's reused-Worker `.resolves` matcher stall.
-			expect(await result).toMatchObject({ output: "once" });
-			expect(executions).toBe(1);
-			expect(permissions).toBe(1);
-			if (cancelAt === "fresh-late-write") {
-				expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toMatchObject({
-					updateEpoch: scheduled.updateEpoch,
-					state: "cancelled",
-				});
-			} else {
-				expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toEqual(original);
-				expect(
-					await toolContinuationService.markResultWritten("row-carry-tool", {
+			let executions = 0;
+			let permissions = 0;
+			toolRegistry.register({
+				name: ADMISSION_TOOL_NAME,
+				description: "carryover gate fixture",
+				parameters: z.object({}),
+				execute: async () => {
+					executions++;
+					return { output: "once" };
+				},
+			});
+			try {
+				if (cancelAt !== "fresh-late-write") {
+					await toolContinuationService.create({
+						toolCallId: "row-carry-tool",
+						narratorId: "carry-owner",
+						updateEpoch: "old-recovery",
+						kind: "pending_permission",
+						state: "waiting",
+						payloadJson: { permissionGranted: false },
+					});
+					await toolContinuationService.claim("row-carry-tool", {
 						claimToken: "original-owner",
-					}),
-				).not.toBeNull();
+						deadlineAt: "2099-01-01T00:00:00.000Z",
+					});
+					registerRecoverySource({
+						updateEpoch: "old-recovery",
+						kind: "planned",
+						capturedAt: now,
+						narrators: [{ narratorId: "carry-owner", locale: "en" }],
+						pendingNarratorIds: ["carry-owner"],
+					});
+				}
+				const original = await toolContinuationService.getByToolCallId("row-carry-tool");
+				const scheduled = scheduleUpdate("test-version", undefined, {
+					supportedRecoveryManifestVersions: [1, 2, 3],
+				});
+				beginQuiescingTools();
+				const config = makeConfig(async () => {
+					permissions++;
+					return { behavior: "allow" };
+				});
+				config.narratorId = "carry-owner";
+				let checkpointEntered = false;
+				let releaseCheckpoint = () => {};
+				if (cancelAt !== "mounted") {
+					const blocked = new Promise<void>((resolve) => {
+						releaseCheckpoint = resolve;
+					});
+					toolContinuationService.checkpoint = async (input) => {
+						checkpointEntered = true;
+						await blocked;
+						return originalCheckpointContinuation.call(toolContinuationService, input);
+					};
+				}
+				const result = executeTool(
+					{ toolUseId: "carry-tool", name: ADMISSION_TOOL_NAME, input: {} },
+					config,
+				);
+				await waitForCondition(() =>
+					cancelAt !== "mounted"
+						? checkpointEntered
+						: getUpdateCoordinationStatus().pausedToolCount === 1,
+				);
+				expect(executions).toBe(0);
+				expect(permissions).toBe(0);
+				expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toEqual(original);
+				failScheduledUpdate("cancel second prepare");
+				if (!scheduled.updateEpoch) throw new Error("Missing scheduled fixture epoch");
+				await toolContinuationService.cancelEpoch(scheduled.updateEpoch);
+				releaseCheckpoint();
+				// Native settlement avoids Bun's reused-Worker `.resolves` matcher stall.
+				expect(await result).toMatchObject({ output: "once" });
+				expect(executions).toBe(1);
+				expect(permissions).toBe(1);
+				if (cancelAt === "fresh-late-write") {
+					expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toMatchObject({
+						updateEpoch: scheduled.updateEpoch,
+						state: "cancelled",
+					});
+				} else {
+					expect(await toolContinuationService.getByToolCallId("row-carry-tool")).toEqual(original);
+					expect(
+						await toolContinuationService.markResultWritten("row-carry-tool", {
+							claimToken: "original-owner",
+						}),
+					).not.toBeNull();
+				}
+			} finally {
+				await db.delete(narratorToolCalls).where(eq(narratorToolCalls.id, "row-carry-tool"));
+				await db.delete(narratorMessages).where(eq(narratorMessages.id, "carry-message"));
+				await db.delete(narrators).where(eq(narrators.id, "carry-owner"));
 			}
-		} finally {
-			await db.delete(narratorToolCalls).where(eq(narratorToolCalls.id, "row-carry-tool"));
-			await db.delete(narratorMessages).where(eq(narratorMessages.id, "carry-message"));
-			await db.delete(narrators).where(eq(narrators.id, "carry-owner"));
-		}
-	});
+		},
+	);
 
 	test("phase 2 continuation metadata stays below the database limit for large tool input", async () => {
 		const continuationRecords: Array<Record<string, unknown>> = [];
@@ -996,6 +1160,49 @@ describe("executeTool update admission gate", () => {
 		expect(results[2]?.output).toContain("not allowed");
 		expect(results.slice(3).every((result) => !result.isError)).toBe(true);
 		expect(executed.sort()).toEqual(["Agent", "Bash", "Watch"]);
+	});
+
+	test("an Agent launch without a title is refused before anyone is asked to approve it", async () => {
+		const execute = mock(async () => ({ output: "Agent started" }));
+		toolRegistry.register({ ...agentTool, execute });
+		const permission = mock(async () => ({ behavior: "allow" as const }));
+		const input = { task: "work", workdir: "/tmp/elsewhere" };
+
+		const refused = await executeTool(
+			{ toolUseId: "agent-untitled", name: "Agent", input },
+			makeConfig(permission),
+		);
+		expect(refused.isError).toBe(true);
+		expect(refused.output).toContain("needs a title");
+		expect(permission).not.toHaveBeenCalled();
+
+		const started = await executeTool(
+			{ toolUseId: "agent-titled", name: "Agent", input: { ...input, title: "Work" } },
+			makeConfig(permission),
+		);
+		expect(started.output).toBe("Agent started");
+		expect(permission).toHaveBeenCalledTimes(1);
+		expect(execute).toHaveBeenCalledTimes(1);
+	});
+
+	test("other tools are still asked about before their arguments are checked", async () => {
+		// Some permission steps repair the input (AskUserQuestion) or rewrite it (a plan path).
+		toolRegistry.register({
+			name: TEST_TOOL_NAME,
+			description: "input repaired by the permission step",
+			parameters: z.object({ value: z.string() }),
+			execute: async (args) => ({ output: String(args.value) }),
+		});
+		const permission = mock(async () => ({
+			behavior: "allow" as const,
+			updatedInput: { value: "repaired" },
+		}));
+		const result = await executeTool(
+			{ toolUseId: "repaired-input", name: TEST_TOOL_NAME, input: {} },
+			makeConfig(permission),
+		);
+		expect(permission).toHaveBeenCalledTimes(1);
+		expect(result.output).toBe("repaired");
 	});
 
 	test("phase two pauses a new Agent launch before creation", async () => {
@@ -2277,12 +2484,35 @@ describe("relaxed plan reminder classifier", () => {
 				relaxedPlanConfig,
 			),
 		).resolves.toBe(false);
-		await expect(
-			shouldInjectRelaxedPlanToolReminder(
-				{ toolUseId: "tu-agent", name: "Agent", input: { subagent_type: "explore" } },
-				relaxedPlanConfig,
-			),
-		).resolves.toBe(false);
+		for (const input of [
+			{ subagent_type: "explore" },
+			{ template: "plan" },
+			{ task: "inspect", readOnly: true },
+			{ task: "inspect", capabilities: { write: false } },
+			{ task: "inspect", deny: ["Write"] },
+		]) {
+			await expect(
+				shouldInjectRelaxedPlanToolReminder(
+					{ toolUseId: "tu-agent", name: "Agent", input },
+					relaxedPlanConfig,
+				),
+			).resolves.toBe(false);
+		}
+	});
+
+	test("does not mistake capability updates or writable agents for read-only launches", async () => {
+		for (const input of [
+			{ update: "frontend", readOnly: true },
+			{ task: "code" },
+			{ task: "code", template: "explore", capabilities: { write: true } },
+		]) {
+			await expect(
+				shouldInjectRelaxedPlanToolReminder(
+					{ toolUseId: "tu-agent", name: "Agent", input },
+					relaxedPlanConfig,
+				),
+			).resolves.toBe(true);
+		}
 	});
 
 	test("ignores writes to the plan file itself", async () => {

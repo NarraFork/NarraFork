@@ -38,12 +38,10 @@ const communication = await import("../../services/narrator-communication/index"
 const { db } = await import("../../db");
 const schema = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { canDriveTeamCoordinator, assertAgentMayMessageTeamCoordinator } = await import(
-	"../../services/teams/coordinator-drive-access"
-);
-const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
-	"../../services/narrator-buffer"
-);
+const { canDriveTeamCoordinator, assertAgentMayMessageTeamCoordinator } =
+	await import("../../services/teams/coordinator-drive-access");
+const { enqueueBufferedMessage, getBufferedMessagesAsync } =
+	await import("../../services/narrator-buffer");
 const { handleNarratorWS } = await import("../../websocket/narrator-ws");
 
 afterAll(() => {
@@ -92,7 +90,7 @@ async function call(
 	userId: string,
 	method: string,
 	path: string,
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const response = await appAs(userId).request(`http://localhost/narrators${path}`, {
 		method,

@@ -26,6 +26,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
+import { describeApiError } from "../../lib/api-error";
 import type {
 	ClearResult,
 	ClearTarget,
@@ -35,7 +36,6 @@ import type {
 	TransferSelection,
 } from "../../lib/api/storage-transfer";
 import { ALL_DATA_KINDS } from "../../lib/api/storage-transfer";
-import { describeApiError } from "../../lib/api-error";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { StepUpFields, useStepUpFields } from "./StepUpFields";
 
@@ -228,6 +228,26 @@ export function DataPortabilityCard() {
 						{importResult.sessionsRejected > 0 && (
 							<Text size="sm" c="orange.6" mt={4}>
 								{t("dataImportRejected", { count: importResult.sessionsRejected })}
+							</Text>
+						)}
+						{((importResult.artifactsInserted ?? 0) > 0 ||
+							(importResult.artifactsSkipped ?? 0) > 0) && (
+							<Text size="sm" c={importResult.artifactsSkipped ? "orange.6" : undefined} mt={4}>
+								{t("dataImportArtifacts", {
+									inserted: importResult.artifactsInserted,
+									skipped: importResult.artifactsSkipped,
+									invalid: importResult.artifactsInvalid,
+								})}
+							</Text>
+						)}
+						{importResult.artifactIssues?.some(({ id }) => id) && (
+							<Text size="sm" c="orange.6" style={{ overflowWrap: "anywhere" }}>
+								{t("dataImportArtifactIssues", {
+									ids: importResult.artifactIssues
+										.map(({ id }) => id)
+										.filter(Boolean)
+										.join(", "),
+								})}
 							</Text>
 						)}
 						{(importResult.keysImported ?? 0) > 0 && (

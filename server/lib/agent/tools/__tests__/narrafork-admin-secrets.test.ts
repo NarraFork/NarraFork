@@ -126,6 +126,75 @@ describe("NarraForkAdmin secret masking", () => {
 	});
 });
 
+describe("NarraForkAdmin routing guard", () => {
+	test("blocks policy replacement, nested patches and ancestor resets before approval", async () => {
+		seed();
+		const direct = {
+			...ctx,
+			requestPermission: async (): Promise<never> => {
+				throw new Error("must not ask");
+			},
+		};
+		for (const value of [
+			{ agent: { modelRoutingGrants: [{ userId: "actor", grantId: "not-authorized" }] } },
+			{ "agent.modelRoutingGrants.0.userId": "actor" },
+			{ agent: { "modelRoutingGrants.0.grantId": "fake" } },
+			{ agent: { computerUse: { enabled: true } } },
+			{ agent: { computerUse: { binaryPath: "/tmp/mine" } } },
+			{ agent: { "computerUse.enabled": true } },
+			{ "agent.computerUse.enabled": true },
+			{ agent: { modelRouting: null } },
+			{ agent: { modelRouting: { overrides: {} } } },
+			{ "agent.modelRouting": {} },
+			{ "agent.modelRouting.defaultRule": {} },
+			{ agent: { "modelRouting.undo": {} } },
+			{ agent: null },
+			{ agent: [] },
+			{ agent: "replace" },
+		]) {
+			const result = await narraforkAdminTool.execute({ action: "update_settings", value }, direct);
+			expect(result.isError).toBe(true);
+		}
+		for (const path of [
+			"agent",
+			"agent.computerUse",
+			"agent.computerUse.enabled",
+			"agent.modelRouting",
+			"agent.modelRouting.overrides.m",
+			"agent.modelRoutingGrants",
+			"agent.modelRoutingGrants.0",
+		]) {
+			const result = await narraforkAdminTool.execute({ action: "reset_setting", path }, direct);
+			expect(result.isError).toBe(true);
+		}
+	});
+
+	test("personal routing grants are inaccessible even through parent and indexed reads", async () => {
+		seed();
+		settings.agent.modelRoutingGrants = [
+			{ userId: "private-admin-id", grantId: "private-grant-id" },
+		];
+		for (const input of [
+			{ action: "get_settings" },
+			{ action: "get_setting", path: "agent" },
+			{ action: "get_setting", path: "agent.modelRoutingGrants" },
+			{ action: "get_setting", path: "agent.modelRoutingGrants.0.userId" },
+		]) {
+			const result = await run(input);
+			expect(result.output).not.toContain("private-admin-id");
+			expect(result.output).not.toContain("private-grant-id");
+		}
+		expect(settings.agent.modelRoutingGrants).toHaveLength(1);
+	});
+
+	test("unrelated agent settings are still editable", async () => {
+		seed();
+		const result = await run({ action: "update_settings", value: { agent: { maxTurns: 91 } } });
+		expect(result.isError).toBeFalsy();
+		expect(settings.agent.maxTurns).toBe(91);
+	});
+});
+
 describe("mask helpers", () => {
 	test("numbers and ordinary strings pass through; only credential keys are masked", () => {
 		expect(

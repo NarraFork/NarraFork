@@ -106,6 +106,24 @@ test("default narrator mode still fetches detail and offers model actions", asyn
 		),
 	).toBe(true);
 });
+test("a same-id replacement cannot keep the previous error's eligibility or request", async () => {
+	await render();
+	const diagnostics = {
+		schema: "narrafork.error-diagnostics.v1" as const,
+		recordingRequestId: "req_old",
+	};
+	const first = actions.resolve("message", "ECONNRESET", diagnostics);
+	expect(first?.onTestModel).toBeDefined();
+	expect(first?.onViewRequest).toBeDefined();
+	expect(actions.resolve("message", "ECONNRESET", diagnostics)).toBe(first);
+	diagnostics.recordingRequestId = "req_new";
+	const updated = actions.resolve("message", "ECONNRESET", diagnostics);
+	expect(updated?.onViewRequest).not.toBe(first?.onViewRequest);
+	const unrelated = actions.resolve("message", "invalid argument");
+	expect(unrelated?.onViewRequest).toBeUndefined();
+	expect(unrelated?.onDownloadDump).toBeUndefined();
+	expect(unrelated?.onTestModel).toBeUndefined();
+});
 test("disabled mode stays inert with cached narrator data and a failed enabled read", async () => {
 	detail.mockRejectedValue(new Error("not a narrator"));
 	await render(true);

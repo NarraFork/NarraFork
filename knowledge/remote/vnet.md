@@ -27,7 +27,7 @@ keywords:
   - punch_probe
   - UDP 会合
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 ---
 # 虚拟网络中转
 

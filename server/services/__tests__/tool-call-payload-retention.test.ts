@@ -12,6 +12,8 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanDb, getTestDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 
 const { db, sqlite } = getTestDb();
 // mock.module is process-wide and mock.restore() does not undo it, so the real module is
@@ -25,9 +27,8 @@ afterAll(() => {
 	mock.restore();
 });
 
-const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } = await import(
-	"../database-cleanup-service"
-);
+const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } =
+	await import("../database-cleanup-service");
 
 function daysAgo(days: number): string {
 	return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
@@ -63,24 +64,28 @@ function seedToolCall(options: SeedOptions) {
 		.prepare(
 			`INSERT INTO narrator_tool_calls
 			 (id, narrator_id, message_id, tool_use_id, tool_name, status, created_at,
-				input_json, output_json, is_file_history_checkpoint, tree_hash_before)
-			 VALUES (?, 'n1', 'm1', ?, 'Bash', 'success', ?, ?, ?, ?, ?)`,
+				input_json, is_file_history_checkpoint, tree_hash_before)
+			 VALUES (?, 'n1', 'm1', ?, 'Bash', 'success', ?, ?, ?, ?)`,
 		)
 		.run(
 			options.id,
 			`use-${options.id}`,
 			options.createdAt,
 			options.inputJson === undefined ? '{"command":"echo hi"}' : options.inputJson,
-			options.outputJson === undefined ? '{"stdout":"hi"}' : options.outputJson,
 			options.checkpoint ? 1 : 0,
 			options.treeHashBefore ?? null,
 		);
+	setStoredToolOutput(
+		sqlite,
+		options.id,
+		options.outputJson === undefined ? '{"stdout":"hi"}' : options.outputJson,
+	);
 }
 
 function readRow(id: string) {
 	return sqlite
 		.prepare(
-			`SELECT id, input_json AS inputJson, output_json AS outputJson,
+			`SELECT id, input_json AS inputJson, ${toolOutputSql()} AS outputJson,
 				tree_hash_before AS treeHashBefore, is_file_history_checkpoint AS checkpoint
 			 FROM narrator_tool_calls WHERE id = ?`,
 		)
@@ -168,7 +173,7 @@ describe("toolCallPayloads execute", () => {
 		expect(rowCount()).toBe(1);
 	});
 
-	test("counts and clears a result moved to narrator_tool_outputs", async () => {
+	test("counts and clears a result stored in narrator_tool_outputs", async () => {
 		seedToolCall({ id: "moved", createdAt: daysAgo(400), inputJson: null, outputJson: null });
 		sqlite
 			.prepare("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")

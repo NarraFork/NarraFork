@@ -21,12 +21,12 @@ import {
 } from "@shared/subagent-nested";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
+import { extractDataRevision } from "../measure-cache";
 import { measureSubagentCard, type SubagentCardData } from "../measure/measure-subagent";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import { extractDataRevision } from "../measure-cache";
 import { adaptSegment } from "../segment-adapter";
 import { patchSubagentNested } from "../vlist-live-patch";
-import { RenderSubagent } from "./RenderSubagent";
+import { NestedAgentList, RenderSubagent } from "./RenderSubagent";
 
 beforeAll(() => installCanvasStub());
 
@@ -74,10 +74,10 @@ function cardData(nested: unknown): SubagentCardData {
 }
 
 function render(data: SubagentCardData, opened: string[], labels?: Record<string, string>) {
-	const measured = measureSubagentCard(data, WIDTH, 5, {});
+	const measured = measureSubagentCard(data, WIDTH, 5, { opened: true });
 	const html = renderToStaticMarkup(
 		<MantineProvider>
-			<RenderSubagent
+			<NestedAgentList
 				measured={measured}
 				description={data.description}
 				agentType={data.agentType}
@@ -102,42 +102,25 @@ describe("subagent card — nested helpers", () => {
 		expect("nestedAgents" in cardData({ agents: [], total: 0 })).toBe(false);
 	});
 
-	it("each helper row and the overflow row add one trace row of height", () => {
-		const without = measureSubagentCard(BASE, WIDTH, 5, {});
-		const one = measureSubagentCard(
-			{ ...BASE, nestedAgents: NESTED.agents.slice(0, 1), nestedTotal: 1 },
-			WIDTH,
-			5,
-			{},
-		);
-		const two = measureSubagentCard(
-			{ ...BASE, nestedAgents: NESTED.agents, nestedTotal: 2 },
-			WIDTH,
-			5,
-			{},
-		);
-		const overflow = measureSubagentCard(
-			{ ...BASE, nestedAgents: NESTED.agents, nestedTotal: 7 },
-			WIDTH,
-			5,
-			{},
-		);
-		expect(without.nestedHeight).toBe(0);
-		expect(one.nestedHeight).toBeGreaterThan(0);
-		expect(one.height - without.height).toBe(one.nestedHeight);
-		const row = two.nestedHeight - one.nestedHeight;
-		expect(row).toBeGreaterThan(0);
-		expect(overflow.nestedHeight - two.nestedHeight).toBeCloseTo(row, 6);
-		expect(overflow.hasNestedOverflowRow).toBe(true);
-		// Shown on a folded card too: a helper waiting for approval must stay visible.
-		const folded = measureSubagentCard(
-			{ ...BASE, isTerminal: true, nestedAgents: NESTED.agents, nestedTotal: 2 },
-			WIDTH,
-			1,
-			{ opened: false },
-		);
-		expect(folded.effectiveExpanded).toBe(false);
-		expect(folded.nestedHeight).toBe(two.nestedHeight);
+	it("uses a picker, never extra list height; folded approvals remain directly accessible", () => {
+		const data = cardData(NESTED);
+		for (const opened of [true, false]) {
+			const measured = measureSubagentCard(data, WIDTH, 5, { opened });
+			expect(measured.height).toBe(measureSubagentCard(BASE, WIDTH, 5, { opened }).height);
+			expect(measured.nestedRowCount).toBe(2);
+			expect(measured.hasNestedOverflowRow).toBe(true);
+			const html = renderToStaticMarkup(
+				<MantineProvider>
+					<RenderSubagent measured={measured} {...data} onOpenNestedSession={() => {}} />
+				</MantineProvider>,
+			);
+			const { document } = parseHTML(`<html><body>${html}</body></html>`);
+			expect(!!document.querySelector("[data-subagent-helpers]")).toBe(opened);
+			expect(
+				document.querySelector("[data-subagent-child-approval]:not(:disabled)")?.textContent,
+			).toBe("Awaiting approval");
+			expect(document.querySelector('[data-testid="subagent-nested-row"]')).toBeNull();
+		}
 	});
 
 	it("paints one row per helper, the awaiting badge and the rest as a count; rows open the helper", () => {

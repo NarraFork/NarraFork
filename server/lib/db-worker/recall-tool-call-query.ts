@@ -75,9 +75,9 @@ export function readRecallToolCall(
 }
 
 function formatToolCall(tc: ToolCallRow): ToolResult {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+	// dynamic JSON
 	let inputParsed: any = null;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+	// dynamic JSON
 	let outputParsed: any = null;
 	try {
 		inputParsed = tc.input_json ? JSON.parse(tc.input_json) : null;

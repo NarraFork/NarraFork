@@ -4,38 +4,28 @@ import {
 	type ContextInputCharacters,
 	type ContextUsageSnapshot,
 	parseContextUsageSnapshot,
+	readInputCharacters,
 	readInputCompositionSegments,
 } from "@shared/context-usage";
 
 export function validInputCharacters(
 	value: ContextInputCharacters | null,
 ): ContextInputCharacters | null {
-	if (
-		!value ||
-		![value.totalChars, value.systemChars, value.toolsChars].every(
-			(n) => Number.isSafeInteger(n) && n >= 0,
-		) ||
-		value.totalChars <= 0 ||
-		value.systemChars + value.toolsChars > value.totalChars
-	)
-		return null;
-	let segments = readInputCompositionSegments(value.compositionSegments, value.totalChars);
+	const counts = readInputCharacters(value);
+	if (!value || !counts || counts.totalChars === 0) return null;
+	if (value.compositionSegments === undefined) return counts;
+	let segments = readInputCompositionSegments(value.compositionSegments, counts.totalChars);
 	if (
 		segments &&
 		(segments.reduce(
 			(sum, s) => sum + (s.category === "system" || s.category === "summary" ? s.chars : 0),
 			0,
-		) !== value.systemChars ||
+		) !== counts.systemChars ||
 			segments.reduce((sum, s) => sum + (s.category === "toolDefinition" ? s.chars : 0), 0) !==
-				value.toolsChars)
+				counts.toolsChars)
 	)
 		segments = null;
-	return {
-		totalChars: value.totalChars,
-		systemChars: value.systemChars,
-		toolsChars: value.toolsChars,
-		...(value.compositionSegments !== undefined ? { compositionSegments: segments } : {}),
-	};
+	return { ...counts, compositionSegments: segments };
 }
 
 /** Only already-recorded numeric caches may classify the final input. Missing characters stay unknown. */

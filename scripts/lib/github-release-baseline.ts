@@ -94,7 +94,7 @@ export async function selectGitHubBaselines(
 	if (
 		!isValidGitHubRepository(plan.repository) ||
 		!isValidReleaseVersion(plan.version) ||
-		plan.channel !== releaseChannel(plan.version)
+		plan.channel !== releaseChannel(plan.version, plan.changelog)
 	)
 		throw new Error("Invalid baseline release plan");
 	const run = options.run ?? runCiGh;

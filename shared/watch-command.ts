@@ -94,12 +94,7 @@ export function watchCommandTargetType(command: string | null | undefined): Watc
 }
 
 export type WatchNoticeOutcome =
-	| "deadline"
-	| "matched"
-	| "ended"
-	| "replaced"
-	| "stopped"
-	| "failed";
+	"deadline" | "matched" | "ended" | "replaced" | "stopped" | "failed";
 
 export interface WatchNotice {
 	targetType: WatchTargetType | null;

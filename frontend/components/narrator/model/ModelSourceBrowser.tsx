@@ -1,291 +1,365 @@
-import { Badge, Group, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconCheck } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { ActionIcon, Badge, Group, Text, Tooltip } from "@mantine/core";
+import { useInViewport } from "@mantine/hooks";
+import { IconCheck, IconDots, IconInfoCircle } from "@tabler/icons-react";
+import { type ReactNode, type Ref, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isAutoModelOptionValue, type ModelOption } from "../../../lib/constants";
-import { createModelQueryMatcher, createModelSearchIndex } from "../../../lib/model-search";
-import { familyLabel } from "./model-menu-selection";
+import { formatCompactNumber } from "../../../lib/compact-number";
+import type { ModelOption } from "../../../lib/constants";
+import { modelSources } from "../../../lib/model-groups";
+import { previewModelSource } from "../../../lib/model-routing";
+import { formatCountdown } from "../../../lib/relative-time";
+import { formatReferencePrice, modelProviderPrefix } from "./model-menu-selection";
+import {
+	hasModelQuickActions,
+	type ModelMenuActions,
+	SourceWindowValue,
+	useModelQuickTriggers,
+} from "./ModelQuickActions";
+import { QuotaWindowBars } from "./QuotaWindowBars";
+import classes from "./ModelMenuItems.module.css";
 
-/**
- * Two-column model/source browser ("by model"): models on the left, the focused model's
- * sources on the right. Clicking a model on the left selects it as `auto:` immediately;
- * clicking a source on the right pins that provider (`prefix:model`). The right column also
- * says which source auto would use right now, so an auto session's actual provider is visible
- * without expanding anything.
- *
- * Each column shows about five rows and scrolls, instead of one long mixed list.
- */
-
-export interface ModelSourceBrowserProps {
-	/** Auto rows (with `autoSources`) AND models only a service offers (no auto row). */
-	allModels: ModelOption[];
-	/** The model value in effect now (`auto:x`, `prefix:model`, …). */
-	currentModel: string | null | undefined;
-	providerLabels?: Record<string, string>;
+export interface RowControls extends ModelMenuActions {
+	byValue: ReadonlyMap<string, ModelOption>;
+	providerLabels: Record<string, string>;
 	onSelect: (value: string) => void;
-	/** Search text shared with the menu footer. */
-	filter?: string;
+	onQuick: (model: ModelOption, origin: HTMLElement, role?: string) => void;
 }
 
-/** Columns share the viewport instead of a fixed five rows; they still scroll past it. */
-const COLUMN_MAX_HEIGHT = "45vh";
-const EMPTY_PROVIDER_LABELS: Record<string, string> = {};
-
-function familyOf(option: ModelOption): string {
-	return option.family ?? "";
-}
-
-/** Sources of one option: an auto row's own list, or just the service a pinned model is on. */
-function sourcesOf(option: ModelOption) {
+export function ProviderBadges({
+	prefix,
+	controls,
+}: {
+	prefix: string;
+	controls: ModelMenuActions;
+}) {
+	const badge = controls.providerBadges?.[prefix];
+	const balance = controls.providerBalances?.[prefix];
+	if (!badge && !balance) return null;
 	return (
-		option.autoSources ?? [
-			{
-				value: option.value,
-				provider: option.provider ?? "",
-				available: option.available !== false,
-				subscription: false,
-			},
-		]
-	);
-}
-
-export function ModelSourceBrowser({
-	allModels,
-	currentModel,
-	providerLabels = EMPTY_PROVIDER_LABELS,
-	onSelect,
-	filter = "",
-}: ModelSourceBrowserProps) {
-	const { t } = useTranslation("narrator");
-	const currentValue = currentModel ?? "";
-	// Only logical (auto) models live here. A model no auto row covers is a service-specific
-	// model and belongs to the provider view; listing it here too shows the same model twice.
-	const autoModels = useMemo(() => allModels.filter((option) => option.autoSources), [allModels]);
-	const autoRowOfSource = useMemo(() => {
-		const map = new Map<string, string>();
-		for (const option of allModels) {
-			for (const source of option.autoSources ?? []) {
-				if (!map.has(source.value)) map.set(source.value, option.value);
-			}
-		}
-		return map;
-	}, [allModels]);
-
-	const initialFocus = isAutoModelOptionValue(currentValue)
-		? currentValue
-		: (autoRowOfSource.get(currentValue) ?? autoModels[0]?.value);
-	const [focused, setFocused] = useState<string | undefined>(initialFocus);
-
-	const searchIndex = useMemo(
-		() =>
-			createModelSearchIndex(
-				autoModels.map((option) => ({
-					...option,
-					group: familyOf(option) ? familyLabel(familyOf(option)) : t("modelGroupFamilyOther"),
-				})),
-				{ providerLabels },
-			),
-		[autoModels, providerLabels, t],
-	);
-	const visible = useMemo(() => {
-		if (!filter.trim()) return autoModels;
-		const matchesQuery = createModelQueryMatcher(filter);
-		return autoModels.filter((option) => matchesQuery(searchIndex.get(option.value) ?? ""));
-	}, [autoModels, filter, searchIndex]);
-	const focusedOption =
-		visible.find((o) => o.value === focused) ??
-		autoModels.find((o) => o.value === focused) ??
-		visible[0];
-
-	const groups = useMemo(() => {
-		const byFamily = new Map<string, ModelOption[]>();
-		for (const option of visible) {
-			const family = familyOf(option);
-			const list = byFamily.get(family);
-			if (list) list.push(option);
-			else byFamily.set(family, [option]);
-		}
-		return [...byFamily.entries()].sort((a, b) => {
-			if (!a[0]) return 1;
-			if (!b[0]) return -1;
-			return familyLabel(a[0]).localeCompare(familyLabel(b[0]));
-		});
-	}, [visible]);
-
-	const sources = focusedOption ? sourcesOf(focusedOption) : [];
-	const autoChoice = sources.find((s) => s.available) ?? sources[0];
-	const isAutoSelected = focusedOption ? currentValue === focusedOption.value : false;
-	// The source actually in use: the pin when one is chosen, otherwise what auto would pick.
-	// Mark it on the source row itself, not in a sentence the user has to read and compare.
-	const inUseValue = currentValue.startsWith("auto:") ? autoChoice?.value : currentValue;
-
-	return (
-		<Group align="flex-start" gap={0} wrap="nowrap" grow>
-			<Stack
-				gap={2}
-				style={{
-					flex: 1,
-					minWidth: 0,
-					borderRight: "1px solid var(--mantine-color-default-border)",
-				}}
-			>
-				<div style={{ maxHeight: COLUMN_MAX_HEIGHT, overflowY: "auto" }}>
-					{groups.length === 0 && (
-						<Text size="xs" c="dimmed" p="xs">
-							{t("noModelMatches")}
-						</Text>
+		<Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
+			{badge && (
+				<Tooltip
+					label={badge.tooltip}
+					disabled={!badge.tooltip}
+					multiline
+					withinPortal
+					style={{ whiteSpace: "pre-line" }}
+				>
+					{badge.bars?.length ? (
+						<span role="img" aria-label={badge.text} style={{ display: "inline-flex" }}>
+							<QuotaWindowBars bars={badge.bars} size="xs" stale={badge.stale} />
+						</span>
+					) : (
+						<Badge size="xs" variant="light" color={badge.color} tt="none">
+							{badge.text}
+						</Badge>
 					)}
-					{groups.map(([family, options]) => (
-						<div key={family || "__other__"}>
-							<Text size="xs" c="dimmed" px="xs" pt={6} pb={2}>
-								{family ? familyLabel(family) : t("modelGroupFamilyOther")}
-							</Text>
-							{options.map((option) => {
-								const active = focusedOption?.value === option.value;
-								return (
-									<UnstyledButton
-										key={option.value}
-										onClick={() => {
-											setFocused(option.value);
-											// Left click = this model on auto, right away.
-											onSelect(option.value);
-										}}
-										data-model-left={option.value}
-										px="xs"
-										py={5}
-										style={{
-											display: "block",
-											width: "100%",
-											textAlign: "left",
-											borderRadius: 4,
-											backgroundColor: active ? "var(--mantine-color-default-hover)" : undefined,
-										}}
-									>
-										<Group justify="space-between" wrap="nowrap" gap={4}>
-											<Text
-												size="sm"
-												fw={currentValue === option.value ? 600 : 400}
-												style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
-											>
-												{option.label}
-											</Text>
-											<IconCheck
-												size={13}
-												style={{
-													visibility: currentValue === option.value ? "visible" : "hidden",
-													flexShrink: 0,
-												}}
-											/>
-										</Group>
-									</UnstyledButton>
-								);
-							})}
-						</div>
-					))}
-				</div>
-			</Stack>
-
-			<Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
-				<div style={{ maxHeight: COLUMN_MAX_HEIGHT, overflowY: "auto" }}>
-					{focusedOption && (
-						<>
-							{focusedOption.autoSources && (
-								<UnstyledButton
-									onClick={() => onSelect(focusedOption.value)}
-									data-model-auto={focusedOption.value}
-									px="xs"
-									py={5}
-									style={{
-										display: "block",
-										width: "100%",
-										textAlign: "left",
-										borderRadius: 4,
-										backgroundColor: isAutoSelected
-											? "var(--mantine-color-default-hover)"
-											: undefined,
-									}}
-								>
-									<Group justify="space-between" wrap="nowrap" gap={4}>
-										<Text size="sm" fw={isAutoSelected ? 600 : 400}>
-											{t("autoSourceAuto")}
-										</Text>
-										<IconCheck
-											size={13}
-											style={{ visibility: isAutoSelected ? "visible" : "hidden" }}
-										/>
-									</Group>
-								</UnstyledButton>
-							)}
-							{sources.map((source) => {
-								const selected = currentValue === source.value;
-								const inUse = source.value === inUseValue;
-								return (
-									<Tooltip
-										key={source.value}
-										label={source.credentialLabel}
-										disabled={!source.credentialLabel}
-										withinPortal
-									>
-										<UnstyledButton
-											onClick={() => onSelect(source.value)}
-											data-model-source={source.value}
-											px="xs"
-											py={5}
-											style={{
-												display: "block",
-												width: "100%",
-												textAlign: "left",
-												borderRadius: 4,
-												backgroundColor: selected
-													? "var(--mantine-color-default-hover)"
-													: undefined,
-											}}
-										>
-											<Group justify="space-between" wrap="nowrap" gap={4}>
-												<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-													{inUse && (
-														<span
-															role="img"
-															aria-label={t("autoSourceInUse")}
-															title={t("autoSourceInUse")}
-															style={{
-																width: 6,
-																height: 6,
-																borderRadius: "50%",
-																background: "var(--mantine-color-teal-5)",
-																flexShrink: 0,
-															}}
-														/>
-													)}
-													<Text size="sm" c={source.available ? undefined : "dimmed"} truncate>
-														{providerLabels[source.provider] ?? source.provider}
-													</Text>
-												</Group>
-												<Group gap={4} wrap="nowrap">
-													{source.subscription && (
-														<Badge size="xs" variant="light" color="teal">
-															{t("autoSourceSubscription")}
-														</Badge>
-													)}
-													{!source.available && (
-														<Badge size="xs" variant="light" color="yellow">
-															{t("modelTemporarilyUnavailable")}
-														</Badge>
-													)}
-													<IconCheck
-														size={13}
-														style={{ visibility: selected ? "visible" : "hidden" }}
-													/>
-												</Group>
-											</Group>
-										</UnstyledButton>
-									</Tooltip>
-								);
-							})}
-						</>
-					)}
-				</div>
-			</Stack>
+				</Tooltip>
+			)}
+			{balance && (
+				<Tooltip
+					label={balance.tooltip}
+					disabled={!balance.tooltip}
+					multiline
+					withinPortal
+					maw={360}
+					style={{ whiteSpace: "pre-line" }}
+				>
+					<Text
+						span
+						size="xs"
+						c="dimmed"
+						data-provider-balance={prefix}
+						truncate
+						maw={140}
+						opacity={balance.stale ? 0.6 : undefined}
+						tt="none"
+						fw={400}
+					>
+						{balance.text}
+					</Text>
+				</Tooltip>
+			)}
 		</Group>
+	);
+}
+
+/** The primary button, its quick actions, and its source are separate targets. */
+export function ModelMenuRow({
+	model,
+	target = model,
+	selectionValue,
+	onInspect,
+	controls,
+	selected,
+	selectedRef,
+	browse,
+	source = false,
+	role,
+	children,
+	open,
+	title,
+	showMeta,
+}: {
+	model: ModelOption;
+	target?: ModelOption;
+	selectionValue?: string;
+	/** A manual-only group always opens its bindings instead of choosing its first row. */
+	onInspect?: () => void;
+	controls: RowControls;
+	selected: boolean;
+	selectedRef?: Ref<HTMLButtonElement>;
+	browse?: ReactNode;
+	source?: boolean;
+	role?: string;
+	children?: ReactNode;
+	open?: boolean;
+	title?: string;
+	/** In the source list, reveal full IDs and costs on demand, not on every hover. */
+	showMeta?: boolean;
+}) {
+	const { t } = useTranslation("narrator");
+	const { t: ts } = useTranslation("settings");
+	const { value, catalogMissing, autoSources } = model;
+	const openQuick = hasModelQuickActions(target, controls, role)
+		? (origin: HTMLElement) => controls.onQuick(target, origin, role)
+		: undefined;
+	const triggers = useModelQuickTriggers(openQuick);
+	const showDots = openQuick && !(source && autoSources);
+	const lastUsed = source && controls.observedModel === value;
+	const context =
+		!model.libraryId &&
+		model.contextWindow != null &&
+		model.contextWindow > 0 &&
+		t("modelMenuContext", { size: formatCompactNumber(model.contextWindow).compact });
+	const detail = [title, context, model.rateMultiplier != null && `×${model.rateMultiplier}`]
+		.filter(Boolean)
+		.join(" · ");
+	return (
+		<div
+			className={classes.row}
+			data-model-row={value}
+			data-open={open || undefined}
+			data-role={role}
+			title={showMeta == null && detail ? detail : undefined}
+			{...triggers}
+		>
+			<button
+				type="button"
+				ref={selectedRef}
+				role="menuitemradio"
+				aria-checked={selected}
+				tabIndex={-1}
+				className={classes.item}
+				data-menu-item
+				data-model-option={value}
+				data-model-source={source && !autoSources ? value : undefined}
+				data-model-auto={source && autoSources ? value : undefined}
+				disabled={!onInspect && (model.available === false || catalogMissing)}
+				onClick={onInspect ?? (() => controls.onSelect(selectionValue ?? value))}
+			>
+				<span className={classes.fill}>
+					<span className={classes.line}>
+						{children ?? <span className={classes.cut}>{model.label}</span>}
+					</span>
+					{showMeta && detail && <span className={classes.metadata}>{detail}</span>}
+					{lastUsed && <span className={classes.observed}>{t("autoSourceLastUsed")}</span>}
+					{!onInspect && model.available === false && !catalogMissing && (
+						<span className={classes.warn}>
+							{t(autoSources ? "autoReasonNoneAvailable" : "modelTemporarilyUnavailable")}
+						</span>
+					)}
+					{!onInspect && catalogMissing && (
+						<span className={classes.warn}>
+							{t("modelCatalogMissing")} ·{" "}
+							{model.pinnedAs?.length
+								? t("modelCatalogMissingHint", {
+										roles: model.pinnedAs
+											.map((pin) => (pin === "default" ? ts("defaultModel") : ts("summaryModel")))
+											.join(" / "),
+									})
+								: t("modelCatalogMissingHintGeneric")}
+						</span>
+					)}
+				</span>
+				{selected && (
+					<span className={classes.check}>
+						<IconCheck size={15} />
+					</span>
+				)}
+			</button>
+			{source && !autoSources && model.libraryId && controls.library && (
+				<SourceContext
+					model={model}
+					onEdit={
+						controls.canManageModels && !model.catalogMissing ? controls.onShowPrice : undefined
+					}
+				/>
+			)}
+			{browse}
+			{showDots && (
+				<button
+					type="button"
+					className={classes.dots}
+					data-model-quick={target.value}
+					aria-haspopup="dialog"
+					aria-label={t("modelQuickActions", { model: target.label })}
+					onClick={(event) => openQuick(event.currentTarget)}
+				>
+					<IconDots size={16} />
+				</button>
+			)}
+		</div>
+	);
+}
+
+/** Only expanded sources read parameters. The same batched query backs settings and
+ * the editor; the discovery window may not reflect the user's local override. */
+function SourceContext({
+	model,
+	onEdit,
+}: {
+	model: ModelOption;
+	onEdit?: ModelMenuActions["onShowPrice"];
+}) {
+	const { t } = useTranslation("narrator");
+	const { ref, inViewport } = useInViewport<HTMLElement>();
+	const text = inViewport ? <SourceWindowValue model={model} /> : "—";
+	if (!onEdit)
+		return (
+			<span ref={ref} className={classes.more}>
+				{text}
+			</span>
+		);
+	return (
+		<button
+			ref={ref}
+			type="button"
+			className={classes.more}
+			data-model-context={model.value}
+			aria-label={t("modelQuickSourceContext", { source: model.value })}
+			onClick={() => onEdit(model, "contextWindow")}
+		>
+			{text}
+		</button>
+	);
+}
+
+/** Automatic and manual-only sources are never interchangeable in the preview. */
+export function ModelSourceBrowser({
+	model,
+	controls,
+	currentModel,
+}: {
+	model: ModelOption;
+	controls: RowControls;
+	currentModel: string;
+}) {
+	const { t } = useTranslation("narrator");
+	const bindings = modelSources(model, controls.byValue);
+	const automatic = new Map(model.autoSources?.map((item) => [item.value, item]));
+	const decision = previewModelSource(
+		model,
+		modelProviderPrefix(controls.observedModel) ?? undefined,
+	);
+	const choice =
+		decision.value && decision.reason !== "unavailable" && automatic.get(decision.value);
+	const infoId = useId();
+	const [expanded, setExpanded] = useState(false);
+	const observed = bindings.find((item) => item.value === controls.observedModel);
+	function sourceLabel(value: string) {
+		const prefix = modelProviderPrefix(value) ?? "";
+		const channel = controls.byValue.get(value)?.channel;
+		return `${controls.providerLabels[prefix] ?? prefix}${channel ? ` · ${channel}` : ""}`;
+	}
+	const predicted = choice && model.available !== false && sourceLabel(choice.value);
+	return (
+		<div
+			onKeyDown={(event) => {
+				if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+				if (event.key === "?" || (expanded && event.key === "Escape")) {
+					event.preventDefault();
+					event.stopPropagation();
+					setExpanded(!expanded);
+				}
+			}}
+		>
+			{automatic.size > 0 && (
+				<ModelMenuRow
+					model={model}
+					controls={controls}
+					selected={currentModel === model.value}
+					showMeta={expanded}
+					source
+					browse={
+						<ActionIcon
+							type="button"
+							data-model-routing-info
+							aria-label={t("modelMenuRoutingInfo")}
+							aria-expanded={expanded}
+							aria-controls={expanded ? infoId : undefined}
+							color="gray"
+							size="md"
+							variant="subtle"
+							onClick={() => setExpanded(!expanded)}
+						>
+							<IconInfoCircle size={15} />
+						</ActionIcon>
+					}
+				>
+					<span>{t("autoSourceAuto")}</span>
+					{predicted && <span className={classes.hint}>{predicted}</span>}
+				</ModelMenuRow>
+			)}
+			{expanded && automatic.size > 0 && (
+				<div id={infoId} className={classes.reasons} role="status" data-model-reasons>
+					<div>
+						{predicted
+							? `${t("modelSourcePreview", { name: predicted })} · ${t(`modelRoutingReason.${decision.reason}`)}`
+							: t("autoReasonNoneAvailable")}
+					</div>
+					{observed && (
+						<div>
+							{t("autoSourceLastUsed")} · {sourceLabel(observed.value)}
+							{controls.observedReason &&
+								` · ${t(`modelRoutingReason.${controls.observedReason}`)}`}
+						</div>
+					)}
+				</div>
+			)}
+			<div className={classes.legend}>{t("modelMenuFixed")}</div>
+			{bindings.map((option) => {
+				const source = automatic.get(option.value);
+				const prefix = modelProviderPrefix(option.value) ?? option.provider ?? "";
+				const price = formatReferencePrice(source?.referencePrice);
+				const info = [
+					option.value,
+					price && t("autoSourcePrice", { price }),
+					source?.credentialLabel && t("autoSourceCredential", { label: source.credentialLabel }),
+				]
+					.filter(Boolean)
+					.join(" · ");
+				return (
+					<ModelMenuRow
+						key={option.value}
+						model={option}
+						controls={controls}
+						selected={currentModel === option.value}
+						source
+						title={info}
+						showMeta={expanded}
+					>
+						<span className={classes.cut}>{sourceLabel(option.value)}</span>
+						{!source && <small>{t("modelMenuManualOnly")}</small>}
+						{source?.subscription && <small>{t("autoSourceSubscription")}</small>}
+						{source?.inputLimited && <small>{t("autoSourceInputLimited")}</small>}
+						{source && !source.available && source.resetsAt && (
+							<small>{t("autoSourceResetsIn", { time: formatCountdown(source.resetsAt) })}</small>
+						)}
+						<ProviderBadges prefix={prefix} controls={controls} />
+					</ModelMenuRow>
+				);
+			})}
+		</div>
 	);
 }

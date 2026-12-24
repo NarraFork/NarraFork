@@ -229,39 +229,39 @@ describe("settings restart redirects", () => {
 			}
 		}
 	});
-	test.each([
-		"/settings/generate-tls",
-		"/tls/generate",
-	])("%s returns actual rollback protocol and port, not desired HTTPS settings", async (endpoint) => {
-		const original = structuredClone(settings);
-		const suppress = process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
-		const listener = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch: () => new Response("owned"),
-		});
-		try {
-			delete process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
-			registerServerRestart((_host, _port, options) => {
-				expect(options?.preserveResponse).toBe(true);
-				return { host: "127.0.0.1", port: listener.port as number, protocol: "http" };
+	test.each(["/settings/generate-tls", "/tls/generate"])(
+		"%s returns actual rollback protocol and port, not desired HTTPS settings",
+		async (endpoint) => {
+			const original = structuredClone(settings);
+			const suppress = process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
+			const listener = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch: () => new Response("owned"),
 			});
-			const response = await appForRole("admin").request(`http://localhost${endpoint}`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: "{}",
-			});
-			expect(response.status).toBe(200);
-			const body = (await response.json()) as { newUrl: string };
-			expect(body.newUrl).toBe(`http://127.0.0.1:${listener.port}`);
-		} finally {
-			void listener.stop(true);
-			registerServerRestart(null);
-			saveSettings(original);
-			if (suppress === undefined) delete process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
-			else process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART = suppress;
-		}
-	});
+			try {
+				delete process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
+				registerServerRestart((_host, _port, options) => {
+					expect(options?.preserveResponse).toBe(true);
+					return { host: "127.0.0.1", port: listener.port as number, protocol: "http" };
+				});
+				const response = await appForRole("admin").request(`http://localhost${endpoint}`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				});
+				expect(response.status).toBe(200);
+				const body = (await response.json()) as { newUrl: string };
+				expect(body.newUrl).toBe(`http://127.0.0.1:${listener.port}`);
+			} finally {
+				void listener.stop(true);
+				registerServerRestart(null);
+				saveSettings(original);
+				if (suppress === undefined) delete process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
+				else process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART = suppress;
+			}
+		},
+	);
 	test("persists automatic LAN mode but redirects to the actual local fallback", async () => {
 		const original = structuredClone(settings);
 		const previousSuppressRestart = process.env.NARRAFORK_CONTRACT_SUPPRESS_RESTART;
@@ -429,6 +429,42 @@ describe("settings conditional admin guards", () => {
 		expect(response.status).toBe(200);
 		expect(settings.auth.registrationOpen).toBe(!original);
 		settings.auth.registrationOpen = original;
+	});
+
+	test("only admins can switch ComputerUse on, which releases waiting calls, and switching it off ends its processes", async () => {
+		const permission = await import("../../services/narrator-permission");
+		const release = spyOn(permission, "releaseComputerUseRequests").mockResolvedValue();
+		const original = structuredClone(settings);
+		const session = await import("../../lib/computer-use/session");
+		const patch = (role: "admin" | "user", computerUse: unknown) =>
+			appForRole(role).request("http://localhost/settings", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ agent: { computerUse } }),
+			});
+		session.setComputerUseSpawnOverrideForTests({
+			command: process.execPath,
+			args: [join(import.meta.dir, "../../lib/computer-use/__tests__/fixtures/fake-ocu.ts"), "mcp"],
+		});
+		try {
+			expect(getDefaults().agent.computerUse?.enabled).toBe(false);
+			expect((await patch("user", { enabled: true })).status).toBe(403);
+			expect(settings.agent.computerUse?.enabled).toBe(false);
+			expect((await patch("admin", { enabled: "yes" })).status).toBe(400);
+			expect(release).not.toHaveBeenCalled();
+			expect((await patch("admin", { enabled: true, binaryPath: "/opt/ocu" })).status).toBe(200);
+			expect(settings.agent.computerUse).toEqual({ enabled: true, binaryPath: "/opt/ocu" });
+			expect(release).toHaveBeenCalledTimes(1);
+			await session.callComputerUseTool("n", "list_apps", {});
+			expect((await patch("admin", { enabled: false })).status).toBe(200);
+			expect(settings.agent.computerUse).toEqual({ enabled: false, binaryPath: "/opt/ocu" });
+			expect(session.getComputerUseSessionStatus("n").running).toBe(false);
+		} finally {
+			release.mockRestore();
+			await session.closeAllComputerUseSessions();
+			session.setComputerUseSpawnOverrideForTests(null);
+			saveSettings(original);
+		}
 	});
 
 	test("allows admins to update trustedProxyCidrs", async () => {
@@ -651,66 +687,68 @@ describe("settings conditional admin guards", () => {
 		}
 	});
 
-	test.each([
-		"generate-content",
-		"interactions",
-	] as const)("legacy Gemini %s settings preserve fingerprints through HTTP save and readback", async (geminiTransport) => {
-		const original = structuredClone(settings);
-		try {
-			const provider = {
-				id: "gemini-fingerprint",
-				name: "Gemini",
-				prefix: "gemini-fingerprint",
-				apiKey: "real-gemini-key",
-				baseUrl: "https://opencode.ai/inference/go/v1",
-				defaultModel: "gemini-2.5-flash",
-				geminiTransport,
-				userAgentMode: "custom" as const,
-				customUserAgent: "Gemini-Client/1",
-				extraHeaders: { "X-OpenCode-Session": "manual-session", "X-Test": "retained" },
-			};
-			const app = appForRole("admin");
-			const patch = (body: unknown) =>
-				app.request("/settings", {
-					method: "PATCH",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify(body),
+	test.each(["generate-content", "interactions"] as const)(
+		"legacy Gemini %s settings preserve fingerprints through HTTP save and readback",
+		async (geminiTransport) => {
+			const original = structuredClone(settings);
+			try {
+				const provider = {
+					id: "gemini-fingerprint",
+					name: "Gemini",
+					prefix: "gemini-fingerprint",
+					apiKey: "real-gemini-key",
+					baseUrl: "https://opencode.ai/inference/go/v1",
+					defaultModel: "gemini-2.5-flash",
+					geminiTransport,
+					userAgentMode: "custom" as const,
+					customUserAgent: "Gemini-Client/1",
+					extraHeaders: { "X-OpenCode-Session": "manual-session", "X-Test": "retained" },
+				};
+				const app = appForRole("admin");
+				const patch = (body: unknown) =>
+					app.request("/settings", {
+						method: "PATCH",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(body),
+					});
+				expect((await patch({ geminiProviders: [provider] })).status).toBe(200);
+				for (const family of ["geminiProviders", "customApiProviders"] as const) {
+					expect(settings[family]?.find((entry) => entry.id === provider.id)).toMatchObject(
+						provider,
+					);
+				}
+				const response = await app.request("/settings");
+				expect(response.status).toBe(200);
+				const saved = await response.json();
+				const legacy = saved.geminiProviders.find(
+					(entry: { id: string }) => entry.id === provider.id,
+				);
+				expect(legacy).toMatchObject({
+					userAgentMode: provider.userAgentMode,
+					customUserAgent: provider.customUserAgent,
+					extraHeaders: provider.extraHeaders,
 				});
-			expect((await patch({ geminiProviders: [provider] })).status).toBe(200);
-			for (const family of ["geminiProviders", "customApiProviders"] as const) {
-				expect(settings[family]?.find((entry) => entry.id === provider.id)).toMatchObject(provider);
+				expect(legacy.apiKey).not.toBe(provider.apiKey);
+				expect((await patch({ geminiProviders: saved.geminiProviders })).status).toBe(200);
+				expect(
+					settings.customApiProviders?.find((entry) => entry.id === provider.id),
+				).toMatchObject(provider);
+				expect(
+					(
+						await patch({
+							openaiProviders: saved.openaiProviders,
+							anthropicProviders: saved.anthropicProviders,
+						})
+					).status,
+				).toBe(200);
+				expect(settings.geminiProviders?.find((entry) => entry.id === provider.id)).toMatchObject(
+					provider,
+				);
+			} finally {
+				saveSettings(original);
 			}
-			const response = await app.request("/settings");
-			expect(response.status).toBe(200);
-			const saved = await response.json();
-			const legacy = saved.geminiProviders.find(
-				(entry: { id: string }) => entry.id === provider.id,
-			);
-			expect(legacy).toMatchObject({
-				userAgentMode: provider.userAgentMode,
-				customUserAgent: provider.customUserAgent,
-				extraHeaders: provider.extraHeaders,
-			});
-			expect(legacy.apiKey).not.toBe(provider.apiKey);
-			expect((await patch({ geminiProviders: saved.geminiProviders })).status).toBe(200);
-			expect(settings.customApiProviders?.find((entry) => entry.id === provider.id)).toMatchObject(
-				provider,
-			);
-			expect(
-				(
-					await patch({
-						openaiProviders: saved.openaiProviders,
-						anthropicProviders: saved.anthropicProviders,
-					})
-				).status,
-			).toBe(200);
-			expect(settings.geminiProviders?.find((entry) => entry.id === provider.id)).toMatchObject(
-				provider,
-			);
-		} finally {
-			saveSettings(original);
-		}
-	});
+		},
+	);
 
 	test("NUG rejects invalid image mode", async () => {
 		const response = await appForRole("admin").request("/settings", {

@@ -111,7 +111,7 @@ export function FilePreviewModal({
 	const fileName = filePath.split("/").pop() || filePath;
 
 	// Reset state when modal opens, closes, or switches files.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: filePath changes must clear stale preview state before the next fetch completes
+	// filePath changes must clear stale preview state before the next fetch completes
 	useEffect(() => {
 		setError(false);
 		setErrorMessage(null);
@@ -245,7 +245,7 @@ export function FilePreviewModal({
 			)}
 			{!error && !loading && previewType === "image" && blobUrl && (
 				<Box p="xs" style={{ textAlign: "center" }}>
-					{/* biome-ignore lint/a11y/useKeyWithClickEvents: opens fullscreen viewer; Escape/keys handled there */}
+					{/* opens fullscreen viewer; Escape/keys handled there */}
 					<img
 						src={blobUrl}
 						alt={fileName}

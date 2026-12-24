@@ -23,13 +23,13 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { describeApiError } from "../../lib/api-error";
 import {
 	type CredentialImportPreviewItem,
 	type CredentialImportResult,
 	credentialTransferApi,
 	type TransferableCredential,
 } from "../../lib/api/credential-transfer";
-import { describeApiError } from "../../lib/api-error";
 import { saveBlobAsFile } from "../../lib/file-download";
 import { StepUpFields, useStepUpFields } from "./StepUpFields";
 
@@ -240,7 +240,7 @@ function ImportModal({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: start over whenever another file is picked
+	// start over whenever another file is picked
 	useEffect(() => {
 		setPassphrase("");
 		setPreview(null);

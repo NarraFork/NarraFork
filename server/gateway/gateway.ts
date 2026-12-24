@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { readQuery, readQueryFirst } from "@server/db/worker-read";
 import { DbReadError } from "@server/lib/db-worker/errors";
 import {
@@ -5,7 +6,6 @@ import {
 	DbReadTaskTimeoutError,
 	WorkersUnavailableError,
 } from "@server/lib/db-worker/pool";
-import { DrizzleQueryError } from "drizzle-orm/errors";
 /**
  * IM Gateway core.
  *
@@ -13,10 +13,9 @@ import { DrizzleQueryError } from "drizzle-orm/errors";
  *   - Inbound:  IM message → find/create narrator → sendMessage()
  *   - Outbound: eventBus narrator events → stream / send back to IM platform
  */
-
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { formatOriginLabel } from "@shared/message-origin";
 import { and, desc, eq, inArray, like, ne } from "drizzle-orm";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { db } from "../db";
 import {
 	gatewaySessionMappings,
@@ -801,7 +800,8 @@ class Gateway {
 				summary = typeof inp.query === "string" ? inp.query : "";
 				break;
 			case "Agent":
-				summary = typeof inp.description === "string" ? inp.description : "";
+				// Calls from before `title` was required named the session in `description`.
+				summary = [inp.title, inp.description].find((name) => typeof name === "string") ?? "";
 				break;
 			default:
 				summary = JSON.stringify(inp).slice(0, 120);
@@ -965,8 +965,11 @@ class Gateway {
 		if (!isApprove && !isDeny) return false;
 
 		if (await this.refuseTeamDecision(pending.narratorId, msg.chatId, adapter, locale)) return true;
-		const { resolvePermission } = await import("../services/narrator-permission");
-		if (isApprove) {
+		const { isComputerUseSwitchRequest, resolvePermission } =
+			await import("../services/narrator-permission");
+		if (isApprove && isComputerUseSwitchRequest(requestId)) {
+			await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+		} else if (isApprove) {
 			await resolvePermission(requestId, "allow");
 			await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 		} else {
@@ -1614,7 +1617,12 @@ class Gateway {
 					await adapter.send(msg.chatId, t("gateway.noPermissionPending", locale));
 					break;
 				}
-				const { resolvePermission } = await import("../services/narrator-permission");
+				const { isComputerUseSwitchRequest, resolvePermission } =
+					await import("../services/narrator-permission");
+				if (isComputerUseSwitchRequest(pending.requestId)) {
+					await adapter.send(msg.chatId, t("gateway.desktopSwitchOnly", locale));
+					break;
+				}
 				await resolvePermission(pending.requestId, "allow");
 				await adapter.send(msg.chatId, t("gateway.permissionApproved", locale));
 				break;

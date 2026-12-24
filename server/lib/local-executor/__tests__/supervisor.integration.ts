@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	EXECUTOR_DRAIN_FEATURE,
+	EXECUTOR_PROXY_ENV_FEATURE,
 	EXECUTOR_REEXEC_FEATURE,
 	SESSION_DURABLE_FEATURE,
 } from "../../../../shared/executor-protocol";
@@ -34,10 +35,10 @@ import {
 import { resolveLocalExecutorBinary } from "../binary";
 import { LOCAL_EXECUTOR_ENDPOINT_ID, LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID } from "../endpoint";
 import {
-	LocalExecutorSupervisor,
 	localExecutorPaths,
-	type ProcessRecord,
+	LocalExecutorSupervisor,
 	processAlive,
+	type ProcessRecord,
 	readProcessRecord,
 } from "../supervisor";
 
@@ -524,6 +525,34 @@ test(
 			await Bun.sleep(50);
 		}
 		expect((await readProcessRecord(crashPaths.processFile))?.predecessor).toBeUndefined();
+	},
+	{ timeout: 180_000 },
+);
+
+test(
+	"hands a connected executor NarraFork's proxy variables, which its processes inherit",
+	async () => {
+		const proxyPaths = localExecutorPaths(join(root, "p"));
+		const supervisor = new LocalExecutorSupervisor({
+			paths: proxyPaths,
+			resolveBinary,
+			proxyEnv: () => ({ HTTPS_PROXY: "http://proxy.invalid:3128" }),
+		});
+		supervisors.push(supervisor);
+		expect((await supervisor.ensure()).status).toBe("ready");
+		const record = await readProcessRecord(proxyPaths.processFile);
+		if (record) started.push(record.pid);
+		expect(hasDeviceProtocolFeature(LOCAL_EXECUTOR_ENDPOINT_ID, EXECUTOR_PROXY_ENV_FEATURE)).toBe(
+			true,
+		);
+		// Sent after the connection comes up, through the connection's own handlers.
+		const print = windows ? "echo $env:HTTPS_PROXY" : 'echo "$HTTPS_PROXY"';
+		let seen = "";
+		for (let i = 0; i < 50 && !seen.includes("proxy.invalid"); i++) {
+			seen = await runExec(`proxy-${i}`, print);
+			if (!seen.includes("proxy.invalid")) await Bun.sleep(100);
+		}
+		expect(seen).toBe(`http://proxy.invalid:3128${EOL}`);
 	},
 	{ timeout: 180_000 },
 );

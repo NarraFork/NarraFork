@@ -8,20 +8,16 @@
  * narrator A can never read narrator B (the auth middleware scopes every query
  * by the verified narratorId).
  */
+
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { TreeMessage } from "@frontend/lib/api/types";
 import { decodeBlockPage } from "@frontend/lib/block-protocol";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db } from "../../db";
-import {
-	narratorMessageRefs,
-	narratorMessages,
-	narrators,
-	narratorToolCalls,
-	users,
-} from "../../db/schema";
+import { narratorMessageRefs, narratorMessages, narrators, users } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { publicNarratorShareRoutes } from "../../routes/public-narrator-shares";
 import { createPublicShare, type VerifiedPublicShare } from "../public-narrator-share-service";
@@ -89,19 +85,17 @@ function message(
 
 function tool(narratorId: string, messageId: string): string {
 	const toolUseId = generateId();
-	db.insert(narratorToolCalls)
-		.values({
-			id: generateId(),
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName: "Bash",
-			status: "success",
-			inputJson: { command: "ls -la" },
-			legacyOutputJson: { text: "total 0" },
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: generateId(),
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName: "Bash",
+		status: "success",
+		inputJson: { command: "ls -la" },
+		outputJson: { text: "total 0" },
+		createdAt: now,
+	});
 	// The message's contentJson must name the call — the document page joins tool
 	// rows through tool_use blocks, not by messageId alone.
 	const row = db
@@ -157,8 +151,7 @@ describe("public share read-through endpoints", () => {
 		// The tool_use block is hydrated in place with the call's real payload —
 		// that is exactly the shape the vlist's tool card renders from.
 		const toolBlock = body.find((b) => b.type === "tool_use") as
-			| { id: string; status?: string; inputJson?: unknown; outputJson?: unknown }
-			| undefined;
+			{ id: string; status?: string; inputJson?: unknown; outputJson?: unknown } | undefined;
 		expect(toolBlock?.id).toBe(toolUseId);
 		expect(toolBlock?.status).toBe("success");
 		expect(JSON.stringify(toolBlock?.inputJson)).toContain("ls -la");

@@ -4,13 +4,13 @@ import {
 	Box,
 	Button,
 	CloseButton,
-	Code,
 	Collapse,
 	Divider,
 	Drawer,
 	Group,
 	Indicator,
 	Loader,
+	Paper,
 	Progress,
 	Stack,
 	Text,
@@ -64,7 +64,6 @@ import { CreateBackgroundTaskForm } from "../ManualResourceForms";
 import { useOpenAskInPassingNarrator } from "../question/AskInPassingCard";
 import { ToolCallInspector } from "../tool-call/ToolCallInspector";
 import { AskInPassingSessionRow } from "./AskInPassingSessionRow";
-import classes from "./BackgroundTasksDrawer.module.css";
 import {
 	activeWatchesByTarget,
 	BACKGROUND_TASK_KIND_FILTERS,
@@ -76,16 +75,18 @@ import {
 	watchTargetKey,
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
+import { bashTaskCommandLine, bashTaskDescription } from "./bash-task-summary";
+import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
 import {
 	MessageTaskCaption,
 	MessageTaskDetails,
 	OtherMessageTasksSection,
 } from "./MessageTasksSection";
-import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
 import { useAgentMessageTasks } from "./useAgentMessageTasks";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
+import classes from "./BackgroundTasksDrawer.module.css";
 
 /** Poll interval for the live output tail of a running task. */
 const TAIL_POLL_INTERVAL_MS = 1_500;
@@ -94,6 +95,13 @@ const KIND_FILTER_STORAGE_KEY = "narrafork.backgroundTasks.kinds";
 const FINISHED_COLLAPSED_STORAGE_KEY = "narrafork.backgroundTasks.finishedCollapsed";
 const OTHER_MESSAGE_TASKS_COLLAPSED_STORAGE_KEY =
 	"narrafork.backgroundTasks.otherMessageTasksCollapsed";
+
+const ROW_KIND = {
+	agent: [IconRobot, "backgroundTasks.agentTask"],
+	transfer: [IconTransfer, "backgroundTasks.transferTask"],
+	service: [IconTerminal2, "backgroundTasks.kindService"],
+	task: [IconTerminal2, "backgroundTasks.kindTask"],
+} as const;
 
 const KIND_FILTER_ICONS: Record<BackgroundTaskKindFilter, typeof IconRobot> = {
 	agent: IconRobot,
@@ -194,11 +202,11 @@ function TransferProgressBar({ progress }: { progress: ToolProgressPayload }) {
 					animated
 					style={{ flex: 1, minWidth: 0 }}
 				/>
-				<Text size="xs" c="dimmed" ff="monospace" style={{ flexShrink: 0 }}>
+				<Text size="xs" ff="monospace" style={{ flexShrink: 0 }}>
 					{percent != null ? `${percent}%` : "—"}
 				</Text>
 			</Group>
-			<Text size="xs" c="dimmed" ff="monospace" truncate>
+			<Text size="xs" ff="monospace" truncate>
 				{figures.join("  ·  ")}
 			</Text>
 		</Stack>
@@ -268,15 +276,18 @@ export function useBackgroundTasksButton(
 	runningCount: number;
 	workCount: number;
 	serviceCount: number;
+	tasks: readonly BackgroundTaskListItem[] | undefined;
+	tasksPartial: boolean;
 } {
 	const subagentsCapability = useNarratorSubagentsCapability();
 	const supported = enabled && subagentsCapability.supported && subagentsCapability.background;
-	const { activeCount, activeWorkCount, activeServiceCount } = useBackgroundTaskList(
-		narratorId,
-		supported,
-	);
+	const { activeCount, activeWorkCount, activeServiceCount, tasks, hasNextPage, activeTruncated } =
+		useBackgroundTaskList(narratorId, supported);
 	return {
 		supported,
+		// Disabled observers can still see cached pages. Never expose them to cards.
+		tasks: supported ? tasks : undefined,
+		tasksPartial: hasNextPage || activeTruncated,
 		runningCount: activeCount,
 		workCount: activeWorkCount,
 		serviceCount: activeServiceCount,
@@ -322,7 +333,7 @@ function BashTaskDetail({ narratorId, task, isActive, opened }: BashTaskDetailPr
 		<Stack gap={6} mt={6} data-message-selection-ignore>
 			{task.command && (
 				<Stack gap={2}>
-					<Text size="xs" c="dimmed" fw={600}>
+					<Text size="xs" fw={600}>
 						{t("backgroundTasks.commandLabel")}
 					</Text>
 					<ContentViewer
@@ -336,7 +347,7 @@ function BashTaskDetail({ narratorId, task, isActive, opened }: BashTaskDetailPr
 			)}
 			<Stack gap={2}>
 				<Group gap={6} justify="space-between" wrap="nowrap">
-					<Text size="xs" c="dimmed" fw={600}>
+					<Text size="xs" fw={600}>
 						{t("backgroundTasks.outputLabel")}
 					</Text>
 					<Group gap={4} wrap="nowrap">
@@ -367,16 +378,12 @@ function BashTaskDetail({ narratorId, task, isActive, opened }: BashTaskDetailPr
 						{t("backgroundTasks.outputLoadFailed")}
 					</Text>
 				) : !tail ? (
-					<Text size="xs" c="dimmed">
+					<Text size="xs">
 						{isActive ? t("backgroundTasks.outputWaiting") : t("backgroundTasks.outputEmpty")}
 					</Text>
 				) : null}
 			</Stack>
-			{task.exitCode != null && (
-				<Text size="xs" c="dimmed">
-					exit {task.exitCode}
-				</Text>
-			)}
+			{task.exitCode != null && <Text size="xs">exit {task.exitCode}</Text>}
 		</Stack>
 	);
 }
@@ -613,7 +620,7 @@ export function BackgroundTasksPanel({
 		if (chromeless) {
 			return (
 				<Box p="md">
-					<Text size="sm" c="dimmed" ta="center">
+					<Text size="sm" ta="center">
 						{t("backgroundTasks.empty")}
 					</Text>
 				</Box>
@@ -670,18 +677,12 @@ export function BackgroundTasksPanel({
 				? (messageTaskGroups.byAgent.get(task.subagentNarratorId) ?? [])
 				: [];
 		const messageTasksExpanded = expandedMessageTaskRows.has(task.id);
-		const Icon =
-			task.kind === "bash" ? IconTerminal2 : task.kind === "transfer" ? IconTransfer : IconRobot;
+		const commandLine =
+			task.kind === "bash" && task.command ? bashTaskCommandLine(task.command) : null;
+		const bashDescription = task.kind === "bash" ? bashTaskDescription(task) : null;
+		const [Icon, kindLabel] = ROW_KIND[task.kind === "bash" ? task.backgroundKind : task.kind];
 		return (
-			<Box
-				key={task.id}
-				data-background-task={task.id}
-				p="xs"
-				style={{
-					border: "1px solid var(--mantine-color-default-border)",
-					borderRadius: "var(--mantine-radius-sm)",
-				}}
-			>
+			<Box key={task.id} data-background-task={task.id} p="xs">
 				{/* Only the header row is clickable, so interacting with the
 					    expanded output (select, scroll, copy) can't collapse it. */}
 				<Box
@@ -699,27 +700,22 @@ export function BackgroundTasksPanel({
 						{canExpand &&
 							(expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />)}
 						<Icon size={14} />
-						<Badge
-							size="xs"
-							variant="light"
-							color={task.backgroundKind === "service" ? "teal" : "blue"}
-						>
-							{t(
-								task.backgroundKind === "service"
-									? "backgroundTasks.kindService"
-									: "backgroundTasks.kindTask",
-							)}
-						</Badge>
+						<Text size="xs">{t(kindLabel)}</Text>
 					</Group>
-					{task.kind === "bash" && task.command && (task.toolUseId || !task.title) ? (
-						<Code className={classes.summary} style={{ fontSize: 11 }}>
-							{task.command}
-						</Code>
+					{commandLine && !bashDescription ? (
+						<code className={`${classes.summary} ${classes.commandLine}`} data-bash-command-line>
+							{commandLine}
+						</code>
 					) : (
-						<Text size="xs" fw={500} className={classes.summary}>
-							{task.label}
+						<Text size="sm" fw="var(--mantine-font-weight-medium)" className={classes.summary}>
+							{bashDescription ?? task.label}
 						</Text>
 					)}
+					<Group gap={4} className={classes.status}>
+						<Badge size="sm" variant="dot" color={statusColor(task.status)}>
+							{statusLabel(task.status, task.activeChildTaskCount, t)}
+						</Badge>
+					</Group>
 					<Group gap={4} justify="flex-end" className={classes.actions}>
 						{canInspect && (
 							<Tooltip label={t("toolCallInspector.inspect")}>
@@ -751,9 +747,6 @@ export function BackgroundTasksPanel({
 								</ActionIcon>
 							</Tooltip>
 						)}
-						<Badge size="xs" variant="light" color={statusColor(task.status)}>
-							{statusLabel(task.status, task.activeChildTaskCount, t)}
-						</Badge>
 						{task.canCancelActiveWork && (
 							<ActionIcon
 								size="xs"
@@ -776,6 +769,22 @@ export function BackgroundTasksPanel({
 						)}
 					</Group>
 				</Box>
+				{/* Same place and type as a subagent row's tool lines. Expanding the row
+					    shows the whole command, so the one-line version steps aside. */}
+				{commandLine && bashDescription && !expanded && (
+					<Text
+						size="xs"
+						c="dimmed"
+						ff="monospace"
+						mt={4}
+						className={classes.commandLine}
+						style={{ cursor: "pointer" }}
+						onClick={() => handleToggleExpanded(task.id)}
+						data-bash-command-line
+					>
+						{commandLine}
+					</Text>
+				)}
 				{recentTools.length > 0 && (
 					<Stack gap={2} mt={4} data-agent-recent-tools>
 						{recentTools.map((tool) => (
@@ -804,17 +813,17 @@ export function BackgroundTasksPanel({
 					    to resume. The `!isActive` gate below would hide it, since paused
 					    counts as active. */}
 				{task.status === "paused" && task.output && (
-					<Text size="xs" c="dimmed" mt={4} lineClamp={2} className={classes.preview}>
+					<Text size="xs" mt={4} lineClamp={2} className={classes.preview}>
 						{task.output.slice(0, 200)}
 					</Text>
 				)}
 				{!expanded && !isActive && task.output && (
-					<Text size="xs" c="dimmed" mt={4} lineClamp={2} className={classes.preview}>
+					<Text size="xs" mt={4} lineClamp={2} className={classes.preview}>
 						{task.output.slice(0, 200)}
 					</Text>
 				)}
 				{!expanded && !isActive && task.exitCode != null && (
-					<Text size="xs" c="dimmed" mt={4}>
+					<Text size="xs" mt={4}>
 						exit {task.exitCode}
 					</Text>
 				)}
@@ -889,17 +898,21 @@ export function BackgroundTasksPanel({
 				</Group>
 
 				{!isLoading && !askInPassing.isLoading && nothingAtAll ? (
-					<Text size="sm" c="dimmed" ta="center" py="md">
+					<Text size="sm" ta="center" py="md">
 						{t("backgroundTasks.empty")}
 					</Text>
 				) : (
 					<>
-						<Text size="xs" c="dimmed" fw={600} data-task-section="running">
+						<Text size="sm" fw="var(--mantine-font-weight-medium)" data-task-section="running">
 							{t("backgroundTasks.sectionRunning", { count: sections.running.length })}
 						</Text>
-						{sections.running.map(renderTask)}
+						{sections.running.length > 0 && (
+							<Paper withBorder className={classes.rows}>
+								{sections.running.map(renderTask)}
+							</Paper>
+						)}
 						{!isLoading && sections.running.length === 0 && (
-							<Text size="xs" c="dimmed" ta="center">
+							<Text size="xs" ta="center">
 								{t("backgroundTasks.runningEmpty")}
 							</Text>
 						)}
@@ -909,7 +922,7 @@ export function BackgroundTasksPanel({
 						    adds no heading (and no placeholder) to the panel. */}
 						{activeAskInPassing.length > 0 && (
 							<>
-								<Text size="xs" c="dimmed" fw={600} data-ask-in-passing-section>
+								<Text size="sm" fw="var(--mantine-font-weight-medium)" data-ask-in-passing-section>
 									{t(
 										askInPassing.activeTruncated
 											? "backgroundTasks.askInPassingSectionMore"
@@ -917,9 +930,11 @@ export function BackgroundTasksPanel({
 										{ count: activeAskInPassing.length },
 									)}
 								</Text>
-								{activeAskInPassing.map((session) => renderAskInPassing(session, false))}
+								<Paper withBorder className={classes.rows}>
+									{activeAskInPassing.map((session) => renderAskInPassing(session, false))}
+								</Paper>
 								{askInPassing.activeTruncated && (
-									<Text size="xs" c="dimmed" ta="center">
+									<Text size="xs" ta="center">
 										{t("backgroundTasks.askInPassingTruncated", {
 											count: activeAskInPassing.length,
 										})}
@@ -951,7 +966,7 @@ export function BackgroundTasksPanel({
 										) : (
 											<IconChevronDown size={12} />
 										)}
-										<Text size="xs" c="dimmed" fw={600}>
+										<Text size="sm" fw="var(--mantine-font-weight-medium)">
 											{t(
 												finishedTruncated
 													? "backgroundTasks.sectionFinishedMore"
@@ -965,18 +980,22 @@ export function BackgroundTasksPanel({
 						/>
 						{!finishedCollapsed && (
 							<>
-								{finishedEntries.map((entry) =>
-									entry.kind === "task"
-										? renderTask(entry.task)
-										: renderAskInPassing(entry.session, true),
+								{finishedEntries.length > 0 && (
+									<Paper withBorder className={classes.rows}>
+										{finishedEntries.map((entry) =>
+											entry.kind === "task"
+												? renderTask(entry.task)
+												: renderAskInPassing(entry.session, true),
+										)}
+									</Paper>
 								)}
 								{!isLoading && finishedEntries.length === 0 && !finishedTruncated && (
-									<Text size="xs" c="dimmed" ta="center">
+									<Text size="xs" ta="center">
 										{t("backgroundTasks.finishedEmpty")}
 									</Text>
 								)}
 								{askInPassing.archivedTruncated && (
-									<Text size="xs" c="dimmed" ta="center">
+									<Text size="xs" ta="center">
 										{t("backgroundTasks.askInPassingTruncated", {
 											count: archivedAskInPassing.length,
 										})}
@@ -1048,11 +1067,11 @@ export function BackgroundTasksDrawerHost({
 			onClose={onClose}
 			title={
 				<Group gap="xs">
-					<Text fw={600} size="sm">
+					<Text fw="var(--mantine-font-weight-bold)" c="var(--mantine-color-bright)">
 						{t("backgroundTasks.title")}
 					</Text>
 					{runningCount > 0 && (
-						<Badge size="xs" variant="filled" color="blue">
+						<Badge size="sm" variant="default">
 							{runningCount}
 						</Badge>
 					)}
@@ -1120,11 +1139,11 @@ export function BackgroundTasksDrawer({ narratorId }: BackgroundTasksDrawerProps
 				onClose={close}
 				title={
 					<Group gap="xs">
-						<Text fw={600} size="sm">
+						<Text fw="var(--mantine-font-weight-bold)" c="var(--mantine-color-bright)">
 							{t("backgroundTasks.title")}
 						</Text>
 						{runningCount > 0 && (
-							<Badge size="xs" variant="filled" color="blue">
+							<Badge size="sm" variant="default">
 								{runningCount}
 							</Badge>
 						)}

@@ -2,15 +2,14 @@
  * math-support.ts — Bridge from the lazily-loaded KaTeX runtime to the parser.
  *
  * The prepared/measure layers are synchronous, so they cannot await KaTeX. This
- * helper hands them whatever is available right now: a runtime handle once the
- * document coordinator has loaded it, or `undefined` before that (formulas then
- * measure as literal text and the layout is rebuilt when the runtime revision
- * bumps — see katex-runtime.getKatexRevision).
+ * helper can also reserve deterministic slots for a coordinator that had to
+ * commit synchronously. Those slots keep their geometry across later rebuilds.
  *
  * Kept in its own module so every measure function shares one implementation.
  */
 
-import type { PreparedBlock } from "@shared/pretext-layout/prepared-block";
+import type { MeasureElement } from "@shared/pretext-layout/layout-pipeline";
+import type { MeasuredElement, PreparedBlock } from "@shared/pretext-layout/prepared-block";
 import { getPreparedMarkdownBlocks } from "@shared/pretext-layout/prepared-markdown-cache";
 import {
 	getKatexRevision,
@@ -20,8 +19,50 @@ import {
 } from "../katex-runtime";
 import type { MathSupport } from "../parse-markdown";
 
-/** Math support for the markdown parser, or undefined until KaTeX is loaded. */
+// A synchronous measurement can contain several nested markdown bodies (e.g.
+// trace → expanded reasoning). Keep the choice scoped to that one call, never
+// across an await, and remember it only for the lifetime of the measured row.
+// A cache hit returns the same object, including when another pane measured it.
+const deferredRows = new WeakSet<MeasuredElement>();
+const deferredMath: MathSupport = { katex: null };
+let deferredScope: { used: boolean } | undefined;
+
+export function withStableKatexLayout(
+	measure: MeasureElement,
+	previousRow: (key: string) => MeasuredElement | undefined,
+): MeasureElement {
+	return (kind, data, width, lod, opts, key, revision) => {
+		const ready = getKatexRuntime() !== null;
+		const previous = ready && key ? previousRow(key) : undefined;
+		const useSlots = !ready || (previous && deferredRows.has(previous));
+		const outer = deferredScope;
+		deferredScope = useSlots ? { used: false } : undefined;
+		try {
+			// A fresh pane may already have measured this same key exactly. Never
+			// borrow its geometry when remeasuring a row committed before the load.
+			const row = measure(
+				kind,
+				data,
+				width,
+				lod,
+				opts,
+				key,
+				ready && useSlots ? `${revision}~math-slots` : revision,
+			);
+			if (deferredScope?.used) deferredRows.add(row);
+			return row;
+		} finally {
+			deferredScope = outer;
+		}
+	};
+}
+
+/** Standalone parser consumers without a coordinator keep their literal-text fallback. */
 export function markdownMathSupport(): MathSupport | undefined {
+	if (deferredScope) {
+		deferredScope.used = true;
+		return deferredMath;
+	}
 	const katex = getKatexRuntime();
 	if (!katex) return undefined;
 	// Both resolvers cover scripts KaTeX has no metrics for (CJK): `glyphWidth` fixes
@@ -42,12 +83,15 @@ export function markdownMathSupport(): MathSupport | undefined {
  * different `marginTop` must re-wrap the block in a copy.
  */
 export function preparedMarkdownBlocks(markdown: string, sourceRanges = false): PreparedBlock[] {
-	// The KaTeX revision joins the key so bodies prepared before the runtime landed
-	// (formulas as literal text) are not served once it can measure them.
+	// Most measured rows contain no formulas at all. They need no slot scope
+	// or math-specific cache entry, even if another pane has loaded the chunk.
+	if (!/\$|\\[([]|```|~~~/.test(markdown)) {
+		return getPreparedMarkdownBlocks(markdown, undefined, 0, sourceRanges);
+	}
 	return getPreparedMarkdownBlocks(
 		markdown,
 		markdownMathSupport(),
-		getKatexRevision(),
+		deferredScope ? "slots" : getKatexRevision(),
 		sourceRanges,
 	);
 }

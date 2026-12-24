@@ -7,6 +7,7 @@ import {
 	type NarratorDisplayMessage,
 	validateDisplayPageRequest,
 } from "../lib/db-worker/display-page-protocol";
+import { displayOutputLimit } from "../lib/db-worker/display-window";
 import { workerFailureDetails } from "../lib/db-worker/failure";
 import { runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
 import { AppError } from "../lib/errors";
@@ -61,8 +62,12 @@ export type NarratorDisplayPageSource =
 
 export interface NarratorDisplayReadOptions {
 	ioBudget: number;
+	boundedHistory?: boolean;
+	historyAnchor?: number;
 	/** May lower, never increase, the raw-byte admission ceiling. */
 	maxRawBytes?: number;
+	/** Accumulate worker-measured projection sizes without re-encoding on the HTTP thread. */
+	onOutputBytes?: (bytes: number) => void;
 	signal?: AbortSignal;
 	/** May lower, never increase, the hard total deadline. */
 	timeoutMs?: number;
@@ -135,18 +140,29 @@ function validatePortResult(
 	if (
 		!result ||
 		!Array.isArray(result.messages) ||
-		result.messages.length !== request.messageIds.length ||
+		(request.historyAnchor === undefined
+			? result.messages.length !== request.messageIds.length
+			: !result.messages.length || result.messages.length > request.messageIds.length) ||
 		!Number.isSafeInteger(result.rawBytes) ||
 		result.rawBytes < 0 ||
 		result.rawBytes > (request.maxRawBytes ?? DISPLAY_PAGE_LIMITS.maxRawBytes) ||
 		!Number.isSafeInteger(result.outputBytes) ||
 		result.outputBytes < 2 ||
-		result.outputBytes > DISPLAY_PAGE_LIMITS.maxOutputBytes
+		result.outputBytes > displayOutputLimit(request, DISPLAY_PAGE_LIMITS.maxOutputBytes)
 	)
 		throw unavailable("invalid or over-budget port response");
+	// A short window is legal only if it is contiguous, contains the requested
+	// anchor and stays in the original authorized order. Never accept an interior gap.
+	const start = result.messages.length ? request.messageIds.indexOf(result.messages[0]?.id) : 0;
+	if (
+		start < 0 ||
+		(request.historyAnchor !== undefined &&
+			(start > request.historyAnchor || start + result.messages.length <= request.historyAnchor))
+	)
+		throw unavailable("port omitted the history anchor");
 	let rows = result.messages.length;
 	for (const [index, message] of result.messages.entries()) {
-		if (message.id !== request.messageIds[index] || !Array.isArray(message.toolCalls))
+		if (message.id !== request.messageIds[start + index] || !Array.isArray(message.toolCalls))
 			throw unavailable("port returned an unexpected message");
 		rows += message.toolCalls.length;
 		if (rows > DISPLAY_PAGE_LIMITS.maxRows) throw unavailable("port returned too many tools");
@@ -223,6 +239,8 @@ export async function readNarratorDisplayMessages(
 		kind: "displayPageMessages",
 		messageIds: [...authorizedMessageIds],
 		ioBudget: options.ioBudget,
+		...(options.boundedHistory && { boundedHistory: true }),
+		...(options.historyAnchor !== undefined && { historyAnchor: options.historyAnchor }),
 		...(options.maxRawBytes !== undefined && { maxRawBytes: options.maxRawBytes }),
 		deadlineAt: startedAt + Math.min(timeoutMs, DISPLAY_PAGE_LIMITS.timeoutMs),
 		// PostgreSQL is still written in the legacy shape only.
@@ -295,6 +313,7 @@ export async function readNarratorDisplayMessages(
 		const messages = await Promise.race([execution, cancelled]);
 		// Timer callbacks can be delayed; successful delivery still obeys the absolute cutoff.
 		assertSuccessfulSettlement();
+		options.onOutputBytes?.(outputBytes);
 		return messages;
 	} catch (error) {
 		throw mapReadError(controller.signal.aborted ? controller.signal.reason : error);

@@ -40,21 +40,23 @@ import {
 } from "@shared/file-reference";
 import { localFileDirectory } from "@shared/markdown-file-path";
 import { IconCheck, IconCopy, IconDownload, IconRefresh } from "@tabler/icons-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFileSystemCapability } from "../../../hooks/usePlatform";
-import { ApiError, api, authorizedFetch, readFetchError } from "../../../lib/api";
+import { api, ApiError, authorizedFetch, readFetchError } from "../../../lib/api";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import { saveBlobAsFile } from "../../../lib/file-download";
 import { formatLocaleNumber } from "../../../lib/intl-format";
 import { getShikiLang } from "../../../lib/shiki-lang";
-import { ImageViewer } from "../../common/ImageViewer";
 import { useImageViewer } from "../../common/image-viewer-context";
+import { ImageViewer } from "../../common/ImageViewer";
 import { TruncatedText } from "../../common/TruncatedText";
-import { FileReferenceScopeProvider, useFileReferenceScope } from "../composer/FileReferenceScope";
 import { savedSelectionReference } from "../composer/file-reference-input";
+import { FileReferenceScopeProvider, useFileReferenceScope } from "../composer/FileReferenceScope";
 import { ContentViewer } from "../content/ContentViewer";
+import { fractionToScroll, scrollFraction } from "../file-editor/editor-mode-prefs";
 import { MonacoEditor } from "../file-editor/MonacoEditor";
+import { restoreWhenScrollable, useFileReadingPosition } from "../file-panel/file-reading-position";
 import {
 	type FilePreviewType,
 	getFilePreviewType,
@@ -63,6 +65,7 @@ import {
 } from "../file-panel/FilePreviewModal";
 import { MAX_FILE_HIGHLIGHT_CODE_CHARS } from "../markdown/highlight-cache";
 import { MarkdownContent } from "../markdown/MarkdownContent";
+import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { filePanelBaseName } from "../panels/panel-kind";
 import { DocumentPreview } from "./DocumentPreview";
 import {
@@ -71,13 +74,13 @@ import {
 	isDocumentPath,
 	isLegacyDocumentPath,
 } from "./file-viewer-modes";
-import { StructuredNodeTree } from "./StructuredNodeTree";
 import {
 	detectStructuredFormat,
 	isStructuredParseError,
 	parseStructured,
 	type StructuredNode,
 } from "./structured-parse";
+import { StructuredNodeTree } from "./StructuredNodeTree";
 
 export { availableModes, type FileViewerMode, isMarkdownPath } from "./file-viewer-modes";
 
@@ -262,7 +265,7 @@ export function FileViewerContent({
 	}, [defaultMode]);
 
 	// Fetch text here; binary previews own their request and object URL lifecycle.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the intentional re-fetch trigger
+	// reloadToken is the intentional re-fetch trigger
 	useEffect(() => {
 		const updateLoad = (next: LoadState) => {
 			liveLoadRef.current = { key: readKey, value: next };
@@ -391,9 +394,7 @@ export function FileViewerContent({
 	// cut mid-token, so any parser would either fail or (worse) succeed on a
 	// partial document and present it as complete.
 	const parsed = useMemo(():
-		| { nodes: StructuredNode[]; truncated: boolean }
-		| { error: string }
-		| null => {
+		{ nodes: StructuredNode[]; truncated: boolean } | { error: string } | null => {
 		if (!structuredFormat || load.text == null || load.truncated) return null;
 		return parseStructured(load.text, structuredFormat);
 	}, [structuredFormat, load.text, load.truncated]);
@@ -405,6 +406,33 @@ export function FileViewerContent({
 	// The effective mode: nodes can only render from a complete, parsed document.
 	const effectiveMode: FileViewerMode =
 		sourceOnly || (mode === "node" && nodeUnavailable) ? "raw" : mode;
+	const visible = useEditorPanelVisible();
+	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
+	const viewport = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const el = viewport.current;
+		if (!el || !visible || effectiveMode === "raw") return;
+		const saved = reading.current;
+		const cancel =
+			saved?.mode === effectiveMode && saved.offset > 0
+				? restoreWhenScrollable(el, () => {
+						if (reading.current === saved)
+							el.scrollTop = fractionToScroll(saved.offset, el.scrollHeight, el.clientHeight);
+					})
+				: undefined;
+		const remember = () => {
+			if (el.clientHeight > 0 && el.scrollHeight > el.clientHeight)
+				reading.remember(
+					effectiveMode,
+					scrollFraction(el.scrollTop, el.scrollHeight, el.clientHeight),
+				);
+		};
+		el.addEventListener("scroll", remember, { passive: true });
+		return () => {
+			cancel?.();
+			el.removeEventListener("scroll", remember);
+		};
+	}, [visible, reading, effectiveMode, reloadToken]);
 	const sourcePath = load.target?.path ?? filePath;
 	const sourceDeviceId = load.target?.deviceId ?? deviceId;
 	const quoteSelection = (range: FileSelection) => {
@@ -547,7 +575,11 @@ export function FileViewerContent({
 		<FileReferenceScopeProvider value={viewerScope}>
 			<Box style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden" }}>
 				{header}
-				<Box style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+				<Box
+					ref={viewport}
+					data-file-viewer-viewport
+					style={{ flex: 1, minHeight: 0, overflow: "auto" }}
+				>
 					{!previewSupported ? (
 						<Box p="md">
 							<Text size="sm" c="dimmed">
@@ -860,6 +892,8 @@ function FileBody({
 			<Box p="xs">
 				<ContentViewer
 					content={text}
+					truncated={truncated}
+					lineNumbers
 					title={fileName}
 					language={lang}
 					maxHighlightChars={MAX_FILE_HIGHLIGHT_CODE_CHARS}

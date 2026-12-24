@@ -65,6 +65,8 @@ export interface DirectoryBlacklistRule extends PermissionRuleBase {
 	pathFlavor: PathFlavor;
 	pathKey: string;
 	denyLevel: "denyWrite" | "denyAll";
+	/** The narrator or project holding this rule, so a refusal can say where to change it. */
+	ownerId?: string;
 }
 
 export interface CommandWhitelistRule extends PermissionRuleBase {

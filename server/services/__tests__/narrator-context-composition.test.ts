@@ -125,6 +125,105 @@ test("a request pin stays put after later messages arrive", async () => {
 	expect(shown.segments.some((segment) => segment.chars === 50)).toBe(false);
 });
 
+test("compact calibration keeps each request's token/character pair and counts the live tail", async () => {
+	const startedAt = "2026-10-05T00:00:00Z";
+	await service.storeFinalUsage("n", {
+		requestId: "measured",
+		startedAt,
+		source: "usage",
+		percentage: 50,
+		contextWindow: 1000,
+		occupiedTokens: 500,
+		inputCharacters: { totalChars: 2000, systemChars: 50, toolsChars: 20 },
+		composition: null,
+	});
+	database.run("UPDATE narrators SET context_summary_chars=15 WHERE id='n'");
+	message("old", 1, [{ category: "user", chars: 100 }]);
+	await service.freezeForRequest(
+		"n",
+		{ totalChars: 3000, systemChars: 51, toolsChars: 22 },
+		"next",
+		startedAt,
+		15,
+	);
+	const basis = await service.compactBasis("n");
+	expect(basis).toEqual({
+		tokensPerChar: 0.25,
+		systemChars: 36,
+		toolsChars: 22,
+	});
+	message("boundary", 2, [], "system");
+	database.run("UPDATE narrator_message_refs SET is_compact=1 WHERE message_id='boundary'");
+	database.run("UPDATE narrators SET context_summary_chars=17 WHERE id='n'");
+	message("new", 3, [{ category: "user", chars: 70 }]);
+	expect((await service.get("n")).totalChars).toBe(173);
+	expect(await service.liveCharacters("n")).toMatchObject({ summaryChars: 17, historyChars: 70 });
+	await service.flushUsage("n");
+	expect((await service.compactBasis("n")).tokensPerChar).toBeUndefined();
+});
+
+test("a multimodal prompt is not a measure of token density for retained text", async () => {
+	await service.storeFinalUsage("n", {
+		requestId: "with-image",
+		startedAt: "2026-10-05T00:00:00Z",
+		source: "usage",
+		percentage: 50,
+		contextWindow: 20_000,
+		occupiedTokens: 10_000,
+		inputCharacters: { totalChars: 20_000, systemChars: 1000, toolsChars: 200, hasMedia: true },
+		composition: null,
+	});
+	expect(await service.compactBasis("n")).toEqual({
+		tokensPerChar: undefined,
+		systemChars: 1000,
+		toolsChars: 200,
+	});
+});
+
+test("never publishes a partial compact estimate when history exceeds the viewer limit", async () => {
+	for (let i = 0; i < 17; i++) {
+		message(
+			`m${i}`,
+			i,
+			Array.from({ length: 256 }, () => ({ category: "user", chars: 1 })),
+		);
+	}
+	expect(await service.liveCharacters("n")).toBeNull();
+});
+
+test("request pin retains tool attribution after flush, without leaking payloads or changing totals", async () => {
+	const { countInputCharacters } = await import("../../lib/agent/input-characters");
+	const counts = await countInputCharacters(
+		{
+			system: "system",
+			tools: [{ name: "Read", description: "private definition" }],
+			input: [
+				{ type: "function_call", call_id: "private-id", name: "Read", arguments: "private input" },
+				{ type: "function_call_output", call_id: "private-id", output: { name: "private result" } },
+			],
+		},
+		undefined,
+		{ includeComposition: true },
+	);
+	if (!counts) throw new Error("Missing provider character counts");
+	const pin = await service.freezeForRequest("n", counts, "request", "2026-10-05T00:00:00Z", 2);
+	await service.flushUsage("n");
+	expect(storedUsage()).not.toContain("Read");
+	const result = await createContextCharacterService(database).get("n");
+	expect(result.generation).toBe(pin?.generation ?? null);
+	expect(result.totalChars).toBe(counts.totalChars);
+	expect(JSON.stringify(result)).not.toContain("private");
+	expect(result.segments.slice(2).map((s) => s.category)).toEqual([
+		"toolCall",
+		"toolResult",
+		"toolDefinition",
+	]);
+	for (const segment of result.segments.slice(2)) {
+		expect(segment.tools).toEqual([{ name: "Read", chars: segment.chars }]);
+	}
+	expect(result.totals.every((s) => !s.tools)).toBe(true);
+});
+
 test("a shared write during pinning leaves the request unclassified", async () => {
 	message("shared", 1, [{ category: "user", chars: 5 }]);
 	const pending = service.freezeForRequest(
@@ -279,4 +378,79 @@ test("a run end writes what a request left held, once", async () => {
 	database.run(CLEAR_STORED_USAGE);
 	await service.flushUsage("n");
 	expect(storedUsage()).toBeNull();
+});
+
+/** A file database (so reads can go to a worker) with this file's schema and history. */
+async function withFileDatabase(
+	run: (file: Database, mainSql: () => string[]) => Promise<void>,
+): Promise<void> {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const dir = mkdtempSync(join(tmpdir(), "context-composition-worker-"));
+	const memory = database;
+	try {
+		database = new Database(join(dir, "db.sqlite"));
+		database.run("PRAGMA journal_mode=WAL");
+		for (const { sql } of memory
+			.query("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")
+			.all() as { sql: string }[])
+			database.run(sql);
+		database.run("INSERT INTO narrators(id) VALUES ('n')");
+		for (let i = 0; i < 100; i++) message(`m${i}`, i, [{ category: "user", chars: 2 }]);
+		const file = database;
+		const query = mock(file.query.bind(file));
+		const prepare = mock(file.prepare.bind(file));
+		file.query = query as typeof file.query;
+		file.prepare = prepare as typeof file.prepare;
+		await run(file, () =>
+			[...query.mock.calls, ...prepare.mock.calls]
+				.map(([sql]) => String(sql))
+				.filter((sql) => /narrator_message_refs|FROM narrators/.test(sql)),
+		);
+	} finally {
+		database.close();
+		database = memory;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("the viewer's composition reads history in a database worker", async () => {
+	await withFileDatabase(async (file, mainSql) => {
+		const result = await createContextCharacterService(file).get("n");
+		expect(result.totalChars).toBe(200);
+		expect(mainSql()).toEqual([]);
+	});
+});
+
+test("without a worker the viewer's read fails instead of running on the main connection", async () => {
+	const previous = process.env.NARRAFORK_DB_WORKER;
+	process.env.NARRAFORK_DB_WORKER = "off";
+	const { resetDbWorkerPoolForTest } = await import("../../lib/db-worker/pool");
+	await resetDbWorkerPoolForTest();
+	try {
+		await withFileDatabase(async (file, mainSql) => {
+			await expect(createContextCharacterService(file).get("n")).rejects.toThrow();
+			expect(mainSql()).toEqual([]);
+		});
+	} finally {
+		if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
+		else process.env.NARRAFORK_DB_WORKER = previous;
+		await resetDbWorkerPoolForTest();
+	}
+});
+
+test("a cancelled viewer read cancels its worker read", async () => {
+	const { workerReadContextQuery } = await import("../context-composition-history");
+	await withFileDatabase(async (file, mainSql) => {
+		const controller = new AbortController();
+		const reading = workerReadContextQuery(file, controller.signal).all(
+			"SELECT message_id FROM narrator_message_refs WHERE narrator_id = ?",
+			["n"],
+		);
+		controller.abort();
+		await expect(reading).rejects.toThrow();
+		expect(await workerReadContextQuery(file).all("SELECT 1 AS one", [])).toEqual([{ one: 1 }]);
+		expect(mainSql()).toEqual([]);
+	});
 });

@@ -64,7 +64,7 @@ export interface SerializedCodexSession {
 	warnings: ReturnType<WarningCollector["list"]>;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: rollout rows are open-ended external data
+// rollout rows are open-ended external data
 type Row = Record<string, any>;
 
 class MonotonicClock {

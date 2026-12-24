@@ -976,15 +976,17 @@ export class RevertSelectionService {
 			});
 			return;
 		}
-		const isUiShow = tool.toolName === "GenUI" && tool.genUiAction === "show";
+		const isReadOnlyUi =
+			tool.toolName === "GenUI" && (tool.genUiAction === "show" || tool.genUiAction === "request");
 		const isFileTool =
 			["Write", "Edit", "StructSed"].includes(tool.toolName) ||
-			(tool.toolName === "GenUI" && !isUiShow);
+			(tool.toolName === "GenUI" && !isReadOnlyUi);
 		const isDelegationTool = ["Agent", "Task"].includes(tool.toolName);
 		if (!isFileTool && !isDelegationTool) {
 			this.add(state, state.result.noDiskTools, {
 				toolCallId: tool.id,
-				reason: isUiShow || READ_ONLY_TOOLS.has(tool.toolName) ? "read_only" : "non_file_change",
+				reason:
+					isReadOnlyUi || READ_ONLY_TOOLS.has(tool.toolName) ? "read_only" : "non_file_change",
 			});
 			return;
 		}
@@ -1506,9 +1508,11 @@ const refSelect = (db: Database) => {
  FROM narrator_message_refs r LEFT JOIN narrator_messages m ON m.id = r.message_id`;
 };
 const TOOL_SELECT = `SELECT id, narrator_id AS narratorId, message_id AS messageId, tool_use_id AS toolUseId, tool_name AS toolName, status,
- CASE WHEN tool_name = 'GenUI' AND octet_length(input_json) <= 8192
- THEN CASE WHEN json_valid(input_json) THEN CASE WHEN json_extract(input_json, '$.action') = 'show'
- THEN 'show' ELSE 'create' END END END AS genUiAction,
+ CASE WHEN tool_name = 'GenUI' AND file_change_operation_id IS NULL THEN CASE
+ WHEN EXISTS (SELECT 1 FROM narrator_questions q WHERE q.tool_call_id = narrator_tool_calls.id)
+ THEN 'request'
+ WHEN octet_length(input_json) <= 8192 THEN CASE WHEN json_valid(input_json) THEN CASE
+ WHEN json_extract(input_json, '$.action') = 'show' THEN 'show' ELSE 'create' END END END END AS genUiAction,
  is_background AS isBackground, execution_identity_version AS executionIdentityVersion, execution_origin_tool_call_id AS executionOriginToolCallId,
  execution_attempt AS executionAttempt, file_change_operation_id AS fileChangeOperationId, execution_device_id AS executionDeviceId,
  execution_path_flavor AS executionPathFlavor, resolved_file_path AS resolvedFilePath, canonical_file_path AS canonicalFilePath,

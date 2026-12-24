@@ -24,16 +24,15 @@ describe("TokenDance recovery notifications", () => {
 		openTokenDanceRecharge(target);
 		expect(count).toBe(1);
 	});
-	it.each([
-		"top_up_balance",
-		"reauthorize_api_key",
-		"api_key_quota",
-	])("preserves only the confirmed %s recovery action", (action) => {
-		expect(getTokenDanceRecoveryDetail(error(action))).toEqual({
-			action,
-			narratorId: "narrator-one",
-		});
-	});
+	it.each(["top_up_balance", "reauthorize_api_key", "api_key_quota"])(
+		"preserves only the confirmed %s recovery action",
+		(action) => {
+			expect(getTokenDanceRecoveryDetail(error(action))).toEqual({
+				action,
+				narratorId: "narrator-one",
+			});
+		},
+	);
 	it("ignores unknown actions and other providers", () => {
 		expect(getTokenDanceRecoveryDetail(error("open_arbitrary_url"))).toBeUndefined();
 		expect(getTokenDanceRecoveryDetail(error("top_up_balance", "nug"))).toBeUndefined();

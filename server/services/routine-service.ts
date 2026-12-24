@@ -1,4 +1,4 @@
-import { readQuery } from "../db/worker-read";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 /**
  * Routine service — manages enabling/disabling built-in routines.
  *
@@ -9,23 +9,22 @@ import { readQuery } from "../db/worker-read";
  *
  * When disabled, the corresponding file/command entry is removed.
  */
-
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	applyToolRoutineMode,
 	clearToolRoutineMode,
 	isPreloadedMode,
-	type RoutineModeConfig,
 	resolveEffectiveToolRoutineMode,
 	resolveProjectToolRoutineModeOverride,
 	resolveToolRoutineMode,
+	type RoutineModeConfig,
 	type ToolRoutineMode,
 	type ToolRoutineModeOverride,
 } from "@shared/routine-modes";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { projects, userPreferences } from "../db/schema";
+import { readQuery } from "../db/worker-read";
 import { userPreferencesLock } from "../lib/async-mutex";
 import {
 	type BuiltinRoutine,

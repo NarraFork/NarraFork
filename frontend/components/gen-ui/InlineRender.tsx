@@ -1,92 +1,20 @@
 import { subscribeHostPresentation } from "@frontend/components/plugins/host-presentation";
-import { api } from "@frontend/lib/api";
-import { Alert, Box, Button, Group, Loader, Text } from "@mantine/core";
+import { ApiError, getAuthSnapshot } from "@frontend/lib/api/client";
+import { SubmissionOutcomeUnknown } from "@frontend/lib/narrator-submission";
+import { Alert, Group, Loader, Stack, Text } from "@mantine/core";
+import { isCanvasNarratorId, isCanvasRef } from "@shared/canvas";
 import { parseUiMarkup } from "@shared/gen-ui-markup";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { answerGenUiForm, loadUiRuntime, type UiRuntime } from "./kit-client";
+import { sendCanvasMessage } from "./canvas-actions";
+import { submittedText, useFormDelivery } from "./form-delivery";
+import { loadUiRuntime, type UiRuntime } from "./kit-client";
 import { createPreviewShell, readPreviewTheme } from "./preview-shell";
+import { useCanvasView } from "./preview-target";
+import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
+import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
 import { readUiState, subscribeUiState, writeUiState } from "./shared-state";
-
-function httpUrl(value: string): string | null {
-	try {
-		const url = new URL(value);
-		return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-	} catch {
-		return null;
-	}
-}
-
-interface SubmittedForm {
-	message: string;
-	fields: Record<string, unknown>;
-}
-
-/** Forms this page has answered: each waiting call takes one answer. */
-const answeredForms = new Set<string>();
-
-type FormValue = string | number | boolean | null | FormValue[];
-const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-
-function flatValue(value: unknown): string | number | boolean | null {
-	if (value === null || value === undefined) return null;
-	if (typeof value === "number") return Number.isFinite(value) ? value : null;
-	if (typeof value === "boolean") return value;
-	return (typeof value === "string" ? value : (JSON.stringify(value) ?? "")).slice(0, 2000);
-}
-
-/**
- * The values a submit() carried, in the shape the server accepts: named fields of plain
- * values or flat lists, small enough to send. The frame is not trusted to have done it.
- */
-export function readSubmittedForm(data: {
-	message?: unknown;
-	fields?: unknown;
-}): SubmittedForm | null {
-	const { message, fields } = data;
-	if (typeof message !== "string" || !fields || typeof fields !== "object" || Array.isArray(fields))
-		return null;
-	const out: Record<string, FormValue> = {};
-	for (const name of Object.keys(fields).slice(0, 200)) {
-		if (!FIELD_NAME.test(name) || name === "__proto__") continue;
-		const value = (fields as Record<string, unknown>)[name];
-		out[name] = Array.isArray(value) ? value.slice(0, 200).map(flatValue) : flatValue(value);
-	}
-	// Long answers are cut evenly rather than the whole submit being refused.
-	const names = Object.keys(out);
-	const room = Math.floor(28_000 / Math.max(1, names.length) / 2);
-	if (JSON.stringify(out).length > 30_000)
-		for (const name of names) {
-			const value = out[name];
-			out[name] = Array.isArray(value)
-				? value.map((item) => (typeof item === "string" ? item.slice(0, 40) : item))
-				: typeof value === "string"
-					? value.slice(0, room)
-					: (value ?? null);
-		}
-	return { message: message.trim().slice(0, 2000), fields: out };
-}
-
-const shownValue = (value: unknown): string =>
-	value === null || value === undefined
-		? ""
-		: Array.isArray(value)
-			? value.map(shownValue).join(", ")
-			: String(value);
-
-/**
- * What a submit says, built here from the values that will actually be sent: the reader
- * confirms, and the chat or the agent receives, the same thing.
- */
-export function submittedText(form: SubmittedForm): string {
-	const names = Object.keys(form.fields);
-	const room = Math.max(40, Math.floor((1900 - form.message.length) / Math.max(1, names.length)));
-	const lines = names.map((name) => {
-		const text = shownValue(form.fields[name]);
-		return `${name}: ${text.length > room ? `${text.slice(0, room - 1)}…` : text}`;
-	});
-	return [form.message, ...lines].filter(Boolean).join("\n").slice(0, 2000);
-}
 
 /**
  * Renders UI markup in the chat row, re-rendering as the markup grows.
@@ -104,8 +32,12 @@ export function InlineRender({
 	title,
 	runtime: recorded,
 	formToolUseId,
+	toolCallId,
+	toolUseId,
+	canvasId,
 	stateKey,
 	onSubmitted,
+	onRequestSubmit,
 }: {
 	narratorId: string;
 	source: string;
@@ -117,19 +49,39 @@ export function InlineRender({
 	runtime?: "builtin" | "project";
 	/** A `wait: true` call is holding open for this UI: submit() answers it. */
 	formToolUseId?: string;
+	/** Only a published markup receipt, never iframe data or a provisional draft key, can send chat. */
+	toolCallId?: string;
+	toolUseId?: string;
+	canvasId?: string;
 	/** Identifies the card: frames with the same key share what the reader entered. */
 	stateKey?: string;
 	/** The answer reached the waiting call: the card has nothing left to ask. */
 	onSubmitted?: () => void;
+	/** Dedicated request channel. Never reinterpret actions as chat or wait-form replies. */
+	onRequestSubmit?: (input: { fields?: unknown; message?: unknown; value?: unknown }) => void;
 }) {
+	const request = !!onRequestSubmit;
 	const { t } = useTranslation("narrator");
 	const [runtime, setRuntime] = useState<UiRuntime | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [link, setLink] = useState<string | null>(null);
-	const [prompt, setPrompt] = useState<string | null>(null);
-	// What a confirmed prompt delivers: a submit() also carries the form's values.
-	const promptForm = useRef<SubmittedForm | null>(null);
-	const [sendFailed, setSendFailed] = useState(false);
+	const [generation] = useState(() => getAuthSnapshot().generation);
+	const [action, setAction] = useState<PreviewAction | null>(null);
+	const [sendError, setSendError] = useState<
+		"sendUnavailable" | "sendTooLong" | "sendFailed" | "sendUnknown" | "sendExpired"
+	>();
+	const { conversationId = narratorId, targetNarratorId = conversationId } = useCanvasView();
+	const publication = useMemo(() => {
+		const ref = { narratorId, toolUseId, toolCallId, canvasId };
+		return !live &&
+			!request &&
+			formToolUseId === undefined &&
+			canvasId &&
+			isCanvasRef(ref) &&
+			isCanvasNarratorId(targetNarratorId)
+			? ref
+			: null;
+	}, [narratorId, toolUseId, toolCallId, canvasId, live, request, formToolUseId, targetNarratorId]);
+	const sending = useRef<AbortSignal | null>(null);
 	const [navigated, setNavigated] = useState(false);
 	const loads = useRef(0);
 	const frame = useRef<HTMLIFrameElement>(null);
@@ -145,14 +97,19 @@ export function InlineRender({
 	// would otherwise still see the previous runtime and send a project-kit prompt.
 	const runtimeNow = useRef(runtime);
 	runtimeNow.current = runtime;
-	// Read at click time too: the call stops waiting while the card stays on screen.
-	const formNow = useRef(formToolUseId);
-	formNow.current = formToolUseId;
+	const { prepareForm, formFailed, submitting } = useFormDelivery({
+		narratorId,
+		formToolUseId,
+		toolCallId,
+		stateKey,
+		documentKey: navigated ? null : (runtime?.id ?? null),
+		onSubmitted,
+	});
 	latest.current = { source, live };
 
 	useEffect(() => {
 		const controller = new AbortController();
-		void loadUiRuntime(narratorId, controller.signal, recorded)
+		void loadUiRuntime(narratorId, controller.signal, request ? "builtin" : recorded)
 			.then((next) => {
 				if (controller.signal.aborted) return;
 				setError(null);
@@ -166,7 +123,7 @@ export function InlineRender({
 					setError(reason instanceof Error ? reason.message : "Component kit unavailable");
 			});
 		return () => controller.abort();
-	}, [narratorId, recorded]);
+	}, [narratorId, recorded, request]);
 
 	// Fixed for the life of the frame: the document must only ever be replaced together
 	// with its iframe (a runtime change), so that a "left" notice from this iframe's
@@ -174,82 +131,66 @@ export function InlineRender({
 	const failureMessage = useRef(t("genUi.renderFailed")).current;
 	const srcDoc = useMemo(
 		() =>
-			runtime
+			runtime && !(request && runtime.kit)
 				? createPreviewShell(runtime, readPreviewTheme(), failureMessage, {
 						mode: "markup",
 						kit: runtime.kit,
+						request,
 					})
 				: null,
-		[runtime, failureMessage],
+		[runtime, failureMessage, request],
 	);
 	// A new document has not announced itself yet, whatever the previous one did.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: srcDoc is the trigger, not an input.
-	useEffect(() => {
+	// srcDoc is the trigger, not an input.
+	useLayoutEffect(() => {
 		ready.current = false;
 		loads.current = 0;
-		confirming.current = false;
 		setNavigated(false);
-		setLink(null);
-		setPrompt(null);
-		promptForm.current = null;
 	}, [srcDoc]);
+	// Neither a delayed confirmation nor a late error may follow a retargeted view.
+	useLayoutEffect(() => {
+		confirming.current = false;
+		sending.current = null;
+		lastSent.current = 0;
+		setAction(null);
+		setSendError(undefined);
+	}, [
+		srcDoc,
+		publication,
+		conversationId,
+		targetNarratorId,
+		live,
+		formToolUseId,
+		toolCallId,
+		stateKey,
+	]);
 
 	const send = useCallback(
 		(text: string): boolean => {
+			// A new account's token can be visible before its storage event arrives.
+			if (!publication || getAuthSnapshot().generation !== generation) return false;
 			// One click is one message; a double click or a held key is not two.
-			if (Date.now() - lastSent.current < 1000) return false;
+			if (sending.current || Date.now() - lastSent.current < 1000) return false;
 			lastSent.current = Date.now();
-			setSendFailed(false);
-			void api.sendNarratorMessage(narratorId, text.slice(0, 2000)).catch(() => {
-				// The UI the reader was using stays; only the failed send is reported.
-				lastSent.current = 0;
-				setSendFailed(true);
-			});
-			return true;
-		},
-		[narratorId],
-	);
-
-	// A submit() answers the call waiting on this form when there is one; once that call
-	// has ended (answered, timed out, stopped) the click is a chat message like any other.
-	const deliver = useCallback(
-		(text: string, form: SubmittedForm | null): boolean => {
-			const toolUseId = formNow.current;
-			if (!form || !toolUseId) return send(text);
-			// The call takes one answer; a later click on this form while its row still says
-			// it waits (or from the expanded view) is not a second message.
-			if (answeredForms.has(toolUseId)) return false;
-			if (Date.now() - lastSent.current < 1000) return false;
-			lastSent.current = Date.now();
-			setSendFailed(false);
-			// The card shows the form as soon as the markup has streamed, a moment before the
-			// call starts waiting: while the row still says it waits, try again shortly.
-			const attempt = async (tries: number): Promise<void> => {
-				const result = await answerGenUiForm(narratorId, toolUseId, {
-					status: "submitted",
-					...form,
+			setSendError(undefined);
+			const signal = AbortSignal.timeout(45_000);
+			sending.current = signal;
+			void sendCanvasMessage(publication, targetNarratorId, text, signal)
+				.catch((error) => {
+					if (sending.current !== signal || getAuthSnapshot().generation !== generation) return;
+					lastSent.current = 0;
+					if (error instanceof SubmissionOutcomeUnknown)
+						setSendError(error.reason === "expired" ? "sendExpired" : "sendUnknown");
+					else if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status))
+						setSendError("sendUnavailable");
+					else setSendError("sendFailed");
+				})
+				.finally(() => {
+					if (sending.current === signal) sending.current = null;
 				});
-				if (result === "answered") {
-					answeredForms.add(toolUseId);
-					if (answeredForms.size > 100)
-						answeredForms.delete(answeredForms.values().next().value as string);
-					onSubmitted?.();
-					return;
-				}
-				if (tries > 0 && formNow.current === toolUseId) {
-					await new Promise((done) => setTimeout(done, 1000));
-					return attempt(tries - 1);
-				}
-				lastSent.current = 0;
-				send(text);
-			};
-			void attempt(formNow.current === toolUseId ? 5 : 0).catch(() => {
-				lastSent.current = 0;
-				setSendFailed(true);
-			});
 			return true;
 		},
-		[narratorId, send, onSubmitted],
+		[generation, publication, targetNarratorId],
 	);
 
 	const post = useCallback(() => {
@@ -261,7 +202,7 @@ export function InlineRender({
 		target.postMessage({ type: "narrafork:ui-tree", nodes }, "*");
 	}, []);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: source and live are read through `latest`; they are listed so each change schedules one coalesced post.
+	// source and live are read through `latest`; they are listed so each change schedules one coalesced post.
 	useEffect(() => {
 		cancelAnimationFrame(pending.current);
 		pending.current = requestAnimationFrame(post);
@@ -274,6 +215,9 @@ export function InlineRender({
 			"*",
 		);
 	}, []);
+	useLayoutEffect(() => {
+		if (srcDoc && !navigated) return subscribeHostPresentation(sendTheme);
+	}, [srcDoc, navigated, sendTheme]);
 	// Reached from the frame's own announcement and from the iframe's load event: the
 	// announcement can precede this component's listener, the load event cannot.
 	const onReady = useCallback(() => {
@@ -301,8 +245,8 @@ export function InlineRender({
 		else onReady();
 	}, [onReady]);
 
-	useEffect(() => {
-		if (!srcDoc) return;
+	useLayoutEffect(() => {
+		if (!srcDoc || navigated) return;
 		const onMessage = (event: MessageEvent) => {
 			if (event.source !== frame.current?.contentWindow) return;
 			const data = event.data as {
@@ -327,49 +271,83 @@ export function InlineRender({
 				return;
 			}
 			const current = runtimeNow.current;
-			if (data?.type !== "narrafork:ui-action" || typeof data.value !== "string" || !current)
+			if (
+				data?.type !== "narrafork:ui-action" ||
+				!current ||
+				submitting.current ||
+				confirming.current
+			)
 				return;
+			if (onRequestSubmit) {
+				if (!current.kit && data.action === "submit") onRequestSubmit(data);
+				return;
+			}
+			const reply = data.action === "submit" || data.action === "sendPrompt";
+			// The wait flag can arrive after the button. Never infer a chat action from a stream.
+			if (reply && latest.current.live) return setSendError("sendUnavailable");
+			if (reply && formToolUseId !== undefined) {
+				setSendError(undefined);
+				const answer = prepareForm(
+					data.action === "submit" ? data : { value: data.value, message: data.value, fields: {} },
+				);
+				if (!answer) return;
+				// A project kit can post messages of its own. Confirm the actual form
+				// values, and never turn the confirmation into a chat prompt.
+				if (current.kit) {
+					confirming.current = true;
+					setAction({ kind: "form", ...answer });
+				} else answer.submit();
+				return;
+			}
+			if (typeof data.value !== "string") return;
 			if (data.action === "openLink") {
 				// Never navigate on the frame's say-so: the reader sees the URL first.
-				// A bar already on screen keeps its text until the reader answers it.
 				const url = httpUrl(data.value);
-				if (!url || confirming.current) return;
+				if (!url) return;
 				confirming.current = true;
-				setPrompt(null);
-				setLink(url);
+				setAction({ kind: "link", text: url });
 				return;
 			}
-			// submit() arrives as the text the frame composed from the bound fields: to the
-			// chat it is the same as a sendPrompt the reader triggered.
-			if (data.action !== "sendPrompt" && data.action !== "submit") return;
-			const form = data.action === "submit" ? readSubmittedForm(data) : null;
-			const text = form ? submittedText(form) : data.value.trim();
+			if (!reply) return;
+			if (!publication) return setSendError("sendUnavailable");
+			// The bridge keeps one extra character so an overlong original is detectable.
+			const message = data.action === "submit" ? data.message : data.value;
+			if (typeof message !== "string") return setSendError("sendFailed");
+			if (message.length > REQUEST_FIELD_LIMITS.text) return setSendError("sendTooLong");
+			const text =
+				data.action === "submit" ? submittedText({ message, fields: data.fields }) : message.trim();
+			if (text === null) return setSendError("sendFailed");
 			if (!text) return;
-			// The frame's gesture check guards markup, but a project kit's own code runs
-			// in that frame and can post this message itself: the reader confirms it.
-			if (current.kit) {
-				if (confirming.current) return;
+			if (text.length > REQUEST_FIELD_LIMITS.text) return setSendError("sendTooLong");
+			if (current.kit || narratorId !== conversationId || targetNarratorId !== conversationId) {
 				confirming.current = true;
-				setLink(null);
-				promptForm.current = form;
-				setPrompt(text.slice(0, 2000));
-				return;
-			}
-			deliver(text, form);
+				setSendError(undefined);
+				setAction({ kind: "prompt", text });
+			} else send(text);
 		};
 		window.addEventListener("message", onMessage);
-		const unsubscribe = subscribeHostPresentation(sendTheme);
-		return () => {
-			window.removeEventListener("message", onMessage);
-			unsubscribe();
-		};
-	}, [srcDoc, onReady, sendTheme, deliver, stateKey]);
+		return () => window.removeEventListener("message", onMessage);
+	}, [
+		srcDoc,
+		navigated,
+		onReady,
+		send,
+		publication,
+		narratorId,
+		conversationId,
+		targetNarratorId,
+		stateKey,
+		formToolUseId,
+		prepareForm,
+		submitting,
+		onRequestSubmit,
+	]);
 
 	useEffect(() => {
-		if (!sendFailed) return;
-		const timer = setTimeout(() => setSendFailed(false), 6000);
+		if (!sendError) return;
+		const timer = setTimeout(() => setSendError(undefined), 6000);
 		return () => clearTimeout(timer);
-	}, [sendFailed]);
+	}, [sendError]);
 
 	if (navigated)
 		return (
@@ -391,105 +369,47 @@ export function InlineRender({
 		return (
 			<Group gap="xs" style={{ height }} align="center" justify="center">
 				<Loader size="xs" />
-				<Text size="xs" c="dimmed">
-					{t("genUi.loading")}
-				</Text>
+				<Text size="xs">{t("genUi.loading")}</Text>
 			</Group>
 		);
-	const bar = {
-		position: "absolute",
-		insetInline: 0,
-		bottom: 0,
-		minHeight: 34,
-		background: "var(--mantine-color-body)",
-		borderTop: "1px solid var(--mantine-color-default-border)",
-	} as const;
-	const confirmText = {
-		flex: 1,
-		minWidth: 0,
-		maxHeight: 96,
-		overflow: "auto",
-		whiteSpace: "pre-wrap",
-		overflowWrap: "anywhere",
-	} as const;
 	return (
-		<Box style={{ position: "relative", height }}>
-			<iframe
-				ref={frame}
-				// A different runtime is a different document: remount instead of reusing a
-				// frame whose globals belong to the previous kit.
-				key={runtime?.id}
-				title={title}
-				sandbox="allow-scripts"
-				referrerPolicy="no-referrer"
-				srcDoc={srcDoc}
-				onLoad={onLoad}
-				style={{ width: "100%", height: "100%", border: 0, display: "block" }}
+		<Stack gap={0} mih={0} h={typeof height === "number" ? `${height}px` : height}>
+			<PreviewViewport>
+				<iframe
+					ref={frame}
+					// Remount only for a different runtime, never for zoom or new markup.
+					key={runtime?.id}
+					title={title}
+					sandbox="allow-scripts"
+					referrerPolicy="no-referrer"
+					srcDoc={srcDoc}
+					onLoad={onLoad}
+					style={previewFrameStyle}
+				/>
+			</PreviewViewport>
+			{action?.kind === "prompt" && (
+				<Text size="xs" px="xs" pt="xs" style={{ overflowWrap: "anywhere" }}>
+					{t("genUi.promptTarget")}{" "}
+					<bdi dir="ltr" data-preview-recipient>
+						{targetNarratorId}
+					</bdi>
+				</Text>
+			)}
+			{!action && sendError && (
+				<Text role="alert" size="xs" c="red" px="xs" style={{ maxHeight: "40%", overflow: "auto" }}>
+					{t(`genUi.${sendError}`)}
+				</Text>
+			)}
+			<PreviewActionBar
+				action={action}
+				formFailed={formFailed}
+				sendFailed={false}
+				onSend={send}
+				onDone={() => {
+					confirming.current = false;
+					setAction(null);
+				}}
 			/>
-			{link ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar}>
-					<Text size="xs" style={confirmText} title={link}>
-						{t("genUi.linkConfirm", { url: link })}
-					</Text>
-					<Button
-						size="compact-xs"
-						component="a"
-						href={link}
-						target="_blank"
-						rel="noopener noreferrer"
-						onClick={() => {
-							confirming.current = false;
-							setLink(null);
-						}}
-					>
-						{t("genUi.linkOpen")}
-					</Button>
-					<Button
-						size="compact-xs"
-						variant="subtle"
-						onClick={() => {
-							confirming.current = false;
-							setLink(null);
-						}}
-					>
-						{t("genUi.cancel")}
-					</Button>
-				</Group>
-			) : prompt ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar}>
-					<Text size="xs" style={confirmText} title={prompt}>
-						{t("genUi.promptConfirm", { text: prompt })}
-					</Text>
-					<Button
-						size="compact-xs"
-						onClick={() => {
-							// A click inside the quiet period leaves the bar up, so the
-							// reader can see that this text has not been sent yet.
-							if (!deliver(prompt, promptForm.current)) return;
-							confirming.current = false;
-							setPrompt(null);
-						}}
-					>
-						{t("genUi.promptSend")}
-					</Button>
-					<Button
-						size="compact-xs"
-						variant="subtle"
-						onClick={() => {
-							confirming.current = false;
-							setPrompt(null);
-						}}
-					>
-						{t("genUi.cancel")}
-					</Button>
-				</Group>
-			) : sendFailed ? (
-				<Group gap="xs" wrap="nowrap" px="xs" style={bar} role="alert">
-					<Text size="xs" c="red" truncate style={{ flex: 1, minWidth: 0 }}>
-						{t("genUi.sendFailed")}
-					</Text>
-				</Group>
-			) : null}
-		</Box>
+		</Stack>
 	);
 }

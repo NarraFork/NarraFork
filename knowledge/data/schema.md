@@ -10,6 +10,9 @@ anchors:
   - server/services/narrator-activity-stamp.ts
   - server/db/offline-connection.ts
   - server/db/schema.ts
+  - scripts/generate-postgres-schema.ts
+  - server/db/postgres-schema.ts
+  - scripts/lib/__tests__/check-postgres-schema-parity.test.ts
   - server/db/relations.ts
   - server/db/index.ts
   - server/db/ensure-columns.ts
@@ -36,24 +39,26 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
+verified_at: ebf42988349879fb8d0762f667f4ac2cc57db912
 ---
 # 表结构与 Drizzle
 
-SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`，目前 150 张表）；关系在 `relations.ts`；`db/index.ts` 把两者交给 `drizzle({ client, schema })`，导出 `db`（Drizzle）和 `sqlite`（原生 `bun:sqlite` 句柄）。
+SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`，目前 161 张表）；关系在 `relations.ts`；`db/index.ts` 把两者交给 `drizzle({ client, schema })`，导出 `db`（Drizzle）和 `sqlite`（原生 `bun:sqlite` 句柄）。
 
 ## 关键规则
 - 主键是文本：多数表 `id: text("id").primaryKey()`，值来自 `server/lib/id.ts:generateId`（nanoid，默认 21 字符）；`generateShortId` 默认 8 字符。部分关联表用复合主键（`primaryKey({ columns: [...] })`）。
+- `narrator_questions` 按 origin 区分普通问卷与 `input_request`。新表单有 `assigned_user_id`、`assignment_version`（默认 1）、`submission_id`，原工具调用唯一索引仍负责防重放。[管理员 ZIP](portability.md) 只对本次新增的本人普通会话按已核实的待答定义重建责任关系，不复制执行凭据，也不凭历史工具 ID 恢复。清理调用时按外键级联。
 - FTS5 虚拟表不在 Drizzle schema 里，由 `fts.ts` 单独管理；`drizzle.config.ts` 用 `tablesFilter: ["!*_fts*"]` 把它们排除出迁移生成。
 - 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照文件都算，`assertNotRealDatabaseInTests`）。
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。
 - 主库写事务默认 `BEGIN IMMEDIATE`（`immediate-transactions.ts`）：`openDatabase` 给原生连接装上，`index.ts:createMainDb` 给 Drizzle 句柄装上。原因是延迟事务先读后写时，只要别的连接在中间提交过，第一次写就直接报 `SQLITE_BUSY_SNAPSHOT`，`busy_timeout` 管不到；IMMEDIATE 在 BEGIN 时拿写锁，冲突在那里走 busy handler。只读又想要普通快照的事务可显式用 `.deferred()` 或 `{ behavior: "deferred" }`；嵌套事务照旧是 SAVEPOINT。默认调用（原生 `conn.transaction(fn)()`、Drizzle `db.transaction`）抛出的锁错误不在 `withDbRetry` 尝试里时会被计数并记限流日志（`lib/db-busy.ts:recordDbLockError`，见[主线程性能规则](../platform/main-thread.md)），然后原样抛出。
 - `ensure-columns.ts:ensureColumns` 在迁移后按 schema 补缺失列，兜底迁移历史与实际库分叉的情况。补列时只写默认值；某列的迁移若还要为旧行推导数据，就把同一条语句登记进 `BACKFILL_ON_ADD`，补列后紧接着执行一次（目前是 `narrator_tool_calls.output_cleared` 的 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL`），失败只记日志不阻塞启动。
 - 改 schema 必须同步 `data-portability`（`SNAPSHOT_TABLES` / `copyTable` / `clearData`），见 [数据导入导出](portability.md)。
+- 本机工作树退役表 `narrator_worktree_retirements` 按 `operation_id` 唯一标识一次操作，`(device_id, worktree_path)` 唯一。`phase` 为 `prepared` / `dispatching` / `git_removed`，`recovery_json` 记录原登记、团队项关联版本、需自动收尾的隔离工作项 ID、端口与布局；它和检出身份证据 `evidence` 合计不得大于 256 KiB。不设会随原登记或团队项删除的外键，不保存授权；事务撤登记、恢复及冲突处理见 [会话 worktree](../git/worktrees.md)。
 - `narrators.title_slug` 存 `slugifyTaskAlias(title)`，`alias_selector` 存持久化的 `subagent-alias:`。两列可空；空字符串表示已检查且没有值。旧行由 `alias-selector-backfill.ts` 在启动时补上。导入时插入和覆盖的行按当前 title 与 traits 重算，其余 NULL 行再补。
 - `narrators` 上的 `*_override` 三态列（如 `compact_use_primary_model_override`，NOT NULL 默认 `inherit`）表示会话对实例设置的覆盖；新增这类列要带默认值，旧快照导入时才不会失败。
 - `narrator_communication_nodes` 单独记录通讯父节点、原始父节点和版本，不改写会话的历史父节点或生命周期控制者；`narrator_communication_peers` 以规范排序的端点对记录一条精确的双向联系，不传递可达性，也不授予 ACL。
-- PG 的 `server/db/postgres-schema.ts` 是由 `scripts/generate-postgres-schema.ts` 从本文件转译出的生成物，文件头写明不可手改；`scripts/check-postgres-schema-parity.ts` 检查两边一致。
+- PG 的 `server/db/postgres-schema.ts` 是由 `scripts/generate-postgres-schema.ts` 从本文件转译出的生成物，用同一可执行文件的 `bun fmt` 格式化声明，覆盖清单保留严格 JSON；生成文件不可手改；`scripts/check-postgres-schema-parity.ts` 检查两边一致。增删列时同步更新 `check-postgres-schema-parity.test.ts` 的总列数及对应表断言。
 - 迁移文件不手写，流程见 [迁移](migrations.md)。
 - `type-level-claims.probe.ts` 是一份纯类型层面的反例（异步回调能通过 `=> T` / `=> void` 的包装签名），配合 `transaction-atomicity-contract.test.ts` 说明类型系统挡不住事务回调里的 async，该约束靠 `transaction-atomicity-contract.test.ts` 守。
 
@@ -73,6 +78,8 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - `server/db/relations.ts`：Drizzle relations（只覆盖部分表）。
 - `server/db/index.ts`：启动序列与后端选择（SQLite 或 PG）。
 - `server/db/connection.ts`、`ensure-columns.ts`：连接参数与补列。
+
+- `artifacts.id` 是交付文件和画布的永久 ID，`resource_key` 是发布位置的唯一查找键，`revision` 定位快照，`source_hash` 标识实际内容。`owner_user_id` 有独立索引，引用 `users.id ON DELETE SET NULL`。脱离来源后原所有者被删除时产物变成无主，`creator_id` 是历史署名，不能用它补齐。`kit_hash` 是可空的本机组件包引用（索引 `idx_artifacts_kit_hash`），不接受归档指定本机包。`narrator_questions.canvas_id` 的部分唯一索引限制每个画布只有一条 open；旧 `canvas_tool_call_id` 仍作历史来源证据，不能将它或提问调用的 `tool_call_id` 当作永久画布 ID。
 
 ## 改它时
 - 加表或加列：只改 `schema.ts`，其余按上面「加一个字段的步骤」；迁移文件、`postgres-schema.ts` 都是生成物，不手改。

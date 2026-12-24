@@ -50,7 +50,7 @@ keywords:
   - releaseUserForeignKeys
   - 删除用户
 status: draft
-verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 登录与会话令牌
 
@@ -67,6 +67,7 @@ verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 
 ## 前端与用户管理
 - `hooks/useCurrentUser.ts` 用 `lib/current-user-cache.ts`（localStorage 键 `narrafork_current_user_v1`，上限 16384 字符）做初值避免闪屏；本地初值不证明新凭据身份。`api/client.ts` 的认证快照仅含单调 generation、hasToken、已确认 userId：token 实际变化先失效，只有当前代际的登录结果或 `/auth/me` 成功才能绑定身份，A→B→A 不复用旧代际。CurrentUser 自己观察变更并重取，不依赖偏好组件挂载；迟到 401 只能清理发起时仍当前的认证。401/404 不重试。`hooks/useAuthenticatedSession.ts` 在令牌被清除时触发重定向，供主应用与独立窗口共用。
+- `generation` 只在当前页面单调，不能单独给持久草稿分键。`api/client.ts` 在实际换令牌时更新独立随机标识 `narrafork_decision_login`，同次登录刷新沿用，清令牌时移除；不把 token 或片段放进草稿键。该标识绝不代表已认证用户，也不参与请求授权。
 - 登录成功后 `hooks/useAuth.ts:applySession` 存令牌、清掉上一个账号的偏好缓存（整个 `["user-preferences"]` 前缀，侧栏标签页与单个标签的置顶状态都在其下，见[最近标签页](../../collaboration/recent-tabs.md)）、把用户写进查询 `["auth","me"]` 与本地缓存、再切换界面语言；远程构建（`REMOTE_BUILD`）改走 `remote/session` 建立会话。
 - 页面：`routes/login.tsx`、`routes/settings/profile.tsx`（头像经 `AvatarCropModal`、`UserAvatar`、`useAvatarBlobUrl`，后端 `PATCH/DELETE /api/auth/me/avatar`）、`routes/settings/security.tsx`、`routes/settings/authentication.tsx`（细节见 [登录方式](login-methods.md)）。
 - 不能降级或删除最后一个管理员（400 `LAST_ADMIN`）：`PATCH`/`DELETE /api/admin/users/:id` 在写入事务内再查一次是否还有其他管理员（`routes/admin.ts:assertAnotherAdmin`），所以两个管理员同时互相降级时，后提交的那个会被拒绝。
@@ -79,6 +80,7 @@ verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 - `server/routes/auth.ts`：所有 `/api/auth/*` 路由。
 
 ## 改它时
+- 登录与开启 TOTP 时共用 `frontend/lib/api/auth.ts:isCompleteTotp`，仅完整六位数字可提交；Mantine 10 的 `PinInput` 在被清空的中间格留下空格，不能只检查长度。恢复码走单独的输入和验证路径。
 - 加一个 `/api/auth/*` 路由：选好门（见 [会话令牌](sessions.md)），失败路径接入 `auth-attempt-limiter`；前端对应加到 `lib/api/auth.ts`。
 - 给 `users` 加指向用户的外键：要么在 schema 里声明 `onDelete`，要么在 `releaseUserForeignKeys` 里补处理（注释说明线上库无法靠改 schema 重建旧表）；子列还要有以它开头的索引，否则删一个用户就要对子表做一次全表扫描（置空与外键动作都一样）；测试 `services/__tests__/user-deletion.test.ts`、`routes/__tests__/auth-avatar-rollback.test.ts`。
 - 改 `LoginSession` 形状：`server/lib/auth.ts:buildSessionResult` 与前端 `lib/api/auth.ts`、`applySession`、缓存 `current-user-cache.ts` 要一起改。

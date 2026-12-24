@@ -37,9 +37,10 @@ function withBodies<T>(value: T): T {
 }
 
 /** v1 rows as the client keeps them: flat, each row then the rows nested under it. */
-type V1Row = { id: string; children?: V1Row[] };
+type V1Row = { id: string; children?: V1Row[]; displayLayout?: unknown };
 function flatRows(rows: readonly V1Row[], parentMessageId?: string): unknown[] {
-	return rows.flatMap(({ children = [], ...row }) => [
+	// displayLayout is the input to v2 block identities, not a second client copy.
+	return rows.flatMap(({ children = [], displayLayout: _layout, ...row }) => [
 		parentMessageId ? { ...row, parentMessageId } : row,
 		...flatRows(children, row.id),
 	]);
@@ -121,6 +122,12 @@ describe("the message page in protocol v2", () => {
 		const byId = new Map(v2.messages.map((message) => [message.id, message]));
 		expect(byId.get(input.id)?.blockIds).toEqual(rowIds(input.id));
 		expect(byId.get(stepId)?.blockIds).toEqual(rowIds(stepId));
+		expect(
+			v1.messages
+				.find((message) => message.id === stepId)
+				?.displayLayout?.map((row: { id: string }) => row.id),
+		).toEqual(rowIds(stepId));
+		expect(v2.messages.every((row) => !Object.hasOwn(row, "displayLayout"))).toBe(true);
 		const tool = v2.blocks.find((block) => block.kind === "tool");
 		expect(tool).toMatchObject({ wireId: "c1", phase: "done", messageId: stepId });
 		expect(v2.blocks.map((block) => block.kind)).toEqual([

@@ -373,8 +373,8 @@ export function createCommunicationTargetReader(
  ), candidates AS (
  SELECT n.id,substr(n.title,1,512) AS title,substr(n.handle,1,128) AS handle,n.status,${alias} AS alias,
  ${rank} AS selector_rank,${bareHandleMatch} AS bare_handle
- FROM narrators n JOIN targets t ON t.id=n.id JOIN narrator_communication_nodes c ON c.narrator_id=n.id
- WHERE n.id<>? AND n.status<>'archived' AND NOT n.hidden_from_lists AND (${guard.sql})
+ FROM narrators n JOIN narrator_communication_nodes c ON c.narrator_id=n.id
+ WHERE n.id IN (SELECT id FROM targets) AND n.id<>? AND n.status<>'archived' AND NOT n.hidden_from_lists AND (${guard.sql})
  ) SELECT * FROM candidates WHERE selector_rank IS NOT NULL ORDER BY ${order} LIMIT ?`,
 			[source, source, source, ...selectorParams, source, ...guard.params, limit],
 			options,

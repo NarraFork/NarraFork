@@ -229,7 +229,7 @@ export function validateCaptureInput(input: GenUiCaptureInput): void {
 }
 
 function abortError(signal: AbortSignal): Error {
-	return signal.reason instanceof Error ? signal.reason : new Error("GenUI capture cancelled.");
+	return signal.reason instanceof Error ? signal.reason : new Error("Canvas capture cancelled.");
 }
 
 async function withAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -318,7 +318,7 @@ export async function captureGenUiSnapshot(input: GenUiCaptureInput): Promise<Ge
 	if (activeCaptures >= CAPTURE_LIMITS.concurrency) {
 		return {
 			images,
-			diagnostics: ["GenUI capture is busy (maximum two concurrent captures)."],
+			diagnostics: ["Canvas capture is busy (maximum two concurrent captures)."],
 			failed: true,
 		};
 	}
@@ -326,7 +326,7 @@ export async function captureGenUiSnapshot(input: GenUiCaptureInput): Promise<Ge
 	const deadline = new AbortController();
 	// Reserve the final two seconds of the total budget for process/profile cleanup.
 	const timer = setTimeout(
-		() => deadline.abort(new Error("GenUI capture exceeded 30 seconds.")),
+		() => deadline.abort(new Error("Canvas capture exceeded 30 seconds.")),
 		28_000,
 	);
 	const signal = AbortSignal.any([input.signal, deadline.signal]);
@@ -582,7 +582,7 @@ export async function captureGenUiSnapshot(input: GenUiCaptureInput): Promise<Ge
 		);
 	} catch (error) {
 		failed = true;
-		diagnostics.add(error instanceof Error ? error.message : "GenUI capture failed.");
+		diagnostics.add(error instanceof Error ? error.message : "Canvas capture failed.");
 	} finally {
 		clearTimeout(timer);
 		disposing = true;

@@ -93,10 +93,10 @@ import {
 	isClaimLive,
 	isWaiting,
 	type OutlineLeaseExpiryResult,
-	type OutlineTaskSubject,
 	outlineSessionsRunHere,
-	type Reopening,
+	type OutlineTaskSubject,
 	renewOutlineTaskLeases,
+	type Reopening,
 	reopenTasks,
 } from "./tasks";
 import { subtreeNodes } from "./tree";

@@ -72,7 +72,7 @@ function Header({ title }: { title: string }) {
 						</div>
 						<Group gap="xs" wrap="nowrap" style={{ flex: "0 0 auto", marginLeft: "auto" }}>
 							{Array.from({ length: layout.visibleToolCount }, (_, i) => (
-								// biome-ignore lint/suspicious/noArrayIndexKey: fixed placeholder tools
+								// fixed placeholder tools
 								<ActionIcon key={i} size="sm" variant="subtle" data-fixture-tool>
 									<IconStar size={16} />
 								</ActionIcon>

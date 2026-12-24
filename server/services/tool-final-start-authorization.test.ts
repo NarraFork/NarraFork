@@ -15,24 +15,49 @@ import { localBackend } from "../lib/agent/execution/registry";
 import { executeTool } from "../lib/agent/tool-executor";
 import { toolRegistry } from "../lib/agent/tool-registry";
 import { bashTool } from "../lib/agent/tools/bash";
+import { computerUseTool } from "../lib/agent/tools/computer-use";
+import { modelRoutingTool } from "../lib/agent/tools/model-routing";
+import { readTool } from "../lib/agent/tools/read";
+import { webFetchTool } from "../lib/agent/tools/web-fetch";
 import { writeTool } from "../lib/agent/tools/write";
 import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/types";
+import {
+	callComputerUseTool,
+	closeAllComputerUseSessions,
+	getComputerUseSessionStatus,
+	setComputerUseSpawnOverrideForTests,
+} from "../lib/computer-use/session";
 import { generateId } from "../lib/id";
 import { withRuntimePolicyTrait } from "../lib/runtime-policy-trait";
+import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
+import { settingsUpdateLock } from "../lib/settings/write-lock";
+import { updateAgentCapabilities } from "./agent-capabilities";
+import { compileDelegationPolicy } from "./agent-runtime/policy";
 import { executionPolicyEngine } from "./execution-policy/engine";
+import { executionPolicyRepository } from "./execution-policy/repository";
 import { materializeLegacyDelegations } from "./legacy-delegation-materializer";
-import { handlePermission } from "./narrator-permission";
+import {
+	handlePermission,
+	reprocessAllPendingPermissions,
+	resolvePermission,
+} from "./narrator-permission";
 import { narratorPersistence } from "./narrator-persistence";
+import { narratorService } from "./narrator-service";
+import { pendingPermissions } from "./narrator-session-state";
 import { permissionPolicyChanges, permissionRuleService } from "./permission-rule-service";
 import {
 	buildFinalToolStartAuthorization,
 	persistPermissionResolvedInput,
 } from "./tool-final-start-authorization";
-import { resetTraitLayerCaches } from "./trait-layer-service";
+import { resetTraitLayerCaches, resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
 const { db } = await import("../db");
 toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
+toolRegistry.register(readTool);
+toolRegistry.register(webFetchTool);
+toolRegistry.register(modelRoutingTool);
+toolRegistry.register(computerUseTool);
 let cwd: string, owner: string, parentId: string;
 let actorIds: string[] = [],
 	messageIds: string[] = [],
@@ -96,19 +121,28 @@ async function actor(kind: "primary" | "subagent") {
 	return id;
 }
 async function fixture(
-	kind: "primary" | "subagent",
-	toolName: "Write" | "Bash",
+	kind: "primary" | "subagent" | { narratorId: string },
+	toolName: "Write" | "Bash" | "Read" | "WebFetch" | "ModelRouting" | "ComputerUse",
 	explicitGuard = true,
 ) {
-	const id = await actor(kind),
+	const id = typeof kind === "string" ? await actor(kind) : kind.narratorId,
 		messageId = generateId(),
 		callId = generateId(),
 		toolUseId = generateId();
 	const output = join(cwd, "effect.txt");
-	const input: Record<string, unknown> =
-		toolName === "Write"
-			? { file_path: output, content: "changed" }
-			: { command: "printf spawned > effect.txt", timeout: 2000 };
+	const input: Record<string, unknown> = {
+		Write: { file_path: output, content: "changed" },
+		Read: { file_path: output, offset: 1, limit: 1 },
+		Bash: { command: "printf spawned > effect.txt", timeout: 2000 },
+		WebFetch: { url: "https://example.invalid", mode: "readability" },
+		ModelRouting: {
+			action: "set",
+			scope: "global",
+			rule: { mode: "smart", factors: [] },
+			revision: "initial",
+		},
+		ComputerUse: { action: "list_apps" },
+	}[toolName];
 	const tu: AgentToolUse = { name: toolName, toolUseId, input };
 	messageIds.push(messageId);
 	callIds.push(callId);
@@ -142,6 +176,7 @@ async function fixture(
 		provider: "test",
 		cwd,
 		userId: owner,
+		getPersonalInputUserId: () => owner,
 		signal: new AbortController().signal,
 		requireToolCallBinding: true,
 		permissionHandler: (name, args, useId, options) =>
@@ -176,9 +211,324 @@ async function missing(path: string) {
 	}
 }
 
-// Only the awaited preparation hook is held. The permission handler, final-start
-// policy service, SQLite rows/cache invalidation and Write/Bash implementations are real.
+describe("ModelRouting personal approval", () => {
+	let original: typeof settings;
+	beforeEach(async () => {
+		original = structuredClone(settings);
+		delete settings.agent.modelRouting;
+		delete settings.agent.modelRoutingGrants;
+		await db.update(users).set({ role: "admin" }).where(eq(users.id, owner));
+	});
+	afterEach(() => saveSettings(original));
+
+	function grant(userId = owner) {
+		settings.agent.modelRoutingGrants = [{ userId, grantId: generateId() }];
+	}
+
+	async function decision(callId: string) {
+		return db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, callId),
+			columns: { permissionDecidedBy: true, permissionDecisionReason: true },
+		});
+	}
+
+	test("the interactive administrator's grant applies only to their own request", async () => {
+		const f = await fixture("primary", "ModelRouting");
+		grant();
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError, result.output).toBeFalsy();
+		expect(settings.agent.modelRouting?.defaultRule?.factors).toEqual([]);
+		const row = await decision(f.callId);
+		expect(row?.permissionDecidedBy).toBe("auto");
+		expect(row?.permissionDecisionReason).toContain("preapproved");
+		expect(result.output).not.toContain(owner);
+	});
+
+	test.each([
+		["another administrator's grant", false],
+		["a grant in a run the administrator's own input does not drive", true],
+	])("%s does not suppress the one-time prompt", async (_name, agentDriven) => {
+		const f = await fixture("primary", "ModelRouting");
+		grant(agentDriven ? owner : generateId());
+		if (agentDriven) f.config.getPersonalInputUserId = () => undefined;
+		const waiting = Promise.withResolvers<void>();
+		const check = f.config.permissionHandler;
+		f.config.permissionHandler = (name, args, useId, options) =>
+			check(name, args, useId, {
+				...options,
+				onAwaitingUserDecision() {
+					options?.onAwaitingUserDecision?.();
+					waiting.resolve();
+				},
+			});
+		const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		try {
+			await Promise.race([
+				waiting.promise,
+				running.then(() => {
+					throw new Error("Expected an approval prompt");
+				}),
+			]);
+			expect((await decision(f.callId))?.permissionDecisionReason).toContain("this call only");
+			delete settings.agent.modelRoutingGrants;
+			expect(await resolvePermission(f.callId, "allow", { userId: owner })).toBe(true);
+			const result = await running;
+			expect(result.isError, result.output).toBeFalsy();
+			expect((await decision(f.callId))?.permissionDecidedBy).toBe("user");
+			expect(settings.agent.modelRouting?.defaultRule?.factors).toEqual([]);
+		} finally {
+			if (pendingPermissions.has(f.callId)) await resolvePermission(f.callId, "deny");
+			await running;
+		}
+	});
+
+	test("external API cannot spend a person's approval even in bypass mode", async () => {
+		const f = await fixture("primary", "ModelRouting");
+		grant();
+		const result = await handlePermission(
+			f.id,
+			f.config.signal,
+			f.tu.name,
+			f.tu.input,
+			f.tu.toolUseId,
+			cwd,
+			"en",
+			undefined,
+			{ toolCallBinding: f.binding, modelRoutingActorId: owner },
+			undefined,
+			{ permissionMode: "bypassPermissions", allowKnowledgeWrite: true },
+		);
+		expect(result.behavior).toBe("deny");
+	});
+
+	for (const revoke of [
+		"disable",
+		"disable and enable",
+		"role change",
+		"read-only",
+		"tool unload",
+	] as const) {
+		test(`waiting on the settings lock cannot outlive ${revoke}`, async () => {
+			const f = await fixture("primary", "ModelRouting");
+			grant();
+			const tools = new Set(["ModelRouting"]);
+			f.config.toolLoading = { managed: tools, current: tools, base: tools, loaded: [] };
+			let loaded = true;
+			f.config.isToolLoaded = () => loaded;
+			const queued = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const held = settingsUpdateLock.acquire("settings", () => release.promise);
+			const acquire = settingsUpdateLock.acquire.bind(settingsUpdateLock);
+			const spy = spyOn(settingsUpdateLock, "acquire").mockImplementation((key, run) => {
+				const result = acquire(key, run);
+				if (key === "settings") queued.resolve();
+				return result;
+			});
+			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			try {
+				await Promise.race([
+					queued.promise,
+					running.then((result) => {
+						throw new Error(`Did not reach the settings lock: ${result.output}`);
+					}),
+				]);
+				if (revoke === "tool unload") loaded = false;
+				else if (revoke === "role change")
+					await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+				else if (revoke === "read-only")
+					await db
+						.update(narrators)
+						.set({ permissionMode: "readOnly" })
+						.where(eq(narrators.id, parentId));
+				else {
+					delete settings.agent.modelRoutingGrants;
+					if (revoke === "disable and enable") grant();
+				}
+			} finally {
+				spy.mockRestore();
+				release.resolve();
+				await held;
+			}
+			const result = await running;
+			expect(result.isError).toBe(true);
+			expect(settings.agent.modelRouting).toBeUndefined();
+		});
+	}
+});
+
+describe("ComputerUse runs for an administrator while its switch is on", () => {
+	let original: typeof settings;
+	beforeEach(async () => {
+		original = structuredClone(settings);
+		settings.agent.computerUse = { enabled: true };
+		await db.update(users).set({ role: "admin" }).where(eq(users.id, owner));
+		setComputerUseSpawnOverrideForTests({
+			command: process.execPath,
+			args: [join(import.meta.dir, "../lib/computer-use/__tests__/fixtures/fake-ocu.ts"), "mcp"],
+		});
+	});
+	afterEach(async () => {
+		await closeAllComputerUseSessions();
+		setComputerUseSpawnOverrideForTests(null);
+		saveSettings(original);
+	});
+
+	test.each([
+		["their own message", {}],
+		["a scheduled task", { scheduledTaskId: "task" }],
+		["a bot", { bot: true }],
+		["a subagent", { parentNarratorId: "parent" }],
+		["another session or a background notice", { getPersonalInputUserId: () => undefined }],
+	] satisfies Array<[string, Partial<AgentConfig>]>)(
+		"a run by %s goes straight to the desktop",
+		async (_name, extra) => {
+			const f = await fixture("primary", "ComputerUse");
+			Object.assign(f.config, extra);
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.isError, result.output).toBeFalsy();
+			expect(result.output).toContain("pid=");
+		},
+	);
+
+	test("other roles are refused", async () => {
+		await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+		const user = await fixture("primary", "ComputerUse");
+		const refused = await executeTool(user.tu, user.config, { toolCallBinding: user.binding });
+		expect(refused.output).toContain("restricted to administrators");
+	});
+
+	for (const revoke of ["switch off", "role change", "read-only", "tool unload"] as const) {
+		test(`waiting for the desktop cannot outlive ${revoke}`, async () => {
+			const f = await fixture("primary", "ComputerUse");
+			const tools = new Set(["ComputerUse"]);
+			f.config.toolLoading = { managed: tools, current: tools, base: tools, loaded: [] };
+			let loaded = true;
+			f.config.isToolLoaded = () => loaded;
+			const queued = Promise.withResolvers<void>();
+			f.config.onToolExecutionInvoking = () => queued.resolve();
+			// Another session holds the desktop until it is stopped.
+			const holder = new AbortController();
+			const held = callComputerUseTool("holder", "hang", {}, { signal: holder.signal }).catch(
+				() => undefined,
+			);
+			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			try {
+				await Promise.race([
+					queued.promise,
+					running.then((result) => {
+						throw new Error(`Did not wait for the desktop: ${result.output}`);
+					}),
+				]);
+				if (revoke === "tool unload") loaded = false;
+				else if (revoke === "switch off") settings.agent.computerUse = { enabled: false };
+				else if (revoke === "role change")
+					await db.update(users).set({ role: "user" }).where(eq(users.id, owner));
+				else
+					await db
+						.update(narrators)
+						.set({ permissionMode: "readOnly" })
+						.where(eq(narrators.id, parentId));
+			} finally {
+				holder.abort();
+				await held;
+			}
+			const result = await running;
+			expect(result.isError).toBe(true);
+			expect(getComputerUseSessionStatus(f.id).running).toBe(false);
+		});
+	}
+});
+
+// A routed tool revalidates the target after collecting the first snapshot, before compilation.
+// Inject the concurrent change at that exact await, not with a timing-dependent interval.
+function duringFinalPathCheck(config: AgentConfig, change: () => void) {
+	const authorize = buildFinalToolStartAuthorization(config);
+	config.onToolExecutionFinalAuthorization = async (context) => {
+		const resolve = localBackend.resolvePathIdentity.bind(localBackend);
+		const probe = spyOn(localBackend, "resolvePathIdentity").mockImplementationOnce(
+			async (...args) => {
+				const identity = await resolve(...args);
+				change();
+				return identity;
+			},
+		);
+		try {
+			return await authorize(context);
+		} finally {
+			probe.mockRestore();
+		}
+	};
+}
+
 describe("real final-start policy after snapshot/slot waits", () => {
+	test("Read compiles the captured policy and tolerates unrelated saves through the last fence", async () => {
+		const f = await fixture("primary", "Read");
+		await Bun.write(f.output, "approved contents");
+		const initialRevision = getSettingsRevision();
+		const loads = spyOn(executionPolicyRepository, "loadNow");
+		let readsBeforeInvocation = 0;
+		duringFinalPathCheck(f.config, () => saveSettings(settings));
+		f.config.onEvent = (event) => {
+			if (event.type !== "tool_executing") return;
+			readsBeforeInvocation = loads.mock.calls.length;
+			settings.agent.compactMaxRetries++;
+			saveSettings(settings);
+		};
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.output).toContain("approved contents");
+			expect(result.isError).not.toBe(true);
+			expect(getSettingsRevision()).toBeGreaterThanOrEqual(initialRevision + 2);
+			// Initial snapshot and the post-compilation fence, no intervening policy reload.
+			expect(readsBeforeInvocation).toBe(2);
+			expect(loads.mock.calls.length).toBeGreaterThan(readsBeforeInvocation);
+		} finally {
+			loads.mockRestore();
+		}
+	});
+	test("Write checks a deny in the initial snapshot even if advisory approval and a later read would allow it", async () => {
+		const f = await fixture("primary", "Write");
+		// Do not invalidate the advisory cache or change the settings generation.
+		f.config.onToolExecutionBefore = async () => {
+			settings.agent.blacklistDirs = [{ path: cwd, denyLevel: "denyWrite" }];
+		};
+		duringFinalPathCheck(f.config, () => {
+			settings.agent.blacklistDirs = [];
+		});
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("Blacklisted by");
+		expect(await missing(f.output)).toBe(true);
+		expect(writeSpy).not.toHaveBeenCalled();
+	});
+	test("a global deny added during final path validation stops Write before I/O", async () => {
+		const f = await fixture("primary", "Write");
+		duringFinalPathCheck(f.config, () => {
+			settings.agent.blacklistDirs = [{ path: cwd, denyLevel: "denyWrite" }];
+			saveSettings(settings);
+		});
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("authorization changed before the tool body started");
+		expect(await missing(f.output)).toBe(true);
+		expect(writeSpy).not.toHaveBeenCalled();
+	});
+	test("the last fence also checks WebFetch policy outside the directory and command rules", async () => {
+		const f = await fixture("primary", "WebFetch");
+		const fetch = spyOn(webFetchTool, "execute").mockResolvedValue({ output: "unexpected fetch" });
+		f.config.onEvent = (event) => {
+			if (event.type !== "tool_executing") return;
+			settings.agent.webFetchPolicy = { blacklist: [{ pattern: "example.invalid" }] };
+		};
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("authorization changed before the tool body started");
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			fetch.mockRestore();
+		}
+	});
 	test("canonicalized tool input stores the new UTF-16 character cache atomically", async () => {
 		const f = await fixture("primary", "Write");
 		const updatedInput = { file_path: f.output, content: "中文😀" };
@@ -305,6 +655,128 @@ describe("real final-start policy after snapshot/slot waits", () => {
 			expect(await missing(f.output)).toBe(true);
 			expect(writeSpy).not.toHaveBeenCalled();
 		});
+	function makeReadOnly(id: string) {
+		db.update(narrators)
+			.set({
+				traits: withRuntimePolicyTrait([], { version: 1, readOnly: true, readOnlyGitShell: true }),
+			})
+			.where(eq(narrators.id, id))
+			.run();
+	}
+	test("a still-allowed tool receives the final ceiling without mutating shared config", async () => {
+		const f = await fixture("subagent", "Read");
+		await Bun.write(f.output, "readable");
+		f.config.runtimePolicy = await resolveNarratorRuntimePolicy(f.id, owner);
+		f.config.onToolExecutionBefore = async () => makeReadOnly(parentId);
+		const read = spyOn(readTool, "execute");
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.output).toContain("readable");
+			expect(read.mock.calls[0][1].runtimePolicy?.readOnlyGitShell).toBe(true);
+			expect(f.config.runtimePolicy.readOnlyGitShell).toBe(false);
+		} finally {
+			read.mockRestore();
+		}
+	});
+	async function startPending(f: Awaited<ReturnType<typeof fixture>>) {
+		await db.update(narrators).set({ permissionMode: "default" }).where(eq(narrators.id, f.id));
+		const waiting = Promise.withResolvers<void>();
+		const check = f.config.permissionHandler;
+		f.config.permissionHandler = (name, args, useId, options) =>
+			check(name, args, useId, {
+				...options,
+				onAwaitingUserDecision() {
+					options?.onAwaitingUserDecision?.();
+					waiting.resolve();
+				},
+			});
+		const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		await Promise.race([
+			waiting.promise,
+			running.then((result) => {
+				throw new Error(`Expected pending approval, got ${result.output}`);
+			}),
+		]);
+		return { ...f, running, pending: pendingPermissions.get(f.callId) };
+	}
+	async function delegate(parentNarratorId: string) {
+		const row = await narratorService.createSubagent({
+			subagentOriginKind: "standalone",
+			parentNarratorId,
+			subagentType: "general",
+			cwd,
+			runtimePolicy: compileDelegationPolicy({ template: "general", inheritCapabilities: true }),
+		});
+		actorIds.push(row.id);
+		return row.id;
+	}
+	for (const tool of ["Write", "Bash"] as const) {
+		test(`a source revocation releases only the affected second-level ${tool} approval`, async () => {
+			const source = await delegate(parentId);
+			const nested = await delegate(source);
+			const child = await startPending(await fixture({ narratorId: nested }, tool));
+			const peer = await startPending(await fixture("subagent", tool));
+			try {
+				expect(child.pending?.broadcastTargetId).toBe(nested);
+				expect(peer.pending).toBeDefined();
+				await updateAgentCapabilities(source, owner, { capabilities: { browser: "deny" } });
+				expect(pendingPermissions.get(child.callId)).toBe(child.pending);
+				await updateAgentCapabilities(source, owner, { capabilities: { write: "deny" } });
+				expect(pendingPermissions.has(child.callId)).toBe(false);
+				expect((await child.running).isError).toBe(true);
+				expect(pendingPermissions.get(peer.callId)).toBe(peer.pending);
+				expect(
+					db.query.narratorToolCalls
+						.findFirst({ where: eq(narratorToolCalls.id, child.callId) })
+						.sync(),
+				).toMatchObject({ status: "fail", permissionDecidedBy: "auto" });
+				expect(await missing(child.output)).toBe(true);
+				expect(writeSpy).not.toHaveBeenCalled();
+				expect(execSpy).not.toHaveBeenCalled();
+			} finally {
+				for (const f of [child, peer]) {
+					if (pendingPermissions.has(f.callId)) await resolvePermission(f.callId, "deny");
+					await f.running;
+				}
+			}
+		});
+		test(`reprocessing an open ${tool} approval under a new read-only ceiling releases it without execution`, async () => {
+			const f = await startPending(await fixture("subagent", tool));
+			const { running } = f;
+			makeReadOnly(f.id);
+			expect(reprocessAllPendingPermissions(f.id)).toBe(1);
+			expect((await running).isError).toBe(true);
+			expect(await missing(f.output)).toBe(true);
+			expect(writeSpy).not.toHaveBeenCalled();
+			expect(execSpy).not.toHaveBeenCalled();
+		});
+	}
+	test("parallel starts cannot use their old capability tickets after a source revocation", async () => {
+		const calls = [await fixture("subagent", "Write"), await fixture("subagent", "Bash")];
+		const prepared = Promise.withResolvers<void>();
+		let ready = 0;
+		for (const { config } of calls) {
+			const authorize = buildFinalToolStartAuthorization(config);
+			config.onToolExecutionFinalAuthorization = async (context) => {
+				const ticket = await authorize(context);
+				if (++ready === calls.length) {
+					makeReadOnly(parentId);
+					prepared.resolve();
+				}
+				await prepared.promise;
+				return ticket;
+			};
+		}
+		const results = await Promise.all(
+			calls.map((f) => executeTool(f.tu, f.config, { toolCallBinding: f.binding })),
+		);
+		for (const result of results) {
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("capability ceiling changed");
+		}
+		expect(writeSpy).not.toHaveBeenCalled();
+		expect(execSpy).not.toHaveBeenCalled();
+	});
 	test("revoking the actual triggering actor's ownership during preparation denies the previously allowed Write", async () => {
 		const f = await fixture("primary", "Write");
 		f.config.onToolExecutionBefore = async () => {

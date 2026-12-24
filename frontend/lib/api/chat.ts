@@ -1,5 +1,5 @@
 import type { ChatRoomKind } from "@shared/chat-room-kinds";
-import { ApiError, apiBase, authorizedFetch, readFetchError, request } from "./client";
+import { apiBase, ApiError, authorizedFetch, readFetchError, request } from "./client";
 
 export interface ChatUserSnapshot {
 	id: string;

@@ -286,9 +286,8 @@ describe("blockIndex — where the delta landed", () => {
 	// The stamp is consumed by resolveLiveBlockIndex on the published row, so the two
 	// must agree about what the number means. This closes that seam directly.
 	it("feeds resolveLiveBlockIndex to mark the right block live", async () => {
-		const { resolveLiveBlockIndex, isLiveStreamingBlock } = await import(
-			"@shared/pretext-layout/streaming-live-blocks"
-		);
+		const { resolveLiveBlockIndex, isLiveStreamingBlock } =
+			await import("@shared/pretext-layout/streaming-live-blocks");
 		const blocks: StreamingBlock[] = [];
 		applyExactStreamDelta(blocks, reasoningDelta("thinking", undefined, 0));
 		const answer = applyExactStreamDelta(blocks, textDelta("answer", 1));

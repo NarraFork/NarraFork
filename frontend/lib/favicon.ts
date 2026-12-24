@@ -42,10 +42,10 @@ const ALERT_SEVERITY: Record<FaviconAlertKind, number> = {
 
 // Dot colors match the registry's Mantine shade 6, including indigo self-review.
 const ALERT_COLOR: Record<FaviconAlertKind, string> = {
-	reflecting: "#4c6ef5",
-	unread: "#40c057",
-	waiting: "#fab005",
-	error: "#fa5252",
+	reflecting: "#4a64ff",
+	unread: "#00873d",
+	waiting: "#fdb500",
+	error: "#ea0027",
 };
 
 /**

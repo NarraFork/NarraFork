@@ -12,8 +12,8 @@ import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { gitWorkspaceTarget, useGitWorkspace } from "../../hooks/useGit";
-import { ApiError, api } from "../../lib/api";
-import { type GitTarget, type GitWorkspace, gitTargetKey } from "../../lib/api/git";
+import { api, ApiError } from "../../lib/api";
+import { type GitTarget, gitTargetKey, type GitWorkspace } from "../../lib/api/git";
 import { resetAppBaseForTest } from "../../lib/base-path";
 import commonLocale from "../../locales/en/common.json";
 import gitLocale from "../../locales/en/git.json";
@@ -453,56 +453,59 @@ describe("Git commit preview with real query observers", () => {
 		["workspace", SHA_A, OTHER_WORKSPACE],
 		["narrator on the same workspace", SHA_A, OTHER_NARRATOR],
 	];
-	test.each(
-		identityChanges,
-	)("changing %s cancels detail and ignores the old response", async (_name, sha, target) => {
-		const old = deferred<GitCommitDetail>();
-		const details = spyOn(api, "getGitCommitDetail")
-			.mockReturnValueOnce(old.promise)
-			.mockResolvedValue(detail(sha, { message: "CURRENT_DETAIL" }));
-		renderModal();
-		await waitFor(() => details.mock.calls.length === 1, "old detail read");
-		const oldSignal = details.mock.calls[0]?.[2];
-		renderModal(sha, target);
-		await waitForFiles();
-		expect(oldSignal?.aborted).toBe(true);
-		expect(details).toHaveBeenCalledTimes(2);
-		expect(details.mock.calls[1]?.slice(0, 2)).toEqual([target, sha]);
-		old.resolve(detail(SHA_A, { message: "OBSOLETE_DETAIL" }));
-		await flushRender();
-		expect(bodyText()).toContain("CURRENT_DETAIL");
-		expect(bodyText()).not.toContain("OBSOLETE_DETAIL");
-	});
+	test.each(identityChanges)(
+		"changing %s cancels detail and ignores the old response",
+		async (_name, sha, target) => {
+			const old = deferred<GitCommitDetail>();
+			const details = spyOn(api, "getGitCommitDetail")
+				.mockReturnValueOnce(old.promise)
+				.mockResolvedValue(detail(sha, { message: "CURRENT_DETAIL" }));
+			renderModal();
+			await waitFor(() => details.mock.calls.length === 1, "old detail read");
+			const oldSignal = details.mock.calls[0]?.[2];
+			renderModal(sha, target);
+			await waitForFiles();
+			expect(oldSignal?.aborted).toBe(true);
+			expect(details).toHaveBeenCalledTimes(2);
+			expect(details.mock.calls[1]?.slice(0, 2)).toEqual([target, sha]);
+			old.resolve(detail(SHA_A, { message: "OBSOLETE_DETAIL" }));
+			await flushRender();
+			expect(bodyText()).toContain("CURRENT_DETAIL");
+			expect(bodyText()).not.toContain("OBSOLETE_DETAIL");
+		},
+	);
 
-	test.each(
-		identityChanges,
-	)("changing %s aborts the old patch and selects the new workspace's first file", async (_name, sha, target) => {
-		const details = spyOn(api, "getGitCommitDetail").mockImplementation(
-			async (_target, requestedSha) => detail(requestedSha),
-		);
-		const old = deferred<GitCommitPatch>();
-		const patches = spyOn(api, "getGitCommitDiff")
-			.mockReturnValueOnce(old.promise)
-			.mockResolvedValue(textPatch("CURRENT_PATCH"));
-		renderModal();
-		await waitForFiles();
-		click(`[data-commit-file="${FILE}"]`);
-		await waitFor(() => patches.mock.calls.length === 1, "old patch read");
-		const oldSignal = patches.mock.calls[0]?.[4];
-		renderModal(sha, target);
-		await waitFor(
-			() => details.mock.calls.length === 2 && !!document.body.querySelector("[data-commit-file]"),
-			"new identity files",
-		);
-		expect(oldSignal?.aborted).toBe(true);
-		expect(element(`[data-commit-file="${FILE}"]`).getAttribute("aria-pressed")).toBe("true");
-		old.resolve(textPatch("OBSOLETE_PATCH"));
-		await flushRender();
-		expect(bodyText()).not.toContain("OBSOLETE_PATCH");
-		await waitFor(() => bodyText().includes("CURRENT_PATCH"), "new identity default patch");
-		expect(patches).toHaveBeenCalledTimes(2);
-		expect(patches.mock.calls[1]?.slice(0, 4)).toEqual([target, sha, FILE, undefined]);
-	});
+	test.each(identityChanges)(
+		"changing %s aborts the old patch and selects the new workspace's first file",
+		async (_name, sha, target) => {
+			const details = spyOn(api, "getGitCommitDetail").mockImplementation(
+				async (_target, requestedSha) => detail(requestedSha),
+			);
+			const old = deferred<GitCommitPatch>();
+			const patches = spyOn(api, "getGitCommitDiff")
+				.mockReturnValueOnce(old.promise)
+				.mockResolvedValue(textPatch("CURRENT_PATCH"));
+			renderModal();
+			await waitForFiles();
+			click(`[data-commit-file="${FILE}"]`);
+			await waitFor(() => patches.mock.calls.length === 1, "old patch read");
+			const oldSignal = patches.mock.calls[0]?.[4];
+			renderModal(sha, target);
+			await waitFor(
+				() =>
+					details.mock.calls.length === 2 && !!document.body.querySelector("[data-commit-file]"),
+				"new identity files",
+			);
+			expect(oldSignal?.aborted).toBe(true);
+			expect(element(`[data-commit-file="${FILE}"]`).getAttribute("aria-pressed")).toBe("true");
+			old.resolve(textPatch("OBSOLETE_PATCH"));
+			await flushRender();
+			expect(bodyText()).not.toContain("OBSOLETE_PATCH");
+			await waitFor(() => bodyText().includes("CURRENT_PATCH"), "new identity default patch");
+			expect(patches).toHaveBeenCalledTimes(2);
+			expect(patches.mock.calls[1]?.slice(0, 4)).toEqual([target, sha, FILE, undefined]);
+		},
+	);
 
 	test("switching files cancels the old diff and passes both rename paths", async () => {
 		spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
@@ -561,91 +564,95 @@ describe("Git commit preview with real query observers", () => {
 		expect(details).toHaveBeenCalledTimes(1);
 	});
 
-	test.each([
-		403, 404,
-	])("a %d detail refetch hides cached metadata and unmounts the in-flight patch", async (status) => {
-		const details = spyOn(api, "getGitCommitDetail")
-			.mockResolvedValueOnce(detail())
-			.mockRejectedValue(new ApiError(`Detail denied ${status}`, status));
-		const pending = deferred<GitCommitPatch>();
-		const patches = spyOn(api, "getGitCommitDiff").mockReturnValue(pending.promise);
-		renderModal();
-		await waitForFiles();
-		click(`[data-commit-file="${FILE}"]`);
-		await waitFor(() => patches.mock.calls.length === 1, "selected patch");
-		await queryClient.refetchQueries({ queryKey: ["gitCommitDetail", TARGET.workspaceKey, SHA_A] });
-		await waitFor(() => bodyText().includes(`Detail denied ${status}`), "detail failure");
-		expect(details).toHaveBeenCalledTimes(2);
-		expect(
-			queryClient
-				.getQueriesData({ queryKey: ["gitCommitDetail"] })
-				.every(([, data]) => data === undefined),
-		).toBe(true);
-		expect(
-			document.body.querySelector("[data-commit-message], [data-commit-file], [data-diff-row]"),
-		).toBeNull();
-		expect(patches.mock.calls[0]?.[4]?.aborted).toBe(true);
-		pending.resolve(textPatch("LATE_FORBIDDEN_PATCH"));
-		await flushRender();
-		expect(bodyText()).not.toContain("LATE_FORBIDDEN_PATCH");
-	});
-
-	test.each([
-		403, 404,
-	])("a %d patch refetch replaces the cached patch with its error", async (status) => {
-		spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
-		const cached = textPatch("CACHED_PRIVATE_PATCH");
-		spyOn(api, "getGitCommitDiff")
-			.mockResolvedValueOnce(cached)
-			.mockRejectedValue(new ApiError(`Patch denied ${status}`, status));
-		renderModal();
-		await waitForFiles();
-		click(`[data-commit-file="${FILE}"]`);
-		await waitFor(() => bodyText().includes("CACHED_PRIVATE_PATCH"), "initial patch");
-		await queryClient.refetchQueries({ queryKey: ["gitCommitDiff", TARGET.workspaceKey, SHA_A] });
-		await waitFor(() => bodyText().includes(`Patch denied ${status}`), "patch failure");
-		expect(
-			queryClient
-				.getQueriesData({ queryKey: ["gitCommitDiff"] })
-				.every(([, data]) => data === undefined),
-		).toBe(true);
-		expect(bodyText()).not.toContain("CACHED_PRIVATE_PATCH");
-		expect(document.body.querySelector("[data-diff-row], [data-git-patch-metadata]")).toBeNull();
-	});
-
-	test.each([
-		"detail",
-		"diff",
-	] as const)("unsupported %s does not reset/re-probe the workspace or remount its consumer", async (kind) => {
-		const unsupported = new ApiError("Unknown executor operation", 409, {
-			code: GIT_COMMIT_PREVIEW_UNSUPPORTED,
-		});
-		const workspaces = spyOn(api, "getGitWorkspace").mockResolvedValue(workspace());
-		const details = spyOn(api, "getGitCommitDetail");
-		if (kind === "detail")
-			details
-				.mockRejectedValueOnce(unsupported)
-				.mockReturnValue(deferred<GitCommitDetail>().promise);
-		else details.mockResolvedValue(detail());
-		const patches = spyOn(api, "getGitCommitDiff").mockRejectedValue(unsupported);
-		const reset = spyOn(queryClient, "resetQueries");
-		renderWorkspacePreview();
-		if (kind === "diff") {
+	test.each([403, 404])(
+		"a %d detail refetch hides cached metadata and unmounts the in-flight patch",
+		async (status) => {
+			const details = spyOn(api, "getGitCommitDetail")
+				.mockResolvedValueOnce(detail())
+				.mockRejectedValue(new ApiError(`Detail denied ${status}`, status));
+			const pending = deferred<GitCommitPatch>();
+			const patches = spyOn(api, "getGitCommitDiff").mockReturnValue(pending.promise);
+			renderModal();
 			await waitForFiles();
 			click(`[data-commit-file="${FILE}"]`);
-		}
-		await waitFor(
-			() => bodyText().includes(gitLocale["commitPreview.unsupported"]),
-			"unsupported message",
-		);
-		await flushRender();
-		await flushRender();
-		expect(reset).not.toHaveBeenCalled();
-		expect(workspaces).toHaveBeenCalledTimes(1);
-		expect(details).toHaveBeenCalledTimes(1);
-		expect(patches).toHaveBeenCalledTimes(kind === "diff" ? 1 : 0);
-		expect(bodyText()).toContain(gitLocale["commitPreview.unsupported"]);
-	});
+			await waitFor(() => patches.mock.calls.length === 1, "selected patch");
+			await queryClient.refetchQueries({
+				queryKey: ["gitCommitDetail", TARGET.workspaceKey, SHA_A],
+			});
+			await waitFor(() => bodyText().includes(`Detail denied ${status}`), "detail failure");
+			expect(details).toHaveBeenCalledTimes(2);
+			expect(
+				queryClient
+					.getQueriesData({ queryKey: ["gitCommitDetail"] })
+					.every(([, data]) => data === undefined),
+			).toBe(true);
+			expect(
+				document.body.querySelector("[data-commit-message], [data-commit-file], [data-diff-row]"),
+			).toBeNull();
+			expect(patches.mock.calls[0]?.[4]?.aborted).toBe(true);
+			pending.resolve(textPatch("LATE_FORBIDDEN_PATCH"));
+			await flushRender();
+			expect(bodyText()).not.toContain("LATE_FORBIDDEN_PATCH");
+		},
+	);
+
+	test.each([403, 404])(
+		"a %d patch refetch replaces the cached patch with its error",
+		async (status) => {
+			spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
+			const cached = textPatch("CACHED_PRIVATE_PATCH");
+			spyOn(api, "getGitCommitDiff")
+				.mockResolvedValueOnce(cached)
+				.mockRejectedValue(new ApiError(`Patch denied ${status}`, status));
+			renderModal();
+			await waitForFiles();
+			click(`[data-commit-file="${FILE}"]`);
+			await waitFor(() => bodyText().includes("CACHED_PRIVATE_PATCH"), "initial patch");
+			await queryClient.refetchQueries({ queryKey: ["gitCommitDiff", TARGET.workspaceKey, SHA_A] });
+			await waitFor(() => bodyText().includes(`Patch denied ${status}`), "patch failure");
+			expect(
+				queryClient
+					.getQueriesData({ queryKey: ["gitCommitDiff"] })
+					.every(([, data]) => data === undefined),
+			).toBe(true);
+			expect(bodyText()).not.toContain("CACHED_PRIVATE_PATCH");
+			expect(document.body.querySelector("[data-diff-row], [data-git-patch-metadata]")).toBeNull();
+		},
+	);
+
+	test.each(["detail", "diff"] as const)(
+		"unsupported %s does not reset/re-probe the workspace or remount its consumer",
+		async (kind) => {
+			const unsupported = new ApiError("Unknown executor operation", 409, {
+				code: GIT_COMMIT_PREVIEW_UNSUPPORTED,
+			});
+			const workspaces = spyOn(api, "getGitWorkspace").mockResolvedValue(workspace());
+			const details = spyOn(api, "getGitCommitDetail");
+			if (kind === "detail")
+				details
+					.mockRejectedValueOnce(unsupported)
+					.mockReturnValue(deferred<GitCommitDetail>().promise);
+			else details.mockResolvedValue(detail());
+			const patches = spyOn(api, "getGitCommitDiff").mockRejectedValue(unsupported);
+			const reset = spyOn(queryClient, "resetQueries");
+			renderWorkspacePreview();
+			if (kind === "diff") {
+				await waitForFiles();
+				click(`[data-commit-file="${FILE}"]`);
+			}
+			await waitFor(
+				() => bodyText().includes(gitLocale["commitPreview.unsupported"]),
+				"unsupported message",
+			);
+			await flushRender();
+			await flushRender();
+			expect(reset).not.toHaveBeenCalled();
+			expect(workspaces).toHaveBeenCalledTimes(1);
+			expect(details).toHaveBeenCalledTimes(1);
+			expect(patches).toHaveBeenCalledTimes(kind === "diff" ? 1 : 0);
+			expect(bodyText()).toContain(gitLocale["commitPreview.unsupported"]);
+		},
+	);
 
 	test("a genuine 409 still resets the workspace and loads only the newly resolved target", async () => {
 		const nextWorkspace = deferred<GitWorkspace>();
@@ -727,59 +734,58 @@ describe("Git commit preview with real query observers", () => {
 });
 
 describe("shared GitCommitPreview interactions", () => {
-	test.each([
-		"/nf/",
-		"/proxy/7778/",
-	])("native window links and copied links retain mount %s", async (base) => {
-		Object.defineProperty(document, "baseURI", {
-			configurable: true,
-			value: `https://preview.example${base}`,
-		});
-		Object.defineProperty(globalThis, "location", {
-			configurable: true,
-			value: { origin: "https://preview.example", href: `https://preview.example${base}` },
-		});
-		spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
-		const writeText = mock(async (_value: string) => {});
-		Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-		renderUi(<GitCommitPreview target={TARGET} sha={SHA_A} selectedPath={RENAMED_FILE} />);
-		await waitForFiles();
-		const preview = element("[data-commit-open-page]").getAttribute("href") ?? "";
-		expect(new URL(preview, location.origin).pathname).toBe(
-			`${base}windows/git/narrators/${TARGET.narratorId}/commits/${SHA_A}`,
-		);
-		expect(element(`[data-commit-parent="${PARENT}"]`).getAttribute("href")).toContain(
-			`${base}windows/git/narrators/${TARGET.narratorId}/commits/${PARENT}`,
-		);
-		click("[data-commit-copy-link]");
-		await waitFor(() => writeText.mock.calls.length === 1, "copied mounted link");
-		expect(writeText.mock.calls[0]?.[0]).toBe(`${location.origin}${preview}`);
-	});
-	test.each([
-		"modal",
-		"page",
-		"window",
-	] as const)("%s copies a consistent absolute link with the current file and workspace", async (mode) => {
-		spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
-		const writeText = mock(async (_value: string) => {});
-		Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-		renderUi(
-			<GitCommitPreview target={TARGET} sha={SHA_A} selectedPath={RENAMED_FILE} mode={mode} />,
-		);
-		await waitForFiles();
-		click('[aria-label="Copy full SHA"]');
-		await waitFor(() => writeText.mock.calls.length === 1, "copied SHA");
-		expect(writeText.mock.calls[0]?.[0]).toBe(SHA_A);
-		click("[data-commit-copy-link]");
-		await waitFor(() => writeText.mock.calls.length === 2, "copied link");
-		const url = new URL(writeText.mock.calls[1]?.[0] ?? "");
-		expect(url.origin).toBe("https://preview.example");
-		expect(url.pathname).toBe(
-			`${mode === "page" ? "" : "/windows"}/git/narrators/${TARGET.narratorId}/commits/${SHA_A}`,
-		);
-		expect(url.searchParams.get("file")).toBe(RENAMED_FILE);
-		expect(url.searchParams.get("workspaceKey")).toBe(TARGET.workspaceKey);
-	});
+	test.each(["/nf/", "/proxy/7778/"])(
+		"native window links and copied links retain mount %s",
+		async (base) => {
+			Object.defineProperty(document, "baseURI", {
+				configurable: true,
+				value: `https://preview.example${base}`,
+			});
+			Object.defineProperty(globalThis, "location", {
+				configurable: true,
+				value: { origin: "https://preview.example", href: `https://preview.example${base}` },
+			});
+			spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
+			const writeText = mock(async (_value: string) => {});
+			Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+			renderUi(<GitCommitPreview target={TARGET} sha={SHA_A} selectedPath={RENAMED_FILE} />);
+			await waitForFiles();
+			const preview = element("[data-commit-open-page]").getAttribute("href") ?? "";
+			expect(new URL(preview, location.origin).pathname).toBe(
+				`${base}windows/git/narrators/${TARGET.narratorId}/commits/${SHA_A}`,
+			);
+			expect(element(`[data-commit-parent="${PARENT}"]`).getAttribute("href")).toContain(
+				`${base}windows/git/narrators/${TARGET.narratorId}/commits/${PARENT}`,
+			);
+			click("[data-commit-copy-link]");
+			await waitFor(() => writeText.mock.calls.length === 1, "copied mounted link");
+			expect(writeText.mock.calls[0]?.[0]).toBe(`${location.origin}${preview}`);
+		},
+	);
+	test.each(["modal", "page", "window"] as const)(
+		"%s copies a consistent absolute link with the current file and workspace",
+		async (mode) => {
+			spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
+			const writeText = mock(async (_value: string) => {});
+			Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+			renderUi(
+				<GitCommitPreview target={TARGET} sha={SHA_A} selectedPath={RENAMED_FILE} mode={mode} />,
+			);
+			await waitForFiles();
+			click('[aria-label="Copy full SHA"]');
+			await waitFor(() => writeText.mock.calls.length === 1, "copied SHA");
+			expect(writeText.mock.calls[0]?.[0]).toBe(SHA_A);
+			click("[data-commit-copy-link]");
+			await waitFor(() => writeText.mock.calls.length === 2, "copied link");
+			const url = new URL(writeText.mock.calls[1]?.[0] ?? "");
+			expect(url.origin).toBe("https://preview.example");
+			expect(url.pathname).toBe(
+				`${mode === "page" ? "" : "/windows"}/git/narrators/${TARGET.narratorId}/commits/${SHA_A}`,
+			);
+			expect(url.searchParams.get("file")).toBe(RENAMED_FILE);
+			expect(url.searchParams.get("workspaceKey")).toBe(TARGET.workspaceKey);
+		},
+	);
 
 	test("filters both rename paths without changing the selected patch or loading filtered files", async () => {
 		spyOn(api, "getGitCommitDetail").mockResolvedValue(detail());
@@ -1162,13 +1168,16 @@ describe("GitPatchView presentation", () => {
 		["text", textPatch("STALE_TEXT").diff, "STALE_TEXT"],
 		["metadata", RENAME_PATCH, gitLocale.diffMetadataOnly],
 		["binary", BINARY_PATCH, gitLocale.diffBinary],
-	])("an error replaces stale %s and all associated warnings", async (_name, diff, previousState) => {
-		renderPatch(diff, { truncated: true });
-		await waitFor(() => bodyText().includes(previousState), "initial patch state");
-		renderPatch(diff, { truncated: true, error: new ApiError("Access revoked", 403) });
-		await waitFor(() => bodyText().includes("Access revoked"), "patch error");
-		expect(bodyText()).not.toContain(previousState);
-		expect(bodyText()).not.toContain(gitLocale.diffTruncated);
-		expect(document.body.querySelector("[data-diff-row], [data-git-patch-metadata]")).toBeNull();
-	});
+	])(
+		"an error replaces stale %s and all associated warnings",
+		async (_name, diff, previousState) => {
+			renderPatch(diff, { truncated: true });
+			await waitFor(() => bodyText().includes(previousState), "initial patch state");
+			renderPatch(diff, { truncated: true, error: new ApiError("Access revoked", 403) });
+			await waitFor(() => bodyText().includes("Access revoked"), "patch error");
+			expect(bodyText()).not.toContain(previousState);
+			expect(bodyText()).not.toContain(gitLocale.diffTruncated);
+			expect(document.body.querySelector("[data-diff-row], [data-git-patch-metadata]")).toBeNull();
+		},
+	);
 });

@@ -59,13 +59,14 @@ export const productionWorkItemPorts: WorkItemWorktreePorts = {
 		return { path: result.worktree.path };
 	},
 
-	async planRemoval({ coordinatorId, principal, path, signal }) {
+	async planRemoval({ coordinatorId, principal, path, signal, settlingItemId }) {
 		const workspace = await coordinatorWorkspace(coordinatorId);
 		return narratorWorktreeService.planRemoval(
 			principal,
 			coordinatorId,
 			{ workspaceKey: workspace.workspaceKey, path },
 			signal,
+			settlingItemId,
 		);
 	},
 
@@ -76,6 +77,7 @@ export const productionWorkItemPorts: WorkItemWorktreePorts = {
 		expectedRevision,
 		force,
 		confirmedLoss,
+		authority,
 		signal,
 	}) {
 		const workspace = await coordinatorWorkspace(coordinatorId);
@@ -86,9 +88,12 @@ export const productionWorkItemPorts: WorkItemWorktreePorts = {
 				expectedRevision,
 				workspaceKey: workspace.workspaceKey,
 				path,
+				planDigest: authority.digest,
 				...(force ? { force: true, confirmedLoss } : {}),
 			},
 			signal,
+			undefined,
+			authority,
 		);
 	},
 

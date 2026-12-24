@@ -6,15 +6,15 @@ import { hotSafe } from "../../hot-safe";
 import { generateShortId } from "../../id";
 import { logger } from "../../logger";
 import { getHome } from "../../platform";
+import {
+	createOptionalExecutionTimeout,
+	resolveOptionalExecutionTimeout,
+} from "../execution-timeout";
 import type { ExecHandle, ExecParams, ExecutionBackend } from "../execution/backend";
 import { withDeviceParam } from "../execution/device-schema";
 import { DurableServiceHandle, removeServiceArtifacts } from "../execution/durable-service";
 import { resolveBackendPath, toolBaseCwd } from "../execution/path-resolve";
 import { getToolBackend } from "../execution/tool-backend";
-import {
-	createOptionalExecutionTimeout,
-	resolveOptionalExecutionTimeout,
-} from "../execution-timeout";
 import { BASH_TOOL_NAME } from "../tool-name";
 import { truncateOutput } from "../truncate";
 import type { ToolDefinition, ToolResult } from "../types";
@@ -653,9 +653,8 @@ export const bashTool: ToolDefinition = {
 					if (exited || handle.isExited() || timedOut || aborted || ctx.signal.aborted)
 						return Promise.reject(new AppError("Bash is no longer running in foreground", 409));
 					detachPending = backgroundTaskService.runBashStartup(async () => {
-						const { registerTaskAlias, unregisterTaskAlias } = await import(
-							"@server/services/subagent-alias"
-						);
+						const { registerTaskAlias, unregisterTaskAlias } =
+							await import("@server/services/subagent-alias");
 						if (exited || handle.isExited() || timedOut || aborted || ctx.signal.aborted)
 							throw new AppError("Bash is no longer running in foreground", 409);
 						const taskId = `bash_${generateShortId()}`;
@@ -1068,9 +1067,8 @@ async function startBackgroundBash(
 	let dispatchFailure: { error: unknown } | null = null;
 
 	// Register a human-readable alias for this background task
-	const { registerTaskAlias, unregisterTaskAlias } = await import(
-		"@server/services/subagent-alias"
-	);
+	const { registerTaskAlias, unregisterTaskAlias } =
+		await import("@server/services/subagent-alias");
 	const { alias, conflicted } = registerTaskAlias(ctx.narratorId, taskId, title);
 
 	try {

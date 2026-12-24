@@ -477,6 +477,39 @@ const rowCount = (result: unknown): number => {
 	return result === null || result === undefined ? 0 : 1;
 };
 
+// ---------------------------------------------------------------------------
+// Statement observer (main-thread profiler)
+// ---------------------------------------------------------------------------
+
+type StatementObserver = (sql: string, start: number, ms: number) => void;
+let statementObserver: StatementObserver | null = null;
+let observedConnections = false;
+
+/**
+ * Instrument connections opened from now on even when tracing is off, so the observer set with
+ * {@link setSqlStatementObserver} sees their statements. Must run before the connections open:
+ * an open connection is not instrumented after the fact.
+ */
+export function instrumentConnectionsForObserver(): void {
+	observedConnections = true;
+}
+
+/** Whether connections opened in this process are timed (tracing on, or an observer asked). */
+export function sqlStatementsTimed(): boolean {
+	return state().mode !== "off" || observedConnections;
+}
+
+/** Called after every statement on an instrumented connection, on the thread that ran it. */
+export function setSqlStatementObserver(observer: StatementObserver | null): void {
+	statementObserver = observer;
+}
+
+function finished(sql: string, t0: number, rows: number, op: string): void {
+	const ms = performance.now() - t0;
+	if (state().mode !== "off") record(sql, ms, rows, op);
+	statementObserver?.(sql, t0, ms);
+}
+
 function timed(orig: AnyFn, sql: string, op: string): AnyFn {
 	return (...args: unknown[]) => {
 		const t0 = performance.now();
@@ -485,7 +518,7 @@ function timed(orig: AnyFn, sql: string, op: string): AnyFn {
 			result = orig(...args);
 			return result;
 		} finally {
-			record(sql, performance.now() - t0, rowCount(result), op);
+			finished(sql, t0, rowCount(result), op);
 		}
 	};
 }
@@ -494,13 +527,17 @@ function timedIterate(orig: AnyFn, sql: string): AnyFn {
 	return (...args: unknown[]) => {
 		let elapsed = 0;
 		let rows = 0;
-		let finished = false;
+		let done = false;
+		let firstStart = 0;
 		const finish = () => {
-			if (finished) return;
-			finished = true;
-			record(sql, elapsed, rows, "iterate");
+			if (done) return;
+			done = true;
+			if (state().mode !== "off") record(sql, elapsed, rows, "iterate");
+			// Iteration is spread over many calls; the observer gets the summed time.
+			statementObserver?.(sql, firstStart, elapsed);
 		};
 		const t0 = performance.now();
+		firstStart = t0;
 		const inner = orig(...args) as IterableIterator<unknown>;
 		elapsed += performance.now() - t0;
 		const wrapped: IterableIterator<unknown> = {
@@ -558,7 +595,7 @@ function wrapTransaction(tx: AnyFn): AnyFn {
 				return fn(...args);
 			} finally {
 				s.txDepth--;
-				recordTx(performance.now() - t0);
+				if (s.mode !== "off") recordTx(performance.now() - t0);
 			}
 		};
 	};
@@ -572,12 +609,13 @@ function wrapTransaction(tx: AnyFn): AnyFn {
 }
 
 /**
- * Time every statement on `conn`. No-op when tracing is off or the connection is already
+ * Time every statement on `conn`. No-op when nothing wants the timings (tracing off and no
+ * observer asked, see {@link instrumentConnectionsForObserver}) or the connection is already
  * instrumented. Bound parameters are never recorded.
  */
 export function instrumentSqliteConnection<T extends Database>(conn: T): T {
 	const s = state();
-	if (s.mode === "off" || s.instrumented.has(conn)) return conn;
+	if (!sqlStatementsTimed() || s.instrumented.has(conn)) return conn;
 	s.instrumented.add(conn);
 	ensureStarted();
 	const target = conn as unknown as Record<string, unknown>;

@@ -60,6 +60,16 @@ beforeAll(async () => {
 					{ headers: { "content-type": "text/html" } },
 				);
 			const asset = assets.get(url.pathname);
+			// Bun emits a native import("chunk.css") where Vite would install a
+			// stylesheet. The fixture already links every emitted stylesheet above;
+			// acknowledge only the JS module request, not the real stylesheet fetch.
+			if (
+				asset &&
+				url.pathname.endsWith(".css") &&
+				request.headers.get("sec-fetch-dest") === "script"
+			) {
+				return new Response("export {};", { headers: { "content-type": "text/javascript" } });
+			}
 			return asset ? new Response(asset) : new Response("Not found", { status: 404 });
 		},
 	});
@@ -133,6 +143,29 @@ test("the lazy chunk's loading fallback already has the collapsed height", async
 	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
 	collapsed(await waitForState("fit"), first);
 });
+
+test("late KaTeX fills fixed, scrollable slots beside an explicitly resizable diagram", async () => {
+	const first = await mount({ width: 390, source: SHORT, diagram: TALL, coldMath: true });
+	collapsed(first);
+	await page.waitForFunction(() => document.querySelectorAll(".katex").length === 2);
+	const scroll = await page.evaluate(() => {
+		const display = document.querySelector<HTMLElement>(".vlist-math-display");
+		const inline = document.querySelector<HTMLElement>('[data-vlist-math="inline"]');
+		if (!display || !inline) throw new Error("missing math slots");
+		display.scrollTop = display.scrollHeight;
+		inline.scrollLeft = inline.scrollWidth;
+		return { y: display.scrollTop, x: inline.scrollLeft };
+	});
+	expect(scroll.y).toBeGreaterThan(0);
+	expect(scroll.x).toBeGreaterThan(0);
+	collapsed(await snapshot(), first);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
+	collapsed(await waitForState("fit"), first);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.toggleSize());
+	expect((await waitForState("actual")).sentinelTop).toBeGreaterThan(first.sentinelTop);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.toggleSize());
+	expect((await waitForState("fit")).sentinelTop).toBe(first.sentinelTop);
+}, 15_000);
 
 for (const width of [390, 800]) {
 	for (const [name, diagram] of [

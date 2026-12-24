@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { DockviewApi, SerializedDockview } from "dockview-react";
+import { uiPreviewPanelId } from "../panels/panel-kind";
 import { dockPanelId, subagentDockPanelId } from "./dock-panel-types";
 import {
 	applyNarratorDockLayout,
@@ -11,12 +12,13 @@ import {
 	saveNarratorDockLayout,
 } from "./narrator-dock-layout";
 
-test("loading a legacy filemod layout keeps chat and filetree and repairs group references", () => {
-	const layout = fakeLayout(["ndock-chat", "ndock-filemod", "ndock-filetree"], {
+test("loading a layout with retired panels keeps chat and filetree and repairs group references", () => {
+	const layout = fakeLayout(["ndock-chat", "ndock-filemod", "ndock-retired", "ndock-filetree"], {
 		"ndock-chat": { panelType: "chat" },
 		"ndock-filemod": { panelType: "filemod" },
 		"ndock-filetree": { panelType: "filetree" },
 	});
+	layout.panels["ndock-retired"] = { id: "ndock-retired", contentComponent: "retired" };
 	layout.grid.root = {
 		type: "branch",
 		data: [
@@ -57,6 +59,36 @@ test("team panels are kept only for the team's coordinator on its own page", () 
 		"ndock-chat",
 		"ndock-git",
 	]);
+});
+
+test("attention keeps only host and session identity, rejects forged and foreign tabs", () => {
+	const id = "ndock-attention-n1:child";
+	const params = { panelType: "attention", hostNarratorId: "n1", narratorId: "child" };
+	const layout = fakeLayout(["ndock-chat", id], { "ndock-chat": { panelType: "chat" } });
+	layout.grid.root = {
+		type: "branch",
+		data: [{ type: "leaf", data: { id: "main", views: ["ndock-chat", id], activeView: id } }],
+	};
+	layout.panels[id] = {
+		id,
+		contentComponent: "attention",
+		title: "private question",
+		renderer: "always",
+		params: { ...params, requestId: "private id", draft: "private draft" },
+	};
+	saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "n1", "desktop");
+	const saved = mem.getItem("narrafork_ndock_n1_desktop")!;
+	expect(saved).not.toContain("private");
+	expect(loadNarratorDockLayout("n1", "desktop")?.panels[id]).toMatchObject({
+		id,
+		params,
+		renderer: "always",
+	});
+	mem.setItem("narrafork_ndock_n2_desktop", saved);
+	expect(Object.keys(loadNarratorDockLayout("n2", "desktop")!.panels)).toEqual(["ndock-chat"]);
+	layout.panels[id].params = { ...params, narratorId: "other" };
+	mem.setItem("narrafork_ndock_n1_desktop", JSON.stringify({ version: 1, layout }));
+	expect(Object.keys(loadNarratorDockLayout("n1", "desktop")!.panels)).toEqual(["ndock-chat"]);
 });
 
 test("loading a retired-only layout falls back to defaults", () => {
@@ -179,6 +211,66 @@ describe("save / load round-trip", () => {
 		const loaded = loadNarratorDockLayout("narr_1", "desktop");
 		expect(loaded).not.toBeNull();
 		expect(Object.keys((loaded as SerializedDockview).panels)).toEqual(["chat", "term"]);
+	});
+
+	test("GenUI stores only the host and exact source row; foreign or malformed tabs are pruned", () => {
+		const params = {
+			panelType: "ui-preview" as const,
+			hostNarratorId: "root",
+			narratorId: "child",
+			toolUseId: "p/row",
+			toolCallId: "pk",
+		};
+		const id = uiPreviewPanelId(params);
+		const chat = dockPanelId("chat");
+		const layout = fakeLayout([chat, id], {
+			[chat]: { panelType: "chat", narratorId: "root" },
+			[id]: { ...params, source: "secret", draft: { field: "secret" }, title: "secret" },
+		});
+		layout.panels[id].title = "secret";
+		layout.grid.root = {
+			type: "branch",
+			data: [{ type: "leaf", data: { id: "main", views: [chat, id], activeView: id } }],
+		};
+		saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "root", "desktop");
+		expect(mem.getItem("narrafork_ndock_root_desktop")).not.toContain("secret");
+		expect(layout.panels[id].title).toBe("secret");
+		const restored = loadNarratorDockLayout("root", "desktop");
+		expect(restored?.panels[chat].params).toEqual({ panelType: "chat" });
+		expect(restored?.panels[id]).toEqual({
+			id,
+			contentComponent: "ui-preview",
+			params,
+			title: "Canvas",
+		});
+		mem.setItem("narrafork_ndock_other_desktop", JSON.stringify({ layout }));
+		expect(panelKeys("other", "desktop")).toEqual([chat]);
+		layout.panels[id].params = { ...params, toolCallId: "different" };
+		mem.setItem("narrafork_ndock_root_desktop", JSON.stringify({ layout }));
+		expect(panelKeys("root", "desktop")).toEqual([chat]);
+	});
+
+	test("stable canvas layouts keep the view, not the receipt title or private contents", () => {
+		const params = {
+			panelType: "ui-preview" as const,
+			hostNarratorId: "root",
+			canvasId: "art",
+			conversationId: "root",
+			targetNarratorId: "child",
+			requestId: "question",
+			assignmentVersion: 5,
+		};
+		const id = uiPreviewPanelId(params);
+		const chat = dockPanelId("chat");
+		const layout = fakeLayout([chat, id], {
+			[chat]: { panelType: "chat", narratorId: "root" },
+			[id]: { ...params, source: "private", draft: "private", title: "private" },
+		});
+		saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "root", "desktop");
+		const restored = loadNarratorDockLayout("root", "desktop");
+		expect(restored?.panels[chat].params).toEqual({ panelType: "chat" });
+		expect(restored?.panels[id].params).toEqual(params);
+		expect(JSON.stringify(restored)).not.toContain("private");
 	});
 
 	test("desktop and mobile layouts are stored under independent keys", () => {
@@ -355,6 +447,7 @@ describe("saveNarratorDockLayout — identity stripping", () => {
 					panelType: "subagent",
 					subagentNarratorId: "subagent_1",
 					highlightMessageId: "msg_42",
+					highlightToolCallId: "call_2",
 					highlightRequestId: "h7",
 				},
 			}),

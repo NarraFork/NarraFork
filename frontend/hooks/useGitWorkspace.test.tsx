@@ -30,19 +30,23 @@ mock.module("./useWorkspaceContext", () => ({
 			enabled: false,
 		}),
 }));
-const accessListeners = new Set<() => void>();
+const accessListeners = new Set<(event: Record<string, unknown>) => void>();
 mock.module("../lib/narrator-ws-manager", () => ({
 	narratorWSManager: {
 		connected: false,
 		send: () => true,
 		onConnectionChange: () => () => {},
-		addListener: (_filter: unknown, listener: () => void) => {
+		addListener: (_filter: unknown, listener: (event: Record<string, unknown>) => void) => {
 			accessListeners.add(listener);
 			return listener;
 		},
-		removeListener: (listener: () => void) => accessListeners.delete(listener),
+		removeListener: (listener: (event: Record<string, unknown>) => void) =>
+			accessListeners.delete(listener),
 	},
 }));
+function emit(event: Record<string, unknown>) {
+	for (const listener of accessListeners) listener(event);
+}
 const { QueryClient, QueryClientProvider, useQuery } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { api, ApiError } = await import("../lib/api");
@@ -208,22 +212,20 @@ describe("non-blocking Git summaries and operation authority", () => {
 		expect(request).toHaveBeenCalledTimes(1);
 		expect(container.textContent).toBe("ready");
 	});
-	test.each([
-		"same",
-		"different-root",
-		"different-device",
-		"explicit-null",
-	])("branchless authority preserves a label only for its exact worktree: %s", async (kind) => {
-		detail("narrator", 3, "ready");
-		spyOn(api, "getGitWorkspace").mockResolvedValue({
-			...workspace(),
-			...(kind === "different-root" ? { workspaceKey: "remote:/other", rootPath: "/other" } : {}),
-			...(kind === "different-device" ? { deviceId: "other" } : {}),
-			...(kind === "explicit-null" ? { branch: null } : {}),
-		});
-		await mount();
-		expect(branch()).toBe(kind === "same" ? "branch-narrator" : null);
-	});
+	test.each(["same", "different-root", "different-device", "explicit-null"])(
+		"branchless authority preserves a label only for its exact worktree: %s",
+		async (kind) => {
+			detail("narrator", 3, "ready");
+			spyOn(api, "getGitWorkspace").mockResolvedValue({
+				...workspace(),
+				...(kind === "different-root" ? { workspaceKey: "remote:/other", rootPath: "/other" } : {}),
+				...(kind === "different-device" ? { deviceId: "other" } : {}),
+				...(kind === "explicit-null" ? { branch: null } : {}),
+			});
+			await mount();
+			expect(branch()).toBe(kind === "same" ? "branch-narrator" : null);
+		},
+	);
 	test("executionContext hydration at the same revision does not replace query keys", async () => {
 		detail("narrator");
 		const request = spyOn(api, "getGitWorkspace").mockReturnValue(deferred<GitWorkspace>().promise);
@@ -242,27 +244,26 @@ describe("non-blocking Git summaries and operation authority", () => {
 		).toEqual(keys);
 		expect(request).toHaveBeenCalledTimes(1);
 	});
-	test.each([
-		"revision",
-		"cwd",
-		"device",
-	])("%s switch clears old branch instead of carrying facts", async (kind) => {
-		detail("narrator", 3, "ready");
-		spyOn(api, "getGitWorkspace").mockReturnValue(deferred<GitWorkspace>().promise);
-		await mount();
-		client.setQueryData<Record<string, unknown>>(["narrators", "narrator"], (old) => ({
-			...old,
-			...(kind === "revision"
-				? { workspaceRevision: 4 }
-				: kind === "cwd"
-					? { cwd: "/other" }
-					: { defaultDeviceId: "other" }),
-		}));
-		await flush();
-		expect(branch()).toBeNull();
-		expect(container.textContent).toBe("pending");
-		expect(latest.layoutReady).toBe(true);
-	});
+	test.each(["revision", "cwd", "device"])(
+		"%s switch clears old branch instead of carrying facts",
+		async (kind) => {
+			detail("narrator", 3, "ready");
+			spyOn(api, "getGitWorkspace").mockReturnValue(deferred<GitWorkspace>().promise);
+			await mount();
+			client.setQueryData<Record<string, unknown>>(["narrators", "narrator"], (old) => ({
+				...old,
+				...(kind === "revision"
+					? { workspaceRevision: 4 }
+					: kind === "cwd"
+						? { cwd: "/other" }
+						: { defaultDeviceId: "other" }),
+			}));
+			await flush();
+			expect(branch()).toBeNull();
+			expect(container.textContent).toBe("pending");
+			expect(latest.layoutReady).toBe(true);
+		},
+	);
 	test("late metadata that only completes the scope keeps the authorized workspace visible", async () => {
 		// Metadata without device yet: scope [3, "/repo", null].
 		client.setQueryData(["narrators", "narrator"], {
@@ -325,46 +326,138 @@ describe("non-blocking Git summaries and operation authority", () => {
 		expect(branch()).toBeNull();
 		expect(container.textContent).toBe("pending");
 	});
-	test.each([
-		401, 403,
-	])("HTTP %s clears branch/counts and does not use the ready summary", async (status) => {
+	test.each([401, 403])(
+		"HTTP %s clears branch/counts and does not use the ready summary",
+		async (status) => {
+			detail("narrator", 3, "ready");
+			spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", status));
+			await mount();
+			expect(container.textContent).toBe("error");
+			expect(branch()).toBeNull();
+			expect(latest.displayCounts).toBeUndefined();
+		},
+	);
+	test("a 403 refusal is a denial rather than a refreshable state, and keeps the named cause", async () => {
 		detail("narrator", 3, "ready");
-		spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", status));
+		spyOn(api, "getGitWorkspace").mockRejectedValue(
+			new ApiError("Git workspace access denied", 403, {
+				error: "Git workspace access denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial: { code: "directory_rule", rulePath: "/repo/app/web" } },
+			}),
+		);
 		await mount();
-		expect(container.textContent).toBe("error");
-		expect(branch()).toBeNull();
-		expect(latest.displayCounts).toBeUndefined();
+		expect(latest.accessDenied).toBe(true);
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual({ code: "directory_rule", rulePath: "/repo/app/web" });
+		expect(latest.data).toBeUndefined();
+	});
+	test("a named refusal without a path still reports the denial, without inventing one", async () => {
+		detail("narrator", 3, "ready");
+		spyOn(api, "getGitWorkspace").mockRejectedValue(
+			new ApiError("Git workspace access denied", 403, {
+				error: "Git workspace access denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial: { code: "directory_rule" } },
+			}),
+		);
+		await mount();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual({ code: "directory_rule" });
 	});
 	test.each([
-		"GIT_COMMIT_NOT_FOUND",
-		"GIT_COMMIT_FILE_NOT_FOUND",
-	])("preview %s preserves authorized workspace facts", async (code) => {
-		spyOn(api, "getGitWorkspace").mockResolvedValue(workspace("ready", "valid-branch"));
+		["HTTP 403", "error"],
+		["access_denied workspace", "state"],
+	])("a narrator rule change re-asks after a %s and recovers", async (_name, kind) => {
+		detail("narrator", 3, "ready");
+		const denial = { code: "directory_rule", rulePath: "/repo/app", source: "narrator" } as const;
+		const probe = spyOn(api, "getGitWorkspace");
+		if (kind === "error")
+			probe.mockRejectedValue(
+				new ApiError("denied", 403, {
+					error: "denied",
+					code: "GIT_WORKSPACE_ACCESS_DENIED",
+					details: { denial },
+				}),
+			);
+		else probe.mockResolvedValue({ ...workspace("access_denied"), denial });
 		await mount();
-		latest.rememberCounts({ totalFiles: 7, totalFilesExact: true, truncated: false });
-		render("narrator");
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual(denial);
+		probe.mockClear();
+		probe.mockResolvedValue(workspace("ready", "restored"));
+		emit({ type: "permission:policy_changed", narratorId: "someone-else" });
 		await flush();
-		expect(latest.displayCounts?.totalFiles).toBe(7);
-		const target = gitWorkspaceTarget("narrator", latest.data);
-		expect(target).not.toBeNull();
-		const authorizationState = latest.authorizationState;
-		const failure = new ApiError("Missing preview resource", 404, { code });
-		await expect(
-			readWorkspace(
-				client,
-				target,
-				async () => {
-					throw failure;
-				},
-				true,
-			),
-		).rejects.toBe(failure);
+		expect(probe).not.toHaveBeenCalled();
+		emit({ type: "permission:policy_changed", narratorId: "narrator" });
 		await flush();
-		expect(latest.authorizationState).toBe(authorizationState);
-		expect(branch()).toBe("valid-branch");
-		expect(latest.displayCounts?.totalFiles).toBe(7);
-		expect(gitWorkspaceTarget("narrator", latest.data)).toEqual(target);
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(latest.accessDenied).toBe(false);
+		expect(latest.accessDenial).toBeUndefined();
+		expect(branch()).toBe("restored");
 	});
+	test("a rule change leaves an authorized workspace alone, and retry recovers a refused one", async () => {
+		const probe = spyOn(api, "getGitWorkspace").mockResolvedValue(workspace());
+		await mount();
+		probe.mockClear();
+		emit({ type: "permission:policy_changed", narratorId: "narrator" });
+		await flush();
+		expect(probe).not.toHaveBeenCalled();
+		const denial = { code: "directory_rule", rulePath: "/repo/app", source: "narrator" } as const;
+		probe.mockRejectedValueOnce(
+			new ApiError("denied", 403, {
+				error: "denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				details: { denial },
+			}),
+		);
+		await latest.refetch();
+		await flush();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toEqual(denial);
+		probe.mockResolvedValue(workspace("ready", "restored"));
+		latest.refreshAuthorization();
+		await flush();
+		expect(latest.accessDenied).toBe(false);
+		expect(branch()).toBe("restored");
+	});
+	test("a 403 without a named cause reports no refusal reason", async () => {
+		detail("narrator", 3, "ready");
+		spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", 403));
+		await mount();
+		expect(latest.authorizationState).toBe("denied");
+		expect(latest.accessDenial).toBeUndefined();
+	});
+	test.each(["GIT_COMMIT_NOT_FOUND", "GIT_COMMIT_FILE_NOT_FOUND"])(
+		"preview %s preserves authorized workspace facts",
+		async (code) => {
+			spyOn(api, "getGitWorkspace").mockResolvedValue(workspace("ready", "valid-branch"));
+			await mount();
+			latest.rememberCounts({ totalFiles: 7, totalFilesExact: true, truncated: false });
+			render("narrator");
+			await flush();
+			expect(latest.displayCounts?.totalFiles).toBe(7);
+			const target = gitWorkspaceTarget("narrator", latest.data);
+			expect(target).not.toBeNull();
+			const authorizationState = latest.authorizationState;
+			const failure = new ApiError("Missing preview resource", 404, { code });
+			await expect(
+				readWorkspace(
+					client,
+					target,
+					async () => {
+						throw failure;
+					},
+					true,
+				),
+			).rejects.toBe(failure);
+			await flush();
+			expect(latest.authorizationState).toBe(authorizationState);
+			expect(branch()).toBe("valid-branch");
+			expect(latest.displayCounts?.totalFiles).toBe(7);
+			expect(gitWorkspaceTarget("narrator", latest.data)).toEqual(target);
+		},
+	);
 	test("a background 404 retires old authority and scrubs cached private metadata without reporting denial", async () => {
 		const request = spyOn(api, "getGitWorkspace").mockResolvedValue(
 			workspace("ready", "private-before-404"),
@@ -412,7 +505,7 @@ describe("non-blocking Git summaries and operation authority", () => {
 			.mockReturnValueOnce(oldSummary.promise)
 			.mockReturnValue(deferred<GitWorkspaceSummary | null>().promise);
 		await mount();
-		for (const listener of accessListeners) listener();
+		emit({ type: "narrator_access_changed", narratorId: "narrator" });
 		await flush();
 		old.resolve(workspace("ready", "private"));
 		oldSummary.resolve({ revision: 3, branch: "private", workspace: workspace() });
@@ -515,53 +608,50 @@ describe("bounded presentation snapshot cache", () => {
 });
 
 describe("unavailable workspace recovery", () => {
-	test.each([
-		"device_offline",
-		"missing_directory",
-		"not_git",
-		"git_unavailable",
-	] as const)("re-probes %s without remount and stops once ready", async (state) => {
-		const request = spyOn(api, "getGitWorkspace")
-			.mockResolvedValueOnce(workspace(state))
-			.mockResolvedValue(workspace());
-		await mount();
-		expect(container.textContent).toBe(state);
-		expect(intervals.size).toBe(1);
-		expect([...intervals.values()][0]?.delay).toBe(30_000);
-		[...intervals.values()][0]?.tick();
-		await flush();
-		expect(request).toHaveBeenCalledTimes(2);
-		expect(container.textContent).toBe("ready");
-		expect(intervals.size).toBe(0);
-	});
-	test.each([
-		new Error("offline"),
-		new ApiError("offline", 503),
-	])("recovers transport errors", async (error) => {
-		const request = spyOn(api, "getGitWorkspace")
-			.mockRejectedValueOnce(error)
-			.mockResolvedValue(workspace());
-		await mount();
-		expect(container.textContent).toBe("error");
-		[...intervals.values()][0]?.tick();
-		await flush();
-		expect(request).toHaveBeenCalledTimes(2);
-		expect(container.textContent).toBe("ready");
-	});
+	test.each(["device_offline", "missing_directory", "not_git", "git_unavailable"] as const)(
+		"re-probes %s without remount and stops once ready",
+		async (state) => {
+			const request = spyOn(api, "getGitWorkspace")
+				.mockResolvedValueOnce(workspace(state))
+				.mockResolvedValue(workspace());
+			await mount();
+			expect(container.textContent).toBe(state);
+			expect(intervals.size).toBe(1);
+			expect([...intervals.values()][0]?.delay).toBe(30_000);
+			[...intervals.values()][0]?.tick();
+			await flush();
+			expect(request).toHaveBeenCalledTimes(2);
+			expect(container.textContent).toBe("ready");
+			expect(intervals.size).toBe(0);
+		},
+	);
+	test.each([new Error("offline"), new ApiError("offline", 503)])(
+		"recovers transport errors",
+		async (error) => {
+			const request = spyOn(api, "getGitWorkspace")
+				.mockRejectedValueOnce(error)
+				.mockResolvedValue(workspace());
+			await mount();
+			expect(container.textContent).toBe("error");
+			[...intervals.values()][0]?.tick();
+			await flush();
+			expect(request).toHaveBeenCalledTimes(2);
+			expect(container.textContent).toBe("ready");
+		},
+	);
 	test.each([401, 403, 404])("does not poll HTTP %s", async (status) => {
 		spyOn(api, "getGitWorkspace").mockRejectedValue(new ApiError("denied", status));
 		await mount();
 		expect(intervals.size).toBe(0);
 	});
-	test.each([
-		"ready",
-		"unsupported",
-		"access_denied",
-	] as const)("does not poll %s", async (state) => {
-		spyOn(api, "getGitWorkspace").mockResolvedValue(workspace(state));
-		await mount();
-		expect(intervals.size).toBe(0);
-	});
+	test.each(["ready", "unsupported", "access_denied"] as const)(
+		"does not poll %s",
+		async (state) => {
+			spyOn(api, "getGitWorkspace").mockResolvedValue(workspace(state));
+			await mount();
+			expect(intervals.size).toBe(0);
+		},
+	);
 	test("unmount releases recovery intervals", async () => {
 		spyOn(api, "getGitWorkspace").mockResolvedValue(workspace("device_offline"));
 		await mount();

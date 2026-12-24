@@ -41,46 +41,46 @@ function task(
 }
 
 describe("maintained background occupancy graph", () => {
-	test.each([
-		"projection",
-		"legacy",
-	])("%s display semantics change even with identical active counts", (mode) => {
-		for (const patch of [
-			{ status: "waiting" },
-			{ backgroundStatus: "completed" },
-			{ isBackground: true },
-			{ takenOver: true },
-			{ timeout: true },
-			{ unread: true },
-			{ interrupted: true },
-			{ error: true },
-			{ hasError: true },
-			{ errorTimeout: true },
-		]) {
-			const index = new BackgroundOccupancyIndex();
-			const row = narrator("child", "root", {
-				status: "working",
-				hasProjection: mode === "projection",
-			});
-			index.upsertNarrator(narrator("root", null, { status: "working" }));
-			index.upsertNarrator(row);
-			if (mode === "projection")
-				index.upsertTask(
-					task("agent", "root", {
-						type: "agent",
-						status: "completed",
-						subagentNarratorId: "child",
-					}),
-				);
-			index.rebuild();
-			const before = index.listSnapshot();
-			const counts = index.snapshot(["root"]).counts;
-			index.upsertNarrator({ ...row, ...patch });
-			index.rebuild();
-			expect(index.snapshot(["root"]).counts).toEqual(counts);
-			expect(changedOccupancyListParents(before, index.listSnapshot())).toEqual(["root"]);
-		}
-	});
+	test.each(["projection", "legacy"])(
+		"%s display semantics change even with identical active counts",
+		(mode) => {
+			for (const patch of [
+				{ status: "waiting" },
+				{ backgroundStatus: "completed" },
+				{ isBackground: true },
+				{ takenOver: true },
+				{ timeout: true },
+				{ unread: true },
+				{ interrupted: true },
+				{ error: true },
+				{ hasError: true },
+				{ errorTimeout: true },
+			]) {
+				const index = new BackgroundOccupancyIndex();
+				const row = narrator("child", "root", {
+					status: "working",
+					hasProjection: mode === "projection",
+				});
+				index.upsertNarrator(narrator("root", null, { status: "working" }));
+				index.upsertNarrator(row);
+				if (mode === "projection")
+					index.upsertTask(
+						task("agent", "root", {
+							type: "agent",
+							status: "completed",
+							subagentNarratorId: "child",
+						}),
+					);
+				index.rebuild();
+				const before = index.listSnapshot();
+				const counts = index.snapshot(["root"]).counts;
+				index.upsertNarrator({ ...row, ...patch });
+				index.rebuild();
+				expect(index.snapshot(["root"]).counts).toEqual(counts);
+				expect(changedOccupancyListParents(before, index.listSnapshot())).toEqual(["root"]);
+			}
+		},
+	);
 
 	test("continued/child_running and runtime liveness are list inputs only on referenced rows", () => {
 		const index = new BackgroundOccupancyIndex();

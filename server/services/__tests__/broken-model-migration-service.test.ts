@@ -33,7 +33,7 @@ const settingsKeys = Object.keys(settings) as Array<keyof typeof settings>;
 
 function restoreSettings(): void {
 	for (const key of settingsKeys) {
-		// biome-ignore lint/suspicious/noExplicitAny: generic key/value restoration in test helper
+		// generic key/value restoration in test helper
 		(settings as any)[key] = structuredClone(settingsSnapshot)[key];
 	}
 }
@@ -147,7 +147,9 @@ describe("broken model scan classification", () => {
 		useProvider("good", ["model-a"]);
 		await createNarrator({ suffix: "meta-default", model: "__default__" });
 		await createNarrator({ suffix: "meta-summary", model: "__summary__" });
-		await createNarrator({ suffix: "meta-agg", model: "__agg__:balanced" });
+		await createNarrator({ suffix: "meta-auto", model: "auto:test-model" });
+		await createNarrator({ suffix: "unmigrated", model: "__agg__:old" });
+		await createNarrator({ suffix: "tombstone", model: "__unavailable__:old" });
 		await createNarrator({ suffix: "meta-prefixed", model: "good:__default__" });
 		await createNarrator({ suffix: "meta-null", model: null });
 
@@ -291,9 +293,11 @@ describe("broken model migration", () => {
 		useProvider("good", ["model-a"]);
 		const id = await createNarrator({ suffix: "gone", model: "cun:some-model" });
 
-		await expect(
-			migrateBrokenModelNarrators({ targetModel: "alsogone:m", narratorIds: [id] }),
-		).rejects.toThrow(ValidationError);
+		for (const targetModel of ["alsogone:m", "__agg__:old:good:model-a", "__unavailable__:id"]) {
+			await expect(migrateBrokenModelNarrators({ targetModel, narratorIds: [id] })).rejects.toThrow(
+				ValidationError,
+			);
+		}
 		// The narrator must be left untouched by a rejected migration.
 		expect((await readNarrator(id)).model).toBe("cun:some-model");
 	});

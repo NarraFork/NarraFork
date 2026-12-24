@@ -109,7 +109,7 @@ async function captureDrag(
 		// Only the fields the hook reads.
 		const props = {
 			api: { id: "ndock-terminal", title: "Terminal", group: { id: "group-1" } },
-			// biome-ignore lint/suspicious/noExplicitAny: minimal api stub for the hook
+			// minimal api stub for the hook
 		} as any;
 		handler = usePanelHeaderDrag(
 			props,

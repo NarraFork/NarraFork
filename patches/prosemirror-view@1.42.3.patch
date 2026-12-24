@@ -1,0 +1,52 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..5d4d6d6e674ad36b958adb06ef2ca5236382f4c2 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1976,6 +1976,20 @@ var ViewTreeUpdater = function () {
+       if (!lastChild || !(lastChild instanceof TextViewDesc) || /\n$/.test(lastChild.node.text) || this.view.requiresGeckoHackNode && /\s$/.test(lastChild.node.text)) {
+         if ((safari || chrome) && lastChild && lastChild.dom.contentEditable == "false") this.addHackNode("IMG", parent);
+         this.addHackNode("BR", this.top);
++      } else if (this.lock) {
++        // NarraFork patch: the text being composed just became the block's last child.
++        // Leave the old trailing hack nodes in place until the composition ends; removing
++        // them next to the live composition makes Windows IMEs commit the first letter.
++        // A composition view left over from the previous update may sit in front of them.
++        var children = this.top.children;
++        for (var i = this.index; i < children.length; i++) {
++          var hack = children[i];
++          // Leave out any the browser removed itself (a <br> placeholder it typed over).
++          if (!(hack instanceof TrailingHackViewDesc) || hack.dom.parentNode != this.top.contentDOM) continue;
++          children.splice(i, 1);
++          children.splice(this.index++, 0, hack);
++          hack.dirty = NOT_DIRTY;
++        }
+       }
+     }
+   }, {
+diff --git a/dist/index.js b/dist/index.js
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..3bd65cd57720da527b32fa893449725bbd980c8e 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -2001,6 +2001,22 @@ class ViewTreeUpdater {
+                 this.addHackNode("IMG", parent);
+             this.addHackNode("BR", this.top);
+         }
++        else if (this.lock) {
++            // NarraFork patch: the text being composed just became the block's last child.
++            // Leave the old trailing hack nodes in place until the composition ends; removing
++            // them next to the live composition makes Windows IMEs commit the first letter.
++            // A composition view left over from the previous update may sit in front of them.
++            let children = this.top.children;
++            for (let i = this.index; i < children.length; i++) {
++                let hack = children[i];
++                // Leave out any the browser removed itself (a <br> placeholder it typed over).
++                if (!(hack instanceof TrailingHackViewDesc) || hack.dom.parentNode != this.top.contentDOM)
++                    continue;
++                children.splice(i, 1);
++                children.splice(this.index++, 0, hack);
++                hack.dirty = NOT_DIRTY;
++            }
++        }
+     }
+     addHackNode(nodeName, parent) {
+         if (parent == this.top && this.index < parent.children.length && parent.children[this.index].matchesHack(nodeName)) {

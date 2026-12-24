@@ -42,12 +42,12 @@ import {
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import { createFileReferenceId } from "../composer/file-reference-input";
-import { FileContextMenu } from "./FileContextMenu";
-import { FileRenameModal } from "./FileRenameModal";
+import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import { FileTreeIcon } from "./file-icons";
 import type { FileMenuTarget } from "./file-menu-target";
+import { FileContextMenu } from "./FileContextMenu";
+import { FileRenameModal } from "./FileRenameModal";
 import { TREE_ROOT_KEY } from "./tree-patch";
 import type { TreeEntry, TreeLineStats, TreeState } from "./tree-store";
 import { useFileTree } from "./useFileTree";
@@ -325,7 +325,7 @@ export function FileTreeContent({
 			) : (
 				<Tree
 					data={data}
-					tree={tree}
+					store={tree}
 					levelOffset="md"
 					expandOnClick={false}
 					selectOnClick={false}
@@ -382,7 +382,7 @@ function FileTreeRow({
 	onOpenMenu,
 }: FileTreeRowProps) {
 	const { t } = useTranslation("narrator");
-	const { node, expanded, elementProps, tree } = payload;
+	const { node, expanded, elementProps, store: tree } = payload;
 	const props = node.nodeProps as { entry?: TreeEntry; truncatedCount?: number } | undefined;
 
 	// The "N more entries" row: informational, not selectable.

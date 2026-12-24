@@ -33,7 +33,7 @@ import type { OutlinePendingHead, OutlinePendingRow, OutlineSpaceRow } from "../
 import { deriveOutlineTaskWaits } from "../tasks";
 import { readBlockView } from "../views";
 import { OUTLINE_LOCK_SCAN, type OutlineOp, type OutlineWriteResult, writeOutline } from "../write";
-import { type ContractCase, checkSpaceInvariants, type OutlineContractContext } from "./contract";
+import { checkSpaceInvariants, type ContractCase, type OutlineContractContext } from "./contract";
 
 const NOW = "2026-10-26T00:00:00.000Z";
 

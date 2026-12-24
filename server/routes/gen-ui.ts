@@ -1,3 +1,4 @@
+import { type CanvasLocator, isCanvasId, isCanvasNarratorId, isCanvasRef } from "@shared/canvas";
 import {
 	type GenUiFileReference,
 	type GenUiPreview,
@@ -5,10 +6,14 @@ import {
 } from "@shared/gen-ui-files";
 import type { GenUiKitBundle } from "@shared/gen-ui-kit";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 import { type Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { AppError } from "../lib/errors";
+import { genUiRequestSubmissionSchema } from "../lib/validators/gen-ui";
 import { answerGenUiForm, readGenUiFormFields } from "../services/gen-ui/form-wait";
 import type { KitOverview } from "../services/gen-ui/kit-service";
+import { registerCanvasPreview } from "../services/gen-ui/preview-updates";
 
 export interface GenUiRouteDependencies {
 	/**
@@ -25,6 +30,12 @@ export interface GenUiRouteDependencies {
 	): Promise<{
 		id: string;
 		toolName: string;
+		narratorId: string;
+		toolUseId: string;
+		status: string;
+		executionDeviceId?: string | null;
+		executionCwd?: string | null;
+		completedAt?: string | null;
 		/** Absent in older callers/mocks: no live card, the result is the only reference. */
 		inputJson?: unknown;
 		outputJson: unknown;
@@ -34,12 +45,7 @@ export interface GenUiRouteDependencies {
 	 * The reference for an app whose tool call has not returned yet. Only `render({path})`
 	 * qualifies, and the service refuses anything outside the workspace GenUI directory.
 	 */
-	liveReference(options: {
-		narratorId: string;
-		toolUseId: string;
-		toolCallId: string;
-		appPath: string;
-	}): Promise<GenUiFileReference>;
+	liveReference: typeof import("../services/gen-ui/live-reference").resolveLiveGenUiReference;
 	preview(
 		narratorId: string,
 		userId: string,
@@ -67,9 +73,8 @@ const defaults: GenUiRouteDependencies = {
 				"UI_PRIVATE_FILES",
 			);
 		if (purpose === "drive") {
-			const { assertCanDriveTeamCoordinator } = await import(
-				"../services/teams/coordinator-drive-access"
-			);
+			const { assertCanDriveTeamCoordinator } =
+				await import("../services/teams/coordinator-drive-access");
 			await assertCanDriveTeamCoordinator(narratorId, principal);
 		}
 		return principal.userId;
@@ -116,6 +121,33 @@ function liveAppPath(input: unknown): string | undefined {
 		: undefined;
 }
 
+function canvasQuery(c: Context, mode: "request" | "view"): CanvasLocator {
+	const query = c.req.queries();
+	const narratorId = c.req.param("id");
+	const canvasId = query.canvasId?.[0];
+	const allowed = ["canvasId", "toolUseId", "toolCallId"];
+	if (mode === "view") allowed.push("conversationId", "targetNarratorId");
+	if (
+		isCanvasNarratorId(narratorId) &&
+		Object.keys(query).every((key) => allowed.includes(key) && query[key]?.length === 1)
+	) {
+		if (!query.toolUseId && !query.toolCallId && isCanvasId(canvasId)) return { canvasId };
+		const ref = {
+			narratorId,
+			toolUseId: query.toolUseId?.[0],
+			toolCallId: query.toolCallId?.[0],
+			...(canvasId !== undefined ? { canvasId } : {}),
+		};
+		if (isCanvasRef(ref)) return ref;
+	}
+	throw new AppError(
+		"Identify the canvas with canvasId or the original toolUseId and toolCallId",
+		400,
+		"UI_REFERENCE_REQUIRED",
+	);
+}
+
+const requestPath = "/:id/gen-ui/requests/:requestId";
 export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {}) {
 	const deps = { ...defaults, ...overrides };
 	const app = new Hono();
@@ -153,46 +185,92 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 			);
 		const userId = await deps.authorize(c, narratorId);
 		const tool = await deps.tool(narratorId, toolUseId, toolCallId);
-		const output = tool.outputJson;
-		const metadata =
-			output && typeof output === "object" && "_metadata" in output ? output._metadata : null;
-		const settled = readGenUiFileReference(
-			metadata && typeof metadata === "object" && "genUi" in metadata ? metadata.genUi : null,
-		);
-		// A render({path}) app must already be on screen while its call still waits, so the
-		// result does not exist yet. The running call's own arguments are the only source
-		// left; liveReference still refuses anything outside the workspace GenUI directory.
-		const appPath = liveAppPath(tool.inputJson);
-		const reference =
-			settled ??
-			(tool.toolName === GEN_UI_TOOL_NAME && tool.id === toolCallId && appPath
-				? await deps
-						.liveReference({ narratorId, toolUseId, toolCallId: tool.id, appPath })
-						.catch(() => null)
-				: null);
-		if (
-			tool.toolName !== GEN_UI_TOOL_NAME ||
-			tool.id !== toolCallId ||
-			!reference ||
-			reference.toolUseId !== toolUseId ||
-			(reference.toolCallId !== tool.id && reference.toolCallId !== tool.executionOriginToolCallId)
-		)
-			throw new AppError(
-				"The selected tool result is not a GenUI file reference",
+		const unavailable = () =>
+			new AppError(
+				"The selected tool result is not a Canvas file reference",
 				404,
 				"UI_REFERENCE_NOT_FOUND",
 			);
+		if (
+			tool.toolName !== GEN_UI_TOOL_NAME ||
+			tool.id !== toolCallId ||
+			tool.toolUseId !== toolUseId
+		)
+			throw unavailable();
+		const output = tool.outputJson;
+		const metadata =
+			output && typeof output === "object" && "_metadata" in output ? output._metadata : null;
+		let reference = readGenUiFileReference(
+			metadata && typeof metadata === "object" && "genUi" in metadata ? metadata.genUi : null,
+		);
+		if (!reference) {
+			// Only a live, local-to-this-session execution can borrow its own input before
+			// a result exists. Never resolve a historical relative path in today's workspace.
+			const appPath = liveAppPath(tool.inputJson);
+			const { executionDeviceId, executionCwd } = tool;
+			if (
+				tool.status !== "running" ||
+				tool.completedAt ||
+				tool.narratorId !== narratorId ||
+				tool.executionOriginToolCallId ||
+				!appPath ||
+				!executionDeviceId ||
+				!executionCwd
+			)
+				throw unavailable();
+			reference = await deps.liveReference({
+				narratorId,
+				toolUseId,
+				toolCallId,
+				appPath,
+				executionDeviceId,
+				executionCwd,
+			});
+		}
+		if (
+			reference.toolUseId !== toolUseId ||
+			(reference.toolCallId !== toolCallId &&
+				reference.toolCallId !== tool.executionOriginToolCallId)
+		)
+			throw unavailable();
 		// COW preserves output bytes and records the original PK in a trusted column.
 		// Never fall back to an invisible origin row or accept provenance from client input.
-		const preview = await deps.preview(
-			narratorId,
-			userId,
-			{ ...reference, toolCallId: tool.id },
-			c.req.raw.signal,
-		);
+		const signal = c.req.raw.signal;
+		const visible = { ...reference, toolCallId: tool.id };
+		// Only successful, private, original show receipts can publish. Order the build
+		// itself with show and other readers; an already compiled bundle may be stale.
+		const receipt = metadata as {
+			genUiShow?: { version?: unknown; previewOnly?: boolean };
+			genUiForm?: unknown;
+		} | null;
+		let preview: GenUiPreview;
+		if (
+			deps.preview === defaults.preview &&
+			tool.status === "success" &&
+			tool.narratorId === narratorId &&
+			!tool.executionOriginToolCallId &&
+			receipt?.genUiShow?.version === 1 &&
+			receipt.genUiShow.previewOnly !== true &&
+			receipt.genUiForm === undefined
+		) {
+			const { refreshCanvasArtifact } = await import("../services/artifacts");
+			preview = await refreshCanvasArtifact({ narratorId, userId, reference, signal });
+		} else {
+			preview = await deps.preview(narratorId, userId, visible, signal);
+		}
 		// Re-check narrator access as well as filesystem policy before releasing source.
 		if ((await deps.authorize(c, narratorId)) !== userId)
 			throw new AppError("Preview principal changed", 403, "UI_PRIVATE_FILES");
+		registerCanvasPreview(narratorId, visible);
+		if (preview.sourceHash && !preview.publicationPending) {
+			const etag = `"${preview.sourceHash}"`;
+			c.header("ETag", etag);
+			// A matching browser copy does not prove the artifact snapshot was published.
+			if (c.req.header("If-None-Match") === etag) {
+				if (preview.canvasId) c.header("X-Canvas-Id", preview.canvasId);
+				return c.body(null, 304);
+			}
+		}
 		return c.json(preview);
 	});
 	// Component kit: state for the chat UI, the built bundle, and the user's confirmation
@@ -232,6 +310,84 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		await deps.authorize(c, narratorId);
 		return c.json(await deps.kit.dismiss(narratorId, await requestId(c)));
 	});
+	app.get("/:id/gen-ui/canvas-view", async (c) => {
+		c.header("Cache-Control", "no-store");
+		const canvas = canvasQuery(c, "view");
+		const conversationId = c.req.query("conversationId");
+		const target = c.req.query("targetNarratorId");
+		if (
+			!isCanvasNarratorId(conversationId) ||
+			(target !== undefined && !isCanvasNarratorId(target))
+		)
+			throw new AppError(
+				"Invalid canvas conversation or message target",
+				400,
+				"UI_REFERENCE_REQUIRED",
+			);
+		const source = c.req.param("id");
+		const userId = await deps.authorize(c, source, "drive");
+		const { assertCanvasAccess } = await import("../services/gen-ui/input-request");
+		let canvasId: string | undefined;
+		for (const narratorId of new Set([source, conversationId, target ?? conversationId]))
+			canvasId = await assertCanvasAccess({ narratorId, userId, canvas, signal: c.req.raw.signal });
+		return c.json({ ok: true, canvasId });
+	});
+	app.get("/:id/gen-ui/canvas-request", async (c) => {
+		c.header("Cache-Control", "no-store");
+		const canvas = canvasQuery(c, "request");
+		const narratorId = c.req.param("id");
+		const userId = await deps.authorize(c, narratorId, "drive");
+		const { getCanvasRequest } = await import("../services/gen-ui/input-request");
+		const request = await getCanvasRequest({
+			canvas,
+			narratorId,
+			userId,
+			signal: c.req.raw.signal,
+		});
+		return c.json({ request });
+	});
+	app.get(requestPath, async (c) => {
+		c.header("Cache-Control", "no-store");
+		const { id: narratorId, requestId } = c.req.param();
+		const { assertInputRequestBackend, getGenUiRequest } =
+			await import("../services/gen-ui/input-request");
+		assertInputRequestBackend();
+		const userId = await deps.authorize(c, narratorId, "drive");
+		return c.json(
+			await getGenUiRequest({ narratorId, userId, requestId, signal: c.req.raw.signal }),
+		);
+	});
+	app.post(
+		requestPath,
+		bodyLimit({
+			maxSize: QUESTION_ANSWER_MAX_BYTES + 1024,
+			onError: (c) =>
+				c.json({ error: "Input request answer is too large", code: "UI_REQUEST_TOO_LARGE" }, 413),
+		}),
+		async (c) => {
+			c.header("Cache-Control", "no-store");
+			const { id: narratorId, requestId } = c.req.param();
+			const { assertInputRequestBackend, submitGenUiRequest } =
+				await import("../services/gen-ui/input-request");
+			assertInputRequestBackend();
+			const userId = await deps.authorize(c, narratorId, "drive");
+			const parsed = genUiRequestSubmissionSchema.safeParse(await c.req.json().catch(() => null));
+			if (!parsed.success)
+				throw new AppError("Invalid input request answer", 400, "UI_REQUEST_INVALID");
+			const { getUserLanguage } = await import("../lib/prompt-i18n");
+			const locale = await getUserLanguage(userId);
+			return c.json(
+				await submitGenUiRequest({
+					narratorId,
+					userId,
+					requestId,
+					submission: parsed.data,
+					locale,
+					signal: c.req.raw.signal,
+				}),
+			);
+		},
+	);
 	// The reader's answer to a form a `render` with `wait: true` is holding its call open
 	// for. Answering is acting in the conversation, so it takes the same write access, and the
 	// answer resumes the call: driving the narrator, as answering a question is.
@@ -240,6 +396,12 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		const toolUseId = c.req.param("toolUseId");
 		if (toolUseId.length > 200) throw new AppError("Invalid tool call", 400, "UI_FORM_INVALID");
 		await deps.authorize(c, narratorId, "drive");
+		// Old clients interpret a 409 as permission to post the answer to chat.
+		// Missing identity is a client-version error, never a stale decision.
+		const ids = c.req.queries("toolCallId");
+		const toolCallId = ids?.[0];
+		if (ids?.length !== 1 || !toolCallId?.trim() || toolCallId.length > 200)
+			throw new AppError("Refresh the page before answering this form", 400, "UI_FORM_INVALID");
 		const body: unknown = await c.req.json().catch(() => null);
 		const input = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
 		let answer: Parameters<GenUiRouteDependencies["answerForm"]>[2];
@@ -250,7 +412,7 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 				throw new AppError("Not a form answer", 400, "UI_FORM_INVALID");
 			answer = { status: "submitted", message: input.message, fields };
 		}
-		if (!deps.answerForm(narratorId, toolUseId, answer))
+		if (!deps.answerForm(narratorId, toolUseId, answer, toolCallId))
 			throw new AppError("Nothing is waiting for this form", 409, "UI_FORM_NOT_WAITING");
 		return c.json({ ok: true });
 	});

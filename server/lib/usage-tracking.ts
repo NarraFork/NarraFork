@@ -3,6 +3,7 @@ import { narratorMessages } from "@server/db/schema";
 import type { ReferencePricingSnapshot } from "@shared/agent-protocol/types";
 import { eq } from "drizzle-orm";
 import type { CostEstimate } from "./cost-estimate";
+import { withRunDbRetry } from "./db-resilience";
 import {
 	type PriceField,
 	pricingFromReferenceSnapshot,
@@ -174,23 +175,27 @@ export async function updateMessageUsage(
 	model: string,
 ): Promise<void> {
 	const cost = calculateCostDetailed(usage, provider, model);
-	await db
-		.update(narratorMessages)
-		.set({
-			provider,
-			model,
-			tokensIn: usage.inputTokens,
-			outputTokens: usage.outputTokens,
-			cachedInputTokens: usage.cachedInputTokens ?? 0,
-			cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
-			cacheCreation5mTokens: usage.cacheCreation5mInputTokens ?? 0,
-			cacheCreation1hTokens: usage.cacheCreation1hInputTokens ?? 0,
-			reasoningTokens: usage.reasoningTokens ?? 0,
-			costUsd: cost.status === "unknown" ? null : cost.knownCost,
-			costStatus: cost.status,
-			costMissingFields: cost.missingFields,
-		})
-		.where(eq(narratorMessages.id, messageId));
+	// One idempotent UPDATE; the run waits on it at the end of each assistant turn.
+	await withRunDbRetry("updateMessageUsage", () =>
+		db
+			.update(narratorMessages)
+			.set({
+				provider,
+				model,
+				tokensIn: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cachedInputTokens: usage.cachedInputTokens ?? 0,
+				cacheCreationInputTokens: usage.cacheCreationInputTokens ?? 0,
+				cacheCreation5mTokens: usage.cacheCreation5mInputTokens ?? 0,
+				cacheCreation1hTokens: usage.cacheCreation1hInputTokens ?? 0,
+				reasoningTokens: usage.reasoningTokens ?? 0,
+				costUsd: cost.status === "unknown" ? null : cost.knownCost,
+				costStatus: cost.status,
+				costMissingFields: cost.missingFields,
+			})
+			.where(eq(narratorMessages.id, messageId))
+			.run(),
+	);
 }
 
 /**
@@ -203,7 +208,7 @@ export function extractAnthropicUsage(usage: {
 	cache_creation_input_tokens?: number | null;
 }): UsageData {
 	// 尝试从嵌套对象中提取 5m/1h 缓存明细（如果存在）
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic structure
+	// dynamic structure
 	const cacheCreation = (usage as any).cache_creation;
 	const cache5m = cacheCreation?.ephemeral_5m_input_tokens || 0;
 	const cache1h = cacheCreation?.ephemeral_1h_input_tokens || 0;

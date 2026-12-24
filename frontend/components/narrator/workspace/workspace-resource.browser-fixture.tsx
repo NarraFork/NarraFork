@@ -1,3 +1,7 @@
+import { fileReference, previewResult } from "@frontend/components/gen-ui/test-fixtures";
+import { useGenUI } from "@frontend/hooks/useGenUI";
+import { setToken } from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { MantineProvider } from "@mantine/core";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -32,14 +36,14 @@ import { usePretextDocument } from "../vlist/usePretextDocument";
 import { hasVisibleVListGeometry } from "../vlist/vlist-visible-viewport";
 import { DEFAULT_DIRECTOR_STATE, serializeWorkspaceLayout } from "./dockview-layout";
 import type { WorkspacePanelParams } from "./panel-types";
-import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
-import { WorkspaceResourceTab } from "./WorkspaceResourceTab";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,
 	workspaceSubagentPanelId,
 	workspaceToolPanelId,
 } from "./workspace-dock";
+import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
+import { WorkspaceResourceTab } from "./WorkspaceResourceTab";
 import "@mantine/core/styles.css";
 import "dockview-react/dist/styles/dockview.css";
 import "../../dockview/theme.css";
@@ -369,9 +373,49 @@ export function addMessageTab(panelId: string, narratorId: string) {
 	});
 }
 
+// Attach the real preview hook to both managed floating bodies for one visibility
+// test. The fixture supplies its HTTP response locally; no server or runtime starts.
+let canvasMode = false;
+export let canvasBuilds = 0;
+const canvasFile = { ...fileReference, canvasId: "canvas-1" };
+export function enableCanvasProbe() {
+	canvasMode = true;
+	setToken("fixture-preview-reader");
+	const original = window.fetch;
+	window.fetch = (async (input, init) => {
+		if (!String(input).includes("/gen-ui/preview/")) return original(input, init);
+		return Response.json({
+			...previewResult(`Build ${++canvasBuilds}`),
+			kit: { hash: "test", bundle: { hash: "test", js: "", css: "" } },
+		});
+	}) as typeof fetch;
+}
+export function editCanvas() {
+	for (let i = 0; i < 5; i++)
+		narratorWSManager.dispatchLocalFrame({
+			type: "canvas_changed",
+			narratorId: "source",
+			canvasId: canvasFile.canvasId,
+		});
+}
+function CanvasProbe() {
+	const view = useRef<HTMLDivElement>(null);
+	const { revision, bundle } = useGenUI("source", canvasFile, view);
+	return (
+		<div ref={view} data-canvas-revision={bundle ? revision : 0}>
+			Canvas
+		</div>
+	);
+}
+
 function BodyVisibilityProbe({ children }: { children: ReactNode }) {
 	const visible = useNarratorPanelVisible();
-	return <div data-resource-visible={String(visible)}>{children}</div>;
+	return (
+		<div data-resource-visible={String(visible)}>
+			{canvasMode && <CanvasProbe />}
+			{children}
+		</div>
+	);
 }
 
 export function consumeHeaderPointerDown(id: string, consume: boolean) {
@@ -420,7 +464,7 @@ function MockPanel(props: IDockviewPanelProps<WorkspacePanelParams>) {
 					<select data-editor="select" aria-label="Mock select">
 						<option>Choice</option>
 					</select>
-					{/* biome-ignore lint/a11y/useSemanticElements: Exercise contenteditable separately from input/textarea exclusions. */}
+					{/* Exercise contenteditable separately from input/textarea exclusions. */}
 					<div
 						data-editor="contenteditable"
 						contentEditable

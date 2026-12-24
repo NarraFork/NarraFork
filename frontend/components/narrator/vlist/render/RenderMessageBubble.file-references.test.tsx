@@ -18,9 +18,9 @@ import {
 	applyStreamingDelta,
 	applyStreamingSnapshotBlocks,
 } from "../../streaming/streaming-delta-fold";
+import { buildCacheKey, extractDataRevision } from "../measure-cache";
 import { TEXT_FILE_HEIGHT } from "../measure/measure-media";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import { buildCacheKey, extractDataRevision } from "../measure-cache";
 import { measureElement, measureElementCached } from "../registry";
 import { renderElement, resolveRenderExtra } from "../render-registry";
 import { VListViewBody } from "../vlist-content-view-body";

@@ -5,6 +5,12 @@ import {
 	OUTLINE_READ_TOOLS,
 } from "@server/lib/agent/tools/outline-names";
 import type { RuntimePolicyTrait } from "@server/lib/runtime-policy-trait";
+import {
+	AGENT_CAPABILITY_KEYS,
+	type AgentCapabilityKey,
+	type AgentCapabilityPatch,
+	type AgentCapabilityView,
+} from "@shared/agent-capabilities";
 
 /**
  * Server-resolved capability ceiling for one narrator. It is derived from traits
@@ -29,6 +35,8 @@ export interface RuntimePolicy {
 	};
 	readonly tools: {
 		readonly builtin: "all" | readonly string[];
+		/** Legacy overlays can deny a tool without introducing a new allowlist. */
+		readonly excluded?: readonly string[];
 		readonly mcp: "none" | "readOnly" | "nonDenied";
 		readonly mcpNames: "all" | readonly string[];
 		readonly readOnly: boolean;
@@ -152,19 +160,32 @@ export function isBrowserReadAction(input: Record<string, unknown>): boolean {
 }
 
 /**
+ * ComputerUse controls the NarraFork host's real desktop. It is deliberately in no template
+ * tool list and not among the read-only optional tools: a delegate never gets it by default.
+ */
+export const COMPUTER_USE_TOOL = "ComputerUse";
+
+/** Whether a ComputerUse call never reaches the desktop: the status probe and stopping the process. */
+export function isComputerUseLocalAction(input: Record<string, unknown>): boolean {
+	return input.action === "status" || input.action === "close";
+}
+
+const COMPUTER_USE_VIEW_ACTIONS: ReadonlySet<unknown> = new Set([
+	"list_apps",
+	"list_windows",
+	"get_app_state",
+]);
+
+/** Whether a ComputerUse call only looks at the desktop, which a read-only session may do. */
+export function isComputerUseViewAction(input: Record<string, unknown>): boolean {
+	return COMPUTER_USE_VIEW_ACTIONS.has(input.action);
+}
+
+/**
  * The optional tools a template's subagent starts with loaded. Only what its ceiling (and the
  * delegator's, `isRuntimeToolAllowed` on the merged policy) allows is kept by the caller.
  */
-export function delegationPreloadTools(template: string): readonly string[] {
-	switch (template) {
-		case "worker":
-			return [TERMINAL_TOOL, BROWSER_TOOL];
-		case "review":
-			return [BROWSER_TOOL];
-		default:
-			return [];
-	}
-}
+export const DELEGATION_OPTIONAL_TOOLS = [TERMINAL_TOOL, BROWSER_TOOL] as const;
 
 /**
  * Subagents nest at most this many levels below a primary narrator: a primary's subagent
@@ -222,6 +243,7 @@ export const BUILTIN_DELEGATION_TEMPLATES: ReadonlySet<string> = new Set([
 
 export interface DelegationTemplateInput {
 	template: string;
+	inheritCapabilities?: boolean;
 	customDefinition?: {
 		toolAccess: "readOnly" | "general" | "custom";
 		customTools: readonly string[];
@@ -249,12 +271,11 @@ export function compileDelegationPolicy(input: DelegationTemplateInput): Runtime
 	// A template's built-in list, without the outline tools for an outline session's subagent.
 	const builtin = (tools: readonly string[]) =>
 		input.outlineSession ? tools.filter((name) => !isOutlineTool(name)) : [...tools];
-	switch (input.template) {
+	// No preset: use the full delegable surface, independently of the historical model pool name.
+	switch (input.inheritCapabilities ? "worker" : input.template) {
 		case "general":
 			return { ...base, tools: builtin(GENERAL_TOOLS), mcp: "nonDenied" };
 		case "worker":
-			// Nesting is a template grant, never a loosening of the others: only a worker may
-			// spawn, and only while it sits above the deepest level (`withDelegationDepth`).
 			return { ...base, deny: [...WORKER_DENY], tools: builtin(WORKER_TOOLS), mcp: "nonDenied" };
 		case "search":
 			return { ...base, tools: [...SEARCH_TOOLS], mcp: "none", readOnly: true, searchOnly: true };
@@ -282,6 +303,82 @@ export function compileDelegationPolicy(input: DelegationTemplateInput): Runtime
 			mcp: "nonDenied",
 		};
 	return { ...base, tools: builtin(READ_TOOLS), mcp: "readOnly", readOnly: true };
+}
+
+const capabilityTools = {
+	terminal: TERMINAL_TOOL,
+	browser: BROWSER_TOOL,
+	delegate: "Agent",
+} as const;
+
+/** The stored delegation is already compiled. Never reload a mutable template during an edit. */
+export function delegationSettings(
+	trait: RuntimePolicyTrait,
+): Pick<AgentCapabilityView, "capabilities" | "locked"> {
+	if (trait.agent) return trait.agent;
+	const mode = (key: AgentCapabilityKey) => {
+		if (key === "write")
+			return trait.readOnly ||
+				(trait.tools && !trait.tools.includes("Write") && !trait.tools.includes("Edit"))
+				? "deny"
+				: "inherit";
+		if (key === "delegate" && trait.deny?.includes("spawnAgent")) return "deny";
+		return trait.tools && !trait.tools.includes(capabilityTools[key]) ? "deny" : "inherit";
+	};
+	return {
+		capabilities: {
+			write: mode("write"),
+			terminal: mode("terminal"),
+			browser: mode("browser"),
+			delegate: mode("delegate"),
+		},
+		locked: [],
+	};
+}
+
+/** Edit only the child's own declaration. All other ceilings still intersect it at resolution. */
+export function editDelegationPolicy(
+	trait: RuntimePolicyTrait,
+	patch: AgentCapabilityPatch,
+): RuntimePolicyTrait {
+	const next = { ...trait };
+	const tools = trait.tools && new Set(trait.tools);
+	const deny = new Set(trait.deny);
+	const settings = delegationSettings(trait);
+	const locked = new Set(settings.locked);
+	for (const key of AGENT_CAPABILITY_KEYS) {
+		const lock = patch.locks?.[key];
+		if (lock !== undefined) {
+			if (lock) locked.add(key);
+			else locked.delete(key);
+		}
+		const mode = patch.capabilities?.[key];
+		if (mode === undefined) continue;
+		if (key === "write") {
+			// Use the strict executable read-only shell, not just a prompt or a Write filter.
+			next.readOnly = mode === "deny";
+			next.readOnlyGitShell = next.readOnly;
+			if (mode !== "deny") {
+				for (const tool of ["Write", "Edit", BASH_TOOL_NAME]) tools?.add(tool);
+				if (next.mcp === "readOnly") next.mcp = "nonDenied";
+			}
+		} else {
+			const name = capabilityTools[key];
+			if (mode === "deny") tools?.delete(name);
+			else tools?.add(name);
+			if (key === "delegate") {
+				if (mode === "deny") deny.add("spawnAgent");
+				else deny.delete("spawnAgent");
+			}
+		}
+	}
+	if (tools) next.tools = [...tools];
+	next.deny = [...deny];
+	next.agent = {
+		capabilities: { ...settings.capabilities, ...patch.capabilities },
+		locked: [...locked],
+	};
+	return next;
 }
 
 /**
@@ -323,6 +420,7 @@ function normalizeLegacyBuiltinTools(
 
 export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]): RuntimePolicy {
 	let builtin: "all" | string[] = "all";
+	const excluded = new Set<string>();
 	let mcpNames: "all" | string[] = "all";
 	let mcp: RuntimePolicy["tools"]["mcp"] = "nonDenied";
 	let readOnly = false;
@@ -335,6 +433,11 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 	for (const trait of declarations) {
 		delegationDepth = Math.max(delegationDepth, trait.delegationDepth ?? 0);
 		builtin = intersect(builtin, normalizeLegacyBuiltinTools(trait.tools));
+		if (!trait.tools && trait.agent) {
+			for (const key of ["browser", "terminal"] as const) {
+				if (trait.agent.capabilities[key] === "deny") excluded.add(capabilityTools[key]);
+			}
+		}
 		mcpNames = intersect(mcpNames, trait.mcpNames);
 		if (trait.mcp && MCP_RANK[trait.mcp] < MCP_RANK[mcp]) mcp = trait.mcp;
 		readOnly ||= trait.readOnly === true;
@@ -346,6 +449,8 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 		for (const key of trait.deny ?? []) denied.add(key);
 	}
 	if (readOnly) {
+		// Keep the stored preference; read-only agents cannot control existing helpers either.
+		if (declarations.some((trait) => trait.agent && trait.readOnly)) denied.add("spawnAgent");
 		builtin = intersect(builtin, READ_ONLY_CEILING_TOOLS);
 		if (mcp === "nonDenied") mcp = "readOnly";
 	}
@@ -354,6 +459,7 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 		denied.add("spawnAgent");
 		denied.add("awaitAgent");
 	}
+	if (builtin !== "all" && excluded.size) builtin = builtin.filter((name) => !excluded.has(name));
 	const allowed = (key: string) => !denied.has(key);
 	return Object.freeze({
 		delegationDepth,
@@ -362,6 +468,7 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 		continuation: Object.freeze({ promoteTodo, maxPasses }),
 		tools: Object.freeze({
 			builtin: builtin === "all" ? builtin : Object.freeze(builtin),
+			...(builtin === "all" && excluded.size ? { excluded: Object.freeze([...excluded]) } : {}),
 			mcp,
 			mcpNames: mcpNames === "all" ? mcpNames : Object.freeze(mcpNames),
 			readOnly,
@@ -421,6 +528,7 @@ export function isRuntimeToolAllowed(
 		if (policy.tools.mcpNames !== "all" && !policy.tools.mcpNames.includes(toolName)) return false;
 		return policy.tools.mcp !== "readOnly" || mcpBehavior === "readOnly";
 	}
+	if (policy.tools.excluded?.includes(toolName)) return false;
 	return policy.tools.builtin === "all" || policy.tools.builtin.includes(toolName);
 }
 

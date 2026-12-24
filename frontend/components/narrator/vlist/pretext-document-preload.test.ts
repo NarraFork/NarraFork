@@ -4,8 +4,8 @@ import type { PretextDocumentPageResult } from "@frontend/lib/api/types";
 import { peekCachedPretextDocument, writeCachedPretextDocument } from "./pretext-document-cache";
 import {
 	loadPretextDocumentTail,
-	type PretextDocumentFetchPage,
 	preloadPretextDocumentTail,
+	type PretextDocumentFetchPage,
 } from "./pretext-document-loader";
 
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");

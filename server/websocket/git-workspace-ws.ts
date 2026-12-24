@@ -5,6 +5,7 @@ import type {
 	GitStatusPagesWatchState,
 	GitWorkspaceCategory,
 	GitWorkspaceClientMessage,
+	GitWorkspaceError,
 	GitWorkspaceErrorKind,
 	GitWorkspaceServerMessage,
 	GitWorkspaceSnapshot,
@@ -19,6 +20,7 @@ import type { GitWorkspaceTarget } from "../services/git-workspace";
 import { assertGitWorkspaceKey } from "../services/git-workspace";
 import {
 	authorizeGitTargetForPrincipal,
+	gitWorkspaceDenialIn,
 	requireReadyGitTarget,
 } from "../services/git-workspace-access";
 import {
@@ -107,11 +109,20 @@ function cancel(ws: Socket, id: string) {
 	entries?.delete(id);
 	if (!entries?.size) sockets.delete(ws);
 }
-function subscriptionFailure(error: unknown): { kind: GitWorkspaceErrorKind; code: string } {
+function subscriptionFailure(
+	error: unknown,
+): Pick<GitWorkspaceError, "code" | "denial"> & { kind: GitWorkspaceErrorKind } {
 	const unavailable = toDatabaseReadUnavailablePayload(error);
 	if (unavailable) return { kind: "retryable", code: unavailable.code };
 	if (error instanceof AppError) {
-		if (error.statusCode === 403) return { kind: "denied", code: "GIT_WORKSPACE_ACCESS_DENIED" };
+		if (error.statusCode === 403) {
+			const denial = gitWorkspaceDenialIn(error);
+			return {
+				kind: "denied",
+				code: "GIT_WORKSPACE_ACCESS_DENIED",
+				...(denial ? { denial } : {}),
+			};
+		}
 		if (
 			error.statusCode === 409 &&
 			["GIT_WORKSPACE_CHANGED", "WORKSPACE_KEY_MISMATCH"].includes(error.code)

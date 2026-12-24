@@ -29,7 +29,7 @@ import type {
 	CommitOperation,
 	StoredFile,
 } from "./git-changelist-store";
-import { GitStagingKernelError, gitStagingEnvironment, stagingGit } from "./git-staging-process";
+import { gitStagingEnvironment, GitStagingKernelError, stagingGit } from "./git-staging-process";
 
 const fail = (code: string, message: string) => new GitStagingKernelError(code, message);
 interface Evidence {

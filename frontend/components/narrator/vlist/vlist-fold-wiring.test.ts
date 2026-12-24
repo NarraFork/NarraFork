@@ -108,25 +108,7 @@ describe("fold transition: capture happens on the user's click", () => {
 		}
 	});
 
-	/**
-	 * The translation flip IS height-affecting, and this test exists because an earlier
-	 * version of this file asserted the opposite.
-	 *
-	 * It used to require that `onToggleTranslation` must NOT capture, on the stated
-	 * grounds that the flip is "height-neutral". That is false: `measureReasoning`
-	 * measures `resolveReasoningDisplayText(...)`, which returns the ORIGINAL text under
-	 * `showOriginal`, and `registry.ts` folds `showOriginal` into the measure cache key
-	 * precisely because the two texts wrap to different line counts at one width.
-	 * Measured directly against `measureReasoning` at 860px wide: an expanded run is
-	 * 70px showing its translation and 90px showing its original.
-	 *
-	 * The consequence of the wrong assertion was the artifact the fold transition exists
-	 * to remove: flipping a translation resized a committed row and teleported every row
-	 * below it, while every other toggle in the same list eased. So the toggle is now in
-	 * the capture list above, and this test pins the REASON so the "tidy-up" that removes
-	 * it again has to argue with a number.
-	 */
-	it("captures for the translation flip, because it resizes the row", async () => {
+	it("changes the inner frame, not the row, for a shorter translation", async () => {
 		const { measureReasoning } = await import("./measure/measure-reasoning");
 		// `text` is the original; `translatedText` is what is shown by default.
 		const data = {
@@ -137,7 +119,8 @@ describe("fold transition: capture happens on the user's click", () => {
 		} as never;
 		const translated = measureReasoning(data, 860, 5, { expanded: true });
 		const original = measureReasoning(data, 860, 5, { expanded: true, showOriginal: true });
-		expect(original.height).toBeGreaterThan(translated.height);
+		expect(original.frame.contentHeight).toBeGreaterThan(translated.frame.contentHeight);
+		expect(original.height).toBe(translated.height);
 	});
 
 	it("reads the layout, never the DOM, when capturing", () => {
@@ -364,7 +347,7 @@ describe("fold transition: play happens before paint", () => {
 
 	it("resolves a planned row by its spec-key attribute", () => {
 		expect(ROW).toContain("data-nf-row-key={item.spec.key}");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(SHELL).toContain('[data-nf-row-key="${cssAttrEscape(motion.key)}"]');
 	});
 
@@ -383,13 +366,13 @@ describe("fold transition: play happens before paint", () => {
 	it("plays the reveal clip on the row's INNER body box, not the padded hit box", () => {
 		expect(ROW).toContain("data-nf-row-body={item.spec.key}");
 		const body = playEffect();
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-body="${cssAttrEscape(motion.key)}"]');
 		// The choice must be driven by the motion kind, not applied to both: only a `shift`
 		// translates the whole row and belongs on the outer hit box. A `reveal` (clip) and a
 		// `resize` (height) both act on the inner box that carries `overflow: hidden`.
 		expect(body).toContain('motion.kind === "shift"');
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-key="${cssAttrEscape(motion.key)}"]');
 	});
 
@@ -401,7 +384,7 @@ describe("fold transition: play happens before paint", () => {
 	 * would have the second op cancel the first before it ever ran.
 	 */
 	it("gives the toggled row's reveal and shift distinct cancel scopes", () => {
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's scope expression verbatim
+		// matching the shell's scope expression verbatim
 		expect(playEffect()).toContain("`${rowScope(motion.key)}:${motion.kind}`");
 	});
 
@@ -411,7 +394,7 @@ describe("fold transition: play happens before paint", () => {
 		// addressable attribute the controller cannot reach it and the border stays at
 		// its committed box while the cards inside it animate.
 		expect(SHELL).toContain("data-tool-run-frame={run.key}");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(SHELL).toContain('[data-tool-run-frame="${cssAttrEscape(frameMotion.key)}"]');
 	});
 
@@ -468,9 +451,9 @@ describe("fold transition: play happens before paint", () => {
 		expect(body).toContain("after: read.nested");
 		// Resolved two levels deep: the trace by its row key, then the row within it. A
 		// trace-level query alone returns the FIRST row (the row-above bug).
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-trace-row="${cssAttrEscape(nestedMotion.rowKey)}"]');
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-key="${cssAttrEscape(nestedMotion.traceKey)}"]');
 	});
 
@@ -497,7 +480,7 @@ describe("fold transition: play happens before paint", () => {
 	 */
 	it("scopes a nested row apart from its trace element", () => {
 		expect(playEffect()).toContain(
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's scope expression verbatim
+			// matching the shell's scope expression verbatim
 			"`${rowScope(nestedMotion.traceKey)}:nested:${nestedMotion.rowKey}`",
 		);
 	});

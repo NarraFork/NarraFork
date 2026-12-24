@@ -29,8 +29,7 @@ export interface BlockRec {
  * new block's initial text (which goes into the Yjs document, never into the operation).
  */
 export type ClientOp =
-	| (Extract<LiveOp, { t: "i" }> & { content: string })
-	| Exclude<LiveOp, { t: "i" }>;
+	(Extract<LiveOp, { t: "i" }> & { content: string }) | Exclude<LiveOp, { t: "i" }>;
 
 /**
  * A key between two neighbours that tolerates neighbours out of order: two people inserting at

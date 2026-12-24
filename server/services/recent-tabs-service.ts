@@ -29,13 +29,13 @@ import {
 	type RecentTabFolderColor,
 	type RecentTabFolderIcon,
 	type RecentTabRuntimePatch,
-	type RecentTabStateResult,
 	type RecentTabsDelta,
 	type RecentTabsMutationResult,
 	type RecentTabsOperation,
 	type RecentTabsPageResult,
 	type RecentTabsRuntimeResult,
 	type RecentTabsSection,
+	type RecentTabStateResult,
 	type RecentTabType,
 } from "@shared/recent-tabs";
 import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
@@ -555,7 +555,7 @@ function buildRowValue(
 }
 
 function insertRowsInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	tabs: PersistedRecentTab[],
@@ -681,7 +681,7 @@ function rowNeedsUpdate(row: RecentTabRow, desired: RecentTabInsert): boolean {
 }
 
 function applyRowDiffInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	tabs: PersistedRecentTab[],

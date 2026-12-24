@@ -70,7 +70,7 @@ import ReactDOM from "react-dom/client";
  */
 import { App } from "./App";
 import { cleanupStaleNarratorDockLayouts } from "./components/narrator/dock/narrator-dock-storage-cleanup";
-import { isPublicNarratorSharePath } from "./lib/app-path-classify";
+import { isPublicSharePath } from "./lib/app-path-classify";
 import { getRouterBasepath } from "./lib/base-path";
 import { installHostBridge } from "./lib/host-bridge";
 import { getInitialNamespaces, initI18n } from "./lib/i18n";
@@ -92,7 +92,7 @@ function applyInitialPluginTheme() {
 }
 
 async function bootstrap() {
-	const isPublicShare = isPublicNarratorSharePath(window.location.pathname, getRouterBasepath());
+	const isPublicShare = isPublicSharePath(window.location.pathname, getRouterBasepath());
 	if (!isPublicShare) applyInitialPluginTheme();
 	/*
 	 * Same reason as the plugin theme above: write the stored palette and wallpaper before
@@ -142,7 +142,7 @@ async function bootstrap() {
 	// App's authenticated plugin hosts share the React Query-owned snapshot.
 	// A separate bootstrap fetch would duplicate their first cold read.
 
-	// biome-ignore lint/style/noNonNullAssertion: root element always exists
+	// root element always exists
 	ReactDOM.createRoot(document.getElementById("root")!, {
 		/*
 		 * Let the dev-only HMR guard see render errors an error boundary handled.

@@ -29,9 +29,9 @@ import {
 	header,
 	headerWithDominant,
 	precisionOf,
-	type Resolved,
 	renderElementTree,
 	renderOutline,
+	type Resolved,
 	unsupportedModeMessage,
 	withFooter,
 } from "../render";

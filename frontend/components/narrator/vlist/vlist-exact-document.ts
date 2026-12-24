@@ -22,24 +22,28 @@ import { resolveExactReloadDecision } from "./vlist-reload-policy";
  * Resolve the revision deltas for one reconnect catch-up batch.
  *
  * A batch emits one message revision even when it carries multiple top-level
- * messages. Only a batch with at least one locally applied top-level message
- * advances the applied revision; the other cases preserve the existing
- * initial-sync/orphan/subagent behavior.
+ * messages. A partial prefix cannot advance the applied revision. Inline replies
+ * without a parent envelope need the REST tree; independent activity snapshots
+ * retain their initial-sync behavior (the live patch listener also receives them).
  */
 export function resolveExactCatchUpRevisionDelta(input: {
 	initialSync: boolean;
 	topLevelCount: number;
-	applied: boolean;
+	appliedCount: number;
 	orphanChildrenCount: number;
 	subagentActivitiesCount: number;
 }): { messageRevisionDelta: 0 | 1; appliedRevisionDelta: 0 | 1 } {
 	const shouldBump =
-		input.applied ||
 		input.topLevelCount > 0 ||
-		(!input.initialSync && (input.orphanChildrenCount > 0 || input.subagentActivitiesCount > 0));
+		input.orphanChildrenCount > 0 ||
+		(!input.initialSync && input.subagentActivitiesCount > 0);
+	const applied =
+		input.topLevelCount > 0 &&
+		input.appliedCount === input.topLevelCount &&
+		input.orphanChildrenCount === 0;
 	return {
 		messageRevisionDelta: shouldBump ? 1 : 0,
-		appliedRevisionDelta: input.applied ? 1 : 0,
+		appliedRevisionDelta: applied ? 1 : 0,
 	};
 }
 

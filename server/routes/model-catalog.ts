@@ -1,30 +1,50 @@
 import { OverrideValidationError } from "@shared/model-catalog/override";
 import type { ModelOverrideRequest } from "@shared/model-catalog/schema/api";
+import { parseModelId } from "@shared/model-id";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import type { AutoSourcePreview } from "@shared/model-routing";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { buildAppErrorResponse } from "../lib/app-error-response";
+import { AppError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import {
 	applyModelCatalogUpdate,
+	canonicalCatalogModelId,
 	catalogModelFamily,
 	catalogModelName,
 	checkModelCatalogUpdate,
 	getEffectiveModelCard,
 	getModelCatalogStatus,
+	getModelEditorRevision,
+	getModelOverridesRevision,
 	restoreBuiltinModelCatalog,
 	setModelCatalogAutoUpdate,
 	setModelOverride,
 } from "../lib/model-catalog";
 import { describeModel, describeModels, MAX_DESCRIBED_MODELS } from "../lib/model-catalog/describe";
 import { sanitizeCatalogErrorText } from "../lib/model-catalog/error-text";
+import { libraryIdentity, libraryModel } from "../lib/model-catalog/model-library";
 import { modelOptionsClient } from "../lib/model-options";
 import { ModelOptionsError, parseModelOptionsQuery } from "../lib/model-options-contract";
 import { buildRuntimeModelSummary } from "../lib/model-runtime";
 import { listAutoModels } from "../lib/model-sourcing/auto-models";
 import { requireNarratorAccess } from "../lib/narrator-access";
-import { FOLLOW_DEFAULT_MODEL } from "../lib/settings";
+import { FOLLOW_DEFAULT_MODEL, notifyModelLibraryChange } from "../lib/settings";
+import {
+	changeModelRoutingGrant,
+	hasModelRoutingGrant,
+} from "../lib/settings/model-routing-grants";
+import { getSourceGroupByPrefix } from "../lib/sourcing/source-groups";
 import { requireAdmin } from "../middleware/auth";
+import { lastServedProvider } from "../services/auto-sticky-source";
+import { changeModelLibrary, discoverModels, getModelLibrary } from "../services/model-library";
+import {
+	getRoutingView,
+	previewRouting,
+	saveRouting,
+	undoRouting,
+} from "../services/model-routing";
 import { getNarratorRuntimeModel } from "../services/narrator-session-state";
 import { resolveSubagentModelInheritance } from "../services/subagent-model";
 
@@ -78,6 +98,45 @@ modelCatalogRoutes.get("/options", async (c) => {
 	}
 });
 
+/** Cold triggers query just one model, without loading the full directory or treating
+ * a projected source as an observation. The ordinary options route cannot supply affinity. */
+modelCatalogRoutes.get("/source-preview", async (c) => {
+	const id = c.req.query("modelId")?.trim();
+	const narratorId = c.req.query("narratorId");
+	if (
+		!id ||
+		id.length > 256 ||
+		id.includes(":") ||
+		(narratorId !== undefined && (!narratorId || narratorId.length > 128))
+	)
+		return c.json({ error: "Invalid model or narrator id" }, 400);
+	if (narratorId) await requireNarratorAccess(c, narratorId, "read");
+	const stickyProvider = narratorId ? await lastServedProvider(narratorId) : undefined;
+	const sourceModelId = canonicalCatalogModelId(id) ?? id;
+	try {
+		const page = await modelOptionsClient.query(
+			{ q: "", scope: "concrete", sourceModelId, limit: 1, preview: { stickyProvider } },
+			c.req.raw.signal,
+		);
+		if (narratorId) await requireNarratorAccess(c, narratorId, "read");
+		const d = page.decision;
+		if (!d) return c.json({ error: "Source preview missing" }, 503);
+		const value = d.reason === "unavailable" ? null : d.value;
+		const provider = value ? (parseModelId(value).provider ?? null) : null;
+		const name = provider ? getSourceGroupByPrefix(provider)?.name : undefined;
+		const response: AutoSourcePreview = {
+			value,
+			provider,
+			reason: d.reason,
+			...(name && name.length <= 128 && { name }),
+		};
+		return c.json(response);
+	} catch (error) {
+		if (error instanceof ModelOptionsError)
+			return c.json({ error: error.message, code: error.code }, error.status);
+		throw error;
+	}
+});
 modelCatalogRoutes.get("/runtime", async (c) => {
 	const narratorId = c.req.query("narratorId");
 	const requested = c.req.query("model")?.trim();
@@ -106,10 +165,40 @@ modelCatalogRoutes.get("/runtime", async (c) => {
 
 /**
  * Every `auto:<model>` some provider serves, with its sources in routing order: the model
- * picker's first level and its "source" submenu. In-memory reads only; no secrets.
+ * picker's first level and its source submenu; private provider settings are never returned.
  */
-modelCatalogRoutes.get("/auto", (c) =>
-	c.json({ models: listAutoModels(catalogModelName, catalogModelFamily) }),
+modelCatalogRoutes.get("/auto", async (c) => {
+	const libraryIssue = await discoverModels();
+	return c.json({
+		...listAutoModels(catalogModelName, catalogModelFamily),
+		// Without a readable library the client lists the providers' models directly.
+		...(libraryIssue !== "unreadable" && {
+			library: getModelLibrary(c.get("user")?.role === "admin"),
+		}),
+		...(libraryIssue && { libraryIssue }),
+	});
+});
+modelCatalogRoutes.put("/library", requireAdmin, smallBody, async (c) =>
+	c.json(await changeModelLibrary(await c.req.json(), c.get("user").sub, c.req.raw.signal)),
+);
+
+// The grant subject is always the requesting session owner, never part of the request body.
+modelCatalogRoutes.get("/routing/grant", requireAdmin, (c) =>
+	c.json({ enabled: hasModelRoutingGrant(c.get("user").sub) }),
+);
+modelCatalogRoutes.put("/routing/grant", requireAdmin, smallBody, async (c) =>
+	c.json(await changeModelRoutingGrant(c.get("user").sub, await c.req.json(), c.req.raw.signal)),
+);
+// Policy only. Ordinary model browsing does not require access to the settings document or undo history.
+modelCatalogRoutes.get("/routing", requireAdmin, (c) => c.json(getRoutingView(c.req.query())));
+modelCatalogRoutes.post("/routing/preview", requireAdmin, smallBody, async (c) =>
+	c.json(previewRouting(await c.req.json())),
+);
+modelCatalogRoutes.put("/routing", requireAdmin, smallBody, async (c) =>
+	c.json(await saveRouting(await c.req.json())),
+);
+modelCatalogRoutes.post("/routing/undo", requireAdmin, smallBody, async (c) =>
+	c.json(await undoRouting(await c.req.json())),
 );
 
 /** The resolved card a running narrator uses; read by the model menu and status bar. */
@@ -121,13 +210,19 @@ modelCatalogRoutes.get("/card", (c) => {
 
 /** Effective fields, their origins and overrides for provider entries. */
 modelCatalogRoutes.post("/models", smallBody, async (c) => {
-	const body = await c.req.json<{ models?: unknown }>();
+	const body = await c.req.json<{ models?: unknown; editor?: boolean }>();
 	if (
 		!Array.isArray(body.models) ||
 		body.models.length > MAX_DESCRIBED_MODELS ||
 		body.models.some((model) => typeof model !== "string")
 	)
 		throw new Error(`models must be an array of at most ${MAX_DESCRIBED_MODELS} model values`);
+	if (body.editor === true) {
+		const [model] = body.models;
+		if (body.models.length !== 1 || !model?.trim() || model.length > 1024)
+			throw new Error("Expected one model value for editing");
+		return c.json({ revision: getModelOverridesRevision(), models: [describeModel(model, true)] });
+	}
 	return c.json(await describeModels(body.models as string[]));
 });
 
@@ -136,10 +231,26 @@ modelCatalogRoutes.put("/overrides", requireAdmin, smallBody, async (c) => {
 	if (body.scope !== "model" && body.scope !== "connection")
 		throw new OverrideValidationError("scope", "scope must be model or connection");
 	if (typeof body.key !== "string") throw new OverrideValidationError("key", "key is required");
+	const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+	const target = model ? libraryIdentity(model) : undefined;
+	const existing =
+		body.scope === "connection" ? libraryIdentity(body.key.trim()) : libraryModel(body.key.trim());
+	if (body.expectedRevision !== undefined || target || existing) {
+		const matches =
+			model &&
+			(body.scope === "connection"
+				? model === body.key
+				: (target?.modelId ?? (!existing && describeModel(model).catalogModelId)) === body.key);
+		if (body.expectedRevision !== getModelEditorRevision() || !matches)
+			throw new AppError(
+				"Model parameters or source ownership changed. Reopen the editor before saving.",
+				409,
+				"MODEL_OVERRIDE_CONFLICT",
+			);
+	}
 	setModelOverride(body.scope, body.key, body.fields ?? null);
-	// The entry being edited, re-described with the change applied.
-	const model = typeof body.model === "string" && body.model.trim() ? body.model : undefined;
-	return c.json(model ? describeModel(model) : { ok: true });
+	notifyModelLibraryChange();
+	return c.json(model ? describeModel(model, body.expectedRevision !== undefined) : { ok: true });
 });
 
 modelCatalogRoutes.post("/updates/check", requireAdmin, async (c) =>

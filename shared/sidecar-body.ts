@@ -248,6 +248,8 @@ export type SideCarBody =
 	 */
 	| {
 			kind: "asyncQuestionAnswers";
+			/** Reader-only provenance, retained when the source request is no longer available. */
+			origin?: "input_request";
 			questionId?: string;
 			createdAt?: string;
 			context?: string | null;

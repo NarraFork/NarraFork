@@ -25,7 +25,7 @@ keywords:
   - component-versions.json
   - executor-v
 status: draft
-verified_at: 6a389cb166edc2e6df31567141d379ab7a7f00d6
+verified_at: a87a6e68021175077d78eaf0fc070a65a077131d
 ---
 # 执行器
 
@@ -51,7 +51,7 @@ verified_at: 6a389cb166edc2e6df31567141d379ab7a7f00d6
 ## 改它时
 - 加一个 RPC：先在 `shared/executor-protocol/` 对应模块的方法表里登记（名字、Go 名、参数/结果 schema，类型放进模块的 `types`），`bun run executor:protocol` 重新生成，再写 Go 处理器（`dispatch.go` 用生成的 `protocol.Method…`）和服务端调用方；executor 工作流跑 `generate-executor-protocol.ts --check`，生成文件过期会失败。
 - 新能力加一个特性名，不升 `ProtocolVersion`；旧执行器没有这个特性时服务端要有去处。
-- 主 CI 不装 Go：Go 测试、vet、交叉编译，以及要真执行器的 `*.integration.ts`，都在 `.github/workflows/executor.yml` 里跑。
+- 主 CI 不装 Go：Go 测试、vet、交叉编译，以及要真执行器的 `*.integration.ts`，都在 `.github/workflows/executor.yml` 里跑（其中两组一致性用例：`backend-consistency.executor.integration.ts` 管文件、搜索、命令，`git-workspace-consistency.executor.integration.ts` 管本机 Git，后者还在日志里打印状态读取的延迟对比）。
 
 ## 下面有什么
 - [本地执行器](local-executor.md)：本机的 Go 执行器，经 Unix socket（Windows 上是本机回环）连接，作为执行端点（不是设备）供会话代码使用。

@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	coerceProgressSnapshot,
 	createThrottledProgressReporter,
-	type ProgressSnapshot,
 	phaseChars,
+	type ProgressSnapshot,
 	shouldShowThinkingChars,
 	THINKING_CHARS_MIN_DISPLAY,
 } from "../progress-phase";

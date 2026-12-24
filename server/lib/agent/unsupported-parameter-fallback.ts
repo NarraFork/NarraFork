@@ -72,6 +72,8 @@ export function stripUnsupportedParameter(
 ): boolean {
 	const parameter = unsupportedParameterFromError(err);
 	if (!parameter || !(parameter in body)) return false;
+	// This is an execution restriction, not an optional hint. Fail instead of enabling tools.
+	if (parameter === "tool_choice" && body.tool_choice === "none") return false;
 	delete body[parameter];
 	rememberUnsupportedParameter(model, parameter);
 	logger.warn("Endpoint rejected a request parameter; stripping it for retry", {

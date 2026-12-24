@@ -71,7 +71,18 @@ function fixture(upgraded = true) {
 		INSERT INTO projects(id,name,owner_user_id,created_at,updated_at) VALUES ('p','fixture','owner','now','now');
 		INSERT INTO chapters(id,project_id,title,branch,base_branch,created_at,updated_at) VALUES ('c','p','fixture','fixture','main','now','now');
 		INSERT INTO narrators(id,owner_user_id,created_at,updated_at) VALUES ('n','owner','now','now');`);
-	if (upgraded) upgrade(sqlite);
+	if (upgraded) {
+		upgrade(sqlite);
+		// Registry writes now also consult the independent local retirement journal. Keep
+		// the legacy chapter tables for these 0191 upgrade fixtures.
+		const journalMigration = readFileSync(
+			join(root, "drizzle/0287_worktree_retirements.sql"),
+			"utf8",
+		);
+		for (const statement of journalMigration.split("--> statement-breakpoint"))
+			if (statement.trim()) sqlite.exec(statement);
+		sqlite.exec("PRAGMA foreign_keys=ON");
+	}
 	return { sqlite, database: drizzle({ client: sqlite, schema: { ...schema, ...relations } }) };
 }
 function upgrade(sqlite: Database) {

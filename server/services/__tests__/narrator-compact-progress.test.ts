@@ -220,10 +220,11 @@ describe("compact metadata lookup failure cleanup", () => {
 		// catalog boundary for this one value; the settings and compact paths stay real.
 		const realProfile = catalog.getEffectiveModelProfile;
 		spyOn(catalog, "getEffectiveModelProfile").mockImplementation((model, options) => {
-			if (model === "anthropic:") throw new Error("catalog lookup failed: upstreamModelId");
+			if (model === "anthropic:catalog-failure-fixture")
+				throw new Error("catalog lookup failed: upstreamModelId");
 			return realProfile(model, options);
 		});
-		settings.agent.summaryModel = "anthropic:";
+		settings.agent.summaryModel = "anthropic:catalog-failure-fixture";
 	});
 
 	afterEach(() => {
@@ -258,7 +259,9 @@ describe("compact metadata lookup failure cleanup", () => {
 	}
 
 	test("history and failed-marker retry both settle a catalog lookup throw", async () => {
-		expect(() => getSummaryModelContextWindowDetail("anthropic:")).toThrow("upstreamModelId");
+		expect(() => getSummaryModelContextWindowDetail("anthropic:catalog-failure-fixture")).toThrow(
+			"upstreamModelId",
+		);
 		const generate = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
 			summary: "Retained history summary",
 		});
@@ -269,7 +272,12 @@ describe("compact metadata lookup failure cleanup", () => {
 		expect(generate).not.toHaveBeenCalled();
 
 		broadcasts = [];
-		const invalidRetry = await retryFailedCompact(narratorId, "en", markerId, "anthropic:");
+		const invalidRetry = await retryFailedCompact(
+			narratorId,
+			"en",
+			markerId,
+			"anthropic:catalog-failure-fixture",
+		);
 		expect(await captureWorkerRejectionThrower(invalidRetry.promise)).toThrow("upstreamModelId");
 		await assertSettledFailure(false);
 		expect(generate).not.toHaveBeenCalled();
@@ -327,6 +335,7 @@ describe("compact context occupancy bookkeeping", () => {
 			.values({
 				id: narratorId,
 				type: "primary",
+				model,
 				inheritMode: "fresh",
 				createdAt: now,
 				updatedAt: now,
@@ -353,6 +362,162 @@ describe("compact context occupancy bookkeeping", () => {
 	afterEach(() => {
 		settings.agent.summaryModel = originalSummaryModel;
 		mock.restore();
+	});
+
+	test("uses the session's measured ratio and the actual tail at background compact completion", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		const { measureMessageCharacters } = await import("../../lib/context-characters");
+		const now = new Date().toISOString();
+		sqlite.run(
+			`UPDATE narrators SET context_summary_chars=10000, context_system_chars=20000,
+			context_tools_chars=30000 WHERE id=?`,
+			[narratorId],
+		);
+		sqlite.run("UPDATE narrator_messages SET context_chars_json=? WHERE id='m-occupancy'", [
+			JSON.stringify({ segments: [{ category: "user", chars: 500_000 }] }),
+		]);
+		const append = (id: string, seq: number, size: number) => {
+			const content = [
+				{ type: "text", text: "x".repeat(size) },
+				{ type: "image", source: { type: "base64", data: "a".repeat(700_000) } },
+			];
+			db.insert(narratorMessages)
+				.values({
+					id,
+					narratorId,
+					role: "user",
+					contentJson: content,
+					contextCharsJson: measureMessageCharacters("user", content),
+					createdAt: now,
+				})
+				.run();
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
+				[`r-${id}`, narratorId, id, seq],
+			);
+		};
+		append("kept", 1, 40_000);
+		await storeNarratorContextUsage(narratorId, {
+			requestId: "pre-compact",
+			startedAt: now,
+			source: "usage",
+			percentage: 75,
+			contextWindow: 200_000,
+			occupiedTokens: 150_000,
+			inputCharacters: { totalChars: 600_000, systemChars: 30_000, toolsChars: 30_000 },
+			composition: null,
+		});
+		spyOn(narratorContext, "generateCompactSummary").mockImplementation(async () => {
+			append("arrived-during-compact", 3, 2_000);
+			return { summary: "s".repeat(12_000), contextPercent: 99 };
+		});
+		await runCustomCompact(narratorId, "en", "kept", {
+			mode: "background",
+			contextPercentBefore: 75,
+		});
+		// (20k system + 30k tools + 40k retained + 2k new + 12k summary) × 0.25.
+		const marker = db
+			.select()
+			.from(narratorMessages)
+			.where(eq(narratorMessages.role, "system"))
+			.get();
+		expect(marker?.tokensIn).toBe(26_000);
+		expect(marker?.turnUsageJson).toMatchObject({
+			prompt_tokens: 26_000,
+			context_window: 200_000,
+			is_estimated: true,
+		});
+		expect(await narratorService.getCompactSummary(narratorId, marker?.id ?? "")).toMatchObject({
+			contextPercentBefore: 75,
+			contextPercentAfter: 13,
+		});
+		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(13);
+	});
+
+	test("segment occupancy never uses the summary request's window", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		await storeNarratorContextUsage(narratorId, {
+			requestId: "segment",
+			startedAt: new Date().toISOString(),
+			source: "usage",
+			percentage: 50,
+			contextWindow: 10_000,
+			occupiedTokens: 5_000,
+			inputCharacters: { totalChars: 10_000, systemChars: 200, toolsChars: 100 },
+			composition: null,
+		});
+		spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "s".repeat(100),
+			contextPercent: 77,
+		});
+		await runSegmentCompact(narratorId, "en", ["m-occupancy"]);
+		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(
+			0.1,
+		);
+	});
+
+	test("summary edits keep the original measured ratio without carrying over an obsolete window", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		const { FOLLOW_DEFAULT_MODEL, getSettingsRevision } = await import("../../lib/settings");
+		const { recordNarratorRuntimeModel } = await import("../narrator-session-state");
+		const previous = settings.agent.defaultModel;
+		try {
+			sqlite.run("UPDATE narrators SET model=? WHERE id=?", [FOLLOW_DEFAULT_MODEL, narratorId]);
+			settings.agent.defaultModel = model;
+			recordNarratorRuntimeModel(
+				narratorId,
+				FOLLOW_DEFAULT_MODEL,
+				"external",
+				"old",
+				"external:old",
+				getSettingsRevision() - 1,
+			);
+			await storeNarratorContextUsage(narratorId, {
+				requestId: "old-default",
+				startedAt: new Date().toISOString(),
+				source: "usage",
+				percentage: 20,
+				contextWindow: 10_000,
+				occupiedTokens: 2_000,
+				inputCharacters: { totalChars: 10_000, systemChars: 1000, toolsChars: 1000 },
+				composition: null,
+			});
+			spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+				summary: "s".repeat(3000),
+			});
+			await runCustomCompact(narratorId, "en");
+			const marker = db
+				.select()
+				.from(narratorMessages)
+				.where(eq(narratorMessages.role, "system"))
+				.get();
+			expect(marker?.turnUsageJson).toMatchObject({ prompt_tokens: 1000, context_window: 200_000 });
+			const messageId = marker?.id ?? "";
+			for (const size of [2500, 2000]) {
+				await narratorService.updateCompactSummary(narratorId, messageId, "s".repeat(size));
+				const percent = await refreshCompactContextPercentAfter(narratorId, messageId, "en");
+				expect(percent).toBeCloseTo((((size + 2000) * 0.2) / 200_000) * 100);
+			}
+		} finally {
+			settings.agent.defaultModel = previous;
+		}
+	});
+
+	test("a legacy imported turn without counts is not measured as an empty turn", async () => {
+		sqlite.run("UPDATE narrators SET context_tools_chars=500 WHERE id=?", [narratorId]);
+		sqlite.run(
+			"UPDATE narrator_messages SET origin_label='Imported', context_chars_json=NULL WHERE id='m-occupancy'",
+		);
+		const error = await historyTokens
+			.estimateNarratorBuildHistoryTokens(narratorId, "en")
+			.catch((error: Error) => error.message);
+		expect(error).toContain("Missing character counts");
+		sqlite.run(
+			`UPDATE narrator_messages SET context_chars_json='{"segments":[]}' WHERE id='m-occupancy'`,
+		);
+		expect(
+			(await historyTokens.estimateNarratorBuildHistoryTokens(narratorId, "en"))?.promptTokens,
+		).toBe(150);
 	});
 
 	test("records the narrator's own occupancy on both ends of a manual compact", async () => {

@@ -2,6 +2,7 @@ import type { SQLQueryBindings } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -174,14 +175,14 @@ describe("narrator model history projection", () => {
 			contentText: "new",
 			contentJson: [{ type: "tool_use", id: "tu-1", name: "Bash", input: { command: "pwd" } }],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-1",
 			narratorId: "n1",
 			messageId: "m-after",
 			toolUseId: "tu-1",
 			toolName: "Bash",
 			inputJson: { command: "pwd" },
-			legacyOutputJson: { stdout: "/workspace" },
+			outputJson: { stdout: "/workspace" },
 			status: "success",
 			createdAt: now,
 		});
@@ -228,14 +229,14 @@ describe("narrator model history projection", () => {
 				{ type: "tool_use", id: "tu-continue", name: "Read", input: { file_path: "a.ts" } },
 			],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-continue",
 			narratorId: "n1",
 			messageId: "m-tool",
 			toolUseId: "tu-continue",
 			toolName: "Read",
 			inputJson: { file_path: "a.ts" },
-			legacyOutputJson: { content: "file contents" },
+			outputJson: { content: "file contents" },
 			status: "success",
 			createdAt: now,
 		});
@@ -288,14 +289,14 @@ describe("narrator model history projection", () => {
 				{ type: "tool_use", id: "tu-preserved", name: "Read", input: {} },
 			],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-preserved",
 			narratorId: "n1",
 			messageId: "m-reasoning-tool",
 			toolUseId: "tu-preserved",
 			toolName: "Read",
 			inputJson: {},
-			legacyOutputJson: {},
+			outputJson: {},
 			status: "success",
 			createdAt: now,
 		});
@@ -348,14 +349,14 @@ describe("narrator model history projection", () => {
 			contentText: "inactive compact marker",
 			contentJson: [{ type: "compact", status: "error", summary: "ignored" }],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-long",
 			narratorId: "n1",
 			messageId: "m-long",
 			toolUseId: "tu-long",
 			toolName: "Bash",
 			inputJson: { command: "x".repeat(2_000) },
-			legacyOutputJson: { stdout: "y".repeat(4_000) },
+			outputJson: { stdout: "y".repeat(4_000) },
 			status: "success",
 			createdAt: now,
 		});
@@ -630,19 +631,23 @@ describe("pending and child catch-up query equivalence", () => {
 		}
 		// Frozen old two-query shape: enumerate all visible Agent/Task/Send IDs first.
 		const oldIds = sqlite
-			.query<{ tool_use_id: string }, []>(`
+			.query<{ tool_use_id: string }, []>(
+				`
 			SELECT t.tool_use_id FROM narrator_tool_calls t JOIN narrator_message_refs r
 			ON r.message_id=t.message_id AND r.narrator_id='caller'
-			WHERE t.tool_name IN ('Agent','Task','Send')`)
+			WHERE t.tool_name IN ('Agent','Task','Send')`,
+			)
 			.all()
 			.map((row) => row.tool_use_id);
 		const expected = sqlite
-			.query<{ id: string }, string[]>(`
+			.query<{ id: string }, string[]>(
+				`
 			SELECT t.id FROM narrator_tool_calls t JOIN narrator_messages m ON m.id=t.message_id
 			JOIN narrators n ON n.id=t.narrator_id WHERE t.status='pending'
 			AND (t.narrator_id='caller' OR (n.parent_narrator_id='caller'
 			AND m.parent_tool_use_id IN (${oldIds.map(() => "?").join(",")})))
-			ORDER BY t.created_at`)
+			ORDER BY t.created_at`,
+			)
 			.all(...oldIds)
 			.map((row) => row.id)
 			.sort();
@@ -761,14 +766,16 @@ describe("pending and child catch-up query equivalence", () => {
 						);
 						if (!childQuery) throw new Error("missing child query");
 						const oldRows = sqlite
-							.query(`SELECT r.message_id,r.seq FROM narrator_message_refs r
+							.query(
+								`SELECT r.message_id,r.seq FROM narrator_message_refs r
 							JOIN narrator_messages m ON r.message_id=m.id WHERE ${anchors
 								.map(
 									() =>
 										"(r.narrator_id='owner-0' AND r.segment_compact_id IS NULL AND r.seq>-1 AND m.parent_tool_use_id=?)",
 								)
 								.join(" OR ")}
-							ORDER BY r.seq LIMIT 2`)
+							ORDER BY r.seq LIMIT 2`,
+							)
 							.values(...anchors.map((a) => a.parentToolUseId));
 						expect(childQuery.rows).toEqual(oldRows);
 						expect(childQuery.rows).toHaveLength(childCount);
@@ -886,11 +893,13 @@ describe("pending and child catch-up query equivalence", () => {
 		expect(childQuery).toBeDefined();
 		if (!childQuery) throw new Error("missing child query");
 		const oldRows = sqlite
-			.query(`SELECT r.message_id, r.seq FROM narrator_message_refs r
+			.query(
+				`SELECT r.message_id, r.seq FROM narrator_message_refs r
 			JOIN narrator_messages m ON r.message_id=m.id
 			WHERE (r.seq>2 AND r.segment_compact_id IS NULL AND m.parent_tool_use_id='a' AND r.narrator_id='caller')
 			OR (r.seq>5 AND r.segment_compact_id IS NULL AND m.parent_tool_use_id='b' AND r.narrator_id='caller')
-			ORDER BY r.seq LIMIT 3`)
+			ORDER BY r.seq LIMIT 3`,
+			)
 			.values();
 		expect(childQuery.rows).toEqual(oldRows);
 		expect(oldRows).toEqual([
@@ -1025,6 +1034,50 @@ describe("pretext exact document transport", () => {
 			hasNext: false,
 			hasPrev: false,
 		});
+	});
+
+	test("PostgreSQL empty tail returns its version without a SQLite lineage probe", async () => {
+		await seedNarrator();
+		sqlite.run(BUMP_MESSAGE_VERSION, ["n1"]);
+		// Exercise the service's backend selection with the existing query fixture.
+		// HTTP admission is separate and must still reject unsupported PG routes.
+		mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "postgres" }));
+		try {
+			expect(await narratorMessageQueries.getPretextDocumentPage("n1")).toEqual({
+				messages: [],
+				minSeq: null,
+				maxSeq: null,
+				hasNext: false,
+				hasPrev: false,
+				messageVersion: 1,
+			});
+		} finally {
+			mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
+		}
+	});
+
+	test("PostgreSQL recovery can locate a materialized head and probe around without lazy backfill", async () => {
+		await seedNarrator();
+		await seedMessage({
+			id: "loaded",
+			narratorId: "n1",
+			seq: 42,
+			role: "user",
+			contentText: "loaded",
+		});
+		mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "postgres" }));
+		try {
+			expect(await narratorMessageQueries.getMessageLocation("n1", "loaded")).toMatchObject({
+				seq: 42,
+			});
+			// Check the branch before hydration; a stale pinned revision must be
+			// rejected by the document fence, not the lazy-ref admission gate.
+			await expect(
+				narratorMessageQueries.getPretextDocumentPage("n1", { aroundSeq: 42, messageVersion: 999 }),
+			).rejects.toMatchObject({ code: "PRETEXT_DOCUMENT_CHANGED" });
+		} finally {
+			mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
+		}
 	});
 
 	test("rejects a continuation page pinned to a stale document revision", async () => {

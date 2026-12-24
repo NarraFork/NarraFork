@@ -91,3 +91,35 @@ export function clampReasoningEffort(
 	}
 	return best;
 }
+
+/** A card's provider/catalog default is metadata, not a preference over the user's global tier. */
+export function localReasoningEffort(
+	level: string | null | undefined,
+	layer: string | undefined,
+): ReasoningEffort | undefined {
+	if (layer !== "local-connection" && layer !== "local-model") return undefined;
+	const normalized = normalizeLegacyUltra(level);
+	// `minimal` is a legacy adapter tier, not a session choice. Use the lowest enabled intent.
+	if (normalized === "minimal") return "low";
+	return REASONING_EFFORT_VALUES.find((tier) => tier === normalized);
+}
+
+/** Display-only: off is an independent switch, never a downgrade target for enabled reasoning. */
+export function displayReasoningEffort(
+	desired: string,
+	options: readonly ReasoningEffort[],
+	legacyModel?: string,
+): string {
+	if (!options.length) return "";
+	if (desired === "none" && options.includes("none")) return "none";
+	const tiers = options.filter((tier) => tier !== "none");
+	if (!tiers.length) return "enabled";
+	return clampReasoningEffort(
+		migrateLegacyReasoningEffort(
+			legacyModel,
+			normalizeLegacyUltra(desired as ReasoningEffort),
+			tiers,
+		),
+		tiers,
+	);
+}

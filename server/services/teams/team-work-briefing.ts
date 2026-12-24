@@ -153,9 +153,8 @@ export function setSendReachesForTests(
 export async function sendReaches(source: string, target: string): Promise<boolean> {
 	if (reachesForTests) return reachesForTests(source, target);
 	try {
-		const { assertCommunicationSendAuthorizedTx } = await import(
-			"../narrator-communication/access"
-		);
+		const { assertCommunicationSendAuthorizedTx } =
+			await import("../narrator-communication/access");
 		assertCommunicationSendAuthorizedTx(db, source, target);
 		return true;
 	} catch {

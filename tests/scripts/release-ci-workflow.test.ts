@@ -111,7 +111,7 @@ describe("remote frontend release wiring", () => {
 			true,
 		);
 		expect(build?.run).toContain(`--output=${directory}`);
-		const typecheckIndex = steps.findIndex((step) => step.run === "bunx tsgo --noEmit");
+		const typecheckIndex = steps.findIndex((step) => step.run === "bun check --no-script");
 		expect(typecheckIndex).toBeGreaterThanOrEqual(0);
 		for (const [index, step] of steps.entries()) {
 			if (step.uses?.startsWith("actions/upload-artifact@"))
@@ -184,8 +184,7 @@ describe("CI component read transport", () => {
 		const request = new AbortController();
 		const commands: string[][] = [];
 		let forwarded:
-			| { signal?: AbortSignal; timeoutMs?: number; maxOutputBytes?: number }
-			| undefined;
+			{ signal?: AbortSignal; timeoutMs?: number; maxOutputBytes?: number } | undefined;
 		const run = createCiReleaseGhRunner(
 			parent.signal,
 			async (args) => {
@@ -239,62 +238,64 @@ describe("CI component read transport", () => {
 });
 
 describe("published recovery component mode forwarding", () => {
-	test.each([
-		"index",
-		"publish",
-	] as const)("%s CLI forwards the correct readiness mode at every publication recheck", async (command) => {
-		const original = { tag: "v0.9.0", version: "0.9.0", runId: 45, runAttempt: 2 };
-		const seen: { requireAlreadyPublished?: boolean; publish: boolean }[] = [];
-		const stop = new Error("verified mode forwarding");
-		// Execute the actual dispatcher in a fresh VM; only external boundaries are mocked.
-		// This avoids persistent module mocks and any real GitHub, git or filesystem writes.
-		const context = {
-			argv:
-				command === "index"
-					? ["index", "--plan=plan.json", "--publish=true"]
-					: [command, "--tag=v0.9.0", "--source-run-id=45", "--bundle-dir=bundle"],
-			parseCiReleaseArgs,
-			timeReleasePhase: (_phase: string, _details: unknown, operation: () => unknown) =>
-				operation(),
-			AbortController,
-			process: {
-				cwd: () => root,
-				env: { PUBLISH_REQUESTED: "true" },
-				once: () => {},
-				removeListener: () => {},
-			},
-			ciPublicationDeadlineSignal: (_env: unknown, signal: AbortSignal) => signal,
-			createPublicationGhRunner: () => async () => "",
-			createCiReleaseGhRunner: () => async () => "",
-			runGh: async () => "",
-			required: (values: Record<string, string>, name: string) => values[name],
-			positiveId: Number,
-			resolve,
-			join,
-			readPlan: async () => original,
-			assertPrimaryReleaseCheckout: () => {},
-			resolveUpdateServerBridgeConfig: () => ({ serverUrl: "https://fixture.invalid" }),
-			restoreCiReleaseBundle: async () => ({ plan: original }),
-			verifyReleaseBundle: async () => ({ plan: original }),
-			hashReleaseFile: async () => ({ sha256: "a".repeat(64) }),
-			preparePublishedUpdateIndexRelease: async () => ({}),
-			prepareIndexRepairReceiptAssets: async () => ({}),
-			revalidateCiReleasePlan: async (
-				value: unknown,
-				options: { requireAlreadyPublished?: boolean; publish: boolean },
-			) => {
-				seen.push(options);
-				if (command !== "index" || seen.length === 2) throw stop;
-				return value;
-			},
-		};
-		await expect(runInNewContext(`(${runCiRelease.toString()})(argv)`, context)).rejects.toBe(stop);
-		expect(seen).toHaveLength(command === "index" ? 2 : 1);
-		for (const options of seen) {
-			expect(options.publish).toBe(true);
-			expect(options.requireAlreadyPublished).toBe(command !== "publish");
-		}
-	});
+	test.each(["index", "publish"] as const)(
+		"%s CLI forwards the correct readiness mode at every publication recheck",
+		async (command) => {
+			const original = { tag: "v0.9.0", version: "0.9.0", runId: 45, runAttempt: 2 };
+			const seen: { requireAlreadyPublished?: boolean; publish: boolean }[] = [];
+			const stop = new Error("verified mode forwarding");
+			// Execute the actual dispatcher in a fresh VM; only external boundaries are mocked.
+			// This avoids persistent module mocks and any real GitHub, git or filesystem writes.
+			const context = {
+				argv:
+					command === "index"
+						? ["index", "--plan=plan.json", "--publish=true"]
+						: [command, "--tag=v0.9.0", "--source-run-id=45", "--bundle-dir=bundle"],
+				parseCiReleaseArgs,
+				timeReleasePhase: (_phase: string, _details: unknown, operation: () => unknown) =>
+					operation(),
+				AbortController,
+				process: {
+					cwd: () => root,
+					env: { PUBLISH_REQUESTED: "true" },
+					once: () => {},
+					removeListener: () => {},
+				},
+				ciPublicationDeadlineSignal: (_env: unknown, signal: AbortSignal) => signal,
+				createPublicationGhRunner: () => async () => "",
+				createCiReleaseGhRunner: () => async () => "",
+				runGh: async () => "",
+				required: (values: Record<string, string>, name: string) => values[name],
+				positiveId: Number,
+				resolve,
+				join,
+				readPlan: async () => original,
+				assertPrimaryReleaseCheckout: () => {},
+				resolveUpdateServerBridgeConfig: () => ({ serverUrl: "https://fixture.invalid" }),
+				restoreCiReleaseBundle: async () => ({ plan: original }),
+				verifyReleaseBundle: async () => ({ plan: original }),
+				hashReleaseFile: async () => ({ sha256: "a".repeat(64) }),
+				preparePublishedUpdateIndexRelease: async () => ({}),
+				prepareIndexRepairReceiptAssets: async () => ({}),
+				revalidateCiReleasePlan: async (
+					value: unknown,
+					options: { requireAlreadyPublished?: boolean; publish: boolean },
+				) => {
+					seen.push(options);
+					if (command !== "index" || seen.length === 2) throw stop;
+					return value;
+				},
+			};
+			await expect(runInNewContext(`(${runCiRelease.toString()})(argv)`, context)).rejects.toBe(
+				stop,
+			);
+			expect(seen).toHaveLength(command === "index" ? 2 : 1);
+			for (const options of seen) {
+				expect(options.publish).toBe(true);
+				expect(options.requireAlreadyPublished).toBe(command !== "publish");
+			}
+		},
+	);
 	test("promotion verifies assets before mutation and binds writes to preview identity", async () => {
 		const events: string[] = [];
 		const env: Record<string, string> = {
@@ -363,34 +364,35 @@ describe("published recovery component mode forwarding", () => {
 		await expect(execute(true)).rejects.toThrow("preview changed");
 		expect(events.at(-1)).toBe("assets");
 	});
-	test.each([
-		"index",
-	] as const)("%s-only preflight forwards recovery mode without changing publication authorization", async (mode) => {
-		let seen: { indexOnly?: boolean; mirrorOnly?: boolean; publish: boolean } | undefined;
-		const stop = new Error("verified preflight mode");
-		await expect(
-			runInNewContext(`(${runCiRelease.toString()})(argv)`, {
-				argv: ["preflight", "--tag=v0.9.0", "--publish=true", `--${mode}-only=true`],
-				parseCiReleaseArgs,
-				timeReleasePhase: (_phase: string, _details: unknown, operation: () => unknown) =>
-					operation(),
-				AbortController,
-				process: { cwd: () => root, env: {}, once: () => {}, removeListener: () => {} },
-				runGh: async () => "",
-				createCiReleaseGhRunner: () => async () => "",
-				required: (values: Record<string, string>, name: string) => values[name],
-				assertBridgeMode: () => {},
-				validateBuildRecoveryArgs,
-				createCiReleasePlan: async (options: typeof seen) => {
-					seen = options;
-					throw stop;
-				},
-			}),
-		).rejects.toBe(stop);
-		expect(seen?.publish).toBe(true);
-		expect(seen?.indexOnly).toBe(mode === "index");
-		expect(seen?.mirrorOnly).toBeUndefined();
-	});
+	test.each(["index"] as const)(
+		"%s-only preflight forwards recovery mode without changing publication authorization",
+		async (mode) => {
+			let seen: { indexOnly?: boolean; mirrorOnly?: boolean; publish: boolean } | undefined;
+			const stop = new Error("verified preflight mode");
+			await expect(
+				runInNewContext(`(${runCiRelease.toString()})(argv)`, {
+					argv: ["preflight", "--tag=v0.9.0", "--publish=true", `--${mode}-only=true`],
+					parseCiReleaseArgs,
+					timeReleasePhase: (_phase: string, _details: unknown, operation: () => unknown) =>
+						operation(),
+					AbortController,
+					process: { cwd: () => root, env: {}, once: () => {}, removeListener: () => {} },
+					runGh: async () => "",
+					createCiReleaseGhRunner: () => async () => "",
+					required: (values: Record<string, string>, name: string) => values[name],
+					assertBridgeMode: () => {},
+					validateBuildRecoveryArgs,
+					createCiReleasePlan: async (options: typeof seen) => {
+						seen = options;
+						throw stop;
+					},
+				}),
+			).rejects.toBe(stop);
+			expect(seen?.publish).toBe(true);
+			expect(seen?.indexOnly).toBe(mode === "index");
+			expect(seen?.mirrorOnly).toBeUndefined();
+		},
+	);
 });
 
 describe("release workflow safety", () => {
@@ -503,6 +505,17 @@ describe("release workflow safety", () => {
 		const matrix = releaseMatrix(plan);
 		expect(matrix.include).toHaveLength(8);
 		expect(new Set(matrix.include.map((entry) => entry.target)).size).toBe(8);
+		expect(release.jobs.build?.["runs-on"]).toBe(expression("matrix.buildRunner"));
+		expect(release.jobs.smoke?.["runs-on"]).toBe(expression("matrix.smokeRunner"));
+		for (const [target, runner] of [
+			["darwin-arm64", "macos-26"],
+			["darwin-x64", "macos-15-intel"],
+		]) {
+			expect(matrix.include.find((entry) => entry.target === target)).toMatchObject({
+				buildRunner: runner,
+				smokeRunner: runner,
+			});
+		}
 		expect(
 			matrix.include.every((entry) => entry.binary === `narrafork-${plan.version}-${entry.suffix}`),
 		).toBe(true);

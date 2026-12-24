@@ -165,9 +165,8 @@ export async function authorizeStopTask(
 				.get(),
 		});
 	const identity = captureIdentity();
-	const { classifyDeviceAccessGroup, createOAuthTaskControlFence } = await import(
-		"./narrator-permission"
-	);
+	const { classifyDeviceAccessGroup, createOAuthTaskControlFence } =
+		await import("./narrator-permission");
 	const oauthFence = createOAuthTaskControlFence(narratorId, constraint);
 	const assertStillCurrent = () => {
 		oauthFence.assertStillCurrent();

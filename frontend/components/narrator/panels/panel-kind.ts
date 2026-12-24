@@ -20,6 +20,7 @@ import type { FileSelection } from "@shared/file-reference";
 import { localFileDirectory } from "@shared/markdown-file-path";
 import type { OutlinePanelState } from "../../../lib/outline-panel";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
+import type { PreviewWindowDescriptor } from "../../window/panel-window";
 import type { TerminalLeafConfig, WebviewLeafConfig } from "../split-tree";
 import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-edit-reference";
 
@@ -28,7 +29,7 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  *
  * - `chat`     — the primary narrator panel (a cluster's protagonist).
  * - `terminal` — a terminal; narrator-bound in the dock, config-bound in a workspace.
- * - `details` / `spec` / `git` / `browser` / `drawio` / `tasks` / `search` — singleton narrator resources.
+ * - `details` / `spec` / `git` / `browser` / `tasks` / `search` — singleton narrator resources.
  * - `userchat` — the human discussion room beside this narrator (people talking to
  *   each other; its content never enters the narrator's context unless someone
  *   forwards it explicitly).
@@ -38,6 +39,8 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  *   spacing / block spacing), so the reader can adjust while watching the effect.
  * - `subagent` — a multi-instance child-narrator session in the cluster's secondary area.
  * - `file`     — a multi-instance read-only file viewer in the secondary area.
+ * - `ui-preview` — a GenUI tool row (one tab per host, source session and invocation).
+ * - `attention` — current decisions for one conversation within a host cluster.
  * - `filetree` — a singleton browser of the narrator's cwd, which opens `file` panels.
  * - `webview`  — a standalone webview (workspace only).
  * - `outline`  — a multi-instance outline page (or a space's pages, or the outline home):
@@ -54,7 +57,6 @@ export type PanelKind =
 	| "spec"
 	| "git"
 	| "browser"
-	| "drawio"
 	| "tasks"
 	| "search"
 	| "userchat"
@@ -64,6 +66,8 @@ export type PanelKind =
 	| "filetree"
 	| "subagent"
 	| "file"
+	| "ui-preview"
+	| "attention"
 	| "knowledge"
 	| "outline"
 	| "team-attention"
@@ -83,7 +87,16 @@ export type PanelKind =
  */
 export type ResourcePanelKind = Exclude<
 	PanelKind,
-	"chat" | "subagent" | "file" | "knowledge" | "outline" | "team-item" | "webview" | "plugin"
+	| "chat"
+	| "subagent"
+	| "file"
+	| "ui-preview"
+	| "attention"
+	| "knowledge"
+	| "outline"
+	| "team-item"
+	| "webview"
+	| "plugin"
 >;
 
 /**
@@ -92,35 +105,51 @@ export type ResourcePanelKind = Exclude<
  * here is only a serialization hint (see `stripIdentityFromLayout`).
  */
 export interface NarratorBoundPanelParams {
-	panelType: Exclude<PanelKind, "subagent" | "webview">;
+	panelType: Exclude<PanelKind, "subagent" | "ui-preview" | "attention" | "webview">;
 	narratorId: string;
-	/**
-	 * `drawio` only: which canvas this tab shows.
-	 *
-	 * Per-panel rather than global, because two canvas tabs may sit on two
-	 * different diagrams. Absent → the panel opens its empty state and lets the
-	 * reader pick or create one.
-	 */
-	drawioSessionId?: string;
+}
+
+/** A host can open one attention tab per conversation, including a child conversation. */
+export interface AttentionPanelParams {
+	panelType: "attention";
+	hostNarratorId: string;
+	narratorId: string;
+}
+
+/** `narratorId` identifies the source row, not necessarily its layout host. */
+export type UiPreviewPanelParams = PreviewWindowDescriptor & {
+	hostNarratorId: string;
+};
+
+/** Artifacts are unique across the dock. Keep old host/row keys for legacy layouts. */
+export function uiPreviewPanelId(params: UiPreviewPanelParams): string {
+	if (params.narratorId !== undefined && params.canvasId === undefined) {
+		const parts = [params.hostNarratorId, params.narratorId, params.toolUseId, params.toolCallId];
+		return `ndock-ui-preview-${parts.map(encodeURIComponent).join(":")}`;
+	}
+	return `ndock-ui-preview-${params.canvasId}`;
 }
 
 /** Params carried by a multi-instance subagent session panel. */
-export interface SubagentPanelParams {
+export interface SubagentPanelParams extends MessageHighlight {
 	panelType: "subagent";
 	/** The child narrator rendered by this panel. This identity must be persisted. */
 	subagentNarratorId: string;
 	/** Owning root narrator cluster (required by workspace surfaces). */
 	hostNarratorId?: string;
+}
+
+export interface MessageHighlight {
 	/**
 	 * Scroll to and flash this message once the panel mounts.
 	 *
 	 * A REQUEST, not state: it records "the reader clicked a row that points here",
-	 * which is true at click time and meaningless later. Both this and
-	 * `highlightRequestId` are therefore stripped before a layout is persisted
-	 * (`stripIdentityFromLayout`) — restoring a saved layout must reopen the session
-	 * where the reader left it, not re-run a jump from a previous visit.
+	 * which is true at click time and meaningless later. All three highlight fields
+	 * are stripped before persistence so a restore does not replay a previous jump.
 	 */
 	highlightMessageId?: string;
+	/** Exact tool-call ledger id within that message, not a provider's tool-use id. */
+	highlightToolCallId?: string;
 	/**
 	 * Distinguishes one jump request from the next.
 	 *
@@ -141,6 +170,17 @@ let highlightRequestSeq = 0;
 export function nextHighlightRequestId(): string {
 	highlightRequestSeq += 1;
 	return `h${highlightRequestSeq}`;
+}
+
+/** Explicit undefined clears a prior tool target when Dockview merges a plain message jump. */
+export function messageHighlight(messageId?: string, toolCallId?: string): MessageHighlight {
+	return messageId
+		? {
+				highlightMessageId: messageId,
+				highlightToolCallId: toolCallId,
+				highlightRequestId: nextHighlightRequestId(),
+			}
+		: {};
 }
 
 /**
@@ -322,6 +362,8 @@ export type AnyPanelParams =
 	| NarratorBoundPanelParams
 	| SubagentPanelParams
 	| FilePanelParams
+	| UiPreviewPanelParams
+	| AttentionPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamItemPanelParams
@@ -344,7 +386,6 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	spec: "spec",
 	git: "git",
 	browser: "browser",
-	drawio: "drawio",
 	tasks: "tasks",
 	search: "search",
 	userchat: "userchat",
@@ -354,6 +395,8 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	filetree: "filetree",
 	subagent: "subagent",
 	file: "file",
+	"ui-preview": "ui-preview",
+	attention: "attention",
 	knowledge: "knowledge",
 	outline: "outline",
 	"team-attention": "team-attention",
@@ -379,7 +422,6 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	spec: "Spec",
 	git: "Git",
 	browser: "Browser",
-	drawio: "draw.io",
 	tasks: "Tasks",
 	search: "Search",
 	userchat: "Discussion",
@@ -389,6 +431,8 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	filetree: "Files",
 	subagent: "Subagent",
 	file: "File",
+	"ui-preview": "Canvas",
+	attention: "Pending decisions",
 	knowledge: "Knowledge",
 	outline: "Outline",
 	"team-attention": "Needs you",

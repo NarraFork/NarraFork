@@ -7,8 +7,7 @@ export type RuntimeStoreDb = RuntimeDb | RuntimeTx;
 export type MailboxRow = typeof narratorBufferedMessages.$inferSelect;
 export type MailboxKind = MailboxRow["kind"];
 export type MessageTaskAction =
-	| { kind: "assign"; text: string }
-	| { kind: "resolve"; sourceMessageId: string };
+	{ kind: "assign"; text: string } | { kind: "resolve"; sourceMessageId: string };
 export type NoticeKind = "agent" | "bash";
 export type MailboxState = MailboxRow["state"];
 export interface PayloadReference {
@@ -65,6 +64,8 @@ export interface MailboxCancelOptions {
 	discardPendingAgentMessage?: boolean;
 }
 export interface MailboxClaim {
+	/** Frozen at user admission; no locator, request, or permission evidence survives. */
+	canvasOrigin?: import("@shared/message-origin").CanvasMessageOrigin;
 	id: string;
 	narratorId: string;
 	token: string;

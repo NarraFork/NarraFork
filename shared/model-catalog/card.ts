@@ -9,13 +9,7 @@ import type {
 } from "./schema/catalog";
 import { validateRawCatalog } from "./src/validation";
 
-export type {
-	JSONValue,
-	RawCatalog,
-	RawMetadata,
-	RawModel,
-	RawVariant,
-} from "./schema/catalog";
+export type { JSONValue, RawCatalog, RawMetadata, RawModel, RawVariant } from "./schema/catalog";
 export interface CardField {
 	key: string;
 	group: "identity" | "limits" | "modalities" | "capabilities" | "reasoning";
@@ -361,14 +355,76 @@ export function validateRawMetadata(value: unknown): RawMetadata {
 		raw.max_output_tokens > raw.context_window
 	)
 		throw new Error("Output exceeds explicitly declared total context");
-	if (
-		typeof raw.default_reasoning_effort === "string" &&
-		Array.isArray(raw.reasoning_effort_levels) &&
-		!raw.reasoning_effort_levels.includes(raw.default_reasoning_effort)
-	)
+	if (!allowsReasoningDefault(raw))
 		throw new Error("Default reasoning effort is not an allowed level");
 	return structuredClone(raw);
 }
+
+const longContextFields = new Set([
+	"input",
+	"output",
+	"cacheRead",
+	"cacheWrite",
+	"thresholdTokens",
+	"mode",
+	"basis",
+]);
+
+/** Persist only model parameters. A provider's open metadata may also contain arbitrary
+ * attributes, request diagnostics and nested account details, even after validation. */
+export function recommendationMetadata(value: unknown): RawMetadata {
+	const raw = validateRawMetadata(value);
+	const out: RawMetadata = {};
+	for (const [key, item] of Object.entries(raw)) {
+		if (fieldByKey.has(key)) out[key] = item;
+		else if (key === "service_tiers" && Array.isArray(item)) {
+			out[key] = item.flatMap((tier) => {
+				const id = tier && typeof tier === "object" && "id" in tier ? tier.id : tier;
+				return typeof id === "string" ? [id] : [];
+			});
+		} else if (
+			key === "search_context_cost_per_query" ||
+			key === "reference_pricing_long_context"
+		) {
+			if (item === null) out[key] = null;
+			else if (typeof item === "object" && !Array.isArray(item)) {
+				const prices: RawMetadata = {};
+				for (const [field, rate] of Object.entries(item)) {
+					const known =
+						key === "search_context_cost_per_query"
+							? priceIdentity(`${key}.${field}`)
+							: longContextFields.has(field);
+					if (known && (typeof rate !== "object" || rate === null)) prices[field] = rate;
+				}
+				out[key] = prices;
+			}
+		} else if (
+			(key === "currency" ||
+				key === "long_context_pricing_basis" ||
+				key === "long_context_input_token_threshold" ||
+				key === "long_context_input_cost_multiplier" ||
+				key === "long_context_output_cost_multiplier" ||
+				priceIdentity(key.replace(/_(?:off_peak|peak|ultrafast)$/, ""))) &&
+			(item === null || typeof item === "number" || typeof item === "string")
+		)
+			out[key] = item;
+	}
+	return out;
+}
+
+/** Turning reasoning off is separate from choosing an intensity. Older cards list it as a tier. */
+export function allowsReasoningDefault(raw: RawMetadata): boolean {
+	const level = raw.default_reasoning_effort;
+	if (typeof level !== "string") return true;
+	if (level === "none") {
+		const canDisable = raw.can_disable_reasoning ?? raw.supports_none_reasoning_effort;
+		if (typeof canDisable === "boolean") return canDisable;
+		// An undeclared switch follows the generic menu, unless no tiers are available.
+		return !Array.isArray(raw.reasoning_effort_levels) || raw.reasoning_effort_levels.length > 0;
+	}
+	return !Array.isArray(raw.reasoning_effort_levels) || raw.reasoning_effort_levels.includes(level);
+}
+
 export function patchRawMetadata(
 	metadata: RawMetadata,
 	patch: { set?: Record<string, JSONValue>; reset?: string[] },

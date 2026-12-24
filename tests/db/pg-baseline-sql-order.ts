@@ -30,7 +30,7 @@ function lex(sql: string): Token[] {
 		if (tokens.length >= MAX_TOKENS) throw new Error("SQL token limit exceeded");
 		tokens.push({ kind, value, start: tokenStart, end });
 	};
-	for (let i = 0; i < sql.length; ) {
+	for (let i = 0; i < sql.length;) {
 		tokenStart = i;
 		const char = sql[i];
 		if (/\s/.test(char)) {
@@ -369,7 +369,9 @@ function dataOnly(tokens: readonly Token[]): void {
  * the v6 reinstall of migration 0096 (v5's bodies, bumping the revision on narrator_runtime),
  * the counter backfill of migration 0098 (it upserts narrator_runtime from narrators), and the
  * revision backfill and v7 reinstall of migration 0099 (v6's bodies, seeding a missing runtime
- * row with 1).
+ * row with 1), the result copy, cleared-marker flag and v9 reinstall of migration 0102 (v8's
+ * bodies, reading results only from narrator_tool_outputs), 0107's artifact owner repair, and the
+ * v10 reinstall of migration 0109 (v9's bodies, bumping only the owner for a summary).
  * None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
@@ -1547,6 +1549,388 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 		"fbbee1dc5cbd3f6bcc93a18f260fe8579dd7999d219d0d9175fa521a11f7d79d",
 		"seed model_history_revision_contracts",
 	],
+	// 0102_drop-legacy-tool-output.sql — model-history contract v9. Before
+	// narrator_tool_calls.output_json is dropped, drop the v8 triggers and functions (PostgreSQL
+	// ties their UPDATE OF output_json to the column), copy every result still on the ledger into
+	// a missing narrator_tool_outputs row (INSERT … SELECT … ON CONFLICT DO NOTHING) and flag the
+	// legacy cleared-output markers (UPDATE narrator_tool_calls SET output_cleared; data only, the
+	// DROP COLUMN after them is replayed as usual). Then a versioned reinstall: drops v1–v8 and
+	// installs v9, whose bodies are v8's except that the ledger triggers no longer read the
+	// dropped column. Triggers only; no relation or column.
+	[
+		"e076f304f3c8fb5a194a65672fb2a34f0a23d56bb9568891452989ae68305bfa",
+		"drop trigger model_history_v8_message",
+	],
+	[
+		"7cf38de778a6ee5415e572e427fbd81c7e63d43b4185e88e1ea376a0191c5185",
+		"drop function model_history_v8_message",
+	],
+	[
+		"e26f43e6839f0410c38195b821c29542125c67c2575ef082be671b72879aae5f",
+		"drop trigger model_history_v8_tool",
+	],
+	[
+		"7c148d7c62bb03c69c7082d75b8a486a4e52a14cb0bbfa0a842968a5b8ddcd78",
+		"drop function model_history_v8_tool",
+	],
+	[
+		"36c3958280b81760a9ac7cae1f0cd9c5c6ad7020e02700ea7ef37bf59f233136",
+		"drop trigger model_history_v8_ref",
+	],
+	[
+		"f9d98c2fa8b4b4e31f8baa5ed2b843c0160f7888f9c113f4b3836f90cef55df2",
+		"drop function model_history_v8_ref",
+	],
+	[
+		"5fe337a66f7ce6158ea4267188f6360926a80a039f4d578a45de818db21eca27",
+		"drop trigger model_history_v8_block",
+	],
+	[
+		"80be328037c6d0b33df83490359b8c6f49836f642e7f30d3fb7188a3efa677c8",
+		"drop function model_history_v8_block",
+	],
+	[
+		"5b5f1ddccd0826e31317813d5b901f2b28e413d20a42dbdf540e1c87db7bb2e4",
+		"drop trigger model_history_v8_tool_phase",
+	],
+	[
+		"a6576a4437067df229441c869bb81d30d20efd8c6bde57773cdf9376c633c92d",
+		"drop function model_history_v8_tool_phase",
+	],
+	[
+		"603963d1469fbf272b2e96005256cc2560e30245eb8e46fba3c41a756864cc97",
+		"drop trigger model_history_v8_sync_message",
+	],
+	[
+		"207712b1771065de9e21a19a30b26f892953987f73a21a36ba204634c6bb4fcb",
+		"drop function model_history_v8_sync_message",
+	],
+	[
+		"260ca50b55da350ad0fd2e1b2ac1fb871a8ad3210cd3eb2d84abf94f87495f43",
+		"drop trigger model_history_v8_sync_tool",
+	],
+	[
+		"8dbf6a7cb52cd462fe0b1027162382f7e55caa6138c914cbc74fb4ac60dd7d6f",
+		"drop function model_history_v8_sync_tool",
+	],
+	[
+		"988a798ae044042e0a548452fd1b81d8e7840d7121f679b7659d9d858b57bcab",
+		"drop trigger model_history_v8_sender",
+	],
+	[
+		"27cdb54cf1dbe2ab07b4a8ccb39b50599c24e44007e04452bf74d77c59ae65f9",
+		"drop function model_history_v8_sender",
+	],
+	[
+		"4e18ea63e8664227f314d1842c1e97c8d9e72f59543cf574caa8f84a5996359d",
+		"drop trigger model_history_v8_narrator",
+	],
+	[
+		"77254c6cf7bec72a201c29064862fa91b9af83d72147940e77ea51227bdbda52",
+		"drop function model_history_v8_narrator",
+	],
+	[
+		"746f225da493ce7dcf95869f7eba80f2b2556a0c77790a1961ef95d5daa8c7b2",
+		"drop trigger model_history_v8_summary",
+	],
+	[
+		"f4a2846f570eceb8d5fc84fbe31ec431c271d1674280deb98bbea039155991e0",
+		"drop function model_history_v8_summary",
+	],
+	[
+		"8b904fb09b404dfce0d94f52534b06b124613574d9ea742d839a5a628264f334",
+		"drop trigger model_history_v8_tool_output",
+	],
+	[
+		"1afd994e59399021cd00872fcd558a665f2eee188f52a82b57cebfc097dbba98",
+		"drop function model_history_v8_tool_output",
+	],
+	[
+		"5743fdd703e93513723057e1763a4ae2715d225e6c91e715da0ffd2f8e483316",
+		"seed narrator_tool_outputs",
+	],
+	[
+		"02cb46beee97740d03b3579f179b945bebb694589bf92941ded8bd11fecd1604",
+		"update narrator_tool_calls",
+	],
+	[
+		"af4ff34825923ad9074de0d9347c801fde132bdd0e60ff0887e54214c9743890",
+		"function model_history_v9_message",
+	],
+	[
+		"feed9ac4b9ed141e170f60ef10cdb8a4cba6ee91088d3604be0e98ecb25be28d",
+		"trigger model_history_v9_message",
+	],
+	[
+		"eb9722b5b5c88e8626385f779ea8c2984fa88be494d2fd2d0b6fbec9be07eb3d",
+		"function model_history_v9_tool",
+	],
+	[
+		"6a7c2e7b6de7c3c2fa63543d6862d690490dd9295e94c374e50443cf2caf8707",
+		"trigger model_history_v9_tool",
+	],
+	[
+		"8587fdb41cb8261d78ea0449fdf8f1fa179c15167d5a6604dc92e6158f720c8b",
+		"function model_history_v9_ref",
+	],
+	[
+		"b841a2dfd730cfed520021164587e5e57b00f4c98bd4a415a449f8878d800775",
+		"trigger model_history_v9_ref",
+	],
+	[
+		"d1f710be98a70d2dabf72eae5e6a8451db60c68544f19c08d34874c702a3e8d2",
+		"function model_history_v9_block",
+	],
+	[
+		"8d2c0116370045fcffd892eaf67854d2e7729ccd1b926f5e82951aa0e10a3a53",
+		"trigger model_history_v9_block",
+	],
+	[
+		"549a2c6e1ff46bf2a3aee9c1a41704c66413121cd9179d4162a5341640214555",
+		"function model_history_v9_tool_phase",
+	],
+	[
+		"fea73ec8b99e119739fd1b091f8cafc4137fc1605690afd85631e7eed8572bb8",
+		"trigger model_history_v9_tool_phase",
+	],
+	[
+		"9800e694b0fc5ec651f7995e55cc173a4c16512e6b32e62c819abed7a10e6eb8",
+		"function model_history_v9_sync_message",
+	],
+	[
+		"c978ebdb3e47f0f97624d1a3421282d0422b5232a107ecd5cb23c620cf33ec55",
+		"trigger model_history_v9_sync_message",
+	],
+	[
+		"ddd5591977a964a426a8c36d0ae92b6ad55a716846dd34ea272592e4d5c65506",
+		"function model_history_v9_sync_tool",
+	],
+	[
+		"a67843d3c140cfa092283ee690271640c16b3033411a0b6a455a080cbab4279b",
+		"trigger model_history_v9_sync_tool",
+	],
+	[
+		"83c03ea66bac5fbe4f30e767aeed3a739664f149ef8f7002a865553121bdd5c3",
+		"function model_history_v9_sender",
+	],
+	[
+		"87948775d7d561d7a776b7bac46b689aecdee9aad480a811ea4e9ec9859a92a5",
+		"trigger model_history_v9_sender",
+	],
+	[
+		"4fd6f3565d1ed7f7cb789bcf9c7176b07c7c4e31e6a40715ac6f7eef0f295f0b",
+		"function model_history_v9_narrator",
+	],
+	[
+		"fc36b7e1176dd5aae21ffc94328a23af756893a7daf0e48c126b521962517024",
+		"trigger model_history_v9_narrator",
+	],
+	[
+		"cb032fa695481d9aa02908ea7192e774e643355044d6110e85aa0feb3b6a5717",
+		"function model_history_v9_summary",
+	],
+	[
+		"8306b05960dad4d2bbb09e6faa1c2200dafe9d9a6bba61f18fff7452525a5715",
+		"trigger model_history_v9_summary",
+	],
+	[
+		"532279d391076f74de467f16686c2ddd9f066fcbcc74ece090b20d5e6da0c183",
+		"function model_history_v9_tool_output",
+	],
+	[
+		"d787edb791fa30d13758781e8f93c8dfefe3c589dc91fd82fbc7d74ba82f560e",
+		"trigger model_history_v9_tool_output",
+	],
+	[
+		"85e52a7d794da01019e25172842330d755b07ae1b7490c3147cb282b5c4e6382",
+		"seed model_history_revision_contracts",
+	],
+	// 0107_artifact_owner_kit.sql only clears orphaned owners before adding the FK.
+	// Pin this NOT EXISTS subquery rather than treating `exists` as a safe function.
+	["8e85c8a2bde83ac5c618d9fc9e3646d5162b10236cfaf76504cba5939c057804", "update artifacts"],
+	// 0109_summary-bump-owner.sql — model-history contract v10, a versioned reinstall: drops v1–v9
+	// and installs v10, whose bodies are v9's except that a summary change bumps its owner alone.
+	// Triggers only; no relation or column.
+	[
+		"5b9da77a4a9acea1d1732da2523507ed388fa0a4a882175b22350cad728ff27f",
+		"drop trigger model_history_v9_message",
+	],
+	[
+		"2a54c75085a45282290e1c7c738ab7ae634b8105fc8f4d4b2820dab2fd420185",
+		"drop function model_history_v9_message",
+	],
+	[
+		"c6ec989f838606c1459618ff80c20290cfc856d4dceaf01a56a89d69e2d90118",
+		"drop trigger model_history_v9_tool",
+	],
+	[
+		"fc56554f7838db6fd41b59b9bd334c81df18b3b04d0b96047a74842870af2a53",
+		"drop function model_history_v9_tool",
+	],
+	[
+		"290d89791ea4922a1f043d9f025d75aad7bd80e95b41fdb9e201911e070f5609",
+		"drop trigger model_history_v9_ref",
+	],
+	[
+		"58fe17a21000872af42ace31a2317058bd90bd6ec41635fb4230b0c0c3576729",
+		"drop function model_history_v9_ref",
+	],
+	[
+		"e77bbcd0f08260358ee6e97f3f664368007ed4422df8e62cc1eade8d94089806",
+		"drop trigger model_history_v9_block",
+	],
+	[
+		"df4d7f43545826d65bafcaa7b6bb06b2476a649799e4b4ba03fa7b8a30eb099b",
+		"drop function model_history_v9_block",
+	],
+	[
+		"ab8b7fb883e8d2e66148b47e2681905a19155b9f3bb8e09fd7a46e61df6e2e87",
+		"drop trigger model_history_v9_tool_phase",
+	],
+	[
+		"519ed682ca0de09532288e9c1c240a9798166e352830335298fc54d94bbea00e",
+		"drop function model_history_v9_tool_phase",
+	],
+	[
+		"9296f7395194d22995cf2aa27c86427fca21f751331fe6dff978b92da3fcd69d",
+		"drop trigger model_history_v9_sync_message",
+	],
+	[
+		"19f6e43753dde8b61972e37656d97e266ad62467b09e0946084bac7f78006194",
+		"drop function model_history_v9_sync_message",
+	],
+	[
+		"36870eea3fac074e93fd3bf29234feca0a312528f60febd79ad4d8a7dc27a114",
+		"drop trigger model_history_v9_sync_tool",
+	],
+	[
+		"d862f608206fde34963abed7ffe4f4bd477743526d78b1996505865a30582e7d",
+		"drop function model_history_v9_sync_tool",
+	],
+	[
+		"6427db464abc15f8f1e589b17ad851af66f005c06458cbbc87355756fb4a95cb",
+		"drop trigger model_history_v9_sender",
+	],
+	[
+		"7687dd4733e364a69a0edd9d4707569ac51a7efad22468c0aae92ac059aae11e",
+		"drop function model_history_v9_sender",
+	],
+	[
+		"907ac007b97b5ee5453120bea6536979f11fb5ada1924154c99cf52c64052891",
+		"drop trigger model_history_v9_narrator",
+	],
+	[
+		"b4866e23c5b885a0af868ee20d657c49be80c5f421cf09fb7ec351bfee6b661d",
+		"drop function model_history_v9_narrator",
+	],
+	[
+		"5ddc9a8fd3c7c5a8a0d65aa33ce1c4ac3cd9bbd532bac9a0e070148747285795",
+		"drop trigger model_history_v9_summary",
+	],
+	[
+		"53e5bc5fdd896edf0969e9eb803a51241d91e2666e0bab6fc4d2d8f7b56f48c0",
+		"drop function model_history_v9_summary",
+	],
+	[
+		"ca9194a42766a5bf5369bb6ef93c7765b976a745e86835b33c51b50d2a48c5a1",
+		"drop trigger model_history_v9_tool_output",
+	],
+	[
+		"ae709b339ff3842b4fdf9f8ec10aded668136814ba4cd08f5c7fbee9d3213050",
+		"drop function model_history_v9_tool_output",
+	],
+	[
+		"e52bc6893713379f2d76825521fc79c5440c74aa86c12b48ab3112f1f112ca20",
+		"function model_history_v10_message",
+	],
+	[
+		"8ebd39ecc3475bb9a011eb06b170f84b6478158996d3b63f752e3c8a49b2eec0",
+		"trigger model_history_v10_message",
+	],
+	[
+		"e07dd6208350f69d72d4f5b97be103e370ee70e4aa919baabacd91f08d3ed2f1",
+		"function model_history_v10_tool",
+	],
+	[
+		"d335df6621072e6b25b978719fe906b3996684040f4a18950e4a1a3c0bab6b45",
+		"trigger model_history_v10_tool",
+	],
+	[
+		"4998932eafe2715790d022d9059456ceab159604bca6bd829b5892c14b37a2ec",
+		"function model_history_v10_ref",
+	],
+	[
+		"e8afb67242f1c202c86527297e3988626642bdf66626c02a9ac12e64a11f5f7c",
+		"trigger model_history_v10_ref",
+	],
+	[
+		"938f7e56fe0332d9d9d2793af78d1e63df854680ebb97509a98371726bbf5bb1",
+		"function model_history_v10_block",
+	],
+	[
+		"870a4c014bf191348e92f2cc404054b2ac2bb38e51881978975f9d73dba59aa8",
+		"trigger model_history_v10_block",
+	],
+	[
+		"1fece15fd9dd080f3ba52afa85151ac4952c7449e4495b5931a44691c6b27c9e",
+		"function model_history_v10_tool_phase",
+	],
+	[
+		"704b8c7f2cb4525e19394a789377834dff9a8e9c60760a8ea73b5e801aade571",
+		"trigger model_history_v10_tool_phase",
+	],
+	[
+		"259207c1d7da3cc77e130117bbd3c5b923eb228b5b36c390b0c48251f7741202",
+		"function model_history_v10_sync_message",
+	],
+	[
+		"0f310f845e64e326413122896411dea564e5bc9dbda72b150ea6d47df12e5d1a",
+		"trigger model_history_v10_sync_message",
+	],
+	[
+		"039ff0f2b693e7d1933106d068128192d643c76ce30aa865d24e4e76e7ec0775",
+		"function model_history_v10_sync_tool",
+	],
+	[
+		"fe0803c4d639d4faab4a3b20bdbbcff3c13696abfb9dc80670d9a824bad7bea1",
+		"trigger model_history_v10_sync_tool",
+	],
+	[
+		"352016a1c325e2b07c0e182c339bb8617ada8ba9a9bfca9dfc588ea9f9567d99",
+		"function model_history_v10_sender",
+	],
+	[
+		"c1d7f5ff708a0610ba0623d01bcf8d744cd4fedb3651ef00b347f3c47b382d6f",
+		"trigger model_history_v10_sender",
+	],
+	[
+		"49bd89acececde784c6c4c4d1cd23e030c8833bdb964811ffbedef7c2054a8a1",
+		"function model_history_v10_narrator",
+	],
+	[
+		"824a59c55543b060ef3b6bf0a98547fbe31099a098b06e2c303474ece02f0b69",
+		"trigger model_history_v10_narrator",
+	],
+	[
+		"70e353c578a9c60108f6d1863473f5673d3400855dc0da06f11d629d42e2f976",
+		"function model_history_v10_summary",
+	],
+	[
+		"7689ab35bcbdd5d4d2565b5e858b30923e99bec552f33dbb4c3013bc475eec71",
+		"trigger model_history_v10_summary",
+	],
+	[
+		"9b839a46575f578de687caf265c39950dddc10910086d0d1eb59cee467fea4ce",
+		"function model_history_v10_tool_output",
+	],
+	[
+		"0be41f2b31ddceea01ded8ee7109d8263780d13a8989a2a5dffa673c9c3f0176",
+		"trigger model_history_v10_tool_output",
+	],
+	[
+		"bf22762e0875ef336fef9d94c6ea2b39531eca3391c180334e218b963bbc2e73",
+		"seed model_history_revision_contracts",
+	],
 ]);
 
 /** The exact source text of one statement, as the allow-list digests were computed. */
@@ -1563,6 +1947,7 @@ function reviewedProcedural(tokens: readonly Token[], sql: string): boolean {
 	// Defence in depth: the digest pins the text, the label pins what kind of statement it is.
 	const cursor = new Cursor(tokens);
 	if (label.startsWith("seed ")) return cursor.keyword("insert") && cursor.keyword("into");
+	if (label.startsWith("update ")) return cursor.keyword("update");
 	const [verb, kind] = label.split(" ");
 	if (verb === "drop") return cursor.keyword("drop") && cursor.keyword(kind);
 	return cursor.keyword("create") && cursor.keyword(verb);

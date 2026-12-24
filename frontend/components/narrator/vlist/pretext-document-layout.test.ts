@@ -1,15 +1,23 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { historyClearedText } from "@shared/storage-retention";
+import { MessageSegmentationCache } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { recentRunSegmentMessageIds } from "../trace/run-segments";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
-import { buildPretextDocumentLayout, createLongestPrefixLookup } from "./pretext-document-layout";
+import {
+	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
+	createLongestPrefixLookup,
+} from "./pretext-document-layout";
+import { resetWindowChoices } from "./pretext-window-choices";
 import {
 	type ElementSpec,
 	resolveTextExpansionPreference,
 	textExpansionStateKey,
 } from "./segment-adapter";
+import { projectStreamingDocument } from "./streaming-handoff";
 import {
 	createVListInteractionState,
 	isVListTextExpanded,
@@ -455,30 +463,30 @@ describe("buildPretextDocumentLayout", () => {
 		expect(traceBodyExpanded(reasoningBody(newMessages, state))).toBe(false);
 	});
 
-	it.each([
-		"",
-		"streaming:reasoning:0",
-	])("does not guess canonical identities for legacy/synthetic block %s", (blockId) => {
-		const messages = [reasoningBodyMessage("legacy-body", blockId)];
-		let state = createVListInteractionState(5);
-		const high = reasoningBody(messages, state);
-		expect(high.spec.lifecycleId).toBeUndefined();
-		state = setReasoningBodyExpanded(state, high.spec, "seg0", true);
-		state = resetVListInteractionStateForLod(state, 2);
-		const low = activityBody(messages, state);
-		expect(low.spec.textBodyPreferences).toBeUndefined();
-		expect(traceBodyExpanded(low)).toBe(false);
-		expect(resolveTextExpansionPreference(low.spec, traceBodyKey(low))).toEqual({
-			specKey: low.spec.key,
-			bodyKey: traceBodyKey(low),
-		});
-		state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), true);
-		expect(traceBodyExpanded(activityBody(messages, state))).toBe(true);
-		state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), false);
-		state = resetVListInteractionStateForLod(state, 5);
-		// Raw high/low legacy scopes intentionally stay separate, with no migration.
-		expect(traceBodyExpanded(reasoningBody(messages, state))).toBe(true);
-	});
+	it.each(["", "streaming:reasoning:0"])(
+		"does not guess canonical identities for legacy/synthetic block %s",
+		(blockId) => {
+			const messages = [reasoningBodyMessage("legacy-body", blockId)];
+			let state = createVListInteractionState(5);
+			const high = reasoningBody(messages, state);
+			expect(high.spec.lifecycleId).toBeUndefined();
+			state = setReasoningBodyExpanded(state, high.spec, "seg0", true);
+			state = resetVListInteractionStateForLod(state, 2);
+			const low = activityBody(messages, state);
+			expect(low.spec.textBodyPreferences).toBeUndefined();
+			expect(traceBodyExpanded(low)).toBe(false);
+			expect(resolveTextExpansionPreference(low.spec, traceBodyKey(low))).toEqual({
+				specKey: low.spec.key,
+				bodyKey: traceBodyKey(low),
+			});
+			state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), true);
+			expect(traceBodyExpanded(activityBody(messages, state))).toBe(true);
+			state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), false);
+			state = resetVListInteractionStateForLod(state, 5);
+			// Raw high/low legacy scopes intentionally stay separate, with no migration.
+			expect(traceBodyExpanded(reasoningBody(messages, state))).toBe(true);
+		},
+	);
 
 	it("creates one exact layout manifest from the complete ordered message input", () => {
 		const built = buildPretextDocumentLayout(
@@ -546,60 +554,58 @@ describe("buildPretextDocumentLayout", () => {
 		});
 	});
 
-	it.each([
-		"user",
-		"assistant",
-		"compact",
-		"segment_compact",
-	] as const)("localizes native %s history tombstones before both measurement and rendering without mutating protocol rows", (kind) => {
-		const marker = historyClearedText("2026-01-01T00:00:00.000Z");
-		const element =
-			kind === "user" || kind === "assistant"
-				? { ...marker }
-				: {
-						type: kind,
-						subtype: "plan",
-						status: "completed",
-						historyClearVersion: 1,
-						historyClearedAt: marker.historyClearedAt,
-						summary: marker.text,
-					};
-		const source = rowWithElements(
-			{
-				...message(`cleared-${kind}`, 1, "assistant", marker.text),
-				role: kind === "user" ? "user" : kind === "assistant" ? "assistant" : "system",
-			},
-			[element],
-		) as unknown as NarratorMsg;
-		const nativeBlocks = source.blocks;
-		const build = (language: string, label: string) =>
-			buildPretextDocumentLayout([source], {
-				layoutRevision: `cleared-${kind}`,
-				documentRevision: 1,
-				lod: 5,
-				widthBucket: "300",
-				contentWidth: 300,
-				labelsRevision: language,
-				labels: { historyCleared: label },
-				isExpanded: () => true,
-			});
-		const english = build("en", "History cleared");
-		const chinese = build("zh-CN", "历史已清理");
-		const projected = JSON.stringify(
-			chinese.items.map(({ spec, measured }) => ({ data: spec.data, measured })),
-		);
-		expect(projected).toContain("历史已清理");
-		expect(projected).not.toContain("[History cleared]");
-		expect(chinese.items.map(({ spec }) => spec.key)).toEqual(
-			english.items.map(({ spec }) => spec.key),
-		);
-		expect(chinese.items[0].measured).not.toBe(english.items[0].measured);
-		expect(source.blocks).toBe(nativeBlocks);
-		expect(messageBody(source)[0]).toEqual(element);
-		expect(source.contentText).toBe("[History cleared]");
-		const rebuilt = build("zh-CN", "历史已清理");
-		expect(rebuilt.items[0].measured).toBe(chinese.items[0].measured);
-	});
+	it.each(["user", "assistant", "compact", "segment_compact"] as const)(
+		"localizes native %s history tombstones before both measurement and rendering without mutating protocol rows",
+		(kind) => {
+			const marker = historyClearedText("2026-01-01T00:00:00.000Z");
+			const element =
+				kind === "user" || kind === "assistant"
+					? { ...marker }
+					: {
+							type: kind,
+							subtype: "plan",
+							status: "completed",
+							historyClearVersion: 1,
+							historyClearedAt: marker.historyClearedAt,
+							summary: marker.text,
+						};
+			const source = rowWithElements(
+				{
+					...message(`cleared-${kind}`, 1, "assistant", marker.text),
+					role: kind === "user" ? "user" : kind === "assistant" ? "assistant" : "system",
+				},
+				[element],
+			) as unknown as NarratorMsg;
+			const nativeBlocks = source.blocks;
+			const build = (language: string, label: string) =>
+				buildPretextDocumentLayout([source], {
+					layoutRevision: `cleared-${kind}`,
+					documentRevision: 1,
+					lod: 5,
+					widthBucket: "300",
+					contentWidth: 300,
+					labelsRevision: language,
+					labels: { historyCleared: label },
+					isExpanded: () => true,
+				});
+			const english = build("en", "History cleared");
+			const chinese = build("zh-CN", "历史已清理");
+			const projected = JSON.stringify(
+				chinese.items.map(({ spec, measured }) => ({ data: spec.data, measured })),
+			);
+			expect(projected).toContain("历史已清理");
+			expect(projected).not.toContain("[History cleared]");
+			expect(chinese.items.map(({ spec }) => spec.key)).toEqual(
+				english.items.map(({ spec }) => spec.key),
+			);
+			expect(chinese.items[0].measured).not.toBe(english.items[0].measured);
+			expect(source.blocks).toBe(nativeBlocks);
+			expect(messageBody(source)[0]).toEqual(element);
+			expect(source.contentText).toBe("[History cleared]");
+			const rebuilt = build("zh-CN", "历史已清理");
+			expect(rebuilt.items[0].measured).toBe(chinese.items[0].measured);
+		},
+	);
 
 	it("does not translate ordinary user text that resembles a history tombstone", () => {
 		const source = message("ordinary-marker-quote", 1, "user", "[History cleared]");
@@ -882,6 +888,274 @@ describe("buildPretextDocumentLayout", () => {
 			// And no count line may stand in for it: a `tool-run-count` carries no rows.
 			expect(built.items.some((item) => item.spec.kind === "tool-run-count")).toBe(false);
 		}
+	});
+});
+
+describe("committed window layout", () => {
+	const file = (id: string, path = `${id}.ts`) => ({
+		type: "tool_use",
+		name: "Write",
+		id,
+		input: { file_path: path, content: "const value = 42;\n".repeat(14) },
+		status: "completed",
+	});
+	const assistant = (id: string, seq: number, ...blocks: unknown[]): NarratorMsg =>
+		rowWithElements(message(id, seq, "assistant", ""), blocks) as unknown as NarratorMsg;
+	const session = (lod: BuildPretextDocumentLayoutOptions["lod"]) => {
+		const segmentationCache = new MessageSegmentationCache({ maxMessages: 1 });
+		let revision = 0;
+		return (rows: NarratorMsg[], overrides?: Partial<BuildPretextDocumentLayoutOptions>) => {
+			// Ordinary coordinator builds invalidate the material cache, including
+			// builds after HTTP revalidation replaces every row object.
+			segmentationCache.invalidate();
+			return buildPretextDocumentLayout(rows, {
+				layoutRevision: "committed-window",
+				documentRevision: ++revision,
+				widthBucket: "480",
+				contentWidth: 480,
+				viewportHeight: 600,
+				lod,
+				segmentationCache,
+				resolveRecentMessageIds: (messages) => recentRunSegmentMessageIds([...messages]),
+				resolveToolCategory: () => "file",
+				...overrides,
+			});
+		};
+	};
+	type Built = ReturnType<typeof buildPretextDocumentLayout>;
+	const shape = (built: Built) =>
+		built.items.map(({ spec, measured }, i) => ({
+			key: spec.key,
+			kind: spec.kind,
+			unitId: spec.unitId,
+			group: spec.morphGroupId,
+			height: measured.height,
+			owner: built.manifest.items[i]?.sourceMessageIds,
+			inRun: spec.opts?.inRun,
+			isLast: spec.opts?.isLast,
+			rows:
+				spec.kind === "activity-trace"
+					? (measured as MeasuredCollapsibleTrace).rows.map((row) => row.key)
+					: undefined,
+		}));
+
+	it("L4 keeps a published file open through recency rotation and fresh objects until a reader change", () => {
+		const render = session(4);
+		const a = assistant("old-file", 1, file("old-write"));
+		const rows = [
+			a,
+			message("ask2", 2, "user", "next"),
+			assistant("mid", 3, file("mid-write")),
+			message("ask3", 4, "user", "more"),
+		];
+		const initial = shape(render(rows))[0];
+		const live = assistant("__streaming__", 5, file("latest-write"));
+		const settled = [...rows.map((row) => ({ ...row })), { ...live, id: "settled" }];
+		expect(shape(render([...rows, live]))[0]).toEqual(initial);
+		expect(shape(render(settled))[0]).toEqual(initial);
+		const cold = shape(session(4)(settled))[0];
+		expect(cold.height).toBeLessThan(initial.height);
+		expect(shape(render(settled, { isExpanded: () => false }))[0].height).toBe(cold.height);
+		render(settled, { lod: 3 });
+		expect(shape(render(settled))[0]).toEqual(cold);
+	});
+
+	it("L1 folds initially finished rounds, never the last published round when the next head arrives", () => {
+		const render = session(1);
+		const rows = [
+			message("ask-1", 1, "user", "first"),
+			message("step-1", 2, "assistant", "working"),
+			assistant("tool-1", 3, file("t1")),
+			message("final-1", 4, "assistant", "answer"),
+			message("ask-2", 5, "user", "second"),
+			message("step-2", 6, "assistant", "not final"),
+			assistant("tool-2", 7, file("t2")),
+			message("final-2", 8, "assistant", "answer"),
+		];
+		const initial = shape(render(rows));
+		expect(initial.find((row) => row.owner?.includes("step-1"))?.kind).toBe("activity-trace");
+		expect(initial.find((row) => row.owner?.includes("step-2"))?.kind).toBe("markdown");
+		const next = [
+			...rows,
+			{ ...message("ask-3", 9, "user", "third"), origin: "assistant" } as NarratorMsg,
+		];
+		expect(shape(render(next)).slice(0, initial.length)).toEqual(initial);
+		expect(shape(render(next.map((row) => ({ ...row })))).slice(0, initial.length)).toEqual(
+			initial,
+		);
+	});
+
+	for (const lod of [1, 2, 3] as const) {
+		it(`L${lod} keeps a task board in place through a live pin, hand-off and explicit collapse`, () => {
+			const render = session(lod);
+			const old = assistant("board-1", 1, file("tasks-a", "spec://tasks.json"));
+			const live = assistant("__streaming__", 2, file("tasks-b", "spec://tasks.json"));
+			const settled = [old, { ...live, id: "board-2" }];
+			const first = shape(render([old]))[0];
+			expect(first.key).toBe("tool-tasks-a");
+			expect(shape(render([old, live]))[0]).toEqual(first);
+			const after = shape(render(settled));
+			expect(after[0]).toEqual(first);
+			expect(after[1].key).toBe("tool-tasks-b");
+			expect(
+				shape(render(settled, { isExpanded: (key) => (key === first.key ? false : undefined) }))[0]
+					.height,
+			).toBeLessThan(first.height);
+		});
+	}
+
+	it("keeps a prior pin when the task backend resolves or a fork ancestor is prepended; resets only with the document", () => {
+		const render = session(2);
+		const segmentationCache = new MessageSegmentationCache();
+		const opts = { segmentationCache, layoutNarratorId: "fork" };
+		const board = assistant("board", 1, file("tasks", "spec://tasks.json"));
+		const ancestor = { ...message("ancestor", 0, "user", "inherited"), narratorId: "original" };
+		const first = shape(render([board], opts))[0];
+		const outline = { ...opts, pinLatestSpecTasks: false };
+		expect(shape(render([board], outline))[0]).toEqual(first);
+		expect(shape(render([ancestor, board], outline))[1]).toEqual(first);
+		const second = assistant("next", 2, file("new-tasks", "spec://tasks.json"));
+		expect(shape(render([board, second], outline))[1].kind).toBe("activity-trace");
+		resetWindowChoices(segmentationCache);
+		expect(shape(render([board], outline))[0].kind).toBe("activity-trace");
+		expect(shape(render([board], { ...opts, layoutNarratorId: "other" }))[0]).toEqual(first);
+	});
+
+	it("pins the real tasks occurrence, not a later retry id used for a different path", () => {
+		const render = session(2);
+		const board = assistant("board", 1, file("same", "spec://tasks.json"));
+		const other = assistant("different", 2, file("same", "other.ts"));
+		const rows = shape(render([board, other]));
+		expect(rows.map((r) => r.key)).toEqual(["tool-same", "activity-t:same#1"]);
+		expect(rows[0].owner).toEqual([board.id]);
+		expect(rows[1].rows).toEqual(["tool-same#1"]);
+	});
+
+	for (const lod of [1, 2, 5] as const) {
+		it(`L${lod} isolates prepended retries, appended actions and same-message checkpoints`, () => {
+			const render = session(lod);
+			const a = assistant("retry-a", 2, file("dup"));
+			const b = assistant("retry-b", 3, file("dup"));
+			const before = shape(render([a, b]));
+			if (lod === 5) {
+				expect(before.map((row) => [row.key, row.inRun, row.isLast])).toEqual([
+					["tool-dup", true, false],
+					["tool-dup#dup1", true, true],
+				]);
+			} else expect(before[0].rows).toEqual(["tool-dup", "tool-dup#1"]);
+			const retry = assistant("retry-first", 1, file("dup"));
+			const extended = assistant(b.id, 3, ...messageBody(b), file("new-block"));
+			const refreshed = [retry, { ...a }, extended];
+			const result = shape(render(refreshed));
+			expect(result[0].key).toBe(lod === 5 ? "tool-dup#dup2" : "activity-t:dup#2");
+			expect(result[0].owner).toEqual([retry.id]);
+			expect(result.slice(1, -1)).toEqual(before);
+			expect(
+				shape(render([...refreshed, assistant("__streaming__", 4, file("stream"))])).slice(0, -1),
+			).toEqual(result);
+			expect(shape(render(refreshed.map((row) => ({ ...row }))))).toEqual(result);
+			// Returning to a disjoint window releases the previous occurrence counters.
+			render([message("elsewhere", 100, "user", "another window")]);
+			expect(shape(render([retry]))[0].key).toBe(before[0].key);
+		});
+	}
+
+	for (const lod of [2, 5] as const) {
+		it(`L${lod} keeps a projected live retry distinct and hands its key to the correct ledger row`, () => {
+			const render = session(lod);
+			const old = assistant("old", 1, { ...file("reused"), tcId: "ledger-1" });
+			const active = assistant("__streaming__", 2, {
+				...file("reused"),
+				tcId: "ledger-2",
+				status: "running",
+			});
+			const done = assistant("new", 2, { ...file("reused"), tcId: "ledger-2" });
+			const first = shape(render([old]))[0];
+			const projected = (rows: NarratorMsg[]) => [...projectStreamingDocument(rows, active)];
+			const live = shape(render(projected([old])));
+			const finished = shape(render(projected([old, done])));
+			expect(live[0]).toEqual(first);
+			expect(finished[0]).toEqual(first);
+			expect(live[1].key).toBe(lod === 2 ? "activity-t:reused#1" : "tool-reused#dup1");
+			expect(finished.map((r) => r.key)).toEqual(live.map((r) => r.key));
+			expect(finished[1].owner).toEqual([done.id]);
+		});
+	}
+
+	it("keeps reasoning row ordinals on prepend and reuses defaults on projected streaming deltas", () => {
+		const render = session(2);
+		let scans = 0;
+		const opts = {
+			resolveRecentMessageIds: (rows: readonly NarratorMsg[]) => {
+				scans++;
+				return recentRunSegmentMessageIds([...rows]);
+			},
+		};
+		const reasoning = { type: "reasoning", id: "reason-id", text: "**Review**\n\nAnalyzing" };
+		const rows = [assistant("reason", 2, reasoning), assistant("after", 3, file("action"))];
+		const first = shape(render(rows, opts));
+		expect(first[0].key).toBe("activity-r:reason-id");
+		for (let i = 0; i < 3; i++) {
+			const live = assistant("__streaming__", 4, { ...reasoning, id: "live", text: `frame ${i}` });
+			expect(shape(render([...rows.map((row) => ({ ...row })), live], opts)).slice(0, -1)).toEqual(
+				first,
+			);
+		}
+		expect(scans).toBe(1);
+		const earlier = assistant("earlier", 1, reasoning);
+		const extended = shape(render([earlier, ...rows], opts));
+		expect(extended.slice(1)).toEqual(first);
+		expect(extended[0].key).toBe("activity-r:reason-id#1");
+		expect(extended[0].owner).toEqual([earlier.id]);
+	});
+
+	it("keeps a trace and its open row when a checkpoint inserts a retry before it", () => {
+		const render = session(2);
+		const own = { ...file("again"), tcId: "second-ledger" };
+		const retry = { ...file("again"), tcId: "first-ledger" };
+		const open = {
+			isRowExpanded: (key: string, row: string) =>
+				key === "activity-t:again" && row === "tool-again",
+		};
+		const initial = shape(render([assistant("same-row", 1, own)], open));
+		const after = shape(render([assistant("same-row", 1, retry, own)], open));
+		expect(after.slice(1)).toEqual(initial);
+		expect(after[0].key).toBe("activity-t:again#1");
+		expect(after[0].height).toBeLessThan(initial[0].height);
+	});
+
+	it("preserves a visible ExitPlanMode when the plan compact arrives on another page", () => {
+		const render = session(5);
+		const exit = assistant("exit", 1, {
+			type: "tool_use",
+			name: "ExitPlanMode",
+			id: "plan",
+			input: { plan: "proposal" },
+			status: "completed",
+		});
+		const compact = {
+			...assistant("compact", 2, { type: "compact", subtype: "plan", summary: "approved" }),
+			role: "system",
+		} as NarratorMsg;
+		const first = shape(render([exit]))[0];
+		expect(first.key).toBe("tool-plan");
+		expect(shape(render([exit, compact]))[0]).toEqual(first);
+		expect(shape(render([{ ...exit }, { ...compact }]))[0]).toEqual(first);
+		expect(shape(session(5)([exit, compact])).map((row) => row.key)).not.toContain(first.key);
+	});
+
+	it("does not publish choices from a layout that failed to measure", () => {
+		const render = session(2);
+		const a = assistant("failed", 1, file("first"));
+		const b = assistant("success", 2, file("second"));
+		expect(() =>
+			render([a], {
+				measure: () => {
+					throw new Error("measure rejected");
+				},
+			}),
+		).toThrow("measure rejected");
+		expect(shape(render([a, b]))[0].rows).toEqual(["tool-first", "tool-second"]);
 	});
 });
 

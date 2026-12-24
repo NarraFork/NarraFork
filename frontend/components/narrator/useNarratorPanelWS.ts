@@ -22,15 +22,15 @@ import { invalidateGitStatusPushQueries } from "../../hooks/useGit";
 import { type NarratorWarningInfo, useNarratorWS } from "../../hooks/useNarratorWS";
 import { useNarratorPermissionsCapability } from "../../hooks/usePlatform";
 import { invalidateQuotaSnapshotRead } from "../../hooks/useQuotaSnapshots";
-import { ApiError, api, type BufferMessageSummary } from "../../lib/api";
+import { api, ApiError, type BufferMessageSummary } from "../../lib/api";
 import { getAuthSnapshot, subscribeAuth } from "../../lib/api/client";
 import { createNarratorPanelReadScope, type NarratorPanelReadScope } from "../../lib/api/narrators";
 import { formatFullLocaleDateTime } from "../../lib/format";
 import {
 	createPanelReconcileRestartScheduler,
+	panelConnectionRead,
 	type PanelConnectionState,
 	type PanelReconcileRestartScheduler,
-	panelConnectionRead,
 	reconcilePanelStatePages,
 	shouldFallbackPanelState,
 } from "../../lib/narrator-panel-state";
@@ -55,6 +55,7 @@ import {
 	reconcilePendingPermissions,
 	upsertPendingPermissionMap,
 } from "./pending-permissions-reconcile";
+import type { QuestionResponse } from "./question/question-receipt";
 import {
 	clearAllReflectionProgress,
 	clearReflectionProgress,
@@ -219,15 +220,6 @@ export interface UseNarratorPanelWSReturn {
 	reconnect: () => void;
 	sendBufferMessage: (narratorId: string, text: string) => boolean;
 	cancelBuffer: (narratorId: string) => boolean;
-	sendPermissionDecision: (
-		requestId: string,
-		decision: "allow" | "deny",
-		message?: string,
-		answers?: Record<string, string>,
-		feedbackText?: string,
-		compactAfter?: boolean,
-		updatedPlan?: string,
-	) => void;
 	// Permissions
 	pendingPermission: PendingPermission | null;
 	pendingPermissions: PendingPermission[];
@@ -268,8 +260,6 @@ export interface UseNarratorPanelWSReturn {
 	// Browser sessions
 	browserSessionCount: number;
 	browserVisualChange: { sessionId: string; seq: number } | null;
-	// draw.io canvases
-	drawioSessionCount: number;
 	// Retry
 	retryInfo: RetryInfo | null;
 	/**
@@ -382,7 +372,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		quotaReadScope?.expectedGeneration ?? null,
 	]);
 	// Each mount owns its own pool, even when another panel reads the same narrator.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: identity changes retire the scope.
+	// identity changes retire the scope.
 	const readScope = useMemo(() => createNarratorPanelReadScope(), [panelScope]);
 	const connectionReconcileRef = useRef<PanelConnectionState | null>(null);
 	const lastStatusRef = useRef({ scope: panelScope, status: narratorStatus });
@@ -487,7 +477,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	);
 
 	// Reset the permission lifecycle when a Dockview panel changes narrator or account.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: panelScope defines the lifecycle boundary.
+	// panelScope defines the lifecycle boundary.
 	useEffect(() => {
 		connectionReconcileRef.current = null;
 		activeReconcileRef.current?.controller.abort();
@@ -593,7 +583,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	// Reset seed flag/state when narrator changes so a reused Dockview panel cannot
 	// carry the previous narrator's transient tags (e.g. interrupted) into the next one.
 	// This effect intentionally runs before the seeding effect below.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset on narratorId change
+	// intentional reset on narratorId change
 	useEffect(() => {
 		substatusSeededRef.current = false;
 		contextInitRef.current = false;
@@ -650,7 +640,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		[statusState.contextPercent, statusState.contextWindow],
 	);
 	const [browserSessionCount, setBrowserSessionCount] = useState(0);
-	const [drawioSessionCount, setDrawioSessionCount] = useState(0);
 	// Carries a monotonic seq alongside the sessionId so consecutive visual
 	// changes to the SAME session still produce a new object reference and
 	// trigger the screenshot auto-refresh (a bare string would bail out of
@@ -663,7 +652,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	const [quotaWaitInfo, setQuotaWaitInfo] = useState<QuotaWaitInfo | null>(null);
 	const [paymentRequired, setPaymentRequired] = useState<PaymentRequiredInfo | null>(null);
 	// Only identity changes retire payment state; ordinary quota updates must preserve it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: quotaScope is the identity reset trigger.
+	// quotaScope is the identity reset trigger.
 	useEffect(() => {
 		setPaymentRequired(null);
 	}, [quotaScope]);
@@ -688,7 +677,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		setQuotaWaitInfo(info);
 	}, []);
 	// A panel switch must not inherit the previous narrator's wait.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is the reset trigger.
+	// narratorId is the reset trigger.
 	useEffect(() => {
 		applyQuotaWaitInfo(null);
 	}, [narratorId, applyQuotaWaitInfo]);
@@ -700,187 +689,116 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	// --- Initialize context state from initial message data ---
 	// (handled below after WS section)
 
-	// --- Permission decision refs ---
-	const sendPermissionDecisionRef = useRef<
-		| ((
-				requestId: string,
-				decision: "allow" | "deny",
-				message?: string,
-				answers?: Record<string, string>,
-				feedbackText?: string,
-				compactAfter?: boolean,
-				updatedPlan?: string,
-		  ) => boolean)
-		| null
-	>(null);
 	const pendingPermsByRequestIdRef = useRef(pendingPermsByRequestId);
 	pendingPermsByRequestIdRef.current = pendingPermsByRequestId;
 
-	/** Resolve exactly one requestId without disturbing concurrent sibling permissions. */
-	const resolveAndRemovePerm = useCallback(
-		(requestId: string): { toolUseId: string | undefined; perm: PendingPermission | undefined } => {
-			const perm = pendingPermsByRequestIdRef.current.get(requestId);
-			resolvedPermissionIdsRef.current.add(requestId);
-			bumpPermissionGeneration();
-			setPendingPermsByRequestId((prev) => {
-				if (!prev.has(requestId)) return prev;
-				const next = new Map(prev);
-				next.delete(requestId);
-				return next;
-			});
-			return { toolUseId: perm?.toolUseId, perm };
-		},
-		[bumpPermissionGeneration],
-	);
-
-	/**
-	 * Settle a decision that had to go over HTTP because the WebSocket was down.
-	 *
-	 * The card may only be removed once the request actually landed. Removing it
-	 * optimistically looks harmless — the narrator is the one waiting, not the UI —
-	 * but resolveAndRemovePerm also records the id as resolved, and that record is
-	 * what the 5s "waiting with no pending permission" poll consults before
-	 * restoring a card. So a dropped decision took out the recovery path with it:
-	 * the card vanished, the narrator stayed suspended, and nothing short of a
-	 * reload brought the prompt back.
-	 */
-	const settleViaHttp = useCallback(
-		(requestId: string, request: Promise<unknown>) => {
-			request
-				.then(() => {
-					resolveAndRemovePerm(requestId);
-				})
-				.catch(() => {
-					notifications.show({
-						message: t("permissionDecisionFailed"),
-						color: "red",
-						autoClose: 4000,
-					});
-				});
-		},
-		[resolveAndRemovePerm, t],
-	);
-
-	// --- Permission decision handlers ---
+	// WS enqueue is not a receipt. Keep the gate pending and the other editors locked until
+	// the same protected HTTP endpoint used by the inbox acknowledges this exact decision.
 	const handlePermissionDecision = useCallback(
-		(
+		async (
 			requestId: string,
 			decision: "allow" | "deny",
 			feedbackText?: string,
 			compactAfter?: boolean,
 			updatedPlan?: string,
 		) => {
-			if (!permissionDecisionsSupported) return;
-			const nextUpdatedPlan = updatedPermissionInputSupported ? updatedPlan : undefined;
-			const wsSent = sendPermissionDecisionRef.current?.(
-				requestId,
-				decision,
-				undefined,
-				undefined,
-				feedbackText,
-				compactAfter,
-				nextUpdatedPlan,
-			);
-			// Fallback to HTTP API when WS send fails (e.g. reconnecting)
-			if (!wsSent) {
-				const payload = {
-					feedbackText,
-					compactAfter,
-					updatedPlan: nextUpdatedPlan,
-				};
-				settleViaHttp(
-					requestId,
+			const lifecycle = permissionLifecycleRef.current;
+			const auth = getAuthSnapshot();
+			const current = () =>
+				getAuthSnapshot() === auth && permissionLifecycleRef.current === lifecycle;
+			if (
+				!permissionDecisionsSupported ||
+				(updatedPlan !== undefined && !updatedPermissionInputSupported) ||
+				!auth.userId ||
+				auth.generation !== authGeneration ||
+				!pendingPermsByRequestIdRef.current.has(requestId) ||
+				resolvedPermissionIdsRef.current.has(requestId)
+			)
+				return { ok: false };
+			try {
+				const response =
 					decision === "allow"
-						? api.approvePermission(requestId, payload)
-						: api.denyPermission(requestId, payload),
-				);
-				return;
+						? await api.approvePermission(requestId, { feedbackText, compactAfter, updatedPlan })
+						: await api.denyPermission(requestId, { feedbackText });
+				if (response?.ok !== true) throw new Error("Permission not acknowledged");
+				if (current()) removePendingPermission(requestId);
+				return { ok: true };
+			} catch (error) {
+				if (current()) {
+					// No HTTP status (a timeout, a lost connection) means the server may have decided.
+					if (!(error instanceof ApiError) || error.status === 404 || error.status === 409)
+						requestPanelReconcileRef.current();
+					notifications.show({
+						message: t("permissionDecisionFailed"),
+						color: "red",
+						autoClose: 4000,
+					});
+				}
+				return { ok: false };
+			} finally {
+				if (getAuthSnapshot() === auth)
+					void qc.invalidateQueries({ queryKey: ["human-attention"] });
 			}
-			resolveAndRemovePerm(requestId);
 		},
 		[
+			authGeneration,
 			permissionDecisionsSupported,
-			resolveAndRemovePerm,
-			settleViaHttp,
+			qc,
+			removePendingPermission,
+			t,
 			updatedPermissionInputSupported,
 		],
 	);
 
+	const settleQuestion = useCallback(
+		async (requestId: string, send: () => Promise<QuestionResponse>, updatesInput = false) => {
+			const lifecycle = permissionLifecycleRef.current;
+			if (
+				!permissionDecisionsSupported ||
+				(updatesInput && !updatedPermissionInputSupported) ||
+				getAuthSnapshot().generation !== authGeneration ||
+				pendingPermsByRequestIdRef.current.get(requestId)?.toolName !== "AskUserQuestion"
+			) {
+				throw new ApiError(t("humanAttentionUnavailable"), 403);
+			}
+			const response = await send();
+			if (
+				response?.ok === true &&
+				getAuthSnapshot().generation === authGeneration &&
+				permissionLifecycleRef.current === lifecycle
+			) {
+				removePendingPermission(requestId);
+				void qc.invalidateQueries({ queryKey: ["human-attention"] });
+			}
+			return response;
+		},
+		[
+			authGeneration,
+			permissionDecisionsSupported,
+			qc,
+			removePendingPermission,
+			t,
+			updatedPermissionInputSupported,
+		],
+	);
 	const handleQuestionSubmit = useCallback(
-		(requestId: string, answers: Record<string, string>) => {
-			if (!permissionDecisionsSupported || !updatedPermissionInputSupported) return;
-			const wsSent = sendPermissionDecisionRef.current?.(requestId, "allow", undefined, answers);
-			if (!wsSent) {
-				settleViaHttp(requestId, api.approvePermission(requestId, { answers }));
-				return;
-			}
-			resolveAndRemovePerm(requestId);
-		},
-		[
-			permissionDecisionsSupported,
-			resolveAndRemovePerm,
-			settleViaHttp,
-			updatedPermissionInputSupported,
-		],
+		(id: string, answers: Record<string, string>) =>
+			settleQuestion(id, () => api.approvePermission(id, { answers }), true),
+		[settleQuestion],
 	);
-
 	const handleQuestionReflect = useCallback(
-		async (requestId: string) => {
-			if (!permissionDecisionsSupported || !updatedPermissionInputSupported) return;
-			try {
-				await api.reflectQuestion(requestId);
-				resolveAndRemovePerm(requestId);
-			} catch {
-				notifications.show({
-					message: t("questionReflectionFailed"),
-					color: "red",
-					autoClose: 3000,
-				});
-			}
-		},
-		[permissionDecisionsSupported, resolveAndRemovePerm, t, updatedPermissionInputSupported],
+		(id: string) => settleQuestion(id, () => api.reflectQuestion(id), true),
+		[settleQuestion],
 	);
-
 	const handleQuestionDeny = useCallback(
-		(requestId: string) => {
-			if (!permissionDecisionsSupported) return;
-			const message = "User skipped the question";
-			const wsSent = sendPermissionDecisionRef.current?.(requestId, "deny", message);
-			if (!wsSent) {
-				settleViaHttp(requestId, api.denyPermission(requestId, { message }));
-				return;
-			}
-			resolveAndRemovePerm(requestId);
-		},
-		[permissionDecisionsSupported, resolveAndRemovePerm, settleViaHttp],
+		(id: string) =>
+			settleQuestion(id, () => api.denyPermission(id, { message: "User skipped the question" })),
+		[settleQuestion],
 	);
 
-	/**
-	 * "Answer later": release the loop and move the question to the async inbox.
-	 *
-	 * HTTP-only, unlike submit/deny. Those have a WS path because they are the hot,
-	 * latency-sensitive actions; deferring is a rare deliberate choice, and the WS
-	 * `permission_decision` frame carries no field for it — adding one would mean a new
-	 * protocol member for an action that is fine at HTTP latency.
-	 *
-	 * The pending row is removed locally on success; the inbox picks the question up from
-	 * its own `async_question_changed` event.
-	 */
 	const handleQuestionDefer = useCallback(
-		async (requestId: string) => {
-			if (!permissionDecisionsSupported) return;
-			try {
-				await api.deferPermissionQuestion(requestId);
-				resolveAndRemovePerm(requestId);
-			} catch {
-				notifications.show({
-					message: t("deferQuestionFailed"),
-					color: "red",
-					autoClose: 3000,
-				});
-			}
-		},
-		[permissionDecisionsSupported, resolveAndRemovePerm, t],
+		(id: string) => settleQuestion(id, () => api.deferPermissionQuestion(id)),
+		[settleQuestion],
 	);
 
 	/**
@@ -892,7 +810,16 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	 */
 	const handlePlanReflect = useCallback(
 		async (requestId: string) => {
-			if (!permissionDecisionsSupported) return;
+			const auth = getAuthSnapshot();
+			const lifecycle = permissionLifecycleRef.current;
+			if (
+				!permissionDecisionsSupported ||
+				!auth.userId ||
+				auth.generation !== authGeneration ||
+				pendingPermsByRequestIdRef.current.get(requestId)?.planReflectionAvailable !== true ||
+				resolvedPermissionIdsRef.current.has(requestId)
+			)
+				return;
 			// Hide the entry while the review runs: the server refuses a second start (409), and a
 			// card that still offers the button reads as if the first click did nothing. A review
 			// that hands the plan back sends `plan_reflection_stopped`, whose reconcile restores it.
@@ -904,8 +831,11 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			};
 			setAvailable(false);
 			try {
-				await api.reflectPlan(requestId);
+				const result = await api.reflectPlan(requestId);
+				if (result?.ok !== true) throw new Error("Plan reflection not acknowledged");
+				return result;
 			} catch (err) {
+				if (getAuthSnapshot() !== auth || permissionLifecycleRef.current !== lifecycle) return;
 				if (err instanceof ApiError && err.status === 409) {
 					// Already running, or no longer reflectable: the server's state is the answer.
 					requestPanelReconcileRef.current();
@@ -917,16 +847,16 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 					color: "red",
 					autoClose: 3000,
 				});
+			} finally {
+				if (getAuthSnapshot() === auth)
+					void qc.invalidateQueries({ queryKey: ["human-attention"] });
 			}
 		},
-		[permissionDecisionsSupported, t, upsertPendingPermission],
+		[authGeneration, permissionDecisionsSupported, qc, t, upsertPendingPermission],
 	);
 
 	// --- Stable permission callbacks ---
-	const permCbRef = useRef<PermissionCallbacks | null>(null);
-	permCbRef.current = {
-		pendingPermission,
-		pendingPermissions,
+	const handlers = {
 		onPermissionDecision: handlePermissionDecision,
 		onQuestionSubmit: handleQuestionSubmit,
 		onQuestionReflect: handleQuestionReflect,
@@ -934,16 +864,18 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		onQuestionDefer: handleQuestionDefer,
 		onPlanReflect: handlePlanReflect,
 	};
+	const permCbRef = useRef(handlers);
+	permCbRef.current = handlers;
 	const stablePermCb = useMemo<PermissionCallbacks>(
 		() => ({
 			pendingPermission: null,
 			pendingPermissions: [],
-			onPermissionDecision: (...args) => permCbRef.current?.onPermissionDecision(...args),
-			onQuestionSubmit: (...args) => permCbRef.current?.onQuestionSubmit(...args),
-			onQuestionReflect: (...args) => permCbRef.current?.onQuestionReflect(...args),
-			onQuestionDeny: (...args) => permCbRef.current?.onQuestionDeny(...args),
-			onQuestionDefer: (...args) => permCbRef.current?.onQuestionDefer?.(...args),
-			onPlanReflect: (...args) => permCbRef.current?.onPlanReflect?.(...args),
+			onPermissionDecision: (...args) => permCbRef.current.onPermissionDecision(...args),
+			onQuestionSubmit: (...args) => permCbRef.current.onQuestionSubmit(...args),
+			onQuestionReflect: (...args) => permCbRef.current.onQuestionReflect(...args),
+			onQuestionDeny: (...args) => permCbRef.current.onQuestionDeny(...args),
+			onQuestionDefer: (...args) => permCbRef.current.onQuestionDefer(...args),
+			onPlanReflect: (...args) => permCbRef.current.onPlanReflect(...args),
 		}),
 		[],
 	);
@@ -982,14 +914,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	}, [narratorId, qc, statusState.substatus]);
 
 	// --- WebSocket (pure control-plane: permissions, status, queue, quota, presence, notifications) ---
-	const {
-		connected,
-		disconnected,
-		sendPermissionDecision,
-		sendBufferMessage,
-		cancelBuffer,
-		reconnect,
-	} = useNarratorWS(
+	const { connected, disconnected, sendBufferMessage, cancelBuffer, reconnect } = useNarratorWS(
 		narratorId,
 		{
 			onStreamEvent: () => {
@@ -1488,10 +1413,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				setBrowserSessionCount(count);
 				qc.invalidateQueries({ queryKey: ["browser-sessions", narratorId] });
 			},
-			onDrawioSessionCount: (count) => {
-				setDrawioSessionCount(count);
-				qc.invalidateQueries({ queryKey: ["drawio-sessions", narratorId] });
-			},
 			onBrowserSessionVisualChange: (sessionId) => {
 				setBrowserVisualChange((prev) => ({ sessionId, seq: (prev?.seq ?? 0) + 1 }));
 			},
@@ -1657,7 +1578,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 					notifications.show({ ...fallbackNotice });
 					return;
 				}
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator shape
+				// dynamic narrator shape
 				qc.setQueryData(["narrators", subagentNarratorId], (old: any) =>
 					old
 						? {
@@ -1721,9 +1642,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			callbackScope: quotaScope,
 		},
 	);
-
-	// Keep refs in sync
-	sendPermissionDecisionRef.current = sendPermissionDecision;
 
 	// Ref-mirrored so the reconcile callback keeps its identity (its promise dedup
 	// depends on it) while always calling the latest handler.
@@ -1905,7 +1823,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	]);
 
 	// --- Initialize context state from initial message data ---
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narrator reset must rehydrate even when the initial object is unchanged
+	// narrator reset must rehydrate even when the initial object is unchanged
 	useEffect(() => {
 		if (contextInitRef.current) return;
 		if (!initialMessageStatus?.statusReady) return;
@@ -1929,7 +1847,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			reconnect,
 			sendBufferMessage,
 			cancelBuffer,
-			sendPermissionDecision,
 			pendingPermission,
 			pendingPermissions,
 			renderPermCb,
@@ -1948,7 +1865,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,
@@ -1967,7 +1883,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			reconnect,
 			sendBufferMessage,
 			cancelBuffer,
-			sendPermissionDecision,
 			pendingPermission,
 			pendingPermissions,
 			renderPermCb,
@@ -1985,7 +1900,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,

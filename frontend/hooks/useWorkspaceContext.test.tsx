@@ -39,8 +39,10 @@ const { api } = await import("../lib/api");
 const {
 	applyWorkspaceContext,
 	latestWorkspaceContext,
+	useCachedWorkspaceScope,
 	useWorkspaceContext,
 	workspaceContextKey,
+	useSwitchWorkspaceContext,
 	useUpdateExecutionDevice,
 	workspaceDirectoryRequiredDeviceId,
 	workspaceFileTarget,
@@ -131,6 +133,105 @@ afterAll(() => {
 		else Reflect.deleteProperty(globalThis, key);
 	}
 });
+test("decision surfaces observe cached identity and never read a workspace on their own", async () => {
+	function Scope() {
+		const scope = useCachedWorkspaceScope("n");
+		return <output>{scope ?? "switching"}</output>;
+	}
+	await act(async () =>
+		root.render(
+			<QueryClientProvider client={client}>
+				<Scope />
+			</QueryClientProvider>,
+		),
+	);
+	// Only a local event listener: no tab subscription and no workspace fetch.
+	expect(listeners).toHaveBeenCalledTimes(1);
+	expect(
+		client
+			.getQueryCache()
+			.getAll()
+			.every((q) => q.state.fetchStatus === "idle" && !q.isActive()),
+	).toBe(true);
+	expect(container.textContent).toBe("");
+	await act(async () => {
+		client.setQueryData(workspaceContextKey("n"), old);
+	});
+	expect(container.textContent).toBe(""); // First hydration is not a switch.
+	expect(currentWorkspaceContext(client, "n")).toEqual(old);
+	await act(async () => {
+		listeners.mock.calls[0]?.[1]({
+			type: "workspace_context_changed",
+			narratorId: "n",
+			current: next,
+		});
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([next.deviceId, next.contextKey, next.revision]),
+	);
+	const transition = ["workspaceContextTransition", "n"];
+	await act(async () => {
+		client.setQueryData(transition, true);
+		client.setQueryData(workspaceContextKey("n"), remote);
+	});
+	expect(container.textContent).toBe("switching");
+	expect(currentWorkspaceContext(client, "n")).toBeUndefined();
+	await act(async () => {
+		client.setQueryData(transition, false);
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([remote.deviceId, remote.contextKey, remote.revision]),
+	);
+});
+test("a refused switch keeps the draft scope; an unread context is retried until it is known", async () => {
+	const { spyOn } = await import("bun:test");
+	let change!: ReturnType<typeof useSwitchWorkspaceContext>;
+	function Scope() {
+		change = useSwitchWorkspaceContext("n");
+		const scope = useCachedWorkspaceScope("n");
+		return <output>{scope ?? "switching"}</output>;
+	}
+	const read = spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
+	spyOn(api, "switchWorkspaceContext").mockRejectedValue(new Error("busy"));
+	await act(async () =>
+		root.render(
+			<QueryClientProvider client={client}>
+				<Scope />
+			</QueryClientProvider>,
+		),
+	);
+	await act(async () => {
+		client.setQueryData(workspaceContextKey("n"), old);
+	});
+	const attempt = () =>
+		act(async () => {
+			change.mutate({
+				expectedRevision: old.revision,
+				requestId: "switch",
+				target: { deviceId: "local", cwd: "/new" },
+			});
+			await flush();
+		});
+	expect(container.textContent).toBe("");
+	await attempt();
+	expect(container.textContent).toBe("");
+	read.mockRejectedValueOnce(new Error("offline"));
+	await attempt();
+	expect(container.textContent).toBe("switching");
+	await act(async () => {
+		await Bun.sleep(2_100);
+	});
+	expect(container.textContent).toBe("");
+	// The same retry reports a switch that did land.
+	read.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(next);
+	await attempt();
+	await act(async () => {
+		await Bun.sleep(2_100);
+	});
+	expect(container.textContent).toBe(
+		JSON.stringify([next.deviceId, next.contextKey, next.revision]),
+	);
+}, 10_000);
 test("a refused switch reports which device still needs a directory", () => {
 	// What the device picker needs to turn the server's 409 into the directory dialog
 	// instead of a red toast — and to know WHICH device to ask about.
@@ -151,20 +252,19 @@ test("a refused switch reports which device still needs a directory", () => {
 	expect(workspaceDirectoryRequiredDeviceId(new Error("boom"))).toBeNull();
 	expect(workspaceDirectoryRequiredDeviceId(null)).toBeNull();
 });
-test.each([
-	undefined,
-	null,
-	"",
-	"  ",
-	4,
-])("unverified device identity %s stays unresolved in cache and incoming contexts", (deviceId) => {
-	const invalid = { ...old, deviceId } as unknown as WorkspaceContext;
-	expect(isWorkspaceContextIdentity(invalid)).toBe(false);
-	expect(() => latestWorkspaceContext(old, invalid)).toThrow("Invalid workspace context identity");
-	client.setQueryData(workspaceContextKey("n"), invalid);
-	expect(currentWorkspaceContext(client, "n")).toBeUndefined();
-	expect(workspaceFileTarget(invalid)).toBeNull();
-});
+test.each([undefined, null, "", "  ", 4])(
+	"unverified device identity %s stays unresolved in cache and incoming contexts",
+	(deviceId) => {
+		const invalid = { ...old, deviceId } as unknown as WorkspaceContext;
+		expect(isWorkspaceContextIdentity(invalid)).toBe(false);
+		expect(() => latestWorkspaceContext(old, invalid)).toThrow(
+			"Invalid workspace context identity",
+		);
+		client.setQueryData(workspaceContextKey("n"), invalid);
+		expect(currentWorkspaceContext(client, "n")).toBeUndefined();
+		expect(workspaceFileTarget(invalid)).toBeNull();
+	},
+);
 
 test("invalid WS device identity cannot overwrite the cache or release a pending transition", async () => {
 	(await import("bun:test")).spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
@@ -253,8 +353,7 @@ test("switch invalidates narrator, Git facts and worktree list, without mutating
 test("HTTP UI Local→remote refreshes references and tree from the same authorized revision", async () => {
 	const { spyOn } = await import("bun:test");
 	let resolve:
-		| ((result: { defaultDeviceId: string; current: WorkspaceContext }) => void)
-		| undefined;
+		((result: { defaultDeviceId: string; current: WorkspaceContext }) => void) | undefined;
 	const response = new Promise<{ defaultDeviceId: string; current: WorkspaceContext }>((done) => {
 		resolve = done;
 	});
@@ -307,22 +406,21 @@ test("model WS SwitchDevice updates references/tree and late local response cann
 	);
 	expect(client.getQueryData<WorkspaceContext>(workspaceContextKey("n"))).toEqual(remote);
 });
-test.each([
-	"busy",
-	"offline",
-	"unsupported",
-])("HTTP device %s failure leaves original identity and surfaces reason", async (reason) => {
-	const { spyOn } = await import("bun:test");
-	spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
-	spyOn(api, "updateNarratorDefaultDevice").mockRejectedValue(new Error(reason));
-	await mountDevices();
-	await act(async () => {
-		container.querySelector("button")?.click();
-		await flush();
-	});
-	expect(container.textContent).toContain(reason);
-	expect(container.querySelector("[data-references]")?.textContent).toBe("local:/old");
-});
+test.each(["busy", "offline", "unsupported"])(
+	"HTTP device %s failure leaves original identity and surfaces reason",
+	async (reason) => {
+		const { spyOn } = await import("bun:test");
+		spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
+		spyOn(api, "updateNarratorDefaultDevice").mockRejectedValue(new Error(reason));
+		await mountDevices();
+		await act(async () => {
+			container.querySelector("button")?.click();
+			await flush();
+		});
+		expect(container.textContent).toContain(reason);
+		expect(container.querySelector("[data-references]")?.textContent).toBe("local:/old");
+	},
+);
 test("legacy HTTP response must get authoritative context, never infer remote cwd from local", async () => {
 	const { spyOn } = await import("bun:test");
 	const read = spyOn(api, "getWorkspaceContext").mockResolvedValue(old);
@@ -365,7 +463,12 @@ test("multiple context consumers share a single WS listener", async () => {
 				<Probe />
 			</QueryClientProvider>,
 		);
-		await flush();
 	});
+	// The initial query starts at commit. Drain its notifications before restoring window.
+	await act(flush);
+	expect(Array.from(container.querySelectorAll("output"), (node) => node.textContent)).toEqual([
+		old.contextKey,
+		old.contextKey,
+	]);
 	expect(listeners).toHaveBeenCalledTimes(1);
 });

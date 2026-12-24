@@ -20,9 +20,10 @@ const { SNAPSHOT_TABLES } = await import("../../db/snapshot-protocol");
 const { saveSettings, settings } = await import("../../lib/settings");
 const { getProviderKeyStore } = await import("../../lib/provider-keys");
 const { resolveNarratorFastMode } = await import("../narrator-fast-mode");
-const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } = await import(
-	"../../lib/model-catalog"
-);
+const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } =
+	await import("../../lib/model-catalog");
+const { libraryInventory, libraryIdentity, publishLibrary } =
+	await import("../../lib/model-catalog/model-library");
 const {
 	applyImport,
 	clearData,
@@ -131,6 +132,40 @@ beforeEach(async () => {
 });
 
 describe("data portability · 全链路", () => {
+	test("仅导入会话也退役旧引用，不用本机默认模型或同名聚合猜测来源", async () => {
+		sqlite.run(
+			`UPDATE narrators SET model = '__agg__:unknown', pending_model_restore='__agg__:old:nug:channel:id' WHERE id = 'sess-1'`,
+		);
+		const include = { sessions: true, providers: false, requests: false };
+		const zip = await readFile((await exportData(include)).zipPath);
+		const preview = await previewImport(toArrayBuffer(zip), "old-choices.zip");
+		sqlite.run(
+			`UPDATE narrators SET model = 'local:m',pending_model_restore=NULL WHERE id='sess-1'`,
+		);
+		await applyImport(preview.token, { conflictDefault: "overwrite", include });
+		expect(
+			sqlite.prepare(`SELECT model,pending_model_restore FROM narrators WHERE id='sess-1'`).get(),
+		).toEqual({ model: "__unavailable__:unknown", pending_model_restore: "nug:channel:id" });
+	});
+
+	test("导入快照不能冒充本机验证的画布消息来源", async () => {
+		sqlite.run(
+			"UPDATE narrator_messages SET origin_label = 'canvas:v1:source:pretend' WHERE id = 'msg-1'",
+		);
+		sqlite.run(
+			"UPDATE narrator_messages SET origin_label = 'gateway:canvas:remote' WHERE id = 'msg-2'",
+		);
+		const zip = await readFile((await exportData()).zipPath);
+		await clearData("sessions");
+		const preview = await previewImport(toArrayBuffer(zip), "canvas-origin.zip");
+		await applyImport(preview.token, { conflictDefault: "overwrite" });
+		expect(
+			sqlite.query("SELECT origin_label FROM narrator_messages WHERE id = 'msg-1'").get(),
+		).toEqual({ origin_label: "canvas" });
+		expect(
+			sqlite.query("SELECT origin_label FROM narrator_messages WHERE id = 'msg-2'").get(),
+		).toEqual({ origin_label: "gateway:canvas:remote" });
+	});
 	test("overwriting imported sessions refreshes cached primary and inherited fast mode", async () => {
 		sqlite.run("UPDATE narrators SET fast_mode_override = 'off' WHERE id = 'sess-1'");
 		sqlite.run(
@@ -145,6 +180,28 @@ describe("data portability · 全链路", () => {
 		await applyImport(preview.token, { conflictDefault: "overwrite" });
 		expect((await resolveNarratorFastMode("sess-1")).effectiveFastMode).toBe(false);
 		expect((await resolveNarratorFastMode("fast-child")).effectiveFastMode).toBe(false);
+	});
+	test("本机未决工作树退役记录不随会话导出、导入或清空", async () => {
+		const table = "narrator_worktree_retirements";
+		expect(Object.values(SNAPSHOT_TABLES).flat() as readonly string[]).not.toContain(table);
+		sqlite.run(
+			`INSERT INTO narrator_worktree_retirements
+			 (operation_id, device_id, worktree_path, repository_key, phase, evidence, recovery_json, created_at)
+			 VALUES ('local-only','local','/repo/checkout','repo','prepared','{}','{}','now')`,
+		);
+		try {
+			const zip = await readFile((await exportData()).zipPath);
+			await clearData("sessions");
+			expect(count(table)).toBe(1);
+			sqlite.run("UPDATE narrator_worktree_retirements SET phase = 'dispatching'");
+			const preview = await previewImport(toArrayBuffer(zip), "local-retirement.zip");
+			await applyImport(preview.token, { conflictDefault: "overwrite" });
+			expect(sqlite.query("SELECT phase FROM narrator_worktree_retirements").all()).toEqual([
+				{ phase: "dispatching" },
+			]);
+		} finally {
+			sqlite.run("DELETE FROM narrator_worktree_retirements WHERE operation_id = 'local-only'");
+		}
 	});
 	test("会话导入覆盖与清空只使本地 workspace 候选失效，不改已有名字", async () => {
 		sqlite.run(
@@ -750,7 +807,7 @@ describe("逐模型设置随供应商一起导出", () => {
 					 VALUES (?, 'primary', ?, ?, ?, ?)`,
 					[id, model, restore, "2026-10-01T00:00:00Z", "2026-10-01T00:00:00Z"],
 				);
-			insertSession("sess-new", "openai:gpt-5.5", "__agg__:openai:gpt-5.5");
+			insertSession("sess-new", "openai:gpt-5.5", "__agg__:openai:openai:channel:gpt-5.5");
 			insertSession("sess-longer", "openai-extra:gpt-5.5");
 			insertSession("sess-auto", "auto:gpt-5.5");
 			insertSession("sess-kept", "openai:gpt-5.5");
@@ -783,7 +840,7 @@ describe("逐模型设置随供应商一起导出", () => {
 					.get(id) as { model: string | null; restore: string | null };
 			expect(modelOf("sess-new")).toEqual({
 				model: "openai-2:gpt-5.5",
-				restore: "__agg__:openai-2:gpt-5.5",
+				restore: "openai-2:channel:gpt-5.5",
 			});
 			expect(modelOf("sess-longer").model).toBe("openai-extra:gpt-5.5");
 			expect(modelOf("sess-auto").model).toBe("auto:gpt-5.5");
@@ -796,7 +853,8 @@ describe("逐模型设置随供应商一起导出", () => {
 
 	test("前缀冲突时逐模型设置改挂到新前缀，且不误伤更长的前缀", async () => {
 		const original = structuredClone(settings);
-		const restores: Array<() => void> = [];
+		const inventory = libraryInventory();
+		const restores: Array<() => void> = [() => publishLibrary(inventory)];
 		try {
 			restores.push(
 				replaceModelOverridesForTests({ connections: { "openai:ctx": { contextWindow: 5000 } } }),
@@ -822,11 +880,21 @@ describe("逐模型设置随供应商一起导出", () => {
 				"openai-extra",
 			];
 			saveSettings(exported);
+			const id = "local-imported";
+			const value = "openai:chan:ctx";
+			const baseline = { catalogVersion: "v2:archive", discovered: { max_input_tokens: 80000 } };
+			publishLibrary({
+				models: new Map([[id, { id, name: "Imported", baseline }]]),
+				sources: new Map([
+					[value, { value, modelId: id, automatic: false, matchedVia: "exact", baseline }],
+				]),
+			});
 
 			const zip = await readFile(
 				(await exportData({ requests: false, sessions: false, providers: true })).zipPath,
 			);
 			const preview = await previewImport(toArrayBuffer(zip), "prefix.zip");
+			publishLibrary(inventory);
 
 			const local = structuredClone(original);
 			local.customApiProviders = [
@@ -844,6 +912,12 @@ describe("逐模型设置随供应商一起导出", () => {
 			await applyImport(preview.token, { conflictDefault: "skip" });
 			expect(getModelOverride("connection", "openai-2:ctx")).toEqual({ contextWindow: 5000 });
 			expect(getModelOverride("connection", "openai:ctx")).toBeUndefined();
+			expect(libraryIdentity(value)).toBeUndefined();
+			expect(libraryIdentity("openai-2:chan:ctx")).toMatchObject({
+				modelId: id,
+				automatic: false,
+				baseline,
+			});
 
 			expect((settings.customApiProviders ?? []).map((item) => item.prefix).sort()).toEqual([
 				"openai",
@@ -865,6 +939,72 @@ describe("逐模型设置随供应商一起导出", () => {
 			]);
 			// Bare prefixes follow the rename too; the local provider stays in auto.
 			expect(agent().autoExcludedProviders).toEqual(["openai-2", "openai-extra"]);
+		} finally {
+			while (restores.length) restores.pop()?.();
+			saveSettings(original);
+		}
+	});
+
+	test("备份里两个供应商都对应本地同一端点时保留第一个来源，会话照常导入", async () => {
+		const original = structuredClone(settings);
+		const inventory = libraryInventory();
+		const restores: Array<() => void> = [() => publishLibrary(inventory)];
+		try {
+			await seed(1);
+			restores.push(
+				replaceModelOverridesForTests({
+					connections: {
+						"twin-a:m": { contextWindow: 5000 },
+						"twin-b:m": { contextWindow: 7000 },
+						"twin-b:only": { contextWindow: 9000 },
+					},
+				}),
+			);
+			const exported = structuredClone(settings);
+			exported.customApiProviders = ["twin-a", "twin-b"].map((prefix) =>
+				apiProvider(prefix, prefix, "same-key", "https://twin.example/v1"),
+			);
+			saveSettings(exported);
+			const baseline = { catalogVersion: "v2:archive" };
+			const values = ["twin-a:m", "twin-b:m", "twin-b:only"];
+			publishLibrary({
+				models: new Map(
+					values.map((_, i) => [`local-${i}`, { id: `local-${i}`, name: `Model ${i}`, baseline }]),
+				),
+				sources: new Map(
+					values.map((value, i) => [
+						value,
+						{ value, modelId: `local-${i}`, automatic: false, matchedVia: "exact", baseline },
+					]),
+				),
+			});
+			const passphrase = "twin-endpoint-pass";
+			const zip = await readFile(
+				(await exportData({ requests: false, sessions: true, providers: true }, { passphrase }))
+					.zipPath,
+			);
+			const preview = await previewImport(toArrayBuffer(zip), "twins.zip");
+
+			publishLibrary(inventory);
+			restores.push(replaceModelOverridesForTests({}));
+			const local = structuredClone(original);
+			local.customApiProviders = [
+				apiProvider("mine", "mine", "same-key", "https://twin.example/v1"),
+			];
+			saveSettings(local);
+			sqlite.run("DELETE FROM narrator_message_refs");
+			sqlite.run("DELETE FROM narrator_tool_calls");
+			sqlite.run("DELETE FROM narrator_messages");
+			sqlite.run("DELETE FROM narrators");
+
+			await applyImport(preview.token, { conflictDefault: "skip", passphrase });
+			expect(count("narrators")).toBe(1);
+			expect((settings.customApiProviders ?? []).map((item) => item.prefix)).toEqual(["mine"]);
+			expect(libraryIdentity("mine:m")?.modelId).toBe("local-0");
+			expect(libraryIdentity("mine:only")?.modelId).toBe("local-2");
+			expect(libraryInventory().models.has("local-1")).toBe(false);
+			expect(getModelOverride("connection", "mine:m")).toEqual({ contextWindow: 5000 });
+			expect(getModelOverride("connection", "mine:only")).toEqual({ contextWindow: 9000 });
 		} finally {
 			while (restores.length) restores.pop()?.();
 			saveSettings(original);

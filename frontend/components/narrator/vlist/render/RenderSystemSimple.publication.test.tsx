@@ -7,9 +7,9 @@ import { createRoot } from "react-dom/client";
 import { VLIST_REGISTRY } from "../registry";
 import type { UseVListContentViewResult } from "../useVListContentView";
 import type { VListRenderLabels } from "../useVListLabels";
-import type { VListContentViewModalProps } from "../VListContentViewModal";
 import type { RowToggles } from "../vlist-exact-row-state";
 import type { VListItem } from "../vlist-pipeline";
+import type { VListContentViewModalProps } from "../VListContentViewModal";
 
 // Keep the real adapter, measurement, ExactRow dispatch and list-owned state.
 // Only replace the fullscreen shell and preference transport, not modal ownership.
@@ -139,87 +139,86 @@ afterAll(() => {
 	}
 });
 
-test.each([
-	"click",
-	"Enter",
-	" ",
-])("snapshot opens with %s and survives virtual-row eviction", async (action) => {
-	requestFullPayload.mockClear();
-	const spec = adaptSegment(
-		{
-			kind: "message",
-			msg: rowWithElements(
-				{
-					id: "publication-result:run",
-					role: "disp",
-				},
-				[
+test.each(["click", "Enter", " "])(
+	"snapshot opens with %s and survives virtual-row eviction",
+	async (action) => {
+		requestFullPayload.mockClear();
+		const spec = adaptSegment(
+			{
+				kind: "message",
+				msg: rowWithElements(
 					{
-						type: "text",
-						text: "unique snapshot body",
-						publicationResult: {
-							logicalRunId: "run",
-							truncated: true,
-							originalBytes: 99000,
-							sourceResultRef: "message:answer",
-						},
+						id: "publication-result:run",
+						role: "disp",
 					},
-				],
-			),
-		},
-		{ lod: 1 },
-	)[0];
-	if (!spec) throw new Error("Missing snapshot spec");
-	const measured = VLIST_REGISTRY[spec.kind].measure(spec.data, 320, 1);
-	const item = { spec, measured };
-	const host = document.createElement("div");
-	document.body.append(host);
-	const root = createRoot(host);
-	try {
-		await act(async () => {
-			root.render(<ListHost item={item} rowMounted />);
-		});
-		const button = host.querySelector("button");
-		if (!button) throw new Error("Missing snapshot button");
-		expect(button.textContent).toBe("结果快照 · 点击查看");
-		expect(host.textContent).not.toContain("unique snapshot body");
-		expect(host.querySelector("[role=dialog]")).toBeNull();
-		expect(button.style.height).toBe(`${measured.height}px`);
-		await act(async () => {
-			button.dispatchEvent(event(action === "click" ? "click" : "keydown", action));
-		});
-		const dialog = host.querySelector("[role=dialog]");
-		expect(dialog?.textContent).toContain("unique snapshot body");
-		expect(dialog?.textContent).toContain("此快照仅保存了预览，并非完整结果。");
-		expect(button.style.height).toBe(`${measured.height}px`);
-		expect(contentView.openTarget?.owner.specKey).toBe(spec.key);
-		expect(requestFullPayload).not.toHaveBeenCalled();
-
-		// Simulate virtualization removing the row, while its list host stays mounted.
-		await act(async () => {
-			root.render(<ListHost item={item} rowMounted={false} />);
-		});
-		expect(host.querySelector("[data-nf-row-key]")).toBeNull();
-		expect(button.isConnected).toBe(false);
-		expect(host.querySelector("[role=dialog]")).toBe(dialog);
-		expect(dialog?.textContent).toContain("unique snapshot body");
-		for (const label of ["wrap", "source"]) {
+					[
+						{
+							type: "text",
+							text: "unique snapshot body",
+							publicationResult: {
+								logicalRunId: "run",
+								truncated: true,
+								originalBytes: 99000,
+								sourceResultRef: "message:answer",
+							},
+						},
+					],
+				),
+			},
+			{ lod: 1 },
+		)[0];
+		if (!spec) throw new Error("Missing snapshot spec");
+		const measured = VLIST_REGISTRY[spec.kind].measure(spec.data, 320, 1);
+		const item = { spec, measured };
+		const host = document.createElement("div");
+		document.body.append(host);
+		const root = createRoot(host);
+		try {
 			await act(async () => {
-				Array.from(dialog?.querySelectorAll("button") ?? [])
-					.find((b) => b.textContent === label)
-					?.dispatchEvent(event("click"));
+				root.render(<ListHost item={item} rowMounted />);
 			});
+			const button = host.querySelector("button");
+			if (!button) throw new Error("Missing snapshot button");
+			expect(button.textContent).toBe("结果快照 · 点击查看");
+			expect(host.textContent).not.toContain("unique snapshot body");
+			expect(host.querySelector("[role=dialog]")).toBeNull();
+			expect(button.style.height).toBe(`${measured.height}px`);
+			await act(async () => {
+				button.dispatchEvent(event(action === "click" ? "click" : "keydown", action));
+			});
+			const dialog = host.querySelector("[role=dialog]");
+			expect(dialog?.textContent).toContain("unique snapshot body");
+			expect(dialog?.textContent).toContain("此快照仅保存了预览，并非完整结果。");
+			expect(button.style.height).toBe(`${measured.height}px`);
+			expect(contentView.openTarget?.owner.specKey).toBe(spec.key);
+			expect(requestFullPayload).not.toHaveBeenCalled();
+
+			// Simulate virtualization removing the row, while its list host stays mounted.
+			await act(async () => {
+				root.render(<ListHost item={item} rowMounted={false} />);
+			});
+			expect(host.querySelector("[data-nf-row-key]")).toBeNull();
+			expect(button.isConnected).toBe(false);
+			expect(host.querySelector("[role=dialog]")).toBe(dialog);
+			expect(dialog?.textContent).toContain("unique snapshot body");
+			for (const label of ["wrap", "source"]) {
+				await act(async () => {
+					Array.from(dialog?.querySelectorAll("button") ?? [])
+						.find((b) => b.textContent === label)
+						?.dispatchEvent(event("click"));
+				});
+			}
+			expect(dialog?.getAttribute("data-wrap")).toBe("false");
+			expect(dialog?.getAttribute("data-source")).toBe("true");
+			await act(async () => {
+				dialog?.querySelector("button:last-child")?.dispatchEvent(event("click"));
+			});
+			expect(host.querySelector("[role=dialog]")).toBeNull();
+			expect(contentView.openTarget).toBeNull();
+			expect(host.textContent).not.toContain("unique snapshot body");
+		} finally {
+			await act(async () => root.unmount());
+			host.remove();
 		}
-		expect(dialog?.getAttribute("data-wrap")).toBe("false");
-		expect(dialog?.getAttribute("data-source")).toBe("true");
-		await act(async () => {
-			dialog?.querySelector("button:last-child")?.dispatchEvent(event("click"));
-		});
-		expect(host.querySelector("[role=dialog]")).toBeNull();
-		expect(contentView.openTarget).toBeNull();
-		expect(host.textContent).not.toContain("unique snapshot body");
-	} finally {
-		await act(async () => root.unmount());
-		host.remove();
-	}
-});
+	},
+);

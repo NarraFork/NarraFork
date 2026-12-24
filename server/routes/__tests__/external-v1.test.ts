@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CanonicalCapabilityId } from "@shared/integrations/capabilities";
 import { clearedToolOutput } from "@shared/storage-retention";
+import { insertToolCalls, setToolOutput } from "../../../tests/tool-output";
 import { narratorRecordQueryOptions } from "../../services/narrator-context-blobs";
 
 /**
@@ -1738,14 +1739,14 @@ describe("External v1 narrator messages", () => {
 				seq: index + 1,
 			})),
 		);
-		await db.insert(narratorToolCalls).values({
+		insertToolCalls(db, {
 			id: generateId(),
 			narratorId,
 			messageId: messageRows[1].id,
 			toolUseId: "external-tool-use",
 			toolName: "Bash",
 			inputJson: { command: "raw-input-secret" },
-			legacyOutputJson: { stdout: "raw-output-secret" },
+			outputJson: { stdout: "raw-output-secret" },
 			status: "success",
 			createdAt: new Date(now + 1).toISOString(),
 		});
@@ -1896,7 +1897,7 @@ describe("External v1 layered message detail", () => {
 			{ id: generateId(), narratorId, messageId: assistantMessageId, seq: 2 },
 			{ id: generateId(), narratorId, messageId: compactMessageId, seq: 3, isCompact: 1 },
 		]);
-		await db.insert(narratorToolCalls).values([
+		insertToolCalls(db, [
 			{
 				id: generateId(),
 				narratorId,
@@ -1904,7 +1905,7 @@ describe("External v1 layered message detail", () => {
 				toolUseId: "layered-bash",
 				toolName: "Bash",
 				inputJson: { command: "systemctl status robot" },
-				legacyOutputJson: { stdout: "layered-output-secret" },
+				outputJson: { stdout: "layered-output-secret" },
 				status: "success" as const,
 				durationMs: 42,
 				createdAt: new Date(now + 1).toISOString(),
@@ -2092,14 +2093,14 @@ describe("External v1 layered message detail", () => {
 		const secret = "external-retained-replay-secret";
 		const marker = clearedToolOutput(new Date().toISOString());
 		for (const toolName of ["Write", "Edit", "StructSed", "GenUI"]) {
-			await db.insert(narratorToolCalls).values({
+			insertToolCalls(db, {
 				id: generateId(),
 				narratorId: fixture.narratorId,
 				messageId: fixture.assistantMessageId,
 				toolUseId: `cleared-${toolName}`,
 				toolName,
 				inputJson: { file_path: `/private/${secret}`, content: secret },
-				legacyOutputJson: marker,
+				outputJson: marker,
 				outputCleared: true,
 				status: "success",
 				createdAt: new Date().toISOString(),
@@ -2160,15 +2161,16 @@ describe("External v1 layered message detail", () => {
 		// Above the 4KB per-leaf budget but below the 64KB select guard, so the row is
 		// read and projected rather than skipped.
 		const huge = "z".repeat(8 * 1024);
-		await db
-			.update(narratorToolCalls)
-			.set({ legacyOutputJson: { stdout: huge } })
+		const [layered] = await db
+			.select({ id: narratorToolCalls.id })
+			.from(narratorToolCalls)
 			.where(
 				and(
 					eq(narratorToolCalls.narratorId, fixture.narratorId),
 					eq(narratorToolCalls.toolUseId, "layered-bash"),
 				),
 			);
+		setToolOutput(db, layered.id, { stdout: huge });
 		const { body } = await fetchPage(fixture.token, fixture.narratorId, "detail=full&limit=5");
 		const assistant = body.items.find((item) => item.id === fixture.assistantMessageId);
 		const bash = assistant?.tools.items?.find((item) => item.toolUseId === "layered-bash");

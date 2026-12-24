@@ -10,8 +10,8 @@ import {
 } from "../credential-transfer";
 import { type BundleItem, openBundle, sealBundle } from "../credential-transfer/bundle";
 import {
-	type CredentialTransferData,
 	collectProviderTransferItems,
+	type CredentialTransferData,
 } from "../credential-transfer/kinds";
 import { pluginCredentialId } from "../plugin-credentials";
 import { getProviderKeyStore } from "../provider-keys";

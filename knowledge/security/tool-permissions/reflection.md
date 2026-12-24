@@ -11,6 +11,7 @@ anchors:
   - server/lib/boolean-override.ts
   - server/services/narrator-permission.ts
   - server/services/reflection-broadcast.ts
+  - server/services/human-attention-service.ts#livePermission
   - server/services/pending-permission-visibility.ts
   - server/services/narrator-review-boundary.ts
   - shared/custom-danger-rules.ts
@@ -56,13 +57,14 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: 939a3596df0e2bb5b62c8cc84d982409ad7aade9
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # 反思门
 
 反思门是权限流程里“先让模型自己复核、再决定是否打扰人”的暂停点。有三种：危险反思（危险操作）、任务反思（受保护的任务改动）、问题反思（`AskUserQuestion` 自动作答）。反思期间 Agent 只能调用对应的 `reflectionOnly` 工具，用户随时可以接管，接管后走普通 approve/deny（入口见 [审批流程](flow.md)）。
 
 ## 关键规则
+- `RemoveWorktree` 实际删除与 `Team cleanup` 走[审批流程](flow.md)的专用判定，不进入危险反思，也不能消费缓存的确认令牌；自定义危险规则不能代替审批。
 - 危险反思：`classifyDanger` 给操作定严重度，`shouldTriggerDangerReflection` 按等级 off/light/standard/strict（对应阈值 high/medium/low，`dangerReflectionThreshold`）决定是否暂停；叙述者可有 `dangerReflectionOverride`。
 - 自定义危险反思规则：`matchCustomDangerRule` 用正则匹配 Bash 命令文本或其他工具名。`withCustomDanger` 取更高等级，同级保留内置判定。自定义规则胜出时，反思标题使用配置的提示，详情保留命中文本和内置证据，不写入正则源码或规则名（旧配置可能用正则前缀作名称）。恢复旧暂停时，`stripLegacyCustomDangerPattern` 只移除带自定义来源标记、详情以「规则」「命中」成对开头的首条正则。
 - 暂停期间 Agent 只能调用 `DangerConfirm` 或 `DangerCancel`（`reflectionOnly` 工具，`lib/agent/tools/danger-reflection.ts`）；确认令牌 TTL 5 分钟（`narrator-permission.ts:DANGER_CONFIRMATION_TTL_MS`）。没有活跃暂停时调用这两个工具只返回错误提示。
@@ -91,7 +93,8 @@ verified_at: 939a3596df0e2bb5b62c8cc84d982409ad7aade9
 - 原生危险决策须等响应结束，截断、断流、工具调用编号缺失、同号上报不同工具或互相矛盾的参数都不能放行。后来的正常停止信号不能覆盖先前的截断。`isCurrentDangerPause` 是仅在服务端传递的身份检查，接管或替换挂起对象即失效。旧页面接管已结束的检查时也要按持久化结果保留 `failed` 和原原因。
 - 开始/结束帧由 `services/reflection-broadcast.ts` 广播到所有观看者：子代理的门同时发给父叙述者页和子代理自己的页，避免一边一直显示运行中。进度（`reflection_progress`）只广播不落库。
 - 列表可见性：`pending-permission-visibility.ts:shouldHidePendingPermission` 决定谁算“等人决定”：反思仍在运行或已自行结束的不显示，只有 `awaiting_user` 或无反思的才显示。
-- 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单，见 [审批流程](flow.md)。
+- 任务反思请求号不是工具行 ID。`takeOverTaskReflection` 在交还用户、确认请求仍有效后登记 `toolCallId → requestId`，`cleanupTaskReflection` 只撤掉指向本请求的映射。[会话待办栏](flow.md)用 `taskReflectionRequestForCall` 反查，再校验活跃请求，不靠解析落库的任务内容或扫描别的会话。
+- 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单。可信标记是不会进入 JSON 的 Symbol，所以 `finalPermissionSnapshot` 另把验签通过的规则 id 纳入执行前复核，见 [审批流程](flow.md)。
 
 ## 从哪读起
 - `server/lib/agent/tools/danger-reflection.ts`、`task-reflection.ts`：两组工具与状态类型。

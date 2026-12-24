@@ -121,86 +121,88 @@ describe("compact/plan-toggle/forced context rebuild budget", () => {
 			build.mockRestore();
 		}
 	});
-	test.each([
-		"publish",
-		"reload",
-	] as const)("retries a compact race during %s and projects authoritative tools and rows", async (race) => {
-		let promptBuilds = 0;
-		let reconciliation = 0;
-		let selectedModel = "model";
-		let selectedProvider = "anthropic";
-		let current = new Set<string>();
-		const managed = new Set(["newly-loaded"]);
-		const candidates = [] as const;
-		const lockedRows: Awaited<ReturnType<typeof narratorService.getModelHistorySinceLastCompact>> =
-			[];
-		const load = spyOn(narratorService, "getModelHistorySinceLastCompact").mockResolvedValue([]);
-		const compact = spyOn(epochs, "currentCompactMessageId").mockResolvedValue("compact-2");
-		const reconcile = spyOn(epochs, "reconcileEpoch").mockImplementation(async (input) => {
-			reconciliation++;
-			expect(input.model).toBe("model");
-			expect(input.provider).toBe("anthropic");
-			selectedModel = "queued-model";
-			selectedProvider = "queued-provider";
-			// /load committed while the request was queued for the shared tool lock.
-			current = new Set(["newly-loaded"]);
-			const loading = await input.refreshTools?.();
-			expect(loading?.prompt?.compactMessageId).toBe(`compact-${reconciliation}`);
-			expect([...(loading?.current ?? [])]).toEqual(["newly-loaded"]);
-			expect(loading?.prompt?.parts).toEqual([
-				{ key: "runtime.hints", text: [...(loading?.current ?? [])].join(", ") },
-			]);
-			if (reconciliation === 1 && race === "publish") throw new epochs.PrefixContextChangedError();
-			return {
-				changed: reconciliation === 1,
-				epoch: { toolNames: ["newly-loaded"] },
-				loading,
-				sourceMessages: lockedRows,
-				systemPrompt: "compact-2 frozen baseline",
-			};
-		});
-		const build = spyOn(runtimeHistory, "buildRuntimeHistory").mockImplementation(
-			async (options) => {
-				expect(options.sourceMessages).toBe(lockedRows);
-				expect(options.model).toBe("model");
-				expect(options.provider).toBe("anthropic");
-				expect([...(options.toolLoading?.current ?? [])]).toEqual(["newly-loaded"]);
-				return prepared();
-			},
-		);
-		try {
-			const context = buildContextManagementHooks({
-				narratorId: "prefix-race",
-				locale: "en",
-				getModel: () => selectedModel,
-				getProvider: () => selectedProvider,
-				buildPrefixPrompt: async (identity) => {
-					expect(identity).toEqual({ model: "model", provider: "anthropic" });
-					return {
-						contract: "contract",
-						parts: [{ key: "runtime.hints", text: [...current].join(", ") }],
-						compactMessageId: `compact-${++promptBuilds}`,
-					};
-				},
-				getToolLoading: () => ({
-					managed: new Set(managed),
-					current: new Set(current),
-					candidates,
-				}),
+	test.each(["publish", "reload"] as const)(
+		"retries a compact race during %s and projects authoritative tools and rows",
+		async (race) => {
+			let promptBuilds = 0;
+			let reconciliation = 0;
+			let selectedModel = "model";
+			let selectedProvider = "anthropic";
+			let current = new Set<string>();
+			const managed = new Set(["newly-loaded"]);
+			const candidates = [] as const;
+			const lockedRows: Awaited<
+				ReturnType<typeof narratorService.getModelHistorySinceLastCompact>
+			> = [];
+			const load = spyOn(narratorService, "getModelHistorySinceLastCompact").mockResolvedValue([]);
+			const compact = spyOn(epochs, "currentCompactMessageId").mockResolvedValue("compact-2");
+			const reconcile = spyOn(epochs, "reconcileEpoch").mockImplementation(async (input) => {
+				reconciliation++;
+				expect(input.model).toBe("model");
+				expect(input.provider).toBe("anthropic");
+				selectedModel = "queued-model";
+				selectedProvider = "queued-provider";
+				// /load committed while the request was queued for the shared tool lock.
+				current = new Set(["newly-loaded"]);
+				const loading = await input.refreshTools?.();
+				expect(loading?.prompt?.compactMessageId).toBe(`compact-${reconciliation}`);
+				expect([...(loading?.current ?? [])]).toEqual(["newly-loaded"]);
+				expect(loading?.prompt?.parts).toEqual([
+					{ key: "runtime.hints", text: [...(loading?.current ?? [])].join(", ") },
+				]);
+				if (reconciliation === 1 && race === "publish")
+					throw new epochs.PrefixContextChangedError();
+				return {
+					changed: reconciliation === 1,
+					epoch: { toolNames: ["newly-loaded"] },
+					loading,
+					sourceMessages: lockedRows,
+					systemPrompt: "compact-2 frozen baseline",
+				};
 			});
-			const result = await context.rebuildRequestHistory();
-			expect(promptBuilds).toBe(2);
-			expect(reconciliation).toBe(2);
-			expect(result.systemPrompt).toBe("compact-2 frozen baseline");
-			expect(build).toHaveBeenCalledTimes(1);
-			expect(load).toHaveBeenCalledTimes(race === "reload" ? 1 : 0);
-		} finally {
-			compact.mockRestore();
-			load.mockRestore();
-			reconcile.mockRestore();
-			build.mockRestore();
-		}
-	});
+			const build = spyOn(runtimeHistory, "buildRuntimeHistory").mockImplementation(
+				async (options) => {
+					expect(options.sourceMessages).toBe(lockedRows);
+					expect(options.model).toBe("model");
+					expect(options.provider).toBe("anthropic");
+					expect([...(options.toolLoading?.current ?? [])]).toEqual(["newly-loaded"]);
+					return prepared();
+				},
+			);
+			try {
+				const context = buildContextManagementHooks({
+					narratorId: "prefix-race",
+					locale: "en",
+					getModel: () => selectedModel,
+					getProvider: () => selectedProvider,
+					buildPrefixPrompt: async (identity) => {
+						expect(identity).toEqual({ model: "model", provider: "anthropic" });
+						return {
+							contract: "contract",
+							parts: [{ key: "runtime.hints", text: [...current].join(", ") }],
+							compactMessageId: `compact-${++promptBuilds}`,
+						};
+					},
+					getToolLoading: () => ({
+						managed: new Set(managed),
+						current: new Set(current),
+						candidates,
+					}),
+				});
+				const result = await context.rebuildRequestHistory();
+				expect(promptBuilds).toBe(2);
+				expect(reconciliation).toBe(2);
+				expect(result.systemPrompt).toBe("compact-2 frozen baseline");
+				expect(build).toHaveBeenCalledTimes(1);
+				expect(load).toHaveBeenCalledTimes(race === "reload" ? 1 : 0);
+			} finally {
+				compact.mockRestore();
+				load.mockRestore();
+				reconcile.mockRestore();
+				build.mockRestore();
+			}
+		},
+	);
 
 	test("forwards active cancellation to the source loader and does not build after abort", async () => {
 		const controller = new AbortController();

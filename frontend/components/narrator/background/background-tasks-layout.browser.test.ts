@@ -173,7 +173,8 @@ async function clickWhenHittable(page: Page, selector: string) {
 		{},
 		selector,
 	);
-	await page.click(selector);
+	// A preceding Collapse can still move a hittable button. Wait for stable geometry too.
+	await page.locator(selector).setTimeout(5_000).click();
 }
 async function settle(page: Page) {
 	await page.evaluate(
@@ -206,10 +207,24 @@ for (const language of ["en", "zh-CN"]) {
 			const baseline = await page.evaluate(() =>
 				(window as unknown as FixtureWindow).fixture.snapshot(),
 			);
-			expect(baseline.rows).toHaveLength(5);
+			expect(baseline.rows.map((row) => row.summarySize)).toEqual([
+				"14px",
+				"13px",
+				"14px",
+				"14px",
+				"13px",
+			]);
+			expect(baseline.rows.map((row) => row.separator)).toEqual([
+				"0px",
+				"1px",
+				"1px",
+				"1px",
+				"1px",
+			]);
 			expect(baseline.rows[0].icons.map((icon) => icon.width)).toEqual([12, 14]);
 			for (const row of baseline.rows) {
 				expect(row.summaryTop).toBe(row.identityTop);
+				expect(row.actionsRight).toBeCloseTo(row.headerRight, 0);
 				for (const width of row.buttons) expect(width).toBeGreaterThanOrEqual(18);
 			}
 			for (const [viewport, panelWidth, chromeless] of [
@@ -227,12 +242,20 @@ for (const language of ["en", "zh-CN"]) {
 				expect(narrow.documentScrollWidth).toBeLessThanOrEqual(narrow.documentWidth);
 				for (const [index, row] of narrow.rows.entries()) {
 					expect(row.text).toBe(baseline.rows[index].text);
-					expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.identityBottom);
-					expect(row.summaryTop).toBeGreaterThanOrEqual(row.actionsBottom);
+					// Row 1 is a bare command: one ellipsized line, however long it is.
+					if (index !== 1) expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.identityTop);
+					// Buttons stay in the top right corner; the status reads after the kind.
+					expect(row.actionsTop).toBe(row.summaryTop);
+					expect(row.actionsRight).toBeCloseTo(row.headerRight, 0);
+					expect(row.summaryBottom).toBeLessThanOrEqual(row.statusTop);
+					expect(row.statusLeft).toBeGreaterThanOrEqual(row.identityRight);
+					expect(row.separator).toBe(baseline.rows[index].separator);
 					expect(row.buttons).toEqual(baseline.rows[index].buttons);
 					for (const icon of row.icons) expect(icon.width).toBe(icon.expected);
-					if (index < 4) expect(row.height).toBeGreaterThan(row.lineHeight * 2);
+					if (index === 2 || index === 3) expect(row.height).toBeGreaterThan(row.lineHeight * 2);
+					// A description may wrap beside the buttons; a bare command never does.
+					else if (index !== 0) expect(row.height).toBeLessThan(row.lineHeight * 1.5);
 				}
 			}
 			expect(errors).toEqual([]);
@@ -241,6 +264,80 @@ for (const language of ["en", "zh-CN"]) {
 		}
 	}, 30_000);
 }
+
+test("a bash row is its description plus one line of the command, laid out like a subagent row", async () => {
+	if (!browser || !server) throw new Error("Fixture unavailable");
+	const page = await browser.newPage();
+	try {
+		await page.setViewport({ width: 1200, height: 844 });
+		await page.goto(server.url.origin);
+		await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
+		const fixture = await page.evaluate(() => {
+			const { command, commandDescription, unbrokenCommand, selectors } = (
+				window as unknown as FixtureWindow
+			).fixture;
+			return { command, commandDescription, unbrokenCommand, selectors };
+		});
+		const row = (id: string) =>
+			page.$eval(
+				`[data-background-task="${id}"]`,
+				(node, summarySelector) => {
+					const title = node.querySelector<HTMLElement>(summarySelector);
+					const line = node.querySelector<HTMLElement>("[data-bash-command-line]");
+					const tool = node.querySelector<HTMLElement>("[data-activity-tool-row] p");
+					if (!title) throw new Error("Missing row title");
+					const type = (element: HTMLElement | null) => {
+						if (!element) return null;
+						const style = getComputedStyle(element);
+						return [style.fontFamily, style.fontSize, style.fontWeight, style.color].join("|");
+					};
+					return {
+						title: title.textContent,
+						titleType: type(title),
+						line: line?.textContent ?? null,
+						lineType: type(line),
+						toolType: type(tool),
+						lineHeight: line ? Number.parseFloat(getComputedStyle(line).lineHeight) : 0,
+						lineBox: line?.getBoundingClientRect().height ?? 0,
+						clipped: line ? line.scrollWidth > line.clientWidth : false,
+						lineIsTitle: !!line && line === title,
+					};
+				},
+				fixture.selectors.summary,
+			);
+		for (const panelWidth of [900, 320]) {
+			await start(page, "en", panelWidth, true);
+			const agent = await row("agent");
+			const described = await row("command");
+			expect(described.title).toBe(fixture.commandDescription);
+			expect(described.titleType).toBe(agent.titleType);
+			expect(described.line).toBe(fixture.command);
+			expect(described.lineType).toBe(agent.toolType);
+			expect(described.clipped).toBe(true);
+			expect(described.lineBox).toBeLessThan(described.lineHeight * 1.5);
+
+			// Nobody described this one: the command takes the title's place, once and on one line.
+			const bare = await row("unbroken");
+			expect(bare.lineIsTitle).toBe(true);
+			expect(bare.line).toBe(fixture.unbrokenCommand.slice(0, 400));
+			expect(bare.clipped).toBe(true);
+			expect(bare.lineBox).toBeLessThan(bare.lineHeight * 1.5);
+		}
+
+		// The command line opens the row, which then shows the whole command instead.
+		await page.click('[data-background-task="command"] [data-bash-command-line]');
+		await page.waitForSelector('[data-background-task="command"] [data-output*="input.command"]');
+		expect((await row("command")).line).toBeNull();
+		expect(
+			await page.$eval(
+				'[data-background-task="command"] [data-output*="input.command"]',
+				(node) => node.textContent,
+			),
+		).toBe(fixture.command);
+	} finally {
+		await page.close();
+	}
+}, 30_000);
 
 test("narrow headers retain expand, inspect, cancel, output interaction and subagent opening", async () => {
 	if (!browser || !server) throw new Error("Fixture unavailable");
@@ -378,7 +475,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 
 		// The caption unfolds the assignments without opening the subagent session.
 		await page.click(`${agentRow} [data-message-task-caption]`);
-		await settle(page);
+		await page.waitForSelector(`${agentRow} [data-message-task-details]`);
 		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual([]);
 		const details = await page.$eval(
 			`${agentRow} [data-message-task-details]`,
@@ -409,9 +506,10 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 			expanded: "false",
 		});
 		expect(await page.$("[data-other-message-task]")).toBeNull();
-		await page.click("[data-message-tasks-toggle]");
-		await settle(page);
+		await clickWhenHittable(page, "[data-message-tasks-toggle]");
+		await page.waitForSelector('[data-message-tasks-toggle][aria-expanded="true"]');
 		const otherRow = '[data-other-message-task="from-parent"]';
+		await page.waitForSelector(otherRow);
 		const rowText = await page.$eval(otherRow, (n) => n.textContent);
 		expect(rowText).toContain("From sender-123");
 		expect(rowText).toContain("Check the fixtures");
@@ -439,7 +537,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 		expect((await header()).text).toBe("Other message tasks · 1");
 
 		// Older pages come in through the section's own button.
-		await page.click("[data-message-tasks-older]");
+		await clickWhenHittable(page, "[data-message-tasks-older]");
 		await page.waitForSelector('[data-other-message-task="to-sibling"]');
 		expect((await header()).text).toBe("Other message tasks · 2");
 

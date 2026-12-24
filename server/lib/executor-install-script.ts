@@ -29,9 +29,9 @@
 import { X509Certificate } from "node:crypto";
 import {
 	EXECUTOR_PLATFORMS,
+	executorInstalledFilename,
 	type ExecutorInstallTarget,
 	type ExecutorPlatform,
-	executorInstalledFilename,
 	executorPublishedFilename,
 	getExecutorPlatformInfo,
 } from "@shared/executor";
@@ -225,7 +225,7 @@ function buildInstallFetchCommand(
 			"set -eu",
 			`command -v curl >/dev/null 2>&1 || { echo "NarraFork ${ca ? "custom CA " : ""}installation requires curl." >&2; exit 1; }`,
 			"umask 077",
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: shell expansion
+			// shell expansion
 			'd=$(mktemp -d "${TMPDIR:-/tmp}/narrafork-bootstrap.XXXXXX")',
 			`trap 'rm -rf "$d"' EXIT`,
 			"trap 'exit 130' INT",
@@ -326,7 +326,7 @@ export function buildUniversalExecutorInstall(input: {
  * Reject control characters outright: no amount of quoting makes them safe to
  * embed in a generated script. Matching them explicitly is the whole point here.
  */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: detecting control characters is the intent
+// detecting control characters is the intent
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 
 function assertEmbeddable(label: string, value: string): string {
@@ -666,7 +666,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		// `tr` strips the padding some `wc` implementations emit; without it the numeric
 		// guard below would reject a valid size and silently disable rotation.
 		'  _size=$(wc -c < "$LOG_FILE" 2>/dev/null | tr -d "[:space:]")',
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'  case "${_size:-x}" in',
 		"    ''|*[!0-9]*) return 0 ;;",
 		"  esac",
@@ -688,7 +688,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		"}",
 		"",
 		"stop_rotator() {",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'  [ -n "${ROTATOR_PID:-}" ] || return 0',
 		'  kill -TERM "$ROTATOR_PID" 2>/dev/null || true',
 		'  ROTATOR_PID=""',
@@ -728,7 +728,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		'    rm -f "$CHILD_PID_FILE"',
 		"    _now=$(date +%s 2>/dev/null || echo 0)",
 		"    if [ $((_now - _started)) -ge 60 ]; then _delay=1; fi",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'    echo "[supervisor] executor exited; restarting in ${_delay}s" >> "$LOG_FILE"',
 		'    sleep "$_delay"',
 		"    _delay=$((_delay * 2))",
@@ -736,7 +736,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		"  done",
 		"}",
 		"",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'case "${1:-}" in',
 		"  __supervise)",
 		"    supervise",
@@ -810,7 +810,7 @@ function supervisorControlScript(input: ResolvedInput): string[] {
 		"    fi",
 		"    ;;",
 		"  log)",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'    tail -n "${2:-50}" "$LOG_FILE" 2>/dev/null || echo "no log yet"',
 		"    ;;",
 		"  *)",
@@ -870,7 +870,7 @@ function supervisorFallbackSetup(input: ResolvedInput): string[] {
 		`CTL_PATH="${ctlPath}"`,
 		// Written via a temp file + install(1) so the control script is never briefly
 		// present with a partial body and an executable bit.
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'TMP_CTL=$(mktemp "${TMPDIR:-/tmp}/narrafork-ctl.XXXXXX")',
 		// The running supervisor keeps the loop it started with, so a changed control
 		// script restarts it instead of upgrading the executor under the old loop.
@@ -972,19 +972,29 @@ function ptyNotice(platform: ExecutorPlatform): string[] {
  * `enroll` branch must NOT have that guard — it is the entire reason a piped or
  * non-interactive run can work at all.
  */
+/** Sets `$NF_CURL_COMPRESSED` to `--compressed` when this curl can unpack gzip. */
+const UNIX_CURL_COMPRESSED =
+	"NF_CURL_COMPRESSED=; curl -V 2>/dev/null | grep -q 'libz' && NF_CURL_COMPRESSED=--compressed";
+
 function unixDownload(input: ResolvedInput, enroll: boolean): string[] {
 	const url = shellSingleQuote(enroll ? input.enrollUrl : input.downloadUrl);
 	const target = enroll ? '"$TMP_ENROLL"' : '"$TMP_BINARY"';
 	const failure = enroll ? " || ENROLL_FAILED=1" : "";
+	// The binary comes gzip-compressed when curl can unpack it (built with zlib):
+	// about 3.6 MB instead of 9. A curl without zlib rejects --compressed, so ask first.
+	const compressed = enroll ? [] : [UNIX_CURL_COMPRESSED];
+	const compressedFlag = enroll ? "" : "$NF_CURL_COMPRESSED ";
 	if (input.caCertPem) {
 		return [
 			'command -v curl >/dev/null 2>&1 || { echo "NarraFork custom CA installation requires curl." >&2; exit 1; }',
-			`curl ${CA_CURL_FLAGS} --max-filesize ${enroll ? 65536 : 134217728} --cacert "$TMP_CA" ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+			...compressed,
+			`curl ${CA_CURL_FLAGS} ${compressedFlag}--max-filesize ${enroll ? 65536 : 134217728} --cacert "$TMP_CA" ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
 		];
 	}
 	return [
 		"if command -v curl >/dev/null 2>&1; then",
-		`  curl -fsSL ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+		...compressed.map((line) => `  ${line}`),
+		`  curl -fsSL ${compressedFlag}${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
 		"elif command -v wget >/dev/null 2>&1; then",
 		// Empty --post-data is shared by GNU and BusyBox wget; --method is not.
 		enroll
@@ -1027,14 +1037,14 @@ function unixTokenAcquisition(input: ResolvedInput): string[] {
 		// world-readable temp file would defeat the 0600 destination.
 		"UMASK_ENROLL_OLD=$(umask)",
 		"umask 077",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'TMP_ENROLL=$(mktemp "${TMPDIR:-/tmp}/narrafork-enroll.XXXXXX")',
 		'umask "$UMASK_ENROLL_OLD"',
 		// Chained onto the binary's trap so a failure here cannot leave the key
 		// response behind on disk.
 		unixCleanupTrap(input, true),
 		...unixDownload(input, true),
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'if [ "${ENROLL_FAILED:-0}" = "1" ]; then',
 		'  echo "Could not obtain the device key." >&2',
 		'  echo "The enrollment ticket is short-lived and works once. Generate a fresh" >&2',
@@ -1348,12 +1358,12 @@ function buildUnixScript(input: ResolvedInput): string {
 		`EXPECTED_SHA256=${q(input.expectedSha256)}`,
 		"",
 		`echo "Downloading narrafork-executor v${input.executorVersion} (${input.platform})…"`,
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'TMP_BINARY=$(mktemp "${TMPDIR:-/tmp}/narrafork-executor.XXXXXX")',
 		"trap 'rm -f \"$TMP_BINARY\"' EXIT INT TERM",
 		...(input.caCertPem
 			? [
-					// biome-ignore lint/suspicious/noTemplateCurlyInString: shell expansion
+					// shell expansion
 					'TMP_CA=$(mktemp "${TMPDIR:-/tmp}/narrafork-ca.XXXXXX")',
 					unixCleanupTrap(input),
 					`printf '%s' ${q(input.caCertPem)} > "$TMP_CA"`,
@@ -1400,7 +1410,7 @@ function buildUnixScript(input: ResolvedInput): string {
 		"",
 		"UMASK_OLD=$(umask)",
 		"umask 077",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion, not a JS template
+		// shell parameter expansion, not a JS template
 		'TMP_TOKEN=$(mktemp "${TMPDIR:-/tmp}/narrafork-token.XXXXXX")',
 		'printf "%s" "$DEVICE_TOKEN" > "$TMP_TOKEN"',
 		"unset DEVICE_TOKEN",
@@ -1635,7 +1645,9 @@ function buildWindowsScript(input: ResolvedInput): string {
 		"try {",
 		...(input.caCertPem
 			? [
-					`  & $nfCurl ${WINDOWS_CA_CURL_FLAGS} --max-filesize 134217728 --cacert $caFile ${q(input.downloadUrl)} -o $tempBinary`,
+					// Gzip-compressed when this curl.exe can unpack it (built with zlib).
+					"  $nfCompressed = @(); if (($nfCurlVersion -join ' ') -match 'libz') { $nfCompressed = @('--compressed') }",
+					`  & $nfCurl ${WINDOWS_CA_CURL_FLAGS} @nfCompressed --max-filesize 134217728 --cacert $caFile ${q(input.downloadUrl)} -o $tempBinary`,
 					"  if ($LASTEXITCODE -ne 0) { throw 'NarraFork executor download failed.' }",
 				]
 			: [`  Invoke-WebRequest -Uri ${q(input.downloadUrl)} -OutFile $tempBinary -UseBasicParsing`]),

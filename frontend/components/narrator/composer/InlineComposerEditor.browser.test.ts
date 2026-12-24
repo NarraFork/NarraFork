@@ -1087,6 +1087,147 @@ test("plain-text paste keeps whitespace/HTML literal and Shift+Enter; composing 
 	}
 }, 15_000);
 
+test("IME composition after a trailing image or line break never rewrites nodes around it", async () => {
+	// Windows IMEs commit early when the page edits the DOM next to a live composition: after a
+	// pasted image, "zhe" became a raw "z" plus "he". ProseMirror's trailing separator/break
+	// nodes must survive until the composition ends, so only the browser touches the block.
+	const page = await open();
+	try {
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.fileImageResource());
+		await page.click('[role="textbox"]');
+		await focusedEditor(page);
+		await page.evaluate(
+			(asset) =>
+				(window as unknown as FixtureWindow).fixture.insert(
+					[{ type: "attachment", id: "pasted-image", assetId: asset.id }],
+					[asset],
+				),
+			imageAsset,
+		);
+		await settle(page);
+		const session = await page.createCDPSession();
+		const compose = async (steps: string[], committed: string, expected: string[]) => {
+			await page.evaluate(() => {
+				const records: string[] = [];
+				const observer = new MutationObserver((mutations) => {
+					for (const mutation of mutations) {
+						if (mutation.type !== "childList") continue;
+						for (const node of mutation.addedNodes) records.push(`+${node.nodeName}`);
+						for (const node of mutation.removedNodes) records.push(`-${node.nodeName}`);
+					}
+				});
+				const root = document.querySelector('[role="textbox"]') as HTMLElement;
+				observer.observe(root, { childList: true, subtree: true });
+				Object.assign(window, {
+					stopComposingProbe: () => {
+						for (const mutation of observer.takeRecords()) {
+							if (mutation.type !== "childList") continue;
+							for (const node of mutation.addedNodes) records.push(`+${node.nodeName}`);
+							for (const node of mutation.removedNodes) records.push(`-${node.nodeName}`);
+						}
+						observer.disconnect();
+						return records;
+					},
+				});
+			});
+			for (const text of steps) {
+				await session.send("Input.imeSetComposition", {
+					text,
+					selectionStart: text.length,
+					selectionEnd: text.length,
+				});
+				await settle(page);
+			}
+			const during = await page.evaluate(() =>
+				(window as unknown as { stopComposingProbe(): string[] }).stopComposingProbe(),
+			);
+			await session.send("Input.insertText", { text: committed });
+			await settle(page);
+			expect(during).toEqual(expected);
+		};
+		// Only the browser's own text node appears while composing; nothing is removed.
+		await compose(["z", "zh", "zhe"], "这", ["+#text"]);
+		expect((await snapshot(page)).document?.paragraphs[0].children).toEqual([
+			{ type: "attachment", id: "pasted-image", assetId: imageAsset.id },
+			{ type: "text", text: "这" },
+		]);
+		// The stale trailing nodes are dropped once the composition is over.
+		await page.waitForFunction(
+			() => !document.querySelector('[role="textbox"] .ProseMirror-trailingBreak'),
+		);
+		await chord(page, "Enter", "Shift");
+		await settle(page);
+		// Chrome drops the placeholder <br> after a line break itself; nothing puts it back.
+		await compose(["n", "ni"], "你", ["+#text", "-BR"]);
+		expect((await snapshot(page)).document?.paragraphs[0].children).toEqual([
+			{ type: "attachment", id: "pasted-image", assetId: imageAsset.id },
+			{ type: "text", text: "这" },
+			{ type: "break" },
+			{ type: "text", text: "你" },
+		]);
+	} finally {
+		await close(page);
+	}
+}, 20_000);
+
+test("IME composition right after an uncaptioned pasted image stays one composition", async () => {
+	// A pasted image is named image.png, so it shows no caption. With no text in the atom, Chrome
+	// could not tell the caret before the image from the caret after it: the first composed letter
+	// put the caret outside the composition, Chrome cancelled it, and Linux IMEs committed that letter
+	// as a word on their own ("ce" typed "采" before a new "ce").
+	// Rime keeps the caret at the start of the preedit by default; other IMEs put it at the end.
+	for (const caret of ["start", "end"] as const) {
+		const page = await open();
+		try {
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.fileImageResource());
+			await page.click('[role="textbox"]');
+			await focusedEditor(page);
+			const pasted = { ...imageAsset, name: "image.png" };
+			await page.evaluate(
+				(asset) =>
+					(window as unknown as FixtureWindow).fixture.insert(
+						[{ type: "attachment", id: "pasted-image", assetId: asset.id }],
+						[asset],
+					),
+				pasted,
+			);
+			await settle(page);
+			await page.evaluate(() => {
+				const events: string[] = [];
+				const root = document.querySelector('[role="textbox"]') as HTMLElement;
+				for (const type of ["compositionstart", "compositionend"])
+					root.addEventListener(type, (event) =>
+						events.push(`${type}:${(event as CompositionEvent).data}`),
+					);
+				Object.assign(window, { compositionEvents: events });
+			});
+			const session = await page.createCDPSession();
+			for (const text of ["采", "侧"]) {
+				const at = caret === "start" ? 0 : text.length;
+				await session.send("Input.imeSetComposition", {
+					text,
+					selectionStart: at,
+					selectionEnd: at,
+				});
+				await settle(page);
+			}
+			await session.send("Input.insertText", { text: "侧" });
+			await settle(page);
+			expect(
+				await page.evaluate(
+					() => (window as unknown as { compositionEvents: string[] }).compositionEvents,
+				),
+			).toEqual(["compositionstart:", "compositionend:侧"]);
+			expect((await snapshot(page)).document?.paragraphs[0].children).toEqual([
+				{ type: "attachment", id: "pasted-image", assetId: pasted.id },
+				{ type: "text", text: "侧" },
+			]);
+		} finally {
+			await close(page);
+		}
+	}
+}, 30_000);
+
 test("a paste above the threshold becomes a text attachment instead of inline text", async () => {
 	const page = await open();
 	try {

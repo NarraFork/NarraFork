@@ -43,6 +43,9 @@ import {
 	pluginPanelWindowHostContext,
 } from "./panel-window";
 
+const PreviewWindow = lazy(() =>
+	import("../gen-ui/PreviewWindow").then((m) => ({ default: m.PreviewWindow })),
+);
 const NarratorPanel = lazyWithRetry(() =>
 	import("../narrator/NarratorPanel").then((m) => ({ default: m.NarratorPanel })),
 );
@@ -122,6 +125,9 @@ const closeWindow = () => window.close();
 /** The narrator whose title should name this window, per descriptor kind. */
 function narratorIdOf(d: PanelWindowDescriptor): string | undefined {
 	switch (d.panelType) {
+		case "ui-preview":
+			// No extra narrator query or cached session title before authorizing this tool row.
+			return undefined;
 		case "chat":
 			return d.narratorId;
 		case "subagent":
@@ -142,7 +148,7 @@ function narratorIdOf(d: PanelWindowDescriptor): string | undefined {
 function usePanelWindowTitle(descriptor: PanelWindowDescriptor): string {
 	const narratorId = narratorIdOf(descriptor);
 	const { data: narrator } = useNarrator(narratorId ?? "");
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const live = ((narrator as any)?.title as string | undefined)?.trim();
 	const base = panelWindowTitle(descriptor);
 	if (!live) return base;
@@ -175,6 +181,8 @@ function PanelContent({ descriptor }: { descriptor: PanelWindowDescriptor }) {
 		[navigate],
 	);
 	switch (descriptor.panelType) {
+		case "ui-preview":
+			return <PreviewWindow descriptor={descriptor} />;
 		case "chat":
 			return <ChatWindow narratorId={descriptor.narratorId} />;
 		case "subagent":
@@ -264,7 +272,7 @@ function WebviewWindow({ initialConfig }: { initialConfig: WebviewLeafConfig }) 
 /** The workspace's narrator-tool wrapper, resolved to the narrator-bound renderer. */
 function NarratorToolWindow({ toolType, narratorId }: { toolType: string; narratorId: string }) {
 	const d = normalizePanelWindowDescriptor({ panelType: toolType, narratorId });
-	if (!d || !("narratorId" in d)) return null;
+	if (!d || !("narratorId" in d) || !d.narratorId) return null;
 	return <NarratorBoundWindow descriptor={d} />;
 }
 
@@ -320,7 +328,7 @@ function DetailsWindow({ narratorId }: { narratorId: string }) {
 			opened
 			onClose={closeWindow}
 			narratorId={narratorId}
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+			// dynamic narrator entity
 			narrator={narrator as any}
 			viewers={[]}
 			displayMode="inline"

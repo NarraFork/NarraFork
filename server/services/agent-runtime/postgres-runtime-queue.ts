@@ -1,12 +1,25 @@
+import {
+	bufferedModePatch,
+	type BufferQueueMode,
+	ordinaryBufferReorder,
+} from "@shared/buffer-queue-mode";
 import { mailboxReplyContext } from "@shared/reply-context";
 import {
-	assertCommunicationSendAuthorizedPg,
-	commitUserCommunicationAdmissionPg,
-} from "../narrator-communication/postgres";
-import type { PreparedUserConnections } from "../narrator-communication/service";
-import { RETIRED_AGENT_NOTICE_REASON } from "./mailbox-shared";
-import { assertUserSubmissionReplay, type UserSubmission } from "./user-submission";
-
+	and,
+	asc,
+	desc,
+	eq,
+	exists,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	or,
+	sql,
+} from "drizzle-orm";
+import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
+import { WriteConflictError } from "../../db/backend/write-port";
 /**
  * agent-runtime/postgres-runtime-queue.ts — the PostgreSQL production adapter for the
  * runtime queue (mailbox + publication outbox atomic write sections).
@@ -87,56 +100,40 @@ import { assertUserSubmissionReplay, type UserSubmission } from "./user-submissi
  * in `tests/server/services/agent-runtime/pg-runtime-queue-legacy.test.ts`. The core
  * queue's earlier scratch-schema tests remain supplementary, not migration proof.
  */
-
-import {
-	type BufferQueueMode,
-	bufferedModePatch,
-	ordinaryBufferReorder,
-} from "@shared/buffer-queue-mode";
-import {
-	and,
-	asc,
-	desc,
-	eq,
-	exists,
-	gt,
-	inArray,
-	isNotNull,
-	isNull,
-	lt,
-	or,
-	sql,
-} from "drizzle-orm";
-import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
-import { WriteConflictError } from "../../db/backend/write-port";
 import { withPgRetry } from "../../db/pg-retry";
 import {
 	agentMessageTasks,
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narratorMessageRefs,
 	narratorQuestions,
 	narrators,
 	narratorToolCalls,
 	narratorToolContinuations,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outbox,
 } from "../../db/postgres-schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
 import { narratorActivityStaleSql, narratorActivityStamp } from "../narrator-activity-stamp";
+import {
+	assertCommunicationSendAuthorizedPg,
+	commitUserCommunicationAdmissionPg,
+} from "../narrator-communication/postgres";
+import type { PreparedUserConnections } from "../narrator-communication/service";
 import { lockPgNarratorRefs, restrictPgNarratorLocks } from "../narrator-refs/postgres-store";
 import { bumpMessageVersionsPg } from "../narrator-runtime-counters";
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
-	AWAITED_TERMINAL_CONSUMED_REASON,
 	assertOpenMessageTask,
+	AWAITED_TERMINAL_CONSUMED_REASON,
 	boundedError,
 	boundedJson,
 	mailboxDedupeKey,
 	mailboxInputSourceKey,
 	pointer,
 	recipientDeletedReceiptPatch,
+	RETIRED_AGENT_NOTICE_REASON,
 	semanticEditReceiptPatch,
 } from "./mailbox-shared";
 import type {
@@ -155,18 +152,19 @@ import {
 	type LegacyPublicationProof,
 	type LegacyPublicationSource,
 	type LegacyRuntimeAdmission,
+	publicationDedupeKey,
 	type PublicationEvent,
 	type PublicationIntent,
 	type PublicationRun,
-	publicationDedupeKey,
 } from "./publication-outbox";
-import { type AwaitedTerminalConsumeOptions, agentSourceResultRef } from "./publication-result";
+import { agentSourceResultRef, type AwaitedTerminalConsumeOptions } from "./publication-result";
 import {
 	bindRuntimeQueue,
 	getRuntimeQueuePort,
 	requireRuntimeQueuePort,
 } from "./runtime-queue-port";
 import { translateWriteError } from "./runtime-write";
+import { assertUserSubmissionReplay, type UserSubmission } from "./user-submission";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -200,6 +198,10 @@ export interface PgBufferedOrdering {
 	frontOrder: "stack" | "fifo";
 	communication?: PreparedUserConnections;
 	submission?: UserSubmission;
+	/** Run inside every serializable attempt, never against the caller's earlier snapshot. */
+	assertCanvasAccess?: (
+		tx: PgRuntimeTx,
+	) => Promise<import("@shared/message-origin").CanvasMessageOrigin>;
 }
 
 /**
@@ -957,8 +959,10 @@ export function createPostgresRuntimeQueue(
 			ordering.position === "front"
 				? Math.min(0, ...rows.map((row) => row.seq)) - 1
 				: Math.max(recipient[0]?.sequence ?? 0, ...rows.map((row) => row.seq)) + 1;
+		const canvasOrigin = await ordering.assertCanvasAccess?.(tx);
 		const accepted = await enqueueSection(tx, {
 			...input,
+			...(canvasOrigin ? { metadata: { ...input.metadata, canvasOrigin } } : {}),
 			priority: ordering.position === "front",
 			seq,
 		});

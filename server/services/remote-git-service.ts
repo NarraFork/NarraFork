@@ -7,6 +7,11 @@ import {
 import type { GitLineStats } from "@shared/git-line-stats";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import {
+	FEATURE_GIT_BRANCH_SWITCH_V1,
+	FEATURE_GIT_BRANCHES_V1,
+	FEATURE_GIT_COMMIT_PREVIEW_V1,
+	FEATURE_GIT_LINE_STATS_V1,
+	FEATURE_GIT_REMOTE_SYNC_V1,
 	GIT_WORKSPACE_AI_DIFF_BYTES,
 	GIT_WORKSPACE_MAX_BYTES,
 	GIT_WORKSPACE_TIMEOUT_MS,
@@ -15,8 +20,10 @@ import {
 	type GitWorkspaceRequest,
 	type GitWorkspaceResult,
 } from "../lib/agent/execution/git-workspace-rpc";
+import { wasRpcNotSent } from "../lib/device-rpc-not-sent";
 import { AppError, GitError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import type { GitIdentityEnv } from "../lib/git-identity";
 import { parseGitBranches } from "./git-branch-listing";
 import {
 	assertSingleFilePatch,
@@ -170,27 +177,98 @@ export function getRemoteGitStatusQueryKey(
 	return JSON.stringify(["remote", backend.deviceId, backend.runtimeGeneration, cwd, expectedRoot]);
 }
 
+export interface RemoteGitServiceOptions {
+	signal?: AbortSignal;
+	/**
+	 * Set when the executor serves a local workspace (the local executor): status
+	 * results use a local-scoped key, writes take the in-process worktree lock and
+	 * invalidate the local caches, so in-process readers of the same tree see them.
+	 */
+	local?: {
+		statusKey(cwd: string): string;
+		serializeWrite<T>(cwd: string, write: () => Promise<T>): Promise<T>;
+		afterWrite(cwd: string): void;
+		/**
+		 * The identity a commit or stash takes when the caller has none: what Git on
+		 * this host would use in-process. The executor refuses an identity-less write.
+		 */
+		hostIdentity(cwd: string): Promise<GitIdentityEnv | null>;
+		/**
+		 * Set when this process may serve a call the executor could not (the
+		 * `auto` route): such a failure throws {@link LocalExecutorGitNotServedError}
+		 * for the caller to run in-process. Unset (the `executor` route), every
+		 * failure stays the executor's.
+		 */
+		fallBack?: boolean;
+	};
+}
+
+/**
+ * A local-executor Git call this process may serve instead (design §4.3): a write
+ * the executor certainly never received, or a read whose executor went away. Any
+ * answer from the executor, and a write whose outcome is unknown, stay errors.
+ */
+export class LocalExecutorGitNotServedError extends Error {
+	constructor(
+		readonly reason: "unavailable" | "missingFeature",
+		readonly detail: string,
+	) {
+		super(`The local executor could not serve this Git call (${detail})`);
+		this.name = "LocalExecutorGitNotServedError";
+	}
+}
+
+function notServedReason(write: boolean, error: unknown): "unavailable" | "missingFeature" | null {
+	if (!(error instanceof Error)) return null;
+	if (wasRpcNotSent(error))
+		return error.name === "DeviceCapabilityError" ? "missingFeature" : "unavailable";
+	// A read is safe to run again; a write in flight may have happened.
+	if (
+		!write &&
+		(error.name === "DeviceOfflineError" || error.name === "DeviceConnectionChangedError")
+	)
+		return "unavailable";
+	return null;
+}
+
 /**
  * Caller must authorize narrator + project + device + canonical root on EVERY
  * request before constructing this adapter. Status results share a bounded cache,
- * never authorization decisions; there is no local fallback or retry.
+ * never authorization decisions. A device's calls have no local fallback or retry;
+ * the local executor's may (`local.fallBack`).
  * The backend is pinned to its authenticated transport generation; the executor
  * independently verifies expectedRoot and its operator-owned path policy.
  */
 export function createRemoteGitService(
 	backend: ExecutionBackend,
-	options?: AbortSignal | { signal?: AbortSignal },
+	options?: AbortSignal | RemoteGitServiceOptions,
 	beforeWrite?: () => Promise<void>,
 ) {
 	const signal = options instanceof AbortSignal ? options : options?.signal;
-	const statusKey = (cwd: string) => getRemoteGitStatusQueryKey(backend, cwd);
-	async function request(
+	const local = options instanceof AbortSignal ? undefined : options?.local;
+	const statusKey = (cwd: string) =>
+		local ? local.statusKey(cwd) : getRemoteGitStatusQueryKey(backend, cwd);
+	function request(
 		cwd: string,
 		operation: GitWorkspaceOperation,
 		args: Partial<GitWorkspaceRequest> = {},
 		overrideSignal = signal,
 	): Promise<GitWorkspaceResult> {
+		// Local writes share this process's worktree lock with the in-process paths
+		// (staging lists, worktree lifecycle), so the two never interleave.
+		return local && WRITES.has(operation)
+			? local.serializeWrite(cwd, () => dispatch(cwd, operation, args, overrideSignal))
+			: dispatch(cwd, operation, args, overrideSignal);
+	}
+	async function dispatch(
+		cwd: string,
+		operation: GitWorkspaceOperation,
+		args: Partial<GitWorkspaceRequest>,
+		overrideSignal: AbortSignal | undefined,
+	): Promise<GitWorkspaceResult> {
 		if (!supportsRemoteGitWorkspace(backend) || !backend.gitWorkspace) {
+			if (local?.fallBack)
+				throw new LocalExecutorGitNotServedError("missingFeature", "no git.workspace.v1");
 			throw new GitError("Remote executor lacks git.workspace.v1; upgrade the device executor");
 		}
 		const write = WRITES.has(operation);
@@ -211,6 +289,9 @@ export function createRemoteGitService(
 			);
 		} catch (error) {
 			const detail = error instanceof Error ? error.message : String(error);
+			const notServed = local?.fallBack ? notServedReason(write, error) : null;
+			if (notServed && !overrideSignal?.aborted)
+				throw new LocalExecutorGitNotServedError(notServed, detail);
 			// Branch sync either updates the ref or git reports that it did not. The
 			// "uncertain write" suffix is for index/worktree mutations whose failure
 			// can land halfway; attaching it to a rejected push reads as data loss.
@@ -231,6 +312,7 @@ export function createRemoteGitService(
 				invalidateGitStatusQuery(queryKey);
 				invalidateGitLineStats(queryKey);
 				eventBus.emit({ type: "git:workspace_invalidated", queryKey });
+				local?.afterWrite(cwd);
 			}
 		}
 	}
@@ -260,13 +342,15 @@ export function createRemoteGitService(
 			);
 		},
 		async getLineStats(cwd: string): Promise<GitLineStats> {
-			if (backend.supportsGitLineStats !== true) {
-				throw new AppError(
-					"Remote executor lacks git.workspace.line-stats.v1; upgrade the device executor",
-					501,
-					"GIT_LINE_STATS_UNSUPPORTED",
+			if (backend.supportsGitLineStats !== true)
+				lacking(
+					FEATURE_GIT_LINE_STATS_V1,
+					new AppError(
+						"Remote executor lacks git.workspace.line-stats.v1; upgrade the device executor",
+						501,
+						"GIT_LINE_STATS_UNSUPPORTED",
+					),
 				);
-			}
 			const result = await request(cwd, "lineStats");
 			if (!result.lineStats) throw new GitError("Remote Git line statistics are missing");
 			return result.lineStats;
@@ -284,7 +368,10 @@ export function createRemoteGitService(
 		unstageFiles: (cwd: string, files: string[]) => mutate(cwd, "unstage", { files }),
 		unstageAll: (cwd: string) => mutate(cwd, "unstage", { all: true }),
 		async commit(cwd: string, message: string, identity?: GitCommitIdentity) {
-			const result = await request(cwd, "commit", { message, identity: identity ?? undefined });
+			const result = await request(cwd, "commit", {
+				message,
+				identity: (identity ?? (await local?.hostIdentity(cwd))) || undefined,
+			});
 			return (result.stdout ?? "").trim();
 		},
 		discardFiles: (cwd: string, files: string[]) => mutate(cwd, "discard", { files }),
@@ -311,8 +398,11 @@ export function createRemoteGitService(
 					};
 				});
 		},
-		stash: (cwd: string, message?: string, identity?: GitCommitIdentity) =>
-			mutate(cwd, "stashPush", { message, identity: identity ?? undefined }),
+		stash: async (cwd: string, message?: string, identity?: GitCommitIdentity) =>
+			mutate(cwd, "stashPush", {
+				message,
+				identity: (identity ?? (await local?.hostIdentity(cwd))) || undefined,
+			}),
 		async stashList(cwd: string) {
 			const result = await request(cwd, "stashList");
 			if (result.truncated) throw new GitError("Remote stash list exceeds output limit");
@@ -420,40 +510,60 @@ export function createRemoteGitService(
 			return { diff, truncated: result.truncated ?? false };
 		},
 	};
+	/**
+	 * The executor lacks a feature `operation` needs. A device's caller gets `error`;
+	 * the local executor's (with `local.fallBack`) has this process serve it instead.
+	 */
+	function lacking(feature: string, error: AppError): never {
+		if (local?.fallBack) throw new LocalExecutorGitNotServedError("missingFeature", feature);
+		throw error;
+	}
 	function requireCommitPreview() {
-		// No local fallback: the repository lives on the device.
+		// No local fallback for a device: the repository lives there.
 		if (backend.supportsGitCommitPreview !== true)
-			throw new AppError(
-				"The device executor is too old to preview commits; upgrade it",
-				409,
-				GIT_COMMIT_PREVIEW_UNSUPPORTED,
+			lacking(
+				FEATURE_GIT_COMMIT_PREVIEW_V1,
+				new AppError(
+					"The device executor is too old to preview commits; upgrade it",
+					409,
+					GIT_COMMIT_PREVIEW_UNSUPPORTED,
+				),
 			);
 	}
 	// The three branch capabilities are separate because they shipped separately: a
 	// device may list branches without being able to switch or sync. Each gates only
-	// its own operations and none of them falls back to local execution.
+	// its own operations and none of them falls back to local execution for a device.
 	function requireBranches() {
 		if (backend.supportsGitBranches !== true)
-			throw new AppError(
-				"The device executor is too old to list branches; upgrade it to manage branches here",
-				409,
-				"GIT_BRANCHES_UNSUPPORTED",
+			lacking(
+				FEATURE_GIT_BRANCHES_V1,
+				new AppError(
+					"The device executor is too old to list branches; upgrade it to manage branches here",
+					409,
+					"GIT_BRANCHES_UNSUPPORTED",
+				),
 			);
 	}
 	function requireBranchSwitch() {
 		if (backend.supportsGitBranchSwitch !== true)
-			throw new AppError(
-				"The device executor is too old to switch branches; upgrade it to manage branches here",
-				409,
-				"GIT_BRANCH_SWITCH_UNSUPPORTED",
+			lacking(
+				FEATURE_GIT_BRANCH_SWITCH_V1,
+				new AppError(
+					"The device executor is too old to switch branches; upgrade it to manage branches here",
+					409,
+					"GIT_BRANCH_SWITCH_UNSUPPORTED",
+				),
 			);
 	}
 	function requireRemoteSync() {
 		if (backend.supportsGitRemoteSync !== true)
-			throw new AppError(
-				"The device executor is too old to push or fetch; upgrade it to sync with the remote",
-				409,
-				"GIT_REMOTE_SYNC_UNSUPPORTED",
+			lacking(
+				FEATURE_GIT_REMOTE_SYNC_V1,
+				new AppError(
+					"The device executor is too old to push or fetch; upgrade it to sync with the remote",
+					409,
+					"GIT_REMOTE_SYNC_UNSUPPORTED",
+				),
 			);
 	}
 }

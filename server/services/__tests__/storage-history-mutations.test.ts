@@ -12,6 +12,7 @@ import {
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
 import { toolOutputSql } from "../../lib/tool-output-sql";
@@ -83,9 +84,11 @@ function candidate(id: string, tool = false): StorageHistoryCandidate {
 	const table = tool ? "narrator_tool_calls" : "narrator_messages";
 	const revision = tool ? "model_revision" : "body_revision";
 	const found = sqlite
-		.query<StorageHistoryCandidate, [string]>(`SELECT rowid, id,
+		.query<StorageHistoryCandidate, [string]>(
+			`SELECT rowid, id,
 		${tool ? "message_id" : "id"} AS messageId, ${revision} AS revision, 1 AS approxBytes
-		FROM ${table} WHERE id = ?`)
+		FROM ${table} WHERE id = ?`,
+		)
 		.get(id);
 	if (!found) throw new Error(`missing fixture ${id}`);
 	return found;
@@ -159,12 +162,10 @@ describe("retained recovery evidence and late projections", () => {
 			createdAt: OLD,
 		});
 		const beforeReplay = applyToolCall(null, replayRow());
-		const { queryModelHistory, sqliteHistoryQuery } = await import(
-			"../agent-runtime/model-history-query"
-		);
-		const { queryModelHistoryDelta, modelHistoryManifest } = await import(
-			"../agent-runtime/model-history-delta"
-		);
+		const { queryModelHistory, sqliteHistoryQuery } =
+			await import("../agent-runtime/model-history-query");
+		const { queryModelHistoryDelta, modelHistoryManifest } =
+			await import("../agent-runtime/model-history-delta");
 		const query = sqliteHistoryQuery(sqlite);
 		const previous = await queryModelHistory(query, {
 			narratorId: "owner",
@@ -293,9 +294,8 @@ describe("retained recovery evidence and late projections", () => {
 					.get(id) as { input: string }
 			).input,
 		).toContain("new pending input");
-		const { queryModelHistory, sqliteHistoryQuery } = await import(
-			"../agent-runtime/model-history-query"
-		);
+		const { queryModelHistory, sqliteHistoryQuery } =
+			await import("../agent-runtime/model-history-query");
 		const source = await queryModelHistory(sqliteHistoryQuery(sqlite), {
 			narratorId: "owner",
 			versioned: true,
@@ -307,56 +307,56 @@ describe("retained recovery evidence and late projections", () => {
 });
 
 describe("retention payload references", () => {
-	test.each([
-		"main",
-		"external",
-	] as const)("worker preparation is fenced against %s connection writes for both policies", async (writer) => {
-		for (const target of ["messageHistory", "toolCallPayloads"] as const) {
-			const { id, messageId } = await tool();
-			const beforeBody = content(messageId);
-			const beforeCall = sqlite
-				.query(
-					`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
-				)
-				.get(id);
-			const prepared = Promise.withResolvers<void>();
-			const gate = Promise.withResolvers<void>();
-			afterBodyRead = () => {
-				prepared.resolve();
-				return gate.promise;
-			};
-			const pending = clearStorageHistoryCandidate({
-				target,
-				candidate: candidate(
-					target === "messageHistory" ? messageId : id,
-					target === "toolCallPayloads",
-				),
-				cutoffAt: CUTOFF,
-				clearedAt: AT,
-			});
-			await prepared.promise;
-			const connection = writer === "external" ? new Database(databasePath) : sqlite;
-			try {
-				expect(
-					connection.query("UPDATE narrators SET updated_at = ? WHERE id = 'shared'").run(AT)
-						.changes,
-				).toBe(1);
-			} finally {
-				if (connection !== sqlite) connection.close();
-			}
-			gate.resolve();
-			expect(await pending).toEqual({ cleared: false, retained: true });
-			expect(content(messageId)).toEqual(beforeBody);
-			expect(
-				sqlite
+	test.each(["main", "external"] as const)(
+		"worker preparation is fenced against %s connection writes for both policies",
+		async (writer) => {
+			for (const target of ["messageHistory", "toolCallPayloads"] as const) {
+				const { id, messageId } = await tool();
+				const beforeBody = content(messageId);
+				const beforeCall = sqlite
 					.query(
 						`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 					)
-					.get(id),
-			).toEqual(beforeCall);
-			afterBodyRead = null;
-		}
-	});
+					.get(id);
+				const prepared = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				afterBodyRead = () => {
+					prepared.resolve();
+					return gate.promise;
+				};
+				const pending = clearStorageHistoryCandidate({
+					target,
+					candidate: candidate(
+						target === "messageHistory" ? messageId : id,
+						target === "toolCallPayloads",
+					),
+					cutoffAt: CUTOFF,
+					clearedAt: AT,
+				});
+				await prepared.promise;
+				const connection = writer === "external" ? new Database(databasePath) : sqlite;
+				try {
+					expect(
+						connection.query("UPDATE narrators SET updated_at = ? WHERE id = 'shared'").run(AT)
+							.changes,
+					).toBe(1);
+				} finally {
+					if (connection !== sqlite) connection.close();
+				}
+				gate.resolve();
+				expect(await pending).toEqual({ cleared: false, retained: true });
+				expect(content(messageId)).toEqual(beforeBody);
+				expect(
+					sqlite
+						.query(
+							`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
+						)
+						.get(id),
+				).toEqual(beforeCall);
+				afterBodyRead = null;
+			}
+		},
+	);
 	test("any intervening database write invalidates worker recovery protection, even without a body revision change", async () => {
 		const id = await user();
 		afterBodyRead = () =>
@@ -493,53 +493,53 @@ describe("retention payload references", () => {
 });
 
 describe("atomic storage history retention", () => {
-	test.each([
-		false,
-		true,
-	])("message tombstones preserve refs and invalidate real/lazy holders (rows-only=%s)", async (rowsOnly) => {
-		settings.narratorBlocks.compactJson = rowsOnly;
-		const id = await user();
-		const seq = (
-			sqlite.query("SELECT seq FROM narrator_message_refs WHERE message_id = ?").get(id) as {
-				seq: number;
+	test.each([false, true])(
+		"message tombstones preserve refs and invalidate real/lazy holders (rows-only=%s)",
+		async (rowsOnly) => {
+			settings.narratorBlocks.compactJson = rowsOnly;
+			const id = await user();
+			const seq = (
+				sqlite.query("SELECT seq FROM narrator_message_refs WHERE message_id = ?").get(id) as {
+					seq: number;
+				}
+			).seq;
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('shared-ref', 'shared', ?, ?)",
+				[id, seq],
+			);
+			sqlite.run(
+				"UPDATE narrators SET refs_inherited_from = 'shared', refs_backfill_cursor = ? WHERE id = 'lazy'",
+				[seq + 1],
+			);
+			const before = sqlite
+				.query(`SELECT id, ${messageVersionSql("narrators")} AS v FROM narrators`)
+				.all() as Array<{
+				id: string;
+				v: number;
+			}>;
+			expect(await clear(id)).toEqual({ cleared: true, retained: false });
+			expect(content(id)).toEqual([historyClearedText(AT)]);
+			expect(
+				sqlite.query("SELECT id FROM narrator_message_refs WHERE message_id = ?").all(id),
+			).toHaveLength(2);
+			for (const row of before) {
+				const n = sqlite
+					.query(
+						`SELECT ${messageVersionSql("narrators")} AS v, api_conversation_id AS api FROM narrators WHERE id = ?`,
+					)
+					.get(row.id) as { v: number; api: null };
+				expect(n.v).toBeGreaterThan(row.v);
+				expect(n.api).toBeNull();
 			}
-		).seq;
-		sqlite.run(
-			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('shared-ref', 'shared', ?, ?)",
-			[id, seq],
-		);
-		sqlite.run(
-			"UPDATE narrators SET refs_inherited_from = 'shared', refs_backfill_cursor = ? WHERE id = 'lazy'",
-			[seq + 1],
-		);
-		const before = sqlite
-			.query(`SELECT id, ${messageVersionSql("narrators")} AS v FROM narrators`)
-			.all() as Array<{
-			id: string;
-			v: number;
-		}>;
-		expect(await clear(id)).toEqual({ cleared: true, retained: false });
-		expect(content(id)).toEqual([historyClearedText(AT)]);
-		expect(
-			sqlite.query("SELECT id FROM narrator_message_refs WHERE message_id = ?").all(id),
-		).toHaveLength(2);
-		for (const row of before) {
-			const n = sqlite
+			const envelope = sqlite
 				.query(
-					`SELECT ${messageVersionSql("narrators")} AS v, api_conversation_id AS api FROM narrators WHERE id = ?`,
+					"SELECT original_content_json AS original, command_text AS command, body_rows_only AS rowsOnly FROM narrator_messages WHERE id = ?",
 				)
-				.get(row.id) as { v: number; api: null };
-			expect(n.v).toBeGreaterThan(row.v);
-			expect(n.api).toBeNull();
-		}
-		const envelope = sqlite
-			.query(
-				"SELECT original_content_json AS original, command_text AS command, body_rows_only AS rowsOnly FROM narrator_messages WHERE id = ?",
-			)
-			.get(id);
-		expect(envelope).toEqual({ original: null, command: null, rowsOnly: 0 });
-		expect(await clear(id)).toEqual({ cleared: false, retained: false });
-	});
+				.get(id);
+			expect(envelope).toEqual({ original: null, command: null, rowsOnly: 0 });
+			expect(await clear(id)).toEqual({ cleared: false, retained: false });
+		},
+	);
 
 	test("message cleanup leaves independent tool receipts but never synthesizes ledger-only model blocks", async () => {
 		const { id, messageId } = await tool();
@@ -786,10 +786,11 @@ describe("atomic storage history retention", () => {
 	test("clearing an obsolete attempt never removes the adopted attempt's input", async () => {
 		const { id, messageId } = await tool();
 		sqlite.run(
-			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,status,input_json,output_json,execution_attempt,created_at)
-			VALUES ('new-attempt','owner',?,'wire','Bash','success','{"command":"new attempt input"}','"new output"',99,?)`,
+			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,status,input_json,execution_attempt,created_at)
+			VALUES ('new-attempt','owner',?,'wire','Bash','success','{"command":"new attempt input"}',99,?)`,
 			[messageId, AT],
 		);
+		setStoredToolOutput(sqlite, "new-attempt", '"new output"');
 		sync.flushChangedEnvelopes();
 		expect((await clear(id, true)).cleared).toBe(true);
 		expect(

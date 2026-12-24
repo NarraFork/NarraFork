@@ -6,6 +6,7 @@
  * vlist-permission-bridge.tsx re-exports these and adds the React node building.
  */
 
+import { TERMINAL_TOOL_ROW_STATUSES } from "@shared/tool-row-status";
 import type { ReflectionSuggestion } from "../narrator-message-helpers";
 import type { AsyncQuestionSlot, PendingPermission } from "../narrator-panel-types";
 import { resolveRowReflection, type VListReflectionSource } from "./vlist-reflection-index";
@@ -32,9 +33,9 @@ export function resolveAsyncQuestionHosts(
 	tools: ReadonlyMap<string, VListToolMeta> | undefined,
 	hostToolIds: ReadonlySet<string>,
 ): ReadonlyMap<string, AsyncQuestionSlot> | undefined {
-	if (!questions?.size || !tools) return questions;
+	if (!questions?.size || !tools || !hostToolIds.size) return questions;
 	const result = new Map(questions);
-	const byId = new Map([...questions].map(([host, slot]) => [slot.id, { host, slot }]));
+	const byId = new Map([...questions].map(([host, slot]) => [slot.question.id, { host, slot }]));
 	const newestByQuestion = new Map<string, { toolId: string; meta: VListToolMeta }>();
 	for (const [toolId, meta] of tools) {
 		if (!hostToolIds.has(toolId) || !meta.awaitQuestionId) continue;
@@ -45,11 +46,10 @@ export function resolveAsyncQuestionHosts(
 		}
 	}
 	for (const [questionId, { toolId }] of newestByQuestion) {
-		const question = byId.get(questionId);
-		if (!question) continue;
-		if (question.slot.question?.status && question.slot.question.status !== "open") continue;
-		result.set(question.host, { ...question.slot, summaryOnly: true });
-		result.set(toolId, question.slot);
+		const source = byId.get(questionId);
+		if (!source || source.slot.question.status !== "open" || result.has(toolId)) continue;
+		result.set(source.host, { ...source.slot, summaryOnly: true });
+		result.set(toolId, source.slot);
 	}
 	return result;
 }
@@ -82,16 +82,57 @@ export function toolUseIdFromSpecKey(specKey: string): string | null {
  * only source available while a permission is actually pending (the narrator is
  * "waiting" with a live socket).
  */
+export function matchPendingPermission(
+	toolUseId: string | undefined,
+	pendingPermissions: readonly PendingPermission[] | undefined,
+	toolCallId?: string,
+): PendingPermission | null {
+	if (!toolUseId || !pendingPermissions) return null;
+	let match: PendingPermission | null = null;
+	for (const perm of pendingPermissions) {
+		if (perm.toolUseId !== toolUseId) continue;
+		// Child approvals keep their parent routing on the pending request. Only the
+		// owning ledger row can claim one; its provider id alone could name a parent tool.
+		if (toolCallId ? perm.id !== toolCallId : perm.parentToolUseId) continue;
+		if (match) return null;
+		match = perm;
+	}
+	return match;
+}
+
+interface PermissionHostData {
+	toolName?: string;
+	toolUseId?: string;
+	payloadCleared?: boolean;
+	toolDetailRef?: { toolCallId?: string; messageId?: string };
+	status?: string;
+	isTerminal?: boolean;
+}
+
+export function permissionHostData(data: unknown): PermissionHostData {
+	return data && typeof data === "object" ? (data as PermissionHostData) : {};
+}
+
+/** Never offer questions belonging to the latest Ask on every historical namesake. */
+export function ownsQuestionSlot(data: unknown, meta: VListToolMeta | undefined): boolean {
+	const ref = permissionHostData(data).toolDetailRef;
+	const owner = meta?.toolCallId;
+	if (owner && ref?.toolCallId) return ref.toolCallId === owner;
+	if (meta?.ambiguous) return false;
+	return !meta?.messageId || !ref?.messageId || meta.messageId === ref.messageId;
+}
+
 export function findPendingForKey(
 	specKey: string,
 	pendingPermissions: readonly PendingPermission[],
+	host?: PermissionHostData,
 ): PendingPermission | null {
-	const toolUseId = toolUseIdFromSpecKey(specKey);
-	if (!toolUseId) return null;
-	for (const perm of pendingPermissions) {
-		if (perm.toolUseId === toolUseId) return perm;
-	}
-	return null;
+	const toolUseId = host?.toolUseId ?? toolUseIdFromSpecKey(specKey);
+	if (!toolUseId || host?.isTerminal || TERMINAL_TOOL_ROW_STATUSES.has(host?.status ?? ""))
+		return null;
+	const pk = host?.toolDetailRef?.toolCallId;
+	if (!pk && specKey !== `tool-${toolUseId}`) return null;
+	return matchPendingPermission(toolUseId, pendingPermissions, pk);
 }
 
 /**
@@ -146,13 +187,19 @@ export function decidePermissionSlot(
 	specKey: string,
 	pendingPermissions: readonly PendingPermission[] | undefined,
 	reflections: ReadonlyMap<string, VListReflectionSource> | undefined,
+	host?: PermissionHostData,
 ): PermissionSlotDecision {
 	if (!isPermissionHostRow(specKind)) return NO_SLOT;
-	const toolUseId = toolUseIdFromSpecKey(specKey);
-	const pending = pendingPermissions ? findPendingForKey(specKey, pendingPermissions) : null;
+	const toolUseId = host?.toolUseId ?? toolUseIdFromSpecKey(specKey);
+	const pending = pendingPermissions ? findPendingForKey(specKey, pendingPermissions, host) : null;
 
 	if (REFLECTION_HOST_KINDS.has(specKind) && toolUseId) {
-		const reflection = resolveRowReflection(reflections?.get(toolUseId), pending);
+		const source = reflections?.get(toolUseId);
+		const pk = host?.toolDetailRef?.toolCallId ?? pending?.id;
+		const reflection = resolveRowReflection(
+			pk && source?.toolCallId && source.toolCallId !== pk ? undefined : source,
+			pending,
+		);
 		if (reflection && reflection.status !== "awaiting_user") {
 			return {
 				kind: "reflection",

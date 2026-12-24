@@ -127,7 +127,7 @@ function InlineLines({
 		>
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{
 						position: "absolute",
@@ -142,7 +142,7 @@ function InlineLines({
 					<LineFragments>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								<FragmentGap gapBefore={frag.gapBefore} />
@@ -224,7 +224,7 @@ export function RenderAskUserQuestion({
 					if (block.kind === "inline") {
 						return (
 							<AskInlineRow
-								// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+								// blocks are a stable ordered list
 								key={index}
 								block={block}
 								meta={meta}
@@ -237,7 +237,7 @@ export function RenderAskUserQuestion({
 					// Fixed rows: textarea placeholder, badge, countdown, buttons.
 					return (
 						<AskFixedRow
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							meta={meta}
 							frameTop={bf.top}
@@ -448,7 +448,7 @@ export function RenderInlinePermission({
 				const bf = frame.blocks[index]!;
 				return (
 					<PermFixedRow
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+						// rows are a stable ordered list
 						key={index}
 						meta={meta}
 						frameTop={bf.top}

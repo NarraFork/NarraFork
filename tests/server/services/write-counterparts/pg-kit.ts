@@ -126,8 +126,7 @@ export function makePostgresKit(pgDb: BunSQLDatabase): EquivalenceKit {
 				.from(revertOperationFiles)
 				.where(eq(revertOperationFiles.id, fileId));
 			const row = rows[0] as
-				| typeof import("../../../../server/db/schema").revertOperationFiles.$inferSelect
-				| undefined;
+				typeof import("../../../../server/db/schema").revertOperationFiles.$inferSelect | undefined;
 			if (!row || row.revertOperationId !== planId) throw new Error("plan file vanished");
 			return {
 				id: row.id,

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb, getTestDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -9,7 +10,7 @@ import {
 } from "../../db/schema";
 import type { AgentEvent } from "../../lib/agent/types";
 import { DbBusyError } from "../../lib/db-busy";
-import { DEFAULT_DB_RETRY_POLICY, setDbRetryDefaultsForTests } from "../../lib/db-resilience";
+import { RUN_DB_RETRY_POLICY, setDbRetryDefaultsForTests } from "../../lib/db-resilience";
 import { eventBus } from "../../lib/event-bus";
 import { messageVersionOf } from "../narrator-runtime-counters";
 import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
@@ -252,7 +253,8 @@ describe("detached tool result durable settlement", () => {
 			// The budget ran out: a typed DB_BUSY with the driver error kept as its cause.
 			expect(outcome).toBeInstanceOf(DbBusyError);
 			expect((outcome as DbBusyError).cause).toBe(failure);
-			expect(clockMs).toBeLessThanOrEqual(DEFAULT_DB_RETRY_POLICY.budgetMs);
+			// A tool result is a write the run waits on: it gets the run budget (withRunDbRetry).
+			expect(clockMs).toBeLessThanOrEqual(RUN_DB_RETRY_POLICY.budgetMs);
 			expect(update).toHaveBeenCalledTimes(1);
 			expect(transaction).toHaveBeenCalledTimes((outcome as DbBusyError).attempts);
 			expect(transaction.mock.calls.length).toBeGreaterThan(5);
@@ -382,11 +384,11 @@ describe("detached tool result durable settlement", () => {
 		await seed();
 		const old = await row();
 		if (!old) throw new Error("missing fixture");
-		await db.insert(narratorToolCalls).values({
+		insertToolCalls(db, {
 			...old,
 			id: "new-attempt",
 			executionAttempt: 2,
-			legacyOutputJson: "new output",
+			outputJson: "new output",
 			status: "success",
 		});
 		await persistDetachedToolResult("owner", result());

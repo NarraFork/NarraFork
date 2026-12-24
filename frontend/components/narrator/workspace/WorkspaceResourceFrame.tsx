@@ -22,7 +22,7 @@ export function WorkspaceResourceFrame({
 	props,
 	children,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: resource frames only use panel api, never heterogeneous params.
+	// resource frames only use panel api, never heterogeneous params.
 	props: IDockviewPanelProps<any>;
 	children: ReactNode;
 }) {
@@ -72,8 +72,9 @@ export function WorkspaceResourceFrame({
 				: undefined;
 		setHighlighted(directorHost ?? target?.group.element ?? null);
 	};
+	// Escape belongs to the temporary panel; closing it also removes its tooltip.
 	const pinAction = temporary ? (
-		<Tooltip label={label} withinPortal>
+		<Tooltip label={label} withinPortal closeOnEscape={false}>
 			<span className="nodrag" style={{ display: "flex", flexShrink: 0 }}>
 				<ActionIcon
 					className="nodrag"

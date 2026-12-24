@@ -14,7 +14,6 @@ import type {
 	UsageStackedTimeSeriesResponse,
 	UserUsageTotalsResponse,
 } from "@frontend/types/usage-history";
-
 import { ApiError, authorizedFetch, readFetchError } from "./api/client";
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -91,11 +90,11 @@ export const usageHistoryApi = {
 	/**
 	 * 获取使用统计
 	 */
-	async getStats(filters: UsageHistoryFilters): Promise<UsageHistoryStats> {
+	async getStats(filters: UsageHistoryFilters, signal?: AbortSignal): Promise<UsageHistoryStats> {
 		const params = new URLSearchParams();
 		appendUsageHistoryFilters(params, filters);
 
-		return fetchJson(`/api/usage-history/stats?${params.toString()}`);
+		return fetchJson(`/api/usage-history/stats?${params.toString()}`, signal);
 	},
 
 	/**
@@ -103,20 +102,20 @@ export const usageHistoryApi = {
 	 */
 	async getTimeSeries(
 		filters: UsageHistoryFilters,
-		options: { granularity?: UsageHistoryGranularity } = {},
+		options: { granularity?: UsageHistoryGranularity; signal?: AbortSignal } = {},
 	): Promise<UsageHistoryTimeSeriesResponse> {
 		const params = new URLSearchParams();
 		appendUsageHistoryFilters(params, filters);
 		if (options.granularity) params.append("granularity", options.granularity);
 
-		return fetchJson(`/api/usage-history/timeseries?${params.toString()}`);
+		return fetchJson(`/api/usage-history/timeseries?${params.toString()}`, options.signal);
 	},
 
 	/**
 	 * 获取历史中出现过的 provider 列表
 	 */
-	async listProviders(): Promise<UsageHistoryProvidersResponse> {
-		return fetchJson("/api/usage-history/providers");
+	async listProviders(signal?: AbortSignal): Promise<UsageHistoryProvidersResponse> {
+		return fetchJson("/api/usage-history/providers", signal);
 	},
 
 	/**
@@ -151,6 +150,7 @@ export const usageHistoryApi = {
 			dimension: UsageBreakdownDimension;
 			metric: UsageBreakdownMetric;
 			cluster?: boolean;
+			signal?: AbortSignal;
 		},
 	): Promise<UsageBreakdownResponse> {
 		const params = new URLSearchParams();
@@ -158,7 +158,7 @@ export const usageHistoryApi = {
 		params.append("dimension", options.dimension);
 		params.append("metric", options.metric);
 		if (options.cluster != null) params.append("cluster", options.cluster ? "true" : "false");
-		return fetchJson(`/api/usage-history/breakdown?${params.toString()}`);
+		return fetchJson(`/api/usage-history/breakdown?${params.toString()}`, options.signal);
 	},
 
 	/**
@@ -172,6 +172,7 @@ export const usageHistoryApi = {
 			granularity?: UsageHistoryGranularity;
 			topN?: number;
 			cluster?: boolean;
+			signal?: AbortSignal;
 		},
 	): Promise<UsageStackedTimeSeriesResponse> {
 		const params = new URLSearchParams();
@@ -181,6 +182,6 @@ export const usageHistoryApi = {
 		if (options.granularity) params.append("granularity", options.granularity);
 		if (options.topN) params.append("topN", options.topN.toString());
 		if (options.cluster != null) params.append("cluster", options.cluster ? "true" : "false");
-		return fetchJson(`/api/usage-history/timeseries-stacked?${params.toString()}`);
+		return fetchJson(`/api/usage-history/timeseries-stacked?${params.toString()}`, options.signal);
 	},
 };

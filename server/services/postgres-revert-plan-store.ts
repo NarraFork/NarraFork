@@ -85,7 +85,7 @@ import type {
 	RevertPlanOwner,
 	RevertPlanSummary,
 } from "./revert-plan-service";
-import { revertPlanInternals as I, REVERT_PLAN_BATCH_ITEMS } from "./revert-plan-service";
+import { REVERT_PLAN_BATCH_ITEMS, revertPlanInternals as I } from "./revert-plan-service";
 
 /** Transaction handle as produced by `db.transaction(async (tx) => …`. PG-side only. */
 type Tx = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
@@ -333,8 +333,7 @@ export class PostgresRevertPlanStore {
 			.from(fileChangeScopes)
 			.where(eq(fileChangeScopes.id, identity.scopeId));
 		const scope = rows[0] as
-			| (Parameters<typeof createFileChangeIdentity>[0] & { status: string })
-			| undefined;
+			(Parameters<typeof createFileChangeIdentity>[0] & { status: string }) | undefined;
 		if (!scope) {
 			throw I.fail("TARGET_UNVERIFIED", "Recorded scope metadata is required");
 		}

@@ -6,8 +6,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import type { WorkspaceContext } from "@shared/workspace-context";
+import { localWorkspaceContext } from "../workspace-context-service";
 import { buildKit, type KitBuildRun, readKit, readKitBundle } from "./kit";
 import { kitFileSha256, resetKitSigningKeyForTest, signKitFields } from "./kit-signature";
+import { buildGenUiPreview } from "./preview";
 
 const KIT = ".narrafork/gen_ui/kit";
 // Worktrees may resolve dependencies from the main checkout rather than their own root.
@@ -318,6 +320,23 @@ describe("component kit state", () => {
 		expect(files).not.toContain(first.bundle.replace("dist/", ""));
 	});
 
+	test("kit versions follow runtime bytes and exports, not rebuild time or filenames", async () => {
+		const f = await project({ [`${KIT}/kit.json`]: manifest([{ name: "A", from: "./a" }]) });
+		const first = await f.record("alpha", { "style.css": "a{}" });
+		const rebuilt = await f.record("alpha", { "style.css": "a{}" });
+		expect(rebuilt.bundle).not.toBe(first.bundle);
+		expect(rebuilt.status.hash).toBe(first.status.hash);
+		expect((await f.bundle()).hash).toBe(first.status.hash!);
+		const edited = await f.record("bravo", { "style.css": "a{}" });
+		expect(edited.status.hash).not.toBe(first.status.hash);
+		const restyled = await f.record("bravo", { "style.css": "b{}" });
+		expect(restyled.status.hash).not.toBe(edited.status.hash);
+		await writeFile(join(f.root, KIT, "kit.json"), manifest([{ name: "B", from: "./b" }]));
+		expect((await f.record("bravo", { "style.css": "b{}" })).status.hash).not.toBe(
+			restyled.status.hash,
+		);
+	});
+
 	test("metadata is a workspace file: names in it cannot point the host outside dist/", async () => {
 		const f = await project({
 			[`${KIT}/kit.json`]: manifest([{ name: "A", from: "./a" }]),
@@ -447,6 +466,54 @@ describe("component kit state", () => {
 		expect(failed.ok).toBe(false);
 		expect(await readFile(join(f.root, KIT, "dist/style.css"), "utf8")).toBe(css);
 		expect(await f.bundle()).toMatchObject({ js, css });
+	});
+
+	test("a pre-Git card carries only its original signed kit, rechecked even on a compile cache hit", async () => {
+		const f = await project({
+			[`${KIT}/kit.json`]: manifest([{ name: "A", from: "./a" }]),
+			".narrafork/gen_ui/demo/App.tsx": 'import {A} from "kit"; export default () => <A />',
+		});
+		const root = (await f.backend.resolvePathIdentity(f.root)).canonicalPath;
+		Object.assign(f.workspace, localWorkspaceContext(root, 1, undefined, undefined));
+		const built = await f.record("globalThis.__nfKit = {};", { "style.css": ".a{}" });
+		const original = await f.bundle();
+		const current = localWorkspaceContext(root, 1, undefined, {
+			rootPath: root,
+			workspaceKey: "after-init",
+			repositoryKey: "new-repo",
+		});
+		let builds = 0;
+		const read = () =>
+			buildGenUiPreview(
+				"n",
+				"actor",
+				{
+					version: 1,
+					deviceId: "local",
+					toolUseId: "use",
+					toolCallId: "call",
+					cwd: root,
+					directory: join(root, ".narrafork/gen_ui/demo"),
+					entry: "App.tsx",
+					workspaceKey: f.workspace.contextKey,
+					title: "demo",
+				},
+				f.options.signal,
+				{
+					workspace: async () => current,
+					backend: () => f.backend,
+					authorize: async (_n, _u, _d, path) => path,
+					compile: async (_files, _signal, kit) => {
+						builds++;
+						expect(kit?.components).toEqual(["A"]);
+						return { js: "render()", css: "" };
+					},
+				},
+			);
+		expect((await read()).kit).toEqual({ hash: original.hash, bundle: original });
+		await writeFile(join(root, KIT, built.bundle), "replaced");
+		await expect(read()).rejects.toThrow("no built component kit");
+		expect(builds).toBe(1);
 	});
 
 	test("a signed kit copied into another workspace is not served", async () => {

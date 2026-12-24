@@ -92,8 +92,8 @@ test("every production run entry supplies identity or explicitly relies on its o
 				const name = ts.isIdentifier(expr)
 					? expr.text
 					: ts.isPropertyAccessExpression(expr) &&
-							ts.isIdentifier(expr.expression) &&
-							["session", "narratorSession", "sessionService"].includes(expr.expression.text)
+						  ts.isIdentifier(expr.expression) &&
+						  ["session", "narratorSession", "sessionService"].includes(expr.expression.text)
 						? expr.name.text
 						: undefined;
 				if (name && entryNames.has(name)) {

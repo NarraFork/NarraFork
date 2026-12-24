@@ -1,5 +1,6 @@
+import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
-import { type WorkspacePathFlavor, withDeviceDirectory } from "@shared/workspace-directories";
+import { withDeviceDirectory, type WorkspacePathFlavor } from "@shared/workspace-directories";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
 import type { ToolCallBinding, ToolUpdateExecutionLease } from "../lib/agent/types";
 import { ValidationError } from "../lib/errors";
@@ -10,12 +11,12 @@ import type { Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
 import {
 	expandAllowedPoolForDisplay,
-	normalizeAutoModelValueForSave,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
+import { normalizeSubagentModelArgument } from "../lib/settings/provider";
 import { runDeadlineAt } from "../lib/validators/runtime-registration";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { compileDelegationPolicy } from "./agent-runtime/policy";
@@ -93,6 +94,9 @@ export interface RunSubagentInput {
 	rootTurnId?: string;
 	toolUseId: string;
 	subagentType: string;
+	/** An omitted preset keeps the default model pool but inherits the delegable tools. */
+	inheritCapabilities?: boolean;
+	capabilities?: AgentCapabilityChanges;
 	prompt?: string;
 	task?: string;
 	/**
@@ -169,7 +173,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 	const appendix = input.appendix?.trim();
 	const text = appendix ? `${asked}\n\n${appendix}` : asked;
 	const subagentType = customSubagentService.canonicalTemplateName(input.subagentType);
-	const explicitModel = input.model ? normalizeAutoModelValueForSave(input.model) : input.model;
+	const explicitModel = input.model ? normalizeSubagentModelArgument(input.model) : input.model;
 	const timeoutMs = resolveOptionalExecutionTimeout(input.timeoutMs, BACKGROUND_TASK_TIMEOUT_MS);
 	const customDef = await customSubagentService.resolveTemplateDefinition(subagentType);
 	const systemPrompt = await buildDelegationBasePrompt(
@@ -191,6 +195,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		template: subagentType,
 		customDefinition: customDef,
 		outlineSession: parent.taskBackend === "outline",
+		inheritCapabilities: input.inheritCapabilities,
 	});
 	const parentTraits = await resolveEffectiveTraits({
 		narratorTraits: parent.traits,
@@ -260,6 +265,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 			model: choice.storedModel,
 			reasoningEffort: effort,
 			runtimePolicy,
+			capabilities: input.capabilities,
 		});
 		const id = subagent.id;
 		unstartedId = id;

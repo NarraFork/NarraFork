@@ -202,7 +202,7 @@ describe("pooled provider", () => {
 				const finish = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 				const calls: string[] = [];
 				let attempts = 0;
-				let lateDiagnosticValid: (() => boolean) | undefined;
+				let lateCredentialValid: (() => boolean) | undefined;
 				const { build } = fakeBuild({});
 				const pool = new PooledProvider(PROVIDER, (key) => {
 					const secret = key.apiKey;
@@ -233,7 +233,7 @@ describe("pooled provider", () => {
 									...params("concurrent"),
 									model: "m",
 									onRequestStart: (info) => {
-										lateDiagnosticValid = info?.validateDiagnosticCredential;
+										lateCredentialValid = info?.validateCredential;
 									},
 								}),
 							)
@@ -246,7 +246,7 @@ describe("pooled provider", () => {
 					reportKeyFault(first, new ApiError(429, "retry-after: 7"));
 					const cooldown = keyCooldown(first.id);
 					expect(cooldown).toBeDefined();
-					const validateA = lateDiagnosticValid;
+					const validateA = lateCredentialValid;
 					finish[0].resolve();
 					expect(await firstRequest).toEqual(
 						operation === "chat"
@@ -259,12 +259,13 @@ describe("pooled provider", () => {
 						await expect(
 							drain(
 								pool.chat({
-									...params("diagnostic"),
+									...params("replay"),
 									model: "m",
-									diagnosticFork: { suffix: "probe", credentialId: first.id },
+									additionalMessages: [{ role: "user", content: "probe" }],
+									replay: { credentialId: first.id },
 								}),
 							),
-						).rejects.toThrow("parent diagnostic credential is unavailable");
+						).rejects.toThrow("parent credential is unavailable");
 					}
 					finish[1].resolve();
 					const selected = lateOutcome === "401" ? backup : first;
@@ -364,7 +365,7 @@ describe("pooled provider", () => {
 		const started = Promise.withResolvers<void>();
 		const finish = Promise.withResolvers<void>();
 		let sends = 0;
-		let validateDiagnosticCredential: (() => boolean) | undefined;
+		let validateCredential: (() => boolean) | undefined;
 		let settled: Promise<unknown> | undefined;
 		setOutboundFetchOverrideForTest(async (_input, init) => {
 			const succeeds = String(init?.body).includes("root-nonstream-success");
@@ -387,14 +388,14 @@ describe("pooled provider", () => {
 					tools: [],
 					toolResults: [],
 					onRequestStart: (info) => {
-						validateDiagnosticCredential = info?.validateDiagnosticCredential;
+						validateCredential = info?.validateCredential;
 					},
 				}),
 			).catch((error: unknown) => error);
 			const oldSuccess = adapter.generateWithMeta("root-nonstream-success", model);
 			settled = Promise.allSettled([oldStream, oldSuccess]);
 			await started.promise;
-			expect(adapter.isDiagnosticConnectionCurrent?.()).toBe(true);
+			expect(adapter.isConnectionCurrent?.()).toBe(true);
 			const root = settings.customApiProviders?.find((entry) => entry.id === PROVIDER);
 			if (!root) throw new Error("missing root connection");
 			saveSettings({
@@ -405,8 +406,8 @@ describe("pooled provider", () => {
 						: entry,
 				),
 			});
-			expect(adapter.isDiagnosticConnectionCurrent?.()).toBe(false);
-			expect(validateDiagnosticCredential?.()).toBe(false);
+			expect(adapter.isConnectionCurrent?.()).toBe(false);
+			expect(validateCredential?.()).toBe(false);
 			reportKeyFault(first, new ApiError(429, "retry-after: 7"));
 			const newCooldown = keyCooldown(first.id);
 			expect(newCooldown).toBeDefined();
@@ -562,31 +563,64 @@ describe("pooled provider", () => {
 		expect(calls).toEqual([]);
 	});
 
-	test("a diagnostic fork prepares only its pinned key without affinity changes or fault penalties", async () => {
+	test("a replay rejects missing, edited or ineligible keys instead of selecting a replacement", async () => {
 		const second = store().add(PROVIDER, { apiKey: "sk-two" });
-		const { build, calls } = fakeBuild({ "sk-two": [new ApiError(402, "diagnostic failure")] });
+		const { build, calls } = fakeBuild({});
+		let eligible = true;
+		const pool = new PooledProvider(PROVIDER, build, (key) => key.id === second.id && eligible);
+		let validateCredential: (() => boolean) | undefined;
+		await drain(
+			pool.chat({
+				...params("original"),
+				model: "m",
+				onRequestStart: (info) => {
+					validateCredential = info?.validateCredential;
+				},
+			}),
+		);
+		const replay = (credentialId?: string) =>
+			drain(
+				pool.chat({
+					...params("replay"),
+					model: "m",
+					replay: { credentialId, validateCredential },
+				}),
+			);
+		expect(validateCredential?.()).toBe(true);
+		await expect(replay()).rejects.toThrow("parent credential is unavailable");
+		eligible = false;
+		expect(validateCredential?.()).toBe(false);
+		await expect(replay(second.id)).rejects.toThrow("parent credential is unavailable");
+		eligible = true;
+		store().update(second.id, { apiKey: "changed" });
+		expect(validateCredential?.()).toBe(false);
+		await expect(replay(second.id)).rejects.toThrow("parent credential is unavailable");
+		expect(calls).toEqual(["sk-two"]);
+	});
+
+	test("a replay prepares only its pinned key without affinity changes or fault penalties", async () => {
+		const second = store().add(PROVIDER, { apiKey: "sk-two" });
+		const { build, calls } = fakeBuild({ "sk-two": [new ApiError(402, "replay failure")] });
 		const prepared: string[] = [];
 		const pool = new PooledProvider(PROVIDER, (key) => {
 			const adapter = build(key);
-			let model: string | undefined;
 			adapter.prepareForModel = (value) => {
-				model = value;
+				expect(value).toBe("m");
 				prepared.push(key.id);
 			};
-			adapter.supportsDiagnosticFork = (value, id) => model === value && id === key.id;
 			return adapter;
 		});
 		expect(selectProviderKey(PROVIDER, "parent")?.id).toBe(PROVIDER);
-		expect(pool.supportsDiagnosticFork("m", second.id)).toBe(true);
 		await expect(
 			drain(
 				pool.chat({
 					...params("parent"),
 					model: "m",
-					diagnosticFork: { suffix: "probe", credentialId: second.id },
+					additionalMessages: [{ role: "user", content: "probe" }],
+					replay: { credentialId: second.id },
 				}),
 			),
-		).rejects.toThrow("diagnostic failure");
+		).rejects.toThrow("replay failure");
 		expect(prepared).toEqual([second.id]);
 		expect(calls).toEqual(["sk-two"]);
 		expect(selectProviderKey(PROVIDER, "parent")?.id).toBe(PROVIDER);

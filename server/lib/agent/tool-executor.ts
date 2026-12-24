@@ -1,4 +1,5 @@
 import { isCheckpointStop } from "@server/services/agent-runtime/checkpoint-stop";
+import { COMPUTER_USE_TOOL } from "@server/services/agent-runtime/policy";
 import {
 	isAdminToolExecutionAllowed,
 	mcpServerMarker,
@@ -18,7 +19,10 @@ import {
 } from "@server/services/update-coordinator";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
+import type { ZodError } from "zod/v4";
+import { COMPUTER_USE_DISABLED_MESSAGE, isComputerUseEnabled } from "../computer-use/access";
 import { logger } from "../logger";
+import { runMainThreadEntry } from "../main-thread/entries";
 import {
 	getOutlineSpecMovedHint,
 	getOutlineSpecUnavailableHint,
@@ -57,6 +61,7 @@ import {
 } from "./pipeline-state";
 import { isBashToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
+import { questionHookInput, questionHookOutput } from "./tools/question";
 import { isPlanReviewLoop } from "./tools/reflection-description";
 import { truncateOutput } from "./truncate";
 import type {
@@ -65,6 +70,7 @@ import type {
 	AllowPermissionResult,
 	ToolCallBinding,
 	ToolContext,
+	ToolDefinition,
 	ToolExecutionEndpointRequest,
 	ToolExecutionPlan,
 	ToolExecutionTarget,
@@ -376,6 +382,12 @@ export async function freezeToolExecutionTarget(
 	return (await freezeToolExecution(tu, config))?.target;
 }
 
+function validationErrorOutput(tool: ToolDefinition, error: ZodError, input: unknown): string {
+	return tool.formatValidationError
+		? tool.formatValidationError(error, input)
+		: `Invalid parameters: ${error.message}`;
+}
+
 function executionTargetMetadata(
 	target: ToolExecutionTarget | undefined,
 	metadata?: Record<string, unknown>,
@@ -675,9 +687,8 @@ async function acquireFinalToolExecution(
 		if (state.deferred) {
 			resumed = true;
 			const deferred = state.deferred;
-			const { toolContinuationService } = await import(
-				"@server/services/tool-continuation-service"
-			);
+			const { toolContinuationService } =
+				await import("@server/services/tool-continuation-service");
 			if (!deferred.carryover)
 				await toolContinuationService.checkpoint({
 					toolCallId: deferred.toolCallId,
@@ -799,8 +810,14 @@ export function executeTool(
 	options: ExecuteToolOptions = {},
 ): Promise<ToolExecResult> {
 	// SQL tracing (NF_SQL_TRACE): statements run by this tool call are attributed to it.
-	return withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
-		executeToolUntraced(tu, config, options),
+	return runMainThreadEntry(
+		"tool",
+		() => `tool ${tu.name}`,
+		() =>
+			withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
+				executeToolUntraced(tu, config, options),
+			),
+		{ narratorId: config.narratorId },
 	);
 }
 
@@ -851,8 +868,7 @@ async function executeToolUntraced(
 		? (tu.name as "Write" | "Edit" | "StructSed")
 		: undefined;
 	let preparedNoDispatch:
-		| Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>>
-		| undefined;
+		Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>> | undefined;
 	const proofContext = (): ToolContext => ({
 		narratorId: config.narratorId,
 		cwd: config.cwd,
@@ -880,13 +896,11 @@ async function executeToolUntraced(
 		if (config.prepareToolNoDispatch) {
 			preparedNoDispatch = await config.prepareToolNoDispatch(proofContext(), fileToolName);
 		} else if (!config.recordToolNoDispatch) {
-			const { getDefaultLocalFileChangeRuntime } = await import(
-				"@server/services/file-change-runtime"
-			);
-			preparedNoDispatch = await (await getDefaultLocalFileChangeRuntime()).prepareHostNoDispatch(
-				proofContext(),
-				fileToolName,
-			);
+			const { getDefaultLocalFileChangeRuntime } =
+				await import("@server/services/file-change-runtime");
+			preparedNoDispatch = await (
+				await getDefaultLocalFileChangeRuntime()
+			).prepareHostNoDispatch(proofContext(), fileToolName);
 		}
 	};
 	const persistNoDispatch = async (
@@ -911,15 +925,11 @@ async function executeToolUntraced(
 				} else if (config.recordToolNoDispatch) {
 					await config.recordToolNoDispatch(proofContext(), fileToolName, reason, claimed);
 				} else {
-					const { getDefaultLocalFileChangeRuntime } = await import(
-						"@server/services/file-change-runtime"
-					);
-					await (await getDefaultLocalFileChangeRuntime()).recordHostNoDispatch(
-						proofContext(),
-						fileToolName,
-						reason,
-						claimed,
-					);
+					const { getDefaultLocalFileChangeRuntime } =
+						await import("@server/services/file-change-runtime");
+					await (
+						await getDefaultLocalFileChangeRuntime()
+					).recordHostNoDispatch(proofContext(), fileToolName, reason, claimed);
 				}
 			});
 		} catch (error) {
@@ -1100,6 +1110,18 @@ async function executeToolUntraced(
 			}
 		}
 
+		// The arguments are checked again after permission, for every tool.
+		if (tool.validateBeforePermission) {
+			const parsed = tool.parameters.safeParse(tu.input);
+			if (!parsed.success) {
+				return {
+					output: validationErrorOutput(tool, parsed.error, tu.input),
+					isError: true,
+					durationMs: 0,
+				};
+			}
+		}
+
 		// Freeze the execution backend and path identity before permission handling. A
 		// live session persists this callback before it can display/await approval.
 		// When re-running a previously frozen call, seed the resolver with that identity so
@@ -1168,6 +1190,28 @@ async function executeToolUntraced(
 				options.preGrantedPermission ??
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
+					// Only the runtime, never a model argument, identifies an interactive host run.
+					// The execution principal is not enough: agent wakes and IM messages carry it too.
+					modelRoutingActorId:
+						tu.name === "ModelRouting" &&
+						config.getPersonalInputUserId?.() === config.userId &&
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop
+							? (config.userId ?? undefined)
+							: undefined,
+					worktreeActorId:
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop &&
+						config.allowLocalExecution !== false &&
+						(tu.name === "Team" ||
+							(tu.name === "RemoveWorktree" &&
+								config.workspaceContext?.capabilities.switchDirectory))
+							? (config.userId ?? undefined)
+							: undefined,
 					suppressAttention: options.suppressAttention,
 					executionBackend: frozenExecution?.backend,
 					executionTarget: frozenExecution?.target,
@@ -1179,9 +1223,8 @@ async function executeToolUntraced(
 					onInputResolved: frozenExecution
 						? async (resolvedInput) => {
 								if (config.requireToolCallBinding && toolCallBinding) {
-									const { persistPermissionResolvedInput } = await import(
-										"@server/services/tool-final-start-authorization"
-									);
+									const { persistPermissionResolvedInput } =
+										await import("@server/services/tool-final-start-authorization");
 									await persistPermissionResolvedInput(
 										config.narratorId,
 										tu.toolUseId,
@@ -1254,6 +1297,16 @@ async function executeToolUntraced(
 			};
 		}
 
+		// Keep the policy event (including the ability to block it) without sending
+		// request definitions, receipts or answers to existing command / HTTP hooks.
+		const privateRequest =
+			tu.name === "GenUI" &&
+			(tu.input.action === "request" || permission.updatedInput?.action === "request");
+		const hookInput = () => {
+			if (privateRequest) return { action: "request" };
+			if (tu.name === "GenUI" && "_raw" in tu.input) return {};
+			return truncateToolInput(tu.name === "Question" ? questionHookInput(tu.input) : tu.input);
+		};
 		// PreToolUse hook check — fail-open: if the hook itself errors (timeout,
 		// crash, network failure), we log a warning and let the tool execute.
 		// Only an explicit "blocked" outcome prevents execution.
@@ -1261,7 +1314,7 @@ async function executeToolUntraced(
 			try {
 				const hookResult = await config.hookHandler("PreToolUse", {
 					tool_name: tu.name,
-					tool_input: truncateToolInput(tu.input),
+					tool_input: hookInput(),
 					tool_use_id: tu.toolUseId,
 				});
 				if (hookResult.outcome === "blocked") {
@@ -1367,9 +1420,7 @@ async function executeToolUntraced(
 		const parsed = tool.parameters.safeParse(effectiveInput);
 		if (!parsed.success) {
 			return {
-				output: tool.formatValidationError
-					? tool.formatValidationError(parsed.error, effectiveInput)
-					: `Invalid parameters: ${parsed.error.message}`,
+				output: validationErrorOutput(tool, parsed.error, effectiveInput),
 				isError: true,
 				durationMs: Date.now() - start,
 				permissionStartedAt,
@@ -1709,9 +1760,8 @@ async function executeToolUntraced(
 				let authorizeFinalStart = config.onToolExecutionFinalAuthorization;
 				if (!authorizeFinalStart && config.requireToolCallBinding && !config.reflectionLoop) {
 					// Durable recovery/direct runners must not silently omit the production gate.
-					const { buildFinalToolStartAuthorization } = await import(
-						"@server/services/tool-final-start-authorization"
-					);
+					const { buildFinalToolStartAuthorization } =
+						await import("@server/services/tool-final-start-authorization");
 					authorizeFinalStart = buildFinalToolStartAuthorization(config);
 				}
 				const finalTicket = authorizeFinalStart
@@ -1724,10 +1774,28 @@ async function executeToolUntraced(
 					: undefined;
 				if (authorizeFinalStart && typeof finalTicket?.assertStillCurrent !== "function")
 					throw new Error("Final authorization did not return a synchronous policy fence");
+				if (finalTicket?.worktreeRemovalAuthorization) {
+					ctx.worktreeRemovalAuthorization = finalTicket.worktreeRemovalAuthorization;
+				}
+				// Keep this invocation's authority local: parallel calls can start under different ceilings.
+				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
+				if (finalTicket?.genUiPreviewOnly) ctx.genUiPreviewOnly = true;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
 					if (!finalTicket) throw new Error("A final execution permission fence is required");
+					// A routing write can queue behind the settings lock after tool admission, and a
+					// desktop call behind another session's.
+					// An immutable epoch declaration isn't a live session load or capability.
+					if (
+						(tu.name === "ModelRouting" || tu.name === COMPUTER_USE_TOOL) &&
+						((config.toolLoading?.managed.has(tu.name) &&
+							config.isToolLoaded?.(tu.name) === false) ||
+							config.toolFilter?.(tool) === false)
+					)
+						throw new Error(`${tu.name} was unloaded or disabled before the write.`);
+					if (tu.name === COMPUTER_USE_TOOL && !isComputerUseEnabled())
+						throw new Error(COMPUTER_USE_DISABLED_MESSAGE);
 					finalTicket.assertStillCurrent();
 				};
 				config.signal.throwIfAborted();
@@ -1773,12 +1841,13 @@ async function executeToolUntraced(
 
 			// PostToolUse hook (fire-and-forget, non-blocking)
 			if (config.hookHandler) {
+				const output = tu.name === "Question" ? questionHookOutput(result) : result.output;
 				config
 					.hookHandler("PostToolUse", {
 						tool_name: tu.name,
-						tool_input: truncateToolInput(tu.input),
+						tool_input: hookInput(),
 						tool_use_id: tu.toolUseId,
-						tool_output: result.output.slice(0, 2000),
+						tool_output: privateRequest ? "" : output.slice(0, 2000),
 						tool_is_error: result.isError ?? false,
 					})
 					.catch((err) => {
@@ -1932,9 +2001,8 @@ async function executeToolUntraced(
 		if (tu.name === "RequestPermissionRule" && toolCallBinding && !permissionRuleCheckpointPaused) {
 			// Final deny, abort, routing failures and every early return must close an
 			// unconsumed approval. The service CAS protects applied/existing/denied receipts.
-			const { terminatePermissionRuleRequest } = await import(
-				"@server/services/permission-rule-request-service"
-			);
+			const { terminatePermissionRuleRequest } =
+				await import("@server/services/permission-rule-request-service");
 			terminatePermissionRuleRequest({
 				narratorId: config.narratorId,
 				toolCallId: toolCallBinding.toolCallId,

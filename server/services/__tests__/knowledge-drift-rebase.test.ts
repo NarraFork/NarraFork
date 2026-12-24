@@ -10,9 +10,10 @@
  * Runs against a real isolated DB under a temp NARRAFORK_HOME (FTS triggers + ACL +
  * branch service all exercised).
  */
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { db } from "../../db";
 import { users } from "../../db/schema";
+import * as diffClient from "../../lib/diff-worker/client";
 import { generateId } from "../../lib/id";
 import {
 	knowledgeBranchService,
@@ -165,6 +166,115 @@ describe("findDriftedDraftIds (batch) agrees with getDraftDrift", () => {
 });
 
 describe("rebaseDraft", () => {
+	test("empty draft delta retains patch headers and adopts the new main verbatim", async () => {
+		const entry = await knowledgeService.createEntry({
+			collectionId,
+			title: `EmptyDelta ${TAG}`,
+			content: "base\r\n",
+		});
+		const draft = await knowledgeBranchService.createDraft(principal, entry.id, {});
+		const current = "当前\r\nlast";
+		await knowledgeService.addRevision(entry.id, { content: current });
+		const empty = await knowledgeBranchService.getDraftDiff(principal, draft.id, {
+			against: "base",
+		});
+		expect(empty.hunks).toEqual([]);
+		expect(empty.unified).toBe(
+			`Index: entry\n${"=".repeat(67)}\n--- entry\tbase\n+++ entry\tdraft\n`,
+		);
+		const delta = await knowledgeBranchService.getDraftDiff(principal, draft.id);
+		expect(delta.unified).toContain("--- entry\tcurrent\n+++ entry\tdraft\n");
+		expect(delta.hunks[0].lines).toEqual([
+			"-当前\r",
+			"-last",
+			"\\ No newline at end of file",
+			"+base\r",
+		]);
+		expect(Bun.diff.applyPatch(current, delta.unified)).toBe("base\r\n");
+		expect(await knowledgeBranchService.rebaseDraft(principal, draft.id)).toMatchObject({
+			ok: true,
+			rebased: true,
+		});
+		expect(await knowledgeBranchService.getDraftDrift(principal, entry.id)).toMatchObject({
+			drifted: false,
+			draft: current,
+		});
+	});
+
+	test("oversized revisions fail explicitly before diffing or merging, without altering the draft", async () => {
+		const entry = await knowledgeService.createEntry({
+			collectionId,
+			title: `DiffBudget ${TAG}`,
+			content: "base\n",
+		});
+		const draft = await knowledgeBranchService.createDraft(principal, entry.id, {});
+		await knowledgeService.addRevision(entry.id, { content: "main\n" });
+		const error = { statusCode: 413, code: "KNOWLEDGE_DIFF_LIMIT" };
+		for (const content of ["x".repeat(1_000_001), "\n".repeat(100_001)]) {
+			await knowledgeBranchService.updateDraft(principal, draft.id, { content });
+			await expect(knowledgeBranchService.getDraftDiff(principal, draft.id)).rejects.toMatchObject(
+				error,
+			);
+			await expect(knowledgeBranchService.rebaseDraft(principal, draft.id)).rejects.toMatchObject(
+				error,
+			);
+			expect(await knowledgeBranchService.getDraftDrift(principal, entry.id)).toMatchObject({
+				drifted: true,
+				draft: content,
+			});
+		}
+	});
+
+	test("two legal, non-overlapping edits cannot create an oversized revision or a false conflict", async () => {
+		const base = Array.from({ length: 20 }, (_, i) => `line-${i}\n`).join("");
+		const entry = await knowledgeService.createEntry({
+			collectionId,
+			title: `MergeBudget ${TAG}`,
+			content: base,
+		});
+		const draft = await knowledgeBranchService.createDraft(principal, entry.id, {});
+		const yours = `${"x".repeat(550_000)}\n${base}`;
+		const theirs = `${base}${"y".repeat(550_000)}\n`;
+		await knowledgeBranchService.updateDraft(principal, draft.id, { content: yours });
+		const submission = await knowledgeBranchService.submitForReview(principal, draft.id, {});
+		await knowledgeService.addRevision(entry.id, { content: theirs });
+		const limit = { statusCode: 413, code: "KNOWLEDGE_DIFF_LIMIT" };
+		await expect(knowledgeBranchService.rebaseDraft(principal, draft.id)).rejects.toMatchObject(
+			limit,
+		);
+		const admin = { ...principal, role: "admin" as const };
+		await expect(
+			knowledgeBranchService.review(admin, submission.id, { verdict: "approve" }),
+		).rejects.toMatchObject(limit);
+		expect((await knowledgeBranchService.getSubmission(admin, submission.id)).status).toBe(
+			"pending",
+		);
+		expect(await knowledgeBranchService.getDraftDrift(principal, entry.id)).toMatchObject({
+			drifted: true,
+			versionsBehind: 1,
+			draft: yours,
+			current: theirs,
+		});
+	});
+
+	test("a main edit four lines away still overlaps a draft hunk", async () => {
+		const base = "one\ntwo\nthree\nfour\nfive\nsix\n";
+		const entry = await knowledgeService.createEntry({
+			collectionId,
+			title: `HunkContext ${TAG}`,
+			content: base,
+		});
+		const draft = await knowledgeBranchService.createDraft(principal, entry.id, {});
+		const yours = base.replace("one", "mine");
+		const theirs = base.replace("five", "main");
+		await knowledgeBranchService.updateDraft(principal, draft.id, { content: yours });
+		await knowledgeService.addRevision(entry.id, { content: theirs });
+		expect(await knowledgeBranchService.rebaseDraft(principal, draft.id)).toMatchObject({
+			ok: false,
+			conflict: { base, yours, theirs },
+		});
+	});
+
 	test("clean rebase: non-overlapping changes merge onto current main", async () => {
 		// Multi-paragraph body so the two edits sit in well-separated diff hunks (a realistic
 		// knowledge entry; the three-way patch only conflicts when hunk context overlaps).
@@ -244,6 +354,48 @@ describe("rebaseDraft", () => {
 		}
 	});
 
+	test("only native patch application conflicts are converted to false", async () => {
+		const { computeDiff } = await import("../../lib/diff-worker/compute");
+		const failure = new SyntaxError("invalid patch");
+		const patch = spyOn(Bun.diff, "applyPatch").mockImplementationOnce(() => {
+			throw failure;
+		});
+		try {
+			expect(() =>
+				computeDiff({
+					kind: "knowledge-merge",
+					base: "base",
+					proposed: "ours",
+					currentMain: "theirs",
+				}),
+			).toThrow(failure);
+		} finally {
+			patch.mockRestore();
+		}
+	});
+
+	test("unexpected patch failures propagate without becoming a merge conflict", async () => {
+		const entry = await knowledgeService.createEntry({
+			collectionId,
+			title: `PatchFailure ${TAG}`,
+			content: "base\n",
+		});
+		const draft = await knowledgeBranchService.createDraft(principal, entry.id, {});
+		await knowledgeBranchService.updateDraft(principal, draft.id, { content: "draft\n" });
+		await knowledgeService.addRevision(entry.id, { content: "main\n" });
+		const failure = new SyntaxError("invalid patch");
+		const patch = spyOn(diffClient, "runDiffTask").mockRejectedValueOnce(failure);
+		try {
+			await expect(knowledgeBranchService.rebaseDraft(principal, draft.id)).rejects.toBe(failure);
+		} finally {
+			patch.mockRestore();
+		}
+		expect(await knowledgeBranchService.getDraftDrift(principal, entry.id)).toMatchObject({
+			drifted: true,
+			draft: "draft\n",
+		});
+	});
+
 	test("rebase on a non-drifted draft is a no-op", async () => {
 		const entry = await knowledgeService.createEntry({
 			collectionId,
@@ -276,8 +428,7 @@ describe("search flags drifted draft hits", () => {
 
 		const res = await knowledgeService.search({ q: driftTerm, collectionId, draftUserId: userId });
 		const hit = res.find((r) => r.id === entry.id) as
-			| { fromDraft?: boolean; drifted?: boolean }
-			| undefined;
+			{ fromDraft?: boolean; drifted?: boolean } | undefined;
 		expect(hit).toBeDefined();
 		expect(hit?.fromDraft).toBe(true);
 		expect(hit?.drifted).toBe(true);

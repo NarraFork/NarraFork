@@ -7,7 +7,7 @@ import { parseHTML } from "linkedom";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import type { RetryFailedCompactResponse } from "../../../lib/api/narrators";
 import type { CompactLiveStreamEvent } from "../../../lib/compact-live-stream";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
@@ -424,193 +424,193 @@ describe("CompactSummaryModal live output and retry", () => {
 		expect(document.body.textContent).not.toContain("If this request fails, retry with Provider B");
 	});
 
-	test.each([
-		"context",
-		"segment",
-	] as const)("%s compaction queues the session model and shows its first output", async (kind) => {
-		let output!: ReadableStreamDefaultController<Uint8Array>;
-		const requests: unknown[][] = [];
-		const connections: unknown[][] = [];
-		api.streamCompactSummary = async (narratorId, messageId, offsets) => {
-			connections.push([narratorId, messageId, offsets]);
-			return new Response(
-				new ReadableStream<Uint8Array>({
-					start(controller) {
-						output = controller;
-					},
-				}),
-			);
-		};
-		api.retryFailedCompact = async (...args) => {
-			requests.push(args);
-			return { ok: true, messageId: "compact-old", queued: true, pendingModel: "other:model" };
-		};
-		let terminal = false;
-		api.getCompactSummary = async () =>
-			terminal ? failedDetail() : { ...initial, streamVersion: 1 };
-		api.getSegmentCompactSummary = async () =>
-			terminal ? { ...failedDetail(), canRetry: false } : { ...initial, streamVersion: 1 };
-		const initial: CompactMessageDetail = {
-			status: "compacting",
-			summary: "",
-			model: "provider:model",
-			attempts: [],
-			attempt: kind === "context" ? 2 : undefined,
-			canChangeModel: true,
-			streamVersion: 0,
-		};
-		await renderModal({ initialDetail: initial, kind });
-		expect(connections).toEqual([
-			["narrator-1", "compact-old", { output: 0, thinking: 0, streamVersion: 0 }],
-		]);
-		expect(document.body.textContent).toContain(narratorLocale.compactWaitingForOutput);
-		const trigger = await chooseSessionModel();
-		expect(requests).toEqual([
-			[
-				"narrator-1",
-				"compact-old",
-				kind === "context"
-					? { useSessionModel: true, expectedAttempt: 2 }
-					: { useSessionModel: true },
-			],
-		]);
-		expect(document.body.textContent).toContain(
-			"If this request fails, retry with Provider B · Model.",
-		);
-		const encoder = new TextEncoder();
-		await act(async () => {
-			output.enqueue(
-				encoder.encode(
-					`event: delta\ndata: ${JSON.stringify({
-						kind: "delta",
-						channel: "output",
-						delta: "first live text",
-						outputChars: 15,
-						thinkingChars: 0,
-					})}\n\n`,
-				),
-			);
-		});
-		await settle();
-		expect(document.body.textContent).toContain("first live text");
-		await dispatchNarratorWs({
-			type: "compact_progress",
-			narratorId: "narrator-1",
-			messageId: "compact-old",
-			canChangeModel: false,
-			outputChars: 15,
-			thinkingChars: 0,
-		});
-		await settle();
-		expect(document.body.contains(trigger)).toBe(false);
-		await act(async () => {
-			output.enqueue(
-				encoder.encode(
-					`event: reset\ndata: ${JSON.stringify({
-						kind: "reset",
-						streamVersion: 1,
-						outputLength: 0,
-						thinkingLength: 0,
-						outputChars: 0,
-						thinkingChars: 0,
-					})}\n\n`,
-				),
-			);
-		});
-		await settle();
-		expect(document.body.textContent).not.toContain("first live text");
-		terminal = true;
-		await act(async () => {
-			output.enqueue(
-				encoder.encode('event: finished\ndata: {"kind":"finished","status":"failed"}\n\n'),
-			);
-		});
-		await settle();
-		expect(document.body.textContent).toContain("first compact failed");
-		expect(document.body.textContent?.includes(narratorLocale.compactRetryModel)).toBe(
-			kind === "context",
-		);
-	});
-
-	test.each([
-		"context",
-		"segment",
-	] as const)("%s uses live retry metadata when WS is unavailable, without rolling back new SSE text", async (kind) => {
-		const streams = liveTransport();
-		const reads: ReturnType<typeof deferred<CompactMessageDetail>>[] = [];
-		const read = async () => {
-			const result = deferred<CompactMessageDetail>();
-			reads.push(result);
-			return result.promise;
-		};
-		if (kind === "context") api.getCompactSummary = read;
-		else api.getSegmentCompactSummary = read;
-		const now = Date.now();
-		const clock = spyOn(Date, "now").mockReturnValue(now);
-		try {
-			await renderModal({
-				kind,
-				initialDetail: runningDetail({ output: "discarded draft", outputChars: 15 }),
-			});
-			expect(narratorWSManager.connected).toBe(false);
-			expect(modelPicker()).toBeNull();
-			await act(async () => streams[0].send(reset(2)));
-			await settle();
-			expect(reads).toHaveLength(1);
-			const waiting = runningDetail({
-				streamVersion: 2,
-				model: "other:model",
-				pendingModel: "provider:model",
+	test.each(["context", "segment"] as const)(
+		"%s compaction queues the session model and shows its first output",
+		async (kind) => {
+			let output!: ReadableStreamDefaultController<Uint8Array>;
+			const requests: unknown[][] = [];
+			const connections: unknown[][] = [];
+			api.streamCompactSummary = async (narratorId, messageId, offsets) => {
+				connections.push([narratorId, messageId, offsets]);
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							output = controller;
+						},
+					}),
+				);
+			};
+			api.retryFailedCompact = async (...args) => {
+				requests.push(args);
+				return { ok: true, messageId: "compact-old", queued: true, pendingModel: "other:model" };
+			};
+			let terminal = false;
+			api.getCompactSummary = async () =>
+				terminal ? failedDetail() : { ...initial, streamVersion: 1 };
+			api.getSegmentCompactSummary = async () =>
+				terminal ? { ...failedDetail(), canRetry: false } : { ...initial, streamVersion: 1 };
+			const initial: CompactMessageDetail = {
+				status: "compacting",
+				summary: "",
+				model: "provider:model",
+				attempts: [],
+				attempt: kind === "context" ? 2 : undefined,
 				canChangeModel: true,
-			});
-			reads[0].resolve(waiting);
-			await settle();
-			expect(modelPicker()).not.toBeNull();
+				streamVersion: 0,
+			};
+			await renderModal({ initialDetail: initial, kind });
+			expect(connections).toEqual([
+				["narrator-1", "compact-old", { output: 0, thinking: 0, streamVersion: 0 }],
+			]);
 			expect(document.body.textContent).toContain(narratorLocale.compactWaitingForOutput);
-			expect(document.body.textContent).toContain("Model: other:model");
-			expect(document.body.textContent).toContain("If this request fails, retry with Provider A");
-			expect(document.body.textContent).not.toContain("discarded draft");
+			const trigger = await chooseSessionModel();
+			expect(requests).toEqual([
+				[
+					"narrator-1",
+					"compact-old",
+					kind === "context"
+						? { useSessionModel: true, expectedAttempt: 2 }
+						: { useSessionModel: true },
+				],
+			]);
+			expect(document.body.textContent).toContain(
+				"If this request fails, retry with Provider B · Model.",
+			);
+			const encoder = new TextEncoder();
+			await act(async () => {
+				output.enqueue(
+					encoder.encode(
+						`event: delta\ndata: ${JSON.stringify({
+							kind: "delta",
+							channel: "output",
+							delta: "first live text",
+							outputChars: 15,
+							thinkingChars: 0,
+						})}\n\n`,
+					),
+				);
+			});
+			await settle();
+			expect(document.body.textContent).toContain("first live text");
+			await dispatchNarratorWs({
+				type: "compact_progress",
+				narratorId: "narrator-1",
+				messageId: "compact-old",
+				canChangeModel: false,
+				outputChars: 15,
+				thinkingChars: 0,
+			});
+			await settle();
+			expect(document.body.contains(trigger)).toBe(false);
+			await act(async () => {
+				output.enqueue(
+					encoder.encode(
+						`event: reset\ndata: ${JSON.stringify({
+							kind: "reset",
+							streamVersion: 1,
+							outputLength: 0,
+							thinkingLength: 0,
+							outputChars: 0,
+							thinkingChars: 0,
+						})}\n\n`,
+					),
+				);
+			});
+			await settle();
+			expect(document.body.textContent).not.toContain("first live text");
+			terminal = true;
+			await act(async () => {
+				output.enqueue(
+					encoder.encode('event: finished\ndata: {"kind":"finished","status":"failed"}\n\n'),
+				);
+			});
+			await settle();
+			expect(document.body.textContent).toContain("first compact failed");
+			expect(document.body.textContent?.includes(narratorLocale.compactRetryModel)).toBe(
+				kind === "context",
+			);
+		},
+	);
 
-			clock.mockReturnValue(now + 15_000);
-			await act(async () =>
-				streams[0].send({ kind: "heartbeat", outputChars: 0, thinkingChars: 0 }),
-			);
-			expect(reads).toHaveLength(2);
-			await act(async () =>
-				streams[0].send(
-					{
-						kind: "delta",
-						channel: "thinking",
-						delta: "live thought",
-						outputChars: 0,
-						thinkingChars: 12,
-					},
-					{
-						kind: "delta",
-						channel: "output",
-						delta: "live answer",
-						outputChars: 11,
-						thinkingChars: 12,
-					},
-				),
-			);
-			await settle();
-			expect(modelPicker()).toBeNull();
-			reads[1].resolve(waiting);
-			await settle();
-			expect(modelPicker()).toBeNull();
-			expect(document.body.textContent).toContain("live thought");
-			expect(document.body.textContent).toContain("live answer");
-			expect(
-				queryClient?.getQueryData<CompactMessageDetail>(
-					compactSummaryQueryKey("narrator-1", "compact-old", kind),
-				),
-			).toMatchObject({ streamVersion: 2, outputChars: 11, thinkingChars: 12 });
-			expect(streams).toHaveLength(1);
-		} finally {
-			clock.mockRestore();
-		}
-	});
+	test.each(["context", "segment"] as const)(
+		"%s uses live retry metadata when WS is unavailable, without rolling back new SSE text",
+		async (kind) => {
+			const streams = liveTransport();
+			const reads: ReturnType<typeof deferred<CompactMessageDetail>>[] = [];
+			const read = async () => {
+				const result = deferred<CompactMessageDetail>();
+				reads.push(result);
+				return result.promise;
+			};
+			if (kind === "context") api.getCompactSummary = read;
+			else api.getSegmentCompactSummary = read;
+			const now = Date.now();
+			const clock = spyOn(Date, "now").mockReturnValue(now);
+			try {
+				await renderModal({
+					kind,
+					initialDetail: runningDetail({ output: "discarded draft", outputChars: 15 }),
+				});
+				expect(narratorWSManager.connected).toBe(false);
+				expect(modelPicker()).toBeNull();
+				await act(async () => streams[0].send(reset(2)));
+				await settle();
+				expect(reads).toHaveLength(1);
+				const waiting = runningDetail({
+					streamVersion: 2,
+					model: "other:model",
+					pendingModel: "provider:model",
+					canChangeModel: true,
+				});
+				reads[0].resolve(waiting);
+				await settle();
+				expect(modelPicker()).not.toBeNull();
+				expect(document.body.textContent).toContain(narratorLocale.compactWaitingForOutput);
+				expect(document.body.textContent).toContain("Model: other:model");
+				expect(document.body.textContent).toContain("If this request fails, retry with Provider A");
+				expect(document.body.textContent).not.toContain("discarded draft");
+
+				clock.mockReturnValue(now + 15_000);
+				await act(async () =>
+					streams[0].send({ kind: "heartbeat", outputChars: 0, thinkingChars: 0 }),
+				);
+				expect(reads).toHaveLength(2);
+				await act(async () =>
+					streams[0].send(
+						{
+							kind: "delta",
+							channel: "thinking",
+							delta: "live thought",
+							outputChars: 0,
+							thinkingChars: 12,
+						},
+						{
+							kind: "delta",
+							channel: "output",
+							delta: "live answer",
+							outputChars: 11,
+							thinkingChars: 12,
+						},
+					),
+				);
+				await settle();
+				expect(modelPicker()).toBeNull();
+				reads[1].resolve(waiting);
+				await settle();
+				expect(modelPicker()).toBeNull();
+				expect(document.body.textContent).toContain("live thought");
+				expect(document.body.textContent).toContain("live answer");
+				expect(
+					queryClient?.getQueryData<CompactMessageDetail>(
+						compactSummaryQueryKey("narrator-1", "compact-old", kind),
+					),
+				).toMatchObject({ streamVersion: 2, outputChars: 11, thinkingChars: 12 });
+				expect(streams).toHaveLength(1);
+			} finally {
+				clock.mockRestore();
+			}
+		},
+	);
 
 	test("coalesces a burst of resets around a slow read and never restores retired state", async () => {
 		const streams = liveTransport();
@@ -702,37 +702,37 @@ describe("CompactSummaryModal live output and retry", () => {
 		expect(detailReads).toHaveLength(1);
 	});
 
-	test.each([
-		"finished",
-		"conflict",
-	])("a missed deletion followed by %s and an authoritative 404 never reconnects", async (ending) => {
-		const streams = liveTransport();
-		const conflict = mock(async () => new Response(null, { status: 409 }));
-		if (ending === "conflict") api.streamCompactSummary = conflict;
-		const read = mock(async () => {
-			throw new ApiError("Marker no longer exists", 404);
-		});
-		api.getCompactSummary = read;
-		const timers = spyOn(globalThis, "setTimeout");
-		const onClose = mock(() => {});
-		try {
-			await renderModal({ initialDetail: runningDetail(), onClose });
-			if (ending === "finished") {
-				await act(async () => streams[0].send({ kind: "finished", status: "failed" }));
-				await settle();
+	test.each(["finished", "conflict"])(
+		"a missed deletion followed by %s and an authoritative 404 never reconnects",
+		async (ending) => {
+			const streams = liveTransport();
+			const conflict = mock(async () => new Response(null, { status: 409 }));
+			if (ending === "conflict") api.streamCompactSummary = conflict;
+			const read = mock(async () => {
+				throw new ApiError("Marker no longer exists", 404);
+			});
+			api.getCompactSummary = read;
+			const timers = spyOn(globalThis, "setTimeout");
+			const onClose = mock(() => {});
+			try {
+				await renderModal({ initialDetail: runningDetail(), onClose });
+				if (ending === "finished") {
+					await act(async () => streams[0].send({ kind: "finished", status: "failed" }));
+					await settle();
+				}
+				expect(onClose).toHaveBeenCalledTimes(1);
+				expect(read).toHaveBeenCalledTimes(1);
+				expect(ending === "finished" ? streams.length : conflict.mock.calls.length).toBe(1);
+				expect(document.body.querySelector("[data-compact-summary-scroll]")).toBeNull();
+				expect(
+					queryClient?.getQueryState(compactSummaryQueryKey("narrator-1", "compact-old")),
+				).toBeUndefined();
+				expect(timers.mock.calls.some(([, delay]) => delay === 500)).toBe(false);
+			} finally {
+				timers.mockRestore();
 			}
-			expect(onClose).toHaveBeenCalledTimes(1);
-			expect(read).toHaveBeenCalledTimes(1);
-			expect(ending === "finished" ? streams.length : conflict.mock.calls.length).toBe(1);
-			expect(document.body.querySelector("[data-compact-summary-scroll]")).toBeNull();
-			expect(
-				queryClient?.getQueryState(compactSummaryQueryKey("narrator-1", "compact-old")),
-			).toBeUndefined();
-			expect(timers.mock.calls.some(([, delay]) => delay === 500)).toBe(false);
-		} finally {
-			timers.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("an ordinary deletion cancels an already scheduled reconnect", async () => {
 		const initial = runningDetail();
@@ -968,6 +968,25 @@ describe("CompactSummaryModal live output and retry", () => {
 		await act(async () => choices[1].click());
 		await settle();
 		expect(retryCalls).toEqual([["narrator-1", "compact-old", { model: "other:model" }]]);
+	});
+
+	test("keeps historical attempts visible without saving a retired model as the summary model", async () => {
+		const saveCalls: unknown[] = [];
+		api.updateRuntimeSettings = async (body) => {
+			saveCalls.push(body);
+			return {} as Awaited<ReturnType<typeof api.updateRuntimeSettings>>;
+		};
+		const detail = failedDetail();
+		detail.attempts[0].model = "__agg__:retired:provider:model";
+		await renderModal({ initialDetail: detail });
+		expect(document.body.textContent).toContain(detail.attempts[0].model);
+		const button = Array.from(document.body.querySelectorAll("button")).find(
+			(candidate) => candidate.textContent === narratorLocale.saveSummaryModel,
+		);
+		if (!(button instanceof HTMLButtonElement)) throw new Error("save summary model not found");
+		expect(button.disabled).toBe(true);
+		await act(async () => button.click());
+		expect(saveCalls).toEqual([]);
 	});
 
 	test("saves the shown retry model as the permanent summary model", async () => {

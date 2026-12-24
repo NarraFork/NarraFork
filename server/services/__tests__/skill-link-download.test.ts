@@ -328,13 +328,14 @@ describe("URL and SSRF protection", () => {
 		[{ address: "93.184.216.34", family: 6 }],
 		[{ address: "not an address", family: 4 }],
 	];
-	test.each(
-		unsafeAnswerSets.map((answers) => ({ answers })),
-	)("rejects unsafe DNS result sets before connecting: %j", async ({ answers }) => {
-		const { deps, calls } = fixture(undefined, answers);
-		await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_PRIVATE_HOST", 400);
-		expect(calls).toHaveLength(0);
-	});
+	test.each(unsafeAnswerSets.map((answers) => ({ answers })))(
+		"rejects unsafe DNS result sets before connecting: %j",
+		async ({ answers }) => {
+			const { deps, calls } = fixture(undefined, answers);
+			await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_PRIVATE_HOST", 400);
+			expect(calls).toHaveLength(0);
+		},
+	);
 
 	test("pins the actual Agent lookup and TLS hostname despite changing DNS answers", async () => {
 		const answer = { ...publicAnswer };
@@ -502,21 +503,20 @@ describe("bounded raw response bodies", () => {
 		expect(upstream.state.destroyed).toBe(1);
 	});
 
-	test.each([
-		"text/html",
-		"text/html; charset=utf-8",
-		"application/xhtml+xml",
-	])("rejects an HTML content-type and explains raw links: %s", async (contentType) => {
-		const upstream = response([content], { "content-type": contentType });
-		const { deps } = fixture([upstream.result]);
-		const error = await expectCode(
-			downloadSkillLink(source, noSignal(), deps),
-			"SKILL_LINK_HTML",
-			400,
-		);
-		expect(error.message).toContain("raw");
-		expect(upstream.state.reads).toBe(0);
-	});
+	test.each(["text/html", "text/html; charset=utf-8", "application/xhtml+xml"])(
+		"rejects an HTML content-type and explains raw links: %s",
+		async (contentType) => {
+			const upstream = response([content], { "content-type": contentType });
+			const { deps } = fixture([upstream.result]);
+			const error = await expectCode(
+				downloadSkillLink(source, noSignal(), deps),
+				"SKILL_LINK_HTML",
+				400,
+			);
+			expect(error.message).toContain("raw");
+			expect(upstream.state.reads).toBe(0);
+		},
+	);
 
 	test("allows HTML examples inside a Markdown skill instead of treating them as a webpage", async () => {
 		const bytes = new TextEncoder().encode(
@@ -537,35 +537,35 @@ describe("bounded raw response bodies", () => {
 		await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_HTML", 400);
 	});
 
-	test.each([
-		new Uint8Array([0xff]),
-		new Uint8Array([0xc0, 0xaf]),
-		new Uint8Array([0xe4, 0xb8]),
-	])("uses fatal UTF-8 decoding instead of replacement text: %j", async (bytes) => {
-		const { deps } = fixture([response([bytes]).result]);
-		await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_ENCODING", 400);
-	});
+	test.each([new Uint8Array([0xff]), new Uint8Array([0xc0, 0xaf]), new Uint8Array([0xe4, 0xb8])])(
+		"uses fatal UTF-8 decoding instead of replacement text: %j",
+		async (bytes) => {
+			const { deps } = fixture([response([bytes]).result]);
+			await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_ENCODING", 400);
+		},
+	);
 
 	test("rejects compressed responses rather than decompress unbounded data", async () => {
 		const { deps } = fixture([response([content], { "content-encoding": "gzip" }).result]);
 		await expectCode(downloadSkillLink(source, noSignal(), deps), "SKILL_LINK_ENCODING", 400);
 	});
 
-	test.each([
-		401, 403, 404, 429, 500,
-	])("HTTP %i is a real failure with no leaked body", async (status) => {
-		const upstream = response([new TextEncoder().encode("secret upstream details")], {}, status);
-		const { deps, calls } = fixture([upstream.result]);
-		const error = await expectCode(
-			downloadSkillLink(source, noSignal(), deps),
-			"SKILL_LINK_HTTP",
-			502,
-		);
-		expect(error.message).not.toContain("secret");
-		expect(upstream.state.reads).toBe(0);
-		expect(upstream.state.destroyed).toBe(1);
-		expect(calls).toHaveLength(1);
-	});
+	test.each([401, 403, 404, 429, 500])(
+		"HTTP %i is a real failure with no leaked body",
+		async (status) => {
+			const upstream = response([new TextEncoder().encode("secret upstream details")], {}, status);
+			const { deps, calls } = fixture([upstream.result]);
+			const error = await expectCode(
+				downloadSkillLink(source, noSignal(), deps),
+				"SKILL_LINK_HTTP",
+				502,
+			);
+			expect(error.message).not.toContain("secret");
+			expect(upstream.state.reads).toBe(0);
+			expect(upstream.state.destroyed).toBe(1);
+			expect(calls).toHaveLength(1);
+		},
+	);
 });
 
 describe("caller cancellation covers every asynchronous phase", () => {

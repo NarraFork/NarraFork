@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ApiError } from "./client";
-import { type SystemLifecycleStatus, systemLifecycleApi } from "./system-lifecycle";
+import { systemLifecycleApi, type SystemLifecycleStatus } from "./system-lifecycle";
 
 const globals = new Map<string, PropertyDescriptor | undefined>();
 const calls: { url: string; method?: string; signal?: AbortSignal | null }[] = [];

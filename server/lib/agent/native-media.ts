@@ -2,8 +2,8 @@ import { outputToText } from "@shared/agent-protocol/tool-output";
 import {
 	isMediaContentBlock,
 	MAX_MEDIA_FILE_SIZE,
-	type MediaRef,
 	mediaModality,
+	type MediaRef,
 	mediaRefToContentBlock,
 	type NativeMediaFallbackWarning,
 	type NativeMediaInput,
@@ -42,9 +42,9 @@ export function visitNativeMedia(
 			item.type === "audio" || item.type === "input_audio" || mime.startsWith("audio/")
 				? "audio"
 				: item.type === "video" ||
-						item.type === "video_url" ||
-						item.type === "input_video" ||
-						mime.startsWith("video/")
+					  item.type === "video_url" ||
+					  item.type === "input_video" ||
+					  mime.startsWith("video/")
 					? "video"
 					: undefined;
 		if (modality) visit(item, modality);

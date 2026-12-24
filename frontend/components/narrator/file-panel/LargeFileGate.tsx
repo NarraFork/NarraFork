@@ -18,6 +18,7 @@ import { copyTextToClipboard } from "../../../lib/clipboard";
 import { formatLocaleNumber } from "../../../lib/intl-format";
 import { canRevealFromBrowser } from "../../../lib/local-origin";
 import { fileRevealDirectory } from "../../../lib/reveal-directory";
+import { NumberedText } from "../content/NumberedText";
 import { useEditorRecoveryHost } from "../file-editor/EditorRecoveryBoundary";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 
@@ -319,7 +320,7 @@ function LargeFilePages({
 	const [page, setPage] = useState<FilePanelPage | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [retry, setRetry] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly reissues the bounded request
+	// retry explicitly reissues the bounded request
 	useEffect(() => {
 		if (!visible) return;
 		const controller = new AbortController();
@@ -429,7 +430,7 @@ function LargeFilePages({
 						overflowWrap: "anywhere",
 					}}
 				>
-					{page.content}
+					<NumberedText text={page.content} />
 				</pre>
 			)}
 		</Stack>

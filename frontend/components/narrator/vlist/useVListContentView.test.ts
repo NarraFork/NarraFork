@@ -24,7 +24,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { type UseVListContentViewResult, useVListContentView } from "./useVListContentView";
+import { useVListContentView, type UseVListContentViewResult } from "./useVListContentView";
 import type { VListViewOwner, VListViewTarget } from "./vlist-content-view-target";
 
 const DOM_GLOBAL_KEYS = [
@@ -276,6 +276,16 @@ describe("refreshOpenTarget follows the data into the open modal", () => {
 		await settle();
 		expect(latest().openTarget?.model?.revision).toBe(2);
 		expect(latest().openTarget?.model?.range?.epoch).toBe("next");
+	});
+
+	test("an omitted specialized detail requests only its explicit owner, without opening an empty modal", async () => {
+		await mount();
+		expect(requested).toEqual([]);
+		const owner = { specKey: "folded-trace", traceItemIndex: 4 };
+		latest().controls.requestDeferredDetail?.(owner);
+		await settle();
+		expect(requested).toEqual([owner]);
+		expect(latest().openTarget).toBeNull();
 	});
 
 	test("scopes toggles and payload lookup by the explicit trace owner", async () => {

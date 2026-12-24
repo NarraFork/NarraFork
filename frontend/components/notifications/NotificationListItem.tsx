@@ -22,11 +22,9 @@ export function NotificationListItem({ item, onActivate }: NotificationListItemP
 				data-notification-gone="true"
 			>
 				<Group justify="space-between" wrap="wrap">
-					<Text size="sm" c="dimmed">
-						{t("notificationGone")}
-					</Text>
+					<Text size="sm">{t("notificationGone")}</Text>
 					{unread && (
-						<Button size="compact-xs" variant="subtle" onClick={() => onActivate?.(item)}>
+						<Button size="compact-xs" variant="default" onClick={() => onActivate?.(item)}>
 							{t("notificationMarkRead")}
 						</Button>
 					)}
@@ -69,7 +67,7 @@ export function NotificationListItem({ item, onActivate }: NotificationListItemP
 				{item.preview && (
 					<Text
 						size="sm"
-						c="dimmed"
+
 						lineClamp={item.kind === "subagent_message" ? undefined : 2}
 						style={item.kind === "subagent_message" ? { whiteSpace: "pre-wrap" } : undefined}
 					>
@@ -77,21 +75,13 @@ export function NotificationListItem({ item, onActivate }: NotificationListItemP
 					</Text>
 				)}
 				<Group gap="xs" wrap="wrap">
-					{item.projectTitle && (
-						<Text size="xs" c="dimmed">
-							{item.projectTitle}
-						</Text>
-					)}
-					<Text size="xs" c="dimmed">
-						{formatRelativeTime(new Date(item.createdAt).toISOString())}
-					</Text>
+					{item.projectTitle && <Text size="xs">{item.projectTitle}</Text>}
+					<Text size="xs">{formatRelativeTime(new Date(item.createdAt).toISOString())}</Text>
 					{item.groupSize > 1 && (
-						<Text size="xs" c="dimmed">
-							{t("notificationGroupSize", { count: item.groupSize })}
-						</Text>
+						<Text size="xs">{t("notificationGroupSize", { count: item.groupSize })}</Text>
 					)}
 					{resolved && (
-						<Badge size="xs" variant="light" color="gray" data-testid="notification-resolved-badge">
+						<Badge size="xs" variant="default" data-testid="notification-resolved-badge">
 							{t("notificationResolved")}
 						</Badge>
 					)}

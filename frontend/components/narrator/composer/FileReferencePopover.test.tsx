@@ -12,8 +12,8 @@ import { parseHTML } from "linkedom";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
-import { FileReferencePopover } from "./FileReferencePopover";
 import { getFileReferenceQuery, rememberFileReference } from "./file-reference-input";
+import { FileReferencePopover } from "./FileReferencePopover";
 
 let root: Root;
 let host: HTMLElement;

@@ -68,6 +68,7 @@
  * reasoning / measure-system-simple templates.
  */
 
+import { ACTIVITY_VISIBLE_SUFFIX } from "@shared/history-display";
 import {
 	BARE_ROW_CHEVRON,
 	BARE_ROW_CONTENT,
@@ -101,13 +102,10 @@ import { SPACING, typographyMetrics } from "../pretext-fonts";
 // `@shared/pretext-layout/row-metrics` directly, so this edge is the only one
 // between the two modules.
 import {
-	badgeRowHeight,
-	DESC_LEFT,
-	DESC_MARGIN_TOP,
-	type MeasuredSubagent,
-	measureSubagentCard,
 	CARD_BORDER as SUBAGENT_CARD_BORDER,
 	CARD_PADDING as SUBAGENT_CARD_PADDING,
+	type MeasuredSubagent,
+	measureSubagentCard,
 	type SubagentCardData,
 } from "./measure-subagent";
 import { measureTextPreview } from "./measure-text-preview";
@@ -244,7 +242,7 @@ export const TRACE_BODY_BORDER_LEFT = 2;
 /** Generic default (reasoning-style). */
 export const TRACE_DEFAULT_MAX_VISIBLE = 5;
 /** ActivityTrace rows visible before the fold. */
-export const ACTIVITY_MAX_VISIBLE = 10;
+export const ACTIVITY_MAX_VISIBLE = ACTIVITY_VISIBLE_SUFFIX;
 /** ReasoningStepsTrace step titles visible before the fold. */
 export const REASONING_STEPS_MAX_VISIBLE = 5;
 
@@ -270,6 +268,9 @@ export interface TraceItemData {
 	toolName?: string;
 	/** Resolved tool category for the glyph (renderer only). */
 	category?: string;
+	/** Translation of this whole reasoning run; viewer only, never used for layout. */
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Markdown body for an expandable row; null/empty → non-expandable dot row. */
 	bodyText?: string | null;
 	sourceRanges?: boolean;
@@ -403,6 +404,8 @@ export interface CollapsibleTraceData {
 
 /** Prop-driven fold / expand state (upstream resolves this from LOD). */
 export interface TraceExpandState {
+	/** The exact list owns the margins around a run, not each recovery fragment. */
+	externalPadding?: boolean;
 	textExpandedKeys?: readonly string[];
 	/** ActivityTrace L1: fold the whole row list behind the clickable header. */
 	collapseItems?: boolean;
@@ -469,6 +472,8 @@ export interface MeasuredTraceToggle {
 }
 
 export interface MeasuredTraceRow {
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Index into the original items[]. */
 	itemIndex: number;
 	/** Stable render key. */
@@ -750,11 +755,12 @@ export function measureCollapsibleTrace(
 	// for every reader of the frame (the toggle/row indices below are derived, so they
 	// follow either way — but `frame.blocks[0]` is read directly).
 	const headerVisible = isTraceHeaderVisible(variant, collapseItems);
+	const outerPadding = expandState.externalPadding ? 0 : TRACE_OUTER_PADDING_Y;
 	blocks.push(
 		fixedBlock(
 			"trace-header",
 			headerVisible ? traceMetrics().headerGroupHeight : 0,
-			TRACE_OUTER_PADDING_Y,
+			outerPadding,
 			0,
 			{
 				variant,
@@ -842,7 +848,7 @@ export function measureCollapsibleTrace(
 	}
 
 	// Trailing outer BOTTOM padding.
-	blocks.push(fixedBlock("trace-pad", TRACE_OUTER_PADDING_Y, 0, 0));
+	blocks.push(fixedBlock("trace-pad", outerPadding, 0, 0));
 
 	// ── Resolve geometry (pure arithmetic; fixed blocks stack by marginTop) ──
 	const frame = accumulateFrame(blocks, contentWidth, NO_TEXT_MEASURE);
@@ -891,22 +897,20 @@ export function measureCollapsibleTrace(
 		// `border + padding` inside the block. Pure restatement of the card chrome —
 		// the morph controller animates the outgoing summary row toward this rect.
 		//
-		// Per KIND: a tool card's successor of the folded summary row is its header
-		// line (`Read · file.ts`); a subagent card's is its DESCRIPTION line — the
-		// badge row above it carries chips, not the title text the row showed.
+		// Both tools and agents keep their title on the first line.
 		let drillHeader: MeasuredTraceRow["drillHeader"] = null;
 		if (cardMeasured != null) {
 			if (cardKind === "subagent-card") {
-				const border =
-					(cardMeasured as MeasuredSubagent).borderHeight > 0 ? SUBAGENT_CARD_BORDER : 0;
-				drillHeader = {
-					// Badge row + description gap, at the reader's typography — the same
-					// numbers `measureSubagentCard` reserves for the header stack.
-					top: border + SUBAGENT_CARD_PADDING + badgeRowHeight() + DESC_MARGIN_TOP,
-					left: border + SUBAGENT_CARD_PADDING + DESC_LEFT,
-					width: Math.max(1, contentWidth - 2 * (border + SUBAGENT_CARD_PADDING) - DESC_LEFT),
-					height: typographyMetrics().line.xs,
-				};
+				const { borderHeight, headerHeight } = cardMeasured as MeasuredSubagent;
+				const border = borderHeight > 0 ? SUBAGENT_CARD_BORDER : 0;
+				drillHeader = !headerHeight
+					? null
+					: {
+							top: border + SUBAGENT_CARD_PADDING,
+							left: border + SUBAGENT_CARD_PADDING,
+							width: Math.max(1, contentWidth - 2 * (border + SUBAGENT_CARD_PADDING)),
+							height: headerHeight - SUBAGENT_CARD_PADDING * 2,
+						};
 			} else {
 				const drillBorder = (cardMeasured as MeasuredToolCall).hasBorder ? CARD_BORDER : 0;
 				drillHeader = {
@@ -921,6 +925,10 @@ export function measureCollapsibleTrace(
 			itemIndex,
 			key: item.key ?? String(itemIndex),
 			title: item.title,
+			...(item.translatedRunText ? { translatedRunText: item.translatedRunText } : {}),
+			...(variant === "reasoning-steps" || item.fixedReasoningFrame
+				? { fixedReasoningFrame: true }
+				: {}),
 			hasIcon: !!item.hasIcon,
 			iconColor: item.iconColor,
 			toolName: item.toolName,
@@ -1037,6 +1045,8 @@ export interface ActivityTraceItem {
 	 * none and stays non-expandable.
 	 */
 	bodyText?: string | null;
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 }
 
 /**
@@ -1050,7 +1060,7 @@ export interface ActivityTraceItem {
 export function measureActivityTrace(
 	items: ActivityTraceItem[],
 	contentWidth: number,
-	expandState: TraceExpandState & { collapsed?: boolean } = {},
+	expandState: TraceExpandState & { collapsed?: boolean; visibleSuffix?: number } = {},
 	labels: TraceHeaderLabels = {},
 	lod: RenderLod = DEFAULT_RENDER_LOD,
 ): MeasuredCollapsibleTrace {
@@ -1059,7 +1069,7 @@ export function measureActivityTrace(
 	return measureCollapsibleTrace(
 		{
 			items: items.map((it) => ({ ...it, bodyText: it.bodyText ?? null })),
-			maxVisible: ACTIVITY_MAX_VISIBLE,
+			maxVisible: expandState.visibleSuffix ?? ACTIVITY_MAX_VISIBLE,
 			variant: "activity",
 			headerLabel: labels.label,
 			headerCount: labels.count,
@@ -1073,6 +1083,7 @@ export function measureActivityTrace(
 
 /** ReasoningStepsTrace step input — body is the step's markdown. */
 export interface ReasoningStepItem {
+	translatedRunText?: string;
 	sourceRanges?: boolean;
 	title: string;
 	/** Step markdown body; null/empty → a non-expandable title row. */
@@ -1107,6 +1118,7 @@ export function measureReasoningStepsTrace(
 				title: s.title,
 				hasIcon: false,
 				bodyText: s.body ?? null,
+				translatedRunText: s.translatedRunText,
 				sourceRanges: s.sourceRanges,
 				shimmer: s.shimmer,
 				key: s.key,

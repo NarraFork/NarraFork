@@ -4,6 +4,7 @@ import { parseHTML } from "linkedom";
 import { act, memo, useMemo, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { NarratorMsg } from "../narrator-panel-types";
+import { isRoundHeadMessage } from "../trace/render-units";
 import { toolDetailRequestFromData } from "./useVListToolDetails";
 import * as blockTargets from "./vlist-block-target";
 import * as editTargets from "./vlist-edit-target";
@@ -31,11 +32,13 @@ const dependencies = {
 	sameRowInteraction,
 	toolDetailRequestFromData,
 	messageBody,
+	isRoundHeadMessage,
 };
 const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`
 function useBindings({ narratorId, selectionIndex, rowHandlers, openEditor,
 	messagesById, rowToolMetaIndex, semanticManifestItems, semanticItems, setOriginalModalMessageId,
-	messageSelectedIds, onToggleMessageSelect }) {
+	messageSelectedIds, onToggleMessageSelect, roundIndexEnabled, roundFavorites,
+	toggleRoundFavorite }) {
 	${source.slice(start, end)}
 	return interactionsByKey;
 }`);
@@ -43,6 +46,8 @@ interface Input {
 	narratorId: string;
 	messages: NarratorMsg[];
 	handlers: VListRowHandlers;
+	/** Bookmarked rounds; omitted → a list without a round index (chat, shared page). */
+	favorites?: ReadonlySet<string>;
 }
 const useBindings = new Function(...Object.keys(dependencies), `${code}\nreturn useBindings;`)(
 	...Object.values(dependencies),
@@ -53,12 +58,13 @@ let bindings: Map<string, RowInteraction>;
 let renders: Map<string, number>;
 const openEditor = mock((_key: string, _messageId: string, _role: string) => {});
 const openOriginal = mock((_messageId: string) => {});
+const toggleRoundFavorite = mock((_messageId: string) => {});
 const originals = new Map<string, PropertyDescriptor | undefined>();
 const Row = memo(({ id, payload }: { id: string; payload: RowInteraction }) => {
 	renders.set(id, (renders.get(id) ?? 0) + 1);
 	return <span data-row={id}>{payload.copyText}</span>;
 });
-function Probe({ narratorId, messages, handlers }: Input) {
+function Probe({ narratorId, messages, handlers, favorites }: Input) {
 	const renderItems = messages.map((message) => ({
 		spec: {
 			key: `${message.id}-b0`,
@@ -79,6 +85,9 @@ function Probe({ narratorId, messages, handlers }: Input) {
 			itemKey: `${message.id}-b0`,
 			sourceMessageIds: [message.id],
 		})),
+		roundIndexEnabled: favorites !== undefined,
+		roundFavorites: favorites,
+		toggleRoundFavorite,
 	});
 	return [...bindings].map(([id, payload]) => <Row key={id} id={id} payload={payload} />);
 }
@@ -111,6 +120,7 @@ beforeEach(() => {
 	renders = new Map();
 	openEditor.mockClear();
 	openOriginal.mockClear();
+	toggleRoundFavorite.mockClear();
 	root = createRoot(document.body.appendChild(document.createElement("div")));
 });
 afterEach(async () => {
@@ -196,6 +206,27 @@ describe("ordinary row semantic cache", () => {
 		expect(oldControls.onEdit).not.toHaveBeenCalled();
 		await render(messages.slice(1), handlers);
 		expect(bindings.has("old-b0")).toBe(false);
+	});
+
+	test("only a round's first message offers the bookmark, and toggling repaints that row alone", async () => {
+		const user = (id: string, origin?: string) => ({ ...message(id, id), role: "user", origin });
+		const messages = [user("ask"), message("reply", "reply"), user("nudge", "system")];
+		const show = (favorites?: ReadonlySet<string>) =>
+			act(async () =>
+				root.render(<Probe {...{ narratorId: "owner", messages, handlers: {}, favorites }} />),
+			);
+		await show(new Set());
+		expect(bindings.get("ask-b0")?.roundFavorited).toBe(false);
+		expect(bindings.get("reply-b0")?.onToggleRoundFavorite).toBeUndefined();
+		expect(bindings.get("nudge-b0")?.onToggleRoundFavorite).toBeUndefined();
+		bindings.get("ask-b0")?.onToggleRoundFavorite?.();
+		expect(toggleRoundFavorite).toHaveBeenCalledWith("ask");
+		await show(new Set(["ask"]));
+		expect(bindings.get("ask-b0")?.roundFavorited).toBe(true);
+		expect(renders.get("ask-b0")).toBe(2);
+		expect(renders.get("reply-b0")).toBe(1);
+		await show(undefined);
+		expect(bindings.get("ask-b0")?.onToggleRoundFavorite).toBeUndefined();
 	});
 });
 

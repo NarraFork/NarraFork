@@ -8,11 +8,7 @@ export interface RuntimeSettings {
 		summaryModel: string;
 		promptOptimizeContextMaxMessages?: number;
 		defaultPermissionMode?:
-			| "default"
-			| "acceptEdits"
-			| "bypassPermissions"
-			| "readOnly"
-			| "dontAsk";
+			"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 		defaultStartInPlanMode?: boolean;
 		defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | "";
 		dangerReflectionLevel?: "off" | "light" | "standard" | "strict";

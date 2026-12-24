@@ -22,8 +22,8 @@ import {
 	DEFAULT_GITHUB_REPOSITORY,
 	GH_MAX_OUTPUT_BYTES,
 	GH_TIMEOUT_MS,
-	type GitHubReleaseOptions,
 	githubReleaseBody,
+	type GitHubReleaseOptions,
 	matchesGitHubReleaseBody,
 	publishGitHubRelease,
 	releaseChannel,
@@ -153,21 +153,21 @@ describe("bounded component GitHub transport", () => {
 });
 
 describe("CI stable latest rollback guard", () => {
-	test.each([
-		"v1.10.0",
-		"v1.2.20",
-	])("refuses older stable before creating a draft when %s is public stable", async (tag) => {
-		const { options } = fixture("1.2.0");
-		const gh = fakeGitHub(options);
-		const run = (args: string[]) =>
-			args.includes("[.[] | {tag_name, draft, prerelease}]")
-				? JSON.stringify([{ tag_name: tag, draft: false, prerelease: false }])
-				: gh.run(args);
-		await expect(
-			publishGitHubRelease({ ...options, run, preventStableLatestRollback: true }),
-		).rejects.toThrow("rollback");
-		expect(gh.calls.some(isReleaseCreate)).toBe(false);
-	});
+	test.each(["v1.10.0", "v1.2.20"])(
+		"refuses older stable before creating a draft when %s is public stable",
+		async (tag) => {
+			const { options } = fixture("1.2.0");
+			const gh = fakeGitHub(options);
+			const run = (args: string[]) =>
+				args.includes("[.[] | {tag_name, draft, prerelease}]")
+					? JSON.stringify([{ tag_name: tag, draft: false, prerelease: false }])
+					: gh.run(args);
+			await expect(
+				publishGitHubRelease({ ...options, run, preventStableLatestRollback: true }),
+			).rejects.toThrow("rollback");
+			expect(gh.calls.some(isReleaseCreate)).toBe(false);
+		},
+	);
 	test("checks again immediately before publishing", async () => {
 		const { options } = fixture("1.2.0");
 		const gh = fakeGitHub(options);
@@ -288,7 +288,7 @@ function fakeGitHub(options: GitHubReleaseOptions) {
 			if (isReleaseCreate(args)) {
 				const tag = `v${options.version}`;
 				const repository = options.repository ?? DEFAULT_GITHUB_REPOSITORY;
-				const prerelease = releaseChannel(options.version) === "beta";
+				const prerelease = releaseChannel(options.version, options.changelog) === "beta";
 				const body = githubReleaseBody(options.changelog, {
 					repository,
 					version: options.version,
@@ -544,25 +544,21 @@ describe("same-release immutable remote frontend assets", () => {
 });
 
 describe("GitHub release assets and lifecycle", () => {
-	test.each([
-		"01.2.0",
-		"1.02.0",
-		"1.2.0-beta.01",
-		"1.2.0-beta_one",
-	])("rejects versions the updater cannot recognize: %s", async (version) => {
-		const { options } = fixture();
-		await expect(publishGitHubRelease({ ...options, version, dryRun: true })).rejects.toThrow(
-			"Invalid release version",
-		);
-	});
-	test.each([
-		"owner/repo..name",
-		"owner-/repo",
-		"two--hyphens/repo",
-		`${"a".repeat(40)}/repo`,
-	])("publisher uses the same repository validation as settings: %s", (repository) => {
-		expect(() => validateGitHubRepository(repository)).toThrow("Invalid GitHub repository");
-	});
+	test.each(["01.2.0", "1.02.0", "1.2.0-beta.01", "1.2.0-beta_one"])(
+		"rejects versions the updater cannot recognize: %s",
+		async (version) => {
+			const { options } = fixture();
+			await expect(publishGitHubRelease({ ...options, version, dryRun: true })).rejects.toThrow(
+				"Invalid release version",
+			);
+		},
+	);
+	test.each(["owner/repo..name", "owner-/repo", "two--hyphens/repo", `${"a".repeat(40)}/repo`])(
+		"publisher uses the same repository validation as settings: %s",
+		(repository) => {
+			expect(() => validateGitHubRepository(repository)).toThrow("Invalid GitHub repository");
+		},
+	);
 	test("stages selected full binaries and sidecars only, leaving dist aggregates unchanged", async () => {
 		const { root, options } = fixture("1.2.0", true);
 		const original = readFileSync(join(root, "narrafork-1.2.0-SHA256SUMS"), "utf8");
@@ -944,6 +940,22 @@ describe("GitHub release assets and lifecycle", () => {
 		expect(gh.calls.some(isReleaseCreate)).toBe(false);
 	});
 
+	test("publishes a stable patch directly as Latest, never as a prerelease", async () => {
+		const { options } = fixture("1.2.1");
+		options.changelog = { version: options.version, channel: "stable", en: "Fix", "zh-CN": "修复" };
+		const gh = fakeGitHub(options);
+		await publishGitHubRelease({ ...options, run: gh.run });
+		expect(gh.release?.prerelease).toBe(false);
+		expect(gh.calls.find((args) => args[1] === "edit")).toContain("--latest=true");
+	});
+
+	test("rejects cross-version, unknown and suffixed stable declarations", () => {
+		expect(() => releaseChannel("1.2.1", { version: "1.2.2", channel: "stable" })).toThrow();
+		expect(() => releaseChannel("1.2.1", { version: "1.2.1", channel: "stabel" })).toThrow();
+		expect(() =>
+			releaseChannel("1.2.1-rc.1", { version: "1.2.1-rc.1", channel: "stable" }),
+		).toThrow();
+	});
 	test("checks annotated tags and marks non-x.y.0 as prerelease", async () => {
 		const { options } = fixture("1.2.1");
 		const gh = fakeGitHub(options);
@@ -1104,24 +1116,21 @@ describe("GitHub optional incremental patch assets", () => {
 		expect(gh.calls).toEqual([]);
 	});
 
-	test.each([
-		"corrupt",
-		"empty",
-		"oversized",
-		"metadata-size",
-		"metadata-json",
-	])("rejects %s patch pair before GitHub activity", async (kind) => {
-		const data = fixture();
-		const patch = addPatch(data);
-		if (kind === "corrupt") writeFileSync(patch.path, "corrupt");
-		if (kind === "empty") writeFileSync(patch.path, "");
-		if (kind === "oversized") truncateSync(patch.path, MAX_RELEASE_PATCH_BYTES + 1);
-		if (kind === "metadata-size") writeFileSync(patch.metadataPath, " ".repeat(64 * 1024 + 1));
-		if (kind === "metadata-json") writeFileSync(patch.metadataPath, "{");
-		const gh = fakeGitHub(data.options);
-		await expect(publishGitHubRelease({ ...data.options, run: gh.run })).rejects.toThrow();
-		expect(gh.calls).toEqual([]);
-	});
+	test.each(["corrupt", "empty", "oversized", "metadata-size", "metadata-json"])(
+		"rejects %s patch pair before GitHub activity",
+		async (kind) => {
+			const data = fixture();
+			const patch = addPatch(data);
+			if (kind === "corrupt") writeFileSync(patch.path, "corrupt");
+			if (kind === "empty") writeFileSync(patch.path, "");
+			if (kind === "oversized") truncateSync(patch.path, MAX_RELEASE_PATCH_BYTES + 1);
+			if (kind === "metadata-size") writeFileSync(patch.metadataPath, " ".repeat(64 * 1024 + 1));
+			if (kind === "metadata-json") writeFileSync(patch.metadataPath, "{");
+			const gh = fakeGitHub(data.options);
+			await expect(publishGitHubRelease({ ...data.options, run: gh.run })).rejects.toThrow();
+			expect(gh.calls).toEqual([]);
+		},
+	);
 
 	test("patch pair count is bounded independently of byte size", async () => {
 		const data = fixture("2.0.0");
@@ -1178,23 +1187,22 @@ describe("GitHub optional incremental patch assets", () => {
 		expect(gh.calls.some((args) => args[1] === "edit")).toBe(false);
 	});
 
-	test.each([
-		"missing",
-		"changed",
-		"added",
-	])("never overwrites or appends %s public patch assets", async (kind) => {
-		const data = fixture();
-		const patch = addPatch(data);
-		const gh = fakeGitHub(data.options);
-		await publishGitHubRelease({ ...data.options, run: gh.run });
-		if (kind === "missing" && gh.release)
-			gh.release.assets = gh.release.assets.filter((asset) => asset.name !== patch.name);
-		if (kind === "changed") writeFileSync(patch.path, Buffer.alloc(patch.bytes.length));
-		if (kind === "added") addPatch(data, "1.0.0", true);
-		gh.calls.length = 0;
-		await expect(publishGitHubRelease({ ...data.options, run: gh.run })).rejects.toThrow();
-		expect(gh.calls.every((args) => args[0] === "api")).toBe(true);
-	});
+	test.each(["missing", "changed", "added"])(
+		"never overwrites or appends %s public patch assets",
+		async (kind) => {
+			const data = fixture();
+			const patch = addPatch(data);
+			const gh = fakeGitHub(data.options);
+			await publishGitHubRelease({ ...data.options, run: gh.run });
+			if (kind === "missing" && gh.release)
+				gh.release.assets = gh.release.assets.filter((asset) => asset.name !== patch.name);
+			if (kind === "changed") writeFileSync(patch.path, Buffer.alloc(patch.bytes.length));
+			if (kind === "added") addPatch(data, "1.0.0", true);
+			gh.calls.length = 0;
+			await expect(publishGitHubRelease({ ...data.options, run: gh.run })).rejects.toThrow();
+			expect(gh.calls.every((args) => args[0] === "api")).toBe(true);
+		},
+	);
 });
 
 describe("Chinese-first release notes and executable download links", () => {

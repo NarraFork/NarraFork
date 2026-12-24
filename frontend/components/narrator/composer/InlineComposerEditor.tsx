@@ -68,7 +68,6 @@ import { AgentReferenceOpenerContext } from "../markdown/AgentReferenceLink";
 import { composerNodeId } from "./composer-document-adapter";
 import { readComposerImagePaste } from "./composer-image-paste";
 import { fileReferenceToken } from "./file-reference-input";
-import classes from "./InlineComposerEditor.module.css";
 import { imageCaption } from "./image-caption";
 import {
 	clipboardImageDataUrl,
@@ -78,6 +77,7 @@ import {
 } from "./image-clipboard";
 import { pastedTextFile } from "./paste-attachment";
 import { useComposerLayout } from "./use-composer-layout";
+import classes from "./InlineComposerEditor.module.css";
 
 export interface InlineComposerSelection {
 	start: number;
@@ -620,10 +620,15 @@ function ComposerAtomView({ node, selected, editor, getPos }: NodeViewProps) {
 							) : (
 								<IconPhoto size={22} />
 							)}
-							{(restoring || imageCaption(label)) && (
+							{restoring || imageCaption(label) ? (
 								<span className={classes.imageLabel}>
 									{restoring ? t("attachments.restoring") : label}
 								</span>
+							) : (
+								// Keep the name as text even when no caption shows. With no text in the
+								// atom, Chrome cannot tell the caret before it from the caret after it and
+								// cancels a composition typed right after it on its first letter.
+								<span className={classes.hiddenLabel}>{label}</span>
 							)}
 						</span>
 					) : (

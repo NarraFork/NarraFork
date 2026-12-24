@@ -49,7 +49,7 @@ import {
 	type WorkspaceDirectorState,
 } from "./dockview-layout";
 import { isOutlineMemberParams } from "./panel-types";
-import { type WorkspacePanelParams, workspacePanelComponents } from "./panels";
+import { workspacePanelComponents, type WorkspacePanelParams } from "./panels";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,
@@ -1074,6 +1074,9 @@ export function DockviewWorkspace({
 			if (!payload) return;
 
 			const params = payload.params;
+			// These resources only originate in a live host's dock. Existing-panel
+			// drags are handled by DockviewSurface, never by a sidebar payload.
+			if (params.panelType === "ui-preview" || params.panelType === "attention") return;
 
 			// If a panel for this narrator already exists, just focus it.
 			if (params.panelType === "narrator") {

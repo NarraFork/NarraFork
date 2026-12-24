@@ -40,7 +40,6 @@ export const PANEL_MODULES = [
 	"NarratorPanel.tsx",
 	"interaction/SetGlobalModelModal.tsx",
 	"interaction/TurnElapsedTime.tsx",
-	"narrator-panel-overrides.ts",
 	"panels/memoized-dialogs.tsx",
 	"useNarratorAsyncQuestionSlots.ts",
 ] as const;

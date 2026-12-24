@@ -9,7 +9,17 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { isIntegrityCorruption } from "../db/integrity-protocol";
-import { DbBusyError, runInDbRetryScope, safeDbOperationLabel } from "./db-busy";
+import {
+	DbBusyError,
+	dbLockHolderSnapshot,
+	type DbRetryScope,
+	describeDbLockHolder,
+	noticeDbLockContention,
+	recordDbBusyGiveUp,
+	runInDbRetryScope,
+	safeDbOperationLabel,
+	shortenDbWaitForRetryAttempt,
+} from "./db-busy";
 import { sqliteLockCode, UNCODED_LOCK_ERROR, workerFailureDetails } from "./db-worker/failure";
 import { logger } from "./logger";
 
@@ -30,8 +40,10 @@ export function sqliteErrorCode(err: unknown): string | undefined {
  * The budget, not an attempt count, is the limit: a burst of contention from another connection
  * (a worker, a CLI, an overlapping process during an update handoff) lasts as long as that
  * connection's transaction, not a fixed number of our attempts. Each attempt on the main
- * connection can block the JS thread for up to `busy_timeout` (250 ms, `db/connection.ts`); the
- * waits BETWEEN attempts are async and block nothing.
+ * connection can block the JS thread for up to `busy_timeout`: 250 ms on the first attempt
+ * (`db/connection.ts`), and only the short wait of `db/retry-attempt-wait.ts` on every later one,
+ * so a lock held for the whole budget does not freeze the server once per attempt. The waits
+ * BETWEEN attempts are async and block nothing.
  */
 export interface DbRetryPolicy {
 	/** Give up once the next wait would end past this many ms after the first attempt. */
@@ -62,18 +74,33 @@ const realClock: DbRetryClock = {
 	random: () => Math.random(),
 };
 
+/**
+ * The policy for writes an agent run waits on ({@link withRunDbRetry}). The run is paused on the
+ * write either way, and giving up ends the user's session with `DB_BUSY`, so these keep trying
+ * longer than an HTTP write would. A lock held for this long is no blip: by then the write-lock
+ * probe (`db/write-lock-probe.ts`) has sampled it, and the give-up log carries its verdict.
+ */
+export const RUN_DB_RETRY_POLICY: DbRetryPolicy = {
+	budgetMs: 30_000,
+	baseDelayMs: 25,
+	maxDelayMs: 1_000,
+};
+
 let defaultClock: DbRetryClock = realClock;
 let defaultPolicy: DbRetryPolicy = DEFAULT_DB_RETRY_POLICY;
+let runPolicy: DbRetryPolicy = RUN_DB_RETRY_POLICY;
 
 /**
  * Replace the clock and policy that `withDbRetry` uses when a call passes none, for tests that
- * drive a write path to exhaustion without waiting out the real budget. `null` restores both.
+ * drive a write path to exhaustion without waiting out the real budget. A policy given here also
+ * replaces {@link RUN_DB_RETRY_POLICY}. `null` restores all three.
  */
 export function setDbRetryDefaultsForTests(
 	overrides: { clock?: DbRetryClock; policy?: DbRetryPolicy } | null,
 ): void {
 	defaultClock = overrides?.clock ?? realClock;
 	defaultPolicy = overrides?.policy ?? DEFAULT_DB_RETRY_POLICY;
+	runPolicy = overrides?.policy ?? RUN_DB_RETRY_POLICY;
 }
 
 /**
@@ -137,7 +164,7 @@ export async function withDbRetry<T>(
 	for (let attempt = 1; ; attempt++) {
 		signal?.throwIfAborted();
 		try {
-			return await runInDbRetryScope({ operation, attempt }, fn);
+			return await startDbRetryAttempt({ operation, attempt }, fn);
 		} catch (err) {
 			if (signal?.aborted) throw err;
 			const lockCode = sqliteLockCode(err, { legacyMessages: retryLegacyMessages });
@@ -162,6 +189,8 @@ export async function withDbRetry<T>(
 				throw err;
 			}
 
+			// Lets the write-lock probe (`db/write-lock-probe.ts`) report who held the lock.
+			noticeDbLockContention(operation);
 			const elapsedMs = Math.round((clock.now() - startedAt) * 100) / 100;
 			const delayMs = nextDbRetryDelay(attempt, policy, () => clock.random());
 			const exhausted =
@@ -178,20 +207,37 @@ export async function withDbRetry<T>(
 					budgetMs: policy.budgetMs,
 					...(exhausted ? {} : { delayMs }),
 				};
-				if (exhausted) logger.error("Database operation gave up on lock contention", details);
+				if (exhausted)
+					logger.error("Database operation gave up on lock contention", {
+						...details,
+						...lockHolderDetails(),
+					});
 				else logger.warn("Database operation retrying", details);
 			} catch {
 				// Diagnostic failure must not replace the original error or suppress a retry.
 			}
-			const busy = (spentMs: number) =>
-				new DbBusyError({
+			// The probe's verdict picks the message the user sees and goes to the lock diagnostics.
+			const busy = async (spentMs: number) => {
+				const lockHolder = await describeDbLockHolder({ startedAgoMs: spentMs });
+				recordDbBusyGiveUp({
+					at: Date.now(),
+					operation,
+					attempts: attempt,
+					elapsedMs: spentMs,
+					budgetMs: policy.budgetMs,
+					code: lockCode,
+					...(lockHolder ? { lockHolder } : {}),
+				});
+				return new DbBusyError({
 					operation,
 					attempts: attempt,
 					elapsedMs: spentMs,
 					sqliteCode: lockCode === UNCODED_LOCK_ERROR ? undefined : lockCode,
+					lockHolder,
 					cause: err,
 				});
-			if (exhausted) throw busy(elapsedMs);
+			};
+			if (exhausted) throw await busy(elapsedMs);
 			await clock.sleep(delayMs, signal);
 			// The wait is a timer on the thread that runs every synchronous SQLite call, so it can
 			// wake well after `delayMs`. Never start another attempt past the deadline.
@@ -205,13 +251,83 @@ export async function withDbRetry<T>(
 						elapsedMs: wokeAtMs,
 						budgetMs: policy.budgetMs,
 						lateWakeMs: Math.round((wokeAtMs - elapsedMs - delayMs) * 100) / 100,
+						...lockHolderDetails(),
 					});
 				} catch {
 					// Diagnostic failure must not replace the DB_BUSY error.
 				}
-				throw busy(wokeAtMs);
+				throw await busy(wokeAtMs);
 			}
 		}
+	}
+}
+
+/**
+ * Start one attempt inside its retry scope. A retry (attempt 2 on) runs its synchronous part with
+ * the main connection's short lock wait: the attempt before it already waited the full
+ * `busy_timeout` and found the lock held, and the async backoff waits better than a frozen thread.
+ * Only the synchronous part: once `fn` awaits, other code may use the connection.
+ */
+function startDbRetryAttempt<T>(scope: DbRetryScope, fn: () => Promise<T>): Promise<T> {
+	const restore = scope.attempt > 1 ? shortenDbWaitForRetryAttempt() : undefined;
+	try {
+		return runInDbRetryScope(scope, fn);
+	} finally {
+		restore?.();
+	}
+}
+
+/** The policy {@link withRunDbRetry} uses now, for a run-path `withDbRetry` with other options. */
+export function runDbRetryPolicy(): DbRetryPolicy {
+	return runPolicy;
+}
+
+/**
+ * {@link withDbRetry} for a write an agent run waits on, under {@link RUN_DB_RETRY_POLICY}.
+ *
+ * `write` must be one whole unit: a single transaction, or a single autocommit statement. A
+ * failed attempt then wrote nothing, so running it again cannot repeat a committed write. Two
+ * statements that must both happen belong in one transaction before they are wrapped here.
+ *
+ * `write` must also run the statement itself (`.run()`, `.all()`, `.get()`, `db.transaction`),
+ * not return a Drizzle query builder: a builder only executes when awaited, after the attempt's
+ * synchronous part, so it would miss the short lock wait of a retry (`db/retry-attempt-wait.ts`)
+ * and block the server for the full `busy_timeout` on every attempt.
+ */
+export function withRunDbRetry<T>(label: string, write: () => T | Promise<T>): Promise<T> {
+	return withDbRetry(
+		async () => {
+			const result = write();
+			if (isUnexecutedQuery(result)) unexecutedQuery(label);
+			return result;
+		},
+		{ label, policy: runPolicy },
+	);
+}
+
+/** A Drizzle query builder (`QueryPromise`): it runs only once something awaits it. */
+function isUnexecutedQuery(value: unknown): boolean {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		(value as { [Symbol.toStringTag]?: unknown })[Symbol.toStringTag] === "QueryPromise"
+	);
+}
+
+/** Tests fail on a builder; production still runs it (correct, only without the short wait). */
+function unexecutedQuery(label: string): void {
+	const message = `withRunDbRetry("${label}") was given a query builder; run it with .run(), .all() or .get()`;
+	if (process.env.NODE_ENV === "test") throw new TypeError(message);
+	logger.warn("Run-path write passed as a query builder", { operation: label });
+}
+
+/** The write-lock probe's verdict for a give-up log, when one is known. Never throws. */
+function lockHolderDetails(): { lockHolder?: Record<string, unknown> } {
+	try {
+		const lockHolder = dbLockHolderSnapshot();
+		return lockHolder ? { lockHolder } : {};
+	} catch {
+		return {};
 	}
 }
 
@@ -221,8 +337,7 @@ export async function withDbRetry<T>(
 export function checkIntegrity(sqlite: Database): { ok: boolean; details: string } {
 	try {
 		const result = sqlite.prepare("PRAGMA integrity_check").get() as
-			| { integrity_check: string }
-			| undefined;
+			{ integrity_check: string } | undefined;
 		const status = result?.integrity_check ?? "unknown";
 		const ok = status === "ok";
 		if (!ok) {
@@ -246,8 +361,7 @@ export function checkIntegrity(sqlite: Database): { ok: boolean; details: string
 export function quickCheck(sqlite: Database): { ok: boolean; details: string } {
 	try {
 		const result = sqlite.prepare("PRAGMA quick_check").get() as
-			| { quick_check: string }
-			| undefined;
+			{ quick_check: string } | undefined;
 		const status = result?.quick_check ?? "unknown";
 		const ok = status === "ok";
 		if (!ok) {
@@ -381,8 +495,7 @@ export function recoverWithCli(dbPath: string): boolean {
 		const testDb = new Database(recoveredPath, { readonly: true });
 		try {
 			const result = testDb.prepare("PRAGMA integrity_check").get() as
-				| { integrity_check: string }
-				| undefined;
+				{ integrity_check: string } | undefined;
 			if (result?.integrity_check !== "ok") {
 				logger.error("Recovered DB failed integrity check", {
 					details: result?.integrity_check,

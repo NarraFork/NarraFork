@@ -20,7 +20,11 @@
 
 import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import type { WorktreeRemovalPlan, WorktreeRemovalResult } from "@shared/narrator-worktrees";
+import type {
+	WorktreeRemovalConfirmedLoss,
+	WorktreeRemovalPlan,
+	WorktreeRemovalResult,
+} from "@shared/narrator-worktrees";
 import {
 	pendingDependencies,
 	TEAM_BRIEF_MAX_BYTES,
@@ -41,7 +45,19 @@ import {
 	type TeamWorkEventKind,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
-import { and, asc, desc, eq, gte, inArray, isNotNull, notInArray } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	isNull,
+	like,
+	lt,
+	notInArray,
+} from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import {
 	narrators,
@@ -51,6 +67,7 @@ import {
 	teamWorkEvents,
 	teamWorkItems,
 } from "../../db/schema";
+import type { WorktreeRemovalAuthorization } from "../../lib/agent/types";
 import { AppError, NotFoundError, ValidationError } from "../../lib/errors";
 import { eventBus } from "../../lib/event-bus";
 import { hotSafe } from "../../lib/hot-safe";
@@ -62,7 +79,10 @@ import {
 	normalizeRealpathResult,
 } from "../../lib/platform-path";
 import type { NarratorPrincipal } from "../narrator-acl";
-import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
+import type { WorktreeRemovalAuthority } from "../narrator-worktree-service";
+import { agentRemovalRefusal } from "../worktree-removal-decision";
+import { automaticRemovalEligible } from "../worktree-removal-plan";
+import { type BranchNumstat, checkedOutBranch, type TeamGit, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { invalidateProjectOverlaps, readChangedPaths, storeChangedPaths } from "./team-overlap";
 import { releasePathLocksOfFinishedWork } from "./team-path-locks";
@@ -78,6 +98,7 @@ import {
 import {
 	assertItemBaseResolves,
 	isUnfinished,
+	itemBaseRef,
 	itemsStackedOn,
 	ownBaseStartPoint,
 	parseItemBase,
@@ -139,6 +160,8 @@ export interface WorkItemWorktreePorts {
 		coordinatorId: string;
 		principal: NarratorPrincipal;
 		path: string;
+		/** Only the isolated run being settled may exempt its own unfinished item. */
+		settlingItemId?: string;
 		signal: AbortSignal;
 	}): Promise<WorktreeRemovalPlan>;
 	/** The removal channel's destructive step; never deletes a branch. */
@@ -147,6 +170,7 @@ export interface WorkItemWorktreePorts {
 		principal: NarratorPrincipal;
 		path: string;
 		expectedRevision: number;
+		authority: WorktreeRemovalAuthority;
 		force?: boolean;
 		confirmedLoss?: ConfirmedLoss;
 		signal: AbortSignal;
@@ -156,11 +180,7 @@ export interface WorkItemWorktreePorts {
 }
 
 /** The loss a person confirmed for a forced removal, copied exactly from a refusal. */
-export interface ConfirmedLoss {
-	head: string | null;
-	dirtyFileCount: number;
-	unreachableCommits: number;
-}
+export type ConfirmedLoss = Required<WorktreeRemovalConfirmedLoss>;
 
 let portsOverride: WorkItemWorktreePorts | null = null;
 
@@ -342,7 +362,7 @@ function teamStillActive(executor: Pick<typeof db, "select">, teamId: string): b
  */
 function updateItem(
 	executor: Executor,
-	item: WorkItemRow,
+	item: Pick<WorkItemRow, "id" | "teamId" | "workerNarratorId" | "state" | "updatedAt">,
 	patch: Partial<typeof teamWorkItems.$inferInsert>,
 	at: string,
 ): void {
@@ -552,11 +572,139 @@ export interface WorkItemStart {
 	originAhead?: OriginAhead;
 }
 
+/** The worktree creation request of an item: also how its resource row names it. */
+function workItemRequestId(itemId: string): string {
+	return `team-${itemId}`;
+}
+
+/** An item's worktree resource row: its id and the path as the registry recorded it. */
+interface RecordedWorktree {
+	id: string;
+	path: string;
+}
+
+/**
+ * The resource row the worktree registry wrote for an item's creation request. Found by the
+ * request (owner, device and request id) first, so a path the creation reported in another
+ * spelling than the one registered (Git's `D:/a/b` against the native `D:\a\b` on Windows, a
+ * trailing separator) cannot lose it; the path as reported is the fallback.
+ */
+function recordedWorktree(teamId: string, itemId: string, path: string): RecordedWorktree | null {
+	const columns = {
+		id: narratorWorktreeResources.id,
+		path: narratorWorktreeResources.worktreePath,
+	};
+	const local = eq(narratorWorktreeResources.deviceId, "local");
+	return (
+		db
+			.select(columns)
+			.from(narratorWorktreeResources)
+			.where(
+				and(
+					local,
+					eq(narratorWorktreeResources.ownerNarratorId, teamId),
+					eq(narratorWorktreeResources.createRequestId, workItemRequestId(itemId)),
+				),
+			)
+			.limit(1)
+			.get() ??
+		db
+			.select(columns)
+			.from(narratorWorktreeResources)
+			.where(and(local, eq(narratorWorktreeResources.worktreePath, path)))
+			.limit(1)
+			.get() ??
+		null
+	);
+}
+
+/** Most unrecorded team worktrees looked at when a new item could take one over. */
+const ORPHAN_WORKTREE_SCAN_MAX = 20;
+/**
+ * How long a worktree must have been ready before a new item may take it over: a creation that
+ * finished a moment ago is still recording its own item.
+ */
+const ORPHAN_WORKTREE_MIN_AGE_MS = 60_000;
+
+interface OrphanWorktree {
+	itemId: string;
+	branchName: string;
+	resource: RecordedWorktree;
+}
+
+/**
+ * A worktree an earlier `work.create` of this team made for the same title (and branch hint) but
+ * never attached to an item, and that is exactly what a creation would make now: ready, made by an
+ * item creation request whose item does not exist, ready for a minute at least (not a creation
+ * still recording its item), with the branch that request named (the same title gives the same
+ * branch for that item id) checked out at `startCommit` itself and nothing uncommitted. Taking it
+ * over then differs from a fresh creation only in the item id, which it keeps so the branch name
+ * stays true. Null when there is none.
+ */
+async function orphanWorktreeFor(
+	teamId: string,
+	title: string,
+	branchHint: string | undefined,
+	startCommit: string,
+): Promise<OrphanWorktree | null> {
+	const rows = db
+		.select({
+			id: narratorWorktreeResources.id,
+			path: narratorWorktreeResources.worktreePath,
+			requestId: narratorWorktreeResources.createRequestId,
+		})
+		.from(narratorWorktreeResources)
+		.leftJoin(teamWorkItems, eq(teamWorkItems.worktreeResourceId, narratorWorktreeResources.id))
+		.where(
+			and(
+				eq(narratorWorktreeResources.ownerNarratorId, teamId),
+				eq(narratorWorktreeResources.deviceId, "local"),
+				eq(narratorWorktreeResources.state, "ready"),
+				lt(
+					narratorWorktreeResources.updatedAt,
+					new Date(Date.now() - ORPHAN_WORKTREE_MIN_AGE_MS).toISOString(),
+				),
+				like(narratorWorktreeResources.createRequestId, "team-%"),
+				isNull(teamWorkItems.id),
+			),
+		)
+		.orderBy(desc(narratorWorktreeResources.createdAt), desc(narratorWorktreeResources.id))
+		.limit(ORPHAN_WORKTREE_SCAN_MAX)
+		.all();
+	for (const row of rows) {
+		const itemId = row.requestId.slice("team-".length);
+		if (!itemId || workItemRequestId(itemId) !== row.requestId) continue;
+		const taken = db
+			.select({ id: teamWorkItems.id })
+			.from(teamWorkItems)
+			.where(eq(teamWorkItems.id, itemId))
+			.limit(1)
+			.get();
+		if (taken) continue;
+		const branchName = workItemBranchName(itemId, title, branchHint);
+		const git = teamGit(row.path);
+		// Exactly what a new creation would make now: that branch checked out (not another branch
+		// or a detached HEAD at the same commit), at the start commit itself, nothing uncommitted.
+		const [checkedOut, head, tip] = await Promise.all([
+			checkedOutBranch(row.path).catch(() => null),
+			git.resolveCommit("HEAD").catch(() => null),
+			git.resolveCommit(`refs/heads/${branchName}`).catch(() => null),
+		]);
+		if (checkedOut !== branchName || !head || head !== tip || head !== startCommit) continue;
+		const changes = await git.uncommittedChanges().catch(() => null);
+		if (!changes || changes.count !== 0) continue;
+		return { itemId, branchName, resource: { id: row.id, path: row.path } };
+	}
+	return null;
+}
+
 /**
  * Create a work item: its branch (from the commit the team's base branch, or the item's own
  * `base`, names now; never fetched) and worktree through the existing creation path, then the row
  * and its event. The worktree is made first: if the row could not be written afterwards, the
- * worktree is still recorded by the worktree registry, never orphaned.
+ * worktree is still recorded by the worktree registry, and a later creation with the same title
+ * (and branch hint) from the same base takes it over instead of making another
+ * (`orphanWorktreeFor`).
  */
 export async function createWorkItem(
 	input: CreateWorkItemInput,
@@ -568,8 +716,8 @@ export async function createWorkItem(
 		throw new ValidationError(
 			`A work item title is at most ${TEAM_WORK_TITLE_MAX_LENGTH} characters`,
 		);
-	const id = generateId();
-	const branchName = workItemBranchName(id, title, input.branchHint);
+	let id = generateId();
+	let branchName = workItemBranchName(id, title, input.branchHint);
 	const kind = input.kind ?? TEAM_DEFAULT_WORK_KIND;
 	// D: checked before anything is made, so a refused set leaves no worktree behind.
 	let dependsOn = normalizeDependencyIds(input.dependsOn ?? []);
@@ -599,37 +747,43 @@ export async function createWorkItem(
 		? await ownBaseStartPoint(team.projectId, base)
 		: await teamBaseStartPoint(team.projectId, base);
 	await assertStartNotReplaced(team.projectId, start);
-	const port = await ports();
-	const created = await port.createWorktree({
-		coordinatorId: team.teamId,
-		principal: input.principal,
-		requestId: `team-${id}`,
-		branchName,
-		// The commit itself: a remote-tracking ref would also set the branch's upstream.
-		baseRef: start.commit,
-		signal: input.signal,
-	});
-	const resource = db
-		.select({ id: narratorWorktreeResources.id })
-		.from(narratorWorktreeResources)
-		.where(
-			and(
-				eq(narratorWorktreeResources.deviceId, "local"),
-				eq(narratorWorktreeResources.worktreePath, created.path),
-			),
-		)
-		.limit(1)
-		.get();
-	if (!resource)
-		throw new AppError(
-			`The worktree at ${created.path} was created but has no resource record; it was not attached to a work item`,
-			500,
-			"TEAM_WORKTREE_UNRECORDED",
-		);
-	const head = await teamGit(created.path)
+	let resource: RecordedWorktree;
+	// A worktree an earlier call made for this same title and start but could not record (an older
+	// release compared Windows path spellings exactly) is taken over instead of making another one.
+	const orphan = await orphanWorktreeFor(team.teamId, title, input.branchHint, start.commit);
+	if (orphan) {
+		id = orphan.itemId;
+		branchName = orphan.branchName;
+		resource = orphan.resource;
+		logger.info("Team work item adopts an unrecorded worktree", {
+			teamId: team.teamId,
+			workItemId: id,
+			branchName,
+		});
+	} else {
+		const port = await ports();
+		const created = await port.createWorktree({
+			coordinatorId: team.teamId,
+			principal: input.principal,
+			requestId: workItemRequestId(id),
+			branchName,
+			// The commit itself: a remote-tracking ref would also set the branch's upstream.
+			baseRef: start.commit,
+			signal: input.signal,
+		});
+		const recorded = recordedWorktree(team.teamId, id, created.path);
+		if (!recorded)
+			throw new AppError(
+				`The worktree at ${created.path} was created but has no resource record; it was not attached to a work item`,
+				500,
+				"TEAM_WORKTREE_UNRECORDED",
+			);
+		resource = recorded;
+	}
+	const head = await teamGit(resource.path)
 		.resolveCommit("HEAD")
 		.catch(() => null);
-	const committedAt = await teamGit(created.path)
+	const committedAt = await teamGit(resource.path)
 		.commitTime(start.commit)
 		.catch(() => null);
 	const now = new Date().toISOString();
@@ -665,7 +819,8 @@ export async function createWorkItem(
 				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				startFrom: start.label,
 				startCommit: start.commit,
-				worktree: created.path,
+				worktree: resource.path,
+				...(orphan ? { adopted: true } : {}),
 				head,
 			},
 			at: now,
@@ -1820,8 +1975,154 @@ export function latestPullRequestLinks(
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
 
+/** Only version fields: never load the item's stored diff to authorize a deletion. */
+function cleanupItemVersion(coordinatorId: string, itemId: string) {
+	const team = requireActiveTeam(coordinatorId);
+	const item = db
+		.select({
+			itemId: teamWorkItems.id,
+			coordinatorId: teamWorkItems.teamId,
+			projectId: teamWorkItems.projectId,
+			state: teamWorkItems.state,
+			kind: teamWorkItems.kind,
+			createdBy: teamWorkItems.createdBy,
+			createdAt: teamWorkItems.createdAt,
+			workerNarratorId: teamWorkItems.workerNarratorId,
+			branchName: teamWorkItems.branchName,
+			baseRef: teamWorkItems.baseRef,
+			headSha: teamWorkItems.headSha,
+			updatedAt: teamWorkItems.updatedAt,
+			resourceId: teamWorkItems.worktreeResourceId,
+		})
+		.from(teamWorkItems)
+		.where(and(eq(teamWorkItems.id, itemId), eq(teamWorkItems.teamId, team.teamId)))
+		.limit(1)
+		.get();
+	if (!item || item.projectId !== team.projectId) throw new NotFoundError("Work item", itemId);
+	// A failed launch may have no worker. An attached worker must be this coordinator's
+	// direct subagent, including at the last check after the registration was detached.
+	if (
+		item.kind === TEAM_ISOLATED_WORK_KIND &&
+		item.state === "in_progress" &&
+		item.workerNarratorId
+	) {
+		const worker = db
+			.select({ id: narrators.id })
+			.from(narrators)
+			.where(
+				and(
+					eq(narrators.id, item.workerNarratorId),
+					eq(narrators.type, "subagent"),
+					eq(narrators.parentNarratorId, coordinatorId),
+					eq(narrators.aclRootNarratorId, coordinatorId),
+				),
+			)
+			.limit(1)
+			.get();
+		if (!worker)
+			throw new AppError(
+				"The worker is no longer a member of this team",
+				409,
+				"TEAM_WORK_ITEM_CHANGED",
+			);
+	}
+	return item;
+}
+
+function bindCleanupResource(item: ReturnType<typeof cleanupItemVersion>) {
+	const { resourceId } = item;
+	if (!resourceId)
+		throw new AppError(
+			"This work item has no recorded worktree",
+			409,
+			"TEAM_WORK_ITEM_NO_WORKTREE",
+		);
+	const row = db
+		.select({
+			path: narratorWorktreeResources.worktreePath,
+			repositoryKey: narratorWorktreeResources.repositoryKey,
+			createRequestId: narratorWorktreeResources.createRequestId,
+			ownershipRevision: narratorWorktreeResources.ownershipRevision,
+			scopeKind: narratorWorktreeResources.scopeKind,
+			scopeProjectId: narratorWorktreeResources.scopeProjectId,
+			scopeOwnerUserId: narratorWorktreeResources.scopeOwnerUserId,
+			registeredAt: narratorWorktreeResources.createdAt,
+		})
+		.from(narratorWorktreeResources)
+		.where(
+			and(
+				eq(narratorWorktreeResources.id, resourceId),
+				eq(narratorWorktreeResources.ownerNarratorId, item.coordinatorId),
+				eq(narratorWorktreeResources.createRequestId, workItemRequestId(item.itemId)),
+				eq(narratorWorktreeResources.deviceId, "local"),
+				eq(narratorWorktreeResources.state, "ready"),
+			),
+		)
+		.limit(1)
+		.get();
+	if (!row || (row.scopeKind === "project" && row.scopeProjectId !== item.projectId))
+		throw new AppError(
+			"This worktree's registration no longer proves it belongs to this work item. Check its registration first.",
+			409,
+			"TEAM_WORKTREE_NOT_RECORDED",
+		);
+	return Object.freeze({ ...item, resourceId, ...row });
+}
+
+export type TeamCleanupTarget = ReturnType<typeof bindCleanupResource>;
+
+/** Resolve the tool's opaque item id before assessing permissions for the real directory. */
+export function resolveTeamCleanupTarget(coordinatorId: string, itemId: string): TeamCleanupTarget {
+	const item = cleanupItemVersion(coordinatorId, itemId);
+	if (!isFinished(item.state))
+		throw new AppError(
+			`Work item ${itemId} is ${item.state}; only a merged or cancelled item's worktree is cleaned up (cancel it first)`,
+			409,
+			"TEAM_WORK_ITEM_NOT_FINISHED",
+		);
+	return bindCleanupResource(item);
+}
+
+/** After retirement the original registration is in the journal and SET NULL has run. */
+export function assertTeamCleanupTarget(target: TeamCleanupTarget, retired = false): void {
+	const item = cleanupItemVersion(target.coordinatorId, target.itemId);
+	const current = retired ? item : bindCleanupResource(item);
+	for (const [key, value] of Object.entries(current)) {
+		const expected =
+			retired && key === "resourceId" ? null : target[key as keyof TeamCleanupTarget];
+		if (value !== expected)
+			throw new AppError(
+				"The work item or its worktree changed. Read the item again before cleaning up.",
+				409,
+				"TEAM_WORK_ITEM_CHANGED",
+			);
+	}
+}
+
+/** A bare path, replacement registration or different checkout is not the item's worktree. */
+export function matchesCleanupTarget(
+	plan: WorktreeRemovalPlan,
+	target: TeamCleanupTarget,
+): boolean {
+	const tree = plan.worktree;
+	return (
+		tree.path === target.path &&
+		tree.registered &&
+		tree.registrationId === target.resourceId &&
+		tree.state === "ready" &&
+		!!target.branchName &&
+		!tree.detached &&
+		tree.branch === `refs/heads/${target.branchName}`
+	);
+}
+
 export type CleanupOutcome =
-	| { outcome: "removed" | "already_absent"; path: string; branch: string | null }
+	| {
+			outcome: "removed" | "already_absent";
+			path: string;
+			branch: string | null;
+			authorization: "user" | "auto";
+	  }
 	| {
 			outcome: "refused";
 			path: string;
@@ -1829,6 +2130,7 @@ export type CleanupOutcome =
 			/** What removing would lose; a person confirms exactly this to force. */
 			loss?: ConfirmedLoss;
 			blockers?: string[];
+			effects?: WorktreeRemovalResult["effects"];
 	  };
 
 /**
@@ -1842,118 +2144,196 @@ export async function cleanupWorkItem(input: {
 	principal: NarratorPrincipal;
 	force?: boolean;
 	confirmedLoss?: ConfirmedLoss;
+	authorization: WorktreeRemovalAuthorization;
+	assertFinalExecutionPermission: () => void;
 	actor: WorkActor;
 	signal: AbortSignal;
 }): Promise<CleanupOutcome> {
-	const team = requireCoordinatedTeam(input.coordinatorId);
-	const item = requireWorkItem(team.teamId, input.itemId);
-	if (!isFinished(item.state))
-		throw new AppError(
-			`Work item ${item.id} is ${item.state}; only a merged or cancelled item's worktree is cleaned up (cancel it first)`,
-			409,
-			"TEAM_WORK_ITEM_NOT_FINISHED",
-		);
+	const { coordinatorId, itemId, authorization, assertFinalExecutionPermission } = input;
+	const target = resolveTeamCleanupTarget(coordinatorId, itemId);
+	// The tool awaited its principal after the permission gate. Match that original
+	// snapshot now; from here on the lock can verify this one, including after SET NULL.
+	authorization?.assertTeamTarget?.();
+	const { path } = target;
 	if (input.force && !input.confirmedLoss)
 		throw new ValidationError("force must carry the confirmed loss, copied from the refusal");
-	const path = requireWorktree(item);
+	if (
+		!authorization ||
+		!assertFinalExecutionPermission ||
+		input.actor.kind !== "agent" ||
+		input.actor.id !== coordinatorId ||
+		(authorization.mode !== "user" && (authorization.mode !== "auto" || input.force))
+	)
+		throw new AppError(
+			"This cleanup needs a new authorization",
+			403,
+			"WORKTREE_REMOVAL_PERMISSION_REQUIRED",
+		);
+	if (authorization.path !== path)
+		throw new AppError(
+			"The worktree path changed. Check the work item again.",
+			409,
+			"TEAM_WORK_ITEM_CHANGED",
+		);
+	assertFinalExecutionPermission();
 	const port = await ports();
 	const plan = await port.planRemoval({
-		coordinatorId: team.teamId,
+		coordinatorId,
 		principal: input.principal,
 		path,
 		signal: input.signal,
 	});
+	const refuse = (
+		code: string,
+		extra: {
+			loss?: ConfirmedLoss;
+			blockers?: string[];
+			effects?: WorktreeRemovalResult["effects"];
+		} = {},
+	) => {
+		const result: CleanupOutcome = { outcome: "refused", path, code, ...extra };
+		recordWorkEvent(db, {
+			teamId: coordinatorId,
+			workItemId: itemId,
+			kind: "work.cleanup",
+			actor: input.actor,
+			detail: { ...result, authorization: authorization.mode },
+		});
+		return result;
+	};
+	const blocked = agentRemovalRefusal(plan, true);
+	if (blocked || plan.status === "blocked")
+		return refuse(blocked?.code ?? "WORKTREE_REMOVAL_BLOCKED", {
+			blockers: plan.blockers.map((blocker) => blocker.code),
+		});
+	if (!matchesCleanupTarget(plan, target)) return refuse("TEAM_WORKTREE_NOT_RECORDED");
+	if (!plan.digest || plan.digest !== authorization.digest || !plan.worktree.dirtyExact)
+		return refuse("WORKTREE_REMOVAL_CHANGED");
+	const needsForce = plan.confirmations.includes("force");
 	const loss: ConfirmedLoss = {
+		digest: plan.digest,
 		head: plan.worktree.head,
 		dirtyFileCount: plan.worktree.dirtyFileCount,
 		unreachableCommits: plan.worktree.unreachableCommits,
 	};
-	const refuse = (code: string, extra: { loss?: ConfirmedLoss; blockers?: string[] } = {}) => {
-		const result: CleanupOutcome = { outcome: "refused", path, code, ...extra };
-		recordWorkEvent(db, {
-			teamId: team.teamId,
-			workItemId: item.id,
-			kind: "work.cleanup",
-			actor: input.actor,
-			detail: { ...result },
-		});
-		return result;
-	};
-	if (plan.status === "blocked")
-		return refuse(plan.blockers[0]?.code ?? "WORKTREE_REMOVAL_BLOCKED", {
-			blockers: plan.blockers.map((blocker) => blocker.code),
-		});
-	// A recorded item worktree is always registered; an unregistered path is not this item's.
-	if (plan.confirmations.includes("acknowledgeUnregistered"))
-		return refuse("TEAM_WORKTREE_NOT_RECORDED");
-	const needsForce = plan.confirmations.includes("force");
 	if (needsForce && !input.force) return refuse("WORKTREE_REMOVAL_FORCE_REQUIRED", { loss });
+	if (authorization.mode === "auto" && !automaticRemovalEligible(plan, "team"))
+		return refuse("WORKTREE_REMOVAL_CHANGED");
+	if (
+		input.force &&
+		(!needsForce ||
+			input.confirmedLoss?.digest !== loss.digest ||
+			input.confirmedLoss.head !== loss.head ||
+			input.confirmedLoss.dirtyFileCount !== loss.dirtyFileCount ||
+			input.confirmedLoss.unreachableCommits !== loss.unreachableCommits)
+	)
+		return refuse("WORKTREE_REMOVAL_CHANGED");
+	const authority: WorktreeRemovalAuthority = {
+		kind: "team",
+		itemId,
+		path,
+		mode: authorization.mode,
+		digest: authorization.digest,
+		assertCurrent(retired) {
+			assertFinalExecutionPermission();
+			assertTeamCleanupTarget(target, retired);
+		},
+	};
 	let removed: WorktreeRemovalResult;
 	try {
+		authority.assertCurrent();
 		removed = await port.removeWorktree({
-			coordinatorId: team.teamId,
+			coordinatorId,
 			principal: input.principal,
 			path,
 			expectedRevision: plan.expectedRevision,
-			...(needsForce ? { force: true, confirmedLoss: input.confirmedLoss } : {}),
+			authority,
+			...(needsForce ? { force: true, confirmedLoss: loss } : {}),
 			signal: input.signal,
 		});
 	} catch (error) {
+		// A rejected plan may include private dependent titles and ignored paths.
 		if (error instanceof AppError) {
-			const changed = (error.details as { plan?: WorktreeRemovalPlan } | undefined)?.plan;
-			return refuse(
-				error.code,
-				changed
-					? {
-							loss: {
-								head: changed.worktree.head,
-								dirtyFileCount: changed.worktree.dirtyFileCount,
-								unreachableCommits: changed.worktree.unreachableCommits,
-							},
-						}
-					: {},
-			);
+			const effects = (error.details as { effects?: WorktreeRemovalResult["effects"] } | undefined)
+				?.effects;
+			return refuse(error.code, { effects });
 		}
 		throw error;
 	}
-	if (removed.outcome === "failed") return refuse(removed.error?.code ?? "WORKTREE_REMOVAL_FAILED");
+	if (removed.outcome === "failed")
+		return refuse(removed.error?.code ?? "WORKTREE_REMOVAL_FAILED", { effects: removed.effects });
 	const result: CleanupOutcome = {
 		outcome: removed.outcome,
 		path,
-		branch: item.branchName,
+		branch: target.branchName,
+		authorization: authority.mode,
 	};
-	const now = new Date().toISOString();
-	db.transaction((tx) => {
-		// The resource row is gone (its FK already set this NULL); say so explicitly anyway.
-		tx.update(teamWorkItems)
-			.set({ worktreeResourceId: null, updatedAt: now })
-			.where(eq(teamWorkItems.id, item.id))
-			.run();
-		recordWorkEvent(tx, {
-			teamId: team.teamId,
-			workItemId: item.id,
-			kind: "work.cleanup",
-			actor: input.actor,
-			detail: { ...result, forced: needsForce, branchKept: true },
-			at: now,
-		});
+	// Only retirement owns the FK. A newer association must survive delayed completion.
+	recordWorkEvent(db, {
+		teamId: coordinatorId,
+		workItemId: itemId,
+		kind: "work.cleanup",
+		actor: input.actor,
+		detail: { ...result, forced: needsForce, branchKept: true },
 	});
-	eventBus.emit({ type: "team:communication_changed", teamId: team.teamId });
+	eventBus.emit({ type: "team:communication_changed", teamId: coordinatorId });
 	return result;
 }
 
 // ── Isolated items: clean when the run ends with nothing ────────────────────
 
 /**
- * After the subagent of an `isolated` item ends a run: no commit beyond the base and no
- * uncommitted change means nothing was done, so the worktree is removed through the removal
- * channel (never forced) and the item cancelled. Anything else leaves the item in progress.
+ * The retirement store has matched the journal's exact item version and detached FK.
+ * Finish in its transaction: cancellation, lock release, both events and deleting the
+ * journal must commit together, including when reconciling after a restart.
+ */
+export function finishIsolatedWorkItemRetirement(
+	tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+	item: Pick<
+		WorkItemRow,
+		"id" | "teamId" | "workerNarratorId" | "state" | "kind" | "branchName" | "updatedAt"
+	>,
+	path: string,
+): void {
+	if (item.kind !== TEAM_ISOLATED_WORK_KIND || item.state !== "in_progress")
+		throw new AppError(
+			"Only the original unfinished isolated item can be settled",
+			409,
+			"WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+		);
+	const at = new Date().toISOString();
+	const actor: WorkActor = { kind: "agent", id: item.teamId };
+	updateItem(tx, item, { state: "cancelled" }, at);
+	recordWorkEvent(tx, {
+		teamId: item.teamId,
+		workItemId: item.id,
+		kind: "work.cleanup",
+		actor,
+		detail: { outcome: "removed", auto: true, path, branch: item.branchName, branchKept: true },
+		at,
+	});
+	recordWorkEvent(tx, {
+		teamId: item.teamId,
+		workItemId: item.id,
+		kind: "work.cancelled",
+		actor,
+		detail: { from: item.state, reason: "no_changes", auto: true },
+		at,
+	});
+}
+
+type Settlement = "cleaned" | "kept" | "skipped" | "pending" | "none";
+
+/**
+ * After an isolated run, retire only its own untouched checkout: still on its original
+ * commit and branch, no commits outside the base, and no loss or other worker to displace.
+ * Never force a removal. Anything else leaves the item in progress.
  * Returns what happened (tests); never throws.
  */
 export async function settleIsolatedWorkItem(
 	workerNarratorId: string,
 	options: { retry?: boolean; signal?: AbortSignal } = {},
-): Promise<"cleaned" | "kept" | "skipped" | "none"> {
+): Promise<Settlement> {
 	if (activeDatabaseBackend !== "sqlite" || options.signal?.aborted) return "none";
 	const item = db
 		.select()
@@ -1985,7 +2365,7 @@ export async function settleFailedStart(
 	itemId: string,
 	subagentId: string | null,
 	actor: WorkActor,
-): Promise<"cleaned" | "kept" | "skipped" | "requeued" | "none"> {
+): Promise<Settlement | "requeued"> {
 	if (activeDatabaseBackend !== "sqlite") return "none";
 	const item = db
 		.select()
@@ -1997,6 +2377,7 @@ export async function settleFailedStart(
 	// Another worker holds the item (this call's attach was refused): it is that worker's now.
 	if (item.workerNarratorId && item.workerNarratorId !== subagentId) return "none";
 	if (item.kind === TEAM_ISOLATED_WORK_KIND) {
+		if (actor.kind !== "agent" || actor.id !== teamId) return "none";
 		const settled = item.worktreeResourceId ? await settleItem(item, { retry: false }) : "kept";
 		if (settled !== "cleaned")
 			recordWorkEvent(db, {
@@ -2028,25 +2409,39 @@ export async function settleFailedStart(
 async function settleItem(
 	item: WorkItemRow,
 	options: { retry?: boolean; signal?: AbortSignal },
-): Promise<"cleaned" | "kept" | "skipped" | "none"> {
+): Promise<Settlement> {
 	const signal = options.signal ?? new AbortController().signal;
 	try {
-		if (signal.aborted) return "kept";
-		const path = worktreePathOf(item);
-		if (!path) return "none";
+		if (signal.aborted || item.kind !== TEAM_ISOLATED_WORK_KIND || item.state !== "in_progress")
+			return "kept";
+		if (!item.worktreeResourceId) return "none";
+		if (!item.baseRef || !item.branchName) return "kept";
+		const target = bindCleanupResource(cleanupItemVersion(item.teamId, item.id));
+		if (
+			target.updatedAt !== item.updatedAt ||
+			target.resourceId !== item.worktreeResourceId ||
+			target.workerNarratorId !== item.workerNarratorId ||
+			target.createdBy !== item.createdBy ||
+			target.state !== item.state ||
+			target.kind !== item.kind ||
+			target.baseRef !== item.baseRef ||
+			target.branchName !== item.branchName
+		)
+			return "kept";
+		const { path } = target;
+		// The current base may already contain commits from this run. It does not prove the
+		// item is empty: pin the actual starting commit as well as checking ancestry.
+		const start = itemStartHead(item.id);
+		if (!start) return "kept";
 		const git = teamGit(path);
-		const baseSha = await git.resolveCommit(
-			item.baseRef
-				? await compareRefFor(item.id, item.baseRef, (ref) => git.resolveCommit(ref))
-				: "HEAD",
-		);
-		if (signal.aborted) return "kept";
+		const baseSha = await git.resolveCommit(itemBaseRef(itemMergeRef(item.id, item.baseRef)));
+		if (signal.aborted || !baseSha) return "kept";
 		const head = await git.resolveCommit("HEAD");
-		if (signal.aborted || !baseSha || !head) return "kept";
+		if (signal.aborted || head !== start) return "kept";
 		const commits = await git.countCommitsNotIn(head, [baseSha]);
-		if (signal.aborted) return "kept";
+		if (signal.aborted || commits !== 0) return "kept";
 		const dirty = await git.uncommittedChanges();
-		if (signal.aborted || commits > 0 || dirty.count > 0 || !dirty.exact) return "kept";
+		if (signal.aborted || dirty.count !== 0 || !dirty.exact) return "kept";
 		const actor: WorkActor = { kind: "agent", id: item.teamId };
 		if (!item.createdBy) {
 			recordWorkEvent(db, {
@@ -2061,12 +2456,15 @@ async function settleItem(
 		const port = await ports();
 		if (signal.aborted) return "kept";
 		const principal = await port.principalOf(item.createdBy);
+		if (principal.userId !== item.createdBy) return "kept";
 		for (let attempt = 0; ; attempt++) {
 			if (signal.aborted) return "kept";
+			assertTeamCleanupTarget(target);
 			const plan = await port.planRemoval({
 				coordinatorId: item.teamId,
 				principal,
 				path,
+				settlingItemId: item.id,
 				signal,
 			});
 			if (signal.aborted) return "kept";
@@ -2089,7 +2487,14 @@ async function settleItem(
 				});
 				continue;
 			}
-			if (plan.status !== "ready" || plan.confirmations.length > 0) {
+			if (
+				!plan.digest ||
+				!matchesCleanupTarget(plan, target) ||
+				!automaticRemovalEligible(plan, "settle") ||
+				plan.worktree.mode !== "remove" ||
+				plan.worktree.head !== start ||
+				plan.dependents.some((dependent) => dependent.id !== target.workerNarratorId)
+			) {
 				recordWorkEvent(db, {
 					teamId: item.teamId,
 					workItemId: item.id,
@@ -2103,15 +2508,23 @@ async function settleItem(
 				});
 				return "skipped";
 			}
+			assertTeamCleanupTarget(target);
 			const removed = await port.removeWorktree({
 				coordinatorId: item.teamId,
 				principal,
 				path,
 				expectedRevision: plan.expectedRevision,
+				authority: {
+					kind: "settle",
+					mode: "auto",
+					itemId: item.id,
+					path,
+					digest: plan.digest,
+					assertCurrent: (retired) => assertTeamCleanupTarget(target, retired),
+				},
 				signal,
 			});
-			// A dispatched removal may commit despite cancellation. Its owner drains through
-			// this result transaction before releasing database/reader ownership.
+			// A dispatched removal may have committed even if cancellation arrived meanwhile.
 			if (removed.outcome === "failed") {
 				if (signal.aborted) return "kept";
 				recordWorkEvent(db, {
@@ -2123,34 +2536,7 @@ async function settleItem(
 				});
 				return "skipped";
 			}
-			const now = new Date().toISOString();
-			const current = requireWorkItem(item.teamId, item.id);
-			db.transaction((tx) => {
-				updateItem(tx, current, { state: "cancelled", worktreeResourceId: null }, now);
-				recordWorkEvent(tx, {
-					teamId: item.teamId,
-					workItemId: item.id,
-					kind: "work.cleanup",
-					actor,
-					detail: {
-						outcome: removed.outcome,
-						auto: true,
-						path,
-						branch: item.branchName,
-						branchKept: true,
-					},
-					at: now,
-				});
-				recordWorkEvent(tx, {
-					teamId: item.teamId,
-					workItemId: item.id,
-					kind: "work.cancelled",
-					actor,
-					detail: { from: current.state, reason: "no_changes", auto: true },
-					at: now,
-				});
-			});
-			eventBus.emit({ type: "team:communication_changed", teamId: item.teamId });
+			// finishRetirement has already committed the cancellation and both work events.
 			return "cleaned";
 		}
 	} catch (error) {
@@ -2158,7 +2544,9 @@ async function settleItem(
 			workItemId: item.id,
 			error: error instanceof Error ? error.message : String(error),
 		});
-		return "kept";
+		return error instanceof AppError && error.code === "WORKTREE_REMOVAL_RECOVERY_REQUIRED"
+			? "pending"
+			: "kept";
 	}
 }
 

@@ -310,8 +310,8 @@ describe("pushCommittedWidth", () => {
 /**
  * Height bucketing — the fix for the failure that survived several rounds.
  *
- * `viewportHeight` is a build option AND a rebuild-effect dependency, while its only
- * influence on measurement is the plan-detail cap (0.85 x height). Fed at pixel
+ * `viewportHeight` is a build option AND a rebuild-effect dependency, even though
+ * plan-detail caps no longer use it to change the row height. Fed at pixel
  * resolution it re-measured the whole document per pixel, and because a sash drag
  * changes both dimensions it bypassed the width gate completely. Counted against the
  * real coordinator over an 80-frame drag at 4000 messages:
@@ -341,9 +341,7 @@ describe("bucketViewportHeight", () => {
 		}
 	});
 
-	// `resolveDetailCap` treats 0/absent as "unknown" and falls back to the fixed cap.
-	// Returning 0 for a real viewport would change a plan card's height the moment the
-	// list is first measured.
+	// Zero remains the sentinel for an unmeasured viewport.
 	it("never returns 0 for a real viewport", () => {
 		for (const h of [1, 30, 49, 50, 99, 120]) {
 			expect(bucketViewportHeight(h)).toBeGreaterThanOrEqual(VIEWPORT_HEIGHT_BUCKET_PX);
@@ -357,11 +355,11 @@ describe("bucketViewportHeight", () => {
 		expect(bucketViewportHeight(Number.POSITIVE_INFINITY)).toBe(0);
 	});
 
-	it("keeps the plan cap error under 10% of the cap", () => {
-		for (const h of [600, 700, 850, 1000, 1400]) {
-			const exactCap = Math.round(h * 0.85);
-			const bucketedCap = Math.round(bucketViewportHeight(h) * 0.85);
-			expect(Math.abs(bucketedCap - exactCap) / exactCap).toBeLessThan(0.1);
+	it("never moves a committed plan at a viewport bucket boundary", async () => {
+		const { resolveDetailCap } = await import("./measure/measure-tool-call");
+		expect(bucketViewportHeight(749)).not.toBe(bucketViewportHeight(750));
+		for (const h of [0, 600, 749, 750, 850, 1000, 1400]) {
+			expect(resolveDetailCap("plan", bucketViewportHeight(h))).toBe(resolveDetailCap("plan"));
 		}
 	});
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type BuildProfileEnvironment, resolveBuildProfile } from "../../scripts/lib/build-profile";
 import { runCiBuildCommand } from "../../scripts/lib/ci-build-strict";
+import { compiledBuildArguments } from "../../scripts/lib/compiled-build";
 import { safeSpawn } from "../../server/lib/spawn";
 
 const root = resolve(import.meta.dir, "../..");
@@ -24,6 +25,10 @@ describe("backend build profiles", () => {
 			const selected = profile(version);
 			expect(selected.name).toBe("diagnostic");
 			expect(selected.compileArgs).toEqual(diagnosticArgs);
+			const args = compiledBuildArguments(selected.compileArgs);
+			expect(args).toContain("--splitting");
+			expect(args).toContain("--trim");
+			expect(args).not.toContain("--minify");
 			expect(Object.isFrozen(selected)).toBe(true);
 			expect(Object.isFrozen(selected.compileArgs)).toBe(true);
 		}
@@ -49,7 +54,7 @@ describe("backend build profiles", () => {
 			"",
 		]) {
 			expect(profile(version).name).toBe("release");
-			expect(profile(version).compileArgs).toEqual(["--minify"]);
+			expect(profile(version).compileArgs).toEqual(["--minify", "--keep-names"]);
 		}
 	});
 
@@ -59,7 +64,10 @@ describe("backend build profiles", () => {
 				expect(profile("1.2.3-alpha.1", { [key]: value }).name).toBe("diagnostic");
 			}
 			for (const value of ["1", "true", " TRUE ", "yes", "enabled"]) {
-				expect(profile("1.2.3-alpha.1", { [key]: value }).compileArgs).toEqual(["--minify"]);
+				expect(profile("1.2.3-alpha.1", { [key]: value }).compileArgs).toEqual([
+					"--minify",
+					"--keep-names",
+				]);
 			}
 		}
 		expect(profile("1.2.3-alpha.1", { CI: "false", GITHUB_ACTIONS: "1" }).name).toBe("release");
@@ -77,7 +85,7 @@ describe("backend build profiles", () => {
 		);
 		expect(source).toContain('"./server/index.ts"');
 		expect(source).toContain("...compiledWorkerBuildEntrypoints()");
-		expect(source).toContain("...BUILD_PROFILE.compileArgs");
+		expect(source).toContain("...compiledBuildArguments(BUILD_PROFILE.compileArgs)");
 		expect(source).not.toContain('releaseCi ? ["--minify"]');
 		expect(source).toContain("JSON.stringify(command)");
 	});
@@ -172,9 +180,7 @@ test("compiled diagnostic main and worker retain names, original stack lines and
 				"build",
 				entry,
 				worker,
-				"--compile",
-				...profile("1.2.3-alpha.1").compileArgs,
-				"--asset-naming=[dir]/[name].[ext]",
+				...compiledBuildArguments(profile("1.2.3-alpha.1").compileArgs),
 				"--outfile",
 				binary,
 			],

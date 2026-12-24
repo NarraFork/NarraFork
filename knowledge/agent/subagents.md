@@ -1,10 +1,17 @@
 ---
 id: agent.subagents
 title: 子代理
-summary: Task 工具、模板、嵌套两层、委派深度、子代理资源。
+summary: Agent 的默认能力继承、可选模板、动态修改与用户锁定、嵌套两层和资源。
 anchors:
   - server/lib/agent/tools/team-status.ts
   - server/lib/agent/tools/task.ts
+  - server/lib/agent/tools/task.txt
+  - server/services/agent-capabilities.ts
+  - server/lib/validators/agent-capabilities.ts
+  - shared/agent-capabilities.ts
+  - server/routes/narrators.ts
+  - frontend/lib/api/narrators.ts
+  - frontend/components/narrator/header/AgentCapabilitiesModal.tsx
   - server/services/agent-message-task-view.ts
   - shared/agent-message-tasks.ts
   - server/services/subagent-runner.ts
@@ -77,19 +84,21 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
+verified_at: ddf365755d28b0fad13adc7f82621449fdd801ac
 ---
 # 子代理
 
-主叙述者通过工具把工作委派给子代理：子代理是独立的叙述者记录（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者之下，按模板获得一份能力上限（runtime policy）。启动工具线上名为 `Agent`（导出名 `agentTool`，文件 `tools/task.ts`）。
+`Agent({ title: "…", task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。没选过 Git 提交身份时，提交署名跟随父会话（见 [分支与引用查询](../git/refs.md)）。模板可选，调整能力无需重新创建会话。
 
 ## 关键规则
-- 模板名只在 `agent-runtime/policy.ts:compileDelegationPolicy` 里有含义，结果是写进新叙述者 traits 的能力上限。内置模板：`general`（完整写权限）、`worker`（general 加 Terminal、Browser，并可自己启动下一层 helper）、`explore` 与 `plan`（只读）、`review`（只读 + 同步查看 Git + Browser，不能控制运行中的任务）、`search`（仅 WebSearch/WebFetch 等，无 MCP，只读）；其他名字视为自定义定义，缺失或无效的定义按只读处理（失败即收紧）。
-- 被委派者默认不能再启动代理、向用户提问、批准计划或切换工作目录；只有 `worker` 能向下嵌套。`Watch` 不接受 agent，任何会话都不能靠它获得其他会话的最终回复。
+- 默认上限包含读写、Bash、Terminal、Browser、Agent 以及未被禁止的 MCP；父级、用户和项目的限制实时取交集。子代理不能直接提问、批准计划或切工作目录；`Watch` 不能等待别的代理。显式 `template`（兼容旧 `subagent_type`）按原预设或用户定义初始化提示词、工具和模型偏好。未指定时保留原模型池键（普通 `general`，新建或认领已有团队工作项均为 `worker`），但不以这个键限制工具。
+- 创建或 `Agent({ update: 别名或ID, capabilities: { write: true } })` 都可指定 `write/terminal/browser/delegate`（布尔或 `inherit`）。`readOnly: true` 是禁止写入的简写，同时启用严格 Git 只读 shell、禁终端与委派、浏览器只可查看；`deny` 可列 `Write/Terminal/Browser/Agent`。更新只改所列项，不启动新会话。直接父级须持有 `steer`、仍有 Agent 能力且为策略来源；不同工作区从只读转写入需人操作。授权在事务中比较执行设备和按该设备语法规范化的目录，工作区修订号只供各自会话校验。
+- `GET/PATCH /api/narrators/:id/agent-capabilities` 通过会话读写 ACL，返回本地选择、锁、实际可用能力及只读状态。用户可逐项锁定或解除，代理请求碰锁则整批拒绝。`agent-capabilities.ts` 在 traits 锁下只替换本地委派声明；老会话只接管完全匹配的已知模板，不明限制及其他声明不能被覆盖；旧自定义会话加独立限制层，单独锁定不改工具集。后续模型请求重读，收紧时按策略来源链重判受影响的待批，执行前再校验。
 - 嵌套深度：`MAX_DELEGATION_DEPTH = 2`——主叙述者为 0 层，其子代理 1 层，再下一层 helper 为 2 层，2 层的子代理不能启动或控制其他代理。创建时给能力上限打深度戳（`withDelegationDepth`，深度达上限时同时去掉 spawn/await 能力和对应工具）；兜底校验不信任戳，`delegation-depth.ts:delegationDepthOf` 沿 `parent_narrator_id` 向上数 `subagent` 类型的层数，环或过深的链直接报错。
 - ForkNarrator 是另一条递归通道：fork 链最多 8 层祖先（`FORK_NARRATOR_MAX_DEPTH`），沿父链遍历有步数上限，每步在读 Worker 上查一行（`worker-required`，30s 超时）（`fork-narrator-depth.ts:narratorForkDepth`）。
-- 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，frontmatter 加 markdown 正文；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
-- Agent 工具参数：`subagent_type`（缺省为 `general`；创建团队工作项时缺省 `worker`）、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由描述生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
+- 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，YAML 文件头加 markdown 正文（读写走 `lib/frontmatter.ts`，其他格式的文件头会被跳过并记日志）；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
+- Agent 工具参数：创建时必填 `title`（会话标题，由派活的模型起；漏填或只有空白时不创建，报错提示补上再调，且在审批之前就退回（`validateBeforePermission`）。更新、归档、恢复不带它。schema 不能按操作标必填，所以由校验把关，说明写在字段描述和 `task.txt` 里）；可选 `template`、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由标题生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
+- `description` 已退役，传了就报错并指向 `title`。旧调用的记录不改写：显示标题的地方（工具卡、子代理活动、时间线、执行日志、回忆、外部 API、网关）都先读 `title`，没有再读 `description`。
 - 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机：协调者的会话在远程设备上时，工人以服务器（`local`）为默认设备、在该 worktree 里运行；会话不许在服务器执行（`allowLocalExecution` 为 false）时，`Agent` 拒绝建立或进入工作项。审批同样按设备目录比较，见[审批流程](../security/tool-permissions/flow.md)。
 - `Agent` 把宿主提供的定时来源及执行主体传给 `runSubagent`，登记在子代理运行绑定中。委派不会新增 Recall 权限；已准入的定时跨会话读取仍检查任务创建者及父会话受众，见 [定时任务](../automation/scheduled.md)。
 - 委派血缘来自 `ToolContext.turnId` / `rootTurnId`，不是模型入参：`task.ts` 将其作为 `parentTurnId` / `rootTurnId` 传给 `runSubagent` 和 `createSubagent`。创建行用内部 `codex-lineage:` trait 保存 `sessionId`（根 session/cache，依次取父 lineage.sessionId、父通用缓存键、父 `apiConversationId`）、直接父 thread/turn、根 turn 与 agent path；子代理不再写 `prompt-cache-key:` trait，那个通用缓存键只用于 full-prefix aside。`codexLineage` 只由 Codex 模式投影，非 Codex provider 不把它变成上游身份。子代理的 `stickySessionKey` 仍是自己的 narratorId，`stickySessionSeed` 只从直接父会话开始。内部 traits 不下发前端，运行时如何恢复见[调度与执行](../narrator/runtime/orchestrator.md)。
@@ -111,15 +120,17 @@ verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
 - `server/services/subagent-launch-admission.ts`：全进程同时最多 8 个子代理处在启动阶段（`SUBAGENT_LAUNCH_CONCURRENCY`），其余排队等到调用方取消为止；已启动的子代理运行不受限。
 - `server/services/agent-runtime/policy.ts`：模板与能力上限。
 - 测试：`server/services/__tests__/subagent-*.test.ts`、`tools/__tests__/agent-team-worktree.test.ts`
-- 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
+- 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。新一轮运行开始时，子代理的模型和父级当前不是同一个提供商就按新建规则重选（`reselectSubagentModelForNewRun`）；两种情况不重选：点「继续」接着被中断的那一轮（`StartNarratorRunRequest.resumesTurn`），以及用户在模型选择器里手动选过模型。手动选择记为子代理的 `model-picked` trait，由 `narratorService.updateModel(…, { pickedByUser: true })` 和模型在同一事务里写入，重启后仍有效；改回「跟随父级模型」或被代理用 `Send` 的 `model` 换成别的模型时清除。`Send` 的 `model` 和斜杠命令的模型覆盖只保到下一次运行。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
 - 资源上限（`agent-resource-caps.ts`）：每个子代理最多 3 个运行中终端、2 个浏览器会话，一棵团队树最多 6 个，进程内由代理启动的浏览器会话最多 20 个。
+- 池引用经 `parseModelSelection` 校验；[旧聚合授权迁移](../data/migrations.md)保留原固定成员边界，不能仅因同款就扩大到未来来源。
+- `resolveSubagentModelForRun` 对 `__parent__` 先走继承与模型池授权，再交 `resolveSessionModel` 返回已获准引用、具体模型及可选的选路决策。[请求边界重选来源](../narrator/runtime/orchestrator.md)不会把跟随改为固定，也不改变池固定强度的优先级。
 - 嵌套层的展示与路由：第一层子代理卡片最多列 5 个下级（`shared/subagent-nested.ts`，`subagent-nested.ts`），嵌套子代理的事件还要送到 ACL 根的页面（`nested-subagent-routing.ts`）。
 - 活动的投影：启动卡返回子会话链接，不内联子会话的结论。活动汇总在 `subagent-activity.ts`，别名与对人/模型的标签在 `subagent-alias.ts`、`subagent-label.ts`。别名占用及原团队控制/观察选择使用这个父会话里仍可寻址的成员（`idle` / `working` / `waiting`，`addressableTeamMembersWhere`）；普通 Send 仍按上述通讯域和执行权限解析，已授权的归档精确 ID 只产生逐收件人失败，不形成投递。已归档且不在该集合里的别名不再被选中，也不占名，没有时间截止。候选名（基名、`基名-2`…）用 `narrators.title_slug`、`alias_selector` 和进行中的任务行做索引等值查询，按不同的值去重，重复标题填不满条数上限，不扫描历史，也不再因兄弟行数抛错。整批候选只发 4 次读：三个选择器列合成一条 UNION、进行中任务、按 id 的任务行，以及每个候选各取最新一行（`idx_bg_tasks_parent_alias`）再 UNION ALL 成一条，不再每个候选单独读。归档和取消归档只在调用者自己的子代理里解析：归档点可寻址成员，不跟旧的后台任务别名；取消归档只点已归档候选。精确 id 优先，同名多于一个就报错。选择器查询先按归档或可寻址状态过滤，再取有限行，所以活着的同名成员不会把已归档的挤出窗口。取消归档后 `reconcileRestoredSubagentAlias` 只给真正的团队成员重新登记（主会话分叉虽有 parent，也不写子代理别名）：活着的占用者留原名，恢复的那个拿空闲后缀，同一笔写入改掉它拥有的 agent 任务别名。TeamStatus `get_task` 的精确任务 id 仍指向那一行。别名在这个占用者有任务时丢掉其他已归档的 agent 任务，再按创建时间取最新一行，所以较新的 Bash 或传输盖过恢复的 agent，较新的归档 agent 不能盖过它。投递里恰有一个成员的持久别名或完整 id 等于选择器时，它压过别人的标题 slug。显式 `@handle` 可明确选择 handle；裸 handle 与标题、标题 slug 和 ID 前缀同级；若它与另一会话的活动或持久别名相撞，也须拒绝，不能让排名把该冲突挤出限量结果。无 handle 冲突时保留别名对标题的优先级，同一 ID 同时匹配多个属性不算跨会话歧义。跨会话歧义必须要求精确 ID，不能任意选首行。导入子代理和提取主会话同事务保存实际标题的 `title_slug`，无需启动回填即可按 slug 解析。Send 的自动放行用同一次解析，审批对象和送达对象是同一个。TeamStatus 的 file_changes 用历史查找：精确 id 能点到已归档成员，名字被复用时不猜，只在汇报团队里查。ContextBrief 也按名字匹配活着和已归档的成员，但只在通过读授权的候选里计数。团队外或不可读的精确 id 与不存在的会话同一句回复，不带标题。孙代理的别名留在它自己的父上。`registerTaskAlias` 把标题当别名来源并 slug 化；`restoreTaskAlias` 按原样恢复已持久化的别名，只在本进程内别的 id 已占用时才加后缀，Watch 重启挂接用它。`title_slug` 由写入和 `alias-selector-backfill.ts` 保持与 JS 的 `slugifyTaskAlias` 一致；`shared/agent-reference.ts` 是消息里 `#nf-agent=` 链接的封闭 URL 形状与排版常量。
 - 执行段与文件改动：子代理一次逻辑运行的执行段回执在 `subagent-execution-boundary.ts`，文件改动的有界元数据投影在 `subagent-file-changes.ts`（只有当前执行段内已落定的 v2 结果算精确行，旧 `file_attributions` 只是累计搅动量），团队级改动追踪在 `subagent-team.ts`，终端在 `subagent-terminals.ts`（列表上限 100）。
 - 其他：`subagent-extract.ts` 把子代理会话提取为独立的主叙述者（不是已移除的克隆，也不是普通 fork）；`subagent-knowledge-injection.ts` 对子代理收到的文本做被动知识注入；`subagent-tools.ts` 按运行时策略过滤工具与 MCP 工具；`subagent-executor.ts` 只剩重试恢复的展示广播；自定义子代理的 REST 在 `routes/custom-subagents.ts`（`/api/custom-subagents`，列表/读取/创建/更新/删除），前端 `useCustomSubagents.ts`。
 
 ## 改它时
-- 加一种模板：在 `agent-runtime/policy.ts:compileDelegationPolicy` 里定义能力上限，默认被拒的能力集合是 `DELEGATED_DENY`；改深度要同时看 `MAX_DELEGATION_DEPTH`、创建时的深度戳与 `delegation-depth.ts` 的兜底校验，三者必须一致，且不能信任戳。
+- 加一种模板：在 `agent-runtime/policy.ts:compileDelegationPolicy` 里定义能力上限，核对无模板启动和旧预设的区别、`editDelegationPolicy` 与上限合并；改深度要同时看 `MAX_DELEGATION_DEPTH`、创建时的深度戳与 `delegation-depth.ts` 的兜底校验，三者必须一致，且不能信任戳。
 - 加一个新的子代理资源（终端、浏览器之外）：回收放进 `subagent-resources.ts`（归档/删除与一次运行结束两个时点），上限放 `agent-resource-caps.ts`；回收函数必须尽力而为不抛错。
 - 子代理的文件改动与回退有守卫测试：`subagent-file-changes-outlets.guard.test.ts`、`subagent-revert-coverage.guard.test.ts`，新增写文件出口要登记，否则会失败。
 - 改 Agent 工具参数要同步 `tools/task.ts`、自定义子代理校验与前端；嵌套相关看 `subagent-nesting.integration.test.ts`；模型跟随看 `subagent-model-follow-parent.test.ts`、`subagent-pool-reasoning-effort.test.ts`。

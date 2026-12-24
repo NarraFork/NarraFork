@@ -24,6 +24,7 @@ import {
 	Text,
 } from "@mantine/core";
 import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { TruncatedPath } from "../../common/TruncatedPath";
@@ -420,7 +421,7 @@ export function RevertScopeConfirmModal({
 												defaultValue: t("revertBlockerKind.unknown"),
 											});
 											const who = blocker.toolName
-												? `${blocker.toolName}${blocker.toolCallId ? ` (${blocker.toolCallId.slice(0, 8)})` : ""}`
+												? `${toolDisplayName(blocker.toolName)}${blocker.toolCallId ? ` (${blocker.toolCallId.slice(0, 8)})` : ""}`
 												: blocker.operationId
 													? blocker.operationId.slice(0, 12)
 													: null;
