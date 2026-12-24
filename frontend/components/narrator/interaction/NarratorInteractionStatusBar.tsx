@@ -203,7 +203,8 @@ export interface NarratorInteractionStatusBarProps {
 		followsDefault: boolean;
 		mutation: PendingMutate<{ id: string; reasoningEffort: string | null }>;
 		onFollowDefault: () => void;
-		onSetAsDefault: () => void;
+		/** Set for administrators only: it changes the instance default. */
+		onSetAsDefault?: () => void;
 	};
 
 	permission: {
@@ -222,7 +223,7 @@ export interface NarratorInteractionStatusBarProps {
 			global: boolean;
 			onChange: (value: BooleanOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		dangerReflection: {
 			supported: boolean;
@@ -231,7 +232,7 @@ export interface NarratorInteractionStatusBarProps {
 			globalLevel: DangerReflectionLevel;
 			onChange: (value: DangerReflectionOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		questionReflection: {
 			supported: boolean;
@@ -240,7 +241,7 @@ export interface NarratorInteractionStatusBarProps {
 			global: boolean;
 			onChange: (value: BooleanOverride) => void;
 			onFollowDefault: () => void;
-			onSetAsDefault: () => void;
+			onSetAsDefault?: () => void;
 		};
 		reflectionSettingsDisabled: boolean;
 	};

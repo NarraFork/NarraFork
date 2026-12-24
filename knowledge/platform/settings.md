@@ -103,7 +103,7 @@ keywords:
   - ROUTING_GRANT_CONFLICT
   - 允许 Agent 修改选源规则
 status: draft
-verified_at: c4a854eb0
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 设置与数据目录
 
@@ -117,7 +117,11 @@ verified_at: c4a854eb0
 - `settings` 是模块加载时同步读取的单例（`server/lib/settings/index.ts:settings`）；因此 `serve.ts` 在 try 内才 import 它，settings.json 不可读会变成启动问题（`settingsUnreadable`）而非裸异常。
 - 加载：`DEFAULTS`（`settings/defaults.ts`）与文件内容 `deepMerge`；文件不存在则以默认值创建（权限 0600，目录 0700，win32 除外）。允许 JSONC（注释、尾逗号），下次保存会改写为纯 JSON（`parseSettingsText`）。加载中包含大量旧键迁移与废弃键清理（`stripObsoleteSettingsKeys`）。
 - 保存 `saveSettings`：先校验保留策略（`storageRetention`、`tableRetention`，非法即抛错不落盘）等并规范化，再在 `withSettingsFileLock`（`settings.lock` 目录锁，等待 2 秒、15 秒视为陈旧）内「写临时文件再 rename」；保存时保留管理器面板单独改过的字段（`preserveExternalManagerFields`）。写完后把新值原地覆盖到单例上并递增 `getSettingsRevision()`、通知 `subscribeSettingsChanges` 的监听者。
-- 实例设置与用户偏好是两套：`settings` 是整个实例共享的状态，只有管理员能 `PATCH /api/settings`（`settingsUpdateLock` 串行化，先 `updateSettingsSchema` 校验，`expectedUpdateSettingsKey` 与当前更新源不符返回 409 `UPDATE_SOURCE_CHANGED`）；`GET /api/settings` 对管理员与普通用户返回不同视图（`buildSettingsResponse(settings, { admin })`）。每个用户自己的偏好在 `user_preferences` 表，经 `/api/user-preferences`（`routes/user-preferences.ts`，校验在 `validators/settings.ts:updateUserPreferencesSchema`），前端 `useUserPreferences` 读写，`user_preferences:changed` 事件 → WS `user_preferences_changed` → `useUserPreferencesChangeSync` 让各标签页失效重取。
+- 实例设置与用户偏好是两套：`settings` 是整个实例共享的状态，只有管理员能 `PATCH /api/settings`（`settingsUpdateLock` 串行化，先 `updateSettingsSchema` 校验，`expectedUpdateSettingsKey` 与当前更新源不符返回 409 `UPDATE_SOURCE_CHANGED`）；`GET /api/settings` 按角色返回两种视图，见下一条。每个用户自己的偏好在 `user_preferences` 表，经 `/api/user-preferences`（`routes/user-preferences.ts`，校验在 `validators/settings.ts:updateUserPreferencesSchema`），前端 `useUserPreferences` 读写，`user_preferences:changed` 事件 → WS `user_preferences_changed` → `useUserPreferencesChangeSync` 让各标签页失效重取。
+- `GET /api/settings` 的两种视图（`routes/settings.ts`）：
+  - 管理员：`buildSettingsResponse` 展开整份设置并逐项打码，供设置页读出再写回。不含 `mcpServers`，MCP 服务器只走 `/api/mcp`。
+  - 普通用户：`buildRegularSettingsResponse` = `settings/regular-view.ts:regularSettingsView` 逐个列出的字段 + `buildModelListFields` 的模型列表 + 精简的 TokenDance 连接状态。只含界面要用的字段：模型选择与名称、套路页展示的默认提示词/命令名单/网页抓取规则/通知开关、设备页的一个开关。连接只给 id、名称、前缀、停用、默认模型和协议，`apiKey`（NUG 另有 `baseUrl`）只用固定占位表示「已填」。新增设置默认不在其中；普通用户能打开的页面要用到时再加，同时更新 `regular-view.test.ts` 与 `settings-regular-view.test.ts` 的字段清单。
+- PATCH 对 `agent` 只做一层合并，嵌套对象整体替换；`agent.computerUse` 与 `agent.webFetchPolicy` 例外，再合并一层：代理页只提交 `webFetchPolicy.proxy`，工具权限页只提交规则，互不覆盖；`proxy: { mode: "default" }` 清掉代理覆盖。
 - [模型详情](../agent/model-catalog/catalog.md)通过管理员 `PATCH /api/settings` 传 `modelProtocolChange: { model, protocol, expected }`，不能同时提交整张协议表。锁内按 `provider:model` 取 `agent.modelProtocolOverrides` 优先、`agent.modelProtocols` 次之的当前值，与 `expected` 不符返回 409 `MODEL_PROTOCOL_CHANGED`。
   - 指定协议须在 `switchableModelProtocols` 内；保存到 `agent.modelProtocols`，移除同键旧覆盖，不改其他模型。
   - `protocol: null` 同时清掉两张表的该键，避免露出旧值；`modelProtocolChange` 本身不落盘。权限、冲突、可切换集合与清除行为见 `server/routes/model-runtime.test.ts`。

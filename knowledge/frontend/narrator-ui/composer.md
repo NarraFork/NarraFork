@@ -64,7 +64,7 @@ keywords:
   - 顺便提问
   - narrafork_selection_buttons
 status: draft
-verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 输入框与交互
 
@@ -116,6 +116,7 @@ verified_at: 9359a38ea536b2eb113901ff2ae8d18e395c1309
 - `NarratorInteractionStatusBar` 桌面和手机共用 `renderModelPicker`。桌面触发器把模型名与来源分栏；窄版只显示一个字母（默认为 D，否则取用途或模型名首字母），完整名称与来源在悬停提示和菜单里，没有三点按钮，长按、右键或 Shift+F10 打开快捷操作。跟随引用优先取匹配选择的 `selection.target`，保留用途标签，不把显示名或预测来源当成选择值。主菜单和[紧凑快捷操作](session-chrome.md)互斥，打开任一个才启用完整目录读取。
   - 固定来源显示固定标记。自动模型只把选择匹配且 `state === "observed"` 的 `concreteValue` 标为上次使用。没有观测时，按会话请求[单模型冷预览](../../agent/model-catalog/sourcing.md)，尚无预览结果时可用当前行的自动来源缓存临时预估。未拿到预测显示「自动」，明确不可用时提示无可用来源，不把预测当作额度归属或使用历史。
   - 非远程构建的管理员可从强度菜单直达[参数面板](../../agent/model-catalog/catalog.md)的 `reasoningLevels`。固定来源编辑该绑定；自动模型编辑通用层，已知或预计绑定仅用于载入参数，不会将会话固定到该来源。
+- 会话里的「设置为默认」（权限菜单的危险/计划/问题反思、推理强度、上下文菜单的主模型压缩、会话详情、Spec 面板的续跑与注入）只给管理员：`use-status-bar-props.tsx` 对其他人不传 `onSetAsDefault`，`InlineOverrideActions` 随之不显示。先写实例设置，成功后才清掉会话自己的值；失败时会话的值不变（`use-permission-mode-control.test.tsx`）。
 - `use-model-selection.ts` 与新会话草稿共用 `modelReasoningDefaults` 和 `displayReasoningEffort`，按[实际来源的默认值](../../agent/model-catalog/catalog.md)和可用档位显示；会话显式值优先，跟随时先看继承值。恢复跟随只把会话 `reasoningEffort` 置空，不修改来源设置。固定强度但允许关闭时，`enabled` 只是显示状态，不是要提交的档位。
 
 ## 从哪读起

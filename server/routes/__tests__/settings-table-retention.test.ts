@@ -77,7 +77,7 @@ describe("table retention settings", () => {
 			JSON.stringify({ ...legacy, tableRetention: { aclEventsDays: 400 } }),
 		);
 		expect(reloadSettings().tableRetention).toEqual({ ...DEFAULTS, aclEventsDays: 400 });
-		const response = await app("user").request("/settings");
+		const response = await app().request("/settings");
 		expect(response.status).toBe(200);
 		const body = await response.json();
 		expect(body.tableRetention).toEqual(settings.tableRetention);
