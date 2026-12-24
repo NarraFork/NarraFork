@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import { AppError } from "../../lib/errors";
@@ -179,4 +179,33 @@ test("aborting an in-flight body cancels the reader without acknowledging anythi
 	expect(await captureWorkerRejectionThrower(reading)).toThrow("aborted");
 	expect(cancelled).toBe(true);
 	expectUnchanged();
+});
+
+test("a webhook is tested only when it could also be saved", async () => {
+	const fetched: string[] = [];
+	const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: unknown) => {
+		fetched.push(String(input));
+		return Response.json({ errcode: 0, code: 0 });
+	}) as unknown as typeof fetch);
+	try {
+		for (const channel of ["dingtalk", "feishu"]) {
+			const send = (webhook: string) =>
+				app.request(`/api/notifications/test-${channel}`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ webhook }),
+				});
+			for (const webhook of [
+				"http://example.com/hook",
+				"https://localhost/hook",
+				"https://10.0.0.8/",
+			])
+				expect((await send(webhook)).status).toBe(400);
+			expect(fetched).toEqual([]);
+			expect((await send("https://example.com/hook")).status).toBe(200);
+			expect(fetched.splice(0)).toEqual(["https://example.com/hook"]);
+		}
+	} finally {
+		fetchSpy.mockRestore();
+	}
 });

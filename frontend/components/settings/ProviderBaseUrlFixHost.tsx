@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCurrentUser } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import { readSession, writeSession } from "../../lib/session-store";
 
@@ -34,11 +35,14 @@ function persistDismissed(ids: Set<string>): void {
  * Global host that prompts the user to permanently append `/v1` to a provider's
  * base URL after the backend detected (and auto-recovered from) a misconfigured
  * URL at runtime. Triggered by the `narrafork:provider-baseurl-fix` window event
- * dispatched from the narrator WS manager.
+ * dispatched from the narrator WS manager. Only admins can save the change, so only
+ * they are asked.
  */
 export function ProviderBaseUrlFixHost() {
 	const { t } = useTranslation("settings");
 	const qc = useQueryClient();
+	const { data: user } = useCurrentUser();
+	const isAdmin = user?.role === "admin";
 	const [opened, setOpened] = useState(false);
 	const [detail, setDetail] = useState<BaseUrlFixDetail | null>(null);
 	const dismissedRef = useRef<Set<string>>(readDismissed());
@@ -65,6 +69,7 @@ export function ProviderBaseUrlFixHost() {
 
 	useEffect(() => {
 		const handle = (e: Event) => {
+			if (!isAdmin) return;
 			const d = (e as CustomEvent).detail as BaseUrlFixDetail | undefined;
 			if (!d?.providerId || !d.suggestedBaseUrl) return;
 			if (dismissedRef.current.has(d.providerId)) return;
@@ -73,7 +78,7 @@ export function ProviderBaseUrlFixHost() {
 		};
 		window.addEventListener("narrafork:provider-baseurl-fix", handle);
 		return () => window.removeEventListener("narrafork:provider-baseurl-fix", handle);
-	}, []);
+	}, [isAdmin]);
 
 	const handleClose = useCallback(() => {
 		if (detail) {

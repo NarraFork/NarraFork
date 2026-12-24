@@ -10,7 +10,8 @@ export function InlineOverrideActions({
 	visible: boolean;
 	disabled: boolean;
 	onFollowDefault: () => void;
-	onSetAsDefault: () => void;
+	/** Changes the instance default, so it is given to administrators only. */
+	onSetAsDefault?: () => void;
 	t: (key: string) => string;
 }) {
 	if (!visible) return null;
@@ -34,19 +35,21 @@ export function InlineOverrideActions({
 			>
 				{t("override_followDefault")}
 			</Anchor>
-			<Anchor
-				component="button"
-				type="button"
-				size="xs"
-				c="dimmed"
-				style={linkStyle}
-				onClick={(event) => {
-					event.stopPropagation();
-					onSetAsDefault();
-				}}
-			>
-				{t("override_setAsDefault")}
-			</Anchor>
+			{onSetAsDefault && (
+				<Anchor
+					component="button"
+					type="button"
+					size="xs"
+					c="dimmed"
+					style={linkStyle}
+					onClick={(event) => {
+						event.stopPropagation();
+						onSetAsDefault();
+					}}
+				>
+					{t("override_setAsDefault")}
+				</Anchor>
+			)}
 		</Group>
 	);
 }

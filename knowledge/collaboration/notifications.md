@@ -7,6 +7,7 @@ anchors:
   - server/services/notification-fanout.ts
   - server/services/notification-service.ts
   - server/services/notification-delivery.ts
+  - server/lib/notification-webhook.ts
   - server/services/human-attention-service.ts
   - server/services/outline/inbox.ts#readOutlineAttention
   - server/services/outline/store/attention-read.ts#attentionReadOptions
@@ -68,7 +69,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 通知与注意力
 
@@ -102,6 +103,10 @@ verified_at: 9dce30a2ab3f46d6a9995daf64acc4bc206ff849
   - 非团队会话：[最近标签页](recent-tabs.md)里有该叙述者的用户（`getRecentTabUserIdsForNarrator`），再去掉已无读权限的人（撤权后不得继续送达）。
   - 团队会话：只发"等待成员"一种提醒（`done` 等其他提醒不发）；候选 = 团队成员（`readTeamMemberIds`，上限 `TEAM_ATTENTION_MEMBERS` = 50）加最近标签页持有者（`TEAM_ATTENTION_TAB_HOLDERS`，最多 200 人，按最近度取）；先过读权限，再过写权限（`filterUsersWhoCanRead` 后 `filterUsersWhoCanWrite`），只读旁观者不通知（`notification-service.ts:326-339`）。
 - 显式发送：`server/lib/agent/tools/notification.ts` 的 `Notification` 工具经 `notification-service.ts:sendUserNotification` 发给指定用户，不看 `notifyOnDone/Waiting` 也不看最近标签页；标题 1–120 字符、正文 1–4000 字符、渠道 1–2 个（dingtalk/feishu）；只读权限模式和未开放宽松计划的计划模式叙述者被拒（`NotificationSendForbiddenError`）。
+- 钉钉/飞书 webhook 地址在测试（`/api/notifications/test-*`）和保存（`PATCH /api/user-preferences`）时用同一条校验（`lib/notification-webhook.ts:assertNotificationWebhook`）：
+  - 不是完整的 `https://` 地址：400 `NOTIFICATION_WEBHOOK_HTTPS_REQUIRED`。
+  - 非管理员填 `localhost` 或本机、内网、链路本地的字面地址：400 `NOTIFICATION_WEBHOOK_LOCAL_ADDRESS`。只看字面，不解析域名。
+  - 与已存值相同（含打码后原样送回）不再校验；投递时不校验，早先保存的地址照常使用。
 - 投递（`notification-delivery.ts`）：超时 10s、响应体上限 8KB、排队上限 32，渠道为 dingtalk / feishu。
 
 - 通知中心维护：后台每 60s 一轮，每轮最多处理 8 个用户、每用户删 100 行、每轮共 400 行，单轮时间预算 25ms（`notification-center-maintenance.ts`）。

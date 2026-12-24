@@ -59,21 +59,21 @@ export function PermissionMenuContent({
 	planReflectionAutoApproveGlobal: boolean;
 	onPlanReflectionAutoApproveChange: (value: BooleanOverride) => void;
 	onFollowDefaultPlanReflection: () => void;
-	onSetPlanReflectionAsDefault: () => void;
+	onSetPlanReflectionAsDefault?: () => void;
 	showQuestionReflectionToggle: boolean;
 	questionReflectionOverride: BooleanOverride;
 	questionReflectionEffective: boolean;
 	questionReflectionGlobal: boolean;
 	onQuestionReflectionChange: (value: BooleanOverride) => void;
 	onFollowDefaultQuestionReflection: () => void;
-	onSetQuestionReflectionAsDefault: () => void;
+	onSetQuestionReflectionAsDefault?: () => void;
 	showDangerReflectionToggle: boolean;
 	dangerReflectionOverride: DangerReflectionOverride;
 	dangerReflectionEffectiveLevel: DangerReflectionLevel;
 	dangerReflectionGlobalLevel: DangerReflectionLevel;
 	onDangerReflectionChange: (value: DangerReflectionOverride) => void;
 	onFollowDefaultDangerReflection: () => void;
-	onSetDangerReflectionAsDefault: () => void;
+	onSetDangerReflectionAsDefault?: () => void;
 	reflectionSettingsDisabled: boolean;
 }) {
 	return (
