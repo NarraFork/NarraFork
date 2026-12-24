@@ -153,6 +153,7 @@ export function AppearanceSection({
 	const [bottomSpacingResize, setBottomSpacingResize] = useLocalPref(
 		"narrafork_narrator_bottom_spacing_resize",
 	);
+	const [selectionButtons, setSelectionButtons] = useLocalPref("narrafork_selection_buttons");
 	const [localFontSize, setLocalFontSize] = useState<number | null>(null);
 	const [localPasteChars, setLocalPasteChars] = useState<number | string | null>(null);
 	const [localBlurInMs, setLocalBlurInMs] = useState<number | null>(null);
@@ -344,6 +345,13 @@ export function AppearanceSection({
 				description={t("lodAltGestureDesc")}
 				checked={lodAltGesture}
 				onChange={(e) => setLodAltGesture(e.currentTarget.checked)}
+			/>
+			<Switch
+				preferenceKey="narrafork_selection_buttons"
+				label={t("selectionButtons")}
+				description={t("selectionButtonsDesc")}
+				checked={selectionButtons}
+				onChange={(e) => setSelectionButtons(e.currentTarget.checked)}
 			/>
 			<Select
 				preferenceKey="compactAuxiliaryContent"

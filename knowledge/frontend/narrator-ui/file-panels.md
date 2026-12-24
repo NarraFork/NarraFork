@@ -27,8 +27,10 @@ keywords:
   - 节点视图
   - tree-patch
   - editor-draft-store
+  - 引用按钮
+  - narrafork_selection_buttons
 status: draft
-verified_at: 6f029816066f409044d4f7caeda47d10dfd2cfcd
+verified_at: 3f26d1826f48ed439956d4a19a4236386a1a15dd
 ---
 # 文件面板
 
@@ -53,6 +55,7 @@ verified_at: 6f029816066f409044d4f7caeda47d10dfd2cfcd
   - 失效不是驱逐：旧行保留并标 `stale`，新列表到达再替换。
 - 文件树剪贴板只有一格、页面级（`file-clipboard.ts`）：复制/剪切只记意图，粘贴时才调服务端；右键菜单项按前置条件出现（引用到输入框需要 `FileReferenceScope`；“在文件管理器中显示”仅限服务器本机浏览器）。
 - 编辑器（`file-editor/`）全部重活在 Worker 里：`editor-worker-client.ts`、`editor-save-client.ts`（保存编码 Worker 同时最多 2 个，`editorSaveDiagnostics().limit`）、`monaco.worker.ts`。`monaco-worker-policy.ts` 只支持 Monaco 0.56.0，把 Monaco 的同步主线程回退 `_createFallbackLocalWorker` 替换成直接抛错，并给握手 15s、请求 30s、挂起请求 256 的预算；版本不符直接拒绝运行。
+- 选区引用按钮：`monaco-selection-quote.ts:MonacoSelectionQuote` 在有选区且所在面板能收引用（`onQuoteSelection`）时，于行号旁放一个引用按钮。偏好 `narrafork_selection_buttons`（与[划词悬浮条](composer.md)共用）关闭时，打开着的编辑器立即移除按钮，之后新建的编辑器也不预留 `glyphMargin`。选区仍经 `onSelectionChange` 上报，输入框里的 `#selection` 不受影响。
 - 容量上限（`shared/editor-document.ts`）：文件 20MiB、文档 20Mi 字符、传输分块 64KiB、上传分块 256KiB、单次 IO 超时 30s。超限以 `EDITOR_TEXT_LIMIT` 等错误明确失败。
 - 保存状态机（`save-state.ts`，纯函数）：
   - 冲突（磁盘内容已变）：保留用户缓冲区不替换，展示对方版本；冲突不阻止再次保存，保存针对新的 hash。

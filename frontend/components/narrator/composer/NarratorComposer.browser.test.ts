@@ -1796,6 +1796,66 @@ test("an empty 顺便提问 asks about the excerpt directly; Escape and failures
 	}
 }, 15_000);
 
+test("with selection buttons off a selection stays plain, and the switch applies live", async () => {
+	const page = await open();
+	const setButtons = (enabled: boolean) =>
+		page.evaluate(
+			(value) => (window as unknown as FixtureWindow).fixture.setSelectionButtons(value),
+			enabled,
+		);
+	try {
+		// Switching off removes a toolbar already on screen, without waiting for the selection.
+		await selectQuotableSource(page);
+		await setButtons(false);
+		expect(await page.$("[data-quote-candidate]")).toBeNull();
+
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.clearSelection());
+		await page.evaluate(() => {
+			// A toolbar that only flashes would still be inserted once.
+			const seen = window as unknown as { quoteToolbarSeen: boolean };
+			seen.quoteToolbarSeen = false;
+			new MutationObserver(() => {
+				if (document.querySelector("[data-quote-candidate]")) seen.quoteToolbarSeen = true;
+			}).observe(document.body, { childList: true, subtree: true });
+			(window as unknown as FixtureWindow).fixture.selectSource();
+		});
+		// Longer than both the mouse (120ms) and touch (300ms) settle times.
+		await Bun.sleep(450);
+		expect(
+			await page.evaluate(
+				() => (window as unknown as { quoteToolbarSeen: boolean }).quoteToolbarSeen,
+			),
+		).toBe(false);
+		const tab = await page.evaluate(() => {
+			const event = new KeyboardEvent("keydown", {
+				key: "Tab",
+				code: "Tab",
+				bubbles: true,
+				cancelable: true,
+			});
+			document.body.dispatchEvent(event);
+			return { consumed: event.defaultPrevented, selected: window.getSelection()?.toString() };
+		});
+		expect(tab.consumed).toBe(false);
+		expect(tab.selected?.trim()).toBe(askedQuote.text);
+		expect(nodeCount((await snapshot(page)).document, "quote")).toBe(0);
+
+		// Back on: the next selection offers the buttons again.
+		await setButtons(true);
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.clearSelection());
+		await openAsk(page);
+		// An open question goes with the switch and does not come back with it.
+		await setButtons(false);
+		expect(await page.$("[data-quote-candidate]")).toBeNull();
+		await setButtons(true);
+		expect(await page.$('[data-quote-candidate][data-mode="ask"]')).toBeNull();
+	} finally {
+		// Pages share one origin: never leave the switch off for the next test.
+		await setButtons(true);
+		await close(page);
+	}
+}, 15_000);
+
 test("normal input Tab is not captured by a stale message quote candidate", async () => {
 	const page = await open();
 	try {

@@ -30,6 +30,7 @@ import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../../hooks/useAuth";
 import { useDraftComposerCommands, useNarratorCommands } from "../../../hooks/useCommands";
 import { useInputHistory, writeInputHistoryEntries } from "../../../hooks/useInputHistory";
+import { useLocalPref } from "../../../hooks/useLocalPref";
 import { useNarratorMentionCandidates } from "../../../hooks/useNarratorMentionCandidates";
 import { usePromptOptimize } from "../../../hooks/usePromptOptimize";
 import { useUserPreferences } from "../../../hooks/useUserPreferences";
@@ -1959,9 +1960,11 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 
 		// === Selection quotes ======================================================
 		const acceptQuoteRef = useRef<(candidate: QuoteCandidate) => void>(() => {});
+		const [selectionButtons] = useLocalPref("narrafork_selection_buttons");
 		const quoteCandidate = useQuoteCandidate({
 			textareaRef,
 			element: editorElement,
+			enabled: selectionButtons,
 			onShortcut: (candidate) => acceptQuoteRef.current(candidate),
 		});
 		const acceptQuote = useCallback(
@@ -2017,6 +2020,10 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		// Focusing the question already collapsed the source selection; reselecting the
 		// same text offers the toolbar again.
 		const cancelAsk = useCallback(() => setAskCandidate(null), []);
+		// Switched off elsewhere (another tab or pane) while a question is open here.
+		useEffect(() => {
+			if (!selectionButtons) setAskCandidate(null);
+		}, [selectionButtons]);
 		const submitAsk = useCallback(
 			async (question: string) => {
 				const candidate = askCandidate;
@@ -2042,7 +2049,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 			},
 			[askCandidate, onAskSelection, t],
 		);
-		const toolbarCandidate = askCandidate ?? quoteCandidate.candidate;
+		const toolbarCandidate = selectionButtons ? (askCandidate ?? quoteCandidate.candidate) : null;
 
 		useEffect(() => {
 			if (appendInputRef) {

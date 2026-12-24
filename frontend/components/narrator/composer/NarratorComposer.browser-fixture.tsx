@@ -4,6 +4,7 @@ import { ImageViewerContext } from "@frontend/components/common/image-viewer-con
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
 import { api } from "@frontend/lib/api";
 import { confirmAuthUser, setToken } from "@frontend/lib/api/client";
+import { appearanceStore } from "@frontend/lib/appearance-preference-store";
 import {
 	endDrag,
 	moveDrag,
@@ -380,6 +381,10 @@ export function selectSource() {
 export function clearSelection() {
 	window.getSelection()?.removeAllRanges();
 	document.dispatchEvent(new Event("selectionchange"));
+}
+/** The Settings → Appearance switch, applied live like a change made in another pane. */
+export function setSelectionButtons(enabled: boolean) {
+	flushSync(() => appearanceStore.set("narrafork_selection_buttons", enabled));
 }
 export function stageMixed() {
 	const pixel = Uint8Array.from(
