@@ -42,7 +42,7 @@ keywords:
   - projectionVerdict
   - compact_pending
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 0af161d2365dca0e6d3579851d77113fca6d7ebd
 ---
 # 块存储
 
