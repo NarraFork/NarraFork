@@ -1,5 +1,6 @@
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
+import { registerMemoryHolder } from "@server/lib/memory/holders";
 import {
 	GEN_UI_DIRECTORY,
 	GEN_UI_ENTRY,
@@ -154,6 +155,11 @@ const defaults: PreviewDependencies = {
 const COMPILE_CACHE_ENTRIES = 8;
 const COMPILE_CACHE_BYTES = 16 * 1024 * 1024;
 const compiled = new Map<string, { js: string; css: string; bytes: number }>();
+registerMemoryHolder({
+	name: "Compiled previews",
+	limitBytes: COMPILE_CACHE_BYTES,
+	read: () => compiled,
+});
 
 export function compileCacheKey(sources: SourceFile[], kitHash: string | undefined): string {
 	const hash = new Bun.CryptoHasher("sha256");

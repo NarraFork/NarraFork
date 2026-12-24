@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DataDirectorySecurityCheckButton } from "../../components/DataDirectorySecurityAlert";
 import { MainThreadProfilerCard } from "../../components/settings/MainThreadProfilerCard";
+import { MemoryDiagnosticsCard } from "../../components/settings/MemoryDiagnosticsCard";
 import { ServerSystemSection } from "../../components/settings/ServerSystemSection";
 import { useInstanceSettingsContext } from "../../hooks/useInstanceSettings";
 
@@ -69,6 +70,7 @@ function SettingsServerPage() {
 				setBrandIconColor={is.setBrandIconColor}
 			/>
 			<MainThreadProfilerCard />
+			<MemoryDiagnosticsCard />
 		</Stack>
 	);
 }

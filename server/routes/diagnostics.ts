@@ -1,9 +1,10 @@
 import { type Context, Hono, type Next } from "hono";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
-import { cpuProfileSchema } from "../lib/validators/diagnostics";
+import { cpuProfileSchema, memoryReportSchema } from "../lib/validators/diagnostics";
 import { requireAdmin, requireSessionAuth } from "../middleware/auth";
 import { cpuProfiler } from "../services/cpu-profiler";
 import { mainThreadProfiler } from "../services/main-thread-profiler";
+import { collectMemoryReport } from "../services/memory-diagnostics";
 
 const MAX_BODY_BYTES = 1024;
 
@@ -54,6 +55,13 @@ diagnosticsRoutes.post("/cpu-profile", noStore, requireSessionAuth, requireAdmin
 	const profile = await cpuProfiler.capture(input.data.durationMs, c.req.raw.signal);
 	c.header("Content-Disposition", `attachment; filename="cpu-${Date.now()}.cpuprofile"`);
 	return c.json(profile);
+});
+
+/** Where the process's private memory is: threads, caches, sessions, allocator. */
+diagnosticsRoutes.post("/memory", noStore, requireSessionAuth, requireAdmin, async (c) => {
+	const input = memoryReportSchema.safeParse(await readBody(c.req.raw));
+	if (!input.success) throw new ValidationError("Invalid memory report options");
+	return c.json(await collectMemoryReport({ ...input.data, signal: c.req.raw.signal }));
 });
 
 /** Main-thread profiler report: stalls, where busy time went, and whether it is running. */

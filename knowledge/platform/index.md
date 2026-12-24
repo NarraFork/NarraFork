@@ -38,6 +38,7 @@ verified_at: e28e809c89524c8c4c9dcf9880afff8ed0567bd1
 - [设置与数据目录](settings.md)：settings.json 单例与保存/重载、数据目录布局与权限检查、内置 HTTPS 证书、实例设置与用户偏好、设置页。
 - [Worker 隔离](workers.md)：Worker 运行时、读池就绪门、编译产物里的 Worker 登记，以及 Worker 故障时不得回退主线程的规则与守卫测试。
 - [主线程阻塞分析](main-thread-profiler.md)：默认关闭的常开采样加全入口计时，主线程卡住时记下调用栈、入口、会话与主线程 SQLite 语句。
+- [内存诊断](memory-diagnostics.md)：按需测量进程私有内存的去向，按线程、缓存、会话和分配器拆开，解释不了的单列。
 - [主线程性能规则](main-thread.md)：主线程上的约束与观测手段（锁等待、子进程限流、背压、事件循环监控、CPU profile、SQL 追踪）；Worker 运行时见 Worker 隔离。
 - [终端运行时](terminal.md)：PTY 抽象（Bun.Terminal / bun-pty）、本机执行器会话、遗留 dtach 终端、终端生命周期。
 - [错误与校验](errors-validation.md)：AppError 子类与全局序列化、Zod 校验器目录约定。

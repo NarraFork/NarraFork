@@ -3,6 +3,7 @@ import { ValidationError } from "../errors";
 import { hotSafe } from "../hot-safe";
 import { generateId } from "../id";
 import { logger } from "../logger";
+import { registerMemoryHolder } from "../memory/holders";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "./provider";
 import { attemptedToolCall } from "./stream-completion";
 
@@ -141,6 +142,11 @@ export interface CachedPrefixForkResult {
 Reflect.deleteProperty(globalThis, Symbol.for("modeltrace.requests"));
 const anchors = hotSafe("agent.prefix-replay", () => new Map<string, CachedPrefixForkAnchor>());
 const MAX_ANCHORS = 64;
+registerMemoryHolder({
+	name: "Last request of recent sessions",
+	perSession: true,
+	read: () => [...anchors].map(([narratorId, anchor]) => [narratorId, anchor.params] as const),
+});
 
 export function rememberCachedPrefixAnchor(
 	narratorId: string,

@@ -28,6 +28,8 @@ import {
 	type MediaRef,
 	mediaRefToContentBlock,
 } from "@shared/media-attachments";
+import { hotSafe } from "../hot-safe";
+import { registerMemoryHolder } from "../memory/holders";
 import type { DbMessage, DbToolCall } from "./provider";
 import { markSenderProjected } from "./sender-projection";
 import type { ContentBlock } from "./types";
@@ -92,6 +94,28 @@ function stepBlock(block: ContentBlock): Record<string, unknown> {
 	const { toolUseId, ...rest } = block;
 	return { ...rest, id: toolUseId };
 }
+
+/** Weak: memory diagnostics must see what a run still holds, never keep it alive. */
+const live = hotSafe(
+	"memory.transcripts",
+	() => new Set<{ narratorId: string; transcript: WeakRef<LoopTranscript> }>(),
+);
+
+/** Lets memory diagnostics size a run's transcript until it is collected. */
+export function trackLoopTranscript(narratorId: string, transcript: LoopTranscript): void {
+	for (const entry of live) if (!entry.transcript.deref()) live.delete(entry);
+	live.add({ narratorId, transcript: new WeakRef(transcript) });
+}
+
+registerMemoryHolder({
+	name: "Transcripts of agent runs",
+	perSession: true,
+	read: () =>
+		[...live].flatMap(({ narratorId, transcript }) => {
+			const rows = transcript.deref()?.rows;
+			return rows ? [[narratorId, rows] as const] : [];
+		}),
+});
 
 export class LoopTranscript {
 	#rows: DbMessage[];

@@ -13,6 +13,15 @@
 // globalThis symbol key access
 const g = globalThis as any;
 
+/** Keys handed to `hotSafe`, so memory diagnostics can measure each pinned value by name. */
+const keysSymbol = Symbol.for("narrafork.hotSafe.keys");
+const keys: Set<string> = (g[keysSymbol] ??= new Set<string>());
+
+/** Every value pinned with `hotSafe` in this thread. */
+export function hotSafeValues(): (readonly [key: string, value: unknown])[] {
+	return [...keys].map((key) => [key, g[Symbol.for(key)]] as const);
+}
+
 /**
  * Retrieve (or lazily create) a globalThis-pinned value.
  * Use for persistent state (Maps, Sets, arrays) that must survive hot reloads.
@@ -20,6 +29,7 @@ const g = globalThis as any;
 export function hotSafe<T>(key: string, factory: () => T): T {
 	const sym = Symbol.for(key);
 	if (!g[sym]) g[sym] = factory();
+	keys.add(key);
 	return g[sym];
 }
 

@@ -1,15 +1,19 @@
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../compiled-worker";
 import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
+import { registerMemorySideTable } from "../memory/holders";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../worker-runtime/pool";
 import {
 	createFragmentEncoder,
 	type JsonTransform,
 	type RequestBodyEncoder,
+	sharedFragmentOf,
 } from "./request-json-fragments";
 import type { JsonPacketPart } from "./request-json-worker";
 
 export type { RequestBodyEncoder } from "./request-json-fragments";
+
+registerMemorySideTable({ name: "Request body JSON fragments", lookup: sharedFragmentOf });
 
 // These are scheduling/IPC budgets, never limits on the total request size.
 const PACKET_CHARS = 64 * 1024;

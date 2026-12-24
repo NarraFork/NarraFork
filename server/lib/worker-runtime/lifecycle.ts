@@ -1,4 +1,49 @@
 import { Worker as NodeWorker, type WorkerOptions as NodeWorkerOptions } from "node:worker_threads";
+import { hotSafe } from "../hot-safe";
+
+/** One live worker thread of this process, for memory diagnostics. */
+export interface LiveWorkerThread {
+	/** Last two segments of the entry path; `inline` for source passed as text. */
+	readonly name: string;
+	readonly thread: NodeWorker | globalThis.Worker;
+	readonly startedAt: number;
+	/** Messages received from the thread and when the last one arrived. */
+	messages: number;
+	lastMessageAt: number | null;
+}
+
+const liveThreads = hotSafe("memory.workerThreads", () => new Set<LiveWorkerThread>());
+
+/** Every worker thread started through `WorkerHandle` that has not exited yet. */
+export function liveWorkerThreads(): readonly LiveWorkerThread[] {
+	return [...liveThreads];
+}
+
+function workerName(entry: string | URL, inline: boolean): string {
+	const text = String(entry);
+	if (inline || /^(?:blob|data):/.test(text)) return "inline";
+	const segments = text.split(/[\\/]/).slice(-2);
+	return segments.join("/").replace(/\.[cm]?[jt]s$/, "");
+}
+
+/** Returns the receive counter and the exit callback for one thread. */
+function trackThread(thread: LiveWorkerThread["thread"], name: string) {
+	const entry: LiveWorkerThread = {
+		name,
+		thread,
+		startedAt: Date.now(),
+		messages: 0,
+		lastMessageAt: null,
+	};
+	liveThreads.add(entry);
+	return {
+		received() {
+			entry.messages++;
+			entry.lastMessageAt = Date.now();
+		},
+		exited: () => void liveThreads.delete(entry),
+	};
+}
 
 /** A failed startup stop still owns a resource; callers must retain it until exited settles. */
 export class WorkerCleanupError extends Error {
@@ -59,6 +104,7 @@ export class WorkerHandle<Resource> {
 	/** Entries must already be normalized by compiled-worker, or be trusted eval source. */
 	static thread(entry: string | URL, options?: NodeWorkerOptions): WorkerHandle<NodeWorker> {
 		const worker = new NodeWorker(entry, options);
+		const tracked = trackThread(worker, workerName(entry, options?.eval === true));
 		let exited!: (code: number) => void;
 		const exit = new Promise<number>((resolve) => {
 			exited = resolve;
@@ -66,7 +112,11 @@ export class WorkerHandle<Resource> {
 		const handle = new WorkerHandle(worker, exit, () => worker.terminate());
 		worker.on("error", (error: Error) => handle.fail(error));
 		worker.on("messageerror", () => handle.fail(new Error("Worker message could not be decoded")));
-		worker.once("exit", exited);
+		worker.on("message", tracked.received);
+		worker.once("exit", (code) => {
+			tracked.exited();
+			exited(code);
+		});
 		return handle;
 	}
 
@@ -76,6 +126,7 @@ export class WorkerHandle<Resource> {
 		options?: Bun.WorkerOptions,
 	): WorkerHandle<globalThis.Worker> {
 		const worker = new globalThis.Worker(entry, options);
+		const tracked = trackThread(worker, workerName(entry, false));
 		let exited!: (code: number) => void;
 		const exit = new Promise<number>((resolve) => {
 			exited = resolve;
@@ -88,7 +139,15 @@ export class WorkerHandle<Resource> {
 			handle.fail(new Error("Worker message could not be decoded")),
 		);
 		// lib.dom's Worker map omits Bun's close event, which is a CloseEvent at runtime.
-		worker.addEventListener("close", (event) => exited((event as CloseEvent).code), { once: true });
+		worker.addEventListener("message", tracked.received);
+		worker.addEventListener(
+			"close",
+			(event) => {
+				tracked.exited();
+				exited((event as CloseEvent).code);
+			},
+			{ once: true },
+		);
 		return handle;
 	}
 
