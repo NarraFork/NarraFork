@@ -1,7 +1,7 @@
 /** Contiguous, bounded materialization of lazy fork history. Never retain sparse COW patches. */
 import { setTimeout as yieldToEventLoop } from "node:timers/promises";
 import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-change-protocol";
-import { and, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../db";
 import { narratorMessageRefs, narrators, narratorToolCalls } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
@@ -19,6 +19,8 @@ const BACKFILL_WINDOW_REFS = 400;
 const MAX_PAGE_ROWS = 2000;
 const MAX_LINEAGE_DEPTH = 32;
 const MAX_CHILDREN = 1000;
+/** Lazy children one materialization page reads; a parent may have many more readers. */
+const LAZY_CHILD_PAGE = 100;
 
 export interface RefsBackfillOptions {
 	signal?: AbortSignal;
@@ -574,17 +576,32 @@ export async function materializeChildrenOf(
 ): Promise<string[]> {
 	requireSqliteLazyRefsBackfill("Materializing inherited narrator refs");
 	const work = budget(options);
-	const children = await readQuery(
-		db
-			.select({ id: narrators.id })
-			.from(narrators)
-			.where(eq(narrators.refsInheritedFrom, parentNarratorId))
-			.limit(MAX_CHILDREN + 1),
-		readOptions(work, MAX_CHILDREN + 1),
-	);
-	if (children.length > MAX_CHILDREN)
-		throw failure("BUDGET_EXCEEDED", "Too many inherited history readers");
-	for (const child of children) await coverSeq(child.id, 0, work);
+	const detached: string[] = [];
+	let afterChildId: string | undefined;
+	for (;;) {
+		check(work);
+		const children = await readQuery(
+			db
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(
+					and(
+						eq(narrators.refsInheritedFrom, parentNarratorId),
+						...(afterChildId ? [gt(narrators.id, afterChildId)] : []),
+					),
+				)
+				.orderBy(asc(narrators.id))
+				.limit(LAZY_CHILD_PAGE),
+			readOptions(work, LAZY_CHILD_PAGE),
+		);
+		if (!children.length) break;
+		for (const child of children) {
+			await coverSeq(child.id, 0, work);
+			detached.push(child.id);
+		}
+		if (children.length < LAZY_CHILD_PAGE) break;
+		afterChildId = children[children.length - 1].id;
+	}
 	check(work);
-	return children.map((child) => child.id);
+	return detached;
 }
