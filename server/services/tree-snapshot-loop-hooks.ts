@@ -30,8 +30,7 @@
  *   do nothing", so the loop never awaits a call that cannot produce anything.
  * - The hooks never throw. A capture failure degrades that boundary to null;
  *   snapshotting must not break a turn.
- * - Local content capture and Bash observation windows are disabled independently
- *   of the legacy setting. These hooks still register and seal local write claims;
+ * - Local content capture and Bash observation windows are disabled. These hooks still register and seal local write claims;
  *   neither primary nor subagent runners may bypass that cleanup contract.
  */
 import { lstat } from "node:fs/promises";

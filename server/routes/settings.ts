@@ -14,6 +14,7 @@ import {
 } from "@shared/executor-routes";
 import { parseModelId } from "@shared/model-id";
 import { parseModelSelection } from "@shared/model-selection";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -193,10 +194,6 @@ const customApiProviderSchema = z.object({
 	protocol: customApiProtocolSchema,
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
 	proxy: proxyOverrideSchema,
 	tlsRejectUnauthorized: z.boolean().optional(),
 	nativeSearch: z.boolean().optional(),
@@ -243,10 +240,6 @@ const anthropicProviderSchema = z.object({
 	apiKey: z.string(),
 	baseUrl: z.string(),
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
 	proxy: proxyOverrideSchema,
 	tlsRejectUnauthorized: z.boolean().optional(),
 	officialApi: z.boolean().optional(),
@@ -290,11 +283,6 @@ const geminiProviderSchema = z.object({
 	defaultModel: z.union([z.literal(""), modelReferenceSchema]),
 	geminiTransport: z.enum(["generate-content", "interactions"]).optional(),
 	defaultContextWindow: z.number().int().min(1).optional(),
-	defaultReasoningEffort: z
-		.enum(["none", "low", "medium", "high", "xhigh", "max"])
-		.nullable()
-		.optional(),
-	enabledModels: z.array(z.string()).optional(),
 	proxy: proxyOverrideSchema,
 	disabled: z.boolean().optional(),
 });
@@ -551,7 +539,11 @@ export const updateSettingsSchema = z
 				summaryModel: z.string(),
 				translationModel: z.string(),
 				promptOptimizeModel: z.string(),
-				promptOptimizeContextMaxMessages: z.number().int().min(1).max(50),
+				promptOptimizeContextMaxMessages: z
+					.number()
+					.int()
+					.min(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.min)
+					.max(PROMPT_OPTIMIZE_CONTEXT_MESSAGES.max),
 				customModels: z.array(modelOptionSchema),
 				hiddenModels: z.array(modelReferenceSchema),
 				/** 逐模型的协议覆盖，键为带前缀的完整模型 ID。 */
@@ -761,7 +753,6 @@ export const updateSettingsSchema = z
 		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
 			.object({
-				treeSnapshotsEnabled: z.boolean(),
 				localExecutor: z.boolean(),
 				executorRoutes: executorRouteSettingsSchema,
 			})
@@ -773,12 +764,6 @@ export const updateSettingsSchema = z
 				write: z.boolean(),
 				read: z.boolean(),
 				compactJson: z.boolean(),
-			})
-			.partial()
-			.optional(),
-		editor: z
-			.object({
-				type: z.enum(["vscode", "cursor", "windsurf", "zed"]),
 			})
 			.partial()
 			.optional(),
@@ -845,10 +830,6 @@ export const updateSettingsSchema = z
 				proxy: proxyOverrideSchema,
 				loadBalancingMode: z.enum(["priority", "balanced", "tier-balanced"]).optional(),
 				tierOrder: codexTierOrderSchema.shape.tierOrder.optional(),
-				defaultReasoningEffort: z
-					.enum(["none", "low", "medium", "high", "xhigh", "max"])
-					.nullable()
-					.optional(),
 				useWebSearch: z.boolean().optional(),
 				useImageGeneration: z.boolean().optional(),
 				userAgentMode: userAgentModeSchema,
@@ -914,7 +895,7 @@ export const updateSettingsSchema = z
 			.optional(),
 		/*
 		 * Only the enrollment opt-in is patchable here. The rest of `devices` (transfer
-		 * concurrency, verify mode, transfers dir) has no UI and is left to the config
+		 * concurrency, verify mode) has no UI and is left to the config
 		 * file rather than exposed speculatively.
 		 *
 		 * This one has to be reachable over the API because the UI names it in the
@@ -1828,11 +1809,6 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		const oldPort = current.server.port;
 		const oldTls = current.server.tls;
 		const oldVNet = current.vnet;
-
-		// Normalize nullable codex defaultReasoningEffort to undefined for settings storage.
-		if (validated.codex?.defaultReasoningEffort === null) {
-			validated.codex.defaultReasoningEffort = undefined;
-		}
 
 		if (validated.agent) normalizeChangedAutoModelValues(validated.agent, current.agent);
 		// The switch and the executable path are separate settings: a patch naming one keeps the other.

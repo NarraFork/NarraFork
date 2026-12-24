@@ -16,7 +16,6 @@ describe("useLocalPref — defaults", () => {
 		expect(localPrefDefault("narrafork_oled")).toBe(false);
 		expect(localPrefDefault("narrafork_wakelock")).toBe(false);
 		expect(localPrefDefault("narrafork_fullscreen")).toBe(false);
-		expect(localPrefDefault("narrafork_expand_reasoning")).toBe(false);
 		// The reading-width cap is opt-in: by default the message list fills the viewport.
 		expect(localPrefDefault("narrafork_narrator_centered_column")).toBe(false);
 		expect(localPrefDefault("narrafork_narrator_bottom_spacing_resize")).toBe(false);

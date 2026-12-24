@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 3f9a7b1b178a3c6ab7a6556f3db7f9ffbdf12a90
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 keywords:
   - NarratorPanel
   - onConnectionChange
@@ -71,7 +71,7 @@ keywords:
 - `list/`：叙述者列表页的卡片与筛选（`NarratorListCard`、`narrator-list-utils`），被 `routes/narrators/index.tsx`、`archived.tsx` 使用。
 - `knowledge/`：把知识库条目嵌入面板的内容视图（`KnowledgeEntryPanelContent`）。
 - `split-tree.ts`：旧式递归分栏数据结构，仍被终端/窗口/工作区若干组件引用。
-- `mock/`：临时的流式回放调试台（`MockStreamPanel` 等，内容固定的脚本，不写数据库）；需本地偏好 `narrafork_mock_stream` 开启才可达，`mock/README-REMOVAL.md` 写明它将被删除，界面文案不走 i18n。
+- `mock/`：临时的流式回放调试台（`MockStreamPanel` 等，内容固定的脚本，不写数据库）；只在开发构建（`import.meta.env.DEV`）里、且本地偏好 `narrafork_mock_stream` 开启时可达，`mock/README-REMOVAL.md` 写明它将被删除，界面文案不走 i18n。
 - `narrator-message-helpers.ts` 将流式工具参数合成消息；Agent/Task 一旦 `_started`（含执行先于已解析的参数到达），保留现有预览但不再生成 `_streamingChars`，避免已开始执行的委派卡回到输入流状态。
 - 测试：`*.browser.test.ts` 用 puppeteer-core 加载 `*.browser-fixture.tsx`，在真实 Chromium 里验证布局；`narrator-polling.browser*` 仅替换 WS 传输、运行生产 hooks/API 客户端，并在独占随机端口服务端统计真实 HTTP，请求计数覆盖在线静默与事件/恢复后的补读。
 

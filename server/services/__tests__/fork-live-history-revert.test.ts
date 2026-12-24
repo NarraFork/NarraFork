@@ -13,7 +13,6 @@ import {
 } from "../../db/schema";
 import type { ToolExecutionTarget } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
-import { settings } from "../../lib/settings";
 import { getDefaultLocalFileChangeRuntime } from "../file-change-runtime";
 import { messageVersionOf } from "../narrator-runtime-counters";
 import {
@@ -49,7 +48,6 @@ beforeEach(async () => {
 	workspace = await mkdtemp(join(testEnvironment.isolatedHome, "live-fork-revert-"));
 	userId = generateId();
 	parentId = generateId();
-	settings.workspace.treeSnapshotsEnabled = false;
 	db.insert(users)
 		.values({ id: userId, username: userId, passwordHash: "test", role: "admin", createdAt: now() })
 		.run();

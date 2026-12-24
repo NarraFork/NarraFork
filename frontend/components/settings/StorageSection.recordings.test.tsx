@@ -32,7 +32,7 @@ mock.module("../../hooks/usePlatform", () => ({
 	}),
 	useStorageCleanupOperationCapabilities: () =>
 		Object.fromEntries(
-			["uploads", "chatAttachments", "shares", "worktrees", "containers"].map((key) => [
+			["uploads", "chatAttachments", "shares", "containers"].map((key) => [
 				key,
 				{ supported: true },
 			]),
@@ -215,6 +215,26 @@ test.each(["en", "zh-CN"])(
 	},
 );
 
+test.each(["en", "zh-CN"])(
+	"the worktree card says where to remove one and has no cleanup button in %s",
+	async (language) => {
+		const labels = language === "en" ? en : zh;
+		cached.mockResolvedValue({
+			cached: true,
+			data: {
+				...result,
+				categories: [{ key: "worktrees", sizeBytes: 4096, details: { worktreeCount: 2 } }],
+			},
+		});
+		await render(<StorageSection />, language);
+		await click(document.querySelector<HTMLElement>('[data-storage-category="worktrees"]'));
+		const card = document.querySelector('[data-storage-detail="worktrees"]');
+		expect(card?.textContent).toContain(labels.storageWorktreesDesc);
+		expect(card?.textContent).toContain(labels.storageWorktreesRemoveHint);
+		expect(card?.querySelector("button")).toBeNull();
+	},
+);
+
 function sessionPreview(
 	target: "archivedSessions" | "staleSessions",
 ): DatabaseCleanupPreviewResult {
@@ -304,7 +324,6 @@ test.each(["archivedSessions", "staleSessions"] as const)(
 			if (!dialog) throw new Error("Missing session cleanup dialog");
 			expect(dialog?.textContent).toContain(`${target} sample`);
 			expect(dialog?.textContent).toContain(en.storageDatabaseSampleSessions);
-			expect(dialog?.textContent).not.toContain(en.storageDatabaseSampleToolCalls);
 			expect(dialog?.querySelector("input") !== null).toBe(target === "staleSessions");
 			const cleanupButton = button(en.storageDatabaseCleanupAction, dialog);
 			expect(cleanupButton.disabled).toBe(false);

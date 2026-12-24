@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULTS, narraforkDir, reloadSettings } from "../index";
+import { narraforkDir, reloadSettings } from "../index";
 
 const path = join(narraforkDir, "settings.json");
 let original: string;
@@ -20,31 +20,52 @@ function writeSettings(extra: Record<string, unknown>) {
 	writeFileSync(path, JSON.stringify({ ...base, ...extra }));
 }
 
-describe("chapter settings retirement", () => {
-	test("moves a stored tree-snapshot switch to the workspace group and drops the old groups", () => {
+describe("retired settings", () => {
+	test("an old file loads, keeps its other values, and is saved without the retired keys", () => {
+		const base = JSON.parse(original);
 		writeSettings({
 			chapters: { treeSnapshotsEnabled: false, maxActiveWorktrees: 3 },
 			containers: { portRangeStart: 12000 },
+			editor: { type: "zed" },
+			workspace: { treeSnapshotsEnabled: true, localExecutor: false },
+			update: { ...base.update, channel: "beta", checkIntervalMinutes: 0, autoDownload: true },
+			devices: {
+				...base.devices,
+				globalDefaultDeviceId: "dev-1",
+				transfersDir: "/srv/transfers",
+				transferConcurrency: 2,
+			},
+			codex: { ...base.codex, defaultReasoningEffort: null, useWebSearch: false },
 		});
-		expect(reloadSettings().workspace.treeSnapshotsEnabled).toBe(false);
+
+		const loaded = reloadSettings();
+		expect(loaded.workspace.localExecutor).toBe(false);
+		expect(loaded.update?.channel).toBe("beta");
+		expect(loaded.devices?.transferConcurrency).toBe(2);
+		expect(loaded.codex?.useWebSearch).toBe(false);
+
 		const saved = JSON.parse(readFileSync(path, "utf8"));
-		expect(saved.workspace.treeSnapshotsEnabled).toBe(false);
-		expect(saved.chapters).toBeUndefined();
-		expect(saved.containers).toBeUndefined();
-		// The default itself is untouched by the migration.
-		expect(DEFAULTS.workspace.treeSnapshotsEnabled).toBe(false);
+		for (const group of ["chapters", "containers", "editor"]) {
+			expect(saved).not.toHaveProperty(group);
+		}
+		for (const [group, key] of [
+			["workspace", "treeSnapshotsEnabled"],
+			["update", "checkIntervalMinutes"],
+			["update", "autoDownload"],
+			["devices", "globalDefaultDeviceId"],
+			["devices", "transfersDir"],
+			["codex", "defaultReasoningEffort"],
+		]) {
+			expect(saved[group]).not.toHaveProperty(key);
+		}
 	});
 
-	test("an explicit workspace value wins over a leftover chapters value", () => {
+	test("the shell-encoding switch still moves out of the retired editor group", () => {
+		const base = JSON.parse(original);
 		writeSettings({
-			chapters: { treeSnapshotsEnabled: false },
-			workspace: { treeSnapshotsEnabled: true },
+			agent: { ...base.agent, legacyEncoding: undefined },
+			editor: { type: "vscode", legacyEncoding: true },
 		});
-		expect(reloadSettings().workspace.treeSnapshotsEnabled).toBe(true);
-	});
-
-	test("installs without the old group keep the default", () => {
-		writeSettings({});
-		expect(reloadSettings().workspace.treeSnapshotsEnabled).toBe(false);
+		expect(reloadSettings().agent.legacyEncoding).toBe(true);
 	});
 });

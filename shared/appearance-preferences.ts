@@ -41,7 +41,6 @@ export const APPEARANCE_PREFERENCES = {
 	pluginTheme: local("", "narrafork_plugin_theme"),
 	narrafork_oled: local(false, "narrafork_oled"),
 	narrafork_advanced_anim: local(true, "narrafork_advanced_anim"),
-	narrafork_expand_reasoning: local(false, "narrafork_expand_reasoning"),
 	narrafork_narrator_centered_column: local(false, "narrafork_narrator_centered_column"),
 	narrafork_narrator_bottom_spacing_resize: local(
 		false,
@@ -49,10 +48,11 @@ export const APPEARANCE_PREFERENCES = {
 	),
 	narrafork_lod_alt_gesture: local(true, "narrafork_lod_alt_gesture"),
 	narrafork_selection_buttons: local(true, "narrafork_selection_buttons"),
-	// Retired: the round-folding switch was removed with its feature. The entry stays so an
-	// account that synced it still validates (`isAccountAppearanceValues` rejects the WHOLE
-	// stored object on one unknown key, which would drop every other synced preference).
+	// Retired: these switches were removed. The entries stay so an account that synced one still
+	// validates (`isAccountAppearanceValues` rejects the WHOLE stored object on one unknown key,
+	// which would drop every other synced preference).
 	narrafork_round_folding: local(true, "narrafork_round_folding"),
+	narrafork_expand_reasoning: local(false, "narrafork_expand_reasoning"),
 	narrafork_blur_in_ms: { ...local(400, "narrafork_blur_in_ms"), min: 0, max: 2000 },
 	narrafork_stream_token_ms: {
 		...local(DEFAULT_STREAM_ANIM_DURATION_MS, "narrafork_stream_token_ms"),
@@ -71,6 +71,7 @@ export const APPEARANCE_PREFERENCES = {
 	wordWrapCode: account("wordWrapCode", true),
 	wordWrapDiff: account("wordWrapDiff", true),
 	showTokenUsage: account("showTokenUsage", false),
+	// Retired like the entries above: an account may still hold a sync choice for it.
 	showOutputStats: account("showOutputStats", true),
 	terminalTheme: account("terminalTheme", "auto"),
 	terminalFontSize: { ...account("terminalFontSize", 14), min: 8, max: 32 },

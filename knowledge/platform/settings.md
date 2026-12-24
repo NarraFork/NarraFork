@@ -91,7 +91,7 @@ keywords:
   - ROUTING_GRANT_CONFLICT
   - 允许 Agent 修改选源规则
 status: draft
-verified_at: 567af687c
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 设置与数据目录
 
@@ -103,7 +103,7 @@ verified_at: 567af687c
 - 数据目录：`NARRAFORK_HOME` 环境变量（trim 后非空）否则 `~/.narrafork`；每次调用时读取，便于测试预加载覆盖。`getNarraforkPath(...segments)` 在其下拼路径（`server/lib/narrafork-home.ts`）。
 - 目录内容（由代码里的 `getNarraforkPath` 调用可见，非完整清单）：`settings.json`、`narrafork.db`（`db/connection.ts:getDbPath`）、`narrafork-prefix-snapshots.db`（前缀快照的独立文件，`db/prefix-snapshot-store.ts`）、`provider-keys.json`、`plugins/`、`uploads/`、`tls/`、`updates/`、`tree-snapshots/`、`file-change-blobs/`、`worktree-requests/`、`restart-recovery.json`、`db-integrity-state.json`、`fts-repair.json` 等。
 - `settings` 是模块加载时同步读取的单例（`server/lib/settings/index.ts:settings`）；因此 `serve.ts` 在 try 内才 import 它，settings.json 不可读会变成启动问题（`settingsUnreadable`）而非裸异常。
-- 加载：`DEFAULTS`（`settings/defaults.ts`）与文件内容 `deepMerge`；文件不存在则以默认值创建（权限 0600，目录 0700，win32 除外）。允许 JSONC（注释、尾逗号），下次保存会改写为纯 JSON（`parseSettingsText`）。加载中包含大量旧键迁移与废弃键清理（`stripObsoleteSettingsKeys`）。
+- 加载：`DEFAULTS`（`settings/defaults.ts`）与文件内容 `deepMerge`；文件不存在则以默认值创建（权限 0600，目录 0700，win32 除外）。允许 JSONC（注释、尾逗号），下次保存会改写为纯 JSON（`parseSettingsText`）。加载中包含大量旧键迁移与废弃键清理（`stripObsoleteSettingsKeys`）；`PATCH /api/settings` 先过同一份清理（`normalizeLegacySettingsPatch`），旧页面带来的废弃键被忽略而不报错。
 - 保存 `saveSettings`：先校验保留策略（`storageRetention`、`tableRetention`，非法即抛错不落盘）等并规范化，再在 `withSettingsFileLock`（`settings.lock` 目录锁，等待 2 秒、15 秒视为陈旧）内「写临时文件再 rename」；保存时保留管理器面板单独改过的字段（`preserveExternalManagerFields`）。写完后把新值原地覆盖到单例上并递增 `getSettingsRevision()`、通知 `subscribeSettingsChanges` 的监听者。
 - 实例设置与用户偏好是两套：`settings` 是整个实例共享的状态，只有管理员能 `PATCH /api/settings`（`settingsUpdateLock` 串行化，先 `updateSettingsSchema` 校验，`expectedUpdateSettingsKey` 与当前更新源不符返回 409 `UPDATE_SOURCE_CHANGED`）；`GET /api/settings` 对管理员与普通用户返回不同视图（`buildSettingsResponse(settings, { admin })`）。每个用户自己的偏好在 `user_preferences` 表，经 `/api/user-preferences`（`routes/user-preferences.ts`，校验在 `validators/settings.ts:updateUserPreferencesSchema`），前端 `useUserPreferences` 读写，`user_preferences:changed` 事件 → WS `user_preferences_changed` → `useUserPreferencesChangeSync` 让各标签页失效重取。
 - [模型详情](../agent/model-catalog/catalog.md)通过管理员 `PATCH /api/settings` 传 `modelProtocolChange: { model, protocol, expected }`，不能同时提交整张协议表。锁内按 `provider:model` 取 `agent.modelProtocolOverrides` 优先、`agent.modelProtocols` 次之的当前值，与 `expected` 不符返回 409 `MODEL_PROTOCOL_CHANGED`。

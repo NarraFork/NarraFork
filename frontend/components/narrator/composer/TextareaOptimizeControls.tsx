@@ -1,6 +1,7 @@
 import type { OptimizeStyle } from "@frontend/hooks/usePromptOptimize";
 import { Z } from "@frontend/lib/z-index";
 import { ActionIcon, Group, Menu, NumberInput, Text, Tooltip } from "@mantine/core";
+import { PROMPT_OPTIMIZE_CONTEXT_MESSAGES } from "@shared/prompt-optimize";
 import {
 	IconArrowsMaximize,
 	IconCheck,
@@ -53,7 +54,7 @@ export interface TextareaOptimizeControlsProps {
 	onOptimize: (style: OptimizeStyle) => void;
 	onCancelOptimize: () => void;
 	onExpand?: () => void;
-	/** Number of context messages (for display in hint), default 10 */
+	/** Number of context messages sent with the request */
 	contextMessageCount?: number;
 	/**
 	 * False hides the "optimize with context" entry.
@@ -69,7 +70,7 @@ export interface TextareaOptimizeControlsProps {
 
 export function TextareaOptimizeControls(props: TextareaOptimizeControlsProps) {
 	const { t } = useTranslation("narrator");
-	const contextCount = props.contextMessageCount ?? 10;
+	const contextCount = props.contextMessageCount ?? PROMPT_OPTIMIZE_CONTEXT_MESSAGES.default;
 
 	return (
 		<Group gap={4} wrap="nowrap" pr={8} style={{ pointerEvents: "auto" }}>
@@ -142,9 +143,11 @@ export function TextareaOptimizeControls(props: TextareaOptimizeControlsProps) {
 											props.onContextMessageCountChange(v);
 										}
 									}}
-									min={1}
-									max={50}
+									min={PROMPT_OPTIMIZE_CONTEXT_MESSAGES.min}
+									max={PROMPT_OPTIMIZE_CONTEXT_MESSAGES.max}
 									step={1}
+									clampBehavior="strict"
+									allowDecimal={false}
 									size="xs"
 									styles={{
 										root: { width: "100%" },

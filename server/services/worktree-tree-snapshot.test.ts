@@ -29,7 +29,6 @@ import { diskSpaceMonitor } from "../lib/disk-safety";
 import { generateId } from "../lib/id";
 import { getNarraforkPath } from "../lib/narrafork-home";
 import { normalizePathForComparison } from "../lib/platform-path";
-import { settings } from "../lib/settings";
 import * as spawn from "../lib/spawn";
 import { safeSpawn } from "../lib/spawn";
 import { SnapshotCaptureReceiptService } from "./snapshot-capture-receipts";
@@ -2230,8 +2229,6 @@ describe("local capture policy", () => {
 	for (const deviceId of [undefined, LOCAL_DEVICE_ID, ""]) {
 		test(`direct capture for ${String(deviceId)} creates no repo, worker, receipt or warmup`, async () => {
 			const cwd = mkdtempSync(join(tmpdir(), "nf-tree-direct-disabled-"));
-			const previousSetting = settings.workspace.treeSnapshotsEnabled;
-			settings.workspace.treeSnapshotsEnabled = true;
 			const git = spyOn(spawn, "safeSpawn");
 			const worker = spyOn(globalThis, "Worker");
 			const disk = spyOn(diskSpaceMonitor, "assess");
@@ -2260,7 +2257,6 @@ describe("local capture policy", () => {
 				worker.mockRestore();
 				disk.mockRestore();
 				receipt.mockRestore();
-				settings.workspace.treeSnapshotsEnabled = previousSetting;
 				rmSync(cwd, { recursive: true, force: true });
 			}
 		});

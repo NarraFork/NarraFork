@@ -1740,7 +1740,7 @@ export const miscApi = {
 			method: "POST",
 			body: JSON.stringify(categories ? { categories } : {}),
 		}),
-	cleanupStorage: (target: "uploads" | "chatAttachments" | "shares" | "worktrees" | "containers") =>
+	cleanupStorage: (target: "uploads" | "chatAttachments" | "shares" | "containers") =>
 		request<{
 			ok: boolean;
 			removed?: number;

@@ -27,7 +27,6 @@ export interface ProtocolConnectionFields {
 	nativeSearch?: boolean;
 	geminiTransport?: "generate-content" | "interactions";
 	defaultContextWindow?: number;
-	defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** Chat Completions：工具结果图片的去处，换适配器时必须跟着走。 */
 	toolResultImages?: "off" | "inline" | "separate";
 	apiMode?: "responses" | "completions" | "codex";
@@ -87,7 +86,6 @@ export function connectionForProtocolSwitch(
 		nativeSearch: source.nativeSearch,
 		geminiTransport: source.geminiTransport,
 		defaultContextWindow: source.defaultContextWindow,
-		defaultReasoningEffort: source.defaultReasoningEffort,
 		toolResultImages: source.toolResultImages,
 	};
 }

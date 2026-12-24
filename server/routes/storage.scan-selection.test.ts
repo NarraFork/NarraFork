@@ -85,3 +85,9 @@ describe("scan selection", () => {
 		expect((await post("/scan/start", { categories: [42] })).status).toBe(400);
 	});
 });
+
+test("a stale page may still ask to clean worktrees; nothing is removed", async () => {
+	const response = await post("/cleanup", { target: "worktrees" });
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({ ok: true, removed: 0, freedBytes: 0 });
+});

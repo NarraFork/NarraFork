@@ -62,8 +62,6 @@ function SettingsServerPage() {
 				setUpdateServerUrl={is.setUpdateServerUrl}
 				updateChannel={is.updateChannel}
 				setUpdateChannel={is.setUpdateChannel}
-				updateAutoDownload={is.updateAutoDownload}
-				setUpdateAutoDownload={is.setUpdateAutoDownload}
 				brandName={is.brandName}
 				setBrandName={is.setBrandName}
 				brandIconColor={is.brandIconColor}

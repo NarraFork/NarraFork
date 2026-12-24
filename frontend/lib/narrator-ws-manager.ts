@@ -3,8 +3,8 @@
  *
  * Every hook that previously created its own `/ws/narrator` connection now goes
  * through this manager instead.  The manager maintains a single WebSocket,
- * reference-counted narrator subscriptions, presence tracking, stats
- * subscription, and fan-out message dispatch to registered listeners.
+ * reference-counted narrator subscriptions, presence tracking, and fan-out
+ * message dispatch to registered listeners.
  *
  * Terminal WebSocket (`/ws/terminal`) is NOT managed here — it keeps its own
  * dedicated connection via `useTerminalWS`.
@@ -477,9 +477,6 @@ export class NarratorWSManager {
 	/** roomId → handle ids watching it. Same ref-counting shape as presence. */
 	private chatRoomRefCounts = new Map<string, Set<number>>();
 
-	// --- Stats ---
-	private statsRefCount = 0;
-
 	// --- Compound catch-up cursors for top-level + subagent child streams ---
 	private catchUpCursors = new Map<string, CatchUpCursor>();
 	/** Cursors retained across a last unsubscribe, but not yet proven to match this version lifecycle. */
@@ -578,9 +575,6 @@ export class NarratorWSManager {
 					for (const narratorIds of chunkNarratorIds(allIds)) {
 						w.send(JSON.stringify({ type: "unsubscribe", narratorIds }));
 					}
-				}
-				if (this.statsRefCount > 0) {
-					w.send(JSON.stringify({ type: "unsubscribe_stats" }));
 				}
 			});
 		}
@@ -859,24 +853,6 @@ export class NarratorWSManager {
 			if (this.ws?.readyState === 1) {
 				this.ws.send(JSON.stringify({ type: "chat_unsubscribe", roomIds: [roomId] }));
 			}
-		}
-	}
-
-	// -----------------------------------------------------------------------
-	// Stats (ref-counted)
-	// -----------------------------------------------------------------------
-
-	subscribeStats(): void {
-		this.statsRefCount++;
-		if (this.statsRefCount === 1 && this.ws?.readyState === 1) {
-			this.ws.send(JSON.stringify({ type: "subscribe_stats" }));
-		}
-	}
-
-	unsubscribeStats(): void {
-		this.statsRefCount = Math.max(0, this.statsRefCount - 1);
-		if (this.statsRefCount === 0 && this.ws?.readyState === 1) {
-			this.ws.send(JSON.stringify({ type: "unsubscribe_stats" }));
 		}
 	}
 
@@ -1950,8 +1926,7 @@ export class NarratorWSManager {
 	}
 
 	/**
-	 * After (re)connect, re-send all active subscriptions, presence joins,
-	 * and stats subscription.
+	 * After (re)connect, re-send all active subscriptions and presence joins.
 	 */
 	private _restoreSubscriptions(): void {
 		const ws = this.ws;
@@ -1988,11 +1963,6 @@ export class NarratorWSManager {
 					roomIds: chatRoomIds.slice(i, i + CHAT_ROOM_SUBSCRIBE_BATCH_SIZE),
 				}),
 			);
-		}
-
-		// Stats
-		if (this.statsRefCount > 0) {
-			ws.send(JSON.stringify({ type: "subscribe_stats" }));
 		}
 	}
 
@@ -2506,7 +2476,7 @@ export function matchesListenerFilter(
 		if (opts.narratorIds === "*") return true;
 		if (!narratorId) {
 			// Message has no narratorId — only match if type filters already
-			// narrowed it down (e.g. typePrefixes: ["container:"] or types: ["output_stats"]).
+			// narrowed it down (e.g. typePrefixes: ["container:"]).
 			// Without type filters, a specific-narrator listener should NOT
 			// receive unrelated broadcast messages.
 			return !!(opts.types || opts.typePrefixes);

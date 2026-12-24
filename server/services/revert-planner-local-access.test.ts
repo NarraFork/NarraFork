@@ -179,7 +179,6 @@ async function seedFixture(owner: HttpFixtureLifetime) {
 	});
 	token = await createToken(userId);
 	otherToken = await createToken(otherId);
-	settings.workspace.treeSnapshotsEnabled = false;
 	runtime = await getDefaultLocalFileChangeRuntime();
 	owner.restorers.push(allowRetainedFileHistoryForTests(), retainFileHistoryForTests(runtime));
 	owner.runtime = runtime;

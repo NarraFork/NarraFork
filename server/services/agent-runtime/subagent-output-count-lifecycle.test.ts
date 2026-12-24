@@ -44,9 +44,7 @@ const unregisterProvider = registerExternalProviderResolver({
 	listReadiness: () => [],
 });
 const savedContinuation = settings.agent.autoContinuationMode;
-const savedTreeSnapshots = settings.workspace.treeSnapshotsEnabled;
 settings.agent.autoContinuationMode = "off";
-settings.workspace.treeSnapshotsEnabled = false;
 
 type FakeWs = Parameters<typeof handleNarratorWS.open>[0];
 const sockets: FakeWs[] = [];
@@ -74,7 +72,6 @@ afterEach(async () => {
 afterAll(async () => {
 	unregisterProvider();
 	settings.agent.autoContinuationMode = savedContinuation;
-	settings.workspace.treeSnapshotsEnabled = savedTreeSnapshots;
 	await closePrefixSnapshotStore();
 	(await import("../narrator-block-sync")).stopBlockSyncSweep();
 	mock.restore();

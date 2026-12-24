@@ -34,7 +34,6 @@ import { LOCAL_DEVICE_ID } from "../../lib/agent/execution/backend";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
 import { normalizePathForComparison } from "../../lib/platform-path";
-import { settings } from "../../lib/settings";
 import { safeSpawn } from "../../lib/spawn";
 import type { TreeSnapshotSession } from "../narrator-tree-snapshot-hooks";
 import * as snapshotHooks from "../narrator-tree-snapshot-hooks";
@@ -48,16 +47,13 @@ import { peekClaim } from "../worktree-write-claims";
 
 // Retained boundary/ownership algorithms use an explicit test-only policy;
 // ordinary local execution is exercised separately below.
-const previousSetting = settings.workspace.treeSnapshotsEnabled;
 let restorePolicy = () => {};
 beforeEach(() => {
 	const policy = spyOn(fileHistoryPolicy, "isFileHistoryEnabledForDevice").mockReturnValue(true);
 	restorePolicy = () => policy.mockRestore();
-	settings.workspace.treeSnapshotsEnabled = true;
 });
 afterEach(() => {
 	restorePolicy();
-	settings.workspace.treeSnapshotsEnabled = previousSetting;
 });
 
 const createdNarrators: string[] = [];
@@ -745,44 +741,6 @@ describe("subagent snapshot hooks record boundaries", () => {
 			ownedPathsJson: null,
 		});
 	});
-
-	test("the treeSnapshotsEnabled escape hatch applies to subagents too", async () => {
-		// The setting exists for worktrees whose whole-tree scan is not viable at all.
-		// It gates `captureSessionTree`, so it has to reach the subagent path as well —
-		// otherwise turning it off would still leave subagents scanning.
-		const repo = await createRepo("nf-sa-snap-disabled-");
-		const narratorId = await createSubagent(repo);
-		const session: TreeSnapshotSession = { cwd: repo };
-		const hooks = buildTreeSnapshotEventHooks({ session, narratorId, isInGitRepo: true });
-		writeFileSync(join(repo, "a.txt"), "one\n");
-
-		const previous = settings.workspace.treeSnapshotsEnabled;
-		settings.workspace.treeSnapshotsEnabled = false;
-		try {
-			const { toolUseId } = await seedToolCall(narratorId, "Write", 1);
-			await hooks.onSnapshotBefore?.(toolUseId, "Write", { file_path: join(repo, "a.txt") });
-			writeFileSync(join(repo, "a.txt"), "two\n");
-			await hooks.onSnapshotAfter?.(toolUseId, "Write");
-
-			const row = await readToolCallBoundaries(toolUseId);
-			expect(row?.treeHashBefore).toBeNull();
-			expect(row?.treeHashAfter).toBeNull();
-			expect(session._lastTreeHash).toBeUndefined();
-		} finally {
-			settings.workspace.treeSnapshotsEnabled = previous;
-		}
-
-		// Re-enabled, the same session captures again — the disabled window left no
-		// poisoned cache behind.
-		const second = await seedToolCall(narratorId, "Write", 2);
-		await hooks.onSnapshotBefore?.(second.toolUseId, "Write", {
-			file_path: join(repo, "a.txt"),
-		});
-		writeFileSync(join(repo, "a.txt"), "three\n");
-		await hooks.onSnapshotAfter?.(second.toolUseId, "Write");
-		const row = await readToolCallBoundaries(second.toolUseId);
-		expect(row?.treeHashBefore).toMatch(/^[0-9a-f]{40}$/);
-	}, 30_000);
 });
 
 /**
@@ -888,10 +846,9 @@ describe("subagent snapshot hooks never block the loop", () => {
 describe("local subagent execution retains claims without capture", () => {
 	beforeEach(() => {
 		restorePolicy();
-		settings.workspace.treeSnapshotsEnabled = true;
 	});
 	for (const toolName of ["Write", "Edit", "StructSed", "Bash", "GenUI"]) {
-		test(`${toolName} leaves no background or hot scan with the legacy setting enabled`, async () => {
+		test(`${toolName} leaves no background or hot scan`, async () => {
 			const repo = await createRepo("nf-sa-local-disabled-");
 			const narratorId = await createSubagent(repo);
 			const { toolUseId } = await seedToolCall(narratorId, toolName, 1);

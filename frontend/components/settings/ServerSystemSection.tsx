@@ -78,8 +78,6 @@ export interface ServerSystemSectionProps {
 	setUpdateServerUrl: (v: string) => void;
 	updateChannel: "stable" | "beta";
 	setUpdateChannel: (v: "stable" | "beta") => void;
-	updateAutoDownload: boolean;
-	setUpdateAutoDownload: (v: boolean) => void;
 	// Instance identity
 	brandName: string;
 	setBrandName: (v: string) => void;
@@ -121,8 +119,6 @@ export function ServerSystemSection({
 	setUpdateServerUrl,
 	updateChannel,
 	setUpdateChannel,
-	updateAutoDownload,
-	setUpdateAutoDownload,
 	brandName,
 	setBrandName,
 	brandIconColor,
@@ -353,12 +349,6 @@ export function ServerSystemSection({
 					]}
 				/>
 			</div>
-			<Switch
-				label={t("updateAutoDownload")}
-				description={t("updateAutoDownloadDesc")}
-				checked={updateAutoDownload}
-				onChange={(e) => setUpdateAutoDownload(e.currentTarget.checked)}
-			/>
 			<Text size="xs" c={updateSourceDirty ? "orange" : "dimmed"}>
 				{t(updateSourceDirty ? "updateSaveBeforeCheck" : "updateCheckSavedConfig")}
 			</Text>

@@ -259,6 +259,19 @@ describe("stripObsoleteSettingsKeys", () => {
 		expect(stripObsoleteSettingsKeys(value)).toBe(false);
 	});
 
+	it("drops retired provider fields and keeps the rest of each provider", () => {
+		const value: Record<string, unknown> = {
+			customApiProviders: [{ id: "a", defaultReasoningEffort: "low" }],
+			geminiProviders: [{ id: "g", defaultReasoningEffort: null, enabledModels: ["m"] }],
+		};
+		expect(stripObsoleteSettingsKeys(value)).toBe(true);
+		expect(value).toEqual({
+			customApiProviders: [{ id: "a" }],
+			geminiProviders: [{ id: "g" }],
+		});
+		expect(stripObsoleteSettingsKeys(value)).toBe(false);
+	});
+
 	it("loads and saves old files without reviving pruning settings", () => {
 		const path = resolve(getNarraforkHome(), "settings.json");
 		const original = readFileSync(path, "utf8");

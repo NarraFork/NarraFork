@@ -1248,15 +1248,6 @@ function PolicyFields({
 				<Stack gap="sm">
 					<Switch
 						color="orange"
-						label={t("oauthAppsPolicyAllowGlobalDevice")}
-						description={t("oauthAppsPolicyAllowGlobalDeviceDesc")}
-						checked={policy.allowGlobalDevice}
-						onChange={(event) =>
-							onChange({ ...policy, allowGlobalDevice: event.currentTarget.checked })
-						}
-					/>
-					<Switch
-						color="orange"
 						label={t("oauthAppsPolicyAllowKnowledgeWrite")}
 						description={t("oauthAppsPolicyAllowKnowledgeWriteDesc")}
 						checked={policy.allowKnowledgeWrite}
@@ -1344,18 +1335,11 @@ function PolicySummary({
 				{systemPromptLabel}
 				{policy.systemPromptMode === "append" ? ` · ${policy.maxSystemPromptChars}` : ""}
 			</Text>
-			{(policy.allowGlobalDevice || policy.allowKnowledgeWrite) && (
+			{policy.allowKnowledgeWrite && (
 				<Group gap={4}>
-					{policy.allowGlobalDevice && (
-						<Badge size="xs" color="orange" variant="light">
-							{t("oauthAppsPolicyAllowGlobalDevice")}
-						</Badge>
-					)}
-					{policy.allowKnowledgeWrite && (
-						<Badge size="xs" color="orange" variant="light">
-							{t("oauthAppsPolicyAllowKnowledgeWrite")}
-						</Badge>
-					)}
+					<Badge size="xs" color="orange" variant="light">
+						{t("oauthAppsPolicyAllowKnowledgeWrite")}
+					</Badge>
 				</Group>
 			)}
 			<Group gap={4}>

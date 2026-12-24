@@ -634,7 +634,6 @@ test.each(["en", "zh-CN"])(
 			await render(<BlockBackfillCard />);
 			expect(document.body.textContent).toContain(labels.storageBlocksOptimizing);
 			expect(document.querySelector("[data-storage-blocks] button")).toBeNull();
-			expect(document.body.textContent).not.toContain(labels.storageBlocksNeedsCompactJson);
 			await act(async () =>
 				client.setQueryData(["storage", "block-backfill"], {
 					...status,

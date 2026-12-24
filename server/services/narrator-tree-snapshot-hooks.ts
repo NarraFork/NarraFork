@@ -35,7 +35,6 @@ import { LOCAL_DEVICE_ID } from "../lib/agent/execution/backend";
 import type { ToolCallBinding } from "../lib/agent/types";
 import { eventBus } from "../lib/event-bus";
 import { logger } from "../lib/logger";
-import { settings } from "../lib/settings";
 import { specVfsService } from "./spec-vfs-service";
 import { worktreeTreeSnapshot } from "./worktree-tree-snapshot";
 import {
@@ -167,8 +166,7 @@ function worktreeRelativePath(cwd: string, value: unknown): string | null {
  *
  * Never throws. Returns null for a remote target, a non-git cwd, or a git error.
  *
- * Local file history is disabled before consulting the legacy setting or entering
- * the hot/warm capture engine. Claims are managed separately by the lifecycle hooks.
+ * Local file history is disabled before entering the hot/warm capture engine. Claims are managed separately by the lifecycle hooks.
  */
 export async function captureSessionTree(
 	session: TreeSnapshotSession,
@@ -182,7 +180,6 @@ export async function captureSessionTree(
 		session._treeHashBefore?.clear();
 		return null;
 	}
-	if (!settings.workspace.treeSnapshotsEnabled) return null;
 	if ((session._defaultDeviceId ?? LOCAL_DEVICE_ID) !== LOCAL_DEVICE_ID) return null;
 	const treeHash = await worktreeTreeSnapshot.tryCaptureHot(session.cwd, LOCAL_DEVICE_ID, {
 		// Before boundaries also reject an older in-flight warm scan. It may have

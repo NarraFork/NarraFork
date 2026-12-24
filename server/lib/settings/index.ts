@@ -191,12 +191,24 @@ export const narraforkDir = getNarraforkHome();
 const settingsPath = resolve(narraforkDir, "settings.json");
 
 const DANGER_REFLECTION_LEVELS = new Set(["off", "light", "standard", "strict"]);
-/**
- * Groups whose settings no longer exist: `chapters` (its tree-snapshot switch moved to
- * `workspace`, migrated in `loadSettingsFromDisk` before this strip runs) and the
- * chapter-container `containers` group.
- */
-const OBSOLETE_TOP_LEVEL_SETTINGS_KEYS: readonly string[] = ["chapters", "containers"];
+/** Groups whose settings no longer exist; stored copies are dropped whole. */
+const OBSOLETE_TOP_LEVEL_SETTINGS_KEYS: readonly string[] = ["chapters", "containers", "editor"];
+
+/** Retired keys inside groups that remain. Nothing reads them. */
+const OBSOLETE_GROUP_SETTINGS_KEYS: Readonly<Record<string, readonly string[]>> = {
+	agent: ["defaultPruneEnabled", "minPruneRatio", "autoCompactPruneThreshold"],
+	codex: ["defaultReasoningEffort"],
+	devices: ["globalDefaultDeviceId", "transfersDir"],
+	// The message protocol v1 fallback switch, retired with v1 (P3d): every client speaks v2.
+	narratorBlocks: ["wsV2"],
+	// An unreleased switch for the retired quota plugin.
+	plugins: ["apikeyQuotaEnabled"],
+	update: ["autoDownload", "checkIntervalMinutes"],
+	workspace: ["treeSnapshotsEnabled"],
+};
+
+const PROVIDER_LIST_KEYS = ["customApiProviders", "anthropicProviders", "geminiProviders"] as const;
+const OBSOLETE_PROVIDER_KEYS = ["defaultReasoningEffort", "enabledModels"] as const;
 
 /** Pre-unification `agent.*` request dump keys, replaced by `requestEvidence`. */
 const LEGACY_REQUEST_DUMP_KEYS = [
@@ -245,47 +257,33 @@ export function stripLegacyRequestDumpKeys(agent: Record<string, unknown> | unde
 	return changed;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Remove retired keys in place, from a stored document or an incoming patch; true when changed. */
 export function stripObsoleteSettingsKeys(settings: Record<string, unknown>): boolean {
 	let changed = false;
-	for (const key of OBSOLETE_TOP_LEVEL_SETTINGS_KEYS) {
-		if (key in settings) {
-			delete settings[key];
+	const drop = (target: unknown, keys: readonly string[]) => {
+		if (!isRecord(target)) return;
+		for (const key of keys) {
+			if (!(key in target)) continue;
+			delete target[key];
 			changed = true;
 		}
+	};
+	drop(settings, OBSOLETE_TOP_LEVEL_SETTINGS_KEYS);
+	for (const [group, keys] of Object.entries(OBSOLETE_GROUP_SETTINGS_KEYS)) {
+		drop(settings[group], keys);
 	}
-	// The message protocol v1 fallback switch, retired with v1 (P3d): every client speaks v2.
-	// `plugins.apikeyQuotaEnabled` was an unreleased switch for the retired quota plugin.
-	const plugins = settings.plugins;
-	if (plugins && typeof plugins === "object" && !Array.isArray(plugins)) {
-		if ("apikeyQuotaEnabled" in (plugins as Record<string, unknown>)) {
-			delete (plugins as Record<string, unknown>).apikeyQuotaEnabled;
-			changed = true;
-		}
+	for (const list of PROVIDER_LIST_KEYS) {
+		const providers = settings[list];
+		if (!Array.isArray(providers)) continue;
+		for (const provider of providers) drop(provider, OBSOLETE_PROVIDER_KEYS);
 	}
-	const blocks = settings.narratorBlocks;
-	if (blocks && typeof blocks === "object" && !Array.isArray(blocks) && "wsV2" in blocks) {
-		delete (blocks as Record<string, unknown>).wsV2;
-		changed = true;
-	}
-	const agent = settings.agent;
-	if (agent && typeof agent === "object" && !Array.isArray(agent)) {
-		const values = agent as Record<string, unknown>;
-		for (const key of ["defaultPruneEnabled", "minPruneRatio", "autoCompactPruneThreshold"]) {
-			if (key in values) {
-				delete values[key];
-				changed = true;
-			}
-		}
-		const thresholds = values.contextThresholds;
-		if (thresholds && typeof thresholds === "object" && !Array.isArray(thresholds)) {
-			for (const tier of ["standard", "large"]) {
-				const value = (thresholds as Record<string, unknown>)[tier];
-				if (value && typeof value === "object" && "pruneStart" in value) {
-					delete (value as Record<string, unknown>).pruneStart;
-					changed = true;
-				}
-			}
-		}
+	const thresholds = isRecord(settings.agent) ? settings.agent.contextThresholds : undefined;
+	if (isRecord(thresholds)) {
+		for (const tier of ["standard", "large"]) drop(thresholds[tier], ["pruneStart"]);
 	}
 	return changed;
 }
@@ -516,19 +514,6 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	// dynamic JSON migration
 	const mergedAny = merged as any;
 
-	// `chapters.treeSnapshotsEnabled` became `workspace.treeSnapshotsEnabled` when chapters
-	// were removed. Read from `raw`, so the strip of the obsolete group below cannot race it.
-	if (
-		typeof raw.chapters?.treeSnapshotsEnabled === "boolean" &&
-		raw.workspace?.treeSnapshotsEnabled === undefined
-	) {
-		// A fresh object: without a stored `workspace` group, `merged.workspace` is DEFAULTS'.
-		merged.workspace = {
-			...merged.workspace,
-			treeSnapshotsEnabled: raw.chapters.treeSnapshotsEnabled,
-		};
-	}
-
 	const normalizedUpdate = normalizeUpdateSourceSettings(merged, raw);
 	merged.update = normalizedUpdate.update;
 	let needsSave = normalizedUpdate.needsSave;
@@ -557,7 +542,6 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	// Migrate editor.legacyEncoding → agent.legacyEncoding
 	if (raw.editor?.legacyEncoding === true && !raw.agent?.legacyEncoding) {
 		merged.agent.legacyEncoding = true;
-		delete (merged.editor as Record<string, unknown>).legacyEncoding;
 		needsSave = true;
 	}
 
@@ -669,17 +653,6 @@ function loadSettingsFromDisk(): NarraForkSettings {
 			}
 		}
 		if (migrated) needsSave = true;
-	}
-
-	// Normalize nullable codex.defaultReasoningEffort from legacy values
-	if (
-		(merged.codex as { defaultReasoningEffort?: string | null } | undefined)
-			?.defaultReasoningEffort === null
-	) {
-		if (merged.codex) {
-			delete (merged.codex as { defaultReasoningEffort?: string }).defaultReasoningEffort;
-		}
-		needsSave = true;
 	}
 
 	// Clean up legacy openai field

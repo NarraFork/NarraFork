@@ -12,7 +12,6 @@ anchors:
   - server/lib/cost-estimate.ts
   - shared/token-accounting.ts
   - frontend/components/usage-history/
-  - frontend/hooks/useOutputStats.ts
   - frontend/lib/token-recalculation-api.ts
   - frontend/lib/usage-cost.ts
   - frontend/lib/usage-history-api.ts
@@ -48,7 +47,6 @@ anchors:
   - server/lib/usage-tracking.ts
   - server/lib/validators/token-recalculation.ts
   - server/routes/request-recordings.ts
-  - server/services/output-stats.ts
   - server/services/token-recalculation-postgres.ts
   - server/services/token-recalculation-protocol.ts
   - server/services/token-recalculation-sqlite.ts
@@ -74,7 +72,6 @@ keywords:
   - 请求录制
   - requestEvidence
   - request-recordings
-  - 输出速率
   - credential-totals
   - unpricedRequestCount
   - api_requests.diagnostics_json
@@ -82,7 +79,7 @@ keywords:
   - ModelRouting.history
   - listModelRoutingHistory
 status: draft
-verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # 用量与费用
 
@@ -109,7 +106,6 @@ verified_at: cd760b76be6eab8a70b49f1fb0d8fa579416b644
 - 参考价（`model-pricing.ts`）取自模型卡，缺失或显式未知为 null，只有写明十进制 0 才算免费，不会改写 NUG 计费；非 token 维度（图片、音视频秒数、字符数、原生搜索次数）由 `reference-usage-cost.ts` 另行估算，只加不改 `usage-tracking.ts` 已记的 token。
 - 请求录制（`request-recorder*.ts`）：录制环（请求/响应字节窗口默认 16MiB/128MiB，`settings.requestEvidence` 的 `ringEnabled`、`ringRequestBytes`、`ringResponseBytes`、`autoPin: off|errors|all`）在工作线程里写盘（线程不加载设置模块，磁盘安全阈值随 `workerData` 与每次 `configure` 从主线程传入），排队 ≤4MiB、记录 ≤2048 条、保存 ≤10000 条、归档 ≤512MiB、下载租约 120s 且同时最多 4 个。路由挂在 `/api/narrators/:id/request-recordings`（`POST /` 保存当前环、`GET /` 列出已保存（limit 1–100，默认 20）、`GET /requests/:requestId` 取详情、`POST /requests/:requestId` 保存指定请求、`DELETE /:saveId`、`GET /:saveId/download`，`routes/request-recordings.ts`，需登录）；元数据与 URL 会清洗，body 保留原样作证据。提供商侧的内存捕获在 `agent/request-dump.ts`（错误体前缀默认 1MB，硬上限 32MB）。
 - 额度（余额/套餐窗口）不在这里：见 [供应商余额与额度](provider-quota.md)。
-- 实时输出速率：`output-stats.ts` 记录每个流式块的字符数，3 秒滑动窗口算 chars/sec，每秒向订阅的 WebSocket 客户端广播（`useOutputStats.ts` 消费）。
 - 请求体编码 `request-json.ts` / `request-json-fragments.ts`：按根字段和数组元素用原生 `JSON.stringify` 生成片段，只有超出单次预算的单个值才走带 worker 转义的遍历；字节与旧编码器一致，跨请求只复用经结构/叶值序列比对的片段。细节与基准见 `docs/AGENT_PROVIDERS.md`「请求 JSON 构建」。
 - token 估算 `estimate-tokens.ts` 是保守的字符启发式（ASCII 约 0.3、CJK 约 0.6 token/字符，偏高估），`estimate-json-tokens.ts` 不物化整个 JSON 串就估算；仅用于显示与预算，不用于记账。
 

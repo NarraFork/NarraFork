@@ -60,7 +60,6 @@ export interface InstanceSettingsState {
 	updateGithubRepository: string;
 	updateServerUrl: string;
 	updateChannel: "stable" | "beta";
-	updateAutoDownload: boolean;
 	// Branding — empty name means "use the NarraFork default".
 	brandName: string;
 	brandIconColor: string;
@@ -100,7 +99,6 @@ export interface InstanceSettingsState {
 	questionReflectionTimeoutMs: number;
 	dangerReflectionLevel: DangerReflectionLevel;
 	dangerReflectionRules: CustomDangerRule[];
-	dangerReflectionEnabled: boolean;
 	dangerSkipReadOnlyConfirmations: boolean;
 	autoContinuationMode: AutoContinuationMode;
 	maxTransientRetries: number;
@@ -136,8 +134,6 @@ export interface InstanceSettingsState {
 	globalBlacklistDirs: DirectoryBlacklistRuleInput[];
 	globalCommandWhitelist: CommandWhitelistRuleInput[];
 	globalCommandBlacklist: CommandBlacklistRuleInput[];
-	// Workspace
-	treeSnapshots: boolean;
 }
 
 type Setters = {
@@ -336,7 +332,6 @@ function makeDefaults(): InstanceSettingsState {
 		updateGithubRepository: DEFAULT_GITHUB_REPOSITORY,
 		updateServerUrl: "",
 		updateChannel: "stable",
-		updateAutoDownload: false,
 		brandName: "",
 		brandIconColor: DEFAULT_BRAND_ICON_COLOR,
 		// Empty until the user picks one (see server defaults): no hardcoded
@@ -374,7 +369,6 @@ function makeDefaults(): InstanceSettingsState {
 		questionReflectionTimeoutMs: 300000,
 		dangerReflectionLevel: "standard",
 		dangerReflectionRules: [],
-		dangerReflectionEnabled: true,
 		dangerSkipReadOnlyConfirmations: false,
 		autoContinuationMode: "protectedOnly",
 		maxTransientRetries: 10,
@@ -398,7 +392,6 @@ function makeDefaults(): InstanceSettingsState {
 		globalBlacklistDirs: [],
 		globalCommandWhitelist: [],
 		globalCommandBlacklist: [],
-		treeSnapshots: true,
 	};
 }
 
@@ -448,7 +441,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				updateGithubRepository: settings.update?.githubRepository ?? DEFAULT_GITHUB_REPOSITORY,
 				updateServerUrl: settings.update?.serverUrl ?? "",
 				updateChannel: settings.update?.channel ?? "stable",
-				updateAutoDownload: settings.update?.autoDownload ?? false,
 				brandName: settings.branding?.name ?? "",
 				brandIconColor: settings.branding?.iconColor ?? DEFAULT_BRAND_ICON_COLOR,
 				...readInstanceModelRefs(settings.agent),
@@ -486,7 +478,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				dangerReflectionRules: normalizeDangerReflectionRules(
 					settings.agent?.dangerReflectionRules,
 				),
-				dangerReflectionEnabled: settings.agent?.dangerReflectionEnabled ?? true,
 				dangerSkipReadOnlyConfirmations: settings.agent?.dangerSkipReadOnlyConfirmations ?? false,
 				autoContinuationMode:
 					(settings.agent?.autoContinuationMode as AutoContinuationMode | undefined) ??
@@ -520,7 +511,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 				globalCommandBlacklist: normalizeSharedRules<CommandBlacklistRuleInput>(
 					settings.agent?.commandBlacklist,
 				),
-				treeSnapshots: settings.workspace?.treeSnapshotsEnabled ?? true,
 			};
 			serverSnapshot.current = snap;
 			setState(snap);
@@ -602,7 +592,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 		const normalizedUpdateServerUrl = normalizeUrlProtocol(state.updateServerUrl) ?? "";
 		const normalizedState = {
 			...state,
-			dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 			updateServerUrl: normalizedUpdateServerUrl,
 			updateGithubRepository: state.updateGithubRepository.trim(),
 		};
@@ -658,7 +647,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					questionReflectionTimeoutMs: state.questionReflectionTimeoutMs,
 					dangerReflectionLevel: state.dangerReflectionLevel,
 					...(dangerReflectionRules ? { dangerReflectionRules } : {}),
-					dangerReflectionEnabled: state.dangerReflectionLevel !== "off",
 					dangerSkipReadOnlyConfirmations: state.dangerSkipReadOnlyConfirmations,
 					autoContinuationMode: state.autoContinuationMode,
 					behaviorFenceInterval: state.behaviorFenceInterval,
@@ -696,8 +684,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					ringResponseBytes: state.ringResponseBytes,
 					autoPin: state.autoPin,
 				},
-				workspace: { treeSnapshotsEnabled: state.treeSnapshots },
-				editor: { type: "vscode" },
 				update: {
 					source: state.updateSource,
 					githubRepository: state.updateGithubRepository.trim(),
@@ -705,7 +691,6 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					// back to the built-in default instead of keeping the old value.
 					serverUrl: normalizedUpdateServerUrl,
 					channel: state.updateChannel,
-					autoDownload: state.updateAutoDownload,
 				},
 			},
 			{

@@ -161,7 +161,7 @@ const STALE_SESSION_DAY_OPTIONS = ["30", "90", "180", "365"];
 
 interface CleanupTarget {
 	key: string;
-	target: "uploads" | "chatAttachments" | "shares" | "worktrees" | "containers";
+	target: "uploads" | "chatAttachments" | "shares" | "containers";
 	labelKey: string;
 }
 
@@ -173,7 +173,6 @@ const CLEANUP_TARGETS: CleanupTarget[] = [
 		labelKey: "storageCleanupChatAttachments",
 	},
 	{ key: "shares", target: "shares", labelKey: "storageCleanupShares" },
-	{ key: "worktrees", target: "worktrees", labelKey: "storageCleanupWorktrees" },
 	{ key: "containers", target: "containers", labelKey: "storageCleanupContainers" },
 ];
 
@@ -193,14 +192,8 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		healthFetching: storageHealthFetching,
 		refetchHealth,
 	} = useStorageCapability();
-	const storageHealthLoadingMessage = t("storageHealthLoading", {
-		defaultValue: "Loading storage capabilities…",
-	});
-	const storageHealthErrorFallback = t("storageHealthError", {
-		defaultValue: "Could not load storage capabilities. Retry to continue.",
-	});
-	const storageHealthErrorMessage =
-		storageHealthError?.message?.trim() || storageHealthErrorFallback;
+	const storageHealthLoadingMessage = t("storageHealthLoading");
+	const storageHealthErrorMessage = storageHealthError?.message?.trim() || t("storageHealthError");
 	const storageHealthDisabledReason =
 		storageHealthState === "loading"
 			? storageHealthLoadingMessage
@@ -212,7 +205,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 	const databaseCompatibilityInfo = databaseCapability
 		? t("storageDatabaseCompatibilityInfo", {
 				owner: databaseCapability.mainSchemaOwner ?? "—",
-				ftsRepair: databaseCapability.ftsRepair ? t("yes") : t("no"),
+				ftsRepair: t(databaseCapability.ftsRepair ? "yes" : "no", { ns: "common" }),
 			})
 		: null;
 	const databasePreviewDisabledReason =
@@ -544,9 +537,6 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		}
 	};
 
-	const usesRuntimeWorktreeCleanup = (target: CleanupTarget | undefined): boolean =>
-		target ? cleanupOperationCapabilities[target.target].route === "runtime" : false;
-
 	const handleCleanup = async (target: CleanupTarget) => {
 		if (!storageHealthReady) return;
 		const cleanupCap = cleanupOperationCapabilities[target.target];
@@ -555,20 +545,6 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		if (!(await confirm({ message: t("storageCleanupConfirm") }))) return;
 		setCleaningTarget(target.key);
 		try {
-			if (usesRuntimeWorktreeCleanup(target)) {
-				const res = await api.cleanupRuntime("worktrees");
-				if (res.ok) {
-					notifications.show({
-						message: t("storageCleanupWorktreesSuccess", {
-							count: res.removedCounts?.worktrees ?? 0,
-						}),
-						color: "green",
-					});
-					void handleScan(["worktrees"]);
-				}
-				return;
-			}
-
 			const res = await api.cleanupStorage(target.target);
 			if (res.ok) {
 				if (target.target === "containers") {
@@ -810,7 +786,6 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 				mode: undefined,
 				alternative: undefined,
 				preservesMessageImageRefs: undefined,
-				route: "storage" as const,
 			};
 		}
 		return cleanupOperationCapabilities[target.target];
@@ -895,13 +870,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 				)}
 
 				{storageHealthState === "error" && (
-					<Alert
-						color="red"
-						variant="light"
-						title={t("storageHealthErrorTitle", {
-							defaultValue: "Storage status unavailable",
-						})}
-					>
+					<Alert color="red" variant="light" title={t("storageHealthErrorTitle")}>
 						<Stack gap="xs" align="flex-start">
 							<Text size="sm">{storageHealthErrorMessage}</Text>
 							<Button
@@ -911,7 +880,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 								loading={storageHealthFetching}
 								onClick={() => void handleStorageHealthRetry()}
 							>
-								{t("storageHealthRetry", { defaultValue: "Retry" })}
+								{t("storageHealthRetry")}
 							</Button>
 						</Stack>
 					</Alert>
@@ -1144,7 +1113,6 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 						const subtext = getCategorySubtext(cat);
 						const cleanupTarget = CLEANUP_TARGETS.find((ct) => ct.key === key);
 						const cleanupCap = cleanupCapability(cleanupTarget);
-						const cleanupUsesRuntime = usesRuntimeWorktreeCleanup(cleanupTarget);
 						const cleanupUnsafeReason =
 							cleanupTarget?.target === "uploads" && cleanupCap.preservesMessageImageRefs === false
 								? (cleanupCap.reason ?? t("storageCleanupUploadsUnsafe"))
@@ -1186,17 +1154,17 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 																`storage${key.charAt(0).toUpperCase() + key.slice(1)}Desc` as never,
 															)}
 														</Text>
+														{key === "worktrees" && (
+															<Text size="xs" c="dimmed">
+																{t("storageWorktreesRemoveHint")}
+															</Text>
+														)}
 														<Progress value={pct} color={color} size="xs" mt={4} radius="xl" />
 													</div>
 												</Group>
 												{cleanupTarget && (
 													<Tooltip
-														label={
-															cleanupUnsupportedReason ??
-															(cleanupUsesRuntime
-																? t("storageCleanupWorktreesRuntimeFallback")
-																: t(cleanupTarget.labelKey as never))
-														}
+														label={cleanupUnsupportedReason ?? t(cleanupTarget.labelKey as never)}
 													>
 														<span>
 															<ActionIcon

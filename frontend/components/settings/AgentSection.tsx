@@ -35,7 +35,7 @@ import {
 	IconShieldOff,
 	IconTrash,
 } from "@tabler/icons-react";
-import { type UseMutationResult, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -55,11 +55,6 @@ import type {
 } from "../../lib/api/types";
 import { PermissionRuleEditor } from "../permissions/PermissionRuleEditor";
 import { CustomDangerRulesModal } from "./CustomDangerRulesModal";
-
-// dynamic prefs type
-type AnyPrefs = any;
-// mutation hook type
-type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface AgentSectionProps {
 	permissionMode: string;
@@ -110,8 +105,6 @@ export interface AgentSectionProps {
 	/** 自定义危险反思规则：命中即按规则等级与提示参与判定。 */
 	dangerReflectionRules: CustomDangerRule[];
 	setDangerReflectionRules: (v: CustomDangerRule[]) => void;
-	dangerReflectionEnabled: boolean;
-	setDangerReflectionEnabled: (v: boolean) => void;
 	dangerSkipReadOnlyConfirmations: boolean;
 	setDangerSkipReadOnlyConfirmations: (v: boolean) => void;
 	autoContinuationMode: AutoContinuationMode;
@@ -178,8 +171,6 @@ export interface AgentSectionProps {
 	setGlobalCommandWhitelist: (v: CommandWhitelistRuleInput[]) => void;
 	globalCommandBlacklist: CommandBlacklistRuleInput[];
 	setGlobalCommandBlacklist: (v: CommandBlacklistRuleInput[]) => void;
-	userPrefs: AnyPrefs;
-	updateUserPref: AnyMutation;
 }
 
 function isRequestEvidenceAutoPin(value: string | null): value is RequestEvidenceAutoPin {
@@ -459,7 +450,6 @@ export function AgentSection(props: AgentSectionProps) {
 				onChange={(value) => {
 					const level = (value ?? "standard") as DangerReflectionLevel;
 					props.setDangerReflectionLevel(level);
-					props.setDangerReflectionEnabled(level !== "off");
 				}}
 				data={[
 					{ value: "off", label: t("dangerReflectionLevel_off") },

@@ -52,8 +52,6 @@ export interface AppearanceSectionProps {
 	setBlurInMs: (v: number) => void;
 	streamTokenMs: number;
 	setStreamTokenMs: (v: number) => void;
-	expandReasoning: boolean;
-	setExpandReasoning: (v: boolean) => void;
 	centeredColumn: boolean;
 	setCenteredColumn: (v: boolean) => void;
 	lodAltGesture: boolean;
@@ -142,8 +140,6 @@ export function AppearanceSection({
 	setBlurInMs,
 	streamTokenMs,
 	setStreamTokenMs,
-	expandReasoning,
-	setExpandReasoning,
 	centeredColumn,
 	setCenteredColumn,
 	lodAltGesture,
@@ -680,15 +676,8 @@ export function AppearanceSection({
 					})
 				}
 			/>
-			<Switch
-				preferenceKey="narrafork_expand_reasoning"
-				label={t("expandReasoning")}
-				description={t("expandReasoningDesc")}
-				checked={expandReasoning}
-				onChange={(e) => setExpandReasoning(e.currentTarget.checked)}
-			/>
 
-			{/* Debug — per-user display toggles */}
+			{/* Debug — per-user display toggle */}
 			<Title order={5} mt="sm">
 				{t("debugSubSection")}
 			</Title>
@@ -700,17 +689,6 @@ export function AppearanceSection({
 				onChange={(e) =>
 					updateUserPref.mutate({
 						showTokenUsage: e.currentTarget.checked,
-					})
-				}
-			/>
-			<Switch
-				preferenceKey="showOutputStats"
-				label={t("showOutputStats")}
-				description={t("showOutputStatsDesc")}
-				checked={userPrefs?.showOutputStats ?? false}
-				onChange={(e) =>
-					updateUserPref.mutate({
-						showOutputStats: e.currentTarget.checked,
 					})
 				}
 			/>

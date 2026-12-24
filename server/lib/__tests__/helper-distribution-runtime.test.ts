@@ -93,8 +93,6 @@ const originalUpdate = settings.update ?? {
 	serverUrl: "https://legacy.example",
 	product: "narrafork",
 	channel: "stable" as const,
-	checkIntervalMinutes: 60,
-	autoDownload: false,
 };
 const originalProxy = settings.proxy;
 beforeEach(() => {

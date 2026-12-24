@@ -13,7 +13,6 @@ anchors:
   - server/services/snapshot-capture-receipts.ts
 keywords:
   - worktree_tree_snapshots
-  - workspace.treeSnapshotsEnabled
   - git write-tree
   - 影子仓库
   - 写入认领
@@ -23,14 +22,14 @@ keywords:
   - 编辑预览
   - SnapshotRevertError
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: c4a854eb0c7f1f662e7793ea486e84e0d5057572
 ---
 # Tree 快照
 
 用不共享历史的“影子 git 仓库”给工作区做内容寻址快照：`git add -A` + `git write-tree` 得到整棵树的哈希，工具前后各记一次，两个哈希的差集能看到 Bash、构建脚本、外部编辑器这类工具输入里没写明的改动；编辑预览再从记录过的树里读回历史文件内容。
 
 ## 关键规则
-- **现状：不会再新建快照。** `captureSessionTree` 先判 `isFileHistoryEnabledForDevice`（只有非 `local` 设备为真），本地直接返回 null，连 `workspace.treeSnapshotsEnabled` 都不看；`worktreeTreeSnapshot.capture` 对本地抛 "disabled"，`tryCaptureHot` 返回 null；远程设备则被 `assertLocal` 拒绝（"not implemented"）。该设置默认 false，描述写明只是兼容字段（`narrator-tree-snapshot-hooks.ts:captureSessionTree`、`worktree-tree-snapshot.ts`、`lib/settings/defaults.ts`）。下面的捕获机制仍在代码里，但上述两道门之后生产路径进不去。
+- **现状：不会再新建快照。** `captureSessionTree` 先判 `isFileHistoryEnabledForDevice`（只有非 `local` 设备为真），本地直接返回 null；`worktreeTreeSnapshot.capture` 对本地抛 "disabled"，`tryCaptureHot` 返回 null；远程设备则被 `assertLocal` 拒绝（"not implemented"）。旧的开关 `workspace.treeSnapshotsEnabled` 已退役，加载时删除（`narrator-tree-snapshot-hooks.ts:captureSessionTree`、`worktree-tree-snapshot.ts`、`lib/settings/index.ts:stripObsoleteSettingsKeys`）。下面的捕获机制仍在代码里，但上述两道门之后生产路径进不去。
 - 字节精确靠 `SHADOW_ATTRIBUTES`（`* -text -filter -working-tree-encoding -ident`）加每次调用注入的 `core.autocrlf` 配置；`/.worktrees/` 被排除，真实仓库里“跟踪但被忽略”的路径强制加回（至多 5000 个，超出则整次捕获失败）。范围是 `(deviceId, worktreePath)` 而不是叙述者。
 - 热路径预算 4s：超时返回 null，捕获转成该 worktree 唯一的后台暖机（单次 git 上限 10 分钟），失败后 15 分钟冷却；单次 git 调用默认 15s，列路径输出上限 32MiB（`tryCaptureHot`、`HOT_PATH_CAPTURE_BUDGET_MS` 等常量）。
 - 工具边界由 `buildTreeSnapshotExecutionHooks` 在主/子叙述者共用：只对 `FILE_MUTATING_TOOLS`（Write/Edit/StructSed/Bash/GenUI 写类动作）、本地且目标确在 worktree 内的调用生效；`spec://` 虚拟文件、远程目标、重叠的 Bash 窗口都放弃边界；钩子不抛错。

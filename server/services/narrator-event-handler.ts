@@ -85,7 +85,6 @@ import {
 } from "./narrator-service";
 import { narratorStore } from "./narrator-store";
 import { recordTurnStep, recordTurnToolCall } from "./narrator-turns";
-import { recordOutputChunk } from "./output-stats";
 import { reasoningTranslationActivity } from "./reasoning-translation-activity";
 import { toolCallRowQueryOptions } from "./tool-call-output";
 import { toolInputStreamSource } from "./tool-input-stream-source";
@@ -1737,8 +1736,6 @@ export async function processEvent(
 					ctx.setTtftMs(ttftMs);
 				}
 			}
-			// Track AI output character rate
-			recordOutputChunk(event.text.length);
 
 			// Text snapshots belong to the actual author (also on a subagent's own
 			// page), never to a different narrator sharing the parent's subscription.
@@ -1938,16 +1935,10 @@ export async function processEvent(
 					ctx.setTtftMs(ttftMs);
 				}
 			}
-			// Track tool input streaming chars (inputCharsTotal is cumulative,
-			// so compute the delta from the last seen value for this tool)
-			if (event.inputCharsTotal > 0) {
-				const prev = ctx.toolUseCharsMap?.get(event.toolUseId) ?? 0;
-				const delta = event.inputCharsTotal - prev;
-				if (delta > 0) {
-					recordOutputChunk(delta);
-					if (!ctx.toolUseCharsMap) ctx.toolUseCharsMap = new Map();
-					ctx.toolUseCharsMap.set(event.toolUseId, event.inputCharsTotal);
-				}
+			// Remember the highest cumulative input size seen for this tool.
+			if (event.inputCharsTotal > (ctx.toolUseCharsMap?.get(event.toolUseId) ?? 0)) {
+				ctx.toolUseCharsMap ??= new Map();
+				ctx.toolUseCharsMap.set(event.toolUseId, event.inputCharsTotal);
 			}
 			const routing = subagentToolRouting(ctx, event.toolUseId);
 			// The child row's label WHILE the input is still streaming. `extractedFields`
@@ -3150,8 +3141,6 @@ export async function processEvent(
 					ctx.setTtftMs(ttftMs);
 				}
 			}
-			// Track AI reasoning output character rate
-			recordOutputChunk(event.text.length);
 
 			// Accumulate on the author's snapshot, including a subagent's own page.
 			const rawText = appendRawStreamText(

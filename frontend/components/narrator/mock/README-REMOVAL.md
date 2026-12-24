@@ -7,8 +7,10 @@ without asking a real model for a turn, and without writing anything to the
 database.
 
 Reachability: it is gated behind the `narrafork_mock_stream` local preference
-(off by default, toggled in Settings → Appearance). With the pref off, the
-toolbar entry is hidden and the store's active flag is constant `false`.
+(off by default, toggled in Settings → Appearance) and only in development builds
+(`import.meta.env.DEV`): a production build shows neither the switch nor the
+panel. With the pref off, the toolbar entry is hidden and the store's active flag
+is constant `false`.
 
 ## What it replays
 

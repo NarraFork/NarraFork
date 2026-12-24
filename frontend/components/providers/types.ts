@@ -37,7 +37,6 @@ export interface CustomApiProviderState {
 	protocol: CustomApiProtocol;
 	geminiTransport?: "generate-content" | "interactions";
 	defaultContextWindow?: number;
-	defaultReasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	proxy?: ProxyOverride;
 	tlsRejectUnauthorized?: boolean;
 	/** Anthropic official: upstream serves the server-side web_search tool. */

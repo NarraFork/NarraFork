@@ -231,7 +231,7 @@ Content-Type: application/x-www-form-urlencoded
 | `allowedPermissionModes` | 客户端可请求的权限模式集合（见 §6.3） | `["readOnly"]` |
 | `systemPromptMode` | `managed` 忽略客户端提示词；`append` 允许受限追加 | `managed` |
 | `maxSystemPromptChars` | 客户端提示词最大字符数 | `0` |
-| `allowGlobalDevice` | 是否允许创建全局设备 | `false` |
+| `allowGlobalDevice` | 保留字段：保存与导入时原样保留，管理页不显示；全局设备的访问级别由 `deviceAccess.global` 决定 | `false` |
 | `allowKnowledgeWrite` | OAuth 叙述者运行时是否允许知识库写入 | `false` |
 | `allowDangerReflectionPrompt` | 客户端是否可提供 danger reflection 附加提示词 | `false` |
 | `maxDangerReflectionPromptChars` | danger reflection 附加提示词最大字符数 | `0` |

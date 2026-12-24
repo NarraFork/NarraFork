@@ -140,8 +140,6 @@ beforeEach(() => {
 		serverUrl: "https://must-not-use-legacy.example",
 		product: "narrafork",
 		channel: "stable",
-		autoDownload: false,
-		checkIntervalMinutes: 60,
 		proxy: { mode: "custom", url: "http://user:secret@update.proxy-fixture.example:3128" },
 	};
 	helpers = [];

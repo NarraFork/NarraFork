@@ -106,8 +106,6 @@ describe("verified prepared update identity", () => {
 				serverUrl: "https://updates.fixture.example",
 				product: "narrafork",
 				channel: "stable",
-				checkIntervalMinutes: 60,
-				autoDownload: false,
 				proxy: { mode: "default" },
 			};
 			const sourceIdentity = getCurrentUpdateSourceIdentity();

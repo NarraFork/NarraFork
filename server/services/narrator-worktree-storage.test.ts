@@ -16,7 +16,6 @@ import { narratorWorktreeResourceRegistry } from "./narrator-worktree-resources"
 import { narratorWorktreeService } from "./narrator-worktree-runtime";
 import { NarratorWorktreeService, type WorktreeTarget } from "./narrator-worktree-service";
 import { maintainProtectionIndex } from "./resource-protection-index";
-import { storageService } from "./storage-service";
 import { withWorkspaceRepositoryLock, workspaceContextService } from "./workspace-context-service";
 import { inspect } from "./worktree-lifecycle-guard";
 
@@ -434,7 +433,7 @@ describe("narrator worktree protection and storage cleanup", () => {
 		});
 	});
 
-	test("storage cleanup never removes checkouts under .worktrees, even clean unowned chapter ones", async () => {
+	test("maintenance never removes checkouts under .worktrees, even clean unowned chapter ones", async () => {
 		// Chapters are gone, so nothing records who owns these; a clean one is exactly what an
 		// orphan sweep would have deleted. They and their branches must stay.
 		const clean = await add("clean-Ab1234");
@@ -449,8 +448,6 @@ describe("narrator worktree protection and storage cleanup", () => {
 			complete: true,
 			status: "clear",
 		});
-		// The storage page's "worktrees" target.
-		expect(await storageService.repackTreeSnapshots()).toEqual({ removed: 0, freedBytes: 0 });
 		expect(await readFile(join(clean, "tracked.txt"), "utf8")).toBe("initial\n");
 		await assertDirty(dirtyPath);
 		expect(await Bun.file(join(unknown, "tracked.txt")).exists()).toBe(true);

@@ -62,7 +62,7 @@ const { narratorRoutes } = await import("../narrators");
 const { promptOptimizeRoutes } = await import("../prompt-optimize");
 const { AppError } = await import("../../lib/errors");
 const { db } = await import("../../db");
-const { narrators, users } = await import("../../db/schema");
+const { narratorMessageRefs, narratorMessages, narrators, users } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 const { saveSettings, settings } = await import("../../lib/settings");
 
@@ -196,6 +196,47 @@ beforeEach(() => {
 afterEach(() => {
 	// A test that leaves a reply behind meant the route never asked the model.
 	expect(replies).toHaveLength(0);
+});
+
+describe("conversation context", () => {
+	test("carries as many recent messages as the request asks for", async () => {
+		const id = generateId();
+		const now = new Date().toISOString();
+		await db
+			.insert(narrators)
+			.values({ id, ownerUserId: OWNER, visibility: "private", createdAt: now, updatedAt: now });
+		for (const [index, text] of ["first", "second", "third"].entries()) {
+			const messageId = generateId();
+			await db.insert(narratorMessages).values({
+				id: messageId,
+				narratorId: id,
+				role: "user",
+				contentJson: [{ type: "text", text }],
+				createdAt: now,
+			});
+			await db
+				.insert(narratorMessageRefs)
+				.values({ id: generateId(), narratorId: id, messageId, seq: index + 1 });
+		}
+		const send = (contextMessageCount: number) =>
+			app().request(`http://localhost/narrators/${id}/optimize-prompt`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					text: "draft",
+					style: "clarify",
+					withContext: true,
+					contextMessageCount,
+				}),
+			});
+		replies.push({ structured: { optimizedPrompt: "done" } });
+		expect((await send(2)).status).toBe(200);
+		expect(calls[0].text).not.toContain("User: first");
+		expect(calls[0].text).toContain("User: second");
+		expect(calls[0].text).toContain("User: third");
+		expect((await send(51)).ok).toBe(false);
+		expect(calls).toHaveLength(1);
+	});
 });
 
 describe("structured output", () => {
