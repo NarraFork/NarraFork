@@ -60,8 +60,8 @@ export const CI_RELEASE_TARGETS = [
 		target: "darwin-arm64",
 		platform: "darwin-arm64",
 		suffix: "macos-arm64",
-		buildRunner: "macos-15",
-		smokeRunner: "macos-15",
+		buildRunner: "macos-26",
+		smokeRunner: "macos-26",
 	},
 ] as const;
 export type CiReleaseTarget = (typeof CI_RELEASE_TARGETS)[number]["target"];
