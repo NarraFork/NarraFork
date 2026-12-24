@@ -270,12 +270,12 @@ describe("Agent with a team work item", () => {
 		expect(path && existsSync(path)).toBe(true);
 	});
 
-	test("a title without English words names the branch from the description or branchHint", async () => {
+	test("a title without English words names the branch from the alias or branchHint", async () => {
 		const result = await agentTool.execute(
 			{
 				isolation: "worktree",
 				title: "补充登录页单元测试",
-				description: "Login page tests",
+				alias: "login-page-tests",
 				prompt: "do it",
 			},
 			ctx(),
@@ -312,7 +312,7 @@ describe("Agent with a team work item", () => {
 				(await teamTool.execute({ action: "work.create", title: "Later" }, ctx())).output,
 			);
 			const result = await agentTool.execute(
-				{ workdir: item.worktree, task: "go", ...args },
+				{ title: "Work", workdir: item.worktree, task: "go", ...args },
 				ctx(),
 			);
 			expect(result.isError).toBeFalsy();
@@ -343,7 +343,7 @@ describe("Agent with a team work item", () => {
 		expect(second.nextAction).toContain("Nothing stops you from starting it earlier");
 
 		const started = await agentTool.execute(
-			{ workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: second.item.worktree, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -397,7 +397,7 @@ describe("Agent with a team work item", () => {
 		// Started through the alias (its dependency not merged: a reminder only), the worker runs
 		// in the worktree as recorded.
 		const started = await agentTool.execute(
-			{ workdir: alias, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: alias, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -460,7 +460,7 @@ describe("an Agent start that fails after its subagent exists", () => {
 		});
 		failAfterCreate = true;
 		const failed = await agentTool.execute(
-			{ workdir: items.worktreePathOf(queued) ?? "", prompt: "p" },
+			{ title: "Work", workdir: items.worktreePathOf(queued) ?? "", prompt: "p" },
 			ctx(),
 		);
 		expect(failed.isError).toBe(true);
@@ -499,7 +499,10 @@ describe("an Agent start whose worker attach is refused", () => {
 			rival();
 			beforeCreated = () =>
 				items.attachWorker(LEAD, item.id, "p3a-rival", { kind: "agent", id: LEAD });
-			const refused = await agentTool.execute({ workdir: path, prompt: "go" }, ctx());
+			const refused = await agentTool.execute(
+				{ title: "Work", workdir: path, prompt: "go" },
+				ctx(),
+			);
 			expect(refused.isError).toBe(true);
 			expect(refused.output).toContain("already has a worker");
 			expect(archived).toEqual([`p3a-worker-${runCalls.length}`]);
@@ -533,7 +536,7 @@ describe("an Agent start whose worker attach is refused", () => {
 				actor: { kind: "agent", id: LEAD },
 			});
 		const started = await agentTool.execute(
-			{ workdir: items.worktreePathOf(second) ?? "", prompt: "go" },
+			{ title: "Work", workdir: items.worktreePathOf(second) ?? "", prompt: "go" },
 			ctx(),
 		);
 		expect(started.isError).toBeFalsy();
@@ -813,7 +816,7 @@ describe("P3a: a work item's own base", () => {
 		expect(isolated.isError).toBe(true);
 		expect(isolated.output).toContain("is not a branch");
 		expect(db.select().from(teamWorkItems).all()).toHaveLength(0);
-		const without = await agentTool.execute({ base: "main", prompt: "p" }, ctx());
+		const without = await agentTool.execute({ title: "Base", base: "main", prompt: "p" }, ctx());
 		expect(without.isError).toBe(true);
 		expect(without.output).toContain('isolation "worktree"');
 	});
@@ -1190,7 +1193,7 @@ describe("P3a: a work item's own base", () => {
 
 		// Started (with a worker): its base still moves, and stacking adds the dependency.
 		await agentTool.execute(
-			{ workdir: second.body.item.worktree, prompt: "go", subagent_type: "worker" },
+			{ title: "Work", workdir: second.body.item.worktree, prompt: "go", subagent_type: "worker" },
 			ctx(),
 		);
 		const stacked = await team({

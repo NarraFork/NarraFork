@@ -8,6 +8,7 @@ import {
 } from "@server/db/legacy-request-storage";
 import { prefixSnapshotStorePath } from "@server/db/prefix-snapshot-store";
 import { pauseWalCheckpointer, resumeWalCheckpointer } from "@server/db/wal-checkpointer";
+import { readNativeRows } from "@server/db/worker-read";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import {
 	resumeDbWorkerPool,
@@ -36,7 +37,6 @@ import {
 } from "@server/lib/db-worker/storage-scan-runner";
 import { AppError } from "@server/lib/errors";
 import { logger } from "@server/lib/logger";
-import { toolOutputSql } from "@server/lib/tool-output-sql";
 import { narratorService } from "@server/services/narrator-service";
 import { TEAM_TRAIT } from "../lib/narrator-utils";
 import {
@@ -62,8 +62,11 @@ import {
 	type DatabaseTableKind,
 	getDatabaseStorageCategory,
 	numberFromRow,
+	PAYLOAD_BYTES_SQL,
+	PAYLOAD_CANDIDATE_SQL,
+	PAYLOAD_SUMMARY_SQL,
 	type SessionOwnedTableRelation,
-	summarizeToolCallPayloads,
+	type StorageByteSummary,
 } from "./storage-scan-queries";
 import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "./storage/database-storage-port";
 import { listTeamsWithLiveWork } from "./teams/team-records";
@@ -643,33 +646,34 @@ async function buildSessionPreview(
 async function buildToolCallPayloadPreview(
 	olderThanDays = DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
 	sampleLimit = DEFAULT_PREVIEW_SAMPLE_LIMIT,
+	signal?: AbortSignal,
 ): Promise<DatabaseCleanupPreviewResult> {
 	const cutoffIso = getCutoffIso(olderThanDays);
-	const summary = summarizeToolCallPayloads(sqlite, cutoffIso);
-	const samples = sqlite
-		.prepare(
-			`SELECT
-			tc.id AS id,
-			tc.narrator_id AS narratorId,
-			n.title AS narratorTitle,
-			tc.created_at AS createdAt,
-			length(CAST(coalesce(tc.input_json, '') AS BLOB)) +
-				length(CAST(coalesce(${toolOutputSql("tc")}, '') AS BLOB)) AS approxBytes
-		 FROM narrator_tool_calls tc
-		 LEFT JOIN narrators n ON n.id = tc.narrator_id
-		 WHERE tc.created_at <= ?
-			 AND tc.is_file_history_checkpoint = 0
-			 AND (tc.input_json IS NOT NULL OR ${toolOutputSql("tc")} IS NOT NULL)
-		 ORDER BY tc.created_at ASC
-		 LIMIT ?`,
-		)
-		.all(cutoffIso, Math.max(0, sampleLimit)) as Array<{
-		id: string;
-		narratorId: string | null;
-		narratorTitle: string | null;
-		createdAt: string;
-		approxBytes: number | string | bigint;
-	}>;
+	const limit = Math.max(0, Math.min(sampleLimit, SESSION_PREVIEW_MAX_SAMPLES));
+	const options = { signal, deadlineAt: Date.now() + 30_000 };
+	const [summary] = await readNativeRows<StorageByteSummary>(
+		sqlite,
+		PAYLOAD_SUMMARY_SQL,
+		[cutoffIso],
+		{ ...options, maxRows: 1 },
+	);
+	const samples = !limit
+		? []
+		: await readNativeRows<{
+				id: string;
+				narratorId: string | null;
+				narratorTitle: string | null;
+				createdAt: string;
+				approxBytes: number;
+			}>(
+				sqlite,
+				`SELECT tc.id, tc.narrator_id AS narratorId, n.title AS narratorTitle,
+		tc.created_at AS createdAt, ${PAYLOAD_BYTES_SQL} AS approxBytes
+		FROM narrator_tool_calls tc LEFT JOIN narrators n ON n.id=tc.narrator_id
+		WHERE ${PAYLOAD_CANDIDATE_SQL} ORDER BY tc.created_at ASC LIMIT ?`,
+				[cutoffIso, limit],
+				{ ...options, maxRows: limit },
+			);
 	return {
 		target: "toolCallPayloads",
 		olderThanDays,
@@ -695,6 +699,60 @@ async function buildToolCallPayloadPreview(
 		})),
 		blocked: [],
 	};
+}
+
+/** Enumerate on the read worker. The write transaction must recheck each fixed row:
+ * a new request can bind to a display between any two pages or after the preview. */
+async function clearToolPayloads(cutoff: string, signal?: AbortSignal) {
+	const ceiling =
+		sqlite
+			.query<{ id: number }, []>(
+				"SELECT rowid AS id FROM narrator_tool_calls ORDER BY rowid DESC LIMIT 1",
+			)
+			.get()?.id ?? 0;
+	const eligible = sqlite.query<{ bytes: number }, [string, number, string]>(
+		`SELECT ${PAYLOAD_BYTES_SQL} AS bytes FROM narrator_tool_calls tc WHERE tc.id=? AND tc.rowid=? AND ${PAYLOAD_CANDIDATE_SQL}`,
+	);
+	const clearOutput = sqlite.query("DELETE FROM narrator_tool_outputs WHERE tool_call_id=?");
+	const clearCall = sqlite.query(
+		"UPDATE narrator_tool_calls SET input_json=NULL,output_cleared=FALSE WHERE id=? AND (input_json IS NOT NULL OR output_cleared)",
+	);
+	const deadlineAt = Date.now() + 5 * 60_000;
+	let cursor = 0;
+	let count = 0;
+	let approxBytes = 0;
+	while (cursor < ceiling) {
+		const calls = await readNativeRows<{ id: string; cursor: number }>(
+			sqlite,
+			`SELECT tc.id,tc.rowid AS cursor FROM narrator_tool_calls tc
+			 WHERE tc.rowid>? AND tc.rowid<=? AND ${PAYLOAD_CANDIDATE_SQL} ORDER BY tc.rowid LIMIT 128`,
+			[cursor, ceiling, cutoff],
+			{ signal, deadlineAt, maxRows: 128 },
+		);
+		if (!calls.length) break;
+		let next = 0;
+		while (next < calls.length) {
+			signal?.throwIfAborted();
+			if (Date.now() >= deadlineAt)
+				throw new AppError("Tool payload cleanup timed out. Retry to clear remaining rows.", 503);
+			sqlite.transaction(() => {
+				let bytes = 0;
+				while (next < calls.length && bytes < 4 * 1024 * 1024) {
+					const row = calls[next++];
+					const current = eligible.get(row.id, row.cursor, cutoff);
+					if (!current) continue;
+					clearOutput.run(row.id);
+					clearCall.run(row.id);
+					bytes += current.bytes;
+					count++;
+				}
+				approxBytes += bytes;
+			})();
+			if (next < calls.length) await Bun.sleep(0);
+		}
+		cursor = calls[calls.length - 1].cursor;
+	}
+	return { count, approxBytes };
 }
 
 function logSlowDatabaseStep(
@@ -921,6 +979,7 @@ export const databaseCleanupService = {
 				return buildToolCallPayloadPreview(
 					normalizePreviewDays(target, options.olderThanDays),
 					sampleLimit,
+					options.signal,
 				);
 			}
 			const deadlineAt = Date.now() + 30_000;
@@ -940,7 +999,7 @@ export const databaseCleanupService = {
 
 	async executeCleanup(
 		target: DatabaseCleanupTarget,
-		options: { olderThanDays?: number } = {},
+		options: { olderThanDays?: number; signal?: AbortSignal } = {},
 	): Promise<DatabaseCleanupExecutionResult> {
 		const startedAt = performance.now();
 		try {
@@ -957,33 +1016,14 @@ export const databaseCleanupService = {
 					preview = await buildToolCallPayloadPreview(
 						normalizePreviewDays(target, options.olderThanDays),
 						0,
+						options.signal,
 					);
 					if (preview.counts.toolCalls > 0) {
 						const cutoffIso = getCutoffIso(preview.olderThanDays ?? DEFAULT_TOOL_CALL_PAYLOAD_DAYS);
-						// The WHERE clause mirrors the preview exactly, checkpoint exclusion
-						// included: a divergence here would clear rows the preview promised to
-						// keep, and the checkpoint rows are the file-history replay source.
-						// The result lives in narrator_tool_outputs and goes with its ledger payload.
-						const cleared = sqlite.transaction(() => {
-							const moved = sqlite
-								.prepare(
-									`DELETE FROM narrator_tool_outputs WHERE tool_call_id IN (
-									 SELECT id FROM narrator_tool_calls
-									 WHERE created_at <= ? AND is_file_history_checkpoint = 0)`,
-								)
-								.run(cutoffIso);
-							const ledger = sqlite
-								.prepare(
-									`UPDATE narrator_tool_calls
-								 SET input_json = NULL, output_cleared = FALSE
-								 WHERE created_at <= ?
-									 AND is_file_history_checkpoint = 0
-									 AND (input_json IS NOT NULL OR output_cleared)`,
-								)
-								.run(cutoffIso);
-							return numberFromRow(moved?.changes) + numberFromRow(ledger?.changes);
-						})();
-						changed = cleared > 0;
+						const cleared = await clearToolPayloads(cutoffIso, options.signal);
+						preview.counts.toolCalls = cleared.count;
+						preview.approxBytes = cleared.approxBytes;
+						changed = cleared.count > 0;
 					}
 				} else {
 					const sessionPlan = planSessionCleanup(

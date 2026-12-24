@@ -40,7 +40,11 @@ const BASE_DESCRIPTION =
 	"With isolation \"worktree\": the branch the work item starts from (its commit now, never fetched) and merges back into, instead of the team's base: a local branch, origin/<branch> (as last fetched: git fetch origin first when you need the latest), or another work item's branch to stack on it. Not a tag, commit id or HEAD. Defaults to the team's base.";
 
 const TITLE_DESCRIPTION =
-	"With isolation \"worktree\": the work item's title (also names its branch; a title without English words leaves the branch to description's English words). Defaults to description.";
+	"Required when starting a session: a short, specific name for its work (3–7 words), shown to people wherever the session appears. " +
+	"With isolation \"worktree\" it is also the work item's title and names its branch; a title without English words leaves the branch to alias's English words. Omit with update, archive and unarchive.";
+
+const MISSING_TITLE =
+	'Agent needs a title for the new session; nothing was started. Call it again with the same arguments plus title, a short name for the work, e.g. title: "Review login diff".';
 
 // Use text import so the bundler inlines the file content at build time
 import baseDescription from "./task.txt" with { type: "text" };
@@ -139,21 +143,25 @@ const capabilitiesSchema = z.strictObject({
 	),
 } satisfies Record<AgentCapabilityKey, typeof capabilityMode>);
 
+const RETIRED_PARAMETERS = {
+	stop: 'Agent no longer accepts stop. Use Stop({ type: "agent", id }) instead.',
+	description:
+		"Agent no longer accepts description; nothing was started. Call it again without description, with the new session's name in title.",
+};
+
 function buildParameters() {
 	return z.preprocess(
 		(input, ctx) => {
-			// Point callers of the retired stop spelling to its replacement.
-			if (input && typeof input === "object" && Object.hasOwn(input, "stop")) {
-				ctx.addIssue({
-					code: "custom",
-					path: ["stop"],
-					message: 'Agent no longer accepts stop. Use Stop({ type: "agent", id }) instead.',
-				});
+			// Point callers of a retired parameter to its replacement.
+			if (input && typeof input === "object") {
+				for (const [key, message] of Object.entries(RETIRED_PARAMETERS)) {
+					if (Object.hasOwn(input, key)) ctx.addIssue({ code: "custom", path: [key], message });
+				}
 			}
 			return input;
 		},
 		z.strictObject({
-			description: z.string().optional().describe("A short (3–5 word) title for the new session"),
+			title: z.string().trim().max(200).optional().describe(TITLE_DESCRIPTION),
 			template: z
 				.string()
 				.trim()
@@ -208,14 +216,13 @@ function buildParameters() {
 			prompt: z.string().optional().describe(PROMPT_DESCRIPTION),
 			task: z.string().optional().describe(TASK_DESCRIPTION),
 			isolation: z.enum(["worktree"]).optional().describe(ISOLATION_DESCRIPTION),
-			title: z.string().max(200).optional().describe(TITLE_DESCRIPTION),
 			base: z.string().min(1).max(200).optional().describe(BASE_DESCRIPTION),
 			alias: z
 				.string()
 				.optional()
 				.describe(
 					'A short human-readable alias for the new session (e.g. "run-tests", "build-frontend"). ' +
-						"Must be unique within the current session. If omitted, an alias is auto-generated from the description. " +
+						"Must be unique within the current session. If omitted, an alias is auto-generated from the title. " +
 						"Use this alias with Send to address the session later.",
 				),
 
@@ -282,7 +289,17 @@ const parameters = buildParameters().transform((input, ctx) => {
 		return invalid("Specify at least one capability using capabilities, readOnly or deny.");
 	}
 	if (update) return { action: "update" as const, update, capabilities: changes };
-	return { ...launch, action: "launch" as const, capabilities: hasChanges ? changes : undefined };
+	const { title } = launch;
+	if (!title) {
+		ctx.addIssue({ code: "custom", path: ["title"], message: MISSING_TITLE });
+		return z.NEVER;
+	}
+	return {
+		...launch,
+		title,
+		action: "launch" as const,
+		capabilities: hasChanges ? changes : undefined,
+	};
 });
 
 /**
@@ -305,6 +322,7 @@ export const agentTool: ToolDefinition = {
 	description: `${baseDescription}\nTo cancel a running agent, use Stop({ type: "agent", id }). Agent does not accept stop. Consult the current model and tool-availability context for available models, search tools and runtime restrictions.`,
 	parameters,
 	rawJsonSchema: { required: [], ...zodToJsonSchema(parameters) },
+	validateBeforePermission: true,
 	async execute(args, ctx): Promise<ToolResult> {
 		const parsed = parameters.safeParse(args);
 		if (!parsed.success) return { output: parsed.error.issues[0].message, isError: true };
@@ -452,12 +470,11 @@ async function launchSession(
 	raw: Extract<z.output<typeof parameters>, { action: "launch" }>,
 	ctx: ToolContext,
 ): Promise<ToolResult> {
-	const { model, reasoning_effort, workdir, alias } = raw;
+	const { title, model, reasoning_effort, workdir, alias } = raw;
 	const template = raw.template ?? raw.subagent_type;
 	const prompt = raw.prompt?.trim() || undefined;
 	const task = raw.task?.trim() || undefined;
 	if (!prompt && !task) return { output: "Provide task text or an initial prompt.", isError: true };
-	let { description } = raw;
 	const timeout = normalizeNumber(raw.timeout, { min: 0, max: Number.MAX_SAFE_INTEGER });
 
 	// Resolve effective cwd: use workdir if provided, otherwise parent's cwd.
@@ -532,12 +549,6 @@ async function launchSession(
 					isError: true,
 				};
 			if (serverWorkerRefused) return serverWorkerRefused;
-			const title = (raw.title || description || "").trim();
-			if (!title)
-				return {
-					output: 'Agent error: isolation "worktree" needs a title (or description).',
-					isError: true,
-				};
 			try {
 				const items = await import("@server/services/teams/work-items");
 				const { narratorWorktreePrincipalForTool } =
@@ -547,7 +558,7 @@ async function launchSession(
 					coordinatorId: ctx.narratorId,
 					title,
 					// A title with no ASCII words (a Chinese title) cannot name the branch.
-					branchHint: items.workBranchSlug(title) ? undefined : description,
+					branchHint: items.workBranchSlug(title) ? undefined : alias,
 					kind: TEAM_ISOLATED_WORK_KIND,
 					base: raw.base,
 					actor: { kind: "agent", id: ctx.narratorId },
@@ -557,7 +568,6 @@ async function launchSession(
 				const path = items.worktreePathOf(item);
 				if (!path) throw new Error("the work item's worktree is not recorded");
 				resolvedWorkdir = path;
-				description ||= title;
 				workItem = {
 					teamId,
 					id: item.id,
@@ -627,7 +637,7 @@ async function launchSession(
 			inheritCapabilities: template === undefined,
 			capabilities: raw.capabilities,
 			prompt,
-			title: description || undefined,
+			title,
 			cwd: resolvedWorkdir,
 			// A remote session records the directory the subagent runs in: the device's for an
 			// ordinary call, and this server's for a team work item, whose worktree lives here.
@@ -658,7 +668,7 @@ async function launchSession(
 			task,
 			appendix: briefing,
 			timeoutMs: timeout,
-			alias: alias || description || undefined,
+			alias: alias || title,
 			// The subagent acts on behalf of whoever triggered this parent turn:
 			// knowledge ACL and fast-mode "inherit" both resolve against them.
 			userId: ctx.userId ?? null,

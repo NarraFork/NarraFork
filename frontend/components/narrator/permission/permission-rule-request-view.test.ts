@@ -66,12 +66,13 @@ describe("permission rule request display", () => {
 		expect(zh.permissionRuleRequest.title).toContain("尚未生效");
 		expect(permissionRuleRequestView({ ...request({}), toolName: "Write" })).toBeNull();
 	});
-	test("setting explains administrator-only, default-off, bypass-mode and independent strict reflection", () => {
+	test("setting explains administrator-only, default-off, and when strict reflection decides without a person", () => {
 		expect(enSettings.permissionRuleAutoApproveDesc).toContain("off by default");
 		expect(enSettings.permissionRuleAutoApproveDesc).toContain("strict reflection");
 		expect(zhSettings.permissionRuleAutoApproveDesc).toContain("仅管理员");
 		expect(zhSettings.permissionRuleAutoApproveDesc).toContain("全部允许");
-		expect(zhSettings.permissionRuleAutoApproveDesc).toContain("不受普通危险反思级别影响");
+		expect(enSettings.permissionRuleAutoApproveDesc).toContain("with danger reflection on");
+		expect(zhSettings.permissionRuleAutoApproveDesc).toContain("开启了危险反思");
 	});
 });
 describe("rule activation receipts", () => {

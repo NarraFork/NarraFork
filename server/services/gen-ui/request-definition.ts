@@ -1,13 +1,18 @@
 import { AppError } from "@server/lib/errors";
+import { type CanvasRef, isCanvasRef } from "@shared/canvas";
 import {
 	parseUiMarkup,
 	UI_MARKUP_LIMITS,
-	UI_STATE_NAME,
 	type UiElement,
 	type UiNode,
 	type UiValue,
 } from "@shared/gen-ui-markup";
-import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
+import {
+	type GenUiRequestDefinition,
+	isRequestFieldName,
+	readGenUiRequestFields,
+	REQUEST_FIELD_LIMITS,
+} from "@shared/gen-ui-request";
 import {
 	QUESTION_ANSWER_MAX_BYTES,
 	QUESTION_CONTEXT_MAX_BYTES,
@@ -16,9 +21,34 @@ import {
 
 // The frame sends at most these many entries and UTF-16 code units per string. The
 // aggregate budgets below, unlike those per-value limits, are UTF-8 JSON byte counts.
-const MAX_FIELDS = 200;
-const MAX_ITEMS = 200;
-const MAX_TEXT = 2000;
+const { fields: MAX_FIELDS, items: MAX_ITEMS, text: MAX_TEXT } = REQUEST_FIELD_LIMITS;
+
+/** This is only a frozen address. Never compile it as markup or restore it as a standalone form. */
+export interface CanvasRequestDefinition {
+	version: 1;
+	title: string;
+	context: string;
+	canvas: CanvasRef;
+}
+
+export function validateCanvasRequestDefinition(input: CanvasRequestDefinition) {
+	check(
+		record(input) &&
+			Object.keys(input).every((key) => ["version", "title", "context", "canvas"].includes(key)) &&
+			input.version === 1 &&
+			isCanvasRef(input.canvas) &&
+			Object.keys(input.canvas).every((key) =>
+				["narratorId", "toolUseId", "toolCallId", "canvasId"].includes(key),
+			) &&
+			typeof input.title === "string" &&
+			input.title.length <= 80 &&
+			input.title.trim() &&
+			typeof input.context === "string" &&
+			input.context.length <= QUESTION_CONTEXT_MAX_BYTES &&
+			Buffer.byteLength(input.context) <= QUESTION_CONTEXT_MAX_BYTES,
+		"Use a shown canvas, a title of 1–80 characters and at most 2048 bytes of context.",
+	);
+}
 
 /** Only fixed, non-reflective diagnostics may reach the tool or a form respondent. */
 export class GenUiRequestValidationError extends AppError {
@@ -230,10 +260,7 @@ function compile(input: GenUiRequestDefinition) {
 				const key = props.bind;
 				check(
 					typeof key === "string" &&
-						UI_STATE_NAME.test(key) &&
-						!key.startsWith("__nf") &&
-						key !== "prototype" &&
-						!Object.hasOwn(Object.prototype, key) &&
+						isRequestFieldName(key) &&
 						!fields.has(key) &&
 						fields.size < MAX_FIELDS &&
 						!node.children.length,
@@ -272,10 +299,15 @@ export function validateGenUiRequestDefinition(input: GenUiRequestDefinition): v
 }
 
 export function validateGenUiRequestAnswer(
-	definition: GenUiRequestDefinition,
+	definition: GenUiRequestDefinition | CanvasRequestDefinition,
 	fields: Record<string, unknown>,
 	message: string,
 ): void {
+	if ("canvas" in definition) {
+		validateCanvasRequestDefinition(definition);
+		check(readGenUiRequestFields(fields, message), "Invalid or oversized canvas answer.");
+		return;
+	}
 	const contract = compile(definition);
 	check(contract.messages.has(message), "The submit message does not match this request.");
 	check(

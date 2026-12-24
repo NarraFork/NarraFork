@@ -170,6 +170,55 @@ describe("service tier snapshots at real provider request boundaries", () => {
 		expect(tiers()).toEqual(["priority"]);
 	});
 
+	test("dispatch observation runs once on each real start, never on preparation", async () => {
+		const observed: string[] = [];
+		chat = async function* (params) {
+			if (requests.length === 1) throw new ApiError(503, "preparation failed");
+			params.onRequestStart?.();
+			params.onRequestStart?.(); // another key from the provider's pool
+			if (requests.length === 2) {
+				yield { toolUses: [{ toolUseId: "routing-switch", name: TOOL, input: {} }] };
+				return;
+			}
+			yield { text: "done" };
+		};
+		const events = await drain(
+			config({
+				getRuntimeSettingsOverride: () => (requests.length >= 2 ? { model: NEXT_MODEL } : null),
+				onProviderRequestStart: ({ provider, model }) => {
+					observed.push(`${requests.length} ${provider} ${model}`);
+					throw new Error("observation failure must not affect dispatch");
+				},
+			}),
+		);
+		expect(observed).toEqual([`2 ${PROVIDER} ${MODEL}`, `3 ${NEXT_PROVIDER} ${NEXT_MODEL}`]);
+		expect(events.some((event) => event.type === "done")).toBe(true);
+	});
+
+	test("each attempt carries its own dispatch snapshot even when start delivery is delayed", async () => {
+		let selection = "auto:example";
+		chat = async function* (params) {
+			params.onRequestStart?.();
+			selection = "manual:next";
+			if (requests.length === 1) throw new ApiError(503, "retry");
+			yield { text: "done" };
+		};
+		const events = await drain(
+			config({
+				onProviderRequestStart: () =>
+					requests.length === 1 ? { selection, routeReason: "order" } : undefined,
+			}),
+		);
+		const starts = events.filter((event) => event.type === "api_request_start");
+		expect(starts).toHaveLength(2);
+		expect(starts[0].modelRoute).toEqual({
+			selection: "auto:example",
+			routeReason: "order",
+			startedAt: expect.any(String),
+		});
+		expect(starts[1].modelRoute).toBeUndefined();
+	});
+
 	test("runtime model switches pass the actual provider and model to tier resolution", async () => {
 		const identities: Array<{ provider: string; model: string }> = [];
 		chat = async function* () {
@@ -412,10 +461,21 @@ describe("service tier snapshots at real provider request boundaries", () => {
 	});
 
 	test("ordinary reflection inherits the callback and resolves its own fresh snapshot", async () => {
-		const parentConfig = config({ serviceTier: "priority" });
+		let mainDispatches = 0;
+		const parentConfig = config({
+			serviceTier: "priority",
+			onProviderRequestStart: () => {
+				mainDispatches++;
+			},
+		});
+		chat = async function* (params) {
+			params.onRequestStart?.();
+			yield { text: "done" };
+		};
 		await drain(parentConfig);
 		enabled = false;
-		chat = async function* () {
+		chat = async function* (params) {
+			params.onRequestStart?.();
 			yield { toolUses: [{ toolUseId: "tier-reflection-decision", name: DECISION, input: {} }] };
 		};
 		const observed = await runReflectionLoop({
@@ -428,6 +488,7 @@ describe("service tier snapshots at real provider request boundaries", () => {
 			},
 		});
 		expect(observed.decisionSucceeded).toBe(true);
+		expect(mainDispatches).toBe(1);
 		expect(tiers()).toEqual(["priority", undefined]);
 	});
 });

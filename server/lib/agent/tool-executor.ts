@@ -18,7 +18,9 @@ import {
 } from "@server/services/update-coordinator";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import type { MediaContentBlock, NativeMediaInput } from "@shared/media-attachments";
+import type { ZodError } from "zod/v4";
 import { logger } from "../logger";
+import { runMainThreadEntry } from "../main-thread/entries";
 import {
 	getOutlineSpecMovedHint,
 	getOutlineSpecUnavailableHint,
@@ -66,6 +68,7 @@ import type {
 	AllowPermissionResult,
 	ToolCallBinding,
 	ToolContext,
+	ToolDefinition,
 	ToolExecutionEndpointRequest,
 	ToolExecutionPlan,
 	ToolExecutionTarget,
@@ -375,6 +378,12 @@ export async function freezeToolExecutionTarget(
 	config: AgentConfig,
 ): Promise<ToolExecutionTarget | undefined> {
 	return (await freezeToolExecution(tu, config))?.target;
+}
+
+function validationErrorOutput(tool: ToolDefinition, error: ZodError, input: unknown): string {
+	return tool.formatValidationError
+		? tool.formatValidationError(error, input)
+		: `Invalid parameters: ${error.message}`;
 }
 
 function executionTargetMetadata(
@@ -799,8 +808,14 @@ export function executeTool(
 	options: ExecuteToolOptions = {},
 ): Promise<ToolExecResult> {
 	// SQL tracing (NF_SQL_TRACE): statements run by this tool call are attributed to it.
-	return withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
-		executeToolUntraced(tu, config, options),
+	return runMainThreadEntry(
+		"tool",
+		() => `tool ${tu.name}`,
+		() =>
+			withSqlTraceSpan("tool", `tool ${tu.name}`, { narratorId: config.narratorId }, () =>
+				executeToolUntraced(tu, config, options),
+			),
+		{ narratorId: config.narratorId },
 	);
 }
 
@@ -1093,6 +1108,18 @@ async function executeToolUntraced(
 			}
 		}
 
+		// The arguments are checked again after permission, for every tool.
+		if (tool.validateBeforePermission) {
+			const parsed = tool.parameters.safeParse(tu.input);
+			if (!parsed.success) {
+				return {
+					output: validationErrorOutput(tool, parsed.error, tu.input),
+					isError: true,
+					durationMs: 0,
+				};
+			}
+		}
+
 		// Freeze the execution backend and path identity before permission handling. A
 		// live session persists this callback before it can display/await approval.
 		// When re-running a previously frozen call, seed the resolver with that identity so
@@ -1162,6 +1189,16 @@ async function executeToolUntraced(
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
 					// Only the runtime, never a model argument, identifies an interactive host run.
+					// The execution principal is not enough: agent wakes and IM messages carry it too.
+					modelRoutingActorId:
+						tu.name === "ModelRouting" &&
+						config.getPersonalInputUserId?.() === config.userId &&
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop
+							? (config.userId ?? undefined)
+							: undefined,
 					worktreeActorId:
 						!config.bot &&
 						!config.parentNarratorId &&
@@ -1381,9 +1418,7 @@ async function executeToolUntraced(
 		const parsed = tool.parameters.safeParse(effectiveInput);
 		if (!parsed.success) {
 			return {
-				output: tool.formatValidationError
-					? tool.formatValidationError(parsed.error, effectiveInput)
-					: `Invalid parameters: ${parsed.error.message}`,
+				output: validationErrorOutput(tool, parsed.error, effectiveInput),
 				isError: true,
 				durationMs: Date.now() - start,
 				permissionStartedAt,
@@ -1742,10 +1777,20 @@ async function executeToolUntraced(
 				}
 				// Keep this invocation's authority local: parallel calls can start under different ceilings.
 				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
+				if (finalTicket?.genUiPreviewOnly) ctx.genUiPreviewOnly = true;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();
 					if (!finalTicket) throw new Error("A final execution permission fence is required");
+					// A routing write can queue behind the settings lock after tool admission.
+					// An immutable epoch declaration isn't a live session load or capability.
+					if (
+						tu.name === "ModelRouting" &&
+						((config.toolLoading?.managed.has(tu.name) &&
+							config.isToolLoaded?.(tu.name) === false) ||
+							config.toolFilter?.(tool) === false)
+					)
+						throw new Error("ModelRouting was unloaded or disabled before the write.");
 					finalTicket.assertStillCurrent();
 				};
 				config.signal.throwIfAborted();

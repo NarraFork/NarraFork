@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { PanelHeaderControlsProvider } from "@frontend/components/narrator/panels/panel-header-controls";
 import { clearToken, confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
+import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
 import { clearedToolOutput } from "@shared/storage-retention";
 import { act } from "react";
@@ -333,6 +334,135 @@ test("retry reauthorizes the same exact row without displaying server errors", a
 	});
 	expect(requests.map(({ url }) => url)).toEqual([requests[0].url, requests[0].url]);
 	expect(surfaces.at(-1)?.kind).toBe("inline");
+});
+
+test("an artifact-only window resolves the source, authorizes routing and binds a historical file to the assignment", async () => {
+	const canvasId = "published";
+	const view = {
+		conversationId: "requester",
+		targetNarratorId: "child",
+		requestId: "question",
+		assignmentVersion: 2,
+	};
+	const canvas = { canvasId, narratorId, toolUseId, toolCallId };
+	const file = {
+		...detail,
+		inputJson: { action: "show", path: fileReference.directory },
+		outputJson: { _metadata: { genUi: fileReference } },
+	};
+	respond = async () => Response.json([{ canvas }, { ok: true }, file][requests.length - 1]);
+	await act(async () =>
+		root.render(<PreviewWindow descriptor={{ panelType: "ui-preview", canvasId, ...view }} />),
+	);
+	expect(requests.map(({ url }) => url)).toEqual([
+		"/api/artifacts/published/canvas",
+		"/api/narrators/n1/gen-ui/canvas-view?canvasId=published&conversationId=requester&targetNarratorId=child",
+		"/api/narrators/n1/tool-calls/tool%2F1?toolCallId=call%2F1",
+	]);
+	expect(surfaces.at(-1)).toMatchObject({ ...canvas, ...view, kind: "file", file: { canvasId } });
+	await act(async () => {
+		narratorWSManager.dispatchLocalFrame({ type: "subscribe_denied", narratorId: "child" });
+	});
+	expect(document.querySelector("[data-surface]")).toBeNull();
+	expect(document.querySelector('[role="alert"]')?.textContent).toBe("genUi.viewUnavailable");
+});
+
+test("an independent inline window rebinds to a new show and drops content on source denial", async () => {
+	const canvasId = "inline-art";
+	const first = { canvasId, narratorId, toolUseId, toolCallId };
+	const second = { ...first, toolUseId: "new-tool", toolCallId: "new-row" };
+	const metadata = { genUiInline: { version: 1, canvasId } };
+	const row = { ...detail, outputJson: { _metadata: metadata } };
+	const replies = [
+		{ canvas: first },
+		{ ok: true },
+		row,
+		{ canvas: second },
+		{ ok: true },
+		{ ...row, id: second.toolCallId, toolUseId: second.toolUseId },
+	];
+	respond = async () => Response.json(replies.shift());
+	await act(async () =>
+		root.render(<PreviewWindow descriptor={{ panelType: "ui-preview", canvasId }} />),
+	);
+	expect(surfaces.at(-1)).toMatchObject(first);
+	await act(async () => {
+		narratorWSManager.dispatchLocalFrame({
+			type: "tool_completed",
+			...second,
+			toolName: "GenUI",
+			status: "success",
+			metadata,
+		});
+	});
+	expect(surfaces.at(-1)).toMatchObject(second);
+	await act(async () => {
+		narratorWSManager.dispatchLocalFrame({ type: "subscribe_denied", narratorId });
+	});
+	expect(document.querySelector("[data-surface]")).toBeNull();
+});
+
+test("restored source hints cannot redirect a canonical inline canvas, bypass view access or substitute an unrelated row", async () => {
+	const canvasId = "published";
+	const canvas = { canvasId, narratorId, toolUseId, toolCallId };
+	const stale = {
+		...descriptor,
+		canvasId,
+		narratorId: "fork",
+		toolUseId: "old",
+		toolCallId: "old-call",
+	};
+	const inline = (id: string) => ({
+		...detail,
+		outputJson: { _metadata: { genUiInline: { version: 1, canvasId: id } } },
+	});
+	const replies = [
+		{ canvas },
+		{ ok: true },
+		inline(canvasId),
+		{ canvas },
+		{ ok: false },
+		{ canvas },
+		{ ok: true },
+		inline("swapped"),
+	];
+	respond = async () => Response.json(replies.shift());
+	await act(async () => root.render(<PreviewWindow descriptor={stale} />));
+	expect(requests[1].url).toBe(
+		"/api/narrators/n1/gen-ui/canvas-view?canvasId=published&conversationId=fork",
+	);
+	expect(surfaces.at(-1)).toMatchObject({ ...canvas, conversationId: "fork", kind: "inline" });
+	await act(async () =>
+		root.render(<PreviewWindow descriptor={{ ...stale, targetNarratorId: "stranger" }} />),
+	);
+	expect(requests).toHaveLength(5);
+	expect(document.querySelector("[data-surface]")).toBeNull();
+	await act(async () =>
+		root.render(<PreviewWindow descriptor={{ ...stale, targetNarratorId: "other" }} />),
+	);
+	expect(requests).toHaveLength(8);
+	expect(document.querySelector("[data-surface]")).toBeNull();
+});
+
+test("a cross-session view must be authorized before loading the private row, even on re-target", async () => {
+	const view = { conversationId: "requester", targetNarratorId: "designer" };
+	respond = async () => Response.json(requests.length === 1 ? { ok: true } : detail);
+	await act(async () => root.render(<PreviewWindow descriptor={{ ...descriptor, ...view }} />));
+	expect(requests.map(({ url }) => url)).toEqual([
+		"/api/narrators/n1/gen-ui/canvas-view?toolUseId=tool%2F1&toolCallId=call%2F1&conversationId=requester&targetNarratorId=designer",
+		"/api/narrators/n1/tool-calls/tool%2F1?toolCallId=call%2F1",
+	]);
+	expect(surfaces.at(-1)).toMatchObject({ ...view, narratorId });
+	respond = async () => Response.json({ error: "private details" }, { status: 403 });
+	await act(async () =>
+		root.render(
+			<PreviewWindow descriptor={{ ...descriptor, ...view, targetNarratorId: "unrelated" }} />,
+		),
+	);
+	expect(requests).toHaveLength(3);
+	expect(document.querySelector("[data-surface]")).toBeNull();
+	expect(document.querySelector('[role="alert"]')?.textContent).toBe("genUi.viewUnavailable");
+	expect(document.body.textContent).not.toContain("private details");
 });
 
 test("descriptor navigation cancels the old read and ignores a late result", async () => {

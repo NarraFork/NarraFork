@@ -25,7 +25,7 @@ const providerLabels: Record<string, string> = {
 const models: ModelOption[] = [
 	{ value: "__default__", label: "Follow default", provider: "__default__" },
 	{ value: "__summary__", label: "Follow summary", provider: "__summary__" },
-	{ value: "__agg__:fast", label: "Fast", provider: "__agg__" },
+	{ value: "auto:fast", label: "Fast", provider: "__auto__" },
 	{ value: "edge:claude-opus-5", label: "claude-opus-5", provider: "edge" },
 	{ value: "gemini:gemini-3-pro", label: "Gemini 3 Pro", provider: "gemini" },
 	{ value: "gemini:gemini-2.5-flash", label: "Gemini 2.5 Flash", provider: "gemini" },
@@ -43,7 +43,7 @@ const grouped: ComboboxParsedItem<string>[] = groupModelsByProvider(models, {
 	...providerLabels,
 	__default__: "Default",
 	__summary__: "Summary",
-	__agg__: "Aggregations",
+	__auto__: "Automatic selection",
 });
 const filter = createModelOptionsFilter({
 	providerLabels,
@@ -94,7 +94,7 @@ describe("model options filter", () => {
 	});
 
 	test("matches group headers", () => {
-		expect(search("aggregations")).toEqual(["__agg__:fast"]);
+		expect(search("automatic selection")).toEqual(["auto:fast"]);
 		expect(search("codex")).toEqual(["codex:gpt-6-astra"]);
 	});
 

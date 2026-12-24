@@ -11,12 +11,12 @@ import type { Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
 import {
 	expandAllowedPoolForDisplay,
-	normalizeAutoModelValueForSave,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveProvider,
 	settings,
 } from "../lib/settings";
+import { normalizeSubagentModelArgument } from "../lib/settings/provider";
 import { runDeadlineAt } from "../lib/validators/runtime-registration";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { compileDelegationPolicy } from "./agent-runtime/policy";
@@ -173,7 +173,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 	const appendix = input.appendix?.trim();
 	const text = appendix ? `${asked}\n\n${appendix}` : asked;
 	const subagentType = customSubagentService.canonicalTemplateName(input.subagentType);
-	const explicitModel = input.model ? normalizeAutoModelValueForSave(input.model) : input.model;
+	const explicitModel = input.model ? normalizeSubagentModelArgument(input.model) : input.model;
 	const timeoutMs = resolveOptionalExecutionTimeout(input.timeoutMs, BACKGROUND_TASK_TIMEOUT_MS);
 	const customDef = await customSubagentService.resolveTemplateDefinition(subagentType);
 	const systemPrompt = await buildDelegationBasePrompt(

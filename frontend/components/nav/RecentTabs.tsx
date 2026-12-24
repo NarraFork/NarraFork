@@ -1731,6 +1731,7 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 					</Text>
 					<Text
 						size="xs"
+						c="dimmed"
 						style={{ flexShrink: 0, whiteSpace: "nowrap" }}
 						data-testid="recent-tab-coordinator-label"
 					>
@@ -1743,7 +1744,7 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 				</Text>
 			)}
 			{showDirectory && hasDirectorySubtitle(tab) && tab.subtitle && (
-				<LeftTruncatedPathText path={tab.subtitle} size="xs" />
+				<LeftTruncatedPathText path={tab.subtitle} size="xs" c="dimmed" />
 			)}
 		</Stack>
 	);

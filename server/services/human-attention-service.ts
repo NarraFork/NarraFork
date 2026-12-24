@@ -1,3 +1,4 @@
+import { isCanvasRef } from "@shared/canvas";
 import {
 	HUMAN_ATTENTION_CURSOR_MAX_CHARS,
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -5,13 +6,16 @@ import {
 	HUMAN_ATTENTION_MAX_PAGE_SIZE,
 	type HumanAttentionItem,
 	type HumanAttentionPage,
+	isSessionAttentionCursor,
 	isSessionQuestionCursor,
+	type SessionAttentionCursor,
 	type SessionQuestionCursor,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
+	artifacts,
 	narratorQuestions,
 	narrators,
 	narratorToolCalls,
@@ -22,13 +26,19 @@ import { readDbAll, readQuery, readQueryFirst } from "../db/worker-read";
 import {
 	getTaskReflectionAwaitingUser,
 	iterateTaskReflectionsAwaitingUser,
+	taskReflectionRequestForCall,
 } from "../lib/agent/tools/task-reflection";
+import { toDatabaseReadUnavailablePayload } from "../lib/app-error-response";
+import { DbReadError } from "../lib/db-worker/errors";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import {
 	type ApiExecutionTarget,
 	toolCallWithExecutionTargets,
 } from "../lib/tool-execution-target-projection";
+import { getSessionKitAttention } from "./gen-ui/kit-requests";
+import { sharesCanvasTree, visibleCanvasCall } from "./gen-ui/receipt";
+import { type SessionPosition, sessionPositionCodec } from "./human-attention-cursor";
 import { canWriteNarrator, type NarratorPrincipal, narratorReadableWhere } from "./narrator-acl";
 import { isPendingPlanReflectionAvailable } from "./narrator-permission";
 import { narratorProjectIdColumn } from "./narrator-project";
@@ -82,7 +92,8 @@ type Cursor =
 	| { v: 1; phase: "live"; after: string }
 	| { v: 1; phase: "outline"; after: string }
 	| { v: 1; phase: "questions"; narratorId: string; questionId: string }
-	| SessionQuestionCursor;
+	| SessionQuestionCursor
+	| SessionAttentionCursor;
 
 function encodeCursor(cursor: Cursor): string {
 	return Buffer.from(JSON.stringify(cursor)).toString("base64url");
@@ -93,7 +104,11 @@ function decodeCursor(value?: string): Cursor {
 	if (value.length <= HUMAN_ATTENTION_CURSOR_MAX_CHARS && /^[A-Za-z0-9_-]+$/.test(value)) {
 		try {
 			const parsed: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-			if (isSessionQuestionCursor(parsed) && encodeCursor(parsed) === value) return parsed;
+			if (
+				(isSessionQuestionCursor(parsed) || isSessionAttentionCursor(parsed)) &&
+				encodeCursor(parsed) === value
+			)
+				return parsed;
 			if (parsed && typeof parsed === "object") {
 				const c = parsed as Record<string, unknown>;
 				const key = (v: unknown): v is string => typeof v === "string" && v.length <= 256;
@@ -134,9 +149,15 @@ const readableProject = (principal: NarratorPrincipal) =>
 	and(eq(projects.id, narratorProjectIdColumn), projectReadableWhere(principal));
 
 /** Outline owns the decision and its permissions. Only enrich visible source sessions. */
-async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) {
-	const { listOutlineAttention } = await import("./outline/inbox");
-	const items = await listOutlineAttention(principal);
+async function outlineItems(
+	principal: NarratorPrincipal,
+	{ read }: RequestContext,
+	requestId?: string,
+) {
+	const { listOutlineAttention, readOutlineAttention } = await import("./outline/inbox");
+	const items = requestId
+		? await readOutlineAttention(principal, requestId, read)
+		: await listOutlineAttention(principal, { read });
 	// Hidden sources and the combined digest have no narrator ID. One bounded batch,
 	// not a permission lookup per outline row.
 	const ids = [...new Set(items.map((item) => item.narratorId).filter(Boolean))];
@@ -148,7 +169,7 @@ async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) 
 			.innerJoin(projects, readableProject(principal))
 			.where(and(inArray(narrators.id, ids), narratorReadableWhere(principal)))
 			.limit(ids.length),
-		{ executionPolicy: "worker-required", signal, maxRows: ids.length },
+		{ executionPolicy: "worker-required", ...read, maxRows: ids.length },
 	);
 	const bySession = new Map(rows.map(({ narratorId, ...project }) => [narratorId, project]));
 	return items.map((item) => ({ ...item, ...bySession.get(item.narratorId) }));
@@ -156,6 +177,8 @@ async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) 
 
 const narratorColumns = {
 	id: narrators.id,
+	status: narrators.status,
+	deletedAt: narrators.deletedAt,
 	title: sql<string | null>`substr(${narrators.title}, 1, ${TITLE_CHARS})`,
 	parentNarratorId: narrators.parentNarratorId,
 	aclRootNarratorId: narrators.aclRootNarratorId,
@@ -200,6 +223,7 @@ function requestContext(principal: NarratorPrincipal, signal?: AbortSignal) {
 	const started = performance.now();
 	return {
 		started,
+		read: { signal, deadlineAt: Date.now() + LIST_TIME_BUDGET_MS },
 		check() {
 			signal?.throwIfAborted();
 		},
@@ -232,6 +256,42 @@ function requestContext(principal: NarratorPrincipal, signal?: AbortSignal) {
 }
 
 type RequestContext = ReturnType<typeof requestContext>;
+
+/**
+ * A source the page can do without. Null when its read timed out or no reader was available;
+ * cancellation and every other error still fail the page. Some of its reads (space ACLs,
+ * workspace lookup, PostgreSQL) take no deadline, so the wait itself ends at the page's.
+ */
+async function readOptionalSource<T>(
+	context: RequestContext,
+	where: { source: "outline" | "kit"; phase: Cursor["phase"]; narratorId?: string },
+	read: () => Promise<T>,
+): Promise<{ value: T } | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new DbReadError("DB_READ_TASK_TIMEOUT", "Attention source read timed out")),
+				Math.max(0, context.read.deadlineAt - Date.now()),
+			);
+		});
+		return { value: await Promise.race([read(), deadline]) };
+	} catch (error) {
+		context.check();
+		// The same failures that would answer 503 if this source were the whole request.
+		const unavailable = toDatabaseReadUnavailablePayload(error);
+		if (!unavailable) throw error;
+		logger.warn("Human attention source unavailable, listing the others", {
+			...where,
+			elapsedMs: Math.round(performance.now() - context.started),
+			code: unavailable.code,
+			error: String(error),
+		});
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 function baseItem(owner: VisibleNarrator) {
 	return {
@@ -358,6 +418,9 @@ function liveIdsAfter(after: string): string[] {
 
 const toolColumns = {
 	id: narratorToolCalls.id,
+	messageId: sql<
+		string | null
+	>`(select r.message_id from narrator_message_refs r where r.narrator_id = narrator_tool_calls.narrator_id and r.message_id = narrator_tool_calls.message_id)`,
 	narratorId: narratorToolCalls.narratorId,
 	toolUseId: narratorToolCalls.toolUseId,
 	toolName: narratorToolCalls.toolName,
@@ -396,6 +459,21 @@ async function permissionItem(requestId: string, context: RequestContext) {
 		{ executionPolicy: "worker-required" },
 	);
 	if (!row || !stillLive(requestId, live)) return null;
+	return projectPermission(row, requestId, live, owner);
+}
+
+function projectPermission(
+	row: Pick<
+		typeof narratorToolCalls.$inferSelect,
+		"id" | "toolName" | "toolUseId" | "createdAt"
+	> & {
+		messageId: string | null;
+		summary: string | null;
+	},
+	requestId: string,
+	live: LivePermission,
+	owner: VisibleNarrator,
+) {
 	// An outline plan (outline P2 PR 8): its title and the version's changes, locale-neutral.
 	const plan = live.kind === "plan_approval" ? outlinePlanSubmissionOf(live.input) : null;
 	const planSummary = plan
@@ -410,6 +488,8 @@ async function permissionItem(requestId: string, context: RequestContext) {
 		source: "permission",
 		requestId,
 		toolCallId: row.id,
+		toolUseId: row.toolUseId,
+		...(row.messageId ? { messageId: row.messageId } : {}),
 		toolName: row.toolName,
 		kind: live.kind,
 		createdAt: row.createdAt,
@@ -422,10 +502,49 @@ async function permissionItem(requestId: string, context: RequestContext) {
 
 type QuestionSummary = Pick<
 	typeof narratorQuestions.$inferSelect,
-	"id" | "narratorId" | "toolCallId" | "toolUseId" | "origin" | "createdAt"
-> & { header: string | null };
+	| "id"
+	| "narratorId"
+	| "toolCallId"
+	| "toolUseId"
+	| "origin"
+	| "createdAt"
+	| "canvasId"
+	| "assignmentVersion"
+> & {
+	header: string | null;
+	messageId: string | null;
+	canvasToolCallId: string | null;
+	canvasNarratorId: string | null;
+	canvasToolUseId: string | null;
+};
+// Both projections stay on indexed identities. The large tool input, output and
+// frozen request snapshot are not needed for a link to the caller or the canvas.
+const artifactJoin = and(
+	eq(artifacts.id, narratorQuestions.canvasId),
+	eq(artifacts.format, "canvas"),
+	sql`${artifacts.rootId} = case when ${narrators.type} = 'subagent' then ${narrators.aclRootNarratorId} else ${narrators.id} end`,
+);
+// A missing/revoked publication never falls back to the older show. Only an
+// unbound legacy question still follows the original receipt on its own.
+const currentCanvasCall = sql<string | null>`case when ${narratorQuestions.canvasId} is null
+	then ${narratorQuestions.canvasToolCallId} else ${artifacts.toolCallId} end`;
+const canvasJoin = and(
+	eq(narratorToolCalls.id, currentCanvasCall),
+	sql`(${narratorQuestions.canvasId} is null or (${artifacts.narratorId} = ${narratorToolCalls.narratorId}
+		and ${artifacts.toolUseId} = ${narratorToolCalls.toolUseId}))`,
+	visibleCanvasCall,
+);
 const questionColumns = {
 	id: narratorQuestions.id,
+	messageId: sql<string | null>`(select c.message_id from narrator_tool_calls c
+		join narrator_message_refs r on r.message_id = c.message_id and r.narrator_id = c.narrator_id
+		where c.id = ${narratorQuestions.toolCallId} and c.narrator_id = ${narratorQuestions.narratorId}
+		and c.tool_use_id = ${narratorQuestions.toolUseId})`,
+	canvasId: narratorQuestions.canvasId,
+	assignmentVersion: narratorQuestions.assignmentVersion,
+	canvasToolCallId: currentCanvasCall,
+	canvasNarratorId: narratorToolCalls.narratorId,
+	canvasToolUseId: narratorToolCalls.toolUseId,
 	narratorId: narratorQuestions.narratorId,
 	toolCallId: narratorQuestions.toolCallId,
 	toolUseId: narratorQuestions.toolUseId,
@@ -454,18 +573,49 @@ async function questionItem(
 	const owner = await context.narrator(row.narratorId);
 	const form = row.origin === "input_request";
 	if (!owner || (form && !owner.canAct)) return null;
-	const blocking = isAsyncQuestionAwaited(row.id);
-	return {
+	const hasCanvas = form && (row.canvasId !== null || row.canvasToolCallId !== null);
+	const item: HumanAttentionItem = {
 		...baseItem(owner),
 		id: `question:${row.id}`,
 		kind: "async_question",
 		source: "question",
 		requestId: row.id,
 		toolCallId: row.toolCallId,
-		...(form ? { toolName: "GenUI", toolUseId: row.toolUseId } : { toolName: "AskUserQuestion" }),
+		...(row.messageId ? { messageId: row.messageId } : {}),
+		...(form ? { assignmentVersion: row.assignmentVersion } : {}),
+		toolUseId: row.toolUseId,
+		toolName: form ? "GenUI" : "AskUserQuestion",
 		createdAt: row.createdAt,
-		blocking,
+		blocking: isAsyncQuestionAwaited(row.id),
 		summary: row.header?.trim() ?? "",
+	};
+	if (!hasCanvas) return item;
+
+	const canvas = {
+		...(row.canvasId !== null ? { canvasId: row.canvasId } : {}),
+		narratorId: row.canvasNarratorId,
+		toolCallId: row.canvasToolCallId,
+		toolUseId: row.canvasToolUseId,
+	};
+	if (isCanvasRef(canvas)) {
+		const source = await context.narrator(canvas.narratorId);
+		if (
+			source?.canAct &&
+			!source.row.deletedAt &&
+			source.row.status !== "archived" &&
+			sharesCanvasTree(owner.row, source.row)
+		)
+			return { ...item, canvas };
+	}
+	// Losing access to the display does not retire the asker's open assignment. The
+	// header can be the display's title, and the source can itself be the asker's parent.
+	return {
+		...item,
+		canvasUnavailable: true,
+		canAct: false,
+		summary: "",
+		parentNarratorId: null,
+		rootNarratorId: null,
 	};
 }
 
@@ -475,6 +625,8 @@ async function readQuestionSummary(id: string, principal: NarratorPrincipal, sig
 			.select(questionColumns)
 			.from(narratorQuestions)
 			.innerJoin(narrators, eq(narrators.id, narratorQuestions.narratorId))
+			.leftJoin(artifacts, artifactJoin)
+			.leftJoin(narratorToolCalls, canvasJoin)
 			.where(
 				and(
 					eq(narratorQuestions.id, id),
@@ -533,14 +685,178 @@ function questionPageQuery(
 	return sql`select ${narratorQuestions.id} as id, ${narratorQuestions.narratorId} as narratorId,
 		${narratorQuestions.toolCallId} as toolCallId, ${narratorQuestions.createdAt} as createdAt,
 		${narratorQuestions.toolUseId} as toolUseId, ${narratorQuestions.origin} as origin,
-		${questionColumns.header} as header
+		${questionColumns.header} as header, ${questionColumns.messageId} as messageId,
+		${questionColumns.canvasId} as canvasId, ${questionColumns.assignmentVersion} as assignmentVersion,
+		${questionColumns.canvasToolCallId} as canvasToolCallId,
+		${questionColumns.canvasNarratorId} as canvasNarratorId, ${questionColumns.canvasToolUseId} as canvasToolUseId
 		from ${narrators} cross join ${narratorQuestions} indexed by idx_narrator_questions_narrator_status
+		left join ${artifacts} on ${artifactJoin}
+		left join ${narratorToolCalls} on ${canvasJoin}
 		where ${narratorQuestions.narratorId} = ${narrators.id}
 			and ${narratorQuestions.status} = 'open'
 			and ${questionAssignmentWhere(principal)}
 			and ${position}
 			and ${narratorReadableWhere(principal) ?? sql`1`}
 		order by ${narrators.id}, ${narratorQuestions.id} limit ${limit}`;
+}
+
+function compareSessionPosition(a: SessionPosition, b: SessionPosition) {
+	if (a.blocking !== b.blocking) return a.blocking ? -1 : 1;
+	if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+	return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+}
+
+/** Seek independently on each source, then merge only the complete prefix. In particular a
+ * page of stale pending calls must advance, not hide a later live gate or jump over it. */
+async function sessionPage(
+	principal: NarratorPrincipal,
+	cursor: SessionAttentionCursor,
+	context: RequestContext,
+	limit: number,
+): Promise<HumanAttentionPage> {
+	const { narratorId } = cursor;
+	const codec = sessionPositionCodec(cursor, principal.userId);
+	const after = codec.read();
+	const owner = await context.narrator(narratorId);
+	if (!owner?.canAct || owner.row.status === "archived" || owner.row.deletedAt)
+		return { items: [], nextCursor: null };
+	context.check();
+	// Three bounded SQL streams plus at most 50 outline question groups and one kit request.
+	const size = Math.max(32, limit);
+	// These rows are the page. They keep the reader's own timeout, not the optional sources' 2 s.
+	const read = {
+		signal: context.read.signal,
+		executionPolicy: "worker-required" as const,
+		maxRows: size + 1,
+	};
+	const awaited = listAwaitedAsyncQuestionIds(narratorId);
+	const priority = awaited.length
+		? sql<number>`case when ${inArray(narratorQuestions.id, awaited)} then 0 else 1 end`
+		: sql<number>`${1}`;
+	const questions = db
+		.select({ ...questionColumns, priority })
+		.from(narratorQuestions)
+		.innerJoin(narrators, eq(narrators.id, narratorQuestions.narratorId))
+		.leftJoin(artifacts, artifactJoin)
+		.leftJoin(narratorToolCalls, canvasJoin)
+		.where(
+			and(
+				eq(narratorQuestions.narratorId, narratorId),
+				eq(narratorQuestions.status, "open"),
+				questionAssignmentWhere(principal),
+				narratorReadableWhere(principal),
+				after
+					? sql`(${priority}, ${narratorQuestions.createdAt}, 'question:' || ${narratorQuestions.id})
+				> (${after.blocking ? 0 : 1}, ${after.createdAt}, ${after.id})`
+					: undefined,
+			),
+		)
+		.orderBy(priority, narratorQuestions.createdAt, narratorQuestions.id)
+		.limit(size + 1);
+	const calls = db
+		.select(toolColumns)
+		.from(narratorToolCalls)
+		.where(
+			and(
+				eq(narratorToolCalls.narratorId, narratorId),
+				eq(narratorToolCalls.status, "pending"),
+				after
+					? sql`(${toolColumns.createdAt}, 'permission:' || ${narratorToolCalls.id})
+				> (${after.createdAt}, ${after.id})`
+					: undefined,
+			),
+		)
+		.orderBy(toolColumns.createdAt, narratorToolCalls.id)
+		.limit(size + 1);
+	const { sessionOutlineDecisions } = await import("./outline/inbox");
+	const where = { phase: cursor.phase, narratorId };
+	const [questionRows, callRows, outlineRead, kitRead] = await Promise.all([
+		readQuery(questions, read),
+		after && !after.blocking ? [] : readQuery(calls, read),
+		readOptionalSource(context, { source: "outline", ...where }, () =>
+			sessionOutlineDecisions(principal, narratorId, {
+				limit,
+				after: after && !after.blocking ? after : undefined,
+				read: context.read,
+			}),
+		),
+		readOptionalSource(context, { source: "kit", ...where }, () =>
+			getSessionKitAttention(narratorId),
+		),
+	]);
+	context.check();
+	const outline = outlineRead?.value ?? { items: [], boundary: null };
+	const kit = kitRead?.value;
+	const candidates: Array<
+		SessionPosition & {
+			/** Projecting it takes another read (its canvas's session), so it can wait for a new page. */
+			reads?: boolean;
+			project: () => HumanAttentionItem | null | Promise<HumanAttentionItem | null>;
+		}
+	> = [];
+	for (const row of callRows) {
+		candidates.push({
+			id: `permission:${row.id}`,
+			blocking: true,
+			createdAt: row.createdAt,
+			project: () => {
+				const requestId = taskReflectionRequestForCall(row.id) ?? row.id;
+				const live = livePermission(requestId);
+				if (
+					!live ||
+					live.narratorId !== narratorId ||
+					live.toolCallId !== row.id ||
+					live.toolUseId !== row.toolUseId ||
+					live.toolName !== row.toolName
+				)
+					return null;
+				return projectPermission(row, requestId, live, owner).item;
+			},
+		});
+	}
+	for (const row of questionRows) {
+		candidates.push({
+			id: `question:${row.id}`,
+			blocking: row.priority === 0,
+			createdAt: row.createdAt,
+			reads: row.canvasId !== null || row.canvasToolCallId !== null,
+			project: () => questionItem(row, context),
+		});
+	}
+	for (const item of kit ? [...outline.items, kit] : outline.items) {
+		if (after && compareSessionPosition(item, after) <= 0) continue;
+		candidates.push({ ...item, project: () => ({ ...item, ...baseItem(owner) }) });
+	}
+	candidates.sort(compareSessionPosition);
+	const items: HumanAttentionItem[] = [];
+	// Outline and kit rows are never blocking. Until the keyset leaves the blocking rows, the
+	// next page still reads all of theirs; past that it may have passed one it never saw. It
+	// advances all the same: a cursor held back for a slow source would never end. A change
+	// event or a retry starts a new traversal, which reads the skipped source again.
+	const page = (key: SessionPosition | null): HumanAttentionPage => ({
+		items,
+		nextCursor: key && encodeCursor(codec.write(key)),
+		...((!outlineRead || !kitRead) && !key?.blocking ? { incomplete: true } : {}),
+	});
+	let last: SessionPosition | null = null;
+	for (const candidate of candidates) {
+		context.check();
+		if (outline.boundary && compareSessionPosition(candidate, outline.boundary) > 0)
+			return page(outline.boundary);
+		// Rows already read are not dropped because a slow source spent the budget.
+		if (last && (items.length === limit || (candidate.reads && context.expired())))
+			return page(last);
+		const item = await candidate.project();
+		if (item && (item.canAct || item.canvasUnavailable)) items.push(item);
+		last = candidate;
+		// Do not advance past the last known key of a truncated source.
+		if (
+			(callRows.length > size && candidate.id === `permission:${callRows[size - 1]?.id}`) ||
+			(questionRows.length > size && candidate.id === `question:${questionRows[size - 1]?.id}`)
+		)
+			return page(last);
+	}
+	return page(outline.boundary);
 }
 
 /**
@@ -564,15 +880,19 @@ export async function listHumanAttentionForPrincipal(
 	context.check();
 	const entries: { item: HumanAttentionItem; cursor: Cursor }[] = [];
 	let checked = 0;
+	let incomplete = false;
 	const finish = (more: boolean): HumanAttentionPage => {
 		const page = entries.slice(0, limit);
 		const resume = entries.length > limit ? page.at(-1)?.cursor : cursor;
 		return {
 			items: page.map((entry) => entry.item),
 			nextCursor: more && resume ? encodeCursor(resume) : null,
+			...(incomplete ? { incomplete } : {}),
 		};
 	};
 	try {
+		if (cursor.phase === "session_attention")
+			return await sessionPage(principal, cursor, context, limit);
 		if (cursor.phase === "live") {
 			const ids = liveIdsAfter(cursor.after);
 			for (const id of ids) {
@@ -597,7 +917,21 @@ export async function listHumanAttentionForPrincipal(
 		if (cursor.phase === "outline") {
 			// Bounded reads of the outline (`outline/inbox.ts`), between live gates and async questions.
 			const after = cursor.after;
-			for (const item of await outlineItems(principal, options.signal)) {
+			context.check();
+			if (checked > 0 && context.expired()) return finish(true);
+			const outline = await readOptionalSource(
+				context,
+				{ source: "outline", phase: "outline" },
+				() => outlineItems(principal, context),
+			);
+			if (!outline) {
+				// Live gates used part of the budget: return them, and give the outline a whole one on
+				// the next page. A page that got nowhere else goes on without it, or no request would
+				// ever reach the questions.
+				if (checked) return finish(true);
+				incomplete = true;
+			}
+			for (const item of outline?.value ?? []) {
 				context.check();
 				if (item.id <= after) continue;
 				checked++;
@@ -608,15 +942,16 @@ export async function listHumanAttentionForPrincipal(
 			cursor = { v: 1, phase: "questions", narratorId: "", questionId: "" };
 		}
 		if (cursor.phase === "session_questions") {
-			// Unlike the global inbox this partition is actionable only. Check the one
-			// owner before paging, so even a continuation cannot expose read-only items.
+			// This partition requires drive rights on the asker, including on continuations.
+			// Access to a separate canvas is checked per item and may lapse independently.
 			if (!(await context.narrator(cursor.narratorId))?.canAct) return finish(false);
 			await checkSessionQuestionAnchor(cursor, principal, options.signal);
 		}
 		const partition = cursor;
 		while (true) {
 			context.check();
-			if (checked >= CANDIDATE_BUDGET || context.expired()) return finish(true);
+			// One batch even after a skipped outline spent the time, so every page moves the cursor.
+			if (checked >= CANDIDATE_BUDGET || (checked > 0 && context.expired())) return finish(true);
 			const take = Math.min(CANDIDATE_BUDGET - checked, limit + 1 - entries.length);
 			const rows: QuestionSummary[] = await readDbAll<QuestionSummary>(
 				db,
@@ -862,7 +1197,7 @@ export async function getHumanAttentionForPrincipal(
 		}
 		if (parsed.source === "outline") {
 			// The row only: its questions, diff or digest are read from the outline API.
-			const item = (await outlineItems(principal, options.signal)).find(
+			const item = (await outlineItems(principal, context, parsed.requestId)).find(
 				(i) => i.id === attentionId,
 			);
 			if (!item) throw new NotFoundError("Human attention", attentionId);

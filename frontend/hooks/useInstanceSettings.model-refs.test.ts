@@ -28,16 +28,21 @@ describe("settings model references", () => {
 		expect(normalizeSettingsModelRef("  openai:__default__  ")).toBe(FOLLOW_DEFAULT_MODEL);
 	});
 
-	test("concrete references and aggregations pass through untouched", () => {
+	test("concrete and automatic references keep the complete model ID", () => {
 		for (const model of [
 			"custom:mimo-v2.6-flash",
 			"tokendance:mimo-v2.6-flash",
-			"__agg__:summary-pool",
-			"__agg__:summary-pool:custom:mimo-v2.6-flash",
+			"auto:mimo-v2.6-flash",
+			"nug:custom:mimo-v2.6-flash",
 			"plugin-provider:__summary-model",
 		]) {
 			expect(normalizeSettingsModelRef(model)).toBe(model);
 		}
+	});
+
+	test("an unavailable migrated selection is not rewritten as a follow reference", () => {
+		const value = "__unavailable__:retired";
+		expect(normalizeSettingsModelRef(value, FOLLOW_SUMMARY_MODEL)).toBe(value);
 	});
 
 	test("sentinels are never given a provider prefix", () => {
@@ -45,7 +50,6 @@ describe("settings model references", () => {
 		// sentinel is not a model ID and cannot match any option.
 		expect(ensurePrefix(FOLLOW_DEFAULT_MODEL)).toBe(FOLLOW_DEFAULT_MODEL);
 		expect(ensurePrefix(FOLLOW_SUMMARY_MODEL)).toBe(FOLLOW_SUMMARY_MODEL);
-		expect(ensurePrefix("__agg__:summary-pool")).toBe("__agg__:summary-pool");
 	});
 
 	test("legacy bare model names still resolve to their provider", () => {

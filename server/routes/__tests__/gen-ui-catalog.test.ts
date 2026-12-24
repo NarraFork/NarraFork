@@ -73,6 +73,28 @@ describe("GenUI file preview route", () => {
 		expect((await app.request(`${url}&path=/etc/passwd`)).status).toBe(400);
 		expect((await app.request("/n/gen-ui/preview/use")).status).toBe(400);
 	});
+	test("conditional refresh still authorizes before returning a build ETag or 304", async () => {
+		let allowed = true;
+		const { app } = fixture({
+			authorize: async () => {
+				if (!allowed) throw new AppError("denied", 403);
+				return "actor";
+			},
+			preview: async () => ({
+				js: "",
+				css: "",
+				directory: reference.directory,
+				entry: reference.entry,
+				files: [],
+				sourceHash: "build1",
+			}),
+		});
+		const headers = { "If-None-Match": '"build1"' };
+		expect((await app.request(url)).headers.get("ETag")).toBe(headers["If-None-Match"]);
+		expect((await app.request(url, { headers })).status).toBe(304);
+		allowed = false;
+		expect((await app.request(url, { headers })).status).toBe(403);
+	});
 	test("checks access before tool lookup or reading source", async () => {
 		const { app, seen } = fixture({
 			authorize: async () => {

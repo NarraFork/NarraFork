@@ -39,7 +39,7 @@ keywords:
   - injectSpaBaseHref
   - base href
 status: draft
-verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
+verified_at: bba00925603caedbd3d5269a020cb7112131ac69
 ---
 # PWA 与远程前端
 
@@ -54,6 +54,7 @@ verified_at: 5e8eae78fe6cf69e98b638c5b1a368a115ec3938
 - 页面版本检测只针对静态构建：`hooks/useVersionCheck.ts` 在 Vite 的 serve-only 常量 `__DEV_VITE_PORT__` 已定义时不创建监视器、不监听重连/前台/SW 提示，也不显示更新条。不能用 `import.meta.env.DEV` 或浏览器端口判断：`start:dev` 以 production mode 启动 Vite，且入口可能走自定义端口或反代。静态构建仍核对服务端版本、自动重载并保留手动刷新提示。
 - manifest 默认值（`display: standalone`、`display_override: window-controls-overlay`、相对 `scope/start_url`）在 `vite.config.ts:webManifestAsset`；`frontend/public/` 仅放 favicon、PWA 图标、apple-touch-icon、robots.txt。`publicRootAssets` 只发布该目录的顶层普通文件，构建不复制嵌套目录。开发服务保留 Vite 默认文件拒绝规则，并禁止经 `/public/` 或 `/@fs/` 访问其子目录。“安装为应用”的页内提示（`beforeinstallprompt`）在前端代码里没有找到。
 - 远程构建 `vite.remote.config.ts` 单独打包，入口 `remote/bootstrap.ts`（引导）与 `remote/mount.tsx`（挂载），产物在 `dist/frontend-remote`；刻意不引入原生配置、路由插件、PWA、插件宿主。`build/remote-boundaries.ts` 按解析后的源文件替换模块：传输与 base-path 换成 `remote/` 版本，插件、Monaco、目录选择器、部分叙述者面板换成空实现或 `RemoteUnsupported`。路由是精简的 `remote/route-tree.tsx`（登录、项目、叙述者）。
+- 待处理栏的组件包审批在远程版由 `plugin-boundary.tsx` 换成不可操作的 `RemoteUnsupported`，`unsupported-hooks.ts` 的 `hasRequestDraft` 返回 false。避免打包原生 Canvas 运行时，不能用放宽模块守卫或请求白名单来修复构建。
 - 远程版 `remote/plugin-boundary.tsx` 让 `PreviewHost`、`PreviewDockBridge` 只透传子树，替换 GenUI 卡、Dock 面板及独窗。`ui-preview` 的独窗描述符和布局参数都拒绝恢复，不能从远程入口加载本机预览代码。
 - 引导流程（`remote/bootstrap.ts:bootstrapRemote`）：若页面已被 SW 控制则直接失败（`REMOTE_SERVICE_WORKER_CONTROLLED`）；邀请取自 URL 片段或已存 grant；`RemoteClient.connect` 建 RTC；`selectRemoteBuild` 按后端身份精确选版本：读同源 `/remote/catalog.json`，校验 manifest 的 sha256、身份兼容键与 buildId，选不到就报错，**不回退到最新版**；样式与入口脚本用 SRI（`integrity`）加载，再 `import()` 并调用 `mount`。
 - 传输：`remote/business-transport.ts` 只放行 `resolveRemoteRequestRule` 允许的请求，路径必须是 `/api/` 且拒绝编码绕过，`openSocket` 只支持 `/ws/narrator`（终端 WS 不支持）；`recovering-transport.ts:RecoveringTransport` 在连接关闭时用已存 grant 重连，若后端身份变了就关闭并失败。

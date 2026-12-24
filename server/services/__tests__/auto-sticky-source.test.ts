@@ -20,7 +20,7 @@ function seed(
 	seq: number,
 	role: "user" | "assistant" | "system",
 	provider: string | null,
-	options: { isCompact?: boolean; owner?: string } = {},
+	options: { isCompact?: boolean; owner?: string; model?: string } = {},
 ) {
 	db.insert(narratorMessages)
 		.values({
@@ -29,6 +29,7 @@ function seed(
 			role,
 			contentJson: [{ type: "text", text: id }],
 			provider,
+			model: options.model,
 			createdAt: now,
 		})
 		.run();
@@ -100,6 +101,13 @@ describe("auto sticky source", () => {
 		seed("n1", "a2", 3, "assistant", "relay");
 		seed("n1", "u2", 4, "user", null);
 		expect(await lastServedProvider("n1", db)).toBe("relay");
+	});
+
+	test("the full binding when the reply recorded its model, with or without the prefix", async () => {
+		seed("n1", "a1", 1, "assistant", "gw", { model: "gw:kiro:opus" });
+		expect(await lastServedProvider("n1", db)).toBe("gw:kiro:opus");
+		seed("n1", "a2", 2, "assistant", "gw", { model: "anthropic:opus" });
+		expect(await lastServedProvider("n1", db)).toBe("gw:anthropic:opus");
 	});
 
 	test("nothing to keep before the first reply or right after a compact", async () => {

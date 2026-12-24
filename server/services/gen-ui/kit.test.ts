@@ -320,6 +320,23 @@ describe("component kit state", () => {
 		expect(files).not.toContain(first.bundle.replace("dist/", ""));
 	});
 
+	test("kit versions follow runtime bytes and exports, not rebuild time or filenames", async () => {
+		const f = await project({ [`${KIT}/kit.json`]: manifest([{ name: "A", from: "./a" }]) });
+		const first = await f.record("alpha", { "style.css": "a{}" });
+		const rebuilt = await f.record("alpha", { "style.css": "a{}" });
+		expect(rebuilt.bundle).not.toBe(first.bundle);
+		expect(rebuilt.status.hash).toBe(first.status.hash);
+		expect((await f.bundle()).hash).toBe(first.status.hash!);
+		const edited = await f.record("bravo", { "style.css": "a{}" });
+		expect(edited.status.hash).not.toBe(first.status.hash);
+		const restyled = await f.record("bravo", { "style.css": "b{}" });
+		expect(restyled.status.hash).not.toBe(edited.status.hash);
+		await writeFile(join(f.root, KIT, "kit.json"), manifest([{ name: "B", from: "./b" }]));
+		expect((await f.record("bravo", { "style.css": "b{}" })).status.hash).not.toBe(
+			restyled.status.hash,
+		);
+	});
+
 	test("metadata is a workspace file: names in it cannot point the host outside dist/", async () => {
 		const f = await project({
 			[`${KIT}/kit.json`]: manifest([{ name: "A", from: "./a" }]),

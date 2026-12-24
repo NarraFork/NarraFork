@@ -12,7 +12,13 @@ describe("git 身份跟随谁", () => {
 		expect(followIdentityKind(undefined, identity("默认身份"))).toBe("default");
 	});
 
-	test("两者都没有时不跟任何具体身份", () => {
+	test("子代理的父会话设过身份时跟父会话，但自己所在的文件夹更优先", () => {
+		const parent = identity("父会话身份");
+		expect(followIdentityKind(undefined, identity("默认身份"), parent)).toBe("parent");
+		expect(followIdentityKind(identity("文件夹身份"), identity("默认身份"), parent)).toBe("folder");
+	});
+
+	test("都没有时不跟任何具体身份", () => {
 		expect(followIdentityKind(null, undefined)).toBe("none");
 	});
 });

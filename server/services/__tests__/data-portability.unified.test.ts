@@ -22,7 +22,7 @@ test("unified import remaps colliding groups, credentials and imported sessions 
 	const session = (id: string, model: string) =>
 		sqlite.run(
 			"INSERT INTO narrators (id, type, model, pending_model_restore, created_at, updated_at) VALUES (?, 'primary', ?, ?, '2026-10-01', '2026-10-01')",
-			[id, model, `__agg__:${model}`],
+			[id, model, `__agg__:old:${model}:channel`],
 		);
 	saveSettings({
 		...settings,
@@ -61,7 +61,7 @@ test("unified import remaps colliding groups, credentials and imported sessions 
 		sqlite
 			.query("SELECT model, pending_model_restore AS restore FROM narrators WHERE id = 'incoming'")
 			.get(),
-	).toEqual({ model: "relay-2:model", restore: "__agg__:relay-2:model" });
+	).toEqual({ model: "relay-2:model", restore: "relay-2:model:channel" });
 	expect(sqlite.query("SELECT model FROM narrators WHERE id = 'kept'").get()).toEqual({
 		model: "relay:local",
 	});

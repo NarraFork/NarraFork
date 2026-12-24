@@ -30,6 +30,8 @@ export interface NarratorGitIdentityState {
 	selectedId: string | null;
 	/** The pick of the sidebar folder this narrator sits in, which applies when it has none. */
 	folderSelectedId?: string | null;
+	/** What a subagent takes from its parent session, which applies when both above are unset. */
+	parentSelectedId?: string | null;
 }
 
 const IDENTITIES_KEY = GIT_IDENTITIES_QUERY_KEY;
@@ -110,7 +112,8 @@ export function useSetNarratorGitIdentity(narratorId: string) {
 	const onError = useIdentityWriteFailure();
 	return useMutation({
 		mutationFn: (identityId: string | null) => api.setNarratorGitIdentity(narratorId, identityId),
-		onSuccess: () => qc.invalidateQueries({ queryKey: narratorGitIdentityQueryKey(narratorId) }),
+		// Subagents of this session that follow it now follow a different identity.
+		onSuccess: () => invalidateNarratorGitIdentities(qc),
 		onError,
 	});
 }

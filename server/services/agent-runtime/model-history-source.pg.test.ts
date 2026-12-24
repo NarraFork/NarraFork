@@ -150,13 +150,13 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				]) {
 					await second.unsafe(`CREATE TABLE other_tenant.${table} (LIKE public.${table})`);
 					await second.unsafe(
-						`CREATE TRIGGER model_history_v9_${kind} BEFORE UPDATE ON other_tenant.${table} FOR EACH ROW EXECUTE FUNCTION public.model_history_v9_${kind}()`,
+						`CREATE TRIGGER model_history_v10_${kind} BEFORE UPDATE ON other_tenant.${table} FOR EACH ROW EXECUTE FUNCTION public.model_history_v10_${kind}()`,
 					);
 				}
 				expect((await signature()).trusted).toBe(true);
 				expect(await loadModelHistorySource(backend, "fork")).toBe(changed);
 				await second.unsafe(
-					"ALTER TABLE narrator_tool_outputs DISABLE TRIGGER model_history_v9_tool_output",
+					"ALTER TABLE narrator_tool_outputs DISABLE TRIGGER model_history_v10_tool_output",
 				);
 				expect((await signature()).trusted).toBe(false);
 				const hits = modelHistorySourceStats().hits;
@@ -168,7 +168,7 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				);
 				expect((await signature()).revision).toBe(disabledRevision);
 				await second.unsafe(
-					"ALTER TABLE narrator_tool_outputs ENABLE TRIGGER model_history_v9_tool_output",
+					"ALTER TABLE narrator_tool_outputs ENABLE TRIGGER model_history_v10_tool_output",
 				);
 				const restored = await loadModelHistorySource(backend, "fork");
 				expect(restored.counters.reusedBodies ?? 0).toBe(0);
@@ -188,7 +188,7 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					});
 				} catch {}
 				expect((await signature()).revision).toBe(before.revision);
-				await second.unsafe("DROP TRIGGER model_history_v9_tool ON narrator_tool_calls");
+				await second.unsafe("DROP TRIGGER model_history_v10_tool ON narrator_tool_calls");
 				expect((await signature()).trusted).toBe(false);
 				return { status: "verified" as const };
 			} catch (error) {

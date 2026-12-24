@@ -192,7 +192,9 @@ export function createUsageHistoryRoutes(options: UsageHistoryRouteOptions = {})
 			if (query.cursor && !cursor) throw new ValidationError("Invalid usage history cursor");
 
 			const { pagination: _pagination, cursor: _cursor, limit, ...filters } = query;
-			const result = await service.listUsageHistoryCursor(filters, limit, cursor ?? undefined);
+			const result = await service.listUsageHistoryCursor(filters, limit, cursor ?? undefined, {
+				signal: c.req.raw.signal,
+			});
 
 			return c.json({
 				records: result.records,
@@ -320,7 +322,7 @@ export function createUsageHistoryRoutes(options: UsageHistoryRouteOptions = {})
 			return c.json({ error: "Missing usage record ID" }, 400);
 		}
 
-		const record = await service.getUsageRecord(id);
+		const record = await service.getUsageRecord(id, { signal: c.req.raw.signal });
 
 		if (!record) {
 			return c.json({ error: "Usage record not found" }, 404);

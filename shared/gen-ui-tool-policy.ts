@@ -1,21 +1,43 @@
 /** Kept dependency-free so permission gates never load the preview compiler. */
 export const GEN_UI_TOOL_NAME = "GenUI";
+export const GEN_UI_KIT_GUIDANCE =
+	"Do not suggest a component kit. Only build or update one if the user explicitly requests a prototype matching this project's UI and you determine the real components are needed. Reuse an existing kit when possible.";
 export const GEN_UI_ACTIONS = [
 	"create",
 	"show",
 	"render",
 	"request",
+	"artifact",
 	"inspect",
 	"kit_status",
 	"kit_build",
 ] as const;
 export type GenUiToolAction = (typeof GEN_UI_ACTIONS)[number];
 
-/**
- * Actions that write nothing to the workspace. `request` only persists a question on
- * the server, subject to the separate question capability check. Unknown actions fail closed.
- */
-export function isGenUiReadAction(action: unknown): boolean {
+/** Always pass the whole input at permission boundaries. Displaying a local preview is
+ * a read, but replacing an explicitly selected delivery is a write even without disk IO.
+ * `request` has a separate question capability check. Unknown actions fail closed. */
+export function isGenUiReadAction(input: unknown): boolean {
+	const args = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+	const action = args ? args.action : input;
+	if (action === "artifact")
+		return (
+			!!args &&
+			typeof args.artifactId === "string" &&
+			!!args.artifactId &&
+			typeof args.handoffId === "string" &&
+			!!args.handoffId &&
+			args.writeBack === undefined &&
+			args.title === undefined &&
+			args.description === undefined &&
+			args.usage === undefined
+		);
+	if (
+		args?.artifactId !== undefined ||
+		args?.handoffId !== undefined ||
+		args?.writeBack !== undefined
+	)
+		return false;
 	return (
 		action === "show" || action === "render" || action === "request" || action === "kit_status"
 	);

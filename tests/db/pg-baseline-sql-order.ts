@@ -369,8 +369,9 @@ function dataOnly(tokens: readonly Token[]): void {
  * the v6 reinstall of migration 0096 (v5's bodies, bumping the revision on narrator_runtime),
  * the counter backfill of migration 0098 (it upserts narrator_runtime from narrators), and the
  * revision backfill and v7 reinstall of migration 0099 (v6's bodies, seeding a missing runtime
- * row with 1), and the result copy, cleared-marker flag and v9 reinstall of migration 0102 (v8's
- * bodies, reading results only from narrator_tool_outputs).
+ * row with 1), the result copy, cleared-marker flag and v9 reinstall of migration 0102 (v8's
+ * bodies, reading results only from narrator_tool_outputs), 0107's artifact owner repair, and the
+ * v10 reinstall of migration 0109 (v9's bodies, bumping only the owner for a summary).
  * None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
@@ -1742,6 +1743,192 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 	],
 	[
 		"85e52a7d794da01019e25172842330d755b07ae1b7490c3147cb282b5c4e6382",
+		"seed model_history_revision_contracts",
+	],
+	// 0107_artifact_owner_kit.sql only clears orphaned owners before adding the FK.
+	// Pin this NOT EXISTS subquery rather than treating `exists` as a safe function.
+	["8e85c8a2bde83ac5c618d9fc9e3646d5162b10236cfaf76504cba5939c057804", "update artifacts"],
+	// 0109_summary-bump-owner.sql — model-history contract v10, a versioned reinstall: drops v1–v9
+	// and installs v10, whose bodies are v9's except that a summary change bumps its owner alone.
+	// Triggers only; no relation or column.
+	[
+		"5b9da77a4a9acea1d1732da2523507ed388fa0a4a882175b22350cad728ff27f",
+		"drop trigger model_history_v9_message",
+	],
+	[
+		"2a54c75085a45282290e1c7c738ab7ae634b8105fc8f4d4b2820dab2fd420185",
+		"drop function model_history_v9_message",
+	],
+	[
+		"c6ec989f838606c1459618ff80c20290cfc856d4dceaf01a56a89d69e2d90118",
+		"drop trigger model_history_v9_tool",
+	],
+	[
+		"fc56554f7838db6fd41b59b9bd334c81df18b3b04d0b96047a74842870af2a53",
+		"drop function model_history_v9_tool",
+	],
+	[
+		"290d89791ea4922a1f043d9f025d75aad7bd80e95b41fdb9e201911e070f5609",
+		"drop trigger model_history_v9_ref",
+	],
+	[
+		"58fe17a21000872af42ace31a2317058bd90bd6ec41635fb4230b0c0c3576729",
+		"drop function model_history_v9_ref",
+	],
+	[
+		"e77bbcd0f08260358ee6e97f3f664368007ed4422df8e62cc1eade8d94089806",
+		"drop trigger model_history_v9_block",
+	],
+	[
+		"df4d7f43545826d65bafcaa7b6bb06b2476a649799e4b4ba03fa7b8a30eb099b",
+		"drop function model_history_v9_block",
+	],
+	[
+		"ab8b7fb883e8d2e66148b47e2681905a19155b9f3bb8e09fd7a46e61df6e2e87",
+		"drop trigger model_history_v9_tool_phase",
+	],
+	[
+		"519ed682ca0de09532288e9c1c240a9798166e352830335298fc54d94bbea00e",
+		"drop function model_history_v9_tool_phase",
+	],
+	[
+		"9296f7395194d22995cf2aa27c86427fca21f751331fe6dff978b92da3fcd69d",
+		"drop trigger model_history_v9_sync_message",
+	],
+	[
+		"19f6e43753dde8b61972e37656d97e266ad62467b09e0946084bac7f78006194",
+		"drop function model_history_v9_sync_message",
+	],
+	[
+		"36870eea3fac074e93fd3bf29234feca0a312528f60febd79ad4d8a7dc27a114",
+		"drop trigger model_history_v9_sync_tool",
+	],
+	[
+		"d862f608206fde34963abed7ffe4f4bd477743526d78b1996505865a30582e7d",
+		"drop function model_history_v9_sync_tool",
+	],
+	[
+		"6427db464abc15f8f1e589b17ad851af66f005c06458cbbc87355756fb4a95cb",
+		"drop trigger model_history_v9_sender",
+	],
+	[
+		"7687dd4733e364a69a0edd9d4707569ac51a7efad22468c0aae92ac059aae11e",
+		"drop function model_history_v9_sender",
+	],
+	[
+		"907ac007b97b5ee5453120bea6536979f11fb5ada1924154c99cf52c64052891",
+		"drop trigger model_history_v9_narrator",
+	],
+	[
+		"b4866e23c5b885a0af868ee20d657c49be80c5f421cf09fb7ec351bfee6b661d",
+		"drop function model_history_v9_narrator",
+	],
+	[
+		"5ddc9a8fd3c7c5a8a0d65aa33ce1c4ac3cd9bbd532bac9a0e070148747285795",
+		"drop trigger model_history_v9_summary",
+	],
+	[
+		"53e5bc5fdd896edf0969e9eb803a51241d91e2666e0bab6fc4d2d8f7b56f48c0",
+		"drop function model_history_v9_summary",
+	],
+	[
+		"ca9194a42766a5bf5369bb6ef93c7765b976a745e86835b33c51b50d2a48c5a1",
+		"drop trigger model_history_v9_tool_output",
+	],
+	[
+		"ae709b339ff3842b4fdf9f8ec10aded668136814ba4cd08f5c7fbee9d3213050",
+		"drop function model_history_v9_tool_output",
+	],
+	[
+		"e52bc6893713379f2d76825521fc79c5440c74aa86c12b48ab3112f1f112ca20",
+		"function model_history_v10_message",
+	],
+	[
+		"8ebd39ecc3475bb9a011eb06b170f84b6478158996d3b63f752e3c8a49b2eec0",
+		"trigger model_history_v10_message",
+	],
+	[
+		"e07dd6208350f69d72d4f5b97be103e370ee70e4aa919baabacd91f08d3ed2f1",
+		"function model_history_v10_tool",
+	],
+	[
+		"d335df6621072e6b25b978719fe906b3996684040f4a18950e4a1a3c0bab6b45",
+		"trigger model_history_v10_tool",
+	],
+	[
+		"4998932eafe2715790d022d9059456ceab159604bca6bd829b5892c14b37a2ec",
+		"function model_history_v10_ref",
+	],
+	[
+		"e8afb67242f1c202c86527297e3988626642bdf66626c02a9ac12e64a11f5f7c",
+		"trigger model_history_v10_ref",
+	],
+	[
+		"938f7e56fe0332d9d9d2793af78d1e63df854680ebb97509a98371726bbf5bb1",
+		"function model_history_v10_block",
+	],
+	[
+		"870a4c014bf191348e92f2cc404054b2ac2bb38e51881978975f9d73dba59aa8",
+		"trigger model_history_v10_block",
+	],
+	[
+		"1fece15fd9dd080f3ba52afa85151ac4952c7449e4495b5931a44691c6b27c9e",
+		"function model_history_v10_tool_phase",
+	],
+	[
+		"704b8c7f2cb4525e19394a789377834dff9a8e9c60760a8ea73b5e801aade571",
+		"trigger model_history_v10_tool_phase",
+	],
+	[
+		"259207c1d7da3cc77e130117bbd3c5b923eb228b5b36c390b0c48251f7741202",
+		"function model_history_v10_sync_message",
+	],
+	[
+		"0f310f845e64e326413122896411dea564e5bc9dbda72b150ea6d47df12e5d1a",
+		"trigger model_history_v10_sync_message",
+	],
+	[
+		"039ff0f2b693e7d1933106d068128192d643c76ce30aa865d24e4e76e7ec0775",
+		"function model_history_v10_sync_tool",
+	],
+	[
+		"fe0803c4d639d4faab4a3b20bdbbcff3c13696abfb9dc80670d9a824bad7bea1",
+		"trigger model_history_v10_sync_tool",
+	],
+	[
+		"352016a1c325e2b07c0e182c339bb8617ada8ba9a9bfca9dfc588ea9f9567d99",
+		"function model_history_v10_sender",
+	],
+	[
+		"c1d7f5ff708a0610ba0623d01bcf8d744cd4fedb3651ef00b347f3c47b382d6f",
+		"trigger model_history_v10_sender",
+	],
+	[
+		"49bd89acececde784c6c4c4d1cd23e030c8833bdb964811ffbedef7c2054a8a1",
+		"function model_history_v10_narrator",
+	],
+	[
+		"824a59c55543b060ef3b6bf0a98547fbe31099a098b06e2c303474ece02f0b69",
+		"trigger model_history_v10_narrator",
+	],
+	[
+		"70e353c578a9c60108f6d1863473f5673d3400855dc0da06f11d629d42e2f976",
+		"function model_history_v10_summary",
+	],
+	[
+		"7689ab35bcbdd5d4d2565b5e858b30923e99bec552f33dbb4c3013bc475eec71",
+		"trigger model_history_v10_summary",
+	],
+	[
+		"9b839a46575f578de687caf265c39950dddc10910086d0d1eb59cee467fea4ce",
+		"function model_history_v10_tool_output",
+	],
+	[
+		"0be41f2b31ddceea01ded8ee7109d8263780d13a8989a2a5dffa673c9c3f0176",
+		"trigger model_history_v10_tool_output",
+	],
+	[
+		"bf22762e0875ef336fef9d94c6ea2b39531eca3391c180334e218b963bbc2e73",
 		"seed model_history_revision_contracts",
 	],
 ]);

@@ -22,8 +22,9 @@ import {
 	HISTORY_DETAIL_MAX_BYTES,
 	type HistoryDetailPage,
 	type HistoryFallback,
+	type OlderHistoryTarget,
 } from "@shared/history-display";
-import { type HumanAttentionPage, sessionQuestionCursor } from "@shared/human-attention";
+import { type HumanAttentionPage, sessionAttentionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
@@ -35,6 +36,7 @@ import {
 	type TextDocumentRange,
 	type TextDocumentRef,
 } from "@shared/pretext-layout/text-document";
+import { QUESTION_TOOL_CALL_BATCH_LIMIT } from "@shared/question-protocol";
 import type { RequestRecordingDetail, SavedRecording } from "@shared/request-recording";
 import type { SubagentModelPools, SubagentModelUse } from "@shared/subagent-model-policy";
 import type { ToolEditPreview } from "@shared/tool-edit-preview";
@@ -858,6 +860,12 @@ async function stageLargeAttachments(
 	}
 }
 
+/** A decision locks its item on every surface, so a stalled request must end (then it is checked). */
+const DECISION_TIMEOUT_MS = 30_000;
+/** "Answer for me" responds only after a model has. */
+const REFLECTION_TIMEOUT_MS = 10 * 60_000;
+const decisionTimeout = (ms = DECISION_TIMEOUT_MS) => AbortSignal.timeout(ms);
+
 export const narratorsApi = {
 	getRequestRecordingDetail: (narratorId: string, requestId: string, signal?: AbortSignal) =>
 		request<RequestRecordingDetail>(
@@ -1235,6 +1243,7 @@ export const narratorsApi = {
 		opts?: {
 			afterSeq?: number;
 			beforeSeq?: number;
+			olderTarget?: OlderHistoryTarget;
 			aroundSeq?: number;
 			limit?: number;
 			messageVersion?: number;
@@ -1246,6 +1255,10 @@ export const narratorsApi = {
 		const params = new URLSearchParams();
 		if (opts?.afterSeq != null) params.set("afterSeq", String(opts.afterSeq));
 		if (opts?.beforeSeq != null) params.set("beforeSeq", String(opts.beforeSeq));
+		if (opts?.olderTarget) {
+			params.set("historyLod", String(opts.olderTarget.lod));
+			params.set("visibleRows", String(opts.olderTarget.visibleRows));
+		}
 		if (opts?.aroundSeq != null) params.set("aroundSeq", String(opts.aroundSeq));
 		if (opts?.limit != null) params.set("limit", String(opts.limit));
 		if (opts?.messageVersion != null) params.set("messageVersion", String(opts.messageVersion));
@@ -1667,7 +1680,7 @@ export const narratorsApi = {
 		const cursor =
 			params?.narratorId === undefined
 				? params?.cursor
-				: sessionQuestionCursor(params.narratorId, params.cursor);
+				: sessionAttentionCursor(params.narratorId, params.cursor);
 		if (cursor) query.set("cursor", cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -1687,19 +1700,35 @@ export const narratorsApi = {
 			filter?: "all" | "open" | "pending" | "history";
 			cursor?: string;
 			limit?: number;
+			/** Exact visible ledger rows; never paginate the conversation to find them. */
+			toolCallIds?: readonly string[];
 		},
+		signal?: AbortSignal,
 	) => {
 		const query = new URLSearchParams();
 		if (params?.status) query.set("status", params.status);
 		if (params?.filter) query.set("filter", params.filter);
 		if (params?.cursor) query.set("cursor", params.cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
+		if (params?.toolCallIds !== undefined) {
+			const ids = params.toolCallIds;
+			if (!ids.length || ids.length > QUESTION_TOOL_CALL_BATCH_LIMIT)
+				return Promise.reject(new RangeError("Invalid question tool call batch size"));
+			for (const toolCallId of ids) query.append("toolCallIds", toolCallId);
+		}
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
-		return request<{ items: AsyncQuestion[]; nextCursor: string | null; openCount: number }>(
-			`/narrators/${id}/questions${suffix}`,
-		);
+		return request<{
+			items: (AsyncQuestion & { canAct?: boolean })[];
+			nextCursor: string | null;
+			openCount: number;
+		}>(`/narrators/${id}/questions${suffix}`, { signal });
 	},
-	getAsyncQuestionDetail: (narratorId: string, questionId: string, cursor?: string) =>
+	getAsyncQuestionDetail: (
+		narratorId: string,
+		questionId: string,
+		cursor?: string,
+		signal?: AbortSignal,
+	) =>
 		request<{
 			question: AsyncQuestion;
 			supplements: {
@@ -1714,6 +1743,7 @@ export const narratorsApi = {
 			canAct?: boolean;
 		}>(
 			`/narrators/${narratorId}/questions/${questionId}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
+			{ signal },
 		),
 	getGlobalQuestionPage: (filter: "open" | "pending" | "history", cursor?: string) => {
 		const query = new URLSearchParams({ filter, limit: "30" });
@@ -1736,6 +1766,7 @@ export const narratorsApi = {
 			{
 				method: "POST",
 				body: JSON.stringify(payload),
+				signal: decisionTimeout(),
 			},
 		),
 	answerAsyncQuestion: (
@@ -1748,26 +1779,28 @@ export const narratorsApi = {
 	) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/answer`,
-			{ method: "POST", body: JSON.stringify(payload) },
+			{ method: "POST", body: JSON.stringify(payload), signal: decisionTimeout() },
 		),
 	dismissAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/dismiss`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	ignoreAsyncQuestion: (narratorId: string, questionId: string) =>
 		request<{ ok: boolean; question: AsyncQuestion }>(
 			`/narrators/${narratorId}/questions/${questionId}/ignore`,
-			{ method: "POST" },
+			{ method: "POST", signal: decisionTimeout() },
 		),
 	approvePermission: (requestId: string, payload?: PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/approve`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			...(payload ? { body: JSON.stringify(payload) } : {}),
 		}),
 	denyPermission: (requestId: string, messageOrPayload?: string | PermissionDecisionPayload) =>
 		request<ApiEntity>(`/narrators/permissions/${requestId}/deny`, {
 			method: "POST",
+			signal: decisionTimeout(),
 			body: JSON.stringify(
 				typeof messageOrPayload === "string"
 					? { message: messageOrPayload }
@@ -1777,12 +1810,16 @@ export const narratorsApi = {
 	// "Answer later": release the loop without deciding, moving the question to the
 	// async inbox. Not a deny — the question is accepted, just postponed.
 	deferPermissionQuestion: (requestId: string) =>
-		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, { method: "POST" }),
+		request<{ ok: boolean }>(`/narrators/permissions/${requestId}/defer`, {
+			method: "POST",
+			signal: decisionTimeout(),
+		}),
 	reflectQuestion: (requestId: string) =>
 		request<{ ok: boolean; answers: Record<string, string> }>(
 			`/narrators/permissions/${requestId}/reflect-question`,
 			{
 				method: "POST",
+				signal: decisionTimeout(REFLECTION_TIMEOUT_MS),
 			},
 		),
 	/**
@@ -1793,6 +1830,7 @@ export const narratorsApi = {
 	reflectPlan: (requestId: string) =>
 		request<{ ok: boolean; started: boolean }>(`/narrators/permissions/${requestId}/reflect-plan`, {
 			method: "POST",
+			signal: decisionTimeout(),
 		}),
 	disarmQuestionReflection: (requestId: string) =>
 		request<{ ok: boolean; disarmed: boolean }>(
@@ -1947,6 +1985,8 @@ export const narratorsApi = {
 			selectedId: string | null;
 			/** 会话没有自己的 pick 时跟随的侧栏文件夹身份；没有文件夹或未设置时为 null。 */
 			folderSelectedId?: string | null;
+			/** 子代理跟随的父会话身份（父会话自己的选择或其文件夹的）；不是子代理或都没设时为 null。 */
+			parentSelectedId?: string | null;
 		}>(`/narrators/${id}/git-identity`),
 	setNarratorGitIdentity: (id: string, identityId: string | null) =>
 		request<{ ok: boolean }>(`/narrators/${id}/git-identity`, {

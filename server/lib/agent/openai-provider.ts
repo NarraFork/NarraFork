@@ -687,20 +687,6 @@ interface OAIStreamChunk {
 	};
 }
 
-/**
- * The prompt cache key a request sends. It follows the conversation except where the
- * caller replays another conversation's prefix (an ask-in-passing aside, or a
- * replay of it): the wire session stays the caller's own, the cache key is the
- * one that prefix was cached under.
- */
-export function requestPromptCacheKey(params: ChatParams, codex = false): string {
-	return (
-		(codex ? params.replay?.codexPromptCacheKey : undefined) ??
-		params.promptCacheKey ??
-		params.conversationId
-	);
-}
-
 export function applyOpenAIChatOptions(
 	body: Record<string, unknown>,
 	params: ChatParams,
@@ -1175,9 +1161,9 @@ export class OpenAIProvider implements ProviderAdapter {
 			applyGenericReasoningEffort(body, this.apiMode, params.model, params.reasoningEffort);
 		}
 
-		if ((params.replay || this.apiMode !== "codex") && params.conversationId) {
-			// OpenAI's prompt cache is per-machine; load-balanced relays need a stable routing key (codex sets its own).
-			body.prompt_cache_key = requestPromptCacheKey(params, this.apiMode === "codex");
+		// Codex derives both the session-id header and prompt_cache_key from its identity.
+		if (this.apiMode !== "codex" && params.conversationId) {
+			body.prompt_cache_key = params.promptCacheKey ?? params.conversationId;
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
 		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
@@ -2035,7 +2021,6 @@ export class OpenAIProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		applyOpenAIChatOptions(request, params, true);
-		if (params.replay) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

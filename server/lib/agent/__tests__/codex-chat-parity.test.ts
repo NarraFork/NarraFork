@@ -309,7 +309,7 @@ describe("codex HTTP chat request parity", () => {
 		expect(req.body.client_metadata).toMatchObject({ originator: "operator-mixed-case" });
 	});
 
-	test("keeps a replay's own session while borrowing only the parent cache", async () => {
+	test("routes replay as a side thread without reusing the parent body session", async () => {
 		const provider = new CodexProvider();
 		const id = "compact-parent-test";
 		const anchor = rememberCachedPrefixAnchor(
@@ -336,7 +336,7 @@ describe("codex HTTP chat request parity", () => {
 		const req = await captureChat({ params });
 		const metadata = req.body.client_metadata as Record<string, string>;
 
-		expect(req.headers["session-id"]).toBe("replay-session");
+		expect(req.headers["session-id"]).toBe("conv-http-1");
 		expect(req.headers["thread-id"]).toBe("replay-session");
 		expect(req.body.prompt_cache_key).toBe("conv-http-1");
 		expect(metadata).toMatchObject({
@@ -347,7 +347,7 @@ describe("codex HTTP chat request parity", () => {
 		});
 	});
 
-	test("compaction reuses the subagent's Codex cache without inheriting its session", async () => {
+	test("a subagent replay shares the Codex root route but forks from the worker thread", async () => {
 		const provider = new CodexProvider({ useWebSearch: true, useImageGeneration: true });
 		const source: ChatParams = {
 			model: "codex:gpt-5.3-codex",
@@ -382,6 +382,13 @@ describe("codex HTTP chat request parity", () => {
 				buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
 			}
 		).buildResponsesWebSocketRequest(params);
+		expect(http.headers["session-id"]).toBe("root-session");
+		expect(http.headers["thread-id"]).toBe("compact-session");
+		expect(JSON.parse(http.headers["x-codex-turn-metadata"] as string)).toMatchObject({
+			thread_source: "tui_side_chat",
+			forked_from_thread_id: "worker-thread",
+			session_id: "compact-session",
+		});
 		for (const body of [http.body, ws]) {
 			expect(body.prompt_cache_key).toBe(live.body.prompt_cache_key);
 			expect(body.tools).toEqual(live.body.tools);

@@ -76,6 +76,18 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 		expect(marker).not.toContain("await ");
 	});
 
+	it("keeps explicit plan load intent scoped to the narrator and exact detail identity in both hosts", () => {
+		const select = sliceBracketedRegion(
+			SHELL,
+			"const truncatedExpandedToolUseIds = useMemo(() => {",
+		);
+		const mark = sliceBracketedRegion(SHELL, "const requestRowFullPayload = useCallback(");
+		const reset = sliceBracketedRegion(SHELL, "if (interactionOwnerId !== narratorId) {");
+		expect(reset).toContain("setInteraction(createVListInteractionState(lod))");
+		expect(mark).toContain('source?.toolName === "ExitPlanMode"');
+		expect(mark).toContain("toolDetailIdentityKey(request.toolUseId, request)");
+		expect(select?.match(/toolDetailIdentityKey\(request.toolUseId, request\)/g)).toHaveLength(2);
+	});
 	it("preserves the trace owner when forwarding a body request", () => {
 		expect(read("useVListContentView.ts")).toContain(
 			"requestFullPayloadRef.current?.(target.owner)",
@@ -101,7 +113,7 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 			"const requested = isFullPayloadRequestedRow(activeInteraction, item.spec.key)",
 		);
 		expect(subagent).toMatch(
-			/!measured\.promptTruncated\s*&&\s*!\(requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)\)/,
+			/!measured\.promptTruncated\s*&&\s*!measured\.resultMeasured\?\.model\.textTruncated\s*&&\s*!\(requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)\)/,
 		);
 		expect(subagent).toContain(
 			"ids.push(toolDetailRequestFromData(measured.toolUseId, item.spec.data))",
@@ -121,7 +133,7 @@ describe("full-payload request wiring (inline auto-load + fullscreen)", () => {
 			"ownerRequestKey({ specKey: item.spec.key, traceItemIndex: row.itemIndex })",
 		);
 		expect(subagent).toMatch(
-			/!subCard\.promptTruncated\s*&&\s*!\(\s*requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)/,
+			/!subCard\.promptTruncated\s*&&\s*!subCard\.resultMeasured\?\.model\.textTruncated\s*&&\s*!\(\s*requested\s*&&\s*\(source\.promptBody\?\.textTruncated\s*\|\|\s*source\.resultBody\?\.textTruncated\)/,
 		);
 		expect(subagent).toContain("ids.push(toolDetailRequestFromData(subCard.toolUseId, source))");
 	});

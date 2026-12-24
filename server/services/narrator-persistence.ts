@@ -11,6 +11,7 @@ import {
 } from "@shared/compact-message";
 import type { FastModeOverride } from "@shared/fast-mode";
 import type { MessageOriginOptions } from "@shared/message-origin";
+import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
 import { isNativeModelContextBlock, modelTextFromContentBlocks } from "@shared/native-injection";
 import {
@@ -54,7 +55,7 @@ import type {
 	ToolExecutionPlan,
 	ToolExecutionTarget,
 } from "../lib/agent/types";
-import { AsyncMutex, narratorSubstatusLock } from "../lib/async-mutex";
+import { AsyncMutex, narratorSubstatusLock, narratorTraitsLock } from "../lib/async-mutex";
 import type {
 	AutoContinuationOverride,
 	BooleanOverride,
@@ -73,7 +74,14 @@ import { eventBus } from "../lib/event-bus";
 import { legacyFastModeMirror } from "../lib/fast-mode";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
-import { parseSubstatus } from "../lib/narrator-utils";
+import {
+	addTrait,
+	hasTrait,
+	MODEL_PICKED_TRAIT,
+	parseSubstatus,
+	parseTraits,
+	removeTrait,
+} from "../lib/narrator-utils";
 import { forcesRelaxedPlan, type PermissionMode } from "../lib/permission-modes";
 import { policyDependentsWhere, runDeliverToOf } from "../lib/runtime-source";
 import { settings } from "../lib/settings";
@@ -3792,11 +3800,40 @@ const sqliteNarratorPersistence = {
 		await db.update(narrators).set({ cwd, updatedAt: now }).where(eq(narrators.id, narratorId));
 	},
 
-	async updateModel(narratorId: string, model: string) {
-		const now = new Date().toISOString();
-		db.transaction((tx) => {
-			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
-			tx.update(narrators).set({ model, updatedAt: now }).where(eq(narrators.id, narratorId)).run();
+	/**
+	 * Store the model a narrator runs on. `pickedByUser` records on a subagent that a person
+	 * chose it, so later runs keep it. Without it the record survives only while the model stays
+	 * the same, and following the parent never carries one.
+	 */
+	async updateModel(narratorId: string, model: string, options: { pickedByUser?: boolean } = {}) {
+		await narratorTraitsLock.acquire(narratorId, async () => {
+			const now = new Date().toISOString();
+			db.transaction((tx) => {
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				const current = tx
+					.select({ type: narrators.type, model: narrators.model, traits: narrators.traits })
+					.from(narrators)
+					.where(eq(narrators.id, narratorId))
+					.get();
+				const traits = parseTraits(current?.traits);
+				const wasPicked = hasTrait(traits, MODEL_PICKED_TRAIT);
+				const picked =
+					current?.type === "subagent" &&
+					model !== FOLLOW_PARENT_MODEL &&
+					(options.pickedByUser === true || (wasPicked && current.model === model));
+				tx.update(narrators)
+					.set({
+						model,
+						...(picked !== wasPicked && {
+							traits: picked
+								? addTrait(traits, MODEL_PICKED_TRAIT)
+								: removeTrait(traits, MODEL_PICKED_TRAIT),
+						}),
+						updatedAt: now,
+					})
+					.where(eq(narrators.id, narratorId))
+					.run();
+			});
 		});
 	},
 

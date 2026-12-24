@@ -145,7 +145,7 @@ describe("render streams into the chat", () => {
 		expect(row(mod, store).body?.contentPx).toBe(240);
 	});
 
-	test("the finished call keeps the same row: only `live` clears, then the result's kit notice lands", async () => {
+	test("a completed render keeps its row and drops legacy kit prompts", async () => {
 		const mod = await load();
 		const store = mod.createStreamingToolStore();
 		mod.applyStreamingToolChunk(store, {
@@ -182,13 +182,8 @@ describe("render streams into the chat", () => {
 			},
 		} as never);
 		const done = row(mod, store);
-		expect(done.body?.kit).toEqual({
-			state: "builtin",
-			request: { id: "req-42", kind: "build", state: "pending" },
-		});
-		// The notice arrives with no change to the markup. What the row paints from must
-		// carry it, or the user is never shown the confirmation.
-		expect(done.painted).toContain("req-42");
+		expect(done.body?.kit).toBeUndefined();
+		expect(done.painted).not.toContain("req-42");
 		expect(done.height).toBe(streaming.height);
 	});
 
@@ -234,7 +229,10 @@ describe("render streams into the chat", () => {
 			},
 		} as never);
 		const waiting = row(mod, store);
-		expect(waiting.body).toMatchObject({ kind: "gen-ui", kit: { state: "unbuilt" } });
+		expect(waiting.body).toMatchObject({
+			kind: "gen-ui",
+			kit: { state: "unbuilt", request: { id: "req-7", state: "pending" } },
+		});
 		expect(waiting.body?.text).toBeUndefined();
 		expect(waiting.sections).toBe(1);
 	});

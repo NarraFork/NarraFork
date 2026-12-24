@@ -66,6 +66,7 @@ import {
 	type OutlineSpaceKind,
 	type OutlineTaskActorRef,
 } from "../model";
+import { checkAttentionRead, readQuestionLinks, readQuestionRoutes } from "./attention-read";
 import {
 	chunked,
 	claimsAsExpected,
@@ -1254,14 +1255,41 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 			return rows.map(toPendingHead);
 		},
 
-		async listOpenPendingForDecider(userId, limit) {
+		async listOpenPendingForDecider(userId, limit, selection) {
+			checkAttentionRead(selection?.read);
+			const session = selection && "narratorId" in selection ? selection : undefined;
+			const after = session?.after;
 			const rows = await db
-				.select(pendingHeadColumns)
+				.select({
+					id: outlinePending.id,
+					spaceId: outlinePending.spaceId,
+					pageId: outlinePending.pageId,
+					rootBlockId: outlinePending.rootBlockId,
+					opCount: outlinePending.opCount,
+					requesterSession: outlinePending.requesterSession,
+					deciderJson: outlinePending.deciderJson,
+					createdAt: outlinePending.createdAt,
+					summary: outlinePending.summary,
+				})
 				.from(outlinePending)
-				.where(and(eq(outlinePending.deciderUserId, userId), sql`"status" = 'open'`))
+				.where(
+					and(
+						eq(outlinePending.deciderUserId, userId),
+						sql`"status" = 'open'`,
+						session && eq(outlinePending.requesterSession, session.narratorId),
+						selection && "pendingId" in selection
+							? eq(outlinePending.id, selection.pendingId)
+							: undefined,
+						after &&
+							sql`(${outlinePending.createdAt}, 'outline:p:' || ${outlinePending.id} COLLATE "C") > (${after.createdAt}, ${after.id})`,
+					),
+				)
 				.orderBy(asc(outlinePending.createdAt), sql`${outlinePending.id} COLLATE "C"`)
 				.limit(limit);
-			return rows.map(toPendingHead);
+			return rows.map((row) => ({
+				...row,
+				deciderJson: row.deciderJson as OutlinePendingDeciderJson,
+			}));
 		},
 
 		async listOpenPendingByRoots(rootIds, limit) {
@@ -1490,7 +1518,10 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 			return rows.map((row) => row.id);
 		},
 
-		async listOpenQuestionsForUser(userId, limit) {
+		listQuestionRoutes: (by, read) => readQuestionRoutes(db, by, read),
+
+		async listOpenQuestionsForUser(userId, limit, read) {
+			checkAttentionRead(read);
 			const rows = await db
 				.select()
 				.from(outlineQuestions)
@@ -1500,7 +1531,8 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 			return rows.map(toQuestion);
 		},
 
-		async listOpenQuestionsByAsker(narratorId, limit) {
+		async listOpenQuestionsByAsker(narratorId, limit, read) {
+			checkAttentionRead(read);
 			const rows = await db
 				.select()
 				.from(outlineQuestions)
@@ -1509,6 +1541,8 @@ export function createPostgresOutlineStore(db: BunSQLDatabase): OutlineStore {
 				.limit(limit);
 			return rows.map(toQuestion);
 		},
+
+		listQuestionLinks: (by, read) => readQuestionLinks(db, by, read),
 
 		async listUndeliveredAnswers(limit) {
 			const rows = await db

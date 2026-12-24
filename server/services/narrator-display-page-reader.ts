@@ -66,6 +66,8 @@ export interface NarratorDisplayReadOptions {
 	historyAnchor?: number;
 	/** May lower, never increase, the raw-byte admission ceiling. */
 	maxRawBytes?: number;
+	/** Accumulate worker-measured projection sizes without re-encoding on the HTTP thread. */
+	onOutputBytes?: (bytes: number) => void;
 	signal?: AbortSignal;
 	/** May lower, never increase, the hard total deadline. */
 	timeoutMs?: number;
@@ -311,6 +313,7 @@ export async function readNarratorDisplayMessages(
 		const messages = await Promise.race([execution, cancelled]);
 		// Timer callbacks can be delayed; successful delivery still obeys the absolute cutoff.
 		assertSuccessfulSettlement();
+		options.onOutputBytes?.(outputBytes);
 		return messages;
 	} catch (error) {
 		throw mapReadError(controller.signal.aborted ? controller.signal.reason : error);

@@ -20,7 +20,7 @@ keywords:
   - 缓存前缀
   - 主模型压缩
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: edf54dcc20d3850cf06b843dc2f9657d9c56f9d0
 ---
 # 缓存前缀分叉
 
@@ -33,7 +33,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
   - `lastMessageSeq`：仅供参考；压缩标记插在边界处会顺延后面的 seq，所以不拿它比对。
   - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。锚点的 `params` 还保留 `compactContinuation`，使 Anthropic 重放只剩摘要的前缀时，仍在缓存断点和 `additionalMessages` 之前补同一条续接消息。
   - `promptTokens` / `contextWindow`：用量到达后由 `noteCachedPrefixAnchorUsage` 补上，锚点已被替换则忽略。
-- `buildCachedPrefixForkParams` 用独立 `transportSessionKey` 设置 `conversationId`、`codexSessionId`、`turnId` 和 `rootTurnId`，清除 `codexLineage`。`promptCacheKey` 保留父请求显式键或原会话 ID；Codex 优先用父请求实际 session 覆盖值。`replay` 只携带路由和凭证校验，不含业务指令。凭证变化时阻止发送，不切换账号。
+- `buildCachedPrefixForkParams` 用独立 `transportSessionKey` 设置 `conversationId`、`turnId` 和 `rootTurnId`。通用 `promptCacheKey` 保留父请求显式键或原会话 ID。Codex 新建 `side` 血缘，直接来源是父线程，`session-id` 与 `prompt_cache_key` 共同沿用父请求的缓存路由（子代理取根 session），不继承父 turn、子代理标记或连接。仅复用 body 缓存键而更换请求头会让 NUG Codex 丢失长前缀命中。`replay` 固定凭证并校验，凭证变化时阻止发送，不切换账号。
 - `textOnly` 要求只返回文本，不运行工具。Codex 在 `onRequestStart` 用 `projectedTools` 保存含原生工具的实际声明，重放不重新注入，使用 `tool_choice: "none"`；网关拒绝该限制时不能删除它再重试。若仍收到工具、搜索或生图调用，拒绝部分文本，不作为摘要或简报。缓存键相同不代表命中，实际缓存读取以上游用量为准。
 - 可用性 `isCachedPrefixAnchorUsable(anchor, expect)`：必须有上述必需字段（`hasCachedPrefixAnchorFields`）、凭证仍有效；`expect.model` / `provider` 严格相等；`expect` 带了 `contextSummary` 键（即使为 null）时，锚点摘要必须一致。
 - 取尾部 `selectMessagesAfterCachedPrefix(anchor, history)`：按 `lastMessageId` 定位，不按时间或 seq；id 为 null 返回整段历史，找不到或缺字段返回 null（调用方回退）。

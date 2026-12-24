@@ -191,11 +191,10 @@ describe("rows-only envelopes", () => {
 		expect(assembled(stepId)[0]).toMatchObject({ id: "r1", translatedText: "pensando" });
 	});
 
-	test("the audit and a column resync leave them alone", async () => {
+	test("a column resync leaves them alone", async () => {
 		const { stepId } = await conversation();
 		const body = assembled(stepId);
 		makeRowsOnly(stepId);
-		expect(blockSync.auditRecentEnvelopes()).toEqual([]);
 		db.transaction(() => blockSync.resyncFromColumn(stepId));
 		expect(assembled(stepId)).toEqual(body);
 	});

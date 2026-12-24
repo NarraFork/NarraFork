@@ -239,17 +239,6 @@ describe("block storage dual-write", () => {
 		expect(assembled(input.id)).toEqual([{ type: "text", text: "after" }]);
 	});
 
-	test("the dual-write audit finds and repairs rows that differ from their envelope", async () => {
-		const input = await narratorStore.appendInput("n1", "audited");
-		expect(blockSync.auditRecentEnvelopes()).toEqual([]);
-		sqlite.run("UPDATE narrator_blocks SET payload = ? WHERE message_id = ?", [
-			JSON.stringify({ raw: [{ type: "text", text: "tampered" }] }),
-			input.id,
-		]);
-		expect(blockSync.auditRecentEnvelopes()).toEqual([input.id]);
-		expect(assembled(input.id)).toEqual(content(input.id));
-	});
-
 	test("a legacy-format envelope keeps no rows and queues nothing", () => {
 		sqlite.run(
 			`INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at)

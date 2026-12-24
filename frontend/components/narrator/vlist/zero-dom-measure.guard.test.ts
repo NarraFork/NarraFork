@@ -58,6 +58,9 @@ const PURE_PATH_FILES = [
 	"vlist-resize-preview.ts",
 	"vlist-resize-permission.ts",
 	"vlist-permission-match.ts",
+	"vlist-permission-prediction.ts",
+	"usePermissionPredictions.ts",
+	"../permission/plan-form-layout.ts",
 	"vlist-reflection-index.ts",
 	"vlist-interaction-state.ts",
 	// Fold transition PLANNING. It consumes geometry the layout already published and

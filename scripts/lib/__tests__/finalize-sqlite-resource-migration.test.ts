@@ -8,6 +8,7 @@ import {
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV7,
 	renderModelHistoryRevisionSqlV8,
+	renderModelHistoryRevisionSqlV9,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
 import { modelHistoryRevisionSql } from "../../../server/services/narrator-runtime-counters";
 import {
@@ -24,12 +25,11 @@ import {
 	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 } from "../generated-model-history-triggers";
+import { migrationBackfillPrefix, prependMigrationBackfills } from "../migration-backfills";
 import {
-	narratorCounterRetirementPrefix,
 	narratorCounterRetirementSql,
 	narratorRetirementStatements,
 	narratorRevisionRetirementStatements,
-	prependNarratorCounterRetirement,
 } from "../narrator-counter-retirement";
 import {
 	modelHistoryBlockSnapshot,
@@ -300,7 +300,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 			after,
 		),
 	).toThrow("versioned reinstall");
-	// Only the current (v9) contract, and v8, v7, v6, v5, v4 and v3 until a database moves on, is
+	// Only the current (v10) contract, and v8, v7, v6, v5, v4 and v3 until a database moves on, is
 	// reinstalled:
 	// v1 and v2 databases keep refusing rebuilds.
 	const { after: v1 } = modelHistorySnapshots();
@@ -317,7 +317,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 	expect(modelHistoryReinstall(v6, v6, "sqlite")?.contract).toBe("model-history-v6");
 	expect(modelHistoryReinstall(v7, v7, "sqlite")?.contract).toBe("model-history-v7");
 	expect(modelHistoryReinstall(v8, v8, "sqlite")?.contract).toBe("model-history-v8");
-	expect(reinstall.contract).toBe("model-history-v9");
+	expect(reinstall.contract).toBe("model-history-v10");
 	expect(modelHistoryReinstall(after, after, "postgres")).toBeUndefined();
 	for (const older of [v1, v2]) {
 		expect(modelHistoryReinstall(older, older, "sqlite")).toBeUndefined();
@@ -994,7 +994,7 @@ test("every real reinstall migration is the canonical wrapper around a trigger-t
 	const reinstalls = journal.entries.filter((entry) => {
 		const sql = read(`drizzle/${entry.tag}.sql`);
 		if (!marker.test(sql)) return false;
-		const retirement = narratorCounterRetirementPrefix(
+		const retirement = migrationBackfillPrefix(
 			snapshot(entry.idx - 1),
 			snapshot(entry.idx),
 			"sqlite",
@@ -1031,6 +1031,22 @@ test("PG maps exact UTC text defaults and byte rather than character budgets", (
 	);
 });
 
+test("both owner FK migrations clear orphaned IDs before enforcing the constraint", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const before = JSON.parse(read("drizzle/meta/0289_snapshot.json"));
+	const after = JSON.parse(read("drizzle/meta/0290_snapshot.json"));
+	const sql = read("drizzle/0290_artifact_owner_kit.sql");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
+	expect(prefix).toContain("UPDATE artifacts SET owner_user_id = NULL");
+	expect(sql.startsWith(prefix)).toBe(true);
+	expect(read("drizzle-postgres/0107_artifact_owner_kit.sql").startsWith(prefix)).toBe(true);
+	expect(migrationBackfillPrefix(after, after, "sqlite")).toBe("");
+	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
+	expect(() => finalizeResourceMigration(sql.slice(prefix.length), before, after)).toThrow(
+		"orphaned owners",
+	);
+});
+
 test("dropping the narrators counters needs the exact narrator_runtime backfill in front", () => {
 	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
 	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
@@ -1047,19 +1063,19 @@ test("dropping the narrators counters needs the exact narrator_runtime backfill 
 	const before = snapshot(target.idx - 1);
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
-	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
 	expect(prefix).not.toBe("");
 	expect(sql.startsWith(prefix)).toBe(true);
 	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
 	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
-	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
 
 	// Drizzle's bare DROP would lose every legacy counter: refused, then repaired by the generator.
 	const bare = sql.slice(prefix.length);
 	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
 		"requires the narrator_runtime backfill first",
 	);
-	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
 	// A reworded backfill is not the canonical one.
 	const reworded = sql.replace("COALESCE(`message_count`, 0)", "`message_count`");
 	expect(() => finalizeResourceMigration(reworded, before, after)).toThrow();
@@ -1098,7 +1114,7 @@ test("the PostgreSQL counter retirement opens with the backfill", () => {
 			"public.narrator_runtime": { columns },
 		},
 	};
-	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+	expect(sql.startsWith(migrationBackfillPrefix(before, after, "postgres"))).toBe(true);
 });
 
 test("dropping narrators.model_history_revision needs the backfill and the v6 trigger drops in front", () => {
@@ -1119,20 +1135,20 @@ test("dropping narrators.model_history_revision needs the backfill and the v6 tr
 	const before = snapshot(target.idx - 1);
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
-	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
 	expect(prefix.startsWith("INSERT INTO `narrator_runtime`")).toBe(true);
 	expect(prefix).toContain("DROP TRIGGER IF EXISTS model_history_v6_narrator;");
 	expect(sql.startsWith(prefix)).toBe(true);
 	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
 	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
-	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
 
 	// The bare drop is refused, then repaired by the generator.
 	const bare = sql.slice(prefix.length);
 	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
 		"requires the narrator_runtime backfill first",
 	);
-	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
 	// A backfill that would overwrite the current side row is not the canonical one.
 	const overwrite = sql.replace(
 		"ON CONFLICT (`narrator_id`) DO NOTHING;",
@@ -1186,7 +1202,7 @@ test("the PostgreSQL revision retirement opens with the backfill alone", () => {
 	const statements = narratorRetirementStatements(before, after, "postgres");
 	expect(statements).toHaveLength(1);
 	expect(statements[0]?.startsWith('INSERT INTO "narrator_runtime"')).toBe(true);
-	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+	expect(sql.startsWith(migrationBackfillPrefix(before, after, "postgres"))).toBe(true);
 	// Retiring the counters and the revision in one migration is refused.
 	const counters = { next_seq: {}, message_version: {}, message_count: {} };
 	expect(() =>
@@ -1229,6 +1245,35 @@ test("a trigger-only migration is the current contract's SQL alone, over unchang
 	expect(modelHistoryContractOnlyContract(v7, schema, "sqlite")).toBeUndefined();
 	expect(() => finalizeResourceMigration(only, v7, v7)).toThrow();
 	expect(() => finalizeResourceMigration(only, v7, schema)).toThrow();
+});
+
+test("over the v9 schema a trigger-only migration installs the current contract in v9's place", () => {
+	const schema = modelHistoryToolOutputOnlySnapshot();
+	const contract = modelHistoryContractOnlyContract(schema, schema, "sqlite");
+	expect(contract).toBe("model-history-v10");
+	const only = modelHistoryContractOnlySql("sqlite", contract as string);
+	expect(finalizeResourceMigration(only, schema, schema)).toBe(only);
+	expect(appendModelHistoryReinstall(only, schema, schema)).toBe(only);
+	// The published v9 install is not a trigger-only migration.
+	expect(() =>
+		finalizeResourceMigration(
+			modelHistoryContractOnlySql("sqlite", "model-history-v9"),
+			schema,
+			schema,
+		),
+	).toThrow();
+	const migrated = new Database(":memory:");
+	const clean = new Database(":memory:");
+	try {
+		for (const db of [migrated, clean]) db.exec(fixtureDDL(schema));
+		migrated.exec(renderModelHistoryRevisionSqlV9("sqlite"));
+		migrated.exec(only);
+		clean.exec(renderModelHistoryRevisionSql("sqlite"));
+		expect(triggerCatalog(migrated)).toEqual(triggerCatalog(clean));
+	} finally {
+		migrated.close();
+		clean.close();
+	}
 });
 
 test("the real trigger-only migration replaces v7 with a clean v8 install", () => {
@@ -1286,7 +1331,7 @@ test("dropping narrator_tool_calls.output_json needs the side copy and every sup
 	const before = snapshot(target.idx - 1);
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
-	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const prefix = migrationBackfillPrefix(before, after, "sqlite");
 	// Every superseded contract's triggers go first: a hash hole can replay v6 or v7 on a v8
 	// database in the same batch, and their triggers name the column too.
 	expect(prefix.startsWith("DROP TRIGGER IF EXISTS model_history_v1_")).toBe(true);
@@ -1300,14 +1345,14 @@ test("dropping narrator_tool_calls.output_json needs the side copy and every sup
 	expect(sql.endsWith(generatedModelHistoryTriggerSuffix(before, after, "sqlite"))).toBe(true);
 	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
 	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
-	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(sql, before, after, "sqlite")).toBe(sql);
 
 	// The bare drop is refused, then repaired by the generator.
 	const bare = sql.slice(prefix.length);
 	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
 		"requires the narrator_tool_outputs copy first",
 	);
-	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	expect(prependMigrationBackfills(bare, before, after, "sqlite")).toBe(sql);
 	// A copy that would overwrite the side row (the current result) is not the canonical one.
 	const overwrite = sql.replace(
 		"ON CONFLICT (`tool_call_id`) DO NOTHING;",
@@ -1318,7 +1363,7 @@ test("dropping narrator_tool_calls.output_json needs the side copy and every sup
 	// The drop runs on a v8 database: the v8 triggers go first, the copy lands, v9 replaces them.
 	const fixtureBefore = modelHistoryToolOutputSnapshot();
 	const fixtureAfter = modelHistoryToolOutputOnlySnapshot();
-	const retirement = narratorCounterRetirementPrefix(fixtureBefore, fixtureAfter, "sqlite");
+	const retirement = migrationBackfillPrefix(fixtureBefore, fixtureAfter, "sqlite");
 	const migrated = new Database(":memory:");
 	const clean = new Database(":memory:");
 	try {
@@ -1330,7 +1375,7 @@ test("dropping narrator_tool_calls.output_json needs the side copy and every sup
 			INSERT INTO narrator_tool_outputs(tool_call_id, output_json) VALUES ('moved', '"current"');`);
 		migrated.exec(retirement);
 		migrated.exec("ALTER TABLE narrator_tool_calls DROP COLUMN output_json");
-		migrated.exec(renderModelHistoryRevisionSql("sqlite"));
+		migrated.exec(renderModelHistoryRevisionSqlV9("sqlite"));
 		expect(
 			migrated
 				.query(
@@ -1342,7 +1387,7 @@ test("dropping narrator_tool_calls.output_json needs the side copy and every sup
 			{ id: "moved", output: '"current"' },
 		]);
 		clean.exec(fixtureDDL(fixtureAfter));
-		clean.exec(renderModelHistoryRevisionSql("sqlite"));
+		clean.exec(renderModelHistoryRevisionSqlV9("sqlite"));
 		expect(triggerCatalog(migrated)).toEqual(triggerCatalog(clean));
 	} finally {
 		migrated.close();

@@ -63,6 +63,7 @@ export type SessionNamespace =
 	| "chat-draft"
 	| "permission-draft"
 	| "ask-draft"
+	| "workspace-binding"
 	| "ui-flag";
 
 /**
@@ -93,6 +94,9 @@ const NAMESPACE_KEY_CAPS: Record<SessionNamespace, number> = {
 	"chat-draft": 12,
 	"permission-draft": 24,
 	"ask-draft": 24,
+	// One short marker per session visited: apart from `ui-flag`, or a few visits would evict
+	// a dismissed notice.
+	"workspace-binding": 48,
 	"ui-flag": 16,
 };
 

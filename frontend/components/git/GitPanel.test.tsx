@@ -1013,7 +1013,9 @@ describe("GitPanel", () => {
 		);
 		await waitForWorkspace(() =>
 			initial.state === "ready"
-				? container.textContent?.includes("Changes") === true
+				? // The tab label shows at once; the rows with the bulk buttons come later, from the list worker.
+					container.textContent?.includes("Changes") === true &&
+					container.querySelector("[data-git-section-count]") !== null
 				: container.textContent?.includes(i18n.t(`git:workspace.${initial.state}`)) === true,
 		);
 		return {

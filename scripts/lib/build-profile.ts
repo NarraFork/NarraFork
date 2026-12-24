@@ -28,7 +28,8 @@ const DIAGNOSTIC_PROFILE: BuildProfile = Object.freeze({
 });
 const RELEASE_PROFILE: BuildProfile = Object.freeze({
 	name: "release",
-	compileArgs: Object.freeze(["--minify"]),
+	// Kept names let CPU profiles and the main-thread profiler name the code that ran.
+	compileArgs: Object.freeze(["--minify", "--keep-names"]),
 });
 
 function isEnabled(value: string | undefined): boolean {

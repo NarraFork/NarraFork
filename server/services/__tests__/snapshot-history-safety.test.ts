@@ -510,6 +510,53 @@ describe("origin-bound derived history cleanup", () => {
 		expect(narratorState(child)?.status).toBe("idle");
 	});
 
+	for (const mode of ["truncate", "block", "after-restore"]) {
+		test(`${mode}: 2048 orphan child messages are not direct question targets`, async () => {
+			const { narratorId, cwd } = fixture();
+			const boundary = addMessage(narratorId, [{ type: "text", text: "keep" }], 0);
+			const toolUseId = "orphan-batch";
+			const selected = addMessage(narratorId, [{ type: "tool_use", id: toolUseId, name: "Agent" }]);
+			const child = addChild(cwd, narratorId, addAgentCall(narratorId, selected, toolUseId));
+			insertBulkHistory(
+				Array.from({ length: 2048 }, () => ({
+					id: generateId(),
+					narratorId: child,
+					parentToolUseId: toolUseId,
+					role: "assistant" as const,
+					contentJson: [],
+					createdAt: now,
+				})),
+			);
+			const prepared = spyOn(sqlite, "prepare");
+			if (mode === "block") {
+				await narratorService.deleteMessageBlock(narratorId, selected, 0, { skipRevert: true });
+			} else {
+				const restore = spyOn(scopedRevert, "revertNarratorScopedForMessages").mockImplementation(
+					async () => appliedTestFiles([]),
+				);
+				const result = await narratorService.deleteMessagesAfter(narratorId, boundary, {
+					skipRevert: mode === "truncate",
+				});
+				expect(result.deletedMessageIds).toEqual([selected]);
+				if (mode === "after-restore") {
+					expect(restore.mock.calls[0]?.[1]).toEqual([selected]);
+					expect(result.revertResult?.historyCommitted).toBe(true);
+				} else expect(restore).not.toHaveBeenCalled();
+			}
+			// Include replanning and archiving, but never a ledger or question probe per orphan.
+			expect(prepared.mock.calls.length).toBeGreaterThan(0);
+			expect(prepared.mock.calls.length).toBeLessThan(256);
+			expect(messageRefs(boundary)).toHaveLength(1);
+			expect(messageBlocks(selected)).toBeUndefined();
+			expect(
+				db.query.narratorMessages
+					.findFirst({ where: eq(narratorMessages.narratorId, child) })
+					.sync(),
+			).toBeUndefined();
+			expect(narratorState(child)?.status).toBe("archived");
+		});
+	}
+
 	test("range and derived child row budgets reject before deleting any history", async () => {
 		const { narratorId, cwd } = fixture();
 		const selected = addMessage(narratorId, [

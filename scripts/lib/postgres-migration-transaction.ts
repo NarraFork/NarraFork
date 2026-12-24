@@ -23,7 +23,7 @@ import {
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./generated-model-history-triggers";
-import { prependNarratorCounterRetirement } from "./narrator-counter-retirement";
+import { prependMigrationBackfills } from "./migration-backfills";
 import { runPostgresKit } from "./postgres-kit";
 import {
 	CURRENT_SNAPSHOT,
@@ -857,10 +857,10 @@ export async function executePostgresMigrations(
 					{ tables: snapshot.tables },
 					"postgres",
 				);
-			// Dropping the narrators counter columns starts with their narrator_runtime backfill.
+			// Apply required backfills before Drizzle drops columns or adds constraints.
 			const generatedSql = onlyContract
 				? modelHistoryContractOnlySql("postgres", onlyContract)
-				: prependNarratorCounterRetirement(
+				: prependMigrationBackfills(
 						appendGeneratedModelHistoryTriggers(
 							rawSql,
 							triggerContract ? modelHistoryTriggerSuffix("postgres", triggerContract) : "",

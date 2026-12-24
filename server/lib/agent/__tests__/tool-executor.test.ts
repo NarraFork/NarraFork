@@ -72,6 +72,7 @@ import { dangerCancelTool, dangerConfirmTool } from "../tools/danger-reflection"
 import { EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME } from "../tools/exit-plan-reflection";
 import { knowledgeCreateTool } from "../tools/knowledge-edit";
 import { questionTool } from "../tools/question";
+import { agentTool } from "../tools/task";
 import { teamTool } from "../tools/team";
 import {
 	type AgentConfig,
@@ -1159,6 +1160,49 @@ describe("executeTool update admission gate", () => {
 		expect(results[2]?.output).toContain("not allowed");
 		expect(results.slice(3).every((result) => !result.isError)).toBe(true);
 		expect(executed.sort()).toEqual(["Agent", "Bash", "Watch"]);
+	});
+
+	test("an Agent launch without a title is refused before anyone is asked to approve it", async () => {
+		const execute = mock(async () => ({ output: "Agent started" }));
+		toolRegistry.register({ ...agentTool, execute });
+		const permission = mock(async () => ({ behavior: "allow" as const }));
+		const input = { task: "work", workdir: "/tmp/elsewhere" };
+
+		const refused = await executeTool(
+			{ toolUseId: "agent-untitled", name: "Agent", input },
+			makeConfig(permission),
+		);
+		expect(refused.isError).toBe(true);
+		expect(refused.output).toContain("needs a title");
+		expect(permission).not.toHaveBeenCalled();
+
+		const started = await executeTool(
+			{ toolUseId: "agent-titled", name: "Agent", input: { ...input, title: "Work" } },
+			makeConfig(permission),
+		);
+		expect(started.output).toBe("Agent started");
+		expect(permission).toHaveBeenCalledTimes(1);
+		expect(execute).toHaveBeenCalledTimes(1);
+	});
+
+	test("other tools are still asked about before their arguments are checked", async () => {
+		// Some permission steps repair the input (AskUserQuestion) or rewrite it (a plan path).
+		toolRegistry.register({
+			name: TEST_TOOL_NAME,
+			description: "input repaired by the permission step",
+			parameters: z.object({ value: z.string() }),
+			execute: async (args) => ({ output: String(args.value) }),
+		});
+		const permission = mock(async () => ({
+			behavior: "allow" as const,
+			updatedInput: { value: "repaired" },
+		}));
+		const result = await executeTool(
+			{ toolUseId: "repaired-input", name: TEST_TOOL_NAME, input: {} },
+			makeConfig(permission),
+		);
+		expect(permission).toHaveBeenCalledTimes(1);
+		expect(result.output).toBe("repaired");
 	});
 
 	test("phase two pauses a new Agent launch before creation", async () => {

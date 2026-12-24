@@ -41,6 +41,22 @@ beforeAll(() => {
 		.run();
 });
 
+test("public history and live messages hide the authenticated canvas coordinates", () => {
+	const message = {
+		role: "user",
+		contentText: "Keep this",
+		origin: "user",
+		originLabel: "canvas:v1:session:private",
+	};
+	const expected = { ...message, originLabel: "canvas" };
+	expect(projectPublicNarratorPayload("destination", [message])).toEqual([expected]);
+	expect(projectPublicNarratorEvent("destination", { type: "user_message", message })).toEqual({
+		type: "user_message",
+		message: expected,
+	});
+	expect(message.originLabel).toBe("canvas:v1:session:private");
+});
+
 async function fixture(toolName = "GenUI") {
 	const narratorId = generateId();
 	const messageId = generateId();

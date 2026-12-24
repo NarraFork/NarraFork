@@ -1,4 +1,6 @@
+import { isAggregationValue } from "@shared/aggregation-migration";
 import { SUPPORTED_LOCALES } from "@shared/i18n-locales";
+import { parseModelSelection, UNAVAILABLE_MODEL_PREFIX } from "@shared/model-selection";
 import { z } from "zod";
 
 export const localeSchema = z.enum(SUPPORTED_LOCALES);
@@ -79,7 +81,21 @@ export const commandSchema = z.object({
 		.optional(),
 	modelOverride: z
 		.object({
-			model: z.string().min(1).max(100),
+			model: z
+				.string()
+				.trim()
+				.min(1)
+				// Migration can leave a pin with its whole upstream channel id.
+				.max(1024)
+				// The list is saved as a whole: a retired choice in one command must not block the
+				// others. Running that command is refused instead (COMMAND_MODEL_UNAVAILABLE).
+				.refine(
+					(value) =>
+						!!parseModelSelection(value) ||
+						isAggregationValue(value) ||
+						value.startsWith(UNAVAILABLE_MODEL_PREFIX),
+					"Invalid model selection",
+				),
 			mode: z.enum(["temporary", "permanent"]),
 		})
 		.optional(),

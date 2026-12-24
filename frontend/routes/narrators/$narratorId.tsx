@@ -1,3 +1,4 @@
+import { CanvasRouteContext } from "@frontend/components/gen-ui/canvas-navigation";
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { Alert, Box, Button, Center, Drawer, Group, Loader, Stack, Text } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
@@ -146,6 +147,11 @@ function NarratorDetailPage() {
 	const router = useRouter();
 	// loose search params
 	const search = useSearch({ strict: false }) as any;
+	const canvas = typeof search?.canvas === "string" ? search.canvas : null;
+	const canvasRoute = useMemo(
+		() => (canvas && !REMOTE_BUILD ? { narratorId, href: canvas } : null),
+		[narratorId, canvas],
+	);
 	const from = search?.from as string | undefined;
 	const workspaceId = search?.workspaceId as string | undefined;
 	const fromWorkspace = from === "workspace" && !!workspaceId;
@@ -154,6 +160,8 @@ function NarratorDetailPage() {
 	const hashMessageId = location.hash?.startsWith("msg-") ? location.hash.slice(4) : undefined;
 	// scrollTo search param takes precedence over hash-based highlight
 	const highlightMessageId = scrollToMessageId ?? hashMessageId;
+	const { taskJumpId } = location.state;
+	const highlightRequestId = typeof taskJumpId === "string" ? taskJumpId : undefined;
 	// Global search passes the matched term, so the jump lands on the row that contains it.
 	const highlightNeedle =
 		typeof search?.find === "string" && search.find ? search.find.slice(0, 64) : undefined;
@@ -193,7 +201,7 @@ function NarratorDetailPage() {
 		? // dynamic JSON structure
 			((narrator as any).traits as string[]).includes("team")
 		: false;
-	const monitoring = search?.view === "monitor" || !!highlightMessageId;
+	const monitoring = search?.view === "monitor" || !!highlightMessageId || !!canvasRoute;
 	// A coordinator's own page hosts its team: the dock's team panels, the badge's popover, and
 	// the conversation's team mode (Team calls as chips, team events as dividers).
 	// dynamic JSON structure
@@ -696,32 +704,35 @@ function NarratorDetailPage() {
 						narratorId={narratorId}
 						isMobile={isMobile}
 						renderChat={({ compact, onHeaderPointerDown, onViewSubagentSession }) => (
-							<Suspense fallback={<NarratorPanelSkeleton />}>
-								<NarratorPanel
-									narratorId={narratorId}
-									narrator={narrator}
-									ownsHorizontalSafeArea={isMobile}
-									compact={compact}
-									onHeaderPointerDown={isMobile ? undefined : onHeaderPointerDown}
-									onViewSubagentSession={onViewSubagentSession}
-									highlightMessageId={highlightMessageId}
-									highlightNeedle={highlightNeedle}
-									appendInputRef={isMobile && !isSubagent ? appendInputRef : undefined}
-									terminalOpen={isMobile && !isSubagent ? drawerOpened : undefined}
-									onToggleTerminal={
-										isMobile && !isSubagent
-											? drawerOpened
-												? closeDrawer
-												: openDrawerWithTerminal
-											: undefined
-									}
-									onBack={hasBack ? onBack : undefined}
-									specPanelOpen={isMobile ? specDrawerOpened : undefined}
-									onToggleSpecPanel={
-										isMobile ? (specDrawerOpened ? closeSpecDrawer : openSpecDrawer) : undefined
-									}
-								/>
-							</Suspense>
+							<CanvasRouteContext.Provider value={canvasRoute}>
+								<Suspense fallback={<NarratorPanelSkeleton />}>
+									<NarratorPanel
+										narratorId={narratorId}
+										narrator={narrator}
+										ownsHorizontalSafeArea={isMobile}
+										compact={compact}
+										onHeaderPointerDown={isMobile ? undefined : onHeaderPointerDown}
+										onViewSubagentSession={onViewSubagentSession}
+										highlightMessageId={highlightMessageId}
+										highlightRequestId={highlightRequestId}
+										highlightNeedle={highlightNeedle}
+										appendInputRef={isMobile && !isSubagent ? appendInputRef : undefined}
+										terminalOpen={isMobile && !isSubagent ? drawerOpened : undefined}
+										onToggleTerminal={
+											isMobile && !isSubagent
+												? drawerOpened
+													? closeDrawer
+													: openDrawerWithTerminal
+												: undefined
+										}
+										onBack={hasBack ? onBack : undefined}
+										specPanelOpen={isMobile ? specDrawerOpened : undefined}
+										onToggleSpecPanel={
+											isMobile ? (specDrawerOpened ? closeSpecDrawer : openSpecDrawer) : undefined
+										}
+									/>
+								</Suspense>
+							</CanvasRouteContext.Provider>
 						)}
 					>
 						{!isMobile && (

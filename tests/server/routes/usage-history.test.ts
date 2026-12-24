@@ -118,7 +118,9 @@ describe("usage history user filters and authorization", () => {
 	});
 	test("passes userId through both list modes", async () => {
 		await app.request("/?pagination=cursor&userId=alice-id");
-		expect(listUsageHistoryCursor).toHaveBeenCalledWith({ userId: "alice-id" }, 50, undefined);
+		expect(listUsageHistoryCursor).toHaveBeenCalledWith({ userId: "alice-id" }, 50, undefined, {
+			signal: expect.any(AbortSignal),
+		});
 		await app.request("/?userId=__unattributed__");
 		expect(listUsageHistory).toHaveBeenCalledWith(
 			{ userId: "__unattributed__" },
@@ -418,7 +420,9 @@ describe("usage history pagination route", () => {
 			nextCursor: "next-cursor",
 			limit: 2,
 		});
-		expect(listUsageHistoryCursor).toHaveBeenCalledWith({}, 2, undefined);
+		expect(listUsageHistoryCursor).toHaveBeenCalledWith({}, 2, undefined, {
+			signal: expect.any(AbortSignal),
+		});
 	});
 
 	test("keeps the legacy page response shape", async () => {

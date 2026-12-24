@@ -16,7 +16,7 @@ describe("subagent fixed effort map validation", () => {
 		expect(validateSubagentModelReasoningEffortsInput({})).toEqual({});
 		for (const type of SUBAGENT_POOL_TYPES) {
 			for (const effort of REASONING_EFFORT_VALUES) {
-				const input = { [type]: { "__agg__:pool:provider:model [note]": effort } };
+				const input = { [type]: { "provider:channel:model [note]": effort } };
 				expect(validateSubagentModelReasoningEffortsInput(input)).toEqual(input);
 			}
 		}
@@ -53,6 +53,8 @@ describe("subagent fixed effort map validation", () => {
 			{ explore: [] },
 			{ explore: null },
 			{ explore: { "": "high" } },
+			{ explore: { "__agg__:pool:provider:model": "high" } },
+			{ explore: { "__unavailable__:pool": "high" } },
 			...["auto", "inherit", "", "HIGH", null, 1, {}].map((value) => ({
 				explore: { model: value },
 			})),

@@ -166,7 +166,8 @@ function Cards({ task, view }: { task: string; view: View }) {
 			const call = tc as { toolName: string; inputJson?: unknown };
 			return getSummary(call.toolName, call.inputJson, {}, adapterLabels);
 		},
-		isExpanded: () => false,
+		// The task row belongs to the opened card; the folded one is a single line.
+		isExpanded: () => true,
 	};
 	seq = 0;
 	const report =
@@ -234,10 +235,10 @@ export function cards() {
 		const paper = card.firstElementChild as HTMLElement | null;
 		const row = card.querySelector<HTMLElement>("[data-testid=subagent-task]");
 		const late = card.querySelector<HTMLElement>("[data-testid=subagent-late]");
-		const header = row?.parentElement ?? null;
-		const headerBottom = header
-			? header.getBoundingClientRect().bottom -
-				Number.parseFloat(getComputedStyle(header).paddingBottom)
+		const meta = row?.closest<HTMLElement>("[data-subagent-meta]") ?? null;
+		const metaBottom = meta
+			? meta.getBoundingClientRect().bottom -
+				Number.parseFloat(getComputedStyle(meta).paddingBottom)
 			: 0;
 		const rowBox = row?.getBoundingClientRect();
 		return {
@@ -246,7 +247,7 @@ export function cards() {
 			painted: paper ? Math.round(paper.getBoundingClientRect().height * 10) / 10 : 0,
 			row: row?.textContent ?? null,
 			rowFits: row ? row.scrollHeight <= row.clientHeight + 1 : null,
-			rowInHeader: rowBox ? rowBox.bottom <= headerBottom + 0.5 : null,
+			rowInMeta: rowBox ? rowBox.bottom <= metaBottom + 0.5 : null,
 			rowHeight: rowBox?.height ?? null,
 			lineXs,
 			link:

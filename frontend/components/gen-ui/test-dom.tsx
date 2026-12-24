@@ -52,6 +52,8 @@ export function setupGenUiDom(
 		},
 		async dispose() {
 			await act(async () => root.unmount());
+			// A query notification queued before the unmount still runs, and React reads `window`.
+			await Bun.sleep(0);
 			for (const [key, value] of saved) {
 				if (value) Object.defineProperty(globalThis, key, value);
 				else Reflect.deleteProperty(globalThis, key);

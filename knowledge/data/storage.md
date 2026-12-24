@@ -23,6 +23,10 @@ anchors:
   - server/services/storage-history-mutations.ts
   - server/services/storage-history-runtime.ts
   - server/lib/db-worker/storage-history-query.ts
+  - server/lib/canvas-question-sql.ts
+  - server/lib/db-worker/__tests__/module-boundary.test.ts
+  - server/lib/db-worker/__tests__/storage-history-query.test.ts
+  - server/services/__tests__/database-cleanup-workers.test.ts
   - server/services/storage-scan-queries.ts
   - shared/storage-categories.ts
   - shared/storage-retention.ts
@@ -49,7 +53,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: b105ad3b0f5ba12563a527ba3cd8a8f8713eeb9b
+verified_at: 1277f7815766cdab3958acdb912f11584dfbd2c2
 ---
 # 存储管理与清理
 
@@ -69,7 +73,8 @@ verified_at: b105ad3b0f5ba12563a527ba3cd8a8f8713eeb9b
 - 孤儿上传目录清理（`storage-service.ts:cleanupOrphanedUploads`）：会话 ID 与“哪些会话的消息引用了图片”都在读 Worker 上按 ID 分页读取（每页 256，`worker-required`）；引用判断在 SQL 里做（`storage/upload-reference-predicate.ts:uploadReferencePredicate`，SQLite 用 json1、PG 用 jsonb），只有 owner ID 越过 Worker 边界。删目录前再按主键查一次会话是否存在（`narratorExistsNow`），分页读之后新建的会话保留目录。
 - 聊天附件清理（`storage-service.ts:cleanupOrphanedChatAttachments`）：过期草稿的删除语句自带草稿条件（`message_id IS NULL` 且超期），读之后被消息认领的草稿不删，只删实际删掉的行对应的文件；房间目录删除前按主键复查房间（`chatRoomExistsNow`）；没有行的附件文件若仍在发布中（`isChatAttachmentPublishing`）或删除前查到已入库（`chatAttachmentRecordedNow`）则保留。
 - 历史保留策略（`/api/storage/database/history`：`jobs`、`preview`、`cleanup`、`cancel`，请求体上限 8192 字节）有两个目标 `toolCallPayloads` 与 `messageHistory`（`shared/storage-retention.ts`），规则存 `settings.storageRetention.<target>`（`retentionDays` 1..36500 或 null，`autoCleanup` 默认关）；`storage-history-runtime.ts:startStorageHistoryRetention` 启动自动清理并在设置变化时重新对账；实际改写在 `storage-history-mutations.ts`，不删除 refs 和执行回执，`Write/Edit/StructSed/GenUI` 的输入不被清除，因为旧版首次触碰文件的重建还要用（`retainsStorageReplayInput`）。
-- 工具结果在旁表 `narrator_tool_outputs`（见[工具调用记录](../narrator/messages/tool-calls.md)）：数据库清理的「清空工具载荷」删旁表行、置空账本输入并把 `output_cleared` 置回 0；单条历史清理把清理标记写进旁表行。大小统计和预览样本按 `toolOutputSql` 读结果。
+- 工具结果在旁表 `narrator_tool_outputs`（见[工具调用记录](../narrator/messages/tool-calls.md)）：数据库清理的「清空工具载荷」删旁表行、置空账本输入并把 `output_cleared` 置回 0；单条历史清理把清理标记写进旁表行。服务内部载荷清理的大小统计与预览样本通过 `toolOutputBytesSql` 取大小；候选按 rowid 每页最多 128 条，写事务按主键复核清理条件。
+- 两套清理的候选与写入都保护未回答的 GenUI 请求创建凭证和当前展示证据。`canvas-question-sql.ts` 通过 `artifacts.tool_call_id` 与 `narrator_questions.canvas_id` 找当前展示；无资源绑定的旧请求用 `canvas_tool_call_id`。保留策略也跳过这些调用所在的消息。已答或已撤回不再阻止清理。
 - 工具调用被清理的状态是显式列 `narrator_tool_calls.output_cleared`：`storage-history-mutations.ts` 在写入 `clearedToolOutput()` 标记的同时置 1，其它写结果的路径（结果落库、中断、重启恢复、重跑重置）和 `database-cleanup-service.ts` 的整列清空都把它置回 0，所以它始终等于「结果是清理标记」。读者一律用 `shared/narrator-blocks/retention.ts:clearedToolOutputSql()`（返回这一列），不探测结果内容；候选扫描（`lib/db-worker/storage-history-query.ts`）用它排除已清理的行。列出现前就清理过的旧行由删结果列的迁移（SQLite 0285、PG 0102）按旧列补标；`ensureColumns` 补列时执行 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL`，按旁表行补标（见[表结构](schema.md)）。旧归档没有这一列时，导入按归档结果推导（`data-portability.ts:DERIVED_IMPORT_COLUMNS`）；有这一列时，导入写完旁表行后仍按结果把清理标记的调用补成 1（`copyImportedToolOutputs`），因为读者只信这一列，归档里过期的 0 会让工具详情露出清理时保留的输入。
 - 旧的 `/database/preview`、`/database/cleanup` 在 `target=toolCallPayloads` 时转入同一套历史作业（`routes/storage.ts`），所以旧客户端也不会同步删。
 - 区块回填：`GET /blocks/backfill`、`POST /blocks/backfill/pause`、`POST /blocks/projection`；前端 `BlockBackfillCard` 只在回填进行时显示。

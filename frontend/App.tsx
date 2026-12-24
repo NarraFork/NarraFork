@@ -60,7 +60,7 @@ import {
 	RouteChunkErrorBoundary,
 	RoutePendingIndicator,
 } from "./components/common/RouteChunkErrorBoundary";
-import { isPublicNarratorSharePath } from "./lib/app-path-classify";
+import { isPublicSharePath } from "./lib/app-path-classify";
 import { getRouterBasepath } from "./lib/base-path";
 import i18n from "./lib/i18n";
 import { queryClient } from "./lib/query-client";
@@ -297,7 +297,7 @@ export function App({ history }: { history: RouterHistory }) {
 	const subscribe = React.useCallback((notify: () => void) => history.subscribe(notify), [history]);
 	const isPublicShare = React.useSyncExternalStore(
 		subscribe,
-		() => isPublicNarratorSharePath(history.location.pathname, getRouterBasepath()),
+		() => isPublicSharePath(history.location.pathname, getRouterBasepath()),
 		() => false,
 	);
 	const routeContent = (

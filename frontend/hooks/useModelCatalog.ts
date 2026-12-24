@@ -1,3 +1,4 @@
+import { parseAutoModelValue } from "@shared/auto-model";
 import type { ModelDescription } from "@shared/model-catalog/schema/api";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import {
@@ -23,7 +24,6 @@ export const modelCatalogKeys = {
 			input.scope ?? "all",
 			input.q ?? "",
 			input.sourceModelId ?? "",
-			input.aggregationId ?? "",
 			input.cursor ?? "",
 			input.limit ?? 40,
 		] as const,
@@ -127,6 +127,35 @@ export function useModelOptions(input: ModelCatalogOptionsInput, opened: boolean
 	});
 }
 
+/** An unobserved auto trigger needs just one projected provider. Do not read settings,
+ * warm the entire picker, or populate concreteValue/usage/parameter state from it. */
+export function useAutoSourcePreview(
+	value: string | null | undefined,
+	enabled: boolean,
+	narratorId?: string,
+) {
+	const { generation, hasToken } = useSyncExternalStore(
+		subscribeAuth,
+		getAuthSnapshot,
+		getAuthSnapshot,
+	);
+	const modelId = parseAutoModelValue(value);
+	return useQuery({
+		queryKey: ["model-catalog", "source-preview", generation, narratorId ?? null, modelId],
+		enabled: enabled && !!modelId && hasToken,
+		queryFn: async ({ signal }) => {
+			if (!modelId || generation !== getAuthSnapshot().generation)
+				throw new DOMException("Session changed", "AbortError");
+			const data = await modelCatalogApi.sourcePreview(modelId, narratorId, { signal });
+			if (generation !== getAuthSnapshot().generation)
+				throw new DOMException("Session changed", "AbortError");
+			return data;
+		},
+		retry: false,
+		staleTime: 30000,
+		gcTime: 60000,
+	});
+}
 /** Prefer the already-authorized narrator DTO; never fetch its default placeholder. */
 export function useRuntimeModel({
 	model,

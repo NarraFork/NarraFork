@@ -7,7 +7,7 @@ import enNarrator from "../locales/en/narrator.json";
 import en from "../locales/en/publicShare.json";
 import zhNarrator from "../locales/zh-CN/narrator.json";
 import zh from "../locales/zh-CN/publicShare.json";
-import { isPublicNarratorSharePath } from "./app-path-classify";
+import { isPublicSharePath } from "./app-path-classify";
 import { getNamespacesForPath } from "./i18n";
 
 const entrySource = (file: string) => readFileSync(join(import.meta.dir, "..", file), "utf8");
@@ -20,24 +20,25 @@ describe("public narrator share entry isolation", () => {
 			"/shared/narrators/example",
 			"/shared/narrators/example#token=secret",
 			"/shared/narrators/example/unknown",
+			"/shared/artifacts",
+			"/shared/artifacts/example#token=secret",
+			"/shared/artifacts/example/unknown",
 		])
-			expect(isPublicNarratorSharePath(path)).toBe(true);
+			expect(isPublicSharePath(path)).toBe(true);
 		for (const path of ["/narrators/example", "/shared/narrators-other", "/login", "/"])
-			expect(isPublicNarratorSharePath(path)).toBe(false);
+			expect(isPublicSharePath(path)).toBe(false);
 	});
 	test("strips only the actual deployment prefix", () => {
-		expect(isPublicNarratorSharePath("/nf/shared/narrators/example", "/nf/")).toBe(true);
-		expect(isPublicNarratorSharePath("/proxy/7778/shared/narrators/example", "/proxy/7778")).toBe(
-			true,
-		);
-		expect(isPublicNarratorSharePath("/nf-other/shared/narrators/example", "/nf")).toBe(false);
-		expect(isPublicNarratorSharePath("/nf/narrators/example", "/nf")).toBe(false);
+		expect(isPublicSharePath("/nf/shared/narrators/example", "/nf/")).toBe(true);
+		expect(isPublicSharePath("/proxy/7778/shared/narrators/example", "/proxy/7778")).toBe(true);
+		expect(isPublicSharePath("/nf-other/shared/narrators/example", "/nf")).toBe(false);
+		expect(isPublicSharePath("/nf/narrators/example", "/nf")).toBe(false);
 	});
 	test("history covers entering and leaving the isolated surface", () => {
 		const history = createMemoryHistory({ initialEntries: ["/nf/login"] });
 		const states: boolean[] = [];
 		const unsubscribe = history.subscribe(() =>
-			states.push(isPublicNarratorSharePath(history.location.pathname, "/nf")),
+			states.push(isPublicSharePath(history.location.pathname, "/nf")),
 		);
 		history.push("/nf/shared/narrators/a#token=first");
 		history.push("/nf/shared/narrators/b#token=second");
@@ -49,14 +50,14 @@ describe("public narrator share entry isolation", () => {
 	test("root bypass does not depend on whether an existing JWT is valid", () => {
 		const root = entrySource("components/AppRootLayout.tsx");
 		expect(root).toContain(
-			'pathname === "/login" || pathname === "/oauth/authorize" || isPublicNarratorSharePath(pathname)',
+			'pathname === "/login" || pathname === "/oauth/authorize" || isPublicSharePath(pathname)',
 		);
 		expect(root).toContain("if (publicSurface || (publicPage && !getToken()))");
 		expect(root).toMatch(
 			/<I18nNamespaceGate namespaces=\{getNamespacesForPath\(pathname\)\}>\s*<Outlet \/>\s*<\/I18nNamespaceGate>/,
 		);
 		expect(root).toContain("if (isStandaloneWindowPath(pathname)) return <Outlet />;");
-		expect(root).not.toContain("isPublicNarratorSharePath(pathname) && !getToken()");
+		expect(root).not.toContain("isPublicSharePath(pathname) && !getToken()");
 	});
 	test("public bootstrap does not install authenticated hosts", () => {
 		const main = entrySource("main.tsx");
@@ -95,6 +96,11 @@ describe("public share wiring guards", () => {
 			"publicShare",
 		]);
 		expect(getNamespacesForPath("/narrators/id")).toContain("narrator");
+		expect(getNamespacesForPath("/shared/artifacts/id")).toEqual(["common", "errors", "artifacts"]);
+		expect(getNamespacesForPath("/artifacts")).toContain("artifacts");
+		expect(isPublicSharePath("/nf/shared/artifacts/id", "/nf")).toBe(true);
+		expect(isPublicSharePath("/shared/artifacts-priv")).toBe(false);
+		expect(isPublicSharePath("/artifacts")).toBe(false);
 	});
 	test("public and management copy have matching English and Chinese keys", () => {
 		expect(keys(en)).toEqual(keys(zh));
@@ -107,6 +113,11 @@ describe("public share wiring guards", () => {
 			"./public-share-api.ts",
 			"./public-share-session.ts",
 			"../routes/shared.narrators.$shareId.tsx",
+			"../routes/shared.artifacts.$shareId.tsx",
+			"../components/artifacts/PublicArtifactPage.tsx",
+			"../components/artifacts/ArtifactPreview.tsx",
+			"../components/gen-ui/builtin-runtime.ts",
+			"./public-artifact-api.ts",
 		];
 		for (const path of paths) {
 			const source = await readFile(new URL(path, import.meta.url), "utf8");
