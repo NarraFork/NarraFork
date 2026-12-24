@@ -71,7 +71,7 @@ describe("independent storage retention settings", () => {
 			...defaults,
 			toolCallPayloads: { retentionDays: 30, autoCleanup: false },
 		});
-		const response = await app("user").request("/settings");
+		const response = await app().request("/settings");
 		expect(response.status).toBe(200);
 		expect((await response.json()).storageRetention).toEqual(settings.storageRetention);
 	});

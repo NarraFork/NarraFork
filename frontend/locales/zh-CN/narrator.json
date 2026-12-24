@@ -1248,6 +1248,7 @@
 	"cmd_blacklist_title": "命令黑名单",
 	"cmd_blacklist_empty": "无命令黑名单",
 	"cmd_blacklist_placeholder": "输入命令模式...",
+	"cmd_pattern_regex_hint": "这条按字面匹配，不支持正则，可能永远不会命中。",
 	"cmd_deny_prompt_placeholder": "拒绝提示词...",
 	"permissionTargetLabel": "目标",
 	"permissionTargetAll": "全部目标",

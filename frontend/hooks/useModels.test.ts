@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import type { NarraForkSettings } from "@server/lib/settings";
+import { regularSettingsView } from "@server/lib/settings/regular-view";
 import { mergeModels, type ModelOption } from "../lib/constants";
 import {
 	classifyFallbackModelPresence,
@@ -7,6 +9,31 @@ import {
 } from "./useModels";
 
 describe("configured fallback models", () => {
+	test("regular users get the same configured models as administrators", () => {
+		const connection = (id: string) => ({
+			id,
+			name: `Name ${id}`,
+			prefix: id,
+			apiKey: "key",
+			baseUrl: "https://relay.example/v1",
+			defaultModel: "one",
+		});
+		const settings = {
+			customApiProviders: [
+				{ ...connection("relay"), protocol: "anthropic-messages" },
+				{ ...connection("off"), protocol: "openai-responses", disabled: true },
+				{ ...connection("empty"), protocol: "openai-responses", apiKey: "" },
+			],
+			nugProviders: [connection("nug"), { ...connection("nug-unset"), baseUrl: "" }],
+			agent: { defaultModel: "relay:one", summaryModel: "nug:two" },
+		};
+		const expected = getConfiguredFallbackModels(settings);
+		expect(expected.map((model) => model.value)).toEqual(["relay:one", "nug:one", "nug:two"]);
+		expect(
+			getConfiguredFallbackModels(regularSettingsView(settings as unknown as NarraForkSettings)),
+		).toEqual(expected);
+	});
+
 	test("injects defaults and current selections only for enabled configured prefixes", () => {
 		const models = getConfiguredFallbackModels({
 			customApiProviders: [

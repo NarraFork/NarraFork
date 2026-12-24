@@ -81,16 +81,17 @@ describe("speech settings API and persistence", () => {
 		expect(reloadSettings().speech).toEqual({ enabled: false, providers: [] });
 	});
 
-	test("every authenticated GET and admin PATCH response omits all speech credentials", async () => {
-		for (const role of ["admin", "user"] as const) {
-			const response = await app(role).request("/settings");
-			expect(response.status).toBe(200);
-			const body = await response.json();
-			expect(JSON.stringify(body.speech)).not.toContain("never-return");
-			expect(body.speech.providers[0]).toMatchObject({ hasApiKey: true, hasExtraHeaders: true });
-			expect(body.speech.providers[0]).not.toHaveProperty("apiKey");
-			expect(body.speech.providers[0]).not.toHaveProperty("extraHeaders");
-		}
+	test("GET and PATCH responses omit all speech credentials; regular users get no speech section", async () => {
+		const read = await app().request("/settings");
+		expect(read.status).toBe(200);
+		const body = await read.json();
+		expect(JSON.stringify(body.speech)).not.toContain("never-return");
+		expect(body.speech.providers[0]).toMatchObject({ hasApiKey: true, hasExtraHeaders: true });
+		expect(body.speech.providers[0]).not.toHaveProperty("apiKey");
+		expect(body.speech.providers[0]).not.toHaveProperty("extraHeaders");
+		const regular = await app("user").request("/settings");
+		expect(regular.status).toBe(200);
+		expect(await regular.json()).not.toHaveProperty("speech");
 		const response = await patch({ speech: { enabled: false } });
 		expect(response.status).toBe(200);
 		expect(JSON.stringify((await response.json()).speech)).not.toContain("never-return");

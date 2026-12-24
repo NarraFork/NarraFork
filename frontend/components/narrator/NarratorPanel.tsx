@@ -2872,21 +2872,25 @@ function NarratorPanelBody({
 						compactUsePrimaryModelOverride: "inherit",
 					});
 				}}
-				onSetAsDefault={() => {
-					void updateSettingsMutation
-						.mutateAsync({
-							agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
-						})
-						.then(
-							() => {
-								reflectionOverridesMutation.mutate({
-									id: narratorId,
-									compactUsePrimaryModelOverride: "inherit",
-								});
-							},
-							() => {},
-						);
-				}}
+				onSetAsDefault={
+					currentUser?.role !== "admin"
+						? undefined
+						: () => {
+								void updateSettingsMutation
+									.mutateAsync({
+										agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
+									})
+									.then(
+										() => {
+											reflectionOverridesMutation.mutate({
+												id: narratorId,
+												compactUsePrimaryModelOverride: "inherit",
+											});
+										},
+										() => {},
+									);
+							}
+				}
 				t={t}
 			/>
 			<Menu.Divider />

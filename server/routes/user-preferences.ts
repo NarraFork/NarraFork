@@ -16,6 +16,7 @@ import { userPreferencesLock } from "../lib/async-mutex";
 import { AppError, catalogError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
+import { assertNotificationWebhook } from "../lib/notification-webhook";
 import { saveSettings, settings } from "../lib/settings";
 import {
 	batchUpsertRecentTabsSchema,
@@ -723,6 +724,15 @@ userPreferencesRoutes.patch("/", async (c) => {
 					mergedBody.gatewayConfig,
 					existing?.gatewayConfig,
 				);
+			}
+		}
+		if (isRecord(mergedBody)) {
+			// A stored address sent back unchanged is not checked again.
+			for (const field of ["notifyDingtalkWebhook", "notifyFeishuWebhook"] as const) {
+				const webhook = mergedBody[field];
+				if (typeof webhook === "string" && webhook && webhook !== existing?.[field]) {
+					assertNotificationWebhook(webhook, c.get("user"));
+				}
 			}
 		}
 		const parsed = updateUserPreferencesSchema.safeParse(mergedBody);

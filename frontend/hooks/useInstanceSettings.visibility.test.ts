@@ -276,7 +276,7 @@ describe("compaction-only context settings", () => {
 		).toEqual(DEFAULT_CONTEXT_THRESHOLDS);
 		expect(hook).toContain("cloneDefaultContextThresholds()");
 		for (const size of ["standard", "large"]) {
-			expect(section).toContain(`DEFAULT_CONTEXT_THRESHOLDS.${size}.compactStart`);
+			expect(section).toContain(`props.contextThresholds.${size}.compactStart`);
 			expect(panel).toContain(`DEFAULT_CONTEXT_THRESHOLDS_DRAFT.${size}.compactStart`);
 			expect(modal).toContain(`DEFAULT_CONTEXT_THRESHOLDS_DRAFT.${size}.compactStart`);
 		}

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { ValidationError } from "../lib/errors";
+import { assertNotificationWebhook } from "../lib/notification-webhook";
 import {
 	notificationIdParamSchema,
 	notificationListQuerySchema,
@@ -15,7 +16,7 @@ import {
 import { sendTestDingtalk, sendTestFeishu } from "../services/notification-service";
 
 const testWebhookSchema = z.object({
-	webhook: z.string().min(1),
+	webhook: z.string().min(1).max(500),
 	secret: z.string().optional(),
 });
 
@@ -29,6 +30,7 @@ notificationRoutes.post("/test-dingtalk", async (c) => {
 	const body = await c.req.json();
 	const parsed = testWebhookSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	assertNotificationWebhook(parsed.data.webhook, c.get("user"));
 
 	try {
 		await sendTestDingtalk(parsed.data.webhook, parsed.data.secret ?? "");
@@ -43,6 +45,7 @@ notificationRoutes.post("/test-feishu", async (c) => {
 	const body = await c.req.json();
 	const parsed = testWebhookSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	assertNotificationWebhook(parsed.data.webhook, c.get("user"));
 
 	try {
 		await sendTestFeishu(parsed.data.webhook, parsed.data.secret ?? "");
