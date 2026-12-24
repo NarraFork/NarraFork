@@ -552,7 +552,7 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 				.replace(/::(?:text|bigint)/g, "")
 				.replace(/\$(\d+)/g, "?$1")
 				.replace(/\bILIKE\b/g, "LIKE")
-				.replace(/\(1 - GREATEST\([\s\S]*?\)\) AS rank_score/, "0 AS rank_score")
+				.replace(/\(1 - \(1 - \(1 - GREATEST\([\s\S]*? AS rank_score/, "0 AS rank_score")
 				.replace(/\bstrpos\(/g, "instr(")
 				.replace(/\bGREATEST\(/g, "max(")
 				.replace(
