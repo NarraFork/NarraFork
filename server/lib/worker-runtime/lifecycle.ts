@@ -1,5 +1,4 @@
 import { Worker as NodeWorker, type WorkerOptions as NodeWorkerOptions } from "node:worker_threads";
-import { hotSafe } from "../hot-safe";
 
 /** One live worker thread of this process, for memory diagnostics. */
 export interface LiveWorkerThread {
@@ -12,7 +11,11 @@ export interface LiveWorkerThread {
 	lastMessageAt: number | null;
 }
 
-const liveThreads = hotSafe("memory.workerThreads", () => new Set<LiveWorkerThread>());
+// Pinned like `hotSafe`, so a hot reload keeps listing the threads it leaves running. This
+// module imports nothing of ours: compiled-worker fixtures build it from a few copied files.
+const liveThreadsKey = Symbol.for("narrafork.liveWorkerThreads");
+const pinned = globalThis as unknown as { [liveThreadsKey]?: Set<LiveWorkerThread> };
+const liveThreads = (pinned[liveThreadsKey] ??= new Set());
 
 /** Every worker thread started through `WorkerHandle` that has not exited yet. */
 export function liveWorkerThreads(): readonly LiveWorkerThread[] {
