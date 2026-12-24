@@ -12,6 +12,7 @@ import {
 	INJECTION_HEADER_HEIGHT,
 } from "../measure/measure-injection-bubble";
 import { typographyMetrics } from "../pretext-fonts";
+import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import { MermaidBodyPart, toolSectionMermaidPart } from "./MermaidBodyPart";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
@@ -192,8 +193,13 @@ export function RenderCommunicationBubble({
 						height: measured.bodyHeight,
 						// A diagram may outgrow its estimate, but never displace a
 						// delivery warning or the disclosure beyond the measured frame.
-						overflowY: textExpanded || measured.fixedMessageFrame ? "auto" : "hidden",
-						overflowX: textExpanded || measured.fixedMessageFrame ? "auto" : "hidden",
+						overflowY: textExpanded ? "auto" : "hidden",
+						// The body is painted at its wrap width, wider than a frame shrunk to the
+						// longest line. That blank strip must not scroll: a horizontal bar would
+						// take height from the body and bring the vertical one with it. Wide code
+						// and tables scroll in their own boxes; only an enlarged diagram, whose
+						// vertical bar covers the right edge, still needs to scroll sideways.
+						overflowX: textExpanded && hasUnpredictableBlock(measured.blocks) ? "auto" : "hidden",
 						scrollbarWidth: "thin",
 					}}
 				>
