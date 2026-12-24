@@ -70,6 +70,6 @@
 	"devDependencies": {
 		"@types/node": "^22.10.2",
 		"@types/vscode": "^1.150.0",
-		"typescript": "^7.0.2"
+		"typescript": "^7.1.2"
 	}
 }
