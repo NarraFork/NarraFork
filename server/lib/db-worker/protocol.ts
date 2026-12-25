@@ -217,7 +217,7 @@ export interface StorageScanCleanupSummariesParams {
 
 /** Hard task budgets, including duplicated ids across the total and sample groups. */
 export const SESSION_PREVIEW_MAX_SAMPLES = 10;
-export const SESSION_PREVIEW_MAX_ID_ENTRIES = 10_000;
+export const SESSION_PREVIEW_MAX_ID_ENTRIES = 200_000;
 export const SESSION_PREVIEW_MAX_ID_LENGTH = 64;
 export const SESSION_PREVIEW_MAX_RELATIONS = 32;
 export const SESSION_PREVIEW_MAX_RELATION_FIELD_LENGTH = 64;

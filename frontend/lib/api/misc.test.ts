@@ -366,7 +366,7 @@ describe("misc APIs", () => {
 		);
 
 		await expect(
-			api.cleanupDatabase({ target: "toolCallPayloads", olderThanDays: 7 }),
+			api.startSessionCleanup({ target: "staleSessions", olderThanDays: 7 }),
 		).rejects.toThrow("Database vacuum is disabled on this backend");
 	});
 

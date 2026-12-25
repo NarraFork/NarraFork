@@ -100,6 +100,9 @@ export const DEFAULT_STALE_SESSION_DAYS = 90;
  */
 export const DEFAULT_TOOL_CALL_PAYLOAD_DAYS = 180;
 const DEFAULT_PREVIEW_SAMPLE_LIMIT = 10;
+const SESSION_PLAN_TIMEOUT_MS = 30_000;
+/** Reads every payload the plan would delete. Nobody waits for it: the plan is shown without it. */
+const SESSION_STATISTICS_TIMEOUT_MS = 120_000;
 const DATABASE_MAINTENANCE_LOCK_KEY = "database-maintenance";
 /** Rows per legacy dump batch. Each row may hold megabytes, so batches stay small. */
 const LEGACY_REQUEST_DUMP_BATCH_ROWS = 32;
@@ -282,6 +285,13 @@ interface CleanupNarratorContext {
 	runningTerminalIds: Set<string>;
 	/** Team coordinators that cannot be deleted yet (`TEAM_HAS_LIVE_WORK`). */
 	liveTeamIds: Set<string>;
+}
+
+export interface SessionCleanupProgress {
+	done: number;
+	total: number;
+	removed: number;
+	kept: number;
 }
 
 /** What a session cleanup selects, before looking at any session. */
@@ -490,10 +500,9 @@ function isStatisticsOnlyFailure(err: unknown): boolean {
 }
 
 async function buildSessionPreview(
-	{ target, normalizedDays }: SessionCleanupSelection,
+	selection: SessionCleanupSelection,
 	plan: CleanupPlanSummary,
 	signal?: AbortSignal,
-	deadlineAt?: number,
 ): Promise<DatabaseCleanupPreviewResult> {
 	let measured: StorageScanSessionPreviewResult | null = null;
 	try {
@@ -505,16 +514,26 @@ async function buildSessionPreview(
 				relations: SESSION_OWNED_TABLES,
 			},
 			signal,
-			deadlineAt,
+			Date.now() + SESSION_STATISTICS_TIMEOUT_MS,
 		);
 	} catch (err) {
 		if (!isStatisticsOnlyFailure(err)) throw err;
 		logger.warn("Session cleanup statistics unavailable; plan counts only", {
-			target,
+			target: selection.target,
 			code: (err as AppError).code,
 			narrators: plan.narratorIds.length,
 		});
 	}
+	const preview = describeSessionPlan(selection, plan, measured);
+	if (!measured) preview.warningCodes.push("statisticsUnavailable");
+	return preview;
+}
+
+function describeSessionPlan(
+	{ target, normalizedDays }: SessionCleanupSelection,
+	plan: CleanupPlanSummary,
+	measured: StorageScanSessionPreviewResult | null,
+): DatabaseCleanupPreviewResult {
 	const aggregate = measured?.aggregate ?? {
 		narrators: plan.narratorIds.length,
 		messages: 0,
@@ -524,7 +543,6 @@ async function buildSessionPreview(
 	};
 	const warningCodes: DatabaseCleanupWarningCode[] = [];
 	if (plan.sessionCount > 0) warningCodes.push("deletesUsageHistory");
-	if (!measured) warningCodes.push("statisticsUnavailable");
 	const samples: DatabaseCleanupNarratorSample[] = plan.samples.map((root, index) => ({
 		type: "narrator",
 		id: root.rootNarratorId,
@@ -854,7 +872,13 @@ export const databaseCleanupService = {
 
 	async previewCleanup(
 		target: DatabaseCleanupTarget,
-		options: { olderThanDays?: number; sampleLimit?: number; signal?: AbortSignal } = {},
+		options: {
+			olderThanDays?: number;
+			sampleLimit?: number;
+			/** False answers with the plan alone: session counts are exact, sizes read 0. */
+			statistics?: boolean;
+			signal?: AbortSignal;
+		} = {},
 	): Promise<DatabaseCleanupPreviewResult> {
 		const startedAt = performance.now();
 		try {
@@ -866,7 +890,6 @@ export const databaseCleanupService = {
 					options.signal,
 				);
 			}
-			const deadlineAt = Date.now() + 30_000;
 			const selection = selectSessionCleanup(target, options.olderThanDays);
 			const plan = await runCleanupReadTask<DatabaseCleanupPlanResult>(
 				{
@@ -876,9 +899,11 @@ export const databaseCleanupService = {
 					sampleLimit: Math.min(SESSION_PREVIEW_MAX_SAMPLES, Math.max(0, sampleLimit)),
 				},
 				options.signal,
-				deadlineAt,
+				Date.now() + SESSION_PLAN_TIMEOUT_MS,
 			);
-			return await buildSessionPreview(selection, plan, options.signal, deadlineAt);
+			return options.statistics === false
+				? describeSessionPlan(selection, plan, null)
+				: await buildSessionPreview(selection, plan, options.signal);
 		} finally {
 			logSlowDatabaseStep("previewCleanup", startedAt, { target });
 		}
@@ -886,7 +911,14 @@ export const databaseCleanupService = {
 
 	async executeCleanup(
 		target: DatabaseCleanupTarget,
-		options: { olderThanDays?: number; signal?: AbortSignal } = {},
+		options: {
+			olderThanDays?: number;
+			/** False skips sizing what a session cleanup deletes, so deleting starts at once. */
+			statistics?: boolean;
+			/** Stops a session cleanup between two sessions; the ones already deleted stay deleted. */
+			signal?: AbortSignal;
+			onProgress?: (progress: SessionCleanupProgress) => void;
+		} = {},
 	): Promise<DatabaseCleanupExecutionResult> {
 		const startedAt = performance.now();
 		try {
@@ -924,22 +956,36 @@ export const databaseCleanupService = {
 						}),
 					};
 					// Statistics are best effort here: deleting never depends on a read worker.
-					preview = await buildSessionPreview(selection, summarizeCleanupPlan(sessionPlan.plan, 0));
-					for (const root of sessionPlan.plan.safeRoots) {
+					const summary = summarizeCleanupPlan(sessionPlan.plan, 0);
+					preview =
+						options.statistics === false
+							? describeSessionPlan(selection, summary, null)
+							: await buildSessionPreview(selection, summary, options.signal);
+					const roots = sessionPlan.plan.safeRoots;
+					let removed = 0;
+					const reportProgress = () => {
+						const kept = skippedSessions + teamBlockedSessions;
+						options.onProgress?.({ done: removed + kept, total: roots.length, removed, kept });
+					};
+					reportProgress();
+					for (const root of roots) {
+						if (options.signal?.aborted) break;
 						if (!isCleanupRootStillEligible(sessionPlan, root)) {
 							skippedSessions++;
+							reportProgress();
 							continue;
 						}
 						try {
 							await narratorService.remove(root.rootNarratorId);
+							removed++;
+							changed = true;
 						} catch (error) {
 							// A work item may be added between the re-check and the delete; the
 							// refusal keeps that coordinator, the rest of the cleanup goes on.
 							if (!(error instanceof AppError) || error.code !== "TEAM_HAS_LIVE_WORK") throw error;
 							teamBlockedSessions++;
-							continue;
 						}
-						changed = true;
+						reportProgress();
 					}
 					if (teamBlockedSessions > 0) {
 						preview = { ...preview, blockedCount: preview.blockedCount + teamBlockedSessions };
