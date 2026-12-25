@@ -157,25 +157,31 @@ afterAll(async () => {
 	}
 });
 
-// Clicks once the element's centre is really on screen. A click inside a
-// Collapse that is still opening can land on whatever sits under the clipped
-// point, so wait until the point hits the element itself.
+// Clicks once the element's centre is really on screen and has stopped moving. A
+// click inside a Collapse that is still opening can land on whatever sits under the
+// clipped point, so wait until the point hits the element itself, twice in a row at
+// the same place.
 async function clickWhenHittable(page: Page, selector: string) {
 	await page.waitForFunction(
-		(sel: string) => {
+		async (sel: string) => {
 			const el = document.querySelector(sel);
 			if (!el) return false;
 			el.scrollIntoView({ block: "nearest" });
-			const r = el.getBoundingClientRect();
-			if (!r.width || !r.height) return false;
-			const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-			return !!hit && el.contains(hit);
+			const hitAt = () => {
+				const r = el.getBoundingClientRect();
+				if (!r.width || !r.height) return null;
+				const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+				return hit && el.contains(hit) ? `${r.x},${r.y},${r.width},${r.height}` : null;
+			};
+			const before = hitAt();
+			if (!before) return false;
+			await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+			return hitAt() === before;
 		},
-		{},
+		{ timeout: 10_000 },
 		selector,
 	);
-	// A preceding Collapse can still move a hittable button. Wait for stable geometry too.
-	await page.locator(selector).setTimeout(5_000).click();
+	await page.click(selector);
 }
 async function settle(page: Page) {
 	await page.evaluate(

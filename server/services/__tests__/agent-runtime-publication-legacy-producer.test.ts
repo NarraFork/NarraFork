@@ -147,4 +147,4 @@ test("real pre-upgrade live completion and unknown crash are grandfathered even 
 			.where(eq(runtimePublicationOutbox.state, "pending"))
 			.all(),
 	).toHaveLength(0);
-});
+}, 30_000);

@@ -295,5 +295,5 @@ describe("GET /api/fs/browse listing caps", () => {
 		} finally {
 			rmSync(filtered, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });

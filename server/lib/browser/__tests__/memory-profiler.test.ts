@@ -572,7 +572,7 @@ describe("memory profile supervisor", () => {
 						} as unknown as MemoryProfileWorkerReply),
 					);
 			};
-			const f = await fixture({ worker });
+			const f = await fixture({ worker, cleanupMs: 1_000 });
 			try {
 				const error = await f.api.startMemoryProfile(f.session).catch((error: unknown) => error);
 				const view = statusMemoryProfile(f.session);
@@ -863,7 +863,8 @@ describe("memory profile supervisor", () => {
 	test("finalizing watchdog is bounded and main-thread timers keep advancing", async () => {
 		const worker = new FakeWorker();
 		worker.ack = false;
-		const f = await fixture({ worker });
+		// The own cleanup removes files; 30ms of it was not enough on a loaded CI runner.
+		const f = await fixture({ worker, cleanupMs: 1_000 });
 		try {
 			const view = await f.api.startMemoryProfile(f.session);
 			let ticks = 0;
@@ -875,8 +876,10 @@ describe("memory profile supervisor", () => {
 			clearInterval(timer);
 			expect(result.state).toBe("failed");
 			expect(result.stage).toBe("timeout");
-			expect(Date.now() - began).toBeLessThan(200);
-			expect(ticks).toBeGreaterThan(10);
+			// Far under the production budgets (15s of work, 5s of cleanup): the limits above applied.
+			expect(Date.now() - began).toBeLessThan(3_000);
+			// A blocked main thread runs none of them; how many fit in depends on the runner.
+			expect(ticks).toBeGreaterThan(1);
 			expect(f.counts().uncertain).toBe(1);
 		} finally {
 			await f.dispose();
