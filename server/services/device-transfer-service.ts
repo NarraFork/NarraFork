@@ -1010,11 +1010,94 @@ async function uploadResumeMatches(
 	}
 }
 
+/** How many files of one directory transfer may be in flight at once. */
+const DIRECTORY_FILE_CONCURRENCY = 4;
+
+/**
+ * Run `worker` over `items` with at most `concurrency` in flight.
+ *
+ * The first failure aborts sibling transfers through `combined` (a child of the
+ * caller's signal) and is rethrown once every worker has settled; a caller abort
+ * stops scheduling further items and throws `abortedMessage`.
+ */
+async function runDirectoryWorkers<T>(
+	items: readonly T[],
+	concurrency: number,
+	signal: AbortSignal | undefined,
+	abortedMessage: string,
+	worker: (item: T, signal: AbortSignal) => Promise<void>,
+): Promise<void> {
+	const controller = new AbortController();
+	const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+	let next = 0;
+	let failure: unknown;
+	const run = async (): Promise<void> => {
+		while (failure === undefined && !combined.aborted) {
+			const index = next++;
+			if (index >= items.length) return;
+			try {
+				await worker(items[index], combined);
+			} catch (error) {
+				if (failure === undefined) {
+					failure = error;
+					controller.abort();
+				}
+				return;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => run()));
+	if (failure !== undefined) throw failure;
+	if (combined.aborted) throw new Error(abortedMessage);
+}
+
+/**
+ * Directory-level progress: completed files plus whatever the in-flight files
+ * report, so concurrent transfers sum into one monotonic byte count instead of
+ * each file's snapshot overwriting the last.
+ */
+function createDirectoryProgress(
+	totalFiles: number,
+	totalBytes: number,
+	onProgress: ((progress: TransferProgressUpdate) => void) | undefined,
+) {
+	let doneFiles = 0;
+	let doneBytes = 0;
+	const inFlight = new Map<string, number>();
+	const emit = (currentFile?: string) => {
+		if (!onProgress) return;
+		let bytesTransferred = doneBytes;
+		for (const fileBytes of inFlight.values()) bytesTransferred += fileBytes;
+		onProgress({
+			bytesTransferred,
+			totalBytes,
+			filesDone: doneFiles,
+			totalFiles,
+			...(currentFile ? { currentFile } : {}),
+		});
+	};
+	return {
+		update(currentFile: string, fileBytes: number) {
+			inFlight.set(currentFile, fileBytes);
+			emit(currentFile);
+		},
+		complete(currentFile: string, fileSize: number) {
+			inFlight.delete(currentFile);
+			doneBytes += fileSize;
+			doneFiles++;
+			emit(currentFile);
+		},
+		result(): DirectoryTransferResult {
+			return { filesTransferred: doneFiles, bytesTransferred: doneBytes };
+		},
+	};
+}
+
 /**
  * Download a remote directory recursively to a local directory. Enumerates the
- * remote tree via transfer.stat, then transfers each file with directory-level
- * progress. Per-file resume is inherited from downloadFile; files listed in
- * `resume` that are still intact at the destination are skipped.
+ * remote tree via transfer.stat, then transfers its files a bounded number at a
+ * time. Per-file resume is inherited from downloadFile; files listed in `resume`
+ * that are still intact at the destination are skipped.
  */
 export async function downloadDirectory(args: {
 	deviceId: string;
@@ -1046,57 +1129,59 @@ export async function downloadDirectory(args: {
 		}
 		const entries = remoteStat.entries ?? [];
 		const totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
-		let baseBytes = 0;
-		let filesDone = 0;
+		const progress = createDirectoryProgress(entries.length, totalBytes, args.onProgress);
 
-		for (const entry of entries) {
-			if (args.signal?.aborted) throw new Error("directory download aborted");
-			const localFile = resolveDownloadManifestPath(localRoot, entry.relPath);
-			const remoteFile = joinRemotePath(remoteRoot, entry.relPath, platformOs);
-			if (await downloadResumeMatches(args.resume, entry, localFile)) {
-				baseBytes += entry.size;
-				filesDone++;
-				continue;
-			}
-			await downloadFile({
-				deviceId,
-				remotePath: remoteFile,
-				localDest: localFile,
-				remoteSize: entry.size,
-				remoteMtimeMs: entry.mtimeMs,
-				remotePlatformOs: platformOs,
-				signal: args.signal,
-				_slotHeld: true,
-				progress: {
-					direction: "download",
-					filesDone,
-					totalFiles: entries.length,
-					currentFile: entry.relPath,
-					baseBytes,
-					totalBytes,
-					onProgress: args.onProgress,
-				},
-			});
-			baseBytes += entry.size;
-			filesDone++;
-			if (args.resume) {
-				const committed = await stat(localFile);
-				await args.resume.record(entry.relPath, {
-					size: entry.size,
-					mtimeMs: entry.mtimeMs,
-					localMtimeMs: committed.mtimeMs,
+		await runDirectoryWorkers(
+			entries,
+			DIRECTORY_FILE_CONCURRENCY,
+			args.signal,
+			"directory download aborted",
+			async (entry, signal) => {
+				const localFile = resolveDownloadManifestPath(localRoot, entry.relPath);
+				if (await downloadResumeMatches(args.resume, entry, localFile)) {
+					progress.complete(entry.relPath, entry.size);
+					return;
+				}
+				await downloadFile({
+					deviceId,
+					remotePath: joinRemotePath(remoteRoot, entry.relPath, platformOs),
+					localDest: localFile,
+					remoteSize: entry.size,
+					remoteMtimeMs: entry.mtimeMs,
+					remotePlatformOs: platformOs,
+					signal,
+					_slotHeld: true,
+					progress: {
+						direction: "download",
+						// The directory reporter owns the counts; this file only contributes
+						// the bytes it has written so far.
+						filesDone: 0,
+						totalFiles: entries.length,
+						currentFile: entry.relPath,
+						baseBytes: 0,
+						totalBytes,
+						onProgress: (update) => progress.update(entry.relPath, update.bytesTransferred),
+					},
 				});
-			}
-		}
-		return { filesTransferred: filesDone, bytesTransferred: baseBytes };
+				progress.complete(entry.relPath, entry.size);
+				if (args.resume) {
+					const committed = await stat(localFile);
+					await args.resume.record(entry.relPath, {
+						size: entry.size,
+						mtimeMs: entry.mtimeMs,
+						localMtimeMs: committed.mtimeMs,
+					});
+				}
+			},
+		);
+		return progress.result();
 	});
 }
 
 /**
  * Upload a local directory recursively to a remote directory. Enumerates the
- * local tree, then transfers each file with directory-level progress. Files
- * listed in `resume` that are unchanged locally and still present remotely are
- * skipped.
+ * local tree, then transfers its files a bounded number at a time. Files listed
+ * in `resume` that are unchanged locally and still present remotely are skipped.
  */
 export async function uploadDirectory(args: {
 	deviceId: string;
@@ -1122,44 +1207,48 @@ export async function uploadDirectory(args: {
 		);
 		const files = await enumerateLocalDir(root, 50_000, args.signal);
 		const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
-		let baseBytes = 0;
-		let filesDone = 0;
+		const progress = createDirectoryProgress(files.length, totalBytes, args.onProgress);
 
-		for (const file of files) {
-			if (args.signal?.aborted) throw new Error("directory upload aborted");
-			const remoteFile = joinRemotePath(remoteRoot, file.relPath, platformOs);
-			if (
-				await uploadResumeMatches(deviceId, remoteFile, platformOs, file, args.resume, args.signal)
-			) {
-				baseBytes += file.size;
-				filesDone++;
-				continue;
-			}
-			await uploadFile({
-				deviceId,
-				localPath: file.absPath,
-				remoteDest: remoteFile,
-				remotePlatformOs: platformOs,
-				signal: args.signal,
-				resumable: args.resumable,
-				_slotHeld: true,
-				progress: {
-					direction: "upload",
-					filesDone,
-					totalFiles: files.length,
-					currentFile: file.relPath,
-					baseBytes,
-					totalBytes,
-					onProgress: args.onProgress,
-				},
-			});
-			baseBytes += file.size;
-			filesDone++;
-			if (args.resume) {
-				await args.resume.record(file.relPath, { size: file.size, mtimeMs: file.mtimeMs });
-			}
-		}
-		return { filesTransferred: filesDone, bytesTransferred: baseBytes };
+		await runDirectoryWorkers(
+			files,
+			DIRECTORY_FILE_CONCURRENCY,
+			args.signal,
+			"directory upload aborted",
+			async (file, signal) => {
+				const remoteFile = joinRemotePath(remoteRoot, file.relPath, platformOs);
+				if (
+					await uploadResumeMatches(deviceId, remoteFile, platformOs, file, args.resume, signal)
+				) {
+					progress.complete(file.relPath, file.size);
+					return;
+				}
+				await uploadFile({
+					deviceId,
+					localPath: file.absPath,
+					remoteDest: remoteFile,
+					remotePlatformOs: platformOs,
+					signal,
+					resumable: args.resumable,
+					_slotHeld: true,
+					progress: {
+						direction: "upload",
+						// The directory reporter owns the counts; this file only contributes
+						// the bytes it has sent so far.
+						filesDone: 0,
+						totalFiles: files.length,
+						currentFile: file.relPath,
+						baseBytes: 0,
+						totalBytes,
+						onProgress: (update) => progress.update(file.relPath, update.bytesTransferred),
+					},
+				});
+				progress.complete(file.relPath, file.size);
+				if (args.resume) {
+					await args.resume.record(file.relPath, { size: file.size, mtimeMs: file.mtimeMs });
+				}
+			},
+		);
+		return progress.result();
 	});
 }
 

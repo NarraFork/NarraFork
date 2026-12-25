@@ -16,6 +16,8 @@ type RemoteFile = { content: Buffer; mtimeMs: number };
 let remoteEntries: RemoteEntry[] = [];
 let remoteFiles = new Map<string, RemoteFile>();
 let receiveChunk: ((deviceId: string, bytes: Uint8Array) => Promise<void>) | null = null;
+// Hook run at the top of every transfer.begin, so a test can delay or fail it.
+let onBegin: ((params: Record<string, unknown>) => Promise<void>) | null = null;
 let rpcCalls: { method: string; params: Record<string, unknown> }[] = [];
 let uploadedFrames: { transferId: string; chunkIndex: number; payload: Buffer }[] = [];
 let pending: Promise<unknown>[] = [];
@@ -65,6 +67,7 @@ mock.module(CONNECTION_MODULE, () => ({
 				: { exists: false, isDirectory: false, size: 0, mtimeMs: 0 };
 		}
 		if (method === "transfer.begin") {
+			await onBegin?.(params);
 			const transferId = String(params.transferId);
 			const remotePath = String(params.remotePath);
 			if (params.direction === "download") {
@@ -103,6 +106,7 @@ beforeEach(() => {
 	fileRoot = mkdtempSync(join(tmpdir(), "narrafork-directory-transfer-"));
 	remoteEntries = [];
 	remoteFiles = new Map();
+	onBegin = null;
 	rpcCalls = [];
 	uploadedFrames = [];
 	pending = [];
@@ -260,6 +264,122 @@ test("upload skips recorded files that are unchanged locally and present remotel
 	expect(resume.recorded).toEqual([
 		{ relPath: "b.txt", file: { size: 4, mtimeMs: localB.mtimeMs } },
 	]);
+});
+
+function multiFileEntries(count: number): { relPath: string; size: number; mtimeMs: number }[] {
+	return Array.from({ length: count }, (_, index) => ({
+		relPath: `file-${index}.bin`,
+		size: 4,
+		mtimeMs: 1000 + index,
+	}));
+}
+
+test("directory download runs a bounded number of files at once", async () => {
+	const localDir = join(fileRoot, "concurrent-download");
+	await mkdir(localDir);
+	const count = 8;
+	for (const entry of multiFileEntries(count)) {
+		remoteEntries.push(entry);
+		remoteFiles.set(`/remote/dir/${entry.relPath}`, {
+			content: Buffer.from(`c${entry.relPath.slice(5, 6)}00`),
+			mtimeMs: entry.mtimeMs,
+		});
+	}
+	let active = 0;
+	let maxActive = 0;
+	onBegin = async () => {
+		active++;
+		maxActive = Math.max(maxActive, active);
+		await Bun.sleep(15);
+		active--;
+	};
+	const progressBytes: number[] = [];
+
+	const result = await downloadDirectory({
+		deviceId: DEVICE_ID,
+		remoteDir: "/remote/dir",
+		localDir,
+		remotePlatformOs: "linux",
+		onProgress: (update) => progressBytes.push(update.bytesTransferred),
+	});
+
+	expect(result).toEqual({ filesTransferred: count, bytesTransferred: count * 4 });
+	expect(maxActive).toBe(4);
+	for (const entry of remoteEntries) {
+		expect(await readFile(join(localDir, entry.relPath), "utf8")).toMatch(/^c[0-7]00$/);
+	}
+	expect(progressBytes.length).toBeGreaterThan(0);
+	for (let i = 1; i < progressBytes.length; i++) {
+		expect(progressBytes[i]).toBeGreaterThanOrEqual(progressBytes[i - 1]);
+	}
+	expect(progressBytes.at(-1)).toBe(count * 4);
+});
+
+test("a failed directory file aborts its siblings and stops scheduling", async () => {
+	const localDir = join(fileRoot, "failed-download");
+	await mkdir(localDir);
+	const count = 8;
+	for (const entry of multiFileEntries(count)) {
+		remoteEntries.push(entry);
+		remoteFiles.set(`/remote/dir/${entry.relPath}`, {
+			content: Buffer.from(`c${entry.relPath.slice(5, 6)}00`),
+			mtimeMs: entry.mtimeMs,
+		});
+	}
+	onBegin = async (params) => {
+		if (String(params.remotePath).endsWith("file-2.bin")) throw new Error("begin failed");
+		await Bun.sleep(30);
+	};
+
+	await expect(
+		downloadDirectory({
+			deviceId: DEVICE_ID,
+			remoteDir: "/remote/dir",
+			localDir,
+			remotePlatformOs: "linux",
+		}),
+	).rejects.toThrow("begin failed");
+	// Only the first batch started; nothing after the failure was scheduled.
+	expect(begins().sort()).toEqual([
+		"/remote/dir/file-0.bin",
+		"/remote/dir/file-1.bin",
+		"/remote/dir/file-2.bin",
+		"/remote/dir/file-3.bin",
+	]);
+});
+
+test("directory upload runs files concurrently and sums progress", async () => {
+	const localDir = fileRoot;
+	const count = 6;
+	for (let index = 0; index < count; index++) {
+		await writeFile(join(localDir, `up-${index}.bin`), `u${index}00`);
+	}
+	let active = 0;
+	let maxActive = 0;
+	onBegin = async (params) => {
+		if (params.direction !== "upload") return;
+		active++;
+		maxActive = Math.max(maxActive, active);
+		await Bun.sleep(15);
+		active--;
+	};
+	const progress: number[] = [];
+
+	const result = await uploadDirectory({
+		deviceId: DEVICE_ID,
+		localDir,
+		remoteDir: "/remote/up",
+		remotePlatformOs: "linux",
+		onProgress: (update) => progress.push(update.bytesTransferred),
+	});
+
+	expect(result).toEqual({ filesTransferred: count, bytesTransferred: count * 4 });
+	expect(maxActive).toBe(4);
+	expect(uploadedFrames).toHaveLength(count);
+	expect(progress.at(-1)).toBe(count * 4);
+	for (let i = 1; i < progress.length; i++) {
+		expect(progress[i]).toBeGreaterThanOrEqual(progress[i - 1]);
+	}
 });
 
 test("download acks carry chunk indices only", async () => {
